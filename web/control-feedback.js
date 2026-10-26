@@ -80,7 +80,7 @@ const REASON_TITLES = {
   load_balancer_limit: 'Limited by the charger’s load balancing', charger_pilot_limit: 'Limited by the charger',
   load_balancer_wait: 'Waiting for load balancing',
   charger_pilot_stale: 'Waiting for current pilot data',
-  one_phase: 'Charging on one phase', below_phase_minimum: 'Below the phase minimum',
+  one_phase: 'Charging on one phase', below_phase_minimum: 'Below 6 A a phase',
   battery_calibrating: 'Calibrating',
   device_fault: 'Device fault', telemetry_stale: 'No fresh readings', readings_lost: 'Lost control',
   command_failed: 'Commands failing', command_unconfirmed: 'Command not confirmed', default_failed: 'Cannot hand back control',
