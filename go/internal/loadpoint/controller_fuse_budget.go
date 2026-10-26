@@ -49,7 +49,7 @@ func (c *Controller) freezeFuseBudget(now time.Time, samples map[string]EVSample
 		if sample.Connected && !sample.ConnectionUnknown && c.driverCanDispatch(cfg.DriverName) {
 			hold, held := c.GetManualHold(cfg.ID, now)
 			if held {
-				request.wantW = clampManualPower(cfg, hold, c.siteFuse())
+				request.wantW, _ = clampManualPower(cfg, hold, c.siteFuse())
 			} else {
 				request.wantW, _, _ = c.computeCommandForBudget(now, request.cfg, sample.PowerW, false)
 			}
@@ -60,7 +60,7 @@ func (c *Controller) freezeFuseBudget(now time.Time, samples map[string]EVSample
 				armed := c.batSoCArmed[cfg.ID]
 				c.batSoCArmedMu.Unlock()
 				if cfg.SurplusOnly || armed || c.wakeKickActive(cfg.ID, now) || (st.FinishAtVehicleLimit && !st.GoalComplete) {
-					request.wantW = cfg.MaxChargeW
+					request.wantW = request.cfg.MaxChargeW
 				}
 				if d.LoadpointFallback[cfg.ID] && sample.PowerUnavailable {
 					request.wantW = 0
@@ -248,8 +248,7 @@ func fusePhase(mode string) string {
 // fuseConfig snaps a fuse cap to the smallest legal step on the phases the
 // command names. A 3p label on a 1p-sized offer is below 6 A and never charges.
 func (c *Controller) fuseConfig(cfg Config, phaseMode string) Config {
-	cfg.MinChargeW = phaseMinChargeW(cfg, phaseMode, c.siteFuse())
-	return cfg
+	return phaseLimits(cfg, phaseMode, c.siteFuse())
 }
 
 func (c *Controller) currentDirective(now time.Time) (Directive, bool) {
