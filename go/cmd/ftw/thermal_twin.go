@@ -60,12 +60,17 @@ func thermalTwinZones(cfgDrivers []config.Driver, catalog []drivers.CatalogEntry
 			if !ok || !enabled[driver] {
 				continue
 			}
+			boundary := hz.Boundary
+			if boundary == config.HeatBoundaryOutdoor {
+				boundary = ""
+			}
 			if i, ok := index[hz.Sensor]; ok {
 				out[i].HeatInput = hz.HeatInput
+				out[i].Boundary = boundary
 				continue
 			}
 			index[hz.Sensor] = len(out)
-			out = append(out, thermaltwin.Zone{Key: hz.Sensor, SensorDriver: driver, SensorMetric: metric, HeatInput: hz.HeatInput})
+			out = append(out, thermaltwin.Zone{Key: hz.Sensor, SensorDriver: driver, SensorMetric: metric, HeatInput: hz.HeatInput, Boundary: boundary})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })

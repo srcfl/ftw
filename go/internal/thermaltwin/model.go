@@ -90,7 +90,7 @@ const (
 type Sample struct {
 	TInStartC float64 // zone temperature at the window's start
 	TInEndC   float64 // zone temperature at the window's end
-	TOutC     float64 // outdoor temperature over the window
+	TOutC     float64 // outdoor, or the zone's boundary, over the window
 	PowerKW   float64 // mean heat input over the window; 0 without a source
 	// DurationH is the time between the two temperatures. Zero means a
 	// whole window.
@@ -140,6 +140,10 @@ type Twin struct {
 	// source means nothing against another, so a change starts it over.
 	PowerSource string `json:"power_source,omitempty"`
 
+	// Boundary names the temperature the twin was fitted against, empty for
+	// outdoors. A change starts it over, as a change of PowerSource does.
+	Boundary string `json:"boundary,omitempty"`
+
 	Pending []pending `json:"pending,omitempty"`
 }
 
@@ -148,6 +152,20 @@ type Twin struct {
 func New() *Twin {
 	t := &Twin{Theta: [3]float64{1.0 / 50, 1.0 / 20, 0}}
 	t.P[0][0], t.P[1][1], t.P[2][2] = 0.01, 0.01, 0.25
+	return t
+}
+
+// NewFor returns a twin at its prior for a zone that loses heat to boundary,
+// empty for outdoors. A zone inside the house is often a floor holding a few
+// tenths of a kWh per kelvin, far from the prior's 20, so it starts with
+// almost no claim and a few heating periods set it. Against outdoors that
+// looseness made replayed rooms predict worse, so the prior stays there.
+func NewFor(boundary string) *Twin {
+	t := New()
+	t.Boundary = boundary
+	if boundary != "" {
+		t.P[0][0], t.P[1][1], t.P[2][2] = 0.1, 10, 4
+	}
 	return t
 }
 
@@ -332,10 +350,12 @@ func (t *Twin) Params() Params {
 	return p
 }
 
+// physical bounds what a heated zone can be. The least capacity is the
+// planner's own: a tiled floor holds 0.3 to 0.4 kWh/K.
 func (t *Twin) physical() bool {
 	p := t.Params()
 	return p.TauH != nil && *p.TauH >= 1 && *p.TauH <= 2000 &&
-		p.CapacityKWhPerK != nil && *p.CapacityKWhPerK >= 1 && *p.CapacityKWhPerK <= 500
+		p.CapacityKWhPerK != nil && *p.CapacityKWhPerK >= 0.05 && *p.CapacityKWhPerK <= 500
 }
 
 // skilled is whether the twin has shown it knows something: over the last

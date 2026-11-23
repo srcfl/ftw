@@ -35,3 +35,7 @@ in, which tests that model whoever controls the zone, and the electricity it
 took and what that cost at the quarter's price. For a heat pump that
 electricity is the whole pump's draw, hot water included. The file is moved
 aside at 32 MB.
+
+A zone whose `boundary` is a measured temperature is now learned against that
+temperature, the one the planner uses, and not against outdoors. Its twin
+starts over once. A floor holding less than 1 kWh/K can be trusted.

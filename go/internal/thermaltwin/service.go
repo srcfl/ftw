@@ -45,6 +45,9 @@ type Zone struct {
 	// sensor on another device. Empty means the sensor's own driver's, or
 	// the single other driver's, HeatPowerMetric.
 	HeatInput string `json:"heat_input,omitempty"`
+	// Boundary is the "<driver>/<metric>" temperature the zone loses heat
+	// to, the one the planner uses. Empty means outdoors.
+	Boundary string `json:"boundary,omitempty"`
 }
 
 // MetricReader is the part of the telemetry store the service reads.
@@ -92,6 +95,7 @@ type zoneState struct {
 	start time.Time
 	tIn   []reading
 	power []float64
+	bound []float64
 	src   string
 	gap   bool
 	// lastEnd is the end of the last observed window, for contiguity.
@@ -146,7 +150,7 @@ func (s *Service) Tick(now time.Time) {
 			if !zs.start.IsZero() {
 				s.closeWindowLocked(zs)
 			}
-			zs.start, zs.tIn, zs.power, zs.src, zs.gap = windowStart, nil, nil, "", false
+			zs.start, zs.tIn, zs.power, zs.bound, zs.src, zs.gap = windowStart, nil, nil, nil, "", false
 		}
 		s.sampleLocked(zs, now)
 	}
@@ -171,11 +175,11 @@ func (s *Service) SetZones(zones []Zone, complete bool) {
 		}
 	}
 	for key, z := range want {
-		if zs, ok := s.zones[key]; ok {
+		if zs, ok := s.zones[key]; ok && zs.zone.Boundary == z.Boundary {
 			zs.zone = z
 			continue
 		}
-		s.zones[key] = &zoneState{zone: z, twin: s.restore(key)}
+		s.zones[key] = &zoneState{zone: z, twin: s.restore(z)}
 	}
 	if !complete {
 		return
@@ -218,6 +222,15 @@ func (s *Service) sampleLocked(zs *zoneState, now time.Time) {
 	if !ok {
 		zs.gap = true
 		return
+	}
+	if zs.zone.Boundary != "" {
+		driver, metric, _ := strings.Cut(zs.zone.Boundary, "/")
+		b, _, ok := s.read(driver, metric, now)
+		if !ok {
+			zs.gap = true
+			return
+		}
+		zs.bound = append(zs.bound, b)
 	}
 	src := s.powerSourceLocked(zs.zone, now)
 	if len(zs.tIn) > 0 && src != zs.src {
@@ -298,10 +311,7 @@ func (s *Service) closeWindowLocked(zs *zoneState) {
 	if zs.gap || len(zs.tIn) < minWindowSamples || (zs.src != "" && len(zs.power) != len(zs.tIn)) {
 		return
 	}
-	if s.Temp == nil {
-		return
-	}
-	tOut, ok := s.Temp(zs.start.Add(Window / 2))
+	tOut, ok := s.boundaryC(zs)
 	if !ok {
 		return
 	}
@@ -319,7 +329,7 @@ func (s *Service) closeWindowLocked(zs *zoneState) {
 		if zs.twin.Samples > 0 {
 			slog.Info("thermal twin restarts: heat input source changed",
 				"zone", zs.zone.Key, "from", zs.twin.PowerSource, "to", zs.src)
-			zs.twin = New()
+			zs.twin = NewFor(zs.zone.Boundary)
 		}
 		zs.twin.PowerSource = zs.src
 	}
@@ -337,6 +347,21 @@ func (s *Service) closeWindowLocked(zs *zoneState) {
 	s.persist(zs)
 }
 
+// boundaryC is the mean temperature the zone lost heat to over the window.
+func (s *Service) boundaryC(zs *zoneState) (float64, bool) {
+	if zs.zone.Boundary == "" {
+		if s.Temp == nil {
+			return 0, false
+		}
+		return s.Temp(zs.start.Add(Window / 2))
+	}
+	var sum float64
+	for _, b := range zs.bound {
+		sum += b
+	}
+	return sum / float64(len(zs.bound)), len(zs.bound) > 0
+}
+
 func edgeMean(rs []reading) (float64, time.Time) {
 	var sum float64
 	var at int64
@@ -348,8 +373,8 @@ func edgeMean(rs []reading) (float64, time.Time) {
 	return sum / float64(n), time.Unix(0, at/n)
 }
 
-func (s *Service) restore(key string) *Twin {
-	t := New()
+func (s *Service) restore(z Zone) *Twin {
+	key, t := z.Key, NewFor(z.Boundary)
 	if s.Store == nil {
 		return t
 	}
@@ -361,6 +386,11 @@ func (s *Service) restore(key string) *Twin {
 	res := modelstate.Unwrap(js, FeatureHash(), "", &stored)
 	if !res.OK() {
 		slog.Info("thermal twin cold start", "zone", key, "reason", res.Reason)
+		return t
+	}
+	if stored.Boundary != z.Boundary {
+		slog.Info("thermal twin restarts: boundary changed",
+			"zone", key, "from", stored.Boundary, "to", z.Boundary)
 		return t
 	}
 	return &stored

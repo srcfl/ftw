@@ -80,3 +80,29 @@ func TestThermalTwinZonesFromDeclaredSensors(t *testing.T) {
 		t.Errorf("power drivers = %v", p)
 	}
 }
+
+// The twin learns against the boundary the planner uses; "outdoor" is the
+// weather, not a reading.
+func TestThermalTwinZonesCarryTheirBoundary(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "thermo.lua")
+	body := `DRIVER = { id = "thermo", sensors = { { metric = "floor_temp_c", asset = "space_heat" } } }` + "\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := drivers.LoadCatalog(filepath.Dir(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := thermalTwinZones([]config.Driver{{Name: "w", Lua: path}}, catalog, &config.Heat{Zones: []config.HeatZone{
+		{Sensor: "w/floor_temp_c", Boundary: "w/room_temp_c"},
+		{Sensor: "w/room_temp_c", Boundary: config.HeatBoundaryOutdoor},
+	}})
+	bounds := map[string]string{}
+	for _, z := range got {
+		bounds[z.Key] = z.Boundary
+	}
+	want := map[string]string{"w/floor_temp_c": "w/room_temp_c", "w/room_temp_c": ""}
+	if !reflect.DeepEqual(bounds, want) {
+		t.Errorf("boundaries = %v, want %v", bounds, want)
+	}
+}
