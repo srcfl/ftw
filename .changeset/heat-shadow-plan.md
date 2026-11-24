@@ -39,3 +39,7 @@ aside at 32 MB.
 A zone whose `boundary` is a measured temperature is now learned against that
 temperature, the one the planner uses, and not against outdoors. Its twin
 starts over once. A floor holding less than 1 kWh/K can be trusted.
+
+A thermal twin reads the outdoor temperature every minute. Before, a forecast
+fetched in the second half of a window lost that window, and a fetch every
+three hours could keep a twin from ever being judged.

@@ -62,3 +62,25 @@ func TestServiceSkipsAWindowWithoutItsBoundary(t *testing.T) {
 		t.Errorf("samples = %d without the room's temperature, want 0", got.Samples)
 	}
 }
+
+// The outdoor source refuses a forecast fetched after the time asked for.
+// One fetched late in a window must not cost the window, or a fetch every
+// three hours keeps the twin from six windows in a row and from judgement.
+func TestServiceKeepsAWindowAForecastWasFetchedIn(t *testing.T) {
+	tele := fakeTele{}
+	s := newTestService(tele, fakeStore{}, livingRoom)
+	fetched := t0.Add(-time.Hour)
+	s.Temp = func(at time.Time) (float64, bool) { return 0, !at.Before(fetched) }
+	n := 0
+	run(s, t0, 12*60+1, func(now time.Time) {
+		if n%180 == 21 {
+			fetched = now
+		}
+		n++
+		tele["wiser/room_temp_c"] = metric{20, now}
+		tele["heishamon/hp_power_w"] = metric{1500, now}
+	})
+	if z := zoneStatus(t, s, livingRoom.Key); z.Samples != 24 || z.Evaluations != 24-EvalHorizonWindows+1 {
+		t.Errorf("%d samples, %d evaluations; want 24 and %d", z.Samples, z.Evaluations, 24-EvalHorizonWindows+1)
+	}
+}

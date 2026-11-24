@@ -145,12 +145,22 @@ func (s *Service) Tick(now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	windowStart := now.Truncate(Window)
+	// Read as the minute passes: the source refuses a forecast fetched after
+	// the time asked for, so asking at the window's end about its middle
+	// lost every window in which a fetch came in between.
+	outdoorC, outdoorOK := 0.0, false
+	if s.Temp != nil {
+		outdoorC, outdoorOK = s.Temp(now)
+	}
 	for _, zs := range s.zones {
 		if !zs.start.Equal(windowStart) {
 			if !zs.start.IsZero() {
 				s.closeWindowLocked(zs)
 			}
 			zs.start, zs.tIn, zs.power, zs.bound, zs.src, zs.gap = windowStart, nil, nil, nil, "", false
+		}
+		if zs.zone.Boundary == "" && outdoorOK {
+			zs.bound = append(zs.bound, outdoorC)
 		}
 		s.sampleLocked(zs, now)
 	}
@@ -311,7 +321,7 @@ func (s *Service) closeWindowLocked(zs *zoneState) {
 	if zs.gap || len(zs.tIn) < minWindowSamples || (zs.src != "" && len(zs.power) != len(zs.tIn)) {
 		return
 	}
-	tOut, ok := s.boundaryC(zs)
+	tOut, ok := zs.boundaryC()
 	if !ok {
 		return
 	}
@@ -348,18 +358,15 @@ func (s *Service) closeWindowLocked(zs *zoneState) {
 }
 
 // boundaryC is the mean temperature the zone lost heat to over the window.
-func (s *Service) boundaryC(zs *zoneState) (float64, bool) {
-	if zs.zone.Boundary == "" {
-		if s.Temp == nil {
-			return 0, false
-		}
-		return s.Temp(zs.start.Add(Window / 2))
+func (zs *zoneState) boundaryC() (float64, bool) {
+	if len(zs.bound) < minWindowSamples {
+		return 0, false
 	}
 	var sum float64
 	for _, b := range zs.bound {
 		sum += b
 	}
-	return sum / float64(len(zs.bound)), len(zs.bound) > 0
+	return sum / float64(len(zs.bound)), true
 }
 
 func edgeMean(rs []reading) (float64, time.Time) {
