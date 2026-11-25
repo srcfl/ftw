@@ -69,6 +69,21 @@ type HeatZone struct {
 	PriceComfort *heatplan.PriceComfort `yaml:"price_comfort,omitempty" json:"price_comfort,omitempty"`
 	// PeakRelief lets the zone sit at the bottom of its band through a peak.
 	PeakRelief *heatplan.PeakRelief `yaml:"peak_relief,omitempty" json:"peak_relief,omitempty"`
+	// Room is the room a floor heats, which must not get cold however warm
+	// the floor's own band allows. Nil means no limit but the band.
+	Room *HeatRoom `yaml:"room,omitempty" json:"room,omitempty"`
+	// SharedGainKPerH is how much slower the zone cools because its
+	// neighbours are heated too, as the owner measured it. A dear price
+	// holds them all back at once, so it is not counted on in slots dearer
+	// than the horizon's mean. Zero counts on everything.
+	SharedGainKPerH float64 `yaml:"shared_gain_k_per_h,omitempty" json:"shared_gain_k_per_h,omitempty"`
+}
+
+// HeatRoom is a measured room and the least it may be.
+type HeatRoom struct {
+	// Sensor is "<driver>/<metric>".
+	Sensor string  `yaml:"sensor" json:"sensor"`
+	MinC   float64 `yaml:"min_c" json:"min_c"`
 }
 
 // The words a heat zone's boundary and source may take besides a sensor key.
@@ -195,6 +210,20 @@ func (h *Heat) Validate() error {
 			if err := z.PeakRelief.Validate(); err != nil {
 				return fmt.Errorf("%s (%s): peak_relief: %w", at, z.Name, err)
 			}
+		}
+	}
+	for i, z := range h.Zones {
+		at := fmt.Sprintf("heat.zones[%d] (%s)", i, z.Name)
+		if r := z.Room; r != nil {
+			if !heatKey.MatchString(r.Sensor) {
+				return fmt.Errorf("%s: room.sensor must be \"<driver>/<metric>\"", at)
+			}
+			if !(r.MinC >= 5 && r.MinC <= 30) {
+				return fmt.Errorf("%s: room.min_c must be 5 to 30", at)
+			}
+		}
+		if !(z.SharedGainKPerH >= 0 && z.SharedGainKPerH <= 3) {
+			return fmt.Errorf("%s: shared_gain_k_per_h must be 0 to 3", at)
 		}
 	}
 	if h.Write {

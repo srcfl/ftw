@@ -2,6 +2,7 @@ package thermaltwin
 
 import (
 	"math"
+	"time"
 
 	"github.com/srcfl/ftw/go/internal/modelstate"
 )
@@ -223,4 +224,78 @@ func LaggedFeatureHash() string {
 	x := laggedRegressor(20, -5, 2, [lagWindows]float64{1, 2, 3, 4, 5, 6})
 	probe := append(x[:], windowH, lambda, EvalHorizonWindows, skillMemory, lagPriorVar, offKW, wasOnWindows)
 	return modelstate.Fingerprint("thermaltwin lagged: twin plus heat input of the windows before", probe)
+}
+
+// LaggedForecast predicts a zone from where it is, for checking a plan made
+// with the simpler model.
+type LaggedForecast struct {
+	theta [laggedDim]float64
+	// heat of the windows up to end, newest first.
+	heat []float64
+	end  time.Time
+}
+
+const minAfterOffForForecast = 10
+
+// Forecast is the candidate for checking a plan, nil until it has earned it:
+// enough stretches, better than the twin over all of them and over those
+// where heat had just gone off, and clearly better than "no change". end is
+// the end of the newest window it learned.
+func (l *Lagged) Forecast(end time.Time) *LaggedForecast {
+	if len(l.History) < lagWindows || l.All.Evaluations < minEvaluationsForTrust ||
+		l.AfterOff.Evaluations < minAfterOffForForecast ||
+		l.All.MAEK >= l.All.TwinMAEK || l.AfterOff.MAEK >= l.AfterOff.TwinMAEK ||
+		l.All.MAEK > skillVsPersistence*l.All.PersistenceMAEK {
+		return nil
+	}
+	return &LaggedForecast{theta: l.Theta, heat: append([]float64(nil), l.History...), end: end}
+}
+
+// Temps is the zone at the end of each slot, from startC at start, under a
+// heat and a boundary per slot, each less lossKPerH. It reports false when
+// the heat of the hours before start is not known.
+func (f *LaggedForecast) Temps(start time.Time, startC float64, slot time.Duration, heatKW, boundaryC, lossKPerH []float64) ([]float64, bool) {
+	if f == nil || slot <= 0 || Window%slot != 0 || start.Before(f.end) || start.Sub(f.end) >= 2*Window {
+		return nil, false
+	}
+	n := len(heatKW)
+	if len(boundaryC) != n || len(lossKPerH) != n {
+		return nil, false
+	}
+	window := func(k int) int {
+		return int(start.Add(time.Duration(k)*slot).Sub(f.end) / Window)
+	}
+	// Mean heat of each coming window, over the slots of it still ahead.
+	ahead := []float64{}
+	count := []float64{}
+	for k, h := range heatKW {
+		w := window(k)
+		for len(ahead) <= w {
+			ahead, count = append(ahead, 0), append(count, 0)
+		}
+		ahead[w] += h
+		count[w]++
+	}
+	at := func(w int) float64 {
+		if w < 0 {
+			return f.heat[-w-1]
+		}
+		if w >= len(count) || count[w] == 0 {
+			// The window in between, not closed yet when the plan is made.
+			return f.heat[0]
+		}
+		return ahead[w] / count[w]
+	}
+	out, temp := make([]float64, n), startC
+	for k := range heatKW {
+		w := window(k)
+		var lags [lagWindows]float64
+		for j := range lags {
+			lags[j] = at(w - 1 - j)
+		}
+		rate := dotLagged(f.theta, laggedRegressor(temp, boundaryC[k], at(w), lags)) - lossKPerH[k]
+		temp += slot.Hours() * rate
+		out[k] = temp
+	}
+	return out, true
 }

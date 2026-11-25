@@ -489,6 +489,9 @@ type CandidateStatus struct {
 	Samples  int64       `json:"samples"`
 	All      LaggedScore `json:"all"`
 	AfterOff LaggedScore `json:"after_off"`
+	// Forecast is the candidate as it stands; nil until it has shown, over
+	// enough stretches, that it predicts better than the twin.
+	Forecast *LaggedForecast `json:"-"`
 }
 
 // Snapshot returns every zone's twin, sorted by key.
@@ -511,7 +514,8 @@ func (s *Service) Snapshot() []ZoneStatus {
 			PersistenceMAE3hK: zs.twin.PersistenceMAE3hK,
 			HeatVariedShare:   zs.twin.HeatVariedShare,
 
-			Candidate: CandidateStatus{Samples: zs.lag.Samples, All: zs.lag.All, AfterOff: zs.lag.AfterOff},
+			Candidate: CandidateStatus{Samples: zs.lag.Samples, All: zs.lag.All, AfterOff: zs.lag.AfterOff,
+				Forecast: zs.lag.Forecast(zs.lastEnd)},
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })

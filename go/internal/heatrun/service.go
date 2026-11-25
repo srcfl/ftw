@@ -122,6 +122,13 @@ type ZonePlan struct {
 	Cost        float64  `json:"cost"`
 	Baseline    float64  `json:"baseline_cost"`
 	ExcursionKh float64  `json:"band_excursion_kh"`
+	// RoomC is the room the zone heats, when it has a least temperature.
+	RoomC *float64 `json:"room_c,omitempty"`
+	// Checked is true when the candidate twin judged the plan. MarginK is
+	// what it added to the limit, ShortfallK what it still foresees below.
+	Checked    bool    `json:"checked"`
+	MarginK    float64 `json:"check_margin_k,omitempty"`
+	ShortfallK float64 `json:"check_shortfall_k,omitempty"`
 	// Write is what was done with the control this tick.
 	Write string `json:"write"`
 	// Written is true while Core holds the zone's control and writes the
@@ -392,7 +399,8 @@ func (s *Service) tickLocked(ctx context.Context) {
 			zones[i] = zp
 			continue
 		}
-		plan, err := heatplan.Propose(*req)
+		loss := sharedGain(zc, price)
+		plan, err := propose(req, twins[zc.Sensor].Candidate.Forecast, start, loss, &zp)
 		if err != nil {
 			zp.Reason = err.Error()
 			zones[i] = zp
@@ -615,6 +623,20 @@ func (s *Service) request(zc config.HeatZone, twins map[string]thermaltwin.ZoneS
 			}
 		}
 		z = zc.PeakRelief.Apply(z, price, SlotH)
+	}
+
+	// Last, so that neither the day's price nor a peak moves the zone past
+	// what keeps the room warm.
+	if z, err = s.guardRoom(zc, z, now, zp); err != nil {
+		return nil, err
+	}
+	for k, kPerH := range sharedGain(zc, price) {
+		if kPerH > 0 {
+			if z.DisturbanceK == nil {
+				z.DisturbanceK = make([]float64, n)
+			}
+			z.DisturbanceK[k] -= kPerH * SlotH
+		}
 	}
 
 	act, neutral, err := s.actuator(zc)
