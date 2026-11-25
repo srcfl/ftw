@@ -1,0 +1,226 @@
+package thermaltwin
+
+import (
+	"math"
+
+	"github.com/srcfl/ftw/go/internal/modelstate"
+)
+
+// Lagged is a candidate form of the twin, run beside it and compared with
+// it. The twin lets heat warm the zone in the window it is delivered. A
+// water-heated floor answers about half an hour late, then settles as the
+// heat spreads through the slab, so this form also sees the heat input of
+// the windows before.
+//
+// It is measured only. It has no trust, no physical parameters and no reader
+// but the API: the planner's zone has one time constant and one capacity,
+// which this form cannot be reduced to.
+type Lagged struct {
+	Theta [laggedDim]float64            `json:"theta"`
+	P     [laggedDim][laggedDim]float64 `json:"p"`
+
+	// History is the heat input of the latest contiguous windows, newest
+	// first, at most lagWindows of them.
+	History []float64       `json:"history,omitempty"`
+	Pending []laggedPending `json:"pending,omitempty"`
+
+	Samples     int64  `json:"samples"`
+	PowerSource string `json:"power_source,omitempty"`
+	Boundary    string `json:"boundary,omitempty"`
+
+	All LaggedScore `json:"all"`
+	// AfterOff scores the stretches a dear price would ask for: heat was
+	// on, then off throughout.
+	AfterOff LaggedScore `json:"after_off"`
+}
+
+// LaggedScore compares the two forms over the same three-hour stretches.
+// Signed errors are prediction minus measurement: above zero is a zone that
+// got colder than predicted. Means cover the last week of evaluations.
+type LaggedScore struct {
+	Evaluations     int64   `json:"evaluations"`
+	MAEK            float64 `json:"mae_3h_k"`
+	BiasK           float64 `json:"bias_3h_k"`
+	TwinMAEK        float64 `json:"twin_mae_3h_k"`
+	TwinBiasK       float64 `json:"twin_bias_3h_k"`
+	PersistenceMAEK float64 `json:"persistence_mae_3h_k"`
+}
+
+type laggedPending struct {
+	TInStartC float64             `json:"t_in_start_c"`
+	TInEndC   float64             `json:"t_in_end_c"`
+	TOutC     float64             `json:"t_out_c"`
+	DurationH float64             `json:"duration_h"`
+	PowerKW   float64             `json:"power_kw"`
+	LagsKW    [lagWindows]float64 `json:"lags_kw"`
+	Theta     [laggedDim]float64  `json:"theta"`
+}
+
+const (
+	lagWindows = 6 // three hours of earlier heat
+	laggedDim  = 3 + lagWindows
+
+	lagPriorVar = 1.0
+	// Heat is off below offKW. It was on before when its mean over the
+	// preceding wasOnWindows reached heatVariedMinKW.
+	offKW        = 0.03
+	wasOnWindows = 3
+)
+
+// NewLagged returns a candidate at the twin's prior, with no lagged effect.
+func NewLagged(boundary string) *Lagged {
+	base := NewFor(boundary)
+	l := &Lagged{Boundary: boundary}
+	copy(l.Theta[:3], base.Theta[:])
+	for i := range l.P {
+		if i < 3 {
+			l.P[i][i] = base.P[i][i]
+		} else {
+			l.P[i][i] = lagPriorVar
+		}
+	}
+	return l
+}
+
+func laggedRegressor(tInC, tOutC, powerKW float64, lags [lagWindows]float64) [laggedDim]float64 {
+	var x [laggedDim]float64
+	base := regressor(tInC, tOutC, powerKW)
+	copy(x[:3], base[:])
+	copy(x[3:], lags[:])
+	return x
+}
+
+// Observe learns from the window the twin just learned from. twinErrK is the
+// twin's signed error over the stretch ending here, if it judged one. A
+// window the twin rejected must be reported with Break instead.
+func (l *Lagged) Observe(s Sample, twinErrK float64, twinJudged bool) {
+	if !s.Contiguous {
+		l.Break()
+	}
+	if len(l.History) == lagWindows {
+		var lags [lagWindows]float64
+		copy(lags[:], l.History)
+		l.Pending = append(l.Pending, laggedPending{
+			TInStartC: s.TInStartC, TInEndC: s.TInEndC, TOutC: s.TOutC,
+			DurationH: s.durationH(), PowerKW: s.PowerKW, LagsKW: lags, Theta: l.Theta,
+		})
+		if len(l.Pending) >= EvalHorizonWindows {
+			if twinJudged {
+				l.evaluate(twinErrK)
+			}
+			l.Pending = l.Pending[1:]
+		}
+		l.update(laggedRegressor(s.TInStartC, s.TOutC, s.PowerKW, lags),
+			(s.TInEndC-s.TInStartC)/s.durationH())
+		l.Samples++
+	}
+	l.History = append([]float64{s.PowerKW}, l.History...)
+	if len(l.History) > lagWindows {
+		l.History = l.History[:lagWindows]
+	}
+}
+
+// Break ends the contiguous run: what came before is no longer the heat of
+// the hours before.
+func (l *Lagged) Break() { l.History, l.Pending = nil, nil }
+
+func (l *Lagged) evaluate(twinErrK float64) {
+	first := l.Pending[0]
+	temp := first.TInStartC
+	for i, w := range l.Pending {
+		if i > 0 {
+			prev := l.Pending[i-1]
+			if gapH := windowH - prev.DurationH; gapH > 0 {
+				temp += gapH * dotLagged(first.Theta, laggedRegressor(temp, prev.TOutC, prev.PowerKW, prev.LagsKW))
+			}
+		}
+		temp += w.DurationH * dotLagged(first.Theta, laggedRegressor(temp, w.TOutC, w.PowerKW, w.LagsKW))
+	}
+	measured := l.Pending[len(l.Pending)-1].TInEndC
+	errK := temp - measured
+	if math.IsNaN(errK) || math.IsInf(errK, 0) {
+		return
+	}
+	persistenceK := math.Abs(first.TInStartC - measured)
+	l.All.add(errK, twinErrK, persistenceK)
+
+	var before, peak float64
+	for _, p := range first.LagsKW[:wasOnWindows] {
+		before += p / wasOnWindows
+	}
+	for _, w := range l.Pending {
+		peak = math.Max(peak, w.PowerKW)
+	}
+	if peak < offKW && before >= heatVariedMinKW {
+		l.AfterOff.add(errK, twinErrK, persistenceK)
+	}
+}
+
+func (c *LaggedScore) add(errK, twinErrK, persistenceK float64) {
+	c.Evaluations++
+	n := math.Min(float64(c.Evaluations), skillMemory)
+	for _, m := range []struct {
+		mean *float64
+		v    float64
+	}{
+		{&c.MAEK, math.Abs(errK)}, {&c.BiasK, errK},
+		{&c.TwinMAEK, math.Abs(twinErrK)}, {&c.TwinBiasK, twinErrK},
+		{&c.PersistenceMAEK, persistenceK},
+	} {
+		*m.mean += (m.v - *m.mean) / n
+	}
+}
+
+// update is the twin's recursive-least-squares step in more dimensions.
+func (l *Lagged) update(x [laggedDim]float64, y float64) {
+	var px, k [laggedDim]float64
+	for i := range px {
+		for j := range x {
+			px[i] += l.P[i][j] * x[j]
+		}
+	}
+	denom := lambda + dotLagged(x, px)
+	if !(denom > 0) || math.IsInf(denom, 0) {
+		return
+	}
+	errY := y - dotLagged(l.Theta, x)
+	next, nextP := l.Theta, l.P
+	for i := range next {
+		k[i] = px[i] / denom
+		next[i] += k[i] * errY
+		if math.IsNaN(next[i]) || math.IsInf(next[i], 0) {
+			return
+		}
+	}
+	for i := range nextP {
+		for j := range nextP {
+			nextP[i][j] = (l.P[i][j] - k[i]*px[j]) / lambda
+		}
+	}
+	for i := range nextP {
+		for j := i + 1; j < laggedDim; j++ {
+			m := (nextP[i][j] + nextP[j][i]) / 2
+			nextP[i][j], nextP[j][i] = m, m
+		}
+		if nextP[i][i] > 1e3 {
+			return
+		}
+	}
+	l.Theta, l.P = next, nextP
+}
+
+func dotLagged(a, b [laggedDim]float64) float64 {
+	var sum float64
+	for i := range a {
+		sum += a[i] * b[i]
+	}
+	return sum
+}
+
+// LaggedFeatureHash fingerprints the candidate's form, apart from the twin's:
+// changing one must not restart the other.
+func LaggedFeatureHash() string {
+	x := laggedRegressor(20, -5, 2, [lagWindows]float64{1, 2, 3, 4, 5, 6})
+	probe := append(x[:], windowH, lambda, EvalHorizonWindows, skillMemory, lagPriorVar, offKW, wasOnWindows)
+	return modelstate.Fingerprint("thermaltwin lagged: twin plus heat input of the windows before", probe)
+}

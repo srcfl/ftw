@@ -145,6 +145,11 @@ type Twin struct {
 	Boundary string `json:"boundary,omitempty"`
 
 	Pending []pending `json:"pending,omitempty"`
+
+	// The signed error of the stretch the latest window ended, for the
+	// candidate to be compared on. Not state.
+	lastErrK   float64
+	lastJudged bool
 }
 
 // New returns a twin at its prior: τ = 50 h, 20 kWh/K, no unexplained gain.
@@ -173,6 +178,7 @@ func NewFor(boundary string) *Twin {
 // a window no physical zone produces: a sensor glitch, an open window, a
 // missing input.
 func (t *Twin) Observe(s Sample) bool {
+	t.lastErrK, t.lastJudged = 0, false
 	if !plausible(s) {
 		t.Rejected++
 		t.Pending = nil
@@ -298,6 +304,7 @@ func (t *Twin) evaluate() {
 	if math.IsNaN(errK) || math.IsInf(errK, 0) {
 		return
 	}
+	t.lastErrK, t.lastJudged = temp-measured, true
 	persistenceK := math.Abs(first.TInStartC - measured)
 	minKW, maxKW := first.PowerKW, first.PowerKW
 	for _, w := range t.Pending {
