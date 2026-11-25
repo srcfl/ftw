@@ -98,7 +98,7 @@ func propose(req *heatplan.Request, f *thermaltwin.LaggedForecast, start time.Ti
 		zp.Checked = true
 		short := 0.0
 		for k, t := range temps {
-			short = math.Max(short, limit[k]-t)
+			short = math.Max(short, limit[k]-(t-f.WarmBiasK))
 		}
 		zp.ShortfallK, zp.MarginK = short, margin
 		if short <= checkSlackK || round == checkRounds {

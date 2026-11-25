@@ -4,12 +4,12 @@
 //
 // It is shadow first. With heat.write off, the default, it plans every slot,
 // shows the plan and what it would save, and writes nothing. With it on, a
-// zone is written only when all of these hold: its twin is trusted, its
-// control is declared as a space heat setpoint or curve offset, the value is
-// one declared step from the device's default unless the device keeps a hold
-// of its own, the plans of every zone together pass the owner's least
-// saving, and no one else holds the driver. Anything else
-// hands the device back to its own default, so a fault ends in the device
+// zone is written only when all of these hold: the candidate twin is trusted
+// and has checked the plan, its control is declared as a space heat setpoint
+// or curve offset, the value is one declared step from the device's default
+// unless the device keeps a hold of its own, the plans of every zone together
+// pass the owner's least saving, and no one else holds the driver. Anything
+// else hands the device back to its own default, so a fault ends in the device
 // running itself.
 package heatrun
 
@@ -765,8 +765,12 @@ func (s *Service) write(ctx context.Context, cfg *config.Heat, zc config.HeatZon
 	switch {
 	case !zp.Planned || zp.Value == nil:
 		return decline("not planned")
-	case twins[zc.Sensor].Status != thermaltwin.StatusTrusted:
+	case twins[zc.Sensor].Candidate.Status != thermaltwin.StatusTrusted:
 		return decline("twin not trusted")
+	case !zp.Checked:
+		return decline("plan not checked against the trusted twin")
+	case zp.ShortfallK > checkSlackK:
+		return decline("the trusted twin foresees a limit passed")
 	case !gateOpen:
 		return decline("below the least saving")
 	case s.in.SiteFresh == nil || !s.in.SiteFresh():

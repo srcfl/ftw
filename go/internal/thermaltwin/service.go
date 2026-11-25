@@ -486,6 +486,7 @@ type ZoneStatus struct {
 
 // CandidateStatus is the lagged candidate beside the twin.
 type CandidateStatus struct {
+	Status   Status      `json:"status"`
 	Samples  int64       `json:"samples"`
 	All      LaggedScore `json:"all"`
 	AfterOff LaggedScore `json:"after_off"`
@@ -514,7 +515,7 @@ func (s *Service) Snapshot() []ZoneStatus {
 			PersistenceMAE3hK: zs.twin.PersistenceMAE3hK,
 			HeatVariedShare:   zs.twin.HeatVariedShare,
 
-			Candidate: CandidateStatus{Samples: zs.lag.Samples, All: zs.lag.All, AfterOff: zs.lag.AfterOff,
+			Candidate: CandidateStatus{Status: zs.lag.Status(), Samples: zs.lag.Samples, All: zs.lag.All, AfterOff: zs.lag.AfterOff,
 				Forecast: zs.lag.Forecast(zs.lastEnd)},
 		})
 	}

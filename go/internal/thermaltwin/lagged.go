@@ -13,9 +13,8 @@ import (
 // heat spreads through the slab, so this form also sees the heat input of
 // the windows before.
 //
-// It is measured only. It has no trust, no physical parameters and no reader
-// but the API: the planner's zone has one time constant and one capacity,
-// which this form cannot be reduced to.
+// The planner does not plan with it: its zone has one time constant and one
+// capacity, which this form cannot be reduced to. It checks the plan.
 type Lagged struct {
 	Theta [laggedDim]float64            `json:"theta"`
 	P     [laggedDim][laggedDim]float64 `json:"p"`
@@ -26,6 +25,7 @@ type Lagged struct {
 	Pending []laggedPending `json:"pending,omitempty"`
 
 	Samples     int64  `json:"samples"`
+	WasTrusted  bool   `json:"was_trusted"`
 	PowerSource string `json:"power_source,omitempty"`
 	Boundary    string `json:"boundary,omitempty"`
 
@@ -45,6 +45,10 @@ type LaggedScore struct {
 	TwinMAEK        float64 `json:"twin_mae_3h_k"`
 	TwinBiasK       float64 `json:"twin_bias_3h_k"`
 	PersistenceMAEK float64 `json:"persistence_mae_3h_k"`
+	// WarmMissShare is how often the zone ended more than warmMissK colder
+	// than predicted: the miss that leaves a floor cold.
+	WarmMissShare   float64 `json:"warm_miss_share"`
+	HeatVariedShare float64 `json:"heat_varied_share"`
 }
 
 type laggedPending struct {
@@ -66,6 +70,14 @@ const (
 	// preceding wasOnWindows reached heatVariedMinKW.
 	offKW        = 0.03
 	wasOnWindows = 3
+
+	// A floor more than warmMissK colder than predicted is a miss, and at
+	// most maxWarmMissShare of the week's stretches may be one. A trusted
+	// candidate keeps its standing a little past both limits.
+	warmMissK          = 0.5
+	maxWarmMissShare   = 0.10
+	driftSkill         = 0.9
+	driftWarmMissShare = 0.15
 )
 
 // NewLagged returns a candidate at the twin's prior, with no lagged effect.
@@ -115,6 +127,7 @@ func (l *Lagged) Observe(s Sample, twinErrK float64, twinJudged bool) {
 			(s.TInEndC-s.TInStartC)/s.durationH())
 		l.Samples++
 	}
+	_ = l.Status() // records a first trust, so later error reads as drift
 	l.History = append([]float64{s.PowerKW}, l.History...)
 	if len(l.History) > lagWindows {
 		l.History = l.History[:lagWindows]
@@ -128,14 +141,23 @@ func (l *Lagged) Break() { l.History, l.Pending = nil, nil }
 func (l *Lagged) evaluate(twinErrK float64) {
 	first := l.Pending[0]
 	temp := first.TInStartC
+	step := func(h float64, w laggedPending) {
+		// A plan knows the outdoor forecast but not how the room will move,
+		// and takes it as it is now. It is judged the same way.
+		boundary := w.TOutC
+		if l.Boundary != "" {
+			boundary = first.TOutC
+		}
+		temp += h * dotLagged(first.Theta, laggedRegressor(temp, boundary, w.PowerKW, w.LagsKW))
+	}
 	for i, w := range l.Pending {
 		if i > 0 {
 			prev := l.Pending[i-1]
 			if gapH := windowH - prev.DurationH; gapH > 0 {
-				temp += gapH * dotLagged(first.Theta, laggedRegressor(temp, prev.TOutC, prev.PowerKW, prev.LagsKW))
+				step(gapH, prev)
 			}
 		}
-		temp += w.DurationH * dotLagged(first.Theta, laggedRegressor(temp, w.TOutC, w.PowerKW, w.LagsKW))
+		step(w.DurationH, w)
 	}
 	measured := l.Pending[len(l.Pending)-1].TInEndC
 	errK := temp - measured
@@ -143,21 +165,22 @@ func (l *Lagged) evaluate(twinErrK float64) {
 		return
 	}
 	persistenceK := math.Abs(first.TInStartC - measured)
-	l.All.add(errK, twinErrK, persistenceK)
-
 	var before, peak float64
+	low := math.Inf(1)
 	for _, p := range first.LagsKW[:wasOnWindows] {
 		before += p / wasOnWindows
 	}
 	for _, w := range l.Pending {
-		peak = math.Max(peak, w.PowerKW)
+		peak, low = math.Max(peak, w.PowerKW), math.Min(low, w.PowerKW)
 	}
+	varied := peak >= heatVariedMinKW && low <= heatVariedRatio*peak
+	l.All.add(errK, twinErrK, persistenceK, varied)
 	if peak < offKW && before >= heatVariedMinKW {
-		l.AfterOff.add(errK, twinErrK, persistenceK)
+		l.AfterOff.add(errK, twinErrK, persistenceK, varied)
 	}
 }
 
-func (c *LaggedScore) add(errK, twinErrK, persistenceK float64) {
+func (c *LaggedScore) add(errK, twinErrK, persistenceK float64, varied bool) {
 	c.Evaluations++
 	n := math.Min(float64(c.Evaluations), skillMemory)
 	for _, m := range []struct {
@@ -167,9 +190,41 @@ func (c *LaggedScore) add(errK, twinErrK, persistenceK float64) {
 		{&c.MAEK, math.Abs(errK)}, {&c.BiasK, errK},
 		{&c.TwinMAEK, math.Abs(twinErrK)}, {&c.TwinBiasK, twinErrK},
 		{&c.PersistenceMAEK, persistenceK},
+		{&c.WarmMissShare, share(errK > warmMissK)}, {&c.HeatVariedShare, share(varied)},
 	} {
 		*m.mean += (m.v - *m.mean) / n
 	}
+}
+
+func share(b bool) float64 {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// Status is the candidate's standing. It is held to a share of "no change"
+// and to how often a floor ends colder than predicted, not to one error in
+// kelvin: a bathroom floor moves a kelvin in three hours and a house a tenth.
+// Both are means over a week, so a lucky half day earns nothing.
+func (l *Lagged) Status() Status {
+	if l.Samples < minSamplesForTrust || l.All.Evaluations < minEvaluationsForTrust ||
+		l.AfterOff.Evaluations < minAfterOffForForecast {
+		return StatusLearning
+	}
+	a := l.All
+	skill, missed := skillVsPersistence, maxWarmMissShare
+	if l.WasTrusted {
+		skill, missed = driftSkill, driftWarmMissShare
+	}
+	if a.MAEK <= skill*a.PersistenceMAEK && a.WarmMissShare <= missed && a.HeatVariedShare >= minHeatVariedShare {
+		l.WasTrusted = true
+		return StatusTrusted
+	}
+	if l.WasTrusted {
+		return StatusDrifting
+	}
+	return StatusUnproven
 }
 
 // update is the twin's recursive-least-squares step in more dimensions.
@@ -193,18 +248,23 @@ func (l *Lagged) update(x [laggedDim]float64, y float64) {
 			return
 		}
 	}
+	forget := lambda
+	for i := range nextP {
+		// A direction with no input, such as heat in summer, would grow
+		// without bound: stop forgetting there, and keep learning the rest.
+		if (l.P[i][i]-k[i]*px[i])/lambda > maxCovariance {
+			forget = 1
+		}
+	}
 	for i := range nextP {
 		for j := range nextP {
-			nextP[i][j] = (l.P[i][j] - k[i]*px[j]) / lambda
+			nextP[i][j] = (l.P[i][j] - k[i]*px[j]) / forget
 		}
 	}
 	for i := range nextP {
 		for j := i + 1; j < laggedDim; j++ {
 			m := (nextP[i][j] + nextP[j][i]) / 2
 			nextP[i][j], nextP[j][i] = m, m
-		}
-		if nextP[i][i] > 1e3 {
-			return
 		}
 	}
 	l.Theta, l.P = next, nextP
@@ -222,7 +282,7 @@ func dotLagged(a, b [laggedDim]float64) float64 {
 // changing one must not restart the other.
 func LaggedFeatureHash() string {
 	x := laggedRegressor(20, -5, 2, [lagWindows]float64{1, 2, 3, 4, 5, 6})
-	probe := append(x[:], windowH, lambda, EvalHorizonWindows, skillMemory, lagPriorVar, offKW, wasOnWindows)
+	probe := append(x[:], windowH, lambda, EvalHorizonWindows, skillMemory, lagPriorVar, offKW, wasOnWindows, warmMissK)
 	return modelstate.Fingerprint("thermaltwin lagged: twin plus heat input of the windows before", probe)
 }
 
@@ -233,6 +293,9 @@ type LaggedForecast struct {
 	// heat of the windows up to end, newest first.
 	heat []float64
 	end  time.Time
+	// WarmBiasK is how much colder than predicted the zone has ended on
+	// average after heat went off, never below zero.
+	WarmBiasK float64
 }
 
 const minAfterOffForForecast = 10
@@ -242,13 +305,14 @@ const minAfterOffForForecast = 10
 // where heat had just gone off, and clearly better than "no change". end is
 // the end of the newest window it learned.
 func (l *Lagged) Forecast(end time.Time) *LaggedForecast {
-	if len(l.History) < lagWindows || l.All.Evaluations < minEvaluationsForTrust ||
+	if len(l.History) < lagWindows || l.Status() == StatusDrifting || l.All.Evaluations < minEvaluationsForTrust ||
 		l.AfterOff.Evaluations < minAfterOffForForecast ||
 		l.All.MAEK >= l.All.TwinMAEK || l.AfterOff.MAEK >= l.AfterOff.TwinMAEK ||
 		l.All.MAEK > skillVsPersistence*l.All.PersistenceMAEK {
 		return nil
 	}
-	return &LaggedForecast{theta: l.Theta, heat: append([]float64(nil), l.History...), end: end}
+	return &LaggedForecast{theta: l.Theta, heat: append([]float64(nil), l.History...), end: end,
+		WarmBiasK: math.Max(0, l.AfterOff.BiasK)}
 }
 
 // Temps is the zone at the end of each slot, from startC at start, under a

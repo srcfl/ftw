@@ -126,3 +126,74 @@ func TestServiceKeepsTheCandidateApart(t *testing.T) {
 		t.Errorf("%s left behind by a zone no longer declared", key)
 	}
 }
+
+func provenLagged() *Lagged {
+	l := NewLagged("z/room")
+	l.Samples = minSamplesForTrust
+	l.History = make([]float64, lagWindows)
+	l.All = LaggedScore{Evaluations: 100, MAEK: 0.4, TwinMAEK: 0.5, PersistenceMAEK: 0.9, WarmMissShare: 0.05, HeatVariedShare: 0.5}
+	l.AfterOff = LaggedScore{Evaluations: 20, MAEK: 0.4, TwinMAEK: 0.6}
+	return l
+}
+
+func TestLaggedTrustFollowsTheZone(t *testing.T) {
+	if got := provenLagged().Status(); got != StatusTrusted {
+		t.Errorf("a lively floor at half of no-change = %s", got)
+	}
+	cold := provenLagged()
+	cold.All.WarmMissShare = 0.11
+	if got := cold.Status(); got != StatusUnproven {
+		t.Errorf("colder than predicted too often = %s", got)
+	}
+	still := provenLagged()
+	still.All.MAEK, still.All.PersistenceMAEK = 0.13, 0.12
+	if got := still.Status(); got != StatusUnproven {
+		t.Errorf("no better than no change = %s", got)
+	}
+	l := provenLagged()
+	l.Status()
+	l.All.WarmMissShare = 0.12
+	if got := l.Status(); got != StatusTrusted {
+		t.Errorf("just past the limit after trust = %s", got)
+	}
+	l.All.WarmMissShare = 0.2
+	if got := l.Status(); got != StatusDrifting || l.Forecast(time.Now()) != nil {
+		t.Errorf("far past the limit = %s, or still forecasts", got)
+	}
+	few := provenLagged()
+	few.AfterOff.Evaluations = 3
+	if got := few.Status(); got != StatusLearning {
+		t.Errorf("hardly ever off = %s", got)
+	}
+}
+
+// Half a year without heat must not stop either form learning the loss.
+func TestLongSummerDoesNotFreezeLearning(t *testing.T) {
+	twin, lag := NewFor("z/room"), NewLagged("z/room")
+	observe := feedBoth(twin, lag)
+	for i := 0; i < 180*48; i++ {
+		in := 22 + math.Sin(float64(i)/7)
+		observe(Sample{TInStartC: in, TInEndC: in - 0.1, TOutC: 20, Contiguous: i > 0})
+	}
+	for i := range twin.P {
+		if twin.P[i][i] > 1.01*maxCovariance {
+			t.Errorf("twin covariance %d = %v", i, twin.P[i][i])
+		}
+	}
+	for i := range lag.P {
+		if lag.P[i][i] > 1.01*maxCovariance {
+			t.Errorf("candidate covariance %d = %v", i, lag.P[i][i])
+		}
+	}
+	before, beforeLag := twin.Theta, lag.Theta
+	for i := 0; i < 96; i++ {
+		in := 22 + math.Sin(float64(i)/7)
+		observe(Sample{TInStartC: in, TInEndC: in - 0.4, TOutC: 20, Contiguous: true})
+	}
+	if math.Abs(twin.Theta[2]-before[2]) < 1e-3 && math.Abs(twin.Theta[0]-before[0]) < 1e-3 {
+		t.Error("twin frozen")
+	}
+	if math.Abs(lag.Theta[2]-beforeLag[2]) < 1e-3 && math.Abs(lag.Theta[0]-beforeLag[0]) < 1e-3 {
+		t.Error("candidate frozen")
+	}
+}

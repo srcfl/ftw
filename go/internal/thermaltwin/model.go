@@ -44,6 +44,10 @@ const (
 	// Forgetting factor. A half-life of about 350 windows, a week, follows
 	// the season without losing a cold snap within days.
 	lambda = 0.998
+
+	// An unbounded covariance is how RLS with forgetting blows up during a
+	// long stretch of identical inputs.
+	maxCovariance = 1e3
 )
 
 // Proposed thresholds, ADR 0012. Not used for control by anything yet.
@@ -260,21 +264,25 @@ func (t *Twin) update(x [3]float64, y float64) {
 	for i := 0; i < 3; i++ {
 		next[i] += k[i] * errY
 	}
+	// A direction with no input, such as heat in summer, would grow without
+	// bound: stop forgetting there, and keep learning the rest.
+	forget := lambda
+	for i := 0; i < 3; i++ {
+		if (t.P[i][i]-k[i]*px[i])/lambda > maxCovariance {
+			forget = 1
+		}
+	}
 	var nextP [3][3]float64
 	for i := 0; i < 3; i++ {
 		for j := 0; j < 3; j++ {
-			nextP[i][j] = (t.P[i][j] - k[i]*px[j]) / lambda
+			nextP[i][j] = (t.P[i][j] - k[i]*px[j]) / forget
 		}
 	}
-	// Keep P symmetric and bounded; an unbounded covariance is how RLS with
-	// forgetting blows up during a long stretch of identical inputs.
+	// Keep P symmetric.
 	for i := 0; i < 3; i++ {
 		for j := i + 1; j < 3; j++ {
 			m := (nextP[i][j] + nextP[j][i]) / 2
 			nextP[i][j], nextP[j][i] = m, m
-		}
-		if nextP[i][i] > 1e3 {
-			return
 		}
 	}
 	if !finiteVec(next) {
