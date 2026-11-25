@@ -28,8 +28,9 @@ func lateFloor(windows int, observe func(Sample)) {
 
 func feedBoth(twin *Twin, lag *Lagged) func(Sample) {
 	return func(s Sample) {
+		before := twin.Theta
 		if twin.Observe(s) {
-			lag.Observe(s, twin.lastErrK, twin.lastJudged)
+			lag.Observe(s, before, twin.lastErrK, twin.lastJudged)
 		} else {
 			lag.Break()
 		}
@@ -59,7 +60,7 @@ func TestLaggedScoresAStretchAfterHeatWentOff(t *testing.T) {
 		if p == 0 {
 			next -= 0.2
 		}
-		lag.Observe(Sample{TInStartC: temp, TInEndC: next, TOutC: 21, PowerKW: p, Contiguous: i > 0}, 0.4, i >= 5)
+		lag.Observe(Sample{TInStartC: temp, TInEndC: next, TOutC: 21, PowerKW: p, Contiguous: i > 0}, [3]float64{}, 0.4, i >= 5)
 		temp = next
 	}
 	// Stretches starting at windows 12, 13 and 14 had a mean of 0.6, 0.4 and
@@ -195,5 +196,52 @@ func TestLongSummerDoesNotFreezeLearning(t *testing.T) {
 	}
 	if math.Abs(lag.Theta[2]-beforeLag[2]) < 1e-3 && math.Abs(lag.Theta[0]-beforeLag[0]) < 1e-3 {
 		t.Error("candidate frozen")
+	}
+}
+
+// slowHouse hardly moves in three hours; heat alternates every six hours.
+func slowHouse(windows int, observe func(Sample)) {
+	temp := 21.0
+	for i := 0; i < windows; i++ {
+		p := 2.0
+		if (i/12)%2 == 0 {
+			p = 6
+		}
+		out := 3 * math.Sin(float64(i)/29)
+		start := temp
+		temp += windowH * ((out-temp)/100 + p/20)
+		observe(Sample{TInStartC: start, TInEndC: temp, TOutC: out, PowerKW: p, Contiguous: i > 0})
+	}
+}
+
+func TestASlowHouseIsJudgedOverTwelveHours(t *testing.T) {
+	twin, lag := NewFor(""), NewLagged("")
+	slowHouse(14*48, feedBoth(twin, lag))
+	if lag.Long.Evaluations < 500 {
+		t.Fatalf("long evaluations = %d", lag.Long.Evaluations)
+	}
+	if got := lag.Status(); got != StatusTrusted {
+		t.Errorf("status = %s, long = %+v", got, lag.Long)
+	}
+	// The three-hour score must not decide it, either way.
+	lag.All.MAEK, lag.All.PersistenceMAEK = 1, 0.1
+	if got := lag.Status(); got != StatusTrusted {
+		t.Errorf("a poor three-hour score gave %s", got)
+	}
+	lag.Long.MAEK = 2 * lag.Long.PersistenceMAEK
+	if got := lag.Status(); got == StatusTrusted {
+		t.Error("a poor twelve-hour score is still trusted")
+	}
+	lag.Break()
+	if lag.LongPending != nil {
+		t.Error("a gap kept the long stretch")
+	}
+}
+
+func TestAFloorIsNotJudgedOverTwelveHours(t *testing.T) {
+	twin, lag := NewFor("z/room"), NewLagged("z/room")
+	lateFloor(200, feedBoth(twin, lag))
+	if lag.Long.Evaluations != 0 || lag.LongPending != nil {
+		t.Errorf("floor kept a long score: %+v", lag.Long)
 	}
 }

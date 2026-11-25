@@ -33,6 +33,13 @@ type Lagged struct {
 	// AfterOff scores the stretches a dear price would ask for: heat was
 	// on, then off throughout.
 	AfterOff LaggedScore `json:"after_off"`
+
+	// Long is the candidate's standing over twelve hours, kept only for a
+	// zone that loses heat to outdoors. A house on always-open loops moves a
+	// tenth of a kelvin in three hours, the sensor's own step, so nothing can
+	// beat "no change" there.
+	Long        LaggedScore     `json:"long"`
+	LongPending []laggedPending `json:"long_pending,omitempty"`
 }
 
 // LaggedScore compares the two forms over the same three-hour stretches.
@@ -59,9 +66,15 @@ type laggedPending struct {
 	PowerKW   float64             `json:"power_kw"`
 	LagsKW    [lagWindows]float64 `json:"lags_kw"`
 	Theta     [laggedDim]float64  `json:"theta"`
+	// TwinTheta is the twin when the stretch began; long stretches only.
+	TwinTheta [3]float64 `json:"twin_theta,omitempty"`
 }
 
 const (
+	// longHorizonWindows is twelve hours: long enough for a house to move
+	// more than its sensor's step, short enough for a week to hold many.
+	longHorizonWindows = 24
+
 	lagWindows = 6 // three hours of earlier heat
 	laggedDim  = 3 + lagWindows
 
@@ -106,7 +119,9 @@ func laggedRegressor(tInC, tOutC, powerKW float64, lags [lagWindows]float64) [la
 // Observe learns from the window the twin just learned from. twinErrK is the
 // twin's signed error over the stretch ending here, if it judged one. A
 // window the twin rejected must be reported with Break instead.
-func (l *Lagged) Observe(s Sample, twinErrK float64, twinJudged bool) {
+//
+// twinTheta is the twin's parameters before it learned from the window.
+func (l *Lagged) Observe(s Sample, twinTheta [3]float64, twinErrK float64, twinJudged bool) {
 	if !s.Contiguous {
 		l.Break()
 	}
@@ -123,6 +138,17 @@ func (l *Lagged) Observe(s Sample, twinErrK float64, twinJudged bool) {
 			}
 			l.Pending = l.Pending[1:]
 		}
+		if l.slow() {
+			l.LongPending = append(l.LongPending, laggedPending{
+				TInStartC: s.TInStartC, TInEndC: s.TInEndC, TOutC: s.TOutC,
+				DurationH: s.durationH(), PowerKW: s.PowerKW, LagsKW: lags,
+				Theta: l.Theta, TwinTheta: twinTheta,
+			})
+			if len(l.LongPending) >= longHorizonWindows {
+				l.evaluateLong()
+				l.LongPending = l.LongPending[1:]
+			}
+		}
 		l.update(laggedRegressor(s.TInStartC, s.TOutC, s.PowerKW, lags),
 			(s.TInEndC-s.TInStartC)/s.durationH())
 		l.Samples++
@@ -136,31 +162,63 @@ func (l *Lagged) Observe(s Sample, twinErrK float64, twinJudged bool) {
 
 // Break ends the contiguous run: what came before is no longer the heat of
 // the hours before.
-func (l *Lagged) Break() { l.History, l.Pending = nil, nil }
+func (l *Lagged) Break() { l.History, l.Pending, l.LongPending = nil, nil, nil }
+
+// slow is whether the zone is judged over twelve hours: it loses heat to
+// outdoors, as a whole house does, rather than to the room above a floor.
+func (l *Lagged) slow() bool { return l.Boundary == "" }
+
+// evaluateLong scores both forms over the long stretch, each from the
+// parameters it had when the stretch began.
+func (l *Lagged) evaluateLong() {
+	first := l.LongPending[0]
+	measured := l.LongPending[len(l.LongPending)-1].TInEndC
+	errK := simulate(l.LongPending, func(t float64, w laggedPending) float64 {
+		return dotLagged(first.Theta, laggedRegressor(t, w.TOutC, w.PowerKW, w.LagsKW))
+	}) - measured
+	twinErrK := simulate(l.LongPending, func(t float64, w laggedPending) float64 {
+		return dot(first.TwinTheta, regressor(t, w.TOutC, w.PowerKW))
+	}) - measured
+	if math.IsNaN(errK) || math.IsInf(errK, 0) || math.IsNaN(twinErrK) || math.IsInf(twinErrK, 0) {
+		return
+	}
+	var peak float64
+	low := math.Inf(1)
+	for _, w := range l.LongPending {
+		peak, low = math.Max(peak, w.PowerKW), math.Min(low, w.PowerKW)
+	}
+	varied := peak >= heatVariedMinKW && low <= heatVariedRatio*peak
+	l.Long.add(errK, twinErrK, math.Abs(first.TInStartC-measured), varied)
+}
+
+// simulate runs a rate over the windows, the gap between two windows on the
+// inputs of the one before.
+func simulate(ws []laggedPending, rate func(tInC float64, w laggedPending) float64) float64 {
+	temp := ws[0].TInStartC
+	for i, w := range ws {
+		if i > 0 {
+			if gapH := windowH - ws[i-1].DurationH; gapH > 0 {
+				temp += gapH * rate(temp, ws[i-1])
+			}
+		}
+		temp += w.DurationH * rate(temp, w)
+	}
+	return temp
+}
 
 func (l *Lagged) evaluate(twinErrK float64) {
 	first := l.Pending[0]
-	temp := first.TInStartC
-	step := func(h float64, w laggedPending) {
+	errK := simulate(l.Pending, func(temp float64, w laggedPending) float64 {
 		// A plan knows the outdoor forecast but not how the room will move,
 		// and takes it as it is now. It is judged the same way.
 		boundary := w.TOutC
 		if l.Boundary != "" {
 			boundary = first.TOutC
 		}
-		temp += h * dotLagged(first.Theta, laggedRegressor(temp, boundary, w.PowerKW, w.LagsKW))
-	}
-	for i, w := range l.Pending {
-		if i > 0 {
-			prev := l.Pending[i-1]
-			if gapH := windowH - prev.DurationH; gapH > 0 {
-				step(gapH, prev)
-			}
-		}
-		step(w.DurationH, w)
-	}
+		return dotLagged(first.Theta, laggedRegressor(temp, boundary, w.PowerKW, w.LagsKW))
+	})
 	measured := l.Pending[len(l.Pending)-1].TInEndC
-	errK := temp - measured
+	errK -= measured
 	if math.IsNaN(errK) || math.IsInf(errK, 0) {
 		return
 	}
@@ -206,13 +264,19 @@ func share(b bool) float64 {
 // Status is the candidate's standing. It is held to a share of "no change"
 // and to how often a floor ends colder than predicted, not to one error in
 // kelvin: a bathroom floor moves a kelvin in three hours and a house a tenth.
-// Both are means over a week, so a lucky half day earns nothing.
+// Both are means over a week, so a lucky half day earns nothing. A slow zone
+// is held to its twelve-hour score, and never has heat off long enough for
+// the after-off one to be asked of it.
 func (l *Lagged) Status() Status {
-	if l.Samples < minSamplesForTrust || l.All.Evaluations < minEvaluationsForTrust ||
-		l.AfterOff.Evaluations < minAfterOffForForecast {
+	a := l.All
+	if l.slow() {
+		a = l.Long
+	} else if l.AfterOff.Evaluations < minAfterOffForForecast {
 		return StatusLearning
 	}
-	a := l.All
+	if l.Samples < minSamplesForTrust || a.Evaluations < minEvaluationsForTrust {
+		return StatusLearning
+	}
 	skill, missed := skillVsPersistence, maxWarmMissShare
 	if l.WasTrusted {
 		skill, missed = driftSkill, driftWarmMissShare
@@ -282,7 +346,7 @@ func dotLagged(a, b [laggedDim]float64) float64 {
 // changing one must not restart the other.
 func LaggedFeatureHash() string {
 	x := laggedRegressor(20, -5, 2, [lagWindows]float64{1, 2, 3, 4, 5, 6})
-	probe := append(x[:], windowH, lambda, EvalHorizonWindows, skillMemory, lagPriorVar, offKW, wasOnWindows, warmMissK)
+	probe := append(x[:], windowH, lambda, EvalHorizonWindows, skillMemory, longHorizonWindows, lagPriorVar, offKW, wasOnWindows, warmMissK)
 	return modelstate.Fingerprint("thermaltwin lagged: twin plus heat input of the windows before", probe)
 }
 

@@ -370,9 +370,10 @@ func (s *Service) closeWindowLocked(zs *zoneState) {
 		DurationH:  endAt.Sub(startAt).Hours(),
 		Contiguous: zs.lastEnd.Equal(zs.start),
 	}
+	before := zs.twin.Theta
 	if zs.twin.Observe(sample) {
 		zs.lastEnd = end
-		zs.lag.Observe(sample, zs.twin.lastErrK, zs.twin.lastJudged)
+		zs.lag.Observe(sample, before, zs.twin.lastErrK, zs.twin.lastJudged)
 	} else {
 		zs.lag.Break()
 	}
@@ -490,6 +491,8 @@ type CandidateStatus struct {
 	Samples  int64       `json:"samples"`
 	All      LaggedScore `json:"all"`
 	AfterOff LaggedScore `json:"after_off"`
+	// Long is over twelve hours, for a zone that loses heat to outdoors.
+	Long LaggedScore `json:"long"`
 	// Forecast is the candidate as it stands; nil until it has shown, over
 	// enough stretches, that it predicts better than the twin.
 	Forecast *LaggedForecast `json:"-"`
@@ -515,7 +518,7 @@ func (s *Service) Snapshot() []ZoneStatus {
 			PersistenceMAE3hK: zs.twin.PersistenceMAE3hK,
 			HeatVariedShare:   zs.twin.HeatVariedShare,
 
-			Candidate: CandidateStatus{Status: zs.lag.Status(), Samples: zs.lag.Samples, All: zs.lag.All, AfterOff: zs.lag.AfterOff,
+			Candidate: CandidateStatus{Status: zs.lag.Status(), Samples: zs.lag.Samples, All: zs.lag.All, AfterOff: zs.lag.AfterOff, Long: zs.lag.Long,
 				Forecast: zs.lag.Forecast(zs.lastEnd)},
 		})
 	}
