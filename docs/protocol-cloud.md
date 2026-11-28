@@ -328,11 +328,22 @@ not repeat them.
 | `seq` | uint | Starts at 1 and rises by 1 per message, per boot, across reconnects |
 | `boot` | bstr, 16 B | Random, drawn at each Core start |
 | `uptimeMs` | uint | Box monotonic time since start, at send |
-| `wallMs` | uint | Box wall time at send. Present only while NTP has synced the box clock |
+| `wallMs` | uint | Box wall time at send. Present only while the box trusts its clock |
 
 Other wall-time fields, such as `readyByMs` and `t0Ms`, come from the box's
 clock. While the box reports `clock: "none"`, the phone shows them as
 unverified.
+
+The box trusts its clock when the kernel says NTP has synchronised it, with
+an error bound under 16 s. A host that never says so, such as a container on
+a NAS or a host that steps its clock, can have its clock confirmed by
+`hello_ok.nowMs` instead: the box's clock was within 16 s of it, with half
+the round trip from `hello` counted as error, and has since moved with the
+box's monotonic clock to within 16 s plus 0.01 % of the time since. Each
+`hello_ok` checks again; one without `nowMs`, or one that disagrees, ends
+the trust. The box keeps the check only until Core stops, and never sets its
+clock from the service. `clock: "ntp"` means the box trusts its clock,
+whichever way.
 
 ## Handshake
 
@@ -354,7 +365,7 @@ with two different values, so neither side's check passes through it.
    | `ekm` | bstr, 32 B | The box's exporter value for this TLS session |
    | `boxNonce` | bstr, 32 B | Random, for the service to sign |
    | `build` | text | Core version |
-   | `clock` | text | `ntp` or `none` |
+   | `clock` | text | `ntp` while the box trusts its clock, else `none`. It tells the state before this connection's `hello_ok`; `hb` tells the state after |
    | `caps` | [text] | The classes this box sends under the grant at connect, `roster` included, and `tun` when the box takes the [tunnel](#tunnel) |
    | `rosterSeq` | uint | The box's current roster number |
    | `grantId` | bstr, 16 B or empty | The grant at connect. Empty while the readable copy is off or a revoke waits for its receipt |
@@ -369,6 +380,7 @@ with two different values, so neither side's check passes through it.
    | `have` | map text→text | Tile id to etag, for the closed tiles the service holds |
    | `rosterSeq` | uint | The roster number the service holds |
    | `statsPolicy` | text, optional | The statistics policy this service is approved to ingest. Missing means no statistics; the box sends none |
+   | `nowMs` | uint, optional | The service's wall time as it signs, in ms. The box checks its own clock against it and never sets its clock from it (see [Common body fields](#common-body-fields)) |
 
    `caps` and `grantId` describe the connection as it starts. The readable
    copy can turn on or off while the link stays up, so the service takes
@@ -609,7 +621,7 @@ The grid ceiling the plan defends is not sent.
 | Field | Type | Meaning |
 |---|---|---|
 | `eventId` | text | Unique per event |
-| `ts` | int, optional | The box's wall time of the event, in ms. Present only while NTP has synced the box clock. It can be earlier than `wallMs` when the event waited for the uplink. The phone dates the alert by the earlier of this and the send time |
+| `ts` | int, optional | The box's wall time of the event, in ms. Present only while the box trusts its clock. It can be earlier than `wallMs` when the event waited for the uplink. The phone dates the alert by the earlier of this and the send time |
 | `kind` | text | A kind from `contract/push-catalogue.yaml` |
 | `severity` | text | As on the box |
 | `args` | map text→(text or int) | The catalogue's placeholders, except names |
@@ -672,8 +684,8 @@ has committed it. Then:
   again, as at connect.
 
 The box reads its ledger at most once per tick, one tile at a time, so a
-reading never waits long behind a pass. It sends tiles only while NTP has
-synced its clock, since tiles are dated by wall time, and only under a grant
+reading never waits long behind a pass. It sends tiles only while it trusts
+its clock, since tiles are dated by wall time, and only under a grant
 with `ftw.history.read`, which it checks again before each one. They count
 against the byte budget: about 100 KB a day.
 
@@ -695,7 +707,7 @@ partial, and its etag is never offered as held.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `clock` | text | `ntp` or `none` |
+| `clock` | text | `ntp` while the box trusts its clock, else `none` |
 | `srcRev` | uint | The source table revision now in force |
 | `liveSeq` | uint | `seq` of the newest `live` the box has sent |
 | `lpSeq` | uint | `seq` of the newest `lp` the box has sent, 0 if none |
