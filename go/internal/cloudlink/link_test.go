@@ -221,6 +221,9 @@ type fakeService struct {
 	statsPolicy string
 	// have is the closed tiles hello_ok names as held.
 	have map[string]string
+	// nowMs is the time hello_ok carries. Nil sends none, as an older
+	// service does.
+	nowMs func() int64
 	// usedEarly says, per QUIC connection, whether it took early data.
 	usedEarly []bool
 }
@@ -341,9 +344,14 @@ func (s *fakeService) serve(conn uplinkConn, ekm []byte) {
 	for id, etag := range s.have {
 		have[id] = etag
 	}
+	var nowMs int64
+	if s.nowMs != nil {
+		nowMs = s.nowMs()
+	}
 	s.mu.Unlock()
 	s.write(conn, signer, home, cloudwire.MsgHelloOK, cloudwire.HelloOK{
-		BoxNonce: hello.BoxNonce, EKM: okEKM, Have: have, RosterSeq: s.rosterSeqOK, StatsPolicy: s.statsPolicy})
+		BoxNonce: hello.BoxNonce, EKM: okEKM, Have: have, RosterSeq: s.rosterSeqOK, StatsPolicy: s.statsPolicy,
+		NowMs: nowMs})
 	if s.afterHello != nil {
 		go s.afterHello(conn, home)
 	}

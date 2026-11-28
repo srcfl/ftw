@@ -279,6 +279,7 @@ func (l *Link) serve(ctx context.Context, conn uplinkConn, snap grantSnapshot) e
 	}
 	l.mu.Unlock()
 	w := &writer{conn: conn, link: l}
+	sent := time.Now()
 	if err := w.send(snap, cloudwire.MsgHello, hello); err != nil {
 		return err
 	}
@@ -289,11 +290,16 @@ func (l *Link) serve(ctx context.Context, conn uplinkConn, snap grantSnapshot) e
 	if err != nil {
 		return err
 	}
+	recv := time.Now()
 	var ok cloudwire.HelloOK
 	if env.T != cloudwire.MsgHelloOK || !l.verifiedByService(snap.home, env) ||
 		cloudwire.Unmarshal(env.B, &ok) != nil ||
 		!bytes.Equal(ok.BoxNonce, boxNonce) || !bytes.Equal(ok.EKM, ekm) {
 		return fmt.Errorf("%w: hello_ok did not check out", errService)
+	}
+	if agrees, off := l.opts.clock.record(ok.NowMs, sent, recv); !agrees && ok.NowMs > 0 {
+		l.log.Warn("the wall clock disagrees with FTW Cloud's", "offset_ms", off.Milliseconds(),
+			"round_trip_ms", recv.Sub(sent).Milliseconds())
 	}
 	if ok.RosterSeq > rosterSeq {
 		// A restore from an older backup: move past the service's number

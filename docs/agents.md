@@ -557,10 +557,10 @@ key ends as from a stranger. The watch exchange refuses it too.
   session with `session.terminate {reason: "expired"}`, answers its next
   call with `E_GRANT_EXPIRED`, loses its holds and leaves the roster. A sweep
   removes it and writes an audit row.
-- **No clock, no agents.** While the box clock is `none` (NTP has not
-  synchronised it), every call from an agent gets `E_UNAVAILABLE` with
-  `{subsystem: "clock"}`, and `agent.add` and `agent.widen` are refused the
-  same way. Owners' phones are not affected.
+- **No clock, no agents.** While the box clock is `none` (neither NTP nor
+  FTW Cloud has confirmed it), every call from an agent gets `E_UNAVAILABLE`
+  with `{subsystem: "clock"}`, and `agent.add` and `agent.widen` are refused
+  the same way. Owners' phones are not affected.
 - **No going back.** The box keeps the highest wall time it has seen on disk.
   A clock below it counts as `none` for agents, so setting the clock back
   cannot revive an expired grant.

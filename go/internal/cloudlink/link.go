@@ -265,6 +265,9 @@ type Options struct {
 	Tick        time.Duration
 	NetDial     func(ctx context.Context, network, addr string) (net.Conn, error)
 	Now         func() time.Time
+	// clock takes the check of each hello_ok's time. Nil is the process's
+	// own, which ClockSynced reads.
+	clock *clockCheck
 }
 
 // Link is the box's one uplink to FTW Cloud.
@@ -387,6 +390,9 @@ func New(opts Options) (*Link, error) {
 	}
 	if opts.Now == nil {
 		opts.Now = time.Now
+	}
+	if opts.clock == nil {
+		opts.clock = &cloudClock
 	}
 	if opts.Tick <= 0 {
 		opts.Tick = 250 * time.Millisecond
