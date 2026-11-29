@@ -304,6 +304,11 @@ type Server struct {
 	savingsCacheMu sync.Mutex
 	savingsCache   map[string]daySavings
 
+	// peaksCache keeps /api/energy/peaks for months that are over, by
+	// month and the tariff's hour rule.
+	peaksCacheMu sync.Mutex
+	peaksCache   map[string]peaksMonth
+
 	// controlHolds serializes command dispatch, default dispatch, and hold
 	// transitions per driver. Process-lifetime only; see drivercontrol.
 	controlHolds *drivercontrol.Holds
@@ -525,6 +530,7 @@ func (s *Server) routes() {
 	s.handle("POST /api/self_tune/cancel", Actuate, s.handleSelfTuneCancel)
 	s.handle("GET  /api/history", Read, s.handleHistory)
 	s.handle("GET  /api/energy/daily", Read, s.handleEnergyDaily)
+	s.handle("GET  /api/energy/peaks", Read, s.handleEnergyPeaks)
 	s.handle("GET  /api/energy/assets", Read, s.handleEnergyAssets)
 	s.handle("GET  /api/energy/history", Read, s.handleEnergyHistory)
 	s.handle("GET  /api/energy/history.csv", Read, s.handleEnergyHistoryCSV)

@@ -258,16 +258,12 @@ func bindDemandCharges(slots []Slot, pricePerKW float64, topN int, vatPercent, n
 					if m == nil {
 						m = acc(hour)
 					}
-					duration := look[i][1] - look[i][0]
-					if duration <= 0 || float64(covered[i]) < demandCoverageFloor*float64(duration) {
-						continue
-					}
 					// History follows the rule the planned hours carry: a
 					// night hour counts at its weight, and each local day
 					// contributes one peak.
-					kw := wh[i] * 3600 / float64(duration)
-					if hour.weight > 0 {
-						kw *= hour.weight
+					kw, ok := hourPeakKW(wh[i], covered[i], look[i][1]-look[i][0], hour.weight)
+					if !ok {
+						continue
 					}
 					day := hour.start.Format("2006-01-02")
 					if j, ok := m.legacyDay[day]; ok {
