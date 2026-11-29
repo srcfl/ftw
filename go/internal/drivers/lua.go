@@ -637,8 +637,11 @@ func registerHost(L *lua.LState, env *HostEnv) {
 	//              stage. W (AC power, site convention), VA, Hz, L1_V…L3_W,
 	//              rated_W, available_import_W / available_export_W (how
 	//              much more it takes from / gives to the grid now, 0 to
-	//              100 kW). Core keeps the latest reading per driver for
-	//              the verdict and the driver views; no site sum reads it.
+	//              100 kW), grid_state ("on_grid" | "off_grid", only from an
+	//              explicit vendor status read in this poll, never from V or
+	//              Hz; see package gridstate). Core keeps the latest reading
+	//              per driver for the verdict, the driver views and the
+	//              site's grid state; no site sum reads it.
 	host.RawSetString("emit", L.NewFunction(func(L *lua.LState) int {
 		typ := L.CheckString(1)
 		tbl := L.CheckTable(2)

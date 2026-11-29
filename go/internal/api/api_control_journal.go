@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/srcfl/ftw/go/internal/gridstate"
 	"github.com/srcfl/ftw/go/internal/journal"
 	"github.com/srcfl/ftw/go/internal/state"
 	"github.com/srcfl/ftw/go/internal/telemetry"
@@ -39,6 +40,9 @@ func (s *Server) JournalVerdicts(now time.Time) []journal.Verdict {
 			v.Status, v.Reason, v.Severity = "blocked", reason, "warning"
 		}
 		out = append(out, v)
+	}
+	if s.deps.GridState != nil {
+		out = append(out, gridVerdict(s.deps.GridState.Status()))
 	}
 	if s.deps.Ctrl != nil && s.deps.CtrlMu != nil {
 		s.deps.CtrlMu.Lock()
@@ -244,4 +248,15 @@ func (s *Server) handleControlJournal(w http.ResponseWriter, r *http.Request) {
 		out.Spans = append(out.Spans, toJournalSpan(sp, now.UnixMilli()))
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// gridVerdict is the site's grid state for the journal: off grid is a
+// warning, so its span starts at once however short.
+func gridVerdict(st gridstate.Status) journal.Verdict {
+	detail, _ := json.Marshal(st)
+	v := journal.Verdict{Subject: "site:grid", Kind: "grid", Status: string(st.State), Severity: "info", Detail: detail}
+	if st.State == gridstate.OffGrid {
+		v.Reason, v.Severity = "islanded", "warning"
+	}
+	return v
 }

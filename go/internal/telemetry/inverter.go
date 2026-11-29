@@ -32,6 +32,10 @@ type InverterReading struct {
 	// 100 kW.
 	AvailableImportW *float64
 	AvailableExportW *float64
+	// GridState is "on_grid" or "off_grid" when the driver read an
+	// explicit vendor status for it in this poll (#2125); empty otherwise,
+	// and for any other value.
+	GridState string
 	// Data is the emit as the driver sent it.
 	Data      json.RawMessage
 	UpdatedAt time.Time
@@ -62,8 +66,14 @@ func ParseInverterReading(data json.RawMessage) (InverterReading, error) {
 	if w == nil {
 		w = finiteNumber(fields["w"])
 	}
+	var gridState string
+	if raw, ok := fields["grid_state"]; ok && json.Unmarshal(raw, &gridState) == nil {
+		if gridState != "on_grid" && gridState != "off_grid" {
+			gridState = ""
+		}
+	}
 	return InverterReading{W: w, AvailableImportW: headroomW(fields["available_import_W"]),
-		AvailableExportW: headroomW(fields["available_export_W"]), Data: data}, nil
+		AvailableExportW: headroomW(fields["available_export_W"]), GridState: gridState, Data: data}, nil
 }
 
 // finiteNumber is a JSON number that fits a finite float64, else nil. A
@@ -113,6 +123,23 @@ func (s *Store) LiveInverter(driver string) (InverterReading, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.liveInverterLocked(driver)
+}
+
+// GridInverter returns a driver's latest inverter reading while its
+// telemetry is live, whether or not its device reports a fault, for the
+// site's grid state (package gridstate). An inverter that islands may report
+// the islanding as a fault: a FoxESS sets 39067 to 0x0980 while it does
+// (nathanmarlor/foxess_modbus#1314), and the grid state is what that fault
+// is about. Nothing else may read an inverter through it.
+func (s *Store) GridInverter(driver string) (InverterReading, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	h, ok := s.health[driver]
+	if !ok || !h.TelemetryLive() {
+		return InverterReading{}, false
+	}
+	r, ok := s.inverters[driver]
+	return r, ok
 }
 
 func (s *Store) liveInverterLocked(driver string) (InverterReading, bool) {
