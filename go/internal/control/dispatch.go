@@ -440,6 +440,13 @@ type State struct {
 	// main.go refreshes both from loadpoint.Controller every dispatch tick.
 	BatteryBoostEVChargingW float64
 	BatteryBoostReserveSoC  float64
+	// BackupReserveSoC is the owner's backup reserve now (0..1), the floor
+	// of the current plan slot (mpc.Service.BackupReserveFloorSoC); 0 is
+	// none. main.go refreshes it every dispatch tick. Dispatch holds it as
+	// it holds a boost lease's reserve (dischargeReserveSoC): in every mode,
+	// the hour's import limit included, while fuse protection may still
+	// discharge under it to keep the main fuse from tripping (#2125).
+	BackupReserveSoC float64
 	// BatteryBoostActive reports a valid lease on a plugged-in loadpoint
 	// that is not surplus-only, whether or not its car draws yet. The room
 	// a battery makes counts for the car from the start
@@ -2905,8 +2912,24 @@ func (s *State) batteryMayCoverEV() bool {
 	return s != nil && (s.BatteryCoversEV || s.BatteryBoostEVChargingW > evActiveThresholdW)
 }
 
+// dischargeReserveSoC is the SoC no battery is discharged under but by fuse
+// protection: the higher of a boost lease's reserve and the owner's backup
+// reserve. Zero is none.
+func (s *State) dischargeReserveSoC() float64 {
+	if s == nil {
+		return 0
+	}
+	reserve := 0.0
+	for _, soc := range []float64{s.BatteryBoostReserveSoC, s.BackupReserveSoC} {
+		if soc > reserve && soc <= 1 && !math.IsNaN(soc) {
+			reserve = soc
+		}
+	}
+	return reserve
+}
+
 func applyBatteryBoostReserve(targets []DispatchTarget, store *telemetry.Store, state *State, driverCapacities map[string]float64) []DispatchTarget {
-	if state == nil || store == nil || state.BatteryBoostReserveSoC <= 0 {
+	if state == nil || store == nil || state.dischargeReserveSoC() <= 0 {
 		return targets
 	}
 	out := make([]DispatchTarget, len(targets))
@@ -2925,12 +2948,14 @@ func applyBatteryBoostReserve(targets []DispatchTarget, store *telemetry.Store, 
 }
 
 // boostReserveLowerW is the lowest target that keeps a battery above the
-// battery-boost reserve until the next tick. Without a reserve it is -Inf.
+// battery-boost or backup reserve (dischargeReserveSoC) until the next tick.
+// Without a reserve it is -Inf.
 func boostReserveLowerW(r *telemetry.DerReading, capacityWh float64, state *State) float64 {
-	if state == nil || state.BatteryBoostReserveSoC <= 0 {
+	reserve := state.dischargeReserveSoC()
+	if reserve <= 0 {
 		return math.Inf(-1)
 	}
-	if r == nil || r.SoC == nil || capacityWh <= 0 || *r.SoC <= state.BatteryBoostReserveSoC {
+	if r == nil || r.SoC == nil || capacityWh <= 0 || *r.SoC <= reserve {
 		return 0
 	}
 	// Bound the next control interval's discharge energy to the SoC
@@ -2942,7 +2967,7 @@ func boostReserveLowerW(r *telemetry.DerReading, capacityWh float64, state *Stat
 	if dtS <= 0 {
 		dtS = 5
 	}
-	headroomWh := (*r.SoC - state.BatteryBoostReserveSoC) * capacityWh
+	headroomWh := (*r.SoC - reserve) * capacityWh
 	return -headroomWh * 0.9 * 3600 / dtS
 }
 

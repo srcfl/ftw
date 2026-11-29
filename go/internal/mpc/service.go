@@ -1023,6 +1023,27 @@ func (s *Service) BackupReserve() BackupReserve {
 	return s.backupReserve
 }
 
+// BackupReserveFloorSoC is the fleet SoC the backup reserve holds now, for
+// dispatch: the latest plan's floor for its first slot. Before a plan has
+// one, a percent reserve is its share and an hours reserve the base load
+// over its hours, both within the operating band. Zero is no reserve.
+func (s *Service) BackupReserveFloorSoC() float64 {
+	s.mu.RLock()
+	r, plan, defaults, baseLoad := s.backupReserve, s.last, s.Defaults, s.BaseLoad
+	s.mu.RUnlock()
+	if !r.Active() {
+		return 0
+	}
+	if plan != nil && plan.Reserve != nil && plan.Reserve.Reserve == r {
+		return plan.Reserve.FloorSoC
+	}
+	if defaults.CapacityWh <= 0 {
+		return 0
+	}
+	floors := backupReserveFloors([]Slot{{}}, defaults, r, baseLoad)
+	return floors[0]
+}
+
 // reserveShortfall notes when the fleet first fell under its reserve and
 // forgets it once the fleet is back at it, within backupShortTolerance.
 func (s *Service) reserveShortfall(socNow, floorNow float64, now time.Time) time.Time {
