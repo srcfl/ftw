@@ -38,13 +38,14 @@ Protocol compatibility and supported features govern use, not matching Core
 and Energyplan release numbers. Current features are `champion`,
 `forecast_reset`, `partial_slots`, `demand_charges`, `ev_duty`,
 `charging_periods`, `published_prices`, `hourly_import_caps`,
-`demand_elapsed_hours`, `storage_slot_limits` and
-`storage_min_energy_schedule`; the worker also reports
-`forecast_protocol_version`. Core negotiates `charging_periods` before
+`demand_elapsed_hours`, `storage_slot_limits`,
+`storage_min_energy_schedule` and `storage_energy_targets`; the worker also
+reports `forecast_protocol_version`. Core negotiates `charging_periods` before
 sending its optional fields, `hourly_import_caps` before sending
 `hourly_import_caps`, `storage_slot_limits` before sending a storage's
-per-slot limits, and `storage_min_energy_schedule` before sending a
-storage's per-slot minimum energy.
+per-slot limits, `storage_min_energy_schedule` before sending a
+storage's per-slot minimum energy, and `storage_energy_targets` before
+sending a storage's energy targets.
 Core negotiates `demand_elapsed_hours` before sending a demand hour that
 starts before the first slot or ended by its execution start.
 
@@ -126,6 +127,21 @@ between its minimum and maximum, and sends the arrays only when a slot's
 floor is above the minimums. Core rejects a plan in which a storage
 discharges under its share. A worker without `storage_min_energy_schedule`
 gets none of the arrays, and Core holds its plan to the same shares.
+
+A storage may carry `target_energy_wh_by_slot`: the energy, in Wh, it should
+hold at the end of each slot, such as a battery goal by a time or a reserve
+to refill by a deadline. The array is absent, or has one finite entry per
+slot in slot order: 0 where the slot has no target, else from
+`min_energy_wh` to `max_energy_wh`. It comes with
+`settings.storage_target_shortfall_per_kwh`, a positive price per kWh. Each
+Wh a storage ends a slot under its entry adds that price per kWh to the
+objective, and nothing to the bill. Core sets it above any price in the
+horizon, so a plan falls short only where the storage cannot get there in
+time. Unlike a floor, a target can make the storage charge; being a cost,
+it never makes a plan infeasible. Core shares a fleet target over the
+storages as it shares a floor, and reports the shortfall a plan leaves. A
+worker without `storage_energy_targets` gets neither field and plans as if
+no slot had a target.
 
 Demand-charge windows use explicit
 UTC intervals and elapsed import from Core; Core owns local calendar and

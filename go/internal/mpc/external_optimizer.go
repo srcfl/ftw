@@ -96,6 +96,9 @@ type externalSettings struct {
 	CVaRWeight               float64  `json:"cvar_weight"` // always 0, see optimizerCVaRAlpha
 	CVaRAlpha                float64  `json:"cvar_alpha"`
 	ScenarioPolicy           string   `json:"scenario_policy,omitempty"`
+	// What each kWh a storage ends a slot under its target costs, sent with
+	// the targets (addStorageEnergyTargets).
+	StorageTargetShortfallOreKwh *float64 `json:"storage_target_shortfall_per_kwh,omitempty"`
 }
 
 type externalSlot struct {
@@ -132,6 +135,11 @@ type externalStorage struct {
 	// only to a worker that announces storage_min_energy_schedule and only
 	// when a slot has a floor (addStorageMinEnergySchedule).
 	MinEnergyWhBySlot []float64 `json:"min_energy_wh_by_slot,omitempty"`
+	// The energy the storage should hold at the end of each slot, 0 where a
+	// slot has none, sent only to a worker that announces
+	// storage_energy_targets and only when a slot has a target
+	// (addStorageEnergyTargets).
+	TargetEnergyWhBySlot []float64 `json:"target_energy_wh_by_slot,omitempty"`
 }
 
 type externalDemandCharge struct {
@@ -542,7 +550,7 @@ func validatePlan(slots []Slot, p Params, plan *Plan, vehicleRules bool) error {
 		perStorage := len(p.Storages) > 0 && len(a.StoragePowerW) > 0
 		if perStorage {
 			var totalPowerW, totalEnergyWh float64
-			share := floorShare(slot, p.CapacityWh, storageMinWh, storageMaxWh)
+			share := fleetShare(slot.SoCFloor, p.CapacityWh, storageMinWh, storageMaxWh)
 			for _, storage := range p.Storages {
 				powerW, powerOK := a.StoragePowerW[storage.ID]
 				reportedEnergyWh, energyOK := a.StorageEnergyWh[storage.ID]
