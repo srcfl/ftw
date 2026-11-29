@@ -141,3 +141,34 @@ func TestEVReserveUsesMinimumStepWhenHouseBlocksMaximum(t *testing.T) {
 		t.Fatal("legal minimum charging step lost below the fuse")
 	}
 }
+
+// With a floor, the EV reserve keeps the battery at it: a car the battery
+// may cover gets only the room the grid gives beside the house, and the plan
+// passes Core's own check (#2127 review).
+func TestEVReserveHoldsTheSlotFloor(t *testing.T) {
+	slots, p := nearTargetReserveFixture()
+	p.Loadpoint.NoBatteryToEV = false
+	p.Loadpoint.InitialSoC = .2
+	for i := range slots {
+		slots[i].LoadW = 2000
+		slots[i].SoCFloor = .5
+	}
+	plan := mustCoreReservePlan(t, slots, p)
+	if err := ValidatePlan(slots, p, &plan); err != nil {
+		t.Fatal(err)
+	}
+	for i, a := range plan.Actions {
+		if a.BatteryW < -1e-6 {
+			t.Fatalf("slot %d discharges %.0f W at its floor", i, a.BatteryW)
+		}
+	}
+	free, p2 := nearTargetReserveFixture()
+	p2.Loadpoint.NoBatteryToEV = false
+	p2.Loadpoint.InitialSoC = .2
+	for i := range free {
+		free[i].LoadW = 2000
+	}
+	if plan := mustCoreReservePlan(t, free, p2); plan.Actions[0].BatteryW >= 0 {
+		t.Fatalf("without a floor the battery makes the car room: %+v", plan.Actions[0])
+	}
+}
