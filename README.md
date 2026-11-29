@@ -1,6 +1,9 @@
 # FTW
 
-<img src="web/logo.svg" alt="FTW" width="120" align="right">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/ftw-mark.svg">
+  <img src="docs/images/ftw-mark-paper.svg" alt="FTW" width="120" align="right">
+</picture>
 
 > Your home's energy, planned to cost less.
 

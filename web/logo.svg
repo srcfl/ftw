@@ -1,7 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
-  <title>FTW</title>
-  <!-- FTW's mark: the bolt from the FTW app icon on the icon's near-black
-       ground. logo.svg and favicon.svg are the same picture. -->
-  <rect width="1024" height="1024" rx="229" fill="#05080F"/>
-  <path d="M578 160 336 547.2h162.8L446 864l242-387.2H525.2z" fill="#FFB000"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-6 -6 312 168" width="312" height="168" role="img" aria-label="FTW"><title>FTW</title><!-- FTW's mark, Planbandet. Drawn by brand/make.py in srcfl/ftw-web; edit there. --><style>.w{fill:#0A0F1A}.g{fill:#A35700}.s{fill:#00739A}.l{fill:#0A0F1A;fill-opacity:.16}@media (prefers-color-scheme:dark){.w{fill:#EEF3FF}.g{fill:#FFB000}.s{fill:#18D9FF}.l{fill:#EEF3FF;fill-opacity:.18}}</style><path class="w" d="M0 0H66V20H22V41H58V61H22V100H0ZM76 0H154V20H126V100H104V20H76ZM160 0H183L200.75 60.68L218.5 0H241.5L259.25 60.68L277 0H300L270.75 100H247.75L230 39.32L212.25 100H189.25Z"/><rect class="l" x="0" y="148" width="300" height="2" rx="1"/><g><rect x="1.68" y="142" width="77.89" height="14" rx="7" class="g"/><circle cx="93.75" cy="149" r="7" class="g"/><circle cx="178.12" cy="149" r="7" class="s"/><rect x="195.43" y="142" width="27.89" height="14" rx="7" class="s"/><rect x="232.93" y="142" width="65.39" height="14" rx="7" class="s"/></g></svg>

@@ -1,7 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
-  <title>FTW</title>
-  <!-- FTW's mark: the bolt from the FTW app icon on the icon's near-black
-       ground. logo.svg and favicon.svg are the same picture. -->
-  <rect width="1024" height="1024" rx="229" fill="#05080F"/>
-  <path d="M578 160 336 547.2h162.8L446 864l242-387.2H525.2z" fill="#FFB000"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img" aria-label="FTW"><title>FTW</title><!-- FTW's mark, Planbandet. Drawn by brand/make.py in srcfl/ftw-web; edit there. --><rect width="1024" height="1024" rx="230" fill="#05080F"/><rect x="160" y="292" width="480" height="200" rx="100" fill="#FFB000"/><rect x="384" y="532" width="480" height="200" rx="100" fill="#18D9FF"/></svg>
