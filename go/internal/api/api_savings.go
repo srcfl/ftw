@@ -10,6 +10,7 @@ import (
 
 	"github.com/srcfl/ftw/go/internal/config"
 	"github.com/srcfl/ftw/go/internal/localzone"
+	"github.com/srcfl/ftw/go/internal/mpc"
 	"github.com/srcfl/ftw/go/internal/savings"
 	"github.com/srcfl/ftw/go/internal/state"
 )
@@ -23,6 +24,13 @@ const (
 	dumbEffFloor     = 0.80
 	dumbReserveFrac  = 0.10
 	batterySOCMetric = "battery_soc"
+	// forecastSoCWindow is how far from midnight a battery level may lie and
+	// still count as the level the day began with.
+	forecastSoCWindow = 15 * time.Minute
+	// forecastMinCoverage is the share of the day so far that must be
+	// measured and priced before a forecast builds on it. The iPhone app
+	// marks a day below it as partial.
+	forecastMinCoverage = 0.95
 )
 
 // daySavings is the cached per-local-day cost breakdown that powers
@@ -124,6 +132,18 @@ type savingsCacheT struct {
 // resolution="no_prices" and zeroed costs. Volume columns are still
 // populated for those days so the UI can distinguish "no data" from
 // "data but no prices yet".
+//
+// While the day runs, today's row may also carry a forecast to midnight
+// (addTodayForecast). It is absent when the box cannot say it, and the
+// totals never include it:
+//
+//	"forecast": {
+//	  "saved_ore": closing_saved_ore + stored_ore,
+//	  "closing_saved_ore": saved_ore + plan_saved_ore,
+//	  "plan_saved_ore": ..., "stored_wh": ..., "stored_ore": ...,
+//	  "stored_value_ore_kwh": ..., "generated_at_ms": ...,
+//	  "basis": "plan_to_midnight"
+//	}
 func (s *Server) handleSavingsDaily(w http.ResponseWriter, r *http.Request) {
 	if s.deps.State == nil {
 		writeJSON(w, 200, map[string]any{
@@ -277,7 +297,7 @@ func (s *Server) handleSavingsDaily(w http.ResponseWriter, r *http.Request) {
 		tHistoryCoveredMs += ds.HistoryCoveredMs
 		tPricedCoveredMs += ds.PricedCoveredMs
 
-		out = append(out, map[string]any{
+		row := map[string]any{
 			"day":                dayKey,
 			"import_wh":          ds.ImportWh,
 			"export_wh":          ds.ExportWh,
@@ -301,7 +321,11 @@ func (s *Server) handleSavingsDaily(w http.ResponseWriter, r *http.Request) {
 			"history_coverage_pct": ds.HistoryCoverage,
 			"priced_coverage_pct":  ds.PricedCoverage,
 			"resolution":           ds.Resolution,
-		})
+		}
+		if isToday && ds.Resolution == "slot" && ds.PricedCoverage >= forecastMinCoverage {
+			s.addTodayForecast(r.Context(), row, now, dayStart, zone, ds.SavedOre, ep)
+		}
+		out = append(out, row)
 	}
 
 	resp := map[string]any{
@@ -377,11 +401,13 @@ func (s *Server) writeLedgerSavings(w http.ResponseWriter, r *http.Request, days
 	}
 	windows := make([]savings.DayWindow, days)
 	keys := make([]string, days)
+	today := -1
 	for i := 0; i < days; i++ {
 		start := todayMidnight.AddDate(0, 0, -(days - 1 - i))
 		end := start.AddDate(0, 0, 1)
 		if !end.Before(now) && !start.After(now) {
 			end = now
+			today = i
 		}
 		windows[i] = savings.DayWindow{StartMs: start.UnixMilli(), EndMs: end.UnixMilli()}
 		keys[i] = start.Format("2006-01-02")
@@ -438,6 +464,9 @@ func (s *Server) writeLedgerSavings(w http.ResponseWriter, r *http.Request, days
 			"priced_coverage_pct":        boundedCoveragePct(d.PricedMs, expected),
 			"resolution":                 resolution,
 		}
+		if i == today && resolution == "slot" && boundedCoveragePct(d.PricedMs, expected) >= forecastMinCoverage {
+			s.addTodayForecast(r.Context(), row, now, todayMidnight, zone, d.NoPVSavedOre(), ep)
+		}
 		out = append(out, row)
 		tImp += d.ImportWh
 		tExp += d.ExportWh
@@ -470,6 +499,96 @@ func (s *Server) writeLedgerSavings(w http.ResponseWriter, r *http.Request, days
 	}
 	writeJSON(w, 200, resp)
 	return true, nil
+}
+
+// addTodayForecast puts today's saving by midnight on today's row, as
+// "forecast", when the published plan covers the rest of the day. soFarOre
+// is the row's saved_ore; callers add a forecast only when that part is
+// priced through forecastMinCoverage. It adds nothing when there is no
+// planner, the plan is outdated or older than the box would follow, the plan
+// stops before midnight, today's prices are missing, or the battery's level
+// at the midnight that began today is unknown.
+func (s *Server) addTodayForecast(ctx context.Context, row map[string]any, now, dayStart time.Time, zone string, soFarOre float64, ep state.ExportPricing) {
+	if s.deps.MPC == nil {
+		return
+	}
+	snap := s.deps.MPC.PlanSnapshot()
+	plan := snap.Plan
+	if plan == nil || snap.Outdated || now.Sub(time.UnixMilli(plan.GeneratedAtMs)) > mpc.MaxPlanAge {
+		return
+	}
+	until := dayStart.AddDate(0, 0, 1)
+	raw, err := s.deps.State.CostSlots(ctx, zone, dayStart.UnixMilli(), until.UnixMilli())
+	if err != nil {
+		slog.Warn("savings forecast prices", "err", err)
+		return
+	}
+	slots := make([]savings.PriceSlot, len(raw))
+	for i, sl := range raw {
+		slots[i] = savings.PriceSlot{StartMs: sl.StartMs, EndMs: sl.EndMs, ImportOreKwh: sl.ImportOreKwh, SpotOreKwh: sl.SpotOreKwh}
+	}
+	value, ok := savings.DayMeanImportOre(slots, dayStart.UnixMilli(), until.UnixMilli(), forecastMinCoverage)
+	if !ok {
+		return
+	}
+	in := savings.ForecastInput{
+		SoFarOre: soFarOre, FromMs: now.UnixMilli(), UntilMs: until.UnixMilli(),
+		Actions: plan.Actions, InitialSoC: plan.InitialSoC, CapacityWh: plan.CapacityWh,
+		StoredValueOreKwh: value, Export: ep,
+	}
+	if plan.CapacityWh > 0 {
+		var drivers []string
+		if s.deps.CfgMu != nil {
+			s.deps.CfgMu.RLock()
+		}
+		_, drivers = ledgerBattery(s.deps.Cfg)
+		if s.deps.CfgMu != nil {
+			s.deps.CfgMu.RUnlock()
+		}
+		soc, ok := s.batterySOCAt(ctx, drivers, dayStart.UnixMilli())
+		if !ok {
+			return
+		}
+		in.DayStartSoC = soc
+	}
+	f, ok := savings.ForecastDay(in)
+	if !ok {
+		return
+	}
+	row["forecast"] = map[string]any{
+		"saved_ore":            f.SavedOre,
+		"closing_saved_ore":    f.ClosingOre,
+		"plan_saved_ore":       f.PlanSavedOre,
+		"stored_wh":            f.StoredWh,
+		"stored_ore":           f.StoredOre,
+		"stored_value_ore_kwh": f.StoredValueOreKwh,
+		"generated_at_ms":      plan.GeneratedAtMs,
+		"basis":                savings.ForecastBasis,
+	}
+}
+
+// batterySOCAt is the mean battery level at one moment, read the way the
+// planner reads its starting level: each battery counts once. It needs every
+// battery's level within forecastSoCWindow of the moment.
+func (s *Server) batterySOCAt(ctx context.Context, drivers []string, at int64) (float64, bool) {
+	if s.deps.State == nil || len(drivers) == 0 {
+		return 0, false
+	}
+	window := forecastSoCWindow.Milliseconds()
+	var sum float64
+	for _, name := range drivers {
+		pts, err := s.deps.State.LoadSeriesBucketsContext(ctx, name, batterySOCMetric, at-window, at+window, 30)
+		if err != nil {
+			slog.Warn("savings forecast battery soc", "driver", name, "err", err)
+			return 0, false
+		}
+		frac, ok := socFractionAt(pts, at)
+		if !ok {
+			return 0, false
+		}
+		sum += frac
+	}
+	return sum / float64(len(drivers)), true
 }
 
 func ledgerBattery(cfg *config.Config) (savings.Battery, []string) {

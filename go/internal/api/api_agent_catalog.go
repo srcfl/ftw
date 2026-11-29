@@ -39,7 +39,7 @@ var agentAPIHints = []protocol.AgentAPIRoute{
 	{Path: "/api/energy/peaks", Description: "Each day's highest hour of grid import in a month, with the demand tariff's top hours and basis when one is set", Query: map[string]string{"month": "Calendar month, YYYY-MM"}},
 	{Path: "/api/energy/assets", Description: "Energy-ledger assets by configured name"},
 	{Path: "/api/energy/history", Description: "Energy-ledger entries in Wh, including flow, source, quality, provenance and sample count", Query: map[string]string{"scope": "system or asset", "asset_id": "Asset id from /api/energy/assets", "since": "Unix milliseconds", "until": "Unix milliseconds", "bucket": "Bucket duration, at least 5m", "limit": "Maximum buckets, up to 5000"}},
-	{Path: "/api/savings/daily", Description: "Daily cost comparison and coverage", Query: map[string]string{"days": "Number of days", "month": "Calendar month, YYYY-MM, instead of days"}},
+	{Path: "/api/savings/daily", Description: "Daily cost comparison and coverage; today's row may add a forecast to midnight from the plan", Query: map[string]string{"days": "Number of days", "month": "Calendar month, YYYY-MM, instead of days"}},
 	{Path: "/api/series/catalog", Description: "Stored drivers, metric names and units"},
 	{Path: "/api/series", Description: "One driver's measured series with min, max, sample count, resolution and bounds", Query: map[string]string{"driver": "Required driver name from /api/series/catalog", "metric": "Required metric name or comma-separated names from the catalogue", "range": "Time back, such as 6h", "since": "Unix milliseconds", "until": "Unix milliseconds", "points": "Maximum points per metric, up to 2000"}},
 }
