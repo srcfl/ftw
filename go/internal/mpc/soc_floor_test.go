@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/srcfl/ftw/go/internal/loadpoint"
 )
 
 // eveningDrain is eight dear evening hours of 2 kW house load on a 9.6 kWh
@@ -216,5 +218,61 @@ func TestTwoBatteriesShareTheFleetFloor(t *testing.T) {
 	}
 	if a[2] != 1000 || b[2] != 1000 || a[3] != 1000 {
 		t.Fatalf("a floor under the minimums gives %.1f, %.1f, %.1f; want each minimum", a[2], b[2], a[3])
+	}
+}
+
+// twoBatteryPlan replays one hour of 2 kW house load on two storages: a at
+// 6 kWh, over its share of a 0.5 fleet floor, and b at 1.2 kWh, under its
+// own. The fleet as a whole starts under its floor.
+func twoBatteryPlan(aW, bW float64) ([]Slot, Params, Plan) {
+	start := time.Now().Truncate(time.Hour).Add(time.Hour).UnixMilli()
+	slots := []Slot{{StartMs: start, LenMin: 60, PriceOre: 100, SpotOre: 50, LoadW: 2000,
+		Limits: PowerLimits{MaxImportW: 17000, MaxExportW: 17000}, SoCFloor: 0.5}}
+	p := Params{Mode: ModeArbitrage, CapacityWh: 15000, SoCMin: 2000.0 / 15000, SoCMax: 14000.0 / 15000,
+		InitialSoC: 7200.0 / 15000, MaxChargeW: 10000, MaxDischargeW: 10000, ChargeEfficiency: 0.95, DischargeEfficiency: 0.95,
+		SoCLevels: 49, ActionLevels: 21,
+		Storages: []StorageAssetSpec{
+			{ID: "a", CapacityWh: 10000, InitialEnergyWh: 6000, MinEnergyWh: 1000, MaxEnergyWh: 9000,
+				MaxChargeW: 5000, MaxDischargeW: 5000, ChargeEfficiency: 0.95, DischargeEfficiency: 0.95},
+			{ID: "b", CapacityWh: 5000, InitialEnergyWh: 1200, MinEnergyWh: 1000, MaxEnergyWh: 5000,
+				MaxChargeW: 5000, MaxDischargeW: 5000, ChargeEfficiency: 0.95, DischargeEfficiency: 0.95},
+		}}
+	a := Action{SlotStartMs: start, SlotLenMin: 60, PriceOre: 100, SpotOre: 50, LoadW: 2000,
+		BatteryW: aW + bW, StoragePowerW: map[string]float64{"a": aW, "b": bW}, StorageEnergyWh: map[string]float64{}}
+	total := 0.0
+	for _, s := range p.Storages {
+		e := s.InitialEnergyWh + loadpoint.BatteryEnergyDeltaWh(a.StoragePowerW[s.ID], 1, s.ChargeEfficiency, s.DischargeEfficiency)
+		a.StorageEnergyWh[s.ID] = e
+		total += e
+	}
+	a.SoC = total / p.CapacityWh
+	a.GridW = loadpoint.GridW(a.LoadW, a.PVW, a.BatteryW, 0)
+	a.CostOre = reserveSlotCost(slots[0], p, a)
+	plan := Plan{Mode: p.Mode, HorizonSlots: 1, CapacityWh: p.CapacityWh, InitialSoC: p.InitialSoC,
+		Actions: []Action{a}, TotalCostOre: a.CostOre}
+	return slots, p, plan
+}
+
+// With a trajectory per battery, each battery holds its own share: a may
+// spend down to its share while b, under its own, holds, though the fleet
+// starts under its floor. Neither may discharge under its share.
+func TestValidatePlanHoldsEachBatteryToItsShare(t *testing.T) {
+	// a's share is 1000 + 8000*5500/12000, 4666.7 Wh: 1 kW for an hour
+	// leaves it 4947 Wh.
+	slots, p, plan := twoBatteryPlan(-1000, 0)
+	if err := ValidatePlan(slots, p, &plan); err != nil {
+		t.Fatalf("a over its share discharging to it: %v", err)
+	}
+	slots, p, plan = twoBatteryPlan(-2000, 0)
+	if err := ValidatePlan(slots, p, &plan); err == nil || !strings.Contains(err.Error(), "storage a") {
+		t.Fatalf("a discharging under its share: %v", err)
+	}
+	slots, p, plan = twoBatteryPlan(0, -150)
+	if err := ValidatePlan(slots, p, &plan); err == nil || !strings.Contains(err.Error(), "storage b") {
+		t.Fatalf("b discharging under its share: %v", err)
+	}
+	slots, p, plan = twoBatteryPlan(0, 1000)
+	if err := ValidatePlan(slots, p, &plan); err != nil {
+		t.Fatalf("b charging under its share: %v", err)
 	}
 }

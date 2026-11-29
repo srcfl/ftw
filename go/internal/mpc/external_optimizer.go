@@ -502,10 +502,13 @@ func validatePlan(slots []Slot, p Params, plan *Plan, vehicleRules bool) error {
 	storageEnergy := make(map[string]float64, len(p.Storages))
 	storageLowerRecovery := make(map[string]float64, len(p.Storages))
 	storageUpperRecovery := make(map[string]float64, len(p.Storages))
+	var storageMinWh, storageMaxWh float64
 	for _, storage := range p.Storages {
 		storageEnergy[storage.ID] = storage.InitialEnergyWh
 		storageLowerRecovery[storage.ID] = math.Max(0, storage.MinEnergyWh-storage.InitialEnergyWh)
 		storageUpperRecovery[storage.ID] = math.Max(0, storage.InitialEnergyWh-storage.MaxEnergyWh)
+		storageMinWh += storage.MinEnergyWh
+		storageMaxWh += storage.MaxEnergyWh
 	}
 	lowerSoCRecovery := math.Max(0, p.SoCMin-p.InitialSoC)
 	upperSoCRecovery := math.Max(0, p.InitialSoC-p.SoCMax)
@@ -538,8 +541,10 @@ func validatePlan(slots []Slot, p Params, plan *Plan, vehicleRules bool) error {
 		}
 		dtH := slot.DurationHours()
 		startSoC := soc
-		if len(p.Storages) > 0 && len(a.StoragePowerW) > 0 {
+		perStorage := len(p.Storages) > 0 && len(a.StoragePowerW) > 0
+		if perStorage {
 			var totalPowerW, totalEnergyWh float64
+			share := floorShare(slot, p.CapacityWh, storageMinWh, storageMaxWh)
 			for _, storage := range p.Storages {
 				powerW, powerOK := a.StoragePowerW[storage.ID]
 				reportedEnergyWh, energyOK := a.StorageEnergyWh[storage.ID]
@@ -562,6 +567,10 @@ func validatePlan(slots []Slot, p Params, plan *Plan, vehicleRules bool) error {
 				upperRecovery := math.Max(0, energyWh-storage.MaxEnergyWh)
 				if lowerRecovery > storageLowerRecovery[storage.ID]+energyToleranceWh || upperRecovery > storageUpperRecovery[storage.ID]+energyToleranceWh {
 					return fmt.Errorf("slot %d storage %s worsens operating-bound recovery", i, storage.ID)
+				}
+				if floorWh := storageFloorWh(share, storage.MinEnergyWh, storage.MaxEnergyWh); share > 0 &&
+					floorWorsens(storageEnergy[storage.ID], energyWh, floorWh, energyToleranceWh) {
+					return fmt.Errorf("slot %d storage %s energy %.3f discharges under its floor %.3f", i, storage.ID, energyWh, floorWh)
 				}
 				storageLowerRecovery[storage.ID] = math.Min(storageLowerRecovery[storage.ID], lowerRecovery)
 				storageUpperRecovery[storage.ID] = math.Min(storageUpperRecovery[storage.ID], upperRecovery)
@@ -592,8 +601,9 @@ func validatePlan(slots []Slot, p Params, plan *Plan, vehicleRules bool) error {
 		}
 		lowerSoCRecovery = math.Min(lowerSoCRecovery, lowerRecovery)
 		upperSoCRecovery = math.Min(upperSoCRecovery, upperRecovery)
-		// The floor holds the fleet, whichever battery the energy is in.
-		if floorWorsens(startSoC, soc, slot.SoCFloor, 0.0002) {
+		// A plan with one trajectory for the fleet holds the fleet's floor;
+		// one per storage held each storage's share above.
+		if !perStorage && floorWorsens(startSoC, soc, slot.SoCFloor, 0.0002) {
 			return fmt.Errorf("slot %d SoC %.4f discharges under its floor %.4f", i, soc, slot.SoCFloor)
 		}
 		totalLoadpointW := 0.0

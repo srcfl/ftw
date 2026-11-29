@@ -8,9 +8,14 @@ package mpc
 // but not discharge. A floor can therefore never make a plan infeasible, and
 // a start under it needs no clamp: the planner plans from the real energy,
 // so a battery that has not reached its floor is not taken to hold it.
+//
+// With several batteries, each holds its share of the fleet's floor
+// (floorShare), and a plan with a trajectory per battery is judged per
+// battery. A fleet rule would not match: a battery above its share could
+// then not discharge while another is under its own.
 
-// floorWorsens reports whether a slot that starts at SoC from and ends at to
-// discharges under its floor.
+// floorWorsens reports whether a slot that starts at from and ends at to
+// discharges under its floor, in SoC or in Wh.
 func floorWorsens(from, to, floor, tolerance float64) bool {
 	return to < floor-tolerance && to < from-tolerance
 }
@@ -21,27 +26,42 @@ func slotLowerSoC(slot Slot, p Params) float64 {
 	return max(p.SoCMin, slot.SoCFloor)
 }
 
+// floorShare is the part, 0..1, of the storages' room between their
+// minimums and maximums that a slot's fleet floor takes. A storage's floor
+// in the slot is its minimum plus that share of its own room, so the floors
+// add up to the fleet's and none passes its storage's maximum. Zero means
+// the slot has no floor above the minimums.
+func floorShare(slot Slot, capacityWh, minWh, maxWh float64) float64 {
+	room := maxWh - minWh
+	if room <= 0 || capacityWh <= 0 {
+		return 0
+	}
+	return min(1, max(0, (slot.SoCFloor*capacityWh-minWh)/room))
+}
+
+// storageFloorWh is one storage's floor in a slot, for a share from
+// floorShare.
+func storageFloorWh(share, minWh, maxWh float64) float64 {
+	return minWh + share*(maxWh-minWh)
+}
+
 // addStorageMinEnergySchedule puts the slots' floors on the wire of a worker
 // that announces storage_min_energy_schedule, as each storage's lowest
-// energy per slot. The fleet's energy above its storages' own minimums is
-// shared in proportion to each storage's room between its minimum and
-// maximum, so the shares add up to the fleet floor and none passes its
-// maximum. A request whose slots have no floor above the storages' minimums
-// is left as it was.
+// energy per slot. A request whose slots have no floor above the storages'
+// minimums is left as it was.
 func addStorageMinEnergySchedule(request *externalRequest, slots []Slot, p Params) {
+	if len(request.Slots) != len(slots) {
+		return
+	}
 	var minWh, maxWh float64
 	for _, s := range request.Storages {
 		minWh += s.MinEnergyWh
 		maxWh += s.MaxEnergyWh
 	}
-	room := maxWh - minWh
-	if room <= 0 || p.CapacityWh <= 0 || len(request.Slots) != len(slots) {
-		return
-	}
 	shares := make([]float64, len(slots))
 	raised := false
 	for t, slot := range slots {
-		shares[t] = min(1, max(0, (slot.SoCFloor*p.CapacityWh-minWh)/room))
+		shares[t] = floorShare(slot, p.CapacityWh, minWh, maxWh)
 		raised = raised || shares[t] > 0
 	}
 	if !raised {
@@ -51,7 +71,7 @@ func addStorageMinEnergySchedule(request *externalRequest, slots []Slot, p Param
 		s := &request.Storages[i]
 		s.MinEnergyWhBySlot = make([]float64, len(slots))
 		for t, share := range shares {
-			s.MinEnergyWhBySlot[t] = s.MinEnergyWh + share*(s.MaxEnergyWh-s.MinEnergyWh)
+			s.MinEnergyWhBySlot[t] = storageFloorWh(share, s.MinEnergyWh, s.MaxEnergyWh)
 		}
 	}
 }
