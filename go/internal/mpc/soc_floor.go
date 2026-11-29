@@ -10,7 +10,7 @@ package mpc
 // so a battery that has not reached its floor is not taken to hold it.
 //
 // With several batteries, each holds its share of the fleet's floor
-// (floorShare), and a plan with a trajectory per battery is judged per
+// (fleetShare), and a plan with a trajectory per battery is judged per
 // battery. A fleet rule would not match: a battery above its share could
 // then not discharge while another is under its own.
 
@@ -26,21 +26,21 @@ func slotLowerSoC(slot Slot, p Params) float64 {
 	return max(p.SoCMin, slot.SoCFloor)
 }
 
-// floorShare is the part, 0..1, of the storages' room between their
-// minimums and maximums that a slot's fleet floor takes. A storage's floor
-// in the slot is its minimum plus that share of its own room, so the floors
-// add up to the fleet's and none passes its storage's maximum. Zero means
-// the slot has no floor above the minimums.
-func floorShare(slot Slot, capacityWh, minWh, maxWh float64) float64 {
+// fleetShare is the part, 0..1, of the storages' room between their
+// minimums and maximums that a fleet SoC (a slot's floor or target) takes.
+// A storage's share of it is its minimum plus that part of its own room, so
+// the shares add up to the fleet's and none passes its storage's maximum.
+// Zero means the SoC is not above the minimums.
+func fleetShare(soc, capacityWh, minWh, maxWh float64) float64 {
 	room := maxWh - minWh
 	if room <= 0 || capacityWh <= 0 {
 		return 0
 	}
-	return min(1, max(0, (slot.SoCFloor*capacityWh-minWh)/room))
+	return min(1, max(0, (soc*capacityWh-minWh)/room))
 }
 
-// storageFloorWh is one storage's floor in a slot, for a share from
-// floorShare.
+// storageFloorWh is one storage's floor (or target) in a slot, for a share
+// from fleetShare.
 func storageFloorWh(share, minWh, maxWh float64) float64 {
 	return minWh + share*(maxWh-minWh)
 }
@@ -61,7 +61,7 @@ func addStorageMinEnergySchedule(request *externalRequest, slots []Slot, p Param
 	shares := make([]float64, len(slots))
 	raised := false
 	for t, slot := range slots {
-		shares[t] = floorShare(slot, p.CapacityWh, minWh, maxWh)
+		shares[t] = fleetShare(slot.SoCFloor, p.CapacityWh, minWh, maxWh)
 		raised = raised || shares[t] > 0
 	}
 	if !raised {
