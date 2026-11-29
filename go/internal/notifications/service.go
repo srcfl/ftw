@@ -139,7 +139,7 @@ func DefaultRules() []config.NotificationRule {
 // KnownRuleTypes is every event type a notification rule may name: the
 // template-driven built-ins plus the catalogue-worded kinds the engine
 // dispatches. box.unreachable is deliberately absent — that sentence is the
-// dead man's switch's, delivered by the relay when this box cannot speak,
+// dead man's switch's, delivered by FTW Cloud when this box cannot speak,
 // and no rule here could gate it.
 func KnownRuleTypes() []string {
 	return []string{

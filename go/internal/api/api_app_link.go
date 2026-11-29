@@ -18,7 +18,7 @@ import (
 // The box mints a single-use code and shows the payload as a QR. The app scans
 // it, or receives it directly from the box by link, paste or local code
 // exchange. The box's static key never passes through Sourceful.
-// That is what lets a hostile or compelled relay deny service without being
+// That is what lets a hostile or compelled FTW Cloud deny service without being
 // able to impersonate a box.
 //
 // Two doors, and what each one proves decides what it opens. The LAN proves

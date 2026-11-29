@@ -153,7 +153,7 @@ type RouteFacts struct {
 	// older idea of the document silently drops every field it never knew
 	// about. That has already cost this project one regression, on the LAN,
 	// where at least the browser had just loaded the whole document from the
-	// same box. A phone on a relay has no such guarantee.
+	// same box. A phone through FTW Cloud has no such guarantee.
 	ReplacesAll bool
 
 	// NoStepUp marks a configure route that needs owner but not a fresh

@@ -297,7 +297,7 @@ func (f *FleetPing) Validate() error {
 // ValidateFleetPingEndpoint refuses anything that is not a plain HTTPS URL.
 //
 // Plain HTTP would put the site's shape in the clear for every network between
-// the house and the relay — a worse leak than the ones the payload is designed
+// the house and the collector — a worse leak than the ones the payload is designed
 // around. Credentials, a query and a fragment are refused because none of them
 // addresses a collector: a URL carrying one is far more likely a mistake than a
 // choice, and credentials in a config field are a mistake whatever they are for.
