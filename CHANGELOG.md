@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.172.0
+
+### Minor Changes
+
+- 4ed0e9e: The box answers two new History reads for the phone apps. `/api/energy/peaks?month=YYYY-MM` gives each day's highest hour of grid import in that month. With a demand tariff set, the tariff's hours count, and the answer adds the month's top hours on different days and their mean, the basis the grid company charges on. `/api/savings/daily` takes `month=YYYY-MM` too, so a client can read a whole year one month at a time, past the 90 days that `days=` reaches.
+
+### Patch Changes
+
+- 923cac8: A box whose host never tells the kernel that NTP has set the clock, such as FTW in Docker on a Synology NAS or a host that steps its clock, now has its clock confirmed by FTW Cloud at each connect. The box checks its own time against the time the service signs in `hello_ok` and never sets its clock from it. When the two agree to within 16 s, the box turns on what waited for a known clock: statistics, history in FTW Cloud's copy, alert times, live times through FTW Cloud, the daily energy report and agents. A box on 1970, or days behind, still counts as having no clock.
+
 ## 0.171.2
 
 ### Patch Changes
