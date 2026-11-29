@@ -139,6 +139,12 @@ type Slot struct {
 	// discharge (soc_floor.go). At or under Params.SoCMin it adds nothing;
 	// zero is no floor.
 	SoCFloor float64 `json:",omitempty"`
+
+	// SoCTarget is the fleet SoC (0..1) the batteries should hold at the
+	// end of this slot. Unlike a floor it makes the planner charge: each
+	// kWh short costs far more than any price, so a plan falls short only
+	// where the battery cannot get there (soc_target.go). Zero is none.
+	SoCTarget float64 `json:",omitempty"`
 }
 
 // Params bounds the optimization. All fields are required.
@@ -678,6 +684,11 @@ func OptimizeContext(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 	// The mean price scales the EV deadline penalty and labels reasons.
 	meanPrice := horizonMeanPrice(slots)
 	importCaps, carImportCaps := importHourCapsW(slots, p)
+	// A slot's target costs its shortfall in the decision (soc_target.go).
+	targetPenaltyOre := 0.0
+	if hasBatteryTarget(slots) {
+		targetPenaltyOre = batteryTargetPenaltyOre(slots, p)
+	}
 
 	// Action grid spans −MaxDischargeW … +MaxChargeW and always contains
 	// 0 W. With asymmetric charge/discharge limits, an odd number of evenly
@@ -815,6 +826,10 @@ func OptimizeContext(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 					}
 					if floorWorsens(soc, battSoc2, slot.SoCFloor, 1e-9) {
 						continue
+					}
+					targetCost := 0.0
+					if targetPenaltyOre > 0 {
+						targetCost = batteryTargetCostOre(slot, battSoc2, p.CapacityWh, targetPenaltyOre)
 					}
 
 					for ea := 0; ea < EA; ea++ {
@@ -1067,7 +1082,7 @@ func OptimizeContext(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 							(1-frac)*eFrac*V[t+1][lo][eHi] +
 							frac*(1-eFrac)*V[t+1][hi][eLo] +
 							frac*eFrac*V[t+1][hi][eHi]
-						total := cost + vNext
+						total := cost + targetCost + vNext
 						if total < bestV {
 							bestV = total
 							bestPolicy = ba*EA + ea
