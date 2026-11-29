@@ -90,8 +90,7 @@ body.ftw-app > header {
    (minus the side pads on main), giving the same alignment without
    explicit margin math. */
 body.ftw-app > header .header-logo {
-  height: 30px;
-  border-radius: 6px;
+  height: 29px;
 }
 body.ftw-app .app-tabs {
   gap: 4px;
@@ -2871,7 +2870,7 @@ body.ftw-app .diagnose-detail {
     padding: 10px 12px;
     position: relative;
   }
-  body.ftw-app > header .header-logo { height: 26px; }
+  body.ftw-app > header .header-logo { height: 25px; }
   body.ftw-app footer {
     width: calc(100% - 24px);
     margin: 10px auto 0;

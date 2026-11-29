@@ -42,9 +42,9 @@
     }
 
     .wizard-logo {
-      height: 56px;
+      display: block;
+      height: 44px;
       width: auto;
-      border-radius: 7px;
     }
 
     .wizard-title {
@@ -561,7 +561,7 @@
     @media (max-width: 480px) {
       .wizard { padding: 2rem 0.9rem; }
       .form-row { grid-template-columns: 1fr; }
-      .wizard-logo { height: 44px; }
+      .wizard-logo { height: 36px; }
     }
   </style>
 </head>
@@ -572,7 +572,9 @@
   <!-- Header -->
   <div class="wizard-header">
     <div class="wizard-title">
-      <img src="/logo.svg" alt="FTW" class="wizard-logo">
+      <!-- FTW's mark, Planbandet. The shapes are web/logo.svg's; the
+           colours come from the theme tokens. -->
+      <svg class="wizard-logo ftw-mark" viewBox="-6 -6 312 168" width="312" height="168" role="img" aria-label="FTW"><title>FTW</title><path class="w" d="M0 0H66V20H22V41H58V61H22V100H0ZM76 0H154V20H126V100H104V20H76ZM160 0H183L200.75 60.68L218.5 0H241.5L259.25 60.68L277 0H300L270.75 100H247.75L230 39.32L212.25 100H189.25Z"/><rect class="l" x="0" y="148" width="300" height="2" rx="1"/><g><rect x="1.68" y="142" width="77.89" height="14" rx="7" class="g"/><circle cx="93.75" cy="149" r="7" class="g"/><circle cx="178.12" cy="149" r="7" class="s"/><rect x="195.43" y="142" width="27.89" height="14" rx="7" class="s"/><rect x="232.93" y="142" width="65.39" height="14" rx="7" class="s"/></g></svg>
     </div>
   </div>
 
