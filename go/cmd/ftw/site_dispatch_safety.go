@@ -6,6 +6,7 @@ import (
 
 	"github.com/srcfl/ftw/go/internal/config"
 	"github.com/srcfl/ftw/go/internal/control"
+	"github.com/srcfl/ftw/go/internal/gridstate"
 	"github.com/srcfl/ftw/go/internal/telemetry"
 )
 
@@ -13,6 +14,10 @@ const (
 	siteDispatchReady              = ""
 	siteDispatchMeterStale         = "site_meter_stale"
 	siteDispatchPhaseCurrentsStale = "site_phase_currents_stale"
+	// siteDispatchOffGrid closes dispatch while the site is islanded
+	// (#2125): the inverter's own backup logic keeps the house up, each
+	// driver gets its autonomous default once, and chargers stand down.
+	siteDispatchOffGrid = "off_grid"
 )
 
 // siteDispatchDecision is the single pre-dispatch freshness verdict shared
@@ -23,6 +28,15 @@ type siteDispatchDecision struct {
 }
 
 func (d siteDispatchDecision) Allowed() bool { return d.Reason == siteDispatchReady }
+
+// offGrid closes an open gate while the site is islanded. A meter or setup
+// reason that already holds it shut keeps its own name.
+func (d siteDispatchDecision) offGrid(grid gridstate.Status) siteDispatchDecision {
+	if d.Allowed() && grid.State == gridstate.OffGrid {
+		d.Reason = siteDispatchOffGrid
+	}
+	return d
+}
 
 // frozenMeter closes the gate when the site meter repeats one reading while
 // FTW's orders moved (control.State.ObserveSiteMeterFreeze). Such a meter

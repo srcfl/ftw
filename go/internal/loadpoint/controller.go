@@ -17,6 +17,10 @@ import (
 type Controller struct {
 	manager *Manager
 	plan    PlanFunc
+	// standDownReason is why a closed dispatch gate stands chargers down
+	// (SetStandDownReason), under standDownMu.
+	standDownMu     sync.Mutex
+	standDownReason string
 	tel     TelemetryFunc
 	send    SenderFunc
 	// sendOutcome matches Registry.SendWithOutcome. Production wires it so
@@ -1427,12 +1431,33 @@ func (c *Controller) releaseCompletedManualHold(now time.Time, lpCfg Config, sam
 
 }
 
+// SetStandDownReason names why the next TickWithDispatch stands chargers
+// down when dispatch is closed: the site gate's reason, such as
+// "site_meter_stale" or "off_grid". Empty keeps "site_meter_stale".
+func (c *Controller) SetStandDownReason(reason string) {
+	if c == nil {
+		return
+	}
+	c.standDownMu.Lock()
+	c.standDownReason = reason
+	c.standDownMu.Unlock()
+}
+
+func (c *Controller) standDownReasonNow() string {
+	c.standDownMu.Lock()
+	defer c.standDownMu.Unlock()
+	if c.standDownReason == "" {
+		return "site_meter_stale"
+	}
+	return c.standDownReason
+}
+
 func (c *Controller) standDownBeforeStorage(ctx context.Context, now time.Time, cfg Config, sample EVSample) {
 	var manualUpdatedAt time.Time
 	if hold, held := c.GetManualHold(cfg.ID, now); held {
 		manualUpdatedAt = hold.UpdatedAt
 	}
-	c.manager.setCommandedForManual(cfg.ID, 0, "site_meter_stale", manualUpdatedAt)
+	c.manager.setCommandedForManual(cfg.ID, 0, c.standDownReasonNow(), manualUpdatedAt)
 	if c.send == nil {
 		return
 	}

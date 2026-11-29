@@ -2927,6 +2927,9 @@
         if (m.limit_reason === "site_meter_stale") {
           return "Paused for safety: site-meter data is stale — " + reqA + " requested; charging resumes when telemetry recovers.";
         }
+        if (m.limit_reason === "off_grid") {
+          return "Paused: the house is off the grid — " + reqA + " requested; charging resumes when the grid is back.";
+        }
         return "Site power limits cap this charge at " + cmdA + " right now (" + reqA + " requested)." + sinceP;
     }
     return "FTW received " + reqA + ". Waiting for charger status." + end;
@@ -3009,6 +3012,9 @@
       tone = "var(--text)";
     } else if (lp.commanded_known && !lp.commanded_w && lp.commanded_reason === "site_meter_stale") {
       text = "Paused for safety: site-meter data is stale — charging resumes when telemetry recovers.";
+      tone = "var(--text)";
+    } else if (lp.commanded_known && !lp.commanded_w && lp.commanded_reason === "off_grid") {
+      text = "Paused: the house is off the grid — charging resumes when the grid is back.";
       tone = "var(--text)";
     } else if (lp.plan_pending) {
       text = "Updating the charging plan…";
