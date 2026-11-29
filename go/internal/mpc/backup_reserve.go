@@ -156,6 +156,11 @@ type ReservePlan struct {
 	// refill slot: 0 when it refills in time. In self-consumption the
 	// reserve refills from PV only and has no refill target.
 	RefillShortWh float64 `json:"refill_short_wh,omitempty"`
+	// CostOre is what holding the reserve costs over the plan's horizon,
+	// and CostPerDayOre that per 24 hours (reserve_cost.go). Absent until
+	// priced, and where Core DP cannot plan the site.
+	CostOre       *float64 `json:"cost_ore,omitempty"`
+	CostPerDayOre *float64 `json:"cost_per_day_ore,omitempty"`
 }
 
 // applyBackupReserve puts the reserve on every slot set the replan plans
