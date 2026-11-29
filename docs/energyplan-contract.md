@@ -123,9 +123,9 @@ one under it may charge or hold but not discharge. So the array can never
 make a plan infeasible, and a request without it plans as before. Core
 shares the fleet's floor over the storages in proportion to each one's room
 between its minimum and maximum, and sends the arrays only when a slot's
-floor is above the minimums. A worker without `storage_min_energy_schedule`
-gets none of them, and Core rejects its plan when the fleet discharges under
-a slot's floor.
+floor is above the minimums. Core rejects a plan in which a storage
+discharges under its share. A worker without `storage_min_energy_schedule`
+gets none of the arrays, and Core holds its plan to the same shares.
 
 Demand-charge windows use explicit
 UTC intervals and elapsed import from Core; Core owns local calendar and
