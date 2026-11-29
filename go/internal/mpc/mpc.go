@@ -133,6 +133,12 @@ type Slot struct {
 	// See power_limits.go for use cases (peak-tariff capacity, DSO
 	// curtailment, service-entrance current limit).
 	Limits PowerLimits
+
+	// SoCFloor is the fleet SoC (0..1) the batteries may not discharge
+	// below in this slot. One already under it may charge or hold, never
+	// discharge (soc_floor.go). At or under Params.SoCMin it adds nothing;
+	// zero is no floor.
+	SoCFloor float64 `json:",omitempty"`
 }
 
 // Params bounds the optimization. All fields are required.
@@ -820,6 +826,9 @@ func OptimizeContext(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 					if battSoc2 < p.SoCMin-1e-9 || battSoc2 > p.SoCMax+1e-9 {
 						continue
 					}
+					if floorWorsens(soc, battSoc2, slot.SoCFloor, 1e-9) {
+						continue
+					}
 
 					for ea := 0; ea < EA; ea++ {
 						evW := evActionW(ea)
@@ -1140,11 +1149,12 @@ func OptimizeContext(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 		pol := Policy[t][si][ei]
 		ba := pol / EA
 		ea := pol % EA
+		lower := slotLowerSoC(slot, p)
 		actW := clipBatteryPowerToBand(soc, actionAt(t, ba), dtH, p.CapacityWh,
-			p.ChargeEfficiency, p.DischargeEfficiency, p.SoCMin, p.SoCMax)
+			p.ChargeEfficiency, p.DischargeEfficiency, lower, p.SoCMax)
 		evW := evActionW(ea)
 		soc2 := soc + loadpoint.BatteryEnergyDeltaWh(actW, dtH, p.ChargeEfficiency, p.DischargeEfficiency)/p.CapacityWh
-		if operatingBoundWorsens(soc, soc2, p.SoCMin, p.SoCMax) {
+		if operatingBoundWorsens(soc, soc2, lower, p.SoCMax) {
 			actW = 0
 			soc2 = soc
 		}
