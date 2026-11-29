@@ -116,6 +116,13 @@ type Slot struct {
 	SpotOre          float64 // raw spot öre/kWh — used for EXPORT revenue (before bonus/fee)
 	PVW              float64 // negative (site sign). 0 if no forecast.
 	LoadW            float64 // positive (site sign). Defaults to a flat baseline.
+	// SoCFloor is an optional lower SoC bound (0..1) for the battery at the
+	// END of this slot, above the operating band's SoCMin: a stated reserve
+	// or goal. The plan may not discharge below it, and Core DP prices any
+	// shortfall so it charges toward the floor when it can. A floor it cannot
+	// reach stays a shortfall, never an infeasible plan. Zero, or a value at
+	// or below SoCMin, means no floor beyond the operating band.
+	SoCFloor float64 `json:",omitempty"`
 
 	// Input provenance is diagnostic metadata; it does not change optimizer
 	// math. AvailableAtMs is when Core fetched or created the row, not a
@@ -554,6 +561,48 @@ func operatingBoundWorsens(from, to, min, max float64) bool {
 		math.Max(0, to-max) > math.Max(0, from-max)+eps
 }
 
+// slotSoCFloor is the slot's effective floor: its SoCFloor inside the
+// operating band, or SoCMin when it states none.
+func slotSoCFloor(slot Slot, p Params) float64 {
+	if !finite(slot.SoCFloor) || slot.SoCFloor <= p.SoCMin {
+		return p.SoCMin
+	}
+	return math.Min(slot.SoCFloor, p.SoCMax)
+}
+
+// socFloorPenaltyOre prices each missing kWh below a slot's floor, per
+// slot, at four times the horizon's highest import price (at least 1 öre).
+// Buying the energy in any slot costs less, even after charge losses, so
+// the DP charges toward a reachable floor before it looks at cost.
+func socFloorPenaltyOre(slots []Slot) float64 {
+	highest := 1.0
+	for _, slot := range slots {
+		if finite(slot.PriceOre) {
+			highest = math.Max(highest, slot.PriceOre)
+		}
+	}
+	return 4 * highest
+}
+
+// dischargesBelowFloor reports a discharge that ends a slot below its floor.
+// Holding or charging while below it is a shortfall, not a violation.
+func dischargesBelowFloor(powerW, to, floor float64) bool {
+	return powerW < 0 && to < floor-1e-9
+}
+
+// clipDischargeToFloor reduces a discharge so continuous SoC does not end
+// the slot below floor. A battery already at or below it holds.
+func clipDischargeToFloor(soc, powerW, dtH, capacityWh, etaD, floor float64) float64 {
+	if powerW >= 0 || capacityWh <= 0 || dtH <= 0 {
+		return powerW
+	}
+	headroom := soc - floor
+	if headroom <= 0 || etaD <= 0 {
+		return 0
+	}
+	return math.Max(powerW, -headroom*capacityWh*etaD/dtH)
+}
+
 // clipBatteryPowerToBand reduces a DP action so continuous SoC does not
 // worsen operating-bound recovery. Policy is looked up on the grid; energy
 // is not, so a charge that lands on max from the nearest grid point can
@@ -668,6 +717,7 @@ func OptimizeContext(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 
 	// The mean price scales the EV deadline penalty and labels reasons.
 	meanPrice := horizonMeanPrice(slots)
+	floorPenaltyOre := socFloorPenaltyOre(slots)
 	importCaps, carImportCaps := importHourCapsW(slots, p)
 
 	// Action grid spans −MaxDischargeW … +MaxChargeW and always contains
@@ -779,6 +829,7 @@ func OptimizeContext(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 		}
 		slot := slots[t]
 		dtH := slot.DurationHours()
+		floor := slotSoCFloor(slot, p)
 		for si := 0; si < S; si++ {
 			soc := socAt(si)
 			for ei := 0; ei < EL; ei++ {
@@ -793,6 +844,13 @@ func OptimizeContext(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 					battSoc2 := soc + dBattWh/p.CapacityWh
 					if battSoc2 < p.SoCMin-1e-9 || battSoc2 > p.SoCMax+1e-9 {
 						continue
+					}
+					if dischargesBelowFloor(battW, battSoc2, floor) {
+						continue
+					}
+					floorShortKwh := 0.0
+					if battSoc2 < floor {
+						floorShortKwh = p.CapacityWh * (floor - battSoc2) / 1000.0
 					}
 
 					for ea := 0; ea < EA; ea++ {
@@ -1006,6 +1064,7 @@ func OptimizeContext(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 								cost += missedKwh * meanPrice * 4.0
 							}
 						}
+						cost += floorShortKwh * floorPenaltyOre
 
 						// Battery SoC interpolation indices.
 						fIdx := (battSoc2 - p.SoCMin) / socStep
@@ -1102,6 +1161,7 @@ func OptimizeContext(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 		ea := pol % EA
 		actW := clipBatteryPowerToBand(soc, actionAt(ba), dtH, p.CapacityWh,
 			p.ChargeEfficiency, p.DischargeEfficiency, p.SoCMin, p.SoCMax)
+		actW = clipDischargeToFloor(soc, actW, dtH, p.CapacityWh, p.DischargeEfficiency, slotSoCFloor(slot, p))
 		evW := evActionW(ea)
 		soc2 := soc + loadpoint.BatteryEnergyDeltaWh(actW, dtH, p.ChargeEfficiency, p.DischargeEfficiency)/p.CapacityWh
 		if operatingBoundWorsens(soc, soc2, p.SoCMin, p.SoCMax) {

@@ -577,6 +577,11 @@ func validatePlan(slots []Slot, p Params, plan *Plan, vehicleRules bool) error {
 		}
 		lowerSoCRecovery = math.Min(lowerSoCRecovery, lowerRecovery)
 		upperSoCRecovery = math.Min(upperSoCRecovery, upperRecovery)
+		// A stated floor is not sent to the worker yet: no plan may
+		// discharge below it, whichever planner made it.
+		if floor := slotSoCFloor(slot, p); a.BatteryW < -2 && soc < floor-0.0002 {
+			return fmt.Errorf("slot %d discharges to SoC %.4f below its floor %.4f", i, soc, floor)
+		}
 		totalLoadpointW := 0.0
 		for lpIdx, lp := range activeLoadpoints {
 			powerW := a.LoadpointPowerW[lp.ID]
