@@ -3,8 +3,8 @@
 //
 // The box is the Noise responder. The app holds the box's static key, read
 // optically off the QR code, and initiates; that half lives in the app and has
-// no counterpart here, because a relay that can present itself as a box is the
-// one failure this pattern exists to prevent.
+// no counterpart here, because a carrier that can present itself as a box is
+// the one failure this pattern exists to prevent.
 //
 // The protocol is specified in docs/protocol.md in this repository. The
 // reference implementation is srcfl/ftw-webapp's src/lib, private since
@@ -48,8 +48,8 @@ const (
 // the life of a session and never changes.
 //
 // The constancy is the privacy control, not a performance choice. A 1 Hz
-// stream whose frame length follows what happened in the house tells the relay
-// operator when the household wakes, cooks, leaves and comes home — through
+// stream whose frame length follows what happened in the house tells whoever
+// carries it when the household wakes, cooks, leaves and comes home — through
 // otherwise perfect encryption. So lane 0 is exactly one bucket, always, and
 // never fragments.
 //
@@ -76,7 +76,7 @@ var (
 )
 
 // Deterministic so a body encoded twice from equal values is equal on the
-// wire; the relay must not be able to tell two identical readings apart by
+// wire; the carrier must not be able to tell two identical readings apart by
 // their key order.
 var cborEnc = mustEncMode()
 
