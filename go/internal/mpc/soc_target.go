@@ -17,19 +17,45 @@ import "math"
 // the same split as the floor (fleetShare).
 
 // batteryTargetPenaltyOre is what a plan pays, in öre per kWh, for each kWh
-// a slot ends under its target: ten times the dearest price the horizon
-// offers for a kWh either way, and at least 1000 öre. A kWh in the battery
-// is worth at most the dearest export or the import it saves, so no
-// arbitrage or saving can outweigh the shortfall.
+// a slot ends under its target: ten times the most a kWh can cost or earn
+// in the horizon, and at least 1000 öre. That is the dearest import or
+// export price plus what one more kWh can add to the demand charges. So no
+// arbitrage, saving or avoided peak can outweigh the shortfall.
 func batteryTargetPenaltyOre(slots []Slot, p Params) float64 {
 	dearest := 0.0
 	for _, slot := range slots {
 		dearest = max(dearest, math.Abs(slot.PriceOre), math.Abs(SlotExportPriceOre(slot, p)))
 	}
+	dearest += demandChargePerKWhOre(p.DemandCharges)
 	if !finite(dearest) {
 		return 1000
 	}
 	return max(1000, 10*dearest)
+}
+
+// demandChargePerKWhOre is the most one more kWh of import can add to the
+// demand charges, in öre. Each charge bills the mean import of its hours,
+// so a kWh raises an hour's mean by at most one over its length, at the
+// hour's weight; summing every charge bounds them all.
+func demandChargePerKWhOre(charges []DemandCharge) float64 {
+	total := 0.0
+	for _, c := range charges {
+		most := 0.0
+		for _, h := range c.Hours {
+			hours := float64(h.EndMs-h.StartMs) / 3.6e6
+			weight := h.Weight
+			if !(weight > 0) {
+				weight = 1
+			}
+			if hours > 0 {
+				most = max(most, weight/hours)
+			}
+		}
+		if finite(c.PricePerKW) && c.PricePerKW > 0 {
+			total += c.PricePerKW * most
+		}
+	}
+	return total
 }
 
 // hasBatteryTarget reports whether any slot carries a target.

@@ -177,3 +177,22 @@ func TestBatteryTargetPenaltyOutweighsEveryPrice(t *testing.T) {
 		t.Fatalf("penalty %.0f under ten times the dearest price", got)
 	}
 }
+
+// A kWh that sets a new billed peak costs its demand charge as well, so the
+// penalty outweighs that too (review on #2128): an hour at 2000 öre per kW
+// makes a kWh worth up to 2100 öre at 100 öre per kWh.
+func TestBatteryTargetPenaltyOutweighsADemandCharge(t *testing.T) {
+	slots, p := targetDay(0.6, 5)
+	hour := DemandHour{StartMs: slots[2].StartMs, EndMs: slots[2].StartMs + 3600000, Weight: 1}
+	night := DemandHour{StartMs: slots[3].StartMs, EndMs: slots[3].StartMs + 3600000, Weight: 0.5}
+	p.DemandCharges = []DemandCharge{{ID: "peak", PricePerKW: 2000, TopN: 1, Hours: []DemandHour{hour, night}}}
+	if got := batteryTargetPenaltyOre(slots, p); got != 10*(100+2000) {
+		t.Fatalf("penalty %.0f, want %d", got, 10*(100+2000))
+	}
+	// The target is reached where a peak would be cheaper than missing it
+	// under the old penalty.
+	plan := Optimize(slots, p)
+	if soc := plan.Actions[5].SoC; soc < 0.6-0.02 {
+		t.Fatalf("slot 5 ends at %.3f under its 0.6 target", soc)
+	}
+}
