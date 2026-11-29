@@ -7,7 +7,7 @@
 // Everything the app needs travels in the URL fragment: the box's static key,
 // the rendezvous secret, the pairing code. A fragment is never sent in an HTTP
 // request, so none of it reaches Sourceful. That is what lets the app trust
-// this box specifically rather than whatever the relay introduces it to.
+// this box specifically rather than whatever FTW Cloud introduces it to.
 //
 // The payload is a credential. A link or explicit copy keeps it in the URL
 // fragment; it never goes into innerHTML, a query, a log or remote storage.

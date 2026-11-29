@@ -253,9 +253,9 @@ type Deps struct {
 	// /api/notifications/vapid — the subscription routes need only State.
 	WebPush *notifications.WebPush
 
-	// PushResync pokes the dead man's switch after a subscription change,
-	// so the relay's pre-encrypted rows track what is stored here. Nil
-	// when the uplink is off; the routes work without it.
+	// PushResync sends FTW Cloud a new roster after a subscription change,
+	// so the pre-encrypted rows it holds track what is stored here. Nil
+	// when the link is off; the routes work without it.
 	PushResync func()
 
 	// Restart triggers a graceful process restart from POST /api/restart.

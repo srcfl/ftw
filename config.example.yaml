@@ -213,9 +213,11 @@ state:
   path: state.db
   # backup_dir: backups            # use an absolute mounted path for off-device backups
 
-# The FTW app. On by default: the box holds an outbound connection to a relay
-# that carries encrypted frames and holds no keys. The relay still sees the
-# source IP, timing and connection pattern. Set enabled to false to opt out.
+# The FTW app. On by default: once a pairing code is shown or a phone is
+# paired, the box holds an outbound connection to FTW Cloud, which carries
+# the phone's encrypted session and cannot read it. FTW Cloud still sees the
+# box's address, a stable home id and when traffic goes. Set enabled to false
+# to opt out.
 # An empty app_link object is also off. Pair a phone by scanning the box's code;
 # the pairing code is single-use and expires in ten minutes.
 app_link:

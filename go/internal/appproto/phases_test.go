@@ -81,7 +81,7 @@ func TestEveryFieldAtOnceFitsTheBucket(t *testing.T) {
 	box.snap.BatterySoC, box.snap.EVWKnown, box.snap.EVW = 1, true, 99_999
 	box.snap.GridPhaseA = amps(-999.9, -999.9, -999.9)
 	box.snap.FuseA = 999.9
-	if err := h.Tick(); err != nil {
+	if err := h.Push(); err != nil {
 		t.Fatal(err)
 	}
 
@@ -151,7 +151,7 @@ func TestAFieldThatStopsComingResendsTheSnapshot(t *testing.T) {
 	box.snap.FuseA = 20
 	subscribe(t, h, rec)
 
-	if err := h.Tick(); err != nil {
+	if err := h.Push(); err != nil {
 		t.Fatal(err)
 	}
 	if rec.has(MsgSnap) {
@@ -160,7 +160,7 @@ func TestAFieldThatStopsComingResendsTheSnapshot(t *testing.T) {
 
 	box.snap.GridPhaseA = [3]*float64{}
 	rec.reset()
-	if err := h.Tick(); err != nil {
+	if err := h.Push(); err != nil {
 		t.Fatal(err)
 	}
 	snap := body[Snap](t, rec.only(t, MsgSnap))
@@ -175,7 +175,7 @@ func TestAFieldThatStopsComingResendsTheSnapshot(t *testing.T) {
 	}
 
 	rec.reset()
-	if err := h.Tick(); err != nil {
+	if err := h.Push(); err != nil {
 		t.Fatal(err)
 	}
 	if rec.has(MsgSnap) {

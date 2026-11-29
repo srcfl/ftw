@@ -15,7 +15,7 @@ import (
 // The web-push routes. The provider itself lives in internal/notifications;
 // these handlers own only the HTTP shapes: the public key, the subscription
 // rows, and the narrow rules write that lets the app enable an event without
-// carrying the whole configuration document over a relay.
+// carrying the whole configuration document through FTW Cloud.
 
 // GET /api/notifications/vapid — the applicationServerKey the app hands to
 // PushManager.subscribe. The public key and nothing else: the private half
@@ -232,8 +232,8 @@ func callerDeviceID(r *http.Request) string {
 
 func (s *Server) pokePushResync() {
 	if s.deps.PushResync != nil {
-		// Off this goroutine: the resync talks HTTP to the relay, and the
-		// subscription route should answer at memory speed.
+		// Off this goroutine: the resync may link to FTW Cloud first, and
+		// the subscription route should answer at memory speed.
 		go s.deps.PushResync()
 	}
 }

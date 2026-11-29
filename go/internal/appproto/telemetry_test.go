@@ -120,7 +120,7 @@ func TestNothingChangedStillSendsATick(t *testing.T) {
 	h, _, rec, _ := newRig(t)
 	subscribe(t, h, rec)
 
-	if err := h.Tick(); err != nil {
+	if err := h.Push(); err != nil {
 		t.Fatal(err)
 	}
 	f := rec.only(t, MsgTick)
@@ -132,20 +132,23 @@ func TestNothingChangedStillSendsATick(t *testing.T) {
 	}
 }
 
-func TestHiddenSubscriptionSendsOneFrameEveryFivePulses(t *testing.T) {
-	h, _, rec, _ := newRig(t)
+func TestHiddenSubscriptionSendsOneFrameEveryFiveSeconds(t *testing.T) {
+	h, _, rec, clock := newRig(t)
 	subscribe(t, h, rec)
 	deliver(t, h, MsgSub, nil, Sub{Bucket: 512, Hz: 0.2})
 
-	for i := 0; i < 4; i++ {
-		if err := h.Tick(); err != nil {
-			t.Fatal(err)
-		}
+	clock.uptimeMs += 4_999
+	if err := h.Push(); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Beat(); err != nil {
+		t.Fatal(err)
 	}
 	if got := len(rec.snapshot()); got != 0 {
-		t.Fatalf("hidden session sent %d frames in its first four pulses", got)
+		t.Fatalf("hidden session sent %d frames in its first five seconds", got)
 	}
-	if err := h.Tick(); err != nil {
+	clock.uptimeMs++
+	if err := h.Beat(); err != nil {
 		t.Fatal(err)
 	}
 	first := body[Tick](t, rec.only(t, MsgTick))
@@ -153,12 +156,12 @@ func TestHiddenSubscriptionSendsOneFrameEveryFivePulses(t *testing.T) {
 		t.Fatalf("first hidden tick has seq %d, want 1", first.Seq)
 	}
 
-	// Returning to the foreground preserves the stream and makes the next
-	// one-second pulse due. An older box may send a snapshot here; a new one
+	// Returning to the foreground preserves the stream, and the next poll
+	// goes out. An older box may send a snapshot here; a new one
 	// needs no bulk resync just to change cadence.
 	rec.reset()
 	deliver(t, h, MsgSub, nil, Sub{Bucket: 256, Hz: 1})
-	if err := h.Tick(); err != nil {
+	if err := h.Push(); err != nil {
 		t.Fatal(err)
 	}
 	f := rec.only(t, MsgTick)
@@ -174,7 +177,7 @@ func TestUnknownCadenceFallsBackToOneHertz(t *testing.T) {
 	h, _, rec, _ := newRig(t)
 	deliver(t, h, MsgSub, nil, Sub{Bucket: 512, Hz: 99})
 	rec.reset()
-	if err := h.Tick(); err != nil {
+	if err := h.Push(); err != nil {
 		t.Fatal(err)
 	}
 	if !rec.has(MsgTick) {
@@ -195,12 +198,12 @@ func TestLaneZeroFramesAreAllTheSameSize(t *testing.T) {
 		for j := range box.snap.Sources {
 			box.snap.Sources[j].LastOkUptimeMs = clock.uptimeMs
 		}
-		if err := h.Tick(); err != nil {
+		if err := h.Push(); err != nil {
 			t.Fatal(err)
 		}
 	}
 	// One quiet second, so both a delta and a tick are in the sample.
-	if err := h.Tick(); err != nil {
+	if err := h.Push(); err != nil {
 		t.Fatal(err)
 	}
 
@@ -226,7 +229,7 @@ func TestDeltaCarriesOnlyWhatMoved(t *testing.T) {
 		box.snap.Sources[j].LastOkUptimeMs = clock.uptimeMs
 	}
 	box.snap.GridW = 1500
-	if err := h.Tick(); err != nil {
+	if err := h.Push(); err != nil {
 		t.Fatal(err)
 	}
 
@@ -254,7 +257,7 @@ func TestSourceGoingQuietRidesAlongInADelta(t *testing.T) {
 	for j := range box.snap.Sources {
 		box.snap.Sources[j].LastOkUptimeMs = clock.uptimeMs
 	}
-	if err := h.Tick(); err != nil {
+	if err := h.Push(); err != nil {
 		t.Fatal(err)
 	}
 	rec.reset()
@@ -263,7 +266,7 @@ func TestSourceGoingQuietRidesAlongInADelta(t *testing.T) {
 	clock.uptimeMs += 40_000
 	box.snap.Sources[0].LastOkUptimeMs = clock.uptimeMs // meter still fine
 	box.snap.Sources[2].LastOkUptimeMs = clock.uptimeMs // battery still fine
-	if err := h.Tick(); err != nil {
+	if err := h.Push(); err != nil {
 		t.Fatal(err)
 	}
 
@@ -287,7 +290,7 @@ func TestDispatchBlockedByReachesTheClientInADelta(t *testing.T) {
 
 	clock.uptimeMs += 30_000
 	box.snap.DispatchBlockedBy = []string{"meter.p1"}
-	if err := h.Tick(); err != nil {
+	if err := h.Push(); err != nil {
 		t.Fatal(err)
 	}
 
@@ -310,7 +313,7 @@ func TestUnchangedSourcesAreNotResent(t *testing.T) {
 			box.snap.Sources[j].LastOkUptimeMs = clock.uptimeMs
 		}
 		box.snap.GridW += 10
-		if err := h.Tick(); err != nil {
+		if err := h.Push(); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -345,7 +348,7 @@ func TestAnOversizedDeltaGoesAsASnapshotNotALargerFrame(t *testing.T) {
 
 	clock.uptimeMs += 60_000 // every source ages out at once
 	box.snap.GridW = 4321
-	if err := h.Tick(); err != nil {
+	if err := h.Push(); err != nil {
 		t.Fatal(err)
 	}
 
@@ -428,8 +431,8 @@ func TestAChangedControlRevResendsTheSnapshot(t *testing.T) {
 	deliver(t, h, MsgSub, nil, Sub{Bucket: 512, Hz: 1})
 	rec.reset()
 
-	if err := h.Tick(); err != nil {
-		t.Fatalf("Tick: %v", err)
+	if err := h.Push(); err != nil {
+		t.Fatalf("Push: %v", err)
 	}
 	if rec.has(MsgSnap) {
 		t.Fatal("an unchanged controlRev cost a snapshot")
@@ -437,8 +440,8 @@ func TestAChangedControlRevResendsTheSnapshot(t *testing.T) {
 
 	box.snap.ControlRev = 8
 	rec.reset()
-	if err := h.Tick(); err != nil {
-		t.Fatalf("Tick: %v", err)
+	if err := h.Push(); err != nil {
+		t.Fatalf("Push: %v", err)
 	}
 
 	snap := body[Snap](t, rec.only(t, MsgSnap))
@@ -448,8 +451,8 @@ func TestAChangedControlRevResendsTheSnapshot(t *testing.T) {
 
 	// Once, not on every tick after.
 	rec.reset()
-	if err := h.Tick(); err != nil {
-		t.Fatalf("Tick: %v", err)
+	if err := h.Push(); err != nil {
+		t.Fatalf("Push: %v", err)
 	}
 	if rec.has(MsgSnap) {
 		t.Fatal("the snapshot went out again with nothing changed")
@@ -533,7 +536,7 @@ func TestLoadLossAndReturnResyncTheStream(t *testing.T) {
 	subscribe(t, h, rec)
 
 	box.snap.LoadWKnown = false
-	if err := h.Tick(); err != nil {
+	if err := h.Push(); err != nil {
 		t.Fatal(err)
 	}
 	snap := body[Snap](t, rec.only(t, MsgSnap))
@@ -548,7 +551,7 @@ func TestLoadLossAndReturnResyncTheStream(t *testing.T) {
 	}
 
 	rec.reset()
-	if err := h.Tick(); err != nil {
+	if err := h.Push(); err != nil {
 		t.Fatal(err)
 	}
 	if got := rec.types(); got != "[tick]" {
@@ -557,7 +560,7 @@ func TestLoadLossAndReturnResyncTheStream(t *testing.T) {
 
 	box.snap.LoadW, box.snap.LoadWKnown = 0, true
 	rec.reset()
-	if err := h.Tick(); err != nil {
+	if err := h.Push(); err != nil {
 		t.Fatal(err)
 	}
 	delta := body[Delta](t, rec.only(t, MsgDelta))

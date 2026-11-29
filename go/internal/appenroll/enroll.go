@@ -534,7 +534,7 @@ func (i *Identity) RendezvousSecret() []byte {
 //   - it lives for ttl and no longer;
 //   - it survives MaxPairingAttempts wrong guesses and is then burned;
 //   - it rides inside Noise handshake message 1, encrypted to this box's
-//     static key, so the relay carrying it never sees it — and a replay of
+//     static key, so FTW Cloud carrying it never sees it — and a replay of
 //     that whole message earns nothing, because the replayer holds neither
 //     the initiator's ephemeral nor its static private key and so cannot
 //     derive the session keys the box answers with.
@@ -741,17 +741,16 @@ func (i *Identity) check(appStatic, payload []byte, tunnel bool) (Grant, func() 
 		return Grant{}, nil, ErrBadPairing
 	}
 	// Constant time, because a byte-at-a-time comparison against a live code
-	// is exactly the oracle an attacker with a relay socket would want.
+	// is exactly the oracle an attacker with a socket to FTW Cloud would want.
 	if subtle.ConstantTimeCompare(payload, pairing.code) != 1 {
 		// A failure counter on the code itself, and this is the layer that
 		// makes forty bits safe to say out loud: a guesser gets five tries
 		// per minting, and every minting needs a person standing at the box.
 		//
-		// Deliberately not keyed on the caller's address. docs/architecture.md
-		// records that the relay's own limiter keys on the socket address,
-		// which behind the documented TLS terminator is a single address for
-		// the whole fleet — an address-keyed counter here would inherit that
-		// bug and count the world as one guesser.
+		// Deliberately not keyed on the caller's address. A phone away from
+		// home reaches the box inside FTW Cloud's link, so the box has no
+		// address of the phone's own to key on, and a counter keyed on the
+		// link would count the world as one guesser.
 		//
 		// The cost is real and accepted: anyone who can reach this box can
 		// burn a live code by guessing at it, and the household has to ask

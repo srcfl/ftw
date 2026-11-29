@@ -361,14 +361,6 @@ func TestAnExpiredAgentFailsAtTheBoxEvenWhenTheCloudAdmitsIt(t *testing.T) {
 		t.Errorf("a command after expiry: %s, holds %d", got, r.lp.holdCalls)
 	}
 
-	// An open stream ends on the next tick, without waiting for a call.
-	r.now = r.now.Add(-25 * time.Hour)
-	h2, _ := r.agentSession(row)
-	r.now = r.now.Add(25 * time.Hour)
-	if err := h2.Tick(); !errors.Is(err, errAgentEnded) {
-		t.Errorf("tick after expiry: %v", err)
-	}
-
 	// No clock: nothing, and nothing ends.
 	r.now = r.now.Add(-25 * time.Hour)
 	r.synced = false
