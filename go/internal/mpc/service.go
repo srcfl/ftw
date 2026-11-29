@@ -288,6 +288,7 @@ type Service struct {
 	// starts again from the first plan that finds the fleet short.
 	backupReserve     BackupReserve
 	reserveShortSince time.Time
+	reserveCostBusy   bool
 	// batteryGoal is the active battery goal (battery_goal.go); nil is none.
 	batteryGoal *BatteryGoal
 
@@ -2491,6 +2492,7 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 	if downsidePrimary && !plan.Solver.Fallback {
 		s.startCoreDPShadow(plan, slots, p, reason, replanAtMs)
 	}
+	s.startReserveCost(plan, slots, p)
 	return &plan
 }
 
