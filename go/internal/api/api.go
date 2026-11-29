@@ -47,6 +47,7 @@ import (
 	"github.com/srcfl/ftw/go/internal/events"
 	"github.com/srcfl/ftw/go/internal/fleetping"
 	"github.com/srcfl/ftw/go/internal/forecast"
+	"github.com/srcfl/ftw/go/internal/gridstate"
 	"github.com/srcfl/ftw/go/internal/ha"
 	"github.com/srcfl/ftw/go/internal/loadmodel"
 	"github.com/srcfl/ftw/go/internal/loadpoint"
@@ -205,6 +206,10 @@ type Deps struct {
 	// wrong for one with a charger that has no driver — the dashboard's
 	// Pause / Resume / Force start would find no such driver and fail.
 	EVSend func(ctx context.Context, name string, payload []byte) error
+
+	// GridState is the site's grid state the control tick observes from the
+	// inverters (package gridstate). Nil reports unknown.
+	GridState *gridstate.Tracker
 
 	// SiteDispatchBlocked evaluates the control tick's pre-dispatch
 	// freshness gate now and returns why physical dispatch is inhibited, or
@@ -1373,6 +1378,8 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	// prefers it to the plan's per-slot cap, so the Plan card needs it to say
 	// where extra sun goes.
 	resp["pv_surplus_absorb_soc_cap"] = ctrl.PVSurplusAbsorbSoCCap
+	// On grid, islanded or unknown, from the inverters' own status (#2125).
+	resp["grid_state"] = s.deps.GridState.Status()
 	if priceNote != "" {
 		resp["price_area_note"] = priceNote
 	}

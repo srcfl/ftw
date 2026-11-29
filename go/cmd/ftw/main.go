@@ -57,6 +57,7 @@ import (
 	"github.com/srcfl/ftw/go/internal/forecast"
 	"github.com/srcfl/ftw/go/internal/ftwcli"
 	"github.com/srcfl/ftw/go/internal/gatewayidentity"
+	"github.com/srcfl/ftw/go/internal/gridstate"
 	"github.com/srcfl/ftw/go/internal/ha"
 	"github.com/srcfl/ftw/go/internal/journal"
 	"github.com/srcfl/ftw/go/internal/loadmodel"
@@ -1139,6 +1140,8 @@ func main() {
 	// HTTP server has been wired up (deps is populated below), so
 	// applier-time reads always observe the fully-constructed value.
 	var deps *api.Deps
+	// The site's grid state, observed every control tick (#2125).
+	gridTracker := gridstate.New()
 
 	// Forward-declared so the saved-config callback
 	// can keep the loadpoint controller's per-phase EV fuse clamp in sync
@@ -2619,6 +2622,7 @@ func main() {
 
 	bundle := components.BundleFromEnv()
 	deps = &api.Deps{
+		GridState:      gridTracker,
 		MutationPolicy: mutationPolicy,
 		Tel:            tel, LogRing: logRing, Ctrl: ctrl, CtrlMu: ctrlMu,
 		State: st,
@@ -3045,6 +3049,15 @@ func main() {
 			}
 			tickNow := time.Now()
 			nowMs := tickNow.UnixMilli()
+
+			// ---- Grid state: on grid or islanded, from the inverters ----
+			var gridDrivers []string
+			for name := range tel.AllHealth() {
+				gridDrivers = append(gridDrivers, name)
+			}
+			if gs, changed := gridTracker.Observe(tickNow, gridstate.Reports(tel, gridDrivers, tickNow)); changed {
+				slog.Info("grid state changed", "state", gs.State, "since", time.UnixMilli(gs.SinceMs).UTC(), "reports", gs.Reports)
+			}
 
 			// ---- Continuous learning: feed (last_command, actual) per battery ----
 			// Skip while self-tune is active — the override would corrupt RLS.
