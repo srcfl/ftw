@@ -141,6 +141,23 @@ func (s *Server) handleSavingsDaily(w http.ResponseWriter, r *http.Request) {
 	if days > 90 {
 		days = 90
 	}
+	// month=YYYY-MM selects the box's calendar month and takes precedence
+	// over days, as /api/energy/daily does. The answer names the month, so
+	// a client can tell a box that read it from one that did not.
+	month := r.URL.Query().Get("month")
+	var monthLoc *time.Location
+	var monthStart, monthEnd time.Time
+	if month != "" {
+		var err error
+		if monthLoc, err = time.LoadLocation(localzone.Name()); err != nil {
+			http.Error(w, "configured timezone is unavailable", http.StatusInternalServerError)
+			return
+		}
+		if monthStart, monthEnd, err = calendarMonthBounds(month, time.Now().In(monthLoc)); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
 
 	// Pull export pricing + zone from current config. Take the config
 	// mutex briefly to copy the small set of scalars we need so handler
@@ -162,18 +179,36 @@ func (s *Server) handleSavingsDaily(w http.ResponseWriter, r *http.Request) {
 	}
 	if zone == "" {
 		// No price provider configured → nothing to compare against.
-		writeJSON(w, 200, map[string]any{
+		out := map[string]any{
 			"days": []any{}, "tz": localzone.Name(),
 			"value_scope": savingsValueScope, "baseline": savingsBaseline,
-		})
+		}
+		if month != "" {
+			out["month"] = month
+		}
+		writeJSON(w, 200, out)
 		return
 	}
 
 	now := time.Now()
 	loc := now.Location()
 	todayMidnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
+	// until ends the window: now, or the end of a month that is over.
+	until := now
+	if month != "" {
+		now, loc = now.In(monthLoc), monthLoc
+		y, m, d := now.Date()
+		todayMidnight = time.Date(y, m, d, 0, 0, 0, 0, loc)
+		if monthStart.Year() == y && monthStart.Month() == m {
+			days = d
+		} else {
+			todayMidnight = monthEnd.AddDate(0, 0, -1)
+			days = monthStart.AddDate(0, 1, -1).Day()
+			until = monthEnd
+		}
+	}
 
-	if wrote, err := s.writeLedgerSavings(w, r, days, now, loc, todayMidnight, zone, ep); wrote || err != nil {
+	if wrote, err := s.writeLedgerSavings(w, r, days, now, until, todayMidnight, zone, ep, month); wrote || err != nil {
 		if err != nil {
 			slog.Error("handleSavingsDaily: ledger savings failed", "err", err)
 			http.Error(w, "savings load failed", http.StatusInternalServerError)
@@ -199,8 +234,8 @@ func (s *Server) handleSavingsDaily(w http.ResponseWriter, r *http.Request) {
 		if sourceMode {
 			cacheKey += ":source_interval_balance_v1"
 		}
-		isToday := i == 0
 		dayEnd := dayStart.AddDate(0, 0, 1)
+		isToday := now.Before(dayEnd)
 
 		var ds daySavings
 		if isToday || (sourceMode && sourceThrough < dayEnd.UnixMilli()) {
@@ -269,7 +304,7 @@ func (s *Server) handleSavingsDaily(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	writeJSON(w, 200, map[string]any{
+	resp := map[string]any{
 		"days": out,
 		"totals": map[string]any{
 			"import_wh":         tImpWh,
@@ -289,7 +324,11 @@ func (s *Server) handleSavingsDaily(w http.ResponseWriter, r *http.Request) {
 		"tz":          localzone.Name(),
 		"value_scope": savingsValueScope,
 		"baseline":    savingsBaseline,
-	})
+	}
+	if month != "" {
+		resp["month"] = month
+	}
+	writeJSON(w, 200, resp)
 }
 
 func boundedCoveragePct(coveredMs, expectedMs int64) float64 {
@@ -314,13 +353,13 @@ func resolutionFor(b state.DayCostBreakdown) string {
 
 // writeLedgerSavings answers from the energy ledger when it has rows in the
 // window. An empty ledger leaves the caller on the older point-log path.
-func (s *Server) writeLedgerSavings(w http.ResponseWriter, r *http.Request, days int, now time.Time, loc *time.Location, todayMidnight time.Time, zone string, ep state.ExportPricing) (bool, error) {
+func (s *Server) writeLedgerSavings(w http.ResponseWriter, r *http.Request, days int, now, until time.Time, todayMidnight time.Time, zone string, ep state.ExportPricing, month string) (bool, error) {
 	windowStart := todayMidnight.AddDate(0, 0, -(days - 1))
-	buckets, err := s.deps.State.LedgerFlowBuckets(r.Context(), windowStart.UnixMilli(), now.UnixMilli())
+	buckets, err := s.deps.State.LedgerFlowBuckets(r.Context(), windowStart.UnixMilli(), until.UnixMilli())
 	if err != nil || len(buckets) == 0 {
 		return false, err
 	}
-	rawSlots, err := s.deps.State.CostSlots(r.Context(), zone, windowStart.UnixMilli(), now.UnixMilli())
+	rawSlots, err := s.deps.State.CostSlots(r.Context(), zone, windowStart.UnixMilli(), until.UnixMilli())
 	if err != nil {
 		return false, err
 	}
@@ -348,7 +387,7 @@ func (s *Server) writeLedgerSavings(w http.ResponseWriter, r *http.Request, days
 		keys[i] = start.Format("2006-01-02")
 	}
 	bat, socDrivers := ledgerBattery(s.deps.Cfg)
-	socPts := s.batterySOCSamples(r.Context(), socDrivers, windowStart.UnixMilli(), now.UnixMilli())
+	socPts := s.batterySOCSamples(r.Context(), socDrivers, windowStart.UnixMilli(), until.UnixMilli())
 	if bat.CapacityWh > 0 {
 		if wh, ok := socWhAt(socPts, windowStart.UnixMilli(), bat.CapacityWh); ok && wh > bat.StartWh {
 			bat.StartWh = wh
@@ -412,7 +451,7 @@ func (s *Server) writeLedgerSavings(w http.ResponseWriter, r *http.Request, days
 		tHist += d.CoveredMs
 		tPrice += d.PricedMs
 	}
-	writeJSON(w, 200, map[string]any{
+	resp := map[string]any{
 		"days": out,
 		"totals": map[string]any{
 			"import_wh": tImp, "export_wh": tExp, "load_wh": tLoad,
@@ -425,7 +464,11 @@ func (s *Server) writeLedgerSavings(w http.ResponseWriter, r *http.Request, days
 		},
 		"tz": localzone.Name(), "value_scope": savingsValueScope, "baseline": savingsBaseline,
 		"baselines": []string{"no_pv_no_battery", "self_consumption"},
-	})
+	}
+	if month != "" {
+		resp["month"] = month
+	}
+	writeJSON(w, 200, resp)
 	return true, nil
 }
 
