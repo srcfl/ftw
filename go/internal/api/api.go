@@ -501,6 +501,8 @@ func (s *Server) routes() {
 	s.handle("POST /api/mode", Actuate, s.handleSetMode, Via(appproto.OpSetMode))
 	s.handle("GET  /api/planner/prefs", Read, s.handleGetPlannerPrefs)
 	s.handle("POST /api/planner/prefs", Actuate, s.handleSetPlannerPrefs, Via(appproto.OpPlannerPrefsSet))
+	s.handle("GET  /api/backup_reserve", Read, s.handleGetBackupReserve)
+	s.handle("POST /api/backup_reserve", Actuate, s.handleSetBackupReserve)
 	s.handle("GET  /api/modes", Read, s.handleModes)
 	s.handle("POST /api/target", Actuate, s.handleSetTarget)
 	s.handle("POST /api/peak_limit", Actuate, s.handleSetPeakLimit)
