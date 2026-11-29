@@ -423,6 +423,9 @@ type Plan struct {
 	// Reserve is what the plan does for the owner's backup reserve; nil
 	// when none is set.
 	Reserve *ReservePlan `json:"reserve,omitempty"`
+	// Goal is what the plan does for the battery goal; nil when none is
+	// active.
+	Goal *GoalPlan `json:"goal,omitempty"`
 }
 
 // ShadowPlan is a challenger candidate calculated alongside the active plan.
