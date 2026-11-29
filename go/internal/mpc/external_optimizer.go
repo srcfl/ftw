@@ -128,6 +128,10 @@ type externalStorage struct {
 	// its configured limit (storageSlotLimits).
 	MaxChargeWBySlot    []float64 `json:"max_charge_w_by_slot,omitempty"`
 	MaxDischargeWBySlot []float64 `json:"max_discharge_w_by_slot,omitempty"`
+	// The lowest energy the storage may discharge to in each slot, sent
+	// only to a worker that announces storage_min_energy_schedule and only
+	// when a slot has a floor (addStorageMinEnergySchedule).
+	MinEnergyWhBySlot []float64 `json:"min_energy_wh_by_slot,omitempty"`
 }
 
 type externalDemandCharge struct {
@@ -531,6 +535,7 @@ func validatePlan(slots []Slot, p Params, plan *Plan, vehicleRules bool) error {
 			return fmt.Errorf("slot %d battery_w %.3f exceeds bounds", i, a.BatteryW)
 		}
 		dtH := slot.DurationHours()
+		startSoC := soc
 		if len(p.Storages) > 0 && len(a.StoragePowerW) > 0 {
 			var totalPowerW, totalEnergyWh float64
 			for _, storage := range p.Storages {
@@ -585,6 +590,10 @@ func validatePlan(slots []Slot, p Params, plan *Plan, vehicleRules bool) error {
 		}
 		lowerSoCRecovery = math.Min(lowerSoCRecovery, lowerRecovery)
 		upperSoCRecovery = math.Min(upperSoCRecovery, upperRecovery)
+		// The floor holds the fleet, whichever battery the energy is in.
+		if floorWorsens(startSoC, soc, slot.SoCFloor, 0.0002) {
+			return fmt.Errorf("slot %d SoC %.4f discharges under its floor %.4f", i, soc, slot.SoCFloor)
+		}
 		totalLoadpointW := 0.0
 		for lpIdx, lp := range activeLoadpoints {
 			powerW := a.LoadpointPowerW[lp.ID]

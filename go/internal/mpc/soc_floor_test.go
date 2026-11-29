@@ -1,0 +1,220 @@
+package mpc
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"math"
+	"strings"
+	"testing"
+	"time"
+)
+
+// eveningDrain is eight dear evening hours of 2 kW house load on a 9.6 kWh
+// battery at 80 %, with a peak at the fifth hour. Self-consumption alone
+// would cover the house from the battery down to its 5 % minimum.
+func eveningDrain(floor float64) ([]Slot, Params) {
+	start := time.Now().Truncate(time.Hour).Add(time.Hour).UnixMilli()
+	slots := make([]Slot, 8)
+	for i := range slots {
+		slots[i] = Slot{StartMs: start + int64(i)*3600000, LenMin: 60, PriceOre: 300, SpotOre: 200, LoadW: 2000,
+			Limits: PowerLimits{MaxImportW: 17000, MaxExportW: 17000}, SoCFloor: floor}
+	}
+	slots[4].PriceOre, slots[4].SpotOre = 600, 500
+	p := Params{Mode: ModeSelfConsumption, CapacityWh: 9600, SoCMin: 0.05, SoCMax: 0.95, InitialSoC: 0.8,
+		MaxChargeW: 5000, MaxDischargeW: 5000, ChargeEfficiency: 0.95, DischargeEfficiency: 0.95,
+		SoCLevels: 49, ActionLevels: 21,
+		Storages: []StorageAssetSpec{{ID: "b", CapacityWh: 9600, InitialEnergyWh: 7680, MinEnergyWh: 480,
+			MaxEnergyWh: 9120, MaxChargeW: 5000, MaxDischargeW: 5000, ChargeEfficiency: 0.95, DischargeEfficiency: 0.95}}}
+	return slots, p
+}
+
+// withInitialSoC moves the fleet's start, keeping the storage in step.
+func withInitialSoC(p Params, soc float64) Params {
+	p.InitialSoC = soc
+	p.Storages = append([]StorageAssetSpec(nil), p.Storages...)
+	p.Storages[0].InitialEnergyWh = soc * p.Storages[0].CapacityWh
+	return p
+}
+
+// holdsFloors fails when a slot ends under its floor and under its start.
+func holdsFloors(t *testing.T, slots []Slot, p Params, plan Plan) {
+	t.Helper()
+	if err := ValidatePlan(slots, p, &plan); err != nil {
+		t.Fatal(err)
+	}
+	from := p.InitialSoC
+	for i, a := range plan.Actions {
+		if floorWorsens(from, a.SoC, slots[i].SoCFloor, 1e-9) {
+			t.Fatalf("slot %d goes from %.4f to %.4f under its floor %.4f", i, from, a.SoC, slots[i].SoCFloor)
+		}
+		from = a.SoC
+	}
+}
+
+func TestCoreDPStopsDischargeAtTheSlotFloor(t *testing.T) {
+	free, p := eveningDrain(0)
+	plan := Optimize(free, p)
+	if end := plan.Actions[len(plan.Actions)-1].SoC; end > 0.1 {
+		t.Fatalf("without a floor the battery ends at %.3f; want it to cover the house", end)
+	}
+	slots, _ := eveningDrain(0.5)
+	plan = Optimize(slots, p)
+	holdsFloors(t, slots, p, plan)
+	// The action grid's 500 W step is 5.5 % of the pack in an hour: the
+	// last discharge that fits lands within one step above the floor.
+	if end := plan.Actions[len(plan.Actions)-1].SoC; end < 0.5 || end > 0.555 {
+		t.Fatalf("the battery ends at %.3f; want it to stop at its 0.5 floor", end)
+	}
+}
+
+// A battery under its floor, as after an outage or when the owner has just
+// raised it, plans from its real energy: it may charge or hold, and never
+// discharges, even through the dearest hour.
+func TestCoreDPUnderTheFloorNeverDischarges(t *testing.T) {
+	slots, p := eveningDrain(0.5)
+	p = withInitialSoC(p, 0.2)
+	plan := Optimize(slots, p)
+	holdsFloors(t, slots, p, plan)
+	for i, a := range plan.Actions {
+		if a.BatteryW < -1e-6 {
+			t.Fatalf("slot %d discharges %.0f W under the floor", i, a.BatteryW)
+		}
+	}
+}
+
+// A floor that starts later holds from its own slot only: the battery may
+// spend energy before it, and a battery under the floor when it begins
+// holds there.
+func TestCoreDPHoldsALaterFloorFromItsSlot(t *testing.T) {
+	slots, p := eveningDrain(0)
+	for i := 4; i < len(slots); i++ {
+		slots[i].SoCFloor = 0.6
+	}
+	plan := Optimize(slots, p)
+	holdsFloors(t, slots, p, plan)
+	if plan.Actions[0].BatteryW >= 0 {
+		t.Fatalf("the first hour has no floor and still holds the battery: %+v", plan.Actions[0])
+	}
+}
+
+// A floor at or under the operating minimum adds nothing: the plan is the
+// same as without one.
+func TestFloorAtTheOperatingMinimumChangesNothing(t *testing.T) {
+	free, p := eveningDrain(0)
+	floored, _ := eveningDrain(p.SoCMin)
+	a, b := Optimize(free, p), Optimize(floored, p)
+	for i := range a.Actions {
+		if a.Actions[i].BatteryW != b.Actions[i].BatteryW || a.Actions[i].SoC != b.Actions[i].SoC {
+			t.Fatalf("slot %d: %+v, want %+v", i, b.Actions[i], a.Actions[i])
+		}
+	}
+}
+
+func TestValidatePlanRejectsDischargeUnderTheFloor(t *testing.T) {
+	free, p := eveningDrain(0)
+	plan := Optimize(free, p)
+	floored, _ := eveningDrain(0.5)
+	err := ValidatePlan(floored, p, &plan)
+	if err == nil || !strings.Contains(err.Error(), "under its floor") {
+		t.Fatalf("a plan that drains past the floor: %v", err)
+	}
+	if err := ValidatePlan(free, p, &plan); err != nil {
+		t.Fatalf("the same plan without a floor: %v", err)
+	}
+}
+
+func TestPlanningSlotsRejectAnUnusableFloor(t *testing.T) {
+	for _, floor := range []float64{math.NaN(), math.Inf(1), -0.1, 1.1} {
+		slots, _ := eveningDrain(floor)
+		if err := validatePlanningSlots(slots); err == nil {
+			t.Fatalf("floor %v accepted", floor)
+		}
+	}
+	slots, _ := eveningDrain(1)
+	if err := validatePlanningSlots(slots); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type floorFeatureTransport struct{ feature bool }
+
+func (c floorFeatureTransport) RoundTrip(context.Context, []byte) ([]byte, error) {
+	features := []string{"champion", "published_prices"}
+	if c.feature {
+		features = append(features, "storage_min_energy_schedule")
+	}
+	return json.Marshal(map[string]any{"name": "ftw-solver", "version": "test", "protocol_version": 1, "features": features})
+}
+func (floorFeatureTransport) Close() error { return nil }
+
+func floorRequest(t *testing.T, feature bool, slots []Slot, p Params) (externalRequest, []byte) {
+	t.Helper()
+	external := &ExternalOptimizer{cfg: ExternalOptimizerConfig{Timeout: time.Second}, transport: floorFeatureTransport{feature: feature}}
+	o := &EnergyplanOptimizer{ExternalOptimizer: external}
+	r := external.buildRequest(slots, p)
+	if err := o.prepareEnergyplanRequest(context.Background(), &r, slots, p); err != nil {
+		t.Fatal(err)
+	}
+	r.RequestID = "fixed"
+	out, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r, out
+}
+
+func TestEnergyplanRequestCarriesFloorsOnlyWhenSetAndTaken(t *testing.T) {
+	free, p := eveningDrain(0)
+	_, baseline := floorRequest(t, false, free, p)
+	if _, got := floorRequest(t, true, free, p); !bytes.Equal(got, baseline) {
+		t.Fatalf("request changed without a floor:\n%s\n%s", got, baseline)
+	}
+	if bytes.Contains(baseline, []byte("min_energy_wh_by_slot")) {
+		t.Fatalf("request without a floor carries one: %s", baseline)
+	}
+	floored, _ := eveningDrain(0.5)
+	if _, got := floorRequest(t, false, floored, p); bytes.Contains(got, []byte("min_energy_wh_by_slot")) {
+		t.Fatalf("a worker without the feature got floors: %s", got)
+	}
+	r, _ := floorRequest(t, true, floored, p)
+	got := r.Storages[0].MinEnergyWhBySlot
+	if len(got) != len(floored) {
+		t.Fatalf("floors %v for %d slots", got, len(floored))
+	}
+	for i, wh := range got {
+		if math.Abs(wh-4800) > 1e-6 {
+			t.Fatalf("slot %d floor %.3f Wh, want 4800", i, wh)
+		}
+	}
+}
+
+// Two batteries share the fleet's floor in proportion to their room between
+// their own minimum and maximum: the shares add up to the fleet floor and
+// none passes its maximum.
+func TestTwoBatteriesShareTheFleetFloor(t *testing.T) {
+	slots, p := eveningDrain(0)
+	slots[0].SoCFloor, slots[1].SoCFloor, slots[2].SoCFloor = 0.5, 1, 0.01
+	p.CapacityWh = 15000
+	p.Storages = []StorageAssetSpec{
+		{ID: "a", CapacityWh: 10000, MinEnergyWh: 1000, MaxEnergyWh: 9000},
+		{ID: "b", CapacityWh: 5000, MinEnergyWh: 1000, MaxEnergyWh: 5000},
+	}
+	request := externalRequest{Slots: make([]externalSlot, len(slots))}
+	for _, s := range p.Storages {
+		request.Storages = append(request.Storages, externalStorage{ID: s.ID, CapacityWh: s.CapacityWh,
+			MinEnergyWh: s.MinEnergyWh, MaxEnergyWh: s.MaxEnergyWh})
+	}
+	addStorageMinEnergySchedule(&request, slots, p)
+	a, b := request.Storages[0].MinEnergyWhBySlot, request.Storages[1].MinEnergyWhBySlot
+	// 7500 Wh is 5500 above the minimums, of 12000 room: 8000 to a, 4000 to b.
+	if math.Abs(a[0]-(1000+8000*5500.0/12000)) > 1e-6 || math.Abs(a[0]+b[0]-7500) > 1e-6 {
+		t.Fatalf("slot 0 floors %.1f + %.1f, want 7500 Wh shared by room", a[0], b[0])
+	}
+	if a[1] != 9000 || b[1] != 5000 {
+		t.Fatalf("a floor above the fleet's maximum gives %.1f and %.1f, want each maximum", a[1], b[1])
+	}
+	if a[2] != 1000 || b[2] != 1000 || a[3] != 1000 {
+		t.Fatalf("a floor under the minimums gives %.1f, %.1f, %.1f; want each minimum", a[2], b[2], a[3])
+	}
+}
