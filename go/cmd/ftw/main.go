@@ -3269,6 +3269,9 @@ func main() {
 				ctrl.EVCurtailHeadroomW = evCurtailHeadroomW
 				ctrl.BatteryBoostEVChargingW = boostEVW
 				ctrl.BatteryBoostReserveSoC = boostReserveSoC
+				if mpcSvc != nil {
+					ctrl.BackupReserveSoC = mpcSvc.BackupReserveFloorSoC()
+				}
 				ctrl.BatteryBoostActive = boostActive
 				ctrl.SetEVCommanded(lpStatesSnapshot)
 				ctrl.SetEVFuseDemands(evFuseDemands)

@@ -179,3 +179,28 @@ func TestReplanHoldsTheBackupReserve(t *testing.T) {
 		t.Fatalf("an off reserve published %+v", plan.Reserve)
 	}
 }
+
+// Dispatch reads the reserve's floor now: the latest plan's, else what the
+// reserve holds before any plan.
+func TestBackupReserveFloorForDispatch(t *testing.T) {
+	svc := &Service{Defaults: reserveParams(ModePassiveArbitrage), BaseLoad: 500}
+	if got := svc.BackupReserveFloorSoC(); got != 0 {
+		t.Fatalf("no reserve: %.3f", got)
+	}
+	svc.SetBackupReserve(BackupReserve{Kind: BackupReservePercent, Value: 40})
+	if got := svc.BackupReserveFloorSoC(); got != 0.4 {
+		t.Fatalf("percent before a plan: %.3f", got)
+	}
+	svc.SetBackupReserve(BackupReserve{Kind: BackupReserveHours, Value: 4})
+	if got, want := svc.BackupReserveFloorSoC(), 0.1+2000/0.95/10000; math.Abs(got-want) > 1e-12 {
+		t.Fatalf("hours before a plan: %.4f, want %.4f", got, want)
+	}
+	svc.InstallPlan(Plan{Reserve: &ReservePlan{Reserve: BackupReserve{Kind: BackupReserveHours, Value: 4}, FloorSoC: 0.33}}, reserveParams(ModePassiveArbitrage), "")
+	if got := svc.BackupReserveFloorSoC(); got != 0.33 {
+		t.Fatalf("with a plan: %.3f", got)
+	}
+	svc.SetBackupReserve(BackupReserve{Kind: BackupReservePercent, Value: 60})
+	if got := svc.BackupReserveFloorSoC(); got != 0.6 {
+		t.Fatalf("a reserve changed since the plan: %.3f", got)
+	}
+}
