@@ -4052,6 +4052,7 @@ func buildMPC(cfg *config.Config, st *state.Store, tel *telemetry.Store, capacit
 	// plan after a restart.
 	if st != nil {
 		svc.SetBackupReserve(api.LoadBackupReserve(st.LoadConfig))
+		svc.SetBatteryGoal(api.LoadBatteryGoal(st.LoadConfig, time.Now()))
 	}
 	// Release defaults select the beta worker. An explicit engine wins;
 	// Core DP remains available as an explicit choice and as fallback.

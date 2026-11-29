@@ -288,6 +288,8 @@ type Service struct {
 	// starts again from the first plan that finds the fleet short.
 	backupReserve     BackupReserve
 	reserveShortSince time.Time
+	// batteryGoal is the active battery goal (battery_goal.go); nil is none.
+	batteryGoal *BatteryGoal
 
 	shadowBusy        bool
 	shadowCancel      context.CancelFunc
@@ -1036,6 +1038,29 @@ func (s *Service) BackupReserve() BackupReserve {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.backupReserve
+}
+
+// SetBatteryGoal sets the battery goal, replacing any other; nil clears it.
+func (s *Service) SetBatteryGoal(g *BatteryGoal) {
+	s.mu.Lock()
+	if g != nil {
+		copied := *g
+		g = &copied
+	}
+	s.batteryGoal = g
+	s.mu.Unlock()
+}
+
+// BatteryGoal is the active battery goal, or nil. A goal whose time has
+// passed has ended and is nil.
+func (s *Service) BatteryGoal(now time.Time) *BatteryGoal {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.batteryGoal == nil || !time.UnixMilli(s.batteryGoal.ByMs).After(now) {
+		return nil
+	}
+	g := *s.batteryGoal
+	return &g
 }
 
 // BackupReserveFloorSoC is the fleet SoC the backup reserve holds now, for
@@ -1927,6 +1952,11 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 		reservePlan = applyBackupReserve([][]Slot{slots, fallbackSlots, baseForecastSlots},
 			fallbackSlots, p, reserve, baseLoad, shortSince)
 	}
+	// The battery goal is the target of the slot it is due in.
+	var goalPlan *GoalPlan
+	if goal := s.BatteryGoal(executionNow); goal != nil && p.CapacityWh > 0 {
+		goalPlan = applyBatteryGoal([][]Slot{slots, fallbackSlots, baseForecastSlots}, slots, p, *goal)
+	}
 
 	// Default terminal valuation. Mode-dependent because self-consumption
 	// is a constrained game: the battery can only offset local load, not
@@ -2383,6 +2413,11 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 			published.RefillShortWh, _ = batteryTargetShortfallWh(slots, plan, p.CapacityWh)
 		}
 		plan.Reserve = &published
+	}
+	if goalPlan != nil {
+		published := *goalPlan
+		published.ShortWh = goalShortWh(slots, plan, published, p.CapacityWh)
+		plan.Goal = &published
 	}
 	cautionChanged := plan.CautionOff != (s.last != nil && s.last.CautionOff)
 	s.last = &plan
