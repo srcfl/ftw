@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.172.1
+
+### Patch Changes
+
+- 1505ef5: The box page, the setup wizard, the favicon and the README show FTW's mark, Planbandet: the word FTW over a band of the next twelve hours, gold where the battery gives and blue where it stores. In the box the mark follows the light or dark look. It replaces the pixel "FTW" pictures, which are gone.
+
 ## 0.172.0
 
 ### Minor Changes
