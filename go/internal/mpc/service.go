@@ -282,6 +282,13 @@ type Service struct {
 	lastParams      Params // params that went into the most recent Optimize call
 	lastLoadpointID string // ID of the loadpoint active in the most recent plan (empty = none)
 
+	// backupReserve is the owner's backup reserve (backup_reserve.go), and
+	// reserveShortSince when the fleet last fell under it; zero while the
+	// fleet holds it. Kept in memory: after a restart the refill clock
+	// starts again from the first plan that finds the fleet short.
+	backupReserve     BackupReserve
+	reserveShortSince time.Time
+
 	shadowBusy        bool
 	shadowCancel      context.CancelFunc
 	shadowWG          sync.WaitGroup
@@ -1013,6 +1020,37 @@ func actionToSlot(a Action, plannerMode Mode) (string, float64, bool) {
 // SetMode changes the planner's operating mode and requests a replan in the
 // background, like RequestReplan. The solve does not belong to the caller:
 // an HTTP client that disconnects must not cancel it into a fallback plan.
+// SetBackupReserve sets the owner's backup reserve for the next plans. A
+// changed reserve starts its refill clock again.
+func (s *Service) SetBackupReserve(r BackupReserve) {
+	s.mu.Lock()
+	if s.backupReserve != r {
+		s.reserveShortSince = time.Time{}
+	}
+	s.backupReserve = r
+	s.mu.Unlock()
+}
+
+// BackupReserve is the owner's backup reserve the planner holds.
+func (s *Service) BackupReserve() BackupReserve {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.backupReserve
+}
+
+// reserveShortfall notes when the fleet first fell under its reserve and
+// forgets it once the fleet is back at it, within backupShortTolerance.
+func (s *Service) reserveShortfall(socNow, floorNow float64, now time.Time) time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if socNow >= floorNow-backupShortTolerance {
+		s.reserveShortSince = time.Time{}
+	} else if s.reserveShortSince.IsZero() {
+		s.reserveShortSince = now
+	}
+	return s.reserveShortSince
+}
+
 func (s *Service) SetMode(mode Mode) {
 	s.requestReplan("mode_changed", func() { s.Defaults.Mode = mode })
 }
@@ -1859,6 +1897,16 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 	// solver. Calibrating point errors against the risk adjustment biases them.
 	baseForecastSlots := append([]Slot(nil), slots...)
 
+	// The owner's backup reserve holds a floor in every slot set, sized on
+	// the cautious forecast, and a refill target once the fleet is short.
+	var reservePlan *ReservePlan
+	if reserve := s.BackupReserve(); reserve.Active() && p.CapacityWh > 0 {
+		floors := backupReserveFloors(fallbackSlots, p, reserve, baseLoad)
+		shortSince := s.reserveShortfall(p.InitialSoC, floors[0], executionNow)
+		reservePlan = applyBackupReserve([][]Slot{slots, fallbackSlots, baseForecastSlots},
+			fallbackSlots, p, reserve, baseLoad, shortSince)
+	}
+
 	// Default terminal valuation. Mode-dependent because self-consumption
 	// is a constrained game: the battery can only offset local load, not
 	// export, so stored energy is worth what it SAVES on future import
@@ -2308,6 +2356,13 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 	plan.DecisionID = s.nextDecisionIDLocked()
 	// A safety_k of 0 asks for no caution; NaN asks for caution it cannot get.
 	plan.CautionOff = cautionOff && request.safetyK != 0
+	if reservePlan != nil {
+		published := *reservePlan
+		if published.RefillByMs != 0 {
+			published.RefillShortWh, _ = batteryTargetShortfallWh(slots, plan, p.CapacityWh)
+		}
+		plan.Reserve = &published
+	}
 	cautionChanged := plan.CautionOff != (s.last != nil && s.last.CautionOff)
 	s.last = &plan
 	if f := s.lastPlanningFailure; f != nil && f.RecoveredDecisionID == "" {

@@ -420,6 +420,9 @@ type Plan struct {
 	// invalid, or a caution plan could not keep the point plan's limits and
 	// departure goals. The planning warnings say why.
 	CautionOff bool `json:"caution_off,omitempty"`
+	// Reserve is what the plan does for the owner's backup reserve; nil
+	// when none is set.
+	Reserve *ReservePlan `json:"reserve,omitempty"`
 }
 
 // ShadowPlan is a challenger candidate calculated alongside the active plan.
