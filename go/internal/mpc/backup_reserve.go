@@ -73,8 +73,10 @@ func (r BackupReserve) Active() bool {
 // draws net of PV over the hours after the slot ends: from `caution`, the
 // cautious forecast (load upside, PV downside), counting a surplus slot as
 // 0, and through the battery's discharge efficiency. Past the horizon it
-// counts the base load with no PV, which errs safe. Every floor stays
-// within the operating band.
+// counts the base load with no PV, which errs safe. A slot whose caution
+// values are not finite counts the higher of its load and the base load,
+// with no PV: an invalid optional input must not reach the point plan
+// through its floors. Every floor is finite and within the operating band.
 func backupReserveFloors(caution []Slot, p Params, r BackupReserve, baseLoadW float64) []float64 {
 	if !r.Active() || p.CapacityWh <= 0 || len(caution) == 0 {
 		return nil
@@ -102,10 +104,23 @@ func backupReserveFloors(caution []Slot, p Params, r BackupReserve, baseLoadW fl
 				break
 			}
 			hours := min(left, caution[k].DurationHours())
-			needWh += math.Max(0, caution[k].LoadW+caution[k].PVW) * hours
+			if !finite(hours) || hours <= 0 {
+				hours = left
+			}
+			net := caution[k].LoadW + caution[k].PVW
+			if !finite(net) {
+				net = baseLoadW
+				if finite(caution[k].LoadW) {
+					net = max(net, caution[k].LoadW)
+				}
+			}
+			needWh += math.Max(0, net) * hours
 			left -= hours
 		}
 		floors[t] = min(p.SoCMax, p.SoCMin+needWh/eta/p.CapacityWh)
+		if !finite(floors[t]) {
+			floors[t] = p.SoCMax
+		}
 	}
 	return floors
 }

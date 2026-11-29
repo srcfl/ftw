@@ -5,6 +5,8 @@ import (
 	"math"
 	"testing"
 	"time"
+
+	"github.com/srcfl/ftw/go/internal/state"
 )
 
 func reserveSlots(n int, loadW, pvW float64) []Slot {
@@ -202,5 +204,46 @@ func TestBackupReserveFloorForDispatch(t *testing.T) {
 	svc.SetBackupReserve(BackupReserve{Kind: BackupReservePercent, Value: 60})
 	if got := svc.BackupReserveFloorSoC(); got != 0.6 {
 		t.Fatalf("a reserve changed since the plan: %.3f", got)
+	}
+}
+
+// An invalid optional caution value may not cut the valid point plan short
+// through the reserve's floors: the floor for that slot counts its load, or
+// the base load if higher, with no PV instead (review on #2129).
+func TestAnInvalidCautionValueKeepsTheReservesFullPlan(t *testing.T) {
+	for _, badSlot := range []int{0, 2} {
+		svc := shadowTestService(t)
+		start := time.Now().UTC().Truncate(time.Hour)
+		svc.now = func() time.Time { return start.Add(5 * time.Minute) }
+		svc.SetBackupReserve(BackupReserve{Kind: BackupReserveHours, Value: 2})
+		svc.ForecastSnapshot = func(time.Time, []state.ForecastPoint) ForecastInputs {
+			return ForecastInputs{Load: func(time.Time) float64 { return 1000 },
+				Risk: func(_, risk []Slot, _ float64) { risk[badSlot].PVW = math.NaN() }}
+		}
+		plan := svc.Replan(context.Background())
+		svc.shadowWG.Wait()
+		if plan == nil || len(plan.Actions) != 4 || plan.Reserve == nil {
+			t.Fatalf("slot %d: an invalid caution value cut the plan: %+v", badSlot, plan)
+		}
+		for i, s := range svc.lastSlots {
+			if !finite(s.SoCFloor) {
+				t.Fatalf("slot %d: floor %v in slot %d", badSlot, s.SoCFloor, i)
+			}
+		}
+	}
+}
+
+func TestAnInvalidCautionValueCountsTheLoadWithoutPV(t *testing.T) {
+	p := reserveParams(ModePassiveArbitrage)
+	caution := reserveSlots(3, 1000, -500)
+	caution[1].PVW = math.NaN()
+	floors := backupReserveFloors(caution, p, BackupReserve{Kind: BackupReserveHours, Value: 1}, 400)
+	if want := 0.1 + 1000/0.95/10000; math.Abs(floors[0]-want) > 1e-12 {
+		t.Fatalf("slot 0 floor %.5f, want the 1 kW load with no PV: %.5f", floors[0], want)
+	}
+	caution[1].LoadW = math.Inf(1)
+	floors = backupReserveFloors(caution, p, BackupReserve{Kind: BackupReserveHours, Value: 1}, 400)
+	if want := 0.1 + 400/0.95/10000; math.Abs(floors[0]-want) > 1e-12 {
+		t.Fatalf("slot 0 floor %.5f, want the base load: %.5f", floors[0], want)
 	}
 }
