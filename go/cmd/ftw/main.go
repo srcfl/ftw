@@ -2671,7 +2671,7 @@ func main() {
 			if reason := setupRuntimeBlockReason(); reason != "" {
 				return reason
 			}
-			return siteDispatchNow(tel, cfg, cfgMu, ctrl, ctrlMu, time.Now()).Reason
+			return siteDispatchNow(tel, cfg, cfgMu, ctrl, ctrlMu, time.Now()).offGrid(gridTracker.Status()).Reason
 		},
 		SetupRuntimeMeasurementOnly: func() bool { return setupMeasurementAtBoot },
 		SetupMeterIdentity:          func(name string) (string, bool) { return runningDeviceID(reg, name) },
@@ -3166,6 +3166,7 @@ func main() {
 			if reason := setupRuntimeBlockReason(); reason != "" {
 				freshness.Reason = reason
 			}
+			freshness = freshness.offGrid(gridTracker.Status())
 			pendingDefaults, enteredStale, recovered := staleDefaults.update(
 				!freshness.Allowed(), siteMeterDriver, reg.Names(),
 			)
@@ -3194,6 +3195,7 @@ func main() {
 			// instead of executing a schedule or persistent manual hold.
 			lpMgr.RollSchedules(tickNow.UTC())
 			if lpController != nil {
+				lpController.SetStandDownReason(freshness.Reason)
 				lpController.TickWithDispatch(ctx, tickNow, freshness.Allowed())
 			}
 
