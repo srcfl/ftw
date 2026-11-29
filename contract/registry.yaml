@@ -94,16 +94,16 @@ capabilities:
   # history.5m. Present does not mean every path is reachable: reads and
   # configuration go through, anything that moves energy stays on cmd.
   - api.passthrough
-  # The box can run the FTW Cloud uplink. Absent means the app uses the relay
-  # only and offers no FTW Cloud. It says nothing about whether the owner
-  # turned FTW Cloud on; the box's grant decides that.
+  # The box can run the FTW Cloud uplink. Absent means the app offers no FTW
+  # Cloud. It says nothing about whether the owner turned FTW Cloud on; the
+  # box's grant decides that.
   - cloud.link
   # The box takes its app session through FTW Cloud, end to end, as `tun`
   # (docs/protocol-cloud.md, Tunnel, in srcfl/ftw). Absent means a phone
   # reaches the box through the relay, even when it knows the home id.
   - cloud.tun
-  # The box can take a watch: it opens the relay's exchange socket and mints
-  # watch codes. Absent means the phone offers no Add watch. The wire is
+  # The box can take a watch: it answers FTW Cloud's exchange and mints watch
+  # codes. Absent means the phone offers no Add watch. The wire is
   # docs/adr/0009-watch-exchange.md in srcfl/ftw.
   - cmd.exchange
   # The box takes agents: assistants, Sourceful support and the release
