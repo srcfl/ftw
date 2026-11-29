@@ -135,10 +135,11 @@ slot in slot order: 0 where the slot has no target, else from
 `min_energy_wh` to `max_energy_wh`. It comes with
 `settings.storage_target_shortfall_per_kwh`, a positive price per kWh. Each
 Wh a storage ends a slot under its entry adds that price per kWh to the
-objective, and nothing to the bill. Core sets it above any price in the
-horizon, so a plan falls short only where the storage cannot get there in
-time. Unlike a floor, a target can make the storage charge; being a cost,
-it never makes a plan infeasible. Core shares a fleet target over the
+objective, and nothing to the bill. Core sets it above what any kWh in
+the horizon can cost or earn, demand charges included, so a plan falls short
+only where the storage cannot get there in time. Unlike a floor, a target
+can make the storage charge; being a cost, it never makes a plan
+infeasible. Core shares a fleet target over the
 storages as it shares a floor, and reports the shortfall a plan leaves. A
 worker without `storage_energy_targets` gets neither field and plans as if
 no slot had a target.
