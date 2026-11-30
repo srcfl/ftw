@@ -50,6 +50,7 @@ type daySavings struct {
 	AvgExportOreKwh  float64
 	PriceSlotCount   int
 	ActualCostOre    float64
+	ComparedCostOre  float64
 	FlatCostOre      float64
 	SavedOre         float64
 	ExpectedMs       int64
@@ -75,6 +76,7 @@ func fromBreakdown(b state.DayCostBreakdown, resolution string) daySavings {
 		AvgExportOreKwh:  b.AvgExportOreKwh,
 		PriceSlotCount:   b.PriceSlotCount,
 		ActualCostOre:    b.ActualCostOre(),
+		ComparedCostOre:  b.ComparedCostOre,
 		FlatCostOre:      b.FlatCostOre(),
 		SavedOre:         b.SavedOre(),
 		ExpectedMs:       b.ExpectedMs,
@@ -112,7 +114,8 @@ type savingsCacheT struct {
 //	      "day": "YYYY-MM-DD",
 //	      "import_wh": ..., "export_wh": ..., "load_wh": ...,
 //	      "import_cost_ore": ..., "export_revenue_ore": ...,
-//	      "actual_cost_ore": ..., "baseline_cost_ore": ..., "saved_ore": ...,
+//	      "actual_cost_ore": ..., "compared_actual_cost_ore": ...,
+//	      "baseline_cost_ore": ..., "saved_ore": ...,
 //	      "avg_import_ore_kwh": ..., "avg_export_ore_kwh": ...,
 //	      "expected_ms": ..., "history_covered_ms": ..., "priced_covered_ms": ...,
 //	      "history_coverage_pct": ..., "priced_coverage_pct": ...,
@@ -121,12 +124,28 @@ type savingsCacheT struct {
 //	    ...
 //	  ],
 //	  "totals": { "import_wh": ..., "export_wh": ..., "load_wh": ...,
-//	              "actual_cost_ore": ..., "baseline_cost_ore": ..., "saved_ore": ...,
+//	              "actual_cost_ore": ..., "compared_actual_cost_ore": ...,
+//	              "baseline_cost_ore": ..., "saved_ore": ...,
 //	              "expected_ms": ..., "history_covered_ms": ..., "priced_covered_ms": ...,
 //	              "history_coverage_pct": ..., "priced_coverage_pct": ... },
 //	  "tz": "Europe/Stockholm", "value_scope": "site_total",
 //	  "baseline": "no_pv_no_battery_vehicle_energy_at_daily_average"
 //	}
+//
+// actual_cost_ore is the bill: import_cost_ore − export_revenue_ore over
+// every priced interval with a known grid meter. The baseline exists only
+// where Home use is known, so the saving compares it with the bill of those
+// intervals alone:
+//
+//	saved_ore = baseline_cost_ore − compared_actual_cost_ore
+//
+// compared_actual_cost_ore equals actual_cost_ore on a fully measured day.
+// Where Home use is unknown, the interval adds to the bill but to neither
+// side of the saving, and to neither history_covered_ms nor
+// priced_covered_ms. A day with no known Home use saves 0 and reads 0 %
+// covered; it never reports minus its whole bill. Totals sum the days, so
+// they follow the same rule. self_consumption_saved_ore, where sent, is
+// self_consumption_cost_ore − compared_actual_cost_ore.
 //
 // Days where the prices table has no slot for the zone come back with
 // resolution="no_prices" and zeroed costs. Volume columns are still
@@ -244,7 +263,7 @@ func (s *Server) handleSavingsDaily(w http.ResponseWriter, r *http.Request) {
 	}
 
 	out := make([]map[string]any, 0, days)
-	var tImpWh, tExpWh, tLoadWh, tActual, tBaseline, tSaved float64
+	var tImpWh, tExpWh, tLoadWh, tActual, tCompared, tBaseline, tSaved float64
 	var tExpectedMs, tHistoryCoveredMs, tPricedCoveredMs int64
 
 	for i := days - 1; i >= 0; i-- {
@@ -291,6 +310,7 @@ func (s *Server) handleSavingsDaily(w http.ResponseWriter, r *http.Request) {
 		tExpWh += ds.ExportWh
 		tLoadWh += ds.LoadWh
 		tActual += ds.ActualCostOre
+		tCompared += ds.ComparedCostOre
 		tBaseline += ds.BaselineCostOre
 		tSaved += ds.SavedOre
 		tExpectedMs += ds.ExpectedMs
@@ -306,9 +326,11 @@ func (s *Server) handleSavingsDaily(w http.ResponseWriter, r *http.Request) {
 			"import_cost_ore":    ds.ImportCostOre,
 			"export_revenue_ore": ds.ExportRevenueOre,
 			"actual_cost_ore":    ds.ActualCostOre,
-			"baseline_house_ore": ds.BaselineHouseOre,
-			"baseline_ev_ore":    ds.BaselineEvOre,
-			"baseline_cost_ore":  ds.BaselineCostOre,
+			// The bill over the intervals baseline_cost_ore prices; see above.
+			"compared_actual_cost_ore": ds.ComparedCostOre,
+			"baseline_house_ore":       ds.BaselineHouseOre,
+			"baseline_ev_ore":          ds.BaselineEvOre,
+			"baseline_cost_ore":        ds.BaselineCostOre,
 			// Deprecated compatibility alias: now equals baseline_cost_ore
 			// (house slot-priced + EV at daily-avg), not a flat-average tariff.
 			"flat_cost_ore":        ds.FlatCostOre,
@@ -331,11 +353,12 @@ func (s *Server) handleSavingsDaily(w http.ResponseWriter, r *http.Request) {
 	resp := map[string]any{
 		"days": out,
 		"totals": map[string]any{
-			"import_wh":         tImpWh,
-			"export_wh":         tExpWh,
-			"load_wh":           tLoadWh,
-			"actual_cost_ore":   tActual,
-			"baseline_cost_ore": tBaseline,
+			"import_wh":                tImpWh,
+			"export_wh":                tExpWh,
+			"load_wh":                  tLoadWh,
+			"actual_cost_ore":          tActual,
+			"compared_actual_cost_ore": tCompared,
+			"baseline_cost_ore":        tBaseline,
 			// Deprecated compatibility alias for older UI callers.
 			"flat_cost_ore":        tBaseline,
 			"saved_ore":            tSaved,
@@ -397,6 +420,7 @@ func (s *Server) writeLedgerSavings(w http.ResponseWriter, r *http.Request, days
 			StartMs: b.StartMs, LenMs: b.LenMs,
 			ImportWh: b.ImportWh, ExportWh: b.ExportWh, PVWh: b.PVWh, LoadWh: b.LoadWh,
 			EVChargeWh: b.EVChargeWh, EVDischargeWh: b.EVDischargeWh,
+			LoadUnknown: b.LoadUnknown,
 		}
 	}
 	windows := make([]savings.DayWindow, days)
@@ -421,7 +445,7 @@ func (s *Server) writeLedgerSavings(w http.ResponseWriter, r *http.Request, days
 	}
 	priced := savings.EvaluateLedger(flows, slots, windows, bat, ep)
 	out := make([]map[string]any, 0, days)
-	var tImp, tExp, tLoad, tActual, tBase, tSaved, tSelf, tSelfSaved float64
+	var tImp, tExp, tLoad, tActual, tCompared, tBase, tSaved, tSelf, tSelfSaved float64
 	var tExpected, tHist, tPrice int64
 	for i, d := range priced {
 		expected := windows[i].EndMs - windows[i].StartMs
@@ -447,8 +471,9 @@ func (s *Server) writeLedgerSavings(w http.ResponseWriter, r *http.Request, days
 			"day": keys[i], "import_wh": d.ImportWh, "export_wh": d.ExportWh,
 			"load_wh": d.LoadWh, "ev_wh": d.EVWh, "pv_wh": d.PVWh,
 			"import_cost_ore": d.ImportCostOre, "export_revenue_ore": d.ExportRevenueOre,
-			"actual_cost_ore":    d.ImportCostOre - d.ExportRevenueOre,
-			"baseline_house_ore": d.NoPVCostOre, "baseline_ev_ore": 0.0,
+			"actual_cost_ore":          d.ImportCostOre - d.ExportRevenueOre,
+			"compared_actual_cost_ore": d.ComparedCostOre,
+			"baseline_house_ore":       d.NoPVCostOre, "baseline_ev_ore": 0.0,
 			"baseline_cost_ore": d.NoPVCostOre, "flat_cost_ore": d.NoPVCostOre,
 			"saved_ore":                  d.NoPVSavedOre(),
 			"self_consumption_cost_ore":  d.SelfCostOre,
@@ -472,6 +497,7 @@ func (s *Server) writeLedgerSavings(w http.ResponseWriter, r *http.Request, days
 		tExp += d.ExportWh
 		tLoad += d.LoadWh
 		tActual += d.ImportCostOre - d.ExportRevenueOre
+		tCompared += d.ComparedCostOre
 		tBase += d.NoPVCostOre
 		tSaved += d.NoPVSavedOre()
 		tSelf += d.SelfCostOre
@@ -484,7 +510,8 @@ func (s *Server) writeLedgerSavings(w http.ResponseWriter, r *http.Request, days
 		"days": out,
 		"totals": map[string]any{
 			"import_wh": tImp, "export_wh": tExp, "load_wh": tLoad,
-			"actual_cost_ore": tActual, "baseline_cost_ore": tBase, "flat_cost_ore": tBase,
+			"actual_cost_ore": tActual, "compared_actual_cost_ore": tCompared,
+			"baseline_cost_ore": tBase, "flat_cost_ore": tBase,
 			"saved_ore":                 tSaved,
 			"self_consumption_cost_ore": tSelf, "self_consumption_saved_ore": tSelfSaved,
 			"expected_ms": tExpected, "history_covered_ms": tHist, "priced_covered_ms": tPrice,

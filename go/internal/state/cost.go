@@ -27,9 +27,13 @@ type costHistoryRow struct {
 // charger with no timing awareness would have paid this much" and lets the
 // shifted timing show up as savings.
 //
-// ActualCostOre prices the real grid-boundary import/export. Their
-// difference is the operator-facing savings from PV self-consumption,
-// battery shifting, export revenue, and EV scheduling.
+// ActualCostOre prices the real grid-boundary import/export: the bill for
+// every priced interval with a known grid meter. ComparedCostOre is the same
+// bill over only the intervals that also carry a baseline, those whose Home
+// use is known. SavedOre compares the baseline with it, so an interval
+// without a baseline adds to neither side. Their difference is the
+// operator-facing savings from PV self-consumption, battery shifting, export
+// revenue, and EV scheduling.
 type DayCostBreakdown struct {
 	ImportWh         float64
 	ExportWh         float64
@@ -40,6 +44,7 @@ type DayCostBreakdown struct {
 	BaselineHouseOre float64 // Σ slot ( house_load_wh × total_ore_kwh ) / 1000
 	BaselineEvOre    float64 // ev_wh × AvgImportOreKwh / 1000
 	BaselineCostOre  float64 // BaselineHouseOre + BaselineEvOre
+	ComparedCostOre  float64 // ActualCostOre over the intervals BaselineCostOre prices
 	AvgImportOreKwh  float64 // time-weighted mean of total_ore_kwh over slots in range
 	AvgExportOreKwh  float64 // time-weighted mean of effective export price over slots in range
 	PriceSlotCount   int     // overlapping price slots used for the cost model
@@ -61,11 +66,13 @@ func (b DayCostBreakdown) FlatCostOre() float64 {
 	return b.BaselineCostOre
 }
 
-// SavedOre is baseline load cost minus actual net cost. Positive means PV,
-// battery dispatch, and export reduced cost relative to buying the recorded
-// load from the grid.
+// SavedOre is baseline load cost minus the net cost of the same intervals.
+// Positive means PV, battery dispatch, and export reduced cost relative to
+// buying the recorded load from the grid. An interval whose Home use is
+// unknown has no baseline, so its bill stays out: a day with no known Home
+// use saves 0, not minus its whole bill.
 func (b DayCostBreakdown) SavedOre() float64 {
-	return b.BaselineCostOre - b.ActualCostOre()
+	return b.BaselineCostOre - b.ComparedCostOre
 }
 
 // HistoryCoveragePct is the bounded fraction of the requested range backed by
@@ -372,6 +379,10 @@ func (s *Store) integrateLegacyHistoryRange(ctx context.Context, sinceMs, untilM
 			}
 		}
 	}
+	// Core refuses a partial point without aggregate storage, so these rows
+	// carry Home use wherever they carry the grid: the bill and the baseline
+	// cover the same intervals.
+	out.ComparedCostOre = out.ActualCostOre()
 	return out, nil
 }
 
