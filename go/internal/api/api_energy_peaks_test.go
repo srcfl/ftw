@@ -152,6 +152,33 @@ func TestEnergyPeaksKeepsAMonthThatIsOver(t *testing.T) {
 	}
 }
 
+func TestEnergyPeaksKeepsTheDaysOverOfAMonthUnderWay(t *testing.T) {
+	srv, _ := peaksFixture(t, nil)
+	loc, _ := time.LoadLocation(localzone.Name())
+	now := time.Now().In(loc)
+	first := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, loc)
+	if now.Before(first.AddDate(0, 0, 1).Add(peaksSettle)) {
+		t.Skip("the month's first day is not over yet")
+	}
+	importHour(t, srv.deps.State, first.Add(9*time.Hour), 4000)
+	body := getPeaks(t, srv, "", http.StatusOK)
+	if body.Days[0]["peak_kw"] != 4.0 {
+		t.Fatalf("day 1 = %v, want 4 kW", body.Days[0])
+	}
+	srv.peaksCacheMu.Lock()
+	kept, today := len(srv.peaksDays), srv.peaksDays[dayPeakKey(now.Format("2006-01-02"), now.Format("2006-01")+":all:0")]
+	srv.peaksCacheMu.Unlock()
+	if kept != now.Day()-1 || today.Day != "" {
+		t.Fatalf("kept %d days (today %+v), want the %d over and not today", kept, today, now.Day()-1)
+	}
+	// A kept day is not read again: a later write to it does not show.
+	importHour(t, srv.deps.State, first.Add(11*time.Hour), 9000)
+	body = getPeaks(t, srv, "", http.StatusOK)
+	if body.Days[0]["peak_kw"] != 4.0 || len(body.Days) != now.Day() {
+		t.Fatalf("day 1 = %v of %d days, want 4 kW from the kept day, every day begun", body.Days[0], len(body.Days))
+	}
+}
+
 func TestSavingsDailyMonthReadsACalendarMonth(t *testing.T) {
 	st, err := state.Open(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {

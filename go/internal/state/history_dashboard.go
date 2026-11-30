@@ -231,21 +231,29 @@ type siteEnergyRow struct {
 	imp, exp, pv, charge, discharge, load, ev float64
 }
 
+// siteEnergyCTE is every stored energy row as one table: the site's own rows
+// outside source-interval periods, and the source rows within them.
+const siteEnergyCTE = `WITH energy AS (
+ SELECT *, 0 AS ev_charge_wh,0 AS ev_discharge_wh,'energy' AS kind FROM history_site_energy e WHERE NOT EXISTS(SELECT 1 FROM history_source_periods sp WHERE sp.start_ms<e.last_ms AND sp.last_ms>e.first_ms)
+ UNION ALL SELECT *,0 AS ev_charge_wh,0 AS ev_discharge_wh,'partial_energy' AS kind FROM history_site_energy_partial e WHERE NOT EXISTS(SELECT 1 FROM history_source_periods sp WHERE sp.start_ms<e.last_ms AND sp.last_ms>e.first_ms)
+ UNION ALL SELECT *, 'source_energy' AS kind FROM history_source_energy)`
+
+// siteEnergyWhere keeps the rows whose observed bounds fit [from, to). Its
+// arguments are the daily bucket of from, to, from and to.
+const siteEnergyWhere = `WHERE e.start_ms>=? AND e.start_ms<? AND e.first_ms>=? AND e.last_ms<=?`
+
 // Include only evidence whose observed bounds fit the request. An edge which
 // cuts a stored minute stays uncovered; it is never prorated across gaps or
 // treated as constant power. Daily and tariff boundaries use whole minutes.
 func (s *Store) walkSiteEnergy(ctx context.Context, from, to int64, visit func(siteEnergyRow) error) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	rows, err := s.history.QueryContext(ctx, `WITH energy AS (
- SELECT *, 0 AS ev_charge_wh,0 AS ev_discharge_wh,'energy' AS kind FROM history_site_energy e WHERE NOT EXISTS(SELECT 1 FROM history_source_periods sp WHERE sp.start_ms<e.last_ms AND sp.last_ms>e.first_ms)
- UNION ALL SELECT *,0 AS ev_charge_wh,0 AS ev_discharge_wh,'partial_energy' AS kind FROM history_site_energy_partial e WHERE NOT EXISTS(SELECT 1 FROM history_source_periods sp WHERE sp.start_ms<e.last_ms AND sp.last_ms>e.first_ms)
- UNION ALL SELECT *, 'source_energy' AS kind FROM history_source_energy)
+	rows, err := s.history.QueryContext(ctx, siteEnergyCTE+`
  SELECT e.start_ms,e.resolution_ms,e.first_ms,e.last_ms,e.covered_ms,e.n,e.import_wh,e.export_wh,e.pv_wh,e.bat_charge_wh,e.bat_discharge_wh,e.load_wh,e.ev_wh,COALESCE(q.missing,0),
  CASE WHEN e.kind='partial_energy' AND (q.missing & ~16) IN (136,40) THEN COALESCE((SELECT SUM(load_wh) FROM history_load_estimates x WHERE x.start_ms>=e.start_ms AND x.start_ms+x.resolution_ms<=e.start_ms+e.resolution_ms),0) ELSE 0 END,
  CASE WHEN e.kind='partial_energy' AND (q.missing & ~16) IN (136,40) THEN COALESCE((SELECT SUM(covered_ms) FROM history_load_estimates x WHERE x.start_ms>=e.start_ms AND x.start_ms+x.resolution_ms<=e.start_ms+e.resolution_ms),0) ELSE 0 END,e.kind,e.ev_charge_wh,e.ev_discharge_wh
  FROM energy e LEFT JOIN history_quality q ON q.kind=e.kind AND q.start_ms=e.start_ms AND q.resolution_ms=e.resolution_ms
- WHERE e.start_ms>=? AND e.start_ms<? AND e.first_ms>=? AND e.last_ms<=? ORDER BY e.first_ms`, bucketStart(from, EnergyLedgerDailyBucketMS), to, from, to)
+ `+siteEnergyWhere+` ORDER BY e.first_ms`, bucketStart(from, EnergyLedgerDailyBucketMS), to, from, to)
 	if err != nil {
 		return err
 	}

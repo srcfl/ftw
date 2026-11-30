@@ -301,6 +301,9 @@ type Server struct {
 	// ~30 SQL round-trips with ~500k rows shipped to Go to at most one.
 	dailyCacheMu sync.Mutex
 	dailyCache   map[string]state.DayEnergy
+	// dailyCoverage keeps each closed day's recorded time beside it, by the
+	// same key, so a month asked again reads no history rows at all.
+	dailyCoverage map[string]int64
 
 	// savingsCache mirrors dailyCache for /api/savings/daily. Same
 	// immutable-past-day rationale. Lazily allocated on first request
@@ -313,6 +316,9 @@ type Server struct {
 	// month and the tariff's hour rule.
 	peaksCacheMu sync.Mutex
 	peaksCache   map[string]peaksMonth
+	// peaksDays keeps each day of a month under way once it is over, so
+	// the month reads only the days still open.
+	peaksDays map[string]mpc.DayPeak
 
 	// controlHolds serializes command dispatch, default dispatch, and hold
 	// transitions per driver. Process-lifetime only; see drivercontrol.
@@ -2760,10 +2766,23 @@ func (s *Server) handleEnergyDaily(w http.ResponseWriter, r *http.Request) {
 			de.Missing |= state.MissingPower
 		}
 		periodEnd := min(now.UnixMilli(), dayStart.AddDate(0, 0, 1).UnixMilli())
-		coverage, err := s.deps.State.HistoryEnergyCoverage(r.Context(), dayStart.UnixMilli(), periodEnd)
-		if err != nil {
-			http.Error(w, "history coverage unavailable", http.StatusInternalServerError)
-			return
+		s.dailyCacheMu.Lock()
+		coverage, ok := s.dailyCoverage[cacheKey]
+		s.dailyCacheMu.Unlock()
+		if !ok || !cacheReady {
+			coverage, err = s.deps.State.HistoryEnergyCoverage(r.Context(), dayStart.UnixMilli(), periodEnd)
+			if err != nil {
+				http.Error(w, "history coverage unavailable", http.StatusInternalServerError)
+				return
+			}
+			if cacheReady {
+				s.dailyCacheMu.Lock()
+				if s.dailyCoverage == nil {
+					s.dailyCoverage = make(map[string]int64)
+				}
+				s.dailyCoverage[cacheKey] = coverage
+				s.dailyCacheMu.Unlock()
+			}
 		}
 		out = append(out, map[string]any{
 			"coverage_ms":       coverage,
