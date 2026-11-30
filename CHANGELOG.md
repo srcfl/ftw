@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.174.1
+
+### Patch Changes
+
+- 53f1b25: The bundled `easee_cloud` driver, 1.5.1, reports 0 W for a charger with no
+  car (srcfl/device-drivers#290). With 1.5.0, a restart while no car was plugged
+  in left the charger's power unknown until the next car arrived. Home use then
+  went unknown, History lost those hours and the daily saving went negative.
+  Nothing else in the bundled drivers changed.
+- 33302f2: History reads answer faster. `/api/energy/daily` sums each day's recorded
+  time in SQL instead of reading every minute row into Go, and keeps it for a
+  day that is over, so a month asked for again reads no history rows. On the
+  home box a month took 1.4 s each time. `/api/energy/peaks` keeps each day of
+  the month under way once it is over and reads only the days still open. A
+  month under way took 1.4 s each time; the phone asks for it every quarter
+  hour while History is on screen.
+- 7336e8c: `/api/savings/daily` no longer charges the saving for time it has nothing to compare with. While Home use is unknown, for example while a charger's power is unknown, that time has no baseline, so its import now stays out of `saved_ore` too. A day with no known Home use saves 0 at 0 % coverage instead of minus its whole bill. The bill is unchanged: `import_cost_ore`, `export_revenue_ore` and `actual_cost_ore` still count all measured import and export. A new `compared_actual_cost_ore` is the bill for the time that has a baseline, and `saved_ore` is `baseline_cost_ore` minus it. Totals and `self_consumption_saved_ore` follow the same rule. On days recorded before source intervals, the bill now also counts import while Home use was unknown.
+
 ## 0.174.0
 
 ### Minor Changes
