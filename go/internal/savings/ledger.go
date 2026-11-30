@@ -7,6 +7,8 @@ import "github.com/srcfl/ftw/go/internal/gridcost"
 // AvailablePVWh is panel output before curtailment. Zero means PVWh is all
 // that was recorded. The blind battery uses the higher figure only while
 // exporting pays nothing or costs money.
+// LoadUnknown marks a bucket without a Home use record. It has no baseline,
+// so it counts toward the bill but not toward a saving or coverage.
 type FlowBucket struct {
 	StartMs       int64
 	LenMs         int64
@@ -17,6 +19,7 @@ type FlowBucket struct {
 	LoadWh        float64
 	EVChargeWh    float64
 	EVDischargeWh float64
+	LoadUnknown   bool
 }
 
 // PriceSlot is one tariff window. ImportOreKwh is the full buy price.
@@ -50,7 +53,10 @@ type DayWindow struct {
 	EndMs   int64
 }
 
-// LedgerDay is the money and energy for one window.
+// LedgerDay is the money and energy for one window. ImportCostOre and
+// ExportRevenueOre are the whole bill. ComparedCostOre is that bill over the
+// buckets with known Home use, the only ones a baseline prices; CoveredMs and
+// PricedMs count those buckets too.
 type LedgerDay struct {
 	ImportWh         float64
 	ExportWh         float64
@@ -59,6 +65,7 @@ type LedgerDay struct {
 	PVWh             float64
 	ImportCostOre    float64
 	ExportRevenueOre float64
+	ComparedCostOre  float64
 	NoPVCostOre      float64
 	SelfCostOre      float64
 	SelfImportWh     float64
@@ -69,15 +76,16 @@ type LedgerDay struct {
 }
 
 // NoPVSavedOre is the cost of buying the recorded use from the grid, minus
-// what the site actually paid.
+// what the site paid over the same buckets.
 func (d LedgerDay) NoPVSavedOre() float64 {
-	return d.NoPVCostOre - (d.ImportCostOre - d.ExportRevenueOre)
+	return d.NoPVCostOre - d.ComparedCostOre
 }
 
 // SelfSavedOre is the cost of a self-consumption battery, minus what the
-// site actually paid. Positive means price-aware use beat that policy.
+// site paid over the same buckets. Positive means price-aware use beat that
+// policy.
 func (d LedgerDay) SelfSavedOre() float64 {
-	return d.SelfCostOre - (d.ImportCostOre - d.ExportRevenueOre)
+	return d.SelfCostOre - d.ComparedCostOre
 }
 
 // EvaluateLedger prices the ledger and simulates self-consumption in time
@@ -135,12 +143,18 @@ func addLedgerBucket(day *LedgerDay, b FlowBucket, slots []PriceSlot, charge *fl
 	day.LoadWh += b.LoadWh
 	day.EVWh += b.EVChargeWh
 	day.PVWh += b.PVWh
-	day.CoveredMs += b.LenMs
 
 	impOre, priced := pricedWh(b.StartMs, b.LenMs, b.ImportWh, slots, false, ep)
 	expOre, _ := pricedWh(b.StartMs, b.LenMs, b.ExportWh, slots, true, ep)
 	day.ImportCostOre += impOre
 	day.ExportRevenueOre += expOre
+	if b.LoadUnknown {
+		// No baseline here, for either comparison. The blind battery holds
+		// its charge across the bucket rather than guess at Home use.
+		return
+	}
+	day.ComparedCostOre += impOre - expOre
+	day.CoveredMs += b.LenMs
 	day.PricedMs += priced
 
 	demand := b.LoadWh + b.EVChargeWh - b.EVDischargeWh

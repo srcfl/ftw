@@ -13,11 +13,25 @@ func addDayCost(a, b DayCostBreakdown) DayCostBreakdown {
 	a.ImportCostOre += b.ImportCostOre
 	a.ExportRevenueOre += b.ExportRevenueOre
 	a.BaselineHouseOre += b.BaselineHouseOre
+	a.ComparedCostOre += b.ComparedCostOre
 	a.HistoryCoveredMs += b.HistoryCoveredMs
 	a.PricedCoveredMs += b.PricedCoveredMs
 	return a
 }
 
+// sourceSlot gathers one price slot's source-era evidence. Its Home use is
+// a balance over the whole slot, so the slot either prices both its
+// baseline and its bill for the saving, or neither.
+type sourceSlot struct {
+	first, last, covered int64
+	load, ev, costOre    float64
+	missing              HistoryMissing
+}
+
+// integrateHistoryRange prices measured grid flow wherever the grid meter is
+// known; that is the bill. Only intervals whose Home use is known also add a
+// baseline, and only they add their bill to ComparedCostOre, so the saving
+// never charges an interval that has nothing to compare with.
 func (s *Store) integrateHistoryRange(ctx context.Context, since, until int64, slots []priceSlot, ep ExportPricing) (DayCostBreakdown, error) {
 	from, ok, err := s.siteEnergyFrom(ctx)
 	if err != nil {
@@ -35,7 +49,7 @@ func (s *Store) integrateHistoryRange(ctx context.Context, since, until int64, s
 		out = addDayCost(out, old)
 	}
 	idx := 0
-	sourcePrices := make(map[int]siteEnergyRow)
+	sourcePrices := make(map[int]sourceSlot)
 	var sourceLoad float64
 	var sourceCovered int64
 	err = s.walkSiteEnergy(ctx, max(since, from), until, func(r siteEnergyRow) error {
@@ -56,8 +70,10 @@ func (s *Store) integrateHistoryRange(ctx context.Context, since, until int64, s
 			if idx < len(slots) && slots[idx].StartMs <= r.first && slots[idx].EndMs >= r.last {
 				slot := slots[idx]
 				// Measured grid cost does not depend on a household residual.
-				out.ImportCostOre += r.imp * slot.TotalOre / 1000
-				out.ExportRevenueOre += r.exp * gridcost.ExportPriceOre(slot.SpotOreKwh, ep) / 1000
+				imp := r.imp * slot.TotalOre / 1000
+				exp := r.exp * gridcost.ExportPriceOre(slot.SpotOreKwh, ep) / 1000
+				out.ImportCostOre += imp
+				out.ExportRevenueOre += exp
 				a := sourcePrices[idx]
 				if a.covered == 0 {
 					a.first = r.first
@@ -65,16 +81,20 @@ func (s *Store) integrateHistoryRange(ctx context.Context, since, until int64, s
 				a.last = r.last
 				a.load += r.load
 				a.ev += r.ev
+				a.costOre += imp - exp
 				a.covered += r.covered
 				a.missing |= r.missing
 				sourcePrices[idx] = a
 			}
 			return nil
 		}
-		if r.missing&(MissingGrid|MissingLoad) != 0 {
+		if r.missing&MissingGrid != 0 {
 			return nil
 		}
-		out.HistoryCoveredMs += r.covered
+		known := r.missing&MissingLoad == 0
+		if known {
+			out.HistoryCoveredMs += r.covered
+		}
 		for idx < len(slots) && slots[idx].EndMs <= r.first {
 			idx++
 		}
@@ -82,11 +102,16 @@ func (s *Store) integrateHistoryRange(ctx context.Context, since, until int64, s
 		// priced fraction when a custom tariff cuts through retained evidence.
 		if idx < len(slots) && slots[idx].StartMs <= r.first && slots[idx].EndMs >= r.last {
 			slot := slots[idx]
-			out.PricedCoveredMs += r.covered
-			out.ImportCostOre += r.imp * slot.TotalOre / 1000
-			out.ExportRevenueOre += r.exp * gridcost.ExportPriceOre(slot.SpotOreKwh, ep) / 1000
-			out.BaselineHouseOre += r.load * slot.TotalOre / 1000
-			out.EVWh += r.ev
+			imp := r.imp * slot.TotalOre / 1000
+			exp := r.exp * gridcost.ExportPriceOre(slot.SpotOreKwh, ep) / 1000
+			out.ImportCostOre += imp
+			out.ExportRevenueOre += exp
+			if known {
+				out.PricedCoveredMs += r.covered
+				out.ComparedCostOre += imp - exp
+				out.BaselineHouseOre += r.load * slot.TotalOre / 1000
+				out.EVWh += r.ev
+			}
 		}
 		return nil
 	})
@@ -100,6 +125,7 @@ func (s *Store) integrateHistoryRange(ctx context.Context, since, until int64, s
 		out.PricedCoveredMs += r.covered
 		out.BaselineHouseOre += r.load * slots[idx].TotalOre / 1000
 		out.EVWh += r.ev
+		out.ComparedCostOre += r.costOre
 	}
 	if out.LoadWh < 0 {
 		out.LoadWh = 0
