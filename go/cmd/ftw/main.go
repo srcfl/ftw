@@ -4457,29 +4457,40 @@ func haCallbacks(ctrl *control.State, ctrlMu *sync.Mutex, st *state.Store, mpcSv
 // import cycle between ha and mpc.
 type mpcPlanBridge struct{ svc *mpc.Service }
 
-func (b mpcPlanBridge) LatestActions() []ha.PlanAction {
+func (b mpcPlanBridge) LatestPlan() ha.Plan {
 	if b.svc == nil {
-		return nil
+		return ha.Plan{}
 	}
 	plan := b.svc.Latest()
 	if plan == nil {
-		return nil
+		return ha.Plan{}
 	}
-	out := make([]ha.PlanAction, len(plan.Actions))
+	out := ha.Plan{GeneratedAtMs: plan.GeneratedAtMs, Actions: make([]ha.PlanAction, len(plan.Actions))}
+	if bl := plan.Baselines; bl != nil {
+		out.Baselines = &ha.PlanBaselines{
+			NoBatteryOre:       bl.NoBatteryOre,
+			SelfConsumptionOre: bl.SelfConsumptionOre,
+			FlatAvgOre:         bl.FlatAvgOre,
+			AvgPriceOre:        bl.AvgPriceOre,
+			NetKWh:             bl.NetKWh,
+		}
+	}
 	for i, a := range plan.Actions {
-		out[i] = ha.PlanAction{
-			SlotStartMs: a.SlotStartMs,
-			SlotLenMin:  a.SlotLenMin,
-			BatteryW:    a.BatteryW,
-			GridW:       a.GridW,
-			SoCPct:      a.SoC * 100,
-			PriceOre:    a.PriceOre,
-			SpotOre:     a.SpotOre,
-			CostOre:     a.CostOre,
-			Reason:      a.Reason,
-			EMSMode:     a.EMSMode,
-			PVW:         a.PVW,
-			LoadW:       a.LoadW,
+		out.Actions[i] = ha.PlanAction{
+			SlotStartMs:   a.SlotStartMs,
+			SlotLenMin:    a.SlotLenMin,
+			BatteryW:      a.BatteryW,
+			GridW:         a.GridW,
+			SoCPct:        a.SoC * 100,
+			PriceOre:      a.PriceOre,
+			SpotOre:       a.SpotOre,
+			CostOre:       a.CostOre,
+			Reason:        a.Reason,
+			EMSMode:       a.EMSMode,
+			PVW:           a.PVW,
+			LoadW:         a.LoadW,
+			ForecastPVW:   a.ForecastPVW,
+			ForecastLoadW: a.ForecastLoadW,
 		}
 	}
 	return out
