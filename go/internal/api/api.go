@@ -58,6 +58,7 @@ import (
 	"github.com/srcfl/ftw/go/internal/onboarding"
 	"github.com/srcfl/ftw/go/internal/prices"
 	"github.com/srcfl/ftw/go/internal/pvmodel"
+	"github.com/srcfl/ftw/go/internal/research"
 	"github.com/srcfl/ftw/go/internal/scanner"
 	"github.com/srcfl/ftw/go/internal/selftune"
 	"github.com/srcfl/ftw/go/internal/selfupdate"
@@ -126,6 +127,9 @@ type Deps struct {
 	// EnergyReport is the anonymous daily energy report, held for the same
 	// reason: Settings shows the report it would send. Nil leaves it out.
 	EnergyReport *energyreport.Sender
+	// Research is the owner's research-sharing choice and its uploads. Nil
+	// in tests and when the state store is missing.
+	Research *research.Sharer
 
 	// Cloud is the box's FTW Cloud grant and uplink. Nil in tests and
 	// minimal embeddings; the /api/cloud routes then say it is unavailable.
@@ -564,6 +568,9 @@ func (s *Server) routes() {
 	s.handle("POST /api/loadmodel/profile", Configure, s.handleLoadModelProfile)
 	s.handle("POST /api/loadmodel/reset", Configure, s.handleLoadModelReset)
 	s.handle("GET  /api/research/load/dump", Read, s.handleLoadResearchDump)
+	s.handle("GET  /api/research/share", Read, s.handleResearchShare)
+	s.handle("POST /api/research/share", Configure, s.handleResearchShareSet)
+	s.handle("GET  /api/research/share/preview", Read, s.handleResearchSharePreview)
 	s.handle("GET  /api/series", Read, s.handleSeries)
 	s.handle("GET  /api/series/catalog", Read, s.handleSeriesCatalog)
 	s.handle("GET  /api/devices", Read, s.handleDevices)

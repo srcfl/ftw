@@ -1851,6 +1851,10 @@ footer {
 }
 /* The literal message. Scrolls inside itself rather than pushing the modal
    sideways. */
+/* One research episode is long; keep it inside a box of its own. */
+.research-json {
+  max-height: 24rem;
+}
 .fleet-ping-json {
   margin: 10px 0 0;
   padding: 8px;

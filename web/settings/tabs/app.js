@@ -620,12 +620,19 @@
     return panel && panel.render ? panel.render(ctx) : "";
   }
 
+  // Research sharing is its own yes, with or without FTW Cloud.
+  function researchPanel(ctx) {
+    var panel = S.research;
+    return panel && panel.render ? panel.render(ctx) : "";
+  }
+
   S.tabs.app = {
     afterSave: function () {
       // These share a page, not a state. The app link has its own restart
       // boundary; the statistics line follows FTW Cloud.
       var panel = S.fleetPing;
       if (panel && panel.afterSave) panel.afterSave();
+      if (S.research && S.research.afterSave) S.research.afterSave();
       refreshStatus(pairingCtx);
     },
 
@@ -721,7 +728,8 @@
         // FTW Cloud's own panel, below the pairing so it never pushes a code
         // out of view when it appears. Hidden while Cloud is off.
         '<div id="app-cloud-panel" hidden><div data-project-statistics-settings></div></div>' +
-        fleetPanel(ctx)
+        fleetPanel(ctx) +
+        researchPanel(ctx)
       );
     },
   };

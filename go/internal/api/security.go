@@ -279,6 +279,8 @@ func protectedReadPath(path string) bool {
 		"/api/system/info",
 		"/api/storage/inventory",
 		"/api/research/load/dump",
+		"/api/research/share",
+		"/api/research/share/preview",
 		"/api/app-link/devices",
 		"/api/devices",
 		"/api/drivers/catalog",
