@@ -33,9 +33,9 @@ describe("driver feedback", () => {
 });
 
 describe("FTW feedback", () => {
-  it("keeps FTW bugs and features in FTW with Discord as secondary help", () => {
+  it("keeps FTW bugs and features in FTW, and help with the assistant, then Discord", () => {
     assert.match(system, /srcfl\/ftw\/issues\/new\?template=bug_report\.yml/);
     assert.match(system, /srcfl\/ftw\/issues\/new\?template=feature_request\.yml/);
-    assert.match(system, /ask on Discord/);
+    assert.match(system, /ask your AI assistant first, then <a href="https:\/\/ftw\.energy\/discord"[^>]*>the community on Discord<\/a>/);
   });
 });

@@ -104,6 +104,13 @@
       const badge = document.querySelector('ftw-update-badge');
       if (badge && typeof badge.open === 'function') badge.open();
     });
+    // Help asks the owner's own assistant first (Fredrik, 1 Dec 2026:
+    // support is community support and nothing else). Settings → Access is
+    // where an assistant is let in and listed.
+    const assistantShortcut = document.getElementById('more-assistant-btn');
+    if (assistantShortcut) assistantShortcut.addEventListener('click', () => {
+      if (window.FTWSettings && typeof window.FTWSettings.open === 'function') window.FTWSettings.open('access');
+    });
     const helpShortcut = document.getElementById('more-help-btn');
     if (helpShortcut) helpShortcut.addEventListener('click', downloadHelpReport);
   }
@@ -115,8 +122,9 @@
   // file, so a user asking for help never has to work out which download we
   // meant. The bare report is still at /api/support/report.
   //
-  // It sits under More with Settings, Setup and Version: asking for help is
-  // about the whole box, not one view of it.
+  // It sits under More's Help, after the owner's assistant and the
+  // community on Discord, where it is attached: asking for help is about
+  // the whole box, not one view of it.
   function downloadHelpReport() {
     const btn = document.getElementById('more-help-btn');
     const status = document.getElementById('more-help-status');
