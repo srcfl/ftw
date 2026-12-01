@@ -151,6 +151,10 @@ func (n *nm) Snapshot(ctx context.Context) (Snapshot, error) {
 		addr, hasAddr := n.address(ctx, d.ip4)
 		switch d.kind {
 		case devEthernet:
+			// Unavailable (20) means no carrier; anything above has a cable.
+			if d.state > 20 {
+				s.Cable = true
+			}
 			if d.state == stateActive && hasAddr {
 				s.Uplinks = append(s.Uplinks, Uplink{Kind: "ethernet", Iface: d.iface, Addr: addr})
 			}

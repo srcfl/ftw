@@ -13,7 +13,8 @@ in the power. After about two minutes, open
 network. You can also scan the label's first code, which opens
 [ftw.energy/box](https://ftw.energy/box).
 
-**Without a cable.** Plug in the power and wait two minutes. Scan the
+**Without a cable.** Plug in the power. The box's network appears about
+two minutes later, longer the first time. Scan the
 label's Wi-Fi code with your phone's camera, or join `FTW-<id>` with the
 password on the label. A page opens by itself; if not, open
 [http://10.42.0.1](http://10.42.0.1). Choose your home Wi-Fi, type its
