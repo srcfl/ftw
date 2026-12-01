@@ -131,8 +131,19 @@ func TestCableAndRunningCoreKeepsTheNetworkClosed(t *testing.T) {
 	equal(t, f.took())
 }
 
-func TestNoNetworkOpensTheBoxNetworkAfterTheBootGrace(t *testing.T) {
+func TestNoCableAndNoSavedWifiOpensTheBoxNetworkAtOnce(t *testing.T) {
 	f, c, ctl := setup(Snapshot{Radio: radioIdle}, coreUnknown, testBox())
+	ctl.step(context.Background())
+	c.add(bareGrace - time.Second)
+	ctl.step(context.Background())
+	equal(t, f.took())
+	c.add(time.Second)
+	ctl.step(context.Background())
+	equal(t, f.took(), "scan", "start FTW-7K3P kmpx-3rq9-tdvw")
+}
+
+func TestACableWithoutAnAddressGetsTheBootGrace(t *testing.T) {
+	f, c, ctl := setup(Snapshot{Radio: radioIdle, Cable: true}, coreUnknown, testBox())
 	ctl.step(context.Background())
 	c.add(bootGrace - time.Second)
 	ctl.step(context.Background())
@@ -298,7 +309,7 @@ func TestAnUnsureCoreKeepsTheNetworkOpenDuringFirstSetup(t *testing.T) {
 }
 
 func TestAWifiClientWithoutAnAddressGetsTheNetworkBack(t *testing.T) {
-	f, c, ctl := setup(Snapshot{Radio: radioClient}, coreRunning, testBox())
+	f, c, ctl := setup(Snapshot{Radio: radioClient, Saved: []string{"Hemma"}}, coreRunning, testBox())
 	ctl.step(context.Background())
 	c.add(bootGrace - time.Second)
 	ctl.step(context.Background())

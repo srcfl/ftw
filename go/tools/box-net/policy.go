@@ -41,6 +41,7 @@ type Snapshot struct {
 	Uplinks []Uplink
 	Radio   RadioState
 	Saved   []string // SSIDs of saved home networks
+	Cable   bool     // a network cable is plugged in, with or without an address
 }
 
 // JoinError says why the box could not join a home network.
@@ -76,9 +77,12 @@ const (
 	coreRunning
 )
 
-// Timing. A home router takes two to three minutes to restart, so a box
-// that has been online waits longer before it opens its own network.
+// Timing. A box with neither a cable nor a saved Wi-Fi network has nothing
+// to wait for, beyond NetworkManager seeing its devices. With a cable or a
+// saved network it gives them time to connect, and a home router takes two
+// to three minutes to restart.
 const (
+	bareGrace   = 15 * time.Second
 	bootGrace   = 90 * time.Second
 	lossGrace   = 3 * time.Minute
 	apCycle     = 5 * time.Minute  // then try the saved network again
@@ -246,6 +250,9 @@ func (c *Controller) step(ctx context.Context) {
 	since := c.lostSince
 	if !c.everOnline {
 		grace = bootGrace
+		if !snap.Cable && len(snap.Saved) == 0 {
+			grace = bareGrace
+		}
 		if c.started.After(since) {
 			since = c.started
 		}
