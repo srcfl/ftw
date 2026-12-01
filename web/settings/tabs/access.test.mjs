@@ -388,6 +388,14 @@ describe("the tab", () => {
     assert.match(html, /No phone app is needed/);
   });
 
+  it("names the address an assistant takes, with a way to copy it", () => {
+    const html = tab.render();
+    assert.match(html, /<input type="text" id="access-mcp"[^>]*readonly value="https:\/\/cloud\.ftw\.energy\/mcp\?profile=public"/);
+    assert.match(html, /id="access-mcp-copy"[^>]*>Copy</);
+    assert.match(html, /href="https:\/\/ftw\.energy\/#ai"/);
+    assert.match(html, /Set up and configure/);
+  });
+
   it("sits in Settings beside the FTW app, without a Save button", () => {
     assert.match(index, /<button data-tab="app">FTW app<\/button>\s*<button data-tab="access">Access<\/button>/);
     assert.match(index, /src="\/settings\/tabs\/access\.js\?v=\w+"/);

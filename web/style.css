@@ -1933,6 +1933,22 @@ footer {
   text-transform: uppercase;
 }
 .access-code-row .btn-send { margin-top: 0; }
+/* How to let an assistant in: two steps, the first with FTW's address. */
+.access-steps {
+  margin: 0 0 10px;
+  padding-left: 1.3em;
+  font-size: 0.85rem;
+  line-height: 1.45;
+}
+.access-steps li { margin: 0 0 8px; }
+.access-steps a { color: var(--accent); }
+.access-mcp-row { margin-top: 6px; }
+.modal-body .access-mcp-row input[type="text"] {
+  max-width: none;
+  font-size: 0.8rem;
+  letter-spacing: 0;
+  text-transform: none;
+}
 .access-note { margin: 6px 0 0; font-size: 0.85rem; min-height: 1.2em; }
 #access-invites .access-invite-code {
   display: block;

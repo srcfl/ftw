@@ -15,8 +15,14 @@
     // The answer can arrive after the last step is already on screen.
     var step = document.getElementById('house-password-step');
     if (step && currentStep === TOTAL_STEPS) step.hidden = !asksHousePassword();
-    // Only a new box answers /api/setup/assistant.
+    // Only a new box answers /api/setup/assistant. There the assistant
+    // comes first and the wizard second.
     document.getElementById('assistant-open').hidden = !firstRun;
+    if (firstRun) {
+      var start = document.getElementById('welcome-start');
+      start.className = 'btn-secondary';
+      start.textContent = 'Set up step by step';
+    }
   }).catch(function () {});
 
   function asksHousePassword() {

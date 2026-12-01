@@ -283,6 +283,10 @@
     "Cloud's signing key. An update brings it.";
   // For the owner who forgot the password: the expert steps live in the docs.
   var RESET_URL = "https://github.com/srcfl/ftw/blob/master/docs/operations.md#house-password";
+  // The address every assistant takes, and the page that says where each
+  // one wants it (ftw.energy, "Your AI, your home").
+  var MCP_URL = "https://cloud.ftw.energy/mcp?profile=public";
+  var HOW_URL = "https://ftw.energy/#ai";
   var CLOCK_TEXT = "The box's clock is not set, so it cannot time an assistant's access. It sets " +
     "itself over the internet; check that the box is online.";
 
@@ -555,6 +559,26 @@
         box.appendChild(reset);
         return;
     }
+  }
+
+  // The box's page is plain HTTP on the home network, where browsers hide
+  // the clipboard API; selecting the text and copying still works there.
+  function copyAddress(button) {
+    var input = document.getElementById("access-mcp");
+    var done = function () {
+      button.textContent = "Copied";
+      setTimeout(function () { button.textContent = "Copy"; }, 2000);
+    };
+    var bySelection = function () {
+      input.focus();
+      input.select();
+      try { if (document.execCommand("copy")) done(); } catch (e) { /* the text stays selected */ }
+    };
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard.writeText(MCP_URL).then(done, bySelection);
+      return;
+    }
+    bySelection();
   }
 
   // Why the box refused a house password, in the owner's words.
@@ -1232,12 +1256,18 @@
       return (
         '<fieldset class="access">' +
         "<legend>Assistants</legend>" +
-        '<p class="access-lede">Let an AI assistant, such as Claude or ChatGPT, read this home and, ' +
-        "if you allow it, control it within limits. It connects through FTW Cloud. This box " +
-        "decides what it may do and checks every call. No phone app is needed.</p>" +
-        '<p class="access-quiet">' + (window.FTWHomeAssistant ?
-          'Home Assistant has signed you in. Ask your assistant to begin FTW setup and approve its connection below.' :
-          'For a new box: ask your assistant to begin FTW setup. Approve its setup connection below with the house password. If its connection page offers a choice, choose “Set up and configure”. The assistant can resume the draft stored on this box.') + '</p>' +
+        '<p class="access-lede">Let ChatGPT, Claude or another assistant set up and run this home, ' +
+        "within limits. It connects through FTW Cloud. This box decides what it may do and checks " +
+        "every call. No phone app is needed.</p>" +
+        '<ol class="access-steps">' +
+        '<li>Add FTW to your assistant with this address (<a href="' + HOW_URL + '" target="_blank" rel="noopener">' +
+        "where, in each assistant</a>):" +
+        '<div class="access-code-row access-mcp-row">' +
+        '<input type="text" id="access-mcp" class="mono" readonly value="' + MCP_URL + '" aria-label="FTW\'s address for assistants">' +
+        '<button type="button" id="access-mcp-copy" class="btn-ghost">Copy</button></div></li>' +
+        "<li>Ask it to set up FTW, or anything about your home. On a new box, choose " +
+        "“Set up and configure” if its page offers a choice. It then shows a code: type it below.</li>" +
+        "</ol>" +
         '<div id="access-cloud-settings" data-project-statistics-settings></div>' +
         '<div id="access-ready"></div>' +
         '<form id="access-code-form" class="access-code-form" autocomplete="off">' +
@@ -1247,8 +1277,7 @@
         'spellcheck="false" maxlength="11" placeholder="ABCD-EFGH" disabled>' +
         '<button type="submit" id="access-lookup" class="btn-send" disabled>Look up</button>' +
         "</div>" +
-        '<p class="access-quiet">Connect FTW in your assistant. FTW Cloud then shows a page with a ' +
-        "code. Type it here. A code works once, for ten minutes.</p>" +
+        '<p class="access-quiet">A code works once, for ten minutes.</p>' +
         '<p id="access-note" class="access-note" aria-live="polite"></p>' +
         "</form>" +
         '<div id="access-offer"></div>' +
@@ -1267,6 +1296,8 @@
     },
 
     after: function (ctx) {
+      var copy = document.getElementById("access-mcp-copy");
+      if (copy) copy.addEventListener("click", function () { copyAddress(copy); });
       var cloud = document.getElementById("access-cloud-settings");
       if (cloud && window.FTWStatistics) window.FTWStatistics.mount(cloud);
       var refreshButton=document.getElementById("access-refresh");

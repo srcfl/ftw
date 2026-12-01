@@ -281,14 +281,15 @@
        block until the user picks Continue. */
     .welcome-center:has(ftw-update-check:not(.hidden)) > h2,
     .welcome-center:has(ftw-update-check:not(.hidden)) > p,
-    .welcome-center:has(ftw-update-check:not(.hidden)) > button.btn-primary,
+    .welcome-center:has(ftw-update-check:not(.hidden)) > #welcome-start,
     .welcome-center:has(ftw-update-check:not(.hidden)) > #assistant-open,
     .welcome-center:has(ftw-update-check:not(.hidden)) > #assistant-setup {
       display: none;
     }
 
-    /* The assistant way in stays quiet beside Get started. */
-    #assistant-open { font-family: var(--sans); font-size: 0.85rem; }
+    /* On a new box: the assistant first, the steps second, the same width. */
+    #assistant-open:not([hidden]),
+    #assistant-open:not([hidden]) ~ #welcome-start { min-width: 16rem; }
     #assistant-setup { width: 100%; max-width: 420px; margin-top: 0.5rem; }
     #assistant-setup > p:first-child { margin-top: 0; }
     #assistant-setup .btn-primary { width: 100%; }
@@ -591,11 +592,11 @@
       <ftw-update-check></ftw-update-check>
 
       <h2>Welcome to FTW</h2>
-      <p>Let's set up your home energy system in a few steps.</p>
-      <button class="btn-primary" onclick="goStep(2)">Get started</button>
-      <!-- The quiet second way in. Only a new box shows it. FTW Cloud's
-           texts name the "Start assistant setup" button: keep its label. -->
-      <button type="button" class="btn-link" id="assistant-open" aria-expanded="false" aria-controls="assistant-setup" onclick="openAssistantSetup()" hidden>Set up with ChatGPT or Claude instead</button>
+      <p>Let's set up your home energy system.</p>
+      <!-- A new box offers the assistant first and the steps second
+           (Fredrik, 1 December 2026). FTW Cloud's texts name the "Start
+           assistant setup" button: keep its label. -->
+      <button type="button" class="btn-primary" id="assistant-open" aria-expanded="false" aria-controls="assistant-setup" onclick="openAssistantSetup()" hidden>Set up with ChatGPT or Claude</button>
       <form id="assistant-setup" class="password-setup" aria-labelledby="assistant-open" hidden>
         <p>FTW starts with no devices and control off. Your assistant sets up the rest with you.</p>
         <div id="assistant-password-fields">
@@ -605,11 +606,12 @@
           <div class="form-group"><label for="assistant-password-confirm">Type it again</label>
           <input id="assistant-password-confirm" type="password" maxlength="512" autocomplete="new-password"></div>
         </div>
-        <p>When the box has started, <span id="assistant-sign-in">sign in with this password and </span>let the assistant in from Settings → Access. Remote assistants use FTW Cloud; you choose whether to accept its terms.</p>
+        <p>Next, the box shows how to add FTW to your assistant<span id="assistant-sign-in"> and asks for this password</span>. Assistants connect through FTW Cloud; you choose whether to accept its terms.</p>
         <button type="submit" class="btn-primary" id="assistant-start">Start assistant setup</button>
         <p id="assistant-status" role="status" aria-live="polite"></p>
         <a id="assistant-resume" href="/?setup=assistant" hidden>Open the box</a>
       </form>
+      <button class="btn-primary" id="welcome-start" onclick="goStep(2)">Get started</button>
     </div>
   </div>
 
@@ -841,6 +843,6 @@
 <script src="/lan-auth.js?v=password1"></script>
 <script src="/driver-control.js?v=readonly1"></script>
 <script src="/device-flow.js?v=flow1"></script>
-<script src="/setup.js?v=assistant2"></script>
+<script src="/setup.js?v=assistant3"></script>
 </body>
 </html>
