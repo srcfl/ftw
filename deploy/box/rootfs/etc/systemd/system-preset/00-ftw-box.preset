@@ -1,0 +1,6 @@
+# On first boot systemd enables every unit its presets allow, and Debian's
+# allow almost all: the SSH server, systemd-networkd beside NetworkManager,
+# rsync. The FTW box keeps the units its image enables and adds only the
+# console, which shows the box's address on a screen.
+enable getty@.service
+disable *
