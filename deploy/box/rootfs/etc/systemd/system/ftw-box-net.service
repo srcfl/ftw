@@ -1,8 +1,10 @@
 [Unit]
 Description=FTW box network: Wi-Fi setup and http://ftw.local
 Documentation=https://github.com/srcfl/ftw/blob/master/docs/ftw-box.md
-After=NetworkManager.service dbus.service
+After=NetworkManager.service dbus.service ftw-box-firewall.service
 Wants=NetworkManager.service
+# The box's own network must never pass traffic to the home network.
+Requires=ftw-box-firewall.service
 
 [Service]
 Type=simple

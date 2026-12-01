@@ -284,3 +284,26 @@ func TestABusyRadioIsLeftAlone(t *testing.T) {
 	}
 	equal(t, f.took())
 }
+
+func TestAnUnsureCoreKeepsTheNetworkOpenDuringFirstSetup(t *testing.T) {
+	f, _, ctl := setup(Snapshot{Uplinks: []Uplink{cable()}, Radio: radioIdle}, coreSetup, testBox())
+	ctl.step(context.Background())
+	f.took()
+	ctl.core = stateIs(coreUnknown) // restarting, or slow to answer
+	ctl.step(context.Background())
+	equal(t, f.took())
+	ctl.core = stateIs(coreRunning)
+	ctl.step(context.Background())
+	equal(t, f.took(), "stop")
+}
+
+func TestAWifiClientWithoutAnAddressGetsTheNetworkBack(t *testing.T) {
+	f, c, ctl := setup(Snapshot{Radio: radioClient}, coreRunning, testBox())
+	ctl.step(context.Background())
+	c.add(bootGrace - time.Second)
+	ctl.step(context.Background())
+	equal(t, f.took())
+	c.add(time.Second)
+	ctl.step(context.Background())
+	equal(t, f.took(), "scan", "start FTW-7K3P kmpx-3rq9-tdvw")
+}

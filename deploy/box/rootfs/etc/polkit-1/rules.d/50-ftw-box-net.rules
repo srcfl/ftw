@@ -1,9 +1,15 @@
 // ftw-box-net opens the box's own Wi-Fi network and joins the home network
 // the owner picks. It asks NetworkManager for each change; nothing else on
 // the box gets these rights.
+var ftwBoxNet = [
+    "org.freedesktop.NetworkManager.network-control",      // start and stop connections
+    "org.freedesktop.NetworkManager.settings.modify.system", // save and remove profiles
+    "org.freedesktop.NetworkManager.wifi.scan",
+    "org.freedesktop.NetworkManager.wifi.share.protected",   // the box's WPA2 network
+    "org.freedesktop.NetworkManager.enable-disable-wifi"
+];
 polkit.addRule(function (action, subject) {
-    if (subject.user == "ftw-net" &&
-        action.id.indexOf("org.freedesktop.NetworkManager.") == 0) {
+    if (subject.user == "ftw-net" && ftwBoxNet.indexOf(action.id) >= 0) {
         return polkit.Result.YES;
     }
 });

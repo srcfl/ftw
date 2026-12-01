@@ -81,7 +81,7 @@ func main() {
 	}
 	go ctl.Run(ctx, 5*time.Second)
 
-	handler := &server{ctl: ctl, apAddr: prefix.Addr(), corePort: *corePort, hostname: host}
+	handler := &server{ctl: ctl, apAddr: prefix.Addr(), apNet: prefix.Masked(), corePort: *corePort, hostname: host}
 	if *demo {
 		_, port, _ := net.SplitHostPort(*listen)
 		handler.home = "http://127.0.0.1:" + port + "/"
