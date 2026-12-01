@@ -254,9 +254,9 @@ box-net:
 box-image: box-net
 	@test -n "$(TAG)" || { echo "usage: make box-image TAG=v0.X.Y[-beta.N]"; exit 2; }
 ifeq ($(shell uname -s),Darwin)
-	orb -m $(BOX_MACHINE) -u root ./deploy/box/build-image.sh --tag $(TAG) --box-net bin/box/ftw-box-net --out bin/box
+	orb -m $(BOX_MACHINE) -u root ./deploy/box/build-image.sh --tag $(TAG) --box-net bin/box/ftw-box-net --out bin/box $(if $(ARCHIVE),--archive $(ARCHIVE))
 else
-	sudo ./deploy/box/build-image.sh --tag $(TAG) --box-net bin/box/ftw-box-net --out bin/box
+	sudo ./deploy/box/build-image.sh --tag $(TAG) --box-net bin/box/ftw-box-net --out bin/box $(if $(ARCHIVE),--archive $(ARCHIVE))
 endif
 
 box-wifi-test: box-net
