@@ -1,0 +1,9 @@
+// ftw-box-net opens the box's own Wi-Fi network and joins the home network
+// the owner picks. It asks NetworkManager for each change; nothing else on
+// the box gets these rights.
+polkit.addRule(function (action, subject) {
+    if (subject.user == "ftw-net" &&
+        action.id.indexOf("org.freedesktop.NetworkManager.") == 0) {
+        return polkit.Result.YES;
+    }
+});
