@@ -13,9 +13,12 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: build-image.sh --tag v0.X.Y[-beta.N] --box-net PATH [--out DIR] [--work DIR]
+Usage: build-image.sh --tag v0.X.Y[-beta.N] --box-net PATH [--archive DIR] [--out DIR] [--work DIR]
 
   --tag      FTW release to install, as published on GitHub.
+  --archive  A folder with ftw-linux-arm64.tar.gz and its .sha256, built with
+             VERSION=<tag> make release-linux-arm64, instead of downloading
+             the tag. For testing a build before it is published.
   --box-net  ftw-box-net built for linux/arm64 (make box-net).
   --out      Where the .img.xz and its .sha256 go. Default: ./out
   --work     Scratch space on a Linux file system. Default: /var/tmp/ftw-box-build
@@ -28,11 +31,12 @@ die() {
 }
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-tag="" box_net="" out="$PWD/out" work=/var/tmp/ftw-box-build
+tag="" box_net="" archive_dir="" out="$PWD/out" work=/var/tmp/ftw-box-build
 while (($#)); do
   case "$1" in
     --tag) tag="${2:-}"; shift 2 ;;
     --box-net) box_net="${2:-}"; shift 2 ;;
+    --archive) archive_dir="${2:-}"; shift 2 ;;
     --out) out="${2:-}"; shift 2 ;;
     --work) work="${2:-}"; shift 2 ;;
     -h | --help) usage; exit 0 ;;
@@ -88,13 +92,23 @@ archive="ftw-linux-arm64.tar.gz"
 rel="$work/release-$tag"
 mkdir -p "$rel"
 url="https://github.com/srcfl/ftw/releases/download/$tag"
-echo "FTW release: $tag"
-curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 -o "$rel/$archive.sha256" "$url/$archive.sha256"
+if [[ -n "$archive_dir" ]]; then
+  echo "FTW build: $tag from $archive_dir (not a published release)"
+  rm -rf "$rel" && mkdir -p "$rel"
+  cp "$archive_dir/$archive" "$archive_dir/$archive.sha256" "$rel/"
+else
+  echo "FTW release: $tag"
+  curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 -o "$rel/$archive.sha256" "$url/$archive.sha256"
+fi
 checksum="$(cat "$rel/$archive.sha256")"
 expected="${checksum:0:64}"
 [[ "$expected" =~ ^[0-9a-f]{64}$ && "${checksum:64:2}" == "  " && "${checksum:66}" == "$archive" ]] ||
   die "the release checksum does not name $archive"
-fetch_checked "$url/$archive" "$expected" "$rel/$archive"
+if [[ -n "$archive_dir" ]]; then
+  echo "$expected  $rel/$archive" | sha256sum -c --quiet - || die "$archive does not match its .sha256"
+else
+  fetch_checked "$url/$archive" "$expected" "$rel/$archive"
+fi
 
 echo "Unpacking the base image."
 xz -dc "$base" > "$img"
