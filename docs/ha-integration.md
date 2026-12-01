@@ -105,14 +105,36 @@ State and availability are below `ftw/`. Supported command topics include:
 
 Autodiscovery is preferred over hard-coding generated entity IDs.
 
-The Plan sensor's attributes (`ftw/state/plan_json`) carry the next 24
-hours as a compact schedule: start, action, battery and grid power, state of
-charge, price and confidence per slot, rounded to one decimal. Home Assistant's
+The Plan sensor's attributes (`ftw/state/plan_json`) carry the
+next 24 hours as a compact schedule: start, action, battery and grid power,
+state of charge and price per slot, rounded to one decimal. Home Assistant's
 recorder refuses attributes above 16 KB, so the payload is bounded; with slots
 shorter than 15 minutes the horizon is shortened first and
-`schedule_truncated` says so. The full schedule with every field is published
-on `ftw/state/plan_schedule_json` for MQTT consumers. It is not attached
-to an entity because it can exceed that limit.
+`schedule_truncated` says so.
+
+`ftw/state/plan_schedule_json` carries the whole plan on every
+publish, every 5 seconds by default: the current slot, `generated_at_ms`,
+`baselines` (öre, as in `/api/mpc/plan`) and each remaining slot of the
+horizon. A slot has start, end, action, battery and grid power, state of
+charge, the PV and load the plan used (`pv_w`, `load_w`), the forecasts before
+any caution (`forecast_pv_w`, `forecast_load_w`), prices, cost, reason and EMS
+mode. The Home Assistant app closes FTW's API to the home network, so this
+topic is how a local automation reads the plan. No entity carries it, since it
+exceeds the recorder limit. To use it in Home Assistant, read it into an MQTT
+sensor and keep that sensor out of the recorder:
+
+```yaml
+mqtt:
+  sensor:
+    - name: FTW plan schedule
+      state_topic: ftw/state/plan_schedule_json
+      value_template: "{{ value_json.action }}"
+      json_attributes_topic: ftw/state/plan_schedule_json
+recorder:
+  exclude:
+    entities:
+      - sensor.ftw_plan_schedule
+```
 
 ## Troubleshooting
 

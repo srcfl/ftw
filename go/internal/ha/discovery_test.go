@@ -50,7 +50,7 @@ func (c *discoveryClient) config(t *testing.T, topic string) map[string]any {
 
 type onePlan struct{}
 
-func (onePlan) LatestActions() []PlanAction { return nil }
+func (onePlan) LatestPlan() Plan { return Plan{} }
 
 func discoveryBridge(drivers ...string) (*Bridge, *discoveryClient) {
 	client := &discoveryClient{payloads: map[string][]byte{}, retained: map[string]bool{}, sends: map[string]int{}}
