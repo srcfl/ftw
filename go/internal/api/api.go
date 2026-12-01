@@ -569,7 +569,9 @@ func (s *Server) routes() {
 	s.handle("POST /api/loadmodel/reset", Configure, s.handleLoadModelReset)
 	s.handle("GET  /api/research/load/dump", Read, s.handleLoadResearchDump)
 	s.handle("GET  /api/research/share", Read, s.handleResearchShare)
-	s.handle("POST /api/research/share", Configure, s.handleResearchShareSet)
+	// NoStepUp: an owner's session is enough to say yes or no, from the
+	// box's page or a phone, as for the Cloud terms.
+	s.handle("POST /api/research/share", Configure, s.handleResearchShareSet, NoStepUp)
 	s.handle("GET  /api/research/share/preview", Read, s.handleResearchSharePreview)
 	s.handle("GET  /api/series", Read, s.handleSeries)
 	s.handle("GET  /api/series/catalog", Read, s.handleSeriesCatalog)

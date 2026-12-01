@@ -36,8 +36,8 @@
     var cell = ep.site && ep.site.weather_cell;
     var bat = ep.site && ep.site.battery;
     return [
-      ["Day", dayText(new Date(ep.start_ms).toISOString().slice(0, 10)) + " and the next"],
-      ["Slots", "192 × 15 min, " + Math.round((ep.coverage ? ep.coverage.load : 0) * 100) + " % with load"],
+      ["Day", dayText(new Date(ep.start_ms + 12 * 3600 * 1000).toISOString().slice(0, 10))],
+      ["Slots", "96 × 15 min, " + Math.round((ep.coverage ? ep.coverage.load : 0) * 100) + " % with load"],
       ["Forecasts", keys(ep.forecast_issues) + " of 24 hours"],
       ["Plans", keys(ep.plans) + " of 24 hours"],
       ["Battery", bat && bat.capacity_wh ? (bat.capacity_wh / 1000).toFixed(1) + " kWh" : "none"],

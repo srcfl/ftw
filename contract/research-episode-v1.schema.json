@@ -29,18 +29,6 @@
     }
   },
   "$defs": {
-    "w192": {
-      "description": "192 slots of watts, or null where unknown.",
-      "type": "array",
-      "minItems": 192,
-      "maxItems": 192,
-      "items": {
-        "type": [
-          "number",
-          "null"
-        ]
-      }
-    },
     "w96": {
       "description": "96 slots of watts, or null where unknown.",
       "type": "array",
@@ -77,26 +65,13 @@
         "minimum": 0
       }
     },
-    "fraction192": {
-      "type": "array",
-      "minItems": 192,
-      "maxItems": 192,
-      "items": {
-        "type": [
-          "number",
-          "null"
-        ],
-        "minimum": 0,
-        "maximum": 1
-      }
-    },
     "fraction": {
       "type": "number",
       "minimum": 0,
       "maximum": 1
     },
     "episode": {
-      "description": "48 hours from local midnight: 96 slots to simulate and 96 more for the forecast horizon of the last decision.",
+      "description": "One local day from midnight: 96 slots of 15 minutes of real time. The box sends each day once, after it closes; consecutive days of one research_id join into longer windows. Forecast and plan snapshots reach 96 slots ahead of their decision hour, into the next day.",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -107,9 +82,8 @@
         "timezone",
         "start_ms",
         "slot_len_min",
-        "sim_slots",
+        "slots",
         "horizon_slots",
-        "decision_stride",
         "data_resolution_min",
         "coverage",
         "actual_load_w",
@@ -171,15 +145,13 @@
         "slot_len_min": {
           "const": 15
         },
-        "sim_slots": {
+        "slots": {
+          "description": "Slots in the day's own series.",
           "const": 96
         },
         "horizon_slots": {
+          "description": "Slots in each forecast and plan snapshot.",
           "const": 96
-        },
-        "decision_stride": {
-          "description": "The simulator decides every 8 slots (two hours). Snapshots come every 4 slots, so it can also replay hourly decisions.",
-          "const": 8
         },
         "data_resolution_min": {
           "description": "Finest resolution of the measured series. 60 for days older than the box's minute history: each hour then repeats across its four slots.",
@@ -189,7 +161,7 @@
           ]
         },
         "coverage": {
-          "description": "Share of the 192 slots with a value. The box sends an episode only when load and price are both at least 0.9.",
+          "description": "Share of the day's 96 slots with a value; forecast is the share of the 24 decision hours with a snapshot. Every day with any reading goes, however sparse; filter on these.",
           "type": "object",
           "additionalProperties": false,
           "required": [
@@ -215,17 +187,17 @@
         },
         "actual_load_w": {
           "description": "Household load without battery, EV or V2X, in W.",
-          "$ref": "#/$defs/nonneg192"
+          "$ref": "#/$defs/nonneg96"
         },
         "actual_pv_w": {
           "description": "Available PV in W, positive. Zero at night or without PV.",
-          "$ref": "#/$defs/nonneg192"
+          "$ref": "#/$defs/nonneg96"
         },
         "price_buy_ore": {
           "description": "Total import price in öre/kWh, including grid fee and tax as the box prices them.",
           "type": "array",
-          "minItems": 192,
-          "maxItems": 192,
+          "minItems": 96,
+          "maxItems": 96,
           "items": {
             "type": [
               "number",
@@ -236,8 +208,8 @@
         "price_sell_ore": {
           "description": "Spot price in öre/kWh, used as the export price. May be negative.",
           "type": "array",
-          "minItems": 192,
-          "maxItems": 192,
+          "minItems": 96,
+          "maxItems": 96,
           "items": {
             "type": [
               "number",
@@ -263,17 +235,17 @@
           }
         },
         "forecast_load_w": {
-          "description": "For slots 0 to 95, the value from the snapshot at the start of the slot's hour. For slots 96 to 191, the value from snapshot 92 where it reaches.",
-          "$ref": "#/$defs/nonneg192"
+          "description": "Each slot from the snapshot of its hour.",
+          "$ref": "#/$defs/nonneg96"
         },
         "forecast_pv_w": {
-          "$ref": "#/$defs/nonneg192"
+          "$ref": "#/$defs/nonneg96"
         },
         "forecast_load_sigma_w": {
-          "$ref": "#/$defs/nonneg192"
+          "$ref": "#/$defs/nonneg96"
         },
         "forecast_pv_sigma_w": {
-          "$ref": "#/$defs/nonneg192"
+          "$ref": "#/$defs/nonneg96"
         },
         "plans": {
           "description": "The plan the box made at each decision hour of the first 24 hours: the latest plan computed at or before that slot began. Keys as in forecast_issues. The box keeps plans for 7 days, so episodes older than that have none.",
@@ -326,7 +298,8 @@
             "ghi_w_m2": {
               "$ref": "#/$defs/nonneg192"
             }
-          }
+          },
+          "description": "The weather forecast known at start_ms, 192 slots (48 hours) ahead, so a plan late in the day sees its whole horizon."
         },
         "measured": {
           "description": "What the site meters saw, slot means from the box's history. These show what the box's own control did.",
@@ -342,23 +315,23 @@
           "properties": {
             "grid_w": {
               "description": "Positive is import.",
-              "$ref": "#/$defs/w192"
+              "$ref": "#/$defs/w96"
             },
             "pv_w": {
               "description": "Produced PV in W, positive. Lower than actual_pv_w when PV was curtailed.",
-              "$ref": "#/$defs/nonneg192"
+              "$ref": "#/$defs/nonneg96"
             },
             "battery_w": {
               "description": "Positive is charge, negative discharge.",
-              "$ref": "#/$defs/w192"
+              "$ref": "#/$defs/w96"
             },
             "ev_w": {
               "description": "EV charging in W. Negative only for V2X discharge.",
-              "$ref": "#/$defs/w192"
+              "$ref": "#/$defs/w96"
             },
             "battery_soc": {
               "description": "State of charge, 0 to 1.",
-              "$ref": "#/$defs/fraction192"
+              "$ref": "#/$defs/fraction96"
             }
           }
         },
@@ -388,7 +361,7 @@
                 "null"
               ],
               "minimum": 0,
-              "maximum": 191
+              "maximum": 95
             },
             "actual_ev_departure_slot": {
               "type": [
@@ -396,7 +369,7 @@
                 "null"
               ],
               "minimum": 0,
-              "maximum": 191
+              "maximum": 95
             },
             "actual_ev_need_wh": {
               "type": [
@@ -408,7 +381,7 @@
           }
         },
         "outcome": {
-          "description": "What the first 96 slots cost at the measured grid flow, priced with price_buy_ore for import and price_sell_ore for export. Only slots with a grid reading and both prices count.",
+          "description": "What the day cost at the measured grid flow, priced with price_buy_ore for import and price_sell_ore for export. Only slots with a grid reading and both prices count.",
           "type": "object",
           "additionalProperties": false,
           "required": [
@@ -578,12 +551,12 @@
             "arrival_slot": {
               "type": "integer",
               "minimum": 0,
-              "maximum": 191
+              "maximum": 95
             },
             "deadline_slot": {
               "type": "integer",
               "minimum": 0,
-              "maximum": 191
+              "maximum": 95
             },
             "allowed_steps_w": {
               "type": "array",
@@ -874,6 +847,19 @@
           "description": "Cost the plan expected per slot.",
           "$ref": "#/$defs/w96"
         }
+      }
+    },
+    "fraction96": {
+      "type": "array",
+      "minItems": 96,
+      "maxItems": 96,
+      "items": {
+        "type": [
+          "number",
+          "null"
+        ],
+        "minimum": 0,
+        "maximum": 1
       }
     }
   }

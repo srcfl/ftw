@@ -1,9 +1,10 @@
 // Package research builds research episodes and uploads them to
 // research.ftw.energy while the owner says yes (see share.go).
 //
-// An episode is 48 hours from local midnight in 15-minute slots: what the
-// house used and the sun gave, the prices, the forecasts and plans the box
-// made at each decision hour, what the meters saw, and the site's shape.
+// An episode is one local day in 15-minute slots: what the house used and
+// the sun gave, the prices, the forecasts and plans the box made at each
+// decision hour, what the meters saw, and the site's shape. Each day goes
+// once; joining consecutive days gives longer windows.
 // The contract is contract/research-episode-v1.schema.json. Every object in
 // it is closed, and the box checks its own output against a list of
 // forbidden keys before anything leaves (forbidden.go).
@@ -24,14 +25,10 @@ import (
 const (
 	SchemaName    = "ftw.research.episode/1"
 	SlotMS        = int64(15 * 60 * 1000)
-	Slots         = 192
-	SimSlots      = 96
-	HorizonSlots  = 96
-	DecisionEvery = 4 // one forecast and plan snapshot per hour
-	DecisionStep  = 8 // the simulator decides every two hours
-
-	// MinCoverage is the share of load and price slots an episode needs.
-	MinCoverage = 0.9
+	DaySlots      = 96  // one day, also across a clock change: real time
+	HorizonSlots  = 96  // each forecast and plan reaches 24 hours ahead
+	WeatherSlots  = 192 // the weather known at midnight, 48 hours ahead
+	DecisionEvery = 4   // one forecast and plan snapshot per hour
 
 	// sigmaPer80 turns a central 80 % band into one standard deviation:
 	// the band spans ±1.28155σ, so its width is 2.5631σ.
@@ -48,8 +45,8 @@ const (
 // DecisionSlots are the snapshot keys: the first slot of each hour in the
 // first 24 hours.
 func DecisionSlots() []int {
-	out := make([]int, 0, SimSlots/DecisionEvery)
-	for k := 0; k < SimSlots; k += DecisionEvery {
+	out := make([]int, 0, DaySlots/DecisionEvery)
+	for k := 0; k < DaySlots; k += DecisionEvery {
 		out = append(out, k)
 	}
 	return out
@@ -71,9 +68,8 @@ type Episode struct {
 	CoreVersion       string              `json:"core_version"`
 	StartMS           int64               `json:"start_ms"`
 	SlotLenMin        int                 `json:"slot_len_min"`
-	SimSlots          int                 `json:"sim_slots"`
+	Slots             int                 `json:"slots"`
 	HorizonSlots      int                 `json:"horizon_slots"`
-	DecisionStride    int                 `json:"decision_stride"`
 	DataResolutionMin int                 `json:"data_resolution_min"`
 	Coverage          Coverage            `json:"coverage"`
 	ActualLoadW       Watts               `json:"actual_load_w"`
@@ -264,8 +260,8 @@ func EpisodeID(researchID string, day time.Time) string {
 	return "ftw-" + researchID[:8] + "-d" + day.Format("20060102")
 }
 
-// Build turns inputs into an episode. It returns a reason instead when the
-// day has too little load or price data to simulate.
+// Build turns inputs into an episode. It returns a reason instead only when
+// the day holds no reading at all.
 func Build(in Inputs) (Episode, string) {
 	if len(in.ResearchID) < 8 || in.Location == nil || in.Zone == "" {
 		return Episode{}, "missing identity, timezone or zone"
@@ -280,9 +276,8 @@ func Build(in Inputs) (Episode, string) {
 		CoreVersion:    coreVersion(in.CoreVersion),
 		StartMS:        t0,
 		SlotLenMin:     15,
-		SimSlots:       SimSlots,
+		Slots:          DaySlots,
 		HorizonSlots:   HorizonSlots,
-		DecisionStride: DecisionStep,
 		ForecastIssues: map[string]Snapshot{},
 		Plans:          map[string]Plan{},
 	}
@@ -292,7 +287,7 @@ func Build(in Inputs) (Episode, string) {
 	ep.DataResolutionMin = resolution
 
 	ep.ActualLoadW, ep.ActualPVW = actuals(in.Observations, t0)
-	for i := 0; i < Slots; i++ {
+	for i := 0; i < DaySlots; i++ {
 		if math.IsNaN(ep.ActualLoadW[i]) && !math.IsNaN(houseLoad[i]) {
 			ep.ActualLoadW[i] = math.Max(houseLoad[i], 0)
 		}
@@ -305,11 +300,10 @@ func Build(in Inputs) (Episode, string) {
 	ep.Coverage.Load = known(ep.ActualLoadW)
 	ep.Coverage.PV = known(ep.ActualPVW)
 	ep.Coverage.Price = math.Min(known(ep.PriceBuyOre), known(ep.PriceSellOre))
-	if ep.Coverage.Load < MinCoverage {
-		return Episode{}, fmt.Sprintf("load covers %.0f %% of the slots", 100*ep.Coverage.Load)
-	}
-	if ep.Coverage.Price < MinCoverage {
-		return Episode{}, fmt.Sprintf("prices cover %.0f %% of the slots", 100*ep.Coverage.Price)
+	// Every day with any reading goes; coverage says how complete it is,
+	// and research filters on it (Fredrik: all data, all the way back).
+	if ep.Coverage.Load == 0 && known(ep.Measured.GridW) == 0 {
+		return Episode{}, "no readings that day"
 	}
 
 	for _, k := range DecisionSlots() {
@@ -325,7 +319,7 @@ func Build(in Inputs) (Episode, string) {
 			}
 		}
 	}
-	ep.Coverage.Forecast = float64(len(ep.ForecastIssues)) / float64(SimSlots/DecisionEvery)
+	ep.Coverage.Forecast = float64(len(ep.ForecastIssues)) / float64(DaySlots/DecisionEvery)
 	ep.ForecastSeries = "champion"
 	if len(ep.ForecastIssues) == 0 {
 		ep.ForecastSeries = "none"
@@ -383,7 +377,7 @@ func measure(rows []state.HistoryPoint, t0 int64) (Measured, Watts, int) {
 		hour
 		tiers
 	)
-	var buckets [Slots][tiers]slotAcc
+	var buckets [DaySlots][tiers]slotAcc
 	for _, r := range rows {
 		res := r.ResolutionMS
 		start := r.TsMs
@@ -409,7 +403,7 @@ func measure(rows []state.HistoryPoint, t0 int64) (Measured, Watts, int) {
 			last = floorDiv(start+span-1-t0, SlotMS)
 		}
 		for i := first; i <= last; i++ {
-			if i < 0 || i >= Slots {
+			if i < 0 || i >= DaySlots {
 				continue
 			}
 			b := &buckets[i][tier]
@@ -438,7 +432,7 @@ func measure(rows []state.HistoryPoint, t0 int64) (Measured, Watts, int) {
 	out := Measured{GridW: nanSeries(), PVW: nanSeries(), BatteryW: nanSeries(), EVW: nanSeries(), BatterySoC: Fraction(nanSeries())}
 	load := nanSeries()
 	resolution := 15
-	for i := 0; i < Slots; i++ {
+	for i := 0; i < DaySlots; i++ {
 		b := buckets[i][fine]
 		if b.grid.n == 0 && b.load.n == 0 && b.pv.n == 0 {
 			b = buckets[i][hour]
@@ -468,13 +462,13 @@ func floorDiv(a, b int64) int {
 // same slot, the newest row wins.
 func actuals(rows []forecasting.Observation, t0 int64) (Watts, Watts) {
 	load, pv := nanSeries(), nanSeries()
-	var loadAt, pvAt [Slots]int64
+	var loadAt, pvAt [DaySlots]int64
 	for _, o := range rows {
 		if o.EndMS-o.StartMS != SlotMS || (o.StartMS-t0)%SlotMS != 0 {
 			continue
 		}
 		i := floorDiv(o.StartMS-t0, SlotMS)
-		if i < 0 || i >= Slots {
+		if i < 0 || i >= DaySlots {
 			continue
 		}
 		if o.LoadKnown && o.AvailableAtMS >= loadAt[i] && finite(o.LoadW) {
@@ -499,7 +493,7 @@ func prices(rows []state.PricePoint, t0 int64) (Ore, Ore) {
 		}
 		for at := p.SlotTsMs; at < p.SlotTsMs+length; at += SlotMS {
 			i := floorDiv(at-t0, SlotMS)
-			if i < 0 || i >= Slots || !finite(p.TotalOreKwh) || !finite(p.SpotOreKwh) {
+			if i < 0 || i >= DaySlots || !finite(p.TotalOreKwh) || !finite(p.SpotOreKwh) {
 				continue
 			}
 			buy[i], sell[i] = p.TotalOreKwh, p.SpotOreKwh
@@ -565,16 +559,12 @@ func sigma(b forecasting.Band, fallback float64) float64 {
 	return math.Max(fallback, 0)
 }
 
-// flatten lays the snapshots along the episode: slots 0 to 95 from the
-// snapshot of their hour, slots 96 to 191 from snapshot 92 as far as it
-// reaches.
+// flatten lays the snapshots along the day: each slot from the snapshot
+// of its hour.
 func flatten(snaps map[string]Snapshot) (load, pv, loadSigma, pvSigma Watts) {
 	load, pv, loadSigma, pvSigma = nanSeries(), nanSeries(), nanSeries(), nanSeries()
-	for i := 0; i < Slots; i++ {
+	for i := 0; i < DaySlots; i++ {
 		k := (i / DecisionEvery) * DecisionEvery
-		if i >= SimSlots {
-			k = SimSlots - DecisionEvery
-		}
 		snap, ok := snaps[fmt.Sprint(k)]
 		j := i - k
 		if !ok || j >= HorizonSlots {
@@ -713,8 +703,8 @@ func short(s string, n int) string {
 // ---- weather ----
 
 func weatherFromIssue(issue forecasting.Issue, t0 int64) WeatherForecast {
-	w := WeatherForecast{Causal: true, TempC: Tenths(nanSeries()), CloudPct: Tenths(nanSeries()), GHIWm2: nanSeries()}
-	var tempAt, cloudAt, ghiAt [Slots]int64
+	w := WeatherForecast{Causal: true, TempC: Tenths(nanN(WeatherSlots)), CloudPct: Tenths(nanN(WeatherSlots)), GHIWm2: nanN(WeatherSlots)}
+	var tempAt, cloudAt, ghiAt [WeatherSlots]int64
 	for _, r := range issue.Weather {
 		if r.AvailableAtMS > t0 {
 			continue
@@ -722,7 +712,7 @@ func weatherFromIssue(issue forecasting.Issue, t0 int64) WeatherForecast {
 		for at := r.StartMS - (r.StartMS-t0)%SlotMS; at < r.EndMS; at += SlotMS {
 			i := floorDiv(at-t0, SlotMS)
 			mid := at + SlotMS/2
-			if i < 0 || i >= Slots || mid < r.StartMS || mid >= r.EndMS {
+			if i < 0 || i >= WeatherSlots || mid < r.StartMS || mid >= r.EndMS {
 				continue
 			}
 			if r.TempC != nil && finite(*r.TempC) && r.AvailableAtMS >= tempAt[i] {
@@ -740,7 +730,7 @@ func weatherFromIssue(issue forecasting.Issue, t0 int64) WeatherForecast {
 }
 
 func weatherFromCache(rows []state.ForecastPoint, t0 int64) WeatherForecast {
-	w := WeatherForecast{TempC: Tenths(nanSeries()), CloudPct: Tenths(nanSeries()), GHIWm2: nanSeries()}
+	w := WeatherForecast{TempC: Tenths(nanN(WeatherSlots)), CloudPct: Tenths(nanN(WeatherSlots)), GHIWm2: nanN(WeatherSlots)}
 	for _, r := range rows {
 		length := int64(r.SlotLenMin) * 60_000
 		if length <= 0 {
@@ -748,7 +738,7 @@ func weatherFromCache(rows []state.ForecastPoint, t0 int64) WeatherForecast {
 		}
 		for at := r.SlotTsMs; at < r.SlotTsMs+length; at += SlotMS {
 			i := floorDiv(at-t0, SlotMS)
-			if i < 0 || i >= Slots {
+			if i < 0 || i >= WeatherSlots {
 				continue
 			}
 			if r.TempC != nil && finite(*r.TempC) {
@@ -769,7 +759,7 @@ func weatherFromCache(rows []state.ForecastPoint, t0 int64) WeatherForecast {
 
 func outcome(ep Episode) Outcome {
 	var o Outcome
-	for i := 0; i < SimSlots; i++ {
+	for i := 0; i < DaySlots; i++ {
 		g, buy, sell := ep.Measured.GridW[i], ep.PriceBuyOre[i], ep.PriceSellOre[i]
 		if math.IsNaN(g) || math.IsNaN(buy) || math.IsNaN(sell) {
 			continue
@@ -834,7 +824,7 @@ func site(in Inputs, ep Episode) Site {
 		}
 	}
 	evSeen, pvSeen := false, false
-	for i := 0; i < Slots; i++ {
+	for i := 0; i < DaySlots; i++ {
 		evSeen = evSeen || ep.Measured.EVW[i] > 1000
 		pvSeen = pvSeen || ep.ActualPVW[i] > 100
 	}
@@ -891,7 +881,7 @@ func nanN(n int) Watts {
 	return out
 }
 
-func nanSeries() Watts { return nanN(Slots) }
+func nanSeries() Watts { return nanN(DaySlots) }
 
 func round(ep *Episode) {
 	ep.Coverage.Load = math.Round(ep.Coverage.Load*1000) / 1000

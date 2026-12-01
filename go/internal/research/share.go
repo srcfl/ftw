@@ -40,6 +40,9 @@ const (
 	sentKey       = "research.sent_episodes"
 	lastUploadKey = "research.last_upload_ms"
 	lastErrorKey  = "research.last_error"
+	// askedKey records that the owner answered the question, yes or not
+	// now, so the box and the apps ask once.
+	askedKey = "research.asked"
 
 	backDone = "done"
 
@@ -54,7 +57,7 @@ const (
 	// maxHistory is the oldest data Core keeps: five years of hourly history.
 	maxHistory = 5 * 366 * 24 * time.Hour
 	// settle waits after midnight before a closed day counts, so its last
-	// readings and the next day's prices are in.
+	// readings are in.
 	settle = time.Hour
 )
 
@@ -120,12 +123,13 @@ func New(opts Options) (*Sharer, error) {
 
 // Status is what Settings shows.
 type Status struct {
-	Sharing        bool   `json:"sharing"`
-	Allowed        bool   `json:"allowed"`
-	ResearchID     string `json:"research_id,omitempty"`
-	Endpoint       string `json:"endpoint"`
-	SentEpisodes   int    `json:"sent_episodes"`
-	LastUploadMS   int64  `json:"last_upload_ms,omitempty"`
+	Sharing      bool   `json:"sharing"`
+	Allowed      bool   `json:"allowed"`
+	Asked        bool   `json:"asked"`
+	ResearchID   string `json:"research_id,omitempty"`
+	Endpoint     string `json:"endpoint"`
+	SentEpisodes int    `json:"sent_episodes"`
+	LastUploadMS int64  `json:"last_upload_ms,omitempty"`
 	// HandledThrough is the newest day the box has sent or skipped for lack
 	// of data; BackfillNext is the next older day it will look at.
 	HandledThrough string `json:"handled_through_day,omitempty"`
@@ -137,7 +141,7 @@ type Status struct {
 
 func (s *Sharer) Status() Status {
 	kv := s.opts.KV
-	st := Status{Endpoint: s.opts.Endpoint, Allowed: s.opts.Allowed()}
+	st := Status{Endpoint: s.opts.Endpoint, Allowed: s.opts.Allowed(), Asked: s.load(askedKey) != ""}
 	if key := s.load(keyKey); key != "" {
 		st.Sharing = true
 		st.ResearchID = ResearchID(key)
@@ -159,8 +163,9 @@ func (s *Sharer) Status() Status {
 	return st
 }
 
-// SetSharing records the owner's answer. Off queues the deletion of every
-// episode under the current id and forgets the key.
+// SetSharing records the owner's answer, which also ends the question. Off
+// queues the deletion of every episode under the current id and forgets the
+// key.
 func (s *Sharer) SetSharing(on bool) (Status, error) {
 	s.mu.Lock()
 	err := s.setSharing(on)
@@ -176,6 +181,9 @@ func (s *Sharer) SetSharing(on bool) (Status, error) {
 }
 
 func (s *Sharer) setSharing(on bool) error {
+	if err := s.opts.KV.SaveConfig(askedKey, "1"); err != nil {
+		return err
+	}
 	key := s.load(keyKey)
 	if on == (key != "") {
 		return nil
@@ -513,10 +521,10 @@ func splitKeys(v string) []string {
 	return out
 }
 
-// newestDay is the latest day whose episode is complete: it and the next
-// day have closed, and an hour has passed for late readings.
+// newestDay is the latest closed day, once an hour has passed for late
+// readings.
 func newestDay(now time.Time, loc *time.Location) time.Time {
-	return midnight(now.Add(-settle), loc).AddDate(0, 0, -2)
+	return midnight(now.Add(-settle), loc).AddDate(0, 0, -1)
 }
 
 func midnight(t time.Time, loc *time.Location) time.Time {
