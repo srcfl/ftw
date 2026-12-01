@@ -135,7 +135,7 @@ func TestIngressKeepsSetupAssistantPathsUnderHA(t *testing.T) {
 	for _, want := range []string{
 		"fetch('" + testIngressPrefix + "/api/setup/assistant'",
 		"fetch('" + testIngressPrefix + "/api/auth/status', {cache: 'no-store', signal: shortWait()})",
-		"next = '?setup=assistant'",
+		"next = 'connect'",
 		"new URL('./' + next.replace(/^\\//, ''), window.location.href)",
 	} {
 		if !strings.Contains(script, want) {
@@ -147,7 +147,7 @@ func TestIngressKeepsSetupAssistantPathsUnderHA(t *testing.T) {
 		t.Error("setup.js calls the box outside the ingress prefix")
 	}
 	html := string(ingressAsset(page, testIngressPrefix, true))
-	if !strings.Contains(html, `<a id="assistant-resume" href="`+testIngressPrefix+`/?setup=assistant" hidden>`) {
+	if !strings.Contains(html, `<a id="assistant-resume" href="`+testIngressPrefix+`/connect" hidden>`) {
 		t.Error("the Open the box link leaves the ingress prefix")
 	}
 }

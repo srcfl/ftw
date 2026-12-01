@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"time"
 
 	"github.com/srcfl/ftw/go/internal/config"
 	"github.com/srcfl/ftw/go/internal/state"
@@ -13,7 +14,7 @@ import (
 
 // Publish only a complete first-claim database. Interrupted preparation stays
 // in an owned temporary directory, never at the authoritative state.db path.
-func saveInitialAssistantStorage(path string, cfg *config.Config) error {
+func saveInitialAssistantStorage(path string, cfg *config.Config, session initialSession) error {
 	if cfg.LANPasswordHash == "" {
 		return fmt.Errorf("initial house password is missing")
 	}
@@ -36,6 +37,13 @@ func saveInitialAssistantStorage(path string, cfg *config.Config) error {
 	cfg.ConfigDatabase = staging
 	if err := config.SaveStored(st, path, cfg); err != nil {
 		return err
+	}
+	// The browser that chose the password stays signed in across the
+	// restart: the session goes in the same store, bound to this password.
+	if session.digest != "" {
+		if err := st.SaveLANSession(session.digest, session.expiresMS, time.Now().UnixMilli(), cfg.LANPasswordHash); err != nil {
+			return err
+		}
 	}
 	complete := filepath.Join(dir, "complete.db")
 	if err := st.SnapshotInitialSettings(complete); err != nil {

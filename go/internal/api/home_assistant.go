@@ -97,7 +97,7 @@ func WithHomeAssistantIngress(next http.Handler) http.Handler {
 
 // Match complete root URL starts, not arbitrary slashes (split('/'), API path
 // suffixes such as '/draft', protocol-relative URLs, or data in API replies).
-var ingressAssetURL = regexp.MustCompile("([\"'`(])(/(?:api/|components/|settings/|vendor/|setup(?:[?\"'`#]|$)|[A-Za-z0-9_-]+\\.(?:js|mjs|css|html|svg|png|ico|woff2?)))")
+var ingressAssetURL = regexp.MustCompile("([\"'`(])(/(?:api/|components/|settings/|vendor/|(?:setup|connect)(?:[?\"'`#]|$)|[A-Za-z0-9_-]+\\.(?:js|mjs|css|html|svg|png|ico|woff2?)))")
 
 func ingressAsset(body []byte, prefix string, html bool) []byte {
 	body = ingressAssetURL.ReplaceAll(body, []byte("${1}"+prefix+"${2}"))

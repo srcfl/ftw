@@ -132,7 +132,7 @@ func TestWizardBoxStartsInThePlannerMode(t *testing.T) {
 	t.Setenv("FTW_API_TOKEN", "")
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	restarted := make(chan struct{}, 1)
-	handler := secureBootstrapMutations(bootstrapConfig(path, func(cfg *config.Config) error { return saveInitialConfig(path, cfg) },
+	handler := secureBootstrapMutations(bootstrapConfig(path, func(cfg *config.Config, s initialSession) error { return saveInitialConfig(path, cfg, s) },
 		func() error { restarted <- struct{}{}; return nil }))
 	body := `{"site":{"name":"Home","control_interval_s":5,"grid_tolerance_w":42,"watchdog_timeout_s":60,"smoothing_alpha":0.3,"gain":0.5,"slew_rate_w":500,"min_dispatch_interval_s":5},` +
 		`"fuse":{"max_amps":16,"phases":3,"voltage":230},"drivers":[],"api":{"port":8080},` +

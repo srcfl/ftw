@@ -591,7 +591,7 @@
            invisible when the backend has self-update gated off. -->
       <ftw-update-check></ftw-update-check>
 
-      <h2>Welcome to FTW</h2>
+      <h2 id="welcome-title">Welcome to FTW</h2>
       <p>Let's set up your home energy system.</p>
       <!-- A new box offers the assistant first and the steps second
            (Fredrik, 1 December 2026). FTW Cloud's texts name the "Start
@@ -606,10 +606,10 @@
           <div class="form-group"><label for="assistant-password-confirm">Type it again</label>
           <input id="assistant-password-confirm" type="password" maxlength="512" autocomplete="new-password"></div>
         </div>
-        <p>Next, the box shows how to add FTW to your assistant<span id="assistant-sign-in"> and asks for this password</span>. Assistants connect through FTW Cloud; you choose whether to accept its terms.</p>
+        <p>Next, the box asks you to allow your assistant<span id="assistant-sign-in">, already signed in with this password</span>. Assistants connect through FTW Cloud.</p>
         <button type="submit" class="btn-primary" id="assistant-start">Start assistant setup</button>
         <p id="assistant-status" role="status" aria-live="polite"></p>
-        <a id="assistant-resume" href="/?setup=assistant" hidden>Open the box</a>
+        <a id="assistant-resume" href="/connect" hidden>Open the box</a>
       </form>
       <button class="btn-primary" id="welcome-start" onclick="goStep(2)">Get started</button>
     </div>
@@ -843,6 +843,6 @@
 <script src="/lan-auth.js?v=password1"></script>
 <script src="/driver-control.js?v=readonly1"></script>
 <script src="/device-flow.js?v=flow1"></script>
-<script src="/setup.js?v=assistant3"></script>
+<script src="/setup.js?v=connect1"></script>
 </body>
 </html>

@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Connect an assistant — FTW</title>
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="stylesheet" href="components/theme.css">
+  <!-- The page an assistant's connection sends the owner to, and the one a
+       new box opens after assistant setup. One question, one button. -->
+  <style>
+    body { margin: 0; background: var(--bg); color: var(--fg); font-family: var(--sans); }
+    .connect { max-width: 30rem; margin: 0 auto; padding: 2rem 1rem 3rem; }
+    .connect-logo { display: block; width: 64px; height: auto; margin: 0 0 1.5rem; }
+    .connect h1 { font-size: 1.5rem; line-height: 1.25; margin: 0 0 0.75rem; letter-spacing: -0.01em; }
+    .connect p { margin: 0.5rem 0; line-height: 1.5; }
+    .connect ul { margin: 0.5rem 0 1rem; padding-left: 1.2rem; line-height: 1.5; }
+    .connect .quiet { color: var(--fg-dim); font-size: 0.9rem; }
+    .connect .warn { color: var(--amber); }
+    .connect a { color: inherit; }
+    .connect label { display: block; margin: 1rem 0 0.35rem; font-size: 0.85rem; color: var(--fg-dim); }
+    .connect input[type=password], .connect input[type=text] {
+      width: 100%; box-sizing: border-box; font: inherit; padding: 0.7rem 0.8rem;
+      border-radius: 10px; border: 1px solid var(--line); background: var(--ink-raised); color: var(--fg);
+    }
+    .connect .row { display: flex; gap: 0.5rem; align-items: center; }
+    .connect .row input { flex: 1; font-family: var(--mono); font-size: 0.8rem; }
+    .connect button, .connect a.button {
+      display: inline-block; box-sizing: border-box; font: inherit; font-weight: 600; text-decoration: none;
+      padding: 0.8rem 1rem; border-radius: 12px; border: 1px solid var(--line); background: transparent;
+      color: var(--fg); cursor: pointer; text-align: center;
+    }
+    .connect .primary { width: 100%; margin-top: 1.25rem; border: 0; background: var(--fg); color: var(--ink); }
+    .connect .wide { width: 100%; margin-top: 0.75rem; }
+    .connect button:disabled { opacity: 0.5; cursor: default; }
+    .connect .card { border: 1px solid var(--line); border-radius: 12px; padding: 1rem; margin: 1rem 0; background: var(--ink-raised); }
+    .connect .error { color: var(--alarm); }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+<main class="connect">
+  <img src="logo.svg" alt="FTW" class="connect-logo" width="64" height="35">
+
+  <section id="connect-busy" aria-live="polite"><p class="quiet" id="connect-busy-text">Checking the box…</p></section>
+
+  <!-- No request yet: how to start one in an assistant. -->
+  <section id="connect-add" hidden>
+    <h1>Add FTW to your assistant</h1>
+    <p>Your assistant then opens FTW Cloud, which sends you back here to allow it.</p>
+    <a class="button wide" id="connect-claude" href="#" target="_blank" rel="noopener">Connect Claude</a>
+    <a class="button wide" id="connect-chatgpt" href="https://chatgpt.com/plugins" target="_blank" rel="noopener">Connect ChatGPT</a>
+    <p class="quiet">In ChatGPT, choose +, then Add custom MCP server, and paste this address. Other assistants take it too.</p>
+    <div class="row">
+      <input type="text" id="connect-address" readonly aria-label="FTW's address for assistants">
+      <button type="button" id="connect-copy">Copy</button>
+    </div>
+    <p class="quiet"><a href=".">Open the box's page instead</a></p>
+  </section>
+
+  <!-- The house password, chosen or typed, before the box lets anyone in. -->
+  <section id="connect-password" hidden>
+    <h1 id="connect-password-title">Sign in to your box</h1>
+    <p id="connect-password-lede"></p>
+    <form id="connect-password-form" autocomplete="on">
+      <label for="connect-pw">House password</label>
+      <input type="password" id="connect-pw" maxlength="512" required>
+      <div id="connect-pw-again-row" hidden>
+        <label for="connect-pw-again">Type it again</label>
+        <input type="password" id="connect-pw-again" maxlength="512" autocomplete="new-password">
+      </div>
+      <button type="submit" class="primary" id="connect-pw-go">Continue</button>
+    </form>
+  </section>
+
+  <!-- The request, and the one button that allows it. -->
+  <section id="connect-offer" hidden>
+    <h1 id="connect-offer-title"></h1>
+    <p class="quiet" id="connect-offer-who"></p>
+    <ul id="connect-offer-rights"></ul>
+    <p class="quiet" id="connect-offer-cloud" hidden>Allowing it also turns on FTW Cloud: the assistant reaches this box through it, and Sourceful keeps a readable copy of your energy data while it is on. <a href="https://ftw.energy/privacy" target="_blank" rel="noopener">Privacy and terms</a></p>
+    <p class="quiet">You can remove it at any time under Settings → Access.</p>
+    <button type="button" class="primary" id="connect-allow">Allow</button>
+    <button type="button" class="wide" id="connect-not-now">Not now</button>
+  </section>
+
+  <section id="connect-done" hidden>
+    <h1 id="connect-done-title">Allowed</h1>
+    <p id="connect-done-text"></p>
+  </section>
+
+  <p id="connect-error" class="error" role="alert" hidden></p>
+</main>
+<script src="connect.js?v=1"></script>
+</body>
+</html>

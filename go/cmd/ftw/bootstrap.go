@@ -33,10 +33,10 @@ func runBootstrap(configPath, webDir, driverDir string) {
 	var initialWriteMu sync.Mutex
 	// Both first-run choices share one write lock. A late wizard request must
 	// not replace an assistant installation which has already started.
-	saveInitial := func(cfg *config.Config) error {
+	saveInitial := func(cfg *config.Config, session initialSession) error {
 		initialWriteMu.Lock()
 		defer initialWriteMu.Unlock()
-		return saveInitialConfig(configPath, cfg)
+		return saveInitialConfig(configPath, cfg, session)
 	}
 	mux.HandleFunc("POST /api/setup/assistant", bootstrapAssistant(saveInitial, func() error { return execCurrentProcess(nil) }))
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
@@ -45,6 +45,13 @@ func runBootstrap(configPath, webDir, driverDir string) {
 			return
 		}
 		serveStatic(w, r, webDir)
+	})
+	// An assistant's connection page opens /connect. A new box first needs
+	// its house password, which the welcome page asks for; the browser keeps
+	// the fragment, with the code, across this redirect. Relative, so it
+	// stays under Home Assistant's ingress prefix.
+	mux.HandleFunc("GET /connect", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "setup", http.StatusFound)
 	})
 	mux.HandleFunc("GET /setup", func(w http.ResponseWriter, r *http.Request) {
 		path := filepath.Join(webDir, "setup.html")
@@ -130,7 +137,7 @@ func firstRunProbeDeps(configPath, driverDir string) api.Deps {
 
 // bootstrapConfig saves the wizard's settings, with the house password it
 // asked for, then restarts into the normal server.
-func bootstrapConfig(configPath string, save func(*config.Config) error, restart func() error) http.HandlerFunc {
+func bootstrapConfig(configPath string, save func(*config.Config, initialSession) error, restart func() error) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 		r.Body.Close()
@@ -151,9 +158,17 @@ func bootstrapConfig(configPath string, save func(*config.Config) error, restart
 			writeBootstrapJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
-		if err := save(&cfg); err != nil {
+		session, token, err := firstSignIn(cfg.LANPasswordHash)
+		if err != nil {
+			writeBootstrapJSON(w, http.StatusInternalServerError, map[string]string{"error": "sign-in: " + err.Error()})
+			return
+		}
+		if err := save(&cfg, session); err != nil {
 			writeBootstrapJSON(w, http.StatusInternalServerError, map[string]string{"error": "write config: " + err.Error()})
 			return
+		}
+		if token != "" {
+			api.SetInitialLANSessionCookie(w, token)
 		}
 		slog.Info("config written by setup wizard — restarting", "path", configPath)
 		writeBootstrapJSON(w, http.StatusOK, map[string]string{"status": "ok", "restart": "true"})
@@ -165,7 +180,27 @@ func bootstrapConfig(configPath string, save func(*config.Config) error, restart
 	}
 }
 
-func saveInitialConfig(path string, cfg *config.Config) error {
+// initialSession is the sign-in a new box keeps for the browser that chose
+// its house password; empty when there is no password to sign in with.
+type initialSession struct {
+	digest    string
+	expiresMS int64
+}
+
+// firstSignIn makes that sign-in when the first settings carry a house
+// password. The token goes in the browser's cookie, the digest in the store.
+func firstSignIn(passwordHash string) (initialSession, string, error) {
+	if passwordHash == "" {
+		return initialSession{}, "", nil
+	}
+	token, digest, expires, err := api.NewInitialLANSession()
+	if err != nil {
+		return initialSession{}, "", err
+	}
+	return initialSession{digest: digest, expiresMS: expires}, token, nil
+}
+
+func saveInitialConfig(path string, cfg *config.Config, session initialSession) error {
 	if _, err := os.Lstat(path); !os.IsNotExist(err) {
 		return fmt.Errorf("settings already exist or cannot be checked; reload the box instead of starting again")
 	}
@@ -181,12 +216,12 @@ func saveInitialConfig(path string, cfg *config.Config) error {
 		return err
 	}
 	if cfg.API.LANAuth {
-		return saveInitialAssistantStorage(path, cfg)
+		return saveInitialAssistantStorage(path, cfg, session)
 	}
 	return config.SaveAtomic(path, cfg)
 }
 
-func bootstrapAssistant(save func(*config.Config) error, restart func() error) http.HandlerFunc {
+func bootstrapAssistant(save func(*config.Config, initialSession) error, restart func() error) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var q struct {
 			Confirmed bool   `json:"confirmed"`
@@ -213,11 +248,19 @@ func bootstrapAssistant(save func(*config.Config) error, restart func() error) h
 		}
 		cfg := config.NewSetup()
 		cfg.API.LANAuth, cfg.LANPasswordHash = !api.HomeAssistantIngress(r), hash
-		if err := save(cfg); err != nil {
+		session, token, err := firstSignIn(hash)
+		if err != nil {
+			writeBootstrapJSON(w, http.StatusInternalServerError, map[string]string{"error": "sign-in: " + err.Error()})
+			return
+		}
+		if err := save(cfg, session); err != nil {
 			writeBootstrapJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 			return
 		}
-		writeBootstrapJSON(w, http.StatusOK, map[string]any{"saved": true, "restart_pending": true, "next": "/?setup=assistant"})
+		if token != "" {
+			api.SetInitialLANSessionCookie(w, token)
+		}
+		writeBootstrapJSON(w, http.StatusOK, map[string]any{"saved": true, "restart_pending": true, "next": "/connect"})
 		go func() {
 			if err := restart(); err != nil {
 				slog.Error("assistant setup restart failed", "err", err)

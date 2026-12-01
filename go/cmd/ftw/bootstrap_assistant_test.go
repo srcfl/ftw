@@ -1,12 +1,16 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/srcfl/ftw/go/internal/api"
 	"github.com/srcfl/ftw/go/internal/config"
@@ -17,7 +21,7 @@ func TestBootstrapAssistantCreatesARealEmptyInstallation(t *testing.T) {
 	t.Setenv("FTW_API_TOKEN", "")
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	restarted := make(chan struct{}, 1)
-	handler := secureBootstrapMutations(bootstrapAssistant(func(cfg *config.Config) error { return saveInitialConfig(path, cfg) }, func() error { restarted <- struct{}{}; return nil }))
+	handler := secureBootstrapMutations(bootstrapAssistant(func(cfg *config.Config, s initialSession) error { return saveInitialConfig(path, cfg, s) }, func() error { restarted <- struct{}{}; return nil }))
 	for _, tc := range []struct {
 		body, origin string
 		want         int
@@ -57,7 +61,7 @@ func TestBootstrapAssistantCreatesARealEmptyInstallation(t *testing.T) {
 	if strings.Contains(string(before), "first-owner-password") || strings.Contains(string(before), cfg.LANPasswordHash) {
 		t.Fatal("locator contains the house password or its private hash")
 	}
-	if err := saveInitialConfig(path, config.NewSetup()); err == nil {
+	if err := saveInitialConfig(path, config.NewSetup(), initialSession{}); err == nil {
 		t.Fatal("a late first-run request replaced settings")
 	}
 	after, _ := os.ReadFile(path)
@@ -81,7 +85,7 @@ func TestBootstrapDoesNotReplaceAnOrphanedDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "config.yaml")
-	if err := saveInitialConfig(path, config.NewSetup()); err == nil {
+	if err := saveInitialConfig(path, config.NewSetup(), initialSession{}); err == nil {
 		t.Fatal("offered a new home over existing data")
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
@@ -114,7 +118,7 @@ func TestHomeAssistantBootstrapNeedsNoSecondPassword(t *testing.T) {
 	t.Setenv("FTW_API_TOKEN", "")
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	restarted := make(chan struct{}, 1)
-	handler := api.WithHomeAssistantIngress(secureBootstrapMutations(bootstrapAssistant(func(cfg *config.Config) error { return saveInitialConfig(path, cfg) }, func() error { restarted <- struct{}{}; return nil })))
+	handler := api.WithHomeAssistantIngress(secureBootstrapMutations(bootstrapAssistant(func(cfg *config.Config, s initialSession) error { return saveInitialConfig(path, cfg, s) }, func() error { restarted <- struct{}{}; return nil })))
 	req := httptest.NewRequest("POST", "http://ha.local/api/setup/assistant", strings.NewReader(`{"confirmed":true}`))
 	req.RemoteAddr = "172.30.32.2:1234"
 	req.Header.Set("Content-Type", "application/json")
@@ -155,7 +159,7 @@ func TestBootstrapWizardSavesTheHousePassword(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "config.yaml")
 			restarted := make(chan struct{}, 1)
-			handler := secureBootstrapMutations(bootstrapConfig(path, func(cfg *config.Config) error { return saveInitialConfig(path, cfg) },
+			handler := secureBootstrapMutations(bootstrapConfig(path, func(cfg *config.Config, s initialSession) error { return saveInitialConfig(path, cfg, s) },
 				func() error { restarted <- struct{}{}; return nil }))
 			req := httptest.NewRequest("POST", "http://box.local/api/config", strings.NewReader(tc.body))
 			req.RemoteAddr = "192.168.1.12:1234"
@@ -210,4 +214,54 @@ func mustOpenState(t *testing.T, path string) *state.Store {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	return st
+}
+
+// The browser that chose the house password is still signed in when the box
+// comes back from its restart: the bootstrap leaves its session in the same
+// store Core restores sessions from, bound to that password.
+func TestBootstrapAssistantSignsTheBrowserInAcrossTheRestart(t *testing.T) {
+	t.Setenv("FTW_API_TOKEN", "")
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	restarted := make(chan struct{}, 1)
+	handler := secureBootstrapMutations(bootstrapAssistant(func(cfg *config.Config, s initialSession) error { return saveInitialConfig(path, cfg, s) }, func() error { restarted <- struct{}{}; return nil }))
+	req := httptest.NewRequest("POST", "http://ftw.local/api/setup/assistant", strings.NewReader(`{"confirmed":true,"password":"first-owner-password"}`))
+	req.RemoteAddr = "192.168.1.12:1234"
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", "http://ftw.local")
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	if w.Code != 200 {
+		t.Fatalf("%d %s", w.Code, w.Body.String())
+	}
+	<-restarted
+	var reply struct{ Next string }
+	if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil || reply.Next != "/connect" {
+		t.Fatalf("next = %q (%v)", reply.Next, err)
+	}
+	var cookie *http.Cookie
+	for _, c := range w.Result().Cookies() {
+		if c.Name == "ftw_lan" {
+			cookie = c
+		}
+	}
+	if cookie == nil || len(cookie.Value) != 64 || !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode || cookie.MaxAge <= 0 {
+		t.Fatalf("sign-in cookie %+v", cookie)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := state.Open(cfg.ConfigDatabase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	sessions, err := st.LoadLANSessions(time.Now().UnixMilli())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte(cookie.Value))
+	if len(sessions) != 1 || sessions[0].Digest != hex.EncodeToString(sum[:]) {
+		t.Fatalf("stored sessions %+v", sessions)
+	}
 }

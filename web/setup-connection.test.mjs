@@ -541,7 +541,7 @@ async function assistantStep(setup, globals = {}, starts = true) {
   };
   return rig;
 }
-const startedReply = { saved: true, restart_pending: true, next: '/?setup=assistant' };
+const startedReply = { saved: true, restart_pending: true, next: '/connect' };
 
 describe('setup with ChatGPT or Claude', () => {
   it('offers the assistant first on a new box and the steps second, with the form closed', async () => {
@@ -604,14 +604,14 @@ describe('setup with ChatGPT or Claude', () => {
     assert.equal(rig.elements['assistant-password'].value, '');
     assert.equal(rig.elements['assistant-password-confirm'].value, '');
     assert.equal(rig.waits().length, 1, 'each wait for the restart has its own time limit');
-    assert.equal(rig.sandbox.location.href, 'http://box.local/?setup=assistant');
+    assert.equal(rig.sandbox.location.href, 'http://box.local/connect');
   });
 
   it('stays on the box when next points elsewhere', async () => {
     const rig = await assistantStep({ saved: true, next: '//evil.example/' });
     rig.fill('kitchen door');
     await rig.sandbox.startAssistantSetup();
-    assert.equal(rig.sandbox.location.href, 'http://box.local/?setup=assistant');
+    assert.equal(rig.sandbox.location.href, 'http://box.local/connect');
   });
 
   it('waits for the restart when the reply is lost, in plain words', async () => {
@@ -619,7 +619,7 @@ describe('setup with ChatGPT or Claude', () => {
     rig.fill('kitchen door');
     await rig.sandbox.startAssistantSetup();
     assert.equal(rig.elements['assistant-status'].textContent, 'The box is restarting. Checking whether it has started…');
-    assert.equal(rig.sandbox.location.href, 'http://box.local/?setup=assistant');
+    assert.equal(rig.sandbox.location.href, 'http://box.local/connect');
   });
 
   it('stops after 30 tries, links to the box and lets the owner try again', async () => {
@@ -630,7 +630,7 @@ describe('setup with ChatGPT or Claude', () => {
     assert.equal(rig.sandbox.location.href, 'http://box.local/setup');
     assert.equal(rig.elements['assistant-status'].textContent, 'The box has not answered yet. Open the box, or try again.');
     assert.equal(rig.elements['assistant-resume'].hidden, false);
-    assert.equal(rig.elements['assistant-resume'].href, 'http://box.local/?setup=assistant');
+    assert.equal(rig.elements['assistant-resume'].href, 'http://box.local/connect');
     assert.equal(rig.elements['assistant-start'].disabled, false);
   });
 
@@ -641,7 +641,7 @@ describe('setup with ChatGPT or Claude', () => {
       await rig.sandbox.startAssistantSetup();
       assert.equal(rig.elements['assistant-status'].textContent, 'This box already has settings. Open the box instead.');
       assert.equal(rig.elements['assistant-resume'].hidden, false);
-      assert.equal(rig.elements['assistant-resume'].href, 'http://box.local/?setup=assistant');
+      assert.equal(rig.elements['assistant-resume'].href, 'http://box.local/connect');
       assert.equal(rig.waits().length, 0);
       assert.equal(rig.sandbox.location.href, 'http://box.local/setup');
     });
@@ -656,6 +656,18 @@ describe('setup with ChatGPT or Claude', () => {
     assert.equal(rig.elements['assistant-resume'].hidden, true);
   });
 
+  it('opens the form at once and keeps the code when an assistant sent the owner', async () => {
+    const hash = '#code=ABCDEFGH&back=https%3A%2F%2Fcloud.ftw.energy%2Foauth%2Frequests%2Fabc%2Fconnect';
+    const rig = await assistantStep(startedReply, { location: { search: '', hash, href: 'http://box.local/setup' + hash } });
+    assert.equal(rig.elements['assistant-setup'].hidden, false, 'the form is open');
+    assert.equal(rig.elements['welcome-title'].textContent, 'Your assistant is waiting');
+    assert.equal(rig.elements['assistant-open'].hidden, true, 'no button for a form that is open');
+    rig.elements['assistant-password'].value = 'kitchen door';
+    rig.elements['assistant-password-confirm'].value = 'kitchen door';
+    await rig.sandbox.startAssistantSetup();
+    assert.equal(rig.sandbox.location.href, 'http://box.local/connect' + hash);
+  });
+
   it('asks no house password under Home Assistant and stays below its prefix', async () => {
     const rig = await assistantStep(startedReply, {
       FTWHomeAssistant: true,
@@ -668,7 +680,7 @@ describe('setup with ChatGPT or Claude', () => {
     assert.notEqual(rig.elements['assistant-password'].focused, true);
     await rig.sandbox.startAssistantSetup();
     assert.deepEqual(rig.setups(), [{ confirmed: true }]);
-    assert.equal(rig.sandbox.location.href, 'http://ha.local:8123/api/hassio_ingress/abc/?setup=assistant');
+    assert.equal(rig.sandbox.location.href, 'http://ha.local:8123/api/hassio_ingress/abc/connect');
   });
 });
 

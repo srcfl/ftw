@@ -112,6 +112,24 @@ func issueLANSession() (string, error) {
 	return token, nil
 }
 
+// NewInitialLANSession makes the sign-in for the browser that chose a new
+// box's house password, before Core runs: the token for its cookie, and the
+// digest and end the first settings store keeps. Core restores it at start,
+// so the owner is not asked for the password again after the restart.
+func NewInitialLANSession() (token, digest string, expiresMS int64, err error) {
+	raw := make([]byte, lanSessionBytes)
+	if _, err = rand.Read(raw); err != nil {
+		return "", "", 0, err
+	}
+	token = hex.EncodeToString(raw)
+	return token, lanSessionDigest(token), lanSessionNow().Add(lanSessionTTL).UnixMilli(), nil
+}
+
+// SetInitialLANSessionCookie gives that browser its sign-in cookie.
+func SetInitialLANSessionCookie(w http.ResponseWriter, token string) {
+	setLANSessionCookie(w, token, int(lanSessionTTL/time.Second))
+}
+
 func dropLANSession(token string) {
 	if token == "" {
 		return

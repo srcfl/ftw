@@ -23,6 +23,12 @@
       start.className = 'btn-secondary';
       start.textContent = 'Set up step by step';
     }
+    // Sent here by an assistant's connection page: its form is the one step.
+    if (firstRun && assistantWaiting()) {
+      document.getElementById('welcome-title').textContent = 'Your assistant is waiting';
+      if (document.getElementById('assistant-setup').hidden) window.openAssistantSetup();
+      document.getElementById('assistant-open').hidden = true;
+    }
   }).catch(function () {});
 
   function asksHousePassword() {
@@ -30,10 +36,10 @@
   }
 
   // --- Setup with ChatGPT or Claude ---
-  // The box starts empty with control off, then Settings → Access lets the
-  // assistant in through FTW Cloud. Home Assistant signs its users in, so
-  // there the box takes no house password. Ask when the form opens: Home
-  // Assistant's script runs after this one.
+  // The box starts empty with control off and keeps this browser signed in,
+  // then /connect lets the assistant in through FTW Cloud. Home Assistant
+  // signs its users in, so there the box takes no house password. Ask when
+  // the form opens: Home Assistant's script runs after this one.
 
   window.openAssistantSetup = function () {
     var form = document.getElementById('assistant-setup');
@@ -48,9 +54,17 @@
 
   // Core answers with a path from the box's root. Under Home Assistant the
   // page sits below an ingress prefix, so resolve it from the page's folder.
+  // An assistant's connection page sent the owner here with its code in the
+  // fragment (by way of /connect): the fragment goes along to /connect.
   function boxPage(next) {
-    if (typeof next !== 'string' || next.charAt(0) !== '/' || next.charAt(1) === '/') next = '?setup=assistant';
-    return new URL('./' + next.replace(/^\//, ''), window.location.href).href;
+    if (typeof next !== 'string' || next.charAt(0) !== '/' || next.charAt(1) === '/') next = 'connect';
+    var url = new URL('./' + next.replace(/^\//, ''), window.location.href);
+    if (!url.hash && assistantWaiting()) url.hash = window.location.hash;
+    return url.href;
+  }
+
+  function assistantWaiting() {
+    return /(^#|&)code=/.test(String(window.location.hash || ''));
   }
 
   // A box that is still restarting may take a request and never answer it.

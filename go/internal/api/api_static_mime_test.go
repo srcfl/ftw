@@ -50,3 +50,18 @@ func TestStaticAssetsServeWithPinnedContentTypes(t *testing.T) {
 		}
 	}
 }
+
+// An assistant's connection page sends the owner to /connect on the box.
+func TestConnectServesTheAllowPage(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "connect.html"), []byte("<title>Connect an assistant</title>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	srv := New(&Deps{Version: "test", WebDir: dir})
+	rr := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/connect", nil))
+	if rr.Code != 200 || !strings.Contains(rr.Body.String(), "Connect an assistant") ||
+		!strings.HasPrefix(rr.Header().Get("Content-Type"), "text/html") {
+		t.Fatalf("/connect: %d %q %q", rr.Code, rr.Header().Get("Content-Type"), rr.Body.String())
+	}
+}

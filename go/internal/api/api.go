@@ -3483,6 +3483,10 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 	if path == "/setup" {
 		path = "/setup.html"
 	}
+	// Where an assistant's connection page sends the owner to allow it.
+	if path == "/connect" {
+		path = "/connect.html"
+	}
 	// Prevent path traversal
 	clean := filepath.Clean(filepath.Join(s.deps.WebDir, path))
 	absWeb, _ := filepath.Abs(s.deps.WebDir)
