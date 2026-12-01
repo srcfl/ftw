@@ -2,6 +2,8 @@ package main
 
 import (
 	"os"
+
+	"github.com/godbus/dbus/v5"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -54,6 +56,36 @@ func TestJoinReason(t *testing.T) {
 		if got := joinReason(code); got != want {
 			t.Errorf("reason %d = %q, want %q", code, got, want)
 		}
+	}
+}
+
+func TestStateChange(t *testing.T) {
+	dev := dbus.ObjectPath("/org/freedesktop/NetworkManager/Devices/3")
+	sig := &dbus.Signal{Path: dev, Name: devIface + ".StateChanged", Body: []any{uint32(120), uint32(60), uint32(7)}}
+	if state, reason, ok := stateChange(sig, dev); !ok || state != 120 || reason != 7 {
+		t.Fatalf("stateChange = %d %d %v", state, reason, ok)
+	}
+	if _, _, ok := stateChange(&dbus.Signal{Path: "/other", Name: sig.Name, Body: sig.Body}, dev); ok {
+		t.Fatal("a signal from another device counts")
+	}
+	if _, _, ok := stateChange(&dbus.Signal{Path: dev, Name: sig.Name, Body: []any{"x"}}, dev); ok {
+		t.Fatal("a malformed signal counts")
+	}
+}
+
+func TestHomeProfileNeedsIPv4(t *testing.T) {
+	s := homeSettings("wlan0", "Hemma", "hemligt123", false)
+	if v, _ := s["ipv4"]["may-fail"].Value().(bool); v {
+		t.Fatal("a home network without IPv4 would count as joined")
+	}
+	if got := str(s, "802-11-wireless-security", "key-mgmt"); got != "wpa-psk" {
+		t.Fatalf("key-mgmt = %q", got)
+	}
+	if _, ok := homeSettings("wlan0", "Kafé", "", false)["802-11-wireless-security"]; ok {
+		t.Fatal("an open network got a security section")
+	}
+	if got := str(homeSettings("wlan0", "Hemma", "hemligt123", true), "802-11-wireless-security", "key-mgmt"); got != "sae" {
+		t.Fatalf("WPA3-only key-mgmt = %q", got)
 	}
 }
 

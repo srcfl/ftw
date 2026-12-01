@@ -346,7 +346,9 @@ func homeSettings(iface, ssid, psk string, saeOnly bool) settings {
 			"ssid": dbus.MakeVariant([]byte(ssid)),
 			"mode": dbus.MakeVariant("infrastructure"),
 		},
-		"ipv4": {"method": dbus.MakeVariant("auto")},
+		// FTW reaches the home's equipment over IPv4, so a network that
+		// gives no IPv4 address is not joined.
+		"ipv4": {"method": dbus.MakeVariant("auto"), "may-fail": dbus.MakeVariant(false)},
 		"ipv6": {"method": dbus.MakeVariant("auto")},
 	}
 	if psk != "" {
@@ -426,43 +428,64 @@ func (n *nm) activate(ctx context.Context, conn, dev dbus.ObjectPath) (dbus.Obje
 }
 
 // wait follows an activation until the device is connected, fails, or
-// the time runs out.
+// the time runs out. The device leaves its failed state within a
+// millisecond, so the reason comes from its StateChanged signals, not
+// from reading the device afterwards.
 func (n *nm) wait(ctx context.Context, active, dev dbus.ObjectPath, limit time.Duration) error {
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
+	signals := make(chan *dbus.Signal, 32)
+	n.conn.Signal(signals)
+	defer n.conn.RemoveSignal(signals)
+	match := []dbus.MatchOption{dbus.WithMatchObjectPath(dev), dbus.WithMatchInterface(devIface), dbus.WithMatchMember("StateChanged")}
+	if err := n.conn.AddMatchSignal(match...); err == nil {
+		defer n.conn.RemoveMatchSignal(match...)
+	}
+	var reason uint32 // the last non-zero reason NetworkManager gave
+	tick := time.NewTicker(500 * time.Millisecond)
+	defer tick.Stop()
 	for {
-		var state uint32
+		select {
+		case <-ctx.Done():
+			return &JoinError{Reason: reasonOther}
+		case s := <-signals:
+			state, why, ok := stateChange(s, dev)
+			if !ok {
+				continue
+			}
+			if why != 0 {
+				reason = why
+			}
+			if state == stateFailed {
+				return &JoinError{Reason: joinReason(reason)}
+			}
+			continue
+		case <-tick.C:
+		}
+		var state, devState uint32
 		if err := n.prop(ctx, active, activeIface+".State", &state); err != nil {
 			// The active connection is gone: it failed.
-			return n.failure(ctx, dev)
+			return &JoinError{Reason: joinReason(reason)}
 		}
-		var devState uint32
 		_ = n.prop(ctx, dev, devIface+".State", &devState)
 		switch {
 		case state == acActivated && devState == stateActive:
 			return nil
 		case state == acDeactivated || devState == stateFailed:
-			return n.failure(ctx, dev)
-		}
-		select {
-		case <-ctx.Done():
-			return &JoinError{Reason: reasonOther}
-		case <-time.After(500 * time.Millisecond):
+			return &JoinError{Reason: joinReason(reason)}
 		}
 	}
 }
 
-// failure reads why the device stopped. The numbers are NetworkManager's
+// stateChange reads a Device.StateChanged signal: new state, old state and
 // NMDeviceStateReason.
-func (n *nm) failure(ctx context.Context, dev dbus.ObjectPath) error {
-	var sr []any
-	reason := uint32(0)
-	if v, err := n.obj(dev).GetProperty(devIface + ".StateReason"); err == nil {
-		if err := v.Store(&sr); err == nil && len(sr) == 2 {
-			reason, _ = sr[1].(uint32)
-		}
+func stateChange(s *dbus.Signal, dev dbus.ObjectPath) (state, reason uint32, ok bool) {
+	if s == nil || s.Path != dev || s.Name != devIface+".StateChanged" || len(s.Body) != 3 {
+		return 0, 0, false
 	}
-	return &JoinError{Reason: joinReason(reason)}
+	state, ok1 := s.Body[0].(uint32)
+	reason, ok2 := s.Body[2].(uint32)
+	return state, reason, ok1 && ok2
 }
 
 func joinReason(r uint32) string {

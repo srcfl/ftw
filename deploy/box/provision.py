@@ -35,7 +35,7 @@ import segno
 
 ID_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"  # no 0/O, 1/I/L
 PASSWORD_ALPHABET = "23456789abcdefghjkmnpqrstuvwxyz"
-START_URL = "https://ftw.energy/box"
+START_URL = {"sv": "https://ftw.energy/sv/box", "en": "https://ftw.energy/box"}
 
 TEXTS = {
     "sv": {
@@ -43,14 +43,14 @@ TEXTS = {
         "step2": "Skanna koden och följ stegen.",
         "nocable": "Ingen kabel? Anslut telefonen till boxens Wi-Fi:",
         "password": "Lösenord",
-        "or": "Eller öppna",
+        "or": "Eller öppna ftw.energy/sv/box",
     },
     "en": {
         "step1": "Plug the cable into your router, then plug in the power.",
         "step2": "Scan the code and follow the steps.",
         "nocable": "No cable? Join the box's Wi-Fi with your phone:",
         "password": "Password",
-        "or": "Or open",
+        "or": "Or open ftw.energy/box",
     },
 }
 
@@ -123,9 +123,9 @@ small {{ font-size: 7pt; }}
   <div>
     <h1>{e(ssid)}</h1>
     <ol><li>{e(t["step1"])}</li><li>{e(t["step2"])}</li></ol>
-    <small>{e(t["or"])} ftw.energy/box</small>
+    <small>{e(t["or"])}</small>
   </div>
-  <div class="qr">{qr_svg(START_URL)}</div>
+  <div class="qr">{qr_svg(START_URL[lang])}</div>
   <div class="wifi">
     <div>{e(t["nocable"])}<br><code>{e(ssid)}</code><br>{e(t["password"])}: <code>{e(password)}</code></div>
     <div class="qr">{qr_svg(wifi_qr_text(ssid, password))}</div>

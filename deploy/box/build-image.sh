@@ -165,7 +165,7 @@ in_image systemctl enable ftw.service
 echo "Installing ftw-box-net."
 install -D -m 0755 -o root -g root "$box_net" "$mnt/usr/local/libexec/ftw-box-net"
 in_image useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin ftw-net
-(cd "$here/rootfs" && find . -type f) | while read -r f; do
+(cd "$here/rootfs" && find . -type f ! -name '._*' ! -name .DS_Store) | while read -r f; do
   install -D -m 0644 -o root -g root "$here/rootfs/$f" "$mnt/${f#./}"
 done
 in_image systemctl enable ftw-box-net.service ftw-box-firewall.service
