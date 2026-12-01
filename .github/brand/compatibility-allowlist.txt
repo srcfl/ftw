@@ -1,10 +1,9 @@
 # Anchored Bash regular expressions for former-name compatibility contracts.
 # Presentation copy belongs in FTW; keep exceptions narrow.
 ^docs/upgrade-from-legacy\.md:.*$
-^docs/ha-integration\.md:> \*\*Compatibility contract:\*\* the MQTT prefix `forty-two-watts`, discovery$
-^docs/ha-integration\.md:> identifier `forty_two_watts`, client ID `forty-two-watts-ha`, and existing$
+^docs/ha-integration\.md:> `forty_two_watts` and the unique IDs built from it keep FTW's former name$
+^go/internal/ha/bridge\.go:[[:space:]]*deviceID:[[:space:]]*"forty_two_watts", // kept: HA ties entity IDs and history to it$
 ^go/cmd/ftw/main\.go:// caldavUsername resolves the CalDAV username \(default fortytwowatts\)\.$
-^go/internal/ha/bridge\.go:.*topicPrefix string // stable wire ID, e\.g\. "forty-two-watts"$
 ^scripts/deploy-go\.sh:.*ln -sf ftw forty-two-watts$
 ^scripts/install-macos\.sh:.*MAIN_COUNT=.*forty-two-watts.*$
 ^scripts/install-macos\.sh:.*MAIN_SERVICE=.*forty-two-watts.*$

@@ -10,12 +10,13 @@ one controls the equipment.
 FTW publishes MQTT autodiscovery and state, and accepts a small command set.
 The bridge is optional and does not participate in the local safety loop.
 
-> **Compatibility contract:** the MQTT prefix `forty-two-watts`, discovery
-> identifier `forty_two_watts`, client ID `forty-two-watts-ha`, and existing
-> unique IDs are stable wire identifiers. They are intentionally not renamed.
-> Home Assistant keeps the entity ID it first gave each unique ID, so when
-> FTW renames an entity only the shown name changes. Entity IDs, history and
-> names you set yourself stay.
+> **Compatibility contract:** the discovery identifier
+> `forty_two_watts` and the unique IDs built from it keep FTW's former name
+> and are not renamed. Home Assistant keeps the entity ID it first gave each
+> unique ID, so when FTW renames an entity or moves its topics, entity IDs,
+> history and names you set yourself stay. State, command and status topics
+> moved from `forty-two-watts/` to `ftw/`, and the client ID is `ftw-ha`.
+> Automations that use the old topics directly must change to `ftw/`.
 
 ## Setup
 
@@ -93,25 +94,24 @@ Power values keep FTW's site convention:
 
 ## Stable topics
 
-State and availability are below `forty-two-watts/`. Supported command topics
-include:
+State and availability are below `ftw/`. Supported command topics include:
 
 | Topic | Payload |
 |---|---|
-| `forty-two-watts/cmd/mode` | a value from `control.AllModes()` |
-| `forty-two-watts/cmd/grid_target_w` | signed watts |
-| `forty-two-watts/cmd/peak_limit_w` | positive watts |
-| `forty-two-watts/cmd/ev_charging_w` | charging watts |
+| `ftw/cmd/mode` | a value from `control.AllModes()` |
+| `ftw/cmd/grid_target_w` | signed watts |
+| `ftw/cmd/peak_limit_w` | positive watts |
+| `ftw/cmd/ev_charging_w` | charging watts |
 
 Autodiscovery is preferred over hard-coding generated entity IDs.
 
-The Plan sensor's attributes (`forty-two-watts/plan_json`) carry the next 24
+The Plan sensor's attributes (`ftw/state/plan_json`) carry the next 24
 hours as a compact schedule: start, action, battery and grid power, state of
 charge, price and confidence per slot, rounded to one decimal. Home Assistant's
 recorder refuses attributes above 16 KB, so the payload is bounded; with slots
 shorter than 15 minutes the horizon is shortened first and
 `schedule_truncated` says so. The full schedule with every field is published
-on `forty-two-watts/plan_schedule_json` for MQTT consumers. It is not attached
+on `ftw/state/plan_schedule_json` for MQTT consumers. It is not attached
 to an entity because it can exceed that limit.
 
 ## Troubleshooting
@@ -119,7 +119,7 @@ to an entity because it can exceed that limit.
 1. Verify broker reachability and credentials from the FTW host.
 2. Inspect FTW logs for MQTT connection errors.
 3. Confirm the Home Assistant MQTT integration uses the same broker.
-4. Check retained `forty-two-watts/status` and discovery messages.
+4. Check retained `ftw/status` and discovery messages.
 5. For a command, verify its exact topic and payload spelling.
 
 Changing broker settings hot-reloads the bridge. Driver and control operation
