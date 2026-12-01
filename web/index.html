@@ -162,6 +162,9 @@
     <!-- Configured devices the box cannot read; filled by overview-freshness.js. -->
     <section class="overview-card" id="overview-quiet" role="status" aria-label="Devices not answering" hidden></section>
 
+    <!-- Asked once: filled by research-ask.js until the owner answers. -->
+    <section class="overview-card" id="research-ask" aria-label="Research sharing" hidden></section>
+
     <div id="charging-notices" hidden></div>
 
     <section class="power-now" id="power-now" aria-labelledby="power-now-title">
@@ -1039,6 +1042,7 @@
   <script src="/project-statistics.js?v=terms3"></script>
   <script src="/lan-auth.js?v=password1"></script>
   <script type="module" src="/control-feedback-view.js"></script>
+  <script type="module" src="/research-ask.js?v=research1"></script>
   <script src="/driver-control.js?v=readonly1"></script>
   <script src="/app.js?v=readonly1"></script>
   <script src="/settings.js?v=diag3"></script>

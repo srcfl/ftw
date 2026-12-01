@@ -459,6 +459,47 @@ body.ftw-app #overview-quiet {
   padding: 14px 16px;
   border-color: color-mix(in oklch, var(--alarm) 45%, var(--line));
 }
+/* The one-time research question: full row, two answers of equal weight. */
+body.ftw-app #research-ask {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 8px;
+  padding: 14px 16px;
+}
+body.ftw-app #research-ask[hidden] {
+  display: none !important;
+}
+body.ftw-app #research-ask h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+body.ftw-app #research-ask p {
+  margin: 0;
+  font-size: 0.9rem;
+}
+body.ftw-app #research-ask .research-ask-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+body.ftw-app #research-ask .research-ask-answer {
+  min-width: 7rem;
+  margin-top: 0;
+  border-color: var(--fg-dim);
+  color: var(--fg);
+  font-size: 0.85rem;
+}
+body.ftw-app #research-ask .research-ask-answer:hover:not(:disabled) {
+  border-color: var(--fg);
+}
+body.ftw-app #research-ask a {
+  color: var(--accent-e);
+  font-size: 0.85rem;
+}
+body.ftw-app #research-ask .research-ask-error {
+  color: var(--alarm);
+}
 body.ftw-app #overview-quiet[hidden] {
   display: none !important;
 }

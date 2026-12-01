@@ -204,10 +204,10 @@ func TestBuildEpisode(t *testing.T) {
 	if snap.OriginOffsetMin != 0 || snap.LoadW[0] != 900 || math.Abs(snap.LoadSigmaW[0]-100) > 1e-9 || math.Abs(snap.PVSigmaW[0]-300) > 1e-9 {
 		t.Fatalf("snapshot 8 = offset %d load %v σ %v pvσ %v", snap.OriginOffsetMin, snap.LoadW[0], snap.LoadSigmaW[0], snap.PVSigmaW[0])
 	}
-	if ep.ForecastLoadW[95] != 900 || ep.ForecastLoadW[187] != 900 || !math.IsNaN(ep.ForecastLoadW[188]) {
-		t.Fatalf("flattened forecast at 95/187/188 = %v/%v/%v", ep.ForecastLoadW[95], ep.ForecastLoadW[187], ep.ForecastLoadW[188])
+	if len(ep.ForecastLoadW) != DaySlots || len(ep.ActualLoadW) != DaySlots || ep.ForecastLoadW[95] != 900 || len(snap.LoadW) != HorizonSlots {
+		t.Fatalf("lengths %d/%d, flattened forecast at 95 = %v", len(ep.ForecastLoadW), len(ep.ActualLoadW), ep.ForecastLoadW[95])
 	}
-	if !ep.Weather.Causal || ep.Weather.TempC[0] != 4.25 || ep.Weather.CloudPct[191] != 70 {
+	if !ep.Weather.Causal || ep.Weather.TempC[0] != 4.25 || len(ep.Weather.CloudPct) != WeatherSlots || ep.Weather.CloudPct[191] != 70 {
 		t.Fatalf("weather = %+v", ep.Weather.TempC[:2])
 	}
 	// Plans: hourly plan slots spread over quarters, cost split, SoC a line.
@@ -261,16 +261,25 @@ func TestSnapshotRefusesTheFuture(t *testing.T) {
 	}
 }
 
-func TestBuildRefusesThinDay(t *testing.T) {
+func TestThinDayGoesEmptyDayDoesNot(t *testing.T) {
 	day := time.Date(2026, 11, 20, 0, 0, 0, 0, stockholm)
-	// Data starts at noon on the second day: about 25 % of the slots.
-	src := fakeSource{firstDay: day.Add(36 * time.Hour)}
-	in, err := Gather(context.Background(), src, day, Inputs{ResearchID: strings.Repeat("ab", 16), Zone: "SE4", Location: stockholm, Site: testSite()})
+	base := Inputs{ResearchID: strings.Repeat("ab", 16), Zone: "SE4", Location: stockholm, Site: testSite()}
+	// Data from 18:00: a quarter of the day still goes, with its coverage.
+	in, err := Gather(context.Background(), fakeSource{firstDay: day.Add(18 * time.Hour)}, day, base)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, reason := Build(in); !strings.Contains(reason, "load covers") {
-		t.Fatalf("reason = %q", reason)
+	ep, reason := Build(in)
+	if reason != "" || ep.Coverage.Load != 0.25 || !math.IsNaN(ep.ActualLoadW[0]) {
+		t.Fatalf("thin day: reason %q coverage %v", reason, ep.Coverage.Load)
+	}
+	// Data only from the next day: nothing to send.
+	in, err = Gather(context.Background(), fakeSource{firstDay: day.Add(24 * time.Hour)}, day, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, reason := Build(in); reason != "no readings that day" {
+		t.Fatalf("empty day: reason %q", reason)
 	}
 }
 
@@ -397,8 +406,8 @@ func TestShareSendsNewestThenBacklogThenEachNewDay(t *testing.T) {
 	if len(rcv.posts) < 2 {
 		t.Fatalf("posts = %d", len(rcv.posts))
 	}
-	if got := days(rcv.posts[0]); len(got) != 1 || got[0] != "20261128" {
-		t.Fatalf("first upload = %v, want the newest complete day 28 Nov", got)
+	if got := days(rcv.posts[0]); len(got) != 1 || got[0] != "20261129" {
+		t.Fatalf("first upload = %v, want the newest closed day 29 Nov", got)
 	}
 	seen := map[string]bool{}
 	for _, p := range rcv.posts {
@@ -409,12 +418,11 @@ func TestShareSendsNewestThenBacklogThenEachNewDay(t *testing.T) {
 			seen[d] = true
 		}
 	}
-	// 10 Nov starts at noon (half a day plus all of 11 Nov: 75 %) and is
-	// skipped; 11 to 28 Nov go.
-	if len(seen) != 18 || seen["20261110"] || !seen["20261111"] {
+	// 10 Nov starts at noon and still goes, half full; 10 to 29 Nov go.
+	if len(seen) != 20 || !seen["20261110"] || !seen["20261129"] {
 		t.Fatalf("days sent = %d %v", len(seen), seen)
 	}
-	if st := s.Status(); !st.BackfillDone || st.SentEpisodes != 18 {
+	if st := s.Status(); !st.BackfillDone || st.SentEpisodes != 20 || !st.Asked {
 		t.Fatalf("status = %+v", st)
 	}
 
@@ -424,7 +432,7 @@ func TestShareSendsNewestThenBacklogThenEachNewDay(t *testing.T) {
 	if _, err := s.Step(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if len(rcv.posts) != before+1 || days(rcv.posts[before])[0] != "20261129" {
+	if len(rcv.posts) != before+1 || days(rcv.posts[before])[0] != "20261130" {
 		t.Fatalf("next day upload = %v", rcv.posts[before:])
 	}
 
@@ -457,14 +465,14 @@ func TestShareKeepsDaysOnServerTrouble(t *testing.T) {
 	if _, err := s.Step(context.Background()); err == nil {
 		t.Fatal("503 was not an error")
 	}
-	if kv[forwardKey] != "2026-11-27" || s.Status().SentEpisodes != 0 || s.Status().LastError == "" {
+	if kv[forwardKey] != "2026-11-28" || s.Status().SentEpisodes != 0 || s.Status().LastError == "" {
 		t.Fatalf("cursor moved on 503: %q %+v", kv[forwardKey], s.Status())
 	}
 	rcv.status = 400
 	if _, err := s.Step(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if kv[forwardKey] != "2026-11-28" {
+	if kv[forwardKey] != "2026-11-29" {
 		t.Fatalf("a refused day held the queue: %q", kv[forwardKey])
 	}
 }
@@ -488,5 +496,17 @@ func TestDeleteRetriesUntilConfirmed(t *testing.T) {
 	}
 	if rcv.authKeys[len(rcv.authKeys)-1] != key {
 		t.Fatal("delete did not use the old key")
+	}
+}
+
+func TestNotNowEndsTheQuestion(t *testing.T) {
+	kv, rcv := memKV{}, &receiver{}
+	s := newSharer(t, kv, rcv, time.Now(), fakeSource{firstDay: time.Now()})
+	if st := s.Status(); st.Asked || st.Sharing {
+		t.Fatalf("fresh box: %+v", st)
+	}
+	st, err := s.SetSharing(false)
+	if err != nil || !st.Asked || st.Sharing || st.DeletesPending != 0 {
+		t.Fatalf("not now: %+v %v", st, err)
 	}
 }

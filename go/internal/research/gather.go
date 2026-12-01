@@ -25,10 +25,10 @@ type Source interface {
 func Gather(ctx context.Context, src Source, day time.Time, base Inputs) (Inputs, error) {
 	in := base
 	in.Day = day
-	// The episode is 192 slots of real time, also across a clock change, so
-	// end follows the slots and not the wall clock.
+	// The day is 96 slots of real time, also across a clock change, so end
+	// follows the slots and not the wall clock.
 	t0 := day.UnixMilli()
-	end := t0 + Slots*SlotMS
+	end := t0 + DaySlots*SlotMS
 
 	obs, err := src.LoadForecastObservations(ctx, t0, end)
 	if err != nil {
@@ -46,7 +46,7 @@ func Gather(ctx context.Context, src Source, day time.Time, base Inputs) (Inputs
 	if in.Prices, err = src.LoadPrices(in.Zone, t0, end); err != nil {
 		return in, err
 	}
-	if in.Weather, err = src.LoadForecasts(t0, end); err != nil {
+	if in.Weather, err = src.LoadForecasts(t0, t0+WeatherSlots*SlotMS); err != nil {
 		return in, err
 	}
 	in.Issues = map[int]forecasting.Issue{}
