@@ -259,7 +259,9 @@ func (c *Controller) step(ctx context.Context) {
 
 	switch snap.Radio {
 	case radioAP:
-		if online && core != coreSetup {
+		// Only a Core that answers as set up closes the network: a restart
+		// or a slow answer during a first setup must not drop the phone.
+		if online && core == coreRunning {
 			slog.Info("home network reached; closing the box's network", "via", snap.Uplinks[0].Kind)
 			c.stopAP(ctx)
 			return
@@ -277,8 +279,13 @@ func (c *Controller) step(ctx context.Context) {
 		}
 		return
 	case radioIdle:
+	case radioClient:
+		// Joined, but with no address: as good as no network.
+		if online {
+			return
+		}
 	default:
-		return // no radio, or the radio is a client
+		return // no radio, or a connection is starting
 	}
 	if now.Before(retryUntil) {
 		return

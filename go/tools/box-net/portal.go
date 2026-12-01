@@ -19,6 +19,7 @@ import (
 type server struct {
 	ctl      *Controller
 	apAddr   netip.Addr
+	apNet    netip.Prefix // the box's own network; zero means apAddr/24
 	corePort int
 	hostname string // the box's .local name, without the suffix
 	home     string // the page's own address; default http://<apAddr>/
@@ -39,13 +40,29 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.toCore(w, r)
 }
 
+// onBoxNetwork is true for a request that reached the box's own address
+// from a client on the box's own network. The address alone is not enough:
+// a computer on the home network can route to 10.42.0.1 through the box's
+// cable while that network is up, and must not reach the page without the
+// label's password.
 func (s *server) onBoxNetwork(r *http.Request) bool {
 	addr, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
 	if !ok {
 		return false
 	}
-	ap, err := netip.ParseAddrPort(addr.String())
-	return err == nil && ap.Addr().Unmap() == s.apAddr
+	local, err := netip.ParseAddrPort(addr.String())
+	if err != nil || local.Addr().Unmap() != s.apAddr {
+		return false
+	}
+	remote, err := netip.ParseAddrPort(r.RemoteAddr)
+	if err != nil {
+		return false
+	}
+	network := s.apNet
+	if !network.IsValid() {
+		network = netip.PrefixFrom(s.apAddr, 24).Masked()
+	}
+	return network.Contains(remote.Addr().Unmap())
 }
 
 var hostPattern = regexp.MustCompile(`^[A-Za-z0-9.-]{1,253}$`)

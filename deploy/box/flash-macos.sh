@@ -40,9 +40,14 @@ fi
 bytes="$(field 'Disk Size' | sed -n 's/.*(\([0-9]*\) Bytes).*/\1/p')"
 [[ -n "$bytes" ]] && ((bytes <= 512 * 1000 * 1000 * 1000)) || die "/dev/$disk is larger than 512 GB; refusing"
 
-echo "This erases /dev/$disk: $(field 'Device / Media Name'), $(field 'Disk Size' | cut -d '(' -f 1)"
+name="$(field 'Device / Media Name')"
+echo "This erases /dev/$disk: $name, $(field 'Disk Size' | cut -d '(' -f 1)"
 read -r -p "Type $disk to continue: " answer
 [[ "$answer" == "$disk" ]] || die "stopped"
+# The same card as when you answered, not another one plugged in since.
+info="$(diskutil info "/dev/$disk")" || die "/dev/$disk is gone"
+[[ "$(field 'Device / Media Name')" == "$name" && "$(field 'Disk Size' | sed -n 's/.*(\([0-9]*\) Bytes).*/\1/p')" == "$bytes" ]] ||
+  die "/dev/$disk changed while you answered; start again"
 
 diskutil unmountDisk "/dev/$disk" >/dev/null
 echo "Writing $(basename "$image"). This takes a few minutes."
@@ -50,11 +55,15 @@ xz -dc "$image" | sudo dd of="/dev/r$disk" bs=4m status=progress
 sync
 
 diskutil mountDisk "/dev/$disk" >/dev/null || true
+# This card's boot partition, wherever macOS mounted it: another card
+# already at /Volumes/bootfs would make it "bootfs 1".
+boot=""
 for _ in $(seq 1 20); do
-  [[ -f /Volumes/bootfs/cmdline.txt ]] && break
+  boot="$(diskutil info "/dev/${disk}s1" 2>/dev/null | awk -F': *' '$1 ~ /^ *Mount Point$/ {print $2; exit}')"
+  [[ -n "$boot" && -f "$boot/cmdline.txt" ]] && break
   sleep 1
 done
-[[ -f /Volumes/bootfs/cmdline.txt ]] || die "the card's boot partition did not appear; run provision.py by hand"
-uv run "$here/provision.py" --boot /Volumes/bootfs "$@"
+[[ -n "$boot" && -f "$boot/cmdline.txt" ]] || die "the card's boot partition did not appear; run provision.py by hand"
+uv run "$here/provision.py" --boot "$boot" "$@"
 diskutil eject "/dev/$disk" >/dev/null
 echo "The card is ready. Print the label and put the card in the box."

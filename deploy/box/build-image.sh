@@ -119,7 +119,7 @@ mount "$boot_loop" "$mnt/boot/firmware"
 for d in proc sys dev dev/pts; do mount --bind "/$d" "$mnt/$d"; done
 
 # Leave the image as Raspberry Pi built it, except for what follows.
-machine_id="$(cat "$mnt/etc/machine-id")"
+cp -p "$mnt/etc/machine-id" "$work/machine-id"
 had_resolv=no
 if [[ -e "$mnt/etc/resolv.conf" || -L "$mnt/etc/resolv.conf" ]]; then
   mv "$mnt/etc/resolv.conf" "$mnt/etc/resolv.conf.ftw-build"
@@ -196,9 +196,13 @@ rm -f "$mnt/etc/resolv.conf"
 if [[ "$had_resolv" == yes ]]; then
   mv "$mnt/etc/resolv.conf.ftw-build" "$mnt/etc/resolv.conf"
 fi
-printf '%s\n' "$machine_id" > "$mnt/etc/machine-id"
+cp -p "$work/machine-id" "$mnt/etc/machine-id"
 if compgen -G "$mnt/etc/ssh/ssh_host_*" >/dev/null; then
   die "the image has SSH host keys; each box must make its own"
+fi
+[[ -x "$mnt/usr/sbin/nft" ]] || die "the image has no nft; the box's firewall needs it"
+if grep -Eq '^[^#]*(users:|passwd:|ssh_pwauth|enable_ssh|ssh_authorized_keys)' "$mnt/boot/firmware/user-data"; then
+  die "the base image's user-data makes a user or turns SSH on"
 fi
 for unit in multi-user.target.wants/ssh.service sockets.target.wants/ssh.socket; do
   [[ ! -e "$mnt/etc/systemd/system/$unit" ]] || die "the image enables ${unit#*/}; SSH must stay off"

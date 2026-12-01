@@ -151,7 +151,14 @@ def main() -> None:
         sys.exit("No boot partition found. Insert the flashed card or pass --boot.")
     check_card(boot)
 
+    taken = set()
+    register = args.register / "boxes.csv"
+    if register.exists():
+        with register.open(newline="") as f:
+            taken = {row["id"] for row in csv.DictReader(f)}
     box_id = (args.id or new_id()).upper()
+    while not args.id and (box_id in taken or (args.register / f"FTW-{box_id}.html").exists()):
+        box_id = new_id()
     if not re.fullmatch(r"[A-Z0-9]{4,8}", box_id):
         sys.exit("--id must be 4 to 8 capital letters or digits.")
     password = args.password or new_password()
@@ -171,7 +178,6 @@ def main() -> None:
     os.chmod(args.register, 0o700)
     label = args.register / f"{ssid}.html"
     label.write_text(label_html(box_id, ssid, password, args.lang))
-    register = args.register / "boxes.csv"
     new = not register.exists()
     with register.open("a", newline="") as f:
         w = csv.writer(f)

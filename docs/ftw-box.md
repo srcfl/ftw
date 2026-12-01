@@ -63,7 +63,8 @@ another assistant, or step by step. Both are described in
   network.
 
 No SSH server runs and no account can log in. The box tells FTW Cloud
-nothing until you link it.
+nothing until you link it. The label's Wi-Fi password is also in
+`ftw-box.json` on the card, where anyone holding the card can read it.
 
 **Expert access.** Take out the card and, on its boot partition, create an
 empty file named `ssh` and a file `userconf.txt` holding one line,
@@ -117,8 +118,12 @@ its own network.
 ### Before you ship an image
 
 `make box-image-test` covers what a container can: FTW's setup page,
-port 80, no SSH, no login, the firewall, first-boot keys. On a real Pi,
-check:
+port 80, no SSH, no login, the firewall, first-boot keys.
+`make box-wifi-test` runs `ftw-box-net` with NetworkManager in a Debian VM
+with simulated radios: the box's own network, a phone's sign-in check,
+DNS, a wrong and a right home password, port 80 and a lost router. Run it
+after any change to `go/tools/box-net` or `deploy/box/rootfs`. On a real
+Pi, check:
 
 - [ ] With a cable: `http://ftw.local` opens FTW's setup page from a
       Mac, an iPhone and an Android phone.

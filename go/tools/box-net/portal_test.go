@@ -15,8 +15,17 @@ func testServer(ctl *Controller) *server {
 	return &server{ctl: ctl, apAddr: netip.MustParseAddr("10.42.0.1"), corePort: 8080, hostname: "ftw"}
 }
 
-// request arrives at local address local, as the real listener reports it.
+// request arrives at local address local, as the real listener reports it,
+// from a phone on the network local belongs to.
 func request(method, target, local string, body url.Values) *http.Request {
+	remote := "192.168.1.77:50000"
+	if strings.HasPrefix(local, "10.42.0.") {
+		remote = "10.42.0.23:50000"
+	}
+	return requestFrom(method, target, local, remote, body)
+}
+
+func requestFrom(method, target, local, remote string, body url.Values) *http.Request {
 	var r *http.Request
 	if body != nil {
 		r = httptest.NewRequest(method, target, strings.NewReader(body.Encode()))
@@ -24,8 +33,25 @@ func request(method, target, local string, body url.Values) *http.Request {
 	} else {
 		r = httptest.NewRequest(method, target, nil)
 	}
+	r.RemoteAddr = remote
 	addr := &net.TCPAddr{IP: net.ParseIP(local), Port: 80}
 	return r.WithContext(context.WithValue(r.Context(), http.LocalAddrContextKey, addr))
+}
+
+func TestTheHomeNetworkCannotReachThePageThroughTheBoxAddress(t *testing.T) {
+	_, _, ctl := setup(Snapshot{Radio: radioIdle}, coreRunning, testBox())
+	s := testServer(ctl)
+	// A computer on the cable routes to 10.42.0.1 through the box.
+	w := serve(s, requestFrom("POST", "http://10.42.0.1/join", "10.42.0.1", "192.168.1.66:40000",
+		url.Values{"ssid": {"Angripare"}, "password": {"hemligt123"}}))
+	if w.Code != http.StatusFound || !strings.HasPrefix(w.Header().Get("Location"), "http://10.42.0.1:8080/") {
+		t.Fatalf("home network request got %d %q", w.Code, w.Header().Get("Location"))
+	}
+	select {
+	case req := <-ctl.joins:
+		t.Fatalf("a home network request queued a join: %+v", req)
+	default:
+	}
 }
 
 func serve(s *server, r *http.Request) *httptest.ResponseRecorder {

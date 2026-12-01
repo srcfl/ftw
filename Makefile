@@ -14,7 +14,7 @@
 .PHONY: help test compose-migration-test container-boundary-test release-workflow-test build build-arm64 build-amd64 release release-linux release-linux-arm64 release-linux-amd64 \
         run-sim sim-ocpp dev fmt vet clean e2e siterig siterig-full siterig-random siterig-coverage siterig-judge ci ci-ui ci-hw-pi docs \
 		verify verify-all install-hooks driver-repository-validate driver-versions protocol-boundary cloudlink-boundary \
-        drivers drivers-present driver-versions-across-pin box-test box-net box-image box-image-test
+        drivers drivers-present driver-versions-across-pin box-test box-net box-image box-image-test box-wifi-test
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.Version=$(VERSION)
@@ -54,6 +54,7 @@ help:
 	@echo "  box-test             test ftw-box-net, the FTW box's network helper"
 	@echo "  box-image TAG=v0.X.Y build the FTW box image for a Raspberry Pi (docs/ftw-box.md)"
 	@echo "  box-image-test IMAGE=… boot a built box image in a container and check it"
+	@echo "  box-wifi-test        test ftw-box-net's Wi-Fi in a VM with simulated radios"
 	@echo "  clean                nuke build artifacts"
 
 # ---- Bundled drivers ----
@@ -257,6 +258,9 @@ ifeq ($(shell uname -s),Darwin)
 else
 	sudo ./deploy/box/build-image.sh --tag $(TAG) --box-net bin/box/ftw-box-net --out bin/box
 endif
+
+box-wifi-test: box-net
+	./deploy/box/test-wifi.sh bin/box/ftw-box-net
 
 box-image-test:
 	@test -n "$(IMAGE)" || { echo "usage: make box-image-test IMAGE=bin/box/ftw-box-….img.xz"; exit 2; }
