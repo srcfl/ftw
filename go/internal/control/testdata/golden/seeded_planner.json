@@ -1,7 +1,7 @@
 {
   "family": "seeded_planner",
   "generated_by": "FTW_GOLDEN_DUMP=1 go test ./internal/control/ -run TestGoldenDump",
-  "ftw_commit": "74d77a20d58cb902f5f62325520498143e2a2d19",
+  "ftw_commit": "37b2631c332298dc3ac1a98b1b3f3bb711995320",
   "record_count": 100,
   "records": [
     {
@@ -2550,7 +2550,7 @@
       "per_driver_targets": [
         {
           "driver": "ferroamp",
-          "target_w": -227.5999999999999,
+          "target_w": 0,
           "clamped": false
         }
       ],
@@ -2573,9 +2573,9 @@
       },
       "site_totals": {
         "battery_current_w": -2246,
-        "battery_target_sum_w": -227.5999999999999,
+        "battery_target_sum_w": 0,
         "raw_grid_w": -3364,
-        "projected_grid_w": -1345.6
+        "projected_grid_w": -1118
       }
     },
     {
@@ -5743,12 +5743,12 @@
       "per_driver_targets": [
         {
           "driver": "ferroamp",
-          "target_w": -428.6693877551019,
+          "target_w": 0,
           "clamped": false
         },
         {
           "driver": "sungrow",
-          "target_w": -446.5306122448979,
+          "target_w": 0,
           "clamped": false
         }
       ],
@@ -5771,9 +5771,9 @@
       },
       "site_totals": {
         "battery_current_w": -3985,
-        "battery_target_sum_w": -875.1999999999998,
+        "battery_target_sum_w": 0,
         "raw_grid_w": -5183,
-        "projected_grid_w": -2073.2
+        "projected_grid_w": -1198
       }
     },
     {

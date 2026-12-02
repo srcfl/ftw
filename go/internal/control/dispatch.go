@@ -1227,6 +1227,7 @@ type batteryInfo struct {
 	driver           string
 	capacityWh       float64
 	currentW         float64
+	rawW             float64 // latest sample; currentW is smoothed
 	soc              float64
 	online           bool
 	group            string  // inverter-affinity tag; empty = untagged (#143)
@@ -1614,6 +1615,7 @@ func ComputeDispatch(
 			driver:           name,
 			capacityWh:       cap,
 			currentW:         r.SmoothedW,
+			rawW:             r.RawW,
 			soc:              soc,
 			online:           h.CanControl(),
 			group:            state.InverterGroups[name],
@@ -2094,6 +2096,33 @@ func ComputeDispatch(
 			allowed = idealTarget
 		default:
 			allowed = targetTotal
+		}
+		// A battery that may not export cuts a discharge that exports, in
+		// one tick and past the slew limit. The PI moves half the error a
+		// tick and the slew limit, 500 W a tick from the setup guide, so
+		// each drop in house load sold battery energy for half a minute.
+		// The cut reads the latest samples: smoothing shows about three
+		// quarters of a step on its first sample, and a meter polled once
+		// a tick, as a Pixii is, showed a drop in full on the third. The
+		// same floor keeps the next ticks, while the smoothed values catch
+		// up, from raising the discharge again.
+		//
+		// The cut takes only export the meter itself shows. The signal
+		// leaves out a car the battery does not cover; a discharge that
+		// feeds that car keeps its ramp, which after a restart holds a
+		// phase under the fuse while the car rises. The cut adds import
+		// up to the grid target and stops at 0 W: charging from surplus
+		// keeps the PI and the slew limit.
+		if state.Mode.batteryMayNotExport() && effectiveMode == ModeSelfConsumption &&
+			errW < 0 && currentTotal < 0 && siteMeter != nil {
+			liveErrW := errW + siteMeter.RawW - siteMeter.SmoothedW
+			meterErrW := siteMeter.RawW - activeGridTargetW
+			batteryNowW := 0.0
+			for _, b := range onlineBats {
+				batteryNowW += b.rawW
+			}
+			floorW := batteryNowW - math.Max(liveErrW, meterErrW)
+			allowed = math.Max(allowed, math.Min(floorW, 0))
 		}
 		if allowed != targetTotal {
 			meterClampActive = true
