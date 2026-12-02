@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/srcfl/ftw/go/internal/heatplan"
@@ -129,7 +130,7 @@ func main() {
 		if p.TauH != nil && p.CapacityKWhPerK != nil && (lag.Emitter == thermaltwin.EmitterHydronic || tp.TauH == nil || tp.CapacityKWhPerK == nil) {
 			useP = p
 		}
-		if useP.TauH == nil || useP.CapacityKWhPerK == nil || z.Name == "LK/zone_1 (flow_temp)" {
+		if useP.TauH == nil || useP.CapacityKWhPerK == nil || strings.Contains(z.Name, "flow") {
 			continue
 		}
 		runClosedLoopSim(z, useP, priceMap)
@@ -176,7 +177,7 @@ func runClosedLoopSim(z zoneData, p thermaltwin.Params, priceMap map[int64]float
 		MinOnSlots:  1,
 		MinOffSlots: 1,
 	}
-	if z.Name == "wiser_8/floor" {
+	if z.Name == "wiser_8/floor" || z.Name == "floor_3" {
 		targetC = 23.0
 	}
 	if z.Boundary == "" {
