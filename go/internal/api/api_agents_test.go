@@ -13,8 +13,8 @@ import (
 	"testing"
 
 	"github.com/srcfl/ftw/go/internal/apiauth"
-	"github.com/srcfl/ftw/go/internal/config"
 	"github.com/srcfl/ftw/go/internal/appenroll/approvaltest"
+	"github.com/srcfl/ftw/go/internal/config"
 	"github.com/srcfl/ftw/go/protocol"
 )
 
