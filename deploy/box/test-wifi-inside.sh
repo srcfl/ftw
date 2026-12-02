@@ -66,6 +66,7 @@ printf '{"id":"TEST","wifi_password":"test-pass-1234","country":"SE"}\n' > /boot
 install -D -m 0755 $B/ftw-box-net /usr/local/libexec/ftw-box-net
 id ftw-net >/dev/null 2>&1 || useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin ftw-net
 systemctl daemon-reload
+systemctl reload NetworkManager   # the image's internet check
 systemctl start ftw-box-firewall.service
 systemctl restart polkit
 systemctl start ftw-box-net.service
