@@ -246,7 +246,7 @@ var portalPage = template.Must(template.New("portal").Funcs(funcs).Parse(`<!doct
 <title>{{.View.Box.SSID}}</title>` + pageStyle + `</head><body><main>
 <h1>{{.View.Box.SSID}}</h1>
 {{if .Problem}}<p class="problem" role="alert">{{.Problem}}</p>{{end}}
-{{if .CableURL}}<div class="ok">
+{{if .CableURL}}{{if .View.NoInternet}}<p class="problem">{{.T.CableNoInternet}}</p>{{end}}<div class="ok">
 <p><strong>{{.T.OnCable}}</strong></p>
 <p>{{.T.OpenOnHome}}</p>
 <p><a href="{{.BoxURL}}"><code>{{.BoxURL}}</code></a><br><a href="{{.CableURL}}"><code>{{.CableURL}}</code></a></p>

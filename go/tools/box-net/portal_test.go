@@ -202,3 +202,15 @@ func TestAFailedJoinShowsWhy(t *testing.T) {
 		t.Fatalf("the failed network is not the one picked:\n%s", body)
 	}
 }
+
+func TestThePageSaysWhenTheCableHasNoInternet(t *testing.T) {
+	offline := cable()
+	offline.Offline = true
+	_, _, ctl := setup(Snapshot{Uplinks: []Uplink{offline}, Radio: radioIdle, Cable: true}, coreRunning, testBox())
+	ctl.step(context.Background())
+	r := request("GET", "http://10.42.0.1/", "10.42.0.1", nil)
+	r.Header.Set("Accept-Language", "sv")
+	if body := serve(testServer(ctl), r).Body.String(); !strings.Contains(body, "Kabeln sitter i, men boxen når inte internet") {
+		t.Fatalf("page:\n%s", body)
+	}
+}

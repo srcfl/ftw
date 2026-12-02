@@ -14,6 +14,9 @@ type Uplink struct {
 	Kind  string // "ethernet" or "wifi"
 	Iface string
 	Addr  netip.Addr
+	// Offline is true when NetworkManager's check found no internet through
+	// this connection. Before its first check, or with checks off, it is false.
+	Offline bool
 }
 
 // Network is one Wi-Fi network the box saw in its last scan.
@@ -82,13 +85,16 @@ const (
 // saved network it gives them time to connect, and a home router takes two
 // to three minutes to restart.
 const (
-	bareGrace   = 3 * time.Second
-	bootGrace   = 90 * time.Second
-	lossGrace   = 3 * time.Minute
-	apCycle     = 5 * time.Minute  // then try the saved network again
-	portalQuiet = 3 * time.Minute  // nobody has used the page for this long
-	savedRetry  = 90 * time.Second // time a saved network gets to connect
-	joinDelay   = 2 * time.Second  // lets the reply reach the phone
+	bareGrace = 3 * time.Second
+	bootGrace = 90 * time.Second
+	// A cable that gives an address but no internet: NetworkManager checks
+	// once a minute, so a minute and a half is one missed check and more.
+	noInternetGrace = 90 * time.Second
+	lossGrace       = 3 * time.Minute
+	apCycle         = 5 * time.Minute  // then try the saved network again
+	portalQuiet     = 3 * time.Minute  // nobody has used the page for this long
+	savedRetry      = 90 * time.Second // time a saved network gets to connect
+	joinDelay       = 2 * time.Second  // lets the reply reach the phone
 )
 
 type joinRequest struct {
@@ -108,19 +114,20 @@ type Controller struct {
 
 	joins chan joinRequest
 
-	mu         sync.Mutex
-	started    time.Time
-	everOnline bool
-	lostSince  time.Time // zero while an uplink exists
-	apSince    time.Time
-	retryUntil time.Time
-	lastPortal time.Time
-	networks   []Network
-	lastError  string // reason of the last failed join
-	lastSSID   string
-	joining    bool
-	snap       Snapshot
-	coreState  CoreState
+	mu           sync.Mutex
+	started      time.Time
+	everOnline   bool
+	lostSince    time.Time // zero while an uplink exists
+	offlineSince time.Time // zero while an uplink reaches the internet
+	apSince      time.Time
+	retryUntil   time.Time
+	lastPortal   time.Time
+	networks     []Network
+	lastError    string // reason of the last failed join
+	lastSSID     string
+	joining      bool
+	snap         Snapshot
+	coreState    CoreState
 }
 
 func newController(n netControl, core func(context.Context) CoreState, box *Box, apAddr netip.Prefix, now func() time.Time) *Controller {
@@ -176,12 +183,13 @@ func (c *Controller) RequestJoin(ssid, psk string, saeOnly bool) bool {
 
 // PortalView is what the page shows.
 type PortalView struct {
-	Box       Box
-	Networks  []Network
-	Ethernet  *Uplink
-	LastError string
-	LastSSID  string
-	Joining   bool
+	Box        Box
+	Networks   []Network
+	Ethernet   *Uplink
+	NoInternet bool // the cable gives an address but no internet
+	LastError  string
+	LastSSID   string
+	Joining    bool
 }
 
 // View records that someone uses the page and returns what it shows.
@@ -202,6 +210,7 @@ func (c *Controller) View() PortalView {
 		if u.Kind == "ethernet" {
 			u := u
 			v.Ethernet = &u
+			v.NoInternet = u.Offline
 			break
 		}
 	}
@@ -229,15 +238,26 @@ func (c *Controller) step(ctx context.Context) {
 	core := c.core(ctx)
 	now := c.now()
 
+	online, internet := len(snap.Uplinks) > 0, false
+	for _, u := range snap.Uplinks {
+		if !u.Offline {
+			internet = true
+		}
+	}
+
 	c.mu.Lock()
 	c.snap = snap
 	c.coreState = core
-	online := len(snap.Uplinks) > 0
 	if online {
 		c.everOnline = true
 		c.lostSince = time.Time{}
 	} else if c.lostSince.IsZero() {
 		c.lostSince = now
+	}
+	if internet || !online {
+		c.offlineSince = time.Time{}
+	} else if c.offlineSince.IsZero() {
+		c.offlineSince = now
 	}
 	if snap.Radio == radioAP && c.apSince.IsZero() {
 		c.apSince = now
@@ -246,18 +266,21 @@ func (c *Controller) step(ctx context.Context) {
 		c.apSince = time.Time{}
 	}
 	box := c.box
+	// How long to wait for a network before opening the box's own. Nothing
+	// to wait for without a cable or a saved Wi-Fi network; a box that was
+	// online waits out a router's restart.
 	grace := lossGrace
 	since := c.lostSince
 	if !c.everOnline {
 		grace = bootGrace
-		if !snap.Cable && len(snap.Saved) == 0 {
-			grace = bareGrace
-		}
 		if c.started.After(since) {
 			since = c.started
 		}
 	}
-	apSince, retryUntil, lastPortal := c.apSince, c.retryUntil, c.lastPortal
+	if !snap.Cable && len(snap.Saved) == 0 {
+		grace = bareGrace
+	}
+	offlineSince, apSince, retryUntil, lastPortal := c.offlineSince, c.apSince, c.retryUntil, c.lastPortal
 	c.mu.Unlock()
 
 	if box == nil {
@@ -266,14 +289,15 @@ func (c *Controller) step(ctx context.Context) {
 
 	switch snap.Radio {
 	case radioAP:
-		// Only a Core that answers as set up closes the network: a restart
-		// or a slow answer during a first setup must not drop the phone.
-		if online && core == coreRunning {
+		// Only a Core that answers as set up closes the network, and only
+		// once the home network reaches the internet: a restart or a slow
+		// answer during a first setup must not drop the phone.
+		if online && internet && core == coreRunning {
 			slog.Info("home network reached; closing the box's network", "via", snap.Uplinks[0].Kind)
 			c.stopAP(ctx)
 			return
 		}
-		if !online && len(snap.Saved) > 0 &&
+		if !internet && len(snap.Saved) > 0 &&
 			now.Sub(apSince) >= apCycle && now.Sub(lastPortal) >= portalQuiet {
 			slog.Info("trying the saved home network again", "networks", len(snap.Saved))
 			c.stopAP(ctx)
@@ -287,7 +311,9 @@ func (c *Controller) step(ctx context.Context) {
 		return
 	case radioIdle:
 	case radioClient:
-		// Joined, but with no address: as good as no network.
+		// Joined, but with no address: as good as no network. A Wi-Fi
+		// network without internet is kept: FTW reaches the home's
+		// equipment through it.
 		if online {
 			return
 		}
@@ -304,6 +330,9 @@ func (c *Controller) step(ctx context.Context) {
 		// A new box on a cable still opens its network, so an owner whose
 		// phone cannot resolve ftw.local can read the box's address there.
 		c.startAP(ctx, "first setup")
+	case online && !internet && now.Sub(offlineSince) >= noInternetGrace:
+		// The cable gives an address but no internet: offer Wi-Fi instead.
+		c.startAP(ctx, "no internet")
 	}
 }
 

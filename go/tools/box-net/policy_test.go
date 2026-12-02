@@ -185,7 +185,8 @@ func TestCableArrivingClosesTheBoxNetwork(t *testing.T) {
 }
 
 func TestALostRouterGetsLongerThanBoot(t *testing.T) {
-	f, c, ctl := setup(Snapshot{Uplinks: []Uplink{cable()}, Radio: radioIdle}, coreRunning, testBox())
+	// The cable stays in; the router restarts and gives no address.
+	f, c, ctl := setup(Snapshot{Uplinks: []Uplink{cable()}, Radio: radioIdle, Cable: true}, coreRunning, testBox())
 	ctl.step(context.Background())
 	f.set(func(s *Snapshot) { s.Uplinks = nil })
 	ctl.step(context.Background())
@@ -317,4 +318,56 @@ func TestAWifiClientWithoutAnAddressGetsTheNetworkBack(t *testing.T) {
 	c.add(time.Second)
 	ctl.step(context.Background())
 	equal(t, f.took(), "scan", "start FTW-7K3P kmpx-3rq9-tdvw")
+}
+
+func TestAnUnpluggedCableOnASetUpBoxOpensTheNetworkAtOnce(t *testing.T) {
+	f, c, ctl := setup(Snapshot{Uplinks: []Uplink{cable()}, Radio: radioIdle, Cable: true}, coreRunning, testBox())
+	ctl.step(context.Background())
+	f.set(func(s *Snapshot) { s.Uplinks, s.Cable = nil, false })
+	ctl.step(context.Background())
+	c.add(bareGrace)
+	ctl.step(context.Background())
+	equal(t, f.took(), "scan", "start FTW-7K3P kmpx-3rq9-tdvw")
+}
+
+func TestAnUnpluggedCableLeavesItToTheSavedWifi(t *testing.T) {
+	f, c, ctl := setup(Snapshot{Uplinks: []Uplink{cable()}, Radio: radioIdle, Cable: true, Saved: []string{"Hemma"}}, coreRunning, testBox())
+	ctl.step(context.Background())
+	// NetworkManager starts the saved network as the cable goes.
+	f.set(func(s *Snapshot) { s.Uplinks, s.Cable, s.Radio = nil, false, radioJoining })
+	for range 10 {
+		c.add(time.Minute)
+		ctl.step(context.Background())
+	}
+	equal(t, f.took())
+}
+
+func TestACableWithoutInternetOffersWifi(t *testing.T) {
+	offline := cable()
+	offline.Offline = true
+	f, c, ctl := setup(Snapshot{Uplinks: []Uplink{offline}, Radio: radioIdle, Cable: true}, coreRunning, testBox())
+	ctl.step(context.Background())
+	c.add(noInternetGrace - time.Second)
+	ctl.step(context.Background())
+	equal(t, f.took())
+	c.add(time.Second)
+	ctl.step(context.Background())
+	equal(t, f.took(), "scan", "start FTW-7K3P kmpx-3rq9-tdvw")
+	if v := ctl.View(); !v.NoInternet {
+		t.Fatal("the page is not told the cable has no internet")
+	}
+	// Internet comes back on the cable: the network closes.
+	f.set(func(s *Snapshot) { s.Uplinks = []Uplink{cable()} })
+	ctl.step(context.Background())
+	equal(t, f.took(), "stop")
+}
+
+func TestAWifiWithoutInternetIsKept(t *testing.T) {
+	f, c, ctl := setup(Snapshot{Radio: radioClient, Saved: []string{"Hemma"},
+		Uplinks: []Uplink{{Kind: "wifi", Iface: "wlan0", Addr: netip.MustParseAddr("192.168.1.50"), Offline: true}}}, coreRunning, testBox())
+	for range 20 {
+		ctl.step(context.Background())
+		c.add(time.Minute)
+	}
+	equal(t, f.took())
 }
