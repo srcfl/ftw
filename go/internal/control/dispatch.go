@@ -2095,6 +2095,38 @@ func ComputeDispatch(
 		default:
 			allowed = targetTotal
 		}
+		// A battery that may not export cuts a discharge that exports, in
+		// one tick and past the slew limit. The PI moves half the error a
+		// tick and the slew limit, 500 W a tick from the setup guide, so
+		// each drop in house load sold battery energy for half a minute.
+		// The cut reads the latest samples: smoothing shows about three
+		// quarters of a step on its first sample, and a meter polled once
+		// a tick, as a Pixii is, showed a drop in full on the third. The
+		// same floor keeps the next ticks, while the smoothed values catch
+		// up, from raising the discharge again.
+		//
+		// The cut takes only export the meter itself shows. The signal
+		// leaves out a car the battery does not cover; a discharge that
+		// feeds that car keeps its ramp, which after a restart holds a
+		// phase under the fuse while the car rises. The cut adds import
+		// up to the grid target and stops at 0 W: charging from surplus
+		// keeps the PI and the slew limit.
+		if meterNowW, _, live := store.OnlineMeterW(state.SiteMeterDriver); live &&
+			state.Mode.batteryMayNotExport() && effectiveMode == ModeSelfConsumption &&
+			errW < 0 && currentTotal < 0 {
+			liveErrW := errW + meterNowW - rawGridW
+			meterErrW := meterNowW - activeGridTargetW
+			batteryNowW := 0.0
+			for _, b := range onlineBats {
+				w, _, live := store.OnlineRawW(b.driver, telemetry.DerBattery)
+				if !live {
+					w = b.currentW
+				}
+				batteryNowW += w
+			}
+			floorW := batteryNowW - math.Max(liveErrW, meterErrW)
+			allowed = math.Max(allowed, math.Min(floorW, 0))
+		}
 		if allowed != targetTotal {
 			meterClampActive = true
 			meterClampMoveW = allowed - currentTotal
