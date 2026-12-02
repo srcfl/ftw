@@ -65,5 +65,13 @@ for _ in $(seq 1 20); do
 done
 [[ -n "$boot" && -f "$boot/cmdline.txt" ]] || die "the card's boot partition did not appear; run provision.py by hand"
 uv run "$here/provision.py" --boot "$boot" "$@"
-diskutil eject "/dev/$disk" >/dev/null
-echo "The card is ready. Print the label and put the card in the box."
+# Spotlight may still be reading the new partition; give it a moment.
+for _ in 1 2 3 4 5; do
+  diskutil eject "/dev/$disk" >/dev/null 2>&1 && break
+  sleep 2
+done
+if diskutil info "/dev/$disk" >/dev/null 2>&1; then
+  echo "The card is ready, but macOS would not eject it yet: eject it in Finder."
+else
+  echo "The card is ready. Print the label and put the card in the box."
+fi
