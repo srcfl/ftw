@@ -584,24 +584,6 @@ header h1 {
   color: var(--fg);
 }
 
-/* ---- "Add a device" prompt ---- */
-.no-devices-prompt {
-  text-align: center;
-  padding: 12px 16px;
-  font-size: 0.85rem;
-  color: var(--text-dim);
-  background: color-mix(in srgb, var(--fg) 3%, transparent);
-  border: 1px dashed var(--border);
-  border-radius: var(--radius);
-}
-.no-devices-prompt a {
-  color: var(--accent);
-  text-decoration: underline;
-}
-.no-devices-prompt a:hover {
-  color: var(--fg);
-}
-
 /* ---- Main ---- */
 main {
   max-width: 960px;

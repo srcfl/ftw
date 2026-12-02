@@ -159,6 +159,9 @@
       </div>
     </section>
 
+    <!-- A box with no devices yet; filled by overview-setup.js. -->
+    <section class="overview-card" id="overview-setup" aria-label="Set up your box" hidden></section>
+
     <!-- Configured devices the box cannot read; filled by overview-freshness.js. -->
     <section class="overview-card" id="overview-quiet" role="status" aria-label="Devices not answering" hidden></section>
 
@@ -1043,6 +1046,7 @@
   <script src="/lan-auth.js?v=password1"></script>
   <script type="module" src="/control-feedback-view.js"></script>
   <script type="module" src="/research-ask.js?v=research1"></script>
+  <script type="module" src="/overview-setup.js?v=setup1"></script>
   <script src="/driver-control.js?v=readonly1"></script>
   <script src="/app.js?v=readonly1"></script>
   <script src="/settings.js?v=diag3"></script>

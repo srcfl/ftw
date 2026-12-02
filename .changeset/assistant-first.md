@@ -12,3 +12,6 @@ the owner allows it. A box with nobody paired lets its first assistant in
 without a password; after that, widening access needs one. An assistant's
 connection page can still open http://ftw.local/connect with its code, and
 the box shows which assistant asks for what with one Allow.
+Until the box has a device, the Overview opens with "Set up your box": the
+way back to ChatGPT or Claude and the step-by-step guide, or the name of the
+assistant already connected. The old prompt sat in the hidden Values tab.

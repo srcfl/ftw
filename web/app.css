@@ -500,6 +500,44 @@ body.ftw-app #research-ask a {
 body.ftw-app #research-ask .research-ask-error {
   color: var(--alarm);
 }
+/* A box with no devices: the ways to set it up, above everything else. */
+body.ftw-app #overview-setup {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 8px;
+  padding: 14px 16px;
+}
+body.ftw-app #overview-setup[hidden] {
+  display: none !important;
+}
+body.ftw-app #overview-setup h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+body.ftw-app #overview-setup p {
+  margin: 0;
+  font-size: 0.9rem;
+}
+body.ftw-app .overview-setup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+}
+body.ftw-app .overview-setup-go {
+  background: var(--accent-e);
+  border: 1px solid var(--accent-e);
+  border-radius: 6px;
+  color: var(--on-accent);
+  font-size: 0.9rem;
+  font-weight: 600;
+  padding: 8px 14px;
+  text-decoration: none;
+}
+body.ftw-app .overview-setup-step {
+  color: var(--accent-e);
+  font-size: 0.85rem;
+}
 body.ftw-app #overview-quiet[hidden] {
   display: none !important;
 }

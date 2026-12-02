@@ -2443,24 +2443,9 @@
     setupBannerShown = false;
   }
 
-  // ---- "Add a device" prompt when drivers object is empty ----
+  // ---- A box with no devices: overview-setup.js paints the card ----
   function updateNoDevicesPrompt(drivers) {
-    var existing = document.getElementById("no-devices-prompt");
-    var hasDrivers = drivers && typeof drivers === "object" && Object.keys(drivers).length > 0;
-    if (hasDrivers) {
-      if (existing) existing.remove();
-      return;
-    }
-    if (existing) return; // already showing
-    var prompt = document.createElement("div");
-    prompt.id = "no-devices-prompt";
-    prompt.className = "no-devices-prompt";
-    // The wizard's Save replaces config (it doesn't merge yet), so the copy
-    // says "Run setup wizard" rather than "Add a device". ?step=3 is honored
-    // by setup.js init (deep-link → scan step).
-    prompt.innerHTML = 'No devices connected. <a href="/setup?step=3">Run setup wizard &rarr;</a>';
-    var cards = document.querySelector(".summary-cards");
-    if (cards) cards.parentNode.insertBefore(prompt, cards.nextSibling);
+    if (typeof window.FTWOverviewSetup === "function") window.FTWOverviewSetup(drivers);
   }
 
   function setMode(mode) {
