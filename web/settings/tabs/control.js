@@ -39,9 +39,9 @@
         field("Grid tolerance (W)", "site.grid_tolerance_w", "number", 42) +
         '</div></div>' +
         '<div class="field-row"><div>' +
-        field("Slew rate (W/cycle)", "site.slew_rate_w", "number", 500) +
+        field("Slew rate (W/cycle)", "site.slew_rate_w", "number", 3000) +
         '</div><div>' +
-        field("Min dispatch interval (s)", "site.min_dispatch_interval_s", "number", 5) +
+        field("Min dispatch interval (s)", "site.min_dispatch_interval_s", "number", 2) +
         '</div></div>' +
         '<label class="checkbox-row"><input type="checkbox" data-checkbox-path="site.troubleshooting_mode"' +
           (getByPath(config, "site.troubleshooting_mode", false) ? ' checked' : '') +
@@ -56,7 +56,7 @@
           "Proportional gain of the PI controller. Higher = more aggressive correction.") +
         '</div></div>' +
         '<div class="field-row"><div>' +
-        field("Control interval (s)", "site.control_interval_s", "number", 5) +
+        field("Control interval (s)", "site.control_interval_s", "number", 2) +
         '</div><div>' +
         field("Watchdog timeout (s)", "site.watchdog_timeout_s", "number", 60) +
         '</div></div>' +

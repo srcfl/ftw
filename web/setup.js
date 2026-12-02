@@ -962,14 +962,17 @@
       site: {
         name: document.getElementById('site-name').value.trim() || 'My Home',
         time_zone: browserTimeZone() || undefined,
-        control_interval_s: 5,
+        // Core's defaults (config applyDefaults). With a house password the
+        // box stores these settings as sent and fills no defaults, so a
+        // missing slew_rate_w would turn the ramp limit off.
+        control_interval_s: 2,
         grid_target_w: 0,
         grid_tolerance_w: 42,
         watchdog_timeout_s: 60,
         smoothing_alpha: 0.3,
         gain: 0.5,
-        slew_rate_w: 500,
-        min_dispatch_interval_s: 5
+        slew_rate_w: 3000,
+        min_dispatch_interval_s: 2
       },
       fuse: {
         max_amps: Number(document.getElementById('fuse-amps').value),

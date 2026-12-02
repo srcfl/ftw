@@ -276,7 +276,11 @@ func wizardOrDefaultSeed(raw []byte) bool {
 	if err := yaml.Unmarshal(raw, &probe); err != nil {
 		return false
 	}
-	// setup.js buildConfig hardcodes these; applyDefaults uses 2 / 3000 / 2.
+	// Every setup guide up to 0.175 wrote 5 / 500 / 5, and an older Core
+	// still does after a rollback. The guide now writes Core's defaults,
+	// 2 / 3000 / 2, which an older Core also saves for an untuned home, so
+	// they cannot mark a guide seed: that save must still import. A new
+	// guide never writes beside a state.db (saveInitialConfig).
 	return probe.Site.ControlIntervalS == 5 && probe.Site.SlewRateW == 500 && probe.Site.MinDispatchIntervalS == 5
 }
 
