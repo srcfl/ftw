@@ -245,11 +245,21 @@ func (n *nm) Scan(ctx context.Context) ([]Network, error) {
 		return nil, err
 	}
 	// A scan right after another is refused; the last list still serves.
+	// LastScan moves when this scan is done, usually within three seconds.
+	var before int64
+	_ = n.prop(ctx, d.path, wifiIface+".LastScan", &before)
 	if n.obj(d.path).CallWithContext(ctx, wifiIface+".RequestScan", 0, map[string]dbus.Variant{}).Err == nil {
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(5 * time.Second):
+		deadline := time.Now().Add(6 * time.Second)
+		for time.Now().Before(deadline) {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(300 * time.Millisecond):
+			}
+			var last int64
+			if n.prop(ctx, d.path, wifiIface+".LastScan", &last) == nil && last != before {
+				break
+			}
 		}
 	}
 	var aps []dbus.ObjectPath

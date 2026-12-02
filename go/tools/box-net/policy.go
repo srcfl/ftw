@@ -82,7 +82,7 @@ const (
 // saved network it gives them time to connect, and a home router takes two
 // to three minutes to restart.
 const (
-	bareGrace   = 15 * time.Second
+	bareGrace   = 3 * time.Second
 	bootGrace   = 90 * time.Second
 	lossGrace   = 3 * time.Minute
 	apCycle     = 5 * time.Minute  // then try the saved network again
