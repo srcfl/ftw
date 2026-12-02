@@ -245,3 +245,63 @@ func TestAFloorIsNotJudgedOverTwelveHours(t *testing.T) {
 		t.Errorf("floor kept a long score: %+v", lag.Long)
 	}
 }
+
+// A house that warms 0.04 K/h more than the candidate has learned: under a
+// sensor step in one window, half a kelvin in twelve hours. Its correction
+// must close most of that, and stay within its bound.
+func TestASlowHouseLearnsItsTwelveHourDrift(t *testing.T) {
+	lag := NewLagged("")
+	var lags [lagWindows]float64
+	window := laggedPending{TInStartC: 21, TInEndC: 21, TOutC: 0, DurationH: windowH, LagsKW: lags}
+	drift := 0.04
+	errAt := func() float64 {
+		lag.LongPending = nil
+		temp := 21.0
+		for i := 0; i < longHorizonWindows; i++ {
+			w := window
+			w.Theta = lag.theta()
+			w.TInStartC = temp
+			w.TInEndC = temp + windowH*(dotLagged(lag.Theta, laggedRegressor(temp, 0, 0, lags))+drift)
+			temp = w.TInEndC
+			lag.LongPending = append(lag.LongPending, w)
+		}
+		before := simulate(lag.LongPending, func(tIn float64, w laggedPending) float64 {
+			return dotLagged(lag.LongPending[0].Theta, laggedRegressor(tIn, w.TOutC, w.PowerKW, w.LagsKW))
+		}) - temp
+		lag.evaluateLong()
+		return before
+	}
+	first := errAt()
+	if first > -0.4 {
+		t.Fatalf("first twelve-hour error %.3f K: the drift was not built in", first)
+	}
+	var last float64
+	for i := 0; i < 400; i++ {
+		last = errAt()
+	}
+	if math.Abs(last) > 0.25*math.Abs(first) {
+		t.Errorf("after 400 judgements the error is %.3f K, from %.3f K", last, first)
+	}
+	if lag.CorrKPerH <= 0 || lag.CorrKPerH > corrMaxKPerH {
+		t.Errorf("correction %.3f K/h", lag.CorrKPerH)
+	}
+}
+
+// A floor's correction comes from its three-hour stretches; a slow zone's
+// does not.
+func TestOnlyAFloorCorrectsFromThreeHours(t *testing.T) {
+	for _, tc := range []struct {
+		boundary string
+		moves    bool
+	}{{"z/room", true}, {"", false}} {
+		lag := NewLagged(tc.boundary)
+		var lags [lagWindows]float64
+		for i := 0; i < EvalHorizonWindows; i++ {
+			lag.Pending = append(lag.Pending, laggedPending{TInStartC: 24, TInEndC: 24.5, TOutC: 21, DurationH: windowH, LagsKW: lags, Theta: lag.theta()})
+		}
+		lag.evaluate(0)
+		if moved := lag.CorrKPerH != 0; moved != tc.moves {
+			t.Errorf("boundary %q: correction %.4f", tc.boundary, lag.CorrKPerH)
+		}
+	}
+}

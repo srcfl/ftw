@@ -40,6 +40,13 @@ type Lagged struct {
 	// beat "no change" there.
 	Long        LaggedScore     `json:"long"`
 	LongPending []laggedPending `json:"long_pending,omitempty"`
+
+	// CorrKPerH is added to the learned rate when the candidate predicts.
+	// It learns from the error over a whole judged stretch, which the
+	// half-hour step cannot see: a house drifting 0.04 K/h is a fiftieth of
+	// a kelvin in one window, under its sensor's step, and half a kelvin in
+	// twelve hours.
+	CorrKPerH float64 `json:"corr_k_per_h,omitempty"`
 }
 
 // LaggedScore compares the two forms over the same three-hour stretches.
@@ -91,6 +98,14 @@ const (
 	maxWarmMissShare   = 0.10
 	driftSkill         = 0.9
 	driftWarmMissShare = 0.15
+
+	// corrGain is how much of a stretch's mean rate error one judgement
+	// moves CorrKPerH: with one judgement a window, about a day to settle.
+	// Measured on 2026-11-27..12-02: 0.05 overshot, 0.02 halved the house's
+	// twelve-hour error and left its three-hour error and the floors as
+	// they were. corrMaxKPerH bounds what it may add.
+	corrGain     = 0.02
+	corrMaxKPerH = 0.5
 )
 
 // NewLagged returns a candidate at the twin's prior, with no lagged effect.
@@ -106,6 +121,19 @@ func NewLagged(boundary string) *Lagged {
 		}
 	}
 	return l
+}
+
+// theta is what the candidate predicts with: the learned rate plus the
+// correction its judged stretches have taught it.
+func (l *Lagged) theta() [laggedDim]float64 {
+	t := l.Theta
+	t[2] += l.CorrKPerH
+	return t
+}
+
+// correct moves the correction against a stretch's error, errK over hours.
+func (l *Lagged) correct(errK, hours float64) {
+	l.CorrKPerH = math.Max(-corrMaxKPerH, math.Min(corrMaxKPerH, l.CorrKPerH-corrGain*errK/hours))
 }
 
 func laggedRegressor(tInC, tOutC, powerKW float64, lags [lagWindows]float64) [laggedDim]float64 {
@@ -130,7 +158,7 @@ func (l *Lagged) Observe(s Sample, twinTheta [3]float64, twinErrK float64, twinJ
 		copy(lags[:], l.History)
 		l.Pending = append(l.Pending, laggedPending{
 			TInStartC: s.TInStartC, TInEndC: s.TInEndC, TOutC: s.TOutC,
-			DurationH: s.durationH(), PowerKW: s.PowerKW, LagsKW: lags, Theta: l.Theta,
+			DurationH: s.durationH(), PowerKW: s.PowerKW, LagsKW: lags, Theta: l.theta(),
 		})
 		if len(l.Pending) >= EvalHorizonWindows {
 			if twinJudged {
@@ -142,7 +170,7 @@ func (l *Lagged) Observe(s Sample, twinTheta [3]float64, twinErrK float64, twinJ
 			l.LongPending = append(l.LongPending, laggedPending{
 				TInStartC: s.TInStartC, TInEndC: s.TInEndC, TOutC: s.TOutC,
 				DurationH: s.durationH(), PowerKW: s.PowerKW, LagsKW: lags,
-				Theta: l.Theta, TwinTheta: twinTheta,
+				Theta: l.theta(), TwinTheta: twinTheta,
 			})
 			if len(l.LongPending) >= longHorizonWindows {
 				l.evaluateLong()
@@ -189,6 +217,7 @@ func (l *Lagged) evaluateLong() {
 	}
 	varied := peak >= heatVariedMinKW && low <= heatVariedRatio*peak
 	l.Long.add(errK, twinErrK, math.Abs(first.TInStartC-measured), varied)
+	l.correct(errK, longHorizonWindows*windowH)
 }
 
 // simulate runs a rate over the windows, the gap between two windows on the
@@ -233,6 +262,11 @@ func (l *Lagged) evaluate(twinErrK float64) {
 	}
 	varied := peak >= heatVariedMinKW && low <= heatVariedRatio*peak
 	l.All.add(errK, twinErrK, persistenceK, varied)
+	if !l.slow() {
+		// A slow zone learns its correction from the twelve hours instead:
+		// three hours of a house are mostly its sensor's step.
+		l.correct(errK, EvalHorizonWindows*windowH)
+	}
 	if peak < offKW && before >= heatVariedMinKW {
 		l.AfterOff.add(errK, twinErrK, persistenceK, varied)
 	}
@@ -375,7 +409,7 @@ func (l *Lagged) Forecast(end time.Time) *LaggedForecast {
 		l.All.MAEK > skillVsPersistence*l.All.PersistenceMAEK {
 		return nil
 	}
-	return &LaggedForecast{theta: l.Theta, heat: append([]float64(nil), l.History...), end: end,
+	return &LaggedForecast{theta: l.theta(), heat: append([]float64(nil), l.History...), end: end,
 		WarmBiasK: math.Max(0, l.AfterOff.BiasK)}
 }
 
