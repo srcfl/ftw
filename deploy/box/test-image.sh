@@ -42,7 +42,7 @@ mount "$boot" "$work/root/boot/firmware"
 printf '{"id":"TEST","wifi_password":"test-pass-1234","country":"SE"}\n' > "$work/root/boot/firmware/ftw-box.json"
 
 systemd-nspawn -q -D "$work/root" --boot --machine="$machine" --private-network \
-  --bind-ro="$work/root/boot/firmware:/boot/firmware" >"$work/console.log" 2>&1 &
+  --bind="$work/root/boot/firmware:/boot/firmware" >"$work/console.log" 2>&1 &
 
 fails=0
 check() { # description command...
@@ -80,6 +80,7 @@ check "no account can log in" \
 check "the host name is ftw" in_box sh -c '[ "$(hostname)" = ftw ]'
 check "the forward firewall is loaded" in_box nft list table inet ftw_box
 check "unattended-upgrades is on" in_box systemctl is-enabled -q unattended-upgrades.service
+check "the box writes its log to the card" in_box sh -c '/bin/sh /usr/local/libexec/ftw-box-log && grep -q "== ftw-box-net" /boot/firmware/ftw-box-log.txt && systemctl is-enabled -q ftw-box-log.timer'
 check "each box made its own SSH host keys" in_box sh -c 'ls /etc/ssh/ssh_host_ed25519_key'
 
 echo
