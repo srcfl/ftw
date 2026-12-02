@@ -2063,12 +2063,12 @@ body.ftw-app .more-action > span:last-child {
   gap: 2px;
 }
 body.ftw-app .more-action small { color: var(--fg-dim); }
-body.ftw-app .more-help-where {
-  margin: -6px 0 18px;
+body.ftw-app .more-help-title {
+  margin: 6px 0 10px;
   color: var(--fg-dim);
   font-size: 0.9rem;
+  font-weight: 600;
 }
-body.ftw-app .more-help-where a { color: var(--accent-e); }
 body.ftw-app .more-action-icon {
   display: grid;
   flex: 0 0 36px;
