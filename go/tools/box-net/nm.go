@@ -73,6 +73,9 @@ type device struct {
 	state  uint32
 	active dbus.ObjectPath
 	ip4    dbus.ObjectPath
+	// NMConnectivityState for IPv4: 0 unknown, 1 none, 2 portal, 3 limited,
+	// 4 full. Unknown until NetworkManager's first check.
+	reach uint32
 }
 
 func (n *nm) devices(ctx context.Context) ([]device, error) {
@@ -93,6 +96,7 @@ func (n *nm) devices(ctx context.Context) ([]device, error) {
 		}
 		_ = n.prop(ctx, p, devIface+".ActiveConnection", &d.active)
 		_ = n.prop(ctx, p, devIface+".Ip4Config", &d.ip4)
+		_ = n.prop(ctx, p, devIface+".Ip4Connectivity", &d.reach)
 		out = append(out, d)
 	}
 	return out, nil
@@ -156,7 +160,7 @@ func (n *nm) Snapshot(ctx context.Context) (Snapshot, error) {
 				s.Cable = true
 			}
 			if d.state == stateActive && hasAddr {
-				s.Uplinks = append(s.Uplinks, Uplink{Kind: "ethernet", Iface: d.iface, Addr: addr})
+				s.Uplinks = append(s.Uplinks, Uplink{Kind: "ethernet", Iface: d.iface, Addr: addr, Offline: offline(d.reach)})
 			}
 		case devWifi:
 			if s.Radio != radioAbsent {
@@ -164,7 +168,7 @@ func (n *nm) Snapshot(ctx context.Context) (Snapshot, error) {
 			}
 			s.Radio = radioState(d.state, id == apProfile)
 			if s.Radio == radioClient && hasAddr {
-				s.Uplinks = append(s.Uplinks, Uplink{Kind: "wifi", Iface: d.iface, Addr: addr})
+				s.Uplinks = append(s.Uplinks, Uplink{Kind: "wifi", Iface: d.iface, Addr: addr, Offline: offline(d.reach)})
 			}
 		}
 	}
@@ -177,6 +181,11 @@ func (n *nm) Snapshot(ctx context.Context) (Snapshot, error) {
 	}
 	return s, nil
 }
+
+// offline is true once NetworkManager's check found no internet: none,
+// a sign-in page in the way, or limited. Unknown counts as online, so a box
+// whose checks are off or not yet done is never taken for offline.
+func offline(reach uint32) bool { return reach >= 1 && reach <= 3 }
 
 // radioState reads NetworkManager's NMDeviceState for the Wi-Fi device.
 func radioState(state uint32, ours bool) RadioState {
