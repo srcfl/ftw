@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -968,6 +970,46 @@ func TestSlewDefaults(t *testing.T) {
 	}
 	if c.Site.SlewEnabled == nil || *c.Site.SlewEnabled != true {
 		t.Errorf("default slew_enabled: got %v, want *true", c.Site.SlewEnabled)
+	}
+}
+
+// The setup guide and Settings → Control send and show Core's timing
+// defaults. From May to December 2026 the guide still wrote 5 s / 500 W / 5 s,
+// and a guide-made home took 30 s to cut a battery export.
+func TestGuideAndControlTabUseCoreTimingDefaults(t *testing.T) {
+	c := &Config{}
+	applyDefaults(c)
+	want := map[string]float64{
+		"control_interval_s":      float64(c.Site.ControlIntervalS),
+		"slew_rate_w":             c.Site.SlewRateW,
+		"min_dispatch_interval_s": float64(c.Site.MinDispatchIntervalS),
+	}
+	guide, err := os.ReadFile("../../../web/setup.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tab, err := os.ReadFile("../../../web/settings/tabs/control.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key, w := range want {
+		for _, src := range []struct {
+			file, pattern string
+			text          []byte
+		}{
+			{"web/setup.js", `\b` + key + `:\s*([0-9.]+)`, guide},
+			{"web/settings/tabs/control.js", `"site\.` + key + `", "number", ([0-9.]+)`, tab},
+		} {
+			found := regexp.MustCompile(src.pattern).FindAllSubmatch(src.text, -1)
+			if len(found) != 1 {
+				t.Errorf("%s: %d values for %s, want 1", src.file, len(found), key)
+				continue
+			}
+			got, err := strconv.ParseFloat(string(found[0][1]), 64)
+			if err != nil || got != w {
+				t.Errorf("%s: %s is %s, Core's default is %v", src.file, key, found[0][1], w)
+			}
+		}
 	}
 }
 
