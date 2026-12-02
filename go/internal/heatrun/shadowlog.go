@@ -41,6 +41,15 @@ type SlotForecast struct {
 	BaseElecKWh float64 `json:"base_elec_kwh"`
 	BaseHeatKWh float64 `json:"base_heat_kwh"`
 	BaseCost    float64 `json:"base_cost"`
+	// Sim* is a closed-loop shadow rollout: what the plan (and an independent
+	// baseline) does when each evolves from its own simulated temperature
+	// rather than resetting to the real house's maintained warmth every slot.
+	SimTempC       *float64 `json:"sim_temp_c,omitempty"`
+	SimElecKWh     *float64 `json:"sim_elec_kwh,omitempty"`
+	SimCost        *float64 `json:"sim_cost,omitempty"`
+	SimBaseTempC   *float64 `json:"sim_base_temp_c,omitempty"`
+	SimBaseElecKWh *float64 `json:"sim_base_elec_kwh,omitempty"`
+	SimBaseCost    *float64 `json:"sim_base_cost,omitempty"`
 }
 
 // HorizonForecast is the whole plan as the savings gate weighs it.
@@ -236,6 +245,12 @@ func (s *Service) shadowLocked(cfg *config.Heat, zones []ZonePlan, plans map[int
 	if s.tracks == nil {
 		s.tracks = map[string]*slotTrack{}
 	}
+	if s.simTemp == nil {
+		s.simTemp = map[string]float64{}
+	}
+	if s.simBaseTemp == nil {
+		s.simBaseTemp = map[string]float64{}
+	}
 	s.sampleLocked(now)
 	horizonH := float64(len(price)) * SlotH
 	var priceNow *float64
@@ -272,6 +287,37 @@ func (s *Service) shadowLocked(cfg *config.Heat, zones []ZonePlan, plans map[int
 			if len(plan.Baseline) > 0 {
 				b := plan.Baseline[0]
 				f.BaseTempC, f.BaseElecKWh, f.BaseHeatKWh, f.BaseCost = b.TempC, b.ElecKWh, b.HeatKWh, b.Cost
+			}
+			if !writeOn && i < len(reqs) && reqs[i] != nil {
+				simStart, ok := s.simTemp[zc.Name]
+				if !ok {
+					simStart = reqs[i].Zone.StartC
+				}
+				simReq := *reqs[i]
+				simReq.Zone.StartC = simStart
+				if sp, err := heatplan.Propose(simReq); err == nil && len(sp.Slots) > 0 {
+					sl := sp.Slots[0]
+					f.SimTempC = fptr(sl.TempC)
+					f.SimElecKWh = fptr(sl.ElecKWh)
+					f.SimCost = fptr(sl.Cost)
+					s.simTemp[zc.Name] = sl.TempC
+				}
+				baseStart, ok := s.simBaseTemp[zc.Name]
+				if !ok {
+					baseStart = reqs[i].Zone.StartC
+				}
+				baseReq := *reqs[i]
+				baseReq.Zone.StartC = baseStart
+				if bp, err := heatplan.Propose(baseReq); err == nil && len(bp.Baseline) > 0 {
+					bl := bp.Baseline[0]
+					f.SimBaseTempC = fptr(bl.TempC)
+					f.SimBaseElecKWh = fptr(bl.ElecKWh)
+					f.SimBaseCost = fptr(bl.Cost)
+					s.simBaseTemp[zc.Name] = bl.TempC
+				}
+			} else if writeOn {
+				delete(s.simTemp, zc.Name)
+				delete(s.simBaseTemp, zc.Name)
 			}
 			rec.Next = &f
 			rec.Horizon = &HorizonForecast{
@@ -342,6 +388,8 @@ func (s *Service) shadowLocked(cfg *config.Heat, zones []ZonePlan, plans map[int
 	for name := range s.tracks {
 		if !seen[name] {
 			delete(s.tracks, name)
+			delete(s.simTemp, name)
+			delete(s.simBaseTemp, name)
 		}
 	}
 	if s.in.Shadow == nil || len(records) == 0 {

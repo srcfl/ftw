@@ -180,6 +180,8 @@ type Service struct {
 	changed  []func()        // told after a plan, and when a written zone goes back
 
 	tracks       map[string]*slotTrack // by zone: the slot in progress
+	simTemp      map[string]float64    // by zone: closed-loop virtual plan temp in shadow
+	simBaseTemp  map[string]float64    // by zone: closed-loop virtual baseline temp in shadow
 	shadowFailed bool
 
 	cancel context.CancelFunc
@@ -561,6 +563,13 @@ func (s *Service) request(zc config.HeatZone, twins map[string]thermaltwin.ZoneS
 	}
 	zp.Twin = string(twin.Status)
 	p := twin.Params
+	// Prefer the bounded, Huber-clean candidate params for hydronic zones or
+	// whenever the unconstrained baseline twin has no physical model yet.
+	cp := twin.Candidate.Params
+	if cp.TauH != nil && cp.CapacityKWhPerK != nil &&
+		(twin.Candidate.Emitter == thermaltwin.EmitterHydronic || p.TauH == nil || p.CapacityKWhPerK == nil) {
+		p = cp
+	}
 	if p.TauH == nil || p.CapacityKWhPerK == nil {
 		return nil, errors.New("the twin has no physical model yet")
 	}

@@ -181,9 +181,9 @@ func TestLongSummerDoesNotFreezeLearning(t *testing.T) {
 			t.Errorf("twin covariance %d = %v", i, twin.P[i][i])
 		}
 	}
-	for i := range lag.P {
-		if lag.P[i][i] > 1.01*maxCovariance {
-			t.Errorf("candidate covariance %d = %v", i, lag.P[i][i])
+	for i := range lag.H {
+		if !(lag.H[i][i] > 0) || math.IsInf(lag.H[i][i], 0) || math.IsNaN(lag.H[i][i]) {
+			t.Errorf("candidate precision %d = %v", i, lag.H[i][i])
 		}
 	}
 	before, beforeLag := twin.Theta, lag.Theta
@@ -303,5 +303,72 @@ func TestOnlyAFloorCorrectsFromThreeHours(t *testing.T) {
 		if moved := lag.CorrKPerH != 0; moved != tc.moves {
 			t.Errorf("boundary %q: correction %.4f", tc.boundary, lag.CorrKPerH)
 		}
+	}
+}
+
+func TestSlowZoneForecastDoesNotRequireAfterOff(t *testing.T) {
+	twin, lag := NewFor(""), NewLaggedFor("", EmitterHydronic)
+	slowHouse(14*48, feedBoth(twin, lag))
+	if lag.AfterOff.Evaluations != 0 {
+		t.Fatalf("expected 0 after-off evals on always-on house, got %d", lag.AfterOff.Evaluations)
+	}
+	if lag.Status() != StatusTrusted {
+		t.Fatalf("status = %s, want trusted (long=%+v)", lag.Status(), lag.Long)
+	}
+	if lag.Forecast(time.Now()) == nil {
+		t.Error("slow hydronic house returned nil Forecast despite trusted 12h score")
+	}
+	p := lag.Params()
+	if p.TauH == nil || p.CapacityKWhPerK == nil || *p.TauH < 20 || *p.TauH > 200 {
+		t.Errorf("unexpected hydronic params: %+v", p)
+	}
+	// Higher lags beyond activeLags=2 must stay identically zero.
+	for i := 5; i < laggedDim; i++ {
+		if lag.Theta[i] != 0 {
+			t.Errorf("inactive lag theta[%d] = %v, want 0", i, lag.Theta[i])
+		}
+	}
+}
+
+func TestSuspectAndHuberProtectLearning(t *testing.T) {
+	lag := NewLaggedFor("z/room", EmitterElectricFloor)
+	lateFloor(120, func(s Sample) {
+		lag.Observe(s, [3]float64{}, 0, false)
+	})
+	before := lag.Theta
+	// Inject 10 suspect (flatlined / phantom-limited) windows: Theta must not move.
+	for i := 0; i < 10; i++ {
+		lag.Observe(Sample{TInStartC: 26.1, TInEndC: 26.1, TOutC: 21.0, PowerKW: 0, Contiguous: true, Suspect: true}, [3]float64{}, 0, false)
+	}
+	if lag.Theta != before || lag.Skipped != 10 {
+		t.Errorf("suspect windows changed theta or skipped=%d", lag.Skipped)
+	}
+	// Inject a huge fireplace spike (+2.5 K/h): bounded physical loss 'a' must stay >= 0.08.
+	lag.Observe(Sample{TInStartC: 24.0, TInEndC: 25.25, TOutC: 21.0, PowerKW: 0, Contiguous: true}, [3]float64{}, 0, false)
+	if lag.Theta[0] < 0.08 {
+		t.Errorf("loss coefficient a = %v dropped below physical bound", lag.Theta[0])
+	}
+}
+
+func TestServiceFlowTempAndPhantomLimitGuard(t *testing.T) {
+	tele, store := fakeTele{}, fakeStore{}
+	zFlow := Zone{Key: "LK/zone_1_temp_c", SensorDriver: "LK", SensorMetric: "zone_1_temp_c", HeatInput: "CTC/hp_flow_temp_c", Emitter: EmitterHydronic}
+	zFloor := Zone{Key: "wiser_7/floor_temp_c", SensorDriver: "wiser_7", SensorMetric: "floor_temp_c", Boundary: "wiser_7/room_temp_c", Emitter: EmitterElectricFloor}
+	s := newTestService(tele, store, zFlow, zFloor)
+	run(s, t0, 8*30+1, func(now time.Time) {
+		tele["LK/zone_1_temp_c"] = metric{21.0, now}
+		tele["CTC/hp_flow_temp_c"] = metric{32.0, now} // (32-20)/10 = 1.2 normalized
+		tele["wiser_7/floor_temp_c"] = metric{26.1, now}
+		tele["wiser_7/room_temp_c"] = metric{21.0, now}
+		tele["wiser_7/hp_power_w"] = metric{0, now}
+		tele["wiser_7/output_limited"] = metric{1, now} // phantom thermal limit!
+	})
+	stFlow := zoneStatus(t, s, zFlow.Key)
+	if stFlow.Candidate.Samples != 2 {
+		t.Errorf("flow-temp zone candidate samples = %d, want 2", stFlow.Candidate.Samples)
+	}
+	stFloor := zoneStatus(t, s, zFloor.Key)
+	if stFloor.Candidate.Skipped < 8 || stFloor.Candidate.Samples != 0 {
+		t.Errorf("phantom-limited floor: skipped=%d, samples=%d, want >=8 skipped and 0 learned", stFloor.Candidate.Skipped, stFloor.Candidate.Samples)
 	}
 }

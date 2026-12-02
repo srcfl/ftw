@@ -102,6 +102,10 @@ type Sample struct {
 	// Contiguous is false when the previous window was not observed. A gap
 	// breaks the three-hour simulations that span it.
 	Contiguous bool
+	// Suspect is true when sensor health checks flagged the window (frozen
+	// sensor flatline or thermal-limit cycling while reporting zero power).
+	// Parameter learning skips suspect windows without losing power history.
+	Suspect bool
 }
 
 func (s Sample) durationH() float64 {

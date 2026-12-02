@@ -40,6 +40,14 @@ type HeatZone struct {
 	// room sensors on an underfloor gateway heated by a heat pump. Empty
 	// lets the twin find a heat pump's power by itself.
 	HeatInput string `yaml:"heat_input,omitempty" json:"heat_input,omitempty"`
+	// Emitter selects the thermal twin's physical model family:
+	// "electric_floor", "hydronic", or "room_air". Empty infers it from
+	// Boundary and Source.
+	Emitter string `yaml:"emitter,omitempty" json:"emitter,omitempty"`
+	// FlowRefC is the reference temperature (°C) when HeatInput is a hydronic
+	// flow temperature (e.g. CTC/hp_flow_temp_c). Zero defaults to 20 °C for
+	// "*_flow_temp_c" metrics and leaves watt metrics untouched.
+	FlowRefC float64 `yaml:"flow_ref_c,omitempty" json:"flow_ref_c,omitempty"`
 	// Boundary is what the zone loses heat to: "outdoor" for the weather
 	// forecast, or "<driver>/<metric>" for a measured temperature, such as
 	// the room air around a floor. Required: a floor that loses heat to
@@ -91,6 +99,9 @@ const (
 	HeatBoundaryOutdoor      = "outdoor"
 	HeatSourceDirectElectric = "direct_electric"
 	HeatSourceHeatPump       = "heat_pump"
+	HeatEmitterElectricFloor = "electric_floor"
+	HeatEmitterHydronic      = "hydronic"
+	HeatEmitterRoomAir       = "room_air"
 )
 
 // HeatPump is a heat pump's efficiency as the owner knows it.
@@ -168,6 +179,12 @@ func (h *Heat) Validate() error {
 		}
 		if z.HeatInput != "" && !heatKey.MatchString(z.HeatInput) {
 			return fmt.Errorf("%s (%s): heat_input must be \"<driver>/<metric>\"", at, z.Name)
+		}
+		if z.Emitter != "" && z.Emitter != HeatEmitterElectricFloor && z.Emitter != HeatEmitterHydronic && z.Emitter != HeatEmitterRoomAir {
+			return fmt.Errorf("%s (%s): emitter must be %q, %q, or %q", at, z.Name, HeatEmitterElectricFloor, HeatEmitterHydronic, HeatEmitterRoomAir)
+		}
+		if math.IsNaN(z.FlowRefC) || math.IsInf(z.FlowRefC, 0) || z.FlowRefC < 0 || z.FlowRefC > 40 {
+			return fmt.Errorf("%s (%s): flow_ref_c must be 0 to 40", at, z.Name)
 		}
 		if z.Boundary != HeatBoundaryOutdoor && !heatKey.MatchString(z.Boundary) {
 			return fmt.Errorf("%s (%s): boundary must be \"outdoor\" or \"<driver>/<metric>\"", at, z.Name)

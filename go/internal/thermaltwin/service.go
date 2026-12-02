@@ -3,6 +3,7 @@ package thermaltwin
 import (
 	"context"
 	"log/slog"
+	"math"
 	"sort"
 	"strings"
 	"sync"
@@ -51,6 +52,14 @@ type Zone struct {
 	// Boundary is the "<driver>/<metric>" temperature the zone loses heat
 	// to, the one the planner uses. Empty means outdoors.
 	Boundary string `json:"boundary,omitempty"`
+	// Emitter selects the candidate twin's physical model family
+	// ("electric_floor", "hydronic", or "room_air"). Empty infers it from
+	// Boundary.
+	Emitter Emitter `json:"emitter,omitempty"`
+	// FlowRefC is the reference temperature (°C) when HeatInput is a hydronic
+	// flow temperature (e.g. CTC/hp_flow_temp_c). Zero defaults to 20 °C for
+	// "*_flow_temp_c" metrics.
+	FlowRefC float64 `json:"flow_ref_c,omitempty"`
 }
 
 // MetricReader is the part of the telemetry store the service reads.
@@ -104,6 +113,13 @@ type zoneState struct {
 	gap   bool
 	// lastEnd is the end of the last observed window, for contiguity.
 	lastEnd time.Time
+	// Sensor health tracking across ticks (detects frozen/flatlined probes
+	// and Wiser thermal-limit cycling while reporting zero demand).
+	hasLastRounded  bool
+	lastRounded     int
+	unchangedMin    int
+	maxUnchangedMin int
+	phantomLimMin   int
 }
 
 // NewService returns a stopped service.
@@ -162,6 +178,7 @@ func (s *Service) Tick(now time.Time) {
 				s.closeWindowLocked(zs)
 			}
 			zs.start, zs.tIn, zs.power, zs.bound, zs.src, zs.gap = windowStart, nil, nil, nil, "", false
+			zs.maxUnchangedMin, zs.phantomLimMin = 0, 0
 		}
 		if zs.zone.Boundary == "" && outdoorOK {
 			zs.bound = append(zs.bound, outdoorC)
@@ -189,7 +206,8 @@ func (s *Service) SetZones(zones []Zone, complete bool) {
 		}
 	}
 	for key, z := range want {
-		if zs, ok := s.zones[key]; ok && zs.zone.Boundary == z.Boundary {
+		if zs, ok := s.zones[key]; ok && zs.zone.Boundary == z.Boundary &&
+			resolveEmitter(zs.zone.Boundary, zs.zone.Emitter) == resolveEmitter(z.Boundary, z.Emitter) {
 			zs.zone = z
 			continue
 		}
@@ -269,7 +287,33 @@ func (s *Service) sampleLocked(zs *zoneState, now time.Time) {
 			zs.gap = true
 			return
 		}
-		zs.power = append(zs.power, p/1000)
+		var kw float64
+		if zs.zone.FlowRefC > 0 || strings.HasSuffix(metric, "_flow_temp_c") {
+			ref := zs.zone.FlowRefC
+			if ref <= 0 {
+				ref = 20.0
+			}
+			kw = math.Max(0, p-ref) / 10.0
+		} else {
+			kw = p / 1000
+		}
+		zs.power = append(zs.power, kw)
+		if zs.zone.Boundary != "" && kw < 0.01 {
+			if lim, _, ok := s.read(driver, "output_limited", now); ok && lim >= 0.5 {
+				zs.phantomLimMin++
+			}
+		}
+	}
+	rounded := int(math.Round(v * 10))
+	if zs.hasLastRounded && rounded == zs.lastRounded {
+		zs.unchangedMin++
+	} else {
+		zs.hasLastRounded = true
+		zs.lastRounded = rounded
+		zs.unchangedMin = 1
+	}
+	if zs.unchangedMin > zs.maxUnchangedMin {
+		zs.maxUnchangedMin = zs.unchangedMin
 	}
 	zs.tIn = append(zs.tIn, reading{at: at, v: v})
 }
@@ -358,9 +402,16 @@ func (s *Service) closeWindowLocked(zs *zoneState) {
 	}
 	if zs.src != "" && zs.lag.PowerSource != zs.src {
 		if zs.lag.Samples > 0 {
-			zs.lag = NewLagged(zs.zone.Boundary)
+			zs.lag = NewLaggedFor(zs.zone.Boundary, zs.zone.Emitter)
 		}
 		zs.lag.PowerSource = zs.src
+	}
+	suspect := false
+	if zs.zone.Boundary != "" {
+		if zs.phantomLimMin >= 2 || zs.maxUnchangedMin >= 180 ||
+			(zs.maxUnchangedMin >= 120 && math.Abs(startC-tOut) >= 2.5) {
+			suspect = true
+		}
 	}
 	sample := Sample{
 		TInStartC:  startC,
@@ -369,9 +420,13 @@ func (s *Service) closeWindowLocked(zs *zoneState) {
 		PowerKW:    powerKW,
 		DurationH:  endAt.Sub(startAt).Hours(),
 		Contiguous: zs.lastEnd.Equal(zs.start),
+		Suspect:    suspect,
 	}
 	before := zs.twin.Theta
-	if zs.twin.Observe(sample) {
+	if suspect {
+		zs.lastEnd = end
+		zs.lag.Observe(sample, before, 0, false)
+	} else if zs.twin.Observe(sample) {
 		zs.lastEnd = end
 		zs.lag.Observe(sample, before, zs.twin.lastErrK, zs.twin.lastJudged)
 	} else {
@@ -429,7 +484,7 @@ func (s *Service) restore(z Zone) *Twin {
 // restoreLagged never stops the twin: a candidate that cannot be read starts
 // over on its own.
 func (s *Service) restoreLagged(z Zone) *Lagged {
-	l := NewLagged(z.Boundary)
+	l := NewLaggedFor(z.Boundary, z.Emitter)
 	if s.Store == nil {
 		return l
 	}
@@ -438,7 +493,9 @@ func (s *Service) restoreLagged(z Zone) *Lagged {
 		return l
 	}
 	var stored Lagged
+	wantEmitter := resolveEmitter(z.Boundary, z.Emitter)
 	if !modelstate.Unwrap(js, LaggedFeatureHash(), "", &stored).OK() || stored.Boundary != z.Boundary ||
+		resolveEmitter(stored.Boundary, stored.Emitter) != wantEmitter ||
 		len(stored.History) > lagWindows {
 		return l
 	}
@@ -487,8 +544,11 @@ type ZoneStatus struct {
 
 // CandidateStatus is the lagged candidate beside the twin.
 type CandidateStatus struct {
+	Emitter  Emitter     `json:"emitter,omitempty"`
 	Status   Status      `json:"status"`
+	Params   Params      `json:"params"`
 	Samples  int64       `json:"samples"`
+	Skipped  int64       `json:"skipped,omitempty"`
 	All      LaggedScore `json:"all"`
 	AfterOff LaggedScore `json:"after_off"`
 	// Long is over twelve hours, for a zone that loses heat to outdoors.
@@ -518,8 +578,17 @@ func (s *Service) Snapshot() []ZoneStatus {
 			PersistenceMAE3hK: zs.twin.PersistenceMAE3hK,
 			HeatVariedShare:   zs.twin.HeatVariedShare,
 
-			Candidate: CandidateStatus{Status: zs.lag.Status(), Samples: zs.lag.Samples, All: zs.lag.All, AfterOff: zs.lag.AfterOff, Long: zs.lag.Long,
-				Forecast: zs.lag.Forecast(zs.lastEnd)},
+			Candidate: CandidateStatus{
+				Emitter:  zs.lag.Emitter,
+				Status:   zs.lag.Status(),
+				Params:   zs.lag.Params(),
+				Samples:  zs.lag.Samples,
+				Skipped:  zs.lag.Skipped,
+				All:      zs.lag.All,
+				AfterOff: zs.lag.AfterOff,
+				Long:     zs.lag.Long,
+				Forecast: zs.lag.Forecast(zs.lastEnd),
+			},
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
