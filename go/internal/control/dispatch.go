@@ -1227,7 +1227,6 @@ type batteryInfo struct {
 	driver           string
 	capacityWh       float64
 	currentW         float64
-	rawW             float64 // latest sample; currentW is smoothed
 	soc              float64
 	online           bool
 	group            string  // inverter-affinity tag; empty = untagged (#143)
@@ -1615,7 +1614,6 @@ func ComputeDispatch(
 			driver:           name,
 			capacityWh:       cap,
 			currentW:         r.SmoothedW,
-			rawW:             r.RawW,
 			soc:              soc,
 			online:           h.CanControl(),
 			group:            state.InverterGroups[name],
@@ -2113,13 +2111,18 @@ func ComputeDispatch(
 		// phase under the fuse while the car rises. The cut adds import
 		// up to the grid target and stops at 0 W: charging from surplus
 		// keeps the PI and the slew limit.
-		if state.Mode.batteryMayNotExport() && effectiveMode == ModeSelfConsumption &&
-			errW < 0 && currentTotal < 0 && siteMeter != nil {
-			liveErrW := errW + siteMeter.RawW - siteMeter.SmoothedW
-			meterErrW := siteMeter.RawW - activeGridTargetW
+		if meterNowW, _, live := store.OnlineMeterW(state.SiteMeterDriver); live &&
+			state.Mode.batteryMayNotExport() && effectiveMode == ModeSelfConsumption &&
+			errW < 0 && currentTotal < 0 {
+			liveErrW := errW + meterNowW - rawGridW
+			meterErrW := meterNowW - activeGridTargetW
 			batteryNowW := 0.0
 			for _, b := range onlineBats {
-				batteryNowW += b.rawW
+				w, _, live := store.OnlineRawW(b.driver, telemetry.DerBattery)
+				if !live {
+					w = b.currentW
+				}
+				batteryNowW += w
 			}
 			floorW := batteryNowW - math.Max(liveErrW, meterErrW)
 			allowed = math.Max(allowed, math.Min(floorW, 0))
