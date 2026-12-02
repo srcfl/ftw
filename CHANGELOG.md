@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.176.0
+
+### Minor Changes
+
+- c2aea63: FTW's MQTT topics move from `forty-two-watts/` to `ftw/`: state, commands
+  and status, for example `ftw/cmd/mode` and `ftw/state/plan_json`. FTW's
+  entities in Home Assistant follow by themselves and keep their IDs and
+  history. Automations that publish or subscribe to the old topics directly
+  must change to `ftw/`. FTW clears the old retained status when it connects,
+  so nothing shows the old prefix as online.
+
+### Patch Changes
+
+- de931f9: The bundled `vag_vehicle` driver, 0.3.1, selects the newest SoC reading by
+  measurement timestamp and explains its selection in bounded, VIN-masked logs
+  (srcfl/device-drivers#213). The bundled `deye-svk` driver, 0.2.3, skips energy
+  headroom calculation when a poll cannot read SoC (srcfl/device-drivers#224).
+- f93cd41: More on the box's page has Help, as the apps do: ask your AI assistant first (it opens Settings → Access), then the FTW community on Discord at ftw.energy/discord, with the help file to attach. System's help line says the same.
+- 37b2631: The MQTT topic `ftw/state/plan_schedule_json` now carries the
+  whole plan, not only the next 24 hours, with `generated_at_ms`, `baselines`
+  and `forecast_pv_w` and `forecast_load_w` per slot. The Home Assistant app
+  closes FTW's API to the home network, so automations that read
+  `/api/mpc/plan` can read this topic instead. The Plan entity still holds 24
+  hours.
+- 00e905c: In planner_self, planner_cheap and passive arbitrage, a battery that
+  discharges while the meter shows export now cuts that discharge on the next
+  tick, past the slew limit. With the setup guide's 500 W a tick, each drop in
+  house load, such as a heat pump's compressor stopping, sold battery energy
+  for about half a minute. Raising the discharge again still follows the slew
+  limit, and a discharge that feeds a car the battery does not cover keeps its
+  ramp.
+- 9a21a00: The setup guide now gives a new home Core's control timings: a 2 s control
+  interval, a 3000 W ramp limit per cycle and 2 s between battery commands. It
+  wrote 5 s, 500 W and 5 s, so a battery could take 30 s to follow a sudden drop
+  in house load. Settings → Control shows the same values as its defaults. Homes
+  already set up keep their stored timings.
+
 ## 0.175.0
 
 ### Minor Changes
