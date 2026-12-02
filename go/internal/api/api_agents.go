@@ -137,8 +137,8 @@ func (s *Server) handleAgentsClockReset(w http.ResponseWriter, r *http.Request) 
 }
 
 // agentsGate admits a client on the home network, and with widen only one
-// signed in with the house password, the box itself included. It returns
-// the caller's name for the audit log.
+// signed in with the house password, the box itself included, or anyone
+// while firstAccess holds. It returns the caller's name for the audit log.
 func (s *Server) agentsGate(w http.ResponseWriter, r *http.Request, widen bool) (string, bool) {
 	if s.deps == nil || s.deps.Agents == nil {
 		writeAppLinkError(w, http.StatusServiceUnavailable, "agents are not available on this box")
@@ -161,12 +161,31 @@ func (s *Server) agentsGate(w http.ResponseWriter, r *http.Request, widen bool) 
 		writeAppLinkError(w, http.StatusForbidden, "sign in with the house password")
 		return "", false
 	}
-	if !widen || ok {
+	if !widen || ok || s.firstAccess() {
 		return by, true
 	}
 	writeAppLinkError(w, http.StatusForbidden,
 		"give access in the app, or on your home network signed in with the house password")
 	return "", false
+}
+
+// firstAccess says nobody can approve anything on this box yet: no house
+// password, and no phone, watch or assistant paired. Whoever reaches its
+// page on the home network may then give the first access, as they may
+// choose the first house password or pair the first owner phone (Fredrik,
+// 29 August, 25 October and 2 December 2026). Once anyone is paired,
+// widening needs the house password again.
+func (s *Server) firstAccess() bool {
+	if s.deps == nil || s.deps.AppEnroll == nil || s.deps.AppEnroll.AuthorisedCount() != 0 {
+		return false
+	}
+	lanAuth := false
+	if s.deps.Cfg != nil && s.deps.CfgMu != nil {
+		s.deps.CfgMu.RLock()
+		lanAuth = s.deps.Cfg.API.LANAuth
+		s.deps.CfgMu.RUnlock()
+	}
+	return !lanAuth && !lanPasswordConfigured(s.deps.State)
 }
 
 // agentError answers a refusal with its code, and anything else as a 500.
@@ -247,6 +266,7 @@ func (s *Server) handleAgentsList(w http.ResponseWriter, r *http.Request) {
 	facts := a.Facts()
 	facts.Timezone = localzone.Name()
 	facts.Widen, _ = lanSecretFrom(r.Context())
+	facts.Widen = facts.Widen || s.firstAccess()
 	writeJSON(w, http.StatusOK, agentsPage{
 		Agents: nonNil(a.Agents()), Requests: nonNil(a.Requests()), Keys: nonNil(a.ApprovalKeys()),
 		Box:      facts,

@@ -46,10 +46,10 @@ func runBootstrap(configPath, webDir, driverDir string) {
 		}
 		serveStatic(w, r, webDir)
 	})
-	// An assistant's connection page opens /connect. A new box first needs
-	// its house password, which the welcome page asks for; the browser keeps
-	// the fragment, with the code, across this redirect. Relative, so it
-	// stays under Home Assistant's ingress prefix.
+	// An assistant's connection page opens /connect. A new box first starts
+	// from the welcome page; the browser keeps the fragment, with the code,
+	// across this redirect. Relative, so it stays under Home Assistant's
+	// ingress prefix.
 	mux.HandleFunc("GET /connect", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "setup", http.StatusFound)
 	})
@@ -237,9 +237,12 @@ func bootstrapAssistant(save func(*config.Config, initialSession) error, restart
 			writeBootstrapJSON(w, http.StatusBadRequest, map[string]string{"error": "send one setup request"})
 			return
 		}
+		// A house password is optional. Without one, the box has no owner
+		// yet, so whoever reaches its page lets the first assistant in, as
+		// they could choose the first password (firstAccess in internal/api).
 		var hash string
 		var err error
-		if !api.HomeAssistantIngress(r) {
+		if q.Password != "" && !api.HomeAssistantIngress(r) {
 			hash, err = api.HashInitialLANPassword(q.Password)
 		}
 		if err != nil {
@@ -247,7 +250,7 @@ func bootstrapAssistant(save func(*config.Config, initialSession) error, restart
 			return
 		}
 		cfg := config.NewSetup()
-		cfg.API.LANAuth, cfg.LANPasswordHash = !api.HomeAssistantIngress(r), hash
+		cfg.API.LANAuth, cfg.LANPasswordHash = hash != "", hash
 		session, token, err := firstSignIn(hash)
 		if err != nil {
 			writeBootstrapJSON(w, http.StatusInternalServerError, map[string]string{"error": "sign-in: " + err.Error()})

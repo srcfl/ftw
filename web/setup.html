@@ -282,18 +282,14 @@
     .welcome-center:has(ftw-update-check:not(.hidden)) > h2,
     .welcome-center:has(ftw-update-check:not(.hidden)) > p,
     .welcome-center:has(ftw-update-check:not(.hidden)) > #welcome-start,
-    .welcome-center:has(ftw-update-check:not(.hidden)) > #assistant-open,
-    .welcome-center:has(ftw-update-check:not(.hidden)) > #assistant-setup {
+    .welcome-center:has(ftw-update-check:not(.hidden)) > #assistant-open {
       display: none;
     }
 
     /* On a new box: the assistant first, the steps second, the same width. */
     #assistant-open:not([hidden]),
     #assistant-open:not([hidden]) ~ #welcome-start { min-width: 16rem; }
-    #assistant-setup { width: 100%; max-width: 420px; margin-top: 0.5rem; }
-    #assistant-setup > p:first-child { margin-top: 0; }
-    #assistant-setup .btn-primary { width: 100%; }
-    #assistant-setup p:empty { display: none; }
+    #assistant-status:empty { display: none; }
 
     /* ---- Scan results ---- */
     .scan-table {
@@ -594,23 +590,11 @@
       <h2 id="welcome-title">Welcome to FTW</h2>
       <p>Let's set up your home energy system.</p>
       <!-- A new box offers the assistant first and the steps second
-           (Fredrik, 1 December 2026). FTW Cloud's texts name the "Start
-           assistant setup" button: keep its label. -->
-      <button type="button" class="btn-primary" id="assistant-open" aria-expanded="false" aria-controls="assistant-setup" onclick="openAssistantSetup()" hidden>Set up with ChatGPT or Claude</button>
-      <form id="assistant-setup" class="password-setup" aria-labelledby="assistant-open" hidden>
-        <p>FTW starts with no devices and control off. Your assistant sets up the rest with you.</p>
-        <div id="assistant-password-fields">
-          <div class="form-group"><label for="assistant-password">House password</label>
-          <input id="assistant-password" type="password" maxlength="512" autocomplete="new-password">
-          <p class="password-hint" id="assistant-password-hint" aria-live="polite"></p></div>
-          <div class="form-group"><label for="assistant-password-confirm">Type it again</label>
-          <input id="assistant-password-confirm" type="password" maxlength="512" autocomplete="new-password"></div>
-        </div>
-        <p>Next, the box asks you to allow your assistant<span id="assistant-sign-in">, already signed in with this password</span>. Assistants connect through FTW Cloud.</p>
-        <button type="submit" class="btn-primary" id="assistant-start">Start assistant setup</button>
-        <p id="assistant-status" role="status" aria-live="polite"></p>
-        <a id="assistant-resume" href="/connect" hidden>Open the box</a>
-      </form>
+           (Fredrik, 1 December 2026). One choice: no password and no form
+           (Fredrik, 2 December 2026). The box restarts into /connect. -->
+      <button type="button" class="btn-primary" id="assistant-open" onclick="startAssistantSetup()" hidden>Set up with ChatGPT or Claude</button>
+      <p id="assistant-status" role="status" aria-live="polite"></p>
+      <a id="assistant-resume" href="/connect" hidden>Open the box</a>
       <button class="btn-primary" id="welcome-start" onclick="goStep(2)">Get started</button>
     </div>
   </div>

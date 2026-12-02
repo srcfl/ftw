@@ -1,19 +1,23 @@
 // connect.js — the box's own page for letting an assistant in. Its paths are
 // relative, so it works below Home Assistant's ingress prefix as well.
 //
-// An assistant's connection page at FTW Cloud links here, to
-// /connect#code=ABCDEFGH&back=<that page>. The owner signs in, or chooses the
-// house password on a new box, sees which assistant asks for what, and
-// chooses Allow. That one choice turns on FTW Cloud when it is off and lets
-// the assistant in for reading and setup; control stays off until the owner
-// allows it later. Then the browser goes back to the connection page, which
-// sends it on to the assistant. Without a code the page says how to start a
-// connection in an assistant.
+// A new box opens it after assistant setup. The owner chooses ChatGPT,
+// Claude or another assistant; the box turns on FTW Cloud and makes an
+// invitation for reading and setup, and the browser takes it by way of FTW
+// Cloud to the assistant. FTW Cloud's connection page in that browser then
+// shows one Allow. The words to paste carry the invitation's short code, for
+// an assistant that connects in another browser.
+//
+// An assistant's connection page at FTW Cloud may instead link here, to
+// /connect#code=ABCDEFGH&back=<that page>. The owner sees which assistant
+// asks for what and chooses Allow, and the browser goes back. A box with a
+// house password asks for it first; a new box with nobody paired does not.
 (function () {
   'use strict';
 
   var DAY_S = 24 * 3600;
   var DEFAULT_S = 90 * DAY_S;
+  var CLAIM_MS = 15 * 60 * 1000;
   var CLOUD_ORIGIN = 'https://cloud.ftw.energy';
 
   // ---- logic, without the page (tested in connect.test.mjs) ----
@@ -73,9 +77,53 @@
     return !!cloud && cloud.link === 'on' && !cloud.statisticsOnly && !!cloud.cloudTermsAccepted;
   }
 
+  function base64Bytes(bytes, url) {
+    var text = btoa(Array.from(bytes, function (b) { return String.fromCharCode(b); }).join(''));
+    return url ? text.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '') : text;
+  }
+
+  // What the box's invitation allows: what the box lets an agent read, and
+  // setup, never control, for 90 days or less. 15 minutes to claim it.
+  function inviteRequest(info, registry, box, label, id, secret) {
+    var write = (registry && registry.writeScopes) || [];
+    var calls = (registry && registry.callScopes) || [];
+    var scopes = ((info && info.scopes) || []).filter(function (s) {
+      return write.indexOf(s) < 0 || calls.indexOf(s) >= 0;
+    }).sort();
+    var longestMs = Number(((box && box.longestMs) || {}).agent);
+    var ttlMs = Math.min(DEFAULT_S * 1000, longestMs > 0 ? longestMs : 30 * DAY_S * 1000);
+    var now = Number(box && box.nowMs) || Date.now();
+    var perMin = Number(info && info.caps && info.caps.perMin) || 0;
+    return {
+      id: base64Bytes(id, true), secret: base64Bytes(secret, false), label: label,
+      scopes: scopes, ops: [], caps: { holdS: 0, maxW: 0, perMin: perMin },
+      claimUntilMs: now + CLAIM_MS, expiresAtMs: now + ttlMs,
+    };
+  }
+
+  // Deterministic CBOR {v, box, home, secret}, as protocol.AgentInviteCode.
+  // It needs no Web Crypto, which a plain-HTTP page on the LAN lacks.
+  function inviteCode(receipt, secret) {
+    var box = Uint8Array.from(atob(receipt.box), function (s) { return s.charCodeAt(0); });
+    var home = String(receipt.home || '');
+    if (!/^[a-z2-7]{26}$/.test(home) || box.length !== 32 || secret.length !== 32) throw new Error('The box returned an invalid invitation.');
+    function ascii(s) { return Array.from(s, function (c) { return c.charCodeAt(0); }); }
+    return base64Bytes([0xa4, 0x61, 0x76, 1, 0x63].concat(ascii('box'), [0x58, 32], Array.from(box), [0x64], ascii('home'),
+      [0x78, 26], ascii(home), [0x66], ascii('secret'), [0x58, 32], Array.from(secret)), true);
+  }
+
+  // The words to paste. The code is for a connection page in another
+  // browser; in this one, the page knows the box already.
+  function promptFor(target, code, address) {
+    var text = 'I have a new FTW box on my home network. Connect to it with FTW' +
+      (target === 'other' ? ', at ' + address + ',' : '') + ' and help me set it up.';
+    return code ? text + ' If FTW Cloud asks for an invitation code, it is ' + code + '.' : text;
+  }
+
   window.FTWConnect = {
     parseFragment: parseFragment, safeBack: safeBack, mcpAddress: mcpAddress,
     claudeLink: claudeLink, grantFor: grantFor, setsUp: setsUp, cloudReady: cloudReady,
+    inviteRequest: inviteRequest, inviteCode: inviteCode, promptFor: promptFor,
   };
   if (typeof document === 'undefined' || !document.getElementById('connect-busy')) return;
 
@@ -86,7 +134,7 @@
   var state = {};
 
   function show(id) {
-    ['connect-busy', 'connect-add', 'connect-password', 'connect-offer', 'connect-done'].forEach(function (s) {
+    ['connect-busy', 'connect-add', 'connect-prompt', 'connect-password', 'connect-offer', 'connect-done'].forEach(function (s) {
       $(s).hidden = s !== id;
     });
   }
@@ -124,9 +172,10 @@
     if (a.status === 503) return { text: 'Assistants reach this box over the same link as the FTW app, and it is off. Turn on "Let the FTW app connect to this box" under Settings → FTW app, then try again.' };
     if (!a.ok) return { text: 'The box did not answer. Reload this page in a moment.' };
     var auth = state.auth || {};
-    if (!auth.home_assistant && (!auth.lan_auth || !auth.configured)) return { password: 'choose' };
     var box = a.body.box || {};
-    if (!box.widen) return { password: 'signin' };
+    // A new box with nobody paired takes its first assistant without a
+    // password; after that, widening needs one.
+    if (!box.widen) return { password: auth.lan_auth && auth.configured ? 'signin' : 'choose' };
     if (!box.offers || !box.lookup) return { text: 'This version of FTW cannot let assistants in yet. Update it under More → Version.' };
     if (box.clock !== 'ok') return { clock: true };
     return null;
@@ -166,22 +215,125 @@
   }
 
   function showAdd() {
-    var box = (state.agents.body && state.agents.body.box) || {};
-    var address = mcpAddress(box.lookup);
-    $('connect-address').value = address;
-    $('connect-claude').href = claudeLink(address);
-    $('connect-copy').onclick = function () {
-      var input = $('connect-address');
-      var done = function () { $('connect-copy').textContent = 'Copied'; };
-      var bySelection = function () {
-        input.focus(); input.select();
-        try { if (document.execCommand('copy')) done(); } catch (e) { /* stays selected */ }
-      };
-      if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(address).then(done, bySelection);
-      else bySelection();
-    };
+    $('connect-add-cloud').hidden = cloudReady(state.cloud);
     show('connect-add');
   }
+
+  function wait(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); }
+
+  function cloudOrigin() {
+    try { return new URL(state.agents.body.box.lookup).origin; } catch (e) { return CLOUD_ORIGIN; }
+  }
+
+  function turnOnCloud() {
+    if (cloudReady(state.cloud)) return Promise.resolve();
+    if (!state.policy || !state.policy.cloud_policy) return Promise.reject(new Error('The box could not say which FTW Cloud terms apply. Reload this page.'));
+    return post('api/cloud/grant', { scopes: state.policy.cloud_scopes, policy: state.policy.cloud_policy })
+      .then(function (r) {
+        if (!r.ok) throw new Error(r.body.error || 'The box could not turn on FTW Cloud.');
+        state.cloud = Object.assign({}, state.cloud, { link: 'on', cloudTermsAccepted: true, statisticsOnly: false });
+      });
+  }
+
+  // The box keeps the invitation; this page keeps its secret until FTW
+  // Cloud has seen it. A retry sends the same request, which the box takes
+  // once.
+  function makeInvite(label) {
+    var made = state.invite;
+    if (made && made.code && Date.now() < made.codeUntil) return Promise.resolve(made);
+    return get('api/agent-invites').then(function (info) {
+      if (!info.ok) throw new Error((info.body && info.body.error) || 'This box cannot make an invitation. Update it under More → Version.');
+      var secret = crypto.getRandomValues(new Uint8Array(32));
+      made = { secret: secret, request: inviteRequest(info.body, state.agents.body.registry, state.agents.body.box,
+        label, crypto.getRandomValues(new Uint8Array(16)), secret) };
+      return saveInvite(made, 0);
+    }).then(function () { return publish(made, 0); }).then(function () {
+      state.invite = made;
+      return made;
+    });
+  }
+
+  function saveInvite(made, tries) {
+    return post('api/agent-invites', made.request).then(function (r) {
+      if (r.ok) { made.receipt = r.body.invitation; made.proof = inviteCode(made.receipt, made.secret); return; }
+      // FTW Cloud may still be starting on the box.
+      if (r.status >= 500 && tries < 15) return wait(2000).then(function () { return saveInvite(made, tries + 1); });
+      throw new Error(r.body.error || 'The box could not make an invitation.');
+    });
+  }
+
+  function publish(made, tries) {
+    busy(tries ? 'Waiting for FTW Cloud to see the box…' : 'Getting the box ready…');
+    return fetch(cloudOrigin() + '/oauth/invitations', {
+      method: 'POST', credentials: 'omit', referrerPolicy: 'no-referrer',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ invitation: made.proof }),
+    }).catch(function () { return { ok: false, status: 0 }; }).then(function (r) {
+      if (r.ok) return r.json();
+      if (tries < 30) return wait(2000).then(function () { return publish(made, tries + 1); });
+      throw new Error('FTW Cloud has not seen the box yet. Check that it is online, then try again.');
+    }).then(function (body) {
+      if (!body) return;
+      if (!/^[A-HJ-NP-Z2-9]{3}-[A-HJ-NP-Z2-9]{3}$/.test(body.code || '')) throw new Error('FTW Cloud sent no code. Try again.');
+      made.code = body.code;
+      made.codeUntil = Math.min(Number(body.expiresAtMs) || 0, Date.now() + 10 * 60 * 1000);
+    });
+  }
+
+  // FTW Cloud keeps the invitation in this browser and sends it on.
+  function toAssistant(target) {
+    var form = $('connect-from-box');
+    form.action = cloudOrigin() + '/oauth/from-box';
+    form.elements.invitation.value = state.invite.proof;
+    form.elements.to.value = target;
+    form.submit();
+  }
+
+  var LABELS = { chatgpt: 'ChatGPT', claude: 'Claude', other: 'An assistant' };
+
+  function choose(target) {
+    problem('');
+    busy('Getting the box ready…');
+    turnOnCloud()
+      .then(function () { return makeInvite(LABELS[target]); })
+      .then(function () {
+        if (target === 'chatgpt') { busy('Opening ChatGPT…'); toAssistant('chatgpt'); return; }
+        showPrompt(target);
+      })
+      .catch(function (e) { showAdd(); problem(e.message || String(e)); });
+  }
+
+  function copied(text) {
+    var area = $('connect-prompt-text');
+    area.focus();
+    area.select();
+    var ok = false;
+    try { ok = document.execCommand('copy'); } catch (e) { /* stays selected */ }
+    if (!ok && navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).catch(function () {});
+    return ok;
+  }
+
+  function showPrompt(target) {
+    var claude = target === 'claude';
+    var text = promptFor(target, state.invite.code, mcpAddress(state.agents.body.box.lookup));
+    $('connect-prompt-title').textContent = claude ? 'Copy this, then add FTW in Claude' : 'Copy this into your assistant';
+    $('connect-prompt-lede').textContent = claude
+      ? 'Claude asks to add FTW. Connect it and choose Allow, then paste this in a new chat.'
+      : 'Add FTW to your assistant at the address in the text and connect it. Choose Allow on the page that opens, then paste this.';
+    $('connect-prompt-text').value = text;
+    var go = $('connect-prompt-go');
+    go.textContent = claude ? 'Copy and open Claude' : 'Copy';
+    go.onclick = function () {
+      var ok = copied(text);
+      if (claude) { toAssistant('claude'); return; }
+      go.textContent = ok ? 'Copied' : 'Copy the selected text';
+    };
+    show('connect-prompt');
+  }
+
+  $('connect-chatgpt').onclick = function () { choose('chatgpt'); };
+  $('connect-claude').onclick = function () { choose('claude'); };
+  $('connect-other').onclick = function () { choose('other'); };
+  $('connect-prompt-back').onclick = function (e) { e.preventDefault(); problem(''); showAdd(); };
 
   function lookUp() {
     var box = state.agents.body.box;

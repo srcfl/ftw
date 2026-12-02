@@ -77,6 +77,37 @@ func TestBootstrapAssistantCreatesARealEmptyInstallation(t *testing.T) {
 	}
 }
 
+// One choice starts a new box for an assistant, with no house password: the
+// box has no owner yet, and its page lets the first assistant in.
+func TestBootstrapAssistantNeedsNoPassword(t *testing.T) {
+	t.Setenv("FTW_API_TOKEN", "")
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	restarted := make(chan struct{}, 1)
+	handler := secureBootstrapMutations(bootstrapAssistant(func(cfg *config.Config, s initialSession) error { return saveInitialConfig(path, cfg, s) }, func() error { restarted <- struct{}{}; return nil }))
+	req := httptest.NewRequest("POST", "http://ftw.local/api/setup/assistant", strings.NewReader(`{"confirmed":true}`))
+	req.RemoteAddr = "192.168.1.12:1234"
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", "http://ftw.local")
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"next":"/connect"`) {
+		t.Fatalf("%d %s", w.Code, w.Body.String())
+	}
+	for _, c := range w.Result().Cookies() {
+		if c.Name == "ftw_lan" {
+			t.Fatal("signed a browser in with no password to sign in with")
+		}
+	}
+	<-restarted
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.API.LANAuth || cfg.LANPasswordHash != "" || !cfg.AppLink.Enabled || !cfg.MeasurementOnly() {
+		t.Fatal("the box was locked or not ready for an assistant", cfg.API.LANAuth)
+	}
+}
+
 func TestBootstrapDoesNotReplaceAnOrphanedDatabase(t *testing.T) {
 	dir := t.TempDir()
 	data := []byte("existing database must stay untouched")

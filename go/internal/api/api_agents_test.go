@@ -9,9 +9,11 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/srcfl/ftw/go/internal/apiauth"
+	"github.com/srcfl/ftw/go/internal/config"
 	"github.com/srcfl/ftw/go/internal/appenroll/approvaltest"
 	"github.com/srcfl/ftw/go/protocol"
 )
@@ -584,5 +586,43 @@ func TestTheBoxPageListCarriesNoStrayLongest(t *testing.T) {
 	}
 	if _, stray := got["longestMs"]; stray {
 		t.Errorf("GET /api/agents carries a top-level longestMs: %s", w.Body.String())
+	}
+}
+
+// A new box with no house password and nobody paired lets whoever reaches
+// its page give the first access, as it lets them choose the first
+// password. Once anyone is paired, or a password exists, widening needs it.
+func TestTheFirstAccessNeedsNoPasswordOnANewBox(t *testing.T) {
+	cases := []struct {
+		name   string
+		paired int
+		lock   bool
+		want   int
+	}{
+		{"a new box", 0, false, http.StatusCreated},
+		{"a box with a phone or assistant", 1, false, http.StatusForbidden},
+		{"a box with the house password", 0, true, http.StatusForbidden},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			agents := newStubAgents("home-1")
+			cfg := &config.Config{}
+			cfg.API.LANAuth = c.lock
+			s := New(&Deps{Agents: agents, AppEnroll: &stubEnroller{paired: stubPaired(c.paired)}, Cfg: cfg, CfgMu: &sync.RWMutex{}})
+			w := httptest.NewRecorder()
+			s.handleAgentsAdd(w, localRequest(http.MethodPost, "/api/agents", offerBody(t, "home-1")))
+			if w.Code != c.want {
+				t.Fatalf("grant: got %d, want %d: %s", w.Code, c.want, w.Body.String())
+			}
+			list := httptest.NewRecorder()
+			s.handleAgentsList(list, localRequest(http.MethodGet, "/api/agents", ""))
+			var got struct {
+				Box AgentFacts `json:"box"`
+			}
+			_ = json.Unmarshal(list.Body.Bytes(), &got)
+			if got.Box.Widen != (c.want == http.StatusCreated) {
+				t.Fatalf("the list says widen %v for %s", got.Box.Widen, c.name)
+			}
+		})
 	}
 }

@@ -647,7 +647,7 @@ above and its approval key, and an agent can never reach them.
 | `GET /api/agents` | A client on the LAN. Rows, requests and keys, the box's facts and the registry's agent ops |
 | `GET /api/agents/audit?before=&n=` | A client on the LAN |
 | `POST /api/agents/offer {offer}` | A client on the LAN. The offer as the box reads it; grants nothing |
-| `POST /api/agents {offer, scopes, ops, caps, ttlS}` | A browser signed in with the house password, on the LAN or on the box |
+| `POST /api/agents {offer, scopes, ops, caps, ttlS}` | A browser signed in with the house password, on the LAN or on the box; on a new box, [any client on the LAN](#first-access) |
 | `POST /api/agents/{id}/widen {epoch, scopes, ops, caps, ttlS}` | The same |
 | `POST /api/agent-requests/{reqId} {approve: true}` | The same |
 | `POST /api/agents/approval-key {deviceId, pub}` | The same: a phone that lost its key |
@@ -699,6 +699,13 @@ above and its approval key, and an agent can never reach them.
   (below), and the session passthrough is refused. `box.widen` in
   `GET /api/agents` says whether this request would pass, so the page stops
   before a code is spent.
+- <a id="first-access"></a>**The first access needs no password.** A box
+  with no house password and nobody paired, no phone, watch or assistant,
+  lets any client on the home network give the first access, an invitation
+  included. That client could choose the first password anyway (Fredrik,
+  2 December 2026). Once anyone is paired, widening needs the password.
+  A new box set up for an assistant starts this way: its page makes an
+  invitation and FTW Cloud's connection page shows one Allow.
 - **Drivers never reach the box's API.** A driver's HTTP, TCP or WebSocket
   connection to a port the API listens on is refused, whether it goes to a
   loopback address or to an address of the box. The check runs on the
@@ -711,11 +718,13 @@ above and its approval key, and an agent can never reach them.
 
 What the sign-in is worth today:
 
-- **Off until someone chooses it.** A new box asks for it during setup; an
-  older box may still have it off. With `api.lan_auth` off every client on
-  the home network is an owner with no sign-in. Granting a remote agent
-  from there would let any device on the Wi-Fi give the outside world a way
-  in, so those routes refuse with 403 until the house password is on. The
+- **Off until someone chooses it.** Step-by-step setup asks for it; setup
+  for an assistant does not, and an older box may still have it off. With
+  `api.lan_auth` off every client on the home network is an owner with no
+  sign-in. Granting a remote agent from there would let any device on the
+  Wi-Fi give the outside world a way in, so those routes refuse with 403
+  until the house password is on, except for the
+  [first access](#first-access). The
   Access page asks for it right above the code: any browser that reaches
   the box may choose the first one, which signs that browser in. While the
   lock is off that browser is already an owner, so choosing it grants

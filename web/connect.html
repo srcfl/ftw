@@ -4,10 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Connect an assistant — FTW</title>
+  <!-- The page posts the box's invitation to FTW Cloud, which takes it only
+       from a page on the home network: send this page's origin, not null. -->
+  <meta name="referrer" content="strict-origin">
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
   <link rel="stylesheet" href="components/theme.css">
-  <!-- The page an assistant's connection sends the owner to, and the one a
-       new box opens after assistant setup. One question, one button. -->
+  <!-- The page a new box opens after assistant setup, and the one an
+       assistant's connection page sends the owner to. One choice each. -->
   <style>
     body { margin: 0; background: var(--bg); color: var(--fg); font-family: var(--sans); }
     .connect { max-width: 30rem; margin: 0 auto; padding: 2rem 1rem 3rem; }
@@ -19,12 +22,13 @@
     .connect .warn { color: var(--amber); }
     .connect a { color: inherit; }
     .connect label { display: block; margin: 1rem 0 0.35rem; font-size: 0.85rem; color: var(--fg-dim); }
-    .connect input[type=password], .connect input[type=text] {
+    .connect input[type=password], .connect input[type=text], .connect textarea {
       width: 100%; box-sizing: border-box; font: inherit; padding: 0.7rem 0.8rem;
       border-radius: 10px; border: 1px solid var(--line); background: var(--ink-raised); color: var(--fg);
     }
     .connect .row { display: flex; gap: 0.5rem; align-items: center; }
     .connect .row input { flex: 1; font-family: var(--mono); font-size: 0.8rem; }
+    .connect textarea { display: block; resize: none; line-height: 1.45; margin-top: 1rem; }
     .connect button, .connect a.button {
       display: inline-block; box-sizing: border-box; font: inherit; font-weight: 600; text-decoration: none;
       padding: 0.8rem 1rem; border-radius: 12px; border: 1px solid var(--line); background: transparent;
@@ -44,19 +48,33 @@
 
   <section id="connect-busy" aria-live="polite"><p class="quiet" id="connect-busy-text">Checking the box…</p></section>
 
-  <!-- No request yet: how to start one in an assistant. -->
+  <!-- No request yet: the box makes an invitation and takes the owner to
+       their assistant. FTW Cloud's connection page then shows one Allow. -->
   <section id="connect-add" hidden>
-    <h1>Add FTW to your assistant</h1>
-    <p>Your assistant then opens FTW Cloud, which sends you back here to allow it.</p>
-    <a class="button wide" id="connect-claude" href="#" target="_blank" rel="noopener">Connect Claude</a>
-    <a class="button wide" id="connect-chatgpt" href="https://chatgpt.com/plugins" target="_blank" rel="noopener">Connect ChatGPT</a>
-    <p class="quiet">In ChatGPT, choose +, then Add custom MCP server, and paste this address. Other assistants take it too.</p>
-    <div class="row">
-      <input type="text" id="connect-address" readonly aria-label="FTW's address for assistants">
-      <button type="button" id="connect-copy">Copy</button>
-    </div>
+    <h1>Connect your assistant</h1>
+    <p>It sets up the box with you.</p>
+    <button type="button" class="primary" id="connect-chatgpt">ChatGPT</button>
+    <button type="button" class="wide" id="connect-claude">Claude</button>
+    <button type="button" class="wide" id="connect-other">Another assistant</button>
+    <p class="quiet" id="connect-add-cloud" hidden>This turns on FTW Cloud: your assistant reaches the box through it, and Sourceful keeps a readable copy of your energy data while it is on. <a href="https://ftw.energy/privacy" target="_blank" rel="noopener">Privacy and terms</a></p>
     <p class="quiet"><a href=".">Open the box's page instead</a></p>
   </section>
+
+  <!-- The words to paste, with the invitation's short code in them. -->
+  <section id="connect-prompt" hidden>
+    <h1 id="connect-prompt-title">Copy this into your assistant</h1>
+    <p id="connect-prompt-lede"></p>
+    <textarea id="connect-prompt-text" rows="5" readonly aria-label="Words for your assistant"></textarea>
+    <button type="button" class="primary" id="connect-prompt-go">Copy</button>
+    <p class="quiet"><a href="#" id="connect-prompt-back">Choose another assistant</a></p>
+  </section>
+
+  <!-- FTW Cloud keeps the invitation in this browser for its connection page
+       and sends the browser on to the assistant. -->
+  <form id="connect-from-box" method="post" hidden>
+    <input type="hidden" name="invitation">
+    <input type="hidden" name="to">
+  </form>
 
   <!-- The house password, chosen or typed, before the box lets anyone in. -->
   <section id="connect-password" hidden>
@@ -91,6 +109,6 @@
 
   <p id="connect-error" class="error" role="alert" hidden></p>
 </main>
-<script src="connect.js?v=1"></script>
+<script src="connect.js?v=2"></script>
 </body>
 </html>

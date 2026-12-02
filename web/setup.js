@@ -23,11 +23,11 @@
       start.className = 'btn-secondary';
       start.textContent = 'Set up step by step';
     }
-    // Sent here by an assistant's connection page: its form is the one step.
+    // Sent here by an assistant's connection page: one choice, then Allow.
     if (firstRun && assistantWaiting()) {
       document.getElementById('welcome-title').textContent = 'Your assistant is waiting';
-      if (document.getElementById('assistant-setup').hidden) window.openAssistantSetup();
-      document.getElementById('assistant-open').hidden = true;
+      document.getElementById('assistant-open').textContent = 'Continue';
+      document.getElementById('welcome-start').hidden = true;
     }
   }).catch(function () {});
 
@@ -36,21 +36,9 @@
   }
 
   // --- Setup with ChatGPT or Claude ---
-  // The box starts empty with control off and keeps this browser signed in,
-  // then /connect lets the assistant in through FTW Cloud. Home Assistant
-  // signs its users in, so there the box takes no house password. Ask when
-  // the form opens: Home Assistant's script runs after this one.
-
-  window.openAssistantSetup = function () {
-    var form = document.getElementById('assistant-setup');
-    var open = form.hidden;
-    form.hidden = !open;
-    document.getElementById('assistant-open').setAttribute('aria-expanded', String(open));
-    document.getElementById('assistant-password-fields').hidden = !!window.FTWHomeAssistant;
-    document.getElementById('assistant-sign-in').hidden = !!window.FTWHomeAssistant;
-    if (!open) return;
-    document.getElementById(window.FTWHomeAssistant ? 'assistant-start' : 'assistant-password').focus();
-  };
+  // One choice starts the box empty with control off, and /connect lets the
+  // assistant in through FTW Cloud. A new box has no owner yet, so it asks
+  // for no house password; the owner can add one later in Settings.
 
   // Core answers with a path from the box's root. Under Home Assistant the
   // page sits below an ingress prefix, so resolve it from the page's folder.
@@ -80,18 +68,9 @@
   }
 
   window.startAssistantSetup = async function () {
-    var btn = document.getElementById('assistant-start');
+    var btn = document.getElementById('assistant-open');
     var note = document.getElementById('assistant-status');
     var body = {confirmed: true};
-    if (!window.FTWHomeAssistant) {
-      var password = document.getElementById('assistant-password').value;
-      if (!password || password !== document.getElementById('assistant-password-confirm').value) {
-        note.textContent = 'Choose a house password, and type the same one twice.';
-        document.getElementById('assistant-password').focus();
-        return;
-      }
-      body.password = password;
-    }
     btn.disabled = true;
     document.getElementById('assistant-resume').hidden = true;
     note.textContent = 'Starting the box…';
@@ -112,8 +91,6 @@
         return;
       }
       next = boxPage(answer.next);
-      document.getElementById('assistant-password').value = '';
-      document.getElementById('assistant-password-confirm').value = '';
     } catch (_) {
       // The box can restart before its reply arrives. Find the saved setup
       // before allowing another first-run write.
@@ -134,11 +111,6 @@
     showOpenBox('The box has not answered yet. Open the box, or try again.', next);
     btn.disabled = false;
   };
-
-  document.getElementById('assistant-setup').addEventListener('submit', function (event) {
-    if (event) event.preventDefault();
-    window.startAssistantSetup();
-  });
 
   // Collected state. Each device carries the driver block it saves, the
   // catalog entry it came from, and what its test found.
@@ -1127,7 +1099,7 @@
   }
 
   // A short house password is the owner's choice: a word, not a refusal.
-  ['house-password', 'assistant-password'].forEach(function (id) {
+  ['house-password'].forEach(function (id) {
     var input = document.getElementById(id);
     var hint = document.getElementById(id + '-hint');
     input.addEventListener('input', function () {
