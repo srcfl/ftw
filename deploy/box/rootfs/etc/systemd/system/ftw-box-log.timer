@@ -1,0 +1,11 @@
+[Unit]
+Description=FTW box: write the start and network log to the card after boot
+
+[Timer]
+OnBootSec=1min
+OnBootSec=3min
+OnBootSec=10min
+OnBootSec=30min
+
+[Install]
+WantedBy=timers.target

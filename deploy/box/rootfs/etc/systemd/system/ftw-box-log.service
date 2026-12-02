@@ -1,0 +1,7 @@
+[Unit]
+Description=FTW box: write the start and network log to the card
+After=ftw-box-net.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /usr/local/libexec/ftw-box-log
