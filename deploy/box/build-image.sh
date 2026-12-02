@@ -53,7 +53,7 @@ done
 if [[ "$(uname -m)" != aarch64 && ! -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ]]; then
   die "this host cannot run arm64 programs; use an arm64 host or install qemu-user-static"
 fi
-for tool in curl xz parted partx sfdisk losetup resize2fs e2fsck dumpe2fs chroot sha256sum fstrim; do
+for tool in curl xz parted partx losetup resize2fs e2fsck chroot sha256sum fstrim; do
   command -v "$tool" >/dev/null || die "missing $tool"
 done
 
@@ -112,8 +112,8 @@ fi
 
 echo "Unpacking the base image."
 xz -dc "$base" > "$img"
-# Room to work in. The finished image is shrunk to what it holds, and
-# Raspberry Pi OS grows the root file system to the whole card on first boot.
+# Room for FTW. Raspberry Pi OS grows the root file system to the whole card
+# on first boot.
 truncate -s +1G "$img"
 parted -s "$img" resizepart 2 100%
 mapfile -t parts < <(partx -g -o START,SECTORS "$img")
@@ -184,6 +184,10 @@ in_image useradd --system --user-group --no-create-home --home-dir /nonexistent 
 done
 in_image systemctl enable ftw-box-net.service ftw-box-firewall.service
 
+# cloud-init applies Raspberry Pi Imager's settings on first boot and costs
+# time on every boot. The box takes its settings from its own page.
+touch "$mnt/etc/cloud/cloud-init.disabled"
+
 echo "Naming the box ftw and setting the Wi-Fi country."
 echo ftw > "$mnt/etc/hostname"
 sed -i 's/^127\.0\.1\.1.*/127.0.1.1\tftw/' "$mnt/etc/hosts"
@@ -226,21 +230,8 @@ fstrim "$mnt" >/dev/null 2>&1 || true
 umount "$mnt/boot/firmware"
 umount "$mnt"
 
-# Shrink: the smallest file system that holds the image, plus room for the
-# first boot's keys and logs before it grows, then the partition and file.
-e2fsck -pf "$root_loop" >/dev/null
-resize2fs -M "$root_loop" >/dev/null 2>&1
-fs_blocks="$(dumpe2fs -h "$root_loop" 2>/dev/null | awk -F': *' '/^Block count/ {print $2}')"
-fs_block="$(dumpe2fs -h "$root_loop" 2>/dev/null | awk -F': *' '/^Block size/ {print $2}')"
-mib=$((1024 * 1024))
-root_bytes=$(( (fs_blocks * fs_block + 128 * mib + mib - 1) / mib * mib ))
-resize2fs "$root_loop" "$((root_bytes / 1024))K" >/dev/null 2>&1
-e2fsck -pf "$root_loop" >/dev/null
 for l in "${loops[@]}"; do losetup -d "$l"; done
 loops=()
-echo ",$((root_bytes / 512))" | sfdisk -q --no-reread -N 2 "$img" >/dev/null
-truncate -s $(( root_start * 512 + root_bytes )) "$img"
-echo "Root file system: $((root_bytes / mib)) MiB; image: $(( (root_start * 512 + root_bytes) / mib )) MiB."
 
 name="ftw-box-$tag-$(date -u +%Y%m%d).img"
 echo "Compressing $name.xz."
