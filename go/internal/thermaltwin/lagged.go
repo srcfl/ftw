@@ -65,8 +65,8 @@ func profileFor(e Emitter) emitterProfile {
 			activeLags: 6,
 			lam:        0.998,
 			huberK:     0.6,
-			th0:        [laggedDim]float64{0.02, 0.05, 0.0, 0, 0, 0, 0, 0, 0},
-			h0:         [laggedDim]float64{50.0, 0.5, 0.5, 0.5, 1.0, 1.2, 1.5, 2.0, 2.5},
+			th0:        [laggedDim]float64{0.015, 0.05, 0.0, 0, 0, 0, 0, 0, 0},
+			h0:         [laggedDim]float64{100.0, 25.0, 4.0, 15.0, 20.0, 25.0, 30.0, 35.0, 40.0},
 			lb:         [laggedDim]float64{0.004, 0.0, -1.0, 0.0, -5.0, -5.0, -5.0, -5.0, -5.0},
 			ub:         [laggedDim]float64{0.50, 5.0, 1.5, 5.0, 2.0, 2.0, 2.0, 2.0, 2.0},
 		}
@@ -145,6 +145,9 @@ const (
 	// longHorizonWindows is twelve hours: long enough for a house to move
 	// more than its sensor's step, short enough for a week to hold many.
 	longHorizonWindows = 24
+	// longWarmupSamples skips scoring twelve-hour stretches started from an
+	// untrained cold-start prior before six hours of observations have arrived.
+	longWarmupSamples = 12
 
 	lagWindows = 6 // three hours of earlier heat
 	laggedDim  = 3 + lagWindows
@@ -281,7 +284,7 @@ func (l *Lagged) Observe(s Sample, twinTheta [3]float64, twinErrK float64, twinJ
 			}
 			l.Pending = l.Pending[1:]
 		}
-		if l.slow() {
+		if l.slow() && l.Samples >= longWarmupSamples {
 			l.LongPending = append(l.LongPending, laggedPending{
 				TInStartC: s.TInStartC, TInEndC: s.TInEndC, TOutC: s.TOutC,
 				DurationH: s.durationH(), PowerKW: s.PowerKW, LagsKW: lags,
