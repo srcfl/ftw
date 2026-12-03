@@ -214,6 +214,10 @@ type Deps struct {
 	// GridState is the site's grid state the control tick observes from the
 	// inverters (package gridstate). Nil reports unknown.
 	GridState *gridstate.Tracker
+	// OffGridHeld reports the off-grid actuation latch. True means FTW
+	// sends no device writes, including through config reload and an
+	// unknown grid reading. Nil means the latch is not wired.
+	OffGridHeld func() bool
 
 	// SiteDispatchBlocked evaluates the control tick's pre-dispatch
 	// freshness gate now and returns why physical dispatch is inhibited, or
@@ -937,10 +941,15 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	evW := s.deps.Tel.SumOnlineEVW()
 	v2xW := s.deps.Tel.SumOnlineV2XW()
 
-	// Weighted average SoC by capacity
+	// Weighted average SoC by capacity. A device fault means the inverter
+	// cannot take a setpoint; the pack's SoC is still a measurement.
+	// statusDriverOnline is the control predicate (IsOnline) and is the
+	// wrong one here: a FoxESS island reports register 39067 = 0x0980,
+	// IsOnline becomes false, and this average collapsed to 0. Watchdog-
+	// offline readings stay out, so a dead driver cannot hold a stale SoC.
 	var totalCap, weightedSoC float64
 	for _, b := range s.deps.Tel.ReadingsByType(telemetry.DerBattery) {
-		if !statusDriverOnline(s.deps.Tel, b.Driver) {
+		if !statusDriverTelemetryUsable(s.deps.Tel, b.Driver) {
 			continue
 		}
 		cap, ok := caps[b.Driver]
@@ -1217,6 +1226,10 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		// The inverter stream is a battery or hybrid's AC stage. It sits
 		// beside the driver's readings and is never added to them. Shown
 		// only while the driver is live, with when it was read.
+		if metrics := s.deps.Tel.LatestMetricsByDriver(name); len(metrics) > 0 {
+			sort.Slice(metrics, func(i, j int) bool { return metrics[i].Name < metrics[j].Name })
+			d["metrics"] = metrics
+		}
 		if inv, ok := s.deps.Tel.LiveInverter(name); ok {
 			d["inverter_updated_at_ms"] = inv.UpdatedAt.UnixMilli()
 			if inv.W != nil {
@@ -1395,6 +1408,20 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	resp["pv_surplus_absorb_soc_cap"] = ctrl.PVSurplusAbsorbSoCCap
 	// On grid, islanded or unknown, from the inverters' own status (#2125).
 	resp["grid_state"] = s.deps.GridState.Status()
+	// control_held is why FTW is not actuating. It stays off_grid while the
+	// grid reading is unknown, including across a config reload, so the app
+	// does not treat that gap as permission to control.
+	// control_authority is who is steering the site. mode stays the saved
+	// strategy (planner_arbitrage and the rest) and is not live authority:
+	// a client that shows the mode as "in control" while this is "inverter"
+	// is wrong. control_suspended_reason names why, when it is not ftw.
+	if s.deps.OffGridHeld != nil && s.deps.OffGridHeld() {
+		resp["control_authority"] = "inverter"
+		resp["control_suspended_reason"] = "off_grid"
+		resp["control_held"] = "off_grid"
+	} else {
+		resp["control_authority"] = "ftw"
+	}
 	if priceNote != "" {
 		resp["price_area_note"] = priceNote
 	}
@@ -3612,6 +3639,13 @@ func (s *Server) handleEVCommand(w http.ResponseWriter, r *http.Request) {
 	// driver-targeted actions (ev_set_current) skip the hold path —
 	// dispatch uses ev_set_current internally and a sticky hold there
 	// would defeat the whole control loop.
+	if s.deps.SiteDispatchBlocked != nil && s.deps.SiteDispatchBlocked() == "off_grid" {
+		writeJSON(w, http.StatusConflict, map[string]string{
+			"error":  "site dispatch is inhibited: off_grid",
+			"reason": "off_grid",
+		})
+		return
+	}
 	if req.Action == "ev_start" || req.Action == "ev_resume" || req.Action == "ev_pause" {
 		applyManualEVHold(s.deps, driverName, req.Action)
 	}
@@ -3915,10 +3949,17 @@ func (s *Server) handleV2XCommand(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 409, map[string]string{"error": "v2x driver is not reporting live telemetry"})
 		return
 	}
-	// Stale site-meter data stops dispatch. This setpoint bypasses the tick,
-	// which defaults every driver once on entering the stale state, so a
-	// setpoint accepted afterwards would hold while Core cannot see the site.
-	// A stop (0 W) is a standdown and stays allowed.
+	// Off-grid refuses every V2X write, including a 0 W stop. A stale meter
+	// still allows that stop. This setpoint bypasses the tick, which
+	// defaults every driver once on entering the stale state, so a setpoint
+	// accepted afterwards would hold while Core cannot see the site.
+	if s.deps.SiteDispatchBlocked != nil && s.deps.SiteDispatchBlocked() == "off_grid" {
+		writeJSON(w, http.StatusConflict, map[string]string{
+			"error":  "site dispatch is inhibited: off_grid",
+			"reason": "off_grid",
+		})
+		return
+	}
 	if action == "v2x_set_power" && powerW != 0 {
 		reason := "site dispatch gate unavailable"
 		if s.deps.SiteDispatchBlocked != nil {

@@ -494,6 +494,10 @@ func setControlStatus(f *ControlFeedback) {
 		status, severity = "no_contact", "alarm"
 	case "observe_only", "disabled", "device_control", "battery_calibrating":
 		status = "not_controlled"
+	case "off_grid":
+		// The inverter's own backup runs the house. The grid state itself
+		// carries the warning (site:grid). FTW is only observing.
+		status = "not_controlled"
 	case "site_meter_stale", "site_phase_currents_stale":
 		status, severity = "not_controlled", "warning"
 	}

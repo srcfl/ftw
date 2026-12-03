@@ -148,6 +148,11 @@
   </div>
 
   <main id="view-overview" class="app-view" role="tabpanel" aria-label="Overview">
+    <section id="offgrid-banner" class="offgrid-banner" role="status" aria-live="polite" hidden>
+      <p class="offgrid-banner-kicker" id="offgrid-banner-kicker">Off the grid</p>
+      <p class="offgrid-banner-text" id="offgrid-banner-text"></p>
+      <ul class="offgrid-banner-lines" id="offgrid-banner-lines"></ul>
+    </section>
     <section class="view-heading overview-heading">
       <div>
         <p class="view-kicker">Overview</p>
@@ -1053,10 +1058,11 @@
 
   <script src="/project-statistics.js?v=terms3"></script>
   <script src="/lan-auth.js?v=password1"></script>
+  <script type="module" src="/offgrid.js?v=offgrid1"></script>
   <script type="module" src="/control-feedback-view.js"></script>
   <script type="module" src="/research-ask.js?v=research1"></script>
   <script src="/driver-control.js?v=readonly1"></script>
-  <script src="/app.js?v=readonly1"></script>
+  <script src="/app.js?v=offgrid1"></script>
   <script src="/settings.js?v=diag3"></script>
   <script src="/settings/tabs/control.js?v=tabsplit1"></script>
   <script src="/settings/driver-editor.js?v=aceedit1"></script>

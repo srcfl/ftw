@@ -746,6 +746,10 @@ func main() {
 	// cfgMu guards cfg, which a config apply replaces in place.
 	cfgMu := &sync.RWMutex{}
 	reg := newDriverRegistry(tel, st)
+	// Off-grid latch. Lives for the process, not the config: a reload that
+	// restarts the inverter must not clear it. Unknown does not release it.
+	offGrid := newOffGridGuard()
+	reg.ActuationHeld = offGrid.Held
 	setupMeasurementAtBoot := cfg.MeasurementOnly()
 	reg.ControlBlocked = func() bool { return setupMeasurementAtBoot }
 	setupRuntimeBlockReason := func() string {
@@ -2016,6 +2020,9 @@ func main() {
 	// registry is how planner ticks never reached an OCPP wallbox.
 	evRouter := newEVCommandRouter(ocppSrv, reg.Send, reg.SendWithOutcome, reg.SendEVContinuation)
 	evSend := func(ctx context.Context, name string, payload []byte) error {
+		if offGrid.Held() && !drivers.IsEVStanddown(payload) {
+			return drivers.ErrActuationHeld
+		}
 		if reg.ControlBlocked() || reg.CommandBlocked() && !drivers.IsEVStanddown(payload) {
 			return fmt.Errorf("setup measurement mode or meter identity blocks charger commands")
 		}
@@ -2065,12 +2072,20 @@ func main() {
 		// ev_set_current is reported — see loadpoint.DispatchOutcomeFunc
 		// for the sends that are deliberately not.
 		lpController.SetOutcomeSender(func(ctx context.Context, name string, payload []byte, outcome func(error)) error {
+			if offGrid.Held() && !drivers.IsEVStanddown(payload) {
+				return drivers.ErrActuationHeld
+			}
 			if reg.ControlBlocked() || reg.CommandBlocked() && !drivers.IsEVStanddown(payload) {
 				return fmt.Errorf("setup measurement mode or meter identity blocks charger commands")
 			}
 			return evRouter.SendWithOutcome(ctx, name, payload, outcome)
 		})
 		lpController.SetCycleSender(func(ctx context.Context, name string, payload []byte, cycleID uint64) error {
+			// A pause/resume cycle is how a phase change gets sent. Off-grid
+			// does not run one; the charger hold is the plain 0 W command.
+			if offGrid.Held() {
+				return drivers.ErrActuationHeld
+			}
 			if reg.ControlBlocked() || reg.CommandBlocked() && !drivers.IsEVStanddown(payload) {
 				return fmt.Errorf("setup measurement mode or meter identity blocks charger commands")
 			}
@@ -2625,6 +2640,7 @@ func main() {
 	bundle := components.BundleFromEnv()
 	deps = &api.Deps{
 		GridState:      gridTracker,
+		OffGridHeld:    offGrid.Held,
 		MutationPolicy: mutationPolicy,
 		Tel:            tel, LogRing: logRing, Ctrl: ctrl, CtrlMu: ctrlMu,
 		State: st,
@@ -2671,6 +2687,9 @@ func main() {
 		OCPPChargers:     ocppChargersFn,
 		EVSend:           evSend,
 		SiteDispatchBlocked: func() string {
+			if offGrid.Held() {
+				return siteDispatchOffGrid
+			}
 			if reason := setupRuntimeBlockReason(); reason != "" {
 				return reason
 			}
@@ -2997,6 +3016,9 @@ func main() {
 	supCtx, stopSup := context.WithCancel(ctx)
 	defer stopSup()
 	go tickSup.run(supCtx, time.Second, time.Now, func() {
+		if offGrid.Held() {
+			return
+		}
 		capMu.RLock()
 		observeOnlySnap := observeOnly
 		capMu.RUnlock()
@@ -3058,8 +3080,16 @@ func main() {
 			for name := range tel.AllHealth() {
 				gridDrivers = append(gridDrivers, name)
 			}
-			if gs, changed := gridTracker.Observe(tickNow, gridstate.Reports(tel, gridDrivers, tickNow)); changed {
+			gs, gridChanged := gridTracker.Observe(tickNow, gridstate.Reports(tel, gridDrivers, tickNow))
+			if gridChanged {
 				slog.Info("grid state changed", "state", gs.State, "since", time.UnixMilli(gs.SinceMs).UTC(), "reports", gs.Reports)
+			}
+			if held, changed := offGrid.Observe(gs); changed {
+				if held {
+					slog.Warn("off-grid: FTW is observing and will not actuate", "grid", gs.State)
+				} else {
+					slog.Info("on-grid: FTW may actuate again", "grid", gs.State)
+				}
 			}
 
 			// ---- Continuous learning: feed (last_command, actual) per battery ----
@@ -3132,7 +3162,11 @@ func main() {
 				if !tr.Online {
 					slog.Warn("driver telemetry stale — marking offline + reverting to autonomous",
 						"name", tr.Name, "timeout", watchdogTimeout)
-					sendDriverDefault(ctx, srv, tr.Name, "watchdog", observeOnlySnap)
+					if offGrid.Held() {
+						slog.Info("off-grid: not sending watchdog default", "name", tr.Name)
+					} else {
+						sendDriverDefault(ctx, srv, tr.Name, "watchdog", observeOnlySnap)
+					}
 					watchdogDefaulted[tr.Name] = struct{}{}
 					bus.Publish(events.DriverLost{Driver: tr.Name, At: time.Now()})
 				} else {
@@ -3146,7 +3180,11 @@ func main() {
 			// gate below doesn't send it a second default this tick. See
 			// driver_failure_default.go.
 			for _, name := range actuation.update(tickNow, observeOnlySnap) {
-				sendDriverDefault(ctx, srv, name, driverCannotActuateReason, observeOnlySnap)
+				if offGrid.Held() {
+					slog.Info("off-grid: not sending fault default", "name", name)
+				} else {
+					sendDriverDefault(ctx, srv, name, driverCannotActuateReason, observeOnlySnap)
+				}
 				watchdogDefaulted[name] = struct{}{}
 			}
 			// Fire a HealthTick so subscribers that track user-level
@@ -3161,7 +3199,7 @@ func main() {
 			// standdown/default commands remain permitted.
 			ctrlMu.Lock()
 			ctrl.ObserveSiteImport(tel)
-			freshness := siteDispatchGateLocked(tel, ctrl, watchdogTimeout, tickNow)
+			freshness := siteDispatchGateLocked(tel, ctrl, watchdogTimeout, tickNow).withOffGrid(offGrid.Held())
 			siteMeterDriver := ctrl.SiteMeterDriver
 			forecastIntent := forecastCurtailmentActive(ctrl, tickNow)
 			ctrlMu.Unlock()
@@ -3172,7 +3210,10 @@ func main() {
 			pendingDefaults, enteredStale, recovered := staleDefaults.update(
 				!freshness.Allowed(), siteMeterDriver, reg.Names(),
 			)
-			if enteredStale {
+			if enteredStale && offGrid.Held() {
+				slog.Warn("site dispatch inhibited — off-grid, not actuating",
+					"site_meter", siteMeterDriver, "reason", freshness.Reason)
+			} else if enteredStale {
 				slog.Warn("site dispatch inhibited — reverting controllable drivers to autonomous",
 					"site_meter", siteMeterDriver, "reason", freshness.Reason,
 					"timeout", watchdogTimeout)
@@ -3186,6 +3227,9 @@ func main() {
 				slog.Info("site dispatch freshness recovered", "site_meter", siteMeterDriver)
 			}
 			for _, name := range pendingDefaults {
+				if offGrid.Held() {
+					continue
+				}
 				if _, alreadyDefaulted := watchdogDefaulted[name]; alreadyDefaulted {
 					continue
 				}
@@ -3197,6 +3241,7 @@ func main() {
 			// instead of executing a schedule or persistent manual hold.
 			lpMgr.RollSchedules(tickNow.UTC())
 			if lpController != nil {
+				lpController.SetOffGridHold(offGrid.Held())
 				lpController.TickWithDispatch(ctx, tickNow, freshness.Allowed())
 			}
 

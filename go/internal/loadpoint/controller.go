@@ -75,6 +75,10 @@ type Controller struct {
 	// site is the grid fuse passed through on every ev_set_current.
 	// Zero MaxAmps leaves the driver's own defaults.
 	site SiteFuse
+	// offGridHold, when set, keeps observation and sends nothing, including
+	// the 0 W stand-down a closed dispatch gate would otherwise write.
+	offGridMu   sync.Mutex
+	offGridHold bool
 	// siteMu guards site against concurrent SetSiteFuse hot-reloads
 	// (config-reload goroutine) vs the tick goroutine's reads.
 	siteMu sync.RWMutex
@@ -1229,16 +1233,42 @@ func (c *Controller) Tick(ctx context.Context, now time.Time) {
 	c.TickWithDispatch(ctx, now, true)
 }
 
+// SetOffGridHold suppresses every charger write while the site is off the
+// grid, including the 0 W stand-down TickWithDispatch sends when dispatch is
+// closed. Observation continues. The registry latch is the backstop for any
+// send that still reaches it.
+func (c *Controller) SetOffGridHold(hold bool) {
+	if c == nil {
+		return
+	}
+	c.offGridMu.Lock()
+	c.offGridHold = hold
+	c.offGridMu.Unlock()
+}
+
+func (c *Controller) offGridHeld() bool {
+	if c == nil {
+		return false
+	}
+	c.offGridMu.Lock()
+	defer c.offGridMu.Unlock()
+	return c.offGridHold
+}
+
 // TickWithDispatch runs the normal observation/state cycle while making the
 // final actuation permission explicit. When dispatchAllowed is false, charger
 // telemetry still updates Manager state and persistent schedules/holds remain
 // intact, but a connected loadpoint receives an explicit 0 W standdown and no
-// wake or contactor-cycle side effects are emitted. The caller owns the site
-// freshness decision so EV and storage share one pre-dispatch safety boundary.
+// wake or contactor-cycle side effects are emitted. An off-grid hold
+// (SetOffGridHold) sends nothing at all, including that stand-down. The
+// caller owns the site freshness decision so EV and storage share one
+// pre-dispatch safety boundary.
 func (c *Controller) TickWithDispatch(ctx context.Context, now time.Time, dispatchAllowed bool) {
 	if c == nil || c.manager == nil || c.tel == nil {
 		return
 	}
+	offGrid := c.offGridHeld()
+	actuate := dispatchAllowed && !offGrid
 	c.clearFuseDemands()
 	// Stop every affected charger before observing any session. Observation
 	// may restore or sync state.db; a stalled disk must not delay standdown,
@@ -1264,11 +1294,13 @@ func (c *Controller) TickWithDispatch(ctx context.Context, now time.Time, dispat
 		// gap as unmeasured. Easee reports power only when it changes, so
 		// steady charging looked stale after three minutes and Core stopped
 		// the car every few minutes.
-		if sample.Connected && !sample.ConnectionUnknown && !dispatchAllowed && c.driverCanDispatch(cfg.DriverName) {
+		// Off-grid still stands a connected charger down at 0 W. That is the
+		// one write the latch allows. It is not a phase change or a resume.
+		if sample.Connected && !sample.ConnectionUnknown && !actuate && c.driverCanDispatch(cfg.DriverName) {
 			c.standDownBeforeStorage(ctx, now, cfg, sample)
 		}
 	}
-	if c.plan == nil && dispatchAllowed {
+	if c.plan == nil && actuate {
 		return
 	}
 	for i := range observations {
@@ -1276,12 +1308,12 @@ func (c *Controller) TickWithDispatch(ctx context.Context, now time.Time, dispat
 		previous, _ := c.manager.State(observed.config.ID)
 		observed.wasPlugged = previous.PluggedIn
 		observed.wasDelivering = previous.CurrentPowerW >= DeliveringW
-		c.observeTick(now, observed.config, observed.sample, dispatchAllowed)
-		if dispatchAllowed && observed.sample.Connected && !observed.sample.ConnectionUnknown && c.driverCanDispatch(observed.config.DriverName) {
+		c.observeTick(now, observed.config, observed.sample, actuate)
+		if actuate && observed.sample.Connected && !observed.sample.ConnectionUnknown && c.driverCanDispatch(observed.config.DriverName) {
 			c.releaseCompletedManualHold(now, observed.config, observed.sample)
 		}
 	}
-	if dispatchAllowed {
+	if actuate {
 		c.tickDirective, c.tickDirectiveOK = c.currentDirective(now)
 		c.tickDirectiveActive = true
 		defer func() {
@@ -1293,16 +1325,16 @@ func (c *Controller) TickWithDispatch(ctx context.Context, now time.Time, dispat
 	choices := make(map[string]tickChoice, len(observations))
 	for _, observed := range observations {
 		if !observed.sample.ConnectionUnknown {
-			choices[observed.config.ID] = c.chooseTick(now, observed.config, observed.sample, dispatchAllowed)
+			choices[observed.config.ID] = c.chooseTick(now, observed.config, observed.sample, actuate)
 		}
 	}
-	if dispatchAllowed {
+	if actuate {
 		c.tickChoices = choices
 		c.restoreOffers(now, samples)
 		c.freezeFuseBudget(now, samples)
 	}
 	for _, observed := range observations {
-		c.tickOne(ctx, now, observed.config, observed.sample, choices[observed.config.ID], dispatchAllowed, observed.wasPlugged, observed.wasDelivering)
+		c.tickOne(ctx, now, observed.config, observed.sample, choices[observed.config.ID], actuate, observed.wasPlugged, observed.wasDelivering)
 	}
 }
 
@@ -1432,7 +1464,11 @@ func (c *Controller) standDownBeforeStorage(ctx context.Context, now time.Time, 
 	if hold, held := c.GetManualHold(cfg.ID, now); held {
 		manualUpdatedAt = hold.UpdatedAt
 	}
-	c.manager.setCommandedForManual(cfg.ID, 0, "site_meter_stale", manualUpdatedAt)
+	reason := "site_meter_stale"
+	if c.offGridHeld() {
+		reason = "off_grid"
+	}
+	c.manager.setCommandedForManual(cfg.ID, 0, reason, manualUpdatedAt)
 	if c.send == nil {
 		return
 	}
