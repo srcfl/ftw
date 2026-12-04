@@ -3,6 +3,7 @@ package mpc
 import (
 	"fmt"
 	"math"
+	"strings"
 )
 
 // PV beyond what the battery, the loads and the export limit can take is
@@ -19,6 +20,21 @@ func (l PowerLimits) spillW(gridW float64) float64 {
 		return 0
 	}
 	return max(0, -gridW-l.MaxExportW)
+}
+
+// setSpillGridW gives a the grid flow gridW, held at the slot's export limit,
+// and counts the rest as spill. Core's reserve builder uses it; its battery
+// already takes all it can whenever export would pass the limit.
+func setSpillGridW(a *Action, l PowerLimits, gridW float64) {
+	const reason = " · PV above export limit"
+	a.PVSpillW, a.GridW = 0, gridW
+	a.Reason = strings.TrimSuffix(a.Reason, reason)
+	// A battery that takes exactly the export limit's ask leaves float
+	// residue, not spill.
+	if spillW := l.spillW(gridW); spillW > 1e-6 {
+		a.PVSpillW, a.GridW = spillW, gridW+spillW
+		a.Reason += reason
+	}
 }
 
 // spillPenaltyOreKwh puts a kWh of spill above anything the horizon's
