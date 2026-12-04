@@ -158,13 +158,19 @@ func priceReserveCharging(ctx context.Context, slots []Slot, p Params, reserve P
 			}
 			continue
 		}
+		slot, battery := slots[o.index], reserve.Actions[o.index].BatteryW
+		baseGrid := slot.LoadW + slot.PVW + battery
 		average := min(o.peakW, remaining/(eff*hours))
 		if importCaps != nil {
-			slot := slots[o.index]
-			average = min(average, evAverageRoomW(importCaps[o.index], slot.LoadW+slot.PVW+reserve.Actions[o.index].BatteryW, o.peakW))
+			average = min(average, evAverageRoomW(importCaps[o.index], baseGrid, o.peakW))
 			if average <= 1e-6 {
 				continue
 			}
+		}
+		// validatePlan judges a car beside a battery that drives export on
+		// the slot's mean flow; the half-slot probe saw only the pulse states.
+		if battery < -solverZeroPowerToleranceW && baseGrid+average < -50 {
+			continue
 		}
 		take(o, average)
 	}
