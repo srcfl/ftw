@@ -3926,6 +3926,7 @@ func buildLoadpointConfigs(src []config.Loadpoint) []loadpoint.Config {
 			PhaseSplitW:       lp.PhaseSplitW,
 			MinPhaseHoldS:     lp.MinPhaseHoldS,
 			SurplusOnly:       lp.SurplusOnly,
+			Car:               lp.Car,
 		})
 	}
 	return out
