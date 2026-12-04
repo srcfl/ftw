@@ -1719,6 +1719,9 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 	requestedSlots := len(slots)
 	var inputErr error
 	slots, inputErr = planningInputPrefix(slots)
+	if loaded, loadErr := houseLoadPrefix(slots); loadErr != nil {
+		slots, inputErr = loaded, loadErr
+	}
 	if inputErr != nil {
 		s.recordPlanningFailure(request, "forecast_inputs", inputErr.Error(), forecastInputs, p, nil)
 	}

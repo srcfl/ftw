@@ -202,6 +202,7 @@ func TestReplanWithoutSaveDiagAssignsDistinctDecisionIDs(t *testing.T) {
 		ActionLevels: 5, MaxChargeW: 2000, MaxDischargeW: 2000,
 		ChargeEfficiency: 0.95, DischargeEfficiency: 0.95,
 	})
+	svc.BaseLoad = 500
 	var ids atomic.Int32
 	svc.decisionIDFactory = func() string {
 		if ids.Add(1) == 1 {
@@ -253,6 +254,7 @@ func TestReplanRejectsTimelineItCannotRestore(t *testing.T) {
 		ActionLevels: 5, MaxChargeW: 2000, MaxDischargeW: 2000,
 		ChargeEfficiency: 0.95, DischargeEfficiency: 0.95,
 	})
+	svc.BaseLoad = 500
 	optimizer := &countingPrimaryOptimizer{}
 	svc.Optimizer = optimizer
 	var idCalls atomic.Int32
@@ -324,6 +326,7 @@ func TestReplanRejectsOptimizerTimelineThatChangesActionKey(t *testing.T) {
 		ActionLevels: 5, MaxChargeW: 2000, MaxDischargeW: 2000,
 		ChargeEfficiency: 0.95, DischargeEfficiency: 0.95,
 	})
+	svc.BaseLoad = 500
 	optimizer := &countingPrimaryOptimizer{}
 	svc.Optimizer = optimizer
 	var idCalls atomic.Int32
