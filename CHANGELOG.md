@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.177.1
+
+### Patch Changes
+
+- f2945ef: The bundled `ferroamp` driver, 2.2.0, never sends the EnergyHub a setpoint
+  above the limit the hub reports when it refuses one ("Max allowed power level
+  is 18000.0 W."), or above `ehub_max_w` when set. It now scales a setpoint by
+  what the ESOs measurably deliver, so a site where one ESO stands at its limit
+  reaches its target instead of about 75% of it. Multi-ESO sites report power,
+  SoC and fault code per ESO (srcfl/device-drivers#299). Planner PV curtailment
+  accepts this version, whose pplim commands are unchanged.
+  
+  The bundled `solaredge_pv` 1.2.3 and `solaredge_legacy` 0.3.4 drivers read the
+  serial number only once the inverter answers, and ask again every five
+  minutes rather than never after three misses. An inverter asleep at a restart
+  no longer leaves the forecast identity pending until the next restart
+  (srcfl/device-drivers#298).
+- 9754e12: The plan no longer assumes an empty house after a restart while FTW waits to confirm a device's identity, for example when the solar inverter does not answer yet. It now plans with a typical household load at the configured yearly level until the learned model can be used. A house load of 0 W now counts as missing data: Core falls back to the older forecast or `planner.base_load_w`, and if neither gives a load it reports the failure instead of publishing a plan that holds the battery idle while the house imports.
+
 ## 0.177.0
 
 ### Minor Changes
