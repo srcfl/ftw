@@ -794,13 +794,14 @@ func readJSONBody(r *http.Request) ([]byte, error) {
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	health := s.deps.Tel.AllHealth()
+	now := time.Now()
 	var ok, deg, off, fault int
 	for _, h := range health {
 		if h.DeviceFault {
 			fault++
 			continue
 		}
-		switch h.Status {
+		switch h.ShownStatus(now) {
 		case telemetry.StatusOk:
 			ok++
 		case telemetry.StatusDegraded:
@@ -966,7 +967,9 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		// A device fault overrides the emit-based status: the driver keeps
 		// emitting (Status stays ok) but the device can't actuate, so surface
 		// "fault" prominently so the dashboard doesn't show a faulted hub as ok.
-		status := h.Status.String()
+		// A broker down past its grace shows degraded; src_state below still
+		// follows the readings.
+		status := h.ShownStatus(now).String()
 		if h.DeviceFault {
 			status = "fault"
 		}
@@ -990,8 +993,8 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 				d["device_fault_reason"] = h.DeviceFaultReason
 			}
 		}
-		if h.LastError != "" {
-			d["last_error"] = h.LastError
+		if e := h.ShownError(now); e != "" {
+			d["last_error"] = e
 		}
 		if r := s.deps.Tel.Get(name, telemetry.DerMeter); r != nil {
 			d["meter_w"] = r.SmoothedW
