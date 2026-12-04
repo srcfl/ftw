@@ -264,3 +264,79 @@ func TestAnUnknownChargerCarIsNoSetting(t *testing.T) {
 		}
 	})
 }
+
+// A session keeps the setting its charger had at the plug-in until unplug,
+// through a restart too: a change reaches the next plug-in only.
+func TestASessionKeepsItsChargersSetting(t *testing.T) {
+	t.Run("X to visitors 10 s after the plug-in keeps X", func(t *testing.T) {
+		h, x, y := threeChargers(t)
+		h.setCars(map[string]string{"c1": x.ID, "c2": y.ID})
+		h.plugIn("c1", "s1")
+		h.wantCar("c1", x.ID, protocol.CarIdentifiedByOnly)
+		h.tick(10 * time.Second)
+		h.setCars(map[string]string{"c1": loadpoint.CarVisitors, "c2": y.ID})
+		h.tick(time.Second)
+		h.wantCar("c1", x.ID, protocol.CarIdentifiedByOnly)
+		h.tick(90 * time.Second)
+		h.wantCar("c1", x.ID, protocol.CarIdentifiedByOnly)
+		h.unplugFrom("c1")
+		h.plugIn("c1", "s1b")
+		h.wantCar("c1", "", protocol.CarIdentifiedByNone)
+	})
+	t.Run("visitors to any car after 90 s names no car", func(t *testing.T) {
+		h, x, _ := threeChargers(t)
+		h.setCars(map[string]string{"c1": x.ID, "c3": loadpoint.CarVisitors})
+		h.plugIn("c1", "s1")
+		h.plugIn("c3", "s3")
+		h.tick(90 * time.Second)
+		h.setCars(map[string]string{"c1": x.ID})
+		h.tick(time.Second)
+		h.wantCar("c3", "", protocol.CarIdentifiedByNone)
+		h.tick(90 * time.Second)
+		h.wantCar("c3", "", protocol.CarIdentifiedByNone)
+		if len(h.asked) != 0 {
+			t.Fatalf("the box asked for the visitor: %+v", h.asked)
+		}
+	})
+	t.Run("a session opened with no setting keeps today's rules", func(t *testing.T) {
+		h, x, y := threeChargers(t)
+		h.plugIn("c1", "s1")
+		if _, err := h.tap("c1", x.ID); err != nil {
+			t.Fatal(err)
+		}
+		h.plugIn("c3", "s3")
+		h.wantCar("c3", y.ID, protocol.CarIdentifiedByOnly)
+		h.tick(5 * time.Second)
+		h.setCars(map[string]string{"c3": loadpoint.CarVisitors})
+		h.tick(time.Second)
+		h.wantCar("c3", y.ID, protocol.CarIdentifiedByOnly)
+	})
+	t.Run("through a restart", func(t *testing.T) {
+		h, x, _ := threeChargers(t)
+		h.setCars(map[string]string{"c1": x.ID, "c3": loadpoint.CarVisitors})
+		h.plugIn("c1", "s1")
+		h.plugIn("c3", "s3")
+		h.tick(90 * time.Second)
+		h.wantCar("c3", "", protocol.CarIdentifiedByNone)
+
+		// The box comes back with charger 3 set to any car. Its session
+		// is still the visitor's, not Y's as today's rules would say.
+		cfgs := h.mgr.Configs()
+		for i := range cfgs {
+			if cfgs[i].ID == "c3" {
+				cfgs[i].Car = ""
+			}
+		}
+		again := newHarness(t, cfgs, nil, h.kv)
+		again.now = h.now.Add(time.Minute)
+		again.start()
+		again.plugIn("c1", "s1")
+		again.plugIn("c3", "s3")
+		again.tick(90 * time.Second)
+		again.wantCar("c1", x.ID, protocol.CarIdentifiedByOnly)
+		again.wantCar("c3", "", protocol.CarIdentifiedByNone)
+		if len(again.asked) != 0 {
+			t.Fatalf("asked after the restart: %+v", again.asked)
+		}
+	})
+}

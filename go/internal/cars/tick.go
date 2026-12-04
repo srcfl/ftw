@@ -145,7 +145,7 @@ func (r *Runtime) openSessionLocked(st loadpoint.State, now time.Time) *session 
 	}
 	s := &session{ID: newSessionID(), By: protocol.CarIdentifiedByNone, Key: st.SessionKey,
 		PluggedMs: plugged.UnixMilli(), BoundMs: now.UnixMilli(), connMs: plugged.UnixMilli(),
-		uncertain: plugged.Sub(r.startedAt) < bootWindow}
+		uncertain: plugged.Sub(r.startedAt) < bootWindow, ChargerCar: r.chargerSettingLocked(st.ID)}
 	if p, ok := r.pendingIdent[st.ID]; ok && absDuration(p.at.Sub(plugged)) <= IdentifyWindow {
 		s.chargerIdent, s.chargerIdentAt = p.ident, p.at
 	}
@@ -467,26 +467,30 @@ func (r *Runtime) answerLocked(st loadpoint.State, s *session, states []loadpoin
 }
 
 // settingAnswerLocked is rule 3 at a charger set to a car or to visitors
-// (loadpoints[].car). It names the charger's car at the plug-in when that
-// car is not on another charger and its source has not ruled it out, and
-// never another car. A charger for visitors makes the session a visitor's
-// with nothing to ask. The setting counts in the minute after the plug-in,
-// before the box has asked or let go of a car, so a change reaches the next
-// plug-in. set is false at a charger with no setting, or set to a car the
-// box no longer has: rule 3 answers there as before.
+// (loadpoints[].car), as the setting was when the session opened. It names
+// the charger's car at the plug-in when that car is not on another charger
+// and its source has not ruled it out, and never another car. A charger for
+// visitors makes the session a visitor's with nothing to ask. It names the
+// car only in the minute after the plug-in, before the box has asked or let
+// go of a car. set is false for a session opened with no setting: rule 3
+// answers there as before, whatever the charger is set to since.
 func (r *Runtime) settingAnswerLocked(lpID string, s *session, now time.Time) (a answer, set bool) {
-	car, visitors := r.chargerSettingLocked(lpID)
-	if car == nil && !visitors {
+	if s.ChargerCar == "" {
 		return answer{}, false
 	}
 	plugAt := time.UnixMilli(s.PluggedMs)
 	none := answer{by: protocol.CarIdentifiedByNone, rank: identifiedRank[protocol.CarIdentifiedByNone], at: now}
 	atPlugIn := !s.Asked && !s.Tapped && s.CorrectedFrom == "" && now.Sub(plugAt) < IdentifyWindow
-	if visitors {
+	if s.ChargerCar == loadpoint.CarVisitors {
 		if !atPlugIn {
 			return none, true
 		}
 		return answer{by: protocol.CarIdentifiedByNone, rank: identifiedRank[protocol.CarIdentifiedByOnly], at: plugAt, decisive: true}, true
+	}
+	car := r.carLocked(s.ChargerCar)
+	if car == nil {
+		// Removed since the plug-in: the session keeps no car.
+		return none, true
 	}
 	if _, away := r.notHereLocked(car, s); away {
 		none.letGo = car.ID
@@ -498,19 +502,20 @@ func (r *Runtime) settingAnswerLocked(lpID string, s *session, now time.Time) (a
 	return answer{car: car.ID, by: protocol.CarIdentifiedByOnly, rank: identifiedRank[protocol.CarIdentifiedByOnly], at: plugAt}, true
 }
 
-// chargerSettingLocked is the car a charger is set to, or visitors for a
-// charger for visitors. An id no car has, as a removed car's, is no setting.
-func (r *Runtime) chargerSettingLocked(lpID string) (car *Car, visitors bool) {
+// chargerSettingLocked is the charger's setting as a new session keeps it: a
+// car's id, loadpoint.CarVisitors, or "" for none. An id no car has, as a
+// removed car's, is none.
+func (r *Runtime) chargerSettingLocked(lpID string) string {
 	for _, cfg := range r.deps.Loadpoints.Configs() {
 		if cfg.ID != lpID {
 			continue
 		}
-		if cfg.Car == loadpoint.CarVisitors {
-			return nil, true
+		if cfg.Car == loadpoint.CarVisitors || r.carLocked(cfg.Car) != nil {
+			return cfg.Car
 		}
-		return r.carLocked(cfg.Car), false
+		return ""
 	}
-	return nil, false
+	return ""
 }
 
 // usualCarLocked is the car whose usual charger this is, when no other car
