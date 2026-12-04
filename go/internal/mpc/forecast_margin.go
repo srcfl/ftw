@@ -3,6 +3,7 @@ package mpc
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -155,7 +156,31 @@ func solveWithPointExportRoom(ctx context.Context, point, risk []Slot, p Params,
 	if ctx.Err() == nil && (err != nil || len(used) != len(point) || plan.Solver != nil && plan.Solver.Fallback) {
 		return solve(ctx, risk, p)
 	}
+	if err == nil {
+		exportSpillWithinLimits(&plan, risk, p)
+		used = risk
+	}
 	return plan, used, err
+}
+
+// The room limits are a planning device, not the grid's. Under the cautious
+// forecast, spill below the real limit is export.
+func exportSpillWithinLimits(plan *Plan, slots []Slot, p Params) {
+	plan.TotalCostOre = 0
+	for i := range plan.Actions {
+		a := &plan.Actions[i]
+		if limitW := slots[i].Limits.MaxExportW; a.PVSpillW > 0 && limitW > 0 {
+			moved := min(a.PVSpillW, max(0, limitW+a.GridW))
+			a.GridW -= moved
+			a.PVSpillW -= moved
+			if a.PVSpillW <= 0 {
+				a.PVSpillW = 0
+				a.Reason = strings.TrimSuffix(a.Reason, " · PV above export limit")
+			}
+			a.CostOre = reserveSlotCost(slots[i], p, *a)
+		}
+		plan.TotalCostOre += a.CostOre
+	}
 }
 
 // withPointExportRoom returns nil when no slot's limit changes.

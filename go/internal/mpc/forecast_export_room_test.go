@@ -2,7 +2,6 @@ package mpc
 
 import (
 	"context"
-	"math"
 	"testing"
 	"time"
 )
@@ -27,10 +26,11 @@ func exportRoomFixture(genW []float64) (point, risk []Slot, p Params) {
 
 // pointOverrunKWh is the energy above the export limit when the plan's
 // battery and car run as planned but PV arrives as the point forecast said.
+// Planned spill counts: on these sites nothing in Core cuts it.
 func pointOverrunKWh(point, used []Slot, plan Plan) float64 {
 	var kwh float64
 	for i, a := range plan.Actions {
-		gridW := a.GridW + point[i].PVW - used[i].PVW
+		gridW := a.GridW - a.PVSpillW + point[i].PVW - used[i].PVW
 		if over := -gridW - point[i].Limits.MaxExportW; over > 0 {
 			kwh += over * a.DurationHours() / 1000
 		}
@@ -74,13 +74,14 @@ func TestCautionKeepsBatteryRoomForThePointForecastPeak(t *testing.T) {
 	}
 }
 
-func TestCautionWithoutRoomWhenThePointPeakCannotFit(t *testing.T) {
+func TestCautionKeepsRoomWhenThePointPeakCannotFit(t *testing.T) {
 	// At 10.5 kW the point forecast leaves 9.5 kW, more than the 6 kW charger
-	// and 3 kW export can take; the cautious 8.9 kW fits. Room would make the
-	// cautious plan as impossible as the point one, so the plain caution
-	// solve decides, as it did before.
+	// and 3 kW export can take; the cautious 8.9 kW fits. The room solve
+	// spills against the lowered limit; under the real limit that spill is
+	// export, so the room plan stands and the point forecast overruns only
+	// by the 0.5 kWh no plan can avoid.
 	point, risk, p := exportRoomFixture([]float64{2000, 4000, 10500, 4000, 2000, 0, 0, 0, 0, 0})
-	plain, _, err := corePlanWithRecovery(context.Background(), risk, p)
+	plain, used, err := corePlanWithRecovery(context.Background(), risk, p)
 	if err != nil || plain.Solver == nil || plain.Solver.Fallback {
 		t.Fatalf("the plain cautious plan must be an optimised plan: %v %+v", err, plain.Solver)
 	}
@@ -93,11 +94,23 @@ func TestCautionWithoutRoomWhenThePointPeakCannotFit(t *testing.T) {
 		limits = append(limits, row)
 		return corePlanWithRecovery(ctx, inputs, p)
 	})
-	if len(limits) != 2 || limits[0][2] >= 3000 || limits[1][2] != 3000 {
-		t.Fatalf("want one solve with room and one without, got export limits %v", limits)
+	if len(limits) != 1 || limits[0][2] >= 3000 {
+		t.Fatalf("want one solve with room, got export limits %v", limits)
 	}
-	if choice.plan.Solver == nil || choice.plan.Solver.Fallback || math.Abs(choice.plan.TotalCostOre-plain.TotalCostOre) > 1e-6 {
-		t.Fatalf("the plan must be the plain cautious plan: %+v cost %.3f, want %.3f", choice.plan.Solver, choice.plan.TotalCostOre, plain.TotalCostOre)
+	if choice.plan.Solver == nil || choice.plan.Solver.Fallback {
+		t.Fatalf("room cost the optimised plan: %+v", choice.plan.Solver)
+	}
+	for i, s := range choice.slots {
+		if s.Limits != risk[i].Limits {
+			t.Fatalf("slot %d keeps the room's limits %+v, want the site's %+v", i, s.Limits, risk[i].Limits)
+		}
+		if a := choice.plan.Actions[i]; a.PVSpillW > 0 {
+			t.Fatalf("slot %d spills %.0f W of the cautious forecast, which fits", i, a.PVSpillW)
+		}
+	}
+	plainKWh, roomKWh := pointOverrunKWh(point, used, plain), pointOverrunKWh(point, choice.slots, choice.plan)
+	if roomKWh > .51 || roomKWh > plainKWh+.01 {
+		t.Fatalf("the point forecast overruns the room plan by %.2f kWh (plain caution %.2f, unavoidable 0.50)", roomKWh, plainKWh)
 	}
 }
 
