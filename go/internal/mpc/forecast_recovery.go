@@ -34,7 +34,7 @@ func sameForecast(a, b []Slot) bool {
 // A configured prior is an explicit degraded forecast, never a new physical
 // limit or a claim about measured demand. Keep qualified current house load.
 func priorForecast(base []Slot, loadW float64, currentMeasured bool) []Slot {
-	if !finite(loadW) || loadW < 0 {
+	if !houseLoad(loadW) {
 		return nil
 	}
 	out := append([]Slot(nil), base...)
@@ -69,20 +69,26 @@ func forecastRecoveryAttempts(planning, base []Slot, priorW float64, currentMeas
 	return attempts
 }
 
-// Non-finite or negative model load is missing data, not zero consumption.
-// Keep the raw values for diagnosis; use an independent numeric forecast.
+// houseLoad reports whether w can stand for a house's draw. A house always
+// draws something, so zero is missing data like NaN or a negative value.
+func houseLoad(w float64) bool {
+	return finite(w) && w > 0
+}
+
+// Missing model load is not zero consumption. Keep the raw values for
+// diagnosis; use an independent numeric forecast.
 func recoverInvalidForecastLoads(slots, legacy []Slot, priorW float64) ([]Slot, error) {
 	out := append([]Slot(nil), slots...)
 	count := 0
 	for i := range out {
-		if finite(out[i].LoadW) && out[i].LoadW >= 0 {
+		if houseLoad(out[i].LoadW) {
 			continue
 		}
 		replacement := priorW
-		if i < len(legacy) && finite(legacy[i].LoadW) && legacy[i].LoadW >= 0 {
+		if i < len(legacy) && houseLoad(legacy[i].LoadW) {
 			replacement = legacy[i].LoadW
 		}
-		if finite(replacement) && replacement >= 0 {
+		if houseLoad(replacement) {
 			out[i].LoadW = replacement
 			count++
 		}
@@ -91,6 +97,18 @@ func recoverInvalidForecastLoads(slots, legacy []Slot, priorW float64) ([]Slot, 
 		return out, fmt.Errorf("Rejected %d invalid load forecasts; using legacy forecasts or the configured load prior", count)
 	}
 	return out, nil
+}
+
+// houseLoadPrefix keeps the slots before the first one with no house load
+// left after recovery. Planning an empty house holds the battery idle while
+// the house imports.
+func houseLoadPrefix(slots []Slot) ([]Slot, error) {
+	for i := range slots {
+		if !houseLoad(slots[i].LoadW) {
+			return slots[:i], fmt.Errorf("No house load estimate from planning slot %d; an empty house cannot be planned", i)
+		}
+	}
+	return slots, nil
 }
 
 // Core keeps the point plan before optional caution or a degraded load prior.

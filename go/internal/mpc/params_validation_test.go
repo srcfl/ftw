@@ -629,12 +629,14 @@ func TestReplanSanitizesBadLoadInput(t *testing.T) {
 				ChargeEfficiency: 0.95, DischargeEfficiency: 0.95,
 			})
 			svc.Load = func(time.Time) float64 { return tc.load }
+			svc.BaseLoad = 400
 			plan := svc.Replan(context.Background())
 			if plan == nil || len(plan.Actions) == 0 {
 				t.Fatalf("sanitized load must still produce a plan, got %+v", plan)
 			}
-			if plan.Actions[0].LoadW != 0 {
-				t.Fatalf("bad load input must floor at 0 W, got %v", plan.Actions[0].LoadW)
+			// Bad load is missing data, not an empty house.
+			if plan.Actions[0].LoadW != 400 {
+				t.Fatalf("bad load input must use the configured prior, got %v W", plan.Actions[0].LoadW)
 			}
 		})
 	}
