@@ -223,6 +223,13 @@ type Params struct {
 	// (SlotGridCostOre), so savings accounting is unaffected. 0 disables.
 	MinArbitrageSpreadOreKwh float64
 
+	// BatteryWearOreKwh is the owner's wear price in öre per kWh the home
+	// battery discharges, in every mode. Both planners count it: the DP
+	// here, and Energyplan as each storage's cycle_cost_per_kwh. Like the
+	// spread it biases the decision only; Plan.CostOre stays the raw grid
+	// cost. 0 (default) = no wear cost.
+	BatteryWearOreKwh float64
+
 	// Loadpoint extends the DP state space with one EV charge point.
 	// Nil (default) keeps the battery-only optimization path. See
 	// LoadpointSpec for the state/action shape.
@@ -986,6 +993,12 @@ func OptimizeContext(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 							(p.Mode == ModeArbitrage || p.Mode == ModePassiveArbitrage) {
 							dischargeKWh := -battW * dtH / 1000.0
 							cost += p.MinArbitrageSpreadOreKwh * dischargeKWh
+						}
+						// Battery wear: the owner's price per kWh the
+						// battery delivers, in every mode, so a cycle must
+						// earn more than it wears. Virtual like the spread.
+						if p.BatteryWearOreKwh > 0 && battW < 0 {
+							cost += p.BatteryWearOreKwh * (-battW * dtH / 1000.0)
 						}
 
 						// Deadline slot: if this slot is the EV's

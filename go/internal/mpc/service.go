@@ -527,6 +527,7 @@ func (s *Service) UpdatePlannerScalars(p Params, baseLoad float64, horizon, inte
 	s.Defaults.PVChargeBonusOreKwh = p.PVChargeBonusOreKwh
 	s.Defaults.ExportOrePerKWh = p.ExportOrePerKWh
 	s.MinArbitrageSpreadOreKwh = p.MinArbitrageSpreadOreKwh
+	s.Defaults.BatteryWearOreKwh = max(0, p.BatteryWearOreKwh)
 	s.BaseLoad = baseLoad
 	if horizon > 0 {
 		s.Horizon = horizon
