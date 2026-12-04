@@ -167,8 +167,9 @@ Whatever you set:
 
 ### The four gates
 
-1. **Basic auth.** Required — an enabled server without a username and
-   password is refused at startup.
+1. **Password.** Required — an enabled server without a username and
+   password is refused at startup. A charger sends it in an HTTP Basic header,
+   or in the address when it has no field for it (see below).
 2. **Identity binding.** A charger listed under `ocpp.chargers` has a password
    of its own and must present it under its own name. This is what closes
    impersonation: without it, identity is client-chosen and shared, so a device
@@ -203,6 +204,26 @@ username and password, so adding one entry does not lock the others out. A
 charger you have not listed can still be impersonated by something holding the
 shared password — list the ones that matter.
 
+### Chargers with no password field
+
+Some chargers have a field for the backend URL and none for the password. Put
+the password in the address instead:
+
+```
+ws://<ftw-host>:8887/<password>/<identity>
+```
+
+Most chargers add their identity to the end of the URL themselves. On those,
+enter `ws://<ftw-host>:8887/<password>` and the charger dials the rest. A
+charger listed under `ocpp.chargers` must carry its own password; any other
+charger carries the shared one. From there FTW treats the charger exactly as
+one that sent a Basic header: the same identity, gates and pending quarantine.
+A charger that sends both must get both right.
+
+FTW never logs, stores or shows the password from the address. Use only
+letters, digits, `-`, `.`, `_` and `~` in a password that goes in an address;
+`/`, `?`, `#`, `%` and spaces break it.
+
 ### TLS
 
 ```yaml
@@ -215,7 +236,9 @@ ocpp:
 
 Chargers then dial `wss://` instead of `ws://`. Without it, basic auth over
 `ws://` sends the credential unencrypted and anyone who can sniff your LAN can
-read it.
+read it. A password in the address is no different: in clear text on `ws://`,
+encrypted on `wss://`, and a client certificate is still required when
+`client_ca_file` is set.
 
 `client_ca_file` additionally requires every charge point to present a
 certificate signed by that CA — OCPP 2.0.1 security profile 3 — and the
@@ -231,8 +254,9 @@ to tell the link was never encrypted.
 
 ## Pointing a charger at FTW
 
-The backend URL is always `ws://<ftw-host>:<port><path><identity>`. What differs
-is how you reach the charger to set it.
+The backend URL is `ws://<ftw-host>:<port><path><identity>`, or
+`ws://<ftw-host>:<port><path><password>/<identity>` for a charger with no
+password field. What differs is how you reach the charger to set it.
 
 **Reserve FTW's IP address first.** Chargers store the backend URL at
 commissioning time, and some also whitelist which addresses may talk to them —
@@ -272,6 +296,19 @@ Two traps worth knowing:
 
 For the full commissioning and factory-reset detail per model, see the bench
 guide in the device-drivers repository.
+
+### When a charger does not appear
+
+FTW logs each refused connection, at most once a minute per charger address:
+
+```
+WARN ocpp: charger connection refused remote=192.168.1.50:49152 reason="no password sent (HTTP Basic)" hint="a charger with no password field can dial ws://192.168.1.10:8887/<password>/<name>"
+```
+
+`remote` is the charger's address. `reason` names the fault: no password, a
+wrong one, an address with too many parts, a client certificate that names
+another charger, or an OCPP version the port does not speak. The line never
+quotes the address the charger dialled, because it may hold a password.
 
 ## Local simulation
 

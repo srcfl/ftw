@@ -218,12 +218,15 @@
 
     var port = status.port || 8887;
     var path = status.path || "/";
+    var base = 'ws://' + escHtml(host) + ':' + port + escHtml(path);
     html +=
       '<p style="color:var(--text-dim);font-size:0.8rem;margin:0 0 8px">' +
       'The OCPP server is <b>on</b>. A charger that speaks OCPP needs no driver — set its backend URL to ' +
-      '<code>ws://' + escHtml(host) + ':' + port + escHtml(path) + '&lt;charger-name&gt;</code>' +
+      '<code>' + base + '&lt;charger-name&gt;</code>' +
       (status.port_v201 ? ' (OCPP 2.0.1: port ' + status.port_v201 + ')' : '') +
-      ' and it appears below. The <code>&lt;charger-name&gt;</code> you choose is the id to pick ' +
+      ', with the username and password above. A charger with no password field takes ' +
+      '<code>' + base + '&lt;password&gt;/&lt;charger-name&gt;</code> instead. ' +
+      'Once connected it appears below. The <code>&lt;charger-name&gt;</code> you choose is the id to pick ' +
       'as the charger driver when adding it as a charger binding on this tab. Until a charger entry ' +
       'names it, a charge point is <b>pending</b>: visible here, but FTW ignores its data and never ' +
       'commands it.' +

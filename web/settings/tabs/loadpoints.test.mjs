@@ -151,6 +151,17 @@ describe("OCPP section", () => {
     assert.match(html, /No OCPP charger has connected yet/);
   });
 
+  it("shows both address forms, with a placeholder and never the stored password", () => {
+    const html = ocppSection(
+      { enabled: true, port: 8887, path: "/", chargers: [] },
+      "ftw.lan", escHtml, [],
+      { ocpp: { enabled: true, username: "ftw", password: "the-real-secret" } },
+    );
+    assert.match(html, /<code>ws:\/\/ftw\.lan:8887\/&lt;charger-name&gt;<\/code>/);
+    assert.match(html, /no password field takes <code>ws:\/\/ftw\.lan:8887\/&lt;password&gt;\/&lt;charger-name&gt;<\/code>/);
+    assert.doesNotMatch(html, /the-real-secret/);
+  });
+
   it("marks an unadopted charger as pending and explains the quarantine", () => {
     const html = ocppSection({
       enabled: true, port: 8887, path: "/",
