@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.177.0
+
+### Minor Changes
+
+- b46741b: Settings → Planner has a Battery wear field: what each kWh the battery delivers costs you in wear, in öre (or your currency's minor unit) per kWh. Both planners count it in every mode, so the battery cycles only when a cycle earns more than it wears. It defaults to 0, which keeps today's plans. Savings figures stay on real prices. Energyplan receives it as each battery's `cycle_cost_per_kwh`; the YAML key is `planner.battery_wear_ore_kwh`.
+- 51c8e8c: Settings → Chargers has a Car choice for each charger: Any car, one of your cars, or Visitors. A charger set to a car names that car at plug-in when neither the charger nor the car says otherwise, and never guesses another car; if that car is away, FTW asks. A charger set to Visitors charges a visitor without asking which car it is, unless a tag or the car itself says otherwise.
+- 3cca3c6: FTW now says when a device's MQTT broker is not connected. After 30 seconds down, the device shows degraded with the reason, for example "MQTT broker 192.168.1.50:1883: not authorised", and the overview names it, even while its other protocol keeps reading (a CTEK charger on Modbus + MQTT). The reasons are "not authorised", "connection refused", "unreachable", "address not found" and "connection lost". It clears when the broker is back. Freshness is unchanged: readings that arrive still count as live. The help report and `/api/health` count it too.
+- c1d9d6f: An OCPP charger with no password field can now carry the password in its address: `ws://<box>:8887/<password>/<charger-name>`. FTW checks it like a Basic-auth password and never logs or shows it. FTW also logs every refused charger connection with the reason, at most once a minute per charger, so a charger that never appears leaves a trace.
+
+### Patch Changes
+
+- 1510d55: The plan's saved diagnosis now keeps PV spill and each slot's grid limits. A plan restored after a restart shows where surplus PV went, and analysis can check it against the export limit.
+- 920017a: Forecast caution no longer fills the battery too early before a solar peak above the export limit. The cautious plan now keeps the battery room the full forecast needs, so less solar is curtailed at the limit.
+- 25dcfdc: The grid tariff warning in Settings → Price now appears below 26 öre/kWh, the lowest Swedish energy tax (26.4 öre excl. VAT in the northern municipalities with the reduced rate), instead of below 60 öre. A northern household with no transfer fee per kWh pays about 30 öre on top of spot and no longer sees a warning for a correct number. The field's help now says what it holds: the transfer fee, energy tax and the retailer's mark-up, excluding VAT.
+- 5c27ec2: Adding a CTEK Chargestorm with the Modbus + MQTT driver in the setup guide now fills both hosts from the one address you give, since the charger runs its own broker. Before, the MQTT host stayed empty and the connection test said "mqtt host: missing host". Settings → Devices now describes the MQTT host as the device itself or the broker it publishes to.
+- 42a787b: A solar peak larger than the battery can take plus the export limit no longer stops the plan before the peak. On a site where FTW cannot curtail solar, Core's planner now charges the battery as hard as it can, holds export at the limit and marks the rest as solar the inverter must cut ("PV above export limit"). It keeps the battery room for that peak whenever it can, even when a negative price would pay to fill it early or a wear price is set, and forecast caution keeps that room too. Energyplan still reports such a day as infeasible, so the plan comes from Core's planner until Energyplan learns the same.
+- 7d43d6b: A car with a departure goal no longer cuts the plan short on a day when the solar peak is larger than the battery can take plus the export limit. Core's reserve plan, which it uses for a car with a goal and when price optimisation fails, now charges the battery as hard as it can, holds export at the limit and marks the rest as solar the inverter must cut ("PV above export limit"), as Core's main planner does. Before, it published a plan that ended before the peak.
+
 ## 0.176.0
 
 ### Minor Changes
