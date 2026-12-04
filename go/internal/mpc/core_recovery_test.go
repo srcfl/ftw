@@ -57,6 +57,11 @@ func TestCoreReservePreparesBatteryForFuturePeaks(t *testing.T) {
 func TestCoreRecoveryKeepsSafePrefixBeforeImpossibleForecast(t *testing.T) {
 	for _, ev := range []bool{false, true} {
 		for _, peak := range []string{"import", "export"} {
+			if peak == "export" && !ev {
+				// Core DP spills PV past the battery and the export limit
+				// (pv_spill_test.go). The reserve builder still stops.
+				continue
+			}
 			t.Run(peak+map[bool]string{true: "/ev", false: "/battery"}[ev], func(t *testing.T) {
 				slots, p := recoveryFixture()
 				if !ev {
