@@ -107,6 +107,35 @@ func TestCoreKeepsBatteryRoomForAPVPeakAtNegativePrices(t *testing.T) {
 	}
 }
 
+// A full battery before a peak should serve the house first, even when the
+// owner's wear price is higher than anything the energy is worth: spill past
+// the limit is not a price the plan may weigh against wear.
+func TestCoreDischargesForPVPeakRoomDespiteTheWearPrice(t *testing.T) {
+	slots, p := spillFixture([]float64{0, 0, 0, 12000, 12000, 0})
+	for i := range slots {
+		slots[i].PriceOre, slots[i].SpotOre = 20, 5
+	}
+	p.InitialSoC = p.SoCMax
+	spill := func(wearOreKwh float64) float64 {
+		q := p
+		q.BatteryWearOreKwh = wearOreKwh
+		plan, err := OptimizeContext(context.Background(), slots, q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(plan.Actions) != len(slots) {
+			t.Fatalf("wear %.0f: plan covers %d of %d slots", wearOreKwh, len(plan.Actions), len(slots))
+		}
+		if err := ValidatePlan(slots, q, &plan); err != nil {
+			t.Fatalf("wear %.0f: %v", wearOreKwh, err)
+		}
+		return planSpillKWh(plan)
+	}
+	if free, worn := spill(0), spill(1000); worn > free+.25 {
+		t.Fatalf("wear price 1000 öre/kWh: plan spills %.2f kWh; %.2f kWh without wear", worn, free)
+	}
+}
+
 func TestValidatePlanAcceptsSpillOnlyWhileTheBatteryTakesAllItCan(t *testing.T) {
 	slots, p := spillFixture([]float64{16000})
 	action := func(batteryW, gridW, spillW float64) Plan {

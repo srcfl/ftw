@@ -22,9 +22,10 @@ func (l PowerLimits) spillW(gridW float64) float64 {
 }
 
 // spillPenaltyOreKwh puts a kWh of spill above anything the horizon's
-// prices, credits and bonuses can pay for one. The DP then keeps battery
-// room for a PV peak whenever any plan can, even when a negative price
-// would pay it to fill the battery early, and spills only the rest.
+// prices, credits, bonuses and wear price can pay for one. The DP then keeps
+// battery room for a PV peak whenever any plan can, even when a negative
+// price would pay it to fill the battery early or the wear price would keep
+// it from discharging first, and spills only the rest.
 func spillPenaltyOreKwh(slots []Slot, p Params) float64 {
 	price := 0.0
 	for _, s := range slots {
@@ -33,7 +34,8 @@ func spillPenaltyOreKwh(slots []Slot, p Params) float64 {
 	// House import costs up to three times its price in the self-consumption
 	// modes (strictSCBiasOre). A kWh of room moves at most 1/η² kWh elsewhere,
 	// which the factor 2 covers for any efficiency above 0.71.
-	credits := math.Abs(p.TerminalSoCPrice) + math.Abs(p.PVChargeBonusOreKwh) + math.Abs(p.MinArbitrageSpreadOreKwh)
+	credits := math.Abs(p.TerminalSoCPrice) + math.Abs(p.PVChargeBonusOreKwh) +
+		math.Abs(p.MinArbitrageSpreadOreKwh) + math.Abs(p.BatteryWearOreKwh)
 	return 2*(3*price+credits) + 1
 }
 
