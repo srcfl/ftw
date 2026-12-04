@@ -89,6 +89,30 @@ func TestCorePlansThroughAPVPeakBeyondBatteryAndExportLimit(t *testing.T) {
 	}
 }
 
+// A car with a departure goal sends Core straight to the reserve builder.
+// Before the fix it called the peak infeasible and published a plan that
+// ended before it.
+func TestCoreReservePlansThroughAPVPeakForACarWithAGoal(t *testing.T) {
+	slots, p := spillFixture(heddanPeakW)
+	p.Loadpoint = &LoadpointSpec{ID: "car", CapacityWh: 60000, InitialSoC: .5, SoCMax: 1, Levels: 11,
+		PluggedIn: true, TargetSoC: .8, TargetSlotIdx: 8, MinChargeW: 4140, MaxChargeW: 11040,
+		AllowedStepsW: []float64{0, 4140, 7360, 11040}, ChargeEfficiency: .9, NoBatteryToEV: true}
+	for _, mode := range []Mode{ModeSelfConsumption, ModePassiveArbitrage, ModeArbitrage} {
+		p.Mode = mode
+		plan, used, err := corePlanWithRecovery(context.Background(), slots, p)
+		if err != nil {
+			t.Fatalf("%s: %v", mode, err)
+		}
+		if len(used) != len(slots) || plan.Solver == nil || plan.Solver.Fallback {
+			t.Fatalf("%s: plan stops at slot %d of %d: %+v", mode, len(used), len(slots), plan.Solver)
+		}
+		checkSpillPlan(t, slots, p, plan)
+		if missing := plan.LoadpointShortfallWh["car"]; missing > 0 {
+			t.Fatalf("%s: car misses its goal by %.0f Wh", mode, missing)
+		}
+	}
+}
+
 // A negative export price pays the battery to fill in the morning. The plan
 // still keeps room for the peak, since that spill would go past the limit on
 // a site whose inverter does not cut it.
