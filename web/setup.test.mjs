@@ -83,6 +83,34 @@ describe("new devices — the driver block Settings and the guide both add", () 
     assert.deepEqual(plain(driver.capabilities.modbus), { host: "192.168.1.9", port: 1502, unit_id: 1 });
   });
 
+  it("fills the MQTT host from the one address when a driver has Modbus and MQTT", () => {
+    // CTEK hybrid: the charger runs the broker it publishes to. Without this
+    // the MQTT host stays empty and the test says "mqtt host: missing host".
+    const flow = deviceFlow();
+    const ctek = { id: "ctek_hybrid", path: "drivers/ctek_hybrid.lua", protocols: ["modbus", "mqtt"],
+      capabilities: ["ev"], connection_defaults: { port: 502, unit_id: 1 } };
+    const driver = flow.newDriver(ctek);
+    assert.equal(flow.addressKind(driver), "modbus", "one address field, asked as Modbus");
+    flow.setAddress(driver, ctek, { host: "192.168.1.190" });
+    assert.deepEqual(plain(driver.capabilities), {
+      mqtt: { host: "192.168.1.190", port: 1883 },
+      modbus: { host: "192.168.1.190", port: 502, unit_id: 1 },
+    });
+    flow.setAddress(driver, ctek, { host: "192.168.1.191", port: "5020" });
+    assert.equal(driver.capabilities.mqtt.host, "192.168.1.191", "a changed address moves both");
+    assert.equal(driver.capabilities.mqtt.port, 1883, "the Modbus port is not the broker's");
+    assert.equal(driver.capabilities.modbus.port, 5020);
+    driver.capabilities.mqtt.host = "192.168.1.50";
+    flow.setAddress(driver, ctek, { host: "192.168.1.192" });
+    assert.equal(driver.capabilities.mqtt.host, "192.168.1.50", "the owner's own broker stays");
+    assert.equal(driver.capabilities.modbus.host, "192.168.1.192");
+  });
+
+  it("names the device itself or the broker it publishes to in the MQTT host help", () => {
+    assert.match(DEVICES_JS, /the device itself, or the broker it publishes to/);
+    assert.doesNotMatch(DEVICES_JS, /e\.g\. the Ferroamp EnergyHub/);
+  });
+
   it("says reads only for a read-only driver with a battery or solar, never a guess", () => {
     const flow = deviceFlow();
     assert.equal(flow.readsOnly({ read_only: true, capabilities: ["meter", "pv", "battery"] }), true, "Huawei");

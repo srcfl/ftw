@@ -1098,7 +1098,7 @@
         if (mqtt) {
           html += '<fieldset><legend>MQTT</legend>' +
             '<div class="field-row"><div>' +
-            '<label>Host ' + help('IP or hostname of the MQTT broker exposing the device data (e.g. the Ferroamp EnergyHub).') + '</label>' +
+            '<label>Host ' + help('IP or hostname of the MQTT broker: the device itself, or the broker it publishes to.') + '</label>' +
             '<input type="text" data-path="drivers.' + idx + '.capabilities.mqtt.host" value="' + escHtml(mqtt.host) + '">' +
             '</div><div>' +
             '<label>Port</label><input type="number" data-path="drivers.' + idx + '.capabilities.mqtt.port" value="' + (mqtt.port || 1883) + '">' +

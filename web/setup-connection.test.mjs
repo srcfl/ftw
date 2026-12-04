@@ -267,7 +267,9 @@ const EASEE = { id: 'easee_cloud', name: 'Easee Cloud', manufacturer: 'Easee', f
   config_secrets: ['password'] };
 const SOLAREDGE_PV = { id: 'solaredge_pv', name: 'SolarEdge PV', manufacturer: 'SolarEdge', filename: 'solaredge_pv.lua',
   path: 'drivers/solaredge_pv.lua', protocols: ['modbus'], capabilities: ['pv', 'pv-curtail'], connection_defaults: { port: 502, unit_id: 1 } };
-const CATALOG = [SUNGROW, HUAWEI, SDM630, ZAP, EASEE, SOLAREDGE_PV];
+const CTEK_HYBRID = { id: 'ctek_hybrid', name: 'CTEK Chargestorm (Modbus + MQTT)', manufacturer: 'CTEK', filename: 'ctek_hybrid.lua',
+  path: 'drivers/ctek_hybrid.lua', protocols: ['modbus', 'mqtt'], capabilities: ['ev'], connection_defaults: { port: 502, unit_id: 1 } };
+const CATALOG = [SUNGROW, HUAWEI, SDM630, ZAP, EASEE, SOLAREDGE_PV, CTEK_HYBRID];
 const flush = async () => { for (let i = 0; i < 6; i++) await settled(); };
 const tags = card => card.children.find(c => c.className === 'drv-catalog-tags').children.map(t => t.textContent);
 
@@ -326,6 +328,18 @@ describe('setup devices — one flow with Settings', () => {
     const [driver] = rig.posted().drivers;
     assert.deepEqual(driver, { name: 'sungrow', lua: 'drivers/sungrow.lua', is_site_meter: true, battery_capacity_wh: 9600,
       capabilities: { modbus: { host: '192.168.1.20', port: 502, unit_id: 1 } } });
+  });
+
+  it('tests a Modbus and MQTT charger at the one address it was given', async () => {
+    const rig = await devicesStep({ '/api/drivers/test': { ok: true, readings: [] } });
+    rig.card('ctek_hybrid').click();
+    assert.equal(rig.elements['dev-port'].value, '502');
+    rig.elements['dev-host'].value = '192.168.1.190';
+    rig.sandbox.addDevice();
+    await flush();
+    const both = { mqtt: { host: '192.168.1.190', port: 1883 }, modbus: { host: '192.168.1.190', port: 502, unit_id: 1 } };
+    assert.deepEqual(rig.tests()[0].capabilities, both, 'the test reaches the broker on the charger');
+    assert.match(rig.elements['device-list'].text(), /CTEK|ctek/);
   });
 
   it('keeps a device that does not answer out, with the hint, until Add anyway', async () => {

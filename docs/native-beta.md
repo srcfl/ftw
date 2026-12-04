@@ -99,7 +99,9 @@ running Core; inspect containers and their restart rules. A service called
   package and the command that adds it, for example
   `sudo apt update && sudo apt install -y tar`.
 - FTW needs no MQTT broker of its own. Ferroamp and CTEK equipment runs
-  one itself, and FTW connects to it. Pixii and Heishamon publish to a
+  one itself, and FTW connects to it. CTEK can also publish to your own
+  broker; then FTW's MQTT host is that broker and its Modbus host stays the
+  charger. Pixii and Heishamon publish to a
   broker you choose: use the one in Home Assistant, or
   [install Mosquitto](#an-mqtt-broker).
 - FTW controls the battery and charger you configure. Keep the equipment's

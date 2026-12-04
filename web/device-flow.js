@@ -231,7 +231,8 @@
   }
 
   // What the owner fills in for this driver: 'modbus' or 'mqtt' (an
-  // address and a port), 'host' (an address in config.host), 'account'
+  // address and a port; a driver with both asks as 'modbus' and the address
+  // fills both, see setAddress), 'host' (an address in config.host), 'account'
   // (email, password and which charger), or '' when the device needs a step
   // only Settings has, such as a sign-in at the maker's site.
   function addressKind(driver) {
@@ -254,6 +255,10 @@
     var host = String(addr.host || '').trim();
     var port = parseInt(addr.port, 10) || parseInt(defaults.port, 10) || 0;
     if (cap.modbus) {
+      // A driver with both (CTEK hybrid) reads MQTT from the broker the
+      // device itself runs, so the one address fills both. The port is
+      // Modbus's; MQTT keeps its own. A broker set apart stays.
+      if (cap.mqtt && (!cap.mqtt.host || cap.mqtt.host === cap.modbus.host)) cap.mqtt.host = host;
       cap.modbus.host = host;
       cap.modbus.port = port || 502;
       var unit = parseInt(addr.unitId, 10);
