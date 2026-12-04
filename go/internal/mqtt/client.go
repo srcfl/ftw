@@ -118,25 +118,8 @@ func DialWithOptions(host string, port int, username, password, clientID string,
 		SetAutoReconnect(true).
 		SetConnectRetry(true).
 		SetConnectRetryInterval(5 * time.Second).
-		SetOnConnectHandler(func(c paho.Client) {
-			cap.linkUp(c)
-			cap.replaySubscriptions(c, clientID)
-		}).
-		// With ConnectRetry, Connect never returns a refused or unreachable
-		// broker as an error: paho retries it quietly. Every failed attempt,
-		// first or after a loss, still comes through here, with its reason.
-		SetConnectionNotificationHandler(func(c paho.Client, n paho.ConnectionNotification) {
-			switch n := n.(type) {
-			case paho.ConnectionNotificationFailed:
-				cap.setLink(false, linkReason(n.Reason))
-			case paho.ConnectionNotificationLost:
-				// Delivered on its own goroutine; a reconnect may already
-				// have won.
-				if !c.IsConnectionOpen() {
-					cap.setLink(false, "connection lost")
-				}
-			}
-		}).
+		SetOnConnectHandler(cap.onConnect).
+		SetConnectionNotificationHandler(cap.onConnectionEvent).
 		SetDefaultPublishHandler(func(_ paho.Client, m paho.Message) {
 			cap.enqueue(drivers.MQTTMessage{
 				Topic:   m.Topic(),
@@ -191,20 +174,52 @@ func (c *Capability) WatchLink(fn func(drivers.MQTTLink)) {
 	}
 }
 
-// linkUp records a connection paho reports open. OnConnect runs on its own
-// goroutine, so a loss may already have followed it.
-func (c *Capability) linkUp(client paho.Client) {
-	if client.IsConnectionOpen() {
-		c.setLink(true, "")
+// onConnect runs on a goroutine of its own after every connect and
+// reconnect.
+func (c *Capability) onConnect(client paho.Client) {
+	c.syncLink(client, "connection lost")
+	c.replaySubscriptions(client, c.clientID)
+}
+
+// onConnectionEvent follows the link between connects. With ConnectRetry,
+// Connect never returns a refused or unreachable broker as an error: paho
+// retries it quietly. Every failed attempt, first or after a loss, still
+// comes through here, with its reason.
+func (c *Capability) onConnectionEvent(client paho.Client, n paho.ConnectionNotification) {
+	switch n := n.(type) {
+	case paho.ConnectionNotificationFailed:
+		c.syncLink(client, linkReason(n.Reason))
+	case paho.ConnectionNotificationLost:
+		c.syncLink(client, "connection lost")
 	}
 }
 
-// setLink records the link and tells the watcher when it changed. Since
-// moves only when the link comes up or goes down; a new reason for a link
-// that stays down keeps the time it went down.
-func (c *Capability) setLink(connected bool, reason string) {
+// syncLink records the link as the client has it now: up if paho reports
+// the connection open, else down for reason, the event's own word.
+//
+// paho runs OnConnect and the loss notification on goroutines of their own,
+// so a handler can run after the state it was sent for has passed. Reading
+// the state and recording it in one step under linkMu makes the last
+// handler to run write the real state, and paho starts a handler after
+// every change into or out of connected, so none is missed. That is why
+// nothing re-reads the link on each poll. IsConnectionOpen only takes
+// paho's status lock, which paho never holds while it calls a handler, so
+// it cannot call back into the cap.
+func (c *Capability) syncLink(client paho.Client, reason string) {
 	c.linkMu.Lock()
 	defer c.linkMu.Unlock()
+	if client.IsConnectionOpen() {
+		c.setLinkLocked(true, "")
+	} else {
+		c.setLinkLocked(false, reason)
+	}
+}
+
+// setLinkLocked records the link and tells the watcher when it changed.
+// Since moves only when the link comes up or goes down; a new reason for a
+// link that stays down keeps the time it went down. The caller holds
+// linkMu.
+func (c *Capability) setLinkLocked(connected bool, reason string) {
 	if c.closed {
 		return
 	}

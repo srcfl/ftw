@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	paho "github.com/eclipse/paho.mqtt.golang"
 	"github.com/eclipse/paho.mqtt.golang/packets"
 	mqttserver "github.com/mochi-mqtt/server/v2"
 	"github.com/mochi-mqtt/server/v2/hooks/auth"
@@ -200,32 +201,118 @@ func TestLinkFollowsABrokerThatGoesAndComesBack(t *testing.T) {
 	}
 }
 
+// linkClient is a paho client whose connection state the test sets. Once,
+// right after a handler has read that state, it runs between: the place to
+// slip in what paho does next on its other goroutines.
+type linkClient struct {
+	fakeClient
+	stateMu sync.Mutex
+	open    bool
+	between func()
+}
+
+func (l *linkClient) IsConnectionOpen() bool {
+	l.stateMu.Lock()
+	open, between := l.open, l.between
+	l.between = nil
+	l.stateMu.Unlock()
+	if between != nil {
+		between()
+	}
+	return open
+}
+
+func (l *linkClient) setOpen(open bool) {
+	l.stateMu.Lock()
+	l.open = open
+	l.stateMu.Unlock()
+}
+
+// paho starts OnConnect and the loss notification on goroutines of their
+// own, so one handler can run between the other's check of the connection
+// and its write. Whatever order they run in, the link must end as the
+// connection is.
+func TestLinkEndsAsTheConnectionIs(t *testing.T) {
+	lost := paho.ConnectionNotificationLost{Reason: io.EOF}
+	for _, tc := range []struct {
+		name     string
+		openAt   bool // the connection when the first handler checks it
+		first    func(*Capability, paho.Client)
+		second   func(*Capability, paho.Client)
+		wantLink func(drivers.MQTTLink) bool
+	}{
+		{
+			// The loss handler sees the link down, paho reconnects and
+			// OnConnect runs, then the loss handler writes.
+			name:     "loss then reconnect",
+			openAt:   false,
+			first:    func(c *Capability, cl paho.Client) { c.onConnectionEvent(cl, lost) },
+			second:   func(c *Capability, cl paho.Client) { c.onConnect(cl) },
+			wantLink: up,
+		},
+		{
+			// OnConnect sees the link up, it drops and the loss handler
+			// runs, then OnConnect writes.
+			name:     "connect then loss",
+			openAt:   true,
+			first:    func(c *Capability, cl paho.Client) { c.onConnect(cl) },
+			second:   func(c *Capability, cl paho.Client) { c.onConnectionEvent(cl, lost) },
+			wantLink: down("connection lost"),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cl := &linkClient{open: tc.openAt}
+			c := &Capability{client: cl, subs: map[string]struct{}{}, link: drivers.MQTTLink{Broker: "b:1883", Connected: !tc.openAt}}
+			var wg sync.WaitGroup
+			cl.between = func() {
+				cl.setOpen(!tc.openAt)
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					tc.second(c, cl)
+				}()
+				// Long enough for the second handler to finish, unless it
+				// waits for the first.
+				time.Sleep(50 * time.Millisecond)
+			}
+			tc.first(c, cl)
+			wg.Wait()
+			if got := c.Link(); !tc.wantLink(got) || got.Connected != cl.IsConnectionOpen() {
+				t.Errorf("link = %+v, connection open = %v", got, cl.IsConnectionOpen())
+			}
+		})
+	}
+}
+
 // Close is the end of the driver's generation: a late paho event must not
 // reach the store, where a new generation may already live under the name.
 func TestCloseStopsTheWatcher(t *testing.T) {
-	c := &Capability{client: &fakeClient{}, subs: map[string]struct{}{}, link: drivers.MQTTLink{Broker: "b:1883"}}
+	cl := &linkClient{}
+	c := &Capability{client: cl, subs: map[string]struct{}{}, link: drivers.MQTTLink{Broker: "b:1883"}}
 	var log linkLog
 	c.WatchLink(log.add)
-	c.setLink(false, "connection refused")
+	c.onConnectionEvent(cl, paho.ConnectionNotificationFailed{Reason: packets.ErrorRefusedServerUnavailable})
 	if !log.saw(down("connection refused")) {
 		t.Fatalf("watcher missed a change: %+v", log.links)
 	}
 	if err := c.Close(); err != nil {
 		t.Fatal(err)
 	}
-	c.setLink(true, "")
+	cl.setOpen(true)
+	c.onConnect(cl)
 	c.WatchLink(log.add)
 	if log.saw(up) {
 		t.Errorf("a closed cap still reported: %+v", log.links)
 	}
 }
 
-func TestSetLinkKeepsTheTimeTheLinkWentDown(t *testing.T) {
-	c := &Capability{subs: map[string]struct{}{}, link: drivers.MQTTLink{Broker: "b:1883", Connected: true}}
-	c.setLink(false, "connection lost")
+func TestALinkThatStaysDownKeepsTheTimeItWentDown(t *testing.T) {
+	cl := &linkClient{}
+	c := &Capability{client: cl, subs: map[string]struct{}{}, link: drivers.MQTTLink{Broker: "b:1883", Connected: true}}
+	c.onConnectionEvent(cl, paho.ConnectionNotificationLost{Reason: io.EOF})
 	lost := c.Link().Since
 	time.Sleep(5 * time.Millisecond)
-	c.setLink(false, "connection refused")
+	c.onConnectionEvent(cl, paho.ConnectionNotificationFailed{Reason: packets.ErrorRefusedServerUnavailable})
 	if got := c.Link(); got.Since != lost || got.Reason != "connection refused" {
 		t.Errorf("link = %+v, want reason refused since the loss at %v", got, lost)
 	}
