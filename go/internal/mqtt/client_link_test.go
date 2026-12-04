@@ -28,9 +28,10 @@ func (f *fakeClient) Disconnect(uint) {}
 // will not answer.
 func shortDial(t *testing.T) {
 	t.Helper()
-	prev := connectWait
+	prevWait, prevReconnect := connectWait, maxReconnect
 	connectWait = 300 * time.Millisecond
-	t.Cleanup(func() { connectWait = prev })
+	maxReconnect = 500 * time.Millisecond
+	t.Cleanup(func() { connectWait, maxReconnect = prevWait, prevReconnect })
 }
 
 // freePort returns a local port nothing listens on.

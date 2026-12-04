@@ -69,6 +69,13 @@ type Capability struct {
 // shorten it.
 var connectWait = 10 * time.Second
 
+// maxReconnect caps paho's backoff after a lost connection (1, 2, 4 s …).
+// paho's own cap is 10 minutes, which would keep a device on its fallback
+// and the overview showing a problem for that long after a local broker
+// restarts. One attempt a minute costs a local broker nothing. Tests
+// shorten it.
+var maxReconnect = time.Minute
+
 // Dial connects to an MQTT broker and returns a Capability.
 //
 // On reconnect (paho's auto-reconnect), the broker has no record of the
@@ -118,6 +125,7 @@ func DialWithOptions(host string, port int, username, password, clientID string,
 		SetAutoReconnect(true).
 		SetConnectRetry(true).
 		SetConnectRetryInterval(5 * time.Second).
+		SetMaxReconnectInterval(maxReconnect).
 		SetOnConnectHandler(cap.onConnect).
 		SetConnectionNotificationHandler(cap.onConnectionEvent).
 		SetDefaultPublishHandler(func(_ paho.Client, m paho.Message) {
