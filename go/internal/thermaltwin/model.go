@@ -160,6 +160,12 @@ type Twin struct {
 	lastJudged bool
 }
 
+// LastEval returns the signed error of the stretch closed by the most recent
+// Observe call, and whether a stretch was judged on that window.
+func (t *Twin) LastEval() (errK float64, ok bool) {
+	return t.lastErrK, t.lastJudged
+}
+
 // New returns a twin at its prior: τ = 50 h, 20 kWh/K, no unexplained gain.
 // The covariance is wide, so a week of data outweighs the prior.
 func New() *Twin {

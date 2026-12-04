@@ -372,3 +372,93 @@ func TestServiceFlowTempAndPhantomLimitGuard(t *testing.T) {
 		t.Errorf("phantom-limited floor: skipped=%d, samples=%d, want >=8 skipped and 0 learned", stFloor.Candidate.Skipped, stFloor.Candidate.Samples)
 	}
 }
+
+func TestAfterOffAllowsTinyRelayBlipButRejectsRealHeat(t *testing.T) {
+	run := func(off []float64) int64 {
+		lag := NewLaggedFor("z/room", EmitterElectricFloor)
+		temp := 25.0
+		// 12 warm windows (6h) followed by 6 off windows
+		for i := 0; i < 12; i++ {
+			lag.Observe(Sample{TInStartC: temp, TInEndC: temp, TOutC: 21, PowerKW: 0.6, Contiguous: i > 0}, [3]float64{}, 0.3, i >= 5)
+		}
+		for _, p := range off {
+			next := temp - 0.15
+			lag.Observe(Sample{TInStartC: temp, TInEndC: next, TOutC: 21, PowerKW: p, Contiguous: true}, [3]float64{}, 0.3, true)
+			temp = next
+		}
+		return lag.AfterOff.Evaluations
+	}
+	// A 1-min relay blip (0.036 kW) inside an otherwise zero stretch (mean 0.006 kW) counts.
+	if got := run([]float64{0, 0, 0.036, 0, 0, 0}); got != 1 {
+		t.Errorf("1-min interior blip: after-off evals = %d, want 1", got)
+	}
+	// A small 3-min edge tail (0.08 kW) on window 0 with 5 zero windows (mean 0.013 kW) counts.
+	if got := run([]float64{0.08, 0, 0, 0, 0, 0}); got != 1 {
+		t.Errorf("small edge tail: after-off evals = %d, want 1", got)
+	}
+	// A real heating pulse (0.20 kW) inside the stretch must not count.
+	if got := run([]float64{0, 0, 0.20, 0, 0, 0}); got != 0 {
+		t.Errorf("real heating burst: after-off evals = %d, want 0", got)
+	}
+}
+
+func TestWarmMissThresholdFollowsEmitter(t *testing.T) {
+	// A 0.6 K cold miss counts against a hydronic house (0.5 K limit) but not an electric floor (0.75 K limit).
+	floor := NewLaggedFor("z/room", EmitterElectricFloor)
+	floor.All.add(0.6, 0.7, 0.8, true, floor.profile().warmMissK)
+	if floor.All.WarmMissShare != 0 {
+		t.Errorf("electric_floor 0.6 K miss: share = %v, want 0", floor.All.WarmMissShare)
+	}
+	floor.All.add(0.8, 0.9, 0.8, true, floor.profile().warmMissK)
+	if floor.All.WarmMissShare != 0.5 {
+		t.Errorf("electric_floor 0.8 K miss: share = %v, want 0.5", floor.All.WarmMissShare)
+	}
+	house := NewLaggedFor("", EmitterHydronic)
+	house.Long.add(0.6, 0.7, 0.8, true, house.profile().warmMissK)
+	if house.Long.WarmMissShare != 1 {
+		t.Errorf("hydronic 0.6 K miss: share = %v, want 1", house.Long.WarmMissShare)
+	}
+}
+
+func TestLongWarmupSkipsFirstDayColdStart(t *testing.T) {
+	run := func(n int) int64 {
+		twin, lag := NewFor(""), NewLaggedFor("", EmitterHydronic)
+		slowHouse(n, feedBoth(twin, lag))
+		return lag.Long.Evaluations
+	}
+	need := lagWindows + longWarmupSamples + longHorizonWindows
+	if got := run(need - 1); got != 0 {
+		t.Errorf("before warmup + 12h elapsed: long evaluations = %d, want 0", got)
+	}
+	if got := run(need); got != 1 {
+		t.Errorf("after warmup + 12h elapsed: long evaluations = %d, want 1", got)
+	}
+}
+
+func TestForecastKeepsTrustHysteresisUntilDrifting(t *testing.T) {
+	lag := NewLaggedFor("", EmitterHydronic)
+	lag.History = make([]float64, lagWindows)
+	lag.Samples = minSamplesForTrust
+	lag.Long = LaggedScore{
+		Evaluations:     minEvaluationsForTrust,
+		MAEK:            0.19,
+		PersistenceMAEK: 0.25, // skill 0.76 <= 0.80
+		HeatVariedShare: 0.5,
+	}
+	if lag.Status() != StatusTrusted || lag.Forecast(time.Now()) == nil {
+		t.Fatalf("expected trusted + non-nil Forecast at skill 0.76")
+	}
+	// Inside hysteresis band (0.80 < skill <= 0.90): Status stays trusted, Forecast must agree.
+	lag.Long.MAEK = 0.21 // skill 0.84
+	if lag.Status() != StatusTrusted {
+		t.Fatalf("expected trusted inside hysteresis band, got %s", lag.Status())
+	}
+	if lag.Forecast(time.Now()) == nil {
+		t.Errorf("Forecast returned nil while Status is still trusted inside hysteresis band")
+	}
+	// Past driftSkill (0.90): Status becomes drifting and Forecast returns nil.
+	lag.Long.MAEK = 0.24 // skill 0.96
+	if lag.Status() != StatusDrifting || lag.Forecast(time.Now()) != nil {
+		t.Errorf("expected drifting + nil Forecast at skill 0.96, got status=%s", lag.Status())
+	}
+}

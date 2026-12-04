@@ -22,6 +22,7 @@ type emitterProfile struct {
 	activeLags int
 	lam        float64
 	huberK     float64
+	warmMissK  float64
 	th0        [laggedDim]float64
 	h0         [laggedDim]float64
 	lb         [laggedDim]float64
@@ -45,9 +46,10 @@ func profileFor(e Emitter) emitterProfile {
 			activeLags: 6,
 			lam:        0.996,
 			huberK:     0.7,
+			warmMissK:  warmMissFloorK,
 			th0:        [laggedDim]float64{0.20, 1.0, 0.0, 1.5, -0.3, -0.2, -0.2, -0.1, -0.1},
 			h0:         [laggedDim]float64{0.35, 0.15, 0.15, 0.2, 0.6, 0.8, 1.0, 1.5, 2.0},
-			lb:         [laggedDim]float64{0.08, 0.0, -1.5, 0.0, -8.0, -8.0, -8.0, -8.0, -8.0},
+			lb:         [laggedDim]float64{0.08, 0.0, -1.5, 0.0, -2.5, -1.5, -1.5, -1.0, -1.0},
 			ub:         [laggedDim]float64{2.00, 12.0, 2.5, 12.0, 4.0, 2.0, 2.0, 2.0, 2.0},
 		}
 	case EmitterHydronic:
@@ -55,6 +57,7 @@ func profileFor(e Emitter) emitterProfile {
 			activeLags: 2,
 			lam:        0.997,
 			huberK:     0.3,
+			warmMissK:  warmMissK,
 			th0:        [laggedDim]float64{0.015, 0.04, 0.0, 0.06, 0.0, 0, 0, 0, 0},
 			h0:         [laggedDim]float64{1.5, 0.5, 0.5, 0.5, 1.5, 1, 1, 1, 1},
 			lb:         [laggedDim]float64{0.004, 0.0, -0.5, 0.0, 0.0, 0, 0, 0, 0},
@@ -65,6 +68,7 @@ func profileFor(e Emitter) emitterProfile {
 			activeLags: 6,
 			lam:        0.998,
 			huberK:     0.6,
+			warmMissK:  warmMissK,
 			th0:        [laggedDim]float64{0.015, 0.05, 0.0, 0, 0, 0, 0, 0, 0},
 			h0:         [laggedDim]float64{100.0, 25.0, 4.0, 15.0, 20.0, 25.0, 30.0, 35.0, 40.0},
 			lb:         [laggedDim]float64{0.004, 0.0, -1.0, 0.0, -5.0, -5.0, -5.0, -5.0, -5.0},
@@ -146,21 +150,27 @@ const (
 	// more than its sensor's step, short enough for a week to hold many.
 	longHorizonWindows = 24
 	// longWarmupSamples skips scoring twelve-hour stretches started from an
-	// untrained cold-start prior before six hours of observations have arrived.
-	longWarmupSamples = 12
+	// untrained cold-start prior before a full day of observations (and after
+	// Huber weighting engages at 20 samples) have arrived.
+	longWarmupSamples = 48
 
 	lagWindows = 6 // three hours of earlier heat
 	laggedDim  = 3 + lagWindows
 
-	// Heat is off below offKW. It was on before when its mean over the
-	// preceding wasOnWindows reached heatVariedMinKW.
+	// Heat is off when mean power over the 3 h stretch stays below offKW
+	// (< 0.09 kWh total) with no real heating burst (at most a 1–2 min relay
+	// blip inside and <= 3 min at a 30-min boundary edge).
 	offKW        = 0.03
+	innerOffKW   = 0.06
+	edgeOffKW    = 0.09
 	wasOnWindows = 3
 
-	// A floor more than warmMissK colder than predicted is a miss, and at
-	// most maxWarmMissShare of the week's stretches may be one. A trusted
-	// candidate keeps its standing a little past both limits.
+	// A zone more than warmMissK colder than predicted is a miss (0.5 K for
+	// room air / hydronic houses, 0.75 K for lively electric floors that swing
+	// 1.5–2.5 K in 3 h), and at most maxWarmMissShare of the week's stretches
+	// may be one. A trusted candidate keeps its standing a little past both limits.
 	warmMissK          = 0.5
+	warmMissFloorK     = 0.75
 	maxWarmMissShare   = 0.10
 	driftSkill         = 0.9
 	driftWarmMissShare = 0.15
@@ -339,7 +349,7 @@ func (l *Lagged) evaluateLong() {
 		peak, low = math.Max(peak, w.PowerKW), math.Min(low, w.PowerKW)
 	}
 	varied := peak >= heatVariedMinKW && low <= heatVariedRatio*peak
-	l.Long.add(errK, twinErrK, math.Abs(first.TInStartC-measured), varied)
+	l.Long.add(errK, twinErrK, math.Abs(first.TInStartC-measured), varied, l.profile().warmMissK)
 	l.correct(errK, longHorizonWindows*windowH)
 }
 
@@ -375,27 +385,33 @@ func (l *Lagged) evaluate(twinErrK float64) {
 		return
 	}
 	persistenceK := math.Abs(first.TInStartC - measured)
-	var before, peak float64
+	var before, peak, sumP, innerPeak float64
 	low := math.Inf(1)
 	for _, p := range first.LagsKW[:wasOnWindows] {
 		before += p / wasOnWindows
 	}
-	for _, w := range l.Pending {
+	for i, w := range l.Pending {
 		peak, low = math.Max(peak, w.PowerKW), math.Min(low, w.PowerKW)
+		sumP += w.PowerKW
+		if i > 0 && i < len(l.Pending)-1 {
+			innerPeak = math.Max(innerPeak, w.PowerKW)
+		}
 	}
+	meanP := sumP / float64(len(l.Pending))
 	varied := peak >= heatVariedMinKW && low <= heatVariedRatio*peak
-	l.All.add(errK, twinErrK, persistenceK, varied)
+	missK := l.profile().warmMissK
+	l.All.add(errK, twinErrK, persistenceK, varied, missK)
 	if !l.slow() {
 		// A slow zone learns its correction from the twelve hours instead:
 		// three hours of a house are mostly its sensor's step.
 		l.correct(errK, EvalHorizonWindows*windowH)
 	}
-	if peak < offKW && before >= heatVariedMinKW {
-		l.AfterOff.add(errK, twinErrK, persistenceK, varied)
+	if before >= heatVariedMinKW && meanP < offKW && innerPeak <= innerOffKW && peak <= edgeOffKW {
+		l.AfterOff.add(errK, twinErrK, persistenceK, varied, missK)
 	}
 }
 
-func (c *LaggedScore) add(errK, twinErrK, persistenceK float64, varied bool) {
+func (c *LaggedScore) add(errK, twinErrK, persistenceK float64, varied bool, missK float64) {
 	c.Evaluations++
 	n := math.Min(float64(c.Evaluations), skillMemory)
 	for _, m := range []struct {
@@ -405,7 +421,7 @@ func (c *LaggedScore) add(errK, twinErrK, persistenceK float64, varied bool) {
 		{&c.MAEK, math.Abs(errK)}, {&c.BiasK, errK},
 		{&c.TwinMAEK, math.Abs(twinErrK)}, {&c.TwinBiasK, twinErrK},
 		{&c.PersistenceMAEK, persistenceK},
-		{&c.WarmMissShare, share(errK > warmMissK)}, {&c.HeatVariedShare, share(varied)},
+		{&c.WarmMissShare, share(errK > missK)}, {&c.HeatVariedShare, share(varied)},
 	} {
 		*m.mean += (m.v - *m.mean) / n
 	}
@@ -557,8 +573,8 @@ func dotLagged(a, b [laggedDim]float64) float64 {
 // changing one must not restart the other.
 func LaggedFeatureHash() string {
 	x := laggedRegressor(20, -5, 2, [lagWindows]float64{1, 2, 3, 4, 5, 6})
-	probe := append(x[:], windowH, EvalHorizonWindows, skillMemory, longHorizonWindows, offKW, wasOnWindows, warmMissK, corrGain, corrDeadbandK)
-	return modelstate.Fingerprint("thermaltwin lagged v2: typed bounded info-form + huber", probe)
+	probe := append(x[:], windowH, EvalHorizonWindows, skillMemory, longHorizonWindows, longWarmupSamples, offKW, innerOffKW, edgeOffKW, wasOnWindows, warmMissK, warmMissFloorK, corrGain, corrDeadbandK)
+	return modelstate.Fingerprint("thermaltwin lagged v2.1: typed bounded info-form + huber", probe)
 }
 
 // LaggedForecast predicts a zone from where it is, for checking a plan made
@@ -583,9 +599,13 @@ func (l *Lagged) Forecast(end time.Time) *LaggedForecast {
 	if len(l.History) < lagWindows || l.Status() == StatusDrifting {
 		return nil
 	}
+	skill := skillVsPersistence
+	if l.WasTrusted {
+		skill = driftSkill
+	}
 	if l.slow() {
 		if l.Long.Evaluations < minEvaluationsForTrust ||
-			l.Long.MAEK > skillVsPersistence*l.Long.PersistenceMAEK ||
+			l.Long.MAEK > skill*l.Long.PersistenceMAEK ||
 			l.Long.WarmMissShare > driftWarmMissShare {
 			return nil
 		}
@@ -599,7 +619,7 @@ func (l *Lagged) Forecast(end time.Time) *LaggedForecast {
 	if l.All.Evaluations < minEvaluationsForTrust ||
 		l.AfterOff.Evaluations < minAfterOffForForecast ||
 		l.All.MAEK >= l.All.TwinMAEK || l.AfterOff.MAEK >= l.AfterOff.TwinMAEK ||
-		l.All.MAEK > skillVsPersistence*l.All.PersistenceMAEK {
+		l.All.MAEK > skill*l.All.PersistenceMAEK {
 		return nil
 	}
 	return &LaggedForecast{

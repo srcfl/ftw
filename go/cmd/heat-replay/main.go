@@ -92,15 +92,14 @@ func main() {
 				continue
 			}
 			if twin.Observe(s) {
-				lag.Observe(s, before, 0, true)
+				twinErr, twinOK := twin.LastEval()
+				lag.Observe(s, before, twinErr, twinOK)
 				lastEnd = time.UnixMilli(w.WMs).Add(thermaltwin.Window)
 			} else {
 				lag.Break()
 			}
 		}
 
-		// Re-run cleanly passing twin's actual 3h error via a fresh pass?
-		// Note: twin.lastErrK is unexported, so use Service-style score comparison from lag.All / lag.Long directly.
 		p := lag.Params()
 		tauStr, cStr := "-", "-"
 		if p.TauH != nil {
@@ -114,9 +113,9 @@ func main() {
 			z.Name, lag.Emitter, lag.Samples, lag.Skipped, lag.Status(), fcOK)
 		fmt.Printf("  Twin(1n)   : status=%-8s | 3h_skill=%.3f (pers=%.3f)\n",
 			twin.Status(), twin.SkillMAE3hK, twin.PersistenceMAE3hK)
-		fmt.Printf("  Cand(v2) 3h: MAE=%.3fK (bias %+.3fK, warmMiss=%.0f%%) | pers=%.3fK | AO(n=%d): MAE=%.3fK (bias %+.2fK)\n",
-			lag.All.MAEK, lag.All.BiasK, 100*lag.All.WarmMissShare, lag.All.PersistenceMAEK,
-			lag.AfterOff.Evaluations, lag.AfterOff.MAEK, lag.AfterOff.BiasK)
+		fmt.Printf("  Cand(v2) 3h: MAE=%.3fK (twin=%.3fK, bias %+.3fK, warmMiss=%.0f%%) | pers=%.3fK | AO(n=%d): MAE=%.3fK (twin=%.3fK, bias %+.2fK)\n",
+			lag.All.MAEK, lag.All.TwinMAEK, lag.All.BiasK, 100*lag.All.WarmMissShare, lag.All.PersistenceMAEK,
+			lag.AfterOff.Evaluations, lag.AfterOff.MAEK, lag.AfterOff.TwinMAEK, lag.AfterOff.BiasK)
 		if z.Boundary == "" {
 			fmt.Printf("  Cand(v2)12h: MAE=%.3fK (bias %+.3fK, warmMiss=%.0f%%) | twin=%.3fK | pers=%.3fK | skill=%.2f\n",
 				lag.Long.MAEK, lag.Long.BiasK, 100*lag.Long.WarmMissShare,
