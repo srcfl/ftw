@@ -16,7 +16,7 @@
     "from the signed channel. Run scripts/sync-bundled-drivers.sh to update."
   ],
   "repository": "srcfl/device-drivers",
-  "commit": "4bd5a6ec323e477307d4861d0d74dbe03cbd71f2",
+  "commit": "5eb7189d15207920a0e762cee2bd0c45874de087",
   "source_dir": "drivers/lua",
   "drivers": [
     "ambibox_v2x", "ctek", "ctek_hybrid", "ctek_v2", "deye", "deye-svk", "easee_cloud",
