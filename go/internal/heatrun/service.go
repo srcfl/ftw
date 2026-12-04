@@ -142,6 +142,7 @@ type held struct {
 	expiresMs int64
 	changedAt time.Time
 	hold      time.Duration
+	releasing bool
 }
 
 // refreshEvery is how often held values are checked between plans. A device
@@ -200,8 +201,10 @@ func (s *Service) Start(ctx context.Context) {
 }
 
 // Refresh writes a held value again when its hold would end before the next
-// check, and hands the device back if the site meter went stale since the
-// plan. It decides nothing new: values change only at Tick.
+// check, and hands the device back immediately if writing was turned off, the
+// zone or control disappeared (disabled/observe-only), the site meter went
+// stale, or a prior release failed and needs retry. It decides nothing new:
+// values change only at Tick.
 func (s *Service) Refresh(ctx context.Context) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -210,10 +213,28 @@ func (s *Service) Refresh(ctx context.Context) {
 	if s.in.Writer == nil {
 		return
 	}
+	var cfg *config.Heat
+	if s.in.Config != nil {
+		cfg = s.in.Config()
+		if cfg == nil || !cfg.Write || len(cfg.Zones) == 0 || cfg.Validate() != nil {
+			s.releaseAllLocked(ctx)
+			return
+		}
+	}
 	for driver, h := range s.held {
-		if s.in.SiteFresh == nil || !s.in.SiteFresh() {
+		if h.releasing || s.in.SiteFresh == nil || !s.in.SiteFresh() {
 			s.releaseLocked(ctx, driver)
 			continue
+		}
+		if cfg != nil && !zoneUsesControl(cfg.Zones, driver, h.control) {
+			s.releaseLocked(ctx, driver)
+			continue
+		}
+		if s.in.Control != nil {
+			if _, ok := s.in.Control(driver, h.control); !ok {
+				s.releaseLocked(ctx, driver)
+				continue
+			}
 		}
 		if time.UnixMilli(h.expiresMs).Sub(now) > 3*refreshEvery {
 			continue
@@ -230,8 +251,19 @@ func (s *Service) Refresh(ctx context.Context) {
 			continue
 		}
 		h.expiresMs = exp
+		h.releasing = false
 		s.held[driver] = h
 	}
+}
+
+func zoneUsesControl(zones []config.HeatZone, driver, control string) bool {
+	want := driver + "/" + control
+	for _, z := range zones {
+		if z.Control == want {
+			return true
+		}
+	}
+	return false
 }
 
 // Stop ends the ticks and hands back every driver this service holds.
@@ -330,14 +362,31 @@ func (s *Service) Tick(ctx context.Context) {
 	s.gateOpen = open
 	snap.Gate = Gate{Set: gate.MinPerDay > 0, Limit: gate.MinPerDay, PerDay: perDay, Open: open, HorizonH: horizonH}
 
-	wanted := map[string]bool{}
-	for i, zc := range cfg.Zones {
-		zones[i].Write = s.write(ctx, cfg, zc, &zones[i], reqs[i], twins, open, snap.Write, now, wanted)
+	wasHeld := make(map[string]bool, len(s.held))
+	for driver := range s.held {
+		wasHeld[driver] = true
 	}
-	// A driver this service holds that no zone wants any more goes back.
+	wanted := map[string]bool{}
+	declined := make([]string, len(cfg.Zones))
+	for i, zc := range cfg.Zones {
+		zones[i].Write, declined[i] = s.write(ctx, cfg, zc, &zones[i], reqs[i], twins, open, snap.Write, now, wanted)
+	}
+	// A driver this service holds that no zone wants any more goes back, after
+	// every zone on that driver has had its say.
 	for driver := range s.held {
 		if !wanted[driver] {
 			s.releaseLocked(ctx, driver)
+		}
+	}
+	for i, why := range declined {
+		if why == "" {
+			continue
+		}
+		driver, _ := splitKey(cfg.Zones[i].Control)
+		if wanted[driver] {
+			zones[i].Write = "skipped: another zone writes to this driver"
+		} else if wasHeld[driver] {
+			zones[i].Write = "released: " + why
 		}
 	}
 	snap.Zones = zones
@@ -601,35 +650,40 @@ func candidates(lo, hi, step float64) []float64 {
 }
 
 // write does what may be done with one zone's control and says what it did.
-func (s *Service) write(ctx context.Context, cfg *config.Heat, zc config.HeatZone, zp *ZonePlan, req *heatplan.Request, twins map[string]thermaltwin.ZoneStatus, gateOpen, writeOn bool, now time.Time, wanted map[string]bool) string {
+// Drivers that no zone wants are released after the loop in Tick so two zones
+// sharing a driver never undo each other's holds.
+func (s *Service) write(ctx context.Context, cfg *config.Heat, zc config.HeatZone, zp *ZonePlan, req *heatplan.Request, twins map[string]thermaltwin.ZoneStatus, gateOpen, writeOn bool, now time.Time, wanted map[string]bool) (string, string) {
 	if zc.Control == "" {
-		return "shadow: no control"
+		return "shadow: no control", ""
 	}
 	if !writeOn {
-		return "shadow: writing is off"
+		return "shadow: writing is off", ""
 	}
 	driver, control := splitKey(zc.Control)
+	if wanted[driver] {
+		return "skipped: another zone writes to this driver", ""
+	}
+	decline := func(why string) (string, string) {
+		return "device runs itself: " + why, why
+	}
 	// The zone may claim the driver only while it would write to it.
 	switch {
 	case !zp.Planned || zp.Value == nil:
-		return s.giveBack(ctx, driver, "not planned")
+		return decline("not planned")
 	case twins[zc.Sensor].Status != thermaltwin.StatusTrusted:
-		return s.giveBack(ctx, driver, "twin not trusted")
+		return decline("twin not trusted")
 	case !gateOpen:
-		return s.giveBack(ctx, driver, "below the least saving")
+		return decline("below the least saving")
 	case s.in.SiteFresh == nil || !s.in.SiteFresh():
-		return s.giveBack(ctx, driver, "site meter is stale")
-	}
-	if wanted[driver] {
-		return "skipped: another zone writes to this driver"
+		return decline("site meter is stale")
 	}
 	value := *zp.Value
 	if zp.Neutral != nil && value == *zp.Neutral {
-		return s.giveBack(ctx, driver, "plan asks for the device's own")
+		return decline("plan asks for the device's own")
 	}
 	ours, mine := s.held[driver]
 	if c, exp, ok := s.in.Writer.Active(driver); ok && (!mine || c != ours.control || exp != ours.expiresMs) {
-		return "skipped: held by someone else"
+		return "skipped: held by someone else", ""
 	}
 	wanted[driver] = true
 
@@ -643,32 +697,24 @@ func (s *Service) write(ctx context.Context, cfg *config.Heat, zc config.HeatZon
 			minInterval = time.Duration(*c.Thermal.MinIntervalS) * time.Second
 		}
 	}
-	if mine && ours.value != value && now.Sub(ours.changedAt) < minInterval {
-		return fmt.Sprintf("held %.1f: the control may change again in %s", ours.value, (minInterval - now.Sub(ours.changedAt)).Round(time.Minute))
+	if mine && !ours.releasing && ours.value != value && now.Sub(ours.changedAt) < minInterval {
+		return fmt.Sprintf("held %.1f: the control may change again in %s", ours.value, (minInterval - now.Sub(ours.changedAt)).Round(time.Minute)), ""
 	}
-	if mine && ours.value == value && time.UnixMilli(ours.expiresMs).Sub(now) > 3*refreshEvery {
-		return fmt.Sprintf("holding %.1f", value)
+	if mine && !ours.releasing && ours.value == value && time.UnixMilli(ours.expiresMs).Sub(now) > 3*refreshEvery {
+		return fmt.Sprintf("holding %.1f", value), ""
 	}
 	exp, err := s.in.Writer.Hold(ctx, driver, control, value, hold)
 	if err != nil {
 		delete(s.held, driver)
 		slog.Warn("heat: write failed", "zone", zc.Name, "control", zc.Control, "err", err)
-		return "write failed: " + err.Error()
+		return "write failed: " + err.Error(), ""
 	}
 	changed := now
-	if mine && ours.value == value {
+	if mine && !ours.releasing && ours.value == value {
 		changed = ours.changedAt
 	}
 	s.held[driver] = held{control: control, value: value, expiresMs: exp, changedAt: changed, hold: hold}
-	return fmt.Sprintf("wrote %.1f", value)
-}
-
-func (s *Service) giveBack(ctx context.Context, driver, why string) string {
-	if _, mine := s.held[driver]; !mine {
-		return "device runs itself: " + why
-	}
-	s.releaseLocked(ctx, driver)
-	return "released: " + why
+	return fmt.Sprintf("wrote %.1f", value), ""
 }
 
 func (s *Service) releaseAllLocked(ctx context.Context) {
@@ -678,17 +724,26 @@ func (s *Service) releaseAllLocked(ctx context.Context) {
 }
 
 // releaseLocked hands the driver back only while the hold is still this
-// service's: an operator's newer hold is not undone.
+// service's: an operator's newer hold is not undone. If Release fails, the
+// entry is kept marked releasing so the next Refresh or Tick retries it.
 func (s *Service) releaseLocked(ctx context.Context, driver string) {
-	ours := s.held[driver]
-	delete(s.held, driver)
-	if s.in.Writer == nil {
+	ours, ok := s.held[driver]
+	if !ok {
 		return
 	}
-	if c, exp, ok := s.in.Writer.Active(driver); ok && (c != ours.control || exp != ours.expiresMs) {
+	if s.in.Writer == nil {
+		delete(s.held, driver)
+		return
+	}
+	if c, exp, active := s.in.Writer.Active(driver); !active || c != ours.control || exp != ours.expiresMs {
+		delete(s.held, driver)
 		return
 	}
 	if err := s.in.Writer.Release(ctx, driver); err != nil {
+		ours.releasing = true
+		s.held[driver] = ours
 		slog.Warn("heat: release failed", "driver", driver, "err", err)
+		return
 	}
+	delete(s.held, driver)
 }

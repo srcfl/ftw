@@ -2,6 +2,7 @@ package heatrun
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -21,9 +22,10 @@ type fakeWriter struct {
 		control string
 		exp     int64
 	}
-	sent     []float64
-	released []string
-	now      func() time.Time
+	sent       []float64
+	released   []string
+	releaseErr error
+	now        func() time.Time
 }
 
 func newWriter(now func() time.Time) *fakeWriter {
@@ -52,6 +54,9 @@ func (w *fakeWriter) Active(driver string) (string, int64, bool) {
 }
 
 func (w *fakeWriter) Release(_ context.Context, driver string) error {
+	if w.releaseErr != nil {
+		return w.releaseErr
+	}
 	delete(w.holds, driver)
 	w.released = append(w.released, driver)
 	return nil
@@ -401,5 +406,103 @@ func TestCurveOffsetIsPlannedOnlyWithItsEffect(t *testing.T) {
 		if sl.Value < -5 || sl.Value > 5 {
 			t.Fatalf("offset %v outside the declared range", sl.Value)
 		}
+	}
+}
+
+func TestSharedDriverZonesDoNotUndoEachOther(t *testing.T) {
+	untrustedZone := config.HeatZone{
+		Name: "badrum_extra", Sensor: "wiser_7/other_temp_c", Control: "wiser_7/set_setpoint",
+		Boundary: "wiser_7/room_temp_c", Source: "direct_electric", HeatKW: 0.6,
+		TargetC: 24.5, MinC: 20, MaxC: 27, ComfortWeight: 2,
+	}
+	for _, order := range []string{"writer_first", "decliner_first"} {
+		t.Run(order, func(t *testing.T) {
+			h := newHouse()
+			h.now = time.Date(2026, 11, 17, 17, 0, 0, 0, time.Local)
+			h.floor = 24.5
+			writerZone := h.cfg.Zones[0]
+			if order == "writer_first" {
+				h.cfg.Zones = []config.HeatZone{writerZone, untrustedZone}
+			} else {
+				h.cfg.Zones = []config.HeatZone{untrustedZone, writerZone}
+			}
+			s := h.service()
+			s.Tick(context.Background())
+			if len(h.w.sent) != 1 || len(h.w.released) != 0 {
+				t.Fatalf("tick 1: sent=%v released=%v", h.w.sent, h.w.released)
+			}
+			if _, _, ok := h.w.Active("wiser_7"); !ok {
+				t.Fatalf("tick 1: hold on wiser_7 was released by sibling zone")
+			}
+			h.now = h.now.Add(slot)
+			s.Tick(context.Background())
+			if len(h.w.released) != 0 {
+				t.Fatalf("tick 2: sibling zone released active hold: %v", h.w.released)
+			}
+			if _, _, ok := h.w.Active("wiser_7"); !ok {
+				t.Fatalf("tick 2: hold on wiser_7 was lost")
+			}
+		})
+	}
+}
+
+func TestRefreshReleasesImmediatelyOnWriteOffOrDisabledControl(t *testing.T) {
+	t.Run("write_off", func(t *testing.T) {
+		h := newHouse()
+		h.now = time.Date(2026, 11, 17, 15, 0, 0, 0, time.Local)
+		h.floor = 22
+		s := h.service()
+		s.Tick(context.Background())
+		if len(h.w.sent) != 1 {
+			t.Fatalf("setup: sent=%v", h.w.sent)
+		}
+		h.cfg.Write = false
+		h.now = h.now.Add(refreshEvery)
+		s.Refresh(context.Background())
+		if len(h.w.released) != 1 {
+			t.Fatalf("expected immediate release on Refresh after write=false, got released=%v", h.w.released)
+		}
+	})
+	t.Run("control_disabled", func(t *testing.T) {
+		h := newHouse()
+		h.now = time.Date(2026, 11, 17, 15, 0, 0, 0, time.Local)
+		h.floor = 22
+		s := h.service()
+		s.Tick(context.Background())
+		if len(h.w.sent) != 1 {
+			t.Fatalf("setup: sent=%v", h.w.sent)
+		}
+		s.in.Control = func(driver, control string) (drivers.CatalogControl, bool) {
+			return drivers.CatalogControl{}, false
+		}
+		h.now = h.now.Add(refreshEvery)
+		s.Refresh(context.Background())
+		if len(h.w.released) != 1 {
+			t.Fatalf("expected immediate release on Refresh after control disappeared, got released=%v", h.w.released)
+		}
+	})
+}
+
+func TestFailedReleaseIsRetriedOnRefreshWithoutRenewing(t *testing.T) {
+	h := newHouse()
+	h.now = time.Date(2026, 11, 17, 15, 0, 0, 0, time.Local)
+	h.floor = 22
+	s := h.service()
+	s.Tick(context.Background())
+	if len(h.w.sent) != 1 {
+		t.Fatalf("setup: sent=%v", h.w.sent)
+	}
+	h.status = thermaltwin.StatusLearning
+	h.w.releaseErr = errors.New("modbus timeout")
+	h.now = h.now.Add(slot)
+	s.Tick(context.Background())
+	if len(h.w.released) != 0 {
+		t.Fatalf("unexpected release success: %v", h.w.released)
+	}
+	h.w.releaseErr = nil
+	h.now = h.now.Add(refreshEvery)
+	s.Refresh(context.Background())
+	if len(h.w.released) != 1 || len(h.w.sent) != 1 {
+		t.Fatalf("expected retry release without renewal: sent=%v released=%v", h.w.sent, h.w.released)
 	}
 }
