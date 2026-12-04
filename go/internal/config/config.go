@@ -462,6 +462,32 @@ type Loadpoint struct {
 	PhaseSplitW   float64 `yaml:"phase_split_w,omitempty" json:"phase_split_w,omitempty"`
 	MinPhaseHoldS int     `yaml:"min_phase_hold_s,omitempty" json:"min_phase_hold_s,omitempty"`
 	SurplusOnly   bool    `yaml:"surplus_only,omitempty" json:"surplus_only,omitempty"`
+
+	// Car is the car this charger is for: a car's id, LoadpointCarVisitors
+	// for a charger for visitors, or empty for any car (docs/cars.md).
+	Car string `yaml:"car,omitempty" json:"car,omitempty"`
+}
+
+// LoadpointCarVisitors is the car of a charger for visitors. Core reads the
+// same word as loadpoint.CarVisitors.
+const LoadpointCarVisitors = "visitors"
+
+// validLoadpointCar accepts a charger's car: none, the visitors word, or the
+// shape of a car id, 32 lowercase hex digits (cars.newID). Config cannot know
+// which cars exist; Core treats an id no car has as none.
+func validLoadpointCar(car string) bool {
+	if car == "" || car == LoadpointCarVisitors {
+		return true
+	}
+	if len(car) != 32 {
+		return false
+	}
+	for _, c := range car {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // Vehicle is a car profile the loadpoint can switch to when a charging
@@ -1994,6 +2020,11 @@ func (c *Config) Validate() error {
 	}
 	if err := c.validateVehicles(); err != nil {
 		return err
+	}
+	for _, lp := range c.Loadpoints {
+		if !validLoadpointCar(lp.Car) {
+			return fmt.Errorf("charger %q: car must be a car's id or %q", lp.ID, LoadpointCarVisitors)
+		}
 	}
 	if err := c.Price.Validate(); err != nil {
 		return err

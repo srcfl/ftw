@@ -138,6 +138,20 @@ At each plug-in the box asks, in this order (`carIdentifiedBy`):
    no car, the session is a visitor's (`none`). A reading from before the
    plug-in does not count, however late it arrives. One car is on one charger at a time: rules 2 and 3
    skip a car another session has.
+
+   **A charger set to a car** (`loadpoints[].car`, the Car choice in
+   Settings → Chargers) answers rule 3 with that car alone. The box names it
+   (`only`) at the plug-in when it is not on another charger and its source
+   has not ruled it out as above. Otherwise it names no other car and asks
+   after the minute; if the box had named the car and its source then rules
+   it out, the box lets go of it and asks. **A charger set to `visitors`**
+   makes the session a visitor's (`none`), and the box does not ask. Rules 1
+   and 2 still come first at both, and a tap still names a car. A session
+   keeps the setting its charger had at the plug-in until the unplug, through
+   a restart too, so a change reaches the next plug-in. The box names the
+   car only in the minute after the plug-in, before it asks. A car id is 32
+   hex digits and never the word `visitors`; an id no car has, as a removed
+   car's, is no setting.
 4. `tap`, after `asking`: with more than one car, the box waits a minute for
    rules 1 and 2, then raises `car.which` once per plug-in and says
    `asking`. A tap sends `session.car.set`. A tap, the charger or the car

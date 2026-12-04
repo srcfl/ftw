@@ -143,6 +143,10 @@ type session struct {
 	// Prev is the bound car's level from before this session, so a switch
 	// to another car puts it back.
 	Prev *Level `json:"prev,omitempty"`
+	// ChargerCar is the charger's car setting (loadpoints[].car) when the
+	// session opened, kept until unplug: a car's id, loadpoint.CarVisitors,
+	// or "" for none, as in a session stored before the setting existed.
+	ChargerCar string `json:"charger_car,omitempty"`
 
 	restored bool
 	// uncertain marks a session the box found plugged in as it started: a
