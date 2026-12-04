@@ -761,6 +761,12 @@ type Planner struct {
 	// statistics stay on real spot economics. 0 (default) = disabled.
 	MinArbitrageSpreadOreKwh float64 `yaml:"min_arbitrage_spread_ore_kwh,omitempty" json:"min_arbitrage_spread_ore_kwh,omitempty"`
 
+	// BatteryWearOreKwh is the owner's price of battery wear, in minor units
+	// per kWh the home battery discharges. Both planners count it in every
+	// mode, so the battery cycles only when the gain beats it. It steers the
+	// plan only; savings stay on real prices. 0 (default) = no wear cost.
+	BatteryWearOreKwh float64 `yaml:"battery_wear_ore_kwh,omitempty" json:"battery_wear_ore_kwh,omitempty"`
+
 	// LegacyDispatch reverts the control loop from the default
 	// energy-allocation path back to the legacy PI-on-grid-target
 	// path. Provided for emergency rollback only — the energy path
@@ -875,6 +881,12 @@ type Site struct {
 	// as PV waned. Set it just under the observed trip point.
 	MaxExportW float64 `yaml:"max_export_w,omitempty" json:"max_export_w,omitempty"`
 }
+
+// MaxBatteryWearOreKwh bounds planner.battery_wear_ore_kwh at 10 SEK (or
+// 10 EUR) per kWh. A new home battery at 5 000 SEK/kWh that lasts 3 000
+// cycles wears about 1.7 SEK per kWh; ten times more is a typo, and a value
+// that high would stop the battery for good without saying why.
+const MaxBatteryWearOreKwh = 1000
 
 // DefaultFuseSafetyMarginA is the per-phase margin applied when
 // fuse.safety_margin_a is unset (nil). Core works to the fuse rating by
@@ -2188,6 +2200,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Planner != nil && c.Planner.MinArbitrageSpreadOreKwh < 0 {
 		return fmt.Errorf("planner.min_arbitrage_spread_ore_kwh must be ≥ 0, got %g", c.Planner.MinArbitrageSpreadOreKwh)
+	}
+	if c.Planner != nil && !(c.Planner.BatteryWearOreKwh >= 0 && c.Planner.BatteryWearOreKwh <= MaxBatteryWearOreKwh) {
+		return fmt.Errorf("planner.battery_wear_ore_kwh must be 0–%g, got %g", float64(MaxBatteryWearOreKwh), c.Planner.BatteryWearOreKwh)
 	}
 	if c.Planner != nil {
 		p := c.Planner

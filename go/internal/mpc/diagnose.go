@@ -92,6 +92,7 @@ type DiagnosticParams struct {
 	// replan used — before these fields the replay bench had to be told
 	// the site's spread by hand (#1020).
 	MinArbitrageSpreadOreKwh float64 `json:"min_arbitrage_spread_ore_kwh,omitempty"`
+	BatteryWearOreKwh        float64 `json:"battery_wear_ore_kwh,omitempty"`
 	PVUncertaintyW           float64 `json:"pv_uncertainty_w,omitempty"`
 	PVRelativeUncertainty    float64 `json:"pv_relative_uncertainty,omitempty"`
 	PVForecastSafetyK        float64 `json:"pv_forecast_safety_k,omitempty"`
@@ -231,6 +232,7 @@ func buildDiagnostic(plan *Plan, slots []Slot, p Params, zone string,
 			ExportFeeOreKwh:            p.ExportFeeOreKwh,
 			ExportFloorOreKwh:          p.ExportFloorOreKwh,
 			MinArbitrageSpreadOreKwh:   p.MinArbitrageSpreadOreKwh,
+			BatteryWearOreKwh:          p.BatteryWearOreKwh,
 			PVUncertaintyW:             p.PVUncertaintyW,
 			PVRelativeUncertainty:      p.PVRelativeUncertainty,
 			PVForecastSafetyK:          p.PVForecastSafetyK,
@@ -354,6 +356,7 @@ func planFromDiagnostic(d *Diagnostic) (*Plan, []Slot, Params, time.Time, bool) 
 		ExportFloorOreKwh:   d.Params.ExportFloorOreKwh,
 
 		MinArbitrageSpreadOreKwh: d.Params.MinArbitrageSpreadOreKwh,
+		BatteryWearOreKwh:        d.Params.BatteryWearOreKwh,
 		PVUncertaintyW:           d.Params.PVUncertaintyW,
 		PVRelativeUncertainty:    d.Params.PVRelativeUncertainty,
 		PVForecastSafetyK:        d.Params.PVForecastSafetyK,

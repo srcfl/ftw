@@ -220,3 +220,20 @@ describe("marginModel", () => {
     assert.deepEqual(m.view(), { k: 0.3, state: "failed" });
   });
 });
+
+describe("battery wear", () => {
+  it("binds planner.battery_wear_ore_kwh above the engine controls, default 0", () => {
+    const defaults = {};
+    const ctx = {
+      config: { planner: {} },
+      field: (label, path, type, value) => { defaults[path] = { label, value }; return "[field:" + path + "]"; },
+      selectField: (label, path) => "[select:" + path + "]",
+      help: () => "[?]",
+    };
+    const html = tab.render(ctx);
+    const top = html.slice(0, html.indexOf("<details"));
+    assert.ok(top.includes("[field:planner.battery_wear_ore_kwh]"));
+    assert.equal(defaults["planner.battery_wear_ore_kwh"].value, 0);
+    assert.match(defaults["planner.battery_wear_ore_kwh"].label, /^Battery wear \(.+\/kWh\)$/);
+  });
+});

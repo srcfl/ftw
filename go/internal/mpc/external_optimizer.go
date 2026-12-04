@@ -330,6 +330,7 @@ func (o *ExternalOptimizer) buildRequest(slots []Slot, p Params) externalRequest
 				ChargeEfficiency:    storage.ChargeEfficiency,
 				DischargeEfficiency: storage.DischargeEfficiency,
 				TerminalPriceOreKWh: p.TerminalSoCPrice,
+				CycleCostOreKWh:     p.BatteryWearOreKwh,
 			})
 		}
 	} else if p.CapacityWh > 0 {
@@ -341,6 +342,7 @@ func (o *ExternalOptimizer) buildRequest(slots []Slot, p Params) externalRequest
 			MaxChargeW:      p.MaxChargeW, MaxDischargeW: p.MaxDischargeW,
 			ChargeEfficiency: p.ChargeEfficiency, DischargeEfficiency: p.DischargeEfficiency,
 			TerminalPriceOreKWh: p.TerminalSoCPrice,
+			CycleCostOreKWh:     p.BatteryWearOreKwh,
 		}}
 	}
 	// A departure past the horizon becomes a goal at its last slot, as in Core

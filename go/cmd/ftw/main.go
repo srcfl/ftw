@@ -4141,6 +4141,7 @@ func applyPlannerScalars(svc *mpc.Service, pl *config.Planner) {
 		PVChargeBonusOreKwh:      pvBonus,
 		ExportOrePerKWh:          pl.ExportOrePerKWh,
 		MinArbitrageSpreadOreKwh: pl.MinArbitrageSpreadOreKwh,
+		BatteryWearOreKwh:        pl.BatteryWearOreKwh,
 	}, pl.BaseLoadW, horizon, interval)
 }
 
