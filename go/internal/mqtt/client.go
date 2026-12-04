@@ -2,14 +2,18 @@
 package mqtt
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/url"
+	"strconv"
 	"sync"
+	"syscall"
 	"time"
 
 	paho "github.com/eclipse/paho.mqtt.golang"
+	"github.com/eclipse/paho.mqtt.golang/packets"
 
 	"github.com/srcfl/ftw/go/internal/drivers"
 	"github.com/srcfl/ftw/go/internal/mdnsresolve"
@@ -52,7 +56,18 @@ type Capability struct {
 	// network call (SUBSCRIBE) — never held across I/O.
 	subsMu sync.Mutex
 	subs   map[string]struct{}
+
+	// linkMu guards the broker link and its watcher. The watcher runs
+	// under it, so once Close has returned no call to it is in flight.
+	linkMu sync.Mutex
+	link   drivers.MQTTLink
+	onLink func(drivers.MQTTLink)
+	closed bool
 }
+
+// connectWait bounds how long Dial waits for the first connection. Tests
+// shorten it.
+var connectWait = 10 * time.Second
 
 // Dial connects to an MQTT broker and returns a Capability.
 //
@@ -84,6 +99,7 @@ func DialWithOptions(host string, port int, username, password, clientID string,
 	cap := &Capability{
 		subs:     make(map[string]struct{}),
 		clientID: clientID,
+		link:     drivers.MQTTLink{Broker: net.JoinHostPort(host, strconv.Itoa(port)), Since: time.Now()},
 	}
 	opts := paho.NewClientOptions().
 		AddBroker(fmt.Sprintf("tcp://%s:%d", host, port)).
@@ -103,7 +119,23 @@ func DialWithOptions(host string, port int, username, password, clientID string,
 		SetConnectRetry(true).
 		SetConnectRetryInterval(5 * time.Second).
 		SetOnConnectHandler(func(c paho.Client) {
+			cap.linkUp(c)
 			cap.replaySubscriptions(c, clientID)
+		}).
+		// With ConnectRetry, Connect never returns a refused or unreachable
+		// broker as an error: paho retries it quietly. Every failed attempt,
+		// first or after a loss, still comes through here, with its reason.
+		SetConnectionNotificationHandler(func(c paho.Client, n paho.ConnectionNotification) {
+			switch n := n.(type) {
+			case paho.ConnectionNotificationFailed:
+				cap.setLink(false, linkReason(n.Reason))
+			case paho.ConnectionNotificationLost:
+				// Delivered on its own goroutine; a reconnect may already
+				// have won.
+				if !c.IsConnectionOpen() {
+					cap.setLink(false, "connection lost")
+				}
+			}
 		}).
 		SetDefaultPublishHandler(func(_ paho.Client, m paho.Message) {
 			cap.enqueue(drivers.MQTTMessage{
@@ -118,7 +150,7 @@ func DialWithOptions(host string, port int, username, password, clientID string,
 		opts.SetPassword(password)
 	}
 	cap.client = paho.NewClient(opts)
-	if tok := cap.client.Connect(); tok.WaitTimeout(10*time.Second) && tok.Error() != nil {
+	if tok := cap.client.Connect(); tok.WaitTimeout(connectWait) && tok.Error() != nil {
 		return nil, tok.Error()
 	}
 	return cap, nil
@@ -132,8 +164,88 @@ func DialWithOptions(host string, port int, username, password, clientID string,
 // disconnect, which is what caused ferroamp to go silent after a
 // POST /api/drivers/ferroamp/restart on 2026-04-17.
 func (c *Capability) Close() error {
+	c.linkMu.Lock()
+	c.closed, c.onLink = true, nil
+	c.linkMu.Unlock()
 	c.client.Disconnect(250)
 	return nil
+}
+
+// Link reports the broker connection as the client last saw it.
+func (c *Capability) Link() drivers.MQTTLink {
+	c.linkMu.Lock()
+	defer c.linkMu.Unlock()
+	return c.link
+}
+
+// WatchLink implements drivers.MQTTLinkWatcher.
+func (c *Capability) WatchLink(fn func(drivers.MQTTLink)) {
+	c.linkMu.Lock()
+	defer c.linkMu.Unlock()
+	if c.closed {
+		return
+	}
+	c.onLink = fn
+	if fn != nil {
+		fn(c.link)
+	}
+}
+
+// linkUp records a connection paho reports open. OnConnect runs on its own
+// goroutine, so a loss may already have followed it.
+func (c *Capability) linkUp(client paho.Client) {
+	if client.IsConnectionOpen() {
+		c.setLink(true, "")
+	}
+}
+
+// setLink records the link and tells the watcher when it changed. Since
+// moves only when the link comes up or goes down; a new reason for a link
+// that stays down keeps the time it went down.
+func (c *Capability) setLink(connected bool, reason string) {
+	c.linkMu.Lock()
+	defer c.linkMu.Unlock()
+	if c.closed {
+		return
+	}
+	l := c.link
+	if l.Connected == connected && l.Reason == reason {
+		return
+	}
+	if l.Connected != connected {
+		l.Since = time.Now()
+	}
+	l.Connected, l.Reason = connected, reason
+	c.link = l
+	if connected {
+		slog.Info("mqtt: broker connected", "broker", l.Broker, "client_id", c.clientID)
+	} else {
+		slog.Warn("mqtt: broker not connected", "broker", l.Broker, "client_id", c.clientID, "reason", reason)
+	}
+	if c.onLink != nil {
+		c.onLink(l)
+	}
+}
+
+// linkReason names why an attempt to reach the broker failed, in words the
+// owner can act on: check the user name and password, the port, or the
+// address.
+func linkReason(err error) string {
+	var dns *net.DNSError
+	switch {
+	case errors.Is(err, packets.ErrorRefusedBadUsernameOrPassword),
+		errors.Is(err, packets.ErrorRefusedNotAuthorised):
+		return "not authorised"
+	case errors.Is(err, syscall.ECONNREFUSED),
+		errors.Is(err, packets.ErrorRefusedServerUnavailable),
+		errors.Is(err, packets.ErrorRefusedIDRejected),
+		errors.Is(err, packets.ErrorRefusedBadProtocolVersion):
+		return "connection refused"
+	case errors.As(err, &dns):
+		return "address not found"
+	default:
+		return "unreachable"
+	}
 }
 
 // replaySubscriptions issues a SUBSCRIBE for every topic recorded in
