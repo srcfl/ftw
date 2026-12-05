@@ -27,6 +27,7 @@ import (
 	"github.com/srcfl/ftw/go/internal/prices"
 	"github.com/srcfl/ftw/go/internal/state"
 	"github.com/srcfl/ftw/go/internal/telemetry"
+	"github.com/srcfl/ftw/go/internal/units"
 	"github.com/srcfl/ftw/go/protocol"
 )
 
@@ -629,6 +630,7 @@ type appPlanChargers struct {
 	planner *mpc.Service
 	mgr     *loadpoint.Manager
 	ctrl    *loadpoint.Controller
+	cars    *cars.Runtime
 }
 
 func (a *appPlanChargers) PlanChargers(now time.Time) []appproto.PlanCharger {
@@ -664,6 +666,7 @@ func (a *appPlanChargers) PlanChargers(now time.Time) []appproto.PlanCharger {
 				ch.ShortfallWh = &short
 			}
 		}
+		a.addSlots(&ch, st, acting.LoadpointPlanSlots(st.ID, now), now)
 		out = append(out, ch)
 	}
 	return out
@@ -700,6 +703,77 @@ func (a appPlanHeat) PlanHeat(now time.Time) []appproto.PlanHeatZone {
 		out = append(out, hz)
 	}
 	return out
+}
+
+// addSlots puts the plan's slots on a charger, what the plan expects the
+// charge to cost, and the car's expected level at the end of each slot while
+// the box knows the car's level and capacity. The level counts from the one
+// the car shows now, so a plan made a while ago still starts from it. Slots
+// back to back with the same power and level are one run, so a long charge
+// takes few bytes of the plan's bucket.
+func (a *appPlanChargers) addSlots(ch *appproto.PlanCharger, st loadpoint.State, slots []mpc.LoadpointSlot, now time.Time) {
+	if len(slots) == 0 {
+		return
+	}
+	level, levelOK := a.knownLevel(st)
+	costOre := 0.0
+	for _, s := range slots {
+		slot := appproto.PlanChargerSlot{
+			StartMs: s.Start.UnixMilli(), DurationMs: s.End.Sub(s.Start).Milliseconds(),
+			W: roundW(s.PowerW), GridW: roundW(s.GridW),
+		}
+		if levelOK {
+			// The slot running now has delivered its share so far, and
+			// the level the car shows has it already.
+			from := s.Start
+			if now.After(from) {
+				from = now
+			}
+			hours := max(0, s.End.Sub(from).Hours())
+			level += s.PowerW * hours * loadpoint.DefaultChargeEfficiency / st.VehicleCapacityWh
+			soc := units.PermilleFromFraction(min(1, level))
+			slot.SocPermille = &soc
+		}
+		costOre += s.CostOre
+		if n := len(ch.Slots); n > 0 && sameRun(ch.Slots[n-1], slot) {
+			ch.Slots[n-1].DurationMs += slot.DurationMs
+			continue
+		}
+		ch.Slots = append(ch.Slots, slot)
+	}
+	ch.SocEstimate = levelOK
+	if !math.IsNaN(costOre) && !math.IsInf(costOre, 0) {
+		cost := int64(math.Round(costOre))
+		ch.CostMinor = &cost
+	}
+}
+
+// sameRun says slot b carries on run a: it starts where a ends, with the
+// same power, the same part of it bought, and the same level or none.
+func sameRun(a, b appproto.PlanChargerSlot) bool {
+	if a.StartMs+a.DurationMs != b.StartMs || a.W != b.W || a.GridW != b.GridW {
+		return false
+	}
+	if a.SocPermille == nil || b.SocPermille == nil {
+		return a.SocPermille == b.SocPermille
+	}
+	return *a.SocPermille == *b.SocPermille
+}
+
+// knownLevel is the level the charger's car shows now, while the box knows it
+// and the car's capacity: never a level assumed at plug-in, a visitor's, or
+// one counted into a capacity nobody gave.
+func (a *appPlanChargers) knownLevel(st loadpoint.State) (float64, bool) {
+	if !st.PluggedIn || st.SoCUnknown || st.CapacitySource == "default" || st.VehicleCapacityWh <= 0 {
+		return 0, false
+	}
+	soc, assumed := st.CurrentSoC, st.SoCSource == "assumed"
+	if a.cars != nil {
+		if v, ok := a.cars.Session(st.ID); ok && v.Source != "" {
+			soc, assumed = v.Shown, v.Source == protocol.CarSoCAssumed
+		}
+	}
+	return soc, !assumed && units.ValidFraction(soc)
 }
 
 // goalRev changes when a charger's goal, ready time, schedule or solar-only
@@ -813,7 +887,7 @@ func startAppLink(
 	if planner != nil {
 		planner.OnPlanChange(planFeed.Changed)
 		if lpMgr != nil {
-			planChargers = &appPlanChargers{planner: planner, mgr: lpMgr, ctrl: lpCtrl}
+			planChargers = &appPlanChargers{planner: planner, mgr: lpMgr, ctrl: lpCtrl, cars: carsRT}
 		}
 	}
 	if heat != nil {

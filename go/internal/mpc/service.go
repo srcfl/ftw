@@ -581,6 +581,10 @@ type PlanSnapshot struct {
 	Error       string
 	Warnings    []string
 	loadpointID string
+	// The slots and params the plan was made with, for what a loadpoint's
+	// charge costs (LoadpointPlanSlots).
+	slots  []Slot
+	params Params
 }
 
 func (s *Service) PlanSnapshot() PlanSnapshot {
@@ -596,6 +600,7 @@ func (s *Service) PlanSnapshot() PlanSnapshot {
 		Pending: outdated && s.activeReplanCancel != nil, Outdated: outdated,
 		Error: s.lastPlanningError, Warnings: slices.Clone(s.planningWarnings),
 		loadpointID: s.lastLoadpointID,
+		slots:       s.lastSlots, params: s.lastParams,
 	}
 	s.mu.RUnlock()
 	if !s.planExecutionAllowed(out.Plan, proof, currentContract) {
@@ -805,32 +810,11 @@ func (s *Service) LoadpointPlanWindows(id string, now time.Time, max int) ([]Pla
 
 // LoadpointPlanWindows uses the plan captured with this snapshot's status.
 func (snapshot PlanSnapshot) LoadpointPlanWindows(id string, now time.Time, max int) ([]PlanWindow, float64) {
-	if snapshot.Outdated || id == "" {
-		return nil, 0
-	}
-	p := snapshot.Plan
-	legacyID := snapshot.loadpointID
-	if p == nil || time.Since(time.UnixMilli(p.GeneratedAtMs)) > MaxPlanAge {
-		return nil, 0
-	}
-	nowMs := now.UnixMilli()
 	var windows []PlanWindow
 	var totalWh float64
-	for _, a := range p.Actions {
-		endMs := a.SlotStartMs + int64(a.SlotLenMin)*60*1000
-		if endMs <= nowMs {
-			continue
-		}
-		powerW := 0.0
-		if len(a.LoadpointPowerW) > 0 {
-			powerW = a.LoadpointPowerW[id]
-		} else if id == legacyID {
-			powerW = a.LoadpointW
-		}
-		if powerW <= 0 {
-			continue
-		}
+	snapshot.loadpointActions(id, now, func(a Action, powerW float64) {
 		startMs := a.ExecutionStart()
+		endMs := a.SlotStartMs + int64(a.SlotLenMin)*60*1000
 		wh := powerW * float64(endMs-startMs) / 3600000
 		totalWh += wh
 		start := time.UnixMilli(startMs)
@@ -838,15 +822,15 @@ func (snapshot PlanSnapshot) LoadpointPlanWindows(id string, now time.Time, max 
 		if n := len(windows); n > 0 && windows[n-1].End.Equal(start) {
 			windows[n-1].End = end
 			windows[n-1].EnergyWh += wh
-			continue
+			return
 		}
 		if max > 0 && len(windows) == max {
 			// Window cap reached: keep accumulating the Wh total,
 			// just stop growing the list.
-			continue
+			return
 		}
 		windows = append(windows, PlanWindow{Start: start, End: end, EnergyWh: wh})
-	}
+	})
 	return windows, totalWh
 }
 
