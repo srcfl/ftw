@@ -280,7 +280,7 @@ temperature, standing loss and fill rate.
   Fitted against `T_out` alone, its `UA` is an effective value that holds
   only while the neighbours stay as they are; warming the house lowers
   the zone's need. Where a neighbouring zone's temperature is declared,
-  the twin uses it as a second boundary.
+  the twin uses it in place of `T_out`, as the planner does.
 - The twin is advisory, as [safety.md](../safety.md#planner-and-model-containment)
   requires. It never widens the band or a declared limit, and its prediction
   never counts as evidence. Only the measured temperature verifies a plan.
