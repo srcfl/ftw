@@ -532,6 +532,38 @@ type Plan struct {
 	// keep the plan's limits and departure goals. The box sets it again on
 	// every replan and clears it once caution works. An older app ignores it.
 	CautionOff bool `cbor:"cautionOff,omitempty"`
+	// Heat is each heat zone's plan (docs/adr/0012), from the box's last
+	// heat plan. Absent on a box with no heat zones. An older app ignores
+	// it.
+	Heat []PlanHeatZone `cbor:"heat,omitempty"`
+}
+
+// PlanHeatZone is one heat zone's share of the plan: the value the plan
+// holds on the zone's control and the electricity it expects the zone to
+// draw, slot by slot.
+type PlanHeatZone struct {
+	// ID keys the zone. A phone gets the zone's name, which is unique on
+	// the box; an agent gets an opaque id and no name.
+	ID   string `cbor:"id"`
+	Name string `cbor:"name,omitempty"`
+	// Write is set while the box holds the zone's control and writes the
+	// plan to it. Unset, the plan is shadow: what the box would do. Nothing
+	// is sent and the device runs itself, so a client must not show it as
+	// control.
+	Write bool `cbor:"write"`
+	// Strategy says what a value is: "setpoint" is the temperature in °C
+	// the device regulates the zone to, "curve_offset" the steps added to
+	// the device's heat curve. Empty when the zone has no plan.
+	Strategy string `cbor:"strategy,omitempty"`
+	// StartMs is when the first slot starts, wall clock, and SlotMs how
+	// long each slot is. Both are 0 when the zone has no plan.
+	StartMs int64 `cbor:"startMs"`
+	SlotMs  int64 `cbor:"slotMs"`
+	// Values and ElecWh run slot by slot from StartMs and are equally
+	// long. ElecWh is the electricity the plan expects the zone to draw in
+	// the slot. Both are empty when the box could not plan the zone.
+	Values []float64 `cbor:"values"`
+	ElecWh []int64   `cbor:"elecWh"`
 }
 
 // PlanCharger is one charger's share of the plan. Keyed by the charger,

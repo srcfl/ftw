@@ -20,6 +20,7 @@ import (
 	"github.com/srcfl/ftw/go/internal/cars"
 	"github.com/srcfl/ftw/go/internal/config"
 	"github.com/srcfl/ftw/go/internal/control"
+	"github.com/srcfl/ftw/go/internal/heatrun"
 	"github.com/srcfl/ftw/go/internal/loadpoint"
 	"github.com/srcfl/ftw/go/internal/localzone"
 	"github.com/srcfl/ftw/go/internal/mpc"
@@ -653,6 +654,39 @@ func (a *appPlanChargers) PlanChargers(now time.Time) []appproto.PlanCharger {
 	return out
 }
 
+// appPlanHeat is each heat zone's plan from the heat control's last plan
+// (docs/adr/0012), as GET /api/heat/plan serves it. A site with no heat
+// zones gets none, so its plan reads as before.
+type appPlanHeat struct{ svc *heatrun.Service }
+
+func (a appPlanHeat) PlanHeat(now time.Time) []appproto.PlanHeatZone {
+	snap := a.svc.Snapshot()
+	if !snap.Enabled || len(snap.Zones) == 0 {
+		return nil
+	}
+	out := make([]appproto.PlanHeatZone, 0, len(snap.Zones))
+	for _, z := range snap.Zones {
+		hz := appproto.PlanHeatZone{ID: z.Name, Name: z.Name, Write: z.Written, Values: []float64{}, ElecWh: []int64{}}
+		for k, sl := range z.Slots {
+			// A slot that has ended is no longer plan.
+			if !snap.SlotStart(k + 1).After(now) {
+				continue
+			}
+			if len(hz.Values) == 0 {
+				hz.StartMs = snap.SlotStart(k).UnixMilli()
+				hz.SlotMs = snap.SlotStart(k + 1).Sub(snap.SlotStart(k)).Milliseconds()
+			}
+			hz.Values = append(hz.Values, sl.Value)
+			hz.ElecWh = append(hz.ElecWh, int64(math.Round(sl.ElecKWh*1000)))
+		}
+		if len(hz.Values) > 0 {
+			hz.Strategy = z.Strategy
+		}
+		out = append(out, hz)
+	}
+	return out
+}
+
 // goalRev changes when a charger's goal, ready time, schedule or solar-only
 // choice changes, wherever that was done, so a phone knows to read it again.
 func goalRev(st loadpoint.State) uint32 {
@@ -683,6 +717,7 @@ func startAppLink(
 	st *state.Store,
 	tel *telemetry.Store,
 	planner *mpc.Service,
+	heat *heatrun.Service,
 	lpMgr *loadpoint.Manager,
 	lpCtrl *loadpoint.Controller,
 	carsRT *cars.Runtime,
@@ -751,15 +786,23 @@ func startAppLink(
 
 	// The plan reaches every streaming phone the moment the planner
 	// replaces it, with each charger's windows, so a car plugged in shows
-	// its plan without a read.
+	// its plan without a read. The heat zones' plan rides on it and is
+	// pushed after each heat plan and when Core hands a zone back.
 	var planChargers appproto.PlanChargers
+	var planHeat appproto.PlanHeat
 	var planFeed *appproto.PlanFeed
-	if planner != nil {
+	if planner != nil || heat != nil {
 		planFeed = appproto.NewPlanFeed(appproto.PlanSettle)
+	}
+	if planner != nil {
 		planner.OnPlanChange(planFeed.Changed)
 		if lpMgr != nil {
 			planChargers = &appPlanChargers{planner: planner, mgr: lpMgr, ctrl: lpCtrl}
 		}
+	}
+	if heat != nil {
+		heat.OnPlanChange(planFeed.Changed)
+		planHeat = appPlanHeat{svc: heat}
 	}
 
 	// Prices ride on the price service, and only when it has a zone and a
@@ -820,6 +863,7 @@ func startAppLink(
 				Loadpoints:   loadpoints,
 				PlanChargers: planChargers,
 				PlanFeed:     planFeed,
+				PlanHeat:     planHeat,
 				Cars:         carPort,
 				API:          gateway,
 				Caller:       caller,

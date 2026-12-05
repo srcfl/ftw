@@ -290,6 +290,12 @@ type PlanChargers interface {
 	PlanChargers(now time.Time) []PlanCharger
 }
 
+// PlanHeat is each heat zone's plan as the box holds it now, read the way
+// GET /api/heat/plan reads it. Nil or empty on a box with no heat zones.
+type PlanHeat interface {
+	PlanHeat(now time.Time) []PlanHeatZone
+}
+
 // PricePoint is one stored price slot as the box holds it.
 //
 // Still float, and still per kWh, because that is what the store keeps. The

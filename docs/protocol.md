@@ -198,6 +198,43 @@ Chunks are column-packed int32 little-endian inside CBOR byte strings, so the
 client gets an `Int32Array` without parsing. `INT32_MIN` marks a missing
 sample — distinct from zero, which is a real reading.
 
+## Heat in the plan
+
+A box that plans heat zones ([ADR 0012](adr/0012-heat-control.md)) adds
+`heat` to `plan`, one entry per zone. A site without heat zones sends no
+`heat` key at all. The box pushes the plan after each heat plan, once a
+quarter, and when it hands a zone back to its device.
+
+```ts
+heat?: {
+  id: string          // keys the zone; an agent gets an opaque id
+  name?: string       // the owner's name for it; absent for an agent
+  write: boolean      // the box holds the control and writes the plan
+  strategy?: 'setpoint' | 'curve_offset'
+  startMs: number     // wall clock, first slot
+  slotMs: number
+  values: number[]    // the value held on the control, per slot
+  elecWh: number[]    // electricity the plan expects the zone to draw, per slot
+}[]
+```
+
+**`write: false` is shadow.** The plan shows what the box would do; the box
+sends nothing and the device runs itself. A client must never draw it as
+control. `write: true` means the box holds the zone's control and writes the
+plan's value each slot. A control with a least time between changes keeps
+the last value until that time has passed.
+
+A `setpoint` value is the temperature in °C the device holds the zone at. A
+`curve_offset` value is the steps added to the device's own heat curve. The
+plan sets no power: `elecWh` is its forecast of what the zone draws, so a
+slot's mean power is `elecWh` over `slotMs`.
+
+Empty `values` and `elecWh` mean the box could not plan the zone this time,
+for example because its twin has no model yet. That is not a plan to do
+nothing. Slots that have ended are left out. When the plan does not fit the
+largest bulk bucket, each zone gives up its far slots along with the
+battery's.
+
 ## Prices
 
 Gated on the `price.spot` capability: absent means the app draws no price view

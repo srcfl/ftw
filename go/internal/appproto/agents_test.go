@@ -139,6 +139,8 @@ type agentRig struct {
 	// and the plan's chargers.
 	cars     *fakeCars
 	chargers PlanChargers
+	// heat, when a test sets it, is the plan's heat zones.
+	heat PlanHeat
 }
 
 func (r *agentRig) ms() int64 { return r.now.UnixMilli() }
@@ -212,7 +214,7 @@ func (r *agentRig) handler(kind, dev, role string) (*Handler, *recorder) {
 		carPort = r.cars
 	}
 	h, err := New(Config{
-		Cars: carPort, PlanChargers: r.chargers,
+		Cars: carPort, PlanChargers: r.chargers, PlanHeat: r.heat,
 		Clock: r.clock, Site: r.box, Info: r.box, Modes: r.box, Plans: r.box,
 		Codec: testCodec{}, Sender: rec, Caller: caller, Grants: grants, Commands: NewCmdLog(),
 		Loadpoints: r.lp, Access: r.access, Agents: r.agents, Audit: r.audit,
