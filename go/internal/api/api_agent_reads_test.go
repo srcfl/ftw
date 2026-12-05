@@ -180,7 +180,7 @@ func TestDiagnosticPagesRetainEveryByteOfLargeAnswers(t *testing.T) {
 func TestDiagnosticStartIncludesVersionedSourceAndBugEvidence(t *testing.T) {
 	srv := New(&Deps{Version: "0.151.0-beta.1"})
 	answer, _ := diagnosticRead(t, srv, protocol.AgentAPICatalogPath, protocol.APIRead{})
-	for _, text := range []string{"https://github.com/srcfl/ftw/tree/v0.151.0-beta.1", "https://github.com/srcfl/device-drivers", "https://github.com/srcfl/ftw-webapp-source-archive", "docs/protocol.md", "reproduction steps", "timezone", "real equipment", "/api/support/report"} {
+	for _, text := range []string{"https://github.com/srcfl/ftw/tree/v0.151.0-beta.1", "https://github.com/srcfl/device-drivers", "https://github.com/srcfl/ftw-webapp", "https://github.com/srcfl/ftw-app", "docs/protocol.md", "reproduction steps", "timezone", "real equipment", "/api/support/report"} {
 		if !strings.Contains(answer.Body.String(), text) {
 			t.Errorf("missing debugging context %q", text)
 		}
