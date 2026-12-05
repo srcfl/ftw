@@ -46,9 +46,15 @@ func freePort(t *testing.T) int {
 	return port
 }
 
+// broker is an in-process broker on a fixed port.
+type broker struct {
+	server *mqttserver.Server
+	ln     net.Listener
+}
+
 // startBroker runs an in-process broker on port. A nil ledger lets every
 // client in.
-func startBroker(t *testing.T, port int, ledger *auth.Ledger) *mqttserver.Server {
+func startBroker(t *testing.T, port int, ledger *auth.Ledger) *broker {
 	t.Helper()
 	server := mqttserver.New(&mqttserver.Options{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	var err error
@@ -60,24 +66,26 @@ func startBroker(t *testing.T, port int, ledger *auth.Ledger) *mqttserver.Server
 	if err != nil {
 		t.Fatal(err)
 	}
-	addr := "127.0.0.1:" + strconv.Itoa(port)
-	if err := server.AddListener(listeners.NewTCP(listeners.Config{ID: "t" + strconv.Itoa(port), Address: addr})); err != nil {
+	ln, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := server.AddListener(listeners.NewNet("t"+strconv.Itoa(port), ln)); err != nil {
+		_ = ln.Close()
 		t.Fatal(err)
 	}
 	go func() { _ = server.Serve() }()
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		c, err := net.DialTimeout("tcp", addr, 100*time.Millisecond)
-		if err == nil {
-			_ = c.Close()
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("broker on %s did not start: %v", addr, err)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	return server
+	return &broker{server: server, ln: ln}
+}
+
+// Close stops the broker as a broker process that exits does: it takes no
+// new connection once it starts to stop. mochi's own Close drops its clients
+// before it closes the listener, and a connection it accepts in between it
+// neither serves nor closes. paho tries again at once after a loss, so it can
+// land there and wait its full 30 s ConnectTimeout for a CONNACK.
+func (b *broker) Close() error {
+	_ = b.ln.Close()
+	return b.server.Close()
 }
 
 // linkLog records every link a watcher was told about.
