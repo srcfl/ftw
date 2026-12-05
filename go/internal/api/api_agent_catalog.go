@@ -147,8 +147,8 @@ func (s *Server) agentDebugContext() map[string]any {
 		"related_sources": []map[string]string{
 			{"part": "Editable Lua drivers", "repository": "https://github.com/srcfl/device-drivers", "running_source": "Read /api/drivers/catalog, /api/drivers/{id}/source and /api/device_repository/drivers/{id}/versions for installed code and hashes"},
 			{"part": "FTW Cloud and MCP", "repository": "https://github.com/srcfl/ftw-cloud", "access": "Private repository since 10 November 2026; FTW Cloud serves no source"},
-			{"part": "Web client", "repository": "https://github.com/srcfl/ftw-webapp", "access": "Private repository since 10 November 2026", "earlier_source": "https://github.com/srcfl/ftw-webapp-source-archive"},
-			{"part": "Native apps", "repository": "https://github.com/srcfl/ftw-app", "access": "Private repository since 10 November 2026", "earlier_source": "https://github.com/srcfl/ftw-app-source-archive"},
+			{"part": "Web client", "repository": "https://github.com/srcfl/ftw-webapp", "access": "Public, AGPL-3.0-only; About FTW names the running commit"},
+			{"part": "Native apps", "repository": "https://github.com/srcfl/ftw-app", "access": "Public, AGPL-3.0-only; About FTW names the running commit"},
 			{"part": "Client protocol", "repository": "https://github.com/srcfl/ftw", "source": "https://github.com/srcfl/ftw/blob/master/docs/protocol.md", "contracts": "https://github.com/srcfl/ftw/tree/master/contract"},
 			{"part": "Compiled Energyplan solver", "repository": "https://github.com/srcfl/energyplan", "access": "Private repository; Core carries binaries and validates their plans"},
 		},
