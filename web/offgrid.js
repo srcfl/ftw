@@ -1,0 +1,131 @@
+// Off-grid view of GET /api/status.
+//
+// The site is off the grid when Core's latch says so (control_held), or
+// when the inverter's debounced grid_state is off_grid. Unknown on its own
+// is not an outage: that is how a box boots. Unknown after the latch is
+// held stays off-grid, which is how a config reload must look.
+
+const EPS_PHASES = ["l1", "l2", "l3"];
+
+const COPY = {
+  en: {
+    kicker: "OFF-GRID",
+    text: (name) => `Off-grid: ${name} is controlling the site. FTW is only monitoring, nothing is being sent.`,
+    plan: "Plan paused",
+    planDetail: "The plan is suspended while the house is off the grid. FTW is not sending it.",
+    mode: "Paused while off-grid",
+  },
+  sv: {
+    kicker: "ÖDRIFT",
+    text: (name) => `ÖDRIFT (off-grid): ${name} styr anläggningen. FTW bara övervakar, inget skickas.`,
+    plan: "Planen är pausad",
+    planDetail: "Planen är avstängd medan huset är i ödrift. FTW skickar den inte.",
+    mode: "Pausad under ödrift",
+  },
+};
+
+export function offGridLanguage() {
+  const lang = (typeof navigator !== "undefined" && navigator.language) || "";
+  return /^sv\b/i.test(lang) ? "sv" : "en";
+}
+
+export function offGridCopy(lang) {
+  return COPY[lang === "sv" ? "sv" : "en"];
+}
+
+function finite(v) {
+  return typeof v === "number" && Number.isFinite(v) ? v : null;
+}
+
+function metricMap(driver) {
+  const out = {};
+  const raw = driver && driver.metrics;
+  if (Array.isArray(raw)) {
+    for (const m of raw) {
+      if (m && typeof m.name === "string" && finite(m.value) !== null) out[m.name] = m.value;
+    }
+  } else if (raw && typeof raw === "object") {
+    for (const [name, value] of Object.entries(raw)) {
+      if (finite(value) !== null) out[name] = value;
+    }
+  }
+  return out;
+}
+
+function inverterName(status) {
+  const reports = status && status.grid_state && status.grid_state.reports;
+  const off = Array.isArray(reports) && reports.find(r => r && r.state === "off_grid" && r.driver);
+  const driver = off && off.driver || (Array.isArray(reports) && reports[0] && reports[0].driver) || "";
+  if (/foxess/i.test(driver)) return "FoxESS";
+  return driver || "The inverter";
+}
+
+export function offGridActive(status) {
+  if (!status || typeof status !== "object") return false;
+  if (status.control_authority === "inverter") return true;
+  if (status.control_suspended_reason === "off_grid" || status.control_held === "off_grid") return true;
+  if (status.plan_now && status.plan_now.status === "suspended" && status.plan_now.why === "off_grid") return true;
+  return status.grid_state && status.grid_state.state === "off_grid";
+}
+
+// offGridView is null when the house is not off the grid. Otherwise it is
+// the banner: who is controlling, and the EPS / house / battery readings
+// the drivers put on /api/status.
+export function offGridView(status, lang) {
+  if (!offGridActive(status)) return null;
+  const copy = offGridCopy(lang || offGridLanguage());
+  const drivers = status.drivers && typeof status.drivers === "object" ? status.drivers : {};
+  const metrics = {};
+  for (const driver of Object.values(drivers)) Object.assign(metrics, metricMap(driver));
+  const phases = [];
+  for (const phase of EPS_PHASES) {
+    const v = finite(metrics[`eps_${phase}_v`]);
+    const a = finite(metrics[`eps_${phase}_a`]);
+    const w = finite(metrics[`eps_${phase}_w`]);
+    if (v === null && a === null && w === null) continue;
+    phases.push({phase: phase.toUpperCase(), v, a, w});
+  }
+  const name = inverterName(status);
+  return {
+    title: copy.kicker,
+    text: copy.text(name),
+    plan: copy.plan,
+    planDetail: copy.planDetail,
+    mode: copy.mode,
+    inverter: name,
+    soc: finite(status.bat_soc),
+    houseLoadW: finite(metrics.house_load_w),
+    hz: finite(metrics.eps_hz),
+    epsW: finite(metrics.eps_w),
+    phases,
+  };
+}
+
+function fmt(n, digits, unit) {
+  if (n === null || n === undefined) return "";
+  const text = digits === 0 ? String(Math.round(n)) : String(Math.round(n * 10 ** digits) / 10 ** digits);
+  return unit ? `${text} ${unit}` : text;
+}
+
+export function offGridLines(view) {
+  if (!view) return [];
+  const lines = [view.text];
+  for (const p of view.phases) {
+    const bits = [fmt(p.v, 0, "V"), fmt(p.a, 1, "A"), fmt(p.w, 0, "W")].filter(Boolean);
+    if (bits.length) lines.push(`${p.phase} ${bits.join(" · ")}`);
+  }
+  const summary = [
+    view.epsW !== null ? `EPS ${fmt(view.epsW, 0, "W")}` : "",
+    view.houseLoadW !== null ? `House ${fmt(view.houseLoadW, 0, "W")}` : "",
+    view.hz !== null ? fmt(view.hz, 2, "Hz") : "",
+    view.soc !== null ? `Battery ${Math.round(view.soc * 100)}%` : "",
+  ].filter(Boolean);
+  if (summary.length) lines.push(summary.join(" · "));
+  return lines;
+}
+
+if (typeof window !== "undefined") {
+  window.ftwOffGridView = offGridView;
+  window.ftwOffGridLines = offGridLines;
+  window.ftwOffGridCopy = offGridCopy;
+}

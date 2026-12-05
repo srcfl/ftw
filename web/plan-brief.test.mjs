@@ -582,6 +582,23 @@ describe("plan brief beside what happens now", () => {
     assert.equal(brief.reason, "The sun gives 1.4 kW; the forecast said 3.8 kW. The battery covers the home, so you buy less.");
   });
 
+  it("does not call an off-grid plan active or as planned", () => {
+    const brief = derivePlanBrief({
+      enabled: true, plan, now,
+      status: {
+        mode: "planner_arbitrage",
+        control_authority: "inverter",
+        control_suspended_reason: "off_grid",
+        plan_now: { status: "as_planned", why: "" },
+        grid_state: { state: "off_grid", reports: [{ driver: "foxess", state: "off_grid" }] },
+      },
+    });
+    assert.equal(brief.state.key, "suspended");
+    assert.equal(brief.state.label, "Plan paused");
+    assert.match(brief.reason, /FoxESS is controlling the site/);
+    assert.doesNotMatch(`${brief.state.label} ${brief.next.action} ${brief.reason}`, /Plan active|as planned/);
+  });
+
   it("keeps the plan's own words while it holds", () => {
     const brief = derivePlanBrief({ enabled: true, plan, now, status: { mode: "planner_arbitrage", plan_now: { ...offPlan, status: "as_planned", why: "" } } });
     assert.equal(brief.state.label, "Plan active");

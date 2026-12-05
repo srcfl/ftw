@@ -86,6 +86,7 @@ const REASON_TITLES = {
   command_failed: 'Commands failing', command_unconfirmed: 'Command not confirmed', default_failed: 'Cannot hand back control',
   response_unknown: 'No power reading', observe_only: 'Monitoring only', disabled: 'Disabled', device_control: 'Own control',
   site_meter_stale: 'Paused for safety', site_phase_currents_stale: 'Paused for safety',
+  off_grid: 'Off the grid',
 };
 
 function sentence(row) {
@@ -145,6 +146,7 @@ function sentence(row) {
     case 'observe_only': return `FTW reads this ${name} but does not control it.`;
     case 'disabled': return 'This device is disabled in FTW’s settings.';
     case 'device_control': return `The ${name} runs its own mode. FTW is not sending commands.`;
+    case 'off_grid': return `The house is off the grid. The inverter is controlling the site, and FTW is only observing this ${name}.`;
     case 'site_meter_stale': return 'FTW stopped control because the grid meter readings are out of date.';
     case 'site_phase_currents_stale': return 'FTW stopped control because it lacks fresh phase currents for the main fuse check.';
     default: return `The box reports “${row.reason}”, which this version cannot describe.`;
