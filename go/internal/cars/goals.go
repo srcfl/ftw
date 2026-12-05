@@ -70,9 +70,9 @@ func CheckGoals(in []protocol.CarGoal) error {
 }
 
 // goalsFrom checks a list of goals and turns it into the schedules a charger
-// runs, in the one form the box keeps (tidyGoals). A once goal is for the
-// next time its ready time comes after now.
-func goalsFrom(in []protocol.CarGoal, now time.Time, loc *time.Location) ([]loadpoint.Schedule, error) {
+// runs, in the one form the box keeps (tidyGoals). Its once goal has no
+// instant until withOnceAt gives it one against the car's goals.
+func goalsFrom(in []protocol.CarGoal) ([]loadpoint.Schedule, error) {
 	if err := CheckGoals(in); err != nil {
 		return nil, err
 	}
@@ -82,9 +82,20 @@ func goalsFrom(in []protocol.CarGoal, now time.Time, loc *time.Location) ([]load
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, dated(s, now, loc))
+		out = append(out, s)
 	}
 	return tidyGoals(out), nil
+}
+
+// withOnceAt gives the once goal of a list that replaces prev the instant it
+// is for (datedFrom).
+func withOnceAt(goals, prev []loadpoint.Schedule, now time.Time, loc *time.Location) []loadpoint.Schedule {
+	for i, g := range goals {
+		if !g.Recurring {
+			goals[i] = datedFrom(g, prev, now, loc)
+		}
+	}
+	return goals
 }
 
 // goalDays is the weekdays a goal applies to: 0 for a once goal, and
@@ -138,6 +149,24 @@ func alike(a, b loadpoint.Schedule) bool {
 	return sameGoal(a, b)
 }
 
+// datedFrom gives a once goal written over prev, the car's goals, the
+// instant it is for. A once goal alike the car's keeps that one's instant,
+// so a client that writes back the goals it read does not move a once goal
+// to its next ready time, even one past its time that a charger still holds
+// due. Any other once goal is dated from now.
+func datedFrom(s loadpoint.Schedule, prev []loadpoint.Schedule, now time.Time, loc *time.Location) loadpoint.Schedule {
+	if s.Recurring {
+		return s
+	}
+	for _, o := range prev {
+		if !o.Recurring && o.FirstDeadlineMS > 0 && sameGoal(o, s) {
+			s.FirstDeadlineMS = o.FirstDeadlineMS
+			return s
+		}
+	}
+	return dated(s, now, loc)
+}
+
 // dated gives a once goal the instant it is for: the next time its ready
 // time comes after now, in loc.
 func dated(s loadpoint.Schedule, now time.Time, loc *time.Location) loadpoint.Schedule {
@@ -159,8 +188,9 @@ func onceAt(s loadpoint.Schedule) time.Time {
 // (docs/cars.md, Clients that know one goal). It takes exactly the days it
 // names: a weekly goal takes its weekdays from the goals that have them, and
 // those goals keep their other days; a once goal takes the place of the
-// car's once goal. A goal without a level removes what it names and adds
-// nothing. Nothing else changes.
+// car's once goal, and keeps its instant when alike it (datedFrom). A goal
+// without a level removes what it names and adds nothing. Nothing else
+// changes.
 func withGoal(goals []loadpoint.Schedule, g loadpoint.Schedule, now time.Time, loc *time.Location) []loadpoint.Schedule {
 	days := goalDays(g)
 	out := make([]loadpoint.Schedule, 0, len(goals)+1)
@@ -180,7 +210,7 @@ func withGoal(goals []loadpoint.Schedule, g loadpoint.Schedule, now time.Time, l
 		}
 	}
 	if g = goalOnly(g); g.HasTarget() {
-		out = append(out, dated(g, now, loc))
+		out = append(out, datedFrom(g, goals, now, loc))
 	}
 	return tidyGoals(out)
 }

@@ -515,6 +515,28 @@ func TestADueGoalToTheCarsLimitStays(t *testing.T) {
 	}
 }
 
+// runs checks the goal the charger runs: to the car's own limit, or to soc,
+// by deadline.
+func (h *harness) runs(what string, finish bool, soc float64, deadline time.Time) {
+	h.t.Helper()
+	st := h.state("easee")
+	if st.FinishAtVehicleLimit != finish || !st.TargetTime.Equal(deadline) || !finish && st.TargetSoC != soc {
+		h.t.Fatalf("%s: the charger runs limit=%v %.2f by %s, want limit=%v %.2f by %s", what,
+			st.FinishAtVehicleLimit, st.TargetSoC, st.TargetTime.UTC(), finish, soc, deadline.UTC())
+	}
+}
+
+// stops is the car on s1 no longer asking for current, for longer than the
+// charger waits.
+func (h *harness) stops() {
+	for range 2 {
+		h.now = h.now.Add(loadpoint.SessionCompletionTimeout)
+		h.mgr.ObserveSession("easee", true, 0, h.wh["easee"], false, "easee:EH1", "s1")
+	}
+	h.tick(time.Second)
+	h.tick(time.Second)
+}
+
 // Through the charger: Friday's goal to the car's own limit is due at 07:00
 // and the car still charges at 07:30. The charger keeps it due rather than
 // hand over to the weekend's goal; once the car stops taking current, the
@@ -527,23 +549,7 @@ func TestAGoalToTheCarsLimitHandsOverToTheWeekend(t *testing.T) {
 	friday := protocol.CarGoal{ReadyByMin: 420, Days: 0x10, FinishAtLimit: true}
 	setGoals(t, h, id, friday, weekends)
 
-	runs := func(what string, finish bool, soc float64, deadline time.Time) {
-		t.Helper()
-		st := h.state("easee")
-		if st.FinishAtVehicleLimit != finish || !st.TargetTime.Equal(deadline) || !finish && st.TargetSoC != soc {
-			t.Fatalf("%s: the charger runs limit=%v %.2f by %s, want limit=%v %.2f by %s", what,
-				st.FinishAtVehicleLimit, st.TargetSoC, st.TargetTime.UTC(), finish, soc, deadline.UTC())
-		}
-	}
-	// The car stops asking for current for longer than the charger waits.
-	stops := func() {
-		for range 2 {
-			h.now = h.now.Add(loadpoint.SessionCompletionTimeout)
-			h.mgr.ObserveSession("easee", true, 0, h.wh["easee"], false, "easee:EH1", "s1")
-		}
-		h.tick(time.Second)
-		h.tick(time.Second)
-	}
+	runs, stops := h.runs, h.stops
 
 	h.at(utc(2026, 10, 16, 5, 0))
 	h.plug("easee", "s1")
@@ -572,4 +578,39 @@ func TestAGoalToTheCarsLimitHandsOverToTheWeekend(t *testing.T) {
 	stops()
 	wantGoals(t, "the car stopped", h.car(id), friday, weekends)
 	runs("the car stopped", true, 1, utc(2026, 10, 23, 7, 0))
+}
+
+// A client that writes back the goals it read, with another day changed,
+// or an old client that saves the once goal it shows, leaves the once goal
+// for the time it was set for. Past that time and still charging, it goes
+// when the car stops, and does not come back the next morning.
+func TestAGoalWrittenBackKeepsTheOnceGoalsTime(t *testing.T) {
+	h := newHarness(t, homeConfig(), nil, nil)
+	h.start()
+	id := h.only().ID
+	trip := protocol.CarGoal{ReadyByMin: 360, FinishAtLimit: true} // 06:00
+	h.at(utc(2026, 10, 19, 4, 0))                                  // Monday
+	setGoals(t, h, id, weekdays, weekends, trip)
+	h.plug("easee", "s1")
+	h.tick(time.Second)
+	h.deliver("easee", "s1", 21000)
+	h.at(utc(2026, 10, 19, 7, 30))
+	h.runs("past its time, still charging", true, 1, utc(2026, 10, 19, 6, 0))
+
+	read := h.car(id)
+	wantGoals(t, "read", read, weekdays, weekends, trip)
+	sunday := protocol.CarGoal{TargetPermille: 700, ReadyByMin: 600, Days: 0x40}
+	saturday := protocol.CarGoal{TargetPermille: 600, ReadyByMin: 600, Days: 0x20}
+	setGoals(t, h, id, read.Goals[0], saturday, sunday, read.Goals[2])
+	setOne(t, h, id, *read.Goal)
+	h.tick(time.Second)
+	wantGoals(t, "written back", h.car(id), weekdays, saturday, sunday, trip)
+	h.runs("written back", true, 1, utc(2026, 10, 19, 6, 0))
+
+	h.stops()
+	wantGoals(t, "the car stopped", h.car(id), weekdays, saturday, sunday)
+	h.runs("the car stopped", false, .8, utc(2026, 10, 20, 7, 0))
+	h.unplug("easee")
+	h.at(utc(2026, 10, 20, 5, 0))
+	wantGoals(t, "the next morning", h.car(id), weekdays, saturday, sunday)
 }

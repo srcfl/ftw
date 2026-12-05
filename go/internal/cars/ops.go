@@ -48,7 +48,7 @@ func (r *Runtime) Add(c protocol.Car) (protocol.Car, error) {
 	var one *loadpoint.Schedule
 	if c.Goals != nil {
 		var err error
-		if goals, err = goalsFrom(c.Goals, now, loc); err != nil {
+		if goals, err = goalsFrom(c.Goals); err != nil {
 			return protocol.Car{}, err
 		}
 	} else if c.Goal != nil {
@@ -97,7 +97,7 @@ func (r *Runtime) Add(c protocol.Car) (protocol.Car, error) {
 	}
 	switch {
 	case c.Goals != nil:
-		next.Goals = goals
+		next.Goals = withOnceAt(goals, next.Goals, now, loc)
 	case one != nil:
 		next.Goals = withGoal(next.Goals, *one, now, loc)
 	}
@@ -299,7 +299,7 @@ func (r *Runtime) SetGoal(id string, edit GoalEdit, surplusOnly *bool) (protocol
 	now, loc := r.deps.Now(), r.deps.Loadpoints.Location()
 	switch {
 	case edit.Goals != nil:
-		list, err = goalsFrom(edit.Goals, now, loc)
+		list, err = goalsFrom(edit.Goals)
 	case edit.One != nil:
 		one, err = scheduleFrom(*edit.One)
 	}
@@ -314,7 +314,7 @@ func (r *Runtime) SetGoal(id string, edit GoalEdit, surplusOnly *bool) (protocol
 	}
 	switch {
 	case edit.Goals != nil:
-		car.Goals = list
+		car.Goals = withOnceAt(list, car.Goals, now, loc)
 	case edit.One != nil:
 		car.Goals = withGoal(car.Goals, one, now, loc)
 	case edit.Clear:
