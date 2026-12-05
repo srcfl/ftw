@@ -52,7 +52,7 @@ func (c *tcpClient) Open() error {
 	// ".local" name is found again after a DHCP lease moves it — the reconnect
 	// path rebuilds the client from c.addr and picks up the new address.
 	dialer := mdnsresolve.Dialer{Dialer: net.Dialer{
-		Timeout:   modbusDialTimeout,
+		Timeout:   max(modbusDialTimeout, c.timeout),
 		KeepAlive: c.keepAlive,
 	}, AllowUnverifiedLocal: c.allowUnverifiedLocal}
 	conn, err := dialer.Dial("tcp", c.addr)
