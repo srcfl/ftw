@@ -226,8 +226,8 @@ func carIntentArgs(op string, args map[string]any) *ErrorBody {
 // goalArgs reads car.goal.set's goal, flat as the box's other ops take
 // theirs. goals, a list of goals with the keys below, replaces the car's
 // list. Or target, a fraction, and ready_by_min, with days and
-// finish_at_limit, are one goal, which takes the place of the goals it
-// shares a day with; clear: true removes every goal. With none of them the
+// finish_at_limit, are one goal, which sets exactly the days it names
+// (cars.GoalEdit); clear: true removes every goal. With none of them the
 // goals stay as they were.
 func goalArgs(args map[string]any) (edit cars.GoalEdit, bad string) {
 	if v, present := args["clear"]; present {

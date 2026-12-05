@@ -804,7 +804,7 @@ const maxChoose = 4
 // syncLocked hands each loadpoint the car it now has: capacity and limits,
 // the goal for the car's next departure and its surplus choice, and at a new
 // binding the car's level. A goal whose ready time passes gives way to the
-// next one here. It returns
+// next one here, and a once goal that has passed goes. It returns
 // the calls to make once the lock is released, because the loadpoint's
 // savers call back into this runtime.
 func (r *Runtime) syncLocked(now time.Time) []func() {
@@ -813,6 +813,7 @@ func (r *Runtime) syncLocked(now time.Time) []func() {
 	states := lps.States()
 	byID := statesByID(states)
 	loc := lps.Location()
+	r.endOnceLocked(byID, now)
 	for _, st := range states {
 		id := st.ID
 		s := r.rec.Sessions[id]

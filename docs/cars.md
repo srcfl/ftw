@@ -224,23 +224,29 @@ before the replan, so that plan has the car's goal in it.
 
 A box that lists `car.goals` keeps a short list of goals per car. Each goal
 has a level (`targetPermille`, or `finishAtLimit` for the car's own limit),
-a ready time (`readyByMin`) and the weekdays it applies to (`days`, Monday
-in bit 0, 127 every day).
+a ready time (`readyByMin`) and the days it applies to (`days`, Monday in
+bit 0, 127 every day, 0 once).
 
-- A car keeps at most seven goals, and no weekday is in two. A once goal
-  (`days` 0) is the car's only goal. Every goal has a level; a list with a
-  goal without one is refused.
-- The box keeps one form of each list: goals alike but for their days become
-  one, and the list is in the order of each goal's first weekday.
-- A charger runs one goal at a time: the goal for the car's next departure,
-  whose ready time comes first after now in the box's zone. A goal for today
-  whose time has passed gives way to the next. When one gives way, the
+- A car keeps weekly goals, with no weekday in two, and at most one once
+  goal: eight goals at most. Every goal has a level; a list with a goal
+  without one is refused.
+- A once goal is for the next time its ready time comes after it is set.
+  Until then it is the goal the charger runs, even over a weekly goal due
+  before it. Once that time has passed it goes, and the weekly goals carry
+  on. A once goal to the car's own limit stays while the car on the charger
+  still charges to it, and goes when the car stops or leaves.
+- Otherwise the charger runs the weekly goal for the car's next departure,
+  whose ready time comes first after now in the box's zone. A goal for
+  today whose time has passed gives way to the next. When one gives way, the
   charger takes the next and the box plans again. A goal to the car's own
-  limit that is due and not done stays until the car stops, as it did when a
-  car had one goal.
-- `goal` on a car is the goal for its next departure; `goals` is the whole
-  list. Both are absent when the car has no goal. While the car is on a
-  charger, `goal` is the one the charger runs.
+  limit that is due and not done stays until the car stops, as it did when
+  a car had one goal.
+- The box keeps one form of each list: weekly goals alike but for their days
+  become one, the weekly goals come in the order of their first weekday, and
+  the once goal comes last.
+- `goal` on a car is the goal the charger runs, or would run if the car were
+  plugged in. `goals` is the whole list. Both are absent when the car has no
+  goal.
 - `car.goal.set` with `goals` replaces the list, and `goals: []` removes
   every goal. Each entry has the op's own keys: `target` (a fraction),
   `ready_by_min`, and `days` and `finish_at_limit` when set. `goals` comes
@@ -253,18 +259,27 @@ in bit 0, 127 every day).
 
 ### Clients that know one goal
 
-An app or page from before `car.goals` reads `goal` and writes one goal, as
-`car.goal.set` with `target` and `ready_by_min`, `car.add` with `goal`, or
-the charger's own routes. It keeps working:
+An app or page from before `car.goals` reads one goal and writes one. So
+does the box's own charger card. They write it as `car.goal.set` with
+`target` and `ready_by_min`, with `id` or `charger_id`; as `car.add` with
+`goal`; or through the charger's routes, `PUT /api/loadpoints/{id}/schedule`
+and `POST /api/loadpoints/{id}/target`. They keep working, and no single
+write loses a goal it does not name:
 
-- It reads `goal`, the goal for the next departure, and shows that.
-- A single goal takes the place of every goal it shares a weekday with.
-  Goals for other days stay. A once goal, or any goal written beside a once
-  goal, takes the whole list. A goal without a level leaves none, and
-  `clear: true` removes them all.
-- So an old app that shows Monday's goal and saves it with a new time
-  changes Monday's goal and leaves the weekend's alone. One that saves an
-  every-day goal sets one goal for the week, as it did before.
+- They read `goal`, or the charger's `schedule`: the goal the charger runs.
+- A goal with days takes exactly those days. A goal it overlaps keeps its
+  other days: over 80 % by 07:00 every day, 60 % by 06:00 on weekdays leaves
+  Saturday and Sunday at 80 % by 07:00.
+- A goal without days is the once goal. It takes the place of the car's once
+  goal, if it has one, and leaves the weekly goals alone. A weekly goal
+  leaves the once goal alone.
+- A goal without a level takes out the days it names, or the once goal, and
+  nothing else.
+- `clear: true`, and `null` on the schedule route, remove every goal.
+
+So an app that saves the goal it shows changes that goal's days and no
+others. One that saves an every-day goal sets the whole week, as before; a
+once goal waiting beside it stays until its time.
 
 A box from before `car.goals` ignores `goals` and answers `applied`, so an
 app sends `goals` only to a box that lists `car.goals` in
@@ -280,7 +295,7 @@ for what the op acts on, a level as a fraction from 0 to 1.
 
 | Op | Args | Effect |
 |---|---|---|
-| `car.goal.set` | `id`, or `charger_id` for a session whose car is unknown; `goals`; or `target` (a fraction) and `ready_by_min`, with `days` and `finish_at_limit`; `clear`; `surplus_only` | `goals` replaces the car's goals. `target` and `ready_by_min` are one goal, which takes the place of the goals it shares a day with ([Goals](#goals)). `clear: true` removes every goal, `surplus_only` sets the choice. What is absent stays as it was |
+| `car.goal.set` | `id`, or `charger_id` for a session whose car is unknown; `goals`; or `target` (a fraction) and `ready_by_min`, with `days` and `finish_at_limit`; `clear`; `surplus_only` | `goals` replaces the car's goals. `target` and `ready_by_min` are one goal, which sets exactly the days it names, or the once goal ([Clients that know one goal](#clients-that-know-one-goal)). `clear: true` removes every goal, `surplus_only` sets the choice. What is absent stays as it was |
 | `car.soc.set` | `id` or `charger_id`; `soc` | Sets the level as `manual`, now |
 | `session.car.set` | `id` (the charger), `session`, `car_id` | Names the car on the charger. An empty `car_id` makes the session a visitor's |
 | `car.add` | `id`, which the app mints, and the car's fields without the level, `goals` among them | Adds a car, or updates the one with that id |
@@ -421,6 +436,9 @@ the owner set is lost.
 - The loadpoint's own rows keep being written, so a box rolled back to a
   release before cars finds its goal and choices where they were.
 - **A car stored with one goal** loads it as a list of one, and charges as
-  before. Each save writes `goal`, the goal for the car's next departure,
-  beside `goals`, so a box rolled back to a release before goals finds one
-  goal per car.
+  before. A once goal is for the next time its ready time comes, as the
+  charger read it after a restart.
+- Each save writes `goal`, the goal for the car's next departure, beside
+  `goals`. A box rolled back to a release before goals keeps that one goal,
+  on its own days: a weekday goal charges on weekdays only, and the other
+  days have no goal until someone sets one.

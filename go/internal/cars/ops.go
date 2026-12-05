@@ -43,11 +43,12 @@ func (r *Runtime) Add(c protocol.Car) (protocol.Car, error) {
 	u := updateFrom(c)
 	// goals is a list that replaces the car's; one is a single goal, from an
 	// app that knows one goal per car. A list wins over a single goal.
+	now, loc := r.deps.Now(), r.deps.Loadpoints.Location()
 	var goals []loadpoint.Schedule
 	var one *loadpoint.Schedule
 	if c.Goals != nil {
 		var err error
-		if goals, err = goalsFrom(c.Goals); err != nil {
+		if goals, err = goalsFrom(c.Goals, now, loc); err != nil {
 			return protocol.Car{}, err
 		}
 	} else if c.Goal != nil {
@@ -98,7 +99,7 @@ func (r *Runtime) Add(c protocol.Car) (protocol.Car, error) {
 	case c.Goals != nil:
 		next.Goals = goals
 	case one != nil:
-		next.Goals = withGoal(next.Goals, *one)
+		next.Goals = withGoal(next.Goals, *one, now, loc)
 	}
 	next.SurplusOnly = c.SurplusOnly
 	if err := r.duplicateLocked(next, base); err != nil {
@@ -285,8 +286,8 @@ func (r *Runtime) Remove(id string) error {
 }
 
 // SetGoal is car.goal.set. A list replaces the car's goals, a single goal
-// takes the place of the goals it shares a day with, and clear removes them
-// all; a nil surplusOnly leaves the choice alone.
+// takes exactly the days it names (withGoal), and clear removes them all; a
+// nil surplusOnly leaves the choice alone.
 func (r *Runtime) SetGoal(id string, edit GoalEdit, surplusOnly *bool) (protocol.Car, error) {
 	r.syncMu.Lock()
 	defer r.syncMu.Unlock()
@@ -295,9 +296,10 @@ func (r *Runtime) SetGoal(id string, edit GoalEdit, surplusOnly *bool) (protocol
 		one  loadpoint.Schedule
 		err  error
 	)
+	now, loc := r.deps.Now(), r.deps.Loadpoints.Location()
 	switch {
 	case edit.Goals != nil:
-		list, err = goalsFrom(edit.Goals)
+		list, err = goalsFrom(edit.Goals, now, loc)
 	case edit.One != nil:
 		one, err = scheduleFrom(*edit.One)
 	}
@@ -314,7 +316,7 @@ func (r *Runtime) SetGoal(id string, edit GoalEdit, surplusOnly *bool) (protocol
 	case edit.Goals != nil:
 		car.Goals = list
 	case edit.One != nil:
-		car.Goals = withGoal(car.Goals, one)
+		car.Goals = withGoal(car.Goals, one, now, loc)
 	case edit.Clear:
 		car.Goals = nil
 	}
@@ -387,6 +389,21 @@ func (r *Runtime) SetSessionGoal(chargerID string, edit GoalEdit, surplusOnly *b
 			// A visitor's goal ends its surplus-only charging (GoalSaved);
 			// the loadpoint hears it now, before the replan.
 			lps.ApplySurplusOnly(chargerID, !next.HasTarget())
+		}
+		if clear && goal == nil {
+			// The charger kept the site rule, so GoalSaved heard a goal
+			// without a level, which takes out only the once goal. clear
+			// removes every goal of the car on the charger.
+			r.mu.Lock()
+			if car, visitor := r.viewCarLocked(chargerID); car != nil && !visitor && car.Goals != nil {
+				car.Goals = nil
+				r.dirty = true
+				err = r.saveLocked()
+			}
+			r.mu.Unlock()
+			if err != nil {
+				return protocol.ChargerCar{}, err
+			}
 		}
 	}
 	if surplusOnly != nil {
@@ -614,9 +631,16 @@ func (r *Runtime) GoalSaved(lpID string, s loadpoint.Schedule) (*loadpoint.Sched
 	case car == nil:
 		return &s, nil
 	}
-	// A client that knows one goal per car sets it: it takes the place of
-	// the car's goals that share a day with it.
-	car.Goals = withGoal(car.Goals, s)
+	// A cleared charger goal, as the schedule route's null makes it, clears
+	// the car's. Any other goal is one a client that knows one goal per car
+	// set: it takes exactly the days it names.
+	goal := s
+	goal.SurplusUnlockBatSoC = 0
+	if goal.Empty() {
+		car.Goals = nil
+	} else {
+		car.Goals = withGoal(car.Goals, goal, r.deps.Now(), r.deps.Loadpoints.Location())
+	}
 	r.dirty = true
 	if err := r.saveLocked(); err != nil {
 		return nil, err

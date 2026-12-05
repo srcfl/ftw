@@ -1,6 +1,7 @@
 package appproto
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/srcfl/ftw/go/internal/cars"
@@ -365,19 +366,21 @@ func TestABriefCarFitsLaneZero(t *testing.T) {
 }
 
 // car.goal.set takes the car's goals as a list, each with the keys of the
-// single goal, checked before the ack. A list names the car by id, and does
-// not mix with a single goal.
+// single goal, checked before the ack: weekly goals and at most one once
+// goal. A list names the car by id, and does not mix with a single goal.
 func TestCarGoalSetTakesGoalsPerDay(t *testing.T) {
 	h, c, rec := newCarRig(t)
 	subscribe(t, h, rec)
 	weekdays := map[string]any{"target": 0.8, "ready_by_min": int64(420), "days": int64(31)}
 	weekends := map[string]any{"target": 0.6, "ready_by_min": int64(600), "days": int64(96)}
 
+	once := map[string]any{"target": 1.0, "ready_by_min": int64(300)}
 	deliver(t, h, MsgCmd, nil, cmdLoadpoint(OpCarGoalSet, "cmd-goals", map[string]any{"id": "c1",
-		"goals": []any{weekdays, weekends}}, 7, 200_000))
+		"goals": []any{weekdays, weekends, once}}, 7, 200_000))
 	res := body[CmdResult](t, rec.only(t, MsgCmdResult))
-	want := []protocol.CarGoal{{TargetPermille: 800, ReadyByMin: 420, Days: 31}, {TargetPermille: 600, ReadyByMin: 600, Days: 96}}
-	if got := c.cars["c1"].Goals; res.State != CmdApplied || len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
+	want := []protocol.CarGoal{{TargetPermille: 800, ReadyByMin: 420, Days: 31}, {TargetPermille: 600, ReadyByMin: 600, Days: 96},
+		{TargetPermille: 1000, ReadyByMin: 300}}
+	if got := c.cars["c1"].Goals; res.State != CmdApplied || !slices.Equal(got, want) {
 		t.Fatalf("goals %+v, result %+v", got, res)
 	}
 
@@ -390,13 +393,13 @@ func TestCarGoalSetTakesGoalsPerDay(t *testing.T) {
 
 	calls := c.calls
 	for name, args := range map[string]map[string]any{
-		"by charger":        {"charger_id": "lp1", "goals": []any{weekdays}},
-		"with a target":     {"id": "c1", "goals": []any{weekdays}, "target": 0.5, "ready_by_min": int64(420)},
-		"with clear":        {"id": "c1", "goals": []any{weekdays}, "clear": true},
-		"a day in two":      {"id": "c1", "goals": []any{weekdays, weekdays}},
-		"not a list":        {"id": "c1", "goals": weekdays},
-		"a bad entry":       {"id": "c1", "goals": []any{map[string]any{"target": 0.8}}},
-		"once beside other": {"id": "c1", "goals": []any{map[string]any{"target": 0.8, "ready_by_min": int64(420)}, weekends}},
+		"by charger":     {"charger_id": "lp1", "goals": []any{weekdays}},
+		"with a target":  {"id": "c1", "goals": []any{weekdays}, "target": 0.5, "ready_by_min": int64(420)},
+		"with clear":     {"id": "c1", "goals": []any{weekdays}, "clear": true},
+		"a day in two":   {"id": "c1", "goals": []any{weekdays, weekdays}},
+		"not a list":     {"id": "c1", "goals": weekdays},
+		"a bad entry":    {"id": "c1", "goals": []any{map[string]any{"target": 0.8}}},
+		"two once goals": {"id": "c1", "goals": []any{once, map[string]any{"target": 0.8, "ready_by_min": int64(420)}}},
 	} {
 		rec.reset()
 		deliver(t, h, MsgCmd, nil, cmdLoadpoint(OpCarGoalSet, "cmd-"+name, args, 7, 200_000))

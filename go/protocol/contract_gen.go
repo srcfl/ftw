@@ -594,7 +594,7 @@ var CarFields = []string{
 	"goal.readyByMin",     // Ready time in minutes after midnight in the box's time zone
 	"goal.days",           // ISO weekdays with Monday in bit 0. 0 is once at the next ready time and 127 every day
 	"goal.finishAtLimit",  // Charge on to the car's own limit rather than to targetPermille
-	"goals",               // Every goal of the car with the fields of goal. No weekday is in two and a once goal is the only one. Absent when none
+	"goals",               // Every goal of the car with the fields of goal. No weekday is in two and at most one is once. Absent when none
 	"surplusOnly",         // The car charges from surplus PV only wherever it is plugged in
 	"identifiers",         // RFID tags and MAC addresses and eMAIDs that name the car to a charger
 	"sources",             // The vehicle drivers on this box that report the car's level. Each box has its own

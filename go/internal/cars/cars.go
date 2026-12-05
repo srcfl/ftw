@@ -73,12 +73,14 @@ type Car struct {
 	// to carry. Zero is units.DefaultPluginSoC.
 	PluginSoC float64 `json:"plugin_soc,omitempty"`
 	// Goals are the car's goals, each a loadpoint schedule without the
-	// site's battery rule, for its own weekdays; no day is in two. A once
-	// goal is the only one. Empty is no goal.
+	// site's battery rule: weekly goals for their own weekdays, no day in
+	// two, and at most one once goal, which keeps the instant it is for in
+	// FirstDeadlineMS (goals.go). Empty is no goal.
 	Goals []loadpoint.Schedule `json:"goals"`
 	// Goal is what a release from before Goals reads: the goal for the
-	// next departure when the box last saved, so a box rolled back keeps
-	// charging to it. A record without goals takes it as a list of one.
+	// next departure when the box last saved, on its own days, so a box
+	// rolled back keeps charging to it. A record without goals takes it as
+	// a list of one.
 	Goal        loadpoint.Schedule `json:"goal"`
 	SurplusOnly bool               `json:"surplus_only,omitempty"`
 	Identifiers []string           `json:"identifiers,omitempty"`
@@ -346,6 +348,12 @@ func (r *Runtime) Start(profiles []Profile) error {
 		r.mergeOnlyProfileLocked(profiles)
 	}
 	r.syncProfilesLocked(profiles)
+	now, loc := r.deps.Now(), r.deps.Loadpoints.Location()
+	for _, car := range r.rec.Cars {
+		if dateOnce(car.Goals, now, loc) {
+			r.dirty = true
+		}
+	}
 	r.started = true
 	var err error
 	if !loaded || r.dirty {
