@@ -5,8 +5,10 @@
 // It is shadow first. With heat.write off, the default, it plans every slot,
 // shows the plan and what it would save, and writes nothing. With it on, a
 // zone is written only when all of these hold: its twin is trusted, its
-// control is declared as a setpoint, the plans of every zone together pass
-// the owner's least saving, and no one else holds the driver. Anything else
+// control is declared as a space heat setpoint or curve offset, the value is
+// one declared step from the device's default unless the device keeps a hold
+// of its own, the plans of every zone together pass the owner's least
+// saving, and no one else holds the driver. Anything else
 // hands the device back to its own default, so a fault ends in the device
 // running itself.
 package heatrun
@@ -583,6 +585,9 @@ func (s *Service) actuator(zc config.HeatZone) (heatplan.Actuator, *float64, err
 		if c.Thermal == nil {
 			return heatplan.Actuator{}, nil, fmt.Errorf("%s does not say what it does to heat", zc.Control)
 		}
+		if c.Thermal.Asset != thermal.AssetSpaceHeat {
+			return heatplan.Actuator{}, nil, fmt.Errorf("%s is %s; only space heat is planned yet", zc.Control, c.Thermal.Asset)
+		}
 		in := c.Input
 		if in.Min == nil || in.Max == nil {
 			return heatplan.Actuator{}, nil, fmt.Errorf("%s declares no range", zc.Control)
@@ -603,6 +608,14 @@ func (s *Service) actuator(zc config.HeatZone) (heatplan.Actuator, *float64, err
 			lo, hi = *in.Min, *in.Max
 		default:
 			return heatplan.Actuator{}, nil, fmt.Errorf("%s is %s; only setpoints and curve offsets are planned yet", zc.Control, c.Thermal.Strategy)
+		}
+		if c.Thermal.DeviceHoldMaxS == nil {
+			// A device that keeps a value until told otherwise keeps it
+			// when Core stops, so the plan stays one step from its own.
+			if in.Default == nil || in.Step == nil || !(*in.Step > 0) {
+				return heatplan.Actuator{}, nil, fmt.Errorf("%s has no device-side hold, and declares no default and step to stay near", zc.Control)
+			}
+			lo, hi = math.Max(lo, *in.Default-*in.Step), math.Min(hi, *in.Default+*in.Step)
 		}
 	}
 	act.Values = candidates(lo, hi, step)
@@ -681,6 +694,13 @@ func (s *Service) write(ctx context.Context, cfg *config.Heat, zc config.HeatZon
 	if zp.Neutral != nil && value == *zp.Neutral {
 		return decline("plan asks for the device's own")
 	}
+	decl, ok := s.in.Control(driver, control)
+	if !ok {
+		return decline("the control is not declared")
+	}
+	if err := writable(decl, value); err != nil {
+		return decline(err.Error())
+	}
 	ours, mine := s.held[driver]
 	if c, exp, ok := s.in.Writer.Active(driver); ok && (!mine || c != ours.control || exp != ours.expiresMs) {
 		return "skipped: held by someone else", ""
@@ -689,13 +709,11 @@ func (s *Service) write(ctx context.Context, cfg *config.Heat, zc config.HeatZon
 
 	hold := defaultHold
 	minInterval := time.Duration(0)
-	if c, ok := s.in.Control(driver, control); ok && c.Thermal != nil {
-		if c.Thermal.DeviceHoldMaxS != nil && *c.Thermal.DeviceHoldMaxS > 0 {
-			hold = min(hold, time.Duration(*c.Thermal.DeviceHoldMaxS)*time.Second)
-		}
-		if c.Thermal.MinIntervalS != nil {
-			minInterval = time.Duration(*c.Thermal.MinIntervalS) * time.Second
-		}
+	if decl.Thermal.DeviceHoldMaxS != nil && *decl.Thermal.DeviceHoldMaxS > 0 {
+		hold = min(hold, time.Duration(*decl.Thermal.DeviceHoldMaxS)*time.Second)
+	}
+	if decl.Thermal.MinIntervalS != nil {
+		minInterval = time.Duration(*decl.Thermal.MinIntervalS) * time.Second
 	}
 	if mine && !ours.releasing && ours.value != value && now.Sub(ours.changedAt) < minInterval {
 		return fmt.Sprintf("held %.1f: the control may change again in %s", ours.value, (minInterval - now.Sub(ours.changedAt)).Round(time.Minute)), ""
@@ -715,6 +733,26 @@ func (s *Service) write(ctx context.Context, cfg *config.Heat, zc config.HeatZon
 	}
 	s.held[driver] = held{control: control, value: value, expiresMs: exp, changedAt: changed, hold: hold}
 	return fmt.Sprintf("wrote %.1f", value), ""
+}
+
+// writable is Core's check of a planned value against the control's own
+// declaration, read again at the write (docs/adr/0012, section 6). Only
+// space heat is written: hot water needs the floor and timer Core does not
+// hold yet. The value stays inside the declared range, and a device without
+// a hold of its own is never more than one declared step from its default.
+func writable(c drivers.CatalogControl, value float64) error {
+	if c.Thermal == nil || c.Thermal.Asset != thermal.AssetSpaceHeat {
+		return errors.New("only space heat is written")
+	}
+	in := c.Input
+	if in.Min == nil || in.Max == nil || value < *in.Min || value > *in.Max {
+		return errors.New("the value is outside the declared range")
+	}
+	if c.Thermal.DeviceHoldMaxS == nil &&
+		(in.Default == nil || in.Step == nil || !(*in.Step > 0) || math.Abs(value-*in.Default) > *in.Step+1e-9) {
+		return errors.New("no device-side hold, and the value is more than one step from the device's default")
+	}
+	return nil
 }
 
 func (s *Service) releaseAllLocked(ctx context.Context) {

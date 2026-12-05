@@ -506,3 +506,85 @@ func TestFailedReleaseIsRetriedOnRefreshWithoutRenewing(t *testing.T) {
 		t.Fatalf("expected retry release without renewal: sent=%v released=%v", h.w.sent, h.w.released)
 	}
 }
+
+// A device that keeps a written value until told otherwise keeps it when
+// Core stops, so its plan stays one declared step from its default
+// (docs/adr/0012, decision 2), and one that declares neither is not planned.
+func TestNoDeviceHoldStaysOneStepFromTheDefault(t *testing.T) {
+	h := newHouse()
+	h.now = time.Date(2026, 11, 17, 15, 0, 0, 0, time.Local)
+	h.floor = 22
+	s := h.service()
+	declared := drivers.CatalogControlInput{Type: "number", Min: fp(5), Max: fp(30), Step: fp(0.5), Default: fp(21)}
+	s.in.Control = func(driver, control string) (drivers.CatalogControl, bool) {
+		return drivers.CatalogControl{ID: control, Input: declared,
+			Thermal: &drivers.CatalogThermalControl{Asset: thermal.AssetSpaceHeat, Strategy: thermal.InfluenceSetpoint}}, true
+	}
+	s.Tick(context.Background())
+	z := s.Snapshot().Zones[0]
+	if !z.Planned {
+		t.Fatalf("not planned: %q", z.Reason)
+	}
+	for _, sl := range z.Slots {
+		if sl.Value < 20.5 || sl.Value > 21.5 {
+			t.Fatalf("planned %v, more than one step from the default 21", sl.Value)
+		}
+	}
+	if len(h.w.sent) != 1 || h.w.sent[0] != 21.5 {
+		t.Fatalf("before the peak: wrote %v (%q), want the one step up to 21.5", h.w.sent, z.Write)
+	}
+
+	declared.Default = nil
+	h.now = h.now.Add(slot)
+	s.Tick(context.Background())
+	if z := s.Snapshot().Zones[0]; z.Planned || !strings.Contains(z.Reason, "device-side hold") {
+		t.Fatalf("without a default: planned %v, %q", z.Planned, z.Reason)
+	}
+	if _, _, ok := h.w.Active("wiser_7"); ok {
+		t.Fatal("the hold outlived the plan that may no longer write it")
+	}
+}
+
+// Hot water needs a floor and timer Core does not hold yet, and cooling is
+// not heat: neither is planned or written.
+func TestOnlySpaceHeatIsPlanned(t *testing.T) {
+	for _, asset := range []thermal.AssetKind{thermal.AssetDHW, thermal.AssetCooling, thermal.AssetBuffer} {
+		h := newHouse()
+		h.now = time.Date(2026, 11, 17, 15, 0, 0, 0, time.Local)
+		h.floor = 22
+		s := h.service()
+		s.in.Control = func(driver, control string) (drivers.CatalogControl, bool) {
+			return drivers.CatalogControl{ID: control,
+				Input:   drivers.CatalogControlInput{Type: "number", Min: fp(5), Max: fp(30), Step: fp(0.5)},
+				Thermal: &drivers.CatalogThermalControl{Asset: asset, Strategy: thermal.InfluenceSetpoint, DeviceHoldMaxS: ip(1800)}}, true
+		}
+		s.Tick(context.Background())
+		if z := s.Snapshot().Zones[0]; z.Planned || !strings.Contains(z.Reason, "only space heat") || len(h.w.sent) != 0 {
+			t.Fatalf("%s: planned %v, %q, sent %v", asset, z.Planned, z.Reason, h.w.sent)
+		}
+	}
+}
+
+func TestWritableChecksTheDeclarationAgain(t *testing.T) {
+	held := &drivers.CatalogThermalControl{Asset: thermal.AssetSpaceHeat, Strategy: thermal.InfluenceSetpoint, DeviceHoldMaxS: ip(1800)}
+	free := &drivers.CatalogThermalControl{Asset: thermal.AssetSpaceHeat, Strategy: thermal.InfluenceSetpoint}
+	in := drivers.CatalogControlInput{Type: "number", Min: fp(5), Max: fp(30), Step: fp(0.5), Default: fp(21)}
+	for _, tc := range []struct {
+		name    string
+		thermal *drivers.CatalogThermalControl
+		value   float64
+		ok      bool
+	}{
+		{"held, far from default", held, 27, true},
+		{"held, above the range", held, 31, false},
+		{"held, below the range", held, 4, false},
+		{"no hold, one step", free, 21.5, true},
+		{"no hold, two steps", free, 22, false},
+		{"no thermal declaration", nil, 21, false},
+	} {
+		err := writable(drivers.CatalogControl{Input: in, Thermal: tc.thermal}, tc.value)
+		if (err == nil) != tc.ok {
+			t.Errorf("%s: err %v", tc.name, err)
+		}
+	}
+}

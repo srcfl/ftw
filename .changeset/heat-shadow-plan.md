@@ -12,7 +12,9 @@ and what it would save at `GET /api/heat/plan`. Nothing is written unless
 holds as an operator's request, only while its twin is trusted, the least
 saving is reached and the site meter is fresh, and the device is handed back
 to its own default otherwise. A device that drops a written value by itself is
-written again before it does.
+written again before it does. Only space heat is written, and a device that
+keeps a value until told otherwise is held at most one declared step from its
+own default.
 
 A zone can name its heat input (`heat_input: "<driver>/<metric>"`), so a room
 sensor on one device, such as an underfloor gateway, learns against the heat
