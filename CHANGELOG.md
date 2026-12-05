@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.179.0
+
+### Minor Changes
+
+- c403700: A car keeps a goal per weekday: a level and a ready time for each set of days, such as 80 % by 07:30 on weekdays and 60 % by 10:00 at the weekend, and one once goal beside them for a trip. The charger runs the once goal until its time, then the goal for the car's next departure. A car's single goal becomes a list of one and charges as before. Apps that know one goal keep working: what they save sets exactly the days it names, and no other goal is lost. The box lists `car.goals` so the apps know they may send the list.
+- 5569b39: The plan an app reads or is pushed now gives each charger its planned
+  quarters: the power in each, the part of it bought from the grid, the car's
+  expected level at the end of each when the box knows the car's level and
+  capacity, and what the charge should cost. All of it comes from the plan the
+  box already acts on. See "A car's plan" in `docs/protocol.md`.
+- b24c2d5: The plan an app reads (`plan.get` and the plan the box pushes) now carries each heat zone's plan as `heat`: the zone's id and name, the value the plan holds on its control in each quarter (a setpoint in °C or a heat-curve offset), the electricity it expects the zone to draw, and `write`, which says whether Core writes the plan to the device or only shows it in shadow. The box pushes the plan after each heat plan and when it hands a zone back to its device. A site without heat zones sends the plan as before, and older apps ignore the field. `GET /api/heat/plan` gains `written` and `strategy` per zone.
+
+### Patch Changes
+
+- 5269281: The box answers `price.summary.get`: its stored electricity prices as one row per day or per month, in its own time zone, with the mean and the lowest and highest slot for spot and total, and how much of each day or month it has prices for. The phone app's price history (week, month, year) can now show a year of prices without fetching 35 000 quarter-hours.
+
 ## 0.178.0
 
 ### Minor Changes
