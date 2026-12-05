@@ -103,6 +103,11 @@ thermal:
         - { driver: heishamon, id: set_dhw_mode }
 ```
 
+The owner's config as it shipped is `heat.zones`: one `control` per zone,
+and `min_c` and `max_c` in place of `flex_c` (decision 11).
+[config.example.yaml](../../config.example.yaml) shows it. The sketch above
+is the design it came from.
+
 - `target_c` is the goal for that zone alone. An optional schedule may
   change it over the day later; this ADR does not add one.
 - A zone lists every control that heats it. A control listed by several
@@ -183,12 +188,12 @@ thermal:
 - **It is the owner's target, not planned control.** It needs no trusted
   twin. It still sends a value to the device, so decision 2 holds: a
   device-side timed hold, or a small step from the device's own value.
-- **There is no least saving.** A limit on what the plans must save before
-  they act was proposed and is not taken. In the one house that ran it,
-  with 5 kr a day, the plans saved 0.1–4.9 kr and the limit was never
-  reached, so it only turned the planner off. Instead the planner runs in
-  shadow first and the owner sees what it would have saved per day, then
-  turns planned control on with that number in view.
+- **A least saving is the owner's own number** (decision 10). `heat.savings`
+  sets what a day's plans must save together before they act. It has no
+  default; left out, there is no limit. In the one house that ran a 5 kr
+  limit, the plans saved 0.1–4.9 kr a day and the limit was never reached,
+  so the planner runs in shadow first and the owner sets the number against
+  what the box shows it would have saved.
 
 ### 2. Declaration by the driver
 
@@ -418,27 +423,21 @@ Fredrik answered on comfort that follows the day's price on 15 November 2026:
    The planner runs in shadow first, and the box shows the owner what it
    would have saved before planned control is turned on.
 
+Fredrik answered on the least saving and the config on 5 December 2026:
+
+10. **A least saving, as the owner's own number,** is taken: `heat.savings`,
+    with no default. Left out, there is no limit. This replaces the last
+    rule of decision 9.
+11. **The owner's config is `heat.zones`** as srcfl/ftw#2041 shipped it: one
+    `control` per zone, `min_c` and `max_c`, shadow unless `heat.write` is
+    on.
+
 ## Open
 
 - **What makes a day cheap or dear.** Comfort that follows the price uses
   the day's mean against the owner's fixed levels. Whether a longer
   reference, such as the month, serves better is open until it has run in
   more than one house.
-- **A least saving, as the owner's own number.** Decision 9 did not take
-  one, on the evidence that in the one house that ran it the plans saved
-  0.1–4.9 kr a day against a limit of 5 kr and the limit never opened. That
-  figure was one room's saving read against a limit that is the household's.
-  Summed over the three rooms, as the limit is, the same house's log reached
-  5 kr on 15 and 16 November and held it open for 84 % and 41 % of the
-  time. Part of that was a room model that overstated what a preheat saves;
-  with the model corrected the sum is 2–4 kr a day and the limit is mostly
-  closed, which is the effect decision 9 describes. The question left is what
-  the limit is for. Proposed: not a switch that turns the planner off, but the
-  owner's own answer to "what must a day's saving be worth to me before I
-  accept a change of comfort or a write to my devices". It is off at zero,
-  has no default, and the shadow run's saving per day is what the owner sets
-  it against. `heatplan.SavingsGate` carries the rule so the owner's number
-  has somewhere to go if the decision is revisited; nothing calls it yet.
 - **Sitting out a short price peak.** The same house keeps a second rule of
   its own: a slot is a peak when it costs at least 200 öre and three times
   the lowest price of the next 12 hours, and a zone may sit at the bottom of

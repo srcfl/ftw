@@ -304,10 +304,10 @@ fleet_ping:
 #   savings: { min_per_day: 500, keep_share: 0.8 }
 #   zones:
 #     - name: bathroom_floor
-#       sensor: wiser_7/floor_temp_c      # the twin that judges this zone
-#       control: wiser_7/set_setpoint     # a declared setpoint control
+#       sensor: wiser/heating_actuator_7_floor_temp_c  # the twin that judges this zone
+#       control: wiser/set_room_3_setpoint  # a declared setpoint control
 #       # heat_input: ctc/space_heat_w  # when the heat comes from another device
-#       boundary: wiser_7/room_temp_c     # or "outdoor"
+#       boundary: wiser/room_3_temp_c     # or "outdoor"
 #       source: direct_electric
 #       heat_kw: 0.6
 #       target_c: 24.5
