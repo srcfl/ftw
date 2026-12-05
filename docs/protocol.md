@@ -99,7 +99,7 @@ junk keys.
 
 ## Messages
 
-Twenty-three types in v1.
+Twenty-five types in v1.
 
 | Type | Direction | Purpose |
 |---|---|---|
@@ -111,6 +111,7 @@ Twenty-three types in v1.
 | `hist.query` / `hist.chunk` / `hist.end` | | Time window and resolution |
 | `plan.get` / `plan` | | What the box intends to do, slot by slot |
 | `price.get` / `price` | | What electricity costs across a window |
+| `price.summary.get` / `price.summary` | | Stored prices as one row per day or month |
 | `cmd` / `cmd.ack` / `cmd.result` | | Intent, receipt, and observed outcome |
 | `event` | B→C | Something worth surfacing happened |
 | `error` | B→C | Stable code with machine-readable args |
@@ -236,6 +237,53 @@ holds the slots, so it reads the missing hours off them. They are different
 sentences to the reader — a day missing its own morning is not a day waiting
 for tomorrow — and drawing either as a market that simply went quiet is "never
 fake live" with prices in it.
+
+### Price summary
+
+Gated on `price.summary`, which the box sends with `price.spot`.
+
+`price.get` stops at eight days, and a year of quarters is some 35 000 slots.
+For anything longer the box does the work:
+`price.summary.get {fromMs, toMs, per}`, where `per` is `day` or `month`
+from the registry's `price_summary_per`.
+
+A row is a day or a month in the box's own time zone, the one `hello_ok`
+names, from local midnight to local midnight. A day is 23, 24 or 25 hours.
+The box widens the window to whole rows: the first row holds `fromMs` and the
+last holds `toMs - 1`. A slot belongs to the row it starts in.
+
+The answer is `price.summary {zone, currency, tz, per, rows}`. Every row in
+the window is there, oldest first, with or without prices:
+
+```ts
+{
+  startMs, endMs,   // the row's bounds
+  coveredMs,        // how much of the row the stored slots cover
+  spot?:  { meanMinor, minMinor, maxMinor, minStartMs, maxStartMs },
+  total?: { meanMinor, minMinor, maxMinor, minStartMs, maxStartMs },
+}
+```
+
+The money is what `price.get` serves: the same minor units per kWh, from the
+same stored rows, each figure rounded once. `meanMinor` is the mean over the
+covered time, so each slot counts by its length. An hour from the market
+before October 2025 weighs four quarters. `minMinor` and `maxMinor` are single
+slots, and `minStartMs` and `maxStartMs` say where those slots start. On a tie
+the earliest slot wins.
+
+`coveredMs` tells a whole row from a partial one. Below `endMs - startMs`, part of the row has
+no prices: the box was off, a fetch failed, or tomorrow is not out yet. At 0,
+`spot` and `total` are absent, and the app draws a gap rather than a price.
+It is time, not a count of slots, because the market moved from hours to
+quarters and a box keeps both. To sum several rows up, weigh each mean by its
+`coveredMs`.
+
+A window needs at most 62 day rows or 24 month rows: a month and the month
+before it, or a year and the year before it. The registry holds these as
+`max_rows`. A window that needs more gets `E_RANGE_TOO_LARGE` with
+`args {per, maxRows}`, before the box reads anything. The widest answer fits
+the 16 KiB bulk bucket. An unknown `per`, or `toMs` not after `fromMs`, gets
+`E_UNKNOWN_OP` with `args.field`.
 
 ## The box's own API
 

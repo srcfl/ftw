@@ -89,6 +89,10 @@ capabilities:
   # Electricity prices, when the box has a zone configured and rows stored.
   # Absent means the app draws no price view rather than an empty one.
   - price.spot
+  # The box answers price.summary.get: stored prices as one row per day or
+  # per month. Sent with price.spot. Absent means the app draws no price
+  # history past the window price.get serves.
+  - price.summary
   # The box's own HTTP API, carried over the session. Absent means the app
   # hides every view that needs it and never crashes — the same rule as
   # history.5m. Present does not mean every path is reachable: reads and
@@ -370,6 +374,17 @@ carrier_states: [webrtc, relay, tunnel, cloud, cache, none]
 cloud_transports: [quic, websocket]
 
 # ---------------------------------------------------------------------------
+# What price.summary.get groups stored prices by: a day or a month in the
+# box's own time zone, the one hello_ok names, so a day is 23, 24 or 25 hours.
+# max_rows is the most rows one answer carries. A window that needs more is
+# refused with E_RANGE_TOO_LARGE. 62 days is a month and the month before it;
+# 24 months is a year and the year before it.
+# ---------------------------------------------------------------------------
+price_summary_per:
+  day: { max_rows: 62 }
+  month: { max_rows: 24 }
+
+# ---------------------------------------------------------------------------
 # History resolutions backed by what the box actually stores.
 # ---------------------------------------------------------------------------
 resolutions:
@@ -438,6 +453,7 @@ reads:
   - { msg: cars.get, scope: ftw.live.read, desc: Each car's level and goal }
   - { msg: plan.get, scope: ftw.plan.read, desc: The plan and its reasons }
   - { msg: price.get, scope: ftw.plan.read, desc: Electricity prices }
+  - { msg: price.summary.get, const: MsgPriceSummaryGet, scope: ftw.plan.read, desc: Mean and lowest and highest price per day or month }
   - { msg: hist.query, scope: ftw.history.read, desc: Stored history }
   - { msg: health.get, scope: ftw.health.read, desc: The health summary }
   - { msg: drivers.get, scope: ftw.health.read, desc: Each driver's state }

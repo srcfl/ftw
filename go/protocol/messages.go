@@ -28,6 +28,9 @@ const (
 	// MsgNow is a watch's read of the home over the exchange, and the box's
 	// answer to it (ADR 0009). The same type both ways, as tick is.
 	MsgNow = "now"
+	// MsgPriceSummary is the answer to price.summary.get, whose name lives
+	// in contract/registry.yaml as MsgPriceSummaryGet.
+	MsgPriceSummary = "price.summary"
 )
 
 // Operations a client may ask for, from contract/registry.yaml `ops` — the
@@ -621,6 +624,60 @@ type Price struct {
 	// stores a slot and rewrites today and tomorrow every hour, so after a
 	// change older slots keep the rate they were stored with.
 	VATPermille int64 `cbor:"vatPermille"`
+}
+
+// PriceSummaryGet asks for stored prices as one row per day or per month.
+type PriceSummaryGet struct {
+	// FromMs and ToMs are wall clock. The box widens them to whole rows in
+	// its own time zone: the first row holds FromMs and the last holds
+	// ToMs-1.
+	FromMs int64 `cbor:"fromMs"`
+	ToMs   int64 `cbor:"toMs"`
+	// Per is "day" or "month", from the registry's price_summary_per.
+	Per PricePer `cbor:"per"`
+}
+
+// PriceSummary is the answer to PriceSummaryGet.
+type PriceSummary struct {
+	Zone     string `cbor:"zone"`
+	Currency string `cbor:"currency"`
+	// TZ is the IANA zone the rows were cut in: the box's own, as hello_ok
+	// names it.
+	TZ   string            `cbor:"tz"`
+	Per  PricePer          `cbor:"per"`
+	Rows []PriceSummaryRow `cbor:"rows"`
+}
+
+// PriceSummaryRow is one day or one month, every one in the window, oldest
+// first, including those with no prices stored.
+type PriceSummaryRow struct {
+	// StartMs and EndMs bound the day or month: local midnight to local
+	// midnight, so a day is 23, 24 or 25 hours long.
+	StartMs int64 `cbor:"startMs"`
+	EndMs   int64 `cbor:"endMs"`
+	// CoveredMs is how much of the row the stored slots cover. Less than
+	// EndMs-StartMs means part of the row has no prices; 0 means none.
+	// Time, not a slot count, because the market moved from hours to
+	// quarters in 2025 and a box keeps both.
+	CoveredMs int64 `cbor:"coveredMs"`
+	// Spot and Total are absent when CoveredMs is 0.
+	Spot  *PriceStats `cbor:"spot,omitempty"`
+	Total *PriceStats `cbor:"total,omitempty"`
+}
+
+// PriceStats sums up one price series over a row, in the minor units per kWh
+// price.get uses, each rounded once from what the box stores.
+type PriceStats struct {
+	// MeanMinor is the mean over the covered time: each slot counts by its
+	// length.
+	MeanMinor int64 `cbor:"meanMinor"`
+	// MinMinor and MaxMinor are single slots, a quarter or an hour, and
+	// MinStartMs and MaxStartMs are where those slots start. On a tie the
+	// earliest slot wins.
+	MinMinor   int64 `cbor:"minMinor"`
+	MaxMinor   int64 `cbor:"maxMinor"`
+	MinStartMs int64 `cbor:"minStartMs"`
+	MaxStartMs int64 `cbor:"maxStartMs"`
 }
 
 // --------------------------------------------------------------------------

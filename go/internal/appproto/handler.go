@@ -476,6 +476,8 @@ func (h *Handler) dispatch(ctx context.Context, env Envelope) error {
 		return h.onPlanGet(env.ID)
 	case MsgPriceGet:
 		return h.onPriceGet(ctx, env)
+	case MsgPriceSummaryGet:
+		return h.onPriceSummaryGet(ctx, env)
 	case MsgHistQuery:
 		return h.onHistQuery(ctx, env)
 	case MsgAPIReq:

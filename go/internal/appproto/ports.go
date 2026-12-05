@@ -327,6 +327,11 @@ type PriceReader interface {
 	// the price right now, and a window starting at "now" that left it out
 	// would leave the app unable to say what the house is paying.
 	Slots(ctx context.Context, fromMs, toMs int64) ([]PricePoint, error)
+	// Visit calls visit with every stored slot that starts in
+	// [fromMs, toMs), oldest first, one at a time. A year of quarters is
+	// some 35 000 slots, which a summary needs to read and never to hold.
+	// An error from visit stops the walk and is returned.
+	Visit(ctx context.Context, fromMs, toMs int64, visit func(PricePoint) error) error
 }
 
 // Sender delivers an encoded frame to the carrier.

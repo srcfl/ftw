@@ -123,6 +123,7 @@ const (
 	CapPlanDispatch    = "plan.dispatch"
 	CapNetWebrtc       = "net.webrtc"
 	CapPriceSpot       = "price.spot"
+	CapPriceSummary    = "price.summary"
 	CapApiPassthrough  = "api.passthrough"
 	CapCloudLink       = "cloud.link"
 	CapCloudTun        = "cloud.tun"
@@ -149,6 +150,7 @@ var AllCapabilities = []string{
 	CapPlanDispatch,
 	CapNetWebrtc,
 	CapPriceSpot,
+	CapPriceSummary,
 	CapApiPassthrough,
 	CapCloudLink,
 	CapCloudTun,
@@ -355,6 +357,8 @@ var RegistryAgentArgs = map[string][]AgentArg{
 	},
 }
 
+const MsgPriceSummaryGet = "price.summary.get"
+
 const MsgAPIRead = "api.read"
 
 // RegistryReads maps each read an agent may send to the scope it needs.
@@ -369,6 +373,8 @@ var RegistryReads = map[string]string{
 	"plan.get": "ftw.plan.read",
 	// price.get — Electricity prices.
 	"price.get": "ftw.plan.read",
+	// price.summary.get — Mean and lowest and highest price per day or month.
+	"price.summary.get": "ftw.plan.read",
 	// hist.query — Stored history.
 	"hist.query": "ftw.history.read",
 	// health.get — The health summary.
@@ -535,6 +541,21 @@ var ResolutionTileSpanMs = map[Resolution]int64{
 var ResolutionRetentionDays = map[Resolution]int{
 	ResN1h: 730,
 	ResN5m: 30,
+}
+
+// PricePer is what price.summary.get groups stored prices by: a day or a
+// month in the box's own time zone.
+type PricePer string
+
+const (
+	PricePerDay   PricePer = "day"
+	PricePerMonth PricePer = "month"
+)
+
+// PricePerMaxRows is the most rows one price.summary answer carries.
+var PricePerMaxRows = map[PricePer]int{
+	PricePerDay:   62,
+	PricePerMonth: 24,
 }
 
 // RegistryModeTiers is the app's copy of this repository's mode tiers.
