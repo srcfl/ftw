@@ -89,6 +89,38 @@ func (m Mode) batteryMayNotExport() bool {
 		m == ModePlannerPassiveArbitrage
 }
 
+// noExportGridAimW lifts a grid aim to the top of the dead band when the
+// battery may not export and the aim asks the fleet to discharge past the
+// band. Aimed at 0 W, each drop in house load sold battery energy until
+// the next correction, about as often as the site imported, and a negative
+// planned grid had the battery export outright. A little import costs
+// less: that energy stays in the battery for later. A discharge inside the
+// dead band, such as a standby reading, keeps the plain aim.
+func noExportGridAimW(state *State, currentTotal, gridW, aimW float64) float64 {
+	if state.Mode.batteryMayNotExport() && currentTotal-(gridW-aimW) < -state.GridToleranceW {
+		return math.Max(aimW, state.GridToleranceW)
+	}
+	return aimW
+}
+
+// latestMeterAndFleetW returns the site meter's latest sample and the sum
+// of the batteries' latest samples. A battery without a live sample counts
+// at its smoothed power. ok is false while the meter has no live sample.
+func latestMeterAndFleetW(store *telemetry.Store, meterDriver string, onlineBats []batteryInfo) (meterW, fleetW float64, ok bool) {
+	meterW, _, ok = store.OnlineMeterW(meterDriver)
+	if !ok {
+		return 0, 0, false
+	}
+	for _, b := range onlineBats {
+		w, _, live := store.OnlineRawW(b.driver, telemetry.DerBattery)
+		if !live {
+			w = b.currentW
+		}
+		fleetW += w
+	}
+	return meterW, fleetW, true
+}
+
 // PlanTargetFunc returns the current slot as mode, grid target W,
 // decision id, and ok. ok false means the plan is missing. The decision
 // id is report metadata. New callers use SlotDirectiveFunc.
@@ -1978,19 +2010,7 @@ func ComputeDispatch(
 		// Self-consumption follows the live grid target only. Fixed-window
 		// import/export energy is observed separately by the API; accumulated
 		// import must never lower this target and cause battery-fed export.
-		activeGridTargetW := state.GridTargetW
-		// A battery that may not export holds the whole dead band at or
-		// above 0 W when the plain target asks it to discharge. Aimed at
-		// 0 W, each drop in house load sold battery energy until the next
-		// correction, about as often as the site imported, and a negative
-		// planned grid had the battery export outright. A little import
-		// costs less: that energy stays in the battery for later. A
-		// discharge inside the dead band, such as a standby reading, keeps
-		// the plain target.
-		if state.Mode.batteryMayNotExport() &&
-			currentTotal-(biasedGridW-activeGridTargetW) < -state.GridToleranceW {
-			activeGridTargetW = math.Max(activeGridTargetW, state.GridToleranceW)
-		}
+		activeGridTargetW := noExportGridAimW(state, currentTotal, biasedGridW, state.GridTargetW)
 
 		var errW float64
 		switch effectiveMode {
@@ -2131,19 +2151,11 @@ func ComputeDispatch(
 		// phase under the fuse while the car rises. The cut adds import
 		// up to the grid target and stops at 0 W: charging from surplus
 		// keeps the PI and the slew limit.
-		if meterNowW, _, live := store.OnlineMeterW(state.SiteMeterDriver); live &&
+		if meterNowW, batteryNowW, live := latestMeterAndFleetW(store, state.SiteMeterDriver, onlineBats); live &&
 			state.Mode.batteryMayNotExport() && effectiveMode == ModeSelfConsumption &&
 			errW < 0 && currentTotal < 0 {
 			liveErrW := errW + meterNowW - rawGridW
 			meterErrW := meterNowW - activeGridTargetW
-			batteryNowW := 0.0
-			for _, b := range onlineBats {
-				w, _, live := store.OnlineRawW(b.driver, telemetry.DerBattery)
-				if !live {
-					w = b.currentW
-				}
-				batteryNowW += w
-			}
 			floorW := batteryNowW - math.Max(liveErrW, meterErrW)
 			allowed = math.Max(allowed, math.Min(floorW, 0))
 		}
@@ -2271,24 +2283,42 @@ func ComputeDispatch(
 	// Battery boost: discharge at least down to grid zero for the house and
 	// the boosted car. gridW leaves out car draw the boost does not cover,
 	// so the battery never exports for it. A plan that discharges further
-	// keeps its target; reserve, limits and the fuse apply downstream.
+	// keeps its target on the energy path; reserve, limits and the fuse
+	// apply downstream. A battery that may not export aims at the top of
+	// its dead band instead of 0 W, as the reactive path does, and covers
+	// no more than the latest meter sample shows: smoothing shows a car
+	// that stopped a tick or two late.
 	//
 	// The plan's reactive controller moves from the battery's live output,
 	// so after the car slows or stops it eased down from the boost's
 	// discharge by about 1 kW a tick, exporting the rest. During a boost and
 	// for boostCoverHold after the car stops, a planner mode's reactive path
-	// goes straight to its grid target instead. The energy path sets an
-	// absolute target and carries no boost discharge over.
+	// goes straight to its grid target instead; the energy path sets an
+	// absolute target. Meanwhile a cut of discharge passes the slew limit,
+	// as the meter clamp's does, so the battery follows the car down as
+	// fast as the target moves. More discharge keeps the ramp.
 	if boostCover {
 		state.boostCoverUntil = tickAt.Add(boostCoverHold)
 	}
 	if !manualHoldActive && tickAt.Before(state.boostCoverUntil) {
 		target := currentTotal + totalCorrection
-		if boostTotal := currentTotal - gridW; boostCover && target > boostTotal {
-			totalCorrection = boostTotal - currentTotal
-		} else if gridTotal := currentTotal - (gridW - state.GridTargetW); !useEnergyPath &&
+		boostAimW := noExportGridAimW(state, currentTotal, gridW, 0)
+		gridAimW := noExportGridAimW(state, currentTotal, gridW, state.GridTargetW)
+		newTarget := target
+		if boostTotal := currentTotal - (gridW - boostAimW); boostCover && target > boostTotal {
+			newTarget = boostTotal
+			if meterNowW, batteryNowW, live := latestMeterAndFleetW(store, state.SiteMeterDriver, onlineBats); live &&
+				state.Mode.batteryMayNotExport() {
+				newTarget = math.Max(newTarget, math.Min(batteryNowW-(meterNowW-boostAimW), target))
+			}
+		} else if gridTotal := currentTotal - (gridW - gridAimW); !useEnergyPath &&
 			state.Mode.IsPlannerMode() && target < gridTotal {
-			totalCorrection = gridTotal - currentTotal
+			newTarget = gridTotal
+		}
+		totalCorrection = newTarget - currentTotal
+		if newTarget > currentTotal && currentTotal < 0 {
+			meterClampActive = true
+			meterClampMoveW = totalCorrection
 		}
 	}
 
