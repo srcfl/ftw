@@ -114,6 +114,10 @@ type HelloOK struct {
 	// Have maps tile id to etag for the tiles the service holds.
 	Have      map[string]string `cbor:"have"`
 	RosterSeq uint64            `cbor:"rosterSeq"`
+	// NowMs is the service's wall time as it signs, in ms. The box checks its
+	// own clock against it and never sets its clock from it. An older
+	// service leaves it out.
+	NowMs int64 `cbor:"nowMs,omitempty"`
 }
 
 // Watch raises the period to one second for 60 seconds.

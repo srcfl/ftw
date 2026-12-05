@@ -106,7 +106,7 @@ func priceReserveCharging(ctx context.Context, slots []Slot, p Params, reserve P
 		evEnergy += a.LoadpointW * slots[i].DurationHours() * eff
 		a.LoadpointSoC = evEnergy / lp.CapacityWh
 		a.LoadpointSoCByID[lp.ID] = a.LoadpointSoC
-		a.GridW = slots[i].LoadW + slots[i].PVW + a.BatteryW + a.LoadpointW
+		setSpillGridW(a, slots[i].Limits, slots[i].LoadW+slots[i].PVW+a.BatteryW+a.LoadpointW)
 		a.CostOre = reserveSlotCost(slots[i], p, *a)
 		priced.TotalCostOre += a.CostOre
 	}

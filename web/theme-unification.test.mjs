@@ -11,6 +11,7 @@ const appCss = read("app.css");
 const styleCss = read("style.css");
 const html = read("index.html");
 const setup = read("setup.html");
+const logo = read("logo.svg");
 
 describe("terminal-native palette", () => {
   it("defines the iOS app's neutral dark and light roles", () => {
@@ -81,12 +82,22 @@ describe("terminal-native palette", () => {
 
 describe("terminal-native light DOM chrome", () => {
   it("uses one accessible FTW brand mark", () => {
-    assert.equal((html.match(/class="header-logo"/g) || []).length, 1);
-    assert.match(html, /<img[^>]+alt="FTW"[^>]+class="header-logo"/);
-    assert.doesNotMatch(html, /<h1>\s*FTW\s*<\/h1>/);
-    assert.equal((setup.match(/class="wizard-logo"/g) || []).length, 1);
-    assert.match(setup, /<img[^>]+alt="FTW"[^>]+class="wizard-logo"/);
-    assert.doesNotMatch(setup, /<h1>\s*FTW\s*<\/h1>/);
+    // Planbandet is inline so it follows the chosen look. Its shapes are
+    // logo.svg's, byte for byte, so the two cannot drift apart.
+    const shapes = logo.split("</style>")[1].split("</svg>")[0];
+    assert.match(shapes, /^<path class="w" d="M0 0H66/);
+    for (const [page, cls] of [[html, "header-logo"], [setup, "wizard-logo"]]) {
+      assert.equal((page.match(new RegExp(`class="${cls}\\b`, "g")) || []).length, 1);
+      assert.match(
+        page,
+        new RegExp(`<svg class="${cls} ftw-mark"[^>]+role="img" aria-label="FTW"><title>FTW</title>`),
+      );
+      assert.ok(page.includes(`<title>FTW</title>${shapes}</svg>`));
+      assert.doesNotMatch(page, /<h1>\s*FTW\s*<\/h1>/);
+    }
+    assert.match(styleCss, /\.ftw-mark \.w \{ fill: var\(--fg\); \}/);
+    assert.match(styleCss, /\.ftw-mark \.g \{ fill: var\(--energy-gives\); \}/);
+    assert.match(styleCss, /\.ftw-mark \.s \{ fill: var\(--cyan\); \}/);
     assert.match(
       setup,
       /\.btn-primary\s*\{[^}]*color:\s*var\(--on-accent\)/,

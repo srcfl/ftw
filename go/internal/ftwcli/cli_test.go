@@ -410,6 +410,14 @@ func TestStatusShowsReleaseLastRunAndHealth(t *testing.T) {
 	if code, out, _ := runCLI(t, container, "status", "--url", srv.URL); code != exitFailed || !strings.Contains(out, "not answering") || strings.Contains(out, "ftw-launcher") {
 		t.Fatalf("container down: %d %s", code, out)
 	}
+	// The way back through systemd and /opt/ftw/ftw-launcher is a native
+	// host's; a container's launcher sits elsewhere and Docker restarts it.
+	if code, _, errOut := runCLI(t, testEnv(), "update", "--url", srv.URL); code != exitFailed || !strings.Contains(errOut, "systemctl restart ftw") {
+		t.Fatalf("update down: %d %s", code, errOut)
+	}
+	if code, _, errOut := runCLI(t, container, "update", "--url", srv.URL); code != exitFailed || !strings.Contains(errOut, "not answering") || strings.Contains(errOut, "systemctl") {
+		t.Fatalf("container update down: %d %s", code, errOut)
+	}
 }
 
 func TestBackupCopiesOnlyAVerifiedMatch(t *testing.T) {
@@ -792,6 +800,25 @@ func TestACoreWaitingForSetupIsNamed(t *testing.T) {
 	code, _, errOut := runCLI(t, testEnv(), "update", "--url", srv.URL)
 	if code != exitFailed || !strings.Contains(errOut, "waiting for setup; finish it at "+srv.URL+"/setup first") {
 		t.Fatalf("update %d %q", code, errOut)
+	}
+
+	// The setup wizard answers other paths with 404, and a POST with 405.
+	f.on("GET", "/api/backups", reply(404, "404 page not found"))
+	f.on("POST", "/api/backups", reply(405, "Method Not Allowed"))
+	f.on("GET", "/api/support/dump", reply(404, "404 page not found"))
+	code, out, errOut = runCLI(t, testEnv(), "backup", "--url", srv.URL)
+	if code != exitFailed || errOut != "ftw: Core is waiting for setup; finish it at "+srv.URL+"/setup first\n" ||
+		strings.Contains(out, "Making a full backup") || len(f.postedPaths()) != 0 {
+		t.Fatalf("backup %d %q %q, posted %v", code, out, errOut, f.postedPaths())
+	}
+	file := filepath.Join(t.TempDir(), "support.zip")
+	code, _, errOut = runCLI(t, testEnv(), "support", "--output", file, "--url", srv.URL)
+	if code != exitFailed || !strings.Contains(errOut, "waiting for setup; finish it at "+srv.URL+"/setup first; until then, journalctl -u ftw -n 100 shows its log") ||
+		strings.Contains(errOut, "HTTP 404") {
+		t.Fatalf("support %d %q", code, errOut)
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Fatalf("support left %s: %v", file, err)
 	}
 }
 

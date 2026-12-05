@@ -159,3 +159,106 @@ func TestNoExportCoverLoadExportsLessThanItImports(t *testing.T) {
 		t.Fatalf("exported %.0f Wh against %.0f Wh imported, %d of %d ticks below -50 W", exportWh, importWh, exportTicks, ticks)
 	}
 }
+
+// stepLoad runs the cover-load site for ticks with the house load at load,
+// a battery that follows each command within one tick, and returns the
+// battery's last command with the grid energy exported meanwhile.
+func stepLoad(t *testing.T, store *telemetry.Store, st *State, load, battery float64, ticks int) (float64, float64, int) {
+	t.Helper()
+	const tickS = 5.0
+	var exportWh float64
+	var exportTicks int
+	for range ticks {
+		grid, soc := load+battery, 0.6
+		store.Update("ferroamp", telemetry.DerMeter, grid, nil, nil)
+		store.Update("ferroamp", telemetry.DerBattery, battery, &soc, nil)
+		if grid < 0 {
+			exportWh -= grid * tickS / 3600
+			exportTicks++
+		}
+		battery = batteryTarget(t, store, st, battery)
+	}
+	return battery, exportWh, exportTicks
+}
+
+// A field report on passive arbitrage with the setup guide's slew of
+// 500 W a tick: the battery covered about 3 kW of house load, the heat
+// pump's compressor stopped, and the site exported up to 3.5 kW while
+// the discharge came down 500 W a tick, about half a minute. A battery
+// that may not export now cuts the discharge that exports on the next
+// tick, past the slew limit. Ramping the discharge back up keeps it.
+// Only the tick the load drops on exports; the controller cannot see a
+// step before the meter does.
+func TestNoExportCutsDischargeAtOnceWhenLoadDrops(t *testing.T) {
+	for _, tc := range []struct {
+		mode           Mode
+		maxExportTicks int
+		minExportTicks int
+	}{
+		{ModePlannerPassiveArbitrage, 1, 1},
+		{ModePlannerSelf, 1, 1},
+		{ModePlannerArbitrage, 99, 4}, // may export: the ramp stays
+	} {
+		t.Run(string(tc.mode), func(t *testing.T) {
+			store, st := coverLoadSite(tc.mode, 42, 42, -3000)
+			st.SlewRateW = 500
+			battery, _, _ := stepLoad(t, store, st, 3042, -3000, 20)
+
+			battery, exportWh, exportTicks := stepLoad(t, store, st, 542, battery, 12)
+			t.Logf("compressor off: %d export ticks, %.1f Wh exported, settled at %.0f W", exportTicks, exportWh, battery)
+			if exportTicks > tc.maxExportTicks || exportTicks < tc.minExportTicks {
+				t.Fatalf("exported in %d ticks (%.1f Wh), want %d–%d", exportTicks, exportWh, tc.minExportTicks, tc.maxExportTicks)
+			}
+			if !tc.mode.batteryMayNotExport() {
+				return
+			}
+			if grid := 542 + battery; grid < 0 || grid > 2*42 {
+				t.Fatalf("settled at %.0f W discharge with the grid at %.0f W, want 0–84 W import", battery, grid)
+			}
+			before := battery
+			battery, _, _ = stepLoad(t, store, st, 3042, battery, 1)
+			if battery < before-500-1 {
+				t.Fatalf("compressor on: discharge rose %.0f W in one tick, want at most the 500 W slew", before-battery)
+			}
+		})
+	}
+}
+
+// Closed loop with a heat pump: a 2.5 kW compressor cycles on a noisy
+// 1 kW house load while the battery covers it under the setup guide's
+// slew. Each stop exported 13.9 Wh; the tick it stops on alone exports
+// about 3.5 Wh at 5 s a tick.
+func TestNoExportCompressorCyclesExportLittle(t *testing.T) {
+	rng := rand.New(rand.NewSource(2))
+	store, st := coverLoadSite(ModePlannerPassiveArbitrage, 42, 42, -3500)
+	st.SlewRateW = 500
+	base, battery := 1000.0, -3500.0
+	compressor := true
+	var exportWh, importWh float64
+	const ticks, tickS = 4000, 5.0
+	for i := range ticks {
+		if i%120 == 0 && i > 0 { // ten minutes on, ten off
+			compressor = !compressor
+		}
+		base += rng.NormFloat64() * 40
+		base = min(max(base, 600), 1500)
+		load := base
+		if compressor {
+			load += 2500
+		}
+		grid, soc := load+battery, 0.6
+		store.Update("ferroamp", telemetry.DerMeter, grid, nil, nil)
+		store.Update("ferroamp", telemetry.DerBattery, battery, &soc, nil)
+		if grid < 0 {
+			exportWh -= grid * tickS / 3600
+		} else {
+			importWh += grid * tickS / 3600
+		}
+		battery = batteryTarget(t, store, st, battery)
+	}
+	stops := ticks / 240
+	t.Logf("%d compressor stops: exported %.1f Wh, imported %.1f Wh", stops, exportWh, importWh)
+	if perStop := exportWh / float64(stops); perStop > 6 {
+		t.Fatalf("exported %.1f Wh per compressor stop, want under 6 Wh", perStop)
+	}
+}

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"time"
 
 	"github.com/srcfl/ftw/go/internal/forecasting"
@@ -65,6 +66,47 @@ CREATE INDEX IF NOT EXISTS forecast_errors_time ON forecast_errors(start_ms);
 CREATE INDEX IF NOT EXISTS forecast_errors_retention ON forecast_errors(
  end_ms DESC,start_ms DESC,series DESC,lead DESC,config_version DESC,length(payload));
 `)
+	return err
+}
+
+const forecastHourlyIndexFailureKey = "forecast_errors_hourly_v1_build_failed"
+
+// prepareForecastHourlyIndex runs before live writers start. After a failed
+// build, hourly reads keep working through the timestamp index on later boots.
+func (s *Store) prepareForecastHourlyIndex() {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	var skip bool
+	if err := s.db.QueryRowContext(ctx, `SELECT
+ EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name='forecast_errors_hourly')
+ OR EXISTS(SELECT 1 FROM config WHERE key=?)`, forecastHourlyIndexFailureKey).Scan(&skip); err != nil {
+		slog.Warn("forecast hourly index status unavailable", "err", err)
+		return
+	}
+	if skip {
+		return
+	}
+	if err := s.InitForecastArchive(ctx); err != nil {
+		slog.Warn("forecast archive preparation failed", "err", err)
+		return
+	}
+	if err := s.EnsureForecastHourlyIndex(ctx); err != nil {
+		slog.Warn("forecast hourly index unavailable", "err", err)
+		// Give the marker its own deadline since the build may have used its
+		// entire budget.
+		recordCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if _, err := s.db.ExecContext(recordCtx, `INSERT OR IGNORE INTO config(key,value) VALUES (?,'1')`, forecastHourlyIndexFailureKey); err != nil {
+			slog.Warn("forecast hourly index failure could not be recorded", "err", err)
+		}
+	}
+}
+
+// EnsureForecastHourlyIndex prepares the optional calibration read index.
+// Existing archives may take longer to index than the archive startup budget.
+func (s *Store) EnsureForecastHourlyIndex(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS forecast_errors_hourly
+ ON forecast_errors(start_ms,series DESC,lead DESC) WHERE start_ms%3600000=0`)
 	return err
 }
 
@@ -600,6 +642,16 @@ func (s *Store) PruneForecastErrors(ctx context.Context, now int64) error {
 	return s.pruneForecastRecords(ctx, "forecast_errors", "end_ms DESC,start_ms DESC,series DESC,lead DESC,config_version DESC", "end_ms", now, MaxForecastErrors, MaxForecastErrorBytes)
 }
 
+func forecastErrorLoadQuery(hourly bool) string {
+	const bounds = `SELECT payload FROM forecast_errors WHERE start_ms>=? AND end_ms<=? AND available_at_ms<=?`
+	const ordered = ` ORDER BY start_ms DESC,series,lead LIMIT ?`
+	if hourly {
+		// Match the partial index predicate so SQLite can seek and read in order.
+		return bounds + ` AND start_ms%3600000=0` + ordered
+	}
+	return bounds + ordered
+}
+
 // LoadForecastErrors reads a bounded set of valid residuals. With hourly set,
 // adjacent replans and quarter-hour points cannot crowd independent days out.
 func (s *Store) LoadForecastErrors(ctx context.Context, since, until int64, hourly bool) (out []forecasting.ErrorSample, err error) {
@@ -611,8 +663,7 @@ func (s *Store) LoadForecastErrors(ctx context.Context, since, until int64, hour
 	}
 	timing.conn = conn
 	timing.next("query")
-	rows, err := conn.QueryContext(ctx, `SELECT payload FROM forecast_errors WHERE start_ms>=? AND end_ms<=? AND available_at_ms<=?
- AND (?=0 OR start_ms%3600000=0) ORDER BY start_ms DESC,series,lead LIMIT ?`, since, until, until, hourly, MaxForecastErrors+1)
+	rows, err := conn.QueryContext(ctx, forecastErrorLoadQuery(hourly), since, until, until, MaxForecastErrors+1)
 	if err != nil {
 		return nil, err
 	}
@@ -652,3 +703,110 @@ func (s *Store) LoadForecastErrors(ctx context.Context, since, until int64, hour
 	}
 	return out, nil
 }
+
+// ForecastIssueCopy is one row from the 30-day issue archive.
+// Err is set when the row cannot be decoded; the copier skips it and moves on.
+type ForecastIssueCopy struct {
+	Issue      forecasting.Issue
+	IssuedAtMS int64
+	ID         string
+	JSONBytes  int
+	GzipBytes  int
+	Err        error
+}
+
+// forecastIssueKeysAfter lists issues after the (issued_at_ms, id) cursor and
+// no later than untilMS, oldest first. It reads no payloads, so the long-term
+// copier can skip runs it already holds.
+func (s *Store) forecastIssueKeysAfter(ctx context.Context, after forecastLongIssueCursor, untilMS int64, limit int) ([]forecastLongIssueCursor, error) {
+	rows, err := s.db.QueryContext(ctx, forecastIssueKeysQuery, after.IssuedAtMS, after.ID, untilMS, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var keys []forecastLongIssueCursor
+	for rows.Next() {
+		var key forecastLongIssueCursor
+		if err := rows.Scan(&key.IssuedAtMS, &key.ID); err != nil {
+			return nil, err
+		}
+		keys = append(keys, key)
+	}
+	return keys, rows.Err()
+}
+
+const forecastIssueKeysQuery = `SELECT issued_at_ms, id FROM forecast_issues
+ WHERE (issued_at_ms, id) > (?, ?) AND issued_at_ms <= ?
+ ORDER BY issued_at_ms, id LIMIT ?`
+
+// forecastIssueCopy reads and decodes one issue. It returns sql.ErrNoRows
+// when retention removed the row after it was listed.
+func (s *Store) forecastIssueCopy(ctx context.Context, key forecastLongIssueCursor) (ForecastIssueCopy, error) {
+	var data []byte
+	if err := s.db.QueryRowContext(ctx, `SELECT payload FROM forecast_issues WHERE id=?`, key.ID).Scan(&data); err != nil {
+		return ForecastIssueCopy{}, err
+	}
+	item := ForecastIssueCopy{IssuedAtMS: key.IssuedAtMS, ID: key.ID, GzipBytes: len(data)}
+	item.Issue, item.JSONBytes, item.Err = decodeForecastIssue(data)
+	return item, nil
+}
+
+// LoadForecastModelStateRaw returns the gzip bytes stored for a model state.
+// The long-term archive copies them unchanged.
+func (s *Store) LoadForecastModelStateRaw(ctx context.Context, stateID string) (expanded int, payload []byte, err error) {
+	decodedID, err := hex.DecodeString(stateID)
+	if err != nil || len(decodedID) != sha256.Size {
+		return 0, nil, errors.New("invalid forecast model state ID")
+	}
+	err = s.db.QueryRowContext(ctx, `SELECT expanded_bytes, payload FROM forecast_model_states WHERE id=?`, stateID).Scan(&expanded, &payload)
+	return expanded, payload, err
+}
+
+// forecastObservationCopy is one quarter-hour row for the long-term copier.
+// Err is set when the payload cannot be read; the copier skips the row.
+type forecastObservationCopy struct {
+	Key         forecastLongObsCursor
+	Observation forecasting.Observation
+	Err         error
+}
+
+// forecastObservationsAfter lists quarter-hour truth after the cursor in
+// (available_at_ms, start_ms, end_ms, config_version) order, no later than
+// untilMS. The tracker writes rows in available_at_ms order.
+func (s *Store) forecastObservationsAfter(ctx context.Context, after forecastLongObsCursor, untilMS int64, limit int) ([]forecastObservationCopy, error) {
+	rows, err := s.db.QueryContext(ctx, forecastObservationsAfterQuery,
+		after.AvailableMS, after.StartMS, after.EndMS, after.Config, untilMS, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []forecastObservationCopy
+	for rows.Next() {
+		var row forecastObservationCopy
+		var data string
+		if err = rows.Scan(&row.Key.AvailableMS, &row.Key.StartMS, &row.Key.EndMS, &row.Key.Config, &data); err != nil {
+			return nil, err
+		}
+		row.Observation, row.Err = decodeForecastObservation(data)
+		out = append(out, row)
+	}
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, rows.Close()
+}
+
+func decodeForecastObservation(data string) (forecasting.Observation, error) {
+	var observation forecasting.Observation
+	if len(data) > maxForecastRecordBytes {
+		return observation, errors.New("oversized forecast observation")
+	}
+	if err := json.Unmarshal([]byte(data), &observation); err != nil {
+		return observation, err
+	}
+	return observation, observation.Validate()
+}
+
+const forecastObservationsAfterQuery = `SELECT available_at_ms, start_ms, end_ms, config_version, payload FROM forecast_observations
+ WHERE (available_at_ms, start_ms, end_ms, config_version) > (?, ?, ?, ?) AND available_at_ms <= ?
+ ORDER BY available_at_ms, start_ms, end_ms, config_version LIMIT ?`

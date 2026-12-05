@@ -59,6 +59,31 @@ func TestControlFeedbackReasons(t *testing.T) {
 	}
 }
 
+// srcfl/ftw#1993: a full battery that refuses a charge order is limited,
+// not a failed command; below full the refusal stays a warning.
+func TestControlFeedbackFullBatteryRefusalIsALimit(t *testing.T) {
+	for _, tc := range []struct {
+		soc  float64
+		want string
+	}{{0.99, "battery_full"}, {0.5, "command_failed"}} {
+		tel := telemetry.NewStore()
+		now := time.Now()
+		c := tel.BeginCommand("battery", []byte(`{"action":"battery","power_w":2900}`), now.Add(-time.Minute))
+		tel.CompleteCommand(c, "failed")
+		soc := tc.soc
+		tel.Update("battery", telemetry.DerBattery, 0, &soc, []byte(`{}`))
+		tel.RecordDriverSuccess("battery")
+		srv := New(&Deps{Tel: tel, Ctrl: &control.State{}, CtrlMu: &sync.Mutex{}, Cfg: &config.Config{}, CfgMu: &sync.RWMutex{}})
+		got := srv.controlFeedback(time.Now())
+		if len(got) != 1 || got[0].Reason != tc.want {
+			t.Fatalf("SoC %.2f: %+v, want %s", tc.soc, got, tc.want)
+		}
+		if tc.want == "battery_full" && (got[0].Severity != "info" || got[0].Status == "blocked") {
+			t.Fatalf("a full battery's refusal reads as a fault: %+v", got[0])
+		}
+	}
+}
+
 func TestControlFeedbackEveryModeUsesEvidence(t *testing.T) {
 	for _, mode := range control.AllModes() {
 		t.Run(string(mode), func(t *testing.T) {
@@ -138,7 +163,11 @@ func TestControlVerificationLossAlarm(t *testing.T) {
 		{"startup", "waiting_response", "battery", &zero, 0, time.Minute, false},
 		{"new command settling", "waiting_response", "battery", &zero, time.Minute, 5 * time.Second, false},
 		{"lost measured response", "waiting_response", "battery", &zero, time.Minute, time.Minute, true},
-		{"device offline", "telemetry_stale", "battery", &zero, 20 * time.Second, time.Minute, true},
+		{"one stale sample", "telemetry_stale", "battery", &zero, 5 * time.Second, time.Minute, false},
+		{"stale just after a new step waits for its grace", "telemetry_stale", "battery", &zero, 40 * time.Second, 5 * time.Second, false},
+		{"device offline", "telemetry_stale", "battery", &zero, 40 * time.Second, time.Minute, true},
+		{"charger stale within its grace", "telemetry_stale", "ev", &zero, time.Minute, 3 * time.Minute, false},
+		{"charger offline", "telemetry_stale", "ev", &zero, 3 * time.Minute, 3 * time.Minute, true},
 		{"EV still settling", "waiting_response", "ev", &zero, time.Minute, time.Minute, false},
 		{"EV lost response", "response_unknown", "ev", &zero, 3 * time.Minute, 3 * time.Minute, true},
 		{"unplugged", "not_connected", "ev", &zero, 3 * time.Minute, 3 * time.Minute, false},
@@ -307,6 +336,74 @@ func TestFullBatteryFeedbackKeepsEvidenceAndFaultsSeparate(t *testing.T) {
 					}
 				}
 			})
+		})
+	}
+}
+
+func TestCalibrationKeepsBatteryTelemetryAndSuspendsControl(t *testing.T) {
+	tel := telemetry.NewStore()
+	tel.Update("battery", telemetry.DerBattery, 3000, watts(0.25), nil)
+	tel.RecordDriverSuccess("battery")
+	cfg := &config.Config{Drivers: []config.Driver{{Name: "battery", BatteryCapacityWh: 10000}}}
+	srv := New(&Deps{Tel: tel, Cfg: cfg, CfgMu: &sync.RWMutex{}})
+	tel.SetDriverCalibrating("battery", true)
+	got := srv.controlFeedback(time.Now())
+	if len(got) != 1 || got[0].Reason != "battery_calibrating" || got[0].Status != "not_controlled" || got[0].Severity != "info" || !got[0].ReadingsFresh {
+		t.Fatalf("unexpected calibration feedback: %+v", got)
+	}
+	health := tel.DriverHealth("battery")
+	if !health.IsOnline() || health.CanControl() || health.DeviceFault || !health.TelemetryLive() {
+		t.Fatalf("calibration must suspend control only: %+v", health)
+	}
+	// A silent device becomes offline via the normal watchdog. Fresh
+	// telemetry alone does not end the owner's autonomous calibration.
+	tel.WatchdogScan(-time.Second)
+	health = tel.DriverHealth("battery")
+	if health.IsOnline() || health.CanControl() {
+		t.Fatalf("watchdog did not mark the calibrating battery offline: %+v", health)
+	}
+	got = srv.controlFeedback(time.Now())
+	if len(got) != 1 || got[0].Reason != "telemetry_stale" {
+		t.Fatalf("calibration masked stale feedback: %+v", got)
+	}
+	tel.RecordDriverSuccess("battery")
+	health = tel.DriverHealth("battery")
+	if !health.IsOnline() || health.CanControl() {
+		t.Fatalf("telemetry recovery re-enabled control during calibration: %+v", health)
+	}
+	tel.SetDriverCalibrating("battery", false)
+	got = srv.controlFeedback(time.Now())
+	if len(got) != 1 || got[0].Reason != "no_command" || !tel.DriverHealth("battery").CanControl() {
+		t.Fatalf("control did not become available after calibration: %+v", got)
+	}
+}
+
+func TestControlFeedbackUsesCurrentChargerReason(t *testing.T) {
+	now := time.Now()
+	for _, tc := range []struct {
+		name, data, want string
+		age              time.Duration
+	}{
+		{"same charger state", `{"reason_no_current_label":"limited","reason_observed_at":"2000-01-01T00:00:01Z","state_observed_at":"2000-01-01T00:00:01Z"}`, "limited", 0},
+		{"older than charger state", `{"reason_no_current_label":"limited","reason_observed_at":"2000-01-01T00:00:00Z","state_observed_at":"2000-01-01T00:00:01Z"}`, "", 0},
+		{"legacy label", `{"reason_no_current_label":"limited"}`, "limited", 0},
+		{"stale reading", `{"reason_no_current_label":"limited"}`, "", 2 * time.Minute},
+		{"offline", `{"is_online":false,"reason_no_current_label":"limited"}`, "", 0},
+		{"unplugged", `{"connected":false,"reason_no_current_label":"limited"}`, "", 0},
+		{"future reason", `{"reason_no_current_label":"limited","reason_observed_at":"2999-01-01T00:00:00Z"}`, "", 0},
+		{"no current label", `{}`, "", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tel := telemetry.NewStore()
+			tel.Update("charger", telemetry.DerEV, 0, nil, []byte(`{"reason_no_current_label":"previous reason"}`))
+			cmd := tel.BeginCommand("charger", []byte(`{"action":"ev_set_current","power_w":3680}`), now)
+			tel.CompleteCommand(cmd, "accepted")
+			tel.Update("charger", telemetry.DerEV, 0, nil, []byte(tc.data))
+			srv := New(&Deps{Tel: tel})
+			rows := srv.controlFeedback(time.Now().Add(tc.age))
+			if len(rows) != 1 || rows[0].DeviceReason != tc.want {
+				t.Fatalf("feedback %+v, want charger reason %q", rows, tc.want)
+			}
 		})
 	}
 }

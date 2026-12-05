@@ -124,10 +124,13 @@ func (c *client) nativeInfo(ctx context.Context) (versionInfo, error) {
 	var info versionInfo
 	if err := c.get(ctx, "/api/version/check", &info); err != nil {
 		if c.waitingForSetup(ctx) {
-			return info, fmt.Errorf("Core is waiting for setup; finish it at %s/setup first", c.base)
+			return info, c.setupFirst()
 		}
 		if selfUpdateOff(err) {
 			return info, errors.New(notNative)
+		}
+		if !c.env.systemd {
+			return info, fmt.Errorf("Core is not answering at %s: %w", c.base, err)
 		}
 		return info, fmt.Errorf("Core is not answering at %s: %w; %s", c.base, err, offlineRollback)
 	}

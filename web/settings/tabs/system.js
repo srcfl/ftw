@@ -188,7 +188,7 @@
         '  <a class="btn-add" href="https://github.com/srcfl/ftw/issues/new?template=bug_report.yml" target="_blank" rel="noopener">Report FTW bug</a>' +
         '  <a class="btn-add" href="https://github.com/srcfl/ftw/issues/new?template=feature_request.yml" target="_blank" rel="noopener">Request FTW feature</a>' +
         '</div>' +
-        '<p class="sys-help-secondary">GitHub tracks bugs and features. For setup help, <a href="https://discord.gg/25xcBzQaux" target="_blank" rel="noopener">ask on Discord</a>.</p>' +
+        '<p class="sys-help-secondary">GitHub tracks bugs and features. For help, ask your AI assistant first, then <a href="https://ftw.energy/discord" target="_blank" rel="noopener">the community on Discord</a>.</p>' +
         '</fieldset>';
     },
 

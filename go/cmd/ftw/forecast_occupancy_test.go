@@ -11,6 +11,9 @@ import (
 
 	"github.com/srcfl/ftw/go/internal/energyforecast"
 	"github.com/srcfl/ftw/go/internal/forecasting"
+	"github.com/srcfl/ftw/go/internal/loadmodel"
+	"github.com/srcfl/ftw/go/internal/modelstate"
+	"github.com/srcfl/ftw/go/internal/telemetry"
 )
 
 func TestForecastOccupancySnapshotSurvivesIntentChange(t *testing.T) {
@@ -149,6 +152,29 @@ func TestForecastPendingIdentityCannotUseSavedModels(t *testing.T) {
 	pending := trackerSite()
 	pending.IdentityPending = true
 	f.site = func() forecastSite { return pending }
+	// A warm saved model far above any household prior.
+	st := hostForecastDB(t)
+	learned := loadmodel.NewModel(4000)
+	learned.Timezone, learned.Samples, learned.LastMs = pending.Timezone, 1000, at.Add(-time.Hour).UnixMilli()
+	learned.HeatingW_per_degC, learned.HasTemperature, learned.LastTemperatureC = 2000, true, -20
+	for i := range learned.Bucket {
+		learned.Bucket[i] = loadmodel.Bucket{Mean: 40000, Samples: 30, Days: 30, LastMs: learned.LastMs}
+	}
+	saved, err := modelstate.Wrap(loadmodel.FeatureHash(), learned)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveConfig("loadmodel/state_utc:"+string(loadmodel.ProfileHome), saved); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveConfig("loadmodel/timezone", pending.Timezone); err != nil {
+		t.Fatal(err)
+	}
+	f.load = loadmodel.NewService(st, f.tele, "site", 4000, 0)
+	f.load.SetAnnualBase(9000, false) // configuration, not learning
+	if f.load.Predict(at) < 100000 {
+		t.Fatal("fixture did not restore the learned model")
+	}
 	f.configMu = &sync.RWMutex{}
 	refreshes := 0
 	f.refreshIdentity = func() {
@@ -161,8 +187,32 @@ func TestForecastPendingIdentityCannotUseSavedModels(t *testing.T) {
 	candidateRead := false
 	f.candidate = &trackingCandidate{onSnapshot: func() { candidateRead = true }}
 	in := f.Snapshot(at, trackerWeather(at, at))
-	if in.Weather == nil || len(in.Weather) != 0 || in.PV != nil || in.Load != nil || in.Record != nil || candidateRead {
+	if in.Weather == nil || len(in.Weather) != 0 || in.PV != nil || in.Record != nil || candidateRead {
 		t.Fatal("unconfirmed hardware used or archived a saved model")
+	}
+	// The house still draws power: plan with an unlearned house at the
+	// configured annual level, never with zero load.
+	if in.Load == nil {
+		t.Fatal("pending identity left the planner without house load")
+	}
+	unlearned := loadmodel.NewService(nil, telemetry.NewStore(), "site", 4000, 0)
+	if err := unlearned.SetTimezone(pending.Timezone); err != nil {
+		t.Fatal(err)
+	}
+	unlearned.SetAnnualBase(9000, false)
+	generic := loadmodel.NewModel(0)
+	generic.Timezone = pending.Timezone
+	for _, ts := range []time.Time{at, at.Add(6 * time.Hour), at.Add(30 * time.Hour)} {
+		got, want := in.Load(ts), unlearned.Predict(ts)
+		if !(got > 0) || got != want {
+			t.Fatalf("pending load at %s = %.0f W, want unlearned %.0f W", ts, got, want)
+		}
+		if got == generic.PredictNoTemp(ts) {
+			t.Fatal("pending load ignored the configured annual base")
+		}
+	}
+	if f.load.Predict(at) < 100000 {
+		t.Fatal("pending snapshot changed the learned model")
 	}
 	// Pending startup must not touch live telemetry or the archive either.
 	f.tele = nil

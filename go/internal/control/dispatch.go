@@ -408,6 +408,11 @@ type State struct {
 	// main.go refreshes both from loadpoint.Controller every dispatch tick.
 	BatteryBoostEVChargingW float64
 	BatteryBoostReserveSoC  float64
+	// BatteryBoostActive reports a valid lease on a plugged-in loadpoint
+	// that is not surplus-only, whether or not its car draws yet. The room
+	// a battery makes counts for the car from the start
+	// (evBatteryDischargeW): the lease's draw is zero until the car starts.
+	BatteryBoostActive bool
 	// boostCoverUntil keeps the battery on grid zero for boostCoverHold
 	// after a boosted car stops, so it drops to the house at once.
 	boostCoverUntil time.Time
@@ -468,6 +473,9 @@ type State struct {
 	LastDispatch         *time.Time
 	PrevTargets          map[string]float64
 	batteryChargeFull    map[string]bool
+	// batteryDeviceSoCMax is the charge ceiling each battery's device
+	// reports (max_soc_fract), as the last tick saw it. See chargeCeiling.
+	batteryDeviceSoCMax map[string]deviceSoCMax
 
 	// clock is nil in production. Tests may set it to keep a dispatch
 	// scenario on one instant even when the test runner is delayed.
@@ -1316,7 +1324,7 @@ func ComputeDispatch(
 		for name := range driverCapacities {
 			if r := store.Get(name, telemetry.DerBattery); r != nil {
 				h := store.DriverHealth(name)
-				if h != nil && h.IsOnline() {
+				if h != nil && h.CanControl() {
 					liveBatTotal += r.SmoothedW
 				}
 			}
@@ -1614,7 +1622,7 @@ func ComputeDispatch(
 			capacityWh:       cap,
 			currentW:         r.SmoothedW,
 			soc:              soc,
-			online:           h.IsOnline(),
+			online:           h.CanControl(),
 			group:            state.InverterGroups[name],
 			maxChargeW:       lim.MaxChargeW,
 			maxDischargeW:    lim.MaxDischargeW,
@@ -2106,6 +2114,38 @@ func ComputeDispatch(
 			allowed = idealTarget
 		default:
 			allowed = targetTotal
+		}
+		// A battery that may not export cuts a discharge that exports, in
+		// one tick and past the slew limit. The PI moves half the error a
+		// tick and the slew limit, 500 W a tick from the setup guide, so
+		// each drop in house load sold battery energy for half a minute.
+		// The cut reads the latest samples: smoothing shows about three
+		// quarters of a step on its first sample, and a meter polled once
+		// a tick, as a Pixii is, showed a drop in full on the third. The
+		// same floor keeps the next ticks, while the smoothed values catch
+		// up, from raising the discharge again.
+		//
+		// The cut takes only export the meter itself shows. The signal
+		// leaves out a car the battery does not cover; a discharge that
+		// feeds that car keeps its ramp, which after a restart holds a
+		// phase under the fuse while the car rises. The cut adds import
+		// up to the grid target and stops at 0 W: charging from surplus
+		// keeps the PI and the slew limit.
+		if meterNowW, _, live := store.OnlineMeterW(state.SiteMeterDriver); live &&
+			state.Mode.batteryMayNotExport() && effectiveMode == ModeSelfConsumption &&
+			errW < 0 && currentTotal < 0 {
+			liveErrW := errW + meterNowW - rawGridW
+			meterErrW := meterNowW - activeGridTargetW
+			batteryNowW := 0.0
+			for _, b := range onlineBats {
+				w, _, live := store.OnlineRawW(b.driver, telemetry.DerBattery)
+				if !live {
+					w = b.currentW
+				}
+				batteryNowW += w
+			}
+			floorW := batteryNowW - math.Max(liveErrW, meterErrW)
+			allowed = math.Max(allowed, math.Min(floorW, 0))
 		}
 		if allowed != targetTotal {
 			meterClampActive = true
@@ -2898,7 +2938,7 @@ func protectiveCurtailLimitW(state *State, store *telemetry.Store) (float64, boo
 	var sumSoCWh, totalCap float64
 	for _, r := range store.ReadingsByType(telemetry.DerBattery) {
 		h := store.DriverHealth(r.Driver)
-		if h == nil || !h.IsOnline() || r.SoC == nil {
+		if h == nil || !h.CanControl() || r.SoC == nil {
 			continue
 		}
 		// Capacity must come from the per-driver map passed into
@@ -3281,7 +3321,7 @@ func liveCurtailLimitW(state *State, store *telemetry.Store) (float64, bool) {
 	var batW float64
 	for _, r := range store.ReadingsByType(telemetry.DerBattery) {
 		h := store.DriverHealth(r.Driver)
-		if h == nil || !h.IsOnline() {
+		if h == nil || !h.CanControl() {
 			continue
 		}
 		batW += r.RawW
@@ -3303,7 +3343,7 @@ func liveCurtailLimitW(state *State, store *telemetry.Store) (float64, bool) {
 	var batHeadroomW float64
 	for _, r := range store.ReadingsByType(telemetry.DerBattery) {
 		h := store.DriverHealth(r.Driver)
-		if h == nil || !h.IsOnline() {
+		if h == nil || !h.CanControl() {
 			continue
 		}
 		if r.SoC == nil || *r.SoC >= pvCurtailBatterySoCMax {
@@ -3941,7 +3981,7 @@ func chargeAll(store *telemetry.Store, capacities map[string]float64, limits map
 	out := make([]DispatchTarget, 0)
 	for name := range capacities {
 		h := store.DriverHealth(name)
-		if h == nil || !h.IsOnline() {
+		if h == nil || !h.CanControl() {
 			continue
 		}
 		target := limits[name].chargeCap()
@@ -4883,7 +4923,7 @@ func holdFleetAtZero(store *telemetry.Store, capacities map[string]float64) []Di
 	out := make([]DispatchTarget, 0, len(capacities))
 	for name := range capacities {
 		h := store.DriverHealth(name)
-		if h == nil || !h.IsOnline() {
+		if h == nil || !h.CanControl() {
 			continue
 		}
 		if r := store.Get(name, telemetry.DerBattery); r == nil {
@@ -4904,7 +4944,7 @@ func fuseTargetBounds(r *telemetry.DerReading, lim PowerLimits) (lower, upper fl
 	if r.SoC == nil || *r.SoC <= lim.socFloor() || dischargeBlocked {
 		lower = 0
 	}
-	if chargeBlocked || r.SoC != nil && *r.SoC >= lim.socCeiling() {
+	if chargeBlocked || r.SoC != nil && *r.SoC >= readingChargeCeiling(r, lim) {
 		upper = 0
 	}
 	return lower, upper
@@ -4930,7 +4970,7 @@ func fleetAtLivePower(
 	readings = make(map[string]*telemetry.DerReading, len(capacities))
 	for name := range capacities {
 		h := store.DriverHealth(name)
-		if h == nil || !h.IsOnline() {
+		if h == nil || !h.CanControl() {
 			continue
 		}
 		r := store.Get(name, telemetry.DerBattery)
@@ -5172,7 +5212,7 @@ func fuseSnapshotStillCurrent(
 	for driver, captured := range batteryReadings {
 		r := store.Get(driver, telemetry.DerBattery)
 		h := store.DriverHealth(driver)
-		if captured == nil || r == nil || h == nil || !h.IsOnline() || !r.UpdatedAt.Equal(captured.UpdatedAt) {
+		if captured == nil || r == nil || h == nil || !h.CanControl() || !r.UpdatedAt.Equal(captured.UpdatedAt) {
 			return false
 		}
 		fresh[driver] = r

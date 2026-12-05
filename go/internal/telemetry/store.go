@@ -92,8 +92,15 @@ type DerReading struct {
 	SmoothedW    float64
 	SoC          *float64  // optional; 0..1 fraction for every DER including vehicles
 	SoCUpdatedAt time.Time // last SoC source observation (receipt time for legacy drivers)
+	// SoCCeiling is a battery's own charge ceiling, 0..1, and SoCCeilingAt
+	// when its driver last reported it. Read it through SoCCeilingNow.
+	SoCCeiling   *float64
+	SoCCeilingAt time.Time
 	Data         json.RawMessage
 	UpdatedAt    time.Time
+	// Poll is the driver poll the reading came from, as the driver host
+	// numbers them; 0 when it came outside a poll.
+	Poll uint64
 }
 
 // DriverStatus describes the health of one driver.
@@ -153,6 +160,7 @@ type DriverHealth struct {
 	// Read it; do not assign it. It is derived from the two sources below
 	// so that both reach every consumer — /api/health, the driver
 	// inventory, the support report — through one field.
+	Calibrating       bool
 	DeviceFault       bool
 	DeviceFaultReason string
 
@@ -170,6 +178,16 @@ type DriverHealth struct {
 	driverFaultReason  string
 	commandFault       bool
 	commandFaultReason string
+
+	// LinkDownSince and LinkError describe a connection the driver depends
+	// on, such as its MQTT broker, while it is down: since when, and why
+	// ("MQTT broker 192.168.1.50:1883: not authorised"). Only SetDriverLink
+	// writes them. Emits and poll errors leave them alone, so Modbus
+	// readings that keep arriving cannot hide a dead broker. Status,
+	// IsOnline and the source state ignore them; ShownStatus and ShownError
+	// add them for the owner (link.go).
+	LinkDownSince *time.Time
+	LinkError     string
 }
 
 // refreshDeviceFault recomputes the derived fault from its two sources.
@@ -261,10 +279,14 @@ func (h *DriverHealth) SetCommandFault(faulted bool, reason string) {
 	h.refreshDeviceFault()
 }
 
-// IsOnline reports whether the driver is usable for control. A stale-flagged
-// driver (Status offline) OR one that cannot actuate is not.
+// IsOnline reports the driver's health for inventories and diagnostics.
 func (h *DriverHealth) IsOnline() bool {
 	return h.Status != StatusOffline && !h.DeviceFault
+}
+
+// CanControl also requires the device to be outside autonomous calibration.
+func (h *DriverHealth) CanControl() bool {
+	return h.IsOnline() && !h.Calibrating
 }
 
 // TelemetryLive reports whether this driver's last reading is still a
@@ -306,6 +328,12 @@ type Store struct {
 	health              map[string]*DriverHealth
 	commands            map[string]CommandEvidence
 	controlObservations map[string][]ControlObservation
+	// inverters holds each driver's latest inverter stream reading, apart
+	// from readings so no site sum can include it (inverter.go).
+	inverters map[string]InverterReading
+	// lowSoCCeilings is the last battery ceiling per driver logged as too low
+	// to trust (battery_soc_ceiling.go).
+	lowSoCCeilings map[string]float64
 
 	processNoise     float64
 	measurementNoise float64
@@ -352,6 +380,7 @@ func NewStore() *Store {
 		readings:         make(map[string]*DerReading),
 		filters:          make(map[string]*KalmanFilter1D),
 		health:           make(map[string]*DriverHealth),
+		inverters:        make(map[string]InverterReading),
 		latestMetric:     make(map[string]metricSnap),
 		born:             time.Now(),
 		processNoise:     100, // W of expected change between samples
@@ -430,6 +459,12 @@ const BatterySoCMaxAge = 5 * time.Minute
 // Update feeds a new reading. Applies Kalman smoothing and stores both raw
 // and smoothed values.
 func (s *Store) Update(driver string, t DerType, rawW float64, soc *float64, data json.RawMessage) {
+	s.UpdateFromPoll(driver, t, rawW, soc, data, 0)
+}
+
+// UpdateFromPoll is Update for a reading from driver poll number poll, so
+// readings from one poll can be told apart from an earlier poll's.
+func (s *Store) UpdateFromPoll(driver string, t DerType, rawW float64, soc *float64, data json.RawMessage, poll uint64) {
 	if err := ValidateReading(t, rawW, soc); err != nil {
 		return
 	}
@@ -483,6 +518,11 @@ func (s *Store) Update(driver string, t DerType, rawW float64, soc *float64, dat
 			socUpdatedAt = prev.SoCUpdatedAt
 		}
 	}
+	var socCeiling *float64
+	var socCeilingAt time.Time
+	if t == DerBattery {
+		socCeiling, socCeilingAt = s.socCeilingFor(driver, data, s.readings[k], now)
+	}
 	s.readings[k] = &DerReading{
 		Driver:       driver,
 		DerType:      t,
@@ -490,8 +530,11 @@ func (s *Store) Update(driver string, t DerType, rawW float64, soc *float64, dat
 		SmoothedW:    smoothed,
 		SoC:          soc,
 		SoCUpdatedAt: socUpdatedAt,
+		SoCCeiling:   socCeiling,
+		SoCCeilingAt: socCeilingAt,
 		Data:         data,
 		UpdatedAt:    now,
+		Poll:         poll,
 	}
 
 	s.observeCommand(driver, t, rawW, data, now)
@@ -610,6 +653,25 @@ func (s *Store) Get(driver string, t DerType) *DerReading {
 	return nil
 }
 
+// LiveMeterPower returns a driver's measured meter power, with when it was
+// measured, only while that driver is live and its device reports no fault.
+// A cached reading survives its driver going stale, offline or faulted, so
+// callers that judge the site from the meter ask here instead of reading the
+// cache directly.
+func (s *Store) LiveMeterPower(driver string) (ControlObservation, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	h, ok := s.health[driver]
+	if !ok || !h.TelemetryLive() || h.DeviceFault {
+		return ControlObservation{}, false
+	}
+	r := s.readings[key(driver, DerMeter)]
+	if r == nil {
+		return ControlObservation{}, false
+	}
+	return ControlPowerObservation(r.RawW, r.Data, r.UpdatedAt)
+}
+
 // ReadingsByType returns all readings of a given type (e.g. all batteries).
 func (s *Store) ReadingsByType(t DerType) []*DerReading {
 	s.mu.RLock()
@@ -661,6 +723,28 @@ func (s *Store) SumOnlineEVW() float64 {
 		return 0
 	}
 	return sum
+}
+
+// FreshBatterySoCOnline reports whether at least one battery has a charge
+// level no older than BatterySoCMaxAge at now, from a driver that is online
+// and not calibrating. These are the planner's own gates on its starting
+// charge (mpc currentSoC and onlineFleetParams), so a caller can wait for
+// the first battery reading the planner will accept.
+func (s *Store) FreshBatterySoCOnline(now time.Time) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, r := range s.readings {
+		if r.DerType != DerBattery || r.SoC == nil || r.SoCUpdatedAt.IsZero() {
+			continue
+		}
+		if h, ok := s.health[r.Driver]; !ok || !h.CanControl() {
+			continue
+		}
+		if age := now.Sub(r.SoCUpdatedAt); age >= 0 && age <= BatterySoCMaxAge {
+			return true
+		}
+	}
+	return false
 }
 
 // SumOnlineV2XW returns the summed SmoothedW across bidirectional V2X
@@ -903,13 +987,31 @@ func (s *Store) PollsLastDay(now time.Time) (polls, errors uint64, covered time.
 // A battery's outstanding order bound survives until raw power confirms its
 // replacement. Historical TS-DB samples stay queryable.
 func (s *Store) Remove(driver string) {
+	s.remove(driver, false)
+}
+
+// RemoveForReplacement drops the old driver's readings and health counters
+// but keeps a known calibration until the replacement reports its state.
+func (s *Store) RemoveForReplacement(driver string) {
+	s.remove(driver, true)
+}
+
+func (s *Store) remove(driver string, replacing bool) {
 	s.mu.Lock()
 	for _, t := range allDerTypes {
 		k := key(driver, t)
 		delete(s.readings, k)
 		delete(s.filters, k)
 	}
-	delete(s.health, driver)
+	if old := s.health[driver]; replacing && old != nil && old.Calibrating {
+		s.health[driver] = &DriverHealth{
+			Name: driver, StartedAt: time.Now(), Status: StatusOffline, Calibrating: true,
+		}
+	} else {
+		delete(s.health, driver)
+	}
+	delete(s.inverters, driver)
+	delete(s.lowSoCCeilings, driver)
 	for _, kind := range allDerTypes {
 		delete(s.controlObservations, key(driver, kind))
 	}
@@ -1012,6 +1114,21 @@ func (s *Store) SetDriverDeviceFault(name string, faulted bool, reason string) {
 			slog.Info("driver device fault cleared — back in control", "driver", name)
 		}
 	}
+}
+
+// SetDriverCalibrating records a device-managed calibration. Measurements
+// remain live while the dispatcher and planner wait for control to resume.
+// The watchdog still marks a silent driver offline. Only a driver report
+// can end calibration; elapsed time alone is not permission to send commands.
+func (s *Store) SetDriverCalibrating(name string, calibrating bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	h, ok := s.health[name]
+	if !ok {
+		h = &DriverHealth{Name: name, StartedAt: time.Now()}
+		s.health[name] = h
+	}
+	h.Calibrating = calibrating
 }
 
 // SetDriverCommandFault records that core could not get its commands into

@@ -1,7 +1,7 @@
 {
   "family": "slew_limiter",
   "generated_by": "FTW_GOLDEN_DUMP=1 go test ./internal/control/ -run TestGoldenDump",
-  "ftw_commit": "74d77a20d58cb902f5f62325520498143e2a2d19",
+  "ftw_commit": "37b2631c332298dc3ac1a98b1b3f3bb711995320",
   "record_count": 127,
   "records": [
     {
@@ -5027,7 +5027,7 @@
       "per_driver_targets": [
         {
           "driver": "ferroamp",
-          "target_w": -2619,
+          "target_w": 0,
           "clamped": true
         }
       ],
@@ -5035,7 +5035,7 @@
         "clamped_drivers": [
           "ferroamp"
         ],
-        "all_targets_zero_clamped": false,
+        "all_targets_zero_clamped": true,
         "plan_sign_intent": -1,
         "plan_sign_floor_zeroed": false,
         "plan_stale": false,
@@ -5052,9 +5052,9 @@
       },
       "site_totals": {
         "battery_current_w": -3619,
-        "battery_target_sum_w": -2619,
+        "battery_target_sum_w": 0,
         "raw_grid_w": -4381,
-        "projected_grid_w": -3381
+        "projected_grid_w": -762
       }
     },
     {
@@ -5741,7 +5741,7 @@
       "per_driver_targets": [
         {
           "driver": "ferroamp",
-          "target_w": -2949.4,
+          "target_w": -2669,
           "clamped": false
         }
       ],
@@ -5764,9 +5764,9 @@
       },
       "site_totals": {
         "battery_current_w": -3370,
-        "battery_target_sum_w": -2949.4,
+        "battery_target_sum_w": -2669,
         "raw_grid_w": -641,
-        "projected_grid_w": -220.4000000000001
+        "projected_grid_w": 60
       }
     },
     {
@@ -10122,7 +10122,7 @@
       "per_driver_targets": [
         {
           "driver": "ferroamp",
-          "target_w": -1713.8,
+          "target_w": -839,
           "clamped": false
         }
       ],
@@ -10145,9 +10145,9 @@
       },
       "site_totals": {
         "battery_current_w": -3026,
-        "battery_target_sum_w": -1713.8,
+        "battery_target_sum_w": -839,
         "raw_grid_w": -2127,
-        "projected_grid_w": -814.8
+        "projected_grid_w": 60
       }
     },
     {

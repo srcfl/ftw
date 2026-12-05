@@ -138,6 +138,20 @@ At each plug-in the box asks, in this order (`carIdentifiedBy`):
    no car, the session is a visitor's (`none`). A reading from before the
    plug-in does not count, however late it arrives. One car is on one charger at a time: rules 2 and 3
    skip a car another session has.
+
+   **A charger set to a car** (`loadpoints[].car`, the Car choice in
+   Settings → Chargers) answers rule 3 with that car alone. The box names it
+   (`only`) at the plug-in when it is not on another charger and its source
+   has not ruled it out as above. Otherwise it names no other car and asks
+   after the minute; if the box had named the car and its source then rules
+   it out, the box lets go of it and asks. **A charger set to `visitors`**
+   makes the session a visitor's (`none`), and the box does not ask. Rules 1
+   and 2 still come first at both, and a tap still names a car. A session
+   keeps the setting its charger had at the plug-in until the unplug, through
+   a restart too, so a change reaches the next plug-in. The box names the
+   car only in the minute after the plug-in, before it asks. A car id is 32
+   hex digits and never the word `visitors`; an id no car has, as a removed
+   car's, is no setting.
 4. `tap`, after `asking`: with more than one car, the box waits a minute for
    rules 1 and 2, then raises `car.which` once per plug-in and says
    `asking`. A tap sends `session.car.set`. A tap, the charger or the car
@@ -227,11 +241,13 @@ code and reason:
 | `POST /api/cars`, the op's arguments as the body | `car.add` |
 | `PATCH /api/cars/{id}`, the fields that change | `car.update` |
 | `DELETE /api/cars/{id}` | `car.remove` |
+| `PUT /api/cars/{id}/goal`, the op's arguments without `id` | `car.goal.set` for that car, plugged in or not |
 | `POST /api/loadpoints/{id}/car` with `{session, car_id}` | `session.car.set` |
 
-The first three are served only on the box's own page: a phone sends the ops,
-with their id and expiry, and the session refuses these routes. The tap is
-actuation, and a phone is told to send `session.car.set`.
+The first four are served only on the box's own page: a phone sends the ops,
+with their id and expiry, and the session refuses these routes. The goal
+route lets in a caller with the op's own scope. The tap is actuation, and a
+phone is told to send `session.car.set`.
 
 `cmd.result` carries `car`, the car's id, level, goal and surplus choice as
 the box holds them after the op, or `charger`, the charger's car after
@@ -261,9 +277,10 @@ by default: until someone taps, the car charges as a visitor.
 ## Where cars appear
 
 - The box's own page shows each car on its overview, plugged in or not,
-  with its level, source and age, its goal and the charger it is on. A
-  charger's notice asks which car it is while the box asks, and Settings
-  has a Cars tab that keeps the list.
+  with its level, source and age, its goal and the charger it is on. Each
+  car's goal and surplus-only choice can be set there, also while the car
+  is away. A charger's notice asks which car it is while the box asks, and
+  Settings has a Cars tab that keeps the list.
 - `GET /api/cars` lists the cars, as above, and `removed`.
   `GET /api/loadpoints` gives each charger `session`, `car_id`,
   `car_identified_by`, `car_corrected`, `car_corrected_from` and `choose`.

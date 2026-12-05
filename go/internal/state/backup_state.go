@@ -99,6 +99,40 @@ func (s *Store) BackupCache(ctx context.Context, dstPath string) (bool, error) {
 	return true, nil
 }
 
+// BackupForecastLongArchive writes a consistent, compact copy of
+// forecast-archive.db. It reports false when the archive has not been
+// created. The caller stages that copy and leaves the live file out of the
+// archive, including its WAL.
+func (s *Store) BackupForecastLongArchive(ctx context.Context, dstPath string) (bool, error) {
+	if s == nil {
+		return false, nil
+	}
+	s.forecastLongMu.Lock()
+	arch := s.forecastLong
+	s.forecastLongMu.Unlock()
+	var db *sql.DB
+	if arch != nil {
+		db = arch.db
+	} else {
+		path := ForecastLongArchivePath(s.mainDBPath)
+		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		} else if err != nil {
+			return false, err
+		}
+		ro, err := sql.Open("sqlite", ReadOnlyDatabaseURI(path))
+		if err != nil {
+			return false, err
+		}
+		defer ro.Close()
+		db = ro
+	}
+	if _, err := db.ExecContext(ctx, `VACUUM INTO ?`, dstPath); err != nil {
+		return false, fmt.Errorf("backup forecast archive: %w", err)
+	}
+	return true, nil
+}
+
 // BackupSourceBytes is the on-disk size of state and history files, including
 // WAL and SHM. Used to preflight scratch space before a portable export.
 func (s *Store) BackupSourceBytes() int64 {
@@ -193,6 +227,20 @@ func EnsureDiskSpace(dir string, needed int64) error {
 // The selected history database is exported separately. The destination is
 // temporary until the complete backup has passed verification and fsync.
 func (s *Store) copyStateForBackup(ctx context.Context, path string) error {
+	excluded := map[string]bool{}
+	if s.history != nil {
+		for _, name := range sqliteHistoryTables {
+			excluded[name] = true
+		}
+	}
+	return s.copyStateTables(ctx, path, excluded)
+}
+
+// copyStateTables copies one read snapshot of state.db, less the excluded
+// tables and their indexes, into a new SQLite file at path. Rows go over in
+// short synced batches that are checked against the source, and a live
+// Store pauses between them so goal and history commits stay prompt.
+func (s *Store) copyStateTables(ctx context.Context, path string, excluded map[string]bool) error {
 	src, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -203,12 +251,6 @@ func (s *Store) copyStateForBackup(ctx context.Context, path string) error {
 		return err
 	}
 	var items []snapshotSchemaRow
-	excluded := map[string]bool{}
-	if s.history != nil {
-		for _, name := range sqliteHistoryTables {
-			excluded[name] = true
-		}
-	}
 	for rows.Next() {
 		var item snapshotSchemaRow
 		if err := rows.Scan(&item.objType, &item.name, &item.tblName, &item.sqlText); err != nil {

@@ -57,6 +57,9 @@ plug sessions. Completion requires a live report from the session car's own
 source, made after the observed connection, and no measured charging. A car
 the box has not named cannot finish the goal. A charger declining current is reported as a refusal, never
 as an invented battery level or proof that the target was reached.
+A car that declined stays out of the plan for an hour, or until the next
+goal window, while it stays plugged in with a goal to meet. Then the plan
+takes it in once more; a car that declines again costs one short offer.
 
 ### Cars
 
@@ -149,6 +152,10 @@ SQLite history.db owns bucketed history, dashboard summaries and the energy
 ledger. A separate state.db owns goals, device identity, learned state and
 planner diagnostics. Prices and forecasts live in cache.db; full backups
 keep its past prices, which savings history needs.
+Issued forecasts and quarter-hour measurements also accumulate in
+forecast-archive.db, opened after startup and kept out of the control path.
+A full backup stores a consistent copy of that file. A problem there does
+not mark the box degraded.
 Database access stays in
 [`go/internal/state`](../go/internal/state).
 
@@ -395,7 +402,7 @@ The path uses these packages:
 - [`go/internal/appuplink`](../go/internal/appuplink) holds the box's Noise
   sessions and serves them over the Cloud tunnel.
 - [`go/internal/cloudlink`](../go/internal/cloudlink) holds the one Cloud
-  connection, the signed device roster and the optional readable copy.
+  connection, the signed device roster and the readable copy.
 
 The QR pins the box's Noise key. A forwarding service cannot impersonate the
 box. This does not protect a web client from code served by a compromised web
@@ -410,8 +417,10 @@ The gateway's display name is a label, never an authenticator.
 
 The service sees a stable home id, public keys, roster roles and scopes, pairing
 code hashes, source addresses and traffic timing. It cannot read the inner
-Noise session. A separate owner grant enables a signed, readable copy for
-Cloud features; that grant is off by default. Core's agent checks require a
+Noise session. An owner grant turns on a signed, readable copy for Cloud
+features. Pairing a phone, or accepting the Cloud terms on the box page,
+sends that grant with every scope in `cloud_scopes`. The copy has no switch
+of its own; turning FTW Cloud off withdraws it. Core's agent checks require a
 separate Noise session and a current owner grant on every request. Neither
 transport access nor a readable-copy grant grants an agent control.
 
@@ -618,15 +627,15 @@ The honest limits, which belong here rather than in a comment nobody reads:
 
 ## Fleet ping
 
-The box's anonymous daily report is separate from the Cloud readable-copy
-grant. Once a day it posts its FTW version and channel, each driver that delivered
+The box's anonymous daily report comes with the FTW Cloud grant but travels
+apart from the readable copy. Once a day it posts its FTW version and channel, each driver that delivered
 readings with its version (`pixii@2.1.9`), its battery to the nearest kWh, its price
 zone and an install-age range. The driver lists show how many boxes ran exactly that
 version the last closed day, from one and up. That count is all FTW says about a
 driver; there is no separate verification status. It answers
 how many reports arrive and what they describe, which helps size engineering
-bets. It is one of two anonymous daily reports under one statistics answer, with
-the energy report beside it (ADR 0008).
+bets. It is one of two anonymous daily reports, with the energy report beside
+it, and both go only while FTW Cloud is on under the current terms (ADR 0008).
 
 Since `ftw.fleet/2` it also says, in four buckets, how the box ran: the
 slowest plan of the last 24 hours (`none`, `0-1s`, `1-5s`, `5s+`), how many of
@@ -640,11 +649,13 @@ An OCPP charger's messages are not polls and are not counted. A box that does no
 was installed does not become a field. The service accepts both schemas and
 counts health only from reports that carry it.
 
-Once a release names an Oblivious HTTP relay (`go/internal/statsrelay`), it goes
-through that relay to FTW Cloud's gateway, sealed, so FTW Cloud never sees the
-box's address. Until then it goes over HTTPS to
-`https://cloud.ftw.energy/v1/fleet`, and only from a box that said yes. It never
-enters the Noise session. The HTTP handler validates the fixed payload, adds it to the UTC
+The report goes over HTTPS to `https://cloud.ftw.energy/v1/fleet`, only from a box
+with FTW Cloud on under its current terms, and the energy report the same way
+to `https://cloud.ftw.energy/v1/energy` (ADR 0008, amended 12 November 2026);
+FTW Cloud sees the box's address while the request is open. No release names
+an Oblivious HTTP relay (`go/internal/statsrelay`), and FTW Cloud's gateway for
+one, `/v1/ohttp`, was removed on 28 November 2026 (srcfl/ftw-cloud#72). It
+never enters the Noise session. The HTTP handler validates the fixed payload, adds it to the UTC
 day's counters and drops it. It keeps 90 calendar days of totals, not raw
 reports. An operator reads totals only on the loopback metrics listener. An
 explicitly saved former default resolves to Cloud; a private collector keeps
@@ -713,10 +724,10 @@ to it, though the Cloud service writes no request log or source address; through
 the relay it does not. And nothing ties two reports to one box, so the totals
 count reports, not unique boxes.
 
-A failed send is forgotten, never retried. Settings → FTW app → Anonymous
-statistics renders the exact payload from the same call the sender uses, and
-what goes beside it, so the claim is checkable rather than promised. It follows
-the one statistics answer, whose switch is on that screen. See
+A failed send is forgotten, never retried. Settings → FTW app → Statistics
+renders the exact payload from the same call the sender uses, and
+what goes beside it, so the claim is checkable rather than promised. It goes
+only while FTW Cloud is on, and that screen says so; it has no switch. See
 [`go/internal/fleetping`](../go/internal/fleetping).
 
 ## Releases

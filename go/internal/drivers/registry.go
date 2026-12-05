@@ -248,6 +248,16 @@ func (l *luaRuntime) Cleanup(ctx context.Context) error {
 	l.LuaDriver.CleanupContext(ctx)
 	return nil
 }
+func (l *luaRuntime) Release(ctx context.Context) error {
+	return l.LuaDriver.ReleaseContext(ctx)
+}
+
+// releaser is a runtime that can hand its device back to the owner when the
+// driver is removed for good. Returning ErrNoRelease means it cannot, and the
+// registry stops it with driver_default_mode instead.
+type releaser interface {
+	Release(ctx context.Context) error
+}
 func (l *luaRuntime) Env() *HostEnv { return l.LuaDriver.Env }
 
 func driverInitConfigJSON(cfg config.Driver, troubleshootingMode bool) []byte {
@@ -301,11 +311,26 @@ type runningDriver struct {
 	// defaultRetryMax. Tests set them.
 	retryInitial time.Duration
 	retryMax     time.Duration
+	// releaseOnStop is set before stop is sent when the owner removed or
+	// disabled the driver. The send on stop orders it before the read.
+	releaseOnStop bool
 	// Poll loop coordination
 	cmdCh     chan driverCmd
 	defaultCh chan driverCmd
 	stop      chan bool
 	done      chan struct{}
+}
+
+// runTimeout is the least time one driver call gets: commandRunTimeout, or
+// longer when a slow cloud driver asked for it in driver_init.
+func (rd *runningDriver) runTimeout() time.Duration {
+	timeout := commandRunTimeout
+	if rd != nil && rd.env != nil {
+		if t := rd.env.CommandTimeout(); t > timeout {
+			timeout = t
+		}
+	}
+	return timeout
 }
 
 func (rd *runningDriver) controlStatus() DriverControlStatus {
@@ -369,15 +394,40 @@ func (rd *runningDriver) markDefaultRecoveryPending() {
 	rd.statusMu.Unlock()
 }
 
-// commandRunContext gives a started command at least commandRunTimeout. A
-// caller deadline shorter than that ends only the caller's wait; an explicit
-// cancel still stops the command.
-func commandRunContext(caller context.Context) (context.Context, func()) {
+// stopDevice is the last write before a driver stops. A driver the owner
+// removed or disabled hands its device back with driver_release when it has
+// one; every other stop, and a driver without release, uses
+// driver_default_mode.
+func stopDevice(ctx context.Context, rd *runningDriver) error {
+	if rd.releaseOnStop {
+		if rel, ok := rd.driver.(releaser); ok {
+			err := rel.Release(ctx)
+			if !errors.Is(err, ErrNoRelease) {
+				if err != nil {
+					slog.Error("driver failed to hand its device back on removal", "name", rd.cfg.Name, "err", err)
+				} else {
+					slog.Info("driver handed its device back on removal", "name", rd.cfg.Name)
+				}
+				return err
+			}
+		}
+	}
+	err := rd.driver.DefaultMode(ctx)
+	if err != nil {
+		slog.Error("driver failed to enter default mode during shutdown", "name", rd.cfg.Name, "err", err)
+	}
+	return err
+}
+
+// commandRunContext gives a started command at least least. A caller deadline
+// shorter than that ends only the caller's wait; an explicit cancel still
+// stops the command.
+func commandRunContext(caller context.Context, least time.Duration) (context.Context, func()) {
 	deadline, ok := caller.Deadline()
-	if !ok || time.Until(deadline) >= commandRunTimeout {
+	if !ok || time.Until(deadline) >= least {
 		return caller, func() {}
 	}
-	run, cancel := context.WithTimeout(context.WithoutCancel(caller), commandRunTimeout)
+	run, cancel := context.WithTimeout(context.WithoutCancel(caller), least)
 	stop := context.AfterFunc(caller, func() {
 		if errors.Is(caller.Err(), context.Canceled) {
 			cancel()
@@ -817,7 +867,11 @@ func (r *Registry) add(ctx context.Context, cfg config.Driver, startupDefault bo
 	}
 	var startupDefaultErr error
 	if startupDefault && !cfg.ObserveOnly && !r.controlBlocked() {
-		defaultCtx, cancel := context.WithTimeout(ctx, defaultRecoveryTimeout)
+		startupTimeout := defaultRecoveryTimeout
+		if t := drv.Env().CommandTimeout(); t > startupTimeout {
+			startupTimeout = t
+		}
+		defaultCtx, cancel := context.WithTimeout(ctx, startupTimeout)
 		startupDefaultErr = drv.DefaultMode(defaultCtx)
 		cancel()
 		if startupDefaultErr != nil {
@@ -872,6 +926,7 @@ func (r *Registry) add(ctx context.Context, cfg config.Driver, startupDefault bo
 	// mis-presented an alive-but-waiting driver as a failed one.
 	if r.tel != nil {
 		r.tel.EnsureDriverHealth(cfg.Name)
+		watchMQTTLink(r.tel, cfg.Name, env.MQTT)
 	}
 	registered = true
 	go r.runLoop(rd)
@@ -958,7 +1013,7 @@ func (r *Registry) runLoop(rd *runningDriver) {
 		// continuation before the default call starts, regardless of whether
 		// the device later confirms it.
 		invalidateCommandSequence()
-		defaultCtx, cancel := context.WithTimeout(context.Background(), defaultRecoveryTimeout)
+		defaultCtx, cancel := context.WithTimeout(context.Background(), rd.runTimeout())
 		defaultErr := rd.driver.DefaultMode(defaultCtx)
 		if r.tel != nil {
 			r.tel.EndCommandControl(rd.cfg.Name, defaultErr != nil)
@@ -994,11 +1049,13 @@ func (r *Registry) runLoop(rd *runningDriver) {
 			cmdCtx = ctx
 		}
 		// Once accepted, a safety default must survive its caller timing out
-		// behind an older command. A fresh bounded attempt keeps that request
-		// durable without letting the actor block forever.
+		// behind an older command, and a slow cloud driver gets the time it
+		// asked for even when its caller waits less. A fresh bounded attempt
+		// keeps that request durable without letting the actor block forever.
 		var cancel context.CancelFunc
-		if cmdCtx.Err() != nil {
-			cmdCtx, cancel = context.WithTimeout(context.Background(), defaultRecoveryTimeout)
+		least := rd.runTimeout()
+		if deadline, ok := cmdCtx.Deadline(); cmdCtx.Err() != nil || ok && time.Until(deadline) < least {
+			cmdCtx, cancel = context.WithTimeout(context.Background(), least)
 		}
 		err := rd.driver.DefaultMode(cmdCtx)
 		if r.tel != nil {
@@ -1035,17 +1092,14 @@ func (r *Registry) runLoop(rd *runningDriver) {
 				rd.driver.Discard()
 			} else {
 				invalidateCommandSequence()
-				shutdownCtx, cancel := context.WithTimeout(context.Background(), defaultRecoveryTimeout)
-				defaultErr := rd.driver.DefaultMode(shutdownCtx)
+				shutdownCtx, cancel := context.WithTimeout(context.Background(), rd.runTimeout())
+				defaultErr := stopDevice(shutdownCtx, rd)
 				rd.setShutdownDefaultError(defaultErr)
-				if defaultErr != nil {
-					slog.Error("driver failed to enter default mode during shutdown", "name", rd.cfg.Name, "err", defaultErr)
-				}
 				cancel()
 				// The lifecycle context is already canceled. driver_cleanup
 				// gets its own bound so the hand-back it performs (releasing
 				// a PV curtailment, for one) still runs.
-				cleanupCtx, cancelCleanup := context.WithTimeout(context.Background(), defaultRecoveryTimeout)
+				cleanupCtx, cancelCleanup := context.WithTimeout(context.Background(), rd.runTimeout())
 				_ = rd.driver.Cleanup(cleanupCtx)
 				cancelCleanup()
 			}
@@ -1095,6 +1149,13 @@ func (r *Registry) runLoop(rd *runningDriver) {
 					err = cancelErr
 					break
 				}
+				if action == "battery" && r.tel != nil {
+					if health := r.tel.DriverHealth(rd.cfg.Name); health != nil && health.Calibrating {
+						err = ErrCommandIneligible
+						reportOutcome = false
+						break
+					}
+				}
 				if cmd.checkEVHealth && isPhysicalEVCommand(action) && r.tel != nil {
 					health := r.tel.DriverHealth(rd.cfg.Name)
 					if health == nil || !health.IsOnline() {
@@ -1130,7 +1191,7 @@ func (r *Registry) runLoop(rd *runningDriver) {
 				// late must fail and restore the default, not latch as pending.
 				runCtx, finishRun := cmdCtx, func() {}
 				if cmd.cycleID == 0 {
-					runCtx, finishRun = commandRunContext(cmdCtx)
+					runCtx, finishRun = commandRunContext(cmdCtx, rd.runTimeout())
 				}
 				commandCtx, finishCommand := rd.beginCommand(runCtx)
 				// SendDefault may close the control window after the earlier queue
@@ -1273,19 +1334,38 @@ func (r *Registry) clearRecoveryRequired(name string, rd *runningDriver) {
 func (r *Registry) remove(name string, skipDefault bool) {
 	release := r.acquireLifecycle(name)
 	defer release()
-	r.removeLocked(name, skipDefault)
+	r.removeLocked(name, skipDefault, false)
+}
+
+// removeReleasingLocked stops a driver the owner removed or disabled. Its
+// last write is driver_release, so the device goes back to the owner's own
+// settings rather than staying in FTW's safe stop. The caller holds the
+// per-name lifecycle gate, so the instance cannot change in between.
+func (r *Registry) removeReleasingLocked(name string) {
+	r.mu.Lock()
+	if rd, ok := r.rec[name]; ok {
+		rd.releaseOnStop = true
+	}
+	r.mu.Unlock()
+	r.removeLocked(name, false, false)
 }
 
 // removeLocked stops a driver while its per-name lifecycle gate is held. This
 // lets Restart and Reload keep the old generation and its replacement in one
 // serialized transition instead of opening an Add/Remove gap.
-func (r *Registry) removeLocked(name string, skipDefault bool) {
+func (r *Registry) removeLocked(name string, skipDefault, replacing bool) {
+	r.mu.Lock()
+	_, pending := r.spawnRetries[name]
+	r.mu.Unlock()
 	r.takeSpawnRetry(name)
 	skipDefault = skipDefault || r.controlBlocked()
 	r.mu.Lock()
 	rd, ok := r.rec[name]
 	if !ok {
 		r.mu.Unlock()
+		if pending && !replacing && r.tel != nil {
+			r.tel.Remove(name)
+		}
 		return
 	}
 	// Another party owns an observe_only device's actuation (a retailer VPP,
@@ -1329,7 +1409,11 @@ func (r *Registry) removeLocked(name string, skipDefault bool) {
 		}
 	}
 	if r.tel != nil {
-		r.tel.Remove(name)
+		if replacing {
+			r.tel.RemoveForReplacement(name)
+		} else {
+			r.tel.Remove(name)
+		}
 	}
 	slog.Info("driver removed", "name", name)
 }
@@ -1479,6 +1563,20 @@ func (r *Registry) CanControl(name string) bool {
 	return ok && !rd.readOnly && !rd.cfg.ObserveOnly
 }
 
+// DeclaresReadOnly reports whether the loaded driver named name declares
+// read_only = true in its DRIVER table. loaded is false when no driver of
+// that name runs, so a caller can tell "reads only" from "not running";
+// CanControl answers false for both.
+func (r *Registry) DeclaresReadOnly(name string) (readOnly, loaded bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	rd, ok := r.rec[name]
+	if !ok {
+		return false, false
+	}
+	return rd.readOnly, true
+}
+
 // ControlStatus returns the command safety state for the current driver
 // generation without creating or changing any state.
 func (r *Registry) ControlStatus(name string) (DriverControlStatus, bool) {
@@ -1551,7 +1649,7 @@ func (r *Registry) Reload(ctx context.Context, newDrivers []config.Driver, troub
 	for _, n := range r.pendingSpawnRetries() {
 		if _, ok := findDriver(active, n); !ok {
 			release := r.acquireLifecycle(n)
-			r.removeLocked(n, false)
+			r.removeLocked(n, false, false)
 			release()
 		}
 	}
@@ -1571,8 +1669,9 @@ func (r *Registry) Reload(ctx context.Context, newDrivers []config.Driver, troub
 		newCfg, stillThere := findDriver(active, n)
 		requiresRestart := stillThere && (troubleshootingChanged || !sameDriverConfig(old, newCfg))
 		if !stillThere {
+			// The owner removed or disabled it: hand the device back.
 			release := r.acquireLifecycle(n)
-			r.removeLocked(n, false)
+			r.removeReleasingLocked(n)
 			release()
 		} else if requiresRestart {
 			if troubleshootingChanged {
@@ -1581,7 +1680,7 @@ func (r *Registry) Reload(ctx context.Context, newDrivers []config.Driver, troub
 				slog.Info("driver config changed, restarting", "name", n)
 			}
 			release := r.acquireLifecycle(n)
-			r.removeLocked(n, false)
+			r.removeLocked(n, false, true)
 			if err := r.add(ctx, newCfg, true); err != nil {
 				slog.Warn("reload driver failed", "name", n, "err", err)
 			}
@@ -1603,7 +1702,7 @@ func (r *Registry) Reload(ctx context.Context, newDrivers []config.Driver, troub
 			continue
 		}
 		if exists {
-			r.removeLocked(d.Name, false)
+			r.removeLocked(d.Name, false, true)
 		}
 		if err := r.add(ctx, d, true); err != nil {
 			slog.Warn("add driver failed", "name", d.Name, "err", err)
@@ -1618,7 +1717,7 @@ func (r *Registry) Reload(ctx context.Context, newDrivers []config.Driver, troub
 func (r *Registry) Restart(ctx context.Context, cfg config.Driver) error {
 	release := r.acquireLifecycle(cfg.Name)
 	defer release()
-	r.removeLocked(cfg.Name, false)
+	r.removeLocked(cfg.Name, false, !cfg.Disabled)
 	if cfg.Disabled {
 		return nil
 	}
@@ -1638,7 +1737,7 @@ func (r *Registry) RestartByName(ctx context.Context, name string) error {
 		return fmt.Errorf("driver %q not running", name)
 	}
 	cfg := rd.cfg
-	r.removeLocked(name, false)
+	r.removeLocked(name, false, !cfg.Disabled)
 	if cfg.Disabled {
 		return nil
 	}

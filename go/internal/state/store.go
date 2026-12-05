@@ -36,12 +36,14 @@ const (
 	LegacyReleaseMarker = 4
 )
 
-// Store owns three SQLite databases:
+// Store owns three SQLite databases opened at startup:
 //   - history: samples, hourly summaries, energy ledger and dashboard history
 //   - db: state.db configuration, devices and learned state
 //   - cache: cache.db prices and forecasts; savings history needs past prices
 //
-// See heal.go for the boot-time integrity gate that populates healEvents.
+// forecast-archive.db is a fourth file, opened later by the forecast copier.
+// It is not on the boot path. See heal.go for the boot-time integrity gate
+// that populates healEvents.
 type Store struct {
 	aggregateHistory  atomic.Bool
 	history           *sql.DB
@@ -98,6 +100,25 @@ type Store struct {
 	deviceWriteMu  sync.Mutex
 	deviceCacheMu  sync.RWMutex
 	deviceCache    map[string]Device
+
+	// forecastLong is the long-term forecast archive. It stays nil until the
+	// copier opens it, so a slow or damaged analytics file cannot delay boot.
+	// forecastLongMu is held only to read or swap these fields, never for
+	// file work; forecastLongOpenMu keeps two opens apart.
+	forecastLongOpenMu sync.Mutex
+	forecastLongMu     sync.Mutex
+	forecastLong       *ForecastLongArchive
+	forecastLongClosed bool
+	// forecastLongDropped is a handle Sync closed after a corruption code.
+	// The next open moves the file aside without quick_check, once the last
+	// read on that handle has ended.
+	forecastLongDropped *sql.DB
+	forecastLongStatus  *ForecastLongArchiveStatus
+
+	// lifetimeMu orders LifetimeEnergy reads; lifetimeShown is the highest
+	// total returned since the floor row was last saved.
+	lifetimeMu    sync.Mutex
+	lifetimeShown LifetimeEnergy
 }
 
 // Open initializes (or creates) the precious state.db at path plus the
@@ -134,6 +155,10 @@ func OpenWithBackgroundHistory(path, coldDir string, onProgress func(HistoryMigr
 		m.cancel()
 		return nil, err
 	}
+	// Build the optional forecast index before starting history import or
+	// returning the store to Core's live writers. SQLite holds its writer
+	// lock while building the index.
+	s.prepareForecastHourlyIndex()
 	idle, err := s.legacyHistoryIdle()
 	if err != nil {
 		s.historyMigration = nil
@@ -302,8 +327,11 @@ func (s *Store) Close() error {
 	}
 	err := s.StopHistory()
 	if s.history != nil {
+		// The last totals shown to others become the floor a restart reads.
+		err = errors.Join(err, s.saveLifetimeFloor(context.Background()))
 		err = errors.Join(err, s.history.Close())
 	}
+	err = errors.Join(err, s.closeForecastLongArchive())
 	if s.cache != nil {
 		err = errors.Join(err, s.cache.Close())
 	}
@@ -443,14 +471,6 @@ func (s *Store) RecordHealEvent(ev HealEvent) {
 	s.healMu.Unlock()
 }
 
-// SnapshotTo writes a self-contained, defragmented copy of the database
-// to dstPath. The source DB remains open for the duration; readers and writers
-// continue unimpeded. This compact copy is for automatic corruption recovery;
-// it intentionally omits bulky time-series tables. User-visible update
-// rollback must use BackupToCompressed instead.
-//
-// dstPath must not exist — SQLite refuses to overwrite an existing file.
-// Safe to call while the Store is serving live traffic.
 // snapshotExcludedTables lists tables whose contents are intentionally
 // dropped from compact recovery snapshots. They're the bulky time-series stores
 // — recoverable from cold parquet roll-off, so excluding them from
@@ -471,100 +491,27 @@ var snapshotExcludedTables = map[string]bool{
 	"planner_diagnostics": true,
 }
 
+// SnapshotTo writes a compact copy of state.db to dstPath for automatic
+// corruption recovery. It omits snapshotExcludedTables; update rollback
+// must use BackupToCompressed instead. dstPath must not exist.
+//
+// The copy reads one SQLite snapshot and writes it the way a live backup
+// copies state: short synced batches, checked against the source, with a
+// pause between them. One unbounded INSERT ... SELECT per table left tens of
+// megabytes dirty for a single fsync, and on an SD card live history commits
+// waited behind it past their deadline (#1554).
 func (s *Store) SnapshotTo(dstPath string) error {
 	if s == nil || s.db == nil {
 		return fmt.Errorf("store: snapshot on nil store")
 	}
-	// Single-quote escape for ATTACH DATABASE path literal — bind
-	// parameters aren't honoured at the SQL grammar level. The caller
-	// constructs dstPath, but defence in depth.
-	escaped := strings.ReplaceAll(dstPath, "'", "''")
-
-	// Refuse to overwrite an existing destination. The old VACUUM INTO
-	// path errored implicitly; the ATTACH path would happily append
-	// into a pre-existing schema, which would silently corrupt a stale
-	// snapshot. The caller builds a unique path per snapshot, so a
-	// collision is a bug worth surfacing.
+	// Never write into an older file: a stale schema would merge with this copy.
 	if _, err := os.Stat(dstPath); err == nil {
 		return fmt.Errorf("snapshot: destination already exists: %s", dstPath)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("snapshot: stat dst %s: %w", dstPath, err)
 	}
-
-	// Use a single connection so ATTACH state survives across statements.
-	// db.Exec acquires a fresh connection each call, which would break
-	// the ATTACH binding.
-	conn, err := s.db.Conn(context.Background())
-	if err != nil {
-		return fmt.Errorf("snapshot: acquire conn: %w", err)
-	}
-	defer conn.Close()
-
-	ctx := context.Background()
-	if _, err := conn.ExecContext(ctx, fmt.Sprintf("ATTACH DATABASE '%s' AS snap", escaped)); err != nil {
-		return fmt.Errorf("snapshot: attach %s: %w", dstPath, err)
-	}
-	// Detach on every exit path so the connection is clean when returned
-	// to the pool.
-	defer func() { _, _ = conn.ExecContext(ctx, "DETACH DATABASE snap") }()
-
-	// Walk the source schema, replay each essential CREATE on snap, and
-	// stream the rows over. sqlite_master.sql carries the original
-	// CREATE text — we rewrite the leading identifier so it lands in
-	// the attached DB instead of main. Strict-mode tables and WITHOUT
-	// ROWID survive unchanged because the substring is purely
-	// "TABLE name" → "TABLE snap.name", before any column / option
-	// clauses.
-	rows, err := conn.QueryContext(ctx,
-		`SELECT type, name, tbl_name, sql FROM main.sqlite_master
-		 WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'
-		 ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 ELSE 2 END, name`)
-	if err != nil {
-		return fmt.Errorf("snapshot: list schema: %w", err)
-	}
-	var items []snapshotSchemaRow
-	for rows.Next() {
-		var r snapshotSchemaRow
-		if err := rows.Scan(&r.objType, &r.name, &r.tblName, &r.sqlText); err != nil {
-			_ = rows.Close()
-			return fmt.Errorf("snapshot: scan schema: %w", err)
-		}
-		items = append(items, r)
-	}
-	if err := rows.Close(); err != nil {
-		return fmt.Errorf("snapshot: close schema rows: %w", err)
-	}
-
-	for _, r := range items {
-		// Skip objects belonging to excluded tables — their CREATE
-		// statements would otherwise re-introduce empty placeholder
-		// tables on the destination.
-		if snapshotExcludedTables[r.name] || snapshotExcludedTables[r.tblName] {
-			continue
-		}
-		snapSQL, err := rewriteCreateForAttachedDB(r.sqlText, r.objType, r.name)
-		if err != nil {
-			return fmt.Errorf("snapshot: rewrite CREATE for %s: %w", r.name, err)
-		}
-		if _, err := conn.ExecContext(ctx, snapSQL); err != nil {
-			return fmt.Errorf("snapshot: create %s on snap: %w", r.name, err)
-		}
-	}
-
-	// Copy each essential table's rows over in parent-before-child order.
-	// Alphabetic sqlite_master order is not safe when a schema contains FKs.
-	copyItems, err := snapshotTableCopyOrder(ctx, conn, items, snapshotExcludedTables)
-	if err != nil {
-		return fmt.Errorf("snapshot: order tables: %w", err)
-	}
-	for _, r := range copyItems {
-		if r.objType != "table" {
-			continue
-		}
-		if _, err := conn.ExecContext(ctx,
-			fmt.Sprintf("INSERT INTO snap.%q SELECT * FROM main.%q", r.name, r.name)); err != nil {
-			return fmt.Errorf("snapshot: copy table %s: %w", r.name, err)
-		}
+	if err := s.copyStateTables(context.Background(), dstPath, snapshotExcludedTables); err != nil {
+		return fmt.Errorf("snapshot: %w", err)
 	}
 	return nil
 }
@@ -766,121 +713,8 @@ type snapshotSchemaRow struct {
 	sqlText string
 }
 
-func snapshotTableCopyOrder(ctx context.Context, conn *sql.Conn, items []snapshotSchemaRow, excluded map[string]bool) ([]snapshotSchemaRow, error) {
-	tables := make([]snapshotSchemaRow, 0)
-	byName := make(map[string]snapshotSchemaRow)
-	for _, r := range items {
-		if r.objType != "table" || excluded[r.name] {
-			continue
-		}
-		tables = append(tables, r)
-		byName[r.name] = r
-	}
-
-	deps := make(map[string][]string, len(tables))
-	for _, r := range tables {
-		rows, err := conn.QueryContext(ctx, "PRAGMA main.foreign_key_list("+sqliteIdent(r.name)+")")
-		if err != nil {
-			return nil, fmt.Errorf("foreign_key_list %s: %w", r.name, err)
-		}
-		for rows.Next() {
-			var id, seq int
-			var parent, from, to, onUpdate, onDelete, match string
-			if err := rows.Scan(&id, &seq, &parent, &from, &to, &onUpdate, &onDelete, &match); err != nil {
-				_ = rows.Close()
-				return nil, fmt.Errorf("scan foreign_key_list %s: %w", r.name, err)
-			}
-			if parent != r.name && !excluded[parent] {
-				deps[r.name] = append(deps[r.name], parent)
-			}
-		}
-		if err := rows.Close(); err != nil {
-			return nil, fmt.Errorf("close foreign_key_list %s: %w", r.name, err)
-		}
-	}
-
-	visiting := make(map[string]bool, len(tables))
-	visited := make(map[string]bool, len(tables))
-	ordered := make([]snapshotSchemaRow, 0, len(tables))
-	var visit func(string) error
-	visit = func(name string) error {
-		if visited[name] {
-			return nil
-		}
-		if visiting[name] {
-			return fmt.Errorf("foreign-key cycle involving %s", name)
-		}
-		row, ok := byName[name]
-		if !ok {
-			return nil
-		}
-		visiting[name] = true
-		for _, dep := range deps[name] {
-			if err := visit(dep); err != nil {
-				return err
-			}
-		}
-		visiting[name] = false
-		visited[name] = true
-		ordered = append(ordered, row)
-		return nil
-	}
-	for _, r := range tables {
-		if err := visit(r.name); err != nil {
-			return nil, err
-		}
-	}
-	return ordered, nil
-}
-
 func sqliteIdent(name string) string {
 	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
-}
-
-// rewriteCreateForAttachedDB rewrites the leading object identifier
-// in a CREATE statement so it targets the attached snap database
-// instead of main. SQLite's sqlite_master.sql column stores the
-// statement verbatim, without an explicit database prefix; we add
-// "snap." before the object name without touching any of the column
-// definitions or table options that follow.
-func rewriteCreateForAttachedDB(stmt, objType, name string) (string, error) {
-	// Find the object-type keyword and the name token that follows it.
-	// Case-insensitive search keeps the rewrite robust against future
-	// migrations that capitalise differently.
-	lower := strings.ToLower(stmt)
-	kw := strings.ToLower(objType)
-	idx := strings.Index(lower, " "+kw+" ")
-	if idx < 0 {
-		// Try start-of-string in case the prefix shape changes.
-		if strings.HasPrefix(lower, kw+" ") {
-			idx = -1
-		} else {
-			return "", fmt.Errorf("cannot locate %q in CREATE statement", objType)
-		}
-	}
-	// idx points to the space before the keyword; skip past the
-	// keyword token to land on the column where the identifier starts.
-	afterKw := idx + 1 + len(kw) + 1
-	if idx < 0 {
-		afterKw = len(kw) + 1
-	}
-	// IF NOT EXISTS clause precedes the name; advance past it.
-	rest := stmt[afterKw:]
-	restLower := strings.ToLower(rest)
-	if strings.HasPrefix(restLower, "if not exists ") {
-		afterKw += len("if not exists ")
-		rest = stmt[afterKw:]
-	}
-	// Find the unquoted name in `rest`. SQLite identifiers can be
-	// bare, quoted with double quotes, or backticked — sqlite_master
-	// almost always returns the bare form for our migrations. Locate
-	// the first occurrence of `name` and prefix it with "snap.".
-	nameIdx := strings.Index(rest, name)
-	if nameIdx < 0 {
-		return "", fmt.Errorf("cannot locate name %q in CREATE statement", name)
-	}
-	rewritten := stmt[:afterKw+nameIdx] + "snap." + stmt[afterKw+nameIdx:]
-	return rewritten, nil
 }
 
 func (s *Store) migrate() error {
@@ -1019,6 +853,21 @@ func (s *Store) migrate() error {
 		) STRICT`,
 		`CREATE INDEX IF NOT EXISTS idx_control_journal_start ON control_journal(start_ms DESC)`,
 		`CREATE INDEX IF NOT EXISTS idx_control_journal_open ON control_journal(end_ms) WHERE end_ms IS NULL`,
+		// log_digest: warning and error patterns per hour (log_digest.go),
+		// so the support file can show a week of them. At most a few hundred
+		// rows an hour, pruned after eight days; kept in recovery snapshots.
+		`CREATE TABLE IF NOT EXISTS log_digest (
+			hour_ms  INTEGER NOT NULL,
+			level    TEXT NOT NULL,
+			driver   TEXT NOT NULL DEFAULT '',
+			pattern  TEXT NOT NULL,
+			msg      TEXT NOT NULL,
+			attrs    TEXT NOT NULL DEFAULT '',
+			count    INTEGER NOT NULL,
+			first_ms INTEGER NOT NULL,
+			last_ms  INTEGER NOT NULL,
+			PRIMARY KEY (hour_ms, level, driver, pattern)
+		) STRICT`,
 
 		// Independently installed Lua drivers. Content lives on disk; SQLite
 		// records activation history and the exact previous artifact used for
@@ -1289,6 +1138,14 @@ func (s *Store) copyTableToCache(tbl string) error {
 func (s *Store) SaveConfig(key, value string) error {
 	return s.durableConfigWrite(func(tx *sql.Tx) error {
 		_, err := tx.Exec(`INSERT INTO config (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`, key, value)
+		return err
+	})
+}
+
+// DeleteConfig removes a config k/v. A missing key is not an error.
+func (s *Store) DeleteConfig(key string) error {
+	return s.durableConfigWrite(func(tx *sql.Tx) error {
+		_, err := tx.Exec(`DELETE FROM config WHERE key = ?`, key)
 		return err
 	})
 }

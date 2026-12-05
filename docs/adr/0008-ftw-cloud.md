@@ -1,6 +1,7 @@
 # ADR 0008: FTW Cloud keeps a readable copy the owner turns on
 
-- Status: proposed. Nothing described here has shipped.
+- Status: proposed. Nothing described here had shipped when it was written;
+  see the note of 28 November 2026.
 - Date: 2026-10-12
 - Decided by: Fredrik on 12 October 2026, decisions 1–5 and 7. Decision 6 is
   the recommendation, taken as the working choice until he answers it.
@@ -9,6 +10,13 @@
   Decision 1's public AGPL repository and the published running digest
   under the controls below no longer hold; the wire format stays public in
   `go/protocol`.
+- Changed 28 November 2026: parts of this have shipped. Release builds know
+  FTW Cloud by its key since #1609, so FTW betas from v0.141.7-beta.1
+  (13 October 2026) link to `cloud.ftw.energy`, and the FTW app reaches
+  boxes through it. No stable release does yet. Since 23 November 2026
+  pairing a phone accepts the Cloud terms, which sends a grant with every
+  scope in `cloud_scopes`: the readable copy runs while FTW Cloud is on and
+  has no switch of its own, so the owner "turns it on" by turning on Cloud.
 - Revisits: [ADR 0006](0006-app-uplink.md), which made the relay the only
   remote path. That still holds for homes that do not turn FTW Cloud on.
 - Turns away from: [#1323](https://github.com/srcfl/ftw/issues/1323), which
@@ -334,6 +342,9 @@ statistics cannot be turned off alone; `DELETE /api/cloud` ends Cloud,
 requests home deletion and remembers the off choice across restarts.
 Phones can need pairing again after the home key is deleted. An app user
 who declines its terms pauses Cloud on that phone and keeps its local keys.
+(The local statistics consent is replaced on 28 November 2026: statistics
+come only with Cloud; see the amendment to "Anonymous daily reports and one
+statistics answer" below.)
 
 The daily anonymous report also waits for the current project choice.
 Its saved config switch cannot bypass a missing answer or a local No.
@@ -393,6 +404,39 @@ anonymous daily reports, with no second setting:
 - A stored grant counts only through the running link, which honours it only
   with the key it was made with.
 
+**Amended 28 November 2026.** Statistics are part of FTW Cloud and nothing
+else. Fredrik: either no cloud at all, or FTW Cloud with the project
+statistics included. So:
+
+- With FTW Cloud on under the current terms, the box sends the hourly upload
+  and the daily reports, as above. The hourly reports are linked to the
+  Cloud home for 48 hours so they can be deleted, so the box and its pages
+  do not call them anonymous. Cloud under older terms sends none.
+- No release names an Oblivious HTTP relay yet. Both daily reports go
+  straight to FTW Cloud, the fleet report to `/v1/fleet` and the energy
+  report to `/v1/energy` (amendment of 12 November, below). FTW Cloud sees
+  the box's address while the request is open, an address it already has
+  from the box's Cloud link.
+- Without Cloud the box sends no statistics: no fleet report, no energy
+  report, no hourly upload, and it does not fetch the public driver counts.
+  There is no switch. Settings → FTW app → Statistics says which
+  case holds and still shows each message. A collector set in
+  `fleet_ping.endpoint` gets a report only while Cloud is on, too.
+- The owner accepts the terms once, when pairing on the box page, in the
+  app or in the web app, and the box does not ask again. Only Cloud under
+  older terms is offered the current ones, in Settings, never as a prompt
+  on the Overview.
+- Stored state: the local answer (`statistics/share_v1`) is written "off"
+  once (`cloudlink.RetireLocalStatistics`) and read by nothing, so a
+  rollback cannot start sending from a box without Cloud. A statistics-only
+  link still running ends at the next start, and the service deletes its
+  rows. A grant under older terms loses a leftover stats purpose.
+  `fleet_ping.enabled` is not read at all.
+- `POST /api/cloud/stats` keeps its route: 200 under the current terms,
+  409 under older terms or without Cloud. `GET /api/cloud/stats-policy`
+  says `standalone: false`, `local_optional: false` and
+  `local_default: "off"`.
+
 **Two reports, never one message.** Each leaves at its own random time:
 
 - the fleet report (`go/internal/fleetping`): version, channel, drivers,
@@ -430,6 +474,22 @@ build with the relay sends the fleet report to FTW Cloud only through it.
 `POST /v1/fleet` stays for boxes on older releases; it can go one stable
 release after the first that pins the relay. A collector the household set
 in `fleet_ping.endpoint` is still posted to directly.
+
+**Amended 12 November 2026.** No relay runs. On 8 November Fredrik decided
+that every box that shares sends its fleet report straight to `/v1/fleet`.
+On 12 November he decided the same for the energy report, so that
+stats.ftw.energy can show energy: the box posts it to `POST /v1/energy`
+(`statsrelay.DirectURL`). That route takes the same padded inner request,
+unsealed, checks its id and day the same way and adds it to the same totals.
+FTW Cloud then sees the box's address while the request is open and keeps
+neither the address nor the report. Sourceful alone could still match an
+energy report to a fleet report by address and time; that it does not is a
+rule in code.
+
+*Removed 28 November 2026:* `ftwcloudd` no longer serves `POST /v1/ohttp` or
+holds a gateway key (srcfl/ftw-cloud#72). No release had pinned a relay, so
+no box ever sent through it. A build that pins one needs a new gateway first.
+The energy report never takes this path; it goes to `/v1/energy` only.
 
 **Who sees what.** The relay sees the box's address, the time and a
 ciphertext of fixed length, never a report. Cloudflare's relay, if chosen,

@@ -1,5 +1,8 @@
 # Install and update FTW
 
+New to FTW? [Install FTW](install.md) is the short path. This page holds
+every path and command, for people and agents.
+
 **FTW 2.x and 3.x will receive no further updates. All new development and
 releases use the new 0.x line. Move to it now to follow the latest fixes and
 features. Do not install 3.x beta or use it as an intermediate upgrade.**
@@ -41,10 +44,10 @@ Choose **one** path. These are alternatives, not steps to run in order:
 | Docker 3.x, including beta | The same switch. No intermediate release and no further 3.x updates. |
 | The old ready-made FTW Raspberry Pi image | It runs old Docker. Use a second card with Raspberry Pi OS Lite 64-bit; keep the old card. |
 | New 0.x native with launcher/release slots | [Update the native box](#update-a-native-box). Do not reinstall. |
-| New 0.x Docker built from the release package | [Change `FTW_VERSION` and rebuild](#update-new-docker). `ftw update` does not apply. |
-| FTW (0.x beta) Home Assistant app | Update and back up through Home Assistant. See [the app guide](home-assistant-app.md). |
+| New 0.x Docker built from the release package | [Update new Docker](#update-new-docker) with **Update FTW** or `ftw update`, as a native box does. A project made before Docker updated itself first takes the new `Dockerfile` and `compose.yaml`. |
+| The **FTW (beta)** Home Assistant app, version 0.x (once named **FTW (0.x beta)**) | Update and back up through Home Assistant. See [the app guide](home-assistant-app.md). |
 | Older direct native service without release slots | Identify its unit and data paths first. Use a separate host/card, or a checked migration for that site. The [native migration pilot](self-update.md#pilot-an-older-native-systemd-site) is not a general installer. |
-| Home Assistant app on the old line | Install the **FTW (0.x beta)** app (pilot, [FTW on Home Assistant](home-assistant-app.md)) or run new FTW on another Linux host. Either way, stop the old app and its automatic start/watchdog before new Core controls the equipment. |
+| Home Assistant app on the old line (version 3.x) | Install the **FTW (beta)** app, version 0.x ([FTW on Home Assistant](home-assistant-app.md)), or run new FTW on another Linux host. Either way, stop the old app and its automatic start/watchdog before new Core controls the equipment. |
 | Custom build, manual binary, macOS or Windows | Identify the process and data first. The release install paths here require 64-bit Linux. |
 
 </details>
@@ -57,8 +60,10 @@ install methods.** Save the command and its output, and ask in
 
 | Message or symptom | What to do |
 |---|---|
-| `Existing FTW installation found` or `--fresh-host` refused | You are on a host/card with FTW data. Keep those files. For a Pi, shut down and use the prepared new card. Some published installers say “try 0.x beside it”; this does not mean Docker is the next step. |
-| `curl: (22)` / `404` | The download failed. Copy the exact tag from Releases and check the URL. Do not run an old `install.sh`, reuse old Compose files or continue to build. |
+| `Existing FTW installation found` or `An FTW service already exists` | This host/card holds another FTW install, such as Docker, 3.x or an older native one. Keep those files. For a Pi, shut down and use the prepared new card. Some published installers say “try 0.x beside it”; this does not mean Docker is the next step. |
+| `FTW was removed from this computer, but its data is still in /var/lib/ftw` or `its ftw account is still here` | A native install was removed and left its data or account. Back up the data with the command the message gives; the copy holds the box's keys, so keep it private. Then run its clean-up commands and the install line again. See [Remove FTW](#remove-ftw). |
+| `FTW is already installed on this computer` | Not an error: the line changed nothing. Open the address it prints. Use `ftw update` for a newer release. |
+| `curl: (22)` / `404` | The download failed. Check the network and the line, or the tag if you gave one. Do not run an old `install.sh`, reuse old Compose files or continue to build. |
 | `ftw-local` already exists | An earlier attempt has left files. Stop and inspect that project before retrying; do not delete its data or overwrite its `.env`. |
 | `requires buildx plugin` | Docker is missing a build tool. Follow the Docker prerequisite below before building. |
 | `checking context: no permission to read .../data/applink.json` | Private FTW data is entering the build. Keep its permissions. The `.dockerignore` step under [Update new Docker](#update-new-docker) fixes the supplied recipe; do not try `chmod` or a build as root to read those files. |
@@ -83,13 +88,20 @@ running Core; inspect containers and their restart rules. A service called
 
 ## Before you start
 
-- A 64-bit Linux host: a Raspberry Pi 4 or 5 with Raspberry Pi OS Lite
+- A 64-bit Linux host: a Raspberry Pi 3 or newer with Raspberry Pi OS Lite
   64-bit (Bookworm or Trixie), Debian 12 or 13, or an x86_64 machine.
 - Running any older FTW already, perhaps from the Raspberry Pi image?
   Read [Coming from an older FTW](#coming-from-an-older-ftw) first.
-- Port 8080 free, `curl`, and `sudo`.
+- Port 8080 free and about 250 MB of free space.
+- The programs `curl`, `tar`, `gzip`, `sha256sum`, `grep`, `awk` and
+  `mktemp`, and `sudo` unless you install as root. Raspberry Pi OS, Debian
+  and Ubuntu come with them. If one is missing, the installer names its
+  package and the command that adds it, for example
+  `sudo apt update && sudo apt install -y tar`.
 - FTW needs no MQTT broker of its own. Ferroamp and CTEK equipment runs
-  one itself, and FTW connects to it. Pixii and Heishamon publish to a
+  one itself, and FTW connects to it. CTEK can also publish to your own
+  broker; then FTW's MQTT host is that broker and its Modbus host stays the
+  charger. Pixii and Heishamon publish to a
   broker you choose: use the one in Home Assistant, or
   [install Mosquitto](#an-mqtt-broker).
 - FTW controls the battery and charger you configure. Keep the equipment's
@@ -161,8 +173,9 @@ its original files and version pin. Restore only the start rules you disabled.
 Each installation keeps its own data.
 
 The native installer refuses an existing site. Do not remove its checks or
-old files to make `--fresh-host` pass. Home Assistant users need another Linux
-host for the new line; the old app is not an intermediate upgrade. Stop its
+an old site's files to make `--fresh-host` pass. Only the data a removed
+native install leaves behind may go, after a backup; see [Remove FTW](#remove-ftw). Home Assistant users install the
+**FTW (beta)** app, version 0.x; the old app is not an intermediate upgrade. Stop its
 Core, Start on boot and Watchdog before the new site takes control. Keep a
 Home Assistant backup and the old app's data for recovery. The MQTT integration
 with a separate FTW host still works; see [Home Assistant](ha-integration.md).
@@ -173,35 +186,32 @@ with a separate FTW host still works; see [Home Assistant](ha-integration.md).
 return to [the second-card steps](#raspberry-pi-use-a-second-sd-card) first.
 This section does not update or migrate an old installation.
 
-Choose an exact published new 0.x beta from [Releases](https://github.com/srcfl/ftw/releases).
-Check that it includes the Linux package for your architecture and its SHA-256
-file. Do not use `releases/latest`: it still points to the retired 2.x line.
-Copy the tag from the release title; do not retype it. Replace only
-`v0.X.Y-beta.N` in the block below. Paste the **whole block, including `(`
-and `)`**, into SSH on the new host. It stops at the first error and downloads
-that release's installer to a temporary file.
-`--fresh-host` confirms that this host has no existing FTW site, including
-stopped containers or data in a custom directory:
+Run this line in SSH on the new host:
 
 ```bash
-(
-  set -eu
-  tag=v0.X.Y-beta.N
-  if [[ ! "$tag" =~ ^v0\.([0-9]+)\.[0-9]+(-beta\.[0-9]+)?$ ]] || (( 10#${BASH_REMATCH[1]} < 131 )); then
-    echo "STOP: copy an exact published new 0.x tag from Releases." >&2
-    exit 1
-  fi
-  installer=$(mktemp)
-  trap 'rm -f "$installer"' EXIT
-  curl -fSL "https://raw.githubusercontent.com/srcfl/ftw/${tag}/scripts/install.sh" -o "$installer"
-  bash "$installer" --fresh-host --tag "$tag"
-)
+curl -fsSL https://ftw.energy/install.sh | bash -s -- --fresh-host
 ```
+
+`https://ftw.energy/install.sh` redirects to
+[`scripts/install.sh`](../scripts/install.sh) on `master`. Without `--tag` it
+installs the newest stable release, or the newest beta while there is no
+stable, and says which. Add `--beta` to take the newest beta when it is newer
+than the newest stable, or `--tag v0.X.Y` for one exact published release. Do
+not pick a release from GitHub `releases/latest`; it is not the newest FTW.
+`--fresh-host` confirms that this host has no existing FTW site, including
+stopped containers or data in a custom directory. A download that stops
+partway runs nothing.
 
 It checks the package's SHA-256, creates the `ftw` user, puts releases in
 `/opt/ftw`, data in `/var/lib/ftw`, the `ftw` command in `/usr/local/bin`
-and starts the `ftw` service. Open `http://<host>:8080/setup` to set up the
-site.
+and starts the `ftw` service. At the end it prints the addresses to open,
+`http://<address>:8080/setup`; set up the site there. If the install stops
+partway, run the same line with `--resume` in place of `--fresh-host`. It
+finishes the same release and keeps any data already saved. On a box it set
+up, the line changes nothing: it says FTW is already installed, prints the
+addresses and points to `ftw status` and `ftw update`. It exits 0 while FTW
+runs or starts and 1 when it does not. It ignores `--tag` and `--beta` there;
+`ftw update` moves the box to a newer release.
 
 If it reports an error, stop and use [the error table](#if-you-already-got-an-error).
 Do not continue to the Docker instructions.
@@ -406,23 +416,90 @@ include it. This keeps private data and `.env` out of every build. Compose
 builds a local image from the checksummed release package; it compiles nothing.
 Open `http://<host>:8080/setup`. Data lives in `~/ftw-local/data`.
 
+Core runs through the same launcher as a native install. Its releases live in
+the `ftw-local_releases` volume, apart from the data, and Docker's restart
+policy starts Core again after an update, as systemd does on a native box.
+
 After success, use `cd ~/ftw-local` before the commands below. Use `sudo docker`
 if your login cannot access Docker without it.
 
 ```bash
 docker compose ps                            # running and healthy
 docker compose exec ftw ftw status           # the same status as a native install
+docker compose run --rm --entrypoint ftw ftw update     # install the next release
+docker compose run --rm --entrypoint ftw ftw rollback   # return to the previous release
 docker compose exec ftw ftw support --output /app/data/support.zip   # lands in ~/ftw-local/data
 docker compose logs --tail 100               # logs
 docker compose restart                       # restart
 ```
 
+`ftw update` and `ftw rollback` run in a container of their own. Core
+restarts its container to start a release. That ends anything
+`docker compose exec` started there, so `ftw` would stop before it could
+report the result.
+
 ### Update new Docker
 
 Use this only for an existing **new 0.x** project from the recipe above, not
 for old 2.x/3.x Docker. Confirm the project and data path, then `cd ~/ftw-local`.
-Before rebuilding an install made with the old instructions, create the missing
-`.dockerignore` beside its `Dockerfile`:
+
+Update it as you would a native box: **More → Version → Update FTW** on the box's web
+UI, the FTW app, or:
+
+```bash
+docker compose exec ftw ftw status
+docker compose run --rm --entrypoint ftw ftw update
+docker compose ps
+```
+
+Core downloads and checks the release, keeps it in the releases volume and
+restarts. The launcher starts the new release once, as a trial. If it does
+not become ready, or keeps stopping in its first hour, the launcher starts
+the previous release again and `ftw status` says so. `ftw rollback` returns
+to the previous release while both read the same data.
+
+Rebuilding still works. A newer `FTW_VERSION` in `.env` and
+`docker compose up -d --build` installs that release once, the same way. An
+older `FTW_VERSION` changes nothing, because the box may have updated itself
+past it; the log says which release stays. Use `ftw rollback` to go back.
+Keep `FTW_VERSION` at or after the tag you took the `Dockerfile` from. A
+release from before Docker updated itself has a launcher that cannot start
+this image: it stops with `flag provided but not defined: -image`. Set the
+version back and rebuild.
+
+A project made before Docker updated itself runs Core without the launcher.
+Take the new files once, from a published release that has them. Replace only
+`v0.X.Y-beta.N`; the block keeps `data` and every other line of `.env`:
+
+```bash
+(
+  set -eu
+  tag=v0.X.Y-beta.N
+  if [[ ! "$tag" =~ ^v0\.([0-9]+)\.[0-9]+(-beta\.[0-9]+)?$ ]] || (( 10#${BASH_REMATCH[1]} < 131 )); then
+    echo "STOP: copy an exact published new 0.x tag from Releases." >&2
+    exit 1
+  fi
+  if [ ! -f compose.yaml ] || [ ! -f .env ] || [ ! -d data ]; then
+    echo "STOP: run this in the Compose project, normally ~/ftw-local." >&2
+    exit 1
+  fi
+  downloads=$(mktemp -d)
+  trap 'rm -rf "$downloads"' EXIT
+  base="https://raw.githubusercontent.com/srcfl/ftw/${tag}/deploy/docker"
+  curl -fSL "${base}/compose.yaml" -o "$downloads/compose.yaml"
+  curl -fSL "${base}/Dockerfile" -o "$downloads/Dockerfile"
+  grep -v '^FTW_VERSION=' .env > "$downloads/env" || true
+  printf 'FTW_VERSION=%s\n' "$tag" >> "$downloads/env"
+  cp "$downloads/compose.yaml" "$downloads/Dockerfile" .
+  cp "$downloads/env" .env
+)
+```
+
+Then rebuild with `docker compose up -d --build`. The first start installs
+that release into the new releases volume and runs it; `data` stays as it was.
+
+An install made with the old instructions may lack `.dockerignore`. Create it
+beside the `Dockerfile` before any rebuild:
 
 ```bash
 if [ ! -e .dockerignore ]; then
@@ -433,24 +510,12 @@ fi
 If a file already exists, check that it excludes `data` and `.env`. Keep private
 files private; do not change their permissions to make a build pass.
 
-To update, set the new version and rebuild. To go back, set the previous
-version. If its image is still on the host, Compose can reuse it. Going back
-works while both releases read the same data, as on a native install.
+Each rebuilt version stays as an image: `docker image ls ftw-local` lists
+them, and `docker image rm ftw-local:<version>` frees the space of one you no
+longer need. The releases volume keeps the current and previous releases.
 
-```bash
-# Edit only FTW_VERSION in .env to the chosen exact release; keep other entries.
-docker compose up -d --build
-docker compose ps
-docker compose exec ftw ftw status
-```
-
-Docker has no automatic fallback. A release that does not start keeps
-restarting until you set the previous version. Each version stays as an
-image: `docker image ls ftw-local` lists them, and
-`docker image rm ftw-local:<version>` frees the space of one you no longer
-need.
-
-Back up and restore the whole data directory while FTW is stopped:
+Back up and restore the whole data directory while FTW is stopped. The
+releases volume needs no backup:
 
 ```bash
 docker compose stop
@@ -464,8 +529,8 @@ sudo tar -xzf /media/usb/ftw/ftw-data-<date>.tar.gz
 docker compose start
 ```
 
-To remove it, run `docker compose down`, remove the `ftw-local` images and
-delete `~/ftw-local`.
+To remove it, run `docker compose down -v`, which also removes the releases
+volume, remove the `ftw-local` images and delete `~/ftw-local`.
 
 ## For an agent that runs the host
 
@@ -502,8 +567,9 @@ decisions about the site to you.
   `ftw backup --output-dir <a directory on another disk>`.
 - Change settings in the web UI or the API. Do not edit files in
   `/var/lib/ftw` while the service runs. Never change or delete anything
-  under `/opt/ftw`, never run `install.sh --fresh-host` on an installed box,
-  and never remove `/var/lib/ftw`.
+  under `/opt/ftw`, and never remove `/var/lib/ftw`. Running
+  `install.sh --fresh-host` again on an installed box only reports its state
+  and changes nothing; it is no way to update or repair it.
 - Do not command the battery, inverter or charger through other apps or
   APIs while FTW runs. Stop FTW first with `sudo systemctl stop ftw`; a
   clean stop hands the equipment back to its own mode.
@@ -516,11 +582,11 @@ decisions about the site to you.
   `GET /api/version/update/status` follows it. `POST /api/version/binary-rollback`
   rolls back, `POST /api/backups` makes a backup and
   `GET /api/support/dump` returns the support file as a zip.
-- In Docker, run `ftw` inside the container:
-  `docker compose exec ftw ftw status`. `ftw update` and `ftw rollback` do
-  not apply there. Change `FTW_VERSION` in `.env` and run
-  `docker compose up -d --build` instead, and check
-  `docker compose ps` for `healthy`.
+- In Docker, run `ftw` in the container: `docker compose exec ftw ftw status`.
+  Run `ftw update` and `ftw rollback` in a container of their own,
+  `docker compose run --rm --entrypoint ftw ftw update`, so they outlive
+  Core's restart. Read logs with `docker compose logs --tail 200`. Never
+  remove the `ftw-local_releases` volume or edit files under `/opt/ftw`.
 
 ## Report
 
@@ -531,11 +597,23 @@ still describes your site, so share it privately if you prefer.
 
 ## Remove FTW
 
+To keep a copy of the home's settings and history, run
+`ftw backup --output-dir <folder>` first. Then:
+
 ```bash
 sudo systemctl disable --now ftw
 sudo rm -rf /opt/ftw /etc/systemd/system/ftw.service /usr/local/bin/ftw
 sudo systemctl daemon-reload
 ```
 
-Data stays in `/var/lib/ftw` until you remove it with
-`sudo rm -rf /var/lib/ftw` and `sudo userdel ftw`.
+The data stays in `/var/lib/ftw`, and the `ftw` account stays too. The
+installer will not install over them, and says so. To install again on this
+computer, back up the data if you may want it, then remove both. The copy
+holds the box's keys, so the first line makes it readable only by you; keep
+it private.
+
+```bash
+(umask 077; sudo tar -czf - -C /var/lib ftw > ~/ftw-data-backup.tar.gz)
+sudo rm -rf /var/lib/ftw
+sudo userdel ftw
+```

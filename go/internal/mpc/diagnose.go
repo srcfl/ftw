@@ -23,6 +23,10 @@ type DiagnosticSlot struct {
 	SpotOre  float64 `json:"spot_ore"`  // raw spot — used for export revenue
 	PVW      float64 `json:"pv_w"`      // site-signed (≤ 0 when producing)
 	LoadW    float64 `json:"load_w"`
+	// The slot's grid limits (W, 0 = none). A plan that spills PV holds
+	// grid_w at max_export_w; without it the spill cannot be checked.
+	MaxImportW float64 `json:"max_import_w,omitempty"`
+	MaxExportW float64 `json:"max_export_w,omitempty"`
 
 	// Source and local availability time for the rows consulted to build this
 	// slot. Synthetic price rows use their creation time. WeatherRow is not full
@@ -44,6 +48,7 @@ type DiagnosticSlot struct {
 	EMSMode         string  `json:"ems_mode"`
 	PVLimitW        float64 `json:"pv_limit_w,omitempty"`
 	PVCurtailActive bool    `json:"pv_curtail_active,omitempty"`
+	PVSpillW        float64 `json:"pv_spill_w,omitempty"`
 
 	// EV outputs — present only when the plan included a loadpoint.
 	// `omitempty` + the web renderer's `lpActive` gate mean plans
@@ -92,6 +97,7 @@ type DiagnosticParams struct {
 	// replan used — before these fields the replay bench had to be told
 	// the site's spread by hand (#1020).
 	MinArbitrageSpreadOreKwh float64 `json:"min_arbitrage_spread_ore_kwh,omitempty"`
+	BatteryWearOreKwh        float64 `json:"battery_wear_ore_kwh,omitempty"`
 	PVUncertaintyW           float64 `json:"pv_uncertainty_w,omitempty"`
 	PVRelativeUncertainty    float64 `json:"pv_relative_uncertainty,omitempty"`
 	PVForecastSafetyK        float64 `json:"pv_forecast_safety_k,omitempty"`
@@ -176,6 +182,8 @@ func buildDiagnostic(plan *Plan, slots []Slot, p Params, zone string,
 			SpotOre:                 slot.SpotOre,
 			PVW:                     slot.PVW,
 			LoadW:                   slot.LoadW,
+			MaxImportW:              slot.Limits.MaxImportW,
+			MaxExportW:              slot.Limits.MaxExportW,
 			PriceInputSource:        slot.PriceInputSource,
 			PriceInputAvailableAtMs: slot.PriceInputAvailableAtMs,
 			WeatherRowSource:        slot.WeatherRowSource,
@@ -188,6 +196,7 @@ func buildDiagnostic(plan *Plan, slots []Slot, p Params, zone string,
 			EMSMode:                 action.EMSMode,
 			PVLimitW:                action.PVLimitW,
 			PVCurtailActive:         action.PVCurtailActive,
+			PVSpillW:                action.PVSpillW,
 			LoadpointW:              action.LoadpointW,
 			LoadpointSoC:            action.LoadpointSoC,
 			LoadpointPowerW:         action.LoadpointPowerW,
@@ -231,6 +240,7 @@ func buildDiagnostic(plan *Plan, slots []Slot, p Params, zone string,
 			ExportFeeOreKwh:            p.ExportFeeOreKwh,
 			ExportFloorOreKwh:          p.ExportFloorOreKwh,
 			MinArbitrageSpreadOreKwh:   p.MinArbitrageSpreadOreKwh,
+			BatteryWearOreKwh:          p.BatteryWearOreKwh,
 			PVUncertaintyW:             p.PVUncertaintyW,
 			PVRelativeUncertainty:      p.PVRelativeUncertainty,
 			PVForecastSafetyK:          p.PVForecastSafetyK,
@@ -354,6 +364,7 @@ func planFromDiagnostic(d *Diagnostic) (*Plan, []Slot, Params, time.Time, bool) 
 		ExportFloorOreKwh:   d.Params.ExportFloorOreKwh,
 
 		MinArbitrageSpreadOreKwh: d.Params.MinArbitrageSpreadOreKwh,
+		BatteryWearOreKwh:        d.Params.BatteryWearOreKwh,
 		PVUncertaintyW:           d.Params.PVUncertaintyW,
 		PVRelativeUncertainty:    d.Params.PVRelativeUncertainty,
 		PVForecastSafetyK:        d.Params.PVForecastSafetyK,
@@ -388,6 +399,7 @@ func planFromDiagnostic(d *Diagnostic) (*Plan, []Slot, Params, time.Time, bool) 
 			SpotOre:                 ds.SpotOre,
 			PVW:                     ds.PVW,
 			LoadW:                   ds.LoadW,
+			Limits:                  PowerLimits{MaxImportW: ds.MaxImportW, MaxExportW: ds.MaxExportW},
 			InputProvenanceSchema:   d.InputProvenanceSchema,
 			PriceInputSource:        ds.PriceInputSource,
 			PriceInputAvailableAtMs: ds.PriceInputAvailableAtMs,
@@ -410,6 +422,7 @@ func planFromDiagnostic(d *Diagnostic) (*Plan, []Slot, Params, time.Time, bool) 
 			EMSMode:          ds.EMSMode,
 			PVLimitW:         ds.PVLimitW,
 			PVCurtailActive:  ds.PVCurtailActive,
+			PVSpillW:         ds.PVSpillW,
 			LoadpointW:       ds.LoadpointW,
 			LoadpointSoC:     ds.LoadpointSoC,
 			LoadpointPowerW:  ds.LoadpointPowerW,

@@ -57,6 +57,7 @@ import (
 	"github.com/srcfl/ftw/go/internal/forecast"
 	"github.com/srcfl/ftw/go/internal/ftwcli"
 	"github.com/srcfl/ftw/go/internal/gatewayidentity"
+	"github.com/srcfl/ftw/go/internal/gridstate"
 	"github.com/srcfl/ftw/go/internal/ha"
 	"github.com/srcfl/ftw/go/internal/journal"
 	"github.com/srcfl/ftw/go/internal/loadmodel"
@@ -75,6 +76,7 @@ import (
 	"github.com/srcfl/ftw/go/internal/selfupdate"
 	"github.com/srcfl/ftw/go/internal/state"
 	"github.com/srcfl/ftw/go/internal/telemetry"
+	"github.com/srcfl/ftw/go/internal/thermaltwin"
 	"github.com/srcfl/ftw/go/protocol/cloudwire"
 )
 
@@ -608,6 +610,9 @@ func main() {
 		return
 	}
 
+	// Read before this boot is recorded: an empty event log is a box on its
+	// very first start (seedPlannerMode).
+	firstBoot := isFirstBoot(st)
 	if err := st.RecordEvent("startup"); err != nil {
 		slog.Warn("failed to persist startup event", "err", err)
 	}
@@ -655,6 +660,7 @@ func main() {
 			os.Exit(1)
 		}
 	}
+	seedPlannerMode(ctrl, st, cfg, export, firstBoot)
 	if ctrl.Mode == control.ModePlannerArbitrage && export != config.BatteryExportAllowed {
 		ctrl.Mode = control.ModePlannerPassiveArbitrage
 		if err := st.SaveConfig("mode", string(ctrl.Mode)); err != nil {
@@ -837,7 +843,7 @@ func main() {
 		}
 		health := tel.DriverHealth(name)
 		reading := tel.Get(name, telemetry.DerBattery)
-		return health != nil && health.IsOnline() && reading != nil && reading.SoC != nil
+		return health != nil && health.CanControl() && reading != nil && reading.SoC != nil
 	}
 
 	// ---- Identity bootstrap ----
@@ -1064,6 +1070,9 @@ func main() {
 	// the telemetry store + state DB are wired. Closure capture
 	// works because Go closes over the variable, not its value.
 	var loadSvc *loadmodel.Service
+	// Likewise constructed further down; the applier hands it the zones a
+	// changed configuration or driver catalog declares.
+	var thermalTwins *thermaltwin.Service
 
 	// Caller holds forecastConfigMu for a live transition. Keep persisted state
 	// intact during a short unconfirmed startup; only confirmed live bindings
@@ -1104,16 +1113,26 @@ func main() {
 		}
 	}
 
+	// In the Home Assistant app, the app passes Home Assistant's own MQTT
+	// broker, and Core asks Supervisor again if Mosquitto comes later. A site
+	// that never set up the bridge then starts it with that broker; the
+	// default is saved only when the owner saves settings.
+	haBroker := haAppBrokerFromEnv()
+	cfgMu.Lock()
+	cfg.HomeAssistant = haBroker.defaultSettings(cfg.HomeAssistant)
+	cfgMu.Unlock()
+
 	// haOwner starts, reloads and stops the HA bridge, and retries a start
 	// the broker did not accept. Its start closure reads the registry and
 	// control wiring only when it runs.
 	haOwner := newHABridgeOwner(func(c *config.HomeAssistant, names []string) (haBridgeHandle, error) {
-		b, err := ha.Start(c, tel, ctrl, ctrlMu, names, haCallbacks(ctrl, ctrlMu, st, mpcSvc, plannerPrefs), mpcPlanSource(mpcSvc), haEnergySource(st), liveMeasurementOptions)
+		b, err := ha.Start(c, tel, ctrl, ctrlMu, names, haCallbacks(ctrl, ctrlMu, st, mpcSvc, plannerPrefs), mpcPlanSource(mpcSvc), haEnergySource(st), liveMeasurementOptions, Version)
 		if err != nil {
 			return nil, err
 		}
 		return b, nil
 	}, func() []string { return reg.Names() })
+	haOwner.broker = haBroker
 
 	// deps is the API server's runtime dependency container. Forward-
 	// declared as a *Deps so the hot-reload Applier closure can capture
@@ -1121,6 +1140,8 @@ func main() {
 	// HTTP server has been wired up (deps is populated below), so
 	// applier-time reads always observe the fully-constructed value.
 	var deps *api.Deps
+	// The site's grid state, observed every control tick (#2125).
+	gridTracker := gridstate.New()
 
 	// Forward-declared so the saved-config callback
 	// can keep the loadpoint controller's per-phase EV fuse clamp in sync
@@ -1193,6 +1214,9 @@ func main() {
 		}
 		observeOnly = config.ObserveOnlyDriverSet(newCfg)
 		capMu.Unlock()
+		if thermalTwins != nil {
+			thermalTwins.SetZones(thermalTwinZones(newCfg.Drivers, reloadCatalog))
+		}
 		warnIfEVHasBatteryCapacity(newCfg.Drivers, newCfg.Loadpoints, reloadCatalog)
 
 		// Swap inverter-group tags (#143) and per-driver power
@@ -1468,6 +1492,26 @@ func main() {
 	defer loadSvc.Stop()
 	slog.Info("loadmodel started", "peak_w", loadPeakW, "quality", loadSvc.Model().Quality())
 
+	// ---- Thermal twins, shadow only (docs/adr/0012) ----
+	// Learns each declared room sensor's inertia and heat response from the
+	// same outdoor temperature as the load model. It reads and stores, and
+	// nothing plans or dispatches from it.
+	//
+	// The zones come from the catalog already loaded for the drivers, here
+	// and again whenever a saved configuration reloads it, so the service
+	// reads no driver file itself.
+	twinDrivers := func() []config.Driver {
+		cfgMu.RLock()
+		defer cfgMu.RUnlock()
+		return append([]config.Driver(nil), cfg.Drivers...)
+	}
+	thermalTwins = thermaltwin.NewService(st, tel)
+	thermalTwins.Temp = loadSvc.Temp
+	thermalTwins.SetZones(thermalTwinZones(twinDrivers(), driverCatalog))
+	thermalTwins.PowerDrivers = func() []string { return thermalTwinPowerDrivers(twinDrivers()) }
+	thermalTwins.Start(ctx)
+	defer thermalTwins.Stop()
+
 	// ---- Start OCPP 1.6J Central System (optional) ----
 	// Chargers dial us, so there is nothing to add to cfg.Drivers and no Lua
 	// driver involved. A charge point whose identity (the last segment of the
@@ -1640,6 +1684,10 @@ func main() {
 	} else {
 		defer forecastTrackerSvc.Stop()
 	}
+	// The long-term archive copies the 30-day tables on its own. It starts
+	// even when the tracker did not, and it never shares the tracker's queue.
+	forecastLongArchiveSvc := startForecastLongArchive(ctx, st)
+	defer forecastLongArchiveSvc.Stop()
 
 	// A small live-identity poll also protects legacy learners when MPC is off.
 	// Config/schema/script work stays in Configure; this only reads host identity.
@@ -1937,6 +1985,7 @@ func main() {
 		// telemetry, prices, and forecasts have settled. Observe ctx
 		// during the warm-up sleep so SIGTERM during startup doesn't
 		// keep this goroutine alive past shutdown.
+		firstPlanReady := planInputsReady(mpcSvc, tel, mpcSvc.Defaults.CapacityWh > 0)
 		go func() {
 			select {
 			case <-ctx.Done():
@@ -1948,6 +1997,7 @@ func main() {
 			}
 			_ = mpcSvc.ReplanWithReason(ctx, "startup")
 			slog.Info("mpc: startup replan completed")
+			firstPlanWhenReady(ctx, mpcSvc, firstPlanReady, firstPlanPoll, firstPlanLimit)
 		}()
 	}
 
@@ -2035,6 +2085,11 @@ func main() {
 			health := tel.DriverHealth(name)
 			return health != nil && health.IsOnline()
 		})
+		// An observe-only or read-only charger is never offered current
+		// again after a refusal; an approved OCPP charger may be.
+		lpController.SetChargerControlAllowed(chargerControlAllowed(reg, func(name string) bool {
+			return ocppSrv != nil && ocppSrv.Handler().IsOnline(name) && ocppSrv.Handler().IsApproved(name)
+		}))
 		// Wire the site fuse so the per-phase EV clamp and the
 		// phase-split derivation can use the actual site voltage and
 		// breaker rating instead of hard-coding 230 V × 16 A.
@@ -2074,7 +2129,6 @@ func main() {
 		lpController.SetBatteryBoostSafety(func(id string, lease loadpoint.BatteryBoostLease) loadpoint.BatteryBoostStopReason {
 			ctrlMu.Lock()
 			mode := ctrl.Mode
-			fuseBlocked, importBlocked := ctrl.FuseSaturated, ctrl.FuseSaturatedByImport
 			_, batteryHeld := ctrl.GetBatteryManualHold(time.Now())
 			siteMeter := ctrl.SiteMeterDriver
 			ctrlMu.Unlock()
@@ -2084,12 +2138,9 @@ func main() {
 			if batteryHeld {
 				return loadpoint.BatteryBoostStoppedBatteryHold
 			}
-			if fuseBlocked && importBlocked {
-				return loadpoint.BatteryBoostStoppedImportLimit
-			}
-			if fuseBlocked {
-				return loadpoint.BatteryBoostStoppedFuseSafety
-			}
+			// A binding fuse or import limit is no reason to stop: the car's
+			// limit comes from the measured meter either way, and the battery's
+			// discharge is what makes room under it.
 			cfgMu.RLock()
 			watchdog := time.Duration(cfg.Site.WatchdogTimeoutS) * time.Second
 			staticFloor := make(map[string]float64, len(cfg.Batteries))
@@ -2133,7 +2184,7 @@ func main() {
 					continue
 				}
 				r := tel.Get(name, telemetry.DerBattery)
-				if !h.IsOnline() || r == nil || r.SoC == nil || tel.IsStale(name, telemetry.DerBattery, watchdog) {
+				if !h.CanControl() || r == nil || r.SoC == nil || tel.IsStale(name, telemetry.DerBattery, watchdog) {
 					return loadpoint.BatteryBoostStoppedBatteryUnavailable
 				}
 				usable++
@@ -2387,10 +2438,11 @@ func main() {
 
 	// ---- Self-update checker ----
 	// Probes the GitHub Releases API in the background; the ftw command and
-	// the UI read the cached result via /api/version/check. Only a native
-	// install, started by the launcher from its release slots, updates
-	// itself (ADR 0007). Docker changes FTW_VERSION and rebuilds, and the
-	// Home Assistant app follows Supervisor. Deps.SelfUpdate stays nil there,
+	// the UI read the cached result via /api/version/check. Only Core started
+	// by the launcher from its release slots updates itself (ADR 0007): a
+	// native install, or Docker from deploy/docker. Balena changes
+	// FTW_VERSION and redeploys, and the Home Assistant app follows
+	// Supervisor. Deps.SelfUpdate stays nil there,
 	// which makes every /api/version/* handler return 503; the UI then says
 	// who updates FTW instead of offering an update.
 	var selfUpdater *selfupdate.Checker
@@ -2483,7 +2535,7 @@ func main() {
 	}
 
 	// The FTW app's uplink. It speaks the app's own protocol end to end and
-	// reaches the box through a relay that holds no keys.
+	// reaches the box through the encrypted FTW Cloud tunnel.
 	appLinkWatchdog := time.Duration(cfg.Site.WatchdogTimeoutS) * time.Second
 	if appLinkWatchdog <= 0 {
 		appLinkWatchdog = 60 * time.Second
@@ -2510,10 +2562,15 @@ func main() {
 	case appLinkErr != nil:
 		slog.Warn("app link unavailable", "err", appLinkErr)
 	case appLinkEnabled:
-		slog.Info("app link connected", "relay", appuplink.Endpoint,
+		slog.Info("app link ready", "transport", "cloud",
 			"paired_devices", appEnroll.AuthorisedCount())
 	default:
 		slog.Info("app link disabled — set app_link.enabled to turn it on")
+	}
+	// A kind only an owner may hear skips the browsers of phones that are
+	// no longer owners.
+	if webPush != nil && appEnroll != nil {
+		webPush.SetOwners(ownerByDevice(appEnroll))
 	}
 
 	// FTW Cloud: the phones' own sessions with the box, carried as
@@ -2540,17 +2597,19 @@ func main() {
 	// The bundled drivers dir is deliberately not passed: which drivers this
 	// build ships with is compiled in, not discovered on disk. See
 	// fleetCatalogue for what that buys.
-	migrateStatistics(cfg, cfgMu, st, cloudLink)
-	answer := statsAnswer{st: st, link: cloudLink}
+	retireLocalStatistics(st, cloudLink)
+	answer := statsAnswer{link: cloudLink}
 	fleetPinger, fleetPingErr := startFleetPing(
 		ctx, cfg, cfgMu, st, answer, tel, selfUpdater, Version, config.ManagedDriversDirOverride,
 	)
 	if fleetPingErr != nil {
 		slog.Warn("fleet ping unavailable", "err", fleetPingErr)
 	}
-	// The anonymous daily energy report, under the same answer, through an
-	// independent relay so that FTW Cloud never learns which box sent it.
+	// The daily energy report, under the same answer. It goes straight to
+	// FTW Cloud's /v1/energy; Settings shows what it carries.
 	energyReport := startEnergyReport(ctx, cfg, cfgMu, st, answer)
+	// Research sharing: the owner's own yes, off until Settings turns it on.
+	researchSharer := startResearch(ctx, cfg, cfgMu, st, Version)
 
 	mutationPolicy := apiMutationPolicy()
 	mutationPolicy.LANAuthEnabled = func() bool {
@@ -2565,6 +2624,7 @@ func main() {
 
 	bundle := components.BundleFromEnv()
 	deps = &api.Deps{
+		GridState:      gridTracker,
 		MutationPolicy: mutationPolicy,
 		Tel:            tel, LogRing: logRing, Ctrl: ctrl, CtrlMu: ctrlMu,
 		State: st,
@@ -2575,6 +2635,7 @@ func main() {
 		FleetPing:       fleetPinger,
 		DriverUsage:     fleetping.NewUsage(cfg.FleetPing.Resolved(), answer.shares),
 		EnergyReport:    energyReport,
+		Research:        researchSharer,
 		Cloud:           cloudForAPI(cloudLink),
 		CfgMu:           cfgMu, Cfg: cfg, ConfigPath: *configPath,
 		ConfigApplier:       applyConfigChange,
@@ -2602,6 +2663,7 @@ func main() {
 		PlannerPrefs:     plannerPrefs,
 		PVModel:          pvSvc,
 		LoadModel:        loadSvc,
+		ThermalTwin:      thermalTwins,
 		ForecastLearning: forecastTrackerSvc,
 		Loadpoints:       lpMgr,
 		Cars:             carsRT,
@@ -2648,6 +2710,7 @@ func main() {
 			return forecastSettings.Snapshot().Options
 		},
 		HA:               haOwner.Bridge,
+		HABroker:         haOwner.BrokerFor,
 		Registry:         reg,
 		DriverRepository: driverRepository,
 		Events:           bus,
@@ -2734,6 +2797,9 @@ func main() {
 	// in control?", the one GET /api/status serves.
 	notifSvc.SetControlReader(srv.ControlStates)
 	ctrlJournal.start(ctx, srv.JournalVerdicts, st)
+	// Warning and error counts per hour, so the support file covers a week
+	// of them after the log ring has turned over or the box has restarted.
+	go runLogDigest(ctx, logRing, st)
 	// FuseReader: on each HealthTick the fuse_over_limit rule reads
 	// the site meter's live per-phase currents from telemetry and
 	// compares against cfg.Fuse.MaxAmps. Closes over cfg + cfgMu so
@@ -2905,6 +2971,9 @@ func main() {
 	// Cooldown shares the fuse-replan cooldown to keep per-second flap
 	// from spamming the optimizer.
 	evDrawPrev := map[string]float64{}
+	// declinedPrev is each plugged-in car's refusal latch on the last tick;
+	// declineReplanReason replans when it moves.
+	declinedPrev := map[string]bool{}
 	var lastEVStopReplan time.Time
 	const evStopReplanCooldown = 60 * time.Second
 	var staleDefaults staleSiteDefaultTracker
@@ -2942,6 +3011,7 @@ func main() {
 			cloudLink.Bye(cloudwire.ByeShutdown, cloudByeWait)
 			markNativeCleanExit(nativeRoot)
 			ctrlJournal.shutdown()
+			flushLogDigest(context.Background(), logRing, st, time.Now())
 			flushHistoryOnStop(st)
 			if err := st.RecordEvent("shutdown"); err != nil {
 				slog.Warn("failed to persist shutdown event", "err", err)
@@ -2958,6 +3028,7 @@ func main() {
 			cloudLink.Bye(cloudwire.ByeUpdate, cloudByeWait)
 			markNativeCleanExit(nativeRoot)
 			ctrlJournal.shutdown()
+			flushLogDigest(context.Background(), logRing, st, time.Now())
 			flushHistoryOnStop(st)
 			if err := st.RecordEvent("restart"); err != nil {
 				slog.Warn("failed to persist restart event", "err", err)
@@ -2981,6 +3052,15 @@ func main() {
 			}
 			tickNow := time.Now()
 			nowMs := tickNow.UnixMilli()
+
+			// ---- Grid state: on grid or islanded, from the inverters ----
+			var gridDrivers []string
+			for name := range tel.AllHealth() {
+				gridDrivers = append(gridDrivers, name)
+			}
+			if gs, changed := gridTracker.Observe(tickNow, gridstate.Reports(tel, gridDrivers, tickNow)); changed {
+				slog.Info("grid state changed", "state", gs.State, "since", time.UnixMilli(gs.SinceMs).UTC(), "reports", gs.Reports)
+			}
 
 			// ---- Continuous learning: feed (last_command, actual) per battery ----
 			// Skip while self-tune is active — the override would corrupt RLS.
@@ -3204,6 +3284,7 @@ func main() {
 			// resume charging.
 			evCurtailHeadroomW := loadpoint.SurplusPotentialW(lpStatesSnapshot)
 			boostEVW, boostReserveSoC := activeBatteryBoostTotals(lpController, lpStatesSnapshot, tickNow)
+			boostActive := lpController != nil && lpController.HasActiveBatteryBoost(lpStatesSnapshot, tickNow)
 			var evFuseDemands []loadpoint.FuseDemand
 			if lpController != nil {
 				evFuseDemands = lpController.FuseDemands()
@@ -3219,6 +3300,7 @@ func main() {
 				ctrl.EVCurtailHeadroomW = evCurtailHeadroomW
 				ctrl.BatteryBoostEVChargingW = boostEVW
 				ctrl.BatteryBoostReserveSoC = boostReserveSoC
+				ctrl.BatteryBoostActive = boostActive
 				ctrl.SetEVCommanded(lpStatesSnapshot)
 				ctrl.SetEVFuseDemands(evFuseDemands)
 				fuseMaxW = ctrl.SiteFuseAmps * ctrl.SiteFuseVoltage * float64(ctrl.SiteFusePhases)
@@ -3365,6 +3447,10 @@ func main() {
 							"power_unavailable", lp.PowerUnavailable)
 					}
 					evDrawPrev[lp.ID] = curr
+					if reason := declineReplanReason(lp, declinedPrev[lp.ID]); reason != "" {
+						mpcSvc.RequestReplan(reason)
+					}
+					declinedPrev[lp.ID] = lp.PluggedIn && lp.ChargingDeclined
 				}
 			}
 
@@ -3840,6 +3926,7 @@ func buildLoadpointConfigs(src []config.Loadpoint) []loadpoint.Config {
 			PhaseSplitW:       lp.PhaseSplitW,
 			MinPhaseHoldS:     lp.MinPhaseHoldS,
 			SurplusOnly:       lp.SurplusOnly,
+			Car:               lp.Car,
 		})
 	}
 	return out
@@ -4055,6 +4142,7 @@ func applyPlannerScalars(svc *mpc.Service, pl *config.Planner) {
 		PVChargeBonusOreKwh:      pvBonus,
 		ExportOrePerKWh:          pl.ExportOrePerKWh,
 		MinArbitrageSpreadOreKwh: pl.MinArbitrageSpreadOreKwh,
+		BatteryWearOreKwh:        pl.BatteryWearOreKwh,
 	}, pl.BaseLoadW, horizon, interval)
 }
 
@@ -4371,29 +4459,40 @@ func haCallbacks(ctrl *control.State, ctrlMu *sync.Mutex, st *state.Store, mpcSv
 // import cycle between ha and mpc.
 type mpcPlanBridge struct{ svc *mpc.Service }
 
-func (b mpcPlanBridge) LatestActions() []ha.PlanAction {
+func (b mpcPlanBridge) LatestPlan() ha.Plan {
 	if b.svc == nil {
-		return nil
+		return ha.Plan{}
 	}
 	plan := b.svc.Latest()
 	if plan == nil {
-		return nil
+		return ha.Plan{}
 	}
-	out := make([]ha.PlanAction, len(plan.Actions))
+	out := ha.Plan{GeneratedAtMs: plan.GeneratedAtMs, Actions: make([]ha.PlanAction, len(plan.Actions))}
+	if bl := plan.Baselines; bl != nil {
+		out.Baselines = &ha.PlanBaselines{
+			NoBatteryOre:       bl.NoBatteryOre,
+			SelfConsumptionOre: bl.SelfConsumptionOre,
+			FlatAvgOre:         bl.FlatAvgOre,
+			AvgPriceOre:        bl.AvgPriceOre,
+			NetKWh:             bl.NetKWh,
+		}
+	}
 	for i, a := range plan.Actions {
-		out[i] = ha.PlanAction{
-			SlotStartMs: a.SlotStartMs,
-			SlotLenMin:  a.SlotLenMin,
-			BatteryW:    a.BatteryW,
-			GridW:       a.GridW,
-			SoCPct:      a.SoC * 100,
-			PriceOre:    a.PriceOre,
-			SpotOre:     a.SpotOre,
-			CostOre:     a.CostOre,
-			Reason:      a.Reason,
-			EMSMode:     a.EMSMode,
-			PVW:         a.PVW,
-			LoadW:       a.LoadW,
+		out.Actions[i] = ha.PlanAction{
+			SlotStartMs:   a.SlotStartMs,
+			SlotLenMin:    a.SlotLenMin,
+			BatteryW:      a.BatteryW,
+			GridW:         a.GridW,
+			SoCPct:        a.SoC * 100,
+			PriceOre:      a.PriceOre,
+			SpotOre:       a.SpotOre,
+			CostOre:       a.CostOre,
+			Reason:        a.Reason,
+			EMSMode:       a.EMSMode,
+			PVW:           a.PVW,
+			LoadW:         a.LoadW,
+			ForecastPVW:   a.ForecastPVW,
+			ForecastLoadW: a.ForecastLoadW,
 		}
 	}
 	return out
@@ -4409,14 +4508,14 @@ func mpcPlanSource(svc *mpc.Service) ha.PlanSource {
 // stateEnergyBridge adapts *state.Store to ha.EnergySource.
 type stateEnergyBridge struct{ st *state.Store }
 
-func (b stateEnergyBridge) TodayEnergy() (ha.TodayEnergySnapshot, bool) {
+func (b stateEnergyBridge) TodayEnergy() (ha.EnergyTotals, bool) {
 	now := time.Now()
 	midnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
 	d, err := b.st.DailyEnergy(midnight.UnixMilli(), now.UnixMilli())
 	if err != nil {
-		return ha.TodayEnergySnapshot{}, false
+		return ha.EnergyTotals{}, false
 	}
-	return ha.TodayEnergySnapshot{
+	return ha.EnergyTotals{
 		ImportWh:        d.ImportWh,
 		ExportWh:        d.ExportWh,
 		PVWh:            d.PVWh,
@@ -4424,6 +4523,24 @@ func (b stateEnergyBridge) TodayEnergy() (ha.TodayEnergySnapshot, bool) {
 		BatDischargedWh: d.BatDischargedWh,
 		LoadWh:          d.LoadWh,
 	}, d.Intervals > 0
+}
+
+// LifetimeEnergy reads the stored history's lifetime totals. Until they are
+// known, Home Assistant gets no value rather than a low one.
+func (b stateEnergyBridge) LifetimeEnergy() (ha.EnergyTotals, bool) {
+	l, ok, err := b.st.LifetimeEnergy(time.Now())
+	if err != nil {
+		slog.Debug("HA lifetime energy unavailable", "err", err)
+		return ha.EnergyTotals{}, false
+	}
+	return ha.EnergyTotals{
+		ImportWh:        l.ImportWh,
+		ExportWh:        l.ExportWh,
+		PVWh:            l.PVWh,
+		BatChargedWh:    l.BatChargedWh,
+		BatDischargedWh: l.BatDischargedWh,
+		LoadWh:          l.LoadWh,
+	}, ok
 }
 
 func haEnergySource(st *state.Store) ha.EnergySource {

@@ -1,6 +1,8 @@
 # FTW Cloud protocol
 
-Proposed with [ADR 0008](adr/0008-ftw-cloud.md). Nothing here has shipped.
+Proposed with [ADR 0008](adr/0008-ftw-cloud.md). FTW betas from
+v0.141.7-beta.1 (13 October 2026) speak it to `cloud.ftw.energy`; no stable
+release does yet.
 This document is normative: "must" is a requirement on the box, the service
 or the phone. The bytes live in `go/protocol/cloudwire`, with golden vectors
 in its `testdata`: `cloud-vectors.json` for the uplink,
@@ -25,7 +27,7 @@ protocol's `hello_ok`, `cloud` (see
 [Session information](#session-information)), and changes nothing else.
 Assistants, Sourceful support and the release check reach the box as agents
 through the [tunnel](#tunnel); [Agents](agents.md) specifies their roles,
-scopes, approval and messages. Lane 0 and the relay stay as they are. The Go types
+scopes, approval and messages. Lane 0 keeps its frames and buckets. The Go types
 for both live in `go/protocol`, under Apache-2.0
 ([#1588](https://github.com/srcfl/ftw/pull/1588)).
 
@@ -53,7 +55,7 @@ for both live in `go/protocol`, under Apache-2.0
 
 **Uplink rules.**
 
-- The endpoint is a compile-time constant in Core, as the relay's is.
+- The endpoint is a compile-time constant in Core.
 - TLS 1.3 is the minimum. The dialer uses no proxy, whatever the environment
   says.
 - No proxy may end TLS in front of the service, because that breaks the
@@ -90,10 +92,10 @@ offset  field    type     value on FTW Cloud
 - Inside the app session the same frames ride as Noise transport messages,
   one frame per message, also without padding.
 
-The app protocol pads lane 0 to a fixed size and cadence because the relay
-must learn nothing from the stream. The service reads the content, so padding
-would hide only size and timing from the network, at about three times the
-data. The network sees when messages go and how large they are, which shows
+The app protocol pads lane 0 to a fixed size and cadence because a carrier
+that cannot read the stream must still learn nothing from it. The service
+reads the content, so padding would hide only size and timing from the
+network, at about three times the data. The network sees when messages go and how large they are, which shows
 which class changed and when. The privacy notice says so (ADR 0008,
 decision 5).
 
@@ -326,11 +328,22 @@ not repeat them.
 | `seq` | uint | Starts at 1 and rises by 1 per message, per boot, across reconnects |
 | `boot` | bstr, 16 B | Random, drawn at each Core start |
 | `uptimeMs` | uint | Box monotonic time since start, at send |
-| `wallMs` | uint | Box wall time at send. Present only while NTP has synced the box clock |
+| `wallMs` | uint | Box wall time at send. Present only while the box trusts its clock |
 
 Other wall-time fields, such as `readyByMs` and `t0Ms`, come from the box's
 clock. While the box reports `clock: "none"`, the phone shows them as
 unverified.
+
+The box trusts its clock when the kernel says NTP has synchronised it, with
+an error bound under 16 s. A host that never says so, such as a container on
+a NAS or a host that steps its clock, can have its clock confirmed by
+`hello_ok.nowMs` instead: the box's clock was within 16 s of it, with half
+the round trip from `hello` counted as error, and has since moved with the
+box's monotonic clock to within 16 s plus 0.01 % of the time since. Each
+`hello_ok` checks again; one without `nowMs`, or one that disagrees, ends
+the trust. The box keeps the check only until Core stops, and never sets its
+clock from the service. `clock: "ntp"` means the box trusts its clock,
+whichever way.
 
 ## Handshake
 
@@ -352,7 +365,7 @@ with two different values, so neither side's check passes through it.
    | `ekm` | bstr, 32 B | The box's exporter value for this TLS session |
    | `boxNonce` | bstr, 32 B | Random, for the service to sign |
    | `build` | text | Core version |
-   | `clock` | text | `ntp` or `none` |
+   | `clock` | text | `ntp` while the box trusts its clock, else `none`. It tells the state before this connection's `hello_ok`; `hb` tells the state after |
    | `caps` | [text] | The classes this box sends under the grant at connect, `roster` included, and `tun` when the box takes the [tunnel](#tunnel) |
    | `rosterSeq` | uint | The box's current roster number |
    | `grantId` | bstr, 16 B or empty | The grant at connect. Empty while the readable copy is off or a revoke waits for its receipt |
@@ -367,6 +380,7 @@ with two different values, so neither side's check passes through it.
    | `have` | map text→text | Tile id to etag, for the closed tiles the service holds |
    | `rosterSeq` | uint | The roster number the service holds |
    | `statsPolicy` | text, optional | The statistics policy this service is approved to ingest. Missing means no statistics; the box sends none |
+   | `nowMs` | uint, optional | The service's wall time as it signs, in ms. The box checks its own clock against it and never sets its clock from it (see [Common body fields](#common-body-fields)) |
 
    `caps` and `grantId` describe the connection as it starts. The readable
    copy can turn on or off while the link stays up, so the service takes
@@ -607,7 +621,7 @@ The grid ceiling the plan defends is not sent.
 | Field | Type | Meaning |
 |---|---|---|
 | `eventId` | text | Unique per event |
-| `ts` | int, optional | The box's wall time of the event, in ms. Present only while NTP has synced the box clock. It can be earlier than `wallMs` when the event waited for the uplink. The phone dates the alert by the earlier of this and the send time |
+| `ts` | int, optional | The box's wall time of the event, in ms. Present only while the box trusts its clock. It can be earlier than `wallMs` when the event waited for the uplink. The phone dates the alert by the earlier of this and the send time |
 | `kind` | text | A kind from `contract/push-catalogue.yaml` |
 | `severity` | text | As on the box |
 | `args` | map text→(text or int) | The catalogue's placeholders, except names |
@@ -670,8 +684,8 @@ has committed it. Then:
   again, as at connect.
 
 The box reads its ledger at most once per tick, one tile at a time, so a
-reading never waits long behind a pass. It sends tiles only while NTP has
-synced its clock, since tiles are dated by wall time, and only under a grant
+reading never waits long behind a pass. It sends tiles only while it trusts
+its clock, since tiles are dated by wall time, and only under a grant
 with `ftw.history.read`, which it checks again before each one. They count
 against the byte budget: about 100 KB a day.
 
@@ -693,7 +707,7 @@ partial, and its etag is never offered as held.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `clock` | text | `ntp` or `none` |
+| `clock` | text | `ntp` while the box trusts its clock, else `none` |
 | `srcRev` | uint | The source table revision now in force |
 | `liveSeq` | uint | `seq` of the newest `live` the box has sent |
 | `lpSeq` | uint | `seq` of the newest `lp` the box has sent, 0 if none |
@@ -762,9 +776,9 @@ A deploy drains and starts no offline alert.
 **Who may open an agent's session.** Only the service's own `keys` part, the
 one place that holds agent keys, opens a session for an agent row, and only
 for a call through MCP that the agent's OAuth token allows. The service must
-never admit an agent row on `/v1/app`, `/v1/app/once` or the relay, whatever
-its `tun` says, and an agent row never reads the readable copy. It may
-tighten the caps but never loosen them. The box checks everything again on
+never admit an agent row on `/v1/app` or `/v1/app/once`, whatever its `tun`
+says, and an agent row never reads the readable copy. It may tighten the caps
+but never loosen them. The box checks everything again on
 every call.
 
 **Caps**
@@ -811,7 +825,7 @@ each time it receives such a roster. With no id, there is no copy.
 
 For a phone, the hash is SHA-256(`ftw.cloud.pair.v1\0` ‖ home id ‖ pairing code).
 Only a phone QR code is listed. A spoken code has 40 bits, and its hash would let
-the service find it offline; it pairs over the relay or the home network.
+the service find it offline; it pairs on the home network instead.
 
 A new iPhone may exchange a short code directly with the box on the home
 network through `POST /api/app-link/pairing` with `kind: "claim"`. The box
@@ -917,8 +931,7 @@ a lane 0 frame closes the uplink. A fuzz test covers it.
 
 The box acts on none of these beyond what the table says. It takes no time,
 config, update or instruction from the service. What a `tun` carries is the
-phone's, encrypted to the box's static key; the box decrypts it and decides
-as it decides for the same session over the relay.
+phone's, encrypted to the box's static key; the box decrypts it and decides.
 
 ## Backpressure and limits
 
@@ -1047,7 +1060,7 @@ nothing about which check failed.
 | 4403 | Refused: no such home, a device not in the roster, a suspended device, a roster that ran out, a device that may neither read nor open a tunnel, a purged home, or a handshake to another service key or home | Before message 2, tries the app's other service key once, at once. Otherwise asks again slowly |
 | 4408 | A newer session from the same device took over | Does not retry |
 | 4409 | The roster changed what this device may read | Reconnects at once, once; then retries with backoff |
-| 4429 | The home has as many sessions as the service allows, as at the relay | Retries with backoff |
+| 4429 | The home has as many sessions as the service allows | Retries with backoff |
 | 1013 | The phone fell too far behind | Retries with backoff and gets a fresh snapshot |
 | 4421 | Another instance holds the home. The reason is its host | Follows once and keeps the host for the home (see [Shards and restarts](#shards-and-restarts)) |
 | 4503 | The service is about to stop. The reason is the spread in milliseconds | Redials at a random moment within the spread, without backoff |
@@ -1088,7 +1101,6 @@ Noise session, in the app protocol's `hello_ok.cloud`.
 
 - The box sends `cloud` while it is linked. It leaves it out when it holds
   no `cloud.key`, while the link waits for a purge, and in floor mode.
-  Without it the phone reaches the box through the relay only.
 - `sources`, `loadpoints` and `cars` are cut with the grant's `grantKey`, so
   they are empty while the readable copy is off.
 - The tables name the drivers and loadpoints the box knows at `hello`. One
@@ -1106,7 +1118,7 @@ The phone's own session with its box, `ftw.session.v1` (Noise IK to the
 box's static key, as the app protocol specifies), rides inside the app
 session. Its frames and buckets do not change, so the service sees when a
 message goes, not what it says or how large a command is. Its timing does:
-lane 0 goes as readings land, not on the relay's one-second pulse.
+lane 0 goes as readings land, not on a fixed one-second pulse.
 
 ### Lane 0 through the tunnel
 
@@ -1123,7 +1135,6 @@ lane 0 goes as readings land, not on the relay's one-second pulse.
 - Past 60 % of the tunnel's 24-hour budget a session gets the beat alone,
   and past 90 % no readings, so handshakes, command answers and ends still
   go.
-- Over the relay nothing changes: one frame per pulse, every 1 s or 5 s.
 
 **What the service learns.** It cannot read a frame, and every lane 0 frame
 is the same size. While a phone watches, a frame goes on every finished
@@ -1152,18 +1163,17 @@ On the app session the phone and the service send `tun {sid, d}`, with no
   never forwards a phone's `tun` to another home or under another device.
 - **The box checks it again.** A session starts with handshake message 1 of
   the box session under a new `sid`. The box runs the handshake and checks
-  the phone exactly as it checks one over the relay: a known key, or a live
-  pairing code in the payload. If the key the handshake proved is not the
-  device `dev` names, the box drops the message and answers nothing. A `d`
-  for a `(dev, sid)` the box does not hold that is not message 1 gets an empty
-  `d` back, so the phone starts again.
+  the phone: a known key, or a live pairing code in the payload. If the key
+  the handshake proved is not the device `dev` names, the box drops the
+  message and answers nothing. A `d` for a `(dev, sid)` the box does not hold
+  that is not message 1 gets an empty `d` back, so the phone starts again.
 - **A session proves itself first.** The service sees every message 1 and
   could replay one under a new `sid`. So the box answers a message 1 but
   holds the session as pending: it takes no device's place, stamps nothing
   and spends no pairing code until its first transport message decrypts. A
-  replay never gets that far. The same holds over the relay.
-- **One session per device.** A session that proves itself, through the
-  service or the relay, ends the device's older one.
+  replay never gets that far.
+- **One session per device.** A session that proves itself ends the
+  device's older one.
 - **Ends.** An empty `d` ends `(dev, sid)`. An end for a session a newer
   one replaced looks the same as any other, so a phone ignores an end for
   any `sid` but its current one and never restarts on it; if it did, it
@@ -1182,12 +1192,12 @@ On the app session the phone and the service send `tun {sid, d}`, with no
 - **Limits.** `d` is at most 16,408 bytes, one transport message around the
   largest bulk bucket; a phone that sends more is closed with 4400. Per home
   and per direction the service passes 240 messages in a burst and then 60 a
-  second, and 4 MiB in a burst and then 512 KiB a second, the limits the
-  relay puts on a box's uplink. Past them it drops `tun` and counts the drop;
-  at twice them it closes the box's uplink, or the phone's session. `tun`
-  does not count against the uplink's own message rate. A box handshake
-  through the tunnel costs the box up to four X25519 operations, so the box
-  answers at most 12 a minute per device and 240 in all.
+  second, and 4 MiB in a burst and then 512 KiB a second. Past them it drops
+  `tun` and counts the drop; at twice them it closes the box's uplink, or the
+  phone's session. `tun` does not count against the uplink's own message
+  rate. A box handshake through the tunnel costs the box up to four X25519
+  operations, so the box answers at most 12 a minute per device and 240 in
+  all.
 
 ### Agent invitations through the service
 
@@ -1228,11 +1238,10 @@ scans the code, computes the same hash and puts it in `now.pair`. The service
 admits the handshake once for that hash, removes the entry and names the
 device by its device id: the first 8 characters of its static key in
 base64url, which is how the box names it too. The device may then send only
-`tun`. The box decides as over the relay: the code rides inside handshake
-message 1, encrypted to the box, so the service never sees it. When the
-roster that lists the new device arrives, the session takes that entry
-without closing. If the pairing fails, the session ends when the entry's
-`ttlS` runs out.
+`tun`. The box decides: the code rides inside handshake message 1, encrypted
+to the box, so the service never sees it. When the roster that lists the new
+device arrives, the session takes that entry without closing. If the
+pairing fails, the session ends when the entry's `ttlS` runs out.
 
 **The QR, v3.** A phone that has never reached the box needs the home id
 before any session with it. Pairing payload `v3` is `v2` with a sixth segment:
@@ -1593,7 +1602,6 @@ consent text.
   on new hardware, has FTW Cloud off until an owner turns it on again, under
   a new home id and a new `grantKey`. The old home at the service ages out as
   under [Silence](#revocation-and-deletion).
-- A grant works with the relay off.
 - A grant uses the link's `cloud.key` and home id, and makes the link when
   there is none. Withdrawing it keeps both.
 
@@ -1603,7 +1611,7 @@ consent text.
 | `GET /api/cloud/stats-policy` | The same. Exact fields, purpose and group rules for a fresh consent |
 | `GET /api/cloud/preview` | The same. The exact bytes that leave the house |
 | `POST /api/cloud/grant {scopes, policy}` | An owner's session, the box itself, or a direct private LAN client. The optional house password, when on, requires a LAN login as Settings does. On a grant already on, it changes the scopes and keeps the key, home id and `grantKey` |
-| `POST /api/cloud/stats {policy}` | The same gate, as a separate consent. 409 while the grant is off or a revoke waits for its receipt |
+| `POST /api/cloud/stats {policy}` | The same gate. Statistics come only with FTW Cloud: 200 under the current terms, which already include them; 409 under older terms, without Cloud, or while a revoke waits for its receipt |
 | `DELETE /api/cloud/grant`, `DELETE /api/cloud/stats` | An owner's session, or any client on the LAN, because narrowing access is safe |
 
 A viewer's session gets 403 on every route, and so does a request with
@@ -1620,12 +1628,14 @@ writes do not gain access. CGNAT is not a private network for this choice.
   off pushes `cloud.revoked`. A change of scopes, and turning statistics on
   or off, push nothing. Every change writes an audit line on the box. A grant,
   a change of scopes and a statistics change each send a new roster.
-- `POST /api/cloud/stats` draws a `statsId` the first time and keeps it while
-  statistics stay on under the same policy. A new policy draws a new id.
-  Turning statistics on again after a withdrawal draws a new one.
-- `DELETE /api/cloud/stats` removes `stats` from the purposes at once. The
-  box forgets its stats id and sends a roster without statistics metadata.
-  Cloud deletes the rows when it receives that signed roster.
+- Accepting the current terms draws a `statsId` and keeps it while Cloud
+  stays on under the same policy. A new policy draws a new id.
+  `POST /api/cloud/stats` under those terms changes nothing.
+- `DELETE /api/cloud/stats` answers 409 under the current terms: turning
+  FTW Cloud off stops statistics. On a grant an earlier release left with
+  `stats` beside older terms, it removes `stats` from the purposes at once;
+  the box forgets its stats id and sends a roster without statistics
+  metadata. Cloud deletes the rows when it receives that signed roster.
 
 ## Revocation and deletion
 
@@ -1735,7 +1745,9 @@ newest `live` that carried `sources`, 48 hours of tiles and a one-hour ring of
 events. For tiles that is at most five closed tiles and 16 pieces of the
 trailing tile, each as the box signed it, and at most 64 KiB per home; a
 tile that fails `cloudwire.Tiles.Check` or is over 4 KiB is dropped and
-counted. All homes together hold at most a fixed number of tile bytes, past
+counted. An envelope of any other class whose `b` is over 16 KiB, the app
+protocol's largest bulk bucket, is dropped and counted too, and the uplink
+stays. All homes together hold at most a fixed number of tile bytes, past
 which new tiles are dropped and counted. `have` in `hello_ok` names the
 closed tiles held. It writes no live readings to disk; the statistics files hold the
 only readings it stores. Its registry holds the home id, the box key, the
@@ -1764,7 +1776,7 @@ pull requests copied them here and to the app.
 | `ftw.events.read` | Scope: events behind notifications | `registry.yaml`, `scopes` |
 | `cloud_scopes` | List: `ftw.live.read`, `ftw.history.read`, `ftw.plan.read`, `ftw.health.read`, `ftw.events.read` | `registry.yaml`, new block |
 | `cloud_purposes` | List: `serve`, `stats` | `registry.yaml`, new block |
-| `cloud.link` | Capability: the box can run the FTW Cloud uplink. Absent means the app uses the relay only and offers no FTW Cloud | `registry.yaml`, `capabilities` |
+| `cloud.link` | Capability: the box can run the FTW Cloud uplink. Absent means the app offers no FTW Cloud | `registry.yaml`, `capabilities` |
 | `cloud` | Carrier state, between `relay` and `cache` | `registry.yaml`, `carrier_states` |
 | `cloud.tun` | Capability: the box takes its app session through the service as `tun`. Absent means the phone uses the relay, even when it knows the home id | `registry.yaml`, `capabilities` |
 | `tunnel` | Carrier state, between `relay` and `cloud`: the box's own session, carried by the service | `registry.yaml`, `carrier_states` |
@@ -1832,6 +1844,7 @@ constants, so `srcfl/ftw-cloud` need not spell them by hand.
 | `box.unreachable` after | 600 s |
 | Readings served after silence | 1 hour; tiles until 48 hours after their end, or until the roster runs out |
 | Tiles | `5m`, 12-hour tiles, the last 48 hours: at most 5 closed and 16 pieces of the trailing one, 64 KiB, per home; 4 KiB an envelope |
+| Other forwarded classes | `b` at most 16 KiB |
 | Bucket counted closed | 30 s after it ends |
 | Trailing tile sent whole | At each connect, after 11 appends, and when its first bucket closes |
 | Closed tiles packed again | Every hour, sent when the etag changed |
@@ -1858,8 +1871,11 @@ also rejects tunnels locally in that mode and emits no live or event data.
 Collection stays off until the signed C8 review; the default operator setting
 is empty. Withdrawal and retention continue while it is paused.
 
-Since 24 October 2026 a box without Cloud no longer starts a statistics-only
-roster: its statistics are the two anonymous daily reports, through the
-Oblivious HTTP relay (ADR 0008, "Anonymous daily reports and one statistics
-answer"). Statistics-only rosters already running keep working until the
-owner turns statistics off.
+Since 24 October 2026 a box without Cloud starts no statistics-only roster
+(ADR 0008, "Anonymous daily reports and one statistics answer"). Since 28
+November 2026 statistics come only with FTW Cloud (ADR 0008, amendment of
+that date). A box ends a statistics-only roster at its next start, so the
+service deletes its rows, and a box without Cloud sends no statistics at
+all. No relay runs: both daily reports go straight to FTW Cloud, the fleet
+report to `/v1/fleet` and the energy report to `/v1/energy`, and each route
+sees the box's address.

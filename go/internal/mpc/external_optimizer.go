@@ -330,6 +330,7 @@ func (o *ExternalOptimizer) buildRequest(slots []Slot, p Params) externalRequest
 				ChargeEfficiency:    storage.ChargeEfficiency,
 				DischargeEfficiency: storage.DischargeEfficiency,
 				TerminalPriceOreKWh: p.TerminalSoCPrice,
+				CycleCostOreKWh:     p.BatteryWearOreKwh,
 			})
 		}
 	} else if p.CapacityWh > 0 {
@@ -341,6 +342,7 @@ func (o *ExternalOptimizer) buildRequest(slots []Slot, p Params) externalRequest
 			MaxChargeW:      p.MaxChargeW, MaxDischargeW: p.MaxDischargeW,
 			ChargeEfficiency: p.ChargeEfficiency, DischargeEfficiency: p.DischargeEfficiency,
 			TerminalPriceOreKWh: p.TerminalSoCPrice,
+			CycleCostOreKWh:     p.BatteryWearOreKwh,
 		}}
 	}
 	// A departure past the horizon becomes a goal at its last slot, as in Core
@@ -501,13 +503,16 @@ func validatePlan(slots []Slot, p Params, plan *Plan, vehicleRules bool) error {
 	for _, lp := range activeLoadpoints {
 		evSoC[lp.ID] = lp.InitialSoC
 	}
+	// The first slot where the battery makes a car's import room. The plan
+	// is still checked against every other rule (planOverrun).
+	var carRoom error
 	totalCost := 0.0
 	for i, slot := range slots {
 		a := plan.Actions[i]
 		if err := validateAssetMaps(p, a); err != nil {
 			return fmt.Errorf("slot %d: %w", i, err)
 		}
-		values := []float64{a.BatteryW, a.GridW, a.SoC, a.CostOre, a.LoadpointW, a.LoadpointSoC, a.PVLimitW}
+		values := []float64{a.BatteryW, a.GridW, a.SoC, a.CostOre, a.LoadpointW, a.LoadpointSoC, a.PVLimitW, a.PVSpillW}
 		for _, value := range values {
 			if math.IsNaN(value) || math.IsInf(value, 0) {
 				return fmt.Errorf("slot %d contains non-finite output", i)
@@ -627,7 +632,10 @@ func validatePlan(slots []Slot, p Params, plan *Plan, vehicleRules bool) error {
 		if a.PVLimitW < 0 || (!a.PVCurtailActive && a.PVLimitW > 0 && a.PVLimitW > -slot.PVW+2) {
 			return fmt.Errorf("slot %d pv_limit_w %.3f exceeds forecast generation %.3f", i, a.PVLimitW, -slot.PVW)
 		}
-		effectivePVW := slot.PVW
+		if err := validateSpill(slot, p, a, soc, storageEnergy); err != nil {
+			return fmt.Errorf("slot %d %w", i, err)
+		}
+		effectivePVW := slot.PVW + a.PVSpillW
 		if a.PVCurtailActive {
 			// Applied cap, including a true zero. GridW must already
 			// include it; this is the optimizer encoding.
@@ -641,7 +649,7 @@ func validatePlan(slots []Slot, p Params, plan *Plan, vehicleRules bool) error {
 			// leaves GridW on the uncurtailed identity. An optimizer
 			// that applied a positive cap (legacy, no flag) matches
 			// the curtailed identity instead.
-			uncurtailedGridW := loadpoint.GridW(slot.LoadW, slot.PVW, a.BatteryW, totalLoadpointW)
+			uncurtailedGridW := loadpoint.GridW(slot.LoadW, effectivePVW, a.BatteryW, totalLoadpointW)
 			if math.Abs(a.GridW-uncurtailedGridW) > 2 {
 				if a.PVLimitW > 0 {
 					effectivePVW = loadpoint.EffectivePVW(slot.PVW, a.PVLimitW, true)
@@ -671,6 +679,12 @@ func validatePlan(slots []Slot, p Params, plan *Plan, vehicleRules bool) error {
 			if vehicleRules && lp.blocksBatteryToEV() && loadpoint.BatteryDischargeFeedsEV(a.BatteryW, powerW, slot.LoadW, effectivePVW) {
 				return fmt.Errorf("slot %d battery discharge feeds loadpoint %s", i, lp.ID)
 			}
+			// The cars together must fit the import limit beside the house
+			// with the battery idle, or the discharge made their room.
+			if vehicleRules && carRoom == nil && lp.blocksBatteryToEV() && powerW > solverZeroPowerToleranceW &&
+				loadpoint.BatteryDischargeFeedsEVUnderImport(a.BatteryW, totalLoadpointW, slot.LoadW, effectivePVW, slot.Limits.MaxImportW) {
+				carRoom = fmt.Errorf("slot %d battery discharge makes the import room for loadpoint %s", i, lp.ID)
+			}
 		}
 		if surplusOnlyExceedsHousePV(totalSurplusOnlyW, slot.LoadW, effectivePVW) {
 			return fmt.Errorf("slot %d surplus-only EVs exceed shared leftover PV", i)
@@ -684,7 +698,11 @@ func validatePlan(slots []Slot, p Params, plan *Plan, vehicleRules bool) error {
 			(slot.Limits.MaxExportW > 0 && a.GridW < -slot.Limits.MaxExportW-solverGridLimitToleranceW) {
 			return fmt.Errorf("slot %d grid_w %.3f violates grid limits", i, a.GridW)
 		}
-		if err := validateEVPulse(slot, p, a, effectivePVW, vehicleRules); err != nil {
+		if err := validateEVPulse(slot, p, a, effectivePVW, vehicleRules); errors.Is(err, errPulseCarRoom) {
+			if carRoom == nil {
+				carRoom = fmt.Errorf("slot %d: %w", i, err)
+			}
+		} else if err != nil {
 			return fmt.Errorf("slot %d: %w", i, err)
 		}
 		wantCost := reserveSlotCost(slot, p, a)
@@ -698,9 +716,10 @@ func validatePlan(slots []Slot, p Params, plan *Plan, vehicleRules bool) error {
 	if math.Abs(plan.TotalCostOre-totalCost) > 0.1 {
 		return fmt.Errorf("total cost %.4f, want %.4f", plan.TotalCostOre, totalCost)
 	}
-	// Last, so an overrun hour is the only rule the plan breaks.
-	if err := validateImportHours(slots, p, plan.Actions); err != nil {
-		return &importHourOverrun{plan: *plan, err: err}
+	// Last, so an overrun hour and the car's room are the only rules the
+	// plan breaks.
+	if hours := validateImportHours(slots, p, plan.Actions); hours != nil || carRoom != nil {
+		return &planOverrun{plan: *plan, hours: hours, carRoom: carRoom}
 	}
 	return nil
 }
