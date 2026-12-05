@@ -1054,7 +1054,7 @@ func (l *Link) Home() string {
 func (l *Link) Available() bool { return len(l.opts.ServiceKeys) > 0 }
 
 // TakesTun reports whether the link carries the phones' own sessions as tun,
-// the only way a phone away from home reaches the box.
+// the only way a phone reaches the box.
 func (l *Link) TakesTun() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()

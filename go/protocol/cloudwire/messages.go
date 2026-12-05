@@ -377,8 +377,8 @@ type Device struct {
 }
 
 // Agent is an agent row's grant, as the box enforces it. The service must
-// stop admitting the row at ExpiresAtMs by its own clock, never admit it
-// through the relay, and may tighten the caps but never loosen them.
+// stop admitting the row at ExpiresAtMs by its own clock, and may tighten
+// the caps but never loosen them.
 type Agent struct {
 	// Scopes and Ops are the grant at the approving owner's scopes now.
 	Scopes      []string           `cbor:"scopes"`
