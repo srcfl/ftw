@@ -822,3 +822,8 @@ func (s *Service) fetchAndStore(ctx context.Context) {
 func (s *Service) Load(sinceMs, untilMs int64) ([]state.PricePoint, error) {
 	return s.Store.LoadPrices(s.Zone, sinceMs, untilMs)
 }
+
+// Visit is Load one row at a time, through store.VisitPrices.
+func (s *Service) Visit(ctx context.Context, sinceMs, untilMs int64, visit func(state.PricePoint) error) error {
+	return s.Store.VisitPrices(ctx, s.Zone, sinceMs, untilMs, visit)
+}

@@ -427,6 +427,21 @@ func (a *appPrices) Slots(_ context.Context, fromMs, toMs int64) ([]appproto.Pri
 	return out, nil
 }
 
+// Visit walks the slots that start inside [fromMs, toMs) without holding
+// them, for the price summary. No lookback here: a summary row owns the slots
+// that start in it. toMs-1 keeps the store's inclusive BETWEEN half-open, as
+// in Slots.
+func (a *appPrices) Visit(ctx context.Context, fromMs, toMs int64, visit func(appproto.PricePoint) error) error {
+	return a.svc.Visit(ctx, fromMs, toMs-1, func(r state.PricePoint) error {
+		return visit(appproto.PricePoint{
+			StartMs:    r.SlotTsMs,
+			LenMin:     r.SlotLenMin,
+			SpotMinor:  r.SpotOreKwh,
+			TotalMinor: r.TotalOreKwh,
+		})
+	})
+}
+
 // appLoadpoints is the command lane's way to the box's EV charging: the same
 // loadpoint controller the HTTP routes call, behind appproto's narrow
 // questions. Boost carries the same replan nudge the HTTP enable route has —
@@ -768,7 +783,7 @@ func startAppLink(
 	var priceReader appproto.PriceReader
 	if priceSvc != nil && priceSvc.Zone != "" && priceSvc.Store != nil {
 		priceReader = &appPrices{svc: priceSvc}
-		caps = append(caps, appproto.CapPriceSpot)
+		caps = append(caps, appproto.CapPriceSpot, appproto.CapPriceSummary)
 	}
 
 	// The box's own HTTP API, reachable over the session. Bound after this

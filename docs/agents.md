@@ -380,7 +380,7 @@ The registry's `reads` table names each read and the scope it needs.
 | `live.get` | `{}` | `live`: FTW Cloud's `live` body, with agent ids |
 | `loadpoints.get` | `{}` | `loadpoints`: FTW Cloud's `lp` body, each charger and its car by agent id |
 | `cars.get` | `{}` | `cars`: FTW Cloud's car class body, each car's level, source, age and goal by agent id |
-| `plan.get`, `price.get` | As for a phone | `plan`, `price` |
+| `plan.get`, `price.get`, `price.summary.get` | As for a phone | `plan`, `price`, `price.summary` |
 | `hist.query` | As for a phone | `hist.chunk`, `hist.end` |
 | `health.get` | `{}` | `health {version, uptimeS, clock, drivers: {ok, degraded, faulted, offline}, meter: {srcState, ageMs}, dispatchBlockedBy}` |
 | `drivers.get` | `{}` | `drivers {drivers: [{src, kind, state, ageMs}]}` |

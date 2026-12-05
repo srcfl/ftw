@@ -96,6 +96,11 @@ type (
 	PriceGet          = protocol.PriceGet
 	PriceSlot         = protocol.PriceSlot
 	Price             = protocol.Price
+	PriceSummaryGet   = protocol.PriceSummaryGet
+	PriceSummary      = protocol.PriceSummary
+	PriceSummaryRow   = protocol.PriceSummaryRow
+	PriceStats        = protocol.PriceStats
+	PricePer          = protocol.PricePer
 	HistQuery         = protocol.HistQuery
 	HistTileRef       = protocol.HistTileRef
 	HistChunk         = protocol.HistChunk
@@ -132,6 +137,8 @@ const (
 	MsgSessionTerminate       = protocol.MsgSessionTerminate
 	MsgPriceGet               = protocol.MsgPriceGet
 	MsgPrice                  = protocol.MsgPrice
+	MsgPriceSummaryGet        = protocol.MsgPriceSummaryGet
+	MsgPriceSummary           = protocol.MsgPriceSummary
 	MsgHistQuery              = protocol.MsgHistQuery
 	MsgHistChunk              = protocol.MsgHistChunk
 	MsgHistEnd                = protocol.MsgHistEnd
@@ -231,6 +238,7 @@ const (
 	CapPlanDispatch       = protocol.CapPlanDispatch
 	CapNetWebrtc          = protocol.CapNetWebrtc
 	CapPriceSpot          = protocol.CapPriceSpot
+	CapPriceSummary       = protocol.CapPriceSummary
 	CapApiPassthrough     = protocol.CapApiPassthrough
 	CapCloudLink          = protocol.CapCloudLink
 	CapCloudTun           = protocol.CapCloudTun
