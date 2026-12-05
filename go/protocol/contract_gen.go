@@ -130,6 +130,7 @@ const (
 	CapAccessAgents    = "access.agents"
 	CapAccessInvites   = "access.invites"
 	CapDerCar          = "der.car"
+	CapCarGoals        = "car.goals"
 )
 
 // AllCapabilities is every capability name the registry defines.
@@ -156,6 +157,7 @@ var AllCapabilities = []string{
 	CapAccessAgents,
 	CapAccessInvites,
 	CapDerCar,
+	CapCarGoals,
 }
 
 // Scopes are an object and a verb. Roles are a projection over these,
@@ -587,11 +589,12 @@ var CarFields = []string{
 	"energySinceWh",       // Energy delivered to the car since then. Negative when a V2X session took energy out
 	"socEstimate",         // The box counts the level as an estimate
 	"chargeLimitPermille", // The charge limit the car reported with its level
-	"goal",                // What the car should reach and when. Absent when none
+	"goal",                // The goal for the car's next departure and one of goals. Absent when none
 	"goal.targetPermille", // The level to reach
 	"goal.readyByMin",     // Ready time in minutes after midnight in the box's time zone
 	"goal.days",           // ISO weekdays with Monday in bit 0. 0 is once at the next ready time and 127 every day
 	"goal.finishAtLimit",  // Charge on to the car's own limit rather than to targetPermille
+	"goals",               // Every goal of the car with the fields of goal. No weekday is in two and a once goal is the only one. Absent when none
 	"surplusOnly",         // The car charges from surplus PV only wherever it is plugged in
 	"identifiers",         // RFID tags and MAC addresses and eMAIDs that name the car to a charger
 	"sources",             // The vehicle drivers on this box that report the car's level. Each box has its own

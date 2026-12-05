@@ -30,16 +30,20 @@ func (h *Handler) carOp(cmd Cmd, uptimeMs int64) error {
 		if (id == "") == (charger == "") {
 			return h.rejectArg(cmd, "id", cmd.Args["id"])
 		}
-		goal, clear, surplus, bad := CarGoalArgs(cmd.Args)
+		edit, surplus, bad := CarGoalArgs(cmd.Args)
+		if bad == "" && charger != "" && edit.Goals != nil {
+			// A list of goals is a car's: a visitor's session has one goal.
+			bad = "goals"
+		}
 		if bad != "" {
 			return h.rejectArg(cmd, bad, cmd.Args[bad])
 		}
 		act = func() (CmdResult, error) {
 			if charger != "" {
-				held, err := c.SetSessionGoal(charger, goal, clear, surplus)
+				held, err := c.SetSessionGoal(charger, edit, surplus)
 				return chargerResult(cmd, held, err)
 			}
-			car, err := c.SetGoal(id, goal, clear, surplus)
+			car, err := c.SetGoal(id, edit, surplus)
 			return carResult(cmd, car, err)
 		}
 	case OpCarSoCSet:
@@ -143,7 +147,7 @@ func carResult(cmd Cmd, car protocol.Car, err error) (CmdResult, error) {
 
 // briefCar is the car a cmd.result carries: its id, level, goal and surplus
 // choice. A result rides lane 0, whose smallest bucket is 256 B; the app
-// reads the rest from GET /api/cars.
+// reads the rest, goals too, from GET /api/cars.
 func briefCar(c protocol.Car) protocol.Car {
 	return protocol.Car{ID: c.ID, SocPermille: c.SocPermille, SocSource: c.SocSource, SocAgeS: c.SocAgeS,
 		EnergySinceWh: c.EnergySinceWh, SocEstimate: c.SocEstimate, ChargeLimitPermille: c.ChargeLimitPermille,
@@ -208,7 +212,7 @@ func carIntentArgs(op string, args map[string]any) *ErrorBody {
 	}
 	switch op {
 	case OpCarGoalSet:
-		if _, _, _, bad := CarGoalArgs(args); bad != "" {
+		if _, _, bad := CarGoalArgs(args); bad != "" {
 			return badArg(op, bad, args[bad])
 		}
 	case OpCarSoCSet:
@@ -220,16 +224,18 @@ func carIntentArgs(op string, args map[string]any) *ErrorBody {
 }
 
 // goalArgs reads car.goal.set's goal, flat as the box's other ops take
-// theirs: target, a fraction, and ready_by_min, with days and
-// finish_at_limit, replace it; clear: true removes it. With none of them the
-// goal stays as it was.
-func goalArgs(args map[string]any) (goal *protocol.CarGoal, clear bool, bad string) {
+// theirs. goals, a list of goals with the keys below, replaces the car's
+// list. Or target, a fraction, and ready_by_min, with days and
+// finish_at_limit, are one goal, which takes the place of the goals it
+// shares a day with; clear: true removes every goal. With none of them the
+// goals stay as they were.
+func goalArgs(args map[string]any) (edit cars.GoalEdit, bad string) {
 	if v, present := args["clear"]; present {
 		b, ok := v.(bool)
 		if !ok {
-			return nil, false, "clear"
+			return edit, "clear"
 		}
-		clear = b
+		edit.Clear = b
 	}
 	set := false
 	for _, k := range []string{"target", "ready_by_min", "days", "finish_at_limit"} {
@@ -237,35 +243,89 @@ func goalArgs(args map[string]any) (goal *protocol.CarGoal, clear bool, bad stri
 			set = true
 		}
 	}
+	if _, present := args["goals"]; present {
+		if set || edit.Clear {
+			return cars.GoalEdit{}, "goals"
+		}
+		if edit.Goals, bad = goalsArg(args, false); bad != "" {
+			return cars.GoalEdit{}, bad
+		}
+		return edit, ""
+	}
 	if !set {
-		return nil, clear, ""
+		return edit, ""
 	}
-	if clear {
-		return nil, false, "clear"
+	if edit.Clear {
+		return cars.GoalEdit{}, "clear"
 	}
-	target, ok := argNum(args, "target")
-	if !ok || target < 0 || target > 1 {
-		return nil, false, "target"
+	g, bad := goalFrom(args, false)
+	if bad != "" {
+		return cars.GoalEdit{}, bad
 	}
-	g := protocol.CarGoal{TargetPermille: units.PermilleFromFraction(target)}
-	if g.ReadyByMin, ok = argInt(args, "ready_by_min"); !ok || g.ReadyByMin < 0 || g.ReadyByMin >= 24*60 {
-		return nil, false, "ready_by_min"
+	edit.One = &g
+	return edit, ""
+}
+
+// goalFrom reads one goal from m: target, a fraction, as an op's argument,
+// or target_permille as a car's field (permille); ready_by_min; and days and
+// finish_at_limit when present. bad names the key it refuses.
+func goalFrom(m map[string]any, permille bool) (g protocol.CarGoal, bad string) {
+	var ok bool
+	if permille {
+		if g.TargetPermille, ok = argInt(m, "target_permille"); !ok || g.TargetPermille < 0 || g.TargetPermille > 1000 {
+			return g, "target_permille"
+		}
+	} else {
+		target, ok := argNum(m, "target")
+		if !ok || target < 0 || target > 1 {
+			return g, "target"
+		}
+		g.TargetPermille = units.PermilleFromFraction(target)
 	}
-	if _, present := args["days"]; present {
-		days, ok := argInt(args, "days")
+	if g.ReadyByMin, ok = argInt(m, "ready_by_min"); !ok || g.ReadyByMin < 0 || g.ReadyByMin >= 24*60 {
+		return g, "ready_by_min"
+	}
+	if _, present := m["days"]; present {
+		days, ok := argInt(m, "days")
 		if !ok || days < 0 || days > 0x7F {
-			return nil, false, "days"
+			return g, "days"
 		}
 		g.Days = uint8(days)
 	}
-	if v, present := args["finish_at_limit"]; present {
+	if v, present := m["finish_at_limit"]; present {
 		b, ok := v.(bool)
 		if !ok {
-			return nil, false, "finish_at_limit"
+			return g, "finish_at_limit"
 		}
 		g.FinishAtLimit = b
 	}
-	return &g, false, ""
+	return g, ""
+}
+
+// goalsArg reads goals, a list of goals each read by goalFrom, and checks it
+// as the box keeps one (cars.CheckGoals). The list is never nil, so an
+// empty one removes every goal. bad is "goals" for any fault in it.
+func goalsArg(args map[string]any, permille bool) ([]protocol.CarGoal, string) {
+	items, ok := args["goals"].([]any)
+	if !ok || len(items) > cars.MaxGoals {
+		return nil, "goals"
+	}
+	out := make([]protocol.CarGoal, 0, len(items))
+	for _, it := range items {
+		m := stringKeys(it)
+		if m == nil {
+			return nil, "goals"
+		}
+		g, bad := goalFrom(m, permille)
+		if bad != "" {
+			return nil, "goals"
+		}
+		out = append(out, g)
+	}
+	if cars.CheckGoals(out) != nil {
+		return nil, "goals"
+	}
+	return out, ""
 }
 
 // goalArg reads car.add's goal, a field of the car: absent is none, and a
@@ -282,27 +342,9 @@ func goalArg(args map[string]any) (goal *protocol.CarGoal, clear bool, bad strin
 	if m == nil {
 		return nil, false, "goal"
 	}
-	g := protocol.CarGoal{}
-	var ok bool
-	if g.TargetPermille, ok = argInt(m, "target_permille"); !ok || g.TargetPermille < 0 || g.TargetPermille > 1000 {
+	g, bad := goalFrom(m, true)
+	if bad != "" {
 		return nil, false, "goal"
-	}
-	if g.ReadyByMin, ok = argInt(m, "ready_by_min"); !ok || g.ReadyByMin < 0 || g.ReadyByMin >= 24*60 {
-		return nil, false, "goal"
-	}
-	if _, present := m["days"]; present {
-		days, ok := argInt(m, "days")
-		if !ok || days < 0 || days > 0x7F {
-			return nil, false, "goal"
-		}
-		g.Days = uint8(days)
-	}
-	if v, present := m["finish_at_limit"]; present {
-		b, ok := v.(bool)
-		if !ok {
-			return nil, false, "goal"
-		}
-		g.FinishAtLimit = b
 	}
 	return &g, false, ""
 }
@@ -344,14 +386,14 @@ func CarUpdateArgs(args map[string]any) (u cars.Update, bad string) { return car
 
 // CarGoalArgs reads car.goal.set's goal and surplus choice as the op does,
 // for the box page's route. The route's path names the car.
-func CarGoalArgs(args map[string]any) (goal *protocol.CarGoal, clear bool, surplusOnly *bool, bad string) {
-	if goal, clear, bad = goalArgs(args); bad != "" {
-		return nil, false, nil, bad
+func CarGoalArgs(args map[string]any) (edit cars.GoalEdit, surplusOnly *bool, bad string) {
+	if edit, bad = goalArgs(args); bad != "" {
+		return cars.GoalEdit{}, nil, bad
 	}
 	if surplusOnly, bad = optBool(args, "surplus_only"); bad != "" {
-		return nil, false, nil, bad
+		return cars.GoalEdit{}, nil, bad
 	}
-	return goal, clear, surplusOnly, ""
+	return edit, surplusOnly, ""
 }
 
 // carArgs reads car.add: id, which the owner's app mints, and the car's own
@@ -401,6 +443,12 @@ func carArgs(args map[string]any) (protocol.Car, string) {
 		return c, bad
 	}
 	c.Goal = goal
+	// goals, the car's list as GET /api/cars has it, wins over goal.
+	if _, present := args["goals"]; present {
+		if c.Goals, bad = goalsArg(args, true); bad != "" {
+			return c, bad
+		}
+	}
 	return c, ""
 }
 

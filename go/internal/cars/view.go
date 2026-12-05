@@ -40,7 +40,7 @@ func (r *Runtime) viewLocked(car *Car, byID map[string]loadpoint.State) protocol
 	c := protocol.Car{
 		ID: car.ID, BoxMinted: car.BoxMinted, Name: car.Name, Make: car.Make, VIN: car.VIN,
 		CapacityWh: int64(car.CapacityWh + 0.5), MaxW: int64(car.MaxW + 0.5), Phases: int64(car.Phases),
-		Goal: carGoal(car.Goal), SurplusOnly: car.SurplusOnly,
+		Goal: carGoal(r.goalNowLocked(car, byID, r.deps.Now())), Goals: carGoals(car.Goals), SurplusOnly: car.SurplusOnly,
 		Identifiers: car.Identifiers, Sources: car.Sources,
 	}
 	lvl := car.Level

@@ -802,7 +802,9 @@ func (r *Runtime) chooseLocked(lpID string) []string {
 const maxChoose = 4
 
 // syncLocked hands each loadpoint the car it now has: capacity and limits,
-// goal and surplus choice, and at a new binding the car's level. It returns
+// the goal for the car's next departure and its surplus choice, and at a new
+// binding the car's level. A goal whose ready time passes gives way to the
+// next one here. It returns
 // the calls to make once the lock is released, because the loadpoint's
 // savers call back into this runtime.
 func (r *Runtime) syncLocked(now time.Time) []func() {
@@ -810,6 +812,7 @@ func (r *Runtime) syncLocked(now time.Time) []func() {
 	var acts []func()
 	states := lps.States()
 	byID := statesByID(states)
+	loc := lps.Location()
 	for _, st := range states {
 		id := st.ID
 		s := r.rec.Sessions[id]
@@ -823,7 +826,7 @@ func (r *Runtime) syncLocked(now time.Time) []func() {
 		if s != nil && st.PluggedIn {
 			car = r.carLocked(s.CarID)
 			if car != nil {
-				b, goal, surplus = bindingFor(car), car.Goal, car.SurplusOnly
+				b, goal, surplus = bindingFor(car), goalFor(car.Goals, st, now, loc), car.SurplusOnly
 				b.ChargeLimit = r.planningLimitLocked(car, byID)
 			} else {
 				// A visitor charges from surplus only until someone sets a
@@ -842,7 +845,7 @@ func (r *Runtime) syncLocked(now time.Time) []func() {
 				b.Choose = strings.Join(r.chooseLocked(id), ",")
 			}
 		} else if car, _ = r.viewCarLocked(id); car != nil {
-			b, goal, surplus = bindingFor(car), car.Goal, car.SurplusOnly
+			b, goal, surplus = bindingFor(car), nextGoal(car.Goals, now, loc), car.SurplusOnly
 		} else {
 			intent = false
 		}

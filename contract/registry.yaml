@@ -118,6 +118,11 @@ capabilities:
   # srcfl/ftw). The box answers the car ops and session.car.set. Absent
   # means the charger is the car, as before, and the app draws no car list.
   - der.car
+  # A car keeps goals per day: a level and a ready time for each set of
+  # weekdays, and car.goal.set takes goals (docs/cars.md in srcfl/ftw).
+  # Absent means one goal per car: a box without it ignores goals and
+  # answers applied, so the app sends goals only to a box that says this.
+  - car.goals
 
 # ---------------------------------------------------------------------------
 # Scopes. One object axis and a verb: <object>.<read|write|run|hold|request>.
@@ -410,7 +415,9 @@ agent_args:
     - { name: surplus_only, kind: bool, required: true, label: Charge from solar only }
   # A car's own ops name the car by id, or the car on a charger by
   # charger_id, which is how a visitor's session takes a goal or a level.
-  # target, ready_by_min, days and finish_at_limit together replace the goal.
+  # target, ready_by_min, days and finish_at_limit together are one goal,
+  # which takes the place of every goal of the car that shares a day with
+  # it. An agent sets one goal at a time and never sends goals.
   car.goal.set:
     - { name: id, kind: car, label: Car }
     - { name: charger_id, kind: loadpoint, label: Charger }
@@ -477,11 +484,12 @@ car_fields:
   - { name: energySinceWh, kind: energy, unit: Wh, desc: Energy delivered to the car since then. Negative when a V2X session took energy out }
   - { name: socEstimate, kind: bool, unit: null, desc: The box counts the level as an estimate }
   - { name: chargeLimitPermille, kind: ratio, unit: permille, desc: The charge limit the car reported with its level }
-  - { name: goal, kind: object, unit: null, desc: What the car should reach and when. Absent when none }
+  - { name: goal, kind: object, unit: null, desc: The goal for the car's next departure and one of goals. Absent when none }
   - { name: goal.targetPermille, kind: ratio, unit: permille, desc: The level to reach }
   - { name: goal.readyByMin, kind: minutes, unit: min, desc: Ready time in minutes after midnight in the box's time zone }
   - { name: goal.days, kind: mask, unit: null, desc: ISO weekdays with Monday in bit 0. 0 is once at the next ready time and 127 every day }
   - { name: goal.finishAtLimit, kind: bool, unit: null, desc: Charge on to the car's own limit rather than to targetPermille }
+  - { name: goals, kind: object_list, unit: null, desc: Every goal of the car with the fields of goal. No weekday is in two and a once goal is the only one. Absent when none }
   - { name: surplusOnly, kind: bool, unit: null, desc: The car charges from surplus PV only wherever it is plugged in }
   - { name: identifiers, kind: text_list, unit: null, desc: RFID tags and MAC addresses and eMAIDs that name the car to a charger }
   - { name: sources, kind: text_list, unit: null, desc: The vehicle drivers on this box that report the car's level. Each box has its own }

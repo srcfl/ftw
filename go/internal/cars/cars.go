@@ -72,8 +72,13 @@ type Car struct {
 	// PluginSoC is the level the box assumes at plug-in when it has none
 	// to carry. Zero is units.DefaultPluginSoC.
 	PluginSoC float64 `json:"plugin_soc,omitempty"`
-	// Goal is a loadpoint schedule without the site's battery rule. Empty
-	// is no goal.
+	// Goals are the car's goals, each a loadpoint schedule without the
+	// site's battery rule, for its own weekdays; no day is in two. A once
+	// goal is the only one. Empty is no goal.
+	Goals []loadpoint.Schedule `json:"goals"`
+	// Goal is what a release from before Goals reads: the goal for the
+	// next departure when the box last saved, so a box rolled back keeps
+	// charging to it. A record without goals takes it as a list of one.
 	Goal        loadpoint.Schedule `json:"goal"`
 	SurplusOnly bool               `json:"surplus_only,omitempty"`
 	Identifiers []string           `json:"identifiers,omitempty"`
@@ -314,6 +319,16 @@ func (r *Runtime) Start(profiles []Profile) error {
 		}
 		for _, car := range rec.Cars {
 			car.Goal.Normalize()
+			if car.Goals == nil {
+				// Saved before a car kept goals per day, or by such a
+				// release after a rollback: its one goal is a list of one.
+				if car.Goals = goalsOf(car.Goal); car.Goals != nil {
+					r.dirty = true
+				}
+			}
+			for i := range car.Goals {
+				car.Goals[i].Normalize()
+			}
 		}
 		for _, s := range rec.Sessions {
 			s.restored = true
@@ -384,7 +399,7 @@ func (r *Runtime) migrateLocked() {
 			Name:        fmt.Sprintf("Car %d", i+1),
 			CapacityWh:  cfg.VehicleCapacityWh,
 			PluginSoC:   cfg.PluginSoC,
-			Goal:        goalOnly(st.Schedule),
+			Goals:       goalsOf(st.Schedule),
 			SurplusOnly: st.SurplusOnly,
 			UsualLP:     cfg.ID,
 		}
@@ -562,6 +577,10 @@ func (r *Runtime) anyIdentifiersLocked() bool {
 
 // saveLocked writes the record.
 func (r *Runtime) saveLocked() error {
+	now, loc := r.deps.Now(), r.deps.Loadpoints.Location()
+	for _, car := range r.rec.Cars {
+		car.Goal = nextGoal(car.Goals, now, loc)
+	}
 	b, err := json.Marshal(r.rec)
 	if err != nil {
 		return err

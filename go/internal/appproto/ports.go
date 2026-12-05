@@ -214,11 +214,11 @@ type Cars interface {
 	Add(c protocol.Car) (protocol.Car, error)
 	UpdateCar(id string, u cars.Update) (protocol.Car, error)
 	Remove(id string) error
-	SetGoal(id string, goal *protocol.CarGoal, clear bool, surplusOnly *bool) (protocol.Car, error)
+	SetGoal(id string, edit cars.GoalEdit, surplusOnly *bool) (protocol.Car, error)
 	SetLevel(id string, soc float64) (protocol.Car, error)
 	// SetSessionGoal and SetSessionLevel act on a charger's session: its
 	// car, or the session itself while its car is unknown.
-	SetSessionGoal(chargerID string, goal *protocol.CarGoal, clear bool, surplusOnly *bool) (protocol.ChargerCar, error)
+	SetSessionGoal(chargerID string, edit cars.GoalEdit, surplusOnly *bool) (protocol.ChargerCar, error)
 	SetSessionLevel(chargerID string, soc float64) (protocol.ChargerCar, error)
 	SetSessionCar(chargerID, session, carID string) (protocol.ChargerCar, error)
 }
