@@ -1364,11 +1364,16 @@ func (h *Handler) writePlan(id *uint32, skipSame bool) error {
 	// slots encode to ~17 kB and the largest bulk bucket is 16 kB. Send the
 	// nearest slots that fit and drop the far tail — the app shows twelve
 	// hours, and slots two days out are a guess about a guess. Each heat
-	// zone's far slots go with them. Then the far windows of each charger,
-	// for the same reason. What must never happen is
-	// the alternative: an encode error here used to kill the whole session,
-	// which the app experienced as "the box hangs up whenever I open the
-	// plan".
+	// zone's far slots go with them. The plan's own slots are cut only while
+	// the plan would not fit without the chargers' slots and cost, so those
+	// never cost the plan a slot: it keeps what it kept before chargers
+	// carried them. A charger's slots end with the plan's, then lose their
+	// far end until the plan fits, to none if they must; the cost goes after
+	// them. Then the far windows of each charger, and last each heat zone's
+	// far slots, as before. What must never happen is the alternative: an
+	// encode error here used to kill the whole session, which the app
+	// experienced as "the box hangs up whenever I open the plan".
+	cut := false
 	for {
 		env, err := newEnvelope(MsgPlan, id, body)
 		if err != nil {
@@ -1385,10 +1390,19 @@ func (h *Handler) writePlan(id *uint32, skipSame bool) error {
 			h.lastPlan = key
 			return nil
 		}
+		if !cut {
+			// Cutting changes the chargers and heat zones, and their
+			// source may hand every session the same slice.
+			body.Chargers, body.Heat, cut = slices.Clone(body.Chargers), slices.Clone(body.Heat), true
+		}
 		switch {
-		case len(body.Slots) > 1:
+		case len(body.Slots) > 1 && !fitsBulk(id, withoutCarDetail(body)):
 			body.Slots = body.Slots[:len(body.Slots)*3/4]
 			trimHeat(body.Heat)
+			last := body.Slots[len(body.Slots)-1]
+			endChargerSlots(body.Chargers, last.StartMs+last.DurationMs)
+		case trimChargerSlots(body.Chargers):
+		case dropChargerCost(body.Chargers):
 		case trimWindows(body.Chargers):
 		case trimHeat(body.Heat):
 		default:
@@ -1412,6 +1426,25 @@ func trimHeat(zones []PlanHeatZone) bool {
 	return trimmed
 }
 
+// fitsBulk says whether plan p fits a bulk bucket.
+func fitsBulk(id *uint32, p Plan) bool {
+	env, err := newEnvelope(MsgPlan, id, p)
+	if err != nil {
+		return false
+	}
+	raw, err := EncodeEnvelope(env)
+	return err == nil && bulkBucketFor(len(raw)) != 0
+}
+
+// withoutCarDetail is p as it was before chargers carried slots and cost.
+func withoutCarDetail(p Plan) Plan {
+	p.Chargers = slices.Clone(p.Chargers)
+	for i := range p.Chargers {
+		p.Chargers[i].Slots, p.Chargers[i].CostMinor, p.Chargers[i].SocEstimate = nil, nil, false
+	}
+	return p
+}
+
 // trimWindows drops the far quarter of each charger's windows, keeping the
 // next one, and reports whether anything went.
 func trimWindows(chargers []PlanCharger) bool {
@@ -1423,6 +1456,58 @@ func trimWindows(chargers []PlanCharger) bool {
 		}
 	}
 	return trimmed
+}
+
+// trimChargerSlots drops the far quarter of each charger's slots, the last
+// one too, and reports whether anything went.
+func trimChargerSlots(chargers []PlanCharger) bool {
+	trimmed := false
+	for i := range chargers {
+		if n := len(chargers[i].Slots); n > 0 {
+			setChargerSlots(&chargers[i], chargers[i].Slots[:n*3/4])
+			trimmed = true
+		}
+	}
+	return trimmed
+}
+
+// dropChargerCost drops each charger's cost and reports whether any went.
+func dropChargerCost(chargers []PlanCharger) bool {
+	dropped := false
+	for i := range chargers {
+		if chargers[i].CostMinor != nil {
+			chargers[i].CostMinor, dropped = nil, true
+		}
+	}
+	return dropped
+}
+
+// endChargerSlots ends each charger's slots at endMs, where the plan's last
+// slot ends. A run that goes on past it is cut there; it keeps its level,
+// which is the same all through a run.
+func endChargerSlots(chargers []PlanCharger, endMs int64) {
+	for i := range chargers {
+		slots := chargers[i].Slots
+		if n := slices.IndexFunc(slots, func(s PlanChargerSlot) bool { return s.StartMs >= endMs }); n >= 0 {
+			slots = slots[:n]
+		}
+		if k := len(slots) - 1; k >= 0 && slots[k].StartMs+slots[k].DurationMs > endMs {
+			// A copy: the source may share the slots.
+			slots = slices.Clone(slots)
+			slots[k].DurationMs = endMs - slots[k].StartMs
+		}
+		setChargerSlots(&chargers[i], slots)
+	}
+}
+
+// setChargerSlots gives a charger its slots. Without slots it has no levels,
+// so no estimate either.
+func setChargerSlots(ch *PlanCharger, slots []PlanChargerSlot) {
+	if len(slots) == 0 {
+		ch.Slots, ch.SocEstimate = nil, false
+		return
+	}
+	ch.Slots = slots
 }
 
 // --------------------------------------------------------------------------
