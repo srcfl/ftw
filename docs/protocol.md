@@ -140,6 +140,12 @@ to the frozen subset instead of dying.
 Capabilities are a set of names, not version comparisons. The UI gates on
 presence; absent means hide, never crash.
 
+A capability can also name an argument an op takes. A box ignores an argument
+it does not know and still answers `applied`, so an app sends a new argument
+only to a box that lists its capability. `car.goals` is one: a box with it
+takes `goals` in `car.goal.set` and `car.add`, and a box without it keeps one
+goal per car. [Cars](cars.md#goals) is the contract for cars and their goals.
+
 Field ids 1–9 are frozen permanently as of v1: mode, grid power, PV power,
 battery power, battery state of charge, load power, and their source ids. Any
 app, however old, can draw the core view. Freezing them now is free; doing it

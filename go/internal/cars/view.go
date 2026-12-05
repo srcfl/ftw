@@ -37,10 +37,11 @@ func (r *Runtime) Car(id string) (protocol.Car, error) {
 }
 
 func (r *Runtime) viewLocked(car *Car, byID map[string]loadpoint.State) protocol.Car {
+	now := r.deps.Now()
 	c := protocol.Car{
 		ID: car.ID, BoxMinted: car.BoxMinted, Name: car.Name, Make: car.Make, VIN: car.VIN,
 		CapacityWh: int64(car.CapacityWh + 0.5), MaxW: int64(car.MaxW + 0.5), Phases: int64(car.Phases),
-		Goal: carGoal(car.Goal), SurplusOnly: car.SurplusOnly,
+		Goal: carGoal(r.goalNowLocked(car, byID, now)), Goals: carGoals(r.goalsNowLocked(car, byID, now)), SurplusOnly: car.SurplusOnly,
 		Identifiers: car.Identifiers, Sources: car.Sources,
 	}
 	lvl := car.Level

@@ -258,6 +258,7 @@ const (
 	ScopeCarsWrite        = protocol.ScopeCarsWrite
 	ScopeSetupWrite       = protocol.ScopeSetupWrite
 	CapDerCar             = protocol.CapDerCar
+	CapCarGoals           = protocol.CapCarGoals
 	ErrBooting            = protocol.ErrBooting
 	ErrUnknownOp          = protocol.ErrUnknownOp
 	ErrCmdExpired         = protocol.ErrCmdExpired

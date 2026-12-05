@@ -1056,6 +1056,13 @@ func (m *Manager) SetLocation(loc *time.Location) {
 	m.loc = loc
 }
 
+// Location is the zone Schedule.Days and ready times are read in.
+func (m *Manager) Location() *time.Location {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return zone(m.loc)
+}
+
 // estimateSoC returns the vehicle SoC (0–1) inferred from the session
 // anchor + energy delivered. Chargers like Easee don't expose the
 // car's BMS; this is the best-effort estimate the MPC uses.

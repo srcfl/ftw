@@ -4146,7 +4146,7 @@ func (s *Server) handleCars(w http.ResponseWriter, r *http.Request) {
 	for i, c := range list {
 		list[i] = protocol.Car{ID: c.ID, Name: c.Name, SocPermille: c.SocPermille, SocSource: c.SocSource,
 			SocAgeS: c.SocAgeS, EnergySinceWh: c.EnergySinceWh, SocEstimate: c.SocEstimate,
-			ChargeLimitPermille: c.ChargeLimitPermille, Goal: c.Goal, SurplusOnly: c.SurplusOnly}
+			ChargeLimitPermille: c.ChargeLimitPermille, Goal: c.Goal, Goals: c.Goals, SurplusOnly: c.SurplusOnly}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"cars": list, "removed": removed, "redacted": true})
 }

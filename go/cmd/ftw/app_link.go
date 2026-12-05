@@ -792,11 +792,12 @@ func startAppLink(
 		caps = append(caps, appproto.CapDerEv)
 	}
 	// Cars ride with the chargers (docs/cars.md). The box says der.car when
-	// it keeps them, and the car ops answer.
+	// it keeps them, and the car ops answer; car.goals when a car keeps
+	// goals per day and car.goal.set takes goals.
 	var carPort appproto.Cars
 	if carsRT != nil && loadpoints != nil {
 		carPort = carsRT
-		caps = append(caps, appproto.CapDerCar)
+		caps = append(caps, appproto.CapDerCar, appproto.CapCarGoals)
 	}
 
 	// The plan reaches every streaming phone the moment the planner

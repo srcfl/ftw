@@ -41,13 +41,22 @@ func (r *Runtime) Add(c protocol.Car) (protocol.Car, error) {
 		return protocol.Car{}, fmt.Errorf("%w: id", ErrInvalid)
 	}
 	u := updateFrom(c)
-	var goal *loadpoint.Schedule
-	if c.Goal != nil {
+	// goals is a list that replaces the car's; one is a single goal, from an
+	// app that knows one goal per car. A list wins over a single goal.
+	now, loc := r.deps.Now(), r.deps.Loadpoints.Location()
+	var goals []loadpoint.Schedule
+	var one *loadpoint.Schedule
+	if c.Goals != nil {
+		var err error
+		if goals, err = goalsFrom(c.Goals); err != nil {
+			return protocol.Car{}, err
+		}
+	} else if c.Goal != nil {
 		g, err := scheduleFrom(*c.Goal)
 		if err != nil {
 			return protocol.Car{}, err
 		}
-		goal = &g
+		one = &g
 	}
 	r.mu.Lock()
 	car := r.carLocked(id)
@@ -73,6 +82,7 @@ func (r *Runtime) Add(c protocol.Car) (protocol.Car, error) {
 		cp := *base
 		cp.ID = id
 		cp.Identifiers, cp.Sources = slices.Clone(base.Identifiers), slices.Clone(base.Sources)
+		cp.Goals = slices.Clone(base.Goals)
 		next = &cp
 	} else if strings.TrimSpace(c.Name) == "" {
 		r.mu.Unlock()
@@ -85,8 +95,11 @@ func (r *Runtime) Add(c protocol.Car) (protocol.Car, error) {
 		r.mu.Unlock()
 		return protocol.Car{}, err
 	}
-	if goal != nil {
-		next.Goal = *goal
+	switch {
+	case c.Goals != nil:
+		next.Goals = withOnceAt(goals, next.Goals, now, loc)
+	case one != nil:
+		next.Goals = withGoal(next.Goals, *one, now, loc)
 	}
 	next.SurplusOnly = c.SurplusOnly
 	if err := r.duplicateLocked(next, base); err != nil {
@@ -272,17 +285,26 @@ func (r *Runtime) Remove(id string) error {
 	return err
 }
 
-// SetGoal is car.goal.set. A nil goal with clear set removes the goal; a nil
-// surplusOnly leaves the choice alone.
-func (r *Runtime) SetGoal(id string, goal *protocol.CarGoal, clear bool, surplusOnly *bool) (protocol.Car, error) {
+// SetGoal is car.goal.set. A list replaces the car's goals, a single goal
+// takes exactly the days it names (withGoal), and clear removes them all; a
+// nil surplusOnly leaves the choice alone.
+func (r *Runtime) SetGoal(id string, edit GoalEdit, surplusOnly *bool) (protocol.Car, error) {
 	r.syncMu.Lock()
 	defer r.syncMu.Unlock()
-	var next loadpoint.Schedule
-	if goal != nil {
-		var err error
-		if next, err = scheduleFrom(*goal); err != nil {
-			return protocol.Car{}, err
-		}
+	var (
+		list []loadpoint.Schedule
+		one  loadpoint.Schedule
+		err  error
+	)
+	now, loc := r.deps.Now(), r.deps.Loadpoints.Location()
+	switch {
+	case edit.Goals != nil:
+		list, err = goalsFrom(edit.Goals)
+	case edit.One != nil:
+		one, err = scheduleFrom(*edit.One)
+	}
+	if err != nil {
+		return protocol.Car{}, err
 	}
 	r.mu.Lock()
 	car := r.carLocked(id)
@@ -290,8 +312,13 @@ func (r *Runtime) SetGoal(id string, goal *protocol.CarGoal, clear bool, surplus
 		r.mu.Unlock()
 		return protocol.Car{}, ErrUnknownCar
 	}
-	if goal != nil || clear {
-		car.Goal = next
+	switch {
+	case edit.Goals != nil:
+		car.Goals = withOnceAt(list, car.Goals, now, loc)
+	case edit.One != nil:
+		car.Goals = withGoal(car.Goals, one, now, loc)
+	case edit.Clear:
+		car.Goals = nil
 	}
 	if surplusOnly != nil {
 		car.SurplusOnly = *surplusOnly
@@ -331,8 +358,13 @@ func (r *Runtime) SetLevel(id string, soc float64) (protocol.Car, error) {
 // SetSessionGoal is car.goal.set with charger_id: the goal and surplus
 // choice of the car on the charger, or of the session itself while its car
 // is unknown, through the charger's own routes, which never touch a car the
-// session does not have (docs/cars.md).
-func (r *Runtime) SetSessionGoal(chargerID string, goal *protocol.CarGoal, clear bool, surplusOnly *bool) (protocol.ChargerCar, error) {
+// session does not have (docs/cars.md). It takes a single goal: a list of
+// goals names the car by its id.
+func (r *Runtime) SetSessionGoal(chargerID string, edit GoalEdit, surplusOnly *bool) (protocol.ChargerCar, error) {
+	if edit.Goals != nil {
+		return protocol.ChargerCar{}, fmt.Errorf("%w: goals name the car by id", ErrInvalid)
+	}
+	goal, clear := edit.One, edit.Clear
 	r.syncMu.Lock()
 	defer r.syncMu.Unlock()
 	st, err := r.pluggedSession(chargerID)
@@ -358,12 +390,33 @@ func (r *Runtime) SetSessionGoal(chargerID string, goal *protocol.CarGoal, clear
 			// the loadpoint hears it now, before the replan.
 			lps.ApplySurplusOnly(chargerID, !next.HasTarget())
 		}
+		if clear && goal == nil {
+			// The charger kept the site rule, so GoalSaved heard a goal
+			// without a level, which takes out only the once goal. clear
+			// removes every goal of the car on the charger.
+			r.mu.Lock()
+			if car, visitor := r.viewCarLocked(chargerID); car != nil && !visitor && car.Goals != nil {
+				car.Goals = nil
+				r.dirty = true
+				err = r.saveLocked()
+			}
+			r.mu.Unlock()
+			if err != nil {
+				return protocol.ChargerCar{}, err
+			}
+		}
 	}
 	if surplusOnly != nil {
 		if _, _, err := lps.SetSurplusOnlyChecked(chargerID, *surplusOnly); err != nil {
 			return protocol.ChargerCar{}, err
 		}
 	}
+	// The goal just set may not be the one for the car's next departure:
+	// the charger takes that one before the replan.
+	r.mu.Lock()
+	acts := r.syncLocked(r.deps.Now())
+	r.mu.Unlock()
+	run(acts)
 	r.replan("session_goal_set")
 	return r.ChargerCar(chargerID), nil
 }
@@ -578,7 +631,16 @@ func (r *Runtime) GoalSaved(lpID string, s loadpoint.Schedule) (*loadpoint.Sched
 	case car == nil:
 		return &s, nil
 	}
-	car.Goal = goalOnly(s)
+	// A cleared charger goal, as the schedule route's null makes it, clears
+	// the car's. Any other goal is one a client that knows one goal per car
+	// set: it takes exactly the days it names.
+	goal := s
+	goal.SurplusUnlockBatSoC = 0
+	if goal.Empty() {
+		car.Goals = nil
+	} else {
+		car.Goals = withGoal(car.Goals, goal, r.deps.Now(), r.deps.Loadpoints.Location())
+	}
 	r.dirty = true
 	if err := r.saveLocked(); err != nil {
 		return nil, err
@@ -590,10 +652,11 @@ func (r *Runtime) GoalSaved(lpID string, s loadpoint.Schedule) (*loadpoint.Sched
 // the goal of the car it last had, and the site rule as just set.
 func (r *Runtime) rowFor(lpID string, s loadpoint.Schedule) *loadpoint.Schedule {
 	row := loadpoint.Schedule{}
+	now, loc := r.deps.Now(), r.deps.Loadpoints.Location()
 	if c := r.carLocked(r.rec.LastCar[lpID]); c != nil {
-		row = c.Goal
+		row = nextGoal(c.Goals, now, loc)
 	} else if len(r.rec.Cars) == 1 {
-		row = r.rec.Cars[0].Goal
+		row = nextGoal(r.rec.Cars[0].Goals, now, loc)
 	}
 	row.SurplusUnlockBatSoC = s.SurplusUnlockBatSoC
 	return &row
