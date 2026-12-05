@@ -93,6 +93,7 @@ type (
 	Plan              = protocol.Plan
 	PlanCharger       = protocol.PlanCharger
 	PlanChargerWindow = protocol.PlanChargerWindow
+	PlanChargerSlot   = protocol.PlanChargerSlot
 	PlanHeatZone      = protocol.PlanHeatZone
 	PriceGet          = protocol.PriceGet
 	PriceSlot         = protocol.PriceSlot

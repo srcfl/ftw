@@ -599,6 +599,22 @@ type PlanCharger struct {
 	// ShortfallWh is how far short of the goal the plan leaves the car, in
 	// battery watt-hours. Absent when the plan has no goal for it.
 	ShortfallWh *int64 `cbor:"shortfallWh,omitempty"`
+	// Slots are the slots of Windows, the slot running now first: what the
+	// plan charges in each. Slots back to back with the same W, GridW and
+	// level are one run. A plan too large for its bucket ends them with its
+	// last plan slot, then cuts their far end, to none if it must, and never
+	// cuts a plan slot for them. Absent when the plan charges nothing, and
+	// from a box that predates them. An older app ignores them.
+	Slots []PlanChargerSlot `cbor:"slots,omitempty"`
+	// CostMinor is what the plan expects the charge in TotalWh to cost, in
+	// the minor units of the plan's prices: import at each slot's price,
+	// and power from the site's own at the export price the site gives up.
+	// Power it would spill or curtail is free. Energy only, never a power
+	// fee. Absent when the plan charges nothing or a price is unknown.
+	CostMinor *int64 `cbor:"costMinor,omitempty"`
+	// SocEstimate is set when the slots carry the car's level: the box's
+	// estimate, counted from the level it has now. Absent without levels.
+	SocEstimate bool `cbor:"socEstimate,omitempty"`
 }
 
 // PlanChargerWindow is one stretch the plan charges on a charger. Wall
@@ -607,6 +623,26 @@ type PlanChargerWindow struct {
 	StartMs int64 `cbor:"startMs"`
 	EndMs   int64 `cbor:"endMs"`
 	Wh      int64 `cbor:"wh"`
+}
+
+// PlanChargerSlot is one slot, or a run of alike slots back to back, in
+// which the plan charges a charger, from the plan the box acts on. Wall
+// clock.
+type PlanChargerSlot struct {
+	// StartMs and DurationMs are the slot's, as in PlanSlot, or the run's:
+	// the slot running now keeps its whole length.
+	StartMs    int64 `cbor:"startMs"`
+	DurationMs int64 `cbor:"durationMs"`
+	// W is the planned power, averaged over the slot. GridW is the part of
+	// it the site buys from the grid: the import the charge adds while the
+	// rest of the plan stays as planned. The rest is the site's own power,
+	// sun or a battery the owner lets cover the car.
+	W     int64 `cbor:"w"`
+	GridW int64 `cbor:"gridW"`
+	// SocPermille is the car's expected level at the end of the slot, in
+	// thousandths. Absent while the box does not know the car's level or
+	// capacity.
+	SocPermille *int64 `cbor:"socPermille,omitempty"`
 }
 
 // --------------------------------------------------------------------------

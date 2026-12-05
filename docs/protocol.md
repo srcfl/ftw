@@ -236,6 +236,66 @@ nothing. Slots that have ended are left out. When the plan does not fit the
 largest bulk bucket, each zone gives up its far slots along with the
 battery's.
 
+## A car's plan
+
+`plan.chargers[]` gives each charger its `windows`, `totalWh` and
+`shortfallWh`. Three more fields let an app draw the charge slot by slot.
+All three come from the plan the box acts on, from Core or Energyplan; the
+box makes no second plan for them.
+
+```ts
+chargers: [{
+  // id, carId, pluggedIn, pending, outdated, gridDeferred, goalRev,
+  // windows, totalWh, shortfallWh as before
+  slots?: [{
+    startMs: number       // wall clock, as the plan's own slots
+    durationMs: number    // one slot, or a run of alike slots
+    w: number             // planned power, the slot's average
+    gridW: number         // the part of w the site buys
+    socPermille?: number  // the car's level at the slot's end
+  }]
+  costMinor?: number      // what the charge in totalWh should cost
+  socEstimate?: true      // set when the slots carry levels
+}]
+```
+
+- **`slots` are the windows' slots**, the running slot first and counted
+  whole, as `totalWh` counts it. Slots back to back with the same `w`,
+  `gridW` and level, or no level, are one run whose `durationMs` is their
+  sum, so read each as a bar from `startMs` for `durationMs`. A plan that
+  charges nothing sends none. While `pending`, they are the plan the box
+  still acts on, as the windows are. A box older than these fields sends
+  none: draw the windows.
+- **`w` is an average.** A Core reserve or Energyplan plan may run the car at
+  full power for part of a slot and leave it off for the rest.
+- **`gridW` is the import the charge adds** while the rest of the plan stays
+  as planned. The rest of `w` is the site's own power. By default the house
+  battery never feeds the car, so that is sun. If the owner lets the battery
+  cover the car, or boosts it, it may be battery as well, and the box does
+  not say which. Call it the site's own, not sun, unless the app knows the
+  battery stays out.
+- **`costMinor` is the plan's own cost**, in the minor units of `priceMinor`
+  and `price`, rounded once. Grid power costs the slot's import price. Power
+  from the site's own costs the export price the site gives up: spot plus any
+  bonus less the export fee, or the flat price the owner set. Power the site
+  would spill at its export limit, or that the plan curtails, costs nothing.
+  It counts energy only, never a power fee or a fixed fee. It can be below
+  zero when the export price is. Absent when a price is unknown.
+- **`socPermille` is the box's estimate.** It counts from the car's level now,
+  adds the planned energy at the box's 90 % charge efficiency and divides by
+  the car's capacity. The box sends levels only when it knows both: never
+  from a level it assumed at plug-in, for a visitor's car, or with a capacity
+  nobody gave. Then `socEstimate` and every level are absent; draw power and
+  cost and no level line.
+- **Trimming.** The plan's own slots come first. A plan too large for its
+  bulk bucket cuts its own slots only while it would not fit without the
+  chargers' slots and cost, so it keeps exactly the slots it kept before
+  chargers carried them. Each charger's slots then end with the plan's last
+  slot and lose their far end until the plan fits, to none if they must.
+  `costMinor` goes next, then far windows and heat slots, as before. `totalWh` and
+  `costMinor` cover the whole plan, so the slots can sum to less. With no
+  slots left, draw the windows.
+
 ## Prices
 
 Gated on the `price.spot` capability: absent means the app draws no price view

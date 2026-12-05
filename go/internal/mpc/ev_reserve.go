@@ -266,8 +266,16 @@ func reserveSlotCost(slot Slot, p Params, a Action) float64 {
 // pulseGridW calls f with each pulse state's share of the slot and its grid
 // flow. Without a pulse the slot is one state at its mean flow.
 func pulseGridW(a Action, f func(share, gridW float64)) {
+	pulseStates(a, func(share, gridW, _ float64) { f(share, gridW) })
+}
+
+// pulseStates is pulseGridW with each state's midpoint in the slot, 0 to 1.
+// A loadpoint with an on-power charges at it in the states whose midpoint is
+// below its average over its on-power, and not in the rest; any other
+// loadpoint charges at its average throughout (loadpointPulseW).
+func pulseStates(a Action, f func(share, gridW, midpoint float64)) {
 	if len(a.LoadpointMaxPowerW) == 0 {
-		f(1, a.GridW)
+		f(1, a.GridW, 0.5)
 		return
 	}
 	cuts := []float64{0, 1}
@@ -288,7 +296,21 @@ func pulseGridW(a Action, f func(share, gridW float64)) {
 				grid += peak
 			}
 		}
-		f(cuts[i]-cuts[i-1], grid)
+		f(cuts[i]-cuts[i-1], grid, midpoint)
+	}
+}
+
+// loadpointPulseW is the power of a loadpoint whose average over the slot is
+// averageW, in the pulse state at midpoint (pulseStates).
+func loadpointPulseW(a Action, id string, averageW, midpoint float64) float64 {
+	peak, pulsed := a.LoadpointMaxPowerW[id]
+	switch {
+	case !pulsed:
+		return averageW
+	case peak > 0 && averageW/peak > midpoint:
+		return peak
+	default:
+		return 0
 	}
 }
 
