@@ -40,6 +40,14 @@ type HeatZone struct {
 	// room sensors on an underfloor gateway heated by a heat pump. Empty
 	// lets the twin find a heat pump's power by itself.
 	HeatInput string `yaml:"heat_input,omitempty" json:"heat_input,omitempty"`
+	// Emitter selects the thermal twin's physical model family:
+	// "electric_floor", "hydronic", or "room_air". Empty infers it from
+	// Boundary and Source.
+	Emitter string `yaml:"emitter,omitempty" json:"emitter,omitempty"`
+	// FlowRefC is the reference temperature (°C) when HeatInput is a hydronic
+	// flow temperature (e.g. CTC/hp_flow_temp_c). Zero defaults to 20 °C for
+	// "*_flow_temp_c" metrics and leaves watt metrics untouched.
+	FlowRefC float64 `yaml:"flow_ref_c,omitempty" json:"flow_ref_c,omitempty"`
 	// Boundary is what the zone loses heat to: "outdoor" for the weather
 	// forecast, or "<driver>/<metric>" for a measured temperature, such as
 	// the room air around a floor. Required: a floor that loses heat to
@@ -69,6 +77,21 @@ type HeatZone struct {
 	PriceComfort *heatplan.PriceComfort `yaml:"price_comfort,omitempty" json:"price_comfort,omitempty"`
 	// PeakRelief lets the zone sit at the bottom of its band through a peak.
 	PeakRelief *heatplan.PeakRelief `yaml:"peak_relief,omitempty" json:"peak_relief,omitempty"`
+	// Room is the room a floor heats, which must not get cold however warm
+	// the floor's own band allows. Nil means no limit but the band.
+	Room *HeatRoom `yaml:"room,omitempty" json:"room,omitempty"`
+	// SharedGainKPerH is how much slower the zone cools because its
+	// neighbours are heated too, as the owner measured it. A dear price
+	// holds them all back at once, so it is not counted on in slots dearer
+	// than the horizon's mean. Zero counts on everything.
+	SharedGainKPerH float64 `yaml:"shared_gain_k_per_h,omitempty" json:"shared_gain_k_per_h,omitempty"`
+}
+
+// HeatRoom is a measured room and the least it may be.
+type HeatRoom struct {
+	// Sensor is "<driver>/<metric>".
+	Sensor string  `yaml:"sensor" json:"sensor"`
+	MinC   float64 `yaml:"min_c" json:"min_c"`
 }
 
 // The words a heat zone's boundary and source may take besides a sensor key.
@@ -76,6 +99,9 @@ const (
 	HeatBoundaryOutdoor      = "outdoor"
 	HeatSourceDirectElectric = "direct_electric"
 	HeatSourceHeatPump       = "heat_pump"
+	HeatEmitterElectricFloor = "electric_floor"
+	HeatEmitterHydronic      = "hydronic"
+	HeatEmitterRoomAir       = "room_air"
 )
 
 // HeatPump is a heat pump's efficiency as the owner knows it.
@@ -154,6 +180,12 @@ func (h *Heat) Validate() error {
 		if z.HeatInput != "" && !heatKey.MatchString(z.HeatInput) {
 			return fmt.Errorf("%s (%s): heat_input must be \"<driver>/<metric>\"", at, z.Name)
 		}
+		if z.Emitter != "" && z.Emitter != HeatEmitterElectricFloor && z.Emitter != HeatEmitterHydronic && z.Emitter != HeatEmitterRoomAir {
+			return fmt.Errorf("%s (%s): emitter must be %q, %q, or %q", at, z.Name, HeatEmitterElectricFloor, HeatEmitterHydronic, HeatEmitterRoomAir)
+		}
+		if math.IsNaN(z.FlowRefC) || math.IsInf(z.FlowRefC, 0) || z.FlowRefC < 0 || z.FlowRefC > 40 {
+			return fmt.Errorf("%s (%s): flow_ref_c must be 0 to 40", at, z.Name)
+		}
 		if z.Boundary != HeatBoundaryOutdoor && !heatKey.MatchString(z.Boundary) {
 			return fmt.Errorf("%s (%s): boundary must be \"outdoor\" or \"<driver>/<metric>\"", at, z.Name)
 		}
@@ -195,6 +227,20 @@ func (h *Heat) Validate() error {
 			if err := z.PeakRelief.Validate(); err != nil {
 				return fmt.Errorf("%s (%s): peak_relief: %w", at, z.Name, err)
 			}
+		}
+	}
+	for i, z := range h.Zones {
+		at := fmt.Sprintf("heat.zones[%d] (%s)", i, z.Name)
+		if r := z.Room; r != nil {
+			if !heatKey.MatchString(r.Sensor) {
+				return fmt.Errorf("%s: room.sensor must be \"<driver>/<metric>\"", at)
+			}
+			if !(r.MinC >= 5 && r.MinC <= 30) {
+				return fmt.Errorf("%s: room.min_c must be 5 to 30", at)
+			}
+		}
+		if !(z.SharedGainKPerH >= 0 && z.SharedGainKPerH <= 3) {
+			return fmt.Errorf("%s: shared_gain_k_per_h must be 0 to 3", at)
 		}
 	}
 	if h.Write {

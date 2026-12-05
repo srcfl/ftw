@@ -4,12 +4,12 @@
 //
 // It is shadow first. With heat.write off, the default, it plans every slot,
 // shows the plan and what it would save, and writes nothing. With it on, a
-// zone is written only when all of these hold: its twin is trusted, its
-// control is declared as a space heat setpoint or curve offset, the value is
-// one declared step from the device's default unless the device keeps a hold
-// of its own, the plans of every zone together pass the owner's least
-// saving, and no one else holds the driver. Anything else
-// hands the device back to its own default, so a fault ends in the device
+// zone is written only when all of these hold: the candidate twin is trusted
+// and has checked the plan, its control is declared as a space heat setpoint
+// or curve offset, the value is one declared step from the device's default
+// unless the device keeps a hold of its own, the plans of every zone together
+// pass the owner's least saving, and no one else holds the driver. Anything
+// else hands the device back to its own default, so a fault ends in the device
 // running itself.
 package heatrun
 
@@ -122,6 +122,13 @@ type ZonePlan struct {
 	Cost        float64  `json:"cost"`
 	Baseline    float64  `json:"baseline_cost"`
 	ExcursionKh float64  `json:"band_excursion_kh"`
+	// RoomC is the room the zone heats, when it has a least temperature.
+	RoomC *float64 `json:"room_c,omitempty"`
+	// Checked is true when the candidate twin judged the plan. MarginK is
+	// what it added to the limit, ShortfallK what it still foresees below.
+	Checked    bool    `json:"checked"`
+	MarginK    float64 `json:"check_margin_k,omitempty"`
+	ShortfallK float64 `json:"check_shortfall_k,omitempty"`
 	// Write is what was done with the control this tick.
 	Write string `json:"write"`
 	// Written is true while Core holds the zone's control and writes the
@@ -173,6 +180,8 @@ type Service struct {
 	changed  []func()        // told after a plan, and when a written zone goes back
 
 	tracks       map[string]*slotTrack // by zone: the slot in progress
+	simTemp      map[string]float64    // by zone: closed-loop virtual plan temp in shadow
+	simBaseTemp  map[string]float64    // by zone: closed-loop virtual baseline temp in shadow
 	shadowFailed bool
 
 	cancel context.CancelFunc
@@ -392,7 +401,8 @@ func (s *Service) tickLocked(ctx context.Context) {
 			zones[i] = zp
 			continue
 		}
-		plan, err := heatplan.Propose(*req)
+		loss := sharedGain(zc, price)
+		plan, err := propose(req, twins[zc.Sensor].Candidate.Forecast, start, loss, &zp)
 		if err != nil {
 			zp.Reason = err.Error()
 			zones[i] = zp
@@ -553,6 +563,13 @@ func (s *Service) request(zc config.HeatZone, twins map[string]thermaltwin.ZoneS
 	}
 	zp.Twin = string(twin.Status)
 	p := twin.Params
+	// Prefer the bounded, Huber-clean candidate params for hydronic zones or
+	// whenever the unconstrained baseline twin has no physical model yet.
+	cp := twin.Candidate.Params
+	if cp.TauH != nil && cp.CapacityKWhPerK != nil &&
+		(twin.Candidate.Emitter == thermaltwin.EmitterHydronic || p.TauH == nil || p.CapacityKWhPerK == nil) {
+		p = cp
+	}
 	if p.TauH == nil || p.CapacityKWhPerK == nil {
 		return nil, errors.New("the twin has no physical model yet")
 	}
@@ -615,6 +632,20 @@ func (s *Service) request(zc config.HeatZone, twins map[string]thermaltwin.ZoneS
 			}
 		}
 		z = zc.PeakRelief.Apply(z, price, SlotH)
+	}
+
+	// Last, so that neither the day's price nor a peak moves the zone past
+	// what keeps the room warm.
+	if z, err = s.guardRoom(zc, z, now, zp); err != nil {
+		return nil, err
+	}
+	for k, kPerH := range sharedGain(zc, price) {
+		if kPerH > 0 {
+			if z.DisturbanceK == nil {
+				z.DisturbanceK = make([]float64, n)
+			}
+			z.DisturbanceK[k] -= kPerH * SlotH
+		}
 	}
 
 	act, neutral, err := s.actuator(zc)
@@ -743,8 +774,12 @@ func (s *Service) write(ctx context.Context, cfg *config.Heat, zc config.HeatZon
 	switch {
 	case !zp.Planned || zp.Value == nil:
 		return decline("not planned")
-	case twins[zc.Sensor].Status != thermaltwin.StatusTrusted:
+	case twins[zc.Sensor].Candidate.Status != thermaltwin.StatusTrusted:
 		return decline("twin not trusted")
+	case !zp.Checked:
+		return decline("plan not checked against the trusted twin")
+	case zp.ShortfallK > checkSlackK:
+		return decline("the trusted twin foresees a limit passed")
 	case !gateOpen:
 		return decline("below the least saving")
 	case s.in.SiteFresh == nil || !s.in.SiteFresh():

@@ -77,8 +77,17 @@ func (h *heatHouse) service() *heatrun.Service {
 	return heatrun.New(heatrun.Inputs{
 		Config: func() *config.Heat { h.mu.Lock(); defer h.mu.Unlock(); return h.cfg },
 		Twins: func() []thermaltwin.ZoneStatus {
+			// A write needs the candidate twin trusted and checking the plan,
+			// so the house has one that agrees with it: the same time
+			// constant and capacity, no lagged effect.
+			lag := thermaltwin.NewLagged("wiser_7/room_temp_c")
+			lag.Theta[0], lag.Theta[1], lag.Theta[2] = 0.1, 2.5, 0
+			lag.History = make([]float64, 6)
+			score := thermaltwin.LaggedScore{Evaluations: 100, MAEK: 0.1, TwinMAEK: 0.4, PersistenceMAEK: 0.8}
+			lag.All, lag.AfterOff = score, score
 			return []thermaltwin.ZoneStatus{{Zone: thermaltwin.Zone{Key: "wiser_7/floor_temp_c"}, Status: thermaltwin.StatusTrusted,
-				Params: thermaltwin.Params{TauH: fp(10), CapacityKWhPerK: fp(0.4)}}}
+				Candidate: thermaltwin.CandidateStatus{Status: thermaltwin.StatusTrusted, Forecast: lag.Forecast(h.clock().Truncate(thermaltwin.Window))},
+				Params:    thermaltwin.Params{TauH: fp(10), CapacityKWhPerK: fp(0.4)}}}
 		},
 		Latest: func(_, metric string) (float64, time.Time, bool) {
 			switch metric {

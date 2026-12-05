@@ -425,3 +425,35 @@ func TestPeakReliefLetsThePlanSitLowerThroughAPeak(t *testing.T) {
 		t.Errorf("heat cost %.0f with the rule, %.0f without: nothing was saved", relieved.Cost, plain.Cost)
 	}
 }
+
+func TestPeakReliefNoTimeCapUsesBandAndCheapestQuarters(t *testing.T) {
+	// Six-hour peak (15..21) where 17..18 is a cheaper dip inside the peak (320 vs 500),
+	// plus free/zero-price hours overnight.
+	price := hours(day, func(h float64) float64 {
+		switch {
+		case between(h, 0, 6):
+			return 0 // free electricity: never a peak
+		case between(h, 17, 18):
+			return 320
+		case between(h, 15, 21):
+			return 500
+		default:
+			return 80
+		}
+	})
+	rule := PeakRelief{MinPrice: 200, Factor: 3, WindowH: 12, NoTimeCap: true}
+	if err := rule.Validate(); err != nil {
+		t.Fatalf("NoTimeCap rule refused: %v", err)
+	}
+	if got := relievedHours(rule, price); got != 6 {
+		t.Errorf("NoTimeCap relieved %v h of a 6 h peak, want 6", got)
+	}
+	// Even with MinPrice=-50, zero/negative-price slots must not be marked as peaks.
+	negRule := PeakRelief{MinPrice: -50, Factor: 3, WindowH: 12, NoTimeCap: true}
+	slots := negRule.Slots(price, slotH)
+	for k := 0; k < 24; k++ {
+		if slots[k] {
+			t.Errorf("free slot %d (price %.0f) was marked as a peak", k, price[k])
+		}
+	}
+}

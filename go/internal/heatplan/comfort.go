@@ -227,12 +227,16 @@ type PeakRelief struct {
 	Factor float64 `yaml:"factor" json:"factor"`
 	// WindowH is how far ahead the lowest price is looked for, in hours.
 	WindowH float64 `yaml:"window_h" json:"window_h"`
-	// MaxHours is the longest relief in one peak.
-	MaxHours float64 `yaml:"max_hours" json:"max_hours"`
+	// MaxHours is the longest relief in one peak. Zero with NoTimeCap=false
+	// turns PeakRelief off; with NoTimeCap=true the zone's MinC band governs
+	// the peak duration instead of a fixed clock cap, letting the planner buy
+	// the cheapest quarters inside a long peak whenever the floor nears MinC.
+	MaxHours  float64 `yaml:"max_hours,omitempty" json:"max_hours,omitempty"`
+	NoTimeCap bool    `yaml:"no_time_cap,omitempty" json:"no_time_cap,omitempty"`
 }
 
 // Enabled reports whether the rule relieves anything.
-func (r PeakRelief) Enabled() bool { return r.MaxHours > 0 }
+func (r PeakRelief) Enabled() bool { return r.MaxHours > 0 || r.NoTimeCap }
 
 // Validate refuses a rule that cannot be read one way. A rule that is off
 // needs no other number.
@@ -240,7 +244,7 @@ func (r PeakRelief) Validate() error {
 	if !finite(r.MinPrice, r.Factor, r.WindowH, r.MaxHours) || r.MaxHours < 0 {
 		return errors.New("heatplan: peak relief must be finite, and its longest relief not negative")
 	}
-	if r.MaxHours == 0 {
+	if !r.Enabled() {
 		return nil
 	}
 	if r.MaxHours > 24 || !(r.Factor > 1) || !(r.WindowH > 0) || r.WindowH > 48 {
@@ -263,13 +267,13 @@ func (r PeakRelief) Slots(price []float64, slotH float64) []bool {
 	}
 	window := int(math.Ceil(r.WindowH/slotH - 1e-9))
 	keep := int(math.Floor(r.MaxHours/slotH + 1e-9))
-	if window < 1 || keep < 1 {
+	if window < 1 || (!r.NoTimeCap && keep < 1) {
 		return out
 	}
 	n := len(price)
 	peak := make([]bool, n)
 	for k, p := range price {
-		if p < r.MinPrice {
+		if p < r.MinPrice || p <= 0 {
 			continue
 		}
 		end := min(n, k+window)
@@ -287,6 +291,13 @@ func (r PeakRelief) Slots(price []float64, slotH float64) []bool {
 		j := k
 		for j < n && peak[j] {
 			j++
+		}
+		if r.NoTimeCap {
+			for i := k; i < j; i++ {
+				out[i] = true
+			}
+			k = j
+			continue
 		}
 		// The dearest slots of the stretch; the earlier one wins a tie.
 		idx := make([]int, 0, j-k)
