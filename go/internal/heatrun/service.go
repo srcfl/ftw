@@ -123,8 +123,13 @@ type ZonePlan struct {
 	Baseline    float64  `json:"baseline_cost"`
 	ExcursionKh float64  `json:"band_excursion_kh"`
 	// Write is what was done with the control this tick.
-	Write string          `json:"write"`
-	Slots []heatplan.Slot `json:"slots,omitempty"`
+	Write string `json:"write"`
+	// Written is true while Core holds the zone's control and writes the
+	// plan to it. False, the plan is shadow and the device runs itself.
+	Written bool `json:"written"`
+	// Strategy is what a slot's value is: a setpoint or a curve offset.
+	Strategy string          `json:"strategy,omitempty"`
+	Slots    []heatplan.Slot `json:"slots,omitempty"`
 }
 
 // Snapshot is the last tick.
@@ -136,6 +141,11 @@ type Snapshot struct {
 	Zones   []ZonePlan `json:"zones"`
 	// Prices is the horizon's price per slot, from At.
 	Prices []float64 `json:"prices,omitempty"`
+}
+
+// SlotStart is when slot k of every zone's plan starts.
+func (s Snapshot) SlotStart(k int) time.Time {
+	return s.At.Truncate(slot).Add(time.Duration(k) * slot)
 }
 
 type held struct {
@@ -160,6 +170,7 @@ type Service struct {
 	last     Snapshot
 	gateOpen bool
 	held     map[string]held // by driver: what this service holds
+	changed  []func()        // told after a plan, and when a written zone goes back
 
 	tracks       map[string]*slotTrack // by zone: the slot in progress
 	shadowFailed bool
@@ -209,7 +220,16 @@ func (s *Service) Start(ctx context.Context) {
 // values change only at Tick.
 func (s *Service) Refresh(ctx context.Context) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.refreshLocked(ctx)
+	moved := s.dropReleasedLocked()
+	changed := s.changed
+	s.mu.Unlock()
+	if moved {
+		tell(changed)
+	}
+}
+
+func (s *Service) refreshLocked(ctx context.Context) {
 	now := s.in.Now()
 	s.sampleLocked(now)
 	if s.in.Writer == nil {
@@ -293,10 +313,49 @@ func (s *Service) Snapshot() Snapshot {
 	return out
 }
 
+// OnPlanChange adds fn to those told after each plan and whenever a zone
+// whose control Core held goes back to its device. fn runs without the
+// service lock and must not block.
+func (s *Service) OnPlanChange(fn func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.changed = append(s.changed, fn)
+}
+
+func tell(fns []func()) {
+	for _, fn := range fns {
+		fn()
+	}
+}
+
+// dropReleasedLocked marks each zone of the last plan whose control Core no
+// longer holds as not written, and says whether there was one.
+func (s *Service) dropReleasedLocked() bool {
+	moved := false
+	for i, z := range s.last.Zones {
+		if !z.Written {
+			continue
+		}
+		driver, control := splitKey(z.Control)
+		if h, ok := s.held[driver]; ok && h.control == control && !h.releasing {
+			continue
+		}
+		s.last.Zones[i].Written = false
+		moved = true
+	}
+	return moved
+}
+
 // Tick plans every zone once and writes what may be written.
 func (s *Service) Tick(ctx context.Context) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.tickLocked(ctx)
+	changed := s.changed
+	s.mu.Unlock()
+	tell(changed)
+}
+
+func (s *Service) tickLocked(ctx context.Context) {
 	now := s.in.Now()
 	var cfg *config.Heat
 	if s.in.Config != nil {
@@ -341,6 +400,7 @@ func (s *Service) Tick(ctx context.Context) {
 		}
 		reqs[i] = req
 		zp.Planned = true
+		zp.Strategy = string(req.Actuator.Strategy)
 		zp.Saving, zp.Cost, zp.Baseline, zp.ExcursionKh = plan.Saving(), plan.Cost, plan.BaselineCost, plan.BandExcursionKh
 		zp.Slots = plan.Slots
 		if len(plan.Slots) > 0 {
@@ -716,9 +776,11 @@ func (s *Service) write(ctx context.Context, cfg *config.Heat, zc config.HeatZon
 		minInterval = time.Duration(*decl.Thermal.MinIntervalS) * time.Second
 	}
 	if mine && !ours.releasing && ours.value != value && now.Sub(ours.changedAt) < minInterval {
+		zp.Written = true
 		return fmt.Sprintf("held %.1f: the control may change again in %s", ours.value, (minInterval - now.Sub(ours.changedAt)).Round(time.Minute)), ""
 	}
 	if mine && !ours.releasing && ours.value == value && time.UnixMilli(ours.expiresMs).Sub(now) > 3*refreshEvery {
+		zp.Written = true
 		return fmt.Sprintf("holding %.1f", value), ""
 	}
 	exp, err := s.in.Writer.Hold(ctx, driver, control, value, hold)
@@ -732,6 +794,7 @@ func (s *Service) write(ctx context.Context, cfg *config.Heat, zc config.HeatZon
 		changed = ours.changedAt
 	}
 	s.held[driver] = held{control: control, value: value, expiresMs: exp, changedAt: changed, hold: hold}
+	zp.Written = true
 	return fmt.Sprintf("wrote %.1f", value), ""
 }
 

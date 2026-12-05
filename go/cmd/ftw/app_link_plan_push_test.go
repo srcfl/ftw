@@ -157,6 +157,12 @@ func streamingSession(t *testing.T, chargers appproto.PlanChargers, feed *apppro
 	if err != nil {
 		t.Fatal(err)
 	}
+	return subscribed(t, h, sent)
+}
+
+// subscribed has the phone say hello and subscribe on its session.
+func subscribed(t *testing.T, h *appproto.Handler, sent *sentFrames) pushedSession {
+	t.Helper()
 	t.Cleanup(h.Close)
 	for _, msg := range []struct {
 		t string

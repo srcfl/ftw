@@ -70,6 +70,9 @@ type Config struct {
 	// a box that pushes it only after a command.
 	PlanChargers PlanChargers
 	PlanFeed     *PlanFeed
+	// PlanHeat puts each heat zone's plan on the plan, or nil on a box that
+	// plans no heat.
+	PlanHeat PlanHeat
 
 	// Caller is whose session this is. Required: a session always belongs to
 	// one enrolled device, and a handler that does not know which one cannot
@@ -1312,6 +1315,9 @@ func (h *Handler) readPlan() Plan {
 		if h.cfg.PlanChargers != nil {
 			body.Chargers = h.cfg.PlanChargers.PlanChargers(h.cfg.Clock.Now())
 		}
+		if h.cfg.PlanHeat != nil {
+			body.Heat = h.cfg.PlanHeat.PlanHeat(h.cfg.Clock.Now())
+		}
 		if attempt == 3 || h.cfg.Plans.Latest() == plan {
 			return body
 		}
@@ -1336,6 +1342,15 @@ func (h *Handler) writePlan(id *uint32, skipSame bool) error {
 			}
 		}
 	}
+	if h.isAgent() && len(body.Heat) > 0 {
+		// A zone's name is the owner's word for a room; an agent gets an
+		// opaque id instead, as for a charger.
+		body.Heat = slices.Clone(body.Heat)
+		for i := range body.Heat {
+			body.Heat[i].ID = h.agentHeatZoneID(body.Heat[i].ID)
+			body.Heat[i].Name = ""
+		}
+	}
 	same := body
 	same.UptimeMs = 0
 	raw, err := Marshal(same)
@@ -1350,8 +1365,9 @@ func (h *Handler) writePlan(id *uint32, skipSame bool) error {
 	// The optimizer plans further than the wire carries: 193 fifteen-minute
 	// slots encode to ~17 kB and the largest bulk bucket is 16 kB. Send the
 	// nearest slots that fit and drop the far tail — the app shows twelve
-	// hours, and slots two days out are a guess about a guess. Then the far
-	// windows of each charger, for the same reason. What must never happen is
+	// hours, and slots two days out are a guess about a guess. Each heat
+	// zone's far slots go with them. Then the far windows of each charger,
+	// for the same reason. What must never happen is
 	// the alternative: an encode error here used to kill the whole session,
 	// which the app experienced as "the box hangs up whenever I open the
 	// plan".
@@ -1374,11 +1390,28 @@ func (h *Handler) writePlan(id *uint32, skipSame bool) error {
 		switch {
 		case len(body.Slots) > 1:
 			body.Slots = body.Slots[:len(body.Slots)*3/4]
+			trimHeat(body.Heat)
 		case trimWindows(body.Chargers):
+		case trimHeat(body.Heat):
 		default:
 			return fmt.Errorf("appproto: a plan of one slot and one window per charger does not fit any bulk bucket")
 		}
 	}
+}
+
+// trimHeat drops the far quarter of each heat zone's slots, keeping the
+// next one, and reports whether anything went.
+func trimHeat(zones []PlanHeatZone) bool {
+	trimmed := false
+	for i := range zones {
+		if n := min(len(zones[i].Values), len(zones[i].ElecWh)); n > 1 {
+			keep := max(1, n*3/4)
+			zones[i].Values = zones[i].Values[:keep]
+			zones[i].ElecWh = zones[i].ElecWh[:keep]
+			trimmed = true
+		}
+	}
+	return trimmed
 }
 
 // trimWindows drops the far quarter of each charger's windows, keeping the

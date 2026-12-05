@@ -588,3 +588,62 @@ func TestWritableChecksTheDeclarationAgain(t *testing.T) {
 		}
 	}
 }
+
+// A client is told whether Core writes a zone's plan, and is told again
+// whenever that changes: after each plan, and when a hold Core kept goes
+// back to the device between plans. A shadow plan never reads as written.
+func TestAClientHearsWhetherTheZoneIsWritten(t *testing.T) {
+	h := newHouse()
+	h.now = time.Date(2026, 11, 17, 15, 0, 0, 0, time.Local)
+	h.floor = 22
+	h.cfg.Write = false
+	s := h.service()
+	var told int
+	s.OnPlanChange(func() { told++ })
+
+	s.Tick(context.Background())
+	z := s.Snapshot().Zones[0]
+	if told != 1 || z.Written || z.Strategy != string(thermal.InfluenceSetpoint) {
+		t.Fatalf("shadow: told %d, written %v, strategy %q", told, z.Written, z.Strategy)
+	}
+
+	// The owner turns writing on, and the same quarter is planned again.
+	h.cfg.Write = true
+	s.Tick(context.Background())
+	if z := s.Snapshot().Zones[0]; told != 2 || !z.Written || len(h.w.sent) != 1 {
+		t.Fatalf("written: told %d, %q, written %v, sent %v", told, z.Write, z.Written, h.w.sent)
+	}
+
+	// A refresh that keeps the hold says nothing.
+	h.now = h.now.Add(refreshEvery)
+	s.Refresh(context.Background())
+	if told != 2 || !s.Snapshot().Zones[0].Written {
+		t.Fatalf("a kept hold: told %d, written %v", told, s.Snapshot().Zones[0].Written)
+	}
+
+	// The meter goes stale between plans: the device goes back at once, and
+	// so does the word.
+	h.meterStale = true
+	h.now = h.now.Add(refreshEvery)
+	s.Refresh(context.Background())
+	if z := s.Snapshot().Zones[0]; told != 3 || z.Written || len(h.w.released) != 1 {
+		t.Fatalf("handed back: told %d, written %v, released %v", told, z.Written, h.w.released)
+	}
+}
+
+// Slot k of every zone's plan starts k quarters after the quarter the plan
+// was made in.
+func TestSlotStartCountsFromThePlansQuarter(t *testing.T) {
+	h := newHouse()
+	h.now = time.Date(2026, 11, 17, 15, 7, 30, 0, time.Local)
+	h.cfg.Write = false
+	s := h.service()
+	s.Tick(context.Background())
+	snap := s.Snapshot()
+	if got, want := snap.SlotStart(0), time.Date(2026, 11, 17, 15, 0, 0, 0, time.Local); !got.Equal(want) {
+		t.Fatalf("slot 0 at %v, want %v", got, want)
+	}
+	if got := snap.SlotStart(3).Sub(snap.SlotStart(0)); got != 3*slot {
+		t.Fatalf("slot 3 is %v after slot 0", got)
+	}
+}
