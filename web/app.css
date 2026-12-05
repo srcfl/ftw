@@ -54,10 +54,6 @@ body.ftw-app .view-heading h2 {
   font-size: clamp(20px, 2.4vw, 28px);
   letter-spacing: -0.025em;
 }
-body.ftw-app .view-heading > p:last-child {
-  max-width: 62ch;
-  color: var(--fg-dim);
-}
 body.ftw-app .view-kicker {
   color: var(--accent-e);
   font-family: var(--mono);
@@ -94,8 +90,7 @@ body.ftw-app > header {
    (minus the side pads on main), giving the same alignment without
    explicit margin math. */
 body.ftw-app > header .header-logo {
-  height: 30px;
-  border-radius: 6px;
+  height: 29px;
 }
 body.ftw-app .app-tabs {
   gap: 4px;
@@ -259,10 +254,6 @@ body.ftw-app .overview-heading p {
 body.ftw-app .overview-heading h2 {
   margin-top: 3px;
 }
-body.ftw-app .overview-heading > div:first-child > p:last-child {
-  max-width: 62ch;
-  color: var(--fg-dim);
-}
 
 /* Direct child of the 12-column Overview grid: span the row or the
    card occupies one column and the copy wraps a word per line. */
@@ -410,6 +401,15 @@ body.ftw-app .car-tile-foot {
   gap: 10px;
   margin-top: 4px;
 }
+body.ftw-app .car-tile-facts {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+body.ftw-app .car-tile-facts .car-tile-open {
+  flex: none;
+}
 body.ftw-app .car-tile-open {
   padding: 0.3rem 0;
   border: 0;
@@ -440,9 +440,116 @@ body.ftw-app .overview-health-dot {
 body.ftw-app .overview-health.is-connected {
   color: var(--fg-dim);
 }
+/* Light means live: the box answers, but a device does not, so the dot is
+   a ring and never green. */
 body.ftw-app .overview-health.is-connected .overview-health-dot {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--fg-muted);
+}
+body.ftw-app .overview-health.is-live .overview-health-dot {
   background: var(--live);
   box-shadow: 0 0 0 3px color-mix(in oklch, var(--live) 14%, transparent);
+}
+body.ftw-app #overview-quiet {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 16px;
+  padding: 14px 16px;
+  border-color: color-mix(in oklch, var(--alarm) 45%, var(--line));
+}
+/* The one-time research question: full row, two answers of equal weight. */
+body.ftw-app #research-ask {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 8px;
+  padding: 14px 16px;
+}
+body.ftw-app #research-ask[hidden] {
+  display: none !important;
+}
+body.ftw-app #research-ask h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+body.ftw-app #research-ask p {
+  margin: 0;
+  font-size: 0.9rem;
+}
+body.ftw-app #research-ask .research-ask-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+body.ftw-app #research-ask .research-ask-answer {
+  min-width: 7rem;
+  margin-top: 0;
+  border-color: var(--fg-dim);
+  color: var(--fg);
+  font-size: 0.85rem;
+}
+body.ftw-app #research-ask .research-ask-answer:hover:not(:disabled) {
+  border-color: var(--fg);
+}
+body.ftw-app #research-ask a {
+  color: var(--accent-e);
+  font-size: 0.85rem;
+}
+body.ftw-app #research-ask .research-ask-error {
+  color: var(--alarm);
+}
+body.ftw-app #overview-quiet[hidden] {
+  display: none !important;
+}
+body.ftw-app #overview-quiet ul {
+  flex: 1 1 18rem;
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.9rem;
+}
+body.ftw-app #overview-quiet li::before {
+  content: "▲ ";
+  color: var(--alarm);
+}
+body.ftw-app #overview-quiet small {
+  display: block;
+  margin-top: 2px;
+  color: var(--fg-muted);
+  font-family: var(--mono);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+body.ftw-app .overview-price-note {
+  margin: 10px 0 0;
+  font-size: 0.8rem;
+}
+body.ftw-app .overview-price-note[hidden] {
+  display: none;
+}
+body.ftw-app .overview-price-note button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fg-dim);
+  font: inherit;
+  text-align: left;
+  text-decoration: underline;
+  cursor: pointer;
+}
+body.ftw-app #overview-quiet button {
+  padding: 0.3rem 0;
+  border: 0;
+  background: none;
+  color: var(--accent-e);
+  font: inherit;
+  font-size: 0.9rem;
+  text-decoration: underline;
+  cursor: pointer;
 }
 body.ftw-app .section-kicker {
   margin: 0 0 3px;
@@ -683,6 +790,8 @@ body.ftw-app .overview-plan-constraint {
   margin-top: 4px;
   color: var(--fg-muted);
 }
+body.ftw-app .overview-plan-constraint:empty,
+body.ftw-app #plan-constraint:empty { display: none; }
 body.ftw-app .overview-detail-link {
   align-self: flex-start;
   margin-top: auto;
@@ -750,6 +859,8 @@ body.ftw-app .val-discharging { color: var(--energy-gives); }
 body.ftw-app .val-neutral     { color: var(--fg); }
 body.ftw-app .val-ev-charging { color: var(--violet); }
 body.ftw-app .val-ev-connected{ color: var(--fg-dim); }
+/* "Unknown" is no reading, not an import or an export: no direction colour. */
+body.ftw-app .is-unknown      { color: var(--fg-muted); }
 
 /* Fuse — own row, one box per phase. */
 body.ftw-app .fuse-row {
@@ -1301,6 +1412,7 @@ body.ftw-app .plan-style-note {
   color: var(--fg-dim);
 }
 body.ftw-app .plan-style-note .btn-link {
+  padding-left: 0;
   font-family: var(--sans);
   font-size: 13px;
 }
@@ -1398,10 +1510,12 @@ body.ftw-app .plan-strategy .strategy-hint {
 /* "Use the plan" is the one action on this card while a manual mode
    drives, so it takes the accent the mode buttons do not — and only the
    width its label needs. */
-body.ftw-app #plan-use-row {
+body.ftw-app #plan-use-row,
+body.ftw-app #plan-restart-row {
   margin-top: 12px;
 }
-body.ftw-app .mode-buttons #plan-use-btn {
+body.ftw-app .mode-buttons #plan-use-btn,
+body.ftw-app .mode-buttons #plan-restart-btn {
   flex: 0 0 auto;
   background: var(--accent-e);
   border: 1px solid var(--accent-e);
@@ -1409,10 +1523,28 @@ body.ftw-app .mode-buttons #plan-use-btn {
   font-weight: 600;
   padding: 8px 16px;
 }
-body.ftw-app .mode-buttons #plan-use-btn:hover {
+body.ftw-app .mode-buttons #plan-use-btn:hover,
+body.ftw-app .mode-buttons #plan-restart-btn:hover {
   background: var(--accent-e);
   color: var(--on-accent);
   opacity: 0.9;
+}
+body.ftw-app .plan-use-status {
+  margin: 8px 0 0;
+  max-width: 70ch;
+  color: var(--fg);
+  font-family: var(--sans);
+  font-size: 13px;
+  line-height: 1.45;
+}
+body.ftw-app .plan-use-status.is-error {
+  color: var(--alarm);
+}
+/* The card hides what does not apply yet (plan-use.js planCardView). Rows
+   here set their own display, which would otherwise win over [hidden]. */
+body.ftw-app .plan-strategy [hidden],
+body.ftw-app .plan-now [hidden] {
+  display: none;
 }
 body.ftw-app .engine-details {
   margin-top: 16px;
@@ -1788,19 +1920,21 @@ body.ftw-app .plan-now-secondary > div {
   flex-direction: column;
   gap: 2px;
 }
+/* One column per shown cell: Expected charge goes without a battery and
+   Planner shows in the Advanced view only. The first cell always shows. */
 body.ftw-app .plan-now-meta {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
   margin: 0;
   border-top: 1px solid var(--line);
 }
 body.ftw-app .plan-now-meta > div {
   min-width: 0;
   padding: 9px 16px 11px;
-  border-right: 1px solid var(--line);
 }
-body.ftw-app .plan-now-meta > div:last-child {
-  border-right: 0;
+body.ftw-app .plan-now-meta > div + div {
+  border-left: 1px solid var(--line);
 }
 body.ftw-app .plan-now-meta dt {
   margin: 0 0 3px;
@@ -1895,43 +2029,11 @@ body.ftw-app .plan-warning-details > pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-body.ftw-app .plan-help {
-  font-family: var(--sans);
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--fg-muted);
-  margin: 6px 0 4px;
-  max-width: 68ch;
-}
 body.ftw-app .plan-actions { gap: 10px; display: flex; align-items: center; }
-
-/* The "why is it doing that?" escape hatch, below the chart because
-   that's where the question forms. Understated: it should be findable
-   when something looks wrong, not compete with the plan itself. */
-body.ftw-app .plan-help-request {
-  margin: 10px 0 2px;
-  padding-top: 10px;
-  border-top: 1px solid var(--border);
-}
-body.ftw-app .plan-help-request button { padding-left: 0; }
-body.ftw-app .plan-help-request button[disabled] {
-  opacity: 0.6;
-  cursor: default;
-  text-decoration: none;
-}
-body.ftw-app .plan-help-request small {
-  display: block;
-  font-family: var(--sans);
-  font-size: 11px;
-  line-height: 1.5;
-  color: var(--fg-muted);
-  margin-top: 2px;
-  max-width: 68ch;
-}
 
 body.ftw-app .more-actions {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
   gap: 12px;
   margin-bottom: 18px;
 }
@@ -1950,6 +2052,7 @@ body.ftw-app .more-action {
   text-decoration: none;
   cursor: pointer;
 }
+body.ftw-app .more-action[disabled] { cursor: default; opacity: 0.7; }
 body.ftw-app .more-action:hover {
   border-color: var(--accent-e);
   background: color-mix(in oklch, var(--ink-raised) 92%, var(--accent-e));
@@ -1960,6 +2063,12 @@ body.ftw-app .more-action > span:last-child {
   gap: 2px;
 }
 body.ftw-app .more-action small { color: var(--fg-dim); }
+body.ftw-app .more-help-title {
+  margin: 6px 0 10px;
+  color: var(--fg-dim);
+  font-size: 0.9rem;
+  font-weight: 600;
+}
 body.ftw-app .more-action-icon {
   display: grid;
   flex: 0 0 36px;
@@ -2290,6 +2399,15 @@ body.ftw-app .drv-version-detail {
   color: var(--fg-muted);
   font-size: 0.75rem;
 }
+/* FTW reads this device but cannot control it. A plain sentence, set apart
+   so it is read before anyone relies on the device. */
+body.ftw-app .read-only-note {
+  border-left: 2px solid var(--accent-e, var(--fg-muted));
+  color: var(--fg);
+  font-size: 0.8rem;
+  margin: 6px 0 10px;
+  padding: 2px 0 2px 8px;
+}
 /* What changed in a version: a quiet link beside the prose, not a button. */
 body.ftw-app .drv-version-changes {
   color: var(--accent-e, var(--fg-muted));
@@ -2384,6 +2502,14 @@ body.ftw-app .drv-catalog-foot {
   font-size: 0.66rem;
   line-height: 1.35;
 }
+/* What the driver says to turn on at the device before FTW can read it. */
+body.ftw-app .drv-catalog-setup,
+body.ftw-app .driver-test-hint {
+  color: var(--fg-dim);
+  font-size: 0.75rem;
+  line-height: 1.4;
+}
+body.ftw-app .driver-test-hint { margin-top: 6px; }
 
 /* The driver editor: its own surface over everything else. A driver is tens of
    kilobytes of Lua, and the settings modal is not the shape for reading it. */
@@ -2701,9 +2827,6 @@ body.ftw-app .diagnose-detail {
     grid-column: 1;
     align-items: start;
   }
-  body.ftw-app .overview-heading > div:first-child > p:last-child {
-    display: none;
-  }
   body.ftw-app .overview-health {
     padding-top: 4px;
   }
@@ -2788,7 +2911,7 @@ body.ftw-app .diagnose-detail {
     padding: 10px 12px;
     position: relative;
   }
-  body.ftw-app > header .header-logo { height: 26px; }
+  body.ftw-app > header .header-logo { height: 25px; }
   body.ftw-app footer {
     width: calc(100% - 24px);
     margin: 10px auto 0;
@@ -2949,15 +3072,15 @@ body.ftw-app .diagnose-detail {
     text-align: left;
   }
   body.ftw-app .plan-now-meta {
+    grid-auto-flow: row;
     grid-template-columns: 1fr;
   }
   body.ftw-app .plan-now-meta > div {
     padding: 9px 12px;
-    border-right: 0;
-    border-bottom: 1px solid var(--line);
   }
-  body.ftw-app .plan-now-meta > div:last-child {
-    border-bottom: 0;
+  body.ftw-app .plan-now-meta > div + div {
+    border-left: 0;
+    border-top: 1px solid var(--line);
   }
   body.ftw-app .plan-actions { align-items: stretch; flex-wrap: wrap; }
   body.ftw-app .more-actions { grid-template-columns: 1fr; }

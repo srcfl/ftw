@@ -331,22 +331,6 @@ func (h *Handler) supportBy(by string) *ErrorBody {
 	return nil
 }
 
-// agentTick ends an agent's session once its grant is gone or has run out,
-// without waiting for its next call.
-func (h *Handler) agentTick() error {
-	_, refusal, end := h.agentGate()
-	if refusal == nil || end == "" {
-		return nil
-	}
-	h.audit("", "session", "", refusal.Code)
-	// Its holds end with it, whatever they had left.
-	h.cfg.Access.EndHolds(h.selfID())
-	_ = h.Terminate(end)
-	return errAgentEnded
-}
-
-var errAgentEnded = errors.New("appproto: the agent's grant ended")
-
 // cmdCaller is liveCaller for a command, with an agent's own checks: the
 // grant, the clock, the allowlist, the rate and the caps. end names why the
 // session must end, or is empty.

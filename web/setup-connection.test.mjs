@@ -4,65 +4,105 @@ import { describe, it } from 'node:test';
 import vm from 'node:vm';
 
 const html = readFileSync(new URL('./setup.html', import.meta.url), 'utf8');
-const source = readFileSync(new URL('./setup.js', import.meta.url), 'utf8');
+// The page loads the shared words and the shared device flow before the
+// guide, so the harness does too.
+const source = ['./driver-control.js', './device-flow.js', './setup.js']
+  .map(file => readFileSync(new URL(file, import.meta.url), 'utf8')).join('\n');
 
 // Run the wizard's real navigation and save handlers. Initial field values
 // come from the HTML so a changed default also changes the posted config.
-function wizard(search = '', zonesFail = false, catalog = []) {
+// replies maps a path to the JSON the box answers with. globals adds to the
+// page's window, such as Home Assistant's flag.
+function wizard(search = '', zonesFail = false, catalog = [], replies = {}, globals = {}) {
   const elements = {}, requests = [];
-  function element(attrs = '') {
+  function element(attrs = '', tag = '') {
     const attr = name => attrs.match(new RegExp('\\b' + name + '="([^"]*)"'))?.[1];
     const handlers = {}, classes = new Set();
-    let markup = '';
-    return {
-      value: attr('value') ?? '', checked: /\bchecked\b/.test(attrs), style: {}, handlers,
-      hidden: /\bhidden\b/.test(attrs), open: false, textContent: '', children: [],
+    let markup = '', id = '', value = attr('value') ?? '';
+    const el = {
+      tag, checked: /\bchecked\b/.test(attrs), style: {}, handlers, dataset: {},
+      hidden: /\bhidden\b/.test(attrs), open: false, textContent: '', children: [], disabled: false,
+      get id() { return id; },
+      set id(v) { id = v; elements[v] = el; },
+      get value() {
+        if (tag === 'select' && value === '' && el.children.length && !el.children.some(c => c.value === '')) return el.children[0].value;
+        return value;
+      },
+      set value(v) { value = String(v); },
+      get options() { return el.children; },
+      get className() { return [...classes].join(' '); },
+      set className(v) { classes.clear(); String(v).split(/\s+/).filter(Boolean).forEach(c => classes.add(c)); },
       classList: { add: c => classes.add(c), remove: c => classes.delete(c), contains: c => classes.has(c) },
       addEventListener(event, fn) { (handlers[event] ??= []).push(fn); },
-      fire(event) { for (const fn of handlers[event] ?? []) fn.call(this); },
-      focus() { this.focused = true; },
-      set innerHTML(value) { markup = value; this.children = []; },
-      get innerHTML() { return markup || this.textContent.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;'); },
-      appendChild(child) { this.children.push(child); if (child.selected || this.children.length === 1) this.value = child.value; },
+      fire(event) { for (const fn of handlers[event] ?? []) fn.call(el); },
+      click() { el.fire('click'); },
+      focus() { el.focused = true; },
+      setAttribute(name, v) { el[name] = v; },
+      set innerHTML(v) { markup = v; el.children = []; if (tag === 'select') value = ''; },
+      get innerHTML() { return markup || el.textContent.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;'); },
+      appendChild(child) {
+        el.children.push(child);
+        if (tag === 'select' && (child.selected || el.children.length === 1)) value = child.value;
+        return child;
+      },
       checkValidity() {
-        if (!this.value) return !/\brequired\b/.test(attrs);
-        const n = Number(this.value), step = attr('step');
+        if (!value) return !/\brequired\b/.test(attrs);
+        const n = Number(value), step = attr('step');
         return Number.isFinite(n) && (attr('min') == null || n >= Number(attr('min'))) &&
           (attr('max') == null || n <= Number(attr('max'))) && (step !== '1' || Number.isInteger(n));
       },
+      // Every text node below this one, as a reader sees it.
+      text() { return [el.textContent, ...el.children.map(c => c.text())].join(' '); },
     };
+    return el;
   }
-  for (const match of html.matchAll(/<([a-z-]+)\b([^>]*\bid="([^"]+)"[^>]*)>/g)) {
-    elements[match[3]] = element(match[2]);
+  for (const match of html.matchAll(/<([a-z][a-z0-9-]*)\b([^>]*\bid="([^"]+)"[^>]*)>/g)) {
+    element(match[2], match[1]).id = match[3];
   }
   for (const match of html.matchAll(/<select\b[^>]*id="([^"]+)"[^>]*>([\s\S]*?)<\/select>/g)) {
-    const options = [...match[2].matchAll(/<option\b([^>]*)>/g)];
-    const selected = options.find(o => /\bselected\b/.test(o[1])) ?? options[0];
-    if (!selected) continue;
-    elements[match[1]].value = selected[1].match(/value="([^"]*)"/)?.[1] ?? '';
+    for (const o of match[2].matchAll(/<option\b([^>]*)>([^<]*)/g)) {
+      const opt = element(o[1], 'option');
+      opt.value = o[1].match(/value="([^"]*)"/)?.[1] ?? '';
+      opt.textContent = o[2];
+      opt.selected = /\bselected\b/.test(o[1]);
+      elements[match[1]].appendChild(opt);
+    }
   }
+  // A reply with __status answers with that HTTP status, as Core's 422 does.
+  const reply = body => {
+    const status = (body && body.__status) || 200;
+    return Promise.resolve({ ok: status < 400, status, json: async () => body });
+  };
   const sandbox = {
     location: { search }, scrollTo() {}, URLSearchParams, setTimeout() {}, console,
     document: {
-      getElementById: id => elements[id], createElement: () => element(),
+      getElementById: id => elements[id] ?? null, createElement: tag => element('', tag),
       querySelectorAll: selector => selector === '.step' ? Object.entries(elements).filter(([id]) => /^step-\d+$/.test(id)).map(([, el]) => el) : [],
     },
     fetch(path, opts) {
       requests.push({ path, opts });
       if (zonesFail && path === '/api/prices/zones') return Promise.reject(new Error('offline'));
-      if (path === '/api/drivers/catalog') return Promise.resolve({ ok: true, json: async () => ({ entries: catalog }) });
-      return Promise.resolve({ ok: true, json: async () => path === '/api/prices/zones' ? { zones: [
-        { country: 'Sweden', code: 'SE3', currency: 'SEK' },
+      if (path === '/api/drivers/catalog') return reply({ entries: catalog });
+      if (path in replies) return reply(typeof replies[path] === 'function' ? replies[path](opts) : replies[path]);
+      return reply(path === '/api/prices/zones' ? { zones: [
+        { country: 'Sweden', code: 'SE3', currency: 'SEK', name: 'SE3 — Stockholm' },
+        { country: 'Sweden', code: 'SE4', currency: 'SEK', name: 'SE4 — Malmö' },
         { country: 'Belgium', code: 'BE', currency: 'EUR' },
-      ] } : {} });
+      ] } : {});
     },
   };
+  Object.assign(sandbox, globals);
   sandbox.window = sandbox;
   vm.runInNewContext(source, sandbox);
+  const posts = path => requests.filter(r => r.opts?.method === 'POST' && r.path === path);
   return { elements, requests, go: sandbox.goStep, save: sandbox.saveConfig, sandbox,
     choose(id, value, event = 'change') { elements[id].value = value; elements[id].fire(event); },
-    posted: () => JSON.parse(requests.find(r => r.opts?.method === 'POST').opts.body),
+    posted: () => JSON.parse(posts('/api/config')[0].opts.body),
+    saved: () => posts('/api/config').length > 0,
+    tests: () => posts('/api/drivers/test').map(r => JSON.parse(r.opts.body)),
     visible: n => elements['step-' + n].classList.contains('visible'),
+    // The catalog card for a driver id, as the owner sees it.
+    card: id => elements['catalog-results'].children.find(c => c.children[0].textContent === catalog.find(e => e.id === id).name),
   };
 }
 const settled = () => new Promise(resolve => setImmediate(resolve));
@@ -75,7 +115,7 @@ describe('setup electricity connection', () => {
     assert.equal(rig.visible(2), true);
     assert.equal(rig.elements['connection-error'].hidden, false);
     rig.save();
-    assert.equal(rig.requests.some(r => r.opts?.method === 'POST'), false);
+    assert.equal(rig.saved(), false);
   });
 
   for (const choice of ['3', '1']) {
@@ -98,7 +138,7 @@ describe('setup electricity connection', () => {
     rig.go(3);
     rig.save();
     assert.equal(rig.visible(2), true);
-    assert.equal(rig.requests.some(r => r.opts?.method === 'POST'), false);
+    assert.equal(rig.saved(), false);
     rig.choose('site-connection', '1');
     rig.go(3);
     assert.equal(rig.visible(3), true);
@@ -110,7 +150,7 @@ describe('setup electricity connection', () => {
       rig.elements['fuse-amps'].value = amps;
       rig.save();
       assert.equal(rig.visible(2), true);
-      assert.equal(rig.requests.some(r => r.opts?.method === 'POST'), false);
+      assert.equal(rig.saved(), false);
     });
   }
 
@@ -124,7 +164,7 @@ describe('setup electricity connection', () => {
     rig.choose('price-country', 'Belgium');
     assert.equal(rig.elements['site-connection'].value, 'custom');
     assert.match(rig.elements['connection-help'].textContent, /240 V/);
-    rig.go(3); rig.go(2); rig.go(8); rig.save();
+    rig.go(3); rig.go(2); rig.go(5); rig.save();
     assert.deepEqual(rig.posted().fuse, { phases: 2, voltage: 240, max_amps: 25 });
     assert.equal(rig.posted().price.currency, 'EUR');
     assert.match(rig.elements['review-content'].innerHTML, /Custom connection.*240 V/);
@@ -148,37 +188,514 @@ describe('setup electricity connection', () => {
     rig.save();
     assert.equal(rig.visible(2), true);
     assert.equal(rig.elements['connection-advanced'].open, true);
-    assert.equal(rig.requests.some(r => r.opts?.method === 'POST'), false);
+    assert.equal(rig.saved(), false);
   });
 
   it('keeps the Swedish fallback usable if the country lookup fails', async () => {
     const rig = wizard('?step=2', true);
     await settled();
     rig.elements['fuse-amps'].value = '16';
+    rig.choose('price-zone', 'SE4');
     rig.save();
-    assert.equal(rig.posted().price.zone, 'SE3');
+    assert.equal(rig.posted().price.zone, 'SE4');
     assert.deepEqual(rig.posted().fuse, { phases: 3, voltage: 230, max_amps: 16 });
   });
 });
 
-describe('setup Zap driver', () => {
-  it('saves PV and battery reads as off, not missing', async () => {
-    const zap = { id: 'zap', filename: 'zap.lua', path: 'drivers/zap.lua', protocols: ['http'],
-      capabilities: ['meter', 'pv', 'battery'], read_only: true, connection_defaults: { host: '' } };
-    const rig = wizard('?step=2', false, [zap]);
-    rig.elements['fuse-amps'].value = '20';
-    rig.go(4);
+describe('setup price area', () => {
+  it('chooses no area for the owner and saves no SE3 they never picked', async () => {
+    const rig = wizard('?step=2');
     await settled();
-    rig.choose('driver-select', '0');
-    rig.sandbox.onDriverSelected();
+    assert.equal(rig.elements['price-zone'].value, '');
+    assert.equal(rig.elements['price-zone-group'].hidden, false, 'Sweden has four areas, so it asks');
+    rig.elements['fuse-amps'].value = '20';
     rig.go(5);
-    rig.elements['drv-name'].value = 'sourceful-zap';
-    rig.elements['drv-ip'].value = 'zap.local';
-    rig.sandbox.saveDriver();
+    assert.match(rig.elements['review-content'].innerHTML, /no price area/);
+    assert.match(rig.elements['review-content'].innerHTML, /No price area\. FTW will not fetch prices/);
     rig.save();
-    const config = rig.posted().drivers[0].config;
-    assert.equal(config.host, 'zap.local');
-    assert.equal(config.read_pv, false);
-    assert.equal(config.read_battery, false);
+    assert.equal(rig.posted().price, undefined, 'a provider without an area would run on SE3');
+  });
+
+  it('asks nothing in a country with one area', async () => {
+    const rig = wizard('?step=2');
+    await settled();
+    rig.choose('price-country', 'Belgium');
+    assert.equal(rig.elements['price-zone'].value, 'BE');
+    assert.equal(rig.elements['price-zone-group'].hidden, true);
+    rig.elements['fuse-amps'].value = '20';
+    rig.go(5);
+    assert.doesNotMatch(rig.elements['review-content'].innerHTML, /No price area/);
+    rig.save();
+    assert.deepEqual(rig.posted().price, { provider: 'sourceful', zone: 'BE', currency: 'EUR' });
+  });
+
+  it('names the chosen area on the review', async () => {
+    const rig = wizard('?step=2');
+    await settled();
+    rig.choose('price-zone', 'SE4');
+    rig.elements['fuse-amps'].value = '20';
+    rig.go(5);
+    assert.match(rig.elements['review-content'].innerHTML, /price area SE4 · Malmö/);
+  });
+});
+
+describe('setup planner on a new box', () => {
+  it('starts planning and does not sell from the battery', () => {
+    const rig = wizard('?step=2');
+    rig.elements['fuse-amps'].value = '20';
+    rig.save();
+    assert.deepEqual(rig.posted().planner, { enabled: true, battery_export: 'not_allowed' });
+  });
+});
+
+// Settings' device flow in the guide: find the driver, give the address,
+// and test the device when it is added.
+const SUNGROW = { id: 'sungrow', name: 'Sungrow SH Hybrid Inverter', manufacturer: 'Sungrow', filename: 'sungrow.lua',
+  path: 'drivers/sungrow.lua', protocols: ['modbus'], capabilities: ['meter', 'pv', 'battery'],
+  connection_defaults: { port: 502, unit_id: 1 }, tested_models: ['SH10RT'],
+  setup_hint: "Turn on Modbus TCP in the inverter's settings." };
+const HUAWEI = { id: 'huawei', name: 'Huawei SUN2000', manufacturer: 'Huawei', filename: 'huawei.lua',
+  path: 'drivers/huawei.lua', protocols: ['modbus'], capabilities: ['meter', 'pv', 'battery'], read_only: true,
+  connection_defaults: { port: 502, unit_id: 1 } };
+const SDM630 = { id: 'sdm630', name: 'Eastron SDM630', manufacturer: 'Eastron', filename: 'sdm630.lua',
+  path: 'drivers/sdm630.lua', protocols: ['modbus'], capabilities: ['meter'], read_only: true };
+const ZAP = { id: 'zap', name: 'Sourceful Zap', manufacturer: 'Sourceful', filename: 'zap.lua', path: 'drivers/zap.lua',
+  protocols: ['http'], capabilities: ['meter', 'pv', 'battery'], read_only: true,
+  connection_defaults: { host: 'zap.local', port: 80 } };
+const EASEE = { id: 'easee_cloud', name: 'Easee Cloud', manufacturer: 'Easee', filename: 'easee_cloud.lua',
+  path: 'drivers/easee_cloud.lua', protocols: ['http'], capabilities: ['ev'], http_hosts: ['api.easee.com'],
+  config_secrets: ['password'] };
+const SOLAREDGE_PV = { id: 'solaredge_pv', name: 'SolarEdge PV', manufacturer: 'SolarEdge', filename: 'solaredge_pv.lua',
+  path: 'drivers/solaredge_pv.lua', protocols: ['modbus'], capabilities: ['pv', 'pv-curtail'], connection_defaults: { port: 502, unit_id: 1 } };
+const CTEK_HYBRID = { id: 'ctek_hybrid', name: 'CTEK Chargestorm (Modbus + MQTT)', manufacturer: 'CTEK', filename: 'ctek_hybrid.lua',
+  path: 'drivers/ctek_hybrid.lua', protocols: ['modbus', 'mqtt'], capabilities: ['ev'], connection_defaults: { port: 502, unit_id: 1 } };
+const CATALOG = [SUNGROW, HUAWEI, SDM630, ZAP, EASEE, SOLAREDGE_PV, CTEK_HYBRID];
+const flush = async () => { for (let i = 0; i < 6; i++) await settled(); };
+const tags = card => card.children.find(c => c.className === 'drv-catalog-tags').children.map(t => t.textContent);
+
+async function devicesStep(replies = {}) {
+  const rig = wizard('?step=2', false, CATALOG, replies);
+  await settled();
+  rig.elements['fuse-amps'].value = '20';
+  rig.choose('price-zone', 'SE3');
+  rig.go(3);
+  await flush();
+  return rig;
+}
+
+describe('setup devices — one flow with Settings', () => {
+  it('lists the catalog as cards, with the setup hint and reads only', async () => {
+    const rig = await devicesStep();
+    assert.equal(rig.visible(3), true);
+    assert.match(rig.card('sungrow').text(), /Turn on Modbus TCP in the inverter's settings\./);
+    assert.ok(!tags(rig.card('sungrow')).includes('reads only'), 'unstated read_only is unknown: say nothing');
+    assert.ok(tags(rig.card('huawei')).includes('reads only'), 'a read-only hybrid says so');
+    assert.ok(!tags(rig.card('sdm630')).includes('reads only'), 'a meter is only ever read');
+    rig.choose('catalog-search', 'SH10RT', 'input');
+    assert.deepEqual(rig.elements['catalog-results'].children.map(c => c.children[0].textContent), ['Sungrow SH Hybrid Inverter']);
+  });
+
+  it('asks only the address; the driver knows the port and Unit ID', async () => {
+    const rig = await devicesStep();
+    rig.card('sungrow').click();
+    assert.equal(rig.elements['device-form'].hidden, false);
+    assert.equal(rig.elements['device-hint'].textContent, "Turn on Modbus TCP in the inverter's settings.");
+    assert.equal(rig.elements['dev-port'].value, '502');
+    assert.equal(rig.elements['dev-unit'].value, '1');
+    assert.equal(rig.elements['dev-site-meter'].checked, true, 'the first meter measures the home');
+    rig.sandbox.addDevice();
+    assert.match(rig.elements['device-test'].textContent, /Enter the device address/);
+    assert.equal(rig.tests().length, 0);
+  });
+
+  it('adds a device only after its test reads it', async () => {
+    const rig = await devicesStep({ '/api/drivers/test': { ok: true, readings: [
+      { type: 'meter', smoothed_w: 1200 }, { type: 'pv', smoothed_w: 3400 }, { type: 'battery', smoothed_w: -500, soc: 0.52 }] } });
+    rig.card('sungrow').click();
+    rig.elements['dev-host'].value = '192.168.1.20';
+    rig.elements['dev-battery'].value = '9.6';
+    rig.sandbox.addDevice();
+    assert.match(rig.elements['device-test'].innerHTML, /Testing the connection/);
+    await flush();
+    const tested = rig.tests()[0];
+    assert.deepEqual(tested.capabilities, { modbus: { host: '192.168.1.20', port: 502, unit_id: 1 } });
+    assert.equal(tested.lua, 'drivers/sungrow.lua');
+    assert.equal(rig.elements['device-form'].hidden, true);
+    assert.match(rig.elements['device-list'].text(), /Connected · grid 1\.2 kW in · solar 3\.4 kW · battery 52 %/);
+    rig.go(4); rig.go(5);
+    assert.match(rig.elements['review-content'].innerHTML, /Connected/);
+    rig.save();
+    const [driver] = rig.posted().drivers;
+    assert.deepEqual(driver, { name: 'sungrow', lua: 'drivers/sungrow.lua', is_site_meter: true, battery_capacity_wh: 9600,
+      capabilities: { modbus: { host: '192.168.1.20', port: 502, unit_id: 1 } } });
+  });
+
+  it('tests a Modbus and MQTT charger at the one address it was given', async () => {
+    const rig = await devicesStep({ '/api/drivers/test': { ok: true, readings: [] } });
+    rig.card('ctek_hybrid').click();
+    assert.equal(rig.elements['dev-port'].value, '502');
+    rig.elements['dev-host'].value = '192.168.1.190';
+    rig.sandbox.addDevice();
+    await flush();
+    const both = { mqtt: { host: '192.168.1.190', port: 1883 }, modbus: { host: '192.168.1.190', port: 502, unit_id: 1 } };
+    assert.deepEqual(rig.tests()[0].capabilities, both, 'the test reaches the broker on the charger');
+    assert.match(rig.elements['device-list'].text(), /CTEK|ctek/);
+  });
+
+  it('keeps a device that does not answer out, with the hint, until Add anyway', async () => {
+    const rig = await devicesStep({ '/api/drivers/test': { ok: false, error: 'dial tcp 192.168.1.20:503: connect: connection refused' } });
+    rig.card('sungrow').click();
+    rig.elements['dev-host'].value = '192.168.1.20';
+    rig.elements['dev-port'].value = '503';
+    rig.sandbox.addDevice();
+    await flush();
+    assert.equal(rig.tests()[0].capabilities.modbus.port, 503);
+    const box = rig.elements['device-test'];
+    assert.equal(box.hidden, false);
+    assert.match(box.text(), /FTW could not read this device/);
+    assert.match(box.text(), /Turn on Modbus TCP in the inverter's settings\./);
+    assert.match(box.text(), /connection refused/);
+    assert.equal(rig.elements['device-add'].textContent, 'Test again');
+    assert.equal(rig.elements['device-add-anyway'].hidden, false);
+    assert.equal(rig.elements['device-list'].children.length, 0, 'a failed device is not saved');
+    rig.sandbox.addDeviceAnyway();
+    assert.match(rig.elements['device-list'].text(), /Not tested: it did not answer/);
+    rig.save();
+    assert.equal(rig.posted().drivers[0].capabilities.modbus.port, 503);
+  });
+
+  it('uses what the scan found: the driver, the address and its port', async () => {
+    const rig = await devicesStep({ '/api/scan?fingerprint=1': [
+      { ip: '192.168.1.30', port: 1502, protocol: 'modbus', hostname: 'sungrow.local', matches: [{ driver: 'sungrow.lua', name: 'Sungrow SH10RT' }] }] });
+    rig.sandbox.startScan();
+    await flush();
+    const row = rig.elements['scan-results'].children[0];
+    assert.match(row.text(), /Sungrow SH10RT · sungrow\.local:1502/);
+    row.children[1].click();
+    assert.equal(rig.elements['device-title'].textContent, 'Sungrow SH Hybrid Inverter');
+    assert.equal(rig.elements['dev-host'].value, 'sungrow.local', 'a .local name follows the device');
+    assert.equal(rig.elements['dev-port'].value, '1502');
+    assert.match(rig.elements['dev-host-hint'].textContent, /finds this device by name/);
+  });
+
+  it('says the fixed-address tip in one calm line', async () => {
+    const rig = await devicesStep();
+    rig.card('sungrow').click();
+    rig.choose('dev-host', '192.168.1.20', 'input');
+    assert.equal(rig.elements['dev-host-hint'].textContent, 'Tip: give this device a fixed address in your router.');
+  });
+
+  it('saves Zap PV and battery reads as off, not missing', async () => {
+    const rig = await devicesStep({ '/api/drivers/test': { ok: true, readings: [{ type: 'meter', smoothed_w: 300 }] } });
+    rig.card('zap').click();
+    assert.equal(rig.elements['dev-host'].value, 'zap.local');
+    assert.ok(!rig.elements['dev-battery'], 'a read-only gateway offers no battery control');
+    rig.sandbox.addDevice();
+    await flush();
+    rig.save();
+    const zap = rig.posted().drivers[0];
+    assert.deepEqual(zap.config, { host: 'zap.local', read_pv: false, read_battery: false });
+    assert.equal(zap.battery_telemetry_only, true);
+  });
+
+  it('adds a cloud charger as a device: sign in, pick it, test it', async () => {
+    const rig = await devicesStep({
+      '/api/ev/chargers': [{ id: 'EH123456', name: 'Garage' }],
+      '/api/drivers/test': { ok: true, readings: [{ type: 'ev', smoothed_w: 0 }] },
+    });
+    rig.card('easee_cloud').click();
+    assert.ok(!rig.elements['dev-site-meter'], 'a charger is never the site meter');
+    rig.elements['dev-email'].value = 'owner@example.com';
+    rig.elements['dev-password'].value = 'pw';
+    rig.elements['dev-find-chargers'].click();
+    await flush();
+    const ask = rig.requests.find(r => r.path === '/api/ev/chargers');
+    assert.deepEqual(JSON.parse(ask.opts.body), { provider: 'easee', email: 'owner@example.com', password: 'pw' });
+    assert.equal(rig.elements['dev-serial-group'].hidden, false);
+    rig.sandbox.addDevice();
+    await flush();
+    assert.deepEqual(rig.tests()[0].config, { email: 'owner@example.com', password: 'pw', serial: 'EH123456' });
+    assert.match(rig.elements['device-list'].text(), /Connected · charger 0 W/);
+  });
+
+  it('keeps one site meter and unique names', async () => {
+    const rig = await devicesStep({ '/api/drivers/test': { ok: true, readings: [{ type: 'meter', smoothed_w: 1 }] } });
+    for (const host of ['192.168.1.20', '192.168.1.21']) {
+      rig.card('sungrow').click();
+      rig.elements['dev-host'].value = host;
+      rig.elements['dev-site-meter'].checked = true;
+      rig.sandbox.addDevice();
+      await flush();
+    }
+    rig.save();
+    const drivers = rig.posted().drivers;
+    assert.deepEqual(drivers.map(d => d.name), ['sungrow', 'sungrow_2']);
+    assert.deepEqual(drivers.map(d => d.is_site_meter), [false, true]);
+  });
+
+  it('builds a hostile secret key and name as text, never markup', async () => {
+    const HOSTILE = 'token" autofocus onfocus="alert(1)';
+    const rig = wizard('?step=2', false, [{ id: 'sonnen', name: '<img src=x onerror=alert(1)>', path: 'drivers/sonnen.lua',
+      protocols: ['http'], capabilities: ['battery'], read_only: true, connection_defaults: { host: '' }, config_secrets: [HOSTILE] }]);
+    rig.elements['fuse-amps'].value = '20';
+    rig.go(3);
+    await flush();
+    rig.elements['catalog-results'].children[0].click();
+    const input = rig.elements['dev-secret-' + HOSTILE];
+    assert.ok(input, 'the input is found by the raw key, set as a property');
+    assert.equal(input.type, 'password');
+    for (const el of Object.values(rig.elements)) {
+      // Text reads back escaped; only markup could hold a live tag or handler.
+      assert.doesNotMatch(el.innerHTML, /<img|onfocus=/, 'no markup carries the key or the name');
+    }
+    assert.equal(rig.elements['device-title'].textContent, '<img src=x onerror=alert(1)>');
+  });
+
+  // Core refuses devices with no site meter. A home with only a charger or
+  // a solar-only inverter learns that on the device step, not as a 422.
+  for (const [what, add] of [
+    ['a charger', async rig => {
+      rig.card('easee_cloud').click();
+      rig.elements['dev-email'].value = 'owner@example.com';
+      rig.elements['dev-password'].value = 'pw';
+      rig.elements['dev-find-chargers'].click();
+      await flush();
+    }],
+    ['a solar-only inverter', async rig => {
+      rig.card('solaredge_pv').click();
+      rig.elements['dev-host'].value = '192.168.1.40';
+    }],
+  ]) {
+    it('stops at the device step with only ' + what + ', until a meter is added', async () => {
+      const rig = await devicesStep({
+        '/api/ev/chargers': [{ id: 'EH1', name: 'Garage' }],
+        '/api/drivers/test': { ok: true, readings: [{ type: 'meter', smoothed_w: 5 }] },
+      });
+      await add(rig);
+      assert.ok(!rig.elements['dev-site-meter'], 'it cannot be the site meter');
+      rig.sandbox.addDevice();
+      await flush();
+      const line = rig.elements['site-meter-needed'];
+      assert.equal(line.hidden, false);
+      assert.equal(line.textContent, 'FTW needs a meter for the whole home: add your electricity meter, a P1 reader, or an inverter that measures the grid.');
+      rig.go(4); rig.go(5);
+      assert.match(rig.elements['review-content'].innerHTML, /FTW needs a meter for the whole home/);
+      assert.equal(rig.elements['save-btn'].disabled, true);
+      rig.save();
+      assert.equal(rig.saved(), false, 'Start FTW never reaches Core');
+      rig.go(3);
+      rig.card('sdm630').click();
+      rig.elements['dev-host'].value = '192.168.1.41';
+      assert.equal(rig.elements['dev-site-meter'].checked, true);
+      rig.sandbox.addDevice();
+      await flush();
+      assert.equal(rig.elements['site-meter-needed'].hidden, true);
+      rig.go(4); rig.go(5);
+      assert.equal(rig.elements['save-btn'].disabled, false);
+      rig.save();
+      assert.deepEqual(rig.posted().drivers.map(d => d.is_site_meter), [false, true]);
+    });
+  }
+
+  it('lets a meter added unticked become the site meter from the list', async () => {
+    const rig = await devicesStep({ '/api/drivers/test': { ok: true, readings: [{ type: 'meter', smoothed_w: 5 }] } });
+    rig.card('sdm630').click();
+    rig.elements['dev-host'].value = '192.168.1.41';
+    rig.elements['dev-site-meter'].checked = false;
+    rig.sandbox.addDevice();
+    await flush();
+    assert.equal(rig.elements['site-meter-needed'].hidden, false);
+    const use = rig.elements['device-list'].children[0].children[0].children.find(c => c.textContent === 'Measures the whole home');
+    use.click();
+    assert.equal(rig.elements['site-meter-needed'].hidden, true);
+    rig.save();
+    assert.equal(rig.posted().drivers[0].is_site_meter, true);
+  });
+
+  it("shows Core's reason in place when it refuses the settings", async () => {
+    const rig = await devicesStep({ '/api/config': { __status: 422, error: 'driver "x": duplicate name' } });
+    rig.go(4); rig.go(5);
+    rig.save();
+    await flush();
+    const err = rig.elements['save-error'];
+    assert.equal(err.style.display, 'block');
+    assert.equal(err.textContent, 'FTW could not save: driver "x": duplicate name');
+    assert.equal(rig.elements['save-btn'].disabled, false);
+  });
+
+  it('has no list of chargers of its own', () => {
+    const js = readFileSync(new URL('./setup.js', import.meta.url), 'utf8');
+    const page = readFileSync(new URL('./setup.html', import.meta.url), 'utf8');
+    assert.doesNotMatch(js + page, /ev-provider|EV_PROVIDERS|ev_charger/);
+  });
+});
+
+// The welcome step on a new box: /api/auth/status answers 404 until the box
+// has settings, then 200 once it has restarted. setTimeout runs at once so
+// the wait for the restart takes no time. setup is the reply to the call, or
+// a function that may throw as a lost reply does. With starts false the box
+// never comes back.
+async function assistantStep(setup, globals = {}, starts = true) {
+  let started = false;
+  const rig = wizard('', false, [], {
+    '/api/auth/status': () => (started ? {} : { __status: 404 }),
+    '/api/setup/assistant': opts => {
+      const answer = typeof setup === 'function' ? setup(opts, () => { started = starts; }) : setup;
+      if (!answer.__status) started = starts;
+      return answer;
+    },
+  }, { setTimeout: fn => fn(), URL, AbortSignal, location: { search: '', href: 'http://box.local/setup' }, ...globals });
+  await flush();
+  rig.setups = () => rig.requests.filter(r => r.path === '/api/setup/assistant').map(r => JSON.parse(r.opts.body));
+  rig.waits = () => rig.requests.filter(r => r.path === '/api/auth/status' && r.opts?.signal);
+  rig.fill = password => {
+    rig.sandbox.openAssistantSetup();
+    rig.elements['assistant-password'].value = password;
+    rig.elements['assistant-password-confirm'].value = password;
+  };
+  return rig;
+}
+const startedReply = { saved: true, restart_pending: true, next: '/?setup=assistant' };
+
+describe('setup with ChatGPT or Claude', () => {
+  it('offers one quiet link under Get started, with the form closed', async () => {
+    const welcome = html.match(/<div class="step" id="step-1"[\s\S]*?<!-- Step 2/)[0];
+    assert.match(welcome, /<button[^>]*class="btn-link"[^>]*id="assistant-open"[^>]*>Set up with ChatGPT or Claude instead<\/button>/);
+    assert.match(welcome, /<form id="assistant-setup"[^>]*hidden/);
+    assert.equal((welcome.match(/class="btn-primary"/g) || []).length, 2, 'Get started, and the button inside the closed form');
+    const rig = await assistantStep(startedReply);
+    assert.equal(rig.elements['assistant-open'].hidden, false);
+    assert.equal(rig.elements['assistant-setup'].hidden, true);
+  });
+
+  it('shows no link on a box that already runs', async () => {
+    const rig = wizard();
+    await flush();
+    assert.equal(rig.elements['assistant-open'].hidden, true);
+  });
+
+  it('opens a house password form with a button FTW Cloud names', async () => {
+    const rig = await assistantStep(startedReply);
+    rig.sandbox.openAssistantSetup();
+    assert.equal(rig.elements['assistant-setup'].hidden, false);
+    assert.equal(rig.elements['assistant-open']['aria-expanded'], 'true');
+    assert.equal(rig.elements['assistant-password-fields'].hidden, false);
+    assert.equal(rig.elements['assistant-password'].focused, true);
+    assert.ok(rig.elements['assistant-password-confirm']);
+    assert.match(html, /<button type="submit"[^>]*id="assistant-start"[^>]*>Start assistant setup<\/button>/);
+  });
+
+  it('starts from Enter in the form', async () => {
+    const rig = await assistantStep(startedReply);
+    rig.fill('kitchen door');
+    rig.elements['assistant-setup'].fire('submit');
+    await flush();
+    assert.deepEqual(rig.setups(), [{ confirmed: true, password: 'kitchen door' }]);
+  });
+
+  it('asks for the same password twice before it calls the box', async () => {
+    const rig = await assistantStep(startedReply);
+    rig.sandbox.openAssistantSetup();
+    rig.elements['assistant-password'].value = 'kitchen door';
+    rig.elements['assistant-password-confirm'].value = 'kitchen dor';
+    await rig.sandbox.startAssistantSetup();
+    assert.equal(rig.setups().length, 0);
+    assert.match(rig.elements['assistant-status'].textContent, /type the same one twice/);
+  });
+
+  it('starts the box with the password, then follows next', async () => {
+    const rig = await assistantStep(startedReply);
+    rig.fill('kitchen door');
+    await rig.sandbox.startAssistantSetup();
+    assert.deepEqual(rig.setups(), [{ confirmed: true, password: 'kitchen door' }]);
+    const call = rig.requests.find(r => r.path === '/api/setup/assistant');
+    assert.equal(call.opts.method, 'POST');
+    assert.equal(call.opts.headers['Content-Type'], 'application/json');
+    assert.equal(rig.elements['assistant-password'].value, '');
+    assert.equal(rig.elements['assistant-password-confirm'].value, '');
+    assert.equal(rig.waits().length, 1, 'each wait for the restart has its own time limit');
+    assert.equal(rig.sandbox.location.href, 'http://box.local/?setup=assistant');
+  });
+
+  it('stays on the box when next points elsewhere', async () => {
+    const rig = await assistantStep({ saved: true, next: '//evil.example/' });
+    rig.fill('kitchen door');
+    await rig.sandbox.startAssistantSetup();
+    assert.equal(rig.sandbox.location.href, 'http://box.local/?setup=assistant');
+  });
+
+  it('waits for the restart when the reply is lost, in plain words', async () => {
+    const rig = await assistantStep((opts, restart) => { restart(); throw new TypeError('Failed to fetch'); });
+    rig.fill('kitchen door');
+    await rig.sandbox.startAssistantSetup();
+    assert.equal(rig.elements['assistant-status'].textContent, 'The box is restarting. Checking whether it has started…');
+    assert.equal(rig.sandbox.location.href, 'http://box.local/?setup=assistant');
+  });
+
+  it('stops after 30 tries, links to the box and lets the owner try again', async () => {
+    const rig = await assistantStep(startedReply, {}, false);
+    rig.fill('kitchen door');
+    await rig.sandbox.startAssistantSetup();
+    assert.equal(rig.waits().length, 30);
+    assert.equal(rig.sandbox.location.href, 'http://box.local/setup');
+    assert.equal(rig.elements['assistant-status'].textContent, 'The box has not answered yet. Open the box, or try again.');
+    assert.equal(rig.elements['assistant-resume'].hidden, false);
+    assert.equal(rig.elements['assistant-resume'].href, 'http://box.local/?setup=assistant');
+    assert.equal(rig.elements['assistant-start'].disabled, false);
+  });
+
+  for (const status of [409, 404]) {
+    it('sends a box that already has settings (' + status + ') to the box', async () => {
+      const rig = await assistantStep({ __status: status, error: 'existing data found at /data/state.db; refusing to overwrite' });
+      rig.fill('kitchen door');
+      await rig.sandbox.startAssistantSetup();
+      assert.equal(rig.elements['assistant-status'].textContent, 'This box already has settings. Open the box instead.');
+      assert.equal(rig.elements['assistant-resume'].hidden, false);
+      assert.equal(rig.elements['assistant-resume'].href, 'http://box.local/?setup=assistant');
+      assert.equal(rig.waits().length, 0);
+      assert.equal(rig.sandbox.location.href, 'http://box.local/setup');
+    });
+  }
+
+  it("shows Core's reason for any other refusal", async () => {
+    const rig = await assistantStep({ __status: 400, error: 'password is too long' });
+    rig.fill('kitchen door');
+    await rig.sandbox.startAssistantSetup();
+    assert.equal(rig.elements['assistant-status'].textContent, 'password is too long');
+    assert.equal(rig.elements['assistant-start'].disabled, false);
+    assert.equal(rig.elements['assistant-resume'].hidden, true);
+  });
+
+  it('asks no house password under Home Assistant and stays below its prefix', async () => {
+    const rig = await assistantStep(startedReply, {
+      FTWHomeAssistant: true,
+      location: { search: '', href: 'http://ha.local:8123/api/hassio_ingress/abc/setup' },
+    });
+    rig.sandbox.openAssistantSetup();
+    assert.equal(rig.elements['assistant-password-fields'].hidden, true);
+    assert.equal(rig.elements['assistant-sign-in'].hidden, true);
+    assert.equal(rig.elements['assistant-start'].focused, true);
+    assert.notEqual(rig.elements['assistant-password'].focused, true);
+    await rig.sandbox.startAssistantSetup();
+    assert.deepEqual(rig.setups(), [{ confirmed: true }]);
+    assert.equal(rig.sandbox.location.href, 'http://ha.local:8123/api/hassio_ingress/abc/?setup=assistant');
+  });
+});
+
+describe('setup start and end', () => {
+  it('ends with one line to the iPhone app and pairing', () => {
+    assert.match(html, /href="https:\/\/apps\.apple\.com\/app\/ftw-energy\/id6822024949"/);
+    assert.match(html, /pair it from Settings → FTW app/);
+  });
+
+  it('says an assistant can join later from Access', () => {
+    const end = html.match(/<div class="step" id="step-5"[\s\S]*$/)[0];
+    assert.match(end, /<p[^>]*id="assistant-later"[^>]*>You can also connect ChatGPT or Claude later, from Settings → Access\.<\/p>/);
+  });
+
+  it('uses no expert words in the guide', () => {
+    const js = readFileSync(new URL('./setup.js', import.meta.url), 'utf8');
+    const words = (html + js).replace(/<!--[\s\S]*?-->/g, '').replace(/\/\/.*$/gm, '');
+    assert.doesNotMatch(words, /\bMPC\b|\bSoC\b|set price\.zone/);
   });
 });

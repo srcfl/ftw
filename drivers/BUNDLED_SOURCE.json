@@ -16,10 +16,10 @@
     "from the signed channel. Run scripts/sync-bundled-drivers.sh to update."
   ],
   "repository": "srcfl/device-drivers",
-  "commit": "940a9136e4e08410f9f2a759438f13559f80f09b",
+  "commit": "5eb7189d15207920a0e762cee2bd0c45874de087",
   "source_dir": "drivers/lua",
   "drivers": [
-    "ambibox_v2x", "ctek", "ctek_hybrid", "ctek_v2", "deye", "easee_cloud",
+    "ambibox_v2x", "ctek", "ctek_hybrid", "ctek_v2", "deye", "deye-svk", "easee_cloud",
     "esphome_dsmr", "ferroamp", "ferroamp_dc2_v2x", "ferroamp_modbus",
     "foxess_h3_smart", "fronius", "fronius_smart_meter", "goodwe",
     "growatt", "heishamon", "home_assistant_vehicle", "huawei", "kostal",

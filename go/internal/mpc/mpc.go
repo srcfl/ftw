@@ -223,6 +223,13 @@ type Params struct {
 	// (SlotGridCostOre), so savings accounting is unaffected. 0 disables.
 	MinArbitrageSpreadOreKwh float64
 
+	// BatteryWearOreKwh is the owner's wear price in öre per kWh the home
+	// battery discharges, in every mode. Both planners count it: the DP
+	// here, and Energyplan as each storage's cycle_cost_per_kwh. Like the
+	// spread it biases the decision only; Plan.CostOre stays the raw grid
+	// cost. 0 (default) = no wear cost.
+	BatteryWearOreKwh float64
+
 	// Loadpoint extends the DP state space with one EV charge point.
 	// Nil (default) keeps the battery-only optimization path. See
 	// LoadpointSpec for the state/action shape.
@@ -323,6 +330,11 @@ type Action struct {
 	// the driver advertises `supports_pv_curtail`.
 	PVLimitW        float64 `json:"pv_limit_w,omitempty"`
 	PVCurtailActive bool    `json:"pv_curtail_active,omitempty"`
+
+	// PVSpillW is forecast PV (W, positive) beyond what the battery, the
+	// loads and the export limit can take. GridW stays at the limit; the
+	// inverter's own limit cuts the rest (see pv_spill.go).
+	PVSpillW float64 `json:"pv_spill_w,omitempty"`
 
 	// LoadpointW is the EV charger power (W, positive = charging) the
 	// DP picked for this slot. Zero when no loadpoint was in Params
@@ -668,6 +680,7 @@ func OptimizeContext(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 
 	// The mean price scales the EV deadline penalty and labels reasons.
 	meanPrice := horizonMeanPrice(slots)
+	spillPenalty := spillPenaltyOreKwh(slots, p)
 	importCaps, carImportCaps := importHourCapsW(slots, p)
 
 	// Action grid spans −MaxDischargeW … +MaxChargeW and always contains
@@ -811,6 +824,13 @@ func OptimizeContext(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 						}
 						// EV appears as a site load (+ site-signed).
 						gridW := loadpoint.GridW(slot.LoadW, slot.PVW, battW, evW)
+						// Export past the limit is spill, never from a
+						// discharging battery (pv_spill.go).
+						spillW := slot.Limits.spillW(gridW)
+						if spillW > 0 && battW < 0 {
+							continue
+						}
+						gridW += spillW
 
 						// Surplus-only EV: take at most leftover PV
 						// after house load. Site import caused by a
@@ -894,6 +914,7 @@ func OptimizeContext(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 						} else {
 							cost = -SlotExportPriceOre(slot, p) * (-gridKWh)
 						}
+						cost += spillPenalty * spillW * dtH / 1000.0
 
 						// Strict self-consumption bias. When the mode
 						// is self_consumption we add a penalty equal
@@ -986,6 +1007,12 @@ func OptimizeContext(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 							(p.Mode == ModeArbitrage || p.Mode == ModePassiveArbitrage) {
 							dischargeKWh := -battW * dtH / 1000.0
 							cost += p.MinArbitrageSpreadOreKwh * dischargeKWh
+						}
+						// Battery wear: the owner's price per kWh the
+						// battery delivers, in every mode, so a cycle must
+						// earn more than it wears. Virtual like the spread.
+						if p.BatteryWearOreKwh > 0 && battW < 0 {
+							cost += p.BatteryWearOreKwh * (-battW * dtH / 1000.0)
 						}
 
 						// Deadline slot: if this slot is the EV's
@@ -1132,6 +1159,20 @@ func OptimizeContext(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 			evSoc2 = evSoc + evW*dtH*evChargeEff/lp.CapacityWh
 			gridW = loadpoint.GridW(slot.LoadW, slot.PVW, actW, evW)
 		}
+		// A slot spills only while the battery takes all it can. The
+		// policy's action may sit a grid step below the room the real
+		// charge level leaves.
+		if spillW := slot.Limits.spillW(gridW); spillW > 0 && p.CapacityWh > 0 {
+			raised := clipBatteryPowerToBand(soc, min(p.MaxChargeW, actW+spillW), dtH, p.CapacityWh,
+				p.ChargeEfficiency, p.DischargeEfficiency, p.SoCMin, p.SoCMax)
+			raisedSoC := soc + loadpoint.BatteryEnergyDeltaWh(raised, dtH, p.ChargeEfficiency, p.DischargeEfficiency)/p.CapacityWh
+			if raised > actW && !operatingBoundWorsens(soc, raisedSoC, p.SoCMin, p.SoCMax) {
+				actW, soc2 = raised, raisedSoC
+				gridW = loadpoint.GridW(slot.LoadW, slot.PVW, actW, evW)
+			}
+		}
+		spillW := slot.Limits.spillW(gridW)
+		gridW += spillW
 		gridKWh := gridW * dtH / 1000.0
 		// Report the ACTUAL expected cost using the raw (un-blended)
 		// prices so the UI summary reflects "what we'd actually pay
@@ -1151,6 +1192,10 @@ func OptimizeContext(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 			SoC:              soc2,
 			CostOre:          cost,
 			Reason:           reasonFor(slot, actW, gridW, meanPrice),
+			PVSpillW:         spillW,
+		}
+		if spillW > 0 {
+			a.Reason += " · PV above export limit"
 		}
 		if evActive {
 			a.LoadpointW = evW

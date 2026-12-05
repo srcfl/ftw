@@ -369,6 +369,82 @@ func TestWizardSeedDoesNotOverrideLiveSettings(t *testing.T) {
 	}
 }
 
+// guideSeed is the YAML a setup guide leaves on a box set up without a house
+// password, with the three timings it chose.
+func guideSeed(t *testing.T, intervalS int, slewW float64, holdoffS int) []byte {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	cfg := &Config{
+		Site: Site{
+			Name:                 "Guide Home",
+			ControlIntervalS:     intervalS,
+			GridToleranceW:       42,
+			WatchdogTimeoutS:     60,
+			SmoothingAlpha:       0.3,
+			Gain:                 0.5,
+			SlewRateW:            slewW,
+			MinDispatchIntervalS: holdoffS,
+		},
+		Fuse: Fuse{MaxAmps: 25, Phases: 3, Voltage: 230},
+		API:  API{Port: 8080},
+	}
+	if err := SaveAtomic(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+// Only the old guide's 5 s / 500 W / 5 s marks a guide seed. The guide now
+// writes Core's defaults, which an older Core also saves for an untuned home.
+func TestWizardOrDefaultSeedKnowsOnlyTheOldGuide(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		raw  []byte
+		want bool
+	}{
+		{"guide up to 0.175", guideSeed(t, 5, 500, 5), true},
+		{"guide now, or an older Core's save", guideSeed(t, 2, 3000, 2), false},
+		{"owner changed one timing", guideSeed(t, 5, 3000, 5), false},
+		{"no seed", nil, false},
+	} {
+		if got := wizardOrDefaultSeed(tc.raw); got != tc.want {
+			t.Errorf("%s: wizardOrDefaultSeed = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// After a rollback an older Core saves its typed YAML with Core's default
+// timings, the same values the guide now writes. That save must import.
+func TestRollbackSaveWithDefaultTimingsImports(t *testing.T) {
+	path, database, st := importedLiveSettings(t)
+	old, err := Parse([]byte(minimalYAML), filepath.Dir(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if old.Site.ControlIntervalS != 2 || old.Site.SlewRateW != 3000 || old.Site.MinDispatchIntervalS != 2 {
+		t.Fatalf("defaults moved: %d / %v / %d", old.Site.ControlIntervalS, old.Site.SlewRateW, old.Site.MinDispatchIntervalS)
+	}
+	old.Site.Name = "Saved after rollback"
+	if err := SaveAtomic(path, old); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := InitializeStorage(path, database, loaded, st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Site.Name != "Saved after rollback" {
+		t.Fatalf("older Core's save was dropped as a guide seed: site=%q", got.Site.Name)
+	}
+}
+
 func TestRecoveryCannotSubstituteAnotherConfigAtTheSameRevision(t *testing.T) {
 	root := t.TempDir()
 	var first *Config

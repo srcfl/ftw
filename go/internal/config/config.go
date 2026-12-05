@@ -218,8 +218,8 @@ func (o *OCPP) ChargerSecrets() map[string]string {
 
 // AppLink controls the outbound connection the FTW app reaches this box
 // through. It defaults on when the section is absent; an explicit false is the
-// opt-out. One switch is enough because the relay is content-blind and fixed
-// by the protocol, so there is no endpoint or transport to choose.
+// opt-out. App sessions use the existing FTW Cloud tunnel, so there is no
+// separate endpoint or transport to choose.
 type AppLink struct {
 	Enabled bool `yaml:"enabled" json:"enabled"`
 }
@@ -257,8 +257,9 @@ type FleetPing struct {
 // forgotten, never retried.
 const DefaultFleetPingEndpoint = "https://cloud.ftw.energy/v1/fleet"
 
-// On reports whether the ping is switched on, and is the only place that
-// answers it.
+// On reports what the retired switch says. Core no longer reads it: the
+// daily reports follow FTW Cloud (Fredrik, 28 November 2026). It stays for
+// configs that carry the field.
 //
 // Nil means never configured, which is the state every existing box is in, and
 // applyDefaults reads it as on. Config posted to /api/config does not pass
@@ -297,7 +298,7 @@ func (f *FleetPing) Validate() error {
 // ValidateFleetPingEndpoint refuses anything that is not a plain HTTPS URL.
 //
 // Plain HTTP would put the site's shape in the clear for every network between
-// the house and the relay — a worse leak than the ones the payload is designed
+// the house and the collector — a worse leak than the ones the payload is designed
 // around. Credentials, a query and a fragment are refused because none of them
 // addresses a collector: a URL carrying one is far more likely a mistake than a
 // choice, and credentials in a config field are a mistake whatever they are for.
@@ -462,6 +463,32 @@ type Loadpoint struct {
 	PhaseSplitW   float64 `yaml:"phase_split_w,omitempty" json:"phase_split_w,omitempty"`
 	MinPhaseHoldS int     `yaml:"min_phase_hold_s,omitempty" json:"min_phase_hold_s,omitempty"`
 	SurplusOnly   bool    `yaml:"surplus_only,omitempty" json:"surplus_only,omitempty"`
+
+	// Car is the car this charger is for: a car's id, LoadpointCarVisitors
+	// for a charger for visitors, or empty for any car (docs/cars.md).
+	Car string `yaml:"car,omitempty" json:"car,omitempty"`
+}
+
+// LoadpointCarVisitors is the car of a charger for visitors. Core reads the
+// same word as loadpoint.CarVisitors.
+const LoadpointCarVisitors = "visitors"
+
+// validLoadpointCar accepts a charger's car: none, the visitors word, or the
+// shape of a car id, 32 lowercase hex digits (cars.newID). Config cannot know
+// which cars exist; Core treats an id no car has as none.
+func validLoadpointCar(car string) bool {
+	if car == "" || car == LoadpointCarVisitors {
+		return true
+	}
+	if len(car) != 32 {
+		return false
+	}
+	for _, c := range car {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // Vehicle is a car profile the loadpoint can switch to when a charging
@@ -761,6 +788,12 @@ type Planner struct {
 	// statistics stay on real spot economics. 0 (default) = disabled.
 	MinArbitrageSpreadOreKwh float64 `yaml:"min_arbitrage_spread_ore_kwh,omitempty" json:"min_arbitrage_spread_ore_kwh,omitempty"`
 
+	// BatteryWearOreKwh is the owner's price of battery wear, in minor units
+	// per kWh the home battery discharges. Both planners count it in every
+	// mode, so the battery cycles only when the gain beats it. It steers the
+	// plan only; savings stay on real prices. 0 (default) = no wear cost.
+	BatteryWearOreKwh float64 `yaml:"battery_wear_ore_kwh,omitempty" json:"battery_wear_ore_kwh,omitempty"`
+
 	// LegacyDispatch reverts the control loop from the default
 	// energy-allocation path back to the legacy PI-on-grid-target
 	// path. Provided for emergency rollback only — the energy path
@@ -875,6 +908,12 @@ type Site struct {
 	// as PV waned. Set it just under the observed trip point.
 	MaxExportW float64 `yaml:"max_export_w,omitempty" json:"max_export_w,omitempty"`
 }
+
+// MaxBatteryWearOreKwh bounds planner.battery_wear_ore_kwh at 10 SEK (or
+// 10 EUR) per kWh. A new home battery at 5 000 SEK/kWh that lasts 3 000
+// cycles wears about 1.7 SEK per kWh; ten times more is a typo, and a value
+// that high would stop the battery for good without saying why.
+const MaxBatteryWearOreKwh = 1000
 
 // DefaultFuseSafetyMarginA is the per-phase margin applied when
 // fuse.safety_margin_a is unset (nil). Core works to the fuse rating by
@@ -1071,13 +1110,13 @@ type HTTPCapability struct {
 	// for this driver only; when empty, standard verification against the
 	// system roots applies (unchanged for every existing HTTP driver).
 	TLSPinSHA256 string `yaml:"tls_pin_sha256,omitempty" json:"tls_pin_sha256,omitempty"`
-	// AllowWrite grants host.http_patch — the verb REST device APIs use for
-	// state-changing writes — as a separate, explicit operator decision, the
-	// HTTP twin of a read-only Modbus driver versus one allowed to write
-	// registers. Scope is exactly http_patch: http_get stays a read and
-	// http_post stays under the plain HTTP grant (existing drivers POST to
-	// query-style APIs), so granting HTTP for telemetry never implicitly
-	// grants the ability to mutate a device. Default off.
+	// AllowWrite grants host.http_patch and host.http_put — the verbs REST
+	// device APIs use for state-changing writes — as a separate, explicit
+	// operator decision, the HTTP twin of a read-only Modbus driver versus
+	// one allowed to write registers. Scope is exactly those verbs: http_get
+	// stays a read and http_post stays under the plain HTTP grant (existing
+	// drivers POST to query-style APIs), so granting HTTP for telemetry never
+	// implicitly grants the ability to mutate a device. Default off.
 	AllowWrite bool `yaml:"allow_write,omitempty" json:"allow_write,omitempty"`
 }
 
@@ -1750,17 +1789,18 @@ func applyDefaults(c *Config) {
 		}
 	}
 	if c.AppLink == nil {
-		// The app relay carries only end-to-end encrypted frames under a handle
-		// that changes every hour. It still sees connection metadata. Existing
+		// FTW Cloud carries end-to-end encrypted app sessions. It sees
+		// connection metadata. Existing
 		// sites with no app_link section join the supported remote path after
 		// upgrading; an explicit enabled:false block remains the operator opt-out.
 		c.AppLink = &AppLink{Enabled: true}
 	}
 	if c.FleetPing == nil {
 		// Absent means never configured, which is the state every existing
-		// box is in. Enabled is the owner's call; an explicit
-		// `fleet_ping: {enabled: false}` block is the opt-out and survives
-		// this because only a missing section is filled in.
+		// box is in. Enabled is no longer read: statistics follow FTW Cloud
+		// and nothing else (Fredrik, 28 November 2026). A box without Cloud
+		// sends no daily report, also not to a collector of its own set in
+		// Endpoint.
 		c.FleetPing = &FleetPing{Enabled: true}
 	}
 	// Endpoint is deliberately left blank: Resolved() supplies the default at
@@ -1985,6 +2025,11 @@ func (c *Config) Validate() error {
 	if err := c.validateVehicles(); err != nil {
 		return err
 	}
+	for _, lp := range c.Loadpoints {
+		if !validLoadpointCar(lp.Car) {
+			return fmt.Errorf("charger %q: car must be a car's id or %q", lp.ID, LoadpointCarVisitors)
+		}
+	}
 	if err := c.Price.Validate(); err != nil {
 		return err
 	}
@@ -2190,6 +2235,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Planner != nil && c.Planner.MinArbitrageSpreadOreKwh < 0 {
 		return fmt.Errorf("planner.min_arbitrage_spread_ore_kwh must be ≥ 0, got %g", c.Planner.MinArbitrageSpreadOreKwh)
+	}
+	if c.Planner != nil && !(c.Planner.BatteryWearOreKwh >= 0 && c.Planner.BatteryWearOreKwh <= MaxBatteryWearOreKwh) {
+		return fmt.Errorf("planner.battery_wear_ore_kwh must be 0–%g, got %g", float64(MaxBatteryWearOreKwh), c.Planner.BatteryWearOreKwh)
 	}
 	if c.Planner != nil {
 		p := c.Planner

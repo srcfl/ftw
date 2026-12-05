@@ -71,6 +71,16 @@
         'Select a configured charger or remove this charger.' };
   }
 
+  // The note for a charger whose driver reads it but cannot control it, in
+  // the shared words of driver-control.js. Null for an OCPP charger, a
+  // driver that controls, or before the catalog has loaded.
+  function readOnlyNote(config, name) {
+    var words = window.FTWDriverControl;
+    var driver = name && (config.drivers || []).find(function (d) { return d.name === name; });
+    var entry = driver && driver.lua ? (S.catalogByLua || {})[driver.lua] : null;
+    return words && entry ? words.readOnlyNote(entry) : null;
+  }
+
   // One human-readable state per charger. Online is the WebSocket session;
   // connected is a vehicle on the connector — a charger is usually online
   // long before anything is plugged into it.
@@ -208,12 +218,15 @@
 
     var port = status.port || 8887;
     var path = status.path || "/";
+    var base = 'ws://' + escHtml(host) + ':' + port + escHtml(path);
     html +=
       '<p style="color:var(--text-dim);font-size:0.8rem;margin:0 0 8px">' +
       'The OCPP server is <b>on</b>. A charger that speaks OCPP needs no driver — set its backend URL to ' +
-      '<code>ws://' + escHtml(host) + ':' + port + escHtml(path) + '&lt;charger-name&gt;</code>' +
+      '<code>' + base + '&lt;charger-name&gt;</code>' +
       (status.port_v201 ? ' (OCPP 2.0.1: port ' + status.port_v201 + ')' : '') +
-      ' and it appears below. The <code>&lt;charger-name&gt;</code> you choose is the id to pick ' +
+      ', with the username and password above. A charger with no password field takes ' +
+      '<code>' + base + '&lt;password&gt;/&lt;charger-name&gt;</code> instead. ' +
+      'Once connected it appears below. The <code>&lt;charger-name&gt;</code> you choose is the id to pick ' +
       'as the charger driver when adding it as a charger binding on this tab. Until a charger entry ' +
       'names it, a charge point is <b>pending</b>: visible here, but FTW ignores its data and never ' +
       'commands it.' +
@@ -388,6 +401,24 @@
     });
   }
 
+  // The choices of a charger's Car select (loadpoints[].car): any car, each
+  // of the box's cars by name, and visitors. A stored id no car has stays
+  // selected as "Removed car", so the saved setting shows; until the cars
+  // have loaded it is a "Saved car".
+  function carChoices(value, cars) {
+    value = value || "";
+    var out = [{ value: "", label: "Any car" }];
+    var known = value === "" || value === "visitors";
+    (cars || []).forEach(function (car) {
+      if (car.id === value) known = true;
+      out.push({ value: car.id, label: car.name || car.id });
+    });
+    if (!known) out.push({ value: value, label: cars ? "Removed car" : "Saved car" });
+    out.push({ value: "visitors", label: "Visitors" });
+    out.forEach(function (o) { o.selected = o.value === value; });
+    return out;
+  }
+
   var chargerSaveQueue = Promise.resolve();
   var chargerSaveText = '';
   var chargerSaveFailed = false;
@@ -494,10 +525,12 @@
         var connection = chargerConnection(config, lp, S.ocppStatus);
         var stepsStr = fmtStepsW(lp.allowed_steps_w);
         var driverOpts = drivers.map(function (n) {
-          var label = n + (ocppIds.indexOf(n) >= 0 ? " (OCPP)" : "");
+          var label = n + (ocppIds.indexOf(n) >= 0 ? " (OCPP)" : "") +
+            (readOnlyNote(config, n) ? " (reads only)" : "");
           return '<option value="' + escHtml(n) + '"' +
             (n === lp.driver_name ? " selected" : "") + ">" + escHtml(label) + "</option>";
         }).join("");
+        var readOnly = readOnlyNote(config, lp.driver_name);
         if (lp.driver_name && drivers.indexOf(lp.driver_name) < 0) {
           // Preserve the saved choice; a missing catalogue or offline OCPP
           // identity must never select a different physical charger.
@@ -511,6 +544,8 @@
           (connection ? '<p data-charger-connection-status="' + idx + '" role="' +
             (connection.kind !== 'unverified_ocpp' ? 'alert' : 'status') + '" style="color:var(--' +
             (connection.kind !== 'unverified_ocpp' ? 'amber' : 'text-dim') + ')">' + escHtml(connection.message) + '</p>' : '') +
+          (readOnly ? '<p class="read-only-note" data-charger-read-only="' + idx + '" role="note">' +
+            escHtml(window.FTWDriverControl.sentence(readOnly)) + '</p>' : '') +
 
           '<div class="field-row">' +
           '<div>' +
@@ -522,6 +557,17 @@
           '<select data-path="' + prefix + '.driver_name">' +
           '<option value="">— choose charger —</option>' +
           driverOpts +
+          '</select>' +
+          '</div>' +
+          '</div>' +
+
+          '<div class="field-row">' +
+          '<div>' +
+          '<label>Car ' + help("FTW names this car here when neither the charger nor the car says which car it is. Visitors: a car here charges as a visitor unless a tag or the car itself says otherwise.") + '</label>' +
+          '<select data-path="' + prefix + '.car" data-lp-car="' + idx + '">' +
+          carChoices(lp.car, S.chargerCars).map(function (o) {
+            return '<option value="' + escHtml(o.value) + '"' + (o.selected ? ' selected' : '') + '>' + escHtml(o.label) + '</option>';
+          }).join('') +
           '</select>' +
           '</div>' +
           '</div>' +
@@ -571,7 +617,8 @@
         '<select id="new-lp-driver">' +
         '<option value="">— choose charger —</option>' +
         drivers.map(function (n) {
-          var label = n + (ocppIds.indexOf(n) >= 0 ? " (OCPP)" : "");
+          var label = n + (ocppIds.indexOf(n) >= 0 ? " (OCPP)" : "") +
+            (readOnlyNote(config, n) ? " (reads only)" : "");
           return '<option value="' + escHtml(n) + '"' + (drivers.length === 1 ? ' selected' : '') + '>' + escHtml(label) + '</option>';
         }).join('') +
         '</select>' +
@@ -645,6 +692,27 @@
           refreshTab();
         })
         .catch(function () { /* section keeps its last known state */ });
+
+      // The box's cars, for each charger's Car select. Re-render only when
+      // they changed, and only while this tab shows.
+      apiFetch('/api/cars')
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (data) {
+          if (!data) return;
+          var cars = (data.cars || []).map(function (c) { return { id: c.id, name: c.name }; });
+          var raw = JSON.stringify(cars);
+          if (raw === S._chargerCarsRaw) return;
+          S._chargerCarsRaw = raw;
+          S.chargerCars = cars;
+          if (!document.querySelector('select[data-lp-car]')) return;
+          if (document.getElementById('new-lp-driver')) {
+            refreshTab();
+          } else {
+            ctx.captureCurrentTab();
+            ctx.renderTab('loadpoints');
+          }
+        })
+        .catch(function () { /* the selects keep the saved choice */ });
 
       // Ensure catalog is loaded so evDrivers() resolves capability tags.
       // The Devices tab also primes this; calling again is cheap because
@@ -807,6 +875,7 @@
 
     // Pure helpers exposed for node tests.
     _pure: {
+      carChoices: carChoices,
       evDriverNames: evDriverNames,
       ocppChargerIds: ocppChargerIds,
       ocppStateLabel: ocppStateLabel,

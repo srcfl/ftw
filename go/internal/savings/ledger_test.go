@@ -118,3 +118,53 @@ func TestReserveLimitsBlindDischarge(t *testing.T) {
 		t.Fatalf("end charge %v, want the reserve", d.SelfEndWh)
 	}
 }
+
+// A bucket without a Home use record has no baseline. Its import stays in
+// the bill and out of both savings and coverage.
+func TestLedgerLeavesUnknownHomeUseOutOfTheSaving(t *testing.T) {
+	const hour = int64(3_600_000)
+	slots := []PriceSlot{
+		{StartMs: 0, EndMs: hour, ImportOreKwh: 100, SpotOreKwh: 80},
+		{StartMs: hour, EndMs: 2 * hour, ImportOreKwh: 300, SpotOreKwh: 250},
+	}
+	known := FlowBucket{StartMs: 0, LenMs: hour, ImportWh: 500, PVWh: 500, LoadWh: 1000}
+	unknown := FlowBucket{StartMs: hour, LenMs: hour, ImportWh: 2000, LoadUnknown: true}
+	bat := Battery{CapacityWh: 10_000, MaxChargeW: 5000, MaxDischargeW: 5000, StartWh: 4000}
+	window := []DayWindow{{StartMs: 0, EndMs: 2 * hour}}
+
+	for _, tc := range []struct {
+		name      string
+		buckets   []FlowBucket
+		bill      float64
+		compared  float64
+		noPV      float64
+		coveredMs int64
+	}{
+		{"fully measured", []FlowBucket{known}, 50, 50, 100, hour},
+		{"unknown stretch while import continues", []FlowBucket{known, unknown}, 650, 50, 100, hour},
+		{"no Home use", []FlowBucket{unknown}, 600, 0, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := EvaluateLedger(tc.buckets, slots, window, bat, gridcost.ExportPricing{})[0]
+			if got := d.ImportCostOre - d.ExportRevenueOre; got < tc.bill-0.01 || got > tc.bill+0.01 {
+				t.Fatalf("bill %v, want %v", got, tc.bill)
+			}
+			if d.ComparedCostOre < tc.compared-0.01 || d.ComparedCostOre > tc.compared+0.01 {
+				t.Fatalf("compared bill %v, want %v", d.ComparedCostOre, tc.compared)
+			}
+			if got, want := d.NoPVSavedOre(), tc.noPV-tc.compared; got < want-0.01 || got > want+0.01 {
+				t.Fatalf("saved vs no pv %v, want %v", got, want)
+			}
+			if got, want := d.SelfSavedOre(), d.SelfCostOre-tc.compared; got != want {
+				t.Fatalf("saved vs self %v, want %v", got, want)
+			}
+			if d.CoveredMs != tc.coveredMs || d.PricedMs != tc.coveredMs {
+				t.Fatalf("coverage %d/%d ms, want %d", d.CoveredMs, d.PricedMs, tc.coveredMs)
+			}
+			// The blind battery waits through a bucket it cannot judge.
+			if tc.coveredMs == 0 && (d.SelfCostOre != 0 || d.SelfEndWh != bat.OpeningWh()) {
+				t.Fatalf("self-consumption ran without Home use: cost %v, end %v", d.SelfCostOre, d.SelfEndWh)
+			}
+		})
+	}
+}

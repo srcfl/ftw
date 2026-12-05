@@ -694,11 +694,21 @@ main {
 body { padding-bottom: 28px; }
 
 .header-logo {
-  height: 36px;
+  display: block;
+  flex: none;
+  height: 29px;
   width: auto;
-  border-radius: 4px;
   margin-right: 10px;
 }
+
+/* FTW's mark, Planbandet: the word over the next twelve hours, gold where
+   the battery gives and blue where it stores. Inline in the page so it
+   follows the chosen look; the colours are the kit's. */
+.ftw-mark .w { fill: var(--fg); }
+.ftw-mark .g { fill: var(--energy-gives); }
+.ftw-mark .s { fill: var(--cyan); }
+.ftw-mark .l { fill: var(--fg); fill-opacity: 0.18; }
+html[data-theme="light"] .ftw-mark .l { fill-opacity: 0.16; }
 
 .card-target {
   font-size: 0.65rem;
@@ -1725,7 +1735,7 @@ footer {
   background: color-mix(in srgb, var(--alarm) 8%, transparent);
   color: var(--alarm);
 }
-/* A change waiting for Save is not a failure. */
+/* Waiting for Save or for a broker is not a failure. */
 .ha-status-indicator.ha-pending {
   border-color: color-mix(in srgb, var(--fg) 30%, transparent);
   background: color-mix(in srgb, var(--fg) 6%, transparent);
@@ -1812,6 +1822,12 @@ footer {
 .fleet-ping-limits {
   margin-top: 8px;
 }
+/* Whether the box shares statistics: the fact, set apart from the text that
+   explains it. */
+.fleet-share-state {
+  margin: 0 0 8px;
+  font-weight: 600;
+}
 /* The payload table. Label left, value right, and the value wraps: a site
    with several driver types produces a long line, and it must not widen the
    settings modal past a phone screen. */
@@ -1835,6 +1851,10 @@ footer {
 }
 /* The literal message. Scrolls inside itself rather than pushing the modal
    sideways. */
+/* One research episode is long; keep it inside a box of its own. */
+.research-json {
+  max-height: 24rem;
+}
 .fleet-ping-json {
   margin: 10px 0 0;
   padding: 8px;

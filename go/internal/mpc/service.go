@@ -527,6 +527,7 @@ func (s *Service) UpdatePlannerScalars(p Params, baseLoad float64, horizon, inte
 	s.Defaults.PVChargeBonusOreKwh = p.PVChargeBonusOreKwh
 	s.Defaults.ExportOrePerKWh = p.ExportOrePerKWh
 	s.MinArbitrageSpreadOreKwh = p.MinArbitrageSpreadOreKwh
+	s.Defaults.BatteryWearOreKwh = max(0, p.BatteryWearOreKwh)
 	s.BaseLoad = baseLoad
 	if horizon > 0 {
 		s.Horizon = horizon
@@ -1718,6 +1719,9 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 	requestedSlots := len(slots)
 	var inputErr error
 	slots, inputErr = planningInputPrefix(slots)
+	if loaded, loadErr := houseLoadPrefix(slots); loadErr != nil {
+		slots, inputErr = loaded, loadErr
+	}
 	if inputErr != nil {
 		s.recordPlanningFailure(request, "forecast_inputs", inputErr.Error(), forecastInputs, p, nil)
 	}
@@ -1957,11 +1961,14 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 		slog.Error("mpc: invalid optimization parameters; keeping previous plan", "err", err)
 		return fail("inputs", err.Error())
 	}
-	recoveryRequired := planningParamsRequireRecovery(p)
-	if recoveryRequired && s.Optimizer == nil {
-		// Core is the planner, so this state has to produce a plan. Clamp onto
-		// the band edge and record the real reading; the argument for clamping
-		// over refusing is in clampParamsIntoOperatingBand.
+	if planningParamsRequireRecovery(p) {
+		// A battery outside its band still needs a plan, whichever planner
+		// runs. Clamp onto the band edge and record the real reading; the
+		// argument for clamping over refusing is in
+		// clampParamsIntoOperatingBand. The worker gets the clamped state too:
+		// Energyplan 0.7.0, given a start 0.1 Wh under the floor and a car,
+		// published an idle battery for the whole horizon (#2043), and a
+		// failed worker could not fall back to Core from an out-of-band start.
 		clamped, ok := clampParamsIntoOperatingBand(&p)
 		if !ok {
 			slog.Error("mpc: battery state is not physically possible; keeping previous plan",
@@ -1979,8 +1986,7 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 				"soc_max", p.SoCMax)
 		}
 		// The state is inside the band now, so this is an ordinary solve:
-		// baselines and shadows apply as usual.
-		recoveryRequired = false
+		// baselines, shadows and the Core fallback apply as usual.
 	}
 
 	slog.Info("mpc: optimize params",
@@ -2085,7 +2091,7 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 			return s.canceledReplan(request, "primary-solve")
 		}
 		if err == nil {
-			if recoveryRequired || downsidePrimary || coreDPModelError(p) != nil {
+			if downsidePrimary || coreDPModelError(p) != nil {
 				candidate.DPEvaluationShadow = nil
 				candidate.DPShadow = nil
 				candidate.Baselines = nil
@@ -2138,7 +2144,7 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 			}
 
 			plan = candidate
-		} else if overrun := (*planOverrun)(nil); errors.As(err, &overrun) && (recoveryRequired && !downsidePrimary || coreDPModelError(p) != nil) {
+		} else if overrun := (*planOverrun)(nil); errors.As(err, &overrun) && coreDPModelError(p) != nil {
 			// Core cannot plan this site itself. The worker's plan keeps
 			// every rule but the hours or the car's room. The live limit
 			// still holds each hour, and the charger's room leaves battery
@@ -2165,14 +2171,6 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 		} else {
 			if request.wasCanceledByService() {
 				return s.canceledReplan(request, "primary-fallback")
-			}
-			if recoveryRequired && !downsidePrimary {
-				slog.Error("mpc: primary optimizer failed and Go DP cannot model operating-bound recovery; keeping previous plan",
-					"err", err,
-					"soc_start", p.InitialSoC,
-					"soc_min", p.SoCMin,
-					"soc_max", p.SoCMax)
-				return fail("core_fallback", "Optimizer failed: "+err.Error())
 			}
 			if modelErr := coreDPModelError(p); modelErr != nil {
 				slog.Error("mpc: primary failed and fallback cannot represent this site; keeping previous plan", "err", err, "fallback", modelErr)
@@ -2262,7 +2260,7 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 	// self-consumption mode: the SC baseline is the plan itself, which
 	// makes the badge trivially zero and distracts from the price
 	// signal. For SC runs the UI still has the plan cost on its own.
-	if p.Mode != ModeSelfConsumption && !recoveryRequired && coreDPModelError(p) == nil && (plan.Solver == nil || (!plan.Solver.Fallback && plan.Solver.Backend != "ev_reserve")) {
+	if p.Mode != ModeSelfConsumption && coreDPModelError(p) == nil && (plan.Solver == nil || (!plan.Solver.Fallback && plan.Solver.Backend != "ev_reserve")) {
 		bl := ComputeBaselines(slots, p)
 		plan.Baselines = &bl
 	}
@@ -2825,7 +2823,7 @@ func currentSoC(t *telemetry.Store, fallback float64) (float64, bool) {
 	var n int
 	for _, b := range bats {
 		h := t.DriverHealth(b.Driver)
-		if (h == nil || h.IsOnline()) && freshBatterySoC(b) {
+		if (h == nil || h.CanControl()) && freshBatterySoC(b) {
 			sum += *b.SoC
 			n++
 		}
@@ -2857,7 +2855,7 @@ func (s *Service) onlineFleetParams(p Params, fleet []BatteryFleetMember, fuseMa
 			continue
 		}
 		h := s.Tele.DriverHealth(b.Driver)
-		if h == nil || !h.IsOnline() {
+		if h == nil || !h.CanControl() {
 			continue
 		}
 		r := s.Tele.Get(b.Driver, telemetry.DerBattery)
@@ -2911,5 +2909,5 @@ func (s *Service) onlineFleetParams(p Params, fleet []BatteryFleetMember, fuseMa
 		storages[i].MaxDischargeW *= dischargeScale
 	}
 	p.Storages = storages
-	return p, true
+	return withDeviceSoCCeilings(p, s.Tele), true
 }

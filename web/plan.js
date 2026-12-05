@@ -4,6 +4,8 @@ import { plannedEVWatts, createChargingTimeline } from "./ev-plan.js";
 // the middle, SoC + PV line on bottom. Refreshes every 30s.
 
 import { derivePlanBrief, unavailablePlannerCopy } from "./plan-brief.js";
+import { forecastStillLearning, batteryPresent } from "./plan-brief.js";
+import { planCardView, startPlan, restartForPlanner, waitForPlanner } from "./plan-use.js";
 import { forecastMargins, evShortfallWh } from "./plan-forecast.js";
 import { fillPlanSoC } from "./plan-soc.js";
 import { setActiveCurrency, toDisplay, unitFor } from "./components/price-units.js";
@@ -29,6 +31,12 @@ import {
 
   const PLAN_REFRESH_MS = 30000;
   const HINT_REFRESH_MS = 5000;
+  // While the planner runs without a plan yet, look again soon, so the
+  // first plan shows as soon as the box has one.
+  const FIRST_PLAN_REFRESH_MS = 3000;
+  // Forecast learning moves over days; a slow read is enough.
+  const LEARNING_REFRESH_MS = 10 * 60 * 1000;
+  const LEARNING_RETRY_MS = 60 * 1000;
 
   function apiFetch(path, opts) {
     return fetch(path, opts);
@@ -208,6 +216,11 @@ import {
     // stacked as spot + grid tariff + VAT instead of one opaque number.
     state.priceCfg = (c && c.price) || null;
     state.status = s || {};
+    if (s && typeof s.mode === 'string') state.mode = s.mode;
+    // A battery in the settings is still the home's battery while its
+    // driver is offline and reports nothing.
+    state.batteryConfigured = !!(c && Array.isArray(c.drivers) &&
+      c.drivers.some((d) => d && Number(d.battery_capacity_wh) > 0));
     state.loadpoints = l && Array.isArray(l.loadpoints) ? l.loadpoints : null;
     state.prefs = prefsFromStatus(s);
     state.enabled = {
@@ -217,11 +230,56 @@ import {
       mpcReason: (m && m.reason) || "",
     };
     state.lastUpdate = new Date();
+    if (state.enabled.mpc) await refreshLearning();
     window.dispatchEvent(new CustomEvent("ftw-plan-data", {
       detail: { plan: state.plan },
     }));
     applyPlannerModeAvailability();
     render();
+    // Right after a start the control loop takes the new plan on its next
+    // tick, so a stale mark then is seconds old; look again soon for both.
+    const settling = !hasPlan() ||
+      (isEarly() && ((state.status && state.status.plan_stale) || !learningSettled));
+    if (state.enabled.mpc && settling) watchForFirstPlan();
+    else firstPlanSince = 0;
+  }
+
+  function hasPlan() {
+    return !!(state.plan && Array.isArray(state.plan.actions) && state.plan.actions.length);
+  }
+
+  // A few minutes of quick reads at most; the normal poll carries on from
+  // there. Right after a start the first try often fails while the drivers
+  // report their first readings, and the box retries within seconds, so an
+  // error does not end the watch.
+  const FIRST_PLAN_WATCH_MS = 3 * 60 * 1000;
+  let firstPlanTimer = null;
+  let firstPlanSince = 0;
+  function watchForFirstPlan() {
+    if (!firstPlanSince) firstPlanSince = Date.now();
+    if (Date.now() - firstPlanSince > FIRST_PLAN_WATCH_MS) return;
+    if (firstPlanTimer !== null || document.hidden) return;
+    firstPlanTimer = setTimeout(function () {
+      firstPlanTimer = null;
+      fetchAll();
+    }, FIRST_PLAN_REFRESH_MS);
+  }
+
+  // Whether the box still learns this home's use and solar. Read now and
+  // then, and only while the planner runs, since only the plan says it.
+  // Just after a start a model may not know its stage yet; ask again soon.
+  let learningNextAt = 0;
+  let learningSettled = false;
+  const learningKnown = (model) => !!model && (!model.enabled ||
+    ['cold_start', 'learning', 'ready'].includes(model.learning && model.learning.status));
+  async function refreshLearning() {
+    if (Date.now() < learningNextAt) return;
+    learningNextAt = Date.now() + (isEarly() ? FIRST_PLAN_REFRESH_MS : LEARNING_RETRY_MS);
+    const read = (path) => apiFetch(path).then(r => r.ok ? r.json() : null).catch(() => null);
+    const [pv, load] = await Promise.all([read('/api/pvmodel'), read('/api/loadmodel')]);
+    state.learning = forecastStillLearning(pv, load);
+    learningSettled = state.learning || (learningKnown(pv) && learningKnown(load));
+    if (learningSettled) learningNextAt = Date.now() + LEARNING_REFRESH_MS;
   }
 
   async function replan() {
@@ -297,6 +355,8 @@ import {
       status: state.status || {},
       socOpts: state.socOpts,
       planning: state.planMeta || {},
+      learning: !!state.learning,
+      starting: isStarting(),
     });
     applyStateBadge('plan-state-badge', brief.state);
     setText('plan-next-label', brief.next.label || 'Next');
@@ -304,9 +364,21 @@ import {
     setText('plan-next-time', brief.next.time);
     setText('plan-main-reason', brief.reason);
     setText('plan-constraint', brief.constraint);
+    // No reason, no Why row; and no row at all when nothing limits the plan.
+    const reasonEl = document.getElementById('plan-main-reason');
+    if (reasonEl && reasonEl.parentElement) {
+      reasonEl.parentElement.hidden = !brief.reason;
+      const row = reasonEl.parentElement.parentElement;
+      if (row) row.hidden = !brief.reason && !brief.constraint && !brief.warningDetails;
+    }
     renderPlanWarningDetails(brief);
     setText('plan-forecast-state', brief.forecast.label);
     setText('plan-forecast-detail', brief.forecast.detail);
+    const learningLine = document.getElementById('plan-forecast-learning');
+    if (learningLine) {
+      learningLine.hidden = !brief.forecast.learning;
+      learningLine.textContent = brief.forecast.learning || '';
+    }
     setText('plan-solver-state', brief.planner.label);
     setText('plan-solver-detail', brief.planner.detail);
 
@@ -365,8 +437,8 @@ import {
       alert.id = 'plan-optimizer-fallback';
       alert.setAttribute('role', 'alert');
       alert.style.cssText = 'margin:8px 0;padding:9px 11px;border:1px solid color-mix(in srgb, var(--fg) 30%, transparent);border-radius:6px;background:color-mix(in srgb, var(--fg) 6%, transparent);font-size:12px;line-height:1.45;overflow-wrap:anywhere';
-      const help = section.querySelector('.plan-help');
-      section.insertBefore(alert, help || section.firstChild);
+      const chart = section.querySelector('.chart-container');
+      section.insertBefore(alert, chart || section.firstChild);
     }
     const reason = solver.fallback_reason ? ' ' + solver.fallback_reason : '';
     const missingWh = evShortfallWh(plan);
@@ -849,7 +921,7 @@ import {
     if (summary) {
       if (!state.enabled || !state.enabled.mpc) {
         summary.textContent = unavailablePlannerCopy(state.enabled && state.enabled.mpcReason).summary;
-      } else if (state.planMeta && state.planMeta.error && !state.planMeta.replanning) {
+      } else if (state.planMeta && state.planMeta.error && !state.planMeta.replanning && !(isStarting() && !plan)) {
         summary.textContent = 'Cannot plan · ' + state.planMeta.error;
       } else if (!plan) {
         const visibleInputs = [];
@@ -863,7 +935,11 @@ import {
         const hh = plan.horizon_slots * slotMin / 60;
         const cost = plan.total_cost_ore / 100;
         const costLabel = cost >= 0 ? 'expected cost' : 'expected earnings';
+        // The cost and the age of the plan are for everyone. The planner's
+        // workings (mode, horizon, slots, solver, DP shadow, start SoC) show
+        // in the Advanced view.
         const parts = [];
+        const expert = [];
         // The /api/mpc/plan response carries the INTERNAL mpc.Mode (e.g.
         // "self_consumption", "passive_arbitrage", "arbitrage"). Map to the
         // operator-facing label so the badge matches the Strategy button
@@ -877,15 +953,15 @@ import {
           arbitrage: 'Active arbitrage',
         };
         const modeLabel = PLAN_MODE_LABEL[plan.mode] || plan.mode;
-        parts.push(
+        expert.push(
           `<span title="Active planner strategy — choose from the Mode picker">` +
           `<span class="s-value">${modeLabel}</span></span>`
         );
-        parts.push(
+        expert.push(
           `<span title="How far ahead the planner is optimising">` +
           `<span class="s-value">${hh.toFixed(0)}h horizon</span></span>`
         );
-        parts.push(
+        expert.push(
           `<span title="Number of ${slotMin}-minute slots inside the horizon">` +
           `<span class="s-value">${plan.horizon_slots} slots</span></span>`
         );
@@ -897,7 +973,7 @@ import {
           const solverTitle = solver.fallback
             ? `Reserve plan: ${solver.fallback_reason || 'price optimisation unavailable'}`
             : `Solver status: ${solver.status || 'unknown'}; formulation: ${solver.formulation || 'unknown'}; solve: ${(solver.solve_ms || 0).toFixed(1)} ms`;
-          parts.push(
+          expert.push(
             `<span title="${escapeHTML(solverTitle)}"><span class="s-label">solver </span>` +
             `<span class="s-value">${escapeHTML(solverLabel)}</span></span>`
           );
@@ -918,14 +994,14 @@ import {
             `mean battery difference ${(shadow.mean_abs_battery_delta_w || 0).toFixed(0)} W; ` +
             `direction disagreements ${shadow.direction_disagreements || 0}; ` +
             `basis: ${shadow.forecast_basis || 'unknown'}. DP does not drive dispatch.`;
-          parts.push(
+          expert.push(
             `<span title="${escapeHTML(shadowTitle)}"><span class="s-label">DP shadow </span>` +
             `<span class="s-value">${escapeHTML(comparison)}</span></span>`
           );
         }
         const startSoc = socPercent(plan.initial_soc);
         if (startSoc != null) {
-          parts.push(
+          expert.push(
             `<span title="Battery state of charge right now — the plan starts from here">` +
             `<span class="s-label">start SoC </span>` +
             `<span class="s-value">${startSoc.toFixed(0)}%</span></span>`
@@ -953,7 +1029,9 @@ import {
             `<span class="s-value">Replanning…</span></span>`
           );
         }
-        summary.innerHTML = parts.join('<span class="s-sep">·</span>');
+        summary.innerHTML =
+          expert.map((part) => `<span class="advanced-only">${part}<span class="s-sep">·</span></span>`).join('') +
+          parts.join('<span class="s-sep">·</span>');
         summary.classList.toggle('is-replanning', replanPending);
       }
     }
@@ -1291,6 +1369,8 @@ import {
         actions,
         exportPermission: p.battery_export,
       });
+      const view = cardView();
+      sentence.hidden = !(view && view.exportVisible) || !sentence.textContent;
     }
   }
 
@@ -1442,14 +1522,167 @@ import {
       replan.disabled = !enabled;
       replan.title = enabled ? 'Force a fresh plan' : copy.summary;
     }
-    // "Use the plan" carries no data-mode, so the loop above never sees it.
-    // Offering it while the planner cannot run would hand the house to a
-    // mode that then has to explain why it is not planning.
+    applyCardView();
+  }
+
+  // What the card offers for the box's state (planCardView). The mode comes
+  // from the plan read and from the quicker hint read, whichever is newer.
+  let useBusy = false;
+  // A restart failed after the planner setting and mode were saved.
+  let restartRetry = false;
+  // When this page handed the house to the plan. For a short while after,
+  // a planning error is the box's first try at a start, not a failure.
+  let startedAt = 0;
+  const STARTING_MS = 2 * 60 * 1000;
+  function isStarting() {
+    return startedAt > 0 && Date.now() - startedAt < STARTING_MS;
+  }
+  // The first minutes on this page, or after a start from it. A new box
+  // that started its planner by itself is often opened in this time, so the
+  // card looks again soon for the plan to be taken and the learning stage.
+  const pageLoadedAt = Date.now();
+  function isEarly() {
+    return isStarting() || Date.now() - pageLoadedAt < STARTING_MS;
+  }
+  function cardMode() {
+    return state.mode || (state.status && state.status.mode) || '';
+  }
+
+  function cardView() {
+    if (!state.enabled) return null;
+    return planCardView({
+      mode: cardMode(),
+      running: !!state.enabled.mpc,
+      reason: state.enabled.mpcReason || '',
+      hasPlan: hasPlan(),
+      hasBattery: !!state.batteryConfigured || batteryPresent(state.status, state.plan),
+    });
+  }
+
+  function applyCardView() {
+    const view = cardView();
+    if (!view) return;
+    // Restarted another way (Settings, a power cut): nothing left to retry.
+    if (restartRetry && state.enabled.mpc) {
+      restartRetry = false;
+      const row = document.getElementById('plan-restart-row');
+      if (row) row.hidden = true;
+      sayUse('');
+    }
+    const show = (id, on) => {
+      const el = document.getElementById(id);
+      if (el) el.hidden = !on;
+    };
+    show('plan-style-label', view.styleVisible);
+    show('plan-style', view.styleVisible);
+    show('plan-export', view.exportVisible);
+    // The dashboard opens the manual drawer for a manual mode, also while
+    // it waits hidden here. When the plan has taken over by the time it
+    // shows, nobody saw it open, so it shows closed.
+    const manual = document.getElementById('plan-manual');
+    if (manual && manual.hidden && view.manualVisible && cardMode().indexOf('planner_') === 0) {
+      const drawer = document.getElementById('mode-buttons');
+      const toggle = document.getElementById('mode-advanced-btn');
+      if (drawer) drawer.style.display = 'none';
+      if (toggle) toggle.textContent = 'Manual…';
+    }
+    show('plan-manual', view.manualVisible);
+    // A tap in progress keeps its button on screen until it has an answer.
+    // After a failed restart, "Restart FTW" is the one thing left to do.
+    show('plan-use-row', (view.useVisible || useBusy) && !restartRetry);
+    // "Use the plan" carries no data-mode, so the mode-button loop never
+    // sees it. It stays off where a tap cannot help: no prices or battery.
     const usePlan = document.getElementById('plan-use-btn');
     if (usePlan) {
-      usePlan.disabled = !enabled;
-      usePlan.title = enabled ? 'Hand the battery back to the plan' : copy.detail;
+      usePlan.disabled = useBusy || !view.useEnabled;
+      usePlan.title = view.useEnabled
+        ? 'Hand the house to the plan'
+        : unavailablePlannerCopy(state.enabled && state.enabled.mpcReason).detail;
     }
+    showStrategyBox();
+  }
+
+  function sayUse(text, isError) {
+    const el = document.getElementById('plan-use-status');
+    if (!el) return;
+    el.hidden = !text;
+    el.textContent = text || '';
+    el.classList.toggle('is-error', !!(text && isError));
+    showStrategyBox();
+  }
+
+  // The bordered box under the briefing goes when everything in it waits
+  // or has nothing to say, rather than stay as an empty strip.
+  function showStrategyBox() {
+    const box = document.getElementById('plan-strategy');
+    if (!box) return;
+    const shown = Array.from(box.children).some(function (el) {
+      return !el.hidden && el.style.display !== 'none' && el.textContent.trim() !== '';
+    });
+    box.hidden = !shown;
+  }
+
+  function blockedWords(reason) {
+    const copy = unavailablePlannerCopy(reason);
+    return copy.action + '. ' + copy.nextStep + '.';
+  }
+
+  function showRestartRetry(on) {
+    restartRetry = on;
+    const row = document.getElementById('plan-restart-row');
+    if (row) row.hidden = !on;
+    applyCardView();
+  }
+
+  // Runs one way into the plan: the step resolves to "restart" when FTW
+  // restarted, and the card then waits for the planner. Any error shows in
+  // place; a failed restart also offers to restart again.
+  async function runStart(step) {
+    if (useBusy) return;
+    useBusy = true;
+    sayUse('');
+    showRestartRetry(false);
+    applyCardView();
+    try {
+      if (await step() === 'restart') {
+        const back = await waitForPlanner({
+          api: apiFetch,
+          sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+        });
+        if (!back.running) throw Object.assign(new Error(''), { reason: back.reason });
+      }
+      sayUse('');
+      learningNextAt = 0;
+      learningSettled = false;
+      startedAt = Date.now();
+      await fetchAll();
+    } catch (e) {
+      const message = e && e.message ? e.message : String(e);
+      sayUse(e && e.reason ? blockedWords(e.reason)
+        : e && e.restart ? message
+          : 'Could not start the plan: ' + message, true);
+      showRestartRetry(!!(e && e.restart));
+      fetchAll();
+    } finally {
+      useBusy = false;
+      applyCardView();
+    }
+  }
+
+  // One tap: the planner on (and FTW restarted when it has to start), the
+  // house handed to it, and the plan shown as soon as the box has one.
+  function usePlan() {
+    const running = !!(state.enabled && state.enabled.mpc);
+    const reason = (state.enabled && state.enabled.mpcReason) || '';
+    return runStart(() => startPlan({ api: apiFetch, say: sayUse, running, reason }));
+  }
+
+  // The planner setting and the mode are saved; only the restart is left.
+  function restartAgain() {
+    return runStart(async () => {
+      await restartForPlanner({ api: apiFetch, say: sayUse });
+      return 'restart';
+    });
   }
 
   function renderStrategyHint() {
@@ -1457,6 +1690,8 @@ import {
     apiFetch('/api/status')
       .then(function (r) { return r.json(); })
       .then(function (d) {
+        if (d && typeof d.mode === 'string') state.mode = d.mode;
+        applyCardView();
         const el = document.getElementById('strategy-hint');
         if (!el) return;
         // The status read can finish before the first plan batch.
@@ -1464,15 +1699,19 @@ import {
         const enabled = !!(state.enabled && state.enabled.mpc);
         const plannerMode = String(d.mode || '').indexOf('planner_') === 0;
         if (!enabled && plannerMode) {
-          const copy = unavailablePlannerCopy(state.enabled && state.enabled.mpcReason);
-          el.textContent = copy.action + '. ' + copy.nextStep + '.';
+          el.textContent = blockedWords(state.enabled && state.enabled.mpcReason);
+          showStrategyBox();
           return;
         }
-        if (plannerMode) {
+        // The manual description belongs with the manual buttons, so it
+        // waits with them for the first plan.
+        const view = cardView();
+        if (plannerMode || (view && !view.manualVisible)) {
           el.textContent = '';
-          return;
+        } else {
+          el.textContent = STRATEGY_DESC[d.mode] || '';
         }
-        el.textContent = STRATEGY_DESC[d.mode] || '';
+        showStrategyBox();
       })
       .catch(function () {});
   }
@@ -1521,6 +1760,10 @@ import {
     window.addEventListener('ftw-theme-change', render);
     const btn = document.getElementById('plan-replan');
     if (btn) btn.addEventListener('click', replan);
+    const useBtn = document.getElementById('plan-use-btn');
+    if (useBtn) useBtn.addEventListener('click', usePlan);
+    const restartBtn = document.getElementById('plan-restart-btn');
+    if (restartBtn) restartBtn.addEventListener('click', restartAgain);
     // Horizon toggle wiring. Each click flips state.horizon, persists
     // the choice, marks the right button active, and re-renders. The
     // visual style (.toggle .active) is shared with the VAT pill.
@@ -1558,52 +1801,6 @@ import {
         else helpModal.setAttribute('open', '');
       });
     }
-    const reportBtn = document.getElementById('plan-help-report');
-    if (reportBtn) reportBtn.addEventListener('click', downloadHelpReport);
-  }
-
-  // Pulls GET /api/support/dump and saves it. That archive leads with
-  // 00-help-report.md — the readable answer to "why is it doing that?" and
-  // "what happened last night?" — and carries the logs, config and a week
-  // of telemetry, plans and control journal behind it. One button and
-  // one file, because a user asking for help should not have to work out
-  // which of two downloads we wanted. The bare report is still at
-  // /api/support/report for anyone who wants only the text.
-  //
-  // Lives here rather than in the driver Diagnose modal because the
-  // question is asked while looking at the plan, not at a device.
-  function downloadHelpReport() {
-    const btn = document.getElementById('plan-help-report');
-    if (!btn || btn.disabled) return;
-    const original = btn.textContent;
-    btn.disabled = true;
-    btn.textContent = 'Building report…';
-    const restore = function (text) {
-      btn.textContent = text;
-      setTimeout(function () {
-        btn.disabled = false;
-        btn.textContent = original;
-      }, 4000);
-    };
-    apiFetch('/api/support/dump')
-      .then(function (resp) {
-        if (!resp.ok) throw new Error('HTTP ' + resp.status);
-        return resp.blob().then(function (blob) {
-          const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
-          const url = URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = 'ftw-help-' + stamp + '.zip';
-          document.body.appendChild(a);
-          a.click();
-          a.remove();
-          setTimeout(function () { URL.revokeObjectURL(url); }, 30000);
-          restore('Downloaded');
-        });
-      })
-      .catch(function (err) {
-        restore('Failed: ' + (err && err.message ? err.message : String(err)));
-      });
   }
 
   if (document.readyState === 'loading') {

@@ -8,6 +8,7 @@
   const POLL_INTERVAL = 2000;        // status poll cadence — snappier cards
   const historyMigrationUI = import("/history-migration.js").catch(function () { return null; });
   const energyTodayUI = import("/energy-today.js").catch(function () { return null; });
+  const overviewFreshnessUI = import("/overview-freshness.js").catch(function () { return null; });
   const carsUI = import("/cars.js").catch(function () { return null; });
   function updateHistoryMigration(health) {
     historyMigrationUI.then(function (ui) { if (ui) ui.updateMigrationBanner(health); }).catch(function () {});
@@ -768,12 +769,8 @@
     revealManualModes(activeMode);
     // When planner is driving, grey out the grid-target slider and show a hint.
     var plannerActive = (data.mode || "").indexOf("planner_") === 0;
-    // "Use the plan" is the way out of a manual mode. It has nothing to
-    // offer while the planner already drives, so it only shows when it does.
-    var planUseRow = document.getElementById("plan-use-row");
-    var planUseBtn = document.getElementById("plan-use-btn");
-    if (planUseBtn) planUseBtn.hidden = plannerActive;
-    if (planUseRow) planUseRow.hidden = plannerActive;
+    // "Use the plan" belongs to plan.js, which also knows whether the
+    // planner runs.
     var gridSlider = document.getElementById("grid-target-slider");
     var gridSend = document.getElementById("grid-target-send");
     var gridHint = document.getElementById("grid-target-hint");
@@ -836,15 +833,21 @@
     });
     if (data.energy && data.energy.today) {
       var t = data.energy.today;
-      if (eImport) eImport.textContent = formatKwh(t.import_wh);
-      if (eExport) eExport.textContent = formatKwh(t.export_wh);
-      if (ePv) ePv.textContent = formatKwh(t.pv_wh);
-      if (eCharged) eCharged.textContent = formatKwh(t.bat_charged_wh);
-      if (eDischarged) eDischarged.textContent = formatKwh(t.bat_discharged_wh);
-      if (eLoad) eLoad.textContent = formatKwh(t.load_wh);
-      if (overviewEImport) overviewEImport.textContent = formatKwh(t.import_wh);
-      if (overviewEExport) overviewEExport.textContent = formatKwh(t.export_wh);
-      if (overviewEPv) overviewEPv.textContent = formatKwh(t.pv_wh);
+      // "Unknown" carries no direction colour (.is-unknown).
+      var setKwh = function (el, wh) {
+        if (!el) return;
+        el.textContent = formatKwh(wh);
+        el.classList.toggle("is-unknown", wh == null);
+      };
+      setKwh(eImport, t.import_wh);
+      setKwh(eExport, t.export_wh);
+      setKwh(ePv, t.pv_wh);
+      setKwh(eCharged, t.bat_charged_wh);
+      setKwh(eDischarged, t.bat_discharged_wh);
+      setKwh(eLoad, t.load_wh);
+      setKwh(overviewEImport, t.import_wh);
+      setKwh(overviewEExport, t.export_wh);
+      setKwh(overviewEPv, t.pv_wh);
     }
 
     // Fuse gauge — per-phase bars if the server reports phase amperage,
@@ -1095,7 +1098,7 @@
       var mismatch = qualities.indexOf("balance_mismatch") >= 0;
       var partial = mismatch || qualities.indexOf("incomplete") >= 0;
       qualityNote.hidden = !partial;
-      qualityNote.textContent = mismatch ? "Measurements do not balance. Home use is unknown for those samples." : "Some measurements are missing. Working devices keep recording; gaps are unknown.";
+      qualityNote.textContent = mismatch ? "Measurements do not balance. Home use is unknown for those samples." : "Some measurements are missing.";
     }
     // Forward-looking forecast: at least 15 minutes so the transition
     // from actual→predicted is smooth. For longer ranges, use half the
@@ -2144,11 +2147,35 @@
       return res;
     });
   }
+  // One car's goal, from the cars card, plugged in or not. After each save
+  // the modal reads the cars again, so it shows what the box holds.
+  function openCarGoal(ui, car) {
+    var modal = document.getElementById("car-goal-modal");
+    var title = document.getElementById("car-goal-modal-title");
+    var body = document.getElementById("car-goal-modal-body");
+    if (!modal || !title || !body) return;
+    function refresh() {
+      return fetchStatus().then(function () {
+        return lastCars.find(function (c) { return c.id === car.id; }) || null;
+      });
+    }
+    function show(c) {
+      title.textContent = c.name;
+      body.replaceChildren(buildCarGoal(ui, c, siteHasPV(lastStatusPayload), { refresh: refresh, rebuild: show }));
+    }
+    show(car);
+    modal.open();
+  }
   function updateCars() {
     carsUI.then(function (ui) {
       var host = document.getElementById("overview-cars");
       if (!ui || !host) return;
-      if (!carsCard) carsCard = ui.createCarsCard(document, host, { onOpenCharger: openChargerOf });
+      if (!carsCard) {
+        carsCard = ui.createCarsCard(document, host, {
+          onOpenCharger: openChargerOf,
+          onSetGoal: function (car) { openCarGoal(ui, car); },
+        });
+      }
       carsCard.update({
         cars: lastCars, loadpoints: chargingNoticePoints, fetchedAt: carsFetchedAt, now: Date.now(),
         fresh: !document.hidden && Date.now() - carsFetchedAt < 15000,
@@ -2279,7 +2306,7 @@
           carsFetchedAt = Date.now();
         }
         updateChargingNotice(lp);
-        setConnected(true);
+        setConnected(true, data);
         if (firstLoad) { firstLoad = false; }
         if (setupBannerShown) { hideSetupBanner(); }
         // Always refresh timestamp on successful fetch
@@ -2588,7 +2615,20 @@
       });
   }
 
-  function setConnected(ok) {
+  // A later answer wins: a paint queued behind the module load must not
+  // relight LIVE after the connection was lost.
+  var freshnessSeq = 0;
+  function openSettingsTab(tab) {
+    return function () {
+      if (window.FTWSettings && typeof window.FTWSettings.open === "function") window.FTWSettings.open(tab);
+    };
+  }
+  var openDevicesSettings = openSettingsTab("devices");
+  var openPriceSettings = openSettingsTab("price");
+
+  // ok says the box answered this poll; data is that answer. LIVE is lit
+  // only when every device in it answers as well (overview-freshness.js).
+  function setConnected(ok, data) {
     // update-badge.js is deferred, so on the first tick or two the element
     // may not have upgraded yet and the method is absent. Polling re-asserts
     // this every cycle and the component defaults to connected, which is
@@ -2596,13 +2636,25 @@
     if (updateBadge && typeof updateBadge.setConnected === "function") {
       updateBadge.setConnected(ok);
     }
+    var seq = ++freshnessSeq;
     if (ok) {
-      if (overviewHealth) overviewHealth.classList.add("is-connected");
-      if (overviewHealthLabel) overviewHealthLabel.textContent = "Live";
+      overviewFreshnessUI.then(function (ui) {
+        if (seq !== freshnessSeq) return;
+        if (ui) {
+          ui.paintOverviewFreshness(document, data, openDevicesSettings);
+          ui.paintPriceAreaNote(document, data, openPriceSettings);
+        } else {
+          if (overviewHealth) overviewHealth.classList.add("is-connected");
+          if (overviewHealthLabel) overviewHealthLabel.textContent = "Connected";
+        }
+      });
       // render() will update lastUpdate with timestamp
     } else {
-      if (overviewHealth) overviewHealth.classList.remove("is-connected");
+      if (overviewHealth) overviewHealth.classList.remove("is-connected", "is-live");
       if (overviewHealthLabel) overviewHealthLabel.textContent = "Connection lost";
+      // What the devices said is as old as the last answer; say nothing.
+      var quiet = document.getElementById("overview-quiet");
+      if (quiet) { quiet.hidden = true; quiet.dataset.key = ""; }
       lastUpdate.textContent = "Connection lost";
     }
   }
@@ -2621,34 +2673,8 @@
       }
     });
   }
-  // Permission to sell from the battery is a deliberate household answer, so
-  // a prefs read that fails or answers with nothing usable lands on the mode
-  // that never exports.
-  var PLANNER_FALLBACK_MODE = "planner_passive_arbitrage";
-  // "Use the plan" — the one control that hands a manually-driven house back
-  // to the planner. Which planner mode that is follows from the household's
-  // own prefs, and the server already maps them (mapped_mode), so the two
-  // surfaces cannot drift. setMode() from here on, so the optimistic paint,
-  // the pending-mode hold and the drawer all behave as they do for a tap.
-  var planUseBtn = document.getElementById("plan-use-btn");
-  if (planUseBtn) {
-    planUseBtn.addEventListener("click", function () {
-      apiFetch("/api/planner/prefs", { headers: { Accept: "application/json" } })
-        .then(function (r) {
-          if (!r.ok) throw new Error("HTTP " + r.status);
-          return r.json();
-        })
-        .then(function (prefs) {
-          var mapped = prefs && prefs.mapped_mode;
-          setMode(typeof mapped === "string" && mapped.indexOf("planner_") === 0
-            ? mapped
-            : PLANNER_FALLBACK_MODE);
-        })
-        .catch(function () {
-          setMode(PLANNER_FALLBACK_MODE);
-        });
-    });
-  }
+  // "Use the plan" lives in plan.js (plan-use.js): it may have to turn the
+  // planner on and restart FTW before it hands the house to the plan.
   var advBtn = document.getElementById("mode-advanced-btn");
   if (advBtn) {
     advBtn.addEventListener("click", function () {
@@ -2856,6 +2882,9 @@
     var since = m.since_ms > 0 ? evFmtElapsed(Date.now() - m.since_ms) : "";
     var sinceP = since ? " (" + since + ")" : "";
     var reason = m.charger_reason ? " Charger reports: " + m.charger_reason + "." : "";
+    // The driver reports that the charger's own load balancing lets the car
+    // take too little to start; Core waits up to 15 minutes for it.
+    var balancerA = typeof m.load_balancer_a === "number" && isFinite(m.load_balancer_a) ? Math.round(m.load_balancer_a) + " A" : "";
     var end = lp.manual_release_soc > 0
       ? " Returns to the plan at the estimated " + Math.round(lp.manual_release_soc * 100) + " % target."
       : " Continues until the car stops drawing, you return to the plan, or unplug.";
@@ -2873,8 +2902,16 @@
       case "sent":
         return "FTW received " + reqA + ". Waiting for the charger to confirm the new limit." + sinceP + ((lp.current_power_w || 0) >= 100 ? " Still charging at " + formatW(lp.current_power_w) + "." : "") + end;
       case "accepted":
+        if (balancerA) {
+          return "The charger holds " + cmdA + ", but its load balancing allows " + balancerA + ", too little for the car to start" + sinceP +
+            ". It raises the current slowly once the home uses less, which can take up to 15 minutes." + end;
+        }
         return "Charger reports a " + cmdA + " limit. Waiting for the car to start drawing…" + sinceP + reason + end;
       case "not_drawing":
+        if (balancerA) {
+          return "The charger’s load balancing still allows only " + balancerA + ", so the car has not started" + sinceP +
+            ". Compare its settings with FTW’s main fuse setting.";
+        }
         return "Charger offers " + cmdA + " but the car is not drawing" + sinceP + "." +
           (reason || " It may be full, or held by its own charge limit or schedule.");
       case "stalled":
@@ -3009,7 +3046,7 @@
       text = "No charging plan yet. Set a ready time, or choose Charge now.";
       tone = "var(--text)";
     } else {
-      text = "No charge window yet for this goal. Choose Charge now if you need to charge immediately.";
+      text = "No charge window yet. Choose Charge now to charge at once.";
     }
     if (lp.plan_pending && !lp.manual_active && text && text.indexOf("Updating the charging plan") < 0) text += " Updating the charging plan…";
     if (lp.manual_save_error) text = (text ? text + " " : "") + "This choice is active now, but could not be saved for restart. FTW is retrying.";
@@ -3183,6 +3220,21 @@
         setupNote.textContent = "FTW can read this charger, but charging control is not set up. Open Settings → Chargers and add the charger.";
       } else if (setupNote) {
         setupNote.remove();
+      }
+      // A charger whose driver only reads it: the plan and the charge buttons
+      // below cannot move it, so the modal says so first.
+      var readOnlyNote = evModalBody.querySelector(".ev-read-only-note");
+      var readOnly = window.FTWDriverControl ? window.FTWDriverControl.loadpointNote(matched) : null;
+      if (readOnly) {
+        if (!readOnlyNote) {
+          readOnlyNote = document.createElement("p");
+          readOnlyNote.className = "ev-read-only-note read-only-note";
+          readOnlyNote.setAttribute("role", "status");
+          evModalBody.insertBefore(readOnlyNote, evModalBody.firstChild);
+        }
+        readOnlyNote.textContent = window.FTWDriverControl.sentence(readOnly);
+      } else if (readOnlyNote) {
+        readOnlyNote.remove();
       }
       // Plan view: what the box will do with this car (one sentence +
       // the planned windows on a 24 h track) and the car's charge level,
@@ -4103,8 +4155,10 @@
     return { el: wrap, update: update };
   }
 
-  // Solar is a rule of the plan. A manual hold overrides it.
-  function buildPVModeSection(lp) {
+  // Solar is a rule of the plan. A manual hold overrides it. io is where
+  // the choice is saved: the charger's (the default) or one car's.
+  function buildPVModeSection(lp, io) {
+    io = io || chargerGoalIO(lp);
     var soBox = document.createElement("div");
     soBox.style.marginTop = "0.7rem";
     var soWrap = document.createElement("label");
@@ -4140,15 +4194,11 @@
       failure = "";
       soCb.disabled = true;
       soStatus.textContent = "Applying solar rule…";
-      evWrite("/api/loadpoints/" + encodeURIComponent(lp.id) + "/target", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ surplus_only: on }),
-      }).then(function (r) {
+      io.saveSurplus(on).then(function (r) {
         if (!r.ok) return r.json().then(function (j) { throw new Error(j.error || ("HTTP " + r.status)); });
         soStatus.textContent = "Solar rule saved. Reading the plan…";
         // Keep it pending until the read finishes; a poll cannot undo the choice.
-        return refreshEvModalAfterWrite();
+        return io.saved();
       }).catch(function (e) {
         failure = "Solar rule not confirmed: " + e.message;
       }).finally(function () { busy = false; update(latest); });
@@ -4164,9 +4214,11 @@
   // home battery threshold for spare solar. Persisted across
   // restarts; the backend rolls the deadline forward daily when Recurring
   // is set and arms the surplus-grab when the home battery is at/above the
-  // threshold (5 pp release hysteresis).
-  function buildScheduleSection(lp, hasPV, supportsVehicleLimit) {
-    var sched = (lp && lp.schedule) || {};
+  // threshold (5 pp release hysteresis). goalIO is the goal it edits: the
+  // charger's (the default) or one car's (carGoalIO).
+  function buildScheduleSection(lp, hasPV, supportsVehicleLimit, goalIO) {
+    var io = goalIO || chargerGoalIO(lp);
+    var sched = io.schedule;
     // The ready time is on the household clock, the box's zone, wherever
     // the browser is.
     supportsVehicleLimit = supportsVehicleLimit === true;
@@ -4193,9 +4245,9 @@
     // tomorrow morning's target tonight before plugging in. Show a
     // small hint when the loadpoint isn't currently connected so saved
     // edits don't feel inert: they'll apply at the next plug-in.
-    if (lp && !lp.plugged_in) {
+    if (io.note) {
       var unpluggedHint = document.createElement("div");
-      unpluggedHint.textContent = "Car not plugged in. Edits are saved and apply at next plug-in.";
+      unpluggedHint.textContent = io.note;
       unpluggedHint.style.fontSize = "0.72rem";
       unpluggedHint.style.color = "var(--text-dim)";
       unpluggedHint.style.marginBottom = "0.5rem";
@@ -4226,7 +4278,7 @@
     surplusBestEffortHint.style.padding = "0.4rem 0.55rem";
     surplusBestEffortHint.style.borderLeft = "2px solid var(--accent-e)";
     surplusBestEffortHint.style.background = "var(--ink-raised)";
-    surplusBestEffortHint.style.display = (lp && lp.surplus_only) ? "" : "none";
+    surplusBestEffortHint.style.display = io.surplusOnly ? "" : "none";
     box.appendChild(surplusBestEffortHint);
 
     function row(labelText, controlEl) {
@@ -4510,7 +4562,7 @@
     status.style.minHeight = "1em";
     status.setAttribute("role", "status");
     status.textContent = hasSched
-      ? "Changes save as you make them; the plan above follows."
+      ? io.savesHint
       : "No goal set yet. Choose this goal, or change the level or time.";
     box.appendChild(status);
 
@@ -4567,17 +4619,13 @@
       // Complete writes in order, even when the charger or planner is slow.
       writeQueue = writeQueue.catch(function () {}).then(function () {
         if (seq !== saveSeq) return;
-        return evWrite("/api/loadpoints/" + encodeURIComponent(lp.id) + "/target", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        }).then(function (r) {
+        return io.save(body.schedule).then(function (r) {
           if (!r.ok) return r.json().then(function (j) { throw new Error(j.error || ("HTTP " + r.status)); });
           if (seq !== saveSeq) return;
           hasSched = true;
           paintClear();
           status.textContent = "Schedule saved.";
-          refreshEvModalAfterWrite();
+          io.saved();
         }).catch(function (e) {
           if (seq === saveSeq) {
             chooseBtn.disabled = false;
@@ -4614,15 +4662,10 @@
       saveSeq++;
       status.textContent = "Removing…";
       writeQueue = writeQueue.catch(function () {}).then(function () {
-        return evWrite("/api/loadpoints/" + encodeURIComponent(lp.id) + "/target", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ schedule: null }),
-        }).then(function (r) {
+        return io.clear().then(function (r) {
           if (!r.ok) return r.json().then(function (j) { throw new Error(j.error || ("HTTP " + r.status)); });
           status.textContent = "Schedule removed.";
-          schedNeedsRebuild = true;
-          refreshEvModalAfterWrite();
+          io.cleared();
         }).catch(function (e) {
           status.textContent = "Removal not confirmed: " + e.message;
           clearBtn.disabled = false;
@@ -4642,6 +4685,29 @@
       retentionDetail.hidden = !retentionDetail.textContent;
     };
     return box;
+  }
+
+  // The charger's goal, as the EV modal edits it: the goal of the car on it,
+  // or of the car it last had (docs/cars.md, One release of overlap).
+  function chargerGoalIO(lp) {
+    function post(body) {
+      return evWrite("/api/loadpoints/" + encodeURIComponent(lp.id) + "/target", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    }
+    return {
+      schedule: (lp && lp.schedule) || {},
+      surplusOnly: !!(lp && lp.surplus_only),
+      note: lp && !lp.plugged_in ? "Car not plugged in. Edits are saved and apply at next plug-in." : "",
+      savesHint: "Changes save as you make them; the plan above follows.",
+      save: function (schedule) { return post({ schedule: schedule }); },
+      clear: function () { return post({ schedule: null }); },
+      saveSurplus: function (on) { return post({ surplus_only: on }); },
+      saved: function () { return refreshEvModalAfterWrite(); },
+      cleared: function () { schedNeedsRebuild = true; return refreshEvModalAfterWrite(); },
+    };
   }
 
   // One session view. Opening settings never changes the charging mode.
@@ -4683,7 +4749,13 @@
     container.appendChild(goal);
 
     container.update = function (nextLp, d) {
-      manual.el.hidden = !nextLp.plugged_in;
+      // A charger FTW only reads gets no Charge now or Pause charging: they
+      // cannot work, and showing them says FTW controls it. The note at the
+      // top of the sheet says why. A hold left from before still shows, so
+      // it can be returned to the plan.
+      var readOnlyIdle = nextLp.driver_read_only === true && !nextLp.manual_active &&
+        !nextLp.manual_restore_unconfirmed;
+      manual.el.hidden = !nextLp.plugged_in || readOnlyIdle;
       manual.update(nextLp, d);
       retentionError.hidden = nextLp.goal_retention !== "error";
       var s = nextLp.schedule;
@@ -4704,6 +4776,66 @@
     };
     container.update(lp, null);
     return container;
+  }
+
+  // One car's goal, wherever the car is: car.goal.set's route
+  // (docs/cars.md). ui is cars.js, which spells the op's arguments.
+  function carGoalIO(ui, car, hooks) {
+    function put(args) {
+      return evWrite(ui.goalPath(car), {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(args),
+      });
+    }
+    return {
+      schedule: ui.scheduleOfGoal(car.goal),
+      surplusOnly: !!car.surplus_only,
+      note: "Saved with the car. It applies wherever the car plugs in.",
+      savesHint: "Changes save as you make them.",
+      save: function (schedule) { return put(ui.goalArgs(schedule)); },
+      clear: function () { return put(ui.goalArgs(null)); },
+      saveSurplus: function (on) { return put(ui.surplusArgs(on)); },
+      saved: hooks.saved,
+      cleared: hooks.cleared,
+    };
+  }
+
+  // buildCarGoal is one car's goal, as the cars card opens it: the EV
+  // modal's goal editor and solar rule, saved with the car, so a car that
+  // is away gets its goal too. The site's battery rule for spare solar is
+  // the charger's and stays in the EV modal. hooks.refresh reads the cars
+  // again and gives back this car, or null; hooks.rebuild redraws it.
+  function buildCarGoal(ui, car, hasPV, hooks) {
+    var box = document.createElement("section");
+    box.className = "ev-goal";
+    box.style.cssText = "padding:0.8rem;border:1px solid var(--line);border-radius:8px";
+    var heading = document.createElement("div");
+    heading.textContent = "Your goal";
+    heading.style.cssText = "font-weight:600;font-size:0.95rem;margin-bottom:0.3rem";
+    box.appendChild(heading);
+    var summary = document.createElement("p");
+    summary.style.cssText = "margin:0;font-size:0.9rem";
+    box.appendChild(summary);
+    var io = carGoalIO(ui, car, {
+      saved: function () {
+        return hooks.refresh().then(function (next) { if (next) box.update(next); });
+      },
+      cleared: function () {
+        return hooks.refresh().then(function (next) { if (next) hooks.rebuild(next); });
+      },
+    });
+    var schedule = buildScheduleSection(null, false, true, io);
+    box.appendChild(schedule);
+    var solar = hasPV || car.surplus_only ? buildPVModeSection(car, io) : null;
+    if (solar) box.appendChild(solar);
+    box.update = function (next) {
+      summary.textContent = ui.goalText(next.goal);
+      schedule.update(next);
+      if (solar) solar.update(next);
+    };
+    box.update(car);
+    return box;
   }
 
   // The ready time as "HH:MM" on the household clock. A Core without

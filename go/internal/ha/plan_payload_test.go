@@ -33,7 +33,7 @@ func planFixture(now time.Time, slotMin, slots int) []PlanAction {
 // truncation, and the full detail must still be available on its own topic.
 func TestPlanAttributesStayUnderHomeAssistantLimit(t *testing.T) {
 	now := time.Date(2026, 9, 18, 6, 0, 0, 0, time.UTC)
-	snap := buildPlanSnapshot(planFixture(now, 15, 96), now.Add(5*time.Minute))
+	snap := buildPlanSnapshot(Plan{Actions: planFixture(now, 15, 96)}, now.Add(5*time.Minute))
 	if len(snap.Attributes) > planAttributesBudget || len(snap.Attributes) > haMaxAttributesBytes {
 		t.Fatalf("plan attributes = %d bytes, budget %d", len(snap.Attributes), planAttributesBudget)
 	}
@@ -83,7 +83,7 @@ func TestPlanAttributesStayUnderHomeAssistantLimit(t *testing.T) {
 // the attributes say so; the limit is never exceeded.
 func TestPlanAttributesShortenTheHorizonRatherThanExceedTheLimit(t *testing.T) {
 	now := time.Date(2026, 9, 18, 6, 0, 0, 0, time.UTC)
-	snap := buildPlanSnapshot(planFixture(now, 5, 288), now)
+	snap := buildPlanSnapshot(Plan{Actions: planFixture(now, 5, 288)}, now)
 	if len(snap.Attributes) > planAttributesBudget {
 		t.Fatalf("plan attributes = %d bytes, budget %d", len(snap.Attributes), planAttributesBudget)
 	}
@@ -107,7 +107,7 @@ func TestPlanAttributesShortenTheHorizonRatherThanExceedTheLimit(t *testing.T) {
 
 func TestPlanSnapshotWithoutCurrentSlotIsUnavailable(t *testing.T) {
 	now := time.Date(2026, 9, 18, 6, 0, 0, 0, time.UTC)
-	snap := buildPlanSnapshot(planFixture(now.Add(time.Hour), 15, 4), now)
+	snap := buildPlanSnapshot(Plan{Actions: planFixture(now.Add(time.Hour), 15, 4)}, now)
 	if snap.Action != "unavailable" || snap.ScheduleSlots != 4 {
 		t.Fatalf("snapshot = %q slots=%d", snap.Action, snap.ScheduleSlots)
 	}
@@ -117,5 +117,68 @@ func TestPlanSnapshotWithoutCurrentSlotIsUnavailable(t *testing.T) {
 	}
 	if attrs["slot_start"] != "" || attrs["battery_w"] != float64(0) {
 		t.Fatalf("no current slot must publish empty current fields: %v", attrs)
+	}
+}
+
+// Home Assistant's app closes FTW's API to the LAN, so MQTT is how local
+// automations read the plan. plan_schedule_json must carry what
+// /api/mpc/plan did: the whole horizon, when the plan was made, its
+// baselines and the forecasts per slot. The entity's attributes stay at 24 h.
+func TestPlanScheduleCarriesTheWholeHorizon(t *testing.T) {
+	now := time.Date(2026, 12, 1, 14, 0, 0, 0, time.UTC)
+	actions := planFixture(now, 15, 129)
+	pv, load := -2500.0, 900.0
+	for i := range actions {
+		actions[i].ForecastPVW, actions[i].ForecastLoadW = &pv, &load
+	}
+	plan := Plan{
+		GeneratedAtMs: now.Add(-2 * time.Minute).UnixMilli(),
+		Baselines:     &PlanBaselines{NoBatteryOre: 4321.5, SelfConsumptionOre: 3900, FlatAvgOre: 4100, AvgPriceOre: 118.2, NetKWh: 21.4},
+		Actions:       actions,
+	}
+	snap := buildPlanSnapshot(plan, now.Add(5*time.Minute))
+
+	if snap.ScheduleSlots != 97 {
+		t.Fatalf("entity attributes must stop at 24 h: %d slots", snap.ScheduleSlots)
+	}
+	var full struct {
+		GeneratedAtMs int64            `json:"generated_at_ms"`
+		Baselines     map[string]any   `json:"baselines"`
+		Schedule      []map[string]any `json:"schedule"`
+	}
+	if err := json.Unmarshal(snap.Schedule, &full); err != nil {
+		t.Fatal(err)
+	}
+	if len(full.Schedule) != 129 {
+		t.Fatalf("plan_schedule_json must keep the whole horizon: %d of 129 slots", len(full.Schedule))
+	}
+	if full.GeneratedAtMs != plan.GeneratedAtMs {
+		t.Fatalf("generated_at_ms = %d, want %d", full.GeneratedAtMs, plan.GeneratedAtMs)
+	}
+	if full.Baselines["no_battery_ore"] != 4321.5 || full.Baselines["net_kwh"] != 21.4 {
+		t.Fatalf("baselines = %v", full.Baselines)
+	}
+	last := full.Schedule[128]
+	if last["forecast_pv_w"] != pv || last["forecast_load_w"] != load || last["pv_w"] != -2000.5 || last["load_w"] != 800.25 {
+		t.Fatalf("last slot must carry planned and forecast PV and load: %v", last)
+	}
+}
+
+func TestPlanScheduleWithoutAPlanOmitsItsFacts(t *testing.T) {
+	snap := buildPlanSnapshot(Plan{}, time.Date(2026, 12, 1, 14, 0, 0, 0, time.UTC))
+	var full map[string]any
+	if err := json.Unmarshal(snap.Schedule, &full); err != nil {
+		t.Fatal(err)
+	}
+	if full["action"] != "unavailable" || full["schedule"] == nil {
+		t.Fatalf("empty plan = %v", full)
+	}
+	for _, key := range []string{"generated_at_ms", "baselines"} {
+		if _, ok := full[key]; ok {
+			t.Fatalf("empty plan must not publish %s: %v", key, full)
+		}
+	}
+	if schedule, _ := full["schedule"].([]any); len(schedule) != 0 {
+		t.Fatalf("empty plan schedule = %v", schedule)
 	}
 }

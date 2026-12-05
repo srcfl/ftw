@@ -36,13 +36,13 @@ current host API and the source of truth for it. Today it registers:
 |---|---|
 | Telemetry | `emit`, `emit_metric` |
 | Identity and nameplate | `set_make`, `set_sn`, `set_model`, `set_rated_w` |
-| Driver control | `set_poll_interval`, `set_warmup_s`, `set_watchdog_timeout_s`, `set_device_fault` |
+| Driver control | `set_poll_interval`, `set_warmup_s`, `set_watchdog_timeout_s`, `set_command_timeout_s`, `set_device_fault`, `set_calibrating` |
 | Helpers | `log`, `sleep`, `millis`, `now_ms`, `unix_ms`, `json_encode`, `json_decode`, `persist_secret` |
 | Vehicle | `reserve_vehicle_wake`, `site_location` |
 | Decoding | `decode_string`, `decode_i16`, `decode_i32_be`, `decode_i32_le`, `decode_u32_be`, `decode_u32_le` |
 | Modbus | `modbus_read`, `write`, `write_registers` (canonical); `modbus_write`, `modbus_write_multi` (legacy aliases) |
 | MQTT | `mqtt_pub`, `mqtt_sub`, `mqtt_publish`, `mqtt_subscribe`, `mqtt_messages` |
-| HTTP | `http_get`, `http_post`, `http_patch`, `http_request`, `http_cookies_clear` |
+| HTTP | `http_get`, `http_post`, `http_patch`, `http_put`, `http_request`, `http_cookies_clear` |
 | WebSocket | `ws_open`, `ws_send`, `ws_messages`, `ws_is_open`, `ws_close` |
 | Raw TCP | `tcp_open`, `tcp_recv`, `tcp_close`, `tcp_is_open` |
 | Serial | `serial_read` |
@@ -56,9 +56,11 @@ reads `W` and `SoC_nom_fract` when `w` and `soc` are absent; when both are
 present the lowercase key wins. Both spellings are correct — prefer the
 canonical one in a new driver.
 
-`http_patch` is the mutating verb and is gated twice: the plain `http` grant is
-not enough, it also needs `capabilities.http.allow_write`. It refuses to follow
-redirects, because Go re-issues a redirected `PATCH` as a body-less GET and a
+`http_patch` and `http_put` are the mutating verbs and are gated twice: the
+plain `http` grant is not enough, they also need
+`capabilities.http.allow_write`. Both send `Content-Type: application/json`
+unless the driver passes its own header. They refuse to follow redirects,
+because Go re-issues a redirected `PATCH` or `PUT` as a body-less GET and a
 device write that never landed would otherwise report success.
 
 `http_request{method, url, headers, body}` is for a driver that has to sign in
@@ -76,6 +78,18 @@ without a wall clock can read the server time from `headers.date`.
 A read-only driver may POST only to the sign-in paths its `DRIVER` block
 declares: `auth_post_path` for one path, or `auth_post_paths` when the login
 posts more than one form. The host matches each exactly.
+
+A read-only MQTT driver installed from the signed channel may publish only to
+the read-request topics its signed policy declares. These are for a device
+that reports only while a client asks: Victron's Venus OS publishes while it
+receives `R/<portal ID>/keepalive`. The channel takes the topics from the
+driver's catalog manifest (`mqtt_read_request_topics`). They need
+`mqtt.subscribe` and no write permission; `mqtt.publish` stays refused. A topic
+must start with `R/`, Venus's read-request namespace; `+` stands for one whole
+level, and `#` is refused. Each request carries at most 1 KiB, and a driver may
+send six a minute. Setup measurement mode and fingerprint probes hold read
+requests as they hold writes. A bundled or local driver runs without a policy
+and publishes as before.
 
 A driver with an opt-in write path names it in its `DRIVER` block —
 `write_capabilities = { "solar_pv" }` for a driver that feeds a heat pump's
@@ -126,9 +140,21 @@ Sign conversion happens only here. Read
 driver is a bug.
 
 A controllable device needs a real `driver_default_mode`. The host calls it for
-stale telemetry, relevant reloads, removal and shutdown, so it is the path that
+stale telemetry, relevant reloads, restarts and shutdown, so it is the path that
 returns hardware to safe autonomous operation when FTW stops being able to
-steer it. Polling must not keep re-emitting an indefinitely cached value as
+steer it.
+
+When the owner removes or disables a driver, FTW is done with the device, and
+the host calls the optional `driver_release()` instead. A driver whose safe
+stop is stored on the device, such as a charger held at 0 A, gives the owner's
+own setting back there. Without `driver_release` the host uses
+`driver_default_mode`, as before. Return `false` when the device refuses.
+
+Each command, default, release and cleanup call gets 5 s. A driver whose vendor
+cloud answers slowly calls `host.set_command_timeout_s(seconds)` in
+`driver_init` for up to 30 s. The control tick does not wait longer: the call
+finishes in the driver's own queue, and only a call that runs out of that time
+counts as failed. Polling must not keep re-emitting an indefinitely cached value as
 fresh telemetry: age vendor data and stop emitting when it is stale, or core's
 watchdog cannot see the fault.
 
@@ -139,7 +165,7 @@ may omit the default hook because Core cannot dispatch commands to them.
 
 `driver_fingerprint(target)` is an optional passive setup probe. It must never
 reconfigure the device. The host denies mutating verbs (`modbus_write`,
-`mqtt_pub`, `http_post`, `http_patch`, and POST through `http_request`) for that VM, including bundled drivers
+`mqtt_pub`, `http_post`, `http_patch`, `http_put`, and POST through `http_request`) for that VM, including bundled drivers
 that may otherwise write.
 
 Call `host.set_make` and `host.set_sn` as soon as stable identity is known.

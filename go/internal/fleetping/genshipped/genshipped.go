@@ -22,8 +22,13 @@ import (
 // driverID is what a bundled driver may be called. Deliberately narrow: this
 // list becomes the set of names allowed to leave a house, so a pin that grew a
 // path, a space or a capital letter is a mistake to stop at build time rather
-// than a string to pass on.
+// than a string to pass on. deye-svk is an upstream driver ID with a hyphen;
+// do not allow arbitrary hyphenated values, which could be site names.
 var driverID = regexp.MustCompile(`^[a-z0-9][a-z0-9_]*$`)
+
+func validDriverID(name string) bool {
+	return driverID.MatchString(name) || name == "deye-svk"
+}
 
 // Generate renders the name list. Exported and byte-deterministic so the drift
 // test can re-run it in memory and compare, rather than shelling out.
@@ -41,7 +46,7 @@ func Generate(raw []byte) ([]byte, error) {
 	names := make([]string, 0, len(pin.Drivers))
 	seen := make(map[string]bool, len(pin.Drivers))
 	for _, name := range pin.Drivers {
-		if !driverID.MatchString(name) {
+		if !validDriverID(name) {
 			return nil, fmt.Errorf("%q is not a driver id", name)
 		}
 		if seen[name] {

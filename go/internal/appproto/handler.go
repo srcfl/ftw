@@ -182,11 +182,9 @@ type Handler struct {
 	proto      int
 	subscribed bool
 	bucket     int
-	// cadenceEvery is the number of one-second uplink pulses between lane 0
-	// frames. cadenceLeft counts down to the next one. Only 1 and 5 are valid:
-	// one hertz while visible, 0.2 hertz while hidden.
+	// cadenceEvery is the subscribed period in seconds. Only 1 and 5 are
+	// valid: one hertz while visible, 0.2 hertz while hidden.
 	cadenceEvery uint8
-	cadenceLeft  uint8
 	// lastFrameMs is the box uptime when this session's last reading
 	// left: a snapshot, a delta or a tick. Beat measures silence from it.
 	lastFrameMs int64
@@ -297,7 +295,6 @@ func New(cfg Config) (*Handler, error) {
 		proto:        ProtoMax,
 		bucket:       512,
 		cadenceEvery: 1,
-		cadenceLeft:  1,
 		lastSent:     map[string]int64{},
 	}
 	if h.isAgent() {
@@ -663,14 +660,12 @@ func (h *Handler) applySub(sub Sub) error {
 		// The control bucket stays fixed for this Noise session. A visibility
 		// change updates only the cadence and preserves the delta sequence.
 		h.cadenceEvery = cadence
-		h.cadenceLeft = cadence
 		h.mu.Unlock()
 		return nil
 	}
 	h.bucket = bucket
 	h.seq = 0
 	h.cadenceEvery = cadence
-	h.cadenceLeft = cadence
 	h.mu.Unlock()
 
 	// Keep subscribed false until the full snapshot is on the wire. Otherwise
@@ -726,34 +721,6 @@ func (h *Handler) sendSnapshot() error {
 	h.lastRev = snap.ControlRev
 	h.lastFrameMs = uptimeMs
 	return nil
-}
-
-// Tick consumes one global one-second pulse. The handler gates that pulse to
-// this subscription's 1 Hz or 0.2 Hz cadence. On each due pulse it emits a
-// frame even when nothing changed, so the relay cannot distinguish an idle
-// house from an active one within the chosen cadence.
-//
-// Only a session over the relay ticks. A session that FTW Cloud carries is
-// streamed with Push and Beat instead (docs/protocol-cloud.md, "Tunnel").
-func (h *Handler) Tick() error {
-	if h.isAgent() {
-		if err := h.agentTick(); err != nil {
-			return err
-		}
-	}
-	h.mu.Lock()
-	if !h.subscribed {
-		h.mu.Unlock()
-		return nil
-	}
-	if h.cadenceLeft > 1 {
-		h.cadenceLeft--
-		h.mu.Unlock()
-		return nil
-	}
-	h.cadenceLeft = h.cadenceEvery
-	h.mu.Unlock()
-	return h.stream()
 }
 
 // Visible says Push would send: the session streams and someone sees it.

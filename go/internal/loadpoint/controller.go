@@ -128,6 +128,9 @@ type Controller struct {
 	vehicleRefreshTarget  func(loadpointID string) (string, error)
 	vehicleChargeState    func(loadpointID string) (VehicleChargeState, bool)
 	vehicleControlAllowed func(driver string) bool
+	// chargerControlAllowed is the charger driver's write authority. nil
+	// allows, as in narrow tests.
+	chargerControlAllowed func(driver string) bool
 
 	// peakRemainingSurplusW is the best PV-minus-load surplus left today.
 	// Below the 3Φ minimum, surplus_only locks 1Φ for the day. nil keeps 3Φ.
@@ -340,6 +343,9 @@ type EVSample struct {
 	RequestActive        bool
 	DeviceID             string
 	SessionID            string
+	// LoadBalancerHold: the driver reports that the charger's own load
+	// balancing lets the car take less than it needs to start.
+	LoadBalancerHold bool
 }
 
 // PlanFunc returns the current-slot directive for now, or (_, false)
@@ -606,6 +612,40 @@ func (c *Controller) SetVehicleControlAllowed(f func(string) bool) {
 
 func (c *Controller) canControlVehicle(driver string) bool {
 	return c.vehicleControlAllowed == nil || c.vehicleControlAllowed(driver)
+}
+
+// SetChargerControlAllowed checks the charger driver's write authority. A
+// charger Core only observes is never offered current again on its own.
+func (c *Controller) SetChargerControlAllowed(f func(string) bool) {
+	if c != nil {
+		c.chargerControlAllowed = f
+	}
+}
+
+// retryDeclinedCar lets a car that declined current into the plan again
+// when Manager.retryDeclinedCharging says the refusal is due for another
+// offer. Charge now already retries at once, and a charger Core may not
+// command, or a car whose own fresh reading is Complete or at its limit,
+// is left alone. The plan then decides when the offer comes.
+func (c *Controller) retryDeclinedCar(cfg Config, now time.Time) {
+	if st, ok := c.manager.State(cfg.ID); !ok || !st.ChargingDeclined {
+		return
+	}
+	if _, held := c.GetManualHold(cfg.ID, now); held {
+		return
+	}
+	if c.chargerControlAllowed != nil && !c.chargerControlAllowed(cfg.DriverName) {
+		return
+	}
+	carDone := false
+	if c.vehicleChargeState != nil {
+		if car, fresh := c.vehicleChargeState(cfg.ID); fresh {
+			carDone = car.State == "Complete" || car.Limit > 0 && car.SoC >= car.Limit
+		}
+	}
+	if c.manager.retryDeclinedCharging(cfg.ID, now, carDone) {
+		slog.Info("loadpoint: planning a car again that declined current", "lp", cfg.ID, "retry_interval", DeclineRetryInterval)
+	}
 }
 
 // SetVehicleRefreshTarget selects an authorized telemetry recipient from
@@ -1459,6 +1499,7 @@ func (c *Controller) tickOne(ctx context.Context, now time.Time, lpCfg Config, s
 		// but do not advance completion timers or perform wake side effects.
 		return
 	}
+	c.retryDeclinedCar(lpCfg, now)
 	// Wallbox just started delivering current: fire a wake at the
 	// bound vehicle so the next vehicle-driver poll comes back with
 	// fresh charging_state / charge_limit_pct / SoC. Gated by
@@ -1551,6 +1592,13 @@ func (c *Controller) tickOne(ctx context.Context, now time.Time, lpCfg Config, s
 			// 0 W standdown so the charger pauses cleanly.
 			cmdW = 0
 			cmdReason = "no_plan_budget"
+			// No budget for a car that declined current this session
+			// (Manager.observe latches it): the planner leaves it out, and
+			// with no plan or no directive the reason holds as well. The
+			// stop is Core's, for that car, not an empty plan.
+			if st, ok := c.manager.State(lpCfg.ID); ok && st.ChargingDeclined {
+				cmdReason = "vehicle_not_requesting"
+			}
 		}
 		finishW, finishing := c.vehicleCompletionOffer(lpCfg, now)
 		if finishing {

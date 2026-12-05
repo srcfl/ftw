@@ -87,7 +87,7 @@ func newRealHAOwner(modes chan<- string) *haBridgeOwner {
 		return nil
 	}}
 	o := newHABridgeOwner(func(c *config.HomeAssistant, names []string) (haBridgeHandle, error) {
-		b, err := ha.Start(c, tel, ctrl, ctrlMu, names, cb, nil, nil, nil)
+		b, err := ha.Start(c, tel, ctrl, ctrlMu, names, cb, nil, nil, nil, "")
 		if err != nil {
 			return nil, err
 		}
@@ -119,7 +119,7 @@ func sendModeUntilSeen(t *testing.T, mb *mqttserver.Server, modes <-chan string)
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		if err := mb.Publish("forty-two-watts/cmd/mode", []byte("self_consumption"), false, 0); err != nil {
+		if err := mb.Publish("ftw/cmd/mode", []byte("self_consumption"), false, 0); err != nil {
 			t.Fatalf("publish: %v", err)
 		}
 		select {

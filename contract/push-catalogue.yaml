@@ -33,11 +33,14 @@ events:
     title: Charging stopped early
     body: "The car stopped charging before it was done."
   - kind: update.available
-    # To owners, once per version, across restarts. Only a native box sends
-    # it, and only when an owner can install that version from the app: the
-    # box can stage it, it keeps the stored data as it is, it has not failed
-    # here before, and nobody skipped it. Nothing installs by itself; the
-    # owner starts every update.
+    # To owners, once per version, across restarts and channel switches.
+    # Only a box that updates itself sends it: a native install, or Docker
+    # running ftw-launcher. Home Assistant and balena change release by
+    # deploying and send none. It goes out only when an owner can install
+    # that version from the app: the box can stage it and has room for the
+    # download, it keeps the stored data as it is, it has not failed here
+    # before, and nobody skipped it. Nothing installs by itself; the owner
+    # starts every update.
     title: A newer FTW is ready
     body: "{version} is ready for your box. Open FTW to see what is new and update."
   - kind: update.installed
@@ -63,10 +66,10 @@ events:
     title: A device is not following FTW
     body: "{name} does not do what FTW asks. Open FTW to see why."
   - kind: box.unreachable
-    # The one sentence the box cannot send about itself. The relay holds
-    # this pre-encrypted and posts it only when the box has missed its
-    # deadline — the dead man's switch, and the only stored row the relay
-    # has. The box encrypts it before it ever leaves home.
+    # The one sentence the box cannot send about itself. FTW Cloud sends
+    # it after the box has been away ten minutes — the dead man's switch.
+    # For a browser it holds the sentence pre-encrypted in the box's signed
+    # roster; the box encrypts it before it ever leaves home.
     title: Your box is out of reach
     body: "It stopped answering. Power cut, or the internet at home is down."
   - kind: cloud.granted

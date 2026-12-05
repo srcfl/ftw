@@ -47,6 +47,7 @@ import (
 	"github.com/srcfl/ftw/go/internal/events"
 	"github.com/srcfl/ftw/go/internal/fleetping"
 	"github.com/srcfl/ftw/go/internal/forecast"
+	"github.com/srcfl/ftw/go/internal/gridstate"
 	"github.com/srcfl/ftw/go/internal/ha"
 	"github.com/srcfl/ftw/go/internal/heatrun"
 	"github.com/srcfl/ftw/go/internal/loadmodel"
@@ -58,6 +59,7 @@ import (
 	"github.com/srcfl/ftw/go/internal/onboarding"
 	"github.com/srcfl/ftw/go/internal/prices"
 	"github.com/srcfl/ftw/go/internal/pvmodel"
+	"github.com/srcfl/ftw/go/internal/research"
 	"github.com/srcfl/ftw/go/internal/scanner"
 	"github.com/srcfl/ftw/go/internal/selftune"
 	"github.com/srcfl/ftw/go/internal/selfupdate"
@@ -126,6 +128,9 @@ type Deps struct {
 	// EnergyReport is the anonymous daily energy report, held for the same
 	// reason: Settings shows the report it would send. Nil leaves it out.
 	EnergyReport *energyreport.Sender
+	// Research is the owner's research-sharing choice and its uploads. Nil
+	// in tests and when the state store is missing.
+	Research *research.Sharer
 
 	// Cloud is the box's FTW Cloud grant and uplink. Nil in tests and
 	// minimal embeddings; the /api/cloud routes then say it is unavailable.
@@ -213,6 +218,10 @@ type Deps struct {
 	// Pause / Resume / Force start would find no such driver and fail.
 	EVSend func(ctx context.Context, name string, payload []byte) error
 
+	// GridState is the site's grid state the control tick observes from the
+	// inverters (package gridstate). Nil reports unknown.
+	GridState *gridstate.Tracker
+
 	// SiteDispatchBlocked evaluates the control tick's pre-dispatch
 	// freshness gate now and returns why physical dispatch is inhibited, or
 	// "" when it is allowed. Operator setpoints that bypass the tick (the
@@ -227,6 +236,10 @@ type Deps struct {
 	// Optional: returns the running HA MQTT bridge, or nil when HA is
 	// disabled or not connected yet. Nil func means HA is not wired.
 	HA func() *ha.Bridge
+	// Optional: the broker, as host:port, that the HA bridge uses for these
+	// saved settings, which in the Home Assistant app may be Home
+	// Assistant's own. "" while none is known. Nil means the saved broker.
+	HABroker func(saved *config.HomeAssistant) string
 
 	// Driver registry — used by lifecycle endpoints (restart/disable/enable)
 	// and EV command dispatch. Nil disables those endpoints (returns 503).
@@ -256,9 +269,9 @@ type Deps struct {
 	// /api/notifications/vapid — the subscription routes need only State.
 	WebPush *notifications.WebPush
 
-	// PushResync pokes the dead man's switch after a subscription change,
-	// so the relay's pre-encrypted rows track what is stored here. Nil
-	// when the uplink is off; the routes work without it.
+	// PushResync sends FTW Cloud a new roster after a subscription change,
+	// so the pre-encrypted rows it holds track what is stored here. Nil
+	// when the link is off; the routes work without it.
 	PushResync func()
 
 	// Restart triggers a graceful process restart from POST /api/restart.
@@ -299,6 +312,9 @@ type Server struct {
 	// ~30 SQL round-trips with ~500k rows shipped to Go to at most one.
 	dailyCacheMu sync.Mutex
 	dailyCache   map[string]state.DayEnergy
+	// dailyCoverage keeps each closed day's recorded time beside it, by the
+	// same key, so a month asked again reads no history rows at all.
+	dailyCoverage map[string]int64
 
 	// savingsCache mirrors dailyCache for /api/savings/daily. Same
 	// immutable-past-day rationale. Lazily allocated on first request
@@ -306,6 +322,14 @@ type Server struct {
 	// price zone), so most boots never need the map.
 	savingsCacheMu sync.Mutex
 	savingsCache   map[string]daySavings
+
+	// peaksCache keeps /api/energy/peaks for months that are over, by
+	// month and the tariff's hour rule.
+	peaksCacheMu sync.Mutex
+	peaksCache   map[string]peaksMonth
+	// peaksDays keeps each day of a month under way once it is over, so
+	// the month reads only the days still open.
+	peaksDays map[string]mpc.DayPeak
 
 	// controlHolds serializes command dispatch, default dispatch, and hold
 	// transitions per driver. Process-lifetime only; see drivercontrol.
@@ -532,6 +556,7 @@ func (s *Server) routes() {
 	s.handle("POST /api/self_tune/cancel", Actuate, s.handleSelfTuneCancel)
 	s.handle("GET  /api/history", Read, s.handleHistory)
 	s.handle("GET  /api/energy/daily", Read, s.handleEnergyDaily)
+	s.handle("GET  /api/energy/peaks", Read, s.handleEnergyPeaks)
 	s.handle("GET  /api/energy/assets", Read, s.handleEnergyAssets)
 	s.handle("GET  /api/energy/history", Read, s.handleEnergyHistory)
 	s.handle("GET  /api/energy/history.csv", Read, s.handleEnergyHistoryCSV)
@@ -555,6 +580,11 @@ func (s *Server) routes() {
 	s.handle("POST /api/loadmodel/profile", Configure, s.handleLoadModelProfile)
 	s.handle("POST /api/loadmodel/reset", Configure, s.handleLoadModelReset)
 	s.handle("GET  /api/research/load/dump", Read, s.handleLoadResearchDump)
+	s.handle("GET  /api/research/share", Read, s.handleResearchShare)
+	// NoStepUp: an owner's session is enough to say yes or no, from the
+	// box's page or a phone, as for the Cloud terms.
+	s.handle("POST /api/research/share", Configure, s.handleResearchShareSet, NoStepUp)
+	s.handle("GET  /api/research/share/preview", Read, s.handleResearchSharePreview)
 	s.handle("GET  /api/series", Read, s.handleSeries)
 	s.handle("GET  /api/series/catalog", Read, s.handleSeriesCatalog)
 	s.handle("GET  /api/devices", Read, s.handleDevices)
@@ -573,6 +603,7 @@ func (s *Server) routes() {
 	s.handle("POST   /api/cars", Local, s.handleCarAdd)
 	s.handle("PATCH  /api/cars/{id}", Local, s.handleCarUpdate)
 	s.handle("DELETE /api/cars/{id}", Local, s.handleCarRemove)
+	s.handle("PUT    /api/cars/{id}/goal", Local, s.handleCarGoalSet)
 	// The one tap. It changes what the charger plans for, so it is
 	// actuation; a phone sends the op.
 	s.handle("POST /api/loadpoints/{id}/car", Actuate, s.handleSessionCarSet, Via(protocol.OpSessionCarSet))
@@ -775,13 +806,14 @@ func readJSONBody(r *http.Request) ([]byte, error) {
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	health := s.deps.Tel.AllHealth()
+	now := time.Now()
 	var ok, deg, off, fault int
 	for _, h := range health {
 		if h.DeviceFault {
 			fault++
 			continue
 		}
-		switch h.Status {
+		switch h.ShownStatus(now) {
 		case telemetry.StatusOk:
 			ok++
 		case telemetry.StatusDegraded:
@@ -832,6 +864,15 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 
 // ---- /api/status ----
 
+// statusStaleAfter is how long a device's reading stays live: the site
+// watchdog, as the app link uses it. Call it with CfgMu held.
+func statusStaleAfter(cfg *config.Config) time.Duration {
+	if cfg != nil && cfg.Site.WatchdogTimeoutS > 0 {
+		return time.Duration(cfg.Site.WatchdogTimeoutS) * time.Second
+	}
+	return 60 * time.Second
+}
+
 func statusDriverOnline(tel *telemetry.Store, name string) bool {
 	if tel == nil || name == "" {
 		return false
@@ -872,6 +913,13 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 
 	s.deps.CfgMu.RLock()
 	observeOnly := config.ObserveOnlyDriverSet(s.deps.Cfg)
+	staleAfter := statusStaleAfter(s.deps.Cfg)
+	luaByDriver := map[string]string{}
+	if s.deps.Cfg != nil {
+		for _, dc := range s.deps.Cfg.Drivers {
+			luaByDriver[dc.Name] = dc.Lua
+		}
+	}
 	s.deps.CfgMu.RUnlock()
 
 	// Aggregate live readings. Offline readings stay in telemetry so detailed
@@ -926,11 +974,14 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 
 	// Per-driver details
 	drivers := make(map[string]any)
+	now := time.Now()
 	for name, h := range s.deps.Tel.AllHealth() {
 		// A device fault overrides the emit-based status: the driver keeps
 		// emitting (Status stays ok) but the device can't actuate, so surface
 		// "fault" prominently so the dashboard doesn't show a faulted hub as ok.
-		status := h.Status.String()
+		// A broker down past its grace shows degraded; src_state below still
+		// follows the readings.
+		status := h.ShownStatus(now).String()
 		if h.DeviceFault {
 			status = "fault"
 		}
@@ -938,6 +989,15 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 			"status":             status,
 			"consecutive_errors": h.ConsecutiveErrors,
 			"tick_count":         h.TickCount,
+			// Freshness as an app session grades it: the overview's LIVE
+			// is lit only while every device here says live.
+			"src_state": appproto.DriverSourceState(&h, staleAfter, now),
+		}
+		if h.LastSuccess != nil {
+			d["last_ok_age_ms"] = max(now.Sub(*h.LastSuccess).Milliseconds(), 0)
+		}
+		if statusVehicleOnly(luaByDriver[name], s.deps.Tel, name) {
+			d["vehicle_only"] = true
 		}
 		if h.DeviceFault {
 			d["device_fault"] = true
@@ -945,8 +1005,8 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 				d["device_fault_reason"] = h.DeviceFaultReason
 			}
 		}
-		if h.LastError != "" {
-			d["last_error"] = h.LastError
+		if e := h.ShownError(now); e != "" {
+			d["last_error"] = e
 		}
 		if r := s.deps.Tel.Get(name, telemetry.DerMeter); r != nil {
 			d["meter_w"] = r.SmoothedW
@@ -1169,6 +1229,21 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+		// The inverter stream is a battery or hybrid's AC stage. It sits
+		// beside the driver's readings and is never added to them. Shown
+		// only while the driver is live, with when it was read.
+		if inv, ok := s.deps.Tel.LiveInverter(name); ok {
+			d["inverter_updated_at_ms"] = inv.UpdatedAt.UnixMilli()
+			if inv.W != nil {
+				d["inverter_w"] = *inv.W
+			}
+			if inv.AvailableImportW != nil {
+				d["inverter_available_import_w"] = *inv.AvailableImportW
+			}
+			if inv.AvailableExportW != nil {
+				d["inverter_available_export_w"] = *inv.AvailableExportW
+			}
+		}
 		drivers[name] = d
 	}
 	// Merge config drivers that aren't in the registry so the UI can
@@ -1192,6 +1267,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 			drivers[dc.Name] = map[string]any{
 				"status":      "offline",
 				"not_running": true,
+				"src_state":   appproto.SourceNever,
 			}
 		}
 	}
@@ -1261,6 +1337,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"phases":   s.deps.Cfg.Fuse.Phases,
 		"voltage":  s.deps.Cfg.Fuse.Voltage,
 	}
+	priceNote := priceAreaNote(s.deps.Cfg.Price, s.deps.Prices)
 	s.deps.CfgMu.RUnlock()
 
 	phaseAmps := siteMeterPhaseAmps(s.deps.Tel, ctrl.SiteMeterDriver)
@@ -1331,6 +1408,11 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	// prefers it to the plan's per-slot cap, so the Plan card needs it to say
 	// where extra sun goes.
 	resp["pv_surplus_absorb_soc_cap"] = ctrl.PVSurplusAbsorbSoCCap
+	// On grid, islanded or unknown, from the inverters' own status (#2125).
+	resp["grid_state"] = s.deps.GridState.Status()
+	if priceNote != "" {
+		resp["price_area_note"] = priceNote
+	}
 	// The import ceiling caps each clock hour's mean import: what is left of
 	// this hour's budget and the import limit it sets now. Null while off.
 	resp["peak_import_hour_left_wh"], resp["peak_import_limit_w"] = nil, nil
@@ -2246,7 +2328,10 @@ func (s *Server) handleHAStatus(w http.ResponseWriter, r *http.Request) {
 		}
 		if cfg := s.deps.Cfg.HomeAssistant; cfg != nil {
 			enabled = cfg.Enabled
-			if cfg.Broker != "" {
+			switch {
+			case s.deps.HABroker != nil:
+				broker = s.deps.HABroker(cfg)
+			case cfg.Broker != "":
 				broker = fmt.Sprintf("%s:%d", cfg.Broker, cfg.Port)
 			}
 		} else {
@@ -2300,6 +2385,8 @@ func (s *Server) handleGetModels(w http.ResponseWriter, r *http.Request) {
 			"max_discharge_curve":   m.MaxDischargeCurve,
 			"a":                     m.A,
 			"b":                     m.B,
+			// What the battery has shown it can do when short of an order.
+			"plateaus": m.Plateaus.View(),
 		}
 	}
 	writeJSON(w, 200, out)
@@ -2448,19 +2535,41 @@ func (s *Server) handleSelfTuneCancel(w http.ResponseWriter, r *http.Request) {
 
 // ---- /api/history ----
 
+// historyMaxPoints bounds the rows one /api/history or /api/series read
+// asks for. It is the bucket budget /api/energy/history already uses.
+const historyMaxPoints = energyHistoryMaxBuckets
+
+// parseHistoryPoints reads ?points=. Omitted gives dflt. A larger value is
+// clamped to historyMaxPoints, so a client that asks for more still gets an
+// answer, at a coarser step. A value that is not a whole number, or is
+// negative, is refused.
+func parseHistoryPoints(r *http.Request, dflt int) (int, error) {
+	raw := r.URL.Query().Get("points")
+	if raw == "" {
+		return dflt, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 0 {
+		return 0, fmt.Errorf("points must be a whole number, 0 or more")
+	}
+	return min(n, historyMaxPoints), nil
+}
+
 // handleHistory returns time-series points from state DB.
-// Query params: range=5m|15m|1h|6h|24h|3d, points=N
+// Query params: range=5m|15m|1h|6h|24h|3d, points=N (0 or omitted: 200;
+// at most historyMaxPoints)
 func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 	rangeStr := r.URL.Query().Get("range")
 	if rangeStr == "" {
 		rangeStr = "5m"
 	}
-	pointsStr := r.URL.Query().Get("points")
-	points := 200
-	if pointsStr != "" {
-		if n, err := strconv.Atoi(pointsStr); err == nil && n > 0 {
-			points = n
-		}
+	points, err := parseHistoryPoints(r, 200)
+	if err != nil {
+		writeJSON(w, 400, map[string]string{"error": err.Error()})
+		return
+	}
+	if points == 0 {
+		points = 200
 	}
 
 	windowMs := parseRange(rangeStr)
@@ -2681,10 +2790,23 @@ func (s *Server) handleEnergyDaily(w http.ResponseWriter, r *http.Request) {
 			de.Missing |= state.MissingPower
 		}
 		periodEnd := min(now.UnixMilli(), dayStart.AddDate(0, 0, 1).UnixMilli())
-		coverage, err := s.deps.State.HistoryEnergyCoverage(r.Context(), dayStart.UnixMilli(), periodEnd)
-		if err != nil {
-			http.Error(w, "history coverage unavailable", http.StatusInternalServerError)
-			return
+		s.dailyCacheMu.Lock()
+		coverage, ok := s.dailyCoverage[cacheKey]
+		s.dailyCacheMu.Unlock()
+		if !ok || !cacheReady {
+			coverage, err = s.deps.State.HistoryEnergyCoverage(r.Context(), dayStart.UnixMilli(), periodEnd)
+			if err != nil {
+				http.Error(w, "history coverage unavailable", http.StatusInternalServerError)
+				return
+			}
+			if cacheReady {
+				s.dailyCacheMu.Lock()
+				if s.dailyCoverage == nil {
+					s.dailyCoverage = make(map[string]int64)
+				}
+				s.dailyCoverage[cacheKey] = coverage
+				s.dailyCacheMu.Unlock()
+			}
 		}
 		out = append(out, map[string]any{
 			"coverage_ms":       coverage,
@@ -3038,8 +3160,9 @@ func (s *Server) handleMPCDiagnoseAt(w http.ResponseWriter, r *http.Request) {
 //   - metric: one name, or several comma-separated (battery_w,heatsink_c)
 //   - range: relative window ending now (1h, 24h, 30d, ...), OR
 //   - since/until: absolute unix-ms bounds (until defaults to now)
-//   - points: downsampling budget; 0 = stored resolution. Aggregate points carry
-//     the bucket envelope: v = avg, min/max = extremes, n = sample count
+//   - points: downsampling budget, at most historyMaxPoints; 0 = stored
+//     resolution. Aggregate points carry the bucket envelope: v = avg,
+//     min/max = extremes, n = sample count
 //   - format=csv: long-format CSV with the same observation metadata instead
 //     of JSON — for spreadsheet / ML export
 //
@@ -3054,11 +3177,10 @@ func (s *Server) handleSeries(w http.ResponseWriter, r *http.Request) {
 	}
 	metrics := strings.Split(metricsParam, ",")
 
-	points := 0
-	if p := r.URL.Query().Get("points"); p != "" {
-		if v, err := strconv.Atoi(p); err == nil {
-			points = v
-		}
+	points, err := parseHistoryPoints(r, 0)
+	if err != nil {
+		writeJSON(w, 400, map[string]string{"error": err.Error()})
+		return
 	}
 
 	// Window: absolute since/until when given, else relative range.

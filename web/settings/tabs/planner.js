@@ -113,6 +113,8 @@
     render: function (ctx) {
       var field = ctx.field, selectField = ctx.selectField, help = ctx.help, config = ctx.config;
       var planner = config.planner || {};
+      var currency = (config.price && config.price.currency) || "SEK";
+      var unit = window.FTWUnits ? window.FTWUnits.unitLabel(currency) : "öre";
       if (planner.soc_min == null && planner.soc_min_pct != null) {
         planner.soc_min = planner.soc_min_pct / 100;
       }
@@ -149,6 +151,11 @@
         field("Max SoC (0–1)", "planner.soc_max", "number", 0.95,
           "Highest SoC the planner will charge to. The default is 0.95 = 95%.") +
         '</div></div>' +
+        '<div class="field-row"><div>' +
+        field("Battery wear (" + (ctx.escHtml || String)(unit) + "/kWh)", "planner.battery_wear_ore_kwh", "number", 0,
+          "What each kWh the battery delivers costs you in wear. The planner cycles the battery only when that " +
+          "earns more. 0 = no wear cost. Savings figures stay on real prices.") +
+        '</div><div></div></div>' +
         fineHtml +
         '</fieldset>' +
         '<details class="engine-details">' +
@@ -186,7 +193,7 @@
         '</div></div>' +
         '<div class="field-row"><div>' +
         field("Min arbitrage spread (öre/kWh)", "planner.min_arbitrage_spread_ore_kwh", "number", 0,
-          "The battery won't cycle for grid arbitrage unless the price gain beats this many öre/kWh, on top of round-trip losses. 0 = off. Higher = fewer, deeper cycles. Self-consumption is never affected. Tune empirically.") +
+          "The battery won't cycle for grid arbitrage unless the price gain beats this many öre/kWh, on top of round-trip losses and battery wear. 0 = off. Higher = fewer, deeper cycles. Self-consumption is never affected. Tune empirically.") +
         '</div></div>' +
         '</fieldset>' +
         '</details>' +

@@ -5,6 +5,7 @@ import (
 
 	"github.com/srcfl/ftw/go/internal/config"
 	"github.com/srcfl/ftw/go/internal/drivers"
+	"github.com/srcfl/ftw/go/internal/loadpoint"
 )
 
 // evCatalog returns a fixture catalog that mirrors the production
@@ -113,6 +114,18 @@ func TestBuildLoadpointConfigsPreservesSurplusOnly(t *testing.T) {
 	}
 	if !got[0].SurplusOnly {
 		t.Fatal("SurplusOnly was dropped by buildLoadpointConfigs")
+	}
+}
+
+// The car a charger is for reaches the cars runtime, and the config's
+// visitors word is the one Core reads.
+func TestBuildLoadpointConfigsCarriesTheChargersCar(t *testing.T) {
+	got := buildLoadpointConfigs([]config.Loadpoint{
+		{ID: "garage", DriverName: "ctek1", Car: "3f2a9c1e5b7d40a8b6c2e1f09d8a7b6c"},
+		{ID: "street", DriverName: "ctek2", Car: config.LoadpointCarVisitors},
+	})
+	if got[0].Car != "3f2a9c1e5b7d40a8b6c2e1f09d8a7b6c" || got[1].Car != loadpoint.CarVisitors {
+		t.Fatalf("cars %q and %q", got[0].Car, got[1].Car)
 	}
 }
 
