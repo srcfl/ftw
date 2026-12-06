@@ -132,10 +132,13 @@ curl -X POST http://127.0.0.1:8080/api/device_repository/drivers/easee_cloud/ins
   -H 'Content-Type: application/json' -d '{"channel":"beta","version":"1.3.3"}'
 ```
 
-Beta receives reviewed `main` commits. Stable promotion accepts only the exact
+Beta receives reviewed `main` commits, and the same release run promotes each
+one to stable, so both carry one channel. Promotion accepts only the exact
 commit named by the signed beta manifest. It rebuilds the signed channel for
 stable but requires unchanged driver bytes unless that driver's SemVer rises.
-There is no edge channel.
+There is no edge channel. Settings → Devices lists every driver in the
+stable copy when a device is added; how far a driver is tested is stated on
+the driver.
 
 ## Runtime trust
 
