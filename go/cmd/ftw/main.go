@@ -4196,26 +4196,44 @@ func applyPlannerScalars(svc *mpc.Service, pl *config.Planner) {
 	}, pl.BaseLoadW, horizon, interval)
 }
 
+// A box often starts before its network is up. Waiting a whole interval after
+// a failed refresh would hide new drivers in the signed channel for a day.
+const (
+	driverRepositoryFirstRetry = time.Minute
+	driverRepositoryMaxRetry   = time.Hour
+)
+
 func driverRepositoryRefreshLoop(ctx context.Context, repository *driverrepo.Manager, intervalHours int) {
 	if intervalHours <= 0 {
 		intervalHours = 24
 	}
-	refresh := func() {
+	runDriverRepositoryRefresh(ctx, func(ctx context.Context) error {
 		refreshCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
-		if err := repository.Refresh(refreshCtx, ""); err != nil {
-			slog.Warn("driver repository refresh failed; keeping last-good cache", "err", err)
-		}
-	}
-	refresh()
-	ticker := time.NewTicker(time.Duration(intervalHours) * time.Hour)
-	defer ticker.Stop()
+		return repository.Refresh(refreshCtx, "")
+	}, time.Duration(intervalHours)*time.Hour, driverRepositoryFirstRetry, driverRepositoryMaxRetry)
+}
+
+// runDriverRepositoryRefresh refreshes now and then every interval. After a
+// failure it tries again after firstRetry, doubling the wait up to maxRetry,
+// and never waits longer than interval. A success returns to the interval.
+func runDriverRepositoryRefresh(ctx context.Context, refresh func(context.Context) error, interval, firstRetry, maxRetry time.Duration) {
+	retry := firstRetry
 	for {
+		next := interval
+		if err := refresh(ctx); err != nil {
+			next = min(retry, maxRetry, interval)
+			retry = min(retry*2, maxRetry)
+			slog.Warn("driver repository refresh failed; keeping last-good cache", "err", err, "retry_in", next)
+		} else {
+			retry = firstRetry
+		}
+		timer := time.NewTimer(next)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return
-		case <-ticker.C:
-			refresh()
+		case <-timer.C:
 		}
 	}
 }
