@@ -101,3 +101,37 @@ func TestReplanPlansForTheBatteryGoal(t *testing.T) {
 		t.Fatalf("a goal out of reach in 55 minutes: %+v", plan.Goal)
 	}
 }
+
+// An unreachable battery goal must not report a backup-reserve refill shortfall
+// when the reserve's own refill target is met (or absent in self-consumption).
+func TestBatteryGoalShortfallDoesNotLeakIntoReserveRefill(t *testing.T) {
+	slots := reserveSlots(14, 500, 0)
+	for i := range slots {
+		slots[i].SoCFloor = 0.30
+	}
+	// Reserve refill due at slot 12 (30% floor); unreachable 95% goal at slot 1.
+	slots[1].SoCTarget = 0.95
+	slots[12].SoCTarget = 0.30
+	actions := make([]Action, len(slots))
+	for i := range actions {
+		actions[i].SoC = 0.40 // well above 30% reserve floor, far below 95% goal
+	}
+	plan := Plan{Actions: actions}
+	r := ReservePlan{
+		Reserve:    BackupReserve{Kind: BackupReservePercent, Value: 30},
+		FloorSoC:   0.30,
+		RefillByMs: time.UnixMilli(slots[12].StartMs).Add(time.Hour).UnixMilli(),
+	}
+	if short := reserveRefillShortWh(slots, plan, r, ModeArbitrage, 10000); short != 0 {
+		t.Fatalf("arbitrage reserve refill short %.1f Wh, want 0", short)
+	}
+	// Self-consumption has no refill target even if the slot ends below the floor.
+	actions[12].SoC = 0.20
+	if short := reserveRefillShortWh(slots, plan, r, ModeSelfConsumption, 10000); short != 0 {
+		t.Fatalf("self-consumption reserve refill short %.1f Wh, want 0", short)
+	}
+	// In arbitrage, ending slot 12 at 20% under the 30% floor reports 1000 Wh short.
+	if short := reserveRefillShortWh(slots, plan, r, ModeArbitrage, 10000); math.Abs(short-1000) > 1e-6 {
+		t.Fatalf("arbitrage reserve refill short %.1f Wh, want 1000", short)
+	}
+}

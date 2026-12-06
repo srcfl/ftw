@@ -2398,7 +2398,7 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 	if reservePlan != nil {
 		published := *reservePlan
 		if published.RefillByMs != 0 {
-			published.RefillShortWh, _ = batteryTargetShortfallWh(slots, plan, p.CapacityWh)
+			published.RefillShortWh = reserveRefillShortWh(slots, plan, published, p.Mode, p.CapacityWh)
 		}
 		plan.Reserve = &published
 	}
