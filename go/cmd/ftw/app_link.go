@@ -59,13 +59,55 @@ type appSite struct {
 	// dispatch gate are answering from the same number.
 	siteMeterStale     time.Duration
 	measurementOptions func() telemetry.ForecastOptions
+	pvRatings          pvRatings
+}
+
+// pvRatings are where the solar meter's scale comes from: each solar
+// driver's rated AC power, as the driver reported it, and the panels'
+// rated DC power from the config. Either may be nil.
+type pvRatings struct {
+	ac func(driver string) float64
+	dc func() float64
+}
+
+// rated is the scale the solar power is read against. The inverters' AC
+// rating is what the solar can give the house, so it wins when every
+// solar driver reports one; a partial sum would fill the meter too soon.
+// The panels' DC rating is the fallback, and 0 says there is no scale.
+func (r pvRatings) rated(drivers []string) float64 {
+	if len(drivers) == 0 {
+		return 0
+	}
+	var ac float64
+	for _, d := range drivers {
+		var w float64
+		if r.ac != nil {
+			w = r.ac(d)
+		}
+		if !(w > 0) || math.IsInf(w, 0) {
+			ac = 0
+			break
+		}
+		ac += w
+	}
+	if ac > 0 {
+		return ac
+	}
+	if r.dc != nil {
+		if w := r.dc(); w > 0 && !math.IsInf(w, 0) {
+			return w
+		}
+	}
+	return 0
 }
 
 func newAppSite(tel *telemetry.Store, ctrl *control.State, ctrlMu *sync.Mutex,
 	revision *control.Revision, siteMeterStale time.Duration, options func() telemetry.ForecastOptions,
+	ratings pvRatings,
 ) *appSite {
 	return &appSite{tel: tel, ctrl: ctrl, ctrlMu: ctrlMu, revision: revision,
-		started: processStarted, siteMeterStale: siteMeterStale, measurementOptions: options}
+		started: processStarted, siteMeterStale: siteMeterStale, measurementOptions: options,
+		pvRatings: ratings}
 }
 
 func (a *appSite) Snapshot() appproto.Snapshot {
@@ -113,9 +155,16 @@ func (a *appSite) Snapshot() appproto.Snapshot {
 		}
 	}
 
+	var pvDrivers []string
+	pvSeen := map[string]bool{}
 	for _, reading := range a.tel.ReadingsByType(telemetry.DerPV) {
+		if reading.Driver != "" && !pvSeen[reading.Driver] {
+			pvSeen[reading.Driver] = true
+			pvDrivers = append(pvDrivers, reading.Driver)
+		}
 		addSource(reading.Driver)
 	}
+	snap.PVRatedW = a.pvRatings.rated(pvDrivers)
 
 	var socTotal float64
 	var socCount int
@@ -820,6 +869,7 @@ func startAppLink(
 	gateway *lateAPI,
 	cloud *cloudSession,
 	agents *agentPorts,
+	pvRated pvRatings,
 ) (*appenroll.Identity, *appuplink.Uplink, bool, error) {
 	enabled := cfg != nil && cfg.AppLink.On()
 
@@ -837,7 +887,7 @@ func startAppLink(
 		return enroll, nil, false, nil
 	}
 
-	site := newAppSite(tel, ctrl, ctrlMu, revision, siteMeterStale, measurementOptions)
+	site := newAppSite(tel, ctrl, ctrlMu, revision, siteMeterStale, measurementOptions, pvRated)
 	info := newAppBoxInfo(boxID, build)
 	modes := &appModes{ctrl: ctrl, ctrlMu: ctrlMu, state: st, mpc: planner, prefs: prefs}
 	plans := &appPlans{planner: planner, ctrl: ctrl, ctrlMu: ctrlMu}
