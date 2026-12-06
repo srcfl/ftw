@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.180.1
+
+### Patch Changes
+
+- a87843a: Devices lists every driver in the signed driver channel when you add a device, without pressing Look for more drivers. When a channel fails, the note says why.
+- 14857bc: When the box cannot fetch the signed driver channel, it tries again after a minute instead of the next day. A box that starts before its network is up now sees new drivers within minutes.
+
 ## 0.180.0
 
 ### Minor Changes
