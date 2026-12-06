@@ -4,7 +4,7 @@
 
 ### Minor Changes
 
-- 0312018: Bundle Energyplan 0.9.0 (`v0.9.0-beta.2`). Faster and more reliable planning across fleet and forecast workloads: on Raspberry Pi 4, all 500 recorded home-box replans reach proven plans (up from 478/500) at 2× lower p95 latency with zero deadline overruns, and the core gate corpus proves 47% more plans at lower total cost with zero regressions. Optimizer and forecast protocols v1 remain unchanged.
+- 0312018: Bundle Energyplan 0.9.0 (`v0.9.0-beta.3`, source `d1b8be93`). Faster and more reliable planning. On a Raspberry Pi 4, beta.2 proved a plan for all 500 recorded home-box replans (up from 478/500) at half the p95 time with no deadline overruns, and proved 47% more plans on the core gate corpus at lower total cost with no regressions. Beta.3 adds faster planning for cars that send power back (V2X); it has not been measured on a Pi 4. Optimizer and forecast protocols v1 remain unchanged.
 
 ## 0.179.0
 
