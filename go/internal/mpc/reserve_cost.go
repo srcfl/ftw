@@ -3,6 +3,7 @@ package mpc
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 )
@@ -48,6 +49,12 @@ func reserveCostOre(ctx context.Context, with, without []Slot, p Params) (horizo
 	}
 	if len(held.Actions) != len(with) || len(free.Actions) != len(without) {
 		return 0, 0, errors.New("Core DP returned no plan")
+	}
+	if err := ValidatePlan(with, p, &held); err != nil {
+		return 0, 0, fmt.Errorf("validate held reserve plan: %w", err)
+	}
+	if err := ValidatePlan(without, p, &free); err != nil {
+		return 0, 0, fmt.Errorf("validate baseline reserve plan: %w", err)
 	}
 	heldOre := terminalCorrectedOre(replayedGridCost(with, p, held), planEndSoC(&held), p)
 	freeOre := terminalCorrectedOre(replayedGridCost(without, p, free), planEndSoC(&free), p)

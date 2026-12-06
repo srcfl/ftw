@@ -88,3 +88,22 @@ func TestReplanPricesTheReserve(t *testing.T) {
 		t.Fatalf("the reserve saves %.1f öre", -*latest.Reserve.CostOre)
 	}
 }
+
+// When Core DP cannot satisfy a tight import limit and falls back to an
+// invalid idle trajectory, reserveCostOre must reject it instead of publishing
+// a bogus reserve cost.
+func TestReserveCostRejectsInvalidCoreDPPlan(t *testing.T) {
+	slots := reserveSlots(4, 8000, 0)
+	for i := range slots {
+		slots[i].Limits.MaxImportW = 1000
+	}
+	p := reserveParams(ModeArbitrage)
+	p.InitialSoC = p.SoCMin
+	held := append([]Slot(nil), slots...)
+	for i := range held {
+		held[i].SoCFloor = 0.5
+	}
+	if _, _, err := reserveCostOre(context.Background(), held, slots, p); err == nil {
+		t.Fatal("expected reserveCostOre to reject infeasible Core DP idle fallback")
+	}
+}
