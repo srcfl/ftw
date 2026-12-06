@@ -1425,6 +1425,9 @@
         var entry = chosen ? { id: chosen.dataset.id, version: chosen.dataset.version } : null;
         var profiles = configProfilesFor(entry);
         wrap.hidden = profiles.length === 0;
+        // A list refresh with the same driver chosen keeps the chosen profile;
+        // its default carries another Unit ID.
+        var keptProfile = profileSelect.value;
         profileSelect.innerHTML = "";
         profiles.forEach(function (profile) {
           var opt = document.createElement("option");
@@ -1432,6 +1435,9 @@
           opt.textContent = profile.label + " · Unit ID " + profile.unitId;
           profileSelect.appendChild(opt);
         });
+        if (profiles.some(function (profile) { return profile.value === keptProfile; })) {
+          profileSelect.value = keptProfile;
+        }
       }
 
       function populateCatalogPicker(entries, channel) {

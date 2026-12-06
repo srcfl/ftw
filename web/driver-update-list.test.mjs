@@ -94,4 +94,7 @@ test("the catalog lists every signed channel driver without a click", () => {
   // A channel driver arriving late keeps the card the operator chose.
   assert.match(devices, /var kept = sel\.value;/);
   assert.match(devices, /if \(kept\) sel\.value = kept;/);
+  // ...and the register profile chosen for it.
+  assert.match(devices, /var keptProfile = profileSelect\.value;/);
+  assert.match(devices, /profileSelect\.value = keptProfile;/);
 });
