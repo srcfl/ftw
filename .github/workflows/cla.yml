@@ -1,0 +1,102 @@
+name: CLA
+
+# Someone outside Sourceful signs CLA.md once, with a comment on their pull
+# request; this sets the "CLA" status on its head. People with write access
+# are Sourceful's own and need no signature. Signatures live on the
+# `cla-signatures` branch, one line each. A signature in another Sourceful
+# repository that uses CLA.md counts here too, since one signature covers
+# them all. A private one cannot be read from here and is skipped.
+#
+# Someone who contributed before CLA.md signs the same way, on one of their
+# own pull requests here, merged or not.
+#
+# Only while the repository is public, and on GitHub's machine, never the
+# Mac mini: pull requests from forks start it. It never checks out their
+# code, and untrusted text reaches the script through env alone.
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize]
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: write
+  statuses: write
+  pull-requests: write
+
+concurrency:
+  group: cla
+  cancel-in-progress: false
+
+jobs:
+  cla:
+    if: >-
+      !github.event.repository.private &&
+      (github.event_name == 'pull_request_target' ||
+       (github.event.issue.pull_request && contains(github.event.comment.body, 'I have read CLA.md and I sign it.')))
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check, record and report the signature
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number || github.event.issue.number }}
+          COMMENTER_ID: ${{ github.event.comment.user.id }}
+          COMMENT_URL: ${{ github.event.comment.html_url }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
+        run: |
+          set -euo pipefail
+          phrase='I have read CLA.md and I sign it.'
+          branch=cla-signatures
+          file=signatures.tsv
+          repos='srcfl/ftw srcfl/device-drivers'
+
+          pr=$(gh api "repos/$REPO/pulls/$PR")
+          author=$(jq -r .user.login <<<"$pr")
+          author_id=$(jq -r .user.id <<<"$pr")
+          kind=$(jq -r .user.type <<<"$pr")
+          head=$(jq -r .head.sha <<<"$pr")
+          status() {
+            gh api "repos/$REPO/statuses/$head" -f state="$1" -f context=CLA -f description="$2" >/dev/null
+          }
+
+          access=$(gh api "repos/$REPO/collaborators/$author/permission" --jq .permission 2>/dev/null || echo none)
+          if [ "$kind" = Bot ] || [ "$access" = admin ] || [ "$access" = maintain ] || [ "$access" = write ]; then
+            status success "Sourceful's own work"
+            exit 0
+          fi
+
+          stored=$(gh api "repos/$REPO/contents/$file?ref=$branch")
+          sha=$(jq -r .sha <<<"$stored")
+          jq -r .content <<<"$stored" | base64 -d > signatures.tsv
+          : > other.tsv
+          for other in $repos; do
+            [ "$other" = "$REPO" ] && continue
+            gh api "repos/$other/contents/$file?ref=$branch" --jq .content 2>/dev/null | base64 -d >> other.tsv || :
+          done
+          signed() { cut -f2 signatures.tsv other.tsv | grep -qx "$author_id"; }
+
+          said=$(printf '%s' "${COMMENT_BODY:-}" | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+          if [ "$EVENT" = issue_comment ] && [ "$COMMENTER_ID" = "$author_id" ] && [ "$said" = "$phrase" ] && ! signed; then
+            printf '%s\t%s\t%s\t%s\t%s\n' "$author" "$author_id" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$COMMENT_URL" "CLA 1.0" >> signatures.tsv
+            gh api -X PUT "repos/$REPO/contents/$file" -f branch="$branch" -f sha="$sha" \
+              -f message="CLA: $author signs (#$PR)" -f content="$(base64 < signatures.tsv | tr -d '\n')" >/dev/null
+          fi
+
+          if signed; then
+            status success "Signed"
+            exit 0
+          fi
+          status failure "Sign CLA.md: see the comment on this pull request"
+          if [ "$EVENT" = pull_request_target ] &&
+             ! gh api "repos/$REPO/issues/$PR/comments" --paginate --jq '.[].body' | grep -q '<!-- cla-request -->'; then
+            body=$(printf '%s\n\n%s\n\n%s\n\n    %s\n\n%s' \
+              '<!-- cla-request -->' \
+              "Thank you, @$author. Before we can merge this, please read [CLA.md](https://github.com/$REPO/blob/HEAD/CLA.md). You keep your copyright; the agreement lets Sourceful offer FTW under the AGPL and on other terms, and Sourceful promises to keep your work open." \
+              'To sign, post this as a comment here:' \
+              "$phrase" \
+              'You sign once for all your contributions to Sourceful repositories that use this agreement.')
+            gh api "repos/$REPO/issues/$PR/comments" -f body="$body" >/dev/null
+          fi
