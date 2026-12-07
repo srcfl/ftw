@@ -1,299 +1,221 @@
-# FTW project guide
+# FTW Core guide
+
+The one guide for people and agents in Core. Shared skills live in
+[`.agents/skills/`](.agents/skills/); `.claude/skills` links there.
 
 FTW makes mixed home energy equipment work together through local planning,
-safe control and clear feedback. Its default experience must serve a novice
-and earn an expert's trust. Read [VISION.md](VISION.md) for the product
-requirements and [docs/roadmap.md](docs/roadmap.md) for acceptance evidence.
-These are direction, not claims that all planned behaviour has shipped.
-
-Fredrik owns FTW's direction. Sourceful develops and maintains it. External
-PRs are welcome, preferably based on issues. Broad proposals may start as
-short Markdown PRs; concrete fixes need relevant test evidence. Work is
-agentic first: make the problem, scope and results clear enough for people
-and agents to assess and continue. See [CONTRIBUTING.md](CONTRIBUTING.md).
+safe control and clear feedback. Its default must serve a novice and earn an
+expert's trust. [VISION.md](VISION.md) and [docs/roadmap.md](docs/roadmap.md)
+set the direction; they do not claim that all of it has shipped. Fredrik owns
+the direction; Sourceful develops and maintains FTW. To contribute, read
+[CONTRIBUTING.md](CONTRIBUTING.md). Licence: AGPL-3.0-only with the
+Energyplan combination permission; `contract/` and `go/protocol/` are
+Apache-2.0 ([LICENSING.md](LICENSING.md)).
 
 ## Product rules
 
-- Solve a concrete household need with the least total complexity. Require a
-  reason for every new setting, service or framework. Keep expert access and
-  Lua customization useful while reducing routine setup and decisions.
-- Preserve working behaviour when simplifying. Removing a setting includes
-  handling its stored state; hidden configuration must not keep steering a site.
-- Make request, acceptance, command, device response and measured effect
-  distinct. Show freshness and failures in the normal experience.
-- A screen shows facts. Explain only when something is off, or one tap
-  away; cut a sentence that says what the screen already shows (xorath,
-  21 November 2026).
-- Treat useful cold start, simple charging, notifications, recovery and
-  analysis by agents as parts of the product, not optional polish.
-- Default battery wear cost is zero. Include charge/discharge efficiency.
-  Keep min/max SoC limits separate from forecast-based caution.
-- External automation and agents express goals, schedules and proposed plans.
-  Core validates and dispatches. Temporary control expires; durable user
-  goals persist. Local operation survives loss of the caller or cloud.
-- Decide scope exclusions with the owner as needs arise. Do not invent a
-  standing blacklist, a one-week value test or a ban on necessary maintenance.
-
-The implementation is Go, with Lua drivers and a compiled Energyplan worker.
+- Meet a concrete household need with the least total complexity. Every new
+  setting, service or framework needs a reason. Keep expert access and Lua
+  customization.
+- Simplifying keeps working behaviour. Removing a setting handles its stored
+  state; hidden configuration must not keep steering a site.
+- Keep request, acceptance, command, device response and measured effect
+  apart. Show freshness and failures in the normal view.
+- A screen shows facts. Explain only when something is off, or one tap away.
+- Battery wear cost defaults to zero. Include charge/discharge efficiency.
+  Keep min/max SoC limits apart from forecast-based caution.
+- Automation and agents express goals, schedules and proposed plans; Core
+  validates and dispatches. Temporary control expires; stored user goals
+  persist. Local operation survives loss of the caller or the cloud.
+- Decide scope exclusions with the owner as needs arise.
 
 ## Architecture
 
-The repository has three explicit modules:
-
-- **Core** — [`go/cmd/ftw`](go/cmd/ftw), [`go/internal`](go/internal) and
+- **Core**: [`go/cmd/ftw`](go/cmd/ftw), [`go/internal`](go/internal) and
   [`web`](web). Core owns state, telemetry, control, safety, API and UI.
-- **Drivers** — `drivers/*.lua`, hosted by
-  [`go/internal/drivers`](go/internal/drivers). Drivers own
-  vendor protocols and are the only place power signs are converted. This tree
-  is a generated snapshot of
-  [`srcfl/device-drivers`](https://github.com/srcfl/device-drivers), pinned in
-  [`drivers/BUNDLED_SOURCE.json`](drivers/BUNDLED_SOURCE.json); change a driver
-  there, not here.
-- **Optimizer** — [`optimizer`](optimizer), behind the contract in
-  [`go/internal/mpc`](go/internal/mpc).
-  It proposes plans; core validates them and retains a Go fallback.
+- **Drivers**: Lua, run by [`go/internal/drivers`](go/internal/drivers);
+  [`lua.go`](go/internal/drivers/lua.go) defines the host API. Each driver
+  implements `driver_init`, `driver_poll`, `driver_command` and a safe
+  `driver_default_mode` ([docs/writing-a-driver.md](docs/writing-a-driver.md)).
+  `drivers/*.lua` is a snapshot that `make drivers` fetches from
+  [`srcfl/device-drivers`](https://github.com/srcfl/device-drivers) at the
+  commit in [`drivers/BUNDLED_SOURCE.json`](drivers/BUNDLED_SOURCE.json).
+  Never edit it here: fix the driver there, then move the pin.
+- **Optimizer**: the compiled Energyplan worker in [`optimizer`](optimizer),
+  behind the contract in [`go/internal/mpc`](go/internal/mpc). It proposes
+  plans; Core validates them and keeps a Go fallback. Energyplan's source,
+  tests and benchmarks stay in its private repo; Core gets only compiled
+  workers, checksums, licences and notices
+  ([docs/energyplan-contract.md](docs/energyplan-contract.md)).
 
-Keep responsibilities cohesive and minimize the complexity of the whole
-product. A separate module needs a concrete benefit, a narrow versioned
-contract, independent failure and update semantics, and a safe unavailable
-state. Optional modules never bypass Core safety.
-
-Read [docs/architecture.md](docs/architecture.md) for the system map and
+A separate module needs a concrete benefit, a narrow versioned contract, its
+own failure and update behaviour, and a safe state when it is missing. No
+optional module bypasses Core safety. Read
+[docs/architecture.md](docs/architecture.md) for the system map and
 [docs/site-convention.md](docs/site-convention.md) before changing power math.
 
-## Non-negotiable invariants
+Other entry points: control tick in [`go/cmd/ftw/main.go`](go/cmd/ftw/main.go),
+config in [`go/internal/config`](go/internal/config) and
+[`config.example.yaml`](config.example.yaml), routes in
+[`go/internal/api/api.go`](go/internal/api/api.go), safety in
+[`go/internal/control`](go/internal/control) and
+[`go/internal/telemetry`](go/internal/telemetry), storage in
+[`go/internal/state`](go/internal/state).
 
-- Positive W means power into the site; negative W means power out.
-- Sign conversion happens only at the driver boundary.
-- Planner output is never sent directly to hardware.
+## Invariants
+
+- Positive W flows into the site; negative W flows out. Only a driver
+  converts vendor signs.
+- Planner output is never sent straight to hardware. Core validates every
+  command.
 - Stale site-meter data stops dispatch.
-- A failed/stale driver receives its autonomous default mode.
-- Every clamp protects a quantified hardware or control risk.
-- Persistent device state is keyed by stable hardware identity, not a YAML name.
+- A failed or stale driver gets its autonomous default mode.
+- Every clamp guards a quantified hardware or control risk.
+- Persistent device state is keyed by stable hardware identity, not a YAML
+  name.
 - Database queries stay in [`go/internal/state`](go/internal/state).
+- The box is the record. Clients express intent; the box decides.
+- Never fake live. Freshness is two fields, `carrier` and `srcState`
+  ([docs/protocol.md](docs/protocol.md#freshness)).
+- Never hand-write a name that lives in
+  [`contract/registry.yaml`](contract/registry.yaml); Core generates its
+  constants ([contract/README.md](contract/README.md)).
 - Lane 0 frames have a fixed length; the padding is a privacy control. Over
-  the relay they keep a fixed cadence. Through FTW Cloud a frame goes on
-  every arrival, each finished driver poll whether or not a value moved,
-  plus a beat when none has gone for the subscribed period, so the timing
-  shows the poll rhythm and never which reading moved (Fredrik, 16 October
-  2026). The proposed FTW Cloud uplink is not padded, so it sends lane 1
-  frames without the bulk buckets and never lane 0. A phone's own session
-  rides inside it as `tun`, with its lane 0 padding intact.
-- FTW Cloud may hold a readable copy of what the owner enabled. It carries the
-  phones' sessions with the box as ciphertext it cannot read or forge, and it
-  never chooses actions; the box judges what arrives as it does over the
-  relay. See [ADR 0008](docs/adr/0008-ftw-cloud.md), proposed, and the
-  tunnel in [docs/protocol-cloud.md](docs/protocol-cloud.md).
+  the relay they keep a fixed cadence. Through FTW Cloud one goes after each
+  finished driver poll, whether or not a value moved, plus a beat when none
+  has gone for the subscribed period, so the timing shows the poll rhythm and
+  never which reading moved (Fredrik, 16 October 2026). The proposed FTW
+  Cloud uplink is not padded, so it sends lane 1 frames without the bulk
+  buckets and never lane 0. A phone's own session rides inside it as `tun`,
+  with its lane 0 padding intact.
+- FTW Cloud may hold a readable copy of what the owner enabled. It carries
+  the phones' sessions with the box as ciphertext it cannot read or forge,
+  and never chooses actions; the box judges what arrives as it does over the
+  relay ([ADR 0008](docs/adr/0008-ftw-cloud.md), proposed;
+  [docs/protocol-cloud.md](docs/protocol-cloud.md)).
+- Local execution is the default; cloud is opt-in.
 
-## Drivers
+## Code
 
-[`go/internal/drivers/lua.go`](go/internal/drivers/lua.go) is the source of
-truth for the Lua host API.
-Every driver implements `driver_init`, `driver_poll`, `driver_command` and a
-safe `driver_default_mode`; `driver_cleanup` is optional. Declare catalog
-metadata in the driver's `DRIVER` block and request only required capabilities.
-Report make and serial as soon as they are known.
-
-Drivers are hot-editable and ship without a compilation step. See
-[docs/writing-a-driver.md](docs/writing-a-driver.md).
-
-## Code conventions
-
-- Use `slog` for logging.
+- Log with `slog`.
 - Prefer explicit mutexes and simple ownership over clever atomics.
 - Keep packages cohesive; depend on narrow interfaces.
-- Put tests beside Go code as `_test.go`.
-- Keep full-stack tests in [`go/test/e2e`](go/test/e2e).
-- Treat code, types, tests and driver metadata as the detailed documentation.
-- Add prose only for architecture, safety invariants or operator steps the code
-  cannot explain.
-
-## Working alongside other people
-
-Several people run agents against this repository at the same time. These
-rules exist because each one has already been broken once, and the cost
-landed on somebody else's finished work.
-
-- **Name the pull request in every CLI read.** Run `gh pr view` with an
-  explicit PR number or URL. Never omit the target or build it from a variable
-  that may be empty; without a target, `gh` tries the current branch, often
-  `master`.
-- **Read a pull request's reviews before judging it.** Never recommend
-  closing, superseding or reworking an open PR without reading what the
-  reviewers actually wrote. "A review exists" is not the same as knowing
-  what it concluded.
-- **Check for open PRs touching the files you are about to change.** If one
-  exists, it has right of way: rebase onto it, or say so and pick different
-  work. Do not rewrite files out from under an open branch.
-- **Coordinate stalled or overlapping work.** Identify a merged base or a
-  blocked dependency and propose the next step. Age alone does not authorize
-  closing a PR or moving another person's commits. Follow the owner's scope,
-  preserve unique work and coordinate with the active author.
-- **"This already exists" is a claim that needs evidence of the right kind.**
-  For behaviour, that means a test or a run. For anything visual, it means
-  rendering both versions and comparing them — counting tokens, selectors
-  or symbols in the source does not establish that a UI change landed.
-- **Complete one coherent change.** Follow the owner's selected outcome.
-  Keep PRs small, pair cross-repo changes and avoid unrelated additions.
-  Necessary bug fixes, security, recovery and maintenance still proceed.
-- **Ownership is project-wide.** Fredrik sets direction and authority.
-  Reviews supply evidence and independent judgment. We do not use path-based
-  ownership in Core as a substitute for that responsibility.
-- **Do not request reviewers or ping people automatically.** Follow an
-  explicit owner assignment; do not infer reviewers from commit history.
-  See [APPROVAL_POLICY.md](APPROVAL_POLICY.md).
-- **Review web/UI changes in a browser.** A human must inspect the rendered
-  interface; AI review, a GitHub approve and reading the source code are not
-  enough.
-
-Keep VISION.md and the roadmap current as the maintained product direction.
-Short Markdown proposals may update the relevant maintained docs or use the
-PR description. Mark proposed behaviour as proposed until it ships. Keep task
-breakdowns, run logs and agent scratch notes out of the repository;
-[`.github/check-no-planning-docs.sh`](.github/check-no-planning-docs.sh) checks known
-scratch paths. Code PRs include the change, relevant tests and a changeset
-when required. Put work reasoning in the PR description.
+- Go tests sit beside the code as `_test.go`; full-stack tests live in
+  [`go/test/e2e`](go/test/e2e).
+- Code, types, tests and driver metadata are the detailed docs. Write prose
+  only for architecture, safety rules or operator steps the code cannot
+  explain. When behaviour looks wrong, read the source and its tests before
+  adding a document. Keep [docs/](docs/) small and current.
 
 ## Build and test
 
 ```bash
-make test         # Go suites; independent work runs in parallel
+make test         # Go suites
 make verify       # tests, compose migration, vet and build
 make e2e          # full local stack
 make dev          # simulators + app
+make siterig      # FTW against device-simulator's house and a real fuse
 make build-arm64  # Raspberry Pi binary
 make release      # local release artifacts only
 npm test          # web tests
 ```
 
-Run the narrow package/test while iterating, then `make verify` before handoff.
-Lua drivers have syntax and contract checks in the Go test suite.
+Run the narrow package or test while you work, then `make verify` before
+handoff. To prove a Core, API or control change on a running instance, use
+[`.agents/skills/verify-ftw`](.agents/skills/verify-ftw/SKILL.md).
+
+These rules have a check; the check is the authority:
+
+| Rule | Check |
+|---|---|
+| No driver source committed; every pinned driver fetches | `scripts/sync-bundled-drivers.sh --check`, `make drivers-present` |
+| A changed driver raises its version | `make driver-versions`, `make driver-versions-across-pin` |
+| Generated contract constants match the registry | `cd go && go test ./internal/appproto ./internal/apiauth ./internal/notifications` |
+| `go/protocol` imports nothing from the box | `make protocol-boundary` |
+| The FTW Cloud uplink reaches no control code | `make cloudlink-boundary` |
+| No new direct reads of cached telemetry | `.github/scripts/check-telemetry-reads.sh` |
+| No data races in the control-loop packages | `.github/scripts/race.sh` |
+| A user-visible change has a changeset; never `major` | `.github/workflows/changeset-check.yml` |
+| No agent planning docs or scratch notes | `.github/check-no-planning-docs.sh` |
+| No new legacy brand copy | `.github/brand/check-brand-cleanup.sh` |
+
+## Working with others
+
+Several people run agents here at once.
+
+- Name the PR in every `gh pr view`, by number or URL. Without one, `gh`
+  takes the current branch, often `master`.
+- Read a PR's reviews before you recommend closing, replacing or reworking it.
+- An open PR on the files you are about to change goes first: build on
+  it, or say so and pick other work.
+- Age alone does not let you close a PR or move another person's commits.
+  Keep unique work and talk to the active author.
+- "This already exists" needs evidence: a test or a run for behaviour, both
+  versions rendered for anything visual.
+- One coherent change per PR, inside the owner's chosen scope. Pair
+  cross-repo changes. Needed fixes, security, recovery and maintenance still
+  go ahead.
+- Do not request reviewers or ping people automatically; follow an explicit
+  owner assignment ([APPROVAL_POLICY.md](APPROVAL_POLICY.md)).
+- A person reviews web/UI changes in a browser. AI review, a GitHub approval
+  or reading the source is not enough.
+- Keep VISION.md and the roadmap current, and mark proposed behaviour as
+  proposed until it ships. Task breakdowns, run logs and work reasoning go in
+  the PR description, not the repo. A code PR carries its tests and, when
+  needed, a changeset.
 
 ## Releases
 
-Changesets drive the native 0.x line. Every user-visible code change needs a
-[`.changeset/*.md`](.changeset/) entry; documentation- and CI-only changes are
-auto-exempt. Use `patch` for fixes and `minor` for a visible new capability or
-change that needs user action. The owner approves a `minor` in the PR. Never
-use `major`. Core versions on `master` start at `0.131.0` and stay in 0.x.
-Changesets generates the next [`package.json`](package.json) version and
-[`CHANGELOG.md`](CHANGELOG.md); the one-time return from 3.8.0 to 0.131.0 is
-the cutover exception.
+Operator detail: [docs/self-update.md](docs/self-update.md). Install paths:
+[docs/install.md](docs/install.md), [docs/native-beta.md](docs/native-beta.md).
 
-Only two release channels exist:
+- **Versions.** Changesets drive the 0.x line: `patch` for a fix, `minor` for
+  a visible new capability or a change that needs user action. The owner
+  approves a `minor` in the PR.
+- **Channels.** Only two. **beta** gets every candidate; **stable** promotes
+  the exact commit already published and validated as beta.
+- **Drivers ship with Core.** A release carries the pinned drivers, and
+  `ftw update` and `ftw rollback` move them with Core, so a driver fix is a
+  pin bump in the next beta. The signed driver channel brings new drivers to
+  every box between releases; update and rollback keep an owner's chosen
+  driver version ([docs/device-repository.md](docs/device-repository.md)).
 
-- **beta** receives every new candidate;
-- **stable** promotes the exact commit already published and validated as beta.
-
-There is no edge channel. Drivers ship with Core: a release carries the
-drivers pinned in [`drivers/BUNDLED_SOURCE.json`](drivers/BUNDLED_SOURCE.json),
-and `ftw update` and `ftw rollback` move them with Core. A driver fix is a pin
-bump in the next beta. The signed driver channel brings new drivers and
-versions to every box without a new Core: Devices lists every driver in it,
-and an owner can pick another signed version of one driver.
-A newer driver installed early runs until a release brings a newer one; an
-older version chosen on purpose stays until the owner changes it, and an
-update or rollback never loses the owner's selection.
-
-Native 0.x path:
+To release:
 
 1. Merge the Version Packages PR.
 2. Dispatch [`native-release.yml`](.github/workflows/native-release.yml) on
    `master` for `v0.X.Y-beta.N` from that exact commit.
-3. Validate the beta on the home box and at least one other real site for a
-   week, with no open `release-blocker`.
+3. Run the beta for a week on the home box and at least one other real site,
+   with no open `release-blocker`.
 4. Dispatch the same workflow for `v0.X.Y` stable, naming the tested beta.
-   The workflow checks the source commit and release assets, and keeps GitHub
-   `releases/latest` on the old 2.x line. Newer betas may ship while the
-   sites test the candidate; the workflow refuses a stable only when a newer
-   stable exists. Beta boxes still take the highest release, so a late stable
-   does not hide a newer beta.
-5. The signed driver channel needs no step. device-drivers promotes every
-   `drivers-beta` publication to `drivers-stable` in the same run. To promote
-   by hand: `gh workflow run ftw-drivers-release.yml -R srcfl/device-drivers --ref main -f channel=stable`.
+   It checks the source commit and assets and keeps GitHub
+   `releases/latest` on the old 2.x line. Newer betas may ship meanwhile; it
+   refuses a stable only when a newer stable exists.
+5. The signed driver channel needs no step: device-drivers promotes each
+   `drivers-beta` to `drivers-stable` in the same run. By hand:
+   `gh workflow run ftw-drivers-release.yml -R srcfl/device-drivers --ref main -f channel=stable`.
 
 The workflow runs only from `master`, and a beta tag must match
-`package.json` there. So there is no patch branch for an older line: fix a
-stable on `master`, publish the next beta and promote it by the steps above.
-The site check starts again with that beta.
+`package.json` there. There is no patch branch: fix on `master`, publish the
+next beta and promote that; its week on real sites starts again.
 
-The old lines are retired: no further 2.x or 3.x releases, including safety
-hotfixes or betas. All new Core releases use the new 0.x path. Do not recommend
-3.x beta as an install or intermediate upgrade. Old clients and aliases may
-still offer old releases; that is not a recommendation.
-
-[Install FTW](docs/install.md) is the first-install page, and
-[Install and update FTW](docs/native-beta.md) holds every path and command for
-people and agents. An owner can switch now with a second SD card/host or a
-separate Docker project and new data. Guided migration of settings and history
-has not shipped. Keep the old data, verify backup and recovery, and confirm
-that only one Core controls the equipment, including after reboot.
-
-### Who releases, and when
-
-The repository owner cuts every release, unless they have explicitly
-handed that duty to someone. Cutting a beta needs green CI and nothing
-else: the owner may merge ahead of a pending review to keep pace,
-because in this project review happens on the beta as much as in the
-PR. Fast-tracking defers the review; the owner remains responsible for
-ensuring that it happens on the running beta.
-
-Every merged change ships in the next beta. Testers run it on real sites and
-report findings in issues, naming the beta. Sourceful maintains the fixes and
-implementation PRs. Label a finding `release-blocker` when the line must not
-promote to stable until it is fixed. Green CI alone does not set product
+The owner cuts every release unless they hand that duty to someone. A beta
+needs green CI and nothing else; the owner may merge ahead of a pending
+review, which then happens on the running beta. A merge does not publish a
+beta; the target is one a week
+([ADR 0007](docs/adr/0007-self-updating-binary.md)). Testers report findings
+in issues that name the beta. Label a finding `release-blocker` when the line
+must not reach stable until it is fixed. Green CI alone does not set product
 priority.
 
-The native workflow is dispatched by the owner. The weekly beta cadence in
-[ADR 0007](docs/adr/0007-self-updating-binary.md) is the target after the
-first native pilot; a merge does not publish a beta. Stable follows the
-week-long site check above.
+2.x and 3.x get no more releases, not even safety hotfixes or betas. Do not
+recommend 3.x beta as an install or a step on the way. The old Docker
+workflows, tags and receipts stay for recovery and audit only: do not
+dispatch old workflow revisions or the old Home Assistant path, and do not
+move old `latest` aliases to 0.x, since installed old clients cannot migrate
+through them.
 
-### Retired release tooling
-
-The old Docker workflows, tags and receipts describe past releases and remain
-for recovery and audit. Their presence is not authority to cut another 2.x or
-3.x release. Current workflow definitions refuse old publication before
-checkout or registry writes. Do not dispatch old workflow revisions or the old Home Assistant path.
-Do not move old `latest` aliases to 0.x: installed old clients cannot migrate
-through them. Use [docs/self-update.md](docs/self-update.md) for current release
-and operator rules.
-
-`CLAUDE.md` imports this file, so these rules apply to Claude and Codex alike.
-
-## Cursor Cloud specific instructions
-
-The Cloud Agent environment is a multi-repo FTW stack. `/workspace` is
-`srcfl/ftw`. Sibling checkouts live under `/agent/repos/`. Install and start
-run with cwd `/agent`, so `cd` into the repo you mean before `make`.
-
-| Repo | Role |
-|---|---|
-| [`srcfl/ftw`](https://github.com/srcfl/ftw) | Core. `make test`, `make e2e`, `make verify`. |
-| [`srcfl/device-drivers`](https://github.com/srcfl/device-drivers) | Editable driver source. Change Lua there, never in `ftw/drivers/*.lua`. |
-| [`srcfl/device-simulator`](https://github.com/srcfl/device-simulator) | Simulated site FTW talks to over real protocols. |
-| `srcfl/ftw-webapp` (private) | Installable client. |
-| [`srcfl/ftwdb`](https://github.com/srcfl/ftwdb) | Archived storage experiment; new storage work belongs in Core. |
-
-`make e2e` and `make dev` still use the in-tree Go simulators
-(`sim-ferroamp`, `sim-sungrow`). For driver, protocol or site behaviour,
-run **device-simulator** as the house: Sungrow hybrid on Modbus plus a bound
-SDM630 as site meter. Its dashboard is `http://127.0.0.1:8762`; FTW is
-`http://127.0.0.1:8080` once `config.local.yaml` points at those ports.
-
-## Useful source entry points
-
-| Concern | Source |
-|---|---|
-| Process wiring and control tick | [`go/cmd/ftw/main.go`](go/cmd/ftw/main.go) |
-| Configuration schema | [`go/internal/config`](go/internal/config), [`config.example.yaml`](config.example.yaml) |
-| HTTP routes | [`go/internal/api/api.go`](go/internal/api/api.go) |
-| Lua host and registry | [`go/internal/drivers`](go/internal/drivers) |
-| Safety/control | [`go/internal/control`](go/internal/control), [`go/internal/telemetry`](go/internal/telemetry) |
-| Persistence | [`go/internal/state`](go/internal/state) |
-| Planner contract/fallback | [`go/internal/mpc`](go/internal/mpc) |
-| Optional optimizer | [`optimizer`](optimizer) |
-| Driver catalog | `DRIVER` blocks in `drivers/*.lua` |
-
-When behavior looks wrong, inspect the source and its tests before adding a new
-document. Keep [docs/](docs/) small and current.
+To switch a site, use a second SD card or host, or a separate Docker project
+with new data; guided migration of settings and history has not shipped.
+Keep the old data, verify backup and recovery, and confirm that only one Core
+controls the equipment, also after a reboot.
