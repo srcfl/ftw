@@ -943,6 +943,9 @@ func main() {
 	// The planner consumes loadpoint state so battery and EV can be
 	// co-optimized in one DP.
 	lpMgr := loadpoint.NewManager()
+	// A charger Core only reads gets no solar held back and no place in the
+	// plan, and the loadpoint controller sends it nothing.
+	readsOnlyCharger := chargerReadsOnly(reg)
 	evWrites, err := st.NewEVControlWrites()
 	if err != nil {
 		slog.Error("cannot load EV restart state", "err", err)
@@ -1835,7 +1838,7 @@ func main() {
 		// The mathematical planner co-optimizes every scheduled loadpoint.
 		// The service retains the first entry for its Go-DP emergency fallback.
 		mpcSvc.LoadpointStates = func() []loadpoint.State {
-			states := lpMgr.States()
+			states := commandableLoadpoints(lpMgr.States(), readsOnlyCharger)
 			if lpController != nil {
 				for i := range states {
 					if hold, ok := lpController.GetManualHold(states[i].ID, time.Now()); ok {
@@ -1852,7 +1855,7 @@ func main() {
 		}
 		mpcSvc.Loadpoints = func(slotLenMin int) []*mpc.LoadpointSpec {
 			specs := make([]*mpc.LoadpointSpec, 0)
-			for _, st := range lpMgr.States() {
+			for _, st := range commandableLoadpoints(lpMgr.States(), readsOnlyCharger) {
 				if !st.PluggedIn || st.ChargingDeclined {
 					continue
 				}
@@ -2143,13 +2146,16 @@ func main() {
 		lpController.SetVehicleControlAllowed(reg.CanControl)
 		lpController.SetOffGridForce(reg)
 		lpController.SetDispatchOutcome(actuation.recordCommandOutcome)
-		lpController.SetDriverOnline(func(name string) bool {
-			if ocppSrv != nil && ocppSrv.Handler().IsOnline(name) && ocppSrv.Handler().IsApproved(name) {
-				return true
-			}
-			health := tel.DriverHealth(name)
-			return health != nil && health.IsOnline()
-		})
+		lpController.SetDriverOnline(loadpointDispatchGate(
+			func(name string) bool {
+				return ocppSrv != nil && ocppSrv.Handler().IsOnline(name) && ocppSrv.Handler().IsApproved(name)
+			},
+			readsOnlyCharger,
+			func(name string) bool {
+				health := tel.DriverHealth(name)
+				return health != nil && health.IsOnline()
+			},
+		))
 		// An observe-only or read-only charger is never offered current
 		// again after a refusal; an approved OCPP charger may be.
 		lpController.SetChargerControlAllowed(chargerControlAllowed(reg, func(name string) bool {
@@ -3389,16 +3395,14 @@ func main() {
 					}
 				}
 			}
-			evReserveW := loadpoint.SurplusReserveW(lpStatesSnapshot, wakeKickActiveIDs)
+			// The curtail-side reserve is more permissive than the dispatch
+			// reserve: it counts plugged-but-stopped EVs with SoC headroom so
+			// PV isn't cut when a vehicle could resume charging.
+			evReserveW, evCurtailHeadroomW := evSurplusReservesW(lpStatesSnapshot, readsOnlyCharger, wakeKickActiveIDs)
 			// Keep the protected EVs' actual draw separate from aggregate EV
 			// power. A regular loadpoint must stay coverable when another LP is
 			// surplus-only.
 			evSurplusOnlyChargingW := loadpoint.SurplusChargingW(lpStatesSnapshot)
-			// Parallel curtail-side reserve — more permissive than the
-			// dispatch reserve above; counts plugged-but-stopped EVs
-			// with SoC headroom so PV isn't cut when a vehicle could
-			// resume charging.
-			evCurtailHeadroomW := loadpoint.SurplusPotentialW(lpStatesSnapshot)
 			boostEVW, boostReserveSoC := activeBatteryBoostTotals(lpController, lpStatesSnapshot, tickNow)
 			boostActive := lpController != nil && lpController.HasActiveBatteryBoost(lpStatesSnapshot, tickNow)
 			var evFuseDemands []loadpoint.FuseDemand
