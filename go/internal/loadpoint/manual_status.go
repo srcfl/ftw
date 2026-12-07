@@ -40,13 +40,17 @@ type ManualStatus struct {
 	// current, in its words (reason_no_current_label). Empty when it has none.
 	ChargerReason string `json:"charger_reason,omitempty"`
 	// LimitReason names the clamp behind ManualLimited: "fuse_limit",
-	// "import_limit", "fuse_cooldown" or "site_meter_stale".
+	// "import_limit", "fuse_cooldown", "site_meter_stale" or "off_grid".
 	LimitReason string `json:"limit_reason,omitempty"`
 	// LoadBalancerA is the current the charger's own load balancing lets the
 	// car take, when its driver reports that this is too little to start.
 	// While it holds the start, the hold stays ManualAccepted for up to
 	// LoadBalancerRaiseWait before it is ManualNotDrawing.
 	LoadBalancerA *float64 `json:"load_balancer_a,omitempty"`
+	// OffGridForced is true while the site is off the grid and this hold
+	// runs because the operator forced it (force_off_grid). Every other
+	// charger is held at 0 W.
+	OffGridForced bool `json:"off_grid_forced,omitempty"`
 }
 
 const (
@@ -118,7 +122,7 @@ const (
 // before the hold was installed and says nothing about it.
 func holdClampReason(reason string) bool {
 	switch reason {
-	case "fuse_limit", "import_limit", "fuse_cooldown", "site_meter_stale", "charger_limit":
+	case "fuse_limit", "import_limit", "fuse_cooldown", "site_meter_stale", "off_grid", "charger_limit":
 		return true
 	}
 	return false
@@ -155,8 +159,11 @@ func ManualStatusFrom(h ManualHold, held bool, st State, ch ChargerReading, now 
 	// the hold branch; before that the snapshot still carries the previous
 	// automatic order, which says nothing about this hold.
 	clamp := st.CommandedKnown && holdClampReason(st.CommandedReason)
+	// A forced off-grid charge is the hold itself, under its own name.
+	forced := st.CommandedKnown && st.CommandedReason == "off_grid_forced"
+	m.OffGridForced = forced
 	ordered := h.PowerW
-	if st.CommandedKnown && (st.CommandedReason == "manual_hold" || clamp) {
+	if st.CommandedKnown && (st.CommandedReason == "manual_hold" || forced || clamp) {
 		ordered = st.CommandedW
 	}
 	m.CommandedW = ordered
@@ -169,7 +176,7 @@ func ManualStatusFrom(h ManualHold, held bool, st State, ch ChargerReading, now 
 	if !h.StartedAt.IsZero() {
 		m.StartedAtMs = h.StartedAt.UnixMilli()
 	}
-	if st.CommandedSinceMs > 0 && (st.CommandedReason == "manual_hold" || clamp) {
+	if st.CommandedSinceMs > 0 && (st.CommandedReason == "manual_hold" || forced || clamp) {
 		if t := time.UnixMilli(st.CommandedSinceMs); t.After(since) {
 			since = t
 		}

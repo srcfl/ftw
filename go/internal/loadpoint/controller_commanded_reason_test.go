@@ -224,3 +224,31 @@ func TestCommandedReasonManualHold(t *testing.T) {
 		t.Errorf("hold: want (11000, charger_limit), got (%.0f, %q)", w, r)
 	}
 }
+
+// Off grid, the chargers stand down for that reason, not for a stale meter
+// (#2125), and a later stale meter names itself again.
+func TestCommandedReasonOffGrid(t *testing.T) {
+	base := time.Date(2026, 8, 30, 12, 0, 0, 0, time.UTC)
+	sender := &fakeSender{}
+	cfg := reasonLoadpoint()
+	samples := map[string]EVSample{cfg.DriverName: {Connected: true, PowerW: 0, RequestActive: true}}
+	c := newTestController(t, []Config{cfg}, nil, samples, sender)
+	c.SetManualHold(cfg.ID, ManualHold{PowerW: 4140, Persistent: true})
+
+	c.SetStandDownReason("off_grid")
+	c.TickWithDispatch(context.Background(), base, false)
+	h, _ := c.GetManualHold(cfg.ID, base)
+	st, _ := c.manager.State(cfg.ID)
+	got := ManualStatusFrom(h, true, st, ChargerReading{Known: true, UpdatedAt: time.Now()}, time.Now())
+	if got.State != ManualLimited || got.LimitReason != "off_grid" {
+		t.Fatalf("off-grid standdown: %+v", got)
+	}
+	if w, r := commandedReason(t, c, cfg.ID); w != 0 || r != "off_grid" {
+		t.Errorf("standdown: want (0, off_grid), got (%.0f, %q)", w, r)
+	}
+	c.SetStandDownReason("")
+	c.TickWithDispatch(context.Background(), base.Add(time.Second), false)
+	if _, r := commandedReason(t, c, cfg.ID); r != "site_meter_stale" {
+		t.Errorf("an empty reason: got %q, want site_meter_stale", r)
+	}
+}

@@ -550,6 +550,42 @@ header h1 {
   color: var(--fg-dim);
 }
 
+/* ---- Off-grid: the inverter runs the house, FTW only observes ---- */
+.offgrid-banner {
+  background: color-mix(in srgb, var(--amber, #c9842a) 22%, transparent);
+  border: 2px solid var(--amber, #c9842a);
+  border-radius: var(--radius);
+  color: var(--fg);
+  padding: 14px 16px;
+  margin: 0 0 16px;
+}
+body.is-offgrid #mode-buttons-primary button.active,
+body.is-offgrid #mode-buttons button.active {
+  opacity: 0.55;
+  box-shadow: none;
+}
+.offgrid-banner[hidden] { display: none; }
+.offgrid-banner-kicker {
+  font-family: var(--mono);
+  text-transform: uppercase;
+  letter-spacing: 0.16em;
+  font-size: 0.72rem;
+  margin: 0 0 4px;
+}
+.offgrid-banner-text {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+}
+.offgrid-banner-lines {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  font-variant-numeric: tabular-nums;
+  font-size: 0.9rem;
+}
+.offgrid-banner-lines li { margin: 2px 0; }
+
 /* ---- Storage-health banner (DB corruption auto-recovered) ---- */
 .storage-banner {
   display: flex;

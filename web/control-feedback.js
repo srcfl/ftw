@@ -86,6 +86,7 @@ const REASON_TITLES = {
   command_failed: 'Commands failing', command_unconfirmed: 'Command not confirmed', default_failed: 'Cannot hand back control',
   response_unknown: 'No power reading', observe_only: 'Monitoring only', disabled: 'Disabled', device_control: 'Own control',
   site_meter_stale: 'Paused for safety', site_phase_currents_stale: 'Paused for safety',
+  off_grid: 'Off the grid', off_grid_forced: 'Charging off the grid',
 };
 
 function sentence(row) {
@@ -147,6 +148,10 @@ function sentence(row) {
     case 'device_control': return `The ${name} runs its own mode. FTW is not sending commands.`;
     case 'site_meter_stale': return 'FTW stopped control because the grid meter readings are out of date.';
     case 'site_phase_currents_stale': return 'FTW stopped control because it lacks fresh phase currents for the main fuse check.';
+    case 'off_grid': return row.kind === 'ev'
+      ? 'The house is off the grid. The inverter’s own backup runs it, and FTW holds the charger at 0 W until the grid is back.'
+      : `The house is off the grid. The inverter’s own backup runs it, and FTW sends the ${name} nothing until the grid is back.`;
+    case 'off_grid_forced': return `Charging ${controlPower(actual)} off the grid on your request. FTW does not know how much the inverter can give.`;
     default: return `The box reports “${row.reason}”, which this version cannot describe.`;
   }
 }
