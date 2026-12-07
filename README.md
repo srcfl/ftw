@@ -225,8 +225,8 @@ FTW spans several repositories. This one is Core; the others are:
 |---|---|
 | [`srcfl/device-drivers`](https://github.com/srcfl/device-drivers) | Lua driver source, contracts, tests and the signed driver bundle Core pins. Change drivers there. |
 | [`srcfl/device-simulator`](https://github.com/srcfl/device-simulator) | Simulated house: inverters, batteries, chargers and meters over Modbus TCP, MQTT and OCPP. |
-| [`srcfl/ftw-webapp`](https://github.com/srcfl/ftw-webapp) | Installable everyday client at [app.ftw.energy](https://app.ftw.energy). AGPL-3.0-only; contributors sign its CLA. |
-| [`srcfl/ftw-app`](https://github.com/srcfl/ftw-app) | Native iOS and Android apps. AGPL-3.0-only; contributors sign its CLA. |
+| [`srcfl/ftw-webapp`](https://github.com/srcfl/ftw-webapp) | Installable everyday client at [app.ftw.energy](https://app.ftw.energy). AGPL-3.0-only. |
+| [`srcfl/ftw-app`](https://github.com/srcfl/ftw-app) | Native iOS and Android apps. AGPL-3.0-only. |
 | `srcfl/ftw-cloud` (private) | FTW Cloud: carries the apps' encrypted sessions with the box and, while Cloud is on, keeps a box-signed, readable copy of each home's state. Closed source since 10 November 2026. |
 | [`srcfl/home-assistant-addons`](https://github.com/srcfl/home-assistant-addons) | Home Assistant app packaging of each FTW release. |
 | [`srcfl/ftw-web`](https://github.com/srcfl/ftw-web) | The project website. |
@@ -237,9 +237,8 @@ worker and public integration metadata.
 
 ## Contributing
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md). Before your first pull request is
-merged, sign the [Contributor License Agreement](CLA.md) with the comment it
-asks for. User-visible changes need a Changeset.
+Read [CONTRIBUTING.md](CONTRIBUTING.md). User-visible changes need a
+Changeset.
 
 AGPL-3.0-only with the Energyplan combination permission — see
 [LICENSE](LICENSE) and [LICENSING.md](LICENSING.md). Energyplan binaries have
