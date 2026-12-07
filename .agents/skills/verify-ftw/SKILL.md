@@ -15,7 +15,7 @@ The helpers live in `scripts/`. Run them from the repository root.
 ## Launch
 
 ```bash
-.cursor/skills/verify-ftw/scripts/launch.sh
+.agents/skills/verify-ftw/scripts/launch.sh
 ```
 
 It needs Python 3, `lsof` and the repo's Go toolchain on macOS or Linux.
@@ -42,7 +42,7 @@ It stops its child processes if startup fails and keeps the logs for diagnosis.
 ## Doctor
 
 ```bash
-.cursor/skills/verify-ftw/scripts/doctor.sh
+.agents/skills/verify-ftw/scripts/doctor.sh
 ```
 
 Read-only. It checks that every process this skill started is alive, that
@@ -85,7 +85,7 @@ same MQTT and Modbus boundary that real devices use.
 ## Cleanup
 
 ```bash
-.cursor/skills/verify-ftw/scripts/cleanup.sh
+.agents/skills/verify-ftw/scripts/cleanup.sh
 ```
 
 It checks recorded process identities before signalling them and deletes the scratch state.
