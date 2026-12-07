@@ -60,12 +60,18 @@ frozen_fields:
 # reports it, and their freshness is the grid meter's. grid_fuse_da is the
 # main fuse per phase from the box's config, sent with the phases as their
 # scale.
+#
+# pv_rated_w is the scale the solar power is read against: the inverters'
+# rated AC power where every solar device reports one, else the panels'
+# rated DC power from the box's config. It is a nameplate, not a reading,
+# and goes only while the box measures solar and knows a rating.
 # ---------------------------------------------------------------------------
 extra_fields:
   11: { name: grid_l1_da, kind: current, unit: dA }
   12: { name: grid_l2_da, kind: current, unit: dA }
   13: { name: grid_l3_da, kind: current, unit: dA }
   14: { name: grid_fuse_da, kind: current, unit: dA }
+  15: { name: pv_rated_w, kind: power, unit: W }
 
 # ---------------------------------------------------------------------------
 # Capabilities. A set of names, not version numbers. Absent means the box does

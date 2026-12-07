@@ -2601,10 +2601,25 @@ func main() {
 	// below once it exists, as FTW Cloud's grant notices are.
 	cloudNotify := &cloudNotices{}
 	agents := &agentPorts{logs: logRing, cfg: cfg, cfgMu: cfgMu, st: st, notices: cloudNotify, cars: carsRT}
+	// The solar meter's scale: each solar driver's rated AC power, else the
+	// panels' rated DC power from the config as it stands.
+	pvRated := pvRatings{
+		ac: func(driver string) float64 {
+			if env := reg.Env(driver); env != nil {
+				return env.RatedPowerW()
+			}
+			return 0
+		},
+		dc: func() float64 {
+			cfgMu.RLock()
+			defer cfgMu.RUnlock()
+			return forecastRatedPVW(cfg.Weather)
+		},
+	}
 	appEnroll, appUplink, appLinkEnabled, appLinkErr := startAppLink(
 		ctx, cfg, identityKeyPath, boxID, Version,
 		st, tel, mpcSvc, heatSvc, lpMgr, lpController, carsRT, priceSvc, ctrl, ctrlMu, plannerPrefs,
-		controlRev, appLinkWatchdog, liveMeasurementOptions, appAPI, appCloud, agents,
+		controlRev, appLinkWatchdog, liveMeasurementOptions, appAPI, appCloud, agents, pvRated,
 	)
 	switch {
 	case appLinkErr != nil:
@@ -2632,7 +2647,7 @@ func main() {
 		appExchange = appUplink.Exchange()
 	}
 	cloudLink := startCloudLink(ctx, statePath, Version, st, appEnroll,
-		tel, ctrl, ctrlMu, controlRev, appLinkWatchdog, liveMeasurementOptions, priceSvc, appAPI, cloudNotify, appTunnel, appExchange, carsRT, webPush)
+		tel, ctrl, ctrlMu, controlRev, appLinkWatchdog, liveMeasurementOptions, priceSvc, appAPI, cloudNotify, appTunnel, appExchange, carsRT, webPush, pvRated)
 	appCloud.bind(cloudLink)
 	if cloudLink != nil {
 		agents.home = cloudLink.Home
