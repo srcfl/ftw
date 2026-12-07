@@ -223,6 +223,7 @@ func validatePlanningParams(p Params) error {
 	}{
 		{"pv_charge_bonus_ore_kwh", p.PVChargeBonusOreKwh},
 		{"min_arbitrage_spread_ore_kwh", p.MinArbitrageSpreadOreKwh},
+		{"battery_wear_ore_kwh", p.BatteryWearOreKwh},
 		{"pv_uncertainty_w", p.PVUncertaintyW},
 		{"pv_relative_uncertainty", p.PVRelativeUncertainty},
 		{"pv_forecast_safety_k", p.PVForecastSafetyK},

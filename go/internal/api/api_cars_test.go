@@ -474,3 +474,43 @@ func TestTheCarsListHidesWhoTheCarsAreFromAnUnprovedCaller(t *testing.T) {
 	owner := roleCaller(apiauth.KindApp, apiauth.RoleOwner)
 	shows("the owner's phone", read(public, "http://box.example.com/api/cars", "203.0.113.9:443", "", &owner), true)
 }
+
+// The box page sets a car's goals per day through the goal route, and every
+// view of the list carries them beside the goal for the next departure.
+func TestTheGoalRouteTakesGoalsPerDay(t *testing.T) {
+	resetLANGuesses(t)
+	srv, _, _ := carsServer(t)
+	if code, body := carRequest(srv, http.MethodPost, "/api/cars", `{"id":"`+carA+`","name":"Volvo","capacity_wh":69000}`); code != http.StatusOK {
+		t.Fatalf("add: %d %v", code, body)
+	}
+	code, body := carRequest(srv, http.MethodPut, "/api/cars/"+carA+"/goal", `{"goals":[`+
+		`{"target":0.6,"ready_by_min":600,"days":96},{"target":0.8,"ready_by_min":420,"days":31}]}`)
+	if code != http.StatusOK {
+		t.Fatalf("goals: %d %v", code, body)
+	}
+	goals, _ := body["car"].(map[string]any)["goals"].([]any)
+	if len(goals) != 2 || goals[0].(map[string]any)["days"] != float64(31) || goals[1].(map[string]any)["target_permille"] != float64(600) {
+		t.Fatalf("the route answered %v", body)
+	}
+	if code, body := carRequest(srv, http.MethodPut, "/api/cars/"+carA+"/goal",
+		`{"goals":[{"target":0.6,"ready_by_min":600,"days":96},{"target":0.8,"ready_by_min":420,"days":127}]}`); code != http.StatusBadRequest || body["arg"] != "goals" {
+		t.Fatalf("a day in two goals: %d %v", code, body)
+	}
+
+	for _, view := range []struct {
+		policy   MutationPolicy
+		redacted bool
+	}{{MutationPolicy{}, false}, {lanAuthPolicy(testHousePassword), true}} {
+		srv.deps.MutationPolicy = view.policy
+		rr := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "http://ftw.local:8080/api/cars", nil)
+		req.RemoteAddr = "192.168.1.10:43210"
+		srv.Handler().ServeHTTP(rr, req)
+		var list map[string]any
+		_ = json.Unmarshal(rr.Body.Bytes(), &list)
+		car := list["cars"].([]any)[1].(map[string]any)
+		if g, _ := car["goals"].([]any); len(g) != 2 || car["goal"] == nil || (list["redacted"] == true) != view.redacted {
+			t.Errorf("redacted %v: %v", list["redacted"], car)
+		}
+	}
+}

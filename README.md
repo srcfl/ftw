@@ -1,6 +1,9 @@
 # FTW
 
-<img src="web/logo.svg" alt="FTW" width="120" align="right">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/ftw-mark.svg">
+  <img src="docs/images/ftw-mark-paper.svg" alt="FTW" width="120" align="right">
+</picture>
 
 > Your home's energy, planned to cost less.
 
@@ -234,7 +237,9 @@ worker and public integration metadata.
 
 ## Contributing
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md). User-visible changes need a Changeset.
+Read [CONTRIBUTING.md](CONTRIBUTING.md). Before your first pull request is
+merged, sign the [Contributor License Agreement](CLA.md) with the comment it
+asks for. User-visible changes need a Changeset.
 
 AGPL-3.0-only with the Energyplan combination permission — see
 [LICENSE](LICENSE) and [LICENSING.md](LICENSING.md). Energyplan binaries have

@@ -62,7 +62,7 @@ func coreReservePlan(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 		// Retain energy for later import peaks and empty capacity for later
 		// export peaks. EV charging uses the room left after this reserve.
 		minBatteryW = max(minBatteryW, reservePowerForEnergy(bands[i+1].min-energy, hours, chargeEff, dischargeEff))
-		maxBatteryW = min(maxBatteryW, reservePowerForEnergy(bands[i+1].max-energy, hours, chargeEff, dischargeEff))
+		roomW := reservePowerForEnergy(bands[i+1].max-energy, hours, chargeEff, dischargeEff)
 		house := slot.LoadW + slot.PVW
 		capW := math.Inf(1)
 		if importCaps != nil {
@@ -70,8 +70,11 @@ func coreReservePlan(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 		}
 		// most bounds the battery from above, so it may cover the house.
 		chooseBattery := func(peak, most float64) (float64, bool) {
-			low, high := reserveBatteryPowerRange(slot, p, peak)
+			low, high, exportW := reserveBatteryPowerRange(slot, p, peak)
 			low, high = max(low, minBatteryW), min(high, maxBatteryW)
+			// Export past the limit is spill once the battery charges at
+			// full power or fills (pv_spill.go).
+			low = max(low, min(exportW, maxBatteryW))
 			if peak > 0 && lp != nil && lp.blocksBatteryToEV() {
 				low = max(low, -max(0, house))
 				// A pulse the grid cannot carry beside the house with the
@@ -83,6 +86,9 @@ func coreReservePlan(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 			if low > high+1e-7 {
 				return 0, false
 			}
+			// Room kept for a later peak gives way to that charge, and to a
+			// battery that cannot reach the room.
+			high = max(min(high, roomW), low)
 			b := min(max(0, low), high)
 			if b > most {
 				b = max(low, most)
@@ -117,10 +123,19 @@ func coreReservePlan(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 						b = covered
 					}
 				}
+				if b > max(roomW, battery)+1e-7 {
+					// The car would take the room kept for a later peak.
+					continue
+				}
 				avg := min(want, evAverageRoomW(capW, house+b, step))
 				if !math.IsInf(capW, 1) && (avg <= 1e-6 || b < -solverZeroPowerToleranceW && house+b+avg < -50) {
 					// The hour leaves this step no room, or only part of the
 					// slot while the battery the step needs drives export.
+					continue
+				}
+				if avg < step && slot.Limits.spillW(house+b) > solverGridLimitToleranceW {
+					// Only a whole-slot charge may share a slot with spill:
+					// with the car off, export would pass the limit.
 					continue
 				}
 				peak, battery, average = step, b, avg
@@ -129,7 +144,7 @@ func coreReservePlan(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 		}
 		evEnergy += average * eff * hours
 		energy += loadpoint.BatteryEnergyDeltaWh(battery, hours, chargeEff, dischargeEff)
-		a := Action{ExecutionStartMs: slot.ExecutionStartMs, SlotStartMs: slot.StartMs, SlotLenMin: slot.LenMin, PriceOre: slot.PriceOre, SpotOre: slot.SpotOre, PVW: slot.PVW, LoadW: slot.LoadW, BatteryW: battery, GridW: house + battery + average, SoC: energy / p.CapacityWh, Reason: "Site power reserve"}
+		a := Action{ExecutionStartMs: slot.ExecutionStartMs, SlotStartMs: slot.StartMs, SlotLenMin: slot.LenMin, PriceOre: slot.PriceOre, SpotOre: slot.SpotOre, PVW: slot.PVW, LoadW: slot.LoadW, BatteryW: battery, SoC: energy / p.CapacityWh, Reason: "Site power reserve"}
 		if lp != nil {
 			a.LoadpointW, a.LoadpointSoC = average, evEnergy/lp.CapacityWh
 			a.LoadpointPowerW = map[string]float64{lp.ID: average}
@@ -137,6 +152,7 @@ func coreReservePlan(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 			a.LoadpointMaxPowerW = map[string]float64{lp.ID: peak}
 			a.Reason = "EV deadline reserve"
 		}
+		setSpillGridW(&a, slot.Limits, house+battery+average)
 		a.CostOre = reserveSlotCost(slot, p, a)
 		plan.TotalCostOre += a.CostOre
 		plan.Actions = append(plan.Actions, a)
@@ -151,6 +167,8 @@ func coreReservePlan(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 	return priceReserveCharging(ctx, slots, p, plan)
 }
 
+// min is the energy later import peaks need. max is the room later export
+// peaks want; a battery above it spills PV, so max is a goal, not a limit.
 type reserveEnergyBand struct{ min, max float64 }
 
 // Work backwards from the operating band. Each interval keeps the energy
@@ -171,20 +189,24 @@ func reserveBatteryBands(slots []Slot, p Params) ([]reserveEnergyBand, error) {
 	bands := make([]reserveEnergyBand, len(slots)+1)
 	bands[len(slots)] = reserveEnergyBand{floor, ceiling}
 	for i := len(slots) - 1; i >= 0; i-- {
-		low, high := reserveBatteryPowerRange(slots[i], p, 0)
+		low, high, exportW := reserveBatteryPowerRange(slots[i], p, 0)
 		if low > high {
 			return nil, fmt.Errorf("slot %d: forecast exceeds the site and battery power limits", i)
 		}
+		low = max(low, min(exportW, high))
 		hours := slots[i].DurationHours()
 		bands[i] = reserveEnergyBand{
 			max(floor, bands[i+1].min-loadpoint.BatteryEnergyDeltaWh(high, hours, chargeEff, dischargeEff)),
 			min(ceiling, bands[i+1].max-loadpoint.BatteryEnergyDeltaWh(low, hours, chargeEff, dischargeEff)),
 		}
-		if bands[i].min > bands[i].max+1e-6 {
+		if bands[i].min > ceiling+1e-6 {
 			return nil, fmt.Errorf("slot %d: battery capacity cannot keep the forecast within the site power limits", i)
 		}
+		// Room for every export peak and energy for every import peak do
+		// not fit: keep the energy and the most room beside it.
+		bands[i].max = max(bands[i].max, bands[i].min)
 	}
-	if initial < bands[0].min-1e-6 || initial > bands[0].max+1e-6 {
+	if initial < bands[0].min-1e-6 {
 		return nil, fmt.Errorf("battery charge level cannot cover the forecast within the site power limits")
 	}
 	return bands, nil
@@ -197,11 +219,14 @@ func reservePowerForEnergy(deltaWh, hours, chargeEff, dischargeEff float64) floa
 	return deltaWh / (chargeEff * hours)
 }
 
-func reserveBatteryPowerRange(slot Slot, p Params, peak float64) (low, high float64) {
-	low, high = -p.MaxDischargeW, p.MaxChargeW
+// reserveBatteryPowerRange bounds the battery by its power, the import limit
+// and the mode. exportW is the charge the export limit asks for with the car
+// off; −Inf without a limit. Past what the battery can take, it is spill.
+func reserveBatteryPowerRange(slot Slot, p Params, peak float64) (low, high, exportW float64) {
+	low, high, exportW = -p.MaxDischargeW, p.MaxChargeW, math.Inf(-1)
 	house := slot.LoadW + slot.PVW
 	if slot.Limits.MaxExportW > 0 {
-		low = max(low, -slot.Limits.MaxExportW-house)
+		exportW = -slot.Limits.MaxExportW - house
 	}
 	if slot.Limits.MaxImportW > 0 {
 		high = min(high, slot.Limits.MaxImportW-house-peak)
@@ -214,7 +239,7 @@ func reserveBatteryPowerRange(slot Slot, p Params, peak float64) (low, high floa
 			low = max(low, -max(0, baseline))
 		}
 	}
-	return low, high
+	return low, high, exportW
 }
 
 func setCoreReserveSolver(plan *Plan, p Params, elapsed float64) {
@@ -241,8 +266,16 @@ func reserveSlotCost(slot Slot, p Params, a Action) float64 {
 // pulseGridW calls f with each pulse state's share of the slot and its grid
 // flow. Without a pulse the slot is one state at its mean flow.
 func pulseGridW(a Action, f func(share, gridW float64)) {
+	pulseStates(a, func(share, gridW, _ float64) { f(share, gridW) })
+}
+
+// pulseStates is pulseGridW with each state's midpoint in the slot, 0 to 1.
+// A loadpoint with an on-power charges at it in the states whose midpoint is
+// below its average over its on-power, and not in the rest; any other
+// loadpoint charges at its average throughout (loadpointPulseW).
+func pulseStates(a Action, f func(share, gridW, midpoint float64)) {
 	if len(a.LoadpointMaxPowerW) == 0 {
-		f(1, a.GridW)
+		f(1, a.GridW, 0.5)
 		return
 	}
 	cuts := []float64{0, 1}
@@ -263,7 +296,21 @@ func pulseGridW(a Action, f func(share, gridW float64)) {
 				grid += peak
 			}
 		}
-		f(cuts[i]-cuts[i-1], grid)
+		f(cuts[i]-cuts[i-1], grid, midpoint)
+	}
+}
+
+// loadpointPulseW is the power of a loadpoint whose average over the slot is
+// averageW, in the pulse state at midpoint (pulseStates).
+func loadpointPulseW(a Action, id string, averageW, midpoint float64) float64 {
+	peak, pulsed := a.LoadpointMaxPowerW[id]
+	switch {
+	case !pulsed:
+		return averageW
+	case peak > 0 && averageW/peak > midpoint:
+		return peak
+	default:
+		return 0
 	}
 }
 

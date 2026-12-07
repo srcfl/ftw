@@ -1,0 +1,866 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://research.ftw.energy/schema/research-episode-v1.schema.json",
+  "title": "FTW research upload, version 1",
+  "description": "One POST to https://research.ftw.energy/v1 from a box whose owner said yes to research sharing. The body is this object as gzip JSON, at most 256 KiB compressed. Every object is closed: a key not named here is an error, so no identifier the schema does not name can ride along. Watts follow FTW's site convention where a sign matters: positive flows into the site or into the battery. Arrays hold one value per 15-minute slot; null means the box has no reading for that slot.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "research_id",
+    "episodes"
+  ],
+  "properties": {
+    "schema": {
+      "const": "ftw.research.episode/1"
+    },
+    "research_id": {
+      "description": "Lowercase hex of the first 16 bytes of SHA-256 over the 32 bytes of the box's secret research key (the bytes, not their hex text). It stays the same while the owner shares, so all of one household's episodes join up. The key never leaves the box except in the Authorization header, and only its holder can add or delete episodes under this id. Turning sharing off deletes the episodes and the key; turning it on again starts a new id.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$"
+    },
+    "episodes": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 14,
+      "items": {
+        "$ref": "#/$defs/episode"
+      }
+    }
+  },
+  "$defs": {
+    "w96": {
+      "description": "96 slots of watts, or null where unknown.",
+      "type": "array",
+      "minItems": 96,
+      "maxItems": 96,
+      "items": {
+        "type": [
+          "number",
+          "null"
+        ]
+      }
+    },
+    "nonneg192": {
+      "type": "array",
+      "minItems": 192,
+      "maxItems": 192,
+      "items": {
+        "type": [
+          "number",
+          "null"
+        ],
+        "minimum": 0
+      }
+    },
+    "nonneg96": {
+      "type": "array",
+      "minItems": 96,
+      "maxItems": 96,
+      "items": {
+        "type": [
+          "number",
+          "null"
+        ],
+        "minimum": 0
+      }
+    },
+    "fraction": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "episode": {
+      "description": "One local day from midnight: 96 slots of 15 minutes of real time. The box sends each day once, after it closes; consecutive days of one research_id join into longer windows. Forecast and plan snapshots reach 96 slots ahead of their decision hour, into the next day.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "episode_id",
+        "source",
+        "regime",
+        "timezone",
+        "start_ms",
+        "slot_len_min",
+        "slots",
+        "horizon_slots",
+        "data_resolution_min",
+        "coverage",
+        "actual_load_w",
+        "actual_pv_w",
+        "price_buy_ore",
+        "price_sell_ore",
+        "forecast_series",
+        "forecast_issues",
+        "forecast_load_w",
+        "forecast_pv_w",
+        "forecast_load_sigma_w",
+        "forecast_pv_sigma_w",
+        "weather_forecast",
+        "measured",
+        "site",
+        "core_version",
+        "plans",
+        "outcome"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "episode_id": {
+          "description": "ftw-, the first 8 hex digits of research_id, then d and the local start date. The same household and day always give the same id, so a resend replaces the earlier copy.",
+          "type": "string",
+          "pattern": "^ftw-[0-9a-f]{8}-d[0-9]{8}$"
+        },
+        "source": {
+          "enum": [
+            "ftw_core",
+            "ftw_export"
+          ]
+        },
+        "regime": {
+          "description": "real_ and the price zone in lowercase, such as real_se4.",
+          "type": "string",
+          "pattern": "^real_[a-z0-9]{2,8}$"
+        },
+        "timezone": {
+          "description": "IANA zone of the site, such as Europe/Stockholm. Episodes start at local midnight in it.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9_+/-]{1,64}$"
+        },
+        "core_version": {
+          "description": "FTW Core version that built the episode.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[0-9A-Za-z.+-]{1,64}$"
+        },
+        "start_ms": {
+          "description": "Local midnight as Unix milliseconds. The true date: prices and zone reveal it anyway, so the box does not pretend to hide it.",
+          "type": "integer",
+          "minimum": 1500000000000
+        },
+        "slot_len_min": {
+          "const": 15
+        },
+        "slots": {
+          "description": "Slots in the day's own series.",
+          "const": 96
+        },
+        "horizon_slots": {
+          "description": "Slots in each forecast and plan snapshot.",
+          "const": 96
+        },
+        "data_resolution_min": {
+          "description": "Finest resolution of the measured series. 60 for days older than the box's minute history: each hour then repeats across its four slots.",
+          "enum": [
+            15,
+            60
+          ]
+        },
+        "coverage": {
+          "description": "Share of the day's 96 slots with a value; forecast is the share of the 24 decision hours with a snapshot. Every day with any reading goes, however sparse; filter on these.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "load",
+            "pv",
+            "price",
+            "forecast"
+          ],
+          "properties": {
+            "load": {
+              "$ref": "#/$defs/fraction"
+            },
+            "pv": {
+              "$ref": "#/$defs/fraction"
+            },
+            "price": {
+              "$ref": "#/$defs/fraction"
+            },
+            "forecast": {
+              "$ref": "#/$defs/fraction"
+            }
+          }
+        },
+        "actual_load_w": {
+          "description": "Household load without battery, EV or V2X, in W.",
+          "$ref": "#/$defs/nonneg96"
+        },
+        "actual_pv_w": {
+          "description": "Available PV in W, positive. Zero at night or without PV.",
+          "$ref": "#/$defs/nonneg96"
+        },
+        "price_buy_ore": {
+          "description": "Total import price in öre/kWh, including grid fee and tax as the box prices them.",
+          "type": "array",
+          "minItems": 96,
+          "maxItems": 96,
+          "items": {
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "price_sell_ore": {
+          "description": "Spot price in öre/kWh, used as the export price. May be negative.",
+          "type": "array",
+          "minItems": 96,
+          "maxItems": 96,
+          "items": {
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "forecast_series": {
+          "description": "Which of the box's forecast series the snapshots come from.",
+          "enum": [
+            "champion",
+            "none"
+          ]
+        },
+        "forecast_issues": {
+          "description": "Causal forecast snapshots keyed by slot index, one per decision hour in the first 24 hours. Each is the latest forecast the box issued at or before that slot began. Empty when the box kept no forecasts for the day.",
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^(0|4|8|12|16|20|24|28|32|36|40|44|48|52|56|60|64|68|72|76|80|84|88|92)$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/snapshot"
+          }
+        },
+        "forecast_load_w": {
+          "description": "Each slot from the snapshot of its hour.",
+          "$ref": "#/$defs/nonneg96"
+        },
+        "forecast_pv_w": {
+          "$ref": "#/$defs/nonneg96"
+        },
+        "forecast_load_sigma_w": {
+          "$ref": "#/$defs/nonneg96"
+        },
+        "forecast_pv_sigma_w": {
+          "$ref": "#/$defs/nonneg96"
+        },
+        "plans": {
+          "description": "The plan the box made at each decision hour of the first 24 hours: the latest plan computed at or before that slot began. Keys as in forecast_issues. The box keeps plans for 7 days, so episodes older than that have none.",
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^(0|4|8|12|16|20|24|28|32|36|40|44|48|52|56|60|64|68|72|76|80|84|88|92)$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/plan"
+          }
+        },
+        "weather_forecast": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "causal",
+            "temp_c",
+            "cloud_pct",
+            "ghi_w_m2"
+          ],
+          "properties": {
+            "causal": {
+              "description": "True when the values come from the forecast issued at or before start_ms. False when only the weather cache remained, which later fetches may have overwritten.",
+              "type": "boolean"
+            },
+            "temp_c": {
+              "type": "array",
+              "minItems": 192,
+              "maxItems": 192,
+              "items": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "cloud_pct": {
+              "type": "array",
+              "minItems": 192,
+              "maxItems": 192,
+              "items": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "minimum": 0,
+                "maximum": 100
+              }
+            },
+            "ghi_w_m2": {
+              "$ref": "#/$defs/nonneg192"
+            }
+          },
+          "description": "The weather forecast known at start_ms, 192 slots (48 hours) ahead, so a plan late in the day sees its whole horizon."
+        },
+        "measured": {
+          "description": "What the site meters saw, slot means from the box's history. These show what the box's own control did.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "grid_w",
+            "pv_w",
+            "battery_w",
+            "ev_w",
+            "battery_soc"
+          ],
+          "properties": {
+            "grid_w": {
+              "description": "Positive is import.",
+              "$ref": "#/$defs/w96"
+            },
+            "pv_w": {
+              "description": "Produced PV in W, positive. Lower than actual_pv_w when PV was curtailed.",
+              "$ref": "#/$defs/nonneg96"
+            },
+            "battery_w": {
+              "description": "Positive is charge, negative discharge.",
+              "$ref": "#/$defs/w96"
+            },
+            "ev_w": {
+              "description": "EV charging in W. Negative only for V2X discharge.",
+              "$ref": "#/$defs/w96"
+            },
+            "battery_soc": {
+              "description": "State of charge, 0 to 1.",
+              "$ref": "#/$defs/fraction96"
+            }
+          }
+        },
+        "site": {
+          "$ref": "#/$defs/site"
+        },
+        "planner_trace": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "baseline_planned_cost_ore": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "live_clamp_slots": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0
+            },
+            "actual_ev_arrival_slot": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0,
+              "maximum": 95
+            },
+            "actual_ev_departure_slot": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0,
+              "maximum": 95
+            },
+            "actual_ev_need_wh": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "minimum": 0
+            }
+          }
+        },
+        "outcome": {
+          "description": "What the day cost at the measured grid flow, priced with price_buy_ore for import and price_sell_ore for export. Only slots with a grid reading and both prices count.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "slots",
+            "import_wh",
+            "export_wh",
+            "cost_ore"
+          ],
+          "properties": {
+            "slots": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 96
+            },
+            "import_wh": {
+              "type": "number",
+              "minimum": 0
+            },
+            "export_wh": {
+              "type": "number",
+              "minimum": 0
+            },
+            "cost_ore": {
+              "type": "number"
+            }
+          }
+        }
+      }
+    },
+    "snapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "origin_offset_min",
+        "load_w",
+        "pv_w",
+        "load_sigma_w",
+        "pv_sigma_w"
+      ],
+      "properties": {
+        "origin_offset_min": {
+          "description": "When the forecast was made, in minutes relative to the start of the decision slot. Never positive: a snapshot never knows the future.",
+          "type": "integer",
+          "maximum": 0
+        },
+        "load_w": {
+          "$ref": "#/$defs/nonneg96"
+        },
+        "pv_w": {
+          "$ref": "#/$defs/nonneg96"
+        },
+        "load_sigma_w": {
+          "description": "One standard deviation: the 80 % band width divided by 2.5631, or max(150, 0.2 × load) without a band.",
+          "$ref": "#/$defs/nonneg96"
+        },
+        "pv_sigma_w": {
+          "description": "One standard deviation: the 80 % band width divided by 2.5631, or 0.3 × PV without a band.",
+          "$ref": "#/$defs/nonneg96"
+        }
+      }
+    },
+    "site": {
+      "description": "The site's shape when the box built the episode. Catalogue driver names and a coarse weather cell; no owner-typed names, serials, addresses or exact place.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "max_import_w",
+        "max_export_w",
+        "battery",
+        "ev",
+        "demand_charge",
+        "meta",
+        "drivers",
+        "weather_cell",
+        "params_source"
+      ],
+      "properties": {
+        "max_import_w": {
+          "description": "Fuse limit: amps × volts × phases.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_export_w": {
+          "description": "Export cap, or the fuse limit when none is set.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "battery": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "capacity_wh",
+            "initial_soc",
+            "min_soc",
+            "max_soc",
+            "max_charge_w",
+            "max_discharge_w",
+            "charge_efficiency",
+            "discharge_efficiency"
+          ],
+          "properties": {
+            "capacity_wh": {
+              "description": "Total battery capacity. 0 without a battery.",
+              "type": "integer",
+              "minimum": 0
+            },
+            "initial_soc": {
+              "description": "Measured at start_ms, or null.",
+              "type": [
+                "number",
+                "null"
+              ],
+              "minimum": 0,
+              "maximum": 1
+            },
+            "min_soc": {
+              "$ref": "#/$defs/fraction"
+            },
+            "max_soc": {
+              "$ref": "#/$defs/fraction"
+            },
+            "max_charge_w": {
+              "description": "0 when unknown.",
+              "type": "integer",
+              "minimum": 0
+            },
+            "max_discharge_w": {
+              "description": "0 when unknown.",
+              "type": "integer",
+              "minimum": 0
+            },
+            "charge_efficiency": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "maximum": 1
+            },
+            "discharge_efficiency": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "maximum": 1
+            }
+          }
+        },
+        "ev": {
+          "description": "Version 1 sends enabled false; measured.ev_w and the plans show the charging.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "capacity_wh": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "initial_energy_wh": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "target_energy_wh": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "arrival_slot": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 95
+            },
+            "deadline_slot": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 95
+            },
+            "allowed_steps_w": {
+              "type": "array",
+              "maxItems": 64,
+              "items": {
+                "type": "number",
+                "minimum": 0
+              }
+            },
+            "charge_efficiency": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "maximum": 1
+            },
+            "no_storage_to_load": {
+              "type": "boolean"
+            }
+          }
+        },
+        "demand_charge": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "price_per_kw_ore": {
+              "type": "number",
+              "minimum": 0
+            },
+            "top_n": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 64
+            },
+            "night_weight": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "already_kw": {
+              "type": "number",
+              "minimum": 0
+            },
+            "floor_kw": {
+              "type": "number",
+              "minimum": 0
+            }
+          }
+        },
+        "meta": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "zone",
+            "month",
+            "has_pv",
+            "has_battery",
+            "has_ev",
+            "has_heat_pump",
+            "has_demand_tariff"
+          ],
+          "properties": {
+            "zone": {
+              "type": "string",
+              "pattern": "^[A-Z0-9]{2,8}$"
+            },
+            "month": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 12
+            },
+            "has_pv": {
+              "type": "boolean"
+            },
+            "has_battery": {
+              "type": "boolean"
+            },
+            "has_ev": {
+              "type": "boolean"
+            },
+            "has_heat_pump": {
+              "description": "null while the box cannot tell.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "has_demand_tariff": {
+              "type": "boolean"
+            }
+          }
+        },
+        "params_source": {
+          "description": "plan when the battery values come from the plan at slot 0, config when no plan was kept.",
+          "enum": [
+            "plan",
+            "config"
+          ]
+        },
+        "drivers": {
+          "description": "Catalogue names of the enabled drivers, such as sungrow or easee. Never the names the owner typed.",
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.-]{1,64}$"
+          }
+        },
+        "weather_cell": {
+          "description": "The 0.5° × 1° cell that holds the site, about 55 × 55 km in Sweden: enough to match weather, not to find a house. Null when the box has no location.",
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "south_deg",
+                "west_deg",
+                "height_deg",
+                "width_deg"
+              ],
+              "properties": {
+                "south_deg": {
+                  "type": "number",
+                  "minimum": -90,
+                  "maximum": 90,
+                  "multipleOf": 0.5
+                },
+                "west_deg": {
+                  "type": "number",
+                  "minimum": -180,
+                  "maximum": 180,
+                  "multipleOf": 1
+                },
+                "height_deg": {
+                  "const": 0.5
+                },
+                "width_deg": {
+                  "const": 1
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "plan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "origin_offset_min",
+        "engine",
+        "status",
+        "mode",
+        "total_cost_ore",
+        "params",
+        "battery_w",
+        "grid_w",
+        "soc",
+        "ev_w",
+        "pv_w",
+        "load_w",
+        "cost_ore"
+      ],
+      "properties": {
+        "origin_offset_min": {
+          "description": "When the plan was computed, in minutes relative to the decision slot. Never positive.",
+          "type": "integer",
+          "maximum": 0
+        },
+        "engine": {
+          "description": "Solver that made the plan, such as core or energyplan. other when the box's own name for it does not fit the pattern.",
+          "type": "string",
+          "pattern": "^[a-z0-9_.-]{1,32}$"
+        },
+        "status": {
+          "type": "string",
+          "pattern": "^[a-z0-9_.-]{1,32}$"
+        },
+        "mode": {
+          "type": "string",
+          "pattern": "^[a-z0-9_.-]{1,32}$"
+        },
+        "total_cost_ore": {
+          "description": "Cost the plan expected over its whole horizon.",
+          "type": "number"
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "initial_soc",
+            "soc_min",
+            "soc_max",
+            "capacity_wh",
+            "max_charge_w",
+            "max_discharge_w",
+            "charge_efficiency",
+            "discharge_efficiency"
+          ],
+          "properties": {
+            "initial_soc": {
+              "$ref": "#/$defs/fraction"
+            },
+            "soc_min": {
+              "$ref": "#/$defs/fraction"
+            },
+            "soc_max": {
+              "$ref": "#/$defs/fraction"
+            },
+            "capacity_wh": {
+              "type": "number",
+              "minimum": 0
+            },
+            "max_charge_w": {
+              "type": "number",
+              "minimum": 0
+            },
+            "max_discharge_w": {
+              "type": "number",
+              "minimum": 0
+            },
+            "charge_efficiency": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "maximum": 1
+            },
+            "discharge_efficiency": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "maximum": 1
+            },
+            "terminal_soc_price_ore_kwh": {
+              "type": "number"
+            },
+            "export_bonus_ore_kwh": {
+              "type": "number"
+            },
+            "export_fee_ore_kwh": {
+              "type": "number"
+            },
+            "pv_forecast_safety_k": {
+              "type": "number"
+            }
+          }
+        },
+        "battery_w": {
+          "description": "Planned battery power from the decision slot on. Positive is charge.",
+          "$ref": "#/$defs/w96"
+        },
+        "grid_w": {
+          "description": "Planned grid flow. Positive is import.",
+          "$ref": "#/$defs/w96"
+        },
+        "soc": {
+          "description": "Planned state of charge at the end of each slot.",
+          "type": "array",
+          "minItems": 96,
+          "maxItems": 96,
+          "items": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 1
+          }
+        },
+        "ev_w": {
+          "description": "Planned EV charging.",
+          "$ref": "#/$defs/w96"
+        },
+        "pv_w": {
+          "description": "PV the plan expected, positive.",
+          "$ref": "#/$defs/nonneg96"
+        },
+        "load_w": {
+          "description": "Load the plan expected.",
+          "$ref": "#/$defs/w96"
+        },
+        "cost_ore": {
+          "description": "Cost the plan expected per slot.",
+          "$ref": "#/$defs/w96"
+        }
+      }
+    },
+    "fraction96": {
+      "type": "array",
+      "minItems": 96,
+      "maxItems": 96,
+      "items": {
+        "type": [
+          "number",
+          "null"
+        ],
+        "minimum": 0,
+        "maximum": 1
+      }
+    }
+  }
+}

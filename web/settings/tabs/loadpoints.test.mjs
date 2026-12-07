@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 
 globalThis.window = {};
 await import("./loadpoints.js");
-const { evDriverNames, ocppChargerIds, ocppStateLabel, ocppSection, ocppServerForm,
+const { carChoices, evDriverNames, ocppChargerIds, ocppStateLabel, ocppSection, ocppServerForm,
   steerLabel, vehiclesSection, vehicleForIdentifier, parseIdentifiers } =
   globalThis.window.FTWSettings.tabs.loadpoints._pure;
 
@@ -151,6 +151,17 @@ describe("OCPP section", () => {
     assert.match(html, /No OCPP charger has connected yet/);
   });
 
+  it("shows both address forms, with a placeholder and never the stored password", () => {
+    const html = ocppSection(
+      { enabled: true, port: 8887, path: "/", chargers: [] },
+      "ftw.lan", escHtml, [],
+      { ocpp: { enabled: true, username: "ftw", password: "the-real-secret" } },
+    );
+    assert.match(html, /<code>ws:\/\/ftw\.lan:8887\/&lt;charger-name&gt;<\/code>/);
+    assert.match(html, /no password field takes <code>ws:\/\/ftw\.lan:8887\/&lt;password&gt;\/&lt;charger-name&gt;<\/code>/);
+    assert.doesNotMatch(html, /the-real-secret/);
+  });
+
   it("marks an unadopted charger as pending and explains the quarantine", () => {
     const html = ocppSection({
       enabled: true, port: 8887, path: "/",
@@ -243,6 +254,45 @@ describe("first charger connection", () => {
     settings.chargerSetupPending = null;
     assert.match(render(config), /id="new-lp-add"/);
     assert.match(render(config), /value="easee" selected/);
+  });
+});
+
+describe("the car a charger is for", () => {
+  const settings = window.FTWSettings;
+  const cars = [{ id: "a".repeat(32), name: "Volvo" }, { id: "b".repeat(32), name: "<Tesla>" }];
+  const shown = (value, list) => carChoices(value, list).map(o => (o.selected ? "*" : "") + o.label);
+
+  it("offers any car, each car by name and visitors", () => {
+    assert.deepEqual(shown(undefined, cars), ["*Any car", "Volvo", "<Tesla>", "Visitors"]);
+    assert.deepEqual(shown("b".repeat(32), cars), ["Any car", "Volvo", "*<Tesla>", "Visitors"]);
+    assert.deepEqual(shown("visitors", cars), ["Any car", "Volvo", "<Tesla>", "*Visitors"]);
+    assert.deepEqual(carChoices("visitors", cars).map(o => o.value), ["", "a".repeat(32), "b".repeat(32), "visitors"]);
+  });
+
+  it("keeps a removed car's id selected so the saved setting shows", () => {
+    const gone = "c".repeat(32);
+    assert.deepEqual(shown(gone, cars), ["Any car", "Volvo", "<Tesla>", "*Removed car", "Visitors"]);
+    assert.equal(carChoices(gone, cars).find(o => o.selected).value, gone);
+    assert.deepEqual(shown(gone, undefined), ["Any car", "*Saved car", "Visitors"]);
+    assert.deepEqual(shown(gone, []), ["Any car", "*Removed car", "Visitors"]);
+  });
+
+  it("renders one select per charger on the car path, names escaped", () => {
+    settings.catalogByLua = { "drivers/ctek.lua": { capabilities: ["ev"] } };
+    settings.chargerCars = cars;
+    try {
+      const html = settings.tabs.loadpoints.render({ config: {
+        drivers: [{ name: "ctek1", lua: "drivers/ctek.lua" }, { name: "ctek2", lua: "drivers/ctek.lua" }],
+        loadpoints: [{ id: "c1", driver_name: "ctek1", car: "a".repeat(32) }, { id: "c2", driver_name: "ctek2", car: "visitors" }],
+      }, escHtml, help: () => "" });
+      assert.match(html, /<label>Car /);
+      assert.match(html, new RegExp('<select data-path="loadpoints\\.0\\.car" data-lp-car="0"><option value="">Any car</option><option value="a{32}" selected>Volvo</option>'));
+      assert.match(html, /<select data-path="loadpoints\.1\.car" data-lp-car="1">.*<option value="visitors" selected>Visitors<\/option><\/select>/);
+      assert.match(html, /&lt;Tesla&gt;/);
+      assert.doesNotMatch(html, /<Tesla>/);
+    } finally {
+      settings.chargerCars = undefined;
+    }
   });
 });
 

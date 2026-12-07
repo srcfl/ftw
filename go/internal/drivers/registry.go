@@ -926,6 +926,7 @@ func (r *Registry) add(ctx context.Context, cfg config.Driver, startupDefault bo
 	// mis-presented an alive-but-waiting driver as a failed one.
 	if r.tel != nil {
 		r.tel.EnsureDriverHealth(cfg.Name)
+		watchMQTTLink(r.tel, cfg.Name, env.MQTT)
 	}
 	registered = true
 	go r.runLoop(rd)

@@ -8,14 +8,15 @@ cars as below; one without it treats each charger as its car, as before.
 
 | Thing | What it is | What it owns |
 |---|---|---|
-| Car | A DER whose owner is a person | Id, name, make, VIN, capacity, its own charger's limits, level, goal, surplus-only, identifiers, level sources |
+| Car | A DER whose owner is a person | Id, name, make, VIN, capacity, its own charger's limits, level, goals, surplus-only, identifiers, level sources |
 | Charger | A loadpoint at the site | Plug, power, phases, limits, charge now, boost, the site's battery rule |
 | Charging session | One car on one charger, plug-in to unplug | Its id, the car or none, how the box knows it, energy delivered to that car |
 
 The names are in `contract/registry.yaml`: `car_fields`,
 `car_soc_sources`, `car_identified_by`, `charger_car_fields`, the `der.car`
-capability, the scopes `ftw.cars.read` and `ftw.cars.write`, the car ops,
-the refusals `E_NOT_FOUND` and `E_DUPLICATE`, and the `car.which` push kind.
+and `car.goals` capabilities, the scopes `ftw.cars.read` and
+`ftw.cars.write`, the car ops, the refusals `E_NOT_FOUND` and
+`E_DUPLICATE`, and the `car.which` push kind.
 The Go types are in [`go/protocol/cars.go`](../go/protocol/cars.go).
 
 ## Owners and ids
@@ -44,7 +45,7 @@ The Go types are in [`go/protocol/cars.go`](../go/protocol/cars.go).
 | Read | Who | What |
 |---|---|---|
 | `GET /api/cars` with `ftw.cars.read` | The owner role | Every field |
-| `GET /api/cars` without it | Viewers, watches and agents | `id`, `name`, the level fields, `goal`, `surplusOnly`, and `redacted: true` |
+| `GET /api/cars` without it | Viewers, watches and agents | `id`, `name`, the level fields, `goal`, `goals`, `surplusOnly`, and `redacted: true` |
 | FTW Cloud's `car` class | Phones with `ftw.live.read` | Opaque `id`, the level fields, `goal`, `surplusOnly` |
 | `cars.get` | Agents with `ftw.live.read` | The car class under the agent key ([agents.md](agents.md)) |
 
@@ -138,6 +139,20 @@ At each plug-in the box asks, in this order (`carIdentifiedBy`):
    no car, the session is a visitor's (`none`). A reading from before the
    plug-in does not count, however late it arrives. One car is on one charger at a time: rules 2 and 3
    skip a car another session has.
+
+   **A charger set to a car** (`loadpoints[].car`, the Car choice in
+   Settings → Chargers) answers rule 3 with that car alone. The box names it
+   (`only`) at the plug-in when it is not on another charger and its source
+   has not ruled it out as above. Otherwise it names no other car and asks
+   after the minute; if the box had named the car and its source then rules
+   it out, the box lets go of it and asks. **A charger set to `visitors`**
+   makes the session a visitor's (`none`), and the box does not ask. Rules 1
+   and 2 still come first at both, and a tap still names a car. A session
+   keeps the setting its charger had at the plug-in until the unplug, through
+   a restart too, so a change reaches the next plug-in. The box names the
+   car only in the minute after the plug-in, before it asks. A car id is 32
+   hex digits and never the word `visitors`; an id no car has, as a removed
+   car's, is no setting.
 4. `tap`, after `asking`: with more than one car, the box waits a minute for
    rules 1 and 2, then raises `car.which` once per plug-in and says
    `asking`. A tap sends `session.car.set`. A tap, the charger or the car
@@ -180,11 +195,12 @@ accepted holds to the same power and limit. `phases` is the owner's note:
 charger's phase mode. A change of car or goal rolls the charger's deadline
 before the replan, so that plan has the car's goal in it.
 
-- **One goal per car**, used wherever the car is plugged in. `readyByMin` is
-  in the box's time zone: the site's `site.time_zone`, or the host's when the
-  site stores none. A Docker host runs on UTC, so the app, the web client
-  and the on-box setup offer their own zone (`site.time_zone.propose`). The
-  box takes an offer only while it keeps no zone, and restarts to run on it.
+- **Goals per day**, used wherever the car is plugged in ([Goals](#goals)).
+  `readyByMin` is in the box's time zone: the site's `site.time_zone`, or
+  the host's when the site stores none. A Docker host runs on UTC, so the
+  app, the web client and the on-box setup offer their own zone
+  (`site.time_zone.propose`). The box takes an offer only while it keeps no
+  zone, and restarts to run on it.
   A recurring goal keeps its clock time in the new zone. A one-off goal that
   finishes at the car's limit keeps the instant it was saved for.
 - **Surplus-only is the car's choice.** The site's battery rule
@@ -204,6 +220,74 @@ before the replan, so that plan has the car's goal in it.
   built: with neither a level nor a goal there is no amount of energy to
   place.
 
+## Goals
+
+A box that lists `car.goals` keeps a short list of goals per car. Each goal
+has a level (`targetPermille`, or `finishAtLimit` for the car's own limit),
+a ready time (`readyByMin`) and the days it applies to (`days`, Monday in
+bit 0, 127 every day, 0 once).
+
+- A car keeps weekly goals, with no weekday in two, and at most one once
+  goal: eight goals at most. Every goal has a level; a list with a goal
+  without one is refused.
+- A once goal is for the next time its ready time comes after it is set.
+  Until then it is the goal the charger runs, even over a weekly goal due
+  before it. Once that time has passed it goes, and the weekly goals carry
+  on. A once goal to the car's own limit stays while the car on the charger
+  still charges to it, and goes when the car stops or leaves.
+- Otherwise the charger runs the weekly goal for the car's next departure,
+  whose ready time comes first after now in the box's zone. A goal for
+  today whose time has passed gives way to the next. When one gives way, the
+  charger takes the next and the box plans again. A goal to the car's own
+  limit that is due and not done stays until the car stops, as it did when
+  a car had one goal.
+- The box keeps one form of each list: weekly goals alike but for their days
+  become one, the weekly goals come in the order of their first weekday, and
+  the once goal comes last.
+- `goal` on a car is the goal the charger runs, or would run if the car were
+  plugged in. `goals` is the whole list. Both are absent when the car has no
+  goal.
+- `car.goal.set` with `goals` replaces the list, and `goals: []` removes
+  every goal. Each entry has the op's own keys: `target` (a fraction),
+  `ready_by_min`, and `days` and `finish_at_limit` when set. `goals` comes
+  alone: with `target`, `ready_by_min`, `days`, `finish_at_limit`, `clear`
+  or `charger_id`, or with any fault in the list, the box refuses the op
+  with `E_UNKNOWN_OP` and `arg: goals`, and nothing changes.
+- `car.add` takes `goals` as `GET /api/cars` gives them, with
+  `target_permille`. It wins over `goal`.
+- An agent sets one goal at a time and never sends `goals`.
+
+### Clients that know one goal
+
+An app or page from before `car.goals` reads one goal and writes one. So
+does the box's own charger card. They write it as `car.goal.set` with
+`target` and `ready_by_min`, with `id` or `charger_id`; as `car.add` with
+`goal`; or through the charger's routes, `PUT /api/loadpoints/{id}/schedule`
+and `POST /api/loadpoints/{id}/target`. They keep working, and no single
+write loses a goal it does not name:
+
+- They read `goal`, or the charger's `schedule`: the goal the charger runs.
+- A goal with days takes exactly those days. A goal it overlaps keeps its
+  other days: over 80 % by 07:00 every day, 60 % by 06:00 on weekdays leaves
+  Saturday and Sunday at 80 % by 07:00.
+- A goal without days is the once goal. It takes the place of the car's once
+  goal, if it has one, and leaves the weekly goals alone. A weekly goal
+  leaves the once goal alone.
+- A goal without a level takes out the days it names, or the once goal, and
+  nothing else.
+- `clear: true`, and `null` on the schedule route, remove every goal.
+
+So an app that saves the goal it shows changes that goal's days and no
+others. One that saves an every-day goal sets the whole week, as before; a
+once goal waiting beside it stays until its time.
+
+A box from before `car.goals` ignores `goals` and answers `applied`, so an
+app sends `goals` only to a box that lists `car.goals` in
+`hello_ok.caps`. To an older box it sends one goal.
+
+`cmd.result` carries `goal` but not `goals`, to fit lane 0; the app reads
+the list from `GET /api/cars`. FTW Cloud's `car` class carries `goal` alone.
+
 ## Ops
 
 All are `cmd` frames. Arguments follow the box's convention: snake_case, `id`
@@ -211,10 +295,10 @@ for what the op acts on, a level as a fraction from 0 to 1.
 
 | Op | Args | Effect |
 |---|---|---|
-| `car.goal.set` | `id`, or `charger_id` for a session whose car is unknown; `target` (a fraction) and `ready_by_min`, with `days` and `finish_at_limit`; `clear`; `surplus_only` | `target` and `ready_by_min` replace the goal, `clear: true` removes it, `surplus_only` sets the choice. What is absent stays as it was |
+| `car.goal.set` | `id`, or `charger_id` for a session whose car is unknown; `goals`; or `target` (a fraction) and `ready_by_min`, with `days` and `finish_at_limit`; `clear`; `surplus_only` | `goals` replaces the car's goals. `target` and `ready_by_min` are one goal, which sets exactly the days it names, or the once goal ([Clients that know one goal](#clients-that-know-one-goal)). `clear: true` removes every goal, `surplus_only` sets the choice. What is absent stays as it was |
 | `car.soc.set` | `id` or `charger_id`; `soc` | Sets the level as `manual`, now |
 | `session.car.set` | `id` (the charger), `session`, `car_id` | Names the car on the charger. An empty `car_id` makes the session a visitor's |
-| `car.add` | `id`, which the app mints, and the car's fields without the level | Adds a car, or updates the one with that id |
+| `car.add` | `id`, which the app mints, and the car's fields without the level, `goals` among them | Adds a car, or updates the one with that id |
 | `car.update` | `id`, the fields that change; `new_id` for a `boxMinted` car | Changes a car |
 | `car.remove` | `id` | Removes a car and keeps its tombstone. A session on it becomes a visitor's |
 
@@ -294,7 +378,8 @@ and ops act on the session's car:
 
 - `GET /api/loadpoints` shows the car's level as `current_soc`;
 - `POST /api/loadpoints/{id}/target` and `PUT /api/loadpoints/{id}/schedule`
-  set that car's goal and surplus-only choice;
+  set one goal of that car, as a client that knows one goal does, and its
+  surplus-only choice;
 - `loadpoint.soc.set` and `POST /api/loadpoints/{id}/soc` set its level;
 - `loadpoint.surplus_only.set` sets its surplus-only choice;
 - `POST /api/loadpoints/{id}/vehicle` sets its capacity.
@@ -350,3 +435,10 @@ the owner set is lost.
   stays off, and so do the drivers of a car the owner removes.
 - The loadpoint's own rows keep being written, so a box rolled back to a
   release before cars finds its goal and choices where they were.
+- **A car stored with one goal** loads it as a list of one, and charges as
+  before. A once goal is for the next time its ready time comes, as the
+  charger read it after a restart.
+- Each save writes `goal`, the goal for the car's next departure, beside
+  `goals`. A box rolled back to a release before goals keeps that one goal,
+  on its own days: a weekday goal charges on weekdays only, and the other
+  days have no goal until someone sets one.

@@ -380,7 +380,7 @@ The registry's `reads` table names each read and the scope it needs.
 | `live.get` | `{}` | `live`: FTW Cloud's `live` body, with agent ids |
 | `loadpoints.get` | `{}` | `loadpoints`: FTW Cloud's `lp` body, each charger and its car by agent id |
 | `cars.get` | `{}` | `cars`: FTW Cloud's car class body, each car's level, source, age and goal by agent id |
-| `plan.get`, `price.get` | As for a phone | `plan`, `price` |
+| `plan.get`, `price.get`, `price.summary.get` | As for a phone | `plan`, `price`, `price.summary` |
 | `hist.query` | As for a phone | `hist.chunk`, `hist.end` |
 | `health.get` | `{}` | `health {version, uptimeS, clock, drivers: {ok, degraded, faulted, offline}, meter: {srcState, ageMs}, dispatchBlockedBy}` |
 | `drivers.get` | `{}` | `drivers {drivers: [{src, kind, state, ageMs}]}` |
@@ -429,7 +429,8 @@ The registry's `reads` table names each read and the scope it needs.
 - The box answers `diag.run` with `E_UNKNOWN_OP` until it builds it. `cars.get` carries no name, maker, VIN, identifier or source,
   and the redactor takes those out of `logs.get` and `config.get`; a box
   without the car store answers it `E_UNAVAILABLE`. `plan.get` names each
-  charger and its car by agent id.
+  charger and its car by agent id, and each heat zone by an id cut with
+  `heat\0` from its name, without the name.
 - `logs.get` looks back over the box's whole log ring, its newest 2,000
   lines. `beforeMs` and `afterMs` together pick the lines between them; an
   `afterMs` at or past `beforeMs` gets `E_UNKNOWN_OP {field: "beforeMs"}`.

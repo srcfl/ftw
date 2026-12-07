@@ -81,7 +81,10 @@ func (s *Server) handleEnergyPeaks(w http.ResponseWriter, r *http.Request) {
 	} else {
 		if s.deps.State != nil {
 			ctx := r.Context()
-			days, err = mpc.DayPeaks(loc, start, end, now, rule, func(intervals [][2]int64) ([]float64, []int64, error) {
+			// A day over by peaksSettle never changes: the month runs from
+			// the first day not kept, so a month under way reads today alone.
+			kept, from := s.keptDayPeaks(loc, start, end, now, key)
+			days, err = mpc.DayPeaks(loc, from, end, now, rule, func(intervals [][2]int64) ([]float64, []int64, error) {
 				return s.deps.State.ImportWhIntervals(ctx, intervals)
 			})
 			if err != nil {
@@ -91,6 +94,8 @@ func (s *Server) handleEnergyPeaks(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "history load failed", http.StatusInternalServerError)
 				return
 			}
+			s.keepDayPeaks(loc, now, key, days)
+			days = append(kept, days...)
 		}
 		if complete && s.deps.State != nil {
 			s.peaksCacheMu.Lock()
@@ -135,6 +140,43 @@ func (s *Server) handleEnergyPeaks(w http.ResponseWriter, r *http.Request) {
 
 // peaksSettle lets the last hour's history land before a month is kept.
 const peaksSettle = 15 * time.Minute
+
+// keptDayPeaks is the month's days already kept, from its first, and where
+// the first day not kept begins.
+func (s *Server) keptDayPeaks(loc *time.Location, start, end, now time.Time, key string) ([]mpc.DayPeak, time.Time) {
+	s.peaksCacheMu.Lock()
+	defer s.peaksCacheMu.Unlock()
+	var kept []mpc.DayPeak
+	from := start
+	for from.Before(end) {
+		p, ok := s.peaksDays[dayPeakKey(from.Format("2006-01-02"), key)]
+		if !ok || now.Before(from.In(loc).AddDate(0, 0, 1).Add(peaksSettle)) {
+			break
+		}
+		kept = append(kept, p)
+		from = from.In(loc).AddDate(0, 0, 1)
+	}
+	return kept, from
+}
+
+// keepDayPeaks keeps each day over by peaksSettle.
+func (s *Server) keepDayPeaks(loc *time.Location, now time.Time, key string, days []mpc.DayPeak) {
+	s.peaksCacheMu.Lock()
+	defer s.peaksCacheMu.Unlock()
+	for _, p := range days {
+		day, err := time.ParseInLocation("2006-01-02", p.Day, loc)
+		if err != nil || now.Before(day.AddDate(0, 0, 1).Add(peaksSettle)) {
+			continue
+		}
+		if s.peaksDays == nil {
+			s.peaksDays = make(map[string]mpc.DayPeak)
+		}
+		s.peaksDays[dayPeakKey(p.Day, key)] = p
+	}
+}
+
+// dayPeakKey names a day under the month's key, which carries the rule.
+func dayPeakKey(day, monthKey string) string { return day + "|" + monthKey }
 
 func peakRow(d mpc.DayPeak) map[string]any {
 	row := map[string]any{"day": d.Day, "counted": d.Counted}

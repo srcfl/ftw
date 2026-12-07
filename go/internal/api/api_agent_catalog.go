@@ -25,7 +25,8 @@ var agentAPIHints = []protocol.AgentAPIRoute{
 	{Path: "/api/data-sources", Description: "Available data sources and freshness"},
 	{Path: "/api/battery_models", Description: "Learned battery model and efficiency"},
 	{Path: "/api/loadmodel", Description: "Load forecast model and learning"},
-	{Path: "/api/thermal/twins", Description: "Learned thermal twins of room sensors; shadow only, nothing controls from them"},
+	{Path: "/api/thermal/twins", Description: "Learned thermal twins of room sensors; heat control writes from them only when heat.write is on"},
+	{Path: "/api/heat/plan", Description: "Heat zones' plan per quarter, the day's saving against the owner's least saving, and what was written; shadow unless heat.write is on"},
 	{Path: "/api/pvmodel", Description: "Solar forecast model and learning"},
 	{Path: "/api/forecast", Description: "Load and solar forecasts", Query: map[string]string{"range": "Time ahead, such as 24h"}},
 	{Path: "/api/prices", Description: "Stored import and export prices", Query: map[string]string{"range": "Time ahead, such as 24h", "since_ms": "Unix milliseconds", "until_ms": "Unix milliseconds"}},
@@ -39,7 +40,7 @@ var agentAPIHints = []protocol.AgentAPIRoute{
 	{Path: "/api/energy/peaks", Description: "Each day's highest hour of grid import in a month, with the demand tariff's top hours and basis when one is set", Query: map[string]string{"month": "Calendar month, YYYY-MM"}},
 	{Path: "/api/energy/assets", Description: "Energy-ledger assets by configured name"},
 	{Path: "/api/energy/history", Description: "Energy-ledger entries in Wh, including flow, source, quality, provenance and sample count", Query: map[string]string{"scope": "system or asset", "asset_id": "Asset id from /api/energy/assets", "since": "Unix milliseconds", "until": "Unix milliseconds", "bucket": "Bucket duration, at least 5m", "limit": "Maximum buckets, up to 5000"}},
-	{Path: "/api/savings/daily", Description: "Daily cost comparison and coverage", Query: map[string]string{"days": "Number of days", "month": "Calendar month, YYYY-MM, instead of days"}},
+	{Path: "/api/savings/daily", Description: "Daily cost comparison and coverage; today's row may add a forecast to midnight from the plan", Query: map[string]string{"days": "Number of days", "month": "Calendar month, YYYY-MM, instead of days"}},
 	{Path: "/api/series/catalog", Description: "Stored drivers, metric names and units"},
 	{Path: "/api/series", Description: "One driver's measured series with min, max, sample count, resolution and bounds", Query: map[string]string{"driver": "Required driver name from /api/series/catalog", "metric": "Required metric name or comma-separated names from the catalogue", "range": "Time back, such as 6h", "since": "Unix milliseconds", "until": "Unix milliseconds", "points": "Maximum points per metric, up to 2000"}},
 }

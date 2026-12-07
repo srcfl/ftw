@@ -120,7 +120,7 @@ func TestAFailedReplanKeepsTheSessionCarsGoal(t *testing.T) {
 
 	// (g) A visitor's goal: met, not surplus only, planned from empty, and
 	// the level still unknown.
-	if _, err := h.rt.SetSessionGoal("easee", &protocol.CarGoal{TargetPermille: 500, ReadyByMin: 420}, false, nil); err != nil {
+	if _, err := h.rt.SetSessionGoal("easee", GoalEdit{One: &protocol.CarGoal{TargetPermille: 500, ReadyByMin: 420}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	st = h.state("easee")
@@ -137,7 +137,7 @@ func TestAFailedReplanKeepsTheSessionCarsGoal(t *testing.T) {
 	if h.state("easee").SurplusOnly {
 		t.Fatal("the next tick put surplus only back")
 	}
-	if _, err := h.rt.SetSessionGoal("easee", nil, true, nil); err != nil {
+	if _, err := h.rt.SetSessionGoal("easee", GoalEdit{Clear: true}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if st := h.state("easee"); !st.SurplusOnly {

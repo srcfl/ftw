@@ -91,6 +91,11 @@ type Registry struct {
 		RetentionDays int    `yaml:"retention_days"`
 		Source        string `yaml:"source"`
 	} `yaml:"resolutions"`
+	// PriceSummaryPer is what price.summary.get groups prices by, with the
+	// most rows one answer carries.
+	PriceSummaryPer map[string]struct {
+		MaxRows int `yaml:"max_rows"`
+	} `yaml:"price_summary_per"`
 	// Cars: their field names, the two enums and what a charger carries
 	// about its car (docs/cars.md).
 	CarFields        []carField `yaml:"car_fields"`
@@ -144,6 +149,7 @@ func Generate(raw []byte) ([]byte, error) {
 	writeErrors(&b, reg)
 	writeSourceStates(&b, reg)
 	writeResolutions(&b, reg)
+	writePriceSummaryPer(&b, reg)
 	writeRegistryModes(&b, reg)
 	writeCars(&b, reg)
 
@@ -554,6 +560,30 @@ func writeResolutions(b *bytes.Buffer, reg Registry) {
 	b.WriteString("var ResolutionRetentionDays = map[Resolution]int{\n")
 	for _, k := range keys {
 		fmt.Fprintf(b, "\tRes%s: %d,\n", goName(k), reg.Resolutions[k].RetentionDays)
+	}
+	b.WriteString("}\n\n")
+}
+
+func writePriceSummaryPer(b *bytes.Buffer, reg Registry) {
+	keys := make([]string, 0, len(reg.PriceSummaryPer))
+	for k := range reg.PriceSummaryPer {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	b.WriteString("// PricePer is what price.summary.get groups stored prices by: a day or a\n")
+	b.WriteString("// month in the box's own time zone.\n")
+	b.WriteString("type PricePer string\n\n")
+	b.WriteString("const (\n")
+	for _, k := range keys {
+		fmt.Fprintf(b, "\tPricePer%s PricePer = %q\n", goName(k), k)
+	}
+	b.WriteString(")\n\n")
+
+	b.WriteString("// PricePerMaxRows is the most rows one price.summary answer carries.\n")
+	b.WriteString("var PricePerMaxRows = map[PricePer]int{\n")
+	for _, k := range keys {
+		fmt.Fprintf(b, "\tPricePer%s: %d,\n", goName(k), reg.PriceSummaryPer[k].MaxRows)
 	}
 	b.WriteString("}\n\n")
 }

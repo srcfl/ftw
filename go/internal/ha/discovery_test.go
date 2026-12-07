@@ -50,14 +50,14 @@ func (c *discoveryClient) config(t *testing.T, topic string) map[string]any {
 
 type onePlan struct{}
 
-func (onePlan) LatestActions() []PlanAction { return nil }
+func (onePlan) LatestPlan() Plan { return Plan{} }
 
 func discoveryBridge(drivers ...string) (*Bridge, *discoveryClient) {
 	client := &discoveryClient{payloads: map[string][]byte{}, retained: map[string]bool{}, sends: map[string]int{}}
 	return &Bridge{
 		tel: telemetry.NewStore(), ctrl: &control.State{}, ctrlMu: &sync.Mutex{},
 		client: client, plan: onePlan{}, driverNames: drivers,
-		topicPrefix: "forty-two-watts", discoPrefix: "homeassistant", deviceID: "forty_two_watts",
+		topicPrefix: "ftw", discoPrefix: "homeassistant", deviceID: "forty_two_watts",
 		swVersion:               "0.171.0",
 		announcedMetrics:        map[string]struct{}{},
 		announcedEVDrivers:      map[string]struct{}{},
@@ -239,7 +239,7 @@ func TestLifetimeTotalsForTheEnergyDashboard(t *testing.T) {
 		if c, ok := msg["entity_category"]; ok {
 			t.Errorf("%s: entity_category %v, want none", id, c)
 		}
-		if msg["state_topic"] != "forty-two-watts/state/"+id+"_kwh" {
+		if msg["state_topic"] != "ftw/state/"+id+"_kwh" {
 			t.Errorf("%s: state_topic %v", id, msg["state_topic"])
 		}
 	}
@@ -249,7 +249,7 @@ func TestLifetimeTotalsForTheEnergyDashboard(t *testing.T) {
 	energy := &fakeEnergy{lifetime: EnergyTotals{ImportWh: 1234567.8, ExportWh: 5.4, PVWh: 999.9996, BatChargedWh: 10, BatDischargedWh: 20, LoadWh: 0}}
 	b.energy = energy
 	b.publishState()
-	if _, ok := client.payloads["forty-two-watts/state/total_import_kwh"]; ok {
+	if _, ok := client.payloads["ftw/state/total_import_kwh"]; ok {
 		t.Fatal("lifetime totals were published before they were known")
 	}
 	energy.ready = true
@@ -258,9 +258,9 @@ func TestLifetimeTotalsForTheEnergyDashboard(t *testing.T) {
 		"total_import_kwh": "1234.568", "total_export_kwh": "0.005", "total_pv_kwh": "1.000",
 		"total_bat_charged_kwh": "0.010", "total_bat_discharged_kwh": "0.020", "total_load_kwh": "0.000",
 	} {
-		got := string(client.payloads["forty-two-watts/state/"+topic])
-		if got != want || client.retained["forty-two-watts/state/"+topic] {
-			t.Errorf("%s = %q (retained %v), want %q, not retained", topic, got, client.retained["forty-two-watts/state/"+topic], want)
+		got := string(client.payloads["ftw/state/"+topic])
+		if got != want || client.retained["ftw/state/"+topic] {
+			t.Errorf("%s = %q (retained %v), want %q, not retained", topic, got, client.retained["ftw/state/"+topic], want)
 		}
 	}
 }
@@ -393,7 +393,7 @@ func TestLegacyCoverSwitchShowsOnlyWhileOn(t *testing.T) {
 	b.ctrl.BatteryCoversEV = true
 	b.publishState()
 	msg := client.config(t, topic)
-	if msg["unique_id"] != "forty_two_watts_battery_covers_ev_cmd" || msg["command_topic"] != "forty-two-watts/cmd/battery_covers_ev" || !client.retained[topic] {
+	if msg["unique_id"] != "forty_two_watts_battery_covers_ev_cmd" || msg["command_topic"] != "ftw/cmd/battery_covers_ev" || !client.retained[topic] {
 		t.Fatalf("turning the setting on must announce the switch, got %v", msg)
 	}
 	b.publishDiscovery()
@@ -427,5 +427,29 @@ func TestMetricStateClassNeedsALifetimeName(t *testing.T) {
 		if got := lifetimeEnergyCounter(name); got != want {
 			t.Errorf("lifetimeEnergyCounter(%q) = %v, want %v", name, got, want)
 		}
+	}
+}
+
+// The topics moved from the former prefix to "ftw/". Republished discovery
+// points the same entities at the new topics, and the retained "online"
+// left under the old prefix is cleared, since no will turns it offline.
+func TestTopicsMoveToFTWAndTheOldStatusIsCleared(t *testing.T) {
+	b, client := discoveryBridge()
+	b.announceOnline()
+	b.publishDiscovery()
+
+	if string(client.payloads["ftw/status"]) != "online" || !client.retained["ftw/status"] {
+		t.Fatalf("ftw/status = %q retained=%v", client.payloads["ftw/status"], client.retained["ftw/status"])
+	}
+	old, sent := client.payloads[legacyAvailTopic]
+	if !sent || len(old) != 0 || !client.retained[legacyAvailTopic] {
+		t.Fatalf("the old retained status must be cleared with an empty retained message: sent=%v %q", sent, old)
+	}
+	msg := client.config(t, sensorTopic("grid_power"))
+	if msg["unique_id"] != "forty_two_watts_grid_power" {
+		t.Fatalf("unique_id changed: %v", msg["unique_id"])
+	}
+	if msg["state_topic"] != "ftw/state/grid_w" || msg["availability_topic"] != "ftw/status" {
+		t.Fatalf("discovery must point at ftw/: state=%v availability=%v", msg["state_topic"], msg["availability_topic"])
 	}
 }

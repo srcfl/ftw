@@ -72,8 +72,15 @@ type Car struct {
 	// PluginSoC is the level the box assumes at plug-in when it has none
 	// to carry. Zero is units.DefaultPluginSoC.
 	PluginSoC float64 `json:"plugin_soc,omitempty"`
-	// Goal is a loadpoint schedule without the site's battery rule. Empty
-	// is no goal.
+	// Goals are the car's goals, each a loadpoint schedule without the
+	// site's battery rule: weekly goals for their own weekdays, no day in
+	// two, and at most one once goal, which keeps the instant it is for in
+	// FirstDeadlineMS (goals.go). Empty is no goal.
+	Goals []loadpoint.Schedule `json:"goals"`
+	// Goal is what a release from before Goals reads: the goal for the
+	// next departure when the box last saved, on its own days, so a box
+	// rolled back keeps charging to it. A record without goals takes it as
+	// a list of one.
 	Goal        loadpoint.Schedule `json:"goal"`
 	SurplusOnly bool               `json:"surplus_only,omitempty"`
 	Identifiers []string           `json:"identifiers,omitempty"`
@@ -143,6 +150,10 @@ type session struct {
 	// Prev is the bound car's level from before this session, so a switch
 	// to another car puts it back.
 	Prev *Level `json:"prev,omitempty"`
+	// ChargerCar is the charger's car setting (loadpoints[].car) when the
+	// session opened, kept until unplug: a car's id, loadpoint.CarVisitors,
+	// or "" for none, as in a session stored before the setting existed.
+	ChargerCar string `json:"charger_car,omitempty"`
 
 	restored bool
 	// uncertain marks a session the box found plugged in as it started: a
@@ -310,6 +321,16 @@ func (r *Runtime) Start(profiles []Profile) error {
 		}
 		for _, car := range rec.Cars {
 			car.Goal.Normalize()
+			if car.Goals == nil {
+				// Saved before a car kept goals per day, or by such a
+				// release after a rollback: its one goal is a list of one.
+				if car.Goals = goalsOf(car.Goal); car.Goals != nil {
+					r.dirty = true
+				}
+			}
+			for i := range car.Goals {
+				car.Goals[i].Normalize()
+			}
 		}
 		for _, s := range rec.Sessions {
 			s.restored = true
@@ -327,6 +348,12 @@ func (r *Runtime) Start(profiles []Profile) error {
 		r.mergeOnlyProfileLocked(profiles)
 	}
 	r.syncProfilesLocked(profiles)
+	now, loc := r.deps.Now(), r.deps.Loadpoints.Location()
+	for _, car := range r.rec.Cars {
+		if dateOnce(car.Goals, now, loc) {
+			r.dirty = true
+		}
+	}
 	r.started = true
 	var err error
 	if !loaded || r.dirty {
@@ -380,7 +407,7 @@ func (r *Runtime) migrateLocked() {
 			Name:        fmt.Sprintf("Car %d", i+1),
 			CapacityWh:  cfg.VehicleCapacityWh,
 			PluginSoC:   cfg.PluginSoC,
-			Goal:        goalOnly(st.Schedule),
+			Goals:       goalsOf(st.Schedule),
 			SurplusOnly: st.SurplusOnly,
 			UsualLP:     cfg.ID,
 		}
@@ -558,6 +585,10 @@ func (r *Runtime) anyIdentifiersLocked() bool {
 
 // saveLocked writes the record.
 func (r *Runtime) saveLocked() error {
+	now, loc := r.deps.Now(), r.deps.Loadpoints.Location()
+	for _, car := range r.rec.Cars {
+		car.Goal = nextGoal(car.Goals, now, loc)
+	}
 	b, err := json.Marshal(r.rec)
 	if err != nil {
 		return err

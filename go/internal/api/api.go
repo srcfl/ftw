@@ -49,6 +49,7 @@ import (
 	"github.com/srcfl/ftw/go/internal/forecast"
 	"github.com/srcfl/ftw/go/internal/gridstate"
 	"github.com/srcfl/ftw/go/internal/ha"
+	"github.com/srcfl/ftw/go/internal/heatrun"
 	"github.com/srcfl/ftw/go/internal/loadmodel"
 	"github.com/srcfl/ftw/go/internal/loadpoint"
 	"github.com/srcfl/ftw/go/internal/localzone"
@@ -58,6 +59,7 @@ import (
 	"github.com/srcfl/ftw/go/internal/onboarding"
 	"github.com/srcfl/ftw/go/internal/prices"
 	"github.com/srcfl/ftw/go/internal/pvmodel"
+	"github.com/srcfl/ftw/go/internal/research"
 	"github.com/srcfl/ftw/go/internal/scanner"
 	"github.com/srcfl/ftw/go/internal/selftune"
 	"github.com/srcfl/ftw/go/internal/selfupdate"
@@ -126,6 +128,9 @@ type Deps struct {
 	// EnergyReport is the anonymous daily energy report, held for the same
 	// reason: Settings shows the report it would send. Nil leaves it out.
 	EnergyReport *energyreport.Sender
+	// Research is the owner's research-sharing choice and its uploads. Nil
+	// in tests and when the state store is missing.
+	Research *research.Sharer
 
 	// Cloud is the box's FTW Cloud grant and uplink. Nil in tests and
 	// minimal embeddings; the /api/cloud routes then say it is unavailable.
@@ -179,7 +184,13 @@ type Deps struct {
 	// Optional: load digital-twin self-learner.
 	LoadModel *loadmodel.Service
 	// Optional: shadow thermal twins of declared room sensors.
-	ThermalTwin      *thermaltwin.Service
+	ThermalTwin *thermaltwin.Service
+	// HeatPlan is the heat zones' plan; nil when Core runs none.
+	HeatPlan *heatrun.Service
+	// ControlHolds, when set, is shared with Core's heat control so planned
+	// values and an operator's hold go through one lock. Nil gives the API
+	// holds of its own.
+	ControlHolds     *drivercontrol.Holds
 	ForecastLearning ForecastLearning
 
 	// Optional: EV loadpoint state consumed by the API and MPC.
@@ -301,6 +312,9 @@ type Server struct {
 	// ~30 SQL round-trips with ~500k rows shipped to Go to at most one.
 	dailyCacheMu sync.Mutex
 	dailyCache   map[string]state.DayEnergy
+	// dailyCoverage keeps each closed day's recorded time beside it, by the
+	// same key, so a month asked again reads no history rows at all.
+	dailyCoverage map[string]int64
 
 	// savingsCache mirrors dailyCache for /api/savings/daily. Same
 	// immutable-past-day rationale. Lazily allocated on first request
@@ -313,6 +327,9 @@ type Server struct {
 	// month and the tariff's hour rule.
 	peaksCacheMu sync.Mutex
 	peaksCache   map[string]peaksMonth
+	// peaksDays keeps each day of a month under way once it is over, so
+	// the month reads only the days still open.
+	peaksDays map[string]mpc.DayPeak
 
 	// controlHolds serializes command dispatch, default dispatch, and hold
 	// transitions per driver. Process-lifetime only; see drivercontrol.
@@ -355,7 +372,11 @@ func New(deps *Deps) *Server {
 		drafts:     newDriverDrafts(),
 		marks:      make(map[string]routeMark),
 	}
-	s.controlHolds = drivercontrol.New(s.controlRegistry)
+	if deps.ControlHolds != nil {
+		s.controlHolds = deps.ControlHolds
+	} else {
+		s.controlHolds = drivercontrol.New(s.controlRegistry)
+	}
 	s.setup = onboarding.NewWithSecrets(deps.State, s.preserveSetupSecrets, filepath.Dir(deps.ConfigPath))
 	if deps.SaveConfigWithValues == nil && deps.State != nil {
 		deps.SaveConfigWithValues = func(path string, cfg *config.Config, values map[string]string, reviewedJSON []byte, beforeSave func() error) error {
@@ -555,9 +576,15 @@ func (s *Server) routes() {
 	s.handle("POST /api/pvmodel/reset", Configure, s.handlePVModelReset)
 	s.handle("GET  /api/loadmodel", Read, s.handleLoadModel)
 	s.handle("GET  /api/thermal/twins", Read, s.handleThermalTwins)
+	s.handle("GET  /api/heat/plan", Read, s.handleHeatPlan)
 	s.handle("POST /api/loadmodel/profile", Configure, s.handleLoadModelProfile)
 	s.handle("POST /api/loadmodel/reset", Configure, s.handleLoadModelReset)
 	s.handle("GET  /api/research/load/dump", Read, s.handleLoadResearchDump)
+	s.handle("GET  /api/research/share", Read, s.handleResearchShare)
+	// NoStepUp: an owner's session is enough to say yes or no, from the
+	// box's page or a phone, as for the Cloud terms.
+	s.handle("POST /api/research/share", Configure, s.handleResearchShareSet, NoStepUp)
+	s.handle("GET  /api/research/share/preview", Read, s.handleResearchSharePreview)
 	s.handle("GET  /api/series", Read, s.handleSeries)
 	s.handle("GET  /api/series/catalog", Read, s.handleSeriesCatalog)
 	s.handle("GET  /api/devices", Read, s.handleDevices)
@@ -779,13 +806,14 @@ func readJSONBody(r *http.Request) ([]byte, error) {
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	health := s.deps.Tel.AllHealth()
+	now := time.Now()
 	var ok, deg, off, fault int
 	for _, h := range health {
 		if h.DeviceFault {
 			fault++
 			continue
 		}
-		switch h.Status {
+		switch h.ShownStatus(now) {
 		case telemetry.StatusOk:
 			ok++
 		case telemetry.StatusDegraded:
@@ -951,7 +979,9 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		// A device fault overrides the emit-based status: the driver keeps
 		// emitting (Status stays ok) but the device can't actuate, so surface
 		// "fault" prominently so the dashboard doesn't show a faulted hub as ok.
-		status := h.Status.String()
+		// A broker down past its grace shows degraded; src_state below still
+		// follows the readings.
+		status := h.ShownStatus(now).String()
 		if h.DeviceFault {
 			status = "fault"
 		}
@@ -975,8 +1005,8 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 				d["device_fault_reason"] = h.DeviceFaultReason
 			}
 		}
-		if h.LastError != "" {
-			d["last_error"] = h.LastError
+		if e := h.ShownError(now); e != "" {
+			d["last_error"] = e
 		}
 		if r := s.deps.Tel.Get(name, telemetry.DerMeter); r != nil {
 			d["meter_w"] = r.SmoothedW
@@ -2760,10 +2790,23 @@ func (s *Server) handleEnergyDaily(w http.ResponseWriter, r *http.Request) {
 			de.Missing |= state.MissingPower
 		}
 		periodEnd := min(now.UnixMilli(), dayStart.AddDate(0, 0, 1).UnixMilli())
-		coverage, err := s.deps.State.HistoryEnergyCoverage(r.Context(), dayStart.UnixMilli(), periodEnd)
-		if err != nil {
-			http.Error(w, "history coverage unavailable", http.StatusInternalServerError)
-			return
+		s.dailyCacheMu.Lock()
+		coverage, ok := s.dailyCoverage[cacheKey]
+		s.dailyCacheMu.Unlock()
+		if !ok || !cacheReady {
+			coverage, err = s.deps.State.HistoryEnergyCoverage(r.Context(), dayStart.UnixMilli(), periodEnd)
+			if err != nil {
+				http.Error(w, "history coverage unavailable", http.StatusInternalServerError)
+				return
+			}
+			if cacheReady {
+				s.dailyCacheMu.Lock()
+				if s.dailyCoverage == nil {
+					s.dailyCoverage = make(map[string]int64)
+				}
+				s.dailyCoverage[cacheKey] = coverage
+				s.dailyCacheMu.Unlock()
+			}
 		}
 		out = append(out, map[string]any{
 			"coverage_ms":       coverage,
@@ -4103,7 +4146,7 @@ func (s *Server) handleCars(w http.ResponseWriter, r *http.Request) {
 	for i, c := range list {
 		list[i] = protocol.Car{ID: c.ID, Name: c.Name, SocPermille: c.SocPermille, SocSource: c.SocSource,
 			SocAgeS: c.SocAgeS, EnergySinceWh: c.EnergySinceWh, SocEstimate: c.SocEstimate,
-			ChargeLimitPermille: c.ChargeLimitPermille, Goal: c.Goal, SurplusOnly: c.SurplusOnly}
+			ChargeLimitPermille: c.ChargeLimitPermille, Goal: c.Goal, Goals: c.Goals, SurplusOnly: c.SurplusOnly}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"cars": list, "removed": removed, "redacted": true})
 }

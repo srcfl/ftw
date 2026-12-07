@@ -84,7 +84,16 @@ type Config struct {
 	// the deadline shortfall penalty outweighs the battery's terminal-
 	// SoC credit when both compete for the same surplus.
 	SurplusOnly bool `yaml:"surplus_only,omitempty" json:"surplus_only,omitempty"`
+
+	// Car is the car this charger is for: a car's id, CarVisitors, or empty
+	// for any car. The cars runtime reads it when it names the car at a
+	// plug-in (docs/cars.md); nothing here acts on it.
+	Car string `yaml:"car,omitempty" json:"car,omitempty"`
 }
+
+// CarVisitors is the Car of a charger for visitors. A car id is 32 hex
+// digits, so it never equals this word.
+const CarVisitors = "visitors"
 
 // SiteFuse describes the shared grid-boundary breaker in terms the
 // loadpoint controller needs: max amps per phase (the rated trip
@@ -1045,6 +1054,13 @@ func (m *Manager) SetLocation(loc *time.Location) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.loc = loc
+}
+
+// Location is the zone Schedule.Days and ready times are read in.
+func (m *Manager) Location() *time.Location {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return zone(m.loc)
 }
 
 // estimateSoC returns the vehicle SoC (0–1) inferred from the session

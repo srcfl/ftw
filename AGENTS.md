@@ -188,8 +188,9 @@ Only two release channels exist:
 There is no edge channel. Drivers ship with Core: a release carries the
 drivers pinned in [`drivers/BUNDLED_SOURCE.json`](drivers/BUNDLED_SOURCE.json),
 and `ftw update` and `ftw rollback` move them with Core. A driver fix is a pin
-bump in the next beta. The signed driver channel serves installs that cannot
-take a new Core and lets an owner pick another signed version of one driver.
+bump in the next beta. The signed driver channel brings new drivers and
+versions to every box without a new Core: Devices lists every driver in it,
+and an owner can pick another signed version of one driver.
 A newer driver installed early runs until a release brings a newer one; an
 older version chosen on purpose stays until the owner changes it, and an
 update or rollback never loses the owner's selection.
@@ -207,11 +208,9 @@ Native 0.x path:
    sites test the candidate; the workflow refuses a stable only when a newer
    stable exists. Beta boxes still take the highest release, so a late stable
    does not hide a newer beta.
-5. Promote the signed driver channel for installs that read `drivers-stable`:
-   `gh workflow run ftw-drivers-release.yml -R srcfl/device-drivers --ref main -f channel=stable`.
-   It promotes the driver commit already published as `drivers-beta`. If it
-   refuses because `main` has moved past `drivers-beta`, publish beta first
-   (`-f channel=beta`), then promote.
+5. The signed driver channel needs no step. device-drivers promotes every
+   `drivers-beta` publication to `drivers-stable` in the same run. To promote
+   by hand: `gh workflow run ftw-drivers-release.yml -R srcfl/device-drivers --ref main -f channel=stable`.
 
 The workflow runs only from `master`, and a beta tag must match
 `package.json` there. So there is no patch branch for an older line: fix a

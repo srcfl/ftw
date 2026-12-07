@@ -90,8 +90,7 @@ body.ftw-app > header {
    (minus the side pads on main), giving the same alignment without
    explicit margin math. */
 body.ftw-app > header .header-logo {
-  height: 30px;
-  border-radius: 6px;
+  height: 29px;
 }
 body.ftw-app .app-tabs {
   gap: 4px;
@@ -459,6 +458,47 @@ body.ftw-app #overview-quiet {
   gap: 6px 16px;
   padding: 14px 16px;
   border-color: color-mix(in oklch, var(--alarm) 45%, var(--line));
+}
+/* The one-time research question: full row, two answers of equal weight. */
+body.ftw-app #research-ask {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 8px;
+  padding: 14px 16px;
+}
+body.ftw-app #research-ask[hidden] {
+  display: none !important;
+}
+body.ftw-app #research-ask h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+body.ftw-app #research-ask p {
+  margin: 0;
+  font-size: 0.9rem;
+}
+body.ftw-app #research-ask .research-ask-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+body.ftw-app #research-ask .research-ask-answer {
+  min-width: 7rem;
+  margin-top: 0;
+  border-color: var(--fg-dim);
+  color: var(--fg);
+  font-size: 0.85rem;
+}
+body.ftw-app #research-ask .research-ask-answer:hover:not(:disabled) {
+  border-color: var(--fg);
+}
+body.ftw-app #research-ask a {
+  color: var(--accent-e);
+  font-size: 0.85rem;
+}
+body.ftw-app #research-ask .research-ask-error {
+  color: var(--alarm);
 }
 body.ftw-app #overview-quiet[hidden] {
   display: none !important;
@@ -2023,12 +2063,12 @@ body.ftw-app .more-action > span:last-child {
   gap: 2px;
 }
 body.ftw-app .more-action small { color: var(--fg-dim); }
-body.ftw-app .more-help-where {
-  margin: -6px 0 18px;
+body.ftw-app .more-help-title {
+  margin: 6px 0 10px;
   color: var(--fg-dim);
   font-size: 0.9rem;
+  font-weight: 600;
 }
-body.ftw-app .more-help-where a { color: var(--accent-e); }
 body.ftw-app .more-action-icon {
   display: grid;
   flex: 0 0 36px;
@@ -2871,7 +2911,7 @@ body.ftw-app .diagnose-detail {
     padding: 10px 12px;
     position: relative;
   }
-  body.ftw-app > header .header-logo { height: 26px; }
+  body.ftw-app > header .header-logo { height: 25px; }
   body.ftw-app footer {
     width: calc(100% - 24px);
     margin: 10px auto 0;

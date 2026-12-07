@@ -99,7 +99,7 @@ junk keys.
 
 ## Messages
 
-Twenty-three types in v1.
+Twenty-five types in v1.
 
 | Type | Direction | Purpose |
 |---|---|---|
@@ -111,6 +111,7 @@ Twenty-three types in v1.
 | `hist.query` / `hist.chunk` / `hist.end` | | Time window and resolution |
 | `plan.get` / `plan` | | What the box intends to do, slot by slot |
 | `price.get` / `price` | | What electricity costs across a window |
+| `price.summary.get` / `price.summary` | | Stored prices as one row per day or month |
 | `cmd` / `cmd.ack` / `cmd.result` | | Intent, receipt, and observed outcome |
 | `event` | B→C | Something worth surfacing happened |
 | `error` | B→C | Stable code with machine-readable args |
@@ -138,6 +139,12 @@ to the frozen subset instead of dying.
 
 Capabilities are a set of names, not version comparisons. The UI gates on
 presence; absent means hide, never crash.
+
+A capability can also name an argument an op takes. A box ignores an argument
+it does not know and still answers `applied`, so an app sends a new argument
+only to a box that lists its capability. `car.goals` is one: a box with it
+takes `goals` in `car.goal.set` and `car.add`, and a box without it keeps one
+goal per car. [Cars](cars.md#goals) is the contract for cars and their goals.
 
 Field ids 1–9 are frozen permanently as of v1: mode, grid power, PV power,
 battery power, battery state of charge, load power, and their source ids. Any
@@ -198,6 +205,103 @@ Chunks are column-packed int32 little-endian inside CBOR byte strings, so the
 client gets an `Int32Array` without parsing. `INT32_MIN` marks a missing
 sample — distinct from zero, which is a real reading.
 
+## Heat in the plan
+
+A box that plans heat zones ([ADR 0012](adr/0012-heat-control.md)) adds
+`heat` to `plan`, one entry per zone. A site without heat zones sends no
+`heat` key at all. The box pushes the plan after each heat plan, once a
+quarter, and when it hands a zone back to its device.
+
+```ts
+heat?: {
+  id: string          // keys the zone; an agent gets an opaque id
+  name?: string       // the owner's name for it; absent for an agent
+  write: boolean      // the box holds the control and writes the plan
+  strategy?: 'setpoint' | 'curve_offset'
+  startMs: number     // wall clock, first slot
+  slotMs: number
+  values: number[]    // the value held on the control, per slot
+  elecWh: number[]    // electricity the plan expects the zone to draw, per slot
+}[]
+```
+
+**`write: false` is shadow.** The plan shows what the box would do; the box
+sends nothing and the device runs itself. A client must never draw it as
+control. `write: true` means the box holds the zone's control and writes the
+plan's value each slot. A control with a least time between changes keeps
+the last value until that time has passed.
+
+A `setpoint` value is the temperature in °C the device holds the zone at. A
+`curve_offset` value is the steps added to the device's own heat curve. The
+plan sets no power: `elecWh` is its forecast of what the zone draws, so a
+slot's mean power is `elecWh` over `slotMs`.
+
+Empty `values` and `elecWh` mean the box could not plan the zone this time,
+for example because its twin has no model yet. That is not a plan to do
+nothing. Slots that have ended are left out. When the plan does not fit the
+largest bulk bucket, each zone gives up its far slots along with the
+battery's.
+
+## A car's plan
+
+`plan.chargers[]` gives each charger its `windows`, `totalWh` and
+`shortfallWh`. Three more fields let an app draw the charge slot by slot.
+All three come from the plan the box acts on, from Core or Energyplan; the
+box makes no second plan for them.
+
+```ts
+chargers: [{
+  // id, carId, pluggedIn, pending, outdated, gridDeferred, goalRev,
+  // windows, totalWh, shortfallWh as before
+  slots?: [{
+    startMs: number       // wall clock, as the plan's own slots
+    durationMs: number    // one slot, or a run of alike slots
+    w: number             // planned power, the slot's average
+    gridW: number         // the part of w the site buys
+    socPermille?: number  // the car's level at the slot's end
+  }]
+  costMinor?: number      // what the charge in totalWh should cost
+  socEstimate?: true      // set when the slots carry levels
+}]
+```
+
+- **`slots` are the windows' slots**, the running slot first and counted
+  whole, as `totalWh` counts it. Slots back to back with the same `w`,
+  `gridW` and level, or no level, are one run whose `durationMs` is their
+  sum, so read each as a bar from `startMs` for `durationMs`. A plan that
+  charges nothing sends none. While `pending`, they are the plan the box
+  still acts on, as the windows are. A box older than these fields sends
+  none: draw the windows.
+- **`w` is an average.** A Core reserve or Energyplan plan may run the car at
+  full power for part of a slot and leave it off for the rest.
+- **`gridW` is the import the charge adds** while the rest of the plan stays
+  as planned. The rest of `w` is the site's own power. By default the house
+  battery never feeds the car, so that is sun. If the owner lets the battery
+  cover the car, or boosts it, it may be battery as well, and the box does
+  not say which. Call it the site's own, not sun, unless the app knows the
+  battery stays out.
+- **`costMinor` is the plan's own cost**, in the minor units of `priceMinor`
+  and `price`, rounded once. Grid power costs the slot's import price. Power
+  from the site's own costs the export price the site gives up: spot plus any
+  bonus less the export fee, or the flat price the owner set. Power the site
+  would spill at its export limit, or that the plan curtails, costs nothing.
+  It counts energy only, never a power fee or a fixed fee. It can be below
+  zero when the export price is. Absent when a price is unknown.
+- **`socPermille` is the box's estimate.** It counts from the car's level now,
+  adds the planned energy at the box's 90 % charge efficiency and divides by
+  the car's capacity. The box sends levels only when it knows both: never
+  from a level it assumed at plug-in, for a visitor's car, or with a capacity
+  nobody gave. Then `socEstimate` and every level are absent; draw power and
+  cost and no level line.
+- **Trimming.** The plan's own slots come first. A plan too large for its
+  bulk bucket cuts its own slots only while it would not fit without the
+  chargers' slots and cost, so it keeps exactly the slots it kept before
+  chargers carried them. Each charger's slots then end with the plan's last
+  slot and lose their far end until the plan fits, to none if they must.
+  `costMinor` goes next, then far windows and heat slots, as before. `totalWh` and
+  `costMinor` cover the whole plan, so the slots can sum to less. With no
+  slots left, draw the windows.
+
 ## Prices
 
 Gated on the `price.spot` capability: absent means the app draws no price view
@@ -236,6 +340,53 @@ holds the slots, so it reads the missing hours off them. They are different
 sentences to the reader — a day missing its own morning is not a day waiting
 for tomorrow — and drawing either as a market that simply went quiet is "never
 fake live" with prices in it.
+
+### Price summary
+
+Gated on `price.summary`, which the box sends with `price.spot`.
+
+`price.get` stops at eight days, and a year of quarters is some 35 000 slots.
+For anything longer the box does the work:
+`price.summary.get {fromMs, toMs, per}`, where `per` is `day` or `month`
+from the registry's `price_summary_per`.
+
+A row is a day or a month in the box's own time zone, the one `hello_ok`
+names, from local midnight to local midnight. A day is 23, 24 or 25 hours.
+The box widens the window to whole rows: the first row holds `fromMs` and the
+last holds `toMs - 1`. A slot belongs to the row it starts in.
+
+The answer is `price.summary {zone, currency, tz, per, rows}`. Every row in
+the window is there, oldest first, with or without prices:
+
+```ts
+{
+  startMs, endMs,   // the row's bounds
+  coveredMs,        // how much of the row the stored slots cover
+  spot?:  { meanMinor, minMinor, maxMinor, minStartMs, maxStartMs },
+  total?: { meanMinor, minMinor, maxMinor, minStartMs, maxStartMs },
+}
+```
+
+The money is what `price.get` serves: the same minor units per kWh, from the
+same stored rows, each figure rounded once. `meanMinor` is the mean over the
+covered time, so each slot counts by its length. An hour from the market
+before October 2025 weighs four quarters. `minMinor` and `maxMinor` are single
+slots, and `minStartMs` and `maxStartMs` say where those slots start. On a tie
+the earliest slot wins.
+
+`coveredMs` tells a whole row from a partial one. Below `endMs - startMs`, part of the row has
+no prices: the box was off, a fetch failed, or tomorrow is not out yet. At 0,
+`spot` and `total` are absent, and the app draws a gap rather than a price.
+It is time, not a count of slots, because the market moved from hours to
+quarters and a box keeps both. To sum several rows up, weigh each mean by its
+`coveredMs`.
+
+A window needs at most 62 day rows or 24 month rows: a month and the month
+before it, or a year and the year before it. The registry holds these as
+`max_rows`. A window that needs more gets `E_RANGE_TOO_LARGE` with
+`args {per, maxRows}`, before the box reads anything. The widest answer fits
+the 16 KiB bulk bucket. An unknown `per`, or `toMs` not after `fromMs`, gets
+`E_UNKNOWN_OP` with `args.field`.
 
 ## The box's own API
 

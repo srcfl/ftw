@@ -33,6 +33,7 @@ type Config struct {
 	Price            *Price             `yaml:"price,omitempty" json:"price,omitempty"`
 	Weather          *Weather           `yaml:"weather,omitempty" json:"weather,omitempty"`
 	Planner          *Planner           `yaml:"planner,omitempty" json:"planner,omitempty"`
+	Heat             *Heat              `yaml:"heat,omitempty" json:"heat,omitempty"`
 	Batteries        map[string]Battery `yaml:"batteries,omitempty" json:"batteries,omitempty"`
 	EVCharger        *EVCharger         `yaml:"ev_charger,omitempty" json:"ev_charger,omitempty"`
 	Loadpoints       []Loadpoint        `yaml:"loadpoints,omitempty" json:"loadpoints,omitempty"`
@@ -462,6 +463,32 @@ type Loadpoint struct {
 	PhaseSplitW   float64 `yaml:"phase_split_w,omitempty" json:"phase_split_w,omitempty"`
 	MinPhaseHoldS int     `yaml:"min_phase_hold_s,omitempty" json:"min_phase_hold_s,omitempty"`
 	SurplusOnly   bool    `yaml:"surplus_only,omitempty" json:"surplus_only,omitempty"`
+
+	// Car is the car this charger is for: a car's id, LoadpointCarVisitors
+	// for a charger for visitors, or empty for any car (docs/cars.md).
+	Car string `yaml:"car,omitempty" json:"car,omitempty"`
+}
+
+// LoadpointCarVisitors is the car of a charger for visitors. Core reads the
+// same word as loadpoint.CarVisitors.
+const LoadpointCarVisitors = "visitors"
+
+// validLoadpointCar accepts a charger's car: none, the visitors word, or the
+// shape of a car id, 32 lowercase hex digits (cars.newID). Config cannot know
+// which cars exist; Core treats an id no car has as none.
+func validLoadpointCar(car string) bool {
+	if car == "" || car == LoadpointCarVisitors {
+		return true
+	}
+	if len(car) != 32 {
+		return false
+	}
+	for _, c := range car {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // Vehicle is a car profile the loadpoint can switch to when a charging
@@ -761,6 +788,12 @@ type Planner struct {
 	// statistics stay on real spot economics. 0 (default) = disabled.
 	MinArbitrageSpreadOreKwh float64 `yaml:"min_arbitrage_spread_ore_kwh,omitempty" json:"min_arbitrage_spread_ore_kwh,omitempty"`
 
+	// BatteryWearOreKwh is the owner's price of battery wear, in minor units
+	// per kWh the home battery discharges. Both planners count it in every
+	// mode, so the battery cycles only when the gain beats it. It steers the
+	// plan only; savings stay on real prices. 0 (default) = no wear cost.
+	BatteryWearOreKwh float64 `yaml:"battery_wear_ore_kwh,omitempty" json:"battery_wear_ore_kwh,omitempty"`
+
 	// LegacyDispatch reverts the control loop from the default
 	// energy-allocation path back to the legacy PI-on-grid-target
 	// path. Provided for emergency rollback only — the energy path
@@ -875,6 +908,12 @@ type Site struct {
 	// as PV waned. Set it just under the observed trip point.
 	MaxExportW float64 `yaml:"max_export_w,omitempty" json:"max_export_w,omitempty"`
 }
+
+// MaxBatteryWearOreKwh bounds planner.battery_wear_ore_kwh at 10 SEK (or
+// 10 EUR) per kWh. A new home battery at 5 000 SEK/kWh that lasts 3 000
+// cycles wears about 1.7 SEK per kWh; ten times more is a typo, and a value
+// that high would stop the battery for good without saying why.
+const MaxBatteryWearOreKwh = 1000
 
 // DefaultFuseSafetyMarginA is the per-phase margin applied when
 // fuse.safety_margin_a is unset (nil). Core works to the fuse rating by
@@ -1071,13 +1110,13 @@ type HTTPCapability struct {
 	// for this driver only; when empty, standard verification against the
 	// system roots applies (unchanged for every existing HTTP driver).
 	TLSPinSHA256 string `yaml:"tls_pin_sha256,omitempty" json:"tls_pin_sha256,omitempty"`
-	// AllowWrite grants host.http_patch — the verb REST device APIs use for
-	// state-changing writes — as a separate, explicit operator decision, the
-	// HTTP twin of a read-only Modbus driver versus one allowed to write
-	// registers. Scope is exactly http_patch: http_get stays a read and
-	// http_post stays under the plain HTTP grant (existing drivers POST to
-	// query-style APIs), so granting HTTP for telemetry never implicitly
-	// grants the ability to mutate a device. Default off.
+	// AllowWrite grants host.http_patch and host.http_put — the verbs REST
+	// device APIs use for state-changing writes — as a separate, explicit
+	// operator decision, the HTTP twin of a read-only Modbus driver versus
+	// one allowed to write registers. Scope is exactly those verbs: http_get
+	// stays a read and http_post stays under the plain HTTP grant (existing
+	// drivers POST to query-style APIs), so granting HTTP for telemetry never
+	// implicitly grants the ability to mutate a device. Default off.
 	AllowWrite bool `yaml:"allow_write,omitempty" json:"allow_write,omitempty"`
 }
 
@@ -1974,6 +2013,9 @@ func (c *Config) Validate() error {
 	if err := c.FleetPing.Validate(); err != nil {
 		return err
 	}
+	if err := c.Heat.Validate(); err != nil {
+		return err
+	}
 	if err := c.validateModbusProxy(); err != nil {
 		return err
 	}
@@ -1982,6 +2024,11 @@ func (c *Config) Validate() error {
 	}
 	if err := c.validateVehicles(); err != nil {
 		return err
+	}
+	for _, lp := range c.Loadpoints {
+		if !validLoadpointCar(lp.Car) {
+			return fmt.Errorf("charger %q: car must be a car's id or %q", lp.ID, LoadpointCarVisitors)
+		}
 	}
 	if err := c.Price.Validate(); err != nil {
 		return err
@@ -2188,6 +2235,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Planner != nil && c.Planner.MinArbitrageSpreadOreKwh < 0 {
 		return fmt.Errorf("planner.min_arbitrage_spread_ore_kwh must be ≥ 0, got %g", c.Planner.MinArbitrageSpreadOreKwh)
+	}
+	if c.Planner != nil && !(c.Planner.BatteryWearOreKwh >= 0 && c.Planner.BatteryWearOreKwh <= MaxBatteryWearOreKwh) {
+		return fmt.Errorf("planner.battery_wear_ore_kwh must be 0–%g, got %g", float64(MaxBatteryWearOreKwh), c.Planner.BatteryWearOreKwh)
 	}
 	if c.Planner != nil {
 		p := c.Planner

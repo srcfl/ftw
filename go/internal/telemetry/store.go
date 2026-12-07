@@ -178,6 +178,16 @@ type DriverHealth struct {
 	driverFaultReason  string
 	commandFault       bool
 	commandFaultReason string
+
+	// LinkDownSince and LinkError describe a connection the driver depends
+	// on, such as its MQTT broker, while it is down: since when, and why
+	// ("MQTT broker 192.168.1.50:1883: not authorised"). Only SetDriverLink
+	// writes them. Emits and poll errors leave them alone, so Modbus
+	// readings that keep arriving cannot hide a dead broker. Status,
+	// IsOnline and the source state ignore them; ShownStatus and ShownError
+	// add them for the owner (link.go).
+	LinkDownSince *time.Time
+	LinkError     string
 }
 
 // refreshDeviceFault recomputes the derived fault from its two sources.

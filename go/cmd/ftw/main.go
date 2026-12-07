@@ -49,6 +49,7 @@ import (
 	"github.com/srcfl/ftw/go/internal/control"
 	"github.com/srcfl/ftw/go/internal/currency"
 	"github.com/srcfl/ftw/go/internal/devtools"
+	"github.com/srcfl/ftw/go/internal/drivercontrol"
 	"github.com/srcfl/ftw/go/internal/driverinventory"
 	"github.com/srcfl/ftw/go/internal/driverrepo"
 	"github.com/srcfl/ftw/go/internal/drivers"
@@ -59,6 +60,7 @@ import (
 	"github.com/srcfl/ftw/go/internal/gatewayidentity"
 	"github.com/srcfl/ftw/go/internal/gridstate"
 	"github.com/srcfl/ftw/go/internal/ha"
+	"github.com/srcfl/ftw/go/internal/heatrun"
 	"github.com/srcfl/ftw/go/internal/journal"
 	"github.com/srcfl/ftw/go/internal/loadmodel"
 	"github.com/srcfl/ftw/go/internal/loadpoint"
@@ -1073,6 +1075,11 @@ func main() {
 	// Likewise constructed further down; the applier hands it the zones a
 	// changed configuration or driver catalog declares.
 	var thermalTwins *thermaltwin.Service
+	heatCat := &heatCatalog{}
+	var heatSvc *heatrun.Service
+	// One set of control holds for the API and the heat control, so a
+	// planned value and an operator's hold share a lock and an expiry.
+	controlHolds := drivercontrol.New(func() drivercontrol.Registry { return reg })
 
 	// Caller holds forecastConfigMu for a live transition. Keep persisted state
 	// intact during a short unconfirmed startup; only confirmed live bindings
@@ -1215,8 +1222,9 @@ func main() {
 		observeOnly = config.ObserveOnlyDriverSet(newCfg)
 		capMu.Unlock()
 		if thermalTwins != nil {
-			thermalTwins.SetZones(thermalTwinZones(newCfg.Drivers, reloadCatalog))
+			thermalTwins.SetZones(thermalTwinZones(newCfg.Drivers, reloadCatalog, newCfg.Heat))
 		}
+		heatCat.set(newCfg.Drivers, reloadCatalog)
 		warnIfEVHasBatteryCapacity(newCfg.Drivers, newCfg.Loadpoints, reloadCatalog)
 
 		// Swap inverter-group tags (#143) and per-driver power
@@ -1507,10 +1515,50 @@ func main() {
 	}
 	thermalTwins = thermaltwin.NewService(st, tel)
 	thermalTwins.Temp = loadSvc.Temp
-	thermalTwins.SetZones(thermalTwinZones(twinDrivers(), driverCatalog))
+	thermalTwins.SetZones(thermalTwinZones(twinDrivers(), driverCatalog, func() *config.Heat { cfgMu.RLock(); defer cfgMu.RUnlock(); return cfg.Heat }()))
 	thermalTwins.PowerDrivers = func() []string { return thermalTwinPowerDrivers(twinDrivers()) }
 	thermalTwins.Start(ctx)
 	defer thermalTwins.Stop()
+
+	// ---- Heat control (docs/adr/0012) ----
+	// Plans the owner's heat.zones every quarter. It writes nothing unless
+	// heat.write is on, and then only through the shared control holds.
+	heatCat.set(twinDrivers(), driverCatalog)
+	heatSvc = heatrun.New(heatrun.Inputs{
+		Config: func() *config.Heat {
+			cfgMu.RLock()
+			defer cfgMu.RUnlock()
+			return cfg.Heat
+		},
+		Twins:  thermalTwins.Snapshot,
+		Latest: tel.LatestMetric,
+		Prices: heatPrices(st, func() string {
+			cfgMu.RLock()
+			defer cfgMu.RUnlock()
+			if cfg.Price == nil {
+				return ""
+			}
+			return cfg.Price.Zone
+		}),
+		Outdoor: heatOutdoor(st, func() int64 { return forecastSettings.Snapshot().WeatherSinceMS }),
+		Control: heatCat.control,
+		Writer:  heatrun.HoldsWriter{Holds: controlHolds},
+		// Every plan and how the slot before it came out, for checking the
+		// planner against the house before heat.write is trusted.
+		Shadow: &heatrun.JSONLLog{Path: filepath.Join(dataDir, "heat-shadow.jsonl"), MaxBytes: 32 << 20},
+		SiteFresh: func() bool {
+			cfgMu.RLock()
+			meter := cfg.SiteMeterDriver()
+			watchdog := time.Duration(cfg.Site.WatchdogTimeoutS) * time.Second
+			cfgMu.RUnlock()
+			if watchdog <= 0 {
+				watchdog = 60 * time.Second
+			}
+			return meter != "" && !tel.IsStale(meter, telemetry.DerMeter, watchdog)
+		},
+	})
+	heatSvc.Start(ctx)
+	defer heatSvc.Stop()
 
 	// ---- Start OCPP 1.6J Central System (optional) ----
 	// Chargers dial us, so there is nothing to add to cfg.Drivers and no Lua
@@ -2553,10 +2601,25 @@ func main() {
 	// below once it exists, as FTW Cloud's grant notices are.
 	cloudNotify := &cloudNotices{}
 	agents := &agentPorts{logs: logRing, cfg: cfg, cfgMu: cfgMu, st: st, notices: cloudNotify, cars: carsRT}
+	// The solar meter's scale: each solar driver's rated AC power, else the
+	// panels' rated DC power from the config as it stands.
+	pvRated := pvRatings{
+		ac: func(driver string) float64 {
+			if env := reg.Env(driver); env != nil {
+				return env.RatedPowerW()
+			}
+			return 0
+		},
+		dc: func() float64 {
+			cfgMu.RLock()
+			defer cfgMu.RUnlock()
+			return forecastRatedPVW(cfg.Weather)
+		},
+	}
 	appEnroll, appUplink, appLinkEnabled, appLinkErr := startAppLink(
 		ctx, cfg, identityKeyPath, boxID, Version,
-		st, tel, mpcSvc, lpMgr, lpController, carsRT, priceSvc, ctrl, ctrlMu, plannerPrefs,
-		controlRev, appLinkWatchdog, liveMeasurementOptions, appAPI, appCloud, agents,
+		st, tel, mpcSvc, heatSvc, lpMgr, lpController, carsRT, priceSvc, ctrl, ctrlMu, plannerPrefs,
+		controlRev, appLinkWatchdog, liveMeasurementOptions, appAPI, appCloud, agents, pvRated,
 	)
 	switch {
 	case appLinkErr != nil:
@@ -2584,7 +2647,7 @@ func main() {
 		appExchange = appUplink.Exchange()
 	}
 	cloudLink := startCloudLink(ctx, statePath, Version, st, appEnroll,
-		tel, ctrl, ctrlMu, controlRev, appLinkWatchdog, liveMeasurementOptions, priceSvc, appAPI, cloudNotify, appTunnel, appExchange, carsRT, webPush)
+		tel, ctrl, ctrlMu, controlRev, appLinkWatchdog, liveMeasurementOptions, priceSvc, appAPI, cloudNotify, appTunnel, appExchange, carsRT, webPush, pvRated)
 	appCloud.bind(cloudLink)
 	if cloudLink != nil {
 		agents.home = cloudLink.Home
@@ -2608,6 +2671,8 @@ func main() {
 	// The daily energy report, under the same answer. It goes straight to
 	// FTW Cloud's /v1/energy; Settings shows what it carries.
 	energyReport := startEnergyReport(ctx, cfg, cfgMu, st, answer)
+	// Research sharing: the owner's own yes, off until Settings turns it on.
+	researchSharer := startResearch(ctx, cfg, cfgMu, st, Version)
 
 	mutationPolicy := apiMutationPolicy()
 	mutationPolicy.LANAuthEnabled = func() bool {
@@ -2633,6 +2698,7 @@ func main() {
 		FleetPing:       fleetPinger,
 		DriverUsage:     fleetping.NewUsage(cfg.FleetPing.Resolved(), answer.shares),
 		EnergyReport:    energyReport,
+		Research:        researchSharer,
 		Cloud:           cloudForAPI(cloudLink),
 		CfgMu:           cfgMu, Cfg: cfg, ConfigPath: *configPath,
 		ConfigApplier:       applyConfigChange,
@@ -2661,6 +2727,8 @@ func main() {
 		PVModel:          pvSvc,
 		LoadModel:        loadSvc,
 		ThermalTwin:      thermalTwins,
+		HeatPlan:         heatSvc,
+		ControlHolds:     controlHolds,
 		ForecastLearning: forecastTrackerSvc,
 		Loadpoints:       lpMgr,
 		Cars:             carsRT,
@@ -3925,6 +3993,7 @@ func buildLoadpointConfigs(src []config.Loadpoint) []loadpoint.Config {
 			PhaseSplitW:       lp.PhaseSplitW,
 			MinPhaseHoldS:     lp.MinPhaseHoldS,
 			SurplusOnly:       lp.SurplusOnly,
+			Car:               lp.Car,
 		})
 	}
 	return out
@@ -4140,29 +4209,48 @@ func applyPlannerScalars(svc *mpc.Service, pl *config.Planner) {
 		PVChargeBonusOreKwh:      pvBonus,
 		ExportOrePerKWh:          pl.ExportOrePerKWh,
 		MinArbitrageSpreadOreKwh: pl.MinArbitrageSpreadOreKwh,
+		BatteryWearOreKwh:        pl.BatteryWearOreKwh,
 	}, pl.BaseLoadW, horizon, interval)
 }
+
+// A box often starts before its network is up. Waiting a whole interval after
+// a failed refresh would hide new drivers in the signed channel for a day.
+const (
+	driverRepositoryFirstRetry = time.Minute
+	driverRepositoryMaxRetry   = time.Hour
+)
 
 func driverRepositoryRefreshLoop(ctx context.Context, repository *driverrepo.Manager, intervalHours int) {
 	if intervalHours <= 0 {
 		intervalHours = 24
 	}
-	refresh := func() {
+	runDriverRepositoryRefresh(ctx, func(ctx context.Context) error {
 		refreshCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
-		if err := repository.Refresh(refreshCtx, ""); err != nil {
-			slog.Warn("driver repository refresh failed; keeping last-good cache", "err", err)
-		}
-	}
-	refresh()
-	ticker := time.NewTicker(time.Duration(intervalHours) * time.Hour)
-	defer ticker.Stop()
+		return repository.Refresh(refreshCtx, "")
+	}, time.Duration(intervalHours)*time.Hour, driverRepositoryFirstRetry, driverRepositoryMaxRetry)
+}
+
+// runDriverRepositoryRefresh refreshes now and then every interval. After a
+// failure it tries again after firstRetry, doubling the wait up to maxRetry,
+// and never waits longer than interval. A success returns to the interval.
+func runDriverRepositoryRefresh(ctx context.Context, refresh func(context.Context) error, interval, firstRetry, maxRetry time.Duration) {
+	retry := firstRetry
 	for {
+		next := interval
+		if err := refresh(ctx); err != nil {
+			next = min(retry, maxRetry, interval)
+			retry = min(retry*2, maxRetry)
+			slog.Warn("driver repository refresh failed; keeping last-good cache", "err", err, "retry_in", next)
+		} else {
+			retry = firstRetry
+		}
+		timer := time.NewTimer(next)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return
-		case <-ticker.C:
-			refresh()
+		case <-timer.C:
 		}
 	}
 }
@@ -4456,29 +4544,40 @@ func haCallbacks(ctrl *control.State, ctrlMu *sync.Mutex, st *state.Store, mpcSv
 // import cycle between ha and mpc.
 type mpcPlanBridge struct{ svc *mpc.Service }
 
-func (b mpcPlanBridge) LatestActions() []ha.PlanAction {
+func (b mpcPlanBridge) LatestPlan() ha.Plan {
 	if b.svc == nil {
-		return nil
+		return ha.Plan{}
 	}
 	plan := b.svc.Latest()
 	if plan == nil {
-		return nil
+		return ha.Plan{}
 	}
-	out := make([]ha.PlanAction, len(plan.Actions))
+	out := ha.Plan{GeneratedAtMs: plan.GeneratedAtMs, Actions: make([]ha.PlanAction, len(plan.Actions))}
+	if bl := plan.Baselines; bl != nil {
+		out.Baselines = &ha.PlanBaselines{
+			NoBatteryOre:       bl.NoBatteryOre,
+			SelfConsumptionOre: bl.SelfConsumptionOre,
+			FlatAvgOre:         bl.FlatAvgOre,
+			AvgPriceOre:        bl.AvgPriceOre,
+			NetKWh:             bl.NetKWh,
+		}
+	}
 	for i, a := range plan.Actions {
-		out[i] = ha.PlanAction{
-			SlotStartMs: a.SlotStartMs,
-			SlotLenMin:  a.SlotLenMin,
-			BatteryW:    a.BatteryW,
-			GridW:       a.GridW,
-			SoCPct:      a.SoC * 100,
-			PriceOre:    a.PriceOre,
-			SpotOre:     a.SpotOre,
-			CostOre:     a.CostOre,
-			Reason:      a.Reason,
-			EMSMode:     a.EMSMode,
-			PVW:         a.PVW,
-			LoadW:       a.LoadW,
+		out.Actions[i] = ha.PlanAction{
+			SlotStartMs:   a.SlotStartMs,
+			SlotLenMin:    a.SlotLenMin,
+			BatteryW:      a.BatteryW,
+			GridW:         a.GridW,
+			SoCPct:        a.SoC * 100,
+			PriceOre:      a.PriceOre,
+			SpotOre:       a.SpotOre,
+			CostOre:       a.CostOre,
+			Reason:        a.Reason,
+			EMSMode:       a.EMSMode,
+			PVW:           a.PVW,
+			LoadW:         a.LoadW,
+			ForecastPVW:   a.ForecastPVW,
+			ForecastLoadW: a.ForecastLoadW,
 		}
 	}
 	return out

@@ -108,6 +108,10 @@ type Snapshot struct {
 	// FuseA is the main fuse per phase, the scale the phases are read
 	// against. Sent only with at least one phase.
 	FuseA float64
+	// PVRatedW is the scale the solar power is read against: the
+	// inverters' rated AC power, else the panels' rated DC power. Zero
+	// when the box measures no solar or knows no rating, and then not sent.
+	PVRatedW float64
 
 	Sources []Source
 
@@ -214,11 +218,11 @@ type Cars interface {
 	Add(c protocol.Car) (protocol.Car, error)
 	UpdateCar(id string, u cars.Update) (protocol.Car, error)
 	Remove(id string) error
-	SetGoal(id string, goal *protocol.CarGoal, clear bool, surplusOnly *bool) (protocol.Car, error)
+	SetGoal(id string, edit cars.GoalEdit, surplusOnly *bool) (protocol.Car, error)
 	SetLevel(id string, soc float64) (protocol.Car, error)
 	// SetSessionGoal and SetSessionLevel act on a charger's session: its
 	// car, or the session itself while its car is unknown.
-	SetSessionGoal(chargerID string, goal *protocol.CarGoal, clear bool, surplusOnly *bool) (protocol.ChargerCar, error)
+	SetSessionGoal(chargerID string, edit cars.GoalEdit, surplusOnly *bool) (protocol.ChargerCar, error)
 	SetSessionLevel(chargerID string, soc float64) (protocol.ChargerCar, error)
 	SetSessionCar(chargerID, session, carID string) (protocol.ChargerCar, error)
 }
@@ -290,6 +294,12 @@ type PlanChargers interface {
 	PlanChargers(now time.Time) []PlanCharger
 }
 
+// PlanHeat is each heat zone's plan as the box holds it now, read the way
+// GET /api/heat/plan reads it. Nil or empty on a box with no heat zones.
+type PlanHeat interface {
+	PlanHeat(now time.Time) []PlanHeatZone
+}
+
 // PricePoint is one stored price slot as the box holds it.
 //
 // Still float, and still per kWh, because that is what the store keeps. The
@@ -327,6 +337,11 @@ type PriceReader interface {
 	// the price right now, and a window starting at "now" that left it out
 	// would leave the app unable to say what the house is paying.
 	Slots(ctx context.Context, fromMs, toMs int64) ([]PricePoint, error)
+	// Visit calls visit with every stored slot that starts in
+	// [fromMs, toMs), oldest first, one at a time. A year of quarters is
+	// some 35 000 slots, which a summary needs to read and never to hold.
+	// An error from visit stops the walk and is returned.
+	Visit(ctx context.Context, fromMs, toMs int64, visit func(PricePoint) error) error
 }
 
 // Sender delivers an encoded frame to the carrier.

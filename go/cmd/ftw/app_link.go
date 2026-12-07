@@ -20,12 +20,14 @@ import (
 	"github.com/srcfl/ftw/go/internal/cars"
 	"github.com/srcfl/ftw/go/internal/config"
 	"github.com/srcfl/ftw/go/internal/control"
+	"github.com/srcfl/ftw/go/internal/heatrun"
 	"github.com/srcfl/ftw/go/internal/loadpoint"
 	"github.com/srcfl/ftw/go/internal/localzone"
 	"github.com/srcfl/ftw/go/internal/mpc"
 	"github.com/srcfl/ftw/go/internal/prices"
 	"github.com/srcfl/ftw/go/internal/state"
 	"github.com/srcfl/ftw/go/internal/telemetry"
+	"github.com/srcfl/ftw/go/internal/units"
 	"github.com/srcfl/ftw/go/protocol"
 )
 
@@ -57,13 +59,55 @@ type appSite struct {
 	// dispatch gate are answering from the same number.
 	siteMeterStale     time.Duration
 	measurementOptions func() telemetry.ForecastOptions
+	pvRatings          pvRatings
+}
+
+// pvRatings are where the solar meter's scale comes from: each solar
+// driver's rated AC power, as the driver reported it, and the panels'
+// rated DC power from the config. Either may be nil.
+type pvRatings struct {
+	ac func(driver string) float64
+	dc func() float64
+}
+
+// rated is the scale the solar power is read against. The inverters' AC
+// rating is what the solar can give the house, so it wins when every
+// solar driver reports one; a partial sum would fill the meter too soon.
+// The panels' DC rating is the fallback, and 0 says there is no scale.
+func (r pvRatings) rated(drivers []string) float64 {
+	if len(drivers) == 0 {
+		return 0
+	}
+	var ac float64
+	for _, d := range drivers {
+		var w float64
+		if r.ac != nil {
+			w = r.ac(d)
+		}
+		if !(w > 0) || math.IsInf(w, 0) {
+			ac = 0
+			break
+		}
+		ac += w
+	}
+	if ac > 0 {
+		return ac
+	}
+	if r.dc != nil {
+		if w := r.dc(); w > 0 && !math.IsInf(w, 0) {
+			return w
+		}
+	}
+	return 0
 }
 
 func newAppSite(tel *telemetry.Store, ctrl *control.State, ctrlMu *sync.Mutex,
 	revision *control.Revision, siteMeterStale time.Duration, options func() telemetry.ForecastOptions,
+	ratings pvRatings,
 ) *appSite {
 	return &appSite{tel: tel, ctrl: ctrl, ctrlMu: ctrlMu, revision: revision,
-		started: processStarted, siteMeterStale: siteMeterStale, measurementOptions: options}
+		started: processStarted, siteMeterStale: siteMeterStale, measurementOptions: options,
+		pvRatings: ratings}
 }
 
 func (a *appSite) Snapshot() appproto.Snapshot {
@@ -111,9 +155,16 @@ func (a *appSite) Snapshot() appproto.Snapshot {
 		}
 	}
 
+	var pvDrivers []string
+	pvSeen := map[string]bool{}
 	for _, reading := range a.tel.ReadingsByType(telemetry.DerPV) {
+		if reading.Driver != "" && !pvSeen[reading.Driver] {
+			pvSeen[reading.Driver] = true
+			pvDrivers = append(pvDrivers, reading.Driver)
+		}
 		addSource(reading.Driver)
 	}
+	snap.PVRatedW = a.pvRatings.rated(pvDrivers)
 
 	var socTotal float64
 	var socCount int
@@ -427,6 +478,21 @@ func (a *appPrices) Slots(_ context.Context, fromMs, toMs int64) ([]appproto.Pri
 	return out, nil
 }
 
+// Visit walks the slots that start inside [fromMs, toMs) without holding
+// them, for the price summary. No lookback here: a summary row owns the slots
+// that start in it. toMs-1 keeps the store's inclusive BETWEEN half-open, as
+// in Slots.
+func (a *appPrices) Visit(ctx context.Context, fromMs, toMs int64, visit func(appproto.PricePoint) error) error {
+	return a.svc.Visit(ctx, fromMs, toMs-1, func(r state.PricePoint) error {
+		return visit(appproto.PricePoint{
+			StartMs:    r.SlotTsMs,
+			LenMin:     r.SlotLenMin,
+			SpotMinor:  r.SpotOreKwh,
+			TotalMinor: r.TotalOreKwh,
+		})
+	})
+}
+
 // appLoadpoints is the command lane's way to the box's EV charging: the same
 // loadpoint controller the HTTP routes call, behind appproto's narrow
 // questions. Boost carries the same replan nudge the HTTP enable route has —
@@ -613,6 +679,7 @@ type appPlanChargers struct {
 	planner *mpc.Service
 	mgr     *loadpoint.Manager
 	ctrl    *loadpoint.Controller
+	cars    *cars.Runtime
 }
 
 func (a *appPlanChargers) PlanChargers(now time.Time) []appproto.PlanCharger {
@@ -648,9 +715,114 @@ func (a *appPlanChargers) PlanChargers(now time.Time) []appproto.PlanCharger {
 				ch.ShortfallWh = &short
 			}
 		}
+		a.addSlots(&ch, st, acting.LoadpointPlanSlots(st.ID, now), now)
 		out = append(out, ch)
 	}
 	return out
+}
+
+// appPlanHeat is each heat zone's plan from the heat control's last plan
+// (docs/adr/0012), as GET /api/heat/plan serves it. A site with no heat
+// zones gets none, so its plan reads as before.
+type appPlanHeat struct{ svc *heatrun.Service }
+
+func (a appPlanHeat) PlanHeat(now time.Time) []appproto.PlanHeatZone {
+	snap := a.svc.Snapshot()
+	if !snap.Enabled || len(snap.Zones) == 0 {
+		return nil
+	}
+	out := make([]appproto.PlanHeatZone, 0, len(snap.Zones))
+	for _, z := range snap.Zones {
+		hz := appproto.PlanHeatZone{ID: z.Name, Name: z.Name, Write: z.Written, Values: []float64{}, ElecWh: []int64{}}
+		for k, sl := range z.Slots {
+			// A slot that has ended is no longer plan.
+			if !snap.SlotStart(k + 1).After(now) {
+				continue
+			}
+			if len(hz.Values) == 0 {
+				hz.StartMs = snap.SlotStart(k).UnixMilli()
+				hz.SlotMs = snap.SlotStart(k + 1).Sub(snap.SlotStart(k)).Milliseconds()
+			}
+			hz.Values = append(hz.Values, sl.Value)
+			hz.ElecWh = append(hz.ElecWh, int64(math.Round(sl.ElecKWh*1000)))
+		}
+		if len(hz.Values) > 0 {
+			hz.Strategy = z.Strategy
+		}
+		out = append(out, hz)
+	}
+	return out
+}
+
+// addSlots puts the plan's slots on a charger, what the plan expects the
+// charge to cost, and the car's expected level at the end of each slot while
+// the box knows the car's level and capacity. The level counts from the one
+// the car shows now, so a plan made a while ago still starts from it. Slots
+// back to back with the same power and level are one run, so a long charge
+// takes few bytes of the plan's bucket.
+func (a *appPlanChargers) addSlots(ch *appproto.PlanCharger, st loadpoint.State, slots []mpc.LoadpointSlot, now time.Time) {
+	if len(slots) == 0 {
+		return
+	}
+	level, levelOK := a.knownLevel(st)
+	costOre := 0.0
+	for _, s := range slots {
+		slot := appproto.PlanChargerSlot{
+			StartMs: s.Start.UnixMilli(), DurationMs: s.End.Sub(s.Start).Milliseconds(),
+			W: roundW(s.PowerW), GridW: roundW(s.GridW),
+		}
+		if levelOK {
+			// The slot running now has delivered its share so far, and
+			// the level the car shows has it already.
+			from := s.Start
+			if now.After(from) {
+				from = now
+			}
+			hours := max(0, s.End.Sub(from).Hours())
+			level += s.PowerW * hours * loadpoint.DefaultChargeEfficiency / st.VehicleCapacityWh
+			soc := units.PermilleFromFraction(min(1, level))
+			slot.SocPermille = &soc
+		}
+		costOre += s.CostOre
+		if n := len(ch.Slots); n > 0 && sameRun(ch.Slots[n-1], slot) {
+			ch.Slots[n-1].DurationMs += slot.DurationMs
+			continue
+		}
+		ch.Slots = append(ch.Slots, slot)
+	}
+	ch.SocEstimate = levelOK
+	if !math.IsNaN(costOre) && !math.IsInf(costOre, 0) {
+		cost := int64(math.Round(costOre))
+		ch.CostMinor = &cost
+	}
+}
+
+// sameRun says slot b carries on run a: it starts where a ends, with the
+// same power, the same part of it bought, and the same level or none.
+func sameRun(a, b appproto.PlanChargerSlot) bool {
+	if a.StartMs+a.DurationMs != b.StartMs || a.W != b.W || a.GridW != b.GridW {
+		return false
+	}
+	if a.SocPermille == nil || b.SocPermille == nil {
+		return a.SocPermille == b.SocPermille
+	}
+	return *a.SocPermille == *b.SocPermille
+}
+
+// knownLevel is the level the charger's car shows now, while the box knows it
+// and the car's capacity: never a level assumed at plug-in, a visitor's, or
+// one counted into a capacity nobody gave.
+func (a *appPlanChargers) knownLevel(st loadpoint.State) (float64, bool) {
+	if !st.PluggedIn || st.SoCUnknown || st.CapacitySource == "default" || st.VehicleCapacityWh <= 0 {
+		return 0, false
+	}
+	soc, assumed := st.CurrentSoC, st.SoCSource == "assumed"
+	if a.cars != nil {
+		if v, ok := a.cars.Session(st.ID); ok && v.Source != "" {
+			soc, assumed = v.Shown, v.Source == protocol.CarSoCAssumed
+		}
+	}
+	return soc, !assumed && units.ValidFraction(soc)
 }
 
 // goalRev changes when a charger's goal, ready time, schedule or solar-only
@@ -683,6 +855,7 @@ func startAppLink(
 	st *state.Store,
 	tel *telemetry.Store,
 	planner *mpc.Service,
+	heat *heatrun.Service,
 	lpMgr *loadpoint.Manager,
 	lpCtrl *loadpoint.Controller,
 	carsRT *cars.Runtime,
@@ -696,6 +869,7 @@ func startAppLink(
 	gateway *lateAPI,
 	cloud *cloudSession,
 	agents *agentPorts,
+	pvRated pvRatings,
 ) (*appenroll.Identity, *appuplink.Uplink, bool, error) {
 	enabled := cfg != nil && cfg.AppLink.On()
 
@@ -713,7 +887,7 @@ func startAppLink(
 		return enroll, nil, false, nil
 	}
 
-	site := newAppSite(tel, ctrl, ctrlMu, revision, siteMeterStale, measurementOptions)
+	site := newAppSite(tel, ctrl, ctrlMu, revision, siteMeterStale, measurementOptions, pvRated)
 	info := newAppBoxInfo(boxID, build)
 	modes := &appModes{ctrl: ctrl, ctrlMu: ctrlMu, state: st, mpc: planner, prefs: prefs}
 	plans := &appPlans{planner: planner, ctrl: ctrl, ctrlMu: ctrlMu}
@@ -742,24 +916,33 @@ func startAppLink(
 		caps = append(caps, appproto.CapDerEv)
 	}
 	// Cars ride with the chargers (docs/cars.md). The box says der.car when
-	// it keeps them, and the car ops answer.
+	// it keeps them, and the car ops answer; car.goals when a car keeps
+	// goals per day and car.goal.set takes goals.
 	var carPort appproto.Cars
 	if carsRT != nil && loadpoints != nil {
 		carPort = carsRT
-		caps = append(caps, appproto.CapDerCar)
+		caps = append(caps, appproto.CapDerCar, appproto.CapCarGoals)
 	}
 
 	// The plan reaches every streaming phone the moment the planner
 	// replaces it, with each charger's windows, so a car plugged in shows
-	// its plan without a read.
+	// its plan without a read. The heat zones' plan rides on it and is
+	// pushed after each heat plan and when Core hands a zone back.
 	var planChargers appproto.PlanChargers
+	var planHeat appproto.PlanHeat
 	var planFeed *appproto.PlanFeed
-	if planner != nil {
+	if planner != nil || heat != nil {
 		planFeed = appproto.NewPlanFeed(appproto.PlanSettle)
+	}
+	if planner != nil {
 		planner.OnPlanChange(planFeed.Changed)
 		if lpMgr != nil {
-			planChargers = &appPlanChargers{planner: planner, mgr: lpMgr, ctrl: lpCtrl}
+			planChargers = &appPlanChargers{planner: planner, mgr: lpMgr, ctrl: lpCtrl, cars: carsRT}
 		}
+	}
+	if heat != nil {
+		heat.OnPlanChange(planFeed.Changed)
+		planHeat = appPlanHeat{svc: heat}
 	}
 
 	// Prices ride on the price service, and only when it has a zone and a
@@ -768,7 +951,7 @@ func startAppLink(
 	var priceReader appproto.PriceReader
 	if priceSvc != nil && priceSvc.Zone != "" && priceSvc.Store != nil {
 		priceReader = &appPrices{svc: priceSvc}
-		caps = append(caps, appproto.CapPriceSpot)
+		caps = append(caps, appproto.CapPriceSpot, appproto.CapPriceSummary)
 	}
 
 	// The box's own HTTP API, reachable over the session. Bound after this
@@ -820,6 +1003,7 @@ func startAppLink(
 				Loadpoints:   loadpoints,
 				PlanChargers: planChargers,
 				PlanFeed:     planFeed,
+				PlanHeat:     planHeat,
 				Cars:         carPort,
 				API:          gateway,
 				Caller:       caller,

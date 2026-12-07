@@ -93,9 +93,16 @@ type (
 	Plan              = protocol.Plan
 	PlanCharger       = protocol.PlanCharger
 	PlanChargerWindow = protocol.PlanChargerWindow
+	PlanChargerSlot   = protocol.PlanChargerSlot
+	PlanHeatZone      = protocol.PlanHeatZone
 	PriceGet          = protocol.PriceGet
 	PriceSlot         = protocol.PriceSlot
 	Price             = protocol.Price
+	PriceSummaryGet   = protocol.PriceSummaryGet
+	PriceSummary      = protocol.PriceSummary
+	PriceSummaryRow   = protocol.PriceSummaryRow
+	PriceStats        = protocol.PriceStats
+	PricePer          = protocol.PricePer
 	HistQuery         = protocol.HistQuery
 	HistTileRef       = protocol.HistTileRef
 	HistChunk         = protocol.HistChunk
@@ -132,6 +139,8 @@ const (
 	MsgSessionTerminate       = protocol.MsgSessionTerminate
 	MsgPriceGet               = protocol.MsgPriceGet
 	MsgPrice                  = protocol.MsgPrice
+	MsgPriceSummaryGet        = protocol.MsgPriceSummaryGet
+	MsgPriceSummary           = protocol.MsgPriceSummary
 	MsgHistQuery              = protocol.MsgHistQuery
 	MsgHistChunk              = protocol.MsgHistChunk
 	MsgHistEnd                = protocol.MsgHistEnd
@@ -216,6 +225,7 @@ const (
 	FidGridL2Da           = protocol.FidGridL2Da
 	FidGridL3Da           = protocol.FidGridL3Da
 	FidGridFuseDa         = protocol.FidGridFuseDa
+	FidPvRatedW           = protocol.FidPvRatedW
 	CapStatusCore         = protocol.CapStatusCore
 	CapStatusPhases       = protocol.CapStatusPhases
 	CapStatusDrivers      = protocol.CapStatusDrivers
@@ -231,6 +241,7 @@ const (
 	CapPlanDispatch       = protocol.CapPlanDispatch
 	CapNetWebrtc          = protocol.CapNetWebrtc
 	CapPriceSpot          = protocol.CapPriceSpot
+	CapPriceSummary       = protocol.CapPriceSummary
 	CapApiPassthrough     = protocol.CapApiPassthrough
 	CapCloudLink          = protocol.CapCloudLink
 	CapCloudTun           = protocol.CapCloudTun
@@ -249,6 +260,7 @@ const (
 	ScopeCarsWrite        = protocol.ScopeCarsWrite
 	ScopeSetupWrite       = protocol.ScopeSetupWrite
 	CapDerCar             = protocol.CapDerCar
+	CapCarGoals           = protocol.CapCarGoals
 	ErrBooting            = protocol.ErrBooting
 	ErrUnknownOp          = protocol.ErrUnknownOp
 	ErrCmdExpired         = protocol.ErrCmdExpired

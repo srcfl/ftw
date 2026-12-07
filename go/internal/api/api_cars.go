@@ -22,7 +22,7 @@ type CarEdits interface {
 	UpdateCar(id string, u cars.Update) (protocol.Car, error)
 	Remove(id string) error
 	SetSessionCar(lpID, sessionID, carID string) (protocol.ChargerCar, error)
-	SetGoal(id string, goal *protocol.CarGoal, clear bool, surplusOnly *bool) (protocol.Car, error)
+	SetGoal(id string, edit cars.GoalEdit, surplusOnly *bool) (protocol.Car, error)
 }
 
 // carEdits returns the runtime's edits, or answers 503 as the ops answer
@@ -186,12 +186,12 @@ func (s *Server) handleCarGoalSet(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	goal, clear, surplusOnly, bad := appproto.CarGoalArgs(args)
+	edit, surplusOnly, bad := appproto.CarGoalArgs(args)
 	if bad != "" {
 		writeBadCarArg(w, bad)
 		return
 	}
-	car, err := edits.SetGoal(r.PathValue("id"), goal, clear, surplusOnly)
+	car, err := edits.SetGoal(r.PathValue("id"), edit, surplusOnly)
 	if err != nil {
 		writeCarError(w, protocol.OpCarGoalSet, err)
 		return

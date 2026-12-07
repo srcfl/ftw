@@ -119,7 +119,7 @@ func sendModeUntilSeen(t *testing.T, mb *mqttserver.Server, modes <-chan string)
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		if err := mb.Publish("forty-two-watts/cmd/mode", []byte("self_consumption"), false, 0); err != nil {
+		if err := mb.Publish("ftw/cmd/mode", []byte("self_consumption"), false, 0); err != nil {
 			t.Fatalf("publish: %v", err)
 		}
 		select {

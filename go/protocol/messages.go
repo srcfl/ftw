@@ -28,6 +28,9 @@ const (
 	// MsgNow is a watch's read of the home over the exchange, and the box's
 	// answer to it (ADR 0009). The same type both ways, as tick is.
 	MsgNow = "now"
+	// MsgPriceSummary is the answer to price.summary.get, whose name lives
+	// in contract/registry.yaml as MsgPriceSummaryGet.
+	MsgPriceSummary = "price.summary"
 )
 
 // Operations a client may ask for, from contract/registry.yaml `ops` — the
@@ -532,6 +535,38 @@ type Plan struct {
 	// keep the plan's limits and departure goals. The box sets it again on
 	// every replan and clears it once caution works. An older app ignores it.
 	CautionOff bool `cbor:"cautionOff,omitempty"`
+	// Heat is each heat zone's plan (docs/adr/0012), from the box's last
+	// heat plan. Absent on a box with no heat zones. An older app ignores
+	// it.
+	Heat []PlanHeatZone `cbor:"heat,omitempty"`
+}
+
+// PlanHeatZone is one heat zone's share of the plan: the value the plan
+// holds on the zone's control and the electricity it expects the zone to
+// draw, slot by slot.
+type PlanHeatZone struct {
+	// ID keys the zone. A phone gets the zone's name, which is unique on
+	// the box; an agent gets an opaque id and no name.
+	ID   string `cbor:"id"`
+	Name string `cbor:"name,omitempty"`
+	// Write is set while the box holds the zone's control and writes the
+	// plan to it. Unset, the plan is shadow: what the box would do. Nothing
+	// is sent and the device runs itself, so a client must not show it as
+	// control.
+	Write bool `cbor:"write"`
+	// Strategy says what a value is: "setpoint" is the temperature in °C
+	// the device regulates the zone to, "curve_offset" the steps added to
+	// the device's heat curve. Empty when the zone has no plan.
+	Strategy string `cbor:"strategy,omitempty"`
+	// StartMs is when the first slot starts, wall clock, and SlotMs how
+	// long each slot is. Both are 0 when the zone has no plan.
+	StartMs int64 `cbor:"startMs"`
+	SlotMs  int64 `cbor:"slotMs"`
+	// Values and ElecWh run slot by slot from StartMs and are equally
+	// long. ElecWh is the electricity the plan expects the zone to draw in
+	// the slot. Both are empty when the box could not plan the zone.
+	Values []float64 `cbor:"values"`
+	ElecWh []int64   `cbor:"elecWh"`
 }
 
 // PlanCharger is one charger's share of the plan. Keyed by the charger,
@@ -564,6 +599,22 @@ type PlanCharger struct {
 	// ShortfallWh is how far short of the goal the plan leaves the car, in
 	// battery watt-hours. Absent when the plan has no goal for it.
 	ShortfallWh *int64 `cbor:"shortfallWh,omitempty"`
+	// Slots are the slots of Windows, the slot running now first: what the
+	// plan charges in each. Slots back to back with the same W, GridW and
+	// level are one run. A plan too large for its bucket ends them with its
+	// last plan slot, then cuts their far end, to none if it must, and never
+	// cuts a plan slot for them. Absent when the plan charges nothing, and
+	// from a box that predates them. An older app ignores them.
+	Slots []PlanChargerSlot `cbor:"slots,omitempty"`
+	// CostMinor is what the plan expects the charge in TotalWh to cost, in
+	// the minor units of the plan's prices: import at each slot's price,
+	// and power from the site's own at the export price the site gives up.
+	// Power it would spill or curtail is free. Energy only, never a power
+	// fee. Absent when the plan charges nothing or a price is unknown.
+	CostMinor *int64 `cbor:"costMinor,omitempty"`
+	// SocEstimate is set when the slots carry the car's level: the box's
+	// estimate, counted from the level it has now. Absent without levels.
+	SocEstimate bool `cbor:"socEstimate,omitempty"`
 }
 
 // PlanChargerWindow is one stretch the plan charges on a charger. Wall
@@ -572,6 +623,26 @@ type PlanChargerWindow struct {
 	StartMs int64 `cbor:"startMs"`
 	EndMs   int64 `cbor:"endMs"`
 	Wh      int64 `cbor:"wh"`
+}
+
+// PlanChargerSlot is one slot, or a run of alike slots back to back, in
+// which the plan charges a charger, from the plan the box acts on. Wall
+// clock.
+type PlanChargerSlot struct {
+	// StartMs and DurationMs are the slot's, as in PlanSlot, or the run's:
+	// the slot running now keeps its whole length.
+	StartMs    int64 `cbor:"startMs"`
+	DurationMs int64 `cbor:"durationMs"`
+	// W is the planned power, averaged over the slot. GridW is the part of
+	// it the site buys from the grid: the import the charge adds while the
+	// rest of the plan stays as planned. The rest is the site's own power,
+	// sun or a battery the owner lets cover the car.
+	W     int64 `cbor:"w"`
+	GridW int64 `cbor:"gridW"`
+	// SocPermille is the car's expected level at the end of the slot, in
+	// thousandths. Absent while the box does not know the car's level or
+	// capacity.
+	SocPermille *int64 `cbor:"socPermille,omitempty"`
 }
 
 // --------------------------------------------------------------------------
@@ -621,6 +692,60 @@ type Price struct {
 	// stores a slot and rewrites today and tomorrow every hour, so after a
 	// change older slots keep the rate they were stored with.
 	VATPermille int64 `cbor:"vatPermille"`
+}
+
+// PriceSummaryGet asks for stored prices as one row per day or per month.
+type PriceSummaryGet struct {
+	// FromMs and ToMs are wall clock. The box widens them to whole rows in
+	// its own time zone: the first row holds FromMs and the last holds
+	// ToMs-1.
+	FromMs int64 `cbor:"fromMs"`
+	ToMs   int64 `cbor:"toMs"`
+	// Per is "day" or "month", from the registry's price_summary_per.
+	Per PricePer `cbor:"per"`
+}
+
+// PriceSummary is the answer to PriceSummaryGet.
+type PriceSummary struct {
+	Zone     string `cbor:"zone"`
+	Currency string `cbor:"currency"`
+	// TZ is the IANA zone the rows were cut in: the box's own, as hello_ok
+	// names it.
+	TZ   string            `cbor:"tz"`
+	Per  PricePer          `cbor:"per"`
+	Rows []PriceSummaryRow `cbor:"rows"`
+}
+
+// PriceSummaryRow is one day or one month, every one in the window, oldest
+// first, including those with no prices stored.
+type PriceSummaryRow struct {
+	// StartMs and EndMs bound the day or month: local midnight to local
+	// midnight, so a day is 23, 24 or 25 hours long.
+	StartMs int64 `cbor:"startMs"`
+	EndMs   int64 `cbor:"endMs"`
+	// CoveredMs is how much of the row the stored slots cover. Less than
+	// EndMs-StartMs means part of the row has no prices; 0 means none.
+	// Time, not a slot count, because the market moved from hours to
+	// quarters in 2025 and a box keeps both.
+	CoveredMs int64 `cbor:"coveredMs"`
+	// Spot and Total are absent when CoveredMs is 0.
+	Spot  *PriceStats `cbor:"spot,omitempty"`
+	Total *PriceStats `cbor:"total,omitempty"`
+}
+
+// PriceStats sums up one price series over a row, in the minor units per kWh
+// price.get uses, each rounded once from what the box stores.
+type PriceStats struct {
+	// MeanMinor is the mean over the covered time: each slot counts by its
+	// length.
+	MeanMinor int64 `cbor:"meanMinor"`
+	// MinMinor and MaxMinor are single slots, a quarter or an hour, and
+	// MinStartMs and MaxStartMs are where those slots start. On a tie the
+	// earliest slot wins.
+	MinMinor   int64 `cbor:"minMinor"`
+	MaxMinor   int64 `cbor:"maxMinor"`
+	MinStartMs int64 `cbor:"minStartMs"`
+	MaxStartMs int64 `cbor:"maxStartMs"`
 }
 
 // --------------------------------------------------------------------------

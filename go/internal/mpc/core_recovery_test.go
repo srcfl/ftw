@@ -54,39 +54,35 @@ func TestCoreReservePreparesBatteryForFuturePeaks(t *testing.T) {
 	}
 }
 
+// Only an import peak stops a plan now: both Core planners spill PV past the
+// battery and the export limit (pv_spill_test.go).
 func TestCoreRecoveryKeepsSafePrefixBeforeImpossibleForecast(t *testing.T) {
 	for _, ev := range []bool{false, true} {
-		for _, peak := range []string{"import", "export"} {
-			t.Run(peak+map[bool]string{true: "/ev", false: "/battery"}[ev], func(t *testing.T) {
-				slots, p := recoveryFixture()
-				if !ev {
-					p.Loadpoint = nil
-				} else {
-					p.Loadpoint.TargetSlotIdx = 20 // beyond the shortened plan
-				}
-				if peak == "import" {
-					slots[12].LoadW = 40000
-				} else {
-					slots[12].PVW = -40000
-				}
-				plan, used, err := corePlanWithRecovery(context.Background(), slots, p)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if len(used) != 12 || len(plan.Actions) != 12 || plan.HorizonSlots != 12 {
-					t.Fatalf("lost safe current slots or included the bad slot: used=%d actions=%d horizon=%d", len(used), len(plan.Actions), plan.HorizonSlots)
-				}
-				if err := ValidatePlan(used, p, &plan); err != nil {
-					t.Fatal(err)
-				}
-				if plan.Solver == nil || !plan.Solver.Fallback || !strings.Contains(plan.Solver.FallbackReason, "Plan ends at") {
-					t.Fatalf("shorter plan hidden: %+v", plan.Solver)
-				}
-				if len(plan.LoadpointShortfallWh) != 0 {
-					t.Fatal("a deadline beyond the plan was reported as missed")
-				}
-			})
-		}
+		t.Run(map[bool]string{true: "ev", false: "battery"}[ev], func(t *testing.T) {
+			slots, p := recoveryFixture()
+			if !ev {
+				p.Loadpoint = nil
+			} else {
+				p.Loadpoint.TargetSlotIdx = 20 // beyond the shortened plan
+			}
+			slots[12].LoadW = 40000
+			plan, used, err := corePlanWithRecovery(context.Background(), slots, p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(used) != 12 || len(plan.Actions) != 12 || plan.HorizonSlots != 12 {
+				t.Fatalf("lost safe current slots or included the bad slot: used=%d actions=%d horizon=%d", len(used), len(plan.Actions), plan.HorizonSlots)
+			}
+			if err := ValidatePlan(used, p, &plan); err != nil {
+				t.Fatal(err)
+			}
+			if plan.Solver == nil || !plan.Solver.Fallback || !strings.Contains(plan.Solver.FallbackReason, "Plan ends at") {
+				t.Fatalf("shorter plan hidden: %+v", plan.Solver)
+			}
+			if len(plan.LoadpointShortfallWh) != 0 {
+				t.Fatal("a deadline beyond the plan was reported as missed")
+			}
+		})
 	}
 }
 

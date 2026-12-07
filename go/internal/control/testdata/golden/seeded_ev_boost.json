@@ -4230,14 +4230,12 @@
       "per_driver_targets": [
         {
           "driver": "ferroamp",
-          "target_w": 5000,
-          "clamped": true
+          "target_w": -3097,
+          "clamped": false
         }
       ],
       "clamp_attributions": {
-        "clamped_drivers": [
-          "ferroamp"
-        ],
+        "clamped_drivers": [],
         "all_targets_zero_clamped": false,
         "plan_sign_intent": 1,
         "plan_sign_floor_zeroed": false,
@@ -4255,9 +4253,9 @@
       },
       "site_totals": {
         "battery_current_w": 1941,
-        "battery_target_sum_w": 5000,
+        "battery_target_sum_w": -3097,
         "raw_grid_w": 5098,
-        "projected_grid_w": 8157
+        "projected_grid_w": 60
       }
     },
     {

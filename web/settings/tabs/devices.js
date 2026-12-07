@@ -1050,9 +1050,9 @@
         // the cards are what an operator actually looks at.
         '<select id="driver-catalog-picker" hidden><option value="">Loading catalog…</option></select>' +
         '<div id="driver-catalog-results" class="drv-catalog-results">Loading catalog…</div>' +
-        // New driver types reach the beta channel first. Fetching them is the
-        // owner's move; they join the same list, marked, and nothing else
-        // changes until one is added.
+        // The list already holds every driver in the box's copy of the
+        // signed channel. This asks the channel again now; nothing changes
+        // until a driver is added.
         '<p style="margin:6px 0 0"><button type="button" class="btn-add" id="driver-catalog-more">Look for more drivers</button> ' +
         '<span id="driver-catalog-more-status" class="drv-version-status"></span></p>' +
         '<div class="field-row"><div>' +
@@ -1098,7 +1098,7 @@
         if (mqtt) {
           html += '<fieldset><legend>MQTT</legend>' +
             '<div class="field-row"><div>' +
-            '<label>Host ' + help('IP or hostname of the MQTT broker exposing the device data (e.g. the Ferroamp EnergyHub).') + '</label>' +
+            '<label>Host ' + help('IP or hostname of the MQTT broker: the device itself, or the broker it publishes to.') + '</label>' +
             '<input type="text" data-path="drivers.' + idx + '.capabilities.mqtt.host" value="' + escHtml(mqtt.host) + '">' +
             '</div><div>' +
             '<label>Port</label><input type="number" data-path="drivers.' + idx + '.capabilities.mqtt.port" value="' + (mqtt.port || 1883) + '">' +
@@ -1425,6 +1425,9 @@
         var entry = chosen ? { id: chosen.dataset.id, version: chosen.dataset.version } : null;
         var profiles = configProfilesFor(entry);
         wrap.hidden = profiles.length === 0;
+        // A list refresh with the same driver chosen keeps the chosen profile;
+        // its default carries another Unit ID.
+        var keptProfile = profileSelect.value;
         profileSelect.innerHTML = "";
         profiles.forEach(function (profile) {
           var opt = document.createElement("option");
@@ -1432,11 +1435,16 @@
           opt.textContent = profile.label + " · Unit ID " + profile.unitId;
           profileSelect.appendChild(opt);
         });
+        if (profiles.some(function (profile) { return profile.value === keptProfile; })) {
+          profileSelect.value = keptProfile;
+        }
       }
 
       function populateCatalogPicker(entries, channel) {
         var sel = document.getElementById("driver-catalog-picker");
         if (!sel) return;
+        // Channel drivers can join after the operator has chosen a card.
+        var kept = sel.value;
         sel.innerHTML = "";
         if (entries.length === 0) {
           sel.innerHTML = "<option value=''>(no drivers found)</option>";
@@ -1465,6 +1473,7 @@
           opt.dataset.readOnly = e.read_only ? "true" : "false";
           sel.appendChild(opt);
         });
+        if (kept) sel.value = kept;
         S.catalogEntries = entries;
         renderCatalogCards(entries);
         syncCatalogProfilePicker();
@@ -1761,6 +1770,11 @@
           wrap.hidden = caps.indexOf("apicreds") < 0;
         });
         populateCatalogPicker(entries, "release");
+        // Every driver in the signed channel joins the list without a click.
+        // This reads the box's own copy, which Core refreshes once a day.
+        fetchCatalog("/api/device_repository/catalog").then(function (data) {
+          addChannelEntries(channelEntries(data, "stable"));
+        }).catch(function () {});
       });
 
       // Filtering happens over the catalog already fetched, so typing costs
@@ -1771,10 +1785,9 @@
       });
 
       // The release carries a set of drivers; the signed channel has more.
-      // Fetching them is the owner's move: they join the same list, marked
-      // by where they come from, and nothing changes until one is added.
-      // Versions of a driver already listed are not added here; those are
-      // chosen per device under Versions.
+      // They join the same list, marked by where they come from, and nothing
+      // changes until one is added. Versions of a driver already listed are
+      // not added here; those are chosen per device under Versions.
       function channelEntries(data, channel) {
         return ((data && data.entries) || []).map(function (candidate) {
           var signed = (candidate && candidate.driver) || {};
@@ -1788,6 +1801,21 @@
             repository_id: candidate.repository_id || ""
           });
         });
+      }
+      // Adds the channel drivers the list lacks and returns them.
+      function addChannelEntries(candidates) {
+        var listed = S.catalogEntries || [];
+        var known = {};
+        listed.forEach(function (e) { known[e.id] = true; known[e.filename] = true; });
+        var added = [];
+        candidates.forEach(function (e) {
+          if (!e.id || known[e.id] || known[e.filename]) return;
+          known[e.id] = true;
+          known[e.filename] = true;
+          added.push(e);
+        });
+        if (added.length) populateCatalogPicker(listed.concat(added), "release");
+        return added;
       }
       function fetchCatalog(path) {
         return apiFetch(path).then(function (r) {
@@ -1808,25 +1836,16 @@
           var failed = settled.filter(function (r) { return r.status !== "fulfilled"; });
           if (failed.length === settled.length) throw failed[0].reason;
           var results = settled.map(function (r) { return r.status === "fulfilled" ? r.value : null; });
-          var listed = S.catalogEntries || [];
-          var known = {};
-          listed.forEach(function (e) { known[e.id] = true; known[e.filename] = true; });
-          var added = [];
-          channelEntries(results[0], "stable").concat(channelEntries(results[1], "beta")).forEach(function (e) {
-            if (!e.id || known[e.id] || known[e.filename]) return;
-            known[e.id] = true;
-            known[e.filename] = true;
-            added.push(e);
-          });
-          populateCatalogPicker(listed.concat(added), "release");
+          var added = addChannelEntries(channelEntries(results[0], "stable").concat(channelEntries(results[1], "beta")));
           var beta = added.filter(function (e) { return e.channel === "beta"; }).length;
           var parts = [];
           if (added.length > beta) parts.push((added.length - beta) + " from the driver channel");
           if (beta) parts.push(beta + " in testing, marked beta");
+          // The reason is what lets an owner, or whoever helps them, fix it.
           var note = failed.length ? " " + (results[1] ? "The driver channel" : "The beta channel") +
-            " could not be reached." : "";
+            " failed: " + ((failed[0].reason && failed[0].reason.message) || "no answer") + "." : "";
           if (status) status.textContent = (added.length === 0
-            ? "The release already has every signed driver."
+            ? "The list already has every signed driver."
             : "Added " + parts.join(" and ") + ".") + note;
         }).catch(function (err) {
           if (status) status.textContent = err.message;

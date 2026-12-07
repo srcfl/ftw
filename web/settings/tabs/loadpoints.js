@@ -218,12 +218,15 @@
 
     var port = status.port || 8887;
     var path = status.path || "/";
+    var base = 'ws://' + escHtml(host) + ':' + port + escHtml(path);
     html +=
       '<p style="color:var(--text-dim);font-size:0.8rem;margin:0 0 8px">' +
       'The OCPP server is <b>on</b>. A charger that speaks OCPP needs no driver — set its backend URL to ' +
-      '<code>ws://' + escHtml(host) + ':' + port + escHtml(path) + '&lt;charger-name&gt;</code>' +
+      '<code>' + base + '&lt;charger-name&gt;</code>' +
       (status.port_v201 ? ' (OCPP 2.0.1: port ' + status.port_v201 + ')' : '') +
-      ' and it appears below. The <code>&lt;charger-name&gt;</code> you choose is the id to pick ' +
+      ', with the username and password above. A charger with no password field takes ' +
+      '<code>' + base + '&lt;password&gt;/&lt;charger-name&gt;</code> instead. ' +
+      'Once connected it appears below. The <code>&lt;charger-name&gt;</code> you choose is the id to pick ' +
       'as the charger driver when adding it as a charger binding on this tab. Until a charger entry ' +
       'names it, a charge point is <b>pending</b>: visible here, but FTW ignores its data and never ' +
       'commands it.' +
@@ -398,6 +401,24 @@
     });
   }
 
+  // The choices of a charger's Car select (loadpoints[].car): any car, each
+  // of the box's cars by name, and visitors. A stored id no car has stays
+  // selected as "Removed car", so the saved setting shows; until the cars
+  // have loaded it is a "Saved car".
+  function carChoices(value, cars) {
+    value = value || "";
+    var out = [{ value: "", label: "Any car" }];
+    var known = value === "" || value === "visitors";
+    (cars || []).forEach(function (car) {
+      if (car.id === value) known = true;
+      out.push({ value: car.id, label: car.name || car.id });
+    });
+    if (!known) out.push({ value: value, label: cars ? "Removed car" : "Saved car" });
+    out.push({ value: "visitors", label: "Visitors" });
+    out.forEach(function (o) { o.selected = o.value === value; });
+    return out;
+  }
+
   var chargerSaveQueue = Promise.resolve();
   var chargerSaveText = '';
   var chargerSaveFailed = false;
@@ -542,6 +563,17 @@
 
           '<div class="field-row">' +
           '<div>' +
+          '<label>Car ' + help("FTW names this car here when neither the charger nor the car says which car it is. Visitors: a car here charges as a visitor unless a tag or the car itself says otherwise.") + '</label>' +
+          '<select data-path="' + prefix + '.car" data-lp-car="' + idx + '">' +
+          carChoices(lp.car, S.chargerCars).map(function (o) {
+            return '<option value="' + escHtml(o.value) + '"' + (o.selected ? ' selected' : '') + '>' + escHtml(o.label) + '</option>';
+          }).join('') +
+          '</select>' +
+          '</div>' +
+          '</div>' +
+
+          '<div class="field-row">' +
+          '<div>' +
           '<label>Min power (W) ' + help("Lowest sustained power the charger can deliver. IEC 61851 sets a 6 A floor → 1380 W (1φ) / 4140 W (3φ) at 230 V.") + '</label>' +
           '<input type="number" min="0" step="10" data-path="' + prefix + '.min_charge_w" value="' + (lp.min_charge_w || 0) + '">' +
           '</div>' +
@@ -660,6 +692,27 @@
           refreshTab();
         })
         .catch(function () { /* section keeps its last known state */ });
+
+      // The box's cars, for each charger's Car select. Re-render only when
+      // they changed, and only while this tab shows.
+      apiFetch('/api/cars')
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (data) {
+          if (!data) return;
+          var cars = (data.cars || []).map(function (c) { return { id: c.id, name: c.name }; });
+          var raw = JSON.stringify(cars);
+          if (raw === S._chargerCarsRaw) return;
+          S._chargerCarsRaw = raw;
+          S.chargerCars = cars;
+          if (!document.querySelector('select[data-lp-car]')) return;
+          if (document.getElementById('new-lp-driver')) {
+            refreshTab();
+          } else {
+            ctx.captureCurrentTab();
+            ctx.renderTab('loadpoints');
+          }
+        })
+        .catch(function () { /* the selects keep the saved choice */ });
 
       // Ensure catalog is loaded so evDrivers() resolves capability tags.
       // The Devices tab also primes this; calling again is cheap because
@@ -822,6 +875,7 @@
 
     // Pure helpers exposed for node tests.
     _pure: {
+      carChoices: carChoices,
       evDriverNames: evDriverNames,
       ocppChargerIds: ocppChargerIds,
       ocppStateLabel: ocppStateLabel,

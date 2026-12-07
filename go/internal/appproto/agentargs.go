@@ -164,6 +164,11 @@ func (h *Handler) agentCarID(id string) string {
 	return cloudwire.CarID(h.cfg.AgentKey, id)
 }
 
+// agentHeatZoneID is a heat zone's id as agents see it.
+func (h *Handler) agentHeatZoneID(id string) string {
+	return cloudwire.HeatZoneID(h.cfg.AgentKey, id)
+}
+
 // resolveCar finds the car behind an agent's id.
 func (h *Handler) resolveCar(agentID string) (string, bool) {
 	if h.cfg.Cars == nil {

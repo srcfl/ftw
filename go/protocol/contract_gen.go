@@ -39,6 +39,8 @@ const (
 	FidGridL3Da Fid = 13
 	// FidGridFuseDa — current, unit dA.
 	FidGridFuseDa Fid = 14
+	// FidPvRatedW — power, unit W.
+	FidPvRatedW Fid = 15
 )
 
 // FrozenFieldNames maps a frozen field id to its registry name.
@@ -85,6 +87,7 @@ var FieldNames = map[Fid]string{
 	FidGridL2Da:   "grid_l2_da",
 	FidGridL3Da:   "grid_l3_da",
 	FidGridFuseDa: "grid_fuse_da",
+	FidPvRatedW:   "pv_rated_w",
 }
 
 // FieldUnits maps every field id, frozen or extra, to its unit, empty when it has none.
@@ -103,6 +106,7 @@ var FieldUnits = map[Fid]string{
 	FidGridL2Da:   "dA",
 	FidGridL3Da:   "dA",
 	FidGridFuseDa: "dA",
+	FidPvRatedW:   "W",
 }
 
 // Capabilities are presence, not levels. An app hides what is absent and
@@ -123,6 +127,7 @@ const (
 	CapPlanDispatch    = "plan.dispatch"
 	CapNetWebrtc       = "net.webrtc"
 	CapPriceSpot       = "price.spot"
+	CapPriceSummary    = "price.summary"
 	CapApiPassthrough  = "api.passthrough"
 	CapCloudLink       = "cloud.link"
 	CapCloudTun        = "cloud.tun"
@@ -130,6 +135,7 @@ const (
 	CapAccessAgents    = "access.agents"
 	CapAccessInvites   = "access.invites"
 	CapDerCar          = "der.car"
+	CapCarGoals        = "car.goals"
 )
 
 // AllCapabilities is every capability name the registry defines.
@@ -149,6 +155,7 @@ var AllCapabilities = []string{
 	CapPlanDispatch,
 	CapNetWebrtc,
 	CapPriceSpot,
+	CapPriceSummary,
 	CapApiPassthrough,
 	CapCloudLink,
 	CapCloudTun,
@@ -156,6 +163,7 @@ var AllCapabilities = []string{
 	CapAccessAgents,
 	CapAccessInvites,
 	CapDerCar,
+	CapCarGoals,
 }
 
 // Scopes are an object and a verb. Roles are a projection over these,
@@ -355,6 +363,8 @@ var RegistryAgentArgs = map[string][]AgentArg{
 	},
 }
 
+const MsgPriceSummaryGet = "price.summary.get"
+
 const MsgAPIRead = "api.read"
 
 // RegistryReads maps each read an agent may send to the scope it needs.
@@ -369,6 +379,8 @@ var RegistryReads = map[string]string{
 	"plan.get": "ftw.plan.read",
 	// price.get — Electricity prices.
 	"price.get": "ftw.plan.read",
+	// price.summary.get — Mean and lowest and highest price per day or month.
+	"price.summary.get": "ftw.plan.read",
 	// hist.query — Stored history.
 	"hist.query": "ftw.history.read",
 	// health.get — The health summary.
@@ -537,6 +549,21 @@ var ResolutionRetentionDays = map[Resolution]int{
 	ResN5m: 30,
 }
 
+// PricePer is what price.summary.get groups stored prices by: a day or a
+// month in the box's own time zone.
+type PricePer string
+
+const (
+	PricePerDay   PricePer = "day"
+	PricePerMonth PricePer = "month"
+)
+
+// PricePerMaxRows is the most rows one price.summary answer carries.
+var PricePerMaxRows = map[PricePer]int{
+	PricePerDay:   62,
+	PricePerMonth: 24,
+}
+
 // RegistryModeTiers is the app's copy of this repository's mode tiers.
 // control.ModeCatalog() remains the authority — this exists only so
 // TestRegistryModesMatchCatalog can catch the two drifting apart.
@@ -587,11 +614,12 @@ var CarFields = []string{
 	"energySinceWh",       // Energy delivered to the car since then. Negative when a V2X session took energy out
 	"socEstimate",         // The box counts the level as an estimate
 	"chargeLimitPermille", // The charge limit the car reported with its level
-	"goal",                // What the car should reach and when. Absent when none
+	"goal",                // The goal for the car's next departure and one of goals. Absent when none
 	"goal.targetPermille", // The level to reach
 	"goal.readyByMin",     // Ready time in minutes after midnight in the box's time zone
 	"goal.days",           // ISO weekdays with Monday in bit 0. 0 is once at the next ready time and 127 every day
 	"goal.finishAtLimit",  // Charge on to the car's own limit rather than to targetPermille
+	"goals",               // Every goal of the car with the fields of goal. No weekday is in two and at most one is once. Absent when none
 	"surplusOnly",         // The car charges from surplus PV only wherever it is plugged in
 	"identifiers",         // RFID tags and MAC addresses and eMAIDs that name the car to a charger
 	"sources",             // The vehicle drivers on this box that report the car's level. Each box has its own

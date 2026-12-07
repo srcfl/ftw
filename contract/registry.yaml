@@ -60,12 +60,18 @@ frozen_fields:
 # reports it, and their freshness is the grid meter's. grid_fuse_da is the
 # main fuse per phase from the box's config, sent with the phases as their
 # scale.
+#
+# pv_rated_w is the scale the solar power is read against: the inverters'
+# rated AC power where every solar device reports one, else the panels'
+# rated DC power from the box's config. It is a nameplate, not a reading,
+# and goes only while the box measures solar and knows a rating.
 # ---------------------------------------------------------------------------
 extra_fields:
   11: { name: grid_l1_da, kind: current, unit: dA }
   12: { name: grid_l2_da, kind: current, unit: dA }
   13: { name: grid_l3_da, kind: current, unit: dA }
   14: { name: grid_fuse_da, kind: current, unit: dA }
+  15: { name: pv_rated_w, kind: power, unit: W }
 
 # ---------------------------------------------------------------------------
 # Capabilities. A set of names, not version numbers. Absent means the box does
@@ -89,6 +95,10 @@ capabilities:
   # Electricity prices, when the box has a zone configured and rows stored.
   # Absent means the app draws no price view rather than an empty one.
   - price.spot
+  # The box answers price.summary.get: stored prices as one row per day or
+  # per month. Sent with price.spot. Absent means the app draws no price
+  # history past the window price.get serves.
+  - price.summary
   # The box's own HTTP API, carried over the session. Absent means the app
   # hides every view that needs it and never crashes — the same rule as
   # history.5m. Present does not mean every path is reachable: reads and
@@ -118,6 +128,12 @@ capabilities:
   # srcfl/ftw). The box answers the car ops and session.car.set. Absent
   # means the charger is the car, as before, and the app draws no car list.
   - der.car
+  # A car keeps goals per day: a level and a ready time for each set of
+  # weekdays, and one once goal beside them. car.goal.set and car.add take
+  # goals (docs/cars.md in srcfl/ftw).
+  # Absent means one goal per car: a box without it ignores goals and
+  # answers applied, so the app sends goals only to a box that says this.
+  - car.goals
 
 # ---------------------------------------------------------------------------
 # Scopes. One object axis and a verb: <object>.<read|write|run|hold|request>.
@@ -370,6 +386,17 @@ carrier_states: [webrtc, relay, tunnel, cloud, cache, none]
 cloud_transports: [quic, websocket]
 
 # ---------------------------------------------------------------------------
+# What price.summary.get groups stored prices by: a day or a month in the
+# box's own time zone, the one hello_ok names, so a day is 23, 24 or 25 hours.
+# max_rows is the most rows one answer carries. A window that needs more is
+# refused with E_RANGE_TOO_LARGE. 62 days is a month and the month before it;
+# 24 months is a year and the year before it.
+# ---------------------------------------------------------------------------
+price_summary_per:
+  day: { max_rows: 62 }
+  month: { max_rows: 24 }
+
+# ---------------------------------------------------------------------------
 # History resolutions backed by what the box actually stores.
 # ---------------------------------------------------------------------------
 resolutions:
@@ -410,7 +437,10 @@ agent_args:
     - { name: surplus_only, kind: bool, required: true, label: Charge from solar only }
   # A car's own ops name the car by id, or the car on a charger by
   # charger_id, which is how a visitor's session takes a goal or a level.
-  # target, ready_by_min, days and finish_at_limit together replace the goal.
+  # target, ready_by_min, days and finish_at_limit together are one goal,
+  # which sets exactly the days it names, or the car's once goal for days 0,
+  # and leaves its other goals. An agent sets one goal at a time and never
+  # sends goals.
   car.goal.set:
     - { name: id, kind: car, label: Car }
     - { name: charger_id, kind: loadpoint, label: Charger }
@@ -438,6 +468,7 @@ reads:
   - { msg: cars.get, scope: ftw.live.read, desc: Each car's level and goal }
   - { msg: plan.get, scope: ftw.plan.read, desc: The plan and its reasons }
   - { msg: price.get, scope: ftw.plan.read, desc: Electricity prices }
+  - { msg: price.summary.get, const: MsgPriceSummaryGet, scope: ftw.plan.read, desc: Mean and lowest and highest price per day or month }
   - { msg: hist.query, scope: ftw.history.read, desc: Stored history }
   - { msg: health.get, scope: ftw.health.read, desc: The health summary }
   - { msg: drivers.get, scope: ftw.health.read, desc: Each driver's state }
@@ -477,11 +508,12 @@ car_fields:
   - { name: energySinceWh, kind: energy, unit: Wh, desc: Energy delivered to the car since then. Negative when a V2X session took energy out }
   - { name: socEstimate, kind: bool, unit: null, desc: The box counts the level as an estimate }
   - { name: chargeLimitPermille, kind: ratio, unit: permille, desc: The charge limit the car reported with its level }
-  - { name: goal, kind: object, unit: null, desc: What the car should reach and when. Absent when none }
+  - { name: goal, kind: object, unit: null, desc: The goal for the car's next departure and one of goals. Absent when none }
   - { name: goal.targetPermille, kind: ratio, unit: permille, desc: The level to reach }
   - { name: goal.readyByMin, kind: minutes, unit: min, desc: Ready time in minutes after midnight in the box's time zone }
   - { name: goal.days, kind: mask, unit: null, desc: ISO weekdays with Monday in bit 0. 0 is once at the next ready time and 127 every day }
   - { name: goal.finishAtLimit, kind: bool, unit: null, desc: Charge on to the car's own limit rather than to targetPermille }
+  - { name: goals, kind: object_list, unit: null, desc: Every goal of the car with the fields of goal. No weekday is in two and at most one is once. Absent when none }
   - { name: surplusOnly, kind: bool, unit: null, desc: The car charges from surplus PV only wherever it is plugged in }
   - { name: identifiers, kind: text_list, unit: null, desc: RFID tags and MAC addresses and eMAIDs that name the car to a charger }
   - { name: sources, kind: text_list, unit: null, desc: The vehicle drivers on this box that report the car's level. Each box has its own }

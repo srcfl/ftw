@@ -330,6 +330,7 @@ func (o *ExternalOptimizer) buildRequest(slots []Slot, p Params) externalRequest
 				ChargeEfficiency:    storage.ChargeEfficiency,
 				DischargeEfficiency: storage.DischargeEfficiency,
 				TerminalPriceOreKWh: p.TerminalSoCPrice,
+				CycleCostOreKWh:     p.BatteryWearOreKwh,
 			})
 		}
 	} else if p.CapacityWh > 0 {
@@ -341,6 +342,7 @@ func (o *ExternalOptimizer) buildRequest(slots []Slot, p Params) externalRequest
 			MaxChargeW:      p.MaxChargeW, MaxDischargeW: p.MaxDischargeW,
 			ChargeEfficiency: p.ChargeEfficiency, DischargeEfficiency: p.DischargeEfficiency,
 			TerminalPriceOreKWh: p.TerminalSoCPrice,
+			CycleCostOreKWh:     p.BatteryWearOreKwh,
 		}}
 	}
 	// A departure past the horizon becomes a goal at its last slot, as in Core
@@ -510,7 +512,7 @@ func validatePlan(slots []Slot, p Params, plan *Plan, vehicleRules bool) error {
 		if err := validateAssetMaps(p, a); err != nil {
 			return fmt.Errorf("slot %d: %w", i, err)
 		}
-		values := []float64{a.BatteryW, a.GridW, a.SoC, a.CostOre, a.LoadpointW, a.LoadpointSoC, a.PVLimitW}
+		values := []float64{a.BatteryW, a.GridW, a.SoC, a.CostOre, a.LoadpointW, a.LoadpointSoC, a.PVLimitW, a.PVSpillW}
 		for _, value := range values {
 			if math.IsNaN(value) || math.IsInf(value, 0) {
 				return fmt.Errorf("slot %d contains non-finite output", i)
@@ -630,7 +632,10 @@ func validatePlan(slots []Slot, p Params, plan *Plan, vehicleRules bool) error {
 		if a.PVLimitW < 0 || (!a.PVCurtailActive && a.PVLimitW > 0 && a.PVLimitW > -slot.PVW+2) {
 			return fmt.Errorf("slot %d pv_limit_w %.3f exceeds forecast generation %.3f", i, a.PVLimitW, -slot.PVW)
 		}
-		effectivePVW := slot.PVW
+		if err := validateSpill(slot, p, a, soc, storageEnergy); err != nil {
+			return fmt.Errorf("slot %d %w", i, err)
+		}
+		effectivePVW := slot.PVW + a.PVSpillW
 		if a.PVCurtailActive {
 			// Applied cap, including a true zero. GridW must already
 			// include it; this is the optimizer encoding.
@@ -644,7 +649,7 @@ func validatePlan(slots []Slot, p Params, plan *Plan, vehicleRules bool) error {
 			// leaves GridW on the uncurtailed identity. An optimizer
 			// that applied a positive cap (legacy, no flag) matches
 			// the curtailed identity instead.
-			uncurtailedGridW := loadpoint.GridW(slot.LoadW, slot.PVW, a.BatteryW, totalLoadpointW)
+			uncurtailedGridW := loadpoint.GridW(slot.LoadW, effectivePVW, a.BatteryW, totalLoadpointW)
 			if math.Abs(a.GridW-uncurtailedGridW) > 2 {
 				if a.PVLimitW > 0 {
 					effectivePVW = loadpoint.EffectivePVW(slot.PVW, a.PVLimitW, true)

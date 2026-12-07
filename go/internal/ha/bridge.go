@@ -43,7 +43,24 @@ type CommandCallbacks struct {
 // PlanSource is the minimal interface the bridge needs to read the MPC plan.
 // Pass an adapter wrapping *mpc.Service at construction; nil disables plan sensors.
 type PlanSource interface {
-	LatestActions() []PlanAction
+	LatestPlan() Plan
+}
+
+// Plan is the MPC plan as seen by the HA bridge. The zero Plan has no slots.
+type Plan struct {
+	GeneratedAtMs int64          // when the planner made it; 0 without a plan
+	Baselines     *PlanBaselines // nil when the planner made none
+	Actions       []PlanAction
+}
+
+// PlanBaselines are the plan's counter-factual costs over its horizon, with
+// the names /api/mpc/plan uses. Costs are in öre.
+type PlanBaselines struct {
+	NoBatteryOre       float64 `json:"no_battery_ore"`
+	SelfConsumptionOre float64 `json:"self_consumption_ore"`
+	FlatAvgOre         float64 `json:"flat_avg_ore"`
+	AvgPriceOre        float64 `json:"avg_price_ore"`
+	NetKWh             float64 `json:"net_kwh"`
 }
 
 // EnergySource is the minimal interface for the stored energy totals.
@@ -81,6 +98,10 @@ type PlanAction struct {
 	EMSMode     string  // effective EMS mode the planner chose
 	PVW         float64 // planned PV output (site-sign, ≤ 0)
 	LoadW       float64 // planned load (site-sign, ≥ 0)
+	// The forecasts before any caution the plan applied to PVW and LoadW;
+	// nil when the planner did not record them.
+	ForecastPVW   *float64
+	ForecastLoadW *float64
 }
 
 // Bridge is an instance of the HA MQTT bridge.
@@ -105,7 +126,7 @@ type Bridge struct {
 	// source topology shared by all live views.
 	measurementOptions func() telemetry.ForecastOptions
 
-	topicPrefix string // stable wire ID, e.g. "forty-two-watts"
+	topicPrefix string // state, command and status topics start here: "ftw"
 	discoPrefix string // e.g. "homeassistant"
 	deviceID    string
 	swVersion   string // Core's version, shown on Home Assistant's device page
@@ -220,9 +241,9 @@ func Start(
 		plan:                    plan,
 		energy:                  energy,
 		measurementOptions:      measurementOptions,
-		topicPrefix:             "forty-two-watts",
+		topicPrefix:             "ftw",
 		discoPrefix:             "homeassistant",
-		deviceID:                "forty_two_watts",
+		deviceID:                "forty_two_watts", // kept: HA ties entity IDs and history to it
 		swVersion:               swVersion,
 		announcedMetrics:        make(map[string]struct{}),
 		announcedEVDrivers:      make(map[string]struct{}),
@@ -282,7 +303,7 @@ func (b *Bridge) connectAndStart(cfg *config.HomeAssistant, driverNames []string
 			}
 			return d.Dial("tcp", uri.Host)
 		}).
-		SetClientID("forty-two-watts-ha").
+		SetClientID("ftw-ha").
 		SetAutoReconnect(true).
 		SetConnectRetry(true).
 		SetConnectRetryInterval(10*time.Second).
@@ -293,7 +314,7 @@ func (b *Bridge) connectAndStart(cfg *config.HomeAssistant, driverNames []string
 			slog.Info("HA MQTT connected", "broker", cfg.Broker)
 			// Mark EMS as online before discovery so HA doesn't briefly
 			// show entities as unavailable on the same connect.
-			b.publish(b.availTopic(), []byte("online"), true)
+			b.announceOnline()
 			b.publishDiscovery()
 			b.subscribeCommands()
 		})
@@ -381,6 +402,20 @@ func (b *Bridge) Stop() {
 	}
 	b.teardown()
 	b.stopped = true
+}
+
+// legacyAvailTopic is where FTW announced itself before its topics moved to
+// "ftw/". The broker keeps the last retained "online" there, and no will
+// ever turns it "offline" again.
+const legacyAvailTopic = "forty-two-watts/status"
+
+// announceOnline marks FTW online and clears the stale retained status left
+// under the former prefix, so nothing reads that FTW is live there.
+func (b *Bridge) announceOnline() {
+	b.publish(b.availTopic(), []byte("online"), true)
+	if b.availTopic() != legacyAvailTopic {
+		b.publish(legacyAvailTopic, []byte{}, true)
+	}
 }
 
 // ---- Topic helpers ----
@@ -1353,14 +1388,11 @@ func (b *Bridge) announceVehicleDriver(dev map[string]any, driver string) {
 //   - plan_action: current slot action string (charge/discharge/idle)
 //   - plan_json: current slot plus a compact 24 h schedule, bounded so Home
 //     Assistant's recorder keeps it (#1296)
-//   - plan_schedule_json: the full schedule with every field, own topic
+//   - plan_schedule_json: the whole horizon with every field, own topic
 //   - price_ore: current consumer electricity price (öre/kWh)
 //   - price_json: price attributes (spot_ore, cost_ore, reason, ems_mode)
 func (b *Bridge) publishPlan() {
-	actions := b.plan.LatestActions()
-	now := time.Now()
-
-	snapshot := buildPlanSnapshot(actions, now)
+	snapshot := buildPlanSnapshot(b.plan.LatestPlan(), time.Now())
 	currentAction := snapshot.Action
 	cur := snapshot.Current
 	curPVW, curLoadW := cur.PVW, cur.LoadW
