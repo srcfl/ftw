@@ -1,6 +1,7 @@
 import { plannedEVWatts } from "./ev-plan.js";
 import { fillPlanSoC } from "./plan-soc.js";
 import { planNowWords } from "./control-feedback.js";
+import { offGridActive, offGridView } from "./offgrid.js";
 
 function formatClock(tsMs) {
   const date = new Date(tsMs);
@@ -285,6 +286,18 @@ export function derivePlanBrief({
   fillPlanSoC(plan, socOpts);
   const actions = plan && Array.isArray(plan.actions) ? plan.actions : [];
   const hasBattery = batteryIsPresent(status, actions, plan);
+  const offGrid = offGridView(status);
+  if (offGridActive(status) && offGrid) {
+    return {
+      state: { key: "suspended", label: offGrid.plan, tone: "warn" },
+      next: { action: offGrid.planDetail, time: offGrid.mode },
+      reason: offGrid.text,
+      constraint: "",
+      forecast: { label: offGrid.plan, detail: offGrid.planDetail },
+      soc: batterySocNow(status, hasBattery, offGrid.planDetail),
+      planner: { label: offGrid.plan, detail: offGrid.text },
+    };
+  }
   const plannerMode = String(status.mode || "").startsWith("planner_");
 
   if (!enabled) {

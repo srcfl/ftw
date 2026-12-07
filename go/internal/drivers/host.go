@@ -139,6 +139,14 @@ type HostEnv struct {
 	// ControlBlocked is a live installation gate, including init and poll.
 	// Authentication paths come from this driver's catalog metadata.
 	ControlBlocked func() bool
+	// ActuationHeld refuses host writes while the site is off the grid.
+	// Polls keep reading. The function is the registry's live latch.
+	ActuationHeld func() bool
+	// HeldWrites is true only while this driver runs a command the
+	// off-grid latch admits: a charger hold at 0 W, or a charge the
+	// operator forced on this one charger. The driver's own register write
+	// for that command has to pass allowWrite.
+	HeldWrites     func() bool
 	SetupAuthPaths []string
 
 	// BatteryCapacityWh mirrors the operator's `battery_capacity_wh`
@@ -310,6 +318,9 @@ func (h *HostEnv) allowAuthPost(rawURL string) bool {
 }
 
 func (h *HostEnv) allowWrite(permission string) error {
+	if h.ActuationHeld != nil && h.ActuationHeld() && (h.HeldWrites == nil || !h.HeldWrites()) {
+		return fmt.Errorf("%s: %w", permission, ErrActuationHeld)
+	}
 	if h.ControlBlocked != nil && h.ControlBlocked() {
 		return fmt.Errorf("%s: setup measurement mode blocks device writes", permission)
 	}

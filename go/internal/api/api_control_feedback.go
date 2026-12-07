@@ -498,8 +498,12 @@ func setControlStatus(f *ControlFeedback) {
 		status, severity = "not_controlled", "warning"
 	case "off_grid":
 		// The inverter's own backup logic runs the house; the grid state
-		// itself carries the warning (site:grid).
+		// itself carries the warning (site:grid). FTW writes nothing but
+		// the chargers' 0 W hold.
 		status = "not_controlled"
+	case "off_grid_forced":
+		// The operator forced this charger to charge off the grid.
+		status = "following"
 	}
 	if status == "following" && (f.VerificationTier == nil || *f.VerificationTier < 1) {
 		status = "waiting"
@@ -807,6 +811,10 @@ func classifyControlFeedback(f *ControlFeedback, cmd telemetry.CommandEvidence, 
 	}
 	if f.Response != "device_reported" && f.Response != "site_confirmed" || cmd.PowerMatchSince.IsZero() || cmd.LastObservation.Sub(cmd.PowerMatchSince) < 10*time.Second {
 		set("waiting", "waiting_response", "info")
+		return
+	}
+	if coreReason == "off_grid_forced" {
+		set("following", coreReason, "info")
 		return
 	}
 	set("following", "power_observed", "info")

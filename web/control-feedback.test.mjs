@@ -315,3 +315,16 @@ test('stale pilot calls for current evidence without attributing the limit', () 
   assert.equal(status.title, 'Waiting for current pilot data');
   assert.match(status.text, /Waiting for a fresh pilot reading/);
 });
+
+test('off the grid: one reason, the chargers at 0 W, and a forced charge named', () => {
+  const battery = controlStatus(row({status: 'not_controlled', reason: 'off_grid', severity: 'info'}));
+  assert.equal(battery.title, 'Off the grid');
+  assert.match(battery.text, /sends the battery nothing until the grid is back/);
+  const charger = controlStatus(row({kind: 'ev', status: 'not_controlled', reason: 'off_grid', severity: 'info', sent_w: 0, actual_w: 0}));
+  assert.match(charger.text, /holds the charger at 0 W/);
+  const forced = controlStatus(row({kind: 'ev', status: 'following', reason: 'off_grid_forced', severity: 'info', sent_w: 6900, actual_w: 6900}));
+  assert.equal(forced.title, 'Charging off the grid');
+  assert.match(forced.text, /^Charging 6\.9 kW off the grid on your request\./);
+  const src = readFileSync(new URL('./control-feedback.js', import.meta.url), 'utf8');
+  assert.equal(src.match(/case 'off_grid':/g).length, 1, 'one sentence for off_grid');
+});

@@ -221,6 +221,15 @@ type Deps struct {
 	// GridState is the site's grid state the control tick observes from the
 	// inverters (package gridstate). Nil reports unknown.
 	GridState *gridstate.Tracker
+	// OffGridHeld reports the off-grid actuation latch. True means FTW
+	// sends no device writes but the chargers' 0 W hold and a charge the
+	// operator forced, including through config reload and an unknown grid
+	// reading. Nil means the latch is not wired.
+	OffGridHeld func() bool
+	// OffGridForce holds the one-off forced charges (force_off_grid on the
+	// EV and V2X commands). Production wires the driver registry. Nil
+	// refuses every force.
+	OffGridForce OffGridForcer
 
 	// SiteDispatchBlocked evaluates the control tick's pre-dispatch
 	// freshness gate now and returns why physical dispatch is inhibited, or
@@ -950,10 +959,15 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	evW := s.deps.Tel.SumOnlineEVW()
 	v2xW := s.deps.Tel.SumOnlineV2XW()
 
-	// Weighted average SoC by capacity
+	// Weighted average SoC by capacity. A device fault means the inverter
+	// cannot take a setpoint; the pack's SoC is still a measurement.
+	// statusDriverOnline is the control predicate (IsOnline) and is the
+	// wrong one here: a FoxESS island reports register 39067 = 0x0980,
+	// IsOnline becomes false, and this average collapsed to 0. Watchdog-
+	// offline readings stay out, so a dead driver cannot hold a stale SoC.
 	var totalCap, weightedSoC float64
 	for _, b := range s.deps.Tel.ReadingsByType(telemetry.DerBattery) {
-		if !statusDriverOnline(s.deps.Tel, b.Driver) {
+		if !statusDriverTelemetryUsable(s.deps.Tel, b.Driver) {
 			continue
 		}
 		cap, ok := caps[b.Driver]
@@ -1232,6 +1246,10 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		// The inverter stream is a battery or hybrid's AC stage. It sits
 		// beside the driver's readings and is never added to them. Shown
 		// only while the driver is live, with when it was read.
+		if metrics := s.deps.Tel.LatestMetricsByDriver(name); len(metrics) > 0 {
+			sort.Slice(metrics, func(i, j int) bool { return metrics[i].Name < metrics[j].Name })
+			d["metrics"] = metrics
+		}
 		if inv, ok := s.deps.Tel.LiveInverter(name); ok {
 			d["inverter_updated_at_ms"] = inv.UpdatedAt.UnixMilli()
 			if inv.W != nil {
@@ -1410,6 +1428,27 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	resp["pv_surplus_absorb_soc_cap"] = ctrl.PVSurplusAbsorbSoCCap
 	// On grid, islanded or unknown, from the inverters' own status (#2125).
 	resp["grid_state"] = s.deps.GridState.Status()
+	// control_held is why FTW is not actuating. It stays off_grid while the
+	// grid reading is unknown, including across a config reload, so the app
+	// does not treat that gap as permission to control.
+	// control_authority is who is steering the site. mode stays the saved
+	// strategy (planner_arbitrage and the rest) and is not live authority:
+	// a client that shows the mode as "in control" while this is "inverter"
+	// is wrong. control_suspended_reason names why, when it is not ftw.
+	// off_grid_forced lists the chargers and V2X drivers the operator
+	// forced to charge; it does not hand control back to FTW.
+	if s.deps.OffGridHeld != nil && s.deps.OffGridHeld() {
+		resp["control_authority"] = "inverter"
+		resp["control_suspended_reason"] = "off_grid"
+		resp["control_held"] = "off_grid"
+		forced := []string{}
+		if s.deps.OffGridForce != nil {
+			forced = append(forced, s.deps.OffGridForce.OffGridForcedDrivers()...)
+		}
+		resp["off_grid_forced"] = forced
+	} else {
+		resp["control_authority"] = "ftw"
+	}
 	if priceNote != "" {
 		resp["price_area_note"] = priceNote
 	}
@@ -3573,6 +3612,9 @@ func (s *Server) handleEVCommand(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Action string `json:"action"`
 		Driver string `json:"driver"`
+		// ForceOffGrid starts or resumes this one charger while the site
+		// is off the grid (offGridForce). Ignored on grid.
+		ForceOffGrid bool `json:"force_off_grid"`
 	}
 	if err := readJSON(r, &req); err != nil {
 		writeJSON(w, 400, map[string]string{"error": "invalid request"})
@@ -3627,11 +3669,31 @@ func (s *Server) handleEVCommand(w http.ResponseWriter, r *http.Request) {
 	// driver-targeted actions (ev_set_current) skip the hold path —
 	// dispatch uses ev_set_current internally and a sticky hold there
 	// would defeat the whole control loop.
+	forced := false
+	if s.offGridHeld() {
+		var ok bool
+		if forced, ok = s.offGridEVForce(w, driverName, req.Action, req.ForceOffGrid); !ok {
+			return
+		}
+	}
 	if req.Action == "ev_start" || req.Action == "ev_resume" || req.Action == "ev_pause" {
 		applyManualEVHold(s.deps, driverName, req.Action)
 	}
+	if forced {
+		if err := s.deps.OffGridForce.ForceOffGrid(driverName); err != nil {
+			writeOffGridConflict(w, err.Error())
+			return
+		}
+		slog.Warn("off-grid: operator forced a charge; the inverter's island output limit is unknown to FTW",
+			"driver", driverName, "action", req.Action)
+	}
 	payload, _ := json.Marshal(map[string]any{"action": req.Action})
-	if err := s.sendEV(r.Context(), driverName, payload); err != nil {
+	err := s.sendEV(r.Context(), driverName, payload)
+	if req.Action == "ev_pause" && s.deps.OffGridForce != nil || forced && err != nil {
+		// Pause ends a forced charge: back to the 0 W hold.
+		s.deps.OffGridForce.EndOffGridForce(driverName)
+	}
+	if err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
 	}
@@ -3639,6 +3701,10 @@ func (s *Server) handleEVCommand(w http.ResponseWriter, r *http.Request) {
 		if !s.waitForLoadpointSave(w, r) {
 			return
 		}
+	}
+	if forced {
+		writeJSON(w, 200, map[string]string{"status": "ok", "reason": "off_grid_forced"})
+		return
 	}
 	writeJSON(w, 200, map[string]string{"status": "ok"})
 }
@@ -3882,6 +3948,9 @@ func (s *Server) handleV2XCommand(w http.ResponseWriter, r *http.Request) {
 		Action string  `json:"action"`
 		Driver string  `json:"driver"`
 		PowerW float64 `json:"power_w"`
+		// ForceOffGrid lets this one V2X driver charge the car while the
+		// site is off the grid (offGridForce). Ignored on grid.
+		ForceOffGrid bool `json:"force_off_grid"`
 	}
 	if err := readJSON(r, &req); err != nil {
 		writeJSON(w, 400, map[string]string{"error": "invalid request"})
@@ -3930,11 +3999,27 @@ func (s *Server) handleV2XCommand(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 409, map[string]string{"error": "v2x driver is not reporting live telemetry"})
 		return
 	}
-	// Stale site-meter data stops dispatch. This setpoint bypasses the tick,
-	// which defaults every driver once on entering the stale state, so a
-	// setpoint accepted afterwards would hold while Core cannot see the site.
-	// A stop (0 W) is a standdown and stays allowed.
-	if action == "v2x_set_power" && powerW != 0 {
+	// Off-grid refuses every V2X write, including a 0 W stop, unless the
+	// operator forces a charge (or its stop) on this driver. A stale meter
+	// still allows that stop. This setpoint bypasses the tick, which
+	// defaults every driver once on entering the stale state, so a setpoint
+	// accepted afterwards would hold while Core cannot see the site.
+	forced := false
+	if s.offGridHeld() {
+		if !s.offGridV2XForce(w, driverName, action, powerW, req.ForceOffGrid) {
+			return
+		}
+		forced = true
+		if err := s.deps.OffGridForce.ForceOffGrid(driverName); err != nil {
+			writeOffGridConflict(w, err.Error())
+			return
+		}
+		if powerW > 0 {
+			slog.Warn("off-grid: operator forced a V2X charge; the inverter's island output limit is unknown to FTW",
+				"driver", driverName, "power_w", powerW)
+		}
+	}
+	if action == "v2x_set_power" && powerW != 0 && !forced {
 		reason := "site dispatch gate unavailable"
 		if s.deps.SiteDispatchBlocked != nil {
 			reason = s.deps.SiteDispatchBlocked()
@@ -3945,8 +4030,17 @@ func (s *Server) handleV2XCommand(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	payload, _ := json.Marshal(map[string]any{"action": action, "power_w": powerW})
-	if err := s.deps.Registry.Send(r.Context(), driverName, payload); err != nil {
+	err = s.deps.Registry.Send(r.Context(), driverName, payload)
+	if forced && (err != nil || powerW == 0) {
+		// A stop, or a charge that did not start, leaves the 0 W rule.
+		s.deps.OffGridForce.EndOffGridForce(driverName)
+	}
+	if err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
+		return
+	}
+	if forced && powerW > 0 {
+		writeJSON(w, 200, map[string]any{"status": "ok", "driver": driverName, "power_w": powerW, "reason": "off_grid_forced"})
 		return
 	}
 	writeJSON(w, 200, map[string]any{"status": "ok", "driver": driverName, "power_w": powerW})

@@ -47,6 +47,10 @@ type ManualStatus struct {
 	// While it holds the start, the hold stays ManualAccepted for up to
 	// LoadBalancerRaiseWait before it is ManualNotDrawing.
 	LoadBalancerA *float64 `json:"load_balancer_a,omitempty"`
+	// OffGridForced is true while the site is off the grid and this hold
+	// runs because the operator forced it (force_off_grid). Every other
+	// charger is held at 0 W.
+	OffGridForced bool `json:"off_grid_forced,omitempty"`
 }
 
 const (
@@ -155,8 +159,11 @@ func ManualStatusFrom(h ManualHold, held bool, st State, ch ChargerReading, now 
 	// the hold branch; before that the snapshot still carries the previous
 	// automatic order, which says nothing about this hold.
 	clamp := st.CommandedKnown && holdClampReason(st.CommandedReason)
+	// A forced off-grid charge is the hold itself, under its own name.
+	forced := st.CommandedKnown && st.CommandedReason == "off_grid_forced"
+	m.OffGridForced = forced
 	ordered := h.PowerW
-	if st.CommandedKnown && (st.CommandedReason == "manual_hold" || clamp) {
+	if st.CommandedKnown && (st.CommandedReason == "manual_hold" || forced || clamp) {
 		ordered = st.CommandedW
 	}
 	m.CommandedW = ordered
@@ -169,7 +176,7 @@ func ManualStatusFrom(h ManualHold, held bool, st State, ch ChargerReading, now 
 	if !h.StartedAt.IsZero() {
 		m.StartedAtMs = h.StartedAt.UnixMilli()
 	}
-	if st.CommandedSinceMs > 0 && (st.CommandedReason == "manual_hold" || clamp) {
+	if st.CommandedSinceMs > 0 && (st.CommandedReason == "manual_hold" || forced || clamp) {
 		if t := time.UnixMilli(st.CommandedSinceMs); t.After(since) {
 			since = t
 		}

@@ -145,6 +145,13 @@ func (s *Server) handleDriverControl(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) writeControlSendError(w http.ResponseWriter, name string, err error) {
+	if errors.Is(err, drivers.ErrActuationHeld) {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":  err.Error(),
+			"reason": "off_grid",
+		})
+		return
+	}
 	if errors.Is(err, drivers.ErrObserveOnly) {
 		writeJSON(w, http.StatusForbidden, map[string]any{
 			"error":        err.Error(),

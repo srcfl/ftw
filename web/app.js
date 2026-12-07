@@ -540,6 +540,8 @@
 
   // ---- Render ----
   function render(data) {
+    var offGrid = window.ftwOffGridView ? window.ftwOffGridView(data) : null;
+    updateOffGridBanner(offGrid);
     var batteryTargetsByDriver = {};
     var totalBatteryTargetW = 0;
     var hasBatteryTarget = false;
@@ -667,11 +669,14 @@
       if (pvDir) pvDir.textContent = "generating";
     }
 
-    // Load
-    loadW.textContent = formatW(data.load_w);
+    // Load. Off-grid the grid meter reads 0 W; the inverter's house_load_w
+    // is the house. The banner carries the same number.
+    var shownLoadW = offGrid && offGrid.houseLoadW != null ? offGrid.houseLoadW : data.load_w;
+    loadW.textContent = formatW(shownLoadW);
     var loadDir = document.getElementById("load-dir");
     if (loadDir) {
-      loadDir.textContent = data.load_w == null || !isFinite(data.load_w) ? "no data"
+      loadDir.textContent = shownLoadW == null || !isFinite(shownLoadW) ? "no data"
+        : offGrid && offGrid.houseLoadW != null ? "house"
         : data.load_quality === "estimated" ? "estimated" : "using now";
     }
 
@@ -740,7 +745,7 @@
     var socStat = batConfigured && !batLive ? null : data.bat_soc;
     updateLiveStat("grid", data.grid_w, signClass("grid", data.grid_w));
     updateLiveStat("pv", pvStat, pvStat == null ? "is-neutral" : "is-export");
-    updateLiveStat("load", data.load_w, "is-neutral");
+    updateLiveStat("load", offGrid && offGrid.houseLoadW != null ? offGrid.houseLoadW : data.load_w, "is-neutral");
     updateLiveStat("bat", batStat, batStat == null ? "is-neutral" : signClass("bat", batStat));
     updateLiveSocStat(socStat);
 
@@ -768,7 +773,8 @@
     });
     revealManualModes(activeMode);
     // When planner is driving, grey out the grid-target slider and show a hint.
-    var plannerActive = (data.mode || "").indexOf("planner_") === 0;
+    var plannerActive = !offGrid && (data.mode || "").indexOf("planner_") === 0;
+    document.body.classList.toggle("is-offgrid", !!offGrid);
     // "Use the plan" belongs to plan.js, which also knows whether the
     // planner runs.
     var gridSlider = document.getElementById("grid-target-slider");
@@ -776,7 +782,11 @@
     var gridHint = document.getElementById("grid-target-hint");
     if (gridSlider) gridSlider.disabled = plannerActive;
     if (gridSend) gridSend.disabled = plannerActive;
-    if (gridHint) {
+    if (offGrid && gridHint) {
+      gridHint.textContent = offGrid.mode + ". " + offGrid.text;
+      gridHint.classList.add("card-hint-warn");
+      gridHint.style.display = "block";
+    } else if (gridHint) {
       // Always show the hint inside the modal — when planner is
       // driving, the hint *is* the explanation for the disabled
       // control, so it takes a brighter style (card-hint-active);
@@ -785,8 +795,11 @@
       gridHint.style.display = "block";
       gridHint.classList.toggle("card-hint-active", plannerActive);
     }
-    // Plan-stale banner
-    if (data.plan_stale && plannerActive && gridHint) {
+    // Plan-stale banner. Off-grid already named the pause above.
+    if (offGrid) {
+      if (gridSlider) gridSlider.disabled = true;
+      if (gridSend) gridSend.disabled = true;
+    } else if (data.plan_stale && plannerActive && gridHint) {
       gridHint.textContent = "⚠ Plan stale — falling back to self_consumption.";
       gridHint.classList.add("card-hint-warn");
     } else if (gridHint) {
@@ -2370,6 +2383,30 @@
   // Heal events are set once at boot and never change, so a session-scoped
   // dismissal (keyed on the event) hides it without losing a fresh alert
   // after a later restart.
+  function updateOffGridBanner(view) {
+    var el = document.getElementById("offgrid-banner");
+    if (!el) return;
+    if (!view) {
+      el.hidden = true;
+      return;
+    }
+    el.hidden = false;
+    var kicker = document.getElementById("offgrid-banner-kicker");
+    var text = document.getElementById("offgrid-banner-text");
+    var list = document.getElementById("offgrid-banner-lines");
+    if (kicker) kicker.textContent = view.title || "Off the grid";
+    if (text) text.textContent = view.text || "";
+    if (list) {
+      var lines = window.ftwOffGridLines ? window.ftwOffGridLines(view) : [];
+      list.textContent = "";
+      lines.slice(1).forEach(function (line) {
+        var li = document.createElement("li");
+        li.textContent = line;
+        list.appendChild(li);
+      });
+    }
+  }
+
   function updateStorageBanner(storage) {
     var existing = document.getElementById("storage-banner");
     var bad = !!storage && (
@@ -2867,6 +2904,13 @@
     return Math.round(m / 60) + " h";
   }
 
+  // offGridForcedText says why a charger runs while the house is off the
+  // grid, in the banner's language (offgrid.js).
+  function offGridForcedText() {
+    var copy = window.ftwOffGridCopy && window.ftwOffGridLanguage ? window.ftwOffGridCopy(window.ftwOffGridLanguage()) : null;
+    return copy ? copy.forcedCharge : "Charging off the grid on your request.";
+  }
+
   // manualStatusText is the one sentence the Manual tab and the plan strip
   // show while an operator hold runs. It follows the charger, not the
   // request: sent, taken by the charger, charging, not drawing, stalled or
@@ -2888,6 +2932,9 @@
     var end = lp.manual_release_soc > 0
       ? " Returns to the plan at the estimated " + Math.round(lp.manual_release_soc * 100) + " % target."
       : " Continues until the car stops drawing, you return to the plan, or unplug.";
+    // Off the grid the operator forced this charge (force_off_grid); the
+    // rest of the house stays on the inverter's backup.
+    if (m.off_grid_forced) end = " " + offGridForcedText() + end;
     switch (m.state) {
       case "pausing":
         return "Pause requested. " + ((lp.current_power_w || 0) >= 100 ? formatW(lp.current_power_w) + " is still flowing. " : "") + "Waiting for the charger to stop.";
@@ -3015,6 +3062,9 @@
       tone = "var(--text)";
     } else if (lp.commanded_known && !lp.commanded_w && lp.commanded_reason === "off_grid") {
       text = "Paused: the house is off the grid — charging resumes when the grid is back.";
+      tone = "var(--text)";
+    } else if (lp.commanded_known && lp.commanded_reason === "off_grid_forced") {
+      text = offGridForcedText();
       tone = "var(--text)";
     } else if (lp.plan_pending) {
       text = "Updating the charging plan…";
