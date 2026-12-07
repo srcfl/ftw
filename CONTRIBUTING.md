@@ -12,6 +12,29 @@ PR description or relevant maintained docs. Mark proposals as proposed;
 keep agent scratch notes and task breakdowns out of the repository. Concrete
 fixes can include code and tests. No proposal promises a delivery date.
 
+## Contributor License Agreement
+
+Before your first pull request is merged, read the
+[Contributor License Agreement](CLA.md) and sign it by posting this comment on
+the pull request:
+
+    I have read CLA.md and I sign it.
+
+That comment is your signature. You sign once, for this repository and the
+other Sourceful repositories that use the agreement, such as
+[`srcfl/device-drivers`](https://github.com/srcfl/device-drivers). You keep your copyright. The agreement also
+lets Sourceful offer FTW on other terms, for example to a partner, and
+Sourceful promises to keep your contribution available under an open source
+license. Sourceful's own staff need not sign.
+
+If you contributed before the agreement, post the same comment on one of your
+own pull requests here, merged or not. Your signature then covers those
+contributions too.
+
+The agreement replaces the Developer Certificate of Origin sign-off that this
+repository asked for until December 2026. Commits no longer need a
+`Signed-off-by` line.
+
 ## Agentic first
 
 People and agents should be able to assess and continue the work from its
@@ -47,29 +70,6 @@ licenses and attributions. See [LICENSING.md](LICENSING.md).
 Separately licensed paths use their own terms for contributions. In
 `contract/` and `go/protocol/`, contributions use Apache-2.0 as their LICENSE
 files state, including future changes. The rest of Core keeps the terms above.
-
-## Contributor License Agreement
-
-Before your first pull request is merged, read and sign the
-[Contributor License Agreement](CLA.md) by posting this comment on it:
-
-    I have read CLA.md and I sign it.
-
-You sign once, for this repository and the other Sourceful repositories that
-use the agreement, such as
-[`srcfl/device-drivers`](https://github.com/srcfl/device-drivers). You keep
-your copyright. The agreement also lets Sourceful offer FTW on other terms,
-for example to a partner, and Sourceful promises to keep your contribution
-available under an open source license. The `CLA` status on the pull request
-says whether it has your signature. Sourceful's own staff need none.
-
-If you contributed before the agreement, post the same comment on one of your
-own pull requests here, merged or not. Your signature then covers those
-contributions too.
-
-The agreement replaces the Developer Certificate of Origin sign-off that this
-repository asked for until December 2026. Commits no longer need a
-`Signed-off-by` line.
 
 ## Report a need or bug
 
