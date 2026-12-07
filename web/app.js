@@ -1758,7 +1758,7 @@
   }
 
   // v2xCommand sends force_off_grid only when the operator confirmed a
-  // forced charge off the grid (v2xForceConfirmed).
+  // forced charge off the grid (offGridForceConfirmed).
   function v2xCommand(driver, powerW, forceOffGrid) {
     var body = {
       action: powerW === 0 ? "v2x_stop" : "v2x_set_power",
@@ -1799,8 +1799,9 @@
     return w == null ? "—" : formatW(w);
   }
 
-  // v2xForceConfirmed asks before a V2X charge is forced off the grid.
-  function v2xForceConfirmed(name, power) {
+  // offGridForceConfirmed asks before a charge is forced off the grid (the
+  // V2X panel and the EV Charge now button). The text lives in offgrid.js.
+  function offGridForceConfirmed(name, power) {
     var text = window.ftwOffGridForceConfirm ? window.ftwOffGridForceConfirm(name, power) : "";
     return !!text && window.confirm(text);
   }
@@ -1862,7 +1863,7 @@
         // spelled out. Cancel sends nothing.
         var forceOffGrid = false;
         if (v2xAction === "charge" && powerW > 0 && document.body.classList.contains("is-offgrid")) {
-          if (!v2xForceConfirmed(v2xName, formatW(powerW))) return;
+          if (!offGridForceConfirmed(v2xName, formatW(powerW))) return;
           forceOffGrid = true;
         }
 
@@ -3862,6 +3863,41 @@
       });
     }
 
+    // forcedStart starts a charge off the grid once the operator confirmed
+    // it. It goes through /api/ev/command with force_off_grid, the one
+    // path that forces a charge; Pause, Return to plan and the slider keep
+    // using manual_hold, and the force ends with the hold.
+    function forcedStart() {
+      if (busy) return;
+      var a = parseInt(slider.value, 10) || minA;
+      if (!offGridForceConfirmed(lp.driver_name || lp.id, a + " A · " + (orderW(a) / 1000).toFixed(1) + " kW")) return;
+      busy = true;
+      slider.disabled = true;
+      stopBtn.disabled = true;
+      startBtn.disabled = true;
+      pauseBtn.disabled = true;
+      status.textContent = "Asking FTW for a forced charge…";
+      evWrite("/api/ev/command", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "ev_start", driver: lp.driver_name, force_off_grid: true }),
+      }).then(failOn).then(function () {
+        busy = false;
+        slider.disabled = false;
+        status.textContent = "FTW received the forced charge. Waiting for the charger…";
+        holdLineUntil = Date.now() + 6000;
+        refreshEvModalAfterWrite();
+      }).catch(function (e) {
+        busy = false;
+        slider.disabled = false;
+        startBtn.disabled = false;
+        stopBtn.disabled = !lastLp.manual_active;
+        pauseBtn.disabled = false;
+        status.textContent = "Request not confirmed: " + ((e && e.message) || "try again") + ".";
+        holdLineUntil = Infinity;
+      });
+    }
+
     function requestCharge(pause) {
       pause = pause === true;
       if (busy) return;
@@ -3898,7 +3934,12 @@
         holdLineUntil = Infinity;
       });
     }
-    startBtn.addEventListener("click", function () { requestCharge(false); });
+    // Off the grid Charge now is a forced charge: ask first. Elsewhere it is
+    // the ordinary manual hold.
+    startBtn.addEventListener("click", function () {
+      if (document.body && document.body.classList.contains("is-offgrid")) { forcedStart(); return; }
+      requestCharge(false);
+    });
     pauseBtn.addEventListener("click", function () { requestCharge(true); });
     slider.addEventListener("change", function () {
       if (lastLp.manual_active) requestCharge();
