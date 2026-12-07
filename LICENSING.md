@@ -28,12 +28,9 @@ These paragraphs explain the license; LICENSE contains the binding terms.
 
 Sourceful Labs AB may offer separate commercial terms for rights it controls.
 Such a contract must identify the software and rights covered. It does not
-replace third-party licenses or change earlier grants. Contributors sign the
-[Contributor License Agreement](CLA.md), which lets Sourceful offer their
-contributions on such terms too and promises to keep them available under an
-open source license. A contribution made with only the earlier DCO sign-off is
-covered once its author signs; until then Sourceful offers it under the AGPL
-alone.
+replace third-party licenses or change earlier grants. Those rights cover
+Sourceful's own code. An outside contribution comes under the license of the
+files it changes, and Sourceful offers it under that license alone.
 
 ## Energyplan
 
