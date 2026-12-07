@@ -1757,15 +1757,19 @@
     });
   }
 
-  function v2xCommand(driver, powerW) {
+  // v2xCommand sends force_off_grid only when the operator confirmed a
+  // forced charge off the grid (v2xForceConfirmed).
+  function v2xCommand(driver, powerW, forceOffGrid) {
+    var body = {
+      action: powerW === 0 ? "v2x_stop" : "v2x_set_power",
+      driver: driver,
+      power_w: powerW,
+    };
+    if (forceOffGrid) body.force_off_grid = true;
     return apiFetch("/api/v2x/command", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action: powerW === 0 ? "v2x_stop" : "v2x_set_power",
-        driver: driver,
-        power_w: powerW,
-      }),
+      body: JSON.stringify(body),
     }).then(function (res) {
       if (!res.ok) {
         return parseResponseError(res).then(function (msg) { throw new Error(msg); });
@@ -1793,6 +1797,12 @@
 
   function formatOptionalW(w) {
     return w == null ? "—" : formatW(w);
+  }
+
+  // v2xForceConfirmed asks before a V2X charge is forced off the grid.
+  function v2xForceConfirmed(name, power) {
+    var text = window.ftwOffGridForceConfirm ? window.ftwOffGridForceConfirm(name, power) : "";
+    return !!text && window.confirm(text);
   }
 
   // ---------------------------------------------------------------------
@@ -1848,13 +1858,20 @@
         if (v2xAction === "discharge" && powerW < 0) {
           if (!window.confirm("Discharge " + v2xName + " at " + formatW(powerW) + "?")) return;
         }
+        // Off the grid a charge is a forced charge: ask first, with the warning
+        // spelled out. Cancel sends nothing.
+        var forceOffGrid = false;
+        if (v2xAction === "charge" && powerW > 0 && document.body.classList.contains("is-offgrid")) {
+          if (!v2xForceConfirmed(v2xName, formatW(powerW))) return;
+          forceOffGrid = true;
+        }
 
         v2xBtn.disabled = true;
         if (status) {
           status.className = "v2x-command-status";
           status.textContent = "Sending " + formatW(powerW) + "…";
         }
-        v2xCommand(v2xName, powerW)
+        v2xCommand(v2xName, powerW, forceOffGrid)
           .then(function () {
             if (status) {
               status.className = "v2x-command-status ok";

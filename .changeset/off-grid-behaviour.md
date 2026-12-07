@@ -18,7 +18,9 @@ To charge a car anyway, send `force_off_grid: true` with Start or Resume on
 one charger then charges, within the main fuse and import limits and without
 a phase change, until its session ends or the grid is back; a restart or the
 next outage starts at 0 W again. FTW does not know how much power the
-inverter can give off grid, so the risk is yours. `/api/status` shows
+inverter can give off grid, so the risk is yours. Before it forces a V2X charge
+the dashboard asks for confirmation with that warning; cancel sends nothing. A forced command's
+response carries a `warning` field and FTW logs a warning line. `/api/status` shows
 `control_authority: inverter`, the plan as suspended, the forced chargers in
 `off_grid_forced`, and the battery level and backup load the inverter
 reports. The dashboard shows an off-grid banner in English and Swedish. A

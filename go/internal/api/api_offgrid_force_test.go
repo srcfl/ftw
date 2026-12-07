@@ -1,9 +1,11 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -255,22 +257,33 @@ end
 		return v, ok
 	}
 
-	if code, body := send(`{"action":"v2x_set_power","driver":"dc2","power_w":3000}`); code != http.StatusConflict || !strings.Contains(body, `"off_grid"`) {
+	logs := captureLogs(t)
+	if code, body := send(`{"action":"v2x_set_power","driver":"dc2","power_w":3000}`); code != http.StatusConflict || !strings.Contains(body, `"off_grid"`) || strings.Contains(body, "warning") {
 		t.Fatalf("without flag = %d %s", code, body)
 	}
-	if code, body := send(`{"action":"v2x_set_power","driver":"dc2","power_w":-3000,"force_off_grid":true}`); code != http.StatusConflict {
+	if code, body := send(`{"action":"v2x_set_power","driver":"dc2","power_w":-3000,"force_off_grid":true}`); code != http.StatusConflict || strings.Contains(body, "warning") {
 		t.Fatalf("forced discharge = %d %s", code, body)
+	}
+	if strings.Contains(logs.String(), "forced a V2X charge") {
+		t.Fatalf("a refused command logged the warning: %s", logs.String())
 	}
 	if _, ok := last(); ok {
 		t.Fatal("a refused command reached the driver")
 	}
-	if code, body := send(`{"action":"v2x_set_power","driver":"dc2","power_w":3000,"force_off_grid":true}`); code != http.StatusOK || !strings.Contains(body, "off_grid_forced") {
-		t.Fatalf("forced charge = %d %s", code, body)
+	code, raw := send(`{"action":"v2x_set_power","driver":"dc2","power_w":3000,"force_off_grid":true}`)
+	var forcedResp map[string]any
+	_ = json.Unmarshal([]byte(raw), &forcedResp)
+	if code != http.StatusOK || forcedResp["reason"] != "off_grid_forced" || forcedResp["warning"] != offGridForceWarning {
+		t.Fatalf("forced charge = %d %s", code, raw)
 	}
+	if !strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), "forced a V2X charge") || !strings.Contains(logs.String(), "take the risk") {
+		t.Fatalf("forced charge logged no warning: %s", logs.String())
+	}
+	logs.Reset()
 	if v, ok := last(); !ok || v != 3000 || !reg.OffGridForced("dc2") {
 		t.Fatalf("forced charge reached driver as %v (ok=%v), forced %v", v, ok, reg.OffGridForced("dc2"))
 	}
-	if code, body := send(`{"action":"v2x_stop","driver":"dc2"}`); code != http.StatusOK {
+	if code, body := send(`{"action":"v2x_stop","driver":"dc2"}`); code != http.StatusOK || strings.Contains(body, "warning") {
 		t.Fatalf("stop of a forced driver = %d %s", code, body)
 	}
 	if v, _ := last(); v != 0 || reg.OffGridForced("dc2") {
@@ -279,8 +292,11 @@ end
 
 	// On grid the flag is ignored: the ordinary setpoint, no force.
 	held.Store(false)
-	if code, body := send(`{"action":"v2x_set_power","driver":"dc2","power_w":2000,"force_off_grid":true}`); code != http.StatusOK || strings.Contains(body, "off_grid_forced") {
+	if code, body := send(`{"action":"v2x_set_power","driver":"dc2","power_w":2000,"force_off_grid":true}`); code != http.StatusOK || strings.Contains(body, "off_grid_forced") || strings.Contains(body, "warning") {
 		t.Fatalf("on grid = %d %s", code, body)
+	}
+	if strings.Contains(logs.String(), "forced a V2X charge") {
+		t.Fatalf("stop or on-grid command logged the warning: %s", logs.String())
 	}
 	held.Store(true)
 	if reg.OffGridForced("dc2") {
@@ -297,6 +313,64 @@ func TestControlStatusOffGridReasons(t *testing.T) {
 		setControlStatus(f)
 		if f.Status != want || f.Severity != "info" {
 			t.Errorf("%s: status %q severity %q, want %q info", reason, f.Status, f.Severity, want)
+		}
+	}
+}
+
+// captureLogs swaps the default logger for one that writes to a buffer.
+func captureLogs(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	return &logs
+}
+
+// The risk warning goes out only with a forced charge: in the response's
+// warning field and in a warning log line. A refused command, a pause, a
+// stale meter or the flag on grid carries no warning.
+func TestEVForceOffGridWarnsOnlyWhenForced(t *testing.T) {
+	logs := captureLogs(t)
+	site := newOffGridEVSite(t)
+	noWarning := func(what string, body map[string]string) {
+		t.Helper()
+		if _, ok := body["warning"]; ok {
+			t.Fatalf("%s carries a warning: %v", what, body)
+		}
+		if strings.Contains(logs.String(), "forced a charge") {
+			t.Fatalf("%s logged a forced-charge warning: %s", what, logs.String())
+		}
+	}
+	_, body := site.post(t, `{"action":"ev_start","driver":"easee"}`)
+	noWarning("start without flag", body)
+	site.gate.Store("site_meter_stale")
+	_, body = site.post(t, `{"action":"ev_start","driver":"easee","force_off_grid":true}`)
+	noWarning("forced start with a stale meter", body)
+	site.gate.Store("off_grid")
+	site.held.Store(false)
+	_, body = site.post(t, `{"action":"ev_start","driver":"easee","force_off_grid":true}`)
+	noWarning("flag on grid", body)
+	site.held.Store(true)
+
+	code, body := site.post(t, `{"action":"ev_start","driver":"easee","force_off_grid":true}`)
+	if code != http.StatusOK || body["warning"] != offGridForceWarning {
+		t.Fatalf("forced start = %d %v", code, body)
+	}
+	for _, want := range []string{"level=WARN", "forced a charge", "maximum output", "take the risk"} {
+		if !strings.Contains(logs.String(), want) {
+			t.Fatalf("log lacks %q: %s", want, logs.String())
+		}
+	}
+	logs.Reset()
+	_, body = site.post(t, `{"action":"ev_pause","driver":"easee"}`)
+	noWarning("pause of a forced charger", body)
+}
+
+func TestOffGridForceWarningNamesTheRisk(t *testing.T) {
+	for _, want := range []string{"maximum output", "off the grid", "take the risk", "overload the inverter", "battery"} {
+		if !strings.Contains(offGridForceWarning, want) {
+			t.Errorf("warning lacks %q: %s", want, offGridForceWarning)
 		}
 	}
 }

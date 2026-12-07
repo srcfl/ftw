@@ -3684,8 +3684,8 @@ func (s *Server) handleEVCommand(w http.ResponseWriter, r *http.Request) {
 			writeOffGridConflict(w, err.Error())
 			return
 		}
-		slog.Warn("off-grid: operator forced a charge; the inverter's island output limit is unknown to FTW",
-			"driver", driverName, "action", req.Action)
+		slog.Warn("off-grid: operator forced a charge", "driver", driverName, "action", req.Action,
+			"warning", offGridForceWarning)
 	}
 	payload, _ := json.Marshal(map[string]any{"action": req.Action})
 	err := s.sendEV(r.Context(), driverName, payload)
@@ -3703,7 +3703,7 @@ func (s *Server) handleEVCommand(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if forced {
-		writeJSON(w, 200, map[string]string{"status": "ok", "reason": "off_grid_forced"})
+		writeJSON(w, 200, map[string]string{"status": "ok", "reason": "off_grid_forced", "warning": offGridForceWarning})
 		return
 	}
 	writeJSON(w, 200, map[string]string{"status": "ok"})
@@ -4015,8 +4015,8 @@ func (s *Server) handleV2XCommand(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if powerW > 0 {
-			slog.Warn("off-grid: operator forced a V2X charge; the inverter's island output limit is unknown to FTW",
-				"driver", driverName, "power_w", powerW)
+			slog.Warn("off-grid: operator forced a V2X charge", "driver", driverName, "power_w", powerW,
+				"warning", offGridForceWarning)
 		}
 	}
 	if action == "v2x_set_power" && powerW != 0 && !forced {
@@ -4040,7 +4040,7 @@ func (s *Server) handleV2XCommand(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if forced && powerW > 0 {
-		writeJSON(w, 200, map[string]any{"status": "ok", "driver": driverName, "power_w": powerW, "reason": "off_grid_forced"})
+		writeJSON(w, 200, map[string]any{"status": "ok", "driver": driverName, "power_w": powerW, "reason": "off_grid_forced", "warning": offGridForceWarning})
 		return
 	}
 	writeJSON(w, 200, map[string]any{"status": "ok", "driver": driverName, "power_w": powerW})

@@ -20,6 +20,12 @@ type OffGridForcer interface {
 	OffGridForcedDrivers() []string
 }
 
+// offGridForceWarning goes out with a forced charge only: in the API
+// response's warning field and in the log line. Nothing else in the
+// off-grid flow carries it.
+const offGridForceWarning = "FTW does not know the inverter's maximum output while the house is off the grid. " +
+	"You forced this charge and take the risk: it can overload the inverter or drain the battery the house runs on."
+
 func (s *Server) offGridHeld() bool {
 	return s.deps.OffGridHeld != nil && s.deps.OffGridHeld()
 }

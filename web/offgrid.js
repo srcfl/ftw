@@ -16,6 +16,9 @@ const COPY = {
     plan: "Plan paused",
     planDetail: "The plan is suspended while the house is off the grid. FTW is not sending it.",
     mode: "Paused while off-grid",
+    forceConfirm: (name, power) => `Force charging ${name} at ${power} while off-grid?\n\n` +
+      "FTW does not know the inverter's maximum output while the house is off the grid. " +
+      "If you force this charge, you take the risk: it can overload the inverter or drain the battery the house runs on.",
   },
   sv: {
     kicker: "ÖDRIFT",
@@ -25,6 +28,9 @@ const COPY = {
     plan: "Planen är pausad",
     planDetail: "Planen är avstängd medan huset är i ödrift. FTW skickar den inte.",
     mode: "Pausad under ödrift",
+    forceConfirm: (name, power) => `Tvinga laddning av ${name} med ${power} i ödrift?\n\n` +
+      "FTW vet inte växelriktarens maxeffekt när huset är i ödrift. " +
+      "Om du tvingar laddningen tar du risken: den kan överbelasta växelriktaren eller tömma batteriet som huset går på.",
   },
 };
 
@@ -35,6 +41,12 @@ export function offGridLanguage() {
 
 export function offGridCopy(lang) {
   return COPY[lang === "sv" ? "sv" : "en"];
+}
+
+// offGridForceConfirm is the question asked before a charge is forced off
+// the grid (force_off_grid). It is the only place the UI warns about it.
+export function offGridForceConfirm(name, power, lang) {
+  return offGridCopy(lang || offGridLanguage()).forceConfirm(name, power);
 }
 
 function finite(v) {
@@ -137,4 +149,5 @@ if (typeof window !== "undefined") {
   window.ftwOffGridLines = offGridLines;
   window.ftwOffGridCopy = offGridCopy;
   window.ftwOffGridLanguage = offGridLanguage;
+  window.ftwOffGridForceConfirm = offGridForceConfirm;
 }
