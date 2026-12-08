@@ -310,6 +310,7 @@ def run_lab(args, receipt):
                 "--pids-limit", "128", "--no-healthcheck", "--log-driver", "none",
                 "--tmpfs", "/work:rw,exec,nosuid,nodev,size=2048m,mode=1777",
                 "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=128m,mode=1777",
+                "--tmpfs", "/test-tmp:rw,exec,nosuid,nodev,size=1280m,mode=0700,uid=10002,gid=10002",
                 "--mount", f"type=bind,source={inputs},target=/input,readonly",
                 *proxy_defaults,
                 "--entrypoint", "/bin/sleep", receipt["image_id"], str(JOB_SECONDS + 30), reason="container_create_failed",
@@ -366,6 +367,8 @@ def main():
         except OSError:
             print("FTW repair lab: local_io_error", file=sys.stderr)
             return 2
+    if args.receipt is not None and os.path.lexists(args.receipt):
+        parser.error("--receipt must name a new file")
     receipt = dict(schema=1, base_commit=args.base, base_archive_sha256=None, patch_sha256=None,
                    image=args.image, image_id=None, suite=args.suite, stage="prepare", status="stopped",
                    candidate_sha256=None, binary_startup_check=None, test_packages=SUITES[args.suite], exit_code=None, reason=None,
@@ -378,14 +381,16 @@ def main():
         receipt.update(status="stopped", reason="local_io_error")
     finally:
         receipt["finished_at"] = utc_now()
+    exit_code = {"passed": 0, "failed": 1, "stopped": 2}[receipt["status"]]
     if args.receipt is not None:
         try:
             with args.receipt.open("x", encoding="utf-8") as report:
                 report.write(json.dumps(receipt, sort_keys=True) + "\n")
         except OSError:
             print("FTW repair lab: could not write the optional receipt file; the receipt follows on stdout.", file=sys.stderr)
+            exit_code = 2
     print(json.dumps(receipt, sort_keys=True))
-    return {"passed": 0, "failed": 1, "stopped": 2}[receipt["status"]]
+    return exit_code
 
 
 if __name__ == "__main__":

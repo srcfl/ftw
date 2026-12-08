@@ -31,7 +31,8 @@ computer. The FTW add-on keeps running during the test.
 2. Ask the assistant to reproduce the bug and write a Core source patch.
    Save the patch as a Git or unified diff. Review it before running the test.
 3. Run the fixed suite that covers the affected code, for example `api`.
-   Keep the passing JSON receipt with the exact patch.
+   Give each run a new receipt filename. Keep the passing JSON receipt
+   with the exact patch.
 
     ```bash
     scripts/core-repair-lab.sh --base "$base" --patch fix.diff \

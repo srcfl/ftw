@@ -79,6 +79,15 @@ PY
   echo "Core repair lab smoke: $name -> $expected_status/$expected_stage"
 }
 
+printf 'earlier receipt\n' > "$work/existing.receipt"
+code=0
+"$runner" --base "$base" --image "$image" --suite control \
+  --patch "$work/pass.patch" --receipt "$work/existing.receipt" \
+  > "$work/existing.stdout" 2> "$work/existing.stderr" || code=$?
+[[ $code = 2 && ! -s "$work/existing.stdout" ]]
+grep -q -F -- '--receipt must name a new file' "$work/existing.stderr"
+[[ $(cat "$work/existing.receipt") = 'earlier receipt' ]]
+
 cp "$work/pass.patch" "$work/unpinned.patch"
 run_case unpinned ftw-core-repair-lab:latest 2 stopped prepare immutable_prepared_image_required
 run_case blocked "$image" 1 failed apply apply_failed

@@ -79,11 +79,20 @@ case "${1:-}" in
     cd /work/source/go
     # A cached success is not a test of this patch. Limit compiler and test
     # concurrency as well as the container's CPU and process count.
-    go test -p 1 -parallel 2 -count=1 -tags netgo,osusergo "${packages[@]}"
+    go test -exec '/trusted/core-repair-worker test-exec' -p 1 -parallel 2 -count=1 -tags netgo,osusergo "${packages[@]}"
     if [[ $2 = core ]]; then
       cd protocol
-      go test -p 1 -parallel 2 -count=1 ./...
+      go test -exec '/trusted/core-repair-worker test-exec' -p 1 -parallel 2 -count=1 ./...
     fi
+    ;;
+  test-exec)
+    [[ $# -ge 2 ]]
+    shift
+    # t.TempDir uses GOTMPDIR. Use a private test filesystem for identities
+    # and keep the forecast archive's 1 GiB free-space floor away from the
+    # compiler's working files and cache.
+    export TMPDIR=/test-tmp GOTMPDIR=/test-tmp
+    exec "$@"
     ;;
   *) exit 2 ;;
 esac
