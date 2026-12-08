@@ -26,7 +26,9 @@ func TestNightWindowIsTheNightUnderWayOrTheLastOne(t *testing.T) {
 		{at(8, 6, 59), at(7, 22, 0), at(8, 6, 59), true},
 		{at(8, 7, 0), at(7, 22, 0), at(8, 7, 0), false},
 		{at(8, 12, 0), at(7, 22, 0), at(8, 7, 0), false},
-		{at(8, 23, 0), at(7, 22, 0), at(8, 7, 0), false},
+		{at(8, 21, 59), at(7, 22, 0), at(8, 7, 0), false},
+		{at(8, 22, 0), at(8, 22, 0), at(8, 22, 0), true},
+		{at(8, 23, 0), at(8, 22, 0), at(8, 23, 0), true},
 		{at(1, 2, 0), time.Date(2026, 11, 30, 22, 0, 0, 0, loc), at(1, 2, 0), true},
 	} {
 		start, end, open := nightWindow(c.now)
