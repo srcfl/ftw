@@ -1,6 +1,7 @@
 package communitycase
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -8,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sync"
@@ -17,7 +19,7 @@ import (
 )
 
 const caseLimit = 24
-const outboxLimit = 192 << 10
+const outboxLimit = caseLimit * (protocol.CommunityCaseMaxBytes + 1024)
 
 type View struct {
 	ID       string                         `json:"id"`
@@ -28,30 +30,34 @@ type View struct {
 }
 
 type entry struct {
-	Token      string                         `json:"token"`
-	Report     protocol.CommunityCaseReport   `json:"report"`
-	ApprovedAt time.Time                      `json:"approved_at"`
-	Receipt    *protocol.CommunityCaseReceipt `json:"receipt,omitempty"`
-	Attempts   int                            `json:"attempts,omitempty"`
-	NextTry    time.Time                      `json:"next_try,omitempty"`
-	Rejected   bool                           `json:"rejected,omitempty"`
-	Assistant  string                         `json:"assistant,omitempty"`
-	AutoKey    string                         `json:"auto_key,omitempty"`
+	Token       string                         `json:"token"`
+	Report      protocol.CommunityCaseReport   `json:"report"`
+	ApprovedAt  time.Time                      `json:"approved_at"`
+	Receipt     *protocol.CommunityCaseReceipt `json:"receipt,omitempty"`
+	Attempts    int                            `json:"attempts,omitempty"`
+	NextTry     time.Time                      `json:"next_try,omitempty"`
+	Rejected    bool                           `json:"rejected,omitempty"`
+	MayHaveSent bool                           `json:"may_have_sent,omitempty"`
+	Withdrawing bool                           `json:"withdrawing,omitempty"`
+	Assistant   string                         `json:"assistant,omitempty"`
+	AutoKey     string                         `json:"auto_key,omitempty"`
 }
 
 type diskState struct {
 	Entries     []entry   `json:"entries"`
 	AutoSince   time.Time `json:"auto_since,omitempty"`
 	AutoSummary bool      `json:"auto_summary,omitempty"`
+	LastAutoKey string    `json:"last_auto_key,omitempty"`
 }
 
 type Box struct {
-	mu      sync.Mutex
-	path    string
-	state   diskState
-	Service *Service
-	wake    chan struct{}
-	sending string
+	mu       sync.Mutex
+	path     string
+	state    diskState
+	Service  *Service
+	wake     chan struct{}
+	sending  string
+	unsynced bool
 }
 
 func Open(directory string, service *Service) (*Box, error) {
@@ -59,6 +65,9 @@ func Open(directory string, service *Service) (*Box, error) {
 		return nil, errors.New("community cases need a local data directory and service")
 	}
 	if err := os.MkdirAll(directory, 0o700); err != nil {
+		return nil, err
+	}
+	if err := syncDirectory(filepath.Dir(directory)); err != nil {
 		return nil, err
 	}
 	box := &Box{path: filepath.Join(directory, "cases.json"), Service: service, wake: make(chan struct{}, 1)}
@@ -76,7 +85,7 @@ func Open(directory string, service *Service) (*Box, error) {
 	}
 	for _, e := range box.state.Entries {
 		token, err := hex.DecodeString(e.Token)
-		if err != nil || len(token) != sha256.Size || e.Report.Validate() != nil ||
+		if err != nil || len(token) != sha256.Size || e.Report.Validate() != nil || e.Attempts < 0 ||
 			e.Receipt != nil && e.Receipt.ID != caseID(e.Token) {
 			return nil, errors.New("invalid local community case")
 		}
@@ -100,7 +109,7 @@ func (b *Box) List(assistant string) []View {
 			continue
 		}
 		view := item.view()
-		if item.AutoKey != "" && item.Receipt == nil && !item.Rejected &&
+		if item.AutoKey != "" && item.Receipt == nil && !item.Rejected && !item.Withdrawing &&
 			(b.state.AutoSince.IsZero() || item.ApprovedAt.Before(b.state.AutoSince)) {
 			view.State = "paused"
 		}
@@ -117,7 +126,16 @@ func (e entry) view() View {
 	if e.Receipt != nil {
 		state = "received"
 	}
+	if e.Withdrawing {
+		state = "withdrawing"
+	}
 	return View{ID: caseID(e.Token), Title: e.Report.Title, Category: e.Report.Category, State: state, Receipt: e.Receipt}
+}
+
+func (e entry) mayBeRemote() bool {
+	// Attempts predates the durable pre-request mark. Preserve those cases
+	// when opening an outbox written by the old worker.
+	return e.MayHaveSent || e.Attempts > 0 || e.Receipt != nil
 }
 
 func (b *Box) Auto() (enabled, publicSummary bool) {
@@ -152,12 +170,14 @@ func (b *Box) Approve(report protocol.CommunityCaseReport, assistant string) (Vi
 func (b *Box) Observe(report protocol.CommunityCaseReport, at time.Time, key string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.state.AutoSince.IsZero() || !at.After(b.state.AutoSince) || key == "" {
+	if b.state.AutoSince.IsZero() || !at.After(b.state.AutoSince) || key == "" || key == b.state.LastAutoKey {
 		return nil
 	}
 	for _, pending := range b.state.Entries {
 		if pending.AutoKey == key {
-			return nil
+			next := b.state
+			next.LastAutoKey = key
+			return b.save(next)
 		}
 	}
 	report.PublicSummary = b.state.AutoSummary
@@ -171,7 +191,18 @@ func (b *Box) queue(report protocol.CommunityCaseReport, automaticKey, assistant
 	}
 	wanted := Hash(report)
 	for _, prior := range b.state.Entries {
-		if !prior.Rejected && prior.Assistant == assistant && Hash(prior.Report) == wanted {
+		if !prior.Rejected && !prior.Withdrawing && prior.Assistant == assistant && Hash(prior.Report) == wanted {
+			if automaticKey != "" {
+				next := b.state
+				next.LastAutoKey = automaticKey
+				if err := b.save(next); err != nil {
+					return View{}, err
+				}
+			}
+			if err := b.syncState(); err != nil {
+				return View{}, err
+			}
+			b.signalWake()
 			return prior.view(), nil
 		}
 	}
@@ -180,8 +211,10 @@ func (b *Box) queue(report protocol.CommunityCaseReport, automaticKey, assistant
 	if len(next.Entries) == caseLimit {
 		index := -1
 		for i, pending := range next.Entries {
-			if pending.Receipt != nil || pending.Rejected || (pending.AutoKey != "" && pending.Attempts == 0 &&
-				(b.state.AutoSince.IsZero() || pending.ApprovedAt.Before(b.state.AutoSince))) {
+			pausedAuto := pending.AutoKey != "" &&
+				(b.state.AutoSince.IsZero() || pending.ApprovedAt.Before(b.state.AutoSince))
+			if !pending.Withdrawing && (pending.Receipt != nil ||
+				!pending.mayBeRemote() && (pending.Rejected || pausedAuto)) {
 				index = i
 				break
 			}
@@ -195,21 +228,28 @@ func (b *Box) queue(report protocol.CommunityCaseReport, automaticKey, assistant
 	_, _ = rand.Read(token[:])
 	item := entry{Token: hex.EncodeToString(token[:]), Report: report, ApprovedAt: time.Now().UTC(), AutoKey: automaticKey, Assistant: assistant}
 	next.Entries = append(next.Entries, item)
+	if automaticKey != "" {
+		next.LastAutoKey = automaticKey
+	}
 	if err := b.save(next); err != nil {
 		return View{}, err
 	}
+	b.signalWake()
+	return item.view(), nil
+}
+
+func (b *Box) signalWake() {
 	select {
 	case b.wake <- struct{}{}:
 	default:
 	}
-	return item.view(), nil
 }
 
 func (b *Box) PrivateLink(id string) string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for _, item := range b.state.Entries {
-		if item.Receipt != nil && item.Receipt.ID == id {
+		if item.Receipt != nil && item.Receipt.ID == id && !item.Withdrawing {
 			return b.Service.URL + "/community#" + id + ":" + item.Token
 		}
 	}
@@ -220,7 +260,7 @@ func (b *Box) Refresh(ctx context.Context, id string) (View, error) {
 	b.mu.Lock()
 	var token string
 	for _, item := range b.state.Entries {
-		if caseID(item.Token) == id {
+		if caseID(item.Token) == id && !item.Withdrawing {
 			token = item.Token
 			break
 		}
@@ -236,36 +276,37 @@ func (b *Box) Refresh(ctx context.Context, id string) (View, error) {
 	return b.updateAttempt(token, &receipt, nil)
 }
 
-// Withdraw removes a private case only after the service has confirmed
-// deletion, or cancels an item that has never been sent.
-func (b *Box) Withdraw(ctx context.Context, id string) error {
+// Withdraw cancels a never-sent case locally. Once a submission may have
+// reached the service, it durably queues a withdrawal using the same token.
+func (b *Box) Withdraw(_ context.Context, id string) error {
 	b.mu.Lock()
-	var token string
-	var localOnly bool
-	for _, item := range b.state.Entries {
+	defer b.mu.Unlock()
+	for i, item := range b.state.Entries {
 		if caseID(item.Token) != id {
 			continue
 		}
-		if b.sending == item.Token {
-			b.mu.Unlock()
-			return errors.New("wait for the current case request to finish")
+		if !item.mayBeRemote() {
+			return b.remove(item.Token)
 		}
-		token = item.Token
-		localOnly = item.Receipt == nil && item.Attempts == 0
-		break
-	}
-	if token == "" {
-		b.mu.Unlock()
-		return errors.New("case is unavailable on this box")
-	}
-	if !localOnly {
-		b.mu.Unlock()
-		if err := b.Service.Withdraw(ctx, token); err != nil {
+		if item.Withdrawing {
+			return b.syncState()
+		}
+		next := b.state
+		next.Entries = append([]entry(nil), b.state.Entries...)
+		next.Entries[i].Withdrawing = true
+		next.Entries[i].MayHaveSent = true
+		next.Entries[i].Attempts = 0
+		next.Entries[i].NextTry = time.Time{}
+		if err := b.save(next); err != nil {
 			return err
 		}
-		b.mu.Lock()
+		b.signalWake()
+		return nil
 	}
-	defer b.mu.Unlock()
+	return errors.New("case is unavailable on this box")
+}
+
+func (b *Box) remove(token string) error {
 	next := b.state
 	next.Entries = make([]entry, 0, len(b.state.Entries))
 	for _, item := range b.state.Entries {
@@ -298,28 +339,10 @@ func (b *Box) Run(ctx context.Context, observe func()) {
 }
 
 func (b *Box) sendNext(ctx context.Context) bool {
-	if ctx.Err() != nil {
-		return false
-	}
 	b.mu.Lock()
-	if b.sending != "" {
-		b.mu.Unlock()
-		return false
-	}
-	var next entry
-	now := time.Now()
-	for _, e := range b.state.Entries {
-		if e.AutoKey != "" && (b.state.AutoSince.IsZero() || e.ApprovedAt.Before(b.state.AutoSince)) {
-			continue
-		}
-		if e.Receipt == nil && !e.Rejected && !now.Before(e.NextTry) {
-			next = e
-			break
-		}
-	}
-	b.sending = next.Token
+	next, err := b.reserve(ctx)
 	b.mu.Unlock()
-	if next.Token == "" {
+	if err != nil || next.Token == "" {
 		return false
 	}
 	defer func() {
@@ -327,6 +350,9 @@ func (b *Box) sendNext(ctx context.Context) bool {
 		b.sending = ""
 		b.mu.Unlock()
 	}()
+	if next.Withdrawing {
+		return b.sendWithdrawal(ctx, next.Token) == nil
+	}
 	receipt, err := b.Service.Submit(ctx, next.Token, next.Report)
 	var accepted *protocol.CommunityCaseReceipt
 	if err == nil {
@@ -334,6 +360,71 @@ func (b *Box) sendNext(ctx context.Context) bool {
 	}
 	_, saveErr := b.updateAttempt(next.Token, accepted, err)
 	return saveErr == nil
+}
+
+func (b *Box) reserve(ctx context.Context) (entry, error) {
+	if ctx.Err() != nil || b.sending != "" {
+		return entry{}, nil
+	}
+	if err := b.syncState(); err != nil {
+		return entry{}, err
+	}
+	now := time.Now()
+
+	// Finishing an already requested withdrawal takes precedence over
+	// sending new reports and remains allowed after automatic sharing stops.
+	for _, e := range b.state.Entries {
+		if e.Withdrawing && !now.Before(e.NextTry) {
+			b.sending = e.Token
+			return e, nil
+		}
+	}
+	for i, e := range b.state.Entries {
+		if e.Withdrawing || e.Receipt != nil || e.Rejected || now.Before(e.NextTry) {
+			continue
+		}
+		if e.AutoKey != "" && (b.state.AutoSince.IsZero() || e.ApprovedAt.Before(b.state.AutoSince)) {
+			continue
+		}
+		if !e.MayHaveSent {
+			// A power cut after transmission may hide an accepted reply.
+			// Register that possibility on disk before any network I/O.
+			e.MayHaveSent = true
+			next := b.state
+			next.Entries = append([]entry(nil), b.state.Entries...)
+			next.Entries[i] = e
+			if err := b.save(next); err != nil {
+				return entry{}, err
+			}
+		}
+		b.sending = e.Token
+		return e, nil
+	}
+	return entry{}, nil
+}
+
+func (b *Box) sendWithdrawal(ctx context.Context, token string) error {
+	err := b.Service.Withdraw(ctx, token)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var response *serviceError
+	if err == nil || errors.As(err, &response) && response.status == http.StatusGone {
+		return b.remove(token)
+	}
+	next := b.state
+	next.Entries = append([]entry(nil), b.state.Entries...)
+	for i := range next.Entries {
+		if next.Entries[i].Token == token {
+			retryLater(&next.Entries[i])
+			return b.save(next)
+		}
+	}
+	return nil
+}
+
+func retryLater(item *entry) {
+	item.Attempts = min(item.Attempts, 7) + 1
+	item.NextTry = time.Now().Add(time.Duration(1<<item.Attempts) * time.Minute)
 }
 
 func (b *Box) updateAttempt(token string, receipt *protocol.CommunityCaseReceipt, failure error) (View, error) {
@@ -348,14 +439,15 @@ func (b *Box) updateAttempt(token string, receipt *protocol.CommunityCaseReceipt
 		}
 		if receipt != nil {
 			item.Receipt = receipt
-		} else {
+		} else if !item.Withdrawing {
 			var rejection *serviceError
-			if errors.As(failure, &rejection) &&
-				(rejection.status == 400 || rejection.status == 409 || rejection.status == 413 || rejection.status == 422) {
-				item.Rejected = true
+			if errors.As(failure, &rejection) {
+				switch rejection.status {
+				case http.StatusBadRequest, http.StatusConflict, http.StatusGone, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
+					item.Rejected = true
+				}
 			}
-			item.Attempts++
-			item.NextTry = time.Now().Add(time.Duration(1<<min(item.Attempts, 8)) * time.Minute)
+			retryLater(item)
 		}
 		return item.view(), b.save(next)
 	}
@@ -363,8 +455,10 @@ func (b *Box) updateAttempt(token string, receipt *protocol.CommunityCaseReceipt
 }
 
 func (b *Box) save(next diskState) error {
-	data, err := json.Marshal(next)
-	if err != nil || len(data) > outboxLimit {
+	var data bytes.Buffer
+	encoder := json.NewEncoder(&data)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(next); err != nil || data.Len() > outboxLimit {
 		return errors.New("local community case data exceeds its limit")
 	}
 	f, err := os.CreateTemp(filepath.Dir(b.path), ".cases-*")
@@ -372,7 +466,7 @@ func (b *Box) save(next diskState) error {
 		return err
 	}
 	defer os.Remove(f.Name())
-	if _, err := f.Write(data); err != nil {
+	if _, err := f.Write(data.Bytes()); err != nil {
 		f.Close()
 		return err
 	}
@@ -387,5 +481,26 @@ func (b *Box) save(next diskState) error {
 		return err
 	}
 	b.state = next
+	b.unsynced = true
+	return b.syncState()
+}
+
+func (b *Box) syncState() error {
+	if !b.unsynced {
+		return nil
+	}
+	if err := syncDirectory(filepath.Dir(b.path)); err != nil {
+		return err
+	}
+	b.unsynced = false
 	return nil
+}
+
+func syncDirectory(path string) error {
+	directory, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer directory.Close()
+	return directory.Sync()
 }

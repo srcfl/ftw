@@ -5,22 +5,34 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
   <title>Send to FTW</title>
-  <link rel="stylesheet" href="app.css">
+  <link rel="stylesheet" href="components/theme.css">
+  <link rel="stylesheet" href="style.css">
   <style>
-    body { margin: 0; min-height: 100vh; }
+    body { margin: 0; min-height: 100vh; color: var(--fg); background: var(--ink); }
     main { width: min(100% - 32px, 42rem); margin: 32px auto; padding-bottom: 32px; }
     main h1 { font-size: clamp(1.7rem, 5vw, 2.4rem); margin: 16px 0 8px; }
     main h2 { font-size: 1.15rem; }
     main form, main section { display: grid; gap: 12px; }
+    main form { margin-top: 20px; }
     main section { border-top: 1px solid var(--line); padding-top: 14px; margin-top: 24px; }
-    main label { display: grid; gap: 6px; }
+    main a { color: var(--amber); text-underline-offset: 3px; }
+    main p { line-height: 1.5; }
+    main :focus-visible { outline: 2px solid var(--amber); outline-offset: 3px; }
+    main label { display: grid; gap: 6px; color: var(--fg-label); }
+    main dl { display: grid; gap: 4px; margin: 0; overflow-wrap: anywhere; }
+    main dt { font-weight: 600; }
+    main dd { margin: 0 0 10px; white-space: pre-wrap; }
     main label:has(input[type=checkbox]) { grid-template-columns: auto 1fr; align-items: start; }
     main input:not([type=checkbox]), main textarea, main select, main pre {
       min-width: 0; box-sizing: border-box; border: 1px solid var(--line);
-      padding: 9px; color: var(--text); background: var(--bg);
+      padding: 9px; color: var(--fg); background: var(--ink-raised); border-radius: 6px; font: inherit;
     }
     main pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 300px; overflow: auto; }
     main button { justify-self: start; padding: 8px 12px; }
+    #preview-button, #send {
+      min-height: 44px; margin-top: 0; border: 1px solid var(--amber);
+      background: var(--amber); color: var(--on-accent); font-weight: 600;
+    }
     main li { margin-bottom: 12px; overflow-wrap: anywhere; }
     main li button, main li a { margin: 4px 8px 0 0; }
     [hidden] { display: none !important; }
@@ -56,7 +68,11 @@
     </form>
     <section id="review-section" hidden>
       <h2 id="review-heading">What FTW will send</h2>
-      <pre id="preview" tabindex="0"></pre>
+      <dl id="review-fields" tabindex="0"></dl>
+      <details>
+        <summary id="structured-label">Exact report data</summary>
+        <pre id="preview"></pre>
+      </details>
       <button id="lookup" class="btn-add" type="button">Check known solutions</button>
       <ul id="known" aria-live="polite"></ul>
       <button id="send" class="btn-add" type="button">Send reviewed report</button>

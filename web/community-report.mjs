@@ -15,6 +15,13 @@ const translations = {
   "public-label": ["Allow FTW to link verified facts to a public issue. Your description stays private.", "Låt FTW koppla verifierade fakta till en publik issue. Din beskrivning förblir privat."],
   "preview-button": ["Review report", "Granska rapport"],
   "review-heading": ["What FTW will send", "Det här skickar FTW"],
+  "structured-label": ["Exact report data", "Exakta rapportuppgifter"],
+  "review-kind": ["Category", "Kategori"],
+  "review-sharing": ["Public issue", "Publikt ärende"],
+  "review-sharing-yes": ["FTW may link verified facts", "FTW får koppla verifierade fakta"],
+  "review-sharing-no": ["Private case only", "Enbart privat ärende"],
+  "review-version": ["Core version", "Core-version"],
+  "review-driver": ["Driver", "Drivrutin"],
   lookup: ["Check known solutions", "Sök kända lösningar"],
   send: ["Send reviewed report", "Skicka granskad rapport"],
   "case-heading": ["Your cases", "Dina ärenden"],
@@ -27,6 +34,7 @@ const translations = {
   received: ["Received by FTW", "Mottagen av FTW"],
   rejected: ["Needs a new report", "Behöver en ny rapport"],
   paused: ["Paused", "Pausad"],
+  withdrawing: ["Removal queued", "Borttagning köad"],
   refresh: ["Refresh status", "Uppdatera status"],
   withdraw: ["Remove private case", "Ta bort privat ärende"],
   withdraw_confirm: ["Remove this private case? A public issue that was already linked can remain.", "Ta bort det privata ärendet? En redan länkad publik issue kan finnas kvar."],
@@ -38,6 +46,7 @@ const translations = {
   "update_driver": ["A verified driver update is available for this case.", "En verifierad drivrutinsuppdatering finns för ärendet."],
   "check_connection": ["Check the connection and verify fresh readings.", "Kontrollera anslutningen och verifiera färska mätvärden."],
   "check_configuration": ["Review the affected setting and verify the result after saving.", "Granska den berörda inställningen och verifiera resultatet efter att du sparat."],
+  "missing_binding": ["In Settings → Chargers, select the configured driver for the charger, then check that it reports fresh readings.", "Välj den konfigurerade drivrutinen under Inställningar → Laddare. Kontrollera sedan att laddaren rapporterar färska värden."],
   monitor: ["FTW is following this observation.", "FTW följer den här observationen."],
   known_limitation: ["This is a verified limitation for this version.", "Det är en verifierad begränsning i den här versionen."],
   issue: ["Read public issue", "Läs publik issue"],
@@ -56,6 +65,10 @@ let drafts = [];
 let busy = false;
 let formGeneration = 0;
 
+try {
+  const savedTheme = localStorage.getItem("ftw-theme");
+  document.documentElement.dataset.theme = savedTheme || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+} catch {}
 document.documentElement.lang = sv ? "sv" : "en";
 document.title = text("heading");
 Object.keys(translations).forEach(id => {
@@ -64,7 +77,7 @@ Object.keys(translations).forEach(id => {
 });
 if (sv) {
   [...element("category").options].forEach((option, index) => {
-    option.textContent = ["Setup eller inställningar", "Enhet eller drivrutin", "Start eller krasch", "Prestanda", "Fråga eller annat problem"][index];
+    option.textContent = ["Installation eller inställningar", "Enhet eller drivrutin", "Start eller krasch", "Prestanda", "Fråga eller annat problem"][index];
   });
 }
 if (driver || parameters.get("category") === "hardware") element("category").value = "hardware";
@@ -85,6 +98,33 @@ function invalidate() {
   reviewed = undefined;
   element("review-section").hidden = true;
   element("known").replaceChildren();
+}
+
+function showReview(report) {
+  const category = [...element("category").options].find(option => option.value === report.category);
+  const fields = [
+    ["review-kind", category?.textContent || report.category],
+    ["title-label", report.title],
+    ["observed-label", report.observed],
+    ["expected-label", report.expected],
+    ["steps-label", report.reproduction_steps?.join("\n")],
+    ["review-version", report.evidence?.core_version],
+    ["review-driver", report.evidence?.driver_id],
+    ["review-sharing", text(report.public_summary ? "review-sharing-yes" : "review-sharing-no")],
+  ];
+  const list = element("review-fields");
+  list.replaceChildren();
+  for (const [label, value] of fields) {
+    if (!value) continue;
+    const term = document.createElement("dt");
+    const description = document.createElement("dd");
+    term.textContent = text(label);
+    description.textContent = value;
+    list.append(term, description);
+  }
+  element("preview").textContent = JSON.stringify(report, null, 2);
+  element("review-section").hidden = false;
+  list.focus();
 }
 
 async function run(button, work) {
@@ -130,6 +170,7 @@ async function list() {
   element("cases").replaceChildren(...cases.map(one => {
     const li = document.createElement("li");
     li.append(document.createTextNode(one.title + " · " + text(one.state) + (one.receipt?.status ? " · " + one.receipt.status : "")));
+    if (one.state === "withdrawing") return li;
     li.append(button("withdraw", async () => {
       if (!window.confirm(text("withdraw_confirm"))) return;
       await request("withdraw", {id: one.id});
@@ -181,9 +222,7 @@ element("report").onsubmit = event => {
     const reply = await request("preview", {report, target: driver, draft_id: sourceDraft});
     if (generation !== formGeneration) return;
     reviewed = reply.draft;
-    element("preview").textContent = JSON.stringify(reviewed.report, null, 2);
-    element("review-section").hidden = false;
-    element("preview").focus();
+    showReview(reviewed.report);
   });
 };
 element("lookup").onclick = () => run(element("lookup"), async () => {
@@ -192,7 +231,9 @@ element("lookup").onclick = () => run(element("lookup"), async () => {
   const entries = reply.known || [];
   const nodes = entries.map(known => {
     const li = document.createElement("li");
-    li.textContent = text(known.resolution_code) + " ";
+    const missingBinding = known.resolution_code === "check_configuration" &&
+      reviewed.report.evidence?.fault_code === "missing_binding";
+    li.textContent = text(missingBinding ? "missing_binding" : known.resolution_code) + " ";
     if (known.issue_url) {
       const anchor = document.createElement("a");
       anchor.href = known.issue_url;

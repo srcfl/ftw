@@ -123,6 +123,8 @@
         '</fieldset>') +
         '<fieldset>' +
         '<legend>FTW community cases</legend>' +
+        '<p>Ask your connected assistant to help with the problem first. It can prepare a report for you to review.</p>' +
+        '<p class="sys-help-secondary">You can also send a report directly from FTW without an account.</p>' +
         '<a class="btn-add" href="/community-report.html">Send to FTW</a>' +
         '</fieldset>' +
         '<fieldset>' +
