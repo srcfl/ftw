@@ -51,6 +51,7 @@ import (
 	"github.com/srcfl/ftw/go/internal/devtools"
 	"github.com/srcfl/ftw/go/internal/drivercontrol"
 	"github.com/srcfl/ftw/go/internal/driverinventory"
+	"github.com/srcfl/ftw/go/internal/driverlab"
 	"github.com/srcfl/ftw/go/internal/driverrepo"
 	"github.com/srcfl/ftw/go/internal/drivers"
 	"github.com/srcfl/ftw/go/internal/events"
@@ -310,6 +311,12 @@ func adoptGatewayIdentityWith(
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == driverlab.ReplayArgument {
+		if len(os.Args) != 2 || driverlab.RunWorker(os.Stdin, os.Stdout) != nil {
+			os.Exit(2)
+		}
+		return
+	}
 	exitCode := 0
 	reexecAfterShutdown := false
 	defer func() {
