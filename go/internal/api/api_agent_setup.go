@@ -61,6 +61,14 @@ func (s *Server) ServeAgentSetup(w http.ResponseWriter, r *http.Request, message
 	if !setupAuthority(w, r) {
 		return
 	}
+	if call.CoreRepair != nil {
+		if message != protocol.MsgSetupEdit || len(call.JSON) != 0 || call.DriverLab != nil {
+			repairError(w, http.StatusBadRequest, "Invalid Core repair route.")
+			return
+		}
+		s.handleAgentCoreRepair(w, r, *call.CoreRepair)
+		return
+	}
 	if call.DriverLab != nil {
 		if message != protocol.MsgSetupEdit || len(call.JSON) != 0 {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid driver draft route."})

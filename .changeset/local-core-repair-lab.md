@@ -2,4 +2,4 @@
 "ftw": minor
 ---
 
-Build and test a proposed Core fix in an isolated Linux lab. The lab records the test run and prepares a GitHub issue for the owner to review before submitting it.
+Ask a connected assistant to propose a Core fix. Review the patch in FTW and test it on a paired isolated worker. Download the patch and test receipt to prepare a GitHub issue for review.

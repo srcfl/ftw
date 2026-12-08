@@ -38,6 +38,7 @@ import (
 	"github.com/srcfl/ftw/go/internal/config"
 	"github.com/srcfl/ftw/go/internal/configreload"
 	"github.com/srcfl/ftw/go/internal/control"
+	"github.com/srcfl/ftw/go/internal/corerepair"
 	"github.com/srcfl/ftw/go/internal/coverage"
 	"github.com/srcfl/ftw/go/internal/drivercontrol"
 	"github.com/srcfl/ftw/go/internal/driverrepo"
@@ -262,6 +263,11 @@ type Deps struct {
 	DriverModbusFactory func(name string, c *config.ModbusConfig) (drivers.ModbusCap, error)
 	DriverARPLookup     func(host string) (mac string, ok bool)
 
+	// Core repair sends an owner-reviewed patch to a separately isolated
+	// runner. A missing runner or an unverified source disables testing.
+	CoreRepairWorker corerepair.Runner
+	CoreRepairBase   string
+
 	// Optional: background version check and native update. Nil disables
 	// every /api/version/* endpoint (returns 503).
 	SelfUpdate *selfupdate.Checker
@@ -357,8 +363,9 @@ type Server struct {
 	// Timers that put a driver back after an edit has been tried for its
 	// window. The record on disk is what survives a restart; these only make
 	// the revert prompt while the process lives.
-	drafts    *driverDrafts
-	driverLab *driverLab
+	drafts     *driverDrafts
+	driverLab  *driverLab
+	coreRepair *coreRepairLab
 
 	// marks is what a route says about itself beyond its method and path,
 	// keyed by the mux pattern. Written once at registration and read-only
@@ -381,6 +388,7 @@ func New(deps *Deps) *Server {
 		dailyCache: make(map[string]state.DayEnergy),
 		drafts:     newDriverDrafts(),
 		driverLab:  newDriverLab(),
+		coreRepair: &coreRepairLab{drafts: make(map[string]*repairDraft)},
 		marks:      make(map[string]routeMark),
 	}
 	if deps.ControlHolds != nil {
@@ -528,6 +536,7 @@ func (s *Server) routes() {
 	s.handle("POST /api/drivers/{id}/draft/keep", Local, s.handleDriverDraftKeep)
 	s.handle("POST /api/drivers/{id}/draft/revert", Local, s.handleDriverDraftRevert)
 	s.handle("POST /api/driver-lab/review", Local, s.handleDriverLabReview)
+	s.handle("POST /api/core-repair/review", Local, s.handleCoreRepairReview)
 	s.handle("POST /api/drivers/fingerprint", Configure, s.handleDriverFingerprint)
 	s.handle("GET  /api/drivers/{name}", Read, s.handleDriverDetail)
 	s.handle("GET  /api/drivers/{name}/logs", Local, s.handleDriverLogs)

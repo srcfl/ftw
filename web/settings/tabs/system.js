@@ -99,6 +99,9 @@
 		'  .sys-help-actions { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }' +
 		'  .sys-help-secondary { margin:10px 0 0; color:var(--text-dim); font-size:0.8rem; }' +
 		'  .sys-help-secondary a { color:var(--accent-e, #f5b942); }' +
+        '  [data-core-repair] [hidden] { display: none !important; }' +
+        '  [data-core-repair] .btn-add { width: auto; margin: 0; }' +
+        '  [data-core-repair] .sys-fleet-preview { margin: 10px 0; }' +
         '</style>' +
         '<fieldset>' +
         '<legend>Savings</legend>' +
@@ -175,6 +178,7 @@
         '<legend>Components</legend>' +
         '<div class="sys-grid" id="sys-components">Loading component status…</div>' +
         '</fieldset>' +
+        '<fieldset data-core-repair><legend>Core repair</legend><p class="sys-meta">Checking the test runner…</p></fieldset>' +
         '<fieldset>' +
         '<legend>Setup wizard</legend>' +
         '<p class="sys-meta">Runs the guided setup again. Saving it replaces the current settings.</p>' +
@@ -457,6 +461,12 @@
       refreshComponents();
       refreshLanAuth();
       syncPolling();
+      var repairPanel = document.querySelector("[data-core-repair]");
+      if (repairPanel) import("../core-repair.mjs").then(function (repair) {
+        if (repairPanel.isConnected) repair.mount(repairPanel, apiFetch);
+      }).catch(function () {
+        repairPanel.querySelector("p").textContent = "Could not open Core repair. Reopen System to try again.";
+      });
     },
   };
   S.tabs.system._pure = { optimizerStatus: optimizerStatus, bundleDisplay: bundleDisplay };

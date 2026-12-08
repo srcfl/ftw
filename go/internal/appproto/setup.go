@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"sync"
 
+	"github.com/srcfl/ftw/go/internal/apiauth"
+
 	"github.com/srcfl/ftw/go/protocol"
 )
 
@@ -41,6 +43,9 @@ func (h *Handler) onSetupCall(env Envelope) error {
 			caller, ok := h.liveCaller()
 			if !ok || !caller.Scopes.Has(protocol.RegistryAgentCalls[env.T]) {
 				return &ErrorBody{Code: ErrScopeDenied, Args: map[string]any{"needScope": protocol.RegistryAgentCalls[env.T]}}
+			}
+			if call.CoreRepair != nil && (caller.Role != apiauth.RoleAgent || !caller.Scopes.Has(protocol.ScopeDiagRun)) {
+				return &ErrorBody{Code: ErrScopeDenied, Args: map[string]any{"needScope": protocol.ScopeDiagRun}}
 			}
 			return nil
 		}

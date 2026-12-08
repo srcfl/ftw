@@ -47,6 +47,7 @@ import (
 	"github.com/srcfl/ftw/go/internal/components"
 	"github.com/srcfl/ftw/go/internal/config"
 	"github.com/srcfl/ftw/go/internal/control"
+	"github.com/srcfl/ftw/go/internal/corerepair"
 	"github.com/srcfl/ftw/go/internal/currency"
 	"github.com/srcfl/ftw/go/internal/devtools"
 	"github.com/srcfl/ftw/go/internal/drivercontrol"
@@ -2716,12 +2717,24 @@ func main() {
 	lanAuth.Bind(mutationPolicy.LANAuthEnabled, mutationPolicy.VerifyLANSecret)
 
 	bundle := components.BundleFromEnv()
+	var repairWorker corerepair.Runner
+	repairBase := corerepair.CleanBuildCommit()
+	if endpoint := os.Getenv("FTW_CORE_REPAIR_WORKER_URL"); endpoint != "" {
+		client, err := corerepair.NewClient(endpoint, os.Getenv("FTW_CORE_REPAIR_WORKER_TOKEN"), os.Getenv("FTW_CORE_REPAIR_WORKER_CERT_SHA256"))
+		if err != nil || repairBase == "" {
+			slog.Warn("Core repair worker unavailable: check the worker settings and clean build revision")
+		} else {
+			repairWorker = client
+		}
+	}
 	deps = &api.Deps{
-		GridState:      gridTracker,
-		OffGridHeld:    offGrid.Held,
-		OffGridForce:   reg,
-		MutationPolicy: mutationPolicy,
-		Tel:            tel, LogRing: logRing, Ctrl: ctrl, CtrlMu: ctrlMu,
+		CoreRepairBase:   repairBase,
+		CoreRepairWorker: repairWorker,
+		GridState:        gridTracker,
+		OffGridHeld:      offGrid.Held,
+		OffGridForce:     reg,
+		MutationPolicy:   mutationPolicy,
+		Tel:              tel, LogRing: logRing, Ctrl: ctrl, CtrlMu: ctrlMu,
 		State: st,
 		CapMu: capMu, Capacities: capacities, TelemetryCapacities: telemetryCapacities,
 		BatteryIdentity: batteryIdentity,

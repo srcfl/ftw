@@ -6,17 +6,33 @@ report identify the Core build. Use the exact source commit for the running
 build when it is available. If the build is dirty or only gives a release
 tag, record that before choosing a clean source revision for the test.
 
-Use the commands below yourself or with an assistant that can run commands
-on the Linux host. The remote FTW assistant connection shares diagnostics.
-The repair lab builds and tests on the Linux host.
+## Start a test from chat
 
-## Build and test on a Linux host
+A connected assistant with setup and diagnostic access can use
+`core_repair_lab` when the box has a paired repair worker. Ask it to read
+the status, write a patch for the running Core commit and request a test.
+Open **Settings → System → Core repair** on your FTW box or in Home
+Assistant. Review the patch, commit and suite, then approve that test.
+The assistant can read the job status and its receipt. You can cancel
+the job from the same screen.
+
+The worker needs that exact source and its dependencies before a test
+can start. FTW reads the worker's HTTPS address, certificate SHA-256 and
+token from the operator's settings. For a service install use
+`FTW_CORE_REPAIR_WORKER_URL`, `FTW_CORE_REPAIR_WORKER_CERT_SHA256` and
+`FTW_CORE_REPAIR_WORKER_TOKEN`. Set these on the Core host. Keep the token
+out of chat and public issues.
+
+A passing job lets the owner download the patch and receipt in FTW.
+The public issue has its own review step below.
+
+## Build and test from a terminal
 
 Run the repair lab on a Linux arm64 or amd64 host with Docker, cgroup v2
 and 2.5 GiB available for the test. Preparing the image also needs Git,
 curl and Python 3. The lab works from a clean copy of Core in an isolated
-container. For a Home Assistant install, run the lab on a separate Linux
-computer. The FTW add-on keeps running during the test.
+container. Use these commands on a Linux computer with Docker, including
+when the FTW service runs in Home Assistant.
 
 1. From a trusted checkout, set `base` to the full Core commit SHA.
    Prepare a runner image for that commit. This step fetches dependencies
@@ -58,8 +74,8 @@ python3 scripts/core-repair-issue.py --receipt receipt.json --patch fix.diff \
 
 The command presents the exact public issue and its SHA-256. It checks that
 the local receipt records a passing build, startup and suite, and checks
-that its patch hash matches the file. The issue shows the patch when it fits and always
-includes its SHA-256. Review the title, description and patch, then repeat
+that its patch hash matches the file. The issue shows the patch when it
+fits and always includes its SHA-256. Review the title, description and patch, then repeat
 the command with `--publish ISSUE_SHA256` using your GitHub CLI login. It
 submits to `github.com/srcfl/ftw` and looks for earlier reports of the same
 base and patch. Submit each patch from one machine because GitHub search
