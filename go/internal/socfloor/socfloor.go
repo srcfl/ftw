@@ -102,3 +102,27 @@ func BackupEnergy(batteries []Battery) Backup {
 	}
 	return b
 }
+
+// ConfigOnGrid is the on-grid level the config asks for, the fallback for a
+// battery whose inverter reports none: the higher of the battery's own
+// soc_min and the planner's soc_min (plannerMin 0 or less means unset). nil
+// when the config sets neither. /api/status and the battery-boost safety check
+// both use it, so the app shows the level that is applied.
+func ConfigOnGrid(battery *float64, plannerMin float64) *float64 {
+	var on *float64
+	if battery != nil {
+		v := *battery
+		on = &v
+	}
+	if plannerMin > 0 && (on == nil || plannerMin > *on) {
+		v := plannerMin
+		on = &v
+	}
+	return on
+}
+
+// OnGrid resolves a battery's on-grid level from the inverter's value and the
+// config chain above.
+func OnGrid(device, batteryCfg *float64, plannerMin float64) Floor {
+	return Resolve(device, ConfigOnGrid(batteryCfg, plannerMin))
+}

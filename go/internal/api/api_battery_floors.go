@@ -44,15 +44,7 @@ func (s *Server) batteryFloorsStatus(ctrl *control.State, caps map[string]float6
 	cfgOn := map[string]*float64{}
 	cfgOff := map[string]*float64{}
 	for name, b := range cfgBatteries {
-		var on *float64
-		if b.SoCMin != nil {
-			v := *b.SoCMin
-			on = &v
-		}
-		if plannerMin > 0 && (on == nil || plannerMin > *on) {
-			v := plannerMin
-			on = &v
-		}
+		on := socfloor.ConfigOnGrid(b.SoCMin, plannerMin)
 		cfgOn[name] = on
 		if b.SoCMinOffGrid != nil {
 			v := *b.SoCMinOffGrid

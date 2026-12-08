@@ -69,3 +69,38 @@ func TestBackupEnergy(t *testing.T) {
 		t.Errorf("no batteries: %+v", b)
 	}
 }
+
+func TestConfigOnGridIsTheHigherOfBatteryAndPlanner(t *testing.T) {
+	f := func(v float64) *float64 { return &v }
+	for _, tc := range []struct {
+		battery *float64
+		planner float64
+		want    *float64
+	}{
+		{nil, 0, nil},
+		{f(0.17), 0, f(0.17)},
+		{nil, 0.23, f(0.23)},
+		{f(0.17), 0.23, f(0.23)},
+		{f(0.31), 0.23, f(0.31)},
+		{f(0), 0.23, f(0.23)},
+		{f(0), 0, f(0)},
+	} {
+		got := ConfigOnGrid(tc.battery, tc.planner)
+		if (got == nil) != (tc.want == nil) || (got != nil && *got != *tc.want) {
+			t.Fatalf("ConfigOnGrid(%v, %v) = %v, want %v", tc.battery, tc.planner, got, tc.want)
+		}
+	}
+}
+
+func TestOnGridPrefersTheInverterOverTheConfigChain(t *testing.T) {
+	f := func(v float64) *float64 { return &v }
+	if got := OnGrid(f(0.27), f(0.4), 0.5); got.Source != SourceInverter || got.Fract != 0.27 || !got.Mismatch {
+		t.Fatalf("inverter case: %+v", got)
+	}
+	if got := OnGrid(nil, f(0.19), 0.12); got.Source != SourceConfig || got.Fract != 0.19 {
+		t.Fatalf("config case: %+v", got)
+	}
+	if got := OnGrid(nil, nil, 0); got.Known() {
+		t.Fatalf("unknown case: %+v", got)
+	}
+}

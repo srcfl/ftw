@@ -143,6 +143,23 @@ export function backupLine(status, loadW, lang) {
   return `${base} · ${c.backupFor(fmtDuration(hours, l), fmtW(loadW))}, ${c.noSolar}`;
 }
 
+function driverLines(b, prefix) {
+  const lines = [prefix + b.onGrid.text];
+  if (b.onGrid.mismatch) lines.push(b.onGrid.mismatchText);
+  lines.push(prefix + b.offGrid.text);
+  if (b.offGrid.mismatch) lines.push(b.offGrid.mismatchText);
+  return lines;
+}
+
+// batteryFloorLinesFor is one battery's levels with their sources, and a note
+// when its config differs from the inverter. [] when the status has no entry
+// for that driver. Settings → Batteries shows these next to the config fields.
+export function batteryFloorLinesFor(status, driver, lang) {
+  const view = batteryFloorsView(status, lang);
+  const b = view && view.find((v) => v.driver === driver);
+  return b ? driverLines(b, "") : [];
+}
+
 // batteryFloorLines is what the battery card shows: each level with its
 // source, a note when the config differs from the inverter, and the backup.
 export function batteryFloorLines(status, loadW, lang) {
@@ -150,13 +167,7 @@ export function batteryFloorLines(status, loadW, lang) {
   if (!view) return [];
   const many = view.length > 1;
   const lines = [];
-  for (const b of view) {
-    const prefix = many ? `${b.driver}: ` : "";
-    lines.push(prefix + b.onGrid.text);
-    if (b.onGrid.mismatch) lines.push(b.onGrid.mismatchText);
-    lines.push(prefix + b.offGrid.text);
-    if (b.offGrid.mismatch) lines.push(b.offGrid.mismatchText);
-  }
+  for (const b of view) lines.push(...driverLines(b, many ? `${b.driver}: ` : ""));
   const backup = backupLine(status, loadW, lang);
   if (backup) lines.push(backup);
   return lines;
@@ -164,5 +175,6 @@ export function batteryFloorLines(status, loadW, lang) {
 
 if (typeof window !== "undefined") {
   window.ftwBatteryFloorLines = batteryFloorLines;
+  window.ftwBatteryFloorLinesFor = batteryFloorLinesFor;
   window.ftwBackupLine = backupLine;
 }
