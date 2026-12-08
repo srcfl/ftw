@@ -59,6 +59,9 @@ involved. Add relevant logs, screenshots or protocol documents when available.
 Do not post credentials or private site data. You do not need to design an API
 or write a patch to report a problem.
 
+If you have a proposed Core fix, [try it in the Core repair lab](docs/core-repair-lab.md).
+It records the test run and prepares an issue for review.
+
 Fredrik sets direction and priority; Sourceful reviews and maintains changes.
 Link related issues and PRs so the evidence stays easy to follow. General
 questions can use Discussions or Discord.
