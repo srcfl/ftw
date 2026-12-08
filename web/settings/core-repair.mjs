@@ -91,6 +91,7 @@ export function mount(panel, apiFetch) {
   baseText.style.overflowWrap = hashText.style.overflowWrap = "anywhere";
   const review = button(draftPanel, say("Review exact patch", "Granska den föreslagna ändringen"));
   const patch = textPreview(draftPanel, "Core patch");
+  const prepareCase = button(draftPanel, say("Prepare a private FTW case", "Skapa ett privat ärende i FTW"));
   const actions = node(draftPanel, "div");
   actions.className = "sys-help-actions";
   const test = button(actions, say("Approve and start test", "Godkänn och starta testet"));
@@ -99,7 +100,6 @@ export function mount(panel, apiFetch) {
   const results = node(draftPanel, "details");
   node(results, "summary", say("Test receipt", "Testresultat"));
   const receipt = textPreview(results, "Core test receipt");
-  const prepareCase = button(results, say("Prepare a private FTW case", "Skapa ett privat ärende i FTW"));
   const output = node(results, "div");
   output.className = "sys-help-actions";
   const savePatch = button(output, say("Download patch", "Hämta kodändring"));
@@ -197,8 +197,8 @@ export function mount(panel, apiFetch) {
     selected = draftList.find(d => sameDraft(d, selected)) || draftList[0];
     if (!sameDraft(reviewed, selected)) reviewed = undefined;
     setText(status, available ?
-      (draftList.length ? say("Test connection configured.", "Testmiljön är ansluten.") :
-        say("Test connection configured. Ask your assistant to propose a fix.", "Testmiljön är ansluten. Be din assistent föreslå en ändring.")) :
+      (draftList.length ? say("Test connection configured.", "Testanslutningen är konfigurerad.") :
+        say("Test connection configured. Ask your assistant to propose a fix.", "Testanslutningen är konfigurerad. Be din assistent föreslå en ändring.")) :
       say("No test runner or matching Core build is available for this box.", "Anslut en testmiljö som matchar versionen av FTW på den här boxen."));
   }
 
