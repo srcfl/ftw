@@ -174,7 +174,7 @@ func CommunityCaseComponent(category, code string) string {
 		}
 	case "configuration":
 		switch code {
-		case "invalid_config", "config_reload", "missing_binding", "startup_config", "selection_failed", "exec_failed":
+		case "invalid_config", "config_reload", "missing_binding", "startup_config", "selection_failed", "exec_failed", "probation_recovery":
 			return "setup"
 		}
 	case "performance":
@@ -199,7 +199,11 @@ func (r CommunityCaseReport) KnowledgeKey() string {
 	if component == "" || component == "driver" && e.DriverID == "" {
 		return ""
 	}
-	key := strings.Join([]string{"ftw.community.group/1", component, r.Category, e.FaultCode, e.DriverID}, "\n")
+	var driver string
+	if component == "driver" {
+		driver = strings.ToLower(e.DriverID)
+	}
+	key := strings.Join([]string{"ftw.community.group/1", component, r.Category, e.FaultCode, driver}, "\n")
 	sum := sha256.Sum256([]byte(key))
 	return hex.EncodeToString(sum[:])
 }
