@@ -122,6 +122,10 @@
         '<p class="sys-help-secondary">Other devices on your network need this password before they change settings or let an assistant in. Live numbers stay visible without it. <a href="https://github.com/srcfl/ftw/blob/master/docs/operations.md#house-password" target="_blank" rel="noopener">Forgot it, and details for experts</a></p>' +
         '</fieldset>') +
         '<fieldset>' +
+        '<legend>FTW community cases</legend>' +
+        '<a class="btn-add" href="/community-report.html">Send to FTW</a>' +
+        '</fieldset>' +
+        '<fieldset>' +
         '<legend>Host</legend>' +
         '<div class="sys-grid">' +
         '  <div class="sys-row">' +

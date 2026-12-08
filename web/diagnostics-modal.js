@@ -15,8 +15,6 @@
 // content silently and preserve modal/log scroll positions so the
 // operator's reading place isn't yanked away.
 (function () {
-  var DRIVER_ISSUE_URL = "https://github.com/srcfl/device-drivers/issues/new?template=driver_issue.yml";
-  var DRIVER_REQUEST_URL = "https://github.com/srcfl/device-drivers/issues/new?template=driver_request.yml";
 
   function apiFetch(path, opts) {
     return fetch(path, opts);
@@ -249,7 +247,6 @@
     lines.push("3. Add the steps that reproduce the issue, without IP addresses, serial numbers, credentials, site IDs, raw config, or logs.");
     return {
       body: lines.join("\n"),
-      issueURL: DRIVER_ISSUE_URL + "&title=" + encodeURIComponent("[" + driverID + "] Driver issue on " + version),
     };
   }
 
@@ -287,11 +284,11 @@
       overlay.innerHTML =
         '<div class="ftw-diag-review-card" role="dialog" aria-modal="true" aria-label="Review driver diagnostics">' +
         '  <div class="ftw-diag-review-head"><h3>Review driver report</h3><button class="ftw-diag-close" data-role="close-review" aria-label="Close">×</button></div>' +
-        '  <p class="ftw-diag-review-note">Check the text before GitHub opens. FTW leaves raw errors, logs, IP addresses, serial numbers, credentials, site IDs and config out.</p>' +
+        '  <p class="ftw-diag-review-note">FTW lets you review the case before it sends anything. FTW leaves raw errors, logs, IP addresses, serial numbers, credentials, site IDs and config out.</p>' +
         '  <textarea data-role="diagnostics" aria-label="Sanitized driver diagnostics">' + escHtml(report.body) + '</textarea>' +
         '  <div class="ftw-diag-review-actions"><span class="ftw-diag-review-status" data-role="copy-status" aria-live="polite"></span>' +
         '    <button class="ftw-diag-btn" data-role="copy-diagnostics">Copy diagnostics</button>' +
-        '    <button class="ftw-diag-btn ftw-diag-btn-primary" data-role="open-issue">Open GitHub issue</button>' +
+        '    <button class="ftw-diag-btn ftw-diag-btn-primary" data-role="open-issue">Send to FTW</button>' +
         '  </div>' +
         '</div>';
       document.body.appendChild(overlay);
@@ -304,7 +301,9 @@
         copyText(textarea, copyStatus);
       });
       overlay.querySelector('[data-role="open-issue"]').addEventListener("click", function () {
-        window.open(report.issueURL, "_blank", "noopener");
+        var page = new URL("community-report.html", document.baseURI);
+        page.hash = new URLSearchParams({driver: name}).toString();
+        window.location.assign(page.href);
       });
     }).catch(function (error) {
       alert("Could not prepare driver report: " + error.message);
@@ -571,7 +570,9 @@
     backdrop.querySelector('[data-role="close"]').addEventListener("click", close);
     backdrop.querySelector('[data-role="report-driver"]').addEventListener("click", openIssueReview);
     backdrop.querySelector('[data-role="request-driver"]').addEventListener("click", function () {
-      window.open(DRIVER_REQUEST_URL, "_blank", "noopener");
+      var page = new URL("community-report.html", document.baseURI);
+      page.hash = "category=hardware";
+      window.location.assign(page.href);
     });
 
     state.keyHandler = function (ev) { if (ev.key === "Escape") close(); };
