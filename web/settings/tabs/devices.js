@@ -1136,17 +1136,18 @@
           '</div></div>' +
           '<label><input type="checkbox" data-checkbox-path="drivers.' + idx + '.is_site_meter"' + (d.is_site_meter ? ' checked' : '') + '> Site meter ' + help('Exactly one driver should be the site meter — its grid reading defines the point-of-measurement the PI loop balances.') + '</label>';
         if (mqtt) {
+          var mqttPath = 'drivers.' + idx + (cap.mqtt ? '.capabilities.mqtt.' : '.mqtt.');
           html += '<fieldset><legend>MQTT</legend>' +
             '<div class="field-row"><div>' +
             '<label>Host ' + help('IP or hostname of the MQTT broker: the device itself, or the broker it publishes to.') + '</label>' +
-            '<input type="text" data-path="drivers.' + idx + '.capabilities.mqtt.host" value="' + escHtml(mqtt.host) + '">' +
+            '<input type="text" data-path="' + mqttPath + 'host" value="' + escHtml(mqtt.host) + '">' +
             '</div><div>' +
-            '<label>Port</label><input type="number" data-path="drivers.' + idx + '.capabilities.mqtt.port" value="' + (mqtt.port || 1883) + '">' +
+            '<label>Port</label><input type="number" data-path="' + mqttPath + 'port" value="' + (mqtt.port || 1883) + '">' +
             '</div></div>' +
             '<div class="field-row"><div>' +
-            '<label>Username</label><input type="text" data-path="drivers.' + idx + '.capabilities.mqtt.username" value="' + escHtml(mqtt.username || "") + '">' +
+            '<label>Username</label><input type="text" data-path="' + mqttPath + 'username" value="' + escHtml(mqtt.username || "") + '">' +
             '</div><div>' +
-            '<label>Password</label><input type="password" data-path="drivers.' + idx + '.capabilities.mqtt.password" value="' + escHtml(mqtt.password || "") + '">' +
+            '<label>Password</label><input type="password" data-path="' + mqttPath + 'password" value="' + escHtml(mqtt.password || "") + '">' +
             '</div></div></fieldset>';
         }
         if (modbus) {

@@ -288,6 +288,16 @@ async function devicesStep(replies = {}) {
 }
 
 describe('setup devices — one flow with Settings', () => {
+  it('accepts a saved Home Assistant charger with a legacy MQTT broker block', async () => {
+    const rig = await devicesStep();
+    const flow = rig.sandbox.FTWDeviceFlow;
+    const driver = { lua: HA_CHARGER.path, mqtt: { host: 'core-mosquitto', port: 1883 },
+      config: { state_topic: 'ftw/state', command_topic: 'ftw/command', max_a: 16 } };
+    assert.equal(flow.chargerConfigError(driver), '');
+    driver.capabilities = { mqtt: { host: '' } };
+    assert.match(flow.chargerConfigError(driver), /Enter the MQTT broker host/);
+  });
+
   it('tests a Home Assistant charger with distinct MQTT topics and typed settings', async () => {
     const rig = await devicesStep({ '/api/drivers/test': { ok: true, readings: [{ type: 'ev', smoothed_w: 0 }] } });
     rig.card('home_assistant_charger').click();

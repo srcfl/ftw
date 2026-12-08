@@ -216,7 +216,8 @@
     if (!kind) return '';
     var cfg = driver.config || {};
     if (kind === 'home_assistant_charger') {
-      if (!String(driver.capabilities?.mqtt?.host || '').trim()) return 'Enter the MQTT broker host.';
+      var mqtt = driver.capabilities?.mqtt || driver.mqtt;
+      if (!String(mqtt?.host || '').trim()) return 'Enter the MQTT broker host.';
       if (!String(cfg.state_topic || '').trim() || !String(cfg.command_topic || '').trim()) return 'Enter the two MQTT topics used by your Home Assistant automations.';
       if (cfg.state_topic === cfg.command_topic || /[+#\0]/.test(String(cfg.state_topic) + String(cfg.command_topic))) {
         return 'Use two different MQTT topics without + or #.';
