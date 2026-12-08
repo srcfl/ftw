@@ -44,6 +44,7 @@ import (
 	"github.com/srcfl/ftw/go/internal/backup"
 	"github.com/srcfl/ftw/go/internal/battery"
 	"github.com/srcfl/ftw/go/internal/cars"
+	"github.com/srcfl/ftw/go/internal/communitycase"
 	"github.com/srcfl/ftw/go/internal/components"
 	"github.com/srcfl/ftw/go/internal/config"
 	"github.com/srcfl/ftw/go/internal/control"
@@ -2716,12 +2717,30 @@ func main() {
 	lanAuth.Bind(mutationPolicy.LANAuthEnabled, mutationPolicy.VerifyLANSecret)
 
 	bundle := components.BundleFromEnv()
+	var caseBox *communitycase.Box
+	caseService, caseErr := communitycase.NewService(os.Getenv("FTW_COMMUNITY_CASES_URL"))
+	if caseErr == nil {
+		caseBox, caseErr = communitycase.Open(filepath.Join(dataDir, "community-cases"), caseService)
+	}
+	if caseErr != nil {
+		slog.Warn("FTW community cases unavailable")
+	}
+	caseRuntime, caseBootRoot := "unknown", nativeRoot
+	if nativeRoot != "" {
+		caseRuntime = "native"
+	}
+	if homeAssistantIngressEnabled() {
+		caseRuntime, caseBootRoot = "home_assistant", dataDir
+	}
 	deps = &api.Deps{
-		GridState:      gridTracker,
-		OffGridHeld:    offGrid.Held,
-		OffGridForce:   reg,
-		MutationPolicy: mutationPolicy,
-		Tel:            tel, LogRing: logRing, Ctrl: ctrl, CtrlMu: ctrlMu,
+		CommunityCases:    caseBox,
+		CommunityRuntime:  caseRuntime,
+		CommunityBootRoot: caseBootRoot,
+		GridState:         gridTracker,
+		OffGridHeld:       offGrid.Held,
+		OffGridForce:      reg,
+		MutationPolicy:    mutationPolicy,
+		Tel:               tel, LogRing: logRing, Ctrl: ctrl, CtrlMu: ctrlMu,
 		State: st,
 		CapMu: capMu, Capacities: capacities, TelemetryCapacities: telemetryCapacities,
 		BatteryIdentity: batteryIdentity,
@@ -2827,6 +2846,7 @@ func main() {
 		Version: Version,
 	}
 	srv := api.New(deps)
+	srv.StartCommunityCases(ctx)
 	// From here an app session reaches the same handler the LAN does, with
 	// the same trust boundary, carrying the enrolled device's identity.
 	appAPI.bind(srv)
