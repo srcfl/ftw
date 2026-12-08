@@ -28,6 +28,15 @@ describe("charger driver dropdown sources", () => {
     assert.deepEqual(evDriverNames({ drivers: [] }, status), ["garage"]);
   });
 
+  it("offers each outlet of a charger with two or more", () => {
+    const status = { chargers: [
+      { id: "box", connectors: [{ connector: 1, address: "box:1" }, { connector: 2, address: "box:2" }] },
+      { id: "single", connectors: [{ connector: 1, address: "single:1" }] },
+    ] };
+    assert.deepEqual(ocppChargerIds(status), ["box", "box:1", "box:2", "single"]);
+    assert.deepEqual(evDriverNames({ drivers: [] }, status), ["box", "box:1", "box:2", "single"]);
+  });
+
   it("survives a missing or disabled OCPP status", () => {
     assert.deepEqual(evDriverNames({ drivers: [] }, null), []);
     assert.deepEqual(evDriverNames({ drivers: [] }, { enabled: false }), []);

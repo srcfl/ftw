@@ -904,7 +904,7 @@ func main() {
 		}
 		if ocppSrv != nil {
 			if ident, ok := ocppSrv.Handler().CurrentIdentity(name); ok {
-				return state.Device{DriverName: name, Make: ident.Vendor, Serial: ident.Serial, Endpoint: "ocpp://" + ident.ID}
+				return ocppDevice(name, ident)
 			}
 		}
 		return state.Device{}
@@ -922,7 +922,8 @@ func main() {
 		}
 		if ocppSrv != nil {
 			if ident, ok := ocppSrv.Handler().CurrentIdentity(name); ok {
-				id := state.ResolveDeviceID(ident.Vendor, ident.Serial, "", "ocpp://"+ident.ID)
+				dev := ocppDevice(name, ident)
+				id := state.ResolveDeviceID(dev.Make, dev.Serial, "", dev.Endpoint)
 				return id, id != ""
 			}
 		}
