@@ -205,6 +205,35 @@ are signed, installed atomically and rollbackable; see
 
 ## Testing against a running FTW
 
+### Try a draft from an assistant
+
+On a Linux FTW box or in the Home Assistant app, ask the connected assistant
+to draft a Lua driver for a device you already read over MQTT. The assistant
+can send the draft to the box with setup access. In **Settings → Devices**,
+open **Assistant driver drafts**, review the code and select the MQTT
+connection and state topic to test.
+
+FTW waits for a new message on that topic. If Home Assistant publishes the
+message, you can run its state automation while the test waits. FTW passes
+the sample to a separate Lua process and shows what the draft read from it.
+The draft receives neither the broker password nor a network connection.
+Those readings stay in the test. They do not enter the planner, dashboards
+or control loop.
+
+Allow follow-up tests if you want the assistant to fix and retry from the
+chat for 15 minutes using the same connection and topic. Revoke that access
+in the same panel. The box discards old drafts after an hour of inactivity
+and clears drafts and test permission when it restarts.
+
+After a successful test, the owner can open or download the exact tested
+source for the local driver editor. Commission the driver in the normal
+device setup before trying any commands. For an existing controllable
+charger, the assistant can use the separate bounded EV control grant to
+request a test and check actual readings afterwards. A successful MQTT
+read shows that the message reached FTW and the draft could read it.
+
+### Test a file already on the box
+
 Use **Test connection** in Settings, or call `POST /api/drivers/test`. The test
 starts a short-lived driver, runs init and poll with the declared hardware
 capabilities, and does not save config. Start read-only on a test device. The

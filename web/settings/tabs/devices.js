@@ -1077,7 +1077,7 @@
       var html = S.chargerSetup ? '<section aria-label="Charger connection"><h3>Connect your charger</h3>' +
         '<p>Choose your charger below and enter its connection details. Continue to charging when the connection is ready.</p>' +
         '<button type="button" class="btn-add" id="charger-setup-continue"' + (S.chargerSetupPending ? '' : ' disabled') + '>Continue to charging</button>' +
-        '<p id="charger-setup-status" role="status"></p></section>' : '';
+        '<p id="charger-setup-status" role="status"></p></section>' : '<div class="driver-lab" data-driver-lab hidden></div>';
       html += '<fieldset><legend>' + (S.chargerSetup ? 'Choose your charger' : 'Add from catalog') + '</legend>' +
         '<div class="field-row"><div>' +
         // You know your hardware, not which driver covers it. The catalog
@@ -1425,6 +1425,47 @@
       var bodyEl = ctx.bodyEl;
       var escHtml = ctx.escHtml;
       var help = ctx.help;
+      var driverLab = bodyEl.querySelector("[data-driver-lab]");
+      if (driverLab && S.mountDriverLab) S.mountDriverLab(driverLab, apiFetch, editorForProbe, settingsForProbe);
+
+      function probeTargetIndex(probe) {
+        return probe ? config.drivers.findIndex(function (driver) {
+          return driver.name === probe.target && !driver.disabled && driver.lua;
+        }) : -1;
+      }
+
+      function editorForProbe(probe) {
+        var target = config.drivers[probeTargetIndex(probe)];
+        if (!S.openDriverEditor) return null;
+        if (!target) return null;
+        return function (draft) {
+          S.openDriverEditor({
+            filename: target.lua.split(/[\\/]/).pop(),
+            bytes: draft.size_bytes,
+            lua: draft.source,
+            sourceLabel: "Reviewed assistant draft",
+            reviewOnly: true,
+          }, {});
+        };
+      }
+
+      function settingsForProbe(probe) {
+        var index = probeTargetIndex(probe);
+        var target = config.drivers[index];
+        if (!target || target.config?.state_topic !== probe.topic) return null;
+        var trusted = Object.values(S.catalogByLua || {}).some(function (entry) {
+          return entry.id === "home_assistant_charger" && (entry.source === "managed" || entry.source === "bundled") &&
+            !entry.read_only && (entry.used_by || []).indexOf(target.name) >= 0;
+        });
+        if (!trusted) return null;
+        var row = bodyEl.querySelector('[data-device-idx="' + index + '"]');
+        var topic = row && row.querySelector('[data-path="drivers.' + index + '.config.state_topic"]');
+        if (!topic) return null;
+        return function () {
+          row.scrollIntoView({block: "center"});
+          topic.focus({preventScroll: true});
+        };
+      }
 
       function moduleOptions(slot) {
         var versions = slot.querySelector(".drv-module-versions");

@@ -357,7 +357,8 @@ type Server struct {
 	// Timers that put a driver back after an edit has been tried for its
 	// window. The record on disk is what survives a restart; these only make
 	// the revert prompt while the process lives.
-	drafts *driverDrafts
+	drafts    *driverDrafts
+	driverLab *driverLab
 
 	// marks is what a route says about itself beyond its method and path,
 	// keyed by the mux pattern. Written once at registration and read-only
@@ -379,6 +380,7 @@ func New(deps *Deps) *Server {
 		mux:        http.NewServeMux(),
 		dailyCache: make(map[string]state.DayEnergy),
 		drafts:     newDriverDrafts(),
+		driverLab:  newDriverLab(),
 		marks:      make(map[string]routeMark),
 	}
 	if deps.ControlHolds != nil {
@@ -525,6 +527,7 @@ func (s *Server) routes() {
 	s.handle("GET  /api/drivers/{id}/draft", Read, s.handleDriverDraftStatus)
 	s.handle("POST /api/drivers/{id}/draft/keep", Local, s.handleDriverDraftKeep)
 	s.handle("POST /api/drivers/{id}/draft/revert", Local, s.handleDriverDraftRevert)
+	s.handle("POST /api/driver-lab/review", Local, s.handleDriverLabReview)
 	s.handle("POST /api/drivers/fingerprint", Configure, s.handleDriverFingerprint)
 	s.handle("GET  /api/drivers/{name}", Read, s.handleDriverDetail)
 	s.handle("GET  /api/drivers/{name}/logs", Local, s.handleDriverLogs)
