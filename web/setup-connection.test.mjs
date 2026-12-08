@@ -269,7 +269,11 @@ const SOLAREDGE_PV = { id: 'solaredge_pv', name: 'SolarEdge PV', manufacturer: '
   path: 'drivers/solaredge_pv.lua', protocols: ['modbus'], capabilities: ['pv', 'pv-curtail'], connection_defaults: { port: 502, unit_id: 1 } };
 const CTEK_HYBRID = { id: 'ctek_hybrid', name: 'CTEK Chargestorm (Modbus + MQTT)', manufacturer: 'CTEK', filename: 'ctek_hybrid.lua',
   path: 'drivers/ctek_hybrid.lua', protocols: ['modbus', 'mqtt'], capabilities: ['ev'], connection_defaults: { port: 502, unit_id: 1 } };
-const CATALOG = [SUNGROW, HUAWEI, SDM630, ZAP, EASEE, SOLAREDGE_PV, CTEK_HYBRID];
+const HA_CHARGER = { id: 'home_assistant_charger', name: 'Charger (Home Assistant MQTT)',
+  path: 'drivers/home_assistant_charger.lua', protocols: ['mqtt'], capabilities: ['ev'] };
+const ZAPPI = { id: 'myenergi_zappi', name: 'myenergi Zappi', path: 'drivers/myenergi_zappi.lua',
+  protocols: ['http'], capabilities: ['ev'], http_hosts: ['*.myenergi.net'], config_secrets: ['api_key'] };
+const CATALOG = [SUNGROW, HUAWEI, SDM630, ZAP, EASEE, SOLAREDGE_PV, CTEK_HYBRID, HA_CHARGER, ZAPPI];
 const flush = async () => { for (let i = 0; i < 6; i++) await settled(); };
 const tags = card => card.children.find(c => c.className === 'drv-catalog-tags').children.map(t => t.textContent);
 
@@ -284,6 +288,57 @@ async function devicesStep(replies = {}) {
 }
 
 describe('setup devices — one flow with Settings', () => {
+  it('tests a Home Assistant charger with distinct MQTT topics and typed settings', async () => {
+    const rig = await devicesStep({ '/api/drivers/test': { ok: true, readings: [{ type: 'ev', smoothed_w: 0 }] } });
+    rig.card('home_assistant_charger').click();
+    rig.elements['dev-host'].value = 'core-mosquitto';
+    rig.elements['dev-mqtt-username'].value = 'charger-user';
+    rig.elements['dev-mqtt-password'].value = 'mqtt-password';
+    rig.elements['dev-charger-state_topic'].value = 'ftw/charger/zappi/state';
+    rig.elements['dev-charger-command_topic'].value = 'ftw/charger/zappi/state';
+    rig.elements['dev-charger-max_a'].value = '16';
+    rig.elements['dev-charger-phases'].value = '1';
+    rig.elements['dev-charger-on_off'].checked = true;
+    rig.sandbox.addDevice();
+    assert.match(rig.elements['device-test'].textContent, /two different MQTT topics/);
+    rig.elements['dev-charger-command_topic'].value = 'ftw/charger/zappi/command';
+    rig.elements['dev-charger-max_a'].value = '5';
+    rig.sandbox.addDevice();
+    assert.match(rig.elements['device-test'].textContent, /whole number from 6 to 80/);
+    assert.deepEqual(rig.tests(), []);
+    rig.elements['dev-charger-max_a'].value = '16';
+    rig.sandbox.addDevice();
+    await flush();
+    const driver = rig.tests()[0];
+    assert.deepEqual(driver.capabilities.mqtt, { host: 'core-mosquitto', port: 1883, username: 'charger-user', password: 'mqtt-password' });
+    assert.deepEqual(driver.config, { state_topic: 'ftw/charger/zappi/state', command_topic: 'ftw/charger/zappi/command',
+      max_a: 16, phases: 1, on_off: true });
+    assert.match(rig.elements['device-list'].text(), /Connected · charger 0 W/);
+  });
+
+  it('tests a direct Zappi with its hub serial and API key', async () => {
+    const rig = await devicesStep({ '/api/drivers/test': { ok: true, readings: [{ type: 'ev', smoothed_w: 0 }] } });
+    rig.card('myenergi_zappi').click();
+    assert.equal(rig.elements['dev-find-chargers'], undefined);
+    assert.equal(rig.elements['dev-secret-api_key'], undefined);
+    assert.equal(rig.elements['dev-charger-api_key'].type, 'password');
+    rig.elements['dev-charger-hub_serial'].value = '01234567';
+    rig.sandbox.addDevice();
+    assert.match(rig.elements['device-test'].textContent, /Enter the myenergi API key/);
+    assert.deepEqual(rig.tests(), []);
+    rig.elements['dev-charger-api_key'].value = 'sample-key';
+    rig.elements['dev-charger-serial'].value = '12345432';
+    rig.elements['dev-charger-phases'].value = '3';
+    rig.elements['dev-charger-host'].value = 'https://s20.myenergi.net';
+    rig.sandbox.addDevice();
+    assert.match(rig.elements['device-test'].textContent, /hostname without a URL or port/);
+    rig.elements['dev-charger-host'].value = 's20.myenergi.net';
+    rig.sandbox.addDevice();
+    await flush();
+    assert.deepEqual(rig.tests()[0].config, { hub_serial: '01234567', api_key: 'sample-key', serial: '12345432', phases: 3,
+      host: 's20.myenergi.net' });
+  });
+
   it('lists the catalog as cards, with the setup hint and reads only', async () => {
     const rig = await devicesStep();
     assert.equal(rig.visible(3), true);

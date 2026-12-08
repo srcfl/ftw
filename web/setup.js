@@ -364,7 +364,7 @@
   function chooseDriver(entry, scan) {
     pick = { entry: entry, scan: scan || null };
     var driver = flow().newDriver(entry, { name: uniqueName(entry) });
-    var kind = flow().addressKind(driver);
+    var kind = flow().addressKind(driver, entry);
     var defaults = entry.connection_defaults || {};
 
     document.getElementById('device-find').hidden = true;
@@ -428,6 +428,38 @@
       serialGroup.id = 'dev-serial-group';
       serialGroup.hidden = true;
     }
+    if (flow().chargerKind(driver, entry) === 'home_assistant_charger') {
+      field(fields, 'dev-mqtt-username', 'MQTT username', input('text', ''));
+      field(fields, 'dev-mqtt-password', 'MQTT password', input('password', ''));
+    }
+    flow().chargerFields(driver, entry).forEach(function (setting) {
+      var el;
+      if (setting.options) {
+        el = document.createElement('select');
+        setting.options.forEach(function (option) {
+          var opt = document.createElement('option');
+          opt.value = String(option.value);
+          opt.textContent = option.label;
+          el.appendChild(opt);
+        });
+        el.value = String(setting.defaultValue);
+      } else {
+        el = input(setting.type, '', setting.placeholder);
+        if (setting.inputmode) el.inputMode = setting.inputmode;
+        if (setting.type === 'number') {
+          el.min = String(setting.min);
+          el.max = String(setting.max);
+          el.step = '1';
+        }
+      }
+      var group = field(fields, 'dev-charger-' + setting.key, setting.label, el);
+      if (setting.help) {
+        var hint = document.createElement('p');
+        hint.className = 'connection-hint';
+        hint.textContent = setting.help;
+        group.appendChild(hint);
+      }
+    });
     if (has(driver.config, 'username')) field(fields, 'dev-username', 'Username', input('text', ''));
     if (kind === 'host' && has(driver.config, 'password')) field(fields, 'dev-password', 'Password', input('password', ''));
     flow().secretKeys(entry, driver).forEach(function (key) {
@@ -513,7 +545,7 @@
     if (devices.some(function (d) { return d.driver.name === driver.name; })) {
       return { error: 'Another device already has the name ' + driver.name + '.' };
     }
-    var kind = flow().addressKind(driver);
+    var kind = flow().addressKind(driver, entry);
     if (kind === 'modbus' || kind === 'mqtt' || kind === 'host') {
       var host = value('dev-host');
       if (!host) return { error: 'Enter the device address.' };
@@ -529,6 +561,22 @@
     }
     if (has(driver.config, 'username')) driver.config.username = value('dev-username');
     if (kind === 'host' && has(driver.config, 'password')) driver.config.password = document.getElementById('dev-password').value;
+    if (flow().chargerKind(driver, entry) === 'home_assistant_charger') {
+      var username = value('dev-mqtt-username');
+      var password = document.getElementById('dev-mqtt-password').value;
+      if (username) driver.capabilities.mqtt.username = username;
+      if (password) driver.capabilities.mqtt.password = password;
+    }
+    flow().chargerFields(driver, entry).forEach(function (setting) {
+      var el = document.getElementById('dev-charger-' + setting.key);
+      if (setting.type === 'checkbox') {
+        driver.config[setting.key] = el.checked;
+      } else if (el.value) {
+        driver.config[setting.key] = setting.options || setting.type === 'number' ? Number(el.value) : el.value;
+      }
+    });
+    var chargerError = flow().chargerConfigError(driver, entry);
+    if (chargerError) return { error: chargerError };
     flow().secretKeys(entry, driver).forEach(function (key) {
       var v = value('dev-secret-' + key);
       if (v) driver.config[key] = v;

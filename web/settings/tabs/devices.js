@@ -1030,6 +1030,46 @@
     return flow().profileByValue(profiles, value);
   }
 
+  function chargerConnectionFields(driver, entry, idx, help, escHtml) {
+    var kind = flow().chargerKind(driver, entry);
+    if (!kind) return '';
+    var cfg = driver.config || {};
+    var legend = kind === 'myenergi_zappi' ? 'myenergi connection' : 'Home Assistant charger';
+    var html = '<fieldset><legend>' + legend + '</legend>';
+    if (kind === 'home_assistant_charger') {
+      html += '<p><a href="https://github.com/srcfl/device-drivers/blob/main/docs/home-assistant-charger.md" target="_blank" rel="noopener" style="color:var(--accent-e)">Home Assistant automation examples</a></p>';
+    }
+    flow().chargerFields(driver, entry).forEach(function (field) {
+      var path = 'drivers.' + idx + '.config.' + field.key;
+      var id = 'charger-' + idx + '-' + field.key;
+      var label = field.label + (field.help ? ' ' + help(field.help) : '');
+      var value = cfg[field.key];
+      if (field.type === 'checkbox') {
+        html += '<label><input type="checkbox" data-checkbox-path="' + path + '"' +
+          (value === true ? ' checked' : '') + '> ' + label + '</label>';
+        return;
+      }
+      if (field.type === 'password' && value) label += ' <span class="creds-badge creds-saved">✓ Set — not shown here</span>';
+      html += '<label for="' + id + '">' + label + '</label>';
+      var binding = ' id="' + id + '" data-path="' + path + '"';
+      if (field.options) {
+        var current = Number(value == null ? field.defaultValue : value);
+        html += '<select' + binding + ' data-value-type="number">' + field.options.map(function (option) {
+          return '<option value="' + option.value + '"' + (current === option.value ? ' selected' : '') + '>' + option.label + '</option>';
+        }).join('') + '</select>';
+        return;
+      }
+      var attrs = field.type === 'number' ? ' min="' + field.min + '" max="' + field.max + '" step="1"' : '';
+      if (field.inputmode) attrs += ' inputmode="' + field.inputmode + '"';
+      if (field.type === 'password') attrs += ' autocomplete="off"';
+      var placeholder = field.type === 'password' && value ? 'Leave empty to keep' : field.placeholder || '';
+      html += '<input type="' + field.type + '"' + binding + attrs +
+        ' value="' + escHtml(field.type === 'password' || value == null ? '' : String(value)) + '"' +
+        ' placeholder="' + escHtml(placeholder) + '">';
+    });
+    return html + '</fieldset>';
+  }
+
   S.tabs.devices = {
     render: function (ctx) {
       var help = ctx.help, escHtml = ctx.escHtml, config = ctx.config;
@@ -1133,15 +1173,16 @@
         var hasApiCredsField = Object.prototype.hasOwnProperty.call(dcfg, 'client_id') ||
                                Object.prototype.hasOwnProperty.call(dcfg, 'client_secret');
         var catalogEntry = (S.catalogByLua || {})[d.lua];
+        var knownCharger = flow().chargerKind(d, catalogEntry);
         var caps = (catalogEntry && catalogEntry.capabilities) || [];
         var isVehicleDriver = cap.http != null &&
           (caps.indexOf("vehicle") >= 0 ||
            Object.prototype.hasOwnProperty.call(dcfg, 'vin') ||
            Object.prototype.hasOwnProperty.call(dcfg, 'ip'));
-        var isLocalHTTP = !isVehicleDriver && cap.http != null && hasHostField;
+        var isLocalHTTP = !knownCharger && !isVehicleDriver && cap.http != null && hasHostField;
         // OAuth2 client_credentials drivers (e.g. MyUplink): identify via client_id/client_secret keys.
         var isApiCredsDriver = !isVehicleDriver && cap.http != null && !hasHostField && hasApiCredsField;
-        var isCloudDriver = !isVehicleDriver && !isApiCredsDriver && cap.http != null && !hasHostField &&
+        var isCloudDriver = !knownCharger && !isVehicleDriver && !isApiCredsDriver && cap.http != null && !hasHostField &&
           (hasAuthField || Object.keys(dcfg).length === 0);
         if (isVehicleDriver) {
           var vcfg = d.config || {};
@@ -1327,6 +1368,7 @@
             '</details>' +
             '</fieldset>';
         }
+        html += chargerConnectionFields(d, catalogEntry, idx, help, escHtml);
         // Slot for catalog-declared config_secrets (e.g. sonnen Auth-Token).
         // Filled by the after() pass once /api/drivers/catalog has resolved.
         html += '<div class="drv-secrets-slot" data-driver-idx="' + idx + '"></div>';
@@ -1654,6 +1696,9 @@
           var entry = byLua[d.lua];
           var secrets = (entry && entry.config_secrets) || [];
           var dcfg = d.config || {};
+          if (flow().chargerKind(d, entry) === 'myenergi_zappi') {
+            secrets = secrets.filter(function (key) { return key !== 'api_key'; });
+          }
           // OAuth apicreds drivers (client_id/client_secret) render the
           // Client Secret in their own "MyUplink connection" fieldset, and
           // the refresh_token is managed by the Connect flow — never hand-
@@ -1927,12 +1972,16 @@
         var charger = (config.drivers || []).find(function (device) { return device.name === S.chargerSetupPending; });
         var status = document.getElementById('charger-setup-status');
         if (!charger) { status.textContent = 'Choose your charger below first.'; return; }
+        var entry = catalogEntryForLua(charger.lua);
         var connection = charger.config || {};
-        if (Object.prototype.hasOwnProperty.call(connection, 'email') && (!connection.email || !connection.serial)) {
+        var chargerError = flow().chargerConfigError(charger, entry);
+        if (chargerError) { status.textContent = chargerError; return; }
+        var knownCharger = flow().chargerKind(charger, entry);
+        if (!knownCharger && Object.prototype.hasOwnProperty.call(connection, 'email') && (!connection.email || !connection.serial)) {
           status.textContent = 'Connect your account and choose the charger first.';
           return;
         }
-        if (Object.prototype.hasOwnProperty.call(connection, 'host') && !connection.host) {
+        if (!knownCharger && Object.prototype.hasOwnProperty.call(connection, 'host') && !connection.host) {
           status.textContent = 'Enter your charger’s address first.';
           return;
         }
@@ -2134,6 +2183,13 @@
           ctx.captureCurrentTab();
           var driver = config.drivers && config.drivers[dIdx];
           if (!driver) return;
+          var chargerError = flow().chargerConfigError(driver, catalogEntryForLua(driver.lua));
+          if (chargerError && statusEl) {
+            statusEl.textContent = chargerError;
+            statusEl.className = "driver-test-status error";
+            if (outputEl) outputEl.hidden = true;
+            return;
+          }
           if (statusEl) {
             statusEl.textContent = "Testing...";
             statusEl.className = "driver-test-status";
@@ -2201,6 +2257,7 @@
         if (card.scrollIntoView) card.scrollIntoView({ block: "center" });
         var field = card.querySelector(
           '[data-path="drivers.' + idx + '.config.email"],' +
+          '[data-path="drivers.' + idx + '.config.hub_serial"],' +
           '[data-path="drivers.' + idx + '.config.host"],' +
           '[data-path="drivers.' + idx + '.config.ip"],' +
           '[data-path="drivers.' + idx + '.capabilities.mqtt.host"],' +
