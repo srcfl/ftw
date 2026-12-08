@@ -200,8 +200,15 @@ func (s *Server) handleDriverDraft(w http.ResponseWriter, r *http.Request) {
 
 	started := time.Now()
 	if err := s.restartSelectedDriverUsing(r.Context(), filename, body.AssistantTarget); err != nil {
-		// The draft is what broke it, so undo before reporting.
-		s.revertDraft(filename)
+		// A failed restart can already have repointed the configured
+		// instance. Restore its file and restart it before replying.
+		rollback, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Second)
+		defer cancel()
+		if rollbackErr := s.revertDraftAndRestart(rollback, filename); rollbackErr != nil {
+			slog.Error("driver trial rollback could not restart the previous driver", "driver", entry.ID, "err", rollbackErr)
+			writeJSON(w, 502, map[string]string{"error": "The draft failed and FTW could not restart the previous driver. Check Devices before trying again."})
+			return
+		}
 		writeJSON(w, 502, map[string]string{"error": err.Error()})
 		return
 	}

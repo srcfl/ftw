@@ -294,10 +294,12 @@ func (s *Server) runHardwareDraft(ctx context.Context, d *labDraft, target confi
 		return
 	}
 	proof.Runtime, proof.DeviceReads = "ftw_lua", result.Reads
+	if result.Reads == 0 {
+		finish("failed", "No successful read from the selected device. Check the connection and the draft's read calls.")
+		return
+	}
 	proof.Readings, proof.Metrics = result.Readings, result.Metrics
 	switch {
-	case result.Reads == 0:
-		finish("failed", "No successful read from the selected device. Check the connection and the draft's read calls.")
 	case result.Problem != "" || (len(result.Readings) == 0 && len(result.Metrics) == 0):
 		finish("failed", "The device answered, but the Lua draft did not emit a reading. Check its initialization and poll.")
 	default:
