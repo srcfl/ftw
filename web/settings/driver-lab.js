@@ -145,7 +145,7 @@
       stateTopic.disabled = busy || isTesting || !approvedTarget;
       test.disabled = busy || !canTest || !approvedTarget || !exactTopic();
       allowFollowups.disabled = test.disabled;
-      handoff.hidden = !current || current.state !== "passed";
+      handoff.hidden = !current || current.state !== "passed" || !current.probe;
       handoff.disabled = busy || !reviewed;
       chargerSettings.hidden = handoff.hidden || !settingsForProbe || !settingsForProbe(current.probe);
       settingsHint.hidden = chargerSettings.hidden;
@@ -156,27 +156,39 @@
 
     function showEvidence() {
       var probe = current && current.probe;
+      var fixture = current && current.fixture_result;
       var parts = [];
       if (current) {
-        parts.push(states[current.state] || "Unknown state");
+        if (fixture && current.state === "testing") parts.push("Running the built-in HTTP sample on this box");
+        else parts.push(states[current.state] || "Unknown state");
         if (current.error) parts.push(current.error);
+      }
+      if (fixture?.runtime === "ftw_lua") {
+        parts.push("Executed in FTW on this box using synthetic MyUplink HTTP responses");
       }
       if (probe) {
         parts.push(probe.target + " · " + probe.topic);
         var observed = new Date(probe.observed_at_ms);
         if (Number.isFinite(observed.getTime())) parts.push("MQTT received " + observed.toLocaleString());
+        if (probe.runtime === "ftw_lua") parts.push("Executed in FTW on this box");
         parts.push("Check charger control separately.");
       }
       result.textContent = parts.join(" · ");
       readings.replaceChildren();
       var values = probe && Array.isArray(probe.readings) ? probe.readings : [];
-      readings.hidden = values.length === 0;
+      var metrics = Array.isArray(fixture?.result?.metrics) ? fixture.result.metrics : [];
+      readings.hidden = values.length === 0 && metrics.length === 0;
       values.forEach(function (reading) {
         if (!Number.isFinite(reading.power_w)) return;
         var facts = [reading.power_w.toLocaleString() + " W reported by draft"];
         if (typeof reading.connected === "boolean") facts.push(reading.connected ? "Cable connected" : "Cable disconnected");
         if (typeof reading.charging === "boolean") facts.push(reading.charging ? "Charging" : "Idle");
         node(readings, "li", facts.join(" · "));
+      });
+      metrics.forEach(function (metric) {
+        if (Number.isFinite(metric.value)) {
+          node(readings, "li", metric.name + " · " + metric.value.toLocaleString() + " " + metric.unit);
+        }
       });
     }
 
