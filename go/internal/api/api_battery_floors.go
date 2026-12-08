@@ -1,7 +1,6 @@
 package api
 
 import (
-	"sort"
 	"time"
 
 	"github.com/srcfl/ftw/go/internal/config"
@@ -65,12 +64,7 @@ func (s *Server) batteryFloorsStatus(ctrl *control.State, caps map[string]float6
 	floors := map[string]any{}
 	var batteries []socfloor.Battery
 	socKnown := true
-	readings := s.deps.Tel.ReadingsByType(telemetry.DerBattery)
-	sort.Slice(readings, func(i, j int) bool { return readings[i].Driver < readings[j].Driver })
-	for _, r := range readings {
-		if !statusDriverTelemetryUsable(s.deps.Tel, r.Driver) {
-			continue
-		}
+	for _, r := range s.deps.Tel.LiveBatteryReadings() {
 		name := r.Driver
 		configOn := cfgOn[name]
 		if configOn == nil && plannerMin > 0 {

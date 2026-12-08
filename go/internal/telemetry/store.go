@@ -699,6 +699,28 @@ func (s *Store) ReadingsByType(t DerType) []*DerReading {
 	return out
 }
 
+// LiveBatteryReadings returns a copy of every battery reading whose driver's
+// telemetry is still live (TelemetryLive), sorted by driver name. A driver the
+// watchdog marked offline is left out, so a stale reading is not shown as the
+// battery's current state. A device fault does not drop it: that flag means
+// the device cannot take a command, not that its readings stopped.
+func (s *Store) LiveBatteryReadings() []DerReading {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]DerReading, 0)
+	for _, r := range s.readings {
+		if r.DerType != DerBattery {
+			continue
+		}
+		if h, ok := s.health[r.Driver]; !ok || !h.TelemetryLive() {
+			continue
+		}
+		out = append(out, *r)
+	}
+	slices.SortFunc(out, func(a, b DerReading) int { return strings.Compare(a.Driver, b.Driver) })
+	return out
+}
+
 // SumOnlineEVW returns the summed SmoothedW across every EV driver that
 // is still reporting. Used by the status endpoint, the loadmodel sampler,
 // the MPC divergence check, the app snapshot, and the control loop's

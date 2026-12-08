@@ -128,3 +128,19 @@ func TestNonBatteryReadingsCarryNoFloors(t *testing.T) {
 		t.Fatal("a PV reading carries battery floors")
 	}
 }
+
+func TestLiveBatteryReadingsSkipsOfflineDriversAndNonBatteries(t *testing.T) {
+	s := NewStore()
+	soc := .4
+	for _, name := range []string{"b", "a", "gone"} {
+		s.Update(name, DerBattery, 0, &soc, json.RawMessage(`{}`))
+		s.DriverHealthMut(name).RecordSuccess()
+	}
+	s.Update("pv1", DerPV, -100, nil, json.RawMessage(`{}`))
+	s.DriverHealthMut("pv1").RecordSuccess()
+	s.DriverHealthMut("gone").Status = StatusOffline
+	got := s.LiveBatteryReadings()
+	if len(got) != 2 || got[0].Driver != "a" || got[1].Driver != "b" {
+		t.Fatalf("readings = %+v", got)
+	}
+}
