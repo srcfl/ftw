@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.183.0
+
+### Minor Changes
+
+- 3cc92cd: Review and send a case to FTW from Settings or from a draft prepared by your assistant. Keep the case queued during an outage and follow its status through a private link. Native and Home Assistant startup observations can help report a problem after Core restarts.
+
 ## 0.182.0
 
 ### Minor Changes
