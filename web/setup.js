@@ -17,6 +17,8 @@
     if (step && currentStep === TOTAL_STEPS) step.hidden = !asksHousePassword();
     // Only a new box answers /api/setup/assistant.
     document.getElementById('assistant-open').hidden = !firstRun;
+    document.getElementById('assistant-access').hidden = firstRun || !r.ok;
+    if (firstRun || r.ok) document.getElementById('manual-start').className = 'btn-secondary';
   }).catch(function () {});
 
   function asksHousePassword() {

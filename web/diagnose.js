@@ -104,15 +104,38 @@
       const badge = document.querySelector('ftw-update-badge');
       if (badge && typeof badge.open === 'function') badge.open();
     });
-    // Help asks the owner's own assistant first (Fredrik, 1 Dec 2026:
-    // support is community support and nothing else). Settings → Access is
-    // where an assistant is let in and listed.
+    // Settings → Access shows the people and assistants the owner let in.
     const assistantShortcut = document.getElementById('more-assistant-btn');
     if (assistantShortcut) assistantShortcut.addEventListener('click', () => {
       if (window.FTWSettings && typeof window.FTWSettings.open === 'function') window.FTWSettings.open('access');
     });
     const helpShortcut = document.getElementById('more-help-btn');
     if (helpShortcut) helpShortcut.addEventListener('click', downloadHelpReport);
+  }
+
+  function updateAssistantHelp(status) {
+    const title = document.getElementById('more-assistant-title');
+    const detail = document.getElementById('more-assistant-detail');
+    if (!title || !detail) return;
+    title.textContent = status === 'unconnected' ? 'Connect an AI assistant' : 'Ask your AI assistant';
+    if (status === 'connected') {
+      detail.textContent = 'Open your connected assistant to ask about this home. Manage access here.';
+    } else if (status === 'unconnected') {
+      detail.textContent = 'Connect FTW in your assistant, then approve access here.';
+    } else if (status === 'paused') {
+      detail.textContent = 'Check FTW Cloud and your assistant’s access.';
+    } else {
+      detail.textContent = 'Get help with readings, plans and devices. Manage access here.';
+    }
+  }
+  if (window.FTWSettings) window.FTWSettings.updateAssistantHelp = updateAssistantHelp;
+
+  let readingAssistantAccess = false;
+  function refreshAssistantHelp() {
+    const settings = window.FTWSettings;
+    if (!settings || !settings.assistantAvailability || readingAssistantAccess) return;
+    readingAssistantAccess = true;
+    settings.assistantAvailability().then(updateAssistantHelp).finally(() => { readingAssistantAccess = false; });
   }
 
   // Pulls GET /api/support/dump and saves it. The archive leads with
@@ -122,9 +145,7 @@
   // file, so a user asking for help never has to work out which download we
   // meant. The bare report is still at /api/support/report.
   //
-  // It sits under More's Help, after the owner's assistant and the
-  // community on Discord, where it is attached: asking for help is about
-  // the whole box, not one view of it.
+  // It sits under More's Help since it covers the whole box.
   function downloadHelpReport() {
     const btn = document.getElementById('more-help-btn');
     const status = document.getElementById('more-help-status');
@@ -177,6 +198,7 @@
     });
     document.body.dataset.view = view;
     requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
+    if (view === 'more') refreshAssistantHelp();
     if (view === 'history') {
       if (typeof window.ftwEnergyHistoryLoad === 'function') {
         window.ftwEnergyHistoryLoad();
