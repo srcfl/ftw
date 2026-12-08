@@ -239,7 +239,7 @@ func runTrial(ctx context.Context, input HardwareInput, read func(DeviceRead) (D
 		if _, err := driver.Poll(ctx); err != nil {
 			return HardwareResult{Problem: "poll"}
 		}
-		result := reportTrial(store, name)
+		result := reportTrial(store, name, env.Start)
 		if len(result.Readings) > 0 || len(result.Metrics) > 0 {
 			return result
 		}
@@ -249,14 +249,15 @@ func runTrial(ctx context.Context, input HardwareInput, read func(DeviceRead) (D
 
 var reportLabel = regexp.MustCompile(`^[\pL\pN_.%°/ -]{1,60}$`)
 
-func reportTrial(store *telemetry.Store, name string) HardwareResult {
+func reportTrial(store *telemetry.Store, name string, started time.Time) HardwareResult {
 	var result HardwareResult
-	for _, kind := range telemetry.AllDerTypes() {
-		if r := store.Get(name, kind); r != nil && !math.IsNaN(r.RawW) && !math.IsInf(r.RawW, 0) {
-			result.Readings = append(result.Readings, ReplayReading{Kind: kind.String(), PowerW: r.RawW})
+	readings, metrics := store.FreshDriverObservations(name, started)
+	for _, reading := range readings {
+		if !math.IsNaN(reading.Watts) && !math.IsInf(reading.Watts, 0) {
+			result.Readings = append(result.Readings, ReplayReading{Kind: reading.Kind.String(), PowerW: reading.Watts})
 		}
 	}
-	for _, m := range store.LatestMetricsByDriver(name) {
+	for _, m := range metrics {
 		if len(result.Metrics) == maxReportedMetrics {
 			break
 		}

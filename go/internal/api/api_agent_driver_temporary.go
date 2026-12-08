@@ -11,7 +11,6 @@ import (
 	"github.com/srcfl/ftw/go/internal/config"
 	"github.com/srcfl/ftw/go/internal/driverlab"
 	"github.com/srcfl/ftw/go/internal/drivers"
-	"github.com/srcfl/ftw/go/internal/telemetry"
 )
 
 type labTemporary struct {
@@ -142,20 +141,17 @@ func (s *Server) labTemporaryEvidence(d *labDraft) *labTemporaryView {
 		result.State = "observed"
 		result.ObservedMS = max(result.ObservedMS, at.UnixMilli())
 	}
-	for _, kind := range telemetry.AllDerTypes() {
-		if reading := s.deps.Tel.Get(trial.target, kind); reading != nil && !reading.UpdatedAt.Before(started) {
-			result.Readings = append(result.Readings, driverlab.ReplayReading{Kind: kind.String(), PowerW: reading.RawW})
-			record(reading.UpdatedAt)
-		}
+	readings, metrics := s.deps.Tel.FreshDriverObservations(trial.target, started)
+	for _, reading := range readings {
+		result.Readings = append(result.Readings, driverlab.ReplayReading{Kind: reading.Kind.String(), PowerW: reading.Watts})
+		record(reading.ObservedAt)
 	}
-	for _, metric := range s.deps.Tel.LatestMetricsByDriver(trial.target) {
+	for _, metric := range metrics {
 		if len(result.Metrics) >= 24 {
 			break
 		}
-		if !metric.UpdatedAt.Before(started) {
-			result.Metrics = append(result.Metrics, driverlab.ReplayMetric{Name: metric.Name, Value: metric.Value, Unit: metric.Unit})
-			record(metric.UpdatedAt)
-		}
+		result.Metrics = append(result.Metrics, driverlab.ReplayMetric{Name: metric.Name, Value: metric.Value, Unit: metric.Unit})
+		record(metric.UpdatedAt)
 	}
 	// Recheck after collecting so a concurrent revert or restart cannot
 	// attribute data from a different VM to this source.
