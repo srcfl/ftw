@@ -6,7 +6,7 @@
   var states = {
     uploading: "Uploading",
     ready: "Ready to review",
-    testing: "Waiting for a fresh MQTT message",
+    testing: "Running read test",
     passed: "Read-only test passed",
     failed: "Test failed",
     invalid: "Invalid draft",
@@ -63,7 +63,7 @@
     window.setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
   }
 
-  function mount(panel, apiFetch, editorForProbe, settingsForProbe) {
+  function mount(panel, apiFetch, editorForProbe, settingsForProbe, openTemporaryEditor) {
     var details = node(panel, "details");
     var summary = node(details, "summary", "Assistant driver drafts");
     var body = node(details, "div");
@@ -85,19 +85,30 @@
     var source = node(inspected, "pre");
     source.tabIndex = 0;
     source.setAttribute("aria-label", "Reviewed Lua source");
-    var target = select(inspected, "driver-lab-target", "Configured MQTT device");
-    node(inspected, "label", "MQTT state topic").htmlFor = "driver-lab-topic";
-    var stateTopic = node(inspected, "input");
+    var target = select(inspected, "driver-lab-target", "Device to test");
+    var mqttSettings = node(inspected, "div");
+    node(mqttSettings, "label", "MQTT state topic").htmlFor = "driver-lab-topic";
+    var stateTopic = node(mqttSettings, "input");
     stateTopic.id = "driver-lab-topic";
     stateTopic.type = "text";
     stateTopic.autocomplete = "off";
     stateTopic.maxLength = 256;
-    node(inspected, "p", "The test reads one fresh MQTT message. The assistant receives the readings and diagnostics that the Lua draft produces from that message. Choose a topic you want to share.");
+    node(mqttSettings, "p", "FTW waits for a new message on this topic and uses it to test the draft.");
+    var httpSettings = node(inspected, "div");
+    node(httpSettings, "label", "HTTP read URLs, one per line").htmlFor = "driver-lab-http-urls";
+    var readURLs = node(httpSettings, "textarea");
+    readURLs.id = "driver-lab-http-urls";
+    readURLs.rows = 3;
+    readURLs.maxLength = 8192;
+    readURLs.autocomplete = "off";
+    node(httpSettings, "p", "Approve only URLs that read this device.");
+    var testNote = node(inspected, "p", "The assistant receives the readings the draft produces. Review the Lua source and choose the device you want to share.");
     var grant = node(inspected, "label");
     var allowFollowups = node(grant, "input");
     allowFollowups.type = "checkbox";
     node(grant, "span", " Let this assistant repeat read tests for 15 minutes");
     var test = button(inspected, "Run read-only test");
+    var temporaryEditor = button(inspected, "Open temporary live trial");
     var evidence = node(draftInfo, "div");
     var result = node(evidence, "p");
     var readings = node(evidence, "ul");
@@ -106,6 +117,8 @@
     var settingsHint = node(evidence, "p", "Use Test connection on the charger. When the readings look right, use Save to apply your settings.");
     var handoff = button(evidence, "Download reviewed Lua");
     handoff.hidden = true;
+    var saveLocal = button(inspected, "Save as a new local driver");
+    saveLocal.hidden = true;
     var openEditor = button(evidence, "Open reviewed Lua in editor");
     openEditor.hidden = true;
     var next = node(evidence, "p");
@@ -124,9 +137,26 @@
       return details.open && panel.isConnected && !document.hidden && !panel.closest(".hidden");
     }
 
-    function exactTopic() {
-      var topic = stateTopic.value;
-      return topic && topic === topic.trim() && !topic.startsWith("$") && !/[+#\0]/.test(topic);
+    function protocol() {
+      return approvedTarget && (approvedTarget.protocol ?? "mqtt");
+    }
+
+    function readPaths() {
+      return readURLs.value.split(/\r?\n/).map(function (line) { return line.trim(); }).filter(Boolean);
+    }
+
+    function hasConnection() {
+      if (protocol() === "mqtt") {
+        var topic = stateTopic.value;
+        return topic && topic === topic.trim() && !topic.startsWith("$") && !/[+#\0]/.test(topic);
+      }
+      if (protocol() === "http") {
+        var urls = readPaths();
+        return urls.length > 0 && urls.length <= 8 && urls.every(function (url) {
+          return /^https?:\/\//.test(url);
+        });
+      }
+      return protocol() === "modbus";
     }
 
     function refreshControls() {
@@ -142,11 +172,19 @@
       discard.disabled = busy || !current || isTesting;
       inspected.hidden = !reviewed;
       target.disabled = busy || isTesting || targets.length === 0;
+      mqttSettings.hidden = protocol() !== "mqtt";
+      httpSettings.hidden = protocol() !== "http";
+      testNote.hidden = !approvedTarget;
       stateTopic.disabled = busy || isTesting || !approvedTarget;
-      test.disabled = busy || !canTest || !approvedTarget || !exactTopic();
+      readURLs.disabled = stateTopic.disabled;
+      test.disabled = busy || !canTest || !hasConnection();
       allowFollowups.disabled = test.disabled;
+      temporaryEditor.hidden = !approvedTarget?.temporary_trial || !openTemporaryEditor;
+      temporaryEditor.disabled = busy || !canTest;
       handoff.hidden = !current || current.state !== "passed" || !current.probe;
       handoff.disabled = busy || !reviewed;
+      saveLocal.hidden = !reviewed;
+      saveLocal.disabled = busy || !canTest;
       chargerSettings.hidden = handoff.hidden || !settingsForProbe || !settingsForProbe(current.probe);
       settingsHint.hidden = chargerSettings.hidden;
       openEditor.hidden = handoff.hidden || !editorForProbe || !editorForProbe(current.probe);
@@ -157,6 +195,7 @@
     function showEvidence() {
       var probe = current && current.probe;
       var fixture = current && current.fixture_result;
+      var trial = current && current.temporary_trial;
       var parts = [];
       if (current) {
         if (fixture && current.state === "testing") parts.push("Running the built-in HTTP sample on this box");
@@ -167,16 +206,29 @@
         parts.push("Executed in FTW on this box using synthetic MyUplink HTTP responses");
       }
       if (probe) {
-        parts.push(probe.target + " · " + probe.topic);
+        if (probe.target) parts.push(probe.target);
+        if (probe.topic) parts.push(probe.topic);
         var observed = new Date(probe.observed_at_ms);
-        if (Number.isFinite(observed.getTime())) parts.push("MQTT received " + observed.toLocaleString());
+        if (probe.input === "fresh_mqtt" && probe.observed_at_ms > 0) {
+          parts.push("MQTT received " + observed.toLocaleString());
+        }
+        if (probe.device_reads > 0) {
+          var transport = probe.input === "live_modbus" ? "Modbus" : "HTTP";
+          parts.push(transport + " device reads: " + probe.device_reads + " · " + observed.toLocaleString());
+        }
         if (probe.runtime === "ftw_lua") parts.push("Executed in FTW on this box");
-        parts.push("Check charger control separately.");
+      }
+      if (trial?.state === "observed") {
+        parts.push("Temporary driver running · Fresh readings received " + new Date(trial.observed_at_ms).toLocaleString());
+      } else if ((trial?.state === "running" || trial?.state === "checking")) {
+        parts.push("Temporary driver running · Waiting for readings");
+      } else if (trial?.state === "ended") {
+        parts.push("Temporary trial ended");
       }
       result.textContent = parts.join(" · ");
       readings.replaceChildren();
-      var values = probe && Array.isArray(probe.readings) ? probe.readings : [];
-      var metrics = Array.isArray(fixture?.result?.metrics) ? fixture.result.metrics : [];
+      var values = trial?.readings || probe?.readings || [];
+      var metrics = trial?.metrics || probe?.metrics || fixture?.result?.metrics || [];
       readings.hidden = values.length === 0 && metrics.length === 0;
       values.forEach(function (reading) {
         if (!Number.isFinite(reading.power_w)) return;
@@ -199,6 +251,7 @@
         allowFollowups.checked = false;
         target.value = "";
         stateTopic.value = "";
+        readURLs.value = "";
         hash.textContent = "";
         source.textContent = "";
         next.hidden = true;
@@ -221,19 +274,24 @@
       targets = Array.isArray(reply.targets) ? reply.targets : [];
       var selected = drafts.findIndex(function (draft) { return sameDraft(draft, current); });
       var targetIndex = targets.findIndex(function (item) {
-        return approvedTarget && item.name === approvedTarget.name && item.topic === approvedTarget.topic;
+        return approvedTarget && item.name === approvedTarget.name && item.topic === approvedTarget.topic &&
+          item.protocol === approvedTarget.protocol && item.url === approvedTarget.url;
       });
       picker.replaceChildren();
       option(picker, "", "Choose a draft");
       drafts.forEach(function (draft, index) { option(picker, String(index), draftLabel(draft)); });
       picker.value = selected < 0 ? "" : String(selected);
       target.replaceChildren();
-      option(target, "", targets.length ? "Choose a device" : "No configured MQTT devices");
-      targets.forEach(function (item, index) { option(target, String(index), item.name); });
+      option(target, "", targets.length ? "Choose a device" : "No supported devices configured");
+      targets.forEach(function (item, index) {
+        var protocolName = (item.protocol ?? "mqtt").toUpperCase();
+        option(target, String(index), item.name + (protocolName ? " · " + protocolName : ""));
+      });
       target.value = targetIndex < 0 ? "" : String(targetIndex);
       approvedTarget = targetIndex < 0 ? null : targets[targetIndex];
       if (!approvedTarget) {
         stateTopic.value = "";
+        readURLs.value = "";
         allowFollowups.checked = false;
       }
       summary.textContent = drafts.length ? "Assistant driver drafts (" + drafts.length + ")" : "Assistant driver drafts";
@@ -245,7 +303,9 @@
     function schedulePoll() {
       window.clearTimeout(timer);
       timer = null;
-      if (!open() || !drafts.some(function (draft) { return draft.state === "testing"; })) return;
+      if (!open() || !drafts.some(function (draft) {
+        return draft.state === "testing" || ["running", "checking"].includes(draft.temporary_trial?.state);
+      })) return;
       if (pollsLeft <= 0) {
         status.textContent = "Still waiting for the result. Refresh drafts to check again.";
         return;
@@ -316,13 +376,16 @@
     picker.addEventListener("change", function () { showCurrent(drafts[picker.value] || null); });
     target.addEventListener("change", function () {
       approvedTarget = targets[target.value] || null;
-      stateTopic.value = approvedTarget ? approvedTarget.topic : "";
+      stateTopic.value = approvedTarget?.topic || "";
+      readURLs.value = approvedTarget?.url || "";
       allowFollowups.checked = false;
       refreshControls();
     });
-    stateTopic.addEventListener("input", function () {
-      allowFollowups.checked = false;
-      refreshControls();
+    [stateTopic, readURLs].forEach(function (field) {
+      field.addEventListener("input", function () {
+        allowFollowups.checked = false;
+        refreshControls();
+      });
     });
     review.addEventListener("click", function () {
       var exact = identity();
@@ -333,9 +396,11 @@
       });
     });
     test.addEventListener("click", function () {
-      if (!sameDraft(current, preview) || !approvedTarget || !exactTopic()) return;
+      if (!sameDraft(current, preview) || !hasConnection()) return;
       var exact = identity();
-      var approval = Object.assign({}, exact, {target: approvedTarget.name, topic: stateTopic.value});
+      var approval = Object.assign({}, exact, {target: approvedTarget.name});
+      if (protocol() === "mqtt") approval.topic = stateTopic.value;
+      if (protocol() === "http") approval.read_urls = readPaths();
       if (allowFollowups.checked) approval.allow_followups = true;
       request("test", approval, function (reply) {
         if (!sameDraft(reply.draft, exact)) throw new Error("FTW returned a different draft. Refresh and review it again.");
@@ -345,6 +410,13 @@
         drafts[index] = reply.draft;
         picker.options[index + 1].textContent = draftLabel(reply.draft);
         showCurrent(reply.draft);
+      });
+    });
+    temporaryEditor.addEventListener("click", function () {
+      if (!sameDraft(current, preview) || !approvedTarget?.temporary_trial || !openTemporaryEditor) return;
+      var exact = identity();
+      request("temporary_editor", Object.assign({}, exact, {target: approvedTarget.name}), function (reply) {
+        openTemporaryEditor(readReply(reply, exact), reply.driver_id, reply.target, reload);
       });
     });
     chargerSettings.addEventListener("click", function () {
@@ -358,6 +430,11 @@
         var edit = editorForProbe(tested.probe);
         if (!edit) throw new Error("The tested device is no longer available in the local editor.");
         edit(tested);
+      });
+    });
+    saveLocal.addEventListener("click", function () {
+      request("save_local", identity(), function (reply) {
+        status.textContent = "Saved " + reply.driver_id + ". Select it when adding a device in FTW, then use Test connection.";
       });
     });
     handoff.addEventListener("click", function () {

@@ -18,7 +18,7 @@ import (
 
 const (
 	ReplayArgument             = "driver-lab-replay"
-	MaxSourceBytes             = 64 << 10
+	MaxSourceBytes             = 128 << 10
 	MaxSampleBytes             = 16 << 10
 	MaxTopicBytes              = 256
 	MyUplinkTemperatureFixture = "myuplink_temperatures"

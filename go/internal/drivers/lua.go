@@ -116,13 +116,30 @@ func NewLuaDriverWithPolicy(path string, env *HostEnv, policy *RuntimePolicy) (*
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
+	return newLuaDriverSource(nil, path, string(src), env)
+}
+
+// NewTrialDriver loads an exact reviewed source in a bounded worker. It
+// never reads a file or gives the draft write access.
+func NewTrialDriver(ctx context.Context, source string, env *HostEnv) (*LuaDriver, error) {
+	env.ProbeReadOnly = true
+	return newLuaDriverSource(ctx, "reviewed draft", source, env)
+}
+
+func newLuaDriverSource(ctx context.Context, path, source string, env *HostEnv) (*LuaDriver, error) {
 	L := lua.NewState(lua.Options{SkipOpenLibs: true})
+	if ctx != nil {
+		L.SetContext(ctx)
+	}
 	openRestrictedLibraries(L)
-	d := &LuaDriver{Env: env, Path: path, L: L, loadedSourceSHA256: fmt.Sprintf("%x", sha256.Sum256(src))}
+	d := &LuaDriver{Env: env, Path: path, L: L, loadedSourceSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(source)))}
 	registerHost(L, env)
-	if err := L.DoString(string(src)); err != nil {
+	if err := L.DoString(source); err != nil {
 		L.Close()
 		return nil, fmt.Errorf("execute %s: %w", path, err)
+	}
+	if ctx != nil {
+		L.RemoveContext()
 	}
 	env.requiresFreshModbusRead = driverRequiresFreshModbusRead(L, env.Modbus != nil)
 	// A read-only gateway can expose a real battery without being a battery
@@ -1346,6 +1363,10 @@ func registerHost(L *lua.LState, env *HostEnv) {
 			},
 		}
 		httpClient.Transport = tr
+	}
+
+	if env.TrialHTTP != nil {
+		httpClient.Transport = env.TrialHTTP
 	}
 
 	applyHeaders := func(req *net_http.Request, L *lua.LState, argIdx int) {

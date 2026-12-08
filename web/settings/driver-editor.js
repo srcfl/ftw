@@ -98,6 +98,10 @@
     footer.hidden = body.reviewOnly === true;
     var problems = el("div", "drv-editor-problems");
     footer.appendChild(problems);
+    if (body.trialTarget) {
+      footer.appendChild(el("p", null, "FTW will temporarily replace the driver for " + body.trialTarget +
+        ". It uses the device’s normal connection and permissions. You can revert the trial."));
+    }
     shell.appendChild(footer);
 
     var controls = el("div", "drv-editor-controls");
@@ -111,12 +115,13 @@
     });
     controls.appendChild(windowPicker);
 
-    var run = el("button", "btn-add", "Run this draft");
+    var run = el("button", "btn-add", body.trialTarget ? "Run on " + body.trialTarget : "Run this draft");
     run.type = "button";
     controls.appendChild(run);
 
     var suggest = el("button", "btn-add", "Suggest to repo");
     suggest.type = "button";
+    suggest.hidden = !!body.frozen;
     controls.appendChild(suggest);
 
     // Its own class: the devices tab has a status line too, and two
@@ -150,7 +155,7 @@
       host.textContent = "";
       editor = ace.edit(host);
       editor.setTheme("ace/theme/tomorrow_night");
-      if (body.reviewOnly) editor.session.setUseWorker(false);
+      if (body.reviewOnly || body.frozen) editor.session.setUseWorker(false);
       editor.session.setMode("ace/mode/lua");
       editor.session.setValue(body.lua || "", -1);
       editor.setOptions({
@@ -170,7 +175,8 @@
         return;
       }
 
-      wireLinting(editor, actions, problems);
+      if (body.frozen) editor.setReadOnly(true);
+      else wireLinting(editor, actions, problems);
       resumeDraft();
     }).catch(function (err) {
       host.textContent = err.message;
@@ -254,7 +260,7 @@
         });
         controls.insertBefore(btn, status);
       }
-      action("Keep it", actions.keepDraft, "Kept. This is your own file now.");
+      if (!body.trialTarget) action("Keep it", actions.keepDraft, "Kept. This is your own file now.");
       action("Put it back", actions.revertDraft, "Reverted.");
     }
 

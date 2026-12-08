@@ -757,9 +757,22 @@
       sha256: body.sha256,
       source: body.source,
       sourceLabel: originLabel(body),
-      repository_url: body.repository_url
+      repository_url: body.repository_url,
+      frozen: !!body.assistantTrial,
+      trialTarget: body.assistantTrial?.target
     }, {
-      runDraft: function (lua, minutes) { return post("/draft", {lua: lua, minutes: minutes}); },
+      runDraft: function (lua, minutes) {
+        var request = {lua: lua, minutes: minutes};
+        if (body.assistantTrial) {
+          request.assistant_draft_id = body.assistantTrial.id;
+          request.assistant_sha256 = body.sha256;
+          request.assistant_target = body.assistantTrial.target;
+        }
+        return post("/draft", request).then(function (response) {
+          if (body.assistantTrial?.refresh) body.assistantTrial.refresh();
+          return response;
+        });
+      },
       keepDraft: function () { return post("/draft/keep"); },
       revertDraft: function () { return post("/draft/revert"); },
       draftStatus: function () {
@@ -1426,7 +1439,21 @@
       var escHtml = ctx.escHtml;
       var help = ctx.help;
       var driverLab = bodyEl.querySelector("[data-driver-lab]");
-      if (driverLab && S.mountDriverLab) S.mountDriverLab(driverLab, apiFetch, editorForProbe, settingsForProbe);
+      if (driverLab && S.mountDriverLab) S.mountDriverLab(driverLab, apiFetch, editorForProbe, settingsForProbe, showTemporaryEditor);
+
+      function showTemporaryEditor(draft, driverID, name, refresh) {
+        var target = config.drivers[probeTargetIndex({target: name})];
+        if (!target || !driverID) throw new Error("Refresh Devices and select the connected device again.");
+        renderDriverEditor(driverLab, {
+          id: driverID,
+          filename: target.lua.split(/[\\/]/).pop(),
+          lua: draft.source,
+          bytes: draft.size_bytes,
+          sha256: draft.sha256,
+          source: "local",
+          assistantTrial: {id: draft.id, target: name, refresh: refresh}
+        });
+      }
 
       function probeTargetIndex(probe) {
         return probe ? config.drivers.findIndex(function (driver) {
