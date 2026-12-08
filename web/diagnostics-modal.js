@@ -551,7 +551,8 @@
       '      <span class="ftw-diag-status-pill" data-role="status">…</span>' +
       '    </div>' +
       '    <div class="ftw-diag-actions">' +
-      '      <button class="ftw-diag-btn ftw-diag-btn-primary" data-role="report-driver">Report driver issue</button>' +
+      '      <button class="ftw-diag-btn ftw-diag-btn-primary" data-role="assistant">Ask your AI assistant</button>' +
+      '      <button class="ftw-diag-btn" data-role="report-driver">Report driver issue</button>' +
       '      <button class="ftw-diag-btn" data-role="request-driver">Request a driver</button>' +
       '      <button class="ftw-diag-close" data-role="close" aria-label="Close">×</button>' +
       '    </div>' +
@@ -569,6 +570,10 @@
       if (ev.target === backdrop) close();
     });
     backdrop.querySelector('[data-role="close"]').addEventListener("click", close);
+    backdrop.querySelector('[data-role="assistant"]').addEventListener("click", function () {
+      close();
+      if (window.FTWSettings && window.FTWSettings.open) window.FTWSettings.open("access");
+    });
     backdrop.querySelector('[data-role="report-driver"]').addEventListener("click", openIssueReview);
     backdrop.querySelector('[data-role="request-driver"]').addEventListener("click", function () {
       window.open(DRIVER_REQUEST_URL, "_blank", "noopener");

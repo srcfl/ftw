@@ -45,18 +45,17 @@ test("the driver diagnose modal also links the report", () => {
   assert.match(diagnostics, /"\/api\/support\/report"/);
 });
 
-// Fredrik, 1 Dec 2026: support is community support and nothing else. Help
-// asks the owner's own assistant first, then the community on Discord, as
-// the apps do, and the file is what goes with the question.
-test("Help asks the assistant first, then Discord, then offers the file", () => {
+test("Help offers the assistant first and keeps community help secondary", () => {
   const more = section(index, "view-more");
   const help = more.slice(more.indexOf('<h3 id="more-help-title"'));
   assert.match(help, /<h3 id="more-help-title"[^>]*>Help<\/h3>/);
-  const order = ["Ask your AI assistant", "Ask the community on Discord", "Help file"].map(label => help.indexOf(`<strong>${label}</strong>`));
+  const order = ["more-assistant-btn", "more-help-btn", "more-discord-link"].map(id => help.indexOf(`id="${id}"`));
   assert.ok(order.every(i => i > 0), "every Help row is there");
-  assert.deepEqual([...order].sort((a, b) => a - b), order, "in the apps' order");
+  assert.deepEqual([...order].sort((a, b) => a - b), order);
   assert.match(diagnose, /getElementById\('more-assistant-btn'\)/);
   assert.match(diagnose, /FTWSettings\.open\('access'\)/);
+  assert.match(diagnose, /status === 'unconnected' \? 'Connect an AI assistant' : 'Ask your AI assistant'/);
+  assert.match(diagnose, /Open your connected assistant to ask about this home/);
 });
 
 // ftw.energy/discord redirects to the current invite, so a new invite needs

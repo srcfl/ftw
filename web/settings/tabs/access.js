@@ -259,6 +259,28 @@
     return !!cloud && cloud.link === "on" && !cloud.statisticsOnly && !!cloud.cloudTermsAccepted;
   }
 
+  function assistantAvailability(list, cloud) {
+    if (!list || !Array.isArray(list.agents)) return "unknown";
+    var assistants = list.agents.filter(function (row) { return row.role === "agent"; });
+    if (!assistants.length) return "unconnected";
+    var box = list.box || {};
+    if (box.clock !== "ok" || !Number.isFinite(box.nowMs)) return "unknown";
+    if (!assistants.some(function (row) { return row.expiresAtMs > box.nowMs; })) return "unconnected";
+    if (!cloud) return "unknown";
+    return cloudReady(cloud) ? "connected" : "paused";
+  }
+
+  S.assistantAvailability = function () {
+    function read(path) {
+      return fetch(path).then(function (response) {
+        return response.ok ? response.json() : null;
+      }).catch(function () { return null; });
+    }
+    return Promise.all([read("/api/agents"), read("/api/cloud")]).then(function (loaded) {
+      return assistantAvailability(loaded[0], loaded[1]);
+    });
+  };
+
   // What stops a grant before the owner types a code, or null. The order is
   // the order to fix them in.
   function readiness(list, unavailable, auth) {
@@ -485,10 +507,24 @@
   }
 
   function drawReady(ctx) {
+    var guidance = document.getElementById("access-assistant-guidance");
     var slot = document.getElementById("access-ready");
     var input = document.getElementById("access-code");
     var button = document.getElementById("access-lookup");
     if (!slot) return;
+    if (guidance) {
+      var available = assistantAvailability(state.list, state.cloud);
+      if (S.updateAssistantHelp) S.updateAssistantHelp(available);
+      if (available === "connected") {
+        guidance.textContent = "Open your connected assistant and ask about this home. See what it can read or change under Assistants with access.";
+      } else if (available === "unconnected") {
+        guidance.textContent = "Connect FTW in your assistant, then enter the code it gives you here.";
+      } else if (available === "paused") {
+        guidance.textContent = "Turn on FTW Cloud below to use your assistant’s access again.";
+      } else {
+        guidance.textContent = "Ask your assistant about readings, plans or a device. Manage its access here.";
+      }
+    }
     slot.textContent = "";
     var problem = readiness(state.list, state.unavailable, state.auth);
     var blocked = !!problem;
@@ -1235,9 +1271,10 @@
         '<p class="access-lede">Let an AI assistant, such as Claude or ChatGPT, read this home and, ' +
         "if you allow it, control it within limits. It connects through FTW Cloud. This box " +
         "decides what it may do and checks every call. No phone app is needed.</p>" +
+        '<p id="access-assistant-guidance">Ask your assistant about readings, plans or a device. Manage its access here.</p>' +
         '<p class="access-quiet">' + (window.FTWHomeAssistant ?
-          'Home Assistant has signed you in. Ask your assistant to begin FTW setup and approve its connection below.' :
-          'For a new box: ask your assistant to begin FTW setup. Approve its setup connection below with the house password. If its connection page offers a choice, choose “Set up and configure”. The assistant can resume the draft stored on this box.') + '</p>' +
+          'Home Assistant has signed you in. ' : '') +
+        'Setting up this home? Ask your assistant to begin FTW setup. Choose “Set up and configure” if its connection page offers the choice.</p>' +
         '<div id="access-cloud-settings" data-project-statistics-settings></div>' +
         '<div id="access-ready"></div>' +
         '<form id="access-code-form" class="access-code-form" autocomplete="off">' +
@@ -1247,8 +1284,7 @@
         'spellcheck="false" maxlength="11" placeholder="ABCD-EFGH" disabled>' +
         '<button type="submit" id="access-lookup" class="btn-send" disabled>Look up</button>' +
         "</div>" +
-        '<p class="access-quiet">Connect FTW in your assistant. FTW Cloud then shows a page with a ' +
-        "code. Type it here. A code works once, for ten minutes.</p>" +
+        '<p class="access-quiet">A code works once, for ten minutes.</p>' +
         '<p id="access-note" class="access-note" aria-live="polite"></p>' +
         "</form>" +
         '<div id="access-offer"></div>' +
@@ -1299,6 +1335,7 @@
     lengthOptions: lengthOptions,
     defaultLength: defaultLength,
     cloudReady: cloudReady,
+    assistantAvailability: assistantAvailability,
     longestS: longestS,
     lengthText: lengthText,
     kwExact: kwExact,

@@ -622,21 +622,27 @@ async function assistantStep(setup, globals = {}, starts = true) {
 }
 const startedReply = { saved: true, restart_pending: true, next: '/?setup=assistant' };
 
-describe('setup with ChatGPT or Claude', () => {
-  it('offers one quiet link under Get started, with the form closed', async () => {
+describe('setup with an assistant', () => {
+  it('leads with assistant setup and keeps manual setup available', async () => {
     const welcome = html.match(/<div class="step" id="step-1"[\s\S]*?<!-- Step 2/)[0];
-    assert.match(welcome, /<button[^>]*class="btn-link"[^>]*id="assistant-open"[^>]*>Set up with ChatGPT or Claude instead<\/button>/);
+    assert.match(welcome, /<button[^>]*class="btn-primary"[^>]*id="assistant-open"[^>]*>Set up with your assistant<\/button>/);
     assert.match(welcome, /<form id="assistant-setup"[^>]*hidden/);
-    assert.equal((welcome.match(/class="btn-primary"/g) || []).length, 2, 'Get started, and the button inside the closed form');
+    assert.ok(welcome.indexOf('id="assistant-open"') < welcome.indexOf('id="manual-start"'));
     const rig = await assistantStep(startedReply);
     assert.equal(rig.elements['assistant-open'].hidden, false);
     assert.equal(rig.elements['assistant-setup'].hidden, true);
+    assert.equal(rig.elements['assistant-access'].hidden, true);
+    assert.equal(rig.elements['manual-start'].className, 'btn-secondary');
   });
 
-  it('shows no link on a box that already runs', async () => {
+  it('takes an existing owner to Access without starting another setup', async () => {
     const rig = wizard();
     await flush();
     assert.equal(rig.elements['assistant-open'].hidden, true);
+    assert.equal(rig.elements['assistant-access'].hidden, false);
+    assert.match(html, /id="assistant-access" href="\/\?setup=assistant"/);
+    assert.equal(rig.elements['manual-start'].className, 'btn-secondary');
+    assert.equal(rig.saved(), false);
   });
 
   it('opens a house password form with a button FTW Cloud names', async () => {

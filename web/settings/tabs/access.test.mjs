@@ -19,6 +19,24 @@ const registryYaml = read("../../../contract/registry.yaml");
 const index = read("../../index.html");
 const shell = read("../../settings.js");
 
+describe("assistant access guidance", () => {
+  const cloud = { link: "on", cloudTermsAccepted: true };
+  const box = { clock: "ok", nowMs: 2000 };
+  const agent = { role: "agent", expiresAtMs: 3000 };
+
+  it("uses the owner-approved, unexpired assistant and enabled Cloud state", () => {
+    assert.equal(P.assistantAvailability({ box, agents: [agent] }, cloud), "connected");
+    assert.equal(P.assistantAvailability({ box, agents: [agent] }, { ...cloud, link: "off" }), "paused");
+  });
+
+  it("does not mistake expired access, support or a missing response for a connection", () => {
+    assert.equal(P.assistantAvailability({ box, agents: [{ ...agent, expiresAtMs: 2000 }] }, cloud), "unconnected");
+    assert.equal(P.assistantAvailability({ box, agents: [{ ...agent, role: "support" }] }, cloud), "unconnected");
+    assert.equal(P.assistantAvailability({ box: { ...box, clock: "behind" }, agents: [agent] }, cloud), "unknown");
+    assert.equal(P.assistantAvailability(null, cloud), "unknown");
+  });
+});
+
 // The registry slice GET /api/agents carries, as the box builds it.
 const registry = {
   agentOps: {

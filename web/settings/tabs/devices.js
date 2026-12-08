@@ -1106,6 +1106,10 @@
         '<a href="https://github.com/srcfl/device-drivers/blob/main/SUPPORT_STATUS.md" target="_blank" rel="noopener" style="color:var(--accent-e)">Driver support and hardware test status</a>' +
         '</p>' +
         '</fieldset>';
+      if (!S.chargerSetup) {
+        html += '<p class="sys-help-secondary">Need help with a device? Ask your connected assistant about its configuration or readings. ' +
+          '<button type="button" class="btn-ghost" id="devices-assistant-access">Open assistant access</button></p>';
+      }
       html += '<div class="devices-list">';
       config.drivers.forEach(function (d, idx) {
         var cap = d.capabilities || {};
@@ -2248,6 +2252,8 @@
       });
 
       // Add/remove-device buttons.
+      var assistantAccess = document.getElementById("devices-assistant-access");
+      if (assistantAccess) assistantAccess.addEventListener("click", function () { ctx.navigateTab("access"); });
       var addMqtt = document.getElementById("add-mqtt");
       var addModbus = document.getElementById("add-modbus");
       function revealAddedDevice(idx) {

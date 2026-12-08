@@ -23,6 +23,11 @@ describe("driver feedback", () => {
     assert.doesNotMatch(diagnostics, /DRIVER_ISSUE_URL\s*\+[^\n]*body=/);
   });
 
+  it("offers assistant access before public driver feedback", () => {
+    assert.ok(diagnostics.indexOf('data-role="assistant"') < diagnostics.indexOf('data-role="report-driver"'));
+    assert.match(diagnostics, /FTWSettings\.open\("access"\)/);
+  });
+
   it("marks local code unsigned and omits sensitive detail", () => {
     assert.match(diagnostics, /local \/ unsigned/);
     assert.match(diagnostics, /Last error:.*omitted here for privacy/);
@@ -36,6 +41,8 @@ describe("FTW feedback", () => {
   it("keeps FTW bugs and features in FTW, and help with the assistant, then Discord", () => {
     assert.match(system, /srcfl\/ftw\/issues\/new\?template=bug_report\.yml/);
     assert.match(system, /srcfl\/ftw\/issues\/new\?template=feature_request\.yml/);
-    assert.match(system, /ask your AI assistant first, then <a href="https:\/\/ftw\.energy\/discord"[^>]*>the community on Discord<\/a>/);
+    assert.ok(system.indexOf('id="sys-assistant-help"') < system.indexOf('srcfl/ftw/issues/new?template=bug_report.yml'));
+    assert.match(system, /ctx\.navigateTab\("access"\)/);
+    assert.match(system, /href="https:\/\/ftw\.energy\/discord"[^>]*>the community on Discord<\/a>/);
   });
 });

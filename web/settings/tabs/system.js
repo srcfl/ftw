@@ -184,15 +184,19 @@
         '</fieldset>' +
         '<fieldset>' +
         '<legend>Help</legend>' +
+        '<button type="button" class="btn-add" id="sys-assistant-help">Ask your AI assistant</button>' +
+        '<p class="sys-help-secondary">Open your connected assistant to ask about this home. Connect one in Access if you haven’t yet.</p>' +
         '<div class="sys-help-actions">' +
         '  <a class="btn-add" href="https://github.com/srcfl/ftw/issues/new?template=bug_report.yml" target="_blank" rel="noopener">Report FTW bug</a>' +
         '  <a class="btn-add" href="https://github.com/srcfl/ftw/issues/new?template=feature_request.yml" target="_blank" rel="noopener">Request FTW feature</a>' +
         '</div>' +
-        '<p class="sys-help-secondary">GitHub tracks bugs and features. For help, ask your AI assistant first, then <a href="https://ftw.energy/discord" target="_blank" rel="noopener">the community on Discord</a>.</p>' +
+        '<p class="sys-help-secondary">Compare notes with <a href="https://ftw.energy/discord" target="_blank" rel="noopener">the community on Discord</a>.</p>' +
         '</fieldset>';
     },
 
     after: function (ctx) {
+      var assistantHelp = document.getElementById("sys-assistant-help");
+      if (assistantHelp) assistantHelp.addEventListener("click", function () { ctx.navigateTab("access"); });
       var savingsCompare = document.getElementById("savings-compare-self");
       if (savingsCompare) {
         var savedBaseline = "none";
