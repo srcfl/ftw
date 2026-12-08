@@ -208,31 +208,34 @@ are signed, installed atomically and rollbackable; see
 ### Try a draft from an assistant
 
 On a Linux FTW box or in the Home Assistant app, ask the connected assistant
-to draft a Lua driver for a device you already read over MQTT. The assistant
-can send the draft to the box with setup access. In **Settings → Devices**,
-open **Assistant driver drafts**, review the code and select the MQTT
-connection and state topic to test.
+to diagnose a device and stage the complete Lua draft. In **Settings →
+Devices**, open **Assistant driver drafts**, review the code and select the
+device. A read-only test uses the device's configured MQTT or Modbus
+connection. For HTTP, approve the exact URLs you expect the draft to read.
+FTW waits for a new MQTT message or makes the approved device reads while
+the Lua code runs in a separate worker. The worker has no site passwords.
+The result shows the input type and readings. The test does not write
+into the planner or change the device's settings.
 
-Choose a topic whose data you want the assistant to use. It receives the
-readings and diagnostics produced by the Lua draft from that message. FTW
-waits for a new message on the selected topic. If Home Assistant publishes
-it, you can run its state automation while the test waits. FTW passes
-the sample to a separate Lua process and shows what the draft read from it.
-The draft receives neither the broker password nor a network connection.
-Those readings stay in the test. They do not enter the planner, dashboards
-or control loop.
+Allow follow-up reads to let the assistant fix and retry from chat for 15
+minutes on the same connection. For MQTT the grant keeps the selected
+topic. For HTTP it keeps the approved URLs. Revoke it in the same panel.
+A changed device configuration requires a fresh approval.
 
-Allow follow-up tests if you want the assistant to fix and retry from the
-chat for 15 minutes using the same connection and topic. Revoke that access
-in the same panel. The box discards old drafts after an hour of inactivity
-and clears drafts and test permission when it restarts.
+For an existing driver that needs the full runtime, such as a MyUplink
+driver using the vendor sign-in, choose **Open temporary live trial**.
+Review the exact Lua and start the trial in FTW. This temporarily replaces
+the driver for that device and uses its normal connection and permissions.
+The assistant can read the exact running draft's fresh values during the
+trial. Use **Revert** in the editor to end it immediately. FTW restores the
+old file when the trial expires or the box restarts.
 
-After a successful test, the owner can open or download the exact tested
-source for the local driver editor. Commission the driver in the normal
-device setup before trying any commands. For an existing controllable
-charger, the assistant can use the separate bounded EV control grant to
-request a test and check actual readings afterwards. A successful MQTT
-read shows that the message reached FTW and the draft could read it.
+For a new driver ID, use **Save as a new local driver** to add the reviewed
+file to the box. Select it when adding a device, then use **Test connection**
+with its real connection. A saved file alone is no hardware result. Either
+commission a driver normally or use the temporary live trial on its
+configured device to check a revision. Site control continues to follow
+FTW's normal device permissions.
 
 ### Replay the MyUplink temperature test
 

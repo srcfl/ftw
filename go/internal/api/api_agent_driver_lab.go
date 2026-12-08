@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	labSourceMax = 48 << 10
+	labSourceMax = driverlab.MaxSourceBytes
 	labChunkMax  = 4 << 10
 	labSampleMax = driverlab.MaxSampleBytes
 	labSlots     = 12
@@ -36,16 +36,17 @@ const (
 const labReviewPath = "Settings → Devices"
 
 type labRequest struct {
-	Action    string `json:"action"`
-	ID        string `json:"id,omitempty"`
-	SHA256    string `json:"sha256,omitempty"`
-	Size      int    `json:"size_bytes,omitempty"`
-	Offset    int    `json:"offset,omitempty"`
-	Chunk     string `json:"source_chunk,omitempty"`
-	Target    string `json:"target,omitempty"`
-	Topic     string `json:"topic,omitempty"`
-	Followups bool   `json:"allow_followups,omitempty"`
-	Fixture   string `json:"fixture,omitempty"`
+	Action    string   `json:"action"`
+	ID        string   `json:"id,omitempty"`
+	SHA256    string   `json:"sha256,omitempty"`
+	Size      int      `json:"size_bytes,omitempty"`
+	Offset    int      `json:"offset,omitempty"`
+	Chunk     string   `json:"source_chunk,omitempty"`
+	Target    string   `json:"target,omitempty"`
+	Topic     string   `json:"topic,omitempty"`
+	Followups bool     `json:"allow_followups,omitempty"`
+	Fixture   string   `json:"fixture,omitempty"`
+	ReadURLs  []string `json:"read_urls,omitempty"`
 }
 
 type labDraftView struct {
@@ -57,6 +58,7 @@ type labDraftView struct {
 	Error         string            `json:"error,omitempty"`
 	Probe         *labProbe         `json:"probe,omitempty"`
 	FixtureResult *labFixtureResult `json:"fixture_result,omitempty"`
+	Temporary     *labTemporaryView `json:"temporary_trial,omitempty"`
 	Source        string            `json:"source,omitempty"`
 }
 
@@ -67,6 +69,8 @@ type labProbe struct {
 	Readings    []driverlab.ReplayReading `json:"readings"`
 	Runtime     string                    `json:"runtime,omitempty"`
 	Input       string                    `json:"input,omitempty"`
+	DeviceReads int                       `json:"device_reads,omitempty"`
+	Metrics     []driverlab.ReplayMetric  `json:"metrics,omitempty"`
 	fingerprint [32]byte
 }
 
@@ -82,10 +86,12 @@ type labDraft struct {
 	owner, source string
 	updated       time.Time
 	cancel        context.CancelFunc
+	temporary     *labTemporary
 }
 
 type labAuthorization struct {
 	target, topic string
+	readURLs      []string
 	fingerprint   [32]byte
 	expires       time.Time
 }
@@ -96,10 +102,11 @@ type driverLab struct {
 	grants        map[string]labAuthorization
 	replay        func(context.Context, string, string, []byte) (driverlab.ReplayResult, error)
 	replayFixture func(context.Context, string, string) (driverlab.ReplayResult, error)
+	hardware      func(context.Context, driverlab.HardwareInput, func(context.Context, driverlab.DeviceRead) driverlab.DeviceAnswer) (driverlab.HardwareResult, error)
 }
 
 func newDriverLab() *driverLab {
-	return &driverLab{drafts: make(map[string]*labDraft), grants: make(map[string]labAuthorization), replay: driverlab.Replay, replayFixture: driverlab.ReplayFixture}
+	return &driverLab{drafts: make(map[string]*labDraft), grants: make(map[string]labAuthorization), replay: driverlab.Replay, replayFixture: driverlab.ReplayFixture, hardware: driverlab.Hardware}
 }
 
 func (l *driverLab) prune(now time.Time) {
@@ -120,18 +127,23 @@ func (d *labDraft) agentView() labDraftView {
 	if p := view.Probe; p != nil {
 		// The owner has authorized one measurement, not release of local
 		// names, topic strings or the underlying message.
-		view.Probe = &labProbe{ObservedMS: p.ObservedMS, Readings: p.Readings, Runtime: p.Runtime, Input: p.Input}
+		view.Probe = &labProbe{ObservedMS: p.ObservedMS, Readings: p.Readings, Runtime: p.Runtime, Input: p.Input, DeviceReads: p.DeviceReads, Metrics: p.Metrics}
 	}
 	return view
 }
 
-func (l *driverLab) list(owner string) []labDraftView {
+func (s *Server) labList(owner string) []labDraftView {
+	l := s.driverLab
 	views := make([]labDraftView, 0, len(l.drafts))
 	for _, d := range l.drafts {
 		if owner == "" {
-			views = append(views, d.labDraftView)
+			view := d.labDraftView
+			view.Temporary = s.labTemporaryEvidence(d)
+			views = append(views, view)
 		} else if d.owner == owner {
-			views = append(views, d.agentView())
+			view := d.agentView()
+			view.Temporary = s.labTemporaryEvidence(d)
+			views = append(views, view)
 		}
 	}
 	sort.Slice(views, func(i, j int) bool { return views[i].ID < views[j].ID })
@@ -150,8 +162,8 @@ func (s *Server) handleAgentDriverLab(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req labRequest
-	if err := readLabRequest(r, &req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid driver draft request."})
+	if err := readLabRequest(r, &req); err != nil || len(req.ReadURLs) != 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid driver draft request. The owner chooses the hardware connection in FTW."})
 		return
 	}
 	l := s.driverLab
@@ -186,7 +198,7 @@ func (s *Server) handleAgentDriverLab(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if req.ID == "" {
-			writeJSON(w, http.StatusOK, map[string]any{"drafts": l.list(caller.Subject), "review": labReviewPath})
+			writeJSON(w, http.StatusOK, map[string]any{"drafts": s.labList(caller.Subject), "review": labReviewPath})
 			return
 		}
 		d := l.drafts[req.ID]
@@ -194,7 +206,9 @@ func (s *Server) handleAgentDriverLab(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "Driver draft was not found. It may have expired or FTW may have restarted."})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"draft": d.agentView(), "review": labReviewPath})
+		view := d.agentView()
+		view.Temporary = s.labTemporaryEvidence(d)
+		writeJSON(w, http.StatusOK, map[string]any{"draft": view, "review": labReviewPath})
 	case "replay":
 		if req.Fixture != driverlab.MyUplinkTemperatureFixture || !validLabDigest(req.SHA256) || req.ID == "" ||
 			req.Size != 0 || req.Offset != 0 || req.Chunk != "" || req.Target != "" || req.Topic != "" || req.Followups {
@@ -229,19 +243,19 @@ func (s *Server) handleAgentDriverLab(w http.ResponseWriter, r *http.Request) {
 		grant, granted := l.grants[caller.Subject]
 		target, found := s.configuredDriver(grant.target)
 		if !granted || !found || grant.fingerprint != labTargetFingerprint(target) {
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Open Settings → Devices, review the draft, and approve follow-up tests for the MQTT device."})
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Open Settings → Devices, review the draft, and approve follow-up reads from the selected device."})
 			return
 		}
 		authorize, _ := r.Context().Value(setupAuthorityKey{}).(func() error)
 		ctx, cancel := context.WithDeadline(context.Background(), grant.expires)
-		if !s.startLabTest(d, target, grant.topic, ctx, cancel, authorize) {
+		if !s.startLabTest(d, target, grant.topic, grant.readURLs, ctx, cancel, authorize) {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "Finish the upload or wait for the current hardware test."})
 			return
 		}
 		slog.Info("assistant repeated approved driver test", "draft", d.ID, "assistant", caller.Subject, "target", grant.target)
 		writeJSON(w, http.StatusAccepted, map[string]any{"draft": d.agentView(), "review": labReviewPath})
 	default:
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Choose stage, status, replay or test. The owner selects the live MQTT device in FTW."})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Choose stage, status, replay or test. The owner selects the device in FTW."})
 	}
 }
 
@@ -308,23 +322,40 @@ func readLabRequest(r *http.Request, req *labRequest) error {
 }
 
 type labTarget struct {
-	Name  string `json:"name"`
-	Topic string `json:"topic"`
+	Name      string `json:"name"`
+	Topic     string `json:"topic"`
+	Protocol  string `json:"protocol"`
+	URL       string `json:"url,omitempty"`
+	Temporary bool   `json:"temporary_trial,omitempty"`
 }
 
 func (s *Server) driverLabTargets() []labTarget {
 	targets := []labTarget{}
-	if s.deps.Cfg == nil || s.deps.DriverMQTTFactory == nil {
+	if s.deps.Cfg == nil {
 		return targets
 	}
 	if s.deps.CfgMu != nil {
 		s.deps.CfgMu.RLock()
-		defer s.deps.CfgMu.RUnlock()
 	}
-	for _, d := range s.deps.Cfg.Drivers {
-		if mqtt := d.EffectiveMQTT(); mqtt != nil && mqtt.Host != "" {
+	configured := append([]config.Driver(nil), s.deps.Cfg.Drivers...)
+	if s.deps.CfgMu != nil {
+		s.deps.CfgMu.RUnlock()
+	}
+	for _, d := range configured {
+		protocol := s.labProtocol(d)
+		temporary := s.labTemporaryDevice(d)
+		if protocol != "" || temporary {
 			topic, _ := d.Config["state_topic"].(string)
-			targets = append(targets, labTarget{Name: d.Name, Topic: topic})
+			readURL, _ := d.Config["url"].(string)
+			target := labTarget{Name: d.Name, Topic: topic, Protocol: protocol, Temporary: temporary}
+			if protocol == "http" {
+				// Pre-fill an exact saved URL when safe to display. The owner
+				// still chooses the actual read paths in the review.
+				if urls, err := approvedTrialURLs(d, []string{readURL}); err == nil {
+					target.URL = urls[0]
+				}
+			}
+			targets = append(targets, target)
 		}
 	}
 	return targets
@@ -337,7 +368,7 @@ func validLabTopic(topic string) bool {
 
 func labTargetFingerprint(d config.Driver) [32]byte {
 	// Never send the connection or its fingerprint out of the box.
-	data, _ := json.Marshal([]any{d.Name, d.Lua, d.EffectiveMQTT(), d.Config["state_topic"]})
+	data, _ := json.Marshal(d)
 	return sha256.Sum256(data)
 }
 
@@ -355,8 +386,8 @@ func (s *Server) handleDriverLabReview(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid driver review request."})
 		return
 	}
-	if req.Fixture != "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Use the assistant's replay action for a built-in fixture."})
+	if req.Fixture != "" || (len(req.ReadURLs) != 0 && req.Action != "test") {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "HTTP read URLs belong to a hardware test. Use the assistant's replay action for a built-in fixture."})
 		return
 	}
 	l := s.driverLab
@@ -369,7 +400,7 @@ func (s *Server) handleDriverLabReview(w http.ResponseWriter, r *http.Request) {
 		for _, grant := range l.grants {
 			latest = max(latest, grant.expires.UnixMilli())
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"drafts": l.list(""), "targets": s.driverLabTargets(), "authorized": latest != 0, "authorization_expires_at_ms": latest})
+		writeJSON(w, http.StatusOK, map[string]any{"drafts": s.labList(""), "targets": s.driverLabTargets(), "authorized": latest != 0, "authorization_expires_at_ms": latest})
 		return
 	}
 	if req.Action == "revoke" {
@@ -399,22 +430,41 @@ func (s *Server) handleDriverLabReview(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "Wait for the assistant to finish uploading this draft."})
 	case "test":
 		target, found := s.configuredDriver(req.Target)
-		if !found || target.EffectiveMQTT() == nil || target.EffectiveMQTT().Host == "" || !validLabTopic(req.Topic) || s.deps.DriverMQTTFactory == nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Choose a configured MQTT device and one exact state topic."})
+		mode := s.labProtocol(target)
+		if !found || mode == "" || (mode == "mqtt" && !validLabTopic(req.Topic)) ||
+			(mode != "mqtt" && req.Topic != "") || (mode != "http" && len(req.ReadURLs) != 0) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Choose a supported device and approve the connection shown in FTW."})
 			return
 		}
+		var readURLs []string
+		if mode == "http" {
+			var err error
+			readURLs, err = approvedTrialURLs(target, req.ReadURLs)
+			if err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+				return
+			}
+		}
 		ctx, cancel := context.WithCancel(context.Background())
-		if !s.startLabTest(d, target, req.Topic, ctx, cancel, nil) {
+		if !s.startLabTest(d, target, req.Topic, readURLs, ctx, cancel, nil) {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "Finish the upload or wait for the current hardware test."})
 			return
 		}
 		if req.Followups {
-			l.grants[d.owner] = labAuthorization{target: target.Name, topic: req.Topic, fingerprint: labTargetFingerprint(target), expires: now.Add(labGrantLife)}
+			l.grants[d.owner] = labAuthorization{target: target.Name, topic: req.Topic, readURLs: readURLs, fingerprint: labTargetFingerprint(target), expires: now.Add(labGrantLife)}
 		} else {
 			delete(l.grants, d.owner)
 		}
 		slog.Info("owner approved assistant driver test", "draft", d.ID, "owner", caller.Subject, "target", target.Name)
 		writeJSON(w, http.StatusAccepted, map[string]any{"draft": d.labDraftView})
+	case "temporary_editor":
+		s.showLabTemporaryEditor(w, d, req.Target)
+	case "save_local":
+		if d.State == "uploading" || d.State == "invalid" || d.State == "testing" {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "Review the complete Lua draft before saving it."})
+			return
+		}
+		s.saveLabDriver(w, d)
 	case "handoff":
 		if d.State != "passed" || d.Probe == nil || now.Sub(time.UnixMilli(d.Probe.ObservedMS)) >= labProofLife {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "Test this version again before taking the source to the local driver editor."})
@@ -422,7 +472,7 @@ func (s *Server) handleDriverLabReview(w http.ResponseWriter, r *http.Request) {
 		}
 		target, found := s.configuredDriver(d.Probe.Target)
 		if !found || d.Probe.fingerprint != labTargetFingerprint(target) {
-			writeJSON(w, http.StatusConflict, map[string]string{"error": "The MQTT connection changed. Test this version again."})
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "The device connection changed. Test this version again."})
 			return
 		}
 		view := d.labDraftView
@@ -443,15 +493,20 @@ func (s *Server) handleDriverLabReview(w http.ResponseWriter, r *http.Request) {
 
 // startLabTest is called under the lab lock. Capability and approval checks
 // run on one target before the worker gets any data.
-func (s *Server) startLabTest(d *labDraft, target config.Driver, topic string, ctx context.Context, cancel context.CancelFunc, authorize func() error) bool {
-	if s.deps.DriverMQTTFactory == nil {
+func (s *Server) startLabTest(d *labDraft, target config.Driver, topic string, readURLs []string, ctx context.Context, cancel context.CancelFunc, authorize func() error) bool {
+	mode := s.labProtocol(target)
+	if mode == "" {
 		cancel()
 		return false
 	}
 	if !s.driverLab.reserve(d, cancel) {
 		return false
 	}
-	go s.testLabDraft(ctx, d, target, topic, authorize)
+	if mode == "mqtt" {
+		go s.testLabDraft(ctx, d, target, topic, authorize)
+	} else {
+		go s.runHardwareDraft(ctx, d, target, mode, readURLs, authorize)
+	}
 	return true
 }
 

@@ -37,6 +37,9 @@ type draftRecord struct {
 	Filename    string `json:"filename"`
 	ExpiresAtMS int64  `json:"expires_at_ms"`
 	HadOriginal bool   `json:"had_original"`
+	TrialTarget string `json:"trial_target,omitempty"`
+	TrialSHA    string `json:"trial_sha256,omitempty"`
+	OriginalLua string `json:"original_lua,omitempty"`
 }
 
 type driverDrafts struct {
@@ -87,8 +90,11 @@ func (s *Server) handleDriverDraft(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Lua     string `json:"lua"`
-		Minutes int    `json:"minutes,omitempty"`
+		Lua             string `json:"lua"`
+		Minutes         int    `json:"minutes,omitempty"`
+		AssistantDraft  string `json:"assistant_draft_id,omitempty"`
+		AssistantSHA    string `json:"assistant_sha256,omitempty"`
+		AssistantTarget string `json:"assistant_target,omitempty"`
 	}
 	if err := readJSON(r, &body); err != nil {
 		writeJSON(w, 400, map[string]string{"error": err.Error()})
@@ -119,9 +125,20 @@ func (s *Server) handleDriverDraft(w http.ResponseWriter, r *http.Request) {
 	}
 	// A draft that does not compile, or that renames itself into another
 	// driver's slot, never reaches the overlay.
-	if err := validateDraftSource(body.Lua, entry); err != nil {
+	candidate, err := validateDraftSource(body.Lua, entry)
+	if err != nil {
 		writeJSON(w, 422, map[string]string{"error": err.Error()})
 		return
+	}
+	if body.AssistantDraft != "" || body.AssistantSHA != "" || body.AssistantTarget != "" {
+		if err := s.validateLabTemporary(r, body.AssistantDraft, body.AssistantSHA, body.AssistantTarget, body.Lua, entry); err != nil {
+			writeJSON(w, 403, map[string]string{"error": err.Error()})
+			return
+		}
+		if err := validateTrialDeclarations(candidate, *entry); err != nil {
+			writeJSON(w, 422, map[string]string{"error": err.Error()})
+			return
+		}
 	}
 
 	if !s.driverUpdateMu.TryLock() {
@@ -132,6 +149,10 @@ func (s *Server) handleDriverDraft(w http.ResponseWriter, r *http.Request) {
 
 	filename := driverFilename(entry)
 	live, original, record := s.draftPaths(filename)
+	if body.AssistantDraft != "" && fileExists(record) {
+		writeJSON(w, 409, map[string]string{"error": "Revert the running trial or keep that change before starting a new one."})
+		return
+	}
 	if err := os.MkdirAll(s.draftDir(), 0o750); err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
@@ -152,10 +173,21 @@ func (s *Server) handleDriverDraft(w http.ResponseWriter, r *http.Request) {
 	}
 
 	expiresAt := time.Now().Add(window)
-	meta, _ := json.Marshal(draftRecord{
+	metaRecord := draftRecord{
 		DriverID: entry.ID, Filename: filename,
 		ExpiresAtMS: expiresAt.UnixMilli(), HadOriginal: hadOriginal,
-	})
+	}
+	if body.AssistantDraft != "" {
+		current, found := s.configuredDriver(body.AssistantTarget)
+		if !found || filepath.Base(current.Lua) != filename {
+			writeJSON(w, 409, map[string]string{"error": "The selected device changed. Reopen the trial."})
+			return
+		}
+		metaRecord.TrialTarget = body.AssistantTarget
+		metaRecord.TrialSHA = body.AssistantSHA
+		metaRecord.OriginalLua = current.Lua
+	}
+	meta, _ := json.Marshal(metaRecord)
 	if err := os.WriteFile(record, meta, 0o600); err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
@@ -166,14 +198,25 @@ func (s *Server) handleDriverDraft(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.restartDriversUsing(r.Context(), filename); err != nil {
-		// The draft is what broke it, so undo before reporting.
-		s.revertDraft(filename)
+	started := time.Now()
+	if err := s.restartSelectedDriverUsing(r.Context(), filename, body.AssistantTarget); err != nil {
+		// A failed restart can already have repointed the configured
+		// instance. Restore its file and restart it before replying.
+		rollback, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Second)
+		defer cancel()
+		if rollbackErr := s.revertDraftAndRestart(rollback, filename); rollbackErr != nil {
+			slog.Error("driver trial rollback could not restart the previous driver", "driver", entry.ID, "err", rollbackErr)
+			writeJSON(w, 502, map[string]string{"error": "The draft failed and FTW could not restart the previous driver. Check Devices before trying again."})
+			return
+		}
 		writeJSON(w, 502, map[string]string{"error": err.Error()})
 		return
 	}
 
-	s.drafts.arm(filename, window, func() { s.expireDraft(filename) })
+	s.drafts.arm(filename, time.Until(expiresAt), func() { s.expireDraft(filename) })
+	if body.AssistantDraft != "" {
+		s.rememberLabTemporary(body.AssistantDraft, body.AssistantTarget, started, expiresAt)
+	}
 	writeJSON(w, 200, map[string]any{
 		"status":        "running",
 		"driver_id":     entry.ID,
@@ -199,8 +242,14 @@ func (s *Server) handleDriverDraftKeep(w http.ResponseWriter, r *http.Request) {
 	defer s.driverUpdateMu.Unlock()
 	filename := driverFilename(entry)
 	_, original, record := s.draftPaths(filename)
-	if _, err := os.Stat(record); err != nil {
+	rawRecord, err := os.ReadFile(record)
+	if err != nil {
 		writeJSON(w, 409, map[string]string{"error": "no draft is running for this driver"})
+		return
+	}
+	var running draftRecord
+	if json.Unmarshal(rawRecord, &running) == nil && running.TrialTarget != "" {
+		writeJSON(w, 409, map[string]string{"error": "An assistant trial expires or can be reverted. Review it in the local editor before making a permanent change."})
 		return
 	}
 	s.drafts.disarm(filename)
@@ -301,6 +350,11 @@ func (s *Server) revertDraft(filename string) bool {
 // that would have expired them died with the process, and a driver running
 // after a reboot should be the one that was chosen, not a forgotten
 // experiment.
+func RestoreDriverDraftFiles(userDriverDir string) {
+	s := &Server{deps: &Deps{UserDriverDir: userDriverDir}}
+	s.RevertDraftsOnStart()
+}
+
 func (s *Server) RevertDraftsOnStart() {
 	dir := s.draftDir()
 	if dir == "" {
@@ -332,30 +386,30 @@ func (s *Server) RevertDraftsOnStart() {
 
 // validateDraftSource refuses a draft before it can reach the overlay: it must
 // compile, and it must still be the driver whose slot it is taking.
-func validateDraftSource(source string, entry *drivers.CatalogEntry) error {
+func validateDraftSource(source string, entry *drivers.CatalogEntry) (drivers.CatalogEntry, error) {
 	L := lua.NewState()
 	defer L.Close()
 	if _, err := L.LoadString(source); err != nil {
-		return fmt.Errorf("the draft does not compile: %w", err)
+		return drivers.CatalogEntry{}, fmt.Errorf("the draft does not compile: %w", err)
 	}
 	tmp, err := os.CreateTemp("", "ftw-draft-*.lua")
 	if err != nil {
-		return err
+		return drivers.CatalogEntry{}, err
 	}
 	defer os.Remove(tmp.Name())
 	if _, err := tmp.WriteString(source); err != nil {
 		tmp.Close()
-		return err
+		return drivers.CatalogEntry{}, err
 	}
 	tmp.Close()
 	meta, err := drivers.ParseCatalogFile(tmp.Name())
 	if err != nil {
-		return err
+		return drivers.CatalogEntry{}, err
 	}
-	if meta.ID != entry.ID {
-		return fmt.Errorf("the draft declares id %q, but this is %q", meta.ID, entry.ID)
+	if entry.ID != "" && meta.ID != entry.ID {
+		return drivers.CatalogEntry{}, fmt.Errorf("the draft declares id %q, but this is %q", meta.ID, entry.ID)
 	}
-	return nil
+	return meta, nil
 }
 
 func (s *Server) catalogEntryByID(id string) (*drivers.CatalogEntry, error) {
@@ -424,11 +478,31 @@ func replaceFile(path string, content []byte) error {
 // file it was already running. This is the same repointing the managed
 // installer does when it activates an artifact.
 func (s *Server) restartDriversUsing(ctx context.Context, filename string) error {
+	return s.restartSelectedDriverUsing(ctx, filename, "")
+}
+
+func (s *Server) restartSelectedDriverUsing(ctx context.Context, filename, selected string) error {
 	target := s.resolveOverlayPath(filename)
 	if target == "" {
 		return fmt.Errorf("no copy of %s is on disk", filename)
 	}
 	s.deps.CfgMu.Lock()
+	if selected != "" {
+		count := 0
+		for _, d := range s.deps.Cfg.Drivers {
+			if filepath.Base(d.Lua) == filename {
+				if d.Name != selected || d.Disabled {
+					s.deps.CfgMu.Unlock()
+					return errors.New("the selected driver is shared or its configuration changed")
+				}
+				count++
+			}
+		}
+		if count != 1 {
+			s.deps.CfgMu.Unlock()
+			return errors.New("the selected driver is no longer configured")
+		}
+	}
 	var affected []config.Driver
 	for i := range s.deps.Cfg.Drivers {
 		if filepath.Base(s.deps.Cfg.Drivers[i].Lua) != filename {

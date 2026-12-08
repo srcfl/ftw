@@ -312,6 +312,12 @@ func adoptGatewayIdentityWith(
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == driverlab.HardwareArgument {
+		if len(os.Args) != 2 || driverlab.RunHardwareWorker(os.Stdin, os.Stdout) != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == driverlab.ReplayArgument {
 		if len(os.Args) != 2 || driverlab.RunWorker(os.Stdin, os.Stdout) != nil {
 			os.Exit(2)
@@ -420,6 +426,7 @@ func main() {
 	// UserDriversDirOverride is the persistent overlay — probed first.
 	// Empty when -user-drivers is not supplied (back-compat).
 	config.UserDriversDirOverride = *userDriversDirFlag
+	api.RestoreDriverDraftFiles(*userDriversDirFlag)
 	config.ManagedDriversDirOverride = filepath.Join(filepath.Dir(*configPath), "driver-repository", "active")
 
 	// ---- Load config ----
@@ -794,7 +801,7 @@ func main() {
 		return siteLocation(cfg)
 	}
 	reg.SetTroubleshootingMode(cfg.Site.TroubleshootingMode)
-	reg.RuntimePolicyResolver = driverRepository.RuntimePolicy
+	reg.RuntimePolicyResolver = api.AssistantTrialPolicy(*userDriversDirFlag, driverRepository.RuntimePolicy)
 	reg.MQTTFactory = func(name string, c *config.MQTTConfig) (drivers.MQTTCap, error) {
 		return mqttcli.DialWithOptions(c.Host, c.Port, c.Username, c.Password, "ftw-"+name, c.AllowUnverifiedLocal)
 	}
