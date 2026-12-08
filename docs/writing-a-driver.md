@@ -234,6 +234,19 @@ charger, the assistant can use the separate bounded EV control grant to
 request a test and check actual readings afterwards. A successful MQTT
 read shows that the message reached FTW and the draft could read it.
 
+### Replay the MyUplink temperature test
+
+Ask the assistant to stage the complete MyUplink driver and run
+`driver_lab` with the `replay` action and the `myuplink_temperatures`
+fixture. The draft ID and SHA-256 select the exact source. FTW runs
+`driver_init` and `driver_poll` in its isolated Lua worker on the box.
+The worker supplies synthetic HTTP and OAuth responses and checks the
+temperature and power metrics. It never uses the pump's login.
+
+Look for `runtime: ftw_lua` and `input: synthetic_http` in the
+result. FTW shows both passing and failing metrics for this fixture.
+A separate check of the installed driver establishes live readings.
+
 ### Test a file already on the box
 
 Use **Test connection** in Settings, or call `POST /api/drivers/test`. The test

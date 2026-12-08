@@ -1,5 +1,5 @@
-// Package driverlab runs a draft against one captured MQTT sample. The draft
-// never gets a live driver host or contributes readings to Core's telemetry.
+// Package driverlab runs a draft against a captured MQTT sample or a built-in
+// HTTP fixture. The draft has no live driver host and cannot publish telemetry.
 package driverlab
 
 import (
@@ -17,10 +17,11 @@ import (
 )
 
 const (
-	ReplayArgument = "driver-lab-replay"
-	MaxSourceBytes = 64 << 10
-	MaxSampleBytes = 16 << 10
-	MaxTopicBytes  = 256
+	ReplayArgument             = "driver-lab-replay"
+	MaxSourceBytes             = 64 << 10
+	MaxSampleBytes             = 16 << 10
+	MaxTopicBytes              = 256
+	MyUplinkTemperatureFixture = "myuplink_temperatures"
 
 	// JSON may escape each byte as six bytes. The sample is base64-encoded.
 	maxRequestBytes  = 6*(MaxSourceBytes+MaxTopicBytes) + 2*MaxSampleBytes + 128
@@ -39,6 +40,7 @@ var replaySlot = make(chan struct{}, 1)
 type ReplayResult struct {
 	SampleConsumed bool           `json:"sample_consumed"`
 	Reading        *ReplayReading `json:"reading,omitempty"`
+	Metrics        []ReplayMetric `json:"metrics,omitempty"`
 	Problem        string         `json:"problem,omitempty"`
 	Line           int            `json:"line,omitempty"`
 }
@@ -50,15 +52,28 @@ type ReplayReading struct {
 	Charging  *bool   `json:"charging,omitempty"`
 }
 
+type ReplayMetric struct {
+	Name  string  `json:"name"`
+	Value float64 `json:"value"`
+	Unit  string  `json:"unit"`
+}
+
 type request struct {
 	Source  string `json:"source"`
 	Topic   string `json:"topic"`
 	Payload []byte `json:"payload"`
+	Fixture string `json:"fixture,omitempty"`
 }
 
 func (r request) validate() error {
 	if len(r.Source) > MaxSourceBytes || strings.TrimSpace(r.Source) == "" || !utf8.ValidString(r.Source) {
 		return errors.New("Lua source must be non-empty UTF-8 within the replay size limit")
+	}
+	if r.Fixture != "" {
+		if r.Fixture != MyUplinkTemperatureFixture || r.Topic != "" || len(r.Payload) != 0 {
+			return errors.New("choose a built-in driver fixture without other inputs")
+		}
+		return nil
 	}
 	if len(r.Topic) > MaxTopicBytes || r.Topic == "" || strings.ContainsAny(r.Topic, "+#\x00") || !utf8.ValidString(r.Topic) {
 		return errors.New("replay needs one exact MQTT topic")
@@ -72,7 +87,16 @@ func (r request) validate() error {
 // Replay starts the same Core executable in its worker mode. Its only inputs
 // are the source and one copy of the selected message.
 func Replay(ctx context.Context, source, topic string, payload []byte) (ReplayResult, error) {
-	r := request{Source: source, Topic: topic, Payload: payload}
+	return runReplay(ctx, request{Source: source, Topic: topic, Payload: payload})
+}
+
+// ReplayFixture runs the draft on this Core host with synthetic responses and
+// no site data, credentials, or live network access.
+func ReplayFixture(ctx context.Context, source, fixture string) (ReplayResult, error) {
+	return runReplay(ctx, request{Source: source, Fixture: fixture})
+}
+
+func runReplay(ctx context.Context, r request) (ReplayResult, error) {
 	if err := r.validate(); err != nil {
 		return ReplayResult{}, err
 	}

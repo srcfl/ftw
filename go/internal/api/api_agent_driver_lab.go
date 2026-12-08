@@ -45,17 +45,19 @@ type labRequest struct {
 	Target    string `json:"target,omitempty"`
 	Topic     string `json:"topic,omitempty"`
 	Followups bool   `json:"allow_followups,omitempty"`
+	Fixture   string `json:"fixture,omitempty"`
 }
 
 type labDraftView struct {
-	ID       string    `json:"id"`
-	SHA256   string    `json:"sha256"`
-	Size     int       `json:"size_bytes"`
-	Received int       `json:"received_bytes"`
-	State    string    `json:"state"`
-	Error    string    `json:"error,omitempty"`
-	Probe    *labProbe `json:"probe,omitempty"`
-	Source   string    `json:"source,omitempty"`
+	ID            string            `json:"id"`
+	SHA256        string            `json:"sha256"`
+	Size          int               `json:"size_bytes"`
+	Received      int               `json:"received_bytes"`
+	State         string            `json:"state"`
+	Error         string            `json:"error,omitempty"`
+	Probe         *labProbe         `json:"probe,omitempty"`
+	FixtureResult *labFixtureResult `json:"fixture_result,omitempty"`
+	Source        string            `json:"source,omitempty"`
 }
 
 type labProbe struct {
@@ -63,7 +65,16 @@ type labProbe struct {
 	Topic       string                    `json:"topic,omitempty"`
 	ObservedMS  int64                     `json:"observed_at_ms"`
 	Readings    []driverlab.ReplayReading `json:"readings"`
+	Runtime     string                    `json:"runtime,omitempty"`
+	Input       string                    `json:"input,omitempty"`
 	fingerprint [32]byte
+}
+
+type labFixtureResult struct {
+	Fixture string                  `json:"fixture"`
+	Input   string                  `json:"input"`
+	Runtime string                  `json:"runtime,omitempty"`
+	Result  *driverlab.ReplayResult `json:"result,omitempty"`
 }
 
 type labDraft struct {
@@ -80,14 +91,15 @@ type labAuthorization struct {
 }
 
 type driverLab struct {
-	mu     sync.Mutex
-	drafts map[string]*labDraft
-	grants map[string]labAuthorization
-	replay func(context.Context, string, string, []byte) (driverlab.ReplayResult, error)
+	mu            sync.Mutex
+	drafts        map[string]*labDraft
+	grants        map[string]labAuthorization
+	replay        func(context.Context, string, string, []byte) (driverlab.ReplayResult, error)
+	replayFixture func(context.Context, string, string) (driverlab.ReplayResult, error)
 }
 
 func newDriverLab() *driverLab {
-	return &driverLab{drafts: make(map[string]*labDraft), grants: make(map[string]labAuthorization), replay: driverlab.Replay}
+	return &driverLab{drafts: make(map[string]*labDraft), grants: make(map[string]labAuthorization), replay: driverlab.Replay, replayFixture: driverlab.ReplayFixture}
 }
 
 func (l *driverLab) prune(now time.Time) {
@@ -108,7 +120,7 @@ func (d *labDraft) agentView() labDraftView {
 	if p := view.Probe; p != nil {
 		// The owner has authorized one measurement, not release of local
 		// names, topic strings or the underlying message.
-		view.Probe = &labProbe{ObservedMS: p.ObservedMS, Readings: p.Readings}
+		view.Probe = &labProbe{ObservedMS: p.ObservedMS, Readings: p.Readings, Runtime: p.Runtime, Input: p.Input}
 	}
 	return view
 }
@@ -150,6 +162,10 @@ func (s *Server) handleAgentDriverLab(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now()
 	l.prune(now)
+	if req.Fixture != "" && req.Action != "replay" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Only replay accepts a built-in fixture."})
+		return
+	}
 	switch req.Action {
 	case "stage":
 		if req.ID != "" || req.Target != "" || req.Topic != "" || req.Followups || !validLabDigest(req.SHA256) ||
@@ -179,6 +195,26 @@ func (s *Server) handleAgentDriverLab(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"draft": d.agentView(), "review": labReviewPath})
+	case "replay":
+		if req.Fixture != driverlab.MyUplinkTemperatureFixture || !validLabDigest(req.SHA256) || req.ID == "" ||
+			req.Size != 0 || req.Offset != 0 || req.Chunk != "" || req.Target != "" || req.Topic != "" || req.Followups {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Send the draft ID, SHA-256 and a built-in replay fixture."})
+			return
+		}
+		d := l.drafts[req.ID]
+		if d == nil || d.owner != caller.Subject || d.SHA256 != req.SHA256 {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "Driver draft was not found or its checksum changed."})
+			return
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		if !l.reserve(d, cancel) {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "Finish the upload or wait for the current driver test."})
+			return
+		}
+		d.FixtureResult = &labFixtureResult{Fixture: req.Fixture, Input: "synthetic_http"}
+		authorize, _ := r.Context().Value(setupAuthorityKey{}).(func() error)
+		go l.testFixture(ctx, d, req.Fixture, authorize)
+		writeJSON(w, http.StatusAccepted, map[string]any{"draft": d.agentView(), "review": labReviewPath})
 	case "test":
 		if !validLabDigest(req.SHA256) || req.ID == "" || req.Size != 0 || req.Offset != 0 || req.Chunk != "" ||
 			req.Target != "" || req.Topic != "" || req.Followups {
@@ -205,7 +241,7 @@ func (s *Server) handleAgentDriverLab(w http.ResponseWriter, r *http.Request) {
 		slog.Info("assistant repeated approved driver test", "draft", d.ID, "assistant", caller.Subject, "target", grant.target)
 		writeJSON(w, http.StatusAccepted, map[string]any{"draft": d.agentView(), "review": labReviewPath})
 	default:
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Choose stage, status or test. The owner selects the device in FTW."})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Choose stage, status, replay or test. The owner selects the live MQTT device in FTW."})
 	}
 }
 
@@ -319,6 +355,10 @@ func (s *Server) handleDriverLabReview(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid driver review request."})
 		return
 	}
+	if req.Fixture != "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Use the assistant's replay action for a built-in fixture."})
+		return
+	}
 	l := s.driverLab
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -404,19 +444,60 @@ func (s *Server) handleDriverLabReview(w http.ResponseWriter, r *http.Request) {
 // startLabTest is called under the lab lock. Capability and approval checks
 // run on one target before the worker gets any data.
 func (s *Server) startLabTest(d *labDraft, target config.Driver, topic string, ctx context.Context, cancel context.CancelFunc, authorize func() error) bool {
-	if d.State == "uploading" || s.deps.DriverMQTTFactory == nil {
+	if s.deps.DriverMQTTFactory == nil {
 		cancel()
 		return false
 	}
-	for _, active := range s.driverLab.drafts {
+	if !s.driverLab.reserve(d, cancel) {
+		return false
+	}
+	go s.testLabDraft(ctx, d, target, topic, authorize)
+	return true
+}
+
+func (l *driverLab) reserve(d *labDraft, cancel context.CancelFunc) bool {
+	if d.State == "uploading" {
+		cancel()
+		return false
+	}
+	for _, active := range l.drafts {
 		if active.State == "testing" {
 			cancel()
 			return false
 		}
 	}
-	d.State, d.Error, d.Probe, d.updated, d.cancel = "testing", "", nil, time.Now(), cancel
-	go s.testLabDraft(ctx, d, target, topic, authorize)
+	d.State, d.Error, d.Probe, d.FixtureResult, d.updated, d.cancel = "testing", "", nil, nil, time.Now(), cancel
 	return true
+}
+
+func (l *driverLab) testFixture(ctx context.Context, d *labDraft, fixture string, authorize func() error) {
+	var result driverlab.ReplayResult
+	var replayErr error
+	started := ctx.Err() == nil && (authorize == nil || authorize() == nil)
+	if started {
+		result, replayErr = l.replayFixture(ctx, d.source, fixture)
+	}
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	defer d.cancel()
+	d.updated, d.State = time.Now(), "failed"
+	if !started || ctx.Err() != nil || authorize != nil && authorize() != nil {
+		d.Error = "The assistant's access ended or the test was stopped."
+		d.FixtureResult = nil
+	} else if replayErr != nil {
+		d.Error = "The isolated FTW Lua worker could not finish this fixture test."
+	} else {
+		d.FixtureResult = &labFixtureResult{
+			Fixture: fixture, Input: "synthetic_http", Runtime: "ftw_lua", Result: &result,
+		}
+		if result.SampleConsumed && result.Problem == "" {
+			d.State = "passed"
+		} else {
+			d.Error = "The Lua draft did not pass the synthetic HTTP fixture."
+		}
+	}
+	d.cancel = nil
 }
 
 func (s *Server) testLabDraft(ctx context.Context, d *labDraft, target config.Driver, topic string, authorize func() error) {
@@ -463,12 +544,15 @@ func (s *Server) testLabDraft(ctx context.Context, d *labDraft, target config.Dr
 					finish("failed", "The state message is too large for a driver test.", nil)
 					return
 				}
-				proof := &labProbe{Target: target.Name, Topic: topic, ObservedMS: time.Now().UnixMilli(), fingerprint: labTargetFingerprint(target)}
+				proof := &labProbe{Target: target.Name, Topic: topic, Input: "fresh_mqtt", ObservedMS: time.Now().UnixMilli(), fingerprint: labTargetFingerprint(target)}
 				if authorize != nil && authorize() != nil {
 					finish("failed", "Assistant access ended. Open the driver draft again in FTW.", nil)
 					return
 				}
 				result, err := l.replay(ctx, d.source, topic, []byte(msg.Payload))
+				if err == nil {
+					proof.Runtime = "ftw_lua"
+				}
 				if authorize != nil && authorize() != nil {
 					finish("failed", "Assistant access ended. Open the driver draft again in FTW.", nil)
 					return

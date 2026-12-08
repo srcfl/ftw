@@ -41,7 +41,11 @@ func replayLua(ctx context.Context, r request, now time.Time) ReplayResult {
 		return probe.fail(ctx, "missing_driver_poll", nil)
 	}
 	config := L.NewTable()
-	config.RawSetString("state_topic", lua.LString(r.Topic))
+	if r.Fixture == MyUplinkTemperatureFixture {
+		setMyUplinkFixtureConfig(config)
+	} else {
+		config.RawSetString("state_topic", lua.LString(r.Topic))
+	}
 	if err := L.CallByParam(lua.P{Fn: init, Protect: true}, config); err != nil {
 		return probe.fail(ctx, "runtime_error", err)
 	}
@@ -54,6 +58,9 @@ func replayLua(ctx context.Context, r request, now time.Time) ReplayResult {
 	}
 	if !probe.consumed {
 		return probe.fail(ctx, "sample_not_consumed", nil)
+	}
+	if r.Fixture == MyUplinkTemperatureFixture {
+		return probe.myUplinkResult()
 	}
 	if probe.reading == nil {
 		return probe.fail(ctx, "no_reading", nil)
@@ -98,12 +105,15 @@ func openReplayLibs(L *lua.LState) {
 
 type sampleReplay struct {
 	request
-	now        time.Time
-	polling    bool
-	subscribed bool
-	consumed   bool
-	problem    string
-	reading    *ReplayReading
+	now           time.Time
+	polling       bool
+	subscribed    bool
+	consumed      bool
+	problem       string
+	reading       *ReplayReading
+	metrics       []ReplayMetric
+	fixtureAuth   bool
+	fixtureDevice bool
 }
 
 func (p *sampleReplay) installHost(L *lua.LState) {
@@ -122,6 +132,14 @@ func (p *sampleReplay) installHost(L *lua.LState) {
 		L.Push(lua.LNumber(p.now.UnixMilli()))
 		return 1
 	}))
+	host.RawSetString("json_decode", L.NewFunction(decodeJSON))
+	if p.Fixture == MyUplinkTemperatureFixture {
+		host.RawSetString("http_get", L.NewFunction(p.myUplinkGet))
+		host.RawSetString("http_post", L.NewFunction(p.myUplinkPost))
+		host.RawSetString("emit_metric", L.NewFunction(p.myUplinkEmit))
+		L.SetGlobal("host", host)
+		return
+	}
 	subscribe := L.NewFunction(p.subscribe)
 	host.RawSetString("mqtt_subscribe", subscribe)
 	host.RawSetString("mqtt_sub", subscribe)
@@ -131,7 +149,6 @@ func (p *sampleReplay) installHost(L *lua.LState) {
 	})
 	host.RawSetString("mqtt_publish", publish)
 	host.RawSetString("mqtt_pub", publish)
-	host.RawSetString("json_decode", L.NewFunction(decodeJSON))
 	host.RawSetString("emit", L.NewFunction(p.emit))
 	L.SetGlobal("host", host)
 }

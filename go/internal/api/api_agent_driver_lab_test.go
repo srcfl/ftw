@@ -97,6 +97,54 @@ func TestDriverLabUploadBindsSourceAndAgent(t *testing.T) {
 	}
 }
 
+func TestDriverLabHTTPReplayReportsProofWithoutAuthorizingHandoff(t *testing.T) {
+	s := New(&Deps{})
+	s.deps.Agents = newStubAgents("home")
+	source := "-- full driver source"
+	digest := labDigest(source)
+	s.driverLab.replayFixture = func(_ context.Context, gotSource, fixture string) (driverlab.ReplayResult, error) {
+		if gotSource != source || fixture != driverlab.MyUplinkTemperatureFixture {
+			t.Errorf("the worker received unexpected replay inputs")
+		}
+		return driverlab.ReplayResult{SampleConsumed: true, Metrics: []driverlab.ReplayMetric{
+			{Name: "hp_indoor_temp_c", Value: -5, Unit: "°C"},
+		}}, nil
+	}
+	w, draft := labAgentCall(t, s, "assistant-a", labRequest{Action: "stage", SHA256: digest, Size: len(source), Chunk: source}, protocol.ScopeSetupWrite)
+	if w.Code != http.StatusOK || draft.State != "ready" {
+		t.Fatal(w.Body)
+	}
+	req := labRequest{Action: "replay", ID: draft.ID, SHA256: digest, Fixture: driverlab.MyUplinkTemperatureFixture}
+	if w, _ := labAgentCall(t, s, "assistant-b", req, protocol.ScopeSetupWrite); w.Code != http.StatusNotFound {
+		t.Fatalf("another connection could run the draft: %s", w.Body)
+	}
+	invalid := req
+	invalid.Target = "private device"
+	if w, _ := labAgentCall(t, s, "assistant-a", invalid, protocol.ScopeSetupWrite); w.Code != http.StatusBadRequest {
+		t.Fatalf("a fixture accepted live input: %s", w.Body)
+	}
+	if w, _ := labAgentCall(t, s, "assistant-a", req, protocol.ScopeSetupWrite); w.Code != http.StatusAccepted {
+		t.Fatal(w.Body)
+	}
+	until := time.Now().Add(time.Second)
+	for time.Now().Before(until) {
+		_, tested := labAgentCall(t, s, "assistant-a", labRequest{Action: "status", ID: draft.ID}, protocol.ScopeSetupWrite)
+		if tested.State == "passed" {
+			proof := tested.FixtureResult
+			if tested.Probe != nil || proof == nil || proof.Runtime != "ftw_lua" || proof.Input != "synthetic_http" ||
+				proof.Result == nil || len(proof.Result.Metrics) != 1 {
+				t.Fatalf("invalid proof: %+v", tested)
+			}
+			if w, _ := labOwnerCall(t, s, labRequest{Action: "handoff", ID: draft.ID, SHA256: digest}); w.Code != http.StatusConflict {
+				t.Fatalf("a synthetic fixture authorized handing off a live driver: %s", w.Body)
+			}
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("the fixture did not finish")
+}
+
 type labTestBroker struct {
 	mu      sync.Mutex
 	topics  []string

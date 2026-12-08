@@ -71,6 +71,28 @@ function harness(respond, editorForProbe, settingsForProbe) {
   };
 }
 
+test("the fixture shows where Lua ran and cannot open the live driver editor", async () => {
+  const observation = {
+    ...draft, state: "passed", fixture_result: {
+      input: "synthetic_http", runtime: "ftw_lua",
+      result: { metrics: [{ name: "hp_indoor_temp_c", value: -5, unit: "°C" }] },
+    },
+  };
+  const rig = harness(body => {
+    assert.equal(body.action, "list");
+    return { drafts: [observation], targets: [] };
+  }, () => { throw new Error("opened a live editor for synthetic evidence"); });
+  await flush();
+  rig.details.open = true;
+  rig.details.fire("toggle");
+  await flush();
+  rig.byID("driver-lab-draft").value = "0";
+  rig.byID("driver-lab-draft").fire("change");
+  assert.ok(rig.byText("Read-only test passed · Executed in FTW on this box using synthetic MyUplink HTTP responses"));
+  assert.ok(rig.byText("hp_indoor_temp_c · -5 °C"));
+  assert.equal(rig.byText("Open reviewed Lua in editor").hidden, true);
+});
+
 test("the owner reviews exact source, selects one MQTT topic, then can download the passed draft", async () => {
   let current = draft;
   const rig = harness(body => {
