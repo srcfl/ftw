@@ -35,11 +35,19 @@
 
   // Set of charge-point ids seen by the OCPP server. An OCPP charger is
   // bound to a loadpoint by its identity (the last URL segment it dialed),
-  // so these ids belong in the same driver dropdown as Lua EV drivers.
+  // so these ids belong in the same driver dropdown as Lua EV drivers. A
+  // charger with two or more outlets also offers each one ("<id>:<n>"), so
+  // each car on it can be its own charger entry.
   function ocppChargerIds(ocppStatus) {
     var out = [];
     ((ocppStatus && ocppStatus.chargers) || []).forEach(function (c) {
-      if (c.id) out.push(c.id);
+      if (!c.id) return;
+      out.push(c.id);
+      var outlets = c.connectors || [];
+      if (outlets.length < 2) return;
+      outlets.forEach(function (o) {
+        if (o.address) out.push(o.address);
+      });
     });
     return out;
   }
