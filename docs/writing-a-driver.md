@@ -213,8 +213,10 @@ can send the draft to the box with setup access. In **Settings → Devices**,
 open **Assistant driver drafts**, review the code and select the MQTT
 connection and state topic to test.
 
-FTW waits for a new message on that topic. If Home Assistant publishes the
-message, you can run its state automation while the test waits. FTW passes
+Choose a topic whose data you want the assistant to use. It receives the
+readings and diagnostics produced by the Lua draft from that message. FTW
+waits for a new message on the selected topic. If Home Assistant publishes
+it, you can run its state automation while the test waits. FTW passes
 the sample to a separate Lua process and shows what the draft read from it.
 The draft receives neither the broker password nor a network connection.
 Those readings stay in the test. They do not enter the planner, dashboards

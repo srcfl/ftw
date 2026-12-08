@@ -93,6 +93,7 @@ test("the owner reviews exact source, selects one MQTT topic, then can download 
   rig.byText("Review Lua source").click();
   await flush();
   assert.equal(rig.byLabel("Reviewed Lua source").textContent, source);
+  assert.ok(rig.byText("The test reads one fresh MQTT message. The assistant receives the readings and diagnostics that the Lua draft produces from that message. Choose a topic you want to share."));
   assert.equal(run.disabled, true);
   const topic = rig.byID("driver-lab-target");
   topic.value = "0";

@@ -92,7 +92,7 @@
     stateTopic.type = "text";
     stateTopic.autocomplete = "off";
     stateTopic.maxLength = 256;
-    node(inspected, "p", "The test reads one fresh MQTT message.");
+    node(inspected, "p", "The test reads one fresh MQTT message. The assistant receives the readings and diagnostics that the Lua draft produces from that message. Choose a topic you want to share.");
     var grant = node(inspected, "label");
     var allowFollowups = node(grant, "input");
     allowFollowups.type = "checkbox";
