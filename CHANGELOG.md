@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.185.0
+
+### Minor Changes
+
+- 59ed4f7: Develop Lua drivers with an assistant and test them from Home Assistant or the FTW web UI. The owner chooses a real device for read tests and can open a temporary live trial for a configured driver that needs its normal connection. Chat reports the exact draft's fresh readings.
+
 ## 0.184.0
 
 ### Minor Changes
