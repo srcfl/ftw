@@ -508,6 +508,11 @@ type State struct {
 	// batteryDeviceSoCMax is the charge ceiling each battery's device
 	// reports (max_soc_fract), as the last tick saw it. See chargeCeiling.
 	batteryDeviceSoCMax map[string]deviceSoCMax
+	// batteryDeviceSoCMin is the on-grid minimum charge level each battery's
+	// device reports (min_soc_on_grid_fract), as the last tick saw it, and
+	// effLimits is DriverLimits with those minimums applied. See limits.
+	batteryDeviceSoCMin map[string]deviceSoCMin
+	effLimits           map[string]PowerLimits
 
 	// clock is nil in production. Tests may set it to keep a dispatch
 	// scenario on one instant even when the test runner is delayed.
@@ -1550,7 +1555,7 @@ func ComputeDispatch(
 			recordDispatch:    true,
 		})
 	case ModeCharge:
-		targets := chargeAll(store, driverCapacities, state.DriverLimits)
+		targets := chargeAll(store, driverCapacities, state.limits())
 		return applyDispatchSafetyPipeline(targets, store, state, driverCapacities, fuseMaxW, dispatchSafetyOptions{
 			updatePrevTargets: true,
 			recordDispatch:    true,
@@ -1633,7 +1638,7 @@ func ComputeDispatch(
 			continue
 		}
 		soc := 0.0
-		lim := state.DriverLimits[name]
+		lim := state.limits()[name]
 		dischargeBlocked, chargeBlocked := batteryDirectionBlocks(r.Data)
 		socMissing := r.SoC == nil
 		if !socMissing {
@@ -2500,7 +2505,7 @@ func ComputeDispatch(
 	// reading), the slewed target inherits the overshoot. Re-apply the
 	// per-driver cap (DriverLimits, falling back to MaxCommandW) so we
 	// never issue a command outside safe bounds.
-	raw = clampTargetsToPowerLimits(raw, state.DriverLimits)
+	raw = clampTargetsToPowerLimits(raw, state.limits())
 	if meterHeld {
 		raw = holdTowardZero(raw, state.PrevTargets)
 	}
@@ -2742,7 +2747,7 @@ func applyDispatchSafetyPipeline(
 	// allocates within the discharge cap, but this final check also covers any
 	// future safety stage and callers that enter the pipeline directly.
 	if state != nil {
-		targets = clampTargetsToPowerLimits(targets, state.DriverLimits)
+		targets = clampTargetsToPowerLimits(targets, state.limits())
 	}
 	targets = floorMissingSoCDischarge(targets, store)
 	targets = clampEVBatteryHeadroom(targets, store, state, fuseMaxW)
@@ -3379,7 +3384,7 @@ func liveCurtailLimitW(state *State, store *telemetry.Store) (float64, bool) {
 		if r.SoC == nil || *r.SoC >= pvCurtailBatterySoCMax {
 			continue
 		}
-		batHeadroomW += state.DriverLimits[r.Driver].chargeCap()
+		batHeadroomW += state.limits()[r.Driver].chargeCap()
 	}
 
 	// EV reserve: prefer the curtail-specific value (counts plugged-
@@ -3831,7 +3836,7 @@ func floorBlockedDischarge(
 		if t.TargetW >= 0 || r == nil {
 			continue
 		}
-		if !dischargeParked(r, state.DriverLimits[t.Driver]) {
+		if !dischargeParked(r, state.limits()[t.Driver]) {
 			continue
 		}
 		if out == nil {
@@ -3896,7 +3901,7 @@ func blockedDischargeKeepW(
 		if blocked[i] || r == nil || driverCapacities[t.Driver] <= 0 {
 			continue
 		}
-		lower, _ := fuseTargetBounds(r, state.DriverLimits[t.Driver])
+		lower, _ := fuseTargetBounds(r, state.limits()[t.Driver])
 		roomW += math.Max(0, t.TargetW-lower)
 	}
 	_, _, predicted := predictedGridFromSnapshot(out, readings, meter)
@@ -5252,7 +5257,7 @@ func fuseSnapshotStillCurrent(
 		if r == nil {
 			return false
 		}
-		lower, upper := fuseTargetBounds(r, state.DriverLimits[target.Driver])
+		lower, upper := fuseTargetBounds(r, state.limits()[target.Driver])
 		if target.TargetW < lower || target.TargetW > upper {
 			return false
 		}
@@ -5293,7 +5298,7 @@ func fuseSaverAtLivePower(
 	if meter == nil {
 		return nil, nil
 	}
-	rawLive, safeBaseline, batteryReadings := fleetAtLivePower(store, driverCapacities, state.DriverLimits)
+	rawLive, safeBaseline, batteryReadings := fleetAtLivePower(store, driverCapacities, state.limits())
 	if len(rawLive) == 0 {
 		return nil, nil
 	}
@@ -5312,7 +5317,7 @@ func fuseSaverAtLivePower(
 		rawLive,
 		safeBaseline,
 		batteryReadings,
-		state.DriverLimits,
+		state.limits(),
 		driverCapacities,
 		requiredRelief,
 		maxRelief,
@@ -5482,7 +5487,7 @@ func forceFuseDischargeWithSnapshot(
 		if r == nil {
 			continue
 		}
-		lowers[i], _ = fuseTargetBounds(r, state.DriverLimits[t.Driver])
+		lowers[i], _ = fuseTargetBounds(r, state.limits()[t.Driver])
 		limitLowers[i] = math.Max(lowers[i], boostReserveLowerW(r, cap, state))
 	}
 	// Give the limit-only part first to the batteries above the reserve.

@@ -1,0 +1,168 @@
+// Minimum charge levels and backup time, from GET /api/status.
+//
+// FTW works with the minimum charge levels its inverter holds and enforces:
+// the on-grid one is the floor the planner and dispatch use, the off-grid
+// one is the level at which the inverter cuts the backup output. Core says
+// where each number came from (battery_floors[driver].on_grid / .off_grid:
+// source inverter | config | unknown) and this file only shows it. It holds
+// no level of its own: a missing value reads "okänt" / "unknown", never a
+// number.
+//
+// Off the grid FTW observes only. The backup figures are information:
+// energy above the off-grid minimum, and how long it lasts at the current
+// load. Solar is not counted.
+
+const COPY = {
+  en: {
+    onGrid: "Min charge on grid",
+    offGrid: "Min charge off grid",
+    source: { inverter: "from the inverter", config: "from config", unknown: "unknown" },
+    mismatch: (cfg) => `Config says ${cfg}; the inverter's value is used.`,
+    unknownInUse: (used) => `FTW keeps working to ${used}, as before`,
+    backup: (kwh) => `Backup down to the off-grid minimum: ${kwh}`,
+    backupFor: (dur, load) => `about ${dur} at ${load}`,
+    backupUnknown: "Backup: unknown (off-grid minimum missing)",
+    noSolar: "solar not counted",
+    h: "h", min: "min", d: "d",
+  },
+  sv: {
+    onGrid: "Min-SoC på nät",
+    offGrid: "Min-SoC i ödrift",
+    source: { inverter: "från växelriktaren", config: "från config", unknown: "okänt" },
+    mismatch: (cfg) => `Config säger ${cfg}; växelriktarens värde gäller.`,
+    unknownInUse: (used) => `FTW räknar med ${used}, som förut`,
+    backup: (kwh) => `Backup ner till min-SoC i ödrift: ${kwh}`,
+    backupFor: (dur, load) => `ca ${dur} vid ${load}`,
+    backupUnknown: "Backup: okänt (min-SoC i ödrift saknas)",
+    noSolar: "utan sol",
+    h: "h", min: "min", d: "d",
+  },
+};
+
+export function floorsLanguage() {
+  const lang = (typeof navigator !== "undefined" && navigator.language) || "";
+  return /^sv\b/i.test(lang) ? "sv" : "en";
+}
+
+export function floorsCopy(lang) {
+  return COPY[lang === "sv" ? "sv" : "en"];
+}
+
+function finite(v) {
+  return typeof v === "number" && Number.isFinite(v) ? v : null;
+}
+
+// A fraction as a percentage, to one decimal only when it has one.
+export function fmtPct(fract) {
+  const f = finite(fract);
+  if (f === null) return "";
+  return `${Math.round(f * 1000) / 10} %`;
+}
+
+function fmtKwh(wh) {
+  return `${Math.round(wh / 100) / 10} kWh`;
+}
+
+function fmtW(w) {
+  return `${Math.round(w)} W`;
+}
+
+// fmtDuration renders hours as "7 h 30 min", or "2 d 3 h" from two days up.
+export function fmtDuration(hours, lang) {
+  const c = floorsCopy(lang);
+  const h = finite(hours);
+  if (h === null || h < 0) return "";
+  const totalMin = Math.round(h * 60);
+  if (totalMin >= 48 * 60) {
+    const days = Math.floor(totalMin / (24 * 60));
+    const rest = Math.round((totalMin - days * 24 * 60) / 60);
+    return rest ? `${days} ${c.d} ${rest} ${c.h}` : `${days} ${c.d}`;
+  }
+  const hh = Math.floor(totalMin / 60);
+  const mm = totalMin % 60;
+  if (hh === 0) return `${mm} ${c.min}`;
+  return mm ? `${hh} ${c.h} ${mm} ${c.min}` : `${hh} ${c.h}`;
+}
+
+function oneFloor(raw, label, c) {
+  const f = raw && typeof raw === "object" ? raw : {};
+  const source = ["inverter", "config"].includes(f.source) && finite(f.fract) !== null ? f.source : "unknown";
+  const value = source === "unknown" ? c.source.unknown : fmtPct(f.fract);
+  return {
+    label,
+    source,
+    fract: source === "unknown" ? null : f.fract,
+    text: source === "unknown" ? `${label}: ${value}` : `${label}: ${value} · ${c.source[source]}`,
+    mismatch: source === "inverter" && f.mismatch === true && finite(f.config_fract) !== null,
+    mismatchText: f.mismatch === true && finite(f.config_fract) !== null ? c.mismatch(fmtPct(f.config_fract)) : "",
+    inUse: finite(f.in_use_fract),
+  };
+}
+
+// batteryFloorsView lists each battery's two levels. null when the status
+// carries none (an older Core, or no battery).
+export function batteryFloorsView(status, lang) {
+  const floors = status && status.battery_floors;
+  if (!floors || typeof floors !== "object") return null;
+  const c = floorsCopy(lang || floorsLanguage());
+  const names = Object.keys(floors).sort();
+  if (!names.length) return null;
+  return names.map((name) => {
+    const onGrid = oneFloor(floors[name] && floors[name].on_grid, c.onGrid, c);
+    const offGrid = oneFloor(floors[name] && floors[name].off_grid, c.offGrid, c);
+    if (onGrid.source === "unknown" && onGrid.inUse !== null) {
+      onGrid.text += ` (${c.unknownInUse(fmtPct(onGrid.inUse))})`;
+    }
+    return { driver: name, onGrid, offGrid };
+  });
+}
+
+// backupHours is the time the energy above the off-grid minimum lasts at a
+// load: usable energy times the discharge efficiency Core reports, over the
+// load. null unless every battery's minimum is known and the load is real.
+export function backupHours(backup, loadW) {
+  const load = finite(loadW);
+  if (!backup || backup.complete !== true || load === null || load <= 0) return null;
+  const wh = finite(backup.usable_wh);
+  const eff = finite(backup.discharge_efficiency);
+  if (wh === null || eff === null || eff <= 0) return null;
+  return (wh * eff) / load;
+}
+
+// backupLine is the one sentence about backup, or "" when the status has no
+// backup block.
+export function backupLine(status, loadW, lang) {
+  const backup = status && status.backup;
+  if (!backup || typeof backup !== "object") return "";
+  const l = lang || floorsLanguage();
+  const c = floorsCopy(l);
+  if (backup.complete !== true) return c.backupUnknown;
+  const base = c.backup(fmtKwh(finite(backup.usable_wh) || 0));
+  const hours = backupHours(backup, loadW);
+  if (hours === null) return base;
+  return `${base} · ${c.backupFor(fmtDuration(hours, l), fmtW(loadW))}, ${c.noSolar}`;
+}
+
+// batteryFloorLines is what the battery card shows: each level with its
+// source, a note when the config differs from the inverter, and the backup.
+export function batteryFloorLines(status, loadW, lang) {
+  const view = batteryFloorsView(status, lang);
+  if (!view) return [];
+  const many = view.length > 1;
+  const lines = [];
+  for (const b of view) {
+    const prefix = many ? `${b.driver}: ` : "";
+    lines.push(prefix + b.onGrid.text);
+    if (b.onGrid.mismatch) lines.push(b.onGrid.mismatchText);
+    lines.push(prefix + b.offGrid.text);
+    if (b.offGrid.mismatch) lines.push(b.offGrid.mismatchText);
+  }
+  const backup = backupLine(status, loadW, lang);
+  if (backup) lines.push(backup);
+  return lines;
+}
+
+if (typeof window !== "undefined") {
+  window.ftwBatteryFloorLines = batteryFloorLines;
+  window.ftwBackupLine = backupLine;
+}

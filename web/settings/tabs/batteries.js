@@ -14,10 +14,14 @@
           html += '<fieldset><legend>' + escHtml(d.name) + ' &mdash; ' + (d.battery_capacity_wh / 1000).toFixed(1) + ' kWh</legend>' +
             '<div class="field-row"><div>' +
             field("Min SoC (fraction 0–1)", "batteries." + d.name + ".soc_min", "number", "",
-              "Lower SoC bound the planner is allowed to discharge to. 0.10 = 10%. Leave blank to use the battery BMS default.") +
+              "Fallback only. If the inverter reports its own minimum charge level, that value is used and this one is ignored (the dashboard shows which). Leave blank to use the battery BMS default.") +
             '</div><div>' +
             field("Max SoC (fraction 0–1)", "batteries." + d.name + ".soc_max", "number", "",
               "Upper SoC bound the planner is allowed to charge to. 0.95 = 95%. Avoid 1.0 to extend battery life.") +
+            '</div></div>' +
+            '<div class="field-row"><div>' +
+            field("Min SoC off grid (fraction 0–1)", "batteries." + d.name + ".soc_min_off_grid", "number", "",
+              "Fallback only, for inverters that do not report their off-grid minimum. Used to show the backup time left; FTW does not control anything off the grid.") +
             '</div></div>' +
             '<div class="field-row"><div>' +
             field("Max charge (W)", "batteries." + d.name + ".max_charge_w", "number", "",

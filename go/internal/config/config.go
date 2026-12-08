@@ -1315,9 +1315,19 @@ func (a PVArray) CompleteGeometry() (tiltDeg, azimuthDeg, ratedW float64, ok boo
 	return tiltDeg, azimuthDeg, ratedW, true
 }
 
+// DefaultDischargeEfficiency is the planner's discharge efficiency when the
+// config sets none. Status uses it to turn backup energy into time.
+const DefaultDischargeEfficiency = 0.95
+
 // Battery is per-battery overrides (keyed by driver name in the top-level map).
 type Battery struct {
-	SoCMin        *float64 `yaml:"soc_min,omitempty" json:"soc_min,omitempty"`
+	SoCMin *float64 `yaml:"soc_min,omitempty" json:"soc_min,omitempty"`
+	// SoCMinOffGrid is the minimum charge level the inverter keeps while it
+	// feeds the house off the grid, 0..1. It is only a fallback for an
+	// inverter whose driver does not report it: a reported value wins
+	// (internal/socfloor). FTW shows it and counts backup time down to it;
+	// it never controls anything off the grid.
+	SoCMinOffGrid *float64 `yaml:"soc_min_off_grid,omitempty" json:"soc_min_off_grid,omitempty"`
 	SoCMax        *float64 `yaml:"soc_max,omitempty" json:"soc_max,omitempty"`
 	MaxChargeW    *float64 `yaml:"max_charge_w,omitempty" json:"max_charge_w,omitempty"`
 	MaxDischargeW *float64 `yaml:"max_discharge_w,omitempty" json:"max_discharge_w,omitempty"`
