@@ -2552,6 +2552,9 @@ body.ftw-app .drv-editor-foot {
   align-items: stretch;
   gap: 8px;
 }
+body.ftw-app .drv-editor-foot[hidden] {
+  display: none;
+}
 body.ftw-app .drv-editor-provenance {
   color: var(--fg-muted);
   font-family: var(--mono);
@@ -2638,6 +2641,45 @@ body.ftw-app .drv-module-versions-panel {
 }
 body.ftw-app .drv-module-versions-panel > div {
   justify-content: flex-end;
+}
+body.ftw-app .driver-lab {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+}
+body.ftw-app .driver-lab summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+body.ftw-app .driver-lab-body {
+  padding-top: 6px;
+}
+body.ftw-app .driver-lab p {
+  margin: 8px 0;
+  overflow-wrap: anywhere;
+}
+body.ftw-app .driver-lab p:empty {
+  display: none;
+}
+body.ftw-app .driver-lab button {
+  width: auto;
+  margin: 4px 6px 6px 0;
+}
+body.ftw-app .driver-lab select {
+  max-width: 100%;
+}
+body.ftw-app .driver-lab pre {
+  background: var(--ink-sunken);
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+  font: 0.75rem/1.5 var(--mono);
+  margin: 8px 0;
+  max-height: 15rem;
+  overflow: auto;
+  padding: 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 body.ftw-app .driver-test-panel {
   align-items: center;

@@ -35,8 +35,9 @@ type MQTTCap interface {
 
 // MQTTMessage is one inbound MQTT message.
 type MQTTMessage struct {
-	Topic   string `json:"topic"`
-	Payload string `json:"payload"` // raw bytes as UTF-8 string
+	Topic    string `json:"topic"`
+	Payload  string `json:"payload"` // raw bytes as UTF-8 string
+	Retained bool   `json:"-"`       // broker replay, known only to the host
 }
 
 // ModbusCap is the interface for Modbus TCP access.
