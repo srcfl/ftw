@@ -15,8 +15,9 @@ func (s *Server) handleResearchShare(w http.ResponseWriter, r *http.Request) {
 }
 
 // POST /api/research/share {"sharing": true|false} records the owner's
-// answer. false stops the uploads and asks the receiver to delete what it
-// holds for this household.
+// answer. false stops the uploads and forgets the key; what was sent stays,
+// unless the key predates that rule (Status.StopDeletes), when the box asks
+// the receiver to delete it.
 func (s *Server) handleResearchShareSet(w http.ResponseWriter, r *http.Request) {
 	if s.deps.Research == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "research sharing is not available on this box"})

@@ -1,8 +1,9 @@
 // Settings → FTW app → Research: the owner's own yes to sending research
 // episodes to research.ftw.energy (go/internal/research). Off until the
-// owner turns it on, with or without FTW Cloud. Turning it off deletes what
-// was sent. "Show one day" prints the episode the box would send, built by
-// the same code the uploads use, so the owner can read what leaves.
+// owner turns it on, with or without FTW Cloud. Turning it off stops the
+// uploads; the days sent stay, unless the box began sharing before that rule
+// (stop_deletes). "Show one day" prints the episode the box would send, built
+// by the same code the uploads use, so the owner can read what leaves.
 (function () {
   var S = (window.FTWSettings = window.FTWSettings || { tabs: {} });
   S.tabs = S.tabs || {};
@@ -27,6 +28,20 @@
     line += st.backfill_done ? ". All older days are in." : ". Older days are still going.";
     if (st.last_error) line += " Last try failed: " + st.last_error;
     return line;
+  }
+
+  // stopWords is what the stop button and its question say. A box that
+  // does not say stop_deletes is older and deletes on stop.
+  function stopWords(st) {
+    if (!st || st.stop_deletes !== false) {
+      return { button: "Stop and delete…", confirm: "Stop sharing and delete everything this box has sent to research?" };
+    }
+    var confirm = "Stop sharing?\n\nDays already sent stay with research.";
+    if (st.research_id) {
+      confirm += " To have them deleted, email this id to support@sourceful.energy: " + st.research_id +
+        ". Note it first, because the box forgets it when you stop.";
+    }
+    return { button: "Stop sharing…", confirm: confirm };
   }
 
   // previewRows sums up one episode in a few rows above its JSON.
@@ -64,13 +79,20 @@
   function paint(st) {
     var note = document.getElementById("research-state");
     var button = document.getElementById("research-toggle");
+    var id = document.getElementById("research-id");
     if (note) note.textContent = stateLine(st);
+    if (id) {
+      id.hidden = !(st && st.sharing && st.research_id);
+      id.textContent = id.hidden ? "" : "Research id " + st.research_id;
+    }
     if (!button) return;
+    var stop = stopWords(st);
     button.hidden = !st;
     button.disabled = !!st && !st.sharing && !st.allowed;
-    button.textContent = st && st.sharing ? "Stop and delete…" : "Share with research";
+    button.textContent = st && st.sharing ? stop.button : "Share with research";
     button.className = st && st.sharing ? "btn-ghost" : "btn-send";
     button.dataset.sharing = st && st.sharing ? "1" : "";
+    button.dataset.confirm = st && st.sharing ? stop.confirm : "";
   }
 
   function refresh() {
@@ -83,7 +105,7 @@
   function toggle() {
     var button = document.getElementById("research-toggle");
     var on = !(button && button.dataset.sharing);
-    if (!on && !window.confirm("Stop sharing and delete everything this box has sent to research?")) return;
+    if (!on && !window.confirm((button && button.dataset.confirm) || stopWords(null).confirm)) return;
     if (button) button.disabled = true;
     fetch("/api/research/share", {
       method: "POST",
@@ -132,7 +154,7 @@
   }
 
   S.research = {
-    _pure: { stateLine: stateLine, previewRows: previewRows },
+    _pure: { stateLine: stateLine, previewRows: previewRows, stopWords: stopWords },
     afterSave: function () { refresh(); },
     render: function () {
       setTimeout(function () {
@@ -145,10 +167,11 @@
       return (
         "<fieldset><legend>Research</legend>" +
         '<p id="research-state" class="fleet-share-state" role="status">Checking…</p>' +
+        '<p id="research-id" class="hint" hidden></p>' +
         '<p class="hint">Sends every day this box holds, then each new day, to research.ftw.energy: ' +
         "load, solar, prices, the box's forecasts and plans, the meters, battery and fuse size, " +
         "driver types and a weather square of about 55 km. Under a random id; no name, address or serial. " +
-        "Stopping deletes everything sent.</p>" +
+        "Stopping ends the uploads.</p>" +
         '<p><button type="button" id="research-toggle" class="btn-send" hidden>Share with research</button></p>' +
         '<details id="research-preview"><summary>Show one day</summary><div id="research-preview-body"></div></details>' +
         "</fieldset>"
