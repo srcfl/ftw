@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# Do not inherit Docker's host-dependent mask. Go tests create numbered
+# TempDir children with mode 0777 before the mask is applied.
+umask 022
 
 export HOME=/tmp GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export GOENV=off GOWORK=off GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off
