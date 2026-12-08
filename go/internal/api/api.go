@@ -34,6 +34,7 @@ import (
 	"github.com/srcfl/ftw/go/internal/appproto"
 	"github.com/srcfl/ftw/go/internal/battery"
 	"github.com/srcfl/ftw/go/internal/cars"
+	"github.com/srcfl/ftw/go/internal/communitycase"
 	"github.com/srcfl/ftw/go/internal/components"
 	"github.com/srcfl/ftw/go/internal/config"
 	"github.com/srcfl/ftw/go/internal/configreload"
@@ -268,6 +269,11 @@ type Deps struct {
 	CoreRepairWorker corerepair.Runner
 	CoreRepairBase   string
 
+	// The separate community outbox keeps approved cases outside state.db.
+	CommunityCases    *communitycase.Box
+	CommunityBootRoot string
+	CommunityRuntime  string
+
 	// Optional: background version check and native update. Nil disables
 	// every /api/version/* endpoint (returns 503).
 	SelfUpdate *selfupdate.Checker
@@ -363,9 +369,10 @@ type Server struct {
 	// Timers that put a driver back after an edit has been tried for its
 	// window. The record on disk is what survives a restart; these only make
 	// the revert prompt while the process lives.
-	drafts     *driverDrafts
-	driverLab  *driverLab
-	coreRepair *coreRepairLab
+	drafts          *driverDrafts
+	driverLab       *driverLab
+	coreRepair      *coreRepairLab
+	communityDrafts *communityDrafts
 
 	// marks is what a route says about itself beyond its method and path,
 	// keyed by the mux pattern. Written once at registration and read-only
@@ -383,13 +390,14 @@ func New(deps *Deps) *Server {
 		deps.WebDir = "web"
 	}
 	s := &Server{
-		deps:       deps,
-		mux:        http.NewServeMux(),
-		dailyCache: make(map[string]state.DayEnergy),
-		drafts:     newDriverDrafts(),
-		driverLab:  newDriverLab(),
-		coreRepair: &coreRepairLab{drafts: make(map[string]*repairDraft)},
-		marks:      make(map[string]routeMark),
+		deps:            deps,
+		mux:             http.NewServeMux(),
+		dailyCache:      make(map[string]state.DayEnergy),
+		drafts:          newDriverDrafts(),
+		driverLab:       newDriverLab(),
+		coreRepair:      &coreRepairLab{drafts: make(map[string]*repairDraft)},
+		communityDrafts: &communityDrafts{items: make(map[string]communityDraft)},
+		marks:           make(map[string]routeMark),
 	}
 	if deps.ControlHolds != nil {
 		s.controlHolds = deps.ControlHolds
@@ -537,6 +545,7 @@ func (s *Server) routes() {
 	s.handle("POST /api/drivers/{id}/draft/revert", Local, s.handleDriverDraftRevert)
 	s.handle("POST /api/driver-lab/review", Local, s.handleDriverLabReview)
 	s.handle("POST /api/core-repair/review", Local, s.handleCoreRepairReview)
+	s.handle("POST /api/community/cases", Local, s.handleCommunityCases)
 	s.handle("POST /api/drivers/fingerprint", Configure, s.handleDriverFingerprint)
 	s.handle("GET  /api/drivers/{name}", Read, s.handleDriverDetail)
 	s.handle("GET  /api/drivers/{name}/logs", Local, s.handleDriverLogs)

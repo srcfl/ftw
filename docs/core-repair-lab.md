@@ -61,6 +61,13 @@ history or credentials. The normal Core service stays on its current
 binary. Include a way to reproduce the specific symptom for the reviewer,
 such as a test the maintainer can run against the original and the fix.
 
+## Send an FTW case
+
+Open the test receipt and choose **Prepare a private FTW case**. The report
+includes the base commit, test suite, result and hashes that identify the
+patch and candidate. Review the report before sending. The patch and
+worker logs stay on the box. You can follow the case without GitHub.
+
 ## Review and open a GitHub issue
 
 Write a short description of the observation, the expected result and the

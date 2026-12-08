@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/srcfl/ftw/go/internal/apiauth"
+	"github.com/srcfl/ftw/go/internal/communitycase"
 	"github.com/srcfl/ftw/go/internal/corerepair"
 	"github.com/srcfl/ftw/go/protocol"
 )
@@ -28,6 +29,15 @@ func TestCoreRepairChatRequiresHomeAssistantOwnerReview(t *testing.T) {
 	site.deps.Agents = newStubAgents("home")
 	base := strings.Repeat("1", 40)
 	site.deps.CoreRepairBase = base
+	service, err := communitycase.NewService(communitycase.DefaultService)
+	if err != nil {
+		t.Fatal(err)
+	}
+	box, err := communitycase.Open(t.TempDir(), service)
+	if err != nil {
+		t.Fatal(err)
+	}
+	site.deps.CommunityCases = box
 	started := make(chan corerepair.Job, 1)
 	site.deps.CoreRepairWorker = testRepairRunner(func(_ context.Context, job corerepair.Job) (corerepair.Receipt, error) {
 		started <- job
@@ -113,6 +123,9 @@ func TestCoreRepairChatRequiresHomeAssistantOwnerReview(t *testing.T) {
 	if code, _ := fromOwner("test", id, hash); code != http.StatusConflict {
 		t.Fatalf("owner could run a patch not requested for test: %d", code)
 	}
+	if code, _ := fromOwner("prepare_case", id, hash); code != http.StatusConflict {
+		t.Fatalf("unverified draft could be prepared as a test case: %d", code)
+	}
 	code, pending := fromAgent(protocol.SetupCoreRepair{Action: "test", ID: id, SHA256: hash})
 	if code != http.StatusOK || pending.Draft.State != "awaiting_approval" {
 		t.Fatalf("test request %d: %+v", code, pending.Draft)
@@ -150,6 +163,38 @@ func TestCoreRepairChatRequiresHomeAssistantOwnerReview(t *testing.T) {
 		if code == http.StatusOK && out.Draft.State == "passed" {
 			if out.Draft.Patch != "" || out.Draft.Receipt == nil || out.Draft.Receipt.PatchSHA256 != hash {
 				t.Fatalf("invalid proof: %+v", out.Draft)
+			}
+			code, prepared := fromOwner("prepare_case", id, hash)
+			draft, found := site.communityDraft(prepared.CommunityDraftID)
+			if code != http.StatusOK || !found || draft.Actor != "assistant-a" || draft.Report.PublicSummary {
+				t.Fatalf("could not prepare local private report: %d, %+v", code, draft)
+			}
+			report := draft.Report
+			if report.Evidence.TestKind != "isolated" || report.Evidence.Outcome != "pass" ||
+				report.Evidence.PatchSHA256 != hash || report.Evidence.CandidateSHA256 != out.Draft.Receipt.CandidateSHA256 ||
+				len(box.List("")) != 0 {
+				t.Fatalf("unexpected case evidence or an unapproved report was sent: %+v", report)
+			}
+			data, err := json.Marshal(report)
+			if err != nil || bytes.Contains(data, []byte("example.go")) {
+				t.Fatalf("case exposed patch contents: %s (%v)", data, err)
+			}
+			report.Category, report.Title, report.Evidence = "configuration", "Config reload failed", protocol.CommunityCaseEvidence{}
+			body, err := json.Marshal(ownerCaseRequest{Action: "preview", DraftID: draft.ID, Report: &report})
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := ingressRequest(http.MethodPost, "/api/community/cases")
+			request.Body = io.NopCloser(bytes.NewReader(body))
+			request.ContentLength = int64(len(body))
+			request.Header.Set("Content-Type", "application/json")
+			response := httptest.NewRecorder()
+			WithHomeAssistantIngress(site.Handler()).ServeHTTP(response, request)
+			var edited struct{ Draft communityDraft }
+			if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &edited) != nil ||
+				edited.Draft.Report.Title != report.Title || edited.Draft.Report.Evidence != draft.Report.Evidence ||
+				len(box.List("")) != 0 {
+				t.Fatalf("editing the local case changed the receipt or sent it: %d %s", response.Code, response.Body)
 			}
 			return
 		}

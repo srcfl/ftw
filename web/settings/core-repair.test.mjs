@@ -16,6 +16,7 @@ async function harness(t, respond) {
   const timers = new Map();
   const blobs = [];
   const downloads = [];
+  const navigations = [];
   let nextTimer = 0;
   let focused;
   const old = {document: globalThis.document, window: globalThis.window, URL: globalThis.URL};
@@ -45,6 +46,7 @@ async function harness(t, respond) {
   };
   globalThis.window = {
     confirm: () => true,
+    location: {assign(url) { navigations.push(url); }},
     clearTimeout(id) { timers.delete(id); },
     setTimeout(callback) { timers.set(++nextTimer, callback); return nextTimer; },
   };
@@ -62,7 +64,7 @@ async function harness(t, respond) {
     return {status: reply.http || 200, ok: !reply.http, json: async () => reply};
   });
   return {
-    calls, timers, blobs, downloads, panel,
+    calls, timers, blobs, downloads, navigations, panel,
     get focused() { return focused; },
     button: text => elements.find(el => el.tag === "button" && el.textContent === text),
     byText: text => elements.find(el => el.textContent === text),
@@ -78,13 +80,15 @@ async function harness(t, respond) {
 test("the owner reviews exact patch, base and suite before starting a test and can save the passing proof", async t => {
   let selected = draft;
   const report = {result: "passed", diagnostic: "<script>should stay text</script>"};
+  const community_draft_id = "4".repeat(32);
   const rig = await harness(t, request => {
-    if (request.action === "list") return {available: true, base_commit, drafts: [selected]};
+    if (request.action === "list") return {available: true, community_available: true, base_commit, drafts: [selected]};
     if (request.action === "read") return {draft: {...selected, patch}};
     if (request.action === "test") {
       selected = {...draft, state: "testing"};
       return {};
     }
+    if (request.action === "prepare_case") return {community_draft_id};
     throw new Error("Unexpected request");
   });
   const approve = rig.button("Approve and start test");
@@ -114,6 +118,10 @@ test("the owner reviews exact patch, base and suite before starting a test and c
   assert.deepEqual(rig.downloads, ["ftw-core-repair.patch", "ftw-core-repair-receipt.json"]);
   assert.equal(await rig.blobs[0].text(), patch);
   assert.deepEqual(JSON.parse(await rig.blobs[1].text()), report);
+  rig.button("Prepare a private FTW case").click();
+  await flush();
+  assert.deepEqual(rig.calls.at(-1), {action:"prepare_case", ...exact});
+  assert.deepEqual(rig.navigations, ["community-report.html#draft=" + community_draft_id]);
 });
 
 test("a missing or mismatched runner can show the draft without granting approval", async t => {

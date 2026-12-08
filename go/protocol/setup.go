@@ -14,6 +14,8 @@ type SetupCall struct {
 	DriverLab []byte `cbor:"driver_lab,omitempty"`
 	// CoreRepair carries a proposed patch for the local owner's repair lab.
 	CoreRepair *SetupCoreRepair `cbor:"core_repair,omitempty"`
+	// CommunityCase prepares an owner-reviewed report within setup.edit.
+	CommunityCase *SetupCommunityCase `cbor:"community_case,omitempty"`
 }
 
 // SetupCoreRepair is a fixed operation within setup.edit. It carries no
@@ -50,10 +52,22 @@ func DecodeSetupCall(raw []byte) (SetupCall, error) {
 		return call, errors.New("invalid driver lab request")
 	}
 	if repair := call.CoreRepair; repair != nil {
-		if len(call.JSON) != 0 || call.DriverLab != nil || len(repair.Action) > 16 ||
+		if len(call.JSON) != 0 || call.DriverLab != nil || call.CommunityCase != nil || len(repair.Action) > 16 ||
 			len(repair.ID) > 64 || len(repair.BaseCommit) > 40 || len(repair.Suite) > 16 ||
 			len(repair.SHA256) > 64 || len(repair.PatchChunk) > CoreRepairChunkBytes {
 			return call, errors.New("invalid Core repair request")
+		}
+	}
+	if c := call.CommunityCase; c != nil {
+		report := CommunityCaseReport{
+			Schema: CommunityCaseSchema, Category: c.Category, Title: c.Title,
+			Expected: c.Expected, Observed: c.Observed, ReproductionSteps: c.ReproductionSteps,
+		}
+		if len(call.JSON) != 0 || call.DriverLab != nil ||
+			(c.Action != "stage" && c.Action != "status" && c.Action != "lookup") ||
+			(c.Action == "stage" && report.Validate() != nil) ||
+			(c.Action != "stage" && (c.Category != "" || c.Title != "" || c.Expected != "" || c.Observed != "" || len(c.ReproductionSteps) != 0)) {
+			return call, errors.New("invalid community case request")
 		}
 	}
 	return call, nil

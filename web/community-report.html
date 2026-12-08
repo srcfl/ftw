@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Send to FTW</title>
+  <link rel="stylesheet" href="components/theme.css">
+  <link rel="stylesheet" href="style.css">
+  <style>
+    body { margin: 0; min-height: 100vh; color: var(--fg); background: var(--ink); }
+    main { width: min(100% - 32px, 42rem); margin: 32px auto; padding-bottom: 32px; }
+    main h1 { font-size: clamp(1.7rem, 5vw, 2.4rem); margin: 16px 0 8px; }
+    main h2 { font-size: 1.15rem; }
+    main form, main section { display: grid; gap: 12px; }
+    main form { margin-top: 20px; }
+    main section { border-top: 1px solid var(--line); padding-top: 14px; margin-top: 24px; }
+    main a { color: var(--amber); text-underline-offset: 3px; }
+    main p { line-height: 1.5; }
+    main :focus-visible { outline: 2px solid var(--amber); outline-offset: 3px; }
+    main label { display: grid; gap: 6px; color: var(--fg-label); }
+    main dl { display: grid; gap: 4px; margin: 0; overflow-wrap: anywhere; }
+    main dt { font-weight: 600; }
+    main dd { margin: 0 0 10px; white-space: pre-wrap; }
+    main label:has(input[type=checkbox]) { grid-template-columns: auto 1fr; align-items: start; }
+    main input:not([type=checkbox]), main textarea, main select, main pre {
+      min-width: 0; box-sizing: border-box; border: 1px solid var(--line);
+      padding: 9px; color: var(--fg); background: var(--ink-raised); border-radius: 6px; font: inherit;
+    }
+    main pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 300px; overflow: auto; }
+    main button { justify-self: start; padding: 8px 12px; }
+    #preview-button, #send {
+      min-height: 44px; margin-top: 0; border: 1px solid var(--amber);
+      background: var(--amber); color: var(--on-accent); font-weight: 600;
+    }
+    main li { margin-bottom: 12px; overflow-wrap: anywhere; }
+    main li button, main li a { margin: 4px 8px 0 0; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <main>
+    <a id="back" href="./">Back to FTW</a>
+    <h1 id="heading">Send to FTW</h1>
+    <p id="description">Describe what happened and review what FTW will send. You can follow the case here.</p>
+    <a id="fallback" href="https://cloud.ftw.energy/community" rel="noopener noreferrer">Open the report form without the box</a>
+    <section id="drafts-panel" hidden>
+      <h2 id="draft-heading">From your assistant</h2>
+      <label id="draft-label" for="drafts">Choose a draft</label>
+      <select id="drafts"></select>
+      <button id="load-draft" class="btn-add" type="button">Open draft</button>
+    </section>
+    <form id="report" hidden>
+      <label><span id="category-label">What is it about?</span><select id="category">
+        <option value="configuration">Setup or settings</option>
+        <option value="hardware">Device or driver</option>
+        <option value="crash">Startup or crash</option>
+        <option value="performance">Performance</option>
+        <option value="other">Question or other problem</option>
+      </select></label>
+      <label><span id="title-label">Short title</span><input id="title" maxlength="140" required></label>
+      <label><span id="observed-label">What happened?</span><textarea id="observed" maxlength="2000" rows="3"></textarea></label>
+      <label><span id="expected-label">What did you expect?</span><textarea id="expected" maxlength="900" rows="2"></textarea></label>
+      <label><span id="steps-label">Steps to repeat it, one per line</span><textarea id="steps" maxlength="2880" rows="3"></textarea></label>
+      <p id="private-note">Keep passwords, addresses and raw logs out of the report.</p>
+      <label><input id="public-summary" type="checkbox"><span id="public-label">Allow FTW to link verified facts to a public issue. Your description stays private.</span></label>
+      <button id="preview-button" class="btn-add">Review report</button>
+    </form>
+    <section id="review-section" hidden>
+      <h2 id="review-heading">What FTW will send</h2>
+      <dl id="review-fields" tabindex="0"></dl>
+      <details>
+        <summary id="structured-label">Exact report data</summary>
+        <pre id="preview"></pre>
+      </details>
+      <button id="lookup" class="btn-add" type="button">Check known solutions</button>
+      <ul id="known" aria-live="polite"></ul>
+      <button id="send" class="btn-add" type="button">Send reviewed report</button>
+    </section>
+    <p id="status" role="status" aria-live="polite"></p>
+    <section id="case-panel" hidden>
+      <h2 id="case-heading">Your cases</h2>
+      <ul id="cases"></ul>
+    </section>
+    <section id="automatic-panel" hidden>
+      <h2 id="auto-heading">Automatic startup and exit reports</h2>
+      <p id="auto-description">Send future structured observations of Core startup failures and exits. Full logs and configuration stay on this box.</p>
+      <label><input id="automatic" type="checkbox"><span id="auto-label">Send future startup and exit observations</span></label>
+      <label><input id="auto-public" type="checkbox"><span id="auto-public-label">Allow verified facts from these reports in public issues</span></label>
+      <button id="set-auto" class="btn-add" type="button">Save sharing choice</button>
+    </section>
+  </main>
+  <script type="module" src="community-report.mjs"></script>
+</body>
+</html>

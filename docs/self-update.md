@@ -179,6 +179,24 @@ rollback runs the selection again; see
 [device repository](device-repository.md). There is no optimizer sidecar in
 the native install.
 
+## Read a local boot observation
+
+On a native site, save the last local boot observation even when Core is down.
+
+```bash
+sudo -u ftw /opt/ftw/ftw-launcher incident > ftw-boot-incident.json
+```
+
+The observation gives the release and the event the launcher or systemd
+observed. If a trial stopped before it committed and no exit was observed,
+it records an interrupted trial. The selected fallback release tells you
+which release the launcher chose on its next attempt. Read the running
+version after the service recovers to confirm that the attempt succeeded.
+
+A refreshed native launcher and service definition can capture exit
+evidence. On an existing native install, use the installer's
+`--refresh` command, then restart FTW at a suitable time.
+
 ## Host and old release details
 
 FTW's Core update does not update the host operating system, kernel or Docker

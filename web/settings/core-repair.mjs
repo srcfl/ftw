@@ -93,6 +93,7 @@ export function mount(panel, apiFetch) {
   output.className = "sys-help-actions";
   const savePatch = button(output, "Download patch");
   const saveReceipt = button(output, "Download receipt");
+  const prepareCase = button(results, "Prepare a private FTW case");
   const issueGuide = node(output, "a", "Prepare a GitHub issue");
   issueGuide.href = INSTRUCTIONS;
   issueGuide.target = "_blank";
@@ -104,6 +105,7 @@ export function mount(panel, apiFetch) {
   let reviewed;
   let baseCommit;
   let available = false;
+  let communityAvailable = false;
   let loading = false;
   let timer;
 
@@ -151,6 +153,8 @@ export function mount(panel, apiFetch) {
     setText(receipt, typeof report === "string" ? report : report ? JSON.stringify(report, null, 2) : "");
     savePatch.disabled = !exact;
     output.hidden = selected.state !== "passed";
+    prepareCase.hidden = !communityAvailable || !["passed", "failed"].includes(selected.state);
+    prepareCase.disabled = loading;
   }
 
   async function send(action, draft) {
@@ -180,6 +184,7 @@ export function mount(panel, apiFetch) {
       throw failure;
     }
     available = reply.available === true;
+    communityAvailable = reply.community_available === true;
     baseCommit = reply.base_commit;
     draftList = Array.isArray(reply.drafts) ? reply.drafts : [];
     selected = draftList.find(d => sameDraft(d, selected)) || draftList[0];
@@ -260,5 +265,12 @@ export function mount(panel, apiFetch) {
       download("ftw-core-repair-receipt.json", receipt.textContent + "\n");
     }
   };
+  prepareCase.onclick = () => run(async () => {
+    const reply = await send("prepare_case", selected);
+    if (!/^[0-9a-f]{32}$/.test(reply.community_draft_id)) {
+      throw new Error("FTW did not return a local case draft.");
+    }
+    window.location.assign("community-report.html#draft=" + reply.community_draft_id);
+  });
   return run(list);
 }

@@ -54,20 +54,23 @@ type coreRepairLab struct {
 }
 
 type repairResponse struct {
-	Available  bool         `json:"available"`
-	BaseCommit string       `json:"base_commit"`
-	Review     string       `json:"review"`
-	Draft      *repairView  `json:"draft,omitempty"`
-	Drafts     []repairView `json:"drafts"`
+	Available          bool         `json:"available"`
+	BaseCommit         string       `json:"base_commit"`
+	Review             string       `json:"review"`
+	Draft              *repairView  `json:"draft,omitempty"`
+	Drafts             []repairView `json:"drafts"`
+	CommunityAvailable bool         `json:"community_available"`
+	CommunityDraftID   string       `json:"community_draft_id,omitempty"`
 }
 
 func (s *Server) repairResponse(draft *repairView) repairResponse {
 	return repairResponse{
-		Available:  s.deps.CoreRepairWorker != nil && corerepair.IsHex(s.deps.CoreRepairBase, 40),
-		BaseCommit: s.deps.CoreRepairBase,
-		Review:     coreRepairReviewPath,
-		Draft:      draft,
-		Drafts:     []repairView{},
+		Available:          s.deps.CoreRepairWorker != nil && corerepair.IsHex(s.deps.CoreRepairBase, 40),
+		BaseCommit:         s.deps.CoreRepairBase,
+		Review:             coreRepairReviewPath,
+		Draft:              draft,
+		Drafts:             []repairView{},
+		CommunityAvailable: s.deps.CommunityCases != nil,
 	}
 }
 
@@ -250,6 +253,36 @@ func (s *Server) handleCoreRepairReview(w http.ResponseWriter, r *http.Request) 
 	}
 	view := draft.repairView
 	switch req.Action {
+	case "prepare_case":
+		if s.deps.CommunityCases == nil || draft.Receipt == nil ||
+			(draft.State != "passed" && draft.State != "failed") {
+			repairError(w, http.StatusConflict, "A completed local Core test is required to prepare a case.")
+			return
+		}
+		report := protocol.CommunityCaseReport{
+			Schema: protocol.CommunityCaseSchema, Category: "other",
+			Title: "Core repair test", Observed: "The isolated test did not pass.",
+			Evidence: s.communityEvidence("", ""),
+		}
+		report.Evidence.TestKind, report.Evidence.Outcome = "isolated", "fail"
+		report.Evidence.CoreCommit = draft.Receipt.BaseCommit
+		report.Evidence.Suite = draft.Receipt.Suite
+		report.Evidence.PatchSHA256 = draft.Receipt.PatchSHA256
+		report.Evidence.CandidateSHA256 = draft.Receipt.CandidateSHA256
+		report.Evidence.OccurredAt = draft.updated.UTC().Format(time.RFC3339)
+		if draft.State == "passed" {
+			report.Observed = "The isolated test passed on the Core candidate."
+			report.Evidence.Outcome = "pass"
+		}
+		prepared, err := s.newCommunityDraft(draft.owner, report)
+		if err != nil {
+			repairError(w, http.StatusConflict, err.Error())
+			return
+		}
+		reply := s.repairResponse(&view)
+		reply.CommunityDraftID = prepared.ID
+		writeJSON(w, http.StatusOK, reply)
+		return
 	case "read":
 		if draft.State == "uploading" {
 			repairError(w, http.StatusConflict, "Wait for the patch upload to finish.")

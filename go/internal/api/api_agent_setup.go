@@ -62,11 +62,19 @@ func (s *Server) ServeAgentSetup(w http.ResponseWriter, r *http.Request, message
 		return
 	}
 	if call.CoreRepair != nil {
-		if message != protocol.MsgSetupEdit || len(call.JSON) != 0 || call.DriverLab != nil {
+		if message != protocol.MsgSetupEdit || len(call.JSON) != 0 || call.DriverLab != nil || call.CommunityCase != nil {
 			repairError(w, http.StatusBadRequest, "Invalid Core repair route.")
 			return
 		}
 		s.handleAgentCoreRepair(w, r, *call.CoreRepair)
+		return
+	}
+	if call.CommunityCase != nil {
+		if message != protocol.MsgSetupEdit || len(call.JSON) != 0 || call.DriverLab != nil {
+			caseError(w, http.StatusBadRequest, "Invalid community case route.")
+			return
+		}
+		s.handleAgentCommunityCase(w, r, *call.CommunityCase)
 		return
 	}
 	if call.DriverLab != nil {
