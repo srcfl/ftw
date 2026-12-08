@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	coreRepairReviewPath = "Settings → System"
+	coreRepairReviewPath = "Settings → System → Test a fix in FTW"
 	coreRepairLifetime   = time.Hour
 	coreRepairSlots      = 8
 )

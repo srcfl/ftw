@@ -181,7 +181,7 @@ test("the exact active test can be canceled and the inactive draft discarded", a
   assert.deepEqual(rig.calls, [
     {action:"list"}, {action:"cancel", ...exact}, {action:"list"}, {action:"discard", ...exact}, {action:"list"},
   ]);
-  assert.ok(rig.byText("Test runner configured. No drafts from your assistant yet."));
+  assert.ok(rig.byText("Test connection configured. Ask your assistant to propose a fix."));
   assert.equal(rig.preview("Core patch").textContent, "");
 });
 

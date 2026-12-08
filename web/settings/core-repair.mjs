@@ -1,13 +1,16 @@
 const REVIEW_PATH = "/api/core-repair/review";
-const INSTRUCTIONS = "https://github.com/srcfl/ftw/blob/master/docs/core-repair-lab.md#review-and-open-a-github-issue";
+const INSTRUCTIONS = "https://github.com/srcfl/ftw/blob/master/docs/core-repair-lab.md";
+const HA_INSTRUCTIONS = "https://github.com/srcfl/home-assistant-addons/tree/main/pilot/ftw-core-repair";
+const swedish = navigator.language.startsWith("sv");
+const say = (english, svenska) => swedish ? svenska : english;
 const LABELS = {
-  uploading: "Uploading patch",
-  staged: "Patch ready",
-  awaiting_approval: "Waiting for your approval",
-  testing: "Testing",
-  passed: "Passed",
-  failed: "Failed",
-  stopped: "Stopped",
+  uploading: say("Uploading changes", "Skickar ändringen"),
+  staged: say("Ready for review", "Klar att granska"),
+  awaiting_approval: say("Waiting for your approval", "Väntar på ditt godkännande"),
+  testing: say("Testing", "Testar"),
+  passed: say("Test passed", "Testet gick igenom"),
+  failed: say("Test failed", "Testet misslyckades"),
+  stopped: say("Test stopped", "Testet avbröts"),
 };
 
 function node(parent, tag, text) {
@@ -63,13 +66,20 @@ function download(name, text) {
 
 export function mount(panel, apiFetch) {
   panel.replaceChildren();
-  node(panel, "legend", "Core repair");
-  node(panel, "p", "Ask your assistant to prepare a Core patch. Review it here before starting an isolated build and test. FTW keeps running as usual.");
-  const status = liveText(panel, "Checking the test runner…");
+  node(panel, "legend", say("Test a fix in FTW", "Testa en ändring i FTW"));
+  node(panel, "p", say(
+    "Ask your assistant to investigate and propose a fix to the FTW program. Review the change here and start a test. Your FTW box keeps running as usual.",
+    "Be din assistent felsöka och föreslå en ändring i FTW-programmet. Granska ändringen här och starta ett test. Din FTW-box fortsätter att köra som vanligt."));
+  const status = liveText(panel, say("Checking the test connection…", "Kontrollerar testanslutningen …"));
+  const setupHelp = node(panel, "a", say("Set up the test connection", "Så ansluter du testmiljön"));
+  setupHelp.href = window.FTWHomeAssistant ? HA_INSTRUCTIONS : INSTRUCTIONS;
+  setupHelp.target = "_blank";
+  setupHelp.rel = "noopener noreferrer";
+  setupHelp.hidden = true;
   const controls = node(panel, "div");
   controls.className = "sys-help-actions";
-  const refresh = button(controls, "Refresh drafts");
-  const pickerLabel = node(panel, "label", "Patch to review");
+  const refresh = button(controls, say("Refresh drafts", "Uppdatera utkast"));
+  const pickerLabel = node(panel, "label", say("Proposed change", "Föreslagen ändring"));
   pickerLabel.htmlFor = "core-repair-draft";
   const picker = node(panel, "select");
   picker.id = pickerLabel.htmlFor;
@@ -79,25 +89,21 @@ export function mount(panel, apiFetch) {
   const hashText = node(draftPanel, "p");
   baseText.className = hashText.className = "sys-help-secondary";
   baseText.style.overflowWrap = hashText.style.overflowWrap = "anywhere";
-  const review = button(draftPanel, "Review exact patch");
+  const review = button(draftPanel, say("Review exact patch", "Granska den föreslagna ändringen"));
   const patch = textPreview(draftPanel, "Core patch");
   const actions = node(draftPanel, "div");
   actions.className = "sys-help-actions";
-  const test = button(actions, "Approve and start test");
-  const cancel = button(actions, "Cancel test");
-  const discard = button(actions, "Discard draft");
+  const test = button(actions, say("Approve and start test", "Godkänn och starta testet"));
+  const cancel = button(actions, say("Cancel test", "Avbryt testet"));
+  const discard = button(actions, say("Discard draft", "Ta bort utkastet"));
   const results = node(draftPanel, "details");
-  node(results, "summary", "Test receipt");
+  node(results, "summary", say("Test receipt", "Testresultat"));
   const receipt = textPreview(results, "Core test receipt");
+  const prepareCase = button(results, say("Prepare a private FTW case", "Skapa ett privat ärende i FTW"));
   const output = node(results, "div");
   output.className = "sys-help-actions";
-  const savePatch = button(output, "Download patch");
-  const saveReceipt = button(output, "Download receipt");
-  const prepareCase = button(results, "Prepare a private FTW case");
-  const issueGuide = node(output, "a", "Prepare a GitHub issue");
-  issueGuide.href = INSTRUCTIONS;
-  issueGuide.target = "_blank";
-  issueGuide.rel = "noopener noreferrer";
+  const savePatch = button(output, say("Download patch", "Hämta kodändring"));
+  const saveReceipt = button(output, say("Download receipt", "Hämta testkvitto"));
   const error = liveText(panel, "");
 
   let draftList = [];
@@ -128,6 +134,7 @@ export function mount(panel, apiFetch) {
     pickerLabel.hidden = picker.hidden = draftList.length < 2;
     draftPanel.hidden = !selected;
     refresh.disabled = picker.disabled = loading;
+    setupHelp.hidden = available || loading;
     if (!selected) {
       reviewed = undefined;
       results.open = false;
@@ -180,7 +187,7 @@ export function mount(panel, apiFetch) {
       available = false;
       draftList = [];
       selected = undefined;
-      status.textContent = "Cannot check the Core test runner.";
+      status.textContent = say("Cannot check the test connection.", "Kunde inte kontrollera testanslutningen.");
       throw failure;
     }
     available = reply.available === true;
@@ -190,8 +197,9 @@ export function mount(panel, apiFetch) {
     selected = draftList.find(d => sameDraft(d, selected)) || draftList[0];
     if (!sameDraft(reviewed, selected)) reviewed = undefined;
     setText(status, available ?
-      (draftList.length ? "Test runner configured." : "Test runner configured. No drafts from your assistant yet.") :
-      "No test runner or matching Core build is available for this box.");
+      (draftList.length ? say("Test connection configured.", "Testmiljön är ansluten.") :
+        say("Test connection configured. Ask your assistant to propose a fix.", "Testmiljön är ansluten. Be din assistent föreslå en ändring.")) :
+      say("No test runner or matching Core build is available for this box.", "Anslut en testmiljö som matchar versionen av FTW på den här boxen."));
   }
 
   async function run(operation) {

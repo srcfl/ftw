@@ -11,13 +11,15 @@ tag, record that before choosing a clean source revision for the test.
 A connected assistant with setup and diagnostic access can use
 `core_repair_lab` when the box has a paired repair worker. Ask it to read
 the status, write a patch for the running Core commit and request a test.
-Open **Settings → System → Core repair** on your FTW box or in Home
+Open **Settings → System → Test a fix in FTW** on your FTW box or in Home
 Assistant. Review the patch, commit and suite, then approve that test.
 The assistant can read the job status and its receipt. You can cancel
 the job from the same screen.
 
 The worker needs that exact source and its dependencies before a test
-can start. FTW reads the worker's HTTPS address, certificate SHA-256 and
+can start. For Home Assistant, follow the
+[test app setup](https://github.com/srcfl/home-assistant-addons/tree/main/pilot/ftw-core-repair).
+FTW reads the worker's HTTPS address, certificate SHA-256 and
 token from the operator's settings. For a service install use
 `FTW_CORE_REPAIR_WORKER_URL`, `FTW_CORE_REPAIR_WORKER_CERT_SHA256` and
 `FTW_CORE_REPAIR_WORKER_TOKEN`. Set these on the Core host. Keep the token

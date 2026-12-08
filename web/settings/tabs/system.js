@@ -184,7 +184,7 @@
         '<legend>Components</legend>' +
         '<div class="sys-grid" id="sys-components">Loading component status…</div>' +
         '</fieldset>' +
-        '<fieldset data-core-repair><legend>Core repair</legend><p class="sys-meta">Checking the test runner…</p></fieldset>' +
+        '<fieldset data-core-repair><legend>Test a fix in FTW</legend><p class="sys-meta">Checking the test connection…</p></fieldset>' +
         '<fieldset>' +
         '<legend>Setup wizard</legend>' +
         '<p class="sys-meta">Runs the guided setup again. Saving it replaces the current settings.</p>' +
