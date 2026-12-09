@@ -7,7 +7,8 @@
   there". He chose to build this directly, not the box-page path first.
 - Decided by: Fredrik on 9 December 2026: a box Sourceful gives away links
   before its claim, with one line on its label saying so; `install.sh` asks
-  first, with yes as the default.
+  first, with yes as the default. A phone added through the assistant or
+  the label may control the home: "Ja, med styrning" (step 7).
 - Builds on: [ADR 0008](0008-ftw-cloud.md) (FTW Cloud),
   [ADR 0011](0011-agent-led-setup.md) (agent-led setup), the agent
   invitation in [agents.md](../agents.md) and the link and roster in
@@ -79,7 +80,8 @@ way for FTW Cloud to find the box from it.
    in constant time, checks the offer's signature and that it has no owner,
    then saves the agent row with the offer's scopes and sends its roster
    without the claim entry. The scopes are the reads, plus setup when the
-   owner chose "Set up and configure". A claim never grants control.
+   owner chose "Set up and configure". A claim never gives the assistant
+   control; a phone can have it (step 7).
 
 4. **Wrong codes lock the claim for a while.** The box counts wrong codes
    that come with a valid offer signed by FTW Cloud, so a stranger without
@@ -101,7 +103,33 @@ way for FTW Cloud to find the box from it.
    current code when no password is set. That removes every agent and
    always makes a new claim code, shown on the page and by `ftw claim`; the
    label's code stops working. Reflashing a card from the image restores
-   the label's code, as it restores the Wi-Fi password.
+   the label's code, as it restores the Wi-Fi password. On the box itself,
+   `ftw password reset` and `ftw claim reset` need neither password nor
+   code; the box image runs both when the owner puts an empty
+   `ftw-reset.txt` on the card.
+
+7. **A phone joins in the same flow, and may control.** Fredrik chose this
+   on 9 December 2026, so that the owner gets the app without the home
+   network or the box's page. The phone gets the rights of a phone paired
+   on the box's page today. It joins one of two ways:
+
+   - **The assistant gives a link.** An assistant with setup asks the box
+     for a phone link and answers with `https://app.ftw.energy/p#…` and
+     links to the App Store and Google Play. The box makes the token as it
+     does for its own QR code, and only its hash enters the roster. A link
+     made for an assistant works once and for five minutes, since it
+     passes through the chat and its maker's logs.
+   - **The label opens the app.** When the app is on the phone, the
+     label's QR code opens it instead of the claim page, through universal
+     links on `cloud.ftw.energy` and Android app links. The app claims the
+     box with the code and becomes the owner's phone. Without the app, the
+     claim page offers the assistants and a link to get the app.
+
+   The box lists each phone with when and how it joined, and the owner can
+   remove it there, in the app or by asking the assistant. An assistant
+   adds the box's first phone on its own. Open, for Fredrik: whether a
+   later phone from the assistant waits for a yes on a paired phone or the
+   house password, as step 6 asks before access widens on an owned box.
 
 ## What FTW Cloud learns before the claim
 
@@ -121,8 +149,16 @@ not store it, and a claimed code is spent: a reset draws a new one.
   26 bits can only be guessed against the box, which counts wrong codes. FTW
   Cloud sees a code whole only when its owner uses it, and then the box has
   an owner.
-- A claim gives reads and setup, never control. Core validates every saved
-  setting and every command, as for any agent.
+- A claim gives the assistant reads and setup, never control. Core
+  validates every saved setting and every command, as for any agent.
+- Setup now covers adding a phone that may control. The setup right's text,
+  on Settings → Access and on FTW Cloud's consent page, says so. An
+  assistant tricked by what it reads could hand a link to a stranger; the
+  link's five minutes, its single use and the box's phone list limit that.
+- Whoever reads the label of a waiting box can now take control through the
+  app, not only setup through an assistant. Keep the label as a key.
+- A phone added either way sends commands that Core validates, as any
+  phone's do.
 - The box's own page stays open on the home network until the owner sets a
   password, as a new box's page is today. On a box with an owner but no
   password, every action on the page that widens access (a reset, turning
@@ -134,10 +170,16 @@ not store it, and a claimed code is spent: a reset draws a new one.
 - **Core:** the claim code and its store; linking while unclaimed; the
   roster's `claim` entry; the `ftw.box.claim.v1` message, with its wrong-code
   count; the welcome page's code and its off switch; `ftw claim reset`;
-  `install.sh` output.
+  `install.sh` output. For step 7: a phone link an assistant with setup can
+  ask for; a claim from the app that pairs a phone; how each phone joined.
 - **FTW Cloud:** the code field on the connection and add pages; lookup by
   roster; the claim over Noise; `box_add` and setup texts that ask for the
-  label's code; the "Open my box" link removed.
+  label's code; the "Open my box" link removed. For step 7: a tool that
+  returns the phone link; `apple-app-site-association` and `assetlinks.json`
+  on `cloud.ftw.energy`; "Get the app" on the claim page; the setup right's
+  text.
+- **Apps:** the iPhone and Android apps open `cloud.ftw.energy/claim` links
+  and claim the box.
 - **Box image:** `provision.py` writes the code to `ftw-box.json`, the
   register and the label.
 - **Contract:** the message tag and the roster field are protocol shapes
@@ -153,7 +195,9 @@ not store it, and a claimed code is spent: a reset draws a new one.
   Claude without opening the box's page, then set up; the same from the
   label's QR code; a second box added with `box_add`; a wrong code five
   times; `ftw claim reset`; a guest on the home network trying to reset a
-  claimed box.
+  claimed box; a phone added by ChatGPT and by Claude; the label's QR code
+  on a phone with the app and on one without; a phone link used twice and
+  one used after five minutes.
 - Tests for the code's store, the lookup, constant-time checks, the count,
   an offer for another home, a box that already has an owner, and a claim
   that never grants control.
