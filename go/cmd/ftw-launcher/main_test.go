@@ -325,3 +325,40 @@ func TestRunWithABrokenImageKeepsTheInstalledRelease(t *testing.T) {
 		t.Fatalf("empty slots with a broken image: %v", err)
 	}
 }
+
+// Betas 0.183 to 0.186 left boot records in the install root, and a service
+// that calls record-exit after each stop. Both now only clean up.
+func TestOldBootRecordsAreRemoved(t *testing.T) {
+	root := t.TempDir()
+	testRelease(t, root, "v0.131.0")
+	if err := (nativeupdate.Manager{Root: root}).Init("v0.131.0"); err != nil {
+		t.Fatal(err)
+	}
+	records := func() {
+		for _, name := range []string{"boot-incident.json", ".boot-active"} {
+			if err := os.WriteFile(filepath.Join(root, name), []byte("{}"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	gone := func(step string) {
+		for _, name := range []string{"boot-incident.json", ".boot-active"} {
+			if _, err := os.Stat(filepath.Join(root, name)); !os.IsNotExist(err) {
+				t.Fatalf("%s kept %s", step, name)
+			}
+		}
+	}
+	records()
+	if err := run(root, "", "", "", []string{"record-exit"}, func(string, []string, []string) error {
+		t.Fatal("record-exit started Core")
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	gone("record-exit")
+	records()
+	if err := run(root, "/data/config.yaml", "/data/drivers", "", nil, func(string, []string, []string) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	gone("a start")
+}

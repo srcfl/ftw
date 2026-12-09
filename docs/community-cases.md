@@ -1,41 +1,65 @@
-# Send a case to FTW
+# Send a fix to FTW
 
-Use **Settings → System → Send to FTW**. Describe the problem or open a draft
-from a connected assistant. Read the fields FTW prepared, then send the report.
-The driver diagnostics open the same form with the selected driver. You can
-send a case without a GitHub account or an assistant.
+When you and your assistant find and test a fix, the box can send it to FTW
+as a GitHub issue with the code. A fix to a Lua driver goes to
+[srcfl/device-drivers](https://github.com/srcfl/device-drivers). A fix to
+Core goes to [srcfl/ftw](https://github.com/srcfl/ftw). Problems without a
+fix belong in the GitHub issue forms, in Discord or with your assistant.
 
-The case stays in a local queue until FTW receives it. Open the private link
-to see its status away from the box. FTW can link separately approved,
-verified facts to a public issue when you allow that in the review. The
-description, expected result and test steps stay in the private case.
-Remove a case from the list to withdraw the private report. A public issue
-that already used the approved facts can stay.
+## How a case travels
 
-## When Core is down
+1. The assistant stages the case with the `community_case` tool: a title,
+   what was wrong, how the fix was tested, and the fix.
+2. The box fills in the facts itself. For a driver fix, the assistant names
+   the device. The box reads that device's Lua file and takes the driver id
+   and version from its header. It also records the released version it
+   replaced, and SHA-256 hashes of both. For a Core fix, the assistant gives
+   the base commit and the patch. The box adds its Core version.
+3. The assistant shows you the exact report, code included. It sends the case
+   only after you say yes in the chat, with `confirmed: true`. You can also
+   send it, or withdraw it, under **Settings → System → Fixes sent to FTW**.
+4. The box keeps the case in a local queue and sends it to FTW Cloud signed
+   with the box's FTW Cloud key. It retries when the service is offline.
+5. A GitHub workflow in this repository opens one issue for each case,
+   through FTW's own accounts. A driver issue shows a diff against the
+   released driver and the full source. A Core issue shows the patch. Each
+   issue carries a marker, so a lost reply never opens a second issue.
 
-Open the [FTW report form](https://cloud.ftw.energy/community). On a native
-install, `ftw-launcher incident` shows the last typed boot observation. In
-Home Assistant, look for `FTW_BOOT_INCIDENT` in the add-on log. The form can
-read the structured record. Review what it contains before sending it.
-A prior interrupted start can have several causes. The launcher reports a
-known process exit or signal only when it observed one.
+## Who can send
 
-Automatic sharing is a separate choice. Turning it on lets the box queue
-future typed Core startup and exit observations. Turning it off pauses
-unsent automatic reports. FTW keeps the normal supervisor health and
-rollback checks. This setting has no effect on research sharing.
+Only a box linked to FTW Cloud sends cases. FTW Cloud checks the signature
+and that it knows the box. It takes three cases per box a day and caps how
+many issues it publishes each day. There is no anonymous form.
 
-## What FTW can learn from a case
+If FTW is not accepting cases, the box marks the case **Not sent** and stops
+retrying. The same happens when the box is not linked. Send it again from
+Settings once the cause is gone.
 
-Core prepares allowlisted observations about the build, selected managed
-driver, health, startup and planner duration. A driver observation describes
-what Core received. Physical verification needs a separate field test with
-a measured result. The private form can hold the report's own explanation.
+## Withdraw a case
 
-The intake keeps private reports distinct from groups approved for public
-publication. A GitHub workflow publishes a single typed issue per approved
-group with its own repository token. A reviewed issue identifies a problem.
-A verified remedy can then appear in lookup for the exact affected version.
-The first machine check is the charger binding diagnostic on an exact
-published Core build, demonstrated before and after the configuration change.
+Withdraw a case in Settings. A case that never left the box disappears at
+once. Otherwise the box asks FTW Cloud to delete its copy, and keeps asking
+until it can. A case withdrawn before the workflow records its issue has its
+text and code removed from that issue, and the issue closed. An issue that
+FTW already recorded stays public on GitHub.
+
+## Limits
+
+The driver source or the patch may be up to 128 KiB. A Core patch staged by
+an assistant must fit in one setup call, about 6 KiB after the texts. The
+evidence text is up to 2 KiB. Larger code reaches GitHub in comments under
+the issue.
+
+## Operating the publisher
+
+The `Publish fix cases from FTW boxes` workflow runs every two hours when the
+repository variable `FTW_COMMUNITY_PUBLISH_ENABLED` is `true`. It needs these
+secrets:
+
+- `FTW_COMMUNITY_EXPORT_TOKEN`: reads sent cases from FTW Cloud and records
+  each issue.
+- `FTW_DEVICE_DRIVERS_ISSUES_TOKEN`: a fine-grained token, owned by FTW's
+  account, with **Issues: read and write** on `srcfl/device-drivers` only.
+
+Issues in this repository come from `github-actions[bot]`. Run the workflow by
+hand with **dry run** to see what it would open.

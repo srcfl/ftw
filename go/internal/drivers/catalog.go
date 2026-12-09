@@ -220,10 +220,11 @@ func parseCatalogEntry(path string) (CatalogEntry, error) {
 	if err != nil {
 		return CatalogEntry{}, err
 	}
-	return parseCatalogSource(string(data)), nil
+	return ParseCatalogSource(string(data)), nil
 }
 
-func parseCatalogSource(s string) CatalogEntry {
+// ParseCatalogSource reads the DRIVER block of source already in memory.
+func ParseCatalogSource(s string) CatalogEntry {
 	block := extractDriverBlock(s)
 	e := CatalogEntry{}
 	e.ID = pickString(block, "id")

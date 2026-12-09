@@ -9,17 +9,18 @@ const diagnostics = readFileSync(join(webRoot, "diagnostics-modal.js"), "utf8");
 const system = readFileSync(join(webRoot, "settings", "tabs", "system.js"), "utf8");
 
 describe("driver feedback", () => {
-  it("opens the FTW form for both reports and driver requests", () => {
-    assert.match(diagnostics, /new URL\("community-report\.html"/);
-    assert.match(diagnostics, /category=hardware/);
-    assert.doesNotMatch(diagnostics, /github\.com\/srcfl\/device-drivers\/issues\/new/);
+  it("uses the public driver templates without app auth or tokens", () => {
+    assert.match(diagnostics, /srcfl\/device-drivers\/issues\/new\?template=driver_issue\.yml/);
+    assert.match(diagnostics, /srcfl\/device-drivers\/issues\/new\?template=driver_request\.yml/);
+    assert.doesNotMatch(diagnostics, /github.*(?:oauth|token)|Authorization.*github/i);
   });
 
-  it("offers a copy of the exact sanitized diagnostics and opens the FTW report form", () => {
+  it("requires review and offers copy before opening GitHub", () => {
     assert.match(diagnostics, /Review driver report/);
     assert.match(diagnostics, /Sanitized driver diagnostics/);
     assert.match(diagnostics, /Copy diagnostics/);
-    assert.match(diagnostics, /Send to FTW/);
+    assert.match(diagnostics, /Open GitHub issue/);
+    assert.doesNotMatch(diagnostics, /DRIVER_ISSUE_URL\s*\+[^\n]*body=/);
   });
 
   it("marks local code unsigned and omits sensitive detail", () => {

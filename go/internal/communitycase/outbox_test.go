@@ -2,10 +2,18 @@ package communitycase
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
-	"fmt"
+	"io"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,36 +23,98 @@ import (
 	"github.com/srcfl/ftw/go/protocol"
 )
 
-func TestCommunityCasePersistsExactConsentAndRetriesWithSameCase(t *testing.T) {
-	dir := t.TempDir()
-	report := protocol.CommunityCaseReport{
-		Schema: protocol.CommunityCaseSchema, Category: "hardware", Title: "MQTT reading absent", Observed: "No new data",
-		Evidence: protocol.CommunityCaseEvidence{DriverID: "home_assistant_charger", FaultCode: "missing_measurement", TestKind: "observation"},
+func testReport(title string) protocol.CommunityCaseReport {
+	source := "DRIVER = { id = \"fixture\", version = \"1.0.1\" }\n-- " + title + "\n"
+	return protocol.CommunityCaseReport{
+		Schema: protocol.CommunityCaseSchema, Title: title,
+		Summary: "The fixture meter read zero.", Evidence: "Replay of the vendor fixture shows 1200 W.",
+		Fix: protocol.CommunityFix{
+			Kind: protocol.CommunityFixDriver, DriverID: "fixture", DriverVersion: "1.0.1",
+			BaseVersion: "1.0.0", BaseSHA256: strings.Repeat("a", 64),
+			Source: source, SourceSHA256: protocol.CommunityDigest(source),
+		},
+		Box: protocol.CommunityBoxFacts{CoreVersion: "v0.187.0-beta.1", Arch: "arm64"},
 	}
+}
+
+// testSigner stands in for cloud.key and records what it signed.
+type testSigner struct {
+	key    *ecdsa.PrivateKey
+	mu     sync.Mutex
+	signed [][]byte
+}
+
+func newTestSigner(t *testing.T) *testSigner {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &testSigner{key: key}
+}
+
+func (s *testSigner) sign(message []byte) ([]byte, []byte, error) {
+	s.mu.Lock()
+	s.signed = append(s.signed, append([]byte(nil), message...))
+	s.mu.Unlock()
+	digest := sha256.Sum256(message)
+	r, v, err := ecdsa.Sign(rand.Reader, s.key, digest[:])
+	if err != nil {
+		return nil, nil, err
+	}
+	sig := make([]byte, 64)
+	r.FillBytes(sig[:32])
+	v.FillBytes(sig[32:])
+	pub, _ := s.key.PublicKey.ECDH()
+	return pub.Bytes(), sig, nil
+}
+
+func (s *testSigner) verify(t *testing.T, r *http.Request, body []byte) {
+	t.Helper()
+	key, _ := base64.RawURLEncoding.DecodeString(r.Header.Get(protocol.CommunityBoxKeyHeader))
+	sig, _ := base64.RawURLEncoding.DecodeString(r.Header.Get(protocol.CommunityBoxSignatureHeader))
+	token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	digest := sha256.Sum256(protocol.CommunityCaseSigned(caseID(token), body))
+	pub, _ := s.key.PublicKey.ECDH()
+	if len(sig) != 64 || string(key) != string(pub.Bytes()) ||
+		!ecdsa.Verify(&s.key.PublicKey, digest[:], new(big.Int).SetBytes(sig[:32]), new(big.Int).SetBytes(sig[32:])) {
+		t.Error("the submission does not carry the box's signature over its id and body")
+	}
+}
+
+func TestCaseIsSignedAndRetriedWithTheSameToken(t *testing.T) {
+	dir := t.TempDir()
+	report := testReport("Fixture meter reads zero")
+	signer := newTestSigner(t)
 	var calls int
 	var token string
+	issue := "https://github.com/srcfl/device-drivers/issues/412"
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls++
 		got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if r.Method == http.MethodGet {
+			_ = json.NewEncoder(w).Encode(protocol.CommunityCaseReceipt{ID: caseID(got), Status: "published", IssueURL: issue})
+			return
+		}
+		calls++
 		if calls == 1 {
 			token = got
 		}
-		if r.Method != http.MethodPost || r.URL.Path != "/v1/community/cases" || got != token || len(got) != 64 {
-			t.Errorf("submission changed request or credential: %s %s", r.Method, r.URL.Path)
-		}
+		body, _ := io.ReadAll(r.Body)
+		signer.verify(t, r, body)
 		var received protocol.CommunityCaseReport
-		if err := json.NewDecoder(r.Body).Decode(&received); err != nil || Hash(received) != Hash(report) {
-			t.Errorf("submission differed from the reviewed report: %v", err)
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/community/cases" || got != token || len(got) != 64 ||
+			json.Unmarshal(body, &received) != nil || Hash(received) != Hash(report) {
+			t.Errorf("the submission changed: %s %s", r.Method, r.URL.Path)
 		}
 		if calls == 1 {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
+		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(protocol.CommunityCaseReceipt{ID: caseID(token), Status: "received"})
 	}))
 	defer server.Close()
 	service := &Service{URL: server.URL, http: server.Client()}
-	box, err := Open(dir, service)
+	box, err := Open(dir, service, signer.sign)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,66 +129,129 @@ func TestCommunityCasePersistsExactConsentAndRetriesWithSameCase(t *testing.T) {
 	if !box.sendNext(context.Background()) || box.List("")[0].State != "queued" {
 		t.Fatal("an unsuccessful request lost the local case")
 	}
-	box, err = Open(dir, service)
+	box, err = Open(dir, service, signer.sign)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(box.List("assistant-b")) != 0 || box.List("assistant-a")[0].ID != first.ID {
-		t.Fatal("case association was not preserved privately")
+		t.Fatal("the case lost its assistant")
 	}
 	box.state.Entries[0].NextTry = time.Now().Add(-time.Minute)
 	if !box.sendNext(context.Background()) || box.List("")[0].State != "received" || calls != 2 {
 		t.Fatal("retry did not complete the exact case")
 	}
-	if link := box.PrivateLink(first.ID); !strings.HasSuffix(link, "/community#"+first.ID+":"+token) {
-		t.Fatal("case credential did not stay in a private URL fragment")
+	view, err := box.Refresh(context.Background(), first.ID)
+	if err != nil || view.State != "published" || view.Receipt.IssueURL != issue {
+		t.Fatalf("refresh did not show the issue: %+v %v", view, err)
 	}
 }
 
-func TestCommunityObservationsRequireSeparateFutureConsent(t *testing.T) {
-	service, err := NewService(DefaultService)
+// A service that takes no cases (intake off: 404) stops the retries with a
+// visible state; the case stays local, so withdrawing needs no network.
+func TestServiceThatTakesNoCasesStopsRetries(t *testing.T) {
+	var posts, deletes atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			deletes.Add(1)
+		} else {
+			posts.Add(1)
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer server.Close()
+	service := &Service{URL: server.URL, http: server.Client()}
+	box, err := Open(t.TempDir(), service, newTestSigner(t).sign)
 	if err != nil {
 		t.Fatal(err)
 	}
-	box, err := Open(t.TempDir(), service)
+	report := testReport("Closed intake")
+	item, err := box.Approve(report, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	report := protocol.CommunityCaseReport{
-		Schema: protocol.CommunityCaseSchema, Category: "crash", Title: "Core exit observation",
-		Evidence: protocol.CommunityCaseEvidence{FaultCode: "process_exit"},
+	if !box.sendNext(context.Background()) {
+		t.Fatal("the attempt was not recorded")
 	}
-	before := time.Now().Add(-time.Minute)
-	if err := box.Observe(report, before, "old"); err != nil || len(box.List("")) != 0 {
-		t.Fatal("an observation was staged before consent")
+	if view := box.List("")[0]; view.State != "not_accepted" || view.Refused != RefusedClosed {
+		t.Fatalf("closed intake shows %+v", view)
 	}
-	if err := box.SetAuto(true, true); err != nil {
-		t.Fatal(err)
+	box.state.Entries[0].NextTry = time.Now().Add(-time.Hour)
+	if box.sendNext(context.Background()) || posts.Load() != 1 {
+		t.Fatal("the box retried a service that takes no cases")
 	}
-	if err := box.Observe(report, before, "old"); err != nil || len(box.List("")) != 0 {
-		t.Fatal("turning sharing on included old events")
+	if _, err := box.Approve(report, ""); err != nil || !box.sendNext(context.Background()) || posts.Load() != 2 {
+		t.Fatal("sending again did not retry")
 	}
-	after := time.Now().Add(time.Second)
-	if err := box.Observe(report, after, "new"); err != nil {
-		t.Fatal(err)
-	}
-	if err := box.Observe(report, after, "new"); err != nil || len(box.List("")) != 1 {
-		t.Fatal("a repeated boot observation created another case")
-	}
-	if !box.state.Entries[0].Report.PublicSummary {
-		t.Fatal("the explicit public summary choice was lost")
-	}
-	if err := box.SetAuto(false, false); err != nil {
-		t.Fatal(err)
-	}
-	if box.List("")[0].State != "paused" || box.sendNext(context.Background()) {
-		t.Fatal("automatic sharing still sends after turning it off")
+	if err := box.Withdraw(context.Background(), item.ID); err != nil || len(box.List("")) != 0 || deletes.Load() != 0 {
+		t.Fatal("a case FTW never kept needed the network to withdraw")
 	}
 }
 
-func TestCommunityWithdrawalPersistsAcrossAnUnacknowledgedSubmission(t *testing.T) {
+// Withdrawing a received case FTW no longer holds (404) is done.
+func TestWithdrawalOfAMissingCaseIsDone(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if r.Method == http.MethodPost {
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(protocol.CommunityCaseReceipt{ID: caseID(token), Status: "received"})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer server.Close()
+	service := &Service{URL: server.URL, http: server.Client()}
+	box, err := Open(t.TempDir(), service, newTestSigner(t).sign)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := box.Approve(testReport("Received then withdrawn"), "")
+	if err != nil || !box.sendNext(context.Background()) || box.List("")[0].State != "received" {
+		t.Fatal("the case was not received", err)
+	}
+	if err := box.Withdraw(context.Background(), item.ID); err != nil || box.List("")[0].State != "withdrawing" {
+		t.Fatal("withdrawal was not queued", err)
+	}
+	if !box.sendNext(context.Background()) || len(box.List("")) != 0 {
+		t.Fatal("a 404 withdrawal stayed in the queue")
+	}
+}
+
+func TestUnlinkedBoxWaitsForFTWCloud(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("an unsigned case reached FTW")
+	}))
+	defer server.Close()
+	box, err := Open(t.TempDir(), &Service{URL: server.URL, http: server.Client()}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := box.Approve(testReport("No link"), ""); err != nil || !box.sendNext(context.Background()) {
+		t.Fatal(err)
+	}
+	if view := box.List("")[0]; view.State != "not_accepted" || view.Refused != RefusedNotLinked {
+		t.Fatalf("unlinked box shows %+v", view)
+	}
+}
+
+// The outbox of an earlier release held typed reports and the automatic
+// sharing choice. FTW Cloud dropped those reports, so the box does too.
+func TestEarlierOutboxIsRemoved(t *testing.T) {
 	dir := t.TempDir()
-	var postArrived = make(chan string, 1)
+	legacy := filepath.Join(dir, legacyFile)
+	if err := os.WriteFile(legacy, []byte(`{"entries":[],"auto_since":"2026-12-08T00:00:00Z"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(dir, &Service{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(legacy); !os.IsNotExist(err) {
+		t.Fatal("the earlier outbox and its sharing choice stayed")
+	}
+}
+
+func TestWithdrawalPersistsAcrossAnUnacknowledgedSubmission(t *testing.T) {
+	dir := t.TempDir()
+	postArrived := make(chan string, 1)
 	releasePost := make(chan struct{})
 	allowPost := sync.OnceFunc(func() { close(releasePost) })
 	var deletes atomic.Int32
@@ -144,11 +277,12 @@ func TestCommunityWithdrawalPersistsAcrossAnUnacknowledgedSubmission(t *testing.
 	defer server.Close()
 	defer allowPost()
 	service := &Service{URL: server.URL, http: server.Client()}
-	box, err := Open(dir, service)
+	signer := newTestSigner(t)
+	box, err := Open(dir, service, signer.sign)
 	if err != nil {
 		t.Fatal(err)
 	}
-	original, err := box.Approve(testReport("Core exit"), "assistant-a")
+	original, err := box.Approve(testReport("Withdrawn while sending"), "assistant-a")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +294,7 @@ func TestCommunityWithdrawalPersistsAcrossAnUnacknowledgedSubmission(t *testing.
 	case <-time.After(5 * time.Second):
 		t.Fatal("submission never started")
 	}
-	beforeReply, err := Open(dir, service)
+	beforeReply, err := Open(dir, service, signer.sign)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,14 +312,14 @@ func TestCommunityWithdrawalPersistsAcrossAnUnacknowledgedSubmission(t *testing.
 	if !<-sendCompleted {
 		t.Fatal("could not record the submission outcome")
 	}
-	box, err = Open(dir, service)
+	box, err = Open(dir, service, signer.sign)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if box.List("")[0].State != "withdrawing" || !box.sendNext(context.Background()) || deletes.Load() != 1 {
 		t.Fatal("a pending withdrawal failed to resume after reopening the outbox")
 	}
-	box, err = Open(dir, service)
+	box, err = Open(dir, service, signer.sign)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,79 +328,26 @@ func TestCommunityWithdrawalPersistsAcrossAnUnacknowledgedSubmission(t *testing.
 	}
 	box.state.Entries[0].NextTry = time.Now().Add(-time.Minute)
 	if !box.sendNext(context.Background()) || deletes.Load() != 2 || len(box.List("")) != 0 {
-		t.Fatal("the outbox did not finish withdrawing an expired case")
+		t.Fatal("the outbox did not finish withdrawing the case")
 	}
 }
 
-func TestCommunityWithdrawalRecoversAnOldAttemptWithoutAReceipt(t *testing.T) {
-	service := &Service{}
-	dir := t.TempDir()
-	box, err := Open(dir, service)
+// A full queue makes room only from cases that are done or never left.
+func TestFullQueueKeepsCasesThatWaitForFTW(t *testing.T) {
+	box, err := Open(t.TempDir(), &Service{}, nil)
 	if err != nil {
-		t.Fatal(err)
-	}
-	item, err := box.Approve(testReport("Core exit"), "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	box.state.Entries[0].Attempts = 1
-	if err := box.save(box.state); err != nil {
-		t.Fatal(err)
-	}
-	box, err = Open(dir, service)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := box.Withdraw(context.Background(), item.ID); err != nil {
-		t.Fatal(err)
-	}
-	if box.List("")[0].State != "withdrawing" {
-		t.Fatal("the old on-disk attempt lost its withdrawal token")
-	}
-}
-
-func TestCommunityObservationDoesNotReturnAfterItsCaseIsEvicted(t *testing.T) {
-	service := &Service{}
-	dir := t.TempDir()
-	box, err := Open(dir, service)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := box.SetAuto(true, false); err != nil {
-		t.Fatal(err)
-	}
-	afterConsent := time.Now().Add(time.Second)
-	report := testReport("Core exit")
-	if err := box.Observe(report, afterConsent, "one-boot"); err != nil {
-		t.Fatal(err)
-	}
-	first := box.state.Entries[0]
-	id := caseID(first.Token)
-	if _, err := box.updateAttempt(first.Token, &protocol.CommunityCaseReceipt{ID: id, Status: "received"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	for i := range caseLimit {
-		if _, err := box.Approve(testReport(fmt.Sprintf("Manual case %d", i)), ""); err != nil {
+		if _, err := box.Approve(testReport("Case "+string(rune('a'+i))), ""); err != nil {
 			t.Fatal(err)
 		}
 	}
-	box, err = Open(dir, service)
-	if err != nil {
-		t.Fatal(err)
+	if _, err := box.Approve(testReport("One more"), ""); err != ErrQueueFull {
+		t.Fatal("a waiting case was evicted", err)
 	}
-	if err := box.Observe(report, afterConsent, "one-boot"); err != nil {
-		t.Fatal(err)
-	}
-	for _, item := range box.List("") {
-		if item.ID == id || item.Title == report.Title {
-			t.Fatal("the evicted observation was sent again")
-		}
-	}
-}
-
-func testReport(title string) protocol.CommunityCaseReport {
-	return protocol.CommunityCaseReport{
-		Schema: protocol.CommunityCaseSchema, Category: "crash", Title: title,
-		Evidence: protocol.CommunityCaseEvidence{FaultCode: "process_exit"},
+	box.state.Entries[3].Refused = RefusedClosed
+	if _, err := box.Approve(testReport("One more"), ""); err != nil || len(box.List("")) != caseLimit {
+		t.Fatal("a refused case did not make room", err)
 	}
 }
