@@ -82,6 +82,26 @@ check "the box's network FTW-TEST is up" sh -c 'nmcli -t -f NAME con show --acti
 check "the AP profile is not saved to disk" sh -c '! grep -rl FTW-TEST /etc/NetworkManager/system-connections/ 2>/dev/null | grep -q .'
 journalctl -u ftw-box-net --no-pager -o cat | tail -5
 
+# A Pi's chip can report a network it does not send. Nobody joins here, so
+# the box opens its network again after two minutes, and resets the chip
+# the second time. hwsim has no brcmfmac; the reset still runs as root.
+waitlog() { # pattern seconds
+  for _ in $(seq 1 "$2"); do
+    journalctl -u ftw-box-net -u ftw-box-wifi-reset --no-pager -o cat | grep -q "$1" && return 0
+    sleep 1
+  done
+  return 1
+}
+log "nobody joins: the box opens its network again after 2 minutes"
+check "the box opened its network again" waitlog "nobody joined the box's network; opening it again" 170
+check "the second time it reset the Wi-Fi chip" waitlog "resetting the Wi-Fi chip" 170
+check "the reset ran as root" waitlog "ftw-box-wifi-reset: wlan0 is back" 60
+for _ in $(seq 1 30); do
+  nmcli -t -f NAME con show --active | grep -qx ftw-setup && break
+  sleep 2
+done
+check "the box's network is back after the reset" sh -c 'nmcli -t -f NAME con show --active | grep -qx ftw-setup'
+
 phone_join() {
   # The phone's own supplicant only: pkill would also hit the box's.
   [ -f /run/phone-wpa.pid ] && kill "$(cat /run/phone-wpa.pid)" 2>/dev/null || true
@@ -110,6 +130,8 @@ inphone() { ip netns exec phone "$@"; }
 log "phone joins FTW-TEST"
 phone_join
 inphone ip -4 -br addr show wlan1
+inphone busybox nslookup captive.apple.com 10.42.0.1 >/dev/null 2>&1 || true
+check "ftw-box-net sees the phone on its network" waitlog "a phone is on the box's network" 20
 check "the phone got an address from the box" sh -c 'ip netns exec phone ip -4 addr show wlan1 | grep -q "inet 10.42.0."'
 # The VM resolves names through its own systemd-resolved, not the netns, so
 # ask the box's DNS directly and pin curl to its answer.
