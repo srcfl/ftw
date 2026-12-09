@@ -1,13 +1,42 @@
 #!/bin/sh
 # Writes how the box started and what its network did to the card's boot
-# partition, as ftw-box-log.txt, where whoever holds the card can read it on
-# any computer. The journal itself lives in memory and is gone after a power
-# cut. Nothing leaves the box, and no password or claim code is in these
-# lines: FTW never logs either.
-out=/boot/firmware/ftw-box-log.txt
+# partition, where whoever holds the card can read it on any computer. The
+# journal itself lives in memory and is gone after a power cut, so this file
+# is the box's memory across starts:
+#
+#   ftw-box-log.txt           this start, rewritten as it goes
+#   ftw-box-log-previous.txt  the start before, as it last wrote
+#   ftw-box-starts.txt        one line per start, the last 50
+#
+# Nothing leaves the box, and no password or claim code is in these lines:
+# FTW and NetworkManager log neither.
+card=/boot/firmware
+out=$card/ftw-box-log.txt
+mark=/run/ftw-box-log.boot
+boot=$(cat /proc/sys/kernel/random/boot_id)
+up=$(cut -d ' ' -f 1 /proc/uptime)
+
+# The first write of a start keeps the last start's log and counts the start.
+if [ "$(cat "$mark" 2>/dev/null)" != "$boot" ]; then
+  [ -f "$out" ] && mv -f "$out" "$card/ftw-box-log-previous.txt"
+  {
+    tail -n 49 "$card/ftw-box-starts.txt" 2>/dev/null
+    echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) start $boot, first written at $up s"
+  } > "$card/ftw-box-starts.txt.tmp"
+  mv -f "$card/ftw-box-starts.txt.tmp" "$card/ftw-box-starts.txt"
+  echo "$boot" > "$mark"
+fi
+
 {
-  echo "== $(date -u +%Y-%m-%dT%H:%M:%SZ), up $(cut -d ' ' -f 1 /proc/uptime) s"
+  echo "== $(date -u +%Y-%m-%dT%H:%M:%SZ), up $up s, start $boot"
   cat /etc/ftw-box-release
+  echo "== power and memory"
+  # 0x0 is good. Bit 0 (0x1) is low voltage now, bit 16 (0x10000) low voltage
+  # since the start: a weak power supply, which stops Wi-Fi first.
+  command -v vcgencmd >/dev/null && vcgencmd get_throttled 2>&1
+  command -v vcgencmd >/dev/null && vcgencmd measure_temp 2>&1
+  uptime 2>&1
+  free -m 2>&1
   echo "== start"
   systemd-analyze 2>&1
   systemd-analyze blame 2>&1 | head -15
@@ -15,12 +44,20 @@ out=/boot/firmware/ftw-box-log.txt
   nmcli -t -f DEVICE,TYPE,STATE dev 2>&1
   nmcli -t -f NAME,TYPE,DEVICE con show --active 2>&1
   ip -4 -br addr 2>&1
+  # What the radio does: "type AP" with a channel and a transmit power means
+  # the box's own network is on the air.
+  iw dev 2>&1
+  iw reg get 2>&1 | head -4
   echo "== services"
   systemctl --no-pager --failed 2>&1
   systemctl --no-pager is-active ftw ftw-box-net ftw-box-firewall NetworkManager avahi-daemon 2>&1
+  echo "== kernel"
+  dmesg 2>&1 | grep -i -E 'voltage|brcmf|wlan0|ieee80211|cfg80211|mmc|ext4|oom|out of memory|watchdog|error|fail' | tail -120
   echo "== ftw"
   journalctl -b --no-pager -o short-monotonic -u ftw -u ftw-box-reset 2>&1 | tail -200
   echo "== ftw-box-net and NetworkManager"
   journalctl -b --no-pager -o short-monotonic -u ftw-box-net -u NetworkManager -u ftw-box-firewall 2>&1 | tail -400
 } > "$out.tmp" 2>&1
-mv "$out.tmp" "$out"
+mv -f "$out.tmp" "$out"
+# A power cut may come any second: get the file onto the card now.
+sync

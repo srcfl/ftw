@@ -85,6 +85,9 @@ check "the host name is ftw" in_box sh -c '[ "$(hostname)" = ftw ]'
 check "the forward firewall is loaded" in_box nft list table inet ftw_box
 check "unattended-upgrades is on" in_box systemctl is-enabled -q unattended-upgrades.service
 check "the box writes its log to the card" in_box sh -c '/bin/sh /usr/local/libexec/ftw-box-log && grep -q "== ftw-box-net" /boot/firmware/ftw-box-log.txt && systemctl is-enabled -q ftw-box-log.timer'
+check "the card log counts starts and keeps the last one" \
+  in_box sh -c 'rm -f /run/ftw-box-log.boot && /bin/sh /usr/local/libexec/ftw-box-log && [ -s /boot/firmware/ftw-box-log-previous.txt ] && [ "$(wc -l < /boot/firmware/ftw-box-starts.txt)" -ge 2 ]'
+check "the card log can show the radio and the power supply" in_box sh -c 'command -v iw && command -v vcgencmd'
 check "each box made its own SSH host keys" in_box sh -c 'ls /etc/ssh/ssh_host_ed25519_key'
 # The owner's last way back in: ftw-reset.txt on the card, then a start.
 touch "$work/root/boot/firmware/ftw-reset.txt"
