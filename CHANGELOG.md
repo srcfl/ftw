@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.187.0
+
+### Minor Changes
+
+- 2472fc2: A connected assistant can now fix or write a Lua driver from chat: read the driver a device runs, stage a change, test it read-only, run it on the device for up to an hour and keep it once it shows fresh readings. You agree in chat before each step. Settings → Devices lists each draft and running trial, with Revert now, Keep and Discard. The MyUplink replay fixture and the owner approval steps for assistant tests are gone. A new draft no longer starts over a running one, so a trial can no longer become permanent by accident. Only you can keep an assistant's driver on a device whose driver could only read, because a kept driver can write. Trial logs and errors mask the device's passwords so they do not reach the chat by accident; an assistant with setup access can still read credentials in backups, so grant it only to one you trust. Replacing a trial no longer extends it, and assistant trials on one driver get 3 hours in any 24.
+- 252333f: An owner's AI assistant can now try a Core fix on the owner's own native box.
+  
+  CI in `srcfl/ftw-candidates` builds the patch on the release and commit the
+  box runs and publishes it outside the release channels. With the owner's yes
+  in the chat, the box runs it for up to an hour and returns to its release
+  when the window ends, when the fix stops, when the box restarts or when the
+  owner reverts it. Core puts back `config.yaml` and the settings document when
+  a trial ends without keep; everything else the fix changed stays. Settings →
+  System shows a running fix, the files it changes and its patch's SHA-256,
+  with **Keep this fix** and **Revert now**. A fix runs with Core's full
+  rights, CI's test results come from the patched code, and its patch and logs
+  are public. Docker,
+  Home Assistant and boxes with an older launcher refuse fix trials;
+  `install.sh --refresh` updates the launcher.
+- 2105d75: A case sent to FTW now carries a tested fix, or is a report with the box's evidence when there is no fix yet. When you and your assistant fix a Lua driver or Core, the assistant prepares the case, you say yes, and FTW opens a GitHub issue with the code: driver fixes in device-drivers, Core fixes in FTW. A report goes the same way without code, labelled `community-report` instead of `community-fix`. Only boxes linked to FTW Cloud send cases. See and withdraw them in Settings → System → Cases sent to FTW. The manual report form, automatic startup reports, known-solution lookup and `ftw-launcher incident` are gone. Earlier unsent reports on the box are deleted.
+- b7e698c: A Modbus driver can be given longer to answer. Set `timeout_s` under its
+  `capabilities.modbus` (1 to 30 seconds; the default stays 5) for a device
+  slower than most, such as a gateway on weak Wi-Fi whose answers arrive just
+  after Core has given up and redialled.
+
+### Patch Changes
+
+- 560062c: Log which forecast learning revision components changed, including meter, measurement options, weather settings, driver entries and script digests, timezone, and confirmed device identities. Existing identity receipts pick up component fingerprints at startup without changing learning reset behavior.
+- 9d5c56f: Open the live `GET /api/savings/night` window at 22:00 on the household clock
+  instead of continuing to show the previous night until midnight.
+- e2cb7e8: Settings → Access ticks setup when an assistant asks for it, because the owner already chose "Set up and configure" on FTW Cloud's page. The text now says what the right allows: setup, trials of driver and FTW fixes on the box, and sending fixes or reports, each after a yes in the chat.
+
 ## 0.186.1
 
 ### Patch Changes
