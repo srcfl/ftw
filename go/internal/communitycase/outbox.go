@@ -47,17 +47,21 @@ type View struct {
 }
 
 type entry struct {
-	Token       string                         `json:"token"`
-	Report      protocol.CommunityCaseReport   `json:"report"`
-	ApprovedAt  time.Time                      `json:"approved_at"`
-	Receipt     *protocol.CommunityCaseReceipt `json:"receipt,omitempty"`
-	Attempts    int                            `json:"attempts,omitempty"`
-	NextTry     time.Time                      `json:"next_try,omitempty"`
-	Rejected    bool                           `json:"rejected,omitempty"`
-	Refused     string                         `json:"refused,omitempty"`
-	MayHaveSent bool                           `json:"may_have_sent,omitempty"`
-	Withdrawing bool                           `json:"withdrawing,omitempty"`
-	Assistant   string                         `json:"assistant,omitempty"`
+	Token      string                         `json:"token"`
+	Report     protocol.CommunityCaseReport   `json:"report"`
+	ApprovedAt time.Time                      `json:"approved_at"`
+	Receipt    *protocol.CommunityCaseReceipt `json:"receipt,omitempty"`
+	Attempts   int                            `json:"attempts,omitempty"`
+	NextTry    time.Time                      `json:"next_try,omitempty"`
+	Rejected   bool                           `json:"rejected,omitempty"`
+	Refused    string                         `json:"refused,omitempty"`
+	// MayHaveSent stays true once any attempt ended without an answer
+	// that proves FTW kept nothing. Sending marks an attempt in flight; one
+	// still marked after a restart counts as unanswered.
+	MayHaveSent bool   `json:"may_have_sent,omitempty"`
+	Sending     bool   `json:"sending,omitempty"`
+	Withdrawing bool   `json:"withdrawing,omitempty"`
+	Assistant   string `json:"assistant,omitempty"`
 }
 
 type diskState struct {
@@ -156,7 +160,7 @@ func (e entry) view() View {
 		State: state, Refused: e.Refused, Receipt: e.Receipt}
 }
 
-func (e entry) mayBeRemote() bool { return e.MayHaveSent || e.Receipt != nil }
+func (e entry) mayBeRemote() bool { return e.MayHaveSent || e.Sending || e.Receipt != nil }
 
 // Approve queues a confirmed case. Sending the same case again returns the
 // queued one and retries it if FTW had not accepted it.
@@ -369,16 +373,16 @@ func (b *Box) reserve(ctx context.Context) (entry, error) {
 		if e.Withdrawing || e.Receipt != nil || e.Rejected || e.Refused != "" || now.Before(e.NextTry) {
 			continue
 		}
-		if !e.MayHaveSent {
-			// A power cut after transmission may hide an accepted reply.
-			// Record that possibility on disk before any network I/O.
-			next := b.clone()
-			next.Entries[i].MayHaveSent = true
-			if err := b.save(next); err != nil {
-				return entry{}, err
-			}
-			e = next.Entries[i]
+		// A power cut after transmission may hide an accepted reply. Mark
+		// the attempt on disk before any network I/O; a mark left by an
+		// earlier attempt means that attempt never got its answer.
+		next := b.clone()
+		next.Entries[i].MayHaveSent = e.MayHaveSent || e.Sending
+		next.Entries[i].Sending = true
+		if err := b.save(next); err != nil {
+			return entry{}, err
 		}
+		e = next.Entries[i]
 		b.sending = e.Token
 		return e, nil
 	}
@@ -412,8 +416,10 @@ func retryLater(item *entry) {
 	item.NextTry = time.Now().Add(time.Duration(1<<item.Attempts) * time.Minute)
 }
 
-// recordAttempt stores what one submission learned. An answer that proves
-// FTW kept nothing clears the remote mark, so a withdrawal stays local.
+// recordAttempt stores what one submission learned. A refusal proves only
+// that this attempt left nothing at FTW. An earlier attempt without an
+// answer may still have been stored, so its mark stays and a withdrawal
+// still asks FTW.
 func (b *Box) recordAttempt(token string, receipt protocol.CommunityCaseReceipt, failure error) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -426,21 +432,28 @@ func (b *Box) recordAttempt(token string, receipt protocol.CommunityCaseReceipt,
 		if item.Withdrawing {
 			return nil
 		}
+		item.Sending = false
 		switch status := statusOf(failure); {
 		case failure == nil:
 			item.Receipt, item.Attempts, item.NextTry = &receipt, 0, time.Time{}
 		case errors.Is(failure, ErrNotLinked):
-			item.Refused, item.MayHaveSent = RefusedNotLinked, false
+			item.Refused = RefusedNotLinked
 		case status == http.StatusNotFound || status == http.StatusMethodNotAllowed || status == http.StatusNotImplemented:
-			item.Refused, item.MayHaveSent = RefusedClosed, false
+			item.Refused = RefusedClosed
 		case status == http.StatusUnauthorized || status == http.StatusForbidden:
-			item.Refused, item.MayHaveSent = RefusedNotEnrolled, false
+			item.Refused = RefusedNotEnrolled
 		case status == http.StatusBadRequest || status == http.StatusRequestEntityTooLarge ||
 			status == http.StatusUnsupportedMediaType || status == http.StatusUnprocessableEntity:
-			item.Rejected, item.MayHaveSent = true, false
-		case status == http.StatusConflict || status == http.StatusGone:
 			item.Rejected = true
+		case status == http.StatusTooManyRequests:
+			// FTW kept nothing and asks the box to wait: a daily limit, or a
+			// box FTW Cloud has known for less than a week.
+			retryLater(item)
+		case status == http.StatusConflict || status == http.StatusGone:
+			// FTW holds something under this token.
+			item.Rejected, item.MayHaveSent = true, true
 		default:
+			item.MayHaveSent = true
 			retryLater(item)
 		}
 		return b.save(next)

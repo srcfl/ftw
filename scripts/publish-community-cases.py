@@ -37,7 +37,9 @@ HEX40 = re.compile(r"[0-9a-f]{40}")
 DRIVER_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
 VERSION = re.compile(r"v?[0-9A-Za-z][0-9A-Za-z.+-]{0,39}")
 CANDIDATE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+/:#?=&%~-]{0,199}")
-MARKER = re.compile(r"^<!-- ftw-fix-case:([0-9a-f]{32})(?: part ([1-9][0-9]?)/([1-9][0-9]?))? -->$", re.MULTILINE)
+MARKER = re.compile(r"<!-- ftw-fix-case:([0-9a-f]{32})(?: part ([1-9][0-9]?)/([1-9][0-9]?))? -->")
+# Invisible, and breaks GitHub's #12, @name, GH-12 and URL autolinks.
+JOINER = "\u2060"
 
 
 class PublishError(Exception):
@@ -54,6 +56,30 @@ def text_ok(value, limit, line=False, required=True):
     if size > limit or (line and ("\n" in value or "\r" in value)):
         return False
     return all(ch in "\n\r\t" or unicodedata.category(ch) != "Cc" for ch in value)
+
+
+def marker_of(body):
+    """The case id and part a body carries, from its last line only.
+
+    The script writes the marker as the last line of every body it posts. A
+    marker anywhere else is case text or code, and does not count. A web
+    edit stores line ends as CRLF, so they are normalised first.
+    """
+    if not isinstance(body, str):
+        return None
+    lines = body.replace("\r\n", "\n").replace("\r", "\n").rstrip().split("\n")
+    found = MARKER.fullmatch(lines[-1].strip())
+    if not found:
+        return None
+    case_id, part, parts = found.groups()
+    return case_id, int(part) if part else None, int(parts) if parts else None
+
+
+def inert(text):
+    """Text that cannot reference an issue or mention anyone on GitHub."""
+    text = re.sub(r"[#@]", lambda found: found.group(0) + JOINER, text)
+    text = re.sub(r"(?i)\b(gh)-(?=[0-9])", lambda found: found.group(1) + JOINER + "-", text)
+    return text.replace("://", ":" + JOINER + "//")
 
 
 def match(pattern, value, required=True):
@@ -113,7 +139,11 @@ def validate_report(report):
 
 
 def sent_cases(plan):
-    """Refuse the whole plan before using it if any case fails validation."""
+    """The valid cases in a plan, and how many cases it refused.
+
+    A plan with a bad shape is refused whole. A single invalid case is
+    skipped, so it cannot hold back the cases after it.
+    """
     if type(plan) is not dict or set(plan) != {"schema", "cases"} or plan["schema"] != 2:
         raise PublishError("Unsupported community publication schema")
     cases = plan["cases"]
@@ -128,8 +158,11 @@ def sent_cases(plan):
         if not match(CASE_ID, case_id) or case_id in seen:
             raise PublishError("Community publication plan contains an invalid case id")
         seen.add(case_id)
-        result.append(Case(case_id, validate_report(entry["report"])))
-    return result
+        try:
+            result.append(Case(case_id, validate_report(entry["report"])))
+        except PublishError as error:
+            print(f"::error::Case {case_id}: {error}", file=sys.stderr)
+    return result, len(cases) - len(result)
 
 
 def fence(content, language=""):
@@ -196,10 +229,11 @@ class Case:
         return f"<!-- ftw-fix-case:{self.case_id}{suffix} -->"
 
     def title(self):
+        # Every other piece of case text sits in a code block or span.
         report = self.report
         if self.kind == "driver":
-            return f"[driver fix] {report['fix']['driver_id']}: {report['title']}"
-        return f"[Core fix] {report['title']}"
+            return inert(f"[driver fix] {report['fix']['driver_id']}: {report['title']}")
+        return inert(f"[Core fix] {report['title']}")
 
     def facts(self, base):
         fix, box = self.report["fix"], self.report["box"]
@@ -394,35 +428,41 @@ class Publisher:
                 if not isinstance(user, dict) or user.get("login") != author or not isinstance(body, str) \
                         or type(number) is not int or number < 1:
                     continue
-                for case_id, part, _ in MARKER.findall(body):
-                    if case_id in wanted and not part:
-                        repository.issues[case_id] = min(repository.issues.get(case_id, number), number)
+                found = marker_of(body)
+                if found and found[0] in wanted and found[1] is None:
+                    case_id = found[0]
+                    repository.issues[case_id] = min(repository.issues.get(case_id, number), number)
             if len(rows) < 100:
                 return
         raise PublishError("GitHub issue scan reached its limit before proving which cases already have issues")
 
-    def posted_parts(self, repository, number):
-        parts = set()
-        for page in range(1, 4):
+    def parts(self, repository, case, number):
+        """The code comments this publisher posted for a case, by part."""
+        author = self.author(repository)
+        posted = {}
+        for page in range(1, 101):
             rows = self.request(
                 "GET", f"{API}/repos/{repository.name}/issues/{number}/comments?per_page=100&page={page}",
                 repository.token, max_bytes=16 << 20,
             )
-            if type(rows) is not list:
+            if type(rows) is not list or len(rows) > 100:
                 raise PublishError("GitHub returned an invalid comment page")
             for row in rows:
-                if type(row) is dict and isinstance(row.get("user"), dict) and row["user"].get("login") == repository.author \
-                        and isinstance(row.get("body"), str):
-                    parts.update(int(part) for _, part, _ in MARKER.findall(row["body"]) if part)
+                if type(row) is not dict or not isinstance(row.get("user"), dict) or row["user"].get("login") != author \
+                        or type(row.get("id")) is not int:
+                    continue
+                found = marker_of(row.get("body"))
+                if found and found[0] == case.case_id and found[1]:
+                    posted.setdefault(found[1], []).append(row["id"])
             if len(rows) < 100:
-                break
-        return parts
+                return posted
+        raise PublishError("GitHub comment list reached its limit")
 
     def create(self, repository, case, issue):
         row = self.request("POST", f"{API}/repos/{repository.name}/issues", repository.token, issue, expected_status=201)
         if (
             type(row) is not dict or type(row.get("number")) is not int or row["number"] < 1
-            or not isinstance(row.get("body"), str) or case.marker() not in row["body"]
+            or marker_of(row.get("body")) != (case.case_id, None, None)
         ):
             raise PublishError("GitHub did not confirm the requested issue marker")
         return row["number"]
@@ -447,44 +487,79 @@ class Publisher:
         return True
 
     def retract(self, repository, case, number):
-        """Remove the text and code of a case its sender withdrew meanwhile."""
+        """Clear an issue whose case the sender withdrew while it was published.
+
+        This deletes the code comments, replaces the title and body, and
+        closes the issue. GitHub still shows the old title in the timeline
+        and the old body in the edit history. These tokens cannot delete an
+        issue or an edit revision: a maintainer with write access can delete
+        the revision, and a repository admin can delete the issue.
+        """
+        for ids in self.parts(repository, case, number).values():
+            for comment in ids:
+                self.request("DELETE", f"{API}/repos/{repository.name}/issues/comments/{comment}",
+                             repository.token, expected_status=204)
         body = "The sender withdrew this case. FTW removed its text and code.\n\n" + case.marker() + "\n"
         self.request("PATCH", f"{API}/repos/{repository.name}/issues/{number}", repository.token,
                      {"title": "[withdrawn] FTW fix case", "body": body, "state": "closed"})
 
     def run(self, dry_run):
-        cases = self.plan()
-        if not cases:
+        """Publish each case on its own. Return the number that failed."""
+        cases, failed = self.plan()
+        if not cases and not failed:
             print("No fix cases to publish.")
-            return
+            return 0
         for name, repository in self.repositories.items():
             wanted = {case.case_id for case in cases if case.repository == name}
-            if wanted:
-                self.scan(repository, wanted)
-        for case in cases:
-            repository = self.repositories[case.repository]
-            number = repository.issues.get(case.case_id)
-            base = self.base(case.report["fix"]) if case.kind == "driver" else None
-            issue, comments = case.issue(base)
-            if dry_run:
-                state = f"would use {case.repository}#{number}" if number else f"would open an issue in {case.repository}"
-                print(f"Case {case.case_id} {state} with {len(comments)} code comments.")
+            if not wanted:
                 continue
-            if number is None:
-                # A lost create reply must stop the run. The next run finds
-                # the issue by its marker before it tries another create.
-                number = self.create(repository, case, issue)
-            if comments:
-                posted = self.posted_parts(repository, number)
-                for index, body in enumerate(comments, 1):
-                    if index not in posted:
-                        self.comment(repository, number, body)
-            url = f"https://github.com/{case.repository}/issues/{number}"
-            if self.acknowledge(case, url):
-                print(f"Published case {case.case_id} as {case.repository}#{number}.")
-            else:
-                self.retract(repository, case, number)
-                print(f"Case {case.case_id} was withdrawn; {case.repository}#{number} is cleared and closed.")
+            try:
+                self.scan(repository, wanted)
+            except PublishError as error:
+                # Without the scan a case could get a second issue.
+                print(f"::error::Cannot list issues in {name}; skipped {len(wanted)} cases. {error}", file=sys.stderr)
+                failed += len(wanted)
+                cases = [case for case in cases if case.repository != name]
+        for case in cases:
+            try:
+                self.publish(case, dry_run)
+            except PublishError as error:
+                # One case must not hold back the cases after it. A lost
+                # create reply is safe: the next run finds the issue by its
+                # marker before it tries another create.
+                print(f"::error::Case {case.case_id}: {error}", file=sys.stderr)
+                failed += 1
+        return failed
+
+    def publish(self, case, dry_run):
+        repository = self.repositories[case.repository]
+        number = repository.issues.get(case.case_id)
+        base = self.base(case.report["fix"]) if case.kind == "driver" else None
+        issue, comments = case.issue(base)
+        if dry_run:
+            state = f"would use {case.repository}#{number}" if number else f"would open an issue in {case.repository}"
+            print(f"Case {case.case_id} {state} with {len(comments)} code comments.")
+            return
+        if number is None:
+            number = self.create(repository, case, issue)
+            repository.issues[case.case_id] = number
+        if comments:
+            posted = self.parts(repository, case, number)
+            for index, body in enumerate(comments, 1):
+                if index not in posted:
+                    self.comment(repository, number, body)
+        url = f"https://github.com/{case.repository}/issues/{number}"
+        if self.acknowledge(case, url):
+            print(f"Published case {case.case_id} as {case.repository}#{number}.")
+            return
+        try:
+            self.retract(repository, case, number)
+        except PublishError as error:
+            # The case has left the plan, so no later run will retry this.
+            raise PublishError(f"was withdrawn, but {case.repository}#{number} still holds its code. "
+                               f"Clear and close it by hand. {error}") from None
+        print(f"::warning::Case {case.case_id} was withdrawn; {case.repository}#{number} is cleared and closed. "
+              "GitHub keeps its old title in the timeline and its old text in the edit history.")
 
 
 def main():
@@ -499,9 +574,12 @@ def main():
     if missing:
         parser.error(", ".join(missing) + " must be set")
     try:
-        Publisher(*tokens.values()).run(args.dry_run)
+        failed = Publisher(*tokens.values()).run(args.dry_run)
     except PublishError as error:
         print(f"Cannot publish FTW fix cases. {error}", file=sys.stderr)
+        return 1
+    if failed:
+        print(f"{failed} fix cases were not published.", file=sys.stderr)
         return 1
     return 0
 

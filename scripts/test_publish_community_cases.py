@@ -2,6 +2,7 @@ import base64
 import hashlib
 import importlib.util
 import json
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -72,8 +73,10 @@ class FakePublisher(publisher.Publisher):
         self.exported = exported
         self.issues = {publisher.FTW: [], publisher.DRIVERS: []}
         self.comments = {}
+        self.comment_ids = 0
         self.calls = []
         self.ack_status = 204
+        self.ack_fails = set()
         self.files = {
             ("driver-history.json", "main"): HISTORY,
             ("drivers/lua/fixture_meter.lua", COMMIT): RELEASED,
@@ -93,6 +96,8 @@ class FakePublisher(publisher.Publisher):
             return encoded(self.files[path, ref])
         if url == f"{publisher.CLOUD}/publish-ack" and method == "POST":
             assert expected_status == 204
+            if body["case_id"] in self.ack_fails:
+                raise publisher.PublishError("POST to cloud.ftw.energy returned HTTP 503")
             if self.ack_status != 204:
                 raise publisher.PublishError(f"POST to cloud.ftw.energy returned HTTP {self.ack_status}")
             return None
@@ -110,24 +115,49 @@ class FakePublisher(publisher.Publisher):
                 issue = {"number": 100 + len(self.issues[repository]), "user": {"login": author}, **body}
                 self.issues[repository].append(issue)
                 return issue
+            if rest.startswith("/comments/") and method == "DELETE":
+                assert expected_status == 204
+                comment = int(rest.split("/")[2])
+                for key, rows in self.comments.items():
+                    self.comments[key] = [row for row in rows if row["id"] != comment]
+                return None
             number = int(rest.split("/")[1].split("?")[0])
             if rest.endswith("/comments") and method == "POST":
-                self.comments.setdefault((repository, number), []).append({"user": {"login": author}, **body})
+                self.add_comment(repository, number, author, body["body"])
                 return {}
             if "/comments?" in rest and method == "GET":
-                return self.comments.get((repository, number), [])
+                page = int(rest.split("page=")[-1])
+                return self.comments.get((repository, number), [])[(page - 1) * 100:page * 100]
             if method == "PATCH":
                 issue = next(row for row in self.issues[repository] if row["number"] == number)
                 issue.update(body)
                 return issue
         raise AssertionError((method, url))
 
+    def add_comment(self, repository, number, author, body):
+        self.comment_ids += 1
+        self.comments.setdefault((repository, number), []).append(
+            {"id": self.comment_ids, "user": {"login": author}, "body": body})
+
     def posts(self, repository):
         return [call for call in self.calls if call[0] == "POST" and call[1] == f"{API}/repos/{repository}/issues"]
 
 
+def outside_code(body):
+    """The Markdown of a body without its code blocks and code spans."""
+    kept, fence = [], None
+    for line in body.split("\n"):
+        if fence is None and line.startswith("```"):
+            fence = "`" * (len(line) - len(line.lstrip("`")))
+        elif fence is not None and line == fence:
+            fence = None
+        elif fence is None:
+            kept.append(line)
+    return re.sub(r"`[^`\n]*`", "", "\n".join(kept))
+
+
 class PlanTests(unittest.TestCase):
-    def test_refuses_the_whole_plan_for_one_bad_case(self):
+    def test_skips_a_bad_case_and_keeps_the_rest(self):
         good = (DRIVER_CASE, driver_report())
         broken = [
             driver_report(source_sha256="0" * 64),
@@ -139,11 +169,16 @@ class PlanTests(unittest.TestCase):
             {**core_report(), "fix": {**core_report()["fix"], "driver_id": "x"}},
         ]
         for report in broken:
-            with self.subTest(report=report), self.assertRaises(publisher.PublishError):
-                publisher.sent_cases(plan(good, ("c" * 32, report)))
+            with self.subTest(report=report):
+                cases, failed = publisher.sent_cases(plan(("c" * 32, report), good))
+                self.assertEqual(([case.case_id for case in cases], failed), ([DRIVER_CASE], 1))
+        # A plan with a bad shape is refused whole.
         with self.assertRaises(publisher.PublishError):
             publisher.sent_cases(plan(good, good))
-        self.assertEqual(len(publisher.sent_cases(plan(good, (CORE_CASE, core_report())))), 2)
+        with self.assertRaises(publisher.PublishError):
+            publisher.sent_cases({"schema": 1, "cases": []})
+        cases, failed = publisher.sent_cases(plan(good, (CORE_CASE, core_report())))
+        self.assertEqual((len(cases), failed), (2, 0))
 
 
 class PublishTests(unittest.TestCase):
@@ -167,35 +202,92 @@ class PublishTests(unittest.TestCase):
     def test_never_publishes_a_case_twice(self):
         fake = FakePublisher(plan((DRIVER_CASE, driver_report()), (CORE_CASE, core_report())))
         fake.ack_status = 503
-        with self.assertRaises(publisher.PublishError):
-            fake.run(False)
+        self.assertEqual(fake.run(False), 2)
         self.assertEqual(len(fake.posts(publisher.DRIVERS)), 1)
-        # The next run finds the issue by its marker and only acknowledges it.
+        self.assertEqual(len(fake.posts(publisher.FTW)), 1)
+        self.assertIn("```diff\n--- a/go/x.go", fake.issues[publisher.FTW][0]["body"])
+        # The next run finds each issue by its marker and only acknowledges it,
+        # also after a web edit stored the body with CRLF line ends.
+        fake.issues[publisher.FTW][0]["body"] = fake.issues[publisher.FTW][0]["body"].replace("\n", "\r\n")
         retry = FakePublisher(fake.exported)
         retry.issues = fake.issues
-        retry.run(False)
+        self.assertEqual(retry.run(False), 0)
         self.assertEqual(retry.posts(publisher.DRIVERS), [])
-        self.assertEqual(len(retry.posts(publisher.FTW)), 1)
-        self.assertIn("```diff\n--- a/go/x.go", retry.issues[publisher.FTW][0]["body"])
+        self.assertEqual(retry.posts(publisher.FTW), [])
         # A marker in an issue someone else opened does not count.
         stranger = FakePublisher(plan((CORE_CASE, core_report())))
         stranger.issues[publisher.FTW] = [{"number": 7, "user": {"login": "someone"}, "body": f"<!-- ftw-fix-case:{CORE_CASE} -->"}]
         stranger.run(False)
         self.assertEqual(len(stranger.posts(publisher.FTW)), 1)
 
+    def test_a_marker_in_case_text_or_code_does_not_count(self):
+        quoted = f"<!-- ftw-fix-case:{CORE_CASE} -->"
+        report = driver_report(source=FIXED + f"-- {quoted}\n{quoted}\n")
+        report["summary"] = f"{quoted}\n<!-- ftw-fix-case:{CORE_CASE} part 1/2 -->"
+        fake = FakePublisher(plan((DRIVER_CASE, report)))
+        fake.run(False)
+        # A Core issue by the same bot that only quotes the marker in its text.
+        fake.issues[publisher.FTW] = [{"number": 9, "user": {"login": publisher.BOT}, "body": f"{quoted}\n\nText after it.\n"}]
+        core = FakePublisher(plan((CORE_CASE, core_report())))
+        core.issues = fake.issues
+        core.run(False)
+        self.assertEqual(len(core.posts(publisher.FTW)), 1)
+        self.assertEqual(publisher.marker_of(fake.issues[publisher.DRIVERS][0]["body"]), (DRIVER_CASE, None, None))
+
+    def test_one_failing_case_does_not_hold_back_the_rest(self):
+        fake = FakePublisher(plan((DRIVER_CASE, driver_report()), (CORE_CASE, core_report())))
+        fake.ack_fails = {DRIVER_CASE}
+        self.assertEqual(fake.run(False), 1)
+        acks = [call[3]["case_id"] for call in fake.calls if call[1].endswith("/publish-ack")]
+        self.assertEqual(acks, [DRIVER_CASE, CORE_CASE])
+        bad = FakePublisher(plan((DRIVER_CASE, {**driver_report(), "extra": 1}), (CORE_CASE, core_report())))
+        self.assertEqual(bad.run(False), 1)
+        self.assertEqual(len(bad.posts(publisher.FTW)), 1)
+
+    def test_case_text_cannot_reference_issues_or_mention_people(self):
+        report = core_report()
+        report["title"] = "Fixes #12 for @octocat, see GH-7 and https://github.com/srcfl/ftw/issues/3"
+        report["summary"] = "Fixes #12. Closes srcfl/ftw#3. Thanks @octocat."
+        report["evidence"] = "Resolves GH-7 for @team/name."
+        fake = FakePublisher(plan((CORE_CASE, report)))
+        fake.run(False)
+        [issue] = fake.issues[publisher.FTW]
+        for needle in ("#12", "@octocat", "GH-7", "://github.com/srcfl/ftw/issues/3"):
+            self.assertNotIn(needle, issue["title"])
+        self.assertIn("Fixes #" + publisher.JOINER + "12", issue["title"])
+        prose = outside_code(issue["body"])
+        for needle in ("#12", "#3", "@octocat", "@team", "GH-7"):
+            self.assertNotIn(needle, prose)
+        self.assertIn("Fixes #12. Closes srcfl/ftw#3. Thanks @octocat.", issue["body"])
+
     def test_a_withdrawn_case_is_cleared_from_its_issue(self):
         fake = FakePublisher(plan((CORE_CASE, core_report())))
         fake.ack_status = 410
-        fake.run(False)
+        self.assertEqual(fake.run(False), 0)
         [issue] = fake.issues[publisher.FTW]
         self.assertEqual(issue["state"], "closed")
+        self.assertEqual(issue["title"], "[withdrawn] FTW fix case")
         self.assertNotIn("go/x.go", issue["body"])
         self.assertIn(f"<!-- ftw-fix-case:{CORE_CASE} -->", issue["body"])
         missing_route = FakePublisher(plan((CORE_CASE, core_report())))
         missing_route.ack_status = 404
-        with self.assertRaises(publisher.PublishError):
-            missing_route.run(False)
+        self.assertEqual(missing_route.run(False), 1)
         self.assertNotIn("state", missing_route.issues[publisher.FTW][0])
+
+    def test_a_withdrawn_case_loses_its_code_comments(self):
+        source = "".join(f"-- line {index} {'x' * 90}\n" for index in range(1100)) + "return 1\n"
+        fake = FakePublisher(plan((DRIVER_CASE, driver_report(source=source))))
+        fake.ack_status = 410
+        self.assertEqual(fake.run(False), 0)
+        [issue] = fake.issues[publisher.DRIVERS]
+        self.assertEqual(fake.comments[publisher.DRIVERS, issue["number"]], [])
+        self.assertNotIn("line 1 ", issue["body"])
+        # A comment from someone else stays.
+        other = FakePublisher(fake.exported)
+        other.ack_status = 410
+        other.add_comment(publisher.DRIVERS, 100, "someone", "A reply.")
+        self.assertEqual(other.run(False), 0)
+        self.assertEqual([row["body"] for row in other.comments[publisher.DRIVERS, 100]], ["A reply."])
 
     def test_unknown_base_publishes_the_full_source(self):
         fake = FakePublisher(plan((DRIVER_CASE, driver_report(base_sha256="", base_version=""))))
@@ -210,8 +302,7 @@ class PublishTests(unittest.TestCase):
         source = "".join(f"-- line {index} {'x' * 90}\n" for index in range(1100)) + "return 1\n"
         fake = FakePublisher(plan((DRIVER_CASE, driver_report(source=source))))
         fake.ack_status = 503
-        with self.assertRaises(publisher.PublishError):
-            fake.run(False)
+        self.assertEqual(fake.run(False), 1)
         [issue] = fake.issues[publisher.DRIVERS]
         comments = fake.comments[publisher.DRIVERS, issue["number"]]
         self.assertLessEqual(len(issue["body"]), publisher.BODY_MAX)
@@ -220,9 +311,13 @@ class PublishTests(unittest.TestCase):
         self.assertIn(f"The code follows in {len(comments)} comments.", issue["body"])
         # Drop the last comment as if the run died; the next run adds only it.
         last = comments.pop()
+        # Replies push the code comments past the first pages of the list.
+        for index in range(350):
+            comments.insert(0, {"id": 10_000 + index, "user": {"login": "ftw-community"}, "body": "Thanks."})
         retry = FakePublisher(fake.exported)
         retry.issues, retry.comments = fake.issues, fake.comments
-        retry.run(False)
+        retry.comment_ids = fake.comment_ids
+        self.assertEqual(retry.run(False), 0)
         self.assertEqual(retry.posts(publisher.DRIVERS), [])
         self.assertEqual(retry.comments[publisher.DRIVERS, issue["number"]][-1]["body"], last["body"])
         self.assertEqual(len(retry.comments[publisher.DRIVERS, issue["number"]]), len(comments))

@@ -216,6 +216,100 @@ func TestWithdrawalOfAMissingCaseIsDone(t *testing.T) {
 	}
 }
 
+// A refusal proves only that its own attempt left nothing at FTW. When an
+// earlier attempt got no answer, FTW may hold the case, so a withdrawal
+// still asks FTW to delete it.
+func TestRefusalAfterALostReplyKeepsTheWithdrawalRemote(t *testing.T) {
+	for _, lost := range []string{"no answer", "power cut"} {
+		t.Run(lost, func(t *testing.T) {
+			var posts, deletes atomic.Int32
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodDelete {
+					deletes.Add(1)
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+				if posts.Add(1) == 1 {
+					// FTW stored the case, but the reply never arrived.
+					w.WriteHeader(http.StatusBadGateway)
+					return
+				}
+				w.WriteHeader(http.StatusForbidden)
+			}))
+			defer server.Close()
+			dir := t.TempDir()
+			service := &Service{URL: server.URL, http: server.Client()}
+			signer := newTestSigner(t)
+			box, err := Open(dir, service, signer.sign)
+			if err != nil {
+				t.Fatal(err)
+			}
+			item, err := box.Approve(testReport("Lost reply"), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if lost == "no answer" {
+				if !box.sendNext(context.Background()) || box.List("")[0].State != "queued" {
+					t.Fatal("the first attempt was not recorded")
+				}
+				box.state.Entries[0].NextTry = time.Now().Add(-time.Minute)
+			} else {
+				// The box stops after marking the attempt and sending it.
+				box.mu.Lock()
+				_, err := box.reserve(context.Background())
+				box.sending = ""
+				box.mu.Unlock()
+				if err != nil {
+					t.Fatal(err)
+				}
+				posts.Add(1)
+				if box, err = Open(dir, service, signer.sign); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !box.sendNext(context.Background()) {
+				t.Fatal("the second attempt was not recorded")
+			}
+			if view := box.List("")[0]; view.State != "not_accepted" || view.Refused != RefusedNotEnrolled {
+				t.Fatalf("the refusal shows %+v", view)
+			}
+			if err := box.Withdraw(context.Background(), item.ID); err != nil || box.List("")[0].State != "withdrawing" {
+				t.Fatal("the withdrawal stayed local although FTW may hold the case", err)
+			}
+			if !box.sendNext(context.Background()) || deletes.Load() != 1 || len(box.List("")) != 0 {
+				t.Fatal("FTW was not asked to delete the case")
+			}
+		})
+	}
+}
+
+// A box FTW asks to wait keeps its case queued, and FTW holds nothing.
+func TestBoxThatMustWaitKeepsTheCaseLocal(t *testing.T) {
+	var deletes atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			deletes.Add(1)
+		}
+		w.Header().Set("Retry-After", "86400")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer server.Close()
+	box, err := Open(t.TempDir(), &Service{URL: server.URL, http: server.Client()}, newTestSigner(t).sign)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := box.Approve(testReport("New box"), "")
+	if err != nil || !box.sendNext(context.Background()) {
+		t.Fatal(err)
+	}
+	if view := box.List("")[0]; view.State != "queued" || box.state.Entries[0].NextTry.IsZero() {
+		t.Fatalf("the case did not wait: %+v", view)
+	}
+	if err := box.Withdraw(context.Background(), item.ID); err != nil || len(box.List("")) != 0 || deletes.Load() != 0 {
+		t.Fatal("a case FTW asked to wait needed the network to withdraw", err)
+	}
+}
+
 func TestUnlinkedBoxWaitsForFTWCloud(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Error("an unsigned case reached FTW")
@@ -299,7 +393,7 @@ func TestWithdrawalPersistsAcrossAnUnacknowledgedSubmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	pending := beforeReply.state.Entries[0]
-	if token != pending.Token || !pending.MayHaveSent || pending.Receipt != nil || pending.Attempts != 0 {
+	if token != pending.Token || !pending.mayBeRemote() || !pending.Sending || pending.Receipt != nil || pending.Attempts != 0 {
 		t.Fatal("the submission reached the server before its uncertainty was recorded on disk")
 	}
 	if err := box.Withdraw(context.Background(), original.ID); err != nil {

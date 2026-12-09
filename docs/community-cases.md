@@ -27,9 +27,10 @@ fix belong in the GitHub issue forms, in Discord or with your assistant.
 
 ## Who can send
 
-Only a box linked to FTW Cloud sends cases. FTW Cloud checks the signature
-and that it knows the box. It takes three cases per box a day and caps how
-many issues it publishes each day. There is no anonymous form.
+Only a box linked to FTW Cloud sends cases. FTW Cloud checks the signature,
+that the box has a signed roster, and that it first reached FTW Cloud at
+least seven days ago. It takes three cases per box a day and caps how many
+issues it publishes each day. There is no anonymous form.
 
 If FTW is not accepting cases, the box marks the case **Not sent** and stops
 retrying. The same happens when the box is not linked. Send it again from
@@ -39,9 +40,15 @@ Settings once the cause is gone.
 
 Withdraw a case in Settings. A case that never left the box disappears at
 once. Otherwise the box asks FTW Cloud to delete its copy, and keeps asking
-until it can. A case withdrawn before the workflow records its issue has its
-text and code removed from that issue, and the issue closed. An issue that
-FTW already recorded stays public on GitHub.
+until it can.
+
+If the workflow opened the issue before it learned of the withdrawal, it
+deletes the code comments, replaces the title and text, and closes the
+issue. GitHub still shows the old title in the issue's timeline and the old
+text in its edit history; the workflow cannot remove those. A maintainer
+with write access can delete the old text from the edit history, and only a
+repository admin can delete the issue. The workflow log names each such
+issue. An issue that FTW already recorded stays public on GitHub.
 
 ## Limits
 
