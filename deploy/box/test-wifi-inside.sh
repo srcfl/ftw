@@ -82,9 +82,10 @@ check "the box's network FTW-TEST is up" sh -c 'nmcli -t -f NAME con show --acti
 check "the AP profile is not saved to disk" sh -c '! grep -rl FTW-TEST /etc/NetworkManager/system-connections/ 2>/dev/null | grep -q .'
 journalctl -u ftw-box-net --no-pager -o cat | tail -5
 
-# A Pi's chip can report a network it does not send. Nobody joins here, so
-# the box opens its network again after two minutes, and resets the chip
-# the second time. hwsim has no brcmfmac; the reset still runs as root.
+# A Pi's chip can hang with NetworkManager still showing the network.
+# Nobody joins here, so after three minutes the box restarts the chip
+# with new power. hwsim has no SDIO host; the restart still runs as root
+# and loads the driver again.
 waitlog() { # pattern seconds
   for _ in $(seq 1 "$2"); do
     journalctl -u ftw-box-net -u ftw-box-wifi-reset --no-pager -o cat | grep -q "$1" && return 0
@@ -92,11 +93,11 @@ waitlog() { # pattern seconds
   done
   return 1
 }
-log "nobody joins: the box opens its network again after 2 minutes"
-check "the box opened its network again" waitlog "nobody joined the box's network; opening it again" 170
-check "the second time it reset the Wi-Fi chip" waitlog "resetting the Wi-Fi chip" 170
-check "the reset ran as root" waitlog "ftw-box-wifi-reset: wlan0 is back" 60
-for _ in $(seq 1 30); do
+log "nobody joins: the box restarts the Wi-Fi chip after 3 minutes"
+check "the box restarted the Wi-Fi chip" waitlog "restarting the Wi-Fi chip" 230
+check "the restart ran as root" waitlog "ftw-box-wifi-reset: wlan0 is back" 60
+check "without an SDIO host only the driver is loaded again" waitlog "no SDIO host for the chip" 5
+for _ in $(seq 1 40); do
   nmcli -t -f NAME con show --active | grep -qx ftw-setup && break
   sleep 2
 done

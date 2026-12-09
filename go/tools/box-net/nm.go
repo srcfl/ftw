@@ -253,23 +253,35 @@ func (n *nm) Scan(ctx context.Context) ([]Network, error) {
 	if err != nil {
 		return nil, err
 	}
-	// A scan right after another is refused; the last list still serves.
-	// LastScan moves when this scan is done, usually within three seconds.
+	// The scan must be over before the box's network starts: the Raspberry
+	// Pi's chip hangs when it is switched to an access point mid-scan (an
+	// "escan timeout", then "bus is down" until the power goes; seen on a
+	// Pi 4, 9 December 2026). NetworkManager also scans by itself whenever
+	// the radio goes idle, and then refuses ours. So wait for LastScan to
+	// move, asking again every two seconds, then give the chip a second.
 	var before int64
 	_ = n.prop(ctx, d.path, wifiIface+".LastScan", &before)
-	if n.obj(d.path).CallWithContext(ctx, wifiIface+".RequestScan", 0, map[string]dbus.Variant{}).Err == nil {
-		deadline := time.Now().Add(6 * time.Second)
-		for time.Now().Before(deadline) {
-			select {
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			case <-time.After(300 * time.Millisecond):
-			}
-			var last int64
-			if n.prop(ctx, d.path, wifiIface+".LastScan", &last) == nil && last != before {
-				break
-			}
+	deadline := time.Now().Add(15 * time.Second)
+	var asked time.Time
+	for time.Now().Before(deadline) {
+		if time.Since(asked) >= 2*time.Second {
+			asked = time.Now()
+			_ = n.obj(d.path).CallWithContext(ctx, wifiIface+".RequestScan", 0, map[string]dbus.Variant{}).Err
 		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(300 * time.Millisecond):
+		}
+		var last int64
+		if n.prop(ctx, d.path, wifiIface+".LastScan", &last) == nil && last != before {
+			break
+		}
+	}
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(time.Second):
 	}
 	var aps []dbus.ObjectPath
 	if err := n.obj(d.path).CallWithContext(ctx, wifiIface+".GetAllAccessPoints", 0).Store(&aps); err != nil {
