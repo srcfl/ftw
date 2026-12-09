@@ -96,19 +96,21 @@ const (
 	savedRetry      = 90 * time.Second // time a saved network gets to connect
 	joinDelay       = 2 * time.Second  // lets the reply reach the phone
 
-	// A Raspberry Pi's Wi-Fi chip can report an access point that it does
-	// not send: NetworkManager says the box's network is up and no phone
-	// sees it. A box with no other way in therefore opens its network again
-	// when nobody has joined it for apUnused, or for apIdle after someone
-	// last did, and resets the chip every second time. After four tries it
-	// waits apLater, so a box nobody comes to does not churn. A missing
-	// Wi-Fi device, or a network that will not start, gets the reset at once.
-	apUnused   = 2 * time.Minute
-	apLater    = 5 * time.Minute
+	// A Raspberry Pi's Wi-Fi chip can hang while NetworkManager still says
+	// the box's network is up, and then no phone sees it; only new power
+	// brings the chip back. A box with no other way in therefore restarts
+	// the chip when nobody has joined its network for apUnused, or for
+	// apIdle after someone last did. After three restarts in a row it waits
+	// apLater, so a box nobody comes to does not churn. A missing Wi-Fi
+	// device, or a network that will not start, gets the restart at once.
+	// Closing and opening the network is no cure: that is how the chip
+	// hung on 9 December 2026.
+	apUnused   = 3 * time.Minute
+	apLater    = 10 * time.Minute
 	apIdle     = 15 * time.Minute
 	radioGone  = time.Minute      // no Wi-Fi device this long
 	startTries = 3                // failed starts in a row
-	radioBack  = 20 * time.Second // a reset takes this long
+	radioBack  = 30 * time.Second // a restart takes this long
 )
 
 type joinRequest struct {
@@ -370,7 +372,8 @@ func (c *Controller) step(ctx context.Context) {
 		}
 		if !internet && len(snap.Saved) > 0 &&
 			now.Sub(apSince) >= apCycle && now.Sub(lastPortal) >= portalQuiet {
-			if !used.After(apSince) && c.unused() {
+			// Every second time nobody came, restart the chip instead.
+			if !used.After(apSince) && c.unused()%2 == 0 {
 				c.reset(ctx, "nobody joined the box's network")
 				return
 			}
@@ -390,7 +393,7 @@ func (c *Controller) step(ctx context.Context) {
 			return
 		}
 		quiet, from := apUnused, apSince
-		if restarts >= 4 {
+		if restarts >= 3 {
 			quiet = apLater
 		}
 		if used.After(apSince) {
@@ -399,13 +402,8 @@ func (c *Controller) step(ctx context.Context) {
 		if now.Sub(from) < quiet {
 			return
 		}
-		if c.unused() {
-			c.reset(ctx, "nobody joined the box's network")
-			return
-		}
-		slog.Warn("nobody joined the box's network; opening it again", "quiet", now.Sub(from).Round(time.Second))
-		c.stopAP(ctx)
-		c.startAP(ctx, "nobody joined")
+		c.unused()
+		c.reset(ctx, "nobody joined the box's network")
 		return
 	case radioIdle:
 	case radioClient:
@@ -465,22 +463,22 @@ func (c *Controller) startAP(ctx context.Context, why string) {
 	slog.Info("the box's network is open", "ssid", box.SSID(), "why", why, "networks", len(networks))
 }
 
-// unused counts one more time the box's network went unused, and says
-// whether this time the chip should be reset: every second time.
-func (c *Controller) unused() bool {
+// unused counts one more time in a row the box's network went unused.
+func (c *Controller) unused() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.apRestarts++
-	return c.apRestarts%2 == 0
+	return c.apRestarts
 }
 
-// reset resets the Wi-Fi chip, then leaves the radio alone while it comes
-// back; the steps after it open the box's network again.
+// reset restarts the Wi-Fi chip with new power, then leaves the radio
+// alone while it comes back; the steps after it open the box's network
+// again, as after a power cut.
 func (c *Controller) reset(ctx context.Context, why string) {
 	if c.resetRadio == nil {
 		return
 	}
-	slog.Warn("resetting the Wi-Fi chip", "why", why)
+	slog.Warn("restarting the Wi-Fi chip", "why", why)
 	c.mu.Lock()
 	ap := c.snap.Radio == radioAP
 	c.mu.Unlock()
@@ -488,7 +486,7 @@ func (c *Controller) reset(ctx context.Context, why string) {
 		c.stopAP(ctx)
 	}
 	if err := c.resetRadio(ctx); err != nil {
-		slog.Error("the Wi-Fi chip did not reset", "err", err)
+		slog.Error("the Wi-Fi chip did not restart", "err", err)
 	}
 	now := c.now()
 	c.mu.Lock()

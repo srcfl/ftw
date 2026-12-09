@@ -256,9 +256,9 @@ func TestWithoutSavedWifiTheNetworkStaysOpen(t *testing.T) {
 }
 
 // The Hampus case (9 December 2026): NetworkManager said the box's network
-// was up, and no phone saw it. Nobody joins, so the box opens it again, and
-// the second time it resets the Wi-Fi chip first.
-func TestANetworkNobodyJoinsOpensAgainThenResetsTheChip(t *testing.T) {
+// was up, and no phone saw it. Nobody joins, so the box restarts the Wi-Fi
+// chip with new power, waits for it, and opens its network again.
+func TestANetworkNobodyJoinsRestartsTheChip(t *testing.T) {
 	f, c, ctl := setup(Snapshot{Radio: radioIdle}, coreSetup, testBox())
 	ctl.step(context.Background())
 	c.add(bareGrace)
@@ -270,13 +270,9 @@ func TestANetworkNobodyJoinsOpensAgainThenResetsTheChip(t *testing.T) {
 	equal(t, f.took())
 	c.add(time.Second)
 	ctl.step(context.Background())
-	equal(t, f.took(), "stop", "scan", startBox)
-
-	c.add(apUnused)
-	ctl.step(context.Background())
 	equal(t, f.took(), "stop", "reset")
 
-	// The chip comes back; the box waits out the reset, then opens again.
+	// The chip comes back; the box waits out the restart, then opens again.
 	ctl.step(context.Background())
 	f.set(func(s *Snapshot) { s.Radio = radioIdle })
 	c.add(radioBack - time.Second)
@@ -309,7 +305,7 @@ func TestAPhoneOnTheNetworkStopsTheRestarts(t *testing.T) {
 			// A quarter of an hour after the phone, it is checked again.
 			c.add(time.Second)
 			ctl.step(context.Background())
-			equal(t, f.took(), "stop", "scan", startBox)
+			equal(t, f.took(), "stop", "reset")
 		})
 	}
 }
@@ -323,31 +319,34 @@ func TestPhonesFromBeforeTheNetworkDoNotCount(t *testing.T) {
 	equal(t, f.took(), "scan", startBox)
 	c.add(apUnused)
 	ctl.step(context.Background())
-	equal(t, f.took(), "stop", "scan", startBox)
+	equal(t, f.took(), "stop", "reset")
 }
 
-func TestAfterFourTriesTheBoxWaitsLonger(t *testing.T) {
+func TestAfterThreeRestartsTheBoxWaitsLonger(t *testing.T) {
 	f, c, ctl := setup(Snapshot{Radio: radioIdle}, coreSetup, testBox())
 	ctl.step(context.Background())
 	c.add(bareGrace)
 	ctl.step(context.Background())
 	f.took()
-	for i := range 4 {
+	back := func() {
+		ctl.step(context.Background())
+		f.set(func(s *Snapshot) { s.Radio = radioIdle })
+		c.add(radioBack)
+		ctl.step(context.Background())
+	}
+	for range 3 {
 		c.add(apUnused)
 		ctl.step(context.Background())
-		if i%2 == 1 { // the reset: the chip comes back, the network opens
-			f.set(func(s *Snapshot) { s.Radio = radioIdle })
-			c.add(radioBack)
-			ctl.step(context.Background())
-		}
-		f.took()
+		equal(t, f.took(), "stop", "reset")
+		back()
+		equal(t, f.took(), "scan", startBox)
 	}
 	c.add(apUnused)
 	ctl.step(context.Background())
 	equal(t, f.took())
 	c.add(apLater - apUnused)
 	ctl.step(context.Background())
-	equal(t, f.took(), "stop", "scan", startBox)
+	equal(t, f.took(), "stop", "reset")
 }
 
 func TestAChipThatSendsNothingIsResetWithASavedNetwork(t *testing.T) {

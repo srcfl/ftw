@@ -43,9 +43,9 @@ another assistant, or step by step. Both are described in
 - **The box's network does not appear.** It opens only when the box has no
   home network, or while FTW is new. On a cable that already works, use
   `ftw.local`. A box with no other way in checks its own network: when no
-  phone has joined it for two minutes, it opens it again, and the second
-  time it resets its Wi-Fi chip first. So wait five minutes before you pull
-  the power.
+  phone has joined it for three minutes, it restarts its Wi-Fi chip, as a
+  power cut would, and opens the network again. So wait five minutes
+  before you pull the power.
 - **The page said the password was wrong**, or that it could not find the
   network: check the password, or move the box closer to the router. A box
   on Wi-Fi works best on the 2.4 GHz band, and it cannot join a network
