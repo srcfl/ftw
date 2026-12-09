@@ -86,8 +86,11 @@ func signIn(t *testing.T, s *Server, remote, secret string) string {
 	return lanSessionFromRecorder(t, w)
 }
 
+// askedToSignIn says the box asked for the house password or the claim
+// code, in words for someone at home: no command for a terminal.
 func askedToSignIn(w *httptest.ResponseRecorder) bool {
 	return w.Code == http.StatusUnauthorized && strings.Contains(w.Body.String(), "Sign in first") &&
+		!strings.Contains(w.Body.String(), "ftw claim") &&
 		strings.Contains(w.Header().Get("WWW-Authenticate"), `realm="ftw-lan"`)
 }
 

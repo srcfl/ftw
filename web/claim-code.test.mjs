@@ -154,6 +154,19 @@ describe("pages", () => {
     assert.match(read("./settings/tabs/access.js"), /id="access-claim"/);
   });
 
+  // Two codes go opposite ways on Access: the field takes FTW Cloud's code,
+  // and the box's claim code goes to FTW Cloud. They stand apart, and each
+  // says whose it is.
+  it("Access keeps the box's claim code apart from the field for FTW Cloud's code", () => {
+    const access = read("./settings/tabs/access.js");
+    const field = access.indexOf('id="access-code"');
+    const claim = access.indexOf('id="access-claim-section"');
+    const shared = access.indexOf("Share access with a code");
+    assert.ok(field > 0 && shared > field && claim > shared, "the claim code must come last, after the code field");
+    assert.match(access, /Code from FTW Cloud\\'s page/);
+    assert.match(access, /<legend>This box\\'s claim code<\/legend>/);
+  });
+
   it("the wizard asks a waiting box for its house password", () => {
     const setup = read("./setup.js");
     assert.match(setup, /\(firstRun \|\| waiting\) && !window\.FTWHomeAssistant/);

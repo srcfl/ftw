@@ -59,7 +59,7 @@
           '<h2 id="lan-auth-title">Sign in</h2>' +
         '</div>' +
         '<form id="lan-auth-form" class="modal-body">' +
-          '<p style="margin-top:0;color:var(--text-dim);font-size:0.85rem">Type the house password, or the claim code on the box\'s label (ftw claim on the box) if no password is set. Live numbers stay visible.</p>' +
+          '<p style="margin-top:0;color:var(--text-dim);font-size:0.85rem">Type the house password, or the claim code on the box\'s label if you have not set a password. Live numbers stay visible.</p>' +
           '<label for="lan-auth-password">House password or claim code</label>' +
           '<input id="lan-auth-password" type="password" name="password" autocomplete="current-password" required>' +
           '<p id="lan-auth-error" style="color:var(--alarm);font-size:0.85rem;min-height:1.2em"></p>' +

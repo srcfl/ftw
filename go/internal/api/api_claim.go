@@ -182,7 +182,7 @@ func (s *Server) signInNeeded(w http.ResponseWriter, r *http.Request) bool {
 func writeSignIn(w http.ResponseWriter) {
 	w.Header().Set("WWW-Authenticate", `Bearer realm="ftw-lan"`)
 	writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Sign in first: with the house password, " +
-		"or with the claim code on the box's label (ftw claim on the box) if no password is set."})
+		"or with the claim code on the box's label if you have not set a password."})
 }
 
 // signedIn says the request showed FTW_API_TOKEN or the house password, or
