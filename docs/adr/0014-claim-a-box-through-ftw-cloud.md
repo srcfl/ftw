@@ -2,6 +2,8 @@
 
 - Status: accepted; not built yet.
 - Date: 2026-12-09
+- Changed: 9 December 2026, one place to type the code (decision 3,
+  srcfl/ftw-cloud#99).
 - Asked for by: Fredrik on 9 December 2026: setup runs "fully in one flow",
   and no user should need to open their box, since "often you are not even
   there". He chose to build this directly, not the box-page path first.
@@ -67,13 +69,16 @@ way for FTW Cloud to find the box from it.
    label says this in one line. `install.sh` asks before it turns it on,
    with yes as the default, and the welcome page can turn it off.
 
-3. **The owner scans the label or types the code in FTW Cloud.** The QR
+3. **The owner scans the label or types the code once.** The QR
    code opens FTW Cloud's claim page, which keeps the code for 15 minutes
    and says whether a box with that code is waiting. The owner then picks
    ChatGPT or Claude and gives one Allow, typing nothing (Fredrik,
    9 December 2026). Without the QR code, after "How will you use … with
-   FTW?", FTW Cloud's page asks: "New box? Type the code on its label." The
-   add page that `box_add` links to asks the same. FTW Cloud
+   FTW?", FTW Cloud's page asks: "New box? Type the code on its label."
+   That page is the one place an owner types it. An assistant that
+   already reaches a box takes the code in the chat and passes it to
+   `box_add`; the add page it links to offers only the scan's one Allow.
+   The claim page has no field. FTW Cloud
    finds the boxes whose `lookup` matches and opens the Noise session it
    opens for an invitation. Its first message carries
    `ftw.box.claim.v1\0` and CBOR `{code, offer}`. The box checks the code
@@ -174,7 +179,7 @@ not store it, and a claimed code is spent: a reset draws a new one.
   count; the welcome page's code and its off switch; `ftw claim reset`;
   `install.sh` output. For step 7: a phone link an assistant with setup can
   ask for; a claim from the app that pairs a phone; how each phone joined.
-- **FTW Cloud:** the code field on the connection and add pages; lookup by
+- **FTW Cloud:** the code field on the connection page; lookup by
   roster; the claim over Noise; `box_add` and setup texts that ask for the
   label's code; the "Open my box" link removed. For step 7: a tool that
   returns the phone link; `apple-app-site-association` and `assetlinks.json`
