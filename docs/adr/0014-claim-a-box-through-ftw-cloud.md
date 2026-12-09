@@ -1,10 +1,13 @@
 # ADR 0014: A new box joins its owner's assistant through FTW Cloud
 
-- Status: proposed.
+- Status: accepted; not built yet.
 - Date: 2026-12-09
 - Asked for by: Fredrik on 9 December 2026: setup runs "fully in one flow",
   and no user should need to open their box, since "often you are not even
   there". He chose to build this directly, not the box-page path first.
+- Decided by: Fredrik on 9 December 2026: a box Sourceful gives away links
+  before its claim, with one line on its label saying so; `install.sh` asks
+  first, with yes as the default.
 - Builds on: [ADR 0008](0008-ftw-cloud.md) (FTW Cloud),
   [ADR 0011](0011-agent-led-setup.md) (agent-led setup), the agent
   invitation in [agents.md](../agents.md) and the link and roster in
@@ -58,7 +61,7 @@ way for FTW Cloud to find the box from it.
    home id, the box's address, that the box is waiting for its owner, and
    24 bits about the code. It gets no readable copy and no statistics. The
    label says this in one line. `install.sh` asks before it turns it on,
-   and the welcome page can turn it off.
+   with yes as the default, and the welcome page can turn it off.
 
 3. **The owner types the code in FTW Cloud.** After "How will you use …
    with FTW?", FTW Cloud's page asks: "New box? Type the code on its
@@ -136,10 +139,3 @@ sends today and nothing about the home's energy.
   that never grants control.
 - One given-away box set up by a colleague who has not done it before,
   with cable, from the label alone.
-
-## Open for Fredrik
-
-- Is a link before the claim acceptable for the boxes Sourceful gives away,
-  with one line on the label saying so?
-- For a self-installed box, should `install.sh` turn the claim link on by
-  default or ask?
