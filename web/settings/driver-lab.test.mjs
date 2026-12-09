@@ -7,7 +7,7 @@ const script = readFileSync(new URL("./driver-lab.js", import.meta.url), "utf8")
 const source = '-- <img src=x onerror="alert(1)">\n';
 const draft = {
   id: "charger-draft", sha256: "a".repeat(64), size_bytes: source.length, received_bytes: source.length,
-  state: "ready", assistant: "agent:claude", source,
+  state: "ready", assistant: "agent:claude",
 };
 const running = {
   ...draft,
@@ -31,7 +31,12 @@ function harness(respond, confirm = () => true) {
         appendChild(child) { child.parentElement = this; this.children.push(child); },
         replaceChildren() { this.children.forEach(child => { child.isConnected = false; }); this.children = []; },
         setAttribute(name, value) { this[name] = value; },
-        closest() { return this.closed ? this : null; },
+        closest(selector) {
+          for (let el = this; el; el = el.parentElement) {
+            if (el.closed || (selector.includes("[hidden]") && el.hidden)) return el;
+          }
+          return null;
+        },
         addEventListener(event, callback) { this.events[event] = callback; },
         click() { this.events.click?.(); },
         fire(event) { this.events[event]?.(); },
@@ -53,7 +58,7 @@ function harness(respond, confirm = () => true) {
     assert.equal(request.method, "POST");
     const body = JSON.parse(request.body);
     calls.push(body);
-    const reply = respond(body);
+    const reply = body.action === "source" ? { id: body.id, sha256: body.sha256, source } : respond(body);
     return { status: reply.status || 200, ok: !reply.status, json: async () => reply };
   });
   const visible = el => el.isConnected && (!el.parentElement || visible(el.parentElement));
@@ -77,17 +82,33 @@ test("the panel stays hidden when the owner endpoint refuses access", async () =
   assert.equal(rig.timers.size, 0);
 });
 
+test("a refused list stops every later request", async () => {
+  const rig = harness(() => ({ status: 404 }));
+  await flush();
+  rig.details.open = true;
+  rig.details.fire("toggle");
+  await flush();
+  assert.deepEqual(rig.calls, [{ action: "list" }]);
+  assert.equal(rig.timers.size, 0);
+});
+
 test("the panel stays hidden when no assistant staged a draft", async () => {
   const rig = harness(() => ({ drafts: [] }));
   await flush();
   assert.equal(rig.panel.hidden, true);
 });
 
-test("the owner sees the exact source as text and the running trial", async () => {
+test("the owner sees the running trial, and the exact source as text once opened", async () => {
   const rig = harness(() => ({ drafts: [running] }));
   await flush();
   assert.equal(rig.panel.hidden, false);
   assert.equal(rig.details.open, true, "a running trial opens the section");
+  assert.equal(rig.byText(source), undefined, "the list carries no source");
+  const code = rig.byText("Lua source").parentElement;
+  code.open = true;
+  code.fire("toggle");
+  await flush();
+  assert.deepEqual(rig.calls.at(-1), { action: "source", id: draft.id, sha256: draft.sha256 });
   assert.ok(rig.byText(source), "source shown as plain text");
   assert.ok(rig.matching(/^Garage charger · Running with fresh readings · reverts in [45]:\d\d$/));
   assert.ok(rig.byText("reading_w · 731 W"));
@@ -106,6 +127,8 @@ test("a source the owner opened stays open across polls", async () => {
   const redrawn = rig.byText("Lua source").parentElement;
   assert.notEqual(redrawn, code);
   assert.equal(redrawn.open, true);
+  assert.ok(rig.byText(source));
+  assert.equal(rig.calls.filter(call => call.action === "source").length, 1, "the source is read once");
 });
 
 test("a draft without a trial leaves the section closed", async () => {
@@ -143,6 +166,7 @@ test("keep asks the owner first", async () => {
   rig.byText("Keep").click();
   await flush();
   assert.match(asked, /Garage charger/);
+  assert.match(asked, /can write to the device/);
   assert.deepEqual(rig.calls, [{ action: "list" }]);
 });
 
@@ -159,4 +183,14 @@ test("a poll due after closing Settings performs no request", async () => {
   await flush();
   assert.equal(rig.calls.length, calls);
   assert.equal(rig.timers.size, 0);
+});
+
+test("a poll under a hidden ancestor performs no request", async () => {
+  const rig = harness(() => ({ drafts: [running] }));
+  await flush();
+  const calls = rig.calls.length;
+  rig.panel.parentElement = { hidden: true };
+  rig.fireTimer();
+  await flush();
+  assert.equal(rig.calls.length, calls);
 });

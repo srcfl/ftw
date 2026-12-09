@@ -3,11 +3,16 @@ package api
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"path/filepath"
+	"reflect"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -68,8 +73,8 @@ func (s *Server) onlyDriverUsing(name, filename string) bool {
 	return count == 1
 }
 
-// An assistant's draft may use the current driver's declared connections but
-// may not expand them by adding network or sign-in declarations to its source.
+// An assistant's draft may use the current driver's declared connections,
+// controls and sensors but may not expand them through its DRIVER table.
 func validateTrialDeclarations(candidate, current drivers.CatalogEntry) error {
 	subset := func(values, existing []string) bool {
 		for _, x := range values {
@@ -79,14 +84,149 @@ func validateTrialDeclarations(candidate, current drivers.CatalogEntry) error {
 		}
 		return true
 	}
+	for _, control := range candidate.Controls {
+		i := slices.IndexFunc(current.Controls, func(c drivers.CatalogControl) bool { return c.ID == control.ID })
+		if i < 0 || !reflect.DeepEqual(control, current.Controls[i]) {
+			return errors.New("the Lua draft adds or changes a control the current driver declares")
+		}
+	}
+	for _, sensor := range candidate.Sensors {
+		if !slices.Contains(current.Sensors, sensor) {
+			return errors.New("the Lua draft adds or changes a sensor the current driver declares")
+		}
+	}
 	if (current.ReadOnly && !candidate.ReadOnly) || !subset(candidate.HTTPHosts, current.HTTPHosts) ||
 		!subset(candidate.WSHosts, current.WSHosts) || !subset(candidate.AuthPostPaths, current.AuthPostPaths) ||
 		!subset(candidate.Protocols, current.Protocols) || !subset(candidate.Capabilities, current.Capabilities) ||
 		!subset(candidate.ConfigSecrets, current.ConfigSecrets) || !subset(candidate.WriteCapabilities, current.WriteCapabilities) ||
+		!subset(candidate.Replaces, current.Replaces) || (candidate.TelemetryWake && !current.TelemetryWake) ||
+		candidate.HostAPIMin < current.HostAPIMin || candidate.HostAPIMax > current.HostAPIMax ||
 		(candidate.AuthPostPath != "" && candidate.AuthPostPath != current.AuthPostPath) {
 		return errors.New("the Lua draft expands the current driver's declared permissions")
 	}
 	return nil
+}
+
+// labDeclarations checks that a draft compiles, keeps its driver ID when
+// current names one, and declares in its DRIVER table exactly what FTW reads
+// from it.
+func labDeclarations(source string, current *drivers.CatalogEntry) (drivers.CatalogEntry, error) {
+	if _, err := validateDraftSource(source, current); err != nil {
+		return drivers.CatalogEntry{}, err
+	}
+	if strings.Contains(source, "__sourceful_ftw_metadata") {
+		return drivers.CatalogEntry{}, errors.New("this is a signed channel build of the driver; send its plain source instead, the same file at the same version in github.com/srcfl/device-drivers")
+	}
+	entry, err := drivers.VerifyDeclarations(source)
+	if err != nil {
+		return drivers.CatalogEntry{}, fmt.Errorf("FTW could not confirm the DRIVER table: %w", err)
+	}
+	return entry, nil
+}
+
+// labBaseline is the driver file the device ran before the trial in running.
+func labBaseline(running draftRecord, live, original string) string {
+	if running.OriginalLua == "" || filepath.Clean(running.OriginalLua) == filepath.Clean(live) {
+		return original
+	}
+	return running.OriginalLua
+}
+
+// labRestricted reports whether the driver a device ran before its trial was
+// held to read-only, by its signed policy or its own declaration. It fails
+// closed.
+func (s *Server) labRestricted(target config.Driver, running draftRecord) bool {
+	live, original, _ := s.draftPaths(filepath.Base(target.Lua))
+	baseline := labBaseline(running, live, original)
+	entry, err := drivers.ParseCatalogFile(baseline)
+	if err != nil || entry.ReadOnly {
+		return true
+	}
+	if s.deps.Registry == nil || s.deps.Registry.RuntimePolicyResolver == nil {
+		return false
+	}
+	before := target
+	before.Lua = baseline
+	if running.OriginalLua != "" {
+		before.Lua = running.OriginalLua
+	}
+	// Every runtime policy FTW accepts is read-only.
+	policy, err := s.deps.Registry.RuntimePolicyResolver(before)
+	return err != nil || policy != nil
+}
+
+// labDeclaredSecrets lists the config keys the device's driver declares
+// secret, and those the driver from before a running trial declared: a draft
+// cannot drop a declaration to see a value.
+func (s *Server) labDeclaredSecrets(target config.Driver) []string {
+	paths := []string{target.Lua}
+	if s.deps.UserDriverDir != "" {
+		live, original, record := s.draftPaths(filepath.Base(target.Lua))
+		if running, ok := readDraftRecord(record); ok {
+			paths = append(paths, labBaseline(running, live, original))
+		}
+	}
+	var declared []string
+	for _, path := range paths {
+		if entry, err := drivers.ParseCatalogFile(path); err == nil {
+			declared = append(declared, entry.ConfigSecrets...)
+		}
+	}
+	return declared
+}
+
+// labSecretValues lists the device's secret config values as its VM may
+// hold them: keys its driver, or the driver from before a trial, declares
+// secret, keys whose names say credential, rotated values FTW stored, and
+// the broker password.
+func (s *Server) labSecretValues(target config.Driver) []string {
+	declared := s.labDeclaredSecrets(target)
+	var secrets []string
+	add := func(value any) {
+		switch x := value.(type) {
+		case string:
+			if x != "" {
+				secrets = append(secrets, x)
+			}
+		case int, int64, float64, json.Number:
+			secrets = append(secrets, fmt.Sprint(x))
+		}
+	}
+	for key, value := range target.Config {
+		if !isDriverSecretKey(key, declared) && !isSensitiveKey(key) {
+			continue
+		}
+		add(value)
+		if s.deps.Registry != nil && s.deps.Registry.SecretOverride != nil {
+			if rotated, ok := s.deps.Registry.SecretOverride(target.SecretOwner(), key); ok {
+				add(rotated)
+			}
+		}
+	}
+	if mq := target.EffectiveMQTT(); mq != nil {
+		add(mq.Password)
+	}
+	// Longest first, so a secret that contains another is masked whole.
+	sort.Slice(secrets, func(i, j int) bool { return len(secrets[i]) > len(secrets[j]) })
+	return secrets
+}
+
+// maskLabText removes the device's secret values and what a support file
+// would remove.
+func maskLabText(text string, secrets []string) string {
+	for _, secret := range secrets {
+		text = strings.ReplaceAll(text, secret, "***")
+	}
+	return redactDumpLog(text)
+}
+
+// labMetric keeps a metric a report may show and that names no secret.
+func labMetric(name string, value float64, unit string, secrets []string) (driverlab.Metric, bool) {
+	metric, ok := driverlab.ReportMetric(name, value, unit)
+	if !ok || maskLabText(metric.Name, secrets) != metric.Name || maskLabText(metric.Unit, secrets) != metric.Unit {
+		return driverlab.Metric{}, false
+	}
+	return metric, true
 }
 
 // labSource answers with the Lua file a configured device runs now.
@@ -157,6 +297,12 @@ func (s *Server) labStartTrial(w http.ResponseWriter, r *http.Request, d *labDra
 		writeLabError(w, labError{http.StatusUnprocessableEntity, labUnsupported, "FTW runs a trial only on one enabled device with its own driver file, on a box with local drivers."})
 		return
 	}
+	// Revert finds the original by file name. A device whose driver path is
+	// not the one that name resolves to could not get it back.
+	if resolved := s.resolveOverlayPath(filepath.Base(target.Lua)); resolved == "" || filepath.Clean(resolved) != filepath.Clean(target.Lua) {
+		writeLabError(w, labError{http.StatusUnprocessableEntity, labUnsupported, "This device's driver file is not in FTW's driver folders, so FTW could not put it back after a trial."})
+		return
+	}
 	if !s.driverUpdateMu.TryLock() {
 		writeLabError(w, labError{http.StatusConflict, labBusy, "Another driver update is running. Try again in a minute."})
 		return
@@ -172,19 +318,20 @@ func (s *Server) labStartTrial(w http.ResponseWriter, r *http.Request, d *labDra
 			writeLabError(w, labError{http.StatusConflict, labBusy, "Another trial or draft runs on this driver. The owner can end it in Settings → Devices."})
 			return
 		}
+		if running.TrialSHA == d.SHA256 {
+			writeLabError(w, labError{http.StatusConflict, labBusy, "This draft already runs on the device. Read status, or revert first."})
+			return
+		}
 		// Check the new draft against the driver the device ran before
 		// any trial, not against the trial it replaces.
-		baseline = running.OriginalLua
-		if filepath.Clean(baseline) == filepath.Clean(live) {
-			baseline = original
-		}
+		baseline = labBaseline(running, live, original)
 	}
 	current, err := drivers.ParseCatalogFile(baseline)
 	if err != nil || current.ID == "" {
 		writeLabError(w, labError{http.StatusUnprocessableEntity, labUnsupported, "FTW could not identify this device's current driver."})
 		return
 	}
-	candidate, err := validateDraftSource(d.source, &current)
+	candidate, err := labDeclarations(d.source, &current)
 	if err == nil {
 		err = validateTrialDeclarations(candidate, current)
 	}
@@ -211,9 +358,9 @@ func (s *Server) labStartTrial(w http.ResponseWriter, r *http.Request, d *labDra
 			e.code = labBusy
 		case "start_failed":
 			e.message = "The draft did not start, so FTW put the previous driver back: " +
-				driverlab.Clip(redactDumpLog(failed.message), driverlab.MaxErrorBytes)
+				driverlab.Clip(maskLabText(failed.message, s.labSecretValues(target)), driverlab.MaxErrorBytes)
 		}
-		slog.Warn("assistant driver trial did not start", "assistant", d.owner, "device", target.Name, "draft", d.ID, "sha256", d.SHA256, "err", failed.message)
+		slog.Warn("assistant driver trial did not start", "assistant", d.owner, "device", target.Name, "draft", d.ID, "sha256", d.SHA256, "err", e.message)
 		writeLabError(w, e)
 		return
 	}
@@ -224,8 +371,10 @@ func (s *Server) labStartTrial(w http.ResponseWriter, r *http.Request, d *labDra
 }
 
 // labKeep makes the trial's exact source the device's local driver. An
-// assistant may keep it only once the trial has shown fresh readings; the
-// owner decides for themselves. Called under the lab lock.
+// assistant may keep it only once the trial has shown fresh readings, and
+// never on a device whose driver was held to read-only: during the trial FTW
+// holds the draft to that, but a kept local file is not held to anything and
+// could write. The owner decides for themselves. Called under the lab lock.
 func (s *Server) labKeep(w http.ResponseWriter, d *labDraft, device string, owner bool) {
 	if d.trial == nil || d.trial.device != device {
 		writeLabError(w, labError{http.StatusNotFound, labNotFound, "This draft has no trial on that device. Start one with trial."})
@@ -245,12 +394,20 @@ func (s *Server) labKeep(w http.ResponseWriter, d *labDraft, device string, owne
 		writeLabError(w, labError{http.StatusConflict, labTrialNotObserved, "Keep needs fresh readings from this exact draft since its trial started. Read status until the trial state is observed."})
 		return
 	}
+	errReadOnly := errors.New("read-only")
 	_, err := s.keepDraft(filepath.Base(target.Lua), func(running draftRecord) error {
 		if running.TrialTarget != device || running.TrialSHA != d.SHA256 || !owner && running.TrialOwner != d.owner {
 			return errors.New("no trial of this draft runs on that device")
 		}
+		if !owner && s.labRestricted(target, running) {
+			return errReadOnly
+		}
 		return nil
 	})
+	if errors.Is(err, errReadOnly) {
+		writeLabError(w, labError{http.StatusUnprocessableEntity, labUnsupported, "This device's driver may only read. A kept driver could also write to the device, so the owner decides in FTW under Settings → Devices → Assistant driver drafts."})
+		return
+	}
 	if err != nil {
 		writeLabError(w, labError{http.StatusNotFound, labNotFound, "No trial of this draft runs on that device. It may have expired or been reverted."})
 		return
@@ -352,22 +509,28 @@ func (s *Server) labTrialEvidence(d *labDraft) *labTrialView {
 		return view
 	}
 	view.State = "running"
+	secrets := s.labSecretValues(target)
 	readings, metrics := s.deps.Tel.FreshDriverObservations(trial.device, started)
 	for _, reading := range readings {
+		if math.IsNaN(reading.Watts) || math.IsInf(reading.Watts, 0) {
+			continue
+		}
 		view.Readings = append(view.Readings, driverlab.Reading{Kind: reading.Kind.String(), PowerW: reading.Watts})
 		view.ObservedMS = max(view.ObservedMS, reading.ObservedAt.UnixMilli())
 	}
-	for _, metric := range metrics {
+	for _, m := range metrics {
 		if len(view.Metrics) == 24 {
 			break
 		}
-		view.Metrics = append(view.Metrics, driverlab.Metric{Name: metric.Name, Value: metric.Value, Unit: metric.Unit})
-		view.ObservedMS = max(view.ObservedMS, metric.UpdatedAt.UnixMilli())
+		if metric, ok := labMetric(m.Name, m.Value, m.Unit, secrets); ok {
+			view.Metrics = append(view.Metrics, metric)
+			view.ObservedMS = max(view.ObservedMS, m.UpdatedAt.UnixMilli())
+		}
 	}
 	if view.ObservedMS != 0 {
 		view.State = "observed"
 	}
-	view.Logs, view.LastError = s.labDriverLogs(trial.device, started)
+	view.Logs, view.LastError = s.labDriverLogs(trial.device, started, secrets)
 	// Recheck after collecting so a concurrent revert or restart cannot
 	// attribute data from another VM to this source.
 	if now, next, busy := s.deps.Registry.RunningSource(trial.device); busy || now != hash || !next.Equal(started) {
@@ -377,9 +540,9 @@ func (s *Server) labTrialEvidence(d *labDraft) *labTrialView {
 }
 
 // labDriverLogs returns the device's log lines since its VM started, the
-// first and the newest, redacted as in a support file, and its last poll
-// error.
-func (s *Server) labDriverLogs(device string, since time.Time) ([]driverlab.LogLine, string) {
+// first and the newest, without the device's secrets and redacted as in a
+// support file, and its last poll error.
+func (s *Server) labDriverLogs(device string, since time.Time, secrets []string) ([]driverlab.LogLine, string) {
 	if s.deps.LogRing == nil {
 		return nil, ""
 	}
@@ -393,9 +556,9 @@ func (s *Server) labDriverLogs(device string, since time.Time) ([]driverlab.LogL
 		if entry.Attrs != "" {
 			text += " " + entry.Attrs
 		}
-		text = redactDumpLog(text)
+		text = maskLabText(text, secrets)
 		if entry.Msg == "driver poll failed" {
-			lastError = driverlab.Clip(strings.TrimPrefix(redactDumpLog(entry.Attrs), "err="), driverlab.MaxErrorBytes)
+			lastError = driverlab.Clip(strings.TrimPrefix(maskLabText(entry.Attrs, secrets), "err="), driverlab.MaxErrorBytes)
 		}
 		lines = append(lines, driverlab.LogLine{
 			AtMS:    entry.TS.UnixMilli(),

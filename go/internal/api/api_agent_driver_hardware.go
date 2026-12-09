@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -78,11 +79,50 @@ func trialHTTPURLAllowed(u *url.URL, hosts []string) bool {
 	return false
 }
 
+// trialConfiguredPorts lists the ports the device's configuration names: the
+// port of its url, the scheme's port when the url names none, the port of its
+// host, and a port key. Empty means the configuration names no port.
+func trialConfiguredPorts(target config.Driver) map[string]bool {
+	ports := map[string]bool{}
+	if value, _ := target.Config["url"].(string); value != "" {
+		if u, err := url.Parse(value); err == nil && u.Host != "" {
+			ports[effectivePort(u)] = true
+		}
+	}
+	if value, _ := target.Config["host"].(string); value != "" {
+		if u, err := url.Parse(value); err == nil && u.Host != "" {
+			ports[effectivePort(u)] = true
+		} else if _, port, err := net.SplitHostPort(value); err == nil {
+			ports[port] = true
+		}
+	}
+	switch port := target.Config["port"].(type) {
+	case string:
+		if port != "" {
+			ports[port] = true
+		}
+	case int, int64, float64, json.Number:
+		ports[fmt.Sprint(port)] = true
+	}
+	return ports
+}
+
+func effectivePort(u *url.URL) string {
+	if port := u.Port(); port != "" {
+		return port
+	}
+	if u.Scheme == "https" {
+		return "443"
+	}
+	return "80"
+}
+
 func approvedTrialURLs(target config.Driver, choices []string) ([]string, error) {
 	if len(choices) == 0 || len(choices) > maxTrialURLs {
 		return nil, errors.New("Choose up to eight exact HTTP read URLs for this device.")
 	}
 	hosts := trialHTTPHosts(target)
+	ports := trialConfiguredPorts(target)
 	approved := make([]string, 0, len(choices))
 	for _, choice := range choices {
 		u, err := url.Parse(strings.TrimSpace(choice))
@@ -90,6 +130,9 @@ func approvedTrialURLs(target config.Driver, choices []string) ([]string, error)
 			(u.Scheme != "https" && u.Scheme != "http") || !trialHTTPURLAllowed(u, hosts) ||
 			strings.Contains(u.Hostname(), "%") {
 			return nil, errors.New("Each read URL must match the selected device's configured HTTP hosts and contain no login or fragment.")
+		}
+		if len(ports) != 0 && !ports[effectivePort(u)] {
+			return nil, errors.New("Each read URL must use the port the device's configuration names.")
 		}
 		if target.Capabilities.HTTP.TLSPinSHA256 != "" && u.Scheme != "https" {
 			return nil, errors.New("This device's certificate pin requires HTTPS.")
@@ -177,14 +220,10 @@ func trialHTTPRead(ctx context.Context, client *http.Client, choices []string, d
 	return driverlab.DeviceAnswer{Failed: true}
 }
 
-func trialDriverConfig(target config.Driver) map[string]any {
+func trialDriverConfig(target config.Driver, declared []string) map[string]any {
 	scrubbed := make(map[string]any)
-	var declared []string
-	if entry, err := drivers.ParseCatalogFile(target.Lua); err == nil {
-		declared = entry.ConfigSecrets
-	}
 	for key, value := range target.Config {
-		if isSensitiveKey(key) {
+		if isSensitiveKey(key) || isDriverSecretKey(key, declared) {
 			continue
 		}
 		private := false
@@ -211,16 +250,33 @@ func trialDriverConfig(target config.Driver) map[string]any {
 }
 
 // labTopicAllowed limits an MQTT test to the device's own topics: one its
-// configuration names, or one below it.
+// configuration names exactly, one a configured filter such as `meter/+/power`
+// or `meter/#` matches, or one below a topic set under a base or prefix key
+// such as base_topic. A filter or base must name at least one level itself,
+// so a test cannot read the whole broker.
 func labTopicAllowed(target config.Driver, topic string) bool {
 	for key, value := range target.Config {
 		configured, ok := value.(string)
 		configured = strings.TrimSpace(configured)
-		if !ok || configured == "" || !strings.Contains(strings.ToLower(key), "topic") {
+		key = strings.ToLower(key)
+		if !ok || configured == "" || !strings.Contains(key, "topic") {
 			continue
 		}
-		base := strings.TrimSuffix(strings.TrimSuffix(configured, "/#"), "/")
-		if driverlab.TopicMatches(configured, topic) || topic == base || strings.HasPrefix(topic, base+"/") {
+		if topic == configured {
+			return true
+		}
+		first, _, _ := strings.Cut(configured, "/")
+		if first == "" || first == "+" || first == "#" {
+			continue
+		}
+		if strings.ContainsAny(configured, "+#") {
+			if driverlab.TopicMatches(configured, topic) {
+				return true
+			}
+			continue
+		}
+		base := strings.TrimSuffix(configured, "/")
+		if (strings.Contains(key, "base") || strings.Contains(key, "prefix")) && strings.HasPrefix(topic, base+"/") {
 			return true
 		}
 	}
@@ -255,7 +311,7 @@ func (s *Server) labTest(w http.ResponseWriter, r *http.Request, assistant strin
 	case protocol == "":
 		e = &labError{http.StatusUnprocessableEntity, labUnsupported, "FTW has no MQTT broker, Modbus host or HTTP permission to test this device with. Use trial instead."}
 	case protocol == "mqtt" && (len(req.ReadURLs) != 0 || !driverlab.ValidTopic(req.Topic) || !labTopicAllowed(target, req.Topic)):
-		e = &labError{http.StatusBadRequest, labInvalid, "An MQTT test needs one exact topic from the device's configuration, or one below it."}
+		e = &labError{http.StatusBadRequest, labInvalid, "An MQTT test needs one topic the device's configuration names, or one a configured filter or base topic covers."}
 	case protocol == "modbus" && (len(req.ReadURLs) != 0 || req.Topic != ""):
 		e = &labError{http.StatusBadRequest, labInvalid, "A Modbus test takes no topic or read URLs."}
 	case protocol == "http":
@@ -326,7 +382,7 @@ func (s *Server) runLabTest(r *http.Request, id, source string, target config.Dr
 		return view, nil
 	}
 	allowed := func() bool { return setupWriteCheck(r)() == nil }
-	input := driverlab.HardwareInput{Source: source, Protocol: protocol, Config: trialDriverConfig(target), Topic: topic}
+	input := driverlab.HardwareInput{Source: source, Protocol: protocol, Config: trialDriverConfig(target, s.labDeclaredSecrets(target)), Topic: topic}
 	var read func(context.Context, driverlab.DeviceRead) driverlab.DeviceAnswer
 	switch protocol {
 	case "modbus":
@@ -407,11 +463,17 @@ func (s *Server) runLabTest(r *http.Request, id, source string, target config.Dr
 	if err != nil {
 		return nil, &labError{http.StatusBadGateway, labFailed, "FTW's Lua test worker did not finish. The draft may use too much memory or time."}
 	}
+	secrets := s.labSecretValues(target)
 	view.DeviceReads, view.ObservedMS = result.Reads, result.LastReadMS
-	view.Readings, view.Metrics, view.Line = result.Readings, result.Metrics, result.Line
-	view.Error = driverlab.Clip(redactDumpLog(result.Error), driverlab.MaxErrorBytes)
+	view.Readings, view.Line = result.Readings, result.Line
+	for _, m := range result.Metrics {
+		if metric, ok := labMetric(m.Name, m.Value, m.Unit, secrets); ok {
+			view.Metrics = append(view.Metrics, metric)
+		}
+	}
+	view.Error = driverlab.Clip(maskLabText(result.Error, secrets), driverlab.MaxErrorBytes)
 	for _, line := range result.Logs {
-		line.Message = driverlab.Clip(redactDumpLog(line.Message), driverlab.MaxLogBytes)
+		line.Message = driverlab.Clip(maskLabText(line.Message, secrets), driverlab.MaxLogBytes)
 		view.Logs = append(view.Logs, line)
 	}
 	if result.Problem != "" {

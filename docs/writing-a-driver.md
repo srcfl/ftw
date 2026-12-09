@@ -209,35 +209,49 @@ are signed, installed atomically and rollbackable; see
 
 A connected assistant with setup access can work through the whole loop
 from chat. It asks before each step that touches a device or a file, and
-sends `confirmed: true` only after you agree.
+sends `confirmed: true` only after you agree. Revert needs no yes: it only
+puts the previous driver back. The assistant sets `confirmed` itself, so FTW
+cannot tell your yes from one that a web page or document put into the chat.
+Your controls in FTW, below, are the backstop.
 
 1. **Read.** The assistant reads the Lua file a device runs now, with its
    version and where it came from.
 2. **Stage.** It sends the complete new source. Keep passwords, tokens and
-   keys out of Lua; the driver gets them from its configuration.
+   keys out of Lua; the driver gets them from its configuration. A signed
+   channel build wraps its source; the assistant sends the plain source from
+   [srcfl/device-drivers](https://github.com/srcfl/device-drivers) instead.
 3. **Test.** FTW runs the draft read-only in a separate worker against the
-   device's own connection: Modbus, one MQTT topic from the device's
-   configuration, or up to eight HTTP URLs on the device's hosts. The worker
-   has no site passwords and cannot write. The reply shows the readings,
-   any Lua error with its line, and the draft's log lines.
+   device's own connection: Modbus, one MQTT topic, or up to eight HTTP URLs
+   on the device's hosts. The topic must be one the device's configuration
+   names, one a configured filter such as `meter/#` covers, or one below a
+   base topic. An HTTP URL must use the port the configuration names. The
+   worker has no site passwords and cannot write. The reply shows the
+   readings, any Lua error with its line, and the draft's log lines. A
+   Modbus test opens a second connection, which a device that takes one
+   client may answer by dropping FTW's own. A GET can change state on some
+   devices.
 4. **Trial.** FTW runs the draft on the device in place of its driver for
-   1 to 60 minutes, 10 by default. The draft may not declare more hosts,
-   protocols or write permissions than the driver it replaces, and it keeps
-   that driver's read-only limits. FTW puts the old driver back when the
-   time runs out or the box restarts. A new trial from the same assistant
-   replaces its running one.
+   1 to 60 minutes, 10 by default. The draft declares its DRIVER table once,
+   at the top of the file, and never changes it. It may not declare more
+   hosts, protocols, controls, sensors or write permissions than the driver
+   it replaces, and it keeps that driver's read-only limits. FTW puts the
+   old driver back when the time runs out or the box restarts. A new trial
+   from the same assistant replaces its running one but keeps its deadline.
 5. **Watch.** Status shows fresh readings, log lines and the last poll error
-   from the trial's own VM.
+   from the trial's own VM, with the device's passwords and other secrets
+   masked.
 6. **Keep.** Once the trial has shown fresh readings, keeping it makes this
-   exact source the device's local driver. It stays after a restart.
+   exact source the device's local driver. It stays after a restart. A kept
+   local driver can write to the device. If the driver it replaces could
+   only read, the assistant cannot keep it; you decide in Settings.
 
 For a new driver ID, the assistant can save the file as a local driver
 instead. Select it when you add the device.
 
-**Settings → Devices → Assistant driver drafts** shows each draft, its
-source and any running trial with its countdown. Use **Revert now** to end
-a trial, **Keep** to make it permanent, or **Discard** to drop a draft.
-The section appears only while an assistant has a draft.
+**Settings → Devices → Assistant driver drafts** shows each draft and any
+running trial with its countdown; open a draft to read its source. Use
+**Revert now** to end a trial, **Keep** to make it permanent, or **Discard**
+to drop a draft. The section appears only while an assistant has a draft.
 
 ### Test a file already on the box
 

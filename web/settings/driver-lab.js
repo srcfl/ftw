@@ -53,17 +53,21 @@
     var timer = null;
     var busy = false;
     var seen = false;
-    // Polls redraw the list; a source the owner opened stays open.
+    // Set once FTW says this view is not for this user: no more requests.
+    var stopped = false;
+    // Polls redraw the list; a source the owner opened stays open. The list
+    // carries no source: it is fetched once, when the owner opens it.
     var reading = new Set();
+    var sources = new Map();
 
     function open() {
-      return panel.isConnected && !document.hidden && !panel.closest(".hidden");
+      return panel.isConnected && !document.hidden && !panel.closest("[hidden], .hidden");
     }
 
     function schedule() {
       window.clearTimeout(timer);
       timer = null;
-      if (!drafts.some(liveTrial) || !details.open || !open()) return;
+      if (stopped || !drafts.some(liveTrial) || !details.open || !open()) return;
       timer = window.setTimeout(function () {
         timer = null;
         if (open()) request({action: "list"});
@@ -71,7 +75,7 @@
     }
 
     async function request(payload, question) {
-      if (busy || (question && !window.confirm(question))) return;
+      if (stopped || busy || (question && !window.confirm(question))) return;
       busy = true;
       window.clearTimeout(timer);
       try {
@@ -81,6 +85,7 @@
           body: JSON.stringify(payload),
         });
         if (payload.action === "list" && [401, 403, 404].indexOf(response.status) >= 0) {
+          stopped = true;
           panel.hidden = true;
           return;
         }
@@ -102,6 +107,29 @@
       } finally {
         busy = false;
         schedule();
+      }
+    }
+
+    async function loadSource(draft, key, pre) {
+      if (sources.has(key)) {
+        pre.textContent = sources.get(key);
+        return;
+      }
+      pre.textContent = "Loading…";
+      try {
+        var response = await apiFetch("/api/driver-lab/review", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({action: "source", id: draft.id, sha256: draft.sha256}),
+        });
+        var reply = await response.json();
+        if (!response.ok || typeof reply.source !== "string") {
+          throw new Error(reply.error || "FTW could not read this draft.");
+        }
+        sources.set(key, reply.source);
+        pre.textContent = reply.source;
+      } catch (error) {
+        pre.textContent = error.message || "FTW could not read this draft.";
       }
     }
 
@@ -131,18 +159,23 @@
           node(item, "p", "Read-only test on " + draft.test.device + ": " +
             (draft.test.passed ? "passed" : (draft.test.message || draft.test.problem || "failed")));
         }
-        if (typeof draft.source === "string") {
+        if (draft.state !== "uploading") {
           var code = node(item, "details");
           var key = draft.id + "@" + draft.sha256;
-          code.open = reading.has(key);
-          code.addEventListener("toggle", function () {
-            if (code.open) reading.add(key);
-            else reading.delete(key);
-          });
           node(code, "summary", "Lua source");
-          var source = node(code, "pre", draft.source);
+          var source = node(code, "pre");
           source.tabIndex = 0;
           source.setAttribute("aria-label", "Lua source of " + draft.id);
+          code.open = reading.has(key);
+          if (code.open) loadSource(draft, key, source);
+          code.addEventListener("toggle", function () {
+            if (code.open) {
+              reading.add(key);
+              loadSource(draft, key, source);
+            } else {
+              reading.delete(key);
+            }
+          });
         }
         if (live) {
           button(item, "Revert now").addEventListener("click", function () {
@@ -150,7 +183,8 @@
           });
           button(item, "Keep").addEventListener("click", function () {
             request(Object.assign({action: "keep"}, exact),
-              "Keep this Lua as the driver for " + trial.device + "? It stays after the trial and after a restart.");
+              "Keep this Lua as the driver for " + trial.device + "? It stays after the trial and after a restart, " +
+              "and it can write to the device, even if the driver it replaces could only read.");
           });
         } else if (draft.state !== "testing") {
           button(item, "Discard").addEventListener("click", function () {

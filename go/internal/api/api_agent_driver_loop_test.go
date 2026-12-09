@@ -1,9 +1,11 @@
 package api
 
 import (
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -169,15 +171,23 @@ func TestAssistantReplacesItsOwnTrialInOneStep(t *testing.T) {
 	s, bundled, user, cfg := loopServer(t)
 	first := labStage(t, s, "assistant-a", loopDriver("1.0.1", "first", true))
 	second := labStage(t, s, "assistant-a", loopDriver("1.0.2", "second", true))
-	var firstExpiry int64
-	for _, d := range []labReply{first, second} {
-		w, reply := labAgentCall(t, s, "assistant-a", labRequest{Action: "trial", ID: d.ID, SHA256: d.SHA256, Device: "demo-1", Minutes: 2, Confirmed: true})
-		if w.Code != 200 {
-			t.Fatal(w.Body)
-		}
-		if firstExpiry == 0 {
-			firstExpiry = reply.Trial.ExpiresMS
-		}
+	third := labStage(t, s, "assistant-a", loopDriver("1.0.3", "third", true))
+	trial := func(d labReply, minutes int) (*httptest.ResponseRecorder, labReply) {
+		return labAgentCall(t, s, "assistant-a", labRequest{Action: "trial", ID: d.ID, SHA256: d.SHA256, Device: "demo-1", Minutes: minutes, Confirmed: true})
+	}
+	w, started := trial(first, 5)
+	if w.Code != 200 {
+		t.Fatal(w.Body)
+	}
+	firstExpiry := started.Trial.ExpiresMS
+	// The same draft again would only restart its clock.
+	if w, reply := trial(first, 60); w.Code != 409 || reply.Code != labBusy {
+		t.Fatalf("re-trial of the running draft: %s", w.Body)
+	}
+	// A shorter replacement ends sooner.
+	w, replaced := trial(second, 2)
+	if w.Code != 200 || replaced.Trial.ExpiresMS >= firstExpiry {
+		t.Fatal(w.Body)
 	}
 	// The first trial's timer may already wait for the lock; it must not end
 	// the trial that replaced it.
@@ -186,8 +196,13 @@ func TestAssistantReplacesItsOwnTrialInOneStep(t *testing.T) {
 	if _, reply := labAgentCall(t, s, "assistant-a", labRequest{Action: "status", ID: first.ID}); reply.Trial.State != "ended" {
 		t.Fatalf("the replaced trial still claims the device: %s", reply.Raw)
 	}
-	// Reverting goes back to the driver from before both trials.
-	if w, _ := labAgentCall(t, s, "assistant-a", labRequest{Action: "revert", Device: "demo-1", Confirmed: true}); w.Code != 200 {
+	// A replacement never moves the deadline later.
+	if w, reply := trial(third, 60); w.Code != 200 || reply.Trial.ExpiresMS != replaced.Trial.ExpiresMS {
+		t.Fatalf("a replacement extended the trial: %s", w.Body)
+	}
+	// Reverting goes back to the driver from before every trial, and needs
+	// no confirmation.
+	if w, _ := labAgentCall(t, s, "assistant-a", labRequest{Action: "revert", Device: "demo-1"}); w.Code != 200 {
 		t.Fatal(w.Body)
 	}
 	if runningLua(cfg) != filepath.Join(bundled, "demo.lua") || fileExists(filepath.Join(user, "demo.lua")) {
@@ -212,9 +227,17 @@ func TestAssistantKeepNeedsReadingsButTheOwnerDecides(t *testing.T) {
 	if w, reply := labAgentCall(t, s, "assistant-a", keep); w.Code != 409 || reply.Code != labTrialNotObserved {
 		t.Fatal(w.Body)
 	}
+	// The list carries no source; the owner reads it when they open one.
 	w, list := labOwnerCall(t, s, labRequest{Action: "list"})
-	if w.Code != 200 || len(list.Drafts) != 1 || list.Drafts[0].Source != quiet || list.Drafts[0].Assistant != "assistant-a" ||
+	if w.Code != 200 || len(list.Drafts) != 1 || list.Drafts[0].Source != "" || list.Drafts[0].Assistant != "assistant-a" ||
 		list.Drafts[0].Trial == nil || list.Drafts[0].Trial.State != "running" {
+		t.Fatal(w.Body)
+	}
+	var opened struct {
+		Source string `json:"source"`
+	}
+	if w, _ := labOwnerCall(t, s, labRequest{Action: "source", ID: d.ID, SHA256: d.SHA256}); w.Code != 200 ||
+		json.Unmarshal(w.Body.Bytes(), &opened) != nil || opened.Source != quiet {
 		t.Fatal(w.Body)
 	}
 	if w, _ := labOwnerCall(t, s, labRequest{Action: "keep", ID: d.ID, SHA256: d.SHA256}); w.Code != 200 {

@@ -513,6 +513,18 @@ func runTrial(ctx context.Context, input HardwareInput, read func(DeviceRead) (D
 
 var reportLabel = regexp.MustCompile(`^[\pL\pN_.%°/ -]{1,60}$`)
 
+// ReportMetric is the metric a report may show: a plain name, a finite
+// value and a plain unit, or no unit. ok is false for a metric to drop.
+func ReportMetric(name string, value float64, unit string) (Metric, bool) {
+	if !reportLabel.MatchString(name) || math.IsNaN(value) || math.IsInf(value, 0) {
+		return Metric{}, false
+	}
+	if !reportLabel.MatchString(unit) {
+		unit = ""
+	}
+	return Metric{Name: name, Value: value, Unit: unit}, true
+}
+
 func reportTrial(store *telemetry.Store, name string, started time.Time) HardwareResult {
 	var result HardwareResult
 	readings, metrics := store.FreshDriverObservations(name, started)
@@ -525,12 +537,8 @@ func reportTrial(store *telemetry.Store, name string, started time.Time) Hardwar
 		if len(result.Metrics) == maxReportedValues {
 			break
 		}
-		if reportLabel.MatchString(m.Name) && !math.IsNaN(m.Value) && !math.IsInf(m.Value, 0) {
-			unit := m.Unit
-			if !reportLabel.MatchString(unit) {
-				unit = ""
-			}
-			result.Metrics = append(result.Metrics, Metric{Name: m.Name, Value: m.Value, Unit: unit})
+		if metric, ok := ReportMetric(m.Name, m.Value, m.Unit); ok {
+			result.Metrics = append(result.Metrics, metric)
 		}
 	}
 	return result

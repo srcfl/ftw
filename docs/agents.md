@@ -465,9 +465,12 @@ revision; a concurrent edit conflicts. Core rejects unknown config fields.
 for Lua driver work: `stage`, `status`, `source`, `test`, `trial`, `keep`,
 `revert`, `save` or `discard`. An action that reads a device or writes a file
 needs `confirmed: true`, which the agent sends only after the user agrees in
-chat, and checks the live grant first. A trial runs for 1 to 60 minutes and
-reverts on expiry and at boot; keep needs fresh readings from the trial's
-own VM. Errors carry a stable `code`: `invalid`, `not_found`, `busy`,
+chat, and checks the live grant first; `revert` needs only the grant. Core
+cannot tell a user's yes from an injected one, so the owner's controls in
+FTW are the backstop. A trial runs for 1 to 60 minutes, a replacement keeps
+its deadline, and it reverts on expiry and at boot; keep needs fresh readings from
+the trial's own VM and is the owner's call when the replaced driver was
+read-only. Errors carry a stable `code`: `invalid`, `not_found`, `busy`,
 `needs_confirmation`, `unsupported`, `trial_not_observed`, `access_ended` or
 `failed`. [writing-a-driver.md](writing-a-driver.md) describes the loop.
 

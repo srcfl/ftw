@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"regexp"
 
+	"github.com/srcfl/ftw/go/internal/driverlab"
 	"github.com/srcfl/ftw/go/internal/drivers"
 )
 
@@ -18,9 +19,12 @@ func (s *Server) saveLabDriver(source string) (string, *labError) {
 	if dir == "" {
 		return "", &labError{http.StatusUnprocessableEntity, labUnsupported, "This FTW installation has no local drivers."}
 	}
-	entry, err := validateDraftSource(source, &drivers.CatalogEntry{})
-	if err != nil || !labNewDriverID.MatchString(entry.ID) {
-		return "", &labError{http.StatusUnprocessableEntity, labInvalid, "The driver needs valid Lua and a new driver ID of lowercase letters, digits, hyphens or underscores."}
+	entry, err := labDeclarations(source, &drivers.CatalogEntry{})
+	if err != nil {
+		return "", &labError{http.StatusUnprocessableEntity, labInvalid, driverlab.Clip(redactDumpLog(err.Error()), driverlab.MaxErrorBytes)}
+	}
+	if !labNewDriverID.MatchString(entry.ID) {
+		return "", &labError{http.StatusUnprocessableEntity, labInvalid, "The driver needs a new driver ID of lowercase letters, digits, hyphens or underscores."}
 	}
 	if !s.driverUpdateMu.TryLock() {
 		return "", &labError{http.StatusConflict, labBusy, "Another driver update is running. Try again in a minute."}
@@ -36,6 +40,10 @@ func (s *Server) saveLabDriver(source string) (string, *labError) {
 				return "", &labError{http.StatusConflict, labInvalid, "A configured device already uses this file name. Use trial to change its driver."}
 			}
 		}
+	}
+	// A local file shadows a bundled or channel file of the same name.
+	if s.resolveOverlayPath(entry.ID+".lua") != "" {
+		return "", &labError{http.StatusConflict, labInvalid, "A driver file with this name already exists. Use trial to change an existing driver on its device."}
 	}
 	catalog, err := drivers.LoadCatalogMulti(dir, s.managedDriverDir(), s.deps.DriverDir)
 	if err != nil {

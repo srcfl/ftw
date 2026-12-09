@@ -24,7 +24,10 @@ import (
 // An assistant with setup access develops a Lua driver here: it reads the
 // source a device runs, stages a draft, tests it read-only, runs it on the
 // device for a limited time and keeps it. The owner agrees in chat; every
-// action that touches a device or a file needs confirmed and a live grant.
+// action that touches a device or a file needs a live grant, and all but
+// revert, which only puts the previous driver back, need confirmed. The
+// assistant sets confirmed, so FTW cannot tell the owner's yes from an
+// injected one: the owner's controls in FTW are the backstop.
 const (
 	labChunkMax       = 4 << 10
 	labAssistantSlots = 4
@@ -141,14 +144,13 @@ func writeLabError(w http.ResponseWriter, e labError) {
 	writeJSON(w, e.status, map[string]string{"code": e.code, "error": e.message})
 }
 
+// labView is a draft as its assistant or the owner sees it. The source goes
+// only to the owner, and only when they open one draft.
 func (s *Server) labView(d *labDraft, owner bool) labDraftView {
 	view := d.labDraftView
 	view.Trial = s.labTrialEvidence(d)
 	if owner {
 		view.Assistant = d.owner
-		if d.State != "uploading" {
-			view.Source = d.source
-		}
 	}
 	return view
 }
@@ -294,7 +296,7 @@ func checkLabRequest(req labRequest) *labError {
 		return invalid("Choose stage, status, source, test, trial, keep, revert, save or discard.")
 	}
 	switch req.Action {
-	case "test", "trial", "keep", "revert", "save":
+	case "test", "trial", "keep", "save":
 		if !req.Confirmed {
 			return &labError{http.StatusBadRequest, labNeedsConfirm, "Ask the owner in chat first. Then send the same request with confirmed: true."}
 		}
@@ -416,6 +418,12 @@ func (s *Server) handleDriverLabReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch req.Action {
+	case "source":
+		if d.State == "uploading" {
+			writeLabError(w, labError{http.StatusConflict, labBusy, "This draft is still uploading."})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"id": d.ID, "sha256": d.SHA256, "source": d.source})
 	case "revert":
 		if d.trial == nil {
 			writeLabError(w, labError{http.StatusConflict, labNotFound, "This draft has no trial."})
@@ -437,6 +445,6 @@ func (s *Server) handleDriverLabReview(w http.ResponseWriter, r *http.Request) {
 		slog.Info("owner discarded assistant Lua driver draft", "owner", caller.Subject, "draft", d.ID, "sha256", d.SHA256)
 		writeJSON(w, http.StatusOK, map[string]bool{"discarded": true})
 	default:
-		writeLabError(w, labError{http.StatusBadRequest, labInvalid, "Choose list, revert, keep or discard."})
+		writeLabError(w, labError{http.StatusBadRequest, labInvalid, "Choose list, source, revert, keep or discard."})
 	}
 }

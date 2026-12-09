@@ -161,7 +161,8 @@ func TestDriverLabChecksFieldsAndConfirmation(t *testing.T) {
 		{labRequest{Action: "test", ID: d.ID, SHA256: d.SHA256, Device: "meter"}, labNeedsConfirm},
 		{labRequest{Action: "trial", ID: d.ID, SHA256: d.SHA256, Device: "meter"}, labNeedsConfirm},
 		{labRequest{Action: "keep", ID: d.ID, SHA256: d.SHA256, Device: "meter"}, labNeedsConfirm},
-		{labRequest{Action: "revert", Device: "meter"}, labNeedsConfirm},
+		// Revert only puts the previous driver back and needs no yes.
+		{labRequest{Action: "revert", Device: "meter"}, labNotFound},
 		{labRequest{Action: "save", ID: d.ID, SHA256: d.SHA256}, labNeedsConfirm},
 		{labRequest{Action: "trial", ID: d.ID, SHA256: labDigest("other"), Device: "meter", Confirmed: true}, labNotFound},
 	} {
@@ -296,7 +297,9 @@ func TestDriverLabMQTTTestUsesOneFreshMessageOnTheDevicesTopic(t *testing.T) {
 			t.Errorf("worker got %q", answer.Body)
 		}
 		return driverlab.HardwareResult{Reads: 1, Readings: []driverlab.Reading{{Kind: "ev", PowerW: 420}},
-			Logs: []driverlab.LogLine{{Level: "info", Message: `token {"password":"hunter2"}`}}}, nil
+			Metrics: []driverlab.Metric{{Name: "power_w", Value: 420}, {Name: "broker-password", Value: 1}, {Name: "bad\nname", Value: 2}},
+			Logs:    []driverlab.LogLine{{Level: "info", Message: `token {"password":"hunter2"}`}, {Level: "info", Message: "signed in with broker-password"}},
+			Error:   "last try used broker-password"}, nil
 	}
 	d := labStage(t, s, "a", "-- mqtt draft\n")
 	test := labRequest{Action: "test", ID: d.ID, SHA256: d.SHA256, Device: "garage", Topic: "zigbee2mqtt/front-door", Confirmed: true}
@@ -310,7 +313,9 @@ func TestDriverLabMQTTTestUsesOneFreshMessageOnTheDevicesTopic(t *testing.T) {
 	test.Topic = topic
 	w, reply := labAgentCall(t, s, "a", test)
 	if w.Code != 200 || reply.Test == nil || !reply.Test.Passed || reply.Test.Protocol != "mqtt" || len(reply.Test.Readings) != 1 ||
-		reply.Test.Readings[0].PowerW != 420 || strings.Contains(w.Body.String(), "hunter2") || reply.State != "ready" {
+		reply.Test.Readings[0].PowerW != 420 || strings.Contains(w.Body.String(), "hunter2") || reply.State != "ready" ||
+		strings.Contains(w.Body.String(), "broker-password") || strings.Contains(w.Body.String(), "bad\\nname") ||
+		len(reply.Test.Metrics) != 1 || !strings.Contains(w.Body.String(), "signed in with ***") {
 		t.Fatal(w.Body)
 	}
 	if len(broker.topics) != 1 || broker.topics[0] != topic {

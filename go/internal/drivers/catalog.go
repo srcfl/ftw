@@ -220,7 +220,10 @@ func parseCatalogEntry(path string) (CatalogEntry, error) {
 	if err != nil {
 		return CatalogEntry{}, err
 	}
-	s := string(data)
+	return parseCatalogSource(string(data)), nil
+}
+
+func parseCatalogSource(s string) CatalogEntry {
 	block := extractDriverBlock(s)
 	e := CatalogEntry{}
 	e.ID = pickString(block, "id")
@@ -260,7 +263,7 @@ func parseCatalogEntry(path string) (CatalogEntry, error) {
 	e.AuthPostPaths = pickList(block, "auth_post_paths")
 	e.Controls = pickControls(block)
 	e.Sensors = pickSensors(block)
-	return e, nil
+	return e
 }
 
 // ParseCatalogFile exposes the same lightweight metadata parser to the signed
