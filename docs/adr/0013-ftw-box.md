@@ -1,14 +1,26 @@
 # ADR 0013: The FTW box, a ready card that a novice connects alone
 
-- Status: proposed. Built and tested in a container; no Raspberry Pi has
-  booted it yet.
-- Date: 2026-12-01
+- Status: proposed. Tested in a container, in a VM with simulated radios
+  and on real Raspberry Pi 4s since 2 December 2026. A phone set up Wi-Fi
+  through the box's network on 2 December. After the fixes of 9 December
+  the box's network came up at every start, but no phone has joined it
+  since those fixes.
+- Date: 2026-12-01, amended 2026-12-09
 - Decided by: Fredrik on 1 December 2026. He wants to hand out flashed
   Sourceful Energy Gateways (Raspberry Pi 4) that anyone can set up alone,
   by cable first, with Wi-Fi as the fallback, with no open SSH, and with
   an assistant able to take over early.
+- Goal (Fredrik, 9 December 2026): the box arrives with FTW and its claim
+  code on the card. It links to FTW Cloud by itself, and its owner claims
+  it from ChatGPT or Claude with the label's QR code or code. It must be
+  very, very stable: after a power cut, a lost router or a stuck Wi-Fi
+  chip it always finds its way back by itself, and nobody ever logs in to
+  fix it. He kept the box's own Wi-Fi network rather than make the image
+  cable only.
 - Amends: [ADR 0007](0007-self-updating-binary.md) decisions 6 and 10 for
   this image. Builds on [ADR 0011](0011-agent-led-setup.md).
+  [ADR 0014](0014-claim-a-box-through-ftw-cloud.md) amends decisions 7
+  and 8.
 
 ## Context
 
@@ -30,8 +42,8 @@ neighbour.
    it used.
 3. **The box's own Wi-Fi network is the fallback.** `FTW-<id>`, WPA2, with
    a password unique to the box and printed on its label as a QR code. It
-   opens when the box has no network (90 seconds after boot, 3 minutes
-   after a loss) and while FTW is still new, so an owner whose phone cannot
+   opens when the box has no network (about a minute after power on, 3
+   minutes after a loss) and while FTW is still new, so an owner whose phone cannot
    resolve `ftw.local` can read the cable address there. A page lists the
    networks the box saw; the box joins the one chosen and closes its own.
    A refused password reopens it with the reason. It closes once the home
@@ -57,9 +69,29 @@ neighbour.
 7. **No Cloud before consent.** The box tells FTW Cloud nothing, not even
    its address, until the owner links it. Finding the box stays local:
    `ftw.local`, the label's network, or the router's list of devices.
+   *Amended by ADR 0014:* a box with a claim code links to FTW Cloud
+   before its claim, and tells it only that it waits and 24 bits of a hash
+   of its code.
 8. **The assistant starts on the box page.** The first-run choice between
    the wizard and an assistant is ADR 0011's; the box adds only the way to
-   reach that page.
+   reach that page. *Amended by ADR 0014:* the owner claims the box from
+   the assistant, from anywhere; the box's page stays complete for those
+   who would rather click.
+9. **The box heals itself.** `ftw-box-net` does not take NetworkManager's
+   word that the box's network is on the air. With no other way in, the
+   first network of each start goes up on a Wi-Fi chip that just got new
+   power, and when no phone joins for three minutes it gives the chip new
+   power again, by unbinding and binding the SDIO host (`*.mmcnr`); never
+   a host with a memory card. It never starts the network during a Wi-Fi
+   scan, which stalled the chip until a power cut. The image starts with
+   the radio switched on, since Raspberry Pi OS ships it off. The Pi's
+   hardware watchdog restarts a box that hangs.
+10. **The card is the last way in.** The box writes how each start went to
+    its boot partition (`ftw-box-log.txt`, `ftw-box-starts.txt`), so
+    whoever holds the card can read it on any computer. An empty
+    `ftw-reset.txt` there turns the house password off and starts the
+    claim over. FTW never updates itself (Fredrik, 9 December 2026); the
+    owner chooses when.
 
 ## Not decided here
 
