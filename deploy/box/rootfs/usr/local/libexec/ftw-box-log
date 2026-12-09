@@ -68,8 +68,11 @@ mv -f "$starts.tmp" "$starts"
   dmesg 2>&1 | grep -i -E 'voltage|brcmf|wlan0|ieee80211|cfg80211|mmc|ext4|oom|out of memory|watchdog|error|fail' | tail -120
   echo "== ftw"
   journalctl -b --no-pager -o short-monotonic -u ftw -u ftw-box-reset 2>&1 | tail -200
-  echo "== ftw-box-net and NetworkManager"
-  journalctl -b --no-pager -o short-monotonic -u ftw-box-net -u ftw-box-wifi-reset -u NetworkManager -u ftw-box-firewall 2>&1 | tail -400
+  echo "== ftw-box-net, NetworkManager and wpa_supplicant"
+  # dnsmasq runs under NetworkManager and logs each phone's address request;
+  # wpa_supplicant logs the join before it (AP-STA-CONNECTED), so a phone
+  # that tries and fails still leaves a line.
+  journalctl -b --no-pager -o short-monotonic -u ftw-box-net -u ftw-box-wifi-reset -u NetworkManager -u wpa_supplicant -u ftw-box-firewall 2>&1 | tail -400
 } > "$out.tmp" 2>&1
 mv -f "$out.tmp" "$out"
 # A power cut may come any second: get the file onto the card now.
