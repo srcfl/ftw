@@ -9,13 +9,15 @@ partition is mounted (macOS mounts it at /Volumes/bootfs):
 
     uv run deploy/box/provision.py
 
-It writes ftw-box.json to the boot partition: the box's name and the
-password of the Wi-Fi network the box opens for setup. It sets the Wi-Fi
-country, and it writes a label to print (HTML with two QR codes) and a line
-in a register beside it. The register holds the passwords: keep it private.
+It writes ftw-box.json to the boot partition: the box's name, the password
+of the Wi-Fi network the box opens for setup, and the claim code its owner
+types when an assistant asks for it (ADR 0014). It sets the Wi-Fi country,
+and it writes a label to print (HTML with two QR codes) and a line in a
+register beside it. The register holds the passwords and codes: keep it
+private.
 
-To give a reflashed card the name and password on its old label, pass
---id and --password.
+To give a reflashed card the name, password and code on its old label, pass
+--id, --password and --claim.
 """
 
 from __future__ import annotations
@@ -35,22 +37,29 @@ import segno
 
 ID_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"  # no 0/O, 1/I/L
 PASSWORD_ALPHABET = "23456789abcdefghjkmnpqrstuvwxyz"
-START_URL = {"sv": "https://ftw.energy/sv/box", "en": "https://ftw.energy/box"}
+# Crockford base32, as go/protocol's box claim code: no I, L, O or U.
+CLAIM_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+REGISTER_FIELDS = ["id", "ssid", "wifi_password", "country", "made_utc", "claim"]
+# The label's first QR code: FTW Cloud's claim page, with the code in the
+# fragment, which no server receives (ADR 0014).
+CLAIM_URL = "https://cloud.ftw.energy/claim#"
 
 TEXTS = {
     "sv": {
         "step1": "Koppla kabeln till routern och sätt i strömmen.",
-        "step2": "Skanna koden och följ stegen.",
-        "nocable": "Ingen kabel? Anslut telefonen till boxens Wi-Fi:",
+        "step2": "Skanna koden och välj din AI-assistent.",
+        "nocable": "Ingen kabel? Anslut telefonen till boxens Wi-Fi",
         "password": "Lösenord",
-        "or": "Eller öppna ftw.energy/sv/box",
+        "claim": "Eller ge din AI-assistent koden",
+        "cloud": "Boxen väntar på dig hos FTW Cloud tills du har kopplat den.",
     },
     "en": {
         "step1": "Plug the cable into your router, then plug in the power.",
-        "step2": "Scan the code and follow the steps.",
-        "nocable": "No cable? Join the box's Wi-Fi with your phone:",
+        "step2": "Scan the code and choose your AI assistant.",
+        "nocable": "No cable? Join the box's Wi-Fi with your phone",
         "password": "Password",
-        "or": "Or open ftw.energy/box",
+        "claim": "Or give your AI assistant the code",
+        "cloud": "The box waits for you at FTW Cloud until you connect it.",
     },
 }
 
@@ -63,6 +72,36 @@ def new_password() -> str:
     # 12 characters from 31: about 59 bits, enough for WPA2.
     chars = "".join(secrets.choice(PASSWORD_ALPHABET) for _ in range(12))
     return "-".join(chars[i : i + 4] for i in range(0, 12, 4))
+
+
+def new_claim() -> str:
+    # Ten characters from 32: fifty bits, as NewBoxClaimCode in go/protocol.
+    return "".join(secrets.choice(CLAIM_ALPHABET) for _ in range(10))
+
+
+def normalize_claim(typed: str) -> str | None:
+    """The code's ten characters, as NormalizeBoxClaimCode reads a typed one."""
+    out = []
+    for c in typed.upper():
+        if c in " -\t":
+            continue
+        c = {"I": "1", "L": "1", "O": "0"}.get(c, c)
+        if c not in CLAIM_ALPHABET:
+            return None
+        out.append(c)
+    return "".join(out) if len(out) == 10 else None
+
+
+def format_claim(code: str) -> str:
+    return f"{code[:5]}-{code[5:]}"
+
+
+def read_register(register: Path) -> list[dict[str, str]]:
+    """Every row, with the claim column even in a register made before it."""
+    if not register.exists():
+        return []
+    with register.open(newline="") as f:
+        return [{k: row.get(k) or "" for k in REGISTER_FIELDS} for row in csv.DictReader(f)]
 
 
 def wifi_qr_text(ssid: str, password: str) -> str:
@@ -96,10 +135,10 @@ def set_country(boot: Path, country: str) -> None:
 
 
 def qr_svg(data: str) -> str:
-    return segno.make(data, error="m").svg_inline(scale=4, border=2, dark="#000", light="#fff")
+    return segno.make(data, error="m").svg_inline(scale=4, border=2, dark="#000", light="#fff", omitsize=True)
 
 
-def label_html(box_id: str, ssid: str, password: str, lang: str) -> str:
+def label_html(box_id: str, ssid: str, password: str, claim: str, lang: str) -> str:
     t = TEXTS[lang]
     e = html.escape
     return f"""<!doctype html>
@@ -107,27 +146,30 @@ def label_html(box_id: str, ssid: str, password: str, lang: str) -> str:
 <style>
 @page {{ size: 90mm 55mm; margin: 0; }}
 * {{ box-sizing: border-box; }}
-body {{ margin: 0; font: 9pt/1.3 -apple-system, "Helvetica Neue", Arial, sans-serif; color: #000; }}
-.label {{ width: 90mm; height: 55mm; padding: 3mm 5mm; display: grid; overflow: hidden;
-  grid-template-columns: 1fr 20mm; grid-template-rows: auto 1fr; column-gap: 4mm; }}
+body {{ margin: 0; font: 8pt/1.25 -apple-system, "Helvetica Neue", Arial, sans-serif; color: #000; }}
+.label {{ width: 90mm; height: 55mm; padding: 3mm 5mm 4mm; display: grid; overflow: hidden;
+  grid-template-columns: 1fr 20mm; grid-template-rows: auto auto 1fr; column-gap: 4mm; }}
 .label + .label {{ break-before: page; }}
-h1 {{ margin: 0; font-size: 14pt; letter-spacing: .02em; }}
-ol {{ margin: 1.5mm 0 0; padding-left: 4mm; }}
+h1 {{ margin: 0; font-size: 13pt; letter-spacing: .02em; }}
+ol {{ margin: 1mm 0 0; padding-left: 4mm; }}
+.claim {{ grid-column: 1 / 3; margin-top: 1mm; }}
+.claim code {{ font-size: 11pt; letter-spacing: .04em; }}
 .qr svg {{ width: 20mm; height: 20mm; display: block; }}
-.wifi {{ grid-column: 1 / 3; display: grid; grid-template-columns: 1fr 20mm; column-gap: 4mm;
-  border-top: .3mm solid #000; margin-top: 1.5mm; padding-top: 1.5mm; align-items: end; }}
-code {{ font: 600 10pt/1.2 ui-monospace, Menlo, monospace; }}
+.wifi {{ grid-column: 1 / 3; display: grid; grid-template-columns: 1fr 17mm; column-gap: 4mm;
+  border-top: .3mm solid #000; margin-top: 1mm; padding-top: 1mm; align-items: end; }}
+.wifi .qr svg {{ width: 17mm; height: 17mm; }}
+code {{ font: 600 9pt/1.2 ui-monospace, Menlo, monospace; }}
 small {{ font-size: 7pt; }}
 </style></head><body>
 <section class="label">
   <div>
     <h1>{e(ssid)}</h1>
     <ol><li>{e(t["step1"])}</li><li>{e(t["step2"])}</li></ol>
-    <small>{e(t["or"])}</small>
   </div>
-  <div class="qr">{qr_svg(START_URL[lang])}</div>
+  <div class="qr">{qr_svg(CLAIM_URL + claim)}</div>
+  <div class="claim">{e(t["claim"])} <code>{e(format_claim(claim))}</code><br><small>{e(t["cloud"])}</small></div>
   <div class="wifi">
-    <div>{e(t["nocable"])}<br><code>{e(ssid)}</code><br>{e(t["password"])}: <code>{e(password)}</code></div>
+    <div>{e(t["nocable"])} <code>{e(ssid)}</code><br>{e(t["password"])}: <code>{e(password)}</code></div>
     <div class="qr">{qr_svg(wifi_qr_text(ssid, password))}</div>
   </div>
 </section>
@@ -140,6 +182,7 @@ def main() -> None:
     ap.add_argument("--boot", type=Path, help="the card's mounted boot partition (default: /Volumes/bootfs)")
     ap.add_argument("--id", help="keep this box name (4 to 8 capital letters or digits)")
     ap.add_argument("--password", help="keep this Wi-Fi password (8 to 63 printable ASCII characters)")
+    ap.add_argument("--claim", help="keep this claim code (ten characters, as on the old label)")
     ap.add_argument("--country", default="SE", help="Wi-Fi country, two letters (default: SE)")
     ap.add_argument("--lang", choices=sorted(TEXTS), default="sv", help="language of the label (default: sv)")
     ap.add_argument("--register", type=Path, default=Path.home() / "ftw-boxes",
@@ -151,11 +194,9 @@ def main() -> None:
         sys.exit("No boot partition found. Insert the flashed card or pass --boot.")
     check_card(boot)
 
-    taken = set()
     register = args.register / "boxes.csv"
-    if register.exists():
-        with register.open(newline="") as f:
-            taken = {row["id"] for row in csv.DictReader(f)}
+    rows = read_register(register)
+    taken = {row["id"] for row in rows}
     box_id = (args.id or new_id()).upper()
     while not args.id and (box_id in taken or (args.register / f"FTW-{box_id}.html").exists()):
         box_id = new_id()
@@ -167,28 +208,36 @@ def main() -> None:
     country = args.country.upper()
     if not re.fullmatch(r"[A-Z]{2}", country):
         sys.exit("--country must be two letters, such as SE.")
+    claim = normalize_claim(args.claim) if args.claim else new_claim()
+    if claim is None:
+        sys.exit("--claim must be ten characters from the label, such as 7KQ2M-X9TBC.")
     ssid = f"FTW-{box_id}"
 
     (boot / "ftw-box.json").write_text(
-        json.dumps({"id": box_id, "wifi_password": password, "country": country}, indent=2) + "\n"
+        json.dumps({"id": box_id, "wifi_password": password, "country": country, "claim": claim},
+                   indent=2) + "\n"
     )
     set_country(boot, country)
 
     args.register.mkdir(parents=True, exist_ok=True)
     os.chmod(args.register, 0o700)
     label = args.register / f"{ssid}.html"
-    label.write_text(label_html(box_id, ssid, password, args.lang))
-    new = not register.exists()
-    with register.open("a", newline="") as f:
-        w = csv.writer(f)
-        if new:
-            w.writerow(["id", "ssid", "wifi_password", "country", "made_utc"])
-        w.writerow([box_id, ssid, password, country,
-                    datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")])
-    os.chmod(register, 0o600)
+    label.write_text(label_html(box_id, ssid, password, claim, args.lang))
+    rows.append({"id": box_id, "ssid": ssid, "wifi_password": password, "country": country,
+                 "made_utc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                 "claim": claim})
+    # Written whole, so a register from before the claim column gains it.
+    tmp = register.with_suffix(".csv.tmp")
+    with tmp.open("w", newline="") as f:
+        os.chmod(tmp, 0o600)
+        w = csv.DictWriter(f, fieldnames=REGISTER_FIELDS)
+        w.writeheader()
+        w.writerows(rows)
+    tmp.replace(register)
 
     print(f"{ssid} is ready.")
     print(f"  Wi-Fi password: {password}")
+    print(f"  Claim code:     {format_claim(claim)}")
     print(f"  Label to print: {label}")
     print(f"  Register:       {register}")
 
