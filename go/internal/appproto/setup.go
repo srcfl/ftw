@@ -85,6 +85,9 @@ func (h *Handler) onSetupCall(env Envelope) error {
 			// A Core change gets a row of its own that names it, refused
 			// or not.
 			h.cfg.Audit.Append(h.auditRow(env.By, env.T, h.coreFixTarget(call.CoreFix), result))
+		} else if call.PhoneLink && h.cfg.Audit != nil {
+			// So does a phone link: it can add an owner.
+			h.cfg.Audit.Append(h.auditRow(env.By, env.T, "phone_link", result))
 		} else {
 			h.audit(env.By, env.T, "", result)
 		}

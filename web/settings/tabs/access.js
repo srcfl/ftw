@@ -35,7 +35,7 @@
     "ftw.logs.read": "Read the box's logs, with names and secrets taken out",
     "ftw.config.read": "Read the settings, with names and secrets taken out",
     "ftw.diag.run": "Read full technical diagnostics, source and logs; backups stay on the box",
-    "ftw.setup.write": "Set up and change settings, try driver and FTW fixes on this box, and send tested fixes or reports to FTW. Each save, restart, trial, keep and send waits for your yes in the chat",
+    "ftw.setup.write": "Set up and change settings, try driver and FTW fixes on this box, send tested fixes or reports to FTW, and give you a link that adds this box's first phone, which can control it. Each save, restart, trial, keep and send waits for your yes in the chat",
     "ftw.dispatch.hold": "Act at once, for a few minutes at a time, within these limits",
     "ftw.goals.request": "Ask for lasting changes, each waiting for your yes here",
   };
