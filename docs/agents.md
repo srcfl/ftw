@@ -78,7 +78,7 @@ these:
 | `ftw.logs.read` | Read a log excerpt that the box redacts before it leaves |
 | `ftw.config.read` | Read the configuration, redacted on the box |
 | `ftw.diag.run` | Read full technical diagnostics and exports; backups can contain saved credentials |
-| `ftw.setup.write` | Read and edit full setup drafts, save the exact confirmed draft and restart to apply it after confirmation |
+| `ftw.setup.write` | Read and edit full setup drafts, save the exact confirmed draft and restart to apply it after confirmation. The same right covers trying driver and Core fixes on the box and sending tested fixes or reports to FTW, each after the user's yes in the chat |
 | `ftw.dispatch.hold` | Hold a charger for a capped time; the hold ends unless renewed |
 | `ftw.goals.request` | Ask for a durable change, which waits for an owner |
 | `ftw.update.request` | Reserved: no op uses it yet |
@@ -88,7 +88,10 @@ The roles `agent` and `support` carry at most `ftw.live.read`,
 `ftw.logs.read`, `ftw.config.read`, `ftw.diag.run`, `ftw.setup.write`, `ftw.dispatch.hold` and
 `ftw.goals.request`. A grant names a subset. Agents read by default; an owner
 ticks control to add `ftw.dispatch.hold` or `ftw.goals.request`. Setup has its
-own choice, off by default. Control alone never adds setup access.
+own choice. It starts ticked when an assistant's request asks for it, which
+means the owner chose "Set up and configure" on FTW Cloud's page, and off in
+an invitation or a support request (Fredrik, 9 December 2026). Control alone
+never adds setup access.
 
 ## What an agent may send
 
