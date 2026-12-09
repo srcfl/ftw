@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"math"
@@ -202,6 +203,15 @@ func Hardware(ctx context.Context, input HardwareInput, read func(context.Contex
 	for attempts := 0; ; attempts++ {
 		var frame hardwareFrame
 		if err := readHardwareFrame(scanner, &frame); err != nil {
+			// Say how the worker ended, so a log can tell a crash or the
+			// memory limit from a timeout.
+			if ctx.Err() != nil {
+				return HardwareResult{}, ctx.Err()
+			}
+			_ = cmd.Wait()
+			if state := cmd.ProcessState; state != nil {
+				return HardwareResult{}, fmt.Errorf("%w: worker %s", err, state)
+			}
 			return HardwareResult{}, err
 		}
 		if frame.Result != nil && frame.Read == nil {

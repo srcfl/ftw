@@ -490,7 +490,13 @@ func (s *Server) runLabTest(r *http.Request, id, source string, target config.Dr
 		return problem("read_timeout")
 	}
 	if err != nil {
-		return nil, &labError{http.StatusBadGateway, labFailed, "FTW's Lua test worker did not finish. The draft may use too much memory or time."}
+		// The reply stays general; the box's log keeps the cause, so the
+		// owner and an assistant with diagnostics can see why.
+		slog.Warn("driver test worker failed", "device", target.Name, "draft", id, "err", err)
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, &labError{http.StatusGatewayTimeout, labFailed, fmt.Sprintf("FTW's Lua test did not finish within %d seconds. Try once more; if it happens again, the draft may loop or the device may answer slowly. The box's log names the cause.", int(driverlab.HardwareTimeout/time.Second))}
+		}
+		return nil, &labError{http.StatusBadGateway, labFailed, "FTW's Lua test worker stopped before it gave a result. Try once more; if it happens again, the draft may use too much memory. The box's log names the cause."}
 	}
 	secrets := s.labSecretValues(target)
 	view.DeviceReads, view.ObservedMS = result.Reads, result.LastReadMS

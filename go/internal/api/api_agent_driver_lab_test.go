@@ -432,3 +432,31 @@ func (m labModbus) WriteMulti(uint16, []uint16) error {
 	return errors.New("refused")
 }
 func (m labModbus) Close() error { return nil }
+
+func TestDriverLabWorkerFailureSaysWhatHappened(t *testing.T) {
+	s, cfg := setupTestServer(t)
+	cfg.Drivers = []config.Driver{{Name: "garage", MQTT: &config.MQTTConfig{Host: "core-mosquitto", Port: 1883},
+		Config: map[string]any{"state_topic": "ftw/garage/state"}}}
+	s.deps.DriverMQTTFactory = func(string, *config.MQTTConfig) (drivers.MQTTCap, error) {
+		return &labTestBroker{samples: []drivers.MQTTMessage{{Topic: "ftw/garage/state", Payload: "{}"}}}, nil
+	}
+	s.driverLab.supported = true
+	d := labStage(t, s, "a", "-- mqtt draft\n")
+	test := labRequest{Action: "test", ID: d.ID, SHA256: d.SHA256, Device: "garage", Topic: "ftw/garage/state", Confirmed: true}
+	for _, c := range []struct {
+		err    error
+		status int
+		says   string
+	}{
+		{context.DeadlineExceeded, http.StatusGatewayTimeout, "did not finish within"},
+		{errors.New("hardware test ended without a complete result: worker signal: killed"), http.StatusBadGateway, "stopped before it gave a result"},
+	} {
+		s.driverLab.hardware = func(context.Context, driverlab.HardwareInput, func(context.Context, driverlab.DeviceRead) driverlab.DeviceAnswer) (driverlab.HardwareResult, error) {
+			return driverlab.HardwareResult{}, c.err
+		}
+		w, reply := labAgentCall(t, s, "a", test)
+		if w.Code != c.status || reply.Code != labFailed || !strings.Contains(w.Body.String(), c.says) || !strings.Contains(w.Body.String(), "Try once more") {
+			t.Fatalf("%v: %d %s", c.err, w.Code, w.Body)
+		}
+	}
+}
