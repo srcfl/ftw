@@ -48,11 +48,14 @@ way for FTW Cloud to find the box from it.
 1. **Each box has a claim code.** Ten characters of Crockford base32 (50
    bits), shown as `XXXXX-XXXXX`. For the box image, `provision.py` makes it
    and writes it to `ftw-box.json`, the register and the label, beside the
-   Wi-Fi password. A self-installed box makes one at its first start;
+   Wi-Fi password. The label's QR code holds
+   `https://cloud.ftw.energy/claim#<code>`; the part after `#` never
+   reaches a server. A self-installed box makes one at its first start;
    `install.sh` prints it, and the welcome page shows it. The code works
    until the box has an owner: a saved agent, a house password or a paired
-   phone. The box stores it as it stores a pairing code, and never sends
-   it.
+   phone. Once the box has had an owner it stays owned until a reset, even
+   if the password is later removed. The box stores the code as it stores a
+   pairing code, and sends only the lookup below.
 
 2. **An unclaimed box links for the claim only.** At its first start with a
    network, a box with a claim code and no owner links to FTW Cloud. Its
@@ -63,9 +66,13 @@ way for FTW Cloud to find the box from it.
    label says this in one line. `install.sh` asks before it turns it on,
    with yes as the default, and the welcome page can turn it off.
 
-3. **The owner types the code in FTW Cloud.** After "How will you use …
-   with FTW?", FTW Cloud's page asks: "New box? Type the code on its
-   label." The add page that `box_add` links to asks the same. FTW Cloud
+3. **The owner scans the label or types the code in FTW Cloud.** The QR
+   code opens FTW Cloud's claim page, which keeps the code for 15 minutes
+   and says whether a box with that code is waiting. The owner then picks
+   ChatGPT or Claude and gives one Allow, typing nothing (Fredrik,
+   9 December 2026). Without the QR code, after "How will you use … with
+   FTW?", FTW Cloud's page asks: "New box? Type the code on its label." The
+   add page that `box_add` links to asks the same. FTW Cloud
    finds the boxes whose `lookup` matches and opens the Noise session it
    opens for an invitation. Its first message carries
    `ftw.box.claim.v1\0` and CBOR `{code, offer}`. The box checks the code
@@ -74,9 +81,10 @@ way for FTW Cloud to find the box from it.
    without the claim entry. The scopes are the reads, plus setup when the
    owner chose "Set up and configure". A claim never grants control.
 
-4. **Wrong codes lock the claim for a while.** The box counts wrong codes.
-   After five it refuses claims for an hour and says so on its welcome
-   page. FTW Cloud applies its invitation limits per address and overall.
+4. **Wrong codes lock the claim for a while.** The box counts wrong codes
+   that come with a valid offer signed by FTW Cloud, so a stranger without
+   one cannot lock the owner out. After five within an hour it refuses
+   claims for an hour and says so on its welcome page. FTW Cloud applies its invitation limits per address and overall.
    A guess reaches only a box whose `lookup` matches, so a random guess
    rarely reaches a box at all.
 
@@ -88,16 +96,20 @@ way for FTW Cloud to find the box from it.
    assistant or on the box's page.
 
 6. **Starting over takes the box.** An owner who lost access resets the
-   claim on the box's page (signed in, if a password is set) or with
-   `ftw claim reset`. That removes every agent and makes a new claim code,
-   shown on the page. Reflashing a card from the image restores the label's
-   code, as it restores the Wi-Fi password.
+   claim on the box's page or with `ftw claim reset` on the box. On the
+   page, the owner proves it with the house password, or with the box's
+   current code when no password is set. That removes every agent and
+   always makes a new claim code, shown on the page and by `ftw claim`; the
+   label's code stops working. Reflashing a card from the image restores
+   the label's code, as it restores the Wi-Fi password.
 
 ## What FTW Cloud learns before the claim
 
 The home id, the box's address, when traffic goes, that the box waits for
 its owner, and 24 bits of the code's hash. This is less than a linked box
-sends today and nothing about the home's energy.
+sends today and nothing about the home's energy. When the owner scans or
+types the code, FTW Cloud sees the whole code in transit to the box. It does
+not store it, and a claimed code is spent: a reset draws a new one.
 
 ## Security
 
@@ -106,12 +118,16 @@ sends today and nothing about the home's energy.
   can claim the box. The owner sees which assistant has the box, and step 6
   undoes a stranger's claim.
 - Someone inside FTW Cloud knows 24 bits of a waiting box's code. The other
-  26 bits can only be guessed against the box, which counts wrong codes.
+  26 bits can only be guessed against the box, which counts wrong codes. FTW
+  Cloud sees a code whole only when its owner uses it, and then the box has
+  an owner.
 - A claim gives reads and setup, never control. Core validates every saved
   setting and every command, as for any agent.
 - The box's own page stays open on the home network until the owner sets a
-  password, as a new box's page is today. Routes that widen access still
-  refuse until a password is set; the claim does not use them.
+  password, as a new box's page is today. On a box with an owner but no
+  password, every action on the page that widens access (a reset, turning
+  the link on, the first house password) needs the box's current code or
+  the box itself, so a guest on the Wi-Fi cannot take a claimed box.
 
 ## What changes
 
@@ -124,16 +140,20 @@ sends today and nothing about the home's energy.
   label's code; the "Open my box" link removed.
 - **Box image:** `provision.py` writes the code to `ftw-box.json`, the
   register and the label.
-- **Contract:** the message tag and the roster field go in
-  `contract/registry.yaml`, then into both clients' copies.
+- **Contract:** the message tag and the roster field are protocol shapes
+  in `go/protocol`, with golden vectors that FTW Cloud tests against. They
+  are not registry names, as [protocol-cloud.md](../protocol-cloud.md)
+  says of signing tags and field names.
 - **Docs:** [protocol-cloud.md](../protocol-cloud.md),
   [agents.md](../agents.md), the box guide and the website's box page.
 
 ## Evidence before release
 
 - The simulation: a new box from the image, claimed by ChatGPT and by
-  Claude without opening the box's page, then set up; a second box added
-  with `box_add`; a wrong code five times; `ftw claim reset`.
+  Claude without opening the box's page, then set up; the same from the
+  label's QR code; a second box added with `box_add`; a wrong code five
+  times; `ftw claim reset`; a guest on the home network trying to reset a
+  claimed box.
 - Tests for the code's store, the lookup, constant-time checks, the count,
   an offer for another home, a box that already has an owner, and a claim
   that never grants control.
