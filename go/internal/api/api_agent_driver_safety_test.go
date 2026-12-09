@@ -1,15 +1,22 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/srcfl/ftw/go/internal/config"
+	"github.com/srcfl/ftw/go/internal/driverlab"
 	"github.com/srcfl/ftw/go/internal/drivers"
+	"github.com/srcfl/ftw/go/internal/telemetry"
 )
 
 func readOnlyDriver(source string) string {
@@ -320,10 +327,29 @@ func TestHTTPTestURLsUseTheConfiguredPort(t *testing.T) {
 			t.Errorf("%s: accepted", denied)
 		}
 	}
-	// A configuration without a port keeps the host's grant as it was.
+	// A host without a port means the scheme's own port, or the one the
+	// driver documents, never any port.
 	target.Config = map[string]any{"host": "192.168.1.20"}
-	if _, err := approvedTrialURLs(target, []string{"http://192.168.1.20:8443/power"}); err != nil {
+	for _, allowed := range []string{"http://192.168.1.20/power", "http://192.168.1.20:80/power", "https://192.168.1.20/power"} {
+		if _, err := approvedTrialURLs(target, []string{allowed}); err != nil {
+			t.Errorf("%s: %v", allowed, err)
+		}
+	}
+	for _, denied := range []string{"http://192.168.1.20:8443/power", "http://192.168.1.20:22/", "https://192.168.1.20:80/"} {
+		if _, err := approvedTrialURLs(target, []string{denied}); err == nil {
+			t.Errorf("%s: accepted without a configured port", denied)
+		}
+	}
+	lua := filepath.Join(t.TempDir(), "box.lua")
+	if err := os.WriteFile(lua, []byte("DRIVER = {\n  id = \"box\",\n  connection_defaults = { port = 8443 },\n}\n"), 0o644); err != nil {
 		t.Fatal(err)
+	}
+	target.Lua = lua
+	if _, err := approvedTrialURLs(target, []string{"https://192.168.1.20:8443/power"}); err != nil {
+		t.Fatal("the driver's documented port was refused:", err)
+	}
+	if _, err := approvedTrialURLs(target, []string{"http://192.168.1.20:8080/power"}); err == nil {
+		t.Fatal("an undocumented port was accepted")
 	}
 }
 
@@ -337,5 +363,223 @@ func TestASavedDriverMayNotShadowAnotherFile(t *testing.T) {
 	w, reply := labAgentCall(t, s, "a", labRequest{Action: "save", ID: d.ID, SHA256: d.SHA256, Confirmed: true})
 	if w.Code != 409 || reply.Code != labInvalid || fileExists(filepath.Join(user, "meter_x.lua")) {
 		t.Fatal(w.Body)
+	}
+}
+
+func shortDraftRetry(t *testing.T) {
+	previous := draftRetry
+	draftRetry = 20 * time.Millisecond
+	t.Cleanup(func() { draftRetry = previous })
+}
+
+// waitGone waits for a retry to remove path, then for that retry to finish.
+func waitGone(t *testing.T, s *Server, path string) {
+	t.Helper()
+	for stop := time.Now().Add(3 * time.Second); time.Now().Before(stop); time.Sleep(10 * time.Millisecond) {
+		if !fileExists(path) {
+			s.driverUpdateMu.Lock()
+			s.driverUpdateMu.Unlock()
+			return
+		}
+	}
+	t.Fatalf("%s is still there", path)
+}
+
+func armed(s *Server, filename string) bool {
+	s.drafts.mu.Lock()
+	defer s.drafts.mu.Unlock()
+	_, ok := s.drafts.timers[filename]
+	return ok
+}
+
+// A revert that fails marks the trial ended, so it cannot be replaced or run
+// on after a restart, and tries again until the file is back.
+func TestAFailedRevertEndsTheTrialAndTriesAgain(t *testing.T) {
+	shortDraftRetry(t)
+	s, _, _, _ := loopServer(t)
+	d := labStage(t, s, "assistant-a", loopDriver("1.0.1", "fix", true))
+	if w, _ := labAgentCall(t, s, "assistant-a", labRequest{Action: "trial", ID: d.ID, SHA256: d.SHA256, Device: "demo-1", Confirmed: true}); w.Code != 200 {
+		t.Fatal(w.Body)
+	}
+	live, _, record := s.draftPaths("demo.lua")
+	// A full folder in the draft's place cannot be removed, also as root.
+	if err := os.Remove(live); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(live, "blocker"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	w, reply := labAgentCall(t, s, "assistant-a", labRequest{Action: "revert", Device: "demo-1"})
+	if w.Code != 502 || !strings.Contains(reply.Error, "tries again every minute") {
+		t.Fatal(w.Body)
+	}
+	running, ok := readDraftRecord(record)
+	if !ok || running.ExpiresAtMS > time.Now().UnixMilli() {
+		t.Fatalf("the record does not say the trial ended: %+v", running)
+	}
+	other := labStage(t, s, "assistant-a", loopDriver("1.0.2", "other", true))
+	if w, reply := labAgentCall(t, s, "assistant-a", labRequest{Action: "trial", ID: other.ID, SHA256: other.SHA256, Device: "demo-1", Confirmed: true}); w.Code != 409 || reply.Code != labBusy {
+		t.Fatal("an ended trial was replaced:", w.Body.String())
+	}
+	if err := os.RemoveAll(live); err != nil {
+		t.Fatal(err)
+	}
+	waitGone(t, s, record)
+}
+
+// The owner's Revert now retries the same way.
+func TestTheOwnersFailedRevertTriesAgain(t *testing.T) {
+	shortDraftRetry(t)
+	srv, _, _, _ := draftServer(t)
+	if code, body := postDraft(t, srv, "demo", `{"lua":`+quote(draftLua)+`,"minutes":5}`); code != 200 {
+		t.Fatal(code, body)
+	}
+	live, _, record := srv.draftPaths("demo.lua")
+	if err := os.Remove(live); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(live, "blocker"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodPost, "/api/drivers/demo/draft/revert", nil)
+	rr := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rr, r)
+	if rr.Code != 502 || !fileExists(record) || !armed(srv, "demo.lua") {
+		t.Fatal(rr.Code, rr.Body.String())
+	}
+	if err := os.RemoveAll(live); err != nil {
+		t.Fatal(err)
+	}
+	waitGone(t, srv, record)
+}
+
+// When the saved copy of the owner's own file is gone, removing the live
+// file would lose their driver for good. The trial stays for the owner.
+func TestALostOriginalLeavesTheTrialForTheOwner(t *testing.T) {
+	shortDraftRetry(t)
+	s, _, _, _ := draftServer(t)
+	live, original, record := s.draftPaths("demo.lua")
+	writeDraftRecord(t, s, draftRecord{Filename: "demo.lua", HadOriginal: true, ExpiresAtMS: time.Now().Add(time.Minute).UnixMilli()})
+	if err := os.WriteFile(live, []byte(draftLua), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := s.endDraft(context.Background(), "demo.lua")
+	if !errors.Is(err, errDraftNeedsOwner) || !strings.Contains(err.Error(), "your own demo.lua is missing") {
+		t.Fatal(err)
+	}
+	if raw, readErr := os.ReadFile(live); readErr != nil || string(raw) != draftLua || !fileExists(record) || fileExists(original) {
+		t.Fatal("the live file or the record went", readErr)
+	}
+	if armed(s, "demo.lua") {
+		t.Fatal("a draft only the owner can settle was retried")
+	}
+}
+
+// Start-up undoes a draft by its record's name, so a record that cannot be
+// read still puts a saved original back. Without one, the draft waits for
+// the owner. A revert that fails at start tries again.
+func TestStartUpUndoesDraftsWithBrokenRecordsAndRetries(t *testing.T) {
+	shortDraftRetry(t)
+	s, _, _, _ := draftServer(t)
+	live, original, record := s.draftPaths("demo.lua")
+	if err := os.MkdirAll(s.draftDir(), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	write := func(path, text string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(live, draftLua)
+	write(original, "-- operator override\n")
+	write(record, "{broken")
+	s.RevertDraftsOnStart()
+	if raw, err := os.ReadFile(live); err != nil || string(raw) != "-- operator override\n" || fileExists(record) || fileExists(original) {
+		t.Fatal("a broken record kept the draft", err)
+	}
+
+	write(live, draftLua)
+	write(record, "{broken")
+	s.RevertDraftsOnStart()
+	if raw, _ := os.ReadFile(live); string(raw) != draftLua || !fileExists(record) || armed(s, "demo.lua") {
+		t.Fatal("a broken record without a saved copy was not left for the owner")
+	}
+	if err := os.Remove(record); err != nil {
+		t.Fatal(err)
+	}
+
+	writeDraftRecord(t, s, draftRecord{Filename: "demo.lua", HadOriginal: true})
+	write(original, "-- operator override\n")
+	if err := os.Remove(live); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(live, "blocker"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	s.RevertDraftsOnStart()
+	if !fileExists(record) || !armed(s, "demo.lua") {
+		t.Fatal("a failed start-up revert was not retried")
+	}
+	if err := os.RemoveAll(live); err != nil {
+		t.Fatal(err)
+	}
+	waitGone(t, s, record)
+	if raw, err := os.ReadFile(live); err != nil || string(raw) != "-- operator override\n" {
+		t.Fatal("the retry did not put the override back", err)
+	}
+}
+
+// Records and saved originals are written whole or not at all.
+func TestDraftRecordsAreWrittenInOneStep(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "demo.lua.json")
+	for _, expires := range []int64{1, 2} {
+		if err := writeDraftRecordFile(path, draftRecord{Filename: "demo.lua", ExpiresAtMS: expires}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entries, _ := os.ReadDir(dir)
+	running, ok := readDraftRecord(path)
+	if len(entries) != 1 || !ok || running.ExpiresAtMS != 2 {
+		t.Fatal(entries, running)
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatal("record mode", info.Mode(), err)
+	}
+}
+
+// Secrets nested in maps and lists are masked, and so is the start of one a
+// cut split.
+func TestNestedSecretsAndCutLinesAreMasked(t *testing.T) {
+	s, _, _, cfg := loopServer(t)
+	target := cfg.Drivers[0]
+	target.Config = map[string]any{
+		"auth":     map[string]any{"password": "nested-pass-1"},
+		"accounts": []any{map[string]any{"token": "list-token-22"}},
+		"api_keys": []any{"key-in-list-333"},
+		"label":    "garage",
+	}
+	secrets := s.labSecretValues(target)
+	for _, want := range []string{"nested-pass-1", "list-token-22", "key-in-list-333"} {
+		if !slices.Contains(secrets, want) {
+			t.Errorf("%s is not masked: %v", want, secrets)
+		}
+	}
+	if slices.Contains(secrets, "garage") {
+		t.Fatal("a plain value counted as secret")
+	}
+	cut := driverlab.Clip(strings.Repeat("x", driverlab.MaxLogBytes-5)+"nested-pass-1", driverlab.MaxLogBytes)
+	if got := maskLabCut(cut, driverlab.MaxLogBytes, secrets); strings.Contains(got, "nest") || !strings.HasSuffix(got, "***") {
+		t.Fatalf("the start of a cut secret survived: %q", got)
+	}
+	if got := maskLabCut("short line ends in n", driverlab.MaxLogBytes, secrets); got != "short line ends in n" {
+		t.Fatalf("an uncut line lost its end: %q", got)
+	}
+	// The trial's own lines are masked before they are cut.
+	s.deps.LogRing.Append(telemetry.LogEntry{TS: time.Now(), Level: "INFO", Driver: "demo-1", Msg: strings.Repeat("y", 195) + "nested-pass-1"})
+	lines, _ := s.labDriverLogs("demo-1", time.Now().Add(-time.Minute), secrets)
+	if len(lines) != 1 || strings.Contains(lines[0].Message, "nest") {
+		t.Fatalf("trial log: %+v", lines)
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/srcfl/ftw/go/internal/config"
 	"github.com/srcfl/ftw/go/internal/driverlab"
@@ -177,8 +178,13 @@ func (s *Server) labDeclaredSecrets(target config.Driver) []string {
 
 // labSecretValues lists the device's secret config values as its VM may
 // hold them: keys its driver, or the driver from before a trial, declares
-// secret, keys whose names say credential, rotated values FTW stored, and
-// the broker password.
+// secret, keys whose names say credential, at any depth, rotated values FTW
+// stored, and the broker password.
+//
+// Masking stops a value from reaching the assistant by accident. It is not a
+// boundary: a draft runs with the real configuration and can change a value
+// before it logs it, and an assistant with these rights also holds
+// ftw.diag.run, which reads backups that can hold credentials.
 func (s *Server) labSecretValues(target config.Driver) []string {
 	declared := s.labDeclaredSecrets(target)
 	var secrets []string
@@ -192,11 +198,37 @@ func (s *Server) labSecretValues(target config.Driver) []string {
 			secrets = append(secrets, fmt.Sprint(x))
 		}
 	}
+	var walk func(key string, value any, secret bool)
+	walk = func(key string, value any, secret bool) {
+		secret = secret || isDriverSecretKey(key, declared) || isSensitiveKey(key)
+		switch x := value.(type) {
+		case map[string]any:
+			for k, v := range x {
+				walk(k, v, secret)
+			}
+		case map[string]string:
+			for k, v := range x {
+				walk(k, v, secret)
+			}
+		case []any:
+			for _, v := range x {
+				walk(key, v, secret)
+			}
+		case []string:
+			for _, v := range x {
+				walk(key, v, secret)
+			}
+		default:
+			if secret {
+				add(x)
+			}
+		}
+	}
 	for key, value := range target.Config {
+		walk(key, value, false)
 		if !isDriverSecretKey(key, declared) && !isSensitiveKey(key) {
 			continue
 		}
-		add(value)
 		if s.deps.Registry != nil && s.deps.Registry.SecretOverride != nil {
 			if rotated, ok := s.deps.Registry.SecretOverride(target.SecretOwner(), key); ok {
 				add(rotated)
@@ -212,16 +244,41 @@ func (s *Server) labSecretValues(target config.Driver) []string {
 }
 
 // maskLabText removes the device's secret values and what a support file
-// would remove.
+// would remove. Mask before cutting text: a cut secret no longer matches.
 func maskLabText(text string, secrets []string) string {
+	return redactDumpLog(maskSecrets(text, secrets))
+}
+
+func maskSecrets(text string, secrets []string) string {
 	for _, secret := range secrets {
 		text = strings.ReplaceAll(text, secret, "***")
+	}
+	return text
+}
+
+// maskLabCut masks text that something else may already have cut to limit
+// bytes. A secret the cut split leaves its start at the end, so that goes
+// too.
+func maskLabCut(text string, limit int, secrets []string) string {
+	text = maskSecrets(text, secrets)
+	if len(text) >= limit-utf8.UTFMax {
+		for _, secret := range secrets {
+			for k := min(len(secret)-1, len(text)); k > 0; k-- {
+				if strings.HasSuffix(text, secret[:k]) {
+					text = text[:len(text)-k] + "***"
+					break
+				}
+			}
+		}
 	}
 	return redactDumpLog(text)
 }
 
 // labMetric keeps a metric a report may show and that names no secret.
 func labMetric(name string, value float64, unit string, secrets []string) (driverlab.Metric, bool) {
+	if maskSecrets(name, secrets) != name || maskSecrets(unit, secrets) != unit {
+		return driverlab.Metric{}, false
+	}
 	metric, ok := driverlab.ReportMetric(name, value, unit)
 	if !ok || maskLabText(metric.Name, secrets) != metric.Name || maskLabText(metric.Unit, secrets) != metric.Unit {
 		return driverlab.Metric{}, false
@@ -312,7 +369,8 @@ func (s *Server) labStartTrial(w http.ResponseWriter, r *http.Request, d *labDra
 	filename := filepath.Base(target.Lua)
 	live, original, record := s.draftPaths(filename)
 	baseline := target.Lua
-	if fileExists(record) {
+	replacing := fileExists(record)
+	if replacing {
 		running, ok := readDraftRecord(record)
 		if !ok || running.TrialOwner != d.owner || running.TrialTarget != target.Name {
 			writeLabError(w, labError{http.StatusConflict, labBusy, "Another trial or draft runs on this driver. The owner can end it in Settings → Devices."})
@@ -348,9 +406,29 @@ func (s *Server) labStartTrial(w http.ResponseWriter, r *http.Request, d *labDra
 		return
 	}
 	started := time.Now()
+	// A replacement keeps the running trial's deadline, which its span
+	// already counts. A new trial must fit in the file's budget, and its
+	// span is written before it starts, so a crash cannot hide it.
+	var spans []trialSpan
+	if !replacing {
+		spans = s.readTrialSpans(started)
+		if e := trialBudgetRefusal(spans, filename, started, window); e != nil {
+			writeLabError(w, *e)
+			return
+		}
+		spans = append(spans, trialSpan{File: filename, StartMS: started.UnixMilli(), EndMS: started.Add(window).UnixMilli()})
+		if err := s.writeTrialSpans(spans, started); err != nil {
+			slog.Warn("assistant trial budget could not be written", "file", filename, "err", err)
+			writeLabError(w, labError{http.StatusInternalServerError, labFailed, "FTW could not record the trial's time, so it did not start it."})
+			return
+		}
+	}
 	expires, err := s.startDraft(r.Context(), current.ID, filename, d.source, window,
-		&draftTrial{owner: d.owner, device: target.Name, sha: d.SHA256, originalLua: target.Lua})
+		&draftTrial{owner: d.owner, device: target.Name, sha: d.SHA256, originalLua: target.Lua, started: started})
 	if err != nil {
+		if !replacing {
+			s.closeTrialBudget(filename, started.UnixMilli(), time.Now())
+		}
 		failed := err.(*draftError)
 		e := labError{failed.status, labFailed, failed.message}
 		switch failed.code {
@@ -368,6 +446,25 @@ func (s *Server) labStartTrial(w http.ResponseWriter, r *http.Request, d *labDra
 	d.updated = started
 	slog.Info("assistant started a driver trial", "assistant", d.owner, "device", target.Name, "draft", d.ID, "sha256", d.SHA256, "minutes", int(window/time.Minute))
 	writeJSON(w, http.StatusOK, s.labView(d, false))
+}
+
+// trialBudgetRefusal refuses a new trial of window on file that does not fit
+// the file's budget, and says when it would.
+func trialBudgetRefusal(spans []trialSpan, file string, now time.Time, window time.Duration) *labError {
+	left := trialBudget - trialTimeUsed(spans, file, now)
+	if window <= left {
+		return nil
+	}
+	fits := trialFitsAt(spans, file, now, window)
+	wait := int(max(fits.Sub(now).Round(time.Minute), time.Minute) / time.Minute)
+	message := fmt.Sprintf("Assistant trials on this device used their %d hours of the last 24.", int(trialBudget/time.Hour))
+	if left >= time.Minute {
+		message = fmt.Sprintf("Assistant trials on this device have %d minutes left of their %d hours in any 24. Ask for that or less.",
+			int(left/time.Minute), int(trialBudget/time.Hour))
+	}
+	message += fmt.Sprintf(" A %d-minute trial fits again in %d h %02d min, at %s. The owner can try the draft in FTW's driver editor, which has no such limit.",
+		int(window/time.Minute), wait/60, wait%60, fits.UTC().Format("2006-01-02 15:04 UTC"))
+	return &labError{http.StatusTooManyRequests, labTrialBudget, message}
 }
 
 // labKeep makes the trial's exact source the device's local driver. An
@@ -443,8 +540,18 @@ func (s *Server) labEndTrial(w http.ResponseWriter, r *http.Request, device stri
 		writeLabError(w, labError{http.StatusNotFound, labNotFound, "No trial runs on that device."})
 		return
 	}
-	s.drafts.disarm(filename)
-	if err := s.revertDraftAndRestart(r.Context(), filename); err != nil {
+	if err := s.endDraft(r.Context(), filename); err != nil {
+		if fileExists(record) {
+			// The file is not back. FTW tries again every minute unless
+			// only the owner can settle it.
+			slog.Error("driver trial could not be reverted", "device", device, "err", err)
+			message := "FTW could not put the previous driver back yet. The trial has ended, and FTW tries again every minute."
+			if errors.Is(err, errDraftNeedsOwner) {
+				message = "FTW could not put the previous driver back: the owner's saved copy is missing. The trial has ended; the owner decides in FTW under Settings → Devices → Assistant driver drafts."
+			}
+			writeLabError(w, labError{http.StatusBadGateway, labFailed, message})
+			return
+		}
 		slog.Error("driver trial reverted but the device did not restart", "device", device, "err", err)
 		writeLabError(w, labError{http.StatusBadGateway, labFailed, "FTW put the previous driver file back but could not restart the device. Check Devices."})
 		return

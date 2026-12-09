@@ -46,6 +46,7 @@ const (
 	labNeedsConfirm     = "needs_confirmation"
 	labUnsupported      = "unsupported"
 	labTrialNotObserved = "trial_not_observed"
+	labTrialBudget      = "trial_budget"
 	labAccessEnded      = "access_ended"
 	labFailed           = "failed"
 )

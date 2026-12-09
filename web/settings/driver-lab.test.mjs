@@ -45,8 +45,10 @@ function harness(respond, confirm = () => true) {
       return el;
     },
   };
+  const listeners = {};
   const window = {
     confirm,
+    addEventListener(event, callback) { (listeners[event] ||= []).push(callback); },
     setTimeout(callback) { timers.set(++nextTimer, callback); return nextTimer; },
     clearTimeout(id) { timers.delete(id); },
   };
@@ -64,6 +66,7 @@ function harness(respond, confirm = () => true) {
   const visible = el => el.isConnected && (!el.parentElement || visible(el.parentElement));
   return {
     panel, calls, timers,
+    raise(event) { (listeners[event] || []).forEach(callback => callback()); },
     details: panel.children[0],
     byText: text => elements.filter(visible).findLast(el => el.textContent === text),
     matching: pattern => elements.filter(visible).findLast(el => pattern.test(el.textContent)),
@@ -90,6 +93,27 @@ test("a refused list stops every later request", async () => {
   await flush();
   assert.deepEqual(rig.calls, [{ action: "list" }]);
   assert.equal(rig.timers.size, 0);
+});
+
+test("signing in lifts a 401, but not a 403", async () => {
+  let status = 401;
+  const rig = harness(() => (status ? { status } : { drafts: [running] }));
+  await flush();
+  assert.equal(rig.panel.hidden, true);
+  status = 0;
+  rig.raise("ftw-owner-ready");
+  await flush();
+  assert.equal(rig.calls.length, 2);
+  assert.equal(rig.panel.hidden, false, "the owner sees the trial after signing in");
+
+  status = 403;
+  const refused = harness(() => (status ? { status } : { drafts: [running] }));
+  await flush();
+  status = 0;
+  refused.raise("ftw-owner-ready");
+  await flush();
+  assert.deepEqual(refused.calls, [{ action: "list" }]);
+  assert.equal(refused.panel.hidden, true);
 });
 
 test("the panel stays hidden when no assistant staged a draft", async () => {

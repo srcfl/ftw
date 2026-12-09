@@ -468,11 +468,15 @@ needs `confirmed: true`, which the agent sends only after the user agrees in
 chat, and checks the live grant first; `revert` needs only the grant. Core
 cannot tell a user's yes from an injected one, so the owner's controls in
 FTW are the backstop. A trial runs for 1 to 60 minutes, a replacement keeps
-its deadline, and it reverts on expiry and at boot; keep needs fresh readings from
-the trial's own VM and is the owner's call when the replaced driver was
-read-only. Errors carry a stable `code`: `invalid`, `not_found`, `busy`,
-`needs_confirmation`, `unsupported`, `trial_not_observed`, `access_ended` or
-`failed`. [writing-a-driver.md](writing-a-driver.md) describes the loop.
+its deadline, and it reverts on expiry and at boot; a revert that fails tries
+again every minute. Assistant trials on one driver file get 3 hours in any
+24, across reverts and restarts. Keep needs fresh readings from the trial's
+own VM and is the owner's call when the replaced driver was read-only. Trial
+output masks the device's secrets as a courtesy, not a boundary: the draft
+runs with the real configuration, and the agent's `ftw.diag.run` already
+reads backups that can hold credentials. Errors carry a stable `code`:
+`invalid`, `not_found`, `busy`, `needs_confirmation`, `unsupported`,
+`trial_not_observed`, `trial_budget`, `access_ended` or `failed`. [writing-a-driver.md](writing-a-driver.md) describes the loop.
 
 A read never discovers equipment or applies settings. The agent asks for
 missing facts in small groups, accepts unknown answers, validates the exact

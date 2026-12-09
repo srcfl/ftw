@@ -224,7 +224,9 @@ Your controls in FTW, below, are the backstop.
    device's own connection: Modbus, one MQTT topic, or up to eight HTTP URLs
    on the device's hosts. The topic must be one the device's configuration
    names, one a configured filter such as `meter/#` covers, or one below a
-   base topic. An HTTP URL must use the port the configuration names. The
+   base topic. An HTTP URL must use the port the configuration names; when
+   it names a host but no port, the URL must use 80 for http or 443 for
+   https, or the port the driver gives in `connection_defaults`. The
    worker has no site passwords and cannot write. The reply shows the
    readings, any Lua error with its line, and the draft's log lines. A
    Modbus test opens a second connection, which a device that takes one
@@ -237,9 +239,19 @@ Your controls in FTW, below, are the backstop.
    it replaces, and it keeps that driver's read-only limits. FTW puts the
    old driver back when the time runs out or the box restarts. A new trial
    from the same assistant replaces its running one but keeps its deadline.
+   Assistant trials on one driver file get 3 hours in any 24, counted across
+   reverts and restarts; a refusal says when the next trial fits. Your own
+   drafts in the driver editor do not count. If FTW cannot put the old file
+   back, it marks the trial ended and tries again every minute. When the
+   saved copy of your own file is missing, it leaves the trial's file in
+   place for you to keep or replace.
 5. **Watch.** Status shows fresh readings, log lines and the last poll error
-   from the trial's own VM, with the device's passwords and other secrets
-   masked.
+   from the trial's own VM. FTW masks the device's passwords and other
+   secrets there so they do not reach the chat by accident. That is not a
+   wall: the draft runs with the real configuration and can change a value
+   before it logs it, and an assistant with setup access also has
+   `ftw.diag.run`, which reads backups that can hold credentials. Grant
+   setup access only to an assistant you would trust with them.
 6. **Keep.** Once the trial has shown fresh readings, keeping it makes this
    exact source the device's local driver. It stays after a restart. A kept
    local driver can write to the device. If the driver it replaces could

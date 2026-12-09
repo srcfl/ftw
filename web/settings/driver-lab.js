@@ -46,6 +46,8 @@
     var details = node(panel, "details");
     node(details, "summary", "Assistant driver drafts");
     var body = node(details, "div", null, "driver-lab-body");
+    node(body, "p", "A trial runs with this device's real settings. FTW hides its passwords in what the assistant sees, " +
+      "but the draft could still reveal them, and an assistant with setup access can read backups. Let only an assistant you trust run trials.");
     var status = node(body, "p");
     status.setAttribute("role", "status");
     var list = node(body, "div");
@@ -54,7 +56,9 @@
     var busy = false;
     var seen = false;
     // Set once FTW says this view is not for this user: no more requests.
+    // A 401 only means not signed in yet, so signing in clears it.
     var stopped = false;
+    var signedOut = false;
     // Polls redraw the list; a source the owner opened stays open. The list
     // carries no source: it is fetched once, when the owner opens it.
     var reading = new Set();
@@ -86,6 +90,7 @@
         });
         if (payload.action === "list" && [401, 403, 404].indexOf(response.status) >= 0) {
           stopped = true;
+          signedOut = response.status === 401;
           panel.hidden = true;
           return;
         }
@@ -198,6 +203,15 @@
       if (details.open) request({action: "list"});
       else window.clearTimeout(timer);
     });
+    // The page raises this once the owner signs in.
+    if (typeof window.addEventListener === "function") {
+      window.addEventListener("ftw-owner-ready", function () {
+        if (!signedOut || !panel.isConnected) return;
+        stopped = false;
+        signedOut = false;
+        request({action: "list"});
+      });
+    }
     request({action: "list"});
   }
 

@@ -49,6 +49,7 @@ type draftRecord struct {
 type draftTrial struct {
 	owner, device, sha string
 	originalLua        string
+	started            time.Time
 }
 
 // draftError carries the HTTP status and stable code of a refused draft.
@@ -175,6 +176,9 @@ func (s *Server) startDraft(ctx context.Context, driverID, filename, source stri
 	now := time.Now()
 	expiresAt := now.Add(window)
 	startedMS := now.UnixMilli()
+	if trial != nil && !trial.started.IsZero() {
+		startedMS = trial.started.UnixMilli()
+	}
 	running, replacing := readDraftRecord(record)
 	if replacing || fileExists(record) {
 		if trial == nil || !replacing || running.TrialOwner != trial.owner || running.TrialTarget != trial.device {
@@ -198,7 +202,7 @@ func (s *Server) startDraft(ctx context.Context, driverID, filename, source stri
 		// Save whatever the overlay held, so reverting restores an operator's
 		// own override rather than merely deleting the draft on top of it.
 		if existing, err := os.ReadFile(live); err == nil {
-			if err := os.WriteFile(original, existing, 0o600); err != nil {
+			if err := replaceFileMode(original, existing, 0o600); err != nil {
 				return time.Time{}, &draftError{500, "", err.Error()}
 			}
 			meta.HadOriginal = true
@@ -214,16 +218,15 @@ func (s *Server) startDraft(ctx context.Context, driverID, filename, source stri
 		selected = trial.device
 		meta.TrialTarget, meta.TrialSHA, meta.TrialOwner, meta.TrialStartMS = trial.device, trial.sha, trial.owner, startedMS
 	}
-	raw, _ := json.Marshal(meta)
-	if err := os.WriteFile(record, raw, 0o600); err != nil {
+	if err := writeDraftRecordFile(record, meta); err != nil {
 		return time.Time{}, &draftError{500, "", err.Error()}
 	}
 	if err := replaceFile(live, []byte(source)); err != nil {
 		if replacing {
-			s.drafts.disarm(filename)
-			_ = s.revertDraftAndRestart(context.WithoutCancel(ctx), filename)
+			_ = s.endDraft(context.WithoutCancel(ctx), filename)
 		} else if _, revertErr := s.revertDraft(filename); revertErr != nil {
 			slog.Error("driver draft could not be undone", "filename", filename, "err", revertErr)
+			s.retryRevert(filename, meta.ExpiresAtMS, revertErr)
 		}
 		return time.Time{}, &draftError{500, "", err.Error()}
 	}
@@ -232,8 +235,7 @@ func (s *Server) startDraft(ctx context.Context, driverID, filename, source stri
 		// instance. Restore its file and restart it before replying.
 		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
-		s.drafts.disarm(filename)
-		if rollbackErr := s.revertDraftAndRestart(rollback, filename); rollbackErr != nil {
+		if rollbackErr := s.endDraft(rollback, filename); rollbackErr != nil {
 			slog.Error("driver trial rollback could not restart the previous driver", "driver", driverID, "err", rollbackErr)
 			return time.Time{}, &draftError{502, "", "The draft failed and FTW could not restart the previous driver. Check Devices before trying again."}
 		}
@@ -280,8 +282,13 @@ func (s *Server) keepDraft(filename string, check func(draftRecord) error) (draf
 		}
 	}
 	s.drafts.disarm(filename)
-	_ = os.Remove(record)
+	if err := os.Remove(record); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return running, err
+	}
 	_ = os.Remove(original)
+	if running.TrialOwner != "" {
+		s.closeTrialBudget(filename, running.TrialStartMS, time.Now())
+	}
 	return running, nil
 }
 
@@ -301,8 +308,7 @@ func (s *Server) handleDriverDraftRevert(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	defer s.driverUpdateMu.Unlock()
-	s.drafts.disarm(filename)
-	if err := s.revertDraftAndRestart(r.Context(), filename); err != nil {
+	if err := s.endDraft(r.Context(), filename); err != nil {
 		writeJSON(w, 502, map[string]string{"error": err.Error()})
 		return
 	}
@@ -345,10 +351,47 @@ func (s *Server) expireDraftArmed(filename string, armedMS int64) {
 	s.drafts.disarm(filename)
 	if err := s.revertDraftAndRestart(context.Background(), filename); err != nil {
 		slog.Warn("driver draft expired but could not be reverted", "filename", filename, "err", err)
-		// A file that could not be put back keeps its record; try again.
-		if _, _, record := s.draftPaths(filename); fileExists(record) {
-			s.drafts.arm(filename, time.Minute, func() { s.expireDraftArmed(filename, armedMS) })
+		s.retryRevert(filename, armedMS, err)
+	}
+}
+
+// draftRetry is how long a failed revert waits before it tries again.
+var draftRetry = time.Minute
+
+// endDraft ends the draft on filename now. It first marks the record as
+// ended, so a draft whose file cannot be put back does not run on: no
+// assistant can replace it, and the trial policy refuses it after a restart.
+// A failed revert tries again until it works. The caller holds
+// driverUpdateMu.
+func (s *Server) endDraft(ctx context.Context, filename string) error {
+	s.drafts.disarm(filename)
+	armedMS := int64(0)
+	if _, _, record := s.draftPaths(filename); fileExists(record) {
+		if running, ok := readDraftRecord(record); ok {
+			if now := time.Now().UnixMilli(); running.ExpiresAtMS > now {
+				running.ExpiresAtMS = now
+				if err := writeDraftRecordFile(record, running); err != nil {
+					slog.Warn("driver draft could not be marked ended", "filename", filename, "err", err)
+				}
+			}
+			armedMS = running.ExpiresAtMS
 		}
+	}
+	err := s.revertDraftAndRestart(ctx, filename)
+	if err != nil {
+		s.retryRevert(filename, armedMS, err)
+	}
+	return err
+}
+
+// retryRevert tries a failed revert again in a minute while its record is
+// there. A draft only the owner can settle waits for them.
+func (s *Server) retryRevert(filename string, armedMS int64, err error) {
+	if s.drafts == nil || errors.Is(err, errDraftNeedsOwner) {
+		return
+	}
+	if _, _, record := s.draftPaths(filename); fileExists(record) {
+		s.drafts.arm(filename, draftRetry, func() { s.expireDraftArmed(filename, armedMS) })
 	}
 }
 
@@ -382,26 +425,32 @@ func (s *Server) revertDraftAndRestart(ctx context.Context, filename string) err
 // and before the saved original, so a crash between the two leaves a stray
 // copy that nothing restores. Only a record that saved an original restores
 // one.
+//
+// A record that cannot be read still restores a saved original. When the
+// owner's own file had a saved copy that is now gone, or a broken record has
+// none, the draft stays for the owner: removing the live file would lose
+// their driver for good.
 func (s *Server) revertDraft(filename string) (bool, error) {
 	live, original, record := s.draftPaths(filename)
 	if !fileExists(record) {
 		return false, nil
 	}
 	running, ok := readDraftRecord(record)
-	if !ok {
-		return true, fmt.Errorf("the draft record for %s cannot be read", filename)
-	}
 	saved, err := os.ReadFile(original)
 	switch {
-	case running.HadOriginal && err == nil:
+	case !ok && err == nil, ok && running.HadOriginal && err == nil:
 		if err := replaceFile(live, saved); err != nil {
 			return true, fmt.Errorf("put back %s: %w", filename, err)
 		}
-	case running.HadOriginal && !errors.Is(err, os.ErrNotExist):
+	case !ok && errors.Is(err, os.ErrNotExist):
+		return true, fmt.Errorf("%w: the draft record for %s cannot be read and no saved copy of the driver it replaced is there. Keep the draft, or choose another driver for the device in Settings → Devices", errDraftNeedsOwner, filename)
+	case ok && running.HadOriginal && errors.Is(err, os.ErrNotExist):
+		return true, fmt.Errorf("%w: the saved copy of your own %s is missing, so FTW left the trial's file in place. Keep it, or choose another driver for the device in Settings → Devices", errDraftNeedsOwner, filename)
+	case err != nil && !errors.Is(err, os.ErrNotExist):
 		return true, fmt.Errorf("read the saved %s: %w", filename, err)
 	default:
-		// No override to restore, or its saved copy is gone: the live file
-		// is the draft. Remove it so the channel or bundled copy resolves.
+		// No override to restore: the live file is the draft. Remove it so
+		// the channel or bundled copy resolves.
 		if err := os.Remove(live); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return true, fmt.Errorf("remove the draft %s: %w", filename, err)
 		}
@@ -410,8 +459,14 @@ func (s *Server) revertDraft(filename string) (bool, error) {
 		return true, fmt.Errorf("remove the draft record for %s: %w", filename, err)
 	}
 	_ = os.Remove(original)
+	if ok && running.TrialOwner != "" {
+		s.closeTrialBudget(filename, running.TrialStartMS, time.Now())
+	}
 	return true, nil
 }
+
+// errDraftNeedsOwner marks a draft FTW cannot put back by itself.
+var errDraftNeedsOwner = errors.New("the owner must settle this driver draft")
 
 // RevertDraftsOnStart undoes every draft left behind by a restart. The timer
 // that would have expired them died with the process, and a driver running
@@ -432,25 +487,22 @@ func (s *Server) RevertDraftsOnStart() {
 		return
 	}
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+		// A record is named for its driver file. Its name, not its
+		// contents, says which file to put back, so a record that cannot
+		// be read is still undone.
+		filename := strings.TrimSuffix(e.Name(), ".json")
+		if e.IsDir() || filename == e.Name() || !strings.HasSuffix(filename, ".lua") || filepath.Base(filename) != filename {
 			continue
 		}
-		raw, err := os.ReadFile(filepath.Join(dir, e.Name()))
-		if err != nil {
+		if rec, ok := readDraftRecord(filepath.Join(dir, e.Name())); ok && rec.Filename != filename {
 			continue
 		}
-		var rec draftRecord
-		if err := json.Unmarshal(raw, &rec); err != nil || rec.Filename == "" {
+		if _, err := s.revertDraft(filename); err != nil {
+			slog.Error("driver draft left by a restart could not be reverted", "filename", filename, "err", err)
+			s.retryRevert(filename, 0, err)
 			continue
 		}
-		if filepath.Base(rec.Filename) != rec.Filename {
-			continue
-		}
-		if _, err := s.revertDraft(rec.Filename); err != nil {
-			slog.Error("driver draft left by a restart could not be reverted", "filename", rec.Filename, "err", err)
-			continue
-		}
-		slog.Info("reverted driver draft left by a restart", "filename", rec.Filename)
+		slog.Info("reverted driver draft left by a restart", "filename", filename)
 	}
 }
 
@@ -519,6 +571,13 @@ func fileExists(path string) bool {
 // permission on the directory, not on the file -- and it is atomic, so a
 // driver can never be caught half-written.
 func replaceFile(path string, content []byte) error {
+	return replaceFileMode(path, content, 0o644)
+}
+
+// replaceFileMode is replaceFile with a mode. It syncs the file before the
+// rename and the folder after it, so a power cut leaves the old file or the
+// new one, never an empty one.
+func replaceFileMode(path string, content []byte, mode os.FileMode) error {
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*")
 	if err != nil {
@@ -530,13 +589,33 @@ func replaceFile(path string, content []byte) error {
 		tmp.Close()
 		return err
 	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Chmod(name, 0o644); err != nil {
+	if err := os.Chmod(name, mode); err != nil {
 		return err
 	}
-	return os.Rename(name, path)
+	if err := os.Rename(name, path); err != nil {
+		return err
+	}
+	if folder, err := os.Open(dir); err == nil {
+		_ = folder.Sync()
+		_ = folder.Close()
+	}
+	return nil
+}
+
+// writeDraftRecordFile replaces a draft record in one step.
+func writeDraftRecordFile(path string, record draftRecord) error {
+	raw, err := json.Marshal(record)
+	if err != nil {
+		return err
+	}
+	return replaceFileMode(path, raw, 0o600)
 }
 
 // restartDriversUsing points every configured driver with this filename at

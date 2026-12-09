@@ -107,6 +107,34 @@ func trialConfiguredPorts(target config.Driver) map[string]bool {
 	return ports
 }
 
+// trialDefaultPorts are the ports a read URL may use when the configuration
+// names none: the default port of each scheme and the port the driver
+// documents in connection_defaults.
+func trialDefaultPorts(target config.Driver) map[string]bool {
+	ports := map[string]bool{}
+	if entry, err := drivers.ParseCatalogFile(target.Lua); err == nil {
+		switch port := entry.ConnectionDefaults["port"].(type) {
+		case string:
+			if port != "" {
+				ports[port] = true
+			}
+		case int, int64, float64, json.Number:
+			ports[fmt.Sprint(port)] = true
+		}
+	}
+	return ports
+}
+
+// trialPortAllowed holds a read URL to the configured port. A configuration
+// that names a host but no port means the scheme's own port, not any port.
+func trialPortAllowed(u *url.URL, configured, defaults map[string]bool) bool {
+	port := effectivePort(u)
+	if len(configured) != 0 {
+		return configured[port]
+	}
+	return port == effectivePort(&url.URL{Scheme: u.Scheme}) || defaults[port]
+}
+
 func effectivePort(u *url.URL) string {
 	if port := u.Port(); port != "" {
 		return port
@@ -123,6 +151,7 @@ func approvedTrialURLs(target config.Driver, choices []string) ([]string, error)
 	}
 	hosts := trialHTTPHosts(target)
 	ports := trialConfiguredPorts(target)
+	defaults := trialDefaultPorts(target)
 	approved := make([]string, 0, len(choices))
 	for _, choice := range choices {
 		u, err := url.Parse(strings.TrimSpace(choice))
@@ -131,8 +160,8 @@ func approvedTrialURLs(target config.Driver, choices []string) ([]string, error)
 			strings.Contains(u.Hostname(), "%") {
 			return nil, errors.New("Each read URL must match the selected device's configured HTTP hosts and contain no login or fragment.")
 		}
-		if len(ports) != 0 && !ports[effectivePort(u)] {
-			return nil, errors.New("Each read URL must use the port the device's configuration names.")
+		if !trialPortAllowed(u, ports, defaults) {
+			return nil, errors.New("Each read URL must use the port the device's configuration names, or the scheme's own port (80 or 443) when it names none.")
 		}
 		if target.Capabilities.HTTP.TLSPinSHA256 != "" && u.Scheme != "https" {
 			return nil, errors.New("This device's certificate pin requires HTTPS.")
@@ -471,9 +500,10 @@ func (s *Server) runLabTest(r *http.Request, id, source string, target config.Dr
 			view.Metrics = append(view.Metrics, metric)
 		}
 	}
-	view.Error = driverlab.Clip(maskLabText(result.Error, secrets), driverlab.MaxErrorBytes)
+	// The worker cut its lines before FTW could mask them.
+	view.Error = driverlab.Clip(maskLabCut(result.Error, driverlab.MaxErrorBytes, secrets), driverlab.MaxErrorBytes)
 	for _, line := range result.Logs {
-		line.Message = driverlab.Clip(maskLabText(line.Message, secrets), driverlab.MaxLogBytes)
+		line.Message = driverlab.Clip(maskLabCut(line.Message, driverlab.MaxLogBytes, secrets), driverlab.MaxLogBytes)
 		view.Logs = append(view.Logs, line)
 	}
 	if result.Problem != "" {
