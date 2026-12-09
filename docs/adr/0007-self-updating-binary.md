@@ -240,6 +240,18 @@ to it. No native update needs a Docker socket or Docker engine.**
     files on an existing native box. Installation and migration produce
     one layout: `/opt/ftw` with `ftw-native.service`.
 
+15. **A fix trial uses the same slots, and never commits by itself.**
+    (Added 9 December 2026.) An owner's assistant may try a CI build of
+    the running release plus one patch, tagged `<release>-fix.<id>` and
+    published outside `srcfl/ftw`. It starts as a trial and stays one
+    until the owner keeps it; its window, a crash or a reboot ends it, and
+    decision 2's fallback starts the release before it. Channels and
+    updates never choose a fix tag. A fix may not change the state schema:
+    decision 13's restore path does not exist, so the box could not fall
+    back. Only a launcher that announces fix tags in `FTW_NATIVE_FEATURES`
+    may see them in slots, as decision 14 requires. See
+    [Fix trials](../self-update.md#fix-trials).
+
 ## Versions
 
 **The version returns to 0.x on the binary line.** Semver's major 0 means

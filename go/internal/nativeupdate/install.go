@@ -68,7 +68,7 @@ func validDigest(value string) bool {
 // InstallArchive accepts one immutable release package and its matching
 // checksum. A complete release appears in releases/ only after verification.
 func (m Manager) InstallArchive(ctx context.Context, tag, archivePath, checksumPath string) error {
-	if !ValidTag(tag) {
+	if !ValidSlotTag(tag) {
 		return fmt.Errorf("invalid release tag %q", tag)
 	}
 	arch := runtime.GOARCH

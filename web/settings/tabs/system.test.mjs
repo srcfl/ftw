@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 
 globalThis.window = {};
 await import("./system.js");
-const { optimizerStatus, bundleDisplay } = globalThis.window.FTWSettings.tabs.system._pure;
+const { optimizerStatus, bundleDisplay, fixNotice } = globalThis.window.FTWSettings.tabs.system._pure;
 
 describe("optimizerStatus", () => {
   it("shows the active Go fallback and its reason", () => {
@@ -105,5 +105,35 @@ describe("bundleDisplay", () => {
     assert.equal(got.ftwVersion, "dev");
     assert.equal(got.bundleVersion, "");
     assert.match(got.note, /bundled with the Home Assistant add-on\./);
+  });
+});
+
+describe("fixNotice", () => {
+  const now = Date.parse("2026-12-09T10:00:00Z");
+  const fix = { tag: "v0.140.0-fix.a1b2c3d4", base: "v0.140.0", until: "2026-12-09T10:30:00Z" };
+
+  it("offers keep and revert while a trial runs, keep only once ready", () => {
+    const waiting = fixNotice({ running: fix.tag, fix: { ...fix, state: "running" } }, now);
+    assert.match(waiting.text, /A fix trial runs: v0\.140\.0-fix\.a1b2c3d4\. v0\.140\.0 returns at/);
+    assert.equal(waiting.keep, true);
+    assert.equal(waiting.keepReady, false);
+    assert.equal(waiting.revert, "Revert now");
+    const ready = fixNotice({ running: fix.tag, fix: { ...fix, state: "running", ready_at: "2026-12-09T10:01:00Z" } }, now);
+    assert.equal(ready.keepReady, true);
+  });
+
+  it("offers only revert for a kept fix", () => {
+    const got = fixNotice({ running: fix.tag, fix: { ...fix, state: "kept", result: "kept" } }, now);
+    assert.equal(got.keep, false);
+    assert.equal(got.revert, "Revert to v0.140.0");
+  });
+
+  it("says how the last fix ended for a day, then nothing", () => {
+    const ended = { ...fix, state: "ended", result: "window_ended", ended_at: "2026-12-09T09:00:00Z" };
+    const got = fixNotice({ running: "v0.140.0", fix: ended }, now);
+    assert.match(got.text, /ended: its trial window ended/);
+    assert.equal(got.revert, "");
+    assert.equal(fixNotice({ running: "v0.140.0", fix: ended }, now + 2 * 24 * 3600 * 1000), null);
+    assert.equal(fixNotice({ running: "v0.140.0" }, now), null);
   });
 });

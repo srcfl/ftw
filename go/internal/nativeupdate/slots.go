@@ -35,10 +35,17 @@ type Manager struct {
 	Now  func() time.Time // nil uses time.Now
 }
 
+// ValidTag accepts only published release tags: what channels and updates
+// may choose. Slots may also hold a fix trial tag; see ValidSlotTag.
 func ValidTag(tag string) bool { return releaseTag.MatchString(tag) }
 
+// ValidSlotTag accepts a release or a fix trial. A launcher from before fix
+// trials refuses slots that name a fix, so Core starts one only under a
+// launcher that says it reads them (LauncherFeatures).
+func ValidSlotTag(tag string) bool { return ValidTag(tag) || ValidFixTag(tag) }
+
 func (m Manager) ReleaseDir(tag string) (string, error) {
-	if !ValidTag(tag) {
+	if !ValidSlotTag(tag) {
 		return "", fmt.Errorf("invalid release tag %q", tag)
 	}
 	path := filepath.Join(m.Root, "releases", tag)
@@ -110,6 +117,9 @@ func (m Manager) Init(tag string) error {
 }
 
 func (m Manager) Prepare(tag string) error {
+	if ValidFixTag(tag) {
+		return fmt.Errorf("fix %s starts only through PrepareFix", tag)
+	}
 	candidateDir, err := m.ReleaseDir(tag)
 	if err != nil {
 		return err
@@ -236,23 +246,36 @@ func (m Manager) fallbackCandidateLocked(state Slots) string {
 
 func (m Manager) Commit(tag string) error {
 	return m.change(func(state *Slots) error {
-		if state.Trial != tag || tag == state.Current {
-			return fmt.Errorf("release %s is not the active trial", tag)
+		// A fix on trial runs until the owner keeps it; readiness alone
+		// never commits it. A fix the owner kept may return as a rollback
+		// or a fallback, and then commits as any release does.
+		if ValidFixTag(tag) {
+			fix, err := m.readFixLocked()
+			if err != nil || fix == nil || fix.Tag != tag || fix.State != FixKept {
+				return fmt.Errorf("fix %s commits only when the owner keeps it", tag)
+			}
 		}
-		if _, err := m.ReleaseDir(tag); err != nil {
-			return err
-		}
-		state.Previous = state.Current
-		state.Current = tag
-		state.Trial = ""
-		// A rollback that commits does not clear a failed release: an
-		// unattended update would otherwise install it again.
-		if state.LastFailed == tag {
-			state.LastFailed = ""
-		}
-		state.Probation = &Probation{Tag: tag, Until: m.now().Add(ProbationWindow)}
-		return nil
+		return m.commitLocked(state, tag)
 	})
+}
+
+func (m Manager) commitLocked(state *Slots, tag string) error {
+	if state.Trial != tag || tag == state.Current {
+		return fmt.Errorf("release %s is not the active trial", tag)
+	}
+	if _, err := m.ReleaseDir(tag); err != nil {
+		return err
+	}
+	state.Previous = state.Current
+	state.Current = tag
+	state.Trial = ""
+	// A rollback that commits does not clear a failed release: an
+	// unattended update would otherwise install it again.
+	if state.LastFailed == tag {
+		state.LastFailed = ""
+	}
+	state.Probation = &Probation{Tag: tag, Until: m.now().Add(ProbationWindow)}
+	return nil
 }
 
 func (m Manager) CancelPrepared(tag string) error {
@@ -366,7 +389,7 @@ func (m Manager) Prune() ([]string, error) {
 		}
 		for _, entry := range entries {
 			name := entry.Name()
-			if !entry.IsDir() || !ValidTag(name) || keep[name] {
+			if !entry.IsDir() || !ValidSlotTag(name) || keep[name] {
 				continue
 			}
 			if err := os.RemoveAll(filepath.Join(releases, name)); err != nil {
@@ -414,11 +437,11 @@ func (m Manager) readLocked() (Slots, error) {
 	if err := json.Unmarshal(data, &state); err != nil {
 		return state, err
 	}
-	if !ValidTag(state.Current) {
+	if !ValidSlotTag(state.Current) {
 		return state, errors.New("invalid current release in slots file")
 	}
 	for _, tag := range []string{state.Previous, state.Next, state.Trial, state.LastFailed} {
-		if tag != "" && !ValidTag(tag) {
+		if tag != "" && !ValidSlotTag(tag) {
 			return state, errors.New("invalid release tag in slots file")
 		}
 	}
@@ -430,8 +453,12 @@ func (m Manager) writeLocked(state Slots) error {
 	if err != nil {
 		return err
 	}
-	data = append(data, '\n')
-	tmp, err := os.CreateTemp(m.Root, ".slots-*")
+	return replaceFile(m.Root, stateFile, append(data, '\n'))
+}
+
+// replaceFile swaps in a file of dir in one rename and syncs the directory.
+func replaceFile(dir, name string, data []byte) error {
+	tmp, err := os.CreateTemp(dir, "."+name+"-*")
 	if err != nil {
 		return err
 	}
@@ -452,13 +479,8 @@ func (m Manager) writeLocked(state Slots) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmpName, filepath.Join(m.Root, stateFile)); err != nil {
+	if err := os.Rename(tmpName, filepath.Join(dir, name)); err != nil {
 		return err
 	}
-	dir, err := os.Open(m.Root)
-	if err != nil {
-		return err
-	}
-	defer dir.Close()
-	return dir.Sync()
+	return syncDir(dir)
 }

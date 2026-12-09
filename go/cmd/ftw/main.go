@@ -2543,10 +2543,16 @@ func main() {
 		// FTW_RELEASE_MIRROR serves the release list at /releases and the
 		// packages at /download/<tag>/, as GitHub does. It exists to test the
 		// native chain with releases that are not published; leave it unset.
-		var releasesURL, nativeReleaseURL string
+		var releasesURL, nativeReleaseURL, fixReleaseURL string
 		if mirror := strings.TrimRight(os.Getenv("FTW_RELEASE_MIRROR"), "/"); mirror != "" {
 			releasesURL, nativeReleaseURL = mirror+"/releases", mirror+"/download"
 			slog.Warn("selfupdate: native releases come from a mirror", "url", mirror)
+		}
+		// FTW_FIX_MIRROR serves fix builds at /download/<tag>/ to test fix
+		// trials without publishing; leave it unset.
+		if mirror := strings.TrimRight(os.Getenv("FTW_FIX_MIRROR"), "/"); mirror != "" {
+			fixReleaseURL = mirror + "/download"
+			slog.Warn("selfupdate: fix builds come from a mirror", "url", mirror)
 		}
 		selfUpdater = selfupdate.New(selfupdate.Config{
 			CurrentVersion:     current,
@@ -2556,6 +2562,8 @@ func main() {
 			NativeTrialTimeout: nativeTrialTimeout,
 			ReleasesURL:        releasesURL,
 			NativeReleaseURL:   nativeReleaseURL,
+			FixReleaseURL:      fixReleaseURL,
+			FixTrials:          fixTrialsHere(),
 			NativeRestart: func() error {
 				restartOnce.Do(func() {
 					reexecAfterShutdown, exitCode = false, 1
@@ -2571,6 +2579,12 @@ func main() {
 		selfUpdater.Start(ctx)
 		slog.Info("selfupdate enabled", "native_root", nativeRoot,
 			"channel", selfUpdater.Info().Channel)
+		trial.armFixWindow(func() {
+			restartOnce.Do(func() {
+				reexecAfterShutdown, exitCode = false, 1
+				close(restartCh)
+			})
+		})
 	}
 
 	// ---- Start HTTP API ----

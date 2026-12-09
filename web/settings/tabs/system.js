@@ -76,6 +76,43 @@
     };
   }
 
+  var FIX_RESULTS = {
+    kept: "the owner kept it",
+    reverted: "the owner reverted it",
+    window_ended: "its trial window ended",
+    stopped: "it stopped before its window ended",
+    not_started: "it did not start",
+    fell_back: "it kept stopping, so the release before it returned",
+    replaced: "an update or a rollback replaced it",
+  };
+
+  // fixNotice says what Settings shows about a Core fix: a trial that runs,
+  // a kept fix, or how the last one ended in the past day. null shows nothing.
+  function fixNotice(view, nowMs) {
+    var fix = view && view.fix;
+    if (!fix || !fix.tag) return null;
+    var running = view.running === fix.tag;
+    if (running && fix.state === "running") {
+      var until = fix.until ? new Date(fix.until) : null;
+      var when = until ? until.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "the end of its window";
+      return {
+        tag: fix.tag,
+        text: "A fix trial runs: " + fix.tag + ". " + fix.base + " returns at " + when + " unless you keep the fix.",
+        keep: true,
+        keepReady: !!fix.ready_at,
+        revert: "Revert now",
+      };
+    }
+    if (running && fix.state === "kept") {
+      return { tag: fix.tag, text: "Core runs a kept fix: " + fix.tag + ", built from " + fix.base + ".", keep: false, revert: "Revert to " + fix.base };
+    }
+    var ended = fix.ended_at ? Date.parse(fix.ended_at) : NaN;
+    if (fix.state === "ended" && ended && nowMs - ended < 24 * 3600 * 1000) {
+      return { tag: fix.tag, text: "The fix " + fix.tag + " ended: " + (FIX_RESULTS[fix.result] || fix.result || "unknown") + ".", keep: false, revert: "" };
+    }
+    return null;
+  }
+
   function bar(percent) {
     var p = Math.max(0, Math.min(100, Number(percent) || 0));
     return '<div class="sys-bar"><div class="sys-bar-fill" style="width:' + p.toFixed(1) + '%"></div></div>';
@@ -178,6 +215,7 @@
         '</fieldset>' +
         '<fieldset>' +
         '<legend>Components</legend>' +
+        '<div id="sys-fix" hidden></div>' +
         '<div class="sys-grid" id="sys-components">Loading component status…</div>' +
         '</fieldset>' +
         '<fieldset>' +
@@ -321,6 +359,53 @@
         });
       }
 
+      function refreshFix() {
+        apiFetch("/api/version/fix").then(function (r) { return r.json(); }).then(function (view) {
+          var el = document.getElementById("sys-fix");
+          if (!el) return;
+          var notice = fixNotice(view, Date.now());
+          if (!notice) {
+            el.hidden = true;
+            el.innerHTML = "";
+            return;
+          }
+          el.hidden = false;
+          el.innerHTML =
+            '<div class="sys-alert" role="status">' + escHtml(notice.text) + '</div>' +
+            '<div class="sys-help-actions">' +
+            (notice.keep ? '<button type="button" class="btn-add" id="sys-fix-keep"' + (notice.keepReady ? "" : " disabled") + '>' +
+              (notice.keepReady ? "Keep this fix" : "Keep (after the first control cycle)") + '</button>' : "") +
+            (notice.revert ? '<button type="button" class="btn-add" id="sys-fix-revert">' + escHtml(notice.revert) + '</button>' : "") +
+            '</div><p class="sys-meta" id="sys-fix-msg"></p>';
+          function act(path, body, done) {
+            var msg = document.getElementById("sys-fix-msg");
+            apiFetch(path, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(body || {}),
+            }).then(function (r) {
+              return r.json().catch(function () { return {}; }).then(function (reply) {
+                if (!r.ok) throw new Error(reply.error || "The box refused.");
+                if (msg) msg.textContent = done;
+                refreshFix();
+              });
+            }).catch(function (err) {
+              if (msg) msg.textContent = err.message || "The box did not answer. Try again in a moment.";
+            });
+          }
+          var keepBtn = document.getElementById("sys-fix-keep");
+          if (keepBtn) keepBtn.onclick = function () {
+            keepBtn.disabled = true;
+            act("/api/version/fix/keep", { tag: notice.tag }, "Kept. Updates replace it as usual.");
+          };
+          var revertBtn = document.getElementById("sys-fix-revert");
+          if (revertBtn) revertBtn.onclick = function () {
+            revertBtn.disabled = true;
+            act("/api/version/fix/revert", null, "Core restarts into the release before the fix.");
+          };
+        }).catch(function () {});
+      }
+
       function setLanMsg(txt) {
         var el = document.getElementById("sys-lan-auth-msg");
         if (el) el.textContent = txt || "";
@@ -460,9 +545,10 @@
         window._systemModalObserver.observe(modal, { attributes: true, attributeFilter: ["class"] });
       }
       refreshComponents();
+      refreshFix();
       refreshLanAuth();
       syncPolling();
     },
   };
-  S.tabs.system._pure = { optimizerStatus: optimizerStatus, bundleDisplay: bundleDisplay };
+  S.tabs.system._pure = { optimizerStatus: optimizerStatus, bundleDisplay: bundleDisplay, fixNotice: fixNotice };
 })();

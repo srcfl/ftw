@@ -15,6 +15,10 @@ import (
 
 const defaultReleaseBaseURL = "https://github.com/srcfl/ftw/releases/download"
 
+// DefaultFixBaseURL is where CI publishes fix builds: a repository of their
+// own, so srcfl/ftw's releases, channels and notices never see them.
+const DefaultFixBaseURL = "https://github.com/srcfl/ftw-candidates/releases/download"
+
 // fetchIdleTimeout ends a transfer that has received nothing for this long,
 // whether it waits for the response or for more of the body. The update's
 // status turns stale after five minutes of silence; a silent connection
@@ -40,6 +44,23 @@ func (d Downloader) Install(ctx context.Context, tag string) error {
 	if !ValidTag(tag) {
 		return fmt.Errorf("invalid release tag %q", tag)
 	}
+	return d.install(ctx, tag, "")
+}
+
+// InstallFix downloads one fix build. The published checksum must name the
+// SHA-256 the owner's assistant asked for, so a replaced asset is refused
+// before the archive is fetched.
+func (d Downloader) InstallFix(ctx context.Context, tag, digest string) error {
+	if !ValidFixTag(tag) {
+		return fmt.Errorf("invalid fix tag %q", tag)
+	}
+	if !validDigest(digest) {
+		return errors.New("invalid fix SHA-256")
+	}
+	return d.install(ctx, tag, digest)
+}
+
+func (d Downloader) install(ctx context.Context, tag, want string) error {
 	arch := runtime.GOARCH
 	if arch != "arm64" && arch != "amd64" {
 		return fmt.Errorf("unsupported host architecture %s", arch)
@@ -66,6 +87,15 @@ func (d Downloader) Install(ctx context.Context, tag string) error {
 	defer os.Remove(checksumPath)
 	if err := d.fetch(ctx, tag, name+".sha256", checksumPath, 512, nil); err != nil {
 		return err
+	}
+	if want != "" {
+		published, err := readChecksum(checksumPath, name)
+		if err != nil {
+			return err
+		}
+		if published != want {
+			return errors.New("the published checksum does not match the requested SHA-256")
+		}
 	}
 	if err := d.fetch(ctx, tag, name, archivePath, maxArchiveBytes, d.Progress); err != nil {
 		return err
