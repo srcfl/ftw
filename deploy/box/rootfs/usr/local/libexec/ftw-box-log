@@ -2,7 +2,8 @@
 # Writes how the box started and what its network did to the card's boot
 # partition, as ftw-box-log.txt, where whoever holds the card can read it on
 # any computer. The journal itself lives in memory and is gone after a power
-# cut. Nothing leaves the box, and no password is in these lines.
+# cut. Nothing leaves the box, and no password or claim code is in these
+# lines: FTW never logs either.
 out=/boot/firmware/ftw-box-log.txt
 {
   echo "== $(date -u +%Y-%m-%dT%H:%M:%SZ), up $(cut -d ' ' -f 1 /proc/uptime) s"
@@ -17,6 +18,8 @@ out=/boot/firmware/ftw-box-log.txt
   echo "== services"
   systemctl --no-pager --failed 2>&1
   systemctl --no-pager is-active ftw ftw-box-net ftw-box-firewall NetworkManager avahi-daemon 2>&1
+  echo "== ftw"
+  journalctl -b --no-pager -o short-monotonic -u ftw -u ftw-box-reset 2>&1 | tail -200
   echo "== ftw-box-net and NetworkManager"
   journalctl -b --no-pager -o short-monotonic -u ftw-box-net -u NetworkManager -u ftw-box-firewall 2>&1 | tail -400
 } > "$out.tmp" 2>&1
