@@ -1,0 +1,14 @@
+[Unit]
+Description=FTW box: start over from ftw-reset.txt on the card
+Documentation=https://github.com/srcfl/ftw/blob/master/docs/ftw-box.md
+ConditionPathExists=/boot/firmware/ftw-reset.txt
+After=ftw.service
+Wants=ftw.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /usr/local/libexec/ftw-box-reset
+TimeoutStartSec=15min
+
+[Install]
+WantedBy=multi-user.target

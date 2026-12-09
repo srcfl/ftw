@@ -1,17 +1,25 @@
 # The FTW box
 
 An FTW box is a Raspberry Pi with FTW already on its memory card, such as a
-Sourceful Energy Gateway. Its label carries its name, `FTW-<id>`, and the
-password of the Wi-Fi network it opens for setup. Why it works this way:
-[ADR 0013](adr/0013-ftw-box.md).
+Sourceful Energy Gateway. Its label carries its name, `FTW-<id>`, its claim
+code, and the password of the Wi-Fi network it opens for setup. Why it works
+this way: [ADR 0013](adr/0013-ftw-box.md) and
+[ADR 0014](adr/0014-claim-a-box-through-ftw-cloud.md).
 
 ## Start the box
 
 **With a cable (best).** Plug the network cable into your router, then plug
-in the power. After about two minutes, open
-[http://ftw.local](http://ftw.local) on a phone or computer on the same
-network. You can also scan the label's first code, which opens
-[ftw.energy/box](https://ftw.energy/box).
+in the power. Scan the label's first QR code and choose ChatGPT, Claude or
+another assistant. The code takes you to FTW Cloud's claim page, which
+carries the claim code to your assistant; or give the assistant the code
+printed under it when it asks. Your assistant then sets up the box with you,
+and you never need to open the box's own page.
+
+The box links to FTW Cloud as soon as it has internet, so the claim works
+from anywhere. Until someone claims it, FTW Cloud knows only that the box
+is waiting and 24 bits of a hash of its code: nothing about your home.
+The box's own page is still at [http://ftw.local](http://ftw.local) on the
+same network.
 
 **Without a cable.** Plug in the power. The box's network appears about
 two minutes later, longer the first time. Scan the
@@ -49,8 +57,20 @@ another assistant, or step by step. Both are described in
 - Installs security updates for its operating system every day. It never
   restarts by itself; a new kernel waits for the next power cut.
 - Restarts if it hangs, through the Raspberry Pi's hardware watchdog.
-- FTW updates only when you choose: **More → Version → Update FTW**, or in
-  the app.
+- FTW updates only when you choose: **More → Version → Update FTW**, in the
+  app, or by asking your assistant.
+
+## If you are locked out
+
+Lost your assistant's access and forgot the house password? Take out the
+card and put it in any computer. On its boot partition (`bootfs`), create an
+empty file named `ftw-reset.txt`. Put the card back and start the box. When
+FTW has started, the box turns the house password off and starts the claim
+over: every assistant's access goes and the box makes a new claim code.
+Devices, settings and history stay. The box writes what it did, with the new
+code, to `ftw-reset-done.txt` on the same partition. Give your assistant that
+code. Anyone holding the card can do this; keep the box where strangers
+cannot.
 
 ## What is open
 
@@ -63,9 +83,11 @@ another assistant, or step by step. Both are described in
   password. The box passes no traffic between that network and your home
   network.
 
-No SSH server runs and no account can log in. The box tells FTW Cloud
-nothing until you link it. The label's Wi-Fi password is also in
-`ftw-box.json` on the card, where anyone holding the card can read it.
+No SSH server runs and no account can log in. Before its claim the box
+tells FTW Cloud only what [ADR 0014](adr/0014-claim-a-box-through-ftw-cloud.md)
+lists, and turning **Wait for my assistant on FTW Cloud** off on its welcome page stops
+even that. The label's Wi-Fi password and claim code are also in
+`ftw-box.json` on the card, where anyone holding the card can read them.
 
 **Expert access.** Take out the card and, on its boot partition, create an
 empty file named `ssh` and a file `userconf.txt` holding one line,
@@ -109,12 +131,12 @@ on Linux the image targets use `sudo` instead.
    is still in the Mac.
 
 4. Print `~/ftw-boxes/FTW-<id>.html` (90 × 55 mm) and stick it on the box.
-   `~/ftw-boxes/boxes.csv` lists every box and its Wi-Fi password: keep it
-   private. A reflashed card gets its old label back with
-   `provision.py --id <id> --password <password>`.
+   `~/ftw-boxes/boxes.csv` lists every box, its Wi-Fi password and its claim
+   code: keep it private. A reflashed card gets its old label back with
+   `provision.py --id <id> --password <password> --claim <code>`.
 
 A card without `ftw-box.json` still works on a cable; it just never opens
-its own network.
+its own network, and it waits for its owner only if `install.sh` said so.
 
 ### Before you ship an image
 

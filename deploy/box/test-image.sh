@@ -39,7 +39,7 @@ mount "$root" "$work/root"
 mount "$boot" "$work/root/boot/firmware"
 
 # A label file, as provision.py writes it.
-printf '{"id":"TEST","wifi_password":"test-pass-1234","country":"SE"}\n' > "$work/root/boot/firmware/ftw-box.json"
+printf '{"id":"TEST","wifi_password":"test-pass-1234","country":"SE","claim":"TESTC0DE12"}\n' > "$work/root/boot/firmware/ftw-box.json"
 
 systemd-nspawn -q -D "$work/root" --boot --machine="$machine" --private-network \
   --bind="$work/root/boot/firmware:/boot/firmware" >"$work/console.log" 2>&1 &
@@ -56,14 +56,18 @@ check() { # description command...
 in_box() { systemd-run -M "$machine" --wait --pipe --quiet "$@"; }
 
 # First boot regenerates keys and runs cloud-init; FTW waits for the network.
+# With a claim code on the label it starts at once, empty, to wait for its
+# owner (ADR 0014).
 for _ in $(seq 1 90); do
-  in_box curl -fsS -o /dev/null http://127.0.0.1:8080/setup 2>/dev/null && break
+  in_box curl -fsS -o /dev/null http://127.0.0.1:8080/api/claim 2>/dev/null && break
   sleep 2
 done
 
-check "FTW serves its setup page on 8080" in_box curl -fsS -o /dev/null http://127.0.0.1:8080/setup
-check "FTW is new: /api/health is 404" \
-  in_box sh -c '[ "$(curl -s -o /dev/null -w %{http_code} http://127.0.0.1:8080/api/health)" = 404 ]'
+check "FTW reads the label as its own user" in_box runuser -u ftw -- cat /boot/firmware/ftw-box.json
+check "FTW waits for its owner with the label's code" \
+  in_box sh -c 'curl -fsS http://127.0.0.1:8080/api/claim | grep -q "\"fromLabel\":true"'
+check "FTW is unclaimed: no house password" \
+  in_box sh -c 'curl -fsS http://127.0.0.1:8080/api/claim | grep -qv "\"owner\""'
 check "port 80 sends ftw.local to FTW" \
   in_box sh -c 'curl -s -o /dev/null -w %{redirect_url} -H "Host: ftw.local" http://127.0.0.1/setup | grep -qx "http://ftw.local:8080/setup"'
 check "ftw-box-net runs as ftw-net" \
@@ -82,6 +86,11 @@ check "the forward firewall is loaded" in_box nft list table inet ftw_box
 check "unattended-upgrades is on" in_box systemctl is-enabled -q unattended-upgrades.service
 check "the box writes its log to the card" in_box sh -c '/bin/sh /usr/local/libexec/ftw-box-log && grep -q "== ftw-box-net" /boot/firmware/ftw-box-log.txt && systemctl is-enabled -q ftw-box-log.timer'
 check "each box made its own SSH host keys" in_box sh -c 'ls /etc/ssh/ssh_host_ed25519_key'
+# The owner's last way back in: ftw-reset.txt on the card, then a start.
+touch "$work/root/boot/firmware/ftw-reset.txt"
+check "ftw-reset.txt starts the claim over and goes" \
+  in_box sh -c 'systemctl start ftw-box-reset.service && [ ! -e /boot/firmware/ftw-reset.txt ] && grep -q "Every assistant" /boot/firmware/ftw-reset-done.txt'
+check "the reset runs only when the card asks" in_box sh -c 'systemctl start ftw-box-reset.service && systemctl is-enabled -q ftw-box-reset.service'
 
 echo
 in_box journalctl -u ftw-box-net -b --no-pager -o cat | tail -5 || true
