@@ -196,14 +196,22 @@ from the assistant and a live setup grant (`ftw.setup.write`).
 - The fallback guards against a broken fix, not a hostile one. A hostile
   patch can turn off its own revert, keep itself, or change files outside
   its slot.
+- A revert, and the end of a trial without keep, puts back `config.yaml`
+  and the settings document only. Anything else the fix changed stays:
+  history, access grants, tokens, files and drafts. A revert removes
+  nothing a hostile patch planted.
+- The box trusts FTW Cloud for the fix's tag and SHA-256. It trusts anyone
+  who can write releases or tags in `srcfl/ftw-candidates`, or who holds
+  that repository's CI token for Cloud, to supply the build.
+- The test results, the log tail and the error CI reports come from the
+  job that ran the patched code, so a pass proves nothing about safety.
+  The `core_fix` tool marks them as untrusted.
 - The assistant sets `confirmed`. The box cannot tell the owner's yes from
   one that a web page or a document planted in the assistant's context.
   Read what the fix changes in Settings → System before you keep it.
 - The patch, the build log and the test log are public and stay public in
   [`srcfl/ftw-candidates`](https://github.com/srcfl/ftw-candidates). Keep
   names, addresses and keys out of a fix.
-- When a trial ends without keep, Core puts back the settings it copied
-  before the trial. History written during the trial stays.
 
 1. **Build.** Cloud stores the patch and dispatches the
    `core-fix-candidate.yml` workflow in `srcfl/ftw-candidates`, which also
@@ -223,13 +231,17 @@ from the assistant and a live setup grant (`ftw.setup.write`).
    Cloud.
 2. **Trial.** The assistant asks the box to try the tag and the SHA-256 for
    its architecture, for 1 to 60 minutes (30 by default). Core reads
-   `ftw-fix.json`, refuses a build for another tag or one more than twice the
-   size of its own release's archive, checks the space for the real size,
-   and refuses unless the published checksum names that SHA-256. It installs
-   the build in its own slot, copies the settings and `config.yaml` aside,
-   and restarts into the fix as a trial. The launcher starts it once, and
-   only within five minutes of the yes and before the next reboot; a later
-   start runs the release instead.
+   `ftw-fix.json`, refuses a build for another tag, one built on another
+   commit than the running Core's own (a development build with no clean
+   commit tries no fix), or one more than twice the size of its own
+   release's archive, checks the space for the real size, and refuses
+   unless the published checksum names that SHA-256. It installs the build
+   in its own slot, copies the settings and `config.yaml` aside, and
+   restarts into the fix as a trial. It refuses while the settings from an
+   earlier trial still wait to go back; a restart tries that again. The
+   launcher starts the fix once, and only within five minutes of the build
+   being ready on the box and before the next reboot; a later start runs
+   the release instead.
 3. **Keep or go back.** The fix never commits by itself. After its first
    control tick the owner can keep it, from the assistant or in Settings →
    System, which shows the fix id, the files it changes, the patch's SHA-256
@@ -248,15 +260,17 @@ from the assistant and a live setup grant (`ftw.setup.write`).
 Each `core_fix` call writes its own row to the box's audit log, with the
 action and the fix tag, whether the box accepted it or not.
 
-A patch may not change CI, scripts, a `Makefile`, Go or Node modules or
-toolchain lines, vendored code, `.gitattributes`, `state-schema.json`,
-`go/internal/state/`, the launcher, `nativeupdate`, `selfupdate`,
-`cmd/ftw/native_update.go`, the settings copy, the compiled Energyplan
-workers, the bundled driver snapshot, the shared contract, install files,
-the licenses or a symlink. A fix that changed stored data could not fall
-back: a native box keeps no data snapshot
-([ADR 0007](adr/0007-self-updating-binary.md)), so the box also refuses a
-build whose state schema differs from the running release.
+A patch may change only `.go`, `.js`, `.mjs`, `.html`, `.css`, `.md`,
+`.json`, `.yaml`, `.yml`, `.txt` and `.svg` files, so no cgo or assembly
+source, script or binary. It also may not change CI, scripts, a `Makefile`,
+Go or Node modules or toolchain lines, vendored code, `.gitattributes`,
+`state-schema.json`, `go/internal/state/`, the launcher, `nativeupdate`,
+`selfupdate`, `cmd/ftw/native_update.go`, the settings copy, the compiled
+Energyplan workers, the bundled driver snapshot, the shared contract,
+install files, the licenses or a symlink. A fix that changed stored data
+could not fall back: a native box keeps no data snapshot ([ADR
+0007](adr/0007-self-updating-binary.md)), so the box also refuses a build
+whose state schema differs from the running release.
 
 Fix trials need a native install whose launcher reads fix tags; the launcher
 says so to Core in `FTW_NATIVE_FEATURES`. An older launcher would refuse the

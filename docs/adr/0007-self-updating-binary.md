@@ -246,15 +246,23 @@ to it. No native update needs a Docker socket or Docker engine.**
     published in `srcfl/ftw-candidates`. It starts as a trial and stays
     one until the owner keeps it; its window, a crash or a reboot ends it,
     and decision 2's fallback starts the release before it. The launcher
-    starts a prepared fix only within minutes of the yes and in the same
-    boot. Channels and updates never choose a fix tag. A fix may not
-    change the state schema or the state package: decision 13's restore
-    path does not exist, so the box could not fall back. Core copies the
-    settings before the trial and puts them back when it ends without
-    keep; history written during the trial stays. Only a launcher that
-    announces fix tags in `FTW_NATIVE_FEATURES` may see them in slots, as
-    decision 14 requires. The fallback guards against a broken fix, not a
-    hostile one. See [Fix trials](../self-update.md#fix-trials).
+    starts a prepared fix only within five minutes of the build being ready
+    on the box and in the same boot. Core takes only a build on the exact
+    commit it runs. Channels and updates never choose a fix tag. A fix may
+    not change the state schema or the state package: decision 13's
+    restore path does not exist, so the box could not fall back. Core
+    copies `config.yaml` and the settings document before the trial and
+    puts them back when it ends without keep, and starts no new trial while
+    a copy still waits to go back. Nothing else returns: history, access
+    grants, tokens, files and drafts the fix changed stay. Only a launcher
+    that announces fix tags in `FTW_NATIVE_FEATURES` may see them in slots,
+    as decision 14 requires. The fallback guards against a broken fix, not
+    a hostile one, and a revert removes nothing a hostile patch planted.
+    The box trusts FTW Cloud for the tag and SHA-256, and anyone who can
+    write releases or tags in `srcfl/ftw-candidates` or holds its CI token
+    to supply the build. CI's test results come from the patched code and
+    prove nothing about safety. See
+    [Fix trials](../self-update.md#fix-trials).
 
 ## Versions
 

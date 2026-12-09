@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"runtime/debug"
 
 	"github.com/srcfl/ftw/go/internal/nativeupdate"
 )
@@ -12,6 +13,27 @@ import (
 // ErrFixTrialsUnsupported names an install that cannot run fix trials.
 var ErrFixTrialsUnsupported = errors.New("fix trials need a native FTW install with a current launcher. " +
 	"Docker and Home Assistant installs cannot run them; on a native box, refresh the launcher with the installer's --refresh option and restart FTW")
+
+// BuildCommit is the git commit this binary was built from, or empty when
+// the build names none or had local changes.
+func BuildCommit() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return ""
+	}
+	var commit string
+	for _, setting := range info.Settings {
+		switch setting.Key {
+		case "vcs.revision":
+			commit = setting.Value
+		case "vcs.modified":
+			if setting.Value == "true" {
+				return ""
+			}
+		}
+	}
+	return commit
+}
 
 // FixTrialsSupported reports whether this install may run a fix trial.
 func (c *Checker) FixTrialsSupported() error {
@@ -41,7 +63,8 @@ type FixProgress func(phase string, copied, total int64)
 
 // StageFix downloads and verifies one fix build and stages it as the next
 // start. recheck runs before staging and after it; when it fails, nothing
-// stays staged. The fix must be built from the release that runs here.
+// stays staged. The fix must be built from the release and the commit that
+// run here.
 // Before staging, Config.FixSettings copies the box's settings aside.
 func (c *Checker) StageFix(ctx context.Context, tag, digest string, minutes int, recheck func() error, progress FixProgress) error {
 	if err := c.FixTrialsSupported(); err != nil {
@@ -52,6 +75,9 @@ func (c *Checker) StageFix(ctx context.Context, tag, digest string, minutes int,
 	}
 	if base := nativeupdate.FixBase(tag); base != nativeupdate.ReleaseOf(c.cfg.CurrentVersion) {
 		return fmt.Errorf("fix %s was built from %s, but this box runs %s", tag, base, c.cfg.CurrentVersion)
+	}
+	if c.cfg.CurrentCommit == "" {
+		return errors.New("this Core build names no clean commit, so it cannot check what a fix was built on")
 	}
 	if progress == nil {
 		progress = func(string, int64, int64) {}
@@ -72,7 +98,7 @@ func (c *Checker) StageFix(ctx context.Context, tag, digest string, minutes int,
 	client.Timeout = 0 // the caller's context bounds the transfer
 	// InstallFix checks the disk against the fix's real archive size.
 	downloader := nativeupdate.Downloader{Manager: manager, ReleaseBaseURL: base,
-		BaseReleaseURL: c.cfg.NativeReleaseURL, HTTPClient: &client,
+		BaseReleaseURL: c.cfg.NativeReleaseURL, BaseCommit: c.cfg.CurrentCommit, HTTPClient: &client,
 		Progress:   func(copied, total int64) { progress("downloading", copied, total) },
 		Downloaded: func() { progress("checking", 0, 0) }}
 	progress("downloading", 0, 0)

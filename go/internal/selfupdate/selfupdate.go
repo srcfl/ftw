@@ -107,6 +107,10 @@ type Config struct {
 	// builds come from, for tests.
 	FixTrials     bool
 	FixReleaseURL string
+	// CurrentCommit is the git commit the running binary was built from,
+	// empty when the build names none or has local changes (BuildCommit).
+	// A fix must be built on this commit.
+	CurrentCommit string
 	// FixSettings copies the box's settings aside before a fix trial is
 	// staged, so they can be put back when it ends without keep. A failure
 	// stops the trial. Nil copies nothing.

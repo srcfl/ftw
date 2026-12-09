@@ -145,10 +145,10 @@ func fixBox(t *testing.T, fixTrials bool) (*Checker, nativeupdate.Manager, strin
 	}))
 	t.Cleanup(srv.Close)
 	restarts := 0
-	c := New(Config{CurrentVersion: base, NativeRoot: root, FixTrials: fixTrials, FixReleaseURL: srv.URL + "/fix",
-		NativeReleaseURL: srv.URL + "/release",
-		StatusPath:       filepath.Join(root, "update-status.json"),
-		NativeRestart:    func() error { restarts++; return nil }}, newMemStore())
+	c := New(Config{CurrentVersion: base, CurrentCommit: strings.Repeat("1", 40), NativeRoot: root, FixTrials: fixTrials,
+		FixReleaseURL: srv.URL + "/fix", NativeReleaseURL: srv.URL + "/release",
+		StatusPath:    filepath.Join(root, "update-status.json"),
+		NativeRestart: func() error { restarts++; return nil }}, newMemStore())
 	return c, manager, fixDigest, &restarts
 }
 
@@ -240,6 +240,33 @@ func TestStageFixRefusesAFixFromAnotherRelease(t *testing.T) {
 	c, _, digest, _ := fixBox(t, true)
 	if err := c.StageFix(context.Background(), "v0.133.0-fix.a1b2c3d4", digest, 30, func() error { return nil }, nil); err == nil || !strings.Contains(err.Error(), "built from v0.133.0") {
 		t.Fatalf("other base: %v", err)
+	}
+}
+
+// The fix must be built on the exact commit that runs, not only the same
+// release tag, and a build that names no clean commit tries no fix.
+func TestStageFixRefusesAFixBuiltOnAnotherCommit(t *testing.T) {
+	for name, commit := range map[string]string{
+		"another commit": strings.Repeat("4", 40),
+		"no commit":      "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, _, digest, restarts := fixBox(t, true)
+			c.cfg.CurrentCommit = commit
+			copied := false
+			c.cfg.FixSettings = func(string) error { copied = true; return nil }
+			err := c.StageFix(context.Background(), testFix, digest, 30, func() error { return nil }, nil)
+			if err == nil || !strings.Contains(err.Error(), "commit") {
+				t.Fatalf("staged: %v", err)
+			}
+			slots, fix, _ := c.FixState()
+			if slots.Next != "" || fix != nil || copied || *restarts != 0 {
+				t.Fatalf("slots %+v fix %+v copied %v", slots, fix, copied)
+			}
+			if _, err := os.Stat(filepath.Join(c.cfg.NativeRoot, "releases", testFix)); !os.IsNotExist(err) {
+				t.Fatalf("installed: %v", err)
+			}
+		})
 	}
 }
 

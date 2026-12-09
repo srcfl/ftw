@@ -310,7 +310,7 @@ func newFixServer(t *testing.T) (*fixServer, Downloader) {
 	f.build.Bytes = map[string]int64{runtime.GOARCH: int64(len(f.archive))}
 	f.baseBytes = int64(len(f.archive))
 	return f, Downloader{Manager: Manager{Root: root}, ReleaseBaseURL: "https://fix.invalid",
-		BaseReleaseURL: "https://base.invalid", HTTPClient: f.client()}
+		BaseReleaseURL: "https://base.invalid", BaseCommit: f.build.BaseCommit, HTTPClient: f.client()}
 }
 
 func TestDownloaderInstallsAFixItsBuildDescribes(t *testing.T) {
@@ -350,10 +350,19 @@ func TestDownloaderRefusesAFixBeforeFetchingItsArchive(t *testing.T) {
 			return f.build.SHA256[runtime.GOARCH]
 		},
 		"base size unknown": func(f *fixServer) string { f.baseBytes = 0; return f.build.SHA256[runtime.GOARCH] },
+		// The same base tag on another commit, as from a moved tag.
+		"another base commit": func(f *fixServer) string {
+			f.build.BaseCommit = strings.Repeat("3", 40)
+			return f.build.SHA256[runtime.GOARCH]
+		},
+		"no running commit": func(f *fixServer) string { return f.build.SHA256[runtime.GOARCH] },
 	} {
 		t.Run(name, func(t *testing.T) {
 			f, d := newFixServer(t)
 			digest := mutate(f)
+			if name == "no running commit" {
+				d.BaseCommit = ""
+			}
 			if _, err := d.InstallFix(context.Background(), fixTag1, digest); err == nil {
 				t.Fatal("accepted")
 			}

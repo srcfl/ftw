@@ -73,7 +73,7 @@ func runFix(t *testing.T, m nativeupdate.Manager, end func()) {
 
 func TestSettingsComeBackAfterAFixTrialWithoutKeep(t *testing.T) {
 	root, configPath, m := settingsBox(t)
-	if err := saveFixSettings(configPath, settingsFix); err != nil {
+	if err := saveFixSettings(root, configPath, settingsFix); err != nil {
 		t.Fatal(err)
 	}
 	if info, err := os.Stat(fixSettingsPath(configPath)); err != nil || info.Mode().Perm() != 0o600 {
@@ -113,7 +113,7 @@ func TestSettingsComeBackAfterAFixTrialWithoutKeep(t *testing.T) {
 
 func TestSettingsStayWhenTheOwnerKeepsTheFix(t *testing.T) {
 	root, configPath, m := settingsBox(t)
-	if err := saveFixSettings(configPath, settingsFix); err != nil {
+	if err := saveFixSettings(root, configPath, settingsFix); err != nil {
 		t.Fatal(err)
 	}
 	// While the trial runs, the copy waits.
@@ -150,7 +150,7 @@ func TestSettingsStayWhenTheOwnerKeepsTheFix(t *testing.T) {
 
 func TestSettingsStayWhenTheFixNeverRan(t *testing.T) {
 	root, configPath, m := settingsBox(t)
-	if err := saveFixSettings(configPath, settingsFix); err != nil {
+	if err := saveFixSettings(root, configPath, settingsFix); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.PrepareFix(settingsFix, strings.Repeat("a", 64), 30, nil); err != nil {
@@ -166,6 +166,72 @@ func TestSettingsStayWhenTheFixNeverRan(t *testing.T) {
 	}
 	if got, _ := state.ReadConfiguration(database); string(got.Document) != `{"config":{"name":"owner"}}` {
 		t.Fatalf("settings %s", got.Document)
+	}
+}
+
+// A copy that still has to go back is never replaced: a new trial waits
+// until the box has put the old settings back.
+func TestANewFixWaitsForTheOldSettingsToGoBack(t *testing.T) {
+	root, configPath, m := settingsBox(t)
+	const next = "v0.131.0-beta.1-fix.b1b2c3d4"
+	nativeFixtureRelease(t, root, next)
+	if err := saveFixSettings(root, configPath, settingsFix); err != nil {
+		t.Fatal(err)
+	}
+	// While the first trial is staged or runs, no second copy.
+	if err := m.PrepareFix(settingsFix, strings.Repeat("a", 64), 30, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveFixSettings(root, configPath, next); err == nil || !strings.Contains(err.Error(), "has not ended") {
+		t.Fatalf("copy during a staged trial: %v", err)
+	}
+	if _, _, _, err := m.Select(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.BeginFix(settingsFix); err != nil {
+		t.Fatal(err)
+	}
+	database := filepath.Join(filepath.Dir(configPath), "state.db")
+	saveSettings(t, database, `{"config":{"name":"during"}}`)
+	if err := m.EndFix(settingsFix, nativeupdate.FixResultReverted); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := m.Select(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.ReconcileFix(); err != nil {
+		t.Fatal(err)
+	}
+	// The trial ended without keep, and the box has not put the settings
+	// back yet, as when the restore at start failed.
+	err := saveFixSettings(root, configPath, next)
+	if err == nil || !strings.Contains(err.Error(), "still has to put back the settings from before "+settingsFix) {
+		t.Fatalf("a pending copy was replaced: %v", err)
+	}
+	if !restoreFixSettings(root, configPath) {
+		t.Fatal("settings were not put back")
+	}
+	if got, _ := state.ReadConfiguration(database); string(got.Document) != `{"config":{"name":"before"}}` {
+		t.Fatalf("settings %s", got.Document)
+	}
+	if err := saveFixSettings(root, configPath, next); err != nil {
+		t.Fatal("after the restore:", err)
+	}
+	// A copy nothing needs, such as one left from a kept fix, is replaced.
+	if err := m.PrepareFix(next, strings.Repeat("a", 64), 30, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := m.Select(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.BeginFix(next); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.KeepFix(next); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveFixSettings(root, configPath, settingsFix); err != nil {
+		t.Fatal("a stale copy blocked a new one:", err)
 	}
 }
 

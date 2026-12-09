@@ -111,8 +111,8 @@ func newFixRig(t *testing.T, running string, fixTrials bool) fixRig {
 	}))
 	t.Cleanup(files.Close)
 	restarts := &atomic.Int32{}
-	checker := selfupdate.New(selfupdate.Config{CurrentVersion: running, NativeRoot: root, FixTrials: fixTrials,
-		FixReleaseURL: files.URL + "/fix", NativeReleaseURL: files.URL + "/release", StatusPath: filepath.Join(root, "update-status.json"),
+	checker := selfupdate.New(selfupdate.Config{CurrentVersion: running, CurrentCommit: strings.Repeat("1", 40),
+		NativeRoot: root, FixTrials: fixTrials, FixReleaseURL: files.URL + "/fix", NativeReleaseURL: files.URL + "/release", StatusPath: filepath.Join(root, "update-status.json"),
 		NativeRestart: func() error { restarts.Add(1); return nil }}, nil)
 	return fixRig{srv: New(&Deps{SelfUpdate: checker, Version: running}), root: root, digest: digest, restarts: restarts}
 }

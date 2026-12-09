@@ -2569,7 +2569,8 @@ func main() {
 			NativeReleaseURL:   nativeReleaseURL,
 			FixReleaseURL:      fixReleaseURL,
 			FixTrials:          fixTrialsHere(),
-			FixSettings:        func(tag string) error { return saveFixSettings(*configPath, tag) },
+			CurrentCommit:      selfupdate.BuildCommit(),
+			FixSettings:        func(tag string) error { return saveFixSettings(nativeRoot, *configPath, tag) },
 			NativeRestart: func() error {
 				restartOnce.Do(func() {
 					reexecAfterShutdown, exitCode = false, 1

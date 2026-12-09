@@ -37,9 +37,53 @@ func fixSettingsPath(configPath string) string {
 	return filepath.Join(filepath.Dir(configPath), fixSettingsFile)
 }
 
-// saveFixSettings copies the settings aside for fix tag. It replaces an
-// older copy.
-func saveFixSettings(configPath, tag string) error {
+// copyUse says what a settings copy is still for, given the fix record.
+type copyUse int
+
+const (
+	copyStale   copyUse = iota // kept, never started, or another fix: nothing to put back
+	copyActive                 // its trial has not ended
+	copyPending                // its trial ended without keep: put it back
+)
+
+func fixSettingsUse(record *nativeupdate.Fix, saved fixSettings) copyUse {
+	switch {
+	case record == nil || record.Tag != saved.Tag:
+		return copyStale
+	case record.State == nativeupdate.FixPrepared || record.State == nativeupdate.FixRunning:
+		return copyActive
+	case record.State == nativeupdate.FixEnded && !record.StartedAt.IsZero() && record.KeptAt.IsZero():
+		return copyPending
+	}
+	return copyStale
+}
+
+// saveFixSettings copies the settings aside for fix tag. It replaces a copy
+// nothing needs, and refuses while an older copy still has to be put back:
+// replacing it would lose the settings from before that trial. Core puts a
+// copy back only at start, before it loads the settings, so a restart tries
+// again.
+func saveFixSettings(root, configPath, tag string) error {
+	if data, err := os.ReadFile(fixSettingsPath(configPath)); err == nil {
+		var old fixSettings
+		if json.Unmarshal(data, &old) == nil && nativeupdate.ValidFixTag(old.Tag) {
+			var record *nativeupdate.Fix
+			if root != "" {
+				if record, err = (nativeupdate.Manager{Root: root}).ReadFix(); err != nil {
+					return fmt.Errorf("read the last fix trial: %w", err)
+				}
+			}
+			switch fixSettingsUse(record, old) {
+			case copyActive:
+				return fmt.Errorf("the trial of %s has not ended", old.Tag)
+			case copyPending:
+				return fmt.Errorf("the box still has to put back the settings from before %s, which ended without keep. "+
+					"Restart FTW so it tries again, check that the settings are back, then try the new fix", old.Tag)
+			}
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	saved := fixSettings{Tag: tag, SavedAt: time.Now().UTC()}
 	data, err := os.ReadFile(configPath)
 	switch {
@@ -94,14 +138,12 @@ func restoreFixSettings(root, configPath string) bool {
 		}
 	}
 	restored := false
-	switch {
-	case record != nil && record.Tag == saved.Tag &&
-		(record.State == nativeupdate.FixPrepared || record.State == nativeupdate.FixRunning):
+	switch fixSettingsUse(record, saved) {
+	case copyActive:
 		return false // the trial has not ended
-	case record == nil || record.Tag != saved.Tag || record.State != nativeupdate.FixEnded ||
-		record.StartedAt.IsZero() || !record.KeptAt.IsZero():
+	case copyStale:
 		// Kept, never started, or a copy for another fix: nothing to put back.
-	default:
+	case copyPending:
 		if err := putBackFixSettings(configPath, saved); err != nil {
 			slog.Error("settings from before the fix trial could not be put back; trying again at the next start",
 				"fix", saved.Tag, "err", err)

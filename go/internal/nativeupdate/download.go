@@ -88,8 +88,11 @@ type Downloader struct {
 	// BaseReleaseURL is where a fix's base release is published. Empty
 	// uses srcfl/ftw. InstallFix reads the size of its archive there.
 	BaseReleaseURL string
-	HTTPClient     *http.Client
-	Progress       func(copied, total int64)
+	// BaseCommit is the commit the running Core was built from. InstallFix
+	// refuses a fix built on any other commit, so empty refuses every fix.
+	BaseCommit string
+	HTTPClient *http.Client
+	Progress   func(copied, total int64)
 	// Downloaded runs once the archive is on disk, before it is verified
 	// and unpacked.
 	Downloaded func()
@@ -105,9 +108,10 @@ func (d Downloader) Install(ctx context.Context, tag string) error {
 }
 
 // InstallFix downloads one fix build. Its ftw-fix.json and published
-// checksum must name the SHA-256 the owner's assistant asked for, so a
-// replaced asset is refused before the archive is fetched. The archive may
-// be at most twice its base release's, and the disk must hold it.
+// checksum must name the SHA-256 the owner's assistant asked for, and its
+// base commit must be BaseCommit, so a replaced asset or another base is
+// refused before the archive is fetched. The archive may be at most twice
+// its base release's, and the disk must hold it.
 func (d Downloader) InstallFix(ctx context.Context, tag, digest string) (FixBuild, error) {
 	var build FixBuild
 	if !ValidFixTag(tag) {
@@ -144,6 +148,11 @@ func (d Downloader) InstallFix(ctx context.Context, tag, digest string) (FixBuil
 	}
 	if err := build.check(tag, digest, arch); err != nil {
 		return build, err
+	}
+	// The base tag alone is not enough: a tag can move, and a development
+	// build can carry a release's version.
+	if build.BaseCommit != d.BaseCommit {
+		return build, fmt.Errorf("fix %s was built on commit %s, but this Core was built from %q", tag, build.BaseCommit, d.BaseCommit)
 	}
 	size := build.Bytes[arch]
 	baseSize, err := d.size(ctx, d.BaseReleaseURL, build.BaseTag, name)
