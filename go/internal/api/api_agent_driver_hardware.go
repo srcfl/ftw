@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -209,41 +210,143 @@ func trialDriverConfig(target config.Driver) map[string]any {
 	return scrubbed
 }
 
-func (s *Server) runHardwareDraft(ctx context.Context, d *labDraft, target config.Driver, protocol string, choices []string, authorize func() error) {
-	proof := &labProbe{Target: target.Name, Input: "live_" + protocol, fingerprint: labTargetFingerprint(target)}
-	l := s.driverLab
-	finish := func(state, message string) {
-		l.mu.Lock()
-		defer l.mu.Unlock()
-		if ctx.Err() != nil {
-			state, message, proof = "failed", "The owner stopped this test or its permission expired.", nil
+// labTopicAllowed limits an MQTT test to the device's own topics: one its
+// configuration names, or one below it.
+func labTopicAllowed(target config.Driver, topic string) bool {
+	for key, value := range target.Config {
+		configured, ok := value.(string)
+		configured = strings.TrimSpace(configured)
+		if !ok || configured == "" || !strings.Contains(strings.ToLower(key), "topic") {
+			continue
 		}
-		d.cancel()
-		d.cancel = nil
-		d.State, d.Error, d.Probe, d.updated = state, message, proof, time.Now()
+		base := strings.TrimSuffix(strings.TrimSuffix(configured, "/#"), "/")
+		if driverlab.TopicMatches(configured, topic) || topic == base || strings.HasPrefix(topic, base+"/") {
+			return true
+		}
 	}
+	return false
+}
 
-	input := driverlab.HardwareInput{Source: d.source, Protocol: protocol, Config: trialDriverConfig(target)}
+// labTest runs the draft once against the device, read-only, in the worker
+// and answers with what it read, emitted and logged.
+func (s *Server) labTest(w http.ResponseWriter, r *http.Request, assistant string, req labRequest) {
+	l := s.driverLab
+	l.mu.Lock()
+	l.prune(time.Now())
+	d := l.drafts[req.ID]
+	if d == nil || d.owner != assistant || d.SHA256 != req.SHA256 {
+		l.mu.Unlock()
+		writeLabError(w, labError{http.StatusNotFound, labNotFound, "No draft with that ID and SHA-256. It may have expired or FTW may have restarted. Stage the source again."})
+		return
+	}
+	target, found := s.configuredDriver(req.Device)
+	protocol := s.labProtocol(target)
+	var e *labError
+	var urls []string
+	switch {
+	case d.State == "uploading":
+		e = &labError{http.StatusConflict, labBusy, "Finish the upload first."}
+	case l.testing:
+		e = &labError{http.StatusConflict, labBusy, "Another driver test is running. Try again in a minute."}
+	case !found:
+		e = &labError{http.StatusNotFound, labNotFound, "No configured device has that name."}
+	case !l.supported:
+		e = &labError{http.StatusUnprocessableEntity, labUnsupported, "Read-only tests need FTW on Linux. Use trial instead."}
+	case protocol == "":
+		e = &labError{http.StatusUnprocessableEntity, labUnsupported, "FTW has no MQTT broker, Modbus host or HTTP permission to test this device with. Use trial instead."}
+	case protocol == "mqtt" && (len(req.ReadURLs) != 0 || !driverlab.ValidTopic(req.Topic) || !labTopicAllowed(target, req.Topic)):
+		e = &labError{http.StatusBadRequest, labInvalid, "An MQTT test needs one exact topic from the device's configuration, or one below it."}
+	case protocol == "modbus" && (len(req.ReadURLs) != 0 || req.Topic != ""):
+		e = &labError{http.StatusBadRequest, labInvalid, "A Modbus test takes no topic or read URLs."}
+	case protocol == "http":
+		var err error
+		if urls, err = approvedTrialURLs(target, req.ReadURLs); err != nil || req.Topic != "" {
+			e = &labError{http.StatusBadRequest, labInvalid, "An HTTP test needs one to eight exact URLs on the device's configured hosts."}
+		}
+	}
+	if e != nil {
+		l.mu.Unlock()
+		writeLabError(w, *e)
+		return
+	}
+	l.testing, d.State, d.updated = true, "testing", time.Now()
+	id, source := d.ID, d.source
+	l.mu.Unlock()
+
+	result, e := s.runLabTest(r, id, source, target, protocol, req.Topic, urls)
+
+	l.mu.Lock()
+	l.testing, d.State, d.updated = false, "ready", time.Now()
+	if result != nil {
+		d.Test = result
+	}
+	view := s.labView(d, false)
+	l.mu.Unlock()
+	if e != nil {
+		slog.Warn("assistant driver test did not finish", "assistant", assistant, "device", target.Name, "draft", id, "sha256", req.SHA256, "err", e.message)
+		writeLabError(w, *e)
+		return
+	}
+	slog.Info("assistant ran a read-only driver test", "assistant", assistant, "device", target.Name, "draft", id, "sha256", req.SHA256, "passed", result.Passed, "problem", result.Problem)
+	writeJSON(w, http.StatusOK, view)
+}
+
+// labTestView is the result of one read-only test.
+type labTestView struct {
+	Device      string              `json:"device"`
+	Protocol    string              `json:"protocol"`
+	Passed      bool                `json:"passed"`
+	DeviceReads int                 `json:"device_reads"`
+	ObservedMS  int64               `json:"observed_at_ms,omitempty"`
+	Readings    []driverlab.Reading `json:"readings,omitempty"`
+	Metrics     []driverlab.Metric  `json:"metrics,omitempty"`
+	Problem     string              `json:"problem,omitempty"`
+	Message     string              `json:"message,omitempty"`
+	Error       string              `json:"error,omitempty"`
+	Line        int                 `json:"line,omitempty"`
+	Logs        []driverlab.LogLine `json:"logs,omitempty"`
+}
+
+var labProblems = map[string]string{
+	"load":              "The Lua source did not load.",
+	"init":              "driver_init failed.",
+	"poll":              "driver_poll failed.",
+	"no_reading":        "The device answered, but the draft emitted no reading in three polls.",
+	"no_device_read":    "The draft made no successful read from the device.",
+	"read_timeout":      "A device read did not answer within 8 seconds.",
+	"no_message":        "No new message arrived on the topic within 20 seconds. Make the device publish, then test again.",
+	"message_too_large": "The message on the topic is larger than 16 KiB.",
+}
+
+func (s *Server) runLabTest(r *http.Request, id, source string, target config.Driver, protocol, topic string, urls []string) (*labTestView, *labError) {
+	ctx := r.Context()
+	view := &labTestView{Device: target.Name, Protocol: protocol}
+	problem := func(code string) (*labTestView, *labError) {
+		view.Problem, view.Message = code, labProblems[code]
+		return view, nil
+	}
+	allowed := func() bool { return setupWriteCheck(r)() == nil }
+	input := driverlab.HardwareInput{Source: source, Protocol: protocol, Config: trialDriverConfig(target), Topic: topic}
 	var read func(context.Context, driverlab.DeviceRead) driverlab.DeviceAnswer
 	switch protocol {
 	case "modbus":
 		conf := *target.EffectiveModbus()
 		conf.AllowUnverifiedLocal = target.Capabilities.AllowUnverifiedLocal
 		if err := rejectUnsafeProbeHost(conf.Host); err != nil {
-			finish("failed", "The Modbus connection is outside the allowed test boundary.")
-			return
+			return nil, &labError{http.StatusUnprocessableEntity, labUnsupported, "The device's Modbus host is outside what a test may reach."}
 		}
-		cap, err := s.deps.DriverModbusFactory("__lab_"+d.ID, &conf)
+		modbus, err := s.deps.DriverModbusFactory("__lab_"+id, &conf)
 		if err != nil {
-			finish("failed", "FTW could not open the configured Modbus connection.")
-			return
+			return nil, &labError{http.StatusBadGateway, labFailed, "FTW could not open the device's Modbus connection."}
 		}
-		defer cap.Close()
+		defer modbus.Close()
+		// driverlab bounds each read with its own deadline; this client
+		// takes no context.
 		read = func(_ context.Context, r driverlab.DeviceRead) driverlab.DeviceAnswer {
 			if r.Count == 0 || r.Count > 125 || (r.Kind != drivers.ModbusHolding && r.Kind != drivers.ModbusInput) {
 				return driverlab.DeviceAnswer{Failed: true}
 			}
-			values, err := cap.Read(r.Address, r.Count, r.Kind)
+			values, err := modbus.Read(r.Address, r.Count, r.Kind)
 			if err != nil || len(values) != int(r.Count) {
 				return driverlab.DeviceAnswer{Failed: true}
 			}
@@ -252,57 +355,95 @@ func (s *Server) runHardwareDraft(ctx context.Context, d *labDraft, target confi
 	case "http":
 		client, err := trialHTTPClient(target)
 		if err != nil {
-			finish("failed", "FTW could not prepare the saved HTTP connection.")
-			return
+			return nil, &labError{http.StatusUnprocessableEntity, labUnsupported, "FTW could not prepare the device's HTTP connection."}
 		}
 		defer client.CloseIdleConnections()
-		for _, choice := range choices {
+		for _, choice := range urls {
 			u, _ := url.Parse(choice)
 			input.HTTPHosts = append(input.HTTPHosts, u.Host)
 		}
 		read = func(ctx context.Context, r driverlab.DeviceRead) driverlab.DeviceAnswer {
-			return trialHTTPRead(ctx, client, choices, r)
+			return trialHTTPRead(ctx, client, urls, r)
+		}
+	case "mqtt":
+		conf := *target.EffectiveMQTT()
+		broker, err := s.deps.DriverMQTTFactory("__lab_"+id, &conf)
+		if err != nil {
+			return nil, &labError{http.StatusBadGateway, labFailed, "FTW could not connect to the device's MQTT broker."}
+		}
+		defer broker.Close()
+		if err := broker.Subscribe(topic); err != nil {
+			return nil, &labError{http.StatusBadGateway, labFailed, "The MQTT broker refused the subscription."}
+		}
+		payload, code := waitLabMessage(ctx, broker, topic)
+		if code != "" {
+			if !allowed() {
+				return nil, &labError{http.StatusForbidden, labAccessEnded, "Setup access ended during the test."}
+			}
+			return problem(code)
+		}
+		read = func(_ context.Context, r driverlab.DeviceRead) driverlab.DeviceAnswer {
+			if r.Topic != topic {
+				return driverlab.DeviceAnswer{Failed: true}
+			}
+			return driverlab.DeviceAnswer{Body: payload}
 		}
 	}
-
-	allowed := func() bool {
-		current, found := s.configuredDriver(target.Name)
-		return ctx.Err() == nil && found && labTargetFingerprint(current) == proof.fingerprint &&
-			(authorize == nil || authorize() == nil)
+	if !allowed() {
+		return nil, &labError{http.StatusForbidden, labAccessEnded, "Setup access ended during the test."}
 	}
-	if !allowed() || read == nil {
-		finish("failed", "The selected connection or the assistant's access changed.")
-		return
-	}
-	result, err := l.hardware(ctx, input, func(ctx context.Context, readRequest driverlab.DeviceRead) driverlab.DeviceAnswer {
+	result, err := s.driverLab.hardware(ctx, input, func(ctx context.Context, request driverlab.DeviceRead) driverlab.DeviceAnswer {
 		if !allowed() {
 			return driverlab.DeviceAnswer{Failed: true}
 		}
-		answer := read(ctx, readRequest)
-		if !answer.Failed {
-			proof.ObservedMS = time.Now().UnixMilli()
-		}
-		return answer
+		return read(ctx, request)
 	})
 	if !allowed() {
-		proof = nil
-		finish("failed", "The selected connection or the assistant's access changed.")
-		return
+		return nil, &labError{http.StatusForbidden, labAccessEnded, "Setup access ended during the test."}
+	}
+	if errors.Is(err, driverlab.ErrReadTimeout) {
+		return problem("read_timeout")
 	}
 	if err != nil {
-		finish("failed", "The isolated FTW Lua worker could not finish this hardware test.")
-		return
+		return nil, &labError{http.StatusBadGateway, labFailed, "FTW's Lua test worker did not finish. The draft may use too much memory or time."}
 	}
-	proof.Runtime, proof.DeviceReads = "ftw_lua", result.Reads
-	if result.Reads == 0 {
-		finish("failed", "No successful read from the selected device. Check the connection and the draft's read calls.")
-		return
+	view.DeviceReads, view.ObservedMS = result.Reads, result.LastReadMS
+	view.Readings, view.Metrics, view.Line = result.Readings, result.Metrics, result.Line
+	view.Error = driverlab.Clip(redactDumpLog(result.Error), driverlab.MaxErrorBytes)
+	for _, line := range result.Logs {
+		line.Message = driverlab.Clip(redactDumpLog(line.Message), driverlab.MaxLogBytes)
+		view.Logs = append(view.Logs, line)
 	}
-	proof.Readings, proof.Metrics = result.Readings, result.Metrics
-	switch {
-	case result.Problem != "" || (len(result.Readings) == 0 && len(result.Metrics) == 0):
-		finish("failed", "The device answered, but the Lua draft did not emit a reading. Check its initialization and poll.")
-	default:
-		finish("passed", "")
+	if result.Problem != "" {
+		return problem(result.Problem)
+	}
+	view.Passed = true
+	return view, nil
+}
+
+// waitLabMessage waits for one fresh message on topic. A retained message is
+// old news from the broker and does not count.
+func waitLabMessage(ctx context.Context, broker drivers.MQTTCap, topic string) ([]byte, string) {
+	deadline := time.NewTimer(labMQTTWait)
+	defer deadline.Stop()
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, "no_message"
+		case <-deadline.C:
+			return nil, "no_message"
+		case <-ticker.C:
+			for _, msg := range broker.PopMessages() {
+				if msg.Topic != topic || msg.Retained {
+					continue
+				}
+				if len(msg.Payload) > driverlab.MaxSampleBytes {
+					return nil, "message_too_large"
+				}
+				return []byte(msg.Payload), ""
+			}
+		}
 	}
 }

@@ -31,16 +31,33 @@ const (
 )
 
 // draftRecord is written next to the saved original so a restart can undo a
-// draft whose timer died with the process.
+// draft whose timer died with the process. The Trial fields mark a draft an
+// assistant started on one device.
 type draftRecord struct {
-	DriverID    string `json:"driver_id"`
-	Filename    string `json:"filename"`
-	ExpiresAtMS int64  `json:"expires_at_ms"`
-	HadOriginal bool   `json:"had_original"`
-	TrialTarget string `json:"trial_target,omitempty"`
-	TrialSHA    string `json:"trial_sha256,omitempty"`
-	OriginalLua string `json:"original_lua,omitempty"`
+	DriverID     string `json:"driver_id"`
+	Filename     string `json:"filename"`
+	ExpiresAtMS  int64  `json:"expires_at_ms"`
+	HadOriginal  bool   `json:"had_original"`
+	TrialTarget  string `json:"trial_target,omitempty"`
+	TrialSHA     string `json:"trial_sha256,omitempty"`
+	TrialOwner   string `json:"trial_owner,omitempty"`
+	TrialStartMS int64  `json:"trial_started_at_ms,omitempty"`
+	OriginalLua  string `json:"original_lua,omitempty"`
 }
+
+// draftTrial names the assistant, device and exact source of a trial.
+type draftTrial struct {
+	owner, device, sha string
+	originalLua        string
+}
+
+// draftError carries the HTTP status and stable code of a refused draft.
+type draftError struct {
+	status        int
+	code, message string
+}
+
+func (e *draftError) Error() string { return e.message }
 
 type driverDrafts struct {
 	mu     sync.Mutex
@@ -90,11 +107,8 @@ func (s *Server) handleDriverDraft(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Lua             string `json:"lua"`
-		Minutes         int    `json:"minutes,omitempty"`
-		AssistantDraft  string `json:"assistant_draft_id,omitempty"`
-		AssistantSHA    string `json:"assistant_sha256,omitempty"`
-		AssistantTarget string `json:"assistant_target,omitempty"`
+		Lua     string `json:"lua"`
+		Minutes int    `json:"minutes,omitempty"`
 	}
 	if err := readJSON(r, &body); err != nil {
 		writeJSON(w, 400, map[string]string{"error": err.Error()})
@@ -125,97 +139,20 @@ func (s *Server) handleDriverDraft(w http.ResponseWriter, r *http.Request) {
 	}
 	// A draft that does not compile, or that renames itself into another
 	// driver's slot, never reaches the overlay.
-	candidate, err := validateDraftSource(body.Lua, entry)
-	if err != nil {
+	if _, err := validateDraftSource(body.Lua, entry); err != nil {
 		writeJSON(w, 422, map[string]string{"error": err.Error()})
 		return
 	}
-	if body.AssistantDraft != "" || body.AssistantSHA != "" || body.AssistantTarget != "" {
-		if err := s.validateLabTemporary(r, body.AssistantDraft, body.AssistantSHA, body.AssistantTarget, body.Lua, entry); err != nil {
-			writeJSON(w, 403, map[string]string{"error": err.Error()})
-			return
-		}
-		if err := validateTrialDeclarations(candidate, *entry); err != nil {
-			writeJSON(w, 422, map[string]string{"error": err.Error()})
-			return
-		}
-	}
-
 	if !s.driverUpdateMu.TryLock() {
 		writeJSON(w, 409, map[string]string{"error": "another driver update is in progress"})
 		return
 	}
 	defer s.driverUpdateMu.Unlock()
-
-	filename := driverFilename(entry)
-	live, original, record := s.draftPaths(filename)
-	if body.AssistantDraft != "" && fileExists(record) {
-		writeJSON(w, 409, map[string]string{"error": "Revert the running trial or keep that change before starting a new one."})
+	expiresAt, err := s.startDraft(r.Context(), entry.ID, driverFilename(entry), body.Lua, window, nil)
+	if err != nil {
+		failed := err.(*draftError)
+		writeJSON(w, failed.status, map[string]string{"error": failed.message})
 		return
-	}
-	if err := os.MkdirAll(s.draftDir(), 0o750); err != nil {
-		writeJSON(w, 500, map[string]string{"error": err.Error()})
-		return
-	}
-
-	// Save whatever the overlay held, so reverting restores an operator's own
-	// override rather than merely deleting the draft on top of it.
-	hadOriginal := false
-	if existing, err := os.ReadFile(live); err == nil {
-		if err := os.WriteFile(original, existing, 0o600); err != nil {
-			writeJSON(w, 500, map[string]string{"error": err.Error()})
-			return
-		}
-		hadOriginal = true
-	} else if !errors.Is(err, os.ErrNotExist) {
-		writeJSON(w, 500, map[string]string{"error": err.Error()})
-		return
-	}
-
-	expiresAt := time.Now().Add(window)
-	metaRecord := draftRecord{
-		DriverID: entry.ID, Filename: filename,
-		ExpiresAtMS: expiresAt.UnixMilli(), HadOriginal: hadOriginal,
-	}
-	if body.AssistantDraft != "" {
-		current, found := s.configuredDriver(body.AssistantTarget)
-		if !found || filepath.Base(current.Lua) != filename {
-			writeJSON(w, 409, map[string]string{"error": "The selected device changed. Reopen the trial."})
-			return
-		}
-		metaRecord.TrialTarget = body.AssistantTarget
-		metaRecord.TrialSHA = body.AssistantSHA
-		metaRecord.OriginalLua = current.Lua
-	}
-	meta, _ := json.Marshal(metaRecord)
-	if err := os.WriteFile(record, meta, 0o600); err != nil {
-		writeJSON(w, 500, map[string]string{"error": err.Error()})
-		return
-	}
-	if err := replaceFile(live, []byte(body.Lua)); err != nil {
-		_ = os.Remove(record)
-		writeJSON(w, 500, map[string]string{"error": err.Error()})
-		return
-	}
-
-	started := time.Now()
-	if err := s.restartSelectedDriverUsing(r.Context(), filename, body.AssistantTarget); err != nil {
-		// A failed restart can already have repointed the configured
-		// instance. Restore its file and restart it before replying.
-		rollback, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Second)
-		defer cancel()
-		if rollbackErr := s.revertDraftAndRestart(rollback, filename); rollbackErr != nil {
-			slog.Error("driver trial rollback could not restart the previous driver", "driver", entry.ID, "err", rollbackErr)
-			writeJSON(w, 502, map[string]string{"error": "The draft failed and FTW could not restart the previous driver. Check Devices before trying again."})
-			return
-		}
-		writeJSON(w, 502, map[string]string{"error": err.Error()})
-		return
-	}
-
-	s.drafts.arm(filename, time.Until(expiresAt), func() { s.expireDraft(filename) })
-	if body.AssistantDraft != "" {
-		s.rememberLabTemporary(body.AssistantDraft, body.AssistantTarget, started, expiresAt)
 	}
 	writeJSON(w, 200, map[string]any{
 		"status":        "running",
@@ -223,6 +160,77 @@ func (s *Server) handleDriverDraft(w http.ResponseWriter, r *http.Request) {
 		"expires_at_ms": expiresAt.UnixMilli(),
 		"minutes":       int(window / time.Minute),
 	})
+}
+
+// startDraft puts source in the user overlay for window and restarts the
+// devices that use filename. The caller holds driverUpdateMu.
+//
+// Only one draft runs per file: a second one would save the first as the
+// original, and reverting would then make it permanent. The one exception is
+// an assistant replacing its own trial on the same device, which keeps the
+// original that trial saved.
+func (s *Server) startDraft(ctx context.Context, driverID, filename, source string, window time.Duration, trial *draftTrial) (time.Time, error) {
+	live, original, record := s.draftPaths(filename)
+	now := time.Now()
+	expiresAt := now.Add(window)
+	meta := draftRecord{DriverID: driverID, Filename: filename, ExpiresAtMS: expiresAt.UnixMilli()}
+	running, replacing := readDraftRecord(record)
+	if replacing || fileExists(record) {
+		if trial == nil || !replacing || running.TrialOwner != trial.owner || running.TrialTarget != trial.device {
+			return time.Time{}, &draftError{409, "busy", "A trial is already running on this driver. Revert or keep it first."}
+		}
+		meta.HadOriginal, meta.OriginalLua = running.HadOriginal, running.OriginalLua
+	} else {
+		if err := os.MkdirAll(s.draftDir(), 0o750); err != nil {
+			return time.Time{}, &draftError{500, "", err.Error()}
+		}
+		// Save whatever the overlay held, so reverting restores an operator's
+		// own override rather than merely deleting the draft on top of it.
+		if existing, err := os.ReadFile(live); err == nil {
+			if err := os.WriteFile(original, existing, 0o600); err != nil {
+				return time.Time{}, &draftError{500, "", err.Error()}
+			}
+			meta.HadOriginal = true
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return time.Time{}, &draftError{500, "", err.Error()}
+		}
+		if trial != nil {
+			meta.OriginalLua = trial.originalLua
+		}
+	}
+	selected := ""
+	if trial != nil {
+		selected = trial.device
+		meta.TrialTarget, meta.TrialSHA, meta.TrialOwner, meta.TrialStartMS = trial.device, trial.sha, trial.owner, now.UnixMilli()
+	}
+	raw, _ := json.Marshal(meta)
+	if err := os.WriteFile(record, raw, 0o600); err != nil {
+		return time.Time{}, &draftError{500, "", err.Error()}
+	}
+	if err := replaceFile(live, []byte(source)); err != nil {
+		if replacing {
+			s.drafts.disarm(filename)
+			_ = s.revertDraftAndRestart(context.WithoutCancel(ctx), filename)
+		} else {
+			s.revertDraft(filename)
+		}
+		return time.Time{}, &draftError{500, "", err.Error()}
+	}
+	if err := s.restartSelectedDriverUsing(ctx, filename, selected); err != nil {
+		// A failed restart can already have repointed the configured
+		// instance. Restore its file and restart it before replying.
+		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		s.drafts.disarm(filename)
+		if rollbackErr := s.revertDraftAndRestart(rollback, filename); rollbackErr != nil {
+			slog.Error("driver trial rollback could not restart the previous driver", "driver", driverID, "err", rollbackErr)
+			return time.Time{}, &draftError{502, "", "The draft failed and FTW could not restart the previous driver. Check Devices before trying again."}
+		}
+		return time.Time{}, &draftError{502, "start_failed", err.Error()}
+	}
+	armed := expiresAt.UnixMilli()
+	s.drafts.arm(filename, time.Until(expiresAt), func() { s.expireDraftArmed(filename, armed) })
+	return expiresAt, nil
 }
 
 // handleDriverDraftKeep stops the clock. The draft stays as an ordinary local
@@ -240,22 +248,30 @@ func (s *Server) handleDriverDraftKeep(w http.ResponseWriter, r *http.Request) {
 	}
 	s.driverUpdateMu.Lock()
 	defer s.driverUpdateMu.Unlock()
-	filename := driverFilename(entry)
-	_, original, record := s.draftPaths(filename)
-	rawRecord, err := os.ReadFile(record)
-	if err != nil {
-		writeJSON(w, 409, map[string]string{"error": "no draft is running for this driver"})
+	if _, err := s.keepDraft(driverFilename(entry), nil); err != nil {
+		writeJSON(w, 409, map[string]string{"error": err.Error()})
 		return
 	}
-	var running draftRecord
-	if json.Unmarshal(rawRecord, &running) == nil && running.TrialTarget != "" {
-		writeJSON(w, 409, map[string]string{"error": "An assistant trial expires or can be reverted. Review it in the local editor before making a permanent change."})
-		return
+	writeJSON(w, 200, map[string]any{"status": "kept", "driver_id": entry.ID})
+}
+
+// keepDraft makes the running draft an ordinary local override. check may
+// refuse the running record. The caller holds driverUpdateMu.
+func (s *Server) keepDraft(filename string, check func(draftRecord) error) (draftRecord, error) {
+	_, original, record := s.draftPaths(filename)
+	running, ok := readDraftRecord(record)
+	if !ok {
+		return running, errors.New("no draft is running for this driver")
+	}
+	if check != nil {
+		if err := check(running); err != nil {
+			return running, err
+		}
 	}
 	s.drafts.disarm(filename)
 	_ = os.Remove(record)
 	_ = os.Remove(original)
-	writeJSON(w, 200, map[string]any{"status": "kept", "driver_id": entry.ID})
+	return running, nil
 }
 
 func (s *Server) handleDriverDraftRevert(w http.ResponseWriter, r *http.Request) {
@@ -291,13 +307,8 @@ func (s *Server) handleDriverDraftStatus(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	_, _, record := s.draftPaths(driverFilename(entry))
-	raw, err := os.ReadFile(record)
-	if err != nil {
-		writeJSON(w, 200, map[string]any{"running": false})
-		return
-	}
-	var rec draftRecord
-	if err := json.Unmarshal(raw, &rec); err != nil {
+	rec, ok := readDraftRecord(record)
+	if !ok {
 		writeJSON(w, 200, map[string]any{"running": false})
 		return
 	}
@@ -307,13 +318,29 @@ func (s *Server) handleDriverDraftStatus(w http.ResponseWriter, r *http.Request)
 	})
 }
 
-func (s *Server) expireDraft(filename string) {
+func (s *Server) expireDraft(filename string) { s.expireDraftArmed(filename, 0) }
+
+// expireDraftArmed reverts the draft whose expiry is armedMS. A trial
+// replaced while this timer waited for the lock has another expiry and its
+// own timer. Zero reverts whatever runs.
+func (s *Server) expireDraftArmed(filename string, armedMS int64) {
 	s.driverUpdateMu.Lock()
 	defer s.driverUpdateMu.Unlock()
+	if _, _, record := s.draftPaths(filename); armedMS != 0 {
+		if running, ok := readDraftRecord(record); ok && running.ExpiresAtMS != armedMS {
+			return
+		}
+	}
 	s.drafts.disarm(filename)
 	if err := s.revertDraftAndRestart(context.Background(), filename); err != nil {
 		slog.Warn("driver draft expired but could not be reverted", "filename", filename, "err", err)
 	}
+}
+
+func readDraftRecord(path string) (draftRecord, bool) {
+	var record draftRecord
+	raw, err := os.ReadFile(path)
+	return record, err == nil && json.Unmarshal(raw, &record) == nil && record.Filename != ""
 }
 
 func (s *Server) revertDraftAndRestart(ctx context.Context, filename string) error {

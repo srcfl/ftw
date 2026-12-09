@@ -1352,7 +1352,7 @@ func (r *Registry) runLoop(rd *runningDriver) {
 				r.tel.CountPoll(err != nil)
 			}
 			if err != nil {
-				slog.Warn("driver poll failed", "name", rd.cfg.Name, "err", err)
+				slog.Warn("driver poll failed", "driver", rd.cfg.Name, "err", err)
 				if r.tel != nil {
 					r.tel.RecordDriverError(rd.cfg.Name, err.Error())
 				}
