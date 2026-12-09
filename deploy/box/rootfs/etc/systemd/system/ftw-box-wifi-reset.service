@@ -1,0 +1,10 @@
+[Unit]
+Description=FTW box: reset the Wi-Fi chip
+Documentation=https://github.com/srcfl/ftw/blob/master/docs/ftw-box.md
+# ftw-box-net starts this through systemd; polkit lets it start this unit
+# and no other.
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /usr/local/libexec/ftw-box-wifi-reset
+TimeoutStartSec=60

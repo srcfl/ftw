@@ -89,6 +89,12 @@ check "the card log counts starts and keeps the last one" \
   in_box sh -c 'rm -f /run/ftw-box-log.boot && /bin/sh /usr/local/libexec/ftw-box-log && [ -s /boot/firmware/ftw-box-log-previous.txt ] && [ "$(wc -l < /boot/firmware/ftw-box-starts.txt)" -ge 2 ]'
 check "the card log can show the radio and the power supply" in_box sh -c 'command -v iw && command -v vcgencmd'
 check "each box made its own SSH host keys" in_box sh -c 'ls /etc/ssh/ssh_host_ed25519_key'
+# The container has no Wi-Fi chip, so the reset itself fails here; what
+# counts is that ftw-box-net may start it, and nothing else.
+check "ftw-box-net may reset the Wi-Fi chip" \
+  in_box sh -c 'runuser -u ftw-net -- systemctl start ftw-box-wifi-reset.service 2>&1 | grep -q -i -e "access denied" -e "authentication" && exit 1; journalctl -u ftw-box-wifi-reset -b | grep -q "unloading the Wi-Fi driver"'
+check "ftw-box-net may start no other unit" \
+  in_box sh -c 'runuser -u ftw-net -- systemctl restart ftw.service 2>&1 | grep -q -i -e "access denied" -e "authentication"'
 # The owner's last way back in: ftw-reset.txt on the card, then a start.
 touch "$work/root/boot/firmware/ftw-reset.txt"
 check "ftw-reset.txt starts the claim over and goes" \

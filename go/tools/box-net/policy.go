@@ -95,6 +95,18 @@ const (
 	portalQuiet     = 3 * time.Minute  // nobody has used the page for this long
 	savedRetry      = 90 * time.Second // time a saved network gets to connect
 	joinDelay       = 2 * time.Second  // lets the reply reach the phone
+
+	// A Raspberry Pi's Wi-Fi chip can report an access point that it does
+	// not send: NetworkManager says the box's network is up and no phone
+	// sees it. A box with no other way in therefore opens its network again
+	// when nobody has joined it for apUnused, or for apIdle after someone
+	// last did, and resets the chip every second time. A missing Wi-Fi
+	// device, or a network that will not start, gets the reset at once.
+	apUnused   = 2 * time.Minute
+	apIdle     = 15 * time.Minute
+	radioGone  = time.Minute      // no Wi-Fi device this long
+	startTries = 3                // failed starts in a row
+	radioBack  = 20 * time.Second // a reset takes this long
 )
 
 type joinRequest struct {
@@ -114,6 +126,12 @@ type Controller struct {
 
 	joins chan joinRequest
 
+	// clients is when the box's network last gave a phone an address;
+	// zero if never or unknown. resetRadio resets the Wi-Fi chip; nil
+	// where it cannot.
+	clients    func() time.Time
+	resetRadio func(context.Context) error
+
 	mu           sync.Mutex
 	started      time.Time
 	everOnline   bool
@@ -122,6 +140,12 @@ type Controller struct {
 	apSince      time.Time
 	retryUntil   time.Time
 	lastPortal   time.Time
+	lastSeen     time.Time // a request from the box's network
+	lastReset    time.Time
+	absentSince  time.Time // no Wi-Fi device since
+	everRadio    bool      // a Wi-Fi device was there in this run
+	apRestarts   int       // in a row, with nobody on the network
+	startFails   int       // in a row
 	networks     []Network
 	lastError    string // reason of the last failed join
 	lastSSID     string
@@ -139,7 +163,15 @@ func newController(n netControl, core func(context.Context) CoreState, box *Box,
 		now:     now,
 		joins:   make(chan joinRequest, 1),
 		started: now(),
+		clients: func() time.Time { return time.Time{} },
 	}
+}
+
+// Seen records a request from the box's own network: a phone has joined it.
+func (c *Controller) Seen() {
+	c.mu.Lock()
+	c.lastSeen = c.now()
+	c.mu.Unlock()
 }
 
 // Run steps every interval, and at once when the page asks to join.
@@ -265,6 +297,17 @@ func (c *Controller) step(ctx context.Context) {
 	if snap.Radio != radioAP {
 		c.apSince = time.Time{}
 	}
+	if snap.Radio == radioAbsent {
+		if c.absentSince.IsZero() {
+			c.absentSince = now
+		}
+	} else {
+		c.absentSince = time.Time{}
+		c.everRadio = true
+	}
+	if online {
+		c.apRestarts = 0
+	}
 	box := c.box
 	// How long to wait for a network before opening the box's own. Nothing
 	// to wait for without a cable or a saved Wi-Fi network; a box that was
@@ -281,13 +324,27 @@ func (c *Controller) step(ctx context.Context) {
 		grace = bareGrace
 	}
 	offlineSince, apSince, retryUntil, lastPortal := c.offlineSince, c.apSince, c.retryUntil, c.lastPortal
+	used := lastPortal
+	if c.lastSeen.After(used) {
+		used = c.lastSeen
+	}
+	absentSince, everRadio, lastReset := c.absentSince, c.everRadio, c.lastReset
 	c.mu.Unlock()
+	if t := c.clients(); t.After(used) {
+		used = t
+	}
 
 	if box == nil {
 		return
 	}
 
 	switch snap.Radio {
+	case radioAbsent:
+		// The Wi-Fi chip was there and is gone: its driver has failed.
+		if everRadio && now.Sub(absentSince) >= radioGone && now.Sub(lastReset) >= apUnused {
+			c.reset(ctx, "the Wi-Fi device is gone")
+		}
+		return
 	case radioAP:
 		// Only a Core that answers as set up closes the network, and only
 		// once the home network reaches the internet: a restart or a slow
@@ -307,7 +364,31 @@ func (c *Controller) step(ctx context.Context) {
 			c.mu.Lock()
 			c.retryUntil = now.Add(savedRetry)
 			c.mu.Unlock()
+			return
 		}
+		// Only the box's network lets anyone in: check that it does. With
+		// a saved network the cycle above opens it again anyway.
+		if online || len(snap.Saved) > 0 {
+			return
+		}
+		quiet, from := apUnused, apSince
+		if used.After(apSince) {
+			quiet, from = apIdle, used
+		}
+		if now.Sub(from) < quiet {
+			return
+		}
+		c.mu.Lock()
+		c.apRestarts++
+		n := c.apRestarts
+		c.mu.Unlock()
+		if n%2 == 0 {
+			c.reset(ctx, "nobody joined the box's network")
+			return
+		}
+		slog.Warn("nobody joined the box's network; opening it again", "quiet", now.Sub(from).Round(time.Second))
+		c.stopAP(ctx)
+		c.startAP(ctx, "nobody joined")
 		return
 	case radioIdle:
 	case radioClient:
@@ -349,12 +430,44 @@ func (c *Controller) startAP(ctx context.Context, why string) {
 	c.mu.Unlock()
 	if err := c.net.StartAP(ctx, box.SSID(), box.WifiPassword, c.apAddr); err != nil {
 		slog.Error("the box's network did not start", "err", err)
+		c.mu.Lock()
+		c.startFails++
+		fails := c.startFails
+		c.mu.Unlock()
+		if fails >= startTries {
+			c.reset(ctx, "the box's network did not start")
+		}
 		return
 	}
 	c.mu.Lock()
 	c.apSince = c.now()
+	c.startFails = 0
 	c.mu.Unlock()
 	slog.Info("the box's network is open", "ssid", box.SSID(), "why", why, "networks", len(networks))
+}
+
+// reset resets the Wi-Fi chip, then leaves the radio alone while it comes
+// back; the steps after it open the box's network again.
+func (c *Controller) reset(ctx context.Context, why string) {
+	if c.resetRadio == nil {
+		return
+	}
+	slog.Warn("resetting the Wi-Fi chip", "why", why)
+	c.mu.Lock()
+	ap := c.snap.Radio == radioAP
+	c.mu.Unlock()
+	if ap {
+		c.stopAP(ctx)
+	}
+	if err := c.resetRadio(ctx); err != nil {
+		slog.Error("the Wi-Fi chip did not reset", "err", err)
+	}
+	now := c.now()
+	c.mu.Lock()
+	c.lastReset = now
+	c.retryUntil = now.Add(radioBack)
+	c.startFails = 0
+	c.mu.Unlock()
 }
 
 func (c *Controller) stopAP(ctx context.Context) {

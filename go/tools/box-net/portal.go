@@ -34,6 +34,7 @@ func (s *server) homeURL() string {
 
 func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if s.onBoxNetwork(r) {
+		s.ctl.Seen()
 		s.portal(w, r)
 		return
 	}
