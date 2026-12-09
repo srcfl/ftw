@@ -203,13 +203,15 @@ func (s *Server) startCoreFixTrial(req coreFixRequest, authorize func() error) (
 	if authorize == nil {
 		authorize = func() error { return nil }
 	}
-	job := &coreFixJob{Tag: req.Tag, Phase: "downloading", StartedAt: time.Now()}
+	const phase = "downloading"
+	job := &coreFixJob{Tag: req.Tag, Phase: phase, StartedAt: time.Now()}
 	s.coreFix.mu.Lock()
 	s.coreFix.job = job
 	s.coreFix.mu.Unlock()
+	// The trial owns job from here; the reply names the phase it started in.
 	go s.runCoreFixTrial(job, req, authorize)
 	return map[string]any{
-		"accepted": true, "tag": req.Tag, "minutes": req.Minutes, "phase": job.Phase,
+		"accepted": true, "tag": req.Tag, "minutes": req.Minutes, "phase": phase,
 		"next_step": "Core downloads and checks the fix, then restarts into it. The connection pauses. " +
 			"Reconnect and read status: the fix runs for its window, then the release before it returns unless the owner keeps it.",
 	}, nil
