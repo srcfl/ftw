@@ -128,9 +128,8 @@ way for FTW Cloud to find the box from it.
      passes through the chat and its maker's logs. Built: the box's
      `phone_link` setup action and FTW Cloud's `phone_link` tool
      ([agents.md](../agents.md#technical-reads-and-setup)). The answer
-     links to the App Store alone until the Android app has a Google Play
-     listing. The box refuses a link once it has any phone, and when it has
-     no home at FTW Cloud.
+     links to the App Store only, for now. The box refuses a link once it
+     has any phone, and when it has no home at FTW Cloud.
    - **The label opens the app.** When the app is on the phone, the
      label's QR code opens it instead of the claim page, through universal
      links on `cloud.ftw.energy` and Android app links. The app claims the
