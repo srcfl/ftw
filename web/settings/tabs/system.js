@@ -469,10 +469,11 @@
         return "Off. Any device on your Wi-Fi can change settings. Choose a password to stop that.";
       }
 
-      // The box's refusal, in the owner's words.
+      // The box's refusal, in the owner's words. A box with an owner says
+      // how to sign in itself, as it does in Access.
       function lanFailureText(status, body) {
-        if (status === 401) return "Sign in with the current house password first.";
         var said = String((body && body.error) || "");
+        if (status === 401 && !/^Sign in first/.test(said)) return "Sign in with the current house password first.";
         return said || "The box did not answer. Try again in a moment.";
       }
 

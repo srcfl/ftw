@@ -149,7 +149,7 @@ func TestLANSessionPasswordChangeStaysRevokedAfterReopen(t *testing.T) {
 	server := newLANAuthServerAt(t, path)
 	enableStoredLANAuth(t, server)
 	cookie := loginBrowser(t, server)
-	req := lanAuthRequest(http.MethodPost, "http://ftw.local:8080/api/auth/password", "127.0.0.1:43210", "")
+	req := lanAuthRequest(http.MethodPost, "http://127.0.0.1:8080/api/auth/password", "127.0.0.1:43210", "")
 	req.Header.Set("Content-Type", "application/json")
 	req.Body = http.NoBody
 	req.Body = io.NopCloser(strings.NewReader(`{"enabled":true,"password":"` + testHousePassword + `-changed"}`))

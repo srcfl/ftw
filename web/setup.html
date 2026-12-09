@@ -592,6 +592,9 @@
 
       <h2>Welcome to FTW</h2>
       <p>Let's set up your home energy system in a few steps.</p>
+      <!-- A box that waits for its owner on FTW Cloud shows its claim
+           code here (claim-code.js). -->
+      <div id="claim" class="claim" aria-label="Set up with your assistant" hidden></div>
       <button class="btn-primary" onclick="goStep(2)">Get started</button>
       <!-- The quiet second way in. Only a new box shows it. FTW Cloud's
            texts name the "Start assistant setup" button: keep its label. -->
@@ -838,9 +841,10 @@
      dashboard component catalogue (ftw-energy-flow etc.) — dead weight on
      the first setup paint. -->
 <script type="module" src="/components/ftw-update-check.js?v=native1"></script>
-<script src="/lan-auth.js?v=password1"></script>
+<script src="/lan-auth.js?v=door1"></script>
+<script src="/claim-code.js?v=door1"></script>
 <script src="/driver-control.js?v=readonly1"></script>
 <script src="/device-flow.js?v=flow1"></script>
-<script src="/setup.js?v=assistant2"></script>
+<script src="/setup.js?v=door1"></script>
 </body>
 </html>

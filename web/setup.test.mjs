@@ -194,7 +194,10 @@ describe("setup wizard — the house password on a new box", () => {
   it("asks only on a new box, never through Home Assistant", () => {
     assert.match(JS, /firstRun\s*=\s*r\.status\s*===\s*404/,
       "a box that already runs answers /api/auth/status and keeps its password");
-    assert.match(JS, /firstRun\s*&&\s*!window\.FTWHomeAssistant/);
+    // A box that waits for its owner on FTW Cloud (ADR 0014) has started
+    // empty, with no owner: it is new too.
+    assert.match(JS, /waiting\s*=\s*!!\(info\s*&&\s*!info\.owner\)/);
+    assert.match(JS, /\(firstRun\s*\|\|\s*waiting\)\s*&&\s*!window\.FTWHomeAssistant/);
   });
 
   it("refuses only an empty or mistyped password; a short one gets a warning", () => {

@@ -62,10 +62,11 @@ describe("the page's words follow the registry", () => {
     for (const scope of Object.keys(P.SCOPE_WORDS)) assert.ok(agentScopes.includes(scope), scope);
   });
 
-  it("warns that diagnostic access reads full backups that can contain saved credentials", () => {
+  // A backup holds the app link's Noise secret: no assistant downloads one.
+  it("says diagnostic access reads diagnostics, and backups stay on the box", () => {
     const words = P.SCOPE_WORDS["ftw.diag.run"];
-    assert.match(words, /full technical diagnostics, source, logs and backups/);
-    assert.match(words, /backups can contain saved credentials/);
+    assert.match(words, /full technical diagnostics, source and logs/);
+    assert.match(words, /backups stay on the box/);
     assert.doesNotMatch(words, /checks that change nothing/);
   });
 
@@ -283,6 +284,8 @@ describe("the house password in the owner's words", () => {
   it("never shows the box's own wording for a wrong or short password", () => {
     assert.match(P.passwordFailureText(401, { error: "invalid password" }), /not the house password.*30 seconds/);
     assert.match(P.passwordFailureText(401, { error: "valid LAN password required" }), /Sign in with the house password/);
+    const door = "Sign in first: with the house password, or with the claim code on the box's label (ftw claim on the box) if no password is set.";
+    assert.equal(P.passwordFailureText(401, { error: door }), door);
     assert.match(P.passwordFailureText(503, {}), /did not answer/);
     assert.doesNotMatch(P.passwordFailureText(401, { error: "invalid password" }), /loopback|Bearer|curl|docker/i);
   });

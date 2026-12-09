@@ -9,5 +9,5 @@ test('HA ingress marks the page as Home Assistant', () => {
   const window = {};
   vm.runInContext(readFileSync(new URL('./home-assistant.js', import.meta.url), 'utf8'), vm.createContext({window}));
   assert.equal(window.FTWHomeAssistant, true);
-  assert.match(readFileSync(new URL('./setup.js', import.meta.url), 'utf8'), /firstRun && !window\.FTWHomeAssistant/);
+  assert.match(readFileSync(new URL('./setup.js', import.meta.url), 'utf8'), /\(firstRun \|\| waiting\) && !window\.FTWHomeAssistant/);
 });

@@ -345,6 +345,16 @@ type Roster struct {
 	// WebPush holds browser farewells encrypted and signed by the box.
 	// The service never forwards these rows to a phone.
 	WebPush []WebPushRow `cbor:"webpush,omitempty"`
+	// Claim is set while the box waits for its owner (ADR 0014): it has a
+	// claim code, no owner, its claim link on and no lock from wrong codes.
+	// A roster without it means no claim reaches this box.
+	Claim *Claim `cbor:"claim,omitempty"`
+}
+
+// Claim lists a box that waits for its owner. Lookup is
+// protocol.BoxClaimLookup of its claim code: three bytes, never the code.
+type Claim struct {
+	Lookup []byte `cbor:"lookup"`
 }
 
 // WebPushRow is a pre-encrypted box.unreachable notice for one browser.

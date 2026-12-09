@@ -30,7 +30,7 @@ func runPassword(args []string, out io.Writer, e env) error {
 		fmt.Fprintln(out, "Open the box's page to choose a new one, under Settings → System or Settings → Access.")
 		return nil
 	case errors.As(err, &api) && api.status == http.StatusUnauthorized:
-		return fmt.Errorf("%s asked for the house password; run this on the box itself, against http://127.0.0.1", base)
+		return fmt.Errorf("%s asked for the house password. %s", base, onTheBox(base, "ftw password reset"))
 	case c.waitingForSetup(ctx):
 		return fmt.Errorf("Core is waiting for setup and has no house password yet; open %s/setup", base)
 	}
