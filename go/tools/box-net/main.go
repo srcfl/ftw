@@ -78,7 +78,7 @@ func main() {
 			slog.Warn("could not switch Wi-Fi on", "err", err)
 		}
 		ctl = newController(nmc, coreProbe(*core), box, prefix, time.Now)
-		ctl.clients = leaseTimes("/var/lib/NetworkManager")
+		ctl.clients = arpClients("/proc/net/arp", "wlan0")
 		ctl.resetRadio = func(ctx context.Context) error { return nmc.StartUnit(ctx, wifiResetUnit) }
 	}
 	go ctl.Run(ctx, 5*time.Second)

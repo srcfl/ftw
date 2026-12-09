@@ -289,8 +289,10 @@ func TestANetworkNobodyJoinsOpensAgainThenResetsTheChip(t *testing.T) {
 
 func TestAPhoneOnTheNetworkStopsTheRestarts(t *testing.T) {
 	for name, join := range map[string]func(*Controller, *clock){
-		"page":  func(ctl *Controller, _ *clock) { ctl.Seen() },
-		"lease": func(ctl *Controller, c *clock) { at := c.now(); ctl.clients = func() time.Time { return at } },
+		"page": func(ctl *Controller, _ *clock) { ctl.Seen() },
+		"arp": func(ctl *Controller, _ *clock) {
+			ctl.clients = func() string { return "10.42.0.23 aa:bb\n" }
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f, c, ctl := setup(Snapshot{Radio: radioIdle}, coreSetup, testBox())
@@ -300,6 +302,7 @@ func TestAPhoneOnTheNetworkStopsTheRestarts(t *testing.T) {
 			equal(t, f.took(), "scan", startBox)
 			c.add(time.Minute)
 			join(ctl, c)
+			ctl.step(context.Background())
 			c.add(apIdle - time.Second)
 			ctl.step(context.Background())
 			equal(t, f.took())
@@ -309,6 +312,62 @@ func TestAPhoneOnTheNetworkStopsTheRestarts(t *testing.T) {
 			equal(t, f.took(), "stop", "scan", startBox)
 		})
 	}
+}
+
+func TestPhonesFromBeforeTheNetworkDoNotCount(t *testing.T) {
+	f, c, ctl := setup(Snapshot{Radio: radioIdle}, coreSetup, testBox())
+	ctl.clients = func() string { return "10.42.0.23 aa:bb\n" }
+	ctl.step(context.Background())
+	c.add(bareGrace)
+	ctl.step(context.Background())
+	equal(t, f.took(), "scan", startBox)
+	c.add(apUnused)
+	ctl.step(context.Background())
+	equal(t, f.took(), "stop", "scan", startBox)
+}
+
+func TestAfterFourTriesTheBoxWaitsLonger(t *testing.T) {
+	f, c, ctl := setup(Snapshot{Radio: radioIdle}, coreSetup, testBox())
+	ctl.step(context.Background())
+	c.add(bareGrace)
+	ctl.step(context.Background())
+	f.took()
+	for i := range 4 {
+		c.add(apUnused)
+		ctl.step(context.Background())
+		if i%2 == 1 { // the reset: the chip comes back, the network opens
+			f.set(func(s *Snapshot) { s.Radio = radioIdle })
+			c.add(radioBack)
+			ctl.step(context.Background())
+		}
+		f.took()
+	}
+	c.add(apUnused)
+	ctl.step(context.Background())
+	equal(t, f.took())
+	c.add(apLater - apUnused)
+	ctl.step(context.Background())
+	equal(t, f.took(), "stop", "scan", startBox)
+}
+
+func TestAChipThatSendsNothingIsResetWithASavedNetwork(t *testing.T) {
+	// The home network is gone; the box keeps trying it and its own.
+	f, c, ctl := setup(Snapshot{Radio: radioIdle, Saved: []string{"Hemma"}}, coreRunning, testBox())
+	ctl.step(context.Background())
+	c.add(bootGrace)
+	ctl.step(context.Background())
+	equal(t, f.took(), "scan", startBox)
+	c.add(apCycle)
+	ctl.step(context.Background())
+	equal(t, f.took(), "stop", "saved")
+
+	f.set(func(s *Snapshot) { s.Radio = radioIdle })
+	c.add(savedRetry)
+	ctl.step(context.Background())
+	equal(t, f.took(), "scan", startBox)
+	c.add(apCycle)
+	ctl.step(context.Background())
+	equal(t, f.took(), "stop", "reset")
 }
 
 func TestOnACableTheBoxNetworkIsNotCycled(t *testing.T) {
