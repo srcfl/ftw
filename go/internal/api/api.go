@@ -365,6 +365,7 @@ type Server struct {
 	drafts          *driverDrafts
 	driverLab       *driverLab
 	communityDrafts *communityDrafts
+	coreFix         coreFixState
 
 	// marks is what a route says about itself beyond its method and path,
 	// keyed by the mux pattern. Written once at registration and read-only
@@ -673,6 +674,9 @@ func (s *Server) routes() {
 	s.handle("DELETE /api/backups/{id}", Configure, s.handleBackupDelete)
 	s.handle("POST /api/backups/{id}/verify", Configure, s.handleBackupVerify)
 	s.handle("POST /api/version/binary-rollback", Configure, s.handleVersionBinaryRollback)
+	s.handle("GET  /api/version/fix", Read, s.handleVersionFix)
+	s.handle("POST /api/version/fix/keep", Configure, s.handleVersionFixKeep)
+	s.handle("POST /api/version/fix/revert", Configure, s.handleVersionFixRevert)
 	s.handle("POST /api/restart", Configure, s.handleRestart)
 
 	// ---- Static web UI ----

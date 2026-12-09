@@ -14,6 +14,8 @@ type SetupCall struct {
 	DriverLab []byte `cbor:"driver_lab,omitempty"`
 	// CommunityCase stages, reads or sends a fix or report within setup.edit.
 	CommunityCase *SetupCommunityCase `cbor:"community_case,omitempty"`
+	// CoreFix tries a CI-built Core fix on this box within setup.edit.
+	CoreFix []byte `cbor:"core_fix,omitempty"`
 }
 
 // A patch fits one padded bulk envelope. JSON Patch operations edit a list
@@ -30,6 +32,10 @@ func DecodeSetupCall(raw []byte) (SetupCall, error) {
 	}
 	if call.DriverLab != nil && (len(call.JSON) != 0 || len(call.DriverLab) > SetupRequestBytes || !json.Valid(call.DriverLab)) {
 		return call, errors.New("invalid driver lab request")
+	}
+	if call.CoreFix != nil && (len(call.JSON) != 0 || call.DriverLab != nil || call.CommunityCase != nil ||
+		len(call.CoreFix) > SetupRequestBytes || !json.Valid(call.CoreFix)) {
+		return call, errors.New("invalid core fix request")
 	}
 	if c := call.CommunityCase; c != nil {
 		if len(raw) > SetupRequestBytes || len(call.JSON) != 0 || call.DriverLab != nil || !c.valid() {

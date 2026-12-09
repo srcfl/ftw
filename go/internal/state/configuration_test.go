@@ -145,3 +145,49 @@ func TestDurableConfigWriteWaitsForAnotherWriter(t *testing.T) {
 		t.Fatalf("settings save refused while another connection wrote: %v", err)
 	}
 }
+
+func TestRestoreConfigurationWritesTheNextRevisionOnly(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := []byte(`{"config":{"name":"before"}}`)
+	if _, err := s.SaveConfiguration(before, 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	saved, _, err := s.Configuration()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SaveConfiguration([]byte(`{"config":{"name":"during"}}`), 1, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveConfig("other", "kept"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := RestoreConfiguration(path, saved); err != nil || !changed {
+		t.Fatalf("restore: %v %v", changed, err)
+	}
+	if changed, err := RestoreConfiguration(path, saved); err != nil || changed {
+		t.Fatalf("a second restore changed it again: %v %v", changed, err)
+	}
+	got, err := ReadConfiguration(path)
+	if err != nil || got.Revision != 3 || string(got.Document) != string(before) {
+		t.Fatalf("restored %+v %v", got, err)
+	}
+	s, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if value, found, err := s.ConfigValue("other"); err != nil || !found || value != "kept" {
+		t.Fatalf("another row changed: %q %v %v", value, found, err)
+	}
+	if _, err := RestoreConfiguration(path, Configuration{Version: 2, Document: before}); err == nil {
+		t.Fatal("restored an unknown version")
+	}
+}

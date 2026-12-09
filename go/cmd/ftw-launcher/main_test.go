@@ -47,7 +47,7 @@ func TestTrialExecFailureRunsCurrentRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	var launched []string
-	err := launch(root, "/data/config.yaml", "/data/drivers", nil, func(binary string, args, env []string) error {
+	err := launch(root, "/data/config.yaml", "/data/drivers", "", nil, func(binary string, args, env []string) error {
 		launched = append(launched, binary)
 		if len(launched) == 1 {
 			if !containsEnv(env, "FTW_NATIVE_TRIAL_TAG=v0.131.0-beta.1") {
@@ -108,7 +108,7 @@ func damagedCurrentWithPendingUpdate(t *testing.T) (string, nativeupdate.Manager
 func TestTrialExecFailureWithDamagedCurrentRunsPrevious(t *testing.T) {
 	root, manager := damagedCurrentWithPendingUpdate(t)
 	var launched []string
-	err := launch(root, "/data/config.yaml", "/data/drivers", nil, func(binary string, _ []string, env []string) error {
+	err := launch(root, "/data/config.yaml", "/data/drivers", "", nil, func(binary string, _ []string, env []string) error {
 		launched = append(launched, binary)
 		if strings.HasSuffix(binary, "v0.133.0/ftw") {
 			return errors.New("cannot exec")
@@ -137,7 +137,7 @@ func TestFallbackExecFailureIsRecordedAndNotRetried(t *testing.T) {
 		launched = append(launched, binary)
 		return errors.New("cannot exec")
 	}
-	if err := launch(root, "/data/config.yaml", "/data/drivers", nil, failAll); err == nil {
+	if err := launch(root, "/data/config.yaml", "/data/drivers", "", nil, failAll); err == nil {
 		t.Fatal("want the fallback exec error")
 	}
 	if len(launched) != 2 || !strings.HasSuffix(launched[1], "v0.131.0/ftw") {
@@ -148,7 +148,7 @@ func TestFallbackExecFailureIsRecordedAndNotRetried(t *testing.T) {
 		t.Fatalf("slots: %+v %v", state, err)
 	}
 	launched = nil
-	if err := launch(root, "/data/config.yaml", "/data/drivers", nil, failAll); err == nil || len(launched) != 0 {
+	if err := launch(root, "/data/config.yaml", "/data/drivers", "", nil, failAll); err == nil || len(launched) != 0 {
 		t.Fatalf("second start err=%v launched=%v; want the damaged-release error", err, launched)
 	}
 }
@@ -361,4 +361,38 @@ func TestOldBootRecordsAreRemoved(t *testing.T) {
 		t.Fatal(err)
 	}
 	gone("a start")
+}
+
+// Only a native start says the launcher reads fix tags. A container start
+// does not, so Core there refuses fix trials.
+func TestRunTellsNativeCoreItMayRunFixTrials(t *testing.T) {
+	root := t.TempDir()
+	testRelease(t, root, "v0.131.0")
+	if err := (nativeupdate.Manager{Root: root}).Init("v0.131.0"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(nativeupdate.LauncherFeatures, "spoofed")
+	var native []string
+	if err := run(root, "/data/config.yaml", "/data/drivers", "", nil, func(_ string, _ []string, env []string) error {
+		native = env
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !containsEnv(native, nativeupdate.LauncherFeatures+"="+nativeupdate.LauncherFixTrials) || containsEnv(native, nativeupdate.LauncherFeatures+"=spoofed") {
+		t.Fatalf("native env: %v", native)
+	}
+	var container []string
+	image := filepath.Join(t.TempDir(), "opt", "ftw")
+	if err := run(image, "/data/config.yaml", "/data/drivers", imageDir(t, "v0.165.0-beta.1"), nil, func(_ string, _ []string, env []string) error {
+		container = env
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range container {
+		if strings.HasPrefix(item, nativeupdate.LauncherFeatures+"=") {
+			t.Fatalf("container start offered fix trials: %s", item)
+		}
+	}
 }
