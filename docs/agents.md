@@ -877,14 +877,18 @@ agent reads them.
 
 One rule covers the home network. A box with an owner asks you to sign in
 before anyone at home changes who has access: with the house password, or
-with the claim code if you have not set one. The box itself and an owner's
-app session skip it. Each route that changes access carries an `Access`
-mark in Core's route table, and one check guards them all: the claim's
-reset and link, `POST /api/auth/password`, `PATCH` and
-`DELETE /api/app-link/devices/{id}`, every `POST` and `DELETE` under
-`/api/cloud`, every write under `/api/agents`, `/api/agent-invites` and
-`/api/agent-requests` but reading an offer, and every `/api/backups` route;
-a backup holds the app link's Noise secret and its rows. Two routes carry
+with the claim code if you have not set one. The box itself, an owner's
+app session and a script with `FTW_API_TOKEN` skip it. Each route that
+changes access carries an `Access` mark in Core's route table, and one
+check guards them all: the claim's reset and link,
+`POST /api/auth/password`, `PATCH` and `DELETE /api/app-link/devices/{id}`,
+every `POST` and `DELETE` under `/api/cloud`, every write under
+`/api/agents`, `/api/agent-invites` and `/api/agent-requests` but reading
+an offer, the push subscriptions that send the home's alerts to a browser,
+`POST /api/research/share`, which uploads the home's data, and every
+`/api/backups` route; a backup holds the app link's Noise secret and its
+rows. A sign-in with the code leaves an `audit:` line in the log, without
+the code. Two routes carry
 other things too and make the same check in their handler:
 `POST /api/app-link/pairing` for any code it makes, since redeeming a code
 stays open, and `POST /api/config` when it turns `app_link` off. Reads,

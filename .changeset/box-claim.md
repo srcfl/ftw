@@ -17,15 +17,17 @@ assistant and makes a new code; the label's code then no longer works.
 
 A box with an owner asks you to sign in before anyone at home changes who
 has access: with the house password, or with the claim code if you have
-not set one. The box itself and an owner's phone skip it. The page's one
-sign-in takes either. That covers the claim reset and link, the first house
-password, every pairing code (a guest's too), changing or removing a phone,
-turning FTW Cloud on or off, turning the app link off, changing an
-assistant's access, and listing, making, downloading or deleting a backup.
-Reads, other settings and control stay open. Wrong codes count per device,
-so one guest cannot lock the owner out. `ftw backup` on the box needs no
-sign-in; under Docker without host
-networking, `ftw` says to run it inside the container. The box itself is a
+not set one. The box itself, an owner's phone and a script with
+`FTW_API_TOKEN` skip it. The page's one sign-in takes either. That covers
+the claim reset and link, the first house password, every pairing code (a
+guest's too), changing or removing a phone, turning FTW Cloud on or off,
+turning the app link off, changing an assistant's access, sending alerts to
+a browser, sharing the home's data for research, and listing, making,
+downloading or deleting a backup. Reads, other settings and control stay
+open. Wrong codes count per device, so one guest cannot lock the owner
+out, and each sign-in with the code leaves an audit line. `ftw backup` on
+the box needs no sign-in; under Docker without host networking, `ftw` says
+to run it inside the container. The box itself is a
 loopback request with a loopback `Host`; a `.local` name is not. No
 assistant downloads a backup, whatever scopes it holds: the archive holds
 the app link's Noise secret. Backups leave the code out. A reverse proxy on
