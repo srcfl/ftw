@@ -266,6 +266,90 @@ describe("first charger connection", () => {
   });
 });
 
+describe("redraw when the tab's requests answer", () => {
+  const settings = window.FTWSettings;
+  const tab = settings.tabs.loadpoints;
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  const reply = body => ({ ok: true, json: async () => body });
+
+  // Opens the tab on a box with no charger, so the Add charger form is
+  // absent, and redraws the way the Settings shell does.
+  async function openTab({ answers, showing = true, catalog = {}, openOcpp = false }) {
+    const previousDocument = globalThis.document;
+    const previousFetch = globalThis.fetch;
+    settings.ocppStatus = undefined;
+    settings._ocppStatusRaw = undefined;
+    settings.catalogByLua = catalog;
+    settings.chargerSetupPending = null;
+    const config = { drivers: [{ name: "easee", lua: "drivers/easee.lua" }], loadpoints: [] };
+    const renders = [];
+    let html = "";
+    // The two collapsible sections, OCPP first; a redraw closes both.
+    let details = [{ open: openOcpp }, { open: false }];
+    const ctx = {
+      config, escHtml, help: () => "",
+      bodyEl: { querySelectorAll: selector => (selector === "details" ? details : []) },
+      captureCurrentTab() {},
+      renderTab(name) {
+        renders.push(name);
+        html = tab.render(ctx);
+        details = [{ open: false }, { open: false }];
+        tab.after(ctx);
+      },
+    };
+    try {
+      globalThis.document = {
+        getElementById: id => (showing && id === "charger-save-status" ? {} : null),
+        querySelector: () => null,
+      };
+      globalThis.fetch = async path => (answers[path] ? reply(answers[path]) : { ok: false });
+      html = tab.render(ctx);
+      tab.after(ctx);
+      for (let i = 0; i < 5; i++) await flush();
+      return { html, renders, details };
+    } finally {
+      globalThis.document = previousDocument;
+      globalThis.fetch = previousFetch;
+    }
+  }
+
+  it("shows the OCPP answer on the first open", async () => {
+    const off = { enabled: false, chargers: [] };
+    const { html, renders } = await openTab({ answers: { "/api/ocpp/chargers": off } });
+    assert.deepEqual(renders, ["loadpoints"]);
+    assert.doesNotMatch(html, /Checking the OCPP server/);
+    assert.match(html, /Set up OCPP/);
+  });
+
+  it("lists a pending OCPP charger on the first open", async () => {
+    const on = { enabled: true, port: 8887, path: "/", chargers: [{ id: "go-e", online: true, pending: true }] };
+    const { html } = await openTab({ answers: { "/api/ocpp/chargers": on } });
+    assert.match(html, /<code>go-e<\/code>/);
+    assert.match(html, /<option value="go-e"[^>]*>go-e \(OCPP\)<\/option>/);
+  });
+
+  it("offers a catalog EV driver once the catalog answers", async () => {
+    const entries = [{ path: "drivers/easee.lua", capabilities: ["ev"] }];
+    const { html, renders } = await openTab({ catalog: null, answers: { "/api/drivers/catalog": { entries } } });
+    assert.deepEqual(renders, ["loadpoints"]);
+    assert.match(html, /id="new-lp-add"/);
+  });
+
+  it("keeps the OCPP section open when its answer redraws the tab", async () => {
+    const off = { enabled: false, chargers: [] };
+    const { renders, details } = await openTab({ openOcpp: true, answers: { "/api/ocpp/chargers": off } });
+    assert.deepEqual(renders, ["loadpoints"]);
+    assert.deepEqual(details.map(d => d.open), [true, false]);
+  });
+
+  it("does not redraw a tab the user has left, and shows the answer on return", async () => {
+    const off = { enabled: false, chargers: [] };
+    const { renders } = await openTab({ showing: false, answers: { "/api/ocpp/chargers": off } });
+    assert.deepEqual(renders, []);
+    assert.match(tab.render({ config: { loadpoints: [] }, escHtml, help: () => "" }), /Set up OCPP/);
+  });
+});
+
 describe("the car a charger is for", () => {
   const settings = window.FTWSettings;
   const cars = [{ id: "a".repeat(32), name: "Volvo" }, { id: "b".repeat(32), name: "<Tesla>" }];
