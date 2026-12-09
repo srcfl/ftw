@@ -22,7 +22,7 @@ The box's own page is still at [http://ftw.local](http://ftw.local) on the
 same network.
 
 **Without a cable.** Plug in the power. The box's network appears about
-two minutes later, longer the first time. Scan the
+a minute later, longer the first time. Scan the
 label's Wi-Fi code with your phone's camera, or join `FTW-<id>` with the
 password on the label. A page opens by itself; if not, open
 [http://10.42.0.1](http://10.42.0.1). Choose your home Wi-Fi, type its
