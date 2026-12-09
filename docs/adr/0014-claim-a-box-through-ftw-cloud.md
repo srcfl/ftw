@@ -1,0 +1,145 @@
+# ADR 0014: A new box joins its owner's assistant through FTW Cloud
+
+- Status: proposed.
+- Date: 2026-12-09
+- Asked for by: Fredrik on 9 December 2026: setup runs "fully in one flow",
+  and no user should need to open their box, since "often you are not even
+  there". He chose to build this directly, not the box-page path first.
+- Builds on: [ADR 0008](0008-ftw-cloud.md) (FTW Cloud),
+  [ADR 0011](0011-agent-led-setup.md) (agent-led setup), the agent
+  invitation in [agents.md](../agents.md) and the link and roster in
+  [protocol-cloud.md](../protocol-cloud.md).
+- Replaces, for a box with a claim code: decision 7 of the unmerged box-image
+  ADR ("No Cloud before consent … not even its address"), and the box-page
+  invitation on the unmerged `assistant-first` branch.
+
+## Context
+
+[VISION.md](../../VISION.md) asks that an owner set up the full system
+through their own assistant, starting with a new box, in one flow and
+without opening the box's page or being at home.
+
+Today a new owner chooses a house password twice, signs in, accepts FTW
+Cloud's terms under Settings → Access, connects the assistant, types its
+code on the box and ticks setup: about ten clicks and three typed fields,
+all on the box's page. FTW Cloud's "Open my box" button leads to
+`/connect`, which no Core release has.
+
+Most of what a remote first claim needs exists:
+
+- A box can link to FTW Cloud with no owner, password or grant. The link
+  makes `cloud.key` and the home id; the grant for a readable copy is
+  separate and stays off.
+- An agent invitation is a secret the box makes and checks itself. FTW
+  Cloud carries it to the box in the first Noise message with a signed
+  offer; the box saves the agent row and sends a new roster, and that
+  roster is the only approval.
+- The box image writes a per-card file, `ftw-box.json`, and prints a
+  label with the box's name and Wi-Fi password.
+
+What is missing is a secret the owner has without visiting the box, and a
+way for FTW Cloud to find the box from it.
+
+## Decision
+
+1. **Each box has a claim code.** Ten characters of Crockford base32 (50
+   bits), shown as `XXXXX-XXXXX`. For the box image, `provision.py` makes it
+   and writes it to `ftw-box.json`, the register and the label, beside the
+   Wi-Fi password. A self-installed box makes one at its first start;
+   `install.sh` prints it, and the welcome page shows it. The code works
+   until the box has an owner: a saved agent, a house password or a paired
+   phone. The box stores it as it stores a pairing code, and never sends
+   it.
+
+2. **An unclaimed box links for the claim only.** At its first start with a
+   network, a box with a claim code and no owner links to FTW Cloud. Its
+   roster lists `claim: {lookup}`, where `lookup` is the first three bytes
+   of SHA-256(`ftw.box.claim.lookup.v1` ‖ code). FTW Cloud then knows the
+   home id, the box's address, that the box is waiting for its owner, and
+   24 bits about the code. It gets no readable copy and no statistics. The
+   label says this in one line. `install.sh` asks before it turns it on,
+   and the welcome page can turn it off.
+
+3. **The owner types the code in FTW Cloud.** After "How will you use …
+   with FTW?", FTW Cloud's page asks: "New box? Type the code on its
+   label." The add page that `box_add` links to asks the same. FTW Cloud
+   finds the boxes whose `lookup` matches and opens the Noise session it
+   opens for an invitation. Its first message carries
+   `ftw.box.claim.v1\0` and CBOR `{code, offer}`. The box checks the code
+   in constant time, checks the offer's signature and that it has no owner,
+   then saves the agent row with the offer's scopes and sends its roster
+   without the claim entry. The scopes are the reads, plus setup when the
+   owner chose "Set up and configure". A claim never grants control.
+
+4. **Wrong codes lock the claim for a while.** The box counts wrong codes.
+   After five it refuses claims for an hour and says so on its welcome
+   page. FTW Cloud applies its invitation limits per address and overall.
+   A guess reaches only a box whose `lookup` matches, so a random guess
+   rarely reaches a box at all.
+
+5. **After the claim nothing is special.** The assistant reaches the box
+   through the owner's connection, as after any approval. Setup runs as
+   [ADR 0011](0011-agent-led-setup.md) describes: a draft, the owner's yes
+   in the chat for each save and restart, and Core's checks. The owner can
+   add a house password, a phone or control later, by asking the
+   assistant or on the box's page.
+
+6. **Starting over takes the box.** An owner who lost access resets the
+   claim on the box's page (signed in, if a password is set) or with
+   `ftw claim reset`. That removes every agent and makes a new claim code,
+   shown on the page. Reflashing a card from the image restores the label's
+   code, as it restores the Wi-Fi password.
+
+## What FTW Cloud learns before the claim
+
+The home id, the box's address, when traffic goes, that the box waits for
+its owner, and 24 bits of the code's hash. This is less than a linked box
+sends today and nothing about the home's energy.
+
+## Security
+
+- Holding the code is owning an unclaimed box, as holding the label's Wi-Fi
+  password is joining its network. Keep the label; whoever reads it first
+  can claim the box. The owner sees which assistant has the box, and step 6
+  undoes a stranger's claim.
+- Someone inside FTW Cloud knows 24 bits of a waiting box's code. The other
+  26 bits can only be guessed against the box, which counts wrong codes.
+- A claim gives reads and setup, never control. Core validates every saved
+  setting and every command, as for any agent.
+- The box's own page stays open on the home network until the owner sets a
+  password, as a new box's page is today. Routes that widen access still
+  refuse until a password is set; the claim does not use them.
+
+## What changes
+
+- **Core:** the claim code and its store; linking while unclaimed; the
+  roster's `claim` entry; the `ftw.box.claim.v1` message, with its wrong-code
+  count; the welcome page's code and its off switch; `ftw claim reset`;
+  `install.sh` output.
+- **FTW Cloud:** the code field on the connection and add pages; lookup by
+  roster; the claim over Noise; `box_add` and setup texts that ask for the
+  label's code; the "Open my box" link removed.
+- **Box image:** `provision.py` writes the code to `ftw-box.json`, the
+  register and the label.
+- **Contract:** the message tag and the roster field go in
+  `contract/registry.yaml`, then into both clients' copies.
+- **Docs:** [protocol-cloud.md](../protocol-cloud.md),
+  [agents.md](../agents.md), the box guide and the website's box page.
+
+## Evidence before release
+
+- The simulation: a new box from the image, claimed by ChatGPT and by
+  Claude without opening the box's page, then set up; a second box added
+  with `box_add`; a wrong code five times; `ftw claim reset`.
+- Tests for the code's store, the lookup, constant-time checks, the count,
+  an offer for another home, a box that already has an owner, and a claim
+  that never grants control.
+- One given-away box set up by a colleague who has not done it before,
+  with cable, from the label alone.
+
+## Open for Fredrik
+
+- Is a link before the claim acceptable for the boxes Sourceful gives away,
+  with one line on the label saying so?
+- For a self-installed box, should `install.sh` turn the claim link on by
+  default or ask?
