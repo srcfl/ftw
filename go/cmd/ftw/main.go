@@ -808,7 +808,7 @@ func main() {
 	modbusEngine := modbuscli.NewEngine()
 	modbusEngine.SetWriteOwners(cfg.ModbusProxyWriteOwners)
 	reg.ModbusFactory = func(name string, c *config.ModbusConfig) (drivers.ModbusCap, error) {
-		return modbusEngine.Open(c.Host, c.Port, c.UnitID, c.AllowUnverifiedLocal)
+		return modbusEngine.OpenWithTimeout(c.Host, c.Port, c.UnitID, c.AllowUnverifiedLocal, time.Duration(c.TimeoutS)*time.Second)
 	}
 	if cfg.ModbusProxy.On() {
 		binds, err := cfg.ModbusProxyBinds()

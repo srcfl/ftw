@@ -2009,7 +2009,8 @@ func sameDriverConfig(a, b config.Driver) bool {
 	if (aMb == nil) != (bMb == nil) {
 		return false
 	}
-	if aMb != nil && (aMb.Host != bMb.Host || aMb.Port != bMb.Port || aMb.UnitID != bMb.UnitID) {
+	if aMb != nil && (aMb.Host != bMb.Host || aMb.Port != bMb.Port || aMb.UnitID != bMb.UnitID ||
+		aMb.TimeoutS != bMb.TimeoutS) {
 		return false
 	}
 	if !reflect.DeepEqual(a.Capabilities.Serial, b.Capabilities.Serial) ||
