@@ -6,7 +6,9 @@
 #
 #   ftw-box-log.txt           this start, rewritten as it goes
 #   ftw-box-log-previous.txt  the start before, as it last wrote
-#   ftw-box-starts.txt        one line per start, the last 50
+#   ftw-box-starts.txt        one line per start, the last 50: when the box's
+#                             network opened, when a phone first joined it,
+#                             and how often the Wi-Fi chip got new power
 #
 # Nothing leaves the box, and no password or claim code is in these lines:
 # FTW and NetworkManager log neither.
@@ -16,16 +18,27 @@ mark=/run/ftw-box-log.boot
 boot=$(cat /proc/sys/kernel/random/boot_id)
 up=$(cut -d ' ' -f 1 /proc/uptime)
 
-# The first write of a start keeps the last start's log and counts the start.
+# The first write of a start keeps the last start's log.
 if [ "$(cat "$mark" 2>/dev/null)" != "$boot" ]; then
   [ -f "$out" ] && mv -f "$out" "$card/ftw-box-log-previous.txt"
-  {
-    tail -n 49 "$card/ftw-box-starts.txt" 2>/dev/null
-    echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) start $boot, first written at $up s"
-  } > "$card/ftw-box-starts.txt.tmp"
-  mv -f "$card/ftw-box-starts.txt.tmp" "$card/ftw-box-starts.txt"
   echo "$boot" > "$mark"
 fi
+
+# This start's line, rewritten on every write. Seconds count from power on.
+net=$(journalctl -b --no-pager -o short-monotonic -u ftw-box-net 2>/dev/null)
+first() { printf '%s\n' "$net" | grep -m 1 -F "$1" | sed -E 's/^\[ *([0-9]+)\..*/\1/'; }
+opened=$(first "the box's network is open")
+phone=$(first "a phone is on the box's network")
+fresh=$(printf '%s\n' "$net" | grep -c -F "restarting the Wi-Fi chip")
+unused=$(printf '%s\n' "$net" | grep -c -F 'why="nobody joined')
+starts=$card/ftw-box-starts.txt
+since=$(grep -m 1 -F " start $boot" "$starts" 2>/dev/null | cut -d ' ' -f 1)
+[ -n "$since" ] || since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+{
+  grep -v -F " start $boot" "$starts" 2>/dev/null | tail -n 49
+  echo "$since start $boot: network open at ${opened:--} s, phone at ${phone:--} s, chip got new power $fresh times ($unused with nobody on the network), written at $up s"
+} > "$starts.tmp"
+mv -f "$starts.tmp" "$starts"
 
 {
   echo "== $(date -u +%Y-%m-%dT%H:%M:%SZ), up $up s, start $boot"

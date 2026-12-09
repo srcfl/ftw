@@ -162,6 +162,9 @@ Pi, check:
       the cable address; it closes after setup.
 - [ ] Without a cable: `FTW-<id>` appears within two minutes; the label's
       QR code joins it; iPhone and Android open the page by themselves.
+- [ ] Without a cable, four starts in a row, power pulled each time: a
+      phone joins `FTW-<id>` every time, and `ftw-box-starts.txt` on the
+      card shows the phone in each start's line.
 - [ ] A wrong home Wi-Fi password brings `FTW-<id>` back with the reason.
 - [ ] The right one: the box joins, `ftw.local` opens on the home Wi-Fi,
       and the box comes back on Wi-Fi after a power cut.

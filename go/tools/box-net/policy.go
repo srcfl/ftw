@@ -152,6 +152,7 @@ type Controller struct {
 	startFails   int       // in a row
 	clientMark   string    // clients when last looked
 	clientInit   bool
+	chipFresh    bool // the chip got new power in this run
 	networks     []Network
 	lastError    string // reason of the last failed join
 	lastSSID     string
@@ -433,6 +434,16 @@ func (c *Controller) step(ctx context.Context) {
 }
 
 func (c *Controller) startAP(ctx context.Context, why string) {
+	// The first network of each run goes up on a chip with new power. Right
+	// after the box started, the network went up silent twice in four starts
+	// on a Pi 4; after new power it never did (9 December 2026).
+	c.mu.Lock()
+	fresh := c.chipFresh
+	c.mu.Unlock()
+	if !fresh && c.resetRadio != nil {
+		c.reset(ctx, "the first network goes up on a fresh chip")
+		return
+	}
 	networks, err := c.net.Scan(ctx)
 	if err != nil {
 		slog.Warn("Wi-Fi scan failed", "err", err)
@@ -493,6 +504,7 @@ func (c *Controller) reset(ctx context.Context, why string) {
 	c.lastReset = now
 	c.retryUntil = now.Add(radioBack)
 	c.startFails = 0
+	c.chipFresh = true
 	c.mu.Unlock()
 }
 

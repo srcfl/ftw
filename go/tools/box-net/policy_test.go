@@ -119,7 +119,28 @@ func setup(snap Snapshot, core CoreState, box *Box) (*fakeNet, *clock, *Controll
 	c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)}
 	ctl := newController(f, stateIs(core), box, apPrefix, c.now)
 	ctl.resetRadio = f.reset
+	ctl.chipFresh = true // most tests begin after the first restart
 	return f, c, ctl
+}
+
+func TestTheFirstNetworkGoesUpOnAFreshChip(t *testing.T) {
+	f, c, ctl := setup(Snapshot{Radio: radioIdle}, coreSetup, testBox())
+	ctl.chipFresh = false
+	ctl.step(context.Background())
+	c.add(bareGrace)
+	ctl.step(context.Background())
+	equal(t, f.took(), "reset")
+
+	// The chip comes back; the box waits out the restart, then opens its
+	// network, and does not restart the chip again for it.
+	ctl.step(context.Background())
+	f.set(func(s *Snapshot) { s.Radio = radioIdle })
+	c.add(radioBack)
+	ctl.step(context.Background())
+	equal(t, f.took(), "scan", startBox)
+	f.set(func(s *Snapshot) { s.Radio = radioIdle })
+	ctl.step(context.Background())
+	equal(t, f.took(), "scan", startBox)
 }
 
 const startBox = "start FTW-7K3P kmpx-3rq9-tdvw"
