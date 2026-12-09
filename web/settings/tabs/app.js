@@ -173,12 +173,12 @@
       .then(function (body) {
         list.textContent = "";
         var devices = (body && body.devices) || [];
-        // Sharing needs somebody to share from. The first phone on a box is
-        // its owner whatever code it used, so the button appears once there
-        // is one — otherwise it would offer a guest pass that silently makes
-        // an owner.
+        // Sharing needs somebody to share from. The first phone on a box
+        // with no owner phone is an owner whatever code it used, so the
+        // button appears once an owner phone is paired — otherwise it would
+        // offer a guest pass that silently makes an owner.
         var shareButton = document.getElementById("app-link-share");
-        if (shareButton) shareButton.hidden = devices.length === 0;
+        if (shareButton) shareButton.hidden = !devices.some(function (d) { return d.role === "owner"; });
         if (devices.length === 0) return;
         var phones = devices.filter(function (d) { return !d.parent; }).length;
         var watchesOf = function (id) {

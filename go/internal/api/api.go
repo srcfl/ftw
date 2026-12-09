@@ -116,6 +116,11 @@ type Deps struct {
 	// when the app link is off; the routes then answer 503.
 	Agents AgentAdmin
 
+	// Claim is the box's claim code (ADR 0014), for its welcome page and
+	// Settings → Access. Nil before the box has one; the routes then
+	// answer 404, as on a box that runs no such build.
+	Claim ClaimAdmin
+
 	// FleetPing is the once-a-day anonymous count. Held so Settings can render
 	// the exact payload the sender would post, rather than a second rendering
 	// that could quietly disagree with it. Nil in tests and minimal
@@ -417,7 +422,7 @@ func New(deps *Deps) *Server {
 
 // Handler returns the http.Handler suitable for http.ListenAndServe.
 func (s *Server) Handler() http.Handler {
-	return WithSecurityHeaders(Authenticate(s.mux, s.deps.MutationPolicy))
+	return WithSecurityHeaders(Authenticate(s.signInDoor(s.mux), s.deps.MutationPolicy))
 }
 
 // ServeHTTP runs one request through the same handler the listener serves,
@@ -498,7 +503,7 @@ func (s *Server) routes() {
 	s.handle("GET  /api/auth/status", Read, s.handleAuthStatus)
 	s.handle("POST /api/auth/login", Configure, s.handleAuthLogin)
 	s.handle("POST /api/auth/logout", Configure, s.handleAuthLogout)
-	s.handle("POST /api/auth/password", Configure, s.handleAuthPassword)
+	s.handle("POST /api/auth/password", Configure, s.handleAuthPassword, Access)
 	s.handle("GET  /api/system/info", Read, s.handleSysInfo)
 	s.handle("GET  /api/storage/inventory", Read, s.handleStorageInventory)
 	s.handle("GET  /api/config", Local, s.handleGetConfig)
@@ -511,11 +516,12 @@ func (s *Server) routes() {
 	s.handle("GET  /api/app-link/status", Read, s.handleAppLinkStatus)
 	s.handle("POST /api/app-link/pairing", Configure, s.handleAppLinkPairing)
 	s.handle("GET  /api/app-link/devices", Read, s.handleAppLinkDevices)
-	s.handle("DELETE /api/app-link/devices/{id}", Configure, s.handleAppLinkDeviceRevoke)
-	s.handle("PATCH  /api/app-link/devices/{id}", Configure, s.handleAppLinkDeviceRole)
+	s.handle("DELETE /api/app-link/devices/{id}", Configure, s.handleAppLinkDeviceRevoke, Access)
+	s.handle("PATCH  /api/app-link/devices/{id}", Configure, s.handleAppLinkDeviceRole, Access)
 	s.handle("GET  /api/fleet-ping", Read, s.handleFleetPing)
 	s.cloudRoutes()
 	s.agentRoutes()
+	s.claimRoutes()
 	s.setupRoutes()
 	s.handle("POST /api/mode", Actuate, s.handleSetMode, Via(appproto.OpSetMode))
 	s.handle("GET  /api/planner/prefs", Read, s.handleGetPlannerPrefs)
@@ -668,11 +674,11 @@ func (s *Server) routes() {
 	s.handle("GET  /api/version/update/status", Read, s.handleVersionUpdateStatus)
 	s.handle("GET  /api/version/snapshots", Read, s.handleVersionSnapshots)
 	s.handle("DELETE /api/version/snapshots/{id}", Configure, s.handleVersionSnapshotDelete)
-	s.handle("GET  /api/backups", Read, s.handleBackups)
-	s.handle("POST /api/backups", Configure, s.handleBackupCreate)
-	s.handle("GET  /api/backups/{id}", Local, s.handleBackupDownload)
-	s.handle("DELETE /api/backups/{id}", Configure, s.handleBackupDelete)
-	s.handle("POST /api/backups/{id}/verify", Configure, s.handleBackupVerify)
+	s.handle("GET  /api/backups", Read, s.handleBackups, Access)
+	s.handle("POST /api/backups", Configure, s.handleBackupCreate, Access)
+	s.handle("GET  /api/backups/{id}", Local, s.handleBackupDownload, Access)
+	s.handle("DELETE /api/backups/{id}", Configure, s.handleBackupDelete, Access)
+	s.handle("POST /api/backups/{id}/verify", Configure, s.handleBackupVerify, Access)
 	s.handle("POST /api/version/binary-rollback", Configure, s.handleVersionBinaryRollback)
 	s.handle("GET  /api/version/fix", Read, s.handleVersionFix)
 	s.handle("POST /api/version/fix/keep", Configure, s.handleVersionFixKeep)
@@ -743,6 +749,7 @@ type routeMark struct {
 	replacesAll bool
 	noStepUp    bool
 	static      bool
+	access      bool
 }
 
 // RouteMark is one such fact, applied at registration.
@@ -778,6 +785,11 @@ func ReplacesAll(m *routeMark) { m.replacesAll = true }
 // and a second Face ID is the wrong cost for a ready time. A write
 // accepted this way does not open the step-up window.
 func NoStepUp(m *routeMark) { m.noStepUp = true }
+
+// Access marks a route that changes who has access to the box: a phone, an
+// assistant, FTW Cloud, the house password, the claim, or a backup, which
+// holds the box's keys. signInDoor guards every such route in one place.
+func Access(m *routeMark) { m.access = true }
 
 // ---- Common helpers ----
 
@@ -1921,6 +1933,12 @@ func (s *Server) handlePostConfigWith(w http.ResponseWriter, r *http.Request, re
 	// The house-password flag only moves through POST /api/auth/password.
 	// A whole-document save must not turn the lock on (or off) by itself.
 	newCfg.API.LANAuth = oldCfg.API.LANAuth
+	// Turning the app link off cuts every paired phone off, so it changes
+	// who has access. The route also carries every ordinary setting, which
+	// stays open, so it takes no Access mark and asks here instead.
+	if oldCfg.AppLink.On() && !newCfg.AppLink.On() && s.signInNeeded(w, r) {
+		return
+	}
 	restartReasons := config.RestartRequiredFor(&oldCfg, &newCfg)
 
 	// Persist atomically (Password has yaml:"-" so it won't appear in YAML)

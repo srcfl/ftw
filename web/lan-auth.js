@@ -1,13 +1,14 @@
-// House-password login for the LAN. Patches same-origin /api/ fetch so a
-// 401 "valid LAN password required" opens a modal. The session cookie is
-// HttpOnly; the password stays in the form only.
+// The one sign-in on the LAN. Patches same-origin /api/ fetch so a 401 in
+// the house password's realm opens a modal, then tries the request once
+// more. A box with an owner and no house password takes its claim code
+// here instead (ADR 0014). The session cookie is HttpOnly; what was typed
+// stays in the form only.
 (function (window, document) {
   "use strict";
   if (window.FTWLanAuth) return;
   if (typeof window.fetch !== "function") return;
 
   var nativeFetch = window.fetch.bind(window);
-  var LAN_ERROR = "valid LAN password required";
   var pendingLogin = null;
 
   function requestURL(input) {
@@ -37,12 +38,9 @@
     }
   }
 
-  function readError(res) {
-    return res.clone().json().then(function (body) {
-      return body && body.error ? String(body.error) : "";
-    }).catch(function () {
-      return "";
-    });
+  function asksToSignIn(res) {
+    var how = res.headers && typeof res.headers.get === "function" ? res.headers.get("WWW-Authenticate") : "";
+    return String(how || "").indexOf('realm="ftw-lan"') >= 0;
   }
 
   function ensureModal() {
@@ -58,11 +56,11 @@
     el.innerHTML =
       '<div class="modal-content" style="max-width:420px">' +
         '<div class="modal-header">' +
-          '<h2 id="lan-auth-title">House password</h2>' +
+          '<h2 id="lan-auth-title">Sign in</h2>' +
         '</div>' +
         '<form id="lan-auth-form" class="modal-body">' +
-          '<p style="margin-top:0;color:var(--text-dim);font-size:0.85rem">This box asks for the house password before settings and other writes. Live numbers stay visible.</p>' +
-          '<label for="lan-auth-password">Password</label>' +
+          '<p style="margin-top:0;color:var(--text-dim);font-size:0.85rem">Type the house password, or the claim code on the box\'s label (ftw claim on the box) if no password is set. Live numbers stay visible.</p>' +
+          '<label for="lan-auth-password">House password or claim code</label>' +
           '<input id="lan-auth-password" type="password" name="password" autocomplete="current-password" required>' +
           '<p id="lan-auth-error" style="color:var(--alarm);font-size:0.85rem;min-height:1.2em"></p>' +
           '<div class="modal-footer" style="padding:12px 0 0;border:0">' +
@@ -124,7 +122,7 @@
             if (!r.ok) {
               var said = (body && body.error) || "";
               throw new Error(said === "invalid password" ?
-                "That is not the house password. After five wrong tries, wait 30 seconds." :
+                "That is not the house password or the claim code. After five wrong tries, wait 30 seconds." :
                 "Could not sign in. Try again in a moment.");
             }
             finish(true);
@@ -146,15 +144,12 @@
 
   window.fetch = function (input, init) {
     return nativeFetch(input, init).then(function (res) {
-      if (res.status !== 401) return res;
+      if (res.status !== 401 || !asksToSignIn(res)) return res;
       var url = requestURL(input);
       if (!sameOriginAPI(url) || isAuthPath(url)) return res;
-      return readError(res).then(function (err) {
-        if (err !== LAN_ERROR) return res;
-        return openLoginModal().then(function (ok) {
-          if (!ok) return res;
-          return nativeFetch(input, init);
-        });
+      return openLoginModal().then(function (ok) {
+        if (!ok) return res;
+        return nativeFetch(input, init);
       });
     });
   };

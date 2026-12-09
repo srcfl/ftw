@@ -34,7 +34,7 @@
     "ftw.events.read": "See alerts and events",
     "ftw.logs.read": "Read the box's logs, with names and secrets taken out",
     "ftw.config.read": "Read the settings, with names and secrets taken out",
-    "ftw.diag.run": "Read full technical diagnostics, source, logs and backups; backups can contain saved credentials",
+    "ftw.diag.run": "Read full technical diagnostics, source and logs; backups stay on the box",
     "ftw.setup.write": "Set up and change settings, try driver and FTW fixes on this box, and send tested fixes or reports to FTW. Each save, restart, trial, keep and send waits for your yes in the chat",
     "ftw.dispatch.hold": "Act at once, for a few minutes at a time, within these limits",
     "ftw.goals.request": "Ask for lasting changes, each waiting for your yes here",
@@ -563,6 +563,9 @@
     if (status === 401 && /invalid password/.test(said)) {
       return "That is not the house password. After five wrong tries, wait 30 seconds.";
     }
+    if (status === 401 && /sign in first/.test(said)) {
+      return "This box has an owner. Sign in with the claim code on the box's label, then try again.";
+    }
     if (status === 401) return "This browser is not signed in. Sign in with the house password, then try again.";
     return said ? "The box said: " + cleanText(said, 160) : "The box did not answer. Try again in a moment.";
   }
@@ -617,7 +620,7 @@
         choose ? { enabled: true, password: password } : { password: password })
         .then(function (r) {
           return readJSON(r).then(function (body) {
-            if (!r.ok && choose && r.status === 401) {
+            if (!r.ok && choose && r.status === 401 && !/sign in first/.test(String(body && body.error))) {
               // Someone set a password meanwhile: ask for it instead.
               state.passwordNote = "This box has a house password now. Sign in with it.";
               return refresh(ctx);
@@ -1179,7 +1182,7 @@
     lengthOptions(365*DAY_S).forEach(function(s){var opt=el("option",{value:String(s),text:lengthText(s)});opt.selected=s===DEFAULT_S;length.appendChild(opt);});
     form.appendChild(el("label",{for:"invite-access-length",text:"Access lasts"}));form.appendChild(length);
     form.appendChild(el("p",{className:"access-quiet",text:"The six-character code works once and ends within ten minutes. Access lasts as long as you choose above."}));
-    form.appendChild(el("p",{className:"access-quiet",text:"The label helps you find this invitation. It does not check the recipient's identity. Reading technical backups can reveal saved credentials. Setup and control stay off until you choose them."}));
+    form.appendChild(el("p",{className:"access-quiet",text:"The label helps you find this invitation. It does not check the recipient's identity. Setup and control stay off until you choose them."}));
     var note=el("p",{role:"status",className:"access-note"}); form.appendChild(note);
     var send=el("button",{type:"submit",className:"btn-send",text:draft.request?"Retry the same invitation":"Create code"});form.appendChild(send);
     slot.appendChild(form);
@@ -1261,6 +1264,8 @@
         '<div id="access-offer"></div>' +
         "</fieldset>" +
         '<p><button type="button" class="btn-ghost" id="access-refresh">Check requests and access</button></p>' +
+        '<fieldset id="access-claim-section" hidden><legend>Claim code</legend>' +
+        '<div id="access-claim" class="claim"></div></fieldset>' +
         '<fieldset id="access-requests-section" hidden>' +
         "<legend>Waiting for your yes</legend>" +
         '<div id="access-requests"></div>' +
@@ -1288,6 +1293,15 @@
       if (state.note) setNote(state.note.text, state.note.kind);
       draw(ctx);
       refresh(ctx);
+      // A box that waits for its owner shows its claim code; a reset ends
+      // every assistant's access, so the list is read again.
+      var claim = document.getElementById("access-claim");
+      if (claim && window.FTWClaim) {
+        window.FTWClaim.mount(claim, { reset: true, onReset: function () { refresh(ctx); } }).then(function (info) {
+          var section = document.getElementById("access-claim-section");
+          if (section) section.hidden = !info;
+        });
+      }
     },
   };
 

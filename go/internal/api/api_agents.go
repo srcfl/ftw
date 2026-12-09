@@ -113,12 +113,12 @@ func (s *Server) agentRoutes() {
 	s.handle("GET    /api/agents", Local, s.handleAgentsList)
 	s.handle("GET    /api/agents/audit", Local, s.handleAgentsAudit)
 	s.handle("POST   /api/agents/offer", Local, s.handleAgentsOffer)
-	s.handle("POST   /api/agents", Local, s.handleAgentsAdd)
-	s.handle("POST   /api/agents/{id}/widen", Local, s.handleAgentsWiden)
-	s.handle("DELETE /api/agents/{id}", Local, s.handleAgentsRevoke)
-	s.handle("POST   /api/agent-requests/{reqId}", Local, s.handleAgentsDecide)
-	s.handle("POST   /api/agents/approval-key", Local, s.handleAgentsApprovalKey)
-	s.handle("POST   /api/agents/clock-reset", Local, s.handleAgentsClockReset)
+	s.handle("POST   /api/agents", Local, s.handleAgentsAdd, Access)
+	s.handle("POST   /api/agents/{id}/widen", Local, s.handleAgentsWiden, Access)
+	s.handle("DELETE /api/agents/{id}", Local, s.handleAgentsRevoke, Access)
+	s.handle("POST   /api/agent-requests/{reqId}", Local, s.handleAgentsDecide, Access)
+	s.handle("POST   /api/agents/approval-key", Local, s.handleAgentsApprovalKey, Access)
+	s.handle("POST   /api/agents/clock-reset", Local, s.handleAgentsClockReset, Access)
 }
 
 // handleAgentsClockReset is for a clock that once ran ahead and now keeps

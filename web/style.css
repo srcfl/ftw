@@ -1913,6 +1913,31 @@ footer {
   margin-top: 8px;
 }
 
+/* ---- Claim code (ADR 0014) ---- */
+/* The code a new box's owner types when their assistant asks. The welcome
+   page and Settings → Access both show it. */
+.claim {
+  margin: 10px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font-size: 0.85rem;
+  line-height: 1.45;
+  text-align: left;
+}
+.claim p { margin: 0 0 8px; }
+.claim .claim-label { color: var(--text-dim); font-size: 0.8rem; margin: 0; }
+.claim .claim-code {
+  color: var(--fg);
+  font-family: var(--mono);
+  font-size: 1.6rem;
+  letter-spacing: 0.08em;
+  margin: 2px 0 8px;
+}
+.claim .claim-switch { display: block; margin: 8px 0; }
+.claim .btn-ghost { margin-top: 4px; }
+.claim .claim-note:empty { display: none; }
+
 /* ---- Access settings tab ---- */
 /* Who outside the house may reach it. The page reads top to bottom in the
    order an owner acts: what is missing, the code, the offer, what waits for

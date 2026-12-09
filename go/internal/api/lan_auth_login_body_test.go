@@ -52,7 +52,7 @@ func TestLoginBodyDoesNotHoldConfigLock(t *testing.T) {
 		t.Fatal("login did not start reading body")
 	}
 	go func() {
-		rr := postLANAuthJSON(srv, http.MethodPost, "http://ftw.local:8080/api/auth/password", "127.0.0.1:43210", `{"enabled":true}`)
+		rr := postLANAuthJSON(srv, http.MethodPost, "http://127.0.0.1:8080/api/auth/password", "127.0.0.1:43210", `{"enabled":true}`)
 		writerStatus = rr.Code
 		close(writerDone)
 	}()

@@ -30,8 +30,9 @@ the next call whatever FTW Cloud does.
 **What FTW Cloud sees.** It holds the agent's key, so it can read every
 answer an agent gets. Typed routine reads use opaque source, charger and car ids and redact logs
 and configuration. Full technical diagnostics preserve names, addresses,
-source code, exact measurements and exports, including backups that can hold
-saved credentials. The owner-approved diagnostic scope covers those reads
+source code, exact measurements and exports. No agent downloads a backup:
+the archive holds the app link's Noise secret, which would let its holder
+act as the box. The owner-approved diagnostic scope covers those reads
 without extra endpoint grants. An agent has no `sub` stream.
 
 ## Principals
@@ -77,7 +78,7 @@ these:
 |---|---|
 | `ftw.logs.read` | Read a log excerpt that the box redacts before it leaves |
 | `ftw.config.read` | Read the configuration, redacted on the box |
-| `ftw.diag.run` | Read full technical diagnostics and exports; backups can contain saved credentials |
+| `ftw.diag.run` | Read full technical diagnostics and exports, and list backups; the archives stay on the box |
 | `ftw.setup.write` | Read and edit full setup drafts, save the exact confirmed draft and restart to apply it after confirmation. The same right covers trying driver and Core fixes on the box and sending tested fixes or reports to FTW, each after the user's yes in the chat |
 | `ftw.dispatch.hold` | Hold a charger for a capped time; the hold ends unless renewed |
 | `ftw.goals.request` | Ask for a durable change, which waits for an owner |
@@ -772,9 +773,9 @@ The owner chooses scopes, operations, caps, a label, a claim deadline within
 24 hours and a separate access expiry within the agent role's longest grant.
 The label helps the owner find the invitation; it does not verify a person's
 identity. A code grants the first recipient who uses it a separate agent key,
-never the owner's token, key or role. Technical diagnostics include complete
-backups, which can contain saved credentials. Setup and control require an
-explicit choice.
+never the owner's token, key or role. Technical diagnostics leave out backup
+archives, which stay on the box. Setup and control require an explicit
+choice.
 
 Create carries `{home, id, hash, label, scopes, ops, caps, claimUntilMs,
 expiresAtMs, atMs, sig}`. The client draws a 16-byte random `id` and a 32-byte
@@ -829,6 +830,83 @@ get a working code, without another Core grant. A retry before restart gets
 the same code. No secret enters a URL or log. This short-code service
 currently runs on the single OAuth instance; multiple instances require
 routing to the instance holding that mapping.
+
+## A new box's claim
+
+A new box with no owner can let its owner's assistant in with its claim code
+([ADR 0014](adr/0014-claim-a-box-through-ftw-cloud.md)). The code is ten
+Crockford base32 characters, shown as `XXXXX-XXXXX`. A box from the FTW image
+has it in `ftw-box.json` on its boot partition and on its card. A box set up
+with `install.sh` makes its own at its first start, and the installer prints
+it. `ftw claim` shows it on the box. The welcome page and Settings → Access
+show it while the box has no owner; once it has one, Access shows it only
+to someone signed in with the house password.
+
+The box has an owner once it has seen a house password or saved an agent,
+phone or watch since its claim was last reset. Removing them later leaves
+the box owned; only a reset clears it. A box with a code, no
+owner and its claim link on waits for its owner on FTW Cloud: it links even
+with nothing else to carry, and its roster names 24 bits of the code's hash,
+never the code. A new box whose installer was told yes, or whose image has a
+code, starts at once with no devices and control off, as the assistant setup
+path does. The welcome page still offers the wizard; the wizard asks for a
+house password, which makes the box owned.
+
+The owner's assistant sends the code and a signed offer through the tunnel.
+The box saves an agent row with the read scopes the offer names, and
+`ftw.setup.write` when it names it. A claim never grants control: every other
+scope that changes something, every operation and every cap is dropped. The
+owner widens the grant later on the box page or from an owner phone, as for
+any agent. The claim is audited as `agent.add` by `claim` and sends
+`agent.added`. Only a wrong code that comes with a valid signed offer
+counts, and Core counts it against the offer's key. Five from one key
+within an hour lock that key out for an hour; twenty from all keys lock the
+claim for an hour. Both last across restarts.
+
+Starting over, on Settings → Access or with `ftw claim reset` on the box,
+removes every agent and pending invitation, ends the lock and always makes
+a new code. The label's code then no longer works; the box uses it only
+when it has no stored claim, at its first start or after a reflash. A box
+that still has a house password or a phone stays owned; it takes no claim
+until those are gone too.
+
+The local routes are `GET /api/claim`, `PUT /api/claim/link` `{on}` and
+`POST /api/claim/reset`. They need the house password from
+another device while one is set, as every protected route does, and no
+agent reads them.
+
+One rule covers the home network. A box with an owner asks you to sign in
+before anyone at home changes who has access: with the house password, or
+with the claim code if you have not set one. The box itself and an owner's
+app session skip it. Each route that changes access carries an `Access`
+mark in Core's route table, and one check guards them all: the claim's
+reset and link, `POST /api/auth/password`, `PATCH` and
+`DELETE /api/app-link/devices/{id}`, every `POST` and `DELETE` under
+`/api/cloud`, every write under `/api/agents`, `/api/agent-invites` and
+`/api/agent-requests` but reading an offer, and every `/api/backups` route;
+a backup holds the app link's Noise secret and its rows. Two routes carry
+other things too and make the same check in their handler:
+`POST /api/app-link/pairing` for any code it makes, since redeeming a code
+stays open, and `POST /api/config` when it turns `app_link` off. Reads,
+other settings and control stay open, so Home Assistant's REST sensors and
+LAN automations keep working. Without sign-in the box answers 401 with
+`WWW-Authenticate: Bearer realm="ftw-lan"`, and the page opens its one
+sign-in. On such a box `POST /api/auth/login` takes the claim code as
+`password`. That session lives in memory and ends when the code changes,
+when a house password is set or when Core restarts. `GET /api/claim` leaves
+out the code for anyone not signed in. Wrong codes have their own limit at
+the house password's pace, counted per device: five from one address lock
+that address out for 30 seconds, and other devices and the password's
+sign-in stay open. Past 256 addresses, new ones share one count. The box
+itself is a loopback request with no app session, no proxy header and a
+loopback `Host` (`localhost`, `127.0.0.1` or `[::1]`, with or without a
+port); a `.local` or `.home.arpa` name does not count. It needs neither:
+`ftw password reset`, `ftw claim reset` and `ftw backup` always work there,
+and `ftw claim reset --json` gives the new code to a script. Under Docker
+without host networking, run them inside the container, for example
+`docker compose exec ftw ftw backup`; from the host they arrive through
+Docker's bridge, not loopback. A backup keeps the claim without its code. The wire shape
+is in [the Cloud protocol](protocol-cloud.md#claiming-a-new-box).
 
 ## The grant offer
 
@@ -948,3 +1026,4 @@ FTW Cloud keeps its own log of what it forwarded; neither replaces the other.
 | `audit.get` | 200 rows a page; 10,000 rows and 90 days kept |
 | `by` on a support call | 64 bytes |
 | `agent.expiring` | A day before the expiry |
+| Claim code | 10 Crockford base32 characters; 5 wrong codes lock that agent key for an hour, 20 from all keys lock the claim for an hour |

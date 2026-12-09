@@ -65,6 +65,12 @@ var (
 	lanGuessLockedUntil time.Time
 	lanGuessNow         = time.Now
 
+	// The claim code has a limiter of its own at the same pace, kept per
+	// client address: wrong codes from one guest lock neither the owner's
+	// password nor the owner's own device out.
+	claimGuessMu sync.Mutex
+	claimGuesses = map[string]*guessCount{}
+
 	lanSessionMu  sync.Mutex
 	lanSessions   = map[string]lanSession{}
 	lanSessionNow = time.Now
@@ -72,6 +78,10 @@ var (
 
 type lanSession struct {
 	expires time.Time
+	// claim is set on a session the claim code opened: the binding of the
+	// code it was opened with (claimBinding). A house password session has
+	// none.
+	claim string
 }
 
 func lanSessionCookieValue(r *http.Request) (string, bool) {
@@ -82,32 +92,41 @@ func lanSessionCookieValue(r *http.Request) (string, bool) {
 	return c.Value, true
 }
 
+// lanSessionValid says token is a live house password session.
 func lanSessionValid(token string) bool {
+	sess, ok := lanSessionLookup(token)
+	return ok && sess.claim == ""
+}
+
+// lanSessionLookup finds the live session token names.
+func lanSessionLookup(token string) (lanSession, bool) {
 	if token == "" {
-		return false
+		return lanSession{}, false
 	}
 	lanSessionMu.Lock()
 	defer lanSessionMu.Unlock()
 	digest := lanSessionDigest(token)
 	sess, ok := lanSessions[digest]
 	if !ok {
-		return false
+		return lanSession{}, false
 	}
 	if !sess.expires.After(lanSessionNow()) {
 		delete(lanSessions, digest)
-		return false
+		return lanSession{}, false
 	}
-	return true
+	return sess, true
 }
 
-func issueLANSession() (string, error) {
+// issueLANSession makes a session: a house password session, or with claim
+// set one the claim code opened.
+func issueLANSession(claim string) (string, error) {
 	raw := make([]byte, lanSessionBytes)
 	if _, err := rand.Read(raw); err != nil {
 		return "", err
 	}
 	token := hex.EncodeToString(raw)
 	lanSessionMu.Lock()
-	lanSessions[lanSessionDigest(token)] = lanSession{expires: lanSessionNow().Add(lanSessionTTL)}
+	lanSessions[lanSessionDigest(token)] = lanSession{expires: lanSessionNow().Add(lanSessionTTL), claim: claim}
 	lanSessionMu.Unlock()
 	return token, nil
 }
@@ -176,25 +195,87 @@ func matchLANSecret(verify func(string) bool, secret string) bool {
 func admitLANSecret(verify func(string) bool, secret string) bool {
 	lanGuessMu.Lock()
 	defer lanGuessMu.Unlock()
+	return admitGuess(&lanGuessFailures, &lanGuessLockedUntil, verify, secret)
+}
+
+// guessCount is one client's wrong claim codes.
+type guessCount struct {
+	failures    int
+	lockedUntil time.Time
+	last        time.Time
+}
+
+// stale says a count no longer holds anything back: its lock has run out,
+// or its last wrong code is a cooldown old.
+func (c *guessCount) stale(now time.Time) bool {
+	if !c.lockedUntil.IsZero() {
+		return !now.Before(c.lockedUntil)
+	}
+	return now.Sub(c.last) >= lanGuessCooldown
+}
+
+// claimGuessClients bounds the clients the claim limiter keeps apart. Past
+// it, new clients share one count, so many addresses buy no memory and no
+// faster pace than one.
+const claimGuessClients = 256
+
+// admitClaimCode is admitLANSecret for a claim code typed on the home
+// network, with a count for each client address.
+func admitClaimCode(client string, verify func(string) bool, typed string) bool {
+	claimGuessMu.Lock()
+	defer claimGuessMu.Unlock()
 	now := lanGuessNow()
-	if !lanGuessLockedUntil.IsZero() && now.Before(lanGuessLockedUntil) {
+	count := claimGuesses[client]
+	if count == nil {
+		if len(claimGuesses) >= claimGuessClients {
+			for key, c := range claimGuesses {
+				if c.stale(now) {
+					delete(claimGuesses, key)
+				}
+			}
+		}
+		if len(claimGuesses) >= claimGuessClients {
+			client = ""
+		}
+		if count = claimGuesses[client]; count == nil {
+			count = &guessCount{}
+			claimGuesses[client] = count
+		}
+	}
+	ok := admitGuess(&count.failures, &count.lockedUntil, verify, typed)
+	count.last = now
+	if count.failures == 0 && count.lockedUntil.IsZero() {
+		delete(claimGuesses, client)
+	}
+	return ok
+}
+
+// admitGuess counts one guess against failures and lockedUntil, which the
+// caller's mutex guards.
+func admitGuess(failures *int, lockedUntil *time.Time, verify func(string) bool, secret string) bool {
+	now := lanGuessNow()
+	if !lockedUntil.IsZero() && now.Before(*lockedUntil) {
 		return false
 	}
-	if !lanGuessLockedUntil.IsZero() {
-		lanGuessFailures = 0
-		lanGuessLockedUntil = time.Time{}
+	if !lockedUntil.IsZero() {
+		*failures = 0
+		*lockedUntil = time.Time{}
 	}
 	if verify == nil || !verify(secret) {
-		lanGuessFailures++
-		if lanGuessFailures >= lanGuessLimit {
-			lanGuessLockedUntil = now.Add(lanGuessCooldown)
+		*failures++
+		if *failures >= lanGuessLimit {
+			*lockedUntil = now.Add(lanGuessCooldown)
 		}
 		return false
 	}
-	lanGuessFailures = 0
-	lanGuessLockedUntil = time.Time{}
+	*failures = 0
+	*lockedUntil = time.Time{}
 	return true
 }
+
+// HousePasswordSet says whether the box has a house password. A box with
+// one has an owner, and takes no claim (ADR 0014).
+func HousePasswordSet(st *state.Store) bool { return lanPasswordConfigured(st) }
 
 // VerifyStoredLANSecret reports whether secret matches the argon2id hash
 // in state.db. It does not rate-limit; Authenticate does that.
@@ -341,6 +422,10 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	// reading an unauthenticated client's body: it also guards Settings.
 	s.configWriteMu.Lock()
 	defer s.configWriteMu.Unlock()
+	if s.claimProofScope() {
+		s.signInWithClaimCode(w, r, req.Password)
+		return
+	}
 	if s.deps.State == nil || s.deps.Cfg == nil || s.deps.CfgMu == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "config store unavailable"})
 		return
@@ -375,11 +460,31 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
+// signInWithClaimCode signs a browser in with the claim code, on a box with
+// an owner and no house password (claimProofScope). The session lives in
+// memory and is bound to the code: a new code, a house password or a
+// restart ends it. The caller holds configWriteMu, so a password set at the
+// same time cannot miss it.
+func (s *Server) signInWithClaimCode(w http.ResponseWriter, r *http.Request, typed string) {
+	code := s.deps.Claim.Claim().Code
+	if code == "" || !admitClaimCode(remoteHost(r), s.deps.Claim.MatchClaimCode, typed) {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid password"})
+		return
+	}
+	token, err := issueLANSession(claimBinding(code))
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not create session"})
+		return
+	}
+	setLANSessionCookie(w, token, int(lanSessionTTL/time.Second))
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
 // startLANSession signs this browser in after it proved the house password,
 // whose stored hash is encoded. It sets the session cookie, or returns the
 // status and reason to refuse with.
 func startLANSession(w http.ResponseWriter, st *state.Store, encoded string) (int, string) {
-	token, err := issueLANSession()
+	token, err := issueLANSession("")
 	if err != nil {
 		return http.StatusInternalServerError, "could not create session"
 	}
@@ -447,8 +552,9 @@ func (s *Server) handleAuthPassword(w http.ResponseWriter, r *http.Request) {
 	// Authenticate let this request in before the write lock: if the lock
 	// came on in between, a LAN request that proved nothing would replace
 	// the password the first browser just chose. The box itself, an app
-	// session and a remote token caller have their own proof.
-	if currentlyOn && !proved && isLocalClient(r.RemoteAddr) && !isLoopbackClient(r.RemoteAddr) && !appLinkOverSession(r) {
+	// session and a remote token caller have their own proof. A proxy
+	// header makes a loopback request one from the home network.
+	if currentlyOn && !proved && isLocalClient(r.RemoteAddr) && !appLinkOverSession(r) && !boxItself(r) {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="ftw-lan"`)
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "valid LAN password required"})
 		return
@@ -463,8 +569,9 @@ func (s *Server) handleAuthPassword(w http.ResponseWriter, r *http.Request) {
 		// published Docker port. A visitor who gets there first locks the
 		// owner out of Settings, which the owner sees at once and undoes on
 		// the box with `ftw password reset` (Fredrik, 25 October 2026).
-		// The app does not turn it on: the password is typed on the box's
-		// own page.
+		// On a box that already has an owner, signInDoor asked first. The
+		// app does not turn it on: the password is typed on the box's own
+		// page.
 		if !currentlyOn && appLinkOverSession(r) {
 			writeJSON(w, http.StatusForbidden, map[string]string{
 				"error": "turn the house password on from the box's own page, not through the app",

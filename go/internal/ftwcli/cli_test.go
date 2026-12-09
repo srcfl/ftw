@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -480,6 +481,23 @@ func TestBackupNamesTheLastFailureAndItsOwn(t *testing.T) {
 	}
 }
 
+// A box with an owner asks another device on the home network to sign in
+// before a backup (ADR 0014). The CLI does not sign in, so it says where a
+// backup works: on the box itself.
+func TestBackupFromAnotherDeviceSaysToRunItOnTheBox(t *testing.T) {
+	f, srv := newFakeCore(t)
+	f.on("GET", "/api/backups", reply(401, `{"error":"sign in first"}`))
+	// The fake Core listens on loopback, so Core refusing it means the
+	// request reached Core from elsewhere, as under Docker's bridge network.
+	code, out, errOut := runCLI(t, testEnv(), "backup", "--url", srv.URL)
+	if code != exitFailed || !strings.Contains(errOut, "docker compose exec ftw ftw backup") || strings.Contains(out, "Making a full backup") {
+		t.Fatalf("exit %d\n%s%s", code, out, errOut)
+	}
+	if posts := f.postedPaths(); len(posts) != 0 {
+		t.Fatalf("made a backup anyway: %v", posts)
+	}
+}
+
 func TestSupportWritesAPrivateReadableZip(t *testing.T) {
 	var archive bytes.Buffer
 	zw := zip.NewWriter(&archive)
@@ -860,13 +878,125 @@ func TestPasswordResetTurnsTheHousePasswordOff(t *testing.T) {
 	}
 
 	f.on("POST", "/api/auth/password", reply(401, `{"error":"valid LAN password required"}`))
-	if code, _, errOut := runCLI(t, testEnv(), "password", "reset", "--url", srv.URL); code != exitFailed || !strings.Contains(errOut, "run this on the box itself") {
+	if code, _, errOut := runCLI(t, testEnv(), "password", "reset", "--url", srv.URL); code != exitFailed || !strings.Contains(errOut, "docker compose exec ftw ftw password reset") {
 		t.Fatalf("from elsewhere %d %q", code, errOut)
 	}
 
 	for _, args := range [][]string{{"password"}, {"password", "set"}, {"password", "reset", "now"}} {
 		if code, _, errOut := runCLI(t, testEnv(), args...); code != exitUsage || !strings.Contains(errOut, "ftw password reset") {
 			t.Fatalf("%v: exit %d, stderr %q", args, code, errOut)
+		}
+	}
+}
+
+// The owner reads the claim code on the box, or starts the claim over.
+func TestClaimShowsTheCodeAndResets(t *testing.T) {
+	f, srv := newFakeCore(t)
+	f.on("GET", "/api/claim", reply(200, `{"code":"7K2PQ-9XM4D","fromLabel":true,"link":true,"waiting":true,"reachable":true}`))
+	code, out, errOut := runCLI(t, testEnv(), "claim", "--url", srv.URL)
+	if code != exitOK || !strings.Contains(out, "Claim code: 7K2PQ-9XM4D") || !strings.Contains(out, "waits for its owner on FTW Cloud") {
+		t.Fatalf("claim %d %q %q", code, out, errOut)
+	}
+
+	f.on("POST", "/api/claim/reset", reply(200, `{"code":"ABCDE-FGHJK","link":true,"waiting":true,"reachable":true}`))
+	code, out, errOut = runCLI(t, testEnv(), "claim", "reset", "--url", srv.URL)
+	if code != exitOK || !strings.Contains(out, "Claim code: ABCDE-FGHJK") || !strings.Contains(out, "claim starts over") {
+		t.Fatalf("reset %d %q %q", code, out, errOut)
+	}
+
+	f.on("GET", "/api/claim", reply(200, `{"owner":"password","link":true,"reachable":true}`))
+	if code, out, _ := runCLI(t, testEnv(), "claim", "--url", srv.URL); code != exitOK || strings.Contains(out, "Claim code") || !strings.Contains(out, "house password") {
+		t.Fatalf("owned %d %q", code, out)
+	}
+
+	f.on("GET", "/api/claim", reply(200, `{"code":"7K2PQ-9XM4D","link":true,"lockedUntilMs":1796216400000,"reachable":true}`))
+	if code, out, _ := runCLI(t, testEnv(), "claim", "--url", srv.URL); code != exitOK || !strings.Contains(out, "Five wrong codes") {
+		t.Fatalf("locked %d %q", code, out)
+	}
+
+	// On the box, an owned box's code shows, with the retired label.
+	f.on("POST", "/api/claim/reset", reply(200, `{"code":"ABCDE-FGHJK","labelRetired":true,"owner":"device","link":true,"reachable":true}`))
+	code, out, errOut = runCLI(t, testEnv(), "claim", "reset", "--url", srv.URL)
+	if code != exitOK || !strings.Contains(out, "Claim code: ABCDE-FGHJK\n") || !strings.Contains(out, "label no longer works") ||
+		!strings.Contains(out, "has an owner") {
+		t.Fatalf("owned reset %d %q %q", code, out, errOut)
+	}
+	// A script, such as the box image's reset service, reads --json.
+	code, out, errOut = runCLI(t, testEnv(), "claim", "reset", "--json", "--url", srv.URL)
+	var got struct {
+		Code         string `json:"code"`
+		LabelRetired bool   `json:"labelRetired"`
+	}
+	if code != exitOK || json.Unmarshal([]byte(out), &got) != nil || got.Code != "ABCDE-FGHJK" || !got.LabelRetired ||
+		strings.Count(strings.TrimSpace(out), "\n") != 0 {
+		t.Fatalf("reset --json %d %q %q", code, out, errOut)
+	}
+	if code, out, _ := runCLI(t, testEnv(), "claim", "--json", "--url", srv.URL); code != exitOK || !strings.HasPrefix(out, "{") {
+		t.Fatalf("claim --json %d %q", code, out)
+	}
+
+	f.on("POST", "/api/claim/reset", reply(401, `{"error":"valid LAN password required"}`))
+	if code, _, errOut := runCLI(t, testEnv(), "claim", "reset", "--url", srv.URL); code != exitFailed || !strings.Contains(errOut, "docker compose exec ftw ftw claim reset") {
+		t.Fatalf("from elsewhere %d %q", code, errOut)
+	}
+	// Core under Docker's bridge network hides the code from the host.
+	f.on("GET", "/api/claim", reply(200, `{"owner":"agent","link":false,"reachable":true}`))
+	if code, out, _ := runCLI(t, testEnv(), "claim", "--url", srv.URL); code != exitOK ||
+		strings.Contains(out, "Claim code:") || !strings.Contains(out, "docker compose exec ftw ftw claim") {
+		t.Fatalf("hidden code %d %q", code, out)
+	}
+
+	for _, args := range [][]string{{"claim", "now"}, {"claim", "reset", "now"}, {"claim", "reset", "--wait", "1s"}} {
+		if code, _, errOut := runCLI(t, testEnv(), args...); code != exitUsage || !strings.Contains(errOut, "ftw claim") {
+			t.Fatalf("%v: exit %d, stderr %q", args, code, errOut)
+		}
+	}
+}
+
+// install.sh asks for the code right after it starts Core, which may not
+// answer yet.
+func TestClaimWaitsForCore(t *testing.T) {
+	f, srv := newFakeCore(t)
+	f.on("GET", "/api/claim", reply(200, `{"code":"7K2PQ-9XM4D","link":true,"waiting":true,"reachable":true}`))
+	url := srv.URL
+	srv.Close()
+	e := testEnv()
+	calls := 0
+	e.sleep = func(time.Duration) {
+		calls++
+		if calls == 3 {
+			srv = httptest.NewUnstartedServer(srv.Config.Handler)
+			l, err := net.Listen("tcp", strings.TrimPrefix(url, "http://"))
+			if err != nil {
+				t.Skip("cannot listen again on", url)
+			}
+			srv.Listener = l
+			srv.Start()
+			t.Cleanup(srv.Close)
+		}
+	}
+	code, out, errOut := runCLI(t, e, "claim", "--wait", "5s", "--url", url)
+	if code != exitOK || !strings.Contains(out, "7K2PQ-9XM4D") {
+		t.Fatalf("waited %d %q %q", code, out, errOut)
+	}
+	if code, _, _ := runCLI(t, testEnv(), "claim", "--url", "http://127.0.0.1:1"); code != exitFailed {
+		t.Fatalf("no wait: %d", code)
+	}
+}
+
+// From another device the hint names the box; at a loopback address it
+// names the container, since Core saw the request come from elsewhere.
+func TestOnTheBoxNamesTheContainerOnlyAtLoopback(t *testing.T) {
+	for base, want := range map[string]string{
+		"http://127.0.0.1:8080":    "docker compose exec ftw ftw backup",
+		"http://localhost:8080":    "docker compose exec ftw ftw backup",
+		"http://[::1]:8080":        "docker compose exec ftw ftw backup",
+		"http://192.168.1.40:8080": "Run this on the box itself, against http://127.0.0.1",
+		"http://ftw.local:8080":    "Run this on the box itself, against http://127.0.0.1",
+		"https://box.example.com":  "Run this on the box itself, against http://127.0.0.1",
+	} {
+		if got := onTheBox(base, "ftw backup"); !strings.Contains(got, want) {
+			t.Errorf("%s: %q", base, got)
 		}
 	}
 }

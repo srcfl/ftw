@@ -340,10 +340,11 @@ func main() {
 			// Shift os.Args so the subcommand's flag.FlagSet sees its own flags.
 			runNovaClaim(os.Args[2:])
 			return
-		case "password":
+		case "password", "claim":
 			// A container has no separate ftw command, so Core's own binary
-			// resets the house password: docker compose exec ftw /app/ftw
-			// password reset. It asks the running Core on loopback.
+			// resets the house password or the claim: docker compose exec
+			// ftw /app/ftw password reset. It asks the running Core on
+			// loopback.
 			exitCode = ftwcli.Run(os.Args[1:], os.Stdout, os.Stderr)
 			return
 		}
@@ -353,6 +354,7 @@ func main() {
 	retiredShadowSocket := flag.String("ftwdb-shadow-socket", os.Getenv("FTWDB_SHADOW_SOCKET"), "Retired; DuckDB now owns time-series storage")
 	webDir := flag.String("web", "web", "Path to static web UI directory")
 	driverDirFlag := flag.String("drivers", "", "Path to drivers directory (default: <config-dir>/drivers)")
+	boxFile := flag.String("box-file", defaultBoxFile, "Path to the box image's ftw-box.json, which may hold the box's claim code")
 	userDriversDirFlag := flag.String("user-drivers", "", "Path to PERSISTENT user-drivers directory (overlay on top of -drivers). Searched first; falls back to -drivers when a file isn't found here. Designed for docker deploys.")
 	// Developer utility — seeds state.db with N days of synthetic history
 	// so /api/energy/daily has something to render locally. Refuses to run
@@ -436,6 +438,17 @@ func main() {
 		restoreFixSettings(nativeRoot, *configPath)
 	}
 	cfg, err := config.Load(*configPath)
+	if err != nil && isConfigMissing(*configPath) && claimLinkAtFirstStart(*boxFile, filepath.Dir(*configPath)) {
+		// A new box that waits for its owner on FTW Cloud (ADR 0014)
+		// starts at once, empty and with control off, as a box set up
+		// with an assistant does. The welcome page still offers the wizard.
+		if saveErr := startEmptyForClaim(*configPath); saveErr != nil {
+			slog.Warn("could not start the new box for its claim", "err", saveErr)
+		} else {
+			slog.Info("new box started empty to wait for its owner on FTW Cloud")
+			cfg, err = config.Load(*configPath)
+		}
+	}
 	if err != nil {
 		if isConfigMissing(*configPath) {
 			runBootstrap(*configPath, *webDir, resolveDriverDir())
@@ -2675,6 +2688,8 @@ func main() {
 		st, tel, mpcSvc, heatSvc, lpMgr, lpController, carsRT, priceSvc, ctrl, ctrlMu, plannerPrefs,
 		controlRev, appLinkWatchdog, liveMeasurementOptions, appAPI, appCloud, agents, pvRated,
 	)
+	// The claim code, before FTW Cloud's first roster can list it.
+	setUpClaim(appEnroll, *boxFile, filepath.Dir(*configPath), st)
 	switch {
 	case appLinkErr != nil:
 		slog.Warn("app link unavailable", "err", appLinkErr)
@@ -2772,6 +2787,7 @@ func main() {
 		BatteryIdentity: batteryIdentity,
 		AppEnroll:       appEnrollForAPI(appEnroll, appUplink, st, appLinkEnabled, agents),
 		Agents:          agentsForAPI(agents),
+		Claim:           claimForAPI(appEnroll, agents, cloudLink),
 		FleetPing:       fleetPinger,
 		DriverUsage:     fleetping.NewUsage(cfg.FleetPing.Resolved(), answer.shares),
 		EnergyReport:    energyReport,
@@ -2785,9 +2801,17 @@ func main() {
 		DriverModbusFactory: reg.ModbusFactory,
 		DriverARPLookup:     reg.ARPLookup,
 		Models:              models, ModelsMu: modelsMu, ModelWrites: modelWrites,
-		SelfTune:          selfTune,
-		DtS:               float64(cfg.Site.ControlIntervalS),
-		SaveConfig:        func(path string, cfg *config.Config) error { return config.SaveStored(st, path, cfg) },
+		SelfTune: selfTune,
+		DtS:      float64(cfg.Site.ControlIntervalS),
+		SaveConfig: func(path string, cfg *config.Config) error {
+			err := config.SaveStored(st, path, cfg)
+			if err == nil && appEnroll != nil {
+				// A house password set or removed changes whether the
+				// box waits for its owner.
+				appEnroll.RecheckClaim()
+			}
+			return err
+		},
 		WebDir:            *webDir,
 		ColdDir:           coldDir,
 		DataDir:           dataDir,
