@@ -2688,8 +2688,15 @@ func main() {
 		st, tel, mpcSvc, heatSvc, lpMgr, lpController, carsRT, priceSvc, ctrl, ctrlMu, plannerPrefs,
 		controlRev, appLinkWatchdog, liveMeasurementOptions, appAPI, appCloud, agents, pvRated,
 	)
+	// The house password's lock, the one answer to whether it is on: Core
+	// asks for it, and a box with it on has an owner (ADR 0014).
+	houseLockOn := func() bool {
+		cfgMu.RLock()
+		defer cfgMu.RUnlock()
+		return cfg.API.LANAuth
+	}
 	// The claim code, before FTW Cloud's first roster can list it.
-	setUpClaim(appEnroll, *boxFile, filepath.Dir(*configPath), st)
+	setUpClaim(appEnroll, *boxFile, filepath.Dir(*configPath), houseLockOn)
 	switch {
 	case appLinkErr != nil:
 		slog.Warn("app link unavailable", "err", appLinkErr)
@@ -2744,11 +2751,7 @@ func main() {
 	researchSharer := startResearch(ctx, cfg, cfgMu, st, Version)
 
 	mutationPolicy := apiMutationPolicy()
-	mutationPolicy.LANAuthEnabled = func() bool {
-		cfgMu.RLock()
-		defer cfgMu.RUnlock()
-		return cfg.API.LANAuth
-	}
+	mutationPolicy.LANAuthEnabled = houseLockOn
 	mutationPolicy.VerifyLANSecret = func(secret string) bool {
 		return api.VerifyStoredLANSecret(st, secret)
 	}

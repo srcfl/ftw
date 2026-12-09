@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/srcfl/ftw/go/internal/apiauth"
+	"github.com/srcfl/ftw/go/internal/appenroll"
 	"github.com/srcfl/ftw/go/protocol"
 )
 
@@ -31,7 +32,7 @@ func (c *stubClaim) Claim() ClaimInfo {
 // identity does under its lock.
 func (c *stubClaim) SetClaimLink(by string, on, proved bool) (ClaimInfo, error) {
 	if on && !proved && c.Claim().Owner != "" {
-		return c.Claim(), ErrClaimOwned
+		return c.Claim(), appenroll.ErrClaimOwned
 	}
 	c.by = append(c.by, by)
 	c.info.Link, c.info.Waiting = on, on
@@ -40,7 +41,7 @@ func (c *stubClaim) SetClaimLink(by string, on, proved bool) (ClaimInfo, error) 
 
 func (c *stubClaim) ResetClaim(by string, proved bool) (ClaimInfo, error) {
 	if !proved && c.Claim().Owner != "" {
-		return c.Claim(), ErrClaimOwned
+		return c.Claim(), appenroll.ErrClaimOwned
 	}
 	c.by = append(c.by, by)
 	c.reset++
@@ -172,12 +173,12 @@ func TestFirstHousePasswordOnAnOwnedBoxNeedsSignIn(t *testing.T) {
 	srv := newLANAuthServer(t)
 	srv.deps.Claim = ownedByAnAgent()
 	choose := `{"enabled":true,"password":"` + testHousePassword + `"}`
-	if w := doorCall(srv, http.MethodPost, "/api/auth/password", fromLAN, choose, ""); !askedToSignIn(w) || HousePasswordSet(srv.deps.State) {
+	if w := doorCall(srv, http.MethodPost, "/api/auth/password", fromLAN, choose, ""); !askedToSignIn(w) || lanPasswordConfigured(srv.deps.State) {
 		t.Fatalf("first password from a guest: %d %s", w.Code, w.Body)
 	}
 	session := signIn(t, srv, fromLAN, ownedCode)
 	w := doorCall(srv, http.MethodPost, "/api/auth/password", fromLAN, choose, session)
-	if w.Code != http.StatusOK || !HousePasswordSet(srv.deps.State) {
+	if w.Code != http.StatusOK || !lanPasswordConfigured(srv.deps.State) {
 		t.Fatalf("first password signed in with the code: %d %s", w.Code, w.Body)
 	}
 	// The browser goes on with a house password session; the code's ended.
@@ -203,7 +204,7 @@ func TestTheBoxResetsPasswordAndClaimOverLoopback(t *testing.T) {
 	// A phone stays paired: the box keeps an owner through both resets.
 	claim := &stubClaim{info: ClaimInfo{Code: "7K2PQ-9XM4D", FromLabel: true, Reachable: true}}
 	claim.owner = func() string {
-		if HousePasswordSet(srv.deps.State) {
+		if lanPasswordConfigured(srv.deps.State) {
 			return "password"
 		}
 		return "device"
@@ -227,7 +228,7 @@ func TestTheBoxResetsPasswordAndClaimOverLoopback(t *testing.T) {
 	}
 
 	// On the box: ftw password reset.
-	if w, _ := claimCall(srv, http.MethodPost, "/api/auth/password", fromBox, `{"enabled":false}`, false); w.Code != http.StatusOK || HousePasswordSet(srv.deps.State) {
+	if w, _ := claimCall(srv, http.MethodPost, "/api/auth/password", fromBox, `{"enabled":false}`, false); w.Code != http.StatusOK || lanPasswordConfigured(srv.deps.State) {
 		t.Fatalf("password reset on the box: %d %s", w.Code, w.Body)
 	}
 	// The box still has an owner; from the home network, without sign-in,

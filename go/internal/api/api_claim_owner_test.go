@@ -473,7 +473,7 @@ func TestTheBoxItselfIsNoProxyAndNoStrangeHost(t *testing.T) {
 	r.Header.Set("Via", "1.1 caddy")
 	w := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(w, r)
-	if !askedToSignIn(w) || HousePasswordSet(srv.deps.State) {
+	if !askedToSignIn(w) || lanPasswordConfigured(srv.deps.State) {
 		t.Fatalf("first password through a Via proxy: %d %s", w.Code, w.Body)
 	}
 }

@@ -21,7 +21,6 @@ import (
 	"github.com/srcfl/ftw/go/internal/appenroll"
 	"github.com/srcfl/ftw/go/internal/cloudlink"
 	"github.com/srcfl/ftw/go/internal/config"
-	"github.com/srcfl/ftw/go/internal/state"
 	"github.com/srcfl/ftw/go/protocol"
 )
 
@@ -93,14 +92,15 @@ func startEmptyForClaim(configPath string) error {
 }
 
 // setUpClaim gives enrolment its claim code and what the box knows of it.
-func setUpClaim(enroll *appenroll.Identity, boxFile, configDir string, st *state.Store) {
+// houseLockOn says the house password is on.
+func setUpClaim(enroll *appenroll.Identity, boxFile, configDir string, houseLockOn func() bool) {
 	if enroll == nil {
 		return
 	}
 	src := appenroll.ClaimSource{
 		BoxCode:       readBoxClaim(boxFile),
 		Link:          readClaimLinkAnswer(configDir),
-		HousePassword: func() bool { return api.HousePasswordSet(st) },
+		HousePassword: houseLockOn,
 	}
 	if err := enroll.SetUpClaim(src); err != nil {
 		// The error never carries the code.
@@ -164,9 +164,6 @@ func (c boxClaim) MatchClaimCode(typed string) bool { return c.enroll.MatchClaim
 
 func (c boxClaim) SetClaimLink(by string, on, proved bool) (api.ClaimInfo, error) {
 	st, err := c.enroll.SetClaimLink(on, proved)
-	if errors.Is(err, appenroll.ErrClaimOwned) {
-		return c.info(st), api.ErrClaimOwned
-	}
 	if err == nil {
 		slog.Info("audit: claim link set", "on", on, "by", by)
 	}
@@ -179,7 +176,7 @@ func (c boxClaim) SetClaimLink(by string, on, proved bool) (api.ClaimInfo, error
 func (c boxClaim) ResetClaim(by string, proved bool) (api.ClaimInfo, error) {
 	st, err := c.enroll.ResetClaim(proved, func() error { return c.endAccess(by) })
 	if errors.Is(err, appenroll.ErrClaimOwned) {
-		return c.info(st), api.ErrClaimOwned
+		return c.info(st), err
 	}
 	if err != nil {
 		return api.ClaimInfo{}, err

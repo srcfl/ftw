@@ -23,6 +23,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
+
+	"github.com/srcfl/ftw/go/internal/appenroll"
 )
 
 // ClaimAdmin is the box's claim as its page sees it. by names the caller
@@ -32,20 +34,17 @@ type ClaimAdmin interface {
 	// out for a caller who may not read it.
 	Claim() ClaimInfo
 	// SetClaimLink turns the claim link on or off. Without proved it
-	// answers ErrClaimOwned rather than turn it on for a box with an owner,
-	// decided under the same lock as the change.
+	// answers appenroll.ErrClaimOwned rather than turn it on for a box with
+	// an owner, decided under the same lock as the change.
 	SetClaimLink(by string, on, proved bool) (ClaimInfo, error)
 	// ResetClaim removes every agent, clears the lock and makes a new code.
-	// Without proved it answers ErrClaimOwned for a box with an owner,
-	// decided under the lock that keeps a claim from landing meanwhile.
+	// Without proved it answers appenroll.ErrClaimOwned for a box with an
+	// owner, decided under the lock that keeps a claim from landing
+	// meanwhile.
 	ResetClaim(by string, proved bool) (ClaimInfo, error)
 	// MatchClaimCode says typed is the box's claim code now.
 	MatchClaimCode(typed string) bool
 }
-
-// ErrClaimOwned says the box has an owner, and the caller did not prove it
-// is that owner.
-var ErrClaimOwned = errors.New("api: the box has an owner")
 
 // ClaimInfo is the claim as the page reads it.
 type ClaimInfo struct {
@@ -244,7 +243,7 @@ func (s *Server) handleClaimLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	info, err := s.deps.Claim.SetClaimLink(caller.by, *req.On, caller.proved)
-	if errors.Is(err, ErrClaimOwned) {
+	if errors.Is(err, appenroll.ErrClaimOwned) {
 		writeSignIn(w)
 		return
 	}
@@ -262,7 +261,7 @@ func (s *Server) handleClaimReset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	info, err := s.deps.Claim.ResetClaim(caller.by, caller.proved)
-	if errors.Is(err, ErrClaimOwned) {
+	if errors.Is(err, appenroll.ErrClaimOwned) {
 		writeSignIn(w)
 		return
 	}

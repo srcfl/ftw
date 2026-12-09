@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/srcfl/ftw/go/internal/api"
 	"github.com/srcfl/ftw/go/internal/apiauth"
 	"github.com/srcfl/ftw/go/internal/appenroll"
 	"github.com/srcfl/ftw/go/internal/appproto"
@@ -113,10 +112,10 @@ func TestTheClaimResetEndsEveryAgent(t *testing.T) {
 		t.Fatalf("an owned box: %+v", got)
 	}
 	// Without proof the owned box ends nothing.
-	if _, err := c.ResetClaim("lan:192.168.1.66", false); !errors.Is(err, api.ErrClaimOwned) || len(enroll.Agents()) != 1 {
+	if _, err := c.ResetClaim("lan:192.168.1.66", false); !errors.Is(err, appenroll.ErrClaimOwned) || len(enroll.Agents()) != 1 {
 		t.Fatalf("unproved reset: %v, %d agents", err, len(enroll.Agents()))
 	}
-	if _, err := c.SetClaimLink("lan:192.168.1.66", true, false); !errors.Is(err, api.ErrClaimOwned) {
+	if _, err := c.SetClaimLink("lan:192.168.1.66", true, false); !errors.Is(err, appenroll.ErrClaimOwned) {
 		t.Fatalf("unproved link on: %v", err)
 	}
 	after, err := c.ResetClaim("box", true)

@@ -273,10 +273,6 @@ func admitGuess(failures *int, lockedUntil *time.Time, verify func(string) bool,
 	return true
 }
 
-// HousePasswordSet says whether the box has a house password. A box with
-// one has an owner, and takes no claim (ADR 0014).
-func HousePasswordSet(st *state.Store) bool { return lanPasswordConfigured(st) }
-
 // VerifyStoredLANSecret reports whether secret matches the argon2id hash
 // in state.db. It does not rate-limit; Authenticate does that.
 func VerifyStoredLANSecret(st *state.Store, secret string) bool {
