@@ -54,7 +54,7 @@ func VerifyDeclarations(source string) (CatalogEntry, error) {
 	if len(blocks) != 1 || lineOf(lines, blocks[0][0]) != driver.line || driverAliasRe.MatchString(source) {
 		return CatalogEntry{}, errors.New("text that looks like a DRIVER table appears outside the real one, in a comment or a string; remove it")
 	}
-	entry := parseCatalogSource(source)
+	entry := ParseCatalogSource(source)
 	if err := compareDeclarations(entry, fields); err != nil {
 		return CatalogEntry{}, err
 	}

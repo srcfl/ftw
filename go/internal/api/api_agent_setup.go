@@ -63,7 +63,7 @@ func (s *Server) ServeAgentSetup(w http.ResponseWriter, r *http.Request, message
 	}
 	if call.CommunityCase != nil {
 		if message != protocol.MsgSetupEdit || len(call.JSON) != 0 || call.DriverLab != nil {
-			caseError(w, http.StatusBadRequest, "Invalid community case route.")
+			caseError(w, caseRefusal(http.StatusBadRequest, "E_CASE_INVALID", "Invalid community case route."))
 			return
 		}
 		s.handleAgentCommunityCase(w, r, *call.CommunityCase)

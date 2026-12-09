@@ -1,19 +1,14 @@
-name: Review evidence and publish community cases
+name: Publish fix cases from FTW boxes
 
 on:
   schedule:
     - cron: '21 */2 * * *'
-    - cron: '37 3 * * *'
   workflow_dispatch:
     inputs:
       dry_run:
-        description: Verify or preview without submitting anything
+        description: Preview without opening issues
         type: boolean
         default: true
-      verify_configuration:
-        description: Check released Core's known charger binding rule
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -26,9 +21,7 @@ jobs:
   publish:
     if: >-
       github.repository == 'srcfl/ftw' && github.ref == 'refs/heads/master' &&
-      vars.FTW_COMMUNITY_PUBLISH_ENABLED == 'true' &&
-      (github.event.schedule == '21 */2 * * *' ||
-      (github.event_name == 'workflow_dispatch' && !inputs.verify_configuration))
+      vars.FTW_COMMUNITY_PUBLISH_ENABLED == 'true'
     permissions:
       contents: read
       issues: write
@@ -38,9 +31,13 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Publish reviewed groups
+      - name: Open one issue per sent case
         env:
+          # srcfl/ftw issues come from github-actions[bot]. Device-drivers
+          # issues need a fine-grained token with Issues read and write on
+          # srcfl/device-drivers only.
           GITHUB_TOKEN: ${{ github.token }}
+          FTW_DEVICE_DRIVERS_ISSUES_TOKEN: ${{ secrets.FTW_DEVICE_DRIVERS_ISSUES_TOKEN }}
           FTW_COMMUNITY_EXPORT_TOKEN: ${{ secrets.FTW_COMMUNITY_EXPORT_TOKEN }}
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
         run: |
@@ -49,64 +46,3 @@ jobs:
           else
             python3 scripts/publish-community-cases.py
           fi
-
-  verify_configuration:
-    if: >-
-      github.repository == 'srcfl/ftw' && github.ref == 'refs/heads/master' &&
-      vars.FTW_COMMUNITY_VERIFY_RUNNER != '' &&
-      (github.event.schedule == '37 3 * * *' ||
-      (github.event_name == 'workflow_dispatch' && inputs.verify_configuration))
-    runs-on:
-      - self-hosted
-      - ${{ vars.FTW_COMMUNITY_VERIFY_RUNNER }}
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Pin the released Core source
-        id: release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          tag=$(gh release list --repo srcfl/ftw --limit 40 --json tagName,isDraft,publishedAt |
-            jq -r 'map(select((.isDraft | not) and (.publishedAt != null) and
-              (.tagName | test("^v0[.][0-9]+[.][0-9]+(-beta[.][1-9][0-9]*)?$")))) | first | .tagName // empty')
-          test -n "$tag"
-          test "$(printf '%s' "$tag" | wc -c)" -le 40
-          receipt_dir=$(mktemp -d "$RUNNER_TEMP/ftw-community-release.XXXXXX")
-          gh release download "$tag" --repo srcfl/ftw --pattern ftw-native-release.json --dir "$receipt_dir"
-          receipt="$receipt_dir/ftw-native-release.json"
-          source_commit=$(jq -er '.commit | select(test("^[0-9a-f]{40}$"))' "$receipt")
-          tag_commit=$(git ls-remote --tags https://github.com/srcfl/ftw.git "refs/tags/${tag}^{}" | cut -f1)
-          test "$tag_commit" = "$source_commit"
-          printf 'tag=%s\ncommit=%s\nreceipt=%s\n' "$tag" "$source_commit" "$receipt" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v7
-        with:
-          repository: srcfl/ftw
-          ref: ${{ steps.release.outputs.commit }}
-          path: .community-release-source
-          persist-credentials: false
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: .community-release-source/go/go.mod
-          cache-dependency-path: .community-release-source/go/go.sum
-      - name: Verify the charger binding rule in released Core
-        env:
-          RELEASE_TAG: ${{ steps.release.outputs.tag }}
-          RELEASE_RECEIPT: ${{ steps.release.outputs.receipt }}
-          FTW_COMMUNITY_MACHINE_TOKEN: ${{ secrets.FTW_COMMUNITY_MACHINE_TOKEN }}
-          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          set --
-          if [ "$DRY_RUN" = true ]; then
-            unset FTW_COMMUNITY_MACHINE_TOKEN
-          else
-            set -- --publish
-          fi
-          python3 scripts/verify-community-configuration.py --source .community-release-source \
-            --release-tag "$RELEASE_TAG" --release-receipt "$RELEASE_RECEIPT" "$@"

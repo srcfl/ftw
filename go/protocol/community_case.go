@@ -6,76 +6,111 @@ import (
 	"errors"
 	"regexp"
 	"strings"
-	"time"
 	"unicode"
 	"unicode/utf8"
 )
 
-const CommunityCaseSchema = "ftw.community.case/1"
-const CommunityCaseMaxBytes = 16 << 10
+// CommunityCaseSchema names a case the box sends so a maintainer can act on
+// it in a public issue: a fix a user and their assistant tested, or a report
+// with the box's evidence and no fix.
+const CommunityCaseSchema = "ftw.community.case/2"
 
-// SetupCommunityCase lets an assistant prepare a private report for local
-// review. It does not carry an upload token, recipient or approval.
+// CommunityFixSourceMax bounds a driver's Lua source or a Core patch.
+const CommunityFixSourceMax = 128 << 10
+
+// CommunityCaseMaxBytes bounds one case as JSON. Escaping can double the
+// source; the rest is a few KiB of text.
+const CommunityCaseMaxBytes = 2*CommunityFixSourceMax + 16<<10
+
+// CommunityCaseSignTag is the message type a box signs a case under with
+// cloud.key (cloudwire.SignedInput). No uplink message uses it.
+const CommunityCaseSignTag = "community.case/1"
+
+// Fix kinds. A driver fix goes to srcfl/device-drivers, a Core fix to
+// srcfl/ftw. A report carries no code; it goes to srcfl/device-drivers when
+// it names a driver, otherwise to srcfl/ftw.
+const (
+	CommunityFixDriver = "driver"
+	CommunityFixCore   = "core"
+	CommunityFixReport = "report"
+)
+
+// SetupCommunityCase is an assistant's call within setup.edit. Stage names
+// the device; the box reads the driver source and its versions itself, and
+// for a report only the versions. Send needs the user's confirmation in the
+// chat, as setup commit does.
 type SetupCommunityCase struct {
-	Action            string   `cbor:"action"`
-	Category          string   `cbor:"category,omitempty"`
-	Title             string   `cbor:"title,omitempty"`
-	Expected          string   `cbor:"expected,omitempty"`
-	Observed          string   `cbor:"observed,omitempty"`
-	ReproductionSteps []string `cbor:"reproduction_steps,omitempty"`
+	Action    string             `cbor:"action"`
+	Title     string             `cbor:"title,omitempty"`
+	Summary   string             `cbor:"summary,omitempty"`
+	Evidence  string             `cbor:"evidence,omitempty"`
+	Fix       *SetupCommunityFix `cbor:"fix,omitempty"`
+	ID        string             `cbor:"id,omitempty"`
+	Confirmed bool               `cbor:"confirmed,omitempty"`
 }
 
+// SetupCommunityFix is what only the assistant knows about a fix. A Core
+// patch rides in the stage call, so it must fit one setup request.
+type SetupCommunityFix struct {
+	Kind       string `cbor:"kind"`
+	Device     string `cbor:"device,omitempty"`
+	BaseCommit string `cbor:"base_commit,omitempty"`
+	Patch      string `cbor:"patch,omitempty"`
+	Candidate  string `cbor:"candidate,omitempty"`
+}
+
+// CommunityCaseReport is the exact case the user confirms and the box sends.
 type CommunityCaseReport struct {
-	Schema            string                `json:"schema"`
-	Category          string                `json:"category"`
-	Title             string                `json:"title"`
-	Expected          string                `json:"expected,omitempty"`
-	Observed          string                `json:"observed,omitempty"`
-	ReproductionSteps []string              `json:"reproduction_steps,omitempty"`
-	Evidence          CommunityCaseEvidence `json:"evidence,omitempty"`
-	// PublicSummary lets FTW link a reviewed group to a public issue
-	// using typed facts only. The report's prose stays private.
-	PublicSummary bool `json:"public_summary,omitempty"`
+	Schema   string            `json:"schema"`
+	Title    string            `json:"title"`
+	Summary  string            `json:"summary"`
+	Evidence string            `json:"evidence"`
+	Fix      CommunityFix      `json:"fix"`
+	Box      CommunityBoxFacts `json:"box"`
 }
 
-type CommunityCaseEvidence struct {
-	CoreVersion     string                `json:"core_version,omitempty"`
-	CoreCommit      string                `json:"core_commit,omitempty"`
-	Channel         string                `json:"channel,omitempty"`
-	Runtime         string                `json:"runtime,omitempty"`
-	Arch            string                `json:"arch,omitempty"`
-	DriverID        string                `json:"driver_id,omitempty"`
-	DriverVersion   string                `json:"driver_version,omitempty"`
-	DeviceModel     string                `json:"device_model,omitempty"`
-	Firmware        string                `json:"firmware,omitempty"`
-	Transport       string                `json:"transport,omitempty"`
-	FaultCode       string                `json:"fault_code,omitempty"`
-	Outcome         string                `json:"outcome,omitempty"`
-	TestKind        string                `json:"test_kind,omitempty"`
-	OccurredAt      string                `json:"occurred_at,omitempty"`
-	Suite           string                `json:"suite,omitempty"`
-	PatchSHA256     string                `json:"patch_sha256,omitempty"`
-	CandidateSHA256 string                `json:"candidate_sha256,omitempty"`
-	Measurement     *CommunityMeasurement `json:"measurement,omitempty"`
+// CommunityFix carries the code. Driver fields come from the box's own
+// files; Core fields from the assistant. A report carries no code, only the
+// driver id and version when it names a device.
+type CommunityFix struct {
+	Kind          string `json:"kind"`
+	DriverID      string `json:"driver_id,omitempty"`
+	DriverVersion string `json:"driver_version,omitempty"`
+	BaseVersion   string `json:"base_version,omitempty"`
+	BaseSHA256    string `json:"base_sha256,omitempty"`
+	SourceSHA256  string `json:"source_sha256,omitempty"`
+	Source        string `json:"source,omitempty"`
+	BaseCommit    string `json:"base_commit,omitempty"`
+	Patch         string `json:"patch,omitempty"`
+	PatchSHA256   string `json:"patch_sha256,omitempty"`
+	Candidate     string `json:"candidate,omitempty"`
 }
 
-type CommunityMeasurement struct {
-	Metric   string `json:"metric"`
-	Value    int64  `json:"value"`
-	Samples  int    `json:"samples"`
-	Baseline *int64 `json:"baseline,omitempty"`
+// CommunityBoxFacts are what the box knows about itself.
+type CommunityBoxFacts struct {
+	CoreVersion string `json:"core_version"`
+	CoreCommit  string `json:"core_commit,omitempty"`
+	Arch        string `json:"arch,omitempty"`
+	Runtime     string `json:"runtime,omitempty"`
 }
 
+// CommunityCaseReceipt is FTW's answer about one case. IssueURL is set once
+// FTW has opened the public issue.
 type CommunityCaseReceipt struct {
 	ID        string `json:"id"`
 	Status    string `json:"status"`
 	CreatedAt string `json:"created_at"`
 	UpdatedAt string `json:"updated_at"`
 	ExpiresAt string `json:"expires_at"`
+	IssueURL  string `json:"issue_url,omitempty"`
 }
 
-var communityID = regexp.MustCompile(`^[a-zA-Z0-9._+/-]*$`)
-var communityLabel = regexp.MustCompile(`^[a-zA-Z0-9 ._+()/:-]*$`)
+var (
+	communityID        = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$`)
+	communityVersion   = regexp.MustCompile(`^v?[0-9A-Za-z][0-9A-Za-z.+-]{0,39}$`)
+	communityCandidate = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+/:#?=&%~-]{0,199}$`)
+	communityIssue     = regexp.MustCompile(`^https://github\.com/srcfl/(ftw|device-drivers)/issues/[1-9][0-9]{0,9}$`)
+)
 
 func communityText(value string, limit int) bool {
 	return len(value) <= limit && utf8.ValidString(value) && strings.IndexFunc(value, func(r rune) bool {
@@ -83,61 +118,85 @@ func communityText(value string, limit int) bool {
 	}) < 0
 }
 
+func communityLine(value string, limit int) bool {
+	return strings.TrimSpace(value) != "" && communityText(value, limit) && !strings.ContainsAny(value, "\r\n")
+}
+
+func communityBody(value string, limit int) bool {
+	return strings.TrimSpace(value) != "" && communityText(value, limit)
+}
+
+// CommunityCaseTextValid checks the assistant's three texts.
+func CommunityCaseTextValid(title, summary, evidence string) bool {
+	return communityLine(title, 140) && communityBody(summary, 1000) && communityBody(evidence, 2048)
+}
+
+// Validate checks a complete case. Every limit here is also the intake's.
 func (r CommunityCaseReport) Validate() error {
-	switch r.Category {
-	case "crash", "configuration", "performance", "hardware", "other":
+	if r.Schema != CommunityCaseSchema || !CommunityCaseTextValid(r.Title, r.Summary, r.Evidence) {
+		return errors.New("invalid or oversized case text")
+	}
+	b := r.Box
+	if !communityVersion.MatchString(b.CoreVersion) || !communityHex(b.CoreCommit, 40) ||
+		!communityEnum(b.Arch, "arm64", "amd64") ||
+		!communityEnum(b.Runtime, "native", "home_assistant", "container", "unknown") {
+		return errors.New("invalid box facts")
+	}
+	f := r.Fix
+	switch f.Kind {
+	case CommunityFixDriver:
+		if !communityID.MatchString(f.DriverID) || !communityVersion.MatchString(f.DriverVersion) ||
+			f.BaseVersion != "" && !communityVersion.MatchString(f.BaseVersion) ||
+			!communityHex(f.BaseSHA256, 64) || f.BaseSHA256 == f.SourceSHA256 ||
+			!communityBody(f.Source, CommunityFixSourceMax) || f.SourceSHA256 != CommunityDigest(f.Source) ||
+			f.BaseCommit != "" || f.Patch != "" || f.PatchSHA256 != "" || f.Candidate != "" {
+			return errors.New("invalid driver fix")
+		}
+	case CommunityFixCore:
+		if f.BaseCommit == "" || !communityHex(f.BaseCommit, 40) ||
+			!communityBody(f.Patch, CommunityFixSourceMax) || f.PatchSHA256 != CommunityDigest(f.Patch) ||
+			f.Candidate != "" && !communityCandidate.MatchString(f.Candidate) ||
+			f.DriverID != "" || f.DriverVersion != "" || f.BaseVersion != "" || f.BaseSHA256 != "" ||
+			f.Source != "" || f.SourceSHA256 != "" {
+			return errors.New("invalid Core fix")
+		}
+	case CommunityFixReport:
+		if (f.DriverID == "") != (f.DriverVersion == "") ||
+			f.DriverID != "" && (!communityID.MatchString(f.DriverID) || !communityVersion.MatchString(f.DriverVersion)) ||
+			f.BaseVersion != "" || f.BaseSHA256 != "" || f.Source != "" || f.SourceSHA256 != "" ||
+			f.BaseCommit != "" || f.Patch != "" || f.PatchSHA256 != "" || f.Candidate != "" {
+			return errors.New("invalid report")
+		}
 	default:
-		return errors.New("choose a community case category")
-	}
-	if r.Schema != CommunityCaseSchema || strings.TrimSpace(r.Title) == "" ||
-		!communityText(r.Title, 140) || !communityText(r.Expected, 900) || !communityText(r.Observed, 2000) ||
-		len(r.ReproductionSteps) > 8 {
-		return errors.New("invalid or oversized report")
-	}
-	for _, step := range r.ReproductionSteps {
-		if !communityText(step, 360) || strings.TrimSpace(step) == "" {
-			return errors.New("invalid reproduction step")
-		}
-	}
-	e := r.Evidence
-	for _, id := range []string{e.CoreVersion, e.DriverID, e.DriverVersion} {
-		if len(id) > 80 || !communityID.MatchString(id) {
-			return errors.New("invalid evidence identifier")
-		}
-	}
-	for _, label := range []string{e.DeviceModel, e.Firmware} {
-		if len(label) > 80 || !communityLabel.MatchString(label) {
-			return errors.New("invalid equipment label")
-		}
-	}
-	if !communityHex(e.CoreCommit, 40) || !communityHex(e.PatchSHA256, 64) || !communityHex(e.CandidateSHA256, 64) {
-		return errors.New("invalid evidence hash")
-	}
-	if !communityEnum(e.Channel, "stable", "beta", "dev") ||
-		!communityEnum(e.Runtime, "native", "home_assistant", "simulator", "container", "unknown") ||
-		!communityEnum(e.Arch, "arm64", "amd64") ||
-		!communityEnum(e.Transport, "mqtt", "modbus", "http", "ocpp", "serial", "other") ||
-		!communityEnum(e.Outcome, "pass", "fail", "observed", "unknown") ||
-		!communityEnum(e.TestKind, "physical", "simulation", "isolated", "benchmark", "observation") ||
-		!communityEnum(e.Suite, "core", "api", "drivers", "control") {
-		return errors.New("invalid evidence classification")
-	}
-	if e.FaultCode != "" && CommunityCaseComponent(r.Category, e.FaultCode) == "" {
-		return errors.New("fault code does not match the case category")
-	}
-	if e.OccurredAt != "" {
-		if _, err := time.Parse(time.RFC3339, e.OccurredAt); err != nil {
-			return errors.New("invalid observation time")
-		}
-	}
-	if m := e.Measurement; m != nil {
-		if m.Metric == "" || !communityEnum(m.Metric, "boot_ms", "planner_ms", "dispatch_ms", "rss_bytes", "observed_w") ||
-			m.Samples < 1 || m.Samples > 1_000_000 || !communityMeasurement(m.Value) ||
-			m.Baseline != nil && !communityMeasurement(*m.Baseline) {
-			return errors.New("invalid measurement evidence")
-		}
+		return errors.New("a case carries a driver fix, a Core fix or a report")
 	}
 	return nil
+}
+
+// CommunityRepository is the GitHub repository a case's issue belongs in.
+func CommunityRepository(fix CommunityFix) string {
+	switch {
+	case fix.Kind == CommunityFixDriver, fix.Kind == CommunityFixReport && fix.DriverID != "":
+		return "srcfl/device-drivers"
+	case fix.Kind == CommunityFixCore, fix.Kind == CommunityFixReport:
+		return "srcfl/ftw"
+	}
+	return ""
+}
+
+// CommunityIssueURLValid accepts only an issue in one of the two
+// repositories a case can reach.
+func CommunityIssueURLValid(url string) bool { return url == "" || communityIssue.MatchString(url) }
+
+// CommunityDigest is the lowercase hex SHA-256 of a text.
+func CommunityDigest(text string) string {
+	sum := sha256.Sum256([]byte(text))
+	return hex.EncodeToString(sum[:])
+}
+
+// CommunityCandidateValid checks the optional CI build reference.
+func CommunityCandidateValid(value string) bool {
+	return value == "" || communityCandidate.MatchString(value)
 }
 
 func communityEnum(value string, allowed ...string) bool {
@@ -160,50 +219,16 @@ func communityHex(value string, length int) bool {
 	return len(value) == length && err == nil && value == strings.ToLower(value)
 }
 
-func communityMeasurement(value int64) bool {
-	const limit = 1 << 50
-	return value >= -limit && value <= limit
-}
+// Headers on a case submission. The box key is base64url of the 65-byte
+// cloud.key point; the signature is base64url of r ‖ s.
+const (
+	CommunityBoxKeyHeader       = "Ftw-Box-Key"
+	CommunityBoxSignatureHeader = "Ftw-Box-Signature"
+)
 
-func CommunityCaseComponent(category, code string) string {
-	switch category {
-	case "crash":
-		switch code {
-		case "panic", "unclean_restart", "oom_kill", "process_exit", "process_signal", "trial_interrupted":
-			return "core"
-		}
-	case "configuration":
-		switch code {
-		case "invalid_config", "config_reload", "missing_binding", "startup_config", "selection_failed", "exec_failed", "probation_recovery":
-			return "setup"
-		}
-	case "performance":
-		switch code {
-		case "planner_timeout", "slow_planner", "planner_fallback", "slow_boot", "slow_dispatch":
-			return "planner"
-		}
-	case "hardware":
-		switch code {
-		case "driver_offline", "driver_timeout", "driver_decode", "missing_measurement", "driver_observed":
-			return "driver"
-		}
-	}
-	return ""
-}
-
-// KnowledgeKey carries only an allowlisted fault and its diagnostic context.
-// A field observation may suggest a match; the service decides what is proven.
-func (r CommunityCaseReport) KnowledgeKey() string {
-	e := r.Evidence
-	component := CommunityCaseComponent(r.Category, e.FaultCode)
-	if component == "" || component == "driver" && e.DriverID == "" {
-		return ""
-	}
-	var driver string
-	if component == "driver" {
-		driver = strings.ToLower(e.DriverID)
-	}
-	key := strings.Join([]string{"ftw.community.group/1", component, r.Category, e.FaultCode, driver}, "\n")
-	sum := sha256.Sum256([]byte(key))
-	return hex.EncodeToString(sum[:])
+// CommunityCaseSigned is what a box signs for a submission: the case id,
+// a newline and the exact JSON body. The id binds the body to the random
+// token that later reads or withdraws the case.
+func CommunityCaseSigned(caseID string, body []byte) []byte {
+	return append([]byte(caseID+"\n"), body...)
 }

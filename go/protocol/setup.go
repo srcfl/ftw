@@ -12,7 +12,7 @@ type SetupCall struct {
 	// DriverLab is the isolated driver draft service within setup.edit.
 	// Older boxes refuse it instead of treating its body as a settings edit.
 	DriverLab []byte `cbor:"driver_lab,omitempty"`
-	// CommunityCase prepares an owner-reviewed report within setup.edit.
+	// CommunityCase stages, reads or sends a fix or report within setup.edit.
 	CommunityCase *SetupCommunityCase `cbor:"community_case,omitempty"`
 }
 
@@ -32,16 +32,34 @@ func DecodeSetupCall(raw []byte) (SetupCall, error) {
 		return call, errors.New("invalid driver lab request")
 	}
 	if c := call.CommunityCase; c != nil {
-		report := CommunityCaseReport{
-			Schema: CommunityCaseSchema, Category: c.Category, Title: c.Title,
-			Expected: c.Expected, Observed: c.Observed, ReproductionSteps: c.ReproductionSteps,
-		}
-		if len(call.JSON) != 0 || call.DriverLab != nil ||
-			(c.Action != "stage" && c.Action != "status" && c.Action != "lookup") ||
-			(c.Action == "stage" && report.Validate() != nil) ||
-			(c.Action != "stage" && (c.Category != "" || c.Title != "" || c.Expected != "" || c.Observed != "" || len(c.ReproductionSteps) != 0)) {
+		if len(raw) > SetupRequestBytes || len(call.JSON) != 0 || call.DriverLab != nil || !c.valid() {
 			return call, errors.New("invalid community case request")
 		}
 	}
 	return call, nil
+}
+
+func (c SetupCommunityCase) valid() bool {
+	switch c.Action {
+	case "stage":
+		f := c.Fix
+		if f == nil || c.ID != "" || c.Confirmed || !CommunityCaseTextValid(c.Title, c.Summary, c.Evidence) {
+			return false
+		}
+		switch f.Kind {
+		case CommunityFixDriver:
+			return communityLine(f.Device, 120) && f.BaseCommit == "" && f.Patch == "" && f.Candidate == ""
+		case CommunityFixCore:
+			return f.Device == "" && f.BaseCommit != "" && communityHex(f.BaseCommit, 40) &&
+				communityBody(f.Patch, SetupRequestBytes) && CommunityCandidateValid(f.Candidate)
+		case CommunityFixReport:
+			return (f.Device == "" || communityLine(f.Device, 120)) && f.BaseCommit == "" && f.Patch == "" && f.Candidate == ""
+		}
+		return false
+	case "status":
+		return c == SetupCommunityCase{Action: "status"}
+	case "send":
+		return len(c.ID) == 32 && communityHex(c.ID, 32) && c.Title == "" && c.Summary == "" && c.Evidence == "" && c.Fix == nil
+	}
+	return false
 }

@@ -263,10 +263,9 @@ type Deps struct {
 	DriverModbusFactory func(name string, c *config.ModbusConfig) (drivers.ModbusCap, error)
 	DriverARPLookup     func(host string) (mac string, ok bool)
 
-	// The separate community outbox keeps approved cases outside state.db.
-	CommunityCases    *communitycase.Box
-	CommunityBootRoot string
-	CommunityRuntime  string
+	// The separate community outbox keeps confirmed fixes and reports outside state.db.
+	CommunityCases   *communitycase.Box
+	CommunityRuntime string
 
 	// Optional: background version check and native update. Nil disables
 	// every /api/version/* endpoint (returns 503).

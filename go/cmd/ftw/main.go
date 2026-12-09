@@ -2720,29 +2720,32 @@ func main() {
 
 	bundle := components.BundleFromEnv()
 	var caseBox *communitycase.Box
+	var caseSigner communitycase.Signer
+	if cloudLink != nil {
+		caseSigner = cloudLink.SignCommunityCase
+	}
 	caseService, caseErr := communitycase.NewService(os.Getenv("FTW_COMMUNITY_CASES_URL"))
 	if caseErr == nil {
-		caseBox, caseErr = communitycase.Open(filepath.Join(dataDir, "community-cases"), caseService)
+		caseBox, caseErr = communitycase.Open(filepath.Join(dataDir, "community-cases"), caseService, caseSigner)
 	}
 	if caseErr != nil {
 		slog.Warn("FTW community cases unavailable")
 	}
-	caseRuntime, caseBootRoot := "unknown", nativeRoot
+	caseRuntime := "unknown"
 	if nativeRoot != "" {
 		caseRuntime = "native"
 	}
 	if homeAssistantIngressEnabled() {
-		caseRuntime, caseBootRoot = "home_assistant", dataDir
+		caseRuntime = "home_assistant"
 	}
 	deps = &api.Deps{
-		CommunityCases:    caseBox,
-		CommunityRuntime:  caseRuntime,
-		CommunityBootRoot: caseBootRoot,
-		GridState:         gridTracker,
-		OffGridHeld:       offGrid.Held,
-		OffGridForce:      reg,
-		MutationPolicy:    mutationPolicy,
-		Tel:               tel, LogRing: logRing, Ctrl: ctrl, CtrlMu: ctrlMu,
+		CommunityCases:   caseBox,
+		CommunityRuntime: caseRuntime,
+		GridState:        gridTracker,
+		OffGridHeld:      offGrid.Held,
+		OffGridForce:     reg,
+		MutationPolicy:   mutationPolicy,
+		Tel:              tel, LogRing: logRing, Ctrl: ctrl, CtrlMu: ctrlMu,
 		State: st,
 		CapMu: capMu, Capacities: capacities, TelemetryCapacities: telemetryCapacities,
 		BatteryIdentity: batteryIdentity,
