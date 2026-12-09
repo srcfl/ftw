@@ -35,7 +35,7 @@
     "ftw.logs.read": "Read the box's logs, with names and secrets taken out",
     "ftw.config.read": "Read the settings, with names and secrets taken out",
     "ftw.diag.run": "Read full technical diagnostics, source, logs and backups; backups can contain saved credentials",
-    "ftw.setup.write": "Save the exact setup draft you confirm and restart to apply it when you confirm; test, run and keep Lua drivers on your devices",
+    "ftw.setup.write": "Set up and change settings, try driver and FTW fixes on this box, and send tested fixes or reports to FTW. Each save, restart, trial, keep and send waits for your yes in the chat",
     "ftw.dispatch.hold": "Act at once, for a few minutes at a time, within these limits",
     "ftw.goals.request": "Ask for lasting changes, each waiting for your yes here",
   };
@@ -714,8 +714,12 @@
 
   // The choices for a grant: reads ticked, control off until the owner turns
   // it on, caps no higher than given, and a length. limits are the most it
-  // may be given; current, when set, is a row being changed.
+  // may be given; current, when set, is a row being changed. Setup starts
+  // ticked when an assistant's own request asks for it: the owner chose "Set
+  // up and configure" on FTW Cloud's page (Fredrik, 9 December 2026). It
+  // starts off in an invitation and for support, where nobody chose it yet.
   function grantForm(form, given, registry, current) {
+    var asked = !current && !!given.asked;
     var suffix = given.idSuffix || (current ? current.id : "new");
     var split = splitGrant(given.scopes, given.ops, registry);
     form.appendChild(el("p", { className: "access-heading", text: given.heading || (current ? "It may" : "It asks to") }));
@@ -723,8 +727,11 @@
       form.appendChild(checkRow("read", scope, scopeWords(scope), true));
     });
     split.calls.forEach(function (scope) {
-      form.appendChild(checkRow("call", scope, scopeWords(scope), !!current));
-      form.appendChild(el("p", { className: "access-quiet", text: "Off until you choose it. This includes equipment names and connection settings. Review and confirm the exact draft before it saves, and confirm any restart separately. Saved equipment settings can affect operation; Core keeps its safety checks." }));
+      form.appendChild(checkRow("call", scope, scopeWords(scope), !!current || asked));
+      form.appendChild(el("p", { className: "access-quiet", text: (asked
+        ? "On because you chose \u201cSet up and configure\u201d for this assistant. Untick it to give reads only. "
+        : "Off until you choose it. ") +
+        "This includes equipment names and connection settings. A trial on this box ends and falls back on its own; a sent fix or report becomes a public GitHub issue. Core keeps its safety checks." }));
     });
 
     if (split.groups.length) {
@@ -817,7 +824,7 @@
     card.appendChild(el("p", { className: "access-quiet", text: "Code " + (v.code ? v.code.slice(0, 4) + "-" + v.code.slice(4) : "") +
       ". Check that it matches the assistant's page." }));
 
-    var form = grantForm(card, v, registry, null);
+    var form = grantForm(card, Object.assign({}, v, { asked: v.role !== "support" }), registry, null);
     var lengths = lengthOptions(Math.min(v.ttlS || 0, longestS(state.list && state.list.box, v.role)));
     var chosen = defaultLength(lengths);
     var select = el("select", { name: "length", id: "access-length" });
