@@ -199,6 +199,16 @@ grep -q '^local-hostname:' "$mnt/boot/firmware/meta-data" ||
 # provision.py writes it here too.
 sed -i -e 's/ *cfg80211\.ieee80211_regdom=[A-Z0-9]*//' -e '1 s/$/ cfg80211.ieee80211_regdom=SE/' \
   "$mnt/boot/firmware/cmdline.txt"
+# Raspberry Pi OS also ships NetworkManager with Wi-Fi switched off, and the
+# radio then starts blocked until ftw-box-net turns it on. On a Pi 4 the
+# box's first network after such a start went up silent (9 December 2026),
+# so the radio starts on and unblocked, as it does after every later start.
+printf '[main]\nNetworkingEnabled=true\nWirelessEnabled=true\nWWANEnabled=true\n' \
+  > "$mnt/var/lib/NetworkManager/NetworkManager.state"
+mkdir -p "$mnt/var/lib/systemd/rfkill"
+for key in platform-fe300000.mmcnr:wlan platform-3f300000.mmcnr:wlan; do
+  echo 0 > "$mnt/var/lib/systemd/rfkill/$key"
+done
 
 {
   echo "FTW_BOX_BUILT=$(date -u +%Y-%m-%dT%H:%M:%SZ)"

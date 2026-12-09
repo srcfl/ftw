@@ -86,16 +86,17 @@ journalctl -u ftw-box-net --no-pager -o cat | tail -5
 # Nobody joins here, so after three minutes the box restarts the chip
 # with new power. hwsim has no SDIO host; the restart still runs as root
 # and loads the driver again.
-waitlog() { # pattern seconds
+waitlog() { # pattern seconds [times]
   for _ in $(seq 1 "$2"); do
-    journalctl -u ftw-box-net -u ftw-box-wifi-reset --no-pager -o cat | grep -q "$1" && return 0
+    [ "$(journalctl -u ftw-box-net -u ftw-box-wifi-reset --no-pager -o cat | grep -c -F "$1")" -ge "${3:-1}" ] && return 0
     sleep 1
   done
   return 1
 }
+check "the first network went up on a fresh chip" waitlog 'why="the first network goes up on a fresh chip"' 5
 log "nobody joins: the box restarts the Wi-Fi chip after 3 minutes"
-check "the box restarted the Wi-Fi chip" waitlog "restarting the Wi-Fi chip" 230
-check "the restart ran as root" waitlog "ftw-box-wifi-reset: wlan0 is back" 60
+check "the box restarted the Wi-Fi chip" waitlog 'why="nobody joined' 230
+check "the restart ran as root" waitlog "ftw-box-wifi-reset: wlan0 is back" 60 2
 check "without an SDIO host only the driver is loaded again" waitlog "no SDIO host for the chip" 5
 for _ in $(seq 1 40); do
   nmcli -t -f NAME con show --active | grep -qx ftw-setup && break
