@@ -284,7 +284,7 @@ describe("the house password in the owner's words", () => {
   it("never shows the box's own wording for a wrong or short password", () => {
     assert.match(P.passwordFailureText(401, { error: "invalid password" }), /not the house password.*30 seconds/);
     assert.match(P.passwordFailureText(401, { error: "valid LAN password required" }), /Sign in with the house password/);
-    const door = "Sign in first: with the house password, or with the claim code on the box's label (ftw claim on the box) if no password is set.";
+    const door = "Sign in first: with the house password, or with the claim code on the box's label if you have not set a password.";
     assert.equal(P.passwordFailureText(401, { error: door }), door);
     assert.match(P.passwordFailureText(503, {}), /did not answer/);
     assert.doesNotMatch(P.passwordFailureText(401, { error: "invalid password" }), /loopback|Bearer|curl|docker/i);

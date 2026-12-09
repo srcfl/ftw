@@ -59,7 +59,9 @@ describe("lan-auth UI", () => {
     await new Promise((r) => setTimeout(r, 0));
     const modal = byId["lan-auth-modal"];
     assert.ok(modal, "the sign-in did not open");
-    assert.match(modal.innerHTML, /house password, or the claim code on the box\\?'s label \(ftw claim on the box\) if no password is set/);
+    assert.match(modal.innerHTML, /house password, or the claim code on the box\\?'s label if you have not set a password/);
+    // An owner at home reads no command for a terminal.
+    assert.doesNotMatch(modal.innerHTML, /ftw claim|terminal|ssh/i);
     byId["lan-auth-password"].value = "7K2PQ-9XM4D";
     byId["lan-auth-form"].onsubmit({ preventDefault() {} });
     assert.equal((await answer).status, 200);
@@ -81,7 +83,7 @@ describe("lan-auth UI", () => {
   it("shows the box's sign-in words, as Access does", () => {
     const failure = system.slice(system.indexOf("function lanFailureText"), system.indexOf("var lanOn"));
     const lanFailureText = new Function(failure + "; return lanFailureText;")();
-    const door = "Sign in first: with the house password, or with the claim code on the box's label (ftw claim on the box) if no password is set.";
+    const door = "Sign in first: with the house password, or with the claim code on the box's label if you have not set a password.";
     assert.equal(lanFailureText(401, { error: door }), door);
     assert.equal(lanFailureText(401, { error: "valid LAN password required" }), "Sign in with the current house password first.");
   });

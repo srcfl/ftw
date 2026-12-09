@@ -1250,7 +1250,7 @@
         '<div id="access-cloud-settings" data-project-statistics-settings></div>' +
         '<div id="access-ready"></div>' +
         '<form id="access-code-form" class="access-code-form" autocomplete="off">' +
-        '<label for="access-code">Code from the assistant\'s page</label>' +
+        '<label for="access-code">Code from FTW Cloud\'s page</label>' +
         '<div class="access-code-row">' +
         '<input type="text" id="access-code" class="mono" inputmode="text" autocapitalize="characters" ' +
         'spellcheck="false" maxlength="11" placeholder="ABCD-EFGH" disabled>' +
@@ -1263,8 +1263,6 @@
         '<div id="access-offer"></div>' +
         "</fieldset>" +
         '<p><button type="button" class="btn-ghost" id="access-refresh">Check requests and access</button></p>' +
-        '<fieldset id="access-claim-section" hidden><legend>Claim code</legend>' +
-        '<div id="access-claim" class="claim"></div></fieldset>' +
         '<fieldset id="access-requests-section" hidden>' +
         "<legend>Waiting for your yes</legend>" +
         '<div id="access-requests"></div>' +
@@ -1273,7 +1271,11 @@
         "<legend>Assistants with access</legend>" +
         '<div id="access-rows"><p class="access-quiet">Checking the box…</p></div>' +
         "</fieldset>" +
-        '<fieldset><legend>Share access with a code</legend><div id="access-invites"></div></fieldset>'
+        '<fieldset><legend>Share access with a code</legend><div id="access-invites"></div></fieldset>' +
+        // The box's own code goes the other way, to FTW Cloud, so it stands
+        // apart from the field above that takes FTW Cloud's code.
+        '<fieldset id="access-claim-section" hidden><legend>This box\'s claim code</legend>' +
+        '<div id="access-claim" class="claim"></div></fieldset>'
       );
     },
 
