@@ -1,6 +1,7 @@
 # ADR 0014: A new box joins its owner's assistant through FTW Cloud
 
-- Status: accepted; not built yet.
+- Status: accepted. Steps 1–6 shipped in v0.188.0-beta.1 and FTW Cloud
+  cbcdf2f; step 7 (a phone) is not built yet.
 - Date: 2026-12-09
 - Changed: 9 December 2026, one place to type the code (decision 3,
   srcfl/ftw-cloud#99).
