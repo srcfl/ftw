@@ -185,7 +185,7 @@ func TestTrialEvidenceHidesTheDevicesSecrets(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bundled, "demo.lua"), []byte(original), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	cfg.Drivers[0].Config = map[string]any{"password": "hunter2-secret", "pin": "4711-pin", "label": "garage"}
+	cfg.Drivers[0].Config = map[string]any{"password": "hunter2-secret", "pin": "pin-xyzzy", "label": "garage"}
 	draft := "DRIVER = {\n  id = \"demo\",\n  version = \"1.0.1\",\n  protocols = { \"modbus\" },\n}\n" +
 		"local cfg\nlocal failed = false\n" +
 		"function driver_init(config)\n  cfg = config\n  host.set_poll_interval(100)\n" +
@@ -199,7 +199,7 @@ func TestTrialEvidenceHidesTheDevicesSecrets(t *testing.T) {
 	reply := waitTrial(t, s, "assistant-a", d.ID, func(r labReply) bool {
 		return r.Trial.State == "observed" && r.Trial.LastError != "" && strings.Contains(r.Raw, "signing in")
 	})
-	if strings.Contains(reply.Raw, "hunter2") || strings.Contains(reply.Raw, "4711") || !strings.Contains(reply.Raw, "garage") ||
+	if strings.Contains(reply.Raw, "hunter2") || strings.Contains(reply.Raw, "xyzzy") || !strings.Contains(reply.Raw, "garage") ||
 		!strings.Contains(reply.Trial.LastError, "refused ***") || len(reply.Trial.Metrics) != 1 {
 		t.Fatal(reply.Raw)
 	}
