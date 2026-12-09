@@ -447,7 +447,7 @@ func (b *Box) recordAttempt(token string, receipt protocol.CommunityCaseReceipt,
 			item.Rejected = true
 		case status == http.StatusTooManyRequests:
 			// FTW kept nothing and asks the box to wait: a daily limit, or a
-			// box FTW Cloud has known for less than a week.
+			// box FTW Cloud has known for less than an hour.
 			retryLater(item)
 		case status == http.StatusConflict || status == http.StatusGone:
 			// FTW holds something under this token.

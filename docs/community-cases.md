@@ -29,8 +29,10 @@ fix belong in the GitHub issue forms, in Discord or with your assistant.
 
 Only a box linked to FTW Cloud sends cases. FTW Cloud checks the signature,
 that the box has a signed roster, and that it first reached FTW Cloud at
-least seven days ago. It takes three cases per box a day and caps how many
-issues it publishes each day. There is no anonymous form.
+least an hour ago. A newer box keeps the case and sends it when the hour is
+up; fixing the box itself never waits. FTW Cloud takes three cases per box
+a day and caps how many issues it publishes each day. There is no anonymous
+form.
 
 If FTW is not accepting cases, the box marks the case **Not sent** and stops
 retrying. The same happens when the box is not linked. Send it again from
