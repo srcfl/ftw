@@ -1,11 +1,17 @@
 [Unit]
-Description=FTW box: write the start and network log to the card after boot
+Description=FTW box: write the start and network log to the card
 
 [Timer]
-OnBootSec=1min
+# Often in the first minutes, when a box that will not come online shows
+# why, then every half hour. Each write is a few kilobytes on the card.
+OnBootSec=20s
+OnBootSec=45s
+OnBootSec=90s
 OnBootSec=3min
+OnBootSec=5min
 OnBootSec=10min
-OnBootSec=30min
+OnUnitActiveSec=30min
+AccuracySec=1s
 
 [Install]
 WantedBy=timers.target
