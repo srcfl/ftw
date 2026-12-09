@@ -10,14 +10,15 @@ import (
 	"unicode/utf8"
 )
 
-// CommunityCaseSchema names a fix case: a change a user and their assistant
-// tested, sent by the box so a maintainer can act on it in a public issue.
+// CommunityCaseSchema names a case the box sends so a maintainer can act on
+// it in a public issue: a fix a user and their assistant tested, or a report
+// with the box's evidence and no fix.
 const CommunityCaseSchema = "ftw.community.case/2"
 
 // CommunityFixSourceMax bounds a driver's Lua source or a Core patch.
 const CommunityFixSourceMax = 128 << 10
 
-// CommunityCaseMaxBytes bounds one report as JSON. Escaping can double the
+// CommunityCaseMaxBytes bounds one case as JSON. Escaping can double the
 // source; the rest is a few KiB of text.
 const CommunityCaseMaxBytes = 2*CommunityFixSourceMax + 16<<10
 
@@ -26,15 +27,18 @@ const CommunityCaseMaxBytes = 2*CommunityFixSourceMax + 16<<10
 const CommunityCaseSignTag = "community.case/1"
 
 // Fix kinds. A driver fix goes to srcfl/device-drivers, a Core fix to
-// srcfl/ftw.
+// srcfl/ftw. A report carries no code; it goes to srcfl/device-drivers when
+// it names a driver, otherwise to srcfl/ftw.
 const (
 	CommunityFixDriver = "driver"
 	CommunityFixCore   = "core"
+	CommunityFixReport = "report"
 )
 
 // SetupCommunityCase is an assistant's call within setup.edit. Stage names
-// the device; the box reads the driver source and its versions itself. Send
-// needs the user's confirmation in the chat, as setup commit does.
+// the device; the box reads the driver source and its versions itself, and
+// for a report only the versions. Send needs the user's confirmation in the
+// chat, as setup commit does.
 type SetupCommunityCase struct {
 	Action    string             `cbor:"action"`
 	Title     string             `cbor:"title,omitempty"`
@@ -66,7 +70,8 @@ type CommunityCaseReport struct {
 }
 
 // CommunityFix carries the code. Driver fields come from the box's own
-// files; Core fields from the assistant.
+// files; Core fields from the assistant. A report carries no code, only the
+// driver id and version when it names a device.
 type CommunityFix struct {
 	Kind          string `json:"kind"`
 	DriverID      string `json:"driver_id,omitempty"`
@@ -155,18 +160,25 @@ func (r CommunityCaseReport) Validate() error {
 			f.Source != "" || f.SourceSHA256 != "" {
 			return errors.New("invalid Core fix")
 		}
+	case CommunityFixReport:
+		if (f.DriverID == "") != (f.DriverVersion == "") ||
+			f.DriverID != "" && (!communityID.MatchString(f.DriverID) || !communityVersion.MatchString(f.DriverVersion)) ||
+			f.BaseVersion != "" || f.BaseSHA256 != "" || f.Source != "" || f.SourceSHA256 != "" ||
+			f.BaseCommit != "" || f.Patch != "" || f.PatchSHA256 != "" || f.Candidate != "" {
+			return errors.New("invalid report")
+		}
 	default:
-		return errors.New("a case carries a driver or Core fix")
+		return errors.New("a case carries a driver fix, a Core fix or a report")
 	}
 	return nil
 }
 
-// CommunityRepository is the GitHub repository a fix's issue belongs in.
-func CommunityRepository(kind string) string {
-	switch kind {
-	case CommunityFixDriver:
+// CommunityRepository is the GitHub repository a case's issue belongs in.
+func CommunityRepository(fix CommunityFix) string {
+	switch {
+	case fix.Kind == CommunityFixDriver, fix.Kind == CommunityFixReport && fix.DriverID != "":
 		return "srcfl/device-drivers"
-	case CommunityFixCore:
+	case fix.Kind == CommunityFixCore, fix.Kind == CommunityFixReport:
 		return "srcfl/ftw"
 	}
 	return ""

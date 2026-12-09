@@ -1,6 +1,6 @@
-// Package communitycase keeps the box's outbox of fix cases. A case leaves
-// only after the user confirmed it, carries the box's FTW Cloud signature,
-// and can be withdrawn from the box.
+// Package communitycase keeps the box's outbox of fixes and reports. A case
+// leaves only after the user confirmed it, carries the box's FTW Cloud
+// signature, and can be withdrawn from the box.
 package communitycase
 
 import (

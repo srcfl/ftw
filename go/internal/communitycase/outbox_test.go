@@ -146,6 +146,40 @@ func TestCaseIsSignedAndRetriedWithTheSameToken(t *testing.T) {
 	}
 }
 
+// A report without code is queued, signed, sent and kept like a fix.
+func TestReportTravelsLikeAFix(t *testing.T) {
+	report := testReport("Meter drops out at night")
+	report.Fix = protocol.CommunityFix{Kind: protocol.CommunityFixReport, DriverID: "fixture", DriverVersion: "1.0.0"}
+	signer := newTestSigner(t)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		signer.verify(t, r, body)
+		var received protocol.CommunityCaseReport
+		if json.Unmarshal(body, &received) != nil || received.Fix != report.Fix || received.Validate() != nil {
+			t.Errorf("the report changed: %s", body)
+		}
+		w.WriteHeader(http.StatusCreated)
+		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		_ = json.NewEncoder(w).Encode(protocol.CommunityCaseReceipt{ID: caseID(token), Status: "received"})
+	}))
+	defer server.Close()
+	dir := t.TempDir()
+	service := &Service{URL: server.URL, http: server.Client()}
+	box, err := Open(dir, service, signer.sign)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := box.Approve(report, "assistant-a"); err != nil || !box.sendNext(context.Background()) {
+		t.Fatal("the report was not sent", err)
+	}
+	if box, err = Open(dir, service, signer.sign); err != nil {
+		t.Fatal("a stored report did not load again", err)
+	}
+	if view := box.List("")[0]; view.State != "received" || view.Kind != protocol.CommunityFixReport || view.DriverID != "fixture" {
+		t.Fatalf("%+v", view)
+	}
+}
+
 // A service that takes no cases (intake off: 404) stops the retries with a
 // visible state; the case stays local, so withdrawing needs no network.
 func TestServiceThatTakesNoCasesStopsRetries(t *testing.T) {

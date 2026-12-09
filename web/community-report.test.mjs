@@ -22,6 +22,15 @@ describe("fixes sent to FTW", () => {
     assert.doesNotMatch(page, /<form|<textarea|<input/);
   });
 
+  it("labels a report apart from a tested fix and shows code only when there is some", () => {
+    assert.match(script, /report_kind: \["Report", "Rapport"\]/);
+    assert.match(script, /fix_kind: \["Tested fix", "Testad lösning"\]/);
+    assert.match(script, /kind === "report" \? "report_kind" : "fix_kind"/);
+    assert.match(script, /kind\.textContent = kindLabel\(draft\.report\.fix\.kind\)/);
+    assert.match(script, /\[kindLabel\(one\.kind\), text\(one\.state\)/);
+    assert.match(script, /if \(source\) \{/);
+  });
+
   it("links only to FTW's own GitHub issues", () => {
     assert.match(script, /issue\.startsWith\("https:\/\/github\.com\/srcfl\/"\)/);
   });

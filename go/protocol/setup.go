@@ -12,7 +12,7 @@ type SetupCall struct {
 	// DriverLab is the isolated driver draft service within setup.edit.
 	// Older boxes refuse it instead of treating its body as a settings edit.
 	DriverLab []byte `cbor:"driver_lab,omitempty"`
-	// CommunityCase stages, reads or sends a fix case within setup.edit.
+	// CommunityCase stages, reads or sends a fix or report within setup.edit.
 	CommunityCase *SetupCommunityCase `cbor:"community_case,omitempty"`
 }
 
@@ -52,6 +52,8 @@ func (c SetupCommunityCase) valid() bool {
 		case CommunityFixCore:
 			return f.Device == "" && f.BaseCommit != "" && communityHex(f.BaseCommit, 40) &&
 				communityBody(f.Patch, SetupRequestBytes) && CommunityCandidateValid(f.Candidate)
+		case CommunityFixReport:
+			return (f.Device == "" || communityLine(f.Device, 120)) && f.BaseCommit == "" && f.Patch == "" && f.Candidate == ""
 		}
 		return false
 	case "status":

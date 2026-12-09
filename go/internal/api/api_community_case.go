@@ -28,7 +28,7 @@ import (
 const communityDraftTTL = time.Hour
 const communityDraftLimit = 8
 
-const communityNext = "Show the user this exact report, code included. Send it only after the user says yes in this chat: community_case send with this id and confirmed true. The owner can also send or withdraw it in FTW → Settings → System → Fixes sent to FTW."
+const communityNext = "Show the user this exact case, with any code in it. FTW publishes it as a public GitHub issue. Send it only after the user says yes in this chat: community_case send with this id and confirmed true. The owner can also send or withdraw it in FTW → Settings → System → Cases sent to FTW."
 
 type communityDraft struct {
 	ID     string                       `json:"id"`
@@ -137,7 +137,7 @@ func (s *Server) handleAgentCommunityCase(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if s.deps.CommunityCases == nil {
-		caseError(w, caseRefusal(http.StatusServiceUnavailable, "E_CASE_UNAVAILABLE", "Fix cases are unavailable on this box."))
+		caseError(w, caseRefusal(http.StatusServiceUnavailable, "E_CASE_UNAVAILABLE", "Cases are unavailable on this box."))
 		return
 	}
 	switch call.Action {
@@ -179,14 +179,15 @@ func (s *Server) handleAgentCommunityCase(w http.ResponseWriter, r *http.Request
 }
 
 // communityReport builds the case from the assistant's words and what the
-// box knows itself. A driver fix is the configured device's own Lua file.
+// box knows itself. A driver fix is the configured device's own Lua file; a
+// report that names a device takes only that file's driver id and version.
 func (s *Server) communityReport(call protocol.SetupCommunityCase) (protocol.CommunityCaseReport, error) {
 	report := protocol.CommunityCaseReport{
 		Schema: protocol.CommunityCaseSchema, Title: call.Title, Summary: call.Summary, Evidence: call.Evidence,
 		Box: s.communityBox(),
 	}
 	if call.Fix == nil {
-		return report, caseRefusal(http.StatusBadRequest, "E_CASE_INVALID", "A case carries a driver or Core fix.")
+		return report, caseRefusal(http.StatusBadRequest, "E_CASE_INVALID", "A case is a driver fix, a Core fix or a report.")
 	}
 	switch call.Fix.Kind {
 	case protocol.CommunityFixDriver:
@@ -200,8 +201,17 @@ func (s *Server) communityReport(call protocol.SetupCommunityCase) (protocol.Com
 			Kind: protocol.CommunityFixCore, BaseCommit: call.Fix.BaseCommit, Patch: call.Fix.Patch,
 			PatchSHA256: protocol.CommunityDigest(call.Fix.Patch), Candidate: call.Fix.Candidate,
 		}
+	case protocol.CommunityFixReport:
+		report.Fix = protocol.CommunityFix{Kind: protocol.CommunityFixReport}
+		if call.Fix.Device != "" {
+			_, id, version, err := s.communityDeviceSource(call.Fix.Device)
+			if err != nil {
+				return report, err
+			}
+			report.Fix.DriverID, report.Fix.DriverVersion = id, version
+		}
 	default:
-		return report, caseRefusal(http.StatusBadRequest, "E_CASE_INVALID", "A case carries a driver or Core fix.")
+		return report, caseRefusal(http.StatusBadRequest, "E_CASE_INVALID", "A case is a driver fix, a Core fix or a report.")
 	}
 	return report, nil
 }
@@ -232,6 +242,24 @@ func (s *Server) communityBox() protocol.CommunityBoxFacts {
 // id and version from its own header, and compares it with the signed or
 // bundled copy of the same driver.
 func (s *Server) communityDriverFix(device string) (protocol.CommunityFix, error) {
+	source, id, version, err := s.communityDeviceSource(device)
+	if err != nil {
+		return protocol.CommunityFix{}, err
+	}
+	fix := protocol.CommunityFix{
+		Kind: protocol.CommunityFixDriver, DriverID: id, DriverVersion: version,
+		Source: source, SourceSHA256: protocol.CommunityDigest(source),
+	}
+	fix.BaseVersion, fix.BaseSHA256 = s.communityDriverBase(id)
+	if fix.BaseSHA256 == fix.SourceSHA256 {
+		return fix, caseRefusal(http.StatusConflict, "E_CASE_NO_CHANGE", "The device runs the released driver unchanged. Apply the tested fix to the device first, or send a report.")
+	}
+	return fix, nil
+}
+
+// communityDeviceSource reads the Lua file the named device runs, and the
+// driver id and version from its own header.
+func (s *Server) communityDeviceSource(device string) (source, id, version string, err error) {
 	var path string
 	if s.deps.Cfg != nil && s.deps.CfgMu != nil {
 		s.deps.CfgMu.RLock()
@@ -243,25 +271,17 @@ func (s *Server) communityDriverFix(device string) (protocol.CommunityFix, error
 		s.deps.CfgMu.RUnlock()
 	}
 	if path == "" {
-		return protocol.CommunityFix{}, caseRefusal(http.StatusNotFound, "E_CASE_DEVICE_UNKNOWN", "No configured device with a Lua driver has that name. Read setup_status for the names.")
+		return "", "", "", caseRefusal(http.StatusNotFound, "E_CASE_DEVICE_UNKNOWN", "No configured device with a Lua driver has that name. Read setup_status for the names.")
 	}
-	source, err := readCommunitySource(path)
+	source, err = readCommunitySource(path)
 	if err != nil {
-		return protocol.CommunityFix{}, caseRefusal(http.StatusBadRequest, "E_CASE_SOURCE_UNREADABLE", "FTW could not read the device's Lua file, or it is larger than 128 KiB.")
+		return "", "", "", caseRefusal(http.StatusBadRequest, "E_CASE_SOURCE_UNREADABLE", "FTW could not read the device's Lua file, or it is larger than 128 KiB.")
 	}
 	header := drivers.ParseCatalogSource(source)
-	fix := protocol.CommunityFix{
-		Kind: protocol.CommunityFixDriver, DriverID: header.ID, DriverVersion: header.Version,
-		Source: source, SourceSHA256: protocol.CommunityDigest(source),
-	}
 	if header.ID == "" || header.Version == "" {
-		return fix, caseRefusal(http.StatusBadRequest, "E_CASE_NO_DRIVER_HEADER", "The device's Lua file has no DRIVER id and version.")
+		return "", "", "", caseRefusal(http.StatusBadRequest, "E_CASE_NO_DRIVER_HEADER", "The device's Lua file has no DRIVER id and version.")
 	}
-	fix.BaseVersion, fix.BaseSHA256 = s.communityDriverBase(header.ID)
-	if fix.BaseSHA256 == fix.SourceSHA256 {
-		return fix, caseRefusal(http.StatusConflict, "E_CASE_NO_CHANGE", "The device runs the released driver unchanged. Apply the tested fix to the device first.")
-	}
-	return fix, nil
+	return source, header.ID, header.Version, nil
 }
 
 // communityDriverBase is the version and hash of the signed or bundled
@@ -331,7 +351,7 @@ func (s *Server) handleCommunityCases(w http.ResponseWriter, r *http.Request) {
 	}
 	box := s.deps.CommunityCases
 	if box == nil {
-		caseError(w, caseRefusal(http.StatusServiceUnavailable, "E_CASE_UNAVAILABLE", "Fix cases are unavailable on this box."))
+		caseError(w, caseRefusal(http.StatusServiceUnavailable, "E_CASE_UNAVAILABLE", "Cases are unavailable on this box."))
 		return
 	}
 	defer r.Body.Close()

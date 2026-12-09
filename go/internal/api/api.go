@@ -263,7 +263,7 @@ type Deps struct {
 	DriverModbusFactory func(name string, c *config.ModbusConfig) (drivers.ModbusCap, error)
 	DriverARPLookup     func(host string) (mac string, ok bool)
 
-	// The separate community outbox keeps confirmed fix cases outside state.db.
+	// The separate community outbox keeps confirmed fixes and reports outside state.db.
 	CommunityCases   *communitycase.Box
 	CommunityRuntime string
 

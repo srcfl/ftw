@@ -136,6 +136,46 @@ func TestDriverFixCaseComesFromTheConfiguredDevice(t *testing.T) {
 	}
 }
 
+// A report carries the assistant's evidence and no code. Naming a device
+// adds only its driver id and version, even for a released driver, so the
+// report goes to device-drivers; without one it goes to FTW.
+func TestReportCarriesNoCode(t *testing.T) {
+	f := newCaseFixture(t)
+	report := func(device string) protocol.SetupCommunityCase {
+		return protocol.SetupCommunityCase{
+			Action: "stage", Title: "Meter drops out at night", Summary: "Readings stop after 22:00.",
+			Evidence: "The driver log shows timeouts every night from 22:03.",
+			Fix:      &protocol.SetupCommunityFix{Kind: protocol.CommunityFixReport, Device: device},
+		}
+	}
+	var staged struct{ Draft communityDraft }
+	w := f.agent(report("released"))
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &staged) != nil {
+		t.Fatal(w.Code, w.Body)
+	}
+	fix := staged.Draft.Report.Fix
+	if fix != (protocol.CommunityFix{Kind: protocol.CommunityFixReport, DriverID: "fixture-meter", DriverVersion: "1.0.0"}) ||
+		protocol.CommunityRepository(fix) != "srcfl/device-drivers" || strings.Contains(w.Body.String(), "return 0") {
+		t.Fatalf("the report carries more than the driver's id and version: %+v", fix)
+	}
+	if w := f.agent(protocol.SetupCommunityCase{Action: "send", ID: staged.Draft.ID, Confirmed: true}); w.Code != http.StatusAccepted {
+		t.Fatal(w.Code, w.Body)
+	}
+	if cases := f.box.List(caseAgent); len(cases) != 1 || cases[0].Kind != protocol.CommunityFixReport || cases[0].DriverID != "fixture-meter" {
+		t.Fatalf("%+v", cases)
+	}
+	w = f.agent(report(""))
+	var plain struct{ Draft communityDraft }
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &plain) != nil ||
+		plain.Draft.Report.Fix != (protocol.CommunityFix{Kind: protocol.CommunityFixReport}) ||
+		protocol.CommunityRepository(plain.Draft.Report.Fix) != "srcfl/ftw" {
+		t.Fatal(w.Code, w.Body)
+	}
+	if w := f.agent(report("nobody")); w.Code != http.StatusNotFound || caseCode(w) != "E_CASE_DEVICE_UNKNOWN" {
+		t.Fatal(w.Code, w.Body)
+	}
+}
+
 // A case leaves the box only with the user's confirmation.
 func TestSendNeedsTheUsersConfirmation(t *testing.T) {
 	f := newCaseFixture(t)

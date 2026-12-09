@@ -1,29 +1,38 @@
-# Send a fix to FTW
+# Send a fix or a report to FTW
 
 When you and your assistant find and test a fix, the box can send it to FTW
-as a GitHub issue with the code. A fix to a Lua driver goes to
+as a public GitHub issue with the code. A fix to a Lua driver goes to
 [srcfl/device-drivers](https://github.com/srcfl/device-drivers). A fix to
-Core goes to [srcfl/ftw](https://github.com/srcfl/ftw). Problems without a
-fix belong in the GitHub issue forms, in Discord or with your assistant.
+Core goes to [srcfl/ftw](https://github.com/srcfl/ftw).
+
+A tested fix is best. When there is no fix yet, the assistant can send a
+report instead: what was wrong and the evidence it gathered on the box, with
+no code. A report that names a device goes to srcfl/device-drivers;
+otherwise it goes to srcfl/ftw. Fixes carry the label `community-fix` and
+reports `community-report`, so maintainers can tell them apart.
 
 ## How a case travels
 
 1. The assistant stages the case with the `community_case` tool: a title,
-   what was wrong, how the fix was tested, and the fix.
+   what was wrong, how the fix was tested or what it found, and the kind:
+   `driver`, `core` or `report`.
 2. The box fills in the facts itself. For a driver fix, the assistant names
    the device. The box reads that device's Lua file and takes the driver id
    and version from its header. It also records the released version it
    replaced, and SHA-256 hashes of both. For a Core fix, the assistant gives
-   the base commit and the patch. The box adds its Core version.
-3. The assistant shows you the exact report, code included. It sends the case
+   the base commit and the patch. A report may name a device; the box then
+   adds only the driver id and version. The box adds its Core version to
+   every case.
+3. The assistant shows you the exact case, with any code. It sends the case
    only after you say yes in the chat, with `confirmed: true`. You can also
-   send it, or withdraw it, under **Settings → System → Fixes sent to FTW**.
+   send it, or withdraw it, under **Settings → System → Cases sent to FTW**.
 4. The box keeps the case in a local queue and sends it to FTW Cloud signed
    with the box's FTW Cloud key. It retries when the service is offline.
 5. A GitHub workflow in this repository opens one issue for each case,
    through FTW's own accounts. A driver issue shows a diff against the
-   released driver and the full source. A Core issue shows the patch. Each
-   issue carries a marker, so a lost reply never opens a second issue.
+   released driver and the full source. A Core issue shows the patch. A
+   report shows only its text and facts. Each issue carries a marker, so a
+   lost reply never opens a second issue.
 
 ## Who can send
 
@@ -31,8 +40,8 @@ Only a box linked to FTW Cloud sends cases. FTW Cloud checks the signature,
 that the box has a signed roster, and that it first reached FTW Cloud at
 least an hour ago. A newer box keeps the case and sends it when the hour is
 up; fixing the box itself never waits. FTW Cloud takes three cases per box
-a day and caps how many issues it publishes each day. There is no anonymous
-form.
+a day, fixes and reports together, and caps how many issues it publishes
+each day. There is no anonymous form.
 
 If FTW is not accepting cases, the box marks the case **Not sent** and stops
 retrying. The same happens when the box is not linked. Send it again from
@@ -45,7 +54,7 @@ once. Otherwise the box asks FTW Cloud to delete its copy, and keeps asking
 until it can.
 
 If the workflow opened the issue before it learned of the withdrawal, it
-deletes the code comments, replaces the title and text, and closes the
+deletes any code comments, replaces the title and text, and closes the
 issue. GitHub still shows the old title in the issue's timeline and the old
 text in its edit history; the workflow cannot remove those. A maintainer
 with write access can delete the old text from the edit history, and only a
@@ -70,5 +79,6 @@ secrets:
 - `FTW_DEVICE_DRIVERS_ISSUES_TOKEN`: a fine-grained token, owned by FTW's
   account, with **Issues: read and write** on `srcfl/device-drivers` only.
 
-Issues in this repository come from `github-actions[bot]`. Run the workflow by
-hand with **dry run** to see what it would open.
+Issues in this repository come from `github-actions[bot]`. Create the labels
+`community-fix` and `community-report` in both repositories. Run the
+workflow by hand with **dry run** to see what it would open.

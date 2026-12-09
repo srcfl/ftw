@@ -122,8 +122,8 @@
         '<p class="sys-help-secondary">Other devices on your network need this password before they change settings or let an assistant in. Live numbers stay visible without it. <a href="https://github.com/srcfl/ftw/blob/master/docs/operations.md#house-password" target="_blank" rel="noopener">Forgot it, and details for experts</a></p>' +
         '</fieldset>') +
         '<fieldset>' +
-        '<legend>Fixes sent to FTW</legend>' +
-        '<p>When your assistant finds and tests a fix with you, FTW can send it as a public GitHub issue. It sends nothing until you say yes.</p>' +
+        '<legend>Cases sent to FTW</legend>' +
+        '<p>Your assistant can send a fix it tested with you, or a report when there is no fix yet. FTW opens a public GitHub issue for each. It sends nothing until you say yes.</p>' +
         '<a class="btn-add" href="/community-report.html">Review and withdraw</a>' +
         '</fieldset>' +
         '<fieldset>' +

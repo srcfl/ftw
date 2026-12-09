@@ -18,6 +18,7 @@ spec.loader.exec_module(publisher)
 API = publisher.API
 DRIVER_CASE = "a" * 32
 CORE_CASE = "b" * 32
+REPORT_CASE = "d" * 32
 COMMIT = "c" * 40
 RELEASED = 'DRIVER = { id = "fixture_meter", version = "1.0.0" }\nreturn 0\n'
 FIXED = 'DRIVER = { id = "fixture_meter", version = "1.0.1" }\nreturn 1200\n'
@@ -50,6 +51,17 @@ def core_report():
         "summary": "Rounding lost a watt.",
         "evidence": "go test ./x passes.",
         "fix": {"kind": "core", "base_commit": COMMIT, "patch": patch, "patch_sha256": sha(patch)},
+        "box": {"core_version": "v0.187.0-beta.1"},
+    }
+
+
+def report_case(**fix):
+    return {
+        "schema": publisher.SCHEMA,
+        "title": "Meter drops out at night",
+        "summary": "Readings stop after 22:00.",
+        "evidence": "The driver log shows timeouts every night from 22:03.",
+        "fix": {"kind": "report", **fix},
         "box": {"core_version": "v0.187.0-beta.1"},
     }
 
@@ -167,6 +179,15 @@ class PlanTests(unittest.TestCase):
             {**driver_report(), "schema": "ftw.community.case/1"},
             {**core_report(), "fix": {**core_report()["fix"], "base_commit": "short"}},
             {**core_report(), "fix": {**core_report()["fix"], "driver_id": "x"}},
+            report_case(source=FIXED, source_sha256=sha(FIXED)),
+            report_case(patch="+x\n", patch_sha256=sha("+x\n")),
+            report_case(base_commit=COMMIT),
+            report_case(candidate="srcfl/ftw#1"),
+            report_case(base_version="1.0.0"),
+            report_case(driver_id="fixture_meter"),
+            report_case(driver_version="1.0.0"),
+            report_case(driver_id="../meter", driver_version="1.0.0"),
+            {**report_case(), "fix": {"kind": "note"}},
         ]
         for report in broken:
             with self.subTest(report=report):
@@ -179,6 +200,9 @@ class PlanTests(unittest.TestCase):
             publisher.sent_cases({"schema": 1, "cases": []})
         cases, failed = publisher.sent_cases(plan(good, (CORE_CASE, core_report())))
         self.assertEqual((len(cases), failed), (2, 0))
+        cases, failed = publisher.sent_cases(plan(
+            (REPORT_CASE, report_case()), (CORE_CASE, report_case(driver_id="fixture_meter", driver_version="1.0.0"))))
+        self.assertEqual(([case.repository for case in cases], failed), ([publisher.FTW, publisher.DRIVERS], 0))
 
 
 class PublishTests(unittest.TestCase):
@@ -198,6 +222,44 @@ class PublishTests(unittest.TestCase):
         self.assertIn("````text\nThe meter always read 0 W. ``` @someone\n````", body)
         ack = [call for call in fake.calls if call[1].endswith("/publish-ack")]
         self.assertEqual(ack[0][3], {"case_id": DRIVER_CASE, "issue_url": "https://github.com/srcfl/device-drivers/issues/100"})
+
+    def test_fixes_and_reports_carry_their_own_label(self):
+        fake = FakePublisher(plan((DRIVER_CASE, driver_report()), (CORE_CASE, core_report())))
+        fake.run(False)
+        self.assertEqual(fake.issues[publisher.DRIVERS][0]["labels"], ["community-fix"])
+        self.assertEqual(fake.issues[publisher.FTW][0]["labels"], ["community-fix"])
+
+    def test_report_names_its_driver_and_carries_no_code(self):
+        fake = FakePublisher(plan(
+            (REPORT_CASE, report_case(driver_id="fixture_meter", driver_version="1.0.0")),
+            (CORE_CASE, report_case()),
+        ))
+        self.assertEqual(fake.run(False), 0)
+        [driver] = fake.issues[publisher.DRIVERS]
+        [core] = fake.issues[publisher.FTW]
+        self.assertEqual(driver["title"], "[driver report] fixture_meter: Meter drops out at night")
+        self.assertEqual(core["title"], "[report] Meter drops out at night")
+        for issue in (driver, core):
+            self.assertEqual(issue["labels"], ["community-report"])
+            self.assertIn("It has no tested fix.", issue["body"])
+            self.assertIn("### What the assistant found\n\n```text\nThe driver log shows timeouts", issue["body"])
+            self.assertNotIn("### How it was tested", issue["body"])
+            self.assertNotIn("```diff", issue["body"])
+            self.assertNotIn("```lua", issue["body"])
+        self.assertIn("- Driver: `fixture_meter` version `1.0.0`", driver["body"])
+        self.assertNotIn("- Driver:", core["body"])
+        self.assertEqual(publisher.marker_of(driver["body"]), (REPORT_CASE, None, None))
+        # A report fetches no released driver to diff against.
+        self.assertFalse([call for call in fake.calls if "/contents/" in call[1]])
+        acks = {call[3]["case_id"]: call[3]["issue_url"] for call in fake.calls if call[1].endswith("/publish-ack")}
+        self.assertEqual(acks, {
+            REPORT_CASE: "https://github.com/srcfl/device-drivers/issues/100",
+            CORE_CASE: "https://github.com/srcfl/ftw/issues/100",
+        })
+        withdrawn = FakePublisher(plan((CORE_CASE, report_case())))
+        withdrawn.ack_status = 410
+        self.assertEqual(withdrawn.run(False), 0)
+        self.assertEqual(withdrawn.issues[publisher.FTW][0]["title"], "[withdrawn] FTW report")
 
     def test_never_publishes_a_case_twice(self):
         fake = FakePublisher(plan((DRIVER_CASE, driver_report()), (CORE_CASE, core_report())))

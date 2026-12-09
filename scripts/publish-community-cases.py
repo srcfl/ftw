@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""Open one GitHub issue for each fix case an FTW box sent.
+"""Open one GitHub issue for each case an FTW box sent.
 
 A driver fix goes to srcfl/device-drivers with a diff against the released
-driver it changes. A Core fix goes to srcfl/ftw with its patch. Each issue
-carries a marker, so a lost reply never opens a second issue for a case.
+driver it changes. A Core fix goes to srcfl/ftw with its patch. A report has
+no code: it goes to srcfl/device-drivers when it names a driver, otherwise
+to srcfl/ftw. Fixes and reports carry different labels and title prefixes.
+Each issue carries a marker, so a lost reply never opens a second issue for
+a case.
 """
 
 import argparse
@@ -30,6 +33,8 @@ SOURCE_MAX = 128 << 10
 # GitHub refuses an issue or comment body over 65,536 characters.
 BODY_MAX = 60_000
 PLAN_MAX = 20
+# A maintainer can tell a tested fix from a report by its label.
+LABELS = {"driver": "community-fix", "core": "community-fix", "report": "community-report"}
 
 CASE_ID = re.compile(r"[0-9a-f]{32}")
 HEX64 = re.compile(r"[0-9a-f]{64}")
@@ -133,8 +138,16 @@ def validate_report(report):
             or not match(CANDIDATE, fix.get("candidate", ""), required=False)
         ):
             raise PublishError("A case has an invalid Core fix")
+    elif fix.get("kind") == "report":
+        if (
+            not set(fix) <= {"kind", "driver_id", "driver_version"}
+            or bool(fix.get("driver_id")) != bool(fix.get("driver_version"))
+            or not match(DRIVER_ID, fix.get("driver_id", ""), required=False)
+            or not match(VERSION, fix.get("driver_version", ""), required=False)
+        ):
+            raise PublishError("A case has an invalid report")
     else:
-        raise PublishError("A case carries no driver or Core fix")
+        raise PublishError("A case carries no driver fix, Core fix or report")
     return report
 
 
@@ -221,8 +234,13 @@ class Case:
         return self.report["fix"]["kind"]
 
     @property
+    def driver(self):
+        """The driver a fix changes or a report names, if any."""
+        return self.report["fix"].get("driver_id", "")
+
+    @property
     def repository(self):
-        return DRIVERS if self.kind == "driver" else FTW
+        return DRIVERS if self.driver else FTW
 
     def marker(self, part=None, parts=None):
         suffix = f" part {part}/{parts}" if part else ""
@@ -232,7 +250,11 @@ class Case:
         # Every other piece of case text sits in a code block or span.
         report = self.report
         if self.kind == "driver":
-            return inert(f"[driver fix] {report['fix']['driver_id']}: {report['title']}")
+            return inert(f"[driver fix] {self.driver}: {report['title']}")
+        if self.kind == "report" and self.driver:
+            return inert(f"[driver report] {self.driver}: {report['title']}")
+        if self.kind == "report":
+            return inert(f"[report] {report['title']}")
         return inert(f"[Core fix] {report['title']}")
 
     def facts(self, base):
@@ -252,6 +274,9 @@ class Case:
             else:
                 lines.append("- New driver: the full source follows.")
             lines.append(f"- Source SHA-256: `{fix['source_sha256']}`")
+        elif self.kind == "report":
+            if self.driver:
+                lines.append(f"- Driver: `{fix['driver_id']}` version `{fix['driver_version']}`")
         else:
             lines.append(f"- Base commit: https://github.com/{FTW}/commit/{fix['base_commit']}")
             lines.append(f"- Patch SHA-256: `{fix['patch_sha256']}`")
@@ -263,6 +288,8 @@ class Case:
     def code(self, base):
         """The code blocks, in order, as (heading, language, content)."""
         fix = self.report["fix"]
+        if self.kind == "report":
+            return []
         if self.kind == "core":
             return [("Patch", "diff", fix["patch"])]
         source = fix["source"]
@@ -276,13 +303,19 @@ class Case:
     def issue(self, base):
         """The issue body, and comments for code that does not fit in it."""
         report = self.report
+        if self.kind == "report":
+            intro = "An FTW user and their assistant sent this report. It has no tested fix."
+            evidence, facts = "What the assistant found", "Facts"
+        else:
+            intro = "An FTW user and their assistant found and tested this fix."
+            evidence, facts = "How it was tested", "Change"
         head = (
-            "An FTW user and their assistant found and tested this fix. "
-            "The user confirmed this report before the box sent it.\n\n"
+            intro + " The user confirmed this report before the box sent it.\n\n"
             "### What was wrong\n\n" + fence(report["summary"], "text") + "\n"
-            "### How it was tested\n\n" + fence(report["evidence"], "text") + "\n"
-            "### Change\n\n" + self.facts(base) + "\n"
+            f"### {evidence}\n\n" + fence(report["evidence"], "text") + "\n"
+            f"### {facts}\n\n" + self.facts(base) + "\n"
         )
+        labels = [LABELS[self.kind]]
         blocks = self.code(base)
         whole = head
         for heading, language, content in blocks:
@@ -292,7 +325,7 @@ class Case:
             else:
                 whole += f"### {heading}\n\n{block}\n"
         if len((whole + self.marker()).encode()) <= BODY_MAX:
-            return {"title": self.title(), "body": whole + self.marker() + "\n"}, []
+            return {"title": self.title(), "body": whole + self.marker() + "\n", "labels": labels}, []
         pieces = []
         for heading, language, content in blocks:
             parts = chunks(content, BODY_MAX - 1000)
@@ -303,7 +336,7 @@ class Case:
             raise PublishError("A case has more code than FTW publishes")
         comments = [piece + "\n" + self.marker(index, len(pieces)) + "\n" for index, piece in enumerate(pieces, 1)]
         body = head + f"The code follows in {len(pieces)} comments.\n\n" + self.marker() + "\n"
-        return {"title": self.title(), "body": body}, comments
+        return {"title": self.title(), "body": body, "labels": labels}, comments
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -500,14 +533,15 @@ class Publisher:
                 self.request("DELETE", f"{API}/repos/{repository.name}/issues/comments/{comment}",
                              repository.token, expected_status=204)
         body = "The sender withdrew this case. FTW removed its text and code.\n\n" + case.marker() + "\n"
+        title = "[withdrawn] FTW report" if case.kind == "report" else "[withdrawn] FTW fix case"
         self.request("PATCH", f"{API}/repos/{repository.name}/issues/{number}", repository.token,
-                     {"title": "[withdrawn] FTW fix case", "body": body, "state": "closed"})
+                     {"title": title, "body": body, "state": "closed"})
 
     def run(self, dry_run):
         """Publish each case on its own. Return the number that failed."""
         cases, failed = self.plan()
         if not cases and not failed:
-            print("No fix cases to publish.")
+            print("No cases to publish.")
             return 0
         for name, repository in self.repositories.items():
             wanted = {case.case_id for case in cases if case.repository == name}
@@ -576,10 +610,10 @@ def main():
     try:
         failed = Publisher(*tokens.values()).run(args.dry_run)
     except PublishError as error:
-        print(f"Cannot publish FTW fix cases. {error}", file=sys.stderr)
+        print(f"Cannot publish FTW cases. {error}", file=sys.stderr)
         return 1
     if failed:
-        print(f"{failed} fix cases were not published.", file=sys.stderr)
+        print(f"{failed} cases were not published.", file=sys.stderr)
         return 1
     return 0
 

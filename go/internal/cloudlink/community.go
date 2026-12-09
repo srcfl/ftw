@@ -12,7 +12,7 @@ import (
 // ErrNotLinked is a case signature asked for while the box has no live link.
 var ErrNotLinked = errors.New("cloudlink: the box is not linked to FTW Cloud")
 
-// SignCommunityCase signs a fix case for FTW Cloud's intake with cloud.key,
+// SignCommunityCase signs a case for FTW Cloud's intake with cloud.key,
 // under its own message type, so the service can tell an enrolled box sent
 // it. It works whether or not the readable copy is on.
 func (l *Link) SignCommunityCase(message []byte) (publicKey, signature []byte, err error) {
