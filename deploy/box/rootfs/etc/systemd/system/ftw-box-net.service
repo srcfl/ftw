@@ -10,8 +10,6 @@ Requires=ftw-box-firewall.service
 Type=simple
 User=ftw-net
 Group=ftw-net
-# The Wi-Fi radio may start switched off by rfkill. This step alone runs as root.
-ExecStartPre=-+/usr/sbin/rfkill unblock wifi
 ExecStart=/usr/local/libexec/ftw-box-net
 Restart=always
 RestartSec=5

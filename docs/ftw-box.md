@@ -42,7 +42,10 @@ another assistant, or step by step. Both are described in
   devices shows it too, named `ftw`.
 - **The box's network does not appear.** It opens only when the box has no
   home network, or while FTW is new. On a cable that already works, use
-  `ftw.local`.
+  `ftw.local`. A box with no other way in checks its own network: when no
+  phone has joined it for two minutes, it opens it again, and the second
+  time it resets its Wi-Fi chip first. So wait five minutes before you pull
+  the power.
 - **The page said the password was wrong**, or that it could not find the
   network: check the password, or move the box closer to the router. A box
   on Wi-Fi works best on the 2.4 GHz band, and it cannot join a network
@@ -51,6 +54,11 @@ another assistant, or step by step. Both are described in
   for three minutes, it opens its own network again. Every five minutes it
   tries the saved one once more, unless someone is using the page.
 - **Two boxes on one network.** The second answers as `ftw-2.local`.
+- **Still nothing.** Take out the card and put it in any computer. On its
+  boot partition (`bootfs`), `ftw-box-log.txt` tells how this start went,
+  `ftw-box-log-previous.txt` the start before, and `ftw-box-starts.txt`
+  lists each start. They hold no password or code; send them to whoever
+  helps you.
 
 ## What the box does by itself
 

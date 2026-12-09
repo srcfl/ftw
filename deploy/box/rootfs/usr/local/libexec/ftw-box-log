@@ -56,7 +56,7 @@ fi
   echo "== ftw"
   journalctl -b --no-pager -o short-monotonic -u ftw -u ftw-box-reset 2>&1 | tail -200
   echo "== ftw-box-net and NetworkManager"
-  journalctl -b --no-pager -o short-monotonic -u ftw-box-net -u NetworkManager -u ftw-box-firewall 2>&1 | tail -400
+  journalctl -b --no-pager -o short-monotonic -u ftw-box-net -u ftw-box-wifi-reset -u NetworkManager -u ftw-box-firewall 2>&1 | tail -400
 } > "$out.tmp" 2>&1
 mv -f "$out.tmp" "$out"
 # A power cut may come any second: get the file onto the card now.
