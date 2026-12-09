@@ -99,11 +99,11 @@ func boxItself(r *http.Request) bool {
 }
 
 // fromHomeNetwork is a direct request on the home network or from the box:
-// a local client and a local Host, no app session. Anything else that
-// reached a protected route showed the API token.
+// a local client and a local Host, no proxy header and no app session.
 func fromHomeNetwork(r *http.Request) bool {
 	auth, err := parseAuthority(r.Host)
-	return err == nil && isLocalAuthority(auth) && isLocalClient(r.RemoteAddr) && !appLinkOverSession(r)
+	return err == nil && isLocalAuthority(auth) && isLocalClient(r.RemoteAddr) &&
+		!hasForwardingHeader(r.Header) && !appLinkOverSession(r)
 }
 
 // claimCaller is who calls a claim route. proved says it is the owner: the
@@ -120,9 +120,7 @@ func (s *Server) claimGate(w http.ResponseWriter, r *http.Request) (claimCaller,
 		writeAppLinkError(w, http.StatusNotFound, "this box has no claim code")
 		return claimCaller{}, false
 	}
-	auth, err := parseAuthority(r.Host)
-	if hasForwardingHeader(r.Header) || appLinkOverSession(r) || err != nil ||
-		!isLocalAuthority(auth) || !isLocalClient(r.RemoteAddr) {
+	if !fromHomeNetwork(r) {
 		writeAppLinkError(w, http.StatusForbidden, "the claim code is shown on your home network")
 		return claimCaller{}, false
 	}
@@ -167,12 +165,12 @@ func (s *Server) signInDoor(next http.Handler) http.Handler {
 	})
 }
 
-// signInNeeded refuses, and says so, a request from the home network that
-// has not signed in, on a box in claimProofScope. The box itself passes, as
-// does anything else: an app session or an API token caller has its own
-// proof.
+// signInNeeded refuses, and says so, a request that has not signed in, on a
+// box in claimProofScope. The box itself and an app session pass: the
+// session has its own proof. A proxy on the box signs in like the home
+// network.
 func (s *Server) signInNeeded(w http.ResponseWriter, r *http.Request) bool {
-	if !s.claimProofScope() || !fromHomeNetwork(r) || boxItself(r) || s.signedIn(r) {
+	if !s.claimProofScope() || boxItself(r) || appLinkOverSession(r) || s.signedIn(r) {
 		return false
 	}
 	writeSignIn(w)
@@ -183,18 +181,25 @@ func (s *Server) signInNeeded(w http.ResponseWriter, r *http.Request) bool {
 // so the page opens the one sign-in it has.
 func writeSignIn(w http.ResponseWriter) {
 	w.Header().Set("WWW-Authenticate", `Bearer realm="ftw-lan"`)
-	writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "sign in first: with the house password, " +
-		"or with the claim code on the box's label (ftw claim on the box) if no password is set"})
+	writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Sign in first: with the house password, " +
+		"or with the claim code on the box's label (ftw claim on the box) if no password is set."})
 }
 
-// signedIn says the request proved the house password, or carries a session
-// the claim code opened while that code is still the box's.
+// signedIn says the request showed FTW_API_TOKEN or the house password, or
+// carries a session the claim code opened while that code is still the
+// box's.
 func (s *Server) signedIn(r *http.Request) bool {
 	if ok, _ := lanSecretFrom(r.Context()); ok {
 		return true
 	}
+	if s.deps == nil {
+		return false
+	}
+	if validBearerToken(r.Header.Get("Authorization"), s.deps.MutationPolicy.Token) {
+		return true
+	}
 	token, ok := lanSessionCookieValue(r)
-	if !ok || s.deps == nil || s.deps.Claim == nil {
+	if !ok || s.deps.Claim == nil {
 		return false
 	}
 	sess, ok := lanSessionLookup(token)

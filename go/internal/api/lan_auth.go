@@ -473,6 +473,7 @@ func (s *Server) signInWithClaimCode(w http.ResponseWriter, r *http.Request, typ
 		return
 	}
 	setLANSessionCookie(w, token, int(lanSessionTTL/time.Second))
+	slog.Info("audit: signed in with the claim code", "from", remoteHost(r))
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
@@ -512,15 +513,6 @@ func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
 type lanAuthPasswordRequest struct {
 	Password string `json:"password"`
 	Enabled  *bool  `json:"enabled"`
-}
-
-// localBrowser is a direct request on the home network or the box itself:
-// no app session, no proxy, and a local host name. Only such a request gets
-// the sign-in cookie.
-func localBrowser(r *http.Request) bool {
-	auth, err := parseAuthority(r.Host)
-	return err == nil && isLocalAuthority(auth) && isLocalClient(r.RemoteAddr) &&
-		!hasForwardingHeader(r.Header) && !appLinkOverSession(r)
 }
 
 func (s *Server) handleAuthPassword(w http.ResponseWriter, r *http.Request) {
@@ -634,7 +626,7 @@ func (s *Server) handleAuthPassword(w http.ResponseWriter, r *http.Request) {
 	// setting, but that earns no sign-in. A failed sign-in only means the
 	// page asks for the password; the lock is already on.
 	signedIn := false
-	if enabled && req.Password != "" && (!currentlyOn || proved) && localBrowser(r) {
+	if enabled && req.Password != "" && (!currentlyOn || proved) && fromHomeNetwork(r) {
 		status, _ := startLANSession(w, s.deps.State, cfgCopy.LANPasswordHash)
 		signedIn = status == 0
 	}

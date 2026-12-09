@@ -572,8 +572,8 @@ func (s *Server) routes() {
 	s.handle("GET  /api/control/journal", Read, s.handleControlJournal)
 	s.handle("POST /api/notifications/test", Configure, s.handleNotificationsTest)
 	s.handle("GET  /api/notifications/vapid", Read, s.handleNotificationsVAPID)
-	s.handle("POST   /api/notifications/subscriptions", Configure, s.handlePushSubscribe)
-	s.handle("DELETE /api/notifications/subscriptions/{id}", Configure, s.handlePushUnsubscribe)
+	s.handle("POST   /api/notifications/subscriptions", Configure, s.handlePushSubscribe, Access)
+	s.handle("DELETE /api/notifications/subscriptions/{id}", Configure, s.handlePushUnsubscribe, Access)
 	s.handle("GET  /api/notifications/rules", Read, s.handleNotificationsRulesGet)
 	s.handle("PUT  /api/notifications/rules", Configure, s.handleNotificationsRulesPut)
 	s.handle("GET  /api/battery_models", Read, s.handleGetModels)
@@ -611,7 +611,7 @@ func (s *Server) routes() {
 	s.handle("GET  /api/research/share", Read, s.handleResearchShare)
 	// NoStepUp: an owner's session is enough to say yes or no, from the
 	// box's page or a phone, as for the Cloud terms.
-	s.handle("POST /api/research/share", Configure, s.handleResearchShareSet, NoStepUp)
+	s.handle("POST /api/research/share", Configure, s.handleResearchShareSet, NoStepUp, Access)
 	s.handle("GET  /api/research/share/preview", Read, s.handleResearchSharePreview)
 	s.handle("GET  /api/series", Read, s.handleSeries)
 	s.handle("GET  /api/series/catalog", Read, s.handleSeriesCatalog)
@@ -786,8 +786,9 @@ func ReplacesAll(m *routeMark) { m.replacesAll = true }
 // accepted this way does not open the step-up window.
 func NoStepUp(m *routeMark) { m.noStepUp = true }
 
-// Access marks a route that changes who has access to the box: a phone, an
-// assistant, FTW Cloud, the house password, the claim, or a backup, which
+// Access marks a route that changes who has access to the box or its data:
+// a phone, an assistant, FTW Cloud, the house password, the claim, a browser
+// that receives the home's alerts, research uploads, or a backup, which
 // holds the box's keys. signInDoor guards every such route in one place.
 func Access(m *routeMark) { m.access = true }
 

@@ -35,6 +35,7 @@ var accessRoutes = []string{
 	"DELETE /api/cloud",
 	"DELETE /api/cloud/grant",
 	"DELETE /api/cloud/stats",
+	"DELETE /api/notifications/subscriptions/{id}",
 	"GET /api/backups",
 	"GET /api/backups/{id}",
 	"PATCH /api/app-link/devices/{id}",
@@ -50,6 +51,8 @@ var accessRoutes = []string{
 	"POST /api/claim/reset",
 	"POST /api/cloud/grant",
 	"POST /api/cloud/stats",
+	"POST /api/notifications/subscriptions",
+	"POST /api/research/share",
 	"PUT /api/claim/link",
 }
 
@@ -84,7 +87,7 @@ func signIn(t *testing.T, s *Server, remote, secret string) string {
 }
 
 func askedToSignIn(w *httptest.ResponseRecorder) bool {
-	return w.Code == http.StatusUnauthorized && strings.Contains(w.Body.String(), "sign in first") &&
+	return w.Code == http.StatusUnauthorized && strings.Contains(w.Body.String(), "Sign in first") &&
 		strings.Contains(w.Header().Get("WWW-Authenticate"), `realm="ftw-lan"`)
 }
 
@@ -115,7 +118,7 @@ func throughTheDoor(s *Server, r *http.Request) *httptest.ResponseRecorder {
 }
 
 // A new route under these paths cannot forget the mark: a write changes who
-// has access, and a backup holds the box's keys. Two routes carry other
+// has access to the box or its data, and a backup holds the box's keys. Two routes carry other
 // things too and ask in their handler: pairing, whose redemption stays open,
 // and the settings save, which turns the app link off among ordinary
 // settings.
@@ -130,7 +133,8 @@ func TestEveryRouteThatChangesAccessCarriesTheMark(t *testing.T) {
 		backup := strings.HasPrefix(path, "/api/backups")
 		write := method != http.MethodGet && !reads[pattern] && !askInTheHandler[pattern]
 		access := backup || write && slices.ContainsFunc([]string{"/api/auth/password", "/api/app-link/",
-			"/api/cloud", "/api/agent", "/api/claim/"}, func(p string) bool { return strings.HasPrefix(path, p) })
+			"/api/cloud", "/api/agent", "/api/claim/", "/api/notifications/subscriptions", "/api/research/share"},
+			func(p string) bool { return strings.HasPrefix(path, p) })
 		if mark.access != access {
 			t.Errorf("%s: marked %v, want %v", pattern, mark.access, access)
 		}
@@ -155,9 +159,15 @@ func TestTheDoorAsksTheHomeNetworkToSignIn(t *testing.T) {
 	owned := New(&Deps{Claim: ownedByAnAgent()})
 	code := signIn(t, owned, fromLAN, ownedCode)
 	free := New(&Deps{Claim: &stubClaim{info: ClaimInfo{Code: ownedCode, Waiting: true}}})
+	const apiToken = "a-long-ftw-api-token"
+	scripted := New(&Deps{Claim: ownedByAnAgent(), MutationPolicy: MutationPolicy{Token: apiToken}})
 
 	with := func(r *http.Request, session string) *http.Request {
 		r.AddCookie(&http.Cookie{Name: lanSessionCookieName, Value: session})
+		return r
+	}
+	bearer := func(r *http.Request, token string) *http.Request {
+		r.Header.Set("Authorization", "Bearer "+token)
 		return r
 	}
 	proxied := func(r *http.Request) *http.Request {
@@ -183,6 +193,8 @@ func TestTheDoorAsksTheHomeNetworkToSignIn(t *testing.T) {
 				{"signed in with the claim code", owned, with(routeRequest(pattern, fromLAN), code), false},
 				{"the box itself", owned, routeRequest(pattern, fromBox), false},
 				{"an owner's app session", owned, app(pattern), false},
+				{"a script with FTW_API_TOKEN", scripted, bearer(routeRequest(pattern, fromLAN), apiToken), false},
+				{"a script with a wrong token", scripted, bearer(routeRequest(pattern, fromLAN), "not-the-token"), true},
 				{"a box that never had an owner", free, routeRequest(pattern, fromLAN), false},
 				{"a guest, house password on", locked, routeRequest(pattern, fromLAN), true},
 				{"signed in with the house password", locked, with(routeRequest(pattern, fromLAN), password), false},
@@ -335,15 +347,21 @@ func TestABackupNeedsSignInOnAnOwnedBox(t *testing.T) {
 }
 
 // A code session reads the code, as the owner may, and ends when the code
-// does. The code is no house password.
+// does. The code is no house password. Each sign-in leaves an audit line
+// without the code.
 func TestACodeSessionEndsWithTheCode(t *testing.T) {
 	resetLANGuesses(t)
+	logs := captureLogs(t)
 	claim := ownedByAnAgent()
 	s := New(&Deps{Claim: claim})
 	if _, got := claimCall(s, http.MethodGet, "/api/claim", fromLAN, "", false); got.Code != "" {
 		t.Fatal("a guest read the code")
 	}
 	session := signIn(t, s, fromLAN, ownedCode)
+	if said := logs.String(); !strings.Contains(said, "audit: signed in with the claim code") ||
+		!strings.Contains(said, "from=192.168.1.") || strings.Contains(said, ownedCode) {
+		t.Fatalf("audit line: %q", said)
+	}
 	if w := doorCall(s, http.MethodGet, "/api/claim", fromLAN, "", session); !strings.Contains(w.Body.String(), ownedCode) {
 		t.Fatalf("the owner, signed in: %d %s", w.Code, w.Body)
 	}

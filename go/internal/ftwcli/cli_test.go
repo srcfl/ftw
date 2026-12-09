@@ -486,7 +486,7 @@ func TestBackupNamesTheLastFailureAndItsOwn(t *testing.T) {
 // backup works: on the box itself.
 func TestBackupFromAnotherDeviceSaysToRunItOnTheBox(t *testing.T) {
 	f, srv := newFakeCore(t)
-	f.on("GET", "/api/backups", reply(401, `{"error":"sign in first"}`))
+	f.on("GET", "/api/backups", reply(401, `{"error":"Sign in first."}`))
 	// The fake Core listens on loopback, so Core refusing it means the
 	// request reached Core from elsewhere, as under Docker's bridge network.
 	code, out, errOut := runCLI(t, testEnv(), "backup", "--url", srv.URL)
