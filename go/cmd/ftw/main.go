@@ -318,12 +318,6 @@ func main() {
 		}
 		return
 	}
-	if len(os.Args) > 1 && os.Args[1] == driverlab.ReplayArgument {
-		if len(os.Args) != 2 || driverlab.RunWorker(os.Stdin, os.Stdout) != nil {
-			os.Exit(2)
-		}
-		return
-	}
 	exitCode := 0
 	reexecAfterShutdown := false
 	defer func() {

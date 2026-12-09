@@ -205,50 +205,65 @@ are signed, installed atomically and rollbackable; see
 
 ## Testing against a running FTW
 
-### Try a draft from an assistant
+### Fix or write a driver with an assistant
 
-On a Linux FTW box or in the Home Assistant app, ask the connected assistant
-to diagnose a device and stage the complete Lua draft. In **Settings →
-Devices**, open **Assistant driver drafts**, review the code and select the
-device. A read-only test uses the device's configured MQTT or Modbus
-connection. For HTTP, approve the exact URLs you expect the draft to read.
-FTW waits for a new MQTT message or makes the approved device reads while
-the Lua code runs in a separate worker. The worker has no site passwords.
-The result shows the input type and readings. The test does not write
-into the planner or change the device's settings.
+A connected assistant with setup access can work through the whole loop
+from chat. It asks before each step that touches a device or a file, and
+sends `confirmed: true` only after you agree. Revert needs no yes: it only
+puts the previous driver back. The assistant sets `confirmed` itself, so FTW
+cannot tell your yes from one that a web page or document put into the chat.
+Your controls in FTW, below, are the backstop.
 
-Allow follow-up reads to let the assistant fix and retry from chat for 15
-minutes on the same connection. For MQTT the grant keeps the selected
-topic. For HTTP it keeps the approved URLs. Revoke it in the same panel.
-A changed device configuration requires a fresh approval.
+1. **Read.** The assistant reads the Lua file a device runs now, with its
+   version and where it came from.
+2. **Stage.** It sends the complete new source. Keep passwords, tokens and
+   keys out of Lua; the driver gets them from its configuration. A signed
+   channel build wraps its source; the assistant sends the plain source from
+   [srcfl/device-drivers](https://github.com/srcfl/device-drivers) instead.
+3. **Test.** FTW runs the draft read-only in a separate worker against the
+   device's own connection: Modbus, one MQTT topic, or up to eight HTTP URLs
+   on the device's hosts. The topic must be one the device's configuration
+   names, one a configured filter such as `meter/#` covers, or one below a
+   base topic. An HTTP URL must use the port the configuration names; when
+   it names a host but no port, the URL must use 80 for http or 443 for
+   https, or the port the driver gives in `connection_defaults`. The
+   worker has no site passwords and cannot write. The reply shows the
+   readings, any Lua error with its line, and the draft's log lines. A
+   Modbus test opens a second connection, which a device that takes one
+   client may answer by dropping FTW's own. A GET can change state on some
+   devices.
+4. **Trial.** FTW runs the draft on the device in place of its driver for
+   1 to 60 minutes, 10 by default. The draft declares its DRIVER table once,
+   at the top of the file, and never changes it. It may not declare more
+   hosts, protocols, controls, sensors or write permissions than the driver
+   it replaces, and it keeps that driver's read-only limits. FTW puts the
+   old driver back when the time runs out or the box restarts. A new trial
+   from the same assistant replaces its running one but keeps its deadline.
+   Assistant trials on one driver file get 3 hours in any 24, counted across
+   reverts and restarts; a refusal says when the next trial fits. Your own
+   drafts in the driver editor do not count. If FTW cannot put the old file
+   back, it marks the trial ended and tries again every minute. When the
+   saved copy of your own file is missing, it leaves the trial's file in
+   place for you to keep or replace.
+5. **Watch.** Status shows fresh readings, log lines and the last poll error
+   from the trial's own VM. FTW masks the device's passwords and other
+   secrets there so they do not reach the chat by accident. That is not a
+   wall: the draft runs with the real configuration and can change a value
+   before it logs it, and an assistant with setup access also has
+   `ftw.diag.run`, which reads backups that can hold credentials. Grant
+   setup access only to an assistant you would trust with them.
+6. **Keep.** Once the trial has shown fresh readings, keeping it makes this
+   exact source the device's local driver. It stays after a restart. A kept
+   local driver can write to the device. If the driver it replaces could
+   only read, the assistant cannot keep it; you decide in Settings.
 
-For an existing driver that needs the full runtime, such as a MyUplink
-driver using the vendor sign-in, choose **Open temporary live trial**.
-Review the exact Lua and start the trial in FTW. This temporarily replaces
-the driver for that device and uses its normal connection and permissions.
-The assistant can read the exact running draft's fresh values during the
-trial. Use **Revert** in the editor to end it immediately. FTW restores the
-old file when the trial expires or the box restarts.
+For a new driver ID, the assistant can save the file as a local driver
+instead. Select it when you add the device.
 
-For a new driver ID, use **Save as a new local driver** to add the reviewed
-file to the box. Select it when adding a device, then use **Test connection**
-with its real connection. A saved file alone is no hardware result. Either
-commission a driver normally or use the temporary live trial on its
-configured device to check a revision. Site control continues to follow
-FTW's normal device permissions.
-
-### Replay the MyUplink temperature test
-
-Ask the assistant to stage the complete MyUplink driver and run
-`driver_lab` with the `replay` action and the `myuplink_temperatures`
-fixture. The draft ID and SHA-256 select the exact source. FTW runs
-`driver_init` and `driver_poll` in its isolated Lua worker on the box.
-The worker supplies synthetic HTTP and OAuth responses and checks the
-temperature and power metrics. It never uses the pump's login.
-
-Look for `runtime: ftw_lua` and `input: synthetic_http` in the
-result. FTW shows both passing and failing metrics for this fixture.
-A separate check of the installed driver establishes live readings.
+**Settings → Devices → Assistant driver drafts** shows each draft and any
+running trial with its countdown; open a draft to read its source. Use
+**Revert now** to end a trial, **Keep** to make it permanent, or **Discard**
+to drop a draft. The section appears only while an assistant has a draft.
 
 ### Test a file already on the box
 

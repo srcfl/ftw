@@ -6,26 +6,28 @@ import (
 	"path/filepath"
 	"regexp"
 
+	"github.com/srcfl/ftw/go/internal/driverlab"
 	"github.com/srcfl/ftw/go/internal/drivers"
 )
 
 var labNewDriverID = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
 
-// saveLabDriver registers a new local file without touching the live binding.
-func (s *Server) saveLabDriver(w http.ResponseWriter, d *labDraft) {
+// saveLabDriver adds a new local driver file without touching any device.
+// A change to an existing driver goes through a trial instead.
+func (s *Server) saveLabDriver(source string) (string, *labError) {
 	dir := s.deps.UserDriverDir
 	if dir == "" {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Local drivers are unavailable on this FTW installation."})
-		return
+		return "", &labError{http.StatusUnprocessableEntity, labUnsupported, "This FTW installation has no local drivers."}
 	}
-	entry, err := validateDraftSource(d.source, &drivers.CatalogEntry{})
-	if err != nil || !labNewDriverID.MatchString(entry.ID) {
-		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "The driver needs valid Lua and a new driver ID with letters, digits, hyphens or underscores."})
-		return
+	entry, err := labDeclarations(source, &drivers.CatalogEntry{})
+	if err != nil {
+		return "", &labError{http.StatusUnprocessableEntity, labInvalid, driverlab.Clip(redactDumpLog(err.Error()), driverlab.MaxErrorBytes)}
+	}
+	if !labNewDriverID.MatchString(entry.ID) {
+		return "", &labError{http.StatusUnprocessableEntity, labInvalid, "The driver needs a new driver ID of lowercase letters, digits, hyphens or underscores."}
 	}
 	if !s.driverUpdateMu.TryLock() {
-		writeJSON(w, http.StatusConflict, map[string]string{"error": "Wait for the current driver update."})
-		return
+		return "", &labError{http.StatusConflict, labBusy, "Another driver update is running. Try again in a minute."}
 	}
 	defer s.driverUpdateMu.Unlock()
 	if s.deps.CfgMu != nil {
@@ -35,20 +37,21 @@ func (s *Server) saveLabDriver(w http.ResponseWriter, d *labDraft) {
 	if s.deps.Cfg != nil {
 		for _, device := range s.deps.Cfg.Drivers {
 			if filepath.Base(device.Lua) == entry.ID+".lua" {
-				writeJSON(w, http.StatusConflict, map[string]string{"error": "A configured device already uses this file name."})
-				return
+				return "", &labError{http.StatusConflict, labInvalid, "A configured device already uses this file name. Use trial to change its driver."}
 			}
 		}
 	}
+	// A local file shadows a bundled or channel file of the same name.
+	if s.resolveOverlayPath(entry.ID+".lua") != "" {
+		return "", &labError{http.StatusConflict, labInvalid, "A driver file with this name already exists. Use trial to change an existing driver on its device."}
+	}
 	catalog, err := drivers.LoadCatalogMulti(dir, s.managedDriverDir(), s.deps.DriverDir)
 	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "FTW could not check for existing drivers."})
-		return
+		return "", &labError{http.StatusServiceUnavailable, labFailed, "FTW could not check for existing drivers."}
 	}
 	for _, existing := range catalog {
 		if existing.ID == entry.ID {
-			writeJSON(w, http.StatusConflict, map[string]string{"error": "This ID already exists. Use the temporary live trial for a change to an existing driver."})
-			return
+			return "", &labError{http.StatusConflict, labInvalid, "This driver ID already exists. Use trial to change an existing driver on its device."}
 		}
 	}
 	store := func() error {
@@ -60,7 +63,7 @@ func (s *Server) saveLabDriver(w http.ResponseWriter, d *labDraft) {
 			return err
 		}
 		defer os.Remove(temp.Name())
-		_, writeErr := temp.WriteString(d.source)
+		_, writeErr := temp.WriteString(source)
 		closeErr := temp.Close()
 		if writeErr != nil {
 			return writeErr
@@ -74,11 +77,9 @@ func (s *Server) saveLabDriver(w http.ResponseWriter, d *labDraft) {
 	}
 	if err := store(); err != nil {
 		if os.IsExist(err) {
-			writeJSON(w, http.StatusConflict, map[string]string{"error": "A local file already uses this ID."})
-		} else {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "FTW could not save the tested driver."})
+			return "", &labError{http.StatusConflict, labInvalid, "A local file already uses this driver ID."}
 		}
-		return
+		return "", &labError{http.StatusInternalServerError, labFailed, "FTW could not save the driver."}
 	}
-	writeJSON(w, http.StatusCreated, map[string]string{"driver_id": entry.ID})
+	return entry.ID, nil
 }

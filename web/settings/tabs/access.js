@@ -35,7 +35,7 @@
     "ftw.logs.read": "Read the box's logs, with names and secrets taken out",
     "ftw.config.read": "Read the settings, with names and secrets taken out",
     "ftw.diag.run": "Read full technical diagnostics, source, logs and backups; backups can contain saved credentials",
-    "ftw.setup.write": "Save the exact setup draft you confirm and restart to apply it when you confirm",
+    "ftw.setup.write": "Save the exact setup draft you confirm and restart to apply it when you confirm; test, run and keep Lua drivers on your devices",
     "ftw.dispatch.hold": "Act at once, for a few minutes at a time, within these limits",
     "ftw.goals.request": "Ask for lasting changes, each waiting for your yes here",
   };
