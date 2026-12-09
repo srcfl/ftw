@@ -60,7 +60,7 @@ func (s *Server) handleAgentPhoneLink(w http.ResponseWriter, r *http.Request) {
 	linker, ok := s.deps.AppEnroll.(appPhoneLinker)
 	if s.deps.AppEnroll == nil || !ok {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
-			"error": "The FTW app link is off on this box.", "code": appproto.ErrUnavailable, "reason": phoneLinkDisabled})
+			"error": "The FTW app link is off on this box. Turn it on under Settings → FTW app on the box's page.", "code": appproto.ErrUnavailable, "reason": phoneLinkDisabled})
 		return
 	}
 	url, expires, err := linker.MintPhoneLink()
