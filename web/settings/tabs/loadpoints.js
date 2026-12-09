@@ -673,18 +673,24 @@
         if (button) button.closest('details').open = true;
       });
 
+      // Redraw when an answer this tab asked for arrives. Skip it once the
+      // user has left the tab. The Add charger form is absent until a
+      // charger exists, so its absence must not skip the redraw. Keep what
+      // was typed there and which sections were open.
       function refreshTab() {
+        if (!document.getElementById('charger-save-status')) return;
         var idInput = document.getElementById('new-lp-id');
         var driverInput = document.getElementById('new-lp-driver');
-        if (!driverInput) return;
         var name = idInput ? idInput.value : '';
         var driver = driverInput ? driverInput.value : '';
+        var open = Array.prototype.map.call(bodyEl.querySelectorAll('details'), function (d) { return d.open; });
         ctx.captureCurrentTab();
         ctx.renderTab('loadpoints');
         var nextName = document.getElementById('new-lp-id');
         var nextDriver = document.getElementById('new-lp-driver');
         if (nextName) nextName.value = name;
         if (nextDriver && driver) nextDriver.value = driver;
+        bodyEl.querySelectorAll('details').forEach(function (d, i) { if (open[i]) d.open = true; });
       }
 
       // Live OCPP view. Re-render only when the answer actually changed,
@@ -713,12 +719,7 @@
           S._chargerCarsRaw = raw;
           S.chargerCars = cars;
           if (!document.querySelector('select[data-lp-car]')) return;
-          if (document.getElementById('new-lp-driver')) {
-            refreshTab();
-          } else {
-            ctx.captureCurrentTab();
-            ctx.renderTab('loadpoints');
-          }
+          refreshTab();
         })
         .catch(function () { /* the selects keep the saved choice */ });
 
