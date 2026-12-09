@@ -185,46 +185,78 @@ An owner's AI assistant can try a Core fix on the owner's own box before
 anyone reviews it as a pull request. The assistant sends one patch through
 FTW Cloud's `core_fix` tool. CI builds it on the exact release the box runs,
 the box runs it for a short window, and the owner keeps it or the box goes
-back by itself. Every step that changes something needs the owner's yes in
-the chat and a live setup grant (`ftw.setup.write`).
+back by itself. Every step that changes something needs `confirmed: true`
+from the assistant and a live setup grant (`ftw.setup.write`).
 
-1. **Build.** Cloud stores the patch and dispatches
-   [`core-fix-candidate.yml`](../.github/workflows/core-fix-candidate.yml)
-   with the fix id. A trusted job fetches the patch from Cloud, refuses paths
-   a fix may not touch, checks that the box's release tag names the box's
-   commit, and checks that the patch applies. An untrusted job with no token
-   and no secrets applies it, runs `go vet`, the Go and web tests (new tests
-   are welcome), and builds and packages ARM64 and AMD64 as
-   `<release>-fix.<id>`, for example `v0.182.0-fix.k3m9q2xa`. A trusted job
-   checks the archives as data and publishes them, with the patch and a
-   receipt, as a prerelease in a separate candidates repository. CI then
-   posts the stages, a test summary, a bounded log tail, the tag and each
-   archive's SHA-256 to Cloud.
+**Read this before you say yes.**
+
+- A fix runs with Core's full rights on the box: it reads and writes the
+  settings, the stored secrets and the history, and it controls the
+  equipment.
+- The fallback guards against a broken fix, not a hostile one. A hostile
+  patch can turn off its own revert, keep itself, or change files outside
+  its slot.
+- The assistant sets `confirmed`. The box cannot tell the owner's yes from
+  one that a web page or a document planted in the assistant's context.
+  Read what the fix changes in Settings → System before you keep it.
+- The patch, the build log and the test log are public and stay public in
+  [`srcfl/ftw-candidates`](https://github.com/srcfl/ftw-candidates). Keep
+  names, addresses and keys out of a fix.
+- When a trial ends without keep, Core puts back the settings it copied
+  before the trial. History written during the trial stays.
+
+1. **Build.** Cloud stores the patch and dispatches the
+   `core-fix-candidate.yml` workflow in `srcfl/ftw-candidates`, which also
+   holds its helper, its tests and the full list of refused paths. A trusted
+   job fetches the patch from Cloud, refuses paths a fix may not touch,
+   checks that the box's release tag in `srcfl/ftw` names the box's commit,
+   and checks that the patch applies. A build job with no token and no
+   secrets applies it and runs `go build` and the base release's packaging
+   script for ARM64 and AMD64 as `<release>-fix.<id>`, for example
+   `v0.182.0-fix.k3m9q2xa`. It runs no tests and no code from the patch. A
+   separate test job runs `go vet` and the Go and web tests; it has no
+   token, and its result is for reading only. A publish job checks the
+   archives against the build job's SHA-256 values, refuses an archive more
+   than twice the size of the base release's, and publishes them, with
+   `fix.patch` and `ftw-fix.json`, as a prerelease. CI then posts the stages,
+   a test summary, a bounded log tail, the tag and each archive's SHA-256 to
+   Cloud.
 2. **Trial.** The assistant asks the box to try the tag and the SHA-256 for
-   its architecture, for 1 to 60 minutes (30 by default). Core downloads the
-   build from the candidates repository, refuses it unless the published
-   checksum names that SHA-256, installs it in its own slot and restarts into
-   it as a trial. The launcher starts it once.
+   its architecture, for 1 to 60 minutes (30 by default). Core reads
+   `ftw-fix.json`, refuses a build for another tag or one more than twice the
+   size of its own release's archive, checks the space for the real size,
+   and refuses unless the published checksum names that SHA-256. It installs
+   the build in its own slot, copies the settings and `config.yaml` aside,
+   and restarts into the fix as a trial. The launcher starts it once, and
+   only within five minutes of the yes and before the next reboot; a later
+   start runs the release instead.
 3. **Keep or go back.** The fix never commits by itself. After its first
    control tick the owner can keep it, from the assistant or in Settings →
-   System. When the window ends Core stops it cleanly and the release before
-   it starts. A crash, a kill, a reboot or a stop for any other reason does
-   the same: the launcher finds the trial slot still set and starts the
-   release before it. That release then settles the record and removes the
-   fix's files. **Revert now** in Settings → System ends the trial at once.
-   A kept fix runs as the current release with the usual hour of probation
-   and stays until an update or a rollback replaces it; **Revert** in
-   Settings → System goes back to the release before it.
+   System, which shows the fix id, the files it changes, the patch's SHA-256
+   and a link to its release. When the window ends Core stops it cleanly
+   and the release before it starts. A crash, a kill, a reboot or a stop
+   for any other reason does the same: the launcher finds the trial slot
+   still set and starts the release before it. That release then puts the
+   settings back, settles the record and removes the fix's files.
+   **Revert now** in Settings → System ends the trial at once. A kept fix
+   runs as the current release with the usual hour of probation and stays
+   until an update or a rollback replaces it; **Revert** in Settings →
+   System goes back to the release before it. Keep writes the slots before
+   the record, so a power cut between them still leaves a kept fix. A kept
+   fix that a rollback brings back runs and commits like a release.
 
-A patch may not change CI, scripts, the `Makefile`, Go or Node modules,
-`state-schema.json`, the launcher, `nativeupdate`, `selfupdate`,
-`cmd/ftw/native_update.go`, the compiled Energyplan workers, the bundled
-driver snapshot, the shared contract, install files or the licenses.
-[`scripts/fix-candidate.py`](../scripts/fix-candidate.py) lists the rules
-and the reason for each. A fix that changed stored data could not fall back:
-a native box keeps no data snapshot ([ADR 0007](adr/0007-self-updating-binary.md)),
-so the box also refuses a build whose state schema differs from the running
-release.
+Each `core_fix` call writes its own row to the box's audit log, with the
+action and the fix tag, whether the box accepted it or not.
+
+A patch may not change CI, scripts, a `Makefile`, Go or Node modules or
+toolchain lines, vendored code, `.gitattributes`, `state-schema.json`,
+`go/internal/state/`, the launcher, `nativeupdate`, `selfupdate`,
+`cmd/ftw/native_update.go`, the settings copy, the compiled Energyplan
+workers, the bundled driver snapshot, the shared contract, install files,
+the licenses or a symlink. A fix that changed stored data could not fall
+back: a native box keeps no data snapshot
+([ADR 0007](adr/0007-self-updating-binary.md)), so the box also refuses a
+build whose state schema differs from the running release.
 
 Fix trials need a native install whose launcher reads fix tags; the launcher
 says so to Core in `FTW_NATIVE_FEATURES`. An older launcher would refuse the
@@ -232,13 +264,8 @@ slots and keep the box from starting, so Core refuses the trial until
 `install.sh --refresh` replaces it. Docker and Home Assistant installs refuse
 fix trials. Channels, update notices and the Home Assistant pin never offer a
 fix tag: they read `srcfl/ftw`'s releases, and fix tags do not fit the
-release grammar there.
-
-A fix runs Core code with Core's full rights on the box. The fallback guards
-against a broken fix, not a hostile one: the owner's yes is the trust
-decision. The candidates repository is public. Each release there carries
-`fix.patch` and `ftw-fix.json`, which name the base commit, so the source of
-every build is public too.
+release grammar there. Each fix release names its base commit in
+`ftw-fix.json`, so the source of every build is public.
 
 ## Host and old release details
 

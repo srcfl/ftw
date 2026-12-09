@@ -190,7 +190,7 @@ func TestNativeFixTrialNeverCommitsAndEndsAtItsWindow(t *testing.T) {
 	if err := m.Init(current); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.PrepareFix(fix, strings.Repeat("a", 64), 1); err != nil {
+	if err := m.PrepareFix(fix, strings.Repeat("a", 64), 1, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, _, err := m.Select(); err != nil {

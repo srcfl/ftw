@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strings"
 	"time"
 )
 
@@ -25,6 +26,13 @@ const (
 
 	DefaultFixMinutes = 30
 	MaxFixMinutes     = 60
+
+	// FixStartWindow is how long the owner's yes to start a fix lasts. A
+	// prepared fix that has not started by then, or that waits across a
+	// reboot, does not start.
+	FixStartWindow = 5 * time.Minute
+	// MaxFixFiles is the most files one fix may change.
+	MaxFixFiles = 200
 
 	// LauncherFeatures is the variable a launcher sets for the Core it
 	// starts. LauncherFixTrials in it says the launcher reads fix tags in
@@ -88,20 +96,52 @@ func ReleaseOf(version string) string {
 
 // Fix is the durable record of the last fix trial on this box.
 type Fix struct {
-	Tag        string    `json:"tag"`
-	SHA256     string    `json:"sha256"`
-	Minutes    int       `json:"minutes"`
-	Base       string    `json:"base"` // the release that ran before, and runs again after
-	PreparedAt time.Time `json:"prepared_at"`
-	StartedAt  time.Time `json:"started_at,omitzero"`
-	ReadyAt    time.Time `json:"ready_at,omitzero"`
-	Until      time.Time `json:"until,omitzero"`
-	State      string    `json:"state"`
-	Result     string    `json:"result,omitempty"`
-	EndedAt    time.Time `json:"ended_at,omitzero"`
+	Tag     string `json:"tag"`
+	SHA256  string `json:"sha256"`
+	Minutes int    `json:"minutes"`
+	Base    string `json:"base"` // the release that ran before, and runs again after
+	// ID, Files, PatchSHA256 and ArchiveBytes come from the build's
+	// ftw-fix.json. They show the owner what the fix changes.
+	ID           string    `json:"id,omitempty"`
+	Files        []string  `json:"files,omitempty"`
+	PatchSHA256  string    `json:"patch_sha256,omitempty"`
+	ArchiveBytes int64     `json:"archive_bytes,omitempty"`
+	PreparedAt   time.Time `json:"prepared_at"`
+	// BootID names the boot the owner said yes in. A fix waiting across a
+	// reboot does not start.
+	BootID    string    `json:"boot_id,omitempty"`
+	StartedAt time.Time `json:"started_at,omitzero"`
+	ReadyAt   time.Time `json:"ready_at,omitzero"`
+	Until     time.Time `json:"until,omitzero"`
+	State     string    `json:"state"`
+	Result    string    `json:"result,omitempty"`
+	EndedAt   time.Time `json:"ended_at,omitzero"`
+	// KeptAt is when the owner kept the fix. It stays when the fix later
+	// ends, so settings changed while it was kept stay too.
+	KeptAt time.Time `json:"kept_at,omitzero"`
 	// PriorFailed keeps the slots' failed release from before the trial,
 	// so the trial does not hide that a release failed here.
 	PriorFailed string `json:"prior_failed,omitempty"`
+}
+
+// bootID names the running boot, or "" where the system does not say.
+// Tests replace it.
+var bootID = func() string {
+	data, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(data))
+}
+
+// fresh reports whether the owner's yes for a prepared fix still holds:
+// the same boot, and no more than window since it was prepared.
+func (fix *Fix) fresh(now time.Time, window time.Duration) bool {
+	if fix.BootID != "" && fix.BootID != bootID() {
+		return false
+	}
+	age := now.Sub(fix.PreparedAt)
+	return age >= -time.Minute && age <= window
 }
 
 // ReadFix returns the last fix trial, or nil when there was none.
@@ -117,8 +157,9 @@ func (m Manager) ReadFix() (*Fix, error) {
 
 // PrepareFix stages an installed fix as the next start. It refuses what
 // Prepare refuses, a state schema change included: the fix runs on the
-// live data, and the release before it must read that data again.
-func (m Manager) PrepareFix(tag, digest string, minutes int) error {
+// live data, and the release before it must read that data again. build
+// is what InstallFix read; the record keeps what it says the fix changes.
+func (m Manager) PrepareFix(tag, digest string, minutes int, build *FixBuild) error {
 	if !ValidFixTag(tag) {
 		return fmt.Errorf("invalid fix tag %q", tag)
 	}
@@ -164,7 +205,11 @@ func (m Manager) PrepareFix(tag, digest string, minutes int) error {
 		// Record first: a start that finds the tag in slots but no record
 		// refuses to run, and the launcher falls back.
 		fix := Fix{Tag: tag, SHA256: digest, Minutes: minutes, Base: state.Current,
-			PreparedAt: m.now(), State: FixPrepared, PriorFailed: state.LastFailed}
+			PreparedAt: m.now(), BootID: bootID(), State: FixPrepared, PriorFailed: state.LastFailed}
+		if build != nil {
+			fix.ID, fix.Files, fix.PatchSHA256 = build.ID, build.Files, build.PatchSHA256
+			fix.ArchiveBytes = build.Bytes[runtime.GOARCH]
+		}
 		if err := m.writeFixLocked(&fix); err != nil {
 			return err
 		}
@@ -197,7 +242,8 @@ func (m Manager) CancelFix(tag string) error {
 }
 
 // BeginFix runs in the fix's own Core when the launcher started it as a
-// trial. It starts the window.
+// trial. It starts the window. The launcher already dropped a fix whose
+// yes went stale; this allows for the time Core takes to start.
 func (m Manager) BeginFix(tag string) (Fix, error) {
 	var started Fix
 	err := m.locked(func() error {
@@ -213,6 +259,9 @@ func (m Manager) BeginFix(tag string) (Fix, error) {
 			return fmt.Errorf("fix %s was not prepared for a trial", tag)
 		}
 		now := m.now()
+		if !fix.fresh(now, FixStartWindow+2*time.Minute) {
+			return fmt.Errorf("the owner's yes to try fix %s has expired", tag)
+		}
 		fix.State, fix.StartedAt = FixRunning, now
 		fix.Until = now.Add(time.Duration(fix.Minutes) * time.Minute)
 		if err := m.writeFixLocked(fix); err != nil {
@@ -274,7 +323,9 @@ func (m Manager) EndFix(tag, result string) error {
 }
 
 // KeepFix commits a running fix trial: it becomes current, the release
-// before it becomes previous, and the usual probation watches it.
+// before it becomes previous, and the usual probation watches it. It
+// writes the slots first. If the record write does not finish, the slots
+// still say kept, and ReconcileFix and FixKept read them that way.
 func (m Manager) KeepFix(tag string) error {
 	return m.locked(func() error {
 		state, err := m.readLocked()
@@ -295,9 +346,41 @@ func (m Manager) KeepFix(tag string) error {
 		if err := m.writeLocked(state); err != nil {
 			return err
 		}
-		fix.State, fix.Result, fix.EndedAt = FixKept, FixResultKept, m.now()
+		now := m.now()
+		fix.State, fix.Result, fix.EndedAt, fix.KeptAt = FixKept, FixResultKept, now, now
 		return m.writeFixLocked(fix)
 	})
+}
+
+// FixKept reports whether the owner kept tag: the record says so, or the
+// slots made it current outside a trial. The second covers a keep whose
+// record write did not finish.
+func (m Manager) FixKept(tag string) bool {
+	kept := false
+	_ = m.locked(func() error {
+		fix, err := m.readFixLocked()
+		if err == nil && fix != nil && fix.Tag == tag && fix.State == FixKept {
+			kept = true
+			return nil
+		}
+		state, err := m.readLocked()
+		kept = err == nil && state.Current == tag && state.Trial != tag
+		return nil
+	})
+	return kept
+}
+
+// FixOnTrial reports whether tag in the slots is a fix trial the owner
+// asked for. A fix tag that is not on trial is a kept fix returning as a
+// rollback or a fallback; it then commits as any release does.
+func (m Manager) FixOnTrial(tag string) (bool, error) {
+	onTrial := false
+	err := m.locked(func() error {
+		fix, err := m.readFixLocked()
+		onTrial = err == nil && fix != nil && fix.Tag == tag && fix.State == FixPrepared
+		return err
+	})
+	return onTrial, err
 }
 
 // MarkFixReverted records that the owner asked to leave a kept fix. The
@@ -334,6 +417,10 @@ func (m Manager) ReconcileFix() (*Fix, error) {
 		changedFix, changedSlots := false, false
 		now := m.now()
 		switch {
+		case fix.State == FixRunning && state.Current == fix.Tag && state.Trial != fix.Tag:
+			// KeepFix committed the slots and stopped before the record.
+			fix.State, fix.Result, fix.EndedAt, fix.KeptAt = FixKept, FixResultKept, now, now
+			changedFix = true
 		case (fix.State == FixPrepared || fix.State == FixRunning) && !live:
 			fix.State, fix.EndedAt = FixEnded, now
 			switch {

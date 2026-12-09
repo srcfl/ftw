@@ -155,7 +155,8 @@ func (m Manager) Prepare(tag string) error {
 // Select runs at every service start. An uncommitted trial means the trial
 // process exited or the host rebooted; it always falls back to current. A
 // release on probation that keeps stopping without a clean shutdown falls
-// back to the previous release.
+// back to the previous release. A prepared fix whose yes went stale does
+// not start.
 func (m Manager) Select() (path, tag string, trial bool, err error) {
 	err = m.locked(func() error {
 		state, readErr := m.readLocked()
@@ -166,6 +167,14 @@ func (m Manager) Select() (path, tag string, trial bool, err error) {
 		if state.Trial != "" {
 			state.LastFailed = state.Trial
 			state.Trial = ""
+			state.Next = ""
+			if writeErr := m.writeLocked(state); writeErr != nil {
+				return writeErr
+			}
+		} else if state.Next != "" && m.staleFixLocked(state.Next) {
+			// It waited across a reboot or too long after the owner's yes.
+			// ReconcileFix in the Core that starts records it never ran.
+			slog.Warn("a prepared fix waited too long to start; starting the current release", "fix", state.Next)
 			state.Next = ""
 			if writeErr := m.writeLocked(state); writeErr != nil {
 				return writeErr
@@ -248,15 +257,34 @@ func (m Manager) Commit(tag string) error {
 	return m.change(func(state *Slots) error {
 		// A fix on trial runs until the owner keeps it; readiness alone
 		// never commits it. A fix the owner kept may return as a rollback
-		// or a fallback, and then commits as any release does.
+		// or a fallback from previous, and then commits as any release
+		// does, even after a newer fix replaced its record.
 		if ValidFixTag(tag) {
 			fix, err := m.readFixLocked()
-			if err != nil || fix == nil || fix.Tag != tag || fix.State != FixKept {
+			if err != nil {
+				return err
+			}
+			onTrial := fix != nil && fix.Tag == tag && (fix.State == FixPrepared || fix.State == FixRunning)
+			kept := fix != nil && fix.Tag == tag && fix.State == FixKept
+			if onTrial || (!kept && state.Previous != tag) {
 				return fmt.Errorf("fix %s commits only when the owner keeps it", tag)
 			}
 		}
 		return m.commitLocked(state, tag)
 	})
+}
+
+// staleFixLocked reports whether tag is a prepared fix whose owner's yes
+// no longer holds.
+func (m Manager) staleFixLocked(tag string) bool {
+	if !ValidFixTag(tag) {
+		return false
+	}
+	fix, err := m.readFixLocked()
+	if err != nil || fix == nil || fix.Tag != tag || fix.State != FixPrepared {
+		return false
+	}
+	return !fix.fresh(m.now(), FixStartWindow)
 }
 
 func (m Manager) commitLocked(state *Slots, tag string) error {

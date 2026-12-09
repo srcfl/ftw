@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 
 	"github.com/srcfl/ftw/go/internal/nativeupdate"
 )
@@ -41,6 +42,7 @@ type FixProgress func(phase string, copied, total int64)
 // StageFix downloads and verifies one fix build and stages it as the next
 // start. recheck runs before staging and after it; when it fails, nothing
 // stays staged. The fix must be built from the release that runs here.
+// Before staging, Config.FixSettings copies the box's settings aside.
 func (c *Checker) StageFix(ctx context.Context, tag, digest string, minutes int, recheck func() error, progress FixProgress) error {
 	if err := c.FixTrialsSupported(); err != nil {
 		return err
@@ -62,26 +64,31 @@ func (c *Checker) StageFix(ctx context.Context, tag, digest string, minutes int,
 	if slots.Trial != "" || slots.Next != "" {
 		return errors.New("another release is pending; read the status after it settles")
 	}
-	if err := manager.CheckSpace(slots.Current); err != nil {
-		return err
-	}
 	base := c.cfg.FixReleaseURL
 	if base == "" {
 		base = nativeupdate.DefaultFixBaseURL
 	}
 	client := *c.cfg.HTTPClient
 	client.Timeout = 0 // the caller's context bounds the transfer
-	downloader := nativeupdate.Downloader{Manager: manager, ReleaseBaseURL: base, HTTPClient: &client,
+	// InstallFix checks the disk against the fix's real archive size.
+	downloader := nativeupdate.Downloader{Manager: manager, ReleaseBaseURL: base,
+		BaseReleaseURL: c.cfg.NativeReleaseURL, HTTPClient: &client,
 		Progress:   func(copied, total int64) { progress("downloading", copied, total) },
 		Downloaded: func() { progress("checking", 0, 0) }}
 	progress("downloading", 0, 0)
-	if err := downloader.InstallFix(ctx, tag, digest); err != nil {
+	build, err := downloader.InstallFix(ctx, tag, digest)
+	if err != nil {
 		return err
 	}
 	if err := recheck(); err != nil {
 		return err
 	}
-	if err := manager.PrepareFix(tag, digest, minutes); err != nil {
+	if c.cfg.FixSettings != nil {
+		if err := c.cfg.FixSettings(tag); err != nil {
+			return fmt.Errorf("copy the settings aside before the trial: %w", err)
+		}
+	}
+	if err := manager.PrepareFix(tag, digest, minutes, &build); err != nil {
 		return err
 	}
 	if err := recheck(); err != nil {
@@ -112,17 +119,22 @@ func (c *Checker) CancelFix(tag string) error {
 }
 
 // KeepFix commits the fix on trial. It then runs as the current release
-// until an update or a rollback replaces it.
+// until an update or a rollback replaces it. Once the slots say kept, the
+// answer is yes: a failed record write heals at the next start, and old
+// releases that stay on disk go at the next prune.
 func (c *Checker) KeepFix(tag string) error {
 	if err := c.FixTrialsSupported(); err != nil {
 		return err
 	}
 	manager := nativeupdate.Manager{Root: c.cfg.NativeRoot}
 	if err := manager.KeepFix(tag); err != nil {
-		return err
+		if !manager.FixKept(tag) {
+			return err
+		}
+		slog.Warn("fix kept; its record could not be written and is settled at the next start", "fix", tag, "err", err)
 	}
 	if _, err := manager.Prune(); err != nil {
-		return fmt.Errorf("kept %s; old releases could not be removed: %w", tag, err)
+		slog.Warn("fix kept; old releases could not be removed", "fix", tag, "err", err)
 	}
 	return nil
 }
@@ -148,8 +160,11 @@ func (c *Checker) RevertFix(running string) (string, error) {
 		if _, err := manager.RollbackCandidate(); err != nil {
 			return "", err
 		}
-		if err := manager.MarkFixReverted(running); err != nil {
-			return "", err
+		// A newer fix's trial may have replaced this fix's record.
+		if record, err := manager.ReadFix(); err == nil && record != nil && record.Tag == running {
+			if err := manager.MarkFixReverted(running); err != nil {
+				return "", err
+			}
 		}
 		return manager.PrepareRollback()
 	default:

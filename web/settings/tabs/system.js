@@ -86,31 +86,77 @@
     replaced: "an update or a rollback replaced it",
   };
 
+  var FIX_TAG = /^v[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?-fix\.[0-9a-z]{6,32}$/;
+  var FIX_RELEASES = "https://github.com/srcfl/ftw-candidates/releases/tag/";
+
+  // fixDetails is what a fix changes, from its record: the id, the files,
+  // the patch's SHA-256 and where the patch and build log are public.
+  function fixDetails(fix) {
+    var files = Array.isArray(fix.files) ? fix.files.filter(function (f) { return typeof f === "string"; }) : [];
+    return {
+      id: typeof fix.id === "string" ? fix.id : "",
+      files: files,
+      patch: typeof fix.patch_sha256 === "string" ? fix.patch_sha256 : "",
+      url: FIX_TAG.test(fix.tag) ? FIX_RELEASES + fix.tag : "",
+    };
+  }
+
   // fixNotice says what Settings shows about a Core fix: a trial that runs,
   // a kept fix, or how the last one ended in the past day. null shows nothing.
   function fixNotice(view, nowMs) {
     var fix = view && view.fix;
-    if (!fix || !fix.tag) return null;
-    var running = view.running === fix.tag;
+    var runsFix = !!view && FIX_TAG.test(view.running || "");
+    if (!fix || !fix.tag) {
+      fix = null;
+    }
+    var running = !!fix && view.running === fix.tag;
     if (running && fix.state === "running") {
       var until = fix.until ? new Date(fix.until) : null;
       var when = until ? until.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "the end of its window";
       return {
         tag: fix.tag,
-        text: "A fix trial runs: " + fix.tag + ". " + fix.base + " returns at " + when + " unless you keep the fix.",
+        text: "A fix trial runs: " + fix.tag + ". " + fix.base + " returns at " + when + " unless you keep the fix. " +
+          "It runs with Core's full rights. Read what it changes before you keep it.",
         keep: true,
         keepReady: !!fix.ready_at,
         revert: "Revert now",
+        details: fixDetails(fix),
       };
     }
     if (running && fix.state === "kept") {
-      return { tag: fix.tag, text: "Core runs a kept fix: " + fix.tag + ", built from " + fix.base + ".", keep: false, revert: "Revert to " + fix.base };
+      return { tag: fix.tag, text: "Core runs a kept fix: " + fix.tag + ", built from " + fix.base + ".", keep: false,
+        revert: "Revert to " + fix.base, details: fixDetails(fix) };
     }
-    var ended = fix.ended_at ? Date.parse(fix.ended_at) : NaN;
-    if (fix.state === "ended" && ended && nowMs - ended < 24 * 3600 * 1000) {
+    if (runsFix && !running) {
+      // A kept fix that runs again after a rollback, or whose record a
+      // newer fix replaced.
+      var previous = view.slots && view.slots.previous;
+      return { tag: view.running, text: "Core runs a kept fix: " + view.running + ", built from " + view.release + ".", keep: false,
+        revert: previous ? "Revert to " + previous : "", details: fixDetails({ tag: view.running }) };
+    }
+    var ended = fix && fix.ended_at ? Date.parse(fix.ended_at) : NaN;
+    if (fix && fix.state === "ended" && ended && nowMs - ended < 24 * 3600 * 1000) {
       return { tag: fix.tag, text: "The fix " + fix.tag + " ended: " + (FIX_RESULTS[fix.result] || fix.result || "unknown") + ".", keep: false, revert: "" };
     }
     return null;
+  }
+
+  // fixDetailsHtml shows fixDetails. esc escapes every value.
+  function fixDetailsHtml(details, esc) {
+    if (!details) return "";
+    var rows = [];
+    if (details.id) rows.push('<div class="sys-row"><span class="sys-label">Fix id</span><span>' + esc(details.id) + '</span></div>');
+    if (details.files.length) {
+      rows.push('<div class="sys-row"><span class="sys-label">Changes ' + details.files.length +
+        (details.files.length === 1 ? " file" : " files") + '</span><span>' +
+        details.files.map(function (f) { return '<code>' + esc(f) + '</code>'; }).join("<br>") + '</span></div>');
+    }
+    if (details.patch) rows.push('<div class="sys-row"><span class="sys-label">Patch SHA-256</span><span><code>' + esc(details.patch) + '</code></span></div>');
+    if (details.url) {
+      rows.push('<div class="sys-row"><span class="sys-label">Patch and build log</span><span><a href="' + esc(details.url) +
+        '" target="_blank" rel="noopener noreferrer">' + esc(details.url) + '</a></span></div>');
+    }
+    return rows.length ? '<div class="sys-fix-details">' + rows.join("") + '</div>' : "";
   }
 
   function bar(percent) {
@@ -130,6 +176,10 @@
         '  .sys-bar-fill { height: 100%; background: var(--accent-e, #f5b942); transition: width 250ms ease-out; }' +
         '  .sys-meta { color: var(--text-dim); font-size: 0.8rem; margin-top: -4px; }' +
         '  .sys-alert { grid-column: 1 / -1; padding: 9px 11px; border: 1px solid #f59e0b; border-radius: 6px; background: rgba(245,158,11,0.12); color: var(--text, #e8e8e8); font-size: 0.82rem; line-height: 1.4; overflow-wrap: anywhere; }' +
+        '  .sys-fix-details { display: grid; gap: 6px; margin: 8px 0; }' +
+        '  .sys-fix-details .sys-row { grid-template-columns: 110px 1fr; align-items: start; }' +
+        '  .sys-fix-details code, .sys-fix-details a { font-size: 0.8rem; overflow-wrap: anywhere; }' +
+        '  .sys-fix-details a { color: var(--accent-e, #f5b942); }' +
         '  .sys-net { font-family: var(--mono, monospace); font-size: 0.85rem; }' +
         '  .sys-net-iface { color: var(--text-dim); margin-right: 8px; }' +
 		'  .sys-fleet-preview { grid-column: 1 / -1; max-height: 260px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 0.75rem/1.45 var(--mono, monospace); background: var(--line, rgba(255,255,255,0.06)); border-radius: 6px; padding: 10px; }' +
@@ -372,6 +422,7 @@
           el.hidden = false;
           el.innerHTML =
             '<div class="sys-alert" role="status">' + escHtml(notice.text) + '</div>' +
+            fixDetailsHtml(notice.details, escHtml) +
             '<div class="sys-help-actions">' +
             (notice.keep ? '<button type="button" class="btn-add" id="sys-fix-keep"' + (notice.keepReady ? "" : " disabled") + '>' +
               (notice.keepReady ? "Keep this fix" : "Keep (after the first control cycle)") + '</button>' : "") +
@@ -550,5 +601,5 @@
       syncPolling();
     },
   };
-  S.tabs.system._pure = { optimizerStatus: optimizerStatus, bundleDisplay: bundleDisplay, fixNotice: fixNotice };
+  S.tabs.system._pure = { optimizerStatus: optimizerStatus, bundleDisplay: bundleDisplay, fixNotice: fixNotice, fixDetailsHtml: fixDetailsHtml };
 })();

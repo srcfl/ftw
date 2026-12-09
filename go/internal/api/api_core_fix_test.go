@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -88,13 +89,22 @@ func newFixRig(t *testing.T, running string, fixTrials bool) fixRig {
 	if err := manager.Init(apiFixBase); err != nil {
 		t.Fatal(err)
 	}
+	base, _ := apiFixArchive(t, apiFixBase)
 	fix, digest := apiFixArchive(t, apiFixTag)
+	build, _ := json.Marshal(nativeupdate.FixBuild{Schema: 1, Tag: apiFixTag, ID: "a1b2c3d4", BaseTag: apiFixBase,
+		BaseCommit: strings.Repeat("1", 40), FixCommit: strings.Repeat("2", 40),
+		Files: []string{"go/internal/mpc/plan.go"}, PatchSHA256: strings.Repeat("c", 64),
+		SHA256: map[string]string{runtime.GOARCH: digest}, Bytes: map[string]int64{runtime.GOARCH: int64(len(fix))}})
 	files := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/" + apiFixTag + "/" + name:
+		case "/fix/" + apiFixTag + "/" + name:
 			_, _ = w.Write(fix)
-		case "/" + apiFixTag + "/" + name + ".sha256":
+		case "/fix/" + apiFixTag + "/" + name + ".sha256":
 			_, _ = fmt.Fprintf(w, "%s  %s\n", digest, name)
+		case "/fix/" + apiFixTag + "/ftw-fix.json":
+			_, _ = w.Write(build)
+		case "/release/" + apiFixBase + "/" + name:
+			_, _ = w.Write(base)
 		default:
 			http.NotFound(w, r)
 		}
@@ -102,7 +112,7 @@ func newFixRig(t *testing.T, running string, fixTrials bool) fixRig {
 	t.Cleanup(files.Close)
 	restarts := &atomic.Int32{}
 	checker := selfupdate.New(selfupdate.Config{CurrentVersion: running, NativeRoot: root, FixTrials: fixTrials,
-		FixReleaseURL: files.URL, StatusPath: filepath.Join(root, "update-status.json"),
+		FixReleaseURL: files.URL + "/fix", NativeReleaseURL: files.URL + "/release", StatusPath: filepath.Join(root, "update-status.json"),
 		NativeRestart: func() error { restarts.Add(1); return nil }}, nil)
 	return fixRig{srv: New(&Deps{SelfUpdate: checker, Version: running}), root: root, digest: digest, restarts: restarts}
 }
@@ -153,6 +163,11 @@ func TestCoreFixTrialStagesAndRestarts(t *testing.T) {
 	if status["supported"] != true || status["fix"].(map[string]any)["state"] != nativeupdate.FixPrepared ||
 		status["job"].(map[string]any)["phase"] != "restarting" {
 		t.Fatalf("status %v", status)
+	}
+	// The owner reads what the fix changes before keeping it.
+	if record := status["fix"].(map[string]any); record["patch_sha256"] != strings.Repeat("c", 64) ||
+		fmt.Sprint(record["files"]) != "[go/internal/mpc/plan.go]" || record["id"] != "a1b2c3d4" {
+		t.Fatalf("fix record %v", record)
 	}
 }
 
@@ -238,7 +253,7 @@ func fixRunning(t *testing.T, root string, ready bool) {
 	if err := m.InstallArchive(context.Background(), apiFixTag, filepath.Join(dir, name), filepath.Join(dir, name+".sha256")); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.PrepareFix(apiFixTag, digest, 30); err != nil {
+	if err := m.PrepareFix(apiFixTag, digest, 30, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, _, err := m.Select(); err != nil {

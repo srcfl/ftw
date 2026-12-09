@@ -61,11 +61,19 @@ func beginNativeTrial(root, tag, version string) (*nativeTrial, error) {
 		return nil, fmt.Errorf("native trial %s is not pending in slots", tag)
 	}
 	if nativeupdate.ValidFixTag(tag) {
-		if record, err := manager.ReadFix(); err != nil || record == nil || record.Tag != tag || record.State != nativeupdate.FixKept {
+		onTrial, err := manager.FixOnTrial(tag)
+		if err != nil {
+			return nil, err
+		}
+		if onTrial {
 			return beginFixTrial(manager, tag)
 		}
-		// A fix the owner kept, returning as a rollback or fallback,
-		// commits like any release.
+		// A fix the owner kept returns only from previous, as a rollback
+		// or a fallback, and then commits like any release. A newer fix's
+		// record may have replaced its own.
+		if state.Previous != tag {
+			return nil, fmt.Errorf("fix %s is neither on trial nor the release before", tag)
+		}
 	}
 	trial := &nativeTrial{manager: manager, tag: tag}
 	trial.timer = time.AfterFunc(nativeTrialTimeout, func() {
@@ -85,7 +93,7 @@ func beginFixTrial(manager nativeupdate.Manager, tag string) (*nativeTrial, erro
 	}
 	trial := &nativeTrial{manager: manager, tag: tag, fix: &fix}
 	trial.timer = time.AfterFunc(time.Until(fix.Until)+fixStopGrace, func() {
-		if record, err := manager.ReadFix(); err == nil && record != nil && record.Tag == tag && record.State == nativeupdate.FixKept {
+		if manager.FixKept(tag) {
 			return // the owner kept it
 		}
 		slog.Error("fix trial did not stop after its window; exiting", "fix", tag)
@@ -106,7 +114,7 @@ func (trial *nativeTrial) armFixWindow(stop func()) {
 		if err := trial.manager.EndFix(trial.tag, nativeupdate.FixResultWindowEnded); err != nil {
 			// Kept or reverted meanwhile, or the record is gone; a kept fix
 			// keeps running.
-			if record, readErr := trial.manager.ReadFix(); readErr == nil && record != nil && record.State == nativeupdate.FixKept {
+			if trial.manager.FixKept(trial.tag) {
 				return
 			}
 			slog.Error("fix trial window ended but could not be recorded", "fix", trial.tag, "err", err)

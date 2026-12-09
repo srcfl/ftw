@@ -107,6 +107,10 @@ type Config struct {
 	// builds come from, for tests.
 	FixTrials     bool
 	FixReleaseURL string
+	// FixSettings copies the box's settings aside before a fix trial is
+	// staged, so they can be put back when it ends without keep. A failure
+	// stops the trial. Nil copies nothing.
+	FixSettings func(tag string) error
 	// NativeTrialTimeout is how long a new native Core may take to become
 	// ready. The next Core writes no status before it is ready, so a native
 	// "restarting" status is not stale until this much time has passed.

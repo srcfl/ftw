@@ -430,6 +430,11 @@ func main() {
 		slog.Error("heal settings database", "err", err)
 		os.Exit(1)
 	}
+	// A fix trial that ended without keep leaves its settings behind; put
+	// back the ones from before it.
+	if trial == nil || trial.fix == nil {
+		restoreFixSettings(nativeRoot, *configPath)
+	}
 	cfg, err := config.Load(*configPath)
 	if err != nil {
 		if isConfigMissing(*configPath) {
@@ -2564,6 +2569,7 @@ func main() {
 			NativeReleaseURL:   nativeReleaseURL,
 			FixReleaseURL:      fixReleaseURL,
 			FixTrials:          fixTrialsHere(),
+			FixSettings:        func(tag string) error { return saveFixSettings(*configPath, tag) },
 			NativeRestart: func() error {
 				restartOnce.Do(func() {
 					reexecAfterShutdown, exitCode = false, 1
