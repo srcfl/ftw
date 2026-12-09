@@ -563,9 +563,8 @@
     if (status === 401 && /invalid password/.test(said)) {
       return "That is not the house password. After five wrong tries, wait 30 seconds.";
     }
-    if (status === 401 && /sign in first/.test(said)) {
-      return "This box has an owner. Sign in with the claim code on the box's label, then try again.";
-    }
+    // A box with an owner says how to sign in, in words every page shares.
+    if (status === 401 && /^Sign in first/.test(said)) return said;
     if (status === 401) return "This browser is not signed in. Sign in with the house password, then try again.";
     return said ? "The box said: " + cleanText(said, 160) : "The box did not answer. Try again in a moment.";
   }
@@ -620,7 +619,7 @@
         choose ? { enabled: true, password: password } : { password: password })
         .then(function (r) {
           return readJSON(r).then(function (body) {
-            if (!r.ok && choose && r.status === 401 && !/sign in first/.test(String(body && body.error))) {
+            if (!r.ok && choose && r.status === 401 && !/^Sign in first/.test(String(body && body.error))) {
               // Someone set a password meanwhile: ask for it instead.
               state.passwordNote = "This box has a house password now. Sign in with it.";
               return refresh(ctx);

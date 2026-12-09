@@ -44,7 +44,7 @@ describe("lan-auth UI", () => {
           return reply(signedIn ? 200 : 401, signedIn ? { status: "ok" } : { error: "invalid password" });
         }
         if (path === "/api/cloud/stats-policy") return reply(401, { error: "valid Bearer token required" }, 'Bearer realm="ftw-api"');
-        if (path === "/api/backups" && !signedIn) return reply(401, { error: "sign in first" }, 'Bearer realm="ftw-lan"');
+        if (path === "/api/backups" && !signedIn) return reply(401, { error: "Sign in first." }, 'Bearer realm="ftw-lan"');
         return reply(200, {});
       },
     };
@@ -74,6 +74,16 @@ describe("lan-auth UI", () => {
     assert.match(system, /\/api\/auth\/password/);
     assert.match(system, /House password/);
     assert.doesNotMatch(system, /data-path="api\.lan_auth"/);
+  });
+
+  // A box with an owner and no house password asks for the claim code
+  // (ADR 0014); the tab shows the box's own words, not "current password".
+  it("shows the box's sign-in words, as Access does", () => {
+    const failure = system.slice(system.indexOf("function lanFailureText"), system.indexOf("var lanOn"));
+    const lanFailureText = new Function(failure + "; return lanFailureText;")();
+    const door = "Sign in first: with the house password, or with the claim code on the box's label (ftw claim on the box) if no password is set.";
+    assert.equal(lanFailureText(401, { error: door }), door);
+    assert.equal(lanFailureText(401, { error: "valid LAN password required" }), "Sign in with the current house password first.");
   });
 
   it("speaks to a household, not to a developer", () => {
