@@ -19,8 +19,8 @@ type AgentInviteAdmin interface {
 
 func (s *Server) agentInviteRoutes() {
 	s.handle("GET /api/agent-invites", Local, s.handleAgentInvites)
-	s.handle("POST /api/agent-invites", Local, s.handleAgentInvites)
-	s.handle("DELETE /api/agent-invites/{id}", Local, s.handleAgentInvites)
+	s.handle("POST /api/agent-invites", Local, s.handleAgentInvites, Access)
+	s.handle("DELETE /api/agent-invites/{id}", Local, s.handleAgentInvites, Access)
 }
 
 func (s *Server) handleAgentInvites(w http.ResponseWriter, r *http.Request) {

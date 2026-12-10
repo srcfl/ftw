@@ -123,6 +123,9 @@ type stored struct {
 	// so an update never silently unpairs a house.
 	AuthorisedApps []storedApp    `json:"authorisedApps"`
 	AgentInvites   []storedInvite `json:"agentInvites,omitempty"`
+	// Claim is the claim code and its state (box_claim.go). Absent on a
+	// file from before ADR 0014, and until SetUpClaim runs.
+	Claim *storedClaim `json:"claim,omitempty"`
 }
 
 type storedApp struct {
@@ -241,6 +244,18 @@ type Identity struct {
 	sinceMs int64
 	// onOwnerAdded hears about a phone paired as an owner.
 	onOwnerAdded []func()
+
+	// The claim (box_claim.go): its stored state, whether applink.json had
+	// one, ftw-box.json's code, install.sh's answer, whether a house password
+	// is set, who hears about a claim, and how many resets are under way.
+	claim             storedClaim
+	claimResets       int
+	claimStored       bool
+	claimBox          string
+	claimInstall      *bool
+	claimPassword     func() bool
+	claimPasswordSeen bool
+	onBoxClaimed      func(protocol.AgentRow)
 }
 
 // appMeta is what the box remembers about one paired phone.
@@ -370,6 +385,9 @@ func (i *Identity) load(raw []byte) error {
 	for _, inv := range s.AgentInvites {
 		i.invites[inv.ID] = inv
 	}
+	if s.Claim != nil {
+		i.claim, i.claimStored = *s.Claim, true
+	}
 	for _, app := range s.AuthorisedApps {
 		role := app.Role
 		if role == "" {
@@ -479,10 +497,24 @@ func (i *Identity) snapshotLocked() stored {
 		s.AgentInvites = append(s.AgentInvites, inv)
 	}
 	sort.Slice(s.AgentInvites, func(a, b int) bool { return s.AgentInvites[a].ID < s.AgentInvites[b].ID })
+	// A claim restored without its code keeps the rest until SetUpClaim
+	// gives it one.
+	if i.claim.Code != "" || i.claimStored {
+		c := i.claim
+		s.Claim = &c
+	}
 	return s
 }
 
 func (i *Identity) persistLocked(s stored) error {
+	// A box that saves an agent, phone or watch has an owner, and keeps
+	// one until its claim is reset, also after the row goes.
+	latched := s.Claim != nil && !s.Claim.Owned && len(s.AuthorisedApps) > 0
+	if latched {
+		c := *s.Claim
+		c.Owned = true
+		s.Claim = &c
+	}
 	raw, err := json.Marshal(s)
 	if err != nil {
 		return fmt.Errorf("appenroll: encoding %s: %w", i.path, err)
@@ -495,6 +527,9 @@ func (i *Identity) persistLocked(s stored) error {
 	if err := os.Rename(tmp, i.path); err != nil {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("appenroll: replacing %s: %w", i.path, err)
+	}
+	if latched {
+		i.claim.Owned = true
 	}
 	return nil
 }
@@ -683,6 +718,9 @@ func (i *Identity) Check(appStatic, payload []byte) (Grant, func() (Grant, error
 func (i *Identity) CheckTunnel(appStatic, payload []byte) (Grant, func() (Grant, error), error) {
 	if protocol.IsAgentInvitePayload(payload) {
 		return i.checkAgentInvite(appStatic, payload)
+	}
+	if protocol.IsBoxClaimPayload(payload) {
+		return i.checkBoxClaim(appStatic, payload)
 	}
 	return i.check(appStatic, payload, true)
 }

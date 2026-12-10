@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"net/http"
 	net_url "net/url"
 	"sync"
 	"sync/atomic"
@@ -84,6 +85,8 @@ type HostEnv struct {
 	Modbus     ModbusCap // nil → modbus_* calls return ErrNoCapability
 	Serial     SerialCap // nil → serial_read returns ErrNoCapability
 	HTTP       bool      // false → http_* calls return ErrNoCapability
+	// TrialHTTP carries the owner-approved HTTP reads out of an isolated driver worker.
+	TrialHTTP http.RoundTripper
 	// HTTPAllowedHosts, when non-empty, restricts which hosts this
 	// driver can reach via host.http_get / host.http_post. Each entry
 	// is matched case-insensitively against the URL's host component

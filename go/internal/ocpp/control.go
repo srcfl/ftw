@@ -51,9 +51,13 @@ const (
 	// reported as failed than left blocking the loop.
 	commandTimeout = 10 * time.Second
 
-	// Charge-point-wide default profile. Connector 0 means "every connector",
-	// which avoids depending on per-connector ids — those are unreliable on
-	// dual-socket units such as the Charge Amps Aura.
+	// Charge-point-wide default profile, for a loadpoint that names the
+	// whole charger. Connector 0 means "every connector", which avoids
+	// depending on per-connector ids — those are unreliable on dual-socket
+	// units such as the Charge Amps Aura. It is a default for each connector
+	// on its own, not a shared budget: 16 A there lets two cars draw 16 A
+	// each. A loadpoint that names one outlet ("<id>:<n>") gets a profile
+	// on that connector instead; see outletProfile.
 	allConnectors = 0
 
 	// The 2.0.1 equivalent: EVSE 0 addresses the whole charging station.
@@ -74,7 +78,35 @@ const (
 	ftwScheduleID  = 1
 	ftwStackLevel  = 0
 	scheduleStartS = 0
+
+	// An outlet's own profile sits one stack level above the charger-wide
+	// one, so it wins over a connector-0 profile still installed from
+	// before the outlet was named — whichever way a charger reads the
+	// connector-0 default against a connector's own.
+	ftwOutletStackLevel = 1
 )
+
+// profileTarget names one installed FTW profile: where it goes, its id and its
+// stack level. Same id and stack level replace; different ones stack.
+type profileTarget struct {
+	connector  int
+	profileID  int
+	scheduleID int
+	stackLevel int
+}
+
+// chargerProfile is the charger-wide limit on connector 0, or its retry on
+// connector 1. Both carry the same id, so either replaces the other.
+func chargerProfile(connector int) profileTarget {
+	return profileTarget{connector: connector, profileID: ftwProfileID, scheduleID: ftwScheduleID, stackLevel: ftwStackLevel}
+}
+
+// outletProfile is one named outlet's own limit. Each outlet gets its own id:
+// on 1.6 a profile with an id already installed replaces it whatever its
+// connector, so a shared id would let one outlet's limit erase the other's.
+func outletProfile(connector int) profileTarget {
+	return profileTarget{connector: connector, profileID: ftwProfileID + connector, scheduleID: ftwScheduleID + connector, stackLevel: ftwOutletStackLevel}
+}
 
 // The profile is Relative, not Absolute.
 //
@@ -112,12 +144,13 @@ type command struct {
 // is offline right now".
 var ErrNotConnected = errors.New("ocpp: charger not connected")
 
-// Command applies an EV control command to a connected charge point. The
-// signature matches drivers.Registry.Send so it can back a loadpoint
-// SenderFunc directly.
-func (s *Server) Command(ctx context.Context, id string, payload []byte) (resultErr error) {
+// Command applies an EV control command to a connected charge point, or to
+// one of its outlets when name is "<charger id>:<connector>". The signature
+// matches drivers.Registry.Send so it can back a loadpoint SenderFunc
+// directly.
+func (s *Server) Command(ctx context.Context, name string, payload []byte) (resultErr error) {
 	if s != nil && s.handler != nil && s.handler.tel != nil {
-		record := s.handler.tel.BeginCommand(id, payload, time.Now())
+		record := s.handler.tel.BeginCommand(name, payload, time.Now())
 		defer func() {
 			result := "accepted"
 			if resultErr != nil {
@@ -132,13 +165,14 @@ func (s *Server) Command(ctx context.Context, id string, payload []byte) (result
 	if s == nil || s.cs == nil {
 		return errors.New("ocpp: server not running")
 	}
-	if !s.handler.IsOnline(id) {
-		return fmt.Errorf("%w: %s", ErrNotConnected, id)
+	if !s.handler.IsOnline(name) {
+		return fmt.Errorf("%w: %s", ErrNotConnected, name)
 	}
+	id, connector := s.handler.resolve(name)
 
 	var c command
 	if err := json.Unmarshal(payload, &c); err != nil {
-		return fmt.Errorf("ocpp: bad command payload for %s: %w", id, err)
+		return fmt.Errorf("ocpp: bad command payload for %s: %w", name, err)
 	}
 
 	switch c.Action {
@@ -152,22 +186,22 @@ func (s *Server) Command(ctx context.Context, id string, payload []byte) (result
 		return nil
 
 	case "ev_set_current":
-		return s.setLimit(ctx, id, c.amps(), c.numberPhases())
+		return s.setLimitOn(ctx, id, connector, c.amps(), c.numberPhases())
 
 	case "ev_pause":
 		// Phase count is meaningless at zero amps.
-		return s.setLimit(ctx, id, 0, nil)
+		return s.setLimitOn(ctx, id, connector, 0, nil)
 
 	case "ev_start", "ev_resume":
 		// A resume without a rate means "as fast as previously allowed".
 		amps := c.amps()
 		if amps <= 0 {
-			amps = s.handler.LastAmps(id, c.ceiling())
+			amps = s.handler.LastAmps(name, c.ceiling())
 		}
-		return s.setLimit(ctx, id, amps, c.numberPhases())
+		return s.setLimitOn(ctx, id, connector, amps, c.numberPhases())
 
 	default:
-		return fmt.Errorf("ocpp: unknown action %q for %s", c.Action, id)
+		return fmt.Errorf("ocpp: unknown action %q for %s", c.Action, name)
 	}
 }
 
@@ -222,10 +256,11 @@ func (c command) numberPhases() *int {
 	return nil
 }
 
-// setLimit installs a charge-point-wide default profile capping the per-phase
-// current, and blocks until the charger confirms it, the context ends, or the
-// command times out.
-func (s *Server) setLimit(ctx context.Context, id string, amps float64, numberPhases *int) error {
+// setLimitOn installs a default profile capping the per-phase current, and
+// blocks until the charger confirms it, the context ends, or the command
+// times out. Connector 0 is the whole charger; any other is one outlet a
+// loadpoint names on its own.
+func (s *Server) setLimitOn(ctx context.Context, id string, connector int, amps float64, numberPhases *int) error {
 	if amps < 0 {
 		amps = 0
 	}
@@ -234,7 +269,11 @@ func (s *Server) setLimit(ctx context.Context, id string, amps float64, numberPh
 	if err != nil {
 		return err
 	}
-	r, err := s.attemptLimit(ctx, id, alias, amps, numberPhases, allConnectors)
+	target := chargerProfile(allConnectors)
+	if connector > 0 {
+		target = outletProfile(connector)
+	}
+	r, err := s.attemptLimit(ctx, id, alias, amps, numberPhases, target)
 	if err != nil {
 		return err
 	}
@@ -244,11 +283,12 @@ func (s *Server) setLimit(ctx context.Context, id string, amps float64, numberPh
 	// profile is applied to every connector — but a charger that disagrees
 	// otherwise accepts no limit at all, which is a charger FTW meters and
 	// cannot steer. Retrying on the first connector costs one message and
-	// covers the single-socket units this matters for.
-	if r.answered && !r.accepted {
+	// covers the single-socket units this matters for. An outlet's own
+	// profile already names its connector, so it has nothing to retry on.
+	if connector == 0 && r.answered && !r.accepted {
 		slog.Info("ocpp: charger refused a charge-point-wide profile, retrying on connector 1",
 			"charger", id, "status", r.status)
-		retry, retryErr := s.attemptLimit(ctx, id, alias, amps, numberPhases, firstConnector)
+		retry, retryErr := s.attemptLimit(ctx, id, alias, amps, numberPhases, chargerProfile(firstConnector))
 		if retryErr != nil {
 			return retryErr
 		}
@@ -270,14 +310,14 @@ func (s *Server) setLimit(ctx context.Context, id string, amps float64, numberPh
 	// instead of where it left off.
 	_, err = boundCall(s.sockets, alias, func(id string) (bool, error) {
 		if amps > 0 {
-			s.handler.SetLastAmps(id, amps)
+			s.handler.setLastAmps(id, connector, amps)
 		}
 		return true, nil
 	})
 	if err != nil {
 		return err
 	}
-	slog.Info("ocpp: charging limit applied", "charger", id, "amps", amps)
+	slog.Info("ocpp: charging limit applied", "charger", id, "connector", connector, "amps", amps)
 	return nil
 }
 
@@ -286,7 +326,7 @@ func (s *Server) setLimit(ctx context.Context, id string, amps float64, numberPh
 // The returned profileResult carries the charger's verdict, including a
 // refusal; the error is reserved for the cases where no verdict exists —
 // transport failure, cancellation, silence.
-func (s *Server) attemptLimit(ctx context.Context, id, alias string, amps float64, numberPhases *int, connectorID int) (profileResult, error) {
+func (s *Server) attemptLimit(ctx context.Context, id, alias string, amps float64, numberPhases *int, target profileTarget) (profileResult, error) {
 	timeout := time.NewTimer(commandTimeout)
 	defer timeout.Stop()
 
@@ -331,9 +371,9 @@ func (s *Server) attemptLimit(ctx context.Context, id, alias string, amps float6
 	go func() {
 		var err error
 		if version == Version201 {
-			err = s.sendProfileV201(alias, amps, numberPhases, connectorID, answer)
+			err = s.sendProfileV201(alias, amps, numberPhases, target, answer)
 		} else {
-			err = s.sendProfileV16(alias, amps, numberPhases, connectorID, answer)
+			err = s.sendProfileV16(alias, amps, numberPhases, target, answer)
 		}
 		if err != nil {
 			// Not queued, so no answer will come.
@@ -385,15 +425,15 @@ type profileResult struct {
 }
 
 // sendProfileV16 issues the limit as an OCPP 1.6 TxDefaultProfile.
-func (s *Server) sendProfileV16(id string, amps float64, numberPhases *int, connectorID int, answer func(profileResult)) error {
+func (s *Server) sendProfileV16(id string, amps float64, numberPhases *int, target profileTarget, answer func(profileResult)) error {
 	period := types.NewChargingSchedulePeriod(scheduleStartS, amps)
 	// Declared only when the loadpoint pinned single-phase charging. Left
 	// unset otherwise so a charger that can switch phases keeps deciding.
 	period.NumberPhases = numberPhases
 	schedule := types.NewChargingSchedule(types.ChargingRateUnitAmperes, period)
 	profile := types.NewChargingProfile(
-		ftwProfileID,
-		ftwStackLevel,
+		target.profileID,
+		target.stackLevel,
 		types.ChargingProfilePurposeTxDefaultProfile,
 		profileKind16,
 		schedule,
@@ -407,7 +447,7 @@ func (s *Server) sendProfileV16(id string, amps float64, numberPhases *int, conn
 			r.accepted = conf.Status == smartcharging.ChargingProfileStatusAccepted
 		}
 		answer(r)
-	}, connectorID, profile)
+	}, target.connector, profile)
 }
 
 // sendProfileV201 issues the same limit as an OCPP 2.0.1 TxDefaultProfile.
@@ -415,17 +455,17 @@ func (s *Server) sendProfileV16(id string, amps float64, numberPhases *int, conn
 // 2.0.1 carries a list of schedules rather than one, and each schedule needs
 // its own id; a single-entry list with a stable id keeps the meaning identical
 // to the 1.6 request.
-func (s *Server) sendProfileV201(id string, amps float64, numberPhases *int, evseID int, answer func(profileResult)) error {
+func (s *Server) sendProfileV201(id string, amps float64, numberPhases *int, target profileTarget, answer func(profileResult)) error {
 	if s.csms == nil {
 		return fmt.Errorf("ocpp: %s speaks %s but no %s listener is configured", id, Version201, Version201)
 	}
 
 	period := types201.NewChargingSchedulePeriod(scheduleStartS, amps)
 	period.NumberPhases = numberPhases
-	schedule := types201.NewChargingSchedule(ftwScheduleID, types201.ChargingRateUnitAmperes, period)
+	schedule := types201.NewChargingSchedule(target.scheduleID, types201.ChargingRateUnitAmperes, period)
 	profile := types201.NewChargingProfile(
-		ftwProfileID,
-		ftwStackLevel,
+		target.profileID,
+		target.stackLevel,
 		types201.ChargingProfilePurposeTxDefaultProfile,
 		profileKind201,
 		[]types201.ChargingSchedule{*schedule},
@@ -439,7 +479,7 @@ func (s *Server) sendProfileV201(id string, amps float64, numberPhases *int, evs
 			r.accepted = conf.Status == smartcharging201.ChargingProfileStatusAccepted
 		}
 		answer(r)
-	}, evseID, profile)
+	}, target.connector, profile)
 }
 
 // DefaultMode is what a charger is left in when FTW stops steering it, and
@@ -458,34 +498,56 @@ func (s *Server) DefaultMode(_ context.Context, id string) error {
 //
 // This is deliberately not the same as having a vehicle plugged in. A default
 // charging profile is exactly the thing you set on an idle charger, so control
-// gates on the session being live, not on the connector being occupied.
-func (h *Handler) IsOnline(id string) bool {
+// gates on the session being live, not on the connector being occupied. An
+// outlet address is online when its charger is.
+func (h *Handler) IsOnline(name string) bool {
 	if h == nil {
 		return false
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	id, _ := h.resolveLocked(name)
 	s, ok := h.chargers[id]
 	return ok && s.online
 }
 
-// LastAmps returns the last limit granted to a charger, or fallback if none
-// has been set yet.
-func (h *Handler) LastAmps(id string, fallback float64) float64 {
+// resolve maps a loadpoint name to its charger and connector; see
+// resolveLocked.
+func (h *Handler) resolve(name string) (string, int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.resolveLocked(name)
+}
+
+// LastAmps returns the last limit granted to a charger or one of its outlets,
+// or fallback if none has been set yet.
+func (h *Handler) LastAmps(name string, fallback float64) float64 {
 	if h == nil {
 		return fallback
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	id, n := h.resolveLocked(name)
 	s, ok := h.chargers[id]
-	if !ok || s.lastAmps <= 0 {
+	if !ok {
 		return fallback
 	}
-	return s.lastAmps
+	amps := s.lastAmps
+	if n > 0 {
+		amps = 0
+		if o := s.outlets[n]; o != nil {
+			amps = o.lastAmps
+		}
+	}
+	if amps <= 0 {
+		return fallback
+	}
+	return amps
 }
 
-// SetLastAmps records an accepted limit so a later resume can restore it.
-func (h *Handler) SetLastAmps(id string, amps float64) {
+// setLastAmps records an accepted limit so a later resume can restore it.
+// Connector 0 is the charger-wide limit.
+func (h *Handler) setLastAmps(id string, connector int, amps float64) {
 	if h == nil {
 		return
 	}
@@ -493,6 +555,10 @@ func (h *Handler) SetLastAmps(id string, amps float64) {
 	defer h.mu.Unlock()
 	s, ok := h.chargers[id]
 	if !ok {
+		return
+	}
+	if connector > 0 {
+		s.outletLocked(connector).lastAmps = amps
 		return
 	}
 	s.lastAmps = amps

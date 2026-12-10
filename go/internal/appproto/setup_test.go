@@ -96,3 +96,44 @@ func TestRevocationReachesTheSetupSaveGuard(t *testing.T) {
 		t.Fatal("revoked setup returned an answer")
 	}
 }
+
+// Every core_fix call leaves its own audit row that names the action and
+// the fix, refused or not. A revert names the fix that ran.
+func TestCoreFixCallsAreAuditedByActionAndTag(t *testing.T) {
+	r := newAgentRig(t)
+	r.box.identity.Build = "v0.131.0-fix.a1b2c3d4"
+	row, _ := r.grant(apiauth.RoleAgent, []string{protocol.ScopeSetupWrite}, nil, protocol.Caps{}, time.Hour, protocol.Principal{Client: "ChatGPT"})
+	h, rec := r.agentSession(row)
+	t.Cleanup(h.Close)
+	status := http.StatusOK
+	h.cfg.API = &setupTestGateway{call: func(w http.ResponseWriter, _ *http.Request, _ string, _ protocol.SetupCall, _ func() error) {
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(`{}`))
+	}}
+	for i, c := range []struct {
+		raw    string
+		status int
+		want   string
+		result string
+	}{
+		{`{"action":"trial","tag":"v0.131.0-fix.a1b2c3d4","confirmed":true}`, http.StatusOK, "core_fix trial v0.131.0-fix.a1b2c3d4", "ok"},
+		{`{"action":"keep","tag":"v0.131.0-fix.a1b2c3d4","confirmed":true}`, http.StatusConflict, "core_fix keep v0.131.0-fix.a1b2c3d4", "refused"},
+		{`{"action":"revert","confirmed":true}`, http.StatusOK, "core_fix revert v0.131.0-fix.a1b2c3d4", "ok"},
+		{`{"action":"status","tag":"v0.131.0-fix.a1b2c3d4"}`, http.StatusOK, "core_fix status", "ok"},
+		{`{"action":"trial","tag":"<script>"}`, http.StatusBadRequest, "core_fix trial", "refused"},
+		{`{"action":"drop"}`, http.StatusBadRequest, "core_fix", "refused"},
+	} {
+		status = c.status
+		before := len(r.audit.find(protocol.MsgSetupEdit))
+		deliver(t, h, protocol.MsgSetupEdit, ptrU32(uint32(i+1)), protocol.SetupCall{CoreFix: []byte(c.raw)})
+		waitFor(t, rec, MsgAPIEnd)
+		rows := r.audit.find(protocol.MsgSetupEdit)
+		if len(rows) != before+1 {
+			t.Fatalf("%s: %d rows, want %d", c.raw, len(rows), before+1)
+		}
+		if got := rows[len(rows)-1]; got.Target != c.want || got.Result != c.result || got.Principal != "ChatGPT" {
+			t.Fatalf("%s: row %+v", c.raw, got)
+		}
+		rec.reset()
+	}
+}

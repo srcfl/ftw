@@ -95,7 +95,6 @@
     shell.appendChild(host);
 
     var footer = el("div", "drv-editor-foot");
-    footer.hidden = body.reviewOnly === true;
     var problems = el("div", "drv-editor-problems");
     footer.appendChild(problems);
     shell.appendChild(footer);
@@ -150,7 +149,6 @@
       host.textContent = "";
       editor = ace.edit(host);
       editor.setTheme("ace/theme/tomorrow_night");
-      if (body.reviewOnly) editor.session.setUseWorker(false);
       editor.session.setMode("ace/mode/lua");
       editor.session.setValue(body.lua || "", -1);
       editor.setOptions({
@@ -165,11 +163,6 @@
       });
       editor.focus();
 
-      if (body.reviewOnly) {
-        editor.setReadOnly(true);
-        return;
-      }
-
       wireLinting(editor, actions, problems);
       resumeDraft();
     }).catch(function (err) {
@@ -181,7 +174,7 @@
     }
 
     run.addEventListener("click", function () {
-      if (!editor || body.reviewOnly) return;
+      if (!editor) return;
       run.disabled = true;
       status.textContent = "Checking…";
       // The server's parser is the one that decides whether the driver
@@ -204,7 +197,6 @@
     });
 
     suggest.addEventListener("click", function () {
-      if (body.reviewOnly) return;
       actions.suggest(currentSource(), function (message) {
         status.textContent = message;
       });

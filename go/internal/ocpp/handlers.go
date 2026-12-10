@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"log/slog"
 	"math"
+	"slices"
+	"sort"
 	"strconv"
 	"sync"
 	"time"
@@ -24,14 +26,17 @@ type Handler struct {
 
 	mu       sync.Mutex
 	chargers map[string]*chargerState
-	// approved is the set of charger ids named by a loadpoint in config. A
-	// charger outside it is "pending": it may connect and is visible in
-	// Snapshot, but nothing it reports enters telemetry — no DerEV reading,
-	// no driver health, no metrics — so it cannot influence dispatch. See
-	// SetApprovedIDs.
+	// approved is the set of names config adopts: charger ids, and outlet
+	// addresses "<id>:<n>" a loadpoint names. A charger none of them names is
+	// "pending": it may connect and is visible in Snapshot, but nothing it
+	// reports enters telemetry — no DerEV reading, no driver health, no
+	// metrics — so it cannot influence dispatch. See SetApprovedIDs.
 	approved map[string]bool
+	// split holds, per charger, the connectors adopted on their own by an
+	// address. A charger with none is one loadpoint, as before.
+	split map[string]map[int]bool
 
-	// managed is the approved chargers a loadpoint names, which FTW orders.
+	// managed is the approved names a loadpoint names, which FTW orders.
 	// bootLimit, set by the Server, holds each at 0 A from its boot until
 	// FTW's first order, once the connector statuses after the boot have
 	// been quiet for bootLimitSettle. See boot_limit.go.
@@ -44,14 +49,15 @@ type Handler struct {
 	// vehicleIdentified, when set, fires once per new vehicle identity seen
 	// on an APPROVED charger's transaction — main.go uses it to apply the
 	// matching vehicle profile (capacity, charging policy) to the loadpoint.
-	// Pending chargers never fire it: quarantine means no influence.
-	vehicleIdentified func(chargerID, vehicleID, source string)
+	// The name is the one the loadpoint uses: the outlet address on a split
+	// charger. Pending chargers never fire it: quarantine means no influence.
+	vehicleIdentified func(name, vehicleID, source string)
 
 	// chargingNeeds, when set, fires on every NotifyEVChargingNeeds an
 	// APPROVED charger reports — main.go uses it to size the session on
 	// what the car asked for (see charging_needs.go). Pending chargers
 	// never fire it, for the same reason they never fire the one above.
-	chargingNeeds func(chargerID string, needs ChargingNeeds)
+	chargingNeeds func(name string, needs ChargingNeeds)
 
 	// identityReported, when set, fires when an APPROVED charger says what
 	// it is (BootNotification) — main.go writes its row in the device
@@ -78,39 +84,30 @@ type Handler struct {
 
 // chargerState is what we accumulate from successive OCPP messages for one
 // charge point. Survives the OCPP library's stateless handler invocations.
+// What belongs to one outlet — a car, a transaction, a meter — lives in
+// outlets; see connectors.go.
 type chargerState struct {
 	// online is whether the charger currently holds a WebSocket session.
-	// Distinct from connected below, which tracks whether a connector has a
-	// vehicle on it. A charger can be online with nothing plugged in, and
-	// still needs to accept a default charging profile in that state.
-	online              bool
-	connected           bool
-	charging            bool
-	transactionID       int
-	sessionStartMeterWh float64
-	sessionMeterWh      float64
-	lastPowerW          float64
-	forecastPower       telemetry.ForecastPowerSample
-	// meterAtMS is the newest meter sample time accepted. A heartbeat moves
-	// forecastPower's time to Core's clock; this gate stays on the meter's.
-	meterAtMS int64
-	// available: the connector reported Available on this socket. With no
-	// vehicle no current flows, so its power is a known 0 W. OCPP reports a
-	// status change when it happens, so any later message from the charger
-	// confirms the reading. State is per charger, not per connector: on a
-	// two-connector charger an Available on one claims 0 W for both.
-	available        bool
+	// Distinct from an outlet's connected, which tracks whether a vehicle is
+	// on it. A charger can be online with nothing plugged in, and still
+	// needs to accept a default charging profile in that state.
+	online           bool
 	powerConnectedAt time.Time
-	// lastAmps is the most recent per-phase limit this charger accepted.
-	// A resume with no rate of its own restores it.
+	// outlets holds each connector's state by connectorId (1.6) or evseId
+	// (2.0.1). Connector 0 is the charge point itself and holds only a meter
+	// a charger with more than one outlet reports there.
+	outlets map[int]*outletState
+	// remainderPublished: a split charger last published a reading under
+	// its plain id for the outlets no loadpoint names. The next one goes out
+	// even at 0 W, so the earlier value does not linger.
+	remainderPublished bool
+	// lastAmps is the most recent charge-point-wide per-phase limit this
+	// charger accepted. A resume with no rate of its own restores it.
 	lastAmps float64
 	// version is the OCPP dialect this charger connected with, which decides
 	// how commands are encoded on the way back.
 	version Version
-	// transactionRef is the 2.0.1 transaction id, which is a string rather
-	// than the int transactionID above. Empty on the 1.6 path.
-	transactionRef string
-	// stoppedTxID is the last transaction this charger stopped. A late meter
+	// stoppedTxID is the last stop that matched no outlet. A late meter
 	// value for it must not take it up again.
 	stoppedTxID int
 	// vendor and model come from BootNotification and exist so the UI can
@@ -124,7 +121,6 @@ type chargerState struct {
 	firmware string
 	// identityCurrent is set only by BootNotification on this connection.
 	connectionGeneration  uint64 // process-local socket epoch; never a physical session ID
-	connectedKnown        bool   // physical status received on the current socket
 	identityCurrent       bool
 	identityProbeTimer    *time.Timer
 	identityProbeEpoch    uint64
@@ -135,11 +131,12 @@ type chargerState struct {
 	// the latest settle timer. See boot_limit.go.
 	bootLimitPending bool
 	bootLimitEpoch   uint64
-	// vehicleID is the identity presented when the current/last transaction
-	// started: the RFID idTag on 1.6, or a 2.0.1 idToken — where the token
-	// type MacAddress (autocharge) or eMAID (ISO 15118) names the actual
-	// vehicle rather than a card. vehicleIDSource records which kind it was.
-	// Kept after the session ends so the UI can show what was last seen.
+	// vehicleID is the identity presented when the last transaction on any
+	// outlet started: the RFID idTag on 1.6, or a 2.0.1 idToken — where the
+	// token type MacAddress (autocharge) or eMAID (ISO 15118) names the
+	// actual vehicle rather than a card. vehicleIDSource records which kind
+	// it was. Kept after the session ends so the UI can show what was last
+	// seen. Each outlet keeps its own as well.
 	vehicleID       string
 	vehicleIDSource string
 	// featureProfiles is the raw capability answer from the probe in
@@ -164,6 +161,7 @@ func NewHandler(tel *telemetry.Store, heartbeatIntervalS int) *Handler {
 		heartbeatIntervalS:  heartbeatIntervalS,
 		chargers:            map[string]*chargerState{},
 		approved:            map[string]bool{},
+		split:               map[string]map[int]bool{},
 		probing:             map[string]bool{},
 		identityProbeTiming: defaultIdentityProbeTiming,
 		nextTxID:            firstTxID(time.Now()),
@@ -182,69 +180,168 @@ func firstTxID(now time.Time) int {
 	return max(1, int(now.Sub(txIDEpoch)/time.Second))
 }
 
-// SetApprovedIDs declares which charger ids are part of the site — the ids
-// loadpoints name in config. Everything else that connects is quarantined as
-// pending: accepted at the protocol level so the operator can see it in the
-// UI and adopt it, but kept out of telemetry so an unknown-but-authenticated
-// device cannot fabricate EV load and steer dispatch (the DerEV sum
-// suppresses home-battery discharge). Replaces the previous set.
+// SetApprovedIDs declares which names are part of the site — the charger ids
+// and outlet addresses loadpoints name in config. Everything else that
+// connects is quarantined as pending: accepted at the protocol level so the
+// operator can see it in the UI and adopt it, but kept out of telemetry so an
+// unknown-but-authenticated device cannot fabricate EV load and steer
+// dispatch (the DerEV sum suppresses home-battery discharge). Replaces the
+// previous set.
 //
 // Loadpoints hot-reload, so this is called again on every config apply:
-// adoption takes effect on the next message from the charger, and a charger
-// whose loadpoint was removed goes back to pending — with a zero reading
-// pushed first, for the same reason OnDisconnect pushes one: its last
-// non-zero power must not linger in the DerEV sum it is no longer part of.
+// adoption takes effect on the next message from the charger, and a name
+// that is no longer published — a removed loadpoint, or a charger that was
+// split into outlets — gets a zero reading first, for the same reason
+// OnDisconnect pushes one: its last non-zero power must not linger in the
+// DerEV sum it is no longer part of.
 func (h *Handler) SetApprovedIDs(ids []string) {
 	m := make(map[string]bool, len(ids))
+	split := map[string]map[int]bool{}
 	for _, id := range ids {
-		if id != "" {
-			m[id] = true
+		if id == "" {
+			continue
+		}
+		m[id] = true
+		if charger, n, ok := parseConnectorAddress(id); ok {
+			if split[charger] == nil {
+				split[charger] = map[int]bool{}
+			}
+			split[charger][n] = true
 		}
 	}
 	h.mu.Lock()
-	var revoked []string
-	for id, charger := range h.chargers {
-		if h.approved[id] && !m[id] {
-			revoked = append(revoked, id)
-			h.cancelIdentityProbeLocked(charger)
+	before := map[string]bool{}
+	namesBefore := map[string][]string{}
+	wasAdopted := map[string]bool{}
+	for id := range h.chargers {
+		namesBefore[id] = h.namesLocked(id)
+		for _, name := range namesBefore[id] {
+			before[name] = true
 		}
+		wasAdopted[id] = h.adoptedLocked(id)
+	}
+	for name := range h.approved {
+		before[name] = true
 	}
 	h.approved = m
+	h.split = split
+	after := map[string]bool{}
+	// Only an online charger that stays adopted under other names — split
+	// into outlets or joined back — publishes again now. Republishing an
+	// unchanged charger would stamp its last reading fresh; a newly adopted
+	// one joins at its next message, as before.
+	var refresh []string
 	for id, charger := range h.chargers {
+		if wasAdopted[id] && !h.adoptedLocked(id) {
+			h.cancelIdentityProbeLocked(charger)
+		}
 		h.scheduleIdentityProbeLocked(id, charger)
+		names := h.namesLocked(id)
+		for _, name := range names {
+			after[name] = true
+		}
+		if wasAdopted[id] && charger.online && len(names) > 0 && !slices.Equal(names, namesBefore[id]) {
+			refresh = append(refresh, id)
+		}
 	}
+	var revoked []string
+	for name := range before {
+		if !after[name] && !m[name] {
+			revoked = append(revoked, name)
+		}
+	}
+	sort.Strings(revoked)
 	h.mu.Unlock()
-	for _, id := range revoked {
+	for _, name := range revoked {
 		blob, _ := json.Marshal(map[string]any{"type": "ev", "w": 0.0, "forecast_power": telemetry.ForecastPowerSample{Version: 1}})
-		h.tel.Update(id, telemetry.DerEV, 0, nil, blob)
+		h.tel.Update(name, telemetry.DerEV, 0, nil, blob)
 	}
 	if len(revoked) > 0 {
 		h.tel.Arrived()
 	}
+	// A charger that was split or joined publishes under its new names now,
+	// not at its next message.
+	for _, id := range refresh {
+		if s := h.existing(id); s != nil {
+			h.pushReading(id, s)
+		}
+	}
 }
 
-// IsApproved reports whether a charger id is on the site allowlist and may
-// therefore feed telemetry and accept commands. Pending connectors stay
-// visible in Snapshot but are not adopted.
-func (h *Handler) IsApproved(id string) bool {
+// IsApproved reports whether a name — a charger id or an outlet address — is
+// on the site allowlist and may therefore feed telemetry and accept commands.
+// Pending connectors stay visible in Snapshot but are not adopted.
+func (h *Handler) IsApproved(name string) bool {
 	if h == nil {
 		return false
 	}
-	return h.isApproved(id)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.approved[name]
 }
 
-// isApproved reports whether a charger id is named by a charger entry
-// (loadpoint) and therefore allowed to feed the site model.
+// isApproved reports whether a charger is adopted, as a whole or through any
+// of its outlets, and therefore allowed to feed the site model.
 func (h *Handler) isApproved(id string) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.approved[id]
+	return h.adoptedLocked(id)
+}
+
+// adoptedLocked: a charger is part of the site when config names it or one of
+// its outlets. The caller holds h.mu.
+func (h *Handler) adoptedLocked(id string) bool {
+	return h.approved[id] || len(h.split[id]) > 0
+}
+
+// namesLocked is every telemetry name a charger publishes under: its plain
+// id, or on a split charger each named outlet plus the plain id while it
+// carries the outlets no loadpoint names. Empty for a pending charger. The
+// caller holds h.mu.
+func (h *Handler) namesLocked(id string) []string {
+	split := h.split[id]
+	if len(split) == 0 {
+		if h.approved[id] {
+			return []string{id}
+		}
+		return nil
+	}
+	out := make([]string, 0, len(split)+1)
+	for _, n := range sortedConnectors(split) {
+		out = append(out, ConnectorAddress(id, n))
+	}
+	if s := h.chargers[id]; h.approved[id] || (s != nil && s.remainderPublished) {
+		out = append(out, id)
+	}
+	return out
+}
+
+// outletNameLocked is the telemetry name outlet n of charger id reports
+// under, or "" for a pending charger. The caller holds h.mu.
+func (h *Handler) outletNameLocked(id string, n int) string {
+	split := h.split[id]
+	if split[n] {
+		return ConnectorAddress(id, n)
+	}
+	if len(split) > 0 || h.approved[id] {
+		return id
+	}
+	return ""
+}
+
+func sortedConnectors(set map[int]bool) []int {
+	out := make([]int, 0, len(set))
+	for n := range set {
+		out = append(out, n)
+	}
+	sort.Ints(out)
+	return out
 }
 
 // The tel* wrappers are the quarantine choke points: every telemetry write
 // for a charger goes through one of them, so a pending charger is dropped
 // here once rather than gated at each call site.
-// telSuccess records a message from the charger. While the connector is
+// telSuccess records a message from the charger. While an outlet is
 // Available, any message also confirms its 0 W.
 func (h *Handler) telSuccess(id string) {
 	h.telHealth(id)
@@ -254,27 +351,48 @@ func (h *Handler) telSuccess(id string) {
 // telHealth records a message without confirming the connector status: a
 // new socket or a boot says nothing about it until the charger reports.
 func (h *Handler) telHealth(id string) {
-	if h.isApproved(id) {
-		h.tel.RecordDriverSuccess(id)
+	h.mu.Lock()
+	names := h.namesLocked(id)
+	h.mu.Unlock()
+	for _, name := range names {
+		h.tel.RecordDriverSuccess(name)
 	}
 }
 
 func (h *Handler) telError(id, msg string) {
-	if h.isApproved(id) {
-		h.tel.RecordDriverError(id, msg)
+	h.mu.Lock()
+	names := h.namesLocked(id)
+	h.mu.Unlock()
+	for _, name := range names {
+		h.tel.RecordDriverError(name, msg)
 	}
 }
 
-func (h *Handler) telMetric(id, name string, v float64, unit string) {
-	if h.isApproved(id) {
-		h.tel.EmitMetric(id, name, v, unit, "", "")
+// telOutletError records an error that belongs to one outlet.
+func (h *Handler) telOutletError(id string, n int, msg string) {
+	h.mu.Lock()
+	name := h.outletNameLocked(id, n)
+	h.mu.Unlock()
+	if name != "" {
+		h.tel.RecordDriverError(name, msg)
+	}
+}
+
+// telOutletMetric records a metric that belongs to one outlet.
+func (h *Handler) telOutletMetric(id string, n int, metric string, v float64, unit string) {
+	h.mu.Lock()
+	name := h.outletNameLocked(id, n)
+	h.mu.Unlock()
+	if name != "" {
+		h.tel.EmitMetric(name, metric, v, unit, "", "")
 	}
 }
 
 // SetVehicleIdentified registers the callback fired when a transaction on an
 // approved charger presents a new vehicle identity (RFID idTag on 1.6, any
-// idToken on 2.0.1). Fired outside the handler lock.
-func (h *Handler) SetVehicleIdentified(fn func(chargerID, vehicleID, source string)) {
+// idToken on 2.0.1). Fired outside the handler lock, with the name the
+// outlet's loadpoint uses.
+func (h *Handler) SetVehicleIdentified(fn func(name, vehicleID, source string)) {
 	h.mu.Lock()
 	h.vehicleIdentified = fn
 	h.mu.Unlock()
@@ -323,26 +441,29 @@ func (h *Handler) probeFinished(id string) {
 	h.mu.Unlock()
 }
 
-// noteVehicleID records the identity a transaction presented and fires the
-// vehicleIdentified callback when it is new for this charger, and at the
-// start of every transaction: the same card on the next plug-in names the
-// car of that plug-in (docs/cars.md). Quarantine applies: a pending
-// charger's identity is stored (the UI shows it so the operator can build a
-// profile from it) but never fires the callback.
-func (h *Handler) noteVehicleID(id, vehicleID, source string, started bool) {
+// noteVehicleID records the identity a transaction on outlet n presented and
+// fires the vehicleIdentified callback when it is new for that outlet, and at
+// the start of every transaction: the same card on the next plug-in names the
+// car of that plug-in (docs/cars.md). Quarantine applies: a pending charger's
+// identity is stored (the UI shows it so the operator can build a profile
+// from it) but never fires the callback.
+func (h *Handler) noteVehicleID(id string, n int, vehicleID, source string, started bool) {
 	if vehicleID == "" {
 		return
 	}
 	h.mu.Lock()
 	s := h.chargersLocked(id)
-	changed := s.vehicleID != vehicleID
+	o := s.outletLocked(n)
+	changed := o.vehicleID != vehicleID
+	o.vehicleID = vehicleID
+	o.vehicleIDSource = source
 	s.vehicleID = vehicleID
 	s.vehicleIDSource = source
 	fn := h.vehicleIdentified
-	approved := h.approved[id]
+	name := h.outletNameLocked(id, n)
 	h.mu.Unlock()
-	if (changed || started) && approved && fn != nil {
-		h.callback(id, func() { fn(id, vehicleID, source) })
+	if (changed || started) && name != "" && fn != nil {
+		h.callback(id, func() { fn(name, vehicleID, source) })
 	}
 }
 
@@ -350,12 +471,14 @@ func (h *Handler) noteVehicleID(id, vehicleID, source string, started bool) {
 func (h *Handler) state(id string) *chargerState {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	s, ok := h.chargers[id]
-	if !ok {
-		s = &chargerState{transactionID: -1}
-		h.chargers[id] = s
-	}
-	return s
+	return h.chargersLocked(id)
+}
+
+// existing returns the charger's state, or nil when it was never seen.
+func (h *Handler) existing(id string) *chargerState {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.chargers[id]
 }
 
 // Snapshot returns a copy of all charger states for /api/status etc.
@@ -364,20 +487,21 @@ func (h *Handler) Snapshot() map[string]ChargerView {
 	defer h.mu.Unlock()
 	out := make(map[string]ChargerView, len(h.chargers))
 	for id, s := range h.chargers {
+		agg := s.aggregate()
 		v := ChargerView{
 			Online:          s.online,
-			Connected:       s.connected,
-			Charging:        s.charging,
-			PowerW:          s.lastPowerW,
-			SessionWh:       s.sessionMeterWh,
-			TxID:            s.transactionID,
+			Connected:       agg.connected,
+			Charging:        agg.charging,
+			PowerW:          agg.lastPowerW,
+			SessionWh:       agg.sessionMeterWh,
+			TxID:            agg.transactionID,
 			Version:         string(s.version),
 			LastAmps:        s.lastAmps,
 			Vendor:          s.vendor,
 			Model:           s.model,
 			Serial:          s.serial,
 			Firmware:        s.firmware,
-			Pending:         !h.approved[id],
+			Pending:         !h.adoptedLocked(id),
 			VehicleID:       s.vehicleID,
 			VehicleIDSource: s.vehicleIDSource,
 			FeatureProfiles: s.featureProfiles,
@@ -390,14 +514,31 @@ func (h *Handler) Snapshot() map[string]ChargerView {
 			n := *s.needs
 			v.ChargingNeeds = &n
 		}
+		for _, n := range s.outletNumbers() {
+			o := s.outlets[n]
+			v.Connectors = append(v.Connectors, ConnectorView{
+				Connector:       n,
+				Address:         ConnectorAddress(id, n),
+				Connected:       o.connected,
+				Charging:        o.charging,
+				PowerW:          o.lastPowerW,
+				SessionWh:       o.sessionMeterWh,
+				TxID:            o.transactionID,
+				LastAmps:        o.lastAmps,
+				VehicleID:       o.vehicleID,
+				VehicleIDSource: o.vehicleIDSource,
+				Adopted:         h.split[id][n],
+			})
+		}
 		out[id] = v
 	}
 	return out
 }
 
-// ChargerView is the public snapshot of a charger's state.
+// ChargerView is the public snapshot of a charger's state. The top-level
+// readings are the whole charger: the sum of its outlets.
 type ChargerView struct {
-	// Online is the WebSocket session; Connected is a vehicle on the
+	// Online is the WebSocket session; Connected is a vehicle on any
 	// connector. A charger is usually online long before it is connected.
 	Online    bool    `json:"online"`
 	Connected bool    `json:"connected"`
@@ -407,8 +548,9 @@ type ChargerView struct {
 	TxID      int     `json:"tx_id"`
 	// Version is the OCPP dialect ("1.6" or "2.0.1"); empty until known.
 	Version string `json:"version,omitempty"`
-	// LastAmps is the last non-zero per-phase limit the charger accepted —
-	// what a resume would restore, not necessarily what is flowing now.
+	// LastAmps is the last non-zero charge-point-wide per-phase limit the
+	// charger accepted — what a resume would restore, not necessarily what
+	// is flowing now.
 	LastAmps float64 `json:"last_amps,omitempty"`
 	Vendor   string  `json:"vendor,omitempty"`
 	Model    string  `json:"model,omitempty"`
@@ -417,9 +559,10 @@ type ChargerView struct {
 	// reports none — plenty do not.
 	Serial   string `json:"serial,omitempty"`
 	Firmware string `json:"firmware,omitempty"`
-	// Pending is set when no charger entry (loadpoint) names this id. A
-	// pending charger is visible here but quarantined from the site: its
-	// telemetry is withheld from dispatch until an operator adopts it.
+	// Pending is set when no charger entry (loadpoint) names this id or
+	// one of its outlets. A pending charger is visible here but quarantined
+	// from the site: its telemetry is withheld from dispatch until an
+	// operator adopts it.
 	Pending bool `json:"pending,omitempty"`
 	// VehicleID is the identity the current/last transaction presented —
 	// an RFID idTag on 1.6 (names the card), a MacAddress/eMAID idToken on
@@ -436,6 +579,8 @@ type ChargerView struct {
 	// said (2.0.1 NotifyEVChargingNeeds). Absent on 1.6, which has no such
 	// message, and on any session the EV did not negotiate.
 	ChargingNeeds *ChargingNeeds `json:"charging_needs,omitempty"`
+	// Connectors is each outlet the charger has reported, in order.
+	Connectors []ConnectorView `json:"connectors,omitempty"`
 }
 
 // OnConnect / OnDisconnect are wired by the Server to the OCPP library's
@@ -452,9 +597,11 @@ func (h *Handler) OnConnect(id string) {
 	s.online = true
 	s.powerConnectedAt = time.Now().Truncate(time.Second)
 	s.connectionGeneration++
-	s.connectedKnown = false
-	s.charging = false
-	s.clearMeasuredPower()
+	for _, o := range s.outlets {
+		o.connectedKnown = false
+		o.charging = false
+		o.clearMeasuredPower()
+	}
 	s.identityCurrent = false
 	s.bootLimitPending = false
 	s.featureProfiles = ""
@@ -480,9 +627,11 @@ func (h *Handler) OnDisconnect(id string) {
 	s.identityCurrent = false
 	s.bootLimitPending = false
 	h.cancelIdentityProbeLocked(s)
-	s.connectedKnown = false
-	s.charging = false
-	s.clearMeasuredPower()
+	for _, o := range s.outlets {
+		o.connectedKnown = false
+		o.charging = false
+		o.clearMeasuredPower()
+	}
 	h.mu.Unlock()
 	// Push a zero so the dispatch clamp releases — otherwise the last known
 	// non-zero w would survive until staleness kicks in.
@@ -531,12 +680,18 @@ func (h *Handler) OnHeartbeat(id string, _ *core.HeartbeatRequest) (*core.Heartb
 	return core.NewHeartbeatConfirmation(types.NewDateTime(time.Now())), nil
 }
 
-// confirmAvailable publishes the 0 W of an Available connector again at the
+// confirmAvailable publishes the 0 W of each Available outlet again at the
 // time of a message from the charger. telSuccess calls it for both dialects.
 func (h *Handler) confirmAvailable(id string) {
 	s := h.state(id)
 	h.mu.Lock()
-	confirmed := s.confirmAvailablePower(time.Now())
+	now := time.Now()
+	confirmed := false
+	for _, n := range s.outletNumbers() {
+		if s.outlets[n].confirmAvailablePower(now, s.online) {
+			confirmed = true
+		}
+	}
 	h.mu.Unlock()
 	if confirmed {
 		h.pushReading(id, s)
@@ -560,6 +715,33 @@ func (h *Handler) OnDataTransfer(id string, req *core.DataTransferRequest) (*cor
 	return core.NewDataTransferConfirmation(core.DataTransferStatusUnknownVendorId), nil
 }
 
+// statusTargetsLocked picks the outlets a status for connector n applies to.
+// Connector 0 is the charge point itself: Unavailable and Faulted there cover
+// every outlet; any other status there is an outlet's only on a single-socket
+// charger, where the two cannot be told apart. The caller holds h.mu.
+func (h *Handler) statusTargetsLocked(id string, s *chargerState, n int, wholeCharger bool) []int {
+	if n > 0 {
+		return []int{n}
+	}
+	if wholeCharger {
+		known := map[int]bool{}
+		for _, k := range s.outletNumbers() {
+			known[k] = true
+		}
+		for k := range h.split[id] {
+			known[k] = true
+		}
+		if len(known) == 0 {
+			known[1] = true
+		}
+		return sortedConnectors(known)
+	}
+	if k, o := h.soleOutletLocked(id, s); o != nil {
+		return []int{k}
+	}
+	return nil
+}
+
 func (h *Handler) OnStatusNotification(id string, req *core.StatusNotificationRequest) (*core.StatusNotificationConfirmation, error) {
 	// Connector 0 is the charge point itself. Its Available, sent at boot and
 	// on reconnect, says the controller is up, not that a cable is out.
@@ -570,41 +752,24 @@ func (h *Handler) OnStatusNotification(id string, req *core.StatusNotificationRe
 		return core.NewStatusNotificationConfirmation(), nil
 	}
 	s := h.state(id)
+	wholeCharger := req.Status == core.ChargePointStatusUnavailable || req.Status == core.ChargePointStatusFaulted
 	h.mu.Lock()
-	s.connectedKnown = true
-	if req.Status != core.ChargePointStatusAvailable {
-		s.leaveAvailable()
-	}
-	switch req.Status {
-	case core.ChargePointStatusAvailable:
-		s.connected = false
-		s.charging = false
-		s.holdAvailablePower(time.Now(), statusTime(req.Timestamp))
-	case core.ChargePointStatusUnavailable:
-		// Out of service, maybe broken: no evidence that nothing flows.
-		s.connected = false
-		s.charging = false
-		s.clearMeasuredPower()
-	case core.ChargePointStatusPreparing,
-		core.ChargePointStatusFinishing,
-		core.ChargePointStatusSuspendedEV,
-		core.ChargePointStatusSuspendedEVSE,
-		core.ChargePointStatusReserved:
-		s.connected = true
-		s.charging = false
-	case core.ChargePointStatusCharging:
-		s.connected = true
-		s.charging = true
-	case core.ChargePointStatusFaulted:
-		s.connected = true
-		s.charging = false
-		s.clearMeasuredPower()
+	targets := h.statusTargetsLocked(id, s, req.ConnectorId, wholeCharger)
+	now := time.Now()
+	for _, n := range targets {
+		s.outletLocked(n).applyStatus16(req.Status, now, statusTime(req.Timestamp))
 	}
 	h.mu.Unlock()
 
+	if len(targets) == 0 {
+		slog.Info("OCPP status for the whole charger not applied to an outlet",
+			"charger", id, "connector", req.ConnectorId, "status", req.Status)
+	}
 	if req.Status == core.ChargePointStatusFaulted {
-		h.telMetric(id, "ev_fault", 1, "")
-		slog.Warn("OCPP charger faulted", "charger", id, "errorCode", req.ErrorCode, "info", req.Info)
+		for _, n := range targets {
+			h.telOutletMetric(id, n, "ev_fault", 1, "")
+		}
+		slog.Warn("OCPP charger faulted", "charger", id, "connector", req.ConnectorId, "errorCode", req.ErrorCode, "info", req.Info)
 	}
 	slog.Info("OCPP status",
 		"charger", id, "connector", req.ConnectorId, "status", req.Status)
@@ -615,9 +780,63 @@ func (h *Handler) OnStatusNotification(id string, req *core.StatusNotificationRe
 	return core.NewStatusNotificationConfirmation(), nil
 }
 
+// applyStatus16 applies one 1.6 connector status. The caller holds h.mu.
+func (o *outletState) applyStatus16(status core.ChargePointStatus, now, at time.Time) {
+	o.connectedKnown = true
+	if status != core.ChargePointStatusAvailable {
+		o.leaveAvailable()
+	}
+	switch status {
+	case core.ChargePointStatusAvailable:
+		o.connected = false
+		o.charging = false
+		o.holdAvailablePower(now, at)
+	case core.ChargePointStatusUnavailable:
+		// Out of service, maybe broken: no evidence that nothing flows.
+		o.connected = false
+		o.charging = false
+		o.clearMeasuredPower()
+	case core.ChargePointStatusPreparing,
+		core.ChargePointStatusFinishing,
+		core.ChargePointStatusSuspendedEV,
+		core.ChargePointStatusSuspendedEVSE,
+		core.ChargePointStatusReserved:
+		o.connected = true
+		o.charging = false
+	case core.ChargePointStatusCharging:
+		o.connected = true
+		o.charging = true
+	case core.ChargePointStatusFaulted:
+		o.connected = true
+		o.charging = false
+		o.clearMeasuredPower()
+	}
+}
+
+// meterTargetLocked picks the outlet a meter value belongs to: the one running
+// the transaction it names, else its connector. Connector 0 is the charge
+// point total: a single-socket charger's one outlet, else kept on its own
+// (station is true then) and never attributed to an outlet. The caller holds
+// h.mu.
+func (h *Handler) meterTargetLocked(id string, s *chargerState, connector int, txID *int) (n int, o *outletState, station bool) {
+	if txID != nil {
+		if n, o := s.outletForTxLocked(*txID); o != nil {
+			return n, o, false
+		}
+	}
+	if connector > 0 {
+		return connector, s.outletLocked(connector), false
+	}
+	if n, o := h.soleOutletLocked(id, s); o != nil {
+		return n, o, false
+	}
+	return stationConnector, s.outletLocked(stationConnector), true
+}
+
 func (h *Handler) OnMeterValues(id string, req *core.MeterValuesRequest) (*core.MeterValuesConfirmation, error) {
 	s := h.state(id)
 	h.mu.Lock()
+	_, o, station := h.meterTargetLocked(id, s, req.ConnectorId, req.TransactionId)
 	received := time.Now()
 	for _, mv := range req.MeterValue {
 		measured := received
@@ -650,16 +869,16 @@ func (h *Handler) OnMeterValues(id string, req *core.MeterValuesRequest) (*core.
 				if sv.Unit == types.UnitOfMeasureKWh {
 					val *= 1000
 				}
-				if s.transactionID < 0 && sv.Phase == "" && req.TransactionId != nil {
-					h.takeUpTransactionLocked(id, s, *req.TransactionId, val)
+				if !station && o.transactionID < 0 && sv.Phase == "" && req.TransactionId != nil {
+					h.takeUpTransactionLocked(id, s, o, *req.TransactionId, val)
 				}
-				if s.transactionID >= 0 {
-					s.sessionMeterWh = val - s.sessionStartMeterWh
+				if o.transactionID >= 0 {
+					o.sessionMeterWh = val - o.sessionStartMeterWh
 				}
 			}
 		}
 		if w, ok := meterPowerW(samples); ok {
-			s.recordPower(w, measured, received)
+			o.recordPower(w, measured, received, s.powerConnectedAt)
 			s.meterCancelsBootLimitLocked(nil, w)
 		}
 	}
@@ -675,13 +894,13 @@ func (h *Handler) OnMeterValues(id string, req *core.MeterValuesRequest) (*core.
 // the charger kept it, and its meter values name it, while Core restarted.
 // The start meter reading went with the old process, so session energy
 // counts from this first reading. The caller holds h.mu.
-func (h *Handler) takeUpTransactionLocked(id string, s *chargerState, txID int, meterWh float64) {
-	if txID <= 0 || txID == s.stoppedTxID {
+func (h *Handler) takeUpTransactionLocked(id string, s *chargerState, o *outletState, txID int, meterWh float64) {
+	if txID <= 0 || s.wasStoppedLocked(txID) {
 		return
 	}
-	s.transactionID = txID
-	s.sessionStartMeterWh = meterWh
-	s.sessionMeterWh = 0
+	o.transactionID = txID
+	o.sessionStartMeterWh = meterWh
+	o.sessionMeterWh = 0
 	h.nextTxID = max(h.nextTxID, txID+1)
 	slog.Info("OCPP running transaction taken up", "charger", id, "txid", txID, "meter_wh", meterWh)
 }
@@ -691,20 +910,30 @@ func (h *Handler) OnStartTransaction(id string, req *core.StartTransactionReques
 	txID := h.nextTxID
 	h.nextTxID++
 	s := h.chargersLocked(id)
-	s.transactionID = txID
-	s.sessionStartMeterWh = float64(req.MeterStart)
-	s.sessionMeterWh = 0
-	s.connected = true
-	s.connectedKnown = true
-	s.leaveAvailable()
-	s.charging = true
+	n := req.ConnectorId
+	if n <= 0 {
+		// A transaction runs on an outlet; connector 0 here is a firmware
+		// quirk, and only a single-socket charger can be read past it.
+		n = 1
+		if k, o := h.soleOutletLocked(id, s); o != nil {
+			n = k
+		}
+	}
+	o := s.outletLocked(n)
+	o.transactionID = txID
+	o.sessionStartMeterWh = float64(req.MeterStart)
+	o.sessionMeterWh = 0
+	o.connected = true
+	o.connectedKnown = true
+	o.leaveAvailable()
+	o.charging = true
 	h.mu.Unlock()
 
 	slog.Info("OCPP transaction started",
-		"charger", id, "txid", txID, "tag", req.IdTag, "meter_start_wh", req.MeterStart)
+		"charger", id, "connector", n, "txid", txID, "tag", req.IdTag, "meter_start_wh", req.MeterStart)
 	// The 1.6 idTag names the RFID card that started the session — the
 	// closest thing to a vehicle identity this dialect has.
-	h.noteVehicleID(id, req.IdTag, "rfid", true)
+	h.noteVehicleID(id, n, req.IdTag, "rfid", true)
 	h.pushReading(id, s)
 	h.telSuccess(id)
 	return core.NewStartTransactionConfirmation(
@@ -716,39 +945,52 @@ func (h *Handler) OnStartTransaction(id string, req *core.StartTransactionReques
 func (h *Handler) OnStopTransaction(id string, req *core.StopTransactionRequest) (*core.StopTransactionConfirmation, error) {
 	s := h.state(id)
 	h.mu.Lock()
-	// A stop for another transaction than the running one, such as a queued
-	// stop from before a restart, must not end the running one.
-	if s.transactionID >= 0 && req.TransactionId != s.transactionID {
-		current := s.transactionID
-		h.mu.Unlock()
-		slog.Warn("OCPP stop for another transaction ignored",
-			"charger", id, "txid", req.TransactionId, "current_txid", current)
-		h.telSuccess(id)
-		return core.NewStopTransactionConfirmation(), nil
+	n, o := s.outletForTxLocked(req.TransactionId)
+	if o == nil {
+		// A stop for a transaction no outlet runs, such as a queued stop
+		// from before a restart, must not end a running one.
+		if s.anyTransaction() {
+			h.mu.Unlock()
+			slog.Warn("OCPP stop for another transaction ignored",
+				"charger", id, "txid", req.TransactionId)
+			h.telSuccess(id)
+			return core.NewStopTransactionConfirmation(), nil
+		}
+		// No transaction runs at all. On a single-socket charger the stop
+		// is that outlet's; on a charger with more, which outlet it ended
+		// on is unknown, so only the id is remembered.
+		s.stoppedTxID = req.TransactionId
+		n, o = h.soleOutletLocked(id, s)
+		if o == nil {
+			h.mu.Unlock()
+			slog.Info("OCPP stop for an unknown transaction", "charger", id, "txid", req.TransactionId)
+			h.telSuccess(id)
+			return core.NewStopTransactionConfirmation(), nil
+		}
 	}
 	// With no start and no meter value seen for the transaction, MeterStop is
 	// only the meter's lifetime total, not the session's energy.
-	known := s.transactionID >= 0
-	sessionWh := s.sessionMeterWh
+	known := o.transactionID >= 0
+	sessionWh := o.sessionMeterWh
 	if known {
-		sessionWh = float64(req.MeterStop) - s.sessionStartMeterWh
+		sessionWh = float64(req.MeterStop) - o.sessionStartMeterWh
 	}
-	s.stoppedTxID = req.TransactionId
-	s.transactionID = -1
-	s.charging = false
+	o.stoppedTxID = req.TransactionId
+	o.transactionID = -1
+	o.charging = false
 	// A charger may report Available before the stop. The car is gone then.
-	if !s.available {
-		s.clearMeasuredPower()
+	if !o.available {
+		o.clearMeasuredPower()
 	}
-	s.sessionMeterWh = sessionWh
+	o.sessionMeterWh = sessionWh
 	h.mu.Unlock()
 
 	slog.Info("OCPP transaction stopped",
-		"charger", id, "txid", req.TransactionId,
+		"charger", id, "connector", n, "txid", req.TransactionId,
 		"session_wh", sessionWh, "reason", req.Reason)
 	h.pushReading(id, s)
 	if known {
-		h.telMetric(id, "ev_session_wh", sessionWh, "Wh")
+		h.telOutletMetric(id, n, "ev_session_wh", sessionWh, "Wh")
 	}
 	h.telSuccess(id)
 	return core.NewStopTransactionConfirmation(), nil
@@ -758,31 +1000,82 @@ func (h *Handler) OnStopTransaction(id string, req *core.StopTransactionRequest)
 func (h *Handler) chargersLocked(id string) *chargerState {
 	s, ok := h.chargers[id]
 	if !ok {
-		s = &chargerState{transactionID: -1}
+		s = &chargerState{}
 		h.chargers[id] = s
 	}
 	return s
 }
 
-// pushReading pushes the current state as a DerEV reading. The dispatch
-// clamp (control/dispatch.go) sums all DerEV readings into state.EVChargingW
-// every tick — so the charger's lastPowerW immediately suppresses home
-// battery discharge.
+// evReading is one DerEV reading for one telemetry name.
+type evReading struct {
+	name string
+	w    float64
+	data map[string]any
+}
+
+// pushReading pushes the current state as DerEV readings: one for the whole
+// charger, or on a split charger one per named outlet plus the plain id for
+// the rest. The dispatch clamp (control/dispatch.go) sums all DerEV readings
+// into state.EVChargingW every tick — so the charger's power immediately
+// suppresses home battery discharge.
 func (h *Handler) pushReading(id string, s *chargerState) {
 	h.mu.Lock()
-	approved := h.approved[id]
-	w := s.lastPowerW
-	s.forecastPower.Version = 1
-	data := map[string]any{
-		"type":           "ev",
-		"w":              w,
-		"charging":       s.charging,
-		"session_wh":     s.sessionMeterWh,
-		"forecast_power": s.forecastPower,
+	readings := h.readingsLocked(id, s)
+	h.mu.Unlock()
+	if len(readings) == 0 {
+		// Pending charger: visible in Snapshot, absent from the site model.
+		return
 	}
-	data["connection_generation"] = s.connectionGeneration
-	if s.online && s.connectedKnown {
-		data["connected"] = s.connected
+	for _, r := range readings {
+		blob, _ := json.Marshal(r.data)
+		h.tel.Update(r.name, telemetry.DerEV, r.w, nil, blob)
+	}
+	// A charger sends its readings unpolled; this is its poll's end.
+	h.tel.Arrived()
+}
+
+// readingsLocked builds the readings pushReading publishes. The caller holds
+// h.mu.
+func (h *Handler) readingsLocked(id string, s *chargerState) []evReading {
+	split := h.split[id]
+	if len(split) == 0 {
+		if !h.approved[id] {
+			return nil
+		}
+		return []evReading{readingFor(id, s, s.aggregate())}
+	}
+	out := make([]evReading, 0, len(split)+1)
+	for _, n := range sortedConnectors(split) {
+		v := *newOutlet()
+		if o := s.outlets[n]; o != nil {
+			v = *o
+		}
+		out = append(out, readingFor(ConnectorAddress(id, n), s, v))
+	}
+	// What the named outlets do not carry still counts against the site:
+	// a car on an outlet no loadpoint names, or a total the charger meters
+	// only on connector 0.
+	rest := s.combine(func(n int) bool { return !split[n] })
+	if h.approved[id] || rest.lastPowerW > 0 || s.remainderPublished {
+		out = append(out, readingFor(id, s, rest))
+		s.remainderPublished = h.approved[id] || rest.lastPowerW > 0
+	}
+	return out
+}
+
+// readingFor is one DerEV reading for a view of the charger.
+func readingFor(name string, s *chargerState, v outletState) evReading {
+	v.forecastPower.Version = 1
+	data := map[string]any{
+		"type":                  "ev",
+		"w":                     v.lastPowerW,
+		"charging":              v.charging,
+		"session_wh":            v.sessionMeterWh,
+		"forecast_power":        v.forecastPower,
+		"connection_generation": s.connectionGeneration,
+	}
+	if s.online && v.connectedKnown {
+		data["connected"] = v.connected
 	} else {
 		// A socket transition says nothing about the physical cable. Keep
 		// the zero out of manual-command acknowledgements in both clients.
@@ -790,15 +1083,7 @@ func (h *Handler) pushReading(id string, s *chargerState) {
 		data["is_online"] = false
 		data["state_label"] = "Waiting for charger connection status"
 	}
-	h.mu.Unlock()
-	if !approved {
-		// Pending charger: visible in Snapshot, absent from the site model.
-		return
-	}
-	blob, _ := json.Marshal(data)
-	h.tel.Update(id, telemetry.DerEV, w, nil, blob)
-	// A charger sends its readings unpolled; this is its poll's end.
-	h.tel.Arrived()
+	return evReading{name: name, w: v.lastPowerW, data: data}
 }
 
 // powerSample is one Power.Active.Import after unit conversion. An empty phase
@@ -836,15 +1121,16 @@ func meterPowerW(samples []powerSample) (float64, bool) {
 
 // recordPower is the shared accept rule for forecast and dispatch lastPowerW.
 // Present, unphased-or-summed, finite, >= 0, and not older than the last
-// accepted timestamp. Samples from before this socket or in the future cannot
-// revive a stale or synthesized reading. The caller holds h.mu.
-func (s *chargerState) recordPower(w float64, measured, received time.Time) bool {
-	if math.IsNaN(w) || math.IsInf(w, 0) || w < 0 || measured.IsZero() || measured.After(received) || measured.Before(s.powerConnectedAt) || measured.UnixMilli() <= s.meterAtMS {
+// accepted timestamp. Samples from before this socket (since) or in the
+// future cannot revive a stale or synthesized reading. The caller holds h.mu.
+func (o *outletState) recordPower(w float64, measured, received, since time.Time) bool {
+	if math.IsNaN(w) || math.IsInf(w, 0) || w < 0 || measured.IsZero() || measured.After(received) || measured.Before(since) || measured.UnixMilli() <= o.meterAtMS {
 		return false
 	}
-	s.lastPowerW = w
-	s.meterAtMS = measured.UnixMilli()
-	s.forecastPower = telemetry.ForecastPowerSample{Version: 1, Known: true, Watts: w, MeasuredAtMS: measured.UnixMilli(), ReceivedAtMS: received.UnixMilli()}
+	o.lastPowerW = w
+	o.metered = true
+	o.meterAtMS = measured.UnixMilli()
+	o.forecastPower = telemetry.ForecastPowerSample{Version: 1, Known: true, Watts: w, MeasuredAtMS: measured.UnixMilli(), ReceivedAtMS: received.UnixMilli()}
 	return true
 }
 
@@ -861,44 +1147,44 @@ func statusTime(t *types.DateTime) time.Time {
 // newer one wins. The gate uses the charger's clock, so a clock that runs
 // behind Core's does not reject the next session's samples. Without a
 // status time it stays where it was. The caller holds h.mu.
-func (s *chargerState) holdAvailablePower(now, at time.Time) {
+func (o *outletState) holdAvailablePower(now, at time.Time) {
 	ms := now.UnixMilli()
-	s.available = true
-	s.lastPowerW = 0
+	o.available = true
+	o.lastPowerW = 0
 	if !at.IsZero() {
-		s.meterAtMS = max(s.meterAtMS, min(at.UnixMilli(), ms))
+		o.meterAtMS = max(o.meterAtMS, min(at.UnixMilli(), ms))
 	}
-	s.forecastPower = telemetry.ForecastPowerSample{Version: 1, Known: true, Watts: 0, MeasuredAtMS: ms, ReceivedAtMS: ms}
+	o.forecastPower = telemetry.ForecastPowerSample{Version: 1, Known: true, Watts: 0, MeasuredAtMS: ms, ReceivedAtMS: ms}
 }
 
 // confirmAvailablePower moves a 0 W reading to now while the connector stays
 // Available on a live socket. A meter that read more than 0 W is not
 // confirmed; it ages out. At most once a second. The caller holds h.mu.
-func (s *chargerState) confirmAvailablePower(now time.Time) bool {
+func (o *outletState) confirmAvailablePower(now time.Time, online bool) bool {
 	ms := now.UnixMilli()
-	if !s.available || !s.online || !s.connectedKnown || !s.forecastPower.Known || s.forecastPower.Watts != 0 || ms-s.forecastPower.MeasuredAtMS < 1000 {
+	if !o.available || !online || !o.connectedKnown || !o.forecastPower.Known || o.forecastPower.Watts != 0 || ms-o.forecastPower.MeasuredAtMS < 1000 {
 		return false
 	}
-	s.forecastPower.MeasuredAtMS, s.forecastPower.ReceivedAtMS = ms, ms
+	o.forecastPower.MeasuredAtMS, o.forecastPower.ReceivedAtMS = ms, ms
 	return true
 }
 
 // leaveAvailable ends the hold when a car may be there. A 0 W reading is no
 // longer evidence then; power is unknown until the meter reports. The caller
 // holds h.mu.
-func (s *chargerState) leaveAvailable() {
-	if !s.available {
+func (o *outletState) leaveAvailable() {
+	if !o.available {
 		return
 	}
-	s.available = false
-	if s.forecastPower.Watts == 0 {
-		s.forecastPower.Known = false
+	o.available = false
+	if o.forecastPower.Watts == 0 {
+		o.forecastPower.Known = false
 	}
 }
 
 // clearMeasuredPower zeros dispatch watts without recording a measured sample.
-func (s *chargerState) clearMeasuredPower() {
-	s.lastPowerW = 0
-	s.forecastPower.Known = false
-	s.available = false
+func (o *outletState) clearMeasuredPower() {
+	o.lastPowerW = 0
+	o.forecastPower.Known = false
+	o.available = false
 }

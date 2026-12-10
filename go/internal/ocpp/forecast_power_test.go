@@ -314,8 +314,10 @@ func (f forecastOCPPFixture) live() telemetry.ForecastReading {
 func (f forecastOCPPFixture) age(d time.Duration) {
 	f.h.mu.Lock()
 	s := f.h.chargers["charger"]
-	s.forecastPower.MeasuredAtMS -= d.Milliseconds()
-	s.forecastPower.ReceivedAtMS -= d.Milliseconds()
+	for _, o := range s.outlets {
+		o.forecastPower.MeasuredAtMS -= d.Milliseconds()
+		o.forecastPower.ReceivedAtMS -= d.Milliseconds()
+	}
 	f.h.mu.Unlock()
 	f.h.pushReading("charger", s)
 }

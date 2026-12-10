@@ -180,3 +180,101 @@ func TestNativeCleanExitMarksTheRoot(t *testing.T) {
 	}
 	markNativeCleanExit("") // not native: nothing to mark
 }
+
+func TestNativeFixTrialNeverCommitsAndEndsAtItsWindow(t *testing.T) {
+	root := t.TempDir()
+	current, fix := "v0.131.0-beta.1", "v0.131.0-beta.1-fix.a1b2c3d4"
+	nativeFixtureRelease(t, root, current)
+	nativeFixtureRelease(t, root, fix)
+	m := nativeupdate.Manager{Root: root}
+	if err := m.Init(current); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.PrepareFix(fix, strings.Repeat("a", 64), 1, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := m.Select(); err != nil {
+		t.Fatal(err)
+	}
+	trial, err := beginNativeTrial(root, fix, fix)
+	if err != nil || trial.fix == nil {
+		t.Fatalf("fix trial: %+v %v", trial, err)
+	}
+	defer trial.timer.Stop()
+	checker := selfupdate.New(selfupdate.Config{CurrentVersion: fix, NativeRoot: root,
+		StatusPath: filepath.Join(root, "update-status.json")}, nil)
+	if err := trial.complete(checker); err != nil {
+		t.Fatal(err)
+	}
+	state, _ := m.Read()
+	record, _ := m.ReadFix()
+	if state.Current != current || state.Trial != fix || record.ReadyAt.IsZero() {
+		t.Fatalf("readiness committed the fix: %+v %+v", state, record)
+	}
+	// Move the window into the past and arm it: Core asks for a clean stop.
+	trial.fix.Until = time.Now().Add(-time.Second)
+	stopped := make(chan struct{})
+	trial.armFixWindow(func() { close(stopped) })
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the window did not stop Core")
+	}
+	state, _ = m.Read()
+	record, _ = m.ReadFix()
+	if state.Trial != "" || state.Current != current || record.Result != nativeupdate.FixResultWindowEnded {
+		t.Fatalf("window end: %+v %+v", state, record)
+	}
+	// The base Core starts next and settles the record.
+	if trial, err := beginNativeTrial(root, "", current); err != nil || trial != nil {
+		t.Fatalf("base start: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "releases", fix)); !os.IsNotExist(err) {
+		t.Fatalf("fix files left: %v", err)
+	}
+}
+
+func TestNativeFixTrialRefusesAnUnpreparedFix(t *testing.T) {
+	root := t.TempDir()
+	current, fix := "v0.131.0-beta.1", "v0.131.0-beta.1-fix.a1b2c3d4"
+	nativeFixtureRelease(t, root, current)
+	nativeFixtureRelease(t, root, fix)
+	m := nativeupdate.Manager{Root: root}
+	if err := m.Init(current); err != nil {
+		t.Fatal(err)
+	}
+	// Slots name the fix as a trial, but no fix record says so.
+	if err := os.WriteFile(filepath.Join(root, "slots.json"), []byte(`{"current":"`+current+`","trial":"`+fix+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := beginNativeTrial(root, fix, fix); err == nil {
+		t.Fatal("an unprepared fix started")
+	}
+}
+
+func TestFixTrialsNeedTheLauncherFeature(t *testing.T) {
+	t.Setenv(nativeupdate.LauncherFeatures, "")
+	if fixTrialsHere() {
+		t.Fatal("fix trials without the launcher feature")
+	}
+	t.Setenv(nativeupdate.LauncherFeatures, nativeupdate.LauncherFixTrials)
+	if _, err := os.Stat("/.dockerenv"); err != nil && !fixTrialsHere() {
+		t.Fatal("the launcher feature was ignored")
+	}
+}
+
+func TestNativeCleanExitOfAFixNamesTheReleaseThatStartsNext(t *testing.T) {
+	root := t.TempDir()
+	current := "v0.131.0-beta.1"
+	nativeFixtureRelease(t, root, current)
+	if err := (nativeupdate.Manager{Root: root}).Init(current); err != nil {
+		t.Fatal(err)
+	}
+	old := Version
+	Version = "v0.131.0-beta.1-fix.a1b2c3d4"
+	t.Cleanup(func() { Version = old })
+	markNativeCleanExit(root)
+	if data, err := os.ReadFile(filepath.Join(root, ".clean-exit")); err != nil || strings.TrimSpace(string(data)) != current {
+		t.Fatalf("clean exit mark %q %v", data, err)
+	}
+}

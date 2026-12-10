@@ -134,7 +134,7 @@ func chargingNeedsFrom(req *smartcharging.NotifyEVChargingNeedsRequest, now time
 }
 
 // noteChargingNeeds records a report and, for an adopted charger, hands it to
-// the loadpoint layer.
+// the loadpoint layer under the name its outlet's loadpoint uses.
 //
 // Unlike a vehicle identity this fires on every report rather than only on
 // change: the car is allowed to revise what it wants mid-session — a departure
@@ -145,10 +145,14 @@ func (h *Handler) noteChargingNeeds(id string, n ChargingNeeds) {
 	s := h.chargersLocked(id)
 	s.needs = &n
 	fn := h.chargingNeeds
-	approved := h.approved[id]
+	evse := n.EVSEID
+	if evse <= 0 {
+		evse, _ = h.soleOutletLocked(id, s)
+	}
+	name := h.outletNameLocked(id, evse)
 	h.mu.Unlock()
-	if approved && fn != nil {
-		h.callback(id, func() { fn(id, n) })
+	if name != "" && fn != nil {
+		h.callback(id, func() { fn(name, n) })
 	}
 }
 

@@ -58,15 +58,27 @@ var agentLocalReads = map[string]bool{
 	"/api/support/dump":        true,
 	"/api/support/report":      true,
 	"/api/ocpp/chargers":       true,
-	"/api/backups/{id}":        true,
 	"/api/agents":              true,
 	"/api/agent-invites":       true,
 	"/api/agents/audit":        true,
 }
 
+// agentNeverReads names GET handlers that hold a secret the box keeps for
+// its owner on the home network. No agent reads them, whatever it holds and
+// whatever the lists above say.
+var agentNeverReads = map[string]bool{
+	// The claim code (ADR 0014): whoever reads it owns a box that waits,
+	// and on a box with an owner it proves ownership at home.
+	"/api/claim": true,
+	// A backup holds the app link's Noise secret, which would let its
+	// holder act as the box. Agents may list and make backups; the archive
+	// stays home.
+	"/api/backups/{id}": true,
+}
+
 func agentReadMark(pattern string, mark routeMark) bool {
 	fields := strings.Fields(pattern)
-	return len(fields) == 2 && fields[0] == http.MethodGet && !mark.static &&
+	return len(fields) == 2 && fields[0] == http.MethodGet && !mark.static && !agentNeverReads[fields[1]] &&
 		(mark.tier == apiauth.TierRead || mark.tier == apiauth.TierLocal && agentLocalReads[fields[1]])
 }
 

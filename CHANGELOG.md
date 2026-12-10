@@ -1,5 +1,108 @@
 # Changelog
 
+## 0.188.1
+
+### Patch Changes
+
+- acfd591: Plain words for the claim code. The sign-in dialog no longer names the
+  `ftw claim` shell command: it asks for the house password, or the claim
+  code on the box's label if no password is set. Under Settings → Access,
+  the field for FTW Cloud's code says so, and the box's own claim code moves
+  to the end, after the ways to share access, so the two codes that go
+  opposite ways no longer sit side by side.
+
+## 0.188.0
+
+### Minor Changes
+
+- c165cce: A new box can join its owner's assistant through FTW Cloud with a claim
+  code (ADR 0014). A box with no owner and its claim link on waits on FTW
+  Cloud; the owner asks ChatGPT or Claude to set up FTW and types the code
+  when it asks. The claim lets the assistant read and set up the box, never
+  control it. The code comes from `ftw-box.json` on the FTW image, or the box
+  makes one; `ftw claim` shows it, and the welcome page and Settings → Access
+  show it with a switch for the claim link. `install.sh` asks "Set up with
+  your assistant?" and prints the code; `--no-assistant` says no. Five wrong
+  codes within an hour from one assistant key, each with a signed offer, lock
+  that key out for an hour; twenty from all keys lock the claim.
+  `ftw claim reset`, or the reset in Settings → Access, removes every
+  assistant and makes a new code; the label's code then no longer works.
+  
+  A box with an owner asks you to sign in before anyone at home changes who
+  has access: with the house password, or with the claim code if you have
+  not set one. The box itself, an owner's phone and a script with
+  `FTW_API_TOKEN` skip it. The page's one sign-in takes either. That covers
+  the claim reset and link, the first house password, every pairing code (a
+  guest's too), changing or removing a phone, turning FTW Cloud on or off,
+  turning the app link off, changing an assistant's access, sending alerts to
+  a browser, sharing the home's data for research, and listing, making,
+  downloading or deleting a backup. Reads, other settings and control stay
+  open. Wrong codes count per device, so one guest cannot lock the owner
+  out, and each sign-in with the code leaves an audit line. `ftw backup` on
+  the box needs no sign-in; under Docker without host networking, `ftw` says
+  to run it inside the container. The box itself is a
+  loopback request with a loopback `Host`; a `.local` name is not. No
+  assistant downloads a backup, whatever scopes it holds: the archive holds
+  the app link's Noise secret. Backups leave the code out. A reverse proxy on
+  the box must send a forwarding header, or Core takes its requests for the
+  box itself.
+
+## 0.187.0
+
+### Minor Changes
+
+- 2472fc2: A connected assistant can now fix or write a Lua driver from chat: read the driver a device runs, stage a change, test it read-only, run it on the device for up to an hour and keep it once it shows fresh readings. You agree in chat before each step. Settings → Devices lists each draft and running trial, with Revert now, Keep and Discard. The MyUplink replay fixture and the owner approval steps for assistant tests are gone. A new draft no longer starts over a running one, so a trial can no longer become permanent by accident. Only you can keep an assistant's driver on a device whose driver could only read, because a kept driver can write. Trial logs and errors mask the device's passwords so they do not reach the chat by accident; an assistant with setup access can still read credentials in backups, so grant it only to one you trust. Replacing a trial no longer extends it, and assistant trials on one driver get 3 hours in any 24.
+- 252333f: An owner's AI assistant can now try a Core fix on the owner's own native box.
+  
+  CI in `srcfl/ftw-candidates` builds the patch on the release and commit the
+  box runs and publishes it outside the release channels. With the owner's yes
+  in the chat, the box runs it for up to an hour and returns to its release
+  when the window ends, when the fix stops, when the box restarts or when the
+  owner reverts it. Core puts back `config.yaml` and the settings document when
+  a trial ends without keep; everything else the fix changed stays. Settings →
+  System shows a running fix, the files it changes and its patch's SHA-256,
+  with **Keep this fix** and **Revert now**. A fix runs with Core's full
+  rights, CI's test results come from the patched code, and its patch and logs
+  are public. Docker,
+  Home Assistant and boxes with an older launcher refuse fix trials;
+  `install.sh --refresh` updates the launcher.
+- 2105d75: A case sent to FTW now carries a tested fix, or is a report with the box's evidence when there is no fix yet. When you and your assistant fix a Lua driver or Core, the assistant prepares the case, you say yes, and FTW opens a GitHub issue with the code: driver fixes in device-drivers, Core fixes in FTW. A report goes the same way without code, labelled `community-report` instead of `community-fix`. Only boxes linked to FTW Cloud send cases. See and withdraw them in Settings → System → Cases sent to FTW. The manual report form, automatic startup reports, known-solution lookup and `ftw-launcher incident` are gone. Earlier unsent reports on the box are deleted.
+- b7e698c: A Modbus driver can be given longer to answer. Set `timeout_s` under its
+  `capabilities.modbus` (1 to 30 seconds; the default stays 5) for a device
+  slower than most, such as a gateway on weak Wi-Fi whose answers arrive just
+  after Core has given up and redialled.
+
+### Patch Changes
+
+- 560062c: Log which forecast learning revision components changed, including meter, measurement options, weather settings, driver entries and script digests, timezone, and confirmed device identities. Existing identity receipts pick up component fingerprints at startup without changing learning reset behavior.
+- 9d5c56f: Open the live `GET /api/savings/night` window at 22:00 on the household clock
+  instead of continuing to show the previous night until midnight.
+- e2cb7e8: Settings → Access ticks setup when an assistant asks for it, because the owner already chose "Set up and configure" on FTW Cloud's page. The text now says what the right allows: setup, trials of driver and FTW fixes on the box, and sending fixes or reports, each after a yes in the chat.
+
+## 0.186.1
+
+### Patch Changes
+
+- fe2fd7a: Settings → Chargers now shows the OCPP server's answer the first time you open it. Before, on a box with no charger yet, OCPP connection settings stayed on "Checking the OCPP server…" until you left the tab and came back, and a newly loaded EV driver or a connected OCPP charger was not offered under Add charger either.
+
+## 0.186.0
+
+### Minor Changes
+
+- ef9197e: Charge two cars on one dual-outlet OCPP charger. FTW keeps each outlet's status, transaction and meter apart, so one car leaving no longer hides the other, and both sessions close with their own energy. Name an outlet as `<charger id>:1` or `:2` in a charger entry to give it its own current limit; a charger entry that names the plain id works as before.
+
+## 0.185.0
+
+### Minor Changes
+
+- 59ed4f7: Develop Lua drivers with an assistant and test them from Home Assistant or the FTW web UI. The owner chooses a real device for read tests and can open a temporary live trial for a configured driver that needs its normal connection. Chat reports the exact draft's fresh readings.
+
+## 0.184.0
+
+### Minor Changes
+
+- 7cb093a: An assistant can run a MyUplink Lua draft in FTW with built-in HTTP test data. The result shows the runtime, input type and metrics from the draft. The test needs no MyUplink login and leaves the installed driver running.
+
 ## 0.183.0
 
 ### Minor Changes

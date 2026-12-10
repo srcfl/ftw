@@ -1426,46 +1426,7 @@
       var escHtml = ctx.escHtml;
       var help = ctx.help;
       var driverLab = bodyEl.querySelector("[data-driver-lab]");
-      if (driverLab && S.mountDriverLab) S.mountDriverLab(driverLab, apiFetch, editorForProbe, settingsForProbe);
-
-      function probeTargetIndex(probe) {
-        return probe ? config.drivers.findIndex(function (driver) {
-          return driver.name === probe.target && !driver.disabled && driver.lua;
-        }) : -1;
-      }
-
-      function editorForProbe(probe) {
-        var target = config.drivers[probeTargetIndex(probe)];
-        if (!S.openDriverEditor) return null;
-        if (!target) return null;
-        return function (draft) {
-          S.openDriverEditor({
-            filename: target.lua.split(/[\\/]/).pop(),
-            bytes: draft.size_bytes,
-            lua: draft.source,
-            sourceLabel: "Reviewed assistant draft",
-            reviewOnly: true,
-          }, {});
-        };
-      }
-
-      function settingsForProbe(probe) {
-        var index = probeTargetIndex(probe);
-        var target = config.drivers[index];
-        if (!target || target.config?.state_topic !== probe.topic) return null;
-        var trusted = Object.values(S.catalogByLua || {}).some(function (entry) {
-          return entry.id === "home_assistant_charger" && (entry.source === "managed" || entry.source === "bundled") &&
-            !entry.read_only && (entry.used_by || []).indexOf(target.name) >= 0;
-        });
-        if (!trusted) return null;
-        var row = bodyEl.querySelector('[data-device-idx="' + index + '"]');
-        var topic = row && row.querySelector('[data-path="drivers.' + index + '.config.state_topic"]');
-        if (!topic) return null;
-        return function () {
-          row.scrollIntoView({block: "center"});
-          topic.focus({preventScroll: true});
-        };
-      }
+      if (driverLab && S.mountDriverLab) S.mountDriverLab(driverLab, apiFetch);
 
       function moduleOptions(slot) {
         var versions = slot.querySelector(".drv-module-versions");

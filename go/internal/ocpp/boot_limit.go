@@ -10,7 +10,8 @@ package ocpp
 // car, FTW sends the same profile it sends to pause: TxDefaultProfile, id 1,
 // stack level 0, 0 A for the whole charger. Its first real order has the same
 // id, purpose and stack level, so it replaces this one (OCPP 1.6 §3.13.2,
-// 2.0.1 K01.FR.05).
+// 2.0.1 K01.FR.05). On a charger whose outlets loadpoints name one by one,
+// each named outlet gets its own pause profile instead, for the same reason.
 
 import (
 	"context"
@@ -64,8 +65,34 @@ func (h *Handler) maybeSendBootLimit(id string) {
 	defer h.mu.Unlock()
 	s := h.chargersLocked(id)
 	s.bootLimitEpoch++
-	s.bootLimitPending = h.bootLimit != nil && h.approved[id] && h.managed[id] &&
-		s.identityProbeAttempts == 0 && !s.connected && s.transactionID < 0
+	s.bootLimitPending = h.bootLimit != nil && h.adoptedLocked(id) && h.managedLocked(id) &&
+		s.identityProbeAttempts == 0 && !s.anyConnected() && !s.anyTransaction()
+}
+
+// managedLocked reports whether FTW orders the charger, or one of its outlets.
+// The caller holds h.mu.
+func (h *Handler) managedLocked(id string) bool {
+	return len(h.bootLimitConnectorsLocked(id)) > 0
+}
+
+// bootLimitConnectorsLocked is where the start limit goes: connector 0 when a
+// loadpoint names the whole charger, else each outlet a loadpoint names, in
+// the profile FTW's first order for that outlet replaces. The caller holds
+// h.mu.
+func (h *Handler) bootLimitConnectorsLocked(id string) []int {
+	if len(h.split[id]) == 0 {
+		if h.managed[id] {
+			return []int{allConnectors}
+		}
+		return nil
+	}
+	var out []int
+	for _, n := range sortedConnectors(h.split[id]) {
+		if h.managed[ConnectorAddress(id, n)] {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 // resolveBootLimit runs after each connector status. A status that shows a car
@@ -82,7 +109,7 @@ func (h *Handler) resolveBootLimit(id string) {
 	if !s.bootLimitPending {
 		return
 	}
-	if s.connected || s.transactionID >= 0 {
+	if s.anyConnected() || s.anyTransaction() {
 		s.bootLimitPending = false
 		return
 	}
@@ -125,7 +152,7 @@ func (h *Handler) fireBootLimit(id string, epoch uint64) {
 		return
 	}
 	send := h.bootLimit
-	if !s.bootLimitPending || !h.approved[id] || !h.managed[id] || s.connected || s.transactionID >= 0 {
+	if !s.bootLimitPending || !h.adoptedLocked(id) || !h.managedLocked(id) || s.anyConnected() || s.anyTransaction() {
 		send = nil
 	}
 	s.bootLimitPending = false
@@ -137,8 +164,13 @@ func (h *Handler) fireBootLimit(id string, epoch uint64) {
 
 // sendBootLimit is the Server side of maybeSendBootLimit.
 func (s *Server) sendBootLimit(id string) {
-	if err := s.setLimit(context.Background(), id, 0, nil); err != nil {
-		slog.Warn("ocpp: charger did not take the 0 A start limit; it runs at its own default until FTW's first order",
-			"charger", id, "err", err)
+	s.handler.mu.Lock()
+	connectors := s.handler.bootLimitConnectorsLocked(id)
+	s.handler.mu.Unlock()
+	for _, n := range connectors {
+		if err := s.setLimitOn(context.Background(), id, n, 0, nil); err != nil {
+			slog.Warn("ocpp: charger did not take the 0 A start limit; it runs at its own default until FTW's first order",
+				"charger", id, "connector", n, "err", err)
+		}
 	}
 }

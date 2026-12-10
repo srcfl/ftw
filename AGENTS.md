@@ -24,6 +24,15 @@ Apache-2.0 ([LICENSING.md](LICENSING.md)).
 - A screen shows facts. Explain only when something is off, or one tap away.
 - Battery wear cost defaults to zero. Include charge/discharge efficiency.
   Keep min/max SoC limits apart from forecast-based caution.
+- Agentic first. Setup, configuration and troubleshooting go through the
+  owner's own assistant; the box's pages stay complete; the apps serve daily
+  use. Build each capability for the assistant first: a tool that says what
+  it does and which right it needs, and a refusal that names the cause, the
+  missing right and where the owner grants it.
+- Keep the loop open and safe. An assistant may try a driver or Core change
+  on the owner's own box, keep it on the owner's yes and send the tested
+  change as an issue. Core validates every command, trials end on their
+  own, and maintainers review every change before a release.
 - Automation and agents express goals, schedules and proposed plans; Core
   validates and dispatches. Temporary control expires; stored user goals
   persist. Local operation survives loss of the caller or the cloud.

@@ -340,11 +340,16 @@ describe("the device list", () => {
   });
 
   it("hides sharing until there is somebody to share from", async () => {
-    // The first phone on a box is its owner whatever code it used, so an
-    // invite offered before then would silently make an owner.
+    // The first phone on a box with no owner phone is an owner whatever
+    // code it used, so an invite offered before then would silently make an
+    // owner. Viewers alone are not somebody to share from.
     const empty = load({ devices: [] });
     await settle();
     assert.equal(empty.el("app-link-share").hidden, true);
+
+    const viewers = load({ devices: [{ id: "bbbb2222", role: "viewer" }] });
+    await settle();
+    assert.equal(viewers.el("app-link-share").hidden, true);
 
     const paired = load({ devices: [{ id: "aaaa1111", role: "owner" }] });
     await settle();

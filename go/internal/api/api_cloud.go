@@ -33,13 +33,13 @@ type CloudGrant interface {
 
 func (s *Server) cloudRoutes() {
 	s.handle("GET  /api/cloud", Read, s.handleCloudStatus)
-	s.handle("DELETE /api/cloud", Configure, s.handleCloudEnd, NoStepUp)
+	s.handle("DELETE /api/cloud", Configure, s.handleCloudEnd, NoStepUp, Access)
 	s.handle("GET  /api/cloud/preview", Read, s.handleCloudPreview)
 	s.handle("GET /api/cloud/stats-policy", Read, s.handleCloudStatsPolicy)
-	s.handle("POST   /api/cloud/grant", Configure, s.handleCloudGrant, NoStepUp)
-	s.handle("DELETE /api/cloud/grant", Configure, s.handleCloudRevoke, NoStepUp)
-	s.handle("POST   /api/cloud/stats", Configure, s.handleCloudStats, NoStepUp)
-	s.handle("DELETE /api/cloud/stats", Configure, s.handleCloudStopStats, NoStepUp)
+	s.handle("POST   /api/cloud/grant", Configure, s.handleCloudGrant, NoStepUp, Access)
+	s.handle("DELETE /api/cloud/grant", Configure, s.handleCloudRevoke, NoStepUp, Access)
+	s.handle("POST   /api/cloud/stats", Configure, s.handleCloudStats, NoStepUp, Access)
+	s.handle("DELETE /api/cloud/stats", Configure, s.handleCloudStopStats, NoStepUp, Access)
 }
 
 // cloudGate admits an owner's session, and on the LAN a local client. A grant
@@ -63,7 +63,7 @@ func (s *Server) cloudGate(w http.ResponseWriter, r *http.Request, toGrant bool)
 		writeAppLinkError(w, http.StatusForbidden, "FTW Cloud is managed in the app or on your home network")
 		return false
 	}
-	if !toGrant || isLoopbackClient(r.RemoteAddr) {
+	if !toGrant || boxItself(r) {
 		return true
 	}
 	if ok, checked := lanSecretFrom(r.Context()); checked && ok {

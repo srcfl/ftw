@@ -192,6 +192,12 @@ func (s *Server) handleAppLinkPairing(w http.ResponseWriter, r *http.Request) {
 		s.handlePairingClaim(w, r, req.Code)
 		return
 	}
+	// Every other kind makes a code, which changes who has access. Redeeming
+	// one shares this route and stays open, so the route takes no Access
+	// mark and asks here instead.
+	if s.signInNeeded(w, r) {
+		return
+	}
 	if req.Role == apiauth.RoleWatch {
 		s.handleWatchPairing(w, r, req)
 		return
@@ -355,7 +361,9 @@ func (s *Server) handleAppLinkDevices(w http.ResponseWriter, r *http.Request) {
 // the world leaves a box nobody can administer and no remote way to mend it.
 // At the box it goes through: the person pressing the button is in the
 // building, and the same page mints a fresh pairing code, so refusing there
-// protects nothing and only strands a household that has lost the phone.
+// protects nothing and only strands a household that has lost the phone. On
+// a box in claimProofScope "in the building" is not proof enough: a guest is
+// in the building too, so signInDoor asks the page to sign in first.
 //
 // Which door it was comes from the caller the box named at admission, never
 // from the request — there is no field a remote caller could set to claim it.
@@ -588,15 +596,21 @@ func (s *Server) appLinkRoleAllowed(w http.ResponseWriter, r *http.Request, aske
 // reach can become a remote owner, as it could before #951. Turning the
 // house password on restores the strict gate; that is what it is for.
 //
-// The first enrollee is an owner whatever the code said (appenroll.Authorise),
-// so a viewer mint on an empty box is the same power and uses the same gate.
+// That decision holds for a box that has never had an owner. On a box in
+// claimProofScope (ADR 0014) every code and every role change needs a
+// signed-in page, viewers too: else a guest could remove the owner's phone
+// and pair one of their own.
+//
+// The first enrollee with no owner phone left is an owner whatever the code
+// said (appenroll pairingRoleLocked), so a viewer mint on a box with no owner
+// phone is the same power and uses the same gate.
 // A session request is built to look like loopback; it is not the box.
 func (s *Server) appLinkOwnerMintAllowed(w http.ResponseWriter, r *http.Request, asked string) bool {
-	needsProof := asked == apiauth.RoleOwner || s.appLinkHasNoPairedDevice()
+	needsProof := asked == apiauth.RoleOwner || s.appLinkHasNoOwnerPhone()
 	if !needsProof {
 		return true
 	}
-	if isLoopbackClient(r.RemoteAddr) && !appLinkOverSession(r) {
+	if boxItself(r) {
 		return true
 	}
 	houseOK, checked := lanSecretFrom(r.Context())
@@ -638,8 +652,18 @@ func isPrivateClient(remoteAddr string) bool {
 	return addr.IsPrivate() || addr.IsLoopback() || addr.IsLinkLocalUnicast()
 }
 
-func (s *Server) appLinkHasNoPairedDevice() bool {
-	return s.deps != nil && s.deps.AppEnroll != nil && s.deps.AppEnroll.AuthorisedCount() == 0
+// appLinkHasNoOwnerPhone says no paired phone can administer the box, so the
+// next enrollee becomes its owner whatever its code said.
+func (s *Server) appLinkHasNoOwnerPhone() bool {
+	if s.deps == nil || s.deps.AppEnroll == nil {
+		return false
+	}
+	for _, d := range s.deps.AppEnroll.Devices() {
+		if d.Role == apiauth.RoleOwner {
+			return false
+		}
+	}
+	return true
 }
 
 func writeAppLinkError(w http.ResponseWriter, code int, msg string) {
@@ -669,12 +693,19 @@ func writeAppLinkRefusal(w http.ResponseWriter, status int, code, msg string) {
 // proxy in front of a door that decides presence from an address means a
 // request from outside the house can be made to look like one from inside it,
 // and no amount of careful header reading fixes that.
+//
+// The list names what common proxies add: the standard and X- forms, Via,
+// and the client address or user that Cloudflare, Akamai and Tailscale
+// Serve pass on. A proxy that adds none of these is not seen: a reverse
+// proxy on the box must send one (docs/operations.md).
 func hasForwardingHeader(header http.Header) bool {
 	for key := range header {
+		lower := strings.ToLower(key)
 		switch {
-		case strings.EqualFold(key, "Forwarded"),
-			strings.EqualFold(key, "X-Real-IP"),
-			strings.HasPrefix(strings.ToLower(key), "x-forwarded-"):
+		case lower == "forwarded", lower == "via", lower == "x-real-ip",
+			lower == "true-client-ip", lower == "cf-connecting-ip",
+			strings.HasPrefix(lower, "x-forwarded-"),
+			strings.HasPrefix(lower, "tailscale-user-"):
 			return true
 		}
 	}

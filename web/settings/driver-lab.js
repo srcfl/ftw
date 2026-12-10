@@ -1,371 +1,220 @@
 (function () {
   "use strict";
 
-  var POLL_MS = 2000;
-  var MAX_POLLS = 22;
-  var states = {
-    uploading: "Uploading",
-    ready: "Ready to review",
-    testing: "Waiting for a fresh MQTT message",
-    passed: "Read-only test passed",
-    failed: "Test failed",
-    invalid: "Invalid draft",
+  // The owner's view of what connected assistants staged and run. The
+  // assistant asks in chat before each step; this view shows the drafts and
+  // lets the owner end, keep or discard them.
+  var POLL_MS = 3000;
+  var trialStates = {
+    checking: "Starting",
+    running: "Running, no readings yet",
+    observed: "Running with fresh readings",
+    kept: "Kept as the device's local driver",
+    ended: "Ended",
   };
+  var LIVE = ["checking", "running", "observed"];
 
-  function node(parent, tag, text) {
+  function node(parent, tag, text, className) {
     var child = document.createElement(tag);
     if (text) child.textContent = text;
+    if (className) child.className = className;
     parent.appendChild(child);
     return child;
   }
 
   function button(parent, text) {
-    var child = node(parent, "button", text);
+    var child = node(parent, "button", text, "btn-add");
     child.type = "button";
-    child.className = "btn-add";
     return child;
   }
 
-  function select(parent, id, label) {
-    node(parent, "label", label).htmlFor = id;
-    var child = node(parent, "select");
-    child.id = id;
-    return child;
+  function countdown(ms) {
+    var left = Math.max(0, Math.round((ms - Date.now()) / 1000));
+    return Math.floor(left / 60) + ":" + (left % 60 < 10 ? "0" : "") + (left % 60);
   }
 
-  function option(parent, value, label) {
-    node(parent, "option", label).value = value;
+  function value(item) {
+    if (item.name) return item.name + " · " + item.value + (item.unit ? " " + item.unit : "");
+    return item.kind + " · " + Math.round(item.power_w) + " W";
   }
 
-  function sameDraft(a, b) {
-    return a && b && a.id === b.id && a.sha256 === b.sha256;
+  function liveTrial(draft) {
+    return !!draft.temporary_trial && LIVE.indexOf(draft.temporary_trial.state) >= 0;
   }
 
-  function readReply(reply, expected) {
-    var draft = reply.draft || reply;
-    if (!sameDraft(draft, expected) || typeof draft.source !== "string") {
-      throw new Error("FTW returned a different draft. Refresh and review it again.");
-    }
-    return draft;
-  }
-
-  function draftLabel(draft) {
-    var progress = draft.state === "uploading" ? " (" + draft.received_bytes + "/" + draft.size_bytes + " bytes)" : "";
-    return draft.id + " · " + (states[draft.state] || "Unknown state") + progress;
-  }
-
-  function download(draft) {
-    var url = URL.createObjectURL(new Blob([draft.source], {type: "text/plain;charset=utf-8"}));
-    var link = document.createElement("a");
-    link.href = url;
-    link.download = "ftw-assistant-" + draft.sha256.replace(/[^a-f0-9]/gi, "").slice(0, 12) + ".lua";
-    link.click();
-    window.setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
-  }
-
-  function mount(panel, apiFetch, editorForProbe, settingsForProbe) {
+  function mount(panel, apiFetch) {
     var details = node(panel, "details");
-    var summary = node(details, "summary", "Assistant driver drafts");
-    var body = node(details, "div");
-    body.className = "driver-lab-body";
+    node(details, "summary", "Assistant driver drafts");
+    var body = node(details, "div", null, "driver-lab-body");
+    node(body, "p", "A trial runs with this device's real settings. FTW hides its passwords in what the assistant sees, " +
+      "but the draft could still reveal them, and an assistant with setup access can read backups. Let only an assistant you trust run trials.");
     var status = node(body, "p");
     status.setAttribute("role", "status");
-    var refresh = button(body, "Refresh drafts");
-    var authorization = node(body, "div");
-    authorization.hidden = true;
-    var authorizedUntil = node(authorization, "p");
-    var revoke = button(authorization, "Stop assistant follow-up tests");
-    var workspace = node(body, "div");
-    var picker = select(workspace, "driver-lab-draft", "Draft");
-    var draftInfo = node(workspace, "div");
-    var review = button(draftInfo, "Review Lua source");
-    var discard = button(draftInfo, "Discard draft");
-    var inspected = node(draftInfo, "div");
-    var hash = node(inspected, "p");
-    var source = node(inspected, "pre");
-    source.tabIndex = 0;
-    source.setAttribute("aria-label", "Reviewed Lua source");
-    var target = select(inspected, "driver-lab-target", "Configured MQTT device");
-    node(inspected, "label", "MQTT state topic").htmlFor = "driver-lab-topic";
-    var stateTopic = node(inspected, "input");
-    stateTopic.id = "driver-lab-topic";
-    stateTopic.type = "text";
-    stateTopic.autocomplete = "off";
-    stateTopic.maxLength = 256;
-    node(inspected, "p", "The test reads one fresh MQTT message. The assistant receives the readings and diagnostics that the Lua draft produces from that message. Choose a topic you want to share.");
-    var grant = node(inspected, "label");
-    var allowFollowups = node(grant, "input");
-    allowFollowups.type = "checkbox";
-    node(grant, "span", " Let this assistant repeat read tests for 15 minutes");
-    var test = button(inspected, "Run read-only test");
-    var evidence = node(draftInfo, "div");
-    var result = node(evidence, "p");
-    var readings = node(evidence, "ul");
-    readings.setAttribute("aria-label", "Read-only test readings");
-    var chargerSettings = button(evidence, "Open charger settings");
-    var settingsHint = node(evidence, "p", "Use Test connection on the charger. When the readings look right, use Save to apply your settings.");
-    var handoff = button(evidence, "Download reviewed Lua");
-    handoff.hidden = true;
-    var openEditor = button(evidence, "Open reviewed Lua in editor");
-    openEditor.hidden = true;
-    var next = node(evidence, "p");
-    next.hidden = true;
-
+    var list = node(body, "div");
     var drafts = [];
-    var targets = [];
-    var current = null;
-    var preview = null;
-    var approvedTarget = null;
-    var busy = false;
     var timer = null;
-    var pollsLeft = MAX_POLLS;
+    var busy = false;
+    var seen = false;
+    // Set once FTW says this view is not for this user: no more requests.
+    // A 401 only means not signed in yet, so signing in clears it.
+    var stopped = false;
+    var signedOut = false;
+    // Polls redraw the list; a source the owner opened stays open. The list
+    // carries no source: it is fetched once, when the owner opens it.
+    var reading = new Set();
+    var sources = new Map();
 
     function open() {
-      return details.open && panel.isConnected && !document.hidden && !panel.closest(".hidden");
+      return panel.isConnected && !document.hidden && !panel.closest("[hidden], .hidden");
     }
 
-    function exactTopic() {
-      var topic = stateTopic.value;
-      return topic && topic === topic.trim() && !topic.startsWith("$") && !/[+#\0]/.test(topic);
-    }
-
-    function refreshControls() {
-      var isTesting = current && current.state === "testing";
-      var reviewed = sameDraft(current, preview);
-      var canTest = reviewed && ["ready", "passed", "failed"].indexOf(current.state) >= 0;
-      refresh.disabled = busy;
-      revoke.disabled = busy;
-      picker.disabled = busy;
-      workspace.hidden = drafts.length === 0;
-      draftInfo.hidden = !current;
-      review.disabled = busy || !current || current.state === "uploading" || current.state === "invalid";
-      discard.disabled = busy || !current || isTesting;
-      inspected.hidden = !reviewed;
-      target.disabled = busy || isTesting || targets.length === 0;
-      stateTopic.disabled = busy || isTesting || !approvedTarget;
-      test.disabled = busy || !canTest || !approvedTarget || !exactTopic();
-      allowFollowups.disabled = test.disabled;
-      handoff.hidden = !current || current.state !== "passed";
-      handoff.disabled = busy || !reviewed;
-      chargerSettings.hidden = handoff.hidden || !settingsForProbe || !settingsForProbe(current.probe);
-      settingsHint.hidden = chargerSettings.hidden;
-      openEditor.hidden = handoff.hidden || !editorForProbe || !editorForProbe(current.probe);
-      openEditor.disabled = handoff.disabled;
-      if (handoff.hidden) next.hidden = true;
-    }
-
-    function showEvidence() {
-      var probe = current && current.probe;
-      var parts = [];
-      if (current) {
-        parts.push(states[current.state] || "Unknown state");
-        if (current.error) parts.push(current.error);
-      }
-      if (probe) {
-        parts.push(probe.target + " · " + probe.topic);
-        var observed = new Date(probe.observed_at_ms);
-        if (Number.isFinite(observed.getTime())) parts.push("MQTT received " + observed.toLocaleString());
-        parts.push("Check charger control separately.");
-      }
-      result.textContent = parts.join(" · ");
-      readings.replaceChildren();
-      var values = probe && Array.isArray(probe.readings) ? probe.readings : [];
-      readings.hidden = values.length === 0;
-      values.forEach(function (reading) {
-        if (!Number.isFinite(reading.power_w)) return;
-        var facts = [reading.power_w.toLocaleString() + " W reported by draft"];
-        if (typeof reading.connected === "boolean") facts.push(reading.connected ? "Cable connected" : "Cable disconnected");
-        if (typeof reading.charging === "boolean") facts.push(reading.charging ? "Charging" : "Idle");
-        node(readings, "li", facts.join(" · "));
-      });
-    }
-
-    function showCurrent(draft) {
-      if (!sameDraft(draft, current)) {
-        preview = null;
-        approvedTarget = null;
-        allowFollowups.checked = false;
-        target.value = "";
-        stateTopic.value = "";
-        hash.textContent = "";
-        source.textContent = "";
-        next.hidden = true;
-      }
-      current = draft;
-      showEvidence();
-      refreshControls();
-    }
-
-    function showAuthorization(reply) {
-      authorization.hidden = reply.authorized !== true;
-      var until = new Date(reply.authorization_expires_at_ms);
-      authorizedUntil.textContent = Number.isFinite(until.getTime())
-        ? "Assistant follow-up tests allowed until " + until.toLocaleTimeString() + "."
-        : "Assistant follow-up tests allowed.";
-    }
-
-    function applyList(reply) {
-      drafts = Array.isArray(reply.drafts) ? reply.drafts : [];
-      targets = Array.isArray(reply.targets) ? reply.targets : [];
-      var selected = drafts.findIndex(function (draft) { return sameDraft(draft, current); });
-      var targetIndex = targets.findIndex(function (item) {
-        return approvedTarget && item.name === approvedTarget.name && item.topic === approvedTarget.topic;
-      });
-      picker.replaceChildren();
-      option(picker, "", "Choose a draft");
-      drafts.forEach(function (draft, index) { option(picker, String(index), draftLabel(draft)); });
-      picker.value = selected < 0 ? "" : String(selected);
-      target.replaceChildren();
-      option(target, "", targets.length ? "Choose a device" : "No configured MQTT devices");
-      targets.forEach(function (item, index) { option(target, String(index), item.name); });
-      target.value = targetIndex < 0 ? "" : String(targetIndex);
-      approvedTarget = targetIndex < 0 ? null : targets[targetIndex];
-      if (!approvedTarget) {
-        stateTopic.value = "";
-        allowFollowups.checked = false;
-      }
-      summary.textContent = drafts.length ? "Assistant driver drafts (" + drafts.length + ")" : "Assistant driver drafts";
-      showCurrent(selected < 0 ? null : drafts[selected]);
-      if (Object.prototype.hasOwnProperty.call(reply, "authorized")) showAuthorization(reply);
-      status.textContent = drafts.length ? "" : "No assistant driver drafts.";
-    }
-
-    function schedulePoll() {
+    function schedule() {
       window.clearTimeout(timer);
       timer = null;
-      if (!open() || !drafts.some(function (draft) { return draft.state === "testing"; })) return;
-      if (pollsLeft <= 0) {
-        status.textContent = "Still waiting for the result. Refresh drafts to check again.";
-        return;
-      }
+      if (stopped || !drafts.some(liveTrial) || !details.open || !open()) return;
       timer = window.setTimeout(function () {
         timer = null;
-        if (!open()) return;
-        pollsLeft--;
-        load();
+        if (open()) request({action: "list"});
       }, POLL_MS);
     }
 
-    async function request(action, argumentsForAction, apply) {
-      if (busy) return;
+    async function request(payload, question) {
+      if (stopped || busy || (question && !window.confirm(question))) return;
       busy = true;
       window.clearTimeout(timer);
-      status.textContent = "";
-      refreshControls();
       try {
         var response = await apiFetch("/api/driver-lab/review", {
           method: "POST",
           headers: {"Content-Type": "application/json"},
-          body: JSON.stringify(Object.assign({action: action}, argumentsForAction)),
+          body: JSON.stringify(payload),
         });
-        if (action === "list" && [401, 403, 404].indexOf(response.status) >= 0) {
+        if (payload.action === "list" && [401, 403, 404].indexOf(response.status) >= 0) {
+          stopped = true;
+          signedOut = response.status === 401;
           panel.hidden = true;
-          details.open = false;
           return;
         }
         var reply = await response.json();
         if (!response.ok) throw new Error(reply.error || "FTW could not complete the request.");
-        panel.hidden = false;
-        apply(reply);
+        status.textContent = "";
+        if (payload.action !== "list") {
+          busy = false;
+          return request({action: "list"});
+        }
+        drafts = reply.drafts || [];
+        panel.hidden = drafts.length === 0;
+        // A running trial changes a device's driver: show it without a click.
+        if (!seen && drafts.some(liveTrial)) details.open = true;
+        seen = true;
+        render();
       } catch (error) {
-        panel.hidden = false;
         status.textContent = error.message || "FTW could not complete the request.";
       } finally {
         busy = false;
-        refreshControls();
-        schedulePoll();
+        schedule();
       }
     }
 
-    function load() {
-      return request("list", {}, applyList);
+    async function loadSource(draft, key, pre) {
+      if (sources.has(key)) {
+        pre.textContent = sources.get(key);
+        return;
+      }
+      pre.textContent = "Loading…";
+      try {
+        var response = await apiFetch("/api/driver-lab/review", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({action: "source", id: draft.id, sha256: draft.sha256}),
+        });
+        var reply = await response.json();
+        if (!response.ok || typeof reply.source !== "string") {
+          throw new Error(reply.error || "FTW could not read this draft.");
+        }
+        sources.set(key, reply.source);
+        pre.textContent = reply.source;
+      } catch (error) {
+        pre.textContent = error.message || "FTW could not read this draft.";
+      }
     }
 
-    function reload() {
-      pollsLeft = MAX_POLLS;
-      load();
-    }
-
-    function identity() {
-      return {id: current.id, sha256: current.sha256};
+    function render() {
+      list.replaceChildren();
+      drafts.forEach(function (draft) {
+        var exact = {id: draft.id, sha256: draft.sha256};
+        var item = node(list, "section", null, "driver-lab-draft");
+        node(item, "p", draft.id + " · " + (draft.assistant || "assistant") + " · " +
+          (draft.state === "uploading" ? draft.received_bytes + "/" + draft.size_bytes + " bytes" : draft.size_bytes + " bytes"));
+        node(item, "p", "SHA-256 " + draft.sha256);
+        var trial = draft.temporary_trial;
+        var live = liveTrial(draft);
+        if (trial) {
+          var line = trial.device + " · " + (trialStates[trial.state] || trial.state);
+          if (live) line += " · reverts in " + countdown(trial.expires_at_ms);
+          node(item, "p", line);
+          var values = (trial.readings || []).concat(trial.metrics || []);
+          if (values.length) {
+            var readings = node(item, "ul");
+            readings.setAttribute("aria-label", "Trial readings");
+            values.forEach(function (reading) { node(readings, "li", value(reading)); });
+          }
+          if (trial.last_error) node(item, "p", "Last error: " + trial.last_error);
+        }
+        if (draft.test) {
+          node(item, "p", "Read-only test on " + draft.test.device + ": " +
+            (draft.test.passed ? "passed" : (draft.test.message || draft.test.problem || "failed")));
+        }
+        if (draft.state !== "uploading") {
+          var code = node(item, "details");
+          var key = draft.id + "@" + draft.sha256;
+          node(code, "summary", "Lua source");
+          var source = node(code, "pre");
+          source.tabIndex = 0;
+          source.setAttribute("aria-label", "Lua source of " + draft.id);
+          code.open = reading.has(key);
+          if (code.open) loadSource(draft, key, source);
+          code.addEventListener("toggle", function () {
+            if (code.open) {
+              reading.add(key);
+              loadSource(draft, key, source);
+            } else {
+              reading.delete(key);
+            }
+          });
+        }
+        if (live) {
+          button(item, "Revert now").addEventListener("click", function () {
+            request(Object.assign({action: "revert"}, exact));
+          });
+          button(item, "Keep").addEventListener("click", function () {
+            request(Object.assign({action: "keep"}, exact),
+              "Keep this Lua as the driver for " + trial.device + "? It stays after the trial and after a restart, " +
+              "and it can write to the device, even if the driver it replaces could only read.");
+          });
+        } else if (draft.state !== "testing") {
+          button(item, "Discard").addEventListener("click", function () {
+            request(Object.assign({action: "discard"}, exact));
+          });
+        }
+      });
     }
 
     details.addEventListener("toggle", function () {
-      if (open()) reload();
+      if (details.open) request({action: "list"});
       else window.clearTimeout(timer);
     });
-    refresh.addEventListener("click", reload);
-    revoke.addEventListener("click", function () {
-      request("revoke", {}, function (reply) {
-        showAuthorization(reply);
-        status.textContent = "Assistant follow-up tests stopped.";
+    // The page raises this once the owner signs in.
+    if (typeof window.addEventListener === "function") {
+      window.addEventListener("ftw-owner-ready", function () {
+        if (!signedOut || !panel.isConnected) return;
+        stopped = false;
+        signedOut = false;
+        request({action: "list"});
       });
-    });
-    picker.addEventListener("change", function () { showCurrent(drafts[picker.value] || null); });
-    target.addEventListener("change", function () {
-      approvedTarget = targets[target.value] || null;
-      stateTopic.value = approvedTarget ? approvedTarget.topic : "";
-      allowFollowups.checked = false;
-      refreshControls();
-    });
-    stateTopic.addEventListener("input", function () {
-      allowFollowups.checked = false;
-      refreshControls();
-    });
-    review.addEventListener("click", function () {
-      var exact = identity();
-      request("read", exact, function (reply) {
-        preview = readReply(reply, exact);
-        hash.textContent = "Source SHA-256 " + preview.sha256;
-        source.textContent = preview.source;
-      });
-    });
-    test.addEventListener("click", function () {
-      if (!sameDraft(current, preview) || !approvedTarget || !exactTopic()) return;
-      var exact = identity();
-      var approval = Object.assign({}, exact, {target: approvedTarget.name, topic: stateTopic.value});
-      if (allowFollowups.checked) approval.allow_followups = true;
-      request("test", approval, function (reply) {
-        if (!sameDraft(reply.draft, exact)) throw new Error("FTW returned a different draft. Refresh and review it again.");
-        pollsLeft = MAX_POLLS;
-        allowFollowups.checked = false;
-        var index = drafts.findIndex(function (draft) { return sameDraft(draft, exact); });
-        drafts[index] = reply.draft;
-        picker.options[index + 1].textContent = draftLabel(reply.draft);
-        showCurrent(reply.draft);
-      });
-    });
-    chargerSettings.addEventListener("click", function () {
-      var show = current && current.state === "passed" && settingsForProbe && settingsForProbe(current.probe);
-      if (show) show();
-    });
-    openEditor.addEventListener("click", function () {
-      var exact = identity();
-      request("handoff", exact, function (reply) {
-        var tested = readReply(reply, exact);
-        var edit = editorForProbe(tested.probe);
-        if (!edit) throw new Error("The tested device is no longer available in the local editor.");
-        edit(tested);
-      });
-    });
-    handoff.addEventListener("click", function () {
-      var exact = identity();
-      request("handoff", exact, function (reply) {
-        download(readReply(reply, exact));
-        next.textContent = "Review the file in the local driver editor before applying it. For charger control, use FTW’s supported charger settings and approve control separately.";
-        next.hidden = false;
-      });
-    });
-    discard.addEventListener("click", function () {
-      var exact = identity();
-      if (!window.confirm("Discard this assistant draft?")) return;
-      request("discard", exact, function () {
-        applyList({drafts: drafts.filter(function (draft) { return !sameDraft(draft, exact); }), targets: targets});
-        status.textContent = "Draft discarded.";
-      });
-    });
-    load();
+    }
+    request({action: "list"});
   }
 
-  (window.FTWSettings = window.FTWSettings || {tabs: {}}).mountDriverLab = mount;
+  window.FTWSettings = window.FTWSettings || {};
+  window.FTWSettings.mountDriverLab = mount;
 })();

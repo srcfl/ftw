@@ -5,47 +5,54 @@ import vm from "node:vm";
 
 const script = readFileSync(new URL("./driver-lab.js", import.meta.url), "utf8");
 const source = '-- <img src=x onerror="alert(1)">\n';
-const draft = { id: "charger-draft", sha256: "a".repeat(64), size_bytes: source.length, received_bytes: source.length, state: "ready" };
-const target = { name: "Garage charger", topic: "charger/garage/state" };
+const draft = {
+  id: "charger-draft", sha256: "a".repeat(64), size_bytes: source.length, received_bytes: source.length,
+  state: "ready", assistant: "agent:claude",
+};
+const running = {
+  ...draft,
+  temporary_trial: {
+    device: "Garage charger", state: "observed", started_at_ms: Date.now(), expires_at_ms: Date.now() + 300000,
+    metrics: [{ name: "reading_w", value: 731, unit: "W" }],
+  },
+};
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
-function harness(respond, editorForProbe, settingsForProbe) {
+function harness(respond, confirm = () => true) {
   const elements = [];
   const calls = [];
   const timers = new Map();
-  const downloads = [];
   let nextTimer = 0;
   const document = {
     hidden: false,
     createElement(tag) {
       const el = {
-        tag, children: [], events: {}, textContent: "", hidden: false, disabled: false, checked: false,
-        open: false, isConnected: true, value: "",
-      appendChild(child) { child.parentElement = this; this.children.push(child); },
-        replaceChildren() { this.children = []; },
-        get options() { return this.children; },
+        tag, children: [], events: {}, textContent: "", hidden: false, open: false, isConnected: true,
+        appendChild(child) { child.parentElement = this; this.children.push(child); },
+        replaceChildren() { this.children.forEach(child => { child.isConnected = false; }); this.children = []; },
         setAttribute(name, value) { this[name] = value; },
-        closest() { return this.closed ? this : null; },
-        addEventListener(event, callback) { this.events[event] = callback; },
-        click() {
-          if (this.download) downloads.push(this.download);
-          if (!this.disabled) this.events.click?.();
+        closest(selector) {
+          for (let el = this; el; el = el.parentElement) {
+            if (el.closed || (selector.includes("[hidden]") && el.hidden)) return el;
+          }
+          return null;
         },
+        addEventListener(event, callback) { this.events[event] = callback; },
+        click() { this.events.click?.(); },
         fire(event) { this.events[event]?.(); },
       };
       elements.push(el);
       return el;
     },
   };
+  const listeners = {};
   const window = {
-    confirm: () => true,
+    confirm,
+    addEventListener(event, callback) { (listeners[event] ||= []).push(callback); },
     setTimeout(callback) { timers.set(++nextTimer, callback); return nextTimer; },
     clearTimeout(id) { timers.delete(id); },
   };
-  vm.runInNewContext(script, {
-    window, document, Blob,
-    URL: { createObjectURL: () => "blob:ftw-test", revokeObjectURL() {} },
-  });
+  vm.runInNewContext(script, { window, document });
   const panel = document.createElement("div");
   panel.hidden = true;
   window.FTWSettings.mountDriverLab(panel, async (path, request) => {
@@ -53,16 +60,16 @@ function harness(respond, editorForProbe, settingsForProbe) {
     assert.equal(request.method, "POST");
     const body = JSON.parse(request.body);
     calls.push(body);
-    const reply = respond(body);
+    const reply = body.action === "source" ? { id: body.id, sha256: body.sha256, source } : respond(body);
     return { status: reply.status || 200, ok: !reply.status, json: async () => reply };
-  }, editorForProbe, settingsForProbe);
+  });
+  const visible = el => el.isConnected && (!el.parentElement || visible(el.parentElement));
   return {
-    panel, calls, timers, downloads,
+    panel, calls, timers,
+    raise(event) { (listeners[event] || []).forEach(callback => callback()); },
     details: panel.children[0],
-    byID: id => elements.find(el => el.id === id),
-    byText: text => elements.find(el => el.textContent === text),
-    byLabel: label => elements.find(el => el["aria-label"] === label),
-    byType: type => elements.find(el => el.type === type),
+    byText: text => elements.filter(visible).findLast(el => el.textContent === text),
+    matching: pattern => elements.filter(visible).findLast(el => pattern.test(el.textContent)),
     fireTimer() {
       const [id, callback] = timers.entries().next().value;
       timers.delete(id);
@@ -71,158 +78,124 @@ function harness(respond, editorForProbe, settingsForProbe) {
   };
 }
 
-test("the owner reviews exact source, selects one MQTT topic, then can download the passed draft", async () => {
-  let current = draft;
-  const rig = harness(body => {
-    if (body.action === "list") return { drafts: [current], targets: [target] };
-    if (body.action === "read" || body.action === "handoff") return { draft: { ...current, source } };
-    assert.equal(body.action, "test");
-    current = { ...draft, state: "testing" };
-    return { draft: current };
-  });
-  await flush();
-  assert.equal(rig.panel.hidden, false);
-  rig.details.open = true;
-  rig.details.fire("toggle");
-  await flush();
-  const picker = rig.byID("driver-lab-draft");
-  picker.value = "0";
-  picker.fire("change");
-  const run = rig.byText("Run read-only test");
-  assert.equal(run.disabled, true);
-  rig.byText("Review Lua source").click();
-  await flush();
-  assert.equal(rig.byLabel("Reviewed Lua source").textContent, source);
-  assert.ok(rig.byText("The test reads one fresh MQTT message. The assistant receives the readings and diagnostics that the Lua draft produces from that message. Choose a topic you want to share."));
-  assert.equal(run.disabled, true);
-  const topic = rig.byID("driver-lab-target");
-  topic.value = "0";
-  topic.fire("change");
-  assert.equal(run.disabled, false);
-  run.click();
-  await flush();
-  const exact = { id: draft.id, sha256: draft.sha256 };
-  assert.deepEqual(rig.calls.slice(-2), [
-    { action: "read", ...exact },
-    { action: "test", ...exact, target: target.name, topic: target.topic },
-  ]);
-  assert.equal(rig.byText("Download reviewed Lua").hidden, true);
-  current = {
-    ...draft, state: "passed", probe: { target: target.name, topic: target.topic, observed_at_ms: 1796730000000, readings: [{ power_w: 22 }] },
-  };
-  rig.fireTimer();
-  await flush();
-  assert.match(rig.byLabel("Read-only test readings").children[0].textContent, /22 W reported by draft/);
-  assert.equal(rig.timers.size, 0);
-  const handoff = rig.byText("Download reviewed Lua");
-  assert.equal(handoff.hidden, false);
-  handoff.click();
-  await flush();
-  assert.deepEqual(rig.calls.at(-1), { action: "handoff", ...exact });
-  assert.deepEqual(rig.downloads, ["ftw-assistant-aaaaaaaaaaaa.lua"]);
-});
-
-test("the draft section stays hidden if the owner endpoint refuses access", async () => {
+test("the panel stays hidden when the owner endpoint refuses access", async () => {
   const rig = harness(() => ({ status: 403 }));
   await flush();
   assert.equal(rig.panel.hidden, true);
   assert.equal(rig.timers.size, 0);
 });
 
-test("follow-up tests need a separate choice and the owner can stop them", async () => {
-  let current = draft;
-  let authorized = false;
-  const rig = harness(body => {
-    if (body.action === "list") return { drafts: [current], targets: [{ ...target, topic: "" }], authorized };
-    if (body.action === "read") return { draft: { ...current, source } };
-    if (body.action === "revoke") {
-      authorized = false;
-      return { revoked: true };
-    }
-    assert.equal(body.action, "test");
-    authorized = body.allow_followups;
-    current = { ...draft, state: "testing" };
-    return { draft: current };
-  });
+test("a refused list stops every later request", async () => {
+  const rig = harness(() => ({ status: 404 }));
   await flush();
   rig.details.open = true;
   rig.details.fire("toggle");
   await flush();
-  rig.byID("driver-lab-draft").value = "0";
-  rig.byID("driver-lab-draft").fire("change");
-  rig.byText("Review Lua source").click();
+  assert.deepEqual(rig.calls, [{ action: "list" }]);
+  assert.equal(rig.timers.size, 0);
+});
+
+test("signing in lifts a 401, but not a 403", async () => {
+  let status = 401;
+  const rig = harness(() => (status ? { status } : { drafts: [running] }));
   await flush();
-  rig.byID("driver-lab-target").value = "0";
-  rig.byID("driver-lab-target").fire("change");
-  const run = rig.byText("Run read-only test");
-  const followup = rig.byType("checkbox");
-  const topic = rig.byID("driver-lab-topic");
-  assert.equal(followup.checked, false);
-  topic.value = "charger/+/state";
-  topic.fire("input");
-  assert.equal(run.disabled, true);
-  topic.value = target.topic;
-  topic.fire("input");
-  followup.checked = true;
-  run.click();
+  assert.equal(rig.panel.hidden, true);
+  status = 0;
+  rig.raise("ftw-owner-ready");
   await flush();
-  assert.equal(rig.calls.at(-1).allow_followups, true);
-  assert.equal(rig.calls.at(-1).topic, target.topic);
+  assert.equal(rig.calls.length, 2);
+  assert.equal(rig.panel.hidden, false, "the owner sees the trial after signing in");
+
+  status = 403;
+  const refused = harness(() => (status ? { status } : { drafts: [running] }));
+  await flush();
+  status = 0;
+  refused.raise("ftw-owner-ready");
+  await flush();
+  assert.deepEqual(refused.calls, [{ action: "list" }]);
+  assert.equal(refused.panel.hidden, true);
+});
+
+test("the panel stays hidden when no assistant staged a draft", async () => {
+  const rig = harness(() => ({ drafts: [] }));
+  await flush();
+  assert.equal(rig.panel.hidden, true);
+});
+
+test("the owner sees the running trial, and the exact source as text once opened", async () => {
+  const rig = harness(() => ({ drafts: [running] }));
+  await flush();
+  assert.equal(rig.panel.hidden, false);
+  assert.equal(rig.details.open, true, "a running trial opens the section");
+  assert.equal(rig.byText(source), undefined, "the list carries no source");
+  const code = rig.byText("Lua source").parentElement;
+  code.open = true;
+  code.fire("toggle");
+  await flush();
+  assert.deepEqual(rig.calls.at(-1), { action: "source", id: draft.id, sha256: draft.sha256 });
+  assert.ok(rig.byText(source), "source shown as plain text");
+  assert.ok(rig.matching(/^Garage charger · Running with fresh readings · reverts in [45]:\d\d$/));
+  assert.ok(rig.byText("reading_w · 731 W"));
+  assert.ok(rig.byText("Revert now"));
+  assert.equal(rig.byText("Discard"), undefined);
+});
+
+test("a source the owner opened stays open across polls", async () => {
+  const rig = harness(() => ({ drafts: [running] }));
+  await flush();
+  const code = rig.byText("Lua source").parentElement;
+  code.open = true;
+  code.fire("toggle");
   rig.fireTimer();
   await flush();
-  const revoke = rig.byText("Stop assistant follow-up tests");
-  assert.equal(revoke.parentElement.hidden, false);
-  revoke.click();
-  await flush();
-  assert.deepEqual(rig.calls.at(-1), { action: "revoke" });
-  assert.equal(revoke.parentElement.hidden, true);
+  const redrawn = rig.byText("Lua source").parentElement;
+  assert.notEqual(redrawn, code);
+  assert.equal(redrawn.open, true);
+  assert.ok(rig.byText(source));
+  assert.equal(rig.calls.filter(call => call.action === "source").length, 1, "the source is read once");
 });
 
-test("editor review rechecks the handoff receipt and opens the returned source", async () => {
-  const observed = { target: target.name, topic: target.topic, observed_at_ms: 1796730000000, readings: [{ power_w: 22 }] };
-  const passed = { ...draft, state: "passed", probe: observed };
-  const previews = [];
-  const rig = harness(
-    body => body.action === "list" ? { drafts: [passed], targets: [target] } : { draft: { ...passed, source } },
-    probe => probe?.target === target.name ? reviewed => previews.push(reviewed.source) : null,
-  );
+test("a draft without a trial leaves the section closed", async () => {
+  const rig = harness(() => ({ drafts: [draft] }));
   await flush();
-  rig.byID("driver-lab-draft").value = "0";
-  rig.byID("driver-lab-draft").fire("change");
-  assert.equal(rig.byText("Open reviewed Lua in editor").disabled, true);
-  rig.byText("Review Lua source").click();
-  await flush();
-  rig.byText("Open reviewed Lua in editor").click();
-  await flush();
-  assert.deepEqual(rig.calls.at(-1), { action: "handoff", id: draft.id, sha256: draft.sha256 });
-  assert.deepEqual(previews, [source]);
+  assert.equal(rig.panel.hidden, false);
+  assert.equal(rig.details.open, false);
+  assert.equal(rig.timers.size, 0);
 });
 
-test("the passed result can open matching regular charger settings without a request", async () => {
-  const observed = { target: target.name, topic: target.topic, observed_at_ms: 1796730000000, readings: [{ power_w: 22 }] };
-  const passed = { ...draft, state: "passed", probe: observed };
-  let opened = 0;
-  const rig = harness(
-    () => ({ drafts: [passed, { ...passed, id: "another-draft", probe: { ...observed, topic: "charger/other/state" } }], targets: [target] }),
-    null,
-    probe => probe.topic === target.topic ? () => { opened++; } : null,
-  );
+test("revert, keep and discard name the exact draft", async () => {
+  let current = running;
+  const rig = harness(body => {
+    if (body.action === "list") return { drafts: [current] };
+    current = { ...draft, temporary_trial: { ...running.temporary_trial, state: body.action === "keep" ? "kept" : "ended" } };
+    return body.action === "discard" ? { discarded: true } : { ...current };
+  });
   await flush();
-  const picker = rig.byID("driver-lab-draft");
-  picker.value = "0";
-  picker.fire("change");
-  const settings = rig.byText("Open charger settings");
-  assert.equal(settings.hidden, false);
-  settings.click();
-  assert.equal(opened, 1);
+  rig.byText("Revert now").click();
+  await flush();
+  await flush();
+  const exact = { id: draft.id, sha256: draft.sha256 };
+  assert.deepEqual(rig.calls.slice(-2), [{ action: "revert", ...exact }, { action: "list" }]);
+  assert.ok(rig.matching(/^Garage charger · Ended$/));
+  rig.byText("Discard").click();
+  await flush();
+  assert.deepEqual(rig.calls.at(-2), { action: "discard", ...exact });
+});
+
+test("keep asks the owner first", async () => {
+  let asked = "";
+  const rig = harness(body => body.action === "list" ? { drafts: [running] } : { ...running },
+    question => { asked = question; return false; });
+  await flush();
+  rig.byText("Keep").click();
+  await flush();
+  assert.match(asked, /Garage charger/);
+  assert.match(asked, /can write to the device/);
   assert.deepEqual(rig.calls, [{ action: "list" }]);
-  picker.value = "1";
-  picker.fire("change");
-  assert.equal(settings.hidden, true);
 });
 
 test("a poll due after closing Settings performs no request", async () => {
-  const rig = harness(() => ({ drafts: [{ ...draft, state: "testing" }], targets: [target] }));
+  const rig = harness(() => ({ drafts: [running] }));
   await flush();
   rig.details.open = true;
   rig.details.fire("toggle");
@@ -234,4 +207,14 @@ test("a poll due after closing Settings performs no request", async () => {
   await flush();
   assert.equal(rig.calls.length, calls);
   assert.equal(rig.timers.size, 0);
+});
+
+test("a poll under a hidden ancestor performs no request", async () => {
+  const rig = harness(() => ({ drafts: [running] }));
+  await flush();
+  const calls = rig.calls.length;
+  rig.panel.parentElement = { hidden: true };
+  rig.fireTimer();
+  await flush();
+  assert.equal(rig.calls.length, calls);
 });

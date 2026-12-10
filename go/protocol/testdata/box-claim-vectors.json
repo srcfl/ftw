@@ -1,0 +1,61 @@
+{
+  "lookupTag": "ftw.box.claim.lookup.v1",
+  "codes": [
+    {
+      "typed": "7K2PQ-9XM4D",
+      "code": "7K2PQ9XM4D",
+      "shown": "7K2PQ-9XM4D",
+      "lookup": "3d1aa2"
+    },
+    {
+      "typed": "7k2pq 9xm4d",
+      "code": "7K2PQ9XM4D",
+      "shown": "7K2PQ-9XM4D",
+      "lookup": "3d1aa2"
+    },
+    {
+      "typed": "0000000000",
+      "code": "0000000000",
+      "shown": "00000-00000",
+      "lookup": "cd86b6"
+    },
+    {
+      "typed": "ZZZZZ-ZZZZZ",
+      "code": "ZZZZZZZZZZ",
+      "shown": "ZZZZZ-ZZZZZ",
+      "lookup": "abb819"
+    },
+    {
+      "typed": "ilo1o-IL0O1",
+      "code": "1101011001",
+      "shown": "11010-11001",
+      "lookup": "5525c3"
+    },
+    {
+      "typed": "  ab cd-ef gh jk ",
+      "code": "ABCDEFGHJK",
+      "shown": "ABCDE-FGHJK",
+      "lookup": "a9c7ca"
+    }
+  ],
+  "refused": [
+    "",
+    "7K2PQ9XM4",
+    "7K2PQ9XM4DD",
+    "7K2PQ9XM4U",
+    "7K2PQ_9XM4D",
+    "7K2PQ9XM4Å",
+    "---------------------------------7K2PQ9XM4D"
+  ],
+  "draw": {
+    "bytes": "0123456789abcd",
+    "code": "DYAKRKN839"
+  },
+  "claim": {
+    "code": "7K2PQ9XM4D",
+    "offerO": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "offerKid": "offer-2026-12",
+    "offerSig": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+    "payload": "6674772e626f782e636c61696d2e763100a264636f64656a374b32505139584d3444656f66666572a3616f5828a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1636b69646d6f666665722d323032362d31326373696758405e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
+  }
+}

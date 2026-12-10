@@ -620,5 +620,11 @@ func agentsForAPI(p *agentPorts) api.AgentAdmin {
 		b.record("invitation", protocol.MsgAgentAdd, row.ID, nil)
 		p.push(protocol.PushAgentAdded, row.Principal.Client)
 	})
+	// A new box claimed with its code (ADR 0014): the owners hear of it as
+	// of any agent let in.
+	p.access.Enroll.OnBoxClaimed(func(row protocol.AgentRow) {
+		boxPageAgents{p: p}.record("claim", protocol.MsgAgentAdd, row.ID, nil)
+		p.push(protocol.PushAgentAdded, row.Principal.Client)
+	})
 	return boxPageAgents{p: p}
 }

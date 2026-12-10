@@ -107,7 +107,7 @@ func Authenticate(next http.Handler, policy MutationPolicy) http.Handler {
 			}
 		}
 		caller, _ := apiauth.From(r.Context())
-		if !remoteRequired && lanAuthOn(policy) && !isLoopbackClient(r.RemoteAddr) &&
+		if !remoteRequired && lanAuthOn(policy) && !unproxiedLoopback(r) &&
 			caller.Kind == apiauth.KindLAN && !lanAuthExempt(r.URL.Path) && !houseOK {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="ftw-lan"`)
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "valid LAN password required"})
@@ -158,7 +158,7 @@ func lanAuthExempt(path string) bool {
 }
 
 func decideLANCaller(r *http.Request, policy MutationPolicy, houseOK bool) apiauth.Caller {
-	if !lanAuthOn(policy) || isLoopbackClient(r.RemoteAddr) || houseOK ||
+	if !lanAuthOn(policy) || unproxiedLoopback(r) || houseOK ||
 		validBearerToken(r.Header.Get("Authorization"), policy.Token) {
 		return localCaller(r)
 	}
@@ -306,6 +306,7 @@ func protectedReadPath(path string) bool {
 		"/api/agents",
 		"/api/agents/audit",
 		"/api/agent-invites",
+		"/api/claim",
 		"/api/ocpp/chargers":
 		return true
 	}
@@ -457,6 +458,14 @@ func isLocalAuthority(a authority) bool {
 		strings.HasSuffix(host, ".localhost") ||
 		strings.HasSuffix(host, ".local") ||
 		strings.HasSuffix(host, ".home.arpa")
+}
+
+// unproxiedLoopback is a loopback request that no proxy touched. A reverse
+// proxy on the box sends a forwarding header, and what it passes on is a
+// request from the home network, which needs the house password while it is
+// on.
+func unproxiedLoopback(r *http.Request) bool {
+	return isLoopbackClient(r.RemoteAddr) && !hasForwardingHeader(r.Header)
 }
 
 func isLocalClient(remoteAddr string) bool {

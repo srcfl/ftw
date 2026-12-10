@@ -727,8 +727,14 @@ The service never forwards these to a phone.
 | `grant` | Grant | What the owner granted |
 | `pending` | [Pending] | One phone QR code and up to 16 agent invitations |
 | `noise` | bstr, 32 B | The box's X25519 Noise static key, the one in its pairing QR code. FTW Cloud's `keys` part opens an agent's session to it, and trusts it only as signed here |
-
 | `webpush` | [WebPushRow], optional | Box-encrypted browser offline notices. Service only; no browser key leaves the box |
+| `claim` | Claim, optional | Present while the box waits for its owner. See [Claiming a new box](#claiming-a-new-box) |
+
+**Claim**
+
+| Field | Type | Meaning |
+|---|---|---|
+| `lookup` | bstr, 3 B | The first 3 bytes of SHA-256(`ftw.box.claim.lookup.v1` ‖ claim code). Never the code |
 
 **WebPushRow**
 
@@ -1230,6 +1236,73 @@ box must be online to claim a code. The owner-facing six-character code is a
 short-lived Cloud alias for the strong proof; it never enters a roster or
 replaces the Core verifier. See [Agent invitations](agents.md#agent-invitations).
 
+### Claiming a new box
+
+A new box with no owner can take its first agent with its claim code alone
+([ADR 0014](adr/0014-claim-a-box-through-ftw-cloud.md)). The code is ten
+Crockford base32 characters (50 bits), shown as `XXXXX-XXXXX`: on the box
+image's label, from `install.sh`, on the box's welcome page and under
+Settings → Access. Before use the code is normalised: upper case, spaces and
+`-` dropped, `I` and `L` read as `1`, `O` as `0`. Anything else, `U`
+included, is not a code.
+
+While the box waits for its owner, its roster carries `claim: {lookup}`.
+`lookup` is the first 3 bytes of SHA-256(`ftw.box.claim.lookup.v1` ‖
+normalised code). The box waits when it has a claim code, no owner and its
+claim link on, and has not locked the claim. The box has an owner once it
+has seen a house password or saved an agent, phone or watch since its claim
+was last reset; a password or row that goes later leaves it owned. The box
+never sends the code itself.
+
+The owner types the code at FTW Cloud. FTW Cloud sees the whole code in
+transit then. It must not store or log it, and keeps from rosters only the
+24-bit lookup. FTW Cloud computes the lookup, finds
+the boxes whose roster carries it and opens to each the pending-key tunnel it
+opens for an invitation. Noise message 1 carries `ftw.box.claim.v1\0`
+followed by strict CBOR `{code, offer: {o, kid, sig}}`, at most 8,192 bytes
+in all. `code` is the code as typed or normalised, at most 32 bytes.
+
+Core checks, in this order: the box still waits for its owner; a set wall
+clock; the offer's signature against its pinned offer keys, its role
+`agent`, its key equal to the Noise static key, its home empty or this
+box's; then the code, in constant time. A wrong code counts only when it
+comes with such an offer, so a tunnel alone cannot lock the owner out.
+Core counts wrong codes by the offer's key, which the handshake proves, not
+by its client id, which one assistant may share across all its users. After
+5 wrong codes from one key within an hour the box refuses that key's claims
+for an hour; other keys may still claim. After 20 wrong codes within an hour
+from all keys together it refuses every claim for an hour and its roster
+drops `claim` until then. So one FTW Cloud account cannot lock a waiting box
+out, and many accounts together get 20 guesses an hour at a 50-bit code.
+The counts and the locks survive a restart, and a lock set by a clock that
+ran ahead ends within the hour. A refusal says nothing about which check
+failed.
+Core checks again after the first transport frame proves the key, then saves
+the agent row, `approvedBy: "lan"`, and marks itself claimed. The row holds
+the offer's read scopes and `ftw.setup.write` if the offer names it. Every
+other scope that changes something, every op and every cap is dropped: a
+claim never grants control. The grant lasts the offer's `ttlS`, at most the
+agent's longest. Its next roster lists the agent and has no `claim`.
+
+A key that already has an agent row reconnects as that agent; its claim
+payload is ignored. Starting over, with `ftw claim reset` or on the box's
+page, removes every agent and makes a new code; the label's code no longer
+works. A box with an owner asks you to sign in before anyone at home changes
+who has access: with the house password, or with the claim code if you have
+not set one. The box itself and an owner's app session skip it. The page
+signs in before it resets the claim, turns its link on, takes a first house
+password, makes any pairing code, changes or removes a phone, turns FTW
+Cloud on or off, turns the app link off, changes an assistant's access, or
+lists, makes, hands out or deletes a backup, which holds the app link's
+Noise secret. Such a box may have no owner's phone at all, only an agent,
+so nothing else proves the person at the page is its owner. A box that
+never had an owner asks for nothing, as before. The routes are in
+[the agents guide](agents.md#a-new-boxs-claim). Core decides which boxes
+ask in one place, so the rule can narrow later. Before a reset or a link
+without sign-in, Core checks for an owner again under the claim's lock, and
+it takes no claim while a reset ends access.
+A backup keeps the claim without its code.
+
 ### Pairing through the service
 
 A new phone is in no roster, so the service would refuse it. While the box
@@ -1274,6 +1347,10 @@ box, which the box sends from its first pairing on.
   left, no code is shown and the readable copy is off. The box then sends
   `bye {why: "revoked", purge: true}` and deletes `cloud.key` on the
   `purged {what: "home"}` receipt. The next link has a new home id.
+- A box that waits for its owner links for the claim alone (see
+  [Claiming a new box](#claiming-a-new-box)), with the readable copy and
+  statistics off. That link ends like any other once the box has an owner
+  and nothing else needs it, or when the owner turns the claim link off.
 - A build that names no service never links.
 - For every linked home the service sees a stable home id, the box's address
   and when traffic goes, with the readable copy off too.
@@ -1610,9 +1687,10 @@ consent text.
 | `GET /api/cloud` | An owner's session, or a client on the LAN. State, scopes, purposes, bytes sent in the last 24 hours of uptime, whether the byte budget is reached |
 | `GET /api/cloud/stats-policy` | The same. Exact fields, purpose and group rules for a fresh consent |
 | `GET /api/cloud/preview` | The same. The exact bytes that leave the house |
-| `POST /api/cloud/grant {scopes, policy}` | An owner's session, the box itself, or a direct private LAN client. The optional house password, when on, requires a LAN login as Settings does. On a grant already on, it changes the scopes and keeps the key, home id and `grantKey` |
+| `POST /api/cloud/grant {scopes, policy}` | An owner's session, the box itself, or a direct private LAN client. The optional house password, when on, requires a LAN login as Settings does. Without one, on a box with an owner, the LAN client signs in with the claim code first ([Claiming a new box](#claiming-a-new-box)). On a grant already on, it changes the scopes and keeps the key, home id and `grantKey` |
 | `POST /api/cloud/stats {policy}` | The same gate. Statistics come only with FTW Cloud: 200 under the current terms, which already include them; 409 under older terms, without Cloud, or while a revoke waits for its receipt |
-| `DELETE /api/cloud/grant`, `DELETE /api/cloud/stats` | An owner's session, or any client on the LAN, because narrowing access is safe |
+| `DELETE /api/cloud` | An owner's session, or a client on the LAN. Turns FTW Cloud off and deletes its stored copy, so the owner's phones and assistants lose remote access. On a box with an owner and no house password a LAN client signs in with the claim code first |
+| `DELETE /api/cloud/grant`, `DELETE /api/cloud/stats` | An owner's session, or any client on the LAN. Withdrawing the grant cuts the owner's phones and assistants off, so on a box with an owner and no house password a LAN client signs in first, as for `DELETE /api/cloud`, and for statistics too |
 
 A viewer's session gets 403 on every route, and so does a request with
 forwarding headers. No route asks for a step-up: the box cannot verify the
@@ -1830,6 +1908,7 @@ constants, so `srcfl/ftw-cloud` need not spell them by hand.
 | Box handshakes through the tunnel | 12 a minute per device, 240 in all |
 | Pending pairing entry | One QR code, for its own ten minutes; admits one handshake |
 | Pending agent invitations | At most 16; claim window at most 24 hours; Core consumes each code after Noise proof |
+| Box claim | Code of 10 characters, 50 bits; roster `lookup` 3 bytes; 5 wrong codes lock that key for 1 hour, 20 from all keys lock the claim for 1 hour; message 1 at most 8,192 bytes |
 | Box session up after TLS | One round trip: its message 1 rides in `now.tun` |
 | Sessions | 16 per home; one per device |
 | Envelopes queued per phone | 256 |
@@ -1860,9 +1939,18 @@ constants, so `srcfl/ftw-cloud` need not spell them by hand.
 
 `ftw-cloud-2026-10-v3` includes `ftw-project-stats-2026-10-v3` for every Cloud
 home. `Grant.termsPolicy` carries the owner-accepted terms. Once the operator
-approves collection, Cloud admits only that bundled grant or a statistics-only
-roster. Old terms are not silently upgraded; they need an owner answer.
-Restoring a roster after restart applies the same rule.
+approves collection, Cloud admits only that bundled grant, a statistics-only
+roster or an agents-only roster. Old terms are not silently upgraded; they
+need an owner answer. Restoring a roster after restart applies the same rule.
+
+An agents-only roster has no grant, scopes, purposes, terms, statistics or
+push, and every device in it is an agent. A box sends one while it waits
+for its owner and right after a claim, before anyone has accepted Cloud's
+terms. Cloud admits it because it asks for nothing the terms cover: no
+readable copy, no statistics and no push. Each agent's reach comes from its
+own row, which the box saved after the owner typed the claim code, and Core
+checks every call against that row. The owner's first answer on the terms
+replaces it with the bundled grant.
 
 A statistics-only roster names the statistics policy as its terms policy,
 contains the stats purpose alone and has no read scopes, devices, pending

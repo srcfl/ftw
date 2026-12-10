@@ -6,7 +6,7 @@ import vm from 'node:vm';
 const source = readFileSync(new URL('./access.js', import.meta.url), 'utf8');
 const setup = 'ftw.setup.write';
 
-function rig(renew = false, cloud = {link:'on',cloudTermsAccepted:true,statisticsOnly:false}) {
+function rig(renew = false, cloud = {link:'on',cloudTermsAccepted:true,statisticsOnly:false}, role = 'agent') {
   function element(tag) {
     const e = { tag, children: [], listeners: {}, checked: false, value: '',
       setAttribute(k, v) { this[k] = v; },
@@ -40,7 +40,7 @@ function rig(renew = false, cloud = {link:'on',cloudTermsAccepted:true,statistic
       if (path === '/api/auth/status') return answer({ lan_auth: true, configured: true });
     if (path === '/api/agents' && !opts) return answer({ agents: renew ? [row] : [], requests: [], registry, box: { widen: true, offers: true, clock: 'ok', nowMs: Date.now(), lookup: '/lookup', longestMs: { agent: 31536000000 } } });
     if (path.startsWith('/lookup?')) return answer({ offer: 'closed-fixture', status: 'pending' });
-    if (path === '/api/agents/offer') return answer({ ...row, code: 'TESTCODE', client: 'ChatGPT', ttlS: 2592000, expMs: Date.now() + 600000 });
+    if (path === '/api/agents/offer') return answer({ ...row, role, ticket: 'T-1', code: 'TESTCODE', client: 'ChatGPT', ttlS: 2592000, expMs: Date.now() + 600000 });
     return answer(row);
   }, setTimeout() {}, confirm: () => true, console });
   vm.runInContext(source, context);
@@ -49,19 +49,33 @@ function rig(renew = false, cloud = {link:'on',cloudTermsAccepted:true,statistic
 }
 const settle = async () => { for (let n = 0; n < 12; n++) await Promise.resolve(); };
 
-for (const allow of [false, true]) test(`new offer sends setup only when selected (${allow})`, async () => {
+// The owner chose "Set up and configure" on FTW Cloud's page, so an
+// assistant's request for setup arrives ticked (Fredrik, 9 December 2026).
+for (const allow of [false, true]) test(`new offer starts with the setup it asked for and sends it only when kept (${allow})`, async () => {
   const r = rig(); await settle();
   r.roots['access-code'].value = 'TESTCODE';
   r.roots['access-code-form'].submit(); await settle();
   const form = r.roots['access-offer'].all().find(e => e.tag === 'form');
   assert.ok(form, 'the real lookup must draw the offer form');
   const choice = form.querySelector('input[name="call"]');
-  assert.equal(choice.checked, false);
+  assert.equal(choice.checked, true);
   choice.checked = allow;
   form.submit(); await settle();
   const sent = r.posts.find(p => p.path === '/api/agents');
   assert.ok(sent, 'the real submit must send the grant');
   assert.equal(sent.body.scopes.includes(setup), allow);
+});
+test('a support request starts with setup off', async () => {
+  const r = rig(false, undefined, 'support'); await settle();
+  r.roots['access-code'].value = 'TESTCODE';
+  r.roots['access-code-form'].submit(); await settle();
+  const form = r.roots['access-offer'].all().find(e => e.tag === 'form');
+  assert.ok(form, 'the real lookup must draw the offer form');
+  assert.equal(form.querySelector('input[name="call"]').checked, false);
+  form.submit(); await settle();
+  const sent = r.posts.find(p => p.path === '/api/agents');
+  assert.ok(sent);
+  assert.equal(sent.body.scopes.includes(setup), false);
 });
 for (const keep of [false, true]) test(`renewal preserves the setup choice (${keep})`, async () => {
   const r = rig(true); await settle();

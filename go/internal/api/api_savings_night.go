@@ -41,11 +41,16 @@ const (
 	nightRunsMissed  = state.MissingGrid | state.MissingPV | state.MissingBattery | state.MissingLoad | state.MissingEV | state.MissingV2X
 )
 
-// nightWindow is the night Home's card tells of: before 07:00 the night
-// under way, which ends now; from 07:00 the night that ended at 07:00 today.
+// nightWindow is the night Home's card tells of: from 22:00 to 07:00 the
+// night under way, which ends now; from 07:00 to 22:00 the night that
+// ended at 07:00 today.
 func nightWindow(now time.Time) (start, end time.Time, open bool) {
 	y, m, d := now.Date()
 	loc := now.Location()
+	tonight := time.Date(y, m, d, nightStartHour, 0, 0, 0, loc)
+	if !now.Before(tonight) {
+		return tonight, now, true
+	}
 	start = time.Date(y, m, d-1, nightStartHour, 0, 0, 0, loc)
 	morning := time.Date(y, m, d, nightEndHour, 0, 0, 0, loc)
 	if now.Before(morning) {

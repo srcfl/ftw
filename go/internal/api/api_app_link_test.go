@@ -82,7 +82,11 @@ func (s *stubEnroller) EnrollmentURL(code []byte, lanHint string) (string, error
 	return "https://app.ftw.energy/p#v2.aaa.bbb.ccc.ddd", nil
 }
 
+// Devices is one owner phone, or none when paired says zero.
 func (s *stubEnroller) Devices() []AppDevice {
+	if s.paired != nil && *s.paired == 0 {
+		return nil
+	}
 	return []AppDevice{{ID: "aaaa1111", AddedAtMs: 1, LastSeenMs: 2, Role: "owner"}}
 }
 

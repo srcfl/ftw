@@ -248,6 +248,40 @@ describe('setup planner on a new box', () => {
   });
 });
 
+// A box that waits for its owner on FTW Cloud (ADR 0014) has started empty
+// with no owner. The wizard asks it for the house password, as it asks a new
+// box, and sets it on its own route before the settings.
+describe('setup on a box that waits for its owner', () => {
+  const claim = info => ({ FTWClaim: { mount: () => Promise.resolve(info) } });
+
+  it('sets the house password first, then saves the settings', async () => {
+    const rig = wizard('?step=2', false, [], { '/api/auth/password': { status: 'ok', lan_auth: true } },
+      claim({ code: '7K2PQ-9XM4D', link: true, waiting: true, reachable: true }));
+    await settled();
+    rig.elements['fuse-amps'].value = '20';
+    rig.save();
+    assert.equal(rig.saved(), false, 'no password, no save');
+    rig.elements['house-password'].value = 'a long house password';
+    rig.elements['house-password-confirm'].value = 'a long house password';
+    rig.save();
+    await settled();
+    const posts = rig.requests.filter(r => r.opts?.method === 'POST').map(r => r.path);
+    assert.deepEqual(posts, ['/api/auth/password', '/api/config']);
+    assert.deepEqual(JSON.parse(rig.requests.find(r => r.path === '/api/auth/password').opts.body),
+      { enabled: true, password: 'a long house password' });
+    assert.equal(rig.posted().house_password, undefined);
+  });
+
+  it('asks no password of a box with an owner', async () => {
+    const rig = wizard('?step=2', false, [], {}, claim({ owner: 'password', link: true, reachable: true }));
+    await settled();
+    rig.elements['fuse-amps'].value = '20';
+    rig.save();
+    assert.equal(rig.saved(), true);
+    assert.equal(rig.requests.some(r => r.path === '/api/auth/password'), false);
+  });
+});
+
 // Settings' device flow in the guide: find the driver, give the address,
 // and test the device when it is added.
 const SUNGROW = { id: 'sungrow', name: 'Sungrow SH Hybrid Inverter', manufacturer: 'Sungrow', filename: 'sungrow.lua',

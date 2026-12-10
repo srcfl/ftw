@@ -24,7 +24,13 @@ func (m Manager) FreeBytes() (int64, error) {
 // archive and its unpacked tree, each no larger than the current release,
 // and the same again so the data on that disk keeps room to write.
 func (m Manager) SpaceNeeded(current string) (int64, error) {
-	dir, err := m.ReleaseDir(current)
+	size, err := m.releaseSize(current)
+	return 3 * size, err
+}
+
+// releaseSize is the unpacked size of an installed release.
+func (m Manager) releaseSize(tag string) (int64, error) {
+	dir, err := m.ReleaseDir(tag)
 	if err != nil {
 		return 0, err
 	}
@@ -39,7 +45,40 @@ func (m Manager) SpaceNeeded(current string) (int64, error) {
 		}
 		return err
 	})
-	return 3 * size, err
+	return size, err
+}
+
+// fixSpaceNeeded is the free space a fix download needs: its archive, its
+// unpacked tree, and the current release's size again so the data on that
+// disk keeps room to write. The tree grows with the archive, measured
+// against the base release's archive; it is never taken as smaller than
+// the current release.
+func fixSpaceNeeded(currentSize, archive, baseArchive int64) int64 {
+	unpacked := currentSize
+	if archive > baseArchive && baseArchive > 0 {
+		unpacked = currentSize / baseArchive * archive
+		unpacked += currentSize % baseArchive * archive / baseArchive
+	}
+	return archive + unpacked + currentSize
+}
+
+// CheckFixSpace refuses a fix download that would fill the disk. archive is
+// the fix archive's size and baseArchive its base release's.
+func (m Manager) CheckFixSpace(current string, archive, baseArchive int64) error {
+	size, err := m.releaseSize(current)
+	if err != nil {
+		return err
+	}
+	need := fixSpaceNeeded(size, archive, baseArchive)
+	free, err := m.FreeBytes()
+	if err != nil {
+		return err
+	}
+	if free < need {
+		return fmt.Errorf("not enough disk space in %s for the fix: %d MB free, %d MB needed",
+			m.Root, free/1_000_000, need/1_000_000)
+	}
+	return nil
 }
 
 // CheckSpace refuses a download that would fill the disk. State and history
