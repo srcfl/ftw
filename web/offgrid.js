@@ -5,6 +5,8 @@
 // is not an outage: that is how a box boots. Unknown after the latch is
 // held stays off-grid, which is how a config reload must look.
 
+import {batteryFloorLines} from "./battery-floors.js";
+
 const EPS_PHASES = ["l1", "l2", "l3"];
 
 const COPY = {
@@ -104,6 +106,7 @@ export function offGridView(status, lang) {
   const name = inverterName(status);
   // off_grid_forced: chargers the operator forced to charge (force_off_grid).
   const forced = Array.isArray(status.off_grid_forced) ? status.off_grid_forced.filter(n => typeof n === "string" && n) : [];
+  const houseLoadW = finite(metrics.house_load_w);
   return {
     title: copy.kicker,
     text: copy.text(name),
@@ -113,7 +116,10 @@ export function offGridView(status, lang) {
     mode: copy.mode,
     inverter: name,
     soc: finite(status.bat_soc),
-    houseLoadW: finite(metrics.house_load_w),
+    houseLoadW,
+    // The battery's minimum levels (and where each came from) and the backup
+    // time at the house load. Information only: nothing here is controlled.
+    floors: batteryFloorLines(status, houseLoadW, lang),
     hz: finite(metrics.eps_hz),
     epsW: finite(metrics.eps_w),
     phases,
@@ -130,6 +136,7 @@ export function offGridLines(view) {
   if (!view) return [];
   const lines = [view.text];
   if (view.forced) lines.push(view.forced);
+  for (const line of view.floors || []) lines.push(line);
   for (const p of view.phases) {
     const bits = [fmt(p.v, 0, "V"), fmt(p.a, 1, "A"), fmt(p.w, 0, "W")].filter(Boolean);
     if (bits.length) lines.push(`${p.phase} ${bits.join(" · ")}`);

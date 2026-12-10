@@ -96,8 +96,17 @@ type DerReading struct {
 	// when its driver last reported it. Read it through SoCCeilingNow.
 	SoCCeiling   *float64
 	SoCCeilingAt time.Time
-	Data         json.RawMessage
-	UpdatedAt    time.Time
+	// SoCFloorOnGrid and SoCFloorOffGrid are the minimum charge levels the
+	// battery's device holds with the grid present and off the grid, 0..1,
+	// and the *At fields when its driver last reported each. They are the
+	// device's own settings, never defaults. Read them through
+	// SoCFloorOnGridNow and SoCFloorOffGridNow.
+	SoCFloorOnGrid    *float64
+	SoCFloorOffGrid   *float64
+	SoCFloorOnGridAt  time.Time
+	SoCFloorOffGridAt time.Time
+	Data              json.RawMessage
+	UpdatedAt         time.Time
 	// Poll is the driver poll the reading came from, as the driver host
 	// numbers them; 0 when it came outside a poll.
 	Poll uint64
@@ -518,23 +527,28 @@ func (s *Store) UpdateFromPoll(driver string, t DerType, rawW float64, soc *floa
 			socUpdatedAt = prev.SoCUpdatedAt
 		}
 	}
-	var socCeiling *float64
-	var socCeilingAt time.Time
+	var socCeiling, floorOn, floorOff *float64
+	var socCeilingAt, floorOnAt, floorOffAt time.Time
 	if t == DerBattery {
 		socCeiling, socCeilingAt = s.socCeilingFor(driver, data, s.readings[k], now)
+		floorOn, floorOff, floorOnAt, floorOffAt = socFloorsFor(data, s.readings[k], now)
 	}
 	s.readings[k] = &DerReading{
-		Driver:       driver,
-		DerType:      t,
-		RawW:         rawW,
-		SmoothedW:    smoothed,
-		SoC:          soc,
-		SoCUpdatedAt: socUpdatedAt,
-		SoCCeiling:   socCeiling,
-		SoCCeilingAt: socCeilingAt,
-		Data:         data,
-		UpdatedAt:    now,
-		Poll:         poll,
+		Driver:            driver,
+		DerType:           t,
+		RawW:              rawW,
+		SmoothedW:         smoothed,
+		SoC:               soc,
+		SoCUpdatedAt:      socUpdatedAt,
+		SoCCeiling:        socCeiling,
+		SoCCeilingAt:      socCeilingAt,
+		SoCFloorOnGrid:    floorOn,
+		SoCFloorOffGrid:   floorOff,
+		SoCFloorOnGridAt:  floorOnAt,
+		SoCFloorOffGridAt: floorOffAt,
+		Data:              data,
+		UpdatedAt:         now,
+		Poll:              poll,
 	}
 
 	s.observeCommand(driver, t, rawW, data, now)
@@ -682,6 +696,28 @@ func (s *Store) ReadingsByType(t DerType) []*DerReading {
 			out = append(out, r)
 		}
 	}
+	return out
+}
+
+// LiveBatteryReadings returns a copy of every battery reading whose driver's
+// telemetry is still live (TelemetryLive), sorted by driver name. A driver the
+// watchdog marked offline is left out, so a stale reading is not shown as the
+// battery's current state. A device fault does not drop it: that flag means
+// the device cannot take a command, not that its readings stopped.
+func (s *Store) LiveBatteryReadings() []DerReading {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]DerReading, 0)
+	for _, r := range s.readings {
+		if r.DerType != DerBattery {
+			continue
+		}
+		if h, ok := s.health[r.Driver]; !ok || !h.TelemetryLive() {
+			continue
+		}
+		out = append(out, *r)
+	}
+	slices.SortFunc(out, func(a, b DerReading) int { return strings.Compare(a.Driver, b.Driver) })
 	return out
 }
 

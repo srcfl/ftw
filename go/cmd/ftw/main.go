@@ -78,6 +78,7 @@ import (
 	"github.com/srcfl/ftw/go/internal/pvmodel"
 	"github.com/srcfl/ftw/go/internal/selftune"
 	"github.com/srcfl/ftw/go/internal/selfupdate"
+	"github.com/srcfl/ftw/go/internal/socfloor"
 	"github.com/srcfl/ftw/go/internal/state"
 	"github.com/srcfl/ftw/go/internal/telemetry"
 	"github.com/srcfl/ftw/go/internal/thermaltwin"
@@ -2242,11 +2243,15 @@ func main() {
 			// discharge is what makes room under it.
 			cfgMu.RLock()
 			watchdog := time.Duration(cfg.Site.WatchdogTimeoutS) * time.Second
-			staticFloor := make(map[string]float64, len(cfg.Batteries))
+			// The configured on-grid level is only the fallback: a level the
+			// inverter reports replaces it (socfloor.OnGrid), as for dispatch.
+			configFloor := make(map[string]*float64, len(cfg.Batteries))
+			plannerSoCMin := 0.0
+			if cfg.Planner != nil {
+				plannerSoCMin = cfg.Planner.SoCMin
+			}
 			for name, batteryCfg := range cfg.Batteries {
-				if batteryCfg.SoCMin != nil {
-					staticFloor[name] = *batteryCfg.SoCMin
-				}
+				configFloor[name] = batteryCfg.SoCMin
 			}
 			cfgMu.RUnlock()
 			if watchdog <= 0 {
@@ -2288,9 +2293,11 @@ func main() {
 				}
 				usable++
 				floor := lease.MinBatterySoC
-				if staticFloor[name] > floor {
-					floor = staticFloor[name]
+				var device *float64
+				if v, ok := r.SoCFloorOnGridNow(time.Now()); ok {
+					device = &v
 				}
+				floor = batteryBoostReserveFloor(floor, device, configFloor[name], plannerSoCMin)
 				if *r.SoC <= floor {
 					return loadpoint.BatteryBoostStoppedBatteryReserve
 				}
@@ -3989,6 +3996,18 @@ func driverCapacitiesFrom(drvList []config.Driver, loadpoints []config.Loadpoint
 // ceilings as the planner. Each battery's soc_max overrides the planner's.
 // The SoC floor is the higher of the battery's and the running planner's
 // soc_min, with the planner's 10 % default.
+// batteryBoostReserveFloor is the charge level a battery boost must not take
+// the battery below: the lease's own floor, raised to the battery's on-grid
+// minimum. That minimum is the inverter's own when its driver reports one,
+// else the config's (socfloor.OnGrid). With neither, only the lease's floor
+// applies, as before the inverter's level was read.
+func batteryBoostReserveFloor(leaseMin float64, device, batteryCfg *float64, plannerMin float64) float64 {
+	if on := socfloor.OnGrid(device, batteryCfg, plannerMin); on.Known() && on.Fract > leaseMin {
+		return on.Fract
+	}
+	return leaseMin
+}
+
 func driverLimitsFrom(drivers []config.Driver, batteries map[string]config.Battery, planner *config.Planner) map[string]control.PowerLimits {
 	ceiling := 1.0
 	if planner != nil && planner.SoCMax > 0 {

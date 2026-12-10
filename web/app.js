@@ -727,6 +727,7 @@
         ? "—"
         : Math.round(data.bat_soc * 100) + "% SoC";
     }
+    updateBatteryFloors(data, shownLoadW);
     var batTargetDisp = document.getElementById("bat-target-display");
     if (batTargetDisp) {
       batTargetDisp.textContent = hasBatteryTarget ? batteryTargetLine(totalBatteryTargetW) : "";
@@ -2401,6 +2402,22 @@
   // Heal events are set once at boot and never change, so a session-scoped
   // dismissal (keyed on the event) hides it without losing a fresh alert
   // after a later restart.
+  // The battery's minimum charge levels with where each came from, and the
+  // backup time. All text comes from battery-floors.js; nothing numeric lives
+  // here. Hidden when Core's status carries no floors.
+  function updateBatteryFloors(data, loadW) {
+    var el = document.getElementById("bat-floors");
+    if (!el) return;
+    var lines = window.ftwBatteryFloorLines ? window.ftwBatteryFloorLines(data, loadW) : [];
+    el.hidden = !lines.length;
+    el.textContent = "";
+    lines.forEach(function (line) {
+      var div = document.createElement("div");
+      div.textContent = line;
+      el.appendChild(div);
+    });
+  }
+
   function updateOffGridBanner(view) {
     var el = document.getElementById("offgrid-banner");
     if (!el) return;
