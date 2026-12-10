@@ -6,6 +6,7 @@ import (
 	"math"
 	"testing"
 
+	"github.com/srcfl/ftw/go/internal/socfloor"
 	"github.com/srcfl/ftw/go/internal/telemetry"
 )
 
@@ -83,5 +84,55 @@ func TestOnlineFleetParamsIgnoresAMinimumWithNoBandAboveIt(t *testing.T) {
 	}
 	if got, want := p.Storages[1].MinEnergyWh, 10000*0.21; math.Abs(got-want) > 1e-6 {
 		t.Errorf("b = %v, want %v", got, want)
+	}
+}
+
+// Dispatch never discharges below Core's own floor, so the planner may not
+// plan below it either, whatever lower level the inverter reports. Above it
+// the inverter's level is used as is; with no level the config floor stays.
+func TestOnlineFleetParamsNeverPlansBelowCoresDischargeFloor(t *testing.T) {
+	const cfg = 0.13
+	core := socfloor.CoreDischargeFloor
+	for _, tc := range []struct {
+		name   string
+		data   string
+		wantSo float64
+	}{
+		{"device 0", floorJSON(0), core},
+		{"device 2 %", floorJSON(0.02), core},
+		{"device 5 %", floorJSON(0.05), max(0.05, core)},
+		{"device 10 %", floorJSON(0.10), max(0.10, core)},
+		{"device 30 %", floorJSON(0.30), max(0.30, core)},
+		{"no device value", `{}`, cfg},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, ok := fleetWithFloors(t, cfg, map[string]string{"a": tc.data, "b": tc.data})
+			if !ok {
+				t.Fatal("ok=false")
+			}
+			for i, capWh := range []float64{20000, 10000} {
+				if got, want := p.Storages[i].MinEnergyWh, capWh*tc.wantSo; math.Abs(got-want) > 1e-6 {
+					t.Errorf("storage %d MinEnergyWh = %v, want %v", i, got, want)
+				}
+			}
+			if math.Abs(p.SoCMin-tc.wantSo) > 1e-9 {
+				t.Errorf("fleet SoCMin = %v, want %v", p.SoCMin, tc.wantSo)
+			}
+			if p.SoCMin < core-1e-12 {
+				t.Errorf("planner floor %v is below Core's discharge floor %v", p.SoCMin, core)
+			}
+			if err := validateStorageSpecs(p, map[string]string{}); err != nil {
+				t.Errorf("storages no longer add up to the fleet: %v", err)
+			}
+		})
+	}
+}
+
+func TestPlannedDeviceFloorIsTheHigherOfDeviceAndCore(t *testing.T) {
+	core := socfloor.CoreDischargeFloor
+	for _, device := range []float64{0, core / 2, core, core * 2, 0.3} {
+		if got, want := plannedDeviceFloor(device), max(device, core); got != want {
+			t.Errorf("plannedDeviceFloor(%v) = %v, want %v", device, got, want)
+		}
 	}
 }

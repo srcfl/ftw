@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/srcfl/ftw/go/internal/mpc"
+	"github.com/srcfl/ftw/go/internal/socfloor"
 	"github.com/srcfl/ftw/go/internal/telemetry"
 	"github.com/srcfl/ftw/go/internal/units"
 )
@@ -4046,7 +4047,8 @@ func clampTargetsToPowerLimits(targets []DispatchTarget, limits map[string]Power
 }
 
 // dischargeFloorSoC is where Core stops a battery's discharge on its own.
-const dischargeFloorSoC = 0.05
+// Shared with the planner through socfloor.
+const dischargeFloorSoC = socfloor.CoreDischargeFloor
 
 // clampWithSoC applies the hard safety clamps for one battery command:
 //   - don't discharge at or below SoC 5 % (no target < 0 when SoC <= 0.05);

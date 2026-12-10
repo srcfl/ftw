@@ -23,6 +23,13 @@ const (
 	SourceUnknown Source = "unknown"
 )
 
+// CoreDischargeFloor is where Core stops a battery's discharge on its own,
+// whatever lower level an inverter or the config allows. Dispatch clamps to it
+// (control.PowerLimits.socFloor) and the planner plans to the same level, so a
+// plan never books energy dispatch will not deliver. It lives here, in a
+// package both import, so the two cannot drift apart.
+const CoreDischargeFloor = 0.05
+
 // MismatchTolerance is how far the config may differ from the inverter before
 // FTW calls them different. Inverters hold whole percents, so any real
 // difference is at least 0.01; half of that absorbs float noise.
