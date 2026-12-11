@@ -3,6 +3,7 @@ package nearby
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"io"
 	"log/slog"
 	"sync"
@@ -32,7 +33,39 @@ type Box interface {
 	// caller takes that step after it has answered the phone. It fails
 	// where the box cannot be reset this way.
 	FactoryReset(ctx context.Context) (restart func(), err error)
+	// Online reports that the box has a way out to the internet now. It
+	// answers quickly: a phone reads it while it waits.
+	Online() bool
+	// JoinWifi saves a network and joins it. It returns once the box is on
+	// it, or with the reason it is not: a *JoinError when the box knows why.
+	JoinWifi(ctx context.Context, w Wifi) error
 }
+
+// JoinError says why the box did not join a network: WifiPassword,
+// WifiNotFound, WifiAddress or WifiFailed, and what said so.
+type JoinError struct {
+	Reason string
+	Err    error
+}
+
+func (e *JoinError) Error() string {
+	if e.Err != nil {
+		return "the box did not join the network (" + e.Reason + "): " + e.Err.Error()
+	}
+	return "the box did not join the network (" + e.Reason + ")"
+}
+
+func (e *JoinError) Unwrap() error { return e.Err }
+
+// ErrOwned is a write a box with an owner does not take.
+var ErrOwned = errors.New("nearby: the box has an owner")
+
+// ErrBusy is a write that arrives while the box is still busy with one.
+var ErrBusy = errors.New("nearby: the box is busy with another")
+
+// joinPatience is how long a join may take: NetworkManager gives up on a
+// network well before.
+const joinPatience = 90 * time.Second
 
 // StateOwned is Info.State once the box has an owner.
 const StateOwned = "owned"
@@ -49,10 +82,14 @@ type Desk struct {
 	random io.Reader
 	log    *slog.Logger
 	busy   atomic.Bool
+	// joining is true while a network a phone gave is being joined.
+	joining atomic.Bool
 
 	mu         sync.Mutex
 	nonce      []byte
 	nonceUntil time.Time
+	// wifi is how the last network a phone gave went (Info.Wifi).
+	wifi string
 }
 
 // NewDesk answers for box.
@@ -66,7 +103,57 @@ func (d *Desk) Info() []byte {
 	if d.box.New() {
 		state = StateNew
 	}
-	return InfoBytes(Name(d.box), state)
+	d.mu.Lock()
+	wifi := d.wifi
+	d.mu.Unlock()
+	return Info{Name: Name(d.box), State: state, Online: d.box.Online(), Wifi: wifi}.Bytes()
+}
+
+// Wifi takes a network a phone gives the box and starts joining it. Only a
+// new box takes one: an owned box's network is its owner's to change, on
+// the box's page. One join runs at a time. The write is answered at once;
+// the join goes on in the background, ctx bounding it, and Info says how it
+// went. The password is never logged.
+func (d *Desk) Wifi(ctx context.Context, request []byte) error {
+	w, err := ParseWifi(request)
+	if err != nil {
+		d.log.Warn("nearby: a network this box does not understand", "bytes", len(request))
+		return err
+	}
+	if !d.box.New() {
+		return ErrOwned
+	}
+	if !d.joining.CompareAndSwap(false, true) {
+		return ErrBusy
+	}
+	d.setWifi(WifiJoining)
+	d.log.Info("nearby: a phone beside the box gave it a Wi-Fi network to join", "ssid", w.SSID,
+		"open", w.Password == "", "hidden", w.Hidden)
+	go func() {
+		defer d.joining.Store(false)
+		join, done := context.WithTimeout(ctx, joinPatience)
+		defer done()
+		err := d.box.JoinWifi(join, w)
+		if err == nil {
+			d.log.Info("nearby: the box joined the network the phone gave", "ssid", w.SSID)
+			d.setWifi(WifiJoined)
+			return
+		}
+		reason := WifiFailed
+		var je *JoinError
+		if errors.As(err, &je) && je.Reason != "" {
+			reason = je.Reason
+		}
+		d.log.Warn("nearby: the box did not join the network the phone gave", "ssid", w.SSID, "reason", reason, "err", err)
+		d.setWifi(reason)
+	}()
+	return nil
+}
+
+func (d *Desk) setWifi(state string) {
+	d.mu.Lock()
+	d.wifi = state
+	d.mu.Unlock()
 }
 
 // Name is the box's name as the phone accepts it: never empty, never

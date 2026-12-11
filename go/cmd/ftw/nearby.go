@@ -9,6 +9,11 @@ package main
 // box has and whether or not it has an owner. What it does for whom is the
 // desk's to decide: a pairing link only while the box has no owner, a reset
 // only for a phone that proves it is an owner's.
+//
+// A new box with no network takes one from the phone beside it: the network
+// iOS shares with the box, or one typed by hand. The box joins it through
+// NetworkManager (internal/boxwifi), as the box image's network service
+// does.
 
 import (
 	"context"
@@ -21,6 +26,7 @@ import (
 
 	"github.com/srcfl/ftw/go/internal/apiauth"
 	"github.com/srcfl/ftw/go/internal/appenroll"
+	"github.com/srcfl/ftw/go/internal/boxwifi"
 	"github.com/srcfl/ftw/go/internal/cloudlink"
 	"github.com/srcfl/ftw/go/internal/nearby"
 	"github.com/srcfl/ftw/go/protocol"
@@ -55,6 +61,12 @@ type nearbyCloud interface {
 	TakesTun() bool
 }
 
+// nearbyNet is the box's network as the setup service uses it.
+type nearbyNet interface {
+	Online() bool
+	Join(ctx context.Context, ssid, psk string, hidden, saeOnly bool) error
+}
+
 // nearbyBox is this box as the setup service sees it.
 type nearbyBox struct {
 	// key is the box's static public key, and name the six characters of
@@ -65,6 +77,9 @@ type nearbyBox struct {
 	cloud  nearbyCloud
 	// reset carries out a factory reset.
 	reset factoryReset
+	// net joins the networks a phone gives, and says whether the box is
+	// online. Nil on a box that cannot join one.
+	net nearbyNet
 	// steady, look and first are nearbyUplinkSteady, nearbyUplinkLook and
 	// nearbyUplinkFirst, or a test's own.
 	steady, look, first time.Duration
@@ -98,6 +113,40 @@ func (b nearbyBox) OwnerSecret(phoneKey []byte) ([]byte, bool) {
 // run.
 func (b nearbyBox) FactoryReset(ctx context.Context) (func(), error) {
 	return b.reset.request(ctx, "an owner's phone over Bluetooth")
+}
+
+// Online is a box with a way out to the internet: FTW Cloud's uplink is
+// up, which proves one, or the network says so.
+func (b nearbyBox) Online() bool {
+	if b.cloud != nil && b.cloud.Status().Connected {
+		return true
+	}
+	return b.net != nil && b.net.Online()
+}
+
+// JoinWifi joins the network a phone gave, and says why not in the words
+// the phone reads.
+func (b nearbyBox) JoinWifi(ctx context.Context, w nearby.Wifi) error {
+	if b.net == nil {
+		return &nearby.JoinError{Reason: nearby.WifiFailed, Err: errors.New("this box cannot join a network here")}
+	}
+	err := b.net.Join(ctx, w.SSID, w.Password, w.Hidden, w.SAEOnly)
+	if err == nil {
+		return nil
+	}
+	reason := nearby.WifiFailed
+	var je *boxwifi.JoinError
+	if errors.As(err, &je) {
+		switch je.Reason {
+		case boxwifi.ReasonPassword:
+			reason = nearby.WifiPassword
+		case boxwifi.ReasonNotFound:
+			reason = nearby.WifiNotFound
+		case boxwifi.ReasonAddress:
+			reason = nearby.WifiAddress
+		}
+	}
+	return &nearby.JoinError{Reason: reason, Err: err}
 }
 
 // PairingLink makes an owner's pairing link, as the box's Settings page does
@@ -187,7 +236,7 @@ func startNearby(ctx context.Context, enroll *appenroll.Identity, link *cloudlin
 	}
 	key := enroll.StaticKey().Public()
 	reset.cloud = link
-	box := nearbyBox{key: key, name: nearbyName(key), enroll: enroll, cloud: link, reset: reset,
+	box := nearbyBox{key: key, name: nearbyName(key), enroll: enroll, cloud: link, reset: reset, net: boxwifi.System(),
 		steady: nearbyUplinkSteady, look: nearbyUplinkLook, first: nearbyUplinkFirst}
 	go nearby.Run(ctx, box, radio, slog.Default())
 }

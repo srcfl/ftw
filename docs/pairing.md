@@ -54,13 +54,24 @@ page shows why and makes no code.
 Not released; the protocol and the rules below await review.
 
 A box says over Bluetooth that it is here, for as long as FTW runs and
-whatever network it has. The FTW app beside a box with no owner shows it at
-once: **FTW box found**, then **Connect this box**. The box hands the phone
-the same pairing link its Settings page shows, sealed to that phone, and the
-link pairs as a scanned one does. It accepts the FTW Cloud terms as the first
-code on the box's page does, and the app says so under its button. The box
-needs the internet for this, since the phone reaches it through FTW Cloud;
-joining Wi-Fi this way is not built yet.
+whatever network it has. Opening the FTW app beside a box with no owner
+brings up iOS's own card for it (AccessorySetupKit), and **Connect** there
+pairs the phone with the box over Bluetooth: LE Secure Connections, as Just
+Works, since a box has no screen. The app then shows **FTW box found**, then
+**Connect this box**. The box hands the phone the same pairing link its
+Settings page shows, sealed to that phone, and the link pairs as a scanned one
+does. It accepts the FTW Cloud terms as the first code on the box's page does,
+and the app says so under its button.
+
+The box needs the internet for that, since the phone reaches it through FTW
+Cloud. A box with no cable and no Wi-Fi gets a network from the phone first:
+the app offers to share the Wi-Fi the iPhone is on, through iOS's Wi-Fi
+Infrastructure (iOS 26.2, an Apple Account and an iPhone in the EU), or the
+owner types one. The phone writes the network on the encrypted Bluetooth link
+and the box joins it through NetworkManager, saved as `ftw-wifi <name>` as the
+box image saves one; a network that refuses the password is removed again.
+The box takes a network this way only while it has no owner, and says what it
+reads over Bluetooth whether it is online and how the join went.
 
 Being beside a box with no owner stands in for owning it: whoever is in
 Bluetooth range can pair with it, at any time. A box has an owner once it has
@@ -76,7 +87,12 @@ On the box itself, an empty file `/var/lib/ftw/factory-reset` and
 
 It needs Bluetooth and Linux with BlueZ, as on a Raspberry Pi. The installer
 adds the `ftw` account to the `bluetooth` group and switches Bluetooth on,
-which Raspberry Pi OS ships switched off. On a box installed earlier run
+which Raspberry Pi OS ships switched off. While FTW runs, the adapter takes
+pairing and FTW answers it. Where NetworkManager and polkit run, the installer
+lets the `ftw` account save and join a Wi-Fi network and nothing more
+(`/etc/polkit-1/rules.d/50-ftw-wifi.rules`); on the box image that right
+belongs to its network service alone, so there the box should hand the
+network to it instead (open). On a box installed earlier run
 `sudo usermod -a -G bluetooth ftw`, `sudo rfkill unblock bluetooth` and
 restart FTW. `journalctl -u ftw` says in a line that starts `nearby:` when
 the box is on the air and why Bluetooth is not available.

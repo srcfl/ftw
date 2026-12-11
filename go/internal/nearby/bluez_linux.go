@@ -41,6 +41,8 @@ const (
 	ifaceService  = "org.bluez.GattService1"
 	ifaceChar     = "org.bluez.GattCharacteristic1"
 	ifaceAdvert   = "org.bluez.LEAdvertisement1"
+	ifaceAgentMgr = "org.bluez.AgentManager1"
+	ifaceAgent    = "org.bluez.Agent1"
 	errNotAllowed = "org.freedesktop.DBus.Error.AccessDenied"
 	errNoService  = "org.freedesktop.DBus.Error.ServiceUnknown"
 	errNoOwner    = "org.freedesktop.DBus.Error.NameHasNoOwner"
@@ -51,7 +53,10 @@ const (
 	infoPath    = servicePath + "/info"
 	pairPath    = servicePath + "/pair"
 	resetPath   = servicePath + "/reset"
+	wifiPath    = servicePath + "/wifi"
 	advertPath  = appPath + "/advert"
+	agentPath   = appPath + "/agent"
+	bluezRoot   = dbus.ObjectPath("/org/bluez")
 
 	// callPatience bounds one call to BlueZ.
 	callPatience = 10 * time.Second
@@ -120,6 +125,19 @@ func serveBlueZ(ctx context.Context, conn *dbus.Conn, desk *Desk, log *slog.Logg
 
 	// BlueZ going away, by a restart or a crash, ends this run; the next
 	// one registers afresh.
+	// A phone pairs before it gives the box a network: AccessorySetupKit
+	// bonds, and the network goes over the encrypted link that makes. The
+	// box has no screen and no keys, so it pairs as Just Works.
+	if err := pairable(ctx, conn, adapter, true); err != nil {
+		log.Warn("nearby: the adapter would not take pairing; a phone cannot give this box a network", "err", plain(err))
+	}
+	defer func() { _ = pairable(context.Background(), conn, adapter, false) }()
+	if err := justWorks(ctx, conn, log); err != nil {
+		log.Warn("nearby: no pairing agent; a phone cannot give this box a network", "err", plain(err))
+	} else {
+		defer leave(conn, bluezRoot, ifaceAgentMgr+".UnregisterAgent", agentPath)
+	}
+
 	signals := make(chan *dbus.Signal, 8)
 	conn.Signal(signals)
 	defer conn.RemoveSignal(signals)
@@ -195,6 +213,53 @@ func findAdapter(ctx context.Context, conn *dbus.Conn) (dbus.ObjectPath, bool, e
 }
 
 // call makes one bounded call on a BlueZ object.
+// pairable lets phones pair with the adapter, for as long as on, or stops
+// it. BlueZ otherwise refuses a phone that asks to bond.
+func pairable(ctx context.Context, conn *dbus.Conn, adapter dbus.ObjectPath, on bool) error {
+	if on {
+		if err := call(ctx, conn, adapter, ifaceProps+".Set", ifaceAdapter, "PairableTimeout", dbus.MakeVariant(uint32(0))); err != nil {
+			return err
+		}
+	}
+	return call(ctx, conn, adapter, ifaceProps+".Set", ifaceAdapter, "Pairable", dbus.MakeVariant(on))
+}
+
+// justWorks registers the box as BlueZ's pairing agent: no display, no
+// keyboard, so pairing is Just Works over LE Secure Connections. It says
+// yes to every pairing; what a paired phone may do is the desk's to decide.
+func justWorks(ctx context.Context, conn *dbus.Conn, log *slog.Logger) error {
+	yes := func(what string) func(dbus.ObjectPath) *dbus.Error {
+		return func(device dbus.ObjectPath) *dbus.Error {
+			log.Info("nearby: a phone pairs with the box", "step", what)
+			return nil
+		}
+	}
+	no := dbus.NewError("org.bluez.Error.Rejected", nil)
+	agent := map[string]any{
+		"Release":              func() *dbus.Error { return nil },
+		"RequestPinCode":       func(dbus.ObjectPath) (string, *dbus.Error) { return "", no },
+		"DisplayPinCode":       func(dbus.ObjectPath, string) *dbus.Error { return nil },
+		"RequestPasskey":       func(dbus.ObjectPath) (uint32, *dbus.Error) { return 0, no },
+		"DisplayPasskey":       func(dbus.ObjectPath, uint32, uint16) *dbus.Error { return nil },
+		"RequestConfirmation":  func(device dbus.ObjectPath, _ uint32) *dbus.Error { return yes("confirm")(device) },
+		"RequestAuthorization": yes("authorize"),
+		"AuthorizeService":     func(dbus.ObjectPath, string) *dbus.Error { return nil },
+		"Cancel":               func() *dbus.Error { return nil },
+	}
+	if err := conn.ExportMethodTable(agent, agentPath, ifaceAgent); err != nil {
+		return err
+	}
+	if err := call(ctx, conn, bluezRoot, ifaceAgentMgr+".RegisterAgent", agentPath, "NoInputNoOutput"); err != nil {
+		return err
+	}
+	// Another default agent, as on a desktop, keeps its place: the box's
+	// still answers for the phones that pair with the box.
+	if err := call(ctx, conn, bluezRoot, ifaceAgentMgr+".RequestDefaultAgent", agentPath); err != nil {
+		log.Info("nearby: another pairing agent is the default", "err", plain(err))
+	}
+	return nil
+}
+
 func call(ctx context.Context, conn *dbus.Conn, path dbus.ObjectPath, method string, args ...any) error {
 	ctx, done := context.WithTimeout(ctx, callPatience)
 	defer done()
@@ -264,6 +329,13 @@ func (a *gattApp) objects() map[dbus.ObjectPath]map[string]map[string]dbus.Varia
 			"Service": dbus.MakeVariant(servicePath),
 			"Flags":   dbus.MakeVariant([]string{"write", "notify"}),
 		}},
+		// A network goes over an encrypted link only: BlueZ refuses a
+		// write on a link that is not, and the phone pairs.
+		wifiPath: {ifaceChar: {
+			"UUID":    dbus.MakeVariant(WifiUUID),
+			"Service": dbus.MakeVariant(servicePath),
+			"Flags":   dbus.MakeVariant([]string{"encrypt-write"}),
+		}},
 	}
 }
 
@@ -305,6 +377,10 @@ func (a *gattApp) export() error {
 		if err := a.conn.ExportMethodTable(methods, path, ifaceChar); err != nil {
 			return err
 		}
+	}
+	wifi := map[string]any{"WriteValue": a.writeWifi}
+	if err := a.conn.ExportMethodTable(wifi, wifiPath, ifaceChar); err != nil {
+		return err
 	}
 	advert := map[string]any{"Release": func() *dbus.Error {
 		select {
@@ -357,6 +433,24 @@ func (a *gattApp) readInfo(options map[string]dbus.Variant) ([]byte, *dbus.Error
 // characteristic, since making a link may wait for FTW Cloud longer than a
 // write may take. after, when the answer has one, runs once the reply has
 // had lastWords to leave.
+// writeWifi takes a network for the box to join. The write is answered at
+// once: the join goes on after it, and the info says how it went.
+func (a *gattApp) writeWifi(value []byte, options map[string]dbus.Variant) *dbus.Error {
+	if offset(options) != 0 {
+		return dbus.NewError("org.bluez.Error.InvalidOffset", nil)
+	}
+	switch err := a.desk.Wifi(a.ctx, append([]byte(nil), value...)); {
+	case err == nil:
+		return nil
+	case errors.Is(err, ErrOwned):
+		return dbus.NewError("org.bluez.Error.NotAuthorized", []any{"the box has an owner"})
+	case errors.Is(err, ErrBusy):
+		return dbus.NewError("org.bluez.Error.InProgress", []any{"the box is joining a network"})
+	default:
+		return dbus.NewError("org.bluez.Error.InvalidValueLength", []any{"not a network this box understands"})
+	}
+}
+
 func (a *gattApp) write(path dbus.ObjectPath, answer func(context.Context, []byte) ([]byte, func())) func([]byte, map[string]dbus.Variant) *dbus.Error {
 	return func(value []byte, options map[string]dbus.Variant) *dbus.Error {
 		if offset(options) != 0 {

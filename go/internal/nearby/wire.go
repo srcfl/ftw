@@ -8,6 +8,12 @@
 // sealed to that key, and the link then pairs as a scanned one does. A box
 // with an owner refuses.
 //
+// A new box with no network takes one the same way: the phone pairs with
+// the box over Bluetooth (AccessorySetupKit; LE Secure Connections, Just
+// Works) and writes a Wi-Fi network on the encrypted link, the network
+// iOS's Wi-Fi Infrastructure shares or one typed by hand. Info says whether
+// the box is online and how its last join went.
+//
 // An owner's phone can also send the box back to how it came: a factory
 // reset. The box gives a number to use once, and the phone answers with a
 // proof only a phone paired as an owner can make, from the key it paired
@@ -26,6 +32,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strings"
 
 	"golang.org/x/crypto/chacha20poly1305"
 )
@@ -41,6 +48,9 @@ const (
 	PairUUID = "7b1f0003-6c5e-4f2a-9d3b-f7a2e5c40b17"
 	// ResetUUID takes an owner's asks for a factory reset the same way.
 	ResetUUID = "7b1f0004-6c5e-4f2a-9d3b-f7a2e5c40b17"
+	// WifiUUID takes a network for a new box to join, as a write over an
+	// encrypted link only. Nothing is read back: Info says how it went.
+	WifiUUID = "7b1f0005-6c5e-4f2a-9d3b-f7a2e5c40b17"
 )
 
 const (
@@ -65,6 +75,19 @@ const (
 	NonceBytes = 16
 	resetLabel = "ftw.nearby.reset.v1"
 	tagBytes   = sha256.Size
+
+	// A network on WifiUUID, after the version: flags, the name's length,
+	// the name, then the password to the end.
+	wifiHidden  byte = 1 << 0 // the network does not say its name
+	wifiSAEOnly byte = 1 << 1 // WPA3 only
+	wifiFlags        = wifiHidden | wifiSAEOnly
+	// MaxSSID is the longest network name Wi-Fi has.
+	MaxSSID = 32
+	// A WPA passphrase is 8 to 63 printable characters; the key itself is
+	// 64 hex digits.
+	minPassphrase = 8
+	maxPassphrase = 63
+	keyHex        = 64
 )
 
 // The words of a refusal.
@@ -83,6 +106,17 @@ const (
 // this way.
 const StateNew = "new"
 
+// Info.Wifi: how the last network a phone gave the box went. Empty until a
+// phone gives one.
+const (
+	WifiJoining  = "joining"
+	WifiJoined   = "joined"
+	WifiPassword = "password" // the network refused the password
+	WifiNotFound = "notfound" // no network by that name in range
+	WifiAddress  = "address"  // joined, but the network gave no address
+	WifiFailed   = "failed"   // anything else, or no way to join here
+)
+
 // Info is what a box says of itself before anyone pairs. It is read in the
 // clear, so it holds nothing a stranger in range may not know.
 type Info struct {
@@ -92,15 +126,93 @@ type Info struct {
 	Name string `json:"name"`
 	// State is StateNew while the box has no owner.
 	State string `json:"state"`
+	// Online is true while the box has a way out to the internet, which a
+	// phone pairs through.
+	Online bool `json:"online"`
+	// Wifi is how the last network a phone gave went (WifiJoining...).
+	Wifi string `json:"wifi,omitempty"`
 }
 
 // ErrMalformed is an ask that is not this protocol's.
 var ErrMalformed = errors.New("nearby: not an ask this box understands")
 
-// InfoBytes is Info as the characteristic holds it.
-func InfoBytes(name, state string) []byte {
-	raw, _ := json.Marshal(Info{V: int(Version), Name: name, State: state})
+// Bytes is Info as the characteristic holds it.
+func (i Info) Bytes() []byte {
+	i.V = int(Version)
+	raw, _ := json.Marshal(i)
 	return raw
+}
+
+// Wifi is a network a phone gives the box to join. The password is never
+// logged.
+type Wifi struct {
+	SSID     string
+	Password string
+	// Hidden: the network does not say its name, so the box asks for it.
+	Hidden bool
+	// SAEOnly: WPA3 only, no WPA2.
+	SAEOnly bool
+}
+
+// ParseWifi reads a write on WifiUUID: the version, flags, the name's
+// length, the name, and the password (none for an open network).
+func ParseWifi(request []byte) (Wifi, error) {
+	if len(request) < 4 || request[0] != Version || request[1]&^wifiFlags != 0 {
+		return Wifi{}, ErrMalformed
+	}
+	n := int(request[2])
+	if n == 0 || n > MaxSSID || len(request) < 3+n {
+		return Wifi{}, ErrMalformed
+	}
+	w := Wifi{
+		SSID:     string(request[3 : 3+n]),
+		Password: string(request[3+n:]),
+		Hidden:   request[1]&wifiHidden != 0,
+		SAEOnly:  request[1]&wifiSAEOnly != 0,
+	}
+	if !goodPassword(w.Password) {
+		return Wifi{}, ErrMalformed
+	}
+	return w, nil
+}
+
+// Bytes is w as the phone writes it.
+func (w Wifi) Bytes() []byte {
+	var flags byte
+	if w.Hidden {
+		flags |= wifiHidden
+	}
+	if w.SAEOnly {
+		flags |= wifiSAEOnly
+	}
+	out := []byte{Version, flags, byte(len(w.SSID))}
+	out = append(out, w.SSID...)
+	return append(out, w.Password...)
+}
+
+// goodPassword is none (an open network), a WPA passphrase, or the 64 hex
+// digits of a WPA key.
+func goodPassword(p string) bool {
+	if p == "" {
+		return true
+	}
+	if len(p) == keyHex {
+		for _, c := range []byte(p) {
+			if !strings.ContainsRune("0123456789abcdefABCDEF", rune(c)) {
+				return false
+			}
+		}
+		return true
+	}
+	if len(p) < minPassphrase || len(p) > maxPassphrase {
+		return false
+	}
+	for _, c := range []byte(p) {
+		if c < 0x20 || c > 0x7e {
+			return false
+		}
+	}
+	return true
 }
 
 // Seal is one answer in the making: the secret with the phone is agreed, and

@@ -72,6 +72,9 @@ type fakeBlueZ struct {
 	mu           sync.Mutex
 	adapter      bool
 	powered      bool
+	pairable     bool
+	agent        registration
+	defaultAgent bool
 	refuse       *dbus.Error
 	registered   chan registration
 	unregistered chan registration
@@ -109,6 +112,9 @@ func newFakeBlueZ(t *testing.T, addr string) *fakeBlueZ {
 			if iface == ifaceAdapter && name == "Powered" {
 				f.powered, _ = value.Value().(bool)
 			}
+			if iface == ifaceAdapter && name == "Pairable" {
+				f.pairable, _ = value.Value().(bool)
+			}
 			return nil
 		},
 	}, hci, ifaceProps))
@@ -133,6 +139,28 @@ func newFakeBlueZ(t *testing.T, addr string) *fakeBlueZ {
 	must(f.conn.ExportMethodTable(map[string]any{
 		"RegisterApplication": register("app"), "UnregisterApplication": unregister("app"),
 	}, hci, ifaceGattMgr))
+	must(f.conn.ExportMethodTable(map[string]any{
+		"RegisterAgent": func(path dbus.ObjectPath, capability string, sender dbus.Sender) *dbus.Error {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			f.agent = registration{capability, string(sender), path}
+			return nil
+		},
+		"RequestDefaultAgent": func(path dbus.ObjectPath) *dbus.Error {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			f.defaultAgent = path == f.agent.path
+			return nil
+		},
+		"UnregisterAgent": func(path dbus.ObjectPath) *dbus.Error {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if path == f.agent.path {
+				f.agent, f.defaultAgent = registration{}, false
+			}
+			return nil
+		},
+	}, bluezRoot, ifaceAgentMgr))
 	must(f.conn.ExportMethodTable(map[string]any{
 		"RegisterAdvertisement": register("advert"), "UnregisterAdvertisement": unregister("advert"),
 	}, hci, ifaceAdvMgr))
@@ -187,12 +215,21 @@ func TestBlueZIsOfferedTheServiceAsItReadsIt(t *testing.T) {
 	f := newFakeBlueZ(t, addr)
 	app, stop := served(t, addr, f, newFakeBox(t, "FTW-A1B2C3"))
 
-	// A box whose adapter was off switched it on.
+	// A box whose adapter was off switched it on, takes pairing, and
+	// answers it as Just Works: no display, no keyboard.
 	f.mu.Lock()
-	powered := f.powered
+	powered, pairable, agent, isDefault := f.powered, f.pairable, f.agent, f.defaultAgent
 	f.mu.Unlock()
 	if !powered {
 		t.Fatal("the adapter was left switched off")
+	}
+	if !pairable || agent.kind != "NoInputNoOutput" || agent.path != agentPath || !isDefault {
+		t.Fatalf("pairable %v, agent %+v, default %v", pairable, agent, isDefault)
+	}
+	// BlueZ asks the agent before a phone that bonded again; it says yes.
+	if err := f.conn.Object(agent.sender, agentPath).Call(ifaceAgent+".RequestConfirmation", 0,
+		dbus.ObjectPath("/org/bluez/hci0/dev_AA"), uint32(123456)).Err; err != nil {
+		t.Fatalf("confirm: %v", err)
 	}
 
 	// The application, as BlueZ reads it: one primary service, three
@@ -212,6 +249,7 @@ func TestBlueZIsOfferedTheServiceAsItReadsIt(t *testing.T) {
 		infoPath:  {InfoUUID, []string{"read"}},
 		pairPath:  {PairUUID, []string{"write", "notify"}},
 		resetPath: {ResetUUID, []string{"write", "notify"}},
+		wifiPath:  {WifiUUID, []string{"encrypt-write"}},
 	} {
 		char := objects[path][ifaceChar]
 		flags, _ := char["Flags"].Value().([]string)
@@ -242,6 +280,64 @@ func TestBlueZIsOfferedTheServiceAsItReadsIt(t *testing.T) {
 	}
 	f.next(t, f.unregistered, "advert")
 	f.next(t, f.unregistered, "app")
+	// Pairing ends with the service.
+	f.mu.Lock()
+	pairable, agent = f.pairable, f.agent
+	f.mu.Unlock()
+	if pairable || agent.path != "" {
+		t.Fatalf("after: pairable %v, agent %+v", pairable, agent)
+	}
+}
+
+func TestAPhoneGivesANewBoxANetwork(t *testing.T) {
+	addr := privateBus(t)
+	f := newFakeBlueZ(t, addr)
+	box := newFakeBox(t, "FTW-A1B2C3")
+	app, _ := served(t, addr, f, box)
+	wifi := f.conn.Object(app.sender, wifiPath)
+	read := func() Info {
+		t.Helper()
+		var raw []byte
+		if err := f.conn.Object(app.sender, infoPath).Call(ifaceChar+".ReadValue", 0, map[string]dbus.Variant{}).Store(&raw); err != nil {
+			t.Fatal(err)
+		}
+		var info Info
+		if err := json.Unmarshal(raw, &info); err != nil {
+			t.Fatal(err)
+		}
+		return info
+	}
+	if info := read(); info.Online || info.Wifi != "" {
+		t.Fatalf("before: %+v", info)
+	}
+	given := Wifi{SSID: "Orion", Password: "correct horse"}
+	if err := wifi.Call(ifaceChar+".WriteValue", 0, given.Bytes(), map[string]dbus.Variant{}).Err; err != nil {
+		t.Fatal(err)
+	}
+	if got := <-box.joins; got != given {
+		t.Fatalf("joined %+v", got)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for info := read(); info.Wifi != WifiJoined || !info.Online; info = read() {
+		if time.Now().After(deadline) {
+			t.Fatalf("after: %+v", info)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// Bytes that are no network, and a box that has an owner, are refused
+	// on the write itself.
+	refused := func(value []byte, want string) {
+		t.Helper()
+		err := wifi.Call(ifaceChar+".WriteValue", 0, value, map[string]dbus.Variant{}).Err
+		var dErr dbus.Error
+		if !errors.As(err, &dErr) || dErr.Name != want {
+			t.Fatalf("%x: %v, want %s", value, err, want)
+		}
+	}
+	refused([]byte{Version, 0, 0}, "org.bluez.Error.InvalidValueLength")
+	box.owned.Store(true)
+	refused(given.Bytes(), "org.bluez.Error.NotAuthorized")
 }
 
 // replyOver writes an ask as BlueZ does for a phone and gathers the reply

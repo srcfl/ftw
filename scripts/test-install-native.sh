@@ -50,6 +50,23 @@ grep -B1 -F 'usermod -a -G bluetooth ftw' "$installer" | grep -qF 'if getent gro
 # found. A computer without rfkill must still install.
 grep -A3 -F 'usermod -a -G bluetooth ftw' "$installer" | grep -qF 'as_root rfkill unblock bluetooth 2>/dev/null || true' ||
   fail "the installer leaves Bluetooth switched off, or fails without rfkill"
+# The service account may join the Wi-Fi network a phone gives a new box,
+# through NetworkManager, before Core first starts, and only where the
+# computer has NetworkManager and polkit. The rule allows the account three
+# actions and nothing else, and root owns it.
+wifi_line="$(line_of '/etc/polkit-1/rules.d/50-ftw-wifi.rules')"
+if [[ -z "$wifi_line" ]] || (( wifi_line < useradd_line || wifi_line > enable_line )); then
+  fail "the service account cannot join a network before FTW starts"
+fi
+grep -F 'if command -v nmcli >/dev/null 2>&1 && as_root test -d /etc/polkit-1/rules.d; then' "$installer" >/dev/null ||
+  fail "the installer writes a NetworkManager rule where there is no NetworkManager or polkit"
+grep -qF 'as_root install -m 0644 -o root -g root "${work}/50-ftw-wifi.rules" /etc/polkit-1/rules.d/50-ftw-wifi.rules' "$installer" ||
+  fail "the Wi-Fi rule is not root's"
+rule="$(awk "/<<'RULES'/{on=1; next} /^RULES\$/{on=0} on" "$installer")"
+grep -qF 'subject.user == "ftw"' <<<"$rule" || fail "the Wi-Fi rule is not for the service account alone"
+actions="$(grep -oE '"org\.freedesktop\.[A-Za-z0-9.-]+"' <<<"$rule" | sort | tr '\n' ' ')"
+[[ "$actions" == '"org.freedesktop.NetworkManager.enable-disable-wifi" "org.freedesktop.NetworkManager.network-control" "org.freedesktop.NetworkManager.settings.modify.system" ' ]] ||
+  fail "the Wi-Fi rule allows more than joining a network: $actions"
 # An existing /var/lib/ftw keeps its mode and owner: the installer makes it
 # only when it is missing.
 grep -B1 -F 'install -d -m 0700 -o ftw -g ftw /var/lib/ftw' "$installer" | grep -qF 'if ! as_root test -d /var/lib/ftw; then' ||

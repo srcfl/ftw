@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"strings"
@@ -35,6 +36,12 @@ type fakeBox struct {
 	resets   atomic.Int32
 	// restarted is closed when the step a reset returns is taken.
 	restarted chan struct{}
+
+	online atomic.Bool
+	// join is what JoinWifi does; nil joins at once. joins hears each
+	// network the box is given.
+	join  func(context.Context, Wifi) error
+	joins chan Wifi
 }
 
 func newFakeBox(t *testing.T, name string) *fakeBox {
@@ -43,7 +50,18 @@ func newFakeBox(t *testing.T, name string) *fakeBox {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &fakeBox{name: name, key: key, restarted: make(chan struct{})}
+	return &fakeBox{name: name, key: key, restarted: make(chan struct{}), joins: make(chan Wifi, 8)}
+}
+
+func (b *fakeBox) Online() bool { return b.online.Load() }
+
+func (b *fakeBox) JoinWifi(ctx context.Context, w Wifi) error {
+	b.joins <- w
+	if b.join != nil {
+		return b.join(ctx, w)
+	}
+	b.online.Store(true)
+	return nil
 }
 
 func (b *fakeBox) Name() string { return b.name }
@@ -433,5 +451,147 @@ func TestARadioThatFailsIsTriedAgainNotSpun(t *testing.T) {
 	// The first try, and no second inside the first wait.
 	if radio.count() != 1 {
 		t.Fatalf("tried %d times in 300 ms", radio.count())
+	}
+}
+
+// infoOf is what the phone reads now.
+func infoOf(t *testing.T, d *Desk) Info {
+	t.Helper()
+	var info Info
+	if err := json.Unmarshal(d.Info(), &info); err != nil {
+		t.Fatal(err)
+	}
+	return info
+}
+
+// wifiBecomes waits for the info to say how the join went.
+func wifiBecomes(t *testing.T, d *Desk, want string) Info {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		info := infoOf(t, d)
+		if info.Wifi == want {
+			return info
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("wifi %q after five seconds, want %q", info.Wifi, want)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestANewBoxJoinsTheNetworkThePhoneGives(t *testing.T) {
+	box := newFakeBox(t, "FTW-A1B2C3")
+	release := make(chan struct{})
+	box.join = func(context.Context, Wifi) error {
+		<-release
+		box.online.Store(true)
+		return nil
+	}
+	d := NewDesk(box, quiet())
+	if info := infoOf(t, d); info.Online || info.Wifi != "" || info.State != StateNew {
+		t.Fatalf("before: %+v", info)
+	}
+	given := Wifi{SSID: "Orion", Password: "correct horse"}
+	if err := d.Wifi(context.Background(), given.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-box.joins; got != given {
+		t.Fatalf("joined %+v", got)
+	}
+	// The write is answered while the box still joins.
+	if info := infoOf(t, d); info.Wifi != WifiJoining || info.Online {
+		t.Fatalf("while joining: %+v", info)
+	}
+	close(release)
+	if info := wifiBecomes(t, d, WifiJoined); !info.Online {
+		t.Fatalf("after: %+v", info)
+	}
+}
+
+func TestABoxWithAnOwnerTakesNoNetwork(t *testing.T) {
+	box := newFakeBox(t, "FTW-A1B2C3")
+	box.owned.Store(true)
+	d := NewDesk(box, quiet())
+	if err := d.Wifi(context.Background(), Wifi{SSID: "Orion", Password: "correct horse"}.Bytes()); !errors.Is(err, ErrOwned) {
+		t.Fatalf("%v", err)
+	}
+	select {
+	case w := <-box.joins:
+		t.Fatalf("an owned box joined %q", w.SSID)
+	default:
+	}
+	if info := infoOf(t, d); info.Wifi != "" {
+		t.Fatalf("%+v", info)
+	}
+}
+
+func TestOneJoinAtATime(t *testing.T) {
+	box := newFakeBox(t, "FTW-A1B2C3")
+	release := make(chan struct{})
+	box.join = func(context.Context, Wifi) error { <-release; return nil }
+	d := NewDesk(box, quiet())
+	if err := d.Wifi(context.Background(), Wifi{SSID: "Orion"}.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	<-box.joins
+	if err := d.Wifi(context.Background(), Wifi{SSID: "Other"}.Bytes()); !errors.Is(err, ErrBusy) {
+		t.Fatalf("a second network while joining: %v", err)
+	}
+	close(release)
+	wifiBecomes(t, d, WifiJoined)
+	// Done, the box takes the next.
+	if err := d.Wifi(context.Background(), Wifi{SSID: "Other"}.Bytes()); err != nil {
+		t.Fatalf("the next network: %v", err)
+	}
+}
+
+func TestAJoinThatFailsSaysWhy(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		want string
+	}{
+		{&JoinError{Reason: WifiPassword}, WifiPassword},
+		{fmt.Errorf("wrapped: %w", &JoinError{Reason: WifiNotFound}), WifiNotFound},
+		{errors.New("no NetworkManager"), WifiFailed},
+	} {
+		box := newFakeBox(t, "FTW-A1B2C3")
+		box.join = func(context.Context, Wifi) error { return c.err }
+		d := NewDesk(box, quiet())
+		if err := d.Wifi(context.Background(), Wifi{SSID: "Orion", Password: "wrong password"}.Bytes()); err != nil {
+			t.Fatal(err)
+		}
+		if info := wifiBecomes(t, d, c.want); info.Online {
+			t.Fatalf("%v: online after a failed join", c.err)
+		}
+	}
+}
+
+func TestAJoinEndsWithTheService(t *testing.T) {
+	box := newFakeBox(t, "FTW-A1B2C3")
+	box.join = func(ctx context.Context, _ Wifi) error {
+		<-ctx.Done()
+		return &JoinError{Reason: WifiFailed, Err: ctx.Err()}
+	}
+	d := NewDesk(box, quiet())
+	ctx, cancel := context.WithCancel(context.Background())
+	if err := d.Wifi(ctx, Wifi{SSID: "Orion"}.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	<-box.joins
+	cancel()
+	wifiBecomes(t, d, WifiFailed)
+}
+
+func TestANetworkThisBoxDoesNotUnderstandIsRefused(t *testing.T) {
+	box := newFakeBox(t, "FTW-A1B2C3")
+	d := NewDesk(box, quiet())
+	if err := d.Wifi(context.Background(), []byte{Version, 0, 0}); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("%v", err)
+	}
+	select {
+	case w := <-box.joins:
+		t.Fatalf("joined %q", w.SSID)
+	default:
 	}
 }

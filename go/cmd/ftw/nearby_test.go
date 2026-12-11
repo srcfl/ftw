@@ -19,6 +19,7 @@ import (
 
 	"github.com/srcfl/ftw/go/internal/apiauth"
 	"github.com/srcfl/ftw/go/internal/appenroll"
+	"github.com/srcfl/ftw/go/internal/boxwifi"
 	"github.com/srcfl/ftw/go/internal/cloudlink"
 	"github.com/srcfl/ftw/go/internal/nearby"
 	"github.com/srcfl/ftw/go/protocol"
@@ -346,5 +347,69 @@ func TestNearbyResetIsForAnOwnersPhoneAndEndsTheRun(t *testing.T) {
 	after()
 	if restarted != 1 {
 		t.Fatalf("restarted %d times", restarted)
+	}
+}
+
+// nearbyTestNet is the box's network as a test sets it.
+type nearbyTestNet struct {
+	online bool
+	err    error
+	joined []string
+}
+
+func (n *nearbyTestNet) Online() bool { return n.online }
+
+func (n *nearbyTestNet) Join(_ context.Context, ssid, _ string, _, _ bool) error {
+	n.joined = append(n.joined, ssid)
+	return n.err
+}
+
+func TestNearbyBoxIsOnlineByFTWCloudOrItsNetwork(t *testing.T) {
+	cloud := &nearbyTestCloud{tun: true}
+	box, _ := nearbyTestBox(t, cloud, false)
+	if box.Online() {
+		t.Fatal("online with no network and no uplink")
+	}
+	net := &nearbyTestNet{}
+	box.net = net
+	if box.Online() {
+		t.Fatal("online with a network that says it is not")
+	}
+	net.online = true
+	if !box.Online() {
+		t.Fatal("offline with a network that says it is online")
+	}
+	// An uplink to FTW Cloud proves a way out, whatever the network says.
+	net.online = false
+	cloud.connected = up
+	if !box.Online() {
+		t.Fatal("offline with FTW Cloud's uplink up")
+	}
+}
+
+func TestNearbyJoinSaysWhyInThePhonesWords(t *testing.T) {
+	box, _ := nearbyTestBox(t, &nearbyTestCloud{tun: true}, false)
+	w := nearby.Wifi{SSID: "Orion", Password: "correct horse"}
+	var je *nearby.JoinError
+	if err := box.JoinWifi(context.Background(), w); !errors.As(err, &je) || je.Reason != nearby.WifiFailed {
+		t.Fatalf("a box that cannot join: %v", err)
+	}
+	for reason, want := range map[string]string{
+		boxwifi.ReasonPassword: nearby.WifiPassword,
+		boxwifi.ReasonNotFound: nearby.WifiNotFound,
+		boxwifi.ReasonAddress:  nearby.WifiAddress,
+		boxwifi.ReasonFailed:   nearby.WifiFailed,
+	} {
+		net := &nearbyTestNet{err: &boxwifi.JoinError{Reason: reason}}
+		box.net = net
+		err := box.JoinWifi(context.Background(), w)
+		if !errors.As(err, &je) || je.Reason != want || !slices.Equal(net.joined, []string{"Orion"}) {
+			t.Fatalf("%s: %v, joined %v", reason, err, net.joined)
+		}
+	}
+	net := &nearbyTestNet{}
+	box.net = net
+	if err := box.JoinWifi(context.Background(), w); err != nil {
+		t.Fatal(err)
 	}
 }

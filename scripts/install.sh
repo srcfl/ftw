@@ -968,6 +968,27 @@ main() {
     # cannot switch it on. Without rfkill there is nothing to switch.
     as_root rfkill unblock bluetooth 2>/dev/null || true
   fi
+  # A new box joins the Wi-Fi network the phone beside it gives over
+  # Bluetooth (proposed). NetworkManager asks polkit for each change; this
+  # rule lets the service account save a network and join it, and nothing
+  # else. Without NetworkManager and polkit there is nothing to allow.
+  if command -v nmcli >/dev/null 2>&1 && as_root test -d /etc/polkit-1/rules.d; then
+    cat > "${work}/50-ftw-wifi.rules" <<'RULES'
+// FTW joins the Wi-Fi network a phone beside a new box gives it over
+// Bluetooth (proposed). Installed by FTW's scripts/install.sh.
+var ftwWifi = [
+    "org.freedesktop.NetworkManager.network-control",        // join a network
+    "org.freedesktop.NetworkManager.settings.modify.system", // save it, or remove a refused one
+    "org.freedesktop.NetworkManager.enable-disable-wifi"
+];
+polkit.addRule(function (action, subject) {
+    if (subject.user == "ftw" && ftwWifi.indexOf(action.id) >= 0) {
+        return polkit.Result.YES;
+    }
+});
+RULES
+    as_root install -m 0644 -o root -g root "${work}/50-ftw-wifi.rules" /etc/polkit-1/rules.d/50-ftw-wifi.rules
+  fi
   as_root install -d -m 0755 /opt/ftw
   as_root cp -a "${stage}/." /opt/ftw/
   as_root install -m 0755 "${work}/ftw-launcher" /opt/ftw/ftw-launcher

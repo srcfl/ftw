@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"golang.org/x/crypto/chacha20poly1305"
@@ -256,16 +257,70 @@ func TestAReplyCrossesInPieces(t *testing.T) {
 }
 
 func TestInfoIsWhatThePhoneReads(t *testing.T) {
-	raw := InfoBytes("FTW-A1B2C3", StateNew)
-	if string(raw) != `{"v":1,"name":"FTW-A1B2C3","state":"new"}` {
+	raw := Info{Name: "FTW-A1B2C3", State: StateNew}.Bytes()
+	if string(raw) != `{"v":1,"name":"FTW-A1B2C3","state":"new","online":false}` {
+		t.Fatalf("%s", raw)
+	}
+	raw = Info{Name: "FTW-A1B2C3", State: StateNew, Online: true, Wifi: WifiJoined}.Bytes()
+	if string(raw) != `{"v":1,"name":"FTW-A1B2C3","state":"new","online":true,"wifi":"joined"}` {
 		t.Fatalf("%s", raw)
 	}
 	var info Info
-	if err := json.Unmarshal(raw, &info); err != nil || info.V != 1 || info.Name != "FTW-A1B2C3" || info.State != StateNew {
+	if err := json.Unmarshal(raw, &info); err != nil || info.V != 1 || info.Name != "FTW-A1B2C3" || info.State != StateNew ||
+		!info.Online || info.Wifi != WifiJoined {
 		t.Fatalf("%+v, %v", info, err)
 	}
 	// The phone reads at most 512 bytes and a name of at most 32 characters.
-	if len(InfoBytes(string(run('A', MaxName)), StateNew)) > 512 {
+	if len(Info{Name: string(run('A', MaxName)), State: StateNew, Wifi: WifiNotFound}.Bytes()) > 512 {
 		t.Fatal("info is longer than the phone reads")
+	}
+}
+
+// The phone writes a network as these bytes (NearbyWire.wifi in
+// srcfl/ftw-app makes the same).
+func TestANetworkIsTheBytesThePhoneWrites(t *testing.T) {
+	w := Wifi{SSID: "Orion", Password: "correct horse"}
+	if got := hex.EncodeToString(w.Bytes()); got != "010005"+"4f72696f6e"+"636f727265637420686f727365" {
+		t.Fatalf("%s", got)
+	}
+	if got := hex.EncodeToString(Wifi{SSID: "Café", Hidden: true, SAEOnly: true}.Bytes()); got != "010305"+"436166c3a9" {
+		t.Fatalf("%s", got)
+	}
+	back, err := ParseWifi(w.Bytes())
+	if err != nil || back != w {
+		t.Fatalf("%+v, %v", back, err)
+	}
+}
+
+func TestOnlyANetworkWiFiCouldHaveIsTaken(t *testing.T) {
+	key := strings.Repeat("0123456789abcdef", 4)
+	for _, w := range []Wifi{
+		{SSID: "Open"},
+		{SSID: "Home", Password: "12345678"},
+		{SSID: "Home", Password: strings.Repeat("x", 63)},
+		{SSID: "Home", Password: key},
+		{SSID: strings.Repeat("n", MaxSSID), Password: "a password", Hidden: true, SAEOnly: true},
+	} {
+		if got, err := ParseWifi(w.Bytes()); err != nil || got != w {
+			t.Fatalf("%+v: %+v, %v", w, got, err)
+		}
+	}
+	bad := [][]byte{
+		nil,
+		{Version},
+		{2, 0, 4, 'H', 'o', 'm', 'e'},       // another version
+		{Version, 4, 4, 'H', 'o', 'm', 'e'}, // a flag nobody knows
+		{Version, 0, 0, 'x'},                // no name
+		{Version, 0, 33},                    // a name longer than Wi-Fi has
+		{Version, 0, 9, 'H', 'o', 'm', 'e'}, // the name runs past the end
+		Wifi{SSID: "Home", Password: "1234567"}.Bytes(),               // too short for WPA
+		Wifi{SSID: "Home", Password: strings.Repeat("x", 64)}.Bytes(), // 64, not hex
+		Wifi{SSID: "Home", Password: strings.Repeat("x", 65)}.Bytes(),
+		Wifi{SSID: "Home", Password: "pass\nword"}.Bytes(), // not printable
+	}
+	for _, b := range bad {
+		if _, err := ParseWifi(b); !errors.Is(err, ErrMalformed) {
+			t.Fatalf("%x: %v", b, err)
+		}
 	}
 }
