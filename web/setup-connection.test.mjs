@@ -782,8 +782,9 @@ describe('setup with ChatGPT or Claude', () => {
 });
 
 describe('setup start and end', () => {
-  it('ends with one line to the iPhone app and pairing', () => {
+  it('ends with one line to the phone app in both stores and pairing', () => {
     assert.match(html, /href="https:\/\/apps\.apple\.com\/app\/ftw-energy\/id6822024949"/);
+    assert.match(html, /href="https:\/\/play\.google\.com\/store\/apps\/details\?id=energy\.ftw\.app"/);
     assert.match(html, /pair it from Settings → FTW app/);
   });
 

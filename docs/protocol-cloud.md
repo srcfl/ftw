@@ -839,7 +839,7 @@ replaces that code with a full 128-bit enrollment token, keeping its role and
 expiry, and returns the same v3 link as the QR. Only the full token's hash
 enters the roster above. The exchange keeps the pairing route's local-address,
 house-password and browser-origin checks and refuses app sessions. See
-[Pair with one iPhone](pairing.md) for the steps.
+[Pair a phone](pairing.md) for the steps.
 
 **`stats`**
 
