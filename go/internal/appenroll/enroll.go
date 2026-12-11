@@ -205,6 +205,9 @@ func deviceID(key string) string {
 // goroutine while the API may be minting a code for the screen.
 type Identity struct {
 	path string
+	// fresh says this process made the identity: a first start, or the
+	// start after the box's data was wiped.
+	fresh bool
 
 	saveMu sync.Mutex
 	mu     sync.Mutex
@@ -350,11 +353,17 @@ func LoadOrCreate(keyPath string) (*Identity, error) {
 		if err := id.mint(); err != nil {
 			return nil, err
 		}
+		id.fresh = true
 		return id, id.save()
 	default:
 		return nil, fmt.Errorf("appenroll: reading %s: %w", path, err)
 	}
 }
+
+// Fresh reports that this process made the identity: the box started for
+// the first time, or for the first time since its data was wiped. A start
+// that read an identity from disk is not fresh.
+func (i *Identity) Fresh() bool { return i.fresh }
 
 func (i *Identity) load(raw []byte) error {
 	var s stored

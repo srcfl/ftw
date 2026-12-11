@@ -69,3 +69,24 @@ agent plans as project documentation.
 authored here. A fresh clone or `git worktree` therefore starts without it,
 and the first `make test` fetches it; this needs `curl`, `jq` and network
 access. `make drivers` fetches it again. Later runs cost nothing.
+
+## A test box
+
+First setup is tried on real hardware with a real phone.
+[`scripts/testbox.sh`](../scripts/testbox.sh) turns a Raspberry Pi (Raspberry
+Pi OS Lite 64-bit, on the network, with ssh and passwordless sudo) into a box
+that runs this checkout:
+
+```bash
+scripts/testbox.sh <ssh-host> install   # build this checkout, install it as install.sh does
+scripts/testbox.sh <ssh-host> reset     # factory reset: a new box again
+scripts/testbox.sh <ssh-host> status    # owner, phones, Bluetooth, FTW Cloud
+scripts/testbox.sh <ssh-host> logs      # follow Core's log
+```
+
+`install` and `reset` wipe every trace of a home, so they run only on a box
+the script installed, and refuse a computer that has an FTW of its own. The
+box talks to the real FTW Cloud; a reset first asks it to forget the home.
+After either, the box is findable over Bluetooth for 30 minutes
+([pairing.md](pairing.md#beside-a-new-box-over-bluetooth-proposed)). To pair
+the same phone again, choose **About FTW → Remove this phone** in the app.

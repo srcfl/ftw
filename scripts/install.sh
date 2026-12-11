@@ -959,6 +959,12 @@ main() {
   if ! id ftw >/dev/null 2>&1; then
     as_root useradd --system --user-group --home-dir /var/lib/ftw --no-create-home ftw
   fi
+  # A new box says over Bluetooth that it is here, so the app beside it finds
+  # it. BlueZ lets the service account in through this group. A computer
+  # without Bluetooth has no such group, and nothing changes there.
+  if getent group bluetooth >/dev/null 2>&1; then
+    as_root usermod -a -G bluetooth ftw
+  fi
   as_root install -d -m 0755 /opt/ftw
   as_root cp -a "${stage}/." /opt/ftw/
   as_root install -m 0755 "${work}/ftw-launcher" /opt/ftw/ftw-launcher

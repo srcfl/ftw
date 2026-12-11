@@ -41,6 +41,10 @@ func TestMintsOnceAndKeepsTheStaticKey(t *testing.T) {
 	if !bytes.Equal(id.RendezvousSecret(), again.RendezvousSecret()) {
 		t.Fatal("the rendezvous secret changed across a restart")
 	}
+	// Only the start that made the identity is the box's first.
+	if !id.Fresh() || again.Fresh() {
+		t.Fatalf("fresh: first start %v, second %v", id.Fresh(), again.Fresh())
+	}
 }
 
 func TestTheMaterialIsNotWorldReadable(t *testing.T) {

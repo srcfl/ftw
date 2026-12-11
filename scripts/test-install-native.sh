@@ -38,6 +38,14 @@ if (( useradd_line > claim_line || claim_line > enable_line )) || ! synced_betwe
 fi
 grep -qF 'install -m 0600 -o ftw -g ftw "${work}/claim-link" /var/lib/ftw/claim-link' "$installer" ||
   fail "the assistant answer is not the service account's alone"
+# The service account may use Bluetooth before Core first starts, and only
+# where the computer has the group: a new box is found by the app beside it.
+bluetooth_line="$(line_of 'usermod -a -G bluetooth ftw')"
+if [[ -z "$bluetooth_line" ]] || (( bluetooth_line < useradd_line || bluetooth_line > enable_line )); then
+  fail "the service account is not let into Bluetooth before FTW starts"
+fi
+grep -B1 -F 'usermod -a -G bluetooth ftw' "$installer" | grep -qF 'if getent group bluetooth >/dev/null 2>&1; then' ||
+  fail "the installer adds the bluetooth group where there is none"
 # An existing /var/lib/ftw keeps its mode and owner: the installer makes it
 # only when it is missing.
 grep -B1 -F 'install -d -m 0700 -o ftw -g ftw /var/lib/ftw' "$installer" | grep -qF 'if ! as_root test -d /var/lib/ftw; then' ||

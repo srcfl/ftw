@@ -2739,6 +2739,9 @@ func main() {
 		agents.home = cloudLink.Home
 		agents.notice = cloudLink.Notice
 	}
+	// A new box says over Bluetooth that it is here, for a while after it
+	// is powered on, so the phone beside it pairs without the box's page.
+	startNearby(ctx, st, appEnroll, cloudLink, appLinkEnabled)
 
 	// The anonymous fleet ping: how many boxes, which versions, which drivers.
 	// Its separate Cloud HTTP route keeps daily totals; the encrypted app path

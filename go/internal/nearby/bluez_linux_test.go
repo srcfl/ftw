@@ -1,0 +1,427 @@
+//go:build linux
+
+package nearby
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"os/exec"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/godbus/dbus/v5"
+)
+
+// These tests stand in for bluetoothd on a bus of their own: they take the
+// name org.bluez, accept the box's registrations as BlueZ does, and then
+// read, subscribe and write as BlueZ would for a phone. What they cannot
+// show is a radio: that needs a real adapter and a real phone.
+
+// privateBus starts a bus for one test, or skips where there is no
+// dbus-daemon.
+func privateBus(t *testing.T) string {
+	t.Helper()
+	path, err := exec.LookPath("dbus-daemon")
+	if err != nil {
+		t.Skip("no dbus-daemon on this computer")
+	}
+	cmd := exec.Command(path, "--session", "--nofork", "--print-address")
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Skipf("dbus-daemon would not start: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+	line, err := bufio.NewReader(out).ReadString('\n')
+	if err != nil {
+		t.Skipf("dbus-daemon gave no address: %v", err)
+	}
+	return strings.TrimSpace(line)
+}
+
+func dial(t *testing.T, addr string) *dbus.Conn {
+	t.Helper()
+	conn, err := dbus.Connect(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	return conn
+}
+
+type registration struct {
+	kind   string
+	sender string
+	path   dbus.ObjectPath
+}
+
+// fakeBlueZ is bluetoothd as far as the box's registrations go.
+type fakeBlueZ struct {
+	conn *dbus.Conn
+
+	mu           sync.Mutex
+	adapter      bool
+	powered      bool
+	refuse       *dbus.Error
+	registered   chan registration
+	unregistered chan registration
+}
+
+func newFakeBlueZ(t *testing.T, addr string) *fakeBlueZ {
+	t.Helper()
+	f := &fakeBlueZ{conn: dial(t, addr), adapter: true,
+		registered: make(chan registration, 8), unregistered: make(chan registration, 8)}
+	const hci = dbus.ObjectPath("/org/bluez/hci0")
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(f.conn.ExportMethodTable(map[string]any{
+		"GetManagedObjects": func() (map[dbus.ObjectPath]map[string]map[string]dbus.Variant, *dbus.Error) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if !f.adapter {
+				return map[dbus.ObjectPath]map[string]map[string]dbus.Variant{}, nil
+			}
+			return map[dbus.ObjectPath]map[string]map[string]dbus.Variant{hci: {
+				ifaceAdapter: {"Powered": dbus.MakeVariant(f.powered)},
+				ifaceGattMgr: {},
+				ifaceAdvMgr:  {},
+			}}, nil
+		},
+	}, "/", ifaceManager))
+	must(f.conn.ExportMethodTable(map[string]any{
+		"Set": func(iface, name string, value dbus.Variant) *dbus.Error {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if iface == ifaceAdapter && name == "Powered" {
+				f.powered, _ = value.Value().(bool)
+			}
+			return nil
+		},
+	}, hci, ifaceProps))
+	register := func(kind string) any {
+		return func(path dbus.ObjectPath, _ map[string]dbus.Variant, sender dbus.Sender) *dbus.Error {
+			f.mu.Lock()
+			refuse := f.refuse
+			f.mu.Unlock()
+			if refuse != nil {
+				return refuse
+			}
+			f.registered <- registration{kind, string(sender), path}
+			return nil
+		}
+	}
+	unregister := func(kind string) any {
+		return func(path dbus.ObjectPath, sender dbus.Sender) *dbus.Error {
+			f.unregistered <- registration{kind, string(sender), path}
+			return nil
+		}
+	}
+	must(f.conn.ExportMethodTable(map[string]any{
+		"RegisterApplication": register("app"), "UnregisterApplication": unregister("app"),
+	}, hci, ifaceGattMgr))
+	must(f.conn.ExportMethodTable(map[string]any{
+		"RegisterAdvertisement": register("advert"), "UnregisterAdvertisement": unregister("advert"),
+	}, hci, ifaceAdvMgr))
+	reply, err := f.conn.RequestName(bluezName, dbus.NameFlagDoNotQueue)
+	must(err)
+	if reply != dbus.RequestNameReplyPrimaryOwner {
+		t.Fatalf("could not take the name %s", bluezName)
+	}
+	return f
+}
+
+func (f *fakeBlueZ) next(t *testing.T, ch chan registration, kind string) registration {
+	t.Helper()
+	select {
+	case r := <-ch:
+		if r.kind != kind {
+			t.Fatalf("got a registration of %q, want %q", r.kind, kind)
+		}
+		return r
+	case <-time.After(5 * time.Second):
+		t.Fatalf("waited five seconds for %q", kind)
+		return registration{}
+	}
+}
+
+// served runs the radio against the fake and returns once the box has
+// registered both its service and its advertisement.
+func served(t *testing.T, addr string, f *fakeBlueZ, box Box) (app registration, stop func() error) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	desk := NewDesk(box, time.Now().Add(time.Hour), quiet())
+	radio := BlueZ{Log: quiet(), connect: func() (*dbus.Conn, error) { return dbus.Connect(addr) }}
+	result := make(chan error, 1)
+	go func() { result <- radio.Serve(ctx, desk) }()
+	t.Cleanup(cancel)
+	app = f.next(t, f.registered, "app")
+	f.next(t, f.registered, "advert")
+	return app, func() error {
+		cancel()
+		select {
+		case err := <-result:
+			return err
+		case <-time.After(5 * time.Second):
+			t.Fatal("Serve did not return")
+			return nil
+		}
+	}
+}
+
+func TestBlueZIsOfferedTheServiceAsItReadsIt(t *testing.T) {
+	addr := privateBus(t)
+	f := newFakeBlueZ(t, addr)
+	app, stop := served(t, addr, f, &fakeBox{name: "FTW-A1B2C3"})
+
+	// A box whose adapter was off switched it on.
+	f.mu.Lock()
+	powered := f.powered
+	f.mu.Unlock()
+	if !powered {
+		t.Fatal("the adapter was left switched off")
+	}
+
+	// The application, as BlueZ reads it: one primary service, two
+	// characteristics with their flags.
+	var objects map[dbus.ObjectPath]map[string]map[string]dbus.Variant
+	if err := f.conn.Object(app.sender, app.path).Call(ifaceManager+".GetManagedObjects", 0).Store(&objects); err != nil {
+		t.Fatal(err)
+	}
+	service := objects[servicePath][ifaceService]
+	if service["UUID"].Value() != ServiceUUID || service["Primary"].Value() != true {
+		t.Fatalf("service %v", service)
+	}
+	for path, want := range map[dbus.ObjectPath]struct {
+		uuid  string
+		flags []string
+	}{
+		infoPath: {InfoUUID, []string{"read"}},
+		pairPath: {PairUUID, []string{"write", "notify"}},
+	} {
+		char := objects[path][ifaceChar]
+		flags, _ := char["Flags"].Value().([]string)
+		if char["UUID"].Value() != want.uuid || char["Service"].Value() != servicePath ||
+			strings.Join(flags, ",") != strings.Join(want.flags, ",") {
+			t.Fatalf("%s: %v", path, char)
+		}
+		// BlueZ also asks each object for its properties.
+		var all map[string]dbus.Variant
+		if err := f.conn.Object(app.sender, path).Call(ifaceProps+".GetAll", 0, ifaceChar).Store(&all); err != nil || all["UUID"].Value() != want.uuid {
+			t.Fatalf("%s: GetAll %v, %v", path, all, err)
+		}
+	}
+
+	// The advertisement: connectable, with the service and the box's name.
+	var advert map[string]dbus.Variant
+	if err := f.conn.Object(app.sender, advertPath).Call(ifaceProps+".GetAll", 0, ifaceAdvert).Store(&advert); err != nil {
+		t.Fatal(err)
+	}
+	uuids, _ := advert["ServiceUUIDs"].Value().([]string)
+	if advert["Type"].Value() != "peripheral" || len(uuids) != 1 || uuids[0] != ServiceUUID || advert["LocalName"].Value() != "FTW-A1B2C3" {
+		t.Fatalf("advertisement %v", advert)
+	}
+
+	// Asked to stop, the box takes both off again.
+	if err := stop(); err != nil {
+		t.Fatalf("Serve: %v", err)
+	}
+	f.next(t, f.unregistered, "advert")
+	f.next(t, f.unregistered, "app")
+}
+
+// replyOver writes an ask as BlueZ does for a phone and gathers the reply
+// from the notifications that follow.
+func replyOver(t *testing.T, f *fakeBlueZ, app registration, request []byte, options map[string]dbus.Variant) (reply []byte, pieces []int) {
+	t.Helper()
+	signals := make(chan *dbus.Signal, 64)
+	f.conn.Signal(signals)
+	defer f.conn.RemoveSignal(signals)
+	if err := f.conn.AddMatchSignal(dbus.WithMatchSender(app.sender), dbus.WithMatchObjectPath(pairPath),
+		dbus.WithMatchInterface(ifaceProps), dbus.WithMatchMember("PropertiesChanged")); err != nil {
+		t.Fatal(err)
+	}
+	pair := f.conn.Object(app.sender, pairPath)
+	if err := pair.Call(ifaceChar+".StartNotify", 0).Err; err != nil {
+		t.Fatal(err)
+	}
+	if err := pair.Call(ifaceChar+".WriteValue", 0, request, options).Err; err != nil {
+		t.Fatal(err)
+	}
+	var all []byte
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case sig := <-signals:
+			if sig.Path != pairPath || len(sig.Body) < 2 {
+				continue
+			}
+			changed, _ := sig.Body[1].(map[string]dbus.Variant)
+			chunk, ok := changed["Value"].Value().([]byte)
+			if !ok {
+				continue
+			}
+			pieces = append(pieces, len(chunk))
+			all = append(all, chunk...)
+			if len(all) >= 2 && len(all) == 2+(int(all[0])<<8|int(all[1])) {
+				return all[2:], pieces
+			}
+		case <-deadline:
+			t.Fatalf("no whole reply in five seconds: %d bytes in %d pieces", len(all), len(pieces))
+		}
+	}
+}
+
+func TestAPhonesAskComesBackAsTheSealedLink(t *testing.T) {
+	addr := privateBus(t)
+	f := newFakeBlueZ(t, addr)
+	box := &fakeBox{name: "FTW-A1B2C3"}
+	app, _ := served(t, addr, f, box)
+
+	// What the phone reads first.
+	var raw []byte
+	if err := f.conn.Object(app.sender, infoPath).Call(ifaceChar+".ReadValue", 0, map[string]dbus.Variant{}).Store(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var info Info
+	if err := json.Unmarshal(raw, &info); err != nil || info != (Info{V: 1, Name: "FTW-A1B2C3", State: StateNew}) {
+		t.Fatalf("info %s, %v", raw, err)
+	}
+	// A long read continues where the last one stopped.
+	var rest []byte
+	if err := f.conn.Object(app.sender, infoPath).Call(ifaceChar+".ReadValue", 0,
+		map[string]dbus.Variant{"offset": dbus.MakeVariant(uint16(5))}).Store(&rest); err != nil || string(rest) != string(raw[5:]) {
+		t.Fatalf("read from 5: %q, %v", rest, err)
+	}
+
+	// An iPhone's link: the reply crosses in pieces of its MTU less three.
+	phone, request := ask(t)
+	reply, pieces := replyOver(t, f, app, request, map[string]dbus.Variant{
+		"mtu": dbus.MakeVariant(uint16(185)), "device": dbus.MakeVariant(dbus.ObjectPath("/org/bluez/hci0/dev_AA")),
+	})
+	link, why, err := open(phone, reply)
+	if err != nil || why != "" || link != "https://app.ftw.energy/p#v3.fake" {
+		t.Fatalf("link %q, refusal %q, %v", link, why, err)
+	}
+	for _, n := range pieces {
+		if n > 182 {
+			t.Fatalf("a piece of %d bytes on a link that carries 182", n)
+		}
+	}
+
+	// A link that says nothing of its size gets the oldest link's pieces.
+	phone, request = ask(t)
+	reply, pieces = replyOver(t, f, app, request, map[string]dbus.Variant{})
+	if link, _, err := open(phone, reply); err != nil || link == "" {
+		t.Fatalf("link %q, %v", link, err)
+	}
+	if len(pieces) < 5 {
+		t.Fatalf("%d pieces for a link with no MTU", len(pieces))
+	}
+	for _, n := range pieces {
+		if n > oldestChunk {
+			t.Fatalf("a piece of %d bytes on the oldest link", n)
+		}
+	}
+
+	// The owner arrives: the next ask is refused, in one piece.
+	box.owned.Store(true)
+	phone, request = ask(t)
+	reply, _ = replyOver(t, f, app, request, map[string]dbus.Variant{"mtu": dbus.MakeVariant(uint16(185))})
+	if _, why, _ := open(phone, reply); why != ReasonOwned {
+		t.Fatalf("refusal %q", why)
+	}
+	// A write that continues another is not an ask.
+	err = f.conn.Object(app.sender, pairPath).Call(ifaceChar+".WriteValue", 0, request,
+		map[string]dbus.Variant{"offset": dbus.MakeVariant(uint16(8))}).Err
+	var dErr dbus.Error
+	if !errors.As(err, &dErr) || dErr.Name != "org.bluez.Error.InvalidOffset" {
+		t.Fatalf("a write at offset 8: %v", err)
+	}
+}
+
+func TestServeEndsWhenBlueZGoesOrTakesTheAdvertisement(t *testing.T) {
+	addr := privateBus(t)
+	f := newFakeBlueZ(t, addr)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	radio := BlueZ{Log: quiet(), connect: func() (*dbus.Conn, error) { return dbus.Connect(addr) }}
+	run := func() chan error {
+		result := make(chan error, 1)
+		go func() {
+			result <- radio.Serve(ctx, NewDesk(&fakeBox{name: "FTW-A1B2C3"}, time.Now().Add(time.Hour), quiet()))
+		}()
+		return result
+	}
+	ended := func(result chan error, want string) {
+		t.Helper()
+		select {
+		case err := <-result:
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("Serve: %v, want %q", err, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("Serve went on; want %q", want)
+		}
+	}
+
+	// BlueZ removes the advertisement, as when the adapter is switched off.
+	result := run()
+	app := f.next(t, f.registered, "app")
+	f.next(t, f.registered, "advert")
+	if err := f.conn.Object(app.sender, advertPath).Call(ifaceAdvert+".Release", 0).Err; err != nil {
+		t.Fatal(err)
+	}
+	ended(result, "taken off the air")
+
+	// BlueZ itself goes away.
+	result = run()
+	f.next(t, f.registered, "app")
+	f.next(t, f.registered, "advert")
+	if _, err := f.conn.ReleaseName(bluezName); err != nil {
+		t.Fatal(err)
+	}
+	ended(result, "stopped")
+}
+
+func TestServeSaysWhyThereIsNoBluetooth(t *testing.T) {
+	addr := privateBus(t)
+	radio := BlueZ{Log: quiet(), connect: func() (*dbus.Conn, error) { return dbus.Connect(addr) }}
+	serve := func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return radio.Serve(ctx, NewDesk(&fakeBox{name: "FTW-A1B2C3"}, time.Now().Add(time.Hour), quiet()))
+	}
+	// Nobody owns org.bluez: the bluetooth service is not running.
+	if err := serve(); err == nil || !strings.Contains(err.Error(), "not running") {
+		t.Fatalf("without BlueZ: %v", err)
+	}
+	f := newFakeBlueZ(t, addr)
+	// BlueZ with no adapter: a computer without Bluetooth.
+	f.mu.Lock()
+	f.adapter = false
+	f.mu.Unlock()
+	if err := serve(); err == nil || !strings.Contains(err.Error(), "no Bluetooth adapter") {
+		t.Fatalf("without an adapter: %v", err)
+	}
+	// The service account is not let in.
+	f.mu.Lock()
+	f.adapter = true
+	f.refuse = dbus.NewError(errNotAllowed, nil)
+	f.mu.Unlock()
+	if err := serve(); err == nil || !strings.Contains(err.Error(), "bluetooth group") {
+		t.Fatalf("without the right: %v", err)
+	}
+}
