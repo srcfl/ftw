@@ -70,10 +70,9 @@ A phone paired as an owner can also send the box back to how it came, a
 factory reset. The phone proves it is an owner's with the key it paired
 with; nobody else can. The box asks FTW Cloud to forget the home, then its
 owner, phones, settings, history and keys go, and it starts as new, ready to
-be found again. The app has no screen for this: it is a tool for whoever
-tests a box, and a debug build of the iPhone app runs it when launched with
-`-FTWFactoryReset YES`. On the box itself, an empty file
-`/var/lib/ftw/factory-reset` and `sudo systemctl restart ftw` do the same.
+be found again. The apps do not ask for it yet: nothing in them resets a box.
+On the box itself, an empty file `/var/lib/ftw/factory-reset` and
+`sudo systemctl restart ftw` do the same.
 
 It needs Bluetooth and Linux with BlueZ, as on a Raspberry Pi. The installer
 adds the `ftw` account to the `bluetooth` group and switches Bluetooth on,

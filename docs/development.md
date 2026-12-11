@@ -90,9 +90,7 @@ box talks to the real FTW Cloud; a reset first asks it to forget the home.
 After either, the box is new and the app beside it finds it over Bluetooth
 ([pairing.md](pairing.md#beside-the-box-over-bluetooth-proposed)).
 
-A paired iPhone starts over without ssh, behind the scenes: a debug build
-launched with `-FTWFactoryReset YES` resets the box over Bluetooth, after
-Face ID, and forgets the home on the phone, so the next thing the app shows
-is the box found again. No screen offers it. `reset` over ssh does the box's
-half, for a box whose phone is gone; the phone then forgets the home under
-**About FTW → Remove this phone**.
+To start over, run `reset`, then let the phone forget the home under
+**About FTW → Remove this phone**: the next thing the app shows is the box
+found again. The box also takes a reset from an owner's phone over
+Bluetooth, but nothing in the apps asks for one yet.

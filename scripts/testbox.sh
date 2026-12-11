@@ -18,9 +18,8 @@
 # reset is the factory reset. The box asks FTW Cloud to forget its home, and
 # then its owner, phones, settings, history and keys go. The release stays.
 # Core starts as on a first start: a new box with a new name, found over
-# Bluetooth by the app beside it. An owner's phone does the same over
-# Bluetooth, from a debug build launched with -FTWFactoryReset YES; this is
-# for a box whose phone is gone.
+# Bluetooth by the app beside it. The phone then forgets the old home under
+# About FTW -> Remove this phone.
 #
 # Both wipe every trace of a home, so they run only on a box this script
 # installed: install leaves /etc/ftw-testbox, and without it they refuse. A
