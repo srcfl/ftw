@@ -667,10 +667,10 @@ class FtwEnergyFlow extends FtwElement {
         // The title's second line names the device in a group, or says
         // that FTW only observes it; a phone's larger title font has room
         // for one word. A grouped device keeps its name there and says
-        // "observe only" under the size instead.
+        // "observed" after the direction word under the size instead.
         nameLabel: grouped ? p.name.toUpperCase()
           : p.observeOnly ? (this._compact ? "OBSERVED" : "OBSERVE ONLY") : null,
-        sub: grouped && p.observeOnly ? "observe only" : p.sub,
+        sub: grouped && p.observeOnly ? `${p.sub} · observed` : p.sub,
         color: p.color,
         soc: p.placeholder ? null : p.soc,
         chargeLimit: p.placeholder ? null : p.chargeLimit,

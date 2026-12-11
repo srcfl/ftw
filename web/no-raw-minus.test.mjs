@@ -330,7 +330,7 @@ describe("charts show sizes, never a raw minus", () => {
     // bubble, so the component puts "observe only" under the title.
     const flow = read("components/ftw-energy-flow.js");
     assert.match(flow, /p\.observeOnly \? \(this\._compact \? "OBSERVED" : "OBSERVE ONLY"\) : null/);
-    assert.match(flow, /sub: grouped && p\.observeOnly \? "observe only" : p\.sub,/);
+    assert.match(flow, /sub: grouped && p\.observeOnly \? `\$\{p\.sub\} · observed` : p\.sub,/);
   });
 
   it("says the direction in the plan tooltip and brief", () => {
