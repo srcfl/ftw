@@ -179,12 +179,11 @@ func TestLaterRunsAfterTheSlotIsFree(t *testing.T) {
 		t.Fatalf("queued work ran %d times, want 1", got)
 	}
 
-	ranNow := make(chan struct{}, 1)
-	srv.sockets.later("garage", func() { ranNow <- struct{}{} })
-	select {
-	case <-ranNow:
-	case <-time.After(time.Second):
-		t.Fatal("later did not run with no boundCall active")
+	waitSlotIdle(t, srv, "garage")
+	var now atomic.Bool
+	srv.sockets.later("garage", func() { now.Store(true) })
+	if !now.Load() {
+		t.Fatal("later did not run at once with no boundCall active")
 	}
 	srv.sockets.mu.Lock()
 	n := len(srv.sockets.after)
