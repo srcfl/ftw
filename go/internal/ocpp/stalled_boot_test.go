@@ -179,6 +179,7 @@ func TestLaterRunsAfterTheSlotIsFree(t *testing.T) {
 		t.Fatalf("queued work ran %d times, want 1", got)
 	}
 
+	waitSlotIdle(t, srv, "garage")
 	var now atomic.Bool
 	srv.sockets.later("garage", func() { now.Store(true) })
 	if !now.Load() {
