@@ -66,13 +66,14 @@ Being beside a box with no owner stands in for owning it: whoever is in
 Bluetooth range can pair with it, at any time. A box has an owner once it has
 a house password, an agent or a phone, and then pairs nobody this way.
 
-A phone paired as an owner can also send the box back to how it came, in the
-app under **About FTW → Factory reset the box**. The phone proves it is an
-owner's with the key it paired with; nobody else can. The box asks FTW Cloud
-to forget the home, then its owner, phones, settings, history and keys go,
-and it starts as new, ready to be found again. On the box itself, an empty
-file `/var/lib/ftw/factory-reset` and `sudo systemctl restart ftw` do the
-same.
+A phone paired as an owner can also send the box back to how it came, a
+factory reset. The phone proves it is an owner's with the key it paired
+with; nobody else can. The box asks FTW Cloud to forget the home, then its
+owner, phones, settings, history and keys go, and it starts as new, ready to
+be found again. The app has no screen for this: it is a tool for whoever
+tests a box, and a debug build of the iPhone app runs it when launched with
+`-FTWFactoryReset YES`. On the box itself, an empty file
+`/var/lib/ftw/factory-reset` and `sudo systemctl restart ftw` do the same.
 
 It needs Bluetooth and Linux with BlueZ, as on a Raspberry Pi. The installer
 adds the `ftw` account to the `bluetooth` group and switches Bluetooth on,
