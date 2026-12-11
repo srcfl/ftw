@@ -17,7 +17,8 @@ import (
 )
 
 // fakeBox is a box a test owns: new until told otherwise, with a link that
-// counts how often it was made.
+// counts how often it was made, and a key its owners' phones share a secret
+// with.
 type fakeBox struct {
 	name string
 	// link is what PairingLink hands out, or fakeLink when empty.
@@ -26,6 +27,23 @@ type fakeBox struct {
 	made   atomic.Int32
 	err    error
 	during func()
+
+	key      *ecdh.PrivateKey
+	mu       sync.Mutex
+	owners   [][]byte
+	resetErr error
+	resets   atomic.Int32
+	// restarted is closed when the step a reset returns is taken.
+	restarted chan struct{}
+}
+
+func newFakeBox(t *testing.T, name string) *fakeBox {
+	t.Helper()
+	key, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &fakeBox{name: name, key: key, restarted: make(chan struct{})}
 }
 
 func (b *fakeBox) Name() string { return b.name }
@@ -41,6 +59,40 @@ func (b *fakeBox) PairingLink(context.Context) (string, error) {
 	return fakeLink, b.err
 }
 
+func (b *fakeBox) Key() []byte { return b.key.PublicKey().Bytes() }
+
+func (b *fakeBox) OwnerSecret(phoneKey []byte) ([]byte, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, owner := range b.owners {
+		if bytes.Equal(owner, phoneKey) {
+			peer, err := ecdh.X25519().NewPublicKey(phoneKey)
+			if err != nil {
+				return nil, false
+			}
+			secret, err := b.key.ECDH(peer)
+			return secret, err == nil
+		}
+	}
+	return nil, false
+}
+
+func (b *fakeBox) FactoryReset(context.Context) (func(), error) {
+	if b.resetErr != nil {
+		return nil, b.resetErr
+	}
+	b.resets.Add(1)
+	return func() { close(b.restarted) }, nil
+}
+
+// pairs makes phone an owner's phone of the box.
+func (b *fakeBox) pairs(phone *ecdh.PrivateKey) {
+	b.mu.Lock()
+	b.owners = append(b.owners, phone.PublicKey().Bytes())
+	b.mu.Unlock()
+	b.owned.Store(true)
+}
+
 const fakeLink = "https://app.ftw.energy/p#v3.fake"
 
 func quiet() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
@@ -54,16 +106,48 @@ func ask(t *testing.T) (*ecdh.PrivateKey, []byte) {
 	return phone, append([]byte{Version}, phone.PublicKey().Bytes()...)
 }
 
+// The phone's side of a reset: the ask for a number, and the reset that
+// answers it.
+var challengeAsk = []byte{Version, askChallenge}
+
+func resetAsk(t *testing.T, phone *ecdh.PrivateKey, boxKey, challenge []byte) []byte {
+	t.Helper()
+	if len(challenge) != 1+NonceBytes || challenge[0] != Version {
+		t.Fatalf("not a challenge: %x", challenge)
+	}
+	box, err := ecdh.X25519().NewPublicKey(boxKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared, err := phone.ECDH(box)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tag, err := ResetTag(shared, challenge[1:], phone.PublicKey().Bytes(), boxKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := append([]byte{Version, askReset}, phone.PublicKey().Bytes()...)
+	return append(out, tag...)
+}
+
+func refusalOf(reply []byte) string {
+	if len(reply) == 0 || reply[0] != refused {
+		return ""
+	}
+	return string(reply[1:])
+}
+
 func TestANewBoxHandsItsLinkToThePhoneBesideIt(t *testing.T) {
-	box := &fakeBox{name: "FTW-A1B2C3"}
-	desk := NewDesk(box, time.Now().Add(time.Hour), quiet())
+	box := newFakeBox(t, "FTW-A1B2C3")
+	desk := NewDesk(box, quiet())
 	var info Info
 	if err := json.Unmarshal(desk.Info(), &info); err != nil || info != (Info{V: 1, Name: "FTW-A1B2C3", State: StateNew}) {
 		t.Fatalf("%+v, %v", info, err)
 	}
 	phone, request := ask(t)
 	link, why, err := open(phone, desk.Ask(context.Background(), request))
-	if err != nil || why != "" || link != "https://app.ftw.energy/p#v3.fake" {
+	if err != nil || why != "" || link != fakeLink {
 		t.Fatalf("link %q, refusal %q, %v", link, why, err)
 	}
 	if box.made.Load() != 1 {
@@ -72,9 +156,9 @@ func TestANewBoxHandsItsLinkToThePhoneBesideIt(t *testing.T) {
 }
 
 func TestABoxWithAnOwnerRefusesAndMakesNoLink(t *testing.T) {
-	box := &fakeBox{name: "FTW-A1B2C3"}
+	box := newFakeBox(t, "FTW-A1B2C3")
 	box.owned.Store(true)
-	desk := NewDesk(box, time.Now().Add(time.Hour), quiet())
+	desk := NewDesk(box, quiet())
 	if !strings.Contains(string(desk.Info()), `"state":"owned"`) {
 		t.Fatalf("%s", desk.Info())
 	}
@@ -87,24 +171,10 @@ func TestABoxWithAnOwnerRefusesAndMakesNoLink(t *testing.T) {
 	}
 }
 
-func TestAfterSetupTimeTheBoxRefuses(t *testing.T) {
-	box := &fakeBox{name: "FTW-A1B2C3"}
-	now := time.Now()
-	desk := NewDesk(box, now.Add(time.Minute), quiet())
-	desk.now = func() time.Time { return now.Add(time.Minute) }
-	phone, request := ask(t)
-	if _, why, _ := open(phone, desk.Ask(context.Background(), request)); why != ReasonOwned {
-		t.Fatalf("refusal %q", why)
-	}
-	if box.made.Load() != 0 || !strings.Contains(string(desk.Info()), `"state":"owned"`) {
-		t.Fatalf("made %d, info %s", box.made.Load(), desk.Info())
-	}
-}
-
 func TestAnOwnerWhoArrivesWhileTheLinkIsMadeEndsTheAsk(t *testing.T) {
-	box := &fakeBox{name: "FTW-A1B2C3"}
+	box := newFakeBox(t, "FTW-A1B2C3")
 	box.during = func() { box.owned.Store(true) }
-	desk := NewDesk(box, time.Now().Add(time.Hour), quiet())
+	desk := NewDesk(box, quiet())
 	phone, request := ask(t)
 	if _, why, _ := open(phone, desk.Ask(context.Background(), request)); why != ReasonOwned {
 		t.Fatalf("refusal %q", why)
@@ -112,12 +182,11 @@ func TestAnOwnerWhoArrivesWhileTheLinkIsMadeEndsTheAsk(t *testing.T) {
 }
 
 func TestAnAskNobodyCouldOpenMakesNoLink(t *testing.T) {
-	box := &fakeBox{name: "FTW-A1B2C3"}
-	desk := NewDesk(box, time.Now().Add(time.Hour), quiet())
+	box := newFakeBox(t, "FTW-A1B2C3")
+	desk := NewDesk(box, quiet())
 	for _, request := range [][]byte{nil, {Version}, append([]byte{Version}, make([]byte, keyBytes)...), bytes.Repeat([]byte{9}, 33)} {
-		reply := desk.Ask(context.Background(), request)
-		if len(reply) == 0 || reply[0] != refused || string(reply[1:]) != ReasonFailed {
-			t.Fatalf("%x: reply %x", request, reply)
+		if why := refusalOf(desk.Ask(context.Background(), request)); why != ReasonFailed {
+			t.Fatalf("%x: refusal %q", request, why)
 		}
 	}
 	if box.made.Load() != 0 {
@@ -126,8 +195,9 @@ func TestAnAskNobodyCouldOpenMakesNoLink(t *testing.T) {
 }
 
 func TestABoxThatCannotMakeALinkSaysFailed(t *testing.T) {
-	box := &fakeBox{name: "FTW-A1B2C3", err: errors.New("FTW Cloud did not answer")}
-	desk := NewDesk(box, time.Now().Add(time.Hour), quiet())
+	box := newFakeBox(t, "FTW-A1B2C3")
+	box.err = errors.New("FTW Cloud did not answer")
+	desk := NewDesk(box, quiet())
 	phone, request := ask(t)
 	if _, why, _ := open(phone, desk.Ask(context.Background(), request)); why != ReasonFailed {
 		t.Fatalf("refusal %q", why)
@@ -135,13 +205,13 @@ func TestABoxThatCannotMakeALinkSaysFailed(t *testing.T) {
 }
 
 func TestOneAskAtATime(t *testing.T) {
-	box := &fakeBox{name: "FTW-A1B2C3"}
+	box := newFakeBox(t, "FTW-A1B2C3")
 	inside, release := make(chan struct{}), make(chan struct{})
 	box.during = func() {
 		close(inside)
 		<-release
 	}
-	desk := NewDesk(box, time.Now().Add(time.Hour), quiet())
+	desk := NewDesk(box, quiet())
 	phone, request := ask(t)
 	var first []byte
 	var done sync.WaitGroup
@@ -154,6 +224,10 @@ func TestOneAskAtATime(t *testing.T) {
 	other, second := ask(t)
 	if _, why, _ := open(other, desk.Ask(context.Background(), second)); why != ReasonBusy {
 		t.Fatalf("the second ask: refusal %q", why)
+	}
+	// A reset waits its turn too.
+	if reply, _ := desk.Control(context.Background(), challengeAsk); refusalOf(reply) != ReasonBusy {
+		t.Fatalf("a reset ask meanwhile: %x", reply)
 	}
 	close(release)
 	done.Wait()
@@ -171,6 +245,112 @@ func TestANameThePhoneAccepts(t *testing.T) {
 	}
 	if got := Name(&fakeBox{name: strings.Repeat("x", 40)}); len(got) != MaxName {
 		t.Fatalf("%d characters", len(got))
+	}
+}
+
+func TestAnOwnersPhoneResetsTheBox(t *testing.T) {
+	box := newFakeBox(t, "FTW-A1B2C3")
+	owner, _ := ask(t)
+	box.pairs(owner)
+	desk := NewDesk(box, quiet())
+
+	challenge, after := desk.Control(context.Background(), challengeAsk)
+	if after != nil || len(challenge) != 1+NonceBytes || challenge[0] != Version {
+		t.Fatalf("challenge %x", challenge)
+	}
+	reply, after := desk.Control(context.Background(), resetAsk(t, owner, box.Key(), challenge))
+	if !bytes.Equal(reply, Done()) || after == nil {
+		t.Fatalf("reply %x, a step after it %v", reply, after != nil)
+	}
+	if box.resets.Load() != 1 {
+		t.Fatalf("%d resets", box.resets.Load())
+	}
+	// The run ends only when the caller says the reply has left.
+	select {
+	case <-box.restarted:
+		t.Fatal("the box restarted before its reply was sent")
+	default:
+	}
+	after()
+	<-box.restarted
+}
+
+func TestNobodyElseResetsTheBox(t *testing.T) {
+	box := newFakeBox(t, "FTW-A1B2C3")
+	owner, _ := ask(t)
+	box.pairs(owner)
+	desk := NewDesk(box, quiet())
+	ctx := context.Background()
+	fresh := func() []byte {
+		t.Helper()
+		challenge, _ := desk.Control(ctx, challengeAsk)
+		return challenge
+	}
+	denied := func(what string, request []byte) {
+		t.Helper()
+		reply, after := desk.Control(ctx, request)
+		if refusalOf(reply) != ReasonDenied || after != nil {
+			t.Fatalf("%s: reply %x", what, reply)
+		}
+	}
+
+	// A phone that is not an owner's, with a proof right in every other way.
+	stranger, _ := ask(t)
+	denied("a stranger", resetAsk(t, stranger, box.Key(), fresh()))
+
+	// An owner's key with a tag that is not its own.
+	forged := resetAsk(t, owner, box.Key(), fresh())
+	forged[len(forged)-1] ^= 1
+	denied("a changed tag", forged)
+
+	// A reset with no number asked for: the last one was spent by the
+	// refusal above.
+	spent := fresh()
+	good := resetAsk(t, owner, box.Key(), spent)
+	denied("a wrong first try", resetAsk(t, stranger, box.Key(), spent))
+	denied("the number used again", good)
+
+	// A proof for another number: one heard earlier and sent again.
+	old := resetAsk(t, owner, box.Key(), fresh())
+	fresh()
+	denied("an earlier number's proof", old)
+
+	// A number that has grown old.
+	stale := fresh()
+	desk.now = func() time.Time { return time.Now().Add(nonceLife + time.Second) }
+	denied("an old number", resetAsk(t, owner, box.Key(), stale))
+	desk.now = time.Now
+
+	// A box nobody owns has no owner to prove: it is not reset by whoever
+	// stands beside it.
+	unowned := newFakeBox(t, "FTW-D4E5F6")
+	other := NewDesk(unowned, quiet())
+	challenge, _ := other.Control(ctx, challengeAsk)
+	if reply, _ := other.Control(ctx, resetAsk(t, owner, unowned.Key(), challenge)); refusalOf(reply) != ReasonDenied {
+		t.Fatalf("a box with no owner: %x", reply)
+	}
+
+	// Asks that are not asks.
+	for _, request := range [][]byte{nil, {Version}, {Version, 9}, {2, askChallenge}, bytes.Repeat([]byte{Version}, 66)} {
+		if reply, after := desk.Control(ctx, request); refusalOf(reply) != ReasonFailed || after != nil {
+			t.Fatalf("%x: reply %x", request, reply)
+		}
+	}
+	if box.resets.Load() != 0 || unowned.resets.Load() != 0 {
+		t.Fatal("a box was reset")
+	}
+}
+
+func TestABoxThatCannotBeResetSaysFailed(t *testing.T) {
+	box := newFakeBox(t, "FTW-A1B2C3")
+	box.resetErr = errors.New("not installed with release slots")
+	owner, _ := ask(t)
+	box.pairs(owner)
+	desk := NewDesk(box, quiet())
+	challenge, _ := desk.Control(context.Background(), challengeAsk)
+	reply, after := desk.Control(context.Background(), resetAsk(t, owner, box.Key(), challenge))
+	if refusalOf(reply) != ReasonFailed || after != nil {
+		t.Fatalf("reply %x", reply)
 	}
 }
 
@@ -216,59 +396,40 @@ func within(t *testing.T, what string, ch <-chan struct{}) {
 	}
 }
 
-func TestRunIsOnTheAirOnlyWhileTheBoxIsNew(t *testing.T) {
-	box := &fakeBox{name: "FTW-A1B2C3"}
+func TestRunIsOnTheAirWhetherOrNotTheBoxHasAnOwner(t *testing.T) {
+	box := newFakeBox(t, "FTW-A1B2C3")
 	radio := newFakeRadio()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan struct{})
 	go func() {
-		Run(ctx, box, radio, time.Now().Add(time.Hour), quiet())
+		Run(ctx, box, radio, quiet())
 		close(done)
 	}()
 	within(t, "the radio to serve a new box", radio.serving)
-	// An owner arrives: the service leaves the air within one look.
+	// An owner arrives: the service stays on the air, for the reset an
+	// owner may ask for.
 	box.owned.Store(true)
-	within(t, "the radio to stop for an owned box", radio.stopped)
-	// A reset makes the box new again inside its setup time.
-	box.owned.Store(false)
-	within(t, "the radio to serve again after a reset", radio.serving)
+	select {
+	case <-radio.stopped:
+		t.Fatal("the service left the air when the box got an owner")
+	case <-time.After(200 * time.Millisecond):
+	}
+	if radio.count() != 1 {
+		t.Fatalf("served %d times", radio.count())
+	}
 	cancel()
 	within(t, "the radio to stop with the process", radio.stopped)
 	within(t, "Run to return", done)
 }
 
-func TestRunEndsWithSetupTimeAndStaysOff(t *testing.T) {
-	box := &fakeBox{name: "FTW-A1B2C3"}
-	radio := newFakeRadio()
-	done := make(chan struct{})
-	go func() {
-		Run(context.Background(), box, radio, time.Now().Add(150*time.Millisecond), quiet())
-		close(done)
-	}()
-	within(t, "the radio to serve", radio.serving)
-	within(t, "the radio to stop when setup time passed", radio.stopped)
-	within(t, "Run to return", done)
-	if radio.count() != 1 {
-		t.Fatalf("served %d times", radio.count())
-	}
-}
-
-func TestRunNeverStartsAfterSetupTime(t *testing.T) {
-	radio := newFakeRadio()
-	Run(context.Background(), &fakeBox{name: "FTW-A1B2C3"}, radio, time.Now().Add(-time.Second), quiet())
-	if radio.count() != 0 {
-		t.Fatalf("served %d times", radio.count())
-	}
-}
-
 func TestARadioThatFailsIsTriedAgainNotSpun(t *testing.T) {
-	box := &fakeBox{name: "FTW-A1B2C3"}
+	box := newFakeBox(t, "FTW-A1B2C3")
 	radio := newFakeRadio()
 	radio.fail = errors.New("no Bluetooth here")
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
-	Run(ctx, box, radio, time.Now().Add(time.Hour), quiet())
+	Run(ctx, box, radio, quiet())
 	// The first try, and no second inside the first wait.
 	if radio.count() != 1 {
 		t.Fatalf("tried %d times in 300 ms", radio.count())

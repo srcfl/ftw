@@ -3,6 +3,7 @@
 package nearby
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -75,13 +76,13 @@ func TestOverARadio(t *testing.T) {
 		t.Fatalf("switching %s on: %v", central, plain(err))
 	}
 
-	box := &fakeBox{name: "FTW-RADIO1"}
+	box := newFakeBox(t, "FTW-RADIO1")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	served := make(chan error, 1)
 	if !phoneOnly {
 		go func() {
-			served <- BlueZ{Log: quiet()}.Serve(ctx, NewDesk(box, time.Now().Add(time.Hour), quiet()))
+			served <- BlueZ{Log: quiet()}.Serve(ctx, NewDesk(box, quiet()))
 		}()
 		defer func() {
 			cancel()
@@ -144,7 +145,7 @@ func TestOverARadio(t *testing.T) {
 	}
 	chars := map[string]dbus.ObjectPath{}
 	resolveStarted := time.Now()
-	for len(chars) < 2 {
+	for len(chars) < 3 {
 		if time.Since(resolveStarted) > 30*time.Second {
 			t.Fatalf("the box's characteristics did not appear in 30 s: %v", chars)
 		}
@@ -154,7 +155,7 @@ func TestOverARadio(t *testing.T) {
 			if !ok || !strings.HasPrefix(string(path), string(device)+"/") {
 				continue
 			}
-			if uuid, _ := char["UUID"].Value().(string); uuid == InfoUUID || uuid == PairUUID {
+			if uuid, _ := char["UUID"].Value().(string); uuid == InfoUUID || uuid == PairUUID || uuid == ResetUUID {
 				chars[uuid] = path
 			}
 		}
@@ -176,18 +177,19 @@ func TestOverARadio(t *testing.T) {
 
 	// Each notification arrives whole on a socket of its own, so pieces
 	// that follow closely are not folded into one property change.
-	var fd dbus.UnixFD
-	var mtu uint16
-	if err := bluez(chars[PairUUID]).Call(ifaceChar+".AcquireNotify", noStart, map[string]dbus.Variant{}).Store(&fd, &mtu); err != nil {
-		t.Fatalf("subscribing: %v", err)
-	}
-	notes := os.NewFile(uintptr(fd), "notifications")
-	defer notes.Close()
-	t.Logf("subscribed; the link carries %d bytes a notification", int(mtu)-3)
-
-	askOnce := func(request []byte) ([]byte, int) {
+	subscribe := func(uuid string) *os.File {
 		t.Helper()
-		if err := bluez(chars[PairUUID]).Call(ifaceChar+".WriteValue", noStart, request,
+		var fd dbus.UnixFD
+		var mtu uint16
+		if err := bluez(chars[uuid]).Call(ifaceChar+".AcquireNotify", noStart, map[string]dbus.Variant{}).Store(&fd, &mtu); err != nil {
+			t.Fatalf("subscribing: %v", err)
+		}
+		t.Logf("subscribed; the link carries %d bytes a notification", int(mtu)-3)
+		return os.NewFile(uintptr(fd), "notifications")
+	}
+	askOn := func(uuid string, notes *os.File, request []byte) ([]byte, int) {
+		t.Helper()
+		if err := bluez(chars[uuid]).Call(ifaceChar+".WriteValue", noStart, request,
 			map[string]dbus.Variant{"type": dbus.MakeVariant("request")}).Err; err != nil {
 			t.Fatalf("writing the ask: %v", err)
 		}
@@ -208,6 +210,9 @@ func TestOverARadio(t *testing.T) {
 			}
 		}
 	}
+	notes := subscribe(PairUUID)
+	defer notes.Close()
+	askOnce := func(request []byte) ([]byte, int) { return askOn(PairUUID, notes, request) }
 
 	phone, request := ask(t)
 	reply, _ := askOnce(request)
@@ -249,10 +254,27 @@ func TestOverARadio(t *testing.T) {
 	}
 
 	// The owner arrives while the phone is still connected.
-	box.owned.Store(true)
-	phone, request = ask(t)
+	box.pairs(phone)
+	other, request := ask(t)
 	reply, _ = askOnce(request)
-	if _, why, _ := open(phone, reply); why != ReasonOwned {
+	if _, why, _ := open(other, reply); why != ReasonOwned {
 		t.Fatalf("an owned box: refusal %q", why)
+	}
+
+	// The owner's phone resets the box; a stranger's does not.
+	resets := subscribe(ResetUUID)
+	defer resets.Close()
+	challenge, _ := askOn(ResetUUID, resets, challengeAsk)
+	if reply, _ := askOn(ResetUUID, resets, resetAsk(t, other, box.Key(), challenge)); refusalOf(reply) != ReasonDenied {
+		t.Fatalf("a stranger's reset: %x", reply)
+	}
+	challenge, _ = askOn(ResetUUID, resets, challengeAsk)
+	if reply, _ := askOn(ResetUUID, resets, resetAsk(t, phone, box.Key(), challenge)); !bytes.Equal(reply, Done()) {
+		t.Fatalf("an owner's reset: %x", reply)
+	}
+	select {
+	case <-box.restarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the box did not restart after its reset")
 	}
 }

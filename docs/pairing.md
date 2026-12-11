@@ -49,29 +49,37 @@ Cloud scopes and terms when `GET /api/cloud` reports them not yet accepted.
 The box applies the same checks as for the Cloud panel. If it refuses, the
 page shows why and makes no code.
 
-## Beside a new box, over Bluetooth (proposed)
+## Beside the box, over Bluetooth (proposed)
 
-Not released; the protocol and the rule below await review.
+Not released; the protocol and the rules below await review.
 
-A box with no owner says over Bluetooth that it is here, and the FTW app
-beside it shows it at once: **FTW box found**, then **Connect this box**.
-The box hands the phone the same pairing link its Settings page shows, sealed
-to that phone, and the link pairs as a scanned one does. It accepts the FTW
-Cloud terms as the first code on the box's page does, and the app says so
-under its button.
+A box says over Bluetooth that it is here, for as long as FTW runs and
+whatever network it has. The FTW app beside a box with no owner shows it at
+once: **FTW box found**, then **Connect this box**. The box hands the phone
+the same pairing link its Settings page shows, sealed to that phone, and the
+link pairs as a scanned one does. It accepts the FTW Cloud terms as the first
+code on the box's page does, and the app says so under its button. The box
+needs the internet for this, since the phone reaches it through FTW Cloud;
+joining Wi-Fi this way is not built yet.
 
-Being beside the box stands in for owning it, so the box is findable only
-for 30 minutes after it is powered on and for 30 minutes after its first
-start, and only while it has no owner: no house password, agent or phone.
-Later, switch the box off and on to open the time again. The box needs the
-internet, since the phone reaches it through FTW Cloud; joining Wi-Fi this
-way is not built yet.
+Being beside a box with no owner stands in for owning it: whoever is in
+Bluetooth range can pair with it, at any time. A box has an owner once it has
+a house password, an agent or a phone, and then pairs nobody this way.
+
+A phone paired as an owner can also send the box back to how it came, in the
+app under **About FTW → Factory reset the box**. The phone proves it is an
+owner's with the key it paired with; nobody else can. The box asks FTW Cloud
+to forget the home, then its owner, phones, settings, history and keys go,
+and it starts as new, ready to be found again. On the box itself, an empty
+file `/var/lib/ftw/factory-reset` and `sudo systemctl restart ftw` do the
+same.
 
 It needs Bluetooth and Linux with BlueZ, as on a Raspberry Pi. The installer
-adds the `ftw` account to the `bluetooth` group; on a box installed earlier
-run `sudo usermod -a -G bluetooth ftw` and restart FTW. `journalctl -u ftw`
-says in a line that starts `nearby:` when the box is on the air, when it
-leaves it and why Bluetooth is not available.
+adds the `ftw` account to the `bluetooth` group and switches Bluetooth on,
+which Raspberry Pi OS ships switched off. On a box installed earlier run
+`sudo usermod -a -G bluetooth ftw`, `sudo rfkill unblock bluetooth` and
+restart FTW. `journalctl -u ftw` says in a line that starts `nearby:` when
+the box is on the air and why Bluetooth is not available.
 
 To try it on a Raspberry Pi and start over as often as needed, see
 [development.md](development.md#a-test-box).

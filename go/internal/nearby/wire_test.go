@@ -23,6 +23,55 @@ const (
 	vectorLink    = "https://app.ftw.energy/p#v3.nearby-vector"
 )
 
+// The reset's vector, made the same way: the phone's static key 01..20, the
+// box's 65..84, the box's number a0..af. The app's tests make the same
+// request from the same keys.
+const (
+	vectorResetTag     = "66207b268af94686ce876c621d4bf5af8b983280ff9f552f0854bcef2037309a"
+	vectorResetRequest = "010207a37cbc142093c8b755dc1b10e86cb426374ad16aa853ed0bdfc0b2b86d1c7c66207b268af94686ce876c621d4bf5af8b983280ff9f552f0854bcef2037309a"
+)
+
+func TestAResetsProofIsTheVectorThePhoneMakes(t *testing.T) {
+	phone, box := key(t, run(0x01, 32)), key(t, run(0x65, 32))
+	nonce := run(0xa0, NonceBytes)
+	phoneKey, boxKey := phone.PublicKey().Bytes(), box.PublicKey().Bytes()
+	// Either end reaches the same secret.
+	shared, err := box.ECDH(phone.PublicKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if theirs, _ := phone.ECDH(box.PublicKey()); !bytes.Equal(shared, theirs) {
+		t.Fatal("the two ends do not share a secret")
+	}
+	tag, err := ResetTag(shared, nonce, phoneKey, boxKey)
+	if err != nil || hex.EncodeToString(tag) != vectorResetTag {
+		t.Fatalf("tag %x, %v", tag, err)
+	}
+	request := unhex(t, vectorResetRequest)
+	challenge, proof, err := ParseControl(request)
+	if err != nil || challenge || !bytes.Equal(proof.PhoneKey, phoneKey) || !bytes.Equal(proof.Tag, tag) {
+		t.Fatalf("parsed %v %x, %v", challenge, proof, err)
+	}
+	if !CheckResetTag(shared, nonce, proof.PhoneKey, boxKey, proof.Tag) {
+		t.Fatal("the vector's proof does not check")
+	}
+	// Another number, another box or another phone: no proof.
+	other := run(0xb0, NonceBytes)
+	if CheckResetTag(shared, other, phoneKey, boxKey, tag) || CheckResetTag(shared, nonce, boxKey, phoneKey, tag) ||
+		CheckResetTag(run(0x33, 32), nonce, phoneKey, boxKey, tag) {
+		t.Fatal("a proof checked that should not")
+	}
+	if _, err := ResetTag(shared, nonce[:8], phoneKey, boxKey); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("a short number: %v", err)
+	}
+	if challenge, _, err := ParseControl([]byte{Version, askChallenge}); err != nil || !challenge {
+		t.Fatalf("a challenge: %v, %v", challenge, err)
+	}
+	if got := Challenge(nonce); len(got) != 1+NonceBytes || got[0] != Version || !bytes.Equal(got[1:], nonce) {
+		t.Fatalf("challenge %x", got)
+	}
+}
+
 func run(from byte, n int) []byte {
 	out := make([]byte, n)
 	for i := range out {

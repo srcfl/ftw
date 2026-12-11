@@ -4,6 +4,7 @@ package nearby
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -162,7 +163,7 @@ func (f *fakeBlueZ) next(t *testing.T, ch chan registration, kind string) regist
 func served(t *testing.T, addr string, f *fakeBlueZ, box Box) (app registration, stop func() error) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	desk := NewDesk(box, time.Now().Add(time.Hour), quiet())
+	desk := NewDesk(box, quiet())
 	radio := BlueZ{Log: quiet(), connect: func() (*dbus.Conn, error) { return dbus.Connect(addr) }}
 	result := make(chan error, 1)
 	go func() { result <- radio.Serve(ctx, desk) }()
@@ -184,7 +185,7 @@ func served(t *testing.T, addr string, f *fakeBlueZ, box Box) (app registration,
 func TestBlueZIsOfferedTheServiceAsItReadsIt(t *testing.T) {
 	addr := privateBus(t)
 	f := newFakeBlueZ(t, addr)
-	app, stop := served(t, addr, f, &fakeBox{name: "FTW-A1B2C3"})
+	app, stop := served(t, addr, f, newFakeBox(t, "FTW-A1B2C3"))
 
 	// A box whose adapter was off switched it on.
 	f.mu.Lock()
@@ -194,7 +195,7 @@ func TestBlueZIsOfferedTheServiceAsItReadsIt(t *testing.T) {
 		t.Fatal("the adapter was left switched off")
 	}
 
-	// The application, as BlueZ reads it: one primary service, two
+	// The application, as BlueZ reads it: one primary service, three
 	// characteristics with their flags.
 	var objects map[dbus.ObjectPath]map[string]map[string]dbus.Variant
 	if err := f.conn.Object(app.sender, app.path).Call(ifaceManager+".GetManagedObjects", 0).Store(&objects); err != nil {
@@ -208,8 +209,9 @@ func TestBlueZIsOfferedTheServiceAsItReadsIt(t *testing.T) {
 		uuid  string
 		flags []string
 	}{
-		infoPath: {InfoUUID, []string{"read"}},
-		pairPath: {PairUUID, []string{"write", "notify"}},
+		infoPath:  {InfoUUID, []string{"read"}},
+		pairPath:  {PairUUID, []string{"write", "notify"}},
+		resetPath: {ResetUUID, []string{"write", "notify"}},
 	} {
 		char := objects[path][ifaceChar]
 		flags, _ := char["Flags"].Value().([]string)
@@ -244,16 +246,16 @@ func TestBlueZIsOfferedTheServiceAsItReadsIt(t *testing.T) {
 
 // replyOver writes an ask as BlueZ does for a phone and gathers the reply
 // from the notifications that follow.
-func replyOver(t *testing.T, f *fakeBlueZ, app registration, request []byte, options map[string]dbus.Variant) (reply []byte, pieces []int) {
+func replyOver(t *testing.T, f *fakeBlueZ, app registration, char dbus.ObjectPath, request []byte, options map[string]dbus.Variant) (reply []byte, pieces []int) {
 	t.Helper()
 	signals := make(chan *dbus.Signal, 64)
 	f.conn.Signal(signals)
 	defer f.conn.RemoveSignal(signals)
-	if err := f.conn.AddMatchSignal(dbus.WithMatchSender(app.sender), dbus.WithMatchObjectPath(pairPath),
+	if err := f.conn.AddMatchSignal(dbus.WithMatchSender(app.sender), dbus.WithMatchObjectPath(char),
 		dbus.WithMatchInterface(ifaceProps), dbus.WithMatchMember("PropertiesChanged")); err != nil {
 		t.Fatal(err)
 	}
-	pair := f.conn.Object(app.sender, pairPath)
+	pair := f.conn.Object(app.sender, char)
 	if err := pair.Call(ifaceChar+".StartNotify", 0).Err; err != nil {
 		t.Fatal(err)
 	}
@@ -265,7 +267,7 @@ func replyOver(t *testing.T, f *fakeBlueZ, app registration, request []byte, opt
 	for {
 		select {
 		case sig := <-signals:
-			if sig.Path != pairPath || len(sig.Body) < 2 {
+			if sig.Path != char || len(sig.Body) < 2 {
 				continue
 			}
 			changed, _ := sig.Body[1].(map[string]dbus.Variant)
@@ -287,7 +289,7 @@ func replyOver(t *testing.T, f *fakeBlueZ, app registration, request []byte, opt
 func TestAPhonesAskComesBackAsTheSealedLink(t *testing.T) {
 	addr := privateBus(t)
 	f := newFakeBlueZ(t, addr)
-	box := &fakeBox{name: "FTW-A1B2C3"}
+	box := newFakeBox(t, "FTW-A1B2C3")
 	app, _ := served(t, addr, f, box)
 
 	// What the phone reads first.
@@ -308,7 +310,7 @@ func TestAPhonesAskComesBackAsTheSealedLink(t *testing.T) {
 
 	// An iPhone's link: the reply crosses in pieces of its MTU less three.
 	phone, request := ask(t)
-	reply, pieces := replyOver(t, f, app, request, map[string]dbus.Variant{
+	reply, pieces := replyOver(t, f, app, pairPath, request, map[string]dbus.Variant{
 		"mtu": dbus.MakeVariant(uint16(185)), "device": dbus.MakeVariant(dbus.ObjectPath("/org/bluez/hci0/dev_AA")),
 	})
 	link, why, err := open(phone, reply)
@@ -323,7 +325,7 @@ func TestAPhonesAskComesBackAsTheSealedLink(t *testing.T) {
 
 	// A link that says nothing of its size gets the oldest link's pieces.
 	phone, request = ask(t)
-	reply, pieces = replyOver(t, f, app, request, map[string]dbus.Variant{})
+	reply, pieces = replyOver(t, f, app, pairPath, request, map[string]dbus.Variant{})
 	if link, _, err := open(phone, reply); err != nil || link == "" {
 		t.Fatalf("link %q, %v", link, err)
 	}
@@ -339,10 +341,39 @@ func TestAPhonesAskComesBackAsTheSealedLink(t *testing.T) {
 	// The owner arrives: the next ask is refused, in one piece.
 	box.owned.Store(true)
 	phone, request = ask(t)
-	reply, _ = replyOver(t, f, app, request, map[string]dbus.Variant{"mtu": dbus.MakeVariant(uint16(185))})
+	reply, _ = replyOver(t, f, app, pairPath, request, map[string]dbus.Variant{"mtu": dbus.MakeVariant(uint16(185))})
 	if _, why, _ := open(phone, reply); why != ReasonOwned {
 		t.Fatalf("refusal %q", why)
 	}
+	// The owner's phone sends the box back to how it came: a number to use
+	// once, then the reset that answers it. The run ends only after the
+	// reply has had time to leave.
+	owner, _ := ask(t)
+	box.pairs(owner)
+	mtu := map[string]dbus.Variant{"mtu": dbus.MakeVariant(uint16(185))}
+	challenge, _ := replyOver(t, f, app, resetPath, challengeAsk, mtu)
+	stranger, _ := ask(t)
+	if reply, _ := replyOver(t, f, app, resetPath, resetAsk(t, stranger, box.Key(), challenge), mtu); refusalOf(reply) != ReasonDenied {
+		t.Fatalf("a stranger's reset: %x", reply)
+	}
+	challenge, _ = replyOver(t, f, app, resetPath, challengeAsk, mtu)
+	sent := time.Now()
+	reply, _ = replyOver(t, f, app, resetPath, resetAsk(t, owner, box.Key(), challenge), mtu)
+	if !bytes.Equal(reply, Done()) {
+		t.Fatalf("an owner's reset: %x", reply)
+	}
+	select {
+	case <-box.restarted:
+		if waited := time.Since(sent); waited < lastWords {
+			t.Fatalf("the run ended %s after the ask, before the reply had time to leave", waited)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the box did not restart after its reset")
+	}
+	if box.resets.Load() != 1 {
+		t.Fatalf("%d resets", box.resets.Load())
+	}
+
 	// A write that continues another is not an ask.
 	err = f.conn.Object(app.sender, pairPath).Call(ifaceChar+".WriteValue", 0, request,
 		map[string]dbus.Variant{"offset": dbus.MakeVariant(uint16(8))}).Err
@@ -361,7 +392,7 @@ func TestServeEndsWhenBlueZGoesOrTakesTheAdvertisement(t *testing.T) {
 	run := func() chan error {
 		result := make(chan error, 1)
 		go func() {
-			result <- radio.Serve(ctx, NewDesk(&fakeBox{name: "FTW-A1B2C3"}, time.Now().Add(time.Hour), quiet()))
+			result <- radio.Serve(ctx, NewDesk(newFakeBox(t, "FTW-A1B2C3"), quiet()))
 		}()
 		return result
 	}
@@ -402,7 +433,7 @@ func TestServeSaysWhyThereIsNoBluetooth(t *testing.T) {
 	serve := func() error {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		return radio.Serve(ctx, NewDesk(&fakeBox{name: "FTW-A1B2C3"}, time.Now().Add(time.Hour), quiet()))
+		return radio.Serve(ctx, NewDesk(newFakeBox(t, "FTW-A1B2C3"), quiet()))
 	}
 	// Nobody owns org.bluez: the bluetooth service is not running.
 	if err := serve(); err == nil || !strings.Contains(err.Error(), "not running") {

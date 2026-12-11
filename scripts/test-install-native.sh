@@ -46,6 +46,10 @@ if [[ -z "$bluetooth_line" ]] || (( bluetooth_line < useradd_line || bluetooth_l
 fi
 grep -B1 -F 'usermod -a -G bluetooth ftw' "$installer" | grep -qF 'if getent group bluetooth >/dev/null 2>&1; then' ||
   fail "the installer adds the bluetooth group where there is none"
+# Raspberry Pi OS ships Bluetooth switched off; a box that stays so is never
+# found. A computer without rfkill must still install.
+grep -A3 -F 'usermod -a -G bluetooth ftw' "$installer" | grep -qF 'as_root rfkill unblock bluetooth 2>/dev/null || true' ||
+  fail "the installer leaves Bluetooth switched off, or fails without rfkill"
 # An existing /var/lib/ftw keeps its mode and owner: the installer makes it
 # only when it is missing.
 grep -B1 -F 'install -d -m 0700 -o ftw -g ftw /var/lib/ftw' "$installer" | grep -qF 'if ! as_root test -d /var/lib/ftw; then' ||

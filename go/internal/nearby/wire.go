@@ -2,11 +2,16 @@
 // so nobody opens the box's page first. Proposed: the protocol, and being
 // near a new box as proof of owning it, await review.
 //
-// A box with no owner advertises a setup service. A phone reads what the box
-// says of itself, then writes one ask: a version and a key it made for this
-// ask. The box answers with the pairing link its Settings QR shows, sealed
-// to that key, and the link then pairs as a scanned one does. Nothing else
-// crosses, and a box with an owner is not on the air at all.
+// A box advertises a setup service. A phone reads what the box says of
+// itself, then writes one ask: a version and a key it made for this ask. A
+// box with no owner answers with the pairing link its Settings QR shows,
+// sealed to that key, and the link then pairs as a scanned one does. A box
+// with an owner refuses.
+//
+// An owner's phone can also send the box back to how it came: a factory
+// reset. The box gives a number to use once, and the phone answers with a
+// proof only a phone paired as an owner can make, from the key it paired
+// with and the box's own.
 //
 // The phone's side is NearbyWire in srcfl/ftw-app. Both sides open the same
 // vector, made outside either with Python's cryptography (wire_test.go).
@@ -16,6 +21,7 @@ import (
 	"crypto/cipher"
 	"crypto/ecdh"
 	"crypto/hkdf"
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -33,6 +39,8 @@ const (
 	// PairUUID takes the ask as a write; the reply comes back as
 	// notifications.
 	PairUUID = "7b1f0003-6c5e-4f2a-9d3b-f7a2e5c40b17"
+	// ResetUUID takes an owner's asks for a factory reset the same way.
+	ResetUUID = "7b1f0004-6c5e-4f2a-9d3b-f7a2e5c40b17"
 )
 
 const (
@@ -48,6 +56,15 @@ const (
 	MaxName = 32
 	// minChunk keeps a chunk longer than the two bytes of length.
 	minChunk = 3
+
+	// The asks on ResetUUID, after the version: one for a number to use
+	// once, one for the reset itself.
+	askChallenge byte = 1
+	askReset     byte = 2
+	// NonceBytes is the length of the number the box gives.
+	NonceBytes = 16
+	resetLabel = "ftw.nearby.reset.v1"
+	tagBytes   = sha256.Size
 )
 
 // The words of a refusal.
@@ -58,6 +75,8 @@ const (
 	ReasonBusy = "busy"
 	// ReasonFailed: the box could not make a link, or the ask made no sense.
 	ReasonFailed = "failed"
+	// ReasonDenied: the asker did not prove it is an owner's phone.
+	ReasonDenied = "denied"
 )
 
 // StateNew is Info.State while the box has no owner. Only a new box pairs
@@ -171,4 +190,57 @@ func Chunks(reply []byte, size int) [][]byte {
 		framed = framed[n:]
 	}
 	return out
+}
+
+// Challenge is the box's reply to a phone that asks for a number to use
+// once: the version, then the number.
+func Challenge(nonce []byte) []byte {
+	return append([]byte{Version}, nonce...)
+}
+
+// Done is the box's reply to an ask it carried out.
+func Done() []byte { return []byte{Version} }
+
+// ResetProof is what an owner's phone sends with a reset: its key, and a
+// tag over both keys made with the secret the two keys share and the box's
+// number. Only the holder of a paired phone's key, or of the box's, makes
+// it, and a number is good once.
+type ResetProof struct {
+	PhoneKey []byte
+	Tag      []byte
+}
+
+// ParseControl reads an ask on ResetUUID: a challenge, or a reset with its
+// proof.
+func ParseControl(request []byte) (challenge bool, proof ResetProof, err error) {
+	switch {
+	case len(request) == 2 && request[0] == Version && request[1] == askChallenge:
+		return true, ResetProof{}, nil
+	case len(request) == 2+keyBytes+tagBytes && request[0] == Version && request[1] == askReset:
+		return false, ResetProof{PhoneKey: request[2 : 2+keyBytes], Tag: request[2+keyBytes:]}, nil
+	}
+	return false, ResetProof{}, ErrMalformed
+}
+
+// ResetTag is the tag of a reset: HMAC-SHA256 over the phone's key and the
+// box's, under a key drawn from the secret the two share (X25519 of one's
+// private key and the other's public one), salted with the box's number.
+func ResetTag(shared, nonce, phoneKey, boxKey []byte) ([]byte, error) {
+	if len(shared) != keyBytes || len(nonce) != NonceBytes || len(phoneKey) != keyBytes || len(boxKey) != keyBytes {
+		return nil, ErrMalformed
+	}
+	key, err := hkdf.Key(sha256.New, shared, nonce, resetLabel, sha256.Size)
+	if err != nil {
+		return nil, err
+	}
+	mac := hmac.New(sha256.New, key)
+	mac.Write(phoneKey)
+	mac.Write(boxKey)
+	return mac.Sum(nil), nil
+}
+
+// CheckResetTag reports whether tag is the reset's tag, in constant time.
+func CheckResetTag(shared, nonce, phoneKey, boxKey, tag []byte) bool {
+	want, err := ResetTag(shared, nonce, phoneKey, boxKey)
+	return err == nil && hmac.Equal(want, tag)
 }

@@ -17,8 +17,9 @@
 #
 # reset is the factory reset. The box asks FTW Cloud to forget its home, and
 # then its owner, phones, settings, history and keys go. The release stays.
-# Core starts as on a first start: a new box with a new name, findable over
-# Bluetooth for its setup time.
+# Core starts as on a first start: a new box with a new name, found over
+# Bluetooth by the app beside it. An owner's phone does the same from the
+# app, over Bluetooth; this is for a box whose phone is gone.
 #
 # Both wipe every trace of a home, so they run only on a box this script
 # installed: install leaves /etc/ftw-testbox, and without it they refuse. A
@@ -166,9 +167,9 @@ if ! command -v bluetoothctl >/dev/null 2>&1; then
   sudo apt-get update -qq
   sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq bluez >/dev/null
 fi
-if command -v rfkill >/dev/null 2>&1; then
-  sudo rfkill unblock bluetooth 2>/dev/null || true
-fi
+# Raspberry Pi OS ships Bluetooth switched off in rfkill. rfkill lives in
+# /usr/sbin, which is on root's path and not on this user's.
+sudo rfkill unblock bluetooth 2>/dev/null || true
 sudo systemctl enable --now bluetooth.service >/dev/null 2>&1 ||
   echo "The bluetooth service did not start; the box will not be findable over Bluetooth."
 

@@ -964,6 +964,9 @@ main() {
   # without Bluetooth has no such group, and nothing changes there.
   if getent group bluetooth >/dev/null 2>&1; then
     as_root usermod -a -G bluetooth ftw
+    # Raspberry Pi OS ships Bluetooth switched off, and Core's account
+    # cannot switch it on. Without rfkill there is nothing to switch.
+    as_root rfkill unblock bluetooth 2>/dev/null || true
   fi
   as_root install -d -m 0755 /opt/ftw
   as_root cp -a "${stage}/." /opt/ftw/

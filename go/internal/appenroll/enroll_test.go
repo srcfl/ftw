@@ -2,6 +2,7 @@ package appenroll
 
 import (
 	"bytes"
+	"crypto/ecdh"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
@@ -41,9 +42,57 @@ func TestMintsOnceAndKeepsTheStaticKey(t *testing.T) {
 	if !bytes.Equal(id.RendezvousSecret(), again.RendezvousSecret()) {
 		t.Fatal("the rendezvous secret changed across a restart")
 	}
-	// Only the start that made the identity is the box's first.
-	if !id.Fresh() || again.Fresh() {
-		t.Fatalf("fresh: first start %v, second %v", id.Fresh(), again.Fresh())
+}
+
+// The secret a factory reset's proof is checked with: the same one from both
+// ends, and only for a phone that is an owner.
+func TestOnlyAnOwnersPhoneSharesASecretWithTheBox(t *testing.T) {
+	id, _ := newIdentity(t)
+	phone, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := phone.PublicKey().Bytes()
+	if _, ok := id.OwnerSecret(app); ok {
+		t.Fatal("a phone nobody paired shares a secret with the box")
+	}
+	code, _, err := id.MintPairingCode(apiauth.RoleOwner, PairingTTL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := id.Authorise(app, code); err != nil {
+		t.Fatal(err)
+	}
+	secret, ok := id.OwnerSecret(app)
+	if !ok {
+		t.Fatal("an owner's phone shares no secret with the box")
+	}
+	box, err := ecdh.X25519().NewPublicKey(id.StaticKey().Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	theirs, err := phone.ECDH(box)
+	if err != nil || !bytes.Equal(secret, theirs) {
+		t.Fatalf("the phone's secret is not the box's: %v", err)
+	}
+
+	// A viewer's phone is paired and is no owner.
+	viewer, _ := ecdh.X25519().GenerateKey(rand.Reader)
+	code, _, err = id.MintPairingCode(apiauth.RoleViewer, InviteTTL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := id.Authorise(viewer.PublicKey().Bytes(), code); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := id.OwnerSecret(viewer.PublicKey().Bytes()); ok {
+		t.Fatal("a viewer's phone counts as an owner's")
+	}
+	// Neither is a key that is no key, or one of low order.
+	for _, bad := range [][]byte{nil, make([]byte, 5), make([]byte, 32)} {
+		if _, ok := id.OwnerSecret(bad); ok {
+			t.Fatalf("%x counts as an owner's phone", bad)
+		}
 	}
 }
 

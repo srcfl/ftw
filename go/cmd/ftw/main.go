@@ -368,6 +368,13 @@ func main() {
 	backfillForce := flag.Bool("backfill-force", false, "DEV ONLY: bypass the non-synthetic-data safety gate")
 	flag.Parse()
 	nativeRoot := os.Getenv("FTW_NATIVE_SLOT_ROOT")
+	// A factory reset an earlier run asked for is carried out before
+	// anything opens the data directory.
+	if wiped, err := finishFactoryReset(filepath.Dir(*configPath)); err != nil {
+		slog.Error("factory reset could not finish", "err", err)
+	} else if wiped {
+		slog.Info("audit: factory reset done; the box starts as new")
+	}
 	// A stop that arrives while Core is still starting is deliberate too, so
 	// it must not count as a crash during an update's probation. The control
 	// loop takes this channel over once it runs.
@@ -2739,9 +2746,6 @@ func main() {
 		agents.home = cloudLink.Home
 		agents.notice = cloudLink.Notice
 	}
-	// A new box says over Bluetooth that it is here, for a while after it
-	// is powered on, so the phone beside it pairs without the box's page.
-	startNearby(ctx, st, appEnroll, cloudLink, appLinkEnabled)
 
 	// The anonymous fleet ping: how many boxes, which versions, which drivers.
 	// Its separate Cloud HTTP route keeps daily totals; the encrypted app path
@@ -2771,6 +2775,19 @@ func main() {
 	lanAuth.Bind(mutationPolicy.LANAuthEnabled, mutationPolicy.VerifyLANSecret)
 
 	bundle := components.BundleFromEnv()
+	// The box says over Bluetooth that it is here, whatever network it has:
+	// a new box is paired by the phone beside it, without the box's page,
+	// and an owner's phone can send the box back to how it came.
+	startNearby(ctx, appEnroll, cloudLink, appLinkEnabled, factoryReset{
+		dir:    filepath.Dir(*configPath),
+		native: nativeRoot != "",
+		restart: func() {
+			restartOnce.Do(func() {
+				reexecAfterShutdown, exitCode = restartPlan(bundle)
+				close(restartCh)
+			})
+		},
+	})
 	var caseBox *communitycase.Box
 	var caseSigner communitycase.Signer
 	if cloudLink != nil {

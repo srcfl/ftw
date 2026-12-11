@@ -87,6 +87,10 @@ scripts/testbox.sh <ssh-host> logs      # follow Core's log
 `install` and `reset` wipe every trace of a home, so they run only on a box
 the script installed, and refuse a computer that has an FTW of its own. The
 box talks to the real FTW Cloud; a reset first asks it to forget the home.
-After either, the box is findable over Bluetooth for 30 minutes
-([pairing.md](pairing.md#beside-a-new-box-over-bluetooth-proposed)). To pair
-the same phone again, choose **About FTW → Remove this phone** in the app.
+After either, the box is new and the app beside it finds it over Bluetooth
+([pairing.md](pairing.md#beside-the-box-over-bluetooth-proposed)).
+
+A paired phone starts over without ssh: **About FTW → Factory reset the box**
+in the app resets the box over Bluetooth and forgets the home on the phone,
+so the next thing the app shows is the box found again. `reset` over ssh is
+for a box whose phone is gone.

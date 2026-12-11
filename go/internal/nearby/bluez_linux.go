@@ -4,14 +4,15 @@ package nearby
 
 // The setup service over BlueZ, Linux's Bluetooth, which is spoken to over
 // D-Bus and nothing else. The box registers one advertisement and one GATT
-// application with two characteristics:
+// application with three characteristics:
 //
-//	info  read            what the box says of itself (Info)
-//	pair  write, notify   the ask in, the reply out in pieces
+//	info   read            what the box says of itself (Info)
+//	pair   write, notify   the ask for a pairing link in, the reply out
+//	reset  write, notify   an owner's asks for a factory reset, and replies
 //
-// Neither asks for a bonded or encrypted link: the reply is sealed to the
-// asker's own key, and a phone must not meet a system pairing prompt before
-// the app has said anything.
+// None asks for a bonded or encrypted link: a pairing link is sealed to the
+// asker's own key, a reset needs an owner's proof, and a phone must not meet
+// a system pairing prompt before the app has said anything.
 //
 // The service account needs BlueZ's D-Bus policy to let it in, which on
 // Debian and Raspberry Pi OS means the bluetooth group. Without it Serve
@@ -49,6 +50,7 @@ const (
 	servicePath = appPath + "/service0"
 	infoPath    = servicePath + "/info"
 	pairPath    = servicePath + "/pair"
+	resetPath   = servicePath + "/reset"
 	advertPath  = appPath + "/advert"
 
 	// callPatience bounds one call to BlueZ.
@@ -66,6 +68,9 @@ const (
 	// asksAtOnce bounds the asks in flight; the desk answers one and tells
 	// the others it is busy.
 	asksAtOnce = 4
+	// lastWords is how long the last piece of a reply gets to leave before
+	// a reset ends the run.
+	lastWords = 500 * time.Millisecond
 	// noStart keeps the bus from starting BlueZ for a call. A Bluetooth
 	// service that is not running is the operating system's to start; asked
 	// to, the bus waits 25 seconds for a service that may never come.
@@ -109,7 +114,7 @@ func serveBlueZ(ctx context.Context, conn *dbus.Conn, desk *Desk, log *slog.Logg
 	}
 	if !powered {
 		if err := call(ctx, conn, adapter, ifaceProps+".Set", ifaceAdapter, "Powered", dbus.MakeVariant(true)); err != nil {
-			return fmt.Errorf("bluetooth is switched off and would not switch on: %w", plain(err))
+			return fmt.Errorf("bluetooth is switched off and would not switch on (if rfkill blocks it: sudo rfkill unblock bluetooth): %w", plain(err))
 		}
 	}
 
@@ -141,8 +146,7 @@ func serveBlueZ(ctx context.Context, conn *dbus.Conn, desk *Desk, log *slog.Logg
 	}
 	defer leave(conn, adapter, ifaceAdvMgr+".UnregisterAdvertisement", advertPath)
 
-	log.Info("nearby: a phone beside this box can find it over Bluetooth", "name", name,
-		"adapter", string(adapter), "until", desk.until.Format(time.RFC3339))
+	log.Info("nearby: a phone beside this box can find it over Bluetooth", "name", name, "adapter", string(adapter))
 	for {
 		select {
 		case <-ctx.Done():
@@ -255,6 +259,11 @@ func (a *gattApp) objects() map[dbus.ObjectPath]map[string]map[string]dbus.Varia
 			"Service": dbus.MakeVariant(servicePath),
 			"Flags":   dbus.MakeVariant([]string{"write", "notify"}),
 		}},
+		resetPath: {ifaceChar: {
+			"UUID":    dbus.MakeVariant(ResetUUID),
+			"Service": dbus.MakeVariant(servicePath),
+			"Flags":   dbus.MakeVariant([]string{"write", "notify"}),
+		}},
 	}
 }
 
@@ -281,13 +290,21 @@ func (a *gattApp) export() error {
 	if err := a.conn.ExportMethodTable(info, infoPath, ifaceChar); err != nil {
 		return err
 	}
-	pair := map[string]any{
-		"WriteValue":  a.writePair,
-		"StartNotify": func() *dbus.Error { return nil },
-		"StopNotify":  func() *dbus.Error { return nil },
+	asked := map[dbus.ObjectPath]func(context.Context, []byte) ([]byte, func()){
+		pairPath: func(ctx context.Context, request []byte) ([]byte, func()) {
+			return a.desk.Ask(ctx, request), nil
+		},
+		resetPath: a.desk.Control,
 	}
-	if err := a.conn.ExportMethodTable(pair, pairPath, ifaceChar); err != nil {
-		return err
+	for path, answer := range asked {
+		methods := map[string]any{
+			"WriteValue":  a.write(path, answer),
+			"StartNotify": func() *dbus.Error { return nil },
+			"StopNotify":  func() *dbus.Error { return nil },
+		}
+		if err := a.conn.ExportMethodTable(methods, path, ifaceChar); err != nil {
+			return err
+		}
 	}
 	advert := map[string]any{"Release": func() *dbus.Error {
 		select {
@@ -335,43 +352,51 @@ func (a *gattApp) readInfo(options map[string]dbus.Variant) ([]byte, *dbus.Error
 	return info[from:], nil
 }
 
-// writePair takes the ask and answers at once that it has it. The reply
-// follows as notifications, since making a link may wait for FTW Cloud
-// longer than a write may take.
-func (a *gattApp) writePair(value []byte, options map[string]dbus.Variant) *dbus.Error {
-	if offset(options) != 0 {
-		return dbus.NewError("org.bluez.Error.InvalidOffset", nil)
-	}
-	select {
-	case a.slots <- struct{}{}:
-	default:
-		return dbus.NewError("org.bluez.Error.InProgress", nil)
-	}
-	size := oldestChunk
-	if mtu, ok := options["mtu"].Value().(uint16); ok && int(mtu)-3 > size {
-		size = min(int(mtu)-3, maxChunk)
-	}
-	request := append([]byte(nil), value...)
-	a.asks.Add(1)
-	go func() {
-		defer a.asks.Done()
-		defer func() { <-a.slots }()
-		ctx, done := context.WithTimeout(a.ctx, askPatience)
-		defer done()
-		reply := a.desk.Ask(ctx, request)
-		for _, chunk := range Chunks(reply, size) {
-			err := a.conn.Emit(pairPath, ifaceProps+".PropertiesChanged", ifaceChar,
-				map[string]dbus.Variant{"Value": dbus.MakeVariant(chunk)}, []string{})
-			if err != nil {
-				a.log.Warn("nearby: the reply did not reach BlueZ", "err", err)
-				return
-			}
-			// The run's own end stops the pieces, not the ask's patience: a
-			// reply that took long to make still crosses whole.
-			if !sleep(a.ctx, chunkGap) {
-				return
-			}
+// write is the WriteValue of a characteristic that takes asks. It answers at
+// once that it has the ask; the reply follows as notifications on the same
+// characteristic, since making a link may wait for FTW Cloud longer than a
+// write may take. after, when the answer has one, runs once the reply has
+// had lastWords to leave.
+func (a *gattApp) write(path dbus.ObjectPath, answer func(context.Context, []byte) ([]byte, func())) func([]byte, map[string]dbus.Variant) *dbus.Error {
+	return func(value []byte, options map[string]dbus.Variant) *dbus.Error {
+		if offset(options) != 0 {
+			return dbus.NewError("org.bluez.Error.InvalidOffset", nil)
 		}
-	}()
-	return nil
+		select {
+		case a.slots <- struct{}{}:
+		default:
+			return dbus.NewError("org.bluez.Error.InProgress", nil)
+		}
+		size := oldestChunk
+		if mtu, ok := options["mtu"].Value().(uint16); ok && int(mtu)-3 > size {
+			size = min(int(mtu)-3, maxChunk)
+		}
+		request := append([]byte(nil), value...)
+		a.asks.Add(1)
+		go func() {
+			defer a.asks.Done()
+			defer func() { <-a.slots }()
+			ctx, done := context.WithTimeout(a.ctx, askPatience)
+			defer done()
+			reply, after := answer(ctx, request)
+			for _, chunk := range Chunks(reply, size) {
+				err := a.conn.Emit(path, ifaceProps+".PropertiesChanged", ifaceChar,
+					map[string]dbus.Variant{"Value": dbus.MakeVariant(chunk)}, []string{})
+				if err != nil {
+					a.log.Warn("nearby: the reply did not reach BlueZ", "err", err)
+					break
+				}
+				// The run's own end stops the pieces, not the ask's patience:
+				// a reply that took long to make still crosses whole.
+				if !sleep(a.ctx, chunkGap) {
+					break
+				}
+			}
+			if after != nil {
+				sleep(a.ctx, lastWords)
+				after()
+			}
+		}()
+		return nil
+	}
 }
