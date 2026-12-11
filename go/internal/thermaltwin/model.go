@@ -44,6 +44,10 @@ const (
 	// Forgetting factor. A half-life of about 350 windows, a week, follows
 	// the season without losing a cold snap within days.
 	lambda = 0.998
+
+	// An unbounded covariance is how RLS with forgetting blows up during a
+	// long stretch of identical inputs.
+	maxCovariance = 1e3
 )
 
 // Proposed thresholds, ADR 0012. Not used for control by anything yet.
@@ -98,6 +102,10 @@ type Sample struct {
 	// Contiguous is false when the previous window was not observed. A gap
 	// breaks the three-hour simulations that span it.
 	Contiguous bool
+	// Suspect is true when sensor health checks flagged the window (frozen
+	// sensor flatline or thermal-limit cycling while reporting zero power).
+	// Parameter learning skips suspect windows without losing power history.
+	Suspect bool
 }
 
 func (s Sample) durationH() float64 {
@@ -145,6 +153,17 @@ type Twin struct {
 	Boundary string `json:"boundary,omitempty"`
 
 	Pending []pending `json:"pending,omitempty"`
+
+	// The signed error of the stretch the latest window ended, for the
+	// candidate to be compared on. Not state.
+	lastErrK   float64
+	lastJudged bool
+}
+
+// LastEval returns the signed error of the stretch closed by the most recent
+// Observe call, and whether a stretch was judged on that window.
+func (t *Twin) LastEval() (errK float64, ok bool) {
+	return t.lastErrK, t.lastJudged
 }
 
 // New returns a twin at its prior: τ = 50 h, 20 kWh/K, no unexplained gain.
@@ -173,6 +192,7 @@ func NewFor(boundary string) *Twin {
 // a window no physical zone produces: a sensor glitch, an open window, a
 // missing input.
 func (t *Twin) Observe(s Sample) bool {
+	t.lastErrK, t.lastJudged = 0, false
 	if !plausible(s) {
 		t.Rejected++
 		t.Pending = nil
@@ -254,21 +274,25 @@ func (t *Twin) update(x [3]float64, y float64) {
 	for i := 0; i < 3; i++ {
 		next[i] += k[i] * errY
 	}
+	// A direction with no input, such as heat in summer, would grow without
+	// bound: stop forgetting there, and keep learning the rest.
+	forget := lambda
+	for i := 0; i < 3; i++ {
+		if (t.P[i][i]-k[i]*px[i])/lambda > maxCovariance {
+			forget = 1
+		}
+	}
 	var nextP [3][3]float64
 	for i := 0; i < 3; i++ {
 		for j := 0; j < 3; j++ {
-			nextP[i][j] = (t.P[i][j] - k[i]*px[j]) / lambda
+			nextP[i][j] = (t.P[i][j] - k[i]*px[j]) / forget
 		}
 	}
-	// Keep P symmetric and bounded; an unbounded covariance is how RLS with
-	// forgetting blows up during a long stretch of identical inputs.
+	// Keep P symmetric.
 	for i := 0; i < 3; i++ {
 		for j := i + 1; j < 3; j++ {
 			m := (nextP[i][j] + nextP[j][i]) / 2
 			nextP[i][j], nextP[j][i] = m, m
-		}
-		if nextP[i][i] > 1e3 {
-			return
 		}
 	}
 	if !finiteVec(next) {
@@ -298,6 +322,7 @@ func (t *Twin) evaluate() {
 	if math.IsNaN(errK) || math.IsInf(errK, 0) {
 		return
 	}
+	t.lastErrK, t.lastJudged = temp-measured, true
 	persistenceK := math.Abs(first.TInStartC - measured)
 	minKW, maxKW := first.PowerKW, first.PowerKW
 	for _, w := range t.Pending {

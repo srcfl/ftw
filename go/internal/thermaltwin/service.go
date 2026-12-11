@@ -3,6 +3,7 @@ package thermaltwin
 import (
 	"context"
 	"log/slog"
+	"math"
 	"sort"
 	"strings"
 	"sync"
@@ -32,6 +33,9 @@ const (
 	// which is what keeps 0.1 K sensor steps from dominating.
 	edgeSamples  = 3
 	stateKeyRoot = "thermaltwin/"
+	// Outside stateKeyRoot, so an FTW without the candidate does not read it
+	// as a twin and sweep it.
+	laggedKeyRoot = "thermaltwin-lagged/"
 )
 
 // Zone is one declared temperature sensor the twin learns.
@@ -48,6 +52,14 @@ type Zone struct {
 	// Boundary is the "<driver>/<metric>" temperature the zone loses heat
 	// to, the one the planner uses. Empty means outdoors.
 	Boundary string `json:"boundary,omitempty"`
+	// Emitter selects the candidate twin's physical model family
+	// ("electric_floor", "hydronic", or "room_air"). Empty infers it from
+	// Boundary.
+	Emitter Emitter `json:"emitter,omitempty"`
+	// FlowRefC is the reference temperature (°C) when HeatInput is a hydronic
+	// flow temperature (e.g. CTC/hp_flow_temp_c). Zero defaults to 20 °C for
+	// "*_flow_temp_c" metrics.
+	FlowRefC float64 `json:"flow_ref_c,omitempty"`
 }
 
 // MetricReader is the part of the telemetry store the service reads.
@@ -92,6 +104,7 @@ type reading struct {
 type zoneState struct {
 	zone  Zone
 	twin  *Twin
+	lag   *Lagged
 	start time.Time
 	tIn   []reading
 	power []float64
@@ -100,6 +113,13 @@ type zoneState struct {
 	gap   bool
 	// lastEnd is the end of the last observed window, for contiguity.
 	lastEnd time.Time
+	// Sensor health tracking across ticks (detects frozen/flatlined probes
+	// and Wiser thermal-limit cycling while reporting zero demand).
+	hasLastRounded  bool
+	lastRounded     int
+	unchangedMin    int
+	maxUnchangedMin int
+	phantomLimMin   int
 }
 
 // NewService returns a stopped service.
@@ -158,6 +178,7 @@ func (s *Service) Tick(now time.Time) {
 				s.closeWindowLocked(zs)
 			}
 			zs.start, zs.tIn, zs.power, zs.bound, zs.src, zs.gap = windowStart, nil, nil, nil, "", false
+			zs.maxUnchangedMin, zs.phantomLimMin = 0, 0
 		}
 		if zs.zone.Boundary == "" && outdoorOK {
 			zs.bound = append(zs.bound, outdoorC)
@@ -185,11 +206,12 @@ func (s *Service) SetZones(zones []Zone, complete bool) {
 		}
 	}
 	for key, z := range want {
-		if zs, ok := s.zones[key]; ok && zs.zone.Boundary == z.Boundary {
+		if zs, ok := s.zones[key]; ok && zs.zone.Boundary == z.Boundary &&
+			resolveEmitter(zs.zone.Boundary, zs.zone.Emitter) == resolveEmitter(z.Boundary, z.Emitter) {
 			zs.zone = z
 			continue
 		}
-		s.zones[key] = &zoneState{zone: z, twin: s.restore(z)}
+		s.zones[key] = &zoneState{zone: z, twin: s.restore(z), lag: s.restoreLagged(z)}
 	}
 	if !complete {
 		return
@@ -203,26 +225,35 @@ func (s *Service) SetZones(zones []Zone, complete bool) {
 	if s.swept || s.Store == nil {
 		return
 	}
-	stored, err := s.Store.LoadConfigByPrefix(stateKeyRoot)
-	if err != nil {
-		slog.Warn("thermal twin: stored twins unreadable", "err", err)
-		return
-	}
-	s.swept = true
-	for storeKey := range stored {
-		if _, ok := want[strings.TrimPrefix(storeKey, stateKeyRoot)]; !ok {
-			s.forget(strings.TrimPrefix(storeKey, stateKeyRoot))
+	for _, root := range []string{stateKeyRoot, laggedKeyRoot} {
+		stored, err := s.Store.LoadConfigByPrefix(root)
+		if err != nil {
+			slog.Warn("thermal twin: stored twins unreadable", "err", err)
+			return
+		}
+		for storeKey := range stored {
+			if key := strings.TrimPrefix(storeKey, root); !hasZone(want, key) {
+				s.forget(key)
+			}
 		}
 	}
+	s.swept = true
+}
+
+func hasZone(zones map[string]Zone, key string) bool {
+	_, ok := zones[key]
+	return ok
 }
 
 func (s *Service) forget(key string) {
 	if s.Store == nil {
 		return
 	}
-	if err := s.Store.DeleteConfig(stateKeyRoot + key); err != nil {
-		slog.Warn("thermal twin: stored twin not deleted", "zone", key, "err", err)
-		return
+	for _, root := range []string{stateKeyRoot, laggedKeyRoot} {
+		if err := s.Store.DeleteConfig(root + key); err != nil {
+			slog.Warn("thermal twin: stored twin not deleted", "zone", key, "err", err)
+			return
+		}
 	}
 	slog.Info("thermal twin forgotten: zone no longer declared", "zone", key)
 }
@@ -256,7 +287,33 @@ func (s *Service) sampleLocked(zs *zoneState, now time.Time) {
 			zs.gap = true
 			return
 		}
-		zs.power = append(zs.power, p/1000)
+		var kw float64
+		if zs.zone.FlowRefC > 0 || strings.HasSuffix(metric, "_flow_temp_c") {
+			ref := zs.zone.FlowRefC
+			if ref <= 0 {
+				ref = 20.0
+			}
+			kw = math.Max(0, p-ref) / 10.0
+		} else {
+			kw = p / 1000
+		}
+		zs.power = append(zs.power, kw)
+		if zs.zone.Boundary != "" && kw < 0.01 {
+			if lim, _, ok := s.read(driver, "output_limited", now); ok && lim >= 0.5 {
+				zs.phantomLimMin++
+			}
+		}
+	}
+	rounded := int(math.Round(v * 10))
+	if zs.hasLastRounded && rounded == zs.lastRounded {
+		zs.unchangedMin++
+	} else {
+		zs.hasLastRounded = true
+		zs.lastRounded = rounded
+		zs.unchangedMin = 1
+	}
+	if zs.unchangedMin > zs.maxUnchangedMin {
+		zs.maxUnchangedMin = zs.unchangedMin
 	}
 	zs.tIn = append(zs.tIn, reading{at: at, v: v})
 }
@@ -343,16 +400,37 @@ func (s *Service) closeWindowLocked(zs *zoneState) {
 		}
 		zs.twin.PowerSource = zs.src
 	}
-	learned := zs.twin.Observe(Sample{
+	if zs.src != "" && zs.lag.PowerSource != zs.src {
+		if zs.lag.Samples > 0 {
+			zs.lag = NewLaggedFor(zs.zone.Boundary, zs.zone.Emitter)
+		}
+		zs.lag.PowerSource = zs.src
+	}
+	suspect := false
+	if zs.zone.Boundary != "" {
+		if zs.phantomLimMin >= 2 || zs.maxUnchangedMin >= 180 ||
+			(zs.maxUnchangedMin >= 120 && math.Abs(startC-tOut) >= 2.5) {
+			suspect = true
+		}
+	}
+	sample := Sample{
 		TInStartC:  startC,
 		TInEndC:    endC,
 		TOutC:      tOut,
 		PowerKW:    powerKW,
 		DurationH:  endAt.Sub(startAt).Hours(),
 		Contiguous: zs.lastEnd.Equal(zs.start),
-	})
-	if learned {
+		Suspect:    suspect,
+	}
+	before := zs.twin.Theta
+	if suspect {
 		zs.lastEnd = end
+		zs.lag.Observe(sample, before, 0, false)
+	} else if zs.twin.Observe(sample) {
+		zs.lastEnd = end
+		zs.lag.Observe(sample, before, zs.twin.lastErrK, zs.twin.lastJudged)
+	} else {
+		zs.lag.Break()
 	}
 	s.persist(zs)
 }
@@ -403,6 +481,27 @@ func (s *Service) restore(z Zone) *Twin {
 	return &stored
 }
 
+// restoreLagged never stops the twin: a candidate that cannot be read starts
+// over on its own.
+func (s *Service) restoreLagged(z Zone) *Lagged {
+	l := NewLaggedFor(z.Boundary, z.Emitter)
+	if s.Store == nil {
+		return l
+	}
+	js, ok := s.Store.LoadConfig(laggedKeyRoot + z.Key)
+	if !ok {
+		return l
+	}
+	var stored Lagged
+	wantEmitter := resolveEmitter(z.Boundary, z.Emitter)
+	if !modelstate.Unwrap(js, LaggedFeatureHash(), "", &stored).OK() || stored.Boundary != z.Boundary ||
+		resolveEmitter(stored.Boundary, stored.Emitter) != wantEmitter ||
+		len(stored.History) > lagWindows {
+		return l
+	}
+	return &stored
+}
+
 func (s *Service) persist(zs *zoneState) {
 	if s.Store == nil {
 		return
@@ -413,6 +512,13 @@ func (s *Service) persist(zs *zoneState) {
 	}
 	if err != nil {
 		slog.Warn("thermal twin persist", "zone", zs.zone.Key, "err", err)
+	}
+	js, err = modelstate.Wrap(LaggedFeatureHash(), zs.lag)
+	if err == nil {
+		err = s.Store.SaveConfig(laggedKeyRoot+zs.zone.Key, js)
+	}
+	if err != nil {
+		slog.Warn("thermal twin candidate persist", "zone", zs.zone.Key, "err", err)
 	}
 }
 
@@ -432,6 +538,24 @@ type ZoneStatus struct {
 	SkillMAE3hK       float64 `json:"skill_mae_3h_k"`
 	PersistenceMAE3hK float64 `json:"persistence_mae_3h_k"`
 	HeatVariedShare   float64 `json:"heat_varied_share"`
+	// Candidate is a form measured beside the twin. Nothing plans from it.
+	Candidate CandidateStatus `json:"candidate"`
+}
+
+// CandidateStatus is the lagged candidate beside the twin.
+type CandidateStatus struct {
+	Emitter  Emitter     `json:"emitter,omitempty"`
+	Status   Status      `json:"status"`
+	Params   Params      `json:"params"`
+	Samples  int64       `json:"samples"`
+	Skipped  int64       `json:"skipped,omitempty"`
+	All      LaggedScore `json:"all"`
+	AfterOff LaggedScore `json:"after_off"`
+	// Long is over twelve hours, for a zone that loses heat to outdoors.
+	Long LaggedScore `json:"long"`
+	// Forecast is the candidate as it stands; nil until it has shown, over
+	// enough stretches, that it predicts better than the twin.
+	Forecast *LaggedForecast `json:"-"`
 }
 
 // Snapshot returns every zone's twin, sorted by key.
@@ -453,6 +577,18 @@ func (s *Service) Snapshot() []ZoneStatus {
 			SkillMAE3hK:       zs.twin.SkillMAE3hK,
 			PersistenceMAE3hK: zs.twin.PersistenceMAE3hK,
 			HeatVariedShare:   zs.twin.HeatVariedShare,
+
+			Candidate: CandidateStatus{
+				Emitter:  zs.lag.Emitter,
+				Status:   zs.lag.Status(),
+				Params:   zs.lag.Params(),
+				Samples:  zs.lag.Samples,
+				Skipped:  zs.lag.Skipped,
+				All:      zs.lag.All,
+				AfterOff: zs.lag.AfterOff,
+				Long:     zs.lag.Long,
+				Forecast: zs.lag.Forecast(zs.lastEnd),
+			},
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })

@@ -66,8 +66,8 @@ func TestThermalTwinZonesFromDeclaredSensors(t *testing.T) {
 	}}
 	withHeat, _ := thermalTwinZones(cfg, catalog, heat)
 	wantHeat := []thermaltwin.Zone{
-		{Key: "grid/zone_1_temp_c", SensorDriver: "grid", SensorMetric: "zone_1_temp_c", HeatInput: "ctc/space_heat_w"},
-		{Key: "wiser/room_bed_temp_c", SensorDriver: "wiser", SensorMetric: "room_bed_temp_c", HeatInput: "wiser/floor_heat_w"},
+		{Key: "grid/zone_1_temp_c", SensorDriver: "grid", SensorMetric: "zone_1_temp_c", HeatInput: "ctc/space_heat_w", Emitter: thermaltwin.EmitterRoomAir},
+		{Key: "wiser/room_bed_temp_c", SensorDriver: "wiser", SensorMetric: "room_bed_temp_c", HeatInput: "wiser/floor_heat_w", Emitter: thermaltwin.EmitterRoomAir},
 		{Key: "wiser/room_living_temp_c", SensorDriver: "wiser", SensorMetric: "room_living_temp_c"},
 	}
 	if !reflect.DeepEqual(withHeat, wantHeat) {
