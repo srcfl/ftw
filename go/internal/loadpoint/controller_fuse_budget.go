@@ -50,7 +50,11 @@ func (c *Controller) freezeFuseBudget(now time.Time, samples map[string]EVSample
 		if sample.Connected && !sample.ConnectionUnknown && c.driverCanDispatch(cfg.DriverName) {
 			hold, held := c.GetManualHold(cfg.ID, now)
 			if held {
-				request.wantW, _ = clampManualPower(cfg, hold, c.siteFuse())
+				mode := holdPhaseMode(hold, cfg, c.siteFuse())
+				if c.tickChoices[cfg.ID].offGridForced {
+					mode = "1p"
+				}
+				request.wantW, _ = clampManualPowerOn(cfg, hold, c.siteFuse(), mode)
 			} else {
 				request.wantW, _, _ = c.computeCommandForBudget(now, request.cfg, sample.PowerW, false)
 			}

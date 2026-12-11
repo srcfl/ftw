@@ -1650,7 +1650,12 @@ func (c *Controller) tickOne(ctx context.Context, now time.Time, lpCfg Config, s
 		// zero/empty fields fall through to the normal defaults so a
 		// minimal hold (just `power_w`) still carries the per-phase
 		// fuse clamp inputs the driver needs to stay safe.
-		holdW, limit := clampManualPower(lpCfg, hold, c.siteFuse())
+		clampMode := holdPhaseMode(hold, lpCfg, c.siteFuse())
+		if choice.offGridForced {
+			// Clamped as one phase, as the budget froze it.
+			clampMode = "1p"
+		}
+		holdW, limit := clampManualPowerOn(lpCfg, hold, c.siteFuse(), clampMode)
 		if limit != "" {
 			cmdReason = limit
 		}
@@ -1666,11 +1671,11 @@ func (c *Controller) tickOne(ctx context.Context, now time.Time, lpCfg Config, s
 		// A hold changed after the budget froze names its own phases; the
 		// phase check below makes it wait for the next tick's budget.
 		phaseMode = holdPhaseMode(hold, lpCfg, c.siteFuse())
-		lpCfg = c.tickConfig(lpCfg, phaseMode)
 		if choice.offGridForced {
 			// Clamped as one phase; the phase field is stripped below.
 			phaseMode = "1p"
 		}
+		lpCfg = c.tickConfig(lpCfg, phaseMode)
 		if phaseMode != "" {
 			cmd["phase_mode"] = phaseMode
 		}
