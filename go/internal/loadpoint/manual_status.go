@@ -40,7 +40,8 @@ type ManualStatus struct {
 	// current, in its words (reason_no_current_label). Empty when it has none.
 	ChargerReason string `json:"charger_reason,omitempty"`
 	// LimitReason names the clamp behind ManualLimited: "fuse_limit",
-	// "import_limit", "fuse_cooldown", "site_meter_stale" or "off_grid".
+	// "import_limit", "fuse_cooldown", "site_meter_stale", "off_grid", "charger_limit"
+	// or "below_phase_minimum".
 	LimitReason string `json:"limit_reason,omitempty"`
 	// LoadBalancerA is the current the charger's own load balancing lets the
 	// car take, when its driver reports that this is too little to start.
@@ -122,7 +123,7 @@ const (
 // before the hold was installed and says nothing about it.
 func holdClampReason(reason string) bool {
 	switch reason {
-	case "fuse_limit", "import_limit", "fuse_cooldown", "site_meter_stale", "off_grid", "charger_limit":
+	case "fuse_limit", "import_limit", "fuse_cooldown", "site_meter_stale", "off_grid", "charger_limit", "below_phase_minimum":
 		return true
 	}
 	return false

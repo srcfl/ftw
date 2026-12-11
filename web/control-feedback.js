@@ -80,7 +80,7 @@ const REASON_TITLES = {
   load_balancer_limit: 'Limited by the charger’s load balancing', charger_pilot_limit: 'Limited by the charger',
   load_balancer_wait: 'Waiting for load balancing',
   charger_pilot_stale: 'Waiting for current pilot data',
-  one_phase: 'Charging on one phase',
+  one_phase: 'Charging on one phase', below_phase_minimum: 'Below 6 A a phase',
   battery_calibrating: 'Calibrating',
   device_fault: 'Device fault', telemetry_stale: 'No fresh readings', readings_lost: 'Lost control',
   command_failed: 'Commands failing', command_unconfirmed: 'Command not confirmed', default_failed: 'Cannot hand back control',
@@ -118,6 +118,7 @@ function sentence(row) {
     case 'import_limit': return `FTW lowered the rate to ${target(row)} to keep this hour’s grid import within its limit.`;
     case 'fuse_cooldown': return 'FTW waits a moment after a site power limit before it raises the rate.';
     case 'charger_limit': return 'The charger limit in FTW’s settings caps the rate.';
+    case 'below_phase_minimum': return 'Not charging: the request is below 6 A on each phase, and no charger runs lower.';
     case 'device_limit': return `The charger’s own limit is ${amps(row.device_limit_a)}, below the ${amps(row.requested_a)} FTW asked for.`;
     case 'offered_current_lower': return num(row.limit_a) && !(num(row.offered_a) && num(row.requested_a) && row.offered_a + 0.5 < row.requested_a)
       ? `The charger lets the car take ${amps(row.limit_a)}, below the ${amps(row.requested_a)} FTW asked for.`
@@ -221,6 +222,7 @@ function nextStep(row) {
       return `Check the ${name}’s connection.`;
     case 'site_meter_stale': case 'site_phase_currents_stale': return 'Check the grid meter’s connection.';
     case 'device_limit': return [chargerReport, 'Raise the limit in the charger’s app if you want faster charging.'].filter(Boolean).join(' ');
+    case 'below_phase_minimum': return 'Ask for 6 A or more, or set the charger’s phase mode to auto if it can switch to one phase.';
     case 'offered_current_lower': return [chargerReport, 'Check the charger’s load balancing and limits.'].filter(Boolean).join(' ');
     case 'charger_pilot_limit': return 'Check Available energy in the charger’s app for the active limit.';
     case 'load_balancer_limit': return 'If this happens often, compare the charger’s load balancing settings with FTW’s main fuse setting.';

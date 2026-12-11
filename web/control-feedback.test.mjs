@@ -328,3 +328,11 @@ test('off the grid: one reason, the chargers at 0 W, and a forced charge named',
   const src = readFileSync(new URL('./control-feedback.js', import.meta.url), 'utf8');
   assert.equal(src.match(/case 'off_grid':/g).length, 1, 'one sentence for off_grid');
 });
+
+test('no order below 6 A a phase says why the car gets nothing', () => {
+ const below=controlStatus(row({kind:'ev',status:'limited',reason:'below_phase_minimum',severity:'warning',sent_w:0,actual_w:0}));
+ assert.equal(below.title,'Below 6 A a phase');
+ assert.match(below.text,/6 A on each phase/);
+ assert.match(below.next,/phase mode/);
+ assert.doesNotMatch(below.text,/cannot describe/);
+});
