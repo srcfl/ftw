@@ -71,6 +71,15 @@ func (c *Config) FixedChargers() map[string]FixedCharger {
 			a := float64(amps * phases)
 			f.RequiredW = math.Ceil(a * math.Max(230, v))
 			f.StepW = math.Ceil(a * math.Max(240, v))
+			// A saved full step can already start the charger. Keep it when
+			// only the minimum needs repair, even on a 16 A service.
+			for _, lp := range c.Loadpoints {
+				if lp.DriverName == d.Name && lp.PhaseMode == fmt.Sprintf("%dp", phases) &&
+					lp.MaxChargeW >= f.RequiredW && lp.MaxChargeW < f.StepW &&
+					slices.Equal(lp.AllowedStepsW, []float64{0, lp.MaxChargeW}) {
+					f.StepW = lp.MaxChargeW
+				}
+			}
 			if c.Fuse.MaxAmps > 0 && f.StepW > math.Floor(c.Fuse.MaxAmps)*v*float64(phases) {
 				f.SiteMaxW = math.Floor(c.Fuse.MaxAmps) * v * float64(phases)
 				f.SetupProblem = fmt.Sprintf("The %g W step exceeds the site's %g W limit on these phases. Check the charger’s actual current setting. Keep the site limits in place.", f.StepW, f.SiteMaxW)

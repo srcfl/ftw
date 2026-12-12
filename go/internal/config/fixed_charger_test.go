@@ -79,3 +79,21 @@ func TestFixedStepAfterSiteLimitChange(t *testing.T) {
 		}
 	}
 }
+
+func TestFixedStepKeepsExistingFullOrder(t *testing.T) {
+	lp := Loadpoint{ID: "Garage", DriverName: "mqtt", PhaseMode: "3p", MinChargeW: 4140, MaxChargeW: 11040, AllowedStepsW: []float64{0, 11040}}
+	for _, amps := range []float64{16, 25} {
+		c := Config{Drivers: []Driver{{Name: "mqtt", Lua: "home_assistant_charger.lua", Config: map[string]any{"on_off": true, "max_a": 16, "phases": 3}}}, Fuse: Fuse{MaxAmps: amps, Voltage: 230, Phases: 3}, Loadpoints: []Loadpoint{lp}}
+		if err := c.normalizeLoadpointSteps(); err != nil {
+			t.Fatal(err)
+		}
+		f := c.FixedChargers()["mqtt"]
+		if f.StepW != 11040 || f.SetupProblem != "" || !reflect.DeepEqual(lp, c.Loadpoints[0]) || !strings.Contains(strings.Join(c.LoadpointWarnings, " "), "single 11040 W step") {
+			t.Fatal(amps, f, c.LoadpointWarnings, c.Loadpoints)
+		}
+		c.Fuse.Voltage = 240
+		if got := c.FixedChargers()["mqtt"].StepW; got != 11520 {
+			t.Fatalf("step at 240 V: %g", got)
+		}
+	}
+}

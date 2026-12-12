@@ -179,3 +179,15 @@ test('after a site limit change an oversized step explains the stop and keeps pa
   ui.pause.fire('click');
   assert.equal(ui.sent[0].power_w, 0);
 });
+
+test('a stale 6 A hold can be replaced at the saved 11040 W step without raising it', () => {
+  const saved = { ...fixedLP, fixed_charge: { ...fixed, step_w: 11040 }, min_charge_w: 4140,
+    max_charge_w: 11040, allowed_steps_w: [0, 11040], manual_active: true, manual_charge_w: 4140 };
+  const ui = build(saved);
+  ui.update(saved);
+  assert.equal(ui.row.hidden, true);
+  assert.equal(ui.start.hidden, false);
+  assert.equal(ui.sent.length, 0);
+  ui.start.fire('click');
+  assert.deepEqual(ui.sent, [{ power_w: 11040, hold_s: 0, phase_mode: '3p' }]);
+});
