@@ -50,6 +50,16 @@ grep -B1 -F 'usermod -a -G bluetooth ftw' "$installer" | grep -qF 'if getent gro
 # found. A computer without rfkill must still install.
 grep -A3 -F 'usermod -a -G bluetooth ftw' "$installer" | grep -qF 'as_root rfkill unblock bluetooth 2>/dev/null || true' ||
   fail "the installer leaves Bluetooth switched off, or fails without rfkill"
+# A phone whose app was installed again pairs anew: BlueZ allows that over
+# an old bond, only where Bluetooth is, and restarts only when it changed.
+repair_line="$(line_of 'JustWorksRepairing = always/')"
+if [[ -z "$repair_line" ]] || (( repair_line < bluetooth_line || repair_line > enable_line )); then
+  fail "the installer leaves a phone that forgot the box unable to pair again"
+fi
+grep -A16 -F 'usermod -a -G bluetooth ftw' "$installer" | grep -qF "! as_root grep -qE '^[[:space:]]*JustWorksRepairing[[:space:]]*=[[:space:]]*always[[:space:]]*\$' \"\$bluez_conf\"; then" ||
+  fail "the installer restarts Bluetooth when nothing changed"
+grep -A18 -F 'usermod -a -G bluetooth ftw' "$installer" | grep -qF 'as_root systemctl try-restart bluetooth.service 2>/dev/null || true' ||
+  fail "a changed Bluetooth setting waits for the next restart, or a computer without it fails"
 # The service account may join the Wi-Fi network a phone gives a new box,
 # through NetworkManager, before Core first starts, and only where the
 # computer has NetworkManager and polkit. The rule allows the account three

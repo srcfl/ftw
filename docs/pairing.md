@@ -101,7 +101,11 @@ On the box itself, an empty file `/var/lib/ftw/factory-reset` and
 It needs Bluetooth and Linux with BlueZ, as on a Raspberry Pi. The installer
 adds the `ftw` account to the `bluetooth` group and switches Bluetooth on,
 which Raspberry Pi OS ships switched off. While FTW runs, the adapter takes
-pairing and FTW answers it. Where NetworkManager and polkit run, the installer
+pairing and FTW answers it. A phone that forgot the box, its app removed and
+installed again, pairs anew: the installer sets BlueZ's `JustWorksRepairing =
+always` in `/etc/bluetooth/main.conf` (proposed), as BlueZ otherwise refuses a
+new pairing while it keeps the old bond; the bond gives a phone nothing, since
+owning the box goes through the app's own keys. Where NetworkManager and polkit run, the installer
 lets the `ftw` account save and join a Wi-Fi network and nothing more
 (`/etc/polkit-1/rules.d/50-ftw-wifi.rules`); on the box image that right
 belongs to its network service alone, so there the box should hand the

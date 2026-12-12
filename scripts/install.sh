@@ -967,6 +967,22 @@ main() {
     # Raspberry Pi OS ships Bluetooth switched off, and Core's account
     # cannot switch it on. Without rfkill there is nothing to switch.
     as_root rfkill unblock bluetooth 2>/dev/null || true
+    # A phone that forgot the box, its app removed and installed again, has
+    # to pair anew, and BlueZ refuses that while it keeps the old bond: the
+    # box would be out of the app's reach (proposed). The bond gives a phone
+    # nothing a new pairing would not, as owning the box goes through the
+    # app's own keys. BlueZ reads this at its start; Core offers its service
+    # again when BlueZ comes back.
+    bluez_conf=/etc/bluetooth/main.conf
+    if as_root test -f "$bluez_conf" &&
+      ! as_root grep -qE '^[[:space:]]*JustWorksRepairing[[:space:]]*=[[:space:]]*always[[:space:]]*$' "$bluez_conf"; then
+      if as_root grep -qE '^[#[:space:]]*JustWorksRepairing[[:space:]]*=' "$bluez_conf"; then
+        as_root sed -i -E 's/^[#[:space:]]*JustWorksRepairing[[:space:]]*=.*/JustWorksRepairing = always/' "$bluez_conf"
+      else
+        as_root sed -i -E 's/^\[General\][[:space:]]*$/[General]\nJustWorksRepairing = always/' "$bluez_conf"
+      fi
+      as_root systemctl try-restart bluetooth.service 2>/dev/null || true
+    fi
   fi
   # A new box joins the Wi-Fi network the phone beside it gives over
   # Bluetooth (proposed). NetworkManager asks polkit for each change; this
