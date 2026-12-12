@@ -22,7 +22,10 @@ func TestFixedChargerProfiles(t *testing.T) {
 		{"unknown rating", "home_assistant_charger.lua", map[string]any{"on_off": true}, Fuse{}, FixedCharger{}, "Check the maximum"},
 		{"wrong phases", "myenergi_zappi.lua", map[string]any{"max_a": 16, "phases": 3}, Fuse{Phases: 1}, FixedCharger{}, "site has one"},
 		{"too much", "myenergi_zappi.lua", map[string]any{"max_a": 32}, Fuse{MaxAmps: 20}, FixedCharger{}, "20 A"},
-		{"no margin", "myenergi_zappi.lua", map[string]any{"max_a": 16, "phases": 3}, Fuse{MaxAmps: 16, Voltage: 230}, FixedCharger{}, "11040 W limit"},
+		{"full service", "myenergi_zappi.lua", map[string]any{"max_a": 16, "phases": 3}, Fuse{MaxAmps: 16, Voltage: 230}, FixedCharger{Amps: 16, Phases: 3, RequiredW: 11040, StepW: 11040, SiteMaxW: 11040}, ""},
+		{"single phase at site rating", "home_assistant_charger.lua", map[string]any{"max_a": 16, "phases": 1, "on_off": true}, Fuse{MaxAmps: 16, Voltage: 230}, FixedCharger{Amps: 16, Phases: 1, RequiredW: 3680, StepW: 3680, SiteMaxW: 3680}, ""},
+		{"planning allowance fits exactly", "myenergi_zappi.lua", map[string]any{"max_a": 23, "phases": 1}, Fuse{MaxAmps: 24, Voltage: 230}, FixedCharger{Amps: 23, Phases: 1, RequiredW: 5290, StepW: 5520, SiteMaxW: 5520}, ""},
+		{"below driver minimum", "myenergi_zappi.lua", map[string]any{"max_a": 16, "phases": 3}, Fuse{MaxAmps: 16, Voltage: 220}, FixedCharger{}, "10560 W"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := Config{Drivers: []Driver{{Name: "garage", Lua: tc.path, Config: tc.cfg}}, Fuse: tc.fuse}
@@ -95,5 +98,23 @@ func TestFixedStepKeepsExistingFullOrder(t *testing.T) {
 		if got := c.FixedChargers()["mqtt"].StepW; got != 11520 {
 			t.Fatalf("step at 240 V: %g", got)
 		}
+	}
+}
+
+func TestFixedStepAddRemoveAndReadd(t *testing.T) {
+	c := Config{
+		Drivers: []Driver{{Name: "garage", Lua: "home_assistant_charger.lua", Config: map[string]any{"on_off": true, "max_a": 16, "phases": 3}}},
+		Fuse:    Fuse{MaxAmps: 16, Voltage: 230, Phases: 3},
+	}
+	for i := 0; i < 2; i++ {
+		f := c.FixedChargers()["garage"]
+		if f.StepW != 11040 || f.RequiredW != 11040 || f.SiteMaxW != 11040 || f.SetupProblem != "" || f.Problem != "" {
+			t.Fatalf("add #%d: %+v", i, f)
+		}
+		c.Loadpoints = []Loadpoint{{ID: "car", DriverName: "garage", PhaseMode: "3p", MinChargeW: f.StepW, MaxChargeW: f.StepW, AllowedStepsW: []float64{0, f.StepW}}}
+		if err := c.normalizeLoadpointSteps(); err != nil || len(c.LoadpointWarnings) > 0 || c.FixedChargers()["garage"] != f {
+			t.Fatalf("after add: %v %v %v", err, c.LoadpointWarnings, c.FixedChargers())
+		}
+		c.Loadpoints = nil
 	}
 }

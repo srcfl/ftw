@@ -509,3 +509,58 @@ it('reviews the fixed step, cancels cleanly and saves the confirmed limits toget
     Object.assign(globalThis, prior);
   }
 });
+
+it('adds a start/stop charger at the site limit only after review, without changing the site', async () => {
+  const prior = { document: globalThis.document, fetch: globalThis.fetch };
+  const button = () => ({
+    children: [], setAttribute() {}, appendChild(el) { this.children.push(el); }, after(el) { this.dialog = el; },
+    addEventListener(name, fn) { this[name] = fn; }, remove() {}, focus() {},
+  });
+  const add = button();
+  const elements = { 'new-lp-add': add, 'new-lp-id': { value: '' }, 'new-lp-driver': { value: 'mqtt' }, 'new-lp-status': {} };
+  const config = {
+    fuse: { max_amps: 16, voltage: 230, phases: 3 },
+    drivers: [{ name: 'mqtt', lua: 'drivers/home_assistant_charger.lua' }],
+    fixed_chargers: { mqtt: { amps: 16, phases: 3, required_w: 11040, step_w: 11040, site_max_w: 11040 } },
+    loadpoints: [],
+  };
+  const before = structuredClone(config);
+  const saves = [];
+  const tab = window.FTWSettings.tabs.loadpoints;
+  try {
+    globalThis.document = { getElementById: id => elements[id] || null, createElement: button, querySelector: () => null };
+    globalThis.fetch = async () => ({ ok: false });
+    tab.after({
+      config, bodyEl: { querySelectorAll: () => [], querySelector: () => null },
+      renderTab() {}, captureCurrentTab() {},
+      apiFetch: async (path, opts) => {
+        if (opts.method === 'POST') saves.push(JSON.parse(opts.body));
+        return { ok: true, headers: { get: () => '"42"' }, json: async () => opts.method === 'POST' ? {} : structuredClone(before) };
+      },
+    });
+    const f = config.fixed_chargers.mqtt;
+    f.setup_problem = 'Too large for this site';
+    add.click();
+    assert.equal(elements['new-lp-status'].textContent, f.setup_problem);
+    assert.equal(add.dialog, undefined);
+    delete f.setup_problem;
+    add.click();
+    assert.match(add.dialog.children[0].textContent, /16 A per phase on 3 phases/);
+    assert.match(add.dialog.children[0].textContent, /Other loads may keep the charger waiting/);
+    assert.deepEqual(config, before);
+    assert.equal(saves.length, 0);
+    add.dialog.children.find(el => el.textContent === 'Add start/stop charger').click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(saves.length, 1);
+    assert.deepEqual(saves[0].fuse, before.fuse);
+    assert.deepEqual(saves[0].loadpoints, [{ id: 'mqtt', driver_name: 'mqtt', phase_mode: '3p',
+      min_charge_w: 11040, max_charge_w: 11040, allowed_steps_w: [0, 11040], vehicle_capacity_wh: 60000 }]);
+    const html = tab.render({ config, escHtml, help: () => '' });
+    assert.match(html, /full site limit/);
+    assert.match(html, /<details><summary>Battery and power settings<\/summary>.*allowed_steps_w__str.*<\/details>/s);
+    assert.doesNotMatch(html, /Review 11040 W/);
+    assert.match(elements['new-lp-status'].textContent, /Charger settings saved/);
+  } finally {
+    Object.assign(globalThis, prior);
+  }
+});

@@ -80,9 +80,18 @@ func (c *Config) FixedChargers() map[string]FixedCharger {
 					f.StepW = lp.MaxChargeW
 				}
 			}
-			if c.Fuse.MaxAmps > 0 && f.StepW > math.Floor(c.Fuse.MaxAmps)*v*float64(phases) {
-				f.SiteMaxW = math.Floor(c.Fuse.MaxAmps) * v * float64(phases)
-				f.SetupProblem = fmt.Sprintf("The %g W step exceeds the site's %g W limit on these phases. Check the charger’s actual current setting. Keep the site limits in place.", f.StepW, f.SiteMaxW)
+			// The planning allowance is optional. On a service rated for
+			// exactly the driver's full current it may exceed the site limit.
+			// Never offer a step below what the driver can actually start.
+			siteW := math.Floor(c.Fuse.MaxAmps) * v * float64(phases)
+			if c.Fuse.MaxAmps > 0 && f.StepW >= siteW {
+				f.SiteMaxW = siteW
+				switch {
+				case f.RequiredW > siteW:
+					f.SetupProblem = fmt.Sprintf("The charger needs at least %g W. The site allows %g W on these phases. Check the charger's current and phase settings. Keep the site limits in place.", f.RequiredW, siteW)
+				case f.StepW > siteW:
+					f.StepW = f.RequiredW
+				}
 			}
 		}
 		if out == nil {
@@ -119,6 +128,8 @@ func (c *Config) warnFixedChargers() {
 			if !valid || !slices.Contains(lp.AllowedStepsW, lp.MaxChargeW) || (f.SiteMaxW > 0 && lp.MinChargeW > f.SiteMaxW) {
 				if f.SetupProblem != "" {
 					problem = f.SetupProblem
+				} else if f.SiteMaxW > 0 && lp.MaxChargeW > f.SiteMaxW {
+					problem = fmt.Sprintf("The saved %g W step exceeds the site's %g W limit. Review the %g W step in Settings > Chargers.", lp.MaxChargeW, f.SiteMaxW, f.StepW)
 				} else {
 					problem = fmt.Sprintf("The driver needs at least %g W and %d A per phase. Review the single %g W step in Settings > Chargers. Current maximum %g W.", f.RequiredW, f.Amps, f.StepW, lp.MaxChargeW)
 				}

@@ -191,3 +191,18 @@ test('a stale 6 A hold can be replaced at the saved 11040 W step without raising
   ui.start.fire('click');
   assert.deepEqual(ui.sent, [{ power_w: 11040, hold_s: 0, phase_mode: '3p' }]);
 });
+
+test('review an oversized saved step or request the matching 16 A step without promising a start', () => {
+  const full = { ...fixed, step_w: 11040, site_max_w: 11040 };
+  const old = build({ ...fixedLP, fixed_charge: full, min_charge_w: 4140 });
+  assert.match(old.status.textContent, /Review the 11040 W step in Settings > Chargers/);
+  assert.equal(old.start.disabled, true);
+  old.start.fire('click');
+  assert.deepEqual(old.sent, []);
+  const point = { ...fixedLP, fixed_charge: full, min_charge_w: 11040, max_charge_w: 11040, allowed_steps_w: [0, 11040] };
+  const next = build(point);
+  assert.equal(next.start.disabled, false);
+  assert.match(next.status.textContent, /when 11040 W fits/);
+  next.start.fire('click');
+  assert.equal(next.sent[0].power_w, 11040);
+});
