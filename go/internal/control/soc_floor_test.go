@@ -552,3 +552,63 @@ func TestFuseReliefPassesBackupReserveButKeepsSoCFloor(t *testing.T) {
 		t.Fatalf("fuse overage at SoC 8 %%, floor 10 %%: got %.0f W, want no discharge", got)
 	}
 }
+
+// Two batteries, one at its reserve and one with energy left. The one with
+// energy covers the whole house, as it does when the other is at soc_min: a
+// share handed to the battery at its reserve is bought from the grid.
+func TestBatteryAboveReserveCoversTheHouse(t *testing.T) {
+	const houseW = 4000.0
+	for _, mode := range []Mode{ModeSelfConsumption, ModePlannerSelf} {
+		for name, set := range map[string]func(*State){
+			"backup": func(st *State) { st.BackupReserveSoC = 0.50 },
+			"boost":  func(st *State) { st.BatteryBoostReserveSoC = 0.50 },
+		} {
+			st := NewState(0, 50, "ferroamp")
+			st.Mode = mode
+			st.SlewRateW = 10000
+			st.MinDispatchIntervalS = 0
+			st.SlotDirective = func(time.Time) (SlotDirective, bool) { return SlotDirective{}, false }
+			st.PlanTarget = func(time.Time) (string, float64, string, bool) { return "", 0, "", false }
+			set(st)
+			w := map[string]float64{}
+			for tick := 0; tick < 60; tick++ {
+				store := seedStore(houseW+w["low"]+w["high"], []struct {
+					name          string
+					currentW, soc float64
+				}{{"low", w["low"], 0.50}, {"high", w["high"], 0.90}})
+				for _, tg := range ComputeDispatch(store, st, caps(map[string]float64{"low": 10000, "high": 10000}), 11040) {
+					w[tg.Driver] = tg.TargetW
+				}
+			}
+			if w["low"] < 0 {
+				t.Errorf("%s, %s reserve: the battery at its reserve discharges %.0f W", mode, name, w["low"])
+			}
+			if grid := houseW + w["low"] + w["high"]; grid > 100 {
+				t.Errorf("%s, %s reserve: the house buys %.0f W with energy left in the other battery", mode, name, grid)
+			}
+		}
+	}
+}
+
+// SoC reaches the reserve while the battery already covers the house, so the
+// grid sits in the deadband. A tick with no targets would leave the driver on
+// its last -2000 W setpoint, under the reserve.
+func TestReserveStopsRunningDischarge(t *testing.T) {
+	for _, mode := range []Mode{ModeSelfConsumption, ModePlannerSelf} {
+		store := seedStore(20, []struct {
+			name          string
+			currentW, soc float64
+		}{{"bat", -2000, 0.50}})
+		st := NewState(0, 50, "ferroamp")
+		st.Mode = mode
+		st.SlewRateW = 10000
+		st.MinDispatchIntervalS = 0
+		st.BackupReserveSoC = 0.50
+		st.SlotDirective = func(time.Time) (SlotDirective, bool) { return SlotDirective{}, false }
+		st.PlanTarget = func(time.Time) (string, float64, string, bool) { return "", 0, "", false }
+		targets := ComputeDispatch(store, st, caps(map[string]float64{"bat": 15200}), 11040)
+		if len(targets) == 0 || targets[0].TargetW < 0 {
+			t.Errorf("%s at the reserve: %+v, want a 0 W order", mode, targets)
+		}
+	}
+}
