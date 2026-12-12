@@ -1298,9 +1298,11 @@ type batteryInfo struct {
 	dischargeBlocked bool
 	chargeBlocked    bool
 	socMissing       bool // no fresh SoC reading; soc is 0
-	// belowOwnerFloor: a planner mode, with or without a plan, and SoC at
-	// or under the owner's floor. Unlike a driver's transient report, this
-	// must also stop a discharge already running, past the deadband and slew.
+	// belowOwnerFloor: SoC at or under what the owner keeps in the battery,
+	// a backup or boost reserve in every mode (dischargeReserveSoC) and
+	// soc_min in a planner mode, with or without a plan. Unlike a driver's
+	// transient report, this must also stop a discharge already running,
+	// past the deadband and slew.
 	belowOwnerFloor bool
 }
 
@@ -1636,8 +1638,9 @@ func ComputeDispatch(
 	}
 
 	// ---- Gather online batteries ----
-	// A planner mode keeps the owner's reserve, with or without a plan.
+	// A planner mode keeps the owner's soc_min, with or without a plan.
 	ownerFloor := !manualHoldActive && state.Mode.IsPlannerMode()
+	reserveSoC := state.dischargeReserveSoC()
 	batteries := make([]batteryInfo, 0, len(driverCapacities))
 	for name, cap := range driverCapacities {
 		r := store.Get(name, telemetry.DerBattery)
@@ -1659,7 +1662,7 @@ func ComputeDispatch(
 		// A configured zero is a hard direction block, not the legacy
 		// "use MaxCommandW" sentinel. Feed it into the allocator as well as
 		// the clamps so capable siblings receive the blocked battery's share.
-		belowOwnerFloor := ownerFloor && soc <= lim.socFloor()
+		belowOwnerFloor := ownerFloor && soc <= lim.socFloor() || reserveSoC > 0 && soc <= reserveSoC
 		dischargeBlocked = dischargeBlocked || lim.dischargeCap() == 0 || belowOwnerFloor
 		chargeBlocked = chargeBlocked || lim.chargeCap() == 0 || state.BatteryChargePaused(name)
 		batteries = append(batteries, batteryInfo{
@@ -1698,12 +1701,12 @@ func ComputeDispatch(
 	// A battery boost the charger reports drawing makes the battery cover
 	// the house and that car, whatever the plan's slot says (see below the
 	// path switch). The plan's no-discharge rails step aside meanwhile.
-	// A battery at the boost's reserve has nothing to give: the plan goes on.
+	// A battery at its reserve has nothing to give: the plan goes on.
 	// The live EV reading ends it a tick before the loadpoint's copy does.
 	boostCover := false
 	if !manualHoldActive && math.Min(state.BatteryBoostEVChargingW, state.EVChargingW) > evActiveThresholdW {
 		for _, b := range onlineBats {
-			if !b.dischargeBlocked && !b.socMissing && b.soc > state.BatteryBoostReserveSoC {
+			if !b.dischargeBlocked {
 				boostCover = true
 			}
 		}
