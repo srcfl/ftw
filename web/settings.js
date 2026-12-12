@@ -169,6 +169,7 @@
         return r.json();
       })
       .then(function (res) {
+        if (res && currentConfig) currentConfig.fixed_chargers = res.fixed_chargers || {};
         var warnings = res && Array.isArray(res.warnings) ? res.warnings : [];
         var savedText = "Saved ✓" + (warnings.length ? " " + warnings.join(" ") : "");
         setStatus(savedText, warnings.length ? "warning" : "success");

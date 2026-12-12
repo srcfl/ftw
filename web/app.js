@@ -3079,6 +3079,14 @@
           ((lp.current_power_w || 0) >= 100 ? " Still charging at " + formatW(lp.current_power_w) + "." : "") +
           (reason || " Check the car's own charge limit or schedule, then the charger's app.");
       case "limited":
+        if (lp.fixed_charge && (m.limit_reason === "charger_limit" || m.limit_reason === "below_phase_minimum")) {
+          return lp.fixed_charge.problem || lp.fixed_charge.setup_problem || "Start and stop only. This charger needs at least " +
+            lp.fixed_charge.required_w + " W. Check its step in Settings > Chargers.";
+        }
+        if (lp.fixed_charge && (m.limit_reason === "fuse_limit" || m.limit_reason === "import_limit")) {
+          var limit = m.limit_reason === "import_limit" ? "import limit" : "site power limit";
+          return "Waiting for room under the " + limit + " for the full " + m.requested_w + " W step.";
+        }
         if (m.limit_reason === "charger_limit") return "The charger limits this request to " + cmdA + " (" + reqA + " requested).";
         if (m.limit_reason === "below_phase_minimum") return "Not charging: " + reqA + " is below 6 A on each phase, and no charger runs lower. Ask for 6 A or more.";
         if (m.limit_reason === "fuse_cooldown") {
@@ -3433,13 +3441,17 @@
       if (matched) {
         // Rebuild only for a changed charger or a removed goal.
         var supportsVehicleLimit = lps.vehicle_limit_goal_supported === true;
+        var fixedKey = matched.fixed_charge && JSON.stringify([matched.fixed_charge, matched.phases,
+          matched.min_charge_w, matched.max_charge_w, matched.allowed_steps_w]);
         var lpChanged = evControlsEl == null || evControlsLpId !== matched.id ||
+          evControlsEl.fixedKey !== fixedKey ||
           evControlsEl.vehicleLimitSupported !== supportsVehicleLimit;
         if (lpChanged || schedNeedsRebuild || manualNeedsRebuild) {
           if (evControlsEl && evControlsEl.parentNode === evModalBody) {
             evModalBody.removeChild(evControlsEl);
           }
           evControlsEl = buildEvControls(matched, siteHasPV(status), supportsVehicleLimit);
+          evControlsEl.fixedKey = fixedKey;
           evControlsLpId = matched.id;
           schedNeedsRebuild = false;
           manualNeedsRebuild = false;
@@ -3782,6 +3794,12 @@
 
     var minA = Math.max(1, Math.round(wToA((lp && lp.min_charge_w) || 0)) || 6);
     var topW = evChargeNowTopW(lp);
+    var fixed = lp.fixed_charge;
+    var problem = fixed && fixed.problem;
+    if (fixed && !problem && (phases !== fixed.phases || topW < fixed.required_w || (fixed.site_max_w && lp.min_charge_w > fixed.site_max_w))) {
+      problem = fixed.setup_problem || "Start and stop only. This charger needs at least " + fixed.required_w +
+        " W on " + fixed.phases + (fixed.phases === 1 ? " phase." : " phases.") + " Review the step in Settings > Chargers.";
+    }
     // No charger runs below 6 A a phase: Core orders a top below that at
     // 6 A (srcfl/ftw#1861).
     if (topW > 0 && topW < aToW(6)) { topW = aToW(6); }
@@ -3791,9 +3809,9 @@
     // itself: a step off whole amps rounds down, and Core floors the rounded
     // watts to the step below (10,400 W at 3 × 230 V reads 15 A, and
     // 15 A = 10,350 W orders 9,700 W).
-    function orderW(a) { return a >= maxA && topW > 0 ? topW : aToW(a); }
+    function orderW(a) { return (fixed || a >= maxA) && topW > 0 ? topW : aToW(a); }
     // orderA is the current that order names: the top is the top step's.
-    function orderA(a) { return Math.round(wToA(orderW(a))); }
+    function orderA(a) { return fixed ? fixed.amps : Math.round(wToA(orderW(a))); }
 
     var active = !!(lp && lp.manual_active);
     var curA = active ? Math.round(wToA((lp && lp.manual_charge_w) || 0)) : maxA;
@@ -3855,8 +3873,8 @@
 
     row.appendChild(slider);
     row.appendChild(readout);
-    row.hidden = !active;
-    row.style.display = active ? "flex" : "none";
+    row.hidden = !!fixed || !active;
+    row.style.display = row.hidden ? "none" : "flex";
     box.appendChild(row);
 
     // Status line.
@@ -3868,7 +3886,12 @@
     status.setAttribute("role", "status");
     status.setAttribute("aria-live", "polite");
     var idleText = "Starts at up to " + orderA(maxA) + " A · " + (orderW(maxA) / 1000).toFixed(1) + " kW. Ignores the goal and solar rule until you return to the plan or unplug.";
-    status.textContent = active ? "Changes apply when you release the slider." : idleText;
+    var activeText = "Changes apply when you release the slider.";
+    if (fixed) {
+      idleText = "Start and stop only. Requests " + fixed.amps + " A per phase when " + topW + " W fits. Ignores the goal and solar rule until you return to the plan or unplug.";
+      activeText = "Start and stop only. Pause charging or return to the plan to end this request.";
+    }
+    status.textContent = problem || (active ? activeText : idleText);
     box.appendChild(status);
 
     // Start / Stop buttons.
@@ -3881,6 +3904,7 @@
     startBtn.type = "button";
     startBtn.textContent = "Charge now";
     startBtn.hidden = active;
+    startBtn.disabled = !!problem;
     startBtn.style.flex = "1";
     startBtn.style.padding = "0.4rem 0.6rem";
     startBtn.style.border = "none";
@@ -3931,18 +3955,24 @@
         stopBtn.hidden = !on && !restore;
         stopBtn.disabled = !on && !restore;
         eyebrow.hidden = !on || paused || restore;
-        row.hidden = !on || paused || restore;
-        row.style.display = on && !paused && !restore ? "flex" : "none";
+        row.hidden = !!fixed || !on || paused || restore;
+        row.style.display = row.hidden ? "none" : "flex";
         pauseBtn.hidden = paused;
         pauseBtn.disabled = false;
         stopBtn.textContent = paused || restore ? "Resume plan" : "Return to plan";
         stopBtn.style.opacity = on || restore ? "1" : "0.5";
         startBtn.hidden = on && !paused && !restore;
         if (!on || paused || restore) { slider.value = String(maxA); renderReadout(); }
-        startBtn.disabled = false;
+        startBtn.disabled = !!problem;
       }
       if (busy || Date.now() < holdLineUntil) return;
-      status.textContent = restore ? "Choose Charge now to request charging, Resume plan to use your goal, or Pause charging to request a stop." : paused ? "The goal and solar rule wait until you resume the plan. Charge now starts immediately." : on ? "Changes apply when you release the slider." : idleText;
+      if (problem) { status.textContent = problem; return; }
+      if (fixed && on && !paused && !restore && lastLp.manual_charge_w < fixed.required_w) {
+        startBtn.hidden = false;
+        status.textContent = "The current request is below the " + fixed.required_w + " W minimum. Choose Charge now for the full step.";
+        return;
+      }
+      status.textContent = restore ? "Choose Charge now to request charging, Resume plan to use your goal, or Pause charging to request a stop." : paused ? "The goal and solar rule wait until you resume the plan. Charge now starts immediately." : on ? activeText : idleText;
     }
     function update(nextLp, d) {
       if (nextLp) lastLp = nextLp;
@@ -4037,11 +4067,13 @@
     // Off the grid Charge now is a forced charge: ask first. Elsewhere it is
     // the ordinary manual hold.
     startBtn.addEventListener("click", function () {
+      if (problem) return;
       if (document.body && document.body.classList.contains("is-offgrid")) { forcedStart(); return; }
       requestCharge(false);
     });
     pauseBtn.addEventListener("click", function () { requestCharge(true); });
     slider.addEventListener("change", function () {
+      if (fixed) return;
       if (lastLp.manual_active) requestCharge();
     });
 

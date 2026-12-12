@@ -44,7 +44,8 @@ function build(lp) {
   const slider = all.find(el => el.tagName === 'INPUT' && el.type === 'range');
   const row = all.find(el => el.children.includes(slider));
   return {
-    slider,
+    slider, row, update: ctl.update,
+    pause: all.find(el => el.tagName === 'BUTTON' && el.textContent === 'Pause charging'),
     readout: row.children[1],
     status: all.find(el => el.tagName === 'SMALL'),
     start: all.find(el => el.tagName === 'BUTTON' && el.textContent === 'Charge now'),
@@ -134,4 +135,59 @@ test('a top below 6 A a phase reads and orders 6 A, as Core does', () => {
   assert.match(ui.status.textContent, /^Starts at up to 6 A · 4\.1 kW\./);
   ui.start.fire('click');
   assert.deepEqual(ui.sent, [{ power_w: 4140, hold_s: 0, phase_mode: '3p' }]);
+});
+
+const fixed = { amps: 16, phases: 3, required_w: 11040, step_w: 11520 };
+const fixedLP = { id: 'garage', phases: 3, voltage_v: 230, fixed_charge: fixed,
+  min_charge_w: 11520, max_charge_w: 11520, allowed_steps_w: [0, 11520] };
+
+test('start/stop orders the full saved step and hides the amp slider', () => {
+  const ui = build(fixedLP);
+  assert.match(ui.status.textContent, /16 A per phase when 11520 W fits/);
+  ui.start.fire('click');
+  assert.deepEqual(ui.sent, [{ power_w: 11520, hold_s: 0, phase_mode: '3p' }]);
+  const active = build({ ...fixedLP, manual_active: true, manual_charge_w: 4140 });
+  assert.equal(active.row.hidden, true);
+  active.update({ ...fixedLP, manual_active: true, manual_charge_w: 4140 });
+  assert.equal(active.start.hidden, false);
+  active.slider.fire('change');
+  assert.equal(active.sent.length, 0);
+  active.start.fire('click');
+  assert.equal(active.sent[0].power_w, 11520);
+});
+
+test('the 11 kW default cannot start a 16 A three-phase switch and pause still works', () => {
+  const ui = build({ ...fixedLP, min_charge_w: 4140, max_charge_w: 11000, allowed_steps_w: [] });
+  assert.match(ui.status.textContent, /11040 W/);
+  assert.equal(ui.start.disabled, true);
+  ui.start.fire('click');
+  assert.equal(ui.sent.length, 0);
+  ui.pause.fire('click');
+  assert.equal(ui.sent[0].power_w, 0);
+});
+
+test('a saved start/stop step that already works is never raised', () => {
+  const ui = build({ ...fixedLP, min_charge_w: 11040, max_charge_w: 11040, allowed_steps_w: [0, 11040] });
+  ui.start.fire('click');
+  assert.equal(ui.sent[0].power_w, 11040);
+});
+
+test('after a site limit change an oversized step explains the stop and keeps pause', () => {
+  const ui = build({ ...fixedLP, fixed_charge: { ...fixed, site_max_w: 11040, setup_problem: 'Step exceeds the 11040 W limit' } });
+  assert.match(ui.status.textContent, /11040 W limit/);
+  assert.equal(ui.start.disabled, true);
+  ui.pause.fire('click');
+  assert.equal(ui.sent[0].power_w, 0);
+});
+
+test('a stale 6 A hold can be replaced at the saved 11040 W step without raising it', () => {
+  const saved = { ...fixedLP, fixed_charge: { ...fixed, step_w: 11040 }, min_charge_w: 4140,
+    max_charge_w: 11040, allowed_steps_w: [0, 11040], manual_active: true, manual_charge_w: 4140 };
+  const ui = build(saved);
+  ui.update(saved);
+  assert.equal(ui.row.hidden, true);
+  assert.equal(ui.start.hidden, false);
+  assert.equal(ui.sent.length, 0);
+  ui.start.fire('click');
+  assert.deepEqual(ui.sent, [{ power_w: 11040, hold_s: 0, phase_mode: '3p' }]);
 });

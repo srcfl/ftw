@@ -445,3 +445,67 @@ describe("charger save corrections", () => {
     }
   });
 });
+
+describe('start/stop charger settings', () => {
+  const tab = window.FTWSettings.tabs.loadpoints;
+  const fixed = { amps: 16, phases: 3, required_w: 11040, step_w: 11520 };
+  const lp = { id: 'Home', driver_name: 'zappi', min_charge_w: 4140, max_charge_w: 11000,
+    phase_mode: '3p', allowed_steps_w: [0, 11000] };
+  function render(profile, point = lp) {
+    return tab.render({ config: { drivers: [{ name: 'zappi', lua: 'drivers/home_assistant_charger.lua' }],
+      fixed_chargers: { zappi: profile }, loadpoints: [point] }, escHtml, help: () => '' });
+  }
+  it('offers a review without rewriting an existing limit', () => {
+    const html = render(fixed);
+    assert.match(html, /Orders below 11040 W/);
+    assert.match(html, /Review 11520 W step/);
+    assert.match(html, /max_charge_w" value="11000"/);
+    assert.deepEqual(lp.allowed_steps_w, [0, 11000]);
+    assert.doesNotMatch(render(undefined), /Review .* W step/);
+  });
+  it('does not replace a valid legacy step or propose an impossible one', () => {
+    assert.match(render(fixed, { ...lp, min_charge_w: 11040, max_charge_w: 11040, allowed_steps_w: [0, 11040] }), /reserves 11040 W/);
+    assert.doesNotMatch(render({ ...fixed, setup_problem: 'Too large' }), /Review 11520/);
+    assert.match(render({ ...fixed, problem: 'Check the current' }), /Check the current/);
+  });
+});
+
+it('reviews the fixed step, cancels cleanly and saves the confirmed limits together', async () => {
+  const prior = { document: globalThis.document, fetch: globalThis.fetch };
+  const button = () => ({
+    children: [], setAttribute() {}, appendChild(el) { this.children.push(el); },
+    addEventListener(name, fn) { this[name] = fn; }, remove() {}, focus() {},
+  });
+  const review = { ...button(), dataset: { fixedStep: '0' }, after(el) { this.dialog = el; } };
+  const config = {
+    fixed_chargers: { mqtt: { amps: 16, phases: 3, required_w: 11040, step_w: 11520 } },
+    loadpoints: [{ id: 'Home', driver_name: 'mqtt', min_charge_w: 4140, max_charge_w: 11000, phase_mode: '3p' }],
+  };
+  const before = structuredClone(config);
+  const saves = [];
+  try {
+    globalThis.document = { getElementById: () => null, createElement: button, querySelector: () => null };
+    globalThis.fetch = async () => ({ ok: false });
+    window.FTWSettings.tabs.loadpoints.after({
+      config, bodyEl: { querySelectorAll: key => key === '[data-fixed-step]' ? [review] : [] },
+      renderTab() {}, captureCurrentTab() {},
+      apiFetch: async (path, opts) => {
+        if (opts.method === 'POST') saves.push(opts);
+        return { ok: true, headers: { get: () => '"42"' }, json: async () => structuredClone(before) };
+      },
+    });
+    review.click();
+    review.dialog.children.find(el => el.textContent === 'Cancel').click();
+    assert.deepEqual(config, before);
+    assert.equal(saves.length, 0);
+    review.click();
+    review.dialog.children.find(el => el.textContent === 'Apply 11520 W step').click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(saves.length, 1);
+    assert.equal(saves[0].headers['If-Match'], '"42"');
+    assert.deepEqual(JSON.parse(saves[0].body).loadpoints[0], { ...before.loadpoints[0],
+      min_charge_w: 11520, max_charge_w: 11520, allowed_steps_w: [0, 11520] });
+  } finally {
+    Object.assign(globalThis, prior);
+  }
+});
