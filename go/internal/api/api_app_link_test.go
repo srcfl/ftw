@@ -31,8 +31,10 @@ type stubEnroller struct {
 	// watchParent is the phone the last watch was added under.
 	watchParent string
 	mintedRole  string
-	roleSet     string
-	err         error
+	// mintedVia is the door the last code was minted for.
+	mintedVia string
+	roleSet   string
+	err       error
 	// lastOwner makes the stub refuse to demote its one row, and to remove it
 	// for anyone who is not standing at the box — the way appenroll does when
 	// it is the only owner left.
@@ -45,7 +47,7 @@ type stubEnroller struct {
 	paired *int
 }
 
-func (s *stubEnroller) MintPairingCode(role string) ([]byte, time.Time, error) {
+func (s *stubEnroller) MintPairingCode(role, via string) ([]byte, time.Time, error) {
 	if s.err != nil {
 		return nil, time.Time{}, s.err
 	}
@@ -54,10 +56,11 @@ func (s *stubEnroller) MintPairingCode(role string) ([]byte, time.Time, error) {
 	}
 	s.minted++
 	s.mintedRole = role
+	s.mintedVia = via
 	return make([]byte, 16), time.Now().Add(10 * time.Minute), nil
 }
 
-func (s *stubEnroller) MintSpokenCode(role string) (string, time.Time, error) {
+func (s *stubEnroller) MintSpokenCode(role, via string) (string, time.Time, error) {
 	if s.err != nil {
 		return "", time.Time{}, s.err
 	}
@@ -66,6 +69,7 @@ func (s *stubEnroller) MintSpokenCode(role string) (string, time.Time, error) {
 	}
 	s.spoken++
 	s.mintedRole = role
+	s.mintedVia = via
 	return "ABCD-EFGH", time.Now().Add(5 * time.Minute), nil
 }
 
@@ -82,7 +86,11 @@ func (s *stubEnroller) EnrollmentURL(code []byte, lanHint string) (string, error
 	return "https://app.ftw.energy/p#v2.aaa.bbb.ccc.ddd", nil
 }
 
+// Devices is one owner phone, or none when paired says zero.
 func (s *stubEnroller) Devices() []AppDevice {
+	if s.paired != nil && *s.paired == 0 {
+		return nil
+	}
 	return []AppDevice{{ID: "aaaa1111", AddedAtMs: 1, LastSeenMs: 2, Role: "owner"}}
 }
 

@@ -227,6 +227,7 @@ const (
 	FidGridL2Da           = protocol.FidGridL2Da
 	FidGridL3Da           = protocol.FidGridL3Da
 	FidGridFuseDa         = protocol.FidGridFuseDa
+	FidPvRatedW           = protocol.FidPvRatedW
 	CapStatusCore         = protocol.CapStatusCore
 	CapStatusPhases       = protocol.CapStatusPhases
 	CapStatusDrivers      = protocol.CapStatusDrivers

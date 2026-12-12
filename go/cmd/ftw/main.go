@@ -44,6 +44,7 @@ import (
 	"github.com/srcfl/ftw/go/internal/backup"
 	"github.com/srcfl/ftw/go/internal/battery"
 	"github.com/srcfl/ftw/go/internal/cars"
+	"github.com/srcfl/ftw/go/internal/communitycase"
 	"github.com/srcfl/ftw/go/internal/components"
 	"github.com/srcfl/ftw/go/internal/config"
 	"github.com/srcfl/ftw/go/internal/control"
@@ -51,6 +52,7 @@ import (
 	"github.com/srcfl/ftw/go/internal/devtools"
 	"github.com/srcfl/ftw/go/internal/drivercontrol"
 	"github.com/srcfl/ftw/go/internal/driverinventory"
+	"github.com/srcfl/ftw/go/internal/driverlab"
 	"github.com/srcfl/ftw/go/internal/driverrepo"
 	"github.com/srcfl/ftw/go/internal/drivers"
 	"github.com/srcfl/ftw/go/internal/events"
@@ -76,6 +78,7 @@ import (
 	"github.com/srcfl/ftw/go/internal/pvmodel"
 	"github.com/srcfl/ftw/go/internal/selftune"
 	"github.com/srcfl/ftw/go/internal/selfupdate"
+	"github.com/srcfl/ftw/go/internal/socfloor"
 	"github.com/srcfl/ftw/go/internal/state"
 	"github.com/srcfl/ftw/go/internal/telemetry"
 	"github.com/srcfl/ftw/go/internal/thermaltwin"
@@ -310,6 +313,12 @@ func adoptGatewayIdentityWith(
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == driverlab.HardwareArgument {
+		if len(os.Args) != 2 || driverlab.RunHardwareWorker(os.Stdin, os.Stdout) != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	exitCode := 0
 	reexecAfterShutdown := false
 	defer func() {
@@ -332,10 +341,11 @@ func main() {
 			// Shift os.Args so the subcommand's flag.FlagSet sees its own flags.
 			runNovaClaim(os.Args[2:])
 			return
-		case "password":
+		case "password", "claim":
 			// A container has no separate ftw command, so Core's own binary
-			// resets the house password: docker compose exec ftw /app/ftw
-			// password reset. It asks the running Core on loopback.
+			// resets the house password or the claim: docker compose exec
+			// ftw /app/ftw password reset. It asks the running Core on
+			// loopback.
 			exitCode = ftwcli.Run(os.Args[1:], os.Stdout, os.Stderr)
 			return
 		}
@@ -345,6 +355,7 @@ func main() {
 	retiredShadowSocket := flag.String("ftwdb-shadow-socket", os.Getenv("FTWDB_SHADOW_SOCKET"), "Retired; DuckDB now owns time-series storage")
 	webDir := flag.String("web", "web", "Path to static web UI directory")
 	driverDirFlag := flag.String("drivers", "", "Path to drivers directory (default: <config-dir>/drivers)")
+	boxFile := flag.String("box-file", defaultBoxFile, "Path to the box image's ftw-box.json, which may hold the box's claim code")
 	userDriversDirFlag := flag.String("user-drivers", "", "Path to PERSISTENT user-drivers directory (overlay on top of -drivers). Searched first; falls back to -drivers when a file isn't found here. Designed for docker deploys.")
 	// Developer utility — seeds state.db with N days of synthetic history
 	// so /api/energy/daily has something to render locally. Refuses to run
@@ -412,6 +423,7 @@ func main() {
 	// UserDriversDirOverride is the persistent overlay — probed first.
 	// Empty when -user-drivers is not supplied (back-compat).
 	config.UserDriversDirOverride = *userDriversDirFlag
+	api.RestoreDriverDraftFiles(*userDriversDirFlag)
 	config.ManagedDriversDirOverride = filepath.Join(filepath.Dir(*configPath), "driver-repository", "active")
 
 	// ---- Load config ----
@@ -421,7 +433,23 @@ func main() {
 		slog.Error("heal settings database", "err", err)
 		os.Exit(1)
 	}
+	// A fix trial that ended without keep leaves its settings behind; put
+	// back the ones from before it.
+	if trial == nil || trial.fix == nil {
+		restoreFixSettings(nativeRoot, *configPath)
+	}
 	cfg, err := config.Load(*configPath)
+	if err != nil && isConfigMissing(*configPath) && claimLinkAtFirstStart(*boxFile, filepath.Dir(*configPath)) {
+		// A new box that waits for its owner on FTW Cloud (ADR 0014)
+		// starts at once, empty and with control off, as a box set up
+		// with an assistant does. The welcome page still offers the wizard.
+		if saveErr := startEmptyForClaim(*configPath); saveErr != nil {
+			slog.Warn("could not start the new box for its claim", "err", saveErr)
+		} else {
+			slog.Info("new box started empty to wait for its owner on FTW Cloud")
+			cfg, err = config.Load(*configPath)
+		}
+	}
 	if err != nil {
 		if isConfigMissing(*configPath) {
 			runBootstrap(*configPath, *webDir, resolveDriverDir())
@@ -438,6 +466,9 @@ func main() {
 	// support report, without stopping a boot the repair made safe.
 	for _, w := range cfg.LoadWarnings {
 		slog.Error(w)
+	}
+	for _, w := range cfg.LoadpointWarnings {
+		slog.Warn(w)
 	}
 	for _, notice := range cfg.Retired {
 		slog.Warn(notice)
@@ -748,6 +779,10 @@ func main() {
 	// cfgMu guards cfg, which a config apply replaces in place.
 	cfgMu := &sync.RWMutex{}
 	reg := newDriverRegistry(tel, st)
+	// Off-grid latch. Lives for the process, not the config: a reload that
+	// restarts the inverter must not clear it. Unknown does not release it.
+	offGrid := newOffGridGuard()
+	reg.ActuationHeld = offGrid.Held
 	setupMeasurementAtBoot := cfg.MeasurementOnly()
 	reg.ControlBlocked = func() bool { return setupMeasurementAtBoot }
 	setupRuntimeBlockReason := func() string {
@@ -782,14 +817,14 @@ func main() {
 		return siteLocation(cfg)
 	}
 	reg.SetTroubleshootingMode(cfg.Site.TroubleshootingMode)
-	reg.RuntimePolicyResolver = driverRepository.RuntimePolicy
+	reg.RuntimePolicyResolver = api.AssistantTrialPolicy(*userDriversDirFlag, driverRepository.RuntimePolicy)
 	reg.MQTTFactory = func(name string, c *config.MQTTConfig) (drivers.MQTTCap, error) {
 		return mqttcli.DialWithOptions(c.Host, c.Port, c.Username, c.Password, "ftw-"+name, c.AllowUnverifiedLocal)
 	}
 	modbusEngine := modbuscli.NewEngine()
 	modbusEngine.SetWriteOwners(cfg.ModbusProxyWriteOwners)
 	reg.ModbusFactory = func(name string, c *config.ModbusConfig) (drivers.ModbusCap, error) {
-		return modbusEngine.Open(c.Host, c.Port, c.UnitID, c.AllowUnverifiedLocal)
+		return modbusEngine.OpenWithTimeout(c.Host, c.Port, c.UnitID, c.AllowUnverifiedLocal, time.Duration(c.TimeoutS)*time.Second)
 	}
 	if cfg.ModbusProxy.On() {
 		binds, err := cfg.ModbusProxyBinds()
@@ -892,7 +927,7 @@ func main() {
 		}
 		if ocppSrv != nil {
 			if ident, ok := ocppSrv.Handler().CurrentIdentity(name); ok {
-				return state.Device{DriverName: name, Make: ident.Vendor, Serial: ident.Serial, Endpoint: "ocpp://" + ident.ID}
+				return ocppDevice(name, ident)
 			}
 		}
 		return state.Device{}
@@ -910,7 +945,8 @@ func main() {
 		}
 		if ocppSrv != nil {
 			if ident, ok := ocppSrv.Handler().CurrentIdentity(name); ok {
-				id := state.ResolveDeviceID(ident.Vendor, ident.Serial, "", "ocpp://"+ident.ID)
+				dev := ocppDevice(name, ident)
+				id := state.ResolveDeviceID(dev.Make, dev.Serial, "", dev.Endpoint)
 				return id, id != ""
 			}
 		}
@@ -939,6 +975,9 @@ func main() {
 	// The planner consumes loadpoint state so battery and EV can be
 	// co-optimized in one DP.
 	lpMgr := loadpoint.NewManager()
+	// A charger Core only reads gets no solar held back and no place in the
+	// plan, and the loadpoint controller sends it nothing.
+	readsOnlyCharger := chargerReadsOnly(reg)
 	evWrites, err := st.NewEVControlWrites()
 	if err != nil {
 		slog.Error("cannot load EV restart state", "err", err)
@@ -1841,7 +1880,7 @@ func main() {
 		// The mathematical planner co-optimizes every scheduled loadpoint.
 		// The service retains the first entry for its Go-DP emergency fallback.
 		mpcSvc.LoadpointStates = func() []loadpoint.State {
-			states := lpMgr.States()
+			states := commandableLoadpoints(lpMgr.States(), readsOnlyCharger)
 			if lpController != nil {
 				for i := range states {
 					if hold, ok := lpController.GetManualHold(states[i].ID, time.Now()); ok {
@@ -1858,7 +1897,7 @@ func main() {
 		}
 		mpcSvc.Loadpoints = func(slotLenMin int) []*mpc.LoadpointSpec {
 			specs := make([]*mpc.LoadpointSpec, 0)
-			for _, st := range lpMgr.States() {
+			for _, st := range commandableLoadpoints(lpMgr.States(), readsOnlyCharger) {
 				if !st.PluggedIn || st.ChargingDeclined {
 					continue
 				}
@@ -2074,6 +2113,9 @@ func main() {
 	// registry is how planner ticks never reached an OCPP wallbox.
 	evRouter := newEVCommandRouter(ocppSrv, reg.Send, reg.SendWithOutcome, reg.SendEVContinuation)
 	evSend := func(ctx context.Context, name string, payload []byte) error {
+		if offGrid.Held() && !reg.OffGridAllows(name, payload) {
+			return drivers.ErrActuationHeld
+		}
 		if reg.ControlBlocked() || reg.CommandBlocked() && !drivers.IsEVStanddown(payload) {
 			return fmt.Errorf("setup measurement mode or meter identity blocks charger commands")
 		}
@@ -2123,26 +2165,39 @@ func main() {
 		// ev_set_current is reported — see loadpoint.DispatchOutcomeFunc
 		// for the sends that are deliberately not.
 		lpController.SetOutcomeSender(func(ctx context.Context, name string, payload []byte, outcome func(error)) error {
+			if offGrid.Held() && !reg.OffGridAllows(name, payload) {
+				return drivers.ErrActuationHeld
+			}
 			if reg.ControlBlocked() || reg.CommandBlocked() && !drivers.IsEVStanddown(payload) {
 				return fmt.Errorf("setup measurement mode or meter identity blocks charger commands")
 			}
 			return evRouter.SendWithOutcome(ctx, name, payload, outcome)
 		})
 		lpController.SetCycleSender(func(ctx context.Context, name string, payload []byte, cycleID uint64) error {
+			// A pause/resume cycle is how a phase change gets sent. Off-grid
+			// does not run one, not even for a forced charge; the charger
+			// hold is the plain 0 W command.
+			if offGrid.Held() {
+				return drivers.ErrActuationHeld
+			}
 			if reg.ControlBlocked() || reg.CommandBlocked() && !drivers.IsEVStanddown(payload) {
 				return fmt.Errorf("setup measurement mode or meter identity blocks charger commands")
 			}
 			return evRouter.SendCycle(ctx, name, payload, cycleID)
 		})
 		lpController.SetVehicleControlAllowed(reg.CanControl)
+		lpController.SetOffGridForce(reg)
 		lpController.SetDispatchOutcome(actuation.recordCommandOutcome)
-		lpController.SetDriverOnline(func(name string) bool {
-			if ocppSrv != nil && ocppSrv.Handler().IsOnline(name) && ocppSrv.Handler().IsApproved(name) {
-				return true
-			}
-			health := tel.DriverHealth(name)
-			return health != nil && health.IsOnline()
-		})
+		lpController.SetDriverOnline(loadpointDispatchGate(
+			func(name string) bool {
+				return ocppSrv != nil && ocppSrv.Handler().IsOnline(name) && ocppSrv.Handler().IsApproved(name)
+			},
+			readsOnlyCharger,
+			func(name string) bool {
+				health := tel.DriverHealth(name)
+				return health != nil && health.IsOnline()
+			},
+		))
 		// An observe-only or read-only charger is never offered current
 		// again after a refusal; an approved OCPP charger may be.
 		lpController.SetChargerControlAllowed(chargerControlAllowed(reg, func(name string) bool {
@@ -2201,11 +2256,15 @@ func main() {
 			// discharge is what makes room under it.
 			cfgMu.RLock()
 			watchdog := time.Duration(cfg.Site.WatchdogTimeoutS) * time.Second
-			staticFloor := make(map[string]float64, len(cfg.Batteries))
+			// The configured on-grid level is only the fallback: a level the
+			// inverter reports replaces it (socfloor.OnGrid), as for dispatch.
+			configFloor := make(map[string]*float64, len(cfg.Batteries))
+			plannerSoCMin := 0.0
+			if cfg.Planner != nil {
+				plannerSoCMin = cfg.Planner.SoCMin
+			}
 			for name, batteryCfg := range cfg.Batteries {
-				if batteryCfg.SoCMin != nil {
-					staticFloor[name] = *batteryCfg.SoCMin
-				}
+				configFloor[name] = batteryCfg.SoCMin
 			}
 			cfgMu.RUnlock()
 			if watchdog <= 0 {
@@ -2247,9 +2306,11 @@ func main() {
 				}
 				usable++
 				floor := lease.MinBatterySoC
-				if staticFloor[name] > floor {
-					floor = staticFloor[name]
+				var device *float64
+				if v, ok := r.SoCFloorOnGridNow(time.Now()); ok {
+					device = &v
 				}
+				floor = batteryBoostReserveFloor(floor, device, configFloor[name], plannerSoCMin)
 				if *r.SoC <= floor {
 					return loadpoint.BatteryBoostStoppedBatteryReserve
 				}
@@ -2520,10 +2581,16 @@ func main() {
 		// FTW_RELEASE_MIRROR serves the release list at /releases and the
 		// packages at /download/<tag>/, as GitHub does. It exists to test the
 		// native chain with releases that are not published; leave it unset.
-		var releasesURL, nativeReleaseURL string
+		var releasesURL, nativeReleaseURL, fixReleaseURL string
 		if mirror := strings.TrimRight(os.Getenv("FTW_RELEASE_MIRROR"), "/"); mirror != "" {
 			releasesURL, nativeReleaseURL = mirror+"/releases", mirror+"/download"
 			slog.Warn("selfupdate: native releases come from a mirror", "url", mirror)
+		}
+		// FTW_FIX_MIRROR serves fix builds at /download/<tag>/ to test fix
+		// trials without publishing; leave it unset.
+		if mirror := strings.TrimRight(os.Getenv("FTW_FIX_MIRROR"), "/"); mirror != "" {
+			fixReleaseURL = mirror + "/download"
+			slog.Warn("selfupdate: fix builds come from a mirror", "url", mirror)
 		}
 		selfUpdater = selfupdate.New(selfupdate.Config{
 			CurrentVersion:     current,
@@ -2533,6 +2600,10 @@ func main() {
 			NativeTrialTimeout: nativeTrialTimeout,
 			ReleasesURL:        releasesURL,
 			NativeReleaseURL:   nativeReleaseURL,
+			FixReleaseURL:      fixReleaseURL,
+			FixTrials:          fixTrialsHere(),
+			CurrentCommit:      selfupdate.BuildCommit(),
+			FixSettings:        func(tag string) error { return saveFixSettings(nativeRoot, *configPath, tag) },
 			NativeRestart: func() error {
 				restartOnce.Do(func() {
 					reexecAfterShutdown, exitCode = false, 1
@@ -2548,6 +2619,12 @@ func main() {
 		selfUpdater.Start(ctx)
 		slog.Info("selfupdate enabled", "native_root", nativeRoot,
 			"channel", selfUpdater.Info().Channel)
+		trial.armFixWindow(func() {
+			restartOnce.Do(func() {
+				reexecAfterShutdown, exitCode = false, 1
+				close(restartCh)
+			})
+		})
 	}
 
 	// ---- Start HTTP API ----
@@ -2611,11 +2688,35 @@ func main() {
 	// below once it exists, as FTW Cloud's grant notices are.
 	cloudNotify := &cloudNotices{}
 	agents := &agentPorts{logs: logRing, cfg: cfg, cfgMu: cfgMu, st: st, notices: cloudNotify, cars: carsRT}
+	// The solar meter's scale: each solar driver's rated AC power, else the
+	// panels' rated DC power from the config as it stands.
+	pvRated := pvRatings{
+		ac: func(driver string) float64 {
+			if env := reg.Env(driver); env != nil {
+				return env.RatedPowerW()
+			}
+			return 0
+		},
+		dc: func() float64 {
+			cfgMu.RLock()
+			defer cfgMu.RUnlock()
+			return forecastRatedPVW(cfg.Weather)
+		},
+	}
 	appEnroll, appUplink, appLinkEnabled, appLinkErr := startAppLink(
 		ctx, cfg, identityKeyPath, boxID, Version,
 		st, tel, mpcSvc, heatSvc, lpMgr, lpController, carsRT, priceSvc, ctrl, ctrlMu, plannerPrefs,
-		controlRev, appLinkWatchdog, liveMeasurementOptions, appAPI, appCloud, agents,
+		controlRev, appLinkWatchdog, liveMeasurementOptions, appAPI, appCloud, agents, pvRated,
 	)
+	// The house password's lock, the one answer to whether it is on: Core
+	// asks for it, and a box with it on has an owner (ADR 0014).
+	houseLockOn := func() bool {
+		cfgMu.RLock()
+		defer cfgMu.RUnlock()
+		return cfg.API.LANAuth
+	}
+	// The claim code, before FTW Cloud's first roster can list it.
+	setUpClaim(appEnroll, *boxFile, filepath.Dir(*configPath), houseLockOn)
 	switch {
 	case appLinkErr != nil:
 		slog.Warn("app link unavailable", "err", appLinkErr)
@@ -2642,7 +2743,7 @@ func main() {
 		appExchange = appUplink.Exchange()
 	}
 	cloudLink := startCloudLink(ctx, statePath, Version, st, appEnroll,
-		tel, ctrl, ctrlMu, controlRev, appLinkWatchdog, liveMeasurementOptions, priceSvc, appAPI, cloudNotify, appTunnel, appExchange, carsRT, webPush)
+		tel, ctrl, ctrlMu, controlRev, appLinkWatchdog, liveMeasurementOptions, priceSvc, appAPI, cloudNotify, appTunnel, appExchange, carsRT, webPush, pvRated)
 	appCloud.bind(cloudLink)
 	if cloudLink != nil {
 		agents.home = cloudLink.Home
@@ -2670,26 +2771,46 @@ func main() {
 	researchSharer := startResearch(ctx, cfg, cfgMu, st, Version)
 
 	mutationPolicy := apiMutationPolicy()
-	mutationPolicy.LANAuthEnabled = func() bool {
-		cfgMu.RLock()
-		defer cfgMu.RUnlock()
-		return cfg.API.LANAuth
-	}
+	mutationPolicy.LANAuthEnabled = houseLockOn
 	mutationPolicy.VerifyLANSecret = func(secret string) bool {
 		return api.VerifyStoredLANSecret(st, secret)
 	}
 	lanAuth.Bind(mutationPolicy.LANAuthEnabled, mutationPolicy.VerifyLANSecret)
 
 	bundle := components.BundleFromEnv()
+	var caseBox *communitycase.Box
+	var caseSigner communitycase.Signer
+	if cloudLink != nil {
+		caseSigner = cloudLink.SignCommunityCase
+	}
+	caseService, caseErr := communitycase.NewService(os.Getenv("FTW_COMMUNITY_CASES_URL"))
+	if caseErr == nil {
+		caseBox, caseErr = communitycase.Open(filepath.Join(dataDir, "community-cases"), caseService, caseSigner)
+	}
+	if caseErr != nil {
+		slog.Warn("FTW community cases unavailable")
+	}
+	caseRuntime := "unknown"
+	if nativeRoot != "" {
+		caseRuntime = "native"
+	}
+	if homeAssistantIngressEnabled() {
+		caseRuntime = "home_assistant"
+	}
 	deps = &api.Deps{
-		GridState:      gridTracker,
-		MutationPolicy: mutationPolicy,
-		Tel:            tel, LogRing: logRing, Ctrl: ctrl, CtrlMu: ctrlMu,
+		CommunityCases:   caseBox,
+		CommunityRuntime: caseRuntime,
+		GridState:        gridTracker,
+		OffGridHeld:      offGrid.Held,
+		OffGridForce:     reg,
+		MutationPolicy:   mutationPolicy,
+		Tel:              tel, LogRing: logRing, Ctrl: ctrl, CtrlMu: ctrlMu,
 		State: st,
 		CapMu: capMu, Capacities: capacities, TelemetryCapacities: telemetryCapacities,
 		BatteryIdentity: batteryIdentity,
 		AppEnroll:       appEnrollForAPI(appEnroll, appUplink, st, appLinkEnabled, agents),
 		Agents:          agentsForAPI(agents),
+		Claim:           claimForAPI(appEnroll, agents, cloudLink),
 		FleetPing:       fleetPinger,
 		DriverUsage:     fleetping.NewUsage(cfg.FleetPing.Resolved(), answer.shares),
 		EnergyReport:    energyReport,
@@ -2703,9 +2824,17 @@ func main() {
 		DriverModbusFactory: reg.ModbusFactory,
 		DriverARPLookup:     reg.ARPLookup,
 		Models:              models, ModelsMu: modelsMu, ModelWrites: modelWrites,
-		SelfTune:          selfTune,
-		DtS:               float64(cfg.Site.ControlIntervalS),
-		SaveConfig:        func(path string, cfg *config.Config) error { return config.SaveStored(st, path, cfg) },
+		SelfTune: selfTune,
+		DtS:      float64(cfg.Site.ControlIntervalS),
+		SaveConfig: func(path string, cfg *config.Config) error {
+			err := config.SaveStored(st, path, cfg)
+			if err == nil && appEnroll != nil {
+				// A house password set or removed changes whether the
+				// box waits for its owner.
+				appEnroll.RecheckClaim()
+			}
+			return err
+		},
 		WebDir:            *webDir,
 		ColdDir:           coldDir,
 		DataDir:           dataDir,
@@ -2734,7 +2863,7 @@ func main() {
 			if reason := setupRuntimeBlockReason(); reason != "" {
 				return reason
 			}
-			return siteDispatchNow(tel, cfg, cfgMu, ctrl, ctrlMu, time.Now()).Reason
+			return siteDispatchNow(tel, cfg, cfgMu, ctrl, ctrlMu, time.Now()).offGrid(offGrid.Held()).Reason
 		},
 		SetupRuntimeMeasurementOnly: func() bool { return setupMeasurementAtBoot },
 		SetupMeterIdentity:          func(name string) (string, bool) { return runningDeviceID(reg, name) },
@@ -2790,6 +2919,7 @@ func main() {
 		Version: Version,
 	}
 	srv := api.New(deps)
+	srv.StartCommunityCases(ctx)
 	// From here an app session reaches the same handler the LAN does, with
 	// the same trust boundary, carrying the enrolled device's identity.
 	appAPI.bind(srv)
@@ -3057,6 +3187,9 @@ func main() {
 	supCtx, stopSup := context.WithCancel(ctx)
 	defer stopSup()
 	go tickSup.run(supCtx, time.Second, time.Now, func() {
+		if offGrid.Held() {
+			return
+		}
 		capMu.RLock()
 		observeOnlySnap := observeOnly
 		capMu.RUnlock()
@@ -3118,8 +3251,23 @@ func main() {
 			for name := range tel.AllHealth() {
 				gridDrivers = append(gridDrivers, name)
 			}
-			if gs, changed := gridTracker.Observe(tickNow, gridstate.Reports(tel, gridDrivers, tickNow)); changed {
+			gs, gridChanged := gridTracker.Observe(tickNow, gridstate.Reports(tel, gridDrivers, tickNow))
+			if gridChanged {
 				slog.Info("grid state changed", "state", gs.State, "since", time.UnixMilli(gs.SinceMs).UTC(), "reports", gs.Reports)
+			}
+			if held, changed := offGrid.Observe(gs); changed {
+				if held {
+					slog.Warn("off-grid: FTW is observing and will not actuate", "grid", gs.State)
+				} else {
+					slog.Info("on-grid: FTW may actuate again", "grid", gs.State)
+				}
+			}
+			// A forced charge lasts its session or the outage, whichever
+			// ends first; the next outage starts at 0 W again.
+			if !offGrid.Held() {
+				reg.EndOffGridForces()
+			} else {
+				endUnpluggedV2XForces(reg, tel)
 			}
 
 			// ---- Continuous learning: feed (last_command, actual) per battery ----
@@ -3192,7 +3340,11 @@ func main() {
 				if !tr.Online {
 					slog.Warn("driver telemetry stale — marking offline + reverting to autonomous",
 						"name", tr.Name, "timeout", watchdogTimeout)
-					sendDriverDefault(ctx, srv, tr.Name, "watchdog", observeOnlySnap)
+					if offGrid.Held() {
+						slog.Info("off-grid: not sending watchdog default", "name", tr.Name)
+					} else {
+						sendDriverDefault(ctx, srv, tr.Name, "watchdog", observeOnlySnap)
+					}
 					watchdogDefaulted[tr.Name] = struct{}{}
 					bus.Publish(events.DriverLost{Driver: tr.Name, At: time.Now()})
 				} else {
@@ -3206,7 +3358,11 @@ func main() {
 			// gate below doesn't send it a second default this tick. See
 			// driver_failure_default.go.
 			for _, name := range actuation.update(tickNow, observeOnlySnap) {
-				sendDriverDefault(ctx, srv, name, driverCannotActuateReason, observeOnlySnap)
+				if offGrid.Held() {
+					slog.Info("off-grid: not sending fault default", "name", name)
+				} else {
+					sendDriverDefault(ctx, srv, name, driverCannotActuateReason, observeOnlySnap)
+				}
 				watchdogDefaulted[name] = struct{}{}
 			}
 			// Fire a HealthTick so subscribers that track user-level
@@ -3229,8 +3385,10 @@ func main() {
 			if reason := setupRuntimeBlockReason(); reason != "" {
 				freshness.Reason = reason
 			}
+			offGridHeld := offGrid.Held()
+			freshness = freshness.offGrid(offGridHeld)
 			pendingDefaults, enteredStale, recovered := staleDefaults.update(
-				!freshness.Allowed(), siteMeterDriver, reg.Names(),
+				freshness.owesDefaults(offGridHeld), siteMeterDriver, reg.Names(),
 			)
 			if enteredStale {
 				slog.Warn("site dispatch inhibited — reverting controllable drivers to autonomous",
@@ -3254,9 +3412,13 @@ func main() {
 
 			// Loadpoint observation and schedule rolling stay live while the
 			// gate is closed. TickWithDispatch sends an explicit 0 W standdown
-			// instead of executing a schedule or persistent manual hold.
+			// instead of executing a schedule or persistent manual hold. Off
+			// grid that stand-down is the only charger write, apart from a
+			// charge the operator forced on one charger.
 			lpMgr.RollSchedules(tickNow.UTC())
 			if lpController != nil {
+				lpController.SetStandDownReason(freshness.Reason)
+				lpController.SetOffGridHold(offGridHeld)
 				lpController.TickWithDispatch(ctx, tickNow, freshness.Allowed())
 			}
 
@@ -3333,16 +3495,14 @@ func main() {
 					}
 				}
 			}
-			evReserveW := loadpoint.SurplusReserveW(lpStatesSnapshot, wakeKickActiveIDs)
+			// The curtail-side reserve is more permissive than the dispatch
+			// reserve: it counts plugged-but-stopped EVs with SoC headroom so
+			// PV isn't cut when a vehicle could resume charging.
+			evReserveW, evCurtailHeadroomW := evSurplusReservesW(lpStatesSnapshot, readsOnlyCharger, wakeKickActiveIDs)
 			// Keep the protected EVs' actual draw separate from aggregate EV
 			// power. A regular loadpoint must stay coverable when another LP is
 			// surplus-only.
 			evSurplusOnlyChargingW := loadpoint.SurplusChargingW(lpStatesSnapshot)
-			// Parallel curtail-side reserve — more permissive than the
-			// dispatch reserve above; counts plugged-but-stopped EVs
-			// with SoC headroom so PV isn't cut when a vehicle could
-			// resume charging.
-			evCurtailHeadroomW := loadpoint.SurplusPotentialW(lpStatesSnapshot)
 			boostEVW, boostReserveSoC := activeBatteryBoostTotals(lpController, lpStatesSnapshot, tickNow)
 			boostActive := lpController != nil && lpController.HasActiveBatteryBoost(lpStatesSnapshot, tickNow)
 			var evFuseDemands []loadpoint.FuseDemand
@@ -3852,6 +4012,18 @@ func driverCapacitiesFrom(drvList []config.Driver, loadpoints []config.Loadpoint
 // ceilings as the planner. Each battery's soc_max overrides the planner's.
 // The SoC floor is the higher of the battery's and the running planner's
 // soc_min, with the planner's 10 % default.
+// batteryBoostReserveFloor is the charge level a battery boost must not take
+// the battery below: the lease's own floor, raised to the battery's on-grid
+// minimum. That minimum is the inverter's own when its driver reports one,
+// else the config's (socfloor.OnGrid). With neither, only the lease's floor
+// applies, as before the inverter's level was read.
+func batteryBoostReserveFloor(leaseMin float64, device, batteryCfg *float64, plannerMin float64) float64 {
+	if on := socfloor.OnGrid(device, batteryCfg, plannerMin); on.Known() && on.Fract > leaseMin {
+		return on.Fract
+	}
+	return leaseMin
+}
+
 func driverLimitsFrom(drivers []config.Driver, batteries map[string]config.Battery, planner *config.Planner) map[string]control.PowerLimits {
 	ceiling := 1.0
 	if planner != nil && planner.SoCMax > 0 {
@@ -4215,26 +4387,44 @@ func applyPlannerScalars(svc *mpc.Service, pl *config.Planner) {
 	}, pl.BaseLoadW, horizon, interval)
 }
 
+// A box often starts before its network is up. Waiting a whole interval after
+// a failed refresh would hide new drivers in the signed channel for a day.
+const (
+	driverRepositoryFirstRetry = time.Minute
+	driverRepositoryMaxRetry   = time.Hour
+)
+
 func driverRepositoryRefreshLoop(ctx context.Context, repository *driverrepo.Manager, intervalHours int) {
 	if intervalHours <= 0 {
 		intervalHours = 24
 	}
-	refresh := func() {
+	runDriverRepositoryRefresh(ctx, func(ctx context.Context) error {
 		refreshCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
-		if err := repository.Refresh(refreshCtx, ""); err != nil {
-			slog.Warn("driver repository refresh failed; keeping last-good cache", "err", err)
-		}
-	}
-	refresh()
-	ticker := time.NewTicker(time.Duration(intervalHours) * time.Hour)
-	defer ticker.Stop()
+		return repository.Refresh(refreshCtx, "")
+	}, time.Duration(intervalHours)*time.Hour, driverRepositoryFirstRetry, driverRepositoryMaxRetry)
+}
+
+// runDriverRepositoryRefresh refreshes now and then every interval. After a
+// failure it tries again after firstRetry, doubling the wait up to maxRetry,
+// and never waits longer than interval. A success returns to the interval.
+func runDriverRepositoryRefresh(ctx context.Context, refresh func(context.Context) error, interval, firstRetry, maxRetry time.Duration) {
+	retry := firstRetry
 	for {
+		next := interval
+		if err := refresh(ctx); err != nil {
+			next = min(retry, maxRetry, interval)
+			retry = min(retry*2, maxRetry)
+			slog.Warn("driver repository refresh failed; keeping last-good cache", "err", err, "retry_in", next)
+		} else {
+			retry = firstRetry
+		}
+		timer := time.NewTimer(next)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return
-		case <-ticker.C:
-			refresh()
+		case <-timer.C:
 		}
 	}
 }

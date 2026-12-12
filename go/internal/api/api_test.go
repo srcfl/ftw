@@ -275,8 +275,85 @@ func TestHandleStatusKeepsFaultedSiteMeterReading(t *testing.T) {
 	if resp.LoadW != 2900 {
 		t.Fatalf("load_w = %v, want 2900 from measured site and battery power", resp.LoadW)
 	}
+	var raw map[string]any
+	if err := json.Unmarshal(rr.Body.Bytes(), &raw); err != nil {
+		t.Fatal(err)
+	}
+	socGot, _ := raw["bat_soc"].(float64)
+	if math.Abs(socGot-0.55) > 1e-9 {
+		t.Fatalf("bat_soc = %v, want 0.55 from the faulted battery", raw["bat_soc"])
+	}
 	if got := resp.Drivers["ferroamp"]["status"]; got != "fault" {
 		t.Fatalf("driver status = %v, want fault", got)
+	}
+}
+
+func TestHandleStatusExposesOffGridMetricsAndSoC(t *testing.T) {
+	tel := telemetry.NewStore()
+	ctrl := &control.State{SiteMeterDriver: "fox"}
+	soc := 0.96
+	tel.Update("fox", telemetry.DerMeter, 0, nil, nil)
+	tel.Update("fox", telemetry.DerBattery, -1600, &soc, nil)
+	tel.RecordDriverSuccess("fox")
+	tel.SetDriverDeviceFault("fox", true, "39067=0x0980")
+	tel.EmitMetric("fox", "eps_l1_v", 233, "V", "", "")
+	tel.EmitMetric("fox", "eps_l1_a", 1.4, "A", "", "")
+	tel.EmitMetric("fox", "eps_l1_w", 128, "W", "", "")
+	tel.EmitMetric("fox", "eps_w", 1609, "W", "", "")
+	tel.EmitMetric("fox", "eps_hz", 50.01, "Hz", "", "")
+	tel.EmitMetric("fox", "house_load_w", 1609, "W", "", "")
+
+	srv := New(&Deps{
+		Tel:         tel,
+		Ctrl:        ctrl,
+		CtrlMu:      &sync.Mutex{},
+		CapMu:       &sync.RWMutex{},
+		Capacities:  map[string]float64{"fox": 10_000},
+		CfgMu:       &sync.RWMutex{},
+		Cfg:         &config.Config{Drivers: []config.Driver{{Name: "fox", ObserveOnly: true}}},
+		OffGridHeld: func() bool { return true },
+	})
+	rr := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/status", nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, body: %s", rr.Code, rr.Body.String())
+	}
+	var resp map[string]any
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	socGot, _ := resp["bat_soc"].(float64)
+	if math.Abs(socGot-soc) > 1e-9 {
+		t.Fatalf("bat_soc = %v, want %v", resp["bat_soc"], soc)
+	}
+	if resp["control_held"] != "off_grid" || resp["control_authority"] != "inverter" || resp["control_suspended_reason"] != "off_grid" {
+		t.Fatalf("authority = held %v authority %v reason %v", resp["control_held"], resp["control_authority"], resp["control_suspended_reason"])
+	}
+	plan, _ := resp["plan_now"].(map[string]any)
+	if plan["status"] != "suspended" || plan["why"] != "off_grid" {
+		t.Fatalf("plan_now = %v, want suspended/off_grid", plan)
+	}
+	drivers := resp["drivers"].(map[string]any)
+	fox := drivers["fox"].(map[string]any)
+	if fox["status"] == "offline" {
+		t.Fatalf("faulted observe-only driver marked offline: %v", fox["status"])
+	}
+	if fox["observe_only"] != true {
+		t.Fatalf("observe_only = %v", fox["observe_only"])
+	}
+	metrics, _ := fox["metrics"].([]any)
+	got := map[string]float64{}
+	for _, raw := range metrics {
+		m := raw.(map[string]any)
+		got[m["name"].(string)] = m["value"].(float64)
+	}
+	for _, name := range []string{"eps_l1_v", "eps_l1_a", "eps_l1_w", "eps_w", "eps_hz", "house_load_w"} {
+		if _, ok := got[name]; !ok {
+			t.Fatalf("missing %s in %v", name, got)
+		}
+	}
+	if got["house_load_w"] != 1609 || got["eps_hz"] != 50.01 {
+		t.Fatalf("metrics = %v", got)
 	}
 }
 

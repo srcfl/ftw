@@ -202,6 +202,11 @@ not pick a release from GitHub `releases/latest`; it is not the newest FTW.
 stopped containers or data in a custom directory. A download that stops
 partway runs nothing.
 
+It asks *Set up with your assistant?* and stores the answer in
+`/var/lib/ftw/claim-link`; Enter, or no terminal, is yes, and
+`--no-assistant` says no. A yes starts the box empty, waiting for its owner
+on FTW Cloud, and the installer prints the claim code (see
+[operations.md](operations.md#claim-code)).
 It checks the package's SHA-256, creates the `ftw` user, puts releases in
 `/opt/ftw`, data in `/var/lib/ftw`, the `ftw` command in `/usr/local/bin`
 and starts the `ftw` service. At the end it prints the addresses to open,

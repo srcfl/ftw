@@ -130,8 +130,9 @@ func DialWithOptions(host string, port int, username, password, clientID string,
 		SetConnectionNotificationHandler(cap.onConnectionEvent).
 		SetDefaultPublishHandler(func(_ paho.Client, m paho.Message) {
 			cap.enqueue(drivers.MQTTMessage{
-				Topic:   m.Topic(),
-				Payload: string(m.Payload()),
+				Topic:    m.Topic(),
+				Payload:  string(m.Payload()),
+				Retained: m.Retained(),
 			})
 		})
 	if username != "" {

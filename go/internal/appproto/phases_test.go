@@ -182,3 +182,19 @@ func TestAFieldThatStopsComingResendsTheSnapshot(t *testing.T) {
 		t.Fatal("the snapshot went out again with nothing gone")
 	}
 }
+
+// The solar scale is a nameplate: it goes as whole watts with no source of
+// its own, and not at all while the box knows none.
+func TestTheSolarScaleIsANameplateInWatts(t *testing.T) {
+	f := fieldValues(Snapshot{PVRatedW: 9600.4}, nil)
+	if got, ok := f[fidKey(FidPvRatedW)]; !ok || got != 9600 {
+		t.Fatalf("pv_rated_w = %d (present %v), want 9600", got, ok)
+	}
+	if _, ok := fieldValues(Snapshot{}, nil)[fidKey(FidPvRatedW)]; ok {
+		t.Fatal("pv_rated_w went out with no rating")
+	}
+	def := fieldDict("meter.p1", "inv", "bat")[fidKey(FidPvRatedW)]
+	if def.Name != "pv_rated_w" || def.SrcID != nil || def.Unit == nil || *def.Unit != "W" {
+		t.Fatalf("pv_rated_w def = %+v, want pv_rated_w in W with no source", def)
+	}
+}

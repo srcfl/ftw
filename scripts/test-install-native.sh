@@ -15,6 +15,7 @@ fail() {
 bash -n "$installer"
 bash "$installer" --help > "$work/help"
 grep -q 'Without --tag the installer takes the newest stable release' "$work/help"
+grep -q -- '--no-assistant' "$work/help"
 
 # A power cut must not lose the pending record or the copied release: each is
 # flushed before the step that depends on it.
@@ -28,6 +29,19 @@ enable_line="$(line_of 'systemctl enable --now ftw.service')"
 if ! synced_between "$pending_line" "$copy_line" || ! synced_between "$copy_line" "$enable_line"; then
   fail "installer starts FTW before its pending record and release are on disk"
 fi
+# The answer to "Set up with your assistant?" is on disk, the service
+# account's alone, before Core first starts and reads it.
+claim_line="$(line_of '/var/lib/ftw/claim-link')"
+useradd_line="$(line_of 'useradd --system')"
+if (( useradd_line > claim_line || claim_line > enable_line )) || ! synced_between "$claim_line" "$enable_line"; then
+  fail "installer starts FTW before the assistant answer is on disk"
+fi
+grep -qF 'install -m 0600 -o ftw -g ftw "${work}/claim-link" /var/lib/ftw/claim-link' "$installer" ||
+  fail "the assistant answer is not the service account's alone"
+# An existing /var/lib/ftw keeps its mode and owner: the installer makes it
+# only when it is missing.
+grep -B1 -F 'install -d -m 0700 -o ftw -g ftw /var/lib/ftw' "$installer" | grep -qF 'if ! as_root test -d /var/lib/ftw; then' ||
+  fail "the installer changes an existing /var/lib/ftw"
 
 if bash "$installer" > "$work/out" 2>&1; then
   fail "installer ran without a mode"
@@ -49,6 +63,10 @@ if bash "$installer" --resume --beta > "$work/out" 2>&1; then
   fail "installer accepted --beta with --resume"
 fi
 grep -q 'does not go with --tag or --resume' "$work/out"
+if bash "$installer" --refresh --no-assistant > "$work/out" 2>&1; then
+  fail "installer accepted --no-assistant with --refresh"
+fi
+grep -q 'does not go with --refresh' "$work/out"
 
 # curl | bash: the script runs from a pipe, and a download cut short runs
 # nothing. Any command main would call first is a stub that logs.
@@ -304,6 +322,26 @@ EOF
   ) > "$work/addresses"
   grep -q "router's list of" "$work/addresses" && grep -q 'http://<address>:8080/setup' "$work/addresses" ||
     fail "setup_addresses without an address said $(cat "$work/addresses")"
+
+  # "Set up with your assistant?" asks on the terminal, where Enter is yes.
+  # An unattended install has no terminal and says yes; --no-assistant says
+  # no without asking.
+  ask() { printf '%s\n' "$1" > "$work/tty-in"; ask_assistant "$work/tty-in" "$work/tty-out"; }
+  for yes in '' y Y yes Yes 'something else'; do
+    [[ "$(ask "$yes")" == on ]] || fail "ask_assistant took '$yes' for no"
+  done
+  for no in n N no No NO; do
+    [[ "$(ask "$no")" == off ]] || fail "ask_assistant took '$no' for yes"
+  done
+  grep -qF 'Set up with your assistant? The box links to FTW Cloud until you do. [Y/n]' "$work/tty-out" ||
+    fail "ask_assistant asked $(cat "$work/tty-out")"
+  [[ "$(ask_assistant "$work/no-such-tty" "$work/no-such-dir/tty" 2> "$work/unattended")" == on ]] ||
+    fail "an unattended install said no"
+  grep -q 'the answer is yes' "$work/unattended" && grep -q 'links to FTW Cloud' "$work/unattended" &&
+    grep -q -- '--no-assistant' "$work/unattended" || fail "an unattended install said $(cat "$work/unattended")"
+  rm "$work/tty-out"
+  [[ "$(no_assistant=yes ask_assistant "$work/tty-in" "$work/tty-out")" == off && ! -e "$work/tty-out" ]] ||
+    fail "--no-assistant asked"
 
   # A missing tool names its package and the command for this computer.
   [[ "$(join_words tar)" == tar && "$(join_words tar gzip)" == 'tar and gzip' &&

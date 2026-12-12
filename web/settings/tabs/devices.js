@@ -1030,6 +1030,46 @@
     return flow().profileByValue(profiles, value);
   }
 
+  function chargerConnectionFields(driver, entry, idx, help, escHtml) {
+    var kind = flow().chargerKind(driver, entry);
+    if (!kind) return '';
+    var cfg = driver.config || {};
+    var legend = kind === 'myenergi_zappi' ? 'myenergi connection' : 'Home Assistant charger';
+    var html = '<fieldset><legend>' + legend + '</legend>';
+    if (kind === 'home_assistant_charger') {
+      html += '<p><a href="https://github.com/srcfl/device-drivers/blob/main/docs/home-assistant-charger.md" target="_blank" rel="noopener" style="color:var(--accent-e)">Home Assistant automation examples</a></p>';
+    }
+    flow().chargerFields(driver, entry).forEach(function (field) {
+      var path = 'drivers.' + idx + '.config.' + field.key;
+      var id = 'charger-' + idx + '-' + field.key;
+      var label = field.label + (field.help ? ' ' + help(field.help) : '');
+      var value = cfg[field.key];
+      if (field.type === 'checkbox') {
+        html += '<label><input type="checkbox" data-checkbox-path="' + path + '"' +
+          (value === true ? ' checked' : '') + '> ' + label + '</label>';
+        return;
+      }
+      if (field.type === 'password' && value) label += ' <span class="creds-badge creds-saved">✓ Set — not shown here</span>';
+      html += '<label for="' + id + '">' + label + '</label>';
+      var binding = ' id="' + id + '" data-path="' + path + '"';
+      if (field.options) {
+        var current = Number(value == null ? field.defaultValue : value);
+        html += '<select' + binding + ' data-value-type="number">' + field.options.map(function (option) {
+          return '<option value="' + option.value + '"' + (current === option.value ? ' selected' : '') + '>' + option.label + '</option>';
+        }).join('') + '</select>';
+        return;
+      }
+      var attrs = field.type === 'number' ? ' min="' + field.min + '" max="' + field.max + '" step="1"' : '';
+      if (field.inputmode) attrs += ' inputmode="' + field.inputmode + '"';
+      if (field.type === 'password') attrs += ' autocomplete="off"';
+      var placeholder = field.type === 'password' && value ? 'Leave empty to keep' : field.placeholder || '';
+      html += '<input type="' + field.type + '"' + binding + attrs +
+        ' value="' + escHtml(field.type === 'password' || value == null ? '' : String(value)) + '"' +
+        ' placeholder="' + escHtml(placeholder) + '">';
+    });
+    return html + '</fieldset>';
+  }
+
   S.tabs.devices = {
     render: function (ctx) {
       var help = ctx.help, escHtml = ctx.escHtml, config = ctx.config;
@@ -1037,7 +1077,7 @@
       var html = S.chargerSetup ? '<section aria-label="Charger connection"><h3>Connect your charger</h3>' +
         '<p>Choose your charger below and enter its connection details. Continue to charging when the connection is ready.</p>' +
         '<button type="button" class="btn-add" id="charger-setup-continue"' + (S.chargerSetupPending ? '' : ' disabled') + '>Continue to charging</button>' +
-        '<p id="charger-setup-status" role="status"></p></section>' : '';
+        '<p id="charger-setup-status" role="status"></p></section>' : '<div class="driver-lab" data-driver-lab hidden></div>';
       html += '<fieldset><legend>' + (S.chargerSetup ? 'Choose your charger' : 'Add from catalog') + '</legend>' +
         '<div class="field-row"><div>' +
         // You know your hardware, not which driver covers it. The catalog
@@ -1050,9 +1090,9 @@
         // the cards are what an operator actually looks at.
         '<select id="driver-catalog-picker" hidden><option value="">Loading catalog…</option></select>' +
         '<div id="driver-catalog-results" class="drv-catalog-results">Loading catalog…</div>' +
-        // New driver types reach the beta channel first. Fetching them is the
-        // owner's move; they join the same list, marked, and nothing else
-        // changes until one is added.
+        // The list already holds every driver in the box's copy of the
+        // signed channel. This asks the channel again now; nothing changes
+        // until a driver is added.
         '<p style="margin:6px 0 0"><button type="button" class="btn-add" id="driver-catalog-more">Look for more drivers</button> ' +
         '<span id="driver-catalog-more-status" class="drv-version-status"></span></p>' +
         '<div class="field-row"><div>' +
@@ -1096,17 +1136,18 @@
           '</div></div>' +
           '<label><input type="checkbox" data-checkbox-path="drivers.' + idx + '.is_site_meter"' + (d.is_site_meter ? ' checked' : '') + '> Site meter ' + help('Exactly one driver should be the site meter — its grid reading defines the point-of-measurement the PI loop balances.') + '</label>';
         if (mqtt) {
+          var mqttPath = 'drivers.' + idx + (cap.mqtt ? '.capabilities.mqtt.' : '.mqtt.');
           html += '<fieldset><legend>MQTT</legend>' +
             '<div class="field-row"><div>' +
             '<label>Host ' + help('IP or hostname of the MQTT broker: the device itself, or the broker it publishes to.') + '</label>' +
-            '<input type="text" data-path="drivers.' + idx + '.capabilities.mqtt.host" value="' + escHtml(mqtt.host) + '">' +
+            '<input type="text" data-path="' + mqttPath + 'host" value="' + escHtml(mqtt.host) + '">' +
             '</div><div>' +
-            '<label>Port</label><input type="number" data-path="drivers.' + idx + '.capabilities.mqtt.port" value="' + (mqtt.port || 1883) + '">' +
+            '<label>Port</label><input type="number" data-path="' + mqttPath + 'port" value="' + (mqtt.port || 1883) + '">' +
             '</div></div>' +
             '<div class="field-row"><div>' +
-            '<label>Username</label><input type="text" data-path="drivers.' + idx + '.capabilities.mqtt.username" value="' + escHtml(mqtt.username || "") + '">' +
+            '<label>Username</label><input type="text" data-path="' + mqttPath + 'username" value="' + escHtml(mqtt.username || "") + '">' +
             '</div><div>' +
-            '<label>Password</label><input type="password" data-path="drivers.' + idx + '.capabilities.mqtt.password" value="' + escHtml(mqtt.password || "") + '">' +
+            '<label>Password</label><input type="password" data-path="' + mqttPath + 'password" value="' + escHtml(mqtt.password || "") + '">' +
             '</div></div></fieldset>';
         }
         if (modbus) {
@@ -1133,15 +1174,16 @@
         var hasApiCredsField = Object.prototype.hasOwnProperty.call(dcfg, 'client_id') ||
                                Object.prototype.hasOwnProperty.call(dcfg, 'client_secret');
         var catalogEntry = (S.catalogByLua || {})[d.lua];
+        var knownCharger = flow().chargerKind(d, catalogEntry);
         var caps = (catalogEntry && catalogEntry.capabilities) || [];
         var isVehicleDriver = cap.http != null &&
           (caps.indexOf("vehicle") >= 0 ||
            Object.prototype.hasOwnProperty.call(dcfg, 'vin') ||
            Object.prototype.hasOwnProperty.call(dcfg, 'ip'));
-        var isLocalHTTP = !isVehicleDriver && cap.http != null && hasHostField;
+        var isLocalHTTP = !knownCharger && !isVehicleDriver && cap.http != null && hasHostField;
         // OAuth2 client_credentials drivers (e.g. MyUplink): identify via client_id/client_secret keys.
         var isApiCredsDriver = !isVehicleDriver && cap.http != null && !hasHostField && hasApiCredsField;
-        var isCloudDriver = !isVehicleDriver && !isApiCredsDriver && cap.http != null && !hasHostField &&
+        var isCloudDriver = !knownCharger && !isVehicleDriver && !isApiCredsDriver && cap.http != null && !hasHostField &&
           (hasAuthField || Object.keys(dcfg).length === 0);
         if (isVehicleDriver) {
           var vcfg = d.config || {};
@@ -1327,6 +1369,7 @@
             '</details>' +
             '</fieldset>';
         }
+        html += chargerConnectionFields(d, catalogEntry, idx, help, escHtml);
         // Slot for catalog-declared config_secrets (e.g. sonnen Auth-Token).
         // Filled by the after() pass once /api/drivers/catalog has resolved.
         html += '<div class="drv-secrets-slot" data-driver-idx="' + idx + '"></div>';
@@ -1382,6 +1425,8 @@
       var bodyEl = ctx.bodyEl;
       var escHtml = ctx.escHtml;
       var help = ctx.help;
+      var driverLab = bodyEl.querySelector("[data-driver-lab]");
+      if (driverLab && S.mountDriverLab) S.mountDriverLab(driverLab, apiFetch);
 
       function moduleOptions(slot) {
         var versions = slot.querySelector(".drv-module-versions");
@@ -1425,6 +1470,9 @@
         var entry = chosen ? { id: chosen.dataset.id, version: chosen.dataset.version } : null;
         var profiles = configProfilesFor(entry);
         wrap.hidden = profiles.length === 0;
+        // A list refresh with the same driver chosen keeps the chosen profile;
+        // its default carries another Unit ID.
+        var keptProfile = profileSelect.value;
         profileSelect.innerHTML = "";
         profiles.forEach(function (profile) {
           var opt = document.createElement("option");
@@ -1432,11 +1480,16 @@
           opt.textContent = profile.label + " · Unit ID " + profile.unitId;
           profileSelect.appendChild(opt);
         });
+        if (profiles.some(function (profile) { return profile.value === keptProfile; })) {
+          profileSelect.value = keptProfile;
+        }
       }
 
       function populateCatalogPicker(entries, channel) {
         var sel = document.getElementById("driver-catalog-picker");
         if (!sel) return;
+        // Channel drivers can join after the operator has chosen a card.
+        var kept = sel.value;
         sel.innerHTML = "";
         if (entries.length === 0) {
           sel.innerHTML = "<option value=''>(no drivers found)</option>";
@@ -1465,6 +1518,7 @@
           opt.dataset.readOnly = e.read_only ? "true" : "false";
           sel.appendChild(opt);
         });
+        if (kept) sel.value = kept;
         S.catalogEntries = entries;
         renderCatalogCards(entries);
         syncCatalogProfilePicker();
@@ -1645,6 +1699,9 @@
           var entry = byLua[d.lua];
           var secrets = (entry && entry.config_secrets) || [];
           var dcfg = d.config || {};
+          if (flow().chargerKind(d, entry) === 'myenergi_zappi') {
+            secrets = secrets.filter(function (key) { return key !== 'api_key'; });
+          }
           // OAuth apicreds drivers (client_id/client_secret) render the
           // Client Secret in their own "MyUplink connection" fieldset, and
           // the refresh_token is managed by the Connect flow — never hand-
@@ -1761,6 +1818,11 @@
           wrap.hidden = caps.indexOf("apicreds") < 0;
         });
         populateCatalogPicker(entries, "release");
+        // Every driver in the signed channel joins the list without a click.
+        // This reads the box's own copy, which Core refreshes once a day.
+        fetchCatalog("/api/device_repository/catalog").then(function (data) {
+          addChannelEntries(channelEntries(data, "stable"));
+        }).catch(function () {});
       });
 
       // Filtering happens over the catalog already fetched, so typing costs
@@ -1771,10 +1833,9 @@
       });
 
       // The release carries a set of drivers; the signed channel has more.
-      // Fetching them is the owner's move: they join the same list, marked
-      // by where they come from, and nothing changes until one is added.
-      // Versions of a driver already listed are not added here; those are
-      // chosen per device under Versions.
+      // They join the same list, marked by where they come from, and nothing
+      // changes until one is added. Versions of a driver already listed are
+      // not added here; those are chosen per device under Versions.
       function channelEntries(data, channel) {
         return ((data && data.entries) || []).map(function (candidate) {
           var signed = (candidate && candidate.driver) || {};
@@ -1788,6 +1849,21 @@
             repository_id: candidate.repository_id || ""
           });
         });
+      }
+      // Adds the channel drivers the list lacks and returns them.
+      function addChannelEntries(candidates) {
+        var listed = S.catalogEntries || [];
+        var known = {};
+        listed.forEach(function (e) { known[e.id] = true; known[e.filename] = true; });
+        var added = [];
+        candidates.forEach(function (e) {
+          if (!e.id || known[e.id] || known[e.filename]) return;
+          known[e.id] = true;
+          known[e.filename] = true;
+          added.push(e);
+        });
+        if (added.length) populateCatalogPicker(listed.concat(added), "release");
+        return added;
       }
       function fetchCatalog(path) {
         return apiFetch(path).then(function (r) {
@@ -1808,25 +1884,16 @@
           var failed = settled.filter(function (r) { return r.status !== "fulfilled"; });
           if (failed.length === settled.length) throw failed[0].reason;
           var results = settled.map(function (r) { return r.status === "fulfilled" ? r.value : null; });
-          var listed = S.catalogEntries || [];
-          var known = {};
-          listed.forEach(function (e) { known[e.id] = true; known[e.filename] = true; });
-          var added = [];
-          channelEntries(results[0], "stable").concat(channelEntries(results[1], "beta")).forEach(function (e) {
-            if (!e.id || known[e.id] || known[e.filename]) return;
-            known[e.id] = true;
-            known[e.filename] = true;
-            added.push(e);
-          });
-          populateCatalogPicker(listed.concat(added), "release");
+          var added = addChannelEntries(channelEntries(results[0], "stable").concat(channelEntries(results[1], "beta")));
           var beta = added.filter(function (e) { return e.channel === "beta"; }).length;
           var parts = [];
           if (added.length > beta) parts.push((added.length - beta) + " from the driver channel");
           if (beta) parts.push(beta + " in testing, marked beta");
+          // The reason is what lets an owner, or whoever helps them, fix it.
           var note = failed.length ? " " + (results[1] ? "The driver channel" : "The beta channel") +
-            " could not be reached." : "";
+            " failed: " + ((failed[0].reason && failed[0].reason.message) || "no answer") + "." : "";
           if (status) status.textContent = (added.length === 0
-            ? "The release already has every signed driver."
+            ? "The list already has every signed driver."
             : "Added " + parts.join(" and ") + ".") + note;
         }).catch(function (err) {
           if (status) status.textContent = err.message;
@@ -1908,12 +1975,16 @@
         var charger = (config.drivers || []).find(function (device) { return device.name === S.chargerSetupPending; });
         var status = document.getElementById('charger-setup-status');
         if (!charger) { status.textContent = 'Choose your charger below first.'; return; }
+        var entry = catalogEntryForLua(charger.lua);
         var connection = charger.config || {};
-        if (Object.prototype.hasOwnProperty.call(connection, 'email') && (!connection.email || !connection.serial)) {
+        var chargerError = flow().chargerConfigError(charger, entry);
+        if (chargerError) { status.textContent = chargerError; return; }
+        var knownCharger = flow().chargerKind(charger, entry);
+        if (!knownCharger && Object.prototype.hasOwnProperty.call(connection, 'email') && (!connection.email || !connection.serial)) {
           status.textContent = 'Connect your account and choose the charger first.';
           return;
         }
-        if (Object.prototype.hasOwnProperty.call(connection, 'host') && !connection.host) {
+        if (!knownCharger && Object.prototype.hasOwnProperty.call(connection, 'host') && !connection.host) {
           status.textContent = 'Enter your charger’s address first.';
           return;
         }
@@ -2115,6 +2186,13 @@
           ctx.captureCurrentTab();
           var driver = config.drivers && config.drivers[dIdx];
           if (!driver) return;
+          var chargerError = flow().chargerConfigError(driver, catalogEntryForLua(driver.lua));
+          if (chargerError && statusEl) {
+            statusEl.textContent = chargerError;
+            statusEl.className = "driver-test-status error";
+            if (outputEl) outputEl.hidden = true;
+            return;
+          }
           if (statusEl) {
             statusEl.textContent = "Testing...";
             statusEl.className = "driver-test-status";
@@ -2182,6 +2260,7 @@
         if (card.scrollIntoView) card.scrollIntoView({ block: "center" });
         var field = card.querySelector(
           '[data-path="drivers.' + idx + '.config.email"],' +
+          '[data-path="drivers.' + idx + '.config.hub_serial"],' +
           '[data-path="drivers.' + idx + '.config.host"],' +
           '[data-path="drivers.' + idx + '.config.ip"],' +
           '[data-path="drivers.' + idx + '.capabilities.mqtt.host"],' +

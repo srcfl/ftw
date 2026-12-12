@@ -5,6 +5,7 @@ import (
 	"net"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/srcfl/ftw/go/internal/drivers"
 )
@@ -28,10 +29,16 @@ func NewEngine() *Engine {
 // different slaves. The socket stays up until every handle (drivers and
 // the proxy pin) has Closed.
 func (e *Engine) Open(host string, port, unitID int, allowUnverifiedLocal bool) (drivers.ModbusCap, error) {
+	return e.OpenWithTimeout(host, port, unitID, allowUnverifiedLocal, 0)
+}
+
+// OpenWithTimeout is Open with a connect and request timeout for a slow
+// device. Zero keeps the default.
+func (e *Engine) OpenWithTimeout(host string, port, unitID int, allowUnverifiedLocal bool, timeout time.Duration) (drivers.ModbusCap, error) {
 	if e == nil {
 		return nil, errors.New("modbus engine is nil")
 	}
-	cap, err := DialWithOptions(host, port, unitID, allowUnverifiedLocal)
+	cap, err := DialWithTimeout(host, port, unitID, allowUnverifiedLocal, timeout)
 	if err != nil {
 		return nil, err
 	}

@@ -27,6 +27,9 @@ Usage:
   ftw backup [--output-dir DIR]       make a verified full backup; DIR gets a checked copy
   ftw support [--output FILE]         write the redacted support file
   ftw password reset                  turn the house password off, to choose a new one
+  ftw claim [--wait DURATION]         show the claim code an owner types when their assistant asks
+  ftw claim reset                     remove every assistant and make a new claim code
+            [--json]                    either one as one JSON object, for a script
   ftw help
 
 Every command takes --url URL (default http://127.0.0.1:8080).
@@ -117,6 +120,8 @@ func run(args []string, stdout, stderr io.Writer, e env) int {
 		err = runSupport(args[1:], stdout, e)
 	case "password":
 		err = runPassword(args[1:], stdout, e)
+	case "claim":
+		err = runClaim(args[1:], stdout, e)
 	default:
 		err = usageError("unknown command " + args[0])
 	}

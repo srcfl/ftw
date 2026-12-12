@@ -108,6 +108,10 @@ type Snapshot struct {
 	// FuseA is the main fuse per phase, the scale the phases are read
 	// against. Sent only with at least one phase.
 	FuseA float64
+	// PVRatedW is the scale the solar power is read against: the
+	// inverters' rated AC power, else the panels' rated DC power. Zero
+	// when the box measures no solar or knows no rating, and then not sent.
+	PVRatedW float64
 
 	Sources []Source
 

@@ -72,6 +72,11 @@ func run(root, config, userDrivers, image string, args []string, execFn execFunc
 			return err
 		}
 		return json.NewEncoder(os.Stdout).Encode(state)
+	case "record-exit":
+		// Betas 0.183 to 0.186 installed a service that calls this after
+		// each stop. It now only removes their local boot records.
+		removeBootRecords(root)
+		return nil
 	case "prune":
 		if len(args) != 1 {
 			return fmt.Errorf("usage: ftw-launcher prune")
@@ -100,12 +105,16 @@ func run(root, config, userDrivers, image string, args []string, execFn execFunc
 		if len(args) > 0 {
 			args = args[1:]
 		}
+		// Fix trials are for native installs. A container's image may
+		// carry an older release than the slots, so it gets none.
+		features := nativeupdate.LauncherFixTrials
 		if image != "" {
+			features = ""
 			if err := takeImage(manager, image); err != nil {
 				return err
 			}
 		}
-		return launch(root, config, userDrivers, args, execFn)
+		return launch(root, config, userDrivers, features, args, execFn)
 	}
 	return fmt.Errorf("unknown command %q\n%s", command, usage)
 }
@@ -127,17 +136,18 @@ func takeImage(manager nativeupdate.Manager, image string) error {
 	return nil
 }
 
-func launch(root, config, userDrivers string, extra []string, execFn execFunc) error {
+func launch(root, config, userDrivers, features string, extra []string, execFn execFunc) error {
 	root, err := filepath.Abs(root)
 	if err != nil {
 		return err
 	}
 	manager := nativeupdate.Manager{Root: root}
+	removeBootRecords(root)
 	path, tag, trial, err := manager.Select()
 	if err != nil {
 		return err
 	}
-	if err := execRelease(path, tag, trial, root, config, userDrivers, extra, execFn); err == nil {
+	if err := execRelease(path, tag, trial, root, config, userDrivers, features, extra, execFn); err == nil {
 		return nil // A real syscall.Exec never returns.
 	} else if !trial {
 		return err
@@ -153,7 +163,7 @@ func launch(root, config, userDrivers string, extra []string, execFn execFunc) e
 	}
 	// With current damaged, the fallback is the previous release as a
 	// trial. It gets one attempt; a failure marks it so it is not retried.
-	err = execRelease(path, tag, trial, root, config, userDrivers, extra, execFn)
+	err = execRelease(path, tag, trial, root, config, userDrivers, features, extra, execFn)
 	if err != nil && trial {
 		if failErr := manager.FailTrial(tag); failErr != nil {
 			return fmt.Errorf("fallback trial exec failed (%v) and could not be recorded: %w", err, failErr)
@@ -162,7 +172,7 @@ func launch(root, config, userDrivers string, extra []string, execFn execFunc) e
 	return err
 }
 
-func execRelease(path, tag string, trial bool, root, config, userDrivers string, extra []string, execFn execFunc) error {
+func execRelease(path, tag string, trial bool, root, config, userDrivers, features string, extra []string, execFn execFunc) error {
 	binary := filepath.Join(path, "ftw")
 	args := []string{binary, "-config", config, "-web", filepath.Join(path, "web"), "-drivers", filepath.Join(path, "drivers")}
 	if userDrivers != "" {
@@ -171,14 +181,26 @@ func execRelease(path, tag string, trial bool, root, config, userDrivers string,
 	args = append(args, extra...)
 	env := make([]string, 0, len(os.Environ())+2)
 	for _, item := range os.Environ() {
-		if !strings.HasPrefix(item, "FTW_NATIVE_SLOT_ROOT=") && !strings.HasPrefix(item, "FTW_NATIVE_TRIAL_TAG=") {
+		if !strings.HasPrefix(item, "FTW_NATIVE_SLOT_ROOT=") && !strings.HasPrefix(item, "FTW_NATIVE_TRIAL_TAG=") &&
+			!strings.HasPrefix(item, nativeupdate.LauncherFeatures+"=") {
 			env = append(env, item)
 		}
 	}
 	env = append(env, "FTW_NATIVE_SLOT_ROOT="+root)
+	if features != "" {
+		env = append(env, nativeupdate.LauncherFeatures+"="+features)
+	}
 	if trial {
 		env = append(env, "FTW_NATIVE_TRIAL_TAG="+tag)
 	}
 	fmt.Fprintf(os.Stderr, "ftw-launcher: starting %s (trial=%t)\n", tag, trial)
 	return execFn(binary, args, env)
+}
+
+// removeBootRecords deletes the boot observation files that betas 0.183 to
+// 0.186 kept in the install root. Nothing reads them any more.
+func removeBootRecords(root string) {
+	for _, name := range []string{"boot-incident.json", ".boot-active"} {
+		_ = os.Remove(filepath.Join(root, name))
+	}
 }

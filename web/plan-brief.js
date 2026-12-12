@@ -1,6 +1,11 @@
 import { plannedEVWatts } from "./ev-plan.js";
 import { fillPlanSoC } from "./plan-soc.js";
 import { planNowWords } from "./control-feedback.js";
+import { offGridActive, offGridView } from "./offgrid.js";
+import "./power-words.js";
+
+// The same size-and-word rule as the rest of the page.
+const powerWords = globalThis.ftwPowerWords;
 
 function formatClock(tsMs) {
   const date = new Date(tsMs);
@@ -48,13 +53,6 @@ function actionLabel(action, hasBattery = true) {
     return `Use battery at ${(Math.abs(action.battery_w) / 1000).toFixed(1)} kW`;
   }
   return hasBattery ? "Keep the battery steady" : "No change planned";
-}
-
-function briefPower(watts) {
-  const value = Number(watts) || 0;
-  return Math.abs(value) >= 1000
-    ? `${(value / 1000).toFixed(1)} kW`
-    : `${Math.round(value)} W`;
 }
 
 function fractionOrNull(value) {
@@ -285,6 +283,18 @@ export function derivePlanBrief({
   fillPlanSoC(plan, socOpts);
   const actions = plan && Array.isArray(plan.actions) ? plan.actions : [];
   const hasBattery = batteryIsPresent(status, actions, plan);
+  const offGrid = offGridView(status);
+  if (offGridActive(status) && offGrid) {
+    return {
+      state: { key: "suspended", label: offGrid.plan, tone: "warn" },
+      next: { action: offGrid.planDetail, time: offGrid.mode },
+      reason: offGrid.text,
+      constraint: "",
+      forecast: { label: offGrid.plan, detail: offGrid.planDetail },
+      soc: batterySocNow(status, hasBattery, offGrid.planDetail),
+      planner: { label: offGrid.plan, detail: offGrid.text },
+    };
+  }
   const plannerMode = String(status.mode || "").startsWith("planner_");
 
   if (!enabled) {
@@ -369,7 +379,7 @@ export function derivePlanBrief({
   let constraint = cautionOff ? cautionCopy : "";
   if (clamps.length) {
     const adjusted = clamps
-      .map((dispatch) => `${dispatch.driver || "device"} to ${briefPower(dispatch.target_w)}`)
+      .map((dispatch) => `${dispatch.driver || "device"} to ${powerWords.formatPower(Number(dispatch.target_w) || 0, "battery")}`)
       .join(", ");
     constraint = `Safety adjusted ${adjusted} to stay within battery or site limits`;
   } else if (stale) {

@@ -3025,5 +3025,5 @@ func (s *Service) onlineFleetParams(p Params, fleet []BatteryFleetMember, fuseMa
 		storages[i].MaxDischargeW *= dischargeScale
 	}
 	p.Storages = storages
-	return withDeviceSoCCeilings(p, s.Tele), true
+	return withDeviceSoCCeilings(withDeviceSoCFloors(p, s.Tele), s.Tele), true
 }

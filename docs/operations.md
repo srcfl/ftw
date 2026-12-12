@@ -42,6 +42,7 @@ ftw update [--channel beta|stable] [--retry]
 ftw rollback                                # previous release, same data
 ftw backup --output-dir /media/usb/ftw      # verified full backup, copied off the disk
 ftw support [--output FILE]                 # redacted support file
+ftw claim [reset]                           # a new box's claim code; reset starts over
 sudo systemctl restart ftw
 journalctl -u ftw -n 200 --no-pager         # logs; -f follows
 ```
@@ -190,6 +191,16 @@ mutations remain locked.
 remote access; remote access is the FTW app. See
 [architecture.md](architecture.md#remote-access-boundary).
 
+A reverse proxy on the box itself must send a forwarding header, such as
+`X-Forwarded-For`, `Forwarded` or `Via`. Core takes a loopback request with
+a loopback `Host` (`localhost`, `127.0.0.1` or `[::1]`) and no such header
+for the box itself, which needs no sign-in. A
+`.local` or `.home.arpa` name is the home network's name for the box, not
+the box itself. With the header, Core judges the request as one
+from the home network: it signs in where the box asks, with the house
+password or, on a box with an owner and none, the claim code. nginx sends none unless
+told to: add `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`.
+
 ### House password
 
 The house password (`api.lan_auth`) keeps other devices on the home network
@@ -246,11 +257,54 @@ docker compose exec ftw /app/ftw password reset
 Either signs every browser out. Without shell access to the box, the
 password cannot be reset.
 
-An owner pairing QR is minted only from loopback or with the house
-password. Promoting a paired phone to owner uses the same gate. The
-first pairing on an empty box is an owner whatever the code said, so
-that mint also stays at the box. A viewer invite still works from the
-LAN once an owner exists.
+### Claim code
+
+A new box waits for its owner on FTW Cloud while it has no house password
+and no agent, phone or watch, and its claim link is on (see
+[agents.md](agents.md#a-new-boxs-claim)). Its owner asks their assistant to
+set up FTW and types the box's claim code when it asks. A box from the FTW
+image has the code on its card; `install.sh` prints it. On the box:
+
+```bash
+ftw claim            # the code, and whether the box waits for its owner
+ftw claim reset      # remove every assistant and make a new code
+ftw claim --json     # either one as one JSON object, for a script
+```
+
+`ftw claim reset` is for a box that someone else claimed first, or a box
+passed on. It ends every assistant's access, ends the hour-long locks after
+wrong codes and always makes a new code. The code on the card or label
+then no longer works; `ftw claim` and the box's page say so. A box with a
+house password or a paired phone stays owned and takes no claim. Settings →
+Access does the same reset, and its switch turns the claim link off and on.
+
+Keep the code once the box has an owner. On the home network, without a
+house password, it proves the box is yours. One rule holds: any request
+from another device that changes who has access needs the code; the box
+itself and an owner's phone do not. So the page asks for it before a reset,
+before it turns the claim link on or takes a first house password, before
+any pairing code (a guest's too), before it changes or removes a phone,
+before it turns FTW Cloud on or off or the app link off, before it removes
+an assistant, declines its request or cancels an invitation, and before it
+lists, makes, hands out or deletes a backup. `ftw backup` on the box needs
+no code. After five wrong codes from one device that device waits 30
+seconds; other devices, and the house password's sign-in, do not. Lost it?
+Run `ftw claim` on the box, which always shows it. A
+backup leaves the code out. A box restored from one takes the label's code
+again if it still used it, or else makes a new one; `ftw claim` shows which. `install.sh` stores its answer to "Set up
+with your assistant?" in `/var/lib/ftw/claim-link`; the switch overrides it.
+On Docker, run `docker compose exec ftw /app/ftw claim`, and `ftw backup`
+the same way. Without host networking, `ftw` on the host reaches Core
+through Docker's bridge, so Core does not take it for the box itself; the
+command says to run it inside the container.
+
+An owner pairing code comes from the box itself, from a browser signed in
+with the house password, or, on a box with no house password, from any
+device on the home network (29 August 2026). Once such a box has an owner,
+that device signs in with the claim code first, for an owner's code, a
+guest's code, a role change or a removal alike. The first pairing on a box with no
+owner phone is an owner whatever the code said, so a guest who removed the
+owner's phone could otherwise take the box with a guest's code.
 
 The FTW app and Home Assistant MQTT are unchanged.
 

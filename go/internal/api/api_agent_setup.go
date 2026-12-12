@@ -61,6 +61,43 @@ func (s *Server) ServeAgentSetup(w http.ResponseWriter, r *http.Request, message
 	if !setupAuthority(w, r) {
 		return
 	}
+	if call.CommunityCase != nil {
+		if message != protocol.MsgSetupEdit || len(call.JSON) != 0 || call.DriverLab != nil {
+			caseError(w, caseRefusal(http.StatusBadRequest, "E_CASE_INVALID", "Invalid community case route."))
+			return
+		}
+		s.handleAgentCommunityCase(w, r, *call.CommunityCase)
+		return
+	}
+	if call.PhoneLink {
+		if message != protocol.MsgSetupEdit || len(call.JSON) != 0 || call.DriverLab != nil || call.CoreFix != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid phone link route."})
+			return
+		}
+		s.handleAgentPhoneLink(w, r)
+		return
+	}
+	if call.CoreFix != nil {
+		if message != protocol.MsgSetupEdit || len(call.JSON) != 0 || call.DriverLab != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid core fix route."})
+			return
+		}
+		s.handleAgentCoreFix(w, r, call.CoreFix)
+		return
+	}
+	if call.DriverLab != nil {
+		if message != protocol.MsgSetupEdit || len(call.JSON) != 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid driver draft route."})
+			return
+		}
+		r.URL = &url.URL{Path: "/api/setup/driver-lab"}
+		r.RequestURI = r.URL.Path
+		r.Method = http.MethodPost
+		r.Body = io.NopCloser(bytes.NewReader(call.DriverLab))
+		r.ContentLength = int64(len(call.DriverLab))
+		s.handleAgentDriverLab(w, r)
+		return
+	}
 	var path string
 	var handle http.HandlerFunc
 	switch message {
@@ -78,6 +115,9 @@ func (s *Server) ServeAgentSetup(w http.ResponseWriter, r *http.Request, message
 		path, handle = "/api/setup/commit", s.handleSetupCommit
 	case protocol.MsgSetupRestart:
 		path, handle = "/api/setup/restart", s.handleSetupRestart
+	default:
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "This setup operation is unavailable on this box."})
+		return
 	}
 	r.URL = &url.URL{Path: path}
 	r.RequestURI = path

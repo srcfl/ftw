@@ -2,11 +2,16 @@ package appproto
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"regexp"
 	"sync"
 
 	"github.com/srcfl/ftw/go/protocol"
 )
+
+// auditFixTag is a Core fix tag; see nativeupdate.ValidFixTag.
+var auditFixTag = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(?:-beta\.[0-9]+)?-fix\.[0-9a-z]{6,32}$`)
 
 type setupGateway interface {
 	ServeAgentSetup(http.ResponseWriter, *http.Request, string, protocol.SetupCall, func() error)
@@ -76,10 +81,43 @@ func (h *Handler) onSetupCall(env Envelope) error {
 		if writer.status >= 400 || writer.panicked {
 			result = "refused"
 		}
-		h.audit(env.By, env.T, "", result)
+		if call.CoreFix != nil && h.cfg.Audit != nil {
+			// A Core change gets a row of its own that names it, refused
+			// or not.
+			h.cfg.Audit.Append(h.auditRow(env.By, env.T, h.coreFixTarget(call.CoreFix), result))
+		} else if call.PhoneLink && h.cfg.Audit != nil {
+			// So does a phone link: it can add an owner.
+			h.cfg.Audit.Append(h.auditRow(env.By, env.T, "phone_link", result))
+		} else {
+			h.audit(env.By, env.T, "", result)
+		}
 		if err := writer.finish(); err != nil {
 			h.log.Warn("setup reply ended", "err", err)
 		}
 	}()
 	return nil
+}
+
+// coreFixTarget names a core_fix call in the audit: the action and the fix
+// it acts on. A revert names the fix that runs.
+func (h *Handler) coreFixTarget(raw []byte) string {
+	var req struct {
+		Action string `json:"action"`
+		Tag    string `json:"tag"`
+	}
+	_ = json.Unmarshal(raw, &req)
+	switch req.Action {
+	case "status", "trial", "keep", "revert":
+	default:
+		return "core_fix"
+	}
+	tag := req.Tag
+	if req.Action == "revert" && h.cfg.Info != nil {
+		tag = h.cfg.Info.Identity().Build
+	}
+	target := "core_fix " + req.Action
+	if req.Action != "status" && auditFixTag.MatchString(tag) {
+		target += " " + tag
+	}
+	return target
 }

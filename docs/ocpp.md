@@ -282,8 +282,13 @@ site, immediately — no restart needed.
 | Charge Amps Dawn, Luna | Charge Amps Installer app over Bluetooth → CPMS settings | no |
 | Easee | Easee's commissioning API, once | one-time |
 | Zaptec | Zaptec Portal, needs the `Allow OCPP 1.6J` permission | one-time |
+| CTEK Chargestorm Connected, two outlets | the station's own web interface → OCPP | no |
 
 Easee and Zaptec need a one-time commissioning step through the vendor portal.
+A dual-outlet CTEK connects as one charge point with connector 1 and 2; name
+each outlet in its own charger entry ([Chargers with two outlets](#chargers-with-two-outlets)).
+Whether its firmware reports connector ids consistently and accepts a profile
+on connector 1 and 2 has not been checked on a bench yet.
 After that the charger talks only to FTW and the cloud is out of the runtime
 path. Charge Amps needs no cloud at all.
 
@@ -405,12 +410,69 @@ in ways that fail silently:
   available here, because FTW logs a limit it never imposed. Relative carries
   no timestamp to misread, and does not depend on the charger's clock agreeing
   with ours.
-- **Connector 0, then connector 1.** A profile on connector 0 applies to every
-  connector, which avoids depending on per-connector ids — unreliable on
+- **Connector 0, then connector 1, for a whole charger.** A charger entry that
+  names the charger's id gets a profile on connector 0, which applies to every
+  connector and avoids depending on per-connector ids — unreliable on
   dual-socket units such as the Charge Amps Aura. Some chargers read the
   connector-0 rule as `ChargePointMaxProfile`-only and reject it, so a refusal
   is retried once on connector 1. Refusing both is reported as an error: a
   charger FTW cannot steer must not look like one it can.
+- **A profile on connector 0 is a default for each connector, not a shared
+  budget.** 16 A there lets two cars draw 16 A each. On a charger with two
+  outlets and two cars, give each outlet its own charger entry (below), so
+  each gets its own limit and the planner shares the fuse between them.
+
+## Chargers with two outlets
+
+A dual-outlet charger is one charge point: one connection, one identity, with
+connector 1 and 2 on OCPP 1.6 (EVSE 1 and 2 on 2.0.1). FTW keeps each outlet's
+status, transaction, meter and limit apart.
+
+To steer the outlets one by one, name each in its own charger entry as
+`<charger id>:<connector>`. The Chargers tab offers both once the charger has
+reported them:
+
+```yaml
+loadpoints:
+  - id: left
+    driver_name: garage:1        # outlet 1 of the charge point "garage"
+    max_charge_w: 11000
+  - id: right
+    driver_name: garage:2
+    max_charge_w: 11000
+```
+
+What changes when the outlets are named:
+
+- Each outlet gets its own `TxDefaultProfile` on its own connector (EVSE on
+  2.0.1), with a profile id of its own (connector + 1) so one outlet's limit
+  never replaces the other's, and stack level 1 so it wins over a connector-0
+  profile left from before. A refusal is an error; there is nothing to retry.
+- Each outlet reports its own EV reading under its name. A car on an outlet no
+  entry names still counts against the site, under the plain charger id, so
+  dispatch never misses it.
+- A meter value on connector 0 is the charge point's total, not an outlet's.
+  On a charger that meters only its total, the total stays under the plain
+  charger id.
+- Connector 0 Unavailable or Faulted covers every outlet. Connector 0
+  Available only says the controller is up.
+- Each outlet keeps its own saved state, keyed by the charger's serial and the
+  connector.
+
+A charger entry that names the plain id keeps the whole charger as one: the
+sum of its outlets, one charge-point-wide limit. Single-socket chargers and the
+Aura need nothing new. Do not name a charger and its outlets in entries at the
+same time: the outlets' own profiles win on their connectors, and the
+charger-wide one steers only the rest.
+
+Moving back from outlet entries to one entry for the whole charger leaves the
+outlets' profiles (stack level 1) installed on the charger, where they still
+win over the charger-wide one. Clear them on the charger, or send it a reset,
+when you do that.
+
+Not shipped: a `ChargePointMaxProfile` on connector 0 as a hard ceiling for
+both outlets together. The per-outlet limits come from the planner, which
+already shares the site fuse between charger entries.
 
 ## One capacity, several cars: vehicle profiles
 

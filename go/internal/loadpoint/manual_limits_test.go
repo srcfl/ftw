@@ -14,7 +14,7 @@ func TestManualSelectionIsAPowerCeiling(t *testing.T) {
 		{1000, 11000, 0}, {0, 11000, 0}, {math.NaN(), 11000, 0},
 	} {
 		cfg.MaxChargeW = tc.max
-		got := clampManualPower(cfg, ManualHold{PowerW: tc.request, PhaseMode: "3p"}, SiteFuse{MaxAmps: 16, Voltage: 230, PhaseCnt: 3})
+		got, _ := clampManualPower(cfg, ManualHold{PowerW: tc.request, PhaseMode: "3p"}, SiteFuse{MaxAmps: 16, Voltage: 230, PhaseCnt: 3})
 		if got != tc.want {
 			t.Errorf("request %v max %v: got %v want %v", tc.request, tc.max, got, tc.want)
 		}
@@ -91,5 +91,22 @@ func TestFusePowerBudgetNeverRoundsUp(t *testing.T) {
 				t.Fatalf("want %v cap %v: sent %v, expected %v", tc.want, tc.cap, got, tc.expected)
 			}
 		})
+	}
+}
+
+// A forced off-grid charge names one phase. Its clamp measures the minimum on
+// one phase, so a 3p loadpoint keeps a hold that three phases would zero
+// (Codex review of srcfl/ftw#1865).
+func TestForcedOffGridHoldClampsOnOnePhase(t *testing.T) {
+	cfg := holdLoadpoint()
+	cfg.PhaseMode = "3p"
+	site := SiteFuse{MaxAmps: 16, Voltage: 230, PhaseCnt: 3}
+	hold := ManualHold{PowerW: 2760}
+	if got, why := clampManualPower(cfg, hold, site); got != 0 || why != "below_phase_minimum" {
+		t.Fatalf("three phases: got %v %q, want 0 below_phase_minimum", got, why)
+	}
+	got, why := clampManualPowerOn(cfg, hold, site, "1p")
+	if got <= 0 || why != "" {
+		t.Fatalf("one phase: got %v %q, want the hold kept", got, why)
 	}
 }

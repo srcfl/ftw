@@ -66,6 +66,11 @@ Each device's Versions list shows the release's copy, the signed stable
 versions and any beta newer than stable, with a link to what changed. Nothing
 there announces a new version; the owner checks and picks.
 
+Core refreshes the signed manifest at start and every `refresh_interval_h`.
+After a failed refresh it tries again after one minute and doubles the wait up
+to one hour, so a box that starts before its network is up still sees new
+drivers within minutes. The box keeps its last good copy meanwhile.
+
 Refreshing the signed manifest only updates discovery data. It never installs,
 activates or restarts a driver. FTW verifies the Ed25519 signature, driver ID,
 SemVer, host API range, URL, file size and SHA-256. Installation then compiles
@@ -132,10 +137,13 @@ curl -X POST http://127.0.0.1:8080/api/device_repository/drivers/easee_cloud/ins
   -H 'Content-Type: application/json' -d '{"channel":"beta","version":"1.3.3"}'
 ```
 
-Beta receives reviewed `main` commits. Stable promotion accepts only the exact
+Beta receives reviewed `main` commits, and the same release run promotes each
+one to stable, so both carry one channel. Promotion accepts only the exact
 commit named by the signed beta manifest. It rebuilds the signed channel for
 stable but requires unchanged driver bytes unless that driver's SemVer rises.
-There is no edge channel.
+There is no edge channel. Settings → Devices lists every driver in the
+stable copy when a device is added; how far a driver is tested is stated on
+the driver.
 
 ## Runtime trust
 

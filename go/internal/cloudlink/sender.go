@@ -741,6 +741,9 @@ func (l *Link) rosterNumber(snap grantSnapshot) (uint64, cloudwire.Roster) {
 			}
 		}
 		sort.Slice(r.Pending, func(a, b int) bool { return string(r.Pending[a].Hash) < string(r.Pending[b].Hash) })
+		if len(roster.Claim) > 0 && snap.home != "" {
+			r.Claim = &cloudwire.Claim{Lookup: roster.Claim}
+		}
 	}
 	// The number follows what the roster says, not how long a code has
 	// left, so it does not rise every second a code is shown.
@@ -748,7 +751,13 @@ func (l *Link) rosterNumber(snap grantSnapshot) (uint64, cloudwire.Roster) {
 	for _, p := range r.Pending {
 		pending = append(pending, []any{p.Kind, p.Hash})
 	}
-	sum := digest([]any{r.Devices, r.Grant, pending, r.Noise, r.WebPush})
+	parts := []any{r.Devices, r.Grant, pending, r.Noise, r.WebPush}
+	if r.Claim != nil {
+		// Only a box that waits adds a part, so other boxes keep their
+		// number across this update.
+		parts = append(parts, r.Claim.Lookup)
+	}
+	sum := digest(parts)
 
 	l.mu.Lock()
 	defer l.mu.Unlock()

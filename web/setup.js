@@ -10,17 +10,49 @@
   // one means this wizard claims it and asks for the house password. Run
   // again from Settings, the box keeps the password it has.
   var firstRun = false;
+  // A new box that waits for its owner on FTW Cloud (ADR 0014) has started
+  // empty, so it has settings but no owner. The wizard asks it for the house
+  // password too, which makes whoever runs it the owner.
+  var waiting = false;
   fetch('/api/auth/status', {cache: 'no-store'}).then(function (r) {
     firstRun = r.status === 404;
-    // The answer can arrive after the last step is already on screen.
-    var step = document.getElementById('house-password-step');
-    if (step && currentStep === TOTAL_STEPS) step.hidden = !asksHousePassword();
+    showHousePasswordStep();
     // Only a new box answers /api/setup/assistant.
     document.getElementById('assistant-open').hidden = !firstRun;
   }).catch(function () {});
+  if (window.FTWClaim) {
+    window.FTWClaim.mount(document.getElementById('claim'), {onlyCode: true, label: true}).then(function (info) {
+      waiting = !!(info && !info.owner);
+      showHousePasswordStep();
+    });
+  }
+
+  // The answers can arrive after the last step is already on screen.
+  function showHousePasswordStep() {
+    var step = document.getElementById('house-password-step');
+    if (step && currentStep === TOTAL_STEPS) step.hidden = !asksHousePassword();
+  }
 
   function asksHousePassword() {
-    return firstRun && !window.FTWHomeAssistant;
+    return (firstRun || waiting) && !window.FTWHomeAssistant;
+  }
+
+  // A box that has started takes the house password on its own route, before
+  // the settings: the sign-in it answers with then carries the save.
+  //
+  // An assistant can claim the box while this page is open (ADR 0014). The
+  // box then asks this page to sign in with its claim code first, in the
+  // sign-in lan-auth.js shows.
+  function setHousePassword(password) {
+    return fetch('/api/auth/password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({enabled: true, password: password})
+    }).then(function (r) {
+      if (!r.ok) return r.json().catch(function () { return {}; }).then(function (d) {
+        throw new Error('FTW could not set the house password: ' + (d.error || 'HTTP ' + r.status));
+      });
+    });
   }
 
   // --- Setup with ChatGPT or Claude ---
@@ -364,7 +396,7 @@
   function chooseDriver(entry, scan) {
     pick = { entry: entry, scan: scan || null };
     var driver = flow().newDriver(entry, { name: uniqueName(entry) });
-    var kind = flow().addressKind(driver);
+    var kind = flow().addressKind(driver, entry);
     var defaults = entry.connection_defaults || {};
 
     document.getElementById('device-find').hidden = true;
@@ -428,6 +460,38 @@
       serialGroup.id = 'dev-serial-group';
       serialGroup.hidden = true;
     }
+    if (flow().chargerKind(driver, entry) === 'home_assistant_charger') {
+      field(fields, 'dev-mqtt-username', 'MQTT username', input('text', ''));
+      field(fields, 'dev-mqtt-password', 'MQTT password', input('password', ''));
+    }
+    flow().chargerFields(driver, entry).forEach(function (setting) {
+      var el;
+      if (setting.options) {
+        el = document.createElement('select');
+        setting.options.forEach(function (option) {
+          var opt = document.createElement('option');
+          opt.value = String(option.value);
+          opt.textContent = option.label;
+          el.appendChild(opt);
+        });
+        el.value = String(setting.defaultValue);
+      } else {
+        el = input(setting.type, '', setting.placeholder);
+        if (setting.inputmode) el.inputMode = setting.inputmode;
+        if (setting.type === 'number') {
+          el.min = String(setting.min);
+          el.max = String(setting.max);
+          el.step = '1';
+        }
+      }
+      var group = field(fields, 'dev-charger-' + setting.key, setting.label, el);
+      if (setting.help) {
+        var hint = document.createElement('p');
+        hint.className = 'connection-hint';
+        hint.textContent = setting.help;
+        group.appendChild(hint);
+      }
+    });
     if (has(driver.config, 'username')) field(fields, 'dev-username', 'Username', input('text', ''));
     if (kind === 'host' && has(driver.config, 'password')) field(fields, 'dev-password', 'Password', input('password', ''));
     flow().secretKeys(entry, driver).forEach(function (key) {
@@ -513,7 +577,7 @@
     if (devices.some(function (d) { return d.driver.name === driver.name; })) {
       return { error: 'Another device already has the name ' + driver.name + '.' };
     }
-    var kind = flow().addressKind(driver);
+    var kind = flow().addressKind(driver, entry);
     if (kind === 'modbus' || kind === 'mqtt' || kind === 'host') {
       var host = value('dev-host');
       if (!host) return { error: 'Enter the device address.' };
@@ -529,6 +593,22 @@
     }
     if (has(driver.config, 'username')) driver.config.username = value('dev-username');
     if (kind === 'host' && has(driver.config, 'password')) driver.config.password = document.getElementById('dev-password').value;
+    if (flow().chargerKind(driver, entry) === 'home_assistant_charger') {
+      var username = value('dev-mqtt-username');
+      var password = document.getElementById('dev-mqtt-password').value;
+      if (username) driver.capabilities.mqtt.username = username;
+      if (password) driver.capabilities.mqtt.password = password;
+    }
+    flow().chargerFields(driver, entry).forEach(function (setting) {
+      var el = document.getElementById('dev-charger-' + setting.key);
+      if (setting.type === 'checkbox') {
+        driver.config[setting.key] = el.checked;
+      } else if (el.value) {
+        driver.config[setting.key] = setting.options || setting.type === 'number' ? Number(el.value) : el.value;
+      }
+    });
+    var chargerError = flow().chargerConfigError(driver, entry);
+    if (chargerError) return { error: chargerError };
     flow().secretKeys(entry, driver).forEach(function (key) {
       var v = value('dev-secret-' + key);
       if (v) driver.config[key] = v;
@@ -908,16 +988,19 @@
         document.getElementById('house-password').focus();
         return;
       }
-      cfg.house_password = password;
+      if (firstRun) cfg.house_password = password;
     }
     btn.disabled = true;
     btn.textContent = 'Saving...';
 
-    fetch('/api/config', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(cfg)
-    })
+    function postConfig() {
+      return fetch('/api/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(cfg)
+      });
+    }
+    (asked && !firstRun ? setHousePassword(password).then(postConfig) : postConfig())
       .then(function (r) {
         // Core's own reason, said where the owner is looking.
         if (!r.ok) return r.json().then(function (d) { throw new Error('FTW could not save: ' + (d.error || 'HTTP ' + r.status)); });

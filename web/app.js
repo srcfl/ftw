@@ -279,14 +279,29 @@
   const lastUpdate = $("last-update");
   const versionEl = $("version");
   // ---- Formatting ----
-  function formatW(w) {
-    if (w == null || !isFinite(w)) return "—";
-    const abs = Math.abs(w);
-    if (abs >= 1000) {
-      return (w / 1000).toFixed(1) + " kW";
+  // The UI never shows a raw minus. power-words.js, loaded before this file,
+  // gives a size and the word for its direction; it is read when used. If
+  // that file failed to load, the page still draws, with sizes and no words.
+  function powerWords() { return globalThis.ftwPowerWords || SIZES_ONLY; }
+  var SIZES_ONLY = (function () {
+    function size(w) {
+      if (w == null || !isFinite(w)) return "—";
+      var abs = Math.abs(w);
+      return abs >= 1000 ? (abs / 1000).toFixed(1) + " kW" : Math.round(abs) + " W";
     }
-    return Math.round(w) + " W";
-  }
+    var none = { above: "", below: "" };
+    return {
+      formatW: size, formatSignedW: size, formatPower: size,
+      formatTarget: function (w) { return "→ " + size(w); },
+      directionWord: function () { return ""; },
+      trackingGap: function (a, t) { return (Number(a) || 0) - (Number(t) || 0); },
+      trackingText: function () { return ""; },
+      SIDES: { live: none, battery: none, plan: none, diagnose: none },
+      drawSides: function () {},
+    };
+  })();
+  function formatW(w) { return powerWords().formatW(w); }
+  function formatPower(w, kind) { return powerWords().formatPower(w, kind); }
 
   // Fuse bar color. The bar is grid power, so it takes the grid colour, as
   // on the phone; from 90 % it takes the alarm, because operators just need
@@ -323,14 +338,6 @@
     if (kwh >= 10) return kwh.toFixed(1) + " kWh";
     return kwh.toFixed(2) + " kWh";
   }
-  function formatSignedWh(wh) {
-    if (wh == null) return "Unknown";
-    var v = Number(wh) || 0;
-    var abs = Math.abs(v);
-    var sign = v > 0.5 ? "+" : v < -0.5 ? "-" : "±";
-    if (abs >= 1000) return sign + (abs / 1000).toFixed(2) + " kWh";
-    return sign + Math.round(abs) + " Wh";
-  }
   function formatWhMagnitude(wh) {
     if (wh == null) return "Unknown";
     var abs = Math.abs(Number(wh) || 0);
@@ -350,10 +357,25 @@
     if (kind === "bat") return v > 0 ? "is-charging" : "is-discharging";
     return "is-neutral";
   }
+  // The live strip's value: grid and battery go both ways, so a word says
+  // which, on its own line; solar and car do not. Home use keeps Core's
+  // sign (see formatSignedW).
+  function liveStatParts(key, w) {
+    if (key === "load") return { size: powerWords().formatSignedW(w), word: "" };
+    var kind = key === "grid" ? "grid" : key === "bat" ? "battery" : null;
+    return { size: formatW(w), word: kind ? powerWords().directionWord(w, kind) : "" };
+  }
   function updateLiveStat(key, w, cls) {
     var el = document.getElementById("live-stat-" + key);
     if (!el) return;
-    el.textContent = formatW(w);
+    var parts = liveStatParts(key, w);
+    el.textContent = parts.size;
+    if (parts.word) {
+      var dir = document.createElement("span");
+      dir.className = "live-stat-dir";
+      dir.textContent = " " + parts.word;
+      el.appendChild(dir);
+    }
     el.className = "live-stat-value " + (cls || "is-neutral");
   }
   function updateLiveSocStat(soc) {
@@ -365,9 +387,43 @@
   }
   function batteryTargetLine(targetW) {
     if (targetW == null || !isFinite(targetW)) return "";
-    // Just the target — the "· charging/discharging" suffix overflowed the
-    // node circle; the live W value + SoC% already convey direction.
-    return "target " + formatW(targetW);
+    // Just the target and one short word; "charging/discharging" overflowed
+    // the node circle.
+    return "target " + formatPower(targetW, "battery");
+  }
+
+  // A live tooltip row's value and target. The grid and batteries go both
+  // ways, so their rows carry a word; Home use keeps Core's sign; the other
+  // rows are sizes.
+  function tooltipPowerText(lab, i) {
+    var kind = lab.name === "Grid" ? "grid" : "target" in lab ? "battery" : null;
+    var actual = kind ? formatPower(lab.data[i], kind)
+      : lab.name === "Load" ? powerWords().formatSignedW(lab.data[i])
+      : formatW(lab.data[i]);
+    var target = lab.target && i < lab.target.length && Math.abs(lab.target[i]) > 1
+      ? powerWords().formatTarget(lab.target[i], lab.data[i], kind || "")
+      : "";
+    return { actual: actual, target: target };
+  }
+
+  // A forecast tooltip row: the plan's battery and grid say their
+  // direction, predicted Home use keeps its sign like the live value, and
+  // the other rows are sizes or text as given.
+  function forecastRowText(lab) {
+    if (lab.literal) return lab.val;
+    if (lab.showSign) return formatPower(lab.val, lab.name === "Grid" ? "grid" : "battery");
+    if (lab.name === "Load pred") return powerWords().formatSignedW(lab.val);
+    return formatW(lab.val);
+  }
+
+  // A driver card's battery row: the reading, its target and how far apart
+  // they are.
+  function batteryRowParts(actualW, targetW) {
+    return {
+      actual: formatPower(actualW, "battery"),
+      target: powerWords().formatTarget(targetW, actualW, "battery"),
+      tracking: powerWords().trackingText(actualW, targetW),
+    };
   }
 
   function hasControllableBatteryDrivers(data) {
@@ -478,17 +534,13 @@
     if (lastFlowStatus) paintEnergyFlow(lastFlowStatus);
   };
 
-  function energyFlowOpts(data) {
-    var byDriver = {};
-    (data.dispatch || []).forEach(function (d) {
-      if (d && d.driver) byDriver[d.driver] = Number(d.target_w) || 0;
-    });
+  function energyFlowOpts() {
+    // The battery bubble prints a size, so the line under it is the
+    // readings' own word: charging, discharging, idle or observe only. The
+    // target it used to show there did not fit beside that word; it stays
+    // on the battery card in the Values view and on the driver card.
     return {
       idleW: (typeof window.FTW_FLOW_IDLE_W === "number" && window.FTW_FLOW_IDLE_W) || 42,
-      batterySub: function (name, d) {
-        if (d.observe_only) return "observe only";
-        return batteryTargetLine(byDriver[name]);
-      },
     };
   }
 
@@ -512,7 +564,7 @@
       queueFlowReplay();
       return;
     }
-    var opts = energyFlowOpts(data); opts.live = lastFlowLive;
+    var opts = energyFlowOpts(); opts.live = lastFlowLive;
     lastFlowReadings = window.ftwFlowReadingsFromStatus(data, opts);
     (lastFlowReadings.planets || []).forEach(function (p) {
       if (p.role !== "ev" || p.placeholder || !p.name) return;
@@ -540,6 +592,8 @@
 
   // ---- Render ----
   function render(data) {
+    var offGrid = window.ftwOffGridView ? window.ftwOffGridView(data) : null;
+    updateOffGridBanner(offGrid);
     var batteryTargetsByDriver = {};
     var totalBatteryTargetW = 0;
     var hasBatteryTarget = false;
@@ -620,7 +674,7 @@
     var targetDisp = document.getElementById("grid-target-display");
     if (targetDisp) {
       var t = data.grid_target_w || 0;
-      targetDisp.textContent = t === 0 ? "target 0" : "target " + formatW(t);
+      targetDisp.textContent = t === 0 ? "target 0" : "target " + formatPower(t, "grid");
     }
     var slotBadge = document.getElementById("grid-slot-badge");
     if (slotBadge) {
@@ -632,7 +686,8 @@
         // directions so the operator sees the slot's true exposure.
         var impWh = slot.import_wh;
         var expWh = slot.export_wh;
-        slotBadge.textContent = "15m ↑" + formatWhMagnitude(impWh) + " ↓" + formatWhMagnitude(expWh);
+        // The same arrows as the flow's daily line: ↓ import, ↑ export.
+        slotBadge.textContent = "15m ↓" + formatWhMagnitude(impWh) + " ↑" + formatWhMagnitude(expWh);
         slotBadge.className = "grid-slot-badge" +
           (impWh > expWh + 5 ? " slot-import" : expWh > impWh + 5 ? " slot-export" : "");
       } else {
@@ -667,11 +722,14 @@
       if (pvDir) pvDir.textContent = "generating";
     }
 
-    // Load
-    loadW.textContent = formatW(data.load_w);
+    // Load. Off-grid the grid meter reads 0 W; the inverter's house_load_w
+    // is the house. The banner carries the same number.
+    var shownLoadW = offGrid && offGrid.houseLoadW != null ? offGrid.houseLoadW : data.load_w;
+    loadW.textContent = powerWords().formatSignedW(shownLoadW);
     var loadDir = document.getElementById("load-dir");
     if (loadDir) {
-      loadDir.textContent = data.load_w == null || !isFinite(data.load_w) ? "no data"
+      loadDir.textContent = shownLoadW == null || !isFinite(shownLoadW) ? "no data"
+        : offGrid && offGrid.houseLoadW != null ? "house"
         : data.load_quality === "estimated" ? "estimated" : "using now";
     }
 
@@ -722,6 +780,7 @@
         ? "—"
         : Math.round(data.bat_soc * 100) + "% SoC";
     }
+    updateBatteryFloors(data, shownLoadW);
     var batTargetDisp = document.getElementById("bat-target-display");
     if (batTargetDisp) {
       batTargetDisp.textContent = hasBatteryTarget ? batteryTargetLine(totalBatteryTargetW) : "";
@@ -740,7 +799,7 @@
     var socStat = batConfigured && !batLive ? null : data.bat_soc;
     updateLiveStat("grid", data.grid_w, signClass("grid", data.grid_w));
     updateLiveStat("pv", pvStat, pvStat == null ? "is-neutral" : "is-export");
-    updateLiveStat("load", data.load_w, "is-neutral");
+    updateLiveStat("load", offGrid && offGrid.houseLoadW != null ? offGrid.houseLoadW : data.load_w, "is-neutral");
     updateLiveStat("bat", batStat, batStat == null ? "is-neutral" : signClass("bat", batStat));
     updateLiveSocStat(socStat);
 
@@ -768,7 +827,8 @@
     });
     revealManualModes(activeMode);
     // When planner is driving, grey out the grid-target slider and show a hint.
-    var plannerActive = (data.mode || "").indexOf("planner_") === 0;
+    var plannerActive = !offGrid && (data.mode || "").indexOf("planner_") === 0;
+    document.body.classList.toggle("is-offgrid", !!offGrid);
     // "Use the plan" belongs to plan.js, which also knows whether the
     // planner runs.
     var gridSlider = document.getElementById("grid-target-slider");
@@ -776,7 +836,11 @@
     var gridHint = document.getElementById("grid-target-hint");
     if (gridSlider) gridSlider.disabled = plannerActive;
     if (gridSend) gridSend.disabled = plannerActive;
-    if (gridHint) {
+    if (offGrid && gridHint) {
+      gridHint.textContent = offGrid.mode + ". " + offGrid.text;
+      gridHint.classList.add("card-hint-warn");
+      gridHint.style.display = "block";
+    } else if (gridHint) {
       // Always show the hint inside the modal — when planner is
       // driving, the hint *is* the explanation for the disabled
       // control, so it takes a brighter style (card-hint-active);
@@ -785,8 +849,11 @@
       gridHint.style.display = "block";
       gridHint.classList.toggle("card-hint-active", plannerActive);
     }
-    // Plan-stale banner
-    if (data.plan_stale && plannerActive && gridHint) {
+    // Plan-stale banner. Off-grid already named the pause above.
+    if (offGrid) {
+      if (gridSlider) gridSlider.disabled = true;
+      if (gridSend) gridSend.disabled = true;
+    } else if (data.plan_stale && plannerActive && gridHint) {
       gridHint.textContent = "⚠ Plan stale — falling back to self_consumption.";
       gridHint.classList.add("card-hint-warn");
     } else if (gridHint) {
@@ -801,7 +868,7 @@
     // dragged then mouse-released doesn't revert before Save is clicked.
     if (gridTargetSlider && !gridTargetDirty) {
       gridTargetSlider.value = data.grid_target_w;
-      gridTargetValue.textContent = formatW(data.grid_target_w);
+      gridTargetValue.textContent = formatPower(data.grid_target_w, "grid");
     }
     // Peak import ceiling. Backed by the new peak_import_ceiling_w
     // (hard rule across modes); 0 = disabled. Falls back to the legacy
@@ -942,7 +1009,7 @@
           if (bvw) {
             var sw = rawW;
             if (Math.abs(sw) < 1) sw = 0;
-            bvw.textContent = Math.round(sw) + " W";
+            bvw.textContent = formatPower(sw, "grid");
             bvw.classList.toggle("export", rawW < -1);
           }
         }
@@ -1075,6 +1142,7 @@
     var chartFontTooltip  = smallScreen ? "14px monospace" : "10px monospace";
     var chartFontTooltipS = smallScreen ? "13px monospace" : "9px monospace";
     var chartNowStrokeW   = smallScreen ? 2 : 1;
+    var chartFontSides    = smallScreen ? "11px monospace" : "10px monospace";
     if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
       canvas.width = w * dpr;
       canvas.height = h * dpr;
@@ -1422,7 +1490,16 @@
     for (var i2 = 0; i2 <= steps; i2++) {
       var yVal = yMin + (yRange * i2 / steps);
       var ly = pad.top + plotH - (plotH * i2 / steps);
+      // Today's totals never go below zero; that strip is only headroom.
+      if (chartView === "energy" && yVal < 0) continue;
       ctx.fillText(chartView === "energy" ? yVal.toFixed(1) + " kWh" : formatW(yVal), 2, ly + 4);
+    }
+    // The labels are sizes; these words say what sits on each side of zero.
+    if (chartView !== "energy" && yMin < 0 && yMax > 0) {
+      var zeroLabelY = pad.top + plotH * (1 - (0 - yMin) / yRange);
+      ctx.font = chartFontSides;
+      powerWords().drawSides(ctx, pad.left + 6, zeroLabelY, powerWords().SIDES.live, C.dim, C.surface);
+      ctx.font = chartFontAxis;
     }
 
     // Time labels
@@ -1593,7 +1670,19 @@
     var ts = chartHistory.timestamps[i] || 0;
     var timeStr = ts > 0 ? new Date(ts).toLocaleTimeString() : "";
     var lineHeight = 16;
+    // Wide enough for the longest row: name, value and target.
     var boxW = 200;
+    if (chartView !== "energy") {
+      labels.forEach(function (lab) {
+        if (i >= lab.data.length) return;
+        var t = tooltipPowerText(lab, i);
+        ctx.font = fontTooltip;
+        var need = 30 + ctx.measureText(lab.name).width + ctx.measureText(t.actual).width;
+        ctx.font = fontTooltipS;
+        if (t.target) need += 8 + ctx.measureText(t.target).width;
+        boxW = Math.max(boxW, Math.ceil(need));
+      });
+    }
     var boxH = (labels.length + 1) * lineHeight + 10;
 
     // Position tooltip (avoid going off-screen)
@@ -1635,16 +1724,16 @@
         ctx.fillStyle = C.text;
         ctx.fillText(lab.data[i].toFixed(2) + " kWh", boxX + boxW - 6, y);
       } else {
-        var actual = formatW(lab.data[i]);
+        var text = tooltipPowerText(lab, i);
         ctx.fillStyle = C.text;
-        ctx.fillText(actual, boxX + boxW - 6, y);
-        // Inline target as dim "(→ -674 W)" so user sees commanded vs actual
-        // in one glance. Skip when target is 0 to reduce visual noise.
-        if (lab.target && i < lab.target.length && Math.abs(lab.target[i]) > 1) {
-          var actualW = ctx.measureText(actual).width;
+        ctx.fillText(text.actual, boxX + boxW - 6, y);
+        // Inline target as dim "→ 674 W discharge" so user sees commanded vs
+        // actual in one glance.
+        if (text.target) {
+          var actualW = ctx.measureText(text.actual).width;
           ctx.fillStyle = C.dim;
           ctx.font = fontTooltipS;
-          ctx.fillText("→ " + formatW(lab.target[i]), boxX + boxW - 10 - actualW, y);
+          ctx.fillText(text.target, boxX + boxW - 10 - actualW, y);
           ctx.font = fontTooltip;
         }
       }
@@ -1708,8 +1797,7 @@
       ctx.fillText(lab.name, boxX + 18, y);
       ctx.fillStyle = C.text;
       ctx.textAlign = "right";
-      var val = lab.literal ? lab.val : formatW(lab.val);
-      ctx.fillText(val, boxX + boxW - 6, y);
+      ctx.fillText(forecastRowText(lab), boxX + boxW - 6, y);
       ctx.textAlign = "left";
     });
 
@@ -1744,15 +1832,19 @@
     });
   }
 
-  function v2xCommand(driver, powerW) {
+  // v2xCommand sends force_off_grid only when the operator confirmed a
+  // forced charge off the grid (offGridForceConfirmed).
+  function v2xCommand(driver, powerW, forceOffGrid) {
+    var body = {
+      action: powerW === 0 ? "v2x_stop" : "v2x_set_power",
+      driver: driver,
+      power_w: powerW,
+    };
+    if (forceOffGrid) body.force_off_grid = true;
     return apiFetch("/api/v2x/command", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action: powerW === 0 ? "v2x_stop" : "v2x_set_power",
-        driver: driver,
-        power_w: powerW,
-      }),
+      body: JSON.stringify(body),
     }).then(function (res) {
       if (!res.ok) {
         return parseResponseError(res).then(function (msg) { throw new Error(msg); });
@@ -1780,6 +1872,13 @@
 
   function formatOptionalW(w) {
     return w == null ? "—" : formatW(w);
+  }
+
+  // offGridForceConfirmed asks before a charge is forced off the grid (the
+  // V2X panel and the EV Charge now button). The text lives in offgrid.js.
+  function offGridForceConfirmed(name, power) {
+    var text = window.ftwOffGridForceConfirm ? window.ftwOffGridForceConfirm(name, power) : "";
+    return !!text && window.confirm(text);
   }
 
   // ---------------------------------------------------------------------
@@ -1835,17 +1934,24 @@
         if (v2xAction === "discharge" && powerW < 0) {
           if (!window.confirm("Discharge " + v2xName + " at " + formatW(powerW) + "?")) return;
         }
+        // Off the grid a charge is a forced charge: ask first, with the warning
+        // spelled out. Cancel sends nothing.
+        var forceOffGrid = false;
+        if (v2xAction === "charge" && powerW > 0 && document.body.classList.contains("is-offgrid")) {
+          if (!offGridForceConfirmed(v2xName, formatW(powerW))) return;
+          forceOffGrid = true;
+        }
 
         v2xBtn.disabled = true;
         if (status) {
           status.className = "v2x-command-status";
-          status.textContent = "Sending " + formatW(powerW) + "…";
+          status.textContent = "Sending " + formatPower(powerW, "v2x") + "…";
         }
-        v2xCommand(v2xName, powerW)
+        v2xCommand(v2xName, powerW, forceOffGrid)
           .then(function () {
             if (status) {
               status.className = "v2x-command-status ok";
-              status.textContent = powerW === 0 ? "Stopped" : "Sent " + formatW(powerW);
+              status.textContent = powerW === 0 ? "Stopped" : "Sent " + formatPower(powerW, "v2x");
             }
             setTimeout(fetchStatus, 600);
           })
@@ -1959,7 +2065,7 @@
         var v2xClass = v2xWVal < -100 ? "stat-ok" : (v2xWVal > 100 ? "stat-warn" : (connected ? "stat-warn" : "stat-dim"));
         var vehicleSoc = d.v2x_vehicle_soc != null ? formatSoc(d.v2x_vehicle_soc) : "—";
         var dcSummary = (d.v2x_dc_w != null || d.v2x_dc_v != null || d.v2x_dc_a != null)
-          ? formatOptionalW(d.v2x_dc_w) + " · " +
+          ? (d.v2x_dc_w == null ? "—" : formatPower(d.v2x_dc_w, "v2x")) + " · " +
             (d.v2x_dc_v != null ? d.v2x_dc_v.toFixed(0) + " V" : "—") + " · " +
             (d.v2x_dc_a != null ? d.v2x_dc_a.toFixed(1) + " A" : "—")
           : "—";
@@ -1977,7 +2083,7 @@
         body =
           '<div class="driver-stats">' +
           '  <span class="stat-label">State</span><span class="stat-value ' + v2xClass + '">' + escHtml(statusLabel) + '</span>' +
-          '  <span class="stat-label">Power</span><span class="stat-value">' + formatW(v2xWVal) + '</span>' +
+          '  <span class="stat-label">Power</span><span class="stat-value">' + formatPower(v2xWVal, "v2x") + '</span>' +
           '  <span class="stat-label">Vehicle SoC</span><span class="stat-value">' + vehicleSoc + '</span>' +
           '  <span class="stat-label">DC</span><span class="stat-value">' + escHtml(dcSummary) + '</span>' +
           '  <span class="stat-label">Session</span><span class="stat-value">' + escHtml(session) + '</span>' +
@@ -2027,21 +2133,24 @@
         // Battery target + tracking deviation. Skip if no dispatch (planner
         // hasn't run) OR this driver has no battery (target meaningless).
         var batteryRow =
-          '  <span class="stat-label">Battery</span><span class="stat-value">' + formatW(batWVal) + "</span>";
+          '  <span class="stat-label">Battery</span><span class="stat-value">' + formatPower(batWVal, "battery") + "</span>";
         var disp = (dispatchByDriver || {})[name];
         if (disp && d.bat_w != null && !d.observe_only) {
-          var dev = batWVal - disp.target_w;
+          // The same gap the words below describe, so a warning colour
+          // never sits on "on target".
+          var dev = powerWords().trackingGap(batWVal, disp.target_w);
           var devClass = Math.abs(dev) > 200 ? "stat-warn" : "stat-dim";
+          var row = batteryRowParts(batWVal, disp.target_w);
           batteryRow =
-            '  <span class="stat-label">Battery</span><span class="stat-value">' + formatW(batWVal) +
-            '    <span class="stat-target">→ ' + formatW(disp.target_w) + '</span>' +
-            '    <span class="' + devClass + '">Δ ' + formatW(dev) + '</span>' +
+            '  <span class="stat-label">Battery</span><span class="stat-value">' + row.actual +
+            '    <span class="stat-target">' + row.target + '</span>' +
+            '    <span class="' + devClass + '">' + row.tracking + '</span>' +
             "</span>";
         }
 
         body =
           '<div class="driver-stats">' +
-          '  <span class="stat-label">Meter</span><span class="stat-value">' + formatW(meterW) + "</span>" +
+          '  <span class="stat-label">Meter</span><span class="stat-value">' + formatPower(meterW, "grid") + "</span>" +
           '  <span class="stat-label">PV</span><span class="stat-value">' + formatW(-pvWVal) + "</span>" +
           batteryRow +
           (d.observe_only
@@ -2103,7 +2212,7 @@
       item.innerHTML =
         '<span class="dispatch-driver">' + escHtml(d.driver) + "</span>" +
         "<span>" +
-        '<span class="dispatch-target">' + formatW(d.target_w) + "</span>" +
+        '<span class="dispatch-target">' + formatPower(d.target_w, "battery") + "</span>" +
         (d.clamped ? '<span class="dispatch-clamped">CLAMPED</span>' : "") +
         "</span>";
       dispatchList.appendChild(item);
@@ -2370,6 +2479,46 @@
   // Heal events are set once at boot and never change, so a session-scoped
   // dismissal (keyed on the event) hides it without losing a fresh alert
   // after a later restart.
+  // The battery's minimum charge levels with where each came from, and the
+  // backup time. All text comes from battery-floors.js; nothing numeric lives
+  // here. Hidden when Core's status carries no floors.
+  function updateBatteryFloors(data, loadW) {
+    var el = document.getElementById("bat-floors");
+    if (!el) return;
+    var lines = window.ftwBatteryFloorLines ? window.ftwBatteryFloorLines(data, loadW) : [];
+    el.hidden = !lines.length;
+    el.textContent = "";
+    lines.forEach(function (line) {
+      var div = document.createElement("div");
+      div.textContent = line;
+      el.appendChild(div);
+    });
+  }
+
+  function updateOffGridBanner(view) {
+    var el = document.getElementById("offgrid-banner");
+    if (!el) return;
+    if (!view) {
+      el.hidden = true;
+      return;
+    }
+    el.hidden = false;
+    var kicker = document.getElementById("offgrid-banner-kicker");
+    var text = document.getElementById("offgrid-banner-text");
+    var list = document.getElementById("offgrid-banner-lines");
+    if (kicker) kicker.textContent = view.title || "Off the grid";
+    if (text) text.textContent = view.text || "";
+    if (list) {
+      var lines = window.ftwOffGridLines ? window.ftwOffGridLines(view) : [];
+      list.textContent = "";
+      lines.slice(1).forEach(function (line) {
+        var li = document.createElement("li");
+        li.textContent = line;
+        list.appendChild(li);
+      });
+    }
+  }
+
   function updateStorageBanner(storage) {
     var existing = document.getElementById("storage-banner");
     var bad = !!storage && (
@@ -2690,7 +2839,7 @@
   // poll skips overwrite while dirty. Mirrors the peak slider pattern.
   if (gridTargetSlider) {
     gridTargetSlider.addEventListener("input", function () {
-      gridTargetValue.textContent = formatW(Number(gridTargetSlider.value));
+      gridTargetValue.textContent = formatPower(Number(gridTargetSlider.value), "grid");
       gridTargetDirty = true;
       if (gridTargetSend) gridTargetSend.disabled = false;
     });
@@ -2867,6 +3016,13 @@
     return Math.round(m / 60) + " h";
   }
 
+  // offGridForcedText says why a charger runs while the house is off the
+  // grid, in the banner's language (offgrid.js).
+  function offGridForcedText() {
+    var copy = window.ftwOffGridCopy && window.ftwOffGridLanguage ? window.ftwOffGridCopy(window.ftwOffGridLanguage()) : null;
+    return copy ? copy.forcedCharge : "Charging off the grid on your request.";
+  }
+
   // manualStatusText is the one sentence the Manual tab and the plan strip
   // show while an operator hold runs. It follows the charger, not the
   // request: sent, taken by the charger, charging, not drawing, stalled or
@@ -2888,6 +3044,9 @@
     var end = lp.manual_release_soc > 0
       ? " Returns to the plan at the estimated " + Math.round(lp.manual_release_soc * 100) + " % target."
       : " Continues until the car stops drawing, you return to the plan, or unplug.";
+    // Off the grid the operator forced this charge (force_off_grid); the
+    // rest of the house stays on the inverter's backup.
+    if (m.off_grid_forced) end = " " + offGridForcedText() + end;
     switch (m.state) {
       case "pausing":
         return "Pause requested. " + ((lp.current_power_w || 0) >= 100 ? formatW(lp.current_power_w) + " is still flowing. " : "") + "Waiting for the charger to stop.";
@@ -2921,11 +3080,15 @@
           (reason || " Check the car's own charge limit or schedule, then the charger's app.");
       case "limited":
         if (m.limit_reason === "charger_limit") return "The charger limits this request to " + cmdA + " (" + reqA + " requested).";
+        if (m.limit_reason === "below_phase_minimum") return "Not charging: " + reqA + " is below 6 A on each phase, and no charger runs lower. Ask for 6 A or more.";
         if (m.limit_reason === "fuse_cooldown") {
           return "Paused by site power limits — " + reqA + " requested; charging resumes on its own." + sinceP;
         }
         if (m.limit_reason === "site_meter_stale") {
           return "Paused for safety: site-meter data is stale — " + reqA + " requested; charging resumes when telemetry recovers.";
+        }
+        if (m.limit_reason === "off_grid") {
+          return "Paused: the house is off the grid — " + reqA + " requested; charging resumes when the grid is back.";
         }
         return "Site power limits cap this charge at " + cmdA + " right now (" + reqA + " requested)." + sinceP;
     }
@@ -3009,6 +3172,12 @@
       tone = "var(--text)";
     } else if (lp.commanded_known && !lp.commanded_w && lp.commanded_reason === "site_meter_stale") {
       text = "Paused for safety: site-meter data is stale — charging resumes when telemetry recovers.";
+      tone = "var(--text)";
+    } else if (lp.commanded_known && !lp.commanded_w && lp.commanded_reason === "off_grid") {
+      text = "Paused: the house is off the grid — charging resumes when the grid is back.";
+      tone = "var(--text)";
+    } else if (lp.commanded_known && lp.commanded_reason === "off_grid_forced") {
+      text = offGridForcedText();
       tone = "var(--text)";
     } else if (lp.plan_pending) {
       text = "Updating the charging plan…";
@@ -3613,6 +3782,9 @@
 
     var minA = Math.max(1, Math.round(wToA((lp && lp.min_charge_w) || 0)) || 6);
     var topW = evChargeNowTopW(lp);
+    // No charger runs below 6 A a phase: Core orders a top below that at
+    // 6 A (srcfl/ftw#1861).
+    if (topW > 0 && topW < aToW(6)) { topW = aToW(6); }
     var maxA = Math.round(wToA(topW)) || 16;
     if (maxA <= minA) { maxA = minA + 1; }
     // orderW is the hold a slider position sends. The top sends the top step
@@ -3620,6 +3792,8 @@
     // watts to the step below (10,400 W at 3 × 230 V reads 15 A, and
     // 15 A = 10,350 W orders 9,700 W).
     function orderW(a) { return a >= maxA && topW > 0 ? topW : aToW(a); }
+    // orderA is the current that order names: the top is the top step's.
+    function orderA(a) { return Math.round(wToA(orderW(a))); }
 
     var active = !!(lp && lp.manual_active);
     var curA = active ? Math.round(wToA((lp && lp.manual_charge_w) || 0)) : maxA;
@@ -3673,7 +3847,7 @@
     readout.style.color = "var(--fg)";
     function renderReadout() {
       var a = parseInt(slider.value, 10) || minA;
-      readout.textContent = a + " A · " + (orderW(a) / 1000).toFixed(1) + " kW";
+      readout.textContent = orderA(a) + " A · " + (orderW(a) / 1000).toFixed(1) + " kW";
     }
     renderReadout();
     var currentEditingUntil = 0;
@@ -3693,7 +3867,7 @@
     status.style.minHeight = "1em";
     status.setAttribute("role", "status");
     status.setAttribute("aria-live", "polite");
-    var idleText = "Starts at up to " + maxA + " A · " + (orderW(maxA) / 1000).toFixed(1) + " kW. Ignores the goal and solar rule until you return to the plan or unplug.";
+    var idleText = "Starts at up to " + orderA(maxA) + " A · " + (orderW(maxA) / 1000).toFixed(1) + " kW. Ignores the goal and solar rule until you return to the plan or unplug.";
     status.textContent = active ? "Changes apply when you release the slider." : idleText;
     box.appendChild(status);
 
@@ -3789,6 +3963,41 @@
       });
     }
 
+    // forcedStart starts a charge off the grid once the operator confirmed
+    // it. It goes through /api/ev/command with force_off_grid, the one
+    // path that forces a charge; Pause, Return to plan and the slider keep
+    // using manual_hold, and the force ends with the hold.
+    function forcedStart() {
+      if (busy) return;
+      var a = parseInt(slider.value, 10) || minA;
+      if (!offGridForceConfirmed(lp.driver_name || lp.id, a + " A · " + (orderW(a) / 1000).toFixed(1) + " kW")) return;
+      busy = true;
+      slider.disabled = true;
+      stopBtn.disabled = true;
+      startBtn.disabled = true;
+      pauseBtn.disabled = true;
+      status.textContent = "Asking FTW for a forced charge…";
+      evWrite("/api/ev/command", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "ev_start", driver: lp.driver_name, force_off_grid: true }),
+      }).then(failOn).then(function () {
+        busy = false;
+        slider.disabled = false;
+        status.textContent = "FTW received the forced charge. Waiting for the charger…";
+        holdLineUntil = Date.now() + 6000;
+        refreshEvModalAfterWrite();
+      }).catch(function (e) {
+        busy = false;
+        slider.disabled = false;
+        startBtn.disabled = false;
+        stopBtn.disabled = !lastLp.manual_active;
+        pauseBtn.disabled = false;
+        status.textContent = "Request not confirmed: " + ((e && e.message) || "try again") + ".";
+        holdLineUntil = Infinity;
+      });
+    }
+
     function requestCharge(pause) {
       pause = pause === true;
       if (busy) return;
@@ -3798,7 +4007,7 @@
       startBtn.disabled = true;
       var a = parseInt(slider.value, 10) || minA;
       pauseBtn.disabled = true;
-      status.textContent = pause ? "Sending pause request…" : "Asking FTW for " + a + " A…";
+      status.textContent = pause ? "Sending pause request…" : "Asking FTW for " + orderA(a) + " A…";
       // CONTROL write — strict (FIX-B): persistent manual hold (hold_s:0)
       // with no SoC release — see the note above the slider.
       evWrite("/api/loadpoints/" + encodeURIComponent(lp.id) + "/manual_hold", {
@@ -3812,7 +4021,7 @@
       }).then(failOn).then(function () {
         busy = false;
         slider.disabled = false;
-        status.textContent = pause ? "Pause requested. Waiting for the charger to stop…" : "FTW received " + a + " A. Waiting for the charger…";
+        status.textContent = pause ? "Pause requested. Waiting for the charger to stop…" : "FTW received " + orderA(a) + " A. Waiting for the charger…";
         holdLineUntil = Date.now() + 6000;
         refreshEvModalAfterWrite(); // read the hold and charger response without rebuilding focused inputs
       }).catch(function (e) {
@@ -3825,7 +4034,12 @@
         holdLineUntil = Infinity;
       });
     }
-    startBtn.addEventListener("click", function () { requestCharge(false); });
+    // Off the grid Charge now is a forced charge: ask first. Elsewhere it is
+    // the ordinary manual hold.
+    startBtn.addEventListener("click", function () {
+      if (document.body && document.body.classList.contains("is-offgrid")) { forcedStart(); return; }
+      requestCharge(false);
+    });
     pauseBtn.addEventListener("click", function () { requestCharge(true); });
     slider.addEventListener("change", function () {
       if (lastLp.manual_active) requestCharge();
@@ -5479,9 +5693,11 @@
     ctx.font = "10px ui-monospace, SFMono-Regular, Menlo, Monaco, monospace";
     ctx.textAlign = "right";
     ctx.textBaseline = "middle";
-    // battery: max charge / max discharge labels at the edges
+    // battery: max charge / max discharge at the edges, as sizes; the words
+    // beside the zero line say which side is which.
     ctx.fillText((batMax / 1000).toFixed(1) + "kW", pad.left - 4, pad.top + 6);
-    ctx.fillText("-" + (batMax / 1000).toFixed(1) + "kW", pad.left - 4, batMid + (batH / 2) - 6);
+    ctx.fillText((batMax / 1000).toFixed(1) + "kW", pad.left - 4, batMid + (batH / 2) - 6);
+    powerWords().drawSides(ctx, pad.left + 4, batMid, powerWords().SIDES.battery, C.dim, C.surface);
     // SoC: 100% / 0% on the right
     ctx.textAlign = "left";
     ctx.fillText("100%", pad.left + plotW + 4, socTop + 6);

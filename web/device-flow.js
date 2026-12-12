@@ -174,6 +174,71 @@
     return !!obj && Object.prototype.hasOwnProperty.call(obj, key);
   }
 
+  var CHARGER_PHASES = [{value: 1, label: '1 phase'}, {value: 3, label: '3 phases'}];
+  var CHARGER_FIELDS = {
+    home_assistant_charger: [
+      {key: 'state_topic', label: 'MQTT state topic', type: 'text', placeholder: 'ftw/charger/zappi/state',
+        help: 'The topic Home Assistant publishes charger readings to.'},
+      {key: 'command_topic', label: 'MQTT command topic', type: 'text', placeholder: 'ftw/charger/zappi/command',
+        help: 'The separate topic your Home Assistant command automation listens to.'},
+      {key: 'max_a', label: 'Max current per phase (A)', type: 'number', min: 6, max: 80,
+        help: 'Use the maximum set on your charger.'},
+      {key: 'phases', label: 'Charging phases', options: CHARGER_PHASES, defaultValue: 3},
+      {key: 'on_off', label: 'Start and stop only', type: 'checkbox',
+        help: 'Turn on for a Zappi integration that switches between Fast and Stopped.'}
+    ],
+    myenergi_zappi: [
+      {key: 'hub_serial', label: 'Hub serial number', type: 'text', inputmode: 'numeric',
+        help: 'Use the Zappi serial number if it has a built-in hub.'},
+      {key: 'api_key', label: 'myenergi API key', type: 'password',
+        help: 'Generate the key in myaccount.myenergi.com under Products → Advanced.'},
+      {key: 'serial', label: 'Zappi serial number (optional)', type: 'text', inputmode: 'numeric',
+        help: 'Enter this if more than one Zappi uses the same hub.'},
+      {key: 'max_a', label: 'Max current per phase (A)', type: 'number', min: 6, max: 32, placeholder: '32',
+        help: 'Use the maximum set on your Zappi. The driver uses 32 A if left empty.'},
+      {key: 'phases', label: 'Charging phases', options: CHARGER_PHASES, defaultValue: 1},
+      {key: 'host', label: 'myenergi server override (optional)', type: 'text', placeholder: 's18.myenergi.net',
+        help: 'Leave blank unless the FTW driver log asks for a specific myenergi server.'}
+    ]
+  };
+
+  function chargerKind(driver, entry) {
+    var id = (entry && entry.id) || String((driver && driver.lua) || '').split(/[\\/]/).pop().replace(/\.lua$/, '');
+    return has(CHARGER_FIELDS, id) ? id : '';
+  }
+
+  function chargerFields(driver, entry) {
+    return CHARGER_FIELDS[chargerKind(driver, entry)] || [];
+  }
+
+  function chargerConfigError(driver, entry) {
+    var kind = chargerKind(driver, entry);
+    if (!kind) return '';
+    var cfg = driver.config || {};
+    if (kind === 'home_assistant_charger') {
+      var mqtt = driver.capabilities?.mqtt || driver.mqtt;
+      if (!String(mqtt?.host || '').trim()) return 'Enter the MQTT broker host.';
+      if (!String(cfg.state_topic || '').trim() || !String(cfg.command_topic || '').trim()) return 'Enter the two MQTT topics used by your Home Assistant automations.';
+      if (cfg.state_topic === cfg.command_topic || /[+#\0]/.test(String(cfg.state_topic) + String(cfg.command_topic))) {
+        return 'Use two different MQTT topics without + or #.';
+      }
+    } else {
+      if (!/^\d+$/.test(String(cfg.hub_serial || ''))) return 'Enter the hub serial number (digits only).';
+      if (!String(cfg.api_key || '').trim()) return 'Enter the myenergi API key.';
+      if (cfg.serial && !/^\d+$/.test(String(cfg.serial))) return 'Use digits for the Zappi serial number.';
+      if (cfg.host && !/^[A-Za-z0-9-]+\.myenergi\.net$/.test(String(cfg.host))) return 'Enter a myenergi.net hostname without a URL or port.';
+    }
+    var max = kind === 'myenergi_zappi' ? 32 : 80;
+    if (kind === 'home_assistant_charger' || (cfg.max_a != null && cfg.max_a !== '')) {
+      var amps = Number(cfg.max_a);
+      if (!Number.isInteger(amps) || amps < 6 || amps > max) return 'Enter a whole number from 6 to ' + max + ' for max current per phase.';
+    }
+    if (cfg.phases != null && !CHARGER_PHASES.some(function (p) { return p.value === Number(cfg.phases); })) {
+      return 'Choose 1 or 3 charging phases.';
+    }
+    return '';
+  }
+
   // The driver block for a catalog entry, before the owner types anything.
   // opts: name, profile (a value from configProfiles).
   function newDriver(entry, opts) {
@@ -215,7 +280,7 @@
         // A local device with no fixed name (ESPHome, a Wall Connector).
         // An empty host is a local-HTTP signal, not a cloud one.
         driver.config = { host: '' };
-      } else {
+      } else if (chargerKind(driver, entry) !== 'myenergi_zappi') {
         // An account at the maker's cloud (Easee, Zaptec).
         driver.config = { email: '', password: '', serial: '' };
       }
@@ -233,13 +298,15 @@
   // What the owner fills in for this driver: 'modbus' or 'mqtt' (an
   // address and a port; a driver with both asks as 'modbus' and the address
   // fills both, see setAddress), 'host' (an address in config.host), 'account'
-  // (email, password and which charger), or '' when the device needs a step
+  // (email, password and which charger), 'myenergi' (hub serial and API key),
+  // or '' when the device needs a step
   // only Settings has, such as a sign-in at the maker's site.
-  function addressKind(driver) {
+  function addressKind(driver, entry) {
     var cap = driver.capabilities || {};
     var cfg = driver.config || {};
     if (cap.modbus) return 'modbus';
     if (cap.mqtt) return 'mqtt';
+    if (chargerKind(driver, entry) === 'myenergi_zappi') return 'myenergi';
     if (has(cfg, 'client_id') || has(cfg, 'vin')) return '';
     if (has(cfg, 'host')) return 'host';
     if (has(cfg, 'email')) return 'account';
@@ -278,14 +345,15 @@
     if (cap.modbus) return cap.modbus.host + ':' + cap.modbus.port;
     if (cap.mqtt) return cap.mqtt.host + ':' + cap.mqtt.port;
     var cfg = driver.config || {};
-    return cfg.host || cfg.email || '';
+    return cfg.host || cfg.email || cfg.hub_serial || '';
   }
 
   // Secrets a driver asks for that no other field already holds.
   function secretKeys(entry, driver) {
     var cfg = (driver && driver.config) || {};
+    var chargerKeys = chargerFields(driver, entry).map(function (field) { return field.key; });
     return ((entry && entry.config_secrets) || []).filter(function (key) {
-      if (has(cfg, key)) return false;
+      if (has(cfg, key) || chargerKeys.indexOf(key) >= 0) return false;
       return key !== 'refresh_token' && key !== 'cookie';
     });
   }
@@ -419,6 +487,9 @@
     card: card,
     configProfiles: configProfiles,
     profileByValue: profileByValue,
+    chargerKind: chargerKind,
+    chargerFields: chargerFields,
+    chargerConfigError: chargerConfigError,
     newDriver: newDriver,
     addressKind: addressKind,
     setAddress: setAddress,

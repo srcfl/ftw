@@ -271,6 +271,20 @@ func (s *Server) handleDriverTest(w http.ResponseWriter, r *http.Request) {
 	s.runDriverTest(w, r, cfg, nil)
 }
 
+func driverProbeTelemetryWait(luaPath string) time.Duration {
+	entry, _ := drivers.ParseCatalogFile(luaPath) // The probe reports any load error.
+	switch entry.ID {
+	case "home_assistant_charger":
+		// The Home Assistant automation publishes every 10 s and the Lua driver polls every 5 s.
+		return 20 * time.Second
+	case "myenergi_zappi":
+		// The driver polls every 15 s after its first read and needs the device's report time to advance.
+		return 30 * time.Second
+	default:
+		return 8 * time.Second
+	}
+}
+
 // runDriverTest also serves setup drafts. A setup caller supplies credentials
 // from its exact draft and a private rotation sink; it never borrows or writes
 // the live Settings document.
@@ -342,7 +356,8 @@ func (s *Server) runDriverTest(w http.ResponseWriter, r *http.Request, cfg confi
 		probeChangedSharedSecret = s.wireDriverProbeSecrets(reg, testName, probe)
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+	telemetryWait := driverProbeTelemetryWait(cfg.Lua)
+	ctx, cancel := context.WithTimeout(r.Context(), telemetryWait+4*time.Second)
 	defer cancel()
 	started := time.Now()
 	probeAdded := false
@@ -371,7 +386,7 @@ func (s *Server) runDriverTest(w http.ResponseWriter, r *http.Request, cfg confi
 
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
-	deadline := time.NewTimer(8 * time.Second)
+	deadline := time.NewTimer(telemetryWait)
 	defer deadline.Stop()
 
 	for {
@@ -387,7 +402,7 @@ func (s *Server) runDriverTest(w http.ResponseWriter, r *http.Request, cfg confi
 			writeJSON(w, 200, resp)
 			return
 		case <-deadline.C:
-			resp.Error = "no telemetry received within 8s"
+			resp.Error = fmt.Sprintf("no telemetry received within %s", telemetryWait)
 			writeJSON(w, 200, resp)
 			return
 		case <-ticker.C:

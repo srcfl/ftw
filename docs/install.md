@@ -58,9 +58,16 @@ curl -fsSL https://ftw.energy/install.sh | bash -s -- --fresh-host
 ```
 
 The installer takes the newest stable release, or the newest beta while there
-is no stable, and says which. It checks the download, creates an `ftw` user
-and starts the `ftw` service. If sudo asks for a password, type your own. At
-the end it prints the addresses to open, for example:
+is no stable, and says which. It asks *Set up with your assistant?* Press
+Enter for yes: the box starts with no devices and control off, waits for you
+on FTW Cloud, and the installer prints its claim code. Ask ChatGPT or Claude
+to set up FTW and type the code when it asks. Answer `n`, or add
+`--no-assistant` to the line, to set up in the browser instead. Without a
+terminal to ask on, the answer is yes, and the installer says so.
+
+It checks the download, creates an `ftw` user and starts the `ftw` service.
+If sudo asks for a password, type your own. At the end it prints the
+addresses to open, for example:
 
 ```text
   http://192.168.1.23:8080/setup

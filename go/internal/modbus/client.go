@@ -106,6 +106,17 @@ func Dial(host string, port, unitID int) (*Capability, error) {
 // connection, dialing it only if no other capability holds it, with the
 // core's explicit policy for unauthenticated mDNS names.
 func DialWithOptions(host string, port, unitID int, allowUnverifiedLocal bool) (*Capability, error) {
+	return DialWithTimeout(host, port, unitID, allowUnverifiedLocal, 0)
+}
+
+// DialWithTimeout is DialWithOptions for a device slower than most: timeout
+// is how long one connect or one request may take. Zero keeps the default.
+// Handles that share an endpoint share its longest timeout, because the
+// socket, and the device's slowness, are the same for all of them.
+func DialWithTimeout(host string, port, unitID int, allowUnverifiedLocal bool, timeout time.Duration) (*Capability, error) {
+	if timeout <= 0 {
+		timeout = modbusRequestTimeout
+	}
 	if err := validateEndpoint(host, port, unitID); err != nil {
 		return nil, err
 	}
@@ -118,6 +129,11 @@ func DialWithOptions(host string, port, unitID int, allowUnverifiedLocal bool) (
 		refs := existing.refs
 		mismatch := existing.allowUnverifiedLocal != allowUnverifiedLocal
 		registryMu.Unlock()
+		// The default never lengthens a session, so it must not wait for a
+		// request in flight.
+		if timeout > modbusRequestTimeout {
+			existing.raiseTimeout(timeout)
+		}
 		slog.Info("modbus endpoint shared — reusing the device's single session",
 			"url", url, "users", refs, "unit_id", unitID)
 		if mismatch {
@@ -130,7 +146,7 @@ func DialWithOptions(host string, port, unitID int, allowUnverifiedLocal bool) (
 		url:                  url,
 		addr:                 addr,
 		allowUnverifiedLocal: allowUnverifiedLocal,
-		requestTimeout:       modbusRequestTimeout,
+		requestTimeout:       timeout,
 		activeUnitID:         1,
 		now:                  time.Now,
 		refs:                 1,
@@ -140,7 +156,7 @@ func DialWithOptions(host string, port, unitID int, allowUnverifiedLocal bool) (
 
 	capability := &Capability{conn: conn, unitID: unitID, url: url}
 	conn.mu.Lock()
-	cli := newTCPClientWithOptions(addr, modbusRequestTimeout, modbusTCPKeepAlive, allowUnverifiedLocal)
+	cli := newTCPClientWithOptions(addr, timeout, modbusTCPKeepAlive, allowUnverifiedLocal)
 	if err := cli.Open(); err != nil {
 		if !isRetryableDialError(err) {
 			conn.mu.Unlock()
@@ -231,6 +247,19 @@ func (c *Capability) Close() error {
 	c.conn.mu.Lock()
 	defer c.conn.mu.Unlock()
 	return c.conn.closeClient()
+}
+
+// raiseTimeout lengthens the session's timeout, never shortens it.
+func (c *sharedConn) raiseTimeout(timeout time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if timeout <= c.requestTimeout {
+		return
+	}
+	c.requestTimeout = timeout
+	if c.client != nil {
+		c.client.timeout = timeout
+	}
 }
 
 // releaseConn drops the handle's reference and reports whether it was

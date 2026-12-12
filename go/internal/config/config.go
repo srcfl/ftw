@@ -1071,11 +1071,20 @@ type MQTTConfig struct {
 	AllowUnverifiedLocal bool `yaml:"-" json:"-"`
 }
 
+// MaxModbusTimeoutS bounds timeout_s: a request holds the driver's poll and
+// command loop until it ends, so a device cannot be waited for without end.
+const MaxModbusTimeoutS = 30
+
 // ModbusConfig grants access to one Modbus TCP endpoint.
 type ModbusConfig struct {
 	Host   string `yaml:"host" json:"host"`
 	Port   int    `yaml:"port,omitempty" json:"port,omitempty"`       // default 502
 	UnitID int    `yaml:"unit_id,omitempty" json:"unit_id,omitempty"` // default 1
+	// TimeoutS is how many seconds one connect or request may take on a
+	// device slower than most, such as a gateway on weak Wi-Fi. Zero is the
+	// default of 5 s. A late answer counts as a lost link, so a device whose
+	// answers take longer than this reads as offline.
+	TimeoutS int `yaml:"timeout_s,omitempty" json:"timeout_s,omitempty"`
 	// ProxyListen is the local Modbus TCP address FTW binds for this
 	// backend when modbus_proxy is enabled. Required when the site has
 	// more than one unique host:port; a single-endpoint site uses
@@ -1315,9 +1324,19 @@ func (a PVArray) CompleteGeometry() (tiltDeg, azimuthDeg, ratedW float64, ok boo
 	return tiltDeg, azimuthDeg, ratedW, true
 }
 
+// DefaultDischargeEfficiency is the planner's discharge efficiency when the
+// config sets none. Status uses it to turn backup energy into time.
+const DefaultDischargeEfficiency = 0.95
+
 // Battery is per-battery overrides (keyed by driver name in the top-level map).
 type Battery struct {
-	SoCMin        *float64 `yaml:"soc_min,omitempty" json:"soc_min,omitempty"`
+	SoCMin *float64 `yaml:"soc_min,omitempty" json:"soc_min,omitempty"`
+	// SoCMinOffGrid is the minimum charge level the inverter keeps while it
+	// feeds the house off the grid, 0..1. It is only a fallback for an
+	// inverter whose driver does not report it: a reported value wins
+	// (internal/socfloor). FTW shows it and counts backup time down to it;
+	// it never controls anything off the grid.
+	SoCMinOffGrid *float64 `yaml:"soc_min_off_grid,omitempty" json:"soc_min_off_grid,omitempty"`
 	SoCMax        *float64 `yaml:"soc_max,omitempty" json:"soc_max,omitempty"`
 	MaxChargeW    *float64 `yaml:"max_charge_w,omitempty" json:"max_charge_w,omitempty"`
 	MaxDischargeW *float64 `yaml:"max_discharge_w,omitempty" json:"max_discharge_w,omitempty"`
@@ -2077,6 +2096,9 @@ func (c *Config) Validate() error {
 			d.Capabilities.HTTP == nil && d.Capabilities.WebSocket == nil &&
 			d.Capabilities.TCP == nil {
 			return fmt.Errorf("driver %q: must have mqtt, modbus, serial, http, websocket, tcp, or standalone capability", d.Name)
+		}
+		if mb := d.EffectiveModbus(); mb != nil && (mb.TimeoutS < 0 || mb.TimeoutS > MaxModbusTimeoutS) {
+			return fmt.Errorf("driver %q: modbus timeout_s must be 0 (default) to %d", d.Name, MaxModbusTimeoutS)
 		}
 		if serial := d.Capabilities.Serial; serial != nil {
 			if strings.TrimSpace(serial.Address) == "" {

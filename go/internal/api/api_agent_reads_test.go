@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -90,11 +92,17 @@ func TestDiagnosticCatalogueCoversAllReadAndLocalDiagnosticViews(t *testing.T) {
 		if mark.tier == Read && !catalog[path] {
 			t.Errorf("missing Read route %s", path)
 		}
+		if agentNeverReads[path] {
+			if catalog[path] {
+				t.Errorf("agents read the secret %s", path)
+			}
+			continue
+		}
 		if mark.tier == Local && !catalog[path] && !strings.HasPrefix(path, "/api/oauth/") {
 			t.Errorf("unclassified Local GET %s", path)
 		}
 	}
-	for _, path := range []string{"/api/config", "/api/logs", "/api/drivers/{id}/source", "/api/support/dump", "/api/support/report", "/api/agents/audit", "/api/backups/{id}", "/api/loadpoints/{id}/battery_boost", "/api/research/load/dump"} {
+	for _, path := range []string{"/api/config", "/api/logs", "/api/drivers/{id}/source", "/api/support/dump", "/api/support/report", "/api/agents/audit", "/api/loadpoints/{id}/battery_boost", "/api/research/load/dump"} {
 		if !catalog[path] {
 			t.Errorf("missing %s", path)
 		}
@@ -131,6 +139,37 @@ func TestDiagnosticCatalogueCoversAllReadAndLocalDiagnosticViews(t *testing.T) {
 	}
 	t.Logf("Core exposes %d diagnostic routes", len(catalog))
 }
+
+// No agent downloads a backup, whatever scopes it holds: the archive holds
+// the app link's Noise secret. It may still list them.
+func TestNoAgentDownloadsABackup(t *testing.T) {
+	const id = "ftw-full-backup-20261209T080000Z.ftwbak"
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, id), []byte("archive"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv := New(&Deps{BackupDir: dir})
+	for _, route := range srv.agentReadCatalog() {
+		if route.Path == "/api/backups/{id}" {
+			t.Fatal("the agent catalogue offers the backup download")
+		}
+	}
+	diag := agentReadRequest("/api/backups/"+id, protocol.ScopeDiagRun)
+	every := httptest.NewRequest(http.MethodGet, "/api/backups/"+id, nil)
+	every = every.WithContext(apiauth.WithCaller(every.Context(), apiauth.Caller{Kind: apiauth.KindAgent, Role: apiauth.RoleAgent, Subject: "agent:test", Scopes: apiauth.EveryScope()}))
+	for name, r := range map[string]*http.Request{protocol.ScopeDiagRun: diag, "every scope": every} {
+		answer := httptest.NewRecorder()
+		srv.ServeAgentRead(answer, r, protocol.APIRead{})
+		if answer.Code != http.StatusForbidden || strings.Contains(answer.Body.String(), "archive") {
+			t.Fatalf("an agent with %s downloaded a backup: %d %s", name, answer.Code, answer.Body)
+		}
+	}
+	list, _ := diagnosticRead(t, srv, "/api/backups", protocol.APIRead{})
+	if list.Code != http.StatusOK || !strings.Contains(list.Body.String(), id) {
+		t.Fatalf("an agent lost the backup list: %d %s", list.Code, list.Body)
+	}
+}
+
 func TestDiagnosticPagesRetainEveryByteOfLargeAnswers(t *testing.T) {
 	srv := New(&Deps{})
 	original := []byte(strings.Repeat("charger 192.168.1.9 9007199254740993\n", 40000) + "\x00\xff")
@@ -180,7 +219,7 @@ func TestDiagnosticPagesRetainEveryByteOfLargeAnswers(t *testing.T) {
 func TestDiagnosticStartIncludesVersionedSourceAndBugEvidence(t *testing.T) {
 	srv := New(&Deps{Version: "0.151.0-beta.1"})
 	answer, _ := diagnosticRead(t, srv, protocol.AgentAPICatalogPath, protocol.APIRead{})
-	for _, text := range []string{"https://github.com/srcfl/ftw/tree/v0.151.0-beta.1", "https://github.com/srcfl/device-drivers", "https://github.com/srcfl/ftw-webapp-source-archive", "docs/protocol.md", "reproduction steps", "timezone", "real equipment", "/api/support/report"} {
+	for _, text := range []string{"https://github.com/srcfl/ftw/tree/v0.151.0-beta.1", "https://github.com/srcfl/device-drivers", "https://github.com/srcfl/ftw-webapp", "https://github.com/srcfl/ftw-app", "docs/protocol.md", "reproduction steps", "timezone", "real equipment", "/api/support/report"} {
 		if !strings.Contains(answer.Body.String(), text) {
 			t.Errorf("missing debugging context %q", text)
 		}

@@ -13,6 +13,11 @@ const (
 	siteDispatchReady              = ""
 	siteDispatchMeterStale         = "site_meter_stale"
 	siteDispatchPhaseCurrentsStale = "site_phase_currents_stale"
+	// siteDispatchOffGrid closes dispatch while the off-grid latch is held
+	// (offgrid_guard.go). The inverter's own backup logic keeps the house
+	// up. FTW sends it nothing, not even a default on the way in, and holds
+	// the chargers at 0 W; see offGrid.
+	siteDispatchOffGrid = "off_grid"
 )
 
 // siteDispatchDecision is the single pre-dispatch freshness verdict shared
@@ -23,6 +28,26 @@ type siteDispatchDecision struct {
 }
 
 func (d siteDispatchDecision) Allowed() bool { return d.Reason == siteDispatchReady }
+
+// offGrid closes an open gate while the off-grid latch is held. A meter or
+// setup reason that already holds it shut keeps its own name. held is the
+// latch, not gridstate's debounced state: a fresh off-grid report closes it
+// at once, and unknown after a reload keeps it shut.
+func (d siteDispatchDecision) offGrid(held bool) siteDispatchDecision {
+	if held && d.Allowed() {
+		d.Reason = siteDispatchOffGrid
+	}
+	return d
+}
+
+// owesDefaults reports whether a closed gate hands the drivers back to their
+// autonomous default once (staleSiteDefaultTracker). Off grid it does not:
+// the latch refuses every write, the entry default included, and the house
+// is left to the inverter's own backup logic. A stale meter while held waits
+// too; if it is still stale when the grid is back, the defaults go then.
+func (d siteDispatchDecision) owesDefaults(held bool) bool {
+	return !d.Allowed() && !held
+}
 
 // frozenMeter closes the gate when the site meter repeats one reading while
 // FTW's orders moved (control.State.ObserveSiteMeterFreeze). Such a meter

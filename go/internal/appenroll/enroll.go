@@ -123,6 +123,9 @@ type stored struct {
 	// so an update never silently unpairs a house.
 	AuthorisedApps []storedApp    `json:"authorisedApps"`
 	AgentInvites   []storedInvite `json:"agentInvites,omitempty"`
+	// Claim is the claim code and its state (box_claim.go). Absent on a
+	// file from before ADR 0014, and until SetUpClaim runs.
+	Claim *storedClaim `json:"claim,omitempty"`
 }
 
 type storedApp struct {
@@ -148,6 +151,9 @@ type storedApp struct {
 	// in base64url, and ApprovalKeySetMs when it was registered.
 	ApprovalKey      string `json:"approvalKey,omitempty"`
 	ApprovalKeySetMs int64  `json:"approvalKeySetMs,omitempty"`
+	// Via is how a phone joined: ViaPage, ViaApp or ViaAssistant. Absent
+	// on a phone paired before the box kept it, and on a watch or an agent.
+	Via string `json:"via,omitempty"`
 }
 
 // UnmarshalJSON accepts the legacy bare-string form beside the current one.
@@ -186,6 +192,8 @@ type DeviceInfo struct {
 	// Parent is the device id of the phone that added this watch, and empty
 	// for a phone. The list puts each watch right after its phone.
 	Parent string
+	// Via is how the phone joined, empty when the box does not know.
+	Via string
 }
 
 // deviceID is the row name: the first eight characters of the base64 key.
@@ -241,6 +249,18 @@ type Identity struct {
 	sinceMs int64
 	// onOwnerAdded hears about a phone paired as an owner.
 	onOwnerAdded []func()
+
+	// The claim (box_claim.go): its stored state, whether applink.json had
+	// one, ftw-box.json's code, install.sh's answer, whether a house password
+	// is set, who hears about a claim, and how many resets are under way.
+	claim             storedClaim
+	claimResets       int
+	claimStored       bool
+	claimBox          string
+	claimInstall      *bool
+	claimPassword     func() bool
+	claimPasswordSeen bool
+	onBoxClaimed      func(protocol.AgentRow)
 }
 
 // appMeta is what the box remembers about one paired phone.
@@ -257,6 +277,8 @@ type appMeta struct {
 	// approvalKey is an owner phone's approval key, empty when it has none.
 	approvalKey      []byte
 	approvalKeySetMs int64
+	// via is how a phone joined; see storedApp.Via.
+	via string
 }
 
 // firstEpoch is where a fresh enrolment starts.
@@ -297,6 +319,9 @@ type pairingCode struct {
 	kind string
 	// attempts counts wrong guesses against this code. See Authorise.
 	attempts int
+	// via is the door the code came from, stamped on the phone that spends
+	// it: ViaPage, ViaApp or ViaAssistant.
+	via string
 }
 
 // Kinds of pairing code.
@@ -305,6 +330,16 @@ const (
 	PairingKindQR = "qr"
 	// PairingKindSpoken is five bytes, read aloud. See boxcode.go.
 	PairingKindSpoken = "spoken"
+)
+
+// How a phone joined, kept with it so the box's page can say so.
+const (
+	// ViaPage is a code made on the box's own page: its QR or a box code.
+	ViaPage = "page"
+	// ViaApp is an invitation made in an owner's app.
+	ViaApp = "app"
+	// ViaAssistant is a phone link an owner's assistant asked for.
+	ViaAssistant = "assistant"
 )
 
 // LoadOrCreate reads the material beside keyPath, minting whatever is missing.
@@ -370,6 +405,9 @@ func (i *Identity) load(raw []byte) error {
 	for _, inv := range s.AgentInvites {
 		i.invites[inv.ID] = inv
 	}
+	if s.Claim != nil {
+		i.claim, i.claimStored = *s.Claim, true
+	}
 	for _, app := range s.AuthorisedApps {
 		role := app.Role
 		if role == "" {
@@ -390,6 +428,7 @@ func (i *Identity) load(raw []byte) error {
 			parent:           app.Parent,
 			agent:            app.Agent,
 			approvalKeySetMs: app.ApprovalKeySetMs,
+			via:              app.Via,
 		}
 		if app.ApprovalKey != "" {
 			meta.approvalKey, _ = base64.RawURLEncoding.DecodeString(app.ApprovalKey)
@@ -463,7 +502,7 @@ func (i *Identity) snapshotLocked() stored {
 		app := storedApp{
 			Key: key, AddedAtMs: meta.addedAtMs, LastSeenMs: meta.lastSeenMs,
 			Role: meta.role, Epoch: meta.epoch, Parent: meta.parent, Agent: meta.agent,
-			ApprovalKeySetMs: meta.approvalKeySetMs,
+			ApprovalKeySetMs: meta.approvalKeySetMs, Via: meta.via,
 		}
 		if len(meta.approvalKey) > 0 {
 			app.ApprovalKey = base64.RawURLEncoding.EncodeToString(meta.approvalKey)
@@ -479,10 +518,24 @@ func (i *Identity) snapshotLocked() stored {
 		s.AgentInvites = append(s.AgentInvites, inv)
 	}
 	sort.Slice(s.AgentInvites, func(a, b int) bool { return s.AgentInvites[a].ID < s.AgentInvites[b].ID })
+	// A claim restored without its code keeps the rest until SetUpClaim
+	// gives it one.
+	if i.claim.Code != "" || i.claimStored {
+		c := i.claim
+		s.Claim = &c
+	}
 	return s
 }
 
 func (i *Identity) persistLocked(s stored) error {
+	// A box that saves an agent, phone or watch has an owner, and keeps
+	// one until its claim is reset, also after the row goes.
+	latched := s.Claim != nil && !s.Claim.Owned && len(s.AuthorisedApps) > 0
+	if latched {
+		c := *s.Claim
+		c.Owned = true
+		s.Claim = &c
+	}
 	raw, err := json.Marshal(s)
 	if err != nil {
 		return fmt.Errorf("appenroll: encoding %s: %w", i.path, err)
@@ -495,6 +548,9 @@ func (i *Identity) persistLocked(s stored) error {
 	if err := os.Rename(tmp, i.path); err != nil {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("appenroll: replacing %s: %w", i.path, err)
+	}
+	if latched {
+		i.claim.Owned = true
 	}
 	return nil
 }
@@ -539,6 +595,12 @@ func (i *Identity) RendezvousSecret() []byte {
 //     the initiator's ephemeral nor its static private key and so cannot
 //     derive the session keys the box answers with.
 func (i *Identity) MintPairingCode(role string, ttl time.Duration) ([]byte, time.Time, error) {
+	return i.MintPairingCodeVia(role, ttl, "")
+}
+
+// MintPairingCodeVia is MintPairingCode for a code that says where it came
+// from: the phone that spends it is listed with via.
+func (i *Identity) MintPairingCodeVia(role string, ttl time.Duration, via string) ([]byte, time.Time, error) {
 	if err := phoneRole(role); err != nil {
 		return nil, time.Time{}, err
 	}
@@ -549,7 +611,7 @@ func (i *Identity) MintPairingCode(role string, ttl time.Duration) ([]byte, time
 	expires := i.now().Add(ttl)
 
 	i.mu.Lock()
-	i.pairing = &pairingCode{code: code, expiresAt: expires, role: role, kind: PairingKindQR}
+	i.pairing = &pairingCode{code: code, expiresAt: expires, role: role, kind: PairingKindQR, via: via}
 	i.mu.Unlock()
 	i.minted()
 
@@ -566,6 +628,12 @@ func (i *Identity) MintPairingCode(role string, ttl time.Duration) ([]byte, time
 // Returned grouped as XXXX-XXXX, ready to be shown and read. The bytes are
 // what travels; the characters are for the person.
 func (i *Identity) MintSpokenCode(role string) (string, time.Time, error) {
+	return i.MintSpokenCodeVia(role, "")
+}
+
+// MintSpokenCodeVia is MintSpokenCode for a code that says where it came
+// from.
+func (i *Identity) MintSpokenCodeVia(role, via string) (string, time.Time, error) {
 	if err := phoneRole(role); err != nil {
 		return "", time.Time{}, err
 	}
@@ -576,7 +644,7 @@ func (i *Identity) MintSpokenCode(role string) (string, time.Time, error) {
 	expires := i.now().Add(SpokenTTL)
 
 	i.mu.Lock()
-	i.pairing = &pairingCode{code: code, expiresAt: expires, role: role, kind: PairingKindSpoken}
+	i.pairing = &pairingCode{code: code, expiresAt: expires, role: role, kind: PairingKindSpoken, via: via}
 	i.mu.Unlock()
 	i.minted()
 
@@ -684,6 +752,9 @@ func (i *Identity) CheckTunnel(appStatic, payload []byte) (Grant, func() (Grant,
 	if protocol.IsAgentInvitePayload(payload) {
 		return i.checkAgentInvite(appStatic, payload)
 	}
+	if protocol.IsBoxClaimPayload(payload) {
+		return i.checkBoxClaim(appStatic, payload)
+	}
 	return i.check(appStatic, payload, true)
 }
 
@@ -783,7 +854,7 @@ func (i *Identity) check(appStatic, payload []byte, tunnel bool) (Grant, func() 
 		}
 		now := i.now().UnixMilli()
 		role := i.pairingRoleLocked(pairing)
-		i.authorised[key] = &appMeta{addedAtMs: now, lastSeenMs: now, role: role, epoch: firstEpoch}
+		i.authorised[key] = &appMeta{addedAtMs: now, lastSeenMs: now, role: role, epoch: firstEpoch, via: pairing.via}
 		// Spent. A second phone offering the same photographed code now meets
 		// ErrBadPairing rather than a pairing.
 		i.pairing = nil
@@ -1013,6 +1084,7 @@ func (i *Identity) Devices() []DeviceInfo {
 			ID: deviceID(key), AddedAtMs: meta.addedAtMs, LastSeenMs: meta.lastSeenMs,
 			Role:      meta.role,
 			LastOwner: lastOwner && meta.role == apiauth.RoleOwner,
+			Via:       meta.via,
 		}
 		if meta.parent != "" {
 			d.Parent = deviceID(meta.parent)

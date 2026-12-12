@@ -28,8 +28,9 @@ These paragraphs explain the license; LICENSE contains the binding terms.
 
 Sourceful Labs AB may offer separate commercial terms for rights it controls.
 Such a contract must identify the software and rights covered. It does not
-replace third-party licenses or change earlier grants. A DCO sign-off is not
-a copyright assignment or a general right to offer proprietary licenses.
+replace third-party licenses or change earlier grants. Those rights cover
+Sourceful's own code. An outside contribution comes under the license of the
+files it changes, and Sourceful offers it under that license alone.
 
 ## Energyplan
 
