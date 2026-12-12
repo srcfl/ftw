@@ -50,6 +50,13 @@ while IFS= read -r file; do
       optimizer=true
       ;;
   esac
+  # The web tests read these too: the page's words follow the registry, and
+  # its limits and modes follow these Go files.
+  case "${file}" in
+    contract/*|go/protocol/testdata/invitation-vectors.json|go/internal/api/api_control_capability.go|go/internal/api/api_control_feedback.go|go/internal/config/planner_prefs.go|go/internal/loadpoint/load_balancer.go)
+      web=true
+      ;;
+  esac
 done
 
 printf 'core=%s\noptimizer=%s\nweb=%s\ndrivers=%s\ncompose=%s\n' \
