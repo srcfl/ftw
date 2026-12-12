@@ -454,7 +454,7 @@
     lines.push(lp.commanded_known && Number.isFinite(lp.commanded_w)
       ? 'FTW command ' + Math.round(lp.commanded_w) + ' W' : 'No confirmed FTW command');
     if (fresh) lines.push('Measured ' + Math.round(lp.current_power_w) + ' W, ' + Math.max(0, Math.round(age / 1000)) + ' s ago');
-    var build = /^v?\d+\.\d+\.\d+(?:-beta\.\d+)?$/.test(version) ? version : 'version unknown';
+    var build = version === 'dev' || /^v?\d+\.\d+\.\d+(?:-beta\.\d+)?$/.test(version) ? version : 'version unknown';
     lines.push('FTW ' + build + ' · ' + new Date(now).toISOString());
     return lines.join('\n');
   }
@@ -484,7 +484,9 @@
         var version = document.getElementById('version');
         report.value = chargerSummary(live, version ? version.textContent.trim() : '', Date.now());
         report.hidden = copy.hidden = false;
-        status.textContent = 'Only you can see this summary. Review it before sharing.';
+        report.style.height = 'auto';
+        report.style.height = (report.scrollHeight + 4) + 'px';
+        status.textContent = 'Local preview. Review before sharing.';
       } catch (_) {
         status.textContent = 'FTW could not check this charger. Check your connection and try again.';
       } finally {
@@ -740,8 +742,10 @@
 
           '<div style="margin:8px 0 12px">' +
           '<button class="btn-add" type="button" data-check-charger="' + idx + '">Check charging</button>' +
-          '<p role="status" aria-live="polite"></p>' +
-          '<textarea readonly hidden rows="7" style="width:100%" aria-label="Charging summary"></textarea>' +
+          '<p role="status" aria-live="polite" style="color:var(--text-dim);margin:6px 0;font-size:0.85rem"></p>' +
+          '<textarea readonly hidden rows="8" style="width:100%;box-sizing:border-box;padding:12px;margin:0 0 8px;' +
+          'font:inherit;line-height:1.45;background:var(--surface);color:var(--text);border:1px solid var(--border);' +
+          'border-radius:8px;resize:vertical" aria-label="Charging summary"></textarea>' +
           '<button class="btn-add" type="button" data-copy-check hidden>Copy summary</button>' +
           '</div>' +
           (fixed ? '<details><summary>Battery and power settings</summary>' : '') +
