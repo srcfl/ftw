@@ -609,3 +609,21 @@ language. The single exception is push payloads, which must carry rendered
 text — those templates are generated from Core's
 [push catalogue](../contract/push-catalogue.yaml) and shipped with the
 firmware.
+
+### Battery goals and reserve
+
+The app command lane requires `ftw.dispatch.write`. An agent needs
+`ftw.goals.request` and the specific operation in its grant. It sends
+`agent.request` and waits for signed owner approval. The box validates the
+arguments again at execution. A successful result records a planner setting.
+It makes no claim about delivered energy.
+
+| Operation | Arguments |
+| --- | --- |
+| `battery.goal.set` | `{"soc":0.8,"by_ms":…}` with an absolute Unix time in milliseconds up to seven days ahead, or `{"cancel":true}` |
+| `battery.reserve.set` | `{"kind":"percent","value":30}`, `{"kind":"hours","value":4}` or `{"kind":"off"}` |
+
+The target is a fraction above zero through one. The planner uses whole
+minutes and rounds a deadline down. The reserve accepts positive values
+through 100 percent or 48 hours. Read back the goal at `/api/battery/goal`
+and the reserve at `/api/backup_reserve`. A plan may follow the setting later.

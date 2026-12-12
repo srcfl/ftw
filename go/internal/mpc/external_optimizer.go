@@ -96,6 +96,9 @@ type externalSettings struct {
 	CVaRWeight               float64  `json:"cvar_weight"` // always 0, see optimizerCVaRAlpha
 	CVaRAlpha                float64  `json:"cvar_alpha"`
 	ScenarioPolicy           string   `json:"scenario_policy,omitempty"`
+	// What each kWh a storage ends a slot under its target costs, sent with
+	// the targets (addStorageEnergyTargets).
+	StorageTargetShortfallOreKwh *float64 `json:"storage_target_shortfall_per_kwh,omitempty"`
 }
 
 type externalSlot struct {
@@ -128,6 +131,15 @@ type externalStorage struct {
 	// its configured limit (storageSlotLimits).
 	MaxChargeWBySlot    []float64 `json:"max_charge_w_by_slot,omitempty"`
 	MaxDischargeWBySlot []float64 `json:"max_discharge_w_by_slot,omitempty"`
+	// The lowest energy the storage may discharge to in each slot, sent
+	// only to a worker that announces storage_min_energy_schedule and only
+	// when a slot has a floor (addStorageMinEnergySchedule).
+	MinEnergyWhBySlot []float64 `json:"min_energy_wh_by_slot,omitempty"`
+	// The energy the storage should hold at the end of each slot, 0 where a
+	// slot has none, sent only to a worker that announces
+	// storage_energy_targets and only when a slot has a target
+	// (addStorageEnergyTargets).
+	TargetEnergyWhBySlot []float64 `json:"target_energy_wh_by_slot,omitempty"`
 }
 
 type externalDemandCharge struct {
@@ -498,10 +510,13 @@ func validatePlan(slots []Slot, p Params, plan *Plan, vehicleRules bool) error {
 	storageEnergy := make(map[string]float64, len(p.Storages))
 	storageLowerRecovery := make(map[string]float64, len(p.Storages))
 	storageUpperRecovery := make(map[string]float64, len(p.Storages))
+	var storageMinWh, storageMaxWh float64
 	for _, storage := range p.Storages {
 		storageEnergy[storage.ID] = storage.InitialEnergyWh
 		storageLowerRecovery[storage.ID] = math.Max(0, storage.MinEnergyWh-storage.InitialEnergyWh)
 		storageUpperRecovery[storage.ID] = math.Max(0, storage.InitialEnergyWh-storage.MaxEnergyWh)
+		storageMinWh += storage.MinEnergyWh
+		storageMaxWh += storage.MaxEnergyWh
 	}
 	lowerSoCRecovery := math.Max(0, p.SoCMin-p.InitialSoC)
 	upperSoCRecovery := math.Max(0, p.InitialSoC-p.SoCMax)
@@ -533,8 +548,11 @@ func validatePlan(slots []Slot, p Params, plan *Plan, vehicleRules bool) error {
 			return fmt.Errorf("slot %d battery_w %.3f exceeds bounds", i, a.BatteryW)
 		}
 		dtH := slot.DurationHours()
-		if len(p.Storages) > 0 && len(a.StoragePowerW) > 0 {
+		startSoC := soc
+		perStorage := len(p.Storages) > 0 && len(a.StoragePowerW) > 0
+		if perStorage {
 			var totalPowerW, totalEnergyWh float64
+			share := fleetShare(slot.SoCFloor, p.CapacityWh, storageMinWh, storageMaxWh)
 			for _, storage := range p.Storages {
 				powerW, powerOK := a.StoragePowerW[storage.ID]
 				reportedEnergyWh, energyOK := a.StorageEnergyWh[storage.ID]
@@ -557,6 +575,10 @@ func validatePlan(slots []Slot, p Params, plan *Plan, vehicleRules bool) error {
 				upperRecovery := math.Max(0, energyWh-storage.MaxEnergyWh)
 				if lowerRecovery > storageLowerRecovery[storage.ID]+energyToleranceWh || upperRecovery > storageUpperRecovery[storage.ID]+energyToleranceWh {
 					return fmt.Errorf("slot %d storage %s worsens operating-bound recovery", i, storage.ID)
+				}
+				if floorWh := storageFloorWh(share, storage.MinEnergyWh, storage.MaxEnergyWh); share > 0 &&
+					floorWorsens(storageEnergy[storage.ID], energyWh, floorWh, energyToleranceWh) {
+					return fmt.Errorf("slot %d storage %s energy %.3f discharges under its floor %.3f", i, storage.ID, energyWh, floorWh)
 				}
 				storageLowerRecovery[storage.ID] = math.Min(storageLowerRecovery[storage.ID], lowerRecovery)
 				storageUpperRecovery[storage.ID] = math.Min(storageUpperRecovery[storage.ID], upperRecovery)
@@ -587,6 +609,11 @@ func validatePlan(slots []Slot, p Params, plan *Plan, vehicleRules bool) error {
 		}
 		lowerSoCRecovery = math.Min(lowerSoCRecovery, lowerRecovery)
 		upperSoCRecovery = math.Min(upperSoCRecovery, upperRecovery)
+		// A plan with one trajectory for the fleet holds the fleet's floor;
+		// one per storage held each storage's share above.
+		if !perStorage && floorWorsens(startSoC, soc, slot.SoCFloor, 0.0002) {
+			return fmt.Errorf("slot %d SoC %.4f discharges under its floor %.4f", i, soc, slot.SoCFloor)
+		}
 		totalLoadpointW := 0.0
 		for lpIdx, lp := range activeLoadpoints {
 			powerW := a.LoadpointPowerW[lp.ID]

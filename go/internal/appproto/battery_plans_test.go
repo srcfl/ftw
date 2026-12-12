@@ -1,0 +1,97 @@
+package appproto
+
+import (
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/srcfl/ftw/go/internal/apiauth"
+	"github.com/srcfl/ftw/go/internal/mpc"
+	"github.com/srcfl/ftw/go/protocol"
+)
+
+type testBatteryPlans struct {
+	calls   int
+	goal    *mpc.BatteryGoal
+	reserve mpc.BackupReserve
+	err     error
+}
+
+func (p *testBatteryPlans) ApplyBatteryGoal(g *mpc.BatteryGoal) error {
+	p.calls++
+	p.goal = g
+	return p.err
+}
+func (p *testBatteryPlans) ApplyBackupReserve(r mpc.BackupReserve) error {
+	p.calls++
+	p.reserve = r
+	return p.err
+}
+
+func TestBatteryCommands(t *testing.T) {
+	for _, tc := range []struct {
+		name, op    string
+		args        map[string]any
+		valid, fail bool
+	}{
+		{"set", OpBatteryGoalSet, map[string]any{"soc": 0.8, "by_ms": int64(1760003600000)}, true, false},
+		{"cancel", OpBatteryGoalSet, map[string]any{"cancel": true}, true, false},
+		{"expired", OpBatteryGoalSet, map[string]any{"soc": 0.8, "by_ms": int64(1)}, false, false},
+		{"ambiguous", OpBatteryGoalSet, map[string]any{"cancel": true, "soc": 0.8}, false, false},
+		{"percent", OpBatteryReserveSet, map[string]any{"kind": "percent", "value": 30.0}, true, false},
+		{"hours", OpBatteryReserveSet, map[string]any{"kind": "hours", "value": 4.0}, true, false},
+		{"off", OpBatteryReserveSet, map[string]any{"kind": "off"}, true, false},
+		{"too long", OpBatteryReserveSet, map[string]any{"kind": "hours", "value": 49.0}, false, false},
+		{"persist", OpBatteryReserveSet, map[string]any{"kind": "hours", "value": 4.0}, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _, rec, _ := newRig(t)
+			mem := &testBatteryPlans{}
+			if tc.fail {
+				mem.err = errors.New("write failed")
+			}
+			h.cfg.BatteryPlans = mem
+			subscribe(t, h, rec)
+			rec.reset()
+			cmd := cmdPlannerPrefs(0, "")
+			cmd.Op = tc.op
+			cmd.Args = tc.args
+			deliver(t, h, MsgCmd, nil, cmd)
+			res := body[CmdResult](t, rec.only(t, MsgCmdResult))
+			if (mem.calls == 1) != tc.valid || (res.State == CmdApplied) != (tc.valid && !tc.fail) {
+				t.Fatalf("calls=%d result=%+v", mem.calls, res)
+			}
+			if tc.name == "set" && (mem.goal == nil || mem.goal.SoC != 0.8 || mem.goal.ByMs != 1760003600000) {
+				t.Fatal(mem.goal)
+			}
+			if tc.name == "percent" && mem.reserve.Value != 30 {
+				t.Fatal(mem.reserve)
+			}
+		})
+	}
+}
+
+func TestAgentBatteryReserveWaitsForOwner(t *testing.T) {
+	r := newAgentRig(t)
+	row, _ := r.grant(apiauth.RoleAgent, []string{protocol.ScopeGoalsRequest}, []string{OpBatteryReserveSet}, protocol.Caps{PerMin: 6}, time.Hour, protocol.Principal{})
+	h, rec := r.agentSession(row)
+	mem := &testBatteryPlans{}
+	h.cfg.BatteryPlans = mem
+	deliver(t, h, protocol.MsgAgentRequest, ptrU32(1), protocol.AgentRequest{Op: OpBatteryReserveSet, Args: map[string]any{"kind": "hours", "value": 4.0}})
+	reqID, _ := body[map[string]any](t, rec.last(t, protocol.MsgAgentOK))["reqId"].(string)
+	if reqID == "" || mem.calls != 0 {
+		t.Fatal("request must wait for owner")
+	}
+
+	owner, orec := r.ownerSession()
+	owner.cfg.BatteryPlans = mem
+	deliver(t, owner, protocol.MsgAgentList, ptrU32(2), struct{}{})
+	list := body[protocol.AgentList](t, orec.last(t, protocol.MsgAgentOK))
+	if len(list.Requests) != 1 {
+		t.Fatal(list.Requests)
+	}
+	deliver(t, owner, protocol.MsgAgentConfirm, ptrU32(3), r.signer.Confirm(r.signedFor(), protocol.AgentConfirm{ReqID: reqID, Approve: true, AtMs: r.ms()}, list.Requests[0]))
+	if mem.calls != 1 || mem.reserve.Kind != mpc.BackupReserveHours || mem.reserve.Value != 4 {
+		t.Fatalf("owner approval: %+v %v", mem, orec.types())
+	}
+}

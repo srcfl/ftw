@@ -38,11 +38,14 @@ Protocol compatibility and supported features govern use, not matching Core
 and Energyplan release numbers. Current features are `champion`,
 `forecast_reset`, `partial_slots`, `demand_charges`, `ev_duty`,
 `charging_periods`, `published_prices`, `hourly_import_caps`,
-`demand_elapsed_hours` and `storage_slot_limits`; the worker also reports
-`forecast_protocol_version`. Core negotiates `charging_periods` before
+`demand_elapsed_hours`, `storage_slot_limits`,
+`storage_min_energy_schedule` and `storage_energy_targets`; the worker also
+reports `forecast_protocol_version`. Core negotiates `charging_periods` before
 sending its optional fields, `hourly_import_caps` before sending
-`hourly_import_caps`, and `storage_slot_limits` before sending a storage's
-per-slot limits.
+`hourly_import_caps`, `storage_slot_limits` before sending a storage's
+per-slot limits, `storage_min_energy_schedule` before sending a
+storage's per-slot minimum energy, and `storage_energy_targets` before
+sending a storage's energy targets.
 Core negotiates `demand_elapsed_hours` before sending a demand hour that
 starts before the first slot or ended by its execution start.
 
@@ -109,7 +112,39 @@ from what the battery has shown it can do, such as an inverter that holds
 grid import while it charges from the grid; they are planning limits, not
 commands. A worker without `storage_slot_limits` gets none of them, and Core
 checks its plan against the scalar limits only; Core's own planner still
-holds them. Core rejects a plan more than 2 W past a slot limit it sent. Demand-charge windows use explicit
+holds them. Core rejects a plan more than 2 W past a slot limit it sent.
+
+A storage may carry `min_energy_wh_by_slot`: the lowest energy, in Wh, it
+may discharge to in each slot, when a need the owner stated, such as a
+backup reserve, holds energy back. The array is absent, or has one finite
+entry per slot in slot order, from `min_energy_wh` to `max_energy_wh`; `[]`
+and `null` are invalid. A slot may not end under its entry and under the
+energy the storage began it with: a storage above the entry stops there, and
+one under it may charge or hold but not discharge. So the array can never
+make a plan infeasible, and a request without it plans as before. Core
+shares the fleet's floor over the storages in proportion to each one's room
+between its minimum and maximum, and sends the arrays only when a slot's
+floor is above the minimums. Core rejects a plan in which a storage
+discharges under its share. A worker without `storage_min_energy_schedule`
+gets none of the arrays, and Core holds its plan to the same shares.
+
+A storage may carry `target_energy_wh_by_slot`: the energy, in Wh, it should
+hold at the end of each slot, such as a battery goal by a time or a reserve
+to refill by a deadline. The array is absent, or has one finite entry per
+slot in slot order: 0 where the slot has no target, else from
+`min_energy_wh` to `max_energy_wh`. It comes with
+`settings.storage_target_shortfall_per_kwh`, a positive price per kWh. Each
+Wh a storage ends a slot under its entry adds that price per kWh to the
+objective, and nothing to the bill. Core sets it above what any kWh in
+the horizon can cost or earn, demand charges included, so a plan falls short
+only where the storage cannot get there in time. Unlike a floor, a target
+can make the storage charge; being a cost, it never makes a plan
+infeasible. Core shares a fleet target over the
+storages as it shares a floor, and reports the shortfall a plan leaves. A
+worker without `storage_energy_targets` gets neither field and plans as if
+no slot had a target.
+
+Demand-charge windows use explicit
 UTC intervals and elapsed import from Core; Core owns local calendar and
 daylight-saving conversion.
 

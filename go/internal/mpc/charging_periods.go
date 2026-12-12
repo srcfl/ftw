@@ -88,6 +88,17 @@ func (o *EnergyplanOptimizer) prepareEnergyplanRequest(ctx context.Context, requ
 	if optimizerHasFeature(info, "storage_slot_limits") {
 		addStorageSlotLimits(request, slots, p)
 	}
+	// A worker without the feature plans to each storage's constant
+	// minimum; Core's check rejects a plan under a slot's floor and uses
+	// its own.
+	if optimizerHasFeature(info, "storage_min_energy_schedule") {
+		addStorageMinEnergySchedule(request, slots, p)
+	}
+	// A worker without the feature plans as if no slot had a target; Core
+	// reports the shortfall its plan leaves.
+	if optimizerHasFeature(info, "storage_energy_targets") {
+		addStorageEnergyTargets(request, slots, p)
+	}
 	loads := p.activeLoadpoints()
 	needed := false
 	for _, lp := range loads {

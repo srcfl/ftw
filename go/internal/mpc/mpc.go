@@ -133,6 +133,18 @@ type Slot struct {
 	// See power_limits.go for use cases (peak-tariff capacity, DSO
 	// curtailment, service-entrance current limit).
 	Limits PowerLimits
+
+	// SoCFloor is the fleet SoC (0..1) the batteries may not discharge
+	// below in this slot. One already under it may charge or hold, never
+	// discharge (soc_floor.go). At or under Params.SoCMin it adds nothing;
+	// zero is no floor.
+	SoCFloor float64 `json:",omitempty"`
+
+	// SoCTarget is the fleet SoC (0..1) the batteries should hold at the
+	// end of this slot. Unlike a floor it makes the planner charge: each
+	// kWh short costs far more than any price, so a plan falls short only
+	// where the battery cannot get there (soc_target.go). Zero is none.
+	SoCTarget float64 `json:",omitempty"`
 }
 
 // Params bounds the optimization. All fields are required.
@@ -420,6 +432,12 @@ type Plan struct {
 	// invalid, or a caution plan could not keep the point plan's limits and
 	// departure goals. The planning warnings say why.
 	CautionOff bool `json:"caution_off,omitempty"`
+	// Reserve is what the plan does for the owner's backup reserve; nil
+	// when none is set.
+	Reserve *ReservePlan `json:"reserve,omitempty"`
+	// Goal is what the plan does for the battery goal; nil when none is
+	// active.
+	Goal *GoalPlan `json:"goal,omitempty"`
 }
 
 // ShadowPlan is a challenger candidate calculated alongside the active plan.
@@ -685,6 +703,11 @@ func OptimizeContext(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 	meanPrice := horizonMeanPrice(slots)
 	spillPenalty := spillPenaltyOreKwh(slots, p)
 	importCaps, carImportCaps := importHourCapsW(slots, p)
+	// A slot's target costs its shortfall in the decision (soc_target.go).
+	targetPenaltyOre := 0.0
+	if hasBatteryTarget(slots) {
+		targetPenaltyOre = batteryTargetPenaltyOre(slots, p)
+	}
 
 	// Action grid spans −MaxDischargeW … +MaxChargeW and always contains
 	// 0 W. With asymmetric charge/discharge limits, an odd number of evenly
@@ -819,6 +842,13 @@ func OptimizeContext(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 					battSoc2 := soc + dBattWh/p.CapacityWh
 					if battSoc2 < p.SoCMin-1e-9 || battSoc2 > p.SoCMax+1e-9 {
 						continue
+					}
+					if floorWorsens(soc, battSoc2, slot.SoCFloor, 1e-9) {
+						continue
+					}
+					targetCost := 0.0
+					if targetPenaltyOre > 0 {
+						targetCost = batteryTargetCostOre(slot, battSoc2, p.CapacityWh, targetPenaltyOre)
 					}
 
 					for ea := 0; ea < EA; ea++ {
@@ -1085,7 +1115,7 @@ func OptimizeContext(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 							(1-frac)*eFrac*V[t+1][lo][eHi] +
 							frac*(1-eFrac)*V[t+1][hi][eLo] +
 							frac*eFrac*V[t+1][hi][eHi]
-						total := cost + vNext
+						total := cost + targetCost + vNext
 						if total < bestV {
 							bestV = total
 							bestPolicy = ba*EA + ea
@@ -1140,11 +1170,12 @@ func OptimizeContext(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 		pol := Policy[t][si][ei]
 		ba := pol / EA
 		ea := pol % EA
+		lower := slotLowerSoC(slot, p)
 		actW := clipBatteryPowerToBand(soc, actionAt(t, ba), dtH, p.CapacityWh,
-			p.ChargeEfficiency, p.DischargeEfficiency, p.SoCMin, p.SoCMax)
+			p.ChargeEfficiency, p.DischargeEfficiency, lower, p.SoCMax)
 		evW := evActionW(ea)
 		soc2 := soc + loadpoint.BatteryEnergyDeltaWh(actW, dtH, p.ChargeEfficiency, p.DischargeEfficiency)/p.CapacityWh
-		if operatingBoundWorsens(soc, soc2, p.SoCMin, p.SoCMax) {
+		if operatingBoundWorsens(soc, soc2, lower, p.SoCMax) {
 			actW = 0
 			soc2 = soc
 		}

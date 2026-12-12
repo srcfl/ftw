@@ -236,6 +236,8 @@ ops:
   - { name: site.mode.set, scope: ftw.mode.write, agent: ftw.goals.request, desc: Change the site operating mode }
   - { name: planner.prefs.set, scope: ftw.mode.write, agent: ftw.goals.request, desc: Set household planner preferences }
   - { name: site.time_zone.propose, scope: ftw.setup.write, desc: Offer the phone's time zone to a box that keeps none }
+  - { name: battery.goal.set, scope: ftw.dispatch.write, agent: ftw.goals.request, desc: Set or clear a timed battery charge goal }
+  - { name: battery.reserve.set, scope: ftw.dispatch.write, agent: ftw.goals.request, desc: Set or turn off the backup reserve }
   - { name: battery.hold, scope: ftw.dispatch.write, desc: Hold the battery at a fixed setpoint }
   - { name: loadpoint.hold, scope: ftw.dispatch.write, agent: ftw.dispatch.hold, desc: Charge the car now at a fixed current }
   - { name: loadpoint.boost, scope: ftw.dispatch.write, desc: Boost the car from the house battery }
@@ -441,6 +443,13 @@ agent_args:
   # which sets exactly the days it names, or the car's once goal for days 0,
   # and leaves its other goals. An agent sets one goal at a time and never
   # sends goals.
+  battery.goal.set:
+    - { name: soc, kind: ratio, min: 0, max: 1, label: Charge level to reach }
+    - { name: by_ms, kind: number, min: 1, label: Deadline in Unix milliseconds }
+    - { name: cancel, kind: bool, label: Clear the goal }
+  battery.reserve.set:
+    - { name: kind, kind: enum, required: true, values: [percent, hours, off], label: Reserve unit }
+    - { name: value, kind: number, min: 0, max: 100, label: Percent or hours to keep }
   car.goal.set:
     - { name: id, kind: car, label: Car }
     - { name: charger_id, kind: loadpoint, label: Charger }

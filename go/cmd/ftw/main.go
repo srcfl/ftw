@@ -3520,6 +3520,9 @@ func main() {
 				ctrl.EVCurtailHeadroomW = evCurtailHeadroomW
 				ctrl.BatteryBoostEVChargingW = boostEVW
 				ctrl.BatteryBoostReserveSoC = boostReserveSoC
+				if mpcSvc != nil {
+					ctrl.BackupReserveSoC = mpcSvc.BackupReserveFloorSoC()
+				}
 				ctrl.BatteryBoostActive = boostActive
 				ctrl.SetEVCommanded(lpStatesSnapshot)
 				ctrl.SetEVFuseDemands(evFuseDemands)
@@ -4313,6 +4316,12 @@ func buildMPC(cfg *config.Config, st *state.Store, tel *telemetry.Store, capacit
 	}
 	svc := mpc.New(st, tel, zone, params)
 	svc.UpdateBatteryFleet(fleet, totalCap, maxChg, maxDis)
+	// The owner's backup reserve is a durable goal: it holds from the first
+	// plan after a restart.
+	if st != nil {
+		svc.SetBackupReserve(api.LoadBackupReserve(st.LoadConfig))
+		svc.SetBatteryGoal(api.LoadBatteryGoal(st.LoadConfig, time.Now()))
+	}
 	// Release defaults select the beta worker. An explicit engine wins;
 	// Core DP remains available as an explicit choice and as fallback.
 	if engine == config.PlannerEngineEnergyplan {
