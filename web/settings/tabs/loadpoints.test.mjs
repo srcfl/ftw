@@ -564,3 +564,25 @@ it('adds a start/stop charger at the site limit only after review, without chang
     Object.assign(globalThis, prior);
   }
 });
+
+describe('local charging summary', () => {
+  const { chargerSummary } = window.FTWSettings.tabs.loadpoints._pure;
+  const now = 1770000000000;
+  const row = { driver_name: 'PRIVATE', id: 'Home', charger: { available: true, reason: 'sensitive device log' },
+    power_updated_at_ms: now - 2400, current_power_w: 0, commanded_known: true, commanded_w: 0,
+    manual: { active: true, requested_w: 11040 }, charger_check: { code: 'fuse_limit',
+      message: 'Waiting for the full step.', next: 'FTW checks again automatically.' } };
+  it('distinguishes request, command and measurement and skips identifying data', () => {
+    const report = chargerSummary(row, 'v0.189.1-beta.1', now);
+    assert.match(report, /Waiting for the full step.*FTW checks again.*Manual request 11040 W.*FTW command 0 W.*Measured 0 W, 2 s ago.*v0.189.1-beta.1/s);
+    assert.doesNotMatch(report, /PRIVATE|Home|sensitive/);
+  });
+  it('does not imply a measured zero from a missing or stale value', () => {
+    for (const extra of [{ power_updated_at_ms: now - 91000 }, { charger: { available: false } },
+      { current_power_w: null }, { control_feedback: { readings_fresh: false } }, { power_updated_at_ms: now + 6000 }]) {
+      const report = chargerSummary({ ...row, ...extra, commanded_known: false }, 'PRIVATE', now);
+      assert.match(report, /No fresh charging measurement/);
+      assert.doesNotMatch(report, /Measured|FTW command 0 W|PRIVATE/);
+    }
+  });
+});

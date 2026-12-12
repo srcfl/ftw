@@ -437,6 +437,72 @@
       allowed_steps_w: [0, f.step_w], phase_mode: f.phases + 'p' };
   }
 
+  // Keep the preview local. Never copy a config, a driver message, a name,
+  // an id or a log line. Only Core's fixed explanations can appear here.
+  function chargerSummary(lp, version, now) {
+    var lines = [];
+    var check = lp.charger_check;
+    var age = now - lp.power_updated_at_ms;
+    var fresh = lp.charger && lp.charger.available && Number.isFinite(lp.current_power_w) &&
+      Number.isFinite(age) && age >= -5000 && age <= 90000 &&
+      (!lp.control_feedback || lp.control_feedback.readings_fresh === true);
+    if (check) lines.push(check.message, check.next);
+    if (!fresh) lines.push('No fresh charging measurement. Check the device connection.');
+    if (lp.manual && lp.manual.active && Number.isFinite(lp.manual.requested_w)) {
+      lines.push('Manual request ' + Math.round(lp.manual.requested_w) + ' W');
+    }
+    lines.push(lp.commanded_known && Number.isFinite(lp.commanded_w)
+      ? 'FTW command ' + Math.round(lp.commanded_w) + ' W' : 'No confirmed FTW command');
+    if (fresh) lines.push('Measured ' + Math.round(lp.current_power_w) + ' W, ' + Math.max(0, Math.round(age / 1000)) + ' s ago');
+    var build = /^v?\d+\.\d+\.\d+(?:-beta\.\d+)?$/.test(version) ? version : 'version unknown';
+    lines.push('FTW ' + build + ' · ' + new Date(now).toISOString());
+    return lines.join('\n');
+  }
+
+  function bindChargerCheck(ctx, button) {
+    var lp = ctx.config.loadpoints[Number(button.dataset.checkCharger)];
+    var area = button.parentElement;
+    var status = area.querySelector('[role="status"]');
+    var report = area.querySelector('textarea');
+    var copy = area.querySelector('[data-copy-check]');
+    button.addEventListener('click', async function () {
+      button.disabled = true;
+      report.hidden = copy.hidden = true;
+      report.value = '';
+      status.textContent = 'Checking the charger…';
+      try {
+        var response = await ctx.apiFetch('/api/loadpoints', { cache: 'no-store' });
+        if (!response.ok) throw new Error();
+        var data = await response.json();
+        var live = (data.loadpoints || []).find(function (row) {
+          return row.id === lp.id && row.driver_name === lp.driver_name;
+        });
+        if (!live) {
+          status.textContent = 'No matching charger. Check the saved device in Settings > Chargers.';
+          return;
+        }
+        var version = document.getElementById('version');
+        report.value = chargerSummary(live, version ? version.textContent.trim() : '', Date.now());
+        report.hidden = copy.hidden = false;
+        status.textContent = 'Only you can see this summary. Review it before sharing.';
+      } catch (_) {
+        status.textContent = 'FTW could not check this charger. Check your connection and try again.';
+      } finally {
+        button.disabled = false;
+      }
+    });
+    copy.addEventListener('click', async function () {
+      try {
+        await navigator.clipboard.writeText(report.value);
+        status.textContent = 'Copied. Nothing was sent.';
+      } catch (_) {
+        report.focus();
+        report.select();
+        status.textContent = 'Copy the selected summary. Nothing was sent.';
+      }
+    });
+  }
+
   function fixedWait(f, watts) {
     return f.site_max_w && watts === f.site_max_w
       ? 'This needs the full site limit on the charging phases. Other loads may keep the charger waiting.'
@@ -672,6 +738,12 @@
           '</div>' +
           '</div>' +
 
+          '<div style="margin:8px 0 12px">' +
+          '<button class="btn-add" type="button" data-check-charger="' + idx + '">Check charging</button>' +
+          '<p role="status" aria-live="polite"></p>' +
+          '<textarea readonly hidden rows="7" style="width:100%" aria-label="Charging summary"></textarea>' +
+          '<button class="btn-add" type="button" data-copy-check hidden>Copy summary</button>' +
+          '</div>' +
           (fixed ? '<details><summary>Battery and power settings</summary>' : '') +
           '<div class="field-row">' +
           '<div>' +
@@ -739,6 +811,10 @@
 
     after: function (ctx) {
       var bodyEl = ctx.bodyEl, config = ctx.config;
+
+      bodyEl.querySelectorAll('[data-check-charger]').forEach(function (button) {
+        bindChargerCheck(ctx, button);
+      });
 
       var connectCharger = document.getElementById('connect-charger');
       if (connectCharger) connectCharger.addEventListener('click', function () {
@@ -1012,6 +1088,7 @@
 
     // Pure helpers exposed for node tests.
     _pure: {
+      chargerSummary: chargerSummary,
       carChoices: carChoices,
       evDriverNames: evDriverNames,
       ocppChargerIds: ocppChargerIds,

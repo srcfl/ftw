@@ -1020,6 +1020,8 @@ func startAppLink(
 				Views:        views,
 				AgentKey:     agents.key,
 				ConfigDoc:    agents.configDoc,
+				// Add read-only help for assistants with live and health reads.
+				ChargerChecks: agents.chargerChecks,
 				// FTW Cloud is asked per session: its link is bound after
 				// this returns, and its grant moves while the box runs.
 				Caps:   cloud.caps(caps),

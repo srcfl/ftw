@@ -18,6 +18,7 @@ import (
 	"github.com/srcfl/ftw/go/internal/control"
 	"github.com/srcfl/ftw/go/internal/redact"
 	"github.com/srcfl/ftw/go/protocol"
+	"github.com/srcfl/ftw/go/protocol/cloudwire"
 )
 
 // Config wires the message layer to the box. Every field except Logger,
@@ -116,7 +117,9 @@ type Config struct {
 	Journal   JournalSource
 	Redactor  func() *redact.Redactor
 	ConfigDoc func() (any, error)
-	Views     AgentViews
+	// ChargerChecks supplies explanations without passing settings to the client.
+	ChargerChecks func([]cloudwire.Loadpoint) []AgentChargerCheck
+	Views         AgentViews
 	// AgentKey cuts the ids in every answer to an agent, and resolves the
 	// ids an agent sends. The box derives it from a secret of its own.
 	AgentKey []byte

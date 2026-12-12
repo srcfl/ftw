@@ -645,3 +645,39 @@ func agentsForAPI(p *agentPorts) api.AgentAdmin {
 	})
 	return boxPageAgents{p: p}
 }
+
+// chargerChecks never joins a saved charger to a different live device.
+// An empty runtime view alone is not proof of an incomplete setup.
+func (p *agentPorts) chargerChecks(live []cloudwire.Loadpoint) []appproto.AgentChargerCheck {
+	p.cfgMu.RLock()
+	defer p.cfgMu.RUnlock()
+	fixed := p.cfg.FixedChargers()
+	var checks []appproto.AgentChargerCheck
+	bound := make(map[string]bool)
+	for _, lp := range p.cfg.Loadpoints {
+		bound[lp.DriverName] = true
+		var profile *config.FixedCharger
+		if f, ok := fixed[lp.DriverName]; ok {
+			profile = &f
+		}
+		id := cloudwire.LoadpointID(p.key, lp.ID)
+		src := cloudwire.SourceID(p.key, lp.DriverName)
+		for _, row := range live {
+			if row.ID != id || row.Src != src {
+				continue
+			}
+			if check := config.CheckCharging(profile, &lp, row.CommandedReason, row.CommandedW != nil && *row.CommandedW == 0); check != nil {
+				checks = append(checks, appproto.AgentChargerCheck{ID: id, ChargerCheck: *check})
+			}
+			break
+		}
+	}
+	for _, driver := range p.cfg.Drivers {
+		if f, ok := fixed[driver.Name]; ok && !bound[driver.Name] && !driver.Disabled {
+			if check := config.CheckCharging(&f, nil, "", false); check != nil {
+				checks = append(checks, appproto.AgentChargerCheck{ChargerCheck: *check})
+			}
+		}
+	}
+	return checks
+}

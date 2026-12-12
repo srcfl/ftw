@@ -119,13 +119,7 @@ func (c *Config) warnFixedChargers() {
 		}
 		problem := f.Problem
 		if problem == "" {
-			valid := lp.PhaseMode == fmt.Sprintf("%dp", f.Phases) && lp.MinChargeW == lp.MaxChargeW && lp.MaxChargeW >= f.RequiredW
-			for _, w := range lp.AllowedStepsW {
-				if w != 0 && w != lp.MaxChargeW {
-					valid = false
-				}
-			}
-			if !valid || !slices.Contains(lp.AllowedStepsW, lp.MaxChargeW) || (f.SiteMaxW > 0 && lp.MinChargeW > f.SiteMaxW) {
+			if f.needsReview(lp) {
 				if f.SetupProblem != "" {
 					problem = f.SetupProblem
 				} else if f.SiteMaxW > 0 && lp.MaxChargeW > f.SiteMaxW {
