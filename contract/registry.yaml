@@ -109,8 +109,10 @@ capabilities:
   # box's grant decides that.
   - cloud.link
   # The box takes its app session through FTW Cloud, end to end, as `tun`
-  # (docs/protocol-cloud.md, Tunnel, in srcfl/ftw). Absent means a phone
-  # reaches the box through the relay, even when it knows the home id.
+  # (docs/protocol-cloud.md, Tunnel, in srcfl/ftw). Absent means the box takes
+  # no phone session, so no app reaches it: a build from before the tunnel, a
+  # build that names no service, FTW Cloud turned off, or a grant for
+  # statistics only.
   - cloud.tun
   # The box can take a watch: it answers FTW Cloud's exchange and mints watch
   # codes. Absent means the phone offers no Add watch. The wire is
@@ -378,7 +380,7 @@ client_errors:
 source_states: [live, lagging, stale, down, never]
 # tunnel is the box's own session carried by FTW Cloud, which cannot read it.
 # cloud is the box-signed copy FTW Cloud holds and can read.
-carrier_states: [webrtc, relay, tunnel, cloud, cache, none]
+carrier_states: [webrtc, tunnel, cloud, cache, none]
 # How a session with FTW Cloud travels, under the tunnel and cloud carriers:
 # QUIC on UDP 443, or the WebSocket on TCP 443 that a client falls back to
 # (srcfl/ftw docs/protocol-cloud.md, "QUIC"). It says nothing about

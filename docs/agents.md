@@ -586,14 +586,13 @@ with one extra map, `agent`, and carries the box's Noise key in `noise`:
   `none`, it lists rows as they are and refuses their calls.
 - FTW Cloud must stop admitting a row at `expiresAtMs` by its own clock,
   without waiting for a roster. It must never admit an agent row on
-  `/v1/app`, `/v1/app/once` or the relay, and it may tighten caps but never
-  loosen them.
+  `/v1/app` or `/v1/app/once`, and it may tighten caps but never loosen
+  them.
 
 ## Agents use the tunnel only
 
 An agent's session reaches the box through FTW Cloud as `tun`, opened by the
-`keys` part. The relay refuses it: a handshake over the relay from an agent's
-key ends as from a stranger. The watch exchange refuses it too.
+`keys` part. The watch exchange refuses it.
 
 ## Expiry, revoke and the clock
 

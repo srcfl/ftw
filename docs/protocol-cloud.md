@@ -1114,9 +1114,10 @@ Noise session, in the app protocol's `hello_ok.cloud`.
 - The box lists `cloud.link` in `hello_ok.caps` when its build can run the
   uplink. A build that names no service does not.
 - It also lists `cloud.tun` when its link carries the phones' own sessions
-  as [`tun`](#tunnel). A phone sends its box session through the service
-  only to a box that said so at its last hello, or to one it has never
-  reached when a v3 QR named the home. Otherwise it uses the relay.
+  as [`tun`](#tunnel), the only way a phone reaches the box. Without it no
+  phone session reaches the box: a build from before the tunnel, a build
+  that names no service, FTW Cloud turned off, or a grant for statistics
+  only.
 
 ## Tunnel
 
@@ -1855,9 +1856,9 @@ pull requests copied them here and to the app.
 | `cloud_scopes` | List: `ftw.live.read`, `ftw.history.read`, `ftw.plan.read`, `ftw.health.read`, `ftw.events.read` | `registry.yaml`, new block |
 | `cloud_purposes` | List: `serve`, `stats` | `registry.yaml`, new block |
 | `cloud.link` | Capability: the box can run the FTW Cloud uplink. Absent means the app offers no FTW Cloud | `registry.yaml`, `capabilities` |
-| `cloud` | Carrier state, between `relay` and `cache` | `registry.yaml`, `carrier_states` |
-| `cloud.tun` | Capability: the box takes its app session through the service as `tun`. Absent means the phone uses the relay, even when it knows the home id | `registry.yaml`, `capabilities` |
-| `tunnel` | Carrier state, between `relay` and `cloud`: the box's own session, carried by the service | `registry.yaml`, `carrier_states` |
+| `cloud` | Carrier state, between `tunnel` and `cache` | `registry.yaml`, `carrier_states` |
+| `cloud.tun` | Capability: the box takes its app session through the service as `tun`. Absent means no phone session reaches the box | `registry.yaml`, `capabilities` |
+| `tunnel` | Carrier state, between `webrtc` and `cloud`: the box's own session, carried by the service | `registry.yaml`, `carrier_states` |
 | `cloud.granted`, `cloud.revoked` | Push kinds, sent to every owner when FTW Cloud is turned on or off | `push-catalogue.yaml` |
 | `access.agents` | Capability: the box takes agents and answers the `agent.*` messages. See [Agents](agents.md) | `registry.yaml`, `capabilities` |
 | `agent`, `support`, `release` | Roles for agent rows | `registry.yaml`, `roles` |
