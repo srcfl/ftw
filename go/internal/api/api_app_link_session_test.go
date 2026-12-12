@@ -42,18 +42,23 @@ import (
 // are this file's; everything that decides a role is the box's.
 type realEnroller struct{ id *appenroll.Identity }
 
-func (e *realEnroller) MintPairingCode(role string) ([]byte, time.Time, error) {
+func (e *realEnroller) MintPairingCode(role, via string) ([]byte, time.Time, error) {
 	ttl := appenroll.PairingTTL
 	if role != apiauth.RoleOwner {
 		ttl = appenroll.InviteTTL
 	}
-	code, expires, err := e.id.MintPairingCode(role, ttl)
+	code, expires, err := e.id.MintPairingCodeVia(role, ttl, via)
 	return code, expires, enrollError(err)
 }
 
-func (e *realEnroller) MintSpokenCode(role string) (string, time.Time, error) {
-	code, expires, err := e.id.MintSpokenCode(role)
+func (e *realEnroller) MintSpokenCode(role, via string) (string, time.Time, error) {
+	code, expires, err := e.id.MintSpokenCodeVia(role, via)
 	return code, expires, enrollError(err)
+}
+
+func (e *realEnroller) MintPhoneLink() (string, time.Time, error) {
+	url, expires, err := e.id.MintPhoneLink()
+	return url, expires, enrollError(err)
 }
 
 func (e *realEnroller) AddWatch(parentID string, key []byte) (string, error) {
@@ -72,7 +77,7 @@ func (e *realEnroller) Devices() []AppDevice {
 	for _, d := range e.id.Devices() {
 		out = append(out, AppDevice{
 			ID: d.ID, AddedAtMs: d.AddedAtMs, LastSeenMs: d.LastSeenMs,
-			Role: d.Role, LastOwner: d.LastOwner, Parent: d.Parent,
+			Role: d.Role, LastOwner: d.LastOwner, Parent: d.Parent, Via: d.Via,
 		})
 	}
 	return out
@@ -103,6 +108,10 @@ func enrollError(err error) error {
 		return ErrWatchNeedsOwner
 	case errors.Is(err, appenroll.ErrWatchKey):
 		return ErrWatchAppKey
+	case errors.Is(err, appenroll.ErrPhonePaired):
+		return ErrAppPhonePaired
+	case errors.Is(err, appenroll.ErrNoCloudHome):
+		return ErrNoCloudHome
 	default:
 		return err
 	}

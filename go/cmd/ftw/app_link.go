@@ -1160,13 +1160,20 @@ type appLinkAPI struct {
 // role the box remembers and stamps when the code is spent. The payload does
 // not change shape, so the app's scanner needs to know nothing about sharing —
 // a guest scans what an owner scans and learns what they are from hello_ok.
-func (a *appLinkAPI) MintPairingCode(role string) ([]byte, time.Time, error) {
+func (a *appLinkAPI) MintPairingCode(role, via string) ([]byte, time.Time, error) {
 	ttl := appenroll.PairingTTL
 	if role != apiauth.RoleOwner {
 		ttl = appenroll.InviteTTL
 	}
-	code, expires, err := a.enroll.MintPairingCode(role, ttl)
+	code, expires, err := a.enroll.MintPairingCodeVia(role, ttl, via)
 	return code, expires, appLinkError(err)
+}
+
+// MintPhoneLink makes the owner's link an assistant hands on. See
+// appenroll.Identity.MintPhoneLink.
+func (a *appLinkAPI) MintPhoneLink() (string, time.Time, error) {
+	url, expires, err := a.enroll.MintPhoneLink()
+	return url, expires, appLinkError(err)
 }
 
 // AddWatch adds a watch by its key under the owner phone that asked.
@@ -1175,8 +1182,8 @@ func (a *appLinkAPI) AddWatch(parentID string, key []byte) (string, error) {
 	return grant.DeviceID, appLinkError(err)
 }
 
-func (a *appLinkAPI) MintSpokenCode(role string) (string, time.Time, error) {
-	code, expires, err := a.enroll.MintSpokenCode(role)
+func (a *appLinkAPI) MintSpokenCode(role, via string) (string, time.Time, error) {
+	code, expires, err := a.enroll.MintSpokenCodeVia(role, via)
 	return code, expires, appLinkError(err)
 }
 
@@ -1202,7 +1209,7 @@ func (a *appLinkAPI) Devices() []api.AppDevice {
 	for _, d := range infos {
 		out = append(out, api.AppDevice{
 			ID: d.ID, AddedAtMs: d.AddedAtMs, LastSeenMs: d.LastSeenMs,
-			Role: d.Role, LastOwner: d.LastOwner, Parent: d.Parent,
+			Role: d.Role, LastOwner: d.LastOwner, Parent: d.Parent, Via: d.Via,
 		})
 	}
 	return out
@@ -1299,6 +1306,10 @@ func appLinkError(err error) error {
 		return api.ErrWatchNeedsOwner
 	case errors.Is(err, appenroll.ErrWatchKey):
 		return api.ErrWatchAppKey
+	case errors.Is(err, appenroll.ErrPhonePaired):
+		return api.ErrAppPhonePaired
+	case errors.Is(err, appenroll.ErrNoCloudHome):
+		return api.ErrNoCloudHome
 	default:
 		return err
 	}

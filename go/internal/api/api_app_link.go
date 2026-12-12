@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/srcfl/ftw/go/internal/apiauth"
+	"github.com/srcfl/ftw/go/internal/appenroll"
 	"github.com/srcfl/ftw/go/internal/appproto"
 )
 
@@ -35,11 +36,12 @@ import (
 type AppEnroller interface {
 	// MintPairingCode issues a fresh single-use code for the given role and
 	// forgets any previous one, so a code left on a screen stops working as
-	// soon as another is asked for.
-	MintPairingCode(role string) ([]byte, time.Time, error)
+	// soon as another is asked for. via is the door it came from, which the
+	// phone that spends it keeps: appenroll.ViaPage or appenroll.ViaApp.
+	MintPairingCode(role, via string) ([]byte, time.Time, error)
 	// MintSpokenCode issues a box code: eight characters somebody can read
 	// down a phone. Same single-use, same replacement of any live code.
-	MintSpokenCode(role string) (string, time.Time, error)
+	MintSpokenCode(role, via string) (string, time.Time, error)
 	// AddWatch stores a watch's Noise key under the owner phone named by
 	// parentID, and returns the watch's device id. Returns
 	// ErrWatchNeedsOwner when that phone is not an owner now, and
@@ -85,6 +87,11 @@ type AppDevice struct {
 	// phone. The list puts each watch right after its phone, and removing
 	// the phone removes its watches.
 	Parent string `json:"parent,omitempty"`
+	// Via is how the phone joined: "page" for the box page's QR code or box
+	// code, "app" for an owner's invitation in the app, "assistant" for a
+	// phone link an owner's assistant asked for. Absent for a phone paired
+	// before the box kept it, and for a watch.
+	Via string `json:"via,omitempty"`
 }
 
 var (
@@ -225,7 +232,7 @@ func (s *Server) handleAppLinkPairing(w http.ResponseWriter, r *http.Request) {
 				"a code to read aloud is made on the box, at home.")
 			return
 		}
-		code, expiresAt, err := s.deps.AppEnroll.MintSpokenCode(req.Role)
+		code, expiresAt, err := s.deps.AppEnroll.MintSpokenCode(req.Role, appenroll.ViaPage)
 		if err != nil {
 			s.writeAppLinkMintError(w, err)
 			return
@@ -238,7 +245,11 @@ func (s *Server) handleAppLinkPairing(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	code, expiresAt, err := s.deps.AppEnroll.MintPairingCode(req.Role)
+	via := appenroll.ViaPage
+	if appLinkOverSession(r) {
+		via = appenroll.ViaApp
+	}
+	code, expiresAt, err := s.deps.AppEnroll.MintPairingCode(req.Role, via)
 	if err != nil {
 		s.writeAppLinkMintError(w, err)
 		return

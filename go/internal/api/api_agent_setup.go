@@ -69,6 +69,14 @@ func (s *Server) ServeAgentSetup(w http.ResponseWriter, r *http.Request, message
 		s.handleAgentCommunityCase(w, r, *call.CommunityCase)
 		return
 	}
+	if call.PhoneLink {
+		if message != protocol.MsgSetupEdit || len(call.JSON) != 0 || call.DriverLab != nil || call.CoreFix != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid phone link route."})
+			return
+		}
+		s.handleAgentPhoneLink(w, r)
+		return
+	}
 	if call.CoreFix != nil {
 		if message != protocol.MsgSetupEdit || len(call.JSON) != 0 || call.DriverLab != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid core fix route."})

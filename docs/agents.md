@@ -79,7 +79,7 @@ these:
 | `ftw.logs.read` | Read a log excerpt that the box redacts before it leaves |
 | `ftw.config.read` | Read the configuration, redacted on the box |
 | `ftw.diag.run` | Read full technical diagnostics and exports, and list backups; the archives stay on the box |
-| `ftw.setup.write` | Read and edit full setup drafts, save the exact confirmed draft and restart to apply it after confirmation. The same right covers trying driver and Core fixes on the box and sending tested fixes or reports to FTW, each after the user's yes in the chat |
+| `ftw.setup.write` | Read and edit full setup drafts, save the exact confirmed draft and restart to apply it after confirmation. The same right covers trying driver and Core fixes on the box and sending tested fixes or reports to FTW, each after the user's yes in the chat. It also covers asking for a link that pairs the box's first phone as an owner |
 | `ftw.dispatch.hold` | Hold a charger for a capped time; the hold ends unless renewed |
 | `ftw.goals.request` | Ask for a durable change, which waits for an owner |
 | `ftw.update.request` | Reserved: no op uses it yet |
@@ -481,6 +481,29 @@ runs with the real configuration, and the agent's `ftw.diag.run` already
 reads backups that can hold credentials. Errors carry a stable `code`:
 `invalid`, `not_found`, `busy`, `needs_confirmation`, `unsupported`,
 `trial_not_observed`, `trial_budget`, `access_ended` or `failed`. [writing-a-driver.md](writing-a-driver.md) describes the loop.
+
+`setup.edit` also carries `SetupCall {phone_link: true}`, with nothing
+else, from `go/protocol/setup.go`. It needs `ftw.setup.write` on an
+assistant's grant; support access gets no link. The box answers
+`{url, expires_at_ms}`: an owner's QR code as a v3 link,
+`https://app.ftw.energy/p#v3.…`, for the owner to open on the phone with the
+FTW app ([ADR 0014](adr/0014-claim-a-box-through-ftw-cloud.md), decision 7).
+The phone pairs through FTW Cloud as an owner, also away from home. The link
+works once and for five minutes, since it passes through the chat. It takes
+the one slot the page's QR code uses: a new link replaces the code on the
+screen, and the page's next code replaces the link. Only the code's hash
+enters FTW Cloud's roster. The box makes a link only while it has no phone
+at all, owner or viewer; agents and watches do not count. Otherwise it
+answers 409 with `code` `E_PRECONDITION` and `reason` `phone_paired`: the
+next phone comes from the FTW app on a phone already connected, or from the
+box's page. Without a home at FTW Cloud the link would be v2, which the
+iPhone refuses, so the box answers 503 with `E_UNAVAILABLE` and `reason`
+`cloud_home`; `reason` `app_link` means the app link is off. Each call that passes
+the right check writes an audit row, `phone_link`, link or not. `GET /api/app-link/devices`
+gives each phone's `via`: `assistant` for a phone from such a link, `page`
+for the box page's QR code or box code, `app` for an invitation from an
+owner's app, and nothing for a phone paired before the box kept it. The
+box's page says "Added by your assistant" beside the first kind.
 
 A read never discovers equipment or applies settings. The agent asks for
 missing facts in small groups, accepts unknown answers, validates the exact
@@ -1031,3 +1054,4 @@ FTW Cloud keeps its own log of what it forwarded; neither replaces the other.
 | `by` on a support call | 64 bytes |
 | `agent.expiring` | A day before the expiry |
 | Claim code | 10 Crockford base32 characters; 5 wrong codes lock that agent key for an hour, 20 from all keys lock the claim for an hour |
+| Phone link | Works once, for 5 minutes, only while the box has no phone |

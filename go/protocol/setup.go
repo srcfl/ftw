@@ -16,6 +16,9 @@ type SetupCall struct {
 	CommunityCase *SetupCommunityCase `cbor:"community_case,omitempty"`
 	// CoreFix tries a CI-built Core fix on this box within setup.edit.
 	CoreFix []byte `cbor:"core_fix,omitempty"`
+	// PhoneLink asks for a link that pairs the box's first phone as an
+	// owner, within setup.edit. It carries nothing else.
+	PhoneLink bool `cbor:"phone_link,omitempty"`
 }
 
 // A patch fits one padded bulk envelope. JSON Patch operations edit a list
@@ -36,6 +39,9 @@ func DecodeSetupCall(raw []byte) (SetupCall, error) {
 	if call.CoreFix != nil && (len(call.JSON) != 0 || call.DriverLab != nil || call.CommunityCase != nil ||
 		len(call.CoreFix) > SetupRequestBytes || !json.Valid(call.CoreFix)) {
 		return call, errors.New("invalid core fix request")
+	}
+	if call.PhoneLink && (len(call.JSON) != 0 || call.DriverLab != nil || call.CommunityCase != nil || call.CoreFix != nil) {
+		return call, errors.New("invalid phone link request")
 	}
 	if c := call.CommunityCase; c != nil {
 		if len(raw) > SetupRequestBytes || len(call.JSON) != 0 || call.DriverLab != nil || !c.valid() {
