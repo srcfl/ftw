@@ -13,7 +13,7 @@ func TestReplanLimitsChargerStepsAndPublishesWarning(t *testing.T) {
 		lp.ID = "Easee"
 		lp.AllowedStepsW = []float64{0, 4800, 5500, 6200, 6900, 7600, 8300, 9000, 9700, 10400, 11100}
 		if probe {
-			svc.Loadpoints = func(int) []*LoadpointSpec { return []*LoadpointSpec{lp} }
+			svc.Loadpoints = func() []*LoadpointSpec { return []*LoadpointSpec{lp} }
 		} else {
 			svc.Defaults.Loadpoints, svc.Defaults.Loadpoint = []*LoadpointSpec{lp}, lp
 		}

@@ -1895,7 +1895,7 @@ func main() {
 		mpcSvc.PlanningLimits = func(st loadpoint.State) (minW, maxW float64, steps []float64) {
 			return lpController.PlanningLimits(st)
 		}
-		mpcSvc.Loadpoints = func(slotLenMin int) []*mpc.LoadpointSpec {
+		mpcSvc.Loadpoints = func() []*mpc.LoadpointSpec {
 			specs := make([]*mpc.LoadpointSpec, 0)
 			for _, st := range commandableLoadpoints(lpMgr.States(), readsOnlyCharger) {
 				if !st.PluggedIn || st.ChargingDeclined {
@@ -1941,21 +1941,6 @@ func main() {
 				car := evPlanCar(st, carsRT)
 				capWh, initSoC, socSource := car.CapacityWh, car.InitialSoC, car.Source
 				vehicleChargeLimit := car.ChargeLimit // 0 = unknown
-				// Map target time → slot index using the DP's
-				// actual slot length (hour-of-prices vs. 15-min
-				// quarters vary by market). Both planners clamp a
-				// deadline past the horizon to its last slot;
-				// negative means "no deadline".
-				if slotLenMin <= 0 {
-					slotLenMin = 60
-				}
-				targetSlot := -1
-				if !effectiveTargetTime.IsZero() {
-					delta := time.Until(effectiveTargetTime)
-					if delta > 0 {
-						targetSlot = int(delta / (time.Duration(slotLenMin) * time.Minute))
-					}
-				}
 				goal := st
 				goal.TargetSoC = effectiveTarget
 				if boostActive {
@@ -1963,9 +1948,6 @@ func main() {
 				}
 				targetSoC := loadpoint.PlanningTarget(goal, vehicleChargeLimit)
 				maxSoC := targetSoC
-				if st.FinishAtVehicleLimit && !effectiveTargetTime.After(time.Now()) {
-					targetSlot = 0
-				}
 				// Guard against degenerate grids: if current SoC > maxSoC
 				// (already over target), grow the ceiling to current so
 				// the DP can at least represent it (no charging will be
@@ -1976,7 +1958,7 @@ func main() {
 				// Published prices choose among feasible times. Missing later
 				// prices never turn a saved deadline into a surplus-only goal.
 				slog.Debug("mpc: loadpoint spec", "id", st.ID, "soc", initSoC,
-					"soc_source", socSource, "target", effectiveTarget, "target_slot", targetSlot,
+					"soc_source", socSource, "target", effectiveTarget, "target_at", effectiveTargetTime,
 					"max_soc", maxSoC, "vehicle_limit", vehicleChargeLimit)
 				ctrlMu.Lock()
 				noBatteryToEV := !(ctrl.BatteryCoversEV || boostActive)
@@ -1992,7 +1974,7 @@ func main() {
 					InitialSoC:       initSoC,
 					PluggedIn:        true,
 					TargetSoC:        targetSoC,
-					TargetSlotIdx:    targetSlot,
+					TargetAt:         effectiveTargetTime,
 					MinChargeW:       minW,
 					MaxChargeW:       maxW,
 					AllowedStepsW:    steps,

@@ -13,7 +13,7 @@ func TestRestoredEVLevelTriggersReplanWithoutPVDivergence(t *testing.T) {
 	s.lastParams.Loadpoints = []*LoadpointSpec{old}
 	current := *old
 	current.InitialSoC = .776
-	s.Loadpoints = func(int) []*LoadpointSpec { return []*LoadpointSpec{&current} }
+	s.Loadpoints = func() []*LoadpointSpec { return []*LoadpointSpec{&current} }
 	s.checkDivergence(context.Background())
 	if s.lastReason != "loadpoint_soc_changed" || len(s.lastParams.Loadpoints) != 1 || s.lastParams.Loadpoints[0].InitialSoC != .776 {
 		t.Fatalf("restoration did not reach planner: reason=%s params=%+v", s.lastReason, s.lastParams.Loadpoints)
@@ -25,7 +25,7 @@ func TestEVLevelDivergenceAccountsForPlannedDelivery(t *testing.T) {
 	initial := &LoadpointSpec{ID: "garage", Levels: 11, SoCMax: 1, CapacityWh: 60000, InitialSoC: .50, PluggedIn: true, TargetSoC: .8, MaxChargeW: 11000, ChargeEfficiency: .9}
 	current := *initial
 	current.InitialSoC += 11000 * .25 * .9 / 60000
-	s := &Service{Loadpoints: func(int) []*LoadpointSpec { return []*LoadpointSpec{&current} }}
+	s := &Service{Loadpoints: func() []*LoadpointSpec { return []*LoadpointSpec{&current} }}
 	p := Params{Loadpoints: []*LoadpointSpec{initial}}
 	plan := &Plan{Actions: []Action{{SlotStartMs: start.UnixMilli(), SlotLenMin: 15, LoadpointPowerW: map[string]float64{"garage": 11000}}}}
 	if s.loadpointStateDiverged(plan, p, start.Add(15*time.Minute)) {
@@ -45,7 +45,7 @@ func TestEVLevelDivergenceAcceptsDutyExecutionRange(t *testing.T) {
 	start := time.Now().Truncate(time.Hour)
 	initial := &LoadpointSpec{ID: "garage", Levels: 11, SoCMax: 1, CapacityWh: 60000, InitialSoC: .5, PluggedIn: true, TargetSoC: .8, MaxChargeW: 11000, ChargeEfficiency: .9}
 	current := *initial
-	s := &Service{Loadpoints: func(int) []*LoadpointSpec { return []*LoadpointSpec{&current} }}
+	s := &Service{Loadpoints: func() []*LoadpointSpec { return []*LoadpointSpec{&current} }}
 	p := Params{Loadpoints: []*LoadpointSpec{initial}}
 	for _, offset := range []time.Duration{0, 30 * time.Minute} {
 		a := Action{SlotStartMs: start.UnixMilli(), ExecutionStartMs: start.Add(offset).UnixMilli(), SlotLenMin: 60, LoadpointPowerW: map[string]float64{"garage": 5500}, LoadpointMaxPowerW: map[string]float64{"garage": 11000}}
