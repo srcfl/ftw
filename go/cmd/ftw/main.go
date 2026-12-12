@@ -816,6 +816,11 @@ func main() {
 		defer cfgMu.RUnlock()
 		return siteLocation(cfg)
 	}
+	reg.HasLoadpoint = func(driver string) bool {
+		cfgMu.RLock()
+		defer cfgMu.RUnlock()
+		return cfg.HasLoadpoint(driver)
+	}
 	reg.SetTroubleshootingMode(cfg.Site.TroubleshootingMode)
 	reg.RuntimePolicyResolver = api.AssistantTrialPolicy(*userDriversDirFlag, driverRepository.RuntimePolicy)
 	reg.MQTTFactory = func(name string, c *config.MQTTConfig) (drivers.MQTTCap, error) {
