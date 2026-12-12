@@ -73,6 +73,19 @@ box image saves one; a network that refuses the password is removed again.
 The box takes a network this way only while it has no owner, and says what it
 reads over Bluetooth whether it is online and how the join went.
 
+Once paired, the app asks the box to look for devices on the home's network
+(`POST /api/discovery`, then `GET /api/discovery` until it is done: the port
+scan and the driver fingerprints take a minute or so, longer than the app's
+link answers one request). Each Modbus device a driver recognises comes with
+the driver block the box would save for it, built as the box's setup page
+builds one. The app offers them one at a time: it tries the block
+(`POST /api/drivers/test`), shows what the device read, and adds it
+(`POST /api/devices/add`, which saves through the same path as a settings
+save, at the revision it read). The first meter is offered as the one that
+measures the whole home while the home has none. A device the drivers do not
+recognise, or one on another protocol, is set up on the box's page. All three
+routes are the owner's, with Face ID.
+
 Being beside a box with no owner stands in for owning it: whoever is in
 Bluetooth range can pair with it, at any time. A box has an owner once it has
 a house password, an agent or a phone, and then pairs nobody this way.

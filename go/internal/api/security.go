@@ -294,6 +294,7 @@ func protectedReadPath(path string) bool {
 		"/api/notifications/history",
 		"/api/version/snapshots",
 		"/api/scan",
+		"/api/discovery",
 		"/api/oauth/myuplink/start",
 		"/api/drivers",
 		"/api/ev/status",
