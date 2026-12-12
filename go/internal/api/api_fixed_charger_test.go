@@ -54,3 +54,21 @@ func TestFixedChargeSetupAndLiveStatus(t *testing.T) {
 		}
 	}
 }
+
+func TestChargerCheckMatchesTheLiveDecision(t *testing.T) {
+	cfg := &config.Config{Drivers: []config.Driver{{Name: "garage", Lua: "home_assistant_charger.lua", Config: map[string]any{"on_off": true, "max_a": 16}}}, Loadpoints: []config.Loadpoint{{ID: "Home", DriverName: "garage", PhaseMode: "3p", MinChargeW: 11040, MaxChargeW: 11040, AllowedStepsW: []float64{0, 11040}}}}
+	s := New(&Deps{Cfg: cfg, CfgMu: &sync.RWMutex{}})
+	state := loadpoint.State{ID: "Home", DriverName: "garage", CommandedKnown: true, CommandedReason: "fuse_limit"}
+	get := func() *config.ChargerCheck { return s.loadpointsWithFeedback([]loadpoint.State{state})[0].ChargerCheck }
+	if c := get(); c == nil || c.Code != "fuse_limit" || c.Next == "" {
+		t.Fatal(c)
+	}
+	state.CommandedW = 11040
+	if c := get(); c != nil {
+		t.Fatal(c)
+	}
+	cfg.Loadpoints[0].MaxChargeW = 11000
+	if c := get(); c == nil || c.Code != "review_step" {
+		t.Fatal(c)
+	}
+}

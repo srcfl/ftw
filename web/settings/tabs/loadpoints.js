@@ -437,6 +437,80 @@
       allowed_steps_w: [0, f.step_w], phase_mode: f.phases + 'p' };
   }
 
+  // Keep the preview local. Never copy a config, a driver message, a name,
+  // an id or a log line. Only Core's fixed explanations can appear here.
+  function chargerSummary(lp, version, now) {
+    var lines = [];
+    var check = lp.charger_check;
+    var age = now - lp.power_updated_at_ms;
+    var fresh = lp.charger && lp.charger.available && Number.isFinite(lp.current_power_w) &&
+      Number.isFinite(age) && age >= -5000 && age <= 90000 &&
+      (!lp.control_feedback || lp.control_feedback.readings_fresh === true);
+    if (check) lines.push(check.message, check.next);
+    if (!fresh) lines.push('No fresh charging measurement. Check the device connection.');
+    if (lp.manual && lp.manual.active && Number.isFinite(lp.manual.requested_w)) {
+      lines.push('Manual request ' + Math.round(lp.manual.requested_w) + ' W');
+    }
+    lines.push(lp.commanded_known && Number.isFinite(lp.commanded_w)
+      ? 'FTW command ' + Math.round(lp.commanded_w) + ' W' : 'No confirmed FTW command');
+    if (fresh) lines.push('Measured ' + Math.round(lp.current_power_w) + ' W, ' + Math.max(0, Math.round(age / 1000)) + ' s ago');
+    var build = version === 'dev' || /^v?\d+\.\d+\.\d+(?:-beta\.\d+)?$/.test(version) ? version : 'version unknown';
+    lines.push('FTW ' + build + ' · ' + new Date(now).toISOString());
+    return lines.join('\n');
+  }
+
+  function bindChargerCheck(ctx, button) {
+    var lp = ctx.config.loadpoints[Number(button.dataset.checkCharger)];
+    var area = button.parentElement;
+    var status = area.querySelector('[role="status"]');
+    var report = area.querySelector('textarea');
+    var copy = area.querySelector('[data-copy-check]');
+    button.addEventListener('click', async function () {
+      button.disabled = true;
+      report.hidden = copy.hidden = true;
+      report.value = '';
+      status.textContent = 'Checking the charger…';
+      try {
+        var response = await ctx.apiFetch('/api/loadpoints', { cache: 'no-store' });
+        if (!response.ok) throw new Error();
+        var data = await response.json();
+        var live = (data.loadpoints || []).find(function (row) {
+          return row.id === lp.id && row.driver_name === lp.driver_name;
+        });
+        if (!live) {
+          status.textContent = 'No matching charger. Check the saved device in Settings > Chargers.';
+          return;
+        }
+        var version = document.getElementById('version');
+        report.value = chargerSummary(live, version ? version.textContent.trim() : '', Date.now());
+        report.hidden = copy.hidden = false;
+        report.style.height = 'auto';
+        report.style.height = (report.scrollHeight + 4) + 'px';
+        status.textContent = 'Local preview. Review before sharing.';
+      } catch (_) {
+        status.textContent = 'FTW could not check this charger. Check your connection and try again.';
+      } finally {
+        button.disabled = false;
+      }
+    });
+    copy.addEventListener('click', async function () {
+      try {
+        await navigator.clipboard.writeText(report.value);
+        status.textContent = 'Copied. Nothing was sent.';
+      } catch (_) {
+        report.focus();
+        report.select();
+        status.textContent = 'Copy the selected summary. Nothing was sent.';
+      }
+    });
+  }
+
+  function fixedWait(f, watts) {
+    return f.site_max_w && watts === f.site_max_w
+      ? 'This needs the full site limit on the charging phases. Other loads may keep the charger waiting.'
+      : 'FTW waits until there is room on each charging phase.';
+  }
+
   function fixedNote(config, lp, idx, escHtml) {
     var f = fixedCharger(config, lp.driver_name);
     if (!f) return '';
@@ -447,10 +521,14 @@
       steps.every(function (w) { return !w || w === lp.max_charge_w; });
     var note = 'Start and stop only. The charger needs ' + f.amps + ' A per phase on ' +
       f.phases + (f.phases === 1 ? ' phase' : ' phases') + '. ';
-    if (ready && (!f.site_max_w || lp.min_charge_w <= f.site_max_w)) return '<p>' + note + 'FTW reserves ' + lp.max_charge_w + ' W or waits.</p>';
+    if (ready && (!f.site_max_w || lp.min_charge_w <= f.site_max_w)) {
+      return '<p>' + note + 'FTW reserves ' + lp.max_charge_w + ' W. ' + fixedWait(f, lp.max_charge_w) + '</p>';
+    }
     if (f.setup_problem) return '<p role="alert">' + escHtml(f.setup_problem) + '</p>';
-    return '<p role="note">' + note + 'Orders below ' + f.required_w +
-      ' W stop it. Allow one step at ' + f.step_w + ' W to plan for the full draw.</p>' +
+    var issue = f.site_max_w && lp.max_charge_w > f.site_max_w
+      ? 'The saved step exceeds the site limit of ' + f.site_max_w + ' W.'
+      : 'Orders below ' + f.required_w + ' W stop it.';
+    return '<p role="note">' + note + issue + ' Review the suggested setting below.</p>' +
       '<button class="btn-add" type="button" data-fixed-step="' + idx + '">Review ' + f.step_w + ' W step</button>';
   }
 
@@ -463,7 +541,8 @@
     var note = document.createElement('p');
     note.textContent = before + 'Check that the charger is set to ' + f.amps + ' A per phase on ' +
       f.phases + (f.phases === 1 ? ' phase. ' : ' phases. ') +
-      'FTW will use only 0 and ' + f.step_w + ' W. Existing charge requests may start when that fits. Site limits still apply.';
+      'FTW can only stop it or request ' + f.step_w + ' W. ' + fixedWait(f, f.step_w) +
+      ' Existing charge requests may start when there is room.';
     review.appendChild(note);
     function choice(label, action) {
       var button = document.createElement('button');
@@ -479,7 +558,7 @@
       review.appendChild(button);
       return button;
     }
-    choice('Apply ' + f.step_w + ' W step', save);
+    choice(lp ? 'Apply ' + f.step_w + ' W step' : 'Add start/stop charger', save);
     var cancel = choice('Cancel');
     btn.hidden = true;
     btn.after(review);
@@ -618,6 +697,7 @@
             (n === lp.driver_name ? " selected" : "") + ">" + escHtml(label) + "</option>";
         }).join("");
         var readOnly = readOnlyNote(config, lp.driver_name);
+        var fixed = fixedCharger(config, lp.driver_name);
         if (lp.driver_name && drivers.indexOf(lp.driver_name) < 0) {
           // Preserve the saved choice; a missing catalogue or offline OCPP
           // identity must never select a different physical charger.
@@ -660,6 +740,15 @@
           '</div>' +
           '</div>' +
 
+          '<div style="margin:8px 0 12px">' +
+          '<button class="btn-add" type="button" data-check-charger="' + idx + '">Check charging</button>' +
+          '<p role="status" aria-live="polite" style="color:var(--text-dim);margin:6px 0;font-size:0.85rem"></p>' +
+          '<textarea readonly hidden rows="8" style="width:100%;box-sizing:border-box;padding:12px;margin:0 0 8px;' +
+          'font:inherit;line-height:1.45;background:var(--surface);color:var(--text);border:1px solid var(--border);' +
+          'border-radius:8px;resize:vertical" aria-label="Charging summary"></textarea>' +
+          '<button class="btn-add" type="button" data-copy-check hidden>Copy summary</button>' +
+          '</div>' +
+          (fixed ? '<details><summary>Battery and power settings</summary>' : '') +
           '<div class="field-row">' +
           '<div>' +
           '<label>Min power (W) ' + help("Lowest sustained power the charger can deliver. IEC 61851 sets a 6 A floor → 1380 W (1φ) / 4140 W (3φ) at 230 V.") + '</label>' +
@@ -688,6 +777,7 @@
 
           '<label>Allowed steps (W) ' + help("Discrete charging-power levels the charger can hold, comma-separated. The planner picks one per slot. Empty = use min/max as a binary on/off. CTEK 6–11 A 3φ: 4140, 4830, 5520, 6210, 6900, 7590.") + '</label>' +
           '<input type="text" data-path="' + prefix + '.allowed_steps_w__str" value="' + escHtml(stepsStr) + '" placeholder="4140, 4830, 5520, 6210, 6900, 7590">' +
+          (fixed ? '</details>' : '') +
 
           '<div style="margin-top:12px">' +
           '<button class="btn-remove" data-action="remove-lp" data-idx="' + idx + '">Remove charger</button>' +
@@ -725,6 +815,10 @@
 
     after: function (ctx) {
       var bodyEl = ctx.bodyEl, config = ctx.config;
+
+      bodyEl.querySelectorAll('[data-check-charger]').forEach(function (button) {
+        bindChargerCheck(ctx, button);
+      });
 
       var connectCharger = document.getElementById('connect-charger');
       if (connectCharger) connectCharger.addEventListener('click', function () {
@@ -913,7 +1007,7 @@
             applyChargers(true, reviewed);
             ctx.renderTab('loadpoints');
             var added = document.getElementById('new-lp-status');
-            if (added) added.textContent = 'Adding ' + id + ' to FTW… Check its power limit and battery size above.';
+            if (added) added.textContent = 'Adding ' + id + ' to FTW…' + (f ? '' : ' Check its power limit and battery size above.');
             var card = bodyEl.querySelector('[data-action="remove-lp"][data-idx="' + (config.loadpoints.length - 1) + '"]');
             if (card) card.closest('fieldset').scrollIntoView({ block: 'nearest' });
           }
@@ -998,6 +1092,7 @@
 
     // Pure helpers exposed for node tests.
     _pure: {
+      chargerSummary: chargerSummary,
       carChoices: carChoices,
       evDriverNames: evDriverNames,
       ocppChargerIds: ocppChargerIds,

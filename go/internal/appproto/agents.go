@@ -24,6 +24,7 @@ import (
 	"strings"
 
 	"github.com/srcfl/ftw/go/internal/apiauth"
+	"github.com/srcfl/ftw/go/internal/config"
 	"github.com/srcfl/ftw/go/internal/redact"
 	"github.com/srcfl/ftw/go/protocol"
 	"github.com/srcfl/ftw/go/protocol/cloudwire"
@@ -815,6 +816,18 @@ func (h *Handler) onLiveGet(env Envelope) error {
 	return h.sendBulk(protocol.MsgLive, env.ID, h.cfg.Views.Live(h.cfg.AgentKey))
 }
 
+// AgentChargerCheck uses the existing per-agent charger id. Before a
+// charger has been added there is no control target, so the id is absent.
+type AgentChargerCheck struct {
+	ID string `cbor:"id,omitempty"`
+	config.ChargerCheck
+}
+
+type agentLoadpoints struct {
+	cloudwire.LP
+	Checks []AgentChargerCheck `cbor:"chargerChecks,omitempty"`
+}
+
 func (h *Handler) onLoadpointsGet(env Envelope) error {
 	if h.cfg.Views == nil {
 		return h.refuse(env.ID, ErrUnavailable, map[string]any{"subsystem": "loadpoints"})
@@ -822,6 +835,17 @@ func (h *Handler) onLoadpointsGet(env Envelope) error {
 	lp, ok := h.cfg.Views.Loadpoints(h.cfg.AgentKey)
 	if !ok {
 		lp = cloudwire.LP{}
+	}
+	// Keep the normal cloud copy, phone and narrower grants unchanged.
+	if h.isAgent() && h.cfg.ChargerChecks != nil {
+		if caller, ok := h.liveCaller(); ok && caller.Role == apiauth.RoleAgent && caller.Scopes.Has(protocol.ScopeHealthRead) && caller.Scopes.Has(protocol.ScopeLiveRead) {
+			if checks := h.cfg.ChargerChecks(lp.Loadpoints); len(checks) > 0 {
+				out := agentLoadpoints{LP: lp, Checks: checks}
+				if h.fits(protocol.MsgLoadpoints, env.ID, out) {
+					return h.sendBulk(protocol.MsgLoadpoints, env.ID, out)
+				}
+			}
+		}
 	}
 	return h.sendBulk(protocol.MsgLoadpoints, env.ID, lp)
 }

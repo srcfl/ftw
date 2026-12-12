@@ -3796,7 +3796,10 @@
     var topW = evChargeNowTopW(lp);
     var fixed = lp.fixed_charge;
     var problem = fixed && fixed.problem;
-    if (fixed && !problem && (phases !== fixed.phases || topW < fixed.required_w || (fixed.site_max_w && lp.min_charge_w > fixed.site_max_w))) {
+    if (fixed && !problem && fixed.site_max_w && topW > fixed.site_max_w) {
+      problem = fixed.setup_problem || "The saved step exceeds the site's " + fixed.site_max_w +
+        " W limit. Review the " + fixed.step_w + " W step in Settings > Chargers.";
+    } else if (fixed && !problem && (phases !== fixed.phases || topW < fixed.required_w)) {
       problem = fixed.setup_problem || "Start and stop only. This charger needs at least " + fixed.required_w +
         " W on " + fixed.phases + (fixed.phases === 1 ? " phase." : " phases.") + " Review the step in Settings > Chargers.";
     }
@@ -3972,7 +3975,7 @@
         status.textContent = "The current request is below the " + fixed.required_w + " W minimum. Choose Charge now for the full step.";
         return;
       }
-      status.textContent = restore ? "Choose Charge now to request charging, Resume plan to use your goal, or Pause charging to request a stop." : paused ? "The goal and solar rule wait until you resume the plan. Charge now starts immediately." : on ? activeText : idleText;
+      status.textContent = restore ? "Choose Charge now to request charging, Resume plan to use your goal, or Pause charging to request a stop." : paused ? "The goal and solar rule wait until you resume the plan. Charge now requests a start when there is room." : on ? activeText : idleText;
     }
     function update(nextLp, d) {
       if (nextLp) lastLp = nextLp;

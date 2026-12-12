@@ -841,7 +841,8 @@ func batteryChargeLevelLimit(f *ControlFeedback) string {
 // evidence to the existing endpoint without changing stored loadpoint state.
 type loadpointFeedbackView struct {
 	loadpoint.State
-	FixedCharge *config.FixedCharger `json:"fixed_charge,omitempty"`
+	FixedCharge  *config.FixedCharger `json:"fixed_charge,omitempty"`
+	ChargerCheck *config.ChargerCheck `json:"charger_check,omitempty"`
 	// Level is current_soc, left out for a visitor's car: nobody knows its
 	// level, and the box does not guess one (docs/cars.md).
 	Level           *float64         `json:"current_soc,omitempty"`
@@ -855,9 +856,14 @@ type loadpointFeedbackView struct {
 func (s *Server) loadpointsWithFeedback(states []loadpoint.State) []loadpointFeedbackView {
 	readOnly := s.readOnlyDrivers()
 	var fixed map[string]config.FixedCharger
+	var saved []config.Loadpoint
 	if s.deps.CfgMu != nil && s.deps.Cfg != nil {
 		s.deps.CfgMu.RLock()
 		fixed = s.deps.Cfg.FixedChargers()
+		for _, lp := range s.deps.Cfg.Loadpoints {
+			lp.AllowedStepsW = append([]float64(nil), lp.AllowedStepsW...)
+			saved = append(saved, lp)
+		}
 		s.deps.CfgMu.RUnlock()
 	}
 	feedback := s.controlFeedback(time.Now())
@@ -872,6 +878,12 @@ func (s *Server) loadpointsWithFeedback(states []loadpoint.State) []loadpointFee
 		view := loadpointFeedbackView{State: st, ControlFeedback: byDriver[st.DriverName]}
 		if f, ok := fixed[st.DriverName]; ok {
 			view.FixedCharge = &f
+		}
+		for _, lp := range saved {
+			if lp.ID == st.ID && lp.DriverName == st.DriverName {
+				view.ChargerCheck = config.CheckCharging(view.FixedCharge, &lp, st.CommandedReason, st.CommandedKnown && st.CommandedW == 0)
+				break
+			}
 		}
 		if e, ok := readOnly[st.DriverName]; ok {
 			view.DriverReadOnly = true
