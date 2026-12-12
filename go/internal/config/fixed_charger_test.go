@@ -1,0 +1,68 @@
+package config
+
+import (
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func TestFixedChargerProfiles(t *testing.T) {
+	for _, tc := range []struct {
+		name, path string
+		cfg        map[string]any
+		fuse       Fuse
+		want       FixedCharger
+		problem    string
+	}{
+		{"three phase HA", "/data/driver-repository/effective/home_assistant_charger.lua", map[string]any{"on_off": true, "max_a": int64(16)}, Fuse{MaxAmps: 25, Phases: 3, Voltage: 230}, FixedCharger{Amps: 16, Phases: 3, RequiredW: 11040, StepW: 11520}, ""},
+		{"single phase HA", "home_assistant_charger.lua", map[string]any{"on_off": true, "max_a": "16", "phases": "1"}, Fuse{}, FixedCharger{Amps: 16, Phases: 1, RequiredW: 3680, StepW: 3840}, ""},
+		{"direct", "drivers/myenergi_zappi.lua", map[string]any{"max_a": 32.0}, Fuse{}, FixedCharger{Amps: 32, Phases: 1, RequiredW: 7360, StepW: 7680}, ""},
+		{"site voltage", "myenergi_zappi.lua", map[string]any{"max_a": 16, "phases": 3}, Fuse{Voltage: 240}, FixedCharger{Amps: 16, Phases: 3, RequiredW: 11520, StepW: 11520}, ""},
+		{"invalid", "home_assistant_charger.lua", map[string]any{"max_a": 16.5, "on_off": true}, Fuse{}, FixedCharger{}, "Check the maximum"},
+		{"unknown rating", "home_assistant_charger.lua", map[string]any{"on_off": true}, Fuse{}, FixedCharger{}, "Check the maximum"},
+		{"wrong phases", "myenergi_zappi.lua", map[string]any{"max_a": 16, "phases": 3}, Fuse{Phases: 1}, FixedCharger{}, "site has one"},
+		{"too much", "myenergi_zappi.lua", map[string]any{"max_a": 32}, Fuse{MaxAmps: 20}, FixedCharger{}, "20 A"},
+		{"no margin", "myenergi_zappi.lua", map[string]any{"max_a": 16, "phases": 3}, Fuse{MaxAmps: 16, Voltage: 230}, FixedCharger{}, "per-phase limit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := Config{Drivers: []Driver{{Name: "garage", Lua: tc.path, Config: tc.cfg}}, Fuse: tc.fuse}
+			got := c.FixedChargers()["garage"]
+			if tc.problem != "" {
+				if !strings.Contains(got.Problem+got.SetupProblem, tc.problem) {
+					t.Fatal(got)
+				}
+			} else if got != tc.want {
+				t.Fatalf("got %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestFixedChargerWarningDoesNotRewriteLimits(t *testing.T) {
+	c := Config{Drivers: []Driver{
+		{Name: "fast", Lua: "drivers/home_assistant_charger.lua", Config: map[string]any{"max_a": 16, "on_off": true}},
+		{Name: "zappi", Lua: "home_assistant_charger.lua", Config: map[string]any{"max_a": 16, "on_off": false}},
+		{Name: "other", Lua: "different.lua", Config: map[string]any{"max_a": 16, "on_off": true}},
+		{Name: "off", Lua: "myenergi_zappi.lua", Disabled: true},
+	}}
+	if len(c.FixedChargers()) != 1 {
+		t.Fatal(c.FixedChargers())
+	}
+	lp := Loadpoint{ID: "Fast", DriverName: "fast", MinChargeW: 4140, MaxChargeW: 11000, PhaseMode: "3p", AllowedStepsW: []float64{0, 11000}}
+	c.Loadpoints = []Loadpoint{lp}
+	for i := 0; i < 2; i++ {
+		if err := c.normalizeLoadpointSteps(); err != nil {
+			t.Fatal(err)
+		}
+		if len(c.LoadpointWarnings) != 1 || !strings.Contains(c.LoadpointWarnings[0], "11040 W") || !strings.Contains(c.LoadpointWarnings[0], "11520 W") || !reflect.DeepEqual(lp, c.Loadpoints[0]) {
+			t.Fatal(c.LoadpointWarnings, c.Loadpoints)
+		}
+	}
+	for _, w := range []float64{11040, 11520} {
+		lp.MinChargeW, lp.MaxChargeW, lp.AllowedStepsW = w, w, []float64{0, w}
+		c.Loadpoints[0] = lp
+		if err := c.normalizeLoadpointSteps(); err != nil || len(c.LoadpointWarnings) != 0 {
+			t.Fatal(err, c.LoadpointWarnings)
+		}
+	}
+}

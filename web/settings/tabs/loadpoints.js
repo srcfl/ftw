@@ -427,11 +427,72 @@
     return out;
   }
 
+  function fixedCharger(config, name) {
+    var byName = config.fixed_chargers;
+    return byName && Object.prototype.hasOwnProperty.call(byName, name) ? byName[name] : null;
+  }
+
+  function fixedSettings(f) {
+    return { min_charge_w: f.step_w, max_charge_w: f.step_w,
+      allowed_steps_w: [0, f.step_w], phase_mode: f.phases + 'p' };
+  }
+
+  function fixedNote(config, lp, idx, escHtml) {
+    var f = fixedCharger(config, lp.driver_name);
+    if (!f) return '';
+    if (f.problem) return '<p role="alert">' + escHtml(f.problem) + '</p>';
+    var steps = lp.allowed_steps_w || [];
+    var ready = lp.phase_mode === f.phases + 'p' && lp.min_charge_w === lp.max_charge_w &&
+      lp.max_charge_w >= f.required_w && steps.includes(lp.max_charge_w) &&
+      steps.every(function (w) { return !w || w === lp.max_charge_w; });
+    var note = 'Start and stop only. The charger needs ' + f.amps + ' A per phase on ' +
+      f.phases + (f.phases === 1 ? ' phase' : ' phases') + '. ';
+    if (ready) return '<p>' + note + 'FTW reserves ' + lp.max_charge_w + ' W or waits.</p>';
+    if (f.setup_problem) return '<p role="alert">' + escHtml(f.setup_problem) + '</p>';
+    return '<p role="note">' + note + 'Orders below ' + f.required_w +
+      ' W stop it. Allow one step at ' + f.step_w + ' W to plan for the full draw.</p>' +
+      '<button class="btn-add" type="button" data-fixed-step="' + idx + '">Review ' + f.step_w + ' W step</button>';
+  }
+
+  function confirmFixed(btn, f, lp, save) {
+    var before = lp ? 'Replace the current ' + (lp.min_charge_w || 0) + '–' + (lp.max_charge_w || 0) +
+      ' W range and its steps for ' + lp.id + '? ' : 'Add this start/stop charger? ';
+    var review = document.createElement('div');
+    review.setAttribute('role', 'group');
+    review.setAttribute('aria-label', 'Confirm charging step');
+    var note = document.createElement('p');
+    note.textContent = before + 'Check that the charger is set to ' + f.amps + ' A per phase on ' +
+      f.phases + (f.phases === 1 ? ' phase. ' : ' phases. ') +
+      'FTW will use only 0 and ' + f.step_w + ' W. Existing charge requests may start when that fits. Site limits still apply.';
+    review.appendChild(note);
+    function choice(label, action) {
+      var button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'btn-add';
+      button.textContent = label;
+      button.addEventListener('click', function () {
+        review.remove();
+        btn.hidden = false;
+        btn.focus();
+        if (action) action();
+      });
+      review.appendChild(button);
+      return button;
+    }
+    choice('Apply ' + f.step_w + ' W step', save);
+    var cancel = choice('Cancel');
+    btn.hidden = true;
+    btn.after(review);
+    cancel.focus();
+  }
+
   var chargerSaveQueue = Promise.resolve();
   var chargerSaveText = '';
   var chargerSaveFailed = false;
   function persistChargers(ctx) {
     var snapshot = JSON.parse(JSON.stringify(ctx.config.loadpoints || []));
+    var expected = snapshot.map(function (lp) { return fixedCharger(ctx.config, lp.driver_name); });
+    var etag;
     var button = document.getElementById('settings-save');
     var status = document.getElementById('settings-status');
     function feedback(text, kind) {
@@ -457,10 +518,13 @@
         var abort = new AbortController();
         var timeout = setTimeout(function () { abort.abort(); }, 30000);
         return ctx.apiFetch('/api/config', Object.assign({}, opts, { signal: abort.signal }))
-          .then(function (r) { return r.json().then(function (body) {
-            if (!r.ok) throw new Error(body.error || ('HTTP ' + r.status));
-            return body;
-          }); })
+          .then(function (r) {
+            if (!opts && r.headers && r.headers.get) etag = r.headers.get('ETag');
+            return r.json().then(function (body) {
+              if (!r.ok) throw new Error(body.error || ('HTTP ' + r.status));
+              return body;
+            });
+          })
           .catch(function (e) {
             if (abort.signal.aborted) throw new Error('FTW did not answer within 30 seconds');
             throw e;
@@ -468,9 +532,16 @@
           .finally(function () { clearTimeout(timeout); });
       }
       return request().then(function (latest) {
+        snapshot.forEach(function (lp, i) {
+          if (JSON.stringify(expected[i]) !== JSON.stringify(fixedCharger(latest, lp.driver_name))) {
+            throw new Error('The charger settings changed. Reopen Settings and check the charging step.');
+          }
+        });
         latest.loadpoints = snapshot;
+        var headers = { 'Content-Type': 'application/json' };
+        if (etag) headers['If-Match'] = etag;
         return request({
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(latest),
+          method: 'POST', headers: headers, body: JSON.stringify(latest),
         });
       });
     });
@@ -549,6 +620,7 @@
         html +=
           '<fieldset class="device-card" data-lp-idx="' + idx + '">' +
           '<legend>Charger ' + (idx + 1) + ' <span class="dim">·</span> ' + escHtml(lp.id || "(unnamed)") + '</legend>' +
+          fixedNote(config, lp, idx, escHtml) +
           (connection ? '<p data-charger-connection-status="' + idx + '" role="' +
             (connection.kind !== 'unverified_ocpp' ? 'alert' : 'status') + '" style="color:var(--' +
             (connection.kind !== 'unverified_ocpp' ? 'amber' : 'text-dim') + ')">' + escHtml(connection.message) + '</p>' : '') +
@@ -750,6 +822,24 @@
       var retry = document.getElementById('charger-save-retry');
       if (retry) retry.addEventListener('click', applyChargers);
 
+      bodyEl.querySelectorAll('[data-fixed-step]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          ctx.captureCurrentTab();
+          var lp = config.loadpoints[Number(btn.dataset.fixedStep)];
+          var f = lp && fixedCharger(config, lp.driver_name);
+          if (!f || f.problem || f.setup_problem) return;
+          confirmFixed(btn, f, lp, function () {
+            if (config.loadpoints[Number(btn.dataset.fixedStep)] !== lp) {
+              ctx.renderTab('loadpoints');
+              return;
+            }
+            Object.assign(lp, fixedSettings(f));
+            applyChargers(true);
+            ctx.renderTab('loadpoints');
+          });
+        });
+      });
+
       // Remove handlers.
       bodyEl.querySelectorAll('[data-action="remove-lp"]').forEach(function (btn) {
         btn.addEventListener('click', function () {
@@ -791,21 +881,34 @@
           }
           ctx.captureCurrentTab();
           config.loadpoints = config.loadpoints || [];
-          config.loadpoints.push({
-            id: id,
-            driver_name: drv,
-            min_charge_w: 4140,
-            max_charge_w: 11000,
-            vehicle_capacity_wh: 60000,
-            phase_mode: '3p',
-            allowed_steps_w: [],
-          });
-          applyChargers(true);
-          ctx.renderTab('loadpoints');
-          var added = document.getElementById('new-lp-status');
-          if (added) added.textContent = 'Adding ' + id + ' to FTW… Check its power limit and battery size above.';
-          var card = bodyEl.querySelector('[data-action="remove-lp"][data-idx="' + (config.loadpoints.length - 1) + '"]');
-          if (card) card.closest('fieldset').scrollIntoView({ block: 'nearest' });
+          var f = fixedCharger(config, drv);
+          if (f && (f.problem || f.setup_problem)) {
+            if (message) message.textContent = f.problem || f.setup_problem;
+            return;
+          }
+          function add() {
+            if (f && (drvEl.value.trim() !== drv || ((idEl && idEl.value || '').trim() || drv) !== id)) {
+              if (message) message.textContent = 'The selection changed. Review the charger again.';
+              return;
+            }
+            config.loadpoints.push(Object.assign({
+              id: id,
+              driver_name: drv,
+              min_charge_w: 4140,
+              max_charge_w: 11000,
+              vehicle_capacity_wh: 60000,
+              phase_mode: '3p',
+              allowed_steps_w: [],
+            }, f ? fixedSettings(f) : {}));
+            applyChargers(true);
+            ctx.renderTab('loadpoints');
+            var added = document.getElementById('new-lp-status');
+            if (added) added.textContent = 'Adding ' + id + ' to FTW… Check its power limit and battery size above.';
+            var card = bodyEl.querySelector('[data-action="remove-lp"][data-idx="' + (config.loadpoints.length - 1) + '"]');
+            if (card) card.closest('fieldset').scrollIntoView({ block: 'nearest' });
+          }
+          if (f) confirmFixed(addBtn, f, null, add);
+          else add();
         });
       }
 
@@ -877,7 +980,8 @@
       bodyEl.querySelectorAll('[data-path^="loadpoints."]').forEach(function (input) {
         input.addEventListener('change', function () {
           applyChargers();
-          if (/\.driver_name$/.test(input.dataset.path)) ctx.renderTab('loadpoints');
+          var lp = config.loadpoints[Number(input.dataset.path.split('.')[1])];
+          if (/\.driver_name$/.test(input.dataset.path) || (lp && fixedCharger(config, lp.driver_name))) ctx.renderTab('loadpoints');
         });
       });
     },

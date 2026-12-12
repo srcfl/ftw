@@ -37,6 +37,7 @@ func (c *Config) normalizeLoadpointSteps() error {
 	c.Loadpoints = loadpoints
 	c.warnMissingLoadpointConnections()
 	c.warnLoadpointPhaseMinimum()
+	c.warnFixedChargers()
 	return nil
 }
 

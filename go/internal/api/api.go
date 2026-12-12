@@ -1637,7 +1637,10 @@ func (s *Server) handleGetConfig(w http.ResponseWriter, r *http.Request) {
 	// PreserveMaskedSecrets pass restores the real value when the
 	// browser sends back the placeholder (or an empty string).
 	maskDriverConfigSecrets(&masked, s.driverSecretKeys())
-	writeJSON(w, 200, masked)
+	writeJSON(w, 200, struct {
+		config.Config
+		FixedChargers map[string]config.FixedCharger `json:"fixed_chargers,omitempty"`
+	}{masked, cfg.FixedChargers()})
 }
 
 // driverSecretKeys returns a map[lua-path]→[]secret-key built from the
@@ -1986,6 +1989,7 @@ func (s *Server) handlePostConfigWith(w http.ResponseWriter, r *http.Request, re
 		"restart_required": len(restartReasons) > 0,
 		"restart_reasons":  restartReasons,
 		"warnings":         newCfg.LoadpointWarnings,
+		"fixed_chargers":   newCfg.FixedChargers(),
 		"loadpoints":       newCfg.Loadpoints,
 	})
 }
