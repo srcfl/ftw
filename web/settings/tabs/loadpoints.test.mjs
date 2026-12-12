@@ -469,3 +469,43 @@ describe('start/stop charger settings', () => {
     assert.match(render({ ...fixed, problem: 'Check the current' }), /Check the current/);
   });
 });
+
+it('reviews the fixed step, cancels cleanly and saves the confirmed limits together', async () => {
+  const prior = { document: globalThis.document, fetch: globalThis.fetch };
+  const button = () => ({
+    children: [], setAttribute() {}, appendChild(el) { this.children.push(el); },
+    addEventListener(name, fn) { this[name] = fn; }, remove() {}, focus() {},
+  });
+  const review = { ...button(), dataset: { fixedStep: '0' }, after(el) { this.dialog = el; } };
+  const config = {
+    fixed_chargers: { mqtt: { amps: 16, phases: 3, required_w: 11040, step_w: 11520 } },
+    loadpoints: [{ id: 'Home', driver_name: 'mqtt', min_charge_w: 4140, max_charge_w: 11000, phase_mode: '3p' }],
+  };
+  const before = structuredClone(config);
+  const saves = [];
+  try {
+    globalThis.document = { getElementById: () => null, createElement: button, querySelector: () => null };
+    globalThis.fetch = async () => ({ ok: false });
+    window.FTWSettings.tabs.loadpoints.after({
+      config, bodyEl: { querySelectorAll: key => key === '[data-fixed-step]' ? [review] : [] },
+      renderTab() {}, captureCurrentTab() {},
+      apiFetch: async (path, opts) => {
+        if (opts.method === 'POST') saves.push(opts);
+        return { ok: true, headers: { get: () => '"42"' }, json: async () => structuredClone(before) };
+      },
+    });
+    review.click();
+    review.dialog.children.find(el => el.textContent === 'Cancel').click();
+    assert.deepEqual(config, before);
+    assert.equal(saves.length, 0);
+    review.click();
+    review.dialog.children.find(el => el.textContent === 'Apply 11520 W step').click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(saves.length, 1);
+    assert.equal(saves[0].headers['If-Match'], '"42"');
+    assert.deepEqual(JSON.parse(saves[0].body).loadpoints[0], { ...before.loadpoints[0],
+      min_charge_w: 11520, max_charge_w: 11520, allowed_steps_w: [0, 11520] });
+  } finally {
+    Object.assign(globalThis, prior);
+  }
+});

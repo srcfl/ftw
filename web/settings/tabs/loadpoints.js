@@ -489,7 +489,10 @@
   var chargerSaveQueue = Promise.resolve();
   var chargerSaveText = '';
   var chargerSaveFailed = false;
-  function persistChargers(ctx) {
+  // A retry or another edit in this modal must not drop a pending review.
+  var reviewedLimits = new WeakMap();
+  function persistChargers(ctx, reviewed) {
+    if (reviewed && !reviewedLimits.has(ctx.config)) reviewedLimits.set(ctx.config, reviewed);
     var snapshot = JSON.parse(JSON.stringify(ctx.config.loadpoints || []));
     var expected = snapshot.map(function (lp) { return fixedCharger(ctx.config, lp.driver_name); });
     var etag;
@@ -532,6 +535,10 @@
           .finally(function () { clearTimeout(timeout); });
       }
       return request().then(function (latest) {
+        var baseline = reviewedLimits.get(ctx.config);
+        if (baseline && JSON.stringify(latest.loadpoints || []) !== baseline) {
+          throw new Error('The saved chargers changed. Reopen Settings and review the step again.');
+        }
         snapshot.forEach(function (lp, i) {
           if (JSON.stringify(expected[i]) !== JSON.stringify(fixedCharger(latest, lp.driver_name))) {
             throw new Error('The charger settings changed. Reopen Settings and check the charging step.');
@@ -547,6 +554,7 @@
     });
     chargerSaveQueue = operation;
     return operation.then(function (result) {
+      if (reviewed) reviewedLimits.delete(ctx.config);
       if (chargerSaveQueue !== operation) return;
       if (result && Array.isArray(result.loadpoints)) {
         ctx.config.loadpoints = result.loadpoints;
@@ -813,10 +821,10 @@
           .catch(function () { /* leave dropdowns empty; user can still type */ });
       }
 
-      function applyChargers(skipCapture) {
+      function applyChargers(skipCapture, reviewed) {
         if (skipCapture !== true) ctx.captureCurrentTab();
         (config.loadpoints || []).forEach(function (lp) { delete lp.allowed_steps_w__str; });
-        persistChargers(ctx);
+        persistChargers(ctx, reviewed);
       }
 
       var retry = document.getElementById('charger-save-retry');
@@ -828,13 +836,14 @@
           var lp = config.loadpoints[Number(btn.dataset.fixedStep)];
           var f = lp && fixedCharger(config, lp.driver_name);
           if (!f || f.problem || f.setup_problem) return;
+          var reviewed = JSON.stringify(config.loadpoints);
           confirmFixed(btn, f, lp, function () {
             if (config.loadpoints[Number(btn.dataset.fixedStep)] !== lp) {
               ctx.renderTab('loadpoints');
               return;
             }
             Object.assign(lp, fixedSettings(f));
-            applyChargers(true);
+            applyChargers(true, reviewed);
             ctx.renderTab('loadpoints');
           });
         });
@@ -886,6 +895,7 @@
             if (message) message.textContent = f.problem || f.setup_problem;
             return;
           }
+          var reviewed = f && JSON.stringify(config.loadpoints);
           function add() {
             if (f && (drvEl.value.trim() !== drv || ((idEl && idEl.value || '').trim() || drv) !== id)) {
               if (message) message.textContent = 'The selection changed. Review the charger again.';
@@ -900,7 +910,7 @@
               phase_mode: '3p',
               allowed_steps_w: [],
             }, f ? fixedSettings(f) : {}));
-            applyChargers(true);
+            applyChargers(true, reviewed);
             ctx.renderTab('loadpoints');
             var added = document.getElementById('new-lp-status');
             if (added) added.textContent = 'Adding ' + id + ' to FTW… Check its power limit and battery size above.';
