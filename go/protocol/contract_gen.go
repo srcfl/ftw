@@ -39,6 +39,8 @@ const (
 	FidGridL3Da Fid = 13
 	// FidGridFuseDa — current, unit dA.
 	FidGridFuseDa Fid = 14
+	// FidPvRatedW — power, unit W.
+	FidPvRatedW Fid = 15
 )
 
 // FrozenFieldNames maps a frozen field id to its registry name.
@@ -85,6 +87,7 @@ var FieldNames = map[Fid]string{
 	FidGridL2Da:   "grid_l2_da",
 	FidGridL3Da:   "grid_l3_da",
 	FidGridFuseDa: "grid_fuse_da",
+	FidPvRatedW:   "pv_rated_w",
 }
 
 // FieldUnits maps every field id, frozen or extra, to its unit, empty when it has none.
@@ -103,6 +106,7 @@ var FieldUnits = map[Fid]string{
 	FidGridL2Da:   "dA",
 	FidGridL3Da:   "dA",
 	FidGridFuseDa: "dA",
+	FidPvRatedW:   "W",
 }
 
 // Capabilities are presence, not levels. An app hides what is absent and
