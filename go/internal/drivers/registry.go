@@ -130,6 +130,10 @@ type Registry struct {
 	// SiteLocation, when set, gives vehicle drivers the site's coordinates
 	// (HostEnv.SiteLocation). Wired by main.go to the live config.
 	SiteLocation func() (lat, lon float64, ok bool)
+	// HasLoadpoint, when set, reports whether a loadpoint uses the driver.
+	// Core then orders that charger, and driver_init gets _loadpoint = true.
+	// Set before Add. Wired by main.go to the live config.
+	HasLoadpoint func(driver string) bool
 	// RuntimePolicyResolver returns the verified signed policy of a managed
 	// read-only artifact. Nil means bundled, local and control-capable
 	// signed drivers, which run without one.
@@ -282,11 +286,11 @@ type releaser interface {
 
 func (l *luaRuntime) Env() *HostEnv { return l.LuaDriver.Env }
 
-func driverInitConfigJSON(cfg config.Driver, troubleshootingMode bool) []byte {
-	if len(cfg.Config) == 0 && !troubleshootingMode && !cfg.SupportsPVCurtail {
+func driverInitConfigJSON(cfg config.Driver, troubleshootingMode, loadpoint bool) []byte {
+	if len(cfg.Config) == 0 && !troubleshootingMode && !cfg.SupportsPVCurtail && !loadpoint {
 		return nil
 	}
-	m := make(map[string]any, len(cfg.Config)+2)
+	m := make(map[string]any, len(cfg.Config)+3)
 	for k, v := range cfg.Config {
 		m[k] = v
 	}
@@ -298,6 +302,12 @@ func driverInitConfigJSON(cfg config.Driver, troubleshootingMode bool) []byte {
 		// this to release an FTW-owned stale limit on startup without
 		// touching inverter limits when the operator has not opted in.
 		m["_supports_pv_curtail"] = true
+	}
+	if loadpoint {
+		// Runtime-only. Core runs driver_default_mode at every start, before
+		// its first order. A charger driver must stand down then if Core
+		// steers it, and leave it alone if the site only reads it.
+		m["_loadpoint"] = true
 	}
 	b, _ := json.Marshal(m)
 	return b
@@ -915,7 +925,8 @@ func (r *Registry) add(ctx context.Context, cfg config.Driver, startupDefault bo
 
 	// Pass the driver's config map as JSON to driver_init, with reserved
 	// host-level keys injected only at runtime.
-	initCfg := driverInitConfigJSON(initDriverCfg, troubleshootingMode)
+	loadpoint := r.HasLoadpoint != nil && r.HasLoadpoint(cfg.Name)
+	initCfg := driverInitConfigJSON(initDriverCfg, troubleshootingMode, loadpoint)
 	if err := drv.Init(ctx, initCfg); err != nil {
 		if cfg.ObserveOnly || r.actuationHeld() {
 			drv.Discard()
