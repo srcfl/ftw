@@ -109,10 +109,14 @@ func (s ShortfallSample) share() bool {
 
 // PlateauRun is one flat run: the median of the flat amount and when it held.
 type PlateauRun struct {
-	StartMs int64   `json:"start_ms"`
-	EndMs   int64   `json:"end_ms"`
-	Median  float64 `json:"median"`
-	Samples int     `json:"samples"`
+	// Diagnostic runs can explain a shortfall even when a simultaneous
+	// grid hold makes them ambiguous. Only new, unambiguous pack runs
+	// may constrain future slots. Older stored runs lack this evidence.
+	PackEvidence bool    `json:"pack_evidence,omitempty"`
+	StartMs      int64   `json:"start_ms"`
+	EndMs        int64   `json:"end_ms"`
+	Median       float64 `json:"median"`
+	Samples      int     `json:"samples"`
 }
 
 // PlateauSeries keeps the recent flat runs of one amount, for one direction
@@ -244,6 +248,10 @@ func (p *Plateaus) close() {
 	if o == nil || o.n < plateauMinSamples {
 		return
 	}
+	// A flat site and a flat pack cannot distinguish an inverter grid
+	// hold from a battery limit. Require independent evidence before
+	// carrying that power or current into every future planning slot.
+	flatGrid := false
 	for _, kind := range []string{LimitGridImport, LimitGridExport, LimitBatteryCurrent, LimitBatteryPower} {
 		v := o.values[kind]
 		if len(v) < plateauMinSamples || float64(len(v)) < 0.8*float64(o.n) {
@@ -253,10 +261,13 @@ func (p *Plateaus) close() {
 		if iqr > math.Max(plateauFlatShare*median, floor(kind)) {
 			continue
 		}
-		if (kind == LimitGridImport || kind == LimitGridExport) && !o.liveCap(v) {
-			continue
+		if kind == LimitGridImport || kind == LimitGridExport {
+			flatGrid = true
+			if !o.liveCap(v) {
+				continue
+			}
 		}
-		run := PlateauRun{StartMs: o.start.UnixMilli(), EndMs: o.last.UnixMilli(), Median: median, Samples: len(v)}
+		run := PlateauRun{PackEvidence: !flatGrid, StartMs: o.start.UnixMilli(), EndMs: o.last.UnixMilli(), Median: median, Samples: len(v)}
 		series := p.series(directionOf(o.charge), kind, o.band)
 		series.Runs = append(series.Runs, run)
 	}
@@ -346,8 +357,23 @@ func (p *Plateaus) Known() []Plateau {
 func (p *Plateaus) KnownAt(tempC *float64) []Plateau {
 	band := tempBand(tempC)
 	out := []Plateau{}
-	for _, known := range p.Known() {
-		if sameBand(known.TempBandC, band) {
+	if p == nil {
+		return out
+	}
+	for _, series := range p.Series {
+		if !sameBand(series.TempBandC, band) {
+			continue
+		}
+		if series.Kind == LimitBatteryPower || series.Kind == LimitBatteryCurrent {
+			var runs []PlateauRun
+			for _, r := range series.Runs {
+				if r.PackEvidence {
+					runs = append(runs, r)
+				}
+			}
+			series.Runs = runs
+		}
+		if known, ok := series.plateau(); ok {
 			out = append(out, known)
 		}
 	}

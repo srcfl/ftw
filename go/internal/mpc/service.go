@@ -1769,6 +1769,12 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 			slots[i].PVW, slots[i].LoadW = resolved[i].PVW, resolved[i].LoadW
 		}
 	}
+	// Keep both forecast paths aligned before deriving any per-slot limits.
+	goal := s.BatteryGoal(now)
+	if goal != nil {
+		slots = splitAtBatteryGoal(slots, goal.ByMs, now.UnixMilli())
+		legacySlots = splitAtBatteryGoal(legacySlots, goal.ByMs, now.UnixMilli())
+	}
 	forecastInputs = append([]Slot(nil), slots...)
 	liveLoadW, liveLoadOK := s.liveHouseLoadW()
 	liveLoadOK = liveLoadOK && finite(liveLoadW) && liveLoadW >= 0
@@ -1943,7 +1949,7 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 	}
 	// The battery goal is the target of the slot it is due in.
 	var goalPlan *GoalPlan
-	if goal := s.BatteryGoal(executionNow); goal != nil && p.CapacityWh > 0 {
+	if goal != nil && goal.ByMs > executionNow.UnixMilli() && p.CapacityWh > 0 {
 		goalPlan = applyBatteryGoal([][]Slot{slots, fallbackSlots, baseForecastSlots}, slots, p, *goal)
 	}
 
@@ -2405,7 +2411,7 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 	}
 	if goalPlan != nil {
 		published := *goalPlan
-		published.ShortWh = goalShortWh(slots, plan, published, p.CapacityWh)
+		published.ShortWh = goalShortWh(slots, plan, published, p)
 		plan.Goal = &published
 	}
 	cautionChanged := plan.CautionOff != (s.last != nil && s.last.CautionOff)
