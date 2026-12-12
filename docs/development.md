@@ -94,3 +94,8 @@ To start over, run `reset`, then let the phone forget the home under
 **About FTW → Remove this phone**: the next thing the app shows is the box
 found again. The box also takes a reset from an owner's phone over
 Bluetooth, but nothing in the apps asks for one yet.
+
+To see the app's Wi-Fi step, a new box needs no network: `offline`
+disconnects its Wi-Fi, keeping the saved network, and the phone shares its
+own from the app. Should that fail, the box connects again by itself after
+ten minutes, or at its next restart.

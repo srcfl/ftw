@@ -8,6 +8,7 @@
 #   scripts/testbox.sh <ssh-host> reset     factory reset: a new box again
 #   scripts/testbox.sh <ssh-host> status    owner, Bluetooth, FTW Cloud
 #   scripts/testbox.sh <ssh-host> logs      follow Core's log
+#   scripts/testbox.sh <ssh-host> offline   take its Wi-Fi away for a while
 #
 # install builds the checkout as a release package and runs scripts/install.sh
 # on the box against it, so the box is set up exactly as a published release
@@ -20,6 +21,13 @@
 # Core starts as on a first start: a new box with a new name, found over
 # Bluetooth by the app beside it. The phone then forgets the old home under
 # About FTW -> Remove this phone.
+#
+# offline is for trying the app's Wi-Fi step: a new box with no network asks
+# the phone for one. It disconnects the box's Wi-Fi, without forgetting the
+# network, a moment after it answers, so this ssh session ends cleanly. The
+# phone then shares its Wi-Fi from the app, or the box connects again by
+# itself after ten minutes (TESTBOX_OFFLINE_MINUTES), or at its next
+# restart. A box on a cable as well stays online; unplug it first.
 #
 # Both wipe every trace of a home, so they run only on a box this script
 # installed: install leaves /etc/ftw-testbox, and without it they refuse. A
@@ -233,6 +241,31 @@ started
 REMOTE
 }
 
+# What offline does on the box: $1 is the minutes until it connects again.
+box_offline() {
+  cat <<'REMOTE'
+if ! sudo test -e "$marker"; then
+  echo "testbox: this is not a test box ($marker is missing); its network is left alone." >&2
+  exit 2
+fi
+command -v nmcli >/dev/null 2>&1 || { echo "testbox: no NetworkManager here." >&2; exit 2; }
+dev=$(nmcli -t -f DEVICE,TYPE device | awk -F: '$2 == "wifi" { print $1; exit }')
+[ -n "$dev" ] || { echo "testbox: this box has no Wi-Fi." >&2; exit 2; }
+if nmcli -t -f TYPE,STATE device | grep -qx 'ethernet:connected'; then
+  echo "testbox: the box is on a cable too and stays online; unplug it to see the Wi-Fi step." >&2
+fi
+minutes=$1
+# The way back first: NetworkManager connects the Wi-Fi again by itself.
+sudo systemctl stop ftw-testbox-online.timer ftw-testbox-online.service >/dev/null 2>&1 || true
+sudo systemd-run --quiet --unit=ftw-testbox-online --collect --on-active="${minutes}m" nmcli device connect "$dev"
+# Then away, once this session has had its answer.
+sudo systemctl stop ftw-testbox-offline.timer ftw-testbox-offline.service >/dev/null 2>&1 || true
+sudo systemd-run --quiet --unit=ftw-testbox-offline --collect --on-active=3s nmcli device disconnect "$dev"
+echo "In a few seconds the box's Wi-Fi ($dev) disconnects, and this ssh with it."
+echo "Share the phone's Wi-Fi from the app; otherwise the box connects again by itself in $minutes minutes, or at its next restart."
+REMOTE
+}
+
 # What status asks the box.
 box_status() {
   cat <<'REMOTE'
@@ -316,6 +349,12 @@ REMOTE
 
   logs)
     exec ssh -t "$host" sudo journalctl -u ftw -f -o cat -n 40
+    ;;
+
+  offline)
+    minutes=${TESTBOX_OFFLINE_MINUTES:-10}
+    [[ "$minutes" =~ ^[1-9][0-9]*$ ]] || die "TESTBOX_OFFLINE_MINUTES is a whole number of minutes"
+    { printf '%s\n' "$preamble"; box_offline; } | on_box "$minutes"
     ;;
 
   *)
