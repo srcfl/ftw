@@ -17,6 +17,7 @@ type FixedCharger struct {
 	RequiredW    float64 `json:"required_w"`
 	StepW        float64 `json:"step_w"`
 	Problem      string  `json:"problem,omitempty"`
+	SiteMaxW     float64 `json:"site_max_w,omitempty"`
 	SetupProblem string  `json:"setup_problem,omitempty"`
 }
 
@@ -71,7 +72,8 @@ func (c *Config) FixedChargers() map[string]FixedCharger {
 			f.RequiredW = math.Ceil(a * math.Max(230, v))
 			f.StepW = math.Ceil(a * math.Max(240, v))
 			if c.Fuse.MaxAmps > 0 && f.StepW > math.Floor(c.Fuse.MaxAmps)*v*float64(phases) {
-				f.SetupProblem = fmt.Sprintf("The %g W start/stop step exceeds the site's per-phase limit. Check the actual charger limit before setup.", f.StepW)
+				f.SiteMaxW = math.Floor(c.Fuse.MaxAmps) * v * float64(phases)
+				f.SetupProblem = fmt.Sprintf("The %g W step exceeds the site's %g W limit on these phases. Check the charger’s actual current setting. Keep the site limits in place.", f.StepW, f.SiteMaxW)
 			}
 		}
 		if out == nil {
@@ -105,7 +107,7 @@ func (c *Config) warnFixedChargers() {
 					valid = false
 				}
 			}
-			if !valid || !slices.Contains(lp.AllowedStepsW, lp.MaxChargeW) {
+			if !valid || !slices.Contains(lp.AllowedStepsW, lp.MaxChargeW) || (f.SiteMaxW > 0 && lp.MinChargeW > f.SiteMaxW) {
 				if f.SetupProblem != "" {
 					problem = f.SetupProblem
 				} else {

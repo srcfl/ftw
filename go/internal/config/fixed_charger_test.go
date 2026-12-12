@@ -22,7 +22,7 @@ func TestFixedChargerProfiles(t *testing.T) {
 		{"unknown rating", "home_assistant_charger.lua", map[string]any{"on_off": true}, Fuse{}, FixedCharger{}, "Check the maximum"},
 		{"wrong phases", "myenergi_zappi.lua", map[string]any{"max_a": 16, "phases": 3}, Fuse{Phases: 1}, FixedCharger{}, "site has one"},
 		{"too much", "myenergi_zappi.lua", map[string]any{"max_a": 32}, Fuse{MaxAmps: 20}, FixedCharger{}, "20 A"},
-		{"no margin", "myenergi_zappi.lua", map[string]any{"max_a": 16, "phases": 3}, Fuse{MaxAmps: 16, Voltage: 230}, FixedCharger{}, "per-phase limit"},
+		{"no margin", "myenergi_zappi.lua", map[string]any{"max_a": 16, "phases": 3}, Fuse{MaxAmps: 16, Voltage: 230}, FixedCharger{}, "11040 W limit"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := Config{Drivers: []Driver{{Name: "garage", Lua: tc.path, Config: tc.cfg}}, Fuse: tc.fuse}
@@ -63,6 +63,19 @@ func TestFixedChargerWarningDoesNotRewriteLimits(t *testing.T) {
 		c.Loadpoints[0] = lp
 		if err := c.normalizeLoadpointSteps(); err != nil || len(c.LoadpointWarnings) != 0 {
 			t.Fatal(err, c.LoadpointWarnings)
+		}
+	}
+}
+
+func TestFixedStepAfterSiteLimitChange(t *testing.T) {
+	c := Config{Drivers: []Driver{{Name: "garage", Lua: "myenergi_zappi.lua", Config: map[string]any{"max_a": 16, "phases": 3}}}, Fuse: Fuse{MaxAmps: 16, Phases: 3, Voltage: 230}}
+	for _, w := range []float64{11520, 11040} {
+		c.Loadpoints = []Loadpoint{{ID: "car", DriverName: "garage", PhaseMode: "3p", MinChargeW: w, MaxChargeW: w, AllowedStepsW: []float64{0, w}}}
+		if err := c.normalizeLoadpointSteps(); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(strings.Join(c.LoadpointWarnings, " "), "11040 W limit") != (w > 11040) {
+			t.Fatalf("step %g warnings %v", w, c.LoadpointWarnings)
 		}
 	}
 }

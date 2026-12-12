@@ -171,3 +171,11 @@ test('a saved start/stop step that already works is never raised', () => {
   ui.start.fire('click');
   assert.equal(ui.sent[0].power_w, 11040);
 });
+
+test('after a site limit change an oversized step explains the stop and keeps pause', () => {
+  const ui = build({ ...fixedLP, fixed_charge: { ...fixed, site_max_w: 11040, setup_problem: 'Step exceeds the 11040 W limit' } });
+  assert.match(ui.status.textContent, /11040 W limit/);
+  assert.equal(ui.start.disabled, true);
+  ui.pause.fire('click');
+  assert.equal(ui.sent[0].power_w, 0);
+});

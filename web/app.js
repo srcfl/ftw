@@ -3080,7 +3080,7 @@
           (reason || " Check the car's own charge limit or schedule, then the charger's app.");
       case "limited":
         if (lp.fixed_charge && (m.limit_reason === "charger_limit" || m.limit_reason === "below_phase_minimum")) {
-          return lp.fixed_charge.problem || "Start and stop only. This charger needs at least " +
+          return lp.fixed_charge.problem || lp.fixed_charge.setup_problem || "Start and stop only. This charger needs at least " +
             lp.fixed_charge.required_w + " W. Check its step in Settings > Chargers.";
         }
         if (lp.fixed_charge && (m.limit_reason === "fuse_limit" || m.limit_reason === "import_limit")) {
@@ -3796,7 +3796,7 @@
     var topW = evChargeNowTopW(lp);
     var fixed = lp.fixed_charge;
     var problem = fixed && fixed.problem;
-    if (fixed && !problem && (phases !== fixed.phases || topW < fixed.required_w)) {
+    if (fixed && !problem && (phases !== fixed.phases || topW < fixed.required_w || (fixed.site_max_w && lp.min_charge_w > fixed.site_max_w))) {
       problem = fixed.setup_problem || "Start and stop only. This charger needs at least " + fixed.required_w +
         " W on " + fixed.phases + (fixed.phases === 1 ? " phase." : " phases.") + " Review the step in Settings > Chargers.";
     }

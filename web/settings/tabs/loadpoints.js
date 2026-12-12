@@ -447,7 +447,7 @@
       steps.every(function (w) { return !w || w === lp.max_charge_w; });
     var note = 'Start and stop only. The charger needs ' + f.amps + ' A per phase on ' +
       f.phases + (f.phases === 1 ? ' phase' : ' phases') + '. ';
-    if (ready) return '<p>' + note + 'FTW reserves ' + lp.max_charge_w + ' W or waits.</p>';
+    if (ready && (!f.site_max_w || lp.min_charge_w <= f.site_max_w)) return '<p>' + note + 'FTW reserves ' + lp.max_charge_w + ' W or waits.</p>';
     if (f.setup_problem) return '<p role="alert">' + escHtml(f.setup_problem) + '</p>';
     return '<p role="note">' + note + 'Orders below ' + f.required_w +
       ' W stop it. Allow one step at ' + f.step_w + ' W to plan for the full draw.</p>' +
