@@ -48,6 +48,8 @@
     "loadpoint.surplus_only.set": "Charge the car from solar only",
     "car.goal.set": "Set how and when a car charges",
     "car.soc.set": "Set a car's charge level",
+    "battery.goal.set": "Change the battery charge goal",
+    "battery.reserve.set": "Change the backup reserve",
   };
 
   var DAY_S = 24 * 3600;
@@ -378,7 +380,9 @@
       if (!Object.prototype.hasOwnProperty.call(args, a.name)) return;
       var named = (a.kind === "loadpoint" || a.kind === "car") && Object.prototype.hasOwnProperty.call(names, a.name);
       var name = named ? cleanText(names[a.name], 80) : "";
-      out.push({ label: a.label || a.name, value: name || argValue(args[a.name], a) });
+      // The registry's label names the unit for the assistant; the page shows a date.
+      var label = a.name === "by_ms" ? "Deadline" : a.label || a.name;
+      out.push({ label: label, value: name || argValue(args[a.name], a) });
     });
     Object.keys(args).sort().forEach(function (name) {
       if (!known.some(function (a) { return a.name === name; })) out.push({ label: cleanText(name, 40), value: argValue(args[name], {}) });
@@ -395,6 +399,7 @@
       if(v===127) return "Every day";
       return ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"].filter(function(_,i){return !!(v & (1<<i));}).join(", ");
     }
+    if (arg.name === "by_ms" && Number.isInteger(v) && v > 0 && v < 1e13) return dateText(v);
     if (arg.kind === "ratio") return Math.round(v * 100) + " %";
     if (arg.unit === "W") return kw(v) + " kW";
     if (arg.unit === "s") return Math.round(v / 60) + " min";
@@ -1096,7 +1101,7 @@
     return base64Bytes([0xa4,0x61,0x76,1,0x63].concat(ascii("box"),[0x58,32],Array.from(box),[0x64],ascii("home"),[0x78,26],ascii(home),[0x66],ascii("secret"),[0x58,32],Array.from(secret)), true);
   }
 
-  function inviteWhen(ms) { return new Date(ms).toLocaleString(undefined,{day:"numeric",month:"short",year:"numeric",hour:"2-digit",minute:"2-digit",timeZoneName:"short"}); }
+  function dateText(ms) { return new Date(ms).toLocaleString(undefined,{day:"numeric",month:"short",year:"numeric",hour:"2-digit",minute:"2-digit",timeZoneName:"short"}); }
 
   var inviteTimer=null;
   function drawInvites() {
@@ -1114,7 +1119,7 @@
       if (v.state === "pending" && draft.code && boxNow()<draft.codeExpiresAtMs) {
         var code = el("input", {type:"text", readonly: "", className:"access-invite-code", "aria-label": "Invitation code", spellcheck: "false" });
         code.value = draft.code;
-        slot.appendChild(el("p", { text: "For " + cleanText(v.label || "your guest",128) + ". Use before " + inviteWhen(draft.codeExpiresAtMs) + ". Access ends " + inviteWhen(v.expiresAtMs) + "." }));
+        slot.appendChild(el("p", { text: "For " + cleanText(v.label || "your guest",128) + ". Use before " + dateText(draft.codeExpiresAtMs) + ". Access ends " + dateText(v.expiresAtMs) + "." }));
         slot.appendChild(code);
         var copyNote = el("p", { role: "status" });
         slot.appendChild(el("button", { type: "button", className:"btn-send", text: "Copy invitation code", onclick: function () {
@@ -1153,7 +1158,7 @@
       var rights=el("details",{},[el("summary",{text:"What the code allows"})]);
       rights.appendChild(el("ul",{className:"access-may"},(v.scopes || []).map(function(s){return el("li",{text:scopeWords(s)});})));
       item.appendChild(rights);
-      item.appendChild(el("p", { className: "access-quiet", text: "Code ends " + inviteWhen(v.claimUntilMs) + ". Access ends " + inviteWhen(v.expiresAtMs) + "." }));
+      item.appendChild(el("p", { className: "access-quiet", text: "Code ends " + dateText(v.claimUntilMs) + ". Access ends " + dateText(v.expiresAtMs) + "." }));
       if (v.state === "pending") {
         var cancel = el("button", { type: "button", className:"btn-ghost", text: "Cancel invitation", onclick: function(){
           cancel.disabled=true;

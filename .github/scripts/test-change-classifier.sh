@@ -28,6 +28,18 @@ assert_paths 'drivers/example.lua' \
 assert_paths 'config.example.yaml' \
   'core=true' 'optimizer=false' 'web=false' 'drivers=false' 'compose=false'
 
+# The web tests read every file here. With only core selected, two assistant
+# ops reached master without words on the approval page.
+while IFS= read -r path; do
+  case "$(printf '%s\n' "${path}" | bash "${CLASSIFIER}")" in
+    *web=true*) ;;
+    *) echo "a web test reads ${path}, but its change does not run the web tests" >&2; exit 1 ;;
+  esac
+done < <(cd "${ROOT}" && grep -rhoE --include='*.test.mjs' --exclude-dir=node_modules '(\.\./)+(contract|go)/[A-Za-z0-9_./-]+' web | sed -E 's#^(\.\./)+##' | sort -u)
+
+assert_paths 'contract/registry.yaml' \
+  'core=true' 'optimizer=false' 'web=true' 'drivers=false' 'compose=false'
+
 # Editing the race command alone must exercise it in CI.
 assert_paths '.github/scripts/race.sh' \
   'core=true' 'optimizer=false' 'web=false' 'drivers=false' 'compose=false'

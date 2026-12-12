@@ -29,6 +29,7 @@ const registry = {
     "loadpoint.surplus_only.set": "ftw.goals.request",
     "car.goal.set": "ftw.goals.request",
     "car.soc.set": "ftw.goals.request",
+    "battery.goal.set": "ftw.goals.request",
   },
   writeScopes: ["ftw.dispatch.write", "ftw.mode.write", "ftw.dispatch.hold", "ftw.goals.request", "ftw.setup.write"],
   callScopes: ["ftw.setup.write"],
@@ -43,6 +44,11 @@ const registry = {
       { name: "target", label: "The level to reach", kind: "ratio" },
       { name: "ready_by_min", label: "Ready by", kind: "number" },
       { name: "surplus_only", label: "Charge from solar only", kind: "bool" },
+    ],
+    "battery.goal.set": [
+      { name: "soc", label: "Charge level to reach", kind: "ratio" },
+      { name: "by_ms", label: "Deadline in Unix milliseconds", kind: "number" },
+      { name: "cancel", label: "Clear the goal", kind: "bool" },
     ],
   },
 };
@@ -373,6 +379,17 @@ describe("a request waiting for the owner", () => {
     const rows = P.requestArgs({ op: "loadpoint.hold", args: { power_w: 7400, hold_s: 900, id: "lp_1" } }, registry);
     assert.deepEqual(rows.map((r) => r.value), ["lp_1", "7.4 kW", "15 min"]);
     assert.equal(P.requestArgs({ op: "x", args: { n: Infinity } }, registry)[0].value, "?");
+  });
+
+  it("shows a battery goal's deadline as a date, never as milliseconds", () => {
+    const byMs = Date.UTC(2026, 11, 13, 6, 0);
+    const rows = P.requestArgs({ op: "battery.goal.set", args: { soc: 0.8, by_ms: byMs } }, registry);
+    assert.deepEqual(rows.map((r) => r.label), ["Charge level to reach", "Deadline"]);
+    assert.equal(rows[0].value, "80 %");
+    assert.match(rows[1].value, /2026/);
+    assert.doesNotMatch(rows[1].value, new RegExp(String(byMs)));
+    const odd = P.requestArgs({ op: "battery.goal.set", args: { by_ms: 1e300 } }, registry);
+    assert.equal(odd[0].value, "1e+300");
   });
 
   it("says how an approved request ended", () => {
