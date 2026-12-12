@@ -1,0 +1,66 @@
+#!/bin/sh
+# Restarts the Raspberry Pi's Wi-Fi chip with new power. Its firmware can
+# hang ("escan timeout", then "bus is down"), and loading the driver again
+# does not wake it ("dongle is not responding"; seen on a Pi 4, 9 December
+# 2026). A power cut does. The chip's power follows its SDIO host, so this
+# unbinds that host, which switches the chip off, and binds it again.
+# ftw-box-net starts this when nobody has joined the box's network, or the
+# Wi-Fi device is gone. FTW keeps running.
+#
+# It never touches a host with a memory card on it, or the host of the
+# system's own disk.
+set -u
+say() { echo "ftw-box-wifi-reset: $*"; }
+loaded() { grep -q "^$1 " /proc/modules; }
+
+root=$(findmnt -n -o SOURCE / 2>/dev/null)
+rootdev=$(readlink -f "/sys/class/block/${root##*/}" 2>/dev/null)
+
+host=""
+for dev in /sys/bus/platform/devices/*.mmcnr; do
+  [ -e "$dev/driver" ] || continue
+  name=${dev##*/}
+  case "$rootdev" in
+    *"/$name/"*) say "$name holds the system's disk; leaving it"; continue ;;
+  esac
+  if cat "$dev"/mmc_host/mmc*/mmc*:*/type 2>/dev/null | grep -q -x -e SD -e MMC; then
+    say "$name holds a memory card; leaving it"
+    continue
+  fi
+  host=$dev
+  break
+done
+
+say "unloading the Wi-Fi driver"
+for m in brcmfmac_wcc brcmfmac_cyw brcmfmac_bca brcmfmac; do
+  loaded "$m" && modprobe -r "$m" 2>&1
+done
+
+if [ -n "$host" ]; then
+  name=${host##*/}
+  drv=$(readlink -f "$host/driver")
+  say "switching the chip off ($name)"
+  echo "$name" > "$drv/unbind"
+  sleep 3
+  say "switching the chip on"
+  echo "$name" > "$drv/bind"
+  sleep 2
+else
+  say "no SDIO host for the chip; only the driver is loaded again"
+  sleep 2
+fi
+
+say "loading the Wi-Fi driver"
+modprobe brcmfmac 2>&1
+for _ in $(seq 1 20); do
+  [ -e /sys/class/net/wlan0 ] && break
+  sleep 1
+done
+# The chip comes back soft-blocked on some kernels.
+rfkill unblock wifi 2>&1
+if [ -e /sys/class/net/wlan0 ]; then
+  say "wlan0 is back"
+else
+  say "wlan0 did not come back"
+  exit 1
+fi

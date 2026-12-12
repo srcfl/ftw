@@ -2,6 +2,8 @@
 
 For a first install. [Svenska](setup-guide/install-sv.md)
 
+Got an FTW box with FTW already on it? Start at [The FTW box](ftw-box.md).
+
 Have you run FTW before, here or on another computer? Read
 [Have you run FTW before?](before.md) first. Only one FTW may control a home.
 
