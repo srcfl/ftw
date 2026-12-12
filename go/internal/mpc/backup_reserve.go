@@ -194,3 +194,19 @@ func applyBackupReserve(sets [][]Slot, caution []Slot, p Params, r BackupReserve
 	}
 	return plan
 }
+
+// reserveRefillShortWh reports how far under the backup reserve's own floor the
+// plan ends its refill slot, independent of any separate battery goal target.
+func reserveRefillShortWh(slots []Slot, plan Plan, r ReservePlan, mode Mode, capacityWh float64) float64 {
+	if r.RefillByMs == 0 || mode == ModeSelfConsumption {
+		return 0
+	}
+	t := refillSlot(slots, time.UnixMilli(r.RefillByMs))
+	if t < 0 || t >= len(slots) || t >= len(plan.Actions) {
+		return 0
+	}
+	if short := (slots[t].SoCFloor - plan.Actions[t].SoC) * capacityWh; short > 1 {
+		return short
+	}
+	return 0
+}
