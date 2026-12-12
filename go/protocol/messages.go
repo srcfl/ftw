@@ -40,7 +40,9 @@ const (
 	// OpSetMode changes the site operating mode. It goes through the same
 	// mode validation the API and Home Assistant use — a second validator
 	// here would be a second place for the two to disagree.
-	OpSetMode = "site.mode.set"
+	OpSetMode           = "site.mode.set"
+	OpBatteryGoalSet    = "battery.goal.set"
+	OpBatteryReserveSet = "battery.reserve.set"
 	// OpPlannerPrefsSet stores the household safety factor and battery-export
 	// permission. The box maps that permission onto a planner mode; the
 	// caller does not name the mode.

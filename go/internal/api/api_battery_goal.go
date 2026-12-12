@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -103,12 +104,11 @@ func (s *Server) handleSetBatteryGoal(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]string{"error": err.Error()})
 		return
 	}
-	if err := s.saveBatteryGoal(&g); err != nil {
+	if err := s.ApplyBatteryGoal(&g); err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
 	}
-	s.deps.MPC.SetBatteryGoal(&g)
-	s.deps.MPC.RequestReplan("battery_goal_changed")
+
 	slog.Info("battery goal set", "soc", g.SoC, "by", time.UnixMilli(g.ByMs).UTC())
 	writeJSON(w, 200, s.batteryGoalResponse())
 }
@@ -119,12 +119,29 @@ func (s *Server) handleClearBatteryGoal(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, 503, map[string]string{"error": "planner not available"})
 		return
 	}
-	if err := s.saveBatteryGoal(nil); err != nil {
+	if err := s.ApplyBatteryGoal(nil); err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
 	}
-	s.deps.MPC.SetBatteryGoal(nil)
-	s.deps.MPC.RequestReplan("battery_goal_changed")
+
 	slog.Info("battery goal cleared")
 	writeJSON(w, 200, s.batteryGoalResponse())
+}
+
+// ApplyBatteryGoal is the common commit point for local and session writes.
+func (s *Server) ApplyBatteryGoal(g *mpc.BatteryGoal) error {
+	if s.deps.MPC == nil {
+		return errors.New("planner not available")
+	}
+	if g != nil {
+		if err := g.Validate(time.Now()); err != nil {
+			return err
+		}
+	}
+	if err := s.saveBatteryGoal(g); err != nil {
+		return err
+	}
+	s.deps.MPC.SetBatteryGoal(g)
+	s.deps.MPC.RequestReplan("battery_goal_changed")
+	return nil
 }

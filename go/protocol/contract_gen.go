@@ -282,6 +282,10 @@ var RegistryOps = map[string]string{
 	"planner.prefs.set": "ftw.mode.write",
 	// site.time_zone.propose — Offer the phone's time zone to a box that keeps none.
 	"site.time_zone.propose": "ftw.setup.write",
+	// battery.goal.set — Set or clear a timed battery charge goal.
+	"battery.goal.set": "ftw.dispatch.write",
+	// battery.reserve.set — Set or turn off the backup reserve.
+	"battery.reserve.set": "ftw.dispatch.write",
 	// battery.hold — Hold the battery at a fixed setpoint.
 	"battery.hold": "ftw.dispatch.write",
 	// loadpoint.hold — Charge the car now at a fixed current.
@@ -313,6 +317,8 @@ var RegistryOps = map[string]string{
 var RegistryAgentOps = map[string]string{
 	"site.mode.set":              "ftw.goals.request",
 	"planner.prefs.set":          "ftw.goals.request",
+	"battery.goal.set":           "ftw.goals.request",
+	"battery.reserve.set":        "ftw.goals.request",
 	"loadpoint.hold":             "ftw.dispatch.hold",
 	"loadpoint.soc.set":          "ftw.goals.request",
 	"loadpoint.surplus_only.set": "ftw.goals.request",
@@ -324,6 +330,15 @@ var RegistryAgentOps = map[string]string{
 // box refuses any other key, kind or range, in a cmd and in an
 // agent.request, as it arrives.
 var RegistryAgentArgs = map[string][]AgentArg{
+	"battery.goal.set": {
+		{Name: "soc", Kind: "ratio", Unit: "", Min: bound(0), Max: bound(1), Required: false, Cap: "", Label: "Charge level to reach"},
+		{Name: "by_ms", Kind: "number", Unit: "", Min: bound(1), Required: false, Cap: "", Label: "Deadline in Unix milliseconds"},
+		{Name: "cancel", Kind: "bool", Unit: "", Required: false, Cap: "", Label: "Clear the goal"},
+	},
+	"battery.reserve.set": {
+		{Name: "kind", Kind: "enum", Unit: "", Values: []string{"percent", "hours", "off"}, Required: true, Cap: "", Label: "Reserve unit"},
+		{Name: "value", Kind: "number", Unit: "", Min: bound(0), Max: bound(100), Required: false, Cap: "", Label: "Percent or hours to keep"},
+	},
 	"car.goal.set": {
 		{Name: "id", Kind: "car", Unit: "", Required: false, Cap: "", Label: "Car"},
 		{Name: "charger_id", Kind: "loadpoint", Unit: "", Required: false, Cap: "", Label: "Charger"},

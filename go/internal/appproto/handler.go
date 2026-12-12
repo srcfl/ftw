@@ -55,6 +55,7 @@ type Config struct {
 	// them. The car ops then answer E_UNAVAILABLE.
 	Cars Cars
 
+	BatteryPlans BatteryPlans
 	// PlannerPrefs applies the Plan card's safety factor and battery-export
 	// permission, or nil before the API server is bound. planner.prefs.set
 	// then answers E_UNAVAILABLE, the same 503 a passthrough meets in that
@@ -1121,6 +1122,8 @@ func (h *Handler) runCmd(ctx context.Context, cmd Cmd, by string) error {
 	switch cmd.Op {
 	case OpSetMode:
 		return h.setMode(ctx, cmd, uptimeMs)
+	case OpBatteryGoalSet, OpBatteryReserveSet:
+		return h.setBatteryPlan(cmd, uptimeMs)
 	case OpPlannerPrefsSet:
 		return h.setPlannerPrefs(cmd, uptimeMs)
 	case OpSiteTimeZonePropose:

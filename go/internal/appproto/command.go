@@ -65,12 +65,14 @@ func defaultOps() map[string]opSpec {
 		// charger are a phone's to set, as the charger settings above are,
 		// and for the same reason none waits for the dispatch gate. The list
 		// of cars is the owner's alone: ftw.cars.write is in no other role.
-		OpCarGoalSet:    {scope: ScopeDispatchWrite, dispatchWrite: false},
-		OpCarSoCSet:     {scope: ScopeDispatchWrite, dispatchWrite: false},
-		OpSessionCarSet: {scope: ScopeDispatchWrite, dispatchWrite: false},
-		OpCarAdd:        {scope: ScopeCarsWrite, dispatchWrite: false},
-		OpCarUpdate:     {scope: ScopeCarsWrite, dispatchWrite: false},
-		OpCarRemove:     {scope: ScopeCarsWrite, dispatchWrite: false},
+		OpBatteryGoalSet:    {scope: ScopeDispatchWrite},
+		OpBatteryReserveSet: {scope: ScopeDispatchWrite},
+		OpCarGoalSet:        {scope: ScopeDispatchWrite, dispatchWrite: false},
+		OpCarSoCSet:         {scope: ScopeDispatchWrite, dispatchWrite: false},
+		OpSessionCarSet:     {scope: ScopeDispatchWrite, dispatchWrite: false},
+		OpCarAdd:            {scope: ScopeCarsWrite, dispatchWrite: false},
+		OpCarUpdate:         {scope: ScopeCarsWrite, dispatchWrite: false},
+		OpCarRemove:         {scope: ScopeCarsWrite, dispatchWrite: false},
 	}
 }
 

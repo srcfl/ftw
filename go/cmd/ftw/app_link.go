@@ -946,6 +946,7 @@ func startAppLink(
 				Info:         info,
 				Modes:        modes,
 				Plans:        plans,
+				BatteryPlans: gateway,
 				PlannerPrefs: gateway,
 				TimeZones:    gateway,
 				History:      history,
@@ -1266,4 +1267,20 @@ func appEnrollForAPI(enroll *appenroll.Identity, uplink *appuplink.Uplink, st *s
 		return nil
 	}
 	return &appLinkAPI{enroll: enroll, uplink: uplink, st: st, agents: agents}
+}
+
+func (l *lateAPI) ApplyBatteryGoal(g *mpc.BatteryGoal) error {
+	srv := l.srv.Load()
+	if srv == nil {
+		return errors.New("the box is still starting")
+	}
+	return srv.ApplyBatteryGoal(g)
+}
+
+func (l *lateAPI) ApplyBackupReserve(r mpc.BackupReserve) error {
+	srv := l.srv.Load()
+	if srv == nil {
+		return errors.New("the box is still starting")
+	}
+	return srv.ApplyBackupReserve(r)
 }

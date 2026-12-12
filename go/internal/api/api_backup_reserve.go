@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -47,7 +48,7 @@ func (s *Server) backupReserveResponse() backupReserveResponse {
 	if out.Kind == "" {
 		out.Kind = mpc.BackupReserveOff
 	}
-	if plan := s.deps.MPC.Latest(); plan != nil {
+	if plan := s.deps.MPC.Latest(); plan != nil && plan.Reserve != nil && plan.Reserve.Reserve == out.BackupReserve {
 		out.Plan = plan.Reserve
 	}
 	return out
@@ -85,6 +86,24 @@ func (s *Server) handleSetBackupReserve(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, 400, map[string]string{"error": err.Error()})
 		return
 	}
+	if err := s.ApplyBackupReserve(req); err != nil {
+		writeJSON(w, 500, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, 200, s.backupReserveResponse())
+}
+
+// ApplyBackupReserve persists the setting before changing the planner.
+func (s *Server) ApplyBackupReserve(req mpc.BackupReserve) error {
+	if s.deps.MPC == nil {
+		return errors.New("planner not available")
+	}
+	if req.Kind == "" {
+		return errors.New("missing reserve kind")
+	}
+	if err := req.Validate(); err != nil {
+		return err
+	}
 	if req.Kind == mpc.BackupReserveOff {
 		req.Value = 0
 	}
@@ -93,12 +112,11 @@ func (s *Server) handleSetBackupReserve(w http.ResponseWriter, r *http.Request) 
 			StateKeyBackupReserveKind:  string(req.Kind),
 			StateKeyBackupReserveValue: strconv.FormatFloat(req.Value, 'f', -1, 64),
 		}); err != nil {
-			writeJSON(w, 500, map[string]string{"error": err.Error()})
-			return
+			return err
 		}
 	}
 	s.deps.MPC.SetBackupReserve(req)
 	s.deps.MPC.RequestReplan("backup_reserve_changed")
 	slog.Info("backup reserve changed", "kind", req.Kind, "value", req.Value)
-	writeJSON(w, 200, s.backupReserveResponse())
+	return nil
 }

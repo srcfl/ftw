@@ -122,6 +122,9 @@ func (h *Handler) opArgs(op string, args map[string]any) *ErrorBody {
 	case OpSetMode:
 		_, bad := modeArg(op, args)
 		return bad
+	case OpBatteryGoalSet, OpBatteryReserveSet:
+		_, bad := h.batteryPlanArgs(op, args)
+		return bad
 	case OpPlannerPrefsSet:
 		if h.cfg.PlannerPrefs == nil {
 			return &ErrorBody{Code: ErrUnavailable, Retryable: ErrorRetryable[ErrUnavailable], Args: map[string]any{"op": op}}

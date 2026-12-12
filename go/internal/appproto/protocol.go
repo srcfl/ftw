@@ -150,6 +150,8 @@ const (
 	MsgAPIEnd                 = protocol.MsgAPIEnd
 	MsgNow                    = protocol.MsgNow
 	OpSetMode                 = protocol.OpSetMode
+	OpBatteryGoalSet          = protocol.OpBatteryGoalSet
+	OpBatteryReserveSet       = protocol.OpBatteryReserveSet
 	OpPlannerPrefsSet         = protocol.OpPlannerPrefsSet
 	OpSiteTimeZonePropose     = protocol.OpSiteTimeZonePropose
 	OpLoadpointHold           = protocol.OpLoadpointHold
