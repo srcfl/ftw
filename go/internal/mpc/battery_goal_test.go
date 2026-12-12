@@ -135,3 +135,22 @@ func TestBatteryGoalShortfallDoesNotLeakIntoReserveRefill(t *testing.T) {
 		t.Fatalf("arbitrage reserve refill short %.1f Wh, want 1000", short)
 	}
 }
+
+func TestReplanDoesNotCountChargeAfterGoal(t *testing.T) {
+	svc := shadowTestService(t)
+	start := time.Now().UTC().Truncate(time.Hour)
+	svc.now = func() time.Time { return start.Add(time.Minute) }
+	by := start.Add(5*time.Minute + 30*time.Second)
+	svc.SetBatteryGoal(&BatteryGoal{SoC: 0.95, ByMs: by.UnixMilli()})
+	plan := svc.Replan(context.Background())
+	if plan == nil || plan.Goal == nil || !plan.Goal.InHorizon || len(plan.Actions) < 2 {
+		t.Fatalf("missing goal plan: %+v", plan)
+	}
+	first, next := plan.Actions[0], plan.Actions[1]
+	if first.SlotLenMin != 5 || next.SlotStartMs != start.Add(5*time.Minute).UnixMilli() || next.SlotLenMin != 55 {
+		t.Fatalf("deadline not split: %+v %+v", first, next)
+	}
+	if plan.Goal.ShortWh < 1000 {
+		t.Fatalf("credited late energy: %+v", plan.Goal)
+	}
+}

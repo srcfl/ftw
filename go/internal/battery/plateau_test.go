@@ -398,3 +398,16 @@ func TestKnownAtKeepsTheBandOfTheTemperatureNow(t *testing.T) {
 		t.Fatalf("no model has limits: %+v", got)
 	}
 }
+
+func TestSteadyHouseUnderGridHoldIsNotAPackLimit(t *testing.T) {
+	p := &Plateaus{}
+	for d := range 4 {
+		feed(p, day0.Add(time.Duration(d)*24*time.Hour), 60, shortfall{charge: true, grid: f(4320), a: f(15), batteryW: func(int) float64 { return 2820 }})
+	}
+	if len(p.Known()) == 0 {
+		t.Fatal("diagnostics lost the measured plateau")
+	}
+	if got := p.KnownAt(nil); len(got) != 0 {
+		t.Fatalf("ambiguous site hold promoted to battery limit: %+v", got)
+	}
+}

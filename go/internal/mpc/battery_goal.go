@@ -2,6 +2,7 @@ package mpc
 
 import (
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -51,12 +52,38 @@ type GoalPlan struct {
 	ShortWh float64 `json:"short_wh,omitempty"`
 }
 
+// A target applies to the end of a slot. Preserve the price and forecast
+// on each side of the deadline. The solver uses whole minutes, so round
+// down to avoid counting energy delivered after the requested instant.
+func splitAtBatteryGoal(slots []Slot, by, now int64) []Slot {
+	for i, slot := range slots {
+		end, err := checkedSlotEndMs(slot.StartMs, slot.LenMin)
+		if err != nil || by <= slot.StartMs {
+			break
+		}
+		if by >= end {
+			continue
+		}
+		minutes := int((by - slot.StartMs) / 60000)
+		cut := slot.StartMs + int64(minutes)*60000
+		if minutes == 0 || cut <= now {
+			break
+		}
+		slots[i].LenMin = minutes
+		slot.StartMs = cut
+		slot.ExecutionStartMs = 0
+		slot.LenMin -= minutes
+		return slices.Insert(slots, i+1, slot)
+	}
+	return slots
+}
+
 // applyBatteryGoal makes the goal the target of the slot it is due in, in
 // every slot set the replan plans with, and returns what it planned. The
 // higher of a goal and a reserve's refill target holds.
 func applyBatteryGoal(sets [][]Slot, timeline []Slot, p Params, g BatteryGoal) *GoalPlan {
 	plan := &GoalPlan{Goal: g, PlannedSoC: min(g.SoC, p.SoCMax)}
-	t := refillSlot(timeline, time.UnixMilli(g.ByMs))
+	t := refillSlot(timeline, time.UnixMilli(g.ByMs).Truncate(time.Minute))
 	if t < 0 {
 		return plan
 	}
@@ -71,16 +98,24 @@ func applyBatteryGoal(sets [][]Slot, timeline []Slot, p Params, g BatteryGoal) *
 
 // goalShortWh is how far under the goal's planned SoC a plan ends the
 // goal's slot, in Wh.
-func goalShortWh(slots []Slot, plan Plan, g GoalPlan, capacityWh float64) float64 {
+func goalShortWh(slots []Slot, plan Plan, g GoalPlan, p Params) float64 {
 	if !g.InHorizon {
 		return 0
 	}
-	t := refillSlot(slots, time.UnixMilli(g.Goal.ByMs))
+	t := refillSlot(slots, time.UnixMilli(g.Goal.ByMs).Truncate(time.Minute))
 	if t < 0 || t >= len(plan.Actions) {
 		return 0
 	}
 	// Under 1 Wh short is reached, as batteryTargetShortfallWh counts it.
-	if short := (g.PlannedSoC - plan.Actions[t].SoC) * capacityWh; short > 1 {
+	soc := plan.Actions[t].SoC
+	// Less than a minute remaining: no full planning interval fits.
+	if g.Goal.ByMs < slots[t].StartMs+int64(slots[t].LenMin)*60000 {
+		soc = p.InitialSoC
+		if t > 0 {
+			soc = plan.Actions[t-1].SoC
+		}
+	}
+	if short := (g.PlannedSoC - soc) * p.CapacityWh; short > 1 {
 		return short
 	}
 	return 0
