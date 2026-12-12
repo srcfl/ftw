@@ -220,8 +220,10 @@ func TestALookThatFailsSaysWhy(t *testing.T) {
 
 func TestTheDiscoveryRoutesAreTheOwners(t *testing.T) {
 	s := discoveryServer(t, nil)
-	for _, route := range []string{"POST /api/discovery", "GET /api/discovery", "POST /api/devices/add"} {
-		if mark, ok := s.marks[route]; !ok || mark.tier != Configure || mark.replacesAll || mark.noStepUp {
+	// Looking is the owner's alone and changes nothing: no fresh Face ID.
+	// Adding a device asks for one.
+	for route, noStepUp := range map[string]bool{"POST /api/discovery": true, "GET /api/discovery": true, "POST /api/devices/add": false} {
+		if mark, ok := s.marks[route]; !ok || mark.tier != Configure || mark.replacesAll || mark.noStepUp != noStepUp {
 			t.Fatalf("%s: %+v", route, mark)
 		}
 	}
