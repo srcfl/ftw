@@ -1,5 +1,83 @@
 # Changelog
 
+## 0.189.0
+
+### Minor Changes
+
+- f829992: An owner's AI assistant can now give the owner a link that connects the FTW
+  iPhone app to the box as an owner's phone, also away from home.
+  
+  The assistant needs the setup right. The box makes the link only while it
+  has no phone at all; after that, add the next phone in the FTW app on a phone
+  already connected, or on the box's page under Settings → FTW app. The link
+  works once and for five minutes, and a new QR code on the box's page
+  replaces it. The box must be linked to FTW Cloud. Settings → FTW
+  app now says "Added by your assistant" beside a phone that came this way.
+- 5ae12ed: `GET /api/backup_reserve` shows what the backup reserve costs: `cost_ore`
+  over the plan's horizon and `cost_per_day_ore`, the grid cost of holding it
+  back net of the energy it keeps stored. Core prices it in the background
+  after each plan with a reserve; with several batteries it stays unknown.
+- d2f23f8: A backup reserve keeps energy in the battery for a power cut: a share of
+  its capacity, or what the house draws over the next hours by the cautious
+  forecast. Set it with `POST /api/backup_reserve` (`{"kind":"percent","value":30}`,
+  `{"kind":"hours","value":4}` or `{"kind":"off"}`); it is stored and holds
+  across restarts. The planner never plans discharge under it, and dispatch
+  stops discharge at it in every mode, the hourly import limit included. Only
+  fuse protection may use the energy under it, since a tripped main fuse is an
+  outage too. A battery under its reserve refills at the cheapest price, at
+  the latest 12 hours after it fell short, in a mode that may charge from the
+  grid; in self-consumption the reserve is a floor that solar refills.
+  `GET /api/backup_reserve` shows what the plan does for it. The settings
+  screen follows.
+- 7a12034: A battery goal asks for at least a charge level by a time, for example a full
+  battery before a planned power cut. Set it with `POST /api/battery/goal`
+  (`{"soc_pct":80,"by_ms":...}`), up to 7 days ahead; a new goal replaces the
+  old, `DELETE` clears it, and it ends when it is due. It holds across
+  restarts until then. The planner charges for it at the cheapest time it can
+  and shows the shortfall when the battery cannot get there in time. A goal
+  above the battery's top charge level is planned at the top, and
+  `GET /api/battery/goal` says so. In self-consumption it is met from solar
+  only.
+- 8e9d7a9: FTW follows the minimum charge level the inverter itself holds. When a driver
+  reports `min_soc_on_grid_fract` and `min_soc_off_grid_fract` on the battery,
+  the on-grid value replaces the configured minimum for dispatch and for the
+  planner and for the battery-boost reserve check; the configured `soc_min` is
+  only a fallback for inverters that do not report it. The app shows each level
+  and where it came from (inverter, config or unknown, also in Settings →
+  Batteries), notes when the config differs, and, while the house is off the
+  grid, shows how much backup energy is left above the off-grid minimum and how
+  long it lasts at the current load. Off the grid FTW still only observes.
+  `batteries.<name>.soc_min_off_grid` is the config fallback for the off-grid
+  level. With no value from either source, the level reads unknown and the
+  planner keeps its existing behaviour.
+- 5e377e0: The planner now plans each battery within what it has shown it can do. When
+  the battery model has learned that the inverter holds grid import while the
+  battery charges, or that the battery stops at a DC current or power, each
+  slot of the plan stays inside that limit, at the battery's temperature now.
+  At night the plan then charges over more hours at what the battery can
+  take, instead of expecting its full power and falling short every quarter.
+  Bundles Energyplan 0.9.0, which takes these per-slot limits; Core's own
+  planner holds them too. A battery with nothing learned plans as before.
+- a7df3ef: An authorized app can set a battery charge goal or a backup reserve. An
+  assistant with the corresponding grant may ask the owner to approve the
+  change. An expired goal is refused even when approval arrives late.
+
+### Patch Changes
+
+- 64afffe: The box's approval page says in plain words what an assistant asks of the battery, and shows the deadline as a date and time.
+- 501c9a2: Plan battery goals against the requested minute. A steady grid and battery together no longer teach a permanent pack limit.
+- 4ab79ff: A charger set to three phases with a maximum below 6 A on each phase now charges. Three phases cannot run below 6 A each, 4.1 kW at 230 V. With a maximum of 3.8 kW, every planned slot went out as 0 W while the reason still said "plan", so the car did not charge and nothing said why. FTW now plans and orders the lowest three-phase level, 6 A on each phase, for planned charging, the deadline reserve, spare solar and Charge now. Where the phase mode allows one phase and the level fits, the order runs on one phase as before. Saving such a charger, and starting FTW with one, shows a warning with the fix. A Charge now request below 6 A on each phase of a charger set to three phases gets no order, and the status now says "Below 6 A a phase" instead of naming a charger limit or the main fuse. On a charger that can switch phases, such a request now runs on one phase.
+- d971593: A battery goal due in the current price slot no longer moves the car's departure in the plan, so the car charges before it leaves.
+- 72100b4: The dashboard no longer prints a minus sign on grid and battery power. Charts label their axes with sizes and name what sits on each side of zero: above it what adds to the grid meter's reading (import, charge, load, the car), below it what takes away (export, discharge, solar). Grid and battery values say their direction in a word, such as "500 W export" or "1.4 kW discharge", in tooltips, the live strip, targets, driver cards, the charger card's plan table, the per-phase watts under the fuse bars and the plan's safety note. A battery that misses its target reads "short" or "over" along the target's direction. The Overview flow shows each device's size with "charging" or "discharging" under it, and a battery FTW only observes says so under its title. Home use keeps its sign for now.
+- 6042ae2: A battery at its backup reserve stops discharging at once, also when it was covering the house, and with two batteries the other one takes over its share instead of the house buying it.
+- da9a7f4: The savings card on Overview now says why a figure covers only part of the
+  time. Since 0.175.0 a saving counts only time with known Home use, so a day
+  when a charger reported no power was partial with no mark at all. A figure
+  now gets its `*` when less than 95 % of its time was compared, and the note
+  says "Home use unknown at times", "Prices missing at times" or both. Hover
+  shows the share, for example "The box knew Home use for 67% of the time."
+  The bill beside the saving is the bill over that same time.
+
 ## 0.188.1
 
 ### Patch Changes
