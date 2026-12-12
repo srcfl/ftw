@@ -7,14 +7,10 @@ import "time"
 // divergence checks are off. No new user setting is needed.
 func (s *Service) loadpointStateDiverged(plan *Plan, params Params, now time.Time) bool {
 	var current []*LoadpointSpec
-	slotLen := 15
-	if len(plan.Actions) > 0 && plan.Actions[0].SlotLenMin > 0 {
-		slotLen = plan.Actions[0].SlotLenMin
-	}
 	if s.Loadpoints != nil {
-		current = s.Loadpoints(slotLen)
+		current = s.Loadpoints()
 	} else if s.Loadpoint != nil {
-		if lp := s.Loadpoint(slotLen); lp != nil {
+		if lp := s.Loadpoint(); lp != nil {
 			current = []*LoadpointSpec{lp}
 		}
 	} else {

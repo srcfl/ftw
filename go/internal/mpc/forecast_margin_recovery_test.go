@@ -47,7 +47,7 @@ func TestNativePlannerRecoversValidPointFromImpossibleLoadMargin(t *testing.T) {
 					svc.Defaults.Mode = ModeArbitrage
 					svc.Defaults.CapacityWh = 15000
 					svc.Defaults.MaxChargeW, svc.Defaults.MaxDischargeW = tc.power, tc.power
-					svc.Loadpoint = func(int) *LoadpointSpec {
+					svc.Loadpoint = func() *LoadpointSpec {
 						return &LoadpointSpec{ID: "car", CapacityWh: 86500, InitialSoC: .68,
 							SoCMax: 1, Levels: 101, PluggedIn: true, TargetSoC: .8, TargetSlotIdx: 19,
 							MinChargeW: 4140, MaxChargeW: 11000, AllowedStepsW: []float64{0, 4140, 6900, 10350},

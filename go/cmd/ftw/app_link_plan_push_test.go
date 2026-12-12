@@ -59,7 +59,7 @@ func TestAPlugInReachesAStreamingPhoneAsAPlan(t *testing.T) {
 	mgr := loadpoint.NewManager()
 	mgr.Load([]loadpoint.Config{{ID: "easee", DriverName: "easee", VehicleCapacityWh: 60000, MinChargeW: 4100, MaxChargeW: 11000}})
 	deadline := len(prices)*4 - 1
-	svc.Loadpoints = func(int) []*mpc.LoadpointSpec {
+	svc.Loadpoints = func() []*mpc.LoadpointSpec {
 		var specs []*mpc.LoadpointSpec
 		for _, lp := range mgr.States() {
 			if lp.PluggedIn {

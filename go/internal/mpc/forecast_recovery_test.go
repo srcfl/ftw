@@ -27,7 +27,7 @@ func TestNativePlannerRetainsPricesAndHorizonAfterBadForecast(t *testing.T) {
 			svc.FuseMaxW, svc.BaseLoad, svc.PVForecastSafetyK = 17250, 800, 1
 			svc.Defaults.Mode = ModeArbitrage
 			svc.Defaults.MaxChargeW, svc.Defaults.MaxDischargeW = 0, 0
-			svc.Loadpoint = func(int) *LoadpointSpec {
+			svc.Loadpoint = func() *LoadpointSpec {
 				return &LoadpointSpec{ID: "car", CapacityWh: 10000, InitialSoC: .2, SoCMax: 1, PluggedIn: true,
 					TargetSoC: .8, TargetSlotIdx: 3, Levels: 11, MaxChargeW: 11000, MinChargeW: 4140,
 					AllowedStepsW: []float64{0, 4140, 6900, 11000}, ChargeEfficiency: .9, NoBatteryToEV: true}

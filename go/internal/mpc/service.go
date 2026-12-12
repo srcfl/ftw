@@ -50,17 +50,17 @@ type LoadPredictor func(t time.Time) float64
 const plannerWeatherLookback = time.Hour
 
 // LoadpointProbe returns the EV loadpoint state the DP should extend
-// itself with. Called once per replan with the slot length (minutes)
-// the DP will actually use — so the probe can map any user wall-clock
-// deadline to a correct slot index. Return nil when no loadpoint
-// should be optimized (unplugged, unconfigured, or during initial
-// rollout when operator wants to disable EV-in-DP).
+// itself with. Called once per replan. It gives the departure as a time
+// (LoadpointSpec.TargetAt); the service finds the slot, because only it
+// knows the plan's slots. Return nil when no loadpoint should be optimized
+// (unplugged, unconfigured, or during initial rollout when operator wants
+// to disable EV-in-DP).
 //
 // Wired in main.go against *loadpoint.Manager; kept as a plain
 // closure type to avoid the mpc package importing loadpoint (which
 // would risk a cycle if loadpoint ever needs mpc types).
-type LoadpointProbe func(slotLenMin int) *LoadpointSpec
-type LoadpointsProbe func(slotLenMin int) []*LoadpointSpec
+type LoadpointProbe func() *LoadpointSpec
+type LoadpointsProbe func() []*LoadpointSpec
 
 // BatteryFleetMember describes one configured home battery the MPC may plan
 // against. Service filters this list by live driver health and SoC telemetry
@@ -1998,16 +1998,17 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 	// also populated with the first entry for the emergency Go-DP fallback.
 	var loadpointID string
 	if s.Loadpoints != nil || s.Loadpoint != nil {
-		slotLenMin := 60 // safe fallback — most price sources are hourly
-		if len(slots) > 0 && slots[0].LenMin > 0 {
-			slotLenMin = slots[0].LenMin
-		}
 		if s.Loadpoints != nil {
-			p.Loadpoints = s.Loadpoints(slotLenMin)
+			p.Loadpoints = s.Loadpoints()
 		}
 		if len(p.Loadpoints) == 0 && s.Loadpoint != nil {
-			if spec := s.Loadpoint(slotLenMin); spec != nil {
+			if spec := s.Loadpoint(); spec != nil {
 				p.Loadpoints = []*LoadpointSpec{spec}
+			}
+		}
+		for _, lp := range p.Loadpoints {
+			if lp != nil && !lp.TargetAt.IsZero() {
+				lp.TargetSlotIdx = departureSlot(slots, lp.TargetAt)
 			}
 		}
 	}

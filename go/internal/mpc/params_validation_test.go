@@ -505,26 +505,26 @@ func TestReplanRejectsInvalidPhysicsBeforeSolver(t *testing.T) {
 		{"nan export limit", func(s *Service) { s.FuseMaxW, s.MaxExportW = 11000, math.NaN() }},
 		{"infinite export limit", func(s *Service) { s.FuseMaxW, s.MaxExportW = 11000, math.Inf(1) }},
 		{"invalid plugged loadpoint", func(s *Service) {
-			s.Loadpoints = func(int) []*LoadpointSpec {
+			s.Loadpoints = func() []*LoadpointSpec {
 				return []*LoadpointSpec{{ID: "garage", PluggedIn: true, CapacityWh: 0, Levels: 1}}
 			}
 		}},
 		{"loadpoint initial outside operating bounds", func(s *Service) {
-			s.Loadpoints = func(int) []*LoadpointSpec {
+			s.Loadpoints = func() []*LoadpointSpec {
 				lp := validPlanningLoadpoint()
 				lp.SoCMin, lp.InitialSoC = 0.3, 20
 				return []*LoadpointSpec{lp}
 			}
 		}},
 		{"loadpoint target outside operating bounds", func(s *Service) {
-			s.Loadpoints = func(int) []*LoadpointSpec {
+			s.Loadpoints = func() []*LoadpointSpec {
 				lp := validPlanningLoadpoint()
 				lp.SoCMax, lp.TargetSoC = 0.7, 80
 				return []*LoadpointSpec{lp}
 			}
 		}},
 		{"loadpoint target with negative deadline", func(s *Service) {
-			s.Loadpoints = func(int) []*LoadpointSpec {
+			s.Loadpoints = func() []*LoadpointSpec {
 				lp := validPlanningLoadpoint()
 				lp.TargetSlotIdx = -1
 				return []*LoadpointSpec{lp}

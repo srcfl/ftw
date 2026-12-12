@@ -92,7 +92,7 @@ func runImportPlan(t *testing.T, c importPlanCase) (hours []importPlanHour, prom
 	s.boot()
 	// The planner reads the hour the live limit counts, as main.go wires it.
 	svc.ImportCeiling = func() mpc.ImportCeiling { return PlanningImportCeiling(s.state) }
-	svc.Loadpoint = func(int) *mpc.LoadpointSpec {
+	svc.Loadpoint = func() *mpc.LoadpointSpec {
 		first := s.p.Now.Truncate(15 * time.Minute)
 		return &mpc.LoadpointSpec{ID: s.lp.ID, CapacityWh: carWh, InitialSoC: (.8*carWh - needWh + .9*s.p.EVSE.SessionWh) / carWh, SoCMax: 1,
 			Levels: 21, PluggedIn: true, TargetSoC: .8, TargetSlotIdx: int(c.deadline.Sub(first)/(15*time.Minute)) - 1,
