@@ -86,8 +86,8 @@ type nearbyBox struct {
 }
 
 // errNearbyNoCloud is a box that cannot reach FTW Cloud, which a phone pairs
-// through.
-var errNearbyNoCloud = errors.New("FTW Cloud is not reachable from this box")
+// through; the phone is told so in its own word.
+var errNearbyNoCloud = nearby.ErrNoCloud
 
 // nearbyName names a box by the six characters the app names it by once
 // paired: the start of its key's digest.

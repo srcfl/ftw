@@ -100,6 +100,9 @@ const (
 	ReasonFailed = "failed"
 	// ReasonDenied: the asker did not prove it is an owner's phone.
 	ReasonDenied = "denied"
+	// ReasonOffline: the box cannot reach FTW Cloud, which a phone pairs
+	// through.
+	ReasonOffline = "offline"
 )
 
 // StateNew is Info.State while the box has no owner. Only a new box pairs

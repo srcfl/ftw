@@ -57,6 +57,10 @@ func (e *JoinError) Error() string {
 
 func (e *JoinError) Unwrap() error { return e.Err }
 
+// ErrNoCloud is a box that cannot reach FTW Cloud, which a phone pairs
+// through: PairingLink says so with it.
+var ErrNoCloud = errors.New("FTW Cloud is not reachable from this box")
+
 // ErrOwned is a write a box with an owner does not take.
 var ErrOwned = errors.New("nearby: the box has an owner")
 
@@ -190,6 +194,9 @@ func (d *Desk) Ask(ctx context.Context, request []byte) []byte {
 	link, err := d.box.PairingLink(ctx)
 	if err != nil {
 		d.log.Warn("nearby: no pairing link for the phone beside the box", "err", err)
+		if errors.Is(err, ErrNoCloud) {
+			return Refusal(ReasonOffline)
+		}
 		return Refusal(ReasonFailed)
 	}
 	// The owner may have arrived while the link was made.

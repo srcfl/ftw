@@ -212,6 +212,16 @@ func TestAnAskNobodyCouldOpenMakesNoLink(t *testing.T) {
 	}
 }
 
+func TestABoxThatCannotReachFTWCloudSaysOffline(t *testing.T) {
+	box := newFakeBox(t, "FTW-A1B2C3")
+	box.err = fmt.Errorf("waited: %w", ErrNoCloud)
+	phone, request := ask(t)
+	reply := NewDesk(box, quiet()).Ask(context.Background(), request)
+	if _, why, _ := open(phone, reply); why != ReasonOffline {
+		t.Fatalf("refusal %q", why)
+	}
+}
+
 func TestABoxThatCannotMakeALinkSaysFailed(t *testing.T) {
 	box := newFakeBox(t, "FTW-A1B2C3")
 	box.err = errors.New("FTW Cloud did not answer")
