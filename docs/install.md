@@ -114,8 +114,9 @@ your devices and the app keep finding it.
 
 ## Next
 
-- **Phone:** get [FTW Energy for iPhone](https://apps.apple.com/app/ftw-energy/id6822024949)
-  and [pair it with your box](pairing.md). Android is coming. The
+- **Phone:** get FTW Energy for [iPhone](https://apps.apple.com/app/ftw-energy/id6822024949) or
+  [Android](https://play.google.com/store/apps/details?id=energy.ftw.app) and
+  [pair it with your box](pairing.md). The
   [webapp](https://app.ftw.energy) works in any browser.
 - **AI assistant:** [connect Claude, ChatGPT or another assistant](https://ftw.energy/#ai).
 - **Home Assistant entities:** FTW publishes its values over
