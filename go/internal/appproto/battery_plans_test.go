@@ -15,7 +15,11 @@ type testBatteryPlans struct {
 	goal    *mpc.BatteryGoal
 	reserve mpc.BackupReserve
 	err     error
+	// noPlanner is a box that plans nothing.
+	noPlanner bool
 }
+
+func (p *testBatteryPlans) HasPlanner() bool { return !p.noPlanner }
 
 func (p *testBatteryPlans) ApplyBatteryGoal(g *mpc.BatteryGoal) error {
 	p.calls++
@@ -68,6 +72,19 @@ func TestBatteryCommands(t *testing.T) {
 				t.Fatal(mem.reserve)
 			}
 		})
+	}
+}
+
+// A box without a planner keeps no goal and no reserve: the agent hears it
+// at once, and no owner is asked.
+func TestAgentAsksForNoBatteryPlanWithoutAPlanner(t *testing.T) {
+	r := newAgentRig(t)
+	row, _ := r.grant(apiauth.RoleAgent, []string{protocol.ScopeGoalsRequest}, []string{OpBatteryReserveSet}, protocol.Caps{PerMin: 6}, time.Hour, protocol.Principal{})
+	h, rec := r.agentSession(row)
+	h.cfg.BatteryPlans = &testBatteryPlans{noPlanner: true}
+	deliver(t, h, protocol.MsgAgentRequest, ptrU32(1), protocol.AgentRequest{Op: OpBatteryReserveSet, Args: map[string]any{"kind": "hours", "value": 4.0}})
+	if got := errCode(t, rec); got != ErrUnavailable {
+		t.Errorf("without a planner: %s", got)
 	}
 }
 

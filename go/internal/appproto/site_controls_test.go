@@ -197,6 +197,24 @@ func TestAnAgentHoldsTheBatteryWithinItsCaps(t *testing.T) {
 	if res := result(t, rec); res.State != CmdApplied || r.site.battery != nil {
 		t.Errorf("stopping its own: %+v", res)
 	}
+
+	// A spent minute holds back the next command, never a stop.
+	r.clock.uptimeMs += holdGapMs
+	deliver(t, h, MsgCmd, nil, cmdFor("again", OpBatteryHold, map[string]any{"direction": "idle", "hold_s": 600}, 7))
+	for ok := true; ok; {
+		ok, _ = h.cfg.Agents.allowCmd(row.ID, row.Caps.PerMin, r.clock.UptimeMs())
+	}
+	rec.reset()
+	deliver(t, h, MsgCmd, nil, cmdFor("spent", OpPVHold, map[string]any{"limit_w": 0, "hold_s": 600}, 7))
+	if got := resultCode(t, rec); got != protocol.ErrRateLimited {
+		t.Errorf("a command past the minute: %s", got)
+	}
+	rec.reset()
+	deliver(t, h, MsgCmd, nil, cmdFor("stop now", OpBatteryHold, map[string]any{"clear": true}, 7))
+	if res := result(t, rec); res.State != CmdApplied || r.site.battery != nil {
+		t.Errorf("a stop past the minute: %+v %+v", res, res.Error)
+	}
+
 	rec.reset()
 	deliver(t, h, MsgCmd, nil, cmdFor("stop2", OpBatteryHold, map[string]any{"clear": true}, 7))
 	if got := resultCode(t, rec); got != protocol.ErrNotFound {

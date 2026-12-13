@@ -578,6 +578,9 @@ func TestADurableChangeWaitsForTheOwner(t *testing.T) {
 	if len(mine.Agents) != 1 || mine.Agents[0].ID != row.ID || len(mine.Requests) != 1 || mine.Requests[0].State != protocol.RequestApproved {
 		t.Errorf("the agent's own list: %+v", mine)
 	}
+	if res := mine.Requests[0].Result; res == nil || res.State != CmdApplied {
+		t.Errorf("the request does not say the box made the change: %+v", res)
+	}
 	if mine.LongestMs != nil {
 		t.Errorf("an agent was told the box's limits: %v", mine.LongestMs)
 	}

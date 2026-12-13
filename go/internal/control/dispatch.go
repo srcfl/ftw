@@ -413,6 +413,9 @@ type State struct {
 	EVChargingW       float64
 	ManualEVChargingW float64
 	liveEVChargingW   float64
+	// holdLeftover is a battery still at the power a manual hold left it at.
+	// Peak shaving steers nothing under its limit, so it would keep it there.
+	holdLeftover bool
 
 	// EVSurplusOnlyReserveW is PV headroom kept for surplus-only EVs.
 	// Once those EVs are drawing it, the battery may take the rest.
@@ -1489,6 +1492,7 @@ func ComputeDispatch(
 		}
 	}
 	if manualHoldActive {
+		state.holdLeftover = true
 		// Reset PI + slot accumulators so reverting to a planner mode
 		// after the hold expires doesn't read stale state — same reset
 		// that the ModePlannerSelf branch performs below.
@@ -2118,6 +2122,10 @@ func ComputeDispatch(
 				errW = gridW - state.PeakLimitW
 			} else if gridW < 0 {
 				errW = gridW // exporting → charge with surplus
+			} else if state.holdLeftover {
+				// Nothing to do here, yet the battery still runs at the
+				// power a hold left it at: back to rest.
+				errW = currentTotal
 			} else if chargeGridW > 0 && currentTotal > 0 && state.EVChargingW > evActiveThresholdW {
 				// The car before battery charge: the site imports while
 				// the car and the battery both charge. Take the charge
@@ -2126,6 +2134,12 @@ func ComputeDispatch(
 				errW = math.Min(chargeGridW, currentTotal)
 			} else {
 				errW = 0
+			}
+			// What the battery does is this mode's own once it is at rest,
+			// shaves the peak or takes the surplus.
+			if math.Abs(currentTotal) < state.GridToleranceW ||
+				(gridW > state.PeakLimitW && currentTotal < 0) || (gridW < 0 && currentTotal > 0) {
+				state.holdLeftover = false
 			}
 		default:
 			errW = biasedGridW - activeGridTargetW

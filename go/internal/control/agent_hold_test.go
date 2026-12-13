@@ -166,3 +166,41 @@ func TestALoweringHoldStaysWhenNothingIsMade(t *testing.T) {
 		t.Errorf("after the hold: %+v, want a release", got)
 	}
 }
+
+// Peak shaving steers nothing while the import is under its limit. A hold
+// that ended still leaves the battery at rest, not at the hold's power.
+func TestAHoldThatEndedLeavesTheBatteryAtRestInPeakShaving(t *testing.T) {
+	for name, c := range map[string]struct {
+		holdW, houseW, want float64
+	}{
+		"it charged":                         {2500, 500, 0},
+		"it discharged":                      {-2500, 3000, 0},
+		"the peak still needs some of it":    {-2500, 6000, -1000},
+		"the surplus still covers all of it": {2500, -4000, 4000},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := NewState(0, 50, "ferroamp")
+			st.Mode, st.PeakLimitW, st.SlewRateW = ModePeakShaving, 5000, 100_000
+			st.MinDispatchIntervalS = 0
+			batteryW := 0.0
+			tick := func() {
+				store := seedStore(c.houseW+batteryW, []bat{{"ferroamp", batteryW, 0.5}})
+				for _, target := range ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15_200}), 100_000) {
+					batteryW = target.TargetW
+				}
+			}
+			st.SetBatteryManualHold(BatteryManualHold{PowerW: c.holdW, SetBy: "agent:a", ExpiresAt: time.Now().Add(time.Minute)})
+			tick()
+			if math.Abs(batteryW-c.holdW) > 1 {
+				t.Fatalf("the hold gave %.0f W", batteryW)
+			}
+			st.ClearBatteryManualHold()
+			for range 60 {
+				tick()
+			}
+			if math.Abs(batteryW-c.want) > 100 {
+				t.Errorf("the battery stayed at %.0f W, want about %.0f", batteryW, c.want)
+			}
+		})
+	}
+}

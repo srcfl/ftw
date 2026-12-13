@@ -409,6 +409,8 @@
     if (arg.name === "by_ms" && Number.isInteger(v) && v > 0 && v < 1e13) return dateText(v);
     if (arg.kind === "ratio") return Math.round(v * 100) + " %";
     if (arg.name === "import_ceiling_w" && v === 0) return "off";
+    // Site convention: plus is power from the grid.
+    if (arg.name === "grid_target_w" && v !== 0) return argValue(Math.abs(v), { unit: "W" }) + (v < 0 ? " to the grid" : " from the grid");
     if (arg.unit === "W") return Math.abs(v) < 1000 ? Math.round(v) + " W" : kwExact(v) + " kW";
     if (arg.unit === "s") return v >= 7200 ? Math.round(v / 360) / 10 + " h" : Math.round(v / 60) + " min";
     // The box's convention: a time of day is minutes after midnight, in an

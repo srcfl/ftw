@@ -354,6 +354,9 @@ type Request struct {
 	// value: a car by its name, a battery by its driver's. Owners only;
 	// nothing an agent reads carries it, and the approval does not sign it.
 	Names map[string]string `cbor:"names,omitempty" json:"names,omitempty"`
+	// Result is the command's outcome once an owner approved and the box ran
+	// it: approved is the owner's answer, not the box's.
+	Result *CmdResult `cbor:"result,omitempty" json:"result,omitempty"`
 }
 
 // ApprovalKeyInfo is one owner phone's registered approval key.

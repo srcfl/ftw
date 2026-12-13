@@ -405,7 +405,9 @@ describe("a request waiting for the owner", () => {
 
   it("shows limits to the watt, and one that is off as off", () => {
     const rows = (args) => P.requestArgs({ op: "site.limits.set", args }, registry).map((r) => r.value);
-    assert.deepEqual(rows({ import_ceiling_w: 6250, peak_limit_w: 4000, grid_target_w: -50 }), ["6.25 kW", "4 kW", "-50 W"]);
+    assert.deepEqual(rows({ import_ceiling_w: 6250, peak_limit_w: 4000, grid_target_w: -50 }), ["6.25 kW", "4 kW", "50 W to the grid"]);
+    assert.deepEqual(rows({ grid_target_w: 200 }), ["200 W from the grid"]);
+    assert.deepEqual(rows({ grid_target_w: 0 }), ["0 W"]);
     assert.deepEqual(rows({ import_ceiling_w: 0, peak_limit_w: 0 }), ["off", "0 W"]);
   });
 

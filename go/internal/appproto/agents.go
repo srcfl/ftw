@@ -373,7 +373,15 @@ func (h *Handler) cmdCaller(cmd Cmd, by string) (apiauth.Caller, Cmd, *ErrorBody
 	if refusal != nil {
 		return caller, cmd, refusal, ""
 	}
-	if ok, wait := h.cfg.Agents.allowCmd(h.selfID(), grant.Agent.Caps.PerMin, h.cfg.Clock.UptimeMs()); !ok {
+	allowed, wait := false, int64(0)
+	if h.stopsHold(cmd.Op, args) {
+		// "Stop" must get through when the minute is spent, so it counts as
+		// a read.
+		allowed, wait = h.cfg.Agents.allowRead(h.selfID(), h.cfg.Clock.UptimeMs())
+	} else {
+		allowed, wait = h.cfg.Agents.allowCmd(h.selfID(), grant.Agent.Caps.PerMin, h.cfg.Clock.UptimeMs())
+	}
+	if !allowed {
 		return caller, cmd, &ErrorBody{Code: protocol.ErrRateLimited, Retryable: true, RetryAfterMs: &wait}, ""
 	}
 	if len(cmd.Expect.Guards) > 0 && !caller.Scopes.Has(ScopeLiveRead) {
@@ -635,6 +643,12 @@ func (h *Handler) onAgentList(env Envelope) error {
 			}
 		}
 		out.Requests = h.cfg.Agents.list(h.selfID(), now, h.liveAgents())
+		for i, req := range out.Requests {
+			if req.Result != nil {
+				res := h.forAgentResult(*req.Result)
+				out.Requests[i].Result = &res
+			}
+		}
 		return h.agentOK(env.ID, out)
 	}
 	caller, enrolled := h.liveCaller()
@@ -710,6 +724,9 @@ func (h *Handler) runRequest(ctx context.Context, req protocol.Request) error {
 	d := protocol.AgentDecided{ReqID: req.ReqID, State: protocol.RequestApproved, CmdID: cmdID}
 	if rec, ok := h.cfg.Commands.lookup(h.cmdRoot(), cmdID); ok {
 		d.Result = rec.result
+	}
+	if d.Result != nil {
+		h.cfg.Agents.ran(req.ReqID, *d.Result)
 	}
 	h.cfg.Agents.tell(req.Agent, d)
 	return err

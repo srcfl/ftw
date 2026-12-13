@@ -86,6 +86,9 @@ const (
 	// which an agent never touches.
 	ReasonHold  = "hold"
 	ReasonBoost = "boost"
+	// ReasonSiteSafety is a site meter with no fresh reading: the box steers
+	// nothing then. A battery boost stops with the same word.
+	ReasonSiteSafety = string(loadpoint.BatteryBoostStoppedSiteSafety)
 )
 
 // controlError is err from SiteControls as this wire carries it. The log
@@ -472,6 +475,13 @@ func (h *Handler) agentHold(cmd Cmd) (agentHold, bool) {
 		return agentHold{}, false
 	}
 	return out, true
+}
+
+// stopsHold reports whether a command ends a hold rather than sets one.
+func (h *Handler) stopsHold(op string, args map[string]any) bool {
+	hold, ok := h.agentHold(Cmd{Op: op, Args: args})
+	stop, _ := args[hold.stop].(bool)
+	return ok && stop
 }
 
 // EndAgentHolds ends every hold and battery boost an agent set, by its

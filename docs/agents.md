@@ -218,6 +218,7 @@ it has no end yet.
   | | `calibrating`, `not_ready`, `self_test` | The battery calibrates, gives no reading or is being tested |
   | | `observe_only`, `no_controls`, `not_running` | The driver may only read, declares no control or is not running |
   | | `off_grid`, `control_blocked` | Core holds the device back |
+  | | `site_safety_block` | The site meter gives no fresh reading, so the box steers nothing |
   | | `not_saved`, `failed` | The box could not save or send it |
 
   A boost also answers with the stop reasons of its own lease, such as
@@ -240,7 +241,9 @@ it has no end yet.
   `{cap, max}`. The box never clips an argument; it refuses, so the agent
   knows what happened.
 - A command past `perMin` gets `E_RATE_LIMITED`, with `retryAfterMs` in the
-  error body. The minute is the agent's across all its sessions.
+  error body. The minute is the agent's across all its sessions. Ending a
+  hold counts as a read instead, so "stop" gets through when the minute is
+  spent.
 - Reads are limited to 60 a minute per agent, by the box, whatever the caps
   say.
 
@@ -405,9 +408,12 @@ result}`. `result` is the command's `cmd.result` body when the request ran.
 
 ### Request
 
-`{reqId, agent, op, args, why, atMs, expiresAtMs, state, names}`. `state` is
-`pending`, `approved`, `declined` or `expired`. `reqId` is 16 random bytes in
-base64url. `names`, to an owner only, maps an argument's key to what the box
+`{reqId, agent, op, args, why, atMs, expiresAtMs, state, names, result}`.
+`state` is `pending`, `approved`, `declined` or `expired`. `reqId` is 16
+random bytes in base64url. `approved` is the owner's answer, not the box's:
+`result` is the command's `cmd.result` body once the box ran it, without the
+car or charger, and its `state` says `applied`, `unconfirmed` or `rejected`
+with the error. `names`, to an owner only, maps an argument's key to what the box
 calls its value now: a car's, charger's or device's name, a control's label,
 or a value with its unit. It is for reading; the signature covers `args`.
 

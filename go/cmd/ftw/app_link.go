@@ -1347,6 +1347,12 @@ func appEnrollForAPI(enroll *appenroll.Identity, uplink *appuplink.Uplink, st *s
 	return &appLinkAPI{enroll: enroll, uplink: uplink, st: st, agents: agents}
 }
 
+// HasPlanner is false while the box still starts.
+func (l *lateAPI) HasPlanner() bool {
+	srv := l.srv.Load()
+	return srv != nil && srv.HasPlanner()
+}
+
 func (l *lateAPI) ApplyBatteryGoal(g *mpc.BatteryGoal) error {
 	srv := l.srv.Load()
 	if srv == nil {

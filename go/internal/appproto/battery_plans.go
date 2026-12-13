@@ -11,6 +11,9 @@ import (
 type BatteryPlans interface {
 	ApplyBatteryGoal(*mpc.BatteryGoal) error
 	ApplyBackupReserve(mpc.BackupReserve) error
+	// HasPlanner says whether the box plans at all: without a planner no
+	// owner is asked for a goal the box cannot keep.
+	HasPlanner() bool
 }
 
 func batteryUnavailable(op string) *ErrorBody {
@@ -21,7 +24,7 @@ func batteryUnavailable(op string) *ErrorBody {
 // arrive after a goal expired. Never infer cancellation from missing input.
 func (h *Handler) batteryPlanArgs(op string, args map[string]any) (func() error, *ErrorBody) {
 	plans := h.cfg.BatteryPlans
-	if plans == nil {
+	if plans == nil || !plans.HasPlanner() {
 		return nil, batteryUnavailable(op)
 	}
 	if op == OpBatteryReserveSet {

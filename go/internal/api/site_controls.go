@@ -162,6 +162,15 @@ func (s *Server) HoldBattery(h control.BatteryManualHold, now time.Time) error {
 	}
 	agent := apiauth.AgentSubject(h.SetBy)
 	if agent {
+		// The control loop ends a hold while it may not steer, so a hold
+		// taken now would be gone at the next tick.
+		if s.deps.SiteDispatchBlocked != nil {
+			if why := s.deps.SiteDispatchBlocked(); why == "off_grid" {
+				return notReady(http.StatusConflict, why, "the home runs off the grid")
+			} else if why != "" {
+				return notReady(http.StatusConflict, appproto.ReasonSiteSafety, "FTW may not steer now: "+why)
+			}
+		}
 		if s.selfTuneActive() {
 			return notReady(http.StatusConflict, "self_test", "a battery self-test is running")
 		}

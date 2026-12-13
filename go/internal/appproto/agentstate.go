@@ -213,6 +213,18 @@ func (s *AgentState) decide(reqID, state string, nowMs int64) bool {
 	return true
 }
 
+// ran keeps how an approved request's command ended, for whoever reads the
+// list later. The car and the charger a result may carry are not kept: they
+// are read where they live.
+func (s *AgentState) ran(reqID string, res CmdResult) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if r := s.requests[reqID]; r != nil {
+		res.Car, res.Charger = nil, nil
+		r.Result = &res
+	}
+}
+
 // Forget forgets an agent that is gone: its requests and its minute.
 func (s *AgentState) Forget(agent string) {
 	s.mu.Lock()

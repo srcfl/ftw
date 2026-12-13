@@ -113,9 +113,22 @@ func TestAHoldOnOneBatteryIsBoundToItsHardware(t *testing.T) {
 
 // An assistant's hold waits for a self-test and leaves an owner's boost.
 func TestAnAgentsHoldWaitsForTheBatterysOtherWork(t *testing.T) {
-	srv, _ := siteServer(t)
+	srv, ctrl := siteServer(t)
 	now := time.Now()
 	hold := control.BatteryManualHold{PowerW: 1000, SetBy: "agent:a", ExpiresAt: now.Add(time.Minute)}
+
+	blocked := ""
+	srv.deps.SiteDispatchBlocked = func() string { return blocked }
+	for why, want := range map[string]string{"site_meter_stale": appproto.ReasonSiteSafety, "off_grid": "off_grid"} {
+		blocked = why
+		if r := refusal(srv.HoldBattery(hold, now)); r.Code != protocol.ErrUnavailable || r.Reason != want {
+			t.Errorf("while the box steers nothing (%s): %+v", why, r)
+		}
+		if _, held := ctrl.GetBatteryManualHold(now); held {
+			t.Fatalf("a hold the next tick ends was taken (%s)", why)
+		}
+	}
+	blocked = ""
 
 	mgr := loadpoint.NewManager()
 	mgr.Load([]loadpoint.Config{{ID: "garage", DriverName: "charger", PluginSoC: 0.4, MinChargeW: 1380, MaxChargeW: 11_000}})
