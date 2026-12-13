@@ -505,7 +505,13 @@
     });
   }
 
+  // A charger that balances its own load starts where its lowest current fits.
+  function balances(f) {
+    return f.own_load_balancing === true && f.start_w > 0;
+  }
+
   function fixedWait(f, watts) {
+    if (balances(f)) return 'FTW starts it when ' + f.start_w + ' W fits under the main fuse, or the whole step while a peak import limit is set. The charger then sets its own current.';
     return f.site_max_w && watts === f.site_max_w
       ? 'This needs the full site limit on the charging phases. Other loads may keep the charger waiting.'
       : 'FTW waits until there is room on each charging phase.';
@@ -519,10 +525,13 @@
     var ready = lp.phase_mode === f.phases + 'p' && lp.min_charge_w === lp.max_charge_w &&
       lp.max_charge_w >= f.required_w && steps.includes(lp.max_charge_w) &&
       steps.every(function (w) { return !w || w === lp.max_charge_w; });
-    var note = 'Start and stop only. The charger needs ' + f.amps + ' A per phase on ' +
-      f.phases + (f.phases === 1 ? ' phase' : ' phases') + '. ';
+    var note = balances(f)
+      ? 'Start and stop only. The charger balances its own load, up to ' + f.amps + ' A per phase on ' +
+        f.phases + (f.phases === 1 ? ' phase' : ' phases') + '. '
+      : 'Start and stop only. The charger needs ' + f.amps + ' A per phase on ' +
+        f.phases + (f.phases === 1 ? ' phase' : ' phases') + '. ';
     if (ready && (!f.site_max_w || lp.min_charge_w <= f.site_max_w)) {
-      return '<p>' + note + 'FTW reserves ' + lp.max_charge_w + ' W. ' + fixedWait(f, lp.max_charge_w) + '</p>';
+      return '<p>' + note + (balances(f) ? 'The plan counts on ' : 'FTW reserves ') + lp.max_charge_w + ' W. ' + fixedWait(f, lp.max_charge_w) + '</p>';
     }
     if (f.setup_problem) return '<p role="alert">' + escHtml(f.setup_problem) + '</p>';
     var issue = f.site_max_w && lp.max_charge_w > f.site_max_w

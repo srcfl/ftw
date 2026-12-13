@@ -224,7 +224,7 @@ func ManualStatusFrom(h ManualHold, held bool, st State, ch ChargerReading, now 
 	if !ch.NoPowerSince.IsZero() {
 		zeroFor = ch.NoPowerAt.Sub(ch.NoPowerSince)
 	}
-	balancerWait := ch.BalancerA != nil && *ch.BalancerA+0.5 < m.CommandedA && zeroFor < LoadBalancerRaiseWait
+	balancerWait := (st.OwnBalancing || ch.BalancerA != nil && *ch.BalancerA+0.5 < m.CommandedA) && zeroFor < LoadBalancerRaiseWait
 	switch {
 	case ch.Unavailable || st.PowerUnavailable:
 		m.State = ManualUnavailable

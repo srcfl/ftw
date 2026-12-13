@@ -1046,7 +1046,8 @@
       var value = cfg[field.key];
       if (field.type === 'checkbox') {
         html += '<label><input type="checkbox" data-checkbox-path="' + path + '"' +
-          (value === true ? ' checked' : '') + '> ' + label + '</label>';
+          (value === true ? ' checked' : '') + '> ' + label + '</label>' +
+          (field.note ? '<p class="connection-hint">' + escHtml(field.note) + '</p>' : '');
         return;
       }
       if (field.type === 'password' && value) label += ' <span class="creds-badge creds-saved">✓ Set — not shown here</span>';

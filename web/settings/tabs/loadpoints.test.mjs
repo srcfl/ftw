@@ -467,6 +467,11 @@ describe('start/stop charger settings', () => {
     assert.match(render(fixed, { ...lp, min_charge_w: 11040, max_charge_w: 11040, allowed_steps_w: [0, 11040] }), /reserves 11040 W/);
     assert.doesNotMatch(render({ ...fixed, setup_problem: 'Too large' }), /Review 11520/);
     assert.match(render({ ...fixed, problem: 'Check the current' }), /Check the current/);
+    const own = render({ ...fixed, own_load_balancing: true, start_w: 4140 },
+      { ...lp, min_charge_w: 11040, max_charge_w: 11040, allowed_steps_w: [0, 11040] });
+    assert.match(own, /balances its own load, up to 16 A per phase on 3 phases/);
+    assert.match(own, /plan counts on 11040 W\. FTW starts it when 4140 W fits under the main fuse, or the whole step while a peak import limit is set/);
+    assert.doesNotMatch(own, /FTW reserves/);
   });
 });
 

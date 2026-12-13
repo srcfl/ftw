@@ -39,6 +39,7 @@ type ControlFeedback struct {
 	// Internal steps of the verdict; the API exposes their result above.
 	State              string `json:"-"`
 	pilotStale         bool
+	ownBalancing       bool     // a start/stop charger that sets its own current
 	VerificationTier   *int     `json:"-"`
 	VerificationLost   bool     `json:"-"`
 	Escalated          bool     `json:"-"` // not following long enough to be an alarm
@@ -296,7 +297,7 @@ func (s *Server) controlFeedback(now time.Time) []ControlFeedback {
 				f.RequestedW = watts(hold.PowerW)
 			}
 			if lp, ok := lps[rd.Driver]; ok && kind == telemetry.DerEV {
-				f.Mode = "plan"
+				f.Mode, f.ownBalancing = "plan", lp.OwnBalancing
 				if lp.SurplusOnly {
 					f.Mode = "solar"
 				}
@@ -473,7 +474,7 @@ func setControlStatus(f *ControlFeedback) {
 	case "device_standby":
 		status, severity = "not_following", "warning"
 	case "power_observed", "solar_below_ceiling", "idle", "plan", "manual_hold", "pv_surplus",
-		"vehicle_complete", "vehicle_limit_completion", "vehicle_not_requesting":
+		"vehicle_complete", "vehicle_limit_completion", "vehicle_not_requesting", "own_load_balancing":
 		status = "following"
 	case "battery_full", "battery_nearly_full", "battery_nearly_empty", "core_limit",
 		"fuse_limit", "fuse_cooldown", "charger_limit", "load_balancer_limit", "charger_pilot_limit", "one_phase":
@@ -482,7 +483,7 @@ func setControlStatus(f *ControlFeedback) {
 		status = "limited"
 	case "device_limit", "offered_current_lower", "below_phase_minimum":
 		status, severity = "limited", "warning"
-	case "load_balancer_wait":
+	case "load_balancer_wait", "own_load_balancing_wait":
 		status = "waiting"
 	case "setpoint_changed", "power_below_target", "power_above_target", "power_wrong_direction",
 		"no_power_response", "power_while_idle":
@@ -642,6 +643,15 @@ func classifyControlFeedback(f *ControlFeedback, cmd telemetry.CommandEvidence, 
 		set("waiting", "load_balancer_wait", "info")
 		return
 	}
+	// A start/stop charger that balances its own load gives nothing while the
+	// house leaves it less than 6 A, and starts by itself when it can.
+	if f.ownBalancing && commanded && cmd.Result == "accepted" &&
+		f.SentW != nil && *f.SentW > 100 && f.ActualW != nil && math.Abs(*f.ActualW) < 100 &&
+		(f.OfferedA == nil || *f.OfferedA >= loadpoint.MinStartCurrentA) &&
+		!cmd.NoPowerSince.IsZero() && cmd.NoPowerAt.Sub(cmd.NoPowerSince) < loadpoint.LoadBalancerRaiseWait {
+		set("waiting", "own_load_balancing_wait", "info")
+		return
+	}
 	// A positive clamp explains the lower offer, not prolonged zero delivery.
 	// Keep known safety pauses and unconfirmed/stale commands authoritative.
 	evMismatchObserved := !cmd.PowerMismatchSince.IsZero() && cmd.LastObservation.Sub(cmd.PowerMismatchSince) >= evMismatchWait
@@ -683,8 +693,16 @@ func classifyControlFeedback(f *ControlFeedback, cmd telemetry.CommandEvidence, 
 		set("warning", "setpoint_changed", "warning")
 		return
 	}
-	if f.Kind == "ev" && f.SentW != nil && f.RequestedA != nil && f.OfferedA != nil && *f.SentW > 100 && *f.OfferedA+0.5 < *f.RequestedA && settled {
+	if f.Kind == "ev" && f.SentW != nil && f.RequestedA != nil && f.OfferedA != nil && *f.SentW > 100 && *f.OfferedA+0.5 < *f.RequestedA && settled &&
+		(!f.ownBalancing || *f.OfferedA < loadpoint.MinStartCurrentA) {
 		set("limited", "offered_current_lower", "warning")
+		return
+	}
+	// The order to a charger that balances its own load means run: it sets
+	// its own current, up to that order. Less is what it should do.
+	if f.ownBalancing && cmd.Result == "accepted" && f.SentW != nil && *f.SentW > 100 && f.ActualW != nil &&
+		*f.ActualW >= 100 && *f.ActualW < *f.SentW-telemetry.ControlToleranceW(*f.SentW) && f.ObservedAtMs >= cmd.Since.UnixMilli() {
+		set("following", "own_load_balancing", "info")
 		return
 	}
 	// The charger holds the order but its driver reports that it lets the car
@@ -878,6 +896,9 @@ func (s *Server) loadpointsWithFeedback(states []loadpoint.State) []loadpointFee
 	for _, st := range states {
 		view := loadpointFeedbackView{State: st, ControlFeedback: byDriver[st.DriverName]}
 		if f, ok := fixed[st.DriverName]; ok {
+			// The power Core starts it on now: none of its own while an
+			// import limit is set or the saved step needs review.
+			f.StartW = st.FuseStartW
 			view.FixedCharge = &f
 		}
 		for _, lp := range saved {

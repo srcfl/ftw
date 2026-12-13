@@ -993,7 +993,7 @@ func main() {
 	defer closeControlWrites(modelWrites, "battery models")
 	lpMgr.SetSessionStore(evWrites)
 	if len(cfg.Loadpoints) > 0 {
-		lpMgr.Load(buildLoadpointConfigs(cfg.Loadpoints))
+		lpMgr.Load(buildLoadpointConfigs(cfg.Loadpoints, cfg.FixedChargers()))
 		slog.Info("loadpoints configured", "count", len(cfg.Loadpoints))
 	}
 	// Persist operator schedules in the existing state.config k/v.
@@ -1384,7 +1384,7 @@ func main() {
 		// retune them without restarting. Manager preserves
 		// observed state across reloads (plug status, session
 		// anchor, current SoC estimate) — see loadpoint.Manager.Load.
-		lpMgr.Load(buildLoadpointConfigs(newCfg.Loadpoints))
+		lpMgr.Load(buildLoadpointConfigs(newCfg.Loadpoints, newCfg.FixedChargers()))
 		hydrateLoadpointSurplusOnly()
 		carsRT.SetVehicleDrivers(configuredVehicleDrivers(newCfg.Drivers))
 		carsRT.Reload(carProfiles(newCfg.Vehicles), loadpointSettingsChanges(oldCfg, newCfg)...)
@@ -2207,6 +2207,11 @@ func main() {
 			defer ctrlMu.Unlock()
 			// The cap is measured for the phases this tick's commands name.
 			return control.EVFuseBudget(tel, ctrl, lpMgr.States(), lpController.FuseConfigs(), ctrl.SiteFuseAmps*ctrl.SiteFuseVoltage*float64(ctrl.SiteFusePhases))
+		})
+		lpController.SetImportLimited(func() bool {
+			ctrlMu.Lock()
+			defer ctrlMu.Unlock()
+			return ctrl.PeakImportCeilingW > 0
 		})
 		lpController.SetFusePhaseRoomA(func() (float64, bool) {
 			ctrlMu.Lock()
@@ -3471,6 +3476,7 @@ func main() {
 					if _, ok := lpController.GetManualHold(st.ID, now); ok {
 						st.ManualActive = true
 					}
+					st.BatteryBoosted = lpController.HasActiveBatteryBoost([]loadpoint.State{*st}, now)
 					if !st.PluggedIn || !st.SurplusOnly {
 						continue
 					}
@@ -4132,10 +4138,16 @@ func activeBatteryBoostTotals(controller *loadpoint.Controller, states []loadpoi
 
 // buildLoadpointConfigs adapts YAML-facing config.Loadpoint entries
 // into the internal loadpoint.Config shape. Shared between initial
-// boot and config saves so the two paths cannot drift.
-func buildLoadpointConfigs(src []config.Loadpoint) []loadpoint.Config {
+// boot and config saves so the two paths cannot drift. fixed is the drivers
+// that only start and stop (config.FixedChargers).
+func buildLoadpointConfigs(src []config.Loadpoint, fixed map[string]config.FixedCharger) []loadpoint.Config {
 	out := make([]loadpoint.Config, 0, len(src))
 	for _, lp := range src {
+		var ownBalancing bool
+		var fuseStartW float64
+		if f, ok := fixed[lp.DriverName]; ok {
+			ownBalancing, fuseStartW = f.OwnBalancing, f.FuseStartW(lp)
+		}
 		out = append(out, loadpoint.Config{
 			ID:                lp.ID,
 			DriverName:        lp.DriverName,
@@ -4149,6 +4161,8 @@ func buildLoadpointConfigs(src []config.Loadpoint) []loadpoint.Config {
 			MinPhaseHoldS:     lp.MinPhaseHoldS,
 			SurplusOnly:       lp.SurplusOnly,
 			Car:               lp.Car,
+			OwnBalancing:      ownBalancing,
+			FuseStartW:        fuseStartW,
 		})
 	}
 	return out

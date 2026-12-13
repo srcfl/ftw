@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -116,5 +117,72 @@ func TestFixedStepAddRemoveAndReadd(t *testing.T) {
 			t.Fatalf("after add: %v %v %v", err, c.LoadpointWarnings, c.FixedChargers())
 		}
 		c.Loadpoints = nil
+	}
+}
+
+// A charger that balances its own load starts on 6 A per phase, may be rated
+// over the main fuse, and keeps its whole step for the plan.
+func TestOwnBalancingChargerProfile(t *testing.T) {
+	ha, zappi := "home_assistant_charger.lua", "myenergi_zappi.lua"
+	for _, tc := range []struct {
+		name, path string
+		cfg        map[string]any
+		fuse       Fuse
+		want       FixedCharger
+		problem    string
+	}{
+		{"three phase", ha, map[string]any{"on_off": true, "max_a": 16}, Fuse{MaxAmps: 25, Phases: 3, Voltage: 230},
+			FixedCharger{Amps: 16, Phases: 3, RequiredW: 11040, StepW: 11520, OwnBalancing: true, StartW: 4140}, ""},
+		{"lowest current set", ha, map[string]any{"on_off": true, "max_a": 16, "min_a": "8"}, Fuse{},
+			FixedCharger{Amps: 16, Phases: 3, RequiredW: 11040, StepW: 11520, OwnBalancing: true, StartW: 5520}, ""},
+		{"rated over the fuse", zappi, map[string]any{"max_a": 32}, Fuse{MaxAmps: 20, Phases: 3, Voltage: 230},
+			FixedCharger{Amps: 32, Phases: 1, RequiredW: 4600, StepW: 4600, SiteMaxW: 4600, OwnBalancing: true, StartW: 1380}, ""},
+		{"lowest over highest", ha, map[string]any{"on_off": true, "max_a": 10, "min_a": 12}, Fuse{}, FixedCharger{}, "lowest current"},
+		{"no room for 6 A", zappi, map[string]any{"max_a": 16, "phases": 3}, Fuse{MaxAmps: 5, Phases: 3}, FixedCharger{}, "at least"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.cfg["own_load_balancing"] = true
+			c := Config{Drivers: []Driver{{Name: "garage", Lua: tc.path, Config: tc.cfg}}, Fuse: tc.fuse}
+			got := c.FixedChargers()["garage"]
+			mode := fmt.Sprintf("%dp", got.Phases)
+			lp := Loadpoint{DriverName: "garage", PhaseMode: mode, MinChargeW: got.StepW, MaxChargeW: got.StepW, AllowedStepsW: []float64{0, got.StepW}}
+			if tc.problem != "" {
+				if !strings.Contains(got.Problem+got.SetupProblem, tc.problem) || got.FuseStartW(lp) != 0 {
+					t.Fatalf("%+v starts on %g W", got, got.FuseStartW(lp))
+				}
+				return
+			}
+			if got != tc.want {
+				t.Fatalf("got %+v, want %+v", got, tc.want)
+			}
+			if got.FuseStartW(lp) != tc.want.StartW {
+				t.Fatalf("starts on %g W, want %g", got.FuseStartW(lp), tc.want.StartW)
+			}
+			// A saved step that does not match keeps the old rule.
+			lp.MinChargeW = 4140 - 1
+			if got.FuseStartW(lp) != 0 {
+				t.Fatalf("a mismatched step starts on %g W", got.FuseStartW(lp))
+			}
+			got.OwnBalancing = false
+			lp.MinChargeW = got.StepW
+			if got.FuseStartW(lp) != 0 {
+				t.Fatal("an ordinary start/stop charger needs its whole step")
+			}
+		})
+	}
+	// The setting alone does not make an adjustable charger start/stop.
+	c := Config{Drivers: []Driver{{Name: "a", Lua: ha, Config: map[string]any{"max_a": 16, "own_load_balancing": true}}}}
+	if len(c.FixedChargers()) != 0 {
+		t.Fatal(c.FixedChargers())
+	}
+	f := FixedCharger{OwnBalancing: true, RequiredW: 11040, Phases: 3, StartW: 4140}
+	lp := Loadpoint{PhaseMode: "3p", MinChargeW: 11040, MaxChargeW: 11040, AllowedStepsW: []float64{0, 11040}}
+	if check := CheckCharging(&f, &lp, "fuse_limit", true); check == nil || !strings.Contains(check.Message, "lowest current") || !strings.Contains(check.Next, "grid limit") {
+		t.Fatal(check)
+	}
+	// Under an import limit it waits for the whole step (api sets StartW 0).
+	f.StartW = 0
+	if check := CheckCharging(&f, &lp, "fuse_limit", true); check == nil || !strings.Contains(check.Message, "full charging step") {
+		t.Fatal(check)
 	}
 }
