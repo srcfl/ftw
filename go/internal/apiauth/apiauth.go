@@ -20,6 +20,7 @@ import (
 	"context"
 	"net/http"
 	"sort"
+	"strings"
 )
 
 // Caller is one authenticated origin of a request.
@@ -71,6 +72,10 @@ const (
 	// support or the release check, through FTW Cloud's tunnel only.
 	KindAgent = "agent"
 )
+
+// AgentSubject reports whether a caller's subject is an agent's: what a hold
+// or a lease set by one carries as its setter.
+func AgentSubject(subject string) bool { return strings.HasPrefix(subject, KindAgent+":") }
 
 // AgentRole reports whether a role is an agent's: a grant an owner gave to an
 // assistant, to Sourceful support or to the release check, never to a paired

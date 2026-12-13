@@ -183,8 +183,14 @@ type Loadpoints interface {
 	// safely honour it. The implementation carries whatever replan
 	// bookkeeping the HTTP enable route does.
 	Boost(id string, lease loadpoint.BatteryBoostLease, now time.Time) error
+	// BoostIfOwn is Boost only while no live lease of someone other than
+	// lease.SetBy is in place. It refuses with loadpoint.ErrBatteryBoostHeld.
+	BoostIfOwn(id string, lease loadpoint.BatteryBoostLease, now time.Time) error
 	// CancelBoost withdraws it. Idempotent.
 	CancelBoost(id string, now time.Time)
+	// CancelBoostIfOwn withdraws it only while the live one is setBy's. It
+	// reports whether it did.
+	CancelBoostIfOwn(id, setBy string, now time.Time) bool
 	// ObservedBoost is the boost as the box reports it right now.
 	ObservedBoost(id string, now time.Time) loadpoint.BatteryBoostStatus
 	// SetSoC re-anchors the car's current state of charge, a fraction in

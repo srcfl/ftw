@@ -220,17 +220,13 @@ cloud_purposes: [serve, stats]
 # the authority on what a given box accepts. The pair is copied here because
 # both sides used to hand-write it: the box beside its dispatcher, the app in
 # its simulator, and nothing compared the two. An op declared here that a box
-# does not implement is answered with E_UNKNOWN_OP like any other stranger —
-# battery.hold is the app's vocabulary today and no shipping box acts on it
-# yet.
+# does not implement is answered with E_UNKNOWN_OP like any other stranger.
 #
 # agent is the scope that opens the op to an agent, and its verb says how.
 # ftw.dispatch.hold runs now as a cmd, within the grant's caps, and must end
 # by itself. ftw.goals.request never runs as a cmd: it waits as an
 # agent.request until an owner confirms it. An op without agent is never
-# open to an agent. battery.hold and loadpoint.boost have none until the box
-# can bound them: battery.hold has no handler yet, and a boost has no power
-# of its own to hold to maxW. agent_args below says what an agent may send.
+# open to an agent. agent_args below says what an agent may send.
 # ---------------------------------------------------------------------------
 ops:
   - { name: site.mode.set, scope: ftw.mode.write, agent: ftw.goals.request, desc: Change the site operating mode }
@@ -238,9 +234,13 @@ ops:
   - { name: site.time_zone.propose, scope: ftw.setup.write, desc: Offer the phone's time zone to a box that keeps none }
   - { name: battery.goal.set, scope: ftw.dispatch.write, agent: ftw.goals.request, desc: Set or clear a timed battery charge goal }
   - { name: battery.reserve.set, scope: ftw.dispatch.write, agent: ftw.goals.request, desc: Set or turn off the backup reserve }
-  - { name: battery.hold, scope: ftw.dispatch.write, desc: Hold the battery at a fixed setpoint }
+  - { name: battery.hold, scope: ftw.dispatch.write, agent: ftw.dispatch.hold, desc: Hold the battery at a fixed setpoint }
+  - { name: battery.selftest.start, scope: ftw.dispatch.write, agent: ftw.goals.request, desc: Test one battery's response for about three minutes }
+  - { name: pv.hold, scope: ftw.dispatch.write, agent: ftw.dispatch.hold, desc: Limit solar power for a time }
+  - { name: site.limits.set, scope: ftw.dispatch.write, agent: ftw.goals.request, desc: Set the site's import limits and grid target }
+  - { name: driver.control, scope: ftw.dispatch.write, agent: ftw.goals.request, desc: Set a control a driver declares for a time }
   - { name: loadpoint.hold, scope: ftw.dispatch.write, agent: ftw.dispatch.hold, desc: Charge the car now at a fixed current }
-  - { name: loadpoint.boost, scope: ftw.dispatch.write, desc: Boost the car from the house battery }
+  - { name: loadpoint.boost, scope: ftw.dispatch.write, agent: ftw.dispatch.hold, desc: Boost the car from the house battery }
   - { name: loadpoint.soc.set, scope: ftw.dispatch.write, agent: ftw.goals.request, desc: Correct the car's current charge level }
   - { name: loadpoint.surplus_only.set, scope: ftw.dispatch.write, agent: ftw.goals.request, desc: Charge the car from surplus PV only }
   # Cars (docs/cars.md in srcfl/ftw). A car's goal and level are a phone's
@@ -413,6 +413,11 @@ resolutions:
 # that bounds it as well. kind says how to read the value:
 #   loadpoint  the opaque charger id the agent read from loadpoints.get
 #   car        the opaque car id the agent read from cars.get
+#   source     the opaque source id the agent read from drivers.get, whose
+#              takes lists the op
+#   control    the id of a control that source declares in drivers.get
+#   control_value   a value that control takes: a number, true or false, or a
+#              word, which is one of its options when it lists any
 #   mode       a key in modes
 #   enum       one of values
 #   number, power, duration   a number in unit
@@ -447,6 +452,40 @@ agent_args:
     - { name: soc, kind: ratio, min: 0, max: 1, label: Charge level to reach }
     - { name: by_ms, kind: number, min: 1, label: Deadline in Unix milliseconds }
     - { name: cancel, kind: bool, label: Clear the goal }
+  # A hold always ends: hold_s is needed unless clear. Without id the hold
+  # covers every battery the box steers, or every inverter it can limit.
+  battery.hold:
+    - { name: direction, kind: enum, values: [charge, discharge, idle], label: What the battery does }
+    - { name: power_w, kind: power, unit: W, min: 0, cap: maxW, label: Battery power }
+    - { name: hold_s, kind: duration, unit: s, min: 1, cap: holdS, label: For how long }
+    - { name: id, kind: source, label: Battery }
+    - { name: clear, kind: bool, label: Stop the agent's own hold }
+  pv.hold:
+    - { name: limit_w, kind: power, unit: W, min: 0, max: 100000, label: The most solar power }
+    - { name: hold_s, kind: duration, unit: s, min: 1, cap: holdS, label: For how long }
+    - { name: id, kind: source, label: Inverter }
+    - { name: clear, kind: bool, label: Stop the agent's own hold }
+  loadpoint.boost:
+    - { name: id, kind: loadpoint, required: true, label: Charger }
+    - { name: duration_s, kind: duration, unit: s, min: 60, cap: holdS, label: For how long }
+    - { name: max_w, kind: power, unit: W, min: 1, cap: maxW, label: The most battery power to the car }
+    - { name: min_battery_soc_pct, kind: number, unit: '%', min: 5, max: 100, label: Charge the battery keeps }
+    - { name: ev_target_soc_pct, kind: number, unit: '%', min: 0, max: 100, label: Car level to stop at }
+    - { name: cancel, kind: bool, label: Stop the agent's own boost }
+  battery.selftest.start:
+    - { name: id, kind: source, required: true, label: Battery }
+  # One or more of the three. 0 turns the hourly import limit off.
+  site.limits.set:
+    - { name: import_ceiling_w, kind: power, unit: W, min: 0, label: Hourly import limit }
+    - { name: peak_limit_w, kind: power, unit: W, min: 0, label: Import limit in peak shaving }
+    - { name: grid_target_w, kind: power, unit: W, label: Grid power to aim for }
+  # value and hold_s are needed unless release.
+  driver.control:
+    - { name: id, kind: source, required: true, label: Device }
+    - { name: control, kind: control, label: What to change }
+    - { name: value, kind: control_value, label: New value }
+    - { name: hold_s, kind: duration, unit: s, min: 60, max: 86400, label: For how long }
+    - { name: release, kind: bool, label: Hand the device back to its own control }
   battery.reserve.set:
     - { name: kind, kind: enum, required: true, values: [percent, hours, off], label: Reserve unit }
     - { name: value, kind: number, min: 0, max: 100, label: Percent or hours to keep }
@@ -463,6 +502,12 @@ agent_args:
     - { name: id, kind: car, label: Car }
     - { name: charger_id, kind: loadpoint, label: Charger }
     - { name: soc, kind: ratio, required: true, min: 0, max: 1, label: The car's charge level }
+
+# The ops an owner may put in a grant on a box whose agent.list names no ops
+# (docs/agents.md in srcfl/ftw, Mixed versions). A box refuses a whole grant
+# that names one op it does not know, so a client offers any other op only to
+# a box that lists it.
+agent_ops_unlisted: [site.mode.set, planner.prefs.set, loadpoint.hold, loadpoint.soc.set, loadpoint.surplus_only.set, car.goal.set, car.soc.set]
 
 # ---------------------------------------------------------------------------
 # Reads an agent may send, and the scope each needs (docs/agents.md in

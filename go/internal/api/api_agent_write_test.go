@@ -156,15 +156,11 @@ func TestEveryChangeIsOpenToAnAssistantOrSaysWhatToDoInstead(t *testing.T) {
 	// Control the box has no assistant command for yet. Shorten this list;
 	// do not add to it without saying why.
 	noCommand := []string{
-		"DELETE /api/battery/manual_hold", "DELETE /api/drivers/{name}/control",
-		"DELETE /api/loadpoints/{id}/battery_boost",
-		"DELETE /api/pv/manual_hold",
-		"POST /api/battery/manual_hold",
-		"POST /api/drivers/{name}/control", "POST /api/ev/command", "POST /api/ev_charging",
-		"POST /api/loadpoints/{id}/battery_boost", "POST /api/loadpoints/{id}/force_start",
-		"POST /api/peak_import_ceiling", "POST /api/peak_limit",
-		"POST /api/pv/manual_hold", "POST /api/self_tune/cancel", "POST /api/self_tune/start",
-		"POST /api/target", "POST /api/v2x/command",
+		"POST /api/ev/command", "POST /api/ev_charging", "POST /api/loadpoints/{id}/force_start",
+		// The test ends by itself within minutes.
+		"POST /api/self_tune/cancel",
+		// A V2X command has no end of its own.
+		"POST /api/v2x/command",
 	}
 	for _, route := range closed {
 		pattern := route.Method + " " + route.Path
@@ -217,9 +213,13 @@ func TestAnAssistantNeverReachesAccessOrControlThroughSettings(t *testing.T) {
 		{"POST", "/api/mode", "site.mode.set"},
 		{"POST", "/api/battery/goal", "battery.goal.set as agent.request"},
 		{"POST", "/api/loadpoints/garage/manual_hold", "loadpoint.hold as a command"},
-		{"POST", "/api/battery/manual_hold", "moves energy"},
-		{"POST", "/api/drivers/meter/control", "moves energy"},
-		{"POST", "/api/self_tune/start", "moves energy"},
+		{"POST", "/api/battery/manual_hold", "battery.hold as a command"},
+		{"POST", "/api/pv/manual_hold", "pv.hold as a command"},
+		{"POST", "/api/loadpoints/garage/battery_boost", "loadpoint.boost as a command"},
+		{"POST", "/api/drivers/meter/control", "driver.control as agent.request"},
+		{"POST", "/api/self_tune/start", "battery.selftest.start as agent.request"},
+		{"POST", "/api/peak_import_ceiling", "site.limits.set as agent.request"},
+		{"POST", "/api/v2x/command", "moves energy"},
 		{"PUT", "/api/cars/car-1/goal", "car.goal.set"},
 		{"POST", "/api/config", "setup draft"},
 		{"POST", "/api/drivers/test", "draft"},

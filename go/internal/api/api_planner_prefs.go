@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/srcfl/ftw/go/internal/apiauth"
 	"github.com/srcfl/ftw/go/internal/appproto"
 	"github.com/srcfl/ftw/go/internal/config"
 	"github.com/srcfl/ftw/go/internal/control"
@@ -142,6 +143,10 @@ func (s *Server) applyPlannerPrefsLocked(safetyK float64, export config.BatteryE
 	}
 	if s.deps.Ctrl != nil && s.deps.CtrlMu != nil {
 		s.deps.CtrlMu.Lock()
+		if hold := &s.deps.Ctrl.ManualHold; export != config.BatteryExportAllowed && apiauth.AgentSubject(hold.SetBy) {
+			// The owner may have taken back leave to sell under an agent's hold.
+			hold.HouseOnly = true
+		}
 		inPlanner := s.deps.Ctrl.Mode.IsPlannerMode()
 		s.deps.CtrlMu.Unlock()
 		if inPlanner {

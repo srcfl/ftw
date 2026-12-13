@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"maps"
 	"math/big"
 	"slices"
 	"strings"
@@ -349,6 +350,13 @@ type Request struct {
 	AtMs        int64          `cbor:"atMs" json:"atMs"`
 	ExpiresAtMs int64          `cbor:"expiresAtMs" json:"expiresAtMs"`
 	State       string         `cbor:"state" json:"state"`
+	// Names says what the box calls each arg that is an id or a driver's
+	// value: a car by its name, a battery by its driver's. Owners only;
+	// nothing an agent reads carries it, and the approval does not sign it.
+	Names map[string]string `cbor:"names,omitempty" json:"names,omitempty"`
+	// Result is the command's outcome once an owner approved and the box ran
+	// it: approved is the owner's answer, not the box's.
+	Result *CmdResult `cbor:"result,omitempty" json:"result,omitempty"`
 }
 
 // ApprovalKeyInfo is one owner phone's registered approval key.
@@ -374,7 +382,14 @@ type AgentList struct {
 	// LongestMs is the longest grant the box takes for each role, so a
 	// client offers no length the box would refuse. Owners only.
 	LongestMs map[string]int64 `cbor:"longestMs,omitempty" json:"longestMs,omitempty"`
+	// Ops are the ops a grant may name on this box, so a client offers none
+	// the box would refuse the whole grant for. Owners only; a box that
+	// leaves it out takes AgentOpsUnlisted.
+	Ops []string `cbor:"ops,omitempty" json:"ops,omitempty"`
 }
+
+// AgentOps are the ops a grant may name on a box of this contract.
+func AgentOps() []string { return slices.Sorted(maps.Keys(RegistryAgentOps)) }
 
 // LongestMs is the longest grant for each agent role, as agent.list tells
 // owners. A box whose answer leaves it out takes at most 30 days for an
@@ -491,6 +506,25 @@ type DriverState struct {
 	State string `cbor:"state"`
 	// AgeMs is the time since its last good reading, or -1 for never.
 	AgeMs int64 `cbor:"ageMs"`
+	// Takes are the ops whose id may be this driver, and Controls what
+	// driver.control can set on it.
+	Takes    []string        `cbor:"takes,omitempty"`
+	Controls []DriverControl `cbor:"controls,omitempty"`
+}
+
+// DriverControl is one control a driver declares: a number within Min and
+// Max in steps of Step, a boolean, or one of Options. Default is what the
+// device runs at by itself.
+type DriverControl struct {
+	ID      string   `cbor:"id"`
+	Label   string   `cbor:"label,omitempty"`
+	Type    string   `cbor:"type"`
+	Min     *float64 `cbor:"min,omitempty"`
+	Max     *float64 `cbor:"max,omitempty"`
+	Step    *float64 `cbor:"step,omitempty"`
+	Unit    string   `cbor:"unit,omitempty"`
+	Default *float64 `cbor:"default,omitempty"`
+	Options []string `cbor:"options,omitempty"`
 }
 
 // Drivers is the answer to drivers.get.

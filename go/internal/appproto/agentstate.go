@@ -213,6 +213,18 @@ func (s *AgentState) decide(reqID, state string, nowMs int64) bool {
 	return true
 }
 
+// ran keeps how an approved request's command ended, for whoever reads the
+// list later. The car and the charger a result may carry are not kept: they
+// are read where they live.
+func (s *AgentState) ran(reqID string, res CmdResult) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if r := s.requests[reqID]; r != nil {
+		res.Car, res.Charger = nil, nil
+		r.Result = &res
+	}
+}
+
 // Forget forgets an agent that is gone: its requests and its minute.
 func (s *AgentState) Forget(agent string) {
 	s.mu.Lock()
@@ -329,19 +341,20 @@ func (s *AgentState) FlushAudit(log AuditLog, nowMs int64) {
 	}
 }
 
-// holdGapMs is the least time between two holds an agent sets on one
-// charger, so an agent cannot flap a charger between nothing and full power.
+// holdGapMs is the least time between two holds an agent sets with one op on
+// one charger, or on the batteries or the solar, so an agent cannot flap
+// them between nothing and full power.
 const holdGapMs = 30_000
 
-// allowHold records an agent's hold on a charger, or says how long until
-// the next may come. now is box uptime.
-func (s *AgentState) allowHold(agent, charger string, nowMs int64) (bool, int64) {
+// allowHold records an agent's hold on target, which is the op and what it
+// holds, or says how long until the next may come. now is box uptime.
+func (s *AgentState) allowHold(agent, target string, nowMs int64) (bool, int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.holds == nil {
 		s.holds = map[string]int64{}
 	}
-	key := agent + "\x00" + charger
+	key := agent + "\x00" + target
 	if last, ok := s.holds[key]; ok && nowMs-last < holdGapMs {
 		return false, holdGapMs - (nowMs - last)
 	}

@@ -128,6 +128,9 @@ func (s *Server) handleClearBatteryGoal(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, 200, s.batteryGoalResponse())
 }
 
+// HasPlanner says whether this box plans, for what only a planner can keep.
+func (s *Server) HasPlanner() bool { return s.deps.MPC != nil }
+
 // ApplyBatteryGoal is the common commit point for local and session writes.
 func (s *Server) ApplyBatteryGoal(g *mpc.BatteryGoal) error {
 	if s.deps.MPC == nil {

@@ -148,6 +148,13 @@ func (f *fakeLoadpoints) Boost(id string, lease loadpoint.BatteryBoostLease, _ t
 	return nil
 }
 
+func (f *fakeLoadpoints) BoostIfOwn(id string, lease loadpoint.BatteryBoostLease, now time.Time) error {
+	if cur := f.ObservedBoost(id, now); cur.Active && cur.SetBy != lease.SetBy {
+		return loadpoint.ErrBatteryBoostHeld
+	}
+	return f.Boost(id, lease, now)
+}
+
 func (f *fakeLoadpoints) CancelBoost(id string, _ time.Time) {
 	f.cancelCalls++
 	if f.boostID == id {
@@ -155,9 +162,17 @@ func (f *fakeLoadpoints) CancelBoost(id string, _ time.Time) {
 	}
 }
 
+func (f *fakeLoadpoints) CancelBoostIfOwn(id, setBy string, now time.Time) bool {
+	if cur := f.ObservedBoost(id, now); !cur.Active || cur.SetBy != setBy {
+		return false
+	}
+	f.CancelBoost(id, now)
+	return true
+}
+
 func (f *fakeLoadpoints) ObservedBoost(id string, _ time.Time) loadpoint.BatteryBoostStatus {
 	if f.boostActive && f.boostID == id {
-		return loadpoint.BatteryBoostStatus{State: "active", Active: true}
+		return loadpoint.BatteryBoostStatus{State: "active", Active: true, MaxW: f.boostLease.MaxW, SetBy: f.boostLease.SetBy}
 	}
 	return loadpoint.BatteryBoostStatus{State: "inactive"}
 }

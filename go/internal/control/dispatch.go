@@ -413,6 +413,9 @@ type State struct {
 	EVChargingW       float64
 	ManualEVChargingW float64
 	liveEVChargingW   float64
+	// holdLeftover is a battery still at the power a manual hold left it at.
+	// Peak shaving steers nothing under its limit, so it would keep it there.
+	holdLeftover bool
 
 	// EVSurplusOnlyReserveW is PV headroom kept for surplus-only EVs.
 	// Once those EVs are drawing it, the battery may take the rest.
@@ -741,6 +744,14 @@ type BatteryManualHold struct {
 	DeviceID  string
 	PowerW    float64
 	ExpiresAt time.Time
+	// SetBy is who set the hold: an agent's subject, agent:<id>, for an
+	// agent's, whose rules differ (docs/agents.md); empty for the box's own
+	// page and API.
+	SetBy string
+	// HouseOnly holds a discharge to what the house draws, so none of it is
+	// sold. An agent's hold has it while the owner has not allowed the
+	// battery to sell.
+	HouseOnly bool
 }
 
 // SetBatteryManualHold installs a manual override. Caller must hold the
@@ -751,6 +762,27 @@ func (s *State) SetBatteryManualHold(h BatteryManualHold) {
 		return
 	}
 	s.ManualHold = h
+}
+
+// SetBatteryManualHoldIfOwn installs h only while no live hold of someone
+// other than h.SetBy is in place. It reports whether it did. Caller must
+// hold the outer ctrlMu.
+func (s *State) SetBatteryManualHoldIfOwn(h BatteryManualHold, now time.Time) bool {
+	if cur, held := s.GetBatteryManualHold(now); held && cur.SetBy != h.SetBy {
+		return false
+	}
+	s.SetBatteryManualHold(h)
+	return true
+}
+
+// ClearBatteryManualHoldIfOwn removes the active hold only while it is
+// setBy's. It reports whether it did. Caller must hold the outer ctrlMu.
+func (s *State) ClearBatteryManualHoldIfOwn(setBy string, now time.Time) bool {
+	if cur, held := s.GetBatteryManualHold(now); !held || cur.SetBy != setBy {
+		return false
+	}
+	s.ClearBatteryManualHold()
+	return true
 }
 
 // ClearBatteryManualHold removes any active hold regardless of expiry.
@@ -835,6 +867,12 @@ type PVManualHold struct {
 	Driver    string
 	LimitW    float64
 	ExpiresAt time.Time
+	// SetBy is who set the hold, as BatteryManualHold.SetBy.
+	SetBy string
+	// LowerOnly keeps every other limit under the hold: the plan's and the
+	// protective one go on, and the hold only takes more away. The op
+	// pv.hold sets it; the box page's hold replaces the plan's limit.
+	LowerOnly bool
 }
 
 // SetPVManualHold installs a PV curtail override. Caller must hold the
@@ -845,6 +883,27 @@ func (s *State) SetPVManualHold(h PVManualHold) {
 		return
 	}
 	s.ManualPVHold = h
+}
+
+// SetPVManualHoldIfOwn installs h only while no live hold of someone other
+// than h.SetBy is in place. It reports whether it did. Caller must hold the
+// outer ctrlMu.
+func (s *State) SetPVManualHoldIfOwn(h PVManualHold, now time.Time) bool {
+	if cur, held := s.GetPVManualHold(now); held && cur.SetBy != h.SetBy {
+		return false
+	}
+	s.SetPVManualHold(h)
+	return true
+}
+
+// ClearPVManualHoldIfOwn removes the active PV hold only while it is
+// setBy's. It reports whether it did. Caller must hold the outer ctrlMu.
+func (s *State) ClearPVManualHoldIfOwn(setBy string, now time.Time) bool {
+	if cur, held := s.GetPVManualHold(now); !held || cur.SetBy != setBy {
+		return false
+	}
+	s.ClearPVManualHold()
+	return true
 }
 
 // ClearPVManualHold removes any active PV hold. Caller must hold the
@@ -1221,6 +1280,16 @@ func (s *State) SetGridTarget(w float64) {
 // depend on which was typed last. A limit under the base load is the
 // operator's choice. An undescribed fuse checks only the sign.
 func (s *State) SetPeakLimit(w float64) error {
+	if err := s.CheckPeakLimit(w); err != nil {
+		return err
+	}
+	s.PeakLimitW = w
+	return nil
+}
+
+// CheckPeakLimit is SetPeakLimit's check alone, for a caller that saves the
+// limit before it applies it. Callers hold the control mutex.
+func (s *State) CheckPeakLimit(w float64) error {
 	// NaN fails every comparison, so it would pass both checks below and
 	// leave `gridW > PeakLimitW` never true: shaving silently off.
 	if math.IsNaN(w) || math.IsInf(w, 0) {
@@ -1240,7 +1309,6 @@ func (s *State) SetPeakLimit(w float64) error {
 				"— a peak limit above the fuse can never bind",
 			w, ceiling, s.SiteFuseAmps, s.SiteFuseVoltage, s.SiteFusePhases, margin)
 	}
-	s.PeakLimitW = w
 	return nil
 }
 
@@ -1430,14 +1498,20 @@ func ComputeDispatch(
 			manualHoldActive = false
 		}
 	}
+	if !manualHoldActive && state.Mode != ModePeakShaving {
+		// Every other mode steers the battery itself, so nothing is left.
+		state.holdLeftover = false
+	}
 	if manualHoldActive {
+		state.holdLeftover = true
 		// Reset PI + slot accumulators so reverting to a planner mode
 		// after the hold expires doesn't read stale state — same reset
 		// that the ModePlannerSelf branch performs below.
 		state.PI.Reset()
 		resetEnergyDispatchBookkeeping(state)
 		state.PlanStale = false
-		state.SetGridTarget(0)
+		// The grid target stays as it was: nothing below reads it during a
+		// hold, and the owner's own one must still be there when it ends.
 		// Force the proportional distribution path. effectiveMode stays
 		// SelfConsumption so the idle/charge short-circuits below don't
 		// fire when state.Mode is one of those.
@@ -1792,7 +1866,22 @@ func ComputeDispatch(
 		// PI was already reset above; deadband is intentionally skipped
 		// so even small setpoints are honoured exactly. Slew, SoC clamps,
 		// and the fuse guard still apply downstream.
-		totalCorrection = manualHold.PowerW - currentTotal
+		target := manualHold.PowerW
+		if manualHold.HouseOnly && target < 0 {
+			// No more than the house draws, at the top of the dead band as
+			// where the battery may not export. The latest meter sample
+			// counts too: smoothing shows a load that stopped a tick late.
+			house := currentTotal - (gridW - state.GridToleranceW)
+			if meterNowW, batteryNowW, live := latestMeterAndFleetW(store, state.SiteMeterDriver, onlineBats); live {
+				house = math.Max(house, batteryNowW-(meterNowW-state.GridToleranceW))
+			}
+			target = math.Max(target, math.Min(house, 0))
+			if target > currentTotal && currentTotal < 0 {
+				meterClampActive = true
+				meterClampMoveW = target - currentTotal
+			}
+		}
+		totalCorrection = target - currentTotal
 	case useEnergyPath:
 		// Energy-allocation path: plan's slot directive says "this many Wh
 		// over this slot". Derive the instantaneous power needed to hit the
@@ -2046,6 +2135,10 @@ func ComputeDispatch(
 				errW = gridW - state.PeakLimitW
 			} else if gridW < 0 {
 				errW = gridW // exporting → charge with surplus
+			} else if state.holdLeftover {
+				// Nothing to do here, yet the battery still runs at the
+				// power a hold left it at: back to rest.
+				errW = currentTotal
 			} else if chargeGridW > 0 && currentTotal > 0 && state.EVChargingW > evActiveThresholdW {
 				// The car before battery charge: the site imports while
 				// the car and the battery both charge. Take the charge
@@ -2054,6 +2147,12 @@ func ComputeDispatch(
 				errW = math.Min(chargeGridW, currentTotal)
 			} else {
 				errW = 0
+			}
+			// What the battery does is this mode's own once it is at rest,
+			// shaves the peak or takes the surplus.
+			if math.Abs(currentTotal) < state.GridToleranceW ||
+				(gridW > state.PeakLimitW && currentTotal < 0) || (gridW < 0 && currentTotal > 0) {
+				state.holdLeftover = false
 			}
 		default:
 			errW = biasedGridW - activeGridTargetW
@@ -3112,6 +3211,12 @@ func ComputePVCurtail(state *State, store *telemetry.Store) []CurtailTarget {
 	// (Driver=="") → use LimitW as the site-wide cap and fall into the
 	// same proportional allocation the planner path uses.
 	hold, holdActive := state.GetPVManualHold(now)
+	// A hold that may only lower leaves the limits below as they are and
+	// takes more away once they are known (lowerPVCaps).
+	lowerActive := holdActive && hold.LowerOnly
+	if lowerActive {
+		holdActive = false
+	}
 	scopedDriver := ""
 
 	var limit float64
@@ -3173,7 +3278,7 @@ func ComputePVCurtail(state *State, store *telemetry.Store) []CurtailTarget {
 	// the planner isn't asking for curtail.
 	next := map[string]float64{}
 	baseCurtailActive := holdActive || limit > 0
-	wantCurtail := baseCurtailActive || guard.active
+	wantCurtail := baseCurtailActive || lowerActive || guard.active
 	if baseCurtailActive && store != nil && len(state.SupportsPVCurtail) > 0 {
 		if scopedDriver != "" {
 			// Driver-scoped hold: cap that one driver only, regardless
@@ -3228,6 +3333,9 @@ func ComputePVCurtail(state *State, store *telemetry.Store) []CurtailTarget {
 		if caps, ok := plannedPVCaps(state, store, *plannedCap, limit); ok {
 			next = caps
 		}
+	}
+	if lowerActive {
+		lowerPVCaps(state, store, hold, next)
 	}
 	// The live export guard is a safety overlay, not another planner. Merge
 	// its per-driver caps after the economic/manual allocation and keep the
@@ -3322,6 +3430,50 @@ func ComputePVCurtail(state *State, store *telemetry.Store) []CurtailTarget {
 		}
 	}
 	return out
+}
+
+// lowerPVCaps lays a hold that may only lower over the caps in next. A hold
+// on one inverter caps that one; a site hold shares its limit over what each
+// inverter that can be limited makes now, or may make under its cap. No
+// cap rises. A share below reactivePVCurtailFloorW is sent as that floor,
+// since a driver reads 0 W as no limit: a hold at 0 W leaves 2 W an inverter.
+func lowerPVCaps(state *State, store *telemetry.Store, hold PVManualHold, next map[string]float64) {
+	lower := func(driver string, w float64) {
+		w = math.Max(w, reactivePVCurtailFloorW)
+		if cur, ok := next[driver]; !ok || cur <= 0 || w < cur {
+			next[driver] = w
+		}
+	}
+	if hold.Driver != "" {
+		if state.SupportsPVCurtail[hold.Driver] {
+			lower(hold.Driver, hold.LimitW)
+		}
+		return
+	}
+	if store == nil {
+		return
+	}
+	makes := map[string]float64{}
+	var total float64
+	for driver, pvW := range store.OnlineRawWByType(telemetry.DerPV) {
+		// An inverter with a fault takes no limit, so it gets no share.
+		h := store.DriverHealth(driver)
+		if h == nil || !h.IsOnline() || !state.SupportsPVCurtail[driver] || pvW >= 0 {
+			continue
+		}
+		w := -pvW
+		if cur, ok := next[driver]; ok && cur > 0 {
+			w = math.Min(w, cur)
+		}
+		makes[driver] = w
+		total += w
+	}
+	if total <= 0 {
+		return
+	}
+	for driver, w := range makes {
+		lower(driver, hold.LimitW*w/total)
+	}
 }
 
 // curtailMinPerDriverW is the lower bound on a per-driver curtail
