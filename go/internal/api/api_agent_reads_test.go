@@ -116,6 +116,26 @@ func TestDiagnosticCatalogueCoversAllReadAndLocalDiagnosticViews(t *testing.T) {
 			t.Errorf("side-effect route %s accepted: %d", path, answer.Code)
 		}
 	}
+	// Asking which version is newest goes with the right to install it. The
+	// handler answers 503 here, since this server has no updater.
+	for _, c := range []struct {
+		scopes []string
+		role   string
+		want   int
+	}{
+		{[]string{protocol.ScopeDiagRun, protocol.ScopeSetupWrite}, apiauth.RoleAgent, http.StatusServiceUnavailable},
+		{[]string{protocol.ScopeDiagRun, protocol.ScopeSetupWrite}, apiauth.RoleSupport, http.StatusForbidden},
+		{[]string{protocol.ScopeDiagRun}, apiauth.RoleAgent, http.StatusForbidden},
+	} {
+		r := agentReadRequest("/api/version/check", c.scopes...)
+		caller, _ := apiauth.FromRequest(r)
+		caller.Role = c.role
+		w := httptest.NewRecorder()
+		srv.ServeAgentRead(w, r.WithContext(apiauth.WithCaller(r.Context(), caller)), protocol.APIRead{})
+		if w.Code != c.want {
+			t.Errorf("version check as %s with %v: %d %s", c.role, c.scopes, w.Code, w.Body.String())
+		}
+	}
 	srv.handle("GET /api/future/{id}", Read, func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]string{"id": r.PathValue("id"), "query": r.URL.Query().Get("new_parameter")})
 	})

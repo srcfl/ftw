@@ -99,11 +99,11 @@ type agentWriteRoute struct {
 var agentWriteHints = map[string]agentWriteRoute{
 	"POST /api/cars": {Description: "Add a car to the owner's list. Set its goal afterwards with car.goal.set", Body: map[string]string{
 		"id": "Required: 32 random lowercase hex digits you make", "name": "What the owner calls it", "make": "Maker", "vin": "17 characters",
-		"capacity_wh": "Usable battery, Wh", "max_w": "The most the car charges at, W; 0 is not set", "phases": "Phases the car uses: 1, 2 or 3; 0 is not set",
+		"capacity_wh": "Usable battery, Wh", "max_w": "The most the car charges at, W; 0 is not set", "phases": "Phases the car uses: 1 or 3; 0 is not set",
 		"identifiers": "List of charge tags", "sources": "List of drivers that report this car"}},
 	"PATCH /api/cars/{id}": {Description: "Change what the box knows about a car. Fields left out stay as they are. Ids come from GET /api/cars", Body: map[string]string{
 		"name": "What the owner calls it", "make": "Maker", "vin": "17 characters", "capacity_wh": "Usable battery, Wh",
-		"max_w": "The most the car charges at, W; 0 is not set", "phases": "Phases the car uses: 1, 2 or 3; 0 is not set",
+		"max_w": "The most the car charges at, W; 0 is not set", "phases": "Phases the car uses: 1 or 3; 0 is not set",
 		"identifiers": "The whole list of charge tags", "sources": "The whole list of drivers that report this car"}},
 	"DELETE /api/cars/{id}": {Description: "Remove a car from the owner's list"},
 	"POST /api/loadpoints/{id}/car": {Description: "Say which car is on a charger for this plug-in", Body: map[string]string{
@@ -124,7 +124,7 @@ var agentWriteHints = map[string]agentWriteRoute{
 	"POST /api/restart":                                    {Description: "Restart Core. Control and readings stop briefly"},
 	"POST /api/version/restart":                            {Description: "Restart the installed Core through the updater"},
 	"POST /api/version/channel":                            {Description: "Choose the release channel", Body: map[string]string{"channel": "stable or beta"}},
-	"POST /api/version/update":                             {Description: "Install the latest release on the chosen channel and restart into it. Follow GET /api/version/update/status", Body: map[string]string{"retry": "true tries a release that failed on this box again"}},
+	"POST /api/version/update":                             {Description: "Install the latest release on the chosen channel, which GET /api/version/check names, and restart into it. Follow GET /api/version/update/status", Body: map[string]string{"retry": "true tries a release that failed on this box again"}},
 	"POST /api/version/binary-rollback":                    {Description: "Go back to the release that ran before"},
 	"POST /api/version/skip":                               {Description: "Stop offering one release", Body: map[string]string{"version": "The release from GET /api/version/check"}},
 	"POST /api/version/unskip":                             {Description: "Offer a skipped release again"},

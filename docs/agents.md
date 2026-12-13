@@ -505,9 +505,11 @@ Each change needs `confirmed: true`, which the assistant sends only after the
 user agrees in chat to that exact change; without it the box changes nothing
 and answers `needs_confirmation`. The box reads the live grant again just
 before the change and writes an audit row with the method and the path,
-refused or not. Support access cannot use it. The catalogue at
-`/api/diagnostics/catalog` lists the open changes with their fields in
-`writes`, and the closed ones with what to do instead in `writesElsewhere`.
+refused or not. Support access cannot use it. The same right opens one more
+read, `GET /api/version/check`, which can ask GitHub for the newest version.
+The catalogue at `/api/diagnostics/catalog` lists the open changes with their
+fields in `writes`, and the closed ones with what to do instead in
+`writesElsewhere`.
 
 `setup.edit` also carries `SetupCall {phone_link: true}`, with nothing
 else, from `go/protocol/setup.go`. It needs `ftw.setup.write` on an
