@@ -2011,6 +2011,7 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 				lp.TargetSlotIdx = departureSlot(slots, lp.TargetAt)
 			}
 		}
+		priceChargeStarts(p.Loadpoints, slots, forecasts)
 	}
 	warnings := append(forecastWarnings, limitPlanningLoadpointSteps(&p)...)
 	// The worker's plan was published with the battery making the car's
