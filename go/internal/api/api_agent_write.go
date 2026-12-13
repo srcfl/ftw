@@ -99,11 +99,11 @@ type agentWriteRoute struct {
 var agentWriteHints = map[string]agentWriteRoute{
 	"POST /api/cars": {Description: "Add a car to the owner's list. Set its goal afterwards with car.goal.set", Body: map[string]string{
 		"id": "Required: 32 random lowercase hex digits you make", "name": "What the owner calls it", "make": "Maker", "vin": "17 characters",
-		"capacity_wh": "Usable battery, Wh", "max_w": "The most the car charges at, W; 0 is not set", "phases": "Phases the car uses: 1 or 3; 0 is not set",
+		"capacity_wh": "Usable battery, Wh", "max_w": "The most the car charges at, W; 0 is not set", "phases": "Phases the car uses: 1, 2 or 3; 0 is not set",
 		"identifiers": "List of charge tags", "sources": "List of drivers that report this car"}},
 	"PATCH /api/cars/{id}": {Description: "Change what the box knows about a car. Fields left out stay as they are. Ids come from GET /api/cars", Body: map[string]string{
 		"name": "What the owner calls it", "make": "Maker", "vin": "17 characters", "capacity_wh": "Usable battery, Wh",
-		"max_w": "The most the car charges at, W; 0 is not set", "phases": "Phases the car uses: 1 or 3; 0 is not set",
+		"max_w": "The most the car charges at, W; 0 is not set", "phases": "Phases the car uses: 1, 2 or 3; 0 is not set",
 		"identifiers": "The whole list of charge tags", "sources": "The whole list of drivers that report this car"}},
 	"DELETE /api/cars/{id}": {Description: "Remove a car from the owner's list"},
 	"POST /api/loadpoints/{id}/car": {Description: "Say which car is on a charger for this plug-in", Body: map[string]string{
