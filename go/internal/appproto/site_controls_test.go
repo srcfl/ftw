@@ -280,6 +280,12 @@ func TestAnAgentOnlyLowersTheSolar(t *testing.T) {
 	if got := r.site.solar; got == nil || got.LimitW != 0 {
 		t.Errorf("solar off: %+v", got)
 	}
+	r.clock.uptimeMs += holdGapMs
+	rec.reset()
+	deliver(t, h, MsgCmd, nil, cmdFor("c", OpPVHold, map[string]any{"limit_w": 1e12, "hold_s": 600}, 7))
+	if res := result(t, rec); res.State != CmdRejected || res.Error == nil || res.Error.Args["arg"] != "limit_w" {
+		t.Errorf("a limit no home has: %+v %+v", res, res.Error)
+	}
 }
 
 func TestAnAgentsBoostHasItsCapAndAFloor(t *testing.T) {
@@ -402,6 +408,7 @@ func TestADriversControlWaitsForTheOwnerWithItsName(t *testing.T) {
 		"a control not there":  {map[string]any{"id": pump, "control": "reboot", "value": 1, "hold_s": 3600}, "control"},
 		"no end":               {map[string]any{"id": pump, "control": "quiet", "value": true}, "hold_s"},
 		"more than a day":      {map[string]any{"id": pump, "control": "quiet", "value": true, "hold_s": 86401}, "hold_s"},
+		"a value with release": {map[string]any{"id": pump, "release": true, "value": 2}, "value"},
 		"a device without any": {map[string]any{"id": srcOf(fakeBattery), "control": "quiet", "value": true, "hold_s": 3600}, "id"},
 	} {
 		if _, bad := ask(t, h, rec, OpDriverControl, c.args); bad == nil || bad.Args["arg"] != c.arg {

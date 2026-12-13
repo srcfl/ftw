@@ -1491,6 +1491,10 @@ func ComputeDispatch(
 			manualHoldActive = false
 		}
 	}
+	if !manualHoldActive && state.Mode != ModePeakShaving {
+		// Every other mode steers the battery itself, so nothing is left.
+		state.holdLeftover = false
+	}
 	if manualHoldActive {
 		state.holdLeftover = true
 		// Reset PI + slot accumulators so reverting to a planner mode

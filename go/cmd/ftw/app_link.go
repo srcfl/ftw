@@ -286,6 +286,16 @@ type appModes struct {
 }
 
 func (a *appModes) SetMode(ctx context.Context, m control.Mode) error {
+	// Whether the battery may sell is stored before ApplyMode drops the hold
+	// that stands, so an agent's hold set right after reads the new word. A
+	// mode ApplyMode refuses says nothing about selling.
+	if a.prefs != nil {
+		var save func(string, string) error
+		if a.state != nil {
+			save = a.state.SaveConfig
+		}
+		a.prefs.ApplyExportFromMode(string(m), save)
+	}
 	a.ctrlMu.Lock()
 	err := a.ctrl.ApplyMode(m)
 	a.ctrlMu.Unlock()
@@ -297,13 +307,6 @@ func (a *appModes) SetMode(ctx context.Context, m control.Mode) error {
 		if err := a.state.SaveConfig("mode", string(m)); err != nil {
 			slog.Warn("could not persist the mode", "mode", m, "err", err)
 		}
-	}
-	if a.prefs != nil {
-		var save func(string, string) error
-		if a.state != nil {
-			save = a.state.SaveConfig
-		}
-		a.prefs.ApplyExportFromMode(string(m), save)
 	}
 	if mm, ok := control.PlannerMPCMode(m); ok && a.mpc != nil {
 		// mpc.SetMode replans in the background and returns at once, so a

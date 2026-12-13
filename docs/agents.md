@@ -195,9 +195,9 @@ it has no end yet.
   power and charge limits and the owner's reserve bind as always. While the
   owner has not allowed the battery to sell, an agent's discharge stops at
   what the house draws, also when the owner withdraws it mid-hold.
-- **`pv.hold`** only lowers. `limit_w` is the most all the solar may make, or
-  the inverter `id` names, and never raises a limit the plan or the export
-  guard set. A driver reads 0 W as no limit, so `limit_w` 0 leaves 2 W an
+- **`pv.hold`** only lowers. `limit_w`, at most 100,000, is the most all the
+  solar may make, or the inverter `id` names, and never raises a limit the
+  plan or the export guard set. A driver reads 0 W as no limit, so `limit_w` 0 leaves 2 W an
   inverter.
 - **`loadpoint.boost`** lets the battery cover the car up to `max_w`, which
   an agent must send or gets `caps.maxW`. It must send

@@ -190,6 +190,26 @@ func TestALoweringHoldSharesOnlyOverInvertersThatTakeIt(t *testing.T) {
 	}
 }
 
+// A hold taken in a mode that steers the battery itself leaves nothing for
+// peak shaving to clear up days later.
+func TestAHoldInAnotherModeIsNotLeftover(t *testing.T) {
+	st := NewState(0, 50, "ferroamp")
+	st.Mode, st.SlewRateW, st.MinDispatchIntervalS = ModeSelfConsumption, 100_000, 0
+	tick := func() {
+		ComputeDispatch(seedStore(500, []bat{{"ferroamp", 0, 0.5}}), st, caps(map[string]float64{"ferroamp": 15_200}), 100_000)
+	}
+	st.SetBatteryManualHold(BatteryManualHold{PowerW: 2500, SetBy: "agent:a", ExpiresAt: time.Now().Add(time.Minute)})
+	tick()
+	if !st.holdLeftover {
+		t.Fatal("the hold left no mark")
+	}
+	st.ClearBatteryManualHold()
+	tick()
+	if st.holdLeftover {
+		t.Error("the mark stayed in self-consumption")
+	}
+}
+
 // Peak shaving steers nothing while the import is under its limit. A hold
 // that ended still leaves the battery at rest, not at the hold's power.
 func TestAHoldThatEndedLeavesTheBatteryAtRestInPeakShaving(t *testing.T) {

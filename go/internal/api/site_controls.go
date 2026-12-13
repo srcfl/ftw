@@ -321,6 +321,9 @@ func (s *Server) applyLimits(l appproto.SiteLimits) error {
 	if l.ImportCeilingW != nil && *l.ImportCeilingW < 0 {
 		return badLimit("peak_import_ceiling_w must be ≥ 0")
 	}
+	// One writer at a time, so what is saved is what runs.
+	s.limitsMu.Lock()
+	defer s.limitsMu.Unlock()
 	s.deps.CtrlMu.Lock()
 	prevW := s.deps.Ctrl.PeakImportCeilingW
 	var err error

@@ -413,7 +413,7 @@ var RegistryAgentArgs = map[string][]AgentArg{
 		{Name: "battery_export", Kind: "enum", Unit: "", Values: []string{"unknown", "not_allowed", "allowed"}, Required: false, Cap: "", Label: "Whether the battery may sell to the grid"},
 	},
 	"pv.hold": {
-		{Name: "limit_w", Kind: "power", Unit: "W", Min: bound(0), Required: false, Cap: "", Label: "The most solar power"},
+		{Name: "limit_w", Kind: "power", Unit: "W", Min: bound(0), Max: bound(100000), Required: false, Cap: "", Label: "The most solar power"},
 		{Name: "hold_s", Kind: "duration", Unit: "s", Min: bound(1), Required: false, Cap: "holdS", Label: "For how long"},
 		{Name: "id", Kind: "source", Unit: "", Required: false, Cap: "", Label: "Inverter"},
 		{Name: "clear", Kind: "bool", Unit: "", Required: false, Cap: "", Label: "Stop the agent's own hold"},

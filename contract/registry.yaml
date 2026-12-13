@@ -461,7 +461,7 @@ agent_args:
     - { name: id, kind: source, label: Battery }
     - { name: clear, kind: bool, label: Stop the agent's own hold }
   pv.hold:
-    - { name: limit_w, kind: power, unit: W, min: 0, label: The most solar power }
+    - { name: limit_w, kind: power, unit: W, min: 0, max: 100000, label: The most solar power }
     - { name: hold_s, kind: duration, unit: s, min: 1, cap: holdS, label: For how long }
     - { name: id, kind: source, label: Inverter }
     - { name: clear, kind: bool, label: Stop the agent's own hold }

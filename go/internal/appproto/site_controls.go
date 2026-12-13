@@ -327,6 +327,12 @@ func (h *Handler) prepareControl(op string, args map[string]any) (func(context.C
 			return nil, bad
 		}
 		if release, _ := args["release"].(bool); release {
+			// The owner reads every arg, so none may stand that does nothing.
+			for _, unused := range []string{"control", "value", "hold_s"} {
+				if v, sent := args[unused]; sent {
+					return nil, badArg(op, unused, v)
+				}
+			}
 			run, err = sc.PrepareDriverRelease(t.Driver)
 			break
 		}
