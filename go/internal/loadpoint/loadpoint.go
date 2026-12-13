@@ -756,6 +756,7 @@ func (m *Manager) Load(cfgs []Config) {
 			lp.commandedW = existing.commandedW
 			lp.commandedReason = existing.commandedReason
 			lp.commandedKnown = existing.commandedKnown
+			lp.commandedPhases = existing.commandedPhases
 			lp.commandedSince = existing.commandedSince
 			lp.manualCommandUpdatedAt = existing.manualCommandUpdatedAt
 			lp.chargingSteadySince = existing.chargingSteadySince
