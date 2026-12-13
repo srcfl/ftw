@@ -88,6 +88,9 @@ func (h *Handler) onSetupCall(env Envelope) error {
 		} else if call.PhoneLink && h.cfg.Audit != nil {
 			// So does a phone link: it can add an owner.
 			h.cfg.Audit.Append(h.auditRow(env.By, env.T, "phone_link", result))
+		} else if call.API != nil && h.cfg.Audit != nil {
+			// And a change to a setting, which names the route it ran.
+			h.cfg.Audit.Append(h.auditRow(env.By, env.T, call.API.Method+" "+call.API.Path, result))
 		} else {
 			h.audit(env.By, env.T, "", result)
 		}

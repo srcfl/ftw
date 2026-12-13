@@ -1118,7 +1118,7 @@ func (h *Handler) sendDecided(d protocol.AgentDecided) {
 
 var (
 	reAuditWord = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.:-]{0,47}$`)
-	reAuditText = regexp.MustCompile(`^[A-Za-z0-9_.:@ -]{0,96}$`)
+	reAuditText = regexp.MustCompile(`^[A-Za-z0-9_.:@/ -]{0,96}$`)
 )
 
 // auditWord keeps a message type, op or code the sender chose only when it

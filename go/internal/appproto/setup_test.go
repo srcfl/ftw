@@ -189,3 +189,36 @@ func TestPhoneLinkNeedsTheSetupRight(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// A changed setting leaves an audit row that names the route, refused or
+// not, and a path that could hold anything else is left out.
+func TestSettingsChangesAreAuditedByRoute(t *testing.T) {
+	r := newAgentRig(t)
+	row, _ := r.grant(apiauth.RoleAgent, []string{protocol.ScopeSetupWrite}, nil, protocol.Caps{}, time.Hour, protocol.Principal{Client: "Claude"})
+	h, rec := r.agentSession(row)
+	t.Cleanup(h.Close)
+	status := http.StatusOK
+	h.cfg.API = &setupTestGateway{call: func(w http.ResponseWriter, _ *http.Request, _ string, _ protocol.SetupCall, _ func() error) {
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(`{}`))
+	}}
+	for i, c := range []struct {
+		path   string
+		status int
+		target string
+		result string
+	}{
+		{"/api/cars/car-1", http.StatusOK, "PATCH /api/cars/car-1", "ok"},
+		{"/api/agents", http.StatusForbidden, "PATCH /api/agents", "refused"},
+		{"/api/drivers/%3Cb%3E/restart", http.StatusNotFound, "[omitted]", "refused"},
+	} {
+		status = c.status
+		deliver(t, h, protocol.MsgSetupEdit, ptrU32(uint32(i+1)), protocol.SetupCall{API: &protocol.SetupAPIWrite{Method: "PATCH", Path: c.path, Confirmed: true}})
+		waitFor(t, rec, MsgAPIEnd)
+		rows := r.audit.find(protocol.MsgSetupEdit)
+		if got := rows[len(rows)-1]; len(rows) != i+1 || got.Target != c.target || got.Result != c.result || got.Principal != "Claude" {
+			t.Fatalf("row %+v of %d", got, len(rows))
+		}
+		rec.reset()
+	}
+}
