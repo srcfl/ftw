@@ -95,36 +95,22 @@ func (h *handlerV201) OnHeartbeat(id string, _ *availability.HeartbeatRequest) (
 //
 // Unlike 1.6 there is no Charging status here — occupancy is all this tells us,
 // and whether energy is actually flowing comes from the transaction event.
+//
+// The outlet is the EVSE. EVSE 0 is the station: Unavailable and Faulted there
+// cover every EVSE, as connector 0 does on 1.6.
 func (h *handlerV201) OnStatusNotification(id string, req *availability.StatusNotificationRequest) (*availability.StatusNotificationResponse, error) {
 	s := h.state(id)
-	h.mu.Lock()
-	s.connectedKnown = true
-	if req.ConnectorStatus != availability.ConnectorStatusAvailable {
-		s.leaveAvailable()
+	wholeCharger := req.ConnectorStatus == availability.ConnectorStatusUnavailable ||
+		req.ConnectorStatus == availability.ConnectorStatusFaulted
+	var at time.Time
+	if req.Timestamp != nil {
+		at = req.Timestamp.Time
 	}
-	switch req.ConnectorStatus {
-	case availability.ConnectorStatusAvailable:
-		s.connected = false
-		s.charging = false
-		var at time.Time
-		if req.Timestamp != nil {
-			at = req.Timestamp.Time
-		}
-		s.holdAvailablePower(time.Now(), at)
-	case availability.ConnectorStatusUnavailable:
-		s.connected = false
-		s.charging = false
-		s.clearMeasuredPower()
-	case availability.ConnectorStatusOccupied, availability.ConnectorStatusReserved:
-		s.connected = true
-		s.connectedKnown = true
-	case availability.ConnectorStatusFaulted:
-		// Matches the 1.6 path: a faulted connector still has a cable in it,
-		// so it stays connected while charging stops.
-		s.connected = true
-		s.connectedKnown = true
-		s.charging = false
-		s.clearMeasuredPower()
+	h.mu.Lock()
+	targets := h.statusTargetsLocked(id, s, req.EvseID, wholeCharger)
+	now := time.Now()
+	for _, n := range targets {
+		s.outletLocked(n).applyStatusV201(req.ConnectorStatus, now, at)
 	}
 	faulted := req.ConnectorStatus == availability.ConnectorStatusFaulted
 	h.mu.Unlock()
@@ -134,13 +120,41 @@ func (h *handlerV201) OnStatusNotification(id string, req *availability.StatusNo
 		"evse", req.EvseID, "connector", req.ConnectorID, "status", req.ConnectorStatus)
 
 	if faulted {
-		h.telError(id, "ocpp: connector faulted")
+		for _, n := range targets {
+			h.telOutletError(id, n, "ocpp: connector faulted")
+		}
 	} else {
 		h.telSuccess(id)
 	}
 	h.pushReading(id, s)
 	h.resolveBootLimit(id)
 	return availability.NewStatusNotificationResponse(), nil
+}
+
+// applyStatusV201 applies one 2.0.1 connector status. The caller holds h.mu.
+func (o *outletState) applyStatusV201(status availability.ConnectorStatus, now, at time.Time) {
+	o.connectedKnown = true
+	if status != availability.ConnectorStatusAvailable {
+		o.leaveAvailable()
+	}
+	switch status {
+	case availability.ConnectorStatusAvailable:
+		o.connected = false
+		o.charging = false
+		o.holdAvailablePower(now, at)
+	case availability.ConnectorStatusUnavailable:
+		o.connected = false
+		o.charging = false
+		o.clearMeasuredPower()
+	case availability.ConnectorStatusOccupied, availability.ConnectorStatusReserved:
+		o.connected = true
+	case availability.ConnectorStatusFaulted:
+		// Matches the 1.6 path: a faulted connector still has a cable in it,
+		// so it stays connected while charging stops.
+		o.connected = true
+		o.charging = false
+		o.clearMeasuredPower()
+	}
 }
 
 // ---- transactions.CSMSHandler ----
@@ -154,13 +168,22 @@ func (h *handlerV201) OnTransactionEvent(id string, req *transactions.Transactio
 	energyWh, hasEnergy := sampledEnergyV201(req.MeterValue)
 
 	h.mu.Lock()
+	n, o := h.transactionOutletLocked(id, s, req)
+	if o == nil {
+		h.mu.Unlock()
+		slog.Warn("OCPP transaction event names no EVSE on a charger with several; not applied",
+			"charger", id, "version", Version201, "event", req.EventType,
+			"transaction", req.TransactionInfo.TransactionID)
+		h.telSuccess(id)
+		return transactions.NewTransactionEventResponse(), nil
+	}
 	acceptedPower := false
 	if req.EventType != transactions.TransactionEventEnded {
 		// A live transaction may mean a car, unless it says none is there.
 		if req.TransactionInfo.ChargingState != transactions.ChargingStateIdle {
-			s.leaveAvailable()
+			o.leaveAvailable()
 		}
-		acceptedPower = s.recordPowerV201(req.MeterValue, time.Now())
+		acceptedPower = o.recordPowerV201(req.MeterValue, time.Now(), s.powerConnectedAt)
 	}
 	switch req.EventType {
 	case transactions.TransactionEventStarted:
@@ -168,74 +191,92 @@ func (h *handlerV201) OnTransactionEvent(id string, req *transactions.Transactio
 		// the 1.6 path, so record presence rather than the id itself and keep
 		// the real one alongside.
 		h.nextTxID++
-		s.transactionID = h.nextTxID
-		s.transactionRef = req.TransactionInfo.TransactionID
-		s.sessionStartMeterWh = energyWh
-		s.sessionMeterWh = 0
-		s.connected = true
-		s.connectedKnown = true
-		s.charging = true
+		o.transactionID = h.nextTxID
+		o.transactionRef = req.TransactionInfo.TransactionID
+		o.sessionStartMeterWh = energyWh
+		o.sessionMeterWh = 0
+		o.connected = true
+		o.connectedKnown = true
+		o.charging = true
 
 	case transactions.TransactionEventUpdated:
-		s.connected = true
-		s.connectedKnown = true
-		if hasEnergy && s.transactionID >= 0 {
-			s.sessionMeterWh = energyWh - s.sessionStartMeterWh
+		o.connected = true
+		o.connectedKnown = true
+		if hasEnergy && o.transactionID >= 0 {
+			o.sessionMeterWh = energyWh - o.sessionStartMeterWh
 		}
 		// A zero power sample during a live transaction is a genuine pause,
 		// not a missing reading. Energy/current without power keeps last watts.
 		if acceptedPower {
-			s.charging = s.lastPowerW > 0
+			o.charging = o.lastPowerW > 0
 		}
 
 	case transactions.TransactionEventEnded:
 		if hasEnergy {
-			s.sessionMeterWh = energyWh - s.sessionStartMeterWh
+			o.sessionMeterWh = energyWh - o.sessionStartMeterWh
 		}
-		s.transactionID = -1
-		s.transactionRef = ""
-		s.charging = false
+		o.transactionID = -1
+		o.transactionRef = ""
+		o.charging = false
 		// Available may come first; the car has gone then.
-		if !s.available {
-			s.clearMeasuredPower()
+		if !o.available {
+			o.clearMeasuredPower()
 		}
 	}
 
-	powerW := s.lastPowerW
-	sessionWh := s.sessionMeterWh
+	powerW := o.lastPowerW
+	sessionWh := o.sessionMeterWh
 	ended := req.EventType == transactions.TransactionEventEnded
 	h.mu.Unlock()
 
 	slog.Info("OCPP transaction event",
-		"charger", id, "version", Version201,
+		"charger", id, "version", Version201, "evse", n,
 		"event", req.EventType, "seq", req.SequenceNo, "w", powerW)
 
 	// 2.0.1 idTokens can name the actual vehicle: MacAddress is autocharge,
 	// eMAID is ISO 15118 Plug & Charge. Cards (ISO14443/ISO15693) still
 	// only name the card. The token may ride on any event type.
 	if req.IDToken != nil {
-		h.noteVehicleID(id, req.IDToken.IdToken, string(req.IDToken.Type),
+		h.noteVehicleID(id, n, req.IDToken.IdToken, string(req.IDToken.Type),
 			req.EventType == transactions.TransactionEventStarted)
 	}
 	h.pushReading(id, s)
 	if ended {
-		h.telMetric(id, "ev_session_wh", sessionWh, "Wh")
+		h.telOutletMetric(id, n, "ev_session_wh", sessionWh, "Wh")
 	}
 	h.telSuccess(id)
 
 	return transactions.NewTransactionEventResponse(), nil
 }
 
+// transactionOutletLocked picks the EVSE a transaction event belongs to: the
+// one already running that transaction, else the EVSE the event names (the
+// first event of a transaction must name it). A single-socket charger that
+// names none gets its one outlet. nil when the charger has several and the
+// event says which neither way. The caller holds h.mu.
+func (h *handlerV201) transactionOutletLocked(id string, s *chargerState, req *transactions.TransactionEventRequest) (int, *outletState) {
+	if n, o := s.outletForRefLocked(req.TransactionInfo.TransactionID); o != nil {
+		return n, o
+	}
+	if req.Evse != nil && req.Evse.ID > 0 {
+		return req.Evse.ID, s.outletLocked(req.Evse.ID)
+	}
+	return h.soleOutletLocked(id, s)
+}
+
 // ---- meter.CSMSHandler ----
 
+// OnMeterValues outside a transaction. EVSE 0 is the station's main meter:
+// on a station with several EVSEs it is not attributed to one.
 func (h *handlerV201) OnMeterValues(id string, req *meter.MeterValuesRequest) (*meter.MeterValuesResponse, error) {
 	s := h.state(id)
 	energyWh, hasEnergy := sampledEnergyV201(req.MeterValue)
 
 	h.mu.Lock()
-	s.recordPowerV201(req.MeterValue, time.Now())
-	if hasEnergy && s.transactionID >= 0 {
-		s.sessionMeterWh = energyWh - s.sessionStartMeterWh
+	_, o, _ := h.meterTargetLocked(id, s, req.EvseID, nil)
+	o.recordPowerV201(req.MeterValue, time.Now(), s.powerConnectedAt)
+	if hasEnergy && o.transactionID >= 0 {
+		o.sessionMeterWh = energyWh - o.sessionStartMeterWh
 	}
 	h.mu.Unlock()
 
@@ -295,7 +336,7 @@ func unitIsKilo(u *types201.UnitOfMeasure) bool {
 	}
 }
 
-func (s *chargerState) recordPowerV201(values []types201.MeterValue, received time.Time) bool {
+func (o *outletState) recordPowerV201(values []types201.MeterValue, received, since time.Time) bool {
 	accepted := false
 	for _, mv := range values {
 		var samples []powerSample
@@ -325,7 +366,7 @@ func (s *chargerState) recordPowerV201(values []types201.MeterValue, received ti
 		if measured.IsZero() {
 			measured = received
 		}
-		if s.recordPower(w, measured, received) {
+		if o.recordPower(w, measured, received, since) {
 			accepted = true
 		}
 	}

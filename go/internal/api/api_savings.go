@@ -198,24 +198,7 @@ func (s *Server) handleSavingsDaily(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Pull export pricing + zone from current config. Take the config
-	// mutex briefly to copy the small set of scalars we need so handler
-	// work doesn't block hot-path readers.
-	zone := ""
-	ep := state.ExportPricing{}
-	if s.deps.CfgMu != nil && s.deps.Cfg != nil {
-		s.deps.CfgMu.RLock()
-		if s.deps.Cfg.Price != nil {
-			zone = s.deps.Cfg.Price.Zone
-			ep.BonusOreKwh = s.deps.Cfg.Price.ExportBonusOreKwh
-			ep.FeeOreKwh = s.deps.Cfg.Price.ExportFeeOreKwh
-			ep.FloorOreKwh = s.deps.Cfg.Price.ExportFloorOreKwh
-		}
-		if s.deps.Cfg.Planner != nil {
-			ep.FlatOreKwh = s.deps.Cfg.Planner.ExportOrePerKWh
-		}
-		s.deps.CfgMu.RUnlock()
-	}
+	zone, ep, _ := s.savingsPricing()
 	if zone == "" {
 		// No price provider configured → nothing to compare against.
 		out := map[string]any{
@@ -378,6 +361,71 @@ func (s *Server) handleSavingsDaily(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, resp)
 }
 
+// savingsPricing copies the price zone, export terms and currency from the
+// config. It holds the config lock only for the copy, so handler work does
+// not block hot-path readers. An empty zone means no prices to compare.
+func (s *Server) savingsPricing() (zone string, ep state.ExportPricing, currency string) {
+	currency = "SEK"
+	if s.deps.CfgMu == nil || s.deps.Cfg == nil {
+		return "", ep, currency
+	}
+	s.deps.CfgMu.RLock()
+	defer s.deps.CfgMu.RUnlock()
+	if p := s.deps.Cfg.Price; p != nil {
+		zone = p.Zone
+		ep.BonusOreKwh = p.ExportBonusOreKwh
+		ep.FeeOreKwh = p.ExportFeeOreKwh
+		ep.FloorOreKwh = p.ExportFloorOreKwh
+		if p.Currency != "" {
+			currency = p.Currency
+		}
+	}
+	if s.deps.Cfg.Planner != nil {
+		ep.FlatOreKwh = s.deps.Cfg.Planner.ExportOrePerKWh
+	}
+	return zone, ep, currency
+}
+
+// priceSlotsOf and flowBucketsOf carry the store's rows into the savings
+// package's types.
+func priceSlotsOf(raw []state.CostSlot) []savings.PriceSlot {
+	slots := make([]savings.PriceSlot, len(raw))
+	for i, sl := range raw {
+		slots[i] = savings.PriceSlot{StartMs: sl.StartMs, EndMs: sl.EndMs, ImportOreKwh: sl.ImportOreKwh, SpotOreKwh: sl.SpotOreKwh}
+	}
+	return slots
+}
+
+func flowBucketsOf(buckets []state.LedgerFlowBucket) []savings.FlowBucket {
+	flows := make([]savings.FlowBucket, len(buckets))
+	for i, b := range buckets {
+		flows[i] = savings.FlowBucket{
+			StartMs: b.StartMs, LenMs: b.LenMs,
+			ImportWh: b.ImportWh, ExportWh: b.ExportWh, PVWh: b.PVWh, LoadWh: b.LoadWh,
+			EVChargeWh: b.EVChargeWh, EVDischargeWh: b.EVDischargeWh,
+			LoadUnknown: b.LoadUnknown,
+		}
+	}
+	return flows
+}
+
+// slotMeans is the time-weighted mean import and spot price of the slots
+// over [start, end), and how many slots touch it.
+func slotMeans(slots []savings.PriceSlot, start, end int64) (importOre, spotOre float64, count int) {
+	var importSum, spotSum, ms float64
+	for _, sl := range slots {
+		if sl.EndMs <= start || sl.StartMs >= end {
+			continue
+		}
+		count++
+		overlap := float64(min64(sl.EndMs, end) - max64(sl.StartMs, start))
+		importSum += sl.ImportOreKwh * overlap
+		spotSum += sl.SpotOreKwh * overlap
+		ms += overlap
+	}
+	return divOrZero(importSum, ms), divOrZero(spotSum, ms), count
+}
+
 func boundedCoveragePct(coveredMs, expectedMs int64) float64 {
 	if coveredMs <= 0 || expectedMs <= 0 {
 		return 0
@@ -410,19 +458,8 @@ func (s *Server) writeLedgerSavings(w http.ResponseWriter, r *http.Request, days
 	if err != nil {
 		return false, err
 	}
-	slots := make([]savings.PriceSlot, len(rawSlots))
-	for i, sl := range rawSlots {
-		slots[i] = savings.PriceSlot{StartMs: sl.StartMs, EndMs: sl.EndMs, ImportOreKwh: sl.ImportOreKwh, SpotOreKwh: sl.SpotOreKwh}
-	}
-	flows := make([]savings.FlowBucket, len(buckets))
-	for i, b := range buckets {
-		flows[i] = savings.FlowBucket{
-			StartMs: b.StartMs, LenMs: b.LenMs,
-			ImportWh: b.ImportWh, ExportWh: b.ExportWh, PVWh: b.PVWh, LoadWh: b.LoadWh,
-			EVChargeWh: b.EVChargeWh, EVDischargeWh: b.EVDischargeWh,
-			LoadUnknown: b.LoadUnknown,
-		}
-	}
+	slots := priceSlotsOf(rawSlots)
+	flows := flowBucketsOf(buckets)
 	windows := make([]savings.DayWindow, days)
 	keys := make([]string, days)
 	today := -1
@@ -450,19 +487,7 @@ func (s *Server) writeLedgerSavings(w http.ResponseWriter, r *http.Request, days
 	for i, d := range priced {
 		expected := windows[i].EndMs - windows[i].StartMs
 		resolution := "no_prices"
-		slotCount := 0
-		var importSum, exportSum, importMs, exportMs float64
-		for _, sl := range slots {
-			if sl.EndMs <= windows[i].StartMs || sl.StartMs >= windows[i].EndMs {
-				continue
-			}
-			slotCount++
-			overlap := min64(sl.EndMs, windows[i].EndMs) - max64(sl.StartMs, windows[i].StartMs)
-			importSum += sl.ImportOreKwh * float64(overlap)
-			exportSum += sl.SpotOreKwh * float64(overlap)
-			importMs += float64(overlap)
-			exportMs += float64(overlap)
-		}
+		avgImport, avgExport, slotCount := slotMeans(slots, windows[i].StartMs, windows[i].EndMs)
 		if slotCount > 0 {
 			resolution = "slot"
 		}
@@ -480,8 +505,8 @@ func (s *Server) writeLedgerSavings(w http.ResponseWriter, r *http.Request, days
 			"self_consumption_saved_ore": selfSaved,
 			"self_consumption_import_wh": d.SelfImportWh,
 			"self_consumption_export_wh": d.SelfExportWh,
-			"avg_import_ore_kwh":         divOrZero(importSum, importMs),
-			"avg_export_ore_kwh":         divOrZero(exportSum, exportMs),
+			"avg_import_ore_kwh":         avgImport,
+			"avg_export_ore_kwh":         avgExport,
 			"expected_ms":                expected,
 			"history_covered_ms":         d.CoveredMs,
 			"priced_covered_ms":          d.PricedMs,
@@ -550,10 +575,7 @@ func (s *Server) addTodayForecast(ctx context.Context, row map[string]any, now, 
 		slog.Warn("savings forecast prices", "err", err)
 		return
 	}
-	slots := make([]savings.PriceSlot, len(raw))
-	for i, sl := range raw {
-		slots[i] = savings.PriceSlot{StartMs: sl.StartMs, EndMs: sl.EndMs, ImportOreKwh: sl.ImportOreKwh, SpotOreKwh: sl.SpotOreKwh}
-	}
+	slots := priceSlotsOf(raw)
 	value, ok := savings.DayMeanImportOre(slots, dayStart.UnixMilli(), until.UnixMilli(), forecastMinCoverage)
 	if !ok {
 		return

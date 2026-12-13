@@ -169,6 +169,7 @@
         return r.json();
       })
       .then(function (res) {
+        if (res && currentConfig) currentConfig.fixed_chargers = res.fixed_chargers || {};
         var warnings = res && Array.isArray(res.warnings) ? res.warnings : [];
         var savedText = "Saved ✓" + (warnings.length ? " " + warnings.join(" ") : "");
         setStatus(savedText, warnings.length ? "warning" : "success");
@@ -361,7 +362,7 @@
       // A displayed default must not become a saved setting on an unchanged form.
       if (fieldValue(input, input.defaultValue) === input.value) return;
       var path = input.dataset.path;
-      var val = input.type === "number" ? parseFloat(input.value) : input.value;
+      var val = input.type === "number" || input.dataset.valueType === "number" ? parseFloat(input.value) : input.value;
       // A blank number is unset, so Core uses its default. Saving 0 instead
       // gave a battery a 0 % charge ceiling.
       if (input.type === "number" && isNaN(val)) val = null;

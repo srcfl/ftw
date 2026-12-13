@@ -396,6 +396,12 @@ func CarID(grantKey []byte, car string) string {
 	return opaqueID(grantKey, "car\x00", car)
 }
 
+// HeatZoneID is a heat zone's opaque id, cut the same way with "heat\0"
+// from the zone's name.
+func HeatZoneID(grantKey []byte, zone string) string {
+	return opaqueID(grantKey, "heat\x00", zone)
+}
+
 func opaqueID(key []byte, tag, name string) string {
 	mac := hmac.New(sha256.New, key)
 	mac.Write([]byte(tag))

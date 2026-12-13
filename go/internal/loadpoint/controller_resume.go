@@ -96,6 +96,15 @@ func (c *Controller) recoverOfferedCharge(ctx context.Context, cfg Config, sampl
 	if minimum <= 0 {
 		minimum = offerW
 	}
+	// A charger that balances its own load may give 6 A on one phase while
+	// its order names the whole step.
+	if cfg.OwnBalancing {
+		voltage := c.siteFuse().Voltage
+		if !finite(voltage) || voltage <= 0 {
+			voltage = 230
+		}
+		minimum = math.Min(minimum, MinStartCurrentA*voltage)
+	}
 	floor := math.Max(DeliveringW, 0.9*math.Min(minimum, offerW))
 	if previous == nil {
 		if proof.device == "" || proof.session == "" || !sample.RequestActive || sample.PowerW >= floor {

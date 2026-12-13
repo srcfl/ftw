@@ -1197,6 +1197,54 @@ func TestAddInjectsGlobalTroubleshootingMode(t *testing.T) {
 	}
 }
 
+// A charger driver learns before its first driver_default_mode whether a
+// loadpoint uses it: Core steers that charger and only reads any other. The
+// answer is live, so the next start follows a changed config.
+func TestStartTellsDriverWhetherALoadpointUsesIt(t *testing.T) {
+	r := NewRegistry(telemetry.NewStore())
+	loadpointDriver := "steered"
+	r.HasLoadpoint = func(driver string) bool { return driver == loadpointDriver }
+	path := writeTestDriver(t, `
+local steered = false
+function driver_init(config)
+  steered = config ~= nil and config._loadpoint == true
+end
+function driver_poll() return 1000 end
+function driver_command(action, w, cmd) end
+function driver_default_mode()
+  host.emit_metric("default_steered", steered and 1 or 0)
+end
+`)
+	steered := config.Driver{Name: "steered", Lua: path, Config: map[string]any{"local": true}}
+	readOnly := config.Driver{Name: "read", Lua: path}
+	for _, cfg := range []config.Driver{steered, readOnly} {
+		if err := r.Add(context.Background(), cfg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	samples := r.tel.FlushSamples()
+	if !sawMetricValue(samples, "steered", "default_steered", 1) {
+		t.Error("the startup default ran before the driver knew a loadpoint uses it")
+	}
+	if !sawMetricValue(samples, "read", "default_steered", 0) {
+		t.Error("a driver with no loadpoint was told one uses it")
+	}
+	if _, ok := steered.Config["_loadpoint"]; ok {
+		t.Error("the runtime loadpoint key leaked into the driver config map")
+	}
+
+	loadpointDriver = "read"
+	r.ShutdownAll()
+	r.tel.FlushSamples()
+	if err := r.Add(context.Background(), readOnly); err != nil {
+		t.Fatal(err)
+	}
+	if !sawMetricValue(r.tel.FlushSamples(), "read", "default_steered", 1) {
+		t.Error("a restart missed the loadpoint the owner added")
+	}
+	r.ShutdownAll()
+}
+
 func TestAddInjectsPVCurtailOwnershipWithoutMutatingConfig(t *testing.T) {
 	r := NewRegistry(telemetry.NewStore())
 	path := writeTestDriver(t, registryPVCurtailConfigTestDriver)

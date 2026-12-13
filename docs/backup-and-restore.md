@@ -15,6 +15,10 @@ computer. Local rollback does not replace it.
 | Previous release (native `ftw rollback`) | the previous Core release; data stays in place | No | undo an update that reads the same data |
 | Older Docker installs (1.x–3.x): local rollback point | settings database and configuration; history stays in place | No | undo a Core update on that line |
 
+A full backup leaves out the box's claim code. A restored box takes its
+label's code again if it still used that one, or else makes a new one;
+`ftw claim` shows it.
+
 A native install takes no local rollback point. `ftw rollback` returns to the
 previous release with the current data, and a release that changes the state
 schema is refused until its backup path exists. `ftw status` lists points an

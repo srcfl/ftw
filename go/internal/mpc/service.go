@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/srcfl/ftw/go/internal/battery"
 	"github.com/srcfl/ftw/go/internal/loadpoint"
 	"github.com/srcfl/ftw/go/internal/state"
 	"github.com/srcfl/ftw/go/internal/telemetry"
@@ -49,17 +50,17 @@ type LoadPredictor func(t time.Time) float64
 const plannerWeatherLookback = time.Hour
 
 // LoadpointProbe returns the EV loadpoint state the DP should extend
-// itself with. Called once per replan with the slot length (minutes)
-// the DP will actually use — so the probe can map any user wall-clock
-// deadline to a correct slot index. Return nil when no loadpoint
-// should be optimized (unplugged, unconfigured, or during initial
-// rollout when operator wants to disable EV-in-DP).
+// itself with. Called once per replan. It gives the departure as a time
+// (LoadpointSpec.TargetAt); the service finds the slot, because only it
+// knows the plan's slots. Return nil when no loadpoint should be optimized
+// (unplugged, unconfigured, or during initial rollout when operator wants
+// to disable EV-in-DP).
 //
 // Wired in main.go against *loadpoint.Manager; kept as a plain
 // closure type to avoid the mpc package importing loadpoint (which
 // would risk a cycle if loadpoint ever needs mpc types).
-type LoadpointProbe func(slotLenMin int) *LoadpointSpec
-type LoadpointsProbe func(slotLenMin int) []*LoadpointSpec
+type LoadpointProbe func() *LoadpointSpec
+type LoadpointsProbe func() []*LoadpointSpec
 
 // BatteryFleetMember describes one configured home battery the MPC may plan
 // against. Service filters this list by live driver health and SoC telemetry
@@ -144,7 +145,13 @@ type Service struct {
 	HourImport func() HourImport
 	// Set before Start. Called without s.mu; must not acquire the control lock.
 	PVExecutionAllowed func(PVCurtailment) bool
-	Load               LoadPredictor // optional — overrides flat BaseLoad
+	// LearnedBatteryLimits returns the trusted limits a battery's model has
+	// learned (battery.Plateaus.KnownAt) for the temperature band it is in
+	// now. Both planners plan each slot within them. Nil plans with the
+	// configured limits alone. Called without s.mu; it takes the battery
+	// models' lock.
+	LearnedBatteryLimits func(driver string, tempC *float64) []battery.Plateau
+	Load                 LoadPredictor // optional — overrides flat BaseLoad
 	// Optimizer is the external mathematical planning engine. Nil — the
 	// default since #1020 — makes the in-process Go DP the champion. When
 	// non-nil, any engine/process/validation failure falls back to the DP for
@@ -274,6 +281,16 @@ type Service struct {
 	lastSlots       []Slot // inputs that went into the most recent Optimize call
 	lastParams      Params // params that went into the most recent Optimize call
 	lastLoadpointID string // ID of the loadpoint active in the most recent plan (empty = none)
+
+	// backupReserve is the owner's backup reserve (backup_reserve.go), and
+	// reserveShortSince when the fleet last fell under it; zero while the
+	// fleet holds it. Kept in memory: after a restart the refill clock
+	// starts again from the first plan that finds the fleet short.
+	backupReserve     BackupReserve
+	reserveShortSince time.Time
+	reserveCostBusy   bool
+	// batteryGoal is the active battery goal (battery_goal.go); nil is none.
+	batteryGoal *BatteryGoal
 
 	shadowBusy        bool
 	shadowCancel      context.CancelFunc
@@ -581,6 +598,10 @@ type PlanSnapshot struct {
 	Error       string
 	Warnings    []string
 	loadpointID string
+	// The slots and params the plan was made with, for what a loadpoint's
+	// charge costs (LoadpointPlanSlots).
+	slots  []Slot
+	params Params
 }
 
 func (s *Service) PlanSnapshot() PlanSnapshot {
@@ -596,6 +617,7 @@ func (s *Service) PlanSnapshot() PlanSnapshot {
 		Pending: outdated && s.activeReplanCancel != nil, Outdated: outdated,
 		Error: s.lastPlanningError, Warnings: slices.Clone(s.planningWarnings),
 		loadpointID: s.lastLoadpointID,
+		slots:       s.lastSlots, params: s.lastParams,
 	}
 	s.mu.RUnlock()
 	if !s.planExecutionAllowed(out.Plan, proof, currentContract) {
@@ -805,32 +827,11 @@ func (s *Service) LoadpointPlanWindows(id string, now time.Time, max int) ([]Pla
 
 // LoadpointPlanWindows uses the plan captured with this snapshot's status.
 func (snapshot PlanSnapshot) LoadpointPlanWindows(id string, now time.Time, max int) ([]PlanWindow, float64) {
-	if snapshot.Outdated || id == "" {
-		return nil, 0
-	}
-	p := snapshot.Plan
-	legacyID := snapshot.loadpointID
-	if p == nil || time.Since(time.UnixMilli(p.GeneratedAtMs)) > MaxPlanAge {
-		return nil, 0
-	}
-	nowMs := now.UnixMilli()
 	var windows []PlanWindow
 	var totalWh float64
-	for _, a := range p.Actions {
-		endMs := a.SlotStartMs + int64(a.SlotLenMin)*60*1000
-		if endMs <= nowMs {
-			continue
-		}
-		powerW := 0.0
-		if len(a.LoadpointPowerW) > 0 {
-			powerW = a.LoadpointPowerW[id]
-		} else if id == legacyID {
-			powerW = a.LoadpointW
-		}
-		if powerW <= 0 {
-			continue
-		}
+	snapshot.loadpointActions(id, now, func(a Action, powerW float64) {
 		startMs := a.ExecutionStart()
+		endMs := a.SlotStartMs + int64(a.SlotLenMin)*60*1000
 		wh := powerW * float64(endMs-startMs) / 3600000
 		totalWh += wh
 		start := time.UnixMilli(startMs)
@@ -838,15 +839,15 @@ func (snapshot PlanSnapshot) LoadpointPlanWindows(id string, now time.Time, max 
 		if n := len(windows); n > 0 && windows[n-1].End.Equal(start) {
 			windows[n-1].End = end
 			windows[n-1].EnergyWh += wh
-			continue
+			return
 		}
 		if max > 0 && len(windows) == max {
 			// Window cap reached: keep accumulating the Wh total,
 			// just stop growing the list.
-			continue
+			return
 		}
 		windows = append(windows, PlanWindow{Start: start, End: end, EnergyWh: wh})
-	}
+	})
 	return windows, totalWh
 }
 
@@ -1007,6 +1008,81 @@ func actionToSlot(a Action, plannerMode Mode) (string, float64, bool) {
 // SetMode changes the planner's operating mode and requests a replan in the
 // background, like RequestReplan. The solve does not belong to the caller:
 // an HTTP client that disconnects must not cancel it into a fallback plan.
+// SetBackupReserve sets the owner's backup reserve for the next plans. A
+// changed reserve starts its refill clock again.
+func (s *Service) SetBackupReserve(r BackupReserve) {
+	s.mu.Lock()
+	if s.backupReserve != r {
+		s.reserveShortSince = time.Time{}
+	}
+	s.backupReserve = r
+	s.mu.Unlock()
+}
+
+// BackupReserve is the owner's backup reserve the planner holds.
+func (s *Service) BackupReserve() BackupReserve {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.backupReserve
+}
+
+// SetBatteryGoal sets the battery goal, replacing any other; nil clears it.
+func (s *Service) SetBatteryGoal(g *BatteryGoal) {
+	s.mu.Lock()
+	if g != nil {
+		copied := *g
+		g = &copied
+	}
+	s.batteryGoal = g
+	s.mu.Unlock()
+}
+
+// BatteryGoal is the active battery goal, or nil. A goal whose time has
+// passed has ended and is nil.
+func (s *Service) BatteryGoal(now time.Time) *BatteryGoal {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.batteryGoal == nil || !time.UnixMilli(s.batteryGoal.ByMs).After(now) {
+		return nil
+	}
+	g := *s.batteryGoal
+	return &g
+}
+
+// BackupReserveFloorSoC is the fleet SoC the backup reserve holds now, for
+// dispatch: the latest plan's floor for its first slot. Before a plan has
+// one, a percent reserve is its share and an hours reserve the base load
+// over its hours, both within the operating band. Zero is no reserve.
+func (s *Service) BackupReserveFloorSoC() float64 {
+	s.mu.RLock()
+	r, plan, defaults, baseLoad := s.backupReserve, s.last, s.Defaults, s.BaseLoad
+	s.mu.RUnlock()
+	if !r.Active() {
+		return 0
+	}
+	if plan != nil && plan.Reserve != nil && plan.Reserve.Reserve == r {
+		return plan.Reserve.FloorSoC
+	}
+	if defaults.CapacityWh <= 0 {
+		return 0
+	}
+	floors := backupReserveFloors([]Slot{{}}, defaults, r, baseLoad)
+	return floors[0]
+}
+
+// reserveShortfall notes when the fleet first fell under its reserve and
+// forgets it once the fleet is back at it, within backupShortTolerance.
+func (s *Service) reserveShortfall(socNow, floorNow float64, now time.Time) time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if socNow >= floorNow-backupShortTolerance {
+		s.reserveShortSince = time.Time{}
+	} else if s.reserveShortSince.IsZero() {
+		s.reserveShortSince = now
+	}
+	return s.reserveShortSince
+}
+
 func (s *Service) SetMode(mode Mode) {
 	s.requestReplan("mode_changed", func() { s.Defaults.Mode = mode })
 }
@@ -1693,6 +1769,12 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 			slots[i].PVW, slots[i].LoadW = resolved[i].PVW, resolved[i].LoadW
 		}
 	}
+	// Keep both forecast paths aligned before deriving any per-slot limits.
+	goal := s.BatteryGoal(now)
+	if goal != nil {
+		slots = splitAtBatteryGoal(slots, goal.ByMs, now.UnixMilli())
+		legacySlots = splitAtBatteryGoal(legacySlots, goal.ByMs, now.UnixMilli())
+	}
 	forecastInputs = append([]Slot(nil), slots...)
 	liveLoadW, liveLoadOK := s.liveHouseLoadW()
 	liveLoadOK = liveLoadOK && finite(liveLoadW) && liveLoadW >= 0
@@ -1719,6 +1801,9 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 	requestedSlots := len(slots)
 	var inputErr error
 	slots, inputErr = planningInputPrefix(slots)
+	if loaded, loadErr := houseLoadPrefix(slots); loadErr != nil {
+		slots, inputErr = loaded, loadErr
+	}
 	if inputErr != nil {
 		s.recordPlanningFailure(request, "forecast_inputs", inputErr.Error(), forecastInputs, p, nil)
 	}
@@ -1853,6 +1938,21 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 	// solver. Calibrating point errors against the risk adjustment biases them.
 	baseForecastSlots := append([]Slot(nil), slots...)
 
+	// The owner's backup reserve holds a floor in every slot set, sized on
+	// the cautious forecast, and a refill target once the fleet is short.
+	var reservePlan *ReservePlan
+	if reserve := s.BackupReserve(); reserve.Active() && p.CapacityWh > 0 {
+		floors := backupReserveFloors(fallbackSlots, p, reserve, baseLoad)
+		shortSince := s.reserveShortfall(p.InitialSoC, floors[0], executionNow)
+		reservePlan = applyBackupReserve([][]Slot{slots, fallbackSlots, baseForecastSlots},
+			fallbackSlots, p, reserve, baseLoad, shortSince)
+	}
+	// The battery goal is the target of the slot it is due in.
+	var goalPlan *GoalPlan
+	if goal != nil && goal.ByMs > executionNow.UnixMilli() && p.CapacityWh > 0 {
+		goalPlan = applyBatteryGoal([][]Slot{slots, fallbackSlots, baseForecastSlots}, slots, p, *goal)
+	}
+
 	// Default terminal valuation. Mode-dependent because self-consumption
 	// is a constrained game: the battery can only offset local load, not
 	// export, so stored energy is worth what it SAVES on future import
@@ -1898,18 +1998,20 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 	// also populated with the first entry for the emergency Go-DP fallback.
 	var loadpointID string
 	if s.Loadpoints != nil || s.Loadpoint != nil {
-		slotLenMin := 60 // safe fallback — most price sources are hourly
-		if len(slots) > 0 && slots[0].LenMin > 0 {
-			slotLenMin = slots[0].LenMin
-		}
 		if s.Loadpoints != nil {
-			p.Loadpoints = s.Loadpoints(slotLenMin)
+			p.Loadpoints = s.Loadpoints()
 		}
 		if len(p.Loadpoints) == 0 && s.Loadpoint != nil {
-			if spec := s.Loadpoint(slotLenMin); spec != nil {
+			if spec := s.Loadpoint(); spec != nil {
 				p.Loadpoints = []*LoadpointSpec{spec}
 			}
 		}
+		for _, lp := range p.Loadpoints {
+			if lp != nil && !lp.TargetAt.IsZero() {
+				lp.TargetSlotIdx = departureSlot(slots, lp.TargetAt)
+			}
+		}
+		priceChargeStarts(p.Loadpoints, slots, forecasts)
 	}
 	warnings := append(forecastWarnings, limitPlanningLoadpointSteps(&p)...)
 	// The worker's plan was published with the battery making the car's
@@ -2302,6 +2404,18 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 	plan.DecisionID = s.nextDecisionIDLocked()
 	// A safety_k of 0 asks for no caution; NaN asks for caution it cannot get.
 	plan.CautionOff = cautionOff && request.safetyK != 0
+	if reservePlan != nil {
+		published := *reservePlan
+		if published.RefillByMs != 0 {
+			published.RefillShortWh = reserveRefillShortWh(slots, plan, published, p.Mode, p.CapacityWh)
+		}
+		plan.Reserve = &published
+	}
+	if goalPlan != nil {
+		published := *goalPlan
+		published.ShortWh = goalShortWh(slots, plan, published, p)
+		plan.Goal = &published
+	}
 	cautionChanged := plan.CautionOff != (s.last != nil && s.last.CautionOff)
 	s.last = &plan
 	if f := s.lastPlanningFailure; f != nil && f.RecoveredDecisionID == "" {
@@ -2386,6 +2500,7 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 	if downsidePrimary && !plan.Solver.Fallback {
 		s.startCoreDPShadow(plan, slots, p, reason, replanAtMs)
 	}
+	s.startReserveCost(plan, slots, p)
 	return &plan
 }
 
@@ -2864,6 +2979,11 @@ func (s *Service) onlineFleetParams(p Params, fleet []BatteryFleetMember, fuseMa
 		sumSoCWh += initialEnergyWh
 		maxCharge += b.MaxChargeW
 		maxDischarge += b.MaxDischargeW
+		var learned LearnedLimits
+		if s.LearnedBatteryLimits != nil {
+			tempC, voltageV := batteryPackNow(r.Data)
+			learned = learnedLimits(s.LearnedBatteryLimits(b.Driver, tempC), voltageV)
+		}
 		storages = append(storages, StorageAssetSpec{
 			ID:                  b.Driver,
 			CapacityWh:          b.CapacityWh,
@@ -2874,6 +2994,7 @@ func (s *Service) onlineFleetParams(p Params, fleet []BatteryFleetMember, fuseMa
 			MaxDischargeW:       b.MaxDischargeW,
 			ChargeEfficiency:    p.ChargeEfficiency,
 			DischargeEfficiency: p.DischargeEfficiency,
+			Learned:             learned,
 		})
 	}
 	if totalCap <= 0 {
@@ -2906,5 +3027,5 @@ func (s *Service) onlineFleetParams(p Params, fleet []BatteryFleetMember, fuseMa
 		storages[i].MaxDischargeW *= dischargeScale
 	}
 	p.Storages = storages
-	return withDeviceSoCCeilings(p, s.Tele), true
+	return withDeviceSoCCeilings(withDeviceSoCFloors(p, s.Tele), s.Tele), true
 }

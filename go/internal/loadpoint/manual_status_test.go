@@ -83,6 +83,11 @@ func TestManualStatusFrom(t *testing.T) {
 			now: t0.Add(50 * time.Second), wantState: ManualLimited, wantCmdA: 0, wantLimit: "fuse_cooldown",
 		},
 		{
+			name: "a hold below 6 A on each phase gets no order",
+			st:   ordered(0, "below_phase_minimum", t0.Add(2*time.Second)), ch: easee(0, false, "", false),
+			now: t0.Add(10 * time.Second), wantState: ManualLimited, wantCmdA: 0, wantLimit: "below_phase_minimum",
+		},
+		{
 			name: "a charger without a limit reading is only ever sent or charging",
 			st:   ordered(11040, "manual_hold", t0.Add(2*time.Second)), ch: ChargerReading{Known: true},
 			now: t0.Add(time.Minute), wantState: ManualSent, wantCmdA: 16,
@@ -171,5 +176,30 @@ func TestManualStatusDoesNotCallOldChargingFlagMeasuredPower(t *testing.T) {
 	st.PowerUnavailable = true
 	if got := ManualStatusFrom(hold, true, st, ch, now); got.State != ManualUnavailable {
 		t.Fatalf("stale power reported charging: %+v", got)
+	}
+}
+
+func TestManualStatusStartStopUsesDriverAmps(t *testing.T) {
+	now := time.Now()
+	for _, tc := range []struct {
+		phases     int
+		amps, step float64
+	}{{3, 16, 11520}, {1, 32, 7680}} {
+		h := ManualHold{PowerW: tc.step, StartedAt: now.Add(-4 * time.Minute)}
+		st := State{Phases: tc.phases, VoltageV: 230, CommandedW: tc.step, CommandedKnown: true, CommandedReason: "manual_hold", CurrentPowerW: tc.step - 250}
+		ch := ChargerReading{Known: true, UpdatedAt: now, LimitKnown: true, LimitA: tc.amps, FixedStepW: tc.step, FixedAmps: tc.amps}
+		got := ManualStatusFrom(h, true, st, ch, now)
+		if got.State != ManualCharging || got.RequestedA != tc.amps || got.CommandedA != tc.amps || got.RequestedW != tc.step {
+			t.Fatalf("%+v", got)
+		}
+		st.CurrentPowerW, st.CommandedW, st.CommandedReason, ch.LimitA = 0, 0, "fuse_limit", 0
+		limited := ManualStatusFrom(h, true, st, ch, now)
+		if limited.State != ManualLimited || limited.CommandedA != 0 || limited.RequestedA != tc.amps {
+			t.Fatalf("%+v", limited)
+		}
+		h.PowerW = 6 * 230 * float64(tc.phases)
+		if low := ManualStatusFrom(h, true, st, ch, now); low.RequestedA != 6 {
+			t.Fatalf("%+v", low)
+		}
 	}
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"strconv"
 	"time"
 
 	"github.com/srcfl/ftw/go/internal/loadpoint"
@@ -73,5 +74,22 @@ func currentOCPPDeviceID(h *ocpp.Handler, name string) string {
 	if !ok || ident.Serial == "" {
 		return ""
 	}
-	return state.ResolveDeviceID(ident.Vendor, ident.Serial, "", "")
+	dev := ocppDevice(name, ident)
+	return state.ResolveDeviceID(dev.Make, dev.Serial, "", "")
+}
+
+// ocppDevice is the device a loadpoint name stands for. An outlet of a
+// dual-outlet charger ("<id>:<n>") is keyed by the box's identity plus its
+// connector: stable hardware identity, and apart from the other outlet, so
+// two cars on one box keep their own saved offer, energy and history.
+func ocppDevice(name string, ident ocpp.ChargerIdentity) state.Device {
+	serial, endpoint := ident.Serial, "ocpp://"+ident.ID
+	if ident.Connector > 0 {
+		suffix := "#connector-" + strconv.Itoa(ident.Connector)
+		if serial != "" {
+			serial += suffix
+		}
+		endpoint += suffix
+	}
+	return state.Device{DriverName: name, Make: ident.Vendor, Serial: serial, Endpoint: endpoint}
 }

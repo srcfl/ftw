@@ -45,8 +45,11 @@ var Fields = map[string][]string{
 
 	MsgEvent: {"eventId", "ts", "kind", "severity", "args", "src", "lp", "cars"},
 
-	MsgRoster: {"rosterSeq", "ttlS", "devices", "grant", "pending", "noise", "webpush"},
-	"Device":  {"id", "key", "role", "scopes", "epoch", "tun", "agent"},
+	MsgRoster: {"rosterSeq", "ttlS", "devices", "grant", "pending", "noise", "webpush", "claim"},
+	// A new box waiting for its owner (ADR 0014): 24 bits of its claim
+	// code's hash, never the code.
+	"Claim":  {"lookup"},
+	"Device": {"id", "key", "role", "scopes", "epoch", "tun", "agent"},
 	// An agent row's grant (docs/agents.md). The client's name and the
 	// ticket came from FTW Cloud's own consent page and support system.
 	"Agent":      {"scopes", "ops", "caps", "expiresAtMs", "principal"},

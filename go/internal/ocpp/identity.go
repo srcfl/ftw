@@ -23,6 +23,9 @@ type ChargerIdentity struct {
 	// ID is the identity the charger dialled with — its driver name in
 	// telemetry, and what a charger entry adopts.
 	ID string
+	// Connector is the outlet a loadpoint name addressed, or 0 for the
+	// whole charger. Only CurrentIdentity sets it.
+	Connector int
 	// Vendor, Model, Serial and Firmware come from BootNotification. Any of
 	// them may be empty; chargers vary in what they bother to report.
 	Vendor   string
@@ -45,7 +48,7 @@ func (h *Handler) Identities() []ChargerIdentity {
 	defer h.mu.Unlock()
 	out := make([]ChargerIdentity, 0, len(h.chargers))
 	for id, s := range h.chargers {
-		if !h.approved[id] {
+		if !h.adoptedLocked(id) {
 			continue
 		}
 		if s.vendor == "" && s.serial == "" {
@@ -90,7 +93,7 @@ func (h *Handler) noteIdentity(id string) {
 		Firmware: s.firmware,
 	}
 	fn := h.identityReported
-	approved := h.approved[id]
+	approved := h.adoptedLocked(id)
 	h.mu.Unlock()
 	if !approved || fn == nil {
 		return
@@ -114,15 +117,22 @@ func (h *Handler) callback(id string, fn func()) {
 
 // CurrentIdentity returns only an adopted charger's identity reported on its
 // current connection. Historical UI labels cannot bind a new control request.
-func (h *Handler) CurrentIdentity(id string) (ChargerIdentity, bool) {
+// For an outlet address it is the charger's identity with Connector set: the
+// outlet is part of the box, not a device of its own.
+func (h *Handler) CurrentIdentity(name string) (ChargerIdentity, bool) {
 	if h == nil {
 		return ChargerIdentity{}, false
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	id, n := h.resolveLocked(name)
 	s := h.chargers[id]
-	if s == nil || !h.approved[id] || !s.online || !s.identityCurrent {
+	adopted := h.adoptedLocked(id)
+	if n > 0 {
+		adopted = h.approved[name]
+	}
+	if s == nil || !adopted || !s.online || !s.identityCurrent {
 		return ChargerIdentity{}, false
 	}
-	return ChargerIdentity{ID: id, Vendor: s.vendor, Model: s.model, Serial: s.serial, Firmware: s.firmware}, true
+	return ChargerIdentity{ID: id, Connector: n, Vendor: s.vendor, Model: s.model, Serial: s.serial, Firmware: s.firmware}, true
 }

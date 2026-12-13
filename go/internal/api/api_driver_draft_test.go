@@ -222,7 +222,7 @@ func TestKeepWaitsForAnExpiryAlreadyInFlight(t *testing.T) {
 		t.Fatalf("keep answered %d %v while an expiry held the update lock", got.code, got.body)
 	case <-time.After(100 * time.Millisecond):
 	}
-	if !srv.revertDraft("demo.lua") {
+	if reverted, err := srv.revertDraft("demo.lua"); !reverted || err != nil {
 		srv.driverUpdateMu.Unlock()
 		t.Fatal("keep removed the record before the in-flight expiry finished")
 	}

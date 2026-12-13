@@ -25,21 +25,30 @@ import (
 // "QUIC"): the race with the WebSocket, the bindings, and how each message
 // travels.
 
-// serveQUIC makes the fake service answer QUIC on the UDP port that matches
-// its TCP one, with the same handshake and loop as its WebSocket. A dropping
-// service reads every packet and answers none, as a network that blocks UDP.
-func (s *fakeService) serveQUIC(dropping bool) string { return s.serveQUICWith(dropping, false) }
-
-// serveQUICWith is serveQUIC with early data on when early, and each
-// connection's use of it kept in usedEarly.
-func (s *fakeService) serveQUICWith(dropping, early bool) string {
+// listenUDP opens the port the service answers QUIC on, which
+// newQUICHarness gives the box. It is a free one: the number of the TCP
+// port may be taken on UDP.
+func (s *fakeService) listenUDP() net.PacketConn {
 	s.t.Helper()
-	addr := s.srv.Listener.Addr().String()
-	pc, err := net.ListenPacket("udp", addr)
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
 		s.t.Fatal(err)
 	}
 	s.t.Cleanup(func() { _ = pc.Close() })
+	s.quicAddr = pc.LocalAddr().String()
+	return pc
+}
+
+// serveQUIC makes the fake service answer QUIC, with the same handshake and
+// loop as its WebSocket. A dropping service reads every packet and answers
+// none, as a network that blocks UDP.
+func (s *fakeService) serveQUIC(dropping bool) { s.serveQUICWith(dropping, false) }
+
+// serveQUICWith is serveQUIC with early data on when early, and each
+// connection's use of it kept in usedEarly.
+func (s *fakeService) serveQUICWith(dropping, early bool) {
+	s.t.Helper()
+	pc := s.listenUDP()
 	if dropping {
 		go func() {
 			buf := make([]byte, 2048)
@@ -49,7 +58,7 @@ func (s *fakeService) serveQUICWith(dropping, early bool) string {
 				}
 			}
 		}()
-		return addr
+		return
 	}
 	tr := &quic.Transport{Conn: pc}
 	s.t.Cleanup(func() { _ = tr.Close() })
@@ -90,7 +99,6 @@ func (s *fakeService) serveQUICWith(dropping, early bool) string {
 			}()
 		}
 	}()
-	return addr
 }
 
 // A box that dials again sends its target as early data, with the ticket
@@ -136,7 +144,7 @@ func newQUICHarness(t *testing.T, svc *fakeService) *harness {
 		Site: h.site, Roster: fakeRoster{state: h.roster}, KV: h.kv, KeyPath: h.keyPath, Build: "test",
 		Started: time.Now().Add(-time.Minute), ClockSynced: func() bool { return true },
 		Notify: func(kind string) { h.pushed <- kind }, Tunnel: h.tunnel,
-		Endpoint: svc.endpoint(), QUIC: true, ServiceKeys: []*ecdsa.PublicKey{&svc.key.PublicKey},
+		Endpoint: svc.endpoint(), QUIC: true, QUICAddr: svc.quicAddr, ServiceKeys: []*ecdsa.PublicKey{&svc.key.PublicKey},
 		RootCAs: svc.roots(), Tick: 20 * time.Millisecond,
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
@@ -242,8 +250,8 @@ func TestTheWebSocketTakesOverWhenUDPIsBlocked(t *testing.T) {
 // stays on the WebSocket, and QUIC goes first on this network next time.
 func TestALateQUICTeachesThatUDPGetsThrough(t *testing.T) {
 	svc := newFakeService(t)
-	// The QUIC listener sits behind a proxy on the TCP port's UDP twin that
-	// holds every packet 400 ms, so QUIC opens well after the WebSocket.
+	// The QUIC listener sits behind a proxy that holds every packet 400 ms,
+	// so QUIC opens well after the WebSocket.
 	back, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -258,12 +266,7 @@ func TestALateQUICTeachesThatUDPGetsThrough(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = ln.Close() })
-	front, err := net.ListenPacket("udp", svc.srv.Listener.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = front.Close() })
-	go slowProxy(front, back.LocalAddr(), 400*time.Millisecond)
+	go slowProxy(svc.listenUDP(), back.LocalAddr(), 400*time.Millisecond)
 
 	h := newQUICHarness(t, svc)
 	h.grant(t, protocol.ScopeLiveRead)
@@ -437,13 +440,7 @@ func TestWhatCountsAsQUICFailing(t *testing.T) {
 // second on this network even when a QUIC dial wins again.
 func TestAQUICSessionThatEndsBeforeHelloOKDemotesQUIC(t *testing.T) {
 	svc := newFakeService(t)
-	addr := svc.srv.Listener.Addr().String()
-	pc, err := net.ListenPacket("udp", addr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = pc.Close() })
-	tr := &quic.Transport{Conn: pc}
+	tr := &quic.Transport{Conn: svc.listenUDP()}
 	t.Cleanup(func() { _ = tr.Close() })
 	tc := svc.srv.TLS.Clone()
 	tc.NextProtos = []string{cloudwire.ALPNBox}
@@ -476,7 +473,7 @@ func TestAQUICSessionThatEndsBeforeHelloOKDemotesQUIC(t *testing.T) {
 	// Under load the QUIC handshake can outlast cloudwire.RaceDelay, and the
 	// WebSocket would then win before QUIC was tried. Hold the WebSocket
 	// until QUIC has failed here, which puts it first on this network.
-	network := localNetwork(addr)
+	network := localNetwork(svc.quicAddr)
 	var link atomic.Pointer[Link]
 	svc.mu.Lock()
 	svc.beforeWebSocket = func() {
@@ -506,5 +503,46 @@ func TestAQUICSessionThatEndsBeforeHelloOKDemotesQUIC(t *testing.T) {
 	h.link.rememberWinner(network, cloudwire.TransportQUIC)
 	if got := h.link.preferred(network); got != cloudwire.TransportWebSocket {
 		t.Fatalf("a QUIC win moved %q first within the day", got)
+	}
+}
+
+// QUIC goes to the WebSocket endpoint's host and port, 443 when it names
+// none.
+func TestQUICGoesToTheEndpointsPort(t *testing.T) {
+	for endpoint, want := range map[string]string{
+		"wss://cloud.test/v1/box":      "cloud.test:443",
+		"wss://cloud.test:8443/v1/box": "cloud.test:8443",
+	} {
+		l := &Link{quicOn: true, opts: Options{Endpoint: endpoint}}
+		if got, ok := l.quicAddr(); !ok || got != want {
+			t.Errorf("%s: %q, %v, want %q", endpoint, got, ok, want)
+		}
+	}
+}
+
+// The box never dials from a port another socket holds on loopback, where
+// the replies would go. macOS hands such a port to a socket for both
+// address families.
+func TestADialGetsAPortOfItsOwn(t *testing.T) {
+	loopback := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}
+	held := map[int]bool{}
+	for range 200 {
+		c, err := net.ListenUDP("udp4", loopback)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = c.Close() })
+		held[c.LocalAddr().(*net.UDPAddr).Port] = true
+	}
+	for range 2000 {
+		c, err := socketFor(loopback)
+		if err != nil {
+			t.Fatal(err)
+		}
+		port := c.LocalAddr().(*net.UDPAddr).Port
+		_ = c.Close()
+		if held[port] {
+			t.Fatalf("a dial got port %d, which another socket holds on 127.0.0.1", port)
+		}
 	}
 }

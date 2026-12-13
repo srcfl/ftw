@@ -111,17 +111,11 @@ if [ -s "${UNCLASSIFIED}" ]; then
   exit 1
 fi
 
-# Operational skills are copied for both Codex and Claude. Unlike prose, stale
-# commands here can be executed against a real host, so do not grandfather
-# removed command paths and keep the two tool surfaces byte-identical.
-if ! diff -ru "${ROOT}/.agents/skills" "${ROOT}/.claude/skills" >/dev/null; then
-  echo "operational skill copies under .agents/skills and .claude/skills differ" >&2
-  diff -ru "${ROOT}/.agents/skills" "${ROOT}/.claude/skills" >&2 || true
-  exit 1
-fi
-
+# Operational skills live once, in .agents/skills (.claude/skills links
+# there). Unlike prose, stale commands here can be run against a real host,
+# so do not grandfather removed command paths.
 if rg --no-heading --line-number '(?:\./cmd/forty-two-watts|go/cmd/forty-two-watts)' \
-  "${ROOT}/.agents/skills" "${ROOT}/.claude/skills"; then
+  "${ROOT}/.agents/skills"; then
   echo "operational skills reference the removed Go command path" >&2
   exit 1
 fi

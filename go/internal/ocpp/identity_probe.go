@@ -23,7 +23,7 @@ var errIdentityProbeUnsupported = errors.New("BootNotification trigger is not su
 // delay. The rate limit survives reconnects. Neither Accepted nor a historical
 // serial establishes identity; only a fresh BootNotification does that.
 func (h *Handler) scheduleIdentityProbeLocked(id string, s *chargerState) {
-	if h.identityProbeStopped || h.identityProbe == nil || !h.approved[id] || !s.online ||
+	if h.identityProbeStopped || h.identityProbe == nil || !h.adoptedLocked(id) || !s.online ||
 		s.identityCurrent || s.identityProbeTimer != nil || s.identityProbeAttempts >= maxIdentityProbeAttempts {
 		return
 	}
@@ -52,7 +52,7 @@ func (h *Handler) requestIdentity(id string, epoch uint64) {
 		return
 	}
 	s.identityProbeTimer = nil
-	if h.identityProbeStopped || !h.approved[id] || !s.online || s.identityCurrent {
+	if h.identityProbeStopped || !h.adoptedLocked(id) || !s.online || s.identityCurrent {
 		h.mu.Unlock()
 		return
 	}

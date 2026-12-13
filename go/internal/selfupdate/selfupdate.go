@@ -102,6 +102,19 @@ type Config struct {
 	NativeRoot       string
 	NativeRestart    func() error
 	NativeReleaseURL string // test override; empty uses the public GitHub release URL
+	// FixTrials says this install may run fix trials: native, under a
+	// launcher that reads fix tags. FixReleaseURL overrides where fix
+	// builds come from, for tests.
+	FixTrials     bool
+	FixReleaseURL string
+	// CurrentCommit is the git commit the running binary was built from,
+	// empty when the build names none or has local changes (BuildCommit).
+	// A fix must be built on this commit.
+	CurrentCommit string
+	// FixSettings copies the box's settings aside before a fix trial is
+	// staged, so they can be put back when it ends without keep. A failure
+	// stops the trial. Nil copies nothing.
+	FixSettings func(tag string) error
 	// NativeTrialTimeout is how long a new native Core may take to become
 	// ready. The next Core writes no status before it is ready, so a native
 	// "restarting" status is not stale until this much time has passed.
@@ -234,7 +247,9 @@ func New(cfg Config, store Store) *Checker {
 	if cfg.HTTPClient == nil {
 		cfg.HTTPClient = &http.Client{Timeout: defaultHTTPTimeout}
 	}
-	channel := inferChannel(cfg.CurrentVersion)
+	// A fix keeps the channel of the release it was built from.
+	release := nativeupdate.ReleaseOf(cfg.CurrentVersion)
+	channel := inferChannel(release)
 	if store != nil {
 		if persisted, ok := store.LoadConfig(channelKey); ok && persisted != "" {
 			if persisted == "edge" {
@@ -243,7 +258,7 @@ func New(cfg Config, store Store) *Checker {
 			} else if parsed, err := ParseChannel(persisted); err == nil {
 				channel = parsed
 			}
-		} else if isBetaTag(cfg.CurrentVersion) || isStableTag(cfg.CurrentVersion) {
+		} else if isBetaTag(release) || isStableTag(release) {
 			// Save the channel this release implies. A beta box that later
 			// installs the stable its beta became must stay on beta.
 			if err := store.SaveConfig(channelKey, string(channel)); err != nil {
@@ -298,6 +313,11 @@ func (c *Checker) announceInstalled() {
 	if c.cfg.Bus == nil || prev == "" || prev == "dev" || cur == "dev" {
 		// A first boot has nothing to have updated from, and a dev binary
 		// changes identity every build without ever installing anything.
+		return
+	}
+	if nativeupdate.ValidFixTag(cur) || nativeupdate.ValidFixTag(prev) {
+		// A fix trial and its way back are no update; the owner's
+		// assistant started it and reports it.
 		return
 	}
 	c.cfg.Bus.Publish(events.UpdateInstalled{
@@ -373,7 +393,8 @@ func (c *Checker) Check(ctx context.Context, force bool) (Info, error) {
 		c.info.FullBackupRequired = c.cfg.CurrentStateSchema <= 0 ||
 			targetStateSchema <= 0 ||
 			targetStateSchema != c.cfg.CurrentStateSchema
-		c.info.UpdateAvailable = channelUpdateAvailable(targetTag, c.info.Current)
+		// A fix compares as the release it was built from.
+		c.info.UpdateAvailable = channelUpdateAvailable(targetTag, nativeupdate.ReleaseOf(c.info.Current))
 	} else {
 		// Either GH has no published release yet, or its package has not
 		// finished uploading. Keep the prior Latest visible (so the UI

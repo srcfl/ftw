@@ -10,12 +10,22 @@ primitives an agent or another automation needs in order to work with the
 home's energy system. Home Assistant, MQTT and a database the owner runs for
 their own analysis sit on top. Core does not absorb those tools.
 
+FTW is agentic first. An owner sets up, configures and troubleshoots their
+home by asking their own AI assistant, which works through FTW's tools with
+the rights the owner grants. The box's own pages stay complete for anyone
+who would rather click. The FTW apps serve daily life: what happens now,
+what comes next and quick actions. An owner in the app who wants to change
+how the home runs asks their assistant. Design each new capability for the
+assistant first, with a tool that says what it does, which right it needs,
+what it changed and why it refused; then give it a page if people need one.
+
 An owner must be able to set up the full system through an authorized
-assistant, starting with a new box. The conversation should ask only for
-missing facts and choices, keep an unfinished draft on the box, and separate
-saved settings from measured and verified operation. The owner must also be
-able to share a revocable grant with another person's own assistant through
-a code. Everyday status and history must stay direct, without a setup
+assistant, starting with a new box, in one flow and without having to open
+the box's page or be at home. The conversation should ask only for missing
+facts and choices, keep an unfinished draft on the box, and separate saved
+settings from measured and verified operation. The owner must also be able
+to share a revocable grant with another person's own assistant through a
+code. Everyday status and history must stay direct, without a setup
 interview. These are requirements; the [agent-led setup proposal](docs/adr/0011-agent-led-setup.md)
 names the delivery and evidence still needed.
 
@@ -232,9 +242,12 @@ remains after its caller disconnects; it is not a control lease.
 Agent first means a supported way to use FTW, not just agent-friendly source
 code. An authorized agent needs structured access to measurements, history,
 forecasts, plans, decisions, command results and actual outcomes for analysis.
-It must be able to change schedules and goals, submit a proposed plan and
-verify the result without operating the UI. Report freshness, provenance,
-rejection reasons and the distinction between acceptance and physical effect.
+It must be able to set up and configure the site, change schedules and goals,
+submit a proposed plan and verify the result without operating the UI. Report
+freshness, provenance, rejection reasons and the distinction between
+acceptance and physical effect. Each tool says what it does and which right
+it needs. A refusal names the cause, the missing right and where the owner
+grants it, so neither the owner nor the assistant has to guess.
 
 Local access and cloud MCP access are part of the direction. Reuse the
 webapp's encrypted session and relay where they fit; verify the fit before
@@ -348,6 +361,24 @@ individual support for every self-hosted site that can report only a version
 number while releases still move quickly. Support that an agent can carry
 out needs the user's authorization and access to that gateway. The box keeps
 planning and controlling when the agent and the network are gone.
+
+## A loop that makes FTW better
+
+FTW runs on real equipment in real homes, and each owner can bring an
+assistant. Together they form a loop. An owner who meets a problem asks
+their assistant to find the cause. The assistant reads the evidence, changes
+a Lua driver or proposes a Core fix, and tries it on the owner's own box.
+It keeps the change only when the owner says yes and the box's readings show
+that it works. Then it sends the tested change and its evidence to the
+project as an issue. Maintainers review it, and a release brings it to every
+home with the same equipment. Data that owners choose to share trains better
+forecasts and plans in the same way.
+
+No one needs to write code to take part; the equipment and an assistant are
+enough. Safety does not rest on the contributor. Core validates every
+command, a trial ends and falls back on its own, and nothing reaches the
+project without the owner's yes and a maintainer's review. A change tried on
+one box is evidence for that box and its equipment, not proof for every site.
 
 ## Ownership and contributions
 

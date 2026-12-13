@@ -66,6 +66,7 @@ func (s *State) updateBatteryChargeFull(store *telemetry.Store, capacities map[s
 		}
 	}
 	s.updateBatteryDeviceSoCMax(store, capacities)
+	s.updateBatteryDeviceSoCMin(store, capacities)
 	for name := range capacities {
 		r := store.Get(name, telemetry.DerBattery)
 		h := store.DriverHealth(name)

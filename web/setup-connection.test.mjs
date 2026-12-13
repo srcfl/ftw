@@ -248,6 +248,40 @@ describe('setup planner on a new box', () => {
   });
 });
 
+// A box that waits for its owner on FTW Cloud (ADR 0014) has started empty
+// with no owner. The wizard asks it for the house password, as it asks a new
+// box, and sets it on its own route before the settings.
+describe('setup on a box that waits for its owner', () => {
+  const claim = info => ({ FTWClaim: { mount: () => Promise.resolve(info) } });
+
+  it('sets the house password first, then saves the settings', async () => {
+    const rig = wizard('?step=2', false, [], { '/api/auth/password': { status: 'ok', lan_auth: true } },
+      claim({ code: '7K2PQ-9XM4D', link: true, waiting: true, reachable: true }));
+    await settled();
+    rig.elements['fuse-amps'].value = '20';
+    rig.save();
+    assert.equal(rig.saved(), false, 'no password, no save');
+    rig.elements['house-password'].value = 'a long house password';
+    rig.elements['house-password-confirm'].value = 'a long house password';
+    rig.save();
+    await settled();
+    const posts = rig.requests.filter(r => r.opts?.method === 'POST').map(r => r.path);
+    assert.deepEqual(posts, ['/api/auth/password', '/api/config']);
+    assert.deepEqual(JSON.parse(rig.requests.find(r => r.path === '/api/auth/password').opts.body),
+      { enabled: true, password: 'a long house password' });
+    assert.equal(rig.posted().house_password, undefined);
+  });
+
+  it('asks no password of a box with an owner', async () => {
+    const rig = wizard('?step=2', false, [], {}, claim({ owner: 'password', link: true, reachable: true }));
+    await settled();
+    rig.elements['fuse-amps'].value = '20';
+    rig.save();
+    assert.equal(rig.saved(), true);
+    assert.equal(rig.requests.some(r => r.path === '/api/auth/password'), false);
+  });
+});
+
 // Settings' device flow in the guide: find the driver, give the address,
 // and test the device when it is added.
 const SUNGROW = { id: 'sungrow', name: 'Sungrow SH Hybrid Inverter', manufacturer: 'Sungrow', filename: 'sungrow.lua',
@@ -267,7 +301,17 @@ const EASEE = { id: 'easee_cloud', name: 'Easee Cloud', manufacturer: 'Easee', f
   config_secrets: ['password'] };
 const SOLAREDGE_PV = { id: 'solaredge_pv', name: 'SolarEdge PV', manufacturer: 'SolarEdge', filename: 'solaredge_pv.lua',
   path: 'drivers/solaredge_pv.lua', protocols: ['modbus'], capabilities: ['pv', 'pv-curtail'], connection_defaults: { port: 502, unit_id: 1 } };
-const CATALOG = [SUNGROW, HUAWEI, SDM630, ZAP, EASEE, SOLAREDGE_PV];
+const CTEK_HYBRID = { id: 'ctek_hybrid', name: 'CTEK Chargestorm (Modbus + MQTT)', manufacturer: 'CTEK', filename: 'ctek_hybrid.lua',
+  path: 'drivers/ctek_hybrid.lua', protocols: ['modbus', 'mqtt'], capabilities: ['ev'], connection_defaults: { port: 502, unit_id: 1 } };
+const HA_CHARGER = { id: 'home_assistant_charger', name: 'Charger (Home Assistant MQTT)',
+  path: 'drivers/home_assistant_charger.lua', protocols: ['mqtt'], capabilities: ['ev'] };
+const ZAPPI = { id: 'myenergi_zappi', name: 'myenergi Zappi', path: 'drivers/myenergi_zappi.lua',
+  protocols: ['http'], capabilities: ['ev'], http_hosts: ['*.myenergi.net'], config_secrets: ['api_key'] };
+const HA_CAR = { id: 'home_assistant_vehicle', name: 'Vehicle (Home Assistant MQTT)', read_only: true,
+  path: 'drivers/home_assistant_vehicle.lua', protocols: ['mqtt'], capabilities: ['vehicle'] };
+const TESLAMATE = { id: 'teslamate_vehicle', name: 'TeslaMate', read_only: true,
+  path: 'drivers/teslamate_vehicle.lua', protocols: ['mqtt'], capabilities: ['vehicle'] };
+const CATALOG = [SUNGROW, HUAWEI, SDM630, ZAP, EASEE, SOLAREDGE_PV, CTEK_HYBRID, HA_CHARGER, ZAPPI, HA_CAR, TESLAMATE];
 const flush = async () => { for (let i = 0; i < 6; i++) await settled(); };
 const tags = card => card.children.find(c => c.className === 'drv-catalog-tags').children.map(t => t.textContent);
 
@@ -282,6 +326,123 @@ async function devicesStep(replies = {}) {
 }
 
 describe('setup devices — one flow with Settings', () => {
+  it('accepts a saved Home Assistant charger with a legacy MQTT broker block', async () => {
+    const rig = await devicesStep();
+    const flow = rig.sandbox.FTWDeviceFlow;
+    const driver = { lua: HA_CHARGER.path, mqtt: { host: 'core-mosquitto', port: 1883 },
+      config: { state_topic: 'ftw/state', command_topic: 'ftw/command', max_a: 16 } };
+    assert.equal(flow.connectionError(driver), '');
+    driver.capabilities = { mqtt: { host: '' } };
+    assert.match(flow.connectionError(driver), /Enter the MQTT broker host/);
+  });
+
+  it('tests a Home Assistant charger with distinct MQTT topics and typed settings', async () => {
+    const rig = await devicesStep({ '/api/drivers/test': { ok: true, readings: [{ type: 'ev', smoothed_w: 0 }] } });
+    rig.card('home_assistant_charger').click();
+    rig.elements['dev-host'].value = 'core-mosquitto';
+    rig.elements['dev-mqtt-username'].value = 'charger-user';
+    rig.elements['dev-mqtt-password'].value = 'mqtt-password';
+    rig.elements['dev-charger-state_topic'].value = 'ftw/charger/zappi/state';
+    rig.elements['dev-charger-command_topic'].value = 'ftw/charger/zappi/state';
+    rig.elements['dev-charger-max_a'].value = '16';
+    rig.elements['dev-charger-phases'].value = '1';
+    rig.elements['dev-charger-on_off'].checked = true;
+    rig.sandbox.addDevice();
+    assert.match(rig.elements['device-test'].textContent, /two different MQTT topics/);
+    rig.elements['dev-charger-command_topic'].value = 'ftw/charger/zappi/command';
+    rig.elements['dev-charger-max_a'].value = '5';
+    rig.sandbox.addDevice();
+    assert.match(rig.elements['device-test'].textContent, /whole number from 6 to 80/);
+    assert.deepEqual(rig.tests(), []);
+    rig.elements['dev-charger-max_a'].value = '16';
+    rig.sandbox.addDevice();
+    await flush();
+    const driver = rig.tests()[0];
+    assert.deepEqual(driver.capabilities.mqtt, { host: 'core-mosquitto', port: 1883, username: 'charger-user', password: 'mqtt-password' });
+    assert.deepEqual(driver.config, { state_topic: 'ftw/charger/zappi/state', command_topic: 'ftw/charger/zappi/command',
+      max_a: 16, phases: 1, on_off: true, own_load_balancing: false });
+    assert.match(rig.elements['device-list'].text(), /Connected · charger 0 W/);
+  });
+
+  it('offers own load balancing with its conditions, to a driver that knows it', async () => {
+    const rig = await devicesStep();
+    const flow = rig.sandbox.FTWDeviceFlow;
+    const keys = version => flow.connectionFields({ lua: 'drivers/home_assistant_charger.lua' }, { id: 'home_assistant_charger', version })
+      .map(field => field.key);
+    assert.ok(keys('0.2.0').includes('own_load_balancing'));
+    assert.ok(!keys('0.1.0').includes('own_load_balancing'));
+    const field = flow.connectionFields({ lua: 'drivers/myenergi_zappi.lua' }).find(f => f.key === 'own_load_balancing');
+    assert.match(field.note, /clamp on the main supply/);
+    assert.match(field.note, /at least 1 A below FTW’s main fuse/);
+    const driver = { lua: 'drivers/home_assistant_charger.lua', capabilities: { mqtt: { host: 'b' } },
+      config: { state_topic: 'a', command_topic: 'b', max_a: 16, own_load_balancing: true } };
+    assert.match(flow.connectionError(driver), /Start and stop only/);
+    driver.config.on_off = true;
+    assert.equal(flow.connectionError(driver), '');
+  });
+
+  it('asks for the topic and the VIN of a car from Home Assistant', async () => {
+    const rig = await devicesStep({ '/api/drivers/test': { ok: true, readings: [{ type: 'vehicle', smoothed_w: 0, soc: 0.62 }] } });
+    rig.card('home_assistant_vehicle').click();
+    rig.elements['dev-host'].value = 'core-mosquitto';
+    rig.elements['dev-mqtt-username'].value = 'car-user';
+    rig.elements['dev-mqtt-password'].value = 'mqtt-password';
+    rig.sandbox.addDevice();
+    assert.match(rig.elements['device-test'].textContent, /Enter the MQTT topic/);
+    rig.elements['dev-charger-topic'].value = 'ftw/vehicle/#';
+    rig.sandbox.addDevice();
+    assert.match(rig.elements['device-test'].textContent, /without \+ or #/);
+    rig.elements['dev-charger-topic'].value = 'ftw/vehicle/my-car/state';
+    rig.elements['dev-charger-vin'].value = '5YJ3E1EA1KF';
+    rig.sandbox.addDevice();
+    assert.match(rig.elements['device-test'].textContent, /Enter the car’s VIN/);
+    assert.deepEqual(rig.tests(), []);
+    rig.elements['dev-charger-vin'].value = '5YJ3E1EA1KF000000';
+    rig.elements['dev-charger-make'].value = 'Tesla';
+    rig.sandbox.addDevice();
+    await flush();
+    const driver = rig.tests()[0];
+    assert.deepEqual(driver.capabilities.mqtt, { host: 'core-mosquitto', port: 1883, username: 'car-user', password: 'mqtt-password' });
+    assert.deepEqual(driver.config, { topic: 'ftw/vehicle/my-car/state', vin: '5YJ3E1EA1KF000000', make: 'Tesla' });
+    assert.match(rig.elements['device-list'].text(), /Connected · car 62 %/);
+  });
+
+  it('asks for the VIN of a car from TeslaMate, which numbers its cars', async () => {
+    const rig = await devicesStep({ '/api/drivers/test': { ok: true, readings: [] } });
+    rig.card('teslamate_vehicle').click();
+    rig.elements['dev-host'].value = '192.168.1.10';
+    rig.sandbox.addDevice();
+    assert.match(rig.elements['device-test'].textContent, /Enter the car’s VIN/);
+    rig.elements['dev-charger-vin'].value = '5YJ3E1EA1KF000000';
+    rig.elements['dev-charger-car_id'].value = '2';
+    rig.sandbox.addDevice();
+    await flush();
+    assert.deepEqual(rig.tests()[0].config, { vin: '5YJ3E1EA1KF000000', car_id: 2 });
+  });
+
+  it('tests a direct Zappi with its hub serial and API key', async () => {
+    const rig = await devicesStep({ '/api/drivers/test': { ok: true, readings: [{ type: 'ev', smoothed_w: 0 }] } });
+    rig.card('myenergi_zappi').click();
+    assert.equal(rig.elements['dev-find-chargers'], undefined);
+    assert.equal(rig.elements['dev-secret-api_key'], undefined);
+    assert.equal(rig.elements['dev-charger-api_key'].type, 'password');
+    rig.elements['dev-charger-hub_serial'].value = '01234567';
+    rig.sandbox.addDevice();
+    assert.match(rig.elements['device-test'].textContent, /Enter the myenergi API key/);
+    assert.deepEqual(rig.tests(), []);
+    rig.elements['dev-charger-api_key'].value = 'sample-key';
+    rig.elements['dev-charger-serial'].value = '12345432';
+    rig.elements['dev-charger-phases'].value = '3';
+    rig.elements['dev-charger-host'].value = 'https://s20.myenergi.net';
+    rig.sandbox.addDevice();
+    assert.match(rig.elements['device-test'].textContent, /hostname without a URL or port/);
+    rig.elements['dev-charger-host'].value = 's20.myenergi.net';
+    rig.sandbox.addDevice();
+    await flush();
+    assert.deepEqual(rig.tests()[0].config, { hub_serial: '01234567', api_key: 'sample-key', serial: '12345432', phases: 3,
+      own_load_balancing: false, host: 's20.myenergi.net' });
+  });
+
   it('lists the catalog as cards, with the setup hint and reads only', async () => {
     const rig = await devicesStep();
     assert.equal(rig.visible(3), true);
@@ -326,6 +487,18 @@ describe('setup devices — one flow with Settings', () => {
     const [driver] = rig.posted().drivers;
     assert.deepEqual(driver, { name: 'sungrow', lua: 'drivers/sungrow.lua', is_site_meter: true, battery_capacity_wh: 9600,
       capabilities: { modbus: { host: '192.168.1.20', port: 502, unit_id: 1 } } });
+  });
+
+  it('tests a Modbus and MQTT charger at the one address it was given', async () => {
+    const rig = await devicesStep({ '/api/drivers/test': { ok: true, readings: [] } });
+    rig.card('ctek_hybrid').click();
+    assert.equal(rig.elements['dev-port'].value, '502');
+    rig.elements['dev-host'].value = '192.168.1.190';
+    rig.sandbox.addDevice();
+    await flush();
+    const both = { mqtt: { host: '192.168.1.190', port: 1883 }, modbus: { host: '192.168.1.190', port: 502, unit_id: 1 } };
+    assert.deepEqual(rig.tests()[0].capabilities, both, 'the test reaches the broker on the charger');
+    assert.match(rig.elements['device-list'].text(), /CTEK|ctek/);
   });
 
   it('keeps a device that does not answer out, with the hint, until Add anyway', async () => {
@@ -669,8 +842,9 @@ describe('setup with ChatGPT or Claude', () => {
 });
 
 describe('setup start and end', () => {
-  it('ends with one line to the iPhone app and pairing', () => {
+  it('ends with one line to the phone app in both stores and pairing', () => {
     assert.match(html, /href="https:\/\/apps\.apple\.com\/app\/ftw-energy\/id6822024949"/);
+    assert.match(html, /href="https:\/\/play\.google\.com\/store\/apps\/details\?id=energy\.ftw\.app"/);
     assert.match(html, /pair it from Settings → FTW app/);
   });
 

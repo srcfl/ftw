@@ -340,6 +340,22 @@ func (s *Service) SetAnnualBase(kWh float64, includesHeating bool) {
 	}
 }
 
+// PriorModel is the active profile before any learning: the generic shape at
+// the configured annual level, in the given zone. It carries no learned
+// bucket, heating fit or temperature.
+func (s *Service) PriorModel(zone string) Model {
+	m := NewModel(0)
+	if s != nil {
+		s.mu.RLock()
+		active := s.activeModelLocked()
+		m = newModel(active.PeakW, active.PriorScale)
+		m.PriorIncludesHeating = active.PriorIncludesHeating
+		s.mu.RUnlock()
+	}
+	m.Timezone = zone
+	return *m
+}
+
 // PredictWith is like Predict but forces a specific profile's model,
 // regardless of which profile is currently active. The calendar service
 // (issue #498) uses it to predict reduced "away"-profile load for the slots

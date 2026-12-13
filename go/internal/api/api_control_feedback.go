@@ -39,6 +39,7 @@ type ControlFeedback struct {
 	// Internal steps of the verdict; the API exposes their result above.
 	State              string `json:"-"`
 	pilotStale         bool
+	ownBalancing       bool     // a start/stop charger that sets its own current
 	VerificationTier   *int     `json:"-"`
 	VerificationLost   bool     `json:"-"`
 	Escalated          bool     `json:"-"` // not following long enough to be an alarm
@@ -296,7 +297,7 @@ func (s *Server) controlFeedback(now time.Time) []ControlFeedback {
 				f.RequestedW = watts(hold.PowerW)
 			}
 			if lp, ok := lps[rd.Driver]; ok && kind == telemetry.DerEV {
-				f.Mode = "plan"
+				f.Mode, f.ownBalancing = "plan", lp.OwnBalancing
 				if lp.SurplusOnly {
 					f.Mode = "solar"
 				}
@@ -312,8 +313,18 @@ func (s *Server) controlFeedback(now time.Time) []ControlFeedback {
 				}
 				if f.RequestedW != nil && lp.Phases > 0 && lp.VoltageV > 0 {
 					f.RequestedA = watts(*f.RequestedW / float64(lp.Phases) / lp.VoltageV)
+					// A start/stop charger's whole step asks for its own
+					// current. The step's room for a higher voltage is not a
+					// request for more than the charger has.
+					if lp.FixedAmps > 0 && *f.RequestedW == lp.MaxChargeW {
+						f.RequestedA = watts(lp.FixedAmps)
+					}
 				}
-				// A one-phase car takes a third of a three-phase order.
+				// A car on one or two phases takes its share of a
+				// three-phase order. Only the meter says which phase.
+				if f.RequestedW != nil && lp.Phases == 3 {
+					f.RequestedW = watts(lp.TakesW(*f.RequestedW))
+				}
 				if lp.CarPhases == 1 && lp.CarPhase > 0 {
 					f.ChargingPhase = fmt.Sprintf("L%d", lp.CarPhase)
 					maxW := loadpoint.OnePhaseCarMaxW(loadpoint.Config{MaxChargeW: lp.MaxChargeW}, site)
@@ -321,9 +332,6 @@ func (s *Server) controlFeedback(now time.Time) []ControlFeedback {
 						maxW = math.Min(maxW, lp.CarMaxW)
 					}
 					f.ChargingPhaseMaxW = watts(maxW)
-					if f.RequestedW != nil && lp.Phases == 3 {
-						f.RequestedW = watts(*f.RequestedW / 3)
-					}
 				}
 				if lp.PowerUnavailable {
 					fresh = false
@@ -472,16 +480,16 @@ func setControlStatus(f *ControlFeedback) {
 	case "device_standby":
 		status, severity = "not_following", "warning"
 	case "power_observed", "solar_below_ceiling", "idle", "plan", "manual_hold", "pv_surplus",
-		"vehicle_complete", "vehicle_limit_completion", "vehicle_not_requesting":
+		"vehicle_complete", "vehicle_limit_completion", "vehicle_not_requesting", "own_load_balancing":
 		status = "following"
 	case "battery_full", "battery_nearly_full", "battery_nearly_empty", "core_limit",
 		"fuse_limit", "fuse_cooldown", "charger_limit", "load_balancer_limit", "charger_pilot_limit", "one_phase":
 		status = "limited"
 	case "import_limit":
 		status = "limited"
-	case "device_limit", "offered_current_lower":
+	case "device_limit", "offered_current_lower", "below_phase_minimum":
 		status, severity = "limited", "warning"
-	case "load_balancer_wait":
+	case "load_balancer_wait", "own_load_balancing_wait":
 		status = "waiting"
 	case "setpoint_changed", "power_below_target", "power_above_target", "power_wrong_direction",
 		"no_power_response", "power_while_idle":
@@ -496,6 +504,14 @@ func setControlStatus(f *ControlFeedback) {
 		status = "not_controlled"
 	case "site_meter_stale", "site_phase_currents_stale":
 		status, severity = "not_controlled", "warning"
+	case "off_grid":
+		// The inverter's own backup logic runs the house; the grid state
+		// itself carries the warning (site:grid). FTW writes nothing but
+		// the chargers' 0 W hold.
+		status = "not_controlled"
+	case "off_grid_forced":
+		// The operator forced this charger to charge off the grid.
+		status = "following"
 	}
 	if status == "following" && (f.VerificationTier == nil || *f.VerificationTier < 1) {
 		status = "waiting"
@@ -609,7 +625,7 @@ func classifyControlFeedback(f *ControlFeedback, cmd telemetry.CommandEvidence, 
 	if f.Kind == "ev" && commanded && cmd.Result == "accepted" && f.VehicleDeclined &&
 		connected != nil && *connected && f.VehicleRequestActive != nil && !*f.VehicleRequestActive &&
 		(f.OfferedA == nil || f.RequestedA == nil || *f.OfferedA+0.5 >= *f.RequestedA) &&
-		coreReason != "site_meter_stale" && coreReason != "site_phase_currents_stale" && coreReason != "fuse_cooldown" &&
+		coreReason != "site_meter_stale" && coreReason != "site_phase_currents_stale" && coreReason != "off_grid" && coreReason != "fuse_cooldown" &&
 		coreReason != "fuse_limit" && coreReason != "import_limit" &&
 		f.SentW != nil && *f.SentW > 100 && f.ActualW != nil && math.Abs(*f.ActualW) < 100 {
 		set("waiting", "vehicle_declined", "info")
@@ -623,7 +639,7 @@ func classifyControlFeedback(f *ControlFeedback, cmd telemetry.CommandEvidence, 
 	// start on, and a run without that clock older than the wait keep their
 	// own verdicts.
 	if f.Kind == "ev" && commanded && cmd.Result == "accepted" &&
-		coreReason != "site_meter_stale" && coreReason != "site_phase_currents_stale" && coreReason != "fuse_cooldown" &&
+		coreReason != "site_meter_stale" && coreReason != "site_phase_currents_stale" && coreReason != "off_grid" && coreReason != "fuse_cooldown" &&
 		f.SentW != nil && *f.SentW > 100 && f.ActualW != nil && math.Abs(*f.ActualW) < 100 &&
 		loadpoint.LoadBalancerHoldsStart(f.LimitA, f.LimitedBy) && (f.RequestedA == nil || *f.LimitA+0.5 < *f.RequestedA) &&
 		(f.OfferedA == nil || f.RequestedA == nil || *f.OfferedA+0.5 >= *f.RequestedA) &&
@@ -633,12 +649,21 @@ func classifyControlFeedback(f *ControlFeedback, cmd telemetry.CommandEvidence, 
 		set("waiting", "load_balancer_wait", "info")
 		return
 	}
+	// A start/stop charger that balances its own load gives nothing while the
+	// house leaves it less than 6 A, and starts by itself when it can.
+	if f.ownBalancing && commanded && cmd.Result == "accepted" &&
+		f.SentW != nil && *f.SentW > 100 && f.ActualW != nil && math.Abs(*f.ActualW) < 100 &&
+		(f.OfferedA == nil || *f.OfferedA >= loadpoint.MinStartCurrentA) &&
+		!cmd.NoPowerSince.IsZero() && cmd.NoPowerAt.Sub(cmd.NoPowerSince) < loadpoint.LoadBalancerRaiseWait {
+		set("waiting", "own_load_balancing_wait", "info")
+		return
+	}
 	// A positive clamp explains the lower offer, not prolonged zero delivery.
 	// Keep known safety pauses and unconfirmed/stale commands authoritative.
 	evMismatchObserved := !cmd.PowerMismatchSince.IsZero() && cmd.LastObservation.Sub(cmd.PowerMismatchSince) >= evMismatchWait
 	noPowerObserved := evMismatchObserved || !cmd.NoPowerSince.IsZero() && cmd.NoPowerAt.Sub(cmd.NoPowerSince) >= evMismatchWait
 	if f.Kind == "ev" && commanded && cmd.Result == "accepted" &&
-		coreReason != "site_meter_stale" && coreReason != "site_phase_currents_stale" && coreReason != "fuse_cooldown" &&
+		coreReason != "site_meter_stale" && coreReason != "site_phase_currents_stale" && coreReason != "off_grid" && coreReason != "fuse_cooldown" &&
 		f.SentW != nil && *f.SentW > 100 && f.ActualW != nil && math.Abs(*f.ActualW) < 100 &&
 		f.OfferedA != nil && *f.OfferedA > 0 && noPowerObserved {
 		set("warning", "no_power_response", "warning")
@@ -654,7 +679,7 @@ func classifyControlFeedback(f *ControlFeedback, cmd telemetry.CommandEvidence, 
 	// A limit explains a lower order, not a draw that differs from it. A
 	// charger whose fresh readings have disagreed with the order past its
 	// response time is judged below, as under any other order.
-	limit := coreReason == "site_meter_stale" || coreReason == "site_phase_currents_stale" || coreReason == "fuse_cooldown" || coreReason == "fuse_limit" || coreReason == "import_limit" || coreReason == "charger_limit"
+	limit := coreReason == "site_meter_stale" || coreReason == "site_phase_currents_stale" || coreReason == "off_grid" || coreReason == "fuse_cooldown" || coreReason == "fuse_limit" || coreReason == "import_limit" || coreReason == "charger_limit" || coreReason == "below_phase_minimum"
 	if limit && !(f.Kind == "ev" && evMismatchObserved) {
 		set("limited", coreReason, "warning")
 		return
@@ -674,8 +699,16 @@ func classifyControlFeedback(f *ControlFeedback, cmd telemetry.CommandEvidence, 
 		set("warning", "setpoint_changed", "warning")
 		return
 	}
-	if f.Kind == "ev" && f.SentW != nil && f.RequestedA != nil && f.OfferedA != nil && *f.SentW > 100 && *f.OfferedA+0.5 < *f.RequestedA && settled {
+	if f.Kind == "ev" && f.SentW != nil && f.RequestedA != nil && f.OfferedA != nil && *f.SentW > 100 && *f.OfferedA+0.5 < *f.RequestedA && settled &&
+		(!f.ownBalancing || *f.OfferedA < loadpoint.MinStartCurrentA) {
 		set("limited", "offered_current_lower", "warning")
+		return
+	}
+	// The order to a charger that balances its own load means run: it sets
+	// its own current, up to that order. Less is what it should do.
+	if f.ownBalancing && cmd.Result == "accepted" && f.SentW != nil && *f.SentW > 100 && f.ActualW != nil &&
+		*f.ActualW >= 100 && *f.ActualW < *f.SentW-telemetry.ControlToleranceW(*f.SentW) && f.ObservedAtMs >= cmd.Since.UnixMilli() {
+		set("following", "own_load_balancing", "info")
 		return
 	}
 	// The charger holds the order but its driver reports that it lets the car
@@ -805,6 +838,10 @@ func classifyControlFeedback(f *ControlFeedback, cmd telemetry.CommandEvidence, 
 		set("waiting", "waiting_response", "info")
 		return
 	}
+	if coreReason == "off_grid_forced" {
+		set("following", coreReason, "info")
+		return
+	}
 	set("following", "power_observed", "info")
 }
 
@@ -829,6 +866,8 @@ func batteryChargeLevelLimit(f *ControlFeedback) string {
 // evidence to the existing endpoint without changing stored loadpoint state.
 type loadpointFeedbackView struct {
 	loadpoint.State
+	FixedCharge  *config.FixedCharger `json:"fixed_charge,omitempty"`
+	ChargerCheck *config.ChargerCheck `json:"charger_check,omitempty"`
 	// Level is current_soc, left out for a visitor's car: nobody knows its
 	// level, and the box does not guess one (docs/cars.md).
 	Level           *float64         `json:"current_soc,omitempty"`
@@ -841,6 +880,17 @@ type loadpointFeedbackView struct {
 
 func (s *Server) loadpointsWithFeedback(states []loadpoint.State) []loadpointFeedbackView {
 	readOnly := s.readOnlyDrivers()
+	var fixed map[string]config.FixedCharger
+	var saved []config.Loadpoint
+	if s.deps.CfgMu != nil && s.deps.Cfg != nil {
+		s.deps.CfgMu.RLock()
+		fixed = s.deps.Cfg.FixedChargers()
+		for _, lp := range s.deps.Cfg.Loadpoints {
+			lp.AllowedStepsW = append([]float64(nil), lp.AllowedStepsW...)
+			saved = append(saved, lp)
+		}
+		s.deps.CfgMu.RUnlock()
+	}
 	feedback := s.controlFeedback(time.Now())
 	byDriver := map[string]*ControlFeedback{}
 	for i := range feedback {
@@ -851,6 +901,18 @@ func (s *Server) loadpointsWithFeedback(states []loadpoint.State) []loadpointFee
 	out := make([]loadpointFeedbackView, 0, len(states))
 	for _, st := range states {
 		view := loadpointFeedbackView{State: st, ControlFeedback: byDriver[st.DriverName]}
+		if f, ok := fixed[st.DriverName]; ok {
+			// The power Core starts it on now: none of its own while an
+			// import limit is set or the saved step needs review.
+			f.StartW = st.FuseStartW
+			view.FixedCharge = &f
+		}
+		for _, lp := range saved {
+			if lp.ID == st.ID && lp.DriverName == st.DriverName {
+				view.ChargerCheck = config.CheckCharging(view.FixedCharge, &lp, st.CommandedReason, st.CommandedKnown && st.CommandedW == 0)
+				break
+			}
+		}
 		if e, ok := readOnly[st.DriverName]; ok {
 			view.DriverReadOnly = true
 			view.DriverReadOnlyReason = e.Reason

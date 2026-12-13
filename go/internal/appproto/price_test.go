@@ -48,6 +48,23 @@ func (f *fakePrices) Slots(_ context.Context, fromMs, toMs int64) ([]PricePoint,
 	return out, nil
 }
 
+// Visit serves the slots that start in the window, as the port promises.
+func (f *fakePrices) Visit(_ context.Context, fromMs, toMs int64, visit func(PricePoint) error) error {
+	f.askedFrom, f.askedTo = fromMs, toMs
+	if f.err != nil {
+		return f.err
+	}
+	for _, p := range f.points {
+		if p.StartMs < fromMs || p.StartMs >= toMs {
+			continue
+		}
+		if err := visit(p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // quarterHours is a run of quarter-hour slots, the shape most of Europe's
 // day-ahead market has published since 2025.
 func quarterHours(startMs int64, n int, spot, total float64) []PricePoint {

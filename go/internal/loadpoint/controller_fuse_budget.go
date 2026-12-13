@@ -2,6 +2,7 @@ package loadpoint
 
 import (
 	"math"
+	"slices"
 	"sort"
 	"time"
 )
@@ -49,7 +50,11 @@ func (c *Controller) freezeFuseBudget(now time.Time, samples map[string]EVSample
 		if sample.Connected && !sample.ConnectionUnknown && c.driverCanDispatch(cfg.DriverName) {
 			hold, held := c.GetManualHold(cfg.ID, now)
 			if held {
-				request.wantW = clampManualPower(cfg, hold, c.siteFuse())
+				mode := holdPhaseMode(hold, cfg, c.siteFuse())
+				if c.tickChoices[cfg.ID].offGridForced {
+					mode = "1p"
+				}
+				request.wantW, _ = clampManualPowerOn(cfg, hold, c.siteFuse(), mode)
 			} else {
 				request.wantW, _, _ = c.computeCommandForBudget(now, request.cfg, sample.PowerW, false)
 			}
@@ -60,7 +65,7 @@ func (c *Controller) freezeFuseBudget(now time.Time, samples map[string]EVSample
 				armed := c.batSoCArmed[cfg.ID]
 				c.batSoCArmedMu.Unlock()
 				if cfg.SurplusOnly || armed || c.wakeKickActive(cfg.ID, now) || (st.FinishAtVehicleLimit && !st.GoalComplete) {
-					request.wantW = cfg.MaxChargeW
+					request.wantW = request.cfg.MaxChargeW
 				}
 				if d.LoadpointFallback[cfg.ID] && sample.PowerUnavailable {
 					request.wantW = 0
@@ -91,6 +96,7 @@ func (c *Controller) freezeFuseBudget(now time.Time, samples map[string]EVSample
 	c.tickFuseRooms = make(map[string]fuseRoom, len(requests))
 	remaining := total
 	for _, request := range requests {
+		request.cfg, request.wantW = fuseShare(request.cfg, request.wantW)
 		want := math.Min(request.wantW, remaining)
 		mode := c.tickChoices[request.cfg.ID].phaseMode
 		split := c.commandSplitW(now, request.cfg)
@@ -192,7 +198,7 @@ func (c *Controller) creditA(id string, phases int) float64 {
 	if !st.CommandedKnown || st.CommandedW <= 0 || site.Voltage <= 0 || (st.CommandedPhases != 3 && st.CommandedPhases != phases) {
 		return 0
 	}
-	return st.CommandedW / (site.Voltage * float64(min(st.CommandedPhases, site.Phases())))
+	return st.FuseOfferW() / (site.Voltage * float64(min(st.CommandedPhases, site.Phases())))
 }
 
 // phaseRoomCapW is the most a command may offer when it can add at most
@@ -213,9 +219,9 @@ func (c *Controller) phaseRoomCapW(id, mode string, wantW, split, roomA float64)
 	if phases == 3 && c.commandPhases(mode, capW, split) == 1 {
 		capW = math.Min(capW, (c.creditA(id, 1)+roomA)*site.Voltage)
 	}
-	if st, ok := c.manager.State(id); ok && st.CommandedKnown && st.CommandedPhases > 0 && st.CommandedW > capW &&
-		c.commandPhases(mode, math.Min(wantW, st.CommandedW), split) == st.CommandedPhases {
-		capW = st.CommandedW
+	if st, ok := c.manager.State(id); ok && st.CommandedKnown && st.CommandedPhases > 0 && st.FuseOfferW() > capW &&
+		c.commandPhases(mode, math.Min(wantW, st.FuseOfferW()), split) == st.CommandedPhases {
+		capW = st.FuseOfferW()
 	}
 	return capW
 }
@@ -248,7 +254,22 @@ func fusePhase(mode string) string {
 // fuseConfig snaps a fuse cap to the smallest legal step on the phases the
 // command names. A 3p label on a 1p-sized offer is below 6 A and never charges.
 func (c *Controller) fuseConfig(cfg Config, phaseMode string) Config {
-	cfg.MinChargeW = phaseMinChargeW(cfg, phaseMode, c.siteFuse())
+	return phaseLimits(cfg, phaseMode, c.siteFuse())
+}
+
+// tickConfig is cfg as this tick's order runs it. A three-phase order
+// whose maximum or table stops below 6 A on each phase takes the phase
+// limits, so surplus, a wake-kick, the car's completion and the current cap
+// all name the lowest three-phase level (srcfl/ftw#1861). Any other
+// loadpoint keeps its own limits.
+func (c *Controller) tickConfig(cfg Config, phaseMode string) Config {
+	if fusePhase(phaseMode) != "3p" || c.siteFuse().Phases() != 3 {
+		return cfg
+	}
+	limits := c.fuseConfig(cfg, "3p")
+	if limits.MaxChargeW > cfg.MaxChargeW || !slices.Equal(limits.AllowedStepsW, cfg.AllowedStepsW) {
+		return limits
+	}
 	return cfg
 }
 

@@ -139,6 +139,11 @@ type agentRig struct {
 	// and the plan's chargers.
 	cars     *fakeCars
 	chargers PlanChargers
+	// heat, when a test sets it, is the plan's heat zones.
+	heat PlanHeat
+	// site, when a test sets it, is the batteries, solar, limits and
+	// driver controls.
+	site *fakeSiteControls
 }
 
 func (r *agentRig) ms() int64 { return r.now.UnixMilli() }
@@ -211,8 +216,12 @@ func (r *agentRig) handler(kind, dev, role string) (*Handler, *recorder) {
 	if r.cars != nil {
 		carPort = r.cars
 	}
+	var site SiteControls
+	if r.site != nil {
+		site = r.site
+	}
 	h, err := New(Config{
-		Cars: carPort, PlanChargers: r.chargers,
+		Cars: carPort, PlanChargers: r.chargers, PlanHeat: r.heat, SiteControls: site,
 		Clock: r.clock, Site: r.box, Info: r.box, Modes: r.box, Plans: r.box,
 		Codec: testCodec{}, Sender: rec, Caller: caller, Grants: grants, Commands: NewCmdLog(),
 		Loadpoints: r.lp, Access: r.access, Agents: r.agents, Audit: r.audit,
@@ -568,6 +577,9 @@ func TestADurableChangeWaitsForTheOwner(t *testing.T) {
 	mine := body[protocol.AgentList](t, rec.last(t, protocol.MsgAgentOK))
 	if len(mine.Agents) != 1 || mine.Agents[0].ID != row.ID || len(mine.Requests) != 1 || mine.Requests[0].State != protocol.RequestApproved {
 		t.Errorf("the agent's own list: %+v", mine)
+	}
+	if res := mine.Requests[0].Result; res == nil || res.State != CmdApplied {
+		t.Errorf("the request does not say the box made the change: %+v", res)
 	}
 	if mine.LongestMs != nil {
 		t.Errorf("an agent was told the box's limits: %v", mine.LongestMs)

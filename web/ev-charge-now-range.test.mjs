@@ -44,7 +44,8 @@ function build(lp) {
   const slider = all.find(el => el.tagName === 'INPUT' && el.type === 'range');
   const row = all.find(el => el.children.includes(slider));
   return {
-    slider,
+    slider, row, update: ctl.update,
+    pause: all.find(el => el.tagName === 'BUTTON' && el.textContent === 'Pause charging'),
     readout: row.children[1],
     status: all.find(el => el.tagName === 'SMALL'),
     start: all.find(el => el.tagName === 'BUTTON' && el.textContent === 'Charge now'),
@@ -120,4 +121,96 @@ test('a hold at the top step reads as the top', () => {
   const ui = build({ ...offWholeAmps, manual_active: true, manual_charge_w: 10400 });
   assert.equal(ui.slider.value, '15');
   assert.equal(ui.readout.textContent, '15 A · 10.4 kW');
+});
+
+// srcfl/ftw#1861: a three-phase loadpoint with a maximum of 3,800 W, below
+// 6 A on each phase. Core orders 4,140 W, the lowest three-phase level; the
+// slider read "7 A · 3.8 kW".
+test('a top below 6 A a phase reads and orders 6 A, as Core does', () => {
+  const ui = build({
+    id: 'rav4', phases: 3, voltage_v: 230, plugged_in: true,
+    min_charge_w: 3800, max_charge_w: 3800, allowed_steps_w: [0, 3800],
+  });
+  assert.equal(ui.readout.textContent, '6 A · 4.1 kW');
+  assert.match(ui.status.textContent, /^Starts at up to 6 A · 4\.1 kW\./);
+  ui.start.fire('click');
+  assert.deepEqual(ui.sent, [{ power_w: 4140, hold_s: 0, phase_mode: '3p' }]);
+});
+
+const fixed = { amps: 16, phases: 3, required_w: 11040, step_w: 11520 };
+const fixedLP = { id: 'garage', phases: 3, voltage_v: 230, fixed_charge: fixed,
+  min_charge_w: 11520, max_charge_w: 11520, allowed_steps_w: [0, 11520] };
+
+test('start/stop orders the full saved step and hides the amp slider', () => {
+  const ui = build(fixedLP);
+  assert.match(ui.status.textContent, /16 A per phase when 11520 W fits/);
+  ui.start.fire('click');
+  assert.deepEqual(ui.sent, [{ power_w: 11520, hold_s: 0, phase_mode: '3p' }]);
+  const active = build({ ...fixedLP, manual_active: true, manual_charge_w: 4140 });
+  assert.equal(active.row.hidden, true);
+  active.update({ ...fixedLP, manual_active: true, manual_charge_w: 4140 });
+  assert.equal(active.start.hidden, false);
+  active.slider.fire('change');
+  assert.equal(active.sent.length, 0);
+  active.start.fire('click');
+  assert.equal(active.sent[0].power_w, 11520);
+});
+
+test('the 11 kW default cannot start a 16 A three-phase switch and pause still works', () => {
+  const ui = build({ ...fixedLP, min_charge_w: 4140, max_charge_w: 11000, allowed_steps_w: [] });
+  assert.match(ui.status.textContent, /11040 W/);
+  assert.equal(ui.start.disabled, true);
+  ui.start.fire('click');
+  assert.equal(ui.sent.length, 0);
+  ui.pause.fire('click');
+  assert.equal(ui.sent[0].power_w, 0);
+});
+
+test('a saved start/stop step that already works is never raised', () => {
+  const ui = build({ ...fixedLP, min_charge_w: 11040, max_charge_w: 11040, allowed_steps_w: [0, 11040] });
+  ui.start.fire('click');
+  assert.equal(ui.sent[0].power_w, 11040);
+});
+
+test('after a site limit change an oversized step explains the stop and keeps pause', () => {
+  const ui = build({ ...fixedLP, fixed_charge: { ...fixed, site_max_w: 11040, setup_problem: 'Step exceeds the 11040 W limit' } });
+  assert.match(ui.status.textContent, /11040 W limit/);
+  assert.equal(ui.start.disabled, true);
+  ui.pause.fire('click');
+  assert.equal(ui.sent[0].power_w, 0);
+});
+
+test('a stale 6 A hold can be replaced at the saved 11040 W step without raising it', () => {
+  const saved = { ...fixedLP, fixed_charge: { ...fixed, step_w: 11040 }, min_charge_w: 4140,
+    max_charge_w: 11040, allowed_steps_w: [0, 11040], manual_active: true, manual_charge_w: 4140 };
+  const ui = build(saved);
+  ui.update(saved);
+  assert.equal(ui.row.hidden, true);
+  assert.equal(ui.start.hidden, false);
+  assert.equal(ui.sent.length, 0);
+  ui.start.fire('click');
+  assert.deepEqual(ui.sent, [{ power_w: 11040, hold_s: 0, phase_mode: '3p' }]);
+});
+
+test('review an oversized saved step or request the matching 16 A step without promising a start', () => {
+  const full = { ...fixed, step_w: 11040, site_max_w: 11040 };
+  const old = build({ ...fixedLP, fixed_charge: full, min_charge_w: 4140 });
+  assert.match(old.status.textContent, /Review the 11040 W step in Settings > Chargers/);
+  assert.equal(old.start.disabled, true);
+  old.start.fire('click');
+  assert.deepEqual(old.sent, []);
+  const point = { ...fixedLP, fixed_charge: full, min_charge_w: 11040, max_charge_w: 11040, allowed_steps_w: [0, 11040] };
+  const next = build(point);
+  assert.equal(next.start.disabled, false);
+  assert.match(next.status.textContent, /when 11040 W fits/);
+  next.start.fire('click');
+  assert.equal(next.sent[0].power_w, 11040);
+});
+
+test('a charger that balances its own load names the power it starts on', () => {
+  const ui = build({ ...fixedLP, fixed_charge: { ...fixed, step_w: 11040, own_load_balancing: true, start_w: 4140 },
+    min_charge_w: 11040, max_charge_w: 11040, allowed_steps_w: [0, 11040] });
+  assert.match(ui.status.textContent, /Starts when 4140 W fits; the charger then sets its own current, up to 16 A per phase/);
+  ui.start.fire('click');
+  assert.equal(ui.sent[0].power_w, 11040);
 });

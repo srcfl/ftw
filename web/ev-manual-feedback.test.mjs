@@ -109,6 +109,14 @@ test('pause status waits for the charger before claiming it stopped', () => {
 });
 
 
+test('a hold below 6 A a phase says it gets no order', () => {
+  const words = describeManual({ ...lp, manual: { ...lp.manual, state: 'limited', limit_reason: 'below_phase_minimum', commanded_a: 0 } });
+  assert.match(words, /Not charging/);
+  assert.match(words, /6 A on each phase/);
+  assert.doesNotMatch(words, /Site power limits/);
+});
+
+
 test('a charger limit does not blame the main fuse', () => {
   const words = describeManual({ ...lp, manual: { ...lp.manual, state: 'limited', limit_reason: 'charger_limit', commanded_a: 10 } });
   assert.match(words, /The charger limits this request to 10 A/);
@@ -168,4 +176,50 @@ test('ten amp positive clamp remains distinct from zero delivery with reason 78'
  assert.doesNotMatch(words,/Main fuse|charging resumes on its own/);
  const limited=describeManual({manual_active:true,current_power_w:0,manual:{...manual,state:'limited'}});
  assert.match(limited,/Site power limits cap this charge at 10 A/);
+});
+
+test('start/stop names the missing step separately from the site limit', () => {
+  const words = reason => describeManual({ ...lp, fixed_charge: { required_w: 11040 },
+    manual: { ...lp.manual, state: 'limited', limit_reason: reason, requested_w: 11520, commanded_a: 0 } });
+  assert.match(words('charger_limit'), /at least 11040 W/);
+  assert.match(words('fuse_limit'), /site power limit.*11520 W/);
+  assert.match(words('import_limit'), /import limit.*11520 W/);
+  assert.match(words('site_meter_stale'), /stale/);
+});
+
+// A start/stop charger that balances its own load has the whole step as its
+// order and sets its own current, so the line never calls that a shortfall.
+test('a charger that balances its own load says it sets its own current', () => {
+  const fn = new Function('formatW', 'evFmtElapsed', 'evIsPaused', statusText + '; return manualStatusText;')(
+    w => `${(w / 1000).toFixed(1)} kW`, () => '3 min', () => false);
+  const lp = {manual_active: true, current_power_w: 5500,
+    fixed_charge: {amps: 16, phases: 3, required_w: 11040, step_w: 11520, own_load_balancing: true, start_w: 4140},
+    manual: {active: true, state: 'charging', requested_a: 16, requested_w: 11520, commanded_a: 16, since_ms: 1}};
+  assert.match(fn(lp), /^Charging at 5\.5 kW — the charger sets its own current, up to 16 A\./);
+  lp.current_power_w = 0;
+  lp.manual.state = 'accepted';
+  assert.match(fn(lp), /^The charger may run, up to 16 A\. It starts by itself when the home leaves it enough current \(3 min\)\./);
+  Object.assign(lp.manual, {state: 'limited', limit_reason: 'fuse_limit'});
+  assert.match(fn(lp), /charger’s lowest current, 4140 W/);
+  lp.manual.limit_reason = 'import_limit';
+  assert.match(fn(lp), /import limit for the full 11520 W step/);
+  // Core leaves start_w out while it counts the whole step.
+  lp.fixed_charge = {...lp.fixed_charge, start_w: undefined};
+  lp.manual.limit_reason = 'fuse_limit';
+  assert.match(fn(lp), /site power limit for the full 11520 W step/);
+  lp.manual.state = 'charging';
+  lp.current_power_w = 5500;
+  assert.match(fn(lp), /the charger sets its own current/);
+  lp.manual.state = 'limited';
+  lp.current_power_w = 0;
+  lp.fixed_charge = {...lp.fixed_charge, own_load_balancing: undefined};
+  assert.match(fn(lp), /site power limit for the full 11520 W step/);
+});
+
+// Self (manual) follows the raw grid meter: the battery covers the car too.
+test('the car panel says when Self (manual) lets the battery cover the car', () => {
+  const boost = source.slice(source.indexOf('function buildEvBoostView'), source.indexOf('function evIsPaused'));
+  assert.match(boost, /Self \(manual\) is on: the home battery also covers the car/);
+  assert.match(boost, /statusNow\.mode === "self_consumption" && !coverOn && !solarOnly/);
+  assert.match(boost, /solarOnly = !!\(lpNow && lpNow\.surplus_only && !lpNow\.manual_active\)/);
 });

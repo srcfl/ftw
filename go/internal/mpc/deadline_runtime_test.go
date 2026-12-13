@@ -29,7 +29,7 @@ func TestDeadlineRuntimeContinuesThroughMissingPlan(t *testing.T) {
 			svc.LoadpointStates = mgr.States
 			t.Cleanup(func() { svc.replanWG.Wait(); svc.shadowWG.Wait() })
 			var providerCalled bool
-			svc.Loadpoints = func(int) []*LoadpointSpec { providerCalled = true; return nil }
+			svc.Loadpoints = func() []*LoadpointSpec { providerCalled = true; return nil }
 			switch fault {
 			case "battery unavailable before goal provider":
 				svc.Tele = telemetry.NewStore()

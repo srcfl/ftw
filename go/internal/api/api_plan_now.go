@@ -15,6 +15,9 @@ import (
 const (
 	planNowAsPlanned = "as_planned"
 	planNowOffPlan   = "off_plan"
+	// planNowSuspended is the answer while FTW is not sending the plan,
+	// so a client cannot read as_planned during an island.
+	planNowSuspended = "suspended"
 
 	// Below this a battery counts as idle.
 	planNowIdleW = 100.0
@@ -228,6 +231,9 @@ func plannedEVW(a *mpc.Action) float64 {
 // when no plan steers them: another mode, a stale plan, no quarter for now,
 // or no battery reading.
 func (s *Server) planNow(now time.Time, rows []ControlFeedback) *PlanNow {
+	if s.deps.OffGridHeld != nil && s.deps.OffGridHeld() {
+		return &PlanNow{Status: planNowSuspended, Why: "off_grid", SinceMs: now.UnixMilli()}
+	}
 	if s.deps.Tel == nil || s.deps.Ctrl == nil || s.deps.CtrlMu == nil || s.deps.MPC == nil {
 		return nil
 	}
@@ -314,7 +320,7 @@ func (s *Server) unplannedBatteryW(live telemetry.ForecastReading) float64 {
 
 // markOnPlan tells each battery FTW controls whether "as planned" is true.
 func markOnPlan(rows []ControlFeedback, plan *PlanNow) {
-	if plan == nil {
+	if plan == nil || plan.Status == planNowSuspended {
 		return
 	}
 	on := plan.Status == planNowAsPlanned

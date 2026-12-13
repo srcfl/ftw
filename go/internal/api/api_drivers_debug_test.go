@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 
 	"github.com/srcfl/ftw/go/internal/config"
 	"github.com/srcfl/ftw/go/internal/drivers"
@@ -182,6 +184,54 @@ function driver_cleanup() end
 	}
 	if resp.Identity.Make != "Acme" || resp.Identity.SN != "SN-PROBE-1" {
 		t.Errorf("identity = %+v, want make=Acme sn=SN-PROBE-1", resp.Identity)
+	}
+}
+
+func TestHandleDriverTestWaitsForChargerReports(t *testing.T) {
+	for _, tc := range []struct {
+		driverID       string
+		firstReadingMS int
+		wantTimeout    string
+	}{
+		{driverID: "home_assistant_charger", firstReadingMS: 15000},
+		{driverID: "myenergi_zappi", firstReadingMS: 25000},
+		{driverID: "other_driver", firstReadingMS: 15000, wantTimeout: "no telemetry received within 8s"},
+	} {
+		t.Run(tc.driverID, func(t *testing.T) {
+			dir := t.TempDir()
+			luaPath := filepath.Join(dir, "charger.lua")
+			source := fmt.Sprintf(`
+DRIVER = {
+    id = %q,
+}
+function driver_init() host.set_poll_interval(%d) end
+function driver_poll() host.emit("meter", { w = 1234 }) end
+`, tc.driverID, tc.firstReadingMS)
+			if err := os.WriteFile(luaPath, []byte(source), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			body, err := json.Marshal(config.Driver{Name: "test-charger", Lua: luaPath})
+			if err != nil {
+				t.Fatal(err)
+			}
+			synctest.Test(t, func(t *testing.T) {
+				srv := New(&Deps{ConfigPath: filepath.Join(dir, "config.yaml")})
+				req := httptest.NewRequest(http.MethodPost, "/api/drivers/test", strings.NewReader(string(body)))
+				req.Header.Set("Content-Type", "application/json")
+				rr := httptest.NewRecorder()
+				srv.Handler().ServeHTTP(rr, req)
+				if rr.Code != http.StatusOK {
+					t.Fatalf("status = %d, body = %s", rr.Code, rr.Body.String())
+				}
+				var resp driverProbeResp
+				if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+					t.Fatal(err)
+				}
+				if resp.OK != (tc.wantTimeout == "") || resp.Error != tc.wantTimeout {
+					t.Fatalf("ok = %t, error = %q, want error %q", resp.OK, resp.Error, tc.wantTimeout)
+				}
+			})
+		})
 	}
 }
 

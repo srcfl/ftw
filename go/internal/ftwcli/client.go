@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -81,6 +83,30 @@ func (c *client) call(ctx context.Context, method, path string, body, dest any, 
 		return nil
 	}
 	return json.Unmarshal(payload, dest)
+}
+
+// onTheBox says where to run a command that Core answers only for the box
+// itself. Against a loopback address the request already came from the box,
+// so Core saw it arrive from elsewhere: Docker without host networking, or a
+// proxy. There the command runs inside the container.
+func onTheBox(base, command string) string {
+	u, err := url.Parse(base)
+	if err == nil {
+		switch strings.ToLower(u.Hostname()) {
+		case "127.0.0.1", "localhost", "::1":
+			return "Core did not see this as the box itself, as under Docker without host networking. " +
+				"Run it inside the container: docker compose exec ftw " + command
+		}
+	}
+	return "Run this on the box itself, against http://127.0.0.1"
+}
+
+// askedToSignIn says Core wants the house password, or on a box with an
+// owner and none the claim code (ADR 0014). The box itself, at 127.0.0.1,
+// never asks.
+func askedToSignIn(err error) bool {
+	var api *apiError
+	return errors.As(err, &api) && api.status == http.StatusUnauthorized
 }
 
 func errorMessage(payload []byte) string {

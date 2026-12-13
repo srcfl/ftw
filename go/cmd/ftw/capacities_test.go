@@ -5,6 +5,7 @@ import (
 
 	"github.com/srcfl/ftw/go/internal/config"
 	"github.com/srcfl/ftw/go/internal/drivers"
+	"github.com/srcfl/ftw/go/internal/loadpoint"
 )
 
 // evCatalog returns a fixture catalog that mirrors the production
@@ -107,12 +108,43 @@ func TestBuildLoadpointConfigsPreservesSurplusOnly(t *testing.T) {
 		ID:          "garage",
 		DriverName:  "easee",
 		SurplusOnly: true,
-	}})
+	}}, nil)
 	if len(got) != 1 {
 		t.Fatalf("loadpoints = %d, want 1", len(got))
 	}
 	if !got[0].SurplusOnly {
 		t.Fatal("SurplusOnly was dropped by buildLoadpointConfigs")
+	}
+}
+
+// Only a start/stop charger whose owner says it balances its own load, with a
+// saved step that matches, starts on less than that step.
+func TestBuildLoadpointConfigsCarriesTheFuseStart(t *testing.T) {
+	lps := []config.Loadpoint{
+		{ID: "a", DriverName: "own", PhaseMode: "3p", MinChargeW: 11040, MaxChargeW: 11040, AllowedStepsW: []float64{0, 11040}},
+		{ID: "b", DriverName: "whole", PhaseMode: "3p", MinChargeW: 11040, MaxChargeW: 11040, AllowedStepsW: []float64{0, 11040}},
+		{ID: "c", DriverName: "easee", PhaseMode: "3p", MinChargeW: 4140, MaxChargeW: 11040},
+	}
+	cfg := config.Config{Loadpoints: lps, Drivers: []config.Driver{
+		{Name: "own", Lua: "drivers/home_assistant_charger.lua", Config: map[string]any{"on_off": true, "max_a": 16, "own_load_balancing": true}},
+		{Name: "whole", Lua: "drivers/home_assistant_charger.lua", Config: map[string]any{"on_off": true, "max_a": 16}},
+		{Name: "easee", Lua: "drivers/easee_cloud.lua", Config: map[string]any{"own_load_balancing": true}},
+	}}
+	got := buildLoadpointConfigs(lps, cfg.FixedChargers())
+	if !got[0].OwnBalancing || got[1].OwnBalancing || got[0].FuseStartW != 4140 || got[1].FuseStartW != 0 || got[2].FuseStartW != 0 || got[0].MaxChargeW != 11040 {
+		t.Fatalf("%+v", got)
+	}
+}
+
+// The car a charger is for reaches the cars runtime, and the config's
+// visitors word is the one Core reads.
+func TestBuildLoadpointConfigsCarriesTheChargersCar(t *testing.T) {
+	got := buildLoadpointConfigs([]config.Loadpoint{
+		{ID: "garage", DriverName: "ctek1", Car: "3f2a9c1e5b7d40a8b6c2e1f09d8a7b6c"},
+		{ID: "street", DriverName: "ctek2", Car: config.LoadpointCarVisitors},
+	}, nil)
+	if got[0].Car != "3f2a9c1e5b7d40a8b6c2e1f09d8a7b6c" || got[1].Car != loadpoint.CarVisitors {
+		t.Fatalf("cars %q and %q", got[0].Car, got[1].Car)
 	}
 }
 

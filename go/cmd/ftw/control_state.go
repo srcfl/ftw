@@ -63,6 +63,18 @@ func restoredGridTargetW(v string) (float64, bool) {
 	return f, true
 }
 
+// restorePeakLimit puts back the peak-shaving limit saved in state.db. One
+// the main fuse no longer allows is left out, so the default stays.
+func restorePeakLimit(ctrl *control.State, v string) {
+	w, ok := restoredGridTargetW(v)
+	if !ok {
+		return
+	}
+	if err := ctrl.SetPeakLimit(w); err != nil {
+		slog.Warn("the saved peak limit is not used", "err", err)
+	}
+}
+
 // energyDispatchEnabled reports whether planner modes run the
 // energy-allocation dispatch. planner.legacy_dispatch: true is the only way
 // back to the PI-on-grid-target path, and a config without a planner section

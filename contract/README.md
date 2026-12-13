@@ -9,7 +9,7 @@ and history resolutions. The catalogue holds notification templates.
 Edit these files here, then copy them byte for byte into
 `ftw-webapp/contract/` and `ftw-app/protocol/` in paired PRs. Copy LICENSE too.
 The clients compare their snapshots against a public Core checkout. Core
-never needs a private client checkout to build or test.
+never needs a client checkout to build or test.
 
 From `go/`, run `go generate ./internal/...` and the contract tests:
 
@@ -21,6 +21,6 @@ The generator tests reject stale constants and templates. The registry's
 `modes:` must match `control.AllModes()`. Public wire types live in
 `go/protocol/`; the Cloud protocol is in `docs/protocol-cloud.md`.
 
-Earlier client releases and their original licenses remain public in
-[the webapp archive](https://github.com/srcfl/ftw-webapp-source-archive) and
-[the native archive](https://github.com/srcfl/ftw-app-source-archive).
+The clients are public again, under the AGPL, in
+[srcfl/ftw-webapp](https://github.com/srcfl/ftw-webapp) and
+[srcfl/ftw-app](https://github.com/srcfl/ftw-app).

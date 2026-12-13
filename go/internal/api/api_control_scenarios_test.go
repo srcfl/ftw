@@ -275,6 +275,7 @@ func TestControlStatusAnswersEveryReason(t *testing.T) {
 		"load_balancer_limit":  {"limited", "info"},
 		"load_balancer_wait":   {"waiting", "info"},
 		"device_limit":         {"limited", "warning"},
+		"below_phase_minimum":  {"limited", "warning"},
 		"power_below_target":   {"not_following", "warning"},
 		"setpoint_changed":     {"not_following", "warning"},
 		"device_fault":         {"not_following", "alarm"},

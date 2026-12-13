@@ -104,6 +104,29 @@ describe("overview freshness", () => {
     assert.equal(deviceFreshness({ drivers: { meter, easee: charger } }).live, false);
   });
 
+  it("names a degraded device whose readings still arrive, and keeps LIVE as the readings say", () => {
+    // A CTEK hybrid reads Modbus while its MQTT broker refuses FTW.
+    const ctek = { status: "degraded", src_state: "live", consecutive_errors: 0, last_ok_age_ms: 800,
+      last_error: "MQTT broker 192.168.1.50:1883: not authorised" };
+    const f = deviceFreshness({ drivers: { meter, ctek } });
+    assert.equal(f.live, true, "the readings are live; the broker does not change that");
+    assert.deepEqual(f.quiet, [{ name: "ctek", says: "has a problem", detail: "MQTT broker 192.168.1.50:1883: not authorised" }]);
+    // Late readings: LIVE goes dark as before, and the reason is still named.
+    const late = deviceFreshness({ drivers: { ctek: { ...ctek, src_state: "lagging" } } });
+    assert.equal(late.live, false);
+    assert.equal(late.quiet[0].detail, "MQTT broker 192.168.1.50:1883: not authorised");
+    // An MQTT-only device whose broker was down from the start has never
+    // answered; Core already knows why.
+    const ferroamp = { status: "degraded", src_state: "never", consecutive_errors: 0,
+      last_error: "MQTT broker 192.168.1.40:1883: connection refused" };
+    assert.deepEqual(deviceFreshness({ drivers: { ferroamp } }).quiet,
+      [{ name: "ferroamp", says: "has never answered", detail: "MQTT broker 192.168.1.40:1883: connection refused" }]);
+    // A car read through a broker: the broker is not the car's trip.
+    const car = { status: "degraded", src_state: "down", consecutive_errors: 0, vehicle_only: true,
+      last_ok_age_ms: 3_600_000, last_error: "MQTT broker 192.168.1.10:1883: unreachable" };
+    assert.equal(deviceFreshness({ drivers: { meter, teslamate: car } }).quiet[0].detail, "MQTT broker 192.168.1.10:1883: unreachable");
+  });
+
   it("shows Core's price area note as one line to Settings → Price, and nothing without it", () => {
     const doc = fakeDocument();
     const line = doc.getElementById("overview-price-note");

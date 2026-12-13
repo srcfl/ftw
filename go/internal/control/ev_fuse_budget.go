@@ -179,6 +179,8 @@ type chargerOffers struct {
 	// charger as 0 before it; a cut takes it as shown, since the reading is
 	// all Core knows of it.
 	found sentCommand
+	// ownBalancing is a charger that sets its own current under its order.
+	ownBalancing bool
 	// driver is the charger's driver, whose power reading only the battery
 	// side reads, and only before any offer of this run has surely landed
 	// (evFoundDrawW). maxW is the loadpoint's max_charge_w; zero when not
@@ -190,9 +192,10 @@ type chargerOffers struct {
 	// a sample already there then may have arrived at any earlier time.
 	draws     []evDraw
 	watchFrom time.Time
-	// carPhases is how many phases the car draws on, as the loadpoint saw
-	// it on the site meter: 1 or 3, or 0 when unknown. carPhase is the phase
-	// a car on one phase draws on, 1-3.
+	// carPhases is how many phases the car draws on: 1 or 3 as the
+	// loadpoint saw it on the site meter, before that 1 or 2 when its owner
+	// said so, or 0 when unknown. The limit trusts only what the meter
+	// showed: 3, and carPhase, the phase a car seen on one draws on, 1-3.
 	carPhases, carPhase int
 	// shownA is the current on each phase of the charger's offers that the
 	// site meter shows, as far as it can tell (seeOffers); unsure while it
@@ -596,7 +599,9 @@ func (s *State) pendingLoad(at time.Time) pendingLoad {
 // evSettle, as before; so it does without phase currents, where Core
 // cannot see the hottest phase. A single-phase cut covers on the phase
 // it lands on, which Core does not know, so with other chargers in the pool
-// it covers no phase.
+// it covers no phase. A cut of a charger that balances its own load covers
+// nothing: it may have lowered itself to 0 A already, and only the meter
+// tells what its stop takes off.
 //
 // Where the meter tells what it shows of the charger (seeOffers), a cut
 // covers no more than the meter has still to show on each phase: a cut the
@@ -617,6 +622,9 @@ func (s *State) unshownOrders(at time.Time, perPhase bool) (rise, cover pendingL
 			from = lim.fuseOverAt
 		}
 		runW, runA := c.log.toCome(from, at, c.found)
+		if c.ownBalancing {
+			w, a, runW, runA = math.Max(0, w), math.Max(0, a), 0, 0
+		}
 		coverA := math.Max(0, math.Min(-a, -runA))
 		var latest sentCommand
 		if n := len(c.log); n > 0 {
@@ -698,17 +706,18 @@ func (s *State) recordEVOffers(store *telemetry.Store, points []loadpoint.State)
 	}
 	offers := make(map[string]chargerOffers, len(points))
 	for _, point := range points {
-		if !point.PluggedIn || !point.CommandedKnown || !finiteFuseValue(point.CommandedW) {
+		if !point.PluggedIn || !point.CommandedKnown || !finiteFuseValue(point.FuseOfferW()) {
 			continue
 		}
 		c := s.evLimit.offers[point.ID]
 		c.settle, c.declared, c.carPhases, c.carPhase, c.driver, c.maxW = evUnknownSettle, false, point.CarPhases, point.CarPhase, point.DriverName, point.MaxChargeW
+		c.ownBalancing = point.OwnBalancing
 		if r := store.Get(point.DriverName, telemetry.DerEV); r != nil {
 			if declared := telemetry.DeclaredPowerMaxAge(r.Data); declared > 0 {
 				c.settle, c.declared = max(evSettle, declared), true
 			}
 		}
-		w := math.Max(0, point.CommandedW)
+		w := math.Max(0, point.FuseOfferW())
 		a, phases := s.offerPhaseA(w, point.CommandedPhases)
 		sent := sentCommand{at: now, w: w, a: a, n: phases}
 		if n := len(c.log); n == 0 || c.log[n-1].w != sent.w || c.log[n-1].a != sent.a || c.log[n-1].n != sent.n {
@@ -1307,10 +1316,11 @@ func (s *State) pendingBatteryCommandsW(now time.Time) float64 {
 }
 
 // SetEVCommanded stores this tick's final charger offers, after every
-// charger clamp, in total and per driver.
+// charger clamp: in total as the fuse counts them, and whole per driver.
 func (s *State) SetEVCommanded(points []loadpoint.State) {
-	s.EVCommandedW = loadpoint.CommandedEVPowerW(points)
+	s.EVCommandedW = loadpoint.CommandedEVPowerW(loadpoint.FuseOffers(points))
 	s.evCommanded = loadpoint.CommandedEVPowerByDriver(points)
+	s.setOwnBalancing(points)
 }
 
 // pendingEVCutW is the EV reduction we sent during the current run over the
@@ -1354,8 +1364,12 @@ func evPoolFor(state *State, points []loadpoint.State, configs []loadpoint.Confi
 		if cfg.PhaseMode != "" && cfg.PhaseMode != "3p" {
 			pool.phases = 1
 		}
-		if cfg.MinChargeW > 0 && (pool.minW == 0 || cfg.MinChargeW < pool.minW) {
-			pool.minW = cfg.MinChargeW
+		startW := cfg.MinChargeW
+		if cfg.FuseStartW > 0 {
+			startW = cfg.FuseStartW
+		}
+		if startW > 0 && (pool.minW == 0 || startW < pool.minW) {
+			pool.minW = startW
 		}
 		pool.offerKnown = pool.offerKnown && point.CommandedKnown
 	}
@@ -1364,7 +1378,7 @@ func evPoolFor(state *State, points []loadpoint.State, configs []loadpoint.Confi
 	}
 	pool.offers = loadpoint.CommandedEVPowerByDriver(points)
 	if pool.offerKnown {
-		pool.offerW = loadpoint.CommandedEVPowerW(points)
+		pool.offerW = loadpoint.CommandedEVPowerW(loadpoint.FuseOffers(points))
 	}
 	if state.evFuseDemandsSet {
 		pool.wantW = 0

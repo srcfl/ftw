@@ -28,25 +28,27 @@ func resetLANSessions() {
 
 func resetLANGuesses(t *testing.T) {
 	t.Helper()
+	clearGuesses()
+	t.Cleanup(clearGuesses)
+}
+
+// clearGuesses clears both guess limiters, the house password's and the
+// claim code's, and every LAN session.
+func clearGuesses() {
 	lanGuessMu.Lock()
 	lanGuessFailures = 0
 	lanGuessLockedUntil = time.Time{}
 	lanGuessNow = time.Now
 	lanGuessMu.Unlock()
+	claimGuessMu.Lock()
+	clear(claimGuesses)
+	claimGuessMu.Unlock()
 	resetLANSessions()
-	t.Cleanup(func() {
-		lanGuessMu.Lock()
-		lanGuessFailures = 0
-		lanGuessLockedUntil = time.Time{}
-		lanGuessNow = time.Now
-		lanGuessMu.Unlock()
-		resetLANSessions()
-	})
 }
 
 func mustIssueLANSession(t *testing.T) string {
 	t.Helper()
-	token, err := issueLANSession()
+	token, err := issueLANSession("")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 
 globalThis.window = {};
 await import("./loadpoints.js");
-const { evDriverNames, ocppChargerIds, ocppStateLabel, ocppSection, ocppServerForm,
+const { carChoices, evDriverNames, ocppChargerIds, ocppStateLabel, ocppSection, ocppServerForm,
   steerLabel, vehiclesSection, vehicleForIdentifier, parseIdentifiers } =
   globalThis.window.FTWSettings.tabs.loadpoints._pure;
 
@@ -26,6 +26,15 @@ describe("charger driver dropdown sources", () => {
     const status = { chargers: [{ id: "garage" }, { id: "garage" }] };
     assert.deepEqual(ocppChargerIds(status), ["garage", "garage"]);
     assert.deepEqual(evDriverNames({ drivers: [] }, status), ["garage"]);
+  });
+
+  it("offers each outlet of a charger with two or more", () => {
+    const status = { chargers: [
+      { id: "box", connectors: [{ connector: 1, address: "box:1" }, { connector: 2, address: "box:2" }] },
+      { id: "single", connectors: [{ connector: 1, address: "single:1" }] },
+    ] };
+    assert.deepEqual(ocppChargerIds(status), ["box", "box:1", "box:2", "single"]);
+    assert.deepEqual(evDriverNames({ drivers: [] }, status), ["box", "box:1", "box:2", "single"]);
   });
 
   it("survives a missing or disabled OCPP status", () => {
@@ -151,6 +160,17 @@ describe("OCPP section", () => {
     assert.match(html, /No OCPP charger has connected yet/);
   });
 
+  it("shows both address forms, with a placeholder and never the stored password", () => {
+    const html = ocppSection(
+      { enabled: true, port: 8887, path: "/", chargers: [] },
+      "ftw.lan", escHtml, [],
+      { ocpp: { enabled: true, username: "ftw", password: "the-real-secret" } },
+    );
+    assert.match(html, /<code>ws:\/\/ftw\.lan:8887\/&lt;charger-name&gt;<\/code>/);
+    assert.match(html, /no password field takes <code>ws:\/\/ftw\.lan:8887\/&lt;password&gt;\/&lt;charger-name&gt;<\/code>/);
+    assert.doesNotMatch(html, /the-real-secret/);
+  });
+
   it("marks an unadopted charger as pending and explains the quarantine", () => {
     const html = ocppSection({
       enabled: true, port: 8887, path: "/",
@@ -246,6 +266,129 @@ describe("first charger connection", () => {
   });
 });
 
+describe("redraw when the tab's requests answer", () => {
+  const settings = window.FTWSettings;
+  const tab = settings.tabs.loadpoints;
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  const reply = body => ({ ok: true, json: async () => body });
+
+  // Opens the tab on a box with no charger, so the Add charger form is
+  // absent, and redraws the way the Settings shell does.
+  async function openTab({ answers, showing = true, catalog = {}, openOcpp = false }) {
+    const previousDocument = globalThis.document;
+    const previousFetch = globalThis.fetch;
+    settings.ocppStatus = undefined;
+    settings._ocppStatusRaw = undefined;
+    settings.catalogByLua = catalog;
+    settings.chargerSetupPending = null;
+    const config = { drivers: [{ name: "easee", lua: "drivers/easee.lua" }], loadpoints: [] };
+    const renders = [];
+    let html = "";
+    // The two collapsible sections, OCPP first; a redraw closes both.
+    let details = [{ open: openOcpp }, { open: false }];
+    const ctx = {
+      config, escHtml, help: () => "",
+      bodyEl: { querySelectorAll: selector => (selector === "details" ? details : []) },
+      captureCurrentTab() {},
+      renderTab(name) {
+        renders.push(name);
+        html = tab.render(ctx);
+        details = [{ open: false }, { open: false }];
+        tab.after(ctx);
+      },
+    };
+    try {
+      globalThis.document = {
+        getElementById: id => (showing && id === "charger-save-status" ? {} : null),
+        querySelector: () => null,
+      };
+      globalThis.fetch = async path => (answers[path] ? reply(answers[path]) : { ok: false });
+      html = tab.render(ctx);
+      tab.after(ctx);
+      for (let i = 0; i < 5; i++) await flush();
+      return { html, renders, details };
+    } finally {
+      globalThis.document = previousDocument;
+      globalThis.fetch = previousFetch;
+    }
+  }
+
+  it("shows the OCPP answer on the first open", async () => {
+    const off = { enabled: false, chargers: [] };
+    const { html, renders } = await openTab({ answers: { "/api/ocpp/chargers": off } });
+    assert.deepEqual(renders, ["loadpoints"]);
+    assert.doesNotMatch(html, /Checking the OCPP server/);
+    assert.match(html, /Set up OCPP/);
+  });
+
+  it("lists a pending OCPP charger on the first open", async () => {
+    const on = { enabled: true, port: 8887, path: "/", chargers: [{ id: "go-e", online: true, pending: true }] };
+    const { html } = await openTab({ answers: { "/api/ocpp/chargers": on } });
+    assert.match(html, /<code>go-e<\/code>/);
+    assert.match(html, /<option value="go-e"[^>]*>go-e \(OCPP\)<\/option>/);
+  });
+
+  it("offers a catalog EV driver once the catalog answers", async () => {
+    const entries = [{ path: "drivers/easee.lua", capabilities: ["ev"] }];
+    const { html, renders } = await openTab({ catalog: null, answers: { "/api/drivers/catalog": { entries } } });
+    assert.deepEqual(renders, ["loadpoints"]);
+    assert.match(html, /id="new-lp-add"/);
+  });
+
+  it("keeps the OCPP section open when its answer redraws the tab", async () => {
+    const off = { enabled: false, chargers: [] };
+    const { renders, details } = await openTab({ openOcpp: true, answers: { "/api/ocpp/chargers": off } });
+    assert.deepEqual(renders, ["loadpoints"]);
+    assert.deepEqual(details.map(d => d.open), [true, false]);
+  });
+
+  it("does not redraw a tab the user has left, and shows the answer on return", async () => {
+    const off = { enabled: false, chargers: [] };
+    const { renders } = await openTab({ showing: false, answers: { "/api/ocpp/chargers": off } });
+    assert.deepEqual(renders, []);
+    assert.match(tab.render({ config: { loadpoints: [] }, escHtml, help: () => "" }), /Set up OCPP/);
+  });
+});
+
+describe("the car a charger is for", () => {
+  const settings = window.FTWSettings;
+  const cars = [{ id: "a".repeat(32), name: "Volvo" }, { id: "b".repeat(32), name: "<Tesla>" }];
+  const shown = (value, list) => carChoices(value, list).map(o => (o.selected ? "*" : "") + o.label);
+
+  it("offers any car, each car by name and visitors", () => {
+    assert.deepEqual(shown(undefined, cars), ["*Any car", "Volvo", "<Tesla>", "Visitors"]);
+    assert.deepEqual(shown("b".repeat(32), cars), ["Any car", "Volvo", "*<Tesla>", "Visitors"]);
+    assert.deepEqual(shown("visitors", cars), ["Any car", "Volvo", "<Tesla>", "*Visitors"]);
+    assert.deepEqual(carChoices("visitors", cars).map(o => o.value), ["", "a".repeat(32), "b".repeat(32), "visitors"]);
+  });
+
+  it("keeps a removed car's id selected so the saved setting shows", () => {
+    const gone = "c".repeat(32);
+    assert.deepEqual(shown(gone, cars), ["Any car", "Volvo", "<Tesla>", "*Removed car", "Visitors"]);
+    assert.equal(carChoices(gone, cars).find(o => o.selected).value, gone);
+    assert.deepEqual(shown(gone, undefined), ["Any car", "*Saved car", "Visitors"]);
+    assert.deepEqual(shown(gone, []), ["Any car", "*Removed car", "Visitors"]);
+  });
+
+  it("renders one select per charger on the car path, names escaped", () => {
+    settings.catalogByLua = { "drivers/ctek.lua": { capabilities: ["ev"] } };
+    settings.chargerCars = cars;
+    try {
+      const html = settings.tabs.loadpoints.render({ config: {
+        drivers: [{ name: "ctek1", lua: "drivers/ctek.lua" }, { name: "ctek2", lua: "drivers/ctek.lua" }],
+        loadpoints: [{ id: "c1", driver_name: "ctek1", car: "a".repeat(32) }, { id: "c2", driver_name: "ctek2", car: "visitors" }],
+      }, escHtml, help: () => "" });
+      assert.match(html, /<label>Car /);
+      assert.match(html, new RegExp('<select data-path="loadpoints\\.0\\.car" data-lp-car="0"><option value="">Any car</option><option value="a{32}" selected>Volvo</option>'));
+      assert.match(html, /<select data-path="loadpoints\.1\.car" data-lp-car="1">.*<option value="visitors" selected>Visitors<\/option><\/select>/);
+      assert.match(html, /&lt;Tesla&gt;/);
+      assert.doesNotMatch(html, /<Tesla>/);
+    } finally {
+      settings.chargerCars = undefined;
+    }
+  });
+});
+
 describe("charger save corrections", () => {
   it("shows the server warning and keeps the corrected steps for later saves", async () => {
     const handlers = new Map();
@@ -299,6 +442,152 @@ describe("charger save corrections", () => {
     } finally {
       globalThis.document = previousDocument;
       globalThis.fetch = previousFetch;
+    }
+  });
+});
+
+describe('start/stop charger settings', () => {
+  const tab = window.FTWSettings.tabs.loadpoints;
+  const fixed = { amps: 16, phases: 3, required_w: 11040, step_w: 11520 };
+  const lp = { id: 'Home', driver_name: 'zappi', min_charge_w: 4140, max_charge_w: 11000,
+    phase_mode: '3p', allowed_steps_w: [0, 11000] };
+  function render(profile, point = lp) {
+    return tab.render({ config: { drivers: [{ name: 'zappi', lua: 'drivers/home_assistant_charger.lua' }],
+      fixed_chargers: { zappi: profile }, loadpoints: [point] }, escHtml, help: () => '' });
+  }
+  it('offers a review without rewriting an existing limit', () => {
+    const html = render(fixed);
+    assert.match(html, /Orders below 11040 W/);
+    assert.match(html, /Review 11520 W step/);
+    assert.match(html, /max_charge_w" value="11000"/);
+    assert.deepEqual(lp.allowed_steps_w, [0, 11000]);
+    assert.doesNotMatch(render(undefined), /Review .* W step/);
+  });
+  it('does not replace a valid legacy step or propose an impossible one', () => {
+    assert.match(render(fixed, { ...lp, min_charge_w: 11040, max_charge_w: 11040, allowed_steps_w: [0, 11040] }), /reserves 11040 W/);
+    assert.doesNotMatch(render({ ...fixed, setup_problem: 'Too large' }), /Review 11520/);
+    assert.match(render({ ...fixed, problem: 'Check the current' }), /Check the current/);
+    const own = render({ ...fixed, own_load_balancing: true, start_w: 4140 },
+      { ...lp, min_charge_w: 11040, max_charge_w: 11040, allowed_steps_w: [0, 11040] });
+    assert.match(own, /balances its own load, up to 16 A per phase on 3 phases/);
+    assert.match(own, /plan counts on 11040 W\. FTW starts it when 4140 W fits under the main fuse, or the whole step while a peak import limit is set/);
+    assert.doesNotMatch(own, /FTW reserves/);
+  });
+});
+
+it('reviews the fixed step, cancels cleanly and saves the confirmed limits together', async () => {
+  const prior = { document: globalThis.document, fetch: globalThis.fetch };
+  const button = () => ({
+    children: [], setAttribute() {}, appendChild(el) { this.children.push(el); },
+    addEventListener(name, fn) { this[name] = fn; }, remove() {}, focus() {},
+  });
+  const review = { ...button(), dataset: { fixedStep: '0' }, after(el) { this.dialog = el; } };
+  const config = {
+    fixed_chargers: { mqtt: { amps: 16, phases: 3, required_w: 11040, step_w: 11520 } },
+    loadpoints: [{ id: 'Home', driver_name: 'mqtt', min_charge_w: 4140, max_charge_w: 11000, phase_mode: '3p' }],
+  };
+  const before = structuredClone(config);
+  const saves = [];
+  try {
+    globalThis.document = { getElementById: () => null, createElement: button, querySelector: () => null };
+    globalThis.fetch = async () => ({ ok: false });
+    window.FTWSettings.tabs.loadpoints.after({
+      config, bodyEl: { querySelectorAll: key => key === '[data-fixed-step]' ? [review] : [] },
+      renderTab() {}, captureCurrentTab() {},
+      apiFetch: async (path, opts) => {
+        if (opts.method === 'POST') saves.push(opts);
+        return { ok: true, headers: { get: () => '"42"' }, json: async () => structuredClone(before) };
+      },
+    });
+    review.click();
+    review.dialog.children.find(el => el.textContent === 'Cancel').click();
+    assert.deepEqual(config, before);
+    assert.equal(saves.length, 0);
+    review.click();
+    review.dialog.children.find(el => el.textContent === 'Apply 11520 W step').click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(saves.length, 1);
+    assert.equal(saves[0].headers['If-Match'], '"42"');
+    assert.deepEqual(JSON.parse(saves[0].body).loadpoints[0], { ...before.loadpoints[0],
+      min_charge_w: 11520, max_charge_w: 11520, allowed_steps_w: [0, 11520] });
+  } finally {
+    Object.assign(globalThis, prior);
+  }
+});
+
+it('adds a start/stop charger at the site limit only after review, without changing the site', async () => {
+  const prior = { document: globalThis.document, fetch: globalThis.fetch };
+  const button = () => ({
+    children: [], setAttribute() {}, appendChild(el) { this.children.push(el); }, after(el) { this.dialog = el; },
+    addEventListener(name, fn) { this[name] = fn; }, remove() {}, focus() {},
+  });
+  const add = button();
+  const elements = { 'new-lp-add': add, 'new-lp-id': { value: '' }, 'new-lp-driver': { value: 'mqtt' }, 'new-lp-status': {} };
+  const config = {
+    fuse: { max_amps: 16, voltage: 230, phases: 3 },
+    drivers: [{ name: 'mqtt', lua: 'drivers/home_assistant_charger.lua' }],
+    fixed_chargers: { mqtt: { amps: 16, phases: 3, required_w: 11040, step_w: 11040, site_max_w: 11040 } },
+    loadpoints: [],
+  };
+  const before = structuredClone(config);
+  const saves = [];
+  const tab = window.FTWSettings.tabs.loadpoints;
+  try {
+    globalThis.document = { getElementById: id => elements[id] || null, createElement: button, querySelector: () => null };
+    globalThis.fetch = async () => ({ ok: false });
+    tab.after({
+      config, bodyEl: { querySelectorAll: () => [], querySelector: () => null },
+      renderTab() {}, captureCurrentTab() {},
+      apiFetch: async (path, opts) => {
+        if (opts.method === 'POST') saves.push(JSON.parse(opts.body));
+        return { ok: true, headers: { get: () => '"42"' }, json: async () => opts.method === 'POST' ? {} : structuredClone(before) };
+      },
+    });
+    const f = config.fixed_chargers.mqtt;
+    f.setup_problem = 'Too large for this site';
+    add.click();
+    assert.equal(elements['new-lp-status'].textContent, f.setup_problem);
+    assert.equal(add.dialog, undefined);
+    delete f.setup_problem;
+    add.click();
+    assert.match(add.dialog.children[0].textContent, /16 A per phase on 3 phases/);
+    assert.match(add.dialog.children[0].textContent, /Other loads may keep the charger waiting/);
+    assert.deepEqual(config, before);
+    assert.equal(saves.length, 0);
+    add.dialog.children.find(el => el.textContent === 'Add start/stop charger').click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(saves.length, 1);
+    assert.deepEqual(saves[0].fuse, before.fuse);
+    assert.deepEqual(saves[0].loadpoints, [{ id: 'mqtt', driver_name: 'mqtt', phase_mode: '3p',
+      min_charge_w: 11040, max_charge_w: 11040, allowed_steps_w: [0, 11040], vehicle_capacity_wh: 60000 }]);
+    const html = tab.render({ config, escHtml, help: () => '' });
+    assert.match(html, /full site limit/);
+    assert.match(html, /<details><summary>Battery and power settings<\/summary>.*allowed_steps_w__str.*<\/details>/s);
+    assert.doesNotMatch(html, /Review 11040 W/);
+    assert.match(elements['new-lp-status'].textContent, /Charger settings saved/);
+  } finally {
+    Object.assign(globalThis, prior);
+  }
+});
+
+describe('local charging summary', () => {
+  const { chargerSummary } = window.FTWSettings.tabs.loadpoints._pure;
+  const now = 1770000000000;
+  const row = { driver_name: 'PRIVATE', id: 'Home', charger: { available: true, reason: 'sensitive device log' },
+    power_updated_at_ms: now - 2400, current_power_w: 0, commanded_known: true, commanded_w: 0,
+    manual: { active: true, requested_w: 11040 }, charger_check: { code: 'fuse_limit',
+      message: 'Waiting for the full step.', next: 'FTW checks again automatically.' } };
+  it('distinguishes request, command and measurement and skips identifying data', () => {
+    const report = chargerSummary(row, 'v0.189.1-beta.1', now);
+    assert.match(report, /Waiting for the full step.*FTW checks again.*Manual request 11040 W.*FTW command 0 W.*Measured 0 W, 2 s ago.*v0.189.1-beta.1/s);
+    assert.doesNotMatch(report, /PRIVATE|Home|sensitive/);
+  });
+  it('does not imply a measured zero from a missing or stale value', () => {
+    for (const extra of [{ power_updated_at_ms: now - 91000 }, { charger: { available: false } },
+      { current_power_w: null }, { control_feedback: { readings_fresh: false } }, { power_updated_at_ms: now + 6000 }]) {
+      const report = chargerSummary({ ...row, ...extra, commanded_known: false }, 'PRIVATE', now);
+      assert.match(report, /No fresh charging measurement/);
+      assert.doesNotMatch(report, /Measured|FTW command 0 W|PRIVATE/);
     }
   });
 });

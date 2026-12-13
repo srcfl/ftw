@@ -74,6 +74,8 @@ func (r CloudRoster) Snapshot(home string) cloudlink.RosterSnapshot {
 	if !r.Tunnel {
 		return out
 	}
+	// A claim arrives through the tunnel, like an invitation.
+	out.Claim, out.Unclaimed = s.ClaimLookup, s.Unclaimed
 	if len(s.PairingCode) > 0 {
 		out.Pending = append(out.Pending, cloudlink.RosterPending{Hash: cloudwire.PairingHash(home, s.PairingCode), Expires: s.PairingExpires})
 	}

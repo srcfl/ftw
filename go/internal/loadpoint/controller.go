@@ -17,8 +17,12 @@ import (
 type Controller struct {
 	manager *Manager
 	plan    PlanFunc
-	tel     TelemetryFunc
-	send    SenderFunc
+	// standDownReason is why a closed dispatch gate stands chargers down
+	// (SetStandDownReason), under standDownMu.
+	standDownMu     sync.Mutex
+	standDownReason string
+	tel             TelemetryFunc
+	send            SenderFunc
 	// sendOutcome matches Registry.SendWithOutcome. Production wires it so
 	// the ev_set_current verdict closes Core health inside the registry's
 	// per-driver actor, before that actor accepts another EV command.
@@ -47,6 +51,8 @@ type Controller struct {
 
 	// fuseEVMax is this tick's EV share of the site fuse. nil means no cap.
 	fuseEVMax func() (float64, bool)
+	// importLimited reports whether an import limit is set (own_balancing.go).
+	importLimited func() bool
 	// fusePhaseRoomA is the current chargers may still add on the busiest
 	// phase. nil, or false, leaves the cap alone to limit them.
 	fusePhaseRoomA func() (float64, bool)
@@ -75,6 +81,12 @@ type Controller struct {
 	// site is the grid fuse passed through on every ev_set_current.
 	// Zero MaxAmps leaves the driver's own defaults.
 	site SiteFuse
+	// offGridHold is the site's off-grid latch (SetOffGridHold): chargers
+	// stand down at 0 W for "off_grid", except one the operator forced
+	// (offGridForce), all under offGridMu.
+	offGridMu    sync.Mutex
+	offGridHold  bool
+	offGridForce OffGridForce
 	// siteMu guards site against concurrent SetSiteFuse hot-reloads
 	// (config-reload goroutine) vs the tick goroutine's reads.
 	siteMu sync.RWMutex
@@ -687,8 +699,13 @@ func (c *Controller) applyFuseClamp(lpCfg Config, wantW float64, phaseMode strin
 	if !finite(cap) {
 		cap = 0
 	}
-	if wantW <= cap {
+	if wantW <= cap || lpCfg.FuseStartW > 0 && lpCfg.FuseStartW <= cap {
 		return wantW, ""
+	}
+	if lpCfg.FuseStartW > 0 {
+		slog.Info("loadpoint fuse-clamp: no room to start",
+			"lp", lpCfg.ID, "start_w", lpCfg.FuseStartW, "fuse_cap_w", cap)
+		return 0, c.capReason()
 	}
 	// Need to ramp down. Snap to the largest allowed step ≤ cap.
 	snapped := floorChargeW(cap, lpCfg.MinChargeW, lpCfg.MaxChargeW, lpCfg.AllowedStepsW)
@@ -1229,15 +1246,93 @@ func (c *Controller) Tick(ctx context.Context, now time.Time) {
 	c.TickWithDispatch(ctx, now, true)
 }
 
+// SetOffGridHold tells the controller that the site's off-grid latch is
+// held. While it is, a closed dispatch gate stands every connected charger
+// down with the plain 0 W hold and reason "off_grid": no phase change, no
+// resume, no pause/resume cycle. The one exception is a charger the
+// operator forced (SetOffGridForce). Observation continues. The registry
+// latch is the backstop for any send that still reaches it.
+func (c *Controller) SetOffGridHold(hold bool) {
+	if c == nil {
+		return
+	}
+	c.offGridMu.Lock()
+	c.offGridHold = hold
+	c.offGridMu.Unlock()
+}
+
+func (c *Controller) offGridHeld() bool {
+	if c == nil {
+		return false
+	}
+	c.offGridMu.Lock()
+	defer c.offGridMu.Unlock()
+	return c.offGridHold
+}
+
+// OffGridForce is the registry's per-charger allowance to charge while the
+// site is off the grid (drivers.Registry).
+type OffGridForce interface {
+	OffGridForced(driver string) bool
+	EndOffGridForce(driver string)
+}
+
+// SetOffGridForce wires the forced-charge allowance. Nil forces nothing.
+func (c *Controller) SetOffGridForce(f OffGridForce) {
+	if c == nil {
+		return
+	}
+	c.offGridMu.Lock()
+	c.offGridForce = f
+	c.offGridMu.Unlock()
+}
+
+// offGridForced decides, once per tick, whether a loadpoint runs its
+// operator's forced charge. That needs the latch held, a gate closed for
+// the island alone (a stale meter leaves the fuse clamps blind) and a
+// positive manual hold. A force without that hold has ended with its
+// session: an unplug, the car full, or Pause. It goes back to 0 W for good.
+func (c *Controller) offGridForced(now time.Time, cfg Config) bool {
+	c.offGridMu.Lock()
+	hold, force := c.offGridHold, c.offGridForce
+	c.offGridMu.Unlock()
+	if !hold || force == nil || !force.OffGridForced(cfg.DriverName) {
+		return false
+	}
+	if h, held := c.GetManualHold(cfg.ID, now); !held || h.PowerW <= 0 {
+		force.EndOffGridForce(cfg.DriverName)
+		slog.Info("loadpoint off-grid force ended with its session", "lp", cfg.ID, "driver", cfg.DriverName)
+		return false
+	}
+	return c.standDownReasonNow() == "off_grid"
+}
+
 // TickWithDispatch runs the normal observation/state cycle while making the
 // final actuation permission explicit. When dispatchAllowed is false, charger
 // telemetry still updates Manager state and persistent schedules/holds remain
 // intact, but a connected loadpoint receives an explicit 0 W standdown and no
-// wake or contactor-cycle side effects are emitted. The caller owns the site
-// freshness decision so EV and storage share one pre-dispatch safety boundary.
+// wake or contactor-cycle side effects are emitted. Under an off-grid hold
+// (SetOffGridHold) that 0 W stand-down, with reason "off_grid", is the only
+// write, except for a charger the operator forced: it runs its manual hold
+// as an ordinary charge, without phase fields, inside the fuse clamps. The
+// caller owns the site freshness decision so EV and storage share one
+// pre-dispatch safety boundary.
 func (c *Controller) TickWithDispatch(ctx context.Context, now time.Time, dispatchAllowed bool) {
 	if c == nil || c.manager == nil || c.tel == nil {
 		return
+	}
+	if c.importLimited != nil {
+		c.manager.setImportLimited(c.importLimited())
+	}
+	offGrid := c.offGridHeld()
+	actuate := dispatchAllowed && !offGrid
+	forced := map[string]bool{}
+	if offGrid {
+		for _, cfg := range c.manager.Configs() {
+			if c.offGridForced(now, cfg) {
+				forced[cfg.ID] = true
+			}
+		}
 	}
 	c.clearFuseDemands()
 	// Stop every affected charger before observing any session. Observation
@@ -1264,11 +1359,13 @@ func (c *Controller) TickWithDispatch(ctx context.Context, now time.Time, dispat
 		// gap as unmeasured. Easee reports power only when it changes, so
 		// steady charging looked stale after three minutes and Core stopped
 		// the car every few minutes.
-		if sample.Connected && !sample.ConnectionUnknown && !dispatchAllowed && c.driverCanDispatch(cfg.DriverName) {
+		// Off-grid still stands a connected charger down at 0 W. That is the
+		// one write the latch allows. It is not a phase change or a resume.
+		if sample.Connected && !sample.ConnectionUnknown && !actuate && !forced[cfg.ID] && c.driverCanDispatch(cfg.DriverName) {
 			c.standDownBeforeStorage(ctx, now, cfg, sample)
 		}
 	}
-	if c.plan == nil && dispatchAllowed {
+	if c.plan == nil && actuate {
 		return
 	}
 	for i := range observations {
@@ -1276,12 +1373,13 @@ func (c *Controller) TickWithDispatch(ctx context.Context, now time.Time, dispat
 		previous, _ := c.manager.State(observed.config.ID)
 		observed.wasPlugged = previous.PluggedIn
 		observed.wasDelivering = previous.CurrentPowerW >= DeliveringW
-		c.observeTick(now, observed.config, observed.sample, dispatchAllowed)
-		if dispatchAllowed && observed.sample.Connected && !observed.sample.ConnectionUnknown && c.driverCanDispatch(observed.config.DriverName) {
+		lpActuate := actuate || forced[observed.config.ID]
+		c.observeTick(now, observed.config, observed.sample, lpActuate)
+		if lpActuate && observed.sample.Connected && !observed.sample.ConnectionUnknown && c.driverCanDispatch(observed.config.DriverName) {
 			c.releaseCompletedManualHold(now, observed.config, observed.sample)
 		}
 	}
-	if dispatchAllowed {
+	if actuate || len(forced) > 0 {
 		c.tickDirective, c.tickDirectiveOK = c.currentDirective(now)
 		c.tickDirectiveActive = true
 		defer func() {
@@ -1293,16 +1391,22 @@ func (c *Controller) TickWithDispatch(ctx context.Context, now time.Time, dispat
 	choices := make(map[string]tickChoice, len(observations))
 	for _, observed := range observations {
 		if !observed.sample.ConnectionUnknown {
-			choices[observed.config.ID] = c.chooseTick(now, observed.config, observed.sample, dispatchAllowed)
+			id := observed.config.ID
+			choices[id] = c.chooseTick(now, observed.config, observed.sample, actuate || forced[id])
+			if forced[id] {
+				// The fuse budget assumes one phase, the most current per
+				// phase for the watts; the command itself names none.
+				choices[id] = tickChoice{phaseMode: "1p", offGridForced: true}
+			}
 		}
 	}
-	if dispatchAllowed {
+	if actuate || len(forced) > 0 {
 		c.tickChoices = choices
 		c.restoreOffers(now, samples)
 		c.freezeFuseBudget(now, samples)
 	}
 	for _, observed := range observations {
-		c.tickOne(ctx, now, observed.config, observed.sample, choices[observed.config.ID], dispatchAllowed, observed.wasPlugged, observed.wasDelivering)
+		c.tickOne(ctx, now, observed.config, observed.sample, choices[observed.config.ID], actuate || forced[observed.config.ID], observed.wasPlugged, observed.wasDelivering)
 	}
 }
 
@@ -1313,6 +1417,9 @@ type tickChoice struct {
 	surplusAdds bool      // live surplus may raise a scheduled charge
 	steps       []float64 // surplus steps, picked once
 	phaseMode   string    // the command's phase_mode; "" is the driver's 3p
+	// offGridForced: the operator forced this charge while the site is off
+	// the grid. The command carries no phase field and no wake follows.
+	offGridForced bool
 }
 
 // chooseTick advances the battery-SoC unlock and the surplus phase dwell
@@ -1347,12 +1454,14 @@ func (c *Controller) chooseTick(now time.Time, cfg Config, sample EVSample, disp
 // runs as planned charging does: three phases on a charger that can, one on
 // a charger that cannot. A hold below the 3Φ minimum goes out as auto, so a
 // sticky Start on a 1380 W surplus slot does not die at 3Φ's 6 A. A
-// client's 3p on a charger that cannot run three phases is not a pin: the
-// app sends the phases the API reported, and a 3p order there is 0 W. The
-// loadpoint's own mode decides.
+// client's 3p is not a pin: the app sends the phases the API reported, and
+// a 3p order on a charger that cannot run three phases, or below 6 A on
+// each, cannot run. The loadpoint's own mode decides those. A stop keeps
+// the client's 3p.
 func holdPhaseMode(hold ManualHold, cfg Config, site SiteFuse) string {
 	mode := hold.PhaseMode
-	if mode == "" || (mode == "3p" && !threePhaseCapable(cfg, site)) {
+	belowThreePhases := hold.PowerW > 0 && hold.PowerW < phaseMinChargeW(cfg, "3p", site)
+	if mode == "" || (mode == "3p" && (!threePhaseCapable(cfg, site) || belowThreePhases)) {
 		mode = cfg.PhaseMode
 	}
 	switch {
@@ -1427,12 +1536,38 @@ func (c *Controller) releaseCompletedManualHold(now time.Time, lpCfg Config, sam
 
 }
 
+// SetStandDownReason names why the next TickWithDispatch stands chargers
+// down when dispatch is closed: the site gate's reason, such as
+// "site_meter_stale" or "off_grid". Empty is "off_grid" while the off-grid
+// latch is held (SetOffGridHold), else "site_meter_stale".
+func (c *Controller) SetStandDownReason(reason string) {
+	if c == nil {
+		return
+	}
+	c.standDownMu.Lock()
+	c.standDownReason = reason
+	c.standDownMu.Unlock()
+}
+
+func (c *Controller) standDownReasonNow() string {
+	c.standDownMu.Lock()
+	reason := c.standDownReason
+	c.standDownMu.Unlock()
+	switch {
+	case reason != "":
+		return reason
+	case c.offGridHeld():
+		return "off_grid"
+	}
+	return "site_meter_stale"
+}
+
 func (c *Controller) standDownBeforeStorage(ctx context.Context, now time.Time, cfg Config, sample EVSample) {
 	var manualUpdatedAt time.Time
 	if hold, held := c.GetManualHold(cfg.ID, now); held {
 		manualUpdatedAt = hold.UpdatedAt
 	}
-	c.manager.setCommandedForManual(cfg.ID, 0, "site_meter_stale", manualUpdatedAt)
+	c.manager.setCommandedForManual(cfg.ID, 0, c.standDownReasonNow(), manualUpdatedAt)
 	if c.send == nil {
 		return
 	}
@@ -1507,7 +1642,7 @@ func (c *Controller) tickOne(ctx context.Context, now time.Time, lpCfg Config, s
 	// pause/resume cycle can't storm the BLE radio. Fire-and-forget
 	// on a background goroutine so the dispatch tick isn't blocked
 	// by the wake HTTP roundtrip.
-	if sample.PowerW >= DeliveringW && !wasDelivering {
+	if sample.PowerW >= DeliveringW && !wasDelivering && !choice.offGridForced {
 		go c.wakeVehicleAuto(context.Background(), lpCfg.ID, "delivering_edge")
 	}
 
@@ -1525,9 +1660,14 @@ func (c *Controller) tickOne(ctx context.Context, now time.Time, lpCfg Config, s
 		// zero/empty fields fall through to the normal defaults so a
 		// minimal hold (just `power_w`) still carries the per-phase
 		// fuse clamp inputs the driver needs to stay safe.
-		holdW := clampManualPower(lpCfg, hold, c.siteFuse())
-		if holdW != hold.PowerW {
-			cmdReason = "charger_limit"
+		clampMode := holdPhaseMode(hold, lpCfg, c.siteFuse())
+		if choice.offGridForced {
+			// Clamped as one phase, as the budget froze it.
+			clampMode = "1p"
+		}
+		holdW, limit := clampManualPowerOn(lpCfg, hold, c.siteFuse(), clampMode)
+		if limit != "" {
+			cmdReason = limit
 		}
 		// An explicit manual hold ("Start" / amp slider) takes priority
 		// over surplus_only: when the operator deliberately pins a charge
@@ -1541,16 +1681,23 @@ func (c *Controller) tickOne(ctx context.Context, now time.Time, lpCfg Config, s
 		// A hold changed after the budget froze names its own phases; the
 		// phase check below makes it wait for the next tick's budget.
 		phaseMode = holdPhaseMode(hold, lpCfg, c.siteFuse())
+		if choice.offGridForced {
+			// Clamped as one phase; the phase field is stripped below.
+			phaseMode = "1p"
+		}
+		lpCfg = c.tickConfig(lpCfg, phaseMode)
 		if phaseMode != "" {
 			cmd["phase_mode"] = phaseMode
 		}
 		switch {
+		case choice.offGridForced:
 		case hold.PhaseSplitW > 0:
 			cmd["phase_split_w"] = hold.PhaseSplitW
 		case lpCfg.PhaseSplitW > 0:
 			cmd["phase_split_w"] = lpCfg.PhaseSplitW
 		}
 		switch {
+		case choice.offGridForced:
 		case hold.MinPhaseHoldS > 0:
 			cmd["min_phase_hold_s"] = hold.MinPhaseHoldS
 		case lpCfg.MinPhaseHoldS > 0:
@@ -1576,6 +1723,7 @@ func (c *Controller) tickOne(ctx context.Context, now time.Time, lpCfg Config, s
 			cmd["site_phases"] = site.Phases()
 		}
 	} else {
+		lpCfg = c.tickConfig(lpCfg, phaseMode)
 		// Snap to steps legal on the phases this command names.
 		cmdW, planReady, _ := c.computeCommandForBudget(now, c.fuseConfig(lpCfg, phaseMode), sample.PowerW, false)
 		cmdReason = "plan"
@@ -1680,7 +1828,7 @@ func (c *Controller) tickOne(ctx context.Context, now time.Time, lpCfg Config, s
 	}
 	if wantW, ok := cmd["power_w"].(float64); ok {
 		phaseMode, _ = cmd["phase_mode"].(string)
-		c.recordFuseDemand(lpCfg.DriverName, wantW, phaseMode)
+		c.recordFuseDemand(lpCfg.DriverName, fuseOfferW(wantW, lpCfg.FuseStartW), phaseMode)
 		// The reserve directive requires a known physical ceiling. Capture
 		// its intent above, but never turn an unknown cap into permission.
 		if d, ready := c.currentDirective(now); ready && d.LoadpointFallback[lpCfg.ID] {
@@ -1710,6 +1858,9 @@ func (c *Controller) tickOne(ctx context.Context, now time.Time, lpCfg Config, s
 	if capA, known := c.capAmpsPerPhase(lpCfg, cmd); known {
 		cmd["cap_amps_per_phase"] = capA
 	}
+	if choice.offGridForced && cmdReason == "manual_hold" {
+		cmdReason = "off_grid_forced"
+	}
 	// Tell the manager what was ordered, after every clamp has spoken.
 	// The interruption latch reads this to keep a pause the box chose —
 	// plan slot, Stop hold, surplus clamp — from ever reading as a
@@ -1725,12 +1876,21 @@ func (c *Controller) tickOne(ctx context.Context, now time.Time, lpCfg Config, s
 		c.manager.setCommandedPhases(lpCfg.ID, c.commandPhases(mode, w, split))
 		c.saveOffer(now, lpCfg, sample, w, fusePhase(mode), cmdReason)
 	}
-	// A one-phase car takes a third of a three-phase order: command evidence
-	// compares its draw with that.
-	if st, known := c.manager.State(lpCfg.ID); known && haveOffer && st.CarPhases == 1 && c.siteFuse().Phases() == 3 {
+	// A car on one or two phases takes its share of a three-phase order:
+	// command evidence compares its draw with that.
+	if st, known := c.manager.State(lpCfg.ID); known && haveOffer && st.FewPhaseCar() && c.siteFuse().Phases() == 3 {
 		if mode, _ := cmd["phase_mode"].(string); fusePhase(mode) == "3p" {
-			cmd["expected_w"] = offerW / 3
+			cmd["expected_w"] = st.TakesW(offerW)
 		}
+	}
+	if choice.offGridForced {
+		// A forced charge never changes phase: off grid a phase write is
+		// the one that left a charger re-asserting 0 A. The fuse clamps
+		// above assumed one phase, the most current for these watts.
+		delete(cmd, "phase_mode")
+		delete(cmd, "phase_split_w")
+		delete(cmd, "min_phase_hold_s")
+		delete(cmd, "expected_w")
 	}
 	payload, err := json.Marshal(cmd)
 	if err != nil {
@@ -1779,6 +1939,10 @@ func (c *Controller) tickOne(ctx context.Context, now time.Time, lpCfg Config, s
 	// charger may still retain a higher limit from before our standdown.
 	if haveOffer && offerW > 0 {
 		c.recoverOfferedCharge(ctx, lpCfg, sample, offerW, now)
+	}
+	if choice.offGridForced {
+		// No vehicle wake off grid: it is another device's write.
+		return
 	}
 
 	// Wake on Stopped or Disconnected, including a surplus pause at 0 W.
@@ -2697,16 +2861,23 @@ func (c *Controller) computeCommandForBudget(now time.Time, lpCfg Config, curren
 	}
 	remainingWh := budgetWh - alreadyWh
 	wantW := EnergyBudgetToPowerW(remainingWh, remainingS)
-	// A one-phase car takes a three-phase order's current per phase on its
-	// one phase. The plan counts what it takes; the order names that current
-	// on all three, within the charger's maximum.
-	onePhaseCar := false
-	if st, known := c.manager.State(lpCfg.ID); known && st.CarPhases == 1 && c.siteFuse().Phases() == 3 &&
+	// A car on one or two phases takes a three-phase order's current per
+	// phase on those alone. The plan counts what it takes; the order names
+	// that current on all three, within the charger's maximum. car is a
+	// plain three-phase car otherwise, which takes the whole order.
+	var car State
+	if st, known := c.manager.State(lpCfg.ID); known && st.FewPhaseCar() && c.siteFuse().Phases() == 3 &&
 		fusePhase(c.tickChoices[lpCfg.ID].phaseMode) == "3p" {
-		onePhaseCar, wantW = true, wantW*3
+		car, wantW = st, st.orderForW(wantW)
 	}
 	maxW := lpCfg.MaxChargeW
 	if ceiling, ok := d.LoadpointMaxPowerW[lpCfg.ID]; ok {
+		// A level below the least order on these phases runs at that
+		// order, on only as long as the slot's energy lasts.
+		lowest := car.TakesW(lpCfg.MinChargeW)
+		if ceiling > 0 && ceiling < lowest {
+			ceiling = lowest
+		}
 		// A duty plan commands its legal on-power for its on-time, the slot's
 		// energy at that power, and on until the energy is spent. A car that
 		// draws more than its step, as on a mains above 230 V, spends the
@@ -2714,7 +2885,7 @@ func (c *Controller) computeCommandForBudget(now time.Time, lpCfg Config, curren
 		// then stays stopped. An off-time shorter than CommandSettle would
 		// reach the charger only in the next slot, so the car runs to the
 		// slot's end. The energy and the ceiling are both the plan's watts,
-		// before a one-phase car's order is scaled.
+		// before the order is scaled to the car's phases.
 		onUntil := now
 		if ceiling > 0 && budgetWh > 0 && !now.Before(d.SlotStart) && !d.LoadpointFallback[lpCfg.ID] {
 			onUntil = d.SlotStart.Add(time.Duration(budgetWh / ceiling * float64(time.Hour)))
@@ -2724,10 +2895,7 @@ func (c *Controller) computeCommandForBudget(now time.Time, lpCfg Config, curren
 		}
 		st, _ := c.manager.State(lpCfg.ID)
 		running := st.CommandedKnown && st.CommandedW > 0
-		if onePhaseCar {
-			ceiling *= 3
-		}
-		maxW = min(maxW, ceiling)
+		maxW = min(maxW, car.orderForW(ceiling))
 		if maxW <= 0 || remainingS <= 0 || (remainingWh <= 1e-6 && (!running || !now.Before(onUntil))) {
 			return 0, true, false
 		}

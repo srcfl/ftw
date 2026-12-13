@@ -53,11 +53,11 @@ func clampEVBatteryHeadroom(targets []DispatchTarget, store *telemetry.Store, st
 			// Only a discharge we ordered can be kept; a battery we have
 			// not ordered keeps nothing.
 			if r := store.Get(target.Driver, telemetry.DerBattery); r != nil {
-				lowest[target.Driver], _ = fuseTargetBounds(r, state.DriverLimits[target.Driver])
+				lowest[target.Driver], _ = fuseTargetBounds(r, state.limits()[target.Driver])
 			}
 		} else {
 			// Without a recent order it may be discharging and stop.
-			latest[target.Driver] = -state.DriverLimits[target.Driver].dischargeCap()
+			latest[target.Driver] = -state.limits()[target.Driver].dischargeCap()
 		}
 	}
 	// Battery charge stays under the level the EV may rise to. Ending a

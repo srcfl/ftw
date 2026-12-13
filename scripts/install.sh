@@ -10,8 +10,8 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: install.sh --fresh-host [--tag v0.X.Y[-beta.N] | --beta]
-       install.sh --resume [--tag v0.X.Y[-beta.N]]
+Usage: install.sh --fresh-host [--tag v0.X.Y[-beta.N] | --beta] [--no-assistant]
+       install.sh --resume [--tag v0.X.Y[-beta.N]] [--no-assistant]
        install.sh --refresh [--tag v0.X.Y[-beta.N] | --beta]
 
 Installs FTW on a 64-bit Linux computer that runs systemd.
@@ -23,6 +23,8 @@ Installs FTW on a 64-bit Linux computer that runs systemd.
                 of an install this script made. ftw update moves Core.
   --tag         Use this published release.
   --beta        Use the newest beta when it is newer than the newest stable.
+  --no-assistant  Answer no to "Set up with your assistant?". Without a
+                terminal to ask on, the answer is yes.
 
 Without --tag the installer takes the newest stable release, or the newest
 beta while there is no stable.
@@ -454,6 +456,32 @@ mdns_name() {
   printf '%s\n' "$name"
 }
 
+# ask_assistant IN OUT prints on or off: the answer to "Set up with your
+# assistant?", read from IN with the question written to OUT, both the
+# terminal. A new box that says yes starts empty and waits for its owner on
+# FTW Cloud until an assistant claims it with the box's code. Without a
+# terminal to ask on, as in an unattended install, the answer is yes, and
+# the installer says so; --no-assistant says no.
+ask_assistant() {
+  local in="$1" out="$2" answer=""
+  if [[ "${no_assistant:-no}" == yes ]]; then
+    echo off
+    return
+  fi
+  if ! { : < "$in" && : > "$out"; } 2>/dev/null; then
+    echo "No terminal to ask \"Set up with your assistant?\", so the answer is yes: the box" >&2
+    echo "links to FTW Cloud until an assistant claims it. To say no, install with --no-assistant." >&2
+    echo on
+    return
+  fi
+  printf 'Set up with your assistant? The box links to FTW Cloud until you do. [Y/n] ' > "$out"
+  read -r answer < "$in" || answer=""
+  case "$answer" in
+    [Nn]|[Nn][Oo]) echo off ;;
+    *) echo on ;;
+  esac
+}
+
 # Prints the addresses of page $1 on this computer's port 8080.
 setup_addresses() {
   local page="$1" ip name found=no
@@ -591,6 +619,7 @@ main() {
   tag=""
   tag_given=no
   beta=no
+  no_assistant=no
   while (( $# > 0 )); do
     case "$1" in
       -h|--help) usage; return 0 ;;
@@ -603,6 +632,7 @@ main() {
         tag_given=yes
         shift ;;
       --beta) beta=yes ;;
+      --no-assistant) no_assistant=yes ;;
       *) usage_error ;;
     esac
     shift
@@ -610,6 +640,10 @@ main() {
   [[ -n "$mode" ]] || usage_error
   if [[ "$beta" == yes && ( "$tag_given" == yes || "$mode" == --resume ) ]]; then
     echo "--beta picks the newest release, so it does not go with --tag or --resume." >&2
+    exit 2
+  fi
+  if [[ "$no_assistant" == yes && "$mode" == --refresh ]]; then
+    echo "--no-assistant answers a question of a new install, so it does not go with --refresh." >&2
     exit 2
   fi
   if [[ "$tag_given" == yes ]] && ! native_tag "$tag"; then
@@ -825,6 +859,14 @@ main() {
   "${work}/ftw-launcher" -root "$stage" init "$tag"
   "${work}/ftw-launcher" -root "$stage" status >/dev/null
 
+  # A release whose ftw command shows a claim code can wait for its owner
+  # on FTW Cloud (ADR 0014). Ask before sudo does, while nothing is written.
+  claim_link=""
+  cli="${stage}/releases/${tag}/ftw-cli"
+  if [[ "$mode" != --refresh && -x "$cli" ]] && "$cli" help 2>/dev/null | grep -q 'ftw claim'; then
+    claim_link="$(ask_assistant /dev/tty /dev/tty)"
+  fi
+
   # No host write occurs until the whole package has passed verification.
   sudo_ready
   if [[ "$mode" == --refresh ]]; then
@@ -932,6 +974,16 @@ main() {
   as_root install -m 0644 \
     "${stage}/releases/${tag}/deploy/ftw-native.service" \
     /etc/systemd/system/ftw.service
+  # The answer beside the settings Core makes at its first start. Only Core
+  # reads it, as systemd's StateDirectory would leave it.
+  # A directory that is already there keeps its mode and owner.
+  if [[ -n "$claim_link" ]]; then
+    printf '%s\n' "$claim_link" > "${work}/claim-link"
+    if ! as_root test -d /var/lib/ftw; then
+      as_root install -d -m 0700 -o ftw -g ftw /var/lib/ftw
+    fi
+    as_root install -m 0600 -o ftw -g ftw "${work}/claim-link" /var/lib/ftw/claim-link
+  fi
   # Flush the release, its receipt, the command and the unit before the service
   # starts. The launcher cannot start or roll back from a file lost to a power cut.
   as_root sync
@@ -957,6 +1009,14 @@ main() {
   echo "computer on the same network:"
   setup_addresses /setup
   echo "Check the reported version, storage health and live device readings before use."
+  if [[ "$claim_link" == on ]]; then
+    # Core may still be starting; the command waits for it.
+    echo
+    echo "To set it up with your assistant, ask it to set up FTW."
+    if ! /usr/local/bin/ftw claim --wait 60s 2>/dev/null; then
+      echo "The box's page shows its claim code, and so does ftw claim on this machine."
+    fi
+  fi
   if [[ "$operator_command" == yes ]]; then
     echo "On this machine, ftw status shows its state, ftw update installs a newer release"
     echo "and ftw backup makes a verified backup. Run ftw help for the rest."

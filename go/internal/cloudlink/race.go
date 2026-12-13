@@ -64,7 +64,7 @@ func (l *Link) dial(ctx context.Context) (uplinkConn, error) {
 			var err error
 			if transport == cloudwire.TransportQUIC {
 				var q *quicConn
-				if q, err = dialQUIC(quicCtx, addr, l.quicTLSConfig(), nil); err == nil {
+				if q, err = dialQUIC(quicCtx, addr, l.quicTLSConfig()); err == nil {
 					q.network = network
 					conn = q
 				}

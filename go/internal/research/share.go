@@ -22,9 +22,14 @@ import (
 // Sharing research data is the owner's own yes, off until they turn it on,
 // with or without FTW Cloud (Fredrik, 1 December 2026). While it is on the
 // box sends every day it still holds, newest first, then each new day once
-// it has closed. Turning it off stops the uploads and asks the receiver to
-// delete everything under the household's id; the box retries that until
-// the receiver confirms.
+// it has closed. Turning it off stops the uploads and forgets the key; the
+// days already sent stay with research (Fredrik, 8 December 2026). Deleting
+// them is a request by email, with the id Settings shows while sharing is on.
+//
+// A key made before that rule came with the promise that turning sharing off
+// deletes everything sent. The box keeps that promise for such a key: off
+// asks the receiver to delete everything under its id and retries until the
+// receiver confirms.
 //
 // The household's id is derived from a random key the box keeps. Only the
 // key's holder can add or delete episodes under that id, and nobody can get
@@ -43,6 +48,9 @@ const (
 	// askedKey records that the owner answered the question, yes or not
 	// now, so the box and the apps ask once.
 	askedKey = "research.asked"
+	// keepsKey marks a key made under the rule that turning sharing off
+	// keeps what was sent. A key without it deletes on off.
+	keepsKey = "research.stop_keeps"
 
 	backDone = "done"
 
@@ -136,7 +144,10 @@ type Status struct {
 	BackfillNext   string `json:"backfill_next_day,omitempty"`
 	BackfillDone   bool   `json:"backfill_done"`
 	DeletesPending int    `json:"deletes_pending"`
-	LastError      string `json:"last_error,omitempty"`
+	// StopDeletes says that turning sharing off deletes what was sent: true
+	// only for a key made before off kept the days.
+	StopDeletes bool   `json:"stop_deletes"`
+	LastError   string `json:"last_error,omitempty"`
 }
 
 func (s *Sharer) Status() Status {
@@ -145,6 +156,7 @@ func (s *Sharer) Status() Status {
 	if key := s.load(keyKey); key != "" {
 		st.Sharing = true
 		st.ResearchID = ResearchID(key)
+		st.StopDeletes = s.load(keepsKey) != "1"
 	}
 	st.SentEpisodes, _ = strconv.Atoi(s.load(sentKey))
 	st.LastUploadMS, _ = strconv.ParseInt(s.load(lastUploadKey), 10, 64)
@@ -164,8 +176,8 @@ func (s *Sharer) Status() Status {
 }
 
 // SetSharing records the owner's answer, which also ends the question. Off
-// queues the deletion of every episode under the current id and forgets the
-// key.
+// stops the uploads and forgets the key. For a key made before off kept the
+// days, off also queues the deletion of every episode under its id.
 func (s *Sharer) SetSharing(on bool) (Status, error) {
 	s.mu.Lock()
 	err := s.setSharing(on)
@@ -198,13 +210,18 @@ func (s *Sharer) setSharing(on bool) error {
 				return err
 			}
 		}
+		if err := s.opts.KV.SaveConfig(keepsKey, "1"); err != nil {
+			return err
+		}
 		return s.opts.KV.SaveConfig(keyKey, hex.EncodeToString(b[:]))
 	}
-	pending := append(splitKeys(s.load(deleteKeys)), key)
-	if err := s.opts.KV.SaveConfig(deleteKeys, strings.Join(pending, ",")); err != nil {
-		return err
+	if s.load(keepsKey) != "1" {
+		pending := append(splitKeys(s.load(deleteKeys)), key)
+		if err := s.opts.KV.SaveConfig(deleteKeys, strings.Join(pending, ",")); err != nil {
+			return err
+		}
 	}
-	for _, k := range []string{keyKey, forwardKey, backKey} {
+	for _, k := range []string{keyKey, forwardKey, backKey, keepsKey} {
 		if err := s.opts.KV.SaveConfig(k, ""); err != nil {
 			return err
 		}

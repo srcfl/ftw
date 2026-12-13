@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/srcfl/ftw/go/internal/config"
 	"github.com/srcfl/ftw/go/internal/loadpoint"
 	"github.com/srcfl/ftw/go/internal/telemetry"
 )
@@ -253,12 +254,14 @@ func (s *Server) handleLoadpointManualHoldGet(w http.ResponseWriter, r *http.Req
 // pinned to 3p, as Core runs it. Mutates states in place.
 func (s *Server) decorateLoadpointsWithManual(states []loadpoint.State) {
 	var fusePhases int
+	var fixed map[string]config.FixedCharger
 	var voltage, maxAmps float64
 	if s.deps.CfgMu != nil && s.deps.Cfg != nil {
 		s.deps.CfgMu.RLock()
 		fusePhases = s.deps.Cfg.Fuse.Phases
 		voltage = s.deps.Cfg.Fuse.Voltage
 		maxAmps = s.deps.Cfg.Fuse.MaxAmps
+		fixed = s.deps.Cfg.FixedChargers()
 		s.deps.CfgMu.RUnlock()
 	}
 	if fusePhases <= 0 {
@@ -301,6 +304,10 @@ func (s *Server) decorateLoadpointsWithManual(states []loadpoint.State) {
 			status.LimitA = &limit
 		}
 		states[i].Charger = status
+		if f, exists := fixed[states[i].DriverName]; exists && f.Problem == "" && f.Phases == phases && cfg.MaxChargeW >= f.RequiredW && cfg.MinChargeW == cfg.MaxChargeW {
+			states[i].FixedAmps = float64(f.Amps)
+			reading.FixedStepW, reading.FixedAmps = cfg.MaxChargeW, states[i].FixedAmps
+		}
 		if s.deps.LoadpointCtrl != nil {
 			h, ok := s.deps.LoadpointCtrl.GetManualHold(states[i].ID, now)
 			if ok {
@@ -308,7 +315,7 @@ func (s *Server) decorateLoadpointsWithManual(states []loadpoint.State) {
 				states[i].ManualChargeW = h.PowerW
 				states[i].ManualReleaseSoC = h.ReleaseAtSoC
 			}
-			states[i].Manual = loadpoint.ManualStatusFrom(h, ok, states[i], chargers[states[i].DriverName], now)
+			states[i].Manual = loadpoint.ManualStatusFrom(h, ok, states[i], reading, now)
 		}
 	}
 }

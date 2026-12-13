@@ -1,6 +1,7 @@
 package state
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"database/sql/driver"
@@ -234,6 +235,60 @@ func (s *Store) SaveConfiguration(document []byte, expected int64, credentials m
 		return 0, err
 	}
 	return next, nil
+}
+
+// RestoreConfiguration puts back a settings document read earlier, as the
+// next revision, and mirrors its driver secrets as SaveConfiguration does.
+// It changes nothing when the stored document is the same, and leaves every
+// other config row alone. It opens the database at path without migrating
+// it; call it before Core opens its store.
+func RestoreConfiguration(path string, saved Configuration) (bool, error) {
+	if saved.Version != 1 || !json.Valid(saved.Document) {
+		return false, errors.New("invalid saved settings")
+	}
+	db, err := sql.Open("sqlite", strings.Replace(ReadOnlyDatabaseURI(path), "mode=ro", "mode=rw", 1))
+	if err != nil {
+		return false, err
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(`PRAGMA synchronous=FULL`); err != nil {
+		return false, err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`UPDATE config SET value = value WHERE 0`); err != nil {
+		return false, err
+	}
+	var raw string
+	var revision int64
+	switch err := tx.QueryRow(`SELECT value FROM config WHERE key = ?`, configurationKey).Scan(&raw); {
+	case err == nil:
+		current, err := decodeConfiguration(raw)
+		if err != nil {
+			return false, err
+		}
+		if bytes.Equal(current.Document, saved.Document) {
+			return false, nil
+		}
+		revision = current.Revision
+	case !errors.Is(err, sql.ErrNoRows):
+		return false, err
+	}
+	encoded, err := json.Marshal(Configuration{Version: 1, Revision: revision + 1, Document: saved.Document})
+	if err != nil {
+		return false, err
+	}
+	if err := saveConfigValues(tx, map[string]string{configurationKey: string(encoded)}); err != nil {
+		return false, err
+	}
+	if err := mirrorDriverSecrets(tx, saved.Document); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
 }
 
 // SavePlannerPreferences changes an existing planner mode in the same

@@ -1880,23 +1880,36 @@ func (s *Store) SavePrices(pts []PricePoint) error {
 
 // LoadPrices returns prices for zone in [sinceMs, untilMs], ordered ascending.
 func (s *Store) LoadPrices(zone string, sinceMs, untilMs int64) ([]PricePoint, error) {
-	rows, err := s.cache.Query(`SELECT zone, slot_ts_ms, slot_len_min, spot_ore_kwh, total_ore_kwh, source, fetched_at_ms
+	out := []PricePoint{}
+	err := s.VisitPrices(context.Background(), zone, sinceMs, untilMs, func(p PricePoint) error {
+		out = append(out, p)
+		return nil
+	})
+	return out, err
+}
+
+// VisitPrices hands visit the rows LoadPrices would return, one at a time,
+// so a year of quarter-hour prices can be summed up without holding it.
+// An error from visit stops the walk and is returned.
+func (s *Store) VisitPrices(ctx context.Context, zone string, sinceMs, untilMs int64, visit func(PricePoint) error) error {
+	rows, err := s.cache.QueryContext(ctx, `SELECT zone, slot_ts_ms, slot_len_min, spot_ore_kwh, total_ore_kwh, source, fetched_at_ms
 		FROM prices
 		WHERE zone = ? AND slot_ts_ms BETWEEN ? AND ?
 		ORDER BY slot_ts_ms ASC`, zone, sinceMs, untilMs)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer rows.Close()
-	out := []PricePoint{}
 	for rows.Next() {
 		var p PricePoint
 		if err := rows.Scan(&p.Zone, &p.SlotTsMs, &p.SlotLenMin, &p.SpotOreKwh, &p.TotalOreKwh, &p.Source, &p.FetchedAtMs); err != nil {
-			return out, err
+			return err
 		}
-		out = append(out, p)
+		if err := visit(p); err != nil {
+			return err
+		}
 	}
-	return out, rows.Err()
+	return rows.Err()
 }
 
 // ClearPrices drops every cached price row and returns how many went.

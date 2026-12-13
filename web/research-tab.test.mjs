@@ -4,8 +4,9 @@ import { describe, it } from "node:test";
 import vm from "node:vm";
 
 // The research panel says whether this box shares and how far it has come,
-// and its button must match: on shows "Stop and delete…", off shows
-// "Share with research". research.js is a plain IIFE, loaded under a shim.
+// and its button must match: on shows "Stop sharing…" ("Stop and delete…"
+// for a box that began sharing when stopping deleted), off shows "Share with
+// research". research.js is a plain IIFE, loaded under a shim.
 
 const source = readFileSync(new URL("./settings/tabs/research.js", import.meta.url), "utf8");
 
@@ -59,6 +60,19 @@ describe("research panel", () => {
     const html = panel.render();
     assert.match(html, /<legend>Research<\/legend>/);
     assert.match(html, /id="research-toggle"[^>]*hidden/);
-    assert.match(html, /Stopping deletes everything sent\./);
+    assert.match(html, /Stopping ends the uploads\./);
+    assert.match(html, /id="research-id"[^>]*hidden/);
+  });
+
+  it("keeps the old promise only where the box says stopping deletes", () => {
+    const { stopWords } = panel._pure;
+    const id = "0123456789abcdef0123456789abcdef";
+    assert.equal(stopWords({ sharing: true, stop_deletes: true, research_id: id }).button, "Stop and delete…");
+    assert.equal(stopWords({ sharing: true, research_id: id }).button, "Stop and delete…", "an older box deletes");
+    const keeps = stopWords({ sharing: true, stop_deletes: false, research_id: id });
+    assert.equal(keeps.button, "Stop sharing…");
+    assert.match(keeps.confirm, /Days already sent stay with research\./);
+    assert.match(keeps.confirm, new RegExp("support@sourceful\\.energy: " + id + "\\."));
+    assert.doesNotMatch(stopWords({ sharing: true, stop_deletes: false }).confirm, /support@/);
   });
 });

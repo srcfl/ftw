@@ -57,7 +57,7 @@
       :authStatus && authStatus.lan_auth
       ?"Your house password protects this choice. The box will ask you to log in if needed."
       :authStatus && authStatus.lan_auth===false
-        ?"No house password is required. With password protection off, anyone who can reach this box on your private network can save this choice."
+        ?"No house password is required. With password protection off, anyone who can reach this box on your private network can save this choice. Once the box has an owner, it asks you to sign in first."
         :"This choice uses the same sign-in rules as Settings. A house password is optional.");
   }
   function paint(host) {

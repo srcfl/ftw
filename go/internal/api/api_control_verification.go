@@ -6,6 +6,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/srcfl/ftw/go/internal/ocpp"
 	"github.com/srcfl/ftw/go/internal/telemetry"
 )
 
@@ -263,7 +264,13 @@ func (s *Server) separateMeterSource(driver, meter string) bool {
 	}
 	a, b := s.runningDriverDevice(driver), s.runningDriverDevice(meter)
 	if a.Serial == "" && s.deps.OCPPChargers != nil {
-		if c, ok := s.deps.OCPPChargers()[driver]; ok {
+		chargers := s.deps.OCPPChargers()
+		c, ok := chargers[driver]
+		if !ok {
+			// An outlet of a dual-outlet charger is the same box.
+			c, ok = chargers[ocpp.ChargerOf(driver)]
+		}
+		if ok {
 			a.Serial = c.Serial
 			a.DeviceID = c.Vendor + ":" + c.Serial
 		}

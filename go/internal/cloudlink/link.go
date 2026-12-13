@@ -187,6 +187,12 @@ type RosterSnapshot struct {
 	Devices []RosterDevice
 	Noise   []byte
 	Pending []RosterPending
+	// Claim is the claim code's lookup while a claim may reach the box
+	// (ADR 0014), else nil. The code never comes here.
+	Claim []byte
+	// Unclaimed says the box waits for its owner with its claim link on,
+	// locked by wrong codes or not. It keeps the link.
+	Unclaimed bool
 }
 
 func (l *Link) rosterSnapshot(home string) RosterSnapshot {
@@ -555,6 +561,11 @@ func (l *Link) wantsLink() bool {
 	}
 	snapshot := l.rosterSnapshot("")
 	if len(snapshot.Pending) > 0 {
+		return true
+	}
+	// A new box waits for its owner on FTW Cloud. Its claim arrives
+	// through the tunnel, so a box that takes none waits in vain.
+	if snapshot.Unclaimed && l.opts.Tunnel != nil {
 		return true
 	}
 	for _, d := range snapshot.Devices {

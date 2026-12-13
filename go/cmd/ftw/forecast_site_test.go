@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 
 	"github.com/srcfl/ftw/go/internal/drivers"
 	"github.com/srcfl/ftw/go/internal/loadmodel"
@@ -13,12 +15,179 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/srcfl/ftw/go/internal/config"
 	"github.com/srcfl/ftw/go/internal/state"
 )
+
+func TestForecastRevisionComponentsIdentifyLearningInputs(t *testing.T) {
+	baseSite := forecastSite{Meter: "meter", Timezone: "Europe/Stockholm", Options: telemetry.ForecastOptions{ExpectedFlows: []telemetry.ForecastFlow{{Driver: "meter", DerType: telemetry.DerMeter}}}}
+	baseWeather := &config.Weather{Provider: "open_meteo", Latitude: 59, Longitude: 18}
+	baseDrivers := []config.Driver{{Name: "meter", Lua: "drivers/meter.lua", IsSiteMeter: true, Config: map[string]any{"scale": 1.0}}}
+	baseScripts := map[string]string{"meter": "digest-a"}
+	baseIDs := map[string]string{"meter": "meter:serial-a"}
+	_, baseParts, err := forecastRevisionOfWithComponents(baseSite, baseWeather, baseDrivers, baseScripts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	components := func(site forecastSite, weather *config.Weather, drivers []config.Driver, scripts map[string]string, ids map[string]string) []string {
+		t.Helper()
+		_, parts, err := forecastRevisionOfWithComponents(site, weather, drivers, scripts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return changedForecastLearningComponents(baseParts, parts, baseIDs, ids)
+	}
+	tests := []struct {
+		name string
+		want string
+		edit func() (forecastSite, *config.Weather, []config.Driver, map[string]string, map[string]string)
+	}{
+		{
+			name: "meter",
+			want: "meter",
+			edit: func() (forecastSite, *config.Weather, []config.Driver, map[string]string, map[string]string) {
+				site := baseSite
+				site.Meter = "meter-2"
+				return site, baseWeather, baseDrivers, baseScripts, baseIDs
+			},
+		},
+		{
+			name: "options",
+			want: "options",
+			edit: func() (forecastSite, *config.Weather, []config.Driver, map[string]string, map[string]string) {
+				site := baseSite
+				site.Options.HouseholdInvalidReason = "test"
+				return site, baseWeather, baseDrivers, baseScripts, baseIDs
+			},
+		},
+		{
+			name: "weather",
+			want: "weather",
+			edit: func() (forecastSite, *config.Weather, []config.Driver, map[string]string, map[string]string) {
+				weather := *baseWeather
+				weather.Latitude++
+				return baseSite, &weather, baseDrivers, baseScripts, baseIDs
+			},
+		},
+		{
+			name: "driver entry",
+			want: "driver_entry:meter",
+			edit: func() (forecastSite, *config.Weather, []config.Driver, map[string]string, map[string]string) {
+				drivers := append([]config.Driver(nil), baseDrivers...)
+				drivers[0].Config = map[string]any{"scale": 2.0}
+				return baseSite, baseWeather, drivers, baseScripts, baseIDs
+			},
+		},
+		{
+			name: "script digest",
+			want: "driver_script_digest:meter",
+			edit: func() (forecastSite, *config.Weather, []config.Driver, map[string]string, map[string]string) {
+				return baseSite, baseWeather, baseDrivers, map[string]string{"meter": "digest-b"}, baseIDs
+			},
+		},
+		{
+			name: "device identity",
+			want: "device_identity:meter",
+			edit: func() (forecastSite, *config.Weather, []config.Driver, map[string]string, map[string]string) {
+				return baseSite, baseWeather, baseDrivers, baseScripts, map[string]string{"meter": "meter:serial-b"}
+			},
+		},
+		{
+			name: "timezone",
+			want: "timezone",
+			edit: func() (forecastSite, *config.Weather, []config.Driver, map[string]string, map[string]string) {
+				site := baseSite
+				site.Timezone = "UTC"
+				return site, baseWeather, baseDrivers, baseScripts, baseIDs
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			site, weather, drivers, scripts, ids := tt.edit()
+			got := components(site, weather, drivers, scripts, ids)
+			if len(got) != 1 || got[0] != tt.want {
+				t.Fatalf("changed components = %v, want [%s]", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestForecastLearningRevisionChangeLogsComponents(t *testing.T) {
+	st, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	script := filepath.Join(t.TempDir(), "meter.lua")
+	if err := os.WriteFile(script, []byte("meter v1"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{
+		Drivers: []config.Driver{{Name: "meter", Lua: script, IsSiteMeter: true}},
+		Weather: &config.Weather{Provider: "open_meteo", Latitude: 59, Longitude: 18},
+	}
+	identity := "meter:serial-a"
+	site := newForecastSiteConfig(st)
+	site.identity = func(string) (string, bool) { return identity, true }
+	var logs bytes.Buffer
+	previousLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	defer slog.SetDefault(previousLogger)
+
+	site.Configure(cfg, nil)
+	first := site.Snapshot()
+	if first.IdentityPending || first.LearningRevision == "" {
+		t.Fatal("initial identity did not bind")
+	}
+	var receipt forecastIdentityReceipt
+	raw, ok := st.LoadConfig(forecastIdentityReceiptKey)
+	if !ok || json.Unmarshal([]byte(raw), &receipt) != nil || len(receipt.Components) == 0 {
+		t.Fatal("confirmed identity receipt did not persist revision components")
+	}
+	receipt.Components = nil
+	encoded, err := json.Marshal(receipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveConfig(forecastIdentityReceiptKey, string(encoded)); err != nil {
+		t.Fatal(err)
+	}
+	// Receipts written before this diagnostic had no component fingerprints.
+	// Capture the current baseline at startup, without changing the revision.
+	site = newForecastSiteConfig(st)
+	site.identity = func(string) (string, bool) { return identity, true }
+	site.Configure(cfg, nil)
+	if got := site.Snapshot().LearningRevision; got != first.LearningRevision {
+		t.Fatal("adding component diagnostics changed the existing learning revision")
+	}
+	if raw, ok := st.LoadConfig(forecastIdentityReceiptKey); !ok || json.Unmarshal([]byte(raw), &receipt) != nil || len(receipt.Components) == 0 {
+		t.Fatal("legacy identity receipt did not gain revision components")
+	}
+
+	logs.Reset()
+	if err := os.WriteFile(script, []byte("meter v2"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	site.Configure(cfg, nil)
+	if got := site.Snapshot().LearningRevision; got == first.LearningRevision {
+		t.Fatal("diagnostics changed the existing script-digest reset behavior")
+	}
+	if got := logs.String(); !strings.Contains(got, "forecast learning revision changed") || !strings.Contains(got, "driver_script_digest:meter") {
+		t.Fatalf("script change log = %q, want driver_script_digest:meter", got)
+	}
+
+	logs.Reset()
+	identity = "meter:serial-b"
+	site.RefreshIdentity(time.Now())
+	if got := logs.String(); !strings.Contains(got, "device_identity:meter") {
+		t.Fatalf("device replacement log = %q, want device_identity:meter", got)
+	}
+}
 
 func TestForecastSiteSeparatesLearningAndEvaluationRevisions(t *testing.T) {
 	st, err := state.Open(filepath.Join(t.TempDir(), "state.db"))

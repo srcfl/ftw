@@ -89,6 +89,16 @@ func restoredFromSnapshot(st *state.Store) bool {
 // HealSettingsDatabase runs state.HealBeforeLoad on the database a seed file
 // names. Boot calls it before Load, which reads settings before state.Open.
 func HealSettingsDatabase(path string) (*state.HealEvent, error) {
+	database, err := SettingsDatabase(path)
+	if err != nil || database == "" {
+		return nil, nil // the seed holds the settings, or Load reports the error
+	}
+	return state.HealBeforeLoad(database)
+}
+
+// SettingsDatabase returns the database that holds the live settings for
+// the seed at path, or "" when the seed itself holds them.
+func SettingsDatabase(path string) (string, error) {
 	database := filepath.Join(filepath.Dir(path), "state.db")
 	data, err := os.ReadFile(path)
 	if err == nil {
@@ -96,20 +106,16 @@ func HealSettingsDatabase(path string) (*state.HealEvent, error) {
 			Database string `yaml:"config_database"`
 		}
 		if yaml.Unmarshal(data, &source) != nil || source.Database == "" {
-			return nil, nil // the seed holds the settings
+			return "", nil
 		}
 		database = source.Database
 		if !filepath.IsAbs(database) {
 			database = filepath.Join(filepath.Dir(path), database)
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, nil // Load reports it
+		return "", err
 	}
-	database, err = filepath.Abs(database)
-	if err != nil {
-		return nil, err
-	}
-	return state.HealBeforeLoad(database)
+	return filepath.Abs(database)
 }
 
 func loadStored(database, baseDir string) (*Config, error) {

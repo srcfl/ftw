@@ -535,6 +535,7 @@ func TestEVFuseRaiseThatLandedIsNotCountedTwice(t *testing.T) {
 		{"house_off_on_L2_1.2A", 7.2, 0},
 		{"house_off_on_L2_2A", 8, 0},
 		{"house_off_on_L2_2A_car_seen_on_three_phases", 8, 3},
+		{"house_off_on_L2_2A_owner_says_two_phases", 8, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newCutRig(t, 4140, 40)
@@ -553,7 +554,7 @@ func TestEVFuseRaiseThatLandedIsNotCountedTwice(t *testing.T) {
 			}
 		})
 	}
-	for _, carPhases := range []int{0, 3} {
+	for _, carPhases := range []int{0, 2, 3} {
 		t.Run(fmt.Sprintf("slow_ramp_car_phases_%d", carPhases), func(t *testing.T) {
 			r := newCutRig(t, 4140, 40)
 			r.state.SiteFuseAmps, r.carPhases = 16, carPhases

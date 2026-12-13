@@ -103,6 +103,11 @@ thermal:
         - { driver: heishamon, id: set_dhw_mode }
 ```
 
+The owner's config as it shipped is `heat.zones`: one `control` per zone,
+and `min_c` and `max_c` in place of `flex_c` (decision 11).
+[config.example.yaml](../../config.example.yaml) shows it. The sketch above
+is the design it came from.
+
 - `target_c` is the goal for that zone alone. An optional schedule may
   change it over the day later; this ADR does not add one.
 - A zone lists every control that heats it. A control listed by several
@@ -183,12 +188,12 @@ thermal:
 - **It is the owner's target, not planned control.** It needs no trusted
   twin. It still sends a value to the device, so decision 2 holds: a
   device-side timed hold, or a small step from the device's own value.
-- **There is no least saving.** A limit on what the plans must save before
-  they act was proposed and is not taken. In the one house that ran it,
-  with 5 kr a day, the plans saved 0.1–4.9 kr and the limit was never
-  reached, so it only turned the planner off. Instead the planner runs in
-  shadow first and the owner sees what it would have saved per day, then
-  turns planned control on with that number in view.
+- **A least saving is the owner's own number** (decision 10). `heat.savings`
+  sets what a day's plans must save together before they act. It has no
+  default; left out, there is no limit. In the one house that ran a 5 kr
+  limit, the plans saved 0.1–4.9 kr a day and the limit was never reached,
+  so the planner runs in shadow first and the owner sets the number against
+  what the box shows it would have saved.
 
 ### 2. Declaration by the driver
 
@@ -280,7 +285,7 @@ temperature, standing loss and fill rate.
   Fitted against `T_out` alone, its `UA` is an effective value that holds
   only while the neighbours stay as they are; warming the house lowers
   the zone's need. Where a neighbouring zone's temperature is declared,
-  the twin uses it as a second boundary.
+  the twin uses it in place of `T_out`, as the planner does.
 - The twin is advisory, as [safety.md](../safety.md#planner-and-model-containment)
   requires. It never widens the band or a declared limit, and its prediction
   never counts as evidence. Only the measured temperature verifies a plan.
@@ -418,12 +423,29 @@ Fredrik answered on comfort that follows the day's price on 15 November 2026:
    The planner runs in shadow first, and the box shows the owner what it
    would have saved before planned control is turned on.
 
+Fredrik answered on the least saving and the config on 5 December 2026:
+
+10. **A least saving, as the owner's own number,** is taken: `heat.savings`,
+    with no default. Left out, there is no limit. This replaces the last
+    rule of decision 9.
+11. **The owner's config is `heat.zones`** as srcfl/ftw#2041 shipped it: one
+    `control` per zone, `min_c` and `max_c`, shadow unless `heat.write` is
+    on.
+
 ## Open
 
 - **What makes a day cheap or dear.** Comfort that follows the price uses
   the day's mean against the owner's fixed levels. Whether a longer
   reference, such as the month, serves better is open until it has run in
   more than one house.
+- **Sitting out a short price peak.** The same house keeps a second rule of
+  its own: a slot is a peak when it costs at least 200 öre and three times
+  the lowest price of the next 12 hours, and a zone may sit at the bottom of
+  its band for at most 3 hours of one. On a dear but flat day nothing is a
+  peak and the rule does nothing, which is why it cannot replace the
+  planner. `heatplan.PeakRelief` carries it as the owner's numbers, with no
+  default, applied to a zone's target after `PriceComfort`; the band is not
+  moved.
 - **Holding off a reheat needs a control.** Many heat pumps start a
   hot-water charge by themselves at their own start temperature. The planner
   can only delay a reheat on a device whose driver declares a control that

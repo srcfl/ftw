@@ -99,7 +99,9 @@ running Core; inspect containers and their restart rules. A service called
   package and the command that adds it, for example
   `sudo apt update && sudo apt install -y tar`.
 - FTW needs no MQTT broker of its own. Ferroamp and CTEK equipment runs
-  one itself, and FTW connects to it. Pixii and Heishamon publish to a
+  one itself, and FTW connects to it. CTEK can also publish to your own
+  broker; then FTW's MQTT host is that broker and its Modbus host stays the
+  charger. Pixii and Heishamon publish to a
   broker you choose: use the one in Home Assistant, or
   [install Mosquitto](#an-mqtt-broker).
 - FTW controls the battery and charger you configure. Keep the equipment's
@@ -200,6 +202,11 @@ not pick a release from GitHub `releases/latest`; it is not the newest FTW.
 stopped containers or data in a custom directory. A download that stops
 partway runs nothing.
 
+It asks *Set up with your assistant?* and stores the answer in
+`/var/lib/ftw/claim-link`; Enter, or no terminal, is yes, and
+`--no-assistant` says no. A yes starts the box empty, waiting for its owner
+on FTW Cloud, and the installer prints the claim code (see
+[operations.md](operations.md#claim-code)).
 It checks the package's SHA-256, creates the `ftw` user, puts releases in
 `/opt/ftw`, data in `/var/lib/ftw`, the `ftw` command in `/usr/local/bin`
 and starts the `ftw` service. At the end it prints the addresses to open,

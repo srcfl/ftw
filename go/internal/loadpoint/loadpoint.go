@@ -84,7 +84,26 @@ type Config struct {
 	// the deadline shortfall penalty outweighs the battery's terminal-
 	// SoC credit when both compete for the same surplus.
 	SurplusOnly bool `yaml:"surplus_only,omitempty" json:"surplus_only,omitempty"`
+
+	// Car is the car this charger is for: a car's id, CarVisitors, or empty
+	// for any car. The cars runtime reads it when it names the car at a
+	// plug-in (docs/cars.md); nothing here acts on it.
+	Car string `yaml:"car,omitempty" json:"car,omitempty"`
+
+	// OwnBalancing is set for a start/stop charger that keeps to the main
+	// fuse by itself (config.FixedCharger.OwnBalancing). Its order is
+	// MaxChargeW; what it draws, down to nothing, is its own choice.
+	// FuseStartW is the power the fuse must have room for before it starts.
+	// Zero is the whole step: for every other charger, for a saved step that
+	// needs review, and while an import limit is set (SetImportLimited).
+	// Both come from the driver's config and are never saved here.
+	OwnBalancing bool    `yaml:"-" json:"-"`
+	FuseStartW   float64 `yaml:"-" json:"-"`
 }
+
+// CarVisitors is the Car of a charger for visitors. A car id is 32 hex
+// digits, so it never equals this word.
+const CarVisitors = "visitors"
 
 // SiteFuse describes the shared grid-boundary breaker in terms the
 // loadpoint controller needs: max amps per phase (the rated trip
@@ -206,12 +225,13 @@ type State struct {
 	// PlanningTarget).
 	CarMaxW        float64 `json:"-"`
 	CarChargeLimit float64 `json:"-"`
-	// CarPhases is 1 when this session's car draws on one phase of a
-	// three-phase order, seen on the site meter, 3 when it draws on all
-	// three, and 0 when unknown; a car profile's phases may set it later.
-	// CarPhase is the phase of a one-phase car, 1-3. The
-	// plan counts the car's one-phase levels (OnePhaseCarSteps) and the
-	// order names the current per phase it should take.
+	// CarPhases is how many phases of a three-phase order this session's
+	// car draws on. The site meter shows 1 or 3. Until it does, the car's
+	// own 1 or 2 stands (CarBinding.Phases); its 3 stays 0, unknown, since
+	// the fuse limit reads 3 as seen on the meter. CarPhase is the phase
+	// of a car seen on one, 1-3. The plan counts what the car takes of
+	// each order, and the order names the current per phase it should take
+	// (TakesW, orderForW).
 	CarPhases int `json:"-"`
 	CarPhase  int `json:"-"`
 
@@ -274,11 +294,21 @@ type State struct {
 	// CommandedPhases is 1 or 3: the phases the last command lands on, from
 	// its phase_mode and split. Zero before the first command.
 	CommandedPhases int `json:"-"`
+	// OwnBalancing and FuseStartW are the loadpoint's, as Config has them.
+	OwnBalancing bool    `json:"-"`
+	FuseStartW   float64 `json:"-"`
+	// FixedAmps is the current per phase a start/stop charger takes on its
+	// whole step, MaxChargeW, which has room for more than the mains voltage.
+	// 0 for other chargers. Set by the API layer, as Phases is.
+	FixedAmps float64 `json:"-"`
+	// BatteryBoosted is set on the dispatch snapshot for a loadpoint whose
+	// battery boost is served now.
+	BatteryBoosted bool `json:"-"`
 
 	// CommandedReason names the dispatch branch that decided CommandedW:
 	// "plan", "no_plan_budget", "pv_surplus", "pv_surplus_pause",
 	// "fuse_limit", "import_limit", "site_meter_stale", "manual_hold",
-	// "wake_kick". Empty until the first dispatch tick. The UI renders the specific cause
+	// "below_phase_minimum", "wake_kick". Empty until the first dispatch tick. The UI renders the specific cause
 	// instead of a generic "paused by the box".
 	CommandedReason string `json:"commanded_reason,omitempty"`
 
@@ -328,6 +358,7 @@ type Manager struct {
 	mu                    sync.RWMutex
 	byID                  map[string]*loadpointRuntime
 	order                 []string // insertion-preserving id list for deterministic listing
+	importLimited         bool     // an import limit is set (setImportLimited)
 
 	// intentMu serializes durable goal and solar edits with config reloads.
 	intentMu sync.Mutex
@@ -606,7 +637,7 @@ func (m *Manager) SetCommandedW(id string, w float64) {
 // reverse-engineer from amp readings (#1009). Reasons are short stable
 // tokens: "plan", "no_plan_budget", "pv_surplus", "pv_surplus_pause",
 // "fuse_limit", "import_limit", "site_meter_stale", "manual_hold",
-// "wake_kick". Empty keeps whatever was recorded before (used by the legacy SetCommandedW wrapper).
+// "below_phase_minimum", "wake_kick". Empty keeps whatever was recorded before (used by the legacy SetCommandedW wrapper).
 // No-op for an unknown id.
 func (m *Manager) SetCommanded(id string, w float64, reason string) {
 	m.setCommandedForManual(id, w, reason, time.Time{})
@@ -729,6 +760,7 @@ func (m *Manager) Load(cfgs []Config) {
 			lp.commandedW = existing.commandedW
 			lp.commandedReason = existing.commandedReason
 			lp.commandedKnown = existing.commandedKnown
+			lp.commandedPhases = existing.commandedPhases
 			lp.commandedSince = existing.commandedSince
 			lp.manualCommandUpdatedAt = existing.manualCommandUpdatedAt
 			lp.chargingSteadySince = existing.chargingSteadySince
@@ -824,7 +856,9 @@ func (m *Manager) Configs() []Config {
 	out := make([]Config, 0, len(m.order))
 	for _, id := range m.order {
 		if lp, ok := m.byID[id]; ok {
-			out = append(out, lp.Config)
+			cfg := lp.Config
+			cfg.FuseStartW = m.fuseStartW(lp)
+			out = append(out, cfg)
 		}
 	}
 	return out
@@ -981,9 +1015,15 @@ func (m *Manager) observe(id string, pluggedIn bool, powerW, deliveredWh float64
 		// that stopped requesting chose to stop. Neither is a failure.
 		selfInflicted := lp.surplusWithheld ||
 			(lp.commandedKnown && lp.commandedW < steadyChargeFloorW)
+		// A charger that balances its own load stops by itself when the
+		// house leaves it too little, and starts again when it can.
+		confirm := interruptConfirm
+		if lp.OwnBalancing {
+			confirm = LoadBalancerRaiseWait
+		}
 		if lp.steadyRunArmed && !lp.chargingDeclined && requestActive &&
 			!selfInflicted && !lp.stoppedSince.IsZero() &&
-			now.Sub(lp.stoppedSince) >= interruptConfirm {
+			now.Sub(lp.stoppedSince) >= confirm {
 			lp.steadyRunArmed = false
 			fired = append(fired, events.ChargingInterrupted{
 				LoadpointID: id,
@@ -1045,6 +1085,13 @@ func (m *Manager) SetLocation(loc *time.Location) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.loc = loc
+}
+
+// Location is the zone Schedule.Days and ready times are read in.
+func (m *Manager) Location() *time.Location {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return zone(m.loc)
 }
 
 // estimateSoC returns the vehicle SoC (0–1) inferred from the session
@@ -1418,6 +1465,8 @@ func (lp *loadpointRuntime) snapshot() State {
 		CommandedReason:          lp.commandedReason,
 		CommandedKnown:           lp.commandedKnown,
 		CommandedPhases:          lp.commandedPhases,
+		OwnBalancing:             lp.OwnBalancing,
+		FuseStartW:               lp.FuseStartW,
 		CarPhase:                 lp.carPhases.phase,
 	}
 	switch {
@@ -1425,6 +1474,8 @@ func (lp *loadpointRuntime) snapshot() State {
 		st.CarPhases = 1
 	case lp.carPhases.three:
 		st.CarPhases = 3
+	case lp.car.Phases == 1 || lp.car.Phases == 2:
+		st.CarPhases = lp.car.Phases
 	}
 	if lp.VehicleCapacityWh <= 0 {
 		st.VehicleCapacityWh = 60000

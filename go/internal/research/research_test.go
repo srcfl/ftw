@@ -391,7 +391,7 @@ func TestShareSendsNewestThenBacklogThenEachNewDay(t *testing.T) {
 		t.Fatalf("sent before the owner said yes: %v %v %d", more, err, len(rcv.posts))
 	}
 	st, err := s.SetSharing(true)
-	if err != nil || !st.Sharing || len(st.ResearchID) != 32 {
+	if err != nil || !st.Sharing || len(st.ResearchID) != 32 || st.StopDeletes {
 		t.Fatalf("status %+v err %v", st, err)
 	}
 	for i := 0; i < 20; i++ {
@@ -436,22 +436,53 @@ func TestShareSendsNewestThenBacklogThenEachNewDay(t *testing.T) {
 		t.Fatalf("next day upload = %v", rcv.posts[before:])
 	}
 
-	// No: the receiver gets a delete for the same id, and nothing more goes.
+	// No: the days sent stay, the box forgets the key and nothing more goes.
 	id := s.Status().ResearchID
+	sent := len(rcv.posts)
 	if _, err := s.SetSharing(false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Step(ctx); err != nil {
-		t.Fatal(err)
+	if more, err := s.Step(ctx); more || err != nil {
+		t.Fatalf("work left after no: %v %v", more, err)
 	}
-	if len(rcv.deletes) != 1 || rcv.deletes[0] != id {
-		t.Fatalf("deletes = %v, want %s", rcv.deletes, id)
+	if len(rcv.deletes) != 0 || len(rcv.posts) != sent {
+		t.Fatalf("after no: deletes %v, posts %d, want none and %d", rcv.deletes, len(rcv.posts), sent)
 	}
-	if st := s.Status(); st.Sharing || st.DeletesPending != 0 || kv[keyKey] != "" {
+	if st := s.Status(); st.Sharing || st.ResearchID != "" || st.DeletesPending != 0 || kv[keyKey] != "" || kv[keepsKey] != "" {
 		t.Fatalf("after no: %+v", st)
 	}
-	if more, _ := s.Step(ctx); more {
-		t.Fatal("work left after no")
+
+	// A new yes starts a new id that does not join the old days.
+	st, err = s.SetSharing(true)
+	if err != nil || st.ResearchID == "" || st.ResearchID == id {
+		t.Fatalf("second yes: %+v %v, old id %s", st, err, id)
+	}
+}
+
+// oldKey is a key made before off kept the days: it has no keepsKey.
+const oldKey = "0101010101010101010101010101010101010101010101010101010101010101"
+
+func TestKeyFromBeforeKeepsItsDeletePromise(t *testing.T) {
+	kv, rcv := memKV{keyKey: oldKey, askedKey: "1"}, &receiver{}
+	s := newSharer(t, kv, rcv, time.Date(2026, 11, 30, 9, 0, 0, 0, stockholm), fakeSource{firstDay: time.Date(2026, 11, 29, 0, 0, 0, 0, stockholm), noPlans: true})
+	if st := s.Status(); !st.Sharing || !st.StopDeletes {
+		t.Fatalf("old key: %+v", st)
+	}
+	if _, err := s.SetSharing(false); err != nil {
+		t.Fatal(err)
+	}
+	if st := s.Status(); st.Sharing || st.DeletesPending != 1 {
+		t.Fatalf("after no: %+v", st)
+	}
+	if _, err := s.Step(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(rcv.deletes) != 1 || rcv.deletes[0] != ResearchID(oldKey) || len(rcv.posts) != 0 {
+		t.Fatalf("deletes %v posts %d, want one delete for the old id", rcv.deletes, len(rcv.posts))
+	}
+	// The next yes makes a key under the new rule.
+	if st, err := s.SetSharing(true); err != nil || st.StopDeletes {
+		t.Fatalf("new key: %+v %v", st, err)
 	}
 }
 
@@ -478,11 +509,8 @@ func TestShareKeepsDaysOnServerTrouble(t *testing.T) {
 }
 
 func TestDeleteRetriesUntilConfirmed(t *testing.T) {
-	kv, rcv := memKV{}, &receiver{status: 500}
+	kv, rcv := memKV{keyKey: oldKey, askedKey: "1"}, &receiver{status: 500}
 	s := newSharer(t, kv, rcv, time.Now(), fakeSource{firstDay: time.Now()})
-	if _, err := s.SetSharing(true); err != nil {
-		t.Fatal(err)
-	}
 	key := kv[keyKey]
 	if _, err := s.SetSharing(false); err != nil {
 		t.Fatal(err)

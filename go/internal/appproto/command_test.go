@@ -407,16 +407,15 @@ func TestAModeTheBoxDoesNotHaveIsRefused(t *testing.T) {
 	}
 }
 
-// battery.hold sits in the registry's ops, so an app may name it — and this
-// box does not implement it. Unknown here means unknown to defaultOps(), and
-// the answer is a rejection rather than silence.
+// A newer app may name an op this box does not have. Unknown here means
+// unknown to defaultOps(), and the answer is a rejection rather than silence.
 func TestAnUnknownOpIsRejectedNotIgnored(t *testing.T) {
 	h, _, rec, _ := newRig(t)
 	subscribe(t, h, rec)
 
 	deliver(t, h, MsgCmd, nil, Cmd{
 		CmdID:           "0192f2a0-7c1e-7000-8000-0123456789ab",
-		Op:              "battery.hold",
+		Op:              "battery.warm",
 		Args:            map[string]any{"watts": 3000},
 		NotValidAfterMs: 200_000,
 		Expect:          Expect{Rev: 7},

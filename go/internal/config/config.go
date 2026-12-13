@@ -33,6 +33,7 @@ type Config struct {
 	Price            *Price             `yaml:"price,omitempty" json:"price,omitempty"`
 	Weather          *Weather           `yaml:"weather,omitempty" json:"weather,omitempty"`
 	Planner          *Planner           `yaml:"planner,omitempty" json:"planner,omitempty"`
+	Heat             *Heat              `yaml:"heat,omitempty" json:"heat,omitempty"`
 	Batteries        map[string]Battery `yaml:"batteries,omitempty" json:"batteries,omitempty"`
 	EVCharger        *EVCharger         `yaml:"ev_charger,omitempty" json:"ev_charger,omitempty"`
 	Loadpoints       []Loadpoint        `yaml:"loadpoints,omitempty" json:"loadpoints,omitempty"`
@@ -462,6 +463,42 @@ type Loadpoint struct {
 	PhaseSplitW   float64 `yaml:"phase_split_w,omitempty" json:"phase_split_w,omitempty"`
 	MinPhaseHoldS int     `yaml:"min_phase_hold_s,omitempty" json:"min_phase_hold_s,omitempty"`
 	SurplusOnly   bool    `yaml:"surplus_only,omitempty" json:"surplus_only,omitempty"`
+
+	// Car is the car this charger is for: a car's id, LoadpointCarVisitors
+	// for a charger for visitors, or empty for any car (docs/cars.md).
+	Car string `yaml:"car,omitempty" json:"car,omitempty"`
+}
+
+// HasLoadpoint reports whether a loadpoint uses the driver.
+func (c *Config) HasLoadpoint(driver string) bool {
+	for _, lp := range c.Loadpoints {
+		if driver != "" && lp.DriverName == driver {
+			return true
+		}
+	}
+	return false
+}
+
+// LoadpointCarVisitors is the car of a charger for visitors. Core reads the
+// same word as loadpoint.CarVisitors.
+const LoadpointCarVisitors = "visitors"
+
+// validLoadpointCar accepts a charger's car: none, the visitors word, or the
+// shape of a car id, 32 lowercase hex digits (cars.newID). Config cannot know
+// which cars exist; Core treats an id no car has as none.
+func validLoadpointCar(car string) bool {
+	if car == "" || car == LoadpointCarVisitors {
+		return true
+	}
+	if len(car) != 32 {
+		return false
+	}
+	for _, c := range car {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // Vehicle is a car profile the loadpoint can switch to when a charging
@@ -1044,11 +1081,20 @@ type MQTTConfig struct {
 	AllowUnverifiedLocal bool `yaml:"-" json:"-"`
 }
 
+// MaxModbusTimeoutS bounds timeout_s: a request holds the driver's poll and
+// command loop until it ends, so a device cannot be waited for without end.
+const MaxModbusTimeoutS = 30
+
 // ModbusConfig grants access to one Modbus TCP endpoint.
 type ModbusConfig struct {
 	Host   string `yaml:"host" json:"host"`
 	Port   int    `yaml:"port,omitempty" json:"port,omitempty"`       // default 502
 	UnitID int    `yaml:"unit_id,omitempty" json:"unit_id,omitempty"` // default 1
+	// TimeoutS is how many seconds one connect or request may take on a
+	// device slower than most, such as a gateway on weak Wi-Fi. Zero is the
+	// default of 5 s. A late answer counts as a lost link, so a device whose
+	// answers take longer than this reads as offline.
+	TimeoutS int `yaml:"timeout_s,omitempty" json:"timeout_s,omitempty"`
 	// ProxyListen is the local Modbus TCP address FTW binds for this
 	// backend when modbus_proxy is enabled. Required when the site has
 	// more than one unique host:port; a single-endpoint site uses
@@ -1083,13 +1129,13 @@ type HTTPCapability struct {
 	// for this driver only; when empty, standard verification against the
 	// system roots applies (unchanged for every existing HTTP driver).
 	TLSPinSHA256 string `yaml:"tls_pin_sha256,omitempty" json:"tls_pin_sha256,omitempty"`
-	// AllowWrite grants host.http_patch — the verb REST device APIs use for
-	// state-changing writes — as a separate, explicit operator decision, the
-	// HTTP twin of a read-only Modbus driver versus one allowed to write
-	// registers. Scope is exactly http_patch: http_get stays a read and
-	// http_post stays under the plain HTTP grant (existing drivers POST to
-	// query-style APIs), so granting HTTP for telemetry never implicitly
-	// grants the ability to mutate a device. Default off.
+	// AllowWrite grants host.http_patch and host.http_put — the verbs REST
+	// device APIs use for state-changing writes — as a separate, explicit
+	// operator decision, the HTTP twin of a read-only Modbus driver versus
+	// one allowed to write registers. Scope is exactly those verbs: http_get
+	// stays a read and http_post stays under the plain HTTP grant (existing
+	// drivers POST to query-style APIs), so granting HTTP for telemetry never
+	// implicitly grants the ability to mutate a device. Default off.
 	AllowWrite bool `yaml:"allow_write,omitempty" json:"allow_write,omitempty"`
 }
 
@@ -1288,9 +1334,19 @@ func (a PVArray) CompleteGeometry() (tiltDeg, azimuthDeg, ratedW float64, ok boo
 	return tiltDeg, azimuthDeg, ratedW, true
 }
 
+// DefaultDischargeEfficiency is the planner's discharge efficiency when the
+// config sets none. Status uses it to turn backup energy into time.
+const DefaultDischargeEfficiency = 0.95
+
 // Battery is per-battery overrides (keyed by driver name in the top-level map).
 type Battery struct {
-	SoCMin        *float64 `yaml:"soc_min,omitempty" json:"soc_min,omitempty"`
+	SoCMin *float64 `yaml:"soc_min,omitempty" json:"soc_min,omitempty"`
+	// SoCMinOffGrid is the minimum charge level the inverter keeps while it
+	// feeds the house off the grid, 0..1. It is only a fallback for an
+	// inverter whose driver does not report it: a reported value wins
+	// (internal/socfloor). FTW shows it and counts backup time down to it;
+	// it never controls anything off the grid.
+	SoCMinOffGrid *float64 `yaml:"soc_min_off_grid,omitempty" json:"soc_min_off_grid,omitempty"`
 	SoCMax        *float64 `yaml:"soc_max,omitempty" json:"soc_max,omitempty"`
 	MaxChargeW    *float64 `yaml:"max_charge_w,omitempty" json:"max_charge_w,omitempty"`
 	MaxDischargeW *float64 `yaml:"max_discharge_w,omitempty" json:"max_discharge_w,omitempty"`
@@ -1986,6 +2042,9 @@ func (c *Config) Validate() error {
 	if err := c.FleetPing.Validate(); err != nil {
 		return err
 	}
+	if err := c.Heat.Validate(); err != nil {
+		return err
+	}
 	if err := c.validateModbusProxy(); err != nil {
 		return err
 	}
@@ -1994,6 +2053,11 @@ func (c *Config) Validate() error {
 	}
 	if err := c.validateVehicles(); err != nil {
 		return err
+	}
+	for _, lp := range c.Loadpoints {
+		if !validLoadpointCar(lp.Car) {
+			return fmt.Errorf("charger %q: car must be a car's id or %q", lp.ID, LoadpointCarVisitors)
+		}
 	}
 	if err := c.Price.Validate(); err != nil {
 		return err
@@ -2042,6 +2106,9 @@ func (c *Config) Validate() error {
 			d.Capabilities.HTTP == nil && d.Capabilities.WebSocket == nil &&
 			d.Capabilities.TCP == nil {
 			return fmt.Errorf("driver %q: must have mqtt, modbus, serial, http, websocket, tcp, or standalone capability", d.Name)
+		}
+		if mb := d.EffectiveModbus(); mb != nil && (mb.TimeoutS < 0 || mb.TimeoutS > MaxModbusTimeoutS) {
+			return fmt.Errorf("driver %q: modbus timeout_s must be 0 (default) to %d", d.Name, MaxModbusTimeoutS)
 		}
 		if serial := d.Capabilities.Serial; serial != nil {
 			if strings.TrimSpace(serial.Address) == "" {

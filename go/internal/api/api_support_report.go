@@ -562,6 +562,8 @@ func writeDeviceSection(b *strings.Builder, health map[string]telemetry.DriverHe
 		state := "ok"
 		if !h.IsOnline() {
 			state = "**offline**"
+		} else if h.ShownStatus(now) == telemetry.StatusDegraded {
+			state = "degraded"
 		}
 		if h.DeviceFault {
 			state = "**device fault**"
@@ -573,7 +575,7 @@ func writeDeviceSection(b *strings.Builder, health map[string]telemetry.DriverHe
 		if h.LastSuccess != nil {
 			last = fmtReportAge(now.Sub(*h.LastSuccess)) + " ago"
 		}
-		lastErr := h.LastError
+		lastErr := h.ShownError(now)
 		if lastErr == "" {
 			lastErr = "—"
 		}

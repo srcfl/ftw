@@ -166,7 +166,7 @@ func TestRecoveryPublishesFullPriorAndReturnsToModel(t *testing.T) {
 			svc.FuseMaxW = 11040
 			_, p := recoveryFixture()
 			p.Loadpoint.TargetSlotIdx = 3
-			svc.Loadpoint = func(int) *LoadpointSpec { return p.Loadpoint }
+			svc.Loadpoint = func() *LoadpointSpec { return p.Loadpoint }
 			badForecast := true
 			var saved *Diagnostic
 			var recorded int

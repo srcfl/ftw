@@ -179,7 +179,7 @@ func TestNativeEnergyplanSkipsEVShadowAfterTimeout(t *testing.T) {
 	svc.Optimizer = o
 	_, fixture := nativeFixture()
 	car, plugged := *fixture.Loadpoint, true
-	svc.Loadpoint = func(int) *LoadpointSpec {
+	svc.Loadpoint = func() *LoadpointSpec {
 		if !plugged {
 			return nil
 		}

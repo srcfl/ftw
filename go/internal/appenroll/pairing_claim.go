@@ -32,7 +32,7 @@ func (i *Identity) RedeemSpokenCode(typed string) ([]byte, time.Time, error) {
 		return nil, time.Time{}, fmt.Errorf("appenroll: creating enrollment token: %w", err)
 	}
 	expires := pending.expiresAt
-	i.pairing = &pairingCode{code: token, expiresAt: expires, role: pending.role, kind: PairingKindQR}
+	i.pairing = &pairingCode{code: token, expiresAt: expires, role: pending.role, kind: PairingKindQR, via: pending.via}
 	i.mu.Unlock()
 	i.minted()
 	return append([]byte(nil), token...), expires, nil

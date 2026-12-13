@@ -20,6 +20,8 @@ var sensitiveMutations = []sensitiveMutation{
 	{name: "EV", path: "/api/ev/command", body: `{"action":"ev_stop"}`},
 	{name: "update", path: "/api/version/update"},
 	{name: "rollback", path: "/api/version/binary-rollback"},
+	{name: "keep fix", path: "/api/version/fix/keep", body: `{"tag":"v0.1.0-fix.abcdef"}`},
+	{name: "revert fix", path: "/api/version/fix/revert"},
 	{name: "restart", path: "/api/restart"},
 }
 

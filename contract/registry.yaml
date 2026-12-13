@@ -60,12 +60,18 @@ frozen_fields:
 # reports it, and their freshness is the grid meter's. grid_fuse_da is the
 # main fuse per phase from the box's config, sent with the phases as their
 # scale.
+#
+# pv_rated_w is the scale the solar power is read against: the inverters'
+# rated AC power where every solar device reports one, else the panels'
+# rated DC power from the box's config. It is a nameplate, not a reading,
+# and goes only while the box measures solar and knows a rating.
 # ---------------------------------------------------------------------------
 extra_fields:
   11: { name: grid_l1_da, kind: current, unit: dA }
   12: { name: grid_l2_da, kind: current, unit: dA }
   13: { name: grid_l3_da, kind: current, unit: dA }
   14: { name: grid_fuse_da, kind: current, unit: dA }
+  15: { name: pv_rated_w, kind: power, unit: W }
 
 # ---------------------------------------------------------------------------
 # Capabilities. A set of names, not version numbers. Absent means the box does
@@ -89,6 +95,10 @@ capabilities:
   # Electricity prices, when the box has a zone configured and rows stored.
   # Absent means the app draws no price view rather than an empty one.
   - price.spot
+  # The box answers price.summary.get: stored prices as one row per day or
+  # per month. Sent with price.spot. Absent means the app draws no price
+  # history past the window price.get serves.
+  - price.summary
   # The box's own HTTP API, carried over the session. Absent means the app
   # hides every view that needs it and never crashes — the same rule as
   # history.5m. Present does not mean every path is reachable: reads and
@@ -118,6 +128,12 @@ capabilities:
   # srcfl/ftw). The box answers the car ops and session.car.set. Absent
   # means the charger is the car, as before, and the app draws no car list.
   - der.car
+  # A car keeps goals per day: a level and a ready time for each set of
+  # weekdays, and one once goal beside them. car.goal.set and car.add take
+  # goals (docs/cars.md in srcfl/ftw).
+  # Absent means one goal per car: a box without it ignores goals and
+  # answers applied, so the app sends goals only to a box that says this.
+  - car.goals
 
 # ---------------------------------------------------------------------------
 # Scopes. One object axis and a verb: <object>.<read|write|run|hold|request>.
@@ -204,25 +220,27 @@ cloud_purposes: [serve, stats]
 # the authority on what a given box accepts. The pair is copied here because
 # both sides used to hand-write it: the box beside its dispatcher, the app in
 # its simulator, and nothing compared the two. An op declared here that a box
-# does not implement is answered with E_UNKNOWN_OP like any other stranger —
-# battery.hold is the app's vocabulary today and no shipping box acts on it
-# yet.
+# does not implement is answered with E_UNKNOWN_OP like any other stranger.
 #
 # agent is the scope that opens the op to an agent, and its verb says how.
 # ftw.dispatch.hold runs now as a cmd, within the grant's caps, and must end
 # by itself. ftw.goals.request never runs as a cmd: it waits as an
 # agent.request until an owner confirms it. An op without agent is never
-# open to an agent. battery.hold and loadpoint.boost have none until the box
-# can bound them: battery.hold has no handler yet, and a boost has no power
-# of its own to hold to maxW. agent_args below says what an agent may send.
+# open to an agent. agent_args below says what an agent may send.
 # ---------------------------------------------------------------------------
 ops:
   - { name: site.mode.set, scope: ftw.mode.write, agent: ftw.goals.request, desc: Change the site operating mode }
   - { name: planner.prefs.set, scope: ftw.mode.write, agent: ftw.goals.request, desc: Set household planner preferences }
   - { name: site.time_zone.propose, scope: ftw.setup.write, desc: Offer the phone's time zone to a box that keeps none }
-  - { name: battery.hold, scope: ftw.dispatch.write, desc: Hold the battery at a fixed setpoint }
+  - { name: battery.goal.set, scope: ftw.dispatch.write, agent: ftw.goals.request, desc: Set or clear a timed battery charge goal }
+  - { name: battery.reserve.set, scope: ftw.dispatch.write, agent: ftw.goals.request, desc: Set or turn off the backup reserve }
+  - { name: battery.hold, scope: ftw.dispatch.write, agent: ftw.dispatch.hold, desc: Hold the battery at a fixed setpoint }
+  - { name: battery.selftest.start, scope: ftw.dispatch.write, agent: ftw.goals.request, desc: Test one battery's response for about three minutes }
+  - { name: pv.hold, scope: ftw.dispatch.write, agent: ftw.dispatch.hold, desc: Limit solar power for a time }
+  - { name: site.limits.set, scope: ftw.dispatch.write, agent: ftw.goals.request, desc: Set the site's import limits and grid target }
+  - { name: driver.control, scope: ftw.dispatch.write, agent: ftw.goals.request, desc: Set a control a driver declares for a time }
   - { name: loadpoint.hold, scope: ftw.dispatch.write, agent: ftw.dispatch.hold, desc: Charge the car now at a fixed current }
-  - { name: loadpoint.boost, scope: ftw.dispatch.write, desc: Boost the car from the house battery }
+  - { name: loadpoint.boost, scope: ftw.dispatch.write, agent: ftw.dispatch.hold, desc: Boost the car from the house battery }
   - { name: loadpoint.soc.set, scope: ftw.dispatch.write, agent: ftw.goals.request, desc: Correct the car's current charge level }
   - { name: loadpoint.surplus_only.set, scope: ftw.dispatch.write, agent: ftw.goals.request, desc: Charge the car from surplus PV only }
   # Cars (docs/cars.md in srcfl/ftw). A car's goal and level are a phone's
@@ -370,6 +388,17 @@ carrier_states: [webrtc, relay, tunnel, cloud, cache, none]
 cloud_transports: [quic, websocket]
 
 # ---------------------------------------------------------------------------
+# What price.summary.get groups stored prices by: a day or a month in the
+# box's own time zone, the one hello_ok names, so a day is 23, 24 or 25 hours.
+# max_rows is the most rows one answer carries. A window that needs more is
+# refused with E_RANGE_TOO_LARGE. 62 days is a month and the month before it;
+# 24 months is a year and the year before it.
+# ---------------------------------------------------------------------------
+price_summary_per:
+  day: { max_rows: 62 }
+  month: { max_rows: 24 }
+
+# ---------------------------------------------------------------------------
 # History resolutions backed by what the box actually stores.
 # ---------------------------------------------------------------------------
 resolutions:
@@ -384,6 +413,11 @@ resolutions:
 # that bounds it as well. kind says how to read the value:
 #   loadpoint  the opaque charger id the agent read from loadpoints.get
 #   car        the opaque car id the agent read from cars.get
+#   source     the opaque source id the agent read from drivers.get, whose
+#              takes lists the op
+#   control    the id of a control that source declares in drivers.get
+#   control_value   a value that control takes: a number, true or false, or a
+#              word, which is one of its options when it lists any
 #   mode       a key in modes
 #   enum       one of values
 #   number, power, duration   a number in unit
@@ -410,7 +444,51 @@ agent_args:
     - { name: surplus_only, kind: bool, required: true, label: Charge from solar only }
   # A car's own ops name the car by id, or the car on a charger by
   # charger_id, which is how a visitor's session takes a goal or a level.
-  # target, ready_by_min, days and finish_at_limit together replace the goal.
+  # target, ready_by_min, days and finish_at_limit together are one goal,
+  # which sets exactly the days it names, or the car's once goal for days 0,
+  # and leaves its other goals. An agent sets one goal at a time and never
+  # sends goals.
+  battery.goal.set:
+    - { name: soc, kind: ratio, min: 0, max: 1, label: Charge level to reach }
+    - { name: by_ms, kind: number, min: 1, label: Deadline in Unix milliseconds }
+    - { name: cancel, kind: bool, label: Clear the goal }
+  # A hold always ends: hold_s is needed unless clear. Without id the hold
+  # covers every battery the box steers, or every inverter it can limit.
+  battery.hold:
+    - { name: direction, kind: enum, values: [charge, discharge, idle], label: What the battery does }
+    - { name: power_w, kind: power, unit: W, min: 0, cap: maxW, label: Battery power }
+    - { name: hold_s, kind: duration, unit: s, min: 1, cap: holdS, label: For how long }
+    - { name: id, kind: source, label: Battery }
+    - { name: clear, kind: bool, label: Stop the agent's own hold }
+  pv.hold:
+    - { name: limit_w, kind: power, unit: W, min: 0, max: 100000, label: The most solar power }
+    - { name: hold_s, kind: duration, unit: s, min: 1, cap: holdS, label: For how long }
+    - { name: id, kind: source, label: Inverter }
+    - { name: clear, kind: bool, label: Stop the agent's own hold }
+  loadpoint.boost:
+    - { name: id, kind: loadpoint, required: true, label: Charger }
+    - { name: duration_s, kind: duration, unit: s, min: 60, cap: holdS, label: For how long }
+    - { name: max_w, kind: power, unit: W, min: 1, cap: maxW, label: The most battery power to the car }
+    - { name: min_battery_soc_pct, kind: number, unit: '%', min: 5, max: 100, label: Charge the battery keeps }
+    - { name: ev_target_soc_pct, kind: number, unit: '%', min: 0, max: 100, label: Car level to stop at }
+    - { name: cancel, kind: bool, label: Stop the agent's own boost }
+  battery.selftest.start:
+    - { name: id, kind: source, required: true, label: Battery }
+  # One or more of the three. 0 turns the hourly import limit off.
+  site.limits.set:
+    - { name: import_ceiling_w, kind: power, unit: W, min: 0, label: Hourly import limit }
+    - { name: peak_limit_w, kind: power, unit: W, min: 0, label: Import limit in peak shaving }
+    - { name: grid_target_w, kind: power, unit: W, label: Grid power to aim for }
+  # value and hold_s are needed unless release.
+  driver.control:
+    - { name: id, kind: source, required: true, label: Device }
+    - { name: control, kind: control, label: What to change }
+    - { name: value, kind: control_value, label: New value }
+    - { name: hold_s, kind: duration, unit: s, min: 60, max: 86400, label: For how long }
+    - { name: release, kind: bool, label: Hand the device back to its own control }
+  battery.reserve.set:
+    - { name: kind, kind: enum, required: true, values: [percent, hours, off], label: Reserve unit }
+    - { name: value, kind: number, min: 0, max: 100, label: Percent or hours to keep }
   car.goal.set:
     - { name: id, kind: car, label: Car }
     - { name: charger_id, kind: loadpoint, label: Charger }
@@ -425,6 +503,12 @@ agent_args:
     - { name: charger_id, kind: loadpoint, label: Charger }
     - { name: soc, kind: ratio, required: true, min: 0, max: 1, label: The car's charge level }
 
+# The ops an owner may put in a grant on a box whose agent.list names no ops
+# (docs/agents.md in srcfl/ftw, Mixed versions). A box refuses a whole grant
+# that names one op it does not know, so a client offers any other op only to
+# a box that lists it.
+agent_ops_unlisted: [site.mode.set, planner.prefs.set, loadpoint.hold, loadpoint.soc.set, loadpoint.surplus_only.set, car.goal.set, car.soc.set]
+
 # ---------------------------------------------------------------------------
 # Reads an agent may send, and the scope each needs (docs/agents.md in
 # srcfl/ftw, Reads). Their answers name nothing: sources, chargers and cars
@@ -438,6 +522,7 @@ reads:
   - { msg: cars.get, scope: ftw.live.read, desc: Each car's level and goal }
   - { msg: plan.get, scope: ftw.plan.read, desc: The plan and its reasons }
   - { msg: price.get, scope: ftw.plan.read, desc: Electricity prices }
+  - { msg: price.summary.get, const: MsgPriceSummaryGet, scope: ftw.plan.read, desc: Mean and lowest and highest price per day or month }
   - { msg: hist.query, scope: ftw.history.read, desc: Stored history }
   - { msg: health.get, scope: ftw.health.read, desc: The health summary }
   - { msg: drivers.get, scope: ftw.health.read, desc: Each driver's state }
@@ -477,11 +562,12 @@ car_fields:
   - { name: energySinceWh, kind: energy, unit: Wh, desc: Energy delivered to the car since then. Negative when a V2X session took energy out }
   - { name: socEstimate, kind: bool, unit: null, desc: The box counts the level as an estimate }
   - { name: chargeLimitPermille, kind: ratio, unit: permille, desc: The charge limit the car reported with its level }
-  - { name: goal, kind: object, unit: null, desc: What the car should reach and when. Absent when none }
+  - { name: goal, kind: object, unit: null, desc: The goal for the car's next departure and one of goals. Absent when none }
   - { name: goal.targetPermille, kind: ratio, unit: permille, desc: The level to reach }
   - { name: goal.readyByMin, kind: minutes, unit: min, desc: Ready time in minutes after midnight in the box's time zone }
   - { name: goal.days, kind: mask, unit: null, desc: ISO weekdays with Monday in bit 0. 0 is once at the next ready time and 127 every day }
   - { name: goal.finishAtLimit, kind: bool, unit: null, desc: Charge on to the car's own limit rather than to targetPermille }
+  - { name: goals, kind: object_list, unit: null, desc: Every goal of the car with the fields of goal. No weekday is in two and at most one is once. Absent when none }
   - { name: surplusOnly, kind: bool, unit: null, desc: The car charges from surplus PV only wherever it is plugged in }
   - { name: identifiers, kind: text_list, unit: null, desc: RFID tags and MAC addresses and eMAIDs that name the car to a charger }
   - { name: sources, kind: text_list, unit: null, desc: The vehicle drivers on this box that report the car's level. Each box has its own }

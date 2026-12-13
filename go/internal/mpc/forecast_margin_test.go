@@ -141,7 +141,7 @@ func TestNativeForecastMarginRetainsRealDepartureShortfall(t *testing.T) {
 			svc.now = func() time.Time { return start.Add(5 * time.Minute) }
 			svc.Defaults.MaxChargeW, svc.Defaults.MaxDischargeW = 0, 0
 			svc.FuseMaxW, svc.BaseLoad = 17250, 800
-			svc.Loadpoint = func(int) *LoadpointSpec {
+			svc.Loadpoint = func() *LoadpointSpec {
 				return &LoadpointSpec{ID: "car", CapacityWh: 86500, InitialSoC: .68, SoCMax: 1,
 					Levels: 101, PluggedIn: true, TargetSoC: .8, TargetSlotIdx: 0,
 					AllowedStepsW: []float64{0, 4140, 6900, 10350}, MinChargeW: 4140, MaxChargeW: 11000, ChargeEfficiency: .9, NoBatteryToEV: true}

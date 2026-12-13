@@ -79,13 +79,15 @@ const REASON_TITLES = {
   charger_limit: 'Limited by FTW’s charger setting', device_limit: 'Charger limit', offered_current_lower: 'Charger offers less current',
   load_balancer_limit: 'Limited by the charger’s load balancing', charger_pilot_limit: 'Limited by the charger',
   load_balancer_wait: 'Waiting for load balancing',
+  own_load_balancing: 'Charging at its own current', own_load_balancing_wait: 'Waiting for the charger',
   charger_pilot_stale: 'Waiting for current pilot data',
-  one_phase: 'Charging on one phase',
+  one_phase: 'Charging on one phase', below_phase_minimum: 'Below 6 A a phase',
   battery_calibrating: 'Calibrating',
   device_fault: 'Device fault', telemetry_stale: 'No fresh readings', readings_lost: 'Lost control',
   command_failed: 'Commands failing', command_unconfirmed: 'Command not confirmed', default_failed: 'Cannot hand back control',
   response_unknown: 'No power reading', observe_only: 'Monitoring only', disabled: 'Disabled', device_control: 'Own control',
   site_meter_stale: 'Paused for safety', site_phase_currents_stale: 'Paused for safety',
+  off_grid: 'Off the grid', off_grid_forced: 'Charging off the grid',
 };
 
 function sentence(row) {
@@ -117,6 +119,7 @@ function sentence(row) {
     case 'import_limit': return `FTW lowered the rate to ${target(row)} to keep this hour’s grid import within its limit.`;
     case 'fuse_cooldown': return 'FTW waits a moment after a site power limit before it raises the rate.';
     case 'charger_limit': return 'The charger limit in FTW’s settings caps the rate.';
+    case 'below_phase_minimum': return 'Not charging: the request is below 6 A on each phase, and no charger runs lower.';
     case 'device_limit': return `The charger’s own limit is ${amps(row.device_limit_a)}, below the ${amps(row.requested_a)} FTW asked for.`;
     case 'offered_current_lower': return num(row.limit_a) && !(num(row.offered_a) && num(row.requested_a) && row.offered_a + 0.5 < row.requested_a)
       ? `The charger lets the car take ${amps(row.limit_a)}, below the ${amps(row.requested_a)} FTW asked for.`
@@ -126,6 +129,8 @@ function sentence(row) {
     case 'load_balancer_limit': return `${row.make ? `${row.make} limits the charger to ${amps(row.limit_a)} (its load balancing)`
       : `The charger’s load balancing limits it to ${amps(row.limit_a)}`}. FTW asked for ${amps(row.requested_a)}; the car takes ${controlPower(actual)}.`;
     case 'load_balancer_wait': return `${balancer(row)} allows ${amps(row.limit_a)}, too little for the car to start. FTW asked for ${amps(row.requested_a)}.`;
+    case 'own_load_balancing': return `Charging ${controlPower(actual)}. The charger balances its own load and sets its own current, up to ${controlPower(row.sent_w)}.`;
+    case 'own_load_balancing_wait': return 'The charger may run, but gives no power now. It balances its own load and starts when the home leaves it enough current.';
     case 'one_phase': return `The car charges on ${row.charging_phase || 'one phase'} only${num(row.charging_phase_max_w) ? `, at most ${controlPower(row.charging_phase_max_w)}` : ''}. FTW plans with what it takes.`;
     case 'power_below_target': case 'power_above_target': return evPowerWarning(row) || `Asked for ${target(row)}, delivering ${controlPower(actual)}.`;
     case 'power_wrong_direction': return `Asked for ${target(row)}, but it is ${doing(row, actual)} ${controlPower(actual)}.`;
@@ -147,6 +152,10 @@ function sentence(row) {
     case 'device_control': return `The ${name} runs its own mode. FTW is not sending commands.`;
     case 'site_meter_stale': return 'FTW stopped control because the grid meter readings are out of date.';
     case 'site_phase_currents_stale': return 'FTW stopped control because it lacks fresh phase currents for the main fuse check.';
+    case 'off_grid': return row.kind === 'ev'
+      ? 'The house is off the grid. The inverter’s own backup runs it, and FTW holds the charger at 0 W until the grid is back.'
+      : `The house is off the grid. The inverter’s own backup runs it, and FTW sends the ${name} nothing until the grid is back.`;
+    case 'off_grid_forced': return `Charging ${controlPower(actual)} off the grid on your request. FTW does not know how much the inverter can give.`;
     default: return `The box reports “${row.reason}”, which this version cannot describe.`;
   }
 }
@@ -216,10 +225,12 @@ function nextStep(row) {
       return `Check the ${name}’s connection.`;
     case 'site_meter_stale': case 'site_phase_currents_stale': return 'Check the grid meter’s connection.';
     case 'device_limit': return [chargerReport, 'Raise the limit in the charger’s app if you want faster charging.'].filter(Boolean).join(' ');
+    case 'below_phase_minimum': return 'Ask for 6 A or more, or set the charger’s phase mode to auto if it can switch to one phase.';
     case 'offered_current_lower': return [chargerReport, 'Check the charger’s load balancing and limits.'].filter(Boolean).join(' ');
     case 'charger_pilot_limit': return 'Check Available energy in the charger’s app for the active limit.';
     case 'load_balancer_limit': return 'If this happens often, compare the charger’s load balancing settings with FTW’s main fuse setting.';
     case 'load_balancer_wait': return `It raises the current slowly once the home uses less, which can take up to ${BALANCER_WAIT}. FTW reports a problem if the car has not started by then.`;
+    case 'own_load_balancing_wait': return `FTW reports a problem if the car has not started within ${BALANCER_WAIT}.`;
     case 'observe_only': return 'Turn on control in the device settings if you want FTW to steer it.';
     default: return '';
   }

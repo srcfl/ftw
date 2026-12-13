@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"net/http"
 	net_url "net/url"
 	"sync"
 	"sync/atomic"
@@ -35,8 +36,9 @@ type MQTTCap interface {
 
 // MQTTMessage is one inbound MQTT message.
 type MQTTMessage struct {
-	Topic   string `json:"topic"`
-	Payload string `json:"payload"` // raw bytes as UTF-8 string
+	Topic    string `json:"topic"`
+	Payload  string `json:"payload"` // raw bytes as UTF-8 string
+	Retained bool   `json:"-"`       // broker replay, known only to the host
 }
 
 // ModbusCap is the interface for Modbus TCP access.
@@ -83,6 +85,8 @@ type HostEnv struct {
 	Modbus     ModbusCap // nil → modbus_* calls return ErrNoCapability
 	Serial     SerialCap // nil → serial_read returns ErrNoCapability
 	HTTP       bool      // false → http_* calls return ErrNoCapability
+	// TrialHTTP carries the owner-approved HTTP reads out of an isolated driver worker.
+	TrialHTTP http.RoundTripper
 	// HTTPAllowedHosts, when non-empty, restricts which hosts this
 	// driver can reach via host.http_get / host.http_post. Each entry
 	// is matched case-insensitively against the URL's host component
@@ -105,10 +109,10 @@ type HostEnv struct {
 	// verification (unchanged default for all existing HTTP drivers).
 	// Populated from driver config `capabilities.http.tls_pin_sha256`.
 	HTTPTLSPinSHA256 string
-	// HTTPAllowWrite gates host.http_patch, and only http_patch —
-	// http_get stays a read and http_post stays under the plain HTTP
-	// capability (existing drivers POST to query-style APIs). http_patch
-	// returns an error string unless this is set, so granting HTTP for
+	// HTTPAllowWrite gates host.http_patch and host.http_put, and only
+	// those — http_get stays a read and http_post stays under the plain
+	// HTTP capability (existing drivers POST to query-style APIs). Both
+	// return an error string unless this is set, so granting HTTP for
 	// telemetry never implicitly grants device mutation. Populated from
 	// driver config `capabilities.http.allow_write`.
 	HTTPAllowWrite bool
@@ -139,6 +143,14 @@ type HostEnv struct {
 	// ControlBlocked is a live installation gate, including init and poll.
 	// Authentication paths come from this driver's catalog metadata.
 	ControlBlocked func() bool
+	// ActuationHeld refuses host writes while the site is off the grid.
+	// Polls keep reading. The function is the registry's live latch.
+	ActuationHeld func() bool
+	// HeldWrites is true only while this driver runs a command the
+	// off-grid latch admits: a charger hold at 0 W, or a charge the
+	// operator forced on this one charger. The driver's own register write
+	// for that command has to pass allowWrite.
+	HeldWrites     func() bool
 	SetupAuthPaths []string
 
 	// BatteryCapacityWh mirrors the operator's `battery_capacity_wh`
@@ -310,6 +322,9 @@ func (h *HostEnv) allowAuthPost(rawURL string) bool {
 }
 
 func (h *HostEnv) allowWrite(permission string) error {
+	if h.ActuationHeld != nil && h.ActuationHeld() && (h.HeldWrites == nil || !h.HeldWrites()) {
+		return fmt.Errorf("%s: %w", permission, ErrActuationHeld)
+	}
 	if h.ControlBlocked != nil && h.ControlBlocked() {
 		return fmt.Errorf("%s: setup measurement mode blocks device writes", permission)
 	}
@@ -467,8 +482,8 @@ func (h *HostEnv) WithSerial(s SerialCap) *HostEnv { h.Serial = s; return h }
 // WithHTTP enables the HTTP capability.
 func (h *HostEnv) WithHTTP() *HostEnv { h.HTTP = true; return h }
 
-// WithHTTPAllowWrite grants the mutating HTTP verb host.http_patch. Scoped
-// to http_patch only; http_get/http_post are unaffected. See
+// WithHTTPAllowWrite grants the mutating HTTP verbs host.http_patch and
+// host.http_put; http_get/http_post are unaffected. See
 // HostEnv.HTTPAllowWrite.
 func (h *HostEnv) WithHTTPAllowWrite() *HostEnv { h.HTTPAllowWrite = true; return h }
 

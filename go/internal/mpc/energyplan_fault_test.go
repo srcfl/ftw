@@ -57,7 +57,7 @@ func TestNativeEnergyplanEVRecoveryFallbackFaults(t *testing.T) {
 				t.Cleanup(func() { _ = external.Close() })
 				wrapper := &EnergyplanOptimizer{ExternalOptimizer: external}
 				health, err := wrapper.Health(context.Background())
-				if err != nil || health.Version != "0.8.1" {
+				if err != nil || health.Version != "0.9.0" {
 					t.Fatalf("bundle health=%+v err=%v", health, err)
 				}
 				svc := shadowTestService(t)
@@ -69,7 +69,7 @@ func TestNativeEnergyplanEVRecoveryFallbackFaults(t *testing.T) {
 				svc.Tele.Update("battery", telemetry.DerBattery, 0, &measuredSoC, nil)
 				_, fixture := nativeFixture()
 				ev := *fixture.Loadpoint
-				svc.Loadpoint = func(int) *LoadpointSpec { copy := ev; return &copy }
+				svc.Loadpoint = func() *LoadpointSpec { copy := ev; return &copy }
 				var previous *Plan
 				var previousBytes []byte
 				if scenario == "infeasible_keep_previous" {

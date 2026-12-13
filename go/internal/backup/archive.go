@@ -22,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/srcfl/ftw/go/internal/appenroll"
 	"github.com/srcfl/ftw/go/internal/config"
 	"github.com/srcfl/ftw/go/internal/state"
 )
@@ -249,6 +250,9 @@ func Create(ctx context.Context, opts CreateOptions) (Info, error) {
 		}
 		sources = append(filtered, sourceEntry{archivePath: archivePath, sourcePath: exported})
 	}
+	if sources, err = stageWithoutClaimCode(sources, stageDir); err != nil {
+		return Info{}, err
+	}
 	// Savings history is costed from past prices, which providers do not send
 	// again. Archive a consistent copy of cache.db, never the live file. A
 	// damaged cache must not cost the owner the rest of the backup.
@@ -375,6 +379,42 @@ func forecastArchiveBytes(statePath string) int64 {
 		n += info.Size()
 	}
 	return n
+}
+
+// stageWithoutClaimCode archives applink.json without the claim code
+// (ADR 0014), which proves on the home network that the box is its owner's:
+// a backup can leave the house. A file that does not read stays out, with a
+// warning; the box that wrote it could not read it either.
+func stageWithoutClaimCode(sources []sourceEntry, stageDir string) ([]sourceEntry, error) {
+	out := sources[:0]
+	for n, source := range sources {
+		switch path.Base(source.archivePath) {
+		case appenroll.FileName:
+		case appenroll.FileName + ".tmp":
+			// A write cut short leaves its temp file, code and all. The box
+			// never reads it back, so it stays out.
+			continue
+		default:
+			out = append(out, source)
+			continue
+		}
+		raw, err := os.ReadFile(source.sourcePath)
+		if err != nil {
+			return nil, fmt.Errorf("backup: read %s: %w", source.archivePath, err)
+		}
+		kept, err := appenroll.WithoutClaimCode(raw)
+		if err != nil {
+			slog.Warn("full backup leaves out an unreadable file", "path", source.archivePath, "err", err)
+			continue
+		}
+		staged := filepath.Join(stageDir, fmt.Sprintf("applink-%d.json", n))
+		if err := os.WriteFile(staged, kept, 0o600); err != nil {
+			return nil, fmt.Errorf("backup: stage %s: %w", source.archivePath, err)
+		}
+		source.sourcePath = staged
+		out = append(out, source)
+	}
+	return out, nil
 }
 
 func collectSources(dataDir, statePath, outputDir string) ([]sourceEntry, error) {

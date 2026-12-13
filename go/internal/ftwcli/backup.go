@@ -80,6 +80,9 @@ func runBackup(args []string, out io.Writer, e env) error {
 	ctx := context.Background()
 	var before backupList
 	err = c.get(ctx, "/api/backups", &before)
+	if askedToSignIn(err) {
+		return fmt.Errorf("%s asked to sign in before a backup. %s", base, onTheBox(base, "ftw backup"))
+	}
 	if err != nil && c.waitingForSetup(ctx) {
 		return c.setupFirst()
 	}

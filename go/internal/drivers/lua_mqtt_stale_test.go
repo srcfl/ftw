@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -1032,6 +1033,96 @@ func TestFerroampMultiESOMissingSocCountsCapable(t *testing.T) {
 	}
 	if v, _, ok := tel.LatestMetric("ferroamp", "eso_dispatch_scale_x1000"); !ok || v != 1000 {
 		t.Fatalf("eso_dispatch_scale_x1000 = %v, want 1000 (no scaling when all 4 are capable)", v)
+	}
+}
+
+// The EnergyHub refuses a setpoint above its limit and keeps the old one.
+// The driver learns the limit from the refusal and caps there. This runs the
+// refusal parse under Core's Lua 5.1, where a failed string.match passes no
+// value at all.
+func TestFerroampCapsAtEHubLimitLearnedFromRefusal(t *testing.T) {
+	tel := telemetry.NewStore()
+	mqtt := &fakeMQTT{}
+	d, _ := newTestFerroampDriver(t, tel, mqtt)
+
+	mqtt.Push("extapi/data/ehub", `{"pext":{"L1":0,"L2":0,"L3":0},"ppv":{"val":0},"pbat":{"val":0}}`)
+	for _, id := range []string{"A", "B", "C"} {
+		mqtt.Push("extapi/data/eso", esoPayloadCurrent(id, 50, 0))
+	}
+	if _, err := d.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Command(context.Background(), []byte(`{"action":"battery","power_w":24000}`)); err != nil {
+		t.Fatal(err)
+	}
+	first := lastBatteryDispatch(t, mqtt)
+	if !strings.Contains(first, `"arg":24000`) {
+		t.Fatalf("first dispatch = %s, want arg=24000 before any refusal", first)
+	}
+	tid := regexp.MustCompile(`"transId":"([^"]+)"`).FindStringSubmatch(first)
+	if tid == nil {
+		t.Fatalf("no transId in %s", first)
+	}
+	mqtt.Push("extapi/control/response", `{"transId":"`+tid[1]+`","status":"nak","msg":"Max allowed power level is 18000.0 W."}`)
+	if _, err := d.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Command(context.Background(), []byte(`{"action":"battery","power_w":24000}`)); err != nil {
+		t.Fatal(err)
+	}
+	if got := lastBatteryDispatch(t, mqtt); !strings.Contains(got, `"arg":18000`) {
+		t.Fatalf("dispatch after refusal = %s, want arg=18000", got)
+	}
+	if v, _, ok := tel.LatestMetric("ferroamp", "ehub_max_w"); !ok || v != 18000 {
+		t.Fatalf("ehub_max_w = %v, want 18000", v)
+	}
+}
+
+// With one ESO stuck, the other two delivered half the on-wire setpoint on a
+// real 3-ESO site, not two thirds. Once a command has had time to act, the
+// driver moves the scale from the N/active guess (1.5x) towards what it
+// measured (2.0x), and reports each ESO.
+func TestFerroampMeasuredScaleCoversStuckESO(t *testing.T) {
+	tel := telemetry.NewStore()
+	mqtt := &fakeMQTT{}
+	d, env := newTestFerroampDriver(t, tel, mqtt)
+
+	mqtt.Push("extapi/data/ehub", `{"pext":{"L1":0,"L2":0,"L3":0},"ppv":{"val":0},"pbat":{"val":0}}`)
+	for _, id := range []string{"A", "B", "C"} {
+		mqtt.Push("extapi/data/eso", esoPayloadCurrent(id, 50, 0.5))
+	}
+	if _, err := d.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Command(context.Background(), []byte(`{"action":"battery","power_w":-4000}`)); err != nil {
+		t.Fatal(err)
+	}
+	if got := lastBatteryDispatch(t, mqtt); !strings.Contains(got, `"arg":4000`) {
+		t.Fatalf("first dispatch = %s, want arg=4000", got)
+	}
+
+	// Four seconds on: A stands still, B and C give 1000 W each.
+	env.Start = env.Start.Add(-4 * time.Second)
+	mqtt.Push("extapi/data/eso", esoPayloadCurrent("A", 50, 0))
+	mqtt.Push("extapi/data/eso", esoPayloadCurrent("B", 50, 2.5))
+	mqtt.Push("extapi/data/eso", esoPayloadCurrent("C", 50, 2.5))
+	if _, err := d.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Command(context.Background(), []byte(`{"action":"battery","power_w":-4000}`)); err != nil {
+		t.Fatal(err)
+	}
+	if got := lastBatteryDispatch(t, mqtt); !strings.Contains(got, `"arg":7000`) {
+		t.Fatalf("dispatch = %s, want arg=7000 (1.5x moved halfway to the measured 2.0x)", got)
+	}
+	if v, _, ok := tel.LatestMetric("ferroamp", "eso_dispatch_on_wire_w"); !ok || v != -7000 {
+		t.Fatalf("eso_dispatch_on_wire_w = %v, want -7000", v)
+	}
+	if v, _, ok := tel.LatestMetric("ferroamp", "eso_a_w"); !ok || v != 0 {
+		t.Fatalf("eso_a_w = %v, want 0", v)
+	}
+	if v, _, ok := tel.LatestMetric("ferroamp", "eso_b_w"); !ok || v != -1000 {
+		t.Fatalf("eso_b_w = %v, want -1000 (site sign: discharging)", v)
 	}
 }
 

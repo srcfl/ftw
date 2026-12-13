@@ -40,12 +40,14 @@ type forecastSiteConfig struct {
 	annualBase            float64
 	annualIncludesHeating bool
 	priorRevision         string
+	revisionComponents    map[string]string
 }
 
 type forecastIdentityReceipt struct {
 	BaseRevision         string            `json:"base_revision"`
 	IDs                  map[string]string `json:"ids"`
 	LearningBaseRevision string            `json:"learning_base_revision,omitempty"`
+	Components           map[string]string `json:"components,omitempty"`
 }
 
 const forecastIdentityReceiptKey = "forecast/live_identity_v1"
@@ -120,7 +122,7 @@ func (s *forecastSiteConfig) Configure(cfg *config.Config, catalog []drivers.Cat
 	// Nameplate and heating estimates change predictions, not the meaning of
 	// a measured sample. Keep their revision out of the learning identity.
 	learningWeather := forecastLearningWeather(weather)
-	baseRevision, err := forecastStaticRevision(v, learningWeather, learningDrivers)
+	baseRevision, components, err := forecastStaticRevisionWithComponents(v, learningWeather, learningDrivers)
 	// Earlier policies hashed the resolved script path: beta.4 the measurement
 	// drivers, beta.3 every driver. Verify that exact old contract before
 	// retaining its learning ID. A release that also moved the path cannot
@@ -139,6 +141,7 @@ func (s *forecastSiteConfig) Configure(cfg *config.Config, catalog []drivers.Cat
 		v.Options.HouseholdInvalidReason = "invalid_forecast_configuration"
 		v.HasLocation = false
 		baseRevision = "invalid:" + uuid.NewString()
+		components = nil
 	}
 	weatherData, _ := json.Marshal(weather)
 	weatherRevision := fmt.Sprintf("%x", sha256.Sum256(weatherData))
@@ -171,6 +174,7 @@ func (s *forecastSiteConfig) Configure(cfg *config.Config, catalog []drivers.Cat
 		s.configuredAt = time.Now()
 	}
 	s.baseRevision = baseRevision
+	s.revisionComponents = components
 	s.baseOptions = v.Options
 	s.required = make(map[string]bool)
 	if v.Meter != "" {
@@ -210,7 +214,10 @@ func (s *forecastSiteConfig) Configure(cfg *config.Config, catalog []drivers.Cat
 // Caller serializes this with model rebinding under forecastConfigMu, so the
 // saves below, made outside s.mu, keep their order.
 func (s *forecastSiteConfig) RefreshIdentity(now time.Time) bool {
+	var learningChangeComponents []string
+	var previousLearningRevision string
 	s.mu.Lock()
+	previousBinding := s.accepted
 	ids := make(map[string]string, len(s.required))
 	pending, pvPending := false, false
 	for name, isPV := range s.required {
@@ -236,12 +243,11 @@ func (s *forecastSiteConfig) RefreshIdentity(now time.Time) bool {
 			ids[name] = "unconfirmed"
 		}
 	}
-	data, _ := json.Marshal(ids)
 	learningBase := s.baseRevision
 	if s.accepted.BaseRevision == s.baseRevision && s.accepted.LearningBaseRevision != "" {
 		learningBase = s.accepted.LearningBaseRevision
 	}
-	learning := fmt.Sprintf("site-v2:%x", sha256.Sum256([]byte(learningBase+"/"+string(data))))
+	learning := forecastLearningRevision(learningBase, ids)
 	cohort := learning + "/" + s.engineVersion + "/" + forecastPipelinePolicy + "/" + s.priorRevision
 	revision := fmt.Sprintf("forecast-v1:%x", sha256.Sum256([]byte(cohort)))
 	opts := s.baseOptions
@@ -253,18 +259,46 @@ func (s *forecastSiteConfig) RefreshIdentity(now time.Time) bool {
 	}
 	changed := s.value.Revision != revision || s.value.IdentityPending != pending || s.value.Options.PVInvalidReason != opts.PVInvalidReason
 	s.value.LearningRevision, s.value.Revision, s.value.IdentityPending, s.value.Options = learning, revision, pending, opts
-	if !pending && (s.bindingDirty || s.accepted.BaseRevision != s.baseRevision || !forecastIdentitiesEqual(s.accepted.IDs, ids)) {
-		s.accepted = forecastIdentityReceipt{BaseRevision: s.baseRevision, IDs: ids}
+	componentsMissing := len(s.accepted.Components) == 0 && len(s.revisionComponents) > 0
+	if !pending && (s.bindingDirty || s.accepted.BaseRevision != s.baseRevision || !forecastIdentitiesEqual(s.accepted.IDs, ids) || componentsMissing) {
+		s.accepted = forecastIdentityReceipt{BaseRevision: s.baseRevision, IDs: ids, Components: cloneForecastRevisionComponents(s.revisionComponents)}
 		if learningBase != s.baseRevision {
 			s.accepted.LearningBaseRevision = learningBase
 		}
 		s.bindingDirty = true
+	}
+	if !pending && previousBinding.BaseRevision != "" {
+		previousLearningBase := previousBinding.BaseRevision
+		if previousBinding.LearningBaseRevision != "" {
+			previousLearningBase = previousBinding.LearningBaseRevision
+		}
+		if previousLearning := forecastLearningRevision(previousLearningBase, previousBinding.IDs); previousLearning != learning {
+			previousComponents := previousBinding.Components
+			currentComponents := s.revisionComponents
+			if len(previousComponents) == 0 {
+				previousComponents, currentComponents = nil, nil
+			}
+			components := changedForecastLearningComponents(previousComponents, currentComponents, previousBinding.IDs, ids)
+			if previousBinding.BaseRevision != s.baseRevision && len(previousBinding.Components) == 0 {
+				components = append(components, "static_revision (previous component details unavailable)")
+			} else if previousBinding.BaseRevision != s.baseRevision && len(components) == 0 {
+				components = append(components, "static_revision")
+			}
+			if len(components) == 0 {
+				components = []string{"unclassified"}
+			}
+			learningChangeComponents = components
+			previousLearningRevision = previousLearning
+		}
 	}
 	var binding []byte
 	if !pending && s.bindingDirty && !now.Before(s.bindingRetryAt) {
 		binding, _ = json.Marshal(s.accepted)
 	}
 	s.mu.Unlock()
+	if len(learningChangeComponents) > 0 {
+		slog.Info("forecast learning revision changed", "components", strings.Join(learningChangeComponents, ","), "previous_revision", previousLearningRevision, "revision", learning)
+	}
 
 	// Save outside s.mu: the control tick reads Snapshot and must not wait on SQLite.
 	if binding != nil {
@@ -295,6 +329,11 @@ func (s *forecastSiteConfig) RefreshIdentity(now time.Time) bool {
 // to, so an update that only moves the scripts keeps the learning. Without a
 // content digest the resolved path stays, so a different script still resets.
 func forecastStaticRevision(v forecastSite, weather *config.Weather, inputs []config.Driver) (string, error) {
+	revision, _, err := forecastStaticRevisionWithComponents(v, weather, inputs)
+	return revision, err
+}
+
+func forecastStaticRevisionWithComponents(v forecastSite, weather *config.Weather, inputs []config.Driver) (string, map[string]string, error) {
 	scripts := forecastScriptDigests(inputs)
 	portable := config.Config{Drivers: append([]config.Driver(nil), inputs...)}
 	portable.UnresolveDriverPaths("")
@@ -303,7 +342,7 @@ func forecastStaticRevision(v forecastSite, weather *config.Weather, inputs []co
 			portable.Drivers[i].Lua = d.Lua
 		}
 	}
-	return forecastRevisionOf(v, weather, portable.Drivers, scripts)
+	return forecastRevisionOfWithComponents(v, weather, portable.Drivers, scripts)
 }
 
 // forecastResolvedPathRevision is the policy before #1488, which hashed the
@@ -331,6 +370,11 @@ func forecastScriptDigests(inputs []config.Driver) map[string]string {
 // Keep this encoding compatible with beta.3 so an upgrade can prove that only
 // the hash policy changed. Never infer compatibility from a driver name.
 func forecastRevisionOf(v forecastSite, weather *config.Weather, hashed []config.Driver, scripts map[string]string) (string, error) {
+	revision, _, err := forecastRevisionOfWithComponents(v, weather, hashed, scripts)
+	return revision, err
+}
+
+func forecastRevisionOfWithComponents(v forecastSite, weather *config.Weather, hashed []config.Driver, scripts map[string]string) (string, map[string]string, error) {
 	hashed = append([]config.Driver(nil), hashed...)
 	for i := range hashed {
 		// credential_owner is bookkeeping for OAuth rotation. It must not
@@ -345,9 +389,90 @@ func forecastRevisionOf(v forecastSite, weather *config.Weather, hashed []config
 		Scripts         map[string]string
 	}{v.Meter, v.Timezone, v.Options, weather, hashed, scripts})
 	if err != nil {
+		return "", nil, err
+	}
+	components := make(map[string]string, len(hashed)*2+4)
+	for name, value := range map[string]any{
+		"meter":    v.Meter,
+		"timezone": v.Timezone,
+		"options":  v.Options,
+		"weather":  weather,
+	} {
+		digest, err := forecastComponentDigest(value)
+		if err != nil {
+			return "", nil, err
+		}
+		components[name] = digest
+	}
+	for _, driver := range hashed {
+		digest, err := forecastComponentDigest(driver)
+		if err != nil {
+			return "", nil, err
+		}
+		components["driver_entry:"+driver.Name] = digest
+	}
+	for name, digest := range scripts {
+		componentDigest, err := forecastComponentDigest(digest)
+		if err != nil {
+			return "", nil, err
+		}
+		components["driver_script_digest:"+name] = componentDigest
+	}
+	return fmt.Sprintf("site-static-v1:%x", sha256.Sum256(data)), components, nil
+}
+
+func forecastComponentDigest(value any) (string, error) {
+	data, err := json.Marshal(value)
+	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("site-static-v1:%x", sha256.Sum256(data)), nil
+	return fmt.Sprintf("%x", sha256.Sum256(data)), nil
+}
+
+func forecastLearningRevision(base string, ids map[string]string) string {
+	data, _ := json.Marshal(ids)
+	return fmt.Sprintf("site-v2:%x", sha256.Sum256([]byte(base+"/"+string(data))))
+}
+
+func changedForecastLearningComponents(old, current map[string]string, oldIDs, currentIDs map[string]string) []string {
+	changed := make([]string, 0)
+	seen := make(map[string]bool, len(old)+len(current)+len(oldIDs)+len(currentIDs))
+	for name := range old {
+		seen[name] = true
+	}
+	for name := range current {
+		seen[name] = true
+	}
+	for name := range seen {
+		if old[name] != current[name] {
+			changed = append(changed, name)
+		}
+	}
+	seen = make(map[string]bool, len(oldIDs)+len(currentIDs))
+	for name := range oldIDs {
+		seen[name] = true
+	}
+	for name := range currentIDs {
+		seen[name] = true
+	}
+	for name := range seen {
+		if oldIDs[name] != currentIDs[name] {
+			changed = append(changed, "device_identity:"+name)
+		}
+	}
+	sort.Strings(changed)
+	return changed
+}
+
+func cloneForecastRevisionComponents(components map[string]string) map[string]string {
+	if components == nil {
+		return nil
+	}
+	clone := make(map[string]string, len(components))
+	for name, digest := range components {
+		clone[name] = digest
+	}
+	return clone
 }
 
 // forecastLearningDrivers are the physical measurement sources whose script

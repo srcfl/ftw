@@ -37,7 +37,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
-	"net/http"
 	"sync"
 	"time"
 
@@ -267,37 +266,20 @@ func newListener(cfg *Config, auth *authorizer, sockets *socketSessions) (ws.WsS
 		srv.SetBasicAuthHandler(auth.basicAuth)
 	}
 	srv.SetCheckClientHandler(auth.checkClient)
-	return &guardedServer{Server: srv, check: auth.checkClient, sessions: sockets}, nil
+	return &guardedServer{
+		Server:   srv,
+		check:    auth.checkClient,
+		sessions: sockets,
+		auth:     auth,
+		prefix:   cfg.Path,
+		scheme:   cfg.Scheme(),
+	}, nil
 }
 
 // socketReadWait is how long a charger socket may stay silent: five
 // heartbeat intervals.
 func socketReadWait(heartbeatS int) time.Duration {
 	return 5 * time.Duration(heartbeatS) * time.Second
-}
-
-// guardedServer keeps our connection check installed.
-//
-// ocppj.Server.Start unconditionally calls SetCheckClientHandler with its own
-// handler, which is nil unless the caller reached past the 1.6/2.0.1 facade to
-// set one. Handing the raw ws.Server to NewCentralSystem therefore discards
-// the bind and identity gates silently at startup — the listener comes up, the
-// logs say the gates are configured, and every impersonation attempt is
-// accepted. This wrapper chains instead of replacing, so ours runs first and
-// the library's own check still runs after.
-type guardedServer struct {
-	*ws.Server
-	check    func(id string, r *http.Request) bool
-	sessions *socketSessions
-}
-
-func (g *guardedServer) SetCheckClientHandler(handler func(id string, r *http.Request) bool) {
-	g.Server.SetCheckClientHandler(func(id string, r *http.Request) bool {
-		if !g.check(id, r) || (handler != nil && !handler(id, r)) {
-			return false
-		}
-		return g.sessions.reserveConnection(id, r)
-	})
 }
 
 // handshakeDrainWait bounds how long Stop waits for a handshake that has

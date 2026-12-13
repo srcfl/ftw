@@ -462,9 +462,12 @@ func (f *forecastTracker) Snapshot(_ time.Time, weather []state.ForecastPoint) m
 	captureAt := f.now()
 	site := f.learningSiteLocked(f.site())
 	if site.IdentityPending {
-		// Keep persisted learning untouched until the running hardware proves its
-		// binding. An explicit empty weather slice prevents fallback to old rows.
-		return mpc.ForecastInputs{Weather: []state.ForecastPoint{}}
+		// Keep persisted learning untouched and unused until the running hardware
+		// proves its binding. An explicit empty weather slice prevents fallback to
+		// old rows. The house still draws power, so the planner gets the
+		// unlearned prior at the configured annual level.
+		prior := f.load.PriorModel(site.Timezone)
+		return mpc.ForecastInputs{Weather: []state.ForecastPoint{}, Load: prior.PredictNoTemp}
 	}
 	site.Options.ExpectedFlows = append([]telemetry.ForecastFlow(nil), site.Options.ExpectedFlows...)
 	pv := f.pv.ForecastSnapshot()

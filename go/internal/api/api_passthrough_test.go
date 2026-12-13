@@ -479,6 +479,8 @@ func TestVersionCheckSkipsTheCeremonyButTheUpdateDoesNot(t *testing.T) {
 		"/api/version/unskip",
 		"/api/version/restart",
 		"/api/version/binary-rollback",
+		"/api/version/fix/keep",
+		"/api/version/fix/revert",
 	} {
 		facts := srv.Route(newSyntheticRequest("POST", path))
 		if facts.Tier != apiauth.TierConfigure || facts.NoStepUp {

@@ -406,12 +406,13 @@ func startCloudLink(
 	tel *telemetry.Store, ctrl *control.State, ctrlMu *sync.Mutex, revision *control.Revision,
 	siteMeterStale time.Duration, measurementOptions func() telemetry.ForecastOptions, priceSvc *prices.Service, gateway *lateAPI, notices *cloudNotices,
 	tunnel *appuplink.Tunnel, exchange *appuplink.Exchange, carsRT *cars.Runtime, webPush *notifications.WebPush,
+	pvRated pvRatings,
 ) *cloudlink.Link {
 	if st == nil || enroll == nil {
 		return nil
 	}
 	site := &cloudSite{api: gateway, cars: carsRT, history: &appHistory{st: st},
-		site: newAppSite(tel, ctrl, ctrlMu, revision, siteMeterStale, measurementOptions)}
+		site: newAppSite(tel, ctrl, ctrlMu, revision, siteMeterStale, measurementOptions, pvRated)}
 	if priceSvc != nil && priceSvc.Zone != "" && priceSvc.Store != nil {
 		site.prices = &appPrices{svc: priceSvc}
 	}

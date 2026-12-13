@@ -19,9 +19,14 @@ import (
 // A house load does not follow FTW's orders, and the charger's own reading
 // must have changed by what the phases show, so a kettle cannot mark a car
 // and a heat pump cannot clear one. A two-phase car moves two phases and is
-// never marked. Without a rise there is no baseline: a house load on one
-// phase and solar on the other two can look like a one-phase car, so after
-// a Core restart the car stays unmarked until the next rise.
+// never marked; only its owner's word tells it apart. Without a rise there
+// is no baseline: a house load on one phase and solar on the other two can
+// look like a one-phase car, so after a Core restart the car stays unmarked
+// until the next rise.
+//
+// A car whose owner said how many phases it uses starts as that, so its
+// first plan is right before it has drawn anything. What the meter shows
+// replaces it for the session.
 
 const (
 	onePhaseStepA = 2.0              // the smallest order rise that is a test
@@ -201,8 +206,30 @@ func (m *Manager) observePhases(id string, meter SitePhases, drawA, voltage floa
 	s.test = nil
 }
 
+// FewPhaseCar reports a car that draws on one or two phases of a
+// three-phase order, by the meter or by the owner's word.
+func (st State) FewPhaseCar() bool { return st.CarPhases == 1 || st.CarPhases == 2 }
+
+// TakesW is what the session's car takes of a three-phase order of orderW:
+// the order's current per phase, on the phases the car uses.
+func (st State) TakesW(orderW float64) float64 {
+	if !st.FewPhaseCar() {
+		return orderW
+	}
+	return orderW * float64(st.CarPhases) / 3
+}
+
+// orderForW is the three-phase order that gives the session's car takeW.
+func (st State) orderForW(takeW float64) float64 {
+	if !st.FewPhaseCar() {
+		return takeW
+	}
+	return takeW * 3 / float64(st.CarPhases)
+}
+
 // chargerPhaseMaxA is the most current a charger offers on each phase of a
 // three-phase order: its maximum over three phases, within the site fuse.
+// A maximum below 6 A a phase still runs at 6 A (srcfl/ftw#1861).
 func chargerPhaseMaxA(cfg Config, site SiteFuse) float64 {
 	voltage := site.Voltage
 	if !finite(voltage) || voltage <= 0 {
@@ -210,7 +237,7 @@ func chargerPhaseMaxA(cfg Config, site SiteFuse) float64 {
 	}
 	maxA := 32.0
 	if finite(cfg.MaxChargeW) && cfg.MaxChargeW > 0 {
-		maxA = math.Floor(cfg.MaxChargeW/(3*voltage) + 1e-9)
+		maxA = math.Max(6, math.Floor(cfg.MaxChargeW/(3*voltage)+1e-9))
 	}
 	if finite(site.MaxAmps) && site.MaxAmps > 0 {
 		maxA = math.Min(maxA, math.Floor(site.MaxAmps))

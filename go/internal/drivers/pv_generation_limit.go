@@ -26,10 +26,14 @@ func (d *LuaDriver) refreshPVGenerationLimit() {
 	d.pvProofMu.Lock()
 	defer d.pvProofMu.Unlock()
 	// The second reviewed version adds configured serial identity and a version
-	// bump; its generation-limit and release commands are unchanged.
+	// bump; its generation-limit and release commands are unchanged. The third
+	// (2.2.0) changes battery dispatch only: the EnergyHub cap, the measured
+	// ESO scale and per-ESO metrics. Its pplim commands are byte for byte the
+	// second version's.
 	switch d.loadedSourceSHA256 {
 	case "c04d137d595ba50b8c6178c82d917b115dbe9a7cbd2cf671ef2660e871f96de3",
-		"81de3c2f78618f4a30994b0397f4b6b4b56273a33946ae2d23f75a27698bc399":
+		"81de3c2f78618f4a30994b0397f4b6b4b56273a33946ae2d23f75a27698bc399",
+		"1d5d15f7867874364efff98016ae2c4d9a29dcef93a9651d09c2597837dc60e9":
 	default:
 		return
 	}

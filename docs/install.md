@@ -58,9 +58,16 @@ curl -fsSL https://ftw.energy/install.sh | bash -s -- --fresh-host
 ```
 
 The installer takes the newest stable release, or the newest beta while there
-is no stable, and says which. It checks the download, creates an `ftw` user
-and starts the `ftw` service. If sudo asks for a password, type your own. At
-the end it prints the addresses to open, for example:
+is no stable, and says which. It asks *Set up with your assistant?* Press
+Enter for yes: the box starts with no devices and control off, waits for you
+on FTW Cloud, and the installer prints its claim code. Ask ChatGPT or Claude
+to set up FTW and type the code when it asks. Answer `n`, or add
+`--no-assistant` to the line, to set up in the browser instead. Without a
+terminal to ask on, the answer is yes, and the installer says so.
+
+It checks the download, creates an `ftw` user and starts the `ftw` service.
+If sudo asks for a password, type your own. At the end it prints the
+addresses to open, for example:
 
 ```text
   http://192.168.1.23:8080/setup
@@ -107,8 +114,9 @@ your devices and the app keep finding it.
 
 ## Next
 
-- **Phone:** get [FTW Energy for iPhone](https://apps.apple.com/app/ftw-energy/id6822024949)
-  and [pair it with your box](pairing.md). Android is coming. The
+- **Phone:** get FTW Energy for [iPhone](https://apps.apple.com/app/ftw-energy/id6822024949) or
+  [Android](https://play.google.com/store/apps/details?id=energy.ftw.app) and
+  [pair it with your box](pairing.md). The
   [webapp](https://app.ftw.energy) works in any browser.
 - **AI assistant:** [connect Claude, ChatGPT or another assistant](https://ftw.energy/#ai).
 - **Home Assistant entities:** FTW publishes its values over

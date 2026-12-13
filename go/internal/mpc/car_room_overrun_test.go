@@ -136,8 +136,8 @@ func carRoomFieldService(t *testing.T, optimizer PlanOptimizer, storages int) *S
 	svc, _ := importCeilingFieldService(t, optimizer, false)
 	svc.UpdateSiteEconomics(SiteEconomics{FuseMaxW: fuseNightImportW, Timezone: "Europe/Stockholm"})
 	car := svc.Loadpoint
-	svc.Loadpoint = func(i int) *LoadpointSpec {
-		lp := car(i)
+	svc.Loadpoint = func() *LoadpointSpec {
+		lp := car()
 		lp.NoBatteryToEV = true
 		return lp
 	}

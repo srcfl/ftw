@@ -5,7 +5,7 @@
 // state with the apps' own ladder and sends it as drivers[name].src_state on
 // /api/status, so this page and the apps call the same device live. LIVE is
 // lit only while both say live. A device the box cannot read is named, with
-// what Core knows about it.
+// what Core knows about it, and so is a degraded one whose readings arrive.
 
 const LIVE = "live";
 
@@ -32,9 +32,16 @@ function span(ms) {
 function quietRow(name, d, state) {
   if (d.not_running) return { name, says: "did not start", detail: clip(d.last_error) };
   if (state === "never") {
-    // The first poll has not finished yet: not yet a fact about the device.
-    if (!(d.consecutive_errors > 0) && d.status !== "offline") return null;
+    // The first poll has not finished yet: not yet a fact about the device,
+    // unless Core already knows why it cannot answer (its broker is down).
+    if (!(d.consecutive_errors > 0) && d.status !== "offline" && d.status !== "degraded") return null;
     return { name, says: "has never answered", detail: clip(d.last_error) };
+  }
+  // Readings still arrive, but Core sees a problem beside them, such as the
+  // MQTT broker of a charger read over Modbus. LIVE follows the readings;
+  // the card names the problem.
+  if (d.status === "degraded" && (state === LIVE || state === "lagging")) {
+    return { name, says: "has a problem", detail: clip(d.last_error) };
   }
   // Lagging is a late reading, not yet a quiet device; LIVE stays dark.
   if (state !== "stale" && state !== "down") return null;
@@ -64,7 +71,7 @@ export function deviceFreshness(status) {
     // may not have answered at all. That is normal: Core marks a driver that
     // only reads a car vehicle_only, and it counts here only when it reports
     // an error or did not start.
-    if (d.vehicle_only && !d.not_running && !(d.consecutive_errors > 0) && !d.device_fault) continue;
+    if (d.vehicle_only && !d.not_running && !(d.consecutive_errors > 0) && !d.device_fault && d.status !== "degraded") continue;
     const state = sourceState(d);
     if (state !== LIVE) live = false;
     const row = quietRow(name, d, state);
