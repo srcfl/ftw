@@ -356,8 +356,25 @@ describe('setup devices — one flow with Settings', () => {
     const driver = rig.tests()[0];
     assert.deepEqual(driver.capabilities.mqtt, { host: 'core-mosquitto', port: 1883, username: 'charger-user', password: 'mqtt-password' });
     assert.deepEqual(driver.config, { state_topic: 'ftw/charger/zappi/state', command_topic: 'ftw/charger/zappi/command',
-      max_a: 16, phases: 1, on_off: true });
+      max_a: 16, phases: 1, on_off: true, own_load_balancing: false });
     assert.match(rig.elements['device-list'].text(), /Connected · charger 0 W/);
+  });
+
+  it('offers own load balancing with its conditions, to a driver that knows it', async () => {
+    const rig = await devicesStep();
+    const flow = rig.sandbox.FTWDeviceFlow;
+    const keys = version => flow.chargerFields({ lua: 'drivers/home_assistant_charger.lua' }, { id: 'home_assistant_charger', version })
+      .map(field => field.key);
+    assert.ok(keys('0.2.0').includes('own_load_balancing'));
+    assert.ok(!keys('0.1.0').includes('own_load_balancing'));
+    const field = flow.chargerFields({ lua: 'drivers/myenergi_zappi.lua' }).find(f => f.key === 'own_load_balancing');
+    assert.match(field.note, /clamp on the main supply/);
+    assert.match(field.note, /at least 1 A below FTW’s main fuse/);
+    const driver = { lua: 'drivers/home_assistant_charger.lua', capabilities: { mqtt: { host: 'b' } },
+      config: { state_topic: 'a', command_topic: 'b', max_a: 16, own_load_balancing: true } };
+    assert.match(flow.chargerConfigError(driver), /Start and stop only/);
+    driver.config.on_off = true;
+    assert.equal(flow.chargerConfigError(driver), '');
   });
 
   it('tests a direct Zappi with its hub serial and API key', async () => {
@@ -380,7 +397,7 @@ describe('setup devices — one flow with Settings', () => {
     rig.sandbox.addDevice();
     await flush();
     assert.deepEqual(rig.tests()[0].config, { hub_serial: '01234567', api_key: 'sample-key', serial: '12345432', phases: 3,
-      host: 's20.myenergi.net' });
+      own_load_balancing: false, host: 's20.myenergi.net' });
   });
 
   it('lists the catalog as cards, with the setup hint and reads only', async () => {

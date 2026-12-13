@@ -206,3 +206,11 @@ test('review an oversized saved step or request the matching 16 A step without p
   next.start.fire('click');
   assert.equal(next.sent[0].power_w, 11040);
 });
+
+test('a charger that balances its own load names the power it starts on', () => {
+  const ui = build({ ...fixedLP, fixed_charge: { ...fixed, step_w: 11040, own_load_balancing: true, start_w: 4140 },
+    min_charge_w: 11040, max_charge_w: 11040, allowed_steps_w: [0, 11040] });
+  assert.match(ui.status.textContent, /Starts when 4140 W fits; the charger then sets its own current, up to 16 A per phase/);
+  ui.start.fire('click');
+  assert.equal(ui.sent[0].power_w, 11040);
+});

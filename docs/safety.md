@@ -73,6 +73,27 @@ currents cannot carry that export alone. An
 exporting phase is never cut for: less EV load would raise its export. A
 rise or start on it reads its current as it is, without its heat.
 
+A start/stop charger normally waits until its whole step fits under that
+limit. One whose owner sets `own_load_balancing: true` in its driver config
+has its own current clamp on the main supply and sets its own current. It
+starts where 6 A per phase fits, and its order then means run, not a power:
+it may draw up to its full step. Core counts 6 A per phase of it as ordered
+and reads the rest only on the site meter, so any cut stops it. It may have
+paused itself already, so Core never counts such a cut as load on its way
+off the fuse; the next reading cuts another charger if the fuse is still over.
+The setting moves no limit: the heat rule above, the instant cut and the
+import ceiling stand. The charger does not know the import ceiling, so while
+one is set Core counts its whole step, as without the setting. The charger's own
+grid limit belongs at least 1 A below the main fuse: above Core's working
+limit, Core stops it again and again.
+While such a charger has an order, and for up to three minutes after Core
+stops it, a rise in site consumption since its last reading counts as the car.
+A battery that must not cover the car keeps its output until the charger
+reports. A reading with no time of its own that repeats the same value is not
+a report; Core then waits at most three minutes. A house load that starts in
+that time waits too, and one that comes and goes waits after each reading: the
+grid covers it meanwhile.
+
 The implementation and tests in [`go/internal/control`](../go/internal/control)
 are authoritative. Planner-side limits in [`go/internal/mpc`](../go/internal/mpc)
 reduce infeasible plans but do not

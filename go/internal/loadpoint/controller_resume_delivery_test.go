@@ -12,6 +12,7 @@ func TestResumeRequiresSustainedMeaningfulDelivery(t *testing.T) {
 	for _, tc := range []struct {
 		name                    string
 		power, offer            float64
+		ownBalancing            bool
 		gap, stale, unavailable bool
 		clear                   bool
 	}{
@@ -23,10 +24,17 @@ func TestResumeRequiresSustainedMeaningfulDelivery(t *testing.T) {
 		{name: "sustained charging", power: 4757, offer: 4830, clear: true},
 		{name: "voltage tolerance at minimum", power: 3800, offer: 4140, clear: true},
 		{name: "one phase offer", power: 1350, offer: 1380, clear: true},
+		{name: "half of a whole step", power: 5520, offer: 11040},
+		{name: "own balancing at 8 A", power: 5520, offer: 11040, ownBalancing: true, clear: true},
+		{name: "own balancing at 6 A on one phase", power: 1350, offer: 11040, ownBalancing: true, clear: true},
+		{name: "own balancing, 800 W pulse", power: 800, offer: 11040, ownBalancing: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			now := time.Now()
-			cfg := Config{ID: "car", DriverName: "easee", MinChargeW: 4140}
+			cfg := Config{ID: "car", DriverName: "easee", MinChargeW: 4140, OwnBalancing: tc.ownBalancing}
+			if tc.offer == 11040 {
+				cfg.MinChargeW = tc.offer // A start/stop charger: one step.
+			}
 			resumes := 0
 			c := &Controller{send: func(context.Context, string, []byte) error { resumes++; return nil }}
 			sample := EVSample{DeviceID: "box", SessionID: "one", ConnectionGeneration: 1}
