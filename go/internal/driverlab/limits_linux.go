@@ -14,23 +14,30 @@ import (
 const (
 	workerSupported = true
 	memoryAllowance = 48 << 20
+	// heapReservation is the address space Go reserves, without committing
+	// it, each time its heap needs a new arena on 64-bit Linux.
+	heapReservation = 64 << 20
 )
 
 // Go reserves address space before main starts. Cap growth relative to this
 // child's initial mappings instead of assuming a fixed start address or size.
-// RLIMIT_DATA also bounds writable mappings, since virtual address-space size
-// alone says little about the memory committed inside an existing reservation.
+// RLIMIT_DATA bounds the writable mappings, so the memory the child can use.
+//
+// RLIMIT_AS also counts reservations. Go 1.26 starts the heap at a random
+// place in its first arena, so a small heap may need a second one. Without
+// room for that reservation the child died on a harmless draft now and then.
 func boundWorkerMemory() error {
 	status, err := os.ReadFile("/proc/self/status")
 	if err != nil {
 		return err
 	}
 	for _, bound := range []struct {
-		field string
-		kind  int
+		field     string
+		kind      int
+		allowance uint64
 	}{
-		{"VmSize:", unix.RLIMIT_AS},
-		{"VmData:", unix.RLIMIT_DATA},
+		{"VmSize:", unix.RLIMIT_AS, memoryAllowance + heapReservation},
+		{"VmData:", unix.RLIMIT_DATA, memoryAllowance},
 	} {
 		current, err := memoryField(status, bound.field)
 		if err != nil {
@@ -40,7 +47,7 @@ func boundWorkerMemory() error {
 		if err := unix.Getrlimit(bound.kind, &limit); err != nil {
 			return err
 		}
-		limit.Cur = min(limit.Cur, current+memoryAllowance)
+		limit.Cur = min(limit.Cur, current+bound.allowance)
 		limit.Max = limit.Cur
 		if err := unix.Setrlimit(bound.kind, &limit); err != nil {
 			return err

@@ -313,6 +313,12 @@ func (s *Server) controlFeedback(now time.Time) []ControlFeedback {
 				}
 				if f.RequestedW != nil && lp.Phases > 0 && lp.VoltageV > 0 {
 					f.RequestedA = watts(*f.RequestedW / float64(lp.Phases) / lp.VoltageV)
+					// A start/stop charger's whole step asks for its own
+					// current. The step's room for a higher voltage is not a
+					// request for more than the charger has.
+					if lp.FixedAmps > 0 && *f.RequestedW == lp.MaxChargeW {
+						f.RequestedA = watts(lp.FixedAmps)
+					}
 				}
 				// A car on one or two phases takes its share of a
 				// three-phase order. Only the meter says which phase.
