@@ -82,8 +82,9 @@ type LoadpointSpec struct {
 	// owned by a separate PV-export PR.
 	NoBatteryToEV bool
 
-	// Optional native-worker preference; the Go emergency fallback keeps its
-	// electrical checks and deadline behavior.
+	// How charging is split into runs. Energyplan takes all of it; Core's own
+	// planner takes the start cost, and keeps its electrical checks and
+	// deadline behavior.
 	Charging ChargingPeriods
 }
 

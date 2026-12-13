@@ -3,6 +3,8 @@ package mpc
 import (
 	"context"
 	"math"
+
+	"github.com/srcfl/ftw/go/internal/state"
 )
 
 // ChargingPeriods describes a preference, after deadline energy and physical
@@ -15,11 +17,66 @@ type ChargingPeriods struct {
 	InitialChargeSeconds float64 `json:"initial_charge_seconds"`
 }
 
-// DefaultChargingPeriods favors runs of at least five minutes and avoids an
-// extra start for less than five ore. A final top-up may be shorter.
+// DefaultChargingPeriods favors runs of at least five minutes. A final
+// top-up may be shorter. The service sets the cost of a start, from the
+// plan's own prices and weather (priceChargeStarts).
 func DefaultChargingPeriods(charging bool, seconds float64) ChargingPeriods {
-	return ChargingPeriods{MinChargeSeconds: 300, StartCostOre: 5,
+	return ChargingPeriods{MinChargeSeconds: 300,
 		InitialCharging: charging, InitialChargeSeconds: min(300, max(0, seconds))}
+}
+
+// The energy an extra charging start must save. A car spends some on every
+// start, and more in the cold, where it heats its battery before it charges.
+// Counted in kWh it means the same in every currency and at every price.
+// The values come from three cars' charges over six years, -15 to 33 C.
+const (
+	chargeStartKWh        = 0.05
+	chargeStartColdKWh    = 0.03 // more per degree below chargeStartColdBelowC
+	chargeStartColdBelowC = 5.0
+)
+
+// chargeStartEnergyKWh is the energy an extra start must save at an outdoor
+// temperature.
+func chargeStartEnergyKWh(tempC float64) float64 {
+	return chargeStartKWh + chargeStartColdKWh*max(0, chargeStartColdBelowC-tempC)
+}
+
+// priceChargeStarts sets each car's start cost: the energy a start must save
+// at the plan's mean import price, in the minor unit the prices use. The
+// temperature is the forecast's mean until the car leaves, or over the whole
+// plan. Without a forecast the cost is that of a mild day.
+func priceChargeStarts(loads []*LoadpointSpec, slots []Slot, forecasts []state.ForecastPoint) {
+	price := max(0, horizonMeanPrice(slots))
+	for _, lp := range loads {
+		if lp == nil || lp.Charging.MinChargeSeconds <= 0 {
+			continue
+		}
+		until := slots
+		if last := lp.deadlineSlot(len(slots)); last >= 0 {
+			until = slots[:last+1]
+		}
+		tempC, ok := meanForecastTempC(until, forecasts)
+		if !ok {
+			tempC = chargeStartColdBelowC
+		}
+		lp.Charging.StartCostOre = chargeStartEnergyKWh(tempC) * price
+	}
+}
+
+// meanForecastTempC is the mean outdoor temperature the forecast gives the
+// slots, or false when it covers none of them.
+func meanForecastTempC(slots []Slot, forecasts []state.ForecastPoint) (float64, bool) {
+	sum, hours := 0.0, 0.0
+	for _, slot := range slots {
+		if _, row := lookupCloudInput(forecasts, slot.StartMs); row != nil && row.TempC != nil && finite(*row.TempC) {
+			sum += *row.TempC * slot.DurationHours()
+			hours += slot.DurationHours()
+		}
+	}
+	if hours <= 0 {
+		return 0, false
+	}
+	return sum / hours, true
 }
 
 // departureMissWh is the least missing energy that counts as a missed
