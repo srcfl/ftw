@@ -460,11 +460,11 @@
       serialGroup.id = 'dev-serial-group';
       serialGroup.hidden = true;
     }
-    if (flow().chargerKind(driver, entry) === 'home_assistant_charger') {
+    if (kind === 'mqtt' && flow().connectionKind(driver, entry)) {
       field(fields, 'dev-mqtt-username', 'MQTT username', input('text', ''));
       field(fields, 'dev-mqtt-password', 'MQTT password', input('password', ''));
     }
-    flow().chargerFields(driver, entry).forEach(function (setting) {
+    flow().connectionFields(driver, entry).forEach(function (setting) {
       var el;
       if (setting.options) {
         el = document.createElement('select');
@@ -593,13 +593,13 @@
     }
     if (has(driver.config, 'username')) driver.config.username = value('dev-username');
     if (kind === 'host' && has(driver.config, 'password')) driver.config.password = document.getElementById('dev-password').value;
-    if (flow().chargerKind(driver, entry) === 'home_assistant_charger') {
+    if (kind === 'mqtt' && flow().connectionKind(driver, entry)) {
       var username = value('dev-mqtt-username');
       var password = document.getElementById('dev-mqtt-password').value;
       if (username) driver.capabilities.mqtt.username = username;
       if (password) driver.capabilities.mqtt.password = password;
     }
-    flow().chargerFields(driver, entry).forEach(function (setting) {
+    flow().connectionFields(driver, entry).forEach(function (setting) {
       var el = document.getElementById('dev-charger-' + setting.key);
       if (setting.type === 'checkbox') {
         driver.config[setting.key] = el.checked;
@@ -607,7 +607,7 @@
         driver.config[setting.key] = setting.options || setting.type === 'number' ? Number(el.value) : el.value;
       }
     });
-    var chargerError = flow().chargerConfigError(driver, entry);
+    var chargerError = flow().connectionError(driver, entry);
     if (chargerError) return { error: chargerError };
     flow().secretKeys(entry, driver).forEach(function (key) {
       var v = value('dev-secret-' + key);
