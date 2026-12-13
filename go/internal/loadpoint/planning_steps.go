@@ -57,10 +57,11 @@ func PlanningSteps(cfg Config, site SiteFuse) []float64 {
 
 // PlanningLimits is the power range and the steps the planner gets for a
 // loadpoint's session, held to the car by LimitPower. A one-phase car on a
-// three-phase charger takes a third of each three-phase order, so its
-// levels are the charger's three-phase steps divided by three, up to its
-// one-phase maximum: each is a third of an order the charger's table and
-// minimum allow. The charger's own minimum would leave the planner no level.
+// three-phase charger takes a third of each three-phase order, and a
+// two-phase car two thirds, so its levels are that share of the charger's
+// three-phase steps, up to the charger's current per phase on the car's
+// phases: each is the share of an order the charger's table and minimum
+// allow. The charger's own minimum would leave the planner no level.
 func PlanningLimits(st State, cfg Config, site SiteFuse) (minW, maxW float64, steps []float64) {
 	planning := PlanningSteps(cfg, site)
 	// The session's range holds the levels the charger can run: a maximum
@@ -71,12 +72,12 @@ func PlanningLimits(st State, cfg Config, site SiteFuse) (minW, maxW float64, st
 		}
 		st.MinChargeW = math.Min(st.MinChargeW, slices.Max(levels))
 	}
-	if st.CarPhases == 1 && threePhaseCapable(cfg, site) {
-		topW := OnePhaseCarMaxW(cfg, site)
+	if st.FewPhaseCar() && threePhaseCapable(cfg, site) {
+		topW := OnePhaseCarMaxW(cfg, site) * float64(st.CarPhases)
 		levels := []float64{0}
 		for _, w := range planning {
-			if w > 0 && w/3 <= topW+1e-9 {
-				levels = append(levels, w/3)
+			if takes := st.TakesW(w); w > 0 && takes <= topW+1e-9 {
+				levels = append(levels, takes)
 			}
 		}
 		if len(levels) > 1 {

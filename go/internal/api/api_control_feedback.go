@@ -313,7 +313,11 @@ func (s *Server) controlFeedback(now time.Time) []ControlFeedback {
 				if f.RequestedW != nil && lp.Phases > 0 && lp.VoltageV > 0 {
 					f.RequestedA = watts(*f.RequestedW / float64(lp.Phases) / lp.VoltageV)
 				}
-				// A one-phase car takes a third of a three-phase order.
+				// A car on one or two phases takes its share of a
+				// three-phase order. Only the meter says which phase.
+				if f.RequestedW != nil && lp.Phases == 3 {
+					f.RequestedW = watts(lp.TakesW(*f.RequestedW))
+				}
 				if lp.CarPhases == 1 && lp.CarPhase > 0 {
 					f.ChargingPhase = fmt.Sprintf("L%d", lp.CarPhase)
 					maxW := loadpoint.OnePhaseCarMaxW(loadpoint.Config{MaxChargeW: lp.MaxChargeW}, site)
@@ -321,9 +325,6 @@ func (s *Server) controlFeedback(now time.Time) []ControlFeedback {
 						maxW = math.Min(maxW, lp.CarMaxW)
 					}
 					f.ChargingPhaseMaxW = watts(maxW)
-					if f.RequestedW != nil && lp.Phases == 3 {
-						f.RequestedW = watts(*f.RequestedW / 3)
-					}
 				}
 				if lp.PowerUnavailable {
 					fresh = false

@@ -190,9 +190,10 @@ type chargerOffers struct {
 	// a sample already there then may have arrived at any earlier time.
 	draws     []evDraw
 	watchFrom time.Time
-	// carPhases is how many phases the car draws on, as the loadpoint saw
-	// it on the site meter: 1 or 3, or 0 when unknown. carPhase is the phase
-	// a car on one phase draws on, 1-3.
+	// carPhases is how many phases the car draws on: 1 or 3 as the
+	// loadpoint saw it on the site meter, before that 1 or 2 when its owner
+	// said so, or 0 when unknown. The limit trusts only what the meter
+	// showed: 3, and carPhase, the phase a car seen on one draws on, 1-3.
 	carPhases, carPhase int
 	// shownA is the current on each phase of the charger's offers that the
 	// site meter shows, as far as it can tell (seeOffers); unsure while it
