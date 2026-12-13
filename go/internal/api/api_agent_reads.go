@@ -27,11 +27,15 @@ func (s *Server) ServeAgentRead(w http.ResponseWriter, request *http.Request, re
 		return
 	}
 	if request.URL.Path == protocol.AgentAPICatalogPath {
+		writes, elsewhere := s.agentWriteCatalog()
 		writeJSON(w, http.StatusOK, map[string]any{
 			"routes": s.agentReadCatalog(), "requiredScope": protocol.ScopeDiagRun,
 			"timeoutMs":       protocol.AgentAPIReadTimeout.Milliseconds(),
 			"maxPageBytes":    protocol.AgentAPIPageBytes,
 			"troubleshooting": s.agentDebugContext(),
+			"writes":          writes,
+			"writesElsewhere": elsewhere,
+			"writePolicy":     "Each change needs the user's yes to that exact change in the chat, then confirmed: true. Read the setting again afterwards; after a lost reply, read before you send it again.",
 			"queryPolicy":     "Use the existing API's parameters. Query hints are not a restriction.",
 			"timeUnit":        "Time query parameters since, until, since_ms, until_ms and ts use Unix milliseconds",
 			"pagination":      "Large answers use byte pages. Pass next_offset as offset and sha256 as if_sha256 to detect a changed answer.",

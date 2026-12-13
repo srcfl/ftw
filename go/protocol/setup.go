@@ -19,6 +19,21 @@ type SetupCall struct {
 	// PhoneLink asks for a link that pairs the box's first phone as an
 	// owner, within setup.edit. It carries nothing else.
 	PhoneLink bool `cbor:"phone_link,omitempty"`
+	// API runs one of the box's own settings routes within setup.edit. It
+	// carries nothing else.
+	API *SetupAPIWrite `cbor:"api,omitempty"`
+}
+
+// SetupAPIWrite names one route of the box's own API that changes something,
+// as the box's page calls it. The box's router decides which routes an
+// assistant may run and lists them in the diagnostic catalogue, so a new
+// setting needs no new message. Confirmed says the user agreed to this exact
+// change in the chat.
+type SetupAPIWrite struct {
+	Method    string `cbor:"method"`
+	Path      string `cbor:"path"`
+	Body      []byte `cbor:"body,omitempty"`
+	Confirmed bool   `cbor:"confirmed,omitempty"`
 }
 
 // A patch fits one padded bulk envelope. JSON Patch operations edit a list
@@ -43,12 +58,24 @@ func DecodeSetupCall(raw []byte) (SetupCall, error) {
 	if call.PhoneLink && (len(call.JSON) != 0 || call.DriverLab != nil || call.CommunityCase != nil || call.CoreFix != nil) {
 		return call, errors.New("invalid phone link request")
 	}
+	if w := call.API; w != nil && (len(call.JSON) != 0 || call.DriverLab != nil || call.CommunityCase != nil || call.CoreFix != nil || call.PhoneLink || !w.valid()) {
+		return call, errors.New("invalid settings request")
+	}
 	if c := call.CommunityCase; c != nil {
 		if len(raw) > SetupRequestBytes || len(call.JSON) != 0 || call.DriverLab != nil || !c.valid() {
 			return call, errors.New("invalid community case request")
 		}
 	}
 	return call, nil
+}
+
+func (w SetupAPIWrite) valid() bool {
+	switch w.Method {
+	case "POST", "PUT", "PATCH", "DELETE":
+	default:
+		return false
+	}
+	return len(w.Path) <= 1024 && ValidAgentAPIPath(w.Path) && len(w.Body) <= SetupRequestBytes && (len(w.Body) == 0 || json.Valid(w.Body))
 }
 
 func (c SetupCommunityCase) valid() bool {

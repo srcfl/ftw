@@ -51,7 +51,14 @@ The Go types are in [`go/protocol/cars.go`](../go/protocol/cars.go).
 
 An agent asks for a car's goal or level with `car.goal.set` and
 `car.soc.set` as `agent.request`, which waits for an owner, naming the car
-by the id `cars.get` gave it. It never taps and never keeps the list.
+by the id `cars.get` gave it.
+
+An assistant with the setup grant (`ftw.setup.write`) keeps the list as the
+box's page does, through the same routes: it adds, changes and removes a car
+and says which car is on a charger, each after the user's yes in the chat. A
+car it adds comes without a goal, which waits for an owner like any other
+goal. It names the car by the id `GET /api/cars` gives it
+([agents.md](agents.md#technical-reads-and-setup)).
 
 On the box's own listener every device is the owner while the house
 password is off. There `GET /api/cars` gives every field only to a request
@@ -319,7 +326,8 @@ code and reason:
 | `PUT /api/cars/{id}/goal`, the op's arguments without `id` | `car.goal.set` for that car, plugged in or not |
 | `POST /api/loadpoints/{id}/car` with `{session, car_id}` | `session.car.set` |
 
-The first four are served only on the box's own page: a phone sends the ops,
+The first four are served only on the box's own page and, the goal route
+apart, to an assistant with the setup grant: a phone sends the ops,
 with their id and expiry, and the session refuses these routes. The goal
 route lets in a caller with the op's own scope. The tap is actuation, and a
 phone is told to send `session.car.set`.

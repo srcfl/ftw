@@ -79,7 +79,7 @@ these:
 | `ftw.logs.read` | Read a log excerpt that the box redacts before it leaves |
 | `ftw.config.read` | Read the configuration, redacted on the box |
 | `ftw.diag.run` | Read full technical diagnostics and exports, and list backups; the archives stay on the box |
-| `ftw.setup.write` | Read and edit full setup drafts, save the exact confirmed draft and restart to apply it after confirmation. The same right covers trying driver and Core fixes on the box and sending tested fixes or reports to FTW, each after the user's yes in the chat. It also covers asking for a link that pairs the box's first phone as an owner |
+| `ftw.setup.write` | Read and edit full setup drafts, save the exact confirmed draft and restart to apply it after confirmation. The same right covers every other setting the box's page can change, the owner's list of cars and FTW updates among them, trying driver and Core fixes on the box and sending tested fixes or reports to FTW, each after the user's yes in the chat. It also covers asking for a link that pairs the box's first phone as an owner |
 | `ftw.dispatch.hold` | Hold a charger for a capped time; the hold ends unless renewed |
 | `ftw.goals.request` | Ask for a durable change, which waits for an owner |
 | `ftw.update.request` | Reserved: no op uses it yet |
@@ -482,6 +482,35 @@ reads backups that can hold credentials. Errors carry a stable `code`:
 `invalid`, `not_found`, `busy`, `needs_confirmation`, `unsupported`,
 `trial_not_observed`, `trial_budget`, `access_ended` or `failed`. [writing-a-driver.md](writing-a-driver.md) describes the loop.
 
+`setup.edit` also carries `SetupCall {api: {method, path, body, confirmed}}`,
+with nothing else. It runs one of the box's own settings routes for an
+assistant, with the handler and the checks that answer the box's page. An
+assistant can change what an owner can change (Fredrik, 13 December 2026),
+so the rule is the route's tier and not a list of fields: every `Configure`
+route is open, and the list of cars and which car is on a charger are open
+too. A new settings route is open the day it is registered. These stay
+closed, and the refusal, `not_open`, says what to do instead:
+
+- who has access to the box: phones, assistants, FTW Cloud, the house
+  password, the claim, alerts in a browser, shared research and backups.
+  No grant can widen itself or approve its own request;
+- control of energy, which has its own grant, its limits and its end. The
+  refusal names the operation, or says that no assistant command does it
+  yet;
+- work with a call of its own: the setup draft, which replaces
+  `POST /api/config`, `driver_lab`, `core_fix` and `community_case`, and a
+  car's goal, which waits for the owner as `car.goal.set`.
+
+Each change needs `confirmed: true`, which the assistant sends only after the
+user agrees in chat to that exact change; without it the box changes nothing
+and answers `needs_confirmation`. The box reads the live grant again just
+before the change and writes an audit row with the method and the path,
+refused or not. Support access cannot use it. The same right opens one more
+read, `GET /api/version/check`, which can ask GitHub for the newest version.
+The catalogue at `/api/diagnostics/catalog` lists the open changes with their
+fields in `writes`, and the closed ones with what to do instead in
+`writesElsewhere`.
+
 `setup.edit` also carries `SetupCall {phone_link: true}`, with nothing
 else, from `go/protocol/setup.go`. It needs `ftw.setup.write` on an
 assistant's grant; support access gets no link. The box answers
@@ -523,8 +552,8 @@ addresses and connection details while masking credentials. They do not widen
 an old redacted `ftw.config.read` grant. Replies to setup writes carry the same
 masked draft under the owner's new, explicit setup grant.
 
-Setup keeps the agent's identity. It opens no general HTTP writes, access
-grants, Cloud consent, house-password changes or direct hardware commands.
+Setup keeps the agent's identity. It opens no access grants, Cloud consent,
+house-password changes or direct hardware commands.
 Saved equipment settings can affect operation under Core's safety checks.
 Physical measurement and control need separate evidence. First-run claiming,
 the guided interview and sharing codes follow [ADR 0011](adr/0011-agent-led-setup.md).
@@ -627,6 +656,10 @@ finds no `longestMs` in `agent.list` therefore offers an `agent` 30 days at
 most. FTW Cloud asks for a year in every offer, since it makes the offer
 before the owner picks a home; apps and box pages from before this change
 offer 30 days at most whatever the offer asks.
+
+A box from before `SetupCall.api` refuses the call with `E_UNKNOWN_OP
+{t: "setup.edit"}` and changes nothing, and its catalogue has no `writes`.
+FTW Cloud then says that the box needs an update.
 
 ## The approval signature
 
