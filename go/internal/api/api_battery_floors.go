@@ -30,7 +30,8 @@ import (
 func (s *Server) batteryFloorsStatus(ctrl *control.State, caps map[string]float64, now time.Time) (map[string]any, map[string]any) {
 	s.deps.CfgMu.RLock()
 	var cfgBatteries map[string]config.Battery
-	plannerMin, dischargeEff := 0.0, config.DefaultDischargeEfficiency
+	var plannerMin *float64
+	dischargeEff := config.DefaultDischargeEfficiency
 	if s.deps.Cfg != nil {
 		cfgBatteries = s.deps.Cfg.Batteries
 		if pl := s.deps.Cfg.Planner; pl != nil {
@@ -59,9 +60,8 @@ func (s *Server) batteryFloorsStatus(ctrl *control.State, caps map[string]float6
 	for _, r := range s.deps.Tel.LiveBatteryReadings() {
 		name := r.Driver
 		configOn := cfgOn[name]
-		if configOn == nil && plannerMin > 0 {
-			v := plannerMin
-			configOn = &v
+		if configOn == nil {
+			configOn = socfloor.ConfigOnGrid(nil, plannerMin)
 		}
 		var devOn, devOff *float64
 		if v, ok := r.SoCFloorOnGridNow(now); ok {

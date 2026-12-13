@@ -17,7 +17,7 @@ func TestNormalizeUnitsFoldsLegacyKWpAndPercent(t *testing.T) {
 		Vehicles: []Vehicle{{ID: "leaf", TargetSoCPct: 80}},
 	}
 	c.NormalizeUnits()
-	if c.Planner.SoCMin != 0.10 || c.Planner.SoCMax != 0.90 {
+	if c.Planner.SoCMin == nil || *c.Planner.SoCMin != 0.10 || c.Planner.SoCMax != 0.90 {
 		t.Fatalf("planner SoC = %v..%v, want 0.10..0.90", c.Planner.SoCMin, c.Planner.SoCMax)
 	}
 	if c.Weather.PVArrays[0].RatedW != 12960 || c.Weather.PVArrays[0].KWp != 0 {

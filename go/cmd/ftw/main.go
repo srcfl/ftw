@@ -2254,7 +2254,7 @@ func main() {
 			// The configured on-grid level is only the fallback: a level the
 			// inverter reports replaces it (socfloor.OnGrid), as for dispatch.
 			configFloor := make(map[string]*float64, len(cfg.Batteries))
-			plannerSoCMin := 0.0
+			var plannerSoCMin *float64
 			if cfg.Planner != nil {
 				plannerSoCMin = cfg.Planner.SoCMin
 			}
@@ -4025,33 +4025,31 @@ func driverCapacitiesFrom(drvList []config.Driver, loadpoints []config.Loadpoint
 	return out
 }
 
-// driverLimitsFrom gives dispatch the same per-driver power limits and charge
-// ceilings as the planner. Each battery's soc_max overrides the planner's.
-// The SoC floor is the higher of the battery's and the running planner's
-// soc_min, with the planner's 10 % default.
 // batteryBoostReserveFloor is the charge level a battery boost must not take
 // the battery below: the lease's own floor, raised to the battery's on-grid
 // minimum. That minimum is the inverter's own when its driver reports one,
 // else the config's (socfloor.OnGrid). With neither, only the lease's floor
 // applies, as before the inverter's level was read.
-func batteryBoostReserveFloor(leaseMin float64, device, batteryCfg *float64, plannerMin float64) float64 {
+func batteryBoostReserveFloor(leaseMin float64, device, batteryCfg, plannerMin *float64) float64 {
 	if on := socfloor.OnGrid(device, batteryCfg, plannerMin); on.Known() && on.Fract > leaseMin {
 		return on.Fract
 	}
 	return leaseMin
 }
 
+// driverLimitsFrom gives dispatch the same per-driver power limits and charge
+// ceilings as the planner. Each battery's soc_max overrides the planner's.
+// The SoC floor is the higher of the battery's and the running planner's
+// soc_min, with the planner's 10 % default.
+// A planner floor the owner chose holds under Core's own 5 % too.
 func driverLimitsFrom(drivers []config.Driver, batteries map[string]config.Battery, planner *config.Planner) map[string]control.PowerLimits {
 	ceiling := 1.0
 	if planner != nil && planner.SoCMax > 0 {
 		ceiling = planner.SoCMax
 	}
-	floor := 0.0
+	floor, floorChosen := 0.0, false
 	if planner != nil && planner.Enabled {
-		floor = planner.SoCMin
-		if floor <= 0 {
-			floor = 0.10
-		}
+		floor, floorChosen = planner.SoCFloor()
 	}
 	out := map[string]control.PowerLimits{}
 	for _, d := range drivers {
@@ -4062,7 +4060,7 @@ func driverLimitsFrom(drivers []config.Driver, batteries map[string]config.Batte
 				limits.SoCMax = *b.SoCMax
 				limits.SoCMaxSet = true
 			}
-			limits.SoCMin = floor
+			limits.SoCMin, limits.SoCMinSet = floor, floorChosen
 			if b := batteries[d.Name]; b.SoCMin != nil && *b.SoCMin > floor {
 				limits.SoCMin = *b.SoCMin
 			}
@@ -4279,10 +4277,7 @@ func buildMPC(cfg *config.Config, st *state.Store, tel *telemetry.Store, capacit
 	if mode == "" {
 		mode = mpc.ModeSelfConsumption
 	}
-	socMin := pl.SoCMin
-	if socMin <= 0 {
-		socMin = 0.10
-	}
+	socMin, _ := pl.SoCFloor()
 	socMax := pl.SoCMax
 	if socMax <= 0 || socMax > 1 {
 		socMax = 0.95
@@ -4372,10 +4367,7 @@ func applyPlannerScalars(svc *mpc.Service, pl *config.Planner) {
 	if svc == nil || pl == nil {
 		return
 	}
-	socMin := pl.SoCMin
-	if socMin <= 0 {
-		socMin = 0.10
-	}
+	socMin, _ := pl.SoCFloor()
 	socMax := pl.SoCMax
 	if socMax <= 0 || socMax > 1 {
 		socMax = 0.95

@@ -157,7 +157,7 @@ func shareByAvailableEnergy(bats []batteryInfo, desired float64) []DispatchTarge
 	for i, b := range bats {
 		out[i].Driver = b.driver
 		if desired < 0 && !b.dischargeBlocked {
-			room[i] = b.capacityWh * math.Max(0, b.soc-dischargeFloorSoC)
+			room[i] = b.capacityWh * math.Max(0, b.soc-b.hardSoCFloor())
 		} else if desired > 0 && !b.chargeBlocked {
 			room[i] = b.capacityWh * math.Max(0, 1-b.soc)
 		}

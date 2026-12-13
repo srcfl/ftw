@@ -15,9 +15,9 @@ import (
 // inverter's level is the source of truth, so it can be higher or lower than
 // the config's.
 //
-// A level below Core's own discharge floor (socfloor.CoreDischargeFloor) is
-// planned at that floor instead: dispatch stops there, so planning lower would
-// book energy it will not deliver.
+// A level below Core's own discharge floor (socfloor.CoreFloor) is planned at
+// that floor instead: dispatch stops there, so planning lower would book
+// energy it will not deliver.
 //
 // A battery whose driver reports nothing keeps the planner's floor, exactly
 // as before. A level that leaves no band under the battery's ceiling is not
@@ -35,7 +35,7 @@ func withDeviceSoCFloors(p Params, tele *telemetry.Store) Params {
 	for i := range storages {
 		s := &storages[i]
 		floor, ok := tele.Get(s.ID, telemetry.DerBattery).SoCFloorOnGridNow(now)
-		floor = plannedDeviceFloor(floor)
+		floor = plannedDeviceFloor(floor, p.SoCMin)
 		if wh := s.CapacityWh * floor; ok && s.CapacityWh > 0 && wh < s.MaxEnergyWh && wh != s.MinEnergyWh {
 			s.MinEnergyWh = wh
 			changed = true
@@ -51,7 +51,8 @@ func withDeviceSoCFloors(p Params, tele *telemetry.Store) Params {
 }
 
 // plannedDeviceFloor is the level the planner uses for an inverter-reported
-// on-grid minimum: that level, but never below Core's own discharge floor.
-func plannedDeviceFloor(device float64) float64 {
-	return max(device, socfloor.CoreDischargeFloor)
+// on-grid minimum: that level, but never below Core's own discharge floor
+// beside the planner's configured one.
+func plannedDeviceFloor(device, planner float64) float64 {
+	return max(device, socfloor.CoreFloor(planner))
 }

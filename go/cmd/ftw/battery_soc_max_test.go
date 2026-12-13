@@ -103,19 +103,26 @@ func TestSoCMinReachesDispatch(t *testing.T) {
 		want    float64
 	}{
 		{"no planner, no battery floor", nil, nil, 0},
-		{"planner off", nil, &config.Planner{SoCMin: 0.2}, 0},
+		{"planner off", nil, &config.Planner{SoCMin: f(0.2)}, 0},
 		{"planner default", nil, &config.Planner{Enabled: true}, 0.10},
-		{"planner set", nil, &config.Planner{Enabled: true, SoCMin: 0.15}, 0.15},
-		{"battery higher", f(0.25), &config.Planner{Enabled: true, SoCMin: 0.15}, 0.25},
-		{"planner higher", f(0.05), &config.Planner{Enabled: true, SoCMin: 0.15}, 0.15},
+		{"planner set", nil, &config.Planner{Enabled: true, SoCMin: f(0.15)}, 0.15},
+		{"battery higher", f(0.25), &config.Planner{Enabled: true, SoCMin: f(0.15)}, 0.25},
+		{"planner higher", f(0.05), &config.Planner{Enabled: true, SoCMin: f(0.15)}, 0.15},
 		{"battery only", f(0.2), nil, 0.2},
+		{"planner chose 0", nil, &config.Planner{Enabled: true, SoCMin: f(0)}, 0},
+		{"planner chose 0, battery higher", f(0.03), &config.Planner{Enabled: true, SoCMin: f(0)}, 0.03},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := parseBatteryLimitConfig(t, "", "    max_charge_w: 5000\n")
 			cfg.Batteries = map[string]config.Battery{"battery": {SoCMin: tc.battery}}
-			got := driverLimitsFrom(cfg.ModbusControlDrivers(), cfg.Batteries, tc.planner)["battery"].SoCMin
-			if got != tc.want {
-				t.Fatalf("SoCMin = %v, want %v", got, tc.want)
+			got := driverLimitsFrom(cfg.ModbusControlDrivers(), cfg.Batteries, tc.planner)["battery"]
+			if got.SoCMin != tc.want {
+				t.Fatalf("SoCMin = %v, want %v", got.SoCMin, tc.want)
+			}
+			// Only a running planner's chosen level goes under Core's 5 %.
+			chosen := tc.planner != nil && tc.planner.Enabled && tc.planner.SoCMin != nil
+			if got.SoCMinSet != chosen {
+				t.Fatalf("SoCMinSet = %v, want %v", got.SoCMinSet, chosen)
 			}
 		})
 	}
