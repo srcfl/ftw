@@ -12,9 +12,9 @@ import (
 type BatteryPlans interface {
 	ApplyBatteryGoal(*mpc.BatteryGoal) error
 	ApplyBackupReserve(mpc.BackupReserve) error
-	ApplyReserveWindow(mpc.ReserveWindow) error
-	// ClearReserveWindow removes one window. An empty id removes every window.
-	ClearReserveWindow(id string) error
+	ApplySocBand(mpc.SocBand) error
+	// ClearSocBand removes one band. An empty id removes every band.
+	ClearSocBand(id string) error
 	// HasPlanner says whether the box plans at all: without a planner no
 	// owner is asked for a goal the box cannot keep.
 	HasPlanner() bool
@@ -53,8 +53,8 @@ func (h *Handler) batteryPlanArgs(op string, args map[string]any) (func() error,
 		}
 		return func() error { return plans.ApplyBackupReserve(r) }, nil
 	}
-	if op == OpBatteryReserveWindowSet {
-		return reserveWindowArgs(plans, args, h.wall)
+	if op == OpBatterySocBandSet {
+		return socBandArgs(plans, args, h.wall)
 	}
 	if op != OpBatteryGoalSet {
 		return nil, badArg(op, "op", op)
@@ -78,23 +78,22 @@ func (h *Handler) batteryPlanArgs(op string, args map[string]any) (func() error,
 	return func() error { return plans.ApplyBatteryGoal(&g) }, nil
 }
 
-// reserveWindowArgs checks a reserve window before the owner is asked and
-// again at execution: approval may arrive after the window can no longer
-// be planned. An empty id is filled in when the window is stored.
-func reserveWindowArgs(plans BatteryPlans, args map[string]any, wall func() (int64, bool)) (func() error, *ErrorBody) {
-	op := OpBatteryReserveWindowSet
+// socBandArgs checks a band before the owner is asked and again at
+// execution. An empty id is filled in when the band is stored.
+func socBandArgs(plans BatteryPlans, args map[string]any, wall func() (int64, bool)) (func() error, *ErrorBody) {
+	op := OpBatterySocBandSet
 	if args["clear_all"] == true {
 		if len(args) != 1 {
 			return nil, badArg(op, "clear_all", true)
 		}
-		return func() error { return plans.ClearReserveWindow("") }, nil
+		return func() error { return plans.ClearSocBand("") }, nil
 	}
 	if args["clear"] == true {
 		id, _ := args["id"].(string)
 		if len(args) != 2 || id == "" {
 			return nil, badArg(op, "id", args["id"])
 		}
-		return func() error { return plans.ClearReserveWindow(id) }, nil
+		return func() error { return plans.ClearSocBand(id) }, nil
 	}
 	if _, ok := args["clear"]; ok {
 		return nil, badArg(op, "clear", args["clear"])
@@ -102,56 +101,71 @@ func reserveWindowArgs(plans BatteryPlans, args map[string]any, wall func() (int
 	if _, ok := args["clear_all"]; ok {
 		return nil, badArg(op, "clear_all", args["clear_all"])
 	}
-	soc, ok := argNum(args, "soc")
-	if !ok || soc <= 0 || soc > 1 {
-		return nil, badArg(op, "soc", args["soc"])
+	b := mpc.SocBand{}
+	if _, present := args["min_soc"]; present {
+		minSoC, ok := argNum(args, "min_soc")
+		if !ok || minSoC <= 0 || minSoC > 1 {
+			return nil, badArg(op, "min_soc", args["min_soc"])
+		}
+		b.MinSoC = minSoC
 	}
-	w := mpc.ReserveWindow{SoC: soc}
+	if _, present := args["max_soc"]; present {
+		maxSoC, ok := argNum(args, "max_soc")
+		if !ok || maxSoC <= 0 || maxSoC > 1 {
+			return nil, badArg(op, "max_soc", args["max_soc"])
+		}
+		b.MaxSoC = maxSoC
+	}
+	if !b.HasMin() && !b.HasMax() {
+		return nil, badArg(op, "min_soc", nil)
+	}
 	if _, present := args["id"]; present {
 		id, _ := args["id"].(string)
-		if !mpc.ValidReserveWindowID(id) {
+		if !mpc.ValidSocBandID(id) {
 			return nil, badArg(op, "id", args["id"])
 		}
-		w.ID = id
+		b.ID = id
 	}
 	if _, present := args["from_ms"]; present {
 		from, ok := argInt(args, "from_ms")
 		if !ok || from <= 0 {
 			return nil, badArg(op, "from_ms", args["from_ms"])
 		}
-		w.FromMs = from
+		b.FromMs = from
 	}
 	if _, present := args["until_ms"]; present {
 		until, ok := argInt(args, "until_ms")
 		if !ok || until <= 0 {
 			return nil, badArg(op, "until_ms", args["until_ms"])
 		}
-		w.UntilMs = until
+		b.UntilMs = until
 	}
 	now, known := wall()
 	if !known {
 		return nil, batteryUnavailable(op)
 	}
-	if w.FromMs == 0 {
-		w.FromMs = now
+	if b.FromMs == 0 {
+		b.FromMs = now
 	}
-	if err := w.Validate(time.UnixMilli(now)); err != nil {
-		return nil, badArg(op, windowArgName(err), err.Error())
+	if err := b.Validate(time.UnixMilli(now)); err != nil {
+		return nil, badArg(op, bandArgName(err), err.Error())
 	}
-	return func() error { return plans.ApplyReserveWindow(w) }, nil
+	return func() error { return plans.ApplySocBand(b) }, nil
 }
 
-func windowArgName(err error) string {
+func bandArgName(err error) string {
 	msg := err.Error()
 	switch {
 	case strings.Contains(msg, "until"):
 		return "until_ms"
 	case strings.Contains(msg, "from"):
 		return "from_ms"
+	case strings.Contains(msg, "max"):
+		return "max_soc"
 	case strings.Contains(msg, "id"):
 		return "id"
 	default:
-		return "soc"
+		return "min_soc"
 	}
 }
 

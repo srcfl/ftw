@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {batteryFloorLines, batteryFloorsView, backupHours, backupLine, fmtDuration, fmtPct, reserveWindowLine} from './battery-floors.js';
+import {batteryFloorLines, batteryFloorsView, backupHours, backupLine, fmtDuration, fmtPct, socBandLine} from './battery-floors.js';
 import {offGridView, offGridLines} from './offgrid.js';
 
 // The levels are whatever Core reports. These fixtures use arbitrary ones;
@@ -114,27 +114,24 @@ test('the off-grid banner carries the levels and the backup at the house load', 
   assert.ok(lines.some(l => l.includes('ca 7 h 30 min vid 800 W')), lines.join('|'));
 });
 
-test('a reserve window says the planning floor, in English and Swedish', () => {
-  const extra = {
-    reserve_windows: {
-      windows: [{id: 'week', soc: 0.4}],
-      effective_floor_soc: 0.4,
-      short_wh: 1200,
-    },
-  };
-  const en = batteryFloorLines(status(inv(0.1), inv(0.05), extra), 1000, 'en');
+test('a soc band says the floor, the range and the target, in English and Swedish', () => {
+  const floor = {soc_bands: {bands: [{id: 'week'}], effective_floor_soc: 0.4, effective_ceiling_soc: null, short_wh: 1200}};
+  const en = batteryFloorLines(status(inv(0.1), inv(0.05), floor), 1000, 'en');
   assert.ok(en.some((l) => l.includes('Planning floor: 40 %') && l.includes('1.2 kWh')), en.join('|'));
-  const sv = reserveWindowLine(status(inv(0.1), inv(0.05), extra), 'sv');
-  assert.equal(sv, 'Planens min-SoC: 40 % · Planen saknar 1.2 kWh');
+  assert.equal(socBandLine(status(inv(0.1), inv(0.05), floor), 'sv'), 'Planens min-SoC: 40 % · Planen saknar 1.2 kWh');
+  const range = {soc_bands: {bands: [{id: 'upgrade'}], effective_floor_soc: 0.5, effective_ceiling_soc: 0.6}};
+  assert.equal(socBandLine(range, 'en'), 'SoC band: 50 %–60 %');
+  assert.equal(socBandLine(range, 'sv'), 'SoC-band: 50 %–60 %');
+  const target = {soc_bands: {bands: [{id: 'park'}], effective_floor_soc: 0.6, effective_ceiling_soc: 0.6}};
+  assert.equal(socBandLine(target, 'en'), 'SoC target: 60 %');
+  assert.equal(socBandLine(target, 'sv'), 'SoC-mål: 60 %');
 });
 
-test('off grid the planning floor is released, and a future window is only counted', () => {
-  const released = {reserve_windows: {windows: [{id: 'storm'}], effective_floor_soc: 0, released: true}};
-  assert.equal(reserveWindowLine(status(inv(0.1), inv(0.05), released), 'en'), 'Planning floor released while off grid');
-  assert.equal(reserveWindowLine(status(inv(0.1), inv(0.05), released), 'sv'), 'Planens min-SoC är släppt i ödrift');
-  const later = {reserve_windows: {windows: [{id: 'a'}, {id: 'b'}], effective_floor_soc: 0}};
-  assert.equal(reserveWindowLine({reserve_windows: later.reserve_windows}, 'sv'), '2 reservfönster');
-  assert.equal(reserveWindowLine({}, 'en'), '');
+test('off grid the whole band is released', () => {
+  const released = {soc_bands: {bands: [{id: 'storm'}], effective_floor_soc: 0, effective_ceiling_soc: null, released: true}};
+  assert.equal(socBandLine(released, 'en'), 'SoC band released while off grid');
+  assert.equal(socBandLine(released, 'sv'), 'SoC-banden är släppt i ödrift');
+  assert.equal(socBandLine({}, 'en'), '');
 });
 
 test('the banner does not change for a status without floors', () => {

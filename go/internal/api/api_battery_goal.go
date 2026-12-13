@@ -105,7 +105,7 @@ func (s *Server) handleSetBatteryGoal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.ApplyBatteryGoal(&g); err != nil {
-		writeJSON(w, 500, map[string]string{"error": err.Error()})
+		writeBandError(w, err)
 		return
 	}
 
@@ -120,7 +120,7 @@ func (s *Server) handleClearBatteryGoal(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if err := s.ApplyBatteryGoal(nil); err != nil {
-		writeJSON(w, 500, map[string]string{"error": err.Error()})
+		writeBandError(w, err)
 		return
 	}
 
@@ -136,15 +136,32 @@ func (s *Server) ApplyBatteryGoal(g *mpc.BatteryGoal) error {
 	if s.deps.MPC == nil {
 		return errors.New("planner not available")
 	}
+	now := time.Now()
 	if g != nil {
-		if err := g.Validate(time.Now()); err != nil {
+		if err := g.Validate(now); err != nil {
 			return err
 		}
+	}
+	bands := s.deps.MPC.SocBands(now)
+	next := make([]mpc.SocBand, 0, len(bands)+1)
+	for _, b := range bands {
+		if b.ID != mpc.SocBandGoalID {
+			next = append(next, b)
+		}
+	}
+	if g != nil {
+		next = append(next, mpc.SocBand{ID: mpc.SocBandGoalID, MinSoC: g.SoC, FromMs: g.ByMs})
+	}
+	if err := mpc.BandsConflict(next); err != nil {
+		return err
+	}
+	if err := s.saveSocBands(next); err != nil {
+		return err
 	}
 	if err := s.saveBatteryGoal(g); err != nil {
 		return err
 	}
-	s.deps.MPC.SetBatteryGoal(g)
+	s.deps.MPC.SetSocBands(next)
 	s.deps.MPC.RequestReplan("battery_goal_changed")
 	return nil
 }

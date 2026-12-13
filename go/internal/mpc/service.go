@@ -291,10 +291,11 @@ type Service struct {
 	reserveCostBusy   bool
 	// batteryGoal is the active battery goal (battery_goal.go); nil is none.
 	batteryGoal *BatteryGoal
-	// reserveWindows are the owner's timed floors (reserve_window.go).
-	reserveWindows []ReserveWindow
+	// socBands are the owner's SoC bands (soc_band.go). The battery goal is
+	// the band with id goal.
+	socBands []SocBand
 	// siteOffGrid is set by the control loop while FTW is not actuating.
-	// A reserve window's floor is released then: the inverter uses the battery.
+	// A band's minimum and maximum are both released then.
 	siteOffGrid bool
 
 	shadowBusy        bool
@@ -1032,14 +1033,24 @@ func (s *Service) BackupReserve() BackupReserve {
 }
 
 // SetBatteryGoal sets the battery goal, replacing any other; nil clears it.
+// The goal is the band with id goal: a minimum-only point at ByMs.
 func (s *Service) SetBatteryGoal(g *BatteryGoal) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := make([]SocBand, 0, len(s.socBands)+1)
+	for _, b := range s.socBands {
+		if b.ID != SocBandGoalID {
+			next = append(next, b)
+		}
+	}
 	if g != nil {
 		copied := *g
-		g = &copied
+		s.batteryGoal = &copied
+		next = append(next, SocBand{ID: SocBandGoalID, MinSoC: g.SoC, FromMs: g.ByMs})
+	} else {
+		s.batteryGoal = nil
 	}
-	s.batteryGoal = g
-	s.mu.Unlock()
+	s.socBands = next
 }
 
 // BatteryGoal is the active battery goal, or nil. A goal whose time has
@@ -1054,30 +1065,37 @@ func (s *Service) BatteryGoal(now time.Time) *BatteryGoal {
 	return &g
 }
 
-// SetReserveWindows replaces the reserve windows. The caller has already
-// dropped any that cannot be planned.
-func (s *Service) SetReserveWindows(list []ReserveWindow) {
+// SetSocBands replaces the SoC bands and keeps the battery-goal pointer
+// aligned with the goal band, when that band is still a minimum-only point.
+func (s *Service) SetSocBands(list []SocBand) {
 	s.mu.Lock()
-	s.reserveWindows = append([]ReserveWindow(nil), list...)
+	s.socBands = append([]SocBand(nil), list...)
+	s.batteryGoal = nil
+	for _, b := range s.socBands {
+		if b.ID == SocBandGoalID && b.Point() && b.HasMin() && !b.HasMax() {
+			g := BatteryGoal{SoC: b.MinSoC, ByMs: b.FromMs}
+			s.batteryGoal = &g
+		}
+	}
 	s.mu.Unlock()
 }
 
-// ReserveWindows is the windows that have not ended, copied so a caller
-// cannot change the service's list.
-func (s *Service) ReserveWindows(now time.Time) []ReserveWindow {
+// SocBands is the bands that have not ended, copied so a caller cannot
+// change the service's list.
+func (s *Service) SocBands(now time.Time) []SocBand {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	out := make([]ReserveWindow, 0, len(s.reserveWindows))
-	for _, w := range s.reserveWindows {
-		if w.Live(now) && w.Validate(now) == nil {
-			out = append(out, w)
+	out := make([]SocBand, 0, len(s.socBands))
+	for _, b := range s.socBands {
+		if b.Live(now) && b.Validate(now) == nil {
+			out = append(out, b)
 		}
 	}
 	return out
 }
 
 // SetSiteOffGrid records whether the control loop is holding actuation.
-// While it is, ReserveWindowFloorSoC is zero: the reserve is released.
+// While it is, a band's floor and ceiling are both zero.
 func (s *Service) SetSiteOffGrid(off bool) {
 	s.mu.Lock()
 	s.siteOffGrid = off
@@ -1091,26 +1109,51 @@ func (s *Service) SiteOffGrid() bool {
 	return s.siteOffGrid
 }
 
-// ReserveWindowFloorSoC is the fleet SoC the highest hold covers now, for
-// dispatch, capped at the operating top. Zero when none holds or the site
-// is off the grid. A point goal does not hold a floor.
-func (s *Service) ReserveWindowFloorSoC(now time.Time) float64 {
+// SocBandFloorSoC is the fleet SoC the highest hold's minimum covers now,
+// for dispatch, capped at the operating top. Zero when none holds or the
+// site is off the grid. A point does not hold a floor.
+func (s *Service) SocBandFloorSoC(now time.Time) float64 {
 	s.mu.RLock()
 	off := s.siteOffGrid
-	list := append([]ReserveWindow(nil), s.reserveWindows...)
+	list := append([]SocBand(nil), s.socBands...)
 	socMax := s.Defaults.SoCMax
 	s.mu.RUnlock()
 	if off {
 		return 0
 	}
 	floor := 0.0
-	for _, w := range list {
-		if !w.Holds(now) || w.Validate(now) != nil {
+	for _, b := range list {
+		if !b.Holds(now) || !b.HasMin() || b.Validate(now) != nil {
 			continue
 		}
-		floor = max(floor, plannedWindowSoC(w.SoC, socMax))
+		floor = max(floor, plannedBandSoC(b.MinSoC, socMax))
 	}
 	return floor
+}
+
+// SocBandCeilingSoC is the fleet SoC the lowest hold's maximum covers now,
+// capped at the operating top. Zero when no hold sets a maximum or the
+// site is off the grid: the ceiling is released with the floor.
+func (s *Service) SocBandCeilingSoC(now time.Time) float64 {
+	s.mu.RLock()
+	off := s.siteOffGrid
+	list := append([]SocBand(nil), s.socBands...)
+	socMax := s.Defaults.SoCMax
+	s.mu.RUnlock()
+	if off {
+		return 0
+	}
+	ceil := 0.0
+	for _, b := range list {
+		if !b.Holds(now) || !b.HasMax() || b.Validate(now) != nil {
+			continue
+		}
+		c := plannedBandSoC(b.MaxSoC, socMax)
+		if ceil == 0 || c < ceil {
+			ceil = c
+		}
+	}
+	return ceil
 }
 
 // BackupReserveFloorSoC is the fleet SoC the backup reserve holds now, for
@@ -1834,17 +1877,16 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 		}
 	}
 	// Keep both forecast paths aligned before deriving any per-slot limits.
-	// Off the grid a window is not cut into the timeline: the floor is
-	// released and the plan is the one with no window.
+	// Off the grid a band is not cut into the timeline: minimum and
+	// maximum are both released.
 	siteOffGrid := s.SiteOffGrid()
-	var reserveWindows []ReserveWindow
+	var socBands []SocBand
 	if !siteOffGrid {
-		reserveWindows = s.ReserveWindows(now)
+		socBands = s.SocBands(now)
 	}
-	goal := s.BatteryGoal(now)
 	nowMs := now.UnixMilli()
-	slots = splitForBatteryNeeds(slots, goal, reserveWindows, nowMs)
-	legacySlots = splitForBatteryNeeds(legacySlots, goal, reserveWindows, nowMs)
+	slots = splitForSocBands(slots, socBands, nowMs)
+	legacySlots = splitForSocBands(legacySlots, socBands, nowMs)
 	forecastInputs = append([]Slot(nil), slots...)
 	liveLoadW, liveLoadOK := s.liveHouseLoadW()
 	liveLoadOK = liveLoadOK && finite(liveLoadW) && liveLoadW >= 0
@@ -2017,21 +2059,17 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 		reservePlan = applyBackupReserve([][]Slot{slots, fallbackSlots, baseForecastSlots},
 			fallbackSlots, p, reserve, baseLoad, shortSince)
 	}
-	// The battery goal is the target of the slot it is due in.
-	var goalPlan *GoalPlan
-	if goal != nil && goal.ByMs > executionNow.UnixMilli() && p.CapacityWh > 0 {
-		goalPlan = applyBatteryGoal([][]Slot{slots, fallbackSlots, baseForecastSlots}, slots, p, *goal)
-	}
-	// Reserve windows share that target, and a hold also raises the floor.
-	// Off the grid they are listed and not applied.
-	var windowPlans []WindowPlan
+	// SoC bands, including the battery goal, are the only per-slot bounds
+	// besides the backup reserve. Off the grid they are listed and not
+	// applied: minimum and maximum are both released.
+	var bandPlans []BandPlan
 	if p.CapacityWh > 0 {
 		if siteOffGrid {
-			if live := s.ReserveWindows(executionNow); len(live) > 0 {
-				windowPlans = releasedWindowPlans(live, p)
+			if live := s.SocBands(executionNow); len(live) > 0 {
+				bandPlans = releasedBandPlans(live, p)
 			}
-		} else if len(reserveWindows) > 0 {
-			windowPlans = applyReserveWindows([][]Slot{slots, fallbackSlots, baseForecastSlots}, slots, p, reserveWindows)
+		} else if len(socBands) > 0 {
+			bandPlans = applySocBands([][]Slot{slots, fallbackSlots, baseForecastSlots}, slots, p, socBands)
 		}
 	}
 
@@ -2493,19 +2531,18 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 		}
 		plan.Reserve = &published
 	}
-	if goalPlan != nil {
-		published := *goalPlan
-		published.ShortWh = goalShortWh(slots, plan, published, p)
-		plan.Goal = &published
-	}
-	if len(windowPlans) > 0 {
-		published := append([]WindowPlan(nil), windowPlans...)
+	if len(bandPlans) > 0 {
+		published := append([]BandPlan(nil), bandPlans...)
 		for i := range published {
 			if !published[i].Released {
-				published[i].ShortWh = windowShortWh(slots, plan, published[i], p)
+				published[i].ShortWh = bandShortWh(slots, plan, published[i], p)
+				published[i].SpillWh = bandSpillWh(slots, plan, published[i])
+			}
+			if goal := goalPlanFromBand(published[i]); goal != nil {
+				plan.Goal = goal
 			}
 		}
-		plan.Windows = published
+		plan.Bands = published
 	}
 	cautionChanged := plan.CautionOff != (s.last != nil && s.last.CautionOff)
 	s.last = &plan

@@ -43,7 +43,7 @@ const (
 	OpSetMode                 = "site.mode.set"
 	OpBatteryGoalSet          = "battery.goal.set"
 	OpBatteryReserveSet       = "battery.reserve.set"
-	OpBatteryReserveWindowSet = "battery.reserve_window.set"
+	OpBatterySocBandSet = "battery.soc_band.set"
 	// OpBatteryHold charges, discharges or pauses the batteries for at most
 	// 30 minutes, or ends that with `clear`. The hold the HTTP route
 	// installs.

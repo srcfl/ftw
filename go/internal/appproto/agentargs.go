@@ -114,7 +114,7 @@ func (h *Handler) agentArg(op string, a protocol.AgentArg, value any, caps proto
 		return nil, badArg(op, a.Name, value)
 	case "text":
 		s, ok := value.(string)
-		if !ok || !mpc.ValidReserveWindowID(s) {
+		if !ok || !mpc.ValidSocBandID(s) {
 			return nil, badArg(op, a.Name, value)
 		}
 		return s, nil
@@ -152,7 +152,7 @@ func (h *Handler) opArgs(op string, args map[string]any) *ErrorBody {
 	case OpSetMode:
 		_, bad := modeArg(op, args)
 		return bad
-	case OpBatteryGoalSet, OpBatteryReserveSet, OpBatteryReserveWindowSet:
+	case OpBatteryGoalSet, OpBatteryReserveSet, OpBatterySocBandSet:
 		_, bad := h.batteryPlanArgs(op, args)
 		return bad
 	case OpPlannerPrefsSet:

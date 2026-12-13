@@ -622,59 +622,77 @@ It makes no claim about delivered energy.
 | --- | --- |
 | `battery.goal.set` | `{"soc":0.8,"by_ms":…}` with an absolute Unix time in milliseconds up to seven days ahead, or `{"cancel":true}` |
 | `battery.reserve.set` | `{"kind":"percent","value":30}`, `{"kind":"hours","value":4}` or `{"kind":"off"}` |
-| `battery.reserve_window.set` | `{"soc":0.95,"from_ms":…,"until_ms":…}` holds that level from `from_ms` until `until_ms`. Omit `until_ms` for a point goal at `from_ms`. Omit `from_ms` to start a hold now. `{"id":"…","clear":true}` removes one window. `{"clear_all":true}` removes every window. |
+| `battery.soc_band.set` | `{"min_soc":0.5,"max_soc":0.6,"from_ms":…,"until_ms":…}` keeps the batteries inside that band. Omit `max_soc` for a floor, omit `min_soc` for a ceiling, set them equal for a target. Omit `until_ms` for a point at `from_ms`. Omit `from_ms` to start a hold now. `{"id":"…","clear":true}` removes one. `{"clear_all":true}` removes every band. |
 
 The target is a fraction above zero through one. The planner uses whole
 minutes and rounds a deadline down. The reserve accepts positive values
 through 100 percent or 48 hours. Read back the goal at `/api/battery/goal`
 and the reserve at `/api/backup_reserve`. A plan may follow the setting later.
 
-### Reserve windows
+### SoC bands
 
-A reserve window is a minimum state of charge over a stretch of time, or
-by one moment. Home Assistant and an agent set it; Core plans and dispatches
-it. Core does not write an inverter's minimum-charge or backup register.
+An SoC band is the charge the batteries should stay inside. A minimum
+alone is a floor: the planner is free between that and the top. A maximum
+alone is a ceiling. Both is a band, and a target is the band pinched shut
+(`min` equal to `max`). Home Assistant and an agent set it. Core plans and
+dispatches it, and does not write an inverter register.
 
-`POST /api/battery/reserve-windows` adds a window, or replaces the one with
-the same `id`. Send one of `soc` (0–1) or `soc_pct` (0–100). `from_ms`
-defaults to now. Without `until_ms` the window is a point goal at `from_ms`,
-the same shape as `POST /api/battery/goal`, which is unchanged and still
-holds the single goal. `from_ms` must be before `until_ms`. Either instant
-is at most 14 days ahead. A window beyond the price horizon is stored and
-applied once it comes inside the plan. A level above the battery's top is
-planned at the top; the request is kept and the plan reports `planned_soc`.
-A window the batteries cannot reach keeps its target and reports `short_wh`.
+`POST /api/battery/soc-bands` adds a band, or replaces the one with the
+same `id`. Send at least one side, as `min_soc` / `max_soc` (0–1) or
+`min_soc_pct` / `max_soc_pct` (0–100). `from_ms` defaults to now. Without
+`until_ms` the band is a point at `from_ms`: a minimum point is at least
+that full then, and maybe fuller, and is not held afterwards; a maximum
+point is at most that full then, and is not held afterwards. `from_ms`
+must be before `until_ms`. Either instant is at most 14 days ahead. A
+band beyond the price horizon is stored and applied once it comes inside
+the plan. A level above the battery's top is planned at the top. A band
+the batteries cannot reach keeps its levels and reports `short_wh`.
+
+Overlapping bands whose combined minimum would sit above the combined
+maximum are refused with 409 and `reason: band_conflict`. Nothing is stored.
 
 The floor of a slot is the highest of the operating minimum, the backup
-reserve and every hold that covers the slot. The battery is charged at the
-cheapest slots that still arrive by the window's start, and is not
-discharged below the floor during the hold. A point goal ends when it is
-due and is not held afterwards.
+reserve and every covering minimum. The ceiling is the lowest of the
+operating top and every covering maximum. The battery is charged in the
+cheapest slots that still arrive inside the band at the start, and is not
+discharged below the floor or charged above the ceiling during a hold.
+Surplus the ceiling will not store is exported when the mode allows it,
+and past the export limit it is the existing PV spill. The band reports
+`spill_wh`. The ceiling is not relaxed to absorb that surplus.
 
-`GET /api/battery/reserve-windows` lists the windows that have not ended,
-`effective_floor_soc` now, and what the latest plan does for them.
-`DELETE /api/battery/reserve-windows/{id}` removes one.
-`DELETE /api/battery/reserve-windows` removes every window. Windows are
-stored until they end, including across a restart.
+`POST /api/battery/goal` is the band with id `goal`: a minimum-only point
+at `by_ms`. `GET` and `DELETE` on that route read and remove that one band.
+`GET /api/battery/soc-bands` lists every band, `effective_floor_soc` and
+`effective_ceiling_soc` (null when no maximum holds). `DELETE` on one id
+or on the list removes them. Bands are stored until they end.
 
-`/api/status` carries the same list as `reserve_windows`, with
-`effective_floor_soc`. While the site is off the grid that floor is
-`released`: FTW sends nothing, and the inverter uses the battery. The
-windows stay and apply again when the site is back on the grid.
+`/api/status` carries the same block as `soc_bands`. While the site is off
+the grid the band is `released`: FTW applies no floor and no ceiling, and
+sends nothing. The bands stay and apply again on the next on-grid plan.
 
 ```bash
 # 21–28 December 2026 UTC, at least 40 %.
-curl -s -X POST "$FTW/api/battery/reserve-windows" \
+curl -s -X POST "$FTW/api/battery/soc-bands" \
   -H 'content-type: application/json' \
-  -d '{"soc_pct":40,"from_ms":1797811200000,"until_ms":1798416000000}'
+  -d '{"min_soc_pct":40,"from_ms":1797811200000,"until_ms":1798416000000}'
 
-# 14 December 2026 13:00 UTC, at least 95 %. A point goal.
-curl -s -X POST "$FTW/api/battery/reserve-windows" \
+# 14 December 2026 13:00 UTC, at least 95 %. A point.
+curl -s -X POST "$FTW/api/battery/soc-bands" \
   -H 'content-type: application/json' \
-  -d '{"soc_pct":95,"from_ms":1797253200000}'
+  -d '{"min_soc_pct":95,"from_ms":1797253200000}'
 
-# 14 December 2026 13:00–18:00 UTC, at least 95 %. Reach it by 13:00 and hold it.
-curl -s -X POST "$FTW/api/battery/reserve-windows" \
+# 14 December 2026 13:00–18:00 UTC, at least 95 %.
+curl -s -X POST "$FTW/api/battery/soc-bands" \
   -H 'content-type: application/json' \
-  -d '{"soc_pct":95,"from_ms":1797253200000,"until_ms":1797271200000}'
+  -d '{"min_soc_pct":95,"from_ms":1797253200000,"until_ms":1797271200000}'
+
+# 21–28 December 2026 UTC, stay inside 50–60 % (a battery upgrade).
+curl -s -X POST "$FTW/api/battery/soc-bands" \
+  -H 'content-type: application/json' \
+  -d '{"min_soc_pct":50,"max_soc_pct":60,"from_ms":1797811200000,"until_ms":1798416000000}'
+
+# Sit at 60 % for that week. A target is a band pinched shut.
+curl -s -X POST "$FTW/api/battery/soc-bands" \
+  -H 'content-type: application/json' \
+  -d '{"min_soc_pct":60,"max_soc_pct":60,"from_ms":1797811200000,"until_ms":1798416000000}'
 ```

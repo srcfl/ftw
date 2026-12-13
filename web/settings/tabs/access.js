@@ -53,7 +53,7 @@
     "car.soc.set": "Set a car's charge level",
     "battery.goal.set": "Change the battery charge goal",
     "battery.reserve.set": "Change the backup reserve",
-    "battery.reserve_window.set": "Set a minimum charge for a time",
+    "battery.soc_band.set": "Set a charge band for a time",
     "site.limits.set": "Change the power limits",
     "driver.control": "Adjust a heat pump or other device",
     "battery.selftest.start": "Test a battery for about three minutes",

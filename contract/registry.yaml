@@ -234,7 +234,7 @@ ops:
   - { name: site.time_zone.propose, scope: ftw.setup.write, desc: Offer the phone's time zone to a box that keeps none }
   - { name: battery.goal.set, scope: ftw.dispatch.write, agent: ftw.goals.request, desc: Set or clear a timed battery charge goal }
   - { name: battery.reserve.set, scope: ftw.dispatch.write, agent: ftw.goals.request, desc: Set or turn off the backup reserve }
-  - { name: battery.reserve_window.set, scope: ftw.dispatch.write, agent: ftw.goals.request, desc: Set or clear a battery reserve window }
+  - { name: battery.soc_band.set, scope: ftw.dispatch.write, agent: ftw.goals.request, desc: Set or clear a battery state-of-charge band }
   - { name: battery.hold, scope: ftw.dispatch.write, agent: ftw.dispatch.hold, desc: Hold the battery at a fixed setpoint }
   - { name: battery.selftest.start, scope: ftw.dispatch.write, agent: ftw.goals.request, desc: Test one battery's response for about three minutes }
   - { name: pv.hold, scope: ftw.dispatch.write, agent: ftw.dispatch.hold, desc: Limit solar power for a time }
@@ -454,17 +454,18 @@ agent_args:
     - { name: soc, kind: ratio, min: 0, max: 1, label: Charge level to reach }
     - { name: by_ms, kind: number, min: 1, label: Deadline in Unix milliseconds }
     - { name: cancel, kind: bool, label: Clear the goal }
-  # A window holds a minimum charge from from_ms until until_ms. Without
-  # until_ms it is a point goal at from_ms, the same shape as battery.goal.set.
-  # Omit from_ms to start a hold now. clear removes the named window;
-  # clear_all removes every window.
-  battery.reserve_window.set:
-    - { name: soc, kind: ratio, min: 0, max: 1, label: Charge level to keep }
+  # A band is a minimum, a maximum, or both, from from_ms until until_ms.
+  # Without until_ms it is a point at from_ms. min equal to max is a target.
+  # Omit from_ms to start a hold now. At least one of min_soc and max_soc.
+  # clear removes the named band; clear_all removes every band.
+  battery.soc_band.set:
+    - { name: min_soc, kind: ratio, min: 0, max: 1, label: Minimum charge }
+    - { name: max_soc, kind: ratio, min: 0, max: 1, label: Maximum charge }
     - { name: from_ms, kind: number, min: 1, label: From }
     - { name: until_ms, kind: number, min: 1, label: Until }
-    - { name: id, kind: text, label: Window }
-    - { name: clear, kind: bool, label: Remove this window }
-    - { name: clear_all, kind: bool, label: Remove every window }
+    - { name: id, kind: text, label: Band }
+    - { name: clear, kind: bool, label: Remove this band }
+    - { name: clear_all, kind: bool, label: Remove every band }
   # A hold always ends: hold_s is needed unless clear. Without id the hold
   # covers every battery the box steers, or every inverter it can limit.
   battery.hold:

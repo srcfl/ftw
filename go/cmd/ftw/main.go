@@ -3279,9 +3279,10 @@ func main() {
 					slog.Info("on-grid: FTW may actuate again", "grid", gs.State)
 				}
 			}
-			// A reserve window's floor is released while actuation is held,
-			// and the next plan on either side of that edge is made without
-			// or with the window. FTW still sends nothing off the grid.
+			// A band's minimum and maximum are both released while actuation
+			// is held, and the next plan on either side of that edge is
+			// made without or with the band. FTW still sends nothing off
+			// the grid.
 			if mpcSvc != nil {
 				mpcSvc.SetSiteOffGrid(held)
 				if gridHoldChanged {
@@ -3549,7 +3550,8 @@ func main() {
 				ctrl.BatteryBoostReserveSoC = boostReserveSoC
 				if mpcSvc != nil {
 					ctrl.BackupReserveSoC = mpcSvc.BackupReserveFloorSoC()
-					ctrl.ReserveWindowSoC = mpcSvc.ReserveWindowFloorSoC(tickNow)
+					ctrl.SocBandFloorSoC = mpcSvc.SocBandFloorSoC(tickNow)
+					ctrl.SocBandCeilingSoC = mpcSvc.SocBandCeilingSoC(tickNow)
 				}
 				ctrl.BatteryBoostActive = boostActive
 				ctrl.SetEVCommanded(lpStatesSnapshot)
@@ -4356,8 +4358,7 @@ func buildMPC(cfg *config.Config, st *state.Store, tel *telemetry.Store, capacit
 	// plan after a restart.
 	if st != nil {
 		svc.SetBackupReserve(api.LoadBackupReserve(st.LoadConfig))
-		svc.SetBatteryGoal(api.LoadBatteryGoal(st.LoadConfig, time.Now()))
-		svc.SetReserveWindows(api.LoadReserveWindows(st.LoadConfig, time.Now()))
+		svc.SetSocBands(api.LoadSocBands(st.LoadConfig, time.Now()))
 	}
 	// Release defaults select the beta worker. An explicit engine wins;
 	// Core DP remains available as an explicit choice and as fallback.
