@@ -28,8 +28,8 @@ down.
   newer, a mini PC, an old laptop.
 - **You need** supported equipment on your home network and a computer that
   stays on. Look for yours in the [device catalog](https://srcfl.github.io/device-drivers/).
-- **The app:** [FTW Energy for iPhone](https://apps.apple.com/app/ftw-energy/id6822024949)
-  shows your home once FTW runs there. Android is coming.
+- **The app:** FTW Energy for [iPhone](https://apps.apple.com/app/ftw-energy/id6822024949) and
+  [Android](https://play.google.com/store/apps/details?id=energy.ftw.app) shows your home once FTW runs there.
 
 Have you run FTW before? [Start here](docs/before.md) instead.
 
@@ -61,8 +61,9 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Community help is best effort;
 
 Join the [FTW Discord](https://discord.gg/UK2ygPBu8N) for questions and community discussions.
 
-The FTW Energy app for iPhone and Apple Watch is free in the
-[App Store](https://apps.apple.com/app/ftw-energy/id6822024949). To test new
+The FTW Energy app is free for iPhone and Apple Watch in the
+[App Store](https://apps.apple.com/app/ftw-energy/id6822024949) and for Android on
+[Google Play](https://play.google.com/store/apps/details?id=energy.ftw.app). To test new
 app versions first, ask in Discord to join the beta.
 
 See [project statistics](https://stats.ftw.energy/) for public development

@@ -27,7 +27,7 @@ client disconnect. FTW Cloud cannot read session contents.
 
 ## Pairing by short code
 
-A phone pairs before it has a session. [Pair with one iPhone](pairing.md)
+A phone pairs before it has a session. [Pair a phone](pairing.md)
 has the owner's steps.
 
 The short-code exchange runs directly against the box's local, protected

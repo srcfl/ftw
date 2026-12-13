@@ -1,9 +1,10 @@
-# Pair with one iPhone
+# Pair a phone
 
-Install FTW Energy from the
-[App Store](https://apps.apple.com/app/ftw-energy/id6822024949) first.
+Install FTW Energy first: from the
+[App Store](https://apps.apple.com/app/ftw-energy/id6822024949) on an iPhone, or
+from [Google Play](https://play.google.com/store/apps/details?id=energy.ftw.app) on Android.
 
-On the home Wi-Fi, open the box's dashboard in Safari and choose
+On the home Wi-Fi, open the box's dashboard in the phone's browser and choose
 **Settings → FTW app**.
 
 The app reaches the box through FTW Cloud, which keeps a readable copy of
@@ -17,8 +18,8 @@ Cloud off is how you stop it.
 Choose one way to connect:
 
 - **Show pairing code → Open in FTW on this phone.** The app shows which
-  box the link names before you connect it. If Safari keeps the link in the
-  browser, copy the pairing link and paste it under **Enter pairing code**
+  box the link names before you connect it. If the browser keeps the link,
+  copy the pairing link and paste it under **Enter pairing code**
   in FTW.
 - **Use a pairing code.** In FTW, choose **Enter pairing code**. Enter the
   eight characters and the box address shown beside them. **Copy pairing

@@ -112,8 +112,9 @@ enheter och appen fortsätter att hitta den.
 
 ## Sedan
 
-- **Telefon:** hämta [FTW Energy för iPhone](https://apps.apple.com/app/ftw-energy/id6822024949)
-  och [parkoppla den med din box](../pairing.md). Android kommer. Med
+- **Telefon:** hämta FTW Energy för [iPhone](https://apps.apple.com/app/ftw-energy/id6822024949) eller
+  [Android](https://play.google.com/store/apps/details?id=energy.ftw.app) och
+  [parkoppla den med din box](../pairing.md). Med
   [webappen](https://app.ftw.energy) går det i vilken webbläsare som helst.
 - **AI-assistent:** [koppla Claude, ChatGPT eller en annan assistent](https://ftw.energy/#ai).
 - **Home Assistant-entiteter:** FTW publicerar sina värden över
