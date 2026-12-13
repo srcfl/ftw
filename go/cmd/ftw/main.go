@@ -713,6 +713,9 @@ func main() {
 			ctrl.PeakImportCeilingW = f
 		}
 	}
+	if v, ok := st.LoadConfig("peak_limit_w"); ok {
+		restorePeakLimit(ctrl, v)
+	}
 	seedImportHour(st, ctrl, time.Now())
 
 	// ---- Driver catalog (pure text scan, no Lua VM) ----
@@ -2229,7 +2232,7 @@ func main() {
 		lpController.SetBatteryBoostSafety(func(id string, lease loadpoint.BatteryBoostLease) loadpoint.BatteryBoostStopReason {
 			ctrlMu.Lock()
 			mode := ctrl.Mode
-			_, batteryHeld := ctrl.GetBatteryManualHold(time.Now())
+			batteryHeld := holdBlocksBoost(ctrl, lease, time.Now())
 			siteMeter := ctrl.SiteMeterDriver
 			ctrlMu.Unlock()
 			if mode == control.ModeIdle || mode == control.ModeCharge {
@@ -4680,6 +4683,14 @@ func haCallbacks(ctrl *control.State, ctrlMu *sync.Mutex, st *state.Store, mpcSv
 		SetPeakLimit: func(w float64) error {
 			ctrlMu.Lock()
 			defer ctrlMu.Unlock()
+			if err := ctrl.CheckPeakLimit(w); err != nil {
+				return err
+			}
+			// Save before applying, so the box never runs a limit that a
+			// restart would undo.
+			if err := st.SaveConfig("peak_limit_w", strconv.FormatFloat(w, 'f', 1, 64)); err != nil {
+				return err
+			}
 			return ctrl.SetPeakLimit(w)
 		},
 		SetEVCharging: func(w float64, active bool) error {

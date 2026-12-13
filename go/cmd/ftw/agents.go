@@ -12,7 +12,6 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -405,17 +404,12 @@ func (v agentViews) Cars(key []byte) (cloudwire.Cars, bool) {
 	return cloudlink.ProjectCars(key, v.cars.Cars()), true
 }
 
-// endAgentHolds releases every hold an agent set, by its subject.
-func endAgentHolds(lp appproto.Loadpoints) func(subject string) {
+// endAgentHolds ends every hold and battery boost an agent set, by its
+// subject.
+func endAgentHolds(lp appproto.Loadpoints, sc appproto.SiteControls) func(subject string) {
 	return func(subject string) {
-		if lp == nil {
-			return
-		}
-		now := time.Now()
-		for _, r := range lp.Readings() {
-			if lp.ClearHoldIfOwn(r.ID, subject, now) {
-				slog.Info("released an agent's hold", "loadpoint", r.ID, "agent", subject)
-			}
+		for _, op := range appproto.EndAgentHolds(lp, sc, subject, time.Now()) {
+			slog.Info("ended an agent's hold", "op", op, "agent", subject)
 		}
 	}
 }
@@ -427,18 +421,13 @@ func (b boxPageAgents) Agents() []protocol.AgentRow { return b.p.access.Agents()
 
 func (b boxPageAgents) ApprovalKeys() []protocol.ApprovalKeyInfo { return b.p.access.ApprovalKeys() }
 
-func (b boxPageAgents) Requests() []api.AgentRequest {
+func (b boxPageAgents) Requests() []protocol.Request {
 	h, err := b.p.boxPage("box")
 	if err != nil {
 		return nil
 	}
 	defer h.Close()
-	reqs := h.Requests()
-	out := make([]api.AgentRequest, 0, len(reqs))
-	for _, r := range reqs {
-		out = append(out, api.AgentRequest{Request: r, Names: h.ArgNames(r)})
-	}
-	return out
+	return h.Requests()
 }
 
 func (b boxPageAgents) Home() string {
@@ -540,10 +529,16 @@ func (b boxPageAgents) AddAgent(by string, m protocol.AgentAdd) (protocol.AgentR
 }
 
 func (b boxPageAgents) WidenAgent(by string, m protocol.AgentWiden) (protocol.AgentRow, error) {
+	var before protocol.AgentRow
+	for _, r := range b.Agents() {
+		if r.ID == m.ID {
+			before = r
+		}
+	}
 	row, err := b.p.access.Enroll.WidenAgent(appenroll.AtTheBoxPage, m)
 	b.record(by, protocol.MsgAgentWiden, m.ID, err)
 	if err == nil {
-		if !slices.Contains(row.Ops, protocol.OpLoadpointHold) || !slices.Contains(row.Scopes, protocol.ScopeDispatchHold) {
+		if appproto.Narrowed(before, row) {
 			b.p.access.EndHolds(row.ID)
 		}
 		b.p.push(protocol.PushAgentAdded, row.Principal.Client)

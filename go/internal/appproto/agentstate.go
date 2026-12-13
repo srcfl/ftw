@@ -329,19 +329,20 @@ func (s *AgentState) FlushAudit(log AuditLog, nowMs int64) {
 	}
 }
 
-// holdGapMs is the least time between two holds an agent sets on one
-// charger, so an agent cannot flap a charger between nothing and full power.
+// holdGapMs is the least time between two holds an agent sets with one op on
+// one charger, or on the batteries or the solar, so an agent cannot flap
+// them between nothing and full power.
 const holdGapMs = 30_000
 
-// allowHold records an agent's hold on a charger, or says how long until
-// the next may come. now is box uptime.
-func (s *AgentState) allowHold(agent, charger string, nowMs int64) (bool, int64) {
+// allowHold records an agent's hold on target, which is the op and what it
+// holds, or says how long until the next may come. now is box uptime.
+func (s *AgentState) allowHold(agent, target string, nowMs int64) (bool, int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.holds == nil {
 		s.holds = map[string]int64{}
 	}
-	key := agent + "\x00" + charger
+	key := agent + "\x00" + target
 	if last, ok := s.holds[key]; ok && nowMs-last < holdGapMs {
 		return false, holdGapMs - (nowMs - last)
 	}

@@ -57,6 +57,10 @@ type Config struct {
 	Cars Cars
 
 	BatteryPlans BatteryPlans
+	// SiteControls are the batteries, the solar, the site's limits and the
+	// controls drivers declare, or nil on a box without them. Their ops then
+	// answer E_UNAVAILABLE.
+	SiteControls SiteControls
 	// PlannerPrefs applies the Plan card's safety factor and battery-export
 	// permission, or nil before the API server is bound. planner.prefs.set
 	// then answers E_UNAVAILABLE, the same 503 a passthrough meets in that
@@ -1127,6 +1131,12 @@ func (h *Handler) runCmd(ctx context.Context, cmd Cmd, by string) error {
 		return h.setMode(ctx, cmd, uptimeMs)
 	case OpBatteryGoalSet, OpBatteryReserveSet:
 		return h.setBatteryPlan(cmd, uptimeMs)
+	case OpBatteryHold:
+		return h.batteryHold(cmd, uptimeMs)
+	case OpPVHold:
+		return h.pvHold(cmd, uptimeMs)
+	case OpSiteLimitsSet, OpDriverControl, OpBatterySelfTestStart:
+		return h.runControl(cmd, uptimeMs)
 	case OpPlannerPrefsSet:
 		return h.setPlannerPrefs(cmd, uptimeMs)
 	case OpSiteTimeZonePropose:

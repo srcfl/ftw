@@ -42,6 +42,9 @@
 
   var OP_WORDS = {
     "loadpoint.hold": "Charge the car now",
+    "loadpoint.boost": "Let the battery help charge the car",
+    "battery.hold": "Charge, discharge or pause the battery",
+    "pv.hold": "Limit the solar",
     "site.mode.set": "Change the operating mode",
     "planner.prefs.set": "Change how the plan works",
     "loadpoint.soc.set": "Correct the car's charge level",
@@ -50,6 +53,9 @@
     "car.soc.set": "Set a car's charge level",
     "battery.goal.set": "Change the battery charge goal",
     "battery.reserve.set": "Change the backup reserve",
+    "site.limits.set": "Change the power limits",
+    "driver.control": "Adjust a heat pump or other device",
+    "battery.selftest.start": "Test a battery for about three minutes",
   };
 
   var DAY_S = 24 * 3600;
@@ -371,6 +377,7 @@
   // gives them, as the box sent them. A charger or car goes by the name the
   // box gave it, and by its id only when the box no longer knows it. One the
   // registry does not name comes last, by its own name.
+  var NAMED_KINDS = ["loadpoint", "car", "source", "control", "control_value"];
   function requestArgs(req, registry) {
     var known = ((registry && registry.agentArgs) || {})[req.op] || [];
     var args = req.args || {};
@@ -378,7 +385,7 @@
     var out = [];
     known.forEach(function (a) {
       if (!Object.prototype.hasOwnProperty.call(args, a.name)) return;
-      var named = (a.kind === "loadpoint" || a.kind === "car") && Object.prototype.hasOwnProperty.call(names, a.name);
+      var named = NAMED_KINDS.indexOf(a.kind) >= 0 && Object.prototype.hasOwnProperty.call(names, a.name);
       var name = named ? cleanText(names[a.name], 80) : "";
       // The registry's label names the unit for the assistant; the page shows a date.
       var label = a.name === "by_ms" ? "Deadline" : a.label || a.name;
@@ -401,8 +408,9 @@
     }
     if (arg.name === "by_ms" && Number.isInteger(v) && v > 0 && v < 1e13) return dateText(v);
     if (arg.kind === "ratio") return Math.round(v * 100) + " %";
-    if (arg.unit === "W") return kw(v) + " kW";
-    if (arg.unit === "s") return Math.round(v / 60) + " min";
+    if (arg.name === "import_ceiling_w" && v === 0) return "off";
+    if (arg.unit === "W") return Math.abs(v) < 1000 ? Math.round(v) + " W" : kwExact(v) + " kW";
+    if (arg.unit === "s") return v >= 7200 ? Math.round(v / 360) / 10 + " h" : Math.round(v / 60) + " min";
     // The box's convention: a time of day is minutes after midnight, in an
     // argument named _min.
     if (/_min$/.test(arg.name || "") && v >= 0 && v < 1440) {

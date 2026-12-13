@@ -532,9 +532,9 @@ func (s *Server) routes() {
 	s.handle("POST /api/battery/goal", Actuate, s.handleSetBatteryGoal, Via(appproto.OpBatteryGoalSet))
 	s.handle("DELETE /api/battery/goal", Actuate, s.handleClearBatteryGoal, Via(appproto.OpBatteryGoalSet))
 	s.handle("GET  /api/modes", Read, s.handleModes)
-	s.handle("POST /api/target", Actuate, s.handleSetTarget)
-	s.handle("POST /api/peak_limit", Actuate, s.handleSetPeakLimit)
-	s.handle("POST /api/peak_import_ceiling", Actuate, s.handleSetPeakImportCeiling)
+	s.handle("POST /api/target", Actuate, s.handleSetTarget, Via(appproto.OpSiteLimitsSet))
+	s.handle("POST /api/peak_limit", Actuate, s.handleSetPeakLimit, Via(appproto.OpSiteLimitsSet))
+	s.handle("POST /api/peak_import_ceiling", Actuate, s.handleSetPeakImportCeiling, Via(appproto.OpSiteLimitsSet))
 	s.handle("POST /api/ev_charging", Actuate, s.handleSetEVCharging)
 	s.handle("POST /api/battery_covers_ev", Configure, s.handleSetBatteryCoversEV)
 	s.handle("GET  /api/drivers", Read, s.handleDrivers)
@@ -555,8 +555,8 @@ func (s *Server) routes() {
 	s.handle("GET  /api/support/dump", Local, s.handleSupportDump)
 	s.handle("GET  /api/ocpp/chargers", Local, s.handleOCPPChargers)
 	s.handle("GET  /api/support/report", Local, s.handleSupportReport)
-	s.handle("POST   /api/drivers/{name}/control", Actuate, s.handleDriverControl)
-	s.handle("DELETE /api/drivers/{name}/control", Actuate, s.handleDriverControlRelease)
+	s.handle("POST   /api/drivers/{name}/control", Actuate, s.handleDriverControl, Via(appproto.OpDriverControl))
+	s.handle("DELETE /api/drivers/{name}/control", Actuate, s.handleDriverControlRelease, Via(appproto.OpDriverControl))
 	s.handle("POST /api/drivers/{name}/restart", Configure, s.handleDriverRestart)
 	s.handle("POST /api/drivers/{name}/disable", Configure, s.handleDriverDisable)
 	s.handle("POST /api/drivers/{name}/enable", Configure, s.handleDriverEnable)
@@ -583,7 +583,7 @@ func (s *Server) routes() {
 	s.handle("PUT  /api/notifications/rules", Configure, s.handleNotificationsRulesPut)
 	s.handle("GET  /api/battery_models", Read, s.handleGetModels)
 	s.handle("POST /api/battery_models/reset", Configure, s.handleResetModel)
-	s.handle("POST /api/self_tune/start", Actuate, s.handleSelfTuneStart)
+	s.handle("POST /api/self_tune/start", Actuate, s.handleSelfTuneStart, Via(appproto.OpBatterySelfTestStart))
 	s.handle("GET  /api/self_tune/status", Read, s.handleSelfTuneStatus)
 	s.handle("POST /api/self_tune/cancel", Actuate, s.handleSelfTuneCancel)
 	s.handle("GET  /api/history", Read, s.handleHistory)
@@ -658,14 +658,14 @@ func (s *Server) routes() {
 	s.handle("POST /api/loadpoints/{id}/manual_hold", Actuate, s.handleLoadpointManualHold, Via(appproto.OpLoadpointHold))
 	s.handle("DELETE /api/loadpoints/{id}/manual_hold", Actuate, s.handleLoadpointManualHoldClear, Via(appproto.OpLoadpointHold))
 	s.handle("GET  /api/loadpoints/{id}/manual_hold", Read, s.handleLoadpointManualHoldGet)
-	s.handle("POST /api/loadpoints/{id}/battery_boost", Actuate, s.handleLoadpointBatteryBoostEnable)
-	s.handle("DELETE /api/loadpoints/{id}/battery_boost", Actuate, s.handleLoadpointBatteryBoostCancel)
+	s.handle("POST /api/loadpoints/{id}/battery_boost", Actuate, s.handleLoadpointBatteryBoostEnable, Via(appproto.OpLoadpointBoost))
+	s.handle("DELETE /api/loadpoints/{id}/battery_boost", Actuate, s.handleLoadpointBatteryBoostCancel, Via(appproto.OpLoadpointBoost))
 	s.handle("GET  /api/loadpoints/{id}/battery_boost", Read, s.handleLoadpointBatteryBoostStatus)
-	s.handle("POST /api/battery/manual_hold", Actuate, s.handleBatteryManualHold)
-	s.handle("DELETE /api/battery/manual_hold", Actuate, s.handleBatteryManualHoldClear)
+	s.handle("POST /api/battery/manual_hold", Actuate, s.handleBatteryManualHold, Via(appproto.OpBatteryHold))
+	s.handle("DELETE /api/battery/manual_hold", Actuate, s.handleBatteryManualHoldClear, Via(appproto.OpBatteryHold))
 	s.handle("GET  /api/battery/manual_hold", Read, s.handleBatteryManualHoldGet)
-	s.handle("POST /api/pv/manual_hold", Actuate, s.handlePVManualHold)
-	s.handle("DELETE /api/pv/manual_hold", Actuate, s.handlePVManualHoldClear)
+	s.handle("POST /api/pv/manual_hold", Actuate, s.handlePVManualHold, Via(appproto.OpPVHold))
+	s.handle("DELETE /api/pv/manual_hold", Actuate, s.handlePVManualHoldClear, Via(appproto.OpPVHold))
 	s.handle("GET  /api/pv/manual_hold", Read, s.handlePVManualHoldGet)
 	// Owner, since ?force=1 asks GitHub on the box's behalf. NoStepUp: a
 	// phone reads it to say whether a newer Core exists, and Face ID is the
@@ -2059,13 +2059,10 @@ func (s *Server) handleSetTarget(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]string{"error": err.Error()})
 		return
 	}
-	s.deps.CtrlMu.Lock()
-	s.deps.Ctrl.SetGridTarget(req.GridTargetW)
-	s.deps.CtrlMu.Unlock()
-	if err := s.deps.State.SaveConfig("grid_target_w", strconv.FormatFloat(req.GridTargetW, 'f', 1, 64)); err != nil {
-		slog.Warn("failed to persist grid_target_w", "err", err)
+	if err := s.applyLimits(appproto.SiteLimits{GridTargetW: &req.GridTargetW}); err != nil {
+		writeControlRefusal(w, err)
+		return
 	}
-	slog.Info("grid target changed", "w", req.GridTargetW)
 	writeJSON(w, 200, map[string]any{"status": "ok", "grid_target_w": req.GridTargetW})
 }
 
@@ -2083,14 +2080,10 @@ func (s *Server) handleSetPeakLimit(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]string{"error": err.Error()})
 		return
 	}
-	s.deps.CtrlMu.Lock()
-	err := s.deps.Ctrl.SetPeakLimit(req.PeakLimitW)
-	s.deps.CtrlMu.Unlock()
-	if err != nil {
-		writeJSON(w, 400, map[string]string{"error": err.Error()})
+	if err := s.applyLimits(appproto.SiteLimits{PeakLimitW: &req.PeakLimitW}); err != nil {
+		writeControlRefusal(w, err)
 		return
 	}
-	slog.Info("peak limit changed", "w", req.PeakLimitW)
 	writeJSON(w, 200, map[string]any{"status": "ok", "peak_limit_w": req.PeakLimitW})
 }
 
@@ -2110,39 +2103,9 @@ func (s *Server) handleSetPeakImportCeiling(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, 400, map[string]string{"error": err.Error()})
 		return
 	}
-	if req.PeakImportCeilingW < 0 {
-		writeJSON(w, 400, map[string]string{"error": "peak_import_ceiling_w must be ≥ 0"})
+	if err := s.applyLimits(appproto.SiteLimits{ImportCeilingW: &req.PeakImportCeilingW}); err != nil {
+		writeControlRefusal(w, err)
 		return
-	}
-	s.deps.CtrlMu.Lock()
-	prevW := s.deps.Ctrl.PeakImportCeilingW
-	s.deps.CtrlMu.Unlock()
-	if s.deps.State != nil {
-		values := map[string]string{"peak_import_ceiling_w": strconv.FormatFloat(req.PeakImportCeilingW, 'f', 1, 64)}
-		// Switching off keeps the ceiling that was on, so switching back on
-		// restores the box's tariff, not a value a browser kept (#1674).
-		lastW := req.PeakImportCeilingW
-		if lastW == 0 {
-			lastW = prevW
-		}
-		if lastW > 0 {
-			values[peakImportCeilingLastKey] = strconv.FormatFloat(lastW, 'f', 1, 64)
-		}
-		// Save before applying, so the box never runs a ceiling that a
-		// restart would undo.
-		if err := s.deps.State.SaveConfigValues(values); err != nil {
-			slog.Warn("failed to persist peak_import_ceiling_w", "err", err)
-			writeJSON(w, 500, map[string]string{"error": "save failed: " + err.Error()})
-			return
-		}
-	}
-	s.deps.CtrlMu.Lock()
-	s.deps.Ctrl.PeakImportCeilingW = req.PeakImportCeilingW
-	s.deps.CtrlMu.Unlock()
-	// The plan spreads each hour's import under the ceiling; a new ceiling
-	// changes what the plan may deliver.
-	if s.deps.MPC != nil && req.PeakImportCeilingW != prevW {
-		s.deps.MPC.RequestReplan("import_ceiling_changed")
 	}
 	writeJSON(w, 200, map[string]any{"status": "ok", "peak_import_ceiling_w": req.PeakImportCeilingW})
 }
@@ -2560,52 +2523,14 @@ func (s *Server) handleSelfTuneStart(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]string{"error": err.Error()})
 		return
 	}
-	s.deps.CfgMu.RLock()
-	observeOnly := config.ObserveOnlyDriverSet(s.deps.Cfg)
-	s.deps.CfgMu.RUnlock()
-	for _, name := range req.Batteries {
-		if observeOnly[name] {
-			writeJSON(w, 400, map[string]string{
-				"error": "battery " + name + " is observe_only and cannot be self-tuned",
-			})
-			return
-		}
-	}
-	// Each run steps one battery for about 166 s while normal control is
-	// paused, so only the controllable pool may be named, once each.
-	if s.deps.CapMu == nil || s.deps.Capacities == nil {
-		writeJSON(w, 503, map[string]string{"error": "battery control inventory not available"})
+	if err := s.checkSelfTune(req.Batteries); err != nil {
+		writeControlRefusal(w, err)
 		return
 	}
-	s.deps.CapMu.RLock()
-	controllable := make(map[string]bool, len(s.deps.Capacities))
-	for name := range s.deps.Capacities {
-		controllable[name] = true
-	}
-	s.deps.CapMu.RUnlock()
-	seen := make(map[string]bool, len(req.Batteries))
-	for _, name := range req.Batteries {
-		msg := ""
-		switch {
-		case !controllable[name]:
-			msg = "battery " + name + " is not a controllable battery and cannot be self-tuned"
-		case seen[name]:
-			msg = "battery " + name + " is listed more than once"
-		}
-		if msg != "" {
-			writeJSON(w, 400, map[string]string{"error": msg})
-			return
-		}
-		seen[name] = true
-	}
-	s.deps.ModelsMu.Lock()
-	err := s.deps.SelfTune.Start(req.Batteries, s.deps.Models, s.deps.DtS)
-	s.deps.ModelsMu.Unlock()
-	if err != nil {
-		writeJSON(w, 409, map[string]string{"error": err.Error()})
+	if err := s.startSelfTune(req.Batteries); err != nil {
+		writeControlRefusal(w, err)
 		return
 	}
-	slog.Info("self-tune started", "batteries", req.Batteries)
 	writeJSON(w, 200, map[string]any{"status": "started", "batteries": req.Batteries})
 }
 

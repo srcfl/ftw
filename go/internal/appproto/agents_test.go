@@ -141,6 +141,9 @@ type agentRig struct {
 	chargers PlanChargers
 	// heat, when a test sets it, is the plan's heat zones.
 	heat PlanHeat
+	// site, when a test sets it, is the batteries, solar, limits and
+	// driver controls.
+	site *fakeSiteControls
 }
 
 func (r *agentRig) ms() int64 { return r.now.UnixMilli() }
@@ -213,8 +216,12 @@ func (r *agentRig) handler(kind, dev, role string) (*Handler, *recorder) {
 	if r.cars != nil {
 		carPort = r.cars
 	}
+	var site SiteControls
+	if r.site != nil {
+		site = r.site
+	}
 	h, err := New(Config{
-		Cars: carPort, PlanChargers: r.chargers, PlanHeat: r.heat,
+		Cars: carPort, PlanChargers: r.chargers, PlanHeat: r.heat, SiteControls: site,
 		Clock: r.clock, Site: r.box, Info: r.box, Modes: r.box, Plans: r.box,
 		Codec: testCodec{}, Sender: rec, Caller: caller, Grants: grants, Commands: NewCmdLog(),
 		Loadpoints: r.lp, Access: r.access, Agents: r.agents, Audit: r.audit,

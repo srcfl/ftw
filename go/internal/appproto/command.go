@@ -52,6 +52,15 @@ func defaultOps() map[string]opSpec {
 		// same routes give.
 		OpLoadpointHold:  {scope: ScopeDispatchWrite, dispatchWrite: true},
 		OpLoadpointBoost: {scope: ScopeDispatchWrite, dispatchWrite: true},
+		// So do a battery or solar hold and the battery's self-test.
+		OpBatteryHold:          {scope: ScopeDispatchWrite, dispatchWrite: true},
+		OpPVHold:               {scope: ScopeDispatchWrite, dispatchWrite: true},
+		OpBatterySelfTestStart: {scope: ScopeDispatchWrite, dispatchWrite: true},
+		// The limits are state the box holds, and a sick meter is no reason
+		// to keep a limit too high. A driver's control is bounded by the
+		// driver's own declaration, ends by itself and reads no site meter.
+		OpSiteLimitsSet: {scope: ScopeDispatchWrite, dispatchWrite: false},
+		OpDriverControl: {scope: ScopeDispatchWrite, dispatchWrite: false},
 		// The two loadpoint settings carry the same scope — their HTTP
 		// routes are priced Actuate, and a viewer must not change what the
 		// car may draw — but not the dispatch gate, for the mode's reason:

@@ -74,7 +74,9 @@ type Registry struct {
 		Cap      string   `yaml:"cap"`
 		Label    string   `yaml:"label"`
 	} `yaml:"agent_args"`
-	Reads []struct {
+	// AgentOpsUnlisted are the ops a box whose agent.list names none takes.
+	AgentOpsUnlisted []string `yaml:"agent_ops_unlisted"`
+	Reads            []struct {
 		Msg   string `yaml:"msg"`
 		Const string `yaml:"const"`
 		Scope string `yaml:"scope"`
@@ -384,7 +386,7 @@ func writeCloud(b *bytes.Buffer, reg Registry) {
 // writeOps emits the operation table as data rather than constants. The op
 // names the box uses are the hand-written ones in messages.go, read back by
 // TestRegistryOpsMatchCommandTable — generating a constant for an op no code
-// handles yet (battery.hold today) only invites someone to use it.
+// handles yet only invites someone to use it.
 func writeOps(b *bytes.Buffer, reg Registry) {
 	b.WriteString("// RegistryOps is the app's copy of the operations a cmd frame may name,\n")
 	b.WriteString("// each mapped to the scope its grant must carry. defaultOps() in command.go\n")
@@ -438,6 +440,14 @@ func writeAgentArgs(b *bytes.Buffer, reg Registry) {
 			fmt.Fprintf(b, ", Required: %t, Cap: %q, Label: %q},\n", a.Required, a.Cap, a.Label)
 		}
 		b.WriteString("\t},\n")
+	}
+	b.WriteString("}\n\n")
+
+	b.WriteString("// AgentOpsUnlisted are the ops a grant may name on a box whose agent.list\n")
+	b.WriteString("// names none.\n")
+	b.WriteString("var AgentOpsUnlisted = []string{\n")
+	for _, op := range reg.AgentOpsUnlisted {
+		fmt.Fprintf(b, "\t%q,\n", op)
 	}
 	b.WriteString("}\n\n")
 }

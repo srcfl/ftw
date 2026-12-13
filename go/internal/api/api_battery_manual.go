@@ -5,8 +5,10 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/srcfl/ftw/go/internal/appproto"
 	"github.com/srcfl/ftw/go/internal/control"
 	"github.com/srcfl/ftw/go/internal/telemetry"
+	"github.com/srcfl/ftw/go/protocol"
 )
 
 // Battery manual-hold endpoint. Pins the pool or one named battery to
@@ -73,26 +75,16 @@ func (s *Server) handleBatteryManualHold(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, 400, map[string]string{"error": err.Error()})
 		return
 	}
-	deviceID := ""
-	if req.Driver != "" {
-		var status int
-		deviceID, status, err = s.resolveBatteryManualHoldTarget(req.Driver)
-		if err != nil {
-			writeJSON(w, status, map[string]string{"error": err.Error()})
-			return
-		}
-	}
-
-	expires := time.Now().Add(time.Duration(req.HoldS) * time.Second)
+	now := time.Now()
 	hold := control.BatteryManualHold{
 		Driver:    req.Driver,
-		DeviceID:  deviceID,
 		PowerW:    signed,
-		ExpiresAt: expires,
+		ExpiresAt: now.Add(time.Duration(req.HoldS) * time.Second),
 	}
-	s.deps.CtrlMu.Lock()
-	s.deps.Ctrl.SetBatteryManualHold(hold)
-	s.deps.CtrlMu.Unlock()
+	if err := s.HoldBattery(hold, now); err != nil {
+		writeControlRefusal(w, err)
+		return
+	}
 
 	slog.Info("battery manual hold installed",
 		"direction", req.Direction,
@@ -104,32 +96,32 @@ func (s *Server) handleBatteryManualHold(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, 200, batteryManualHoldResponseFrom(hold, true))
 }
 
-func (s *Server) resolveBatteryManualHoldTarget(driver string) (string, int, error) {
+// resolveBatteryManualHoldTarget is the hardware identity a hold on one
+// battery is bound to, or why the box cannot hold it now.
+func (s *Server) resolveBatteryManualHoldTarget(driver string) (string, error) {
 	if s.deps.CapMu == nil || s.deps.Capacities == nil {
-		return "", http.StatusServiceUnavailable, apiError("battery control inventory not available")
+		return "", notReady(http.StatusServiceUnavailable, "starting", "battery control inventory not available")
 	}
-	s.deps.CapMu.RLock()
-	_, known := s.deps.Capacities[driver]
-	s.deps.CapMu.RUnlock()
-	if !known {
-		return "", http.StatusBadRequest, apiError("unknown controllable battery driver")
+	if !s.controllableBattery(driver) {
+		return "", &appproto.ControlRefusal{Code: protocol.ErrUnknownOp, Arg: "id",
+			Msg: "unknown controllable battery driver", Status: http.StatusBadRequest}
 	}
 	if s.deps.Tel == nil || s.deps.BatteryIdentity == nil {
-		return "", http.StatusServiceUnavailable, apiError("battery control state not available")
+		return "", notReady(http.StatusServiceUnavailable, "starting", "battery control state not available")
 	}
 	health := s.deps.Tel.DriverHealth(driver)
 	if health != nil && health.IsOnline() && health.Calibrating {
-		return "", http.StatusConflict, apiError("Manual override is unavailable while this battery is calibrating.")
+		return "", notReady(http.StatusConflict, "calibrating", "Manual override is unavailable while this battery is calibrating.")
 	}
 	reading := s.deps.Tel.Get(driver, telemetry.DerBattery)
 	if health == nil || !health.CanControl() || reading == nil || reading.SoC == nil {
-		return "", http.StatusConflict, apiError("battery driver is not ready for a scoped hold")
+		return "", notReady(http.StatusConflict, "not_ready", "battery driver is not ready for a scoped hold")
 	}
 	deviceID, ok := s.deps.BatteryIdentity(driver)
 	if !ok || deviceID == "" {
-		return "", http.StatusConflict, apiError("battery hardware identity is not available")
+		return "", notReady(http.StatusConflict, "not_ready", "battery hardware identity is not available")
 	}
-	return deviceID, http.StatusOK, nil
+	return deviceID, nil
 }
 
 func (s *Server) handleBatteryManualHoldClear(w http.ResponseWriter, r *http.Request) {
@@ -137,9 +129,10 @@ func (s *Server) handleBatteryManualHoldClear(w http.ResponseWriter, r *http.Req
 		writeJSON(w, 503, map[string]string{"error": "control state not available"})
 		return
 	}
-	s.deps.CtrlMu.Lock()
-	s.deps.Ctrl.ClearBatteryManualHold()
-	s.deps.CtrlMu.Unlock()
+	if err := s.ClearBatteryHold("", time.Now()); err != nil {
+		writeControlRefusal(w, err)
+		return
+	}
 	slog.Info("battery manual hold cleared")
 	writeJSON(w, 200, batteryManualHoldResponse{Active: false})
 }
@@ -149,9 +142,7 @@ func (s *Server) handleBatteryManualHoldGet(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, 503, map[string]string{"error": "control state not available"})
 		return
 	}
-	s.deps.CtrlMu.Lock()
-	h, active := s.deps.Ctrl.GetBatteryManualHold(time.Now())
-	s.deps.CtrlMu.Unlock()
+	h, active := s.BatteryHold(time.Now())
 	resp := batteryManualHoldResponseFrom(h, active)
 	if s.deps.Tel != nil {
 		for name, health := range s.deps.Tel.AllHealth() {

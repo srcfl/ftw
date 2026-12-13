@@ -3,6 +3,7 @@ package loadpoint
 import (
 	"encoding/json"
 	"errors"
+	"math"
 	"time"
 
 	"github.com/srcfl/ftw/go/internal/units"
@@ -45,6 +46,11 @@ type BatteryBoostLease struct {
 	MinBatterySoC float64   `json:"min_battery_soc"`
 	EVTargetSoC   float64   `json:"ev_target_soc,omitempty"`
 	DepartureAt   time.Time `json:"departure_at,omitempty"`
+	// MaxW is the most of the car's draw the battery covers; 0 is all of it.
+	// An agent's lease always has one, the cap its owner gave it.
+	MaxW float64 `json:"max_w,omitempty"`
+	// SetBy is who asked for the lease, as ManualHold.SetBy.
+	SetBy string `json:"set_by,omitempty"`
 }
 
 func (l *BatteryBoostLease) UnmarshalJSON(b []byte) error {
@@ -79,6 +85,8 @@ type BatteryBoostStatus struct {
 	MinBatterySoC float64                `json:"min_battery_soc,omitempty"`
 	EVTargetSoC   float64                `json:"ev_target_soc,omitempty"`
 	DepartureAtMs int64                  `json:"departure_at_ms,omitempty"`
+	MaxW          float64                `json:"max_w,omitempty"`
+	SetBy         string                 `json:"set_by,omitempty"`
 	StopReason    BatteryBoostStopReason `json:"stop_reason,omitempty"`
 	StoppedAtMs   int64                  `json:"stopped_at_ms,omitempty"`
 }
@@ -116,6 +124,9 @@ func ValidateBatteryBoostLease(lease BatteryBoostLease, now time.Time) error {
 	if lease.EVTargetSoC < 0 || lease.EVTargetSoC > 1 {
 		return errors.New("ev_target_soc must be 0..1")
 	}
+	if lease.MaxW < 0 || math.IsNaN(lease.MaxW) || math.IsInf(lease.MaxW, 0) {
+		return errors.New("max_w must be 0 or more")
+	}
 	if !lease.DepartureAt.IsZero() {
 		if !lease.DepartureAt.After(now) {
 			return errors.New("departure_at must be in the future")
@@ -135,6 +146,8 @@ func batteryBoostStatusFromLease(lease BatteryBoostLease) BatteryBoostStatus {
 		ExpiresAtMs:   lease.ExpiresAt.UnixMilli(),
 		MinBatterySoC: lease.MinBatterySoC,
 		EVTargetSoC:   lease.EVTargetSoC,
+		MaxW:          lease.MaxW,
+		SetBy:         lease.SetBy,
 	}
 	if !lease.DepartureAt.IsZero() {
 		status.DepartureAtMs = lease.DepartureAt.UnixMilli()
@@ -179,6 +192,20 @@ func (c *Controller) SetBatteryBoostStopped(fn func(id string, reason BatteryBoo
 // loadpoint/operator/core state. The planner is not hardware authority; this
 // lease is only permission for the existing validated dispatch path.
 func (c *Controller) EnableBatteryBoost(id string, lease BatteryBoostLease, now time.Time) (BatteryBoostStatus, error) {
+	return c.enableBatteryBoost(id, lease, now, false)
+}
+
+// ErrBatteryBoostHeld refuses a lease while someone else's is live.
+var ErrBatteryBoostHeld = errors.New("another battery boost is active")
+
+// EnableBatteryBoostIfOwn is EnableBatteryBoost only while no live lease of
+// someone other than lease.SetBy is in place, checked and written as one
+// step. It refuses with ErrBatteryBoostHeld.
+func (c *Controller) EnableBatteryBoostIfOwn(id string, lease BatteryBoostLease, now time.Time) (BatteryBoostStatus, error) {
+	return c.enableBatteryBoost(id, lease, now, true)
+}
+
+func (c *Controller) enableBatteryBoost(id string, lease BatteryBoostLease, now time.Time, ifOwn bool) (BatteryBoostStatus, error) {
 	if c == nil || c.manager == nil {
 		return BatteryBoostStatus{}, errors.New("loadpoint controller not available")
 	}
@@ -191,6 +218,10 @@ func (c *Controller) EnableBatteryBoost(id string, lease BatteryBoostLease, now 
 
 	status := batteryBoostStatusFromLease(lease)
 	c.batteryBoostMu.Lock()
+	if cur, live := c.batteryBoost[id]; ifOwn && live && now.Before(cur.ExpiresAt) && cur.SetBy != lease.SetBy {
+		c.batteryBoostMu.Unlock()
+		return BatteryBoostStatus{}, ErrBatteryBoostHeld
+	}
 	c.batteryBoost[id] = lease
 	c.batteryBoostStatus[id] = status
 	saver := c.batteryBoostSaver
@@ -293,11 +324,23 @@ func (c *Controller) recordRejectedBatteryBoostRestore(id string, lease BatteryB
 }
 
 func (c *Controller) stopBatteryBoost(id string, reason BatteryBoostStopReason, now time.Time) BatteryBoostStatus {
+	status, _ := c.stopBatteryBoostOf(id, "", false, reason, now)
+	return status
+}
+
+// stopBatteryBoostOf stops the lease, with ifOwn only while it is setBy's.
+// It reports whether the lease was one it may stop.
+func (c *Controller) stopBatteryBoostOf(id, setBy string, ifOwn bool, reason BatteryBoostStopReason, now time.Time) (BatteryBoostStatus, bool) {
 	if c == nil {
-		return BatteryBoostStatus{State: "inactive"}
+		return BatteryBoostStatus{State: "inactive"}, false
 	}
 	c.batteryBoostMu.Lock()
 	lease, existed := c.batteryBoost[id]
+	if ifOwn && (!existed || lease.SetBy != setBy) {
+		status := c.batteryBoostStatus[id]
+		c.batteryBoostMu.Unlock()
+		return status, false
+	}
 	delete(c.batteryBoost, id)
 	status := c.batteryBoostStatus[id]
 	if existed || status.State == "active" {
@@ -318,14 +361,21 @@ func (c *Controller) stopBatteryBoost(id string, reason BatteryBoostStopReason, 
 		stopped(id, reason)
 	}
 	if !existed && status.State == "" {
-		return BatteryBoostStatus{State: "inactive"}
+		return BatteryBoostStatus{State: "inactive"}, true
 	}
-	return status
+	return status, true
 }
 
 // CancelBatteryBoost is idempotent and retains a user-visible terminal reason.
 func (c *Controller) CancelBatteryBoost(id string, now time.Time) BatteryBoostStatus {
 	return c.stopBatteryBoost(id, BatteryBoostStoppedCancelled, now)
+}
+
+// CancelBatteryBoostIfOwn cancels the lease only while the live one is
+// setBy's. It reports whether it did.
+func (c *Controller) CancelBatteryBoostIfOwn(id, setBy string, now time.Time) bool {
+	_, ok := c.stopBatteryBoostOf(id, setBy, true, BatteryBoostStoppedCancelled, now)
+	return ok
 }
 
 // BatteryBoost returns the active lease and status. Expiry is enforced lazily
@@ -388,9 +438,9 @@ func (c *Controller) evaluateBatteryBoost(id string, now time.Time, connected, d
 	}
 }
 
-// ActiveBatteryBoostTotals returns the authorised live EV watts and the most
-// conservative reserve among active leases. The caller supplies one coherent
-// loadpoint snapshot from the current tick.
+// ActiveBatteryBoostTotals returns the authorised live EV watts, at most each
+// lease's MaxW, and the most conservative reserve among active leases. The
+// caller supplies one coherent loadpoint snapshot from the current tick.
 func (c *Controller) ActiveBatteryBoostTotals(states []State, now time.Time) (powerW, reserveSoC float64) {
 	for _, st := range states {
 		lease, ok := c.servedBatteryBoost(st, now)
@@ -398,7 +448,11 @@ func (c *Controller) ActiveBatteryBoostTotals(states []State, now time.Time) (po
 			continue
 		}
 		if st.CurrentPowerW > 0 {
-			powerW += st.CurrentPowerW
+			w := st.CurrentPowerW
+			if lease.MaxW > 0 {
+				w = min(w, lease.MaxW)
+			}
+			powerW += w
 		}
 		if lease.MinBatterySoC > reserveSoC {
 			reserveSoC = lease.MinBatterySoC

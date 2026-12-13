@@ -28,11 +28,11 @@ type stubAgents struct {
 	resets   int
 	// noKeys is a build that pins no offer key.
 	noKeys   bool
-	requests []AgentRequest
+	requests []protocol.Request
 }
 
 func (a *stubAgents) Agents() []protocol.AgentRow              { return nil }
-func (a *stubAgents) Requests() []AgentRequest                 { return a.requests }
+func (a *stubAgents) Requests() []protocol.Request             { return a.requests }
 func (a *stubAgents) ApprovalKeys() []protocol.ApprovalKeyInfo { return nil }
 func (a *stubAgents) Home() string                             { return a.home }
 func (a *stubAgents) Wall() (int64, bool)                      { return 1_000_000, !a.unsynced }
@@ -351,12 +351,12 @@ func TestTheListSaysWhetherThisRequestCanWiden(t *testing.T) {
 // chargers and cars they name; one with nothing to name carries no names.
 func TestTheAgentListNamesARequestsChargerAndCar(t *testing.T) {
 	agents := newStubAgents("")
-	agents.requests = []AgentRequest{
-		{Request: protocol.Request{ReqID: "r1", Op: protocol.OpCarGoalSet, State: protocol.RequestPending,
-			Args: map[string]any{"id": "0123456789abcdef0123456789abcdef", "charger_id": "garage", "target": 0.8}},
+	agents.requests = []protocol.Request{
+		{ReqID: "r1", Op: protocol.OpCarGoalSet, State: protocol.RequestPending,
+			Args:  map[string]any{"id": "0123456789abcdef0123456789abcdef", "charger_id": "garage", "target": 0.8},
 			Names: map[string]string{"id": "Volvo", "charger_id": "garage"}},
-		{Request: protocol.Request{ReqID: "r2", Op: protocol.OpSetMode, State: protocol.RequestPending,
-			Args: map[string]any{"mode": "idle"}}},
+		{ReqID: "r2", Op: protocol.OpSetMode, State: protocol.RequestPending,
+			Args: map[string]any{"mode": "idle"}},
 	}
 	s := New(&Deps{Agents: agents})
 	w := httptest.NewRecorder()

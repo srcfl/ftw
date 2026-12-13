@@ -50,6 +50,17 @@ const registry = {
       { name: "by_ms", label: "Deadline in Unix milliseconds", kind: "number" },
       { name: "cancel", label: "Clear the goal", kind: "bool" },
     ],
+    "site.limits.set": [
+      { name: "import_ceiling_w", label: "Hourly import limit", kind: "power", unit: "W" },
+      { name: "peak_limit_w", label: "Import limit in peak shaving", kind: "power", unit: "W" },
+      { name: "grid_target_w", label: "Grid power to aim for", kind: "power", unit: "W" },
+    ],
+    "driver.control": [
+      { name: "id", label: "Device", kind: "source" },
+      { name: "control", label: "What to change", kind: "control" },
+      { name: "value", label: "New value", kind: "control_value" },
+      { name: "hold_s", label: "For how long", kind: "duration", unit: "s" },
+    ],
   },
 };
 
@@ -390,6 +401,19 @@ describe("a request waiting for the owner", () => {
     assert.doesNotMatch(rows[1].value, new RegExp(String(byMs)));
     const odd = P.requestArgs({ op: "battery.goal.set", args: { by_ms: 1e300 } }, registry);
     assert.equal(odd[0].value, "1e+300");
+  });
+
+  it("shows limits to the watt, and one that is off as off", () => {
+    const rows = (args) => P.requestArgs({ op: "site.limits.set", args }, registry).map((r) => r.value);
+    assert.deepEqual(rows({ import_ceiling_w: 6250, peak_limit_w: 4000, grid_target_w: -50 }), ["6.25 kW", "4 kW", "-50 W"]);
+    assert.deepEqual(rows({ import_ceiling_w: 0, peak_limit_w: 0 }), ["off", "0 W"]);
+  });
+
+  it("shows a device, its control and the value as the box names them", () => {
+    const req = { op: "driver.control", args: { id: "0123456789abcdef", control: "set_offset", value: 2, hold_s: 28800 } };
+    const rows = (names) => P.requestArgs({ ...req, names }, registry).map((r) => r.value);
+    assert.deepEqual(rows({ id: "heat", control: "Heat curve offset", value: "2 °C" }), ["heat", "Heat curve offset", "2 °C", "8 h"]);
+    assert.deepEqual(rows({}), ["0123456789abcdef", "set_offset", "2", "8 h"]);
   });
 
   it("says how an approved request ended", () => {

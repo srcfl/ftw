@@ -536,7 +536,17 @@ func (a *appLoadpoints) ClearHoldIfOwn(id, setBy string, now time.Time) bool {
 }
 
 func (a *appLoadpoints) Boost(id string, lease loadpoint.BatteryBoostLease, now time.Time) error {
-	if _, err := a.ctrl.EnableBatteryBoost(id, lease, now); err != nil {
+	_, err := a.ctrl.EnableBatteryBoost(id, lease, now)
+	return a.boosted(err)
+}
+
+func (a *appLoadpoints) BoostIfOwn(id string, lease loadpoint.BatteryBoostLease, now time.Time) error {
+	_, err := a.ctrl.EnableBatteryBoostIfOwn(id, lease, now)
+	return a.boosted(err)
+}
+
+func (a *appLoadpoints) boosted(err error) error {
+	if err != nil {
 		return err
 	}
 	if a.mpc != nil {
@@ -552,6 +562,10 @@ func (a *appLoadpoints) Boost(id string, lease loadpoint.BatteryBoostLease, now 
 
 func (a *appLoadpoints) CancelBoost(id string, now time.Time) {
 	a.ctrl.CancelBatteryBoost(id, now)
+}
+
+func (a *appLoadpoints) CancelBoostIfOwn(id, setBy string, now time.Time) bool {
+	return a.ctrl.CancelBatteryBoostIfOwn(id, setBy, now)
 }
 
 func (a *appLoadpoints) ObservedBoost(id string, now time.Time) loadpoint.BatteryBoostStatus {
@@ -968,7 +982,7 @@ func startAppLink(
 	// support or the release check. They reach the box through FTW Cloud's
 	// tunnel only, and every call meets its grant here.
 	agents.access = &appuplink.AgentAccess{Enroll: enroll, Clock: agentClock, Push: agents.push,
-		Holds: endAgentHolds(loadpoints)}
+		Holds: endAgentHolds(loadpoints, gateway)}
 	agents.state = appproto.NewAgentState()
 	var journalSrc appproto.JournalSource
 	if st != nil {
@@ -997,6 +1011,7 @@ func startAppLink(
 				Modes:        modes,
 				Plans:        plans,
 				BatteryPlans: gateway,
+				SiteControls: gateway,
 				PlannerPrefs: gateway,
 				TimeZones:    gateway,
 				History:      history,
