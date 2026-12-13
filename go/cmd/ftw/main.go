@@ -2390,6 +2390,27 @@ func main() {
 			return configuredVehicleRefreshDriver(cfg.Drivers, carsRT.Sources(lpID))
 		})
 
+		// At a plug-in the box cannot name, each car that could be on the
+		// charger is asked to read itself now, so a reading made after the
+		// plug-in arrives before the box asks (docs/cars.md, rule 2). The
+		// command wakes no car and spends no wake budget.
+		carsRT.SetPlugInRead(func(driver string) {
+			// Off the tick: the lookup reads the driver's file.
+			go func() {
+				cfgMu.RLock()
+				name, _ := configuredVehicleRefreshDriver(cfg.Drivers, []string{driver})
+				cfgMu.RUnlock()
+				if name == "" {
+					return
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				defer cancel()
+				if err := evSend(ctx, name, []byte(`{"action":"plug_in"}`)); err != nil {
+					slog.Debug("cars: plug-in read not taken", "vehicle_driver", name, "err", err)
+				}
+			}()
+		})
+
 		lpController.SetVehicleChargeState(func(lpID string) (loadpoint.VehicleChargeState, bool) {
 			// Only the session's car can say its goal is done, from a live
 			// report made during this connection.

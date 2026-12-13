@@ -1329,9 +1329,10 @@ func (r *Registry) runLoop(rd *runningDriver) {
 				} else {
 					rd.markCommandApplied()
 				}
-				if action == "wake_up" || action == "ev_wake" {
+				if action == "wake_up" || action == "ev_wake" || action == "plug_in" {
 					// A telemetry refresh may request an early read even when its
-					// wake was throttled. Apply that interval to the active timer.
+					// wake was throttled, and a plug-in asks for a read alone.
+					// Apply that interval to the active timer.
 					timer.Reset(rd.env.PollInterval())
 				}
 				finishCommand()
