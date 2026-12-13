@@ -304,15 +304,16 @@ func (s *Server) decorateLoadpointsWithManual(states []loadpoint.State) {
 			status.LimitA = &limit
 		}
 		states[i].Charger = status
+		if f, exists := fixed[states[i].DriverName]; exists && f.Problem == "" && f.Phases == phases && cfg.MaxChargeW >= f.RequiredW && cfg.MinChargeW == cfg.MaxChargeW {
+			states[i].FixedAmps = float64(f.Amps)
+			reading.FixedStepW, reading.FixedAmps = cfg.MaxChargeW, states[i].FixedAmps
+		}
 		if s.deps.LoadpointCtrl != nil {
 			h, ok := s.deps.LoadpointCtrl.GetManualHold(states[i].ID, now)
 			if ok {
 				states[i].ManualActive = true
 				states[i].ManualChargeW = h.PowerW
 				states[i].ManualReleaseSoC = h.ReleaseAtSoC
-			}
-			if f, exists := fixed[states[i].DriverName]; exists && f.Problem == "" && f.Phases == phases && cfg.MaxChargeW >= f.RequiredW && cfg.MinChargeW == cfg.MaxChargeW {
-				reading.FixedStepW, reading.FixedAmps = cfg.MaxChargeW, float64(f.Amps)
 			}
 			states[i].Manual = loadpoint.ManualStatusFrom(h, ok, states[i], reading, now)
 		}

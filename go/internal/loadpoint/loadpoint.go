@@ -297,6 +297,10 @@ type State struct {
 	// OwnBalancing and FuseStartW are the loadpoint's, as Config has them.
 	OwnBalancing bool    `json:"-"`
 	FuseStartW   float64 `json:"-"`
+	// FixedAmps is the current per phase a start/stop charger takes on its
+	// whole step, MaxChargeW, which has room for more than the mains voltage.
+	// 0 for other chargers. Set by the API layer, as Phases is.
+	FixedAmps float64 `json:"-"`
 	// BatteryBoosted is set on the dispatch snapshot for a loadpoint whose
 	// battery boost is served now.
 	BatteryBoosted bool `json:"-"`
