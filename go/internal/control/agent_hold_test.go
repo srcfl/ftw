@@ -167,6 +167,29 @@ func TestALoweringHoldStaysWhenNothingIsMade(t *testing.T) {
 	}
 }
 
+// A faulted or silent inverter takes no limit, and its last reading takes no
+// share of it from the one that can be limited.
+func TestALoweringHoldSharesOnlyOverInvertersThatTakeIt(t *testing.T) {
+	for name, quiet := range map[string]func(*telemetry.Store){
+		"faulted": func(s *telemetry.Store) { s.SetDriverDeviceFault("solaredge", true, "fault") },
+		"offline": func(s *telemetry.Store) { s.DriverHealthMut("solaredge").Status = telemetry.StatusOffline },
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := NewState(0, 100, "meter")
+			st.SupportsPVCurtail = map[string]bool{"sungrow": true, "solaredge": true}
+			store := telemetry.NewStore()
+			emitPV(t, store, "sungrow", -3000)
+			emitPV(t, store, "solaredge", -3000)
+			quiet(store)
+			st.SetPVManualHold(PVManualHold{LimitW: 2000, LowerOnly: true, ExpiresAt: time.Now().Add(time.Minute)})
+			got := findCurtail(ComputePVCurtail(st, store))
+			if _, sent := got["solaredge"]; sent || math.Abs(got["sungrow"]-2000) > 1 {
+				t.Errorf("caps %v, want 2000 W on sungrow alone", got)
+			}
+		})
+	}
+}
+
 // Peak shaving steers nothing while the import is under its limit. A hold
 // that ended still leaves the battery at rest, not at the hold's power.
 func TestAHoldThatEndedLeavesTheBatteryAtRestInPeakShaving(t *testing.T) {

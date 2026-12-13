@@ -3442,16 +3442,17 @@ func lowerPVCaps(state *State, store *telemetry.Store, hold PVManualHold, next m
 	}
 	makes := map[string]float64{}
 	var total float64
-	for _, r := range store.ReadingsByType(telemetry.DerPV) {
-		h := store.DriverHealth(r.Driver)
-		if h == nil || !h.IsOnline() || !state.SupportsPVCurtail[r.Driver] || r.RawW >= 0 {
+	for driver, pvW := range store.OnlineRawWByType(telemetry.DerPV) {
+		// An inverter with a fault takes no limit, so it gets no share.
+		h := store.DriverHealth(driver)
+		if h == nil || !h.IsOnline() || !state.SupportsPVCurtail[driver] || pvW >= 0 {
 			continue
 		}
-		w := -r.RawW
-		if cur, ok := next[r.Driver]; ok && cur > 0 {
+		w := -pvW
+		if cur, ok := next[driver]; ok && cur > 0 {
 			w = math.Min(w, cur)
 		}
-		makes[r.Driver] = w
+		makes[driver] = w
 		total += w
 	}
 	if total <= 0 {
