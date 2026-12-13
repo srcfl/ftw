@@ -180,3 +180,52 @@ func TestReservePriceChoiceDoesNotCreateDemandPeak(t *testing.T) {
 		t.Fatalf("energy repricing created an avoidable demand peak: %+v", plan.Actions)
 	}
 }
+
+// batteryExportFixture is a day in arbitrage mode where the battery must
+// make room for a PV peak. It discharges into export in slot 1, which also
+// has the car's cheapest power: a negative export price. Slot 0 is the
+// dearest hour and slot 3 a cheap one. The car needs much less than a full
+// slot.
+func batteryExportFixture() ([]Slot, Params) {
+	start := time.Date(2026, 6, 21, 6, 0, 0, 0, time.UTC).UnixMilli()
+	pvW := []float64{0, 0, 8000, 0}
+	priceOre := []float64{250, 60, 100, 40}
+	spotOre := []float64{150, -40, 50, 10}
+	var slots []Slot
+	for i := range pvW {
+		slots = append(slots, Slot{StartMs: start + int64(i)*3600000, LenMin: 60, PVW: -pvW[i], LoadW: 1000,
+			PriceOre: priceOre[i], SpotOre: spotOre[i], Limits: PowerLimits{MaxImportW: 16000, MaxExportW: 3000}})
+	}
+	p := Params{Mode: ModeArbitrage, CapacityWh: 10000, InitialSoC: .95, SoCMin: .1, SoCMax: .95,
+		SoCLevels: 81, ActionLevels: 81, MaxChargeW: 4000, MaxDischargeW: 5000,
+		ChargeEfficiency: .95, DischargeEfficiency: .95,
+		Loadpoint: &LoadpointSpec{ID: "car", CapacityWh: 60000, InitialSoC: .5, SoCMax: 1, Levels: 11,
+			PluggedIn: true, TargetSoC: .52, TargetSlotIdx: 3, MinChargeW: 4140, MaxChargeW: 11040,
+			AllowedStepsW: []float64{0, 4140, 7360, 11040}, ChargeEfficiency: .9}}
+	return slots, p
+}
+
+// validatePlan forbids a car charging while the battery drives export, judged
+// on the slot's mean flow. The half-slot probe judges only the pulse states,
+// so the pricing pass gave the car's last 1.3 kWh to slot 1, the whole priced
+// plan failed, and the car kept the reserve's charge in the dearest hour.
+func TestReservePricingKeepsTheCarOutOfBatteryDrivenExport(t *testing.T) {
+	slots, p := batteryExportFixture()
+	plan, _, err := corePlanWithRecovery(context.Background(), slots, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidatePlan(slots, p, &plan); err != nil {
+		t.Fatal(err)
+	}
+	if missing := plan.LoadpointShortfallWh["car"]; missing > 0 {
+		t.Fatalf("car misses its goal by %.0f Wh", missing)
+	}
+	var carW []float64
+	for _, a := range plan.Actions {
+		carW = append(carW, a.LoadpointW)
+	}
+	if carW[0] > 0 || carW[1] > 0 || carW[3] <= 0 {
+		t.Fatalf("car charges %.0f W per slot; want it in the cheap last hour (slot 3) only", carW)
+	}
+}
