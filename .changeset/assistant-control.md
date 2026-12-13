@@ -12,4 +12,6 @@ removing the assistant ends what it started at once. An assistant you already
 let in gets none of this until you add it.
 
 The peak limit now survives a restart, also when Home Assistant set it, and a
-manual battery hold no longer resets your grid target.
+manual battery hold no longer resets your grid target. With peak shaving the
+battery now goes back to rest when a hold ends, instead of staying at the
+hold's power.
