@@ -1,6 +1,7 @@
 package appproto
 
 import (
+	"strings"
 	"time"
 
 	"github.com/srcfl/ftw/go/internal/mpc"
@@ -11,6 +12,9 @@ import (
 type BatteryPlans interface {
 	ApplyBatteryGoal(*mpc.BatteryGoal) error
 	ApplyBackupReserve(mpc.BackupReserve) error
+	ApplyReserveWindow(mpc.ReserveWindow) error
+	// ClearReserveWindow removes one window. An empty id removes every window.
+	ClearReserveWindow(id string) error
 	// HasPlanner says whether the box plans at all: without a planner no
 	// owner is asked for a goal the box cannot keep.
 	HasPlanner() bool
@@ -49,6 +53,9 @@ func (h *Handler) batteryPlanArgs(op string, args map[string]any) (func() error,
 		}
 		return func() error { return plans.ApplyBackupReserve(r) }, nil
 	}
+	if op == OpBatteryReserveWindowSet {
+		return reserveWindowArgs(plans, args, h.wall)
+	}
 	if op != OpBatteryGoalSet {
 		return nil, badArg(op, "op", op)
 	}
@@ -69,6 +76,83 @@ func (h *Handler) batteryPlanArgs(op string, args map[string]any) (func() error,
 		return nil, badArg(op, "by_ms", args["by_ms"])
 	}
 	return func() error { return plans.ApplyBatteryGoal(&g) }, nil
+}
+
+// reserveWindowArgs checks a reserve window before the owner is asked and
+// again at execution: approval may arrive after the window can no longer
+// be planned. An empty id is filled in when the window is stored.
+func reserveWindowArgs(plans BatteryPlans, args map[string]any, wall func() (int64, bool)) (func() error, *ErrorBody) {
+	op := OpBatteryReserveWindowSet
+	if args["clear_all"] == true {
+		if len(args) != 1 {
+			return nil, badArg(op, "clear_all", true)
+		}
+		return func() error { return plans.ClearReserveWindow("") }, nil
+	}
+	if args["clear"] == true {
+		id, _ := args["id"].(string)
+		if len(args) != 2 || id == "" {
+			return nil, badArg(op, "id", args["id"])
+		}
+		return func() error { return plans.ClearReserveWindow(id) }, nil
+	}
+	if _, ok := args["clear"]; ok {
+		return nil, badArg(op, "clear", args["clear"])
+	}
+	if _, ok := args["clear_all"]; ok {
+		return nil, badArg(op, "clear_all", args["clear_all"])
+	}
+	soc, ok := argNum(args, "soc")
+	if !ok || soc <= 0 || soc > 1 {
+		return nil, badArg(op, "soc", args["soc"])
+	}
+	w := mpc.ReserveWindow{SoC: soc}
+	if _, present := args["id"]; present {
+		id, _ := args["id"].(string)
+		if !mpc.ValidReserveWindowID(id) {
+			return nil, badArg(op, "id", args["id"])
+		}
+		w.ID = id
+	}
+	if _, present := args["from_ms"]; present {
+		from, ok := argInt(args, "from_ms")
+		if !ok || from <= 0 {
+			return nil, badArg(op, "from_ms", args["from_ms"])
+		}
+		w.FromMs = from
+	}
+	if _, present := args["until_ms"]; present {
+		until, ok := argInt(args, "until_ms")
+		if !ok || until <= 0 {
+			return nil, badArg(op, "until_ms", args["until_ms"])
+		}
+		w.UntilMs = until
+	}
+	now, known := wall()
+	if !known {
+		return nil, batteryUnavailable(op)
+	}
+	if w.FromMs == 0 {
+		w.FromMs = now
+	}
+	if err := w.Validate(time.UnixMilli(now)); err != nil {
+		return nil, badArg(op, windowArgName(err), err.Error())
+	}
+	return func() error { return plans.ApplyReserveWindow(w) }, nil
+}
+
+func windowArgName(err error) string {
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "until"):
+		return "until_ms"
+	case strings.Contains(msg, "from"):
+		return "from_ms"
+	case strings.Contains(msg, "id"):
+		return "id"
+	default:
+		return "soc"
+	}
 }
 
 func (h *Handler) setBatteryPlan(cmd Cmd, uptimeMs int64) error {

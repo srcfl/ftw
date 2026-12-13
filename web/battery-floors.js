@@ -24,6 +24,10 @@ const COPY = {
     backupUnknown: "Backup: unknown (off-grid minimum missing)",
     noSolar: "solar not counted",
     h: "h", min: "min", d: "d",
+    reserveFloor: (pct) => `Planning floor: ${pct}`,
+    reserveReleased: "Planning floor released while off grid",
+    reserveWindows: (n) => (n === 1 ? "1 reserve window" : `${n} reserve windows`),
+    reserveShort: (kwh) => `The plan is ${kwh} short`,
   },
   sv: {
     onGrid: "Min-SoC på nät",
@@ -36,6 +40,10 @@ const COPY = {
     backupUnknown: "Backup: okänt (min-SoC i ödrift saknas)",
     noSolar: "utan sol",
     h: "h", min: "min", d: "d",
+    reserveFloor: (pct) => `Planens min-SoC: ${pct}`,
+    reserveReleased: "Planens min-SoC är släppt i ödrift",
+    reserveWindows: (n) => (n === 1 ? "1 reservfönster" : `${n} reservfönster`),
+    reserveShort: (kwh) => `Planen saknar ${kwh}`,
   },
 };
 
@@ -170,7 +178,28 @@ export function batteryFloorLines(status, loadW, lang) {
   for (const b of view) lines.push(...driverLines(b, many ? `${b.driver}: ` : ""));
   const backup = backupLine(status, loadW, lang);
   if (backup) lines.push(backup);
+  const reserve = reserveWindowLine(status, lang);
+  if (reserve) lines.push(reserve);
   return lines;
+}
+
+// reserveWindowLine is the planning floor an external system asked for.
+// Empty when the status carries no windows. Off the grid the floor is
+// released: FTW is not holding the battery.
+export function reserveWindowLine(status, lang) {
+  const block = status && status.reserve_windows;
+  if (!block || typeof block !== "object") return "";
+  const windows = Array.isArray(block.windows) ? block.windows : [];
+  const floor = finite(block.effective_floor_soc);
+  if (!windows.length && !(floor > 0)) return "";
+  const c = floorsCopy(lang || floorsLanguage());
+  if (block.released === true) return c.reserveReleased;
+  const parts = [];
+  if (floor !== null && floor > 0) parts.push(c.reserveFloor(fmtPct(floor)));
+  else if (windows.length) parts.push(c.reserveWindows(windows.length));
+  const short = finite(block.short_wh);
+  if (short !== null && short > 0) parts.push(c.reserveShort(fmtKwh(short)));
+  return parts.join(" · ");
 }
 
 if (typeof window !== "undefined") {

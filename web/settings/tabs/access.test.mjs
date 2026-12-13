@@ -403,6 +403,29 @@ describe("a request waiting for the owner", () => {
     assert.equal(odd[0].value, "1e+300");
   });
 
+  it("shows a reserve window's times as dates", () => {
+    const from = Date.UTC(2026, 11, 14, 12, 0);
+    const until = Date.UTC(2026, 11, 14, 17, 0);
+    const reg = {
+      agentArgs: {
+        "battery.reserve_window.set": [
+          { name: "soc", label: "Charge level to keep", kind: "ratio" },
+          { name: "from_ms", label: "From", kind: "number" },
+          { name: "until_ms", label: "Until", kind: "number" },
+        ],
+      },
+    };
+    const rows = P.requestArgs({
+      op: "battery.reserve_window.set",
+      args: { soc: 0.95, from_ms: from, until_ms: until },
+    }, reg);
+    assert.deepEqual(rows.map((r) => r.label), ["Charge level to keep", "From", "Until"]);
+    assert.equal(rows[0].value, "95 %");
+    assert.match(rows[1].value, /2026/);
+    assert.match(rows[2].value, /2026/);
+    assert.doesNotMatch(rows[1].value, new RegExp(String(from)));
+  });
+
   it("shows limits to the watt, and one that is off as off", () => {
     const rows = (args) => P.requestArgs({ op: "site.limits.set", args }, registry).map((r) => r.value);
     assert.deepEqual(rows({ import_ceiling_w: 6250, peak_limit_w: 4000, grid_target_w: -50 }), ["6.25 kW", "4 kW", "50 W to the grid"]);

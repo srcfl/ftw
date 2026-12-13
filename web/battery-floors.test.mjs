@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {batteryFloorLines, batteryFloorsView, backupHours, backupLine, fmtDuration, fmtPct} from './battery-floors.js';
+import {batteryFloorLines, batteryFloorsView, backupHours, backupLine, fmtDuration, fmtPct, reserveWindowLine} from './battery-floors.js';
 import {offGridView, offGridLines} from './offgrid.js';
 
 // The levels are whatever Core reports. These fixtures use arbitrary ones;
@@ -112,6 +112,29 @@ test('the off-grid banner carries the levels and the backup at the house load', 
   const lines = offGridLines(offGridView(st, 'sv'));
   assert.ok(lines.some(l => l === 'Min-SoC i ödrift: 8 % · från växelriktaren'), lines.join('|'));
   assert.ok(lines.some(l => l.includes('ca 7 h 30 min vid 800 W')), lines.join('|'));
+});
+
+test('a reserve window says the planning floor, in English and Swedish', () => {
+  const extra = {
+    reserve_windows: {
+      windows: [{id: 'week', soc: 0.4}],
+      effective_floor_soc: 0.4,
+      short_wh: 1200,
+    },
+  };
+  const en = batteryFloorLines(status(inv(0.1), inv(0.05), extra), 1000, 'en');
+  assert.ok(en.some((l) => l.includes('Planning floor: 40 %') && l.includes('1.2 kWh')), en.join('|'));
+  const sv = reserveWindowLine(status(inv(0.1), inv(0.05), extra), 'sv');
+  assert.equal(sv, 'Planens min-SoC: 40 % · Planen saknar 1.2 kWh');
+});
+
+test('off grid the planning floor is released, and a future window is only counted', () => {
+  const released = {reserve_windows: {windows: [{id: 'storm'}], effective_floor_soc: 0, released: true}};
+  assert.equal(reserveWindowLine(status(inv(0.1), inv(0.05), released), 'en'), 'Planning floor released while off grid');
+  assert.equal(reserveWindowLine(status(inv(0.1), inv(0.05), released), 'sv'), 'Planens min-SoC är släppt i ödrift');
+  const later = {reserve_windows: {windows: [{id: 'a'}, {id: 'b'}], effective_floor_soc: 0}};
+  assert.equal(reserveWindowLine({reserve_windows: later.reserve_windows}, 'sv'), '2 reservfönster');
+  assert.equal(reserveWindowLine({}, 'en'), '');
 });
 
 test('the banner does not change for a status without floors', () => {

@@ -451,6 +451,15 @@ type State struct {
 	// the hour's import limit included, while fuse protection may still
 	// discharge under it to keep the main fuse from tripping (#2125).
 	BackupReserveSoC float64
+	// ReserveWindowSoC is the fleet SoC an active reserve window holds now
+	// (0..1), or 0 when none holds or the site is off the grid. main.go
+	// refreshes it every tick from mpc.Service.ReserveWindowFloorSoC.
+	// The risk it guards is spending, before the window ends, energy the
+	// owner asked to have on hand — ahead of a storm or a planned outage.
+	// Fuse protection may still discharge under it: a tripped main fuse is
+	// the worse harm. It is a planning floor. Dispatch does not write an
+	// inverter's minimum-charge or backup register for it.
+	ReserveWindowSoC float64
 	// BatteryBoostActive reports a valid lease on a plugged-in loadpoint
 	// that is not surplus-only, whether or not its car draws yet. The room
 	// a battery makes counts for the car from the start
@@ -3030,14 +3039,14 @@ func (s *State) batteryMayCoverEV() bool {
 }
 
 // dischargeReserveSoC is the SoC no battery is discharged under but by fuse
-// protection: the higher of a boost lease's reserve and the owner's backup
-// reserve. Zero is none.
+// protection: the higher of a boost lease's reserve, the owner's backup
+// reserve and an active reserve window. Zero is none.
 func (s *State) dischargeReserveSoC() float64 {
 	if s == nil {
 		return 0
 	}
 	reserve := 0.0
-	for _, soc := range []float64{s.BatteryBoostReserveSoC, s.BackupReserveSoC} {
+	for _, soc := range []float64{s.BatteryBoostReserveSoC, s.BackupReserveSoC, s.ReserveWindowSoC} {
 		if soc > reserve && soc <= 1 && !math.IsNaN(soc) {
 			reserve = soc
 		}

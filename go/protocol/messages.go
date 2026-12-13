@@ -40,9 +40,10 @@ const (
 	// OpSetMode changes the site operating mode. It goes through the same
 	// mode validation the API and Home Assistant use — a second validator
 	// here would be a second place for the two to disagree.
-	OpSetMode           = "site.mode.set"
-	OpBatteryGoalSet    = "battery.goal.set"
-	OpBatteryReserveSet = "battery.reserve.set"
+	OpSetMode                 = "site.mode.set"
+	OpBatteryGoalSet          = "battery.goal.set"
+	OpBatteryReserveSet       = "battery.reserve.set"
+	OpBatteryReserveWindowSet = "battery.reserve_window.set"
 	// OpBatteryHold charges, discharges or pauses the batteries for at most
 	// 30 minutes, or ends that with `clear`. The hold the HTTP route
 	// installs.

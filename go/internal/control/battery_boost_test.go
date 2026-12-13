@@ -68,6 +68,24 @@ func TestBatteryBoostReserveClampsNormalDischarge(t *testing.T) {
 	}
 }
 
+func TestReserveWindowFloorClampsDischargeUntilItIsReleased(t *testing.T) {
+	store := telemetry.NewStore()
+	soc := 0.40
+	store.Update("battery", telemetry.DerBattery, 0, &soc, nil)
+	state := &State{ReserveWindowSoC: 0.50}
+	got := applyBatteryBoostReserve([]DispatchTarget{{Driver: "battery", TargetW: -4000}}, store, state, map[string]float64{"battery": 10000})
+	if len(got) != 1 || got[0].TargetW != 0 || !got[0].Clamped {
+		t.Fatalf("under the window = %+v", got)
+	}
+	// Off the grid the control loop stores 0: the floor is released and a
+	// discharge the plan asked for is left alone.
+	state.ReserveWindowSoC = 0
+	got = applyBatteryBoostReserve([]DispatchTarget{{Driver: "battery", TargetW: -4000}}, store, state, map[string]float64{"battery": 10000})
+	if got[0].TargetW != -4000 || got[0].Clamped {
+		t.Fatalf("released = %+v", got)
+	}
+}
+
 func TestBatteryBoostReserveFailsClosedWithoutSoC(t *testing.T) {
 	store := telemetry.NewStore()
 	store.Update("battery", telemetry.DerBattery, 0, nil, nil)

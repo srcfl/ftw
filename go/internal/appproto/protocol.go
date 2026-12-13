@@ -152,6 +152,7 @@ const (
 	OpSetMode                 = protocol.OpSetMode
 	OpBatteryGoalSet          = protocol.OpBatteryGoalSet
 	OpBatteryReserveSet       = protocol.OpBatteryReserveSet
+	OpBatteryReserveWindowSet = protocol.OpBatteryReserveWindowSet
 	OpBatteryHold             = protocol.OpBatteryHold
 	OpBatterySelfTestStart    = protocol.OpBatterySelfTestStart
 	OpPVHold                  = protocol.OpPVHold

@@ -3271,11 +3271,21 @@ func main() {
 			if gridChanged {
 				slog.Info("grid state changed", "state", gs.State, "since", time.UnixMilli(gs.SinceMs).UTC(), "reports", gs.Reports)
 			}
-			if held, changed := offGrid.Observe(gs); changed {
+			held, gridHoldChanged := offGrid.Observe(gs)
+			if gridHoldChanged {
 				if held {
 					slog.Warn("off-grid: FTW is observing and will not actuate", "grid", gs.State)
 				} else {
 					slog.Info("on-grid: FTW may actuate again", "grid", gs.State)
+				}
+			}
+			// A reserve window's floor is released while actuation is held,
+			// and the next plan on either side of that edge is made without
+			// or with the window. FTW still sends nothing off the grid.
+			if mpcSvc != nil {
+				mpcSvc.SetSiteOffGrid(held)
+				if gridHoldChanged {
+					mpcSvc.RequestReplan("grid_state")
 				}
 			}
 			// A forced charge lasts its session or the outage, whichever
@@ -3539,6 +3549,7 @@ func main() {
 				ctrl.BatteryBoostReserveSoC = boostReserveSoC
 				if mpcSvc != nil {
 					ctrl.BackupReserveSoC = mpcSvc.BackupReserveFloorSoC()
+					ctrl.ReserveWindowSoC = mpcSvc.ReserveWindowFloorSoC(tickNow)
 				}
 				ctrl.BatteryBoostActive = boostActive
 				ctrl.SetEVCommanded(lpStatesSnapshot)
@@ -4346,6 +4357,7 @@ func buildMPC(cfg *config.Config, st *state.Store, tel *telemetry.Store, capacit
 	if st != nil {
 		svc.SetBackupReserve(api.LoadBackupReserve(st.LoadConfig))
 		svc.SetBatteryGoal(api.LoadBatteryGoal(st.LoadConfig, time.Now()))
+		svc.SetReserveWindows(api.LoadReserveWindows(st.LoadConfig, time.Now()))
 	}
 	// Release defaults select the beta worker. An explicit engine wins;
 	// Core DP remains available as an explicit choice and as fallback.

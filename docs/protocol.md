@@ -622,8 +622,59 @@ It makes no claim about delivered energy.
 | --- | --- |
 | `battery.goal.set` | `{"soc":0.8,"by_ms":…}` with an absolute Unix time in milliseconds up to seven days ahead, or `{"cancel":true}` |
 | `battery.reserve.set` | `{"kind":"percent","value":30}`, `{"kind":"hours","value":4}` or `{"kind":"off"}` |
+| `battery.reserve_window.set` | `{"soc":0.95,"from_ms":…,"until_ms":…}` holds that level from `from_ms` until `until_ms`. Omit `until_ms` for a point goal at `from_ms`. Omit `from_ms` to start a hold now. `{"id":"…","clear":true}` removes one window. `{"clear_all":true}` removes every window. |
 
 The target is a fraction above zero through one. The planner uses whole
 minutes and rounds a deadline down. The reserve accepts positive values
 through 100 percent or 48 hours. Read back the goal at `/api/battery/goal`
 and the reserve at `/api/backup_reserve`. A plan may follow the setting later.
+
+### Reserve windows
+
+A reserve window is a minimum state of charge over a stretch of time, or
+by one moment. Home Assistant and an agent set it; Core plans and dispatches
+it. Core does not write an inverter's minimum-charge or backup register.
+
+`POST /api/battery/reserve-windows` adds a window, or replaces the one with
+the same `id`. Send one of `soc` (0–1) or `soc_pct` (0–100). `from_ms`
+defaults to now. Without `until_ms` the window is a point goal at `from_ms`,
+the same shape as `POST /api/battery/goal`, which is unchanged and still
+holds the single goal. `from_ms` must be before `until_ms`. Either instant
+is at most 14 days ahead. A window beyond the price horizon is stored and
+applied once it comes inside the plan. A level above the battery's top is
+planned at the top; the request is kept and the plan reports `planned_soc`.
+A window the batteries cannot reach keeps its target and reports `short_wh`.
+
+The floor of a slot is the highest of the operating minimum, the backup
+reserve and every hold that covers the slot. The battery is charged at the
+cheapest slots that still arrive by the window's start, and is not
+discharged below the floor during the hold. A point goal ends when it is
+due and is not held afterwards.
+
+`GET /api/battery/reserve-windows` lists the windows that have not ended,
+`effective_floor_soc` now, and what the latest plan does for them.
+`DELETE /api/battery/reserve-windows/{id}` removes one.
+`DELETE /api/battery/reserve-windows` removes every window. Windows are
+stored until they end, including across a restart.
+
+`/api/status` carries the same list as `reserve_windows`, with
+`effective_floor_soc`. While the site is off the grid that floor is
+`released`: FTW sends nothing, and the inverter uses the battery. The
+windows stay and apply again when the site is back on the grid.
+
+```bash
+# 21–28 December 2026 UTC, at least 40 %.
+curl -s -X POST "$FTW/api/battery/reserve-windows" \
+  -H 'content-type: application/json' \
+  -d '{"soc_pct":40,"from_ms":1797811200000,"until_ms":1798416000000}'
+
+# 14 December 2026 13:00 UTC, at least 95 %. A point goal.
+curl -s -X POST "$FTW/api/battery/reserve-windows" \
+  -H 'content-type: application/json' \
+  -d '{"soc_pct":95,"from_ms":1797253200000}'
+
+# 14 December 2026 13:00–18:00 UTC, at least 95 %. Reach it by 13:00 and hold it.
+curl -s -X POST "$FTW/api/battery/reserve-windows" \
+  -H 'content-type: application/json' \
+  -d '{"soc_pct":95,"from_ms":1797253200000,"until_ms":1797271200000}'
+```

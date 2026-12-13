@@ -1129,7 +1129,7 @@ func (h *Handler) runCmd(ctx context.Context, cmd Cmd, by string) error {
 	switch cmd.Op {
 	case OpSetMode:
 		return h.setMode(ctx, cmd, uptimeMs)
-	case OpBatteryGoalSet, OpBatteryReserveSet:
+	case OpBatteryGoalSet, OpBatteryReserveSet, OpBatteryReserveWindowSet:
 		return h.setBatteryPlan(cmd, uptimeMs)
 	case OpBatteryHold:
 		return h.batteryHold(cmd, uptimeMs)

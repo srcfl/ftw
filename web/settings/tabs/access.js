@@ -53,6 +53,7 @@
     "car.soc.set": "Set a car's charge level",
     "battery.goal.set": "Change the battery charge goal",
     "battery.reserve.set": "Change the backup reserve",
+    "battery.reserve_window.set": "Set a minimum charge for a time",
     "site.limits.set": "Change the power limits",
     "driver.control": "Adjust a heat pump or other device",
     "battery.selftest.start": "Test a battery for about three minutes",
@@ -406,7 +407,7 @@
       if(v===127) return "Every day";
       return ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"].filter(function(_,i){return !!(v & (1<<i));}).join(", ");
     }
-    if (arg.name === "by_ms" && Number.isInteger(v) && v > 0 && v < 1e13) return dateText(v);
+    if ((arg.name === "by_ms" || arg.name === "from_ms" || arg.name === "until_ms") && Number.isInteger(v) && v > 0 && v < 1e13) return dateText(v);
     if (arg.kind === "ratio") return Math.round(v * 100) + " %";
     if (arg.name === "import_ceiling_w" && v === 0) return "off";
     // Site convention: plus is power from the grid.

@@ -438,6 +438,9 @@ type Plan struct {
 	// Goal is what the plan does for the battery goal; nil when none is
 	// active.
 	Goal *GoalPlan `json:"goal,omitempty"`
+	// Windows is what the plan does for each reserve window. Empty when
+	// none is set.
+	Windows []WindowPlan `json:"windows,omitempty"`
 }
 
 // ShadowPlan is a challenger candidate calculated alongside the active plan.

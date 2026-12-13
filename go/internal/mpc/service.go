@@ -291,6 +291,11 @@ type Service struct {
 	reserveCostBusy   bool
 	// batteryGoal is the active battery goal (battery_goal.go); nil is none.
 	batteryGoal *BatteryGoal
+	// reserveWindows are the owner's timed floors (reserve_window.go).
+	reserveWindows []ReserveWindow
+	// siteOffGrid is set by the control loop while FTW is not actuating.
+	// A reserve window's floor is released then: the inverter uses the battery.
+	siteOffGrid bool
 
 	shadowBusy        bool
 	shadowCancel      context.CancelFunc
@@ -1049,6 +1054,65 @@ func (s *Service) BatteryGoal(now time.Time) *BatteryGoal {
 	return &g
 }
 
+// SetReserveWindows replaces the reserve windows. The caller has already
+// dropped any that cannot be planned.
+func (s *Service) SetReserveWindows(list []ReserveWindow) {
+	s.mu.Lock()
+	s.reserveWindows = append([]ReserveWindow(nil), list...)
+	s.mu.Unlock()
+}
+
+// ReserveWindows is the windows that have not ended, copied so a caller
+// cannot change the service's list.
+func (s *Service) ReserveWindows(now time.Time) []ReserveWindow {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]ReserveWindow, 0, len(s.reserveWindows))
+	for _, w := range s.reserveWindows {
+		if w.Live(now) && w.Validate(now) == nil {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+// SetSiteOffGrid records whether the control loop is holding actuation.
+// While it is, ReserveWindowFloorSoC is zero: the reserve is released.
+func (s *Service) SetSiteOffGrid(off bool) {
+	s.mu.Lock()
+	s.siteOffGrid = off
+	s.mu.Unlock()
+}
+
+// SiteOffGrid reports the flag SetSiteOffGrid last stored.
+func (s *Service) SiteOffGrid() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.siteOffGrid
+}
+
+// ReserveWindowFloorSoC is the fleet SoC the highest hold covers now, for
+// dispatch, capped at the operating top. Zero when none holds or the site
+// is off the grid. A point goal does not hold a floor.
+func (s *Service) ReserveWindowFloorSoC(now time.Time) float64 {
+	s.mu.RLock()
+	off := s.siteOffGrid
+	list := append([]ReserveWindow(nil), s.reserveWindows...)
+	socMax := s.Defaults.SoCMax
+	s.mu.RUnlock()
+	if off {
+		return 0
+	}
+	floor := 0.0
+	for _, w := range list {
+		if !w.Holds(now) || w.Validate(now) != nil {
+			continue
+		}
+		floor = max(floor, plannedWindowSoC(w.SoC, socMax))
+	}
+	return floor
+}
+
 // BackupReserveFloorSoC is the fleet SoC the backup reserve holds now, for
 // dispatch: the latest plan's floor for its first slot. Before a plan has
 // one, a percent reserve is its share and an hours reserve the base load
@@ -1770,11 +1834,17 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 		}
 	}
 	// Keep both forecast paths aligned before deriving any per-slot limits.
-	goal := s.BatteryGoal(now)
-	if goal != nil {
-		slots = splitAtBatteryGoal(slots, goal.ByMs, now.UnixMilli())
-		legacySlots = splitAtBatteryGoal(legacySlots, goal.ByMs, now.UnixMilli())
+	// Off the grid a window is not cut into the timeline: the floor is
+	// released and the plan is the one with no window.
+	siteOffGrid := s.SiteOffGrid()
+	var reserveWindows []ReserveWindow
+	if !siteOffGrid {
+		reserveWindows = s.ReserveWindows(now)
 	}
+	goal := s.BatteryGoal(now)
+	nowMs := now.UnixMilli()
+	slots = splitForBatteryNeeds(slots, goal, reserveWindows, nowMs)
+	legacySlots = splitForBatteryNeeds(legacySlots, goal, reserveWindows, nowMs)
 	forecastInputs = append([]Slot(nil), slots...)
 	liveLoadW, liveLoadOK := s.liveHouseLoadW()
 	liveLoadOK = liveLoadOK && finite(liveLoadW) && liveLoadW >= 0
@@ -1951,6 +2021,18 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 	var goalPlan *GoalPlan
 	if goal != nil && goal.ByMs > executionNow.UnixMilli() && p.CapacityWh > 0 {
 		goalPlan = applyBatteryGoal([][]Slot{slots, fallbackSlots, baseForecastSlots}, slots, p, *goal)
+	}
+	// Reserve windows share that target, and a hold also raises the floor.
+	// Off the grid they are listed and not applied.
+	var windowPlans []WindowPlan
+	if p.CapacityWh > 0 {
+		if siteOffGrid {
+			if live := s.ReserveWindows(executionNow); len(live) > 0 {
+				windowPlans = releasedWindowPlans(live, p)
+			}
+		} else if len(reserveWindows) > 0 {
+			windowPlans = applyReserveWindows([][]Slot{slots, fallbackSlots, baseForecastSlots}, slots, p, reserveWindows)
+		}
 	}
 
 	// Default terminal valuation. Mode-dependent because self-consumption
@@ -2415,6 +2497,15 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 		published := *goalPlan
 		published.ShortWh = goalShortWh(slots, plan, published, p)
 		plan.Goal = &published
+	}
+	if len(windowPlans) > 0 {
+		published := append([]WindowPlan(nil), windowPlans...)
+		for i := range published {
+			if !published[i].Released {
+				published[i].ShortWh = windowShortWh(slots, plan, published[i], p)
+			}
+		}
+		plan.Windows = published
 	}
 	cautionChanged := plan.CautionOff != (s.last != nil && s.last.CautionOff)
 	s.last = &plan

@@ -19,8 +19,9 @@ import (
 // Core DP cannot plan several storages, so there the cost is unknown.
 
 // withoutReserve is slots without the reserve's floors and refill target,
-// keeping a battery goal's target.
-func withoutReserve(slots []Slot, goal *GoalPlan) []Slot {
+// keeping a battery goal's target and any reserve window. The cost of the
+// backup reserve is then not also the cost of a window.
+func withoutReserve(slots []Slot, goal *GoalPlan, windows []WindowPlan) []Slot {
 	out := append([]Slot(nil), slots...)
 	goalSlot := -1
 	if goal != nil && goal.InHorizon {
@@ -32,6 +33,9 @@ func withoutReserve(slots []Slot, goal *GoalPlan) []Slot {
 		if i == goalSlot {
 			out[i].SoCTarget = goal.PlannedSoC
 		}
+	}
+	for _, w := range windows {
+		stampPlannedWindow(out, w)
 	}
 	return out
 }
@@ -75,7 +79,7 @@ func (s *Service) startReserveCost(plan Plan, slots []Slot, p Params) {
 	if plan.Reserve == nil || coreDPModelError(p) != nil {
 		return
 	}
-	without := withoutReserve(slots, plan.Goal)
+	without := withoutReserve(slots, plan.Goal, plan.Windows)
 	s.mu.Lock()
 	if s.stopping || s.reserveCostBusy {
 		s.mu.Unlock()

@@ -11,10 +11,13 @@ import (
 )
 
 type testBatteryPlans struct {
-	calls   int
-	goal    *mpc.BatteryGoal
-	reserve mpc.BackupReserve
-	err     error
+	calls      int
+	goal       *mpc.BatteryGoal
+	reserve    mpc.BackupReserve
+	window     mpc.ReserveWindow
+	cleared    string
+	clearedAll bool
+	err        error
 	// noPlanner is a box that plans nothing.
 	noPlanner bool
 }
@@ -29,6 +32,17 @@ func (p *testBatteryPlans) ApplyBatteryGoal(g *mpc.BatteryGoal) error {
 func (p *testBatteryPlans) ApplyBackupReserve(r mpc.BackupReserve) error {
 	p.calls++
 	p.reserve = r
+	return p.err
+}
+func (p *testBatteryPlans) ApplyReserveWindow(w mpc.ReserveWindow) error {
+	p.calls++
+	p.window = w
+	return p.err
+}
+func (p *testBatteryPlans) ClearReserveWindow(id string) error {
+	p.calls++
+	p.cleared = id
+	p.clearedAll = id == ""
 	return p.err
 }
 
@@ -47,6 +61,11 @@ func TestBatteryCommands(t *testing.T) {
 		{"off", OpBatteryReserveSet, map[string]any{"kind": "off"}, true, false},
 		{"too long", OpBatteryReserveSet, map[string]any{"kind": "hours", "value": 49.0}, false, false},
 		{"persist", OpBatteryReserveSet, map[string]any{"kind": "hours", "value": 4.0}, true, true},
+		{"window", OpBatteryReserveWindowSet, map[string]any{"soc": 0.95, "from_ms": int64(1760003600000), "until_ms": int64(1760022000000)}, true, false},
+		{"point window", OpBatteryReserveWindowSet, map[string]any{"soc": 0.8, "from_ms": int64(1760003600000)}, true, false},
+		{"clear window", OpBatteryReserveWindowSet, map[string]any{"id": "storm", "clear": true}, true, false},
+		{"clear windows", OpBatteryReserveWindowSet, map[string]any{"clear_all": true}, true, false},
+		{"window too far", OpBatteryReserveWindowSet, map[string]any{"soc": 0.4, "until_ms": int64(1760000000000 + 15*24*3600*1000)}, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, _, rec, _ := newRig(t)
