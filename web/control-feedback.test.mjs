@@ -336,3 +336,16 @@ test('no order below 6 A a phase says why the car gets nothing', () => {
  assert.match(below.next,/phase mode/);
  assert.doesNotMatch(below.text,/cannot describe/);
 });
+
+test('a charger that balances its own load reads as following, and waits calmly', () => {
+  const run = {kind: 'ev', mode: 'manual', status: 'following', reason: 'own_load_balancing', severity: 'info',
+    sent_w: 11520, actual_w: 5500, requested_a: 16.7, offered_a: 16};
+  const now = controlStatus(row(run));
+  assert.equal(now.title, 'Charging at its own current');
+  assert.equal(now.text, 'Charging 5.5 kW. The charger balances its own load and sets its own current, up to 11.5 kW.');
+  const wait = controlStatus(row({...run, status: 'waiting', reason: 'own_load_balancing_wait', actual_w: 0}));
+  assert.equal(wait.title, 'Waiting for the charger');
+  assert.match(wait.text, /starts when the home leaves it enough current/);
+  assert.equal(wait.next, 'FTW reports a problem if the car has not started within 15 minutes.');
+  assert.equal(wait.tone, 'neutral');
+});

@@ -89,6 +89,16 @@ type Config struct {
 	// for any car. The cars runtime reads it when it names the car at a
 	// plug-in (docs/cars.md); nothing here acts on it.
 	Car string `yaml:"car,omitempty" json:"car,omitempty"`
+
+	// OwnBalancing is set for a start/stop charger that keeps to the main
+	// fuse by itself (config.FixedCharger.OwnBalancing). Its order is
+	// MaxChargeW; what it draws, down to nothing, is its own choice.
+	// FuseStartW is the power the fuse must have room for before it starts.
+	// Zero is the whole step: for every other charger, for a saved step that
+	// needs review, and while an import limit is set (SetImportLimited).
+	// Both come from the driver's config and are never saved here.
+	OwnBalancing bool    `yaml:"-" json:"-"`
+	FuseStartW   float64 `yaml:"-" json:"-"`
 }
 
 // CarVisitors is the Car of a charger for visitors. A car id is 32 hex
@@ -284,6 +294,12 @@ type State struct {
 	// CommandedPhases is 1 or 3: the phases the last command lands on, from
 	// its phase_mode and split. Zero before the first command.
 	CommandedPhases int `json:"-"`
+	// OwnBalancing and FuseStartW are the loadpoint's, as Config has them.
+	OwnBalancing bool    `json:"-"`
+	FuseStartW   float64 `json:"-"`
+	// BatteryBoosted is set on the dispatch snapshot for a loadpoint whose
+	// battery boost is served now.
+	BatteryBoosted bool `json:"-"`
 
 	// CommandedReason names the dispatch branch that decided CommandedW:
 	// "plan", "no_plan_budget", "pv_surplus", "pv_surplus_pause",
@@ -338,6 +354,7 @@ type Manager struct {
 	mu                    sync.RWMutex
 	byID                  map[string]*loadpointRuntime
 	order                 []string // insertion-preserving id list for deterministic listing
+	importLimited         bool     // an import limit is set (setImportLimited)
 
 	// intentMu serializes durable goal and solar edits with config reloads.
 	intentMu sync.Mutex
@@ -834,7 +851,9 @@ func (m *Manager) Configs() []Config {
 	out := make([]Config, 0, len(m.order))
 	for _, id := range m.order {
 		if lp, ok := m.byID[id]; ok {
-			out = append(out, lp.Config)
+			cfg := lp.Config
+			cfg.FuseStartW = m.fuseStartW(lp)
+			out = append(out, cfg)
 		}
 	}
 	return out
@@ -991,9 +1010,15 @@ func (m *Manager) observe(id string, pluggedIn bool, powerW, deliveredWh float64
 		// that stopped requesting chose to stop. Neither is a failure.
 		selfInflicted := lp.surplusWithheld ||
 			(lp.commandedKnown && lp.commandedW < steadyChargeFloorW)
+		// A charger that balances its own load stops by itself when the
+		// house leaves it too little, and starts again when it can.
+		confirm := interruptConfirm
+		if lp.OwnBalancing {
+			confirm = LoadBalancerRaiseWait
+		}
 		if lp.steadyRunArmed && !lp.chargingDeclined && requestActive &&
 			!selfInflicted && !lp.stoppedSince.IsZero() &&
-			now.Sub(lp.stoppedSince) >= interruptConfirm {
+			now.Sub(lp.stoppedSince) >= confirm {
 			lp.steadyRunArmed = false
 			fired = append(fired, events.ChargingInterrupted{
 				LoadpointID: id,
@@ -1435,6 +1460,8 @@ func (lp *loadpointRuntime) snapshot() State {
 		CommandedReason:          lp.commandedReason,
 		CommandedKnown:           lp.commandedKnown,
 		CommandedPhases:          lp.commandedPhases,
+		OwnBalancing:             lp.OwnBalancing,
+		FuseStartW:               lp.FuseStartW,
 		CarPhase:                 lp.carPhases.phase,
 	}
 	switch {

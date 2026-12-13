@@ -52,7 +52,7 @@ func ModeCatalog() []ModeInfo {
 		// the grid. Say what the operator gets: the batteries stop, the
 		// fuse still wins, and the EV is somebody else's switch.
 		{ModeIdle, "Stop batteries", "Hold every battery at 0 W for as long as this mode is on, so none of them drifts back to the inverter's own behaviour. Fuse protection still applies: a battery discharges if the site is about to trip its main fuse. EV charging and PV curtailment carry on — stop those on their own controls.", TierAdvanced},
-		{ModeSelfConsumption, "Self (manual)", "Manual self-consumption — PI chases grid target, no plan.", TierAdvanced},
+		{ModeSelfConsumption, "Self (manual)", "Keeps the grid meter near zero with the home battery, without the plan. The battery also covers a car that is charging. To keep the battery for the house, choose Passive or Active arbitrage.", TierAdvanced},
 		{ModePeakShaving, "Peak", "Limit grid import to the configured peak limit.", TierAdvanced},
 		{ModeCharge, "Charge", "Force full charge regardless of price.", TierAdvanced},
 		// Hidden — valid (API + HA + planner) but not surfaced as buttons.

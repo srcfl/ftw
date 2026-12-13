@@ -52,6 +52,9 @@ func CheckCharging(f *FixedCharger, lp *Loadpoint, reason string, stopped bool) 
 		if reason == "import_limit" {
 			limit = "import limit"
 		}
+		if f != nil && f.OwnBalancing && f.StartW > 0 && reason == "fuse_limit" {
+			return &ChargerCheck{reason, "FTW is waiting for room for this charger's lowest current under the site power limit.", "FTW checks again automatically. If FTW keeps stopping the charger, set the charger's own grid limit at least 1 A below FTW's main fuse."}
+		}
 		if f != nil {
 			return &ChargerCheck{reason, "FTW is waiting for the full charging step to fit under the " + limit + ".", "FTW checks again automatically. Other loads can keep this charger waiting."}
 		}

@@ -96,6 +96,7 @@ func (c *Controller) freezeFuseBudget(now time.Time, samples map[string]EVSample
 	c.tickFuseRooms = make(map[string]fuseRoom, len(requests))
 	remaining := total
 	for _, request := range requests {
+		request.cfg, request.wantW = fuseShare(request.cfg, request.wantW)
 		want := math.Min(request.wantW, remaining)
 		mode := c.tickChoices[request.cfg.ID].phaseMode
 		split := c.commandSplitW(now, request.cfg)
@@ -197,7 +198,7 @@ func (c *Controller) creditA(id string, phases int) float64 {
 	if !st.CommandedKnown || st.CommandedW <= 0 || site.Voltage <= 0 || (st.CommandedPhases != 3 && st.CommandedPhases != phases) {
 		return 0
 	}
-	return st.CommandedW / (site.Voltage * float64(min(st.CommandedPhases, site.Phases())))
+	return st.FuseOfferW() / (site.Voltage * float64(min(st.CommandedPhases, site.Phases())))
 }
 
 // phaseRoomCapW is the most a command may offer when it can add at most
@@ -218,9 +219,9 @@ func (c *Controller) phaseRoomCapW(id, mode string, wantW, split, roomA float64)
 	if phases == 3 && c.commandPhases(mode, capW, split) == 1 {
 		capW = math.Min(capW, (c.creditA(id, 1)+roomA)*site.Voltage)
 	}
-	if st, ok := c.manager.State(id); ok && st.CommandedKnown && st.CommandedPhases > 0 && st.CommandedW > capW &&
-		c.commandPhases(mode, math.Min(wantW, st.CommandedW), split) == st.CommandedPhases {
-		capW = st.CommandedW
+	if st, ok := c.manager.State(id); ok && st.CommandedKnown && st.CommandedPhases > 0 && st.FuseOfferW() > capW &&
+		c.commandPhases(mode, math.Min(wantW, st.FuseOfferW()), split) == st.CommandedPhases {
+		capW = st.FuseOfferW()
 	}
 	return capW
 }

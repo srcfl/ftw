@@ -485,10 +485,10 @@
         }
       }
       var group = field(fields, 'dev-charger-' + setting.key, setting.label, el);
-      if (setting.help) {
+      if (setting.help || setting.note) {
         var hint = document.createElement('p');
         hint.className = 'connection-hint';
-        hint.textContent = setting.help;
+        hint.textContent = setting.help || setting.note;
         group.appendChild(hint);
       }
     });

@@ -466,6 +466,13 @@ type State struct {
 	// evCommanded is the same offers per charger driver; SetEVCommanded
 	// keeps both.
 	evCommanded map[string]float64
+	// evOwnBalancing is the chargers that set their own current and may draw
+	// on Core's order (setOwnBalancing); evUnreportedW is what they draw beyond their readings
+	// (stepUnreportedEV), from evUse and evDrawReadings.
+	evOwnBalancing map[string]evOwnBalancing
+	evUnreportedW  float64
+	evUse          []siteUse
+	evDrawReadings map[string]evDrawReading
 	// evFuseDemands keeps this tick's intent before the fuse clamp so optional
 	// battery charging yields even when the EV cannot start yet.
 	evFuseDemands    []evFuseDemand
@@ -1707,7 +1714,9 @@ func ComputeDispatch(
 	// meter shows left after the car. The car leaves the signal below so
 	// the battery never discharges for it.
 	chargeGridW := gridW
+	state.evUnreportedW = 0
 	if state.Mode != ModeSelfConsumption && !state.BatteryCoversEV {
+		state.stepUnreportedEV(store, gridW-state.uncoveredEVChargingW())
 		gridW -= state.uncoveredEVChargingW()
 	}
 
@@ -3011,9 +3020,9 @@ func (s *State) uncoveredEVChargingW() float64 {
 	}
 	w := s.EVChargingW - s.coveredEVChargingW()
 	if w < 0 {
-		return 0
+		w = 0
 	}
-	return w
+	return w + s.evUnreportedW
 }
 
 func (s *State) batteryMayCoverEV() bool {

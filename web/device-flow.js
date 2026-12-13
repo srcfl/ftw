@@ -175,6 +175,11 @@
   }
 
   var CHARGER_PHASES = [{value: 1, label: '1 phase'}, {value: 3, label: '3 phases'}];
+  // The owner's word that the charger keeps to the main fuse by itself. The
+  // conditions are safety conditions, so they are always on the page (note).
+  var OWN_LOAD_BALANCING = {key: 'own_load_balancing', label: 'The charger balances its own load', type: 'checkbox', since: '0.2.0',
+    note: 'Turn on only if the charger has its own current clamp on the main supply, and its own grid limit is at least 1 A below FTW’s main fuse. ' +
+      'FTW then starts a start/stop charger when 6 A per phase fits, and the charger sets its own current. FTW still stops it when the main fuse is over its limit. While a peak import limit is set, the full current must fit first.'};
   var CHARGER_FIELDS = {
     home_assistant_charger: [
       {key: 'state_topic', label: 'MQTT state topic', type: 'text', placeholder: 'ftw/charger/zappi/state',
@@ -185,7 +190,8 @@
         help: 'Use the maximum set on your charger.'},
       {key: 'phases', label: 'Charging phases', options: CHARGER_PHASES, defaultValue: 3},
       {key: 'on_off', label: 'Start and stop only', type: 'checkbox',
-        help: 'Turn on for a Zappi integration that switches between Fast and Stopped.'}
+        help: 'Turn on for a Zappi integration that switches between Fast and Stopped.'},
+      OWN_LOAD_BALANCING
     ],
     myenergi_zappi: [
       {key: 'hub_serial', label: 'Hub serial number', type: 'text', inputmode: 'numeric',
@@ -197,6 +203,7 @@
       {key: 'max_a', label: 'Max current per phase (A)', type: 'number', min: 6, max: 32, placeholder: '32',
         help: 'Use the maximum set on your Zappi. The driver uses 32 A if left empty.'},
       {key: 'phases', label: 'Charging phases', options: CHARGER_PHASES, defaultValue: 1},
+      OWN_LOAD_BALANCING,
       {key: 'host', label: 'myenergi server override (optional)', type: 'text', placeholder: 's18.myenergi.net',
         help: 'Leave blank unless the FTW driver log asks for a specific myenergi server.'}
     ]
@@ -208,7 +215,10 @@
   }
 
   function chargerFields(driver, entry) {
-    return CHARGER_FIELDS[chargerKind(driver, entry)] || [];
+    // An older driver from the channel does not know a newer setting.
+    return (CHARGER_FIELDS[chargerKind(driver, entry)] || []).filter(function (field) {
+      return !field.since || !entry || !entry.version || versionAtLeast(entry.version, field.since);
+    });
   }
 
   function chargerConfigError(driver, entry) {
@@ -232,6 +242,9 @@
     if (kind === 'home_assistant_charger' || (cfg.max_a != null && cfg.max_a !== '')) {
       var amps = Number(cfg.max_a);
       if (!Number.isInteger(amps) || amps < 6 || amps > max) return 'Enter a whole number from 6 to ' + max + ' for max current per phase.';
+    }
+    if (kind === 'home_assistant_charger' && cfg.own_load_balancing === true && cfg.on_off !== true) {
+      return '“The charger balances its own load” is for a charger with “Start and stop only” on. Turn both on, or neither.';
     }
     if (cfg.phases != null && !CHARGER_PHASES.some(function (p) { return p.value === Number(cfg.phases); })) {
       return 'Choose 1 or 3 charging phases.';

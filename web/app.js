@@ -3038,6 +3038,8 @@
     var since = m.since_ms > 0 ? evFmtElapsed(Date.now() - m.since_ms) : "";
     var sinceP = since ? " (" + since + ")" : "";
     var reason = m.charger_reason ? " Charger reports: " + m.charger_reason + "." : "";
+    // A start/stop charger that sets its own current (own_load_balancing).
+    var ownBalancing = !!(lp.fixed_charge && lp.fixed_charge.own_load_balancing);
     // The driver reports that the charger's own load balancing lets the car
     // take too little to start; Core waits up to 15 minutes for it.
     var balancerA = typeof m.load_balancer_a === "number" && isFinite(m.load_balancer_a) ? Math.round(m.load_balancer_a) + " A" : "";
@@ -3056,7 +3058,8 @@
         return "Charger status is out of date. FTW cannot confirm whether the car is charging.";
       case "charging":
         return ((lp.current_power_w || 0) >= 100
-          ? "Charging at " + formatW(lp.current_power_w) + " — " + reqA + " requested."
+          ? "Charging at " + formatW(lp.current_power_w) + " — " + (ownBalancing
+            ? "the charger sets its own current, up to " + reqA + "." : reqA + " requested.")
           : "The charger reports charging. Waiting for a power reading.") + end;
       case "sent":
         return "FTW received " + reqA + ". Waiting for the charger to confirm the new limit." + sinceP + ((lp.current_power_w || 0) >= 100 ? " Still charging at " + formatW(lp.current_power_w) + "." : "") + end;
@@ -3064,6 +3067,9 @@
         if (balancerA) {
           return "The charger holds " + cmdA + ", but its load balancing allows " + balancerA + ", too little for the car to start" + sinceP +
             ". It raises the current slowly once the home uses less, which can take up to 15 minutes." + end;
+        }
+        if (ownBalancing) {
+          return "The charger may run, up to " + cmdA + ". It starts by itself when the home leaves it enough current" + sinceP + "." + reason + end;
         }
         return "Charger reports a " + cmdA + " limit. Waiting for the car to start drawing…" + sinceP + reason + end;
       case "not_drawing":
@@ -3084,6 +3090,9 @@
             lp.fixed_charge.required_w + " W. Check its step in Settings > Chargers.";
         }
         if (lp.fixed_charge && (m.limit_reason === "fuse_limit" || m.limit_reason === "import_limit")) {
+          if (ownBalancing && lp.fixed_charge.start_w > 0 && m.limit_reason === "fuse_limit") {
+            return "Waiting for room under the site power limit for the charger’s lowest current, " + lp.fixed_charge.start_w + " W.";
+          }
           var limit = m.limit_reason === "import_limit" ? "import limit" : "site power limit";
           return "Waiting for room under the " + limit + " for the full " + m.requested_w + " W step.";
         }
@@ -3692,6 +3701,17 @@
     legacy.appendChild(legacyOff);
     box.appendChild(legacy);
 
+    // Self (manual) follows the raw grid meter, so the battery covers the car
+    // as any other load, with no boost and no reserve.
+    var selfNote = document.createElement("small");
+    selfNote.style.display = "none";
+    selfNote.style.marginTop = "0.6rem";
+    selfNote.style.padding = "0.4rem 0.5rem";
+    selfNote.style.borderLeft = "3px solid var(--accent, #888)";
+    selfNote.style.background = "color-mix(in srgb, var(--accent, #888) 8%, transparent)";
+    selfNote.textContent = "Self (manual) is on: the home battery also covers the car. Choose Passive or Active arbitrage to keep the battery for the house.";
+    box.appendChild(selfNote);
+
     startBtn.addEventListener("click", function () {
       var r = parseInt(reserve.value, 10);
       if (!isFinite(r) || r < 5 || r > 100) { msg.textContent = "Reserve must be 5–100 %."; return; }
@@ -3752,6 +3772,9 @@
       var coverOn = !!(statusNow && statusNow.battery_covers_ev);
       legacy.style.display = coverOn ? "flex" : "none";
       if (!coverOn) legacyOff.disabled = false;
+      // A solar-only car is kept off the battery in every mode.
+      var solarOnly = !!(lpNow && lpNow.surplus_only && !lpNow.manual_active);
+      selfNote.style.display = statusNow && statusNow.mode === "self_consumption" && !coverOn && !solarOnly ? "block" : "none";
     }
 
     update(lp, status);
@@ -3893,6 +3916,10 @@
     if (fixed) {
       idleText = "Start and stop only. Requests " + fixed.amps + " A per phase when " + topW + " W fits. Ignores the goal and solar rule until you return to the plan or unplug.";
       activeText = "Start and stop only. Pause charging or return to the plan to end this request.";
+      if (fixed.own_load_balancing && fixed.start_w > 0) {
+        idleText = "Start and stop only. Starts when " + fixed.start_w + " W fits; the charger then sets its own current, up to " + fixed.amps +
+          " A per phase. Ignores the goal and solar rule until you return to the plan or unplug.";
+      }
     }
     status.textContent = problem || (active ? activeText : idleText);
     box.appendChild(status);

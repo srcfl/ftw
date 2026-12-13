@@ -51,6 +51,8 @@ type Controller struct {
 
 	// fuseEVMax is this tick's EV share of the site fuse. nil means no cap.
 	fuseEVMax func() (float64, bool)
+	// importLimited reports whether an import limit is set (own_balancing.go).
+	importLimited func() bool
 	// fusePhaseRoomA is the current chargers may still add on the busiest
 	// phase. nil, or false, leaves the cap alone to limit them.
 	fusePhaseRoomA func() (float64, bool)
@@ -697,8 +699,13 @@ func (c *Controller) applyFuseClamp(lpCfg Config, wantW float64, phaseMode strin
 	if !finite(cap) {
 		cap = 0
 	}
-	if wantW <= cap {
+	if wantW <= cap || lpCfg.FuseStartW > 0 && lpCfg.FuseStartW <= cap {
 		return wantW, ""
+	}
+	if lpCfg.FuseStartW > 0 {
+		slog.Info("loadpoint fuse-clamp: no room to start",
+			"lp", lpCfg.ID, "start_w", lpCfg.FuseStartW, "fuse_cap_w", cap)
+		return 0, c.capReason()
 	}
 	// Need to ramp down. Snap to the largest allowed step ≤ cap.
 	snapped := floorChargeW(cap, lpCfg.MinChargeW, lpCfg.MaxChargeW, lpCfg.AllowedStepsW)
@@ -1314,6 +1321,9 @@ func (c *Controller) TickWithDispatch(ctx context.Context, now time.Time, dispat
 	if c == nil || c.manager == nil || c.tel == nil {
 		return
 	}
+	if c.importLimited != nil {
+		c.manager.setImportLimited(c.importLimited())
+	}
 	offGrid := c.offGridHeld()
 	actuate := dispatchAllowed && !offGrid
 	forced := map[string]bool{}
@@ -1818,7 +1828,7 @@ func (c *Controller) tickOne(ctx context.Context, now time.Time, lpCfg Config, s
 	}
 	if wantW, ok := cmd["power_w"].(float64); ok {
 		phaseMode, _ = cmd["phase_mode"].(string)
-		c.recordFuseDemand(lpCfg.DriverName, wantW, phaseMode)
+		c.recordFuseDemand(lpCfg.DriverName, fuseOfferW(wantW, lpCfg.FuseStartW), phaseMode)
 		// The reserve directive requires a known physical ceiling. Capture
 		// its intent above, but never turn an unknown cap into permission.
 		if d, ready := c.currentDirective(now); ready && d.LoadpointFallback[lpCfg.ID] {

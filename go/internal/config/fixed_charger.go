@@ -19,6 +19,22 @@ type FixedCharger struct {
 	Problem      string  `json:"problem,omitempty"`
 	SiteMaxW     float64 `json:"site_max_w,omitempty"`
 	SetupProblem string  `json:"setup_problem,omitempty"`
+	// OwnBalancing is the owner's word that the charger has its own current
+	// clamp on the main supply and keeps to the main fuse by itself
+	// (own_load_balancing). It then starts on StartW, 6 A per phase, and sets
+	// its own current up to Amps. FTW still stops it on the site meter.
+	OwnBalancing bool    `json:"own_load_balancing,omitempty"`
+	StartW       float64 `json:"start_w,omitempty"`
+}
+
+// FuseStartW is the power the main fuse must have room for before this
+// charger starts on lp. Zero is the whole step, as for any charger that does
+// not balance its own load, or whose saved step does not match it.
+func (f FixedCharger) FuseStartW(lp Loadpoint) float64 {
+	if !f.OwnBalancing || f.Problem != "" || f.SetupProblem != "" || f.needsReview(lp) {
+		return 0
+	}
+	return math.Min(f.StartW, lp.MaxChargeW)
 }
 
 // FixedChargers follows the signed drivers' configuration, not the name
@@ -53,7 +69,12 @@ func (c *Config) FixedChargers() map[string]FixedCharger {
 		}
 		amps := number("max_a", defaultA)
 		phases = number("phases", phases)
-		f := FixedCharger{Amps: amps, Phases: phases}
+		f := FixedCharger{Amps: amps, Phases: phases, OwnBalancing: d.Config["own_load_balancing"] == true}
+		// The driver starts a balancing charger at min_a; a zappi's is 6 A.
+		startA := 6
+		if f.OwnBalancing && filepath.Base(d.Lua) == "home_assistant_charger.lua" {
+			startA = number("min_a", 6)
+		}
 		v := c.Fuse.Voltage
 		if v <= 0 {
 			v = 230
@@ -63,7 +84,9 @@ func (c *Config) FixedChargers() map[string]FixedCharger {
 			f.Problem = "Check the maximum current and charging phases in Settings > Devices against the charger."
 		case c.Fuse.Phases == 1 && phases == 3:
 			f.Problem = "The charger uses three phases but the site has one. Check the installation settings."
-		case c.Fuse.MaxAmps > 0 && float64(amps) > c.Fuse.MaxAmps:
+		case f.OwnBalancing && (startA < 6 || startA > amps):
+			f.Problem = "Check the lowest current in Settings > Devices against the charger."
+		case !f.OwnBalancing && c.Fuse.MaxAmps > 0 && float64(amps) > c.Fuse.MaxAmps:
 			f.Problem = fmt.Sprintf("The charger needs %d A per phase and the site allows %g A. Check the charger setting and its actual limit.", amps, c.Fuse.MaxAmps)
 		default:
 			// Both drivers test the order at 230 V AND check the current cap
@@ -71,6 +94,23 @@ func (c *Config) FixedChargers() map[string]FixedCharger {
 			a := float64(amps * phases)
 			f.RequiredW = math.Ceil(a * math.Max(230, v))
 			f.StepW = math.Ceil(a * math.Max(240, v))
+			// A charger that balances its own load may be rated over the
+			// fuse: it starts where startA fits and plans with what the site
+			// can give.
+			siteW := math.Floor(c.Fuse.MaxAmps) * v * float64(phases)
+			if f.OwnBalancing {
+				f.StartW = math.Ceil(float64(startA*phases) * math.Max(230, v))
+				if c.Fuse.MaxAmps > 0 && f.StartW <= siteW {
+					// Whole watts, and under the limit at a voltage such as
+					// 230.2 V: the order's own limit can round to just below
+					// the same product, and the step would not fit.
+					topW := math.Floor(siteW)
+					if v != math.Trunc(v) {
+						topW = math.Ceil(siteW-1e-6) - 1
+					}
+					f.RequiredW, f.StepW = math.Min(f.RequiredW, topW), math.Min(f.StepW, topW)
+				}
+			}
 			// A saved full step can already start the charger. Keep it when
 			// only the minimum needs repair, even on a 16 A service.
 			for _, lp := range c.Loadpoints {
@@ -83,7 +123,6 @@ func (c *Config) FixedChargers() map[string]FixedCharger {
 			// The planning allowance is optional. On a service rated for
 			// exactly the driver's full current it may exceed the site limit.
 			// Never offer a step below what the driver can actually start.
-			siteW := math.Floor(c.Fuse.MaxAmps) * v * float64(phases)
 			if c.Fuse.MaxAmps > 0 && f.StepW >= siteW {
 				f.SiteMaxW = siteW
 				switch {

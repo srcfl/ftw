@@ -179,6 +179,18 @@ func (p ControlObservation) Seen() time.Time {
 	return p.At
 }
 
+// datedPower reports whether data says when its power was measured, as
+// ControlPowerObservation reads it.
+func datedPower(data json.RawMessage) bool {
+	var d struct {
+		ControlPowerObservedAt string          `json:"control_power_observed_at"`
+		PowerObservedAt        string          `json:"power_observed_at"`
+		ForecastPower          json.RawMessage `json:"forecast_power"`
+	}
+	return len(data) > 0 && json.Unmarshal(data, &d) == nil &&
+		(d.ControlPowerObservedAt != "" || d.PowerObservedAt != "" || len(d.ForecastPower) > 0 && string(d.ForecastPower) != "null")
+}
+
 // ControlPowerMaxAge is how long a power observation stays current: the
 // source's power_max_age_s when it declares one, at most three minutes,
 // otherwise one minute.
