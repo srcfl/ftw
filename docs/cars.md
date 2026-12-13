@@ -134,6 +134,18 @@ At each plug-in the box asks, in this order (`carIdentifiedBy`):
    be on either. One source of a car that says it is elsewhere rules the
    car out. The fields are in
    [writing-a-driver.md](writing-a-driver.md#which-car-is-plugged-in).
+
+   When no car says either, a reading without a cable time counts if all of
+   this holds: the source read the car after the plug-in, by the reading's
+   own time and not by when it arrived; it says the cable is in and the car
+   is at this site (`at_site` true); and every other charger has said its
+   cable is out. A car that drove off keeps its last "cable in" until it is
+   read again, so a reading from before the plug-in names nobody. Two such
+   cars are no answer, whichever was read last: one of them is on a wall
+   socket, and the session keeps the car it has. Such a reading never
+   corrects a tap. So that the reading comes before the box asks, the box
+   asks the sources of each car that could be on the charger to read now,
+   at a plug-in it cannot name. It wakes no car for it.
 3. `only`: exactly one car could be here: one car is not on another
    charger and has not been read elsewhere since the plug-in. The car's
    usual charger counts the same way: a car the box made from a charger's
