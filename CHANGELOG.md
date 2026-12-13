@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.190.0
+
+### Minor Changes
+
+- 64671dc: An AI assistant you gave the setup right can now change every setting you
+  can change on the box's page: your cars and how fast each one charges, which
+  car is on a charger, alerts, driver versions, learned forecasts and FTW
+  updates. Each change waits for your yes in the chat. Who has access to the
+  box stays yours alone, and control of energy keeps its own right and limits.
+- 38c0af2: Say how fast each car charges. Settings → Cars on the box's page has a "Charges at most" choice for every car: 3.7, 7.4, 11 or 22 kW, with the phases the car uses. The plan then holds to the car when the charger gives more, so a car that takes 11 kW on a 22 kW charger starts in time. A car on one or two phases is planned right from its first slot, before the site meter has seen it draw. A car nobody has set is planned at the charger's power, as before.
+
+### Patch Changes
+
+- be2e224: 27 of the bundled drivers move to their newest versions.
+  
+  - Most inverters, meters and chargers are read again by themselves when they were asleep or silent as FTW started. Before, some stayed without a serial number or a reading until a restart. This covers CTEK, Deye, Ferroamp, Fronius, GoodWe, Growatt, Huawei, Kostal, SMA, Sofar, SolarEdge, Solis, Sungrow and Victron.
+  - A register that does not answer gives no reading instead of 0 W on Huawei, MyUplink, Pixii, SolarEdge PV, Solis string and Sungrow.
+  - Easee: a switch between one and three phases waits until the charger has stopped, so the new phase count takes effect. An Easee that FTW steers pauses when FTW starts and charges again at FTW's first order. One that FTW only reads is left alone.
+  - HeishaMon can be set to read-only with `control: false`.
+  - Tesla over Bluetooth now says whether the cable is in, so FTW can tell which car is on a charger.
+  - Deye SvK (`deye-svk`) starts again. Before, it stopped at the serial number.
+- b1c1ea5: The plan splits a car's charging only when the split saves more than a start
+  costs. A start now costs energy at the home's own electricity price: 0.05 kWh
+  on a mild night and 0.5 kWh at -10 °C, when the car heats its battery. It was
+  a fixed 5 öre, in every currency and weather. FTW's own planner follows the
+  same rule as Energyplan.
+- 11cd1f5: Core tells a charger's driver at start whether a loadpoint uses it, as
+  `config._loadpoint`. The driver can then stop a charger FTW steers when FTW
+  starts after a crash, before the first order, and leave a charger FTW only
+  reads alone.
+
 ## 0.189.1
 
 ### Patch Changes
