@@ -312,34 +312,38 @@ func TestOnePhaseCarLevelsAreOrders(t *testing.T) {
 		{"minimum 4,800 W", 4800, 11000, nil},
 		{"coarse table", 4800, 11000, []float64{0, 4800, 7200, 11000}},
 		{"three-phase table", 4140, 11040, []float64{0, 4140, 6900, 11040}},
+		{"22 kW", 4140, 22080, nil},
 	} {
 		for _, fuseA := range []float64{16, 25} {
-			site := SiteFuse{MaxAmps: fuseA, Voltage: 230, PhaseCnt: 3}
-			cfg := Config{ID: "garage", DriverName: "easee", MinChargeW: ch.minW, MaxChargeW: ch.maxW, PhaseMode: "auto", AllowedStepsW: ch.steps}
-			st := State{MinChargeW: ch.minW, MaxChargeW: ch.maxW, AllowedStepsW: ch.steps, CarPhases: 1}
-			minW, maxW, steps := PlanningLimits(st, cfg, site)
-			kept := 0
-			for _, level := range steps {
-				if level <= 0 || level < minW || level > maxW {
-					continue // The planner drops it (mpc normalizedSteps).
+			for _, phases := range []int{1, 2} {
+				site := SiteFuse{MaxAmps: fuseA, Voltage: 230, PhaseCnt: 3}
+				cfg := Config{ID: "garage", DriverName: "easee", MinChargeW: ch.minW, MaxChargeW: ch.maxW, PhaseMode: "auto", AllowedStepsW: ch.steps}
+				st := State{MinChargeW: ch.minW, MaxChargeW: ch.maxW, AllowedStepsW: ch.steps, CarPhases: phases}
+				minW, maxW, steps := PlanningLimits(st, cfg, site)
+				kept := 0
+				for _, level := range steps {
+					if level <= 0 || level < minW || level > maxW {
+						continue // The planner drops it (mpc normalizedSteps).
+					}
+					kept++
+					power, expected := fewPhaseCarOrder(cfg, site, level, phases)
+					if power <= 0 || power > ch.maxW || power/690 > fuseA+1e-6 || math.Abs(expected-level) > level/100 {
+						t.Errorf("%s, %g A, %d phases: a plan slot at %.0f W went out as %.0f W, the car drawing %.0f W",
+							ch.name, fuseA, phases, level, power, expected)
+					}
 				}
-				kept++
-				power, expected := onePhaseCarOrder(cfg, site, level)
-				if power <= 0 || power > ch.maxW || power/690 > fuseA+1e-6 || math.Abs(expected-level) > level/100 {
-					t.Errorf("%s, %g A: a plan slot at %.0f W went out as %.0f W, the car drawing %.0f W",
-						ch.name, fuseA, level, power, expected)
+				if kept == 0 {
+					t.Errorf("%s, %g A, %d phases: the planner keeps no level of %v (%.0f-%.0f W)", ch.name, fuseA, phases, steps, minW, maxW)
 				}
-			}
-			if kept == 0 {
-				t.Errorf("%s, %g A: the planner keeps no level of %v (%.0f-%.0f W)", ch.name, fuseA, steps, minW, maxW)
 			}
 		}
 	}
 }
 
-// onePhaseCarOrder is the order a marked one-phase car's plan slot at
-// levelW goes out as, with the plan's peak, and the draw it names.
-func onePhaseCarOrder(cfg Config, site SiteFuse, levelW float64) (powerW, expectedW float64) {
+// fewPhaseCarOrder is the order the plan slot at levelW goes out as for a
+// car its owner said uses phases, with the plan's peak, and the draw it
+// names.
+func fewPhaseCarOrder(cfg Config, site SiteFuse, levelW float64, phases int) (powerW, expectedW float64) {
 	slot := time.Now().Add(-time.Second)
 	dir := &Directive{SlotStart: slot, SlotEnd: slot.Add(15 * time.Minute),
 		LoadpointEnergyWh: map[string]float64{cfg.ID: levelW / 4}, LoadpointMaxPowerW: map[string]float64{cfg.ID: levelW}}
@@ -352,9 +356,70 @@ func onePhaseCarOrder(cfg Config, site SiteFuse, levelW float64) (powerW, expect
 	c.SetSiteFuse(site)
 	c.manager.Observe(cfg.ID, true, 0, 0, true)
 	c.manager.SetSchedule(cfg.ID, Schedule{SoC: .8})
-	c.manager.byID[cfg.ID].carPhases.phase = 1
+	c.manager.SetCarBinding(cfg.ID, CarBinding{ID: "car", Phases: phases})
 	c.Tick(context.Background(), time.Now())
 	powerW, _ = payload["power_w"].(float64)
 	expectedW, _ = payload["expected_w"].(float64)
 	return powerW, expectedW
+}
+
+// A forum report of 12 December 2026: a 22 kW charger, one car that takes
+// 11 kW and one that takes 7.4 kW, both planned at 22 kW. With the car's own
+// maximum and phases the plan holds to the car from the first slot, before
+// the meter has seen it draw.
+func TestPlanningLimitsHoldToTheCarsOwnCharger(t *testing.T) {
+	site := SiteFuse{MaxAmps: 35, Voltage: 230, PhaseCnt: 3}
+	cfg := Config{ID: "garage", DriverName: "easee", MinChargeW: 4140, MaxChargeW: 22080, PhaseMode: "auto"}
+	for _, c := range []struct {
+		name         string
+		car          CarBinding
+		minW, levelW float64 // the least and the most the planner may pick
+	}{
+		{"unknown", CarBinding{}, 4140, 22080},
+		{"11 kW on three phases", CarBinding{MaxW: 11040, Phases: 3}, 4140, 11040},
+		{"7.4 kW on one phase", CarBinding{MaxW: 7360, Phases: 1}, 1380, 7360},
+		{"7.4 kW on two phases", CarBinding{MaxW: 7360, Phases: 2}, 2760, 7360},
+		{"3.7 kW on one phase", CarBinding{MaxW: 3680, Phases: 1}, 1380, 3680},
+	} {
+		m := NewManager()
+		m.Load([]Config{cfg})
+		m.Observe(cfg.ID, true, 0, 0, true)
+		c.car.ID = "car"
+		m.SetCarBinding(cfg.ID, c.car)
+		st, _ := m.State(cfg.ID)
+		minW, maxW, steps := PlanningLimits(st, cfg, site)
+		if math.Abs(minW-c.minW) > .5 || math.Abs(slices.Max(steps)-c.levelW) > .5 || maxW < c.levelW-.5 {
+			t.Errorf("%s: %.0f-%.0f W, highest level %.0f; want from %.0f to %.0f",
+				c.name, minW, maxW, slices.Max(steps), c.minW, c.levelW)
+		}
+	}
+}
+
+// The owner's word on the car's phases stands until the meter shows how the
+// car draws, and what the meter shows wins for the session. The word alone
+// names no phase, and three is never taken as seen: the fuse limit reads a
+// seen three-phase car differently from an unknown one.
+func TestTheMeterOverridesTheOwnersPhases(t *testing.T) {
+	r := newPhaseRig()
+	says := func(phases int) State {
+		r.m.SetCarBinding("garage", CarBinding{ID: "car", Phases: phases})
+		st, _ := r.m.State("garage")
+		return st
+	}
+	for phases, want := range []int{0, 1, 2, 0} {
+		if st := says(phases); st.CarPhases != want || st.CarPhase != 0 {
+			t.Fatalf("the owner says %d: car phases %d on L%d, want %d", phases, st.CarPhases, st.CarPhase, want)
+		}
+	}
+	says(1)
+	base := [3]float64{1.6, 1.7, 2.3}
+	r.order(0)
+	r.run(0, 10*time.Second, func(time.Duration) [3]float64 { return base }, func(time.Duration) float64 { return 0 })
+	r.order(4830)
+	r.run(15*time.Second, 90*time.Second, func(time.Duration) [3]float64 {
+		return [3]float64{base[0] + 7, base[1] + 7, base[2] + 7}
+	}, func(time.Duration) float64 { return 4830 })
+	if got := r.carPhases(); got != 3 {
+		t.Fatalf("a car seen on three phases that its owner called one-phase: %d, want 3", got)
+	}
 }

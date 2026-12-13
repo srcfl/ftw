@@ -1,6 +1,7 @@
 package cars
 
 import (
+	"errors"
 	"math"
 	"testing"
 	"time"
@@ -179,5 +180,36 @@ func TestASteadySessionDoesNotReplanEachTick(t *testing.T) {
 	}
 	if replans != before {
 		t.Fatalf("%d replans in ten quiet ticks", replans-before)
+	}
+}
+
+// The car's own maximum and phases, as the owner picks them, reach the
+// session at once and go with the car: two phases is a value the box takes,
+// and four is not.
+func TestTheCarsOwnChargerReachesTheSession(t *testing.T) {
+	h := newHarness(t, homeConfig(), nil, nil)
+	h.start()
+	h.plug("easee", "s1")
+	car := h.only()
+	maxW, phases := 7360.0, 2
+	if _, err := h.rt.UpdateCar(car.ID, Update{MaxW: &maxW, Phases: &phases}); err != nil {
+		t.Fatal(err)
+	}
+	if st := h.state("easee"); st.CarMaxW != 7360 || st.CarPhases != 2 {
+		t.Fatalf("the session has %.0f W on %d phases", st.CarMaxW, st.CarPhases)
+	}
+	if c := h.car(car.ID); c.MaxW != 7360 || c.Phases != 2 {
+		t.Fatalf("the car has %d W on %d phases", c.MaxW, c.Phases)
+	}
+	phases = 4
+	if _, err := h.rt.UpdateCar(car.ID, Update{Phases: &phases}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("four phases: %v", err)
+	}
+	maxW, phases = 0, 0
+	if _, err := h.rt.UpdateCar(car.ID, Update{MaxW: &maxW, Phases: &phases}); err != nil {
+		t.Fatal(err)
+	}
+	if st := h.state("easee"); st.CarMaxW != 0 || st.CarPhases != 0 {
+		t.Fatalf("cleared, the session still has %.0f W on %d phases", st.CarMaxW, st.CarPhases)
 	}
 }

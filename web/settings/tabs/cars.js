@@ -3,8 +3,8 @@
 // A car belongs to its owner, not to a charger. This tab lists the cars the
 // box keeps, with how the box knows each one: its VIN, which ties a level
 // source such as Home Assistant to it, the tags a charger may name it by,
-// and those sources. The owner renames a car, sets its battery size, adds
-// one and removes one. Each button asks the box at once with the car routes;
+// and those sources. The owner renames a car, sets its battery size and the
+// most it charges at, adds one and removes one. Each button asks the box at once with the car routes;
 // nothing here is part of the settings the Save button writes.
 //
 // Names come from the box and the owner, and only ever go into the page as
@@ -46,15 +46,56 @@
     return String(Math.round(v * 10) / 10);
   }
 
+  // The car's own charger: the most it takes and on how many phases, which
+  // the plan holds to when the house charger gives more. The watts are whole
+  // amps at 230 V, so 11 kW is the 16 A step and not the one below it. kw is
+  // the figure a car is sold with. Some cars, VW's among them, take 7.4 kW
+  // on two phases.
+  var CHARGES = [
+    { kw: "3.7", w: 3680, phases: 1 },
+    { kw: "7.4", w: 7360, phases: 1 },
+    { kw: "7.4", w: 7360, phases: 2 },
+    { kw: "11", w: 11040, phases: 3 },
+    { kw: "22", w: 22080, phases: 3 },
+  ];
+  var PHASES = { 1: "one phase", 2: "two phases", 3: "three phases" };
+
+  function chargesKey(w, phases) { return (w || 0) + "/" + (phases || 0); }
+
+  function chargesText(kw, phases) {
+    return kw + " kW" + (PHASES[phases] ? ", " + PHASES[phases] : "");
+  }
+
+  // The choices for a car, as key and label pairs. A value the box got
+  // elsewhere, such as from an assistant, keeps a row of its own. redacted
+  // is the box's word that it left the value out for this device.
+  function chargesChoices(car, redacted) {
+    var rows = [["0/0", redacted ? "Hidden until this device signs in" : "Not set"]];
+    CHARGES.forEach(function (c) { rows.push([chargesKey(c.w, c.phases), chargesText(c.kw, c.phases)]); });
+    var own = chargesKey(car && car.max_w, car && car.phases);
+    if (!rows.some(function (r) { return r[0] === own; })) {
+      rows.push([own, car.max_w > 0 ? chargesText(Math.round(car.max_w / 100) / 10, car.phases) : PHASES[car.phases] || "Not set"]);
+    }
+    return rows;
+  }
+
+  // A chosen key as the car's fields.
+  function chargesBody(key) {
+    var v = String(key).split("/");
+    return { max_w: Number(v[0]), phases: Number(v[1]) };
+  }
+
   function refusalText(body) {
     return (body && REFUSED[body.reason]) || (body && body.error) || "The box did not take that. Try again.";
   }
 
-  // The add form's body. A VIN is optional; an empty one is left out.
-  function addBody(name, capacity, vin, random) {
+  // The add form's body. A VIN is optional; an empty one is left out, and
+  // so is a charging power nobody chose.
+  function addBody(name, capacity, vin, charges, random) {
     var body = { id: newCarId(random), name: String(name || "").trim(), capacity_wh: kWh(capacity) };
     var v = String(vin || "").trim().toUpperCase();
     if (v) body.vin = v;
+    if (charges && charges !== "0/0") Object.assign(body, chargesBody(charges));
     return body;
   }
 
@@ -71,12 +112,13 @@
   }
 
   // What changed in a car's edit form, or null when nothing did.
-  function updateBody(car, name, capacity) {
+  function updateBody(car, name, capacity, charges) {
     var body = {};
     var n = String(name || "").trim();
     if (n && n !== car.name) body.name = n;
     var wh = kWh(capacity);
     if (wh != null && wh !== car.capacity_wh) body.capacity_wh = wh;
+    if (charges && charges !== chargesKey(car.max_w, car.phases)) Object.assign(body, chargesBody(charges));
     return Object.keys(body).length ? body : null;
   }
 
@@ -158,10 +200,14 @@
     var name = el("input", { type: "text", maxlength: "64", value: car.name, "aria-label": "Name of " + car.name });
     var size = el("input", { type: "text", inputmode: "decimal", value: kWhText(car.capacity_wh),
       "aria-label": "Battery size of " + car.name + " in kWh" });
+    var charges = el("select", { "aria-label": "The most " + car.name + " charges at" },
+      chargesChoices(car, state.redacted).map(function (c) { return el("option", { value: c[0], text: c[1] }); }));
+    charges.value = chargesKey(car.max_w, car.phases);
     var save = el("button", { type: "submit", className: "btn-send", text: "Save" });
     var form = el("form", { className: "cars-edit" }, [
       el("label", {}, [el("span", { text: "Name" }), name]),
       el("label", {}, [el("span", { text: "Battery, kWh" }), size]),
+      el("label", {}, [el("span", { text: "Charges at most" }), charges]),
       save,
     ]);
     form.addEventListener("submit", function (e) {
@@ -171,7 +217,7 @@
         note.textContent = "Battery size is 1–300 kWh.";
         return;
       }
-      var body = updateBody(car, name.value, size.value);
+      var body = updateBody(car, name.value, size.value, charges.value);
       if (!body) {
         note.className = "cars-note";
         note.textContent = "Nothing changed.";
@@ -240,6 +286,7 @@
       var name = form.querySelector('[name="name"]').value;
       var size = form.querySelector('[name="capacity"]').value;
       var vin = form.querySelector('[name="vin"]').value;
+      var charges = form.querySelector('[name="charges"]').value;
       if (!String(name).trim() || kWh(size) == null) {
         note.className = "cars-error";
         note.textContent = "Give the car a name and a battery size of 1–300 kWh.";
@@ -253,7 +300,7 @@
       }
       var button = form.querySelector('button[type="submit"]');
       button.disabled = true;
-      send(ctx, "POST", "/api/cars", addBody(name, size, vin)).then(function (res) {
+      send(ctx, "POST", "/api/cars", addBody(name, size, vin, charges)).then(function (res) {
         button.disabled = false;
         if (!res.ok) {
           note.className = "cars-error";
@@ -287,6 +334,9 @@
         '<form id="cars-add" class="cars-edit" autocomplete="off">' +
         '<label for="cars-add-name"><span>Name</span><input type="text" id="cars-add-name" name="name" maxlength="64" placeholder="Model Y"></label>' +
         '<label for="cars-add-capacity"><span>Battery, kWh</span><input type="text" id="cars-add-capacity" name="capacity" inputmode="decimal" placeholder="75"></label>' +
+        '<label for="cars-add-charges"><span>Charges at most</span><select id="cars-add-charges" name="charges">' +
+        chargesChoices({}, false).map(function (c) { return '<option value="' + c[0] + '">' + c[1] + "</option>"; }).join("") +
+        "</select></label>" +
         '<label for="cars-add-vin"><span>VIN, optional</span><input type="text" id="cars-add-vin" name="vin" class="mono" maxlength="17" ' +
         'autocapitalize="characters" spellcheck="false"></label>' +
         '<button type="submit" class="btn-send">Add car</button>' +
@@ -311,6 +361,7 @@
     kWhText: kWhText,
     refusalText: refusalText,
     addBody: addBody,
+    chargesChoices: chargesChoices,
     updateBody: updateBody,
     vinTakenBy: vinTakenBy,
     knownBy: knownBy,
