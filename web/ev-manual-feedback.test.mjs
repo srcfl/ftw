@@ -177,3 +177,12 @@ test('ten amp positive clamp remains distinct from zero delivery with reason 78'
  const limited=describeManual({manual_active:true,current_power_w:0,manual:{...manual,state:'limited'}});
  assert.match(limited,/Site power limits cap this charge at 10 A/);
 });
+
+test('start/stop names the missing step separately from the site limit', () => {
+  const words = reason => describeManual({ ...lp, fixed_charge: { required_w: 11040 },
+    manual: { ...lp.manual, state: 'limited', limit_reason: reason, requested_w: 11520, commanded_a: 0 } });
+  assert.match(words('charger_limit'), /at least 11040 W/);
+  assert.match(words('fuse_limit'), /site power limit.*11520 W/);
+  assert.match(words('import_limit'), /import limit.*11520 W/);
+  assert.match(words('site_meter_stale'), /stale/);
+});

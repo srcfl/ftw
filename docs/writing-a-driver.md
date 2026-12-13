@@ -144,6 +144,12 @@ stale telemetry, relevant reloads, restarts and shutdown, so it is the path that
 returns hardware to safe autonomous operation when FTW stops being able to
 steer it.
 
+The host also calls it at every driver start, before Core's first order. When a
+loadpoint uses the driver, `driver_init` gets `config._loadpoint = true`: Core
+orders that charger, so stand it down. Without the key FTW only reads the
+charger, or an older Core is running, and another controller may own it. Leave
+it alone until Core sends an order.
+
 When the owner removes or disables a driver, FTW is done with the device, and
 the host calls the optional `driver_release()` instead. A driver whose safe
 stop is stored on the device, such as a charger held at 0 A, gives the owner's

@@ -90,14 +90,18 @@ type ChargerStatus struct {
 // ChargerReading is what the charger's driver last reported, as far as the
 // manual status needs it. Known is false when there is no reading.
 type ChargerReading struct {
-	Known       bool
-	UpdatedAt   time.Time
-	Unavailable bool
-	LimitA      float64
-	LimitKnown  bool
-	Charging    bool
-	Reason      string
-	Stalled     bool
+	// A start/stop driver's configured current for a full order. Its planning
+	// watts include voltage headroom. Reading those watts back as amps would
+	// make a 32 A acknowledgement look like a refused 33.4 A request.
+	FixedStepW, FixedAmps float64
+	Known                 bool
+	UpdatedAt             time.Time
+	Unavailable           bool
+	LimitA                float64
+	LimitKnown            bool
+	Charging              bool
+	Reason                string
+	Stalled               bool
 	// BalancerA: see ManualStatus.LoadBalancerA. Nil without that report.
 	BalancerA *float64
 	// NoPowerSince and NoPowerAt bound the current run of zero delivery
@@ -141,6 +145,9 @@ func ManualStatusFrom(h ManualHold, held bool, st State, ch ChargerReading, now 
 	toA := func(w float64) float64 {
 		if perA <= 0 || w <= 0 {
 			return 0
+		}
+		if ch.FixedAmps > 0 && ch.FixedStepW > 0 && w == ch.FixedStepW {
+			return ch.FixedAmps
 		}
 		return math.Round(w/perA*10) / 10
 	}
