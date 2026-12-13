@@ -125,3 +125,45 @@ function driver_default_mode() end`
 		reg.Remove(name)
 	}
 }
+
+// A plug-in asks a vehicle driver to read now: the interval the driver sets
+// in the command reaches the poll that was an hour away.
+func TestPlugInReadReachesTheActivePollTimer(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "vehicle.lua")
+	source := `DRIVER = { id = "vehicle-test", capabilities = { "vehicle" }, telemetry_wake = true }
+local asked = false
+function driver_init(config) host.set_poll_interval(3600000) end
+function driver_poll()
+ if asked then host.emit("vehicle", {soc=50, soc_observed_at_ms=host.unix_ms(), plugged=true, at_site=true}) end
+ host.set_poll_interval(3600000)
+end
+function driver_command(action)
+ if action ~= "plug_in" then return false end
+ asked = true
+ host.set_poll_interval(10)
+ return true
+end
+function driver_default_mode() end`
+	if err := os.WriteFile(path, []byte(source), 0600); err != nil {
+		t.Fatal(err)
+	}
+	tel := telemetry.NewStore()
+	reg := newDriverRegistry(tel, nil)
+	defer reg.ShutdownAll()
+	if err := reg.Add(context.Background(), config.Driver{Name: "car", Lua: path}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := reg.Send(ctx, "car", []byte(`{"action":"plug_in"}`)); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(time.Second)
+	for tel.Get("car", telemetry.DerVehicle) == nil && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if tel.Get("car", telemetry.DerVehicle) == nil {
+		t.Fatal("the plug-in read waited for the next poll")
+	}
+}

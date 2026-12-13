@@ -156,6 +156,9 @@ type session struct {
 	ChargerCar string `json:"charger_car,omitempty"`
 
 	restored bool
+	// opened marks a session until the tick that opened it has asked the
+	// cars that could be on it for a reading.
+	opened bool
 	// uncertain marks a session the box found plugged in as it started: a
 	// reading from before it may be from before the plug-in or after.
 	uncertain bool
@@ -239,6 +242,17 @@ type Runtime struct {
 	// intentMoved is set while a sync hands a loadpoint a goal or surplus
 	// choice, so the tick replans.
 	intentMoved bool
+	// readNow asks a vehicle driver for a reading without waiting for its
+	// next poll. Nil until wired, and in tests.
+	readNow func(driver string)
+}
+
+// SetPlugInRead wires how the box asks a vehicle driver to read its car at a
+// plug-in it cannot name. fn runs inside the tick and must not block.
+func (r *Runtime) SetPlugInRead(fn func(driver string)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.readNow = fn
 }
 
 // SetVehicleDrivers names the configured vehicle drivers. Each binds to the

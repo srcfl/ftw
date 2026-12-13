@@ -351,5 +351,21 @@ Assistant zone, a TeslaMate geofence) as `at_site`: the pin is set for
 forecasts. Read the cable and the place at the driver's own cadence: never
 wake a car only to learn them.
 
+Without `plugged_since_ms`, Core still names the car from a reading made
+after the plug-in that says `plugged` and `at_site` are both true, when the
+site has no other cable in. The time that counts is `soc_observed_at_ms`, the
+time the car was read, so a replayed reading must keep its own. A source
+that reads the car over a local link the car must be near, as Bluetooth,
+may send `at_site: true` with each reading it made that way. It must leave
+the field out when a read fails, and never send `false` for a car it could
+not reach: asleep and away look the same.
+
+At a plug-in Core cannot name, it sends `plug_in` to the vehicle drivers of
+each car that could be on the charger, when they declare `telemetry_wake`.
+The command asks for a reading now instead of at the next poll: set a short
+poll interval and return `true`. It is no reason to wake the car: a car a
+cable just went into is awake, and a car that is asleep is not that car. A
+driver that does not know the command returns `false`, and nothing changes.
+
 Send a vehicle `soc` as a percent, except 1 % or less, which goes as a
 fraction: Core reads 1 or less as a fraction, so a plain `1` is 100 %.
