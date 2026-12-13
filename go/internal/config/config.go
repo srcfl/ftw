@@ -469,6 +469,16 @@ type Loadpoint struct {
 	Car string `yaml:"car,omitempty" json:"car,omitempty"`
 }
 
+// HasLoadpoint reports whether a loadpoint uses the driver.
+func (c *Config) HasLoadpoint(driver string) bool {
+	for _, lp := range c.Loadpoints {
+		if driver != "" && lp.DriverName == driver {
+			return true
+		}
+	}
+	return false
+}
+
 // LoadpointCarVisitors is the car of a charger for visitors. Core reads the
 // same word as loadpoint.CarVisitors.
 const LoadpointCarVisitors = "visitors"
