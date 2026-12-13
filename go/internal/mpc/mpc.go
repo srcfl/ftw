@@ -689,6 +689,9 @@ func OptimizeContext(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 	evLevels := 1
 	if p.Loadpoint.active() {
 		evLevels = max(2, p.Loadpoint.Levels)
+		if p.Loadpoint.Charging.StartCostOre > 0 {
+			evLevels *= 2 // charging before the slot, or not
+		}
 	}
 	workingBytes := (float64(N)+1)*float64(S)*(16*float64(evLevels)+48) + (float64(A)+1)*8
 	const maxDPWorkingBytes = 64 * 1024 * 1024
@@ -785,20 +788,34 @@ func OptimizeContext(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 		}
 		return evSteps[ea]
 	}
+	// With a start cost the EV index also holds whether the car charged in
+	// the slot before: e*R + 1 when it did. Without one R is 1. The cost is
+	// part of the choice, never of the reported bill.
+	R := 1
+	startCost := 0.0
+	if evActive && lp.Charging.StartCostOre > 0 {
+		R, startCost = 2, lp.Charging.StartCostOre
+	}
+	running := func(evW float64) int {
+		if R == 2 && evW > 0 {
+			return 1
+		}
+		return 0
+	}
 
 	// V[t][s][e] = minimum expected cost from slot t onward, starting
-	// from battery SoC index s and EV SoC index e. Backward-filled.
+	// from battery SoC index s and EV index e. Backward-filled.
 	V := make([][][]float64, N+1)
 	Policy := make([][][]int, N) // encodes (battActionIdx * EA + evActionIdx)
 	for t := 0; t <= N; t++ {
 		V[t] = make([][]float64, S)
 		for si := 0; si < S; si++ {
-			V[t][si] = make([]float64, EL)
+			V[t][si] = make([]float64, EL*R)
 		}
 		if t < N {
 			Policy[t] = make([][]int, S)
 			for si := 0; si < S; si++ {
-				Policy[t][si] = make([]int, EL)
+				Policy[t][si] = make([]int, EL*R)
 			}
 		}
 	}
@@ -816,7 +833,7 @@ func OptimizeContext(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 	for si := 0; si < S; si++ {
 		battKwh := p.CapacityWh * socAt(si) / 1000.0
 		battCredit := -p.TerminalSoCPrice * battKwh
-		for ei := 0; ei < EL; ei++ {
+		for ei := 0; ei < EL*R; ei++ {
 			V[N][si][ei] = battCredit
 		}
 	}
@@ -832,8 +849,8 @@ func OptimizeContext(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 			soc := socAt(si)
 			for ei := 0; ei < EL; ei++ {
 				evSoc := evSocAt(ei)
-				bestV := math.Inf(1)
-				bestPolicy := 0
+				bestV := [2]float64{math.Inf(1), math.Inf(1)}
+				bestPolicy := [2]int{}
 				for ba := 0; ba < A; ba++ {
 					battW := actionAt(t, ba)
 
@@ -1111,14 +1128,22 @@ func OptimizeContext(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 							}
 							eFrac = f - float64(eLo)
 						}
+						run := running(evW)
+						eLo, eHi = eLo*R+run, eHi*R+run
 						vNext := (1-frac)*(1-eFrac)*V[t+1][lo][eLo] +
 							(1-frac)*eFrac*V[t+1][lo][eHi] +
 							frac*(1-eFrac)*V[t+1][hi][eLo] +
 							frac*eFrac*V[t+1][hi][eHi]
 						total := cost + targetCost + vNext
-						if total < bestV {
-							bestV = total
-							bestPolicy = ba*EA + ea
+						for before := 0; before < R; before++ {
+							v := total
+							if run > before {
+								v += startCost
+							}
+							if v < bestV[before] {
+								bestV[before] = v
+								bestPolicy[before] = ba*EA + ea
+							}
 						}
 					}
 				}
@@ -1134,11 +1159,13 @@ func OptimizeContext(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 				// EV off. The +Inf V propagates upstream so the
 				// DP avoids routing through this infeasible region
 				// when a legal path exists.
-				if math.IsInf(bestV, 1) {
-					bestPolicy = idleActionIdx * EA
+				for before := 0; before < R; before++ {
+					if math.IsInf(bestV[before], 1) {
+						bestPolicy[before] = idleActionIdx * EA
+					}
+					V[t][si][ei*R+before] = bestV[before]
+					Policy[t][si][ei*R+before] = bestPolicy[before]
 				}
-				V[t][si][ei] = bestV
-				Policy[t][si][ei] = bestPolicy
 			}
 		}
 	}
@@ -1159,15 +1186,19 @@ func OptimizeContext(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 	si := gridIndex(soc, p.SoCMin, socStep, S)
 	ei := 0
 	var evSoc float64
+	run := 0
 	if evActive {
 		evSoc = lp.InitialSoC
 		ei = gridIndex(evSoc, lp.SoCMin, evSocStep, EL)
+		if R == 2 && lp.Charging.InitialCharging {
+			run = 1
+		}
 	}
 	var totalCost float64
 	for t := 0; t < N; t++ {
 		slot := slots[t]
 		dtH := slot.DurationHours()
-		pol := Policy[t][si][ei]
+		pol := Policy[t][si][ei*R+run]
 		ba := pol / EA
 		ea := pol % EA
 		lower := slotLowerSoC(slot, p)
@@ -1251,6 +1282,7 @@ func OptimizeContext(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 		if evActive {
 			evSoc = evSoc2
 			ei = gridIndex(evSoc, lp.SoCMin, evSocStep, EL)
+			run = running(evW)
 		}
 	}
 	plan.TotalCostOre = totalCost
