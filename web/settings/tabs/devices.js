@@ -1030,16 +1030,19 @@
     return flow().profileByValue(profiles, value);
   }
 
-  function chargerConnectionFields(driver, entry, idx, help, escHtml) {
-    var kind = flow().chargerKind(driver, entry);
+  function connectionFieldset(driver, entry, idx, help, escHtml) {
+    var kind = flow().connectionKind(driver, entry);
     if (!kind) return '';
     var cfg = driver.config || {};
-    var legend = kind === 'myenergi_zappi' ? 'myenergi connection' : 'Home Assistant charger';
+    var legend = {myenergi_zappi: 'myenergi connection', home_assistant_charger: 'Home Assistant charger',
+      home_assistant_vehicle: 'Car from Home Assistant', teslamate_vehicle: 'Car from TeslaMate'}[kind];
     var html = '<fieldset><legend>' + legend + '</legend>';
-    if (kind === 'home_assistant_charger') {
-      html += '<p><a href="https://github.com/srcfl/device-drivers/blob/main/docs/home-assistant-charger.md" target="_blank" rel="noopener" style="color:var(--accent-e)">Home Assistant automation examples</a></p>';
+    // The driver's own file has the automation for a car.
+    var examples = {home_assistant_charger: 'docs/home-assistant-charger.md', home_assistant_vehicle: 'drivers/lua/home_assistant_vehicle.lua'}[kind];
+    if (examples) {
+      html += '<p><a href="https://github.com/srcfl/device-drivers/blob/main/' + examples + '" target="_blank" rel="noopener" style="color:var(--accent-e)">Home Assistant automation examples</a></p>';
     }
-    flow().chargerFields(driver, entry).forEach(function (field) {
+    flow().connectionFields(driver, entry).forEach(function (field) {
       var path = 'drivers.' + idx + '.config.' + field.key;
       var id = 'charger-' + idx + '-' + field.key;
       var label = field.label + (field.help ? ' ' + help(field.help) : '');
@@ -1175,7 +1178,7 @@
         var hasApiCredsField = Object.prototype.hasOwnProperty.call(dcfg, 'client_id') ||
                                Object.prototype.hasOwnProperty.call(dcfg, 'client_secret');
         var catalogEntry = (S.catalogByLua || {})[d.lua];
-        var knownCharger = flow().chargerKind(d, catalogEntry);
+        var knownCharger = flow().connectionKind(d, catalogEntry);
         var caps = (catalogEntry && catalogEntry.capabilities) || [];
         var isVehicleDriver = cap.http != null &&
           (caps.indexOf("vehicle") >= 0 ||
@@ -1370,7 +1373,7 @@
             '</details>' +
             '</fieldset>';
         }
-        html += chargerConnectionFields(d, catalogEntry, idx, help, escHtml);
+        html += connectionFieldset(d, catalogEntry, idx, help, escHtml);
         // Slot for catalog-declared config_secrets (e.g. sonnen Auth-Token).
         // Filled by the after() pass once /api/drivers/catalog has resolved.
         html += '<div class="drv-secrets-slot" data-driver-idx="' + idx + '"></div>';
@@ -1700,7 +1703,7 @@
           var entry = byLua[d.lua];
           var secrets = (entry && entry.config_secrets) || [];
           var dcfg = d.config || {};
-          if (flow().chargerKind(d, entry) === 'myenergi_zappi') {
+          if (flow().connectionKind(d, entry) === 'myenergi_zappi') {
             secrets = secrets.filter(function (key) { return key !== 'api_key'; });
           }
           // OAuth apicreds drivers (client_id/client_secret) render the
@@ -1978,9 +1981,9 @@
         if (!charger) { status.textContent = 'Choose your charger below first.'; return; }
         var entry = catalogEntryForLua(charger.lua);
         var connection = charger.config || {};
-        var chargerError = flow().chargerConfigError(charger, entry);
+        var chargerError = flow().connectionError(charger, entry);
         if (chargerError) { status.textContent = chargerError; return; }
-        var knownCharger = flow().chargerKind(charger, entry);
+        var knownCharger = flow().connectionKind(charger, entry);
         if (!knownCharger && Object.prototype.hasOwnProperty.call(connection, 'email') && (!connection.email || !connection.serial)) {
           status.textContent = 'Connect your account and choose the charger first.';
           return;
@@ -2187,7 +2190,7 @@
           ctx.captureCurrentTab();
           var driver = config.drivers && config.drivers[dIdx];
           if (!driver) return;
-          var chargerError = flow().chargerConfigError(driver, catalogEntryForLua(driver.lua));
+          var chargerError = flow().connectionError(driver, catalogEntryForLua(driver.lua));
           if (chargerError && statusEl) {
             statusEl.textContent = chargerError;
             statusEl.className = "driver-test-status error";
