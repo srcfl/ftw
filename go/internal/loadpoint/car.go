@@ -32,6 +32,10 @@ type CarBinding struct {
 	// MaxW is the most the car's own charger takes, zero when unknown. Its
 	// phases are in the rating already, so they bound nothing further.
 	MaxW float64
+	// Phases is how many phases the car's own charger uses, as the owner
+	// said: 1, 2 or 3, zero when unknown. It stands until the site meter
+	// shows how the car draws (State.CarPhases).
+	Phases int
 	// ChargeLimit is the car's own charge limit as the plan and the reserve
 	// read it: only while the level is the car's own exact reading. Zero is
 	// none.

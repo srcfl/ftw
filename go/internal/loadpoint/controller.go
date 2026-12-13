@@ -1866,11 +1866,11 @@ func (c *Controller) tickOne(ctx context.Context, now time.Time, lpCfg Config, s
 		c.manager.setCommandedPhases(lpCfg.ID, c.commandPhases(mode, w, split))
 		c.saveOffer(now, lpCfg, sample, w, fusePhase(mode), cmdReason)
 	}
-	// A one-phase car takes a third of a three-phase order: command evidence
-	// compares its draw with that.
-	if st, known := c.manager.State(lpCfg.ID); known && haveOffer && st.CarPhases == 1 && c.siteFuse().Phases() == 3 {
+	// A car on one or two phases takes its share of a three-phase order:
+	// command evidence compares its draw with that.
+	if st, known := c.manager.State(lpCfg.ID); known && haveOffer && st.FewPhaseCar() && c.siteFuse().Phases() == 3 {
 		if mode, _ := cmd["phase_mode"].(string); fusePhase(mode) == "3p" {
-			cmd["expected_w"] = offerW / 3
+			cmd["expected_w"] = st.TakesW(offerW)
 		}
 	}
 	if choice.offGridForced {
@@ -2851,22 +2851,20 @@ func (c *Controller) computeCommandForBudget(now time.Time, lpCfg Config, curren
 	}
 	remainingWh := budgetWh - alreadyWh
 	wantW := EnergyBudgetToPowerW(remainingWh, remainingS)
-	// A one-phase car takes a three-phase order's current per phase on its
-	// one phase. The plan counts what it takes; the order names that current
-	// on all three, within the charger's maximum.
-	onePhaseCar := false
-	if st, known := c.manager.State(lpCfg.ID); known && st.CarPhases == 1 && c.siteFuse().Phases() == 3 &&
+	// A car on one or two phases takes a three-phase order's current per
+	// phase on those alone. The plan counts what it takes; the order names
+	// that current on all three, within the charger's maximum. car is a
+	// plain three-phase car otherwise, which takes the whole order.
+	var car State
+	if st, known := c.manager.State(lpCfg.ID); known && st.FewPhaseCar() && c.siteFuse().Phases() == 3 &&
 		fusePhase(c.tickChoices[lpCfg.ID].phaseMode) == "3p" {
-		onePhaseCar, wantW = true, wantW*3
+		car, wantW = st, st.orderForW(wantW)
 	}
 	maxW := lpCfg.MaxChargeW
 	if ceiling, ok := d.LoadpointMaxPowerW[lpCfg.ID]; ok {
 		// A level below the least order on these phases runs at that
 		// order, on only as long as the slot's energy lasts.
-		lowest := lpCfg.MinChargeW
-		if onePhaseCar {
-			lowest /= 3
-		}
+		lowest := car.TakesW(lpCfg.MinChargeW)
 		if ceiling > 0 && ceiling < lowest {
 			ceiling = lowest
 		}
@@ -2877,7 +2875,7 @@ func (c *Controller) computeCommandForBudget(now time.Time, lpCfg Config, curren
 		// then stays stopped. An off-time shorter than CommandSettle would
 		// reach the charger only in the next slot, so the car runs to the
 		// slot's end. The energy and the ceiling are both the plan's watts,
-		// before a one-phase car's order is scaled.
+		// before the order is scaled to the car's phases.
 		onUntil := now
 		if ceiling > 0 && budgetWh > 0 && !now.Before(d.SlotStart) && !d.LoadpointFallback[lpCfg.ID] {
 			onUntil = d.SlotStart.Add(time.Duration(budgetWh / ceiling * float64(time.Hour)))
@@ -2887,10 +2885,7 @@ func (c *Controller) computeCommandForBudget(now time.Time, lpCfg Config, curren
 		}
 		st, _ := c.manager.State(lpCfg.ID)
 		running := st.CommandedKnown && st.CommandedW > 0
-		if onePhaseCar {
-			ceiling *= 3
-		}
-		maxW = min(maxW, ceiling)
+		maxW = min(maxW, car.orderForW(ceiling))
 		if maxW <= 0 || remainingS <= 0 || (remainingWh <= 1e-6 && (!running || !now.Before(onUntil))) {
 			return 0, true, false
 		}

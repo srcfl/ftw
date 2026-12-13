@@ -197,10 +197,15 @@ lower of the charger's maximum and the car's own (`maxW`), keeping the
 charger's lowest step when that is above the car's maximum. The charge
 limit the car reports caps the plan only while the level is the car's own
 and still exact. The reserve that keeps a goal charging while no plan is
-accepted holds to the same power and limit. `phases` is the owner's note:
-`maxW` already counts the car's phases, and the controller follows the
-charger's phase mode. A change of car or goal rolls the charger's deadline
-before the replan, so that plan has the car's goal in it.
+accepted holds to the same power and limit. `maxW` already counts the car's
+phases. `phases`, 1, 2 or 3, says how the car takes a three-phase order: a
+car on one or two phases takes that share of it, so the plan counts the
+share and the order names the current per phase the car should take. The
+owner's word stands until the site meter has seen the car draw on one phase
+or on three; what the meter shows then holds for the session. The controller
+follows the charger's phase mode either way. A change of car or goal rolls
+the charger's deadline before the replan, so that plan has the car's goal in
+it.
 
 - **Goals per day**, used wherever the car is plugged in ([Goals](#goals)).
   `readyByMin` is in the box's time zone: the site's `site.time_zone`, or

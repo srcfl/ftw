@@ -2102,6 +2102,8 @@ footer {
   color: var(--text-dim);
 }
 .modal-body .cars-edit input[type="text"] { width: 16ch; max-width: 100%; }
+.modal-body .cars-edit input[type="text"],
+.modal-body .cars-edit select { height: 41px; }
 .modal-body .cars-edit input[name="capacity"],
 .modal-body .cars-edit input[inputmode="decimal"] { width: 8ch; }
 .modal-body .cars-edit input[name="vin"] { width: 19ch; }
