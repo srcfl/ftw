@@ -149,6 +149,7 @@ func (s *Server) handleBackupCreate(w http.ResponseWriter, r *http.Request) {
 type backupRefusal struct {
 	status int
 	reason string
+	busy   bool // another try soon may work
 }
 
 func (e *backupRefusal) Error() string { return e.reason }
@@ -157,34 +158,34 @@ func (e *backupRefusal) Error() string { return e.reason }
 // schedule. warning names what went wrong after the archive was safe.
 func (s *Server) makeBackup(ctx context.Context, dir string, scheduled bool) (info backup.Info, warning string, err error) {
 	if s.deps.State == nil || s.deps.StatePath == "" || s.deps.DataDir == "" {
-		return info, "", &backupRefusal{503, "full backup is not wired to persistent state"}
+		return info, "", &backupRefusal{status: 503, reason: "full backup is not wired to persistent state"}
 	}
 	for label, persistentPath := range map[string]string{
 		"config": s.deps.ConfigPath, "cold history": s.deps.ColdDir, "custom drivers": s.deps.UserDriverDir,
 	} {
 		if persistentPath != "" && !pathWithin(s.deps.DataDir, persistentPath) {
-			return info, "", &backupRefusal{409, fmt.Sprintf("%s path %s is outside the data directory; refusing to label an incomplete archive as a full backup", label, persistentPath)}
+			return info, "", &backupRefusal{status: 409, reason: fmt.Sprintf("%s path %s is outside the data directory; refusing to label an incomplete archive as a full backup", label, persistentPath)}
 		}
 	}
 	if s.deps.DriverRepository != nil {
 		root := s.deps.DriverRepository.Status().RootDir
 		if root != "" && !pathWithin(s.deps.DataDir, root) {
-			return info, "", &backupRefusal{409, fmt.Sprintf("managed driver repository %s is outside the data directory; refusing an incomplete full backup", root)}
+			return info, "", &backupRefusal{status: 409, reason: fmt.Sprintf("managed driver repository %s is outside the data directory; refusing an incomplete full backup", root)}
 		}
 	}
 	if !s.backupMu.TryLock() {
-		return info, "", &backupRefusal{409, "backup already in progress"}
+		return info, "", &backupRefusal{status: 409, reason: "backup already in progress", busy: true}
 	}
 	defer s.backupMu.Unlock()
 	// A Core restart/update can terminate this process mid-archive. Share the
 	// component-operation mutex and inspect the update status so a full backup
 	// is either completely published or never started.
 	if !s.versionUpdateMu.TryLock() {
-		return info, "", &backupRefusal{409, "component update or rollback already in progress"}
+		return info, "", &backupRefusal{status: 409, reason: "component update or rollback already in progress", busy: true}
 	}
 	defer s.versionUpdateMu.Unlock()
 	if s.deps.SelfUpdate != nil && versionUpdateInFlight(s.deps.SelfUpdate.Status().State) {
-		return info, "", &backupRefusal{409, "component update or rollback already in progress"}
+		return info, "", &backupRefusal{status: 409, reason: "component update or rollback already in progress", busy: true}
 	}
 	// The caller may be gone when this ends; the journal keeps the outcome.
 	started := time.Now()

@@ -125,7 +125,7 @@ func (s *Server) backupSchedule(now time.Time) backupSchedule {
 	case err != nil:
 		out.State, out.Detail = backupDiskGone, "The backup directory cannot be read: "+err.Error()
 	case !another:
-		out.State, out.Detail = backupDiskGone, dir+" is on the same disk as FTW's data. Connect the backup disk, or choose a directory on another one."
+		out.State, out.Detail = backupDiskGone, dir+" is not on another disk than FTW's data. Connect the backup disk, or choose another directory."
 	case rec.Dir == dir && rec.LastError != "":
 		out.Detail = "The last try failed: " + rec.LastError
 	}
@@ -201,7 +201,7 @@ func (s *Server) backupTick(ctx context.Context, now time.Time) {
 		_, _, err := s.makeBackup(ctx, dir, true)
 		var refused *backupRefusal
 		switch {
-		case ctx.Err() != nil || (errors.As(err, &refused) && refused.status == 409):
+		case ctx.Err() != nil || (errors.As(err, &refused) && refused.busy):
 			return // stopping, or busy; the next tick tries again
 		case err != nil:
 			rec.LastError, rec.ErrorMs = err.Error(), now.UnixMilli()

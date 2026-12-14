@@ -167,23 +167,32 @@ func TestScheduleOffOrWithoutADiskDoesNothing(t *testing.T) {
 	}
 }
 
+// A backup that cannot work must say so. Core also refuses one while it is
+// busy, and only that is passed over in silence.
 func TestScheduleRemembersAFailureAndWaits(t *testing.T) {
-	r := newScheduleRig(t)
-	now := time.Now()
-	if err := os.WriteFile(filepath.Join(r.dir, "file"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	r.srv.deps.BackupDir = filepath.Join(r.dir, "file")
-	r.srv.backupTick(context.Background(), now)
-	rec := r.srv.loadBackupRecord()
-	if rec.LastError == "" || rec.LastMs != 0 {
-		t.Fatalf("%+v", rec)
-	}
-	if rec.due(now.Add(time.Hour), 7) || !rec.due(now.Add(13*time.Hour), 7) {
-		t.Error("want one try per half day")
-	}
-	if got := r.srv.backupSchedule(now); !strings.Contains(got.Detail, "The last try failed: ") {
-		t.Errorf("%+v", got)
+	for name, breakIt := range map[string]func(*scheduleRig){
+		"refused": func(r *scheduleRig) { r.srv.deps.ColdDir = "/cold" },
+		"failed": func(r *scheduleRig) {
+			r.srv.deps.BackupDir = filepath.Join(r.dir, "file")
+			if err := os.WriteFile(r.srv.deps.BackupDir, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		r := newScheduleRig(t)
+		now := time.Now()
+		breakIt(r)
+		r.srv.backupTick(context.Background(), now)
+		rec := r.srv.loadBackupRecord()
+		if rec.LastError == "" || rec.LastMs != 0 {
+			t.Errorf("%s: %+v", name, rec)
+		}
+		if rec.due(now.Add(time.Hour), 7) || !rec.due(now.Add(13*time.Hour), 7) {
+			t.Errorf("%s: want one try per half day", name)
+		}
+		if got := r.srv.backupSchedule(now); !strings.Contains(got.Detail, "The last try failed: ") {
+			t.Errorf("%s: %+v", name, got)
+		}
 	}
 }
 

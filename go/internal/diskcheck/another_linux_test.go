@@ -17,7 +17,9 @@ func TestPlacesApart(t *testing.T) {
 		{"the same file system", card, false},
 		{"another partition of the card", place{dev: 2, disk: "mmcblk0", source: "/dev/mmcblk0p1"}, false},
 		{"a USB disk", place{dev: 3, disk: "sda", source: "/dev/sda1"}, true},
-		{"a network share", place{dev: 4, source: "nas:/backup"}, true},
+		{"a network share", place{dev: 4, source: "nas:/backup", kind: "nfs4"}, true},
+		{"a container without the volume", place{dev: 5, source: "overlay", kind: "overlay"}, false},
+		{"memory", place{dev: 6, source: "usb", kind: "tmpfs"}, false},
 	} {
 		if got := c.other.apartFrom(card); got != c.want {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
@@ -35,16 +37,18 @@ func TestMountSource(t *testing.T) {
 41 21 8:1 / /mnt/usb\040disk rw - ext4 /dev/sda1 rw
 42 21 0:50 / /mnt/nas rw - nfs4 nas:/backup rw
 43 42 8:17 / /mnt/nas rw - ext4 /dev/sdb1 rw
+44 21 0:60 / /tank/a rw - zfs tank/a rw
 `
 	for path, want := range map[string]string{
-		"/var/lib/ftw":      "/dev/nvme0n1p6",
-		"/home/x":           "/dev/nvme0n1p6",
-		"/homely":           "/dev/nvme0n1p6",
-		"/mnt/usb disk/ftw": "/dev/sda1",
-		"/mnt/nas":          "/dev/sdb1",
+		"/var/lib/ftw":      "/dev/nvme0n1p6 btrfs",
+		"/home/x":           "/dev/nvme0n1p6 btrfs",
+		"/homely":           "/dev/nvme0n1p6 btrfs",
+		"/mnt/usb disk/ftw": "/dev/sda1 ext4",
+		"/mnt/nas":          "/dev/sdb1 ext4",
+		"/tank/a/ftw":       "tank zfs",
 	} {
-		if got := mountSource(info, path); got != want {
-			t.Errorf("%s: %q, want %q", path, got, want)
+		if source, kind := mountSource(info, path); source+" "+kind != want {
+			t.Errorf("%s: %q %q, want %q", path, source, kind, want)
 		}
 	}
 }
