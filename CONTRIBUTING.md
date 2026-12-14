@@ -34,7 +34,10 @@ The public website (<https://ftw.energy>) lives in its own
 repository, [`srcfl/ftw-web`](https://github.com/srcfl/ftw-web). Landing-page
 copy, install instructions and other site content live there. Use
 [its issue tracker](https://github.com/srcfl/ftw-web/issues) and PRs for website
-changes. Shared Lua drivers belong in
+changes. The website is not the web client: the installable client at
+<https://app.ftw.energy> lives with the native apps in
+[`srcfl/ftw-app`](https://github.com/srcfl/ftw-app), under
+[`webApp/`](https://github.com/srcfl/ftw-app/tree/main/webApp). Shared Lua drivers belong in
 [`srcfl/device-drivers`](https://github.com/srcfl/device-drivers).
 
 ## License of contributions

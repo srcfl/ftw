@@ -88,6 +88,20 @@ FTW has three explicit modules:
 - **Optimizer** proposes plans over a versioned contract; core validates every
   result and keeps a Go fallback.
 
+Optional: the FTW apps, which reach the box from away through FTW Cloud. The
+installable web client is
+[`srcfl/ftw-app/webApp`](https://github.com/srcfl/ftw-app/tree/main/webApp),
+served at [app.ftw.energy](https://app.ftw.energy); the native iOS and Android
+apps are [`srcfl/ftw-app`](https://github.com/srcfl/ftw-app). FTW runs fully
+without them, and the on-box dashboard stays local.
+
+Sourceful (Sourceful Labs AB, the copyright holder in [NOTICE](NOTICE)) owns
+and operates the `ftw.energy` domain. Of its hosts, a box talks to
+`cloud.ftw.energy` and the shards under it for FTW Cloud, and to
+`research.ftw.energy` only once the owner chooses to share research data. A pairing QR code opens
+`app.ftw.energy`, the web client. See
+[Remote access](docs/architecture.md#remote-access-boundary).
+
 Drivers and the optimizer can evolve without moving safety authority out of
 Core. A new module needs a concrete reason and must reduce the complexity of
 the whole product. See [docs/architecture.md](docs/architecture.md).
@@ -203,6 +217,7 @@ metadata are the detailed reference.
 - [Have you run FTW before?](docs/before.md)
 - [Install and update FTW: every path and command](docs/native-beta.md)
 - [Architecture](docs/architecture.md)
+- [Remote access: the optional apps, FTW Cloud and the `ftw.energy` hosts](docs/architecture.md#remote-access-boundary) ([ADR 0006](docs/adr/0006-app-uplink.md), [ADR 0008](docs/adr/0008-ftw-cloud.md))
 - [Product roadmap](docs/roadmap.md)
 - [Power sign convention](docs/site-convention.md)
 - [Safety invariants](docs/safety.md)
