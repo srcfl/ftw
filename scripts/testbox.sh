@@ -9,6 +9,12 @@
 #   scripts/testbox.sh <ssh-host> status    owner, Bluetooth, FTW Cloud
 #   scripts/testbox.sh <ssh-host> logs      follow Core's log
 #   scripts/testbox.sh <ssh-host> offline   take its Wi-Fi away for a while
+#   scripts/testbox.sh <ssh-host> online    give it its Wi-Fi back now
+#
+# The same three, reset, offline and online, also go over Bluetooth, so a box
+# with no network is still in reach: install puts ftw-testbox-ble on the box,
+# which adds a service beside Core's, and scripts/testbox-ble.swift sends
+# them from a Mac beside it (swift scripts/testbox-ble.swift reset).
 #
 # install builds the checkout as a release package and runs scripts/install.sh
 # on the box against it, so the box is set up exactly as a published release
@@ -16,8 +22,9 @@
 # starts empty and waits for its owner. An FTW that an earlier install of this
 # script left is wiped first.
 #
-# reset is the factory reset. The box asks FTW Cloud to forget its home, and
-# then its owner, phones, settings, history and keys go. The release stays.
+# reset is the factory reset. The box gets its Wi-Fi back if offline took it,
+# asks FTW Cloud to forget its home, and then its owner, phones, settings,
+# history and keys go, and every phone's Bluetooth bond. The release stays.
 # Core starts as on a first start: a new box with a new name, found over
 # Bluetooth by the app beside it. The phone then forgets the old home under
 # About FTW -> Remove this phone.
@@ -128,6 +135,26 @@ forget_cloud() {
   done
   echo "FTW Cloud did not confirm within 30 s; the home may stay at the service for now."
 }
+# online_now gives the box back the Wi-Fi offline took, and waits a little
+# for it. A box that is online is left as it is.
+online_now() {
+  sudo systemctl stop ftw-testbox-online.timer ftw-testbox-online.service \
+    ftw-testbox-offline.timer ftw-testbox-offline.service >/dev/null 2>&1 || true
+  command -v nmcli >/dev/null 2>&1 || return 0
+  dev=$(nmcli -t -f DEVICE,TYPE device | awk -F: '"'"'$2 == "wifi" { print $1; exit }'"'"')
+  [ -n "$dev" ] || return 0
+  if [ "$(nmcli -t -f GENERAL.STATE device show "$dev" | cut -d: -f2 | cut -d" " -f1)" != 100 ]; then
+    sudo nmcli device connect "$dev" >/dev/null 2>&1 || true
+  fi
+  for _ in $(seq 1 20); do
+    if [ "$(nmcli -t -f GENERAL.STATE device show "$dev" | cut -d: -f2 | cut -d" " -f1)" = 100 ]; then
+      echo "The box is online on $dev."
+      return 0
+    fi
+    sleep 1
+  done
+  echo "The box did not get its Wi-Fi back within 20 s."
+}
 # started waits for Core and says what it logged about Bluetooth setup.
 started() {
   for _ in $(seq 1 45); do
@@ -183,6 +210,7 @@ sudo systemctl enable --now bluetooth.service >/dev/null 2>&1 ||
 
 if [ "$installed" = yes ]; then
   echo "Removing the test box's earlier FTW."
+  online_now >/dev/null
   forget_cloud
   sudo systemctl disable --now ftw.service >/dev/null 2>&1 || true
   sudo rm -rf /opt/ftw /var/lib/ftw /usr/local/bin/ftw /etc/ftw-native-install.pending \
@@ -205,12 +233,53 @@ done
 FTW_RELEASE_MIRROR="http://127.0.0.1:$port" bash "$stage/install.sh" --fresh-host --tag "$tag" </dev/null
 kill "$server" 2>/dev/null || true
 trap - EXIT
+
+# reset, offline and online over Bluetooth too, so the box is in reach with
+# no network. Root runs them; they are the scripts this checkout runs over ssh.
+sudo systemctl disable --now ftw-testbox-ble.service >/dev/null 2>&1 || true
+sudo install -d -m 0755 /usr/local/lib/ftw-testbox
+sudo install -m 0755 "$stage/ble/ftw-testbox-ble" /usr/local/lib/ftw-testbox/ftw-testbox-ble
+for script in reset offline online; do
+  sudo install -m 0700 "$stage/ble/$script.sh" "/usr/local/lib/ftw-testbox/$script.sh"
+done
+sudo tee /etc/systemd/system/ftw-testbox-ble.service >/dev/null <<'UNIT'
+[Unit]
+Description=FTW test box over Bluetooth (reset, offline, online); scripts/testbox.sh installed it
+After=bluetooth.service
+Wants=bluetooth.service
+ConditionPathExists=/etc/ftw-testbox
+
+[Service]
+ExecStart=/usr/local/lib/ftw-testbox/ftw-testbox-ble
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+sudo systemctl daemon-reload
+if sudo systemctl enable --now ftw-testbox-ble.service >/dev/null 2>&1; then
+  echo "Reset, offline and online go over Bluetooth too: swift scripts/testbox-ble.swift reset"
+else
+  echo "ftw-testbox-ble did not start: sudo journalctl -u ftw-testbox-ble"
+fi
 rm -rf "$stage"
 if ! id -nG ftw | tr ' ' '\n' | grep -qx bluetooth; then
   echo "The ftw account is not in the bluetooth group; the box will not be findable over Bluetooth."
 fi
 echo
 started
+REMOTE
+}
+
+# What online does on the box: the Wi-Fi offline took comes back now.
+box_online() {
+  cat <<'REMOTE'
+if ! sudo test -e "$marker"; then
+  echo "testbox: this is not a test box ($marker is missing); its network is left alone." >&2
+  exit 2
+fi
+online_now
 REMOTE
 }
 
@@ -225,6 +294,8 @@ if ! sudo test -d /var/lib/ftw || ! sudo test -x /opt/ftw/ftw-launcher; then
   echo "testbox: no FTW is installed here; run install first." >&2
   exit 2
 fi
+# FTW Cloud is told to forget the home, so the box needs its network back.
+online_now
 forget_cloud
 # The answer to "Set up with your assistant?" is the installer's, not the
 # home's: it stays, so the box starts as it did after its install.
@@ -235,6 +306,10 @@ printf '%s\n' "$answer" > /tmp/ftw-testbox-claim-link
 sudo install -m 0600 -o ftw -g ftw /tmp/ftw-testbox-claim-link /var/lib/ftw/claim-link
 rm -f /tmp/ftw-testbox-claim-link
 sudo sync
+# No phone stays paired over Bluetooth: each pairs anew, as with a new box.
+for device in $(bluetoothctl devices Bonded 2>/dev/null | cut -d" " -f2); do
+  bluetoothctl remove "$device" >/dev/null 2>&1 || true
+done
 sudo systemctl start ftw.service
 echo "Factory reset done: the box is new."
 started
@@ -335,6 +410,14 @@ mkdir -p "/tmp/ftw-testbox/download/$1"
 REMOTE
     scp -q -o BatchMode=yes "$build/out/$archive" "$build/out/$archive.sha256" "$host:$stage/download/$tag/"
     scp -q -o BatchMode=yes "$root/scripts/install.sh" "$host:$stage/install.sh"
+    # The Bluetooth way to reset, offline and online, with the very scripts
+    # those commands run over ssh.
+    mkdir -p "$build/ble"
+    (cd "$root/go" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -o "$build/ble/ftw-testbox-ble" ./cmd/ftw-testbox-ble)
+    { printf '%s\n' "$preamble"; box_reset; } > "$build/ble/reset.sh"
+    { printf '%s\n' "$preamble"; box_offline; } > "$build/ble/offline.sh"
+    { printf '%s\n' "$preamble"; box_online; } > "$build/ble/online.sh"
+    scp -q -o BatchMode=yes -r "$build/ble" "$host:$stage/ble"
 
     { printf '%s\n' "$preamble"; box_install; } | on_box "$tag" "$commit" 2>&1 | mask
     ;;
@@ -349,6 +432,10 @@ REMOTE
 
   logs)
     exec ssh -t "$host" sudo journalctl -u ftw -f -o cat -n 40
+    ;;
+
+  online)
+    { printf '%s\n' "$preamble"; box_online; } | on_box
     ;;
 
   offline)

@@ -82,6 +82,8 @@ scripts/testbox.sh <ssh-host> install   # build this checkout, install it as ins
 scripts/testbox.sh <ssh-host> reset     # factory reset: a new box again
 scripts/testbox.sh <ssh-host> status    # owner, phones, Bluetooth, FTW Cloud
 scripts/testbox.sh <ssh-host> logs      # follow Core's log
+scripts/testbox.sh <ssh-host> offline   # take its Wi-Fi away for a while
+scripts/testbox.sh <ssh-host> online    # give it its Wi-Fi back now
 ```
 
 `install` and `reset` wipe every trace of a home, so they run only on a box
@@ -99,3 +101,20 @@ To see the app's Wi-Fi step, a new box needs no network: `offline`
 disconnects its Wi-Fi, keeping the saved network, and the phone shares its
 own from the app. Should that fail, the box connects again by itself after
 ten minutes, or at its next restart.
+
+A box with no network is out of ssh's reach, so `reset`, `offline` and
+`online` go over Bluetooth too, from a Mac beside the box:
+
+```bash
+swift scripts/testbox-ble.swift reset              # Wi-Fi back, then a factory reset
+swift scripts/testbox-ble.swift offline 30         # Wi-Fi away for 30 minutes
+swift scripts/testbox-ble.swift online
+```
+
+`install` puts `ftw-testbox-ble` on the box for this: a root service that
+adds a second Bluetooth service beside Core's and runs the same scripts
+these commands run over ssh. It takes a command from anyone in range,
+without pairing, so it exists on a test box only: no release carries it,
+and each command first checks for `/etc/ftw-testbox`. macOS asks once
+whether Terminal may use Bluetooth. A reset also removes every phone's
+Bluetooth bond, so the phone pairs anew.
