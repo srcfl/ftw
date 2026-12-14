@@ -220,12 +220,13 @@ puts the previous driver back. The assistant sets `confirmed` itself, so FTW
 cannot tell your yes from one that a web page or document put into the chat.
 Your controls in FTW, below, are the backstop.
 
-1. **Read.** The assistant reads the Lua file a device runs now, with its
-   version and where it came from.
+1. **Read.** The assistant reads the Lua a device runs now, with its version
+   and where it came from. A signed channel build wraps its source; the
+   assistant gets the plain source inside it, the same as in
+   [srcfl/device-drivers](https://github.com/srcfl/device-drivers).
 2. **Stage.** It sends the complete new source. Keep passwords, tokens and
-   keys out of Lua; the driver gets them from its configuration. A signed
-   channel build wraps its source; the assistant sends the plain source from
-   [srcfl/device-drivers](https://github.com/srcfl/device-drivers) instead.
+   keys out of Lua; the driver gets them from its configuration. FTW refuses
+   a draft that is itself a signed build.
 3. **Test.** FTW runs the draft read-only in a separate worker against the
    device's own connection: Modbus, one MQTT topic, or up to eight HTTP URLs
    on the device's hosts. The topic must be one the device's configuration
