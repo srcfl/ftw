@@ -12,7 +12,9 @@
 (function () {
   var S = (window.FTWSettings = window.FTWSettings || { tabs: {} });
 
-  var ACE_BASE = "/vendor/ace";
+  // Home Assistant ingress puts its prefix on every "/…/" and "/name.js" string
+  // in this file, so only the base may start with a slash.
+  var ACE_BASE = "/vendor/ace/";
   var acePromise = null;
 
   function loadScript(src) {
@@ -29,14 +31,14 @@
   // fetched separately when the mode starts.
   function loadAce() {
     if (acePromise) return acePromise;
-    acePromise = loadScript(ACE_BASE + "/ace.js")
+    acePromise = loadScript(ACE_BASE + "ace.js")
       .then(function () {
         window.ace.config.set("basePath", ACE_BASE);
         window.ace.config.set("workerPath", ACE_BASE);
         return Promise.all([
-          loadScript(ACE_BASE + "/mode-lua.js"),
-          loadScript(ACE_BASE + "/theme-tomorrow_night.js"),
-          loadScript(ACE_BASE + "/ext-searchbox.js")
+          loadScript(ACE_BASE + "mode-lua.js"),
+          loadScript(ACE_BASE + "theme-tomorrow_night.js"),
+          loadScript(ACE_BASE + "ext-searchbox.js")
         ]);
       })
       .then(function () { return window.ace; })
