@@ -308,6 +308,9 @@ func Create(ctx context.Context, opts CreateOptions) (Info, error) {
 	}
 	for i := range sources {
 		entry, err := describeSource(ctx, dataDir, sources[i])
+		if errors.Is(err, fs.ErrPermission) {
+			return Info{}, fmt.Errorf("FTW may not read %s. Give that file to the user FTW runs as, or move it out of the data directory", sources[i].sourcePath)
+		}
 		if err != nil {
 			return Info{}, err
 		}
