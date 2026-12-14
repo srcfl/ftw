@@ -1,8 +1,10 @@
 package state
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -65,6 +67,82 @@ func TestCheckDatabasesFindsDamageInHistory(t *testing.T) {
 	}
 }
 
+// ts_buckets is read in pieces, not by quick_check. Every piece of it, and
+// of its index, must still be read.
+func TestEveryPageOfTheBucketsIsRead(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "history.db")
+	db, err := openRaw(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range historySchema {
+		if strings.Contains(statement, "ts_buckets") || strings.Contains(statement, "idx_bucket_age") {
+			if _, err := db.Exec(statement); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, resolution := range []int64{10_000, 60_000, 3_600_000} {
+		if _, err := db.Exec(`WITH RECURSIVE i(x) AS (SELECT 0 UNION ALL SELECT x+1 FROM i WHERE x<999)
+ INSERT INTO ts_buckets SELECT m.x%3,m.x,1700000000000+i.x*?1,?1,0,0,1,1,1,1,1,X'' FROM i,(SELECT x FROM i WHERE x<7) m`, resolution); err != nil {
+			t.Fatal(err)
+		}
+	}
+	at := bucketPlace{}
+	if err := readBuckets(context.Background(), db, &at); err != nil || at != (bucketPlace{}) {
+		t.Fatalf("sound: %v, ended at %+v", err, at)
+	}
+	// Cut short again and again, it goes on until all is read.
+	runs := 0
+	for patience := time.Millisecond; ; runs++ {
+		before := at
+		ctx, cancel := context.WithTimeout(context.Background(), patience)
+		err := readBuckets(ctx, db, &at)
+		cancel()
+		if err == nil {
+			break
+		}
+		if at == before {
+			patience *= 2
+		}
+	}
+	if runs == 0 || at != (bucketPlace{}) {
+		t.Errorf("%d runs cut short, ended at %+v", runs, at)
+	}
+	// A leaf in the middle of the table, and one of the index.
+	pages := map[string]int64{}
+	for _, name := range []string{"ts_buckets", "idx_bucket_age"} {
+		var page int64
+		if err := db.QueryRow(`SELECT pageno FROM dbstat WHERE name=? AND pagetype='leaf' ORDER BY path LIMIT 1 OFFSET 20`, name).Scan(&page); err != nil {
+			t.Fatal(err)
+		}
+		pages[name] = page
+	}
+	if _, err := db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	sound, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, page := range pages {
+		damaged := bytes.Clone(sound)
+		copy(damaged[(page-1)*4096:page*4096], bytes.Repeat([]byte("other file's text "), 300))
+		if err := os.WriteFile(path, damaged, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		db, err := openRaw(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := checkByTable(context.Background(), "history.db", db, &bucketPlace{}); got.Damage == "" {
+			t.Errorf("page %d of %s holds other data and was not found: %+v", page, name, got)
+		}
+		db.Close()
+	}
+}
+
 func TestDamageIsNotABusyOrClosedDatabase(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "history.db")
 	writePopulated(t, path, 5)
@@ -73,7 +151,7 @@ func TestDamageIsNotABusyOrClosedDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	db.Close()
-	if got := checkByTable(context.Background(), "history.db", db); got.Damage != "" || got.Err == nil {
+	if got := checkByTable(context.Background(), "history.db", db, &bucketPlace{}); got.Damage != "" || got.Err == nil {
 		t.Errorf("closed: %+v", got)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -83,7 +161,7 @@ func TestDamageIsNotABusyOrClosedDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if got := checkByTable(ctx, "history.db", db); got.Damage != "" || !errors.Is(got.Err, context.Canceled) {
+	if got := checkByTable(ctx, "history.db", db, &bucketPlace{}); got.Damage != "" || !errors.Is(got.Err, context.Canceled) {
 		t.Errorf("stopped: %+v", got)
 	}
 }
@@ -103,8 +181,8 @@ func TestACheckThatRunsOutOfTimeSaysSo(t *testing.T) {
 	if _, err := db.Exec(`CREATE TABLE second(x)`); err != nil {
 		t.Fatal(err)
 	}
-	got := checkByTable(context.Background(), "history.db", db)
-	if got.Damage != "" || got.Err == nil || !strings.Contains(got.Err.Error(), "stopped after") {
+	got := checkByTable(context.Background(), "history.db", db, &bucketPlace{})
+	if got.Damage != "" || !errors.Is(got.Err, errCheckGoesOn) {
 		t.Errorf("%+v", got)
 	}
 }

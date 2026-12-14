@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -14,10 +13,11 @@ import (
 	"modernc.org/sqlite"
 )
 
-// databaseCheckLimit ends the check of one database. A history of many
-// gigabytes on an SD card must not keep a read open, and the WAL growing
-// behind it, through the morning. A test may shorten it.
+// databaseCheckLimit ends the check of one database for this time. A history
+// of 10 GB takes an SD card hours. A test may shorten it.
 var databaseCheckLimit = time.Hour
+
+var errCheckGoesOn = errors.New("too large for one run; the next one goes on from here")
 
 // DatabaseCheck is what CheckDatabases found in one database.
 type DatabaseCheck struct {
@@ -56,13 +56,13 @@ func (s *Store) CheckDatabases(ctx context.Context) []DatabaseCheck {
 
 	out := []DatabaseCheck{s.verifyOnce(ctx)}
 	if s.history != nil {
-		out = append(out, checkByTable(ctx, filepath.Base(s.historyPath), s.history))
+		out = append(out, checkByTable(ctx, filepath.Base(s.historyPath), s.history, &s.bucketsRead))
 	}
 	if s.cache != nil {
-		out = append(out, checkByTable(ctx, "cache.db", s.cache))
+		out = append(out, checkByTable(ctx, "cache.db", s.cache, nil))
 	}
 	if arch := s.openedForecastLongArchive(); arch != nil {
-		out = append(out, checkByTable(ctx, filepath.Base(arch.path), arch.db))
+		out = append(out, checkByTable(ctx, filepath.Base(arch.path), arch.db, nil))
 	}
 	return out
 }
@@ -103,13 +103,13 @@ func (s *Store) verifyOnce(ctx context.Context) DatabaseCheck {
 	return out
 }
 
-// checkByTable runs quick_check one table at a time with a pause between.
-// One check of a whole history.db holds a read transaction for minutes on an
-// SD card, and the WAL grows behind it for as long. A check of a table covers
-// its rows and indexes; only the list of free pages is left out.
+// checkByTable runs quick_check one table at a time with a pause between, so
+// that no read stays open long and the WAL can start over behind it. A check
+// of a table covers its rows and indexes; only the list of free pages is left
+// out. ts_buckets comes last and goes on from bucketsRead.
 //
-// After databaseCheckLimit it stops and says how far it came.
-func checkByTable(parent context.Context, name string, db *sql.DB) DatabaseCheck {
+// After databaseCheckLimit it stops and says so.
+func checkByTable(parent context.Context, name string, db *sql.DB, bucketsRead *bucketPlace) DatabaseCheck {
 	out := DatabaseCheck{Name: name}
 	ctx, cancel := context.WithTimeout(parent, databaseCheckLimit)
 	defer cancel()
@@ -119,7 +119,12 @@ func checkByTable(parent context.Context, name string, db *sql.DB) DatabaseCheck
 		return out
 	}
 	for read, table := range tables {
-		found, err := quickCheckFinding(ctx, db, `PRAGMA quick_check("`+strings.ReplaceAll(table, `"`, `""`)+`")`)
+		var found string
+		if table == "ts_buckets" {
+			err = readBuckets(ctx, db, bucketsRead)
+		} else {
+			found, err = quickCheckFinding(ctx, db, `PRAGMA quick_check("`+strings.ReplaceAll(table, `"`, `""`)+`")`)
+		}
 		if err == nil && found == "" && read < len(tables)-1 {
 			err = pauseMaintenance(ctx)
 		}
@@ -127,7 +132,7 @@ func checkByTable(parent context.Context, name string, db *sql.DB) DatabaseCheck
 		case err == nil && found == "":
 			continue
 		case found == "" && ctx.Err() != nil && parent.Err() == nil:
-			out.Err = fmt.Errorf("stopped after %s at table %d of %d", databaseCheckLimit, read+1, len(tables))
+			out.Err = errCheckGoesOn
 		default:
 			out.Damage, out.Err = damageOf(found, err)
 		}
@@ -136,8 +141,83 @@ func checkByTable(parent context.Context, name string, db *sql.DB) DatabaseCheck
 	return out
 }
 
+// bucketPlace is how far readBuckets came: the last series it read, and then
+// where in the index it goes on.
+type bucketPlace struct {
+	driver, metric    int64
+	seriesDone        bool
+	resolution, start int64
+}
+
+// readBuckets reads every page of ts_buckets and its index in short pieces. The
+// table holds nearly all of a history.db that may be 10 GB, and while one
+// quick_check of it ran, the WAL grew by 15 MB a minute behind that single
+// read. A page that holds other data is no page of a b-tree, so the piece
+// that meets it ends with SQLITE_CORRUPT.
+//
+// It goes on from at, and starts over once it has read all.
+func readBuckets(ctx context.Context, db *sql.DB, at *bucketPlace) error {
+	piece := func(query string, args ...any) error {
+		start := time.Now()
+		var rows int64
+		var sum float64
+		if err := db.QueryRowContext(ctx, query, args...).Scan(&rows, &sum); err != nil {
+			return err
+		}
+		return restAsLong(ctx, time.Since(start))
+	}
+	for !at.seriesDone {
+		// No series has the number 0.
+		next := *at
+		err := db.QueryRowContext(ctx, `SELECT driver_id,metric_id FROM ts_buckets
+ WHERE (driver_id,metric_id)>(?,?) ORDER BY driver_id,metric_id LIMIT 1`, at.driver, at.metric).Scan(&next.driver, &next.metric)
+		if errors.Is(err, sql.ErrNoRows) {
+			at.seriesDone = true
+			break
+		}
+		if err == nil {
+			err = piece(`SELECT count(*),total(n) FROM ts_buckets WHERE driver_id=? AND metric_id=?`, next.driver, next.metric)
+		}
+		if err != nil {
+			return err
+		}
+		*at = next
+	}
+	for {
+		next := *at
+		err := db.QueryRowContext(ctx, `SELECT resolution_ms,start_ms FROM ts_buckets INDEXED BY idx_bucket_age
+ WHERE (resolution_ms,start_ms)>=(?,?) ORDER BY resolution_ms,start_ms LIMIT 1`, at.resolution, at.start).Scan(&next.resolution, &next.start)
+		if errors.Is(err, sql.ErrNoRows) {
+			*at = bucketPlace{}
+			return nil
+		}
+		end := next.start + 360*max(next.resolution, 1) // an hour of 10-second buckets
+		if err == nil {
+			err = piece(`SELECT count(*),0 FROM ts_buckets INDEXED BY idx_bucket_age
+ WHERE resolution_ms=? AND start_ms>=? AND start_ms<?`, next.resolution, next.start, end)
+		}
+		if err != nil {
+			return err
+		}
+		next.start = end
+		*at = next
+	}
+}
+
+// restAsLong leaves the disk to others for as long as it was used.
+func restAsLong(ctx context.Context, worked time.Duration) error {
+	timer := time.NewTimer(worked)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
 func storedTables(ctx context.Context, db *sql.DB) ([]string, error) {
-	rows, err := db.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type='table' AND rootpage>0 ORDER BY rootpage`)
+	rows, err := db.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type='table' AND rootpage>0 ORDER BY name='ts_buckets',rootpage`)
 	if err != nil {
 		return nil, err
 	}

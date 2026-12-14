@@ -105,7 +105,9 @@ months. Every night at 03:30, and once soon after a start, Core reads its
 databases, its own program files and, on Debian and Raspberry Pi OS, the
 system's package files, and asks the kernel about disk errors. Damage shows on
 the dashboard, in `ftw status` and `/api/health`, and goes to the owner when
-notifications are on. Core repairs nothing here and keeps controlling.
+notifications are on. Core repairs nothing here and keeps controlling. The
+check gives way to everything else, so a history of many gigabytes takes it
+several nights.
 
 1. Run `ftw backup --output-dir <a directory on another disk>` first. Keep
    older backups: one made now may already hold damaged data, and a damaged

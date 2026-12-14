@@ -28,8 +28,8 @@ func openDirect(path string) (*os.File, error) {
 }
 
 // yieldToOthers gives the calling thread the lowest claim on the processor
-// and puts its disk requests in the idle class, which the mmc and disk
-// schedulers serve when nobody else asks.
+// and puts its disk requests in the idle class. Not every disk scheduler
+// honours that, so the reader also rests.
 func yieldToOthers() {
 	const whoProcess, classIdle, lowest = 1, 3 << 13, 19
 	_, _, _ = unix.Syscall(unix.SYS_IOPRIO_SET, whoProcess, 0, classIdle)

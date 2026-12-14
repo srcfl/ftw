@@ -86,6 +86,8 @@ type Store struct {
 	// checkMu lets one CheckDatabases run at a time, so verifyCancel always
 	// names the one that runs.
 	checkMu sync.Mutex
+	// bucketsRead is where the check of ts_buckets goes on, under checkMu.
+	bucketsRead bucketPlace
 
 	seriesHourWG     sync.WaitGroup
 	seriesHourMu     sync.Mutex
