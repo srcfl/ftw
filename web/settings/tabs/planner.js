@@ -146,7 +146,7 @@
         help('Enable the MPC planner. When active it overrides manual mode with an optimised schedule.') + '</label>' +
         '<div class="field-row"><div>' +
         field("House reserve (min SoC, 0–1)", "planner.soc_min", "number", 0.10,
-          "Lowest SoC the planner will discharge to, so the house keeps a reserve. 0.10 = 10%.") +
+          "Lowest SoC the planner will discharge to, so the house keeps a reserve. 0.10 = 10%. 0 uses the whole battery.") +
         '</div><div>' +
         field("Max SoC (0–1)", "planner.soc_max", "number", 0.95,
           "Highest SoC the planner will charge to. The default is 0.95 = 95%.") +

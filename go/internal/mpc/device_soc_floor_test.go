@@ -131,8 +131,44 @@ func TestOnlineFleetParamsNeverPlansBelowCoresDischargeFloor(t *testing.T) {
 func TestPlannedDeviceFloorIsTheHigherOfDeviceAndCore(t *testing.T) {
 	core := socfloor.CoreDischargeFloor
 	for _, device := range []float64{0, core / 2, core, core * 2, 0.3} {
-		if got, want := plannedDeviceFloor(device), max(device, core); got != want {
+		if got, want := plannedDeviceFloor(device, 0.13), max(device, core); got != want {
 			t.Errorf("plannedDeviceFloor(%v) = %v, want %v", device, got, want)
 		}
+		// The owner's planner floor of 0 leaves the inverter's own level.
+		if got := plannedDeviceFloor(device, 0); got != device {
+			t.Errorf("plannedDeviceFloor(%v, 0) = %v, want %v", device, got, device)
+		}
+	}
+}
+
+// With a planner floor of 0 the whole battery is planned, down to the level
+// the inverter reports when it has one.
+func TestOnlineFleetParamsPlansAWholeBatteryTheOwnerChose(t *testing.T) {
+	for _, tc := range []struct {
+		name, data string
+		want       float64
+	}{
+		{"no device value", `{}`, 0},
+		{"device 0", floorJSON(0), 0},
+		{"device 2 %", floorJSON(0.02), 0.02},
+		{"device 10 %", floorJSON(0.10), 0.10},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, ok := fleetWithFloors(t, 0, map[string]string{"a": tc.data, "b": tc.data})
+			if !ok {
+				t.Fatal("ok=false")
+			}
+			for i, capWh := range []float64{20000, 10000} {
+				if got, want := p.Storages[i].MinEnergyWh, capWh*tc.want; math.Abs(got-want) > 1e-6 {
+					t.Errorf("storage %d MinEnergyWh = %v, want %v", i, got, want)
+				}
+			}
+			if math.Abs(p.SoCMin-tc.want) > 1e-9 {
+				t.Errorf("fleet SoCMin = %v, want %v", p.SoCMin, tc.want)
+			}
+			if err := validateStorageSpecs(p, map[string]string{}); err != nil {
+				t.Errorf("storages no longer add up to the fleet: %v", err)
+			}
+		})
 	}
 }

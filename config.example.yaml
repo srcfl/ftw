@@ -292,7 +292,7 @@ fleet_ping:
 #   battery_export: unknown    # unknown | not_allowed | allowed (unknown = no battery sale)
 #   horizon_hours: 48
 #   interval_min: 15
-#   soc_min: 0.10
+#   soc_min: 0.10              # 0 uses the whole battery
 #   soc_max: 0.95
 
 # Heat control (docs/adr/0012). Every number is the owner's and none has a

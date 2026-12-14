@@ -24,11 +24,19 @@ const (
 )
 
 // CoreDischargeFloor is where Core stops a battery's discharge on its own,
-// whatever lower level an inverter or the config allows. Dispatch clamps to it
-// (control.PowerLimits.socFloor) and the planner plans to the same level, so a
-// plan never books energy dispatch will not deliver. It lives here, in a
-// package both import, so the two cannot drift apart.
+// whatever lower level an inverter allows. Only the owner's own choice goes
+// under it (CoreFloor).
 const CoreDischargeFloor = 0.05
+
+// CoreFloor is where Core stops a battery's discharge in every mode, given the
+// planner's floor for it: CoreDischargeFloor, or the planner's when the owner
+// chose a lower one, down to 0. Dispatch clamps to it
+// (control.PowerLimits.hardSoCFloor) and the planner plans to the same level,
+// so a plan never books energy dispatch will not deliver. It lives here, in a
+// package both import, so the two cannot drift apart.
+func CoreFloor(planner float64) float64 {
+	return min(max(planner, 0), CoreDischargeFloor)
+}
 
 // MismatchTolerance is how far the config may differ from the inverter before
 // FTW calls them different. Inverters hold whole percents, so any real
@@ -112,17 +120,17 @@ func BackupEnergy(batteries []Battery) Backup {
 
 // ConfigOnGrid is the on-grid level the config asks for, the fallback for a
 // battery whose inverter reports none: the higher of the battery's own
-// soc_min and the planner's soc_min (plannerMin 0 or less means unset). nil
-// when the config sets neither. /api/status and the battery-boost safety check
+// soc_min and the planner's soc_min (nil means unset, 0 is a level). nil when
+// the config sets neither. /api/status and the battery-boost safety check
 // both use it, so the app shows the level that is applied.
-func ConfigOnGrid(battery *float64, plannerMin float64) *float64 {
+func ConfigOnGrid(battery, plannerMin *float64) *float64 {
 	var on *float64
 	if battery != nil {
 		v := *battery
 		on = &v
 	}
-	if plannerMin > 0 && (on == nil || plannerMin > *on) {
-		v := plannerMin
+	if plannerMin != nil && *plannerMin >= 0 && (on == nil || *plannerMin > *on) {
+		v := *plannerMin
 		on = &v
 	}
 	return on
@@ -130,6 +138,6 @@ func ConfigOnGrid(battery *float64, plannerMin float64) *float64 {
 
 // OnGrid resolves a battery's on-grid level from the inverter's value and the
 // config chain above.
-func OnGrid(device, batteryCfg *float64, plannerMin float64) Floor {
+func OnGrid(device, batteryCfg, plannerMin *float64) Floor {
 	return Resolve(device, ConfigOnGrid(batteryCfg, plannerMin))
 }

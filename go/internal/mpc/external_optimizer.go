@@ -440,7 +440,9 @@ func (r externalResponse) toPlan(slots []Slot, p Params) Plan {
 			PriceOre: slot.PriceOre, SpotOre: slot.SpotOre,
 			PVW: slot.PVW, LoadW: slot.LoadW,
 			BatteryW: candidate.BatteryW, GridW: candidate.GridW,
-			SoC: candidate.SoCPct / 100, CostOre: candidate.CostOre,
+			// The solver can land a hair under an empty battery. The replay
+			// check works on the energy and still refuses a real shortfall.
+			SoC: math.Max(0, candidate.SoCPct/100), CostOre: candidate.CostOre,
 			PVLimitW:           candidate.PVLimitW,
 			PVCurtailActive:    candidate.PVCurtailActive,
 			StoragePowerW:      candidate.StoragePowerW,

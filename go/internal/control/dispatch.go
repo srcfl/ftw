@@ -282,17 +282,24 @@ type PowerLimits struct {
 	SoCMax    float64
 	SoCMaxSet bool
 	// SoCMin is the owner's discharge floor, 0..1: the higher of the
-	// battery's and the planner's soc_min. Core never goes below 5 %.
-	SoCMin float64
+	// battery's and the planner's soc_min. Core stops at 5 %, unless
+	// SoCMinSet says the owner chose a lower planner floor.
+	SoCMin    float64
+	SoCMinSet bool
 }
 
 // socFloor is the lowest SoC that planner modes, fuse relief and the hourly
 // import limit may discharge to.
 func (l PowerLimits) socFloor() float64 {
-	if l.SoCMin > dischargeFloorSoC && l.SoCMin <= 1 {
+	if (l.SoCMinSet && l.SoCMin >= 0 || l.SoCMin > dischargeFloorSoC) && l.SoCMin <= 1 {
 		return l.SoCMin
 	}
 	return dischargeFloorSoC
+}
+
+// hardSoCFloor is where Core stops a discharge in every mode.
+func (l PowerLimits) hardSoCFloor() float64 {
+	return socfloor.CoreFloor(l.socFloor())
 }
 
 func (l PowerLimits) socCeiling() float64 {
@@ -1361,6 +1368,8 @@ type batteryInfo struct {
 	maxDischargeW    float64 // per-driver cap; see maxDischargeWSet (#145)
 	maxChargeWSet    bool    // true preserves an explicit zero (charge disabled)
 	maxDischargeWSet bool    // true preserves an explicit zero (discharge disabled)
+	socMin           float64 // the owner's discharge floor; see PowerLimits.SoCMin
+	socMinSet        bool    // true lets socMin go under Core's 5 %
 
 	// Per-direction blocks the driver reports this cycle. A battery that
 	// can't move in the demanded direction (e.g. a Ferroamp ESO floored at
@@ -1386,6 +1395,11 @@ type batteryInfo struct {
 // Kept a method so every clamp point queries the same fallback rule.
 func (b batteryInfo) chargeCap() float64 {
 	return effectivePowerLimit(b.maxChargeW, b.maxChargeWSet)
+}
+
+// hardSoCFloor is PowerLimits.hardSoCFloor for this battery.
+func (b batteryInfo) hardSoCFloor() float64 {
+	return PowerLimits{SoCMin: b.socMin, SoCMinSet: b.socMinSet}.hardSoCFloor()
 }
 
 // dischargeCap is the symmetric version of chargeCap for discharge
@@ -1759,6 +1773,8 @@ func ComputeDispatch(
 			maxDischargeW:    lim.MaxDischargeW,
 			maxChargeWSet:    lim.MaxChargeWSet,
 			maxDischargeWSet: lim.MaxDischargeWSet,
+			socMin:           lim.SoCMin,
+			socMinSet:        lim.SoCMinSet,
 			dischargeBlocked: dischargeBlocked,
 			chargeBlocked:    chargeBlocked,
 			socMissing:       socMissing,
@@ -2772,12 +2788,12 @@ func anyBelowOwnerFloorDischarging(bats []batteryInfo, prev map[string]float64) 
 	return false
 }
 
-// anyAtHardFloorDischarging reports a battery at or under Core's 5 % floor
+// anyAtHardFloorDischarging reports a battery at or under Core's own floor
 // that is discharging, in any mode. The deadband exit would leave the
 // driver on its last discharge setpoint.
 func anyAtHardFloorDischarging(bats []batteryInfo, prev map[string]float64) bool {
 	for _, b := range bats {
-		if !b.socMissing && b.soc <= dischargeFloorSoC && dischargingAtFloor(b, prev) {
+		if !b.socMissing && b.soc <= b.hardSoCFloor() && dischargingAtFloor(b, prev) {
 			return true
 		}
 	}
@@ -4060,12 +4076,12 @@ func floorBlockedDischarge(
 }
 
 // dischargeParked reports whether the distributor parks a pack's discharge
-// at 0 W: no SoC, SoC at or under Core's 5 % floor, discharge_capable=false
+// at 0 W: no SoC, SoC at or under Core's own floor, discharge_capable=false
 // or a zero discharge limit. The owner's soc_min is a planner rule; the
 // owner floor applies it separately (floorBelowOwnerFloorDischarge).
 func dischargeParked(r *telemetry.DerReading, lim PowerLimits) bool {
 	dischargeBlocked, _ := batteryDirectionBlocks(r.Data)
-	return r.SoC == nil || *r.SoC <= dischargeFloorSoC || dischargeBlocked || lim.dischargeCap() == 0
+	return r.SoC == nil || *r.SoC <= lim.hardSoCFloor() || dischargeBlocked || lim.dischargeCap() == 0
 }
 
 // blockedDischargeKeepW is the discharge the blocked packs must keep after
@@ -4235,13 +4251,15 @@ func clampTargetsToPowerLimits(targets []DispatchTarget, limits map[string]Power
 	return targets
 }
 
-// dischargeFloorSoC is where Core stops a battery's discharge on its own.
+// dischargeFloorSoC is where Core stops a battery's discharge on its own,
+// unless the owner chose a lower planner floor (PowerLimits.hardSoCFloor).
 // Shared with the planner through socfloor.
 const dischargeFloorSoC = socfloor.CoreDischargeFloor
 
 // clampWithSoC applies the hard safety clamps for one battery command:
-//   - don't discharge at or below SoC 5 % (no target < 0 when SoC <= 0.05);
-//     BMS handles fine-grained SoC but we never ask it to pull an empty pack.
+//   - don't discharge at or below Core's own floor, SoC 5 % or the lower
+//     level the owner chose; BMS handles fine-grained SoC but we never ask it
+//     to pull an empty pack.
 //   - cap charge at the battery's MaxChargeW (falls back to MaxCommandW default).
 //   - cap discharge at the battery's MaxDischargeW (same fallback).
 //
@@ -4252,7 +4270,7 @@ func clampWithSoC(target float64, b batteryInfo) (float64, bool) {
 	clamped := target
 	wasClamped := false
 	// Block discharge when the battery is empty.
-	if b.soc <= dischargeFloorSoC && target < 0 {
+	if b.soc <= b.hardSoCFloor() && target < 0 {
 		clamped = 0
 		wasClamped = true
 	}

@@ -73,17 +73,17 @@ func TestBackupEnergy(t *testing.T) {
 func TestConfigOnGridIsTheHigherOfBatteryAndPlanner(t *testing.T) {
 	f := func(v float64) *float64 { return &v }
 	for _, tc := range []struct {
-		battery *float64
-		planner float64
-		want    *float64
+		battery, planner, want *float64
 	}{
-		{nil, 0, nil},
-		{f(0.17), 0, f(0.17)},
-		{nil, 0.23, f(0.23)},
-		{f(0.17), 0.23, f(0.23)},
-		{f(0.31), 0.23, f(0.31)},
-		{f(0), 0.23, f(0.23)},
-		{f(0), 0, f(0)},
+		{nil, nil, nil},
+		{f(0.17), nil, f(0.17)},
+		{nil, f(0.23), f(0.23)},
+		{f(0.17), f(0.23), f(0.23)},
+		{f(0.31), f(0.23), f(0.31)},
+		{f(0), f(0.23), f(0.23)},
+		{f(0), nil, f(0)},
+		{nil, f(0), f(0)},
+		{f(0.17), f(0), f(0.17)},
 	} {
 		got := ConfigOnGrid(tc.battery, tc.planner)
 		if (got == nil) != (tc.want == nil) || (got != nil && *got != *tc.want) {
@@ -94,13 +94,24 @@ func TestConfigOnGridIsTheHigherOfBatteryAndPlanner(t *testing.T) {
 
 func TestOnGridPrefersTheInverterOverTheConfigChain(t *testing.T) {
 	f := func(v float64) *float64 { return &v }
-	if got := OnGrid(f(0.27), f(0.4), 0.5); got.Source != SourceInverter || got.Fract != 0.27 || !got.Mismatch {
+	if got := OnGrid(f(0.27), f(0.4), f(0.5)); got.Source != SourceInverter || got.Fract != 0.27 || !got.Mismatch {
 		t.Fatalf("inverter case: %+v", got)
 	}
-	if got := OnGrid(nil, f(0.19), 0.12); got.Source != SourceConfig || got.Fract != 0.19 {
+	if got := OnGrid(nil, f(0.19), f(0.12)); got.Source != SourceConfig || got.Fract != 0.19 {
 		t.Fatalf("config case: %+v", got)
 	}
-	if got := OnGrid(nil, nil, 0); got.Known() {
+	if got := OnGrid(nil, nil, nil); got.Known() {
 		t.Fatalf("unknown case: %+v", got)
+	}
+}
+
+// Core's own margin gives way only to a lower planner floor, never past empty.
+func TestCoreFloorFollowsALowerPlannerFloor(t *testing.T) {
+	for _, tc := range []struct{ planner, want float64 }{
+		{0, 0}, {0.03, 0.03}, {CoreDischargeFloor, CoreDischargeFloor}, {0.10, CoreDischargeFloor}, {1, CoreDischargeFloor}, {-0.1, 0},
+	} {
+		if got := CoreFloor(tc.planner); got != tc.want {
+			t.Errorf("CoreFloor(%v) = %v, want %v", tc.planner, got, tc.want)
+		}
 	}
 }

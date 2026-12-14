@@ -81,7 +81,10 @@ func researchSiteShape(cfg *config.Config, cfgMu *sync.RWMutex) research.SiteSha
 		sh.MaxDischargeW += d.MaxDischargeW
 	}
 	if p := cfg.Planner; p != nil {
-		sh.SoCMin, sh.SoCMax = p.SoCMin, p.SoCMax
+		if p.SoCMin != nil {
+			sh.SoCMin = *p.SoCMin
+		}
+		sh.SoCMax = p.SoCMax
 		sh.ChargeEff, sh.DischargeEff = p.ChargeEfficiency, p.DischargeEfficiency
 	}
 	if p := cfg.Price; p != nil {

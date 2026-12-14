@@ -111,6 +111,11 @@ func TestUpdatePlannerScalarsPropagatesToDefaults(t *testing.T) {
 	if s.Horizon != 24*time.Hour || s.Interval != 10*time.Minute {
 		t.Fatalf("horizon/interval = %s/%s", s.Horizon, s.Interval)
 	}
+	// 0 is the whole battery, not an unset level.
+	s.UpdatePlannerScalars(Params{SoCMax: 0.90}, 400, 24*time.Hour, 10*time.Minute)
+	if s.Defaults.SoCMin != 0 {
+		t.Fatalf("SoCMin = %v, want the chosen 0", s.Defaults.SoCMin)
+	}
 	var nilSvc *Service
 	nilSvc.UpdatePlannerScalars(Params{SoCMin: 0.2}, 0, 0, 0)
 }

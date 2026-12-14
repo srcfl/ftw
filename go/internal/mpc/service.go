@@ -529,7 +529,7 @@ func (s *Service) UpdatePlannerScalars(p Params, baseLoad float64, horizon, inte
 		return
 	}
 	s.mu.Lock()
-	if p.SoCMin > 0 {
+	if p.SoCMin >= 0 { // 0 is the whole battery
 		s.Defaults.SoCMin = p.SoCMin
 	}
 	if p.SoCMax > 0 {

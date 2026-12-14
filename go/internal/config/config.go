@@ -744,10 +744,12 @@ type Planner struct {
 	BaseLoadW    float64 `yaml:"base_load_w,omitempty" json:"base_load_w,omitempty"`
 	HorizonHours int     `yaml:"horizon_hours,omitempty" json:"horizon_hours,omitempty"`
 	IntervalMin  int     `yaml:"interval_min,omitempty" json:"interval_min,omitempty"`
-	SoCMin       float64 `yaml:"soc_min,omitempty" json:"soc_min,omitempty"`
-	SoCMax       float64 `yaml:"soc_max,omitempty" json:"soc_max,omitempty"`
-	SoCMinPct    float64 `yaml:"soc_min_pct,omitempty" json:"soc_min_pct,omitempty"`
-	SoCMaxPct    float64 `yaml:"soc_max_pct,omitempty" json:"soc_max_pct,omitempty"`
+	// SoCMin is the level the planner discharges to, 0..1. Unset uses
+	// DefaultPlannerSoCMin; 0 is a choice, the whole battery (SoCFloor).
+	SoCMin    *float64 `yaml:"soc_min,omitempty" json:"soc_min,omitempty"`
+	SoCMax    float64  `yaml:"soc_max,omitempty" json:"soc_max,omitempty"`
+	SoCMinPct float64  `yaml:"soc_min_pct,omitempty" json:"soc_min_pct,omitempty"`
+	SoCMaxPct float64  `yaml:"soc_max_pct,omitempty" json:"soc_max_pct,omitempty"`
 
 	// Deprecated: SoCSafetyFloorPct / SafetyFloorPenaltyOreKwhHour. The
 	// SoC-percentage safety floor was replaced by downside-PV planning
@@ -1332,6 +1334,19 @@ func (a PVArray) CompleteGeometry() (tiltDeg, azimuthDeg, ratedW float64, ok boo
 		return 0, 0, 0, false
 	}
 	return tiltDeg, azimuthDeg, ratedW, true
+}
+
+// DefaultPlannerSoCMin is the level the planner discharges to when the config
+// sets none.
+const DefaultPlannerSoCMin = 0.10
+
+// SoCFloor is the level the planner discharges to. chosen says the owner set
+// it: then it holds even under Core's own margin (socfloor.CoreFloor).
+func (p *Planner) SoCFloor() (level float64, chosen bool) {
+	if p == nil || p.SoCMin == nil || !(*p.SoCMin >= 0) {
+		return DefaultPlannerSoCMin, false
+	}
+	return *p.SoCMin, true
 }
 
 // DefaultDischargeEfficiency is the planner's discharge efficiency when the

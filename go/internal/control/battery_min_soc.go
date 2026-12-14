@@ -17,8 +17,8 @@ import (
 // before. Off the grid FTW observes only, so the off-grid minimum is shown
 // and never used here.
 //
-// Core still stops its own discharge at dischargeFloorSoC when the inverter's
-// level is lower: that margin is Core's, not a copy of any setting.
+// Core still stops its own discharge at hardSoCFloor when the inverter's level
+// is lower: that margin is Core's, and only the owner's planner floor lowers it.
 
 // deviceSoCMin is the on-grid minimum a control tick saw for one battery.
 type deviceSoCMin struct {
@@ -63,7 +63,7 @@ func (s *State) updateBatteryDeviceSoCMin(store *telemetry.Store, capacities map
 						eff = map[string]PowerLimits{}
 					}
 				}
-				lim.SoCMin = floor
+				lim.SoCMin, lim.SoCMinSet = max(floor, lim.hardSoCFloor()), true
 				eff[name] = lim
 			case !seen.hasUnusable || seen.unusable != floor:
 				slog.Warn("control: ignoring a battery's own minimum charge level at or above its charge ceiling",
