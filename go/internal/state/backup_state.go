@@ -223,6 +223,20 @@ func EnsureDiskSpace(dir string, needed int64) error {
 	return nil
 }
 
+// backupOnFAT replaces onFAT in tests.
+var backupOnFAT = onFAT
+
+// EnsureFileFits refuses a backup on a FAT disk when the copy of a database
+// would be larger than any file there may be. Without it the backup runs for
+// an hour and ends with "file too large".
+func EnsureFileFits(dir string, largest int64) error {
+	const fatMax = 1<<32 - 1
+	if largest <= fatMax || !backupOnFAT(dir) {
+		return nil
+	}
+	return fmt.Errorf("backup: %s is formatted as FAT32, which holds no file over 4 GB, and the databases are %d GB; format the disk as exFAT or ext4", dir, largest>>30)
+}
+
 // Copy one coherent state snapshot without recopying frozen legacy history.
 // The selected history database is exported separately. The destination is
 // temporary until the complete backup has passed verification and fsync.

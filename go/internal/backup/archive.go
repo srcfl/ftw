@@ -96,6 +96,9 @@ type Info struct {
 	SizeBytes int64     `json:"size_bytes"`
 	SHA256    string    `json:"sha256"`
 	Verified  bool      `json:"verified"`
+	// Scheduled marks a backup Core made by itself. Core deletes the oldest
+	// of those, and never one the owner asked for.
+	Scheduled bool `json:"scheduled,omitempty"`
 }
 
 type RestoreResult struct {
@@ -188,6 +191,9 @@ func Create(ctx context.Context, opts CreateOptions) (Info, error) {
 	// needs room, so count the file that copy is made from.
 	extraBytes += forecastArchiveBytes(statePath)
 	if err := ensureBackupDiskSpace(outputDir, state.BackupArchiveScratch(opts.State.BackupSourceBytes(), extraBytes)); err != nil {
+		return Info{}, err
+	}
+	if err := state.EnsureFileFits(outputDir, opts.State.BackupSourceBytes()); err != nil {
 		return Info{}, err
 	}
 
@@ -302,6 +308,9 @@ func Create(ctx context.Context, opts CreateOptions) (Info, error) {
 	}
 	for i := range sources {
 		entry, err := describeSource(ctx, dataDir, sources[i])
+		if errors.Is(err, fs.ErrPermission) {
+			return Info{}, fmt.Errorf("FTW may not read %s. Give that file to the user FTW runs as, or move it out of the data directory", sources[i].sourcePath)
+		}
 		if err != nil {
 			return Info{}, err
 		}

@@ -307,6 +307,12 @@ func (c *client) printBackups(ctx context.Context, out io.Writer) {
 		Backups   []struct {
 			SizeBytes int64 `json:"size_bytes"`
 		} `json:"backups"`
+		Schedule struct {
+			State     string `json:"state"`
+			EveryDays int    `json:"every_days"`
+			LastMs    int64  `json:"last_ms"`
+			Detail    string `json:"detail"`
+		} `json:"schedule"`
 	}
 	if c.get(ctx, "/api/backups", &list) != nil || list.Dir == "" {
 		return
@@ -316,6 +322,28 @@ func (c *client) printBackups(ctx context.Context, out io.Writer) {
 		line += ", " + formatBytes(list.FreeBytes) + " free"
 	}
 	fmt.Fprintf(out, "Backups:  %s\n", line)
+	last := "none yet"
+	if list.Schedule.LastMs > 0 {
+		last = "last " + time.UnixMilli(list.Schedule.LastMs).Format("Jan 2 15:04")
+	}
+	plan := fmt.Sprintf("every %d days, %s", list.Schedule.EveryDays, last)
+	if list.Schedule.EveryDays == 1 {
+		plan = "every day, " + last
+	}
+	switch list.Schedule.State {
+	case "": // an older Core has no schedule
+		return
+	case "off":
+		plan = "off"
+	case "no_disk":
+		plan = "none"
+	case "overdue":
+		plan = "OVERDUE, " + plan
+	}
+	if list.Schedule.Detail != "" {
+		plan += ". " + list.Schedule.Detail
+	}
+	fmt.Fprintf(out, "Schedule: %s\n", plan)
 }
 
 // printUnusedRollbackPoints reports rollback points an older Core left.

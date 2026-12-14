@@ -2,7 +2,10 @@
 
 package diskcheck
 
-import "os"
+import (
+	"os"
+	"path/filepath"
+)
 
 func alignedBuffer() []byte { return make([]byte, 256<<10) }
 
@@ -17,3 +20,11 @@ func yieldToOthers() {}
 type kernelLog struct{}
 
 func (k *kernelLog) check(...string) result { return result{} }
+
+// OnAnotherDisk tells disks apart by drive letter. Releases run on Linux.
+func OnAnotherDisk(dir, other string) (bool, error) {
+	if _, err := os.Stat(dir); err != nil {
+		return false, err
+	}
+	return filepath.VolumeName(dir) != filepath.VolumeName(other), nil
+}

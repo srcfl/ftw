@@ -1381,7 +1381,10 @@ func main() {
 					backup = filepath.Join(dataDir, backup)
 				}
 			}
+			cfgMu.Lock() // the backup schedule reads both from its own goroutine
 			deps.BackupDir = backup
+			deps.BackupEveryDays = newCfg.State.BackupDays()
+			cfgMu.Unlock()
 		}
 
 		// Hot-reload EV loadpoints so operators can add / remove /
@@ -2857,6 +2860,7 @@ func main() {
 		DataDir:           dataDir,
 		StatePath:         statePath,
 		BackupDir:         backupDir,
+		BackupEveryDays:   cfg.State.BackupDays(),
 		DataMaintenanceMu: dataMaintenanceMu,
 		DiskCheck:         diskChecker.Report,
 		// Rollback points an older Docker Core left beside state.db. They
@@ -3140,6 +3144,9 @@ func main() {
 
 	// ---- Background: nightly check for silent disk damage ----
 	go diskChecker.Run(ctx)
+
+	// ---- Background: full backups on another disk ----
+	go srv.RunBackupSchedule(ctx)
 
 	// ---- Control loop ----
 	controlInterval := time.Duration(cfg.Site.ControlIntervalS) * time.Second

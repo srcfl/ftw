@@ -162,12 +162,17 @@ type Deps struct {
 	// config exactly like a file edit would. Nil (tests, minimal
 	// embeddings) still applies control-level fields via
 	// configreload.Apply; only the callback's extras are skipped.
-	ConfigApplier     configreload.Applier
-	WebDir            string      // static assets root (default "web")
-	ColdDir           string      // cold-storage root for parquet rolloff; empty disables cold fallback
-	DataDir           string      // complete persistent-data root used by portable backups
-	StatePath         string      // absolute primary SQLite path used by portable backups
-	BackupDir         string      // full .ftwbak output; may be an externally mounted path
+	ConfigApplier configreload.Applier
+	WebDir        string // static assets root (default "web")
+	ColdDir       string // cold-storage root for parquet rolloff; empty disables cold fallback
+	DataDir       string // complete persistent-data root used by portable backups
+	StatePath     string // absolute primary SQLite path used by portable backups
+	BackupDir     string // full .ftwbak output; may be an externally mounted path
+	// BackupEveryDays is how often Core makes a backup by itself while
+	// BackupDir is on another disk; 0 is never.
+	BackupEveryDays int
+	// AnotherDisk replaces diskcheck.OnAnotherDisk in tests.
+	AnotherDisk       func(dir, other string) (bool, error)
 	DataMaintenanceMu *sync.Mutex // excludes Parquet rolloff/pruning while a full backup is captured
 	// SnapshotDir holds the rollback points the older Docker line saved
 	// before each update. Native Core only lists and deletes them. main.go

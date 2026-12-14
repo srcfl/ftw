@@ -1202,6 +1202,20 @@ type StateConf struct {
 	// beside state.db; an absolute path can point at an externally mounted
 	// USB disk or network share.
 	BackupDir string `yaml:"backup_dir,omitempty" json:"backup_dir,omitempty"`
+	// BackupEveryDays is how often Core makes a full backup by itself while
+	// BackupDir is on another disk than the data. Unset is every seventh
+	// day, and 0 is never.
+	BackupEveryDays *int `yaml:"backup_every_days,omitempty" json:"backup_every_days,omitempty"`
+}
+
+const defaultBackupEveryDays = 7
+
+// BackupDays is how many days apart Core makes backups, 0 for never.
+func (s *StateConf) BackupDays() int {
+	if s == nil || s.BackupEveryDays == nil {
+		return defaultBackupEveryDays
+	}
+	return *s.BackupEveryDays
 }
 
 // Price is the spot-price source config.
@@ -2047,6 +2061,9 @@ func (c *Config) Validate() error {
 	}
 	if c.State != nil && c.State.ColdRetentionDays < 0 {
 		return fmt.Errorf("state.cold_retention_days must be >= 0, got %d", c.State.ColdRetentionDays)
+	}
+	if c.State != nil && (c.State.BackupDays() < 0 || c.State.BackupDays() > 365) {
+		return fmt.Errorf("state.backup_every_days must be 0 (never) to 365, got %d", c.State.BackupDays())
 	}
 	if c.EVCharger != nil {
 		c.EVCharger.Normalize()
