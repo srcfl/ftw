@@ -218,6 +218,9 @@ starts an empty history bound to a new generation and reports the loss on
 `/api/health`. On a site that converted beta history this also clears the beta
 generation key; the beta originals stay on disk. A readable history.db from
 another generation is still refused.
+While Core runs, [`diskcheck`](../go/internal/diskcheck/diskcheck.go) looks for
+[damage on the disk](backup-and-restore.md#when-ftw-reports-damage-on-the-disk)
+every night. Its reads use the idle I/O class, so Core's commits go first.
 To return to an older Core across a state-schema change, stop Core and restore a verified full backup
 with its matching version; rolling back the program alone across that boundary
 is refused.

@@ -586,7 +586,7 @@ body.is-offgrid #mode-buttons button.active {
 }
 .offgrid-banner-lines li { margin: 2px 0; }
 
-/* ---- Storage-health banner (DB corruption auto-recovered) ---- */
+/* ---- Storage-health banner (a repaired database, or damage on the disk) ---- */
 .storage-banner {
   display: flex;
   align-items: center;
@@ -605,6 +605,13 @@ body.is-offgrid #mode-buttons button.active {
   letter-spacing: 0.18em;
   font-size: 0.7rem;
   color: var(--fg-dim);
+}
+.storage-banner.is-damaged {
+  background: color-mix(in oklch, var(--alarm) 14%, transparent);
+  border-bottom-color: color-mix(in oklch, var(--alarm) 55%, transparent);
+}
+.storage-banner.is-damaged .storage-banner-tag {
+  color: var(--alarm);
 }
 .storage-banner .storage-banner-dismiss {
   margin-left: 8px;

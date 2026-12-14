@@ -22,6 +22,9 @@ RESOURCES = (
 BINARIES = ("ftw", "ftw-backup", "ftw-cli", "ftw-launcher")
 MACHINES = {"amd64": 62, "arm64": 183}
 ENERGYPLAN_DIR = "optimizer/native/bundle"
+# Core's nightly disk check reads this list (go/internal/diskcheck), and so
+# can an owner: sha256sum -c release-files.sha256
+FILE_LIST = "release-files.sha256"
 # Use the reviewed verifier beside this helper. Keep the pinned source bundle
 # unchanged.
 spec = importlib.util.spec_from_file_location(
@@ -58,14 +61,23 @@ def package(root, binaries, output, arch):
     archive = output / f"ftw-linux-{arch}.tar.gz"
     # Normalize tar and gzip metadata so the same input has the same checksum
     # on a rerun, regardless of checkout times, file ownership or host OS.
+    packaged = []
+
     def normalized(info):
         if info.issym() or info.islnk():
             raise ValueError(f"unexpected resource link: {info.name}")
+        if info.isreg():
+            packaged.append(info.name)
         info.uid = info.gid = info.mtime = 0
         info.uname = info.gname = ""
         info.pax_headers = {}
         info.mode = 0o755 if info.isdir() or info.mode & 0o111 else 0o644
         return info
+
+    def content(name, generated):
+        if name in generated:
+            return generated[name]
+        return ((binaries if name in BINARIES else root) / name).read_bytes()
 
     pending = None
     try:
@@ -84,6 +96,7 @@ def package(root, binaries, output, arch):
                         path = f"{ENERGYPLAN_DIR}/{name}"
                         tar.add(root / path, arcname=path, filter=normalized)
                     data = (json.dumps(manifest, indent=2) + "\n").encode()
+                    generated = {f"{ENERGYPLAN_DIR}/manifest.json": data}
                     info = tarfile.TarInfo(f"{ENERGYPLAN_DIR}/manifest.json")
                     info.size = len(data)
                     info.mode = 0o644
@@ -94,10 +107,19 @@ def package(root, binaries, output, arch):
                     version = (json.dumps({"version": os.environ.get("VERSION", "dev"),
                                            "arch": arch, "state_schema": state_schema},
                                           sort_keys=True) + "\n").encode()
+                    generated["release-version.json"] = version
                     info = tarfile.TarInfo("release-version.json")
                     info.size = len(version)
                     info.mode = 0o644
                     tar.addfile(normalized(info), io.BytesIO(version))
+                    # Last, so that no unpacked file is newer than its list.
+                    listing = "".join(
+                        f"{hashlib.sha256(content(name, generated)).hexdigest()}  {name}\n"
+                        for name in sorted(packaged)).encode()
+                    info = tarfile.TarInfo(FILE_LIST)
+                    info.size = len(listing)
+                    info.mode = 0o644
+                    tar.addfile(normalized(info), io.BytesIO(listing))
         os.replace(pending, archive)
         pending = None
     finally:
