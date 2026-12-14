@@ -257,7 +257,27 @@ RestartSec=5
 [Install]
 WantedBy=multi-user.target
 UNIT
+# What went over Bluetooth, kept for looking at after a try that went wrong:
+# btmon -r /var/tmp/ftw-testbox.btsnoop. A reset starts the trace afresh.
+sudo tee /etc/systemd/system/ftw-testbox-btmon.service >/dev/null <<'UNIT'
+[Unit]
+Description=FTW test box: a trace of its Bluetooth traffic; scripts/testbox.sh installed it
+After=bluetooth.service
+ConditionPathExists=/etc/ftw-testbox
+
+[Service]
+ExecStartPre=-/bin/mv -f /var/tmp/ftw-testbox.btsnoop /var/tmp/ftw-testbox.btsnoop.1
+ExecStart=/usr/bin/btmon -w /var/tmp/ftw-testbox.btsnoop
+StandardOutput=null
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+UNIT
 sudo systemctl daemon-reload
+sudo systemctl enable ftw-testbox-btmon.service >/dev/null 2>&1 || true
+sudo systemctl restart ftw-testbox-btmon.service >/dev/null 2>&1 || echo "btmon did not start; no Bluetooth trace is kept."
 if sudo systemctl enable --now ftw-testbox-ble.service >/dev/null 2>&1; then
   echo "Reset, offline and online go over Bluetooth too: swift scripts/testbox-ble.swift reset"
 else
@@ -310,6 +330,8 @@ sudo sync
 for device in $(bluetoothctl devices Bonded 2>/dev/null | cut -d" " -f2); do
   bluetoothctl remove "$device" >/dev/null 2>&1 || true
 done
+# The Bluetooth trace starts afresh with the new box; the last one stays as .1.
+sudo systemctl restart ftw-testbox-btmon.service >/dev/null 2>&1 || true
 sudo systemctl start ftw.service
 echo "Factory reset done: the box is new."
 started

@@ -117,4 +117,7 @@ these commands run over ssh. It takes a command from anyone in range,
 without pairing, so it exists on a test box only: no release carries it,
 and each command first checks for `/etc/ftw-testbox`. macOS asks once
 whether Terminal may use Bluetooth. A reset also removes every phone's
-Bluetooth bond, so the phone pairs anew.
+Bluetooth bond, so the phone pairs anew. The box keeps a trace of its
+Bluetooth traffic since the last reset, for a try that went wrong:
+`sudo btmon -r /var/tmp/ftw-testbox.btsnoop` on the box (the one before is
+`.btsnoop.1`).
