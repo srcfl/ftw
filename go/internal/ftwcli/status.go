@@ -96,6 +96,8 @@ type health struct {
 			CommitFailures uint64 `json:"commit_failures"`
 		} `json:"writer"`
 	} `json:"history_storage"`
+	// Disk is the nightly disk check; an older Core leaves it out.
+	Disk *diskHealth `json:"disk"`
 	// Migration is the history migration a starting Core reports.
 	Migration *struct {
 		State            string `json:"state"`
@@ -104,6 +106,28 @@ type health struct {
 		SourceBytesDone  *int64 `json:"source_bytes_done"`
 		SourceBytesTotal *int64 `json:"source_bytes_total"`
 	} `json:"migration"`
+}
+
+type diskHealth struct {
+	Status      string   `json:"status"`
+	CheckedAtMs int64    `json:"checked_at_ms"`
+	Summary     string   `json:"summary"`
+	NotChecked  []string `json:"not_checked"`
+}
+
+func (d diskHealth) line() string {
+	checked := " (checked " + time.UnixMilli(d.CheckedAtMs).Format("Jan 2 15:04") + ")"
+	switch d.Status {
+	case "ok":
+		line := "no damage found" + checked
+		if len(d.NotChecked) > 0 {
+			line += "; not checked: " + strings.Join(d.NotChecked, "; ")
+		}
+		return line
+	case "damaged":
+		return "DAMAGED" + checked + ": " + d.Summary
+	}
+	return "not checked since Core started"
 }
 
 func (h health) drivers() string {
@@ -209,6 +233,12 @@ func runStatus(args []string, out io.Writer, e env) error {
 	c.printDrivers(ctx, out)
 	if h.History != nil {
 		fmt.Fprintf(out, "History:  %s; %d write failures\n", orUnknown(h.History.Migration.State), h.History.Writer.CommitFailures)
+	}
+	if h.Disk != nil {
+		fmt.Fprintf(out, "Disk:     %s\n", h.Disk.line())
+		if h.Disk.Status == "damaged" {
+			problems = append(problems, "the disk is damaged")
+		}
 	}
 	printNextSteps(out, e)
 	if h.Status != "ok" {

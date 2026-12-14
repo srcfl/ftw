@@ -976,6 +976,7 @@ func main() {
 	// Event bus: decouples core loops (control tick, API) from
 	// cross-cutting subscribers (notifications today, audit/webhooks later).
 	bus := events.NewBus()
+	diskChecker := newDiskChecker(st, dataDir, bus)
 
 	// ---- EV loadpoints ----
 	// Manager is created early so the config hot-reload closure can
@@ -2857,6 +2858,7 @@ func main() {
 		StatePath:         statePath,
 		BackupDir:         backupDir,
 		DataMaintenanceMu: dataMaintenanceMu,
+		DiskCheck:         diskChecker.Report,
 		// Rollback points an older Docker Core left beside state.db. They
 		// are listed and deleted, never taken or restored.
 		SnapshotDir:      filepath.Join(filepath.Dir(statePath), "snapshots"),
@@ -2973,11 +2975,6 @@ func main() {
 		reconcileNativeFallback(nativeRoot, Version, selfUpdater)
 	}
 
-	// Belt-and-suspenders integrity scan, off the startup hot path: a clean
-	// restart skips the blocking boot check (so a multi-GB DB starts in seconds),
-	// and this still catches at-rest corruption without making control wait. It
-	// self-arms a heal on the next boot if it finds rot.
-	st.VerifyInBackground()
 	defer func() {
 		shutdownCtx, c := context.WithTimeout(context.Background(), 5*time.Second)
 		defer c()
@@ -3140,6 +3137,9 @@ func main() {
 
 	// ---- Background: daily state.db recovery snapshot ----
 	go snapshotLoop(ctx, st)
+
+	// ---- Background: nightly check for silent disk damage ----
+	go diskChecker.Run(ctx)
 
 	// ---- Control loop ----
 	controlInterval := time.Duration(cfg.Site.ControlIntervalS) * time.Second

@@ -16,7 +16,7 @@ import (
 // decide which Read routes a connected assistant can reach.
 var agentAPIHints = []protocol.AgentAPIRoute{
 	{Path: "/api/status", Description: "Current measurements, control state and freshness"},
-	{Path: "/api/health", Description: "Box health"},
+	{Path: "/api/health", Description: "Box health, with damage found on its disk"},
 	{Path: "/api/system/info", Description: "Runtime and host diagnostics, including host details"},
 	{Path: "/api/storage/inventory", Description: "Storage use and retention"},
 	{Path: "/api/components", Description: "Component versions and state"},

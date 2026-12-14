@@ -72,16 +72,20 @@ type Store struct {
 	// cache.db gets no marker: it is tiny + disposable, so it is always checked.
 	mainDBPath string
 
-	// healMu guards healEvents, corrupt and verifyCancel. corrupt is set by the background
+	// healMu guards healEvents, corrupt, verifyCancel and verifyStopped. corrupt is set by the background
 	// integrity scan when it fails; Close consults it (a corrupt DB must NOT be
 	// marked clean). verifyCancel interrupts the in-flight background scan so
 	// Close can stop it before closing the DB — otherwise db.Close() blocks on
 	// the (multi-minute) scan, the clean marker never gets written, and the next
 	// boot is slow. verifyWG lets Close wait for the scan goroutine to unwind.
-	healMu       sync.Mutex
-	corrupt      bool
-	verifyCancel context.CancelFunc
-	verifyWG     sync.WaitGroup
+	healMu        sync.Mutex
+	corrupt       bool
+	verifyCancel  context.CancelFunc
+	verifyStopped bool
+	verifyWG      sync.WaitGroup
+	// checkMu lets one CheckDatabases run at a time, so verifyCancel always
+	// names the one that runs.
+	checkMu sync.Mutex
 
 	seriesHourWG     sync.WaitGroup
 	seriesHourMu     sync.Mutex
@@ -244,7 +248,7 @@ func openStore(path, coldDir string, importLegacy bool, migration *historyMigrat
 	// either passed quick_check, was restored from snapshot, or rebuilt fresh), so
 	// the next boot can SKIP the (slow on a large DB) integrity check. The marker
 	// persists across restarts and crashes — it does NOT depend on a clean Close.
-	// Only VerifyInBackground finding corruption removes it, which forces the next
+	// Only CheckDatabases finding corruption removes it, which forces the next
 	// boot to run the full check + heal. This is what makes restarts reliably fast.
 	if err := s.openHistory(); err != nil {
 		db.Close()
@@ -359,6 +363,7 @@ func (s *Store) StopHistory() error {
 	// instead of being SIGKILLed mid-close.
 	s.healMu.Lock()
 	cancel := s.verifyCancel
+	s.verifyStopped = true
 	s.healMu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -396,61 +401,6 @@ func resolveMainDBPath(path string) (string, error) {
 		return "", fmt.Errorf("resolve state database parent: %w", err)
 	}
 	return filepath.Join(parent, filepath.Base(absolute)), nil
-}
-
-// VerifyInBackground runs the integrity check OFF the startup hot path. Call it
-// once, after the app is already serving. A clean-shutdown boot skips the
-// blocking check (see openChecked) so startup stays fast on a multi-GB DB; this
-// is the belt-and-suspenders pass that still catches at-rest corruption (e.g.
-// SD-card rot) without making control wait. On failure it logs loudly and arms a
-// full check + heal for the next boot: it marks the Store corrupt (so Close
-// leaves no clean marker) and removes any existing marker.
-func (s *Store) VerifyInBackground() {
-	if s == nil || s.db == nil {
-		return
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	s.healMu.Lock()
-	s.verifyCancel = cancel
-	s.healMu.Unlock()
-	s.verifyWG.Add(1)
-	go func() {
-		defer s.verifyWG.Done()
-		s.verifyOnce(ctx)
-	}()
-}
-
-// verifyOnce is the synchronous body of VerifyInBackground (split out so it is
-// directly testable). It runs quick_check on state.db and, on failure, arms a
-// heal for the next boot. A ctx cancellation (Close interrupting the scan on
-// shutdown) is NOT a failure — the check simply didn't finish, so we leave the
-// DB's clean status untouched.
-func (s *Store) verifyOnce(ctx context.Context) {
-	t0 := time.Now()
-	ok, err := quickCheckContext(ctx, s.db)
-	if err == nil && ok {
-		slog.Info("state: background integrity check passed",
-			"elapsed", time.Since(t0).Round(time.Millisecond))
-		return
-	}
-	if ctx.Err() != nil {
-		slog.Info("state: background integrity check aborted (shutdown)",
-			"elapsed", time.Since(t0).Round(time.Millisecond))
-		return
-	}
-	// A malformed image surfaces as an error rather than an "ok != 'ok'" row, so
-	// treat ANY non-clean result as corruption: arm a heal for the next boot
-	// (don't leave a clean marker). The next boot's openChecked runs the full
-	// check and restores from snapshot if the damage is real; a transient error
-	// just costs one slower boot.
-	slog.Error("state: BACKGROUND INTEGRITY CHECK FAILED — state.db is not clean; "+
-		"it will be checked and healed from snapshot on the next restart", "err", err)
-	s.healMu.Lock()
-	s.corrupt = true
-	s.healMu.Unlock()
-	if s.mainDBPath != "" {
-		_ = os.Remove(cleanMarkerPath(s.mainDBPath))
-	}
 }
 
 // HealEvents returns the corruption-recovery events from this boot (nil = a

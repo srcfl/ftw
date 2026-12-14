@@ -68,6 +68,7 @@ const (
 	KindNotificationDispatched  = "notifications.dispatched"
 	KindUpdateAvailable         = "update.available"
 	KindUpdateInstalled         = "update.installed"
+	KindDiskDamaged             = "disk.damaged"
 	KindChargingConnected       = "charging.connected"
 	KindChargingSessionComplete = "charging.session_complete"
 	KindChargingInterrupted     = "charging.interrupted"
@@ -123,6 +124,16 @@ type NotificationDispatched struct {
 }
 
 func (NotificationDispatched) Kind() string { return KindNotificationDispatched }
+
+// DiskDamaged is fired when the nightly disk check finds damage the check
+// before it did not have.
+type DiskDamaged struct {
+	// Summary says what is damaged and what to do, in words for the owner.
+	Summary string
+	At      time.Time
+}
+
+func (DiskDamaged) Kind() string { return KindDiskDamaged }
 
 // UpdateAvailable is emitted by the self-update checker when a new
 // release is discovered (and not on the operator's skip list). Emitted

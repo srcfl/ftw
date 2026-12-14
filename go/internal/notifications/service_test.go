@@ -843,3 +843,27 @@ func TestCarWhichNamesItsCharger(t *testing.T) {
 		t.Fatalf("car.which %+v", msgs)
 	}
 }
+
+// A worn card gives no other sign, so a box whose rules are older than the
+// kind still tells its owner. An owner who turned it off is left alone.
+func TestDiskDamageTellsTheOwner(t *testing.T) {
+	damage := events.DiskDamaged{Summary: "73 system files are damaged.", At: time.Unix(1_700_000_000, 0)}
+	pub := &fakePub{}
+	svc, _ := newSvc(pushCfg(config.NotificationRule{Type: EventDriverOffline, Enabled: true}), pub)
+	bus := events.NewBus()
+	svc.Subscribe(bus)
+	bus.Publish(damage)
+	msgs := waitForMsgs(t, pub, 1)
+	if msgs[0].Title != "FTW: damage on the box's disk" || msgs[0].Body != damage.Summary || msgs[0].Priority != 5 {
+		t.Fatalf("%+v", msgs[0])
+	}
+
+	off := &fakePub{}
+	svc, _ = newSvc(pushCfg(config.NotificationRule{Type: EventDiskDamaged}), off)
+	svc.handleDiskDamaged(damage)
+	svc, _ = newSvc(&config.Notifications{}, off)
+	svc.handleDiskDamaged(damage)
+	if got := off.Messages(); len(got) != 0 {
+		t.Fatalf("sent %+v with the rule or notifications off", got)
+	}
+}

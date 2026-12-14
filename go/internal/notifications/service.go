@@ -56,6 +56,10 @@ const (
 	// staleness threshold semantics — a driver is "stale" when its
 	// LastSuccess is older than ThresholdS (default DefaultThresholdS).
 	EventConcurrentDriversOffline = "concurrent_drivers_offline"
+
+	// EventDiskDamaged fires when the nightly check finds damage on the
+	// disk FTW runs from (internal/diskcheck).
+	EventDiskDamaged = "disk_damaged"
 )
 
 // DefaultConcurrentThresholdN is the count of drivers that must be
@@ -87,6 +91,11 @@ func DefaultRules() []config.NotificationRule {
 		{Type: EventConcurrentDriversOffline, Enabled: false,
 			ThresholdS: 300, ThresholdN: DefaultConcurrentThresholdN,
 			Priority: 5, CooldownS: 1800},
+		// On by default, unlike the rules above: a worn SD card gives no
+		// other sign until a command or a restart fails, so a rule that
+		// waits to be found would tell nobody. The check reports each
+		// damage once, so it needs no cooldown.
+		{Type: EventDiskDamaged, Enabled: true, Priority: 5},
 		// The catalogue-worded events. Their sentences come from
 		// contract/push-catalogue.yaml alone — the app's prose, which the
 		// box renders only because a push arrives when the app is not
@@ -144,7 +153,7 @@ func DefaultRules() []config.NotificationRule {
 func KnownRuleTypes() []string {
 	return []string{
 		EventDriverOffline, EventDriverRecovered, EventUpdateAvailable,
-		EventFuseOverLimit, EventConcurrentDriversOffline,
+		EventFuseOverLimit, EventConcurrentDriversOffline, EventDiskDamaged,
 		PushChargingConnected, PushChargingSessionComplete, PushChargingInterrupted,
 		PushChargingGoalAtRisk, PushUpdateAvailable, PushUpdateInstalled, PushDriverOffline, PushFuseOverLimit,
 		PushControlNotFollowing, PushCloudGranted, PushCloudRevoked, PushAgentAdded, PushAgentRequest,
@@ -445,6 +454,11 @@ func (s *Service) Subscribe(bus *events.Bus) {
 				map[string]string{"version": ev.Version})
 		}
 	})
+	bus.Subscribe(events.KindDiskDamaged, func(e events.Event) {
+		if ev, ok := e.(events.DiskDamaged); ok {
+			go s.handleDiskDamaged(ev)
+		}
+	})
 	// The catalogue-worded events. Each producer already fires once per
 	// real-world moment — the loadpoint latches, the boot version check —
 	// so the rule adds only the operator's gate: enabled, priority,
@@ -595,6 +609,32 @@ func (s *Service) handleUpdateAvailable(ev events.UpdateAvailable) {
 		ReleaseURL:      ev.ReleaseNotesURL,
 	}
 	s.dispatch(cfg, rule, data)
+}
+
+// handleDiskDamaged sends what the disk check found. Rules saved before the
+// type existed take its default, which is on.
+func (s *Service) handleDiskDamaged(ev events.DiskDamaged) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	cfg := s.cfg
+	s.mu.Unlock()
+	if cfg == nil || !cfg.Enabled {
+		return
+	}
+	rule, ok := findRule(cfg.Events, EventDiskDamaged)
+	if !ok {
+		rule, _ = findRule(DefaultRules(), EventDiskDamaged)
+	}
+	if !rule.Enabled {
+		return
+	}
+	s.dispatch(cfg, rule, templateData{
+		EventType: EventDiskDamaged,
+		Timestamp: ev.At.UTC().Format(time.RFC3339),
+		Detail:    ev.Summary,
+	})
 }
 
 // evaluateFuse reads the live per-phase current snapshot and fires the
@@ -997,6 +1037,8 @@ type templateData struct {
 	// sorted list of stale drivers; Device contains the same names
 	// joined by ", " for the default body template.
 	Devices []string
+	// Populated for disk_damaged only: what is damaged and what to do.
+	Detail string
 }
 
 func (s *Service) buildData(driver, eventType string, since time.Duration, now time.Time) templateData {
@@ -1246,6 +1288,8 @@ func defaultTitleFor(eventType string) string {
 		return "FTW: {{.Phase}} over fuse limit"
 	case EventConcurrentDriversOffline:
 		return "FTW: {{len .Devices}} drivers offline (likely fuse / outage)"
+	case EventDiskDamaged:
+		return "FTW: damage on the box's disk"
 	}
 	return "FTW: {{.EventType}}"
 }
@@ -1262,6 +1306,8 @@ func defaultBodyFor(eventType string) string {
 		return "{{.Phase}} draw {{printf \"%.1f\" .Amps}} A exceeded the {{printf \"%.0f\" .LimitA}} A fuse for {{.Duration}}."
 	case EventConcurrentDriversOffline:
 		return "{{len .Devices}} drivers went silent at once: {{.Device}}. Check the fuse / breaker / wifi."
+	case EventDiskDamaged:
+		return "{{.Detail}}"
 	}
 	return "{{.EventType}} for {{.Device}}"
 }

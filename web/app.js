@@ -2399,8 +2399,9 @@
         var health = results[3];
         lastStatusPayload = data;
         // Surface DB corruption-recovery events (boot-time, immutable per
-        // process) as a top banner. Tolerant: health may be null.
-        try { updateStorageBanner(health && health.storage); }
+        // process) and damage the nightly disk check found as a top banner.
+        // Tolerant: health may be null.
+        try { updateStorageBanner(health && health.storage, health && health.disk); }
         catch (eSb) { /* silent */ }
         if (lp && Array.isArray(lp.loadpoints)) {
           loadpointsFetchedAt = Date.now();
@@ -2474,11 +2475,6 @@
     }
   }
 
-  // ---- Storage-health banner (DB corruption auto-recovered) ----
-  // storage = { state, cache, history, last_event_ms, detail } from /api/health.
-  // Heal events are set once at boot and never change, so a session-scoped
-  // dismissal (keyed on the event) hides it without losing a fresh alert
-  // after a later restart.
   // The battery's minimum charge levels with where each came from, and the
   // backup time. All text comes from battery-floors.js; nothing numeric lives
   // here. Hidden when Core's status carries no floors.
@@ -2519,16 +2515,23 @@
     }
   }
 
-  function updateStorageBanner(storage) {
+  // ---- Storage-health banner ----
+  // From /api/health: storage = { state, cache, history, last_event_ms,
+  // detail } is a database repaired at boot, disk = { status, summary } the
+  // nightly disk check. Damage that is there now goes before a repair that is
+  // done. A session-scoped dismissal is keyed on what the banner says, so a
+  // fresh alert shows again.
+  function updateStorageBanner(storage, disk) {
     var existing = document.getElementById("storage-banner");
-    var bad = !!storage && (
+    var damaged = !!disk && disk.status === "damaged";
+    var bad = damaged || !!storage && (
       (storage.state && storage.state !== "ok") ||
       (storage.cache && storage.cache !== "ok") ||
       (storage.history && storage.history !== "ok")
     );
     if (!bad) { if (existing) existing.remove(); return; }
 
-    var key = String(storage.last_event_ms || storage.detail || "1");
+    var key = damaged ? "disk:" + disk.summary : String(storage.last_event_ms || storage.detail || "1");
     try {
       if (sessionStorage.getItem("ftw-storage-banner-dismissed") === key) {
         if (existing) existing.remove();
@@ -2536,17 +2539,18 @@
       }
     } catch (e) { /* sessionStorage unavailable — show anyway */ }
 
-    var detail = storage.detail || "Database recovered from a problem.";
+    var detail = damaged ? disk.summary : storage.detail || "Database recovered from a problem.";
     if (existing) {
       var t = existing.querySelector(".storage-banner-text");
       if (t) t.textContent = detail;
+      existing.classList.toggle("is-damaged", damaged);
       existing.setAttribute("data-key", key);
       return;
     }
 
     var banner = document.createElement("div");
     banner.id = "storage-banner";
-    banner.className = "storage-banner";
+    banner.className = damaged ? "storage-banner is-damaged" : "storage-banner";
     banner.setAttribute("data-key", key);
 
     var tag = document.createElement("span");

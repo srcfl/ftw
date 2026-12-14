@@ -1000,3 +1000,30 @@ func TestOnTheBoxNamesTheContainerOnlyAtLoopback(t *testing.T) {
 		}
 	}
 }
+
+func TestStatusShowsTheDiskCheck(t *testing.T) {
+	f, srv := newFakeCore(t)
+	f.on("GET", "/api/version/check", reply(503, `{"error":"self-update disabled"}`))
+	f.on("GET", "/api/status", reply(200, `{"version":"v0.195.0-beta.1"}`))
+	f.on("GET", "/api/backups", reply(404, `{}`))
+	for _, c := range []struct{ disk, want string }{
+		{`{"status":"pending"}`, "Disk:     not checked since Core started\n"},
+		{`{"status":"ok","checked_at_ms":1797215400000}`, "Disk:     no damage found (checked Dec "},
+		{`{"status":"ok","checked_at_ms":1797215400000,"not_checked":["system files: no readable Debian package list"]}`,
+			"; not checked: system files: no readable Debian package list\n"},
+	} {
+		f.on("GET", "/api/health", reply(200, `{"status":"ok","disk":`+c.disk+`}`))
+		if code, out, _ := runCLI(t, testEnv(), "status", "--url", srv.URL); code != exitOK || !strings.Contains(out, c.want) {
+			t.Fatalf("%s: exit %d, want %q in\n%s", c.disk, code, c.want, out)
+		}
+	}
+	f.on("GET", "/api/health", reply(200, `{"status":"degraded","disk":{"status":"damaged","checked_at_ms":1797215400000,"summary":"2 system files are damaged: /a, /b."}}`))
+	code, out, errOut := runCLI(t, testEnv(), "status", "--url", srv.URL)
+	if code != exitFailed || !strings.Contains(out, ": 2 system files are damaged: /a, /b.") || !strings.Contains(errOut, "the disk is damaged") {
+		t.Fatalf("damaged: exit %d %q\n%s", code, errOut, out)
+	}
+	f.on("GET", "/api/health", reply(200, `{"status":"ok"}`))
+	if _, out, _ := runCLI(t, testEnv(), "status", "--url", srv.URL); strings.Contains(out, "Disk:") {
+		t.Fatalf("an older Core has no disk check:\n%s", out)
+	}
+}

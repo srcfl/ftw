@@ -40,6 +40,7 @@ import (
 	"github.com/srcfl/ftw/go/internal/configreload"
 	"github.com/srcfl/ftw/go/internal/control"
 	"github.com/srcfl/ftw/go/internal/coverage"
+	"github.com/srcfl/ftw/go/internal/diskcheck"
 	"github.com/srcfl/ftw/go/internal/drivercontrol"
 	"github.com/srcfl/ftw/go/internal/driverrepo"
 	"github.com/srcfl/ftw/go/internal/drivers"
@@ -283,6 +284,9 @@ type Deps struct {
 	// Optional: outbound push-notification service. Nil disables
 	// /api/notifications/* endpoints.
 	Notifications *notifications.Service
+	// DiskCheck returns the last check of the disk FTW runs from. Nil
+	// leaves it out of /api/health.
+	DiskCheck func() diskcheck.Report
 
 	// Optional: the web-push provider. Nil disables GET
 	// /api/notifications/vapid — the subscription routes need only State.
@@ -882,6 +886,15 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"drivers_degraded": deg,
 		"drivers_offline":  off,
 		"drivers_faulted":  fault,
+	}
+	// disk: the last nightly check of the disk itself. Damage is a problem
+	// of the box even while every device answers.
+	if s.deps.DiskCheck != nil {
+		disk := s.deps.DiskCheck()
+		resp["disk"] = disk
+		if disk.Status == diskcheck.StatusDamaged {
+			resp["status"] = "degraded"
+		}
 	}
 	// storage: surface DB corruption-recovery events from this boot so a
 	// corrupt database is never a silent, blank-dashboard failure again.

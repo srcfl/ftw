@@ -98,6 +98,27 @@ the live data disk.
 The archive may contain credentials and household history and is created with
 mode `0600`. Store it as sensitive data.
 
+## When FTW reports damage on the disk
+
+A worn SD card can return wrong data, or none, for files nobody has opened in
+months. Every night at 03:30, and once soon after a start, Core reads its
+databases, its own program files and, on Debian and Raspberry Pi OS, the
+system's package files, and asks the kernel about disk errors. Damage shows on
+the dashboard, in `ftw status` and `/api/health`, and goes to the owner when
+notifications are on. Core repairs nothing here and keeps controlling.
+
+1. Run `ftw backup --output-dir <a directory on another disk>` first. Keep
+   older backups: one made now may already hold damaged data, and a damaged
+   database fails the backup's own check.
+2. Put a fresh system on a new card, then
+   [restore](#restore-a-native-install) there. Do not clone the old card; a
+   clone takes the damage along.
+
+`dpkg --verify` lists damaged system files, and `sudo dmesg | grep "I/O error"`
+shows failed reads. Reinstalling a package can hide one bad spot, but a card
+that has lost data will lose more. `not checked` in `ftw status` names what
+this box gave Core no way to read, such as a kernel log closed to services.
+
 ## Restore a native install
 
 Restore is offline. Stop the service, then run `ftw-backup restore` from the

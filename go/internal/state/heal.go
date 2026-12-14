@@ -7,6 +7,7 @@
 package state
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -72,15 +73,22 @@ func quickCheck(db *sql.DB) (bool, error) {
 }
 
 // quickCheckContext is quickCheck with a cancellable context. The background
-// integrity scan (Store.verifyOnce) uses it so a shutdown can interrupt the
+// integrity scan (Store.CheckDatabases) uses it so a shutdown can interrupt the
 // (multi-minute, on a large DB) scan instead of letting db.Close() block on it —
 // which would otherwise stop the clean-shutdown marker from being written and
 // make the NEXT boot slow. modernc.org/sqlite honours ctx cancellation via
 // sqlite3_interrupt, so the in-flight quick_check aborts promptly.
 func quickCheckContext(ctx context.Context, db *sql.DB) (bool, error) {
-	rows, err := db.QueryContext(ctx, "PRAGMA quick_check")
+	found, err := quickCheckFinding(ctx, db, "PRAGMA quick_check")
+	return err == nil && found == "", err
+}
+
+// quickCheckFinding runs a quick_check pragma and returns the first thing it
+// found wrong, or "" for a sound database.
+func quickCheckFinding(ctx context.Context, db *sql.DB, pragma string) (string, error) {
+	rows, err := db.QueryContext(ctx, pragma)
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	defer rows.Close()
 	var first string
@@ -88,7 +96,7 @@ func quickCheckContext(ctx context.Context, db *sql.DB) (bool, error) {
 	for rows.Next() {
 		var s string
 		if err := rows.Scan(&s); err != nil {
-			return false, err
+			return "", err
 		}
 		if n == 0 {
 			first = s
@@ -96,9 +104,12 @@ func quickCheckContext(ctx context.Context, db *sql.DB) (bool, error) {
 		n++
 	}
 	if err := rows.Err(); err != nil {
-		return false, err
+		return "", err
 	}
-	return n == 1 && first == "ok", nil
+	if n == 1 && first == "ok" {
+		return "", nil
+	}
+	return cmp.Or(first, "quick_check gave no answer"), nil
 }
 
 // cleanMarkerSuffix names the "verified-good" sidecar file kept next to state.db.
@@ -111,7 +122,7 @@ func quickCheckContext(ctx context.Context, db *sql.DB) (bool, error) {
 // The marker is PERSISTENT, not a clean-shutdown flag: it is armed by Open (after
 // a successful open) and survives both clean shutdowns AND crashes — a crash does
 // not corrupt a WAL DB, so it must not force a slow re-scan. The only thing that
-// removes it is Store.VerifyInBackground finding real corruption, which forces the
+// removes it is Store.CheckDatabases finding real corruption, which forces the
 // next boot to run the full check + heal. This deliberately decouples fast restarts
 // from how the process exited (a clean Close is unreliable to depend on).
 const cleanMarkerSuffix = ".clean"
