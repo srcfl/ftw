@@ -104,7 +104,8 @@ for `state.db` and `cache.db`, and for `forecast-archive.db` once Core has
 opened it, their WAL/SHM sizes, and free space on the volume that contains
 the data directory. It does not expose paths, scan a storage
 engine's internal files, change retention, checkpoint WAL, run `VACUUM`, or
-delete data. `GET /api/backups` lists full backups and their sizes.
+delete data. `GET /api/backups` lists full backups, their sizes and where
+Core's own schedule stands.
 
 ## Configuration
 

@@ -11,7 +11,9 @@ Have you run FTW before, here or on another computer? Read
   such as a Raspberry Pi 3 or newer, a mini PC or an old laptop.
 - Memory and disk. On a Linux computer FTW's service may use at most 512 MB
   of memory, so plan for 1 GB or more to leave the system its share, and
-  about 250 MB of free disk. On Home Assistant FTW shares the machine's
+  about 250 MB of free disk to start with. The history then grows for three
+  months, to [about 2 GB for a home with 100
+  readings](backup-and-restore.md#which-disk). On Home Assistant FTW shares the machine's
   memory with Home Assistant and its other apps.
 - Supported equipment. Find your inverter, battery, meter and charger in the
   [device catalog](https://srcfl.github.io/device-drivers/). A charger that

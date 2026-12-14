@@ -858,11 +858,16 @@ func TestDiskDamageTellsTheOwner(t *testing.T) {
 		t.Fatalf("%+v", msgs[0])
 	}
 
+	bus.Publish(events.BackupOverdue{Summary: "The last backup is from 1 December 2026.", At: damage.At})
+	if msgs = waitForMsgs(t, pub, 2); msgs[1].Title != "FTW: no new backup" || msgs[1].Body != "The last backup is from 1 December 2026." {
+		t.Fatalf("%+v", msgs[1])
+	}
+
 	off := &fakePub{}
 	svc, _ = newSvc(pushCfg(config.NotificationRule{Type: EventDiskDamaged}), off)
-	svc.handleDiskDamaged(damage)
+	svc.handleBoxNotice(EventDiskDamaged, damage.Summary, damage.At)
 	svc, _ = newSvc(&config.Notifications{}, off)
-	svc.handleDiskDamaged(damage)
+	svc.handleBoxNotice(EventDiskDamaged, damage.Summary, damage.At)
 	if got := off.Messages(); len(got) != 0 {
 		t.Fatalf("sent %+v with the rule or notifications off", got)
 	}

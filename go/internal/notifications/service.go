@@ -60,6 +60,10 @@ const (
 	// EventDiskDamaged fires when the nightly check finds damage on the
 	// disk FTW runs from (internal/diskcheck).
 	EventDiskDamaged = "disk_damaged"
+
+	// EventBackupOverdue fires when the backups Core makes by itself have
+	// not worked for days.
+	EventBackupOverdue = "backup_overdue"
 )
 
 // DefaultConcurrentThresholdN is the count of drivers that must be
@@ -92,10 +96,12 @@ func DefaultRules() []config.NotificationRule {
 			ThresholdS: 300, ThresholdN: DefaultConcurrentThresholdN,
 			Priority: 5, CooldownS: 1800},
 		// On by default, unlike the rules above: a worn SD card gives no
-		// other sign until a command or a restart fails, so a rule that
-		// waits to be found would tell nobody. The check reports each
-		// damage once, so it needs no cooldown.
+		// other sign until a command or a restart fails, and a backup that
+		// stopped gives none until it is needed, so a rule that waits to be
+		// found would tell nobody. Each is sent once, so neither needs a
+		// cooldown.
 		{Type: EventDiskDamaged, Enabled: true, Priority: 5},
+		{Type: EventBackupOverdue, Enabled: true, Priority: 4},
 		// The catalogue-worded events. Their sentences come from
 		// contract/push-catalogue.yaml alone — the app's prose, which the
 		// box renders only because a push arrives when the app is not
@@ -153,7 +159,7 @@ func DefaultRules() []config.NotificationRule {
 func KnownRuleTypes() []string {
 	return []string{
 		EventDriverOffline, EventDriverRecovered, EventUpdateAvailable,
-		EventFuseOverLimit, EventConcurrentDriversOffline, EventDiskDamaged,
+		EventFuseOverLimit, EventConcurrentDriversOffline, EventDiskDamaged, EventBackupOverdue,
 		PushChargingConnected, PushChargingSessionComplete, PushChargingInterrupted,
 		PushChargingGoalAtRisk, PushUpdateAvailable, PushUpdateInstalled, PushDriverOffline, PushFuseOverLimit,
 		PushControlNotFollowing, PushCloudGranted, PushCloudRevoked, PushAgentAdded, PushAgentRequest,
@@ -456,7 +462,12 @@ func (s *Service) Subscribe(bus *events.Bus) {
 	})
 	bus.Subscribe(events.KindDiskDamaged, func(e events.Event) {
 		if ev, ok := e.(events.DiskDamaged); ok {
-			go s.handleDiskDamaged(ev)
+			go s.handleBoxNotice(EventDiskDamaged, ev.Summary, ev.At)
+		}
+	})
+	bus.Subscribe(events.KindBackupOverdue, func(e events.Event) {
+		if ev, ok := e.(events.BackupOverdue); ok {
+			go s.handleBoxNotice(EventBackupOverdue, ev.Summary, ev.At)
 		}
 	})
 	// The catalogue-worded events. Each producer already fires once per
@@ -611,9 +622,9 @@ func (s *Service) handleUpdateAvailable(ev events.UpdateAvailable) {
 	s.dispatch(cfg, rule, data)
 }
 
-// handleDiskDamaged sends what the disk check found. Rules saved before the
-// type existed take its default, which is on.
-func (s *Service) handleDiskDamaged(ev events.DiskDamaged) {
+// handleBoxNotice sends what Core found wrong with the box itself. Rules saved
+// before the kind existed have no entry for it and get the default, which is on.
+func (s *Service) handleBoxNotice(eventType, detail string, at time.Time) {
 	if s == nil {
 		return
 	}
@@ -623,17 +634,17 @@ func (s *Service) handleDiskDamaged(ev events.DiskDamaged) {
 	if cfg == nil || !cfg.Enabled {
 		return
 	}
-	rule, ok := findRule(cfg.Events, EventDiskDamaged)
+	rule, ok := findRule(cfg.Events, eventType)
 	if !ok {
-		rule, _ = findRule(DefaultRules(), EventDiskDamaged)
+		rule, _ = findRule(DefaultRules(), eventType)
 	}
 	if !rule.Enabled {
 		return
 	}
 	s.dispatch(cfg, rule, templateData{
-		EventType: EventDiskDamaged,
-		Timestamp: ev.At.UTC().Format(time.RFC3339),
-		Detail:    ev.Summary,
+		EventType: eventType,
+		Timestamp: at.UTC().Format(time.RFC3339),
+		Detail:    detail,
 	})
 }
 
@@ -1037,7 +1048,8 @@ type templateData struct {
 	// sorted list of stale drivers; Device contains the same names
 	// joined by ", " for the default body template.
 	Devices []string
-	// Populated for disk_damaged only: what is damaged and what to do.
+	// Populated for disk_damaged and backup_overdue: what is wrong and what
+	// to do.
 	Detail string
 }
 
@@ -1290,6 +1302,8 @@ func defaultTitleFor(eventType string) string {
 		return "FTW: {{len .Devices}} drivers offline (likely fuse / outage)"
 	case EventDiskDamaged:
 		return "FTW: damage on the box's disk"
+	case EventBackupOverdue:
+		return "FTW: no new backup"
 	}
 	return "FTW: {{.EventType}}"
 }
@@ -1306,7 +1320,7 @@ func defaultBodyFor(eventType string) string {
 		return "{{.Phase}} draw {{printf \"%.1f\" .Amps}} A exceeded the {{printf \"%.0f\" .LimitA}} A fuse for {{.Duration}}."
 	case EventConcurrentDriversOffline:
 		return "{{len .Devices}} drivers went silent at once: {{.Device}}. Check the fuse / breaker / wifi."
-	case EventDiskDamaged:
+	case EventDiskDamaged, EventBackupOverdue:
 		return "{{.Detail}}"
 	}
 	return "{{.EventType}} for {{.Device}}"

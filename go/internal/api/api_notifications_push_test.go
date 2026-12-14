@@ -392,14 +392,15 @@ func TestRulesPutSeedsDefaultsOnFirstTouch(t *testing.T) {
 	// taps, and only this asks (docs/cars.md), control.not_following: a
 	// device that does not do what FTW asked (Fredrik, 5 Nov 2026), and
 	// update.available: no automatic updates, but a notice (17 Nov 2026), and
-	// disk_damaged: a worn SD card gives no other sign (14 Dec 2026).
+	// disk_damaged and backup_overdue: a worn SD card and a backup that
+	// stopped give no other sign (14 Dec 2026).
 	onByDefault := map[string]bool{
 		notifications.PushCloudGranted: true, notifications.PushCloudRevoked: true,
 		notifications.PushAgentAdded: true, notifications.PushAgentRequest: true,
 		notifications.PushAgentExpiring: true, notifications.PushApprovalKeySet: true,
 		notifications.PushOwnerAdded: true, notifications.PushCarWhich: true,
 		notifications.PushControlNotFollowing: true, notifications.PushUpdateAvailable: true,
-		notifications.EventDiskDamaged: true,
+		notifications.EventDiskDamaged: true, notifications.EventBackupOverdue: true,
 	}
 	enabled := 0
 	for _, e := range notif.Events {
