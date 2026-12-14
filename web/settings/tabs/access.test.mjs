@@ -403,6 +403,31 @@ describe("a request waiting for the owner", () => {
     assert.equal(odd[0].value, "1e+300");
   });
 
+  it("shows a soc band's times as dates", () => {
+    const from = Date.UTC(2026, 11, 14, 12, 0);
+    const until = Date.UTC(2026, 11, 14, 17, 0);
+    const reg = {
+      agentArgs: {
+        "battery.soc_band.set": [
+          { name: "min_soc", label: "Minimum charge", kind: "ratio" },
+          { name: "max_soc", label: "Maximum charge", kind: "ratio" },
+          { name: "from_ms", label: "From", kind: "number" },
+          { name: "until_ms", label: "Until", kind: "number" },
+        ],
+      },
+    };
+    const rows = P.requestArgs({
+      op: "battery.soc_band.set",
+      args: { min_soc: 0.5, max_soc: 0.6, from_ms: from, until_ms: until },
+    }, reg);
+    assert.deepEqual(rows.map((r) => r.label), ["Minimum charge", "Maximum charge", "From", "Until"]);
+    assert.equal(rows[0].value, "50 %");
+    assert.equal(rows[1].value, "60 %");
+    assert.match(rows[2].value, /2026/);
+    assert.match(rows[3].value, /2026/);
+    assert.doesNotMatch(rows[2].value, new RegExp(String(from)));
+  });
+
   it("shows limits to the watt, and one that is off as off", () => {
     const rows = (args) => P.requestArgs({ op: "site.limits.set", args }, registry).map((r) => r.value);
     assert.deepEqual(rows({ import_ceiling_w: 6250, peak_limit_w: 4000, grid_target_w: -50 }), ["6.25 kW", "4 kW", "50 W to the grid"]);

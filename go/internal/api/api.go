@@ -532,6 +532,10 @@ func (s *Server) routes() {
 	s.handle("GET  /api/battery/goal", Read, s.handleGetBatteryGoal)
 	s.handle("POST /api/battery/goal", Actuate, s.handleSetBatteryGoal, Via(appproto.OpBatteryGoalSet))
 	s.handle("DELETE /api/battery/goal", Actuate, s.handleClearBatteryGoal, Via(appproto.OpBatteryGoalSet))
+	s.handle("GET  /api/battery/soc-bands", Read, s.handleGetSocBands)
+	s.handle("POST /api/battery/soc-bands", Actuate, s.handlePostSocBand, Via(appproto.OpBatterySocBandSet))
+	s.handle("DELETE /api/battery/soc-bands", Actuate, s.handleClearSocBands, Via(appproto.OpBatterySocBandSet))
+	s.handle("DELETE /api/battery/soc-bands/{id}", Actuate, s.handleDeleteSocBand, Via(appproto.OpBatterySocBandSet))
 	s.handle("GET  /api/modes", Read, s.handleModes)
 	s.handle("POST /api/target", Actuate, s.handleSetTarget, Via(appproto.OpSiteLimitsSet))
 	s.handle("POST /api/peak_limit", Actuate, s.handleSetPeakLimit, Via(appproto.OpSiteLimitsSet))
@@ -1464,6 +1468,10 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	// Each battery's minimum charge levels with their source, and the backup
 	// energy above the off-grid ones (api_battery_floors.go).
 	resp["battery_floors"], resp["backup"] = s.batteryFloorsStatus(&ctrl, caps, time.Now())
+	// Reserve windows and the floor they hold now. Absent without a planner.
+	if bands := s.socBandsStatus(time.Now()); bands != nil {
+		resp["soc_bands"] = bands
+	}
 	// On grid, islanded or unknown, from the inverters' own status (#2125).
 	resp["grid_state"] = s.deps.GridState.Status()
 	// control_held is why FTW is not actuating. It stays off_grid while the

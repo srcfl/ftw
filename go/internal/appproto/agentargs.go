@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/srcfl/ftw/go/internal/control"
+	"github.com/srcfl/ftw/go/internal/mpc"
 	"github.com/srcfl/ftw/go/protocol"
 	"github.com/srcfl/ftw/go/protocol/cloudwire"
 )
@@ -111,6 +112,12 @@ func (h *Handler) agentArg(op string, a protocol.AgentArg, value any, caps proto
 			return value, nil
 		}
 		return nil, badArg(op, a.Name, value)
+	case "text":
+		s, ok := value.(string)
+		if !ok || !mpc.ValidSocBandID(s) {
+			return nil, badArg(op, a.Name, value)
+		}
+		return s, nil
 	case "number", "power", "duration", "ratio":
 		n, ok := argNum(map[string]any{"v": value}, "v")
 		if !ok || (a.Min != nil && n < *a.Min) || (a.Max != nil && n > *a.Max) {
@@ -145,7 +152,7 @@ func (h *Handler) opArgs(op string, args map[string]any) *ErrorBody {
 	case OpSetMode:
 		_, bad := modeArg(op, args)
 		return bad
-	case OpBatteryGoalSet, OpBatteryReserveSet:
+	case OpBatteryGoalSet, OpBatteryReserveSet, OpBatterySocBandSet:
 		_, bad := h.batteryPlanArgs(op, args)
 		return bad
 	case OpPlannerPrefsSet:

@@ -68,6 +68,36 @@ func TestBatteryBoostReserveClampsNormalDischarge(t *testing.T) {
 	}
 }
 
+func TestSocBandClampsBothWaysUntilItIsReleased(t *testing.T) {
+	store := telemetry.NewStore()
+	soc := 0.40
+	store.Update("battery", telemetry.DerBattery, 0, &soc, nil)
+	state := &State{SocBandFloorSoC: 0.50, SocBandCeilingSoC: 0.60}
+	got := applyBatteryBoostReserve([]DispatchTarget{{Driver: "battery", TargetW: -4000}}, store, state, map[string]float64{"battery": 10000})
+	if len(got) != 1 || got[0].TargetW != 0 || !got[0].Clamped {
+		t.Fatalf("under the floor = %+v", got)
+	}
+	soc = 0.70
+	store.Update("battery", telemetry.DerBattery, 0, &soc, nil)
+	got = applySocBandCeiling([]DispatchTarget{{Driver: "battery", TargetW: 4000}}, store, state, map[string]float64{"battery": 10000})
+	if len(got) != 1 || got[0].TargetW != 0 || !got[0].Clamped {
+		t.Fatalf("over the ceiling = %+v", got)
+	}
+	// Off the grid the control loop stores 0 for both: the band is released
+	// and the plan's charge and discharge are left alone.
+	state.SocBandFloorSoC, state.SocBandCeilingSoC = 0, 0
+	soc = 0.40
+	store.Update("battery", telemetry.DerBattery, 0, &soc, nil)
+	got = applyBatteryBoostReserve([]DispatchTarget{{Driver: "battery", TargetW: -4000}}, store, state, map[string]float64{"battery": 10000})
+	if got[0].TargetW != -4000 || got[0].Clamped {
+		t.Fatalf("released floor = %+v", got)
+	}
+	got = applySocBandCeiling([]DispatchTarget{{Driver: "battery", TargetW: 4000}}, store, state, map[string]float64{"battery": 10000})
+	if got[0].TargetW != 4000 || got[0].Clamped {
+		t.Fatalf("released ceiling = %+v", got)
+	}
+}
+
 func TestBatteryBoostReserveFailsClosedWithoutSoC(t *testing.T) {
 	store := telemetry.NewStore()
 	store.Update("battery", telemetry.DerBattery, 0, nil, nil)

@@ -11,10 +11,13 @@ import (
 )
 
 type testBatteryPlans struct {
-	calls   int
-	goal    *mpc.BatteryGoal
-	reserve mpc.BackupReserve
-	err     error
+	calls      int
+	goal       *mpc.BatteryGoal
+	reserve    mpc.BackupReserve
+	band       mpc.SocBand
+	cleared    string
+	clearedAll bool
+	err        error
 	// noPlanner is a box that plans nothing.
 	noPlanner bool
 }
@@ -29,6 +32,17 @@ func (p *testBatteryPlans) ApplyBatteryGoal(g *mpc.BatteryGoal) error {
 func (p *testBatteryPlans) ApplyBackupReserve(r mpc.BackupReserve) error {
 	p.calls++
 	p.reserve = r
+	return p.err
+}
+func (p *testBatteryPlans) ApplySocBand(b mpc.SocBand) error {
+	p.calls++
+	p.band = b
+	return p.err
+}
+func (p *testBatteryPlans) ClearSocBand(id string) error {
+	p.calls++
+	p.cleared = id
+	p.clearedAll = id == ""
 	return p.err
 }
 
@@ -47,6 +61,13 @@ func TestBatteryCommands(t *testing.T) {
 		{"off", OpBatteryReserveSet, map[string]any{"kind": "off"}, true, false},
 		{"too long", OpBatteryReserveSet, map[string]any{"kind": "hours", "value": 49.0}, false, false},
 		{"persist", OpBatteryReserveSet, map[string]any{"kind": "hours", "value": 4.0}, true, true},
+		{"band", OpBatterySocBandSet, map[string]any{"min_soc": 0.95, "from_ms": int64(1760003600000), "until_ms": int64(1760022000000)}, true, false},
+		{"point band", OpBatterySocBandSet, map[string]any{"min_soc": 0.8, "from_ms": int64(1760003600000)}, true, false},
+		{"target band", OpBatterySocBandSet, map[string]any{"min_soc": 0.6, "max_soc": 0.6, "from_ms": int64(1760003600000), "until_ms": int64(1760022000000)}, true, false},
+		{"clear band", OpBatterySocBandSet, map[string]any{"id": "storm", "clear": true}, true, false},
+		{"clear bands", OpBatterySocBandSet, map[string]any{"clear_all": true}, true, false},
+		{"band too far", OpBatterySocBandSet, map[string]any{"min_soc": 0.4, "until_ms": int64(1760000000000 + 15*24*3600*1000)}, false, false},
+		{"band crossed", OpBatterySocBandSet, map[string]any{"min_soc": 0.7, "max_soc": 0.4, "from_ms": int64(1760003600000)}, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, _, rec, _ := newRig(t)
