@@ -402,9 +402,11 @@ keeps all local control. The names both sides share live in
 byte-for-byte copy in `ftw-app/protocol/` ([contract/README.md](../contract/README.md)).
 
 Sourceful (Sourceful Labs AB, the copyright holder in [NOTICE](../NOTICE))
-owns and operates the `ftw.energy` domain. A box dials two of its hosts:
-`cloud.ftw.energy`, for FTW Cloud and everything described below, and
-`research.ftw.energy`, only once the owner chooses to share research data.
+owns and operates the `ftw.energy` domain. Of its hosts, a box dials
+`cloud.ftw.energy` for FTW Cloud and everything described below, or the shard
+directly under it that Cloud names for the home, such as `s2.cloud.ftw.energy`
+(`cloudwire.ShardHostOK`), and `research.ftw.energy` only once the owner
+chooses to share research data.
 The pairing QR code is an `https://app.ftw.energy/p#…` link, where Sourceful
 serves the web client. `ftw.energy` itself is the website and the install
 script.

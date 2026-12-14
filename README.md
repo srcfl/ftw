@@ -96,9 +96,9 @@ apps are [`srcfl/ftw-app`](https://github.com/srcfl/ftw-app). FTW runs fully
 without them, and the on-box dashboard stays local.
 
 Sourceful (Sourceful Labs AB, the copyright holder in [NOTICE](NOTICE)) owns
-and operates the `ftw.energy` domain. A box talks to two of its hosts:
-`cloud.ftw.energy` for FTW Cloud, and `research.ftw.energy` only once the
-owner chooses to share research data. A pairing QR code opens
+and operates the `ftw.energy` domain. Of its hosts, a box talks to
+`cloud.ftw.energy` and the shards under it for FTW Cloud, and to
+`research.ftw.energy` only once the owner chooses to share research data. A pairing QR code opens
 `app.ftw.energy`, the web client. See
 [Remote access](docs/architecture.md#remote-access-boundary).
 
