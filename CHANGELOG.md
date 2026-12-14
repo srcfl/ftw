@@ -1,5 +1,49 @@
 # Changelog
 
+## 0.193.0
+
+### Minor Changes
+
+- c8f1ca3: The house reserve can now be under 5 %, down to 0, so FTW uses the whole
+  battery. Set it in Settings → Planner. Until you do, nothing changes: FTW plans
+  to 10 % and never discharges under 5 %. A minimum level the inverter reports
+  still holds, and a Ferroamp battery stops at 15 % until you set its own Min SoC
+  under Settings → Batteries. A config file that already says
+  `planner.soc_min: 0` used to mean 10 % and now means 0.
+
+### Patch Changes
+
+- d3acc1b: An assistant can now change a driver that came from the signed driver channel,
+  such as the Home Assistant charger. FTW gave it the signed build and then
+  refused every draft made from it. It now gives the plain source inside the
+  build, which the assistant can edit, test and try on the device.
+- 2bc2e39: A car that Home Assistant or TeslaMate sends over MQTT can now be set up in
+  the browser. Settings > Devices and the setup guide ask for the VIN, and for
+  the topic Home Assistant publishes to or the car's number in TeslaMate.
+  Without a VIN the driver reported nothing. The connection test now waits 40 s
+  for a car from Home Assistant, whose example automation sends every 30 s.
+- b5c2511: When FTW runs on a Mac, its connection to FTW Cloud over QUIC no longer hangs
+  when another program already uses the port it was given. Nothing changes on
+  Linux.
+- 17bfdef: The driver editor opens in Home Assistant again. "Edit and try" answered
+  "could not load …/ace.js", because the Home Assistant address was added twice
+  to the editor's files.
+- 6c5c370: Saving settings no longer stops a car that charges on three phases. The save
+  lost which phases the charger's last order used, so FTW counted the whole
+  order on one phase, saw no room under the main fuse and paused the car for
+  about 40 seconds.
+- 2a2891b: A car with a departure goal now charges from solar the inverter would otherwise cut, instead of from the grid earlier in the day. Where the solar peak is larger than the battery can take plus the export limit, Core's reserve plan lets the car charge through whole slots of that peak. When those slots do not add up to the goal exactly, the car takes one more slot of solar that would be cut and ends a little above its goal, never above its charge limit, instead of buying the rest from the grid.
+- cc8ea66: A car with a departure goal no longer loses its cheaper charging slots when the battery discharges into export ahead of a solar peak in arbitrage mode. Core's reserve plan gave the car's last bit of energy to such a slot, where the plan's own checks forbid a car charging while the battery drives export, and then kept the first plan, charging the car at the price of the earliest hours. It now gives that energy to the next cheapest slot.
+- 7e018cb: The setup guide's last step links the FTW app for Android on Google Play beside the iPhone app.
+- a4b014b: A start/stop charger on the recommended power step is no longer shown as
+  limited while it charges at its full current. The step has room for 240 V, and
+  FTW read it at 230 V as 16.7 A from a 16 A charger. FTW still warns when the
+  charger offers less than its full current.
+  
+  A device test of a driver an assistant wrote no longer fails now and then with
+  "ended without a complete result". The test could run out of address space
+  before it used the memory it is allowed.
+
 ## 0.192.0
 
 ### Minor Changes
