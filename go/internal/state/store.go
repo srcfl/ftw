@@ -558,12 +558,8 @@ func (s *Store) backupToCompressedContext(parent context.Context, dstPath string
 	release := HoldBackupScratch(filepath.Dir(rawPath))
 	defer release()
 	reportBackupProgress(report, BackupProgress{Phase: BackupPhaseCopying})
-	if err := s.copyStateForBackup(ctx, rawPath); err != nil {
-		return fmt.Errorf("backup state: %w", err)
-	}
-
-	if err := s.exportHistoryToSQLite(ctx, rawPath); err != nil {
-		return fmt.Errorf("backup history: %w", err)
+	if err := s.exportDatabase(ctx, rawPath); err != nil {
+		return err
 	}
 
 	if capture != nil {
