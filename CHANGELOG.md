@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.195.0
+
+### Minor Changes
+
+- 54abd10: FTW now looks for silent damage on the disk it runs from. A worn SD card can lose data without any error until a command or a restart fails. Every night, and once soon after a start, FTW checks its databases, its own program files and, on Debian and Raspberry Pi OS, the system's files against their packages' checksums, and reads the kernel's disk errors. Damage shows on the dashboard, in `ftw status` and in `/api/health`. If you have notifications on, it also reaches you through ntfy or web push; the `disk_damaged` rule turns that off. FTW repairs nothing by itself: copy a full backup to another disk and replace the card.
+- 75d18da: FTW now makes full backups by itself. Give it a directory on another disk, such as a USB disk or a network share, under Settings → System → Backup: it makes a checked backup there at once, then one every seventh night, and keeps the four newest of its own. If `state.backup_dir` already points at another disk, this starts with the update; `state.backup_every_days: 0` turns it off. With the disk out FTW writes nothing to its own card and tells you, in `ftw status`, on the Backup card and, with notifications on, through the new `backup_overdue` rule. The same card makes a backup on demand and downloads it to your computer.
+
 ## 0.194.0
 
 ### Minor Changes
