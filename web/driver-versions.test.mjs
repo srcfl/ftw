@@ -471,6 +471,88 @@ test("an override downloads without claiming it will take over", async () => {
   assert.equal(calls[0].path, "/api/device_repository/drivers/ferroamp/install");
 });
 
+// Answers like the box: the switch, then the catalog and the versions as
+// they are after it.
+function loadWithOwnFile(answers) {
+  const calls = [];
+  const window = { FTWSettings: { tabs: {} } };
+  vm.runInNewContext(source, {
+    document: { createElement: element, getElementById: () => null },
+    fetch: async (path, options = {}) => {
+      calls.push({ path, body: options.body ? JSON.parse(options.body) : null });
+      const key = Object.keys(answers).find((end) => path.endsWith(end));
+      const { ok = true, ...body } = answers[key] || { ok: false, error: "unexpected " + path };
+      return { ok, json: async () => body };
+    },
+    window,
+  });
+  return { api: window.FTWSettings.driverVersions, calls };
+}
+
+test("an owner leaves their own file for FTW's version and can take it back", async () => {
+  const { api, calls } = loadWithOwnFile({
+    "/own_file/set_aside": { status: "set_aside", running: "1.1.1" },
+    "/api/drivers/catalog": { entries: [{ path: "drivers/ferroamp.lua", source: "managed", installed_version: "1.1.1" }] },
+    "/versions": { ...PAYLOAD, own_file: { running: false, set_aside: true } },
+  });
+  const panel = element("div");
+  const headlineEl = element("span");
+  headlineEl.textContent = "your own file";
+  const opts = { overridden: true, runningSource: "local", logicalPath: "drivers/ferroamp.lua", headlineEl };
+  api.render(panel, "ferroamp", {
+    ...PAYLOAD, own_file: { running: true, set_aside: false, next_version: "1.1.1", next_source: "channel" },
+  }, opts);
+
+  const [leave] = buttonsOf(rowOf(panel, "own"));
+  assert.equal(leave.textContent, "Use FTW's v1.1.1 instead");
+  leave.click();
+  await settle();
+
+  assert.equal(calls[0].path, "/api/drivers/ferroamp/own_file/set_aside");
+  assert.equal(calls[0].body.logical_path, "drivers/ferroamp.lua");
+  assert.equal(headlineEl.textContent, "v1.1.1", "the line above follows the switch");
+  assert.equal(opts.overridden, false);
+  assert.doesNotMatch(textOf(panel), /Your own file runs while it is there/);
+  const row = rowOf(panel, "own");
+  assert.match(textOf(row), /saved/);
+  assert.match(textOf(row), /FTW's v1\.1\.1 runs now\. Your file is saved\./);
+
+  const [back] = buttonsOf(row);
+  assert.equal(back.textContent, "Use this");
+  back.click();
+  await settle();
+  assert.ok(calls.some((c) => c.path === "/api/drivers/ferroamp/own_file/use"));
+});
+
+test("a refused switch says why and leaves the own file running", async () => {
+  const { api, calls } = loadWithOwnFile({
+    "/own_file/set_aside": { ok: false, error: "The driver did not start, so FTW put the previous one back: no VIN" },
+  });
+  const panel = element("div");
+  api.render(panel, "ferroamp", {
+    ...PAYLOAD, own_file: { running: true, next_version: "1.1.1", next_source: "channel" },
+  }, { overridden: true, runningSource: "local" });
+
+  const [leave] = buttonsOf(rowOf(panel, "own"));
+  leave.click();
+  await settle();
+  assert.match(textOf(rowOf(panel, "own")), /put the previous one back: no VIN/);
+  assert.equal(leave.disabled, false);
+  assert.equal(calls.length, 1);
+});
+
+test("an own file with no other copy offers no way out, and no own file says nothing", () => {
+  const { api } = load();
+  const panel = element("div");
+  api.render(panel, "mine", { installed: [], available: [], own_file: { running: true } }, { overridden: true });
+  assert.equal(buttonsOf(rowOf(panel, "own")).length, 0);
+  assert.match(textOf(rowOf(panel, "own")), /no other copy/);
+
+  const other = element("div");
+  api.render(other, "ferroamp", { ...PAYLOAD, own_file: null }, {});
+  assert.equal(rowOf(other, "own"), undefined);
+});
+
 test("an empty history says so rather than rendering nothing", () => {
   const { api } = load();
   const panel = element("div");

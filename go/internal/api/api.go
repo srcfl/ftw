@@ -551,6 +551,8 @@ func (s *Server) routes() {
 	s.handle("GET  /api/drivers/{id}/draft", Read, s.handleDriverDraftStatus)
 	s.handle("POST /api/drivers/{id}/draft/keep", Local, s.handleDriverDraftKeep)
 	s.handle("POST /api/drivers/{id}/draft/revert", Local, s.handleDriverDraftRevert)
+	s.handle("POST /api/drivers/{id}/own_file/set_aside", Configure, s.handleOwnFileSetAside)
+	s.handle("POST /api/drivers/{id}/own_file/use", Configure, s.handleOwnFileUse)
 	s.handle("POST /api/driver-lab/review", Local, s.handleDriverLabReview)
 	s.handle("POST /api/community/cases", Local, s.handleCommunityCases)
 	s.handle("POST /api/drivers/fingerprint", Configure, s.handleDriverFingerprint)

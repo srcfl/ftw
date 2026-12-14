@@ -132,6 +132,8 @@ var agentWriteHints = map[string]agentWriteRoute{
 	"POST /api/device_repository/drivers/{id}/install":     {Description: "Install a signed driver version and restart the devices that use it", Body: map[string]string{"channel": "stable or beta, or use repository_id", "repository_id": "A repository instead of a channel", "version": "Optional: one version"}},
 	"POST /api/device_repository/drivers/{id}/activate":    {Description: "Run a driver version that is already installed", Body: map[string]string{"version": "Version from GET /api/device_repository/drivers/{id}/versions", "sha256": "Its digest, when two share a version"}},
 	"POST /api/device_repository/drivers/{id}/rollback":    {Description: "Go back to the driver version that ran before", Body: map[string]string{"logical_path": "Needed only when one driver id has more than one file"}},
+	"POST /api/drivers/{id}/own_file/set_aside":            {Description: "Leave the owner's own driver file and run FTW's version. The file is kept", Body: map[string]string{"logical_path": "Needed only when one driver id has more than one file"}},
+	"POST /api/drivers/{id}/own_file/use":                  {Description: "Run the owner's own driver file again after it was set aside", Body: map[string]string{"logical_path": "Needed only when one driver id has more than one file"}},
 	"POST /api/device_repository/drivers/{id}/use_bundled": {Description: "Go back to the driver that came with this Core", Body: map[string]string{"logical_path": "Needed only when one driver id has more than one file"}},
 }
 

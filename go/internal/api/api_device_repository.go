@@ -324,6 +324,7 @@ func (s *Server) handleDeviceRepositoryVersions(w http.ResponseWriter, r *http.R
 		"driver_id": r.PathValue("id"), "installed": versions, "available": available,
 		"logical_path": logicalPath, "release_version": release, "chosen_version": chosen,
 		"superseded_version": superseded, "release_source": s.bundledSource(),
+		"own_file": s.ownFile(r.PathValue("id")),
 	})
 }
 
