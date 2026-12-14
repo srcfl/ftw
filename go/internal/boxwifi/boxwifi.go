@@ -77,6 +77,9 @@ const (
 	// connectedGlobal is NM_STATE_CONNECTED_GLOBAL: a way out to the
 	// internet, as far as NetworkManager knows.
 	connectedGlobal = 70
+	// connectedLocal is NM_STATE_CONNECTED_LOCAL: a network of any reach.
+	// Below it the box has none.
+	connectedLocal = 50
 
 	// joinPatience is how long a join may take before the box gives up.
 	joinPatience = 45 * time.Second
@@ -99,6 +102,7 @@ type Net struct {
 	mu     sync.Mutex
 	at     time.Time
 	online bool
+	down   bool
 }
 
 // System is the box's own network.
@@ -114,16 +118,31 @@ func System() *Net {
 // says so, or, where it does not run, the kernel has a default route. A
 // computer that is not Linux is taken as online.
 func (n *Net) Online() bool {
+	online, _ := n.look()
+	return online
+}
+
+// Down reports that the box has no network at all: NetworkManager has no
+// connection up, or, where it does not run, the kernel has no default
+// route. A box that is down has no way out, whatever a link made before
+// the network went still believes.
+func (n *Net) Down() bool {
+	_, down := n.look()
+	return down
+}
+
+func (n *Net) look() (online, down bool) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if !n.at.IsZero() && n.now().Sub(n.at) < onlineFresh {
-		return n.online
+		return n.online, n.down
 	}
-	n.online, n.at = n.check(), n.now()
-	return n.online
+	n.online, n.down = n.check()
+	n.at = n.now()
+	return n.online, n.down
 }
 
-func (n *Net) check() bool {
+func (n *Net) check() (online, down bool) {
 	if conn, err := n.bus(); err == nil {
 		defer conn.Close()
 		ctx, done := context.WithTimeout(context.Background(), callPatience)
@@ -132,19 +151,21 @@ func (n *Net) check() bool {
 		err := conn.Object(nmDest, nmPath).CallWithContext(ctx, propsIface+".Get", dbus.FlagNoAutoStart,
 			nmIface, "State").Store(&state)
 		if err == nil {
-			return state >= connectedGlobal
+			return state >= connectedGlobal, state < connectedLocal
 		}
 	}
 	// No routes to read: not Linux, so not a box this setup is for.
 	if n.route == nil {
-		return true
+		return true, false
 	}
 	r, err := n.route()
 	if err != nil {
-		return false
+		// Not known to be online, and not known to be down.
+		return false, false
 	}
 	defer r.Close()
-	return defaultRoute(r)
+	route := defaultRoute(r)
+	return route, !route
 }
 
 // defaultRoute reads /proc/net/route: a route to anywhere, up, through a

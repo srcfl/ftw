@@ -36,6 +36,13 @@ type nearbyTestCloud struct {
 	connected func() bool
 	grantErr  error
 	grants    []cloudlink.GrantRequest
+	redials   int
+}
+
+func (c *nearbyTestCloud) Redial() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.redials++
 }
 
 func (c *nearbyTestCloud) Status() cloudlink.Status {
@@ -353,11 +360,13 @@ func TestNearbyResetIsForAnOwnersPhoneAndEndsTheRun(t *testing.T) {
 // nearbyTestNet is the box's network as a test sets it.
 type nearbyTestNet struct {
 	online bool
+	down   bool
 	err    error
 	joined []string
 }
 
 func (n *nearbyTestNet) Online() bool { return n.online }
+func (n *nearbyTestNet) Down() bool   { return n.down }
 
 func (n *nearbyTestNet) Join(_ context.Context, ssid, _ string, _, _ bool) error {
 	n.joined = append(n.joined, ssid)
@@ -379,16 +388,23 @@ func TestNearbyBoxIsOnlineByFTWCloudOrItsNetwork(t *testing.T) {
 	if !box.Online() {
 		t.Fatal("offline with a network that says it is online")
 	}
-	// An uplink to FTW Cloud proves a way out, whatever the network says.
+	// An uplink to FTW Cloud proves a way out where the network is not
+	// sure of one.
 	net.online = false
 	cloud.connected = up
 	if !box.Online() {
 		t.Fatal("offline with FTW Cloud's uplink up")
 	}
+	// A network that is gone is no way out: the uplink has not noticed yet.
+	net.down = true
+	if box.Online() {
+		t.Fatal("online with no network at all, on the word of an uplink that is late")
+	}
 }
 
 func TestNearbyJoinSaysWhyInThePhonesWords(t *testing.T) {
-	box, _ := nearbyTestBox(t, &nearbyTestCloud{tun: true}, false)
+	cloud := &nearbyTestCloud{tun: true}
+	box, _ := nearbyTestBox(t, cloud, false)
 	w := nearby.Wifi{SSID: "Orion", Password: "correct horse"}
 	var je *nearby.JoinError
 	if err := box.JoinWifi(context.Background(), w); !errors.As(err, &je) || je.Reason != nearby.WifiFailed {
@@ -407,9 +423,18 @@ func TestNearbyJoinSaysWhyInThePhonesWords(t *testing.T) {
 			t.Fatalf("%s: %v, joined %v", reason, err, net.joined)
 		}
 	}
+	// No join yet, so nothing told the uplink to dial.
+	if cloud.redials != 0 {
+		t.Fatalf("the uplink was told to dial %d times after joins that failed", cloud.redials)
+	}
 	net := &nearbyTestNet{}
 	box.net = net
 	if err := box.JoinWifi(context.Background(), w); err != nil {
 		t.Fatal(err)
+	}
+	// On its new network the box dials FTW Cloud at once: the phone asks
+	// for its pairing link in a moment.
+	if cloud.redials != 1 {
+		t.Fatalf("the uplink was told to dial %d times after the join, want once", cloud.redials)
 	}
 }

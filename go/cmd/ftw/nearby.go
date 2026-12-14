@@ -43,7 +43,9 @@ const (
 	// nearbyUplinkFirst is how long an ask waits for a linked box's uplink
 	// before anything is accepted or shown: an uplink between two tries is
 	// worth a moment, and one that is down is no reason to accept terms.
-	nearbyUplinkFirst = 4 * time.Second
+	// The phone asks a moment after the box joined its network, and the
+	// uplink needs a few seconds to come up on it.
+	nearbyUplinkFirst = 8 * time.Second
 )
 
 // nearbyEnroll is enrolment as the setup service uses it.
@@ -57,6 +59,8 @@ type nearbyEnroll interface {
 // nearbyCloud is the FTW Cloud link as the setup service uses it.
 type nearbyCloud interface {
 	Status() cloudlink.Status
+	// Redial ends the uplink's pause before its next dial.
+	Redial()
 	Grant(cloudlink.GrantRequest) error
 	TakesTun() bool
 }
@@ -64,6 +68,7 @@ type nearbyCloud interface {
 // nearbyNet is the box's network as the setup service uses it.
 type nearbyNet interface {
 	Online() bool
+	Down() bool
 	Join(ctx context.Context, ssid, psk string, hidden, saeOnly bool) error
 }
 
@@ -115,13 +120,21 @@ func (b nearbyBox) FactoryReset(ctx context.Context) (func(), error) {
 	return b.reset.request(ctx, "an owner's phone over Bluetooth")
 }
 
-// Online is a box with a way out to the internet: FTW Cloud's uplink is
-// up, which proves one, or the network says so.
+// Online is a box with a way out to the internet: the network says so, or
+// FTW Cloud's uplink is up, which proves one. A box whose network is gone
+// is not online whatever the uplink says: it takes the uplink up to a
+// minute to notice, and a phone beside the box would be told the box is
+// online and go on to pair with it, with no way to FTW Cloud.
 func (b nearbyBox) Online() bool {
-	if b.cloud != nil && b.cloud.Status().Connected {
-		return true
+	if b.net != nil {
+		if b.net.Online() {
+			return true
+		}
+		if b.net.Down() {
+			return false
+		}
 	}
-	return b.net != nil && b.net.Online()
+	return b.cloud != nil && b.cloud.Status().Connected
 }
 
 // JoinWifi joins the network a phone gave, and says why not in the words
@@ -132,6 +145,12 @@ func (b nearbyBox) JoinWifi(ctx context.Context, w nearby.Wifi) error {
 	}
 	err := b.net.Join(ctx, w.SSID, w.Password, w.Hidden, w.SAEOnly)
 	if err == nil {
+		// The uplink has been pausing ever longer between dials while the
+		// box had no network. It has one now, and the phone asks for its
+		// pairing link in a moment: dial at once.
+		if b.cloud != nil {
+			b.cloud.Redial()
+		}
 		return nil
 	}
 	reason := nearby.WifiFailed

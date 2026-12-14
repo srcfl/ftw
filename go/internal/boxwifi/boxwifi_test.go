@@ -85,6 +85,9 @@ func TestOnlineAsksNetworkManagerFirstThenTheRoutesAndRemembersAMoment(t *testin
 	if n.Online() {
 		t.Fatal("online without a default route")
 	}
+	if !n.Down() {
+		t.Fatal("a box with no default route is not down")
+	}
 	table = routes + "eth0	00000000	0101A8C0	0003	0	0	100	00000000	0	0	0\n"
 	// A phone reads twice in a second: one look at the routes.
 	now = now.Add(time.Second)
@@ -94,6 +97,9 @@ func TestOnlineAsksNetworkManagerFirstThenTheRoutesAndRemembersAMoment(t *testin
 	now = now.Add(2 * time.Second)
 	if !n.Online() || reads != 2 {
 		t.Fatalf("online %v after %d reads", n.Online(), reads)
+	}
+	if n.Down() {
+		t.Fatal("down with a default route")
 	}
 }
 
