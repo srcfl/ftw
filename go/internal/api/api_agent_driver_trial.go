@@ -116,7 +116,7 @@ func labDeclarations(source string, current *drivers.CatalogEntry) (drivers.Cata
 		return drivers.CatalogEntry{}, err
 	}
 	if strings.Contains(source, "__sourceful_ftw_metadata") {
-		return drivers.CatalogEntry{}, errors.New("this is a signed channel build of the driver; send its plain source instead, the same file at the same version in github.com/srcfl/device-drivers")
+		return drivers.CatalogEntry{}, errors.New("this is a signed channel build of the driver; edit the plain source that the source action returns, or the same file and version in github.com/srcfl/device-drivers")
 	}
 	entry, err := drivers.VerifyDeclarations(source)
 	if err != nil {
@@ -286,7 +286,9 @@ func labMetric(name string, value float64, unit string, secrets []string) (drive
 	return metric, true
 }
 
-// labSource answers with the Lua file a configured device runs now.
+// labSource answers with the Lua a configured device runs now. A signed
+// channel build comes as the plain source inside it, the form a draft must
+// have; sha256 and size_bytes describe the returned source.
 func (s *Server) labSource(w http.ResponseWriter, device string) {
 	target, found := s.configuredDriver(device)
 	if !found {
@@ -298,7 +300,8 @@ func (s *Server) labSource(w http.ResponseWriter, device string) {
 		return
 	}
 	raw, err := readDriverSourceFile(target.Lua)
-	if errors.Is(err, errDriverSourceTooLarge) || len(raw) > driverlab.MaxSourceBytes {
+	source, _ := drivers.PlainSource(string(raw))
+	if errors.Is(err, errDriverSourceTooLarge) || len(source) > driverlab.MaxSourceBytes {
 		writeLabError(w, labError{http.StatusUnprocessableEntity, labUnsupported, "This driver is larger than the 128 KiB a draft can hold."})
 		return
 	}
@@ -307,7 +310,7 @@ func (s *Server) labSource(w http.ResponseWriter, device string) {
 		return
 	}
 	entry, _ := drivers.ParseCatalogFile(target.Lua)
-	digest := sha256.Sum256(raw)
+	digest := sha256.Sum256([]byte(source))
 	_, _, record := s.draftPaths(filepath.Base(target.Lua))
 	running, trial := readDraftRecord(record)
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -316,9 +319,9 @@ func (s *Server) labSource(w http.ResponseWriter, device string) {
 		"version":       entry.Version,
 		"origin":        s.driverOrigin(target.Lua),
 		"sha256":        hex.EncodeToString(digest[:]),
-		"size_bytes":    len(raw),
+		"size_bytes":    len(source),
 		"trial_running": trial && running.TrialTarget == target.Name,
-		"source":        string(raw),
+		"source":        source,
 	})
 }
 
