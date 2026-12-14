@@ -391,6 +391,24 @@ the Cloud connection. Core opens no socket to the retired Frankfurt relay and
 advertises no old command exchange. Older box software needs an update; older
 client pairings may need a new QR. There is no legacy bridge.
 
+The clients are optional and live outside this repository. The web client is
+[`srcfl/ftw-app/webApp`](https://github.com/srcfl/ftw-app/tree/main/webApp),
+with its own [architecture](https://github.com/srcfl/ftw-app/blob/main/webApp/docs/architecture.md)
+and [protocol](https://github.com/srcfl/ftw-app/blob/main/webApp/docs/protocol.md)
+notes; the native iOS and Android apps are
+[`srcfl/ftw-app`](https://github.com/srcfl/ftw-app). A box with no client
+keeps all local control. The names both sides share live in
+[`contract/registry.yaml`](../contract/registry.yaml); the clients keep a
+byte-for-byte copy in `ftw-app/protocol/` ([contract/README.md](../contract/README.md)).
+
+Sourceful (Sourceful Labs AB, the copyright holder in [NOTICE](../NOTICE))
+owns and operates the `ftw.energy` domain. A box dials two of its hosts:
+`cloud.ftw.energy`, for FTW Cloud and everything described below, and
+`research.ftw.energy`, only once the owner chooses to share research data.
+The pairing QR code is an `https://app.ftw.energy/p#…` link, where Sourceful
+serves the web client. `ftw.energy` itself is the website and the install
+script.
+
 The path uses these packages:
 
 - [`go/internal/apiauth`](../go/internal/apiauth) names the caller and scopes.
