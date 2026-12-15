@@ -332,8 +332,163 @@ translations, images, and a run on a real Homey Pro.
 
 ## 5. Measurements and Homey limits
 
-_(next step)_
+Measured 2026-12-15 on the development machine: Linux 7.3 aarch64 (Asahi,
+16 KiB pages), Node 22.23.2, Go 1.26.11; core built at `cf8a223a` by
+`homey/scripts/build-core.sh`; one Sungrow driver over Modbus TCP against
+`sim-sungrow`; control interval 2 s. Not measured on a Homey.
+
+### Size
+
+| Artifact | Raw | gzip -9 |
+|---|---:|---:|
+| `ftw-core.wasm` | 17,629,251 B | 4,383,771 B |
+| … before the Parquet stub (protobuf kept alive by inits) | 25,345,787 B | 5.7 MB |
+| app package as the CLI would pack it (wasm, `wasm_exec.js`, 45 Lua drivers 1.05 MB, JS, settings) | 18.7 MB | 4.75 MB (tar.gz) |
+
+Inside the wasm: 11.2 MB code, 6.4 MB data. Largest code: Go runtime
+1.18 MB, gopher-lua 0.97, crypto internals 0.90, `net/http` 0.83,
+`crypto/tls` 0.65, `internal/drivers` 0.56, `net` 0.39, yaml 0.34,
+`internal/control` 0.29, paho MQTT 0.27 (name-section parse of the build).
+
+### Memory and time
+
+"Private" is RssAnon + VmSwap from `/proc/self/status`: memory this process
+owns wherever the kernel put it. RSS on this machine also holds about 39 MB
+of file-backed pages for the `node` binary, shared with every Node process.
+A bare `node` process: 8.2–8.8 MB private, 44–47 MB RSS.
+
+| | V8 defaults | `--liftoff-only` (app default) |
+|---|---:|---:|
+| load (compile + instantiate) | 114–125 ms | 88–190 ms |
+| `start` (config, Lua driver init) | 170–240 ms | 177–190 ms |
+| private after load | 120 MB | 68 MB |
+| private, steady (40 s) | 148 MB | 71 MB |
+| private, 2 min (two runs) | — | 75 MB |
+| peak RSS (`VmHWM`) | 265 MB | 115–119 MB |
+| wasm linear memory (Go heap and stacks) | 16.3 MB | 16.3 MB |
+| JS heap used | 6–7 MB | 6–8 MB |
+| CPU, whole process | — | 1.4–2.3 % of one core |
+
+- **TurboFan is most of the cost.** V8 compiles hot wasm functions a second
+  time with TurboFan, and those threads and their code add about 75 MB
+  private and 150 MB at peak. Liftoff's baseline code is plenty for a loop
+  that ticks every 2 s, so `FtwCore.load` sets `--liftoff-only` with
+  `v8.setFlagsFromString` before compiling. Node documents setting flags
+  after start-up as unsupported; it measurably works on Node 22.23.2 here,
+  and it applies to the whole app process.
+- `--no-wasm-tier-up` without `--liftoff-only` made it worse (265–270 MB
+  RSS). Lazy compilation is V8's default already. `GOGC=50` saved about
+  1 MB of linear memory; `GOGC=25` nothing.
+- Of the roughly 66 MB the core adds, about 16 MB is wasm linear memory
+  (it never shrinks), 6–8 MB JS heap, and an estimated 17.6 MB V8's own copy
+  of the module bytes (kept for lazy compilation); the rest is Liftoff code
+  for the functions that have run. This split is an estimate from the
+  figures above, not a heap profile.
+- **The hot working set is small.** The host was short of memory during the
+  2-minute run (Mylla was building): the kernel swapped out about 45 MB of
+  the 75 MB, and control went on, at RSS 42–47 MB and about 30 MB of
+  resident private memory.
+- A restart briefly holds two instances: external memory went 18 → 35 MB
+  after a config change and back to 18 MB after a major GC. Not a leak.
+- **No long run yet.** Private memory rose from 66 MB at start to 75 MB at
+  2 minutes in two runs (lazily compiled functions, Go heap growth). A
+  10-minute run was stopped at about 2.5 minutes by the session's
+  memory-pressure guard (the host, not this process, was short), so whether
+  it levels off is not measured. A soak of hours on a Homey is next step 1.
+- 16 KiB pages round up more than the 4 KiB pages on a Homey Pro's CM4, so
+  RSS here may read somewhat high. The Homey's Cortex-A72 is slower than this
+  machine; expect several times longer load and start, unmeasured.
+
+### Homey's limits
+
+Collected 2026-12-15. Athom publishes one number, a guideline; the kill
+thresholds come from users on the forum.
+
+| Topic | Finding | Source |
+|---|---|---|
+| Memory guidance | Developer Tools: "A Homey app should not use more than 30 MB of memory", shown as PSS | Athom text quoted at community.homey.app/t/152562 (2026-03) |
+| Kill mechanism | `memwarn` / `cpuwarn` events count warnings up to a limit; then "the app is killed". No numbers | apps-sdk-v3.developer.homey.app/Homey.html |
+| Kill threshold, Pro 2023 | **unofficial**: warning above 150 MB, killed after about 50 s above it, at once above 300 MB; a Modbus app killed at 150.1 MB | community.homey.app/t/152562; /t/158723 (2026-08) |
+| Kill threshold, Pro 2016–2019 | **unofficial**: about 80 MB | community.homey.app/t/152562 |
+| Typical apps | **unofficial**: 30–45 MB PSS, 78–91 MB RSS | community.homey.app/t/152562 |
+| Memory per app, history | v12.9.0-rc.3 raised it, rc.5 reverted it ("resulted in issues for some users") | community.homey.app/t/78211/568, /569 |
+| Free memory | Homey refuses to start an app when free memory is short; a 2 GB Pro 2023 with 43 apps had about 160 MB free in 2026-11 | community.homey.app/t/79626, /t/161972 |
+| Node.js | "As of Homey v12.9.0, all Homey platforms run apps on Node.js v22" | apps.developer.homey.app/the-basics/app |
+| CLI | `homey` 4.6.4 needs Node ≥ 24; `app run` needs Docker on Pro 2023 and later | apps.developer.homey.app/the-basics/getting-started; registry.npmjs.org/homey |
+| WebAssembly | not mentioned by Athom, neither allowed nor forbidden; no known app uses it. The JIT is on (an app tunes TurboFan with `v8.setFlagsFromString`) | community.homey.app/t/158723 |
+| Native addons | "discouraged… Use packages written in plain JavaScript instead" (wasm avoids this) | apps.developer.homey.app/the-basics/app |
+| `/proc` | **unofficial**: not mounted in the app sandbox; `process.memoryUsage()` RSS fails with ENOENT | community.homey.app/t/158723 |
+| Sandbox and storage | apps are chroot'ed; `/userdata/` is writable | apps.developer.homey.app/guides/homey-cloud; …/the-basics/app/persistent-storage |
+| Package size | no limit published; a 36 MB (zipped) Python app exists | apps.developer.homey.app/app-store/guidelines; community.homey.app/t/152539 |
+| Hardware | Pro (Early 2023): quad-core ARMv8 (CM4, Cortex-A72), 2 GB RAM; Pro (2026): 4 GB | homey.app/en-at/news/homey-pro-retail-launch; homey.app/en-se/news/introducing-homey-pro-2026 |
+| LAN | raw TCP to Modbus devices works from apps (existing Modbus TCP apps); use discovery addresses, `.local` names do not reliably resolve | apps.developer.homey.app/wireless/wi-fi/discovery; community.homey.app/t/104497, /t/109245 |
+| Homey Cloud | no LAN access; several apps share one Node process | apps.developer.homey.app/guides/homey-cloud |
+
+### Assessment
+
+- **Fits the unofficial Pro 2023 limit; misses Athom's guideline.** About
+  75 MB private and 115–119 MB peak RSS here stays under the reported 150 MB
+  kill point with some margin, and in the range of ordinary apps' RSS. It is
+  about twice the 30 MB PSS guideline, and near the reported 80 MB limit of
+  the 2016–2019 models. Target Homey Pro (Early 2023) and later only.
+- The 150 MB margin is the risk: the peak is during load and start, and a
+  restart briefly holds two instances. Measure on a device before anything
+  else (next steps).
+- Size is not a problem: 4.75 MB compressed against no published limit.
+- The app measures itself with `v8.getHeapStatistics()` and
+  `process.resourceUsage().maxRSS`, which work without `/proc`, and logs
+  `memwarn`/`cpuwarn`.
 
 ## 6. Next steps
 
-_(next step)_
+In order; the first one decides whether the rest is worth doing.
+
+1. **Run it on a real Homey Pro (Early 2023 or 2026).** Install with the CLI
+   (Node 24, Docker), add the FTW site device, paste a config for a Modbus TCP
+   inverter or the simulator on the LAN. Measure what Homey counts (Developer
+   Tools PSS, `memwarn`/`cpuwarn`, `resourceUsage().maxRSS`), load and start
+   time on the Cortex-A72, whether V8 honours `--liftoff-only` set at
+   run time, and whether memory levels off over hours (section 5 has only
+   2 minutes). Check that `.local` names fail as expected and that raw TCP to
+   port 502 works from the app sandbox.
+2. **Shrink memory toward Athom's 30 MB guidance.** Measure each option
+   before keeping it: build tags that drop `net/http` and `crypto/tls` for
+   Modbus/MQTT-only sites (up to about 2.4 MB of code), JSON-only config (yaml
+   0.34 MB), `wasm-opt -Oz`, fewer inits; `GOMEMLIMIT` once the Go heap is
+   known. V8 keeps a copy of the module's bytes, so every MB of wasm costs
+   twice.
+3. **Move the dispatch gate into a shared package.** `ftw-homey` copies the
+   site-meter gate from `cmd/ftw/site_dispatch_safety.go`; both should call
+   one `internal` function so the safety rule cannot drift.
+4. **Cut the compile-time dependencies instead of stubbing them.** `control`
+   imports `mpc`, which imports `state` (SQLite, Parquet); `drivers` imports
+   `config`, which imports `state`. Narrow interfaces there would remove
+   `homey/go.work` and its stubs, and shrink init work.
+5. **Persistence.** Driver state that Core keeps in SQLite (energy
+   counters, learned limits, battery models) has no home here. A small
+   key-value interface backed by Homey's settings or `/userdata/` is enough
+   for v0 features; history stays out.
+6. **Pairing by discovery.** The App Store rejects apps that ask for an IP
+   address where discovery could work. Map driver metadata to Homey mDNS-SD
+   and SSDP discovery, and fill `host`/`port` from the discovery result
+   instead of the YAML.
+7. **Homey Energy.** Separate devices (grid meter, solar panel, home
+   battery) in Homey's own classes and signs, converted at that door
+   (`docs/site-convention.md`: "SI prefixes and 0–100 percents exist only at
+   a door"). Flow cards for mode and gate state.
+8. **Safety after a crash.** When the wasm instance dies, no default mode is
+   sent. Either a JS-side last resort (close every socket so the devices'
+   own communication-loss fallback starts at once, as now) is accepted and
+   documented per driver, or drivers declare that fallback in their
+   metadata and the app refuses drivers without one.
+9. **Planner.** Energyplan as a second wasm module in the same app
+   (in-process, as on the ESP32) behind the `mpc` contract, or the Go DP
+   fallback, once memory headroom is known.
+10. **Timezone.** js/wasm's `time.Local` is a fixed offset from `Date`, with
+    no DST rules. Tariff-window and schedule modes need the IANA zone from
+    `homey.clock.getTimezone()` and `time.LoadLocation` with embedded tzdata
+    (`time/tzdata`, about 450 KB).
+11. **Validate a config before stopping the running core.** Today saving
+    an invalid config stops FTW (devices go to their default) and then
+    refuses the new one. A `check(config)` export would let the app keep
+    the old core running.

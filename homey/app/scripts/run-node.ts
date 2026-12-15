@@ -31,7 +31,11 @@ function procStatus(): Record<string, number> {
       const m = /^(RssAnon|RssFile|VmSwap|VmHWM):\s+(\d+) kB/.exec(line);
       if (m) out[m[1]] = Number(m[2]) * 1024;
     }
+    // PSS is what Homey's Developer Tools show: private pages plus a share
+    // of pages mapped by other processes too.
+    const pss = /^Pss:\s+(\d+) kB/m.exec(fs.readFileSync('/proc/self/smaps_rollup', 'utf8'));
     return {
+      pss_mb: pss ? mb(Number(pss[1]) * 1024) : -1,
       anon_plus_swap_mb: mb((out.RssAnon ?? 0) + (out.VmSwap ?? 0)),
       rss_file_mb: mb(out.RssFile ?? 0),
       swap_mb: mb(out.VmSwap ?? 0),
@@ -76,12 +80,20 @@ async function main() {
   console.log(JSON.stringify({ at: 'started', start_ms: Math.round(performance.now() - t1), ...memory(core) }));
 
   const deadline = Date.now() + seconds * 1000;
+  let cpuAt = process.cpuUsage();
+  let wallAt = performance.now();
   let peakRss = 0;
   let peakPrivate = 0;
   while (Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, every * 1000));
     const st = await core.status();
     const mem = memory(core);
+    // CPU time of the whole process (all threads, incl. V8's compiler and
+    // GC threads) as a share of one core since the last line.
+    const cpu = process.cpuUsage(cpuAt);
+    const cpuPct = Math.round(((cpu.user + cpu.system) / 1000 / (performance.now() - wallAt)) * 1000) / 10;
+    cpuAt = process.cpuUsage();
+    wallAt = performance.now();
     peakRss = Math.max(peakRss, mem.rss_mb);
     peakPrivate = Math.max(peakPrivate, (mem as Record<string, number>).anon_plus_swap_mb ?? 0);
     console.log(JSON.stringify({
@@ -89,7 +101,7 @@ async function main() {
       grid_w: st.grid?.w, pv_w: st.pv?.w, battery_w: st.battery?.w, soc: st.battery_soc,
       targets: st.targets.map((t) => [t.driver, Math.round(t.target_w)]),
       drivers: st.drivers.map((d) => [d.name, d.status, d.error ?? '']),
-      sockets: core.openSockets, ...mem,
+      sockets: core.openSockets, cpu_pct: cpuPct, ...mem,
     }));
   }
   const t2 = performance.now();
