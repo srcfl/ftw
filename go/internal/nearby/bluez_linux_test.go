@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -80,8 +81,10 @@ type fakeBlueZ struct {
 	phone bool
 	// bonds are the devices BlueZ is paired with; removed are the ones the
 	// box asked it to forget.
-	bonds        []dbus.ObjectPath
-	removed      []dbus.ObjectPath
+	bonds   []dbus.ObjectPath
+	removed []dbus.ObjectPath
+	// switched is each time the adapter was switched off (false) or on.
+	switched     []bool
 	registered   chan registration
 	unregistered chan registration
 }
@@ -129,11 +132,20 @@ func newFakeBlueZ(t *testing.T, addr string) *fakeBlueZ {
 			defer f.mu.Unlock()
 			if iface == ifaceAdapter && name == "Powered" {
 				f.powered, _ = value.Value().(bool)
+				f.switched = append(f.switched, f.powered)
 			}
 			if iface == ifaceAdapter && name == "Pairable" {
 				f.pairable, _ = value.Value().(bool)
 			}
 			return nil
+		},
+		"Get": func(iface, name string) (dbus.Variant, *dbus.Error) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if iface == ifaceAdapter && name == "Powered" {
+				return dbus.MakeVariant(f.powered), nil
+			}
+			return dbus.Variant{}, dbus.NewError("org.freedesktop.DBus.Error.UnknownProperty", nil)
 		},
 	}, hci, ifaceProps))
 	register := func(kind string) any {
@@ -690,6 +702,43 @@ func TestANewBoxThatOwnsBluetoothForgetsOldBonds(t *testing.T) {
 		if removed != tc.want || left != 2-tc.want {
 			t.Errorf("%s: forgot %d and kept %d, want %d forgotten", tc.name, removed, left, tc.want)
 		}
+		cancel()
+		<-result
+	}
+}
+
+// Where the computer's Bluetooth is the box's alone, the box switches the
+// adapter off and on before it offers anything: on balenaOS an adapter
+// switched on at boot can leave a phone's pairing unanswered. A computer its
+// owner also uses keeps its adapter as it is.
+func TestABoxThatOwnsBluetoothSwitchesTheAdapterOffAndOnFirst(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		owns bool
+		want []bool
+	}{
+		{"a box that owns Bluetooth", true, []bool{false, true}},
+		{"a computer its owner also uses", false, nil},
+	} {
+		addr := privateBus(t)
+		f := newFakeBlueZ(t, addr)
+		// The adapter is on already, as after a boot.
+		f.mu.Lock()
+		f.powered = true
+		f.mu.Unlock()
+		ctx, cancel := context.WithCancel(context.Background())
+		radio := BlueZ{Log: quiet(), OwnsBluetooth: tc.owns, connect: func() (*dbus.Conn, error) { return dbus.Connect(addr) }}
+		result := make(chan error, 1)
+		go func() { result <- radio.Serve(ctx, NewDesk(newFakeBox(t, "FTW-A1B2C3"), quiet())) }()
+		f.next(t, f.registered, "app")
+		f.mu.Lock()
+		got := append([]bool(nil), f.switched...)
+		powered := f.powered
+		f.mu.Unlock()
+		if !slices.Equal(got, tc.want) || !powered {
+			t.Errorf("%s: the adapter was switched %v and is on=%v by the time the service is offered, want %v and on", tc.name, got, powered, tc.want)
+		}
+		f.next(t, f.registered, "advert")
 		cancel()
 		<-result
 	}

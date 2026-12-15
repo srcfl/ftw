@@ -128,7 +128,10 @@ privilege, and its own files read-only. A new device starts empty and waits
 for its owner, as a box does (`FTW_CLAIM_LINK`). balenaOS's BlueZ cannot be
 told to let a phone pair anew, so a new box forgets the Bluetooth bonds it
 finds (`FTW_NEARBY_OWNS_BLUETOOTH=1`); that is only for a computer whose
-Bluetooth is the box's alone. A factory reset over Bluetooth is refused
+Bluetooth is the box's alone. With the same setting the box switches the
+adapter off and on before it goes on the air: an adapter balenaOS switched
+on at boot can leave a phone's pairing request unanswered, so the phone
+finds the box, reads it, and then fails to pair after half a minute. A factory reset over Bluetooth is refused
 there: balena owns the release, and a device starts over when its data
 volume is purged.
 

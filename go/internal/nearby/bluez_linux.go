@@ -136,6 +136,18 @@ func serveBlueZ(ctx context.Context, conn *dbus.Conn, desk *Desk, log *slog.Logg
 		if err := call(ctx, conn, adapter, ifaceProps+".Set", ifaceAdapter, "Powered", dbus.MakeVariant(true)); err != nil {
 			return fmt.Errorf("bluetooth is switched off and would not switch on (if rfkill blocks it: sudo rfkill unblock bluetooth): %w", plain(err))
 		}
+	} else if ownsBluetooth {
+		// On balenaOS an adapter switched on at boot can come up without
+		// pairing: a phone's pairing request then goes unanswered and the
+		// phone gives up after half a minute, while everything else works
+		// (seen on a Raspberry Pi 4 with balenaOS 9.1.0 on 15 December
+		// 2026; balena's forum knows it by the kernel's "security requested
+		// but not available"). Switching the adapter off and on brings
+		// pairing back. Nothing else uses this computer's Bluetooth, and
+		// nothing of the box's is registered yet, so nobody is cut off.
+		if err := repower(ctx, conn, adapter); err != nil {
+			log.Warn("nearby: the adapter would not switch off and on; a phone may fail to pair with this box", "err", plain(err))
+		}
 	}
 
 	// BlueZ going away, by a restart or a crash, ends this run; the next
@@ -310,6 +322,37 @@ func findAdapter(ctx context.Context, conn *dbus.Conn) (dbus.ObjectPath, bool, e
 	powered, _ := objects[path][ifaceAdapter]["Powered"].Value().(bool)
 	return path, powered, nil
 }
+
+// repower switches the adapter off and on again, and waits for each.
+func repower(ctx context.Context, conn *dbus.Conn, adapter dbus.ObjectPath) error {
+	for _, on := range []bool{false, true} {
+		if err := call(ctx, conn, adapter, ifaceProps+".Set", ifaceAdapter, "Powered", dbus.MakeVariant(on)); err != nil {
+			return err
+		}
+		deadline := time.Now().Add(repowerPatience)
+		for {
+			var now dbus.Variant
+			callCtx, done := context.WithTimeout(ctx, callPatience)
+			err := conn.Object(bluezName, adapter).CallWithContext(callCtx, ifaceProps+".Get", noStart, ifaceAdapter, "Powered").Store(&now)
+			done()
+			if is, _ := now.Value().(bool); err == nil && is == on {
+				break
+			}
+			if time.Now().After(deadline) {
+				return fmt.Errorf("the adapter did not switch %s in %s", map[bool]string{false: "off", true: "on"}[on], repowerPatience)
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+	}
+	return nil
+}
+
+// repowerPatience is how long the adapter gets to switch off, and on.
+const repowerPatience = 5 * time.Second
 
 // call makes one bounded call on a BlueZ object.
 // pairable lets phones pair with the adapter, for as long as on, or stops
