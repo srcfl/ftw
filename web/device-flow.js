@@ -175,7 +175,16 @@
   }
 
   var CHARGER_PHASES = [{value: 1, label: '1 phase'}, {value: 3, label: '3 phases'}];
-  var CHARGER_FIELDS = {
+  // The owner's word that the charger keeps to the main fuse by itself. The
+  // conditions are safety conditions, so they are always on the page (note).
+  var OWN_LOAD_BALANCING = {key: 'own_load_balancing', label: 'The charger balances its own load', type: 'checkbox', since: '0.2.0',
+    note: 'Turn on only if the charger has its own current clamp on the main supply, and its own grid limit is at least 1 A below FTW’s main fuse. ' +
+      'FTW then starts a start/stop charger when 6 A per phase fits, and the charger sets its own current. FTW still stops it when the main fuse is over its limit. While a peak import limit is set, the full current must fit first.'};
+  // What a driver needs beside its address, for drivers the catalog's own
+  // data does not say it for.
+  var VIN_FIELD = {key: 'vin', label: 'VIN', type: 'text', placeholder: '5YJ3E1EA1KF000000',
+    help: 'The 17 characters that identify the car. FTW uses it to know which car the reading is for.'};
+  var CONNECTION_FIELDS = {
     home_assistant_charger: [
       {key: 'state_topic', label: 'MQTT state topic', type: 'text', placeholder: 'ftw/charger/zappi/state',
         help: 'The topic Home Assistant publishes charger readings to.'},
@@ -185,7 +194,8 @@
         help: 'Use the maximum set on your charger.'},
       {key: 'phases', label: 'Charging phases', options: CHARGER_PHASES, defaultValue: 3},
       {key: 'on_off', label: 'Start and stop only', type: 'checkbox',
-        help: 'Turn on for a Zappi integration that switches between Fast and Stopped.'}
+        help: 'Turn on for a Zappi integration that switches between Fast and Stopped.'},
+      OWN_LOAD_BALANCING
     ],
     myenergi_zappi: [
       {key: 'hub_serial', label: 'Hub serial number', type: 'text', inputmode: 'numeric',
@@ -197,27 +207,54 @@
       {key: 'max_a', label: 'Max current per phase (A)', type: 'number', min: 6, max: 32, placeholder: '32',
         help: 'Use the maximum set on your Zappi. The driver uses 32 A if left empty.'},
       {key: 'phases', label: 'Charging phases', options: CHARGER_PHASES, defaultValue: 1},
+      OWN_LOAD_BALANCING,
       {key: 'host', label: 'myenergi server override (optional)', type: 'text', placeholder: 's18.myenergi.net',
         help: 'Leave blank unless the FTW driver log asks for a specific myenergi server.'}
+    ],
+    home_assistant_vehicle: [
+      {key: 'topic', label: 'MQTT topic', type: 'text', placeholder: 'ftw/vehicle/my-car/state',
+        help: 'The topic your Home Assistant automation publishes the car to.'},
+      VIN_FIELD,
+      {key: 'make', label: 'Make (optional)', type: 'text', placeholder: 'Tesla'},
+      {key: 'model', label: 'Model (optional)', type: 'text', placeholder: 'Model Y'}
+    ],
+    teslamate_vehicle: [
+      VIN_FIELD,
+      {key: 'car_id', label: 'TeslaMate car number', type: 'number', min: 1, max: 999, placeholder: '1',
+        help: 'The number in the car’s TeslaMate MQTT topics, teslamate/cars/1. The driver uses 1 if left empty.'},
+      {key: 'geofence', label: 'TeslaMate geofence for this home (optional)', type: 'text', placeholder: 'Home',
+        help: 'The exact name in TeslaMate. It tells FTW that the car is at this home.'}
     ]
   };
 
-  function chargerKind(driver, entry) {
+  function connectionKind(driver, entry) {
     var id = (entry && entry.id) || String((driver && driver.lua) || '').split(/[\\/]/).pop().replace(/\.lua$/, '');
-    return has(CHARGER_FIELDS, id) ? id : '';
+    return has(CONNECTION_FIELDS, id) ? id : '';
   }
 
-  function chargerFields(driver, entry) {
-    return CHARGER_FIELDS[chargerKind(driver, entry)] || [];
+  function connectionFields(driver, entry) {
+    // An older driver from the channel does not know a newer setting.
+    return (CONNECTION_FIELDS[connectionKind(driver, entry)] || []).filter(function (field) {
+      return !field.since || !entry || !entry.version || versionAtLeast(entry.version, field.since);
+    });
   }
 
-  function chargerConfigError(driver, entry) {
-    var kind = chargerKind(driver, entry);
+  function connectionError(driver, entry) {
+    var kind = connectionKind(driver, entry);
     if (!kind) return '';
     var cfg = driver.config || {};
+    var mqtt = driver.capabilities?.mqtt || driver.mqtt;
+    if (kind !== 'myenergi_zappi' && !String(mqtt?.host || '').trim()) return 'Enter the MQTT broker host.';
+    if (kind === 'home_assistant_vehicle' || kind === 'teslamate_vehicle') {
+      var topic = String(cfg.topic || '').trim();
+      if (kind === 'home_assistant_vehicle' && (!topic || /[+#\0]/.test(topic))) {
+        return 'Enter the MQTT topic your Home Assistant automation publishes the car to, without + or #.';
+      }
+      // As the car list has it: never I, O or Q.
+      if (!/^[A-HJ-NPR-Z0-9]{17}$/i.test(String(cfg.vin || '').trim())) return 'Enter the car’s VIN, 17 letters and digits.';
+      return '';
+    }
     if (kind === 'home_assistant_charger') {
-      var mqtt = driver.capabilities?.mqtt || driver.mqtt;
-      if (!String(mqtt?.host || '').trim()) return 'Enter the MQTT broker host.';
       if (!String(cfg.state_topic || '').trim() || !String(cfg.command_topic || '').trim()) return 'Enter the two MQTT topics used by your Home Assistant automations.';
       if (cfg.state_topic === cfg.command_topic || /[+#\0]/.test(String(cfg.state_topic) + String(cfg.command_topic))) {
         return 'Use two different MQTT topics without + or #.';
@@ -232,6 +269,9 @@
     if (kind === 'home_assistant_charger' || (cfg.max_a != null && cfg.max_a !== '')) {
       var amps = Number(cfg.max_a);
       if (!Number.isInteger(amps) || amps < 6 || amps > max) return 'Enter a whole number from 6 to ' + max + ' for max current per phase.';
+    }
+    if (kind === 'home_assistant_charger' && cfg.own_load_balancing === true && cfg.on_off !== true) {
+      return '“The charger balances its own load” is for a charger with “Start and stop only” on. Turn both on, or neither.';
     }
     if (cfg.phases != null && !CHARGER_PHASES.some(function (p) { return p.value === Number(cfg.phases); })) {
       return 'Choose 1 or 3 charging phases.';
@@ -280,7 +320,7 @@
         // A local device with no fixed name (ESPHome, a Wall Connector).
         // An empty host is a local-HTTP signal, not a cloud one.
         driver.config = { host: '' };
-      } else if (chargerKind(driver, entry) !== 'myenergi_zappi') {
+      } else if (connectionKind(driver, entry) !== 'myenergi_zappi') {
         // An account at the maker's cloud (Easee, Zaptec).
         driver.config = { email: '', password: '', serial: '' };
       }
@@ -306,7 +346,7 @@
     var cfg = driver.config || {};
     if (cap.modbus) return 'modbus';
     if (cap.mqtt) return 'mqtt';
-    if (chargerKind(driver, entry) === 'myenergi_zappi') return 'myenergi';
+    if (connectionKind(driver, entry) === 'myenergi_zappi') return 'myenergi';
     if (has(cfg, 'client_id') || has(cfg, 'vin')) return '';
     if (has(cfg, 'host')) return 'host';
     if (has(cfg, 'email')) return 'account';
@@ -351,7 +391,7 @@
   // Secrets a driver asks for that no other field already holds.
   function secretKeys(entry, driver) {
     var cfg = (driver && driver.config) || {};
-    var chargerKeys = chargerFields(driver, entry).map(function (field) { return field.key; });
+    var chargerKeys = connectionFields(driver, entry).map(function (field) { return field.key; });
     return ((entry && entry.config_secrets) || []).filter(function (key) {
       if (has(cfg, key) || chargerKeys.indexOf(key) >= 0) return false;
       return key !== 'refresh_token' && key !== 'cookie';
@@ -394,6 +434,7 @@
       else if (r.type === 'battery') {
         words.push('battery ' + (r.soc != null ? Math.round(r.soc * 100) + ' %' : kw(w)));
       } else if (r.type === 'ev') words.push('charger ' + kw(w));
+      else if (r.type === 'vehicle' && r.soc != null) words.push('car ' + Math.round(r.soc * 100) + ' %');
     });
     return words.join(' · ');
   }
@@ -487,9 +528,9 @@
     card: card,
     configProfiles: configProfiles,
     profileByValue: profileByValue,
-    chargerKind: chargerKind,
-    chargerFields: chargerFields,
-    chargerConfigError: chargerConfigError,
+    connectionKind: connectionKind,
+    connectionFields: connectionFields,
+    connectionError: connectionError,
     newDriver: newDriver,
     addressKind: addressKind,
     setAddress: setAddress,

@@ -2,6 +2,7 @@ package mpc
 
 import (
 	"math"
+	"time"
 
 	"github.com/srcfl/ftw/go/internal/loadpoint"
 )
@@ -47,7 +48,10 @@ type LoadpointSpec struct {
 
 	// User intent. A zero target means no deadline — charge
 	// opportunistically based on price/PV surplus only.
-	TargetSoC     float64
+	TargetSoC float64
+	// TargetAt is when the car leaves. The service sets TargetSlotIdx from
+	// it on the plan's own slots; zero keeps TargetSlotIdx as given.
+	TargetAt      time.Time
 	TargetSlotIdx int // zero-based slot by whose end the target must be met; ignored when target is zero
 
 	// Electrical constraints. AllowedStepsW MUST include 0 (off) and
@@ -78,8 +82,9 @@ type LoadpointSpec struct {
 	// owned by a separate PV-export PR.
 	NoBatteryToEV bool
 
-	// Optional native-worker preference; the Go emergency fallback keeps its
-	// electrical checks and deadline behavior.
+	// How charging is split into runs. Energyplan takes all of it; Core's own
+	// planner takes the start cost, and keeps its electrical checks and
+	// deadline behavior.
 	Charging ChargingPeriods
 }
 
@@ -143,6 +148,23 @@ func (l *LoadpointSpec) requestSoC() (initial, target, maxSoC float64) {
 		minSoC, maxSoC = 0, 1
 	}
 	return math.Max(minSoC, math.Min(maxSoC, l.InitialSoC)), math.Max(minSoC, math.Min(maxSoC, l.TargetSoC)), maxSoC
+}
+
+// departureSlot is the slot by whose end a car that leaves at `at` must be
+// ready: the last one that ends by then, so energy after the departure never
+// counts, or slot 0 when the car leaves during it. A departure past the
+// horizon is len(slots). Slots differ in length: quarters beside hours, and a
+// battery goal cuts the one it is due in (splitAtBatteryGoal).
+func departureSlot(slots []Slot, at time.Time) int {
+	for i, slot := range slots {
+		if end := slot.StartMs + int64(slot.LenMin)*60000; end > at.UnixMilli() {
+			return max(0, i-1)
+		}
+	}
+	if n := len(slots); n > 0 && slots[n-1].StartMs+int64(slots[n-1].LenMin)*60000 == at.UnixMilli() {
+		return n - 1
+	}
+	return len(slots)
 }
 
 // deadlineSlot is the slot by whose end the target must be met in a horizon

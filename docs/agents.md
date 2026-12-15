@@ -79,8 +79,8 @@ these:
 | `ftw.logs.read` | Read a log excerpt that the box redacts before it leaves |
 | `ftw.config.read` | Read the configuration, redacted on the box |
 | `ftw.diag.run` | Read full technical diagnostics and exports, and list backups; the archives stay on the box |
-| `ftw.setup.write` | Read and edit full setup drafts, save the exact confirmed draft and restart to apply it after confirmation. The same right covers trying driver and Core fixes on the box and sending tested fixes or reports to FTW, each after the user's yes in the chat |
-| `ftw.dispatch.hold` | Hold a charger for a capped time; the hold ends unless renewed |
+| `ftw.setup.write` | Read and edit full setup drafts, save the exact confirmed draft and restart to apply it after confirmation. The same right covers every other setting the box's page can change, the owner's list of cars and FTW updates among them, trying driver and Core fixes on the box and sending tested fixes or reports to FTW, each after the user's yes in the chat. It also covers asking for a link that pairs the box's first phone as an owner |
+| `ftw.dispatch.hold` | Hold a charger, the batteries or the solar, and let the battery help a car, each for a capped time; a hold ends unless renewed |
 | `ftw.goals.request` | Ask for a durable change, which waits for an owner |
 | `ftw.update.request` | Reserved: no op uses it yet |
 
@@ -129,12 +129,21 @@ open to an agent.
 | Op | Agent scope | For an agent |
 |---|---|---|
 | `loadpoint.hold` | `ftw.dispatch.hold` | `cmd`, under the caps and the hold rules below |
+| `battery.hold`, `pv.hold`, `loadpoint.boost` | `ftw.dispatch.hold` | `cmd`, under the caps and the [hold rules](#holds) below |
 | `site.mode.set` | `ftw.goals.request` | `agent.request` only |
 | `planner.prefs.set` | `ftw.goals.request` | `agent.request` only |
 | `loadpoint.soc.set` | `ftw.goals.request` | `agent.request` only |
 | `loadpoint.surplus_only.set` | `ftw.goals.request` | `agent.request` only |
 | `car.goal.set`, `car.soc.set` | `ftw.goals.request` | `agent.request` only, naming the car by its agent id or the charger by `charger_id` ([cars.md](cars.md)) |
-| `battery.hold`, `loadpoint.boost` | none | Never. They return when the box can bound them: `battery.hold` has no handler, and a boost has no power of its own to hold to `maxW` |
+| `battery.goal.set`, `battery.reserve.set` | `ftw.goals.request` | `agent.request` only |
+| `site.limits.set` | `ftw.goals.request` | `agent.request` only: the hourly import limit, the import limit in peak shaving and the grid target, none above the fuse |
+| `driver.control` | `ftw.goals.request` | `agent.request` only: a control the driver declares, for 60 s to 24 h |
+| `battery.selftest.start` | `ftw.goals.request` | `agent.request` only: one battery at a time, about three minutes |
+
+The rule behind the table (Fredrik, 13 December 2026): what lasts at most 30
+minutes runs at once, within the caps the owner gave. Anything longer waits
+for the owner's yes. An op that commands a bidirectional charger is not open:
+it has no end yet.
 
 - **A per-grant allowlist.** A grant lists `ops`, a subset of the ops whose
   agent scope the grant holds. The box refuses an op the grant does not list
@@ -148,10 +157,11 @@ open to an agent.
   `clear`; `voltage`, `max_amps_per_phase`, `site_phases`, `phase_split_w`
   and `min_phase_hold_s` stay with owners.
 - **Ids are the agent's.** A `loadpoint` argument is the opaque charger id
-  the agent read from `loadpoints.get`, and a `car` argument the car id it
-  read from `cars.get`. The box resolves each with its own agent key, so an
-  id from another box, or from the readable copy, names nothing
-  (`E_UNKNOWN_OP {arg: "id"}`). A command's outcome names a car and a
+  the agent read from `loadpoints.get`, a `car` argument the car id it
+  read from `cars.get`, and a `source` argument the device id it read from
+  `drivers.get`, where `takes` lists the ops that may name the device. The
+  box resolves each with its own agent key, so an id from another box, or
+  from the readable copy, names nothing (`E_UNKNOWN_OP {arg: "id"}`). A command's outcome names a car and a
   charger's car by the same ids.
 - **A durable change waits.** An agent that sends a `ftw.goals.request` op as
   `cmd` gets `E_NEEDS_OWNER`, with `{use: "agent.request"}`.
@@ -164,23 +174,56 @@ open to an agent.
 
 ### Holds
 
-- **A hold ends unless renewed.** `hold_s` runs from 1 to `caps.holdS`. A
-  `loadpoint.hold` with `hold_s` 0 or none is the persistent operator hold,
-  and an agent may never send one.
+- **A hold ends unless renewed.** `hold_s`, or `duration_s` for a boost,
+  runs from 1 to `caps.holdS`. A `loadpoint.hold` with `hold_s` 0 or none is
+  the persistent operator hold, and an agent may never send one.
 - **The owner's hold wins.** Every hold carries its setter. An agent's hold
-  carries `agent:<id>`. While a hold an owner set is active on a charger,
-  an agent's `loadpoint.hold` there gets `E_NEEDS_OWNER`, and an agent never
-  replaces or clears it. `clear` releases only a hold the same agent set,
-  and with none to release gets `E_NOT_FOUND`. The charger's controller
-  checks the setter and writes in one step, so an owner's hold that lands
-  between the check and the write still wins.
-- **One hold per charger every 30 seconds.** An agent that sets holds on
-  one charger faster gets `E_RATE_LIMITED {reason: "hold_gap"}` with
-  `retryAfterMs`, so it cannot flap a charger between nothing and full
-  power.
-- **The box ends an agent's holds** when its grant is revoked, narrowed or
-  expires, and when the owner phone that approved it is removed or stops
-  being an owner, at once, whatever the hold had left.
+  carries `agent:<id>`. While a hold someone else set is active on a
+  charger, the batteries or the solar, an agent's hold there gets
+  `E_NEEDS_OWNER {reason: "hold"}`, or `reason: "boost"` for a battery
+  boost, and an agent never replaces or ends it. `clear`, or `cancel` for a
+  boost, ends only what the same agent set, and with none to end gets
+  `E_NOT_FOUND`. The box checks the setter and writes in one step, so an
+  owner's hold that lands between the check and the write still wins. An
+  owner's hold or boost ends an agent's battery hold.
+- **One hold per target every 30 seconds.** A target is a charger, the
+  batteries or the solar. An agent that sets holds on one faster gets
+  `E_RATE_LIMITED {reason: "hold_gap"}` with `retryAfterMs`, so it cannot
+  flap a device between nothing and full power.
+- **`battery.hold`** charges, discharges or pauses all the batteries the box
+  steers, or the one `id` names; there is one such hold on the site. Fuse,
+  power and charge limits and the owner's reserve bind as always. While the
+  owner has not allowed the battery to sell, an agent's discharge stops at
+  what the house draws, also when the owner withdraws it mid-hold.
+- **`pv.hold`** only lowers. `limit_w`, at most 100,000, is the most all the
+  solar may make, or the inverter `id` names, and never raises a limit the
+  plan or the export guard set. A driver reads 0 W as no limit, so `limit_w` 0 leaves 2 W an
+  inverter.
+- **`loadpoint.boost`** lets the battery cover the car up to `max_w`, which
+  an agent must send or gets `caps.maxW`. It must send
+  `min_battery_soc_pct`, the charge the battery keeps; the owner's reserve
+  holds when it is higher.
+- **The box ends an agent's holds and boosts** when its grant is revoked,
+  narrowed or expires, and when the owner phone that approved it is removed
+  or stops being an owner, at once, whatever the hold had left.
+- **A refusal says why in one word.** These ops, and those that wait for an
+  owner, answer with a `reason`:
+
+  | Code | `reason` | Meaning |
+  |---|---|---|
+  | `E_NEEDS_OWNER` | `hold`, `boost` | Someone else's hold or battery boost stands |
+  | `E_PRECONDITION` | `planner_mode` | The plan sets the grid target while it runs |
+  | `E_UNAVAILABLE` | `starting` | The box is starting |
+  | | `no_device` | Nothing on this box takes the op |
+  | | `calibrating`, `not_ready`, `self_test` | The battery calibrates, gives no reading or is being tested |
+  | | `observe_only`, `no_controls`, `not_running` | The driver may only read, declares no control or is not running |
+  | | `off_grid`, `control_blocked` | Core holds the device back |
+  | | `site_safety_block` | The site meter gives no fresh reading, so the box steers nothing |
+  | | `not_saved`, `failed` | The box could not save or send it |
+
+  A boost also answers with the stop reasons of its own lease, such as
+  `battery_reserve_reached`. A value past the fuse or the declared range gets
+  `E_UNKNOWN_OP {op, arg, max}`, with `max` when one number is the bound.
 - **Renewal is a tool call.** FTW Cloud never renews a hold on its own; it
   sends one only in answer to the agent's tool call. Charging for longer than
   `holdS` is a durable goal: a `ftw.goals.request` op, such as the car's goal
@@ -198,7 +241,9 @@ open to an agent.
   `{cap, max}`. The box never clips an argument; it refuses, so the agent
   knows what happened.
 - A command past `perMin` gets `E_RATE_LIMITED`, with `retryAfterMs` in the
-  error body. The minute is the agent's across all its sessions.
+  error body. The minute is the agent's across all its sessions. Ending a
+  hold counts as a read instead, so "stop" gets through when the minute is
+  spent.
 - Reads are limited to 60 a minute per agent, by the box, whatever the caps
   say.
 
@@ -214,7 +259,8 @@ open to an agent.
 3. The box pushes `agent.request` to every owner through its event path, and
    writes an audit row.
 4. An owner reads it with `agent.list`. The app shows the op and each
-   argument by its label, and the agent's `why` as the agent's words. The
+   argument by its label, an id by the name in `names`, and the agent's `why`
+   as the agent's words. The
    owner answers with `agent.confirm`. Approving needs an approval signature
    over the request id, the agent, the op and the hash of the args, and a
    wall clock the box trusts, or it gets `E_UNAVAILABLE {subsystem: clock}`;
@@ -308,9 +354,10 @@ roster leaves it out. Answer `{id}`. Error: `E_NOT_FOUND`.
 ### `agent.list` — who has access
 
 `{}`. To an owner: `{agents: [agent row], requests: [request], keys:
-[{deviceId, setAtMs}], longestMs: {role: ms}}`, every row on the box and the
-longest grant it takes for each role. To an agent: its own row and its own
-requests. A viewer gets `E_SCOPE_DENIED`.
+[{deviceId, setAtMs}], longestMs: {role: ms}, ops: [op]}`, every row on the
+box, the longest grant it takes for each role and the ops a grant may name.
+To an agent: its own row and its own requests, without `names`. A viewer gets
+`E_SCOPE_DENIED`.
 
 ### `agent.request` — an agent asks for a durable change
 
@@ -361,9 +408,14 @@ result}`. `result` is the command's `cmd.result` body when the request ran.
 
 ### Request
 
-`{reqId, agent, op, args, why, atMs, expiresAtMs, state}`. `state` is
-`pending`, `approved`, `declined` or `expired`. `reqId` is 16 random bytes in
-base64url.
+`{reqId, agent, op, args, why, atMs, expiresAtMs, state, names, result}`.
+`state` is `pending`, `approved`, `declined` or `expired`. `reqId` is 16
+random bytes in base64url. `approved` is the owner's answer, not the box's:
+`result` is the command's `cmd.result` body once the box ran it, without the
+car or charger, and its `state` says `applied`, `unconfirmed` or `rejected`
+with the error. `names`, to an owner only, maps an argument's key to what the box
+calls its value now: a car's, charger's or device's name, a control's label,
+or a value with its unit. It is for reading; the signature covers `args`.
 
 ### Audit row
 
@@ -387,7 +439,7 @@ The registry's `reads` table names each read and the scope it needs.
 | `plan.get`, `price.get`, `price.summary.get` | As for a phone | `plan`, `price`, `price.summary` |
 | `hist.query` | As for a phone | `hist.chunk`, `hist.end` |
 | `health.get` | `{}` | `health {version, uptimeS, clock, drivers: {ok, degraded, faulted, offline}, meter: {srcState, ageMs}, dispatchBlockedBy}` |
-| `drivers.get` | `{}` | `drivers {drivers: [{src, kind, state, ageMs}]}` |
+| `drivers.get` | `{}` | `drivers {drivers: [{src, kind, state, ageMs, takes, controls}]}` |
 | `events.get` | `{n, beforeMs, afterMs, src, minSeverity}`, `n` at most 50 | `events {spans, notices, events, more}`: the control journal over the window, newest first (see below) |
 | `logs.get` | `{n, level, beforeMs, afterMs}`; `n` at most 200, `level` `WARN` by default | `logs {lines: [{ts, level, src, msg}], dropped, more}` |
 | `config.get` | `{section}` | `config {sections}` without a section; `config {section, doc}` with one |
@@ -411,6 +463,11 @@ The registry's `reads` table names each read and the scope it needs.
   source that blocks dispatch goes by its agent id. Planner solve times,
   fallbacks, refusals and plan against actual join it when the box keeps
   them; a field the box cannot fill is absent.
+- `drivers.get` lists in `takes` the ops that may name the device. With
+  `driver.control` among them, `controls` gives each control the driver
+  declares: `{id, label, type, min, max, step, unit, default, options}`,
+  `type` `number`, `boolean` or `string`. A value outside them is refused,
+  not cut to fit.
 - `events.get` reads the box's control journal: each stretch in which a
   device function, a source, the site's dispatch or the mode held one
   verdict, each scored plan slot, and the notifications the box sent, over
@@ -482,6 +539,58 @@ reads backups that can hold credentials. Errors carry a stable `code`:
 `invalid`, `not_found`, `busy`, `needs_confirmation`, `unsupported`,
 `trial_not_observed`, `trial_budget`, `access_ended` or `failed`. [writing-a-driver.md](writing-a-driver.md) describes the loop.
 
+`setup.edit` also carries `SetupCall {api: {method, path, body, confirmed}}`,
+with nothing else. It runs one of the box's own settings routes for an
+assistant, with the handler and the checks that answer the box's page. An
+assistant can change what an owner can change (Fredrik, 13 December 2026),
+so the rule is the route's tier and not a list of fields: every `Configure`
+route is open, and the list of cars and which car is on a charger are open
+too. A new settings route is open the day it is registered. These stay
+closed, and the refusal, `not_open`, says what to do instead:
+
+- who has access to the box: phones, assistants, FTW Cloud, the house
+  password, the claim, alerts in a browser, shared research and backups.
+  No grant can widen itself or approve its own request;
+- control of energy, which has its own grant, its limits and its end. The
+  refusal names the operation, or says that no assistant command does it
+  yet;
+- work with a call of its own: the setup draft, which replaces
+  `POST /api/config`, `driver_lab`, `core_fix` and `community_case`, and a
+  car's goal, which waits for the owner as `car.goal.set`.
+
+Each change needs `confirmed: true`, which the assistant sends only after the
+user agrees in chat to that exact change; without it the box changes nothing
+and answers `needs_confirmation`. The box reads the live grant again just
+before the change and writes an audit row with the method and the path,
+refused or not. Support access cannot use it. The same right opens one more
+read, `GET /api/version/check`, which can ask GitHub for the newest version.
+The catalogue at `/api/diagnostics/catalog` lists the open changes with their
+fields in `writes`, and the closed ones with what to do instead in
+`writesElsewhere`.
+
+`setup.edit` also carries `SetupCall {phone_link: true}`, with nothing
+else, from `go/protocol/setup.go`. It needs `ftw.setup.write` on an
+assistant's grant; support access gets no link. The box answers
+`{url, expires_at_ms}`: an owner's QR code as a v3 link,
+`https://app.ftw.energy/p#v3.…`, for the owner to open on the phone with the
+FTW app ([ADR 0014](adr/0014-claim-a-box-through-ftw-cloud.md), decision 7).
+The phone pairs through FTW Cloud as an owner, also away from home. The link
+works once and for five minutes, since it passes through the chat. It takes
+the one slot the page's QR code uses: a new link replaces the code on the
+screen, and the page's next code replaces the link. Only the code's hash
+enters FTW Cloud's roster. The box makes a link only while it has no phone
+at all, owner or viewer; agents and watches do not count. Otherwise it
+answers 409 with `code` `E_PRECONDITION` and `reason` `phone_paired`: the
+next phone comes from the FTW app on a phone already connected, or from the
+box's page. Without a home at FTW Cloud the link would be v2, which the
+iPhone refuses, so the box answers 503 with `E_UNAVAILABLE` and `reason`
+`cloud_home`; `reason` `app_link` means the app link is off. Each call that passes
+the right check writes an audit row, `phone_link`, link or not. `GET /api/app-link/devices`
+gives each phone's `via`: `assistant` for a phone from such a link, `page`
+for the box page's QR code or box code, `app` for an invitation from an
+owner's app, and nothing for a phone paired before the box kept it. The
+box's page says "Added by your assistant" beside the first kind.
+
 A read never discovers equipment or applies settings. The agent asks for
 missing facts in small groups, accepts unknown answers, validates the exact
 draft and shows changes and restart needs before asking the user to confirm.
@@ -500,8 +609,8 @@ addresses and connection details while masking credentials. They do not widen
 an old redacted `ftw.config.read` grant. Replies to setup writes carry the same
 masked draft under the owner's new, explicit setup grant.
 
-Setup keeps the agent's identity. It opens no general HTTP writes, access
-grants, Cloud consent, house-password changes or direct hardware commands.
+Setup keeps the agent's identity. It opens no access grants, Cloud consent,
+house-password changes or direct hardware commands.
 Saved equipment settings can affect operation under Core's safety checks.
 Physical measurement and control need separate evidence. First-run claiming,
 the guided interview and sharing codes follow [ADR 0011](adr/0011-agent-led-setup.md).
@@ -604,6 +713,16 @@ finds no `longestMs` in `agent.list` therefore offers an `agent` 30 days at
 most. FTW Cloud asks for a year in every offer, since it makes the offer
 before the owner picks a home; apps and box pages from before this change
 offer 30 days at most whatever the offer asks.
+
+A box refuses a whole grant that names one op it does not know. A client
+therefore offers an op only when the box's `agent.list` names it in `ops`,
+and to a box that sends no `ops`, only those in the registry's
+`agent_ops_unlisted`. A grant made before an op existed does not hold it: the
+owner adds it with `agent.widen`.
+
+A box from before `SetupCall.api` refuses the call with `E_UNKNOWN_OP
+{t: "setup.edit"}` and changes nothing, and its catalogue has no `writes`.
+FTW Cloud then says that the box needs an update.
 
 ## The approval signature
 
@@ -1031,3 +1150,4 @@ FTW Cloud keeps its own log of what it forwarded; neither replaces the other.
 | `by` on a support call | 64 bytes |
 | `agent.expiring` | A day before the expiry |
 | Claim code | 10 Crockford base32 characters; 5 wrong codes lock that agent key for an hour, 20 from all keys lock the claim for an hour |
+| Phone link | Works once, for 5 minutes, only while the box has no phone |

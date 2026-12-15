@@ -25,6 +25,7 @@ func (m *Manager) WaitForPersistence(ctx context.Context) error {
 // Caller holds Manager.mu. The optional status reader is memory-only.
 func (m *Manager) snapshot(lp *loadpointRuntime) State {
 	st := lp.snapshot()
+	st.FuseStartW = m.fuseStartW(lp)
 	if !st.Schedule.Empty() {
 		// Older clients read the ready time as a UTC minute on today's date.
 		now, loc := m.now(), zone(m.loc)

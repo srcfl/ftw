@@ -308,8 +308,11 @@
     var releaseRuns = !!(opts && opts.runningSource === "bundled");
     panel.textContent = "";
 
+    var own = (body && body.own_file) || {};
+
     if (rows.length === 0 && !release && !releaseRuns) {
       panel.textContent = "No versions found for this driver.";
+      if (own.running || own.set_aside) renderOwnFileRow(panel, driverID, opts, own);
       renderCheckForVersions(panel, driverID, opts);
       return;
     }
@@ -323,6 +326,7 @@
         "version here keeps it ready without taking over.";
       panel.appendChild(note);
     }
+    if (own.running || own.set_aside) renderOwnFileRow(panel, driverID, opts, own);
 
     // The release's own copy comes first: it is what runs unless the owner
     // picks something else, and the way back once they have. The bundled
@@ -338,6 +342,94 @@
     });
 
     renderCheckForVersions(panel, driverID, opts);
+  }
+
+  // The way out of an owner's own file, and back to it. FTW saves the file
+  // when it stops running, so neither button can lose the owner's work.
+  function renderOwnFileRow(panel, driverID, opts, own) {
+    var line = document.createElement("div");
+    line.dataset.row = "own";
+    line.style.display = "flex";
+    line.style.alignItems = "center";
+    line.style.flexWrap = "wrap";
+    line.style.gap = "8px";
+    line.style.marginTop = "4px";
+
+    var label = document.createElement("span");
+    label.className = "creds-badge";
+    label.textContent = "your own file";
+    line.appendChild(label);
+
+    var detail = document.createElement("span");
+    detail.className = "drv-version-detail";
+    detail.textContent = own.running ? "running now" : "saved";
+    line.appendChild(detail);
+
+    var status = document.createElement("span");
+    status.className = "drv-version-status";
+
+    // Without another copy of the driver there is nothing to go back to.
+    if (own.running && !own.next_source) {
+      status.textContent = "FTW has no other copy of this driver.";
+    } else {
+      var action = document.createElement("button");
+      action.type = "button";
+      action.className = "btn-add";
+      action.textContent = own.running
+        ? "Use FTW's " + (own.next_version ? "v" + own.next_version : "version") + " instead"
+        : "Use this";
+      action.addEventListener("click", function () {
+        action.disabled = true;
+        status.textContent = "Switching…";
+        switchOwnFile(driverID, own.running ? "set_aside" : "use", opts).then(function (body) {
+          var said = own.running
+            ? "FTW's " + (body.running ? "v" + body.running : "version") + " runs now. Your file is saved."
+            : "Your own file runs now.";
+          return refreshSummary(opts, driverID).then(function () {
+            return listVersions(driverID);
+          }).then(function (versions) {
+            renderVersionPicker(panel, driverID, versions, opts);
+            var row = null;
+            Array.prototype.forEach.call(panel.children, function (child) {
+              if (child.dataset && child.dataset.row === "own") row = child;
+            });
+            var note = row && row.querySelector(".drv-version-status");
+            if (note) note.textContent = said;
+          }, function () {
+            // The switch is done; only the list could not be read again.
+            status.textContent = said;
+          });
+        }).catch(function (err) {
+          status.textContent = err.message;
+          action.disabled = false;
+        });
+      });
+      line.appendChild(action);
+    }
+    line.appendChild(status);
+    panel.appendChild(line);
+  }
+
+  function switchOwnFile(driverID, action, opts) {
+    return apiFetch("/api/drivers/" + encodeURIComponent(driverID) + "/own_file/" + action, {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({logical_path: (opts && opts.logicalPath) || ""})
+    }).then(function (r) {
+      return r.json().then(function (b) {
+        if (!r.ok) throw new Error(b.error || "could not switch the driver file");
+        return b;
+      });
+    });
+  }
+
+  function listVersions(driverID) {
+    return apiFetch("/api/device_repository/drivers/" + encodeURIComponent(driverID) + "/versions").then(function (r) {
+      return r.json().then(function (b) {
+        if (!r.ok) throw new Error(b.error || "could not list versions");
+        return b;
+      });
+    });
   }
 
   // Looking for newer versions is the owner's move, not a notification. It
@@ -369,12 +461,7 @@
         });
       }).then(function (refreshed) {
         warnings = (refreshed && refreshed.warnings) || [];
-        return apiFetch("/api/device_repository/drivers/" + encodeURIComponent(driverID) + "/versions");
-      }).then(function (r) {
-        return r.json().then(function (b) {
-          if (!r.ok) throw new Error(b.error || "could not list versions");
-          return b;
-        });
+        return listVersions(driverID);
       }).then(function (body) {
         renderVersionPicker(panel, driverID, body, opts);
         if (warnings.length) {
@@ -1030,23 +1117,27 @@
     return flow().profileByValue(profiles, value);
   }
 
-  function chargerConnectionFields(driver, entry, idx, help, escHtml) {
-    var kind = flow().chargerKind(driver, entry);
+  function connectionFieldset(driver, entry, idx, help, escHtml) {
+    var kind = flow().connectionKind(driver, entry);
     if (!kind) return '';
     var cfg = driver.config || {};
-    var legend = kind === 'myenergi_zappi' ? 'myenergi connection' : 'Home Assistant charger';
+    var legend = {myenergi_zappi: 'myenergi connection', home_assistant_charger: 'Home Assistant charger',
+      home_assistant_vehicle: 'Car from Home Assistant', teslamate_vehicle: 'Car from TeslaMate'}[kind];
     var html = '<fieldset><legend>' + legend + '</legend>';
-    if (kind === 'home_assistant_charger') {
-      html += '<p><a href="https://github.com/srcfl/device-drivers/blob/main/docs/home-assistant-charger.md" target="_blank" rel="noopener" style="color:var(--accent-e)">Home Assistant automation examples</a></p>';
+    // The driver's own file has the automation for a car.
+    var examples = {home_assistant_charger: 'docs/home-assistant-charger.md', home_assistant_vehicle: 'drivers/lua/home_assistant_vehicle.lua'}[kind];
+    if (examples) {
+      html += '<p><a href="https://github.com/srcfl/device-drivers/blob/main/' + examples + '" target="_blank" rel="noopener" style="color:var(--accent-e)">Home Assistant automation examples</a></p>';
     }
-    flow().chargerFields(driver, entry).forEach(function (field) {
+    flow().connectionFields(driver, entry).forEach(function (field) {
       var path = 'drivers.' + idx + '.config.' + field.key;
       var id = 'charger-' + idx + '-' + field.key;
       var label = field.label + (field.help ? ' ' + help(field.help) : '');
       var value = cfg[field.key];
       if (field.type === 'checkbox') {
         html += '<label><input type="checkbox" data-checkbox-path="' + path + '"' +
-          (value === true ? ' checked' : '') + '> ' + label + '</label>';
+          (value === true ? ' checked' : '') + '> ' + label + '</label>' +
+          (field.note ? '<p class="connection-hint">' + escHtml(field.note) + '</p>' : '');
         return;
       }
       if (field.type === 'password' && value) label += ' <span class="creds-badge creds-saved">✓ Set — not shown here</span>';
@@ -1174,7 +1265,7 @@
         var hasApiCredsField = Object.prototype.hasOwnProperty.call(dcfg, 'client_id') ||
                                Object.prototype.hasOwnProperty.call(dcfg, 'client_secret');
         var catalogEntry = (S.catalogByLua || {})[d.lua];
-        var knownCharger = flow().chargerKind(d, catalogEntry);
+        var knownCharger = flow().connectionKind(d, catalogEntry);
         var caps = (catalogEntry && catalogEntry.capabilities) || [];
         var isVehicleDriver = cap.http != null &&
           (caps.indexOf("vehicle") >= 0 ||
@@ -1369,7 +1460,7 @@
             '</details>' +
             '</fieldset>';
         }
-        html += chargerConnectionFields(d, catalogEntry, idx, help, escHtml);
+        html += connectionFieldset(d, catalogEntry, idx, help, escHtml);
         // Slot for catalog-declared config_secrets (e.g. sonnen Auth-Token).
         // Filled by the after() pass once /api/drivers/catalog has resolved.
         html += '<div class="drv-secrets-slot" data-driver-idx="' + idx + '"></div>';
@@ -1699,7 +1790,7 @@
           var entry = byLua[d.lua];
           var secrets = (entry && entry.config_secrets) || [];
           var dcfg = d.config || {};
-          if (flow().chargerKind(d, entry) === 'myenergi_zappi') {
+          if (flow().connectionKind(d, entry) === 'myenergi_zappi') {
             secrets = secrets.filter(function (key) { return key !== 'api_key'; });
           }
           // OAuth apicreds drivers (client_id/client_secret) render the
@@ -1977,9 +2068,9 @@
         if (!charger) { status.textContent = 'Choose your charger below first.'; return; }
         var entry = catalogEntryForLua(charger.lua);
         var connection = charger.config || {};
-        var chargerError = flow().chargerConfigError(charger, entry);
+        var chargerError = flow().connectionError(charger, entry);
         if (chargerError) { status.textContent = chargerError; return; }
-        var knownCharger = flow().chargerKind(charger, entry);
+        var knownCharger = flow().connectionKind(charger, entry);
         if (!knownCharger && Object.prototype.hasOwnProperty.call(connection, 'email') && (!connection.email || !connection.serial)) {
           status.textContent = 'Connect your account and choose the charger first.';
           return;
@@ -2186,7 +2277,7 @@
           ctx.captureCurrentTab();
           var driver = config.drivers && config.drivers[dIdx];
           if (!driver) return;
-          var chargerError = flow().chargerConfigError(driver, catalogEntryForLua(driver.lua));
+          var chargerError = flow().connectionError(driver, catalogEntryForLua(driver.lua));
           if (chargerError && statusEl) {
             statusEl.textContent = chargerError;
             statusEl.className = "driver-test-status error";

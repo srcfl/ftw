@@ -277,6 +277,9 @@ func driverProbeTelemetryWait(luaPath string) time.Duration {
 	case "home_assistant_charger":
 		// The Home Assistant automation publishes every 10 s and the Lua driver polls every 5 s.
 		return 20 * time.Second
+	case "home_assistant_vehicle":
+		// The example automation publishes every 30 s, not retained, and the Lua driver polls every 5 s.
+		return 40 * time.Second
 	case "myenergi_zappi":
 		// The driver polls every 15 s after its first read and needs the device's report time to advance.
 		return 30 * time.Second

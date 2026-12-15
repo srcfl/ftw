@@ -79,6 +79,7 @@ const REASON_TITLES = {
   charger_limit: 'Limited by FTW’s charger setting', device_limit: 'Charger limit', offered_current_lower: 'Charger offers less current',
   load_balancer_limit: 'Limited by the charger’s load balancing', charger_pilot_limit: 'Limited by the charger',
   load_balancer_wait: 'Waiting for load balancing',
+  own_load_balancing: 'Charging at its own current', own_load_balancing_wait: 'Waiting for the charger',
   charger_pilot_stale: 'Waiting for current pilot data',
   one_phase: 'Charging on one phase', below_phase_minimum: 'Below 6 A a phase',
   battery_calibrating: 'Calibrating',
@@ -128,6 +129,8 @@ function sentence(row) {
     case 'load_balancer_limit': return `${row.make ? `${row.make} limits the charger to ${amps(row.limit_a)} (its load balancing)`
       : `The charger’s load balancing limits it to ${amps(row.limit_a)}`}. FTW asked for ${amps(row.requested_a)}; the car takes ${controlPower(actual)}.`;
     case 'load_balancer_wait': return `${balancer(row)} allows ${amps(row.limit_a)}, too little for the car to start. FTW asked for ${amps(row.requested_a)}.`;
+    case 'own_load_balancing': return `Charging ${controlPower(actual)}. The charger balances its own load and sets its own current, up to ${controlPower(row.sent_w)}.`;
+    case 'own_load_balancing_wait': return 'The charger may run, but gives no power now. It balances its own load and starts when the home leaves it enough current.';
     case 'one_phase': return `The car charges on ${row.charging_phase || 'one phase'} only${num(row.charging_phase_max_w) ? `, at most ${controlPower(row.charging_phase_max_w)}` : ''}. FTW plans with what it takes.`;
     case 'power_below_target': case 'power_above_target': return evPowerWarning(row) || `Asked for ${target(row)}, delivering ${controlPower(actual)}.`;
     case 'power_wrong_direction': return `Asked for ${target(row)}, but it is ${doing(row, actual)} ${controlPower(actual)}.`;
@@ -227,6 +230,7 @@ function nextStep(row) {
     case 'charger_pilot_limit': return 'Check Available energy in the charger’s app for the active limit.';
     case 'load_balancer_limit': return 'If this happens often, compare the charger’s load balancing settings with FTW’s main fuse setting.';
     case 'load_balancer_wait': return `It raises the current slowly once the home uses less, which can take up to ${BALANCER_WAIT}. FTW reports a problem if the car has not started by then.`;
+    case 'own_load_balancing_wait': return `FTW reports a problem if the car has not started within ${BALANCER_WAIT}.`;
     case 'observe_only': return 'Turn on control in the device settings if you want FTW to steer it.';
     default: return '';
   }

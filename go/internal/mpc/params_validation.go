@@ -21,10 +21,26 @@ func validatePlanningSlots(slots []Slot) error {
 			{"load_w", slot.LoadW},
 			{"max_import_w", slot.Limits.MaxImportW},
 			{"max_export_w", slot.Limits.MaxExportW},
+			{"soc_floor", slot.SoCFloor},
+			{"soc_target", slot.SoCTarget},
+			{"soc_ceiling", slot.SoCCeiling},
+			{"soc_cap", slot.SoCCap},
 		} {
 			if !finite(value.v) {
 				return fmt.Errorf("%s.%s must be finite", field, value.name)
 			}
+		}
+		if slot.SoCFloor < 0 || slot.SoCFloor > 1 {
+			return fmt.Errorf("%s.soc_floor must be within 0..1, got %.6g", field, slot.SoCFloor)
+		}
+		if slot.SoCTarget < 0 || slot.SoCTarget > 1 {
+			return fmt.Errorf("%s.soc_target must be within 0..1, got %.6g", field, slot.SoCTarget)
+		}
+		if slot.SoCCeiling < 0 || slot.SoCCeiling > 1 {
+			return fmt.Errorf("%s.soc_ceiling must be within 0..1, got %.6g", field, slot.SoCCeiling)
+		}
+		if slot.SoCCap < 0 || slot.SoCCap > 1 {
+			return fmt.Errorf("%s.soc_cap must be within 0..1, got %.6g", field, slot.SoCCap)
 		}
 		if slot.PVW > 0 {
 			return fmt.Errorf("%s.pv_w must be non-positive in the site sign convention", field)
@@ -290,6 +306,15 @@ func validateStorageSpecs(p Params, assetIDs map[string]string) error {
 		}
 		if err := requireNonNegativePlanningValue(field+".max_discharge_w", storage.MaxDischargeW); err != nil {
 			return err
+		}
+		learned := storage.Learned
+		for _, l := range []struct {
+			name string
+			w    float64
+		}{{"charge_w", learned.ChargeW}, {"discharge_w", learned.DischargeW}, {"grid_import_w", learned.GridImportW}} {
+			if err := requireNonNegativePlanningValue(field+".learned."+l.name, l.w); err != nil {
+				return err
+			}
 		}
 		if err := requirePlanningEfficiency(field+".charge_efficiency", storage.ChargeEfficiency, false); err != nil {
 			return err

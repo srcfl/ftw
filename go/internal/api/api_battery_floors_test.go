@@ -20,7 +20,7 @@ import (
 
 func fptr(v float64) *float64 { return &v }
 
-func statusWithBattery(t *testing.T, reading string, soc float64, bat config.Battery, plannerMin float64) map[string]any {
+func statusWithBattery(t *testing.T, reading string, soc float64, bat config.Battery, plannerMin *float64) map[string]any {
 	t.Helper()
 	tel := telemetry.NewStore()
 	tel.Update("inv", telemetry.DerBattery, 0, &soc, json.RawMessage(reading))
@@ -60,7 +60,7 @@ func TestStatusFloorsComeFromTheInverterWhenItReportsThem(t *testing.T) {
 	} {
 		t.Run(fmt.Sprintf("%v/%v", tc.on, tc.off), func(t *testing.T) {
 			reading := fmt.Sprintf(`{"min_soc_on_grid_fract":%v,"min_soc_off_grid_fract":%v}`, tc.on, tc.off)
-			resp := statusWithBattery(t, reading, 0.5, config.Battery{SoCMin: fptr(tc.cfgOn), SoCMinOffGrid: fptr(tc.cfgOff)}, 0)
+			resp := statusWithBattery(t, reading, 0.5, config.Battery{SoCMin: fptr(tc.cfgOn), SoCMinOffGrid: fptr(tc.cfgOff)}, nil)
 			on, off := floorOf(t, resp, "on_grid"), floorOf(t, resp, "off_grid")
 			if on["source"] != "inverter" || on["fract"] != tc.on || off["source"] != "inverter" || off["fract"] != tc.off {
 				t.Fatalf("on %v off %v", on, off)
@@ -79,7 +79,7 @@ func TestStatusFloorsComeFromTheInverterWhenItReportsThem(t *testing.T) {
 }
 
 func TestStatusFloorsFallBackToTheConfig(t *testing.T) {
-	resp := statusWithBattery(t, `{}`, 0.5, config.Battery{SoCMin: fptr(0.18), SoCMinOffGrid: fptr(0.07)}, 0)
+	resp := statusWithBattery(t, `{}`, 0.5, config.Battery{SoCMin: fptr(0.18), SoCMinOffGrid: fptr(0.07)}, nil)
 	on, off := floorOf(t, resp, "on_grid"), floorOf(t, resp, "off_grid")
 	if on["source"] != "config" || on["fract"] != 0.18 || off["source"] != "config" || off["fract"] != 0.07 || on["mismatch"] != false {
 		t.Fatalf("on %v off %v", on, off)
@@ -94,7 +94,7 @@ func TestStatusFloorsFallBackToTheConfig(t *testing.T) {
 // unknown, there is no backup time, and the planner's own behaviour stays
 // (in_use_fract is whatever dispatch worked with before).
 func TestStatusFloorsAreUnknownWithoutAnySource(t *testing.T) {
-	resp := statusWithBattery(t, `{}`, 0.5, config.Battery{}, 0)
+	resp := statusWithBattery(t, `{}`, 0.5, config.Battery{}, nil)
 	on, off := floorOf(t, resp, "on_grid"), floorOf(t, resp, "off_grid")
 	if on["source"] != "unknown" || on["fract"] != nil || off["source"] != "unknown" || off["fract"] != nil {
 		t.Fatalf("on %v off %v", on, off)
@@ -106,9 +106,17 @@ func TestStatusFloorsAreUnknownWithoutAnySource(t *testing.T) {
 }
 
 func TestStatusOnGridFloorFallsBackToThePlannersConfig(t *testing.T) {
-	resp := statusWithBattery(t, `{}`, 0.5, config.Battery{}, 0.22)
+	resp := statusWithBattery(t, `{}`, 0.5, config.Battery{}, fptr(0.22))
 	on := floorOf(t, resp, "on_grid")
 	if on["source"] != "config" || on["fract"] != 0.22 {
+		t.Fatalf("on %v", on)
+	}
+}
+
+// A chosen 0 is a level, not a missing one.
+func TestStatusShowsAChosenZeroFloor(t *testing.T) {
+	on := floorOf(t, statusWithBattery(t, `{}`, 0.5, config.Battery{}, fptr(0)), "on_grid")
+	if on["source"] != "config" || on["fract"] != 0.0 {
 		t.Fatalf("on %v", on)
 	}
 }

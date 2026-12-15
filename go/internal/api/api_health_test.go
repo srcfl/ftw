@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/srcfl/ftw/go/internal/diskcheck"
 	"github.com/srcfl/ftw/go/internal/state"
 	"github.com/srcfl/ftw/go/internal/telemetry"
 )
@@ -154,5 +155,32 @@ func TestHealthArchiveHealKeepsBootStorageEvent(t *testing.T) {
 	}
 	if _, ok := storage["forecast_archive"]; ok {
 		t.Fatalf("storage carries the archive tier: %v", storage)
+	}
+}
+
+// Every device may answer while the card under the box fails, so damage on
+// the disk alone makes the box degraded. A check that has not run does not.
+func TestHealthReportsDiskDamage(t *testing.T) {
+	for _, c := range []struct {
+		report diskcheck.Report
+		want   string
+	}{
+		{diskcheck.Report{Status: diskcheck.StatusPending}, "ok"},
+		{diskcheck.Report{Status: diskcheck.StatusOK, CheckedAtMs: 1}, "ok"},
+		{diskcheck.Report{Status: diskcheck.StatusDamaged, CheckedAtMs: 1, Summary: "73 system files are damaged."}, "degraded"},
+	} {
+		srv := New(&Deps{Tel: telemetry.NewStore(), Version: "test", DiskCheck: func() diskcheck.Report { return c.report }})
+		w := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/health", nil))
+		var body struct {
+			Status string           `json:"status"`
+			Disk   diskcheck.Report `json:"disk"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if body.Status != c.want || body.Disk.Status != c.report.Status || body.Disk.Summary != c.report.Summary {
+			t.Errorf("%s: health %s with disk %+v, want %s", c.report.Status, body.Status, body.Disk, c.want)
+		}
 	}
 }

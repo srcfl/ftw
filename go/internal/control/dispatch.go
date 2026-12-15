@@ -282,17 +282,24 @@ type PowerLimits struct {
 	SoCMax    float64
 	SoCMaxSet bool
 	// SoCMin is the owner's discharge floor, 0..1: the higher of the
-	// battery's and the planner's soc_min. Core never goes below 5 %.
-	SoCMin float64
+	// battery's and the planner's soc_min. Core stops at 5 %, unless
+	// SoCMinSet says the owner chose a lower planner floor.
+	SoCMin    float64
+	SoCMinSet bool
 }
 
 // socFloor is the lowest SoC that planner modes, fuse relief and the hourly
 // import limit may discharge to.
 func (l PowerLimits) socFloor() float64 {
-	if l.SoCMin > dischargeFloorSoC && l.SoCMin <= 1 {
+	if (l.SoCMinSet && l.SoCMin >= 0 || l.SoCMin > dischargeFloorSoC) && l.SoCMin <= 1 {
 		return l.SoCMin
 	}
 	return dischargeFloorSoC
+}
+
+// hardSoCFloor is where Core stops a discharge in every mode.
+func (l PowerLimits) hardSoCFloor() float64 {
+	return socfloor.CoreFloor(l.socFloor())
 }
 
 func (l PowerLimits) socCeiling() float64 {
@@ -413,6 +420,9 @@ type State struct {
 	EVChargingW       float64
 	ManualEVChargingW float64
 	liveEVChargingW   float64
+	// holdLeftover is a battery still at the power a manual hold left it at.
+	// Peak shaving steers nothing under its limit, so it would keep it there.
+	holdLeftover bool
 
 	// EVSurplusOnlyReserveW is PV headroom kept for surplus-only EVs.
 	// Once those EVs are drawing it, the battery may take the rest.
@@ -441,6 +451,26 @@ type State struct {
 	// main.go refreshes both from loadpoint.Controller every dispatch tick.
 	BatteryBoostEVChargingW float64
 	BatteryBoostReserveSoC  float64
+	// BackupReserveSoC is the owner's backup reserve now (0..1), the floor
+	// of the current plan slot (mpc.Service.BackupReserveFloorSoC); 0 is
+	// none. main.go refreshes it every dispatch tick. Dispatch holds it as
+	// it holds a boost lease's reserve (dischargeReserveSoC): in every mode,
+	// the hour's import limit included, while fuse protection may still
+	// discharge under it to keep the main fuse from tripping (#2125).
+	BackupReserveSoC float64
+	// SocBandFloorSoC is the fleet SoC an active band's minimum holds now
+	// (0..1), or 0 when none holds or the site is off the grid. main.go
+	// refreshes it every tick from mpc.Service.SocBandFloorSoC.
+	// The risk it guards is spending, before the hold ends, energy the
+	// owner asked to have on hand. Fuse protection may still discharge
+	// under it. It is a planning floor, not an inverter register.
+	SocBandFloorSoC float64
+	// SocBandCeilingSoC is the fleet SoC an active band's maximum holds
+	// now (0..1), or 0 when none holds or the site is off the grid.
+	// Dispatch will not charge above it. It does not discharge the battery
+	// to get under it: that is the plan's job, and a tick with no plan
+	// must not take energy the house is using. Zero releases the ceiling.
+	SocBandCeilingSoC float64
 	// BatteryBoostActive reports a valid lease on a plugged-in loadpoint
 	// that is not surplus-only, whether or not its car draws yet. The room
 	// a battery makes counts for the car from the start
@@ -456,6 +486,13 @@ type State struct {
 	// evCommanded is the same offers per charger driver; SetEVCommanded
 	// keeps both.
 	evCommanded map[string]float64
+	// evOwnBalancing is the chargers that set their own current and may draw
+	// on Core's order (setOwnBalancing); evUnreportedW is what they draw beyond their readings
+	// (stepUnreportedEV), from evUse and evDrawReadings.
+	evOwnBalancing map[string]evOwnBalancing
+	evUnreportedW  float64
+	evUse          []siteUse
+	evDrawReadings map[string]evDrawReading
 	// evFuseDemands keeps this tick's intent before the fuse clamp so optional
 	// battery charging yields even when the EV cannot start yet.
 	evFuseDemands    []evFuseDemand
@@ -727,6 +764,14 @@ type BatteryManualHold struct {
 	DeviceID  string
 	PowerW    float64
 	ExpiresAt time.Time
+	// SetBy is who set the hold: an agent's subject, agent:<id>, for an
+	// agent's, whose rules differ (docs/agents.md); empty for the box's own
+	// page and API.
+	SetBy string
+	// HouseOnly holds a discharge to what the house draws, so none of it is
+	// sold. An agent's hold has it while the owner has not allowed the
+	// battery to sell.
+	HouseOnly bool
 }
 
 // SetBatteryManualHold installs a manual override. Caller must hold the
@@ -737,6 +782,27 @@ func (s *State) SetBatteryManualHold(h BatteryManualHold) {
 		return
 	}
 	s.ManualHold = h
+}
+
+// SetBatteryManualHoldIfOwn installs h only while no live hold of someone
+// other than h.SetBy is in place. It reports whether it did. Caller must
+// hold the outer ctrlMu.
+func (s *State) SetBatteryManualHoldIfOwn(h BatteryManualHold, now time.Time) bool {
+	if cur, held := s.GetBatteryManualHold(now); held && cur.SetBy != h.SetBy {
+		return false
+	}
+	s.SetBatteryManualHold(h)
+	return true
+}
+
+// ClearBatteryManualHoldIfOwn removes the active hold only while it is
+// setBy's. It reports whether it did. Caller must hold the outer ctrlMu.
+func (s *State) ClearBatteryManualHoldIfOwn(setBy string, now time.Time) bool {
+	if cur, held := s.GetBatteryManualHold(now); !held || cur.SetBy != setBy {
+		return false
+	}
+	s.ClearBatteryManualHold()
+	return true
 }
 
 // ClearBatteryManualHold removes any active hold regardless of expiry.
@@ -821,6 +887,12 @@ type PVManualHold struct {
 	Driver    string
 	LimitW    float64
 	ExpiresAt time.Time
+	// SetBy is who set the hold, as BatteryManualHold.SetBy.
+	SetBy string
+	// LowerOnly keeps every other limit under the hold: the plan's and the
+	// protective one go on, and the hold only takes more away. The op
+	// pv.hold sets it; the box page's hold replaces the plan's limit.
+	LowerOnly bool
 }
 
 // SetPVManualHold installs a PV curtail override. Caller must hold the
@@ -831,6 +903,27 @@ func (s *State) SetPVManualHold(h PVManualHold) {
 		return
 	}
 	s.ManualPVHold = h
+}
+
+// SetPVManualHoldIfOwn installs h only while no live hold of someone other
+// than h.SetBy is in place. It reports whether it did. Caller must hold the
+// outer ctrlMu.
+func (s *State) SetPVManualHoldIfOwn(h PVManualHold, now time.Time) bool {
+	if cur, held := s.GetPVManualHold(now); held && cur.SetBy != h.SetBy {
+		return false
+	}
+	s.SetPVManualHold(h)
+	return true
+}
+
+// ClearPVManualHoldIfOwn removes the active PV hold only while it is
+// setBy's. It reports whether it did. Caller must hold the outer ctrlMu.
+func (s *State) ClearPVManualHoldIfOwn(setBy string, now time.Time) bool {
+	if cur, held := s.GetPVManualHold(now); !held || cur.SetBy != setBy {
+		return false
+	}
+	s.ClearPVManualHold()
+	return true
 }
 
 // ClearPVManualHold removes any active PV hold. Caller must hold the
@@ -1207,6 +1300,16 @@ func (s *State) SetGridTarget(w float64) {
 // depend on which was typed last. A limit under the base load is the
 // operator's choice. An undescribed fuse checks only the sign.
 func (s *State) SetPeakLimit(w float64) error {
+	if err := s.CheckPeakLimit(w); err != nil {
+		return err
+	}
+	s.PeakLimitW = w
+	return nil
+}
+
+// CheckPeakLimit is SetPeakLimit's check alone, for a caller that saves the
+// limit before it applies it. Callers hold the control mutex.
+func (s *State) CheckPeakLimit(w float64) error {
 	// NaN fails every comparison, so it would pass both checks below and
 	// leave `gridW > PeakLimitW` never true: shaving silently off.
 	if math.IsNaN(w) || math.IsInf(w, 0) {
@@ -1226,7 +1329,6 @@ func (s *State) SetPeakLimit(w float64) error {
 				"— a peak limit above the fuse can never bind",
 			w, ceiling, s.SiteFuseAmps, s.SiteFuseVoltage, s.SiteFusePhases, margin)
 	}
-	s.PeakLimitW = w
 	return nil
 }
 
@@ -1279,6 +1381,8 @@ type batteryInfo struct {
 	maxDischargeW    float64 // per-driver cap; see maxDischargeWSet (#145)
 	maxChargeWSet    bool    // true preserves an explicit zero (charge disabled)
 	maxDischargeWSet bool    // true preserves an explicit zero (discharge disabled)
+	socMin           float64 // the owner's discharge floor; see PowerLimits.SoCMin
+	socMinSet        bool    // true lets socMin go under Core's 5 %
 
 	// Per-direction blocks the driver reports this cycle. A battery that
 	// can't move in the demanded direction (e.g. a Ferroamp ESO floored at
@@ -1291,9 +1395,11 @@ type batteryInfo struct {
 	dischargeBlocked bool
 	chargeBlocked    bool
 	socMissing       bool // no fresh SoC reading; soc is 0
-	// belowOwnerFloor: a planner mode, with or without a plan, and SoC at
-	// or under the owner's floor. Unlike a driver's transient report, this
-	// must also stop a discharge already running, past the deadband and slew.
+	// belowOwnerFloor: SoC at or under what the owner keeps in the battery,
+	// a backup or boost reserve in every mode (dischargeReserveSoC) and
+	// soc_min in a planner mode, with or without a plan. Unlike a driver's
+	// transient report, this must also stop a discharge already running,
+	// past the deadband and slew.
 	belowOwnerFloor bool
 }
 
@@ -1302,6 +1408,11 @@ type batteryInfo struct {
 // Kept a method so every clamp point queries the same fallback rule.
 func (b batteryInfo) chargeCap() float64 {
 	return effectivePowerLimit(b.maxChargeW, b.maxChargeWSet)
+}
+
+// hardSoCFloor is PowerLimits.hardSoCFloor for this battery.
+func (b batteryInfo) hardSoCFloor() float64 {
+	return PowerLimits{SoCMin: b.socMin, SoCMinSet: b.socMinSet}.hardSoCFloor()
 }
 
 // dischargeCap is the symmetric version of chargeCap for discharge
@@ -1414,14 +1525,20 @@ func ComputeDispatch(
 			manualHoldActive = false
 		}
 	}
+	if !manualHoldActive && state.Mode != ModePeakShaving {
+		// Every other mode steers the battery itself, so nothing is left.
+		state.holdLeftover = false
+	}
 	if manualHoldActive {
+		state.holdLeftover = true
 		// Reset PI + slot accumulators so reverting to a planner mode
 		// after the hold expires doesn't read stale state — same reset
 		// that the ModePlannerSelf branch performs below.
 		state.PI.Reset()
 		resetEnergyDispatchBookkeeping(state)
 		state.PlanStale = false
-		state.SetGridTarget(0)
+		// The grid target stays as it was: nothing below reads it during a
+		// hold, and the owner's own one must still be there when it ends.
 		// Force the proportional distribution path. effectiveMode stays
 		// SelfConsumption so the idle/charge short-circuits below don't
 		// fire when state.Mode is one of those.
@@ -1624,13 +1741,16 @@ func ComputeDispatch(
 	// meter shows left after the car. The car leaves the signal below so
 	// the battery never discharges for it.
 	chargeGridW := gridW
+	state.evUnreportedW = 0
 	if state.Mode != ModeSelfConsumption && !state.BatteryCoversEV {
+		state.stepUnreportedEV(store, gridW-state.uncoveredEVChargingW())
 		gridW -= state.uncoveredEVChargingW()
 	}
 
 	// ---- Gather online batteries ----
-	// A planner mode keeps the owner's reserve, with or without a plan.
+	// A planner mode keeps the owner's soc_min, with or without a plan.
 	ownerFloor := !manualHoldActive && state.Mode.IsPlannerMode()
+	reserveSoC := state.dischargeReserveSoC()
 	batteries := make([]batteryInfo, 0, len(driverCapacities))
 	for name, cap := range driverCapacities {
 		r := store.Get(name, telemetry.DerBattery)
@@ -1652,7 +1772,7 @@ func ComputeDispatch(
 		// A configured zero is a hard direction block, not the legacy
 		// "use MaxCommandW" sentinel. Feed it into the allocator as well as
 		// the clamps so capable siblings receive the blocked battery's share.
-		belowOwnerFloor := ownerFloor && soc <= lim.socFloor()
+		belowOwnerFloor := ownerFloor && soc <= lim.socFloor() || reserveSoC > 0 && soc <= reserveSoC
 		dischargeBlocked = dischargeBlocked || lim.dischargeCap() == 0 || belowOwnerFloor
 		chargeBlocked = chargeBlocked || lim.chargeCap() == 0 || state.BatteryChargePaused(name)
 		batteries = append(batteries, batteryInfo{
@@ -1666,6 +1786,8 @@ func ComputeDispatch(
 			maxDischargeW:    lim.MaxDischargeW,
 			maxChargeWSet:    lim.MaxChargeWSet,
 			maxDischargeWSet: lim.MaxDischargeWSet,
+			socMin:           lim.SoCMin,
+			socMinSet:        lim.SoCMinSet,
 			dischargeBlocked: dischargeBlocked,
 			chargeBlocked:    chargeBlocked,
 			socMissing:       socMissing,
@@ -1691,12 +1813,12 @@ func ComputeDispatch(
 	// A battery boost the charger reports drawing makes the battery cover
 	// the house and that car, whatever the plan's slot says (see below the
 	// path switch). The plan's no-discharge rails step aside meanwhile.
-	// A battery at the boost's reserve has nothing to give: the plan goes on.
+	// A battery at its reserve has nothing to give: the plan goes on.
 	// The live EV reading ends it a tick before the loadpoint's copy does.
 	boostCover := false
 	if !manualHoldActive && math.Min(state.BatteryBoostEVChargingW, state.EVChargingW) > evActiveThresholdW {
 		for _, b := range onlineBats {
-			if !b.dischargeBlocked && !b.socMissing && b.soc > state.BatteryBoostReserveSoC {
+			if !b.dischargeBlocked {
 				boostCover = true
 			}
 		}
@@ -1773,7 +1895,22 @@ func ComputeDispatch(
 		// PI was already reset above; deadband is intentionally skipped
 		// so even small setpoints are honoured exactly. Slew, SoC clamps,
 		// and the fuse guard still apply downstream.
-		totalCorrection = manualHold.PowerW - currentTotal
+		target := manualHold.PowerW
+		if manualHold.HouseOnly && target < 0 {
+			// No more than the house draws, at the top of the dead band as
+			// where the battery may not export. The latest meter sample
+			// counts too: smoothing shows a load that stopped a tick late.
+			house := currentTotal - (gridW - state.GridToleranceW)
+			if meterNowW, batteryNowW, live := latestMeterAndFleetW(store, state.SiteMeterDriver, onlineBats); live {
+				house = math.Max(house, batteryNowW-(meterNowW-state.GridToleranceW))
+			}
+			target = math.Max(target, math.Min(house, 0))
+			if target > currentTotal && currentTotal < 0 {
+				meterClampActive = true
+				meterClampMoveW = target - currentTotal
+			}
+		}
+		totalCorrection = target - currentTotal
 	case useEnergyPath:
 		// Energy-allocation path: plan's slot directive says "this many Wh
 		// over this slot". Derive the instantaneous power needed to hit the
@@ -2027,6 +2164,10 @@ func ComputeDispatch(
 				errW = gridW - state.PeakLimitW
 			} else if gridW < 0 {
 				errW = gridW // exporting → charge with surplus
+			} else if state.holdLeftover {
+				// Nothing to do here, yet the battery still runs at the
+				// power a hold left it at: back to rest.
+				errW = currentTotal
 			} else if chargeGridW > 0 && currentTotal > 0 && state.EVChargingW > evActiveThresholdW {
 				// The car before battery charge: the site imports while
 				// the car and the battery both charge. Take the charge
@@ -2035,6 +2176,12 @@ func ComputeDispatch(
 				errW = math.Min(chargeGridW, currentTotal)
 			} else {
 				errW = 0
+			}
+			// What the battery does is this mode's own once it is at rest,
+			// shaves the peak or takes the surplus.
+			if math.Abs(currentTotal) < state.GridToleranceW ||
+				(gridW > state.PeakLimitW && currentTotal < 0) || (gridW < 0 && currentTotal > 0) {
+				state.holdLeftover = false
 			}
 		default:
 			errW = biasedGridW - activeGridTargetW
@@ -2654,12 +2801,12 @@ func anyBelowOwnerFloorDischarging(bats []batteryInfo, prev map[string]float64) 
 	return false
 }
 
-// anyAtHardFloorDischarging reports a battery at or under Core's 5 % floor
+// anyAtHardFloorDischarging reports a battery at or under Core's own floor
 // that is discharging, in any mode. The deadband exit would leave the
 // driver on its last discharge setpoint.
 func anyAtHardFloorDischarging(bats []batteryInfo, prev map[string]float64) bool {
 	for _, b := range bats {
-		if !b.socMissing && b.soc <= dischargeFloorSoC && dischargingAtFloor(b, prev) {
+		if !b.socMissing && b.soc <= b.hardSoCFloor() && dischargingAtFloor(b, prev) {
 			return true
 		}
 	}
@@ -2738,6 +2885,10 @@ func applyDispatchSafetyPipeline(
 	// emergency remains superior and may still discharge to prevent a trip.
 	// The hour's import limit is not a fuse and keeps the reserve.
 	targets = applyBatteryBoostReserve(targets, store, state, driverCapacities)
+	// A band's maximum stops charge the way its minimum stops discharge.
+	// It does not force a discharge: with no plan the tick must not take
+	// energy from the house to get under the ceiling.
+	targets = applySocBandCeiling(targets, store, state, driverCapacities)
 
 	// forceFuseDischarge runs after the normal policy rails. A fuse overflow can
 	// demand a battery target far beyond what slew would allow in one tick;
@@ -2902,17 +3053,70 @@ func (s *State) uncoveredEVChargingW() float64 {
 	}
 	w := s.EVChargingW - s.coveredEVChargingW()
 	if w < 0 {
-		return 0
+		w = 0
 	}
-	return w
+	return w + s.evUnreportedW
 }
 
 func (s *State) batteryMayCoverEV() bool {
 	return s != nil && (s.BatteryCoversEV || s.BatteryBoostEVChargingW > evActiveThresholdW)
 }
 
+// dischargeReserveSoC is the SoC no battery is discharged under but by fuse
+// protection: the higher of a boost lease's reserve, the owner's backup
+// reserve and an active band's minimum. Zero is none.
+func (s *State) dischargeReserveSoC() float64 {
+	if s == nil {
+		return 0
+	}
+	reserve := 0.0
+	for _, soc := range []float64{s.BatteryBoostReserveSoC, s.BackupReserveSoC, s.SocBandFloorSoC} {
+		if soc > reserve && soc <= 1 && !math.IsNaN(soc) {
+			reserve = soc
+		}
+	}
+	return reserve
+}
+
+func applySocBandCeiling(targets []DispatchTarget, store *telemetry.Store, state *State, driverCapacities map[string]float64) []DispatchTarget {
+	if state == nil || store == nil || state.SocBandCeilingSoC <= 0 || state.SocBandCeilingSoC > 1 {
+		return targets
+	}
+	out := make([]DispatchTarget, len(targets))
+	copy(out, targets)
+	for i := range out {
+		if out[i].TargetW <= 0 {
+			continue
+		}
+		r := store.Get(out[i].Driver, telemetry.DerBattery)
+		if upper := socBandCeilingUpperW(r, driverCapacities[out[i].Driver], state); out[i].TargetW > upper {
+			out[i].TargetW = upper
+			out[i].Clamped = true
+		}
+	}
+	return out
+}
+
+// socBandCeilingUpperW is the highest charge that keeps a battery under the
+// band's maximum until the next tick. Without a ceiling it is +Inf.
+func socBandCeilingUpperW(r *telemetry.DerReading, capacityWh float64, state *State) float64 {
+	ceiling := state.SocBandCeilingSoC
+	if ceiling <= 0 || ceiling > 1 {
+		return math.Inf(1)
+	}
+	if r == nil || r.SoC == nil || capacityWh <= 0 || *r.SoC >= ceiling {
+		return 0
+	}
+	dtS := float64(state.MinDispatchIntervalS)
+	if dtS <= 0 {
+		dtS = 5
+	}
+	headroomWh := (ceiling - *r.SoC) * capacityWh
+	return headroomWh * 0.9 * 3600 / dtS
+}
+
 func applyBatteryBoostReserve(targets []DispatchTarget, store *telemetry.Store, state *State, driverCapacities map[string]float64) []DispatchTarget {
-	if state == nil || store == nil || state.BatteryBoostReserveSoC <= 0 {
+	if state == nil || store == nil || state.dischargeReserveSoC() <= 0 {
 		return targets
 	}
 	out := make([]DispatchTarget, len(targets))
@@ -2931,12 +3135,14 @@ func applyBatteryBoostReserve(targets []DispatchTarget, store *telemetry.Store, 
 }
 
 // boostReserveLowerW is the lowest target that keeps a battery above the
-// battery-boost reserve until the next tick. Without a reserve it is -Inf.
+// battery-boost or backup reserve (dischargeReserveSoC) until the next tick.
+// Without a reserve it is -Inf.
 func boostReserveLowerW(r *telemetry.DerReading, capacityWh float64, state *State) float64 {
-	if state == nil || state.BatteryBoostReserveSoC <= 0 {
+	reserve := state.dischargeReserveSoC()
+	if reserve <= 0 {
 		return math.Inf(-1)
 	}
-	if r == nil || r.SoC == nil || capacityWh <= 0 || *r.SoC <= state.BatteryBoostReserveSoC {
+	if r == nil || r.SoC == nil || capacityWh <= 0 || *r.SoC <= reserve {
 		return 0
 	}
 	// Bound the next control interval's discharge energy to the SoC
@@ -2948,7 +3154,7 @@ func boostReserveLowerW(r *telemetry.DerReading, capacityWh float64, state *Stat
 	if dtS <= 0 {
 		dtS = 5
 	}
-	headroomWh := (*r.SoC - state.BatteryBoostReserveSoC) * capacityWh
+	headroomWh := (*r.SoC - reserve) * capacityWh
 	return -headroomWh * 0.9 * 3600 / dtS
 }
 
@@ -3075,6 +3281,12 @@ func ComputePVCurtail(state *State, store *telemetry.Store) []CurtailTarget {
 	// (Driver=="") → use LimitW as the site-wide cap and fall into the
 	// same proportional allocation the planner path uses.
 	hold, holdActive := state.GetPVManualHold(now)
+	// A hold that may only lower leaves the limits below as they are and
+	// takes more away once they are known (lowerPVCaps).
+	lowerActive := holdActive && hold.LowerOnly
+	if lowerActive {
+		holdActive = false
+	}
 	scopedDriver := ""
 
 	var limit float64
@@ -3136,7 +3348,7 @@ func ComputePVCurtail(state *State, store *telemetry.Store) []CurtailTarget {
 	// the planner isn't asking for curtail.
 	next := map[string]float64{}
 	baseCurtailActive := holdActive || limit > 0
-	wantCurtail := baseCurtailActive || guard.active
+	wantCurtail := baseCurtailActive || lowerActive || guard.active
 	if baseCurtailActive && store != nil && len(state.SupportsPVCurtail) > 0 {
 		if scopedDriver != "" {
 			// Driver-scoped hold: cap that one driver only, regardless
@@ -3191,6 +3403,9 @@ func ComputePVCurtail(state *State, store *telemetry.Store) []CurtailTarget {
 		if caps, ok := plannedPVCaps(state, store, *plannedCap, limit); ok {
 			next = caps
 		}
+	}
+	if lowerActive {
+		lowerPVCaps(state, store, hold, next)
 	}
 	// The live export guard is a safety overlay, not another planner. Merge
 	// its per-driver caps after the economic/manual allocation and keep the
@@ -3285,6 +3500,50 @@ func ComputePVCurtail(state *State, store *telemetry.Store) []CurtailTarget {
 		}
 	}
 	return out
+}
+
+// lowerPVCaps lays a hold that may only lower over the caps in next. A hold
+// on one inverter caps that one; a site hold shares its limit over what each
+// inverter that can be limited makes now, or may make under its cap. No
+// cap rises. A share below reactivePVCurtailFloorW is sent as that floor,
+// since a driver reads 0 W as no limit: a hold at 0 W leaves 2 W an inverter.
+func lowerPVCaps(state *State, store *telemetry.Store, hold PVManualHold, next map[string]float64) {
+	lower := func(driver string, w float64) {
+		w = math.Max(w, reactivePVCurtailFloorW)
+		if cur, ok := next[driver]; !ok || cur <= 0 || w < cur {
+			next[driver] = w
+		}
+	}
+	if hold.Driver != "" {
+		if state.SupportsPVCurtail[hold.Driver] {
+			lower(hold.Driver, hold.LimitW)
+		}
+		return
+	}
+	if store == nil {
+		return
+	}
+	makes := map[string]float64{}
+	var total float64
+	for driver, pvW := range store.OnlineRawWByType(telemetry.DerPV) {
+		// An inverter with a fault takes no limit, so it gets no share.
+		h := store.DriverHealth(driver)
+		if h == nil || !h.IsOnline() || !state.SupportsPVCurtail[driver] || pvW >= 0 {
+			continue
+		}
+		w := -pvW
+		if cur, ok := next[driver]; ok && cur > 0 {
+			w = math.Min(w, cur)
+		}
+		makes[driver] = w
+		total += w
+	}
+	if total <= 0 {
+		return
+	}
+	for driver, w := range makes {
+		lower(driver, hold.LimitW*w/total)
+	}
 }
 
 // curtailMinPerDriverW is the lower bound on a per-driver curtail
@@ -3871,12 +4130,12 @@ func floorBlockedDischarge(
 }
 
 // dischargeParked reports whether the distributor parks a pack's discharge
-// at 0 W: no SoC, SoC at or under Core's 5 % floor, discharge_capable=false
+// at 0 W: no SoC, SoC at or under Core's own floor, discharge_capable=false
 // or a zero discharge limit. The owner's soc_min is a planner rule; the
 // owner floor applies it separately (floorBelowOwnerFloorDischarge).
 func dischargeParked(r *telemetry.DerReading, lim PowerLimits) bool {
 	dischargeBlocked, _ := batteryDirectionBlocks(r.Data)
-	return r.SoC == nil || *r.SoC <= dischargeFloorSoC || dischargeBlocked || lim.dischargeCap() == 0
+	return r.SoC == nil || *r.SoC <= lim.hardSoCFloor() || dischargeBlocked || lim.dischargeCap() == 0
 }
 
 // blockedDischargeKeepW is the discharge the blocked packs must keep after
@@ -4046,13 +4305,15 @@ func clampTargetsToPowerLimits(targets []DispatchTarget, limits map[string]Power
 	return targets
 }
 
-// dischargeFloorSoC is where Core stops a battery's discharge on its own.
+// dischargeFloorSoC is where Core stops a battery's discharge on its own,
+// unless the owner chose a lower planner floor (PowerLimits.hardSoCFloor).
 // Shared with the planner through socfloor.
 const dischargeFloorSoC = socfloor.CoreDischargeFloor
 
 // clampWithSoC applies the hard safety clamps for one battery command:
-//   - don't discharge at or below SoC 5 % (no target < 0 when SoC <= 0.05);
-//     BMS handles fine-grained SoC but we never ask it to pull an empty pack.
+//   - don't discharge at or below Core's own floor, SoC 5 % or the lower
+//     level the owner chose; BMS handles fine-grained SoC but we never ask it
+//     to pull an empty pack.
 //   - cap charge at the battery's MaxChargeW (falls back to MaxCommandW default).
 //   - cap discharge at the battery's MaxDischargeW (same fallback).
 //
@@ -4063,7 +4324,7 @@ func clampWithSoC(target float64, b batteryInfo) (float64, bool) {
 	clamped := target
 	wasClamped := false
 	// Block discharge when the battery is empty.
-	if b.soc <= dischargeFloorSoC && target < 0 {
+	if b.soc <= b.hardSoCFloor() && target < 0 {
 		clamped = 0
 		wasClamped = true
 	}

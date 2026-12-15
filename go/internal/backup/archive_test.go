@@ -333,6 +333,35 @@ func TestSQLiteBackupKeepsParquetAndOmitsLiveDatabaseFiles(t *testing.T) {
 	}
 }
 
+// A file root left in the data directory stops every backup, so the refusal
+// has to name it and say what to do.
+func TestBackupNamesTheFileItMayNotRead(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads everything")
+	}
+	dataDir := t.TempDir()
+	statePath := filepath.Join(dataDir, "state.db")
+	st, err := state.Open(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	writeTestFile(t, filepath.Join(dataDir, "config.yaml"), "site:\n  name: backup-test\n")
+	locked := filepath.Join(dataDir, "config.yaml.before")
+	writeTestFile(t, locked, "x")
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "backups")
+	_, err = Create(context.Background(), CreateOptions{State: st, StatePath: statePath, DataDir: dataDir, OutputDir: out})
+	if err == nil || !strings.Contains(err.Error(), "FTW may not read "+locked) {
+		t.Fatalf("err = %v", err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(out, "*.ftwbak")); len(left) != 0 {
+		t.Fatalf("a refused backup left %v", left)
+	}
+}
+
 func TestVerifyRejectsCorruptArchive(t *testing.T) {
 	filename := filepath.Join(t.TempDir(), "broken.ftwbak")
 	if err := os.WriteFile(filename, []byte("not a backup"), 0o600); err != nil {

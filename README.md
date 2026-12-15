@@ -28,8 +28,8 @@ down.
   newer, a mini PC, an old laptop.
 - **You need** supported equipment on your home network and a computer that
   stays on. Look for yours in the [device catalog](https://srcfl.github.io/device-drivers/).
-- **The app:** [FTW Energy for iPhone](https://apps.apple.com/app/ftw-energy/id6822024949)
-  shows your home once FTW runs there. Android is coming.
+- **The app:** FTW Energy for [iPhone](https://apps.apple.com/app/ftw-energy/id6822024949) and
+  [Android](https://play.google.com/store/apps/details?id=energy.ftw.app) shows your home once FTW runs there.
 
 Have you run FTW before? [Start here](docs/before.md) instead.
 
@@ -61,8 +61,9 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Community help is best effort;
 
 Join the [FTW Discord](https://discord.gg/UK2ygPBu8N) for questions and community discussions.
 
-The FTW Energy app for iPhone and Apple Watch is free in the
-[App Store](https://apps.apple.com/app/ftw-energy/id6822024949). To test new
+The FTW Energy app is free for iPhone and Apple Watch in the
+[App Store](https://apps.apple.com/app/ftw-energy/id6822024949) and for Android on
+[Google Play](https://play.google.com/store/apps/details?id=energy.ftw.app). To test new
 app versions first, ask in Discord to join the beta.
 
 See [project statistics](https://stats.ftw.energy/) for public development
@@ -86,6 +87,20 @@ FTW has three explicit modules:
 - **Drivers** translate vendor protocols and power signs in isolated Lua VMs.
 - **Optimizer** proposes plans over a versioned contract; core validates every
   result and keeps a Go fallback.
+
+Optional: the FTW apps, which reach the box from away through FTW Cloud. The
+installable web client is
+[`srcfl/ftw-app/webApp`](https://github.com/srcfl/ftw-app/tree/main/webApp),
+served at [app.ftw.energy](https://app.ftw.energy); the native iOS and Android
+apps are [`srcfl/ftw-app`](https://github.com/srcfl/ftw-app). FTW runs fully
+without them, and the on-box dashboard stays local.
+
+Sourceful (Sourceful Labs AB, the copyright holder in [NOTICE](NOTICE)) owns
+and operates the `ftw.energy` domain. Of its hosts, a box talks to
+`cloud.ftw.energy` and the shards under it for FTW Cloud, and to
+`research.ftw.energy` only once the owner chooses to share research data. A pairing QR code opens
+`app.ftw.energy`, the web client. See
+[Remote access](docs/architecture.md#remote-access-boundary).
 
 Drivers and the optimizer can evolve without moving safety authority out of
 Core. A new module needs a concrete reason and must reduce the complexity of
@@ -202,6 +217,7 @@ metadata are the detailed reference.
 - [Have you run FTW before?](docs/before.md)
 - [Install and update FTW: every path and command](docs/native-beta.md)
 - [Architecture](docs/architecture.md)
+- [Remote access: the optional apps, FTW Cloud and the `ftw.energy` hosts](docs/architecture.md#remote-access-boundary) ([ADR 0006](docs/adr/0006-app-uplink.md), [ADR 0008](docs/adr/0008-ftw-cloud.md))
 - [Product roadmap](docs/roadmap.md)
 - [Power sign convention](docs/site-convention.md)
 - [Safety invariants](docs/safety.md)
@@ -225,7 +241,7 @@ FTW spans several repositories. This one is Core; the others are:
 |---|---|
 | [`srcfl/device-drivers`](https://github.com/srcfl/device-drivers) | Lua driver source, contracts, tests and the signed driver bundle Core pins. Change drivers there. |
 | [`srcfl/device-simulator`](https://github.com/srcfl/device-simulator) | Simulated house: inverters, batteries, chargers and meters over Modbus TCP, MQTT and OCPP. |
-| [`srcfl/ftw-webapp`](https://github.com/srcfl/ftw-webapp) | Installable everyday client at [app.ftw.energy](https://app.ftw.energy). AGPL-3.0-only. |
+| [`srcfl/ftw-app/webApp`](https://github.com/srcfl/ftw-app/tree/main/webApp) | Installable everyday client at [app.ftw.energy](https://app.ftw.energy). AGPL-3.0-only. |
 | [`srcfl/ftw-app`](https://github.com/srcfl/ftw-app) | Native iOS and Android apps. AGPL-3.0-only. |
 | `srcfl/ftw-cloud` (private) | FTW Cloud: carries the apps' encrypted sessions with the box and, while Cloud is on, keeps a box-signed, readable copy of each home's state. Closed source since 10 November 2026. |
 | [`srcfl/home-assistant-addons`](https://github.com/srcfl/home-assistant-addons) | Home Assistant app packaging of each FTW release. |

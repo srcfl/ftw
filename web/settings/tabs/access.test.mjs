@@ -29,6 +29,7 @@ const registry = {
     "loadpoint.surplus_only.set": "ftw.goals.request",
     "car.goal.set": "ftw.goals.request",
     "car.soc.set": "ftw.goals.request",
+    "battery.goal.set": "ftw.goals.request",
   },
   writeScopes: ["ftw.dispatch.write", "ftw.mode.write", "ftw.dispatch.hold", "ftw.goals.request", "ftw.setup.write"],
   callScopes: ["ftw.setup.write"],
@@ -43,6 +44,22 @@ const registry = {
       { name: "target", label: "The level to reach", kind: "ratio" },
       { name: "ready_by_min", label: "Ready by", kind: "number" },
       { name: "surplus_only", label: "Charge from solar only", kind: "bool" },
+    ],
+    "battery.goal.set": [
+      { name: "soc", label: "Charge level to reach", kind: "ratio" },
+      { name: "by_ms", label: "Deadline in Unix milliseconds", kind: "number" },
+      { name: "cancel", label: "Clear the goal", kind: "bool" },
+    ],
+    "site.limits.set": [
+      { name: "import_ceiling_w", label: "Hourly import limit", kind: "power", unit: "W" },
+      { name: "peak_limit_w", label: "Import limit in peak shaving", kind: "power", unit: "W" },
+      { name: "grid_target_w", label: "Grid power to aim for", kind: "power", unit: "W" },
+    ],
+    "driver.control": [
+      { name: "id", label: "Device", kind: "source" },
+      { name: "control", label: "What to change", kind: "control" },
+      { name: "value", label: "New value", kind: "control_value" },
+      { name: "hold_s", label: "For how long", kind: "duration", unit: "s" },
     ],
   },
 };
@@ -373,6 +390,57 @@ describe("a request waiting for the owner", () => {
     const rows = P.requestArgs({ op: "loadpoint.hold", args: { power_w: 7400, hold_s: 900, id: "lp_1" } }, registry);
     assert.deepEqual(rows.map((r) => r.value), ["lp_1", "7.4 kW", "15 min"]);
     assert.equal(P.requestArgs({ op: "x", args: { n: Infinity } }, registry)[0].value, "?");
+  });
+
+  it("shows a battery goal's deadline as a date, never as milliseconds", () => {
+    const byMs = Date.UTC(2026, 11, 13, 6, 0);
+    const rows = P.requestArgs({ op: "battery.goal.set", args: { soc: 0.8, by_ms: byMs } }, registry);
+    assert.deepEqual(rows.map((r) => r.label), ["Charge level to reach", "Deadline"]);
+    assert.equal(rows[0].value, "80 %");
+    assert.match(rows[1].value, /2026/);
+    assert.doesNotMatch(rows[1].value, new RegExp(String(byMs)));
+    const odd = P.requestArgs({ op: "battery.goal.set", args: { by_ms: 1e300 } }, registry);
+    assert.equal(odd[0].value, "1e+300");
+  });
+
+  it("shows a soc band's times as dates", () => {
+    const from = Date.UTC(2026, 11, 14, 12, 0);
+    const until = Date.UTC(2026, 11, 14, 17, 0);
+    const reg = {
+      agentArgs: {
+        "battery.soc_band.set": [
+          { name: "min_soc", label: "Minimum charge", kind: "ratio" },
+          { name: "max_soc", label: "Maximum charge", kind: "ratio" },
+          { name: "from_ms", label: "From", kind: "number" },
+          { name: "until_ms", label: "Until", kind: "number" },
+        ],
+      },
+    };
+    const rows = P.requestArgs({
+      op: "battery.soc_band.set",
+      args: { min_soc: 0.5, max_soc: 0.6, from_ms: from, until_ms: until },
+    }, reg);
+    assert.deepEqual(rows.map((r) => r.label), ["Minimum charge", "Maximum charge", "From", "Until"]);
+    assert.equal(rows[0].value, "50 %");
+    assert.equal(rows[1].value, "60 %");
+    assert.match(rows[2].value, /2026/);
+    assert.match(rows[3].value, /2026/);
+    assert.doesNotMatch(rows[2].value, new RegExp(String(from)));
+  });
+
+  it("shows limits to the watt, and one that is off as off", () => {
+    const rows = (args) => P.requestArgs({ op: "site.limits.set", args }, registry).map((r) => r.value);
+    assert.deepEqual(rows({ import_ceiling_w: 6250, peak_limit_w: 4000, grid_target_w: -50 }), ["6.25 kW", "4 kW", "50 W to the grid"]);
+    assert.deepEqual(rows({ grid_target_w: 200 }), ["200 W from the grid"]);
+    assert.deepEqual(rows({ grid_target_w: 0 }), ["0 W"]);
+    assert.deepEqual(rows({ import_ceiling_w: 0, peak_limit_w: 0 }), ["off", "0 W"]);
+  });
+
+  it("shows a device, its control and the value as the box names them", () => {
+    const req = { op: "driver.control", args: { id: "0123456789abcdef", control: "set_offset", value: 2, hold_s: 28800 } };
+    const rows = (names) => P.requestArgs({ ...req, names }, registry).map((r) => r.value);
+    assert.deepEqual(rows({ id: "heat", control: "Heat curve offset", value: "2 °C" }), ["heat", "Heat curve offset", "2 °C", "8 h"]);
+    assert.deepEqual(rows({}), ["0123456789abcdef", "set_offset", "2", "8 h"]);
   });
 
   it("says how an approved request ended", () => {

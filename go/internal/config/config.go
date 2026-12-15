@@ -469,6 +469,16 @@ type Loadpoint struct {
 	Car string `yaml:"car,omitempty" json:"car,omitempty"`
 }
 
+// HasLoadpoint reports whether a loadpoint uses the driver.
+func (c *Config) HasLoadpoint(driver string) bool {
+	for _, lp := range c.Loadpoints {
+		if driver != "" && lp.DriverName == driver {
+			return true
+		}
+	}
+	return false
+}
+
 // LoadpointCarVisitors is the car of a charger for visitors. Core reads the
 // same word as loadpoint.CarVisitors.
 const LoadpointCarVisitors = "visitors"
@@ -734,10 +744,12 @@ type Planner struct {
 	BaseLoadW    float64 `yaml:"base_load_w,omitempty" json:"base_load_w,omitempty"`
 	HorizonHours int     `yaml:"horizon_hours,omitempty" json:"horizon_hours,omitempty"`
 	IntervalMin  int     `yaml:"interval_min,omitempty" json:"interval_min,omitempty"`
-	SoCMin       float64 `yaml:"soc_min,omitempty" json:"soc_min,omitempty"`
-	SoCMax       float64 `yaml:"soc_max,omitempty" json:"soc_max,omitempty"`
-	SoCMinPct    float64 `yaml:"soc_min_pct,omitempty" json:"soc_min_pct,omitempty"`
-	SoCMaxPct    float64 `yaml:"soc_max_pct,omitempty" json:"soc_max_pct,omitempty"`
+	// SoCMin is the level the planner discharges to, 0..1. Unset uses
+	// DefaultPlannerSoCMin; 0 is a choice, the whole battery (SoCFloor).
+	SoCMin    *float64 `yaml:"soc_min,omitempty" json:"soc_min,omitempty"`
+	SoCMax    float64  `yaml:"soc_max,omitempty" json:"soc_max,omitempty"`
+	SoCMinPct float64  `yaml:"soc_min_pct,omitempty" json:"soc_min_pct,omitempty"`
+	SoCMaxPct float64  `yaml:"soc_max_pct,omitempty" json:"soc_max_pct,omitempty"`
 
 	// Deprecated: SoCSafetyFloorPct / SafetyFloorPenaltyOreKwhHour. The
 	// SoC-percentage safety floor was replaced by downside-PV planning
@@ -1190,6 +1202,20 @@ type StateConf struct {
 	// beside state.db; an absolute path can point at an externally mounted
 	// USB disk or network share.
 	BackupDir string `yaml:"backup_dir,omitempty" json:"backup_dir,omitempty"`
+	// BackupEveryDays is how often Core makes a full backup by itself while
+	// BackupDir is on another disk than the data. Unset is every seventh
+	// day, and 0 is never.
+	BackupEveryDays *int `yaml:"backup_every_days,omitempty" json:"backup_every_days,omitempty"`
+}
+
+const defaultBackupEveryDays = 7
+
+// BackupDays is how many days apart Core makes backups, 0 for never.
+func (s *StateConf) BackupDays() int {
+	if s == nil || s.BackupEveryDays == nil {
+		return defaultBackupEveryDays
+	}
+	return *s.BackupEveryDays
 }
 
 // Price is the spot-price source config.
@@ -1322,6 +1348,19 @@ func (a PVArray) CompleteGeometry() (tiltDeg, azimuthDeg, ratedW float64, ok boo
 		return 0, 0, 0, false
 	}
 	return tiltDeg, azimuthDeg, ratedW, true
+}
+
+// DefaultPlannerSoCMin is the level the planner discharges to when the config
+// sets none.
+const DefaultPlannerSoCMin = 0.10
+
+// SoCFloor is the level the planner discharges to. chosen says the owner set
+// it: then it holds even under Core's own margin (socfloor.CoreFloor).
+func (p *Planner) SoCFloor() (level float64, chosen bool) {
+	if p == nil || p.SoCMin == nil || !(*p.SoCMin >= 0) {
+		return DefaultPlannerSoCMin, false
+	}
+	return *p.SoCMin, true
 }
 
 // DefaultDischargeEfficiency is the planner's discharge efficiency when the
@@ -2022,6 +2061,9 @@ func (c *Config) Validate() error {
 	}
 	if c.State != nil && c.State.ColdRetentionDays < 0 {
 		return fmt.Errorf("state.cold_retention_days must be >= 0, got %d", c.State.ColdRetentionDays)
+	}
+	if c.State != nil && (c.State.BackupDays() < 0 || c.State.BackupDays() > 365) {
+		return fmt.Errorf("state.backup_every_days must be 0 (never) to 365, got %d", c.State.BackupDays())
 	}
 	if c.EVCharger != nil {
 		c.EVCharger.Normalize()

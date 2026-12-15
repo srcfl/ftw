@@ -204,9 +204,14 @@ func TestCloseCancelsBackgroundVerifyAndKeepsMarker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st.VerifyInBackground()
+	done := make(chan struct{})
+	go func() { defer close(done); st.CheckDatabases(context.Background()) }()
 	if err := st.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
+	}
+	<-done
+	if got := st.CheckDatabases(context.Background()); got != nil {
+		t.Errorf("a closed store was checked: %+v", got)
 	}
 	if !markerPresent(statePath) {
 		t.Error("Close removed the marker — restarts in the scan window would be slow")

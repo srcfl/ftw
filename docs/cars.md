@@ -51,7 +51,14 @@ The Go types are in [`go/protocol/cars.go`](../go/protocol/cars.go).
 
 An agent asks for a car's goal or level with `car.goal.set` and
 `car.soc.set` as `agent.request`, which waits for an owner, naming the car
-by the id `cars.get` gave it. It never taps and never keeps the list.
+by the id `cars.get` gave it.
+
+An assistant with the setup grant (`ftw.setup.write`) keeps the list as the
+box's page does, through the same routes: it adds, changes and removes a car
+and says which car is on a charger, each after the user's yes in the chat. A
+car it adds comes without a goal, which waits for an owner like any other
+goal. It names the car by the id `GET /api/cars` gives it
+([agents.md](agents.md#technical-reads-and-setup)).
 
 On the box's own listener every device is the owner while the house
 password is off. There `GET /api/cars` gives every field only to a request
@@ -127,6 +134,18 @@ At each plug-in the box asks, in this order (`carIdentifiedBy`):
    be on either. One source of a car that says it is elsewhere rules the
    car out. The fields are in
    [writing-a-driver.md](writing-a-driver.md#which-car-is-plugged-in).
+
+   When no car says either, a reading without a cable time counts if all of
+   this holds: the source read the car after the plug-in, by the reading's
+   own time and not by when it arrived; it says the cable is in and the car
+   is at this site (`at_site` true); and every other charger has said its
+   cable is out. A car that drove off keeps its last "cable in" until it is
+   read again, so a reading from before the plug-in names nobody. Two such
+   cars are no answer, whichever was read last: one of them is on a wall
+   socket, and the session keeps the car it has. Such a reading never
+   corrects a tap. So that the reading comes before the box asks, the box
+   asks the sources of each car that could be on the charger to read now,
+   at a plug-in it cannot name. It wakes no car for it.
 3. `only`: exactly one car could be here: one car is not on another
    charger and has not been read elsewhere since the plug-in. The car's
    usual charger counts the same way: a car the box made from a charger's
@@ -190,10 +209,15 @@ lower of the charger's maximum and the car's own (`maxW`), keeping the
 charger's lowest step when that is above the car's maximum. The charge
 limit the car reports caps the plan only while the level is the car's own
 and still exact. The reserve that keeps a goal charging while no plan is
-accepted holds to the same power and limit. `phases` is the owner's note:
-`maxW` already counts the car's phases, and the controller follows the
-charger's phase mode. A change of car or goal rolls the charger's deadline
-before the replan, so that plan has the car's goal in it.
+accepted holds to the same power and limit. `maxW` already counts the car's
+phases. `phases`, 1, 2 or 3, says how the car takes a three-phase order: a
+car on one or two phases takes that share of it, so the plan counts the
+share and the order names the current per phase the car should take. The
+owner's word stands until the site meter has seen the car draw on one phase
+or on three; what the meter shows then holds for the session. The controller
+follows the charger's phase mode either way. A change of car or goal rolls
+the charger's deadline before the replan, so that plan has the car's goal in
+it.
 
 - **Goals per day**, used wherever the car is plugged in ([Goals](#goals)).
   `readyByMin` is in the box's time zone: the site's `site.time_zone`, or
@@ -314,7 +338,8 @@ code and reason:
 | `PUT /api/cars/{id}/goal`, the op's arguments without `id` | `car.goal.set` for that car, plugged in or not |
 | `POST /api/loadpoints/{id}/car` with `{session, car_id}` | `session.car.set` |
 
-The first four are served only on the box's own page: a phone sends the ops,
+The first four are served only on the box's own page and, the goal route
+apart, to an assistant with the setup grant: a phone sends the ops,
 with their id and expiry, and the session refuses these routes. The goal
 route lets in a caller with the op's own scope. The tap is actuation, and a
 phone is told to send `session.car.set`.

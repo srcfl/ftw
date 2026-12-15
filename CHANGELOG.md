@@ -1,5 +1,239 @@
 # Changelog
 
+## 0.196.0
+
+### Minor Changes
+
+- e7e3367: Charge now can run for a set time, up to four hours, and then hands the car back to the plan. The time survives a restart of the box, and the box tells the apps when it ends.
+
+## 0.195.1
+
+### Patch Changes
+
+- e01f657: A box with a large history can make full backups again. FTW copied the history row by row, so a history of many gigabytes ran into the two-hour limit on a Raspberry Pi and no backup was made, and a USB stick took many times the backup's size in writes. It now copies the database as it lies on the disk. The check of the finished backup still takes a while: half an hour for 10 GB on a fast computer. Backups made before can still be restored.
+
+## 0.195.0
+
+### Minor Changes
+
+- 54abd10: FTW now looks for silent damage on the disk it runs from. A worn SD card can lose data without any error until a command or a restart fails. Every night, and once soon after a start, FTW checks its databases, its own program files and, on Debian and Raspberry Pi OS, the system's files against their packages' checksums, and reads the kernel's disk errors. Damage shows on the dashboard, in `ftw status` and in `/api/health`. If you have notifications on, it also reaches you through ntfy or web push; the `disk_damaged` rule turns that off. FTW repairs nothing by itself: copy a full backup to another disk and replace the card.
+- 75d18da: FTW now makes full backups by itself. Give it a directory on another disk, such as a USB disk or a network share, under Settings → System → Backup: it makes a checked backup there at once, then one every seventh night, and keeps the four newest of its own. If `state.backup_dir` already points at another disk, this starts with the update; `state.backup_every_days: 0` turns it off. With the disk out FTW writes nothing to its own card and tells you, in `ftw status`, on the Backup card and, with notifications on, through the new `backup_overdue` rule. The same card makes a backup on demand and downloads it to your computer.
+
+## 0.194.0
+
+### Minor Changes
+
+- 3da6504: An external system can keep the batteries inside a state-of-charge band for a time, or ask them to be inside it at one moment.
+  
+  `POST /api/battery/soc-bands` adds or replaces a band. A minimum alone is a floor, a maximum alone is a ceiling, and both is a band the planner works inside. A target is that band pinched shut. `POST /api/battery/goal` is the same list: a minimum-only point. Overlapping bands that cross are refused. While the site is off the grid the band is released, minimum and maximum. FTW does not write the inverter's minimum-charge registers.
+
+### Patch Changes
+
+- 30b2f32: A driver that runs from your own file can go back to FTW's version. In Settings → Devices, open **Versions** and press **Use FTW's v… instead**. FTW saves your file, and **Use this** runs it again.
+
+## 0.193.0
+
+### Minor Changes
+
+- c8f1ca3: The house reserve can now be under 5 %, down to 0, so FTW uses the whole
+  battery. Set it in Settings → Planner. Until you do, nothing changes: FTW plans
+  to 10 % and never discharges under 5 %. A minimum level the inverter reports
+  still holds, and a Ferroamp battery stops at 15 % until you set its own Min SoC
+  under Settings → Batteries. A config file that already says
+  `planner.soc_min: 0` used to mean 10 % and now means 0.
+
+### Patch Changes
+
+- d3acc1b: An assistant can now change a driver that came from the signed driver channel,
+  such as the Home Assistant charger. FTW gave it the signed build and then
+  refused every draft made from it. It now gives the plain source inside the
+  build, which the assistant can edit, test and try on the device.
+- 2bc2e39: A car that Home Assistant or TeslaMate sends over MQTT can now be set up in
+  the browser. Settings > Devices and the setup guide ask for the VIN, and for
+  the topic Home Assistant publishes to or the car's number in TeslaMate.
+  Without a VIN the driver reported nothing. The connection test now waits 40 s
+  for a car from Home Assistant, whose example automation sends every 30 s.
+- b5c2511: When FTW runs on a Mac, its connection to FTW Cloud over QUIC no longer hangs
+  when another program already uses the port it was given. Nothing changes on
+  Linux.
+- 17bfdef: The driver editor opens in Home Assistant again. "Edit and try" answered
+  "could not load …/ace.js", because the Home Assistant address was added twice
+  to the editor's files.
+- 6c5c370: Saving settings no longer stops a car that charges on three phases. The save
+  lost which phases the charger's last order used, so FTW counted the whole
+  order on one phase, saw no room under the main fuse and paused the car for
+  about 40 seconds.
+- 2a2891b: A car with a departure goal now charges from solar the inverter would otherwise cut, instead of from the grid earlier in the day. Where the solar peak is larger than the battery can take plus the export limit, Core's reserve plan lets the car charge through whole slots of that peak. When those slots do not add up to the goal exactly, the car takes one more slot of solar that would be cut and ends a little above its goal, never above its charge limit, instead of buying the rest from the grid.
+- cc8ea66: A car with a departure goal no longer loses its cheaper charging slots when the battery discharges into export ahead of a solar peak in arbitrage mode. Core's reserve plan gave the car's last bit of energy to such a slot, where the plan's own checks forbid a car charging while the battery drives export, and then kept the first plan, charging the car at the price of the earliest hours. It now gives that energy to the next cheapest slot.
+- 7e018cb: The setup guide's last step links the FTW app for Android on Google Play beside the iPhone app.
+- a4b014b: A start/stop charger on the recommended power step is no longer shown as
+  limited while it charges at its full current. The step has room for 240 V, and
+  FTW read it at 230 V as 16.7 A from a 16 A charger. FTW still warns when the
+  charger offers less than its full current.
+  
+  A device test of a driver an assistant wrote no longer fails now and then with
+  "ended without a complete result". The test could run out of address space
+  before it used the memory it is allowed.
+
+## 0.192.0
+
+### Minor Changes
+
+- d332b83: An AI assistant you let control the box can now steer the batteries, the solar
+  and the power limits, not only the charger. For at most 30 minutes, and within
+  the power you allowed, it can charge, discharge or pause the battery, limit
+  the solar, and let the battery help the car. What lasts longer waits for your
+  yes: the hourly import limit, the peak limit and the grid target, a heat
+  pump's own settings, and a battery test. Your own hold always goes first, and
+  removing the assistant ends what it started at once. An assistant you already
+  let in gets none of this until you add it.
+  
+  The peak limit now survives a restart, also when Home Assistant set it, and a
+  manual battery hold no longer resets your grid target. With peak shaving the
+  battery now goes back to rest when a hold ends, instead of staying at the
+  hold's power.
+- 06617f1: With two or more cars on one charger, FTW now names the car that is read at
+  home with its cable in after the plug-in, instead of asking which car it is.
+  This needs a car source that says where the car is, such as the Tesla
+  Bluetooth driver from version 0.4.0. At such a plug-in FTW asks each car that
+  could be on the charger for a reading at once; it does not wake a sleeping
+  car. FTW still asks when two cars both say their cable is in, when another
+  charger has a cable in, or when no car has been read since the plug-in. A
+  car you pick yourself is kept.
+
+## 0.191.0
+
+### Minor Changes
+
+- 4a2fcac: A charger that only starts and stops, such as a Zappi, can now start when 6 A
+  per phase fits instead of its full current. Turn on "The charger balances its
+  own load" under Settings > Devices. Do that only if the charger has its own
+  current clamp on the main supply and a grid limit at least 1 A below FTW's
+  main fuse. The charger then sets its own current, FTW no longer warns when the
+  power varies, and FTW still stops it if the main fuse is over its limit. While
+  a peak import limit is set, the full current must fit first, as before. The
+  home battery does not raise its output for such a car before the charger has
+  reported its new power. Self (manual) now says that the home battery also
+  covers the car.
+
+## 0.190.0
+
+### Minor Changes
+
+- 64671dc: An AI assistant you gave the setup right can now change every setting you
+  can change on the box's page: your cars and how fast each one charges, which
+  car is on a charger, alerts, driver versions, learned forecasts and FTW
+  updates. Each change waits for your yes in the chat. Who has access to the
+  box stays yours alone, and control of energy keeps its own right and limits.
+- 38c0af2: Say how fast each car charges. Settings → Cars on the box's page has a "Charges at most" choice for every car: 3.7, 7.4, 11 or 22 kW, with the phases the car uses. The plan then holds to the car when the charger gives more, so a car that takes 11 kW on a 22 kW charger starts in time. A car on one or two phases is planned right from its first slot, before the site meter has seen it draw. A car nobody has set is planned at the charger's power, as before.
+
+### Patch Changes
+
+- be2e224: 27 of the bundled drivers move to their newest versions.
+  
+  - Most inverters, meters and chargers are read again by themselves when they were asleep or silent as FTW started. Before, some stayed without a serial number or a reading until a restart. This covers CTEK, Deye, Ferroamp, Fronius, GoodWe, Growatt, Huawei, Kostal, SMA, Sofar, SolarEdge, Solis, Sungrow and Victron.
+  - A register that does not answer gives no reading instead of 0 W on Huawei, MyUplink, Pixii, SolarEdge PV, Solis string and Sungrow.
+  - Easee: a switch between one and three phases waits until the charger has stopped, so the new phase count takes effect. An Easee that FTW steers pauses when FTW starts and charges again at FTW's first order. One that FTW only reads is left alone.
+  - HeishaMon can be set to read-only with `control: false`.
+  - Tesla over Bluetooth now says whether the cable is in, so FTW can tell which car is on a charger.
+  - Deye SvK (`deye-svk`) starts again. Before, it stopped at the serial number.
+- b1c1ea5: The plan splits a car's charging only when the split saves more than a start
+  costs. A start now costs energy at the home's own electricity price: 0.05 kWh
+  on a mild night and 0.5 kWh at -10 °C, when the car heats its battery. It was
+  a fixed 5 öre, in every currency and weather. FTW's own planner follows the
+  same rule as Energyplan.
+- 11cd1f5: Core tells a charger's driver at start whether a loadpoint uses it, as
+  `config._loadpoint`. The driver can then stop a charger FTW steers when FTW
+  starts after a crash, before the first order, and leave a charger FTW only
+  reads alone.
+
+## 0.189.1
+
+### Patch Changes
+
+- 2bffb55: FTW now suggests 11,040 W when you add a 16 A start/stop charger on a 230 V three-phase site with a 16 A limit. It explains why other loads can keep the charger waiting. Assistants with permission to read the configuration can check the same suggestion before you add the charger.
+  
+  Use Check charging in Settings > Chargers to compare a manual request, FTW’s command and the latest measurement. You can review and copy a short summary. Assistants with live and health access can explain common stops without reading logs or private settings.
+
+## 0.189.0
+
+### Minor Changes
+
+- f829992: An owner's AI assistant can now give the owner a link that connects the FTW
+  iPhone app to the box as an owner's phone, also away from home.
+  
+  The assistant needs the setup right. The box makes the link only while it
+  has no phone at all; after that, add the next phone in the FTW app on a phone
+  already connected, or on the box's page under Settings → FTW app. The link
+  works once and for five minutes, and a new QR code on the box's page
+  replaces it. The box must be linked to FTW Cloud. Settings → FTW
+  app now says "Added by your assistant" beside a phone that came this way.
+- 5ae12ed: `GET /api/backup_reserve` shows what the backup reserve costs: `cost_ore`
+  over the plan's horizon and `cost_per_day_ore`, the grid cost of holding it
+  back net of the energy it keeps stored. Core prices it in the background
+  after each plan with a reserve; with several batteries it stays unknown.
+- d2f23f8: A backup reserve keeps energy in the battery for a power cut: a share of
+  its capacity, or what the house draws over the next hours by the cautious
+  forecast. Set it with `POST /api/backup_reserve` (`{"kind":"percent","value":30}`,
+  `{"kind":"hours","value":4}` or `{"kind":"off"}`); it is stored and holds
+  across restarts. The planner never plans discharge under it, and dispatch
+  stops discharge at it in every mode, the hourly import limit included. Only
+  fuse protection may use the energy under it, since a tripped main fuse is an
+  outage too. A battery under its reserve refills at the cheapest price, at
+  the latest 12 hours after it fell short, in a mode that may charge from the
+  grid; in self-consumption the reserve is a floor that solar refills.
+  `GET /api/backup_reserve` shows what the plan does for it. The settings
+  screen follows.
+- 7a12034: A battery goal asks for at least a charge level by a time, for example a full
+  battery before a planned power cut. Set it with `POST /api/battery/goal`
+  (`{"soc_pct":80,"by_ms":...}`), up to 7 days ahead; a new goal replaces the
+  old, `DELETE` clears it, and it ends when it is due. It holds across
+  restarts until then. The planner charges for it at the cheapest time it can
+  and shows the shortfall when the battery cannot get there in time. A goal
+  above the battery's top charge level is planned at the top, and
+  `GET /api/battery/goal` says so. In self-consumption it is met from solar
+  only.
+- 8e9d7a9: FTW follows the minimum charge level the inverter itself holds. When a driver
+  reports `min_soc_on_grid_fract` and `min_soc_off_grid_fract` on the battery,
+  the on-grid value replaces the configured minimum for dispatch and for the
+  planner and for the battery-boost reserve check; the configured `soc_min` is
+  only a fallback for inverters that do not report it. The app shows each level
+  and where it came from (inverter, config or unknown, also in Settings →
+  Batteries), notes when the config differs, and, while the house is off the
+  grid, shows how much backup energy is left above the off-grid minimum and how
+  long it lasts at the current load. Off the grid FTW still only observes.
+  `batteries.<name>.soc_min_off_grid` is the config fallback for the off-grid
+  level. With no value from either source, the level reads unknown and the
+  planner keeps its existing behaviour.
+- 5e377e0: The planner now plans each battery within what it has shown it can do. When
+  the battery model has learned that the inverter holds grid import while the
+  battery charges, or that the battery stops at a DC current or power, each
+  slot of the plan stays inside that limit, at the battery's temperature now.
+  At night the plan then charges over more hours at what the battery can
+  take, instead of expecting its full power and falling short every quarter.
+  Bundles Energyplan 0.9.0, which takes these per-slot limits; Core's own
+  planner holds them too. A battery with nothing learned plans as before.
+- a7df3ef: An authorized app can set a battery charge goal or a backup reserve. An
+  assistant with the corresponding grant may ask the owner to approve the
+  change. An expired goal is refused even when approval arrives late.
+
+### Patch Changes
+
+- 64afffe: The box's approval page says in plain words what an assistant asks of the battery, and shows the deadline as a date and time.
+- 501c9a2: Plan battery goals against the requested minute. A steady grid and battery together no longer teach a permanent pack limit.
+- 4ab79ff: A charger set to three phases with a maximum below 6 A on each phase now charges. Three phases cannot run below 6 A each, 4.1 kW at 230 V. With a maximum of 3.8 kW, every planned slot went out as 0 W while the reason still said "plan", so the car did not charge and nothing said why. FTW now plans and orders the lowest three-phase level, 6 A on each phase, for planned charging, the deadline reserve, spare solar and Charge now. Where the phase mode allows one phase and the level fits, the order runs on one phase as before. Saving such a charger, and starting FTW with one, shows a warning with the fix. A Charge now request below 6 A on each phase of a charger set to three phases gets no order, and the status now says "Below 6 A a phase" instead of naming a charger limit or the main fuse. On a charger that can switch phases, such a request now runs on one phase.
+- d971593: A battery goal due in the current price slot no longer moves the car's departure in the plan, so the car charges before it leaves.
+- 72100b4: The dashboard no longer prints a minus sign on grid and battery power. Charts label their axes with sizes and name what sits on each side of zero: above it what adds to the grid meter's reading (import, charge, load, the car), below it what takes away (export, discharge, solar). Grid and battery values say their direction in a word, such as "500 W export" or "1.4 kW discharge", in tooltips, the live strip, targets, driver cards, the charger card's plan table, the per-phase watts under the fuse bars and the plan's safety note. A battery that misses its target reads "short" or "over" along the target's direction. The Overview flow shows each device's size with "charging" or "discharging" under it, and a battery FTW only observes says so under its title. Home use keeps its sign for now.
+- 6042ae2: A battery at its backup reserve stops discharging at once, also when it was covering the house, and with two batteries the other one takes over its share instead of the house buying it.
+- da9a7f4: The savings card on Overview now says why a figure covers only part of the
+  time. Since 0.175.0 a saving counts only time with known Home use, so a day
+  when a charger reported no power was partial with no mark at all. A figure
+  now gets its `*` when less than 95 % of its time was compared, and the note
+  says "Home use unknown at times", "Prices missing at times" or both. Hover
+  shows the share, for example "The box knew Home use for 67% of the time."
+  The bill beside the saving is the bill over that same time.
+- 2e6544c: Settings now offers a single charging step for myenergi Zappi and Home Assistant MQTT chargers set to start and stop only. Review the step under Settings > Chargers. FTW keeps your current limits until you confirm. Charge now explains when the step cannot start and hides the current slider on these chargers.
+
 ## 0.188.1
 
 ### Patch Changes

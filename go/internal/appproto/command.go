@@ -52,6 +52,15 @@ func defaultOps() map[string]opSpec {
 		// same routes give.
 		OpLoadpointHold:  {scope: ScopeDispatchWrite, dispatchWrite: true},
 		OpLoadpointBoost: {scope: ScopeDispatchWrite, dispatchWrite: true},
+		// So do a battery or solar hold and the battery's self-test.
+		OpBatteryHold:          {scope: ScopeDispatchWrite, dispatchWrite: true},
+		OpPVHold:               {scope: ScopeDispatchWrite, dispatchWrite: true},
+		OpBatterySelfTestStart: {scope: ScopeDispatchWrite, dispatchWrite: true},
+		// The limits are state the box holds, and a sick meter is no reason
+		// to keep a limit too high. A driver's control is bounded by the
+		// driver's own declaration, ends by itself and reads no site meter.
+		OpSiteLimitsSet: {scope: ScopeDispatchWrite, dispatchWrite: false},
+		OpDriverControl: {scope: ScopeDispatchWrite, dispatchWrite: false},
 		// The two loadpoint settings carry the same scope — their HTTP
 		// routes are priced Actuate, and a viewer must not change what the
 		// car may draw — but not the dispatch gate, for the mode's reason:
@@ -65,12 +74,15 @@ func defaultOps() map[string]opSpec {
 		// charger are a phone's to set, as the charger settings above are,
 		// and for the same reason none waits for the dispatch gate. The list
 		// of cars is the owner's alone: ftw.cars.write is in no other role.
-		OpCarGoalSet:    {scope: ScopeDispatchWrite, dispatchWrite: false},
-		OpCarSoCSet:     {scope: ScopeDispatchWrite, dispatchWrite: false},
-		OpSessionCarSet: {scope: ScopeDispatchWrite, dispatchWrite: false},
-		OpCarAdd:        {scope: ScopeCarsWrite, dispatchWrite: false},
-		OpCarUpdate:     {scope: ScopeCarsWrite, dispatchWrite: false},
-		OpCarRemove:     {scope: ScopeCarsWrite, dispatchWrite: false},
+		OpBatteryGoalSet:    {scope: ScopeDispatchWrite},
+		OpBatteryReserveSet: {scope: ScopeDispatchWrite},
+		OpBatterySocBandSet: {scope: ScopeDispatchWrite},
+		OpCarGoalSet:        {scope: ScopeDispatchWrite, dispatchWrite: false},
+		OpCarSoCSet:         {scope: ScopeDispatchWrite, dispatchWrite: false},
+		OpSessionCarSet:     {scope: ScopeDispatchWrite, dispatchWrite: false},
+		OpCarAdd:            {scope: ScopeCarsWrite, dispatchWrite: false},
+		OpCarUpdate:         {scope: ScopeCarsWrite, dispatchWrite: false},
+		OpCarRemove:         {scope: ScopeCarsWrite, dispatchWrite: false},
 	}
 }
 

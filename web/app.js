@@ -2399,8 +2399,9 @@
         var health = results[3];
         lastStatusPayload = data;
         // Surface DB corruption-recovery events (boot-time, immutable per
-        // process) as a top banner. Tolerant: health may be null.
-        try { updateStorageBanner(health && health.storage); }
+        // process) and damage the nightly disk check found as a top banner.
+        // Tolerant: health may be null.
+        try { updateStorageBanner(health && health.storage, health && health.disk); }
         catch (eSb) { /* silent */ }
         if (lp && Array.isArray(lp.loadpoints)) {
           loadpointsFetchedAt = Date.now();
@@ -2474,11 +2475,6 @@
     }
   }
 
-  // ---- Storage-health banner (DB corruption auto-recovered) ----
-  // storage = { state, cache, history, last_event_ms, detail } from /api/health.
-  // Heal events are set once at boot and never change, so a session-scoped
-  // dismissal (keyed on the event) hides it without losing a fresh alert
-  // after a later restart.
   // The battery's minimum charge levels with where each came from, and the
   // backup time. All text comes from battery-floors.js; nothing numeric lives
   // here. Hidden when Core's status carries no floors.
@@ -2519,16 +2515,23 @@
     }
   }
 
-  function updateStorageBanner(storage) {
+  // ---- Storage-health banner ----
+  // From /api/health: storage = { state, cache, history, last_event_ms,
+  // detail } is a database repaired at boot, disk = { status, summary } the
+  // nightly disk check. Damage that is there now goes before a repair that is
+  // done. A session-scoped dismissal is keyed on what the banner says, so a
+  // fresh alert shows again.
+  function updateStorageBanner(storage, disk) {
     var existing = document.getElementById("storage-banner");
-    var bad = !!storage && (
+    var damaged = !!disk && disk.status === "damaged";
+    var bad = damaged || !!storage && (
       (storage.state && storage.state !== "ok") ||
       (storage.cache && storage.cache !== "ok") ||
       (storage.history && storage.history !== "ok")
     );
     if (!bad) { if (existing) existing.remove(); return; }
 
-    var key = String(storage.last_event_ms || storage.detail || "1");
+    var key = damaged ? "disk:" + disk.summary : String(storage.last_event_ms || storage.detail || "1");
     try {
       if (sessionStorage.getItem("ftw-storage-banner-dismissed") === key) {
         if (existing) existing.remove();
@@ -2536,17 +2539,18 @@
       }
     } catch (e) { /* sessionStorage unavailable — show anyway */ }
 
-    var detail = storage.detail || "Database recovered from a problem.";
+    var detail = damaged ? disk.summary : storage.detail || "Database recovered from a problem.";
     if (existing) {
       var t = existing.querySelector(".storage-banner-text");
       if (t) t.textContent = detail;
+      existing.classList.toggle("is-damaged", damaged);
       existing.setAttribute("data-key", key);
       return;
     }
 
     var banner = document.createElement("div");
     banner.id = "storage-banner";
-    banner.className = "storage-banner";
+    banner.className = damaged ? "storage-banner is-damaged" : "storage-banner";
     banner.setAttribute("data-key", key);
 
     var tag = document.createElement("span");
@@ -3038,6 +3042,8 @@
     var since = m.since_ms > 0 ? evFmtElapsed(Date.now() - m.since_ms) : "";
     var sinceP = since ? " (" + since + ")" : "";
     var reason = m.charger_reason ? " Charger reports: " + m.charger_reason + "." : "";
+    // A start/stop charger that sets its own current (own_load_balancing).
+    var ownBalancing = !!(lp.fixed_charge && lp.fixed_charge.own_load_balancing);
     // The driver reports that the charger's own load balancing lets the car
     // take too little to start; Core waits up to 15 minutes for it.
     var balancerA = typeof m.load_balancer_a === "number" && isFinite(m.load_balancer_a) ? Math.round(m.load_balancer_a) + " A" : "";
@@ -3056,7 +3062,8 @@
         return "Charger status is out of date. FTW cannot confirm whether the car is charging.";
       case "charging":
         return ((lp.current_power_w || 0) >= 100
-          ? "Charging at " + formatW(lp.current_power_w) + " — " + reqA + " requested."
+          ? "Charging at " + formatW(lp.current_power_w) + " — " + (ownBalancing
+            ? "the charger sets its own current, up to " + reqA + "." : reqA + " requested.")
           : "The charger reports charging. Waiting for a power reading.") + end;
       case "sent":
         return "FTW received " + reqA + ". Waiting for the charger to confirm the new limit." + sinceP + ((lp.current_power_w || 0) >= 100 ? " Still charging at " + formatW(lp.current_power_w) + "." : "") + end;
@@ -3064,6 +3071,9 @@
         if (balancerA) {
           return "The charger holds " + cmdA + ", but its load balancing allows " + balancerA + ", too little for the car to start" + sinceP +
             ". It raises the current slowly once the home uses less, which can take up to 15 minutes." + end;
+        }
+        if (ownBalancing) {
+          return "The charger may run, up to " + cmdA + ". It starts by itself when the home leaves it enough current" + sinceP + "." + reason + end;
         }
         return "Charger reports a " + cmdA + " limit. Waiting for the car to start drawing…" + sinceP + reason + end;
       case "not_drawing":
@@ -3079,6 +3089,17 @@
           ((lp.current_power_w || 0) >= 100 ? " Still charging at " + formatW(lp.current_power_w) + "." : "") +
           (reason || " Check the car's own charge limit or schedule, then the charger's app.");
       case "limited":
+        if (lp.fixed_charge && (m.limit_reason === "charger_limit" || m.limit_reason === "below_phase_minimum")) {
+          return lp.fixed_charge.problem || lp.fixed_charge.setup_problem || "Start and stop only. This charger needs at least " +
+            lp.fixed_charge.required_w + " W. Check its step in Settings > Chargers.";
+        }
+        if (lp.fixed_charge && (m.limit_reason === "fuse_limit" || m.limit_reason === "import_limit")) {
+          if (ownBalancing && lp.fixed_charge.start_w > 0 && m.limit_reason === "fuse_limit") {
+            return "Waiting for room under the site power limit for the charger’s lowest current, " + lp.fixed_charge.start_w + " W.";
+          }
+          var limit = m.limit_reason === "import_limit" ? "import limit" : "site power limit";
+          return "Waiting for room under the " + limit + " for the full " + m.requested_w + " W step.";
+        }
         if (m.limit_reason === "charger_limit") return "The charger limits this request to " + cmdA + " (" + reqA + " requested).";
         if (m.limit_reason === "below_phase_minimum") return "Not charging: " + reqA + " is below 6 A on each phase, and no charger runs lower. Ask for 6 A or more.";
         if (m.limit_reason === "fuse_cooldown") {
@@ -3433,13 +3454,17 @@
       if (matched) {
         // Rebuild only for a changed charger or a removed goal.
         var supportsVehicleLimit = lps.vehicle_limit_goal_supported === true;
+        var fixedKey = matched.fixed_charge && JSON.stringify([matched.fixed_charge, matched.phases,
+          matched.min_charge_w, matched.max_charge_w, matched.allowed_steps_w]);
         var lpChanged = evControlsEl == null || evControlsLpId !== matched.id ||
+          evControlsEl.fixedKey !== fixedKey ||
           evControlsEl.vehicleLimitSupported !== supportsVehicleLimit;
         if (lpChanged || schedNeedsRebuild || manualNeedsRebuild) {
           if (evControlsEl && evControlsEl.parentNode === evModalBody) {
             evModalBody.removeChild(evControlsEl);
           }
           evControlsEl = buildEvControls(matched, siteHasPV(status), supportsVehicleLimit);
+          evControlsEl.fixedKey = fixedKey;
           evControlsLpId = matched.id;
           schedNeedsRebuild = false;
           manualNeedsRebuild = false;
@@ -3680,6 +3705,17 @@
     legacy.appendChild(legacyOff);
     box.appendChild(legacy);
 
+    // Self (manual) follows the raw grid meter, so the battery covers the car
+    // as any other load, with no boost and no reserve.
+    var selfNote = document.createElement("small");
+    selfNote.style.display = "none";
+    selfNote.style.marginTop = "0.6rem";
+    selfNote.style.padding = "0.4rem 0.5rem";
+    selfNote.style.borderLeft = "3px solid var(--accent, #888)";
+    selfNote.style.background = "color-mix(in srgb, var(--accent, #888) 8%, transparent)";
+    selfNote.textContent = "Self (manual) is on: the home battery also covers the car. Choose Passive or Active arbitrage to keep the battery for the house.";
+    box.appendChild(selfNote);
+
     startBtn.addEventListener("click", function () {
       var r = parseInt(reserve.value, 10);
       if (!isFinite(r) || r < 5 || r > 100) { msg.textContent = "Reserve must be 5–100 %."; return; }
@@ -3740,6 +3776,9 @@
       var coverOn = !!(statusNow && statusNow.battery_covers_ev);
       legacy.style.display = coverOn ? "flex" : "none";
       if (!coverOn) legacyOff.disabled = false;
+      // A solar-only car is kept off the battery in every mode.
+      var solarOnly = !!(lpNow && lpNow.surplus_only && !lpNow.manual_active);
+      selfNote.style.display = statusNow && statusNow.mode === "self_consumption" && !coverOn && !solarOnly ? "block" : "none";
     }
 
     update(lp, status);
@@ -3773,6 +3812,13 @@
     return topW || maxW;
   }
 
+  // evChargeNowEndsAt is when a Charge now with a time hands the car back to
+  // the plan, or 0 when it runs until the owner stops it. The apps set a time.
+  function evChargeNowEndsAt(lp) {
+    var ends = lp && lp.manual_active && lp.manual ? Number(lp.manual.expires_at_ms) : 0;
+    return ends > Date.now() ? ends : 0;
+  }
+
   function buildManualChargeSection(lp) {
     var phases = (lp && lp.phases) || 3;
     var voltage = (lp && lp.voltage_v) || 230;
@@ -3782,6 +3828,15 @@
 
     var minA = Math.max(1, Math.round(wToA((lp && lp.min_charge_w) || 0)) || 6);
     var topW = evChargeNowTopW(lp);
+    var fixed = lp.fixed_charge;
+    var problem = fixed && fixed.problem;
+    if (fixed && !problem && fixed.site_max_w && topW > fixed.site_max_w) {
+      problem = fixed.setup_problem || "The saved step exceeds the site's " + fixed.site_max_w +
+        " W limit. Review the " + fixed.step_w + " W step in Settings > Chargers.";
+    } else if (fixed && !problem && (phases !== fixed.phases || topW < fixed.required_w)) {
+      problem = fixed.setup_problem || "Start and stop only. This charger needs at least " + fixed.required_w +
+        " W on " + fixed.phases + (fixed.phases === 1 ? " phase." : " phases.") + " Review the step in Settings > Chargers.";
+    }
     // No charger runs below 6 A a phase: Core orders a top below that at
     // 6 A (srcfl/ftw#1861).
     if (topW > 0 && topW < aToW(6)) { topW = aToW(6); }
@@ -3791,9 +3846,9 @@
     // itself: a step off whole amps rounds down, and Core floors the rounded
     // watts to the step below (10,400 W at 3 × 230 V reads 15 A, and
     // 15 A = 10,350 W orders 9,700 W).
-    function orderW(a) { return a >= maxA && topW > 0 ? topW : aToW(a); }
+    function orderW(a) { return (fixed || a >= maxA) && topW > 0 ? topW : aToW(a); }
     // orderA is the current that order names: the top is the top step's.
-    function orderA(a) { return Math.round(wToA(orderW(a))); }
+    function orderA(a) { return fixed ? fixed.amps : Math.round(wToA(orderW(a))); }
 
     var active = !!(lp && lp.manual_active);
     var curA = active ? Math.round(wToA((lp && lp.manual_charge_w) || 0)) : maxA;
@@ -3855,8 +3910,8 @@
 
     row.appendChild(slider);
     row.appendChild(readout);
-    row.hidden = !active;
-    row.style.display = active ? "flex" : "none";
+    row.hidden = !!fixed || !active;
+    row.style.display = row.hidden ? "none" : "flex";
     box.appendChild(row);
 
     // Status line.
@@ -3868,7 +3923,16 @@
     status.setAttribute("role", "status");
     status.setAttribute("aria-live", "polite");
     var idleText = "Starts at up to " + orderA(maxA) + " A · " + (orderW(maxA) / 1000).toFixed(1) + " kW. Ignores the goal and solar rule until you return to the plan or unplug.";
-    status.textContent = active ? "Changes apply when you release the slider." : idleText;
+    var activeText = "Changes apply when you release the slider.";
+    if (fixed) {
+      idleText = "Start and stop only. Requests " + fixed.amps + " A per phase when " + topW + " W fits. Ignores the goal and solar rule until you return to the plan or unplug.";
+      activeText = "Start and stop only. Pause charging or return to the plan to end this request.";
+      if (fixed.own_load_balancing && fixed.start_w > 0) {
+        idleText = "Start and stop only. Starts when " + fixed.start_w + " W fits; the charger then sets its own current, up to " + fixed.amps +
+          " A per phase. Ignores the goal and solar rule until you return to the plan or unplug.";
+      }
+    }
+    status.textContent = problem || (active ? activeText : idleText);
     box.appendChild(status);
 
     // Start / Stop buttons.
@@ -3881,6 +3945,7 @@
     startBtn.type = "button";
     startBtn.textContent = "Charge now";
     startBtn.hidden = active;
+    startBtn.disabled = !!problem;
     startBtn.style.flex = "1";
     startBtn.style.padding = "0.4rem 0.6rem";
     startBtn.style.border = "none";
@@ -3922,6 +3987,10 @@
     var lastD = null;
     var busy = false;
     var holdLineUntil = 0;
+    function endsText() {
+      var ends = evChargeNowEndsAt(lastLp);
+      return ends ? "Back to the plan at " + new Date(ends).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) + ". " : "";
+    }
     function renderStatus() {
       var on = !!(lastLp && lastLp.manual_active);
       var paused = evIsPaused(lastLp);
@@ -3931,18 +4000,24 @@
         stopBtn.hidden = !on && !restore;
         stopBtn.disabled = !on && !restore;
         eyebrow.hidden = !on || paused || restore;
-        row.hidden = !on || paused || restore;
-        row.style.display = on && !paused && !restore ? "flex" : "none";
+        row.hidden = !!fixed || !on || paused || restore;
+        row.style.display = row.hidden ? "none" : "flex";
         pauseBtn.hidden = paused;
         pauseBtn.disabled = false;
         stopBtn.textContent = paused || restore ? "Resume plan" : "Return to plan";
         stopBtn.style.opacity = on || restore ? "1" : "0.5";
         startBtn.hidden = on && !paused && !restore;
         if (!on || paused || restore) { slider.value = String(maxA); renderReadout(); }
-        startBtn.disabled = false;
+        startBtn.disabled = !!problem;
       }
       if (busy || Date.now() < holdLineUntil) return;
-      status.textContent = restore ? "Choose Charge now to request charging, Resume plan to use your goal, or Pause charging to request a stop." : paused ? "The goal and solar rule wait until you resume the plan. Charge now starts immediately." : on ? "Changes apply when you release the slider." : idleText;
+      if (problem) { status.textContent = problem; return; }
+      if (fixed && on && !paused && !restore && lastLp.manual_charge_w < fixed.required_w) {
+        startBtn.hidden = false;
+        status.textContent = "The current request is below the " + fixed.required_w + " W minimum. Choose Charge now for the full step.";
+        return;
+      }
+      status.textContent = restore ? "Choose Charge now to request charging, Resume plan to use your goal, or Pause charging to request a stop." : paused ? "The goal and solar rule wait until you resume the plan. Charge now requests a start when there is room." : on ? endsText() + activeText : idleText;
     }
     function update(nextLp, d) {
       if (nextLp) lastLp = nextLp;
@@ -4009,13 +4084,15 @@
       pauseBtn.disabled = true;
       status.textContent = pause ? "Sending pause request…" : "Asking FTW for " + orderA(a) + " A…";
       // CONTROL write — strict (FIX-B): persistent manual hold (hold_s:0)
-      // with no SoC release — see the note above the slider.
+      // with no SoC release — see the note above the slider. A new current
+      // keeps the time a running Charge now has left.
+      var ends = pause || evIsPaused(lastLp) ? 0 : evChargeNowEndsAt(lastLp);
       evWrite("/api/loadpoints/" + encodeURIComponent(lp.id) + "/manual_hold", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           power_w: pause ? 0 : orderW(a),
-          hold_s: 0,
+          hold_s: ends ? Math.max(1, Math.round((ends - Date.now()) / 1000)) : 0,
           phase_mode: phases === 1 ? "1p" : "3p",
         }),
       }).then(failOn).then(function () {
@@ -4037,11 +4114,13 @@
     // Off the grid Charge now is a forced charge: ask first. Elsewhere it is
     // the ordinary manual hold.
     startBtn.addEventListener("click", function () {
+      if (problem) return;
       if (document.body && document.body.classList.contains("is-offgrid")) { forcedStart(); return; }
       requestCharge(false);
     });
     pauseBtn.addEventListener("click", function () { requestCharge(true); });
     slider.addEventListener("change", function () {
+      if (fixed) return;
       if (lastLp.manual_active) requestCharge();
     });
 

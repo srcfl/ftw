@@ -16,7 +16,7 @@ import (
 // decide which Read routes a connected assistant can reach.
 var agentAPIHints = []protocol.AgentAPIRoute{
 	{Path: "/api/status", Description: "Current measurements, control state and freshness"},
-	{Path: "/api/health", Description: "Box health"},
+	{Path: "/api/health", Description: "Box health, with damage found on its disk"},
 	{Path: "/api/system/info", Description: "Runtime and host diagnostics, including host details"},
 	{Path: "/api/storage/inventory", Description: "Storage use and retention"},
 	{Path: "/api/components", Description: "Component versions and state"},
@@ -82,12 +82,22 @@ func agentReadMark(pattern string, mark routeMark) bool {
 		(mark.tier == apiauth.TierRead || mark.tier == apiauth.TierLocal && agentLocalReads[fields[1]])
 }
 
+// agentVersionCheck is the one GET past Read an assistant may send.
+const agentVersionCheck = "GET /api/version/check"
+
 func (s *Server) agentReadAllowed(r *http.Request) bool {
 	if r.Method != http.MethodGet {
 		return false
 	}
 	_, pattern := s.mux.Handler(r)
 	mark, ok := s.marks[pattern]
+	if ok && strings.Join(strings.Fields(pattern), " ") == agentVersionCheck {
+		// The check can ask GitHub for the newest version, so a caller who may
+		// only read does not start it. An assistant with the setup right can
+		// install that version, and may ask which it is.
+		caller, _ := apiauth.FromRequest(r)
+		return caller.Role == apiauth.RoleAgent && caller.Scopes.Has(protocol.ScopeSetupWrite)
+	}
 	return ok && agentReadMark(pattern, mark)
 }
 

@@ -19,4 +19,5 @@ exec go test -race -count=1 -timeout 1800s -skip "$skip" \
   ./internal/mpc/... ./internal/cars/... ./internal/appproto/... \
   ./internal/appuplink/... ./internal/ocpp/... ./internal/ha/... \
   ./internal/config/... ./internal/backup/... ./internal/notifications/... \
+  ./internal/diskcheck/... \
   ./cmd/ftw/...

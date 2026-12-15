@@ -720,6 +720,9 @@ func main() {
 			ctrl.PeakImportCeilingW = f
 		}
 	}
+	if v, ok := st.LoadConfig("peak_limit_w"); ok {
+		restorePeakLimit(ctrl, v)
+	}
 	seedImportHour(st, ctrl, time.Now())
 
 	// ---- Driver catalog (pure text scan, no Lua VM) ----
@@ -822,6 +825,11 @@ func main() {
 		cfgMu.RLock()
 		defer cfgMu.RUnlock()
 		return siteLocation(cfg)
+	}
+	reg.HasLoadpoint = func(driver string) bool {
+		cfgMu.RLock()
+		defer cfgMu.RUnlock()
+		return cfg.HasLoadpoint(driver)
 	}
 	reg.SetTroubleshootingMode(cfg.Site.TroubleshootingMode)
 	reg.RuntimePolicyResolver = api.AssistantTrialPolicy(*userDriversDirFlag, driverRepository.RuntimePolicy)
@@ -975,6 +983,7 @@ func main() {
 	// Event bus: decouples core loops (control tick, API) from
 	// cross-cutting subscribers (notifications today, audit/webhooks later).
 	bus := events.NewBus()
+	diskChecker := newDiskChecker(st, dataDir, bus)
 
 	// ---- EV loadpoints ----
 	// Manager is created early so the config hot-reload closure can
@@ -995,7 +1004,7 @@ func main() {
 	defer closeControlWrites(modelWrites, "battery models")
 	lpMgr.SetSessionStore(evWrites)
 	if len(cfg.Loadpoints) > 0 {
-		lpMgr.Load(buildLoadpointConfigs(cfg.Loadpoints))
+		lpMgr.Load(buildLoadpointConfigs(cfg.Loadpoints, cfg.FixedChargers()))
 		slog.Info("loadpoints configured", "count", len(cfg.Loadpoints))
 	}
 	// Persist operator schedules in the existing state.config k/v.
@@ -1379,14 +1388,17 @@ func main() {
 					backup = filepath.Join(dataDir, backup)
 				}
 			}
+			cfgMu.Lock() // the backup schedule reads both from its own goroutine
 			deps.BackupDir = backup
+			deps.BackupEveryDays = newCfg.State.BackupDays()
+			cfgMu.Unlock()
 		}
 
 		// Hot-reload EV loadpoints so operators can add / remove /
 		// retune them without restarting. Manager preserves
 		// observed state across reloads (plug status, session
 		// anchor, current SoC estimate) — see loadpoint.Manager.Load.
-		lpMgr.Load(buildLoadpointConfigs(newCfg.Loadpoints))
+		lpMgr.Load(buildLoadpointConfigs(newCfg.Loadpoints, newCfg.FixedChargers()))
 		hydrateLoadpointSurplusOnly()
 		carsRT.SetVehicleDrivers(configuredVehicleDrivers(newCfg.Drivers))
 		carsRT.Reload(carProfiles(newCfg.Vehicles), loadpointSettingsChanges(oldCfg, newCfg)...)
@@ -1848,6 +1860,16 @@ func main() {
 			defer ctrlMu.Unlock()
 			return control.MeasuredHourImport(ctrl)
 		}
+		// The planner plans each battery within the limits its model has
+		// learned and trusts (srcfl/ftw#2068), at the temperature it has now.
+		mpcSvc.LearnedBatteryLimits = func(driver string, tempC *float64) []battery.Plateau {
+			modelsMu.Lock()
+			defer modelsMu.Unlock()
+			if m := models[driver]; m != nil {
+				return m.Plateaus.KnownAt(tempC)
+			}
+			return nil
+		}
 		// Cap planned export below the fuse when the operator set a site
 		// export ceiling, so the DP never schedules a discharge that would
 		// over-export and trip an inverter (the Ferroamp 0x8030 fault).
@@ -1892,7 +1914,7 @@ func main() {
 		mpcSvc.PlanningLimits = func(st loadpoint.State) (minW, maxW float64, steps []float64) {
 			return lpController.PlanningLimits(st)
 		}
-		mpcSvc.Loadpoints = func(slotLenMin int) []*mpc.LoadpointSpec {
+		mpcSvc.Loadpoints = func() []*mpc.LoadpointSpec {
 			specs := make([]*mpc.LoadpointSpec, 0)
 			for _, st := range commandableLoadpoints(lpMgr.States(), readsOnlyCharger) {
 				if !st.PluggedIn || st.ChargingDeclined {
@@ -1938,21 +1960,6 @@ func main() {
 				car := evPlanCar(st, carsRT)
 				capWh, initSoC, socSource := car.CapacityWh, car.InitialSoC, car.Source
 				vehicleChargeLimit := car.ChargeLimit // 0 = unknown
-				// Map target time → slot index using the DP's
-				// actual slot length (hour-of-prices vs. 15-min
-				// quarters vary by market). Both planners clamp a
-				// deadline past the horizon to its last slot;
-				// negative means "no deadline".
-				if slotLenMin <= 0 {
-					slotLenMin = 60
-				}
-				targetSlot := -1
-				if !effectiveTargetTime.IsZero() {
-					delta := time.Until(effectiveTargetTime)
-					if delta > 0 {
-						targetSlot = int(delta / (time.Duration(slotLenMin) * time.Minute))
-					}
-				}
 				goal := st
 				goal.TargetSoC = effectiveTarget
 				if boostActive {
@@ -1960,9 +1967,6 @@ func main() {
 				}
 				targetSoC := loadpoint.PlanningTarget(goal, vehicleChargeLimit)
 				maxSoC := targetSoC
-				if st.FinishAtVehicleLimit && !effectiveTargetTime.After(time.Now()) {
-					targetSlot = 0
-				}
 				// Guard against degenerate grids: if current SoC > maxSoC
 				// (already over target), grow the ceiling to current so
 				// the DP can at least represent it (no charging will be
@@ -1973,7 +1977,7 @@ func main() {
 				// Published prices choose among feasible times. Missing later
 				// prices never turn a saved deadline into a surplus-only goal.
 				slog.Debug("mpc: loadpoint spec", "id", st.ID, "soc", initSoC,
-					"soc_source", socSource, "target", effectiveTarget, "target_slot", targetSlot,
+					"soc_source", socSource, "target", effectiveTarget, "target_at", effectiveTargetTime,
 					"max_soc", maxSoC, "vehicle_limit", vehicleChargeLimit)
 				ctrlMu.Lock()
 				noBatteryToEV := !(ctrl.BatteryCoversEV || boostActive)
@@ -1989,7 +1993,7 @@ func main() {
 					InitialSoC:       initSoC,
 					PluggedIn:        true,
 					TargetSoC:        targetSoC,
-					TargetSlotIdx:    targetSlot,
+					TargetAt:         effectiveTargetTime,
 					MinChargeW:       minW,
 					MaxChargeW:       maxW,
 					AllowedStepsW:    steps,
@@ -2218,6 +2222,11 @@ func main() {
 			// The cap is measured for the phases this tick's commands name.
 			return control.EVFuseBudget(tel, ctrl, lpMgr.States(), lpController.FuseConfigs(), ctrl.SiteFuseAmps*ctrl.SiteFuseVoltage*float64(ctrl.SiteFusePhases))
 		})
+		lpController.SetImportLimited(func() bool {
+			ctrlMu.Lock()
+			defer ctrlMu.Unlock()
+			return ctrl.PeakImportCeilingW > 0
+		})
 		lpController.SetFusePhaseRoomA(func() (float64, bool) {
 			ctrlMu.Lock()
 			defer ctrlMu.Unlock()
@@ -2239,7 +2248,7 @@ func main() {
 		lpController.SetBatteryBoostSafety(func(id string, lease loadpoint.BatteryBoostLease) loadpoint.BatteryBoostStopReason {
 			ctrlMu.Lock()
 			mode := ctrl.Mode
-			_, batteryHeld := ctrl.GetBatteryManualHold(time.Now())
+			batteryHeld := holdBlocksBoost(ctrl, lease, time.Now())
 			siteMeter := ctrl.SiteMeterDriver
 			ctrlMu.Unlock()
 			if mode == control.ModeIdle || mode == control.ModeCharge {
@@ -2256,7 +2265,7 @@ func main() {
 			// The configured on-grid level is only the fallback: a level the
 			// inverter reports replaces it (socfloor.OnGrid), as for dispatch.
 			configFloor := make(map[string]*float64, len(cfg.Batteries))
-			plannerSoCMin := 0.0
+			var plannerSoCMin *float64
 			if cfg.Planner != nil {
 				plannerSoCMin = cfg.Planner.SoCMin
 			}
@@ -2390,6 +2399,27 @@ func main() {
 			cfgMu.RLock()
 			defer cfgMu.RUnlock()
 			return configuredVehicleRefreshDriver(cfg.Drivers, carsRT.Sources(lpID))
+		})
+
+		// At a plug-in the box cannot name, each car that could be on the
+		// charger is asked to read itself now, so a reading made after the
+		// plug-in arrives before the box asks (docs/cars.md, rule 2). The
+		// command wakes no car and spends no wake budget.
+		carsRT.SetPlugInRead(func(driver string) {
+			// Off the tick: the lookup reads the driver's file.
+			go func() {
+				cfgMu.RLock()
+				name, _ := configuredVehicleRefreshDriver(cfg.Drivers, []string{driver})
+				cfgMu.RUnlock()
+				if name == "" {
+					return
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				defer cancel()
+				if err := evSend(ctx, name, []byte(`{"action":"plug_in"}`)); err != nil {
+					slog.Debug("cars: plug-in read not taken", "vehicle_driver", name, "err", err)
+				}
+			}()
 		})
 
 		lpController.SetVehicleChargeState(func(lpID string) (loadpoint.VehicleChargeState, bool) {
@@ -2850,7 +2880,9 @@ func main() {
 		DataDir:           dataDir,
 		StatePath:         statePath,
 		BackupDir:         backupDir,
+		BackupEveryDays:   cfg.State.BackupDays(),
 		DataMaintenanceMu: dataMaintenanceMu,
+		DiskCheck:         diskChecker.Report,
 		// Rollback points an older Docker Core left beside state.db. They
 		// are listed and deleted, never taken or restored.
 		SnapshotDir:      filepath.Join(filepath.Dir(statePath), "snapshots"),
@@ -2967,11 +2999,6 @@ func main() {
 		reconcileNativeFallback(nativeRoot, Version, selfUpdater)
 	}
 
-	// Belt-and-suspenders integrity scan, off the startup hot path: a clean
-	// restart skips the blocking boot check (so a multi-GB DB starts in seconds),
-	// and this still catches at-rest corruption without making control wait. It
-	// self-arms a heal on the next boot if it finds rot.
-	st.VerifyInBackground()
 	defer func() {
 		shutdownCtx, c := context.WithTimeout(context.Background(), 5*time.Second)
 		defer c()
@@ -3135,6 +3162,12 @@ func main() {
 	// ---- Background: daily state.db recovery snapshot ----
 	go snapshotLoop(ctx, st)
 
+	// ---- Background: nightly check for silent disk damage ----
+	go diskChecker.Run(ctx)
+
+	// ---- Background: full backups on another disk ----
+	go srv.RunBackupSchedule(ctx)
+
 	// ---- Control loop ----
 	controlInterval := time.Duration(cfg.Site.ControlIntervalS) * time.Second
 	if controlInterval <= 0 {
@@ -3265,11 +3298,22 @@ func main() {
 			if gridChanged {
 				slog.Info("grid state changed", "state", gs.State, "since", time.UnixMilli(gs.SinceMs).UTC(), "reports", gs.Reports)
 			}
-			if held, changed := offGrid.Observe(gs); changed {
+			held, gridHoldChanged := offGrid.Observe(gs)
+			if gridHoldChanged {
 				if held {
 					slog.Warn("off-grid: FTW is observing and will not actuate", "grid", gs.State)
 				} else {
 					slog.Info("on-grid: FTW may actuate again", "grid", gs.State)
+				}
+			}
+			// A band's minimum and maximum are both released while actuation
+			// is held, and the next plan on either side of that edge is
+			// made without or with the band. FTW still sends nothing off
+			// the grid.
+			if mpcSvc != nil {
+				mpcSvc.SetSiteOffGrid(held)
+				if gridHoldChanged {
+					mpcSvc.RequestReplan("grid_state")
 				}
 			}
 			// A forced charge lasts its session or the outage, whichever
@@ -3494,6 +3538,7 @@ func main() {
 					if _, ok := lpController.GetManualHold(st.ID, now); ok {
 						st.ManualActive = true
 					}
+					st.BatteryBoosted = lpController.HasActiveBatteryBoost([]loadpoint.State{*st}, now)
 					if !st.PluggedIn || !st.SurplusOnly {
 						continue
 					}
@@ -3530,6 +3575,11 @@ func main() {
 				ctrl.EVCurtailHeadroomW = evCurtailHeadroomW
 				ctrl.BatteryBoostEVChargingW = boostEVW
 				ctrl.BatteryBoostReserveSoC = boostReserveSoC
+				if mpcSvc != nil {
+					ctrl.BackupReserveSoC = mpcSvc.BackupReserveFloorSoC()
+					ctrl.SocBandFloorSoC = mpcSvc.SocBandFloorSoC(tickNow)
+					ctrl.SocBandCeilingSoC = mpcSvc.SocBandCeilingSoC(tickNow)
+				}
 				ctrl.BatteryBoostActive = boostActive
 				ctrl.SetEVCommanded(lpStatesSnapshot)
 				ctrl.SetEVFuseDemands(evFuseDemands)
@@ -4015,33 +4065,31 @@ func driverCapacitiesFrom(drvList []config.Driver, loadpoints []config.Loadpoint
 	return out
 }
 
-// driverLimitsFrom gives dispatch the same per-driver power limits and charge
-// ceilings as the planner. Each battery's soc_max overrides the planner's.
-// The SoC floor is the higher of the battery's and the running planner's
-// soc_min, with the planner's 10 % default.
 // batteryBoostReserveFloor is the charge level a battery boost must not take
 // the battery below: the lease's own floor, raised to the battery's on-grid
 // minimum. That minimum is the inverter's own when its driver reports one,
 // else the config's (socfloor.OnGrid). With neither, only the lease's floor
 // applies, as before the inverter's level was read.
-func batteryBoostReserveFloor(leaseMin float64, device, batteryCfg *float64, plannerMin float64) float64 {
+func batteryBoostReserveFloor(leaseMin float64, device, batteryCfg, plannerMin *float64) float64 {
 	if on := socfloor.OnGrid(device, batteryCfg, plannerMin); on.Known() && on.Fract > leaseMin {
 		return on.Fract
 	}
 	return leaseMin
 }
 
+// driverLimitsFrom gives dispatch the same per-driver power limits and charge
+// ceilings as the planner. Each battery's soc_max overrides the planner's.
+// The SoC floor is the higher of the battery's and the running planner's
+// soc_min, with the planner's 10 % default.
+// A planner floor the owner chose holds under Core's own 5 % too.
 func driverLimitsFrom(drivers []config.Driver, batteries map[string]config.Battery, planner *config.Planner) map[string]control.PowerLimits {
 	ceiling := 1.0
 	if planner != nil && planner.SoCMax > 0 {
 		ceiling = planner.SoCMax
 	}
-	floor := 0.0
+	floor, floorChosen := 0.0, false
 	if planner != nil && planner.Enabled {
-		floor = planner.SoCMin
-		if floor <= 0 {
-			floor = 0.10
-		}
+		floor, floorChosen = planner.SoCFloor()
 	}
 	out := map[string]control.PowerLimits{}
 	for _, d := range drivers {
@@ -4052,7 +4100,7 @@ func driverLimitsFrom(drivers []config.Driver, batteries map[string]config.Batte
 				limits.SoCMax = *b.SoCMax
 				limits.SoCMaxSet = true
 			}
-			limits.SoCMin = floor
+			limits.SoCMin, limits.SoCMinSet = floor, floorChosen
 			if b := batteries[d.Name]; b.SoCMin != nil && *b.SoCMin > floor {
 				limits.SoCMin = *b.SoCMin
 			}
@@ -4152,10 +4200,16 @@ func activeBatteryBoostTotals(controller *loadpoint.Controller, states []loadpoi
 
 // buildLoadpointConfigs adapts YAML-facing config.Loadpoint entries
 // into the internal loadpoint.Config shape. Shared between initial
-// boot and config saves so the two paths cannot drift.
-func buildLoadpointConfigs(src []config.Loadpoint) []loadpoint.Config {
+// boot and config saves so the two paths cannot drift. fixed is the drivers
+// that only start and stop (config.FixedChargers).
+func buildLoadpointConfigs(src []config.Loadpoint, fixed map[string]config.FixedCharger) []loadpoint.Config {
 	out := make([]loadpoint.Config, 0, len(src))
 	for _, lp := range src {
+		var ownBalancing bool
+		var fuseStartW float64
+		if f, ok := fixed[lp.DriverName]; ok {
+			ownBalancing, fuseStartW = f.OwnBalancing, f.FuseStartW(lp)
+		}
 		out = append(out, loadpoint.Config{
 			ID:                lp.ID,
 			DriverName:        lp.DriverName,
@@ -4169,6 +4223,8 @@ func buildLoadpointConfigs(src []config.Loadpoint) []loadpoint.Config {
 			MinPhaseHoldS:     lp.MinPhaseHoldS,
 			SurplusOnly:       lp.SurplusOnly,
 			Car:               lp.Car,
+			OwnBalancing:      ownBalancing,
+			FuseStartW:        fuseStartW,
 		})
 	}
 	return out
@@ -4261,10 +4317,7 @@ func buildMPC(cfg *config.Config, st *state.Store, tel *telemetry.Store, capacit
 	if mode == "" {
 		mode = mpc.ModeSelfConsumption
 	}
-	socMin := pl.SoCMin
-	if socMin <= 0 {
-		socMin = 0.10
-	}
+	socMin, _ := pl.SoCFloor()
 	socMax := pl.SoCMax
 	if socMax <= 0 || socMax > 1 {
 		socMax = 0.95
@@ -4323,6 +4376,12 @@ func buildMPC(cfg *config.Config, st *state.Store, tel *telemetry.Store, capacit
 	}
 	svc := mpc.New(st, tel, zone, params)
 	svc.UpdateBatteryFleet(fleet, totalCap, maxChg, maxDis)
+	// The owner's backup reserve is a durable goal: it holds from the first
+	// plan after a restart.
+	if st != nil {
+		svc.SetBackupReserve(api.LoadBackupReserve(st.LoadConfig))
+		svc.SetSocBands(api.LoadSocBands(st.LoadConfig, time.Now()))
+	}
 	// Release defaults select the beta worker. An explicit engine wins;
 	// Core DP remains available as an explicit choice and as fallback.
 	if engine == config.PlannerEngineEnergyplan {
@@ -4348,10 +4407,7 @@ func applyPlannerScalars(svc *mpc.Service, pl *config.Planner) {
 	if svc == nil || pl == nil {
 		return
 	}
-	socMin := pl.SoCMin
-	if socMin <= 0 {
-		socMin = 0.10
-	}
+	socMin, _ := pl.SoCFloor()
 	socMax := pl.SoCMax
 	if socMax <= 0 || socMax > 1 {
 		socMax = 0.95
@@ -4694,6 +4750,14 @@ func haCallbacks(ctrl *control.State, ctrlMu *sync.Mutex, st *state.Store, mpcSv
 		SetPeakLimit: func(w float64) error {
 			ctrlMu.Lock()
 			defer ctrlMu.Unlock()
+			if err := ctrl.CheckPeakLimit(w); err != nil {
+				return err
+			}
+			// Save before applying, so the box never runs a limit that a
+			// restart would undo.
+			if err := st.SaveConfig("peak_limit_w", strconv.FormatFloat(w, 'f', 1, 64)); err != nil {
+				return err
+			}
 			return ctrl.SetPeakLimit(w)
 		},
 		SetEVCharging: func(w float64, active bool) error {

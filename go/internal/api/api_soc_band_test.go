@@ -1,0 +1,156 @@
+package api
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/srcfl/ftw/go/internal/config"
+	"github.com/srcfl/ftw/go/internal/control"
+	"github.com/srcfl/ftw/go/internal/mpc"
+	"github.com/srcfl/ftw/go/internal/telemetry"
+)
+
+func serveSocBands(t *testing.T, srv *Server, method, path, body string) (int, map[string]any) {
+	t.Helper()
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rr := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rr, req)
+	var got map[string]any
+	_ = json.Unmarshal(rr.Body.Bytes(), &got)
+	return rr.Code, got
+}
+
+func bandIDs(t *testing.T, body map[string]any) []string {
+	t.Helper()
+	raw, _ := body["bands"].([]any)
+	ids := make([]string, len(raw))
+	for i, item := range raw {
+		row, _ := item.(map[string]any)
+		ids[i], _ = row["id"].(string)
+	}
+	return ids
+}
+
+func TestSocBandsAddAGoalAndRefuseACross(t *testing.T) {
+	srv, svc, st := backupReserveServer(t)
+	if code, got := serveSocBands(t, srv, http.MethodGet, "/api/battery/soc-bands", ""); code != 200 || len(bandIDs(t, got)) != 0 {
+		t.Fatalf("status %d body %v", code, got)
+	}
+	until := time.Now().Add(26 * time.Hour).UnixMilli()
+	code, got := serveSocBands(t, srv, http.MethodPost, "/api/battery/soc-bands",
+		fmt.Sprintf(`{"min_soc_pct":40,"until_ms":%d}`, until))
+	if code != 200 || got["effective_floor_soc"] != 0.4 || got["effective_ceiling_soc"] != nil {
+		t.Fatalf("status %d body %v", code, got)
+	}
+	ids := bandIDs(t, got)
+	if len(ids) != 1 || ids[0] == "" {
+		t.Fatalf("ids %v", ids)
+	}
+	by := time.Now().Add(4 * time.Hour).UnixMilli()
+	if code, _ := serveBatteryGoal(t, srv, http.MethodPost, fmt.Sprintf(`{"soc":0.5,"by_ms":%d}`, by)); code != 200 {
+		t.Fatalf("goal status %d", code)
+	}
+	if g := svc.BatteryGoal(time.Now()); g == nil || g.SoC != 0.5 || len(svc.SocBands(time.Now())) != 2 {
+		t.Fatalf("goal %+v bands %+v", g, svc.SocBands(time.Now()))
+	}
+	if stored := LoadSocBands(st.LoadConfig, time.Now()); len(stored) != 2 {
+		t.Fatalf("stored %+v", stored)
+	}
+	// The 40 % floor and a 30 % ceiling over the same hours cross.
+	code, got = serveSocBands(t, srv, http.MethodPost, "/api/battery/soc-bands",
+		fmt.Sprintf(`{"id":"cap","max_soc_pct":30,"until_ms":%d}`, until))
+	if code != 409 || got["reason"] != "band_conflict" {
+		t.Fatalf("cross status %d %v", code, got)
+	}
+	if len(svc.SocBands(time.Now())) != 2 {
+		t.Fatal("a refused band was stored")
+	}
+	code, got = serveSocBands(t, srv, http.MethodPost, "/api/battery/soc-bands",
+		fmt.Sprintf(`{"id":%q,"min_soc_pct":50,"max_soc_pct":60,"until_ms":%d}`, ids[0], until))
+	if code != 200 || got["effective_floor_soc"] != 0.5 || got["effective_ceiling_soc"] != 0.6 {
+		t.Fatalf("replace status %d %v", code, got)
+	}
+	if code, _ := serveBatteryGoal(t, srv, http.MethodDelete, ""); code != 200 || svc.BatteryGoal(time.Now()) != nil {
+		t.Fatal("goal kept")
+	}
+}
+
+func TestSocBandRejectsWhatCannotBePlanned(t *testing.T) {
+	srv, svc, _ := backupReserveServer(t)
+	soon := time.Now().Add(time.Hour).UnixMilli()
+	later := time.Now().Add(2 * time.Hour).UnixMilli()
+	for _, body := range []string{
+		`{}`,
+		fmt.Sprintf(`{"min_soc":0.4,"min_soc_pct":40,"until_ms":%d}`, later),
+		fmt.Sprintf(`{"min_soc_pct":140,"until_ms":%d}`, later),
+		fmt.Sprintf(`{"min_soc":0.8,"max_soc":0.4,"until_ms":%d}`, later),
+		fmt.Sprintf(`{"min_soc":0.4,"from_ms":%d,"until_ms":%d}`, later, soon),
+		fmt.Sprintf(`{"min_soc":0.4,"from_ms":%d}`, time.Now().Add(-time.Minute).UnixMilli()),
+		fmt.Sprintf(`{"id":"goal","min_soc":0.4,"until_ms":%d}`, later),
+		`{"max_soc_pct":60}`,
+	} {
+		if code, got := serveSocBands(t, srv, http.MethodPost, "/api/battery/soc-bands", body); code != 400 {
+			t.Fatalf("%s: status %d %v", body, code, got)
+		}
+	}
+	if len(svc.SocBands(time.Now())) != 0 {
+		t.Fatal("a rejected band reached the planner")
+	}
+}
+
+func TestAStoredGoalBecomesABand(t *testing.T) {
+	now := time.Now()
+	by := now.Add(3 * time.Hour).UnixMilli()
+	stored := map[string]string{
+		StateKeyBatteryGoalSoC:  "0.8",
+		StateKeyBatteryGoalByMs: fmt.Sprint(by),
+	}
+	load := func(key string) (string, bool) { v, ok := stored[key]; return v, ok }
+	got := LoadSocBands(load, now)
+	if len(got) != 1 || got[0].ID != mpc.SocBandGoalID || got[0].MinSoC != 0.8 || got[0].FromMs != by || got[0].MaxSoC != 0 {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func TestStatusShowsTheBandAndReleasesItOffGrid(t *testing.T) {
+	srv, svc, _ := backupReserveServer(t)
+	until := time.Now().Add(4 * time.Hour).UnixMilli()
+	if code, _ := serveSocBands(t, srv, http.MethodPost, "/api/battery/soc-bands",
+		fmt.Sprintf(`{"id":"upgrade","min_soc_pct":50,"max_soc_pct":60,"until_ms":%d}`, until)); code != 200 {
+		t.Fatal(code)
+	}
+	status := func(off bool) map[string]any {
+		t.Helper()
+		box := New(&Deps{
+			Ctrl: control.NewState(0, 50, "meter"), CtrlMu: &sync.Mutex{}, Tel: telemetry.NewStore(),
+			CapMu: &sync.RWMutex{}, CfgMu: &sync.RWMutex{}, Cfg: &config.Config{},
+			MPC: svc, OffGridHeld: func() bool { return off },
+		})
+		rr := httptest.NewRecorder()
+		box.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/status", nil))
+		if rr.Code != 200 {
+			t.Fatalf("status %d %s", rr.Code, rr.Body.String())
+		}
+		var body map[string]any
+		if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		return body
+	}
+	on := status(false)["soc_bands"].(map[string]any)
+	if on["effective_floor_soc"] != 0.5 || on["effective_ceiling_soc"] != 0.6 || on["released"] == true {
+		t.Fatalf("on grid %+v", on)
+	}
+	svc.SetSiteOffGrid(true)
+	off := status(true)["soc_bands"].(map[string]any)
+	if off["released"] != true || off["effective_floor_soc"] != 0.0 || off["effective_ceiling_soc"] != nil {
+		t.Fatalf("off grid %+v", off)
+	}
+}

@@ -203,6 +203,24 @@ describe("the device list", () => {
     assert.match(list.children[1].words(), /Can look/);
   });
 
+  it("says which phone an assistant added, and nothing for the others", async () => {
+    const { el } = load({
+      devices: [
+        { id: "aaaa1111", role: "owner", via: "assistant" },
+        { id: "bbbb2222", role: "viewer", via: "page" },
+        { id: "cccc3333", role: "viewer", via: "app" },
+        { id: "dddd4444", role: "viewer" },
+      ],
+    });
+    await settle();
+
+    const rows = el("app-link-devices").children;
+    assert.match(rows[0].words(), /Added by your assistant/);
+    for (const row of rows.slice(1)) {
+      assert.doesNotMatch(row.words(), /assistant|page|app\b/i, `"${row.words()}" names how it joined`);
+    }
+  });
+
   it("removes a guest with the same button that locks a phone out", async () => {
     const { el, calls } = load({
       devices: [

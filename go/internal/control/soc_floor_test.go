@@ -492,3 +492,123 @@ func TestHardFloorStopsOwnSmallDischarge(t *testing.T) {
 		t.Fatalf("own -30 W order at 5 %%: %+v, want a 0 W order", targets)
 	}
 }
+
+// The owner's backup reserve holds as a boost lease's reserve does: the
+// hour's import limit keeps it, in every mode, and the higher of the two
+// reserves counts (#2125).
+func TestImportCeilingKeepsBackupReserve(t *testing.T) {
+	st, run := importCeilingSite(0.40)
+	st.BackupReserveSoC = 0.50
+	if out := run([]DispatchTarget{{Driver: "bat"}}); out[0].TargetW < 0 {
+		t.Fatalf("backup reserve 50 %%, SoC 40 %%, no fuse risk: ordered %.0f W", out[0].TargetW)
+	}
+	st, run = importCeilingSite(0.40)
+	st.BackupReserveSoC, st.BatteryBoostReserveSoC = 0.20, 0.50
+	if out := run([]DispatchTarget{{Driver: "bat"}}); out[0].TargetW < 0 {
+		t.Fatalf("boost reserve 50 %% over a 20 %% backup reserve: ordered %.0f W", out[0].TargetW)
+	}
+	// Above the reserve the ceiling still shaves the peak, down to it.
+	_, run = importCeilingSite(0.80)
+	if out := run([]DispatchTarget{{Driver: "bat"}}); out[0].TargetW > -2999 {
+		t.Fatalf("import ceiling at SoC 80 %%: got %.0f W, want -3000 W", out[0].TargetW)
+	}
+}
+
+// Without the reserve each of these modes covers the 3 kW house from the
+// battery at 45 %.
+func TestComputeDispatchKeepsBackupReserveInEveryMode(t *testing.T) {
+	for _, mode := range []Mode{ModeSelfConsumption, ModePlannerSelf, ModePlannerPassiveArbitrage} {
+		store, st, caps := setupPerPhaseSite(3, 230, 3000, 4.3, 4.3, 4.3, 0.45, 10000)
+		st.Mode = mode
+		st.BackupReserveSoC = 0.50
+		st.SetGridTarget(0)
+		st.MinDispatchIntervalS = 0
+		st.SlotDirective = func(time.Time) (SlotDirective, bool) { return SlotDirective{}, false }
+		st.PlanTarget = func(time.Time) (string, float64, string, bool) { return "", 0, "", false }
+		for _, tg := range ComputeDispatch(store, st, caps, 25*230*3) {
+			if tg.TargetW < 0 {
+				t.Fatalf("%s: ordered %s %.0f W at SoC 45 %%, backup reserve 50 %%", mode, tg.Driver, tg.TargetW)
+			}
+		}
+	}
+}
+
+// A tripped main fuse is an outage itself: fuse protection may discharge
+// under the backup reserve, never under the SoC floor.
+func TestFuseReliefPassesBackupReserveButKeepsSoCFloor(t *testing.T) {
+	run := func(soc float64) float64 {
+		store, st, caps := setupPerPhaseSite(3, 230, 13000, 18.8, 18.8, 18.8, soc, 10000)
+		st.BackupReserveSoC = 0.50
+		lim := st.DriverLimits["bat"]
+		lim.SoCMin = 0.10
+		st.DriverLimits["bat"] = lim
+		out := applyDispatchSafetyPipeline([]DispatchTarget{{Driver: "bat"}}, store, st, caps, 11040, dispatchSafetyOptions{})
+		return out[0].TargetW
+	}
+	if got := run(0.40); got >= 0 {
+		t.Fatalf("fuse overage at SoC 40 %%, reserve 50 %%: got %.0f W, want discharge", got)
+	}
+	if got := run(0.08); got < 0 {
+		t.Fatalf("fuse overage at SoC 8 %%, floor 10 %%: got %.0f W, want no discharge", got)
+	}
+}
+
+// Two batteries, one at its reserve and one with energy left. The one with
+// energy covers the whole house, as it does when the other is at soc_min: a
+// share handed to the battery at its reserve is bought from the grid.
+func TestBatteryAboveReserveCoversTheHouse(t *testing.T) {
+	const houseW = 4000.0
+	for _, mode := range []Mode{ModeSelfConsumption, ModePlannerSelf} {
+		for name, set := range map[string]func(*State){
+			"backup": func(st *State) { st.BackupReserveSoC = 0.50 },
+			"boost":  func(st *State) { st.BatteryBoostReserveSoC = 0.50 },
+		} {
+			st := NewState(0, 50, "ferroamp")
+			st.Mode = mode
+			st.SlewRateW = 10000
+			st.MinDispatchIntervalS = 0
+			st.SlotDirective = func(time.Time) (SlotDirective, bool) { return SlotDirective{}, false }
+			st.PlanTarget = func(time.Time) (string, float64, string, bool) { return "", 0, "", false }
+			set(st)
+			w := map[string]float64{}
+			for tick := 0; tick < 60; tick++ {
+				store := seedStore(houseW+w["low"]+w["high"], []struct {
+					name          string
+					currentW, soc float64
+				}{{"low", w["low"], 0.50}, {"high", w["high"], 0.90}})
+				for _, tg := range ComputeDispatch(store, st, caps(map[string]float64{"low": 10000, "high": 10000}), 11040) {
+					w[tg.Driver] = tg.TargetW
+				}
+			}
+			if w["low"] < 0 {
+				t.Errorf("%s, %s reserve: the battery at its reserve discharges %.0f W", mode, name, w["low"])
+			}
+			if grid := houseW + w["low"] + w["high"]; grid > 100 {
+				t.Errorf("%s, %s reserve: the house buys %.0f W with energy left in the other battery", mode, name, grid)
+			}
+		}
+	}
+}
+
+// SoC reaches the reserve while the battery already covers the house, so the
+// grid sits in the deadband. A tick with no targets would leave the driver on
+// its last -2000 W setpoint, under the reserve.
+func TestReserveStopsRunningDischarge(t *testing.T) {
+	for _, mode := range []Mode{ModeSelfConsumption, ModePlannerSelf} {
+		store := seedStore(20, []struct {
+			name          string
+			currentW, soc float64
+		}{{"bat", -2000, 0.50}})
+		st := NewState(0, 50, "ferroamp")
+		st.Mode = mode
+		st.SlewRateW = 10000
+		st.MinDispatchIntervalS = 0
+		st.BackupReserveSoC = 0.50
+		st.SlotDirective = func(time.Time) (SlotDirective, bool) { return SlotDirective{}, false }
+		st.PlanTarget = func(time.Time) (string, float64, string, bool) { return "", 0, "", false }
+		targets := ComputeDispatch(store, st, caps(map[string]float64{"bat": 15200}), 11040)
+		if len(targets) == 0 || targets[0].TargetW < 0 {
+			t.Errorf("%s at the reserve: %+v, want a 0 W order", mode, targets)
+		}
+	}
+}

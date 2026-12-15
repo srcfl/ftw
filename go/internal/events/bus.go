@@ -68,6 +68,8 @@ const (
 	KindNotificationDispatched  = "notifications.dispatched"
 	KindUpdateAvailable         = "update.available"
 	KindUpdateInstalled         = "update.installed"
+	KindDiskDamaged             = "disk.damaged"
+	KindBackupOverdue           = "backup.overdue"
 	KindChargingConnected       = "charging.connected"
 	KindChargingSessionComplete = "charging.session_complete"
 	KindChargingInterrupted     = "charging.interrupted"
@@ -123,6 +125,25 @@ type NotificationDispatched struct {
 }
 
 func (NotificationDispatched) Kind() string { return KindNotificationDispatched }
+
+// DiskDamaged is fired when the nightly disk check finds damage the check
+// before it did not have.
+type DiskDamaged struct {
+	// Summary says what is damaged and what to do, in words for the owner.
+	Summary string
+	At      time.Time
+}
+
+func (DiskDamaged) Kind() string { return KindDiskDamaged }
+
+// BackupOverdue is fired once when the backups Core makes by itself have not
+// worked for days, such as after the backup disk was taken out.
+type BackupOverdue struct {
+	Summary string
+	At      time.Time
+}
+
+func (BackupOverdue) Kind() string { return KindBackupOverdue }
 
 // UpdateAvailable is emitted by the self-update checker when a new
 // release is discovered (and not on the operator's skip list). Emitted

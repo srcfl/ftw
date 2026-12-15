@@ -35,7 +35,9 @@ import (
 // for the audit log: "box" for the box itself, or "lan:<address>".
 type AgentAdmin interface {
 	Agents() []protocol.AgentRow
-	Requests() []AgentRequest
+	// Requests are what agents wait on, as an owner reads them: with the
+	// box's own ids and the names it has for them.
+	Requests() []protocol.Request
 	ApprovalKeys() []protocol.ApprovalKeyInfo
 	// Home is this box's home id at FTW Cloud, or "" before it links.
 	Home() string
@@ -58,17 +60,6 @@ type AgentAdmin interface {
 	// Facts are what the box page checks before it asks the owner for a
 	// code, which works once.
 	Facts() AgentFacts
-}
-
-// AgentRequest is a request as the box page lists it: the owner's view,
-// with the box's own ids.
-type AgentRequest struct {
-	protocol.Request
-	// Names maps each arg that names a charger or car the box still knows
-	// to what the box calls it. The page is local and its caller an owner,
-	// so it may name them; nothing an agent or FTW Cloud reads carries
-	// this.
-	Names map[string]string `json:"names,omitempty"`
 }
 
 // AgentFacts say whether this box can take a grant now, and where the owner's
@@ -195,7 +186,7 @@ func agentError(w http.ResponseWriter, err error) {
 // agent ops, so the page names nothing by hand.
 type agentsPage struct {
 	Agents   []protocol.AgentRow        `json:"agents"`
-	Requests []AgentRequest             `json:"requests"`
+	Requests []protocol.Request         `json:"requests"`
 	Keys     []protocol.ApprovalKeyInfo `json:"keys"`
 	Box      AgentFacts                 `json:"box"`
 	Registry agentsRegistry             `json:"registry"`

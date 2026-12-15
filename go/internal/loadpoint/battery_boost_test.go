@@ -361,3 +361,55 @@ func TestHasActiveBatteryBoostBeforeTheCarDraws(t *testing.T) {
 		t.Fatal("a nil controller reports an active boost")
 	}
 }
+
+// A lease with a cap lets the battery cover that much of the car and no more.
+func TestABoostsCapBoundsWhatTheBatteryCovers(t *testing.T) {
+	ctrl, _, _ := newBatteryBoostController(t, false)
+	now := time.Date(2026, 12, 13, 8, 0, 0, 0, time.UTC)
+	lease := validBatteryBoost(now)
+	lease.MaxW = 5000
+	status, err := ctrl.EnableBatteryBoost("garage", lease, now)
+	if err != nil || status.MaxW != 5000 {
+		t.Fatalf("%+v %v", status, err)
+	}
+	for draws, want := range map[float64]float64{3000: 3000, 11_000: 5000} {
+		if got, _ := ctrl.ActiveBatteryBoostTotals([]State{{ID: "garage", PluggedIn: true, CurrentPowerW: draws}}, now); got != want {
+			t.Errorf("a car at %.0f W: the battery covers %.0f W, want %.0f", draws, got, want)
+		}
+	}
+	lease.MaxW = -1
+	if _, err := ctrl.EnableBatteryBoost("garage", lease, now); err == nil {
+		t.Error("a cap below zero")
+	}
+}
+
+// Someone else's live lease stands against an IfOwn write and cancel; one
+// that ran out does not.
+func TestABoostOfSomeoneElseStands(t *testing.T) {
+	ctrl, _, _ := newBatteryBoostController(t, false)
+	now := time.Date(2026, 12, 13, 8, 0, 0, 0, time.UTC)
+	owners := validBatteryBoost(now)
+	if _, err := ctrl.EnableBatteryBoost("garage", owners, now); err != nil {
+		t.Fatal(err)
+	}
+	agents := validBatteryBoost(now)
+	agents.SetBy = "agent:a"
+	if _, err := ctrl.EnableBatteryBoostIfOwn("garage", agents, now); !errors.Is(err, ErrBatteryBoostHeld) {
+		t.Errorf("over the owner's: %v", err)
+	}
+	if ctrl.CancelBatteryBoostIfOwn("garage", "agent:a", now) {
+		t.Error("cancelled the owner's")
+	}
+	if _, status := ctrl.BatteryBoost("garage", now); !status.Active || status.SetBy != "" {
+		t.Errorf("the owner's lease: %+v", status)
+	}
+	later := now.Add(2 * time.Hour)
+	agents = validBatteryBoost(later)
+	agents.SetBy = "agent:a"
+	if _, err := ctrl.EnableBatteryBoostIfOwn("garage", agents, later); err != nil {
+		t.Errorf("after the owner's ran out: %v", err)
+	}
+	if ctrl.CancelBatteryBoostIfOwn("garage", "agent:b", later) || !ctrl.CancelBatteryBoostIfOwn("garage", "agent:a", later) {
+		t.Error("only its own agent ends it")
+	}
+}

@@ -17,7 +17,7 @@ func (c *Config) NormalizeUnits() {
 	}
 	if c.Planner != nil {
 		p := c.Planner
-		p.SoCMin = pickFraction(p.SoCMin, p.SoCMinPct)
+		p.SoCMin = pickOptionalFraction(p.SoCMin, p.SoCMinPct)
 		p.SoCMax = pickFraction(p.SoCMax, p.SoCMaxPct)
 		p.SoCMinPct = 0
 		p.SoCMaxPct = 0
@@ -44,6 +44,23 @@ func (c *Config) NormalizeUnits() {
 
 func pickFraction(canonical, legacyPercent float64) float64 {
 	return units.DecodeJSONFraction(canonical, legacyPercent)
+}
+
+// pickOptionalFraction keeps the difference between an unset level and a
+// chosen 0. A legacy percent still wins over a 0 beside it, and a level that is
+// no number or under 0 is unset.
+func pickOptionalFraction(canonical *float64, legacyPercent float64) *float64 {
+	v := legacyPercent
+	if canonical != nil && (*canonical != 0 || legacyPercent == 0) {
+		v = *canonical
+	} else if legacyPercent == 0 {
+		return nil
+	}
+	if !(v >= 0) {
+		return nil
+	}
+	v = pickFraction(v, 0)
+	return &v
 }
 
 func (a *PVArray) normalizeRatedW() {

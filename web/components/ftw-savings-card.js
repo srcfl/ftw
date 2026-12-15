@@ -23,6 +23,8 @@ import { activeCurrency } from "./price-units.js";
 import {
   SAVINGS_LOOKBACK_DAYS,
   buildSavingsPeriods,
+  coverageNote,
+  coverageSentence,
   formatCompactMinor,
   savingsBaseline,
 } from "./savings-periods.js";
@@ -483,7 +485,7 @@ class FtwSavingsCard extends FtwElement {
             <strong class="compact-value" data-role="compact-month">—</strong>
           </div>
         </div>
-        <div class="compact-coverage-note" data-role="compact-coverage" hidden>* Partial price data</div>
+        <div class="compact-coverage-note" data-role="compact-coverage" hidden></div>
         <div class="compact-status" data-role="compact-status" aria-live="polite" hidden></div>
         <div class="headline">
           <span class="total" data-role="total">—</span>
@@ -594,7 +596,7 @@ class FtwSavingsCard extends FtwElement {
       Math.floor(((e.clientX - rect.left) / rect.width) * days.length)));
     const d = days[idx];
     const savedOre = Number(d.saved_ore) || 0;
-    const actualOre = Number(d.actual_cost_ore) || 0;
+    const actualOre = comparedBill(d);
     const baselineOre = Number(d.baseline_cost_ore ?? d.flat_cost_ore) || 0;
     tip.innerHTML =
       `<div><b>${escapeHtml(fmtDayShort(d.day))}</b> ${escapeHtml(fmtSavedSekOre(savedOre))}</div>` +
@@ -650,7 +652,7 @@ class FtwSavingsCard extends FtwElement {
       ["week", "Last 7 days", periods.week],
       ["month", "Month to date", periods.month],
     ];
-    let hasPartial = false;
+    const gaps = [];
 
     for (const [key, label, period] of specs) {
       const valueEl = this.shadowRoot.querySelector(`[data-role="compact-${key}"]`);
@@ -664,17 +666,20 @@ class FtwSavingsCard extends FtwElement {
       }
 
       const partial = !period.complete;
-      hasPartial = hasPartial || partial;
+      gaps.push(period.gap);
       valueEl.textContent = formatCompactMinor(period.savedMinor) + (partial ? "*" : "");
       const tone = Math.abs(period.savedMinor) < 50
         ? ""
         : (period.savedMinor > 0 ? " is-positive" : " is-negative");
       valueEl.className = "compact-value" + tone;
       valueEl.title = `${label}: ${fmtSavedSekOre(period.savedMinor)}` +
-        (partial ? `. Price data covers ${period.pricedDays} of ${period.totalDays} days` : "");
+        (partial ? `. ${coverageSentence(period)}` : "");
       valueEl.setAttribute("aria-label", valueEl.title);
     }
-    if (coverageEl) coverageEl.hidden = !hasPartial;
+    if (coverageEl) {
+      coverageEl.textContent = coverageNote(gaps);
+      coverageEl.hidden = !coverageEl.textContent;
+    }
   }
 
   _paint() {
@@ -759,7 +764,7 @@ class FtwSavingsCard extends FtwElement {
     sparkWrap.style.display = "";
     const savedOre = Number(totals && totals.saved_ore) || 0;
     const baselineOre  = Number(totals && (totals.baseline_cost_ore ?? totals.flat_cost_ore)) || 0;
-    const actualOre = Number(totals && totals.actual_cost_ore) || 0;
+    const actualOre = comparedBill(totals);
     const savedSek = savedOre / 100;
     // Percentage anchors on absolute baseline cost so a zero baseline
     // doesn't divide-by-zero. When the baseline is tiny, we suppress the pct
@@ -864,6 +869,15 @@ class FtwSavingsCard extends FtwElement {
     ).join("");
     labelsEl.innerHTML = labels;
   }
+}
+
+// The bill over the time the saving compares: where Home use was unknown,
+// the bill has no baseline to set against it. An older box sends only the
+// whole bill.
+function comparedBill(row) {
+  if (!row) return 0;
+  const compared = Number(row.compared_actual_cost_ore);
+  return Number.isFinite(compared) ? compared : (Number(row.actual_cost_ore) || 0);
 }
 
 function fmtDayShort(iso) {

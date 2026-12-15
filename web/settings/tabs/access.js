@@ -35,19 +35,28 @@
     "ftw.logs.read": "Read the box's logs, with names and secrets taken out",
     "ftw.config.read": "Read the settings, with names and secrets taken out",
     "ftw.diag.run": "Read full technical diagnostics, source and logs; backups stay on the box",
-    "ftw.setup.write": "Set up and change settings, try driver and FTW fixes on this box, and send tested fixes or reports to FTW. Each save, restart, trial, keep and send waits for your yes in the chat",
+    "ftw.setup.write": "Set up this box, change its settings and cars, update FTW, try driver and FTW fixes on this box, send tested fixes or reports to FTW, and give you a link that adds this box's first phone, which can control it. Each change, restart, trial, keep and send waits for your yes in the chat",
     "ftw.dispatch.hold": "Act at once, for a few minutes at a time, within these limits",
     "ftw.goals.request": "Ask for lasting changes, each waiting for your yes here",
   };
 
   var OP_WORDS = {
     "loadpoint.hold": "Charge the car now",
+    "loadpoint.boost": "Let the battery help charge the car",
+    "battery.hold": "Charge, discharge or pause the battery",
+    "pv.hold": "Limit the solar",
     "site.mode.set": "Change the operating mode",
     "planner.prefs.set": "Change how the plan works",
     "loadpoint.soc.set": "Correct the car's charge level",
     "loadpoint.surplus_only.set": "Charge the car from solar only",
     "car.goal.set": "Set how and when a car charges",
     "car.soc.set": "Set a car's charge level",
+    "battery.goal.set": "Change the battery charge goal",
+    "battery.reserve.set": "Change the backup reserve",
+    "battery.soc_band.set": "Set a charge band for a time",
+    "site.limits.set": "Change the power limits",
+    "driver.control": "Adjust a heat pump or other device",
+    "battery.selftest.start": "Test a battery for about three minutes",
   };
 
   var DAY_S = 24 * 3600;
@@ -369,6 +378,7 @@
   // gives them, as the box sent them. A charger or car goes by the name the
   // box gave it, and by its id only when the box no longer knows it. One the
   // registry does not name comes last, by its own name.
+  var NAMED_KINDS = ["loadpoint", "car", "source", "control", "control_value"];
   function requestArgs(req, registry) {
     var known = ((registry && registry.agentArgs) || {})[req.op] || [];
     var args = req.args || {};
@@ -376,9 +386,11 @@
     var out = [];
     known.forEach(function (a) {
       if (!Object.prototype.hasOwnProperty.call(args, a.name)) return;
-      var named = (a.kind === "loadpoint" || a.kind === "car") && Object.prototype.hasOwnProperty.call(names, a.name);
+      var named = NAMED_KINDS.indexOf(a.kind) >= 0 && Object.prototype.hasOwnProperty.call(names, a.name);
       var name = named ? cleanText(names[a.name], 80) : "";
-      out.push({ label: a.label || a.name, value: name || argValue(args[a.name], a) });
+      // The registry's label names the unit for the assistant; the page shows a date.
+      var label = a.name === "by_ms" ? "Deadline" : a.label || a.name;
+      out.push({ label: label, value: name || argValue(args[a.name], a) });
     });
     Object.keys(args).sort().forEach(function (name) {
       if (!known.some(function (a) { return a.name === name; })) out.push({ label: cleanText(name, 40), value: argValue(args[name], {}) });
@@ -395,9 +407,13 @@
       if(v===127) return "Every day";
       return ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"].filter(function(_,i){return !!(v & (1<<i));}).join(", ");
     }
+    if ((arg.name === "by_ms" || arg.name === "from_ms" || arg.name === "until_ms") && Number.isInteger(v) && v > 0 && v < 1e13) return dateText(v);
     if (arg.kind === "ratio") return Math.round(v * 100) + " %";
-    if (arg.unit === "W") return kw(v) + " kW";
-    if (arg.unit === "s") return Math.round(v / 60) + " min";
+    if (arg.name === "import_ceiling_w" && v === 0) return "off";
+    // Site convention: plus is power from the grid.
+    if (arg.name === "grid_target_w" && v !== 0) return argValue(Math.abs(v), { unit: "W" }) + (v < 0 ? " to the grid" : " from the grid");
+    if (arg.unit === "W") return Math.abs(v) < 1000 ? Math.round(v) + " W" : kwExact(v) + " kW";
+    if (arg.unit === "s") return v >= 7200 ? Math.round(v / 360) / 10 + " h" : Math.round(v / 60) + " min";
     // The box's convention: a time of day is minutes after midnight, in an
     // argument named _min.
     if (/_min$/.test(arg.name || "") && v >= 0 && v < 1440) {
@@ -1096,7 +1112,7 @@
     return base64Bytes([0xa4,0x61,0x76,1,0x63].concat(ascii("box"),[0x58,32],Array.from(box),[0x64],ascii("home"),[0x78,26],ascii(home),[0x66],ascii("secret"),[0x58,32],Array.from(secret)), true);
   }
 
-  function inviteWhen(ms) { return new Date(ms).toLocaleString(undefined,{day:"numeric",month:"short",year:"numeric",hour:"2-digit",minute:"2-digit",timeZoneName:"short"}); }
+  function dateText(ms) { return new Date(ms).toLocaleString(undefined,{day:"numeric",month:"short",year:"numeric",hour:"2-digit",minute:"2-digit",timeZoneName:"short"}); }
 
   var inviteTimer=null;
   function drawInvites() {
@@ -1114,7 +1130,7 @@
       if (v.state === "pending" && draft.code && boxNow()<draft.codeExpiresAtMs) {
         var code = el("input", {type:"text", readonly: "", className:"access-invite-code", "aria-label": "Invitation code", spellcheck: "false" });
         code.value = draft.code;
-        slot.appendChild(el("p", { text: "For " + cleanText(v.label || "your guest",128) + ". Use before " + inviteWhen(draft.codeExpiresAtMs) + ". Access ends " + inviteWhen(v.expiresAtMs) + "." }));
+        slot.appendChild(el("p", { text: "For " + cleanText(v.label || "your guest",128) + ". Use before " + dateText(draft.codeExpiresAtMs) + ". Access ends " + dateText(v.expiresAtMs) + "." }));
         slot.appendChild(code);
         var copyNote = el("p", { role: "status" });
         slot.appendChild(el("button", { type: "button", className:"btn-send", text: "Copy invitation code", onclick: function () {
@@ -1153,7 +1169,7 @@
       var rights=el("details",{},[el("summary",{text:"What the code allows"})]);
       rights.appendChild(el("ul",{className:"access-may"},(v.scopes || []).map(function(s){return el("li",{text:scopeWords(s)});})));
       item.appendChild(rights);
-      item.appendChild(el("p", { className: "access-quiet", text: "Code ends " + inviteWhen(v.claimUntilMs) + ". Access ends " + inviteWhen(v.expiresAtMs) + "." }));
+      item.appendChild(el("p", { className: "access-quiet", text: "Code ends " + dateText(v.claimUntilMs) + ". Access ends " + dateText(v.expiresAtMs) + "." }));
       if (v.state === "pending") {
         var cancel = el("button", { type: "button", className:"btn-ghost", text: "Cancel invitation", onclick: function(){
           cancel.disabled=true;

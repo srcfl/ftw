@@ -1,7 +1,8 @@
 # ADR 0014: A new box joins its owner's assistant through FTW Cloud
 
 - Status: accepted. Steps 1–6 shipped in v0.188.0-beta.1 and FTW Cloud
-  cbcdf2f; step 7 (a phone) is not built yet.
+  cbcdf2f. Step 7's first way, the assistant's phone link, is built and not
+  yet released; its second way, the label that opens the app, is not built.
 - Date: 2026-12-09
 - Changed: 9 December 2026, one place to type the code (decision 3,
   srcfl/ftw-cloud#99).
@@ -124,15 +125,22 @@ way for FTW Cloud to find the box from it.
      links to the App Store and Google Play. The box makes the token as it
      does for its own QR code, and only its hash enters the roster. A link
      made for an assistant works once and for five minutes, since it
-     passes through the chat and its maker's logs.
+     passes through the chat and its maker's logs. Built: the box's
+     `phone_link` setup action and FTW Cloud's `phone_link` tool
+     ([agents.md](../agents.md#technical-reads-and-setup)). The answer
+     links to the App Store only, for now. The box refuses a link once it
+     has any phone, and when it has no home at FTW Cloud.
    - **The label opens the app.** When the app is on the phone, the
      label's QR code opens it instead of the claim page, through universal
      links on `cloud.ftw.energy` and Android app links. The app claims the
      box with the code and becomes the owner's phone. Without the app, the
-     claim page offers the assistants and a link to get the app.
+     claim page offers the assistants and a link to get the app. Not built
+     yet.
 
    The box lists each phone with when and how it joined, and the owner can
-   remove it there, in the app or by asking the assistant. An assistant
+   remove it there, in the app or by asking the assistant. Built: how a
+   phone joined (`via`), and "Added by your assistant" on the box's page;
+   removal by asking the assistant is not. An assistant
    adds the box's first phone on its own. Open, for Fredrik: whether a
    later phone from the assistant waits for a yes on a paired phone or the
    house password, as step 6 asks before access widens on an owned box.

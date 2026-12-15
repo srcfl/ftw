@@ -286,6 +286,16 @@ type appModes struct {
 }
 
 func (a *appModes) SetMode(ctx context.Context, m control.Mode) error {
+	// Whether the battery may sell is stored before ApplyMode drops the hold
+	// that stands, so an agent's hold set right after reads the new word. A
+	// mode ApplyMode refuses says nothing about selling.
+	if a.prefs != nil {
+		var save func(string, string) error
+		if a.state != nil {
+			save = a.state.SaveConfig
+		}
+		a.prefs.ApplyExportFromMode(string(m), save)
+	}
 	a.ctrlMu.Lock()
 	err := a.ctrl.ApplyMode(m)
 	a.ctrlMu.Unlock()
@@ -297,13 +307,6 @@ func (a *appModes) SetMode(ctx context.Context, m control.Mode) error {
 		if err := a.state.SaveConfig("mode", string(m)); err != nil {
 			slog.Warn("could not persist the mode", "mode", m, "err", err)
 		}
-	}
-	if a.prefs != nil {
-		var save func(string, string) error
-		if a.state != nil {
-			save = a.state.SaveConfig
-		}
-		a.prefs.ApplyExportFromMode(string(m), save)
 	}
 	if mm, ok := control.PlannerMPCMode(m); ok && a.mpc != nil {
 		// mpc.SetMode replans in the background and returns at once, so a
@@ -536,7 +539,17 @@ func (a *appLoadpoints) ClearHoldIfOwn(id, setBy string, now time.Time) bool {
 }
 
 func (a *appLoadpoints) Boost(id string, lease loadpoint.BatteryBoostLease, now time.Time) error {
-	if _, err := a.ctrl.EnableBatteryBoost(id, lease, now); err != nil {
+	_, err := a.ctrl.EnableBatteryBoost(id, lease, now)
+	return a.boosted(err)
+}
+
+func (a *appLoadpoints) BoostIfOwn(id string, lease loadpoint.BatteryBoostLease, now time.Time) error {
+	_, err := a.ctrl.EnableBatteryBoostIfOwn(id, lease, now)
+	return a.boosted(err)
+}
+
+func (a *appLoadpoints) boosted(err error) error {
+	if err != nil {
 		return err
 	}
 	if a.mpc != nil {
@@ -552,6 +565,10 @@ func (a *appLoadpoints) Boost(id string, lease loadpoint.BatteryBoostLease, now 
 
 func (a *appLoadpoints) CancelBoost(id string, now time.Time) {
 	a.ctrl.CancelBatteryBoost(id, now)
+}
+
+func (a *appLoadpoints) CancelBoostIfOwn(id, setBy string, now time.Time) bool {
+	return a.ctrl.CancelBatteryBoostIfOwn(id, setBy, now)
 }
 
 func (a *appLoadpoints) ObservedBoost(id string, now time.Time) loadpoint.BatteryBoostStatus {
@@ -968,7 +985,7 @@ func startAppLink(
 	// support or the release check. They reach the box through FTW Cloud's
 	// tunnel only, and every call meets its grant here.
 	agents.access = &appuplink.AgentAccess{Enroll: enroll, Clock: agentClock, Push: agents.push,
-		Holds: endAgentHolds(loadpoints)}
+		Holds: endAgentHolds(loadpoints, gateway)}
 	agents.state = appproto.NewAgentState()
 	var journalSrc appproto.JournalSource
 	if st != nil {
@@ -996,6 +1013,8 @@ func startAppLink(
 				Info:         info,
 				Modes:        modes,
 				Plans:        plans,
+				BatteryPlans: gateway,
+				SiteControls: gateway,
 				PlannerPrefs: gateway,
 				TimeZones:    gateway,
 				History:      history,
@@ -1019,6 +1038,8 @@ func startAppLink(
 				Views:        views,
 				AgentKey:     agents.key,
 				ConfigDoc:    agents.configDoc,
+				// Add read-only help for assistants with live and health reads.
+				ChargerChecks: agents.chargerChecks,
 				// FTW Cloud is asked per session: its link is bound after
 				// this returns, and its grant moves while the box runs.
 				Caps:   cloud.caps(caps),
@@ -1160,13 +1181,20 @@ type appLinkAPI struct {
 // role the box remembers and stamps when the code is spent. The payload does
 // not change shape, so the app's scanner needs to know nothing about sharing —
 // a guest scans what an owner scans and learns what they are from hello_ok.
-func (a *appLinkAPI) MintPairingCode(role string) ([]byte, time.Time, error) {
+func (a *appLinkAPI) MintPairingCode(role, via string) ([]byte, time.Time, error) {
 	ttl := appenroll.PairingTTL
 	if role != apiauth.RoleOwner {
 		ttl = appenroll.InviteTTL
 	}
-	code, expires, err := a.enroll.MintPairingCode(role, ttl)
+	code, expires, err := a.enroll.MintPairingCodeVia(role, ttl, via)
 	return code, expires, appLinkError(err)
+}
+
+// MintPhoneLink makes the owner's link an assistant hands on. See
+// appenroll.Identity.MintPhoneLink.
+func (a *appLinkAPI) MintPhoneLink() (string, time.Time, error) {
+	url, expires, err := a.enroll.MintPhoneLink()
+	return url, expires, appLinkError(err)
 }
 
 // AddWatch adds a watch by its key under the owner phone that asked.
@@ -1175,8 +1203,8 @@ func (a *appLinkAPI) AddWatch(parentID string, key []byte) (string, error) {
 	return grant.DeviceID, appLinkError(err)
 }
 
-func (a *appLinkAPI) MintSpokenCode(role string) (string, time.Time, error) {
-	code, expires, err := a.enroll.MintSpokenCode(role)
+func (a *appLinkAPI) MintSpokenCode(role, via string) (string, time.Time, error) {
+	code, expires, err := a.enroll.MintSpokenCodeVia(role, via)
 	return code, expires, appLinkError(err)
 }
 
@@ -1202,7 +1230,7 @@ func (a *appLinkAPI) Devices() []api.AppDevice {
 	for _, d := range infos {
 		out = append(out, api.AppDevice{
 			ID: d.ID, AddedAtMs: d.AddedAtMs, LastSeenMs: d.LastSeenMs,
-			Role: d.Role, LastOwner: d.LastOwner, Parent: d.Parent,
+			Role: d.Role, LastOwner: d.LastOwner, Parent: d.Parent, Via: d.Via,
 		})
 	}
 	return out
@@ -1299,6 +1327,10 @@ func appLinkError(err error) error {
 		return api.ErrWatchNeedsOwner
 	case errors.Is(err, appenroll.ErrWatchKey):
 		return api.ErrWatchAppKey
+	case errors.Is(err, appenroll.ErrPhonePaired):
+		return api.ErrAppPhonePaired
+	case errors.Is(err, appenroll.ErrNoCloudHome):
+		return api.ErrNoCloudHome
 	default:
 		return err
 	}
@@ -1316,4 +1348,42 @@ func appEnrollForAPI(enroll *appenroll.Identity, uplink *appuplink.Uplink, st *s
 		return nil
 	}
 	return &appLinkAPI{enroll: enroll, uplink: uplink, st: st, agents: agents}
+}
+
+// HasPlanner is false while the box still starts.
+func (l *lateAPI) HasPlanner() bool {
+	srv := l.srv.Load()
+	return srv != nil && srv.HasPlanner()
+}
+
+func (l *lateAPI) ApplyBatteryGoal(g *mpc.BatteryGoal) error {
+	srv := l.srv.Load()
+	if srv == nil {
+		return errors.New("the box is still starting")
+	}
+	return srv.ApplyBatteryGoal(g)
+}
+
+func (l *lateAPI) ApplyBackupReserve(r mpc.BackupReserve) error {
+	srv := l.srv.Load()
+	if srv == nil {
+		return errors.New("the box is still starting")
+	}
+	return srv.ApplyBackupReserve(r)
+}
+
+func (l *lateAPI) ApplySocBand(b mpc.SocBand) error {
+	srv := l.srv.Load()
+	if srv == nil {
+		return errors.New("the box is still starting")
+	}
+	return srv.ApplySocBand(&b)
+}
+
+func (l *lateAPI) ClearSocBand(id string) error {
+	srv := l.srv.Load()
+	if srv == nil {
+		return errors.New("the box is still starting")
+	}
+	return srv.ClearSocBand(id)
 }

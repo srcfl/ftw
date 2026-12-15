@@ -200,6 +200,8 @@ type fakeService struct {
 	restartBeforeOK bool
 	// beforeWebSocket, when set, runs before each WebSocket upgrade.
 	beforeWebSocket func()
+	// quicAddr is where the service answers QUIC, once listenUDP ran.
+	quicAddr string
 
 	wmu   sync.Mutex
 	mu    sync.Mutex

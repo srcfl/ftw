@@ -69,7 +69,7 @@ func TestNativeEnergyplanEVRecoveryFallbackFaults(t *testing.T) {
 				svc.Tele.Update("battery", telemetry.DerBattery, 0, &measuredSoC, nil)
 				_, fixture := nativeFixture()
 				ev := *fixture.Loadpoint
-				svc.Loadpoint = func(int) *LoadpointSpec { copy := ev; return &copy }
+				svc.Loadpoint = func() *LoadpointSpec { copy := ev; return &copy }
 				var previous *Plan
 				var previousBytes []byte
 				if scenario == "infeasible_keep_previous" {

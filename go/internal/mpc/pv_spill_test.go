@@ -113,6 +113,63 @@ func TestCoreReservePlansThroughAPVPeakForACarWithAGoal(t *testing.T) {
 	}
 }
 
+// The car's goal fits in PV the site would cut. Before the fix the pricing
+// pass never moved car charging into a slot that spills, so the car charged
+// from the grid in the morning while the noon peak was cut.
+func TestCoreReserveChargesTheCarFromPVSpill(t *testing.T) {
+	slots, p := spillFixture(heddanPeakW)
+	p.Loadpoint = &LoadpointSpec{ID: "car", CapacityWh: 60000, InitialSoC: .5, SoCMax: 1, Levels: 11,
+		PluggedIn: true, TargetSoC: .8, TargetSlotIdx: 8, MinChargeW: 4140, MaxChargeW: 11040,
+		AllowedStepsW: []float64{0, 4140, 7360, 11040}, ChargeEfficiency: .9, NoBatteryToEV: true}
+	for _, mode := range []Mode{ModeSelfConsumption, ModePassiveArbitrage, ModeArbitrage} {
+		p.Mode = mode
+		plan, _, err := corePlanWithRecovery(context.Background(), slots, p)
+		if err != nil {
+			t.Fatalf("%s: %v", mode, err)
+		}
+		checkSpillPlan(t, slots, p, plan)
+		if missing := plan.LoadpointShortfallWh["car"]; missing > 0 {
+			t.Fatalf("%s: car misses its goal by %.0f Wh", mode, missing)
+		}
+		var carKWh float64
+		for i, a := range plan.Actions {
+			carKWh += a.LoadpointW * a.DurationHours() / 1000
+			if -slots[i].PVW < slots[i].LoadW {
+				continue
+			}
+			pulseGridW(a, func(share, gridW float64) {
+				if gridW > solverGridLimitToleranceW {
+					t.Fatalf("%s: slot %d imports %.0f W for %.0f%% of the slot while PV covers the house", mode, i, gridW, share*100)
+				}
+			})
+		}
+		if spill, least := planSpillKWh(plan), unavoidableSpillKWh(slots, p); spill > least-carKWh+.25 {
+			t.Fatalf("%s: plan spills %.2f kWh; the car takes %.2f kWh of the %.2f kWh the battery cannot", mode, spill, carKWh, least)
+		}
+	}
+}
+
+// Whole-slot charges rarely add up to the goal. The car takes the smallest
+// one that covers the rest from spill, never past its own ceiling.
+func TestCoreReserveTopsUpTheCarFromSpillBelowItsCeiling(t *testing.T) {
+	slots, p := spillFixture(heddanPeakW)
+	for _, ceiling := range []float64{1, .8} {
+		p.Loadpoint = &LoadpointSpec{ID: "car", CapacityWh: 60000, InitialSoC: .5, SoCMax: ceiling, Levels: 11,
+			PluggedIn: true, TargetSoC: .8, TargetSlotIdx: 8, MinChargeW: 4140, MaxChargeW: 11040,
+			AllowedStepsW: []float64{0, 4140, 7360, 11040}, ChargeEfficiency: .9, NoBatteryToEV: true}
+		plan, _, err := corePlanWithRecovery(context.Background(), slots, p)
+		if err != nil {
+			t.Fatalf("ceiling %.1f: %v", ceiling, err)
+		}
+		checkSpillPlan(t, slots, p, plan)
+		// One hour at the smallest step.
+		stepSoC := 4140 * .9 / 60000
+		if got := plan.Actions[len(plan.Actions)-1].LoadpointSoC; got < .8-1e-6 || got > min(ceiling, .8+stepSoC)+1e-6 {
+			t.Fatalf("ceiling %.1f: car ends at %.4f; want the goal 0.8 plus at most one step, and no more than its ceiling", ceiling, got)
+		}
+	}
+}
+
 // A negative export price pays the battery to fill in the morning. The plan
 // still keeps room for the peak, since that spill would go past the limit on
 // a site whose inverter does not cut it.

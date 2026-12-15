@@ -42,14 +42,14 @@ func TestSetupValidationReturnsTheNormalizedDraftBeforeConfirmation(t *testing.T
 		t.Fatal("old confirmation still valid", w.Code)
 	}
 	w, saved := setupCall(t, s, http.MethodPost, "/api/setup/commit", setupIntegrityCheck(normalized))
-	if w.Code != http.StatusOK || cfg.Planner.SoCMin != 0.15 || cfg.Planner.SoCMinPct != 0 || cfg.Planner.Engine != config.PlannerEngineEnergyplan {
+	if w.Code != http.StatusOK || cfg.Planner.SoCMin == nil || *cfg.Planner.SoCMin != 0.15 || cfg.Planner.SoCMinPct != 0 || cfg.Planner.Engine != config.PlannerEngineEnergyplan {
 		t.Fatal("saved settings differ from the checked draft", w.Code, w.Body.String())
 	}
 	if saved["commit"].(map[string]any)["sha256"] != normalized["sha256"] {
 		t.Fatal("receipt bound the wrong configuration")
 	}
 	loaded, err := config.Load(s.deps.ConfigPath)
-	if err != nil || loaded.Planner.SoCMin != cfg.Planner.SoCMin || loaded.Planner.Engine != cfg.Planner.Engine {
+	if err != nil || loaded.Planner.SoCMin == nil || *loaded.Planner.SoCMin != *cfg.Planner.SoCMin || loaded.Planner.Engine != cfg.Planner.Engine {
 		t.Fatal("normalized save did not survive reload", err)
 	}
 }

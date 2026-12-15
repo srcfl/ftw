@@ -40,7 +40,27 @@ const (
 	// OpSetMode changes the site operating mode. It goes through the same
 	// mode validation the API and Home Assistant use — a second validator
 	// here would be a second place for the two to disagree.
-	OpSetMode = "site.mode.set"
+	OpSetMode                 = "site.mode.set"
+	OpBatteryGoalSet          = "battery.goal.set"
+	OpBatteryReserveSet       = "battery.reserve.set"
+	OpBatterySocBandSet = "battery.soc_band.set"
+	// OpBatteryHold charges, discharges or pauses the batteries for at most
+	// 30 minutes, or ends that with `clear`. The hold the HTTP route
+	// installs.
+	OpBatteryHold = "battery.hold"
+	// OpPVHold keeps the solar at or under a limit for at most 30 minutes,
+	// or ends that with `clear`. It only lowers: the plan's limit and the
+	// protective ones go on under it.
+	OpPVHold = "pv.hold"
+	// OpBatterySelfTestStart steps one battery for about three minutes and
+	// learns its response, as POST /api/self_tune/start does.
+	OpBatterySelfTestStart = "battery.selftest.start"
+	// OpSiteLimitsSet sets the hourly import limit, the import limit in peak
+	// shaving and the grid power to aim for, any of the three.
+	OpSiteLimitsSet = "site.limits.set"
+	// OpDriverControl sets one control a driver declares, for a time, or
+	// hands the device back to itself with `release`.
+	OpDriverControl = "driver.control"
 	// OpPlannerPrefsSet stores the household safety factor and battery-export
 	// permission. The box maps that permission onto a planner mode; the
 	// caller does not name the mode.

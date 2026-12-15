@@ -96,15 +96,7 @@ func (s *Server) handleDriverControl(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	payload := map[string]any{"action": control.ID, "value": applied}
-	if value, ok := applied.(float64); ok {
-		// Drivers written before this endpoint read their own key names.
-		// Sending both costs one JSON field and saves every such driver a
-		// rewrite; heishamon reads cmd.offset or cmd.value.
-		payload["offset"] = value
-	}
-
-	body, err := json.Marshal(payload)
+	body, err := controlPayload(*control, applied)
 	if err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
@@ -142,6 +134,18 @@ func (s *Server) handleDriverControl(w http.ResponseWriter, r *http.Request) {
 				"expires_at_ms": hold.ExpiresAt,
 			})
 		})
+}
+
+// controlPayload is what the driver's command hook gets for one control.
+func controlPayload(c drivers.CatalogControl, value any) ([]byte, error) {
+	payload := map[string]any{"action": c.ID, "value": value}
+	if n, ok := value.(float64); ok {
+		// Drivers written before this endpoint read their own key names.
+		// Sending both costs one JSON field and saves every such driver a
+		// rewrite; heishamon reads cmd.offset or cmd.value.
+		payload["offset"] = n
+	}
+	return json.Marshal(payload)
 }
 
 func (s *Server) writeControlSendError(w http.ResponseWriter, name string, err error) {

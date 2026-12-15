@@ -137,3 +137,88 @@ func TestCoreFixCallsAreAuditedByActionAndTag(t *testing.T) {
 		rec.reset()
 	}
 }
+
+// Every phone_link call leaves its own audit row that names it, refused or
+// not.
+func TestPhoneLinkCallsAreAudited(t *testing.T) {
+	r := newAgentRig(t)
+	row, _ := r.grant(apiauth.RoleAgent, []string{protocol.ScopeSetupWrite}, nil, protocol.Caps{}, time.Hour, protocol.Principal{Client: "Claude"})
+	h, rec := r.agentSession(row)
+	t.Cleanup(h.Close)
+	status := http.StatusOK
+	var asked []protocol.SetupCall
+	h.cfg.API = &setupTestGateway{call: func(w http.ResponseWriter, _ *http.Request, _ string, call protocol.SetupCall, _ func() error) {
+		asked = append(asked, call)
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(`{}`))
+	}}
+	for i, c := range []struct {
+		status int
+		result string
+	}{{http.StatusOK, "ok"}, {http.StatusConflict, "refused"}} {
+		status = c.status
+		before := len(r.audit.find(protocol.MsgSetupEdit))
+		deliver(t, h, protocol.MsgSetupEdit, ptrU32(uint32(i+1)), protocol.SetupCall{PhoneLink: true})
+		waitFor(t, rec, MsgAPIEnd)
+		rows := r.audit.find(protocol.MsgSetupEdit)
+		if len(rows) != before+1 {
+			t.Fatalf("%d rows, want %d", len(rows), before+1)
+		}
+		if got := rows[len(rows)-1]; got.Target != "phone_link" || got.Result != c.result || got.Principal != "Claude" {
+			t.Fatalf("row %+v", got)
+		}
+		rec.reset()
+	}
+	if len(asked) != 2 || !asked[0].PhoneLink {
+		t.Fatalf("the box was asked %+v", asked)
+	}
+}
+
+// Without the setup right the gate refuses a phone link before the API
+// hears of it.
+func TestPhoneLinkNeedsTheSetupRight(t *testing.T) {
+	r := newAgentRig(t)
+	row, _ := r.grant(apiauth.RoleAgent, []string{protocol.ScopeDiagRun}, nil, protocol.Caps{}, time.Hour, protocol.Principal{Client: "Claude"})
+	h, rec := r.agentSession(row)
+	t.Cleanup(h.Close)
+	h.cfg.API = &setupTestGateway{call: func(http.ResponseWriter, *http.Request, string, protocol.SetupCall, func() error) {
+		t.Error("the API heard a phone link without the setup right")
+	}}
+	deliver(t, h, protocol.MsgSetupEdit, ptrU32(1), protocol.SetupCall{PhoneLink: true})
+	if got := body[ErrorBody](t, waitFor(t, rec, MsgError)); got.Code != ErrScopeDenied || got.Args["needScope"] != protocol.ScopeSetupWrite {
+		t.Fatal(got)
+	}
+}
+
+// A changed setting leaves an audit row that names the route, refused or
+// not, and a path that could hold anything else is left out.
+func TestSettingsChangesAreAuditedByRoute(t *testing.T) {
+	r := newAgentRig(t)
+	row, _ := r.grant(apiauth.RoleAgent, []string{protocol.ScopeSetupWrite}, nil, protocol.Caps{}, time.Hour, protocol.Principal{Client: "Claude"})
+	h, rec := r.agentSession(row)
+	t.Cleanup(h.Close)
+	status := http.StatusOK
+	h.cfg.API = &setupTestGateway{call: func(w http.ResponseWriter, _ *http.Request, _ string, _ protocol.SetupCall, _ func() error) {
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(`{}`))
+	}}
+	for i, c := range []struct {
+		path   string
+		status int
+		target string
+		result string
+	}{
+		{"/api/cars/car-1", http.StatusOK, "PATCH /api/cars/car-1", "ok"},
+		{"/api/agents", http.StatusForbidden, "PATCH /api/agents", "refused"},
+		{"/api/drivers/%3Cb%3E/restart", http.StatusNotFound, "[omitted]", "refused"},
+	} {
+		status = c.status
+		deliver(t, h, protocol.MsgSetupEdit, ptrU32(uint32(i+1)), protocol.SetupCall{API: &protocol.SetupAPIWrite{Method: "PATCH", Path: c.path, Confirmed: true}})
+		waitFor(t, rec, MsgAPIEnd)
+		rows := r.audit.find(protocol.MsgSetupEdit)
+		if got := rows[len(rows)-1]; len(rows) != i+1 || got.Target != c.target || got.Result != c.result || got.Principal != "Claude" {
+			t.Fatalf("row %+v of %d", got, len(rows))
+		}
+		rec.reset()
+	}
+}

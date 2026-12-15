@@ -18,6 +18,7 @@ import (
 	"github.com/srcfl/ftw/go/internal/control"
 	"github.com/srcfl/ftw/go/internal/redact"
 	"github.com/srcfl/ftw/go/protocol"
+	"github.com/srcfl/ftw/go/protocol/cloudwire"
 )
 
 // Config wires the message layer to the box. Every field except Logger,
@@ -55,6 +56,11 @@ type Config struct {
 	// them. The car ops then answer E_UNAVAILABLE.
 	Cars Cars
 
+	BatteryPlans BatteryPlans
+	// SiteControls are the batteries, the solar, the site's limits and the
+	// controls drivers declare, or nil on a box without them. Their ops then
+	// answer E_UNAVAILABLE.
+	SiteControls SiteControls
 	// PlannerPrefs applies the Plan card's safety factor and battery-export
 	// permission, or nil before the API server is bound. planner.prefs.set
 	// then answers E_UNAVAILABLE, the same 503 a passthrough meets in that
@@ -115,7 +121,9 @@ type Config struct {
 	Journal   JournalSource
 	Redactor  func() *redact.Redactor
 	ConfigDoc func() (any, error)
-	Views     AgentViews
+	// ChargerChecks supplies explanations without passing settings to the client.
+	ChargerChecks func([]cloudwire.Loadpoint) []AgentChargerCheck
+	Views         AgentViews
 	// AgentKey cuts the ids in every answer to an agent, and resolves the
 	// ids an agent sends. The box derives it from a secret of its own.
 	AgentKey []byte
@@ -1121,6 +1129,14 @@ func (h *Handler) runCmd(ctx context.Context, cmd Cmd, by string) error {
 	switch cmd.Op {
 	case OpSetMode:
 		return h.setMode(ctx, cmd, uptimeMs)
+	case OpBatteryGoalSet, OpBatteryReserveSet, OpBatterySocBandSet:
+		return h.setBatteryPlan(cmd, uptimeMs)
+	case OpBatteryHold:
+		return h.batteryHold(cmd, uptimeMs)
+	case OpPVHold:
+		return h.pvHold(cmd, uptimeMs)
+	case OpSiteLimitsSet, OpDriverControl, OpBatterySelfTestStart:
+		return h.runControl(cmd, uptimeMs)
 	case OpPlannerPrefsSet:
 		return h.setPlannerPrefs(cmd, uptimeMs)
 	case OpSiteTimeZonePropose:

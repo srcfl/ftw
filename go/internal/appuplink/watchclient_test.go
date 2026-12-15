@@ -184,7 +184,11 @@ func (c *fakeCharger) ClearHoldIfOwn(id, _ string, _ time.Time) bool {
 	return true
 }
 func (c *fakeCharger) Boost(string, loadpoint.BatteryBoostLease, time.Time) error { return nil }
-func (c *fakeCharger) CancelBoost(string, time.Time)                              {}
+func (c *fakeCharger) BoostIfOwn(string, loadpoint.BatteryBoostLease, time.Time) error {
+	return nil
+}
+func (c *fakeCharger) CancelBoost(string, time.Time)                  {}
+func (c *fakeCharger) CancelBoostIfOwn(_, _ string, _ time.Time) bool { return false }
 func (c *fakeCharger) ObservedBoost(string, time.Time) loadpoint.BatteryBoostStatus {
 	return loadpoint.BatteryBoostStatus{}
 }

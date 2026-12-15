@@ -230,10 +230,7 @@ func TestOfflineBackupIncludesSQLiteCorrectionsAndRestoresBesideOldPrimary(t *te
 		t.Fatal(err)
 	}
 	dst := filepath.Join(t.TempDir(), "export.db")
-	if _, err := backup.db.Exec(`VACUUM INTO '` + dst + `'`); err != nil {
-		t.Fatal(err)
-	}
-	if err := backup.exportHistoryToSQLite(context.Background(), dst); err != nil {
+	if err := backup.exportDatabase(context.Background(), dst); err != nil {
 		t.Fatal(err)
 	}
 	backup.Close()

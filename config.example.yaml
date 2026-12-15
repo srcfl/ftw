@@ -225,7 +225,8 @@ ocpp:
 # Persistent state (SQLite)
 state:
   path: state.db
-  # backup_dir: backups            # use an absolute mounted path for off-device backups
+  # backup_dir: /mnt/ftw-backup/ftw   # a directory on another disk: FTW then backs up there by itself
+  # backup_every_days: 7              # 0 turns that off
 
 # The FTW app. On by default: once a pairing code is shown or a phone is
 # paired, the box holds an outbound connection to FTW Cloud, which carries
@@ -292,7 +293,7 @@ fleet_ping:
 #   battery_export: unknown    # unknown | not_allowed | allowed (unknown = no battery sale)
 #   horizon_hours: 48
 #   interval_min: 15
-#   soc_min: 0.10
+#   soc_min: 0.10              # 0 uses the whole battery
 #   soc_max: 0.95
 
 # Heat control (docs/adr/0012). Every number is the owner's and none has a

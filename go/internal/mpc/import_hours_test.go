@@ -79,7 +79,7 @@ func importCeilingFieldService(t *testing.T, optimizer PlanOptimizer, ceiling bo
 	svc.Tele = tel
 	svc.UpdateBatteryFleet([]BatteryFleetMember{{Driver: "sungrow", CapacityWh: 9600, MaxChargeW: 5000, MaxDischargeW: 5000}}, 9600, 5000, 5000)
 	svc.UpdateSiteEconomics(SiteEconomics{FuseMaxW: 13800, Timezone: "Europe/Stockholm"})
-	svc.Loadpoint = func(int) *LoadpointSpec {
+	svc.Loadpoint = func() *LoadpointSpec {
 		return &LoadpointSpec{ID: "carport", CapacityWh: 75000, InitialSoC: .8 - 19000./75000, SoCMax: 1,
 			Levels: 21, PluggedIn: true, TargetSoC: .8, TargetSlotIdx: 15, MinChargeW: 4140, MaxChargeW: 11040,
 			AllowedStepsW:    []float64{0, 4140, 4830, 5520, 6210, 6900, 7590, 8280, 8970, 9660, 10350, 11040},

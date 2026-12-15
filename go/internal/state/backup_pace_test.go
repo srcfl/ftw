@@ -40,10 +40,7 @@ func TestLiveBackupCopyYieldsBetweenBatches(t *testing.T) {
 		t.Fatal(err)
 	}
 	dst := filepath.Join(t.TempDir(), "export.db")
-	if err := s.copyStateForBackup(context.Background(), dst); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.exportHistoryToSQLite(context.Background(), dst); err != nil {
+	if err := s.exportDatabase(context.Background(), dst); err != nil {
 		t.Fatal(err)
 	}
 	if pauses == 0 {
@@ -74,10 +71,7 @@ func TestOfflineBackupCopyDoesNotYieldBetweenBatches(t *testing.T) {
 		return nil
 	}
 	dst := filepath.Join(t.TempDir(), "export.db")
-	if err := src.copyStateForBackup(context.Background(), dst); err != nil {
-		t.Fatal(err)
-	}
-	if err := src.exportHistoryToSQLite(context.Background(), dst); err != nil {
+	if err := src.exportDatabase(context.Background(), dst); err != nil {
 		t.Fatal(err)
 	}
 	if pauses != 0 {
@@ -91,6 +85,51 @@ func TestOfflineBackupCopyDoesNotYieldBetweenBatches(t *testing.T) {
 	var n int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM history_hot`).Scan(&n); err != nil || n != 2500 {
 		t.Fatalf("offline export lost rows: %d %v", n, err)
+	}
+}
+
+// Core goes on measuring while its history is copied. The copy is of one
+// moment, is sound, and does not start over at each commit.
+func TestTheHistoryCopyIsOfOneMoment(t *testing.T) {
+	s := freshStore(t)
+	if err := s.BulkRecordHistory(pacedBackupPoints(40_000)); err != nil {
+		t.Fatal(err)
+	}
+	var pages int
+	if err := s.history.QueryRow(`PRAGMA page_count`).Scan(&pages); err != nil {
+		t.Fatal(err)
+	}
+	rests := 0
+	s.backupPause = func(context.Context) error {
+		rests++
+		// Rewrites a row the copy has and one it has not, and checkpoints.
+		_, err := s.history.Exec(`UPDATE history_hot SET grid_w=-1; INSERT INTO history_hot(ts_ms,grid_w,json) VALUES (?,0,'{}')`, int64(9e15)+int64(rests))
+		if err == nil {
+			_, err = s.history.Exec(`PRAGMA wal_checkpoint(PASSIVE)`)
+		}
+		return err
+	}
+	dst := filepath.Join(t.TempDir(), "export.db")
+	if err := s.exportHistoryToSQLite(context.Background(), dst); err != nil {
+		t.Fatal(err)
+	}
+	if most := pages/historyCopyPages + 1; rests < 2 || rests > most {
+		t.Fatalf("%d rests for %d pages, want 2 to %d", rests, pages, most)
+	}
+	db, err := openRaw(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var rows, changed, generations int
+	if err := db.QueryRow(`SELECT count(*),total(grid_w=-1),(SELECT count(*) FROM history_migrations) FROM history_hot`).Scan(&rows, &changed, &generations); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 40_000 || changed != 0 || generations != 0 {
+		t.Errorf("%d rows, %d of them changed later, %d of this box's generations", rows, changed, generations)
+	}
+	if ok, err := quickCheck(db); err != nil || !ok {
+		t.Errorf("sound = %v, %v", ok, err)
 	}
 }
 

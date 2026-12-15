@@ -31,6 +31,77 @@ configuration only; `history.db` stays where it is. Going back across a
 history-format change needs a full backup made before that update; the Update
 Center refuses such a rollback and says so.
 
+## Let FTW back up by itself
+
+Give FTW a directory on another disk, and it makes a full backup there at
+once, then one every seventh night. It keeps the four newest of its own and
+never deletes one you made. While the [disk check](#when-ftw-reports-damage-on-the-disk)
+finds damage it deletes none, since an old one may hold the last sound data.
+
+Set the directory under **Settings → System → Backup**, or `state.backup_dir`
+in the configuration. `state.backup_every_days` changes the interval; 0 turns
+it off. Weekly is enough for most homes: what a failed disk costs is then at
+most a week of history.
+
+FTW checks every time that the directory is on another disk. With the disk
+out it writes nothing, rather than fill its own card. `ftw status`, the Backup
+card and `GET /api/backups` say why, and two days after a missed backup the
+`backup_overdue` notification does.
+
+### Which disk
+
+- **Space.** The history takes about 18 MB for each reading FTW stores once
+  three months have passed, and then hardly grows: about 20 MB after three
+  years and 22 MB after five. A home with 100 readings ends near 2 GB, one
+  with 600 near 12 GB. While it works, a backup needs four times that free on
+  the backup disk.
+- **Format.** ext4 or exFAT. FAT32, which many USB sticks come with, holds no
+  file over 4 GB, and FTW then refuses a larger backup.
+- **An SSD instead of the SD card** makes a failure less likely, and is worth
+  it for a box that runs for years. It does not replace a backup on another
+  disk.
+
+### Connect a USB disk to a Raspberry Pi
+
+Raspberry Pi OS Lite does not mount a USB disk by itself. Find it, and note
+its `UUID` and `FSTYPE`:
+
+```bash
+lsblk -o NAME,SIZE,FSTYPE,UUID,MODEL
+```
+
+An empty or FAT32 disk needs a new format first. **This erases the disk**, so
+check the name twice; here it is `sda1`:
+
+```bash
+sudo mkfs.ext4 -L ftw-backup /dev/sda1
+```
+
+Mount it at every start, with the UUID `lsblk` now shows, and give FTW a
+directory on it:
+
+```bash
+sudo mkdir -p /mnt/ftw-backup
+echo 'UUID=<uuid> /mnt/ftw-backup ext4 defaults,nofail 0 2' | sudo tee -a /etc/fstab
+sudo systemctl daemon-reload
+sudo mount /mnt/ftw-backup
+sudo install -d -o ftw -g ftw -m 0700 /mnt/ftw-backup/ftw
+```
+
+`nofail` lets the box start without the disk. For exFAT, write
+`exfat defaults,nofail,uid=ftw,gid=ftw,umask=0077 0 0` after the mount point.
+Then set the directory to `/mnt/ftw-backup/ftw`. The first backup starts
+within minutes.
+
+In Docker, add `- /mnt/ftw-backup/ftw:/backup` under `volumes:` in
+`compose.yaml`, restart, and set the directory to `/backup`. Home Assistant
+backs the FTW app up with its own backups.
+
+### Without another disk on the box
+
+**Back up now** and **Download the latest** in the same card put a copy on
+your own computer. Do it now and then, and before you change the card.
+
 ## Create and export a full backup
 
 On a native install, run on the machine:
@@ -51,9 +122,9 @@ Core, without stopping control:
 `ftw backup` waits for the verified archive, copies it to the directory and
 compares size and SHA-256 before the copy gets its final name. Without
 `--output-dir` the archive stays only in `/var/lib/ftw/backups`, on the same
-disk. Keeping a copy somewhere else is the owner's step: point `--output-dir`
-at another disk, or copy the file off the machine. Keep at least one older
-known-good copy.
+disk. Point `--output-dir` at another disk, copy the file off the machine, or
+[let FTW back up by itself](#let-ftw-back-up-by-itself). Keep at least one
+older known-good copy.
 
 The archive leaves out other backups and old rollback points. It carries a
 consistent copy of `cache.db`: savings history is costed from its past
@@ -82,9 +153,6 @@ without a safe total. A terminal closing before the final SHA-256 comparison
 does not leave a file that looks like a finished backup. Set `FTW_API_TOKEN`
 in the CLI environment if the site requires LAN auth.
 
-Set `state.backup_dir` to a mounted external directory to keep Core's own
-copies off the data disk; FTW must be able to write it.
-
 In Docker 0.x, stop FTW and archive the whole data directory, as in
 [Docker](native-beta.md#docker).
 
@@ -97,6 +165,31 @@ the live data disk.
 
 The archive may contain credentials and household history and is created with
 mode `0600`. Store it as sensitive data.
+
+## When FTW reports damage on the disk
+
+A worn SD card can return wrong data, or none, for files nobody has opened in
+months. Every night at 03:30, and once soon after a start, Core reads its
+databases, its own program files and, on Debian and Raspberry Pi OS, the
+system's package files, and asks the kernel about disk errors. Damage shows on
+the dashboard, in `ftw status` and `/api/health`, and goes to the owner when
+notifications are on. Core repairs nothing here and keeps controlling. The
+check gives way to everything else, so a history of many gigabytes takes it
+several nights.
+
+1. Make a backup on another disk first: [set the directory](#let-ftw-back-up-by-itself)
+   and press **Back up now**. `ftw backup --output-dir` also works, but makes
+   the archive on FTW's own disk before it copies it. Keep older backups: one
+   made now may already hold damaged data, and a damaged database fails the
+   backup's own check.
+2. Put a fresh system on a new card, then
+   [restore](#restore-a-native-install) there. Do not clone the old card; a
+   clone takes the damage along.
+
+`dpkg --verify` lists damaged system files, and `sudo dmesg | grep "I/O error"`
+shows failed reads. Reinstalling a package can hide one bad spot, but a card
+that has lost data will lose more. `not checked` in `ftw status` names what
+this box gave Core no way to read, such as a kernel log closed to services.
 
 ## Restore a native install
 
@@ -175,6 +268,11 @@ a name other than `<data>/config.yaml`. The config seed must be inside the
 data directory.
 
 ## Svenska – kortversion att skicka till en användare
+
+Enklast är att låta FTW göra det själv: anslut en USB-disk, ställ in katalogen
+under **Settings → System → Backup**, så gör FTW en kontrollerad backup i
+veckan och behåller de fyra senaste. Stegen för en Raspberry Pi finns
+[ovan](#connect-a-usb-disk-to-a-raspberry-pi). För hand:
 
 1. Sätt i ett USB-minne eller anslut en annan disk till datorn där FTW körs.
 2. Kör `ftw backup --output-dir /media/usb/ftw-backups` (byt till din

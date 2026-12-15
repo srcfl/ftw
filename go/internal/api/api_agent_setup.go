@@ -48,8 +48,8 @@ func setupAuthority(w http.ResponseWriter, r *http.Request) bool {
 }
 
 // ServeAgentSetup is a typed entry to the same draft service as Settings.
-// The caller stays an agent. Its setup grant never opens general API writes,
-// grants, Cloud consent, password changes, hardware commands or discovery.
+// The caller stays an agent. Its setup grant covers the box's settings and
+// never opens grants, Cloud consent, password changes or hardware commands.
 func (s *Server) ServeAgentSetup(w http.ResponseWriter, r *http.Request, message string, call protocol.SetupCall, authorize func() error) {
 	caller, named := apiauth.FromRequest(r)
 	need, known := protocol.RegistryAgentCalls[message]
@@ -67,6 +67,22 @@ func (s *Server) ServeAgentSetup(w http.ResponseWriter, r *http.Request, message
 			return
 		}
 		s.handleAgentCommunityCase(w, r, *call.CommunityCase)
+		return
+	}
+	if call.API != nil {
+		if message != protocol.MsgSetupEdit {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid settings route."})
+			return
+		}
+		s.handleAgentWrite(w, r, *call.API)
+		return
+	}
+	if call.PhoneLink {
+		if message != protocol.MsgSetupEdit || len(call.JSON) != 0 || call.DriverLab != nil || call.CoreFix != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid phone link route."})
+			return
+		}
+		s.handleAgentPhoneLink(w, r)
 		return
 	}
 	if call.CoreFix != nil {

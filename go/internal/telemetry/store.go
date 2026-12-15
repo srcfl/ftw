@@ -824,6 +824,41 @@ func (s *Store) OnlineLowerW(driver string, t DerType) (float64, bool) {
 	return w, !math.IsNaN(w) && !math.IsInf(w, 0)
 }
 
+// OnlinePowerObservation returns a driver's latest power of one type with
+// the time it was measured, while the driver is still reporting. dated is
+// true when the source gave that time; otherwise it is when the reading
+// arrived, and a source that repeats an old value looks new. smoothedW is the
+// smoothed power beside it.
+func (s *Store) OnlinePowerObservation(driver string, t DerType) (p ControlObservation, smoothedW float64, dated, ok bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	r, found := s.readings[key(driver, t)]
+	h, known := s.health[driver]
+	if !found || !known || !h.TelemetryLive() || math.IsNaN(r.SmoothedW) || math.IsInf(r.SmoothedW, 0) {
+		return ControlObservation{}, 0, false, false
+	}
+	p, ok = ControlPowerObservation(r.RawW, r.Data, r.UpdatedAt)
+	if !ok || math.IsNaN(p.PowerW) || math.IsInf(p.PowerW, 0) {
+		return ControlObservation{}, 0, false, false
+	}
+	return p, r.SmoothedW, datedPower(r.Data), true
+}
+
+// OnlineLowerWByDriver returns the lower of raw and smoothed power of every
+// driver of one type that is still reporting.
+func (s *Store) OnlineLowerWByDriver(t DerType) map[string]float64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make(map[string]float64)
+	for _, r := range s.readings {
+		h, known := s.health[r.Driver]
+		if w := math.Min(r.RawW, r.SmoothedW); r.DerType == t && known && h.TelemetryLive() && !math.IsNaN(w) && !math.IsInf(w, 0) {
+			out[r.Driver] = w
+		}
+	}
+	return out
+}
+
 // SumOnlineHigherW sums the higher of raw and smoothed power over the
 // readings of these types whose drivers are still reporting.
 func (s *Store) SumOnlineHigherW(types ...DerType) float64 {

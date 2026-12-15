@@ -49,8 +49,8 @@ func TestRestartRequiredFor_HotReloadable(t *testing.T) {
 	newC.State = &StateConf{ColdRetentionDays: 400, BackupDir: "backups"}
 	newC.Price = &Price{Provider: "sourceful", Zone: "SE4", GridTariffOreKwh: 30, VATPercent: 25}
 	old.Price = &Price{Provider: "sourceful", Zone: "SE4", GridTariffOreKwh: 20, VATPercent: 25}
-	newC.Planner = &Planner{Enabled: true, SoCMin: 0.15, SoCMax: 0.9, MinArbitrageSpreadOreKwh: 5}
-	old.Planner = &Planner{Enabled: true, SoCMin: 0.1, SoCMax: 0.95}
+	newC.Planner = &Planner{Enabled: true, SoCMin: f64(0.15), SoCMax: 0.9, MinArbitrageSpreadOreKwh: 5}
+	old.Planner = &Planner{Enabled: true, SoCMin: f64(0.1), SoCMax: 0.95}
 	newC.Weather.HeatingWPerDegC = 250
 	tilt, azimuth := 30.0, 180.0
 	newC.Weather.PVArrays = []PVArray{{KWp: 5, TiltDeg: &tilt, AzimuthDeg: &azimuth}}
@@ -146,9 +146,9 @@ func TestRestartRequiredFor_PriceTariffIsHotWhenProviderStays(t *testing.T) {
 
 func TestRestartRequiredFor_PlannerSoCIsHotWhenEnabledStays(t *testing.T) {
 	old := baseCfg()
-	old.Planner = &Planner{Enabled: true, Engine: "core", SoCMin: 0.10, SoCMax: 0.95, IntervalMin: 15}
+	old.Planner = &Planner{Enabled: true, Engine: "core", SoCMin: f64(0.10), SoCMax: 0.95, IntervalMin: 15}
 	n := baseCfg()
-	n.Planner = &Planner{Enabled: true, Engine: "core", SoCMin: 0.15, SoCMax: 0.88, IntervalMin: 10, MinArbitrageSpreadOreKwh: 8}
+	n.Planner = &Planner{Enabled: true, Engine: "core", SoCMin: f64(0.15), SoCMax: 0.88, IntervalMin: 10, MinArbitrageSpreadOreKwh: 8}
 	if r := RestartRequiredFor(old, n); len(r) != 0 {
 		t.Fatalf("planner SoC/interval/spread should be live, got %v", r)
 	}

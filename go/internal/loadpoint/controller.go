@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"math"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -51,6 +52,8 @@ type Controller struct {
 
 	// fuseEVMax is this tick's EV share of the site fuse. nil means no cap.
 	fuseEVMax func() (float64, bool)
+	// importLimited reports whether an import limit is set (own_balancing.go).
+	importLimited func() bool
 	// fusePhaseRoomA is the current chargers may still add on the busiest
 	// phase. nil, or false, leaves the cap alone to limit them.
 	fusePhaseRoomA func() (float64, bool)
@@ -260,12 +263,14 @@ func (w *surplusWindow) mean() float64 {
 	return sum / float64(w.n)
 }
 
-// MaxManualHold bounds a timed manual hold so a forgotten diagnostic
-// override cannot indefinitely displace planned dispatch. Persistent
-// operator holds are exempt: they end on Stop or unplug, never on time.
-// One constant for every door that installs a hold — the HTTP route and
-// the app session validate against this same number.
-const MaxManualHold = 30 * time.Minute
+// MaxManualHold bounds a timed manual hold so a forgotten one cannot
+// indefinitely displace planned dispatch. Persistent operator holds are
+// exempt: they end on Stop or unplug, never on time. One constant for every
+// door that installs a hold — the HTTP route and the app session validate
+// against this same number, and GET /api/loadpoints reports it. It equals
+// the longest battery boost, so Charge now and the home battery's help can
+// run for the same time.
+const MaxManualHold = MaxBatteryBoostDuration
 
 // ManualHold pins a loadpoint to a specific dispatch payload until
 // ExpiresAt. PowerW is sent verbatim; PhaseMode / PhaseSplitW /
@@ -311,6 +316,14 @@ type ManualHold struct {
 	// agent's hold (docs/agents.md, Holds); a phone's or empty for an
 	// owner's. An agent may touch only a hold with its own subject.
 	SetBy string `json:"set_by,omitempty"`
+}
+
+// survivesRestart reports whether a restart brings the hold back: an owner's
+// Charge now or Pause, with a time or without. A time is absolute, so a
+// restart never extends it. An agent's hold ends with the process that
+// checked its grant.
+func (h ManualHold) survivesRestart() bool {
+	return h.Persistent || (!h.ExpiresAt.IsZero() && !strings.HasPrefix(h.SetBy, "agent:"))
 }
 
 // Directive is the loadpoint-relevant slice of mpc.SlotDirective.
@@ -697,8 +710,13 @@ func (c *Controller) applyFuseClamp(lpCfg Config, wantW float64, phaseMode strin
 	if !finite(cap) {
 		cap = 0
 	}
-	if wantW <= cap {
+	if wantW <= cap || lpCfg.FuseStartW > 0 && lpCfg.FuseStartW <= cap {
 		return wantW, ""
+	}
+	if lpCfg.FuseStartW > 0 {
+		slog.Info("loadpoint fuse-clamp: no room to start",
+			"lp", lpCfg.ID, "start_w", lpCfg.FuseStartW, "fuse_cap_w", cap)
+		return 0, c.capReason()
 	}
 	// Need to ramp down. Snap to the largest allowed step ≤ cap.
 	snapped := floorChargeW(cap, lpCfg.MinChargeW, lpCfg.MaxChargeW, lpCfg.AllowedStepsW)
@@ -1114,11 +1132,11 @@ func (c *Controller) setManualHoldLocked(id string, h ManualHold) {
 	saver := c.manualHoldSaver
 	c.holdMu.Unlock()
 	c.resetManualIdle(id)
-	// Persist outside the lock (saver may do disk I/O). Only persistent
-	// operator holds survive a restart; clearing or a timed hold writes the
-	// "cleared" sentinel so a stale persistent hold isn't resurrected.
+	// Persist outside the lock (saver may do disk I/O). An owner's hold
+	// survives a restart; clearing or an agent's hold writes the "cleared"
+	// sentinel so a stale hold isn't resurrected.
 	if saver != nil {
-		if cleared || !h.Persistent {
+		if cleared || !h.survivesRestart() {
 			saver(id, ManualHold{}, true)
 		} else {
 			saver(id, h, false)
@@ -1313,6 +1331,9 @@ func (c *Controller) offGridForced(now time.Time, cfg Config) bool {
 func (c *Controller) TickWithDispatch(ctx context.Context, now time.Time, dispatchAllowed bool) {
 	if c == nil || c.manager == nil || c.tel == nil {
 		return
+	}
+	if c.importLimited != nil {
+		c.manager.setImportLimited(c.importLimited())
 	}
 	offGrid := c.offGridHeld()
 	actuate := dispatchAllowed && !offGrid
@@ -1818,7 +1839,7 @@ func (c *Controller) tickOne(ctx context.Context, now time.Time, lpCfg Config, s
 	}
 	if wantW, ok := cmd["power_w"].(float64); ok {
 		phaseMode, _ = cmd["phase_mode"].(string)
-		c.recordFuseDemand(lpCfg.DriverName, wantW, phaseMode)
+		c.recordFuseDemand(lpCfg.DriverName, fuseOfferW(wantW, lpCfg.FuseStartW), phaseMode)
 		// The reserve directive requires a known physical ceiling. Capture
 		// its intent above, but never turn an unknown cap into permission.
 		if d, ready := c.currentDirective(now); ready && d.LoadpointFallback[lpCfg.ID] {
@@ -1866,11 +1887,11 @@ func (c *Controller) tickOne(ctx context.Context, now time.Time, lpCfg Config, s
 		c.manager.setCommandedPhases(lpCfg.ID, c.commandPhases(mode, w, split))
 		c.saveOffer(now, lpCfg, sample, w, fusePhase(mode), cmdReason)
 	}
-	// A one-phase car takes a third of a three-phase order: command evidence
-	// compares its draw with that.
-	if st, known := c.manager.State(lpCfg.ID); known && haveOffer && st.CarPhases == 1 && c.siteFuse().Phases() == 3 {
+	// A car on one or two phases takes its share of a three-phase order:
+	// command evidence compares its draw with that.
+	if st, known := c.manager.State(lpCfg.ID); known && haveOffer && st.FewPhaseCar() && c.siteFuse().Phases() == 3 {
 		if mode, _ := cmd["phase_mode"].(string); fusePhase(mode) == "3p" {
-			cmd["expected_w"] = offerW / 3
+			cmd["expected_w"] = st.TakesW(offerW)
 		}
 	}
 	if choice.offGridForced {
@@ -2851,22 +2872,20 @@ func (c *Controller) computeCommandForBudget(now time.Time, lpCfg Config, curren
 	}
 	remainingWh := budgetWh - alreadyWh
 	wantW := EnergyBudgetToPowerW(remainingWh, remainingS)
-	// A one-phase car takes a three-phase order's current per phase on its
-	// one phase. The plan counts what it takes; the order names that current
-	// on all three, within the charger's maximum.
-	onePhaseCar := false
-	if st, known := c.manager.State(lpCfg.ID); known && st.CarPhases == 1 && c.siteFuse().Phases() == 3 &&
+	// A car on one or two phases takes a three-phase order's current per
+	// phase on those alone. The plan counts what it takes; the order names
+	// that current on all three, within the charger's maximum. car is a
+	// plain three-phase car otherwise, which takes the whole order.
+	var car State
+	if st, known := c.manager.State(lpCfg.ID); known && st.FewPhaseCar() && c.siteFuse().Phases() == 3 &&
 		fusePhase(c.tickChoices[lpCfg.ID].phaseMode) == "3p" {
-		onePhaseCar, wantW = true, wantW*3
+		car, wantW = st, st.orderForW(wantW)
 	}
 	maxW := lpCfg.MaxChargeW
 	if ceiling, ok := d.LoadpointMaxPowerW[lpCfg.ID]; ok {
 		// A level below the least order on these phases runs at that
 		// order, on only as long as the slot's energy lasts.
-		lowest := lpCfg.MinChargeW
-		if onePhaseCar {
-			lowest /= 3
-		}
+		lowest := car.TakesW(lpCfg.MinChargeW)
 		if ceiling > 0 && ceiling < lowest {
 			ceiling = lowest
 		}
@@ -2877,7 +2896,7 @@ func (c *Controller) computeCommandForBudget(now time.Time, lpCfg Config, curren
 		// then stays stopped. An off-time shorter than CommandSettle would
 		// reach the charger only in the next slot, so the car runs to the
 		// slot's end. The energy and the ceiling are both the plan's watts,
-		// before a one-phase car's order is scaled.
+		// before the order is scaled to the car's phases.
 		onUntil := now
 		if ceiling > 0 && budgetWh > 0 && !now.Before(d.SlotStart) && !d.LoadpointFallback[lpCfg.ID] {
 			onUntil = d.SlotStart.Add(time.Duration(budgetWh / ceiling * float64(time.Hour)))
@@ -2887,10 +2906,7 @@ func (c *Controller) computeCommandForBudget(now time.Time, lpCfg Config, curren
 		}
 		st, _ := c.manager.State(lpCfg.ID)
 		running := st.CommandedKnown && st.CommandedW > 0
-		if onePhaseCar {
-			ceiling *= 3
-		}
-		maxW = min(maxW, ceiling)
+		maxW = min(maxW, car.orderForW(ceiling))
 		if maxW <= 0 || remainingS <= 0 || (remainingWh <= 1e-6 && (!running || !now.Before(onUntil))) {
 			return 0, true, false
 		}

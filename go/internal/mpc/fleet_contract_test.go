@@ -141,7 +141,7 @@ func TestNativeFleetFailureCannotDropAssetsIntoDP(t *testing.T) {
 			svc.Defaults = p
 			svc.Optimizer = wrapped
 			// This service has a single one-hour slot, so both targets fit it.
-			svc.Loadpoints = func(int) []*LoadpointSpec { return p.Loadpoints }
+			svc.Loadpoints = func() []*LoadpointSpec { return p.Loadpoints }
 			accepted := svc.Replan(context.Background())
 			if accepted == nil {
 				t.Fatal("no baseline fleet plan")

@@ -159,13 +159,57 @@
     return rows.length ? '<div class="sys-fix-details">' + rows.join("") + '</div>' : "";
   }
 
+  var BACKUP_PHASES = {
+    waiting_for_maintenance: "waiting for the history",
+    checking_sources: "checking the files",
+    copying_database: "copying the database",
+    compressing_database: "compressing the database",
+    packing_archive: "packing",
+    verifying_archive: "checking the finished backup",
+    syncing_backup: "writing to the disk",
+  };
+
+  // backupView says what Settings shows about full backups, from GET
+  // /api/backups: what there is, what is wrong, and which file to download.
+  function backupView(list) {
+    list = list || {};
+    var schedule = list.schedule || {};
+    var progress = list.progress || {};
+    var latest = (Array.isArray(list.backups) ? list.backups : [])[0];
+    function day(ms) {
+      return new Date(ms).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+    }
+    var lines = [];
+    var running = !!progress.phase && progress.phase !== "complete" && progress.phase !== "failed";
+    if (running) {
+      var share = progress.total_bytes > 0
+        ? " " + Math.floor(100 * progress.completed_bytes / progress.total_bytes) + " %" : "";
+      lines.push("Making a backup: " + (BACKUP_PHASES[progress.phase] || String(progress.phase).replace(/_/g, " ")) + share + ".");
+    }
+    if (latest) {
+      lines.push("Latest: " + day(Date.parse(latest.created_at)) + ", " + fmtBytes(latest.size_bytes) +
+        (list.on_device ? ", on FTW's own disk." : ", on another disk."));
+    } else {
+      // The disk that holds the backups may be out.
+      lines.push(schedule.last_ms > 0 ? "Latest: " + day(schedule.last_ms) + "." : "No backup yet.");
+    }
+    if (schedule.state === "scheduled" && schedule.next_ms > 0) lines.push("Next: " + day(schedule.next_ms) + ".");
+    if (schedule.state === "off") lines.push("FTW makes none by itself.");
+    return {
+      text: lines.join(" "),
+      alert: (schedule.state === "overdue" ? "No new backup for too long. " : "") + (schedule.detail || ""),
+      running: running,
+      download: latest && latest.download_url ? latest.download_url : "",
+    };
+  }
+
   function bar(percent) {
     var p = Math.max(0, Math.min(100, Number(percent) || 0));
     return '<div class="sys-bar"><div class="sys-bar-fill" style="width:' + p.toFixed(1) + '%"></div></div>';
   }
 
   S.tabs.system = {
-    render: function () {
+    render: function (ctx) {
       return '' +
         '<style>' +
         '  .sys-grid { display: grid; gap: 12px; }' +
@@ -207,6 +251,22 @@
         '</div>' +
         '<p class="sys-help-secondary" id="sys-lan-auth-msg"></p>' +
         '<p class="sys-help-secondary">Other devices on your network need this password before they change settings or let an assistant in. Live numbers stay visible without it. <a href="https://github.com/srcfl/ftw/blob/master/docs/operations.md#house-password" target="_blank" rel="noopener">Forgot it, and details for experts</a></p>' +
+        '</fieldset>') +
+        (window.FTWHomeAssistant ?
+          '<fieldset><legend>Backup</legend><p>Home Assistant backs FTW up with its own backups.</p></fieldset>' :
+        '<fieldset>' +
+        '<legend>Backup</legend>' +
+        '<p class="sys-meta" id="sys-backup-text" role="status">…</p>' +
+        '<div class="sys-alert" id="sys-backup-alert" hidden></div>' +
+        '<div class="sys-help-actions" style="margin-top:10px">' +
+        '  <button class="btn-add" type="button" id="sys-backup-now">Back up now</button>' +
+        '  <a class="btn-add" id="sys-backup-download" hidden>Download the latest</a>' +
+        '</div>' +
+        '<p class="sys-help-secondary" id="sys-backup-msg" role="status"></p>' +
+        ctx.field("Directory on another disk", "state.backup_dir", "text", "",
+          "FTW makes full backups here by itself and keeps the four newest. It must be on another disk than FTW's own, such as a USB disk or a network share.") +
+        ctx.field("Days between backups", "state.backup_every_days", "number", 7, "0 turns them off.") +
+        '<p class="sys-help-secondary">A backup holds passwords and your history. Keep it private. <a href="https://github.com/srcfl/ftw/blob/master/docs/backup-and-restore.md#let-ftw-back-up-by-itself" target="_blank" rel="noopener">Connect a USB disk</a></p>' +
         '</fieldset>') +
         '<fieldset>' +
         '<legend>Cases sent to FTW</legend>' +
@@ -457,6 +517,58 @@
         }).catch(function () {});
       }
 
+      function refreshBackup() {
+        var text = document.getElementById("sys-backup-text");
+        if (!text) return Promise.resolve();
+        return apiFetch("/api/backups").then(function (r) {
+          if (!r.ok) throw new Error("backups " + r.status);
+          return r.json();
+        }).then(function (list) {
+          var view = backupView(list);
+          text.textContent = view.text;
+          var alert = document.getElementById("sys-backup-alert");
+          if (alert) {
+            alert.hidden = !view.alert;
+            alert.textContent = view.alert;
+          }
+          var now = document.getElementById("sys-backup-now");
+          if (now) now.disabled = view.running;
+          var link = document.getElementById("sys-backup-download");
+          if (link) {
+            link.hidden = !view.download;
+            if (view.download) link.href = view.download;
+          }
+        }).catch(function () {
+          text.textContent = "Backup status unavailable.";
+        });
+      }
+
+      var backupNow = document.getElementById("sys-backup-now");
+      if (backupNow) backupNow.onclick = function () {
+        var msg = document.getElementById("sys-backup-msg");
+        backupNow.disabled = true;
+        msg.textContent = "FTW keeps running. This takes minutes, or longer with a long history.";
+        // Core answers when the archive is checked, so the list tells how far
+        // it has come meanwhile.
+        var poll = setInterval(refreshBackup, 3000);
+        apiFetch("/api/backups", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+        }).then(function (r) {
+          return r.json().catch(function () { return {}; }).then(function (reply) {
+            if (!r.ok) throw new Error(reply.error || "The box refused.");
+            msg.textContent = reply.warning || "Backup made and checked.";
+          });
+        }).catch(function (err) {
+          msg.textContent = "No backup was made: " + (err.message || "the box did not answer.");
+        }).then(function () {
+          clearInterval(poll);
+          backupNow.disabled = false;
+          return refreshBackup();
+        });
+      };
+
       function setLanMsg(txt) {
         var el = document.getElementById("sys-lan-auth-msg");
         if (el) el.textContent = txt || "";
@@ -599,8 +711,9 @@
       refreshComponents();
       refreshFix();
       refreshLanAuth();
+      refreshBackup();
       syncPolling();
     },
   };
-  S.tabs.system._pure = { optimizerStatus: optimizerStatus, bundleDisplay: bundleDisplay, fixNotice: fixNotice, fixDetailsHtml: fixDetailsHtml };
+  S.tabs.system._pure = { optimizerStatus: optimizerStatus, bundleDisplay: bundleDisplay, fixNotice: fixNotice, fixDetailsHtml: fixDetailsHtml, backupView: backupView };
 })();

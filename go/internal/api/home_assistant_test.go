@@ -1,10 +1,14 @@
 package api
 
 import (
+	"bytes"
 	"github.com/srcfl/ftw/go/internal/apiauth"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -149,6 +153,34 @@ func TestIngressKeepsSetupAssistantPathsUnderHA(t *testing.T) {
 	html := string(ingressAsset(page, testIngressPrefix, true))
 	if !strings.Contains(html, `<a id="assistant-resume" href="`+testIngressPrefix+`/?setup=assistant" hidden>`) {
 		t.Error("the Open the box link leaves the ingress prefix")
+	}
+}
+
+// A script that joins a base and "/name.js" gets the prefix in the middle of
+// the URL, because the ingress adds it to each string on its own. The driver
+// editor did, so it never opened in Home Assistant.
+func TestIngressNeverPrefixesTheSecondHalfOfAURL(t *testing.T) {
+	joined := regexp.MustCompile(`([\w.$)\]]+)\s*\+\s*["'` + "`" + `]` + regexp.QuoteMeta(testIngressPrefix))
+	scripts := 0
+	err := filepath.WalkDir("../../../web", func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() || filepath.Ext(path) != ".js" {
+			return err
+		}
+		js, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		scripts++
+		for _, found := range joined.FindAllSubmatch(ingressAsset(js, testIngressPrefix, false), -1) {
+			// An origin has no path, so a root URL may follow it.
+			if !bytes.HasSuffix(found[1], []byte("location.origin")) {
+				t.Errorf("%s: %s", path, found[0])
+			}
+		}
+		return nil
+	})
+	if err != nil || scripts < 50 {
+		t.Fatalf("read %d scripts: %v", scripts, err)
 	}
 }
 

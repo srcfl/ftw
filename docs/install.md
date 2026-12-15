@@ -9,6 +9,12 @@ Have you run FTW before, here or on another computer? Read
 
 - A computer that stays on: Home Assistant OS, or any 64-bit Linux computer,
   such as a Raspberry Pi 3 or newer, a mini PC or an old laptop.
+- Memory and disk. On a Linux computer FTW's service may use at most 512 MB
+  of memory, so plan for 1 GB or more to leave the system its share, and
+  about 250 MB of free disk to start with. The history then grows for three
+  months, to [about 2 GB for a home with 100
+  readings](backup-and-restore.md#which-disk). On Home Assistant FTW shares the machine's
+  memory with Home Assistant and its other apps.
 - Supported equipment. Find your inverter, battery, meter and charger in the
   [device catalog](https://srcfl.github.io/device-drivers/). A charger that
   speaks OCPP needs no driver; see [OCPP chargers](ocpp.md).
@@ -114,8 +120,9 @@ your devices and the app keep finding it.
 
 ## Next
 
-- **Phone:** get [FTW Energy for iPhone](https://apps.apple.com/app/ftw-energy/id6822024949)
-  and [pair it with your box](pairing.md). Android is coming. The
+- **Phone:** get FTW Energy for [iPhone](https://apps.apple.com/app/ftw-energy/id6822024949) or
+  [Android](https://play.google.com/store/apps/details?id=energy.ftw.app) and
+  [pair it with your box](pairing.md). The
   [webapp](https://app.ftw.energy) works in any browser.
 - **AI assistant:** [connect Claude, ChatGPT or another assistant](https://ftw.energy/#ai).
 - **Home Assistant entities:** FTW publishes its values over

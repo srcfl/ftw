@@ -56,10 +56,10 @@ FTW has no web port of its own on your network; it opens only through Home
 Assistant. Give Home Assistant a fixed address (a DHCP reservation in the
 router), so your devices keep finding it.
 
-## 4. Connect the iPhone app
+## 4. Connect the phone app
 
 In FTW, open **Settings → FTW app** and follow
-[Pair with one iPhone](pairing.md). Use the pairing link or the QR code; the
+[Pair a phone](pairing.md). Use the pairing link or the QR code; the
 phone then reaches FTW through FTW Cloud. The short code does not work in
 this app, because it needs FTW's own web port on your network.
 

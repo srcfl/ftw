@@ -41,6 +41,7 @@ func (r *Runtime) Tick() {
 	if r.identifyLocked(states, now) {
 		changed = true
 	}
+	reads, readNow := r.plugInReadsLocked(), r.readNow
 	asks := r.askLocked(now)
 	r.intentMoved = false
 	if len(asks) > 0 {
@@ -64,6 +65,9 @@ func (r *Runtime) Tick() {
 		r.applyAndReplan(acts, "car_changed")
 	} else {
 		run(acts)
+	}
+	for _, d := range reads {
+		readNow(d)
 	}
 	for _, ev := range asks {
 		r.deps.Bus.Publish(ev)
@@ -150,9 +154,33 @@ func (r *Runtime) openSessionLocked(st loadpoint.State, now time.Time) *session 
 		s.chargerIdent, s.chargerIdentAt = p.ident, p.at
 	}
 	delete(r.pendingIdent, st.ID)
+	s.opened = true
 	r.rec.Sessions[st.ID] = s
 	r.dirty = true
 	return s
+}
+
+// plugInReadsLocked lists the vehicle drivers to ask for a reading now: at a
+// plug-in no rule could name, the sources of each car that could be on it.
+// A reading made after the plug-in is what rule 2 needs, and a source that
+// reads a minute or more apart seldom makes one before the box asks.
+func (r *Runtime) plugInReadsLocked() []string {
+	var out []string
+	for lp, s := range r.rec.Sessions {
+		if !s.opened {
+			continue
+		}
+		s.opened = false
+		if s.CarID != "" || s.Asked || r.readNow == nil {
+			continue
+		}
+		if cands, _ := r.candidatesLocked(lp, s); len(cands) > 1 {
+			for _, c := range cands {
+				out = append(out, c.Sources...)
+			}
+		}
+	}
+	return out
 }
 
 // resumeSessionLocked keeps a session whose cable came back within
@@ -596,11 +624,23 @@ func (r *Runtime) notHereLocked(car *Car, s *session) (time.Time, bool) {
 // somewhere else. Two cars saying so is no answer. Nor is a cable time when
 // another charger saw a plug-in within the same window: a car whose cable
 // went in then could be on either.
+//
+// When no car says either, a third reading counts: made after this plug-in,
+// at this site, with a cable in, while no other charger has a cable in. The
+// reading's own time counts, never when it arrived: a car that drove off
+// keeps saying "cable in" until it is read again. One such car is the
+// answer, two are none, and it never corrects a tap: a wall socket holds a
+// cable too.
 func (r *Runtime) carEvidenceLocked(st loadpoint.State, s *session, states []loadpoint.State, now time.Time) (string, time.Time) {
 	plugAt := time.UnixMilli(s.PluggedMs)
 	delivering := st.CurrentPowerW >= loadpoint.DeliveringW
 	byCable := true
+	// alone: every other charger has said its cable is out.
+	alone := true
 	for _, other := range states {
+		if other.ID != st.ID && (other.PluggedIn || !other.Observed) {
+			alone = false
+		}
 		if other.ID == st.ID || !other.PluggedIn {
 			continue
 		}
@@ -613,11 +653,14 @@ func (r *Runtime) carEvidenceLocked(st loadpoint.State, s *session, states []loa
 		}
 	}
 	found, foundAt := "", time.Time{}
+	claimed := 0
+	here, hereAt, heres := "", time.Time{}, 0
 	for _, c := range r.rec.Cars {
 		if r.onOtherChargerLocked(c.ID, st.ID) {
 			continue
 		}
 		claims, away, at := false, false, time.Time{}
+		readHere, readAt := false, time.Time{}
 		for _, d := range c.Sources {
 			ss := r.sources[d]
 			if ss == nil || !ss.seen {
@@ -635,16 +678,29 @@ func (r *Runtime) carEvidenceLocked(st loadpoint.State, s *session, states []loa
 				telemetry.VehicleConnectedRank(o.ChargingState) == 3:
 				claims, at = true, now
 			}
+			if alone && !s.Tapped && ss.plugged && o.AtSite != nil && *o.AtSite && !o.At.Before(plugAt) && !o.At.After(now) {
+				readHere, readAt = true, o.At
+			}
 		}
-		if !claims || away {
+		if away {
 			continue
 		}
-		if found != "" {
-			return "", time.Time{}
+		if readHere {
+			here, hereAt, heres = c.ID, readAt, heres+1
 		}
+		if !claims {
+			continue
+		}
+		claimed++
 		found, foundAt = c.ID, at
 	}
-	return found, foundAt
+	switch {
+	case claimed == 1:
+		return found, foundAt
+	case claimed == 0 && heres == 1:
+		return here, hereAt
+	}
+	return "", time.Time{}
 }
 
 func absDuration(d time.Duration) time.Duration {
@@ -883,7 +939,7 @@ func (r *Runtime) syncLocked(now time.Time) []func() {
 }
 
 func bindingFor(car *Car) loadpoint.CarBinding {
-	return loadpoint.CarBinding{ID: car.ID, Name: car.Name, CapacityWh: car.CapacityWh, MaxW: car.MaxW}
+	return loadpoint.CarBinding{ID: car.ID, Name: car.Name, CapacityWh: car.CapacityWh, MaxW: car.MaxW, Phases: car.Phases}
 }
 
 // planningLimitLocked is the car's charge limit as the plan and the reserve

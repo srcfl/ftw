@@ -258,6 +258,8 @@ func TestValidatePlanningParamsRejectsInvalidStoragePhysics(t *testing.T) {
 		{"initial above physical", "initial_energy_wh", func(p *Params) { p.Storages[0].InitialEnergyWh = 10001 }},
 		{"negative charge power", ".max_charge_w", func(p *Params) { p.Storages[0].MaxChargeW = -1 }},
 		{"nan discharge power", ".max_discharge_w", func(p *Params) { p.Storages[0].MaxDischargeW = math.NaN() }},
+		{"nan learned import hold", ".learned.grid_import_w", func(p *Params) { p.Storages[0].Learned.GridImportW = math.NaN() }},
+		{"negative learned discharge", ".learned.discharge_w", func(p *Params) { p.Storages[0].Learned.DischargeW = -1 }},
 		{"zero efficiency", ".charge_efficiency", func(p *Params) { p.Storages[0].ChargeEfficiency = 0 }},
 		{"nan efficiency", ".charge_efficiency", func(p *Params) { p.Storages[0].ChargeEfficiency = math.NaN() }},
 		{"high efficiency", ".discharge_efficiency", func(p *Params) { p.Storages[0].DischargeEfficiency = 1.01 }},
@@ -503,26 +505,26 @@ func TestReplanRejectsInvalidPhysicsBeforeSolver(t *testing.T) {
 		{"nan export limit", func(s *Service) { s.FuseMaxW, s.MaxExportW = 11000, math.NaN() }},
 		{"infinite export limit", func(s *Service) { s.FuseMaxW, s.MaxExportW = 11000, math.Inf(1) }},
 		{"invalid plugged loadpoint", func(s *Service) {
-			s.Loadpoints = func(int) []*LoadpointSpec {
+			s.Loadpoints = func() []*LoadpointSpec {
 				return []*LoadpointSpec{{ID: "garage", PluggedIn: true, CapacityWh: 0, Levels: 1}}
 			}
 		}},
 		{"loadpoint initial outside operating bounds", func(s *Service) {
-			s.Loadpoints = func(int) []*LoadpointSpec {
+			s.Loadpoints = func() []*LoadpointSpec {
 				lp := validPlanningLoadpoint()
 				lp.SoCMin, lp.InitialSoC = 0.3, 20
 				return []*LoadpointSpec{lp}
 			}
 		}},
 		{"loadpoint target outside operating bounds", func(s *Service) {
-			s.Loadpoints = func(int) []*LoadpointSpec {
+			s.Loadpoints = func() []*LoadpointSpec {
 				lp := validPlanningLoadpoint()
 				lp.SoCMax, lp.TargetSoC = 0.7, 80
 				return []*LoadpointSpec{lp}
 			}
 		}},
 		{"loadpoint target with negative deadline", func(s *Service) {
-			s.Loadpoints = func(int) []*LoadpointSpec {
+			s.Loadpoints = func() []*LoadpointSpec {
 				lp := validPlanningLoadpoint()
 				lp.TargetSlotIdx = -1
 				return []*LoadpointSpec{lp}

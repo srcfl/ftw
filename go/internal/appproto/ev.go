@@ -188,7 +188,7 @@ func (h *Handler) loadpointHold(cmd Cmd, uptimeMs int64) error {
 		lp.Hold(id, hold)
 	} else if !lp.HoldIfOwn(id, hold, h.cfg.Clock.Now()) {
 		// An owner's hold landed after holdRules looked.
-		return h.settleAndReport(cmd.CmdID, needsOwner(cmd))
+		return h.settleAndReport(cmd.CmdID, needsOwner(cmd, ReasonHold))
 	}
 	if err := h.waitForEVSave(lp); err != nil {
 		return h.reportEVSaveUnconfirmed(cmd)
@@ -230,7 +230,7 @@ func (h *Handler) clearHold(lp Loadpoints, id string, cmd Cmd, uptimeMs int64) e
 		lp.ClearHold(id)
 	} else if !lp.ClearHoldIfOwn(id, h.cfg.Caller.Subject, h.cfg.Clock.Now()) {
 		// The hold is no longer the agent's own.
-		return h.settleAndReport(cmd.CmdID, needsOwner(cmd))
+		return h.settleAndReport(cmd.CmdID, needsOwner(cmd, ReasonHold))
 	}
 	if err := h.waitForEVSave(lp); err != nil {
 		return h.reportEVSaveUnconfirmed(cmd)
@@ -286,11 +286,17 @@ func (h *Handler) loadpointBoost(cmd Cmd, uptimeMs int64) error {
 	}
 	minSoC, _ := argNum(cmd.Args, "min_battery_soc_pct")
 	evTarget, _ := argNum(cmd.Args, "ev_target_soc_pct")
+	maxW, maxOK := argNum(cmd.Args, "max_w")
+	if _, present := cmd.Args["max_w"]; present && (!maxOK || maxW <= 0) {
+		return h.rejectArg(cmd, "max_w", cmd.Args["max_w"])
+	}
 	lease := loadpoint.BatteryBoostLease{
 		StartedAt:     now,
 		ExpiresAt:     expires,
 		MinBatterySoC: units.ClampFraction(units.FractionFromLegacyPercent(minSoC)),
 		EVTargetSoC:   units.ClampFraction(units.FractionFromLegacyPercent(evTarget)),
+		MaxW:          maxW,
+		SetBy:         h.cfg.Caller.Subject,
 	}
 	if departureAtMs, ok := argInt(cmd.Args, "departure_at_ms"); ok && departureAtMs > 0 {
 		lease.DepartureAt = time.UnixMilli(departureAtMs)
@@ -306,7 +312,15 @@ func (h *Handler) loadpointBoost(cmd Cmd, uptimeMs int64) error {
 		return err
 	}
 
-	if err := lp.Boost(id, lease, now); err != nil {
+	boost := lp.Boost
+	if h.isAgent() {
+		boost = lp.BoostIfOwn
+	}
+	if err := boost(id, lease, now); err != nil {
+		if boostHeld(err) {
+			// An owner's boost landed after holdRules looked.
+			return h.settleAndReport(cmd.CmdID, needsOwner(cmd, ReasonBoost))
+		}
 		// Live state cannot safely honour the lease — the HTTP route's 409,
 		// reported rather than swallowed, like control refusing a mode. A
 		// refusal with a reason names it in the stop reasons' vocabulary, so
@@ -355,7 +369,12 @@ func (h *Handler) cancelBoost(lp Loadpoints, id string, cmd Cmd, uptimeMs int64)
 	}
 
 	now := h.cfg.Clock.Now()
-	lp.CancelBoost(id, now)
+	if !h.isAgent() {
+		lp.CancelBoost(id, now)
+	} else if !lp.CancelBoostIfOwn(id, h.cfg.Caller.Subject, now) {
+		// The boost is no longer the agent's own.
+		return h.settleAndReport(cmd.CmdID, needsOwner(cmd, ReasonBoost))
+	}
 	if err := h.waitForEVSave(lp); err != nil {
 		return h.reportEVSaveUnconfirmed(cmd)
 	}
@@ -544,8 +563,8 @@ func surplusOnlyArg(op string, args map[string]any) (bool, *ErrorBody) {
 }
 
 // needsOwner refuses an agent's hold that met someone else's.
-func needsOwner(cmd Cmd) CmdResult {
+func needsOwner(cmd Cmd, reason string) CmdResult {
 	return CmdResult{CmdID: cmd.CmdID, State: CmdRejected, Error: &ErrorBody{
-		Code: protocol.ErrNeedsOwner, Args: map[string]any{"op": cmd.Op, "reason": "hold"},
+		Code: protocol.ErrNeedsOwner, Args: map[string]any{"op": cmd.Op, "reason": reason},
 	}}
 }

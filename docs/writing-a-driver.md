@@ -144,6 +144,12 @@ stale telemetry, relevant reloads, restarts and shutdown, so it is the path that
 returns hardware to safe autonomous operation when FTW stops being able to
 steer it.
 
+The host also calls it at every driver start, before Core's first order. When a
+loadpoint uses the driver, `driver_init` gets `config._loadpoint = true`: Core
+orders that charger, so stand it down. Without the key FTW only reads the
+charger, or an older Core is running, and another controller may own it. Leave
+it alone until Core sends an order.
+
 When the owner removes or disables a driver, FTW is done with the device, and
 the host calls the optional `driver_release()` instead. A driver whose safe
 stop is stored on the device, such as a charger held at 0 A, gives the owner's
@@ -214,12 +220,13 @@ puts the previous driver back. The assistant sets `confirmed` itself, so FTW
 cannot tell your yes from one that a web page or document put into the chat.
 Your controls in FTW, below, are the backstop.
 
-1. **Read.** The assistant reads the Lua file a device runs now, with its
-   version and where it came from.
+1. **Read.** The assistant reads the Lua a device runs now, with its version
+   and where it came from. A signed channel build wraps its source; the
+   assistant gets the plain source inside it, the same as in
+   [srcfl/device-drivers](https://github.com/srcfl/device-drivers).
 2. **Stage.** It sends the complete new source. Keep passwords, tokens and
-   keys out of Lua; the driver gets them from its configuration. A signed
-   channel build wraps its source; the assistant sends the plain source from
-   [srcfl/device-drivers](https://github.com/srcfl/device-drivers) instead.
+   keys out of Lua; the driver gets them from its configuration. FTW refuses
+   a draft that is itself a signed build.
 3. **Test.** FTW runs the draft read-only in a separate worker against the
    device's own connection: Modbus, one MQTT topic, or up to eight HTTP URLs
    on the device's hosts. The topic must be one the device's configuration
@@ -281,9 +288,14 @@ curl -sS -X POST http://127.0.0.1:8080/api/drivers/test \
 FTW does not watch Lua files. An active driver needs an FTW restart, or a real
 config change that restarts its registry entry, after the file changes. Restart
 Docker with `docker compose restart ftw`, or systemd with
-`sudo systemctl restart ftw`. To roll back a local overlay, move the local file
-out of the user-driver directory and restart; FTW then selects the managed or
-bundled file without changing its managed cache.
+`sudo systemctl restart ftw`.
+
+To go from your own file back to FTW's version, open Settings → Devices →
+Versions and press **Use FTW's v… instead**. FTW restarts the devices that use
+the driver and saves your file in `.ftw-own` in the user-driver directory.
+**Use this** on the same line runs your file again. If FTW's version does not
+start, FTW puts your file back and says why. A setting written into your own
+file, such as a VIN, must be filled in under Settings → Devices first.
 
 Host-side Lua tests live beside [`go/internal/drivers`](../go/internal/drivers):
 
@@ -344,6 +356,22 @@ car's coordinates stay there. Prefer the source's own idea of home (a Home
 Assistant zone, a TeslaMate geofence) as `at_site`: the pin is set for
 forecasts. Read the cable and the place at the driver's own cadence: never
 wake a car only to learn them.
+
+Without `plugged_since_ms`, Core still names the car from a reading made
+after the plug-in that says `plugged` and `at_site` are both true, when the
+site has no other cable in. The time that counts is `soc_observed_at_ms`, the
+time the car was read, so a replayed reading must keep its own. A source
+that reads the car over a local link the car must be near, as Bluetooth,
+may send `at_site: true` with each reading it made that way. It must leave
+the field out when a read fails, and never send `false` for a car it could
+not reach: asleep and away look the same.
+
+At a plug-in Core cannot name, it sends `plug_in` to the vehicle drivers of
+each car that could be on the charger, when they declare `telemetry_wake`.
+The command asks for a reading now instead of at the next poll: set a short
+poll interval and return `true`. It is no reason to wake the car: a car a
+cable just went into is awake, and a car that is asleep is not that car. A
+driver that does not know the command returns `false`, and nothing changes.
 
 Send a vehicle `soc` as a percent, except 1 % or less, which goes as a
 fraction: Core reads 1 or less as a fraction, so a plain `1` is 100 %.

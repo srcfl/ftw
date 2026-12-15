@@ -199,6 +199,15 @@
           what.textContent = roleText(d.role);
           row.appendChild(what);
 
+          // A phone an assistant added came by chat, not by this page, so
+          // the row says so. Other ways in need no word.
+          if (d.via === "assistant") {
+            var via = document.createElement("span");
+            via.className = "hint";
+            via.textContent = "Added by your assistant";
+            row.appendChild(via);
+          }
+
           var seen = document.createElement("span");
           seen.className = "hint";
           seen.textContent = d.last_seen_ms ? "seen " + agoText(d.last_seen_ms) : "never connected";
