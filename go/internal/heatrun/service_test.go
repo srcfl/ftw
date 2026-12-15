@@ -137,7 +137,7 @@ func (h *house) service() *Service {
 			return cut
 		},
 		Control: func(driver, control string) (drivers.CatalogControl, bool) {
-			if driver != "wiser_7" || control != "set_setpoint" {
+			if driver != "wiser_7" || (control != "set_setpoint" && control != "set_other") {
 				return drivers.CatalogControl{}, false
 			}
 			return drivers.CatalogControl{ID: control,
