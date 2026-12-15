@@ -1,0 +1,142 @@
+# A household's own heat rules, as one house has run them: a ground-source heat
+# pump, three water-heated rooms, a stove and two bathrooms with electric
+# floors. Copy what fits under `heat:` in config.yaml and change every number.
+# A rule that is left out does nothing. Prices are in the unit FTW stores them
+# in, per kWh with tax and grid fee. They run in shadow: see
+# docs/heat-house-model.md.
+heat:
+  rules:
+    pump:
+      outdoor: HP/outdoor_c
+      hot_water_top: HP/hot_water_top_c
+      offset: HP/curve_offset_c
+      every_minutes: 5
+      rooms:
+        - { name: living room, sensor: GW/zone_1_temp_c, setpoint: GW/zone_1_setpoint_c, decides: true, home_c: 23 }
+        - { name: hall, sensor: GW/zone_2_temp_c, setpoint: GW/zone_2_setpoint_c, decides: true, home_c: 21.5 }
+        # A sensor that sits badly does not decide.
+        - { name: dining room, sensor: GW/zone_3_temp_c, setpoint: GW/zone_3_setpoint_c, decides: false, home_c: 23 }
+      min_c: 20              # no deciding room may be colder in a pause
+      min_forecast_c: 19.8   # nor be guessed colder twelve hours on
+      room_fall_k_per_h: 0.1
+
+      # The pause.
+      limits: [{ min_outdoor_c: -5, max_minutes: 180 }, { min_outdoor_c: -15, max_minutes: 90 }]
+      pause_offset: -3
+      min_minutes: 30
+      max_minutes_per_day: 360
+      rest_h: 3
+      payback_h: 4           # the heat is bought back in the hours after
+      min_saving: 80
+      min_price_gap: 75
+      max_shift_kw: 0.65
+      pause_share: 0.38
+      peak: { min_price: 200, factor: 1.5, min_diff: 100, window_h: 12 }  # while the house model is not trusted
+
+      # Cooler on a dear day.
+      economy:
+        mode: auto
+        over_price: 200
+        lower_c: 1
+        curve_offset: -2
+        limits: [{ min_outdoor_c: -5, max_minutes: 240 }, { min_outdoor_c: -15, max_minutes: 120 }]
+
+      # Around the pause.
+      preheat: { offset: 2, soft_offset: 0.5, soft_minutes: 45, look_h: 15, max_h: 4, price_factor: 0.82, min_diff: 60, mean_factor: 0.95, stop_c: 22.5 }
+      pre_lower: { minutes: 90, dear_factor: 1.15 }
+      milder: { from_h: 4, to_h: 9, rise_k: 3, offset: -1.5 }
+      loops: { setback_c: 20, open_below_c: 20.1, close_at_c: 20.3, step_minutes: 20 }
+
+      hot_water: { min_c: 50, margin_c: 2.3, dear_factor: 1.1, comfort_h: 2.5, cheap_factor: 0.9, peak_factor: 1.2, peak_diff: 80, peak_within_h: 18 }
+
+      # A stove in the first room. `act: false` only says when it would pause.
+      fire:
+        act: false
+        room: 0
+        beside: 1
+        third: 2
+        rise_k: 1.5
+        beside_share: 0.4
+        min_after_h: 12
+        max_after_h: 16
+        price_factor: 1.1
+        margin_k: 1.5
+        margin_min_k: 0.8
+        margin_step_k: 0.35
+        margin_low_k: 0.5
+        too_low_k: 0.3
+        max_minutes: 90
+        rest_minutes: 60
+        max_minutes_per_day: 180
+
+    floors:
+      rooms:
+        - name: bathroom
+          air: bath/room_temp_c
+          floor: bath/floor_temp_c
+          on_floor: bath/regulates_floor
+          limited: bath/output_limited
+          heating: bath/relay_on
+          setpoint_c: 21
+          min_set_c: 5
+          max_set_c: 30
+          floor_min_c: 20
+          comfort_c: 24.5
+          cheap_day_c: 25.5
+          dear_minus_k: 1.5
+          economy_dear_minus_k: 2
+          peak_minus_k: 2
+          store_k: 1
+          floor_max_c: 26.5
+          rest_floor_k: 1.5
+          rest_air_k: 1
+          pump_first: true
+        - name: entrance
+          air: hall/room_temp_c
+          floor: hall/floor_temp_c
+          setpoint_c: 20
+          min_set_c: 5
+          max_set_c: 30
+          floor_min_c: 20
+          comfort_c: 23
+          dear_minus_k: 1.5
+          economy_dear_minus_k: 2
+          peak_minus_k: 2.5
+          floor_max_c: 24.5
+          door: hall/door_open
+          door_minutes: 15
+      economy: { mode: auto, over_price: 200, lower_c: 1 }
+      min_c: 20
+      max_c: 26
+      horizon_h: 24
+      comfort_cost: 18
+      economy_cost: 10
+      store_cost: 0.5
+      lower_max_k: 1
+      dear_factor: 1.1
+      peak: { min_price: 200, factor: 3, min_diff: 0, window_h: 12 }
+      peak_max_h: 3
+      save_share: 0.05
+      save_min: 5
+      slot_min: 0.5
+      save_per_day: 50
+      keep_share: 0.8
+      cheap_day: 150
+      dear_day: 260
+      floor_peak: { min_price: 200, factor: 1.45, min_diff: 80, window_h: 12 }
+      cheap_factor: 0.88
+      cheap_peak: 1.15
+      hysteresis_k: 0.5
+      lift_k: 2
+      wait_h: 6
+      wait_factor: 0.9
+      wait_margin_k: 1
+      floor_over_air_k: 1.5
+      steady_h: 3
+      steady_k: 0.6
+      steady_share: 0.5
+      active:
+        - { from: 5, to: 8.5, days: weekday }
+        - { from: 5, to: 11, days: weekend }
+        - { from: 17, to: 22.5 }
+      before_h: 2.5

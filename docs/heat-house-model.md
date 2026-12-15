@@ -3,7 +3,7 @@
 The house model (`heattwin`) learns a whole house at once: supply water, hot
 water, electricity, water-heated rooms and rooms with their own electric
 heater. This page is for an owner who wants to try it. Nothing here writes to
-a device unless `heat.write` is on, and the pause never does.
+a device unless `heat.write` is on, and the rules in section 4 never do.
 
 It has run in one house. What it does in another is not known, which is what
 a trial is for.
@@ -60,16 +60,31 @@ with one.
 ## 3. Plan with it, in shadow
 
 Set `model: house` on a zone in `heat.zones` for the air of a room with its
-own electric heater, and leave `heat.write` off. `heat.pause` proposes when a
-heat pump would stand still. `config.example.yaml` shows both. The plan is in
+own electric heater, and leave `heat.write` off. The plan is in
 `/api/heat/plan`, and each slot's outcome in `heat-shadow.jsonl`.
 
-A pause is proposed only while the power, hot water and every listed room are
-trusted, and the model expects each to stay above its floor less its own mean
-error. It is not written because Core does not yet keep the hot-water timer
-and the pauses begun across a restart.
+## 4. The household's own rules, in shadow
 
-## 4. What to judge
+`heat.rules` holds rules a planner does not know: when to pause a heat pump,
+preheat before it, time the hot water, close and reopen the rooms' loops, how
+warm an electric floor should be, and what to do with a fire in the stove.
+[heat-rules.example.yaml](heat-rules.example.yaml) has all of them, with the
+numbers one house runs. A rule that is left out does nothing.
+
+What they would do now is under `rules` in `/api/heat/plan`, and every change
+in `heat-rules.jsonl`. Their state survives a restart, so a pause under way
+and the day's limit are kept.
+
+They are **never written**, whatever `heat.write` says:
+
+- Core holds one control per driver at a time, and a heat pump needs its
+  pause, its curve and its hot water mode held together.
+- Core does not keep the hot-water floor and timer of ADR 0012 yet.
+
+A household whose own script already controls the devices can compare the two:
+the rules read the same house and say what they would have done.
+
+## 5. What to judge
 
 After at least two weeks with ordinary weather:
 

@@ -343,18 +343,10 @@ fleet_ping:
 #       target_c: 22
 #       min_c: 20
 #       max_c: 24
-#   # When the house's heat pump would stand still through dear hours. Shadow
-#   # only: it is shown in /api/heat/plan and never written.
-#   pause:
-#     min_saving: 80                      # price unit x kWh, per pause
-#     min_price_gap: 75                   # above the price right after it
-#     min_minutes: 30
-#     max_minutes_per_day: 360
-#     rest_h: 3
-#     payback_h: 4
-#     limits: [{ min_outdoor_c: -5, max_minutes: 180 }, { min_outdoor_c: -15, max_minutes: 90 }]
-#     rooms: [{ sensor: LK/zone_1_temp_c, min_c: 20 }]
-#     # hot_water_min_c: 50               # 50 when left out
+#   # The household's own rules for pausing, preheating, hot water, loops,
+#   # electric floors and a stove, in shadow. docs/heat-rules.example.yaml is a
+#   # whole one to start from.
+#   rules: {}
 
 # Peak-power tariff (weekday 06–20 local time). Same minor units as
 # grid_tariff_ore_kwh, per kW, excluding VAT. 0 disables it.

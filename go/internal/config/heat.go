@@ -6,6 +6,7 @@ import (
 	"regexp"
 
 	"github.com/srcfl/ftw/go/internal/heatplan"
+	"github.com/srcfl/ftw/go/internal/heatrules"
 )
 
 // Heat is the owner's heat control (docs/adr/0012). Everything in it is the
@@ -23,51 +24,10 @@ type Heat struct {
 	// every zone, before they are acted on. Nil means no limit.
 	Savings *heatplan.SavingsGate `yaml:"savings,omitempty" json:"savings,omitempty"`
 	Zones   []HeatZone            `yaml:"zones,omitempty" json:"zones,omitempty"`
-	// Pause proposes when a heat pump should stand still through dear hours,
-	// from the house model. It is shadow only: nothing is written, whatever
-	// Write says.
-	Pause *HeatPause `yaml:"pause,omitempty" json:"pause,omitempty"`
-}
-
-// HeatPause is the owner's rules for pausing a heat pump.
-type HeatPause struct {
-	heatplan.PauseRules `yaml:",inline"`
-	// Rooms are the water-heated rooms a pause must leave warm enough.
-	Rooms []HeatPauseRoom `yaml:"rooms" json:"rooms"`
-	// HotWaterMinC is the least a pause may leave at the top of the tank.
-	// Nil is 50 °C, the hot-water floor of docs/adr/0012.
-	HotWaterMinC *float64 `yaml:"hot_water_min_c,omitempty" json:"hot_water_min_c,omitempty"`
-}
-
-// HeatPauseRoom is one room's floor. Sensor is the house model's key for it.
-type HeatPauseRoom struct {
-	Sensor string  `yaml:"sensor" json:"sensor"`
-	MinC   float64 `yaml:"min_c" json:"min_c"`
-}
-
-// Validate refuses pause rules that cannot be read one way.
-func (p *HeatPause) Validate() error {
-	if p == nil {
-		return nil
-	}
-	if err := p.PauseRules.Validate(); err != nil {
-		return err
-	}
-	if len(p.Rooms) == 0 {
-		return fmt.Errorf("rooms: at least one room must be kept warm")
-	}
-	for i, r := range p.Rooms {
-		if !heatKey.MatchString(r.Sensor) {
-			return fmt.Errorf("rooms[%d]: sensor must be \"<driver>/<metric>\"", i)
-		}
-		if !(r.MinC >= 5 && r.MinC <= 30) {
-			return fmt.Errorf("rooms[%d]: min_c must be 5 to 30", i)
-		}
-	}
-	if w := p.HotWaterMinC; w != nil && !(*w >= 0 && *w <= 90) {
-		return fmt.Errorf("hot_water_min_c must be 0 to 90")
-	}
-	return nil
+	// Rules are the household's own rules for the heat pump and the electric
+	// floors, worked out in shadow: what they would do is shown and logged,
+	// and nothing is written, whatever Write says.
+	Rules *heatrules.Config `yaml:"rules,omitempty" json:"rules,omitempty"`
 }
 
 // HeatZone is one heated thing: a room's air, a floor.
@@ -185,8 +145,8 @@ func (h *Heat) Validate() error {
 			return fmt.Errorf("heat.savings: %w", err)
 		}
 	}
-	if err := h.Pause.Validate(); err != nil {
-		return fmt.Errorf("heat.pause: %w", err)
+	if err := h.Rules.Validate(); err != nil {
+		return fmt.Errorf("heat.rules: %w", err)
 	}
 	seen := map[string]bool{}
 	for i, z := range h.Zones {

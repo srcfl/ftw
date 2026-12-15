@@ -76,11 +76,14 @@ type Inputs struct {
 	Config func() *config.Heat
 	Twins  func() []thermaltwin.ZoneStatus
 	// House is the common house model and when it last learned, for zones
-	// with model: house and for pauses. Nil means there is none.
-	House   func() ([]heattwin.Zone, time.Time)
-	Latest  func(driver, metric string) (float64, time.Time, bool)
-	Prices  func(from, to time.Time) []Price
-	Outdoor func(from time.Time, n int) ([]float64, bool)
+	// with model: house and for the rules. Nil means there is none.
+	House func() ([]heattwin.Zone, time.Time)
+	// RulesDir is where the rules keep their state and log. Empty keeps both
+	// in memory only.
+	RulesDir string
+	Latest   func(driver, metric string) (float64, time.Time, bool)
+	Prices   func(from, to time.Time) []Price
+	Outdoor  func(from time.Time, n int) ([]float64, bool)
 	// Control is the declared control behind "<driver>/<control>".
 	Control func(driver, control string) (drivers.CatalogControl, bool)
 	// Writer is nil when nothing may be written, whatever the config says.
@@ -143,8 +146,8 @@ type Snapshot struct {
 	Write   bool       `json:"write"`
 	Gate    Gate       `json:"gate"`
 	Zones   []ZonePlan `json:"zones"`
-	// Pause is when the heat pump would stand still, shadow only.
-	Pause *PausePlan `json:"pause,omitempty"`
+	// Rules is what the household's own rules would do now, shadow only.
+	Rules *RulesNow `json:"rules,omitempty"`
 	// Prices is the horizon's price per slot, from At.
 	Prices []float64 `json:"prices,omitempty"`
 }
@@ -181,8 +184,8 @@ type Service struct {
 	tracks       map[string]*slotTrack // by zone: the slot in progress
 	shadowFailed bool
 
-	rests  map[string][]rest // by zone: the house model's drift, one day
-	pauses []PauseWindow     // the pauses begun, two days
+	rests map[string][]rest // by zone: the house model's drift, one day
+	rules ruleRun
 
 	cancel context.CancelFunc
 	done   chan struct{}
@@ -229,6 +232,7 @@ func (s *Service) Start(ctx context.Context) {
 // values change only at Tick.
 func (s *Service) Refresh(ctx context.Context) {
 	s.mu.Lock()
+	s.rulesLocked()
 	s.refreshLocked(ctx)
 	moved := s.dropReleasedLocked()
 	changed := s.changed
@@ -319,6 +323,7 @@ func (s *Service) Snapshot() Snapshot {
 	defer s.mu.Unlock()
 	out := s.last
 	out.Zones = append([]ZonePlan(nil), s.last.Zones...)
+	out.Rules = s.rules.now
 	return out
 }
 
@@ -371,7 +376,7 @@ func (s *Service) tickLocked(ctx context.Context) {
 		cfg = s.in.Config()
 	}
 	snap := Snapshot{At: now}
-	if cfg == nil || (len(cfg.Zones) == 0 && cfg.Pause == nil) || cfg.Validate() != nil {
+	if cfg == nil || (len(cfg.Zones) == 0 && cfg.Rules == nil) || cfg.Validate() != nil {
 		s.last = snap
 		s.releaseAllLocked(ctx)
 		return
@@ -395,9 +400,6 @@ func (s *Service) tickLocked(ctx context.Context) {
 			key := config.HeatModelHouse + ":" + z.Sensor
 			twins[key], rests[key] = t, houseRest{restC, z.HorizonH}
 		}
-	}
-	if cfg.Pause != nil {
-		snap.Pause = s.pauseLocked(cfg.Pause, house, price, start)
 	}
 
 	zones := make([]ZonePlan, len(cfg.Zones))

@@ -1594,9 +1594,10 @@ func main() {
 			defer cfgMu.RUnlock()
 			return cfg.Heat
 		},
-		Twins:  thermalTwins.Snapshot,
-		House:  heatTwin.Snapshot,
-		Latest: tel.LatestMetric,
+		Twins:    thermalTwins.Snapshot,
+		House:    heatTwin.Snapshot,
+		RulesDir: dataDir,
+		Latest:   tel.LatestMetric,
 		Prices: heatPrices(st, func() string {
 			cfgMu.RLock()
 			defer cfgMu.RUnlock()

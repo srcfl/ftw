@@ -3,9 +3,13 @@ package heatrun
 import (
 	"context"
 	"math"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/srcfl/ftw/go/internal/config"
 	"github.com/srcfl/ftw/go/internal/heatplan"
@@ -102,62 +106,85 @@ func TestHouseDriftGivesTheModelsOwnThreeHours(t *testing.T) {
 	}
 }
 
-func pausing() *config.HeatPause {
-	return &config.HeatPause{
-		PauseRules: heatplan.PauseRules{MinSaving: 80, MinPriceGap: 75, MinMinutes: 30, MaxMinutesPerDay: 360, RestH: 3, PaybackH: 3,
-			Limits: []heatplan.PauseLimit{{MinOutdoorC: -5, MaxMinutes: 180}}},
-		Rooms: []config.HeatPauseRoom{{Sensor: "g/zone_1_temp_c", MinC: 20}},
-	}
-}
-
-// The pause starts with the peak, keeps its end, and writes nothing though
-// heat.write is on.
-func TestPauseRunsThroughThePeakInShadow(t *testing.T) {
+func TestRulesRunInShadow(t *testing.T) {
 	h, zones, at := modelled()
-	h.cfg = &config.Heat{Write: true, Pause: pausing(), Zones: h.cfg.Zones}
-	h.cfg.Zones[0].Control = ""
-	h.cfg.Write = false
+	h.cfg.Write = true
+	var c config.Heat
+	if err := yaml.Unmarshal([]byte(`
+rules:
+  pump:
+    outdoor: hp/out
+    hot_water_top: hp/hw
+    every_minutes: 5
+    rooms: [{ name: hall, sensor: g/zone_1_temp_c, setpoint: g/set, decides: true, home_c: 21 }]
+    min_c: 20
+    min_forecast_c: 19.8
+    room_fall_k_per_h: 0.1
+    limits: [{ min_outdoor_c: -5, max_minutes: 180 }]
+    pause_offset: -3
+    min_minutes: 30
+    max_minutes_per_day: 360
+    rest_h: 3
+    payback_h: 3
+    min_saving: 80
+    min_price_gap: 75
+    max_shift_kw: 1
+    pause_share: 0.4
+    peak: { min_price: 200, factor: 1.5, min_diff: 100, window_h: 12 }
+    hot_water: { min_c: 45, margin_c: 2, dear_factor: 1.1, comfort_h: 2.5, cheap_factor: 0.9, peak_factor: 1.2, peak_diff: 80, peak_within_h: 18 }
+    loops: { setback_c: 20, open_below_c: 20.1, close_at_c: 20.3, step_minutes: 20 }
+`), &c); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	h.cfg = &c
+	*zones = append(*zones,
+		heattwin.Zone{ID: "flow8", Kind: heattwin.KindFlow, Challenger: heattwin.Variant{Status: "trusted"}},
+		heattwin.Zone{ID: "power8", Kind: heattwin.KindPower, Challenger: heattwin.Variant{Status: "trusted", Ahead: fp(1.4), Off: fp(1.3)}})
+	dir := t.TempDir()
 	s := houseService(h, zones, at)
-	active := 0
-	for h.now = time.Date(2026, 11, 17, 15, 0, 0, 0, time.Local); h.now.Hour() < 22; h.now = h.now.Add(slot) {
+	s.in.Latest = func(driver, metric string) (float64, time.Time, bool) {
+		v, ok := map[string]float64{"out": 2, "hw": 53, "zone_1_temp_c": 21.5, "set": 21}[metric]
+		return v, h.now, ok
+	}
+	s.in.RulesDir = dir
+	paused := func() *RulesNow {
 		*at = h.now
-		s.Tick(context.Background())
-		p := s.Snapshot().Pause
-		if want := h.now.Hour() >= 17 && h.now.Hour() < 20; p.Active != want {
-			t.Fatalf("%s: active %v (%s) %+v", h.now.Format("15:04"), p.Active, p.Reason, p.Windows)
+		s.Refresh(context.Background())
+		r := s.Snapshot().Rules
+		if r == nil || r.Pump == nil {
+			t.Fatalf("no rules: %+v", r)
 		}
-		if p.Active {
-			active++
-		}
+		return r
 	}
-	if active != 12 || len(h.w.sent) != 0 {
-		t.Fatalf("active %d quarters, sent %v", active, h.w.sent)
+	h.now = time.Date(2026, 11, 17, 15, 0, 0, 0, time.Local)
+	if paused().Pump.Pause {
+		t.Fatal("paused before the peak")
 	}
-}
+	h.now = time.Date(2026, 11, 17, 17, 30, 0, 0, time.Local)
+	r := paused()
+	if !r.Pump.Pause || r.Pump.CurveOffset != -3 || r.Pump.HotWater != "economy" || len(r.Pump.Loops) != 1 {
+		t.Fatalf("in the peak: %+v", r.Pump)
+	}
+	if len(h.w.sent) != 0 {
+		t.Fatalf("shadow rules wrote %v", h.w.sent)
+	}
 
-func TestPauseStopsWhenWhatItStandsOnFails(t *testing.T) {
-	for name, change := range map[string]func([]heattwin.Zone){
-		"room":            func(z []heattwin.Zone) { z[3].Challenger.Off = fp(20.1) },
-		"room untrusted":  func(z []heattwin.Zone) { z[3].Challenger.Status = "drifting" },
-		"hot water":       func(z []heattwin.Zone) { z[2].Challenger.Off = fp(50.5) },
-		"power untrusted": func(z []heattwin.Zone) { z[1].Challenger.Status = "unproven" },
-		"power unknown":   func(z []heattwin.Zone) { z[1].ID = "other" },
-	} {
-		h, zones, at := modelled()
-		h.cfg = &config.Heat{Pause: pausing()}
-		s := houseService(h, zones, at)
-		h.now = time.Date(2026, 11, 17, 17, 0, 0, 0, time.Local)
-		*at = h.now
-		s.Tick(context.Background())
-		if p := s.Snapshot().Pause; p == nil || !p.Active {
-			t.Fatalf("%s: setup: %+v", name, p)
-		}
-		change(*zones)
-		h.now = h.now.Add(slot)
-		*at = h.now
-		s.Tick(context.Background())
-		if p := s.Snapshot().Pause; p.Active || p.Reason == "" {
-			t.Errorf("%s: %+v", name, p)
-		}
+	// A restart in the pause carries on with it: the loops and the day's
+	// limit are remembered.
+	end := r.Pump.Windows[0].To
+	again := houseService(h, zones, at)
+	again.in.Latest, again.in.RulesDir = s.in.Latest, dir
+	h.now = h.now.Add(10 * time.Minute)
+	*at = h.now
+	again.Refresh(context.Background())
+	p := again.Snapshot().Rules.Pump
+	if !p.Pause || p.Windows[0].To != end || len(again.rules.state.Pump.Windows) != 1 {
+		t.Fatalf("after a restart: %+v", p)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "heat-rules.jsonl")); err != nil || !strings.Contains(string(b), `"pause":true`) {
+		t.Fatalf("log: %v %s", err, b)
 	}
 }
