@@ -11,6 +11,7 @@ import (
 	"os"
 	"sync"
 	"syscall/js"
+	"time"
 
 	"github.com/srcfl/ftw/go/internal/mdnsresolve"
 )
@@ -80,6 +81,12 @@ func main() {
 	host.Call("ready", api)
 
 	reason := <-b.exit
+	// End from a timer, never inside the JS call that sent the exit. Go runs
+	// every runnable goroutine before it hands a call back to JS, so a stop()
+	// that needs no I/O (no device answers) would end the program inside
+	// new Promise(executor), and wasm_exec.js then reads the instance it has
+	// just deleted.
+	time.Sleep(time.Millisecond)
 	if fn := host.Get("exited"); fn.Type() == js.TypeFunction {
 		fn.Invoke(reason)
 	}
