@@ -22,7 +22,6 @@ import (
 	"github.com/srcfl/ftw/go/internal/control"
 	"github.com/srcfl/ftw/go/internal/drivers"
 	modbuscli "github.com/srcfl/ftw/go/internal/modbus"
-	mqttcli "github.com/srcfl/ftw/go/internal/mqtt"
 	"github.com/srcfl/ftw/go/internal/sitelogic"
 	"github.com/srcfl/ftw/go/internal/telemetry"
 )
@@ -98,9 +97,7 @@ func NewCore(opts Options) (*Core, error) {
 	}
 	tel := telemetry.NewStore()
 	reg := drivers.NewRegistry(tel)
-	reg.MQTTFactory = func(name string, c *config.MQTTConfig) (drivers.MQTTCap, error) {
-		return mqttcli.DialWithOptions(c.Host, c.Port, c.Username, c.Password, "ftw-"+name, c.AllowUnverifiedLocal)
-	}
+	useMQTT(reg)
 	modbus := modbuscli.NewEngine()
 	reg.ModbusFactory = func(name string, c *config.ModbusConfig) (drivers.ModbusCap, error) {
 		return modbus.OpenWithTimeout(c.Host, c.Port, c.UnitID, c.AllowUnverifiedLocal, time.Duration(c.TimeoutS)*time.Second)

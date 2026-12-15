@@ -1,3 +1,5 @@
+//go:build !ftw_modbus_only
+
 package drivers
 
 import (

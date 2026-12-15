@@ -451,15 +451,13 @@ In order; the first one decides whether the rest is worth doing.
    run time, and whether memory levels off over hours (section 5 has only
    2 minutes). Check that `.local` names fail as expected and that raw TCP to
    port 502 works from the app sandbox.
-2. **Shrink memory toward Athom's 30 MB guidance.** Measure each option
-   before keeping it: build tags that drop `net/http` and `crypto/tls` for
-   Modbus/MQTT-only sites (up to about 2.4 MB of code), JSON-only config (yaml
-   0.34 MB), `wasm-opt -Oz`, fewer inits; `GOMEMLIMIT` once the Go heap is
-   known. V8 keeps a copy of the module's bytes, so every MB of wasm costs
-   twice.
-3. **Move the dispatch gate into a shared package.** `ftw-homey` copies the
-   site-meter gate from `cmd/ftw/site_dispatch_safety.go`; both should call
-   one `internal` function so the safety rule cannot drift.
+2. **Shrink memory toward Athom's 30 MB guidance.** The Modbus-only build
+   is done (section 8: 13 MB less private memory). Still to measure, each
+   before keeping it: JSON-only config (yaml 0.34 MB), `wasm-opt -Oz`, fewer
+   inits; `GOMEMLIMIT` once the Go heap is known. V8 keeps a copy of the
+   module's bytes, so every MB of wasm costs twice.
+3. **Move the dispatch gate into a shared package.** Done:
+   `internal/sitelogic` (section 7). `cmd/ftw` and `ftw-homey` call one gate.
 4. **Cut the compile-time dependencies instead of stubbing them.** `control`
    imports `mpc`, which imports `state` (SQLite, Parquet); `drivers` imports
    `config`, which imports `state`. Narrow interfaces there would remove
@@ -635,3 +633,110 @@ target.
   `contract/` and `go/protocol/` have.
 - **A site without a meter.** The box opens the gate without a configured
   site meter; Homey v0 refuses. Should one rule hold everywhere?
+
+## 8. Modbus-only Homey build (`ftw_modbus_only`)
+
+Measured 2026-12-15, same machine and Node as section 5, at `201bac38` plus
+this change.
+
+### What pulled in `net/http` and TLS
+
+`go list -deps` of the js/wasm build, non-standard packages that import
+`net/http`, `crypto/tls` or `crypto/x509`:
+
+| Package | Why |
+|---|---|
+| `internal/drivers` | Lua `http_*` (with a cookie jar, which brings `x/net/publicsuffix`) and `ws_*` capabilities |
+| `gorilla/websocket` | the `ws_*` capability |
+| `eclipse/paho.mqtt.golang` | MQTT (its WebSocket transport and TLS) |
+| `simonvetter/modbus` | its TLS client; `internal/modbus` uses only its timeout sentinel |
+| `cmd/ftw-homey` | `installRoots`: Node's CA store for `crypto/x509` |
+
+In an empty js/wasm program, importing `net` costs 2.53 MB, `net/http`
+4.70 MB, `crypto/tls` 4.39 MB, and a reachable TLS handshake 7.22 MB.
+
+### The tag
+
+`ftw_modbus_only` swaps, per file, the implementation for a refusal:
+
+- `drivers/lua_host_http.go` (moved out of `registerHost` unchanged, with the
+  transport helpers), `lua_http_request.go`, `ws_cap.go` →
+  `lua_host_http_lean.go`. Every `http_*` and `ws_*` function stays defined
+  and returns `nil, "<name>: not available in this FTW build (Modbus only)"`;
+  `NewGorillaWS` returns no client. `HostEnv.TrialHTTP` is typed by an alias
+  so `host.go` needs no `net/http`.
+- `modbus/sv_timeout.go` → `sv_timeout_lean.go`. The lean build links no
+  simonvetter client, and the text match in `isTransportError` still
+  catches its "request timed out".
+- `cmd/ftw-homey/mqtt.go` → `mqtt_lean.go`. A driver with an `mqtt` block is
+  refused when it is added: `mqtt capability: mqtt: not available in this FTW
+  build (Modbus only)`.
+- `cmd/ftw-homey/roots_js.go` → `roots_js_lean.go` (no CA store).
+
+Without the tag, every build is as before: the native `go build ./...` and
+the `drivers`, `modbus` and `ftw-homey` tests pass. Test files for the
+removed code carry `!ftw_modbus_only`. The lean build's own test:
+`go test -tags ftw_modbus_only -run ModbusOnly ./internal/drivers`.
+`LEAN=1 homey/scripts/build-core.sh` builds it and stages only the drivers
+that call none of `http_*`, `ws_*` or `mqtt_*`.
+
+### Size and memory
+
+Both cores built the same way, run by `run-node.js` for 40 s with
+`--liftoff-only` and `test/sungrow-sim.yaml`. **No device answered**: the
+simulator was not running, so the Sungrow driver got "connection refused"
+on every poll and the gate stayed `site_meter_stale`. This compares load,
+start and idle with reconnect attempts. Steady polling added 4–7 MB in
+section 5 and is not measured here.
+
+| | default | `ftw_modbus_only` |
+|---|---:|---:|
+| `ftw-core.wasm` | 17,648,201 B | 10,272,656 B (−42 %) |
+| gzip -9 | 4,388,014 B | 2,687,137 B |
+| staged drivers | 45, 1.4 MB | 25, 720 KB |
+| load | 112 ms | 62 ms |
+| `start` | 179 ms | 169 ms |
+| private after load | 68.3 MB | 45.2 MB |
+| private, 40 s | 64.3 MB | 50.8 MB |
+| peak RSS (`VmHWM`) | 113.8 MB | 95.6 MB |
+| wasm linear memory | 14.5 MB | 11 MB |
+| JS heap used | 6 MB | 6 MB |
+| CPU, whole process | 0.2–0.7 % | 0.2–1 % |
+
+A bare `node` is 8.4 MB private, so the core's own share falls from about
+56 MB to 42 MB. PSS moved with page-cache reclaim on this busy machine
+(102 → 58 MB within one default run), so private memory is the figure to
+compare.
+
+### What it costs
+
+20 of the 45 bundled drivers call `http_*`, `ws_*` or `mqtt_*` (13 HTTP, 2
+WebSocket, 8 MQTT; some use more than one), so they cannot run in this
+build. Among them is Ferroamp over MQTT. The 25 that can: ctek, ctek_v2,
+deye, deye-svk, ferroamp_modbus, foxess_h3_smart, fronius,
+fronius_smart_meter, goodwe, growatt, huawei, kostal, pixii, sdm630, sma,
+sma_pv, sofar, solaredge_legacy, solaredge, solaredge_pv, solis,
+solis_string, sungrow, victron, zuidwijk_p1.
+
+### A shutdown bug these runs found
+
+With no device answering, `stop()` crashed in both builds with
+`TypeError: Cannot read properties of undefined (reading 'exports')` in
+`wasm_exec.js` `valueNew`. Go runs every runnable goroutine before it hands
+a call back to JS. Because no write had to wait for a socket, the program
+exited inside the `new Promise(executor)` that `stop` returns, and
+`wasm_exec.js` then read the instance it had just deleted. Section 5's runs
+had a live simulator and never hit this. Fix: `main` waits one timer tick
+before it returns, so the program always ends from a top-level resume. Both
+builds now stop cleanly (19–23 ms, exit 0).
+
+### Toward 30 MB
+
+At about 51 MB private, the lean core still holds well over Athom's 30 MB
+(which is PSS, and Homey's own figure has not been measured; section 6
+step 1). What remains: an estimated 10 MB is V8's copy of the module bytes, 11 MB
+is Go's linear memory (it never shrinks), and the rest is Liftoff code and
+V8 itself. Within this design, the next levers are those in section 6
+step 2. A core far below 30 MB would run `sitelogic` as a TinyGo module
+(12 KB, section 7) with drivers outside Go. That is a different
+architecture and a question for Fredrik.

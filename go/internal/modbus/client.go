@@ -14,8 +14,6 @@ import (
 	"syscall"
 	"time"
 
-	sv "github.com/simonvetter/modbus"
-
 	"github.com/srcfl/ftw/go/internal/drivers"
 )
 
@@ -625,7 +623,7 @@ func isTransportError(err error) bool {
 	// timeout can leave the TCP socket ESTABLISHED while the device has gone
 	// mute on that session — observed on CTEK CSOS chargers, where a fresh
 	// connection answers instantly. Redialing is the correct response.
-	if errors.Is(err, sv.ErrRequestTimedOut) {
+	if isSVRequestTimeout(err) {
 		return true
 	}
 	var netErr net.Error
