@@ -181,7 +181,90 @@ meter reading 4 s in, then grid export goes from −3.5 kW to about −0.2 kW in
 
 ## 3. Host interface (Go ↔ JS)
 
-_(next step)_
+**Decision: the host lends raw TCP sockets; every protocol stays in Go.**
+FTW's driver host already funnels every device connection — Modbus TCP
+(`internal/modbus`), MQTT (`internal/mqtt`, paho's custom dial), Lua
+`host.http_*` (the transport's `DialContext`), WebSocket and raw TCP — through
+one dialer, `mdnsresolve.Dialer`. So one hook,
+`mdnsresolve.SetHostDialer(fn)`, moves all of them onto Node sockets, and the
+Modbus framing, MQTT, HTTP/1.1, TLS (with pinning), allowlists, timeouts and
+error classification are Core's own code, unchanged. The alternative —
+JS implementing Modbus/MQTT/HTTP clients with npm libraries — would duplicate
+protocol semantics FTW tests (transport vs. refused errors, reconnect
+back-off, redirect rules for writes) and grow the app.
+
+With a host dialer the host resolves names (`.local` included) — the same
+trust as the system-resolver fallback `mdnsresolve` already takes. Natively the
+hook is nil and nothing changes (`internal/mdnsresolve/host_dial_test.go`).
+
+### Contract
+
+Go side: `go/cmd/ftw-homey/main_js.go`, `hostnet_js.go`. JS side:
+`homey/app/lib/ftw-host.ts` (no Homey dependency). The host sets
+`globalThis.ftwHost` before `go.run()`:
+
+| Member | Direction | Shape |
+|---|---|---|
+| `tcpConnect(host, port, timeoutMs, onEvent)` | Go → JS | `Promise<{id, localAddress, localPort, remoteAddress, remotePort}>`; rejects `{code, message}` (Node's error code: `ECONNREFUSED`, `ETIMEDOUT`, `ENOTFOUND`, …) |
+| `onEvent(kind, payload)` | JS → Go | `"data"` (`Uint8Array`), `"end"`, `"error"` (`{code, message}`), then always `"close"` last |
+| `tcpWrite(id, bytes)` | Go → JS | `Promise<void>`, resolved when Node accepted the bytes |
+| `tcpClose(id)` | Go → JS | destroys the socket; `"close"` follows |
+| `rootCertificates` | JS → Go | Node's `tls.rootCertificates`; Go installs them with `x509.SetFallbackRoots` when the container has no CA files |
+| `ready(api)` | Go → JS | once, with `{version, start(optionsJSON), status(), setMode(mode), stop()}`; every call returns a Promise |
+| `exited(reason)` | Go → JS | the core is about to exit |
+
+`start` takes `{config, base_dir, mode}`: `config` is an ordinary FTW config
+(YAML or JSON), `base_dir` resolves driver Lua paths. `status()` returns the
+`Status` JSON in `core.go`: mode, dispatch gate (`ok` or the reason),
+grid/PV/battery as `{w, at_ms}` with the oldest contributing timestamp, SoC,
+targets, and per-driver health. A value that is not live is absent, never a
+stale number.
+
+Go maps Node error codes to what Core's transport checks expect: errnos
+(`syscall.ECONNREFUSED`, …), `*net.DNSError`, `os.ErrDeadlineExceeded` (a
+`net.Error` with `Timeout()`), all wrapped in `*net.OpError`. Deadlines are
+Go timers; a dial cancelled while Node is still connecting closes the late
+socket.
+
+### js/wasm rules this depends on
+
+- **A Go function called from JS must not block on anything async.** File
+  reads (Node `fs` callbacks), log writes, sockets and driver commands all
+  are. Every export therefore runs on its own goroutine and returns a
+  Promise; `hostConn.handle` (called from Node's event loop) only appends to a
+  buffer and signals.
+- **After Go exits, nothing may call into it.** `wasm_exec.js` leaves Go's
+  timers scheduled, and Node delivers socket events on later ticks; either
+  calls `_resume()` on a dead instance, which throws inside Node's event loop
+  and would take a Homey app down. The host makes late resumes no-ops, clears
+  Go's timers and stops delivering socket events when `go.run()` settles.
+  `go.exit` never calls `process.exit`.
+- Go's stdout/stderr go through `globalThis.fs`; the host keeps Node's `fs`
+  for files (Lua drivers) and routes fds 1 and 2 to a logger.
+- One core per process (`globalThis.ftwHost` is a singleton).
+
+### Run it in plain Node
+
+```sh
+make drivers && homey/scripts/build-core.sh
+cd homey/app && npm ci && npm run build
+go run ./go/cmd/sim-sungrow -addr tcp://127.0.0.1:5502 &   # from the repo root
+node .homeybuild/scripts/run-node.js --config test/sungrow-sim.yaml \
+  --base-dir ../.. --mode self_consumption --for 60
+```
+
+Result (2026-12-15, Node 22.23.2, `sim-sungrow`, real `drivers/sungrow.lua`
+over Modbus TCP through Node sockets): load 100–190 ms, `start` 170–240 ms;
+gate `site_meter_stale` until the first meter reading, then grid export goes
+from about −2.1 kW to within ±100 W in 15 s; `stop()` returns the inverter to
+self-consumption, closes its socket and exits cleanly. Same behaviour as the
+native build.
+
+Known gaps: no backpressure (inbound bytes buffer in Go without limit; fine
+for Modbus/HTTP-sized traffic); UDP is not lent (no mDNS from Go, no UDP
+drivers); `.local` names resolve only if the Homey container's resolver
+answers them (unverified); `time.Local` in js/wasm is a fixed offset from
+`Date`, without DST rules — the v0 modes do not read the wall clock.
 
 ## 4. Homey app
 

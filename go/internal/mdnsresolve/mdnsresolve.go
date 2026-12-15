@@ -223,6 +223,9 @@ type Dialer struct {
 
 // DialContext resolves address if it names a ".local" host, then dials it.
 func (d *Dialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	if fn := currentHostDialer(); fn != nil {
+		return d.hostDial(ctx, fn, network, address)
+	}
 	host, port, err := net.SplitHostPort(address)
 	if err != nil || !IsLocal(host) {
 		return d.Dialer.DialContext(ctx, network, address)

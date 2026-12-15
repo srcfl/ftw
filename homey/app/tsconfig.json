@@ -1,0 +1,17 @@
+{
+  "extends": "@tsconfig/node22/tsconfig.json",
+  "compilerOptions": {
+    "allowJs": true,
+    "outDir": ".homeybuild/",
+    "noUnusedLocals": true,
+    "lib": [
+      "es2024",
+      "dom"
+    ]
+  },
+  "exclude": [
+    "node_modules",
+    ".homeybuild",
+    "assets"
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "name": "energy.ftw.homey",
+  "version": "0.0.1",
+  "private": true,
+  "description": "FTW's control core in a Homey app (spike). Loads go/cmd/ftw-homey as js/wasm.",
+  "main": "app.js",
+  "license": "AGPL-3.0-only",
+  "scripts": {
+    "core": "bash ../scripts/build-core.sh",
+    "build": "tsc",
+    "lint": "tsc --noEmit",
+    "run-node": "node .homeybuild/scripts/run-node.js"
+  },
+  "devDependencies": {
+    "@tsconfig/node22": "22.0.8",
+    "@types/homey": "npm:homey-apps-sdk-v3-types@1.8.4",
+    "@types/node": "22.20.8",
+    "typescript": "5.9.3"
+  }
+}

@@ -11,9 +11,12 @@ import (
 	"os"
 	"sync"
 	"syscall/js"
+
+	"github.com/srcfl/ftw/go/internal/mdnsresolve"
 )
 
-// The host puts an object at globalThis.ftwHost before go.run(). It carries:
+// The host puts an object at globalThis.ftwHost before go.run(). Besides the
+// socket calls in hostnet_js.go it carries:
 //
 //	rootCertificates: string[]  PEM roots for TLS (Node's tls.rootCertificates)
 //	ready(api)                  called once, with the API below
@@ -34,6 +37,7 @@ func main() {
 	}
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})))
 	installRoots(host.Get("rootCertificates"))
+	mdnsresolve.SetHostDialer(newHostDialer(host))
 
 	b := &bridge{exit: make(chan string, 1)}
 	api := js.Global().Get("Object").New()
