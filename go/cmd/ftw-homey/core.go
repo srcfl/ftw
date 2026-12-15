@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -22,17 +23,16 @@ import (
 	"github.com/srcfl/ftw/go/internal/drivers"
 	modbuscli "github.com/srcfl/ftw/go/internal/modbus"
 	mqttcli "github.com/srcfl/ftw/go/internal/mqtt"
+	"github.com/srcfl/ftw/go/internal/sitelogic"
 	"github.com/srcfl/ftw/go/internal/telemetry"
 )
 
 // Version is set at build time with -ldflags.
 var Version = "dev"
 
-// Reasons the dispatch gate is closed. The first two match cmd/ftw's.
+// Reasons the dispatch gate is closed, besides sitelogic's.
 const (
-	gateOpen              = ""
-	gateMeterStale        = "site_meter_stale"
-	gatePhaseCurrentStale = "site_phase_currents_stale"
+	gateOpen = sitelogic.GateReady
 	// gateNoSiteMeter: cmd/ftw lets a site without a meter dispatch; this
 	// core refuses, since every mode it offers steers on the meter.
 	gateNoSiteMeter = "no_site_meter"
@@ -75,7 +75,7 @@ type Core struct {
 	mu       sync.Mutex // guards everything below
 	ctrl     *control.State
 	gate     string
-	defaults map[string]bool // drivers defaulted while the gate is closed
+	defaults sitelogic.DefaultTracker // drivers defaulted while the gate is closed
 	targets  []control.DispatchTarget
 	sendErrs map[string]string
 	tickAt   time.Time
@@ -175,25 +175,10 @@ func newControlState(cfg *config.Config) *control.State {
 // with the planner off: the driver's or battery's power limits, and the
 // battery's own SoC window.
 func driverLimits(d config.Driver, b config.Battery) control.PowerLimits {
-	l := control.PowerLimits{
-		MaxChargeW: control.MaxCommandW, MaxDischargeW: control.MaxCommandW,
-		MaxChargeWSet: true, MaxDischargeWSet: true,
-		SoCMax: 1,
-	}
-	if d.MaxChargeW > 0 {
-		l.MaxChargeW = d.MaxChargeW
-	}
-	if d.MaxDischargeW > 0 {
-		l.MaxDischargeW = d.MaxDischargeW
-	}
-	bothZero := b.MaxChargeW != nil && *b.MaxChargeW == 0 && b.MaxDischargeW != nil && *b.MaxDischargeW == 0
-	if !bothZero {
-		if b.MaxChargeW != nil && *b.MaxChargeW >= 0 {
-			l.MaxChargeW = *b.MaxChargeW
-		}
-		if b.MaxDischargeW != nil && *b.MaxDischargeW >= 0 {
-			l.MaxDischargeW = *b.MaxDischargeW
-		}
+	l, warnings := sitelogic.BatteryPowerLimits(d.MaxChargeW, d.MaxDischargeW, b.MaxChargeW, b.MaxDischargeW)
+	for _, w := range warnings {
+		slog.Warn("battery: ignoring a power limit override", "driver", d.Name,
+			"both_zero", w.BothZero, "field", w.Field, "value", w.Value, "retained_w", w.RetainedW)
 	}
 	if b.SoCMax != nil {
 		l.SoCMax, l.SoCMaxSet = *b.SoCMax, true
@@ -297,29 +282,23 @@ func (c *Core) Tick(ctx context.Context, now time.Time) {
 	c.tickAt = now
 	c.ctrl.ObserveSiteImport(c.tel)
 	gate := c.siteGateLocked(now)
-	var pending []string
-	if gate != gateOpen {
-		if c.gate == gateOpen || c.defaults == nil {
-			slog.Warn("site dispatch inhibited; reverting drivers to autonomous", "reason", gate)
-			c.defaults = map[string]bool{}
-		}
-		for _, name := range c.reg.Names() {
-			if !c.defaults[name] {
-				c.defaults[name] = true
-				if !defaulted[name] {
-					pending = append(pending, name)
-				}
-			}
-		}
+	meter := c.ctrl.SiteMeterDriver
+	pending, entered, recovered := c.defaults.Update(gate.OwesDefaults(false), meter, c.reg.Names())
+	if entered {
+		slog.Warn("site dispatch inhibited; reverting drivers to autonomous", "site_meter", meter, "reason", gate.Reason)
+	}
+	if recovered {
+		slog.Info("site dispatch freshness recovered", "site_meter", meter)
+	}
+	// The watchdog already defaulted these this tick.
+	pending = slices.DeleteFunc(pending, func(name string) bool { return defaulted[name] })
+	if !gate.Allowed() {
 		c.ctrl.ClearBatteryManualHold()
 		c.targets = nil
-	} else if c.gate != gateOpen {
-		slog.Info("site dispatch freshness recovered")
-		c.defaults = nil
 	}
-	c.gate = gate
+	c.gate = gate.Reason
 	var targets []control.DispatchTarget
-	if gate == gateOpen {
+	if gate.Allowed() {
 		fuseMaxW := c.ctrl.SiteFuseAmps * c.ctrl.SiteFuseVoltage * float64(c.ctrl.SiteFusePhases)
 		targets = control.ComputeDispatch(c.tel, c.ctrl, c.caps, fuseMaxW)
 		c.targets = targets
@@ -327,7 +306,7 @@ func (c *Core) Tick(ctx context.Context, now time.Time) {
 	c.mu.Unlock()
 
 	if len(pending) > 0 {
-		c.sendDefaults(ctx, pending, gate)
+		c.sendDefaults(ctx, pending, gate.Reason)
 	}
 	// Commands go out with no lock held: a send waits on the driver, and in
 	// js/wasm on the host's socket.
@@ -343,52 +322,19 @@ func (c *Core) Tick(ctx context.Context, now time.Time) {
 	}
 }
 
-// siteGateLocked is cmd/ftw's pre-dispatch freshness gate
-// (site_dispatch_safety.go): a stale or frozen site meter, or stale phase
-// currents once the meter reports them and a fuse is set, close dispatch.
-func (c *Core) siteGateLocked(now time.Time) string {
+// siteGateLocked is cmd/ftw's pre-dispatch gate (control.SiteMeterGate on
+// sitelogic): a stale or frozen site meter, or stale phase currents once
+// the meter reports them and a fuse is set, close dispatch. This core adds
+// two reasons of its own in front: stopped, and no site meter.
+func (c *Core) siteGateLocked(now time.Time) sitelogic.GateDecision {
 	if c.stopped {
-		return gateStopped
+		return sitelogic.GateDecision{Reason: gateStopped}
 	}
 	meter := c.ctrl.SiteMeterDriver
 	if meter == "" {
-		return gateNoSiteMeter
+		return sitelogic.GateDecision{Reason: gateNoSiteMeter}
 	}
-	c.ctrl.ObserveSiteMeterFreeze(c.tel, now)
-	_, at, ok := c.tel.OnlineMeterW(meter)
-	if !ok || now.Sub(at) > c.watchdog || c.ctrl.SiteMeterFrozen() {
-		return gateMeterStale
-	}
-	if c.ctrl.SiteFuseAmps > 0 && !phaseCurrentsFresh(c.tel.LatestMetricsByDriver(meter), c.ctrl.SiteFusePhases, c.watchdog, now) {
-		return gatePhaseCurrentStale
-	}
-	return gateOpen
-}
-
-// phaseCurrentsFresh follows cmd/ftw's phaseCurrentsFromSnapshots: phase
-// currents are optional until the meter has reported one; from then on
-// every configured phase must stay fresh.
-func phaseCurrentsFresh(metrics []telemetry.MetricSnapshot, phases int, timeout time.Duration, now time.Time) bool {
-	if phases <= 0 || phases > 3 {
-		phases = 3
-	}
-	byName := make(map[string]telemetry.MetricSnapshot, len(metrics))
-	for _, m := range metrics {
-		byName[m.Name] = m
-	}
-	available, fresh := false, true
-	for _, name := range []string{"meter_l1_a", "meter_l2_a", "meter_l3_a"}[:phases] {
-		m, ok := byName[name]
-		if !ok {
-			fresh = false
-			continue
-		}
-		available = true
-		if now.Sub(m.UpdatedAt) > timeout {
-			fresh = false
-		}
-	}
-	return !available || fresh
+	return c.ctrl.SiteMeterGate(c.tel, meter, c.ctrl.SiteFuseAmps, c.ctrl.SiteFusePhases, c.watchdog, now)
 }
 
 func (c *Core) commandTimeout() time.Duration {

@@ -22,7 +22,7 @@ func (s *State) BatteryChargeResumeSoC(driver string) float64 {
 // last control tick saw it. A Pixii stops charging at its own limit, so an
 // order above it goes undelivered.
 func (s *State) chargeCeiling(driver string) float64 {
-	ceiling := s.DriverLimits[driver].socCeiling()
+	ceiling := s.DriverLimits[driver].SoCCeiling()
 	if device := s.batteryDeviceSoCMax[driver].value; device > 0 && device < ceiling {
 		return device
 	}
@@ -33,7 +33,7 @@ func (s *State) chargeCeiling(driver string) float64 {
 // reading, with the same age and hold rules (SoCCeilingNow). fuseTargetBounds
 // has no tick time, so it reads the wall clock, which also stamps readings.
 func readingChargeCeiling(r *telemetry.DerReading, lim PowerLimits) float64 {
-	ceiling := lim.socCeiling()
+	ceiling := lim.SoCCeiling()
 	if device, ok := r.SoCCeilingNow(time.Now()); ok && usableDeviceCeiling(device, lim) && device < ceiling {
 		return device
 	}
@@ -44,7 +44,7 @@ func readingChargeCeiling(r *telemetry.DerReading, lim PowerLimits) float64 {
 // leaves no band to charge or discharge in, so it is not used. Telemetry has
 // already dropped one below telemetry.MinBatterySoCCeiling.
 func usableDeviceCeiling(device float64, lim PowerLimits) bool {
-	return device > lim.socFloor()
+	return device > lim.SoCFloor()
 }
 
 // BatteryChargePaused reports the dispatcher's full-battery stop. Callers use
@@ -116,7 +116,7 @@ func (s *State) updateBatteryDeviceSoCMax(store *telemetry.Store, capacities map
 				seen.value, seen.belowFloor = device, 0
 			case seen.belowFloor != device:
 				slog.Warn("control: ignoring a battery's own charge ceiling at or below its SoC floor",
-					"driver", name, "max_soc_fract", device, "soc_floor", lim.socFloor())
+					"driver", name, "max_soc_fract", device, "soc_floor", lim.SoCFloor())
 				seen.belowFloor = device
 			}
 		}

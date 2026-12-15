@@ -12,51 +12,32 @@ import (
 	"time"
 
 	"github.com/srcfl/ftw/go/internal/mpc"
+	"github.com/srcfl/ftw/go/internal/sitelogic"
 	"github.com/srcfl/ftw/go/internal/socfloor"
 	"github.com/srcfl/ftw/go/internal/telemetry"
 	"github.com/srcfl/ftw/go/internal/units"
 )
 
-// Mode is the operating mode of the control loop.
-type Mode string
+// Mode is the operating mode of the control loop (sitelogic.Mode).
+type Mode = sitelogic.Mode
 
+// The modes; see sitelogic for what each does.
 const (
-	ModeIdle            Mode = "idle"
-	ModeSelfConsumption Mode = "self_consumption"
-	ModePeakShaving     Mode = "peak_shaving"
-	ModeCharge          Mode = "charge"
-
-	// Planner modes read the current plan slot. A stale planner_self plan
-	// holds the batteries at 0 W, so a missing plan cannot absorb PV in a
-	// high-price export window. The other planner modes fall back to
-	// self_consumption. planner_self and planner_cheap do not export.
-	// planner_cheap and planner_passive_arbitrage may charge from the grid.
-	// planner_arbitrage may also export, within SoC and power limits.
-	ModePlannerSelf             Mode = "planner_self"
-	ModePlannerCheap            Mode = "planner_cheap"
-	ModePlannerPassiveArbitrage Mode = "planner_passive_arbitrage"
-	ModePlannerArbitrage        Mode = "planner_arbitrage"
+	ModeIdle                    = sitelogic.ModeIdle
+	ModeSelfConsumption         = sitelogic.ModeSelfConsumption
+	ModePeakShaving             = sitelogic.ModePeakShaving
+	ModeCharge                  = sitelogic.ModeCharge
+	ModePlannerSelf             = sitelogic.ModePlannerSelf
+	ModePlannerCheap            = sitelogic.ModePlannerCheap
+	ModePlannerPassiveArbitrage = sitelogic.ModePlannerPassiveArbitrage
+	ModePlannerArbitrage        = sitelogic.ModePlannerArbitrage
 )
 
 // AllModes is the operator list. The API and Home Assistant both read it.
-func AllModes() []Mode {
-	return []Mode{
-		ModeIdle, ModeSelfConsumption, ModePeakShaving,
-		ModeCharge,
-		ModePlannerSelf, ModePlannerCheap,
-		ModePlannerPassiveArbitrage, ModePlannerArbitrage,
-	}
-}
+func AllModes() []Mode { return sitelogic.AllModes() }
 
 // IsValidMode reports whether s names a known Mode.
-func IsValidMode(m Mode) bool {
-	for _, valid := range AllModes() {
-		if m == valid {
-			return true
-		}
-	}
-	return false
-}
+func IsValidMode(m Mode) bool { return sitelogic.IsValidMode(m) }
 
 // PlannerMPCMode maps a planner mode to the mpc strategy. ok is false
 // for every other mode, so a caller cannot push an empty mpc.Mode.
@@ -74,22 +55,6 @@ func PlannerMPCMode(m Mode) (mpc.Mode, bool) {
 	return "", false
 }
 
-// IsPlannerMode reports whether the mode is one of the planner modes.
-func (m Mode) IsPlannerMode() bool {
-	return m == ModePlannerSelf ||
-		m == ModePlannerCheap ||
-		m == ModePlannerPassiveArbitrage ||
-		m == ModePlannerArbitrage
-}
-
-// batteryMayNotExport reports the planner modes whose battery never sells to
-// the grid. Only planner_arbitrage may.
-func (m Mode) batteryMayNotExport() bool {
-	return m == ModePlannerSelf ||
-		m == ModePlannerCheap ||
-		m == ModePlannerPassiveArbitrage
-}
-
 // noExportGridAimW lifts a grid aim to the top of the dead band when the
 // battery may not export and the aim asks the fleet to discharge past the
 // band. Aimed at 0 W, each drop in house load sold battery energy until
@@ -98,7 +63,7 @@ func (m Mode) batteryMayNotExport() bool {
 // less: that energy stays in the battery for later. A discharge inside the
 // dead band, such as a standby reading, keeps the plain aim.
 func noExportGridAimW(state *State, currentTotal, gridW, aimW float64) float64 {
-	if state.Mode.batteryMayNotExport() && currentTotal-(gridW-aimW) < -state.GridToleranceW {
+	if state.Mode.BatteryMayNotExport() && currentTotal-(gridW-aimW) < -state.GridToleranceW {
 		return math.Max(aimW, state.GridToleranceW)
 	}
 	return aimW
@@ -179,12 +144,8 @@ type SlotDirective struct {
 // stale-plan branch.
 type SlotDirectiveFunc func(now time.Time) (SlotDirective, bool)
 
-// MaxCommandW is the default per-command power cap (±5 kW), applied when
-// a driver has no per-battery override. A deliberate floor-to-conservative
-// pick for v0.2x: safer than guessing a driver's headroom wrong. Override
-// on a per-driver basis via `config.Driver.max_charge_w` /
-// `max_discharge_w` (see PowerLimits + State.DriverLimits, issue #145).
-const MaxCommandW = 5000
+// MaxCommandW is the default per-command power cap (sitelogic.MaxCommandW).
+const MaxCommandW = sitelogic.MaxCommandW
 
 // evActiveThresholdW is the floor below which state.EVChargingW is
 // treated as driver-side noise (a connected-but-idle wallbox bleeds a
@@ -265,66 +226,12 @@ func (s *State) SetManualEVCharging(w float64, active bool) {
 	s.EVChargingW = s.ManualEVChargingW + s.liveEVChargingW
 }
 
-// PowerLimits holds the per-driver charge/discharge ceiling. The Set fields
-// preserve the difference between an omitted limit and an explicit zero: an
-// omitted limit uses MaxCommandW, while an explicit zero closes that direction.
-// A positive value remains effective without its Set field so existing callers
-// that construct PowerLimits directly keep their old behavior.
-//
-// A per-driver cap higher than the site fuse doesn't buy extra throughput:
-// the fuse-guard still scales at the site boundary (#145 safety invariant).
-type PowerLimits struct {
-	MaxChargeW       float64
-	MaxDischargeW    float64
-	MaxChargeWSet    bool
-	MaxDischargeWSet bool
-	// SoCMax is the battery's charge ceiling, 0..1. An unset limit uses 100%.
-	SoCMax    float64
-	SoCMaxSet bool
-	// SoCMin is the owner's discharge floor, 0..1: the higher of the
-	// battery's and the planner's soc_min. Core stops at 5 %, unless
-	// SoCMinSet says the owner chose a lower planner floor.
-	SoCMin    float64
-	SoCMinSet bool
-}
-
-// socFloor is the lowest SoC that planner modes, fuse relief and the hourly
-// import limit may discharge to.
-func (l PowerLimits) socFloor() float64 {
-	if (l.SoCMinSet && l.SoCMin >= 0 || l.SoCMin > dischargeFloorSoC) && l.SoCMin <= 1 {
-		return l.SoCMin
-	}
-	return dischargeFloorSoC
-}
-
-// hardSoCFloor is where Core stops a discharge in every mode.
-func (l PowerLimits) hardSoCFloor() float64 {
-	return socfloor.CoreFloor(l.socFloor())
-}
-
-func (l PowerLimits) socCeiling() float64 {
-	if (l.SoCMaxSet || l.SoCMax > 0) && l.SoCMax >= 0 && l.SoCMax <= 1 {
-		return l.SoCMax
-	}
-	return 1
-}
+// PowerLimits holds the per-driver charge/discharge ceiling
+// (sitelogic.PowerLimits).
+type PowerLimits = sitelogic.PowerLimits
 
 func effectivePowerLimit(value float64, set bool) float64 {
-	if set && value >= 0 {
-		return value
-	}
-	if value > 0 {
-		return value
-	}
-	return MaxCommandW
-}
-
-func (l PowerLimits) chargeCap() float64 {
-	return effectivePowerLimit(l.MaxChargeW, l.MaxChargeWSet)
-}
-
-func (l PowerLimits) dischargeCap() float64 {
-	return effectivePowerLimit(l.MaxDischargeW, l.MaxDischargeWSet)
+	return sitelogic.EffectivePowerLimit(value, set)
 }
 
 // DispatchTarget is one command to issue to a single battery driver.
@@ -529,7 +436,7 @@ type State struct {
 	dispatchMeterAt time.Time
 	// meterFreeze finds a site meter that repeats one reading while FTW's
 	// orders move. See ObserveSiteMeterFreeze.
-	meterFreeze meterFreeze
+	meterFreeze sitelogic.MeterFreeze
 
 	// Slew + holdoff
 	SlewRateW float64
@@ -1412,7 +1319,7 @@ func (b batteryInfo) chargeCap() float64 {
 
 // hardSoCFloor is PowerLimits.hardSoCFloor for this battery.
 func (b batteryInfo) hardSoCFloor() float64 {
-	return PowerLimits{SoCMin: b.socMin, SoCMinSet: b.socMinSet}.hardSoCFloor()
+	return PowerLimits{SoCMin: b.socMin, SoCMinSet: b.socMinSet}.HardSoCFloor()
 }
 
 // dischargeCap is the symmetric version of chargeCap for discharge
@@ -1772,9 +1679,9 @@ func ComputeDispatch(
 		// A configured zero is a hard direction block, not the legacy
 		// "use MaxCommandW" sentinel. Feed it into the allocator as well as
 		// the clamps so capable siblings receive the blocked battery's share.
-		belowOwnerFloor := ownerFloor && soc <= lim.socFloor() || reserveSoC > 0 && soc <= reserveSoC
-		dischargeBlocked = dischargeBlocked || lim.dischargeCap() == 0 || belowOwnerFloor
-		chargeBlocked = chargeBlocked || lim.chargeCap() == 0 || state.BatteryChargePaused(name)
+		belowOwnerFloor := ownerFloor && soc <= lim.SoCFloor() || reserveSoC > 0 && soc <= reserveSoC
+		dischargeBlocked = dischargeBlocked || lim.DischargeCap() == 0 || belowOwnerFloor
+		chargeBlocked = chargeBlocked || lim.ChargeCap() == 0 || state.BatteryChargePaused(name)
 		batteries = append(batteries, batteryInfo{
 			driver:           name,
 			capacityWh:       cap,
@@ -2305,7 +2212,7 @@ func ComputeDispatch(
 		// up to the grid target and stops at 0 W: charging from surplus
 		// keeps the PI and the slew limit.
 		if meterNowW, batteryNowW, live := latestMeterAndFleetW(store, state.SiteMeterDriver, onlineBats); live &&
-			state.Mode.batteryMayNotExport() && effectiveMode == ModeSelfConsumption &&
+			state.Mode.BatteryMayNotExport() && effectiveMode == ModeSelfConsumption &&
 			errW < 0 && currentTotal < 0 {
 			liveErrW := errW + meterNowW - rawGridW
 			meterErrW := meterNowW - activeGridTargetW
@@ -2461,7 +2368,7 @@ func ComputeDispatch(
 		if boostTotal := currentTotal - (gridW - boostAimW); boostCover && target > boostTotal {
 			newTarget = boostTotal
 			if meterNowW, batteryNowW, live := latestMeterAndFleetW(store, state.SiteMeterDriver, onlineBats); live &&
-				state.Mode.batteryMayNotExport() {
+				state.Mode.BatteryMayNotExport() {
 				newTarget = math.Max(newTarget, math.Min(batteryNowW-(meterNowW-boostAimW), target))
 			}
 		} else if gridTotal := currentTotal - (gridW - gridAimW); !useEnergyPath &&
@@ -3644,7 +3551,7 @@ func liveCurtailLimitW(state *State, store *telemetry.Store) (float64, bool) {
 		if r.SoC == nil || *r.SoC >= pvCurtailBatterySoCMax {
 			continue
 		}
-		batHeadroomW += state.limits()[r.Driver].chargeCap()
+		batHeadroomW += state.limits()[r.Driver].ChargeCap()
 	}
 
 	// EV reserve: prefer the curtail-specific value (counts plugged-
@@ -4135,7 +4042,7 @@ func floorBlockedDischarge(
 // owner floor applies it separately (floorBelowOwnerFloorDischarge).
 func dischargeParked(r *telemetry.DerReading, lim PowerLimits) bool {
 	dischargeBlocked, _ := batteryDirectionBlocks(r.Data)
-	return r.SoC == nil || *r.SoC <= lim.hardSoCFloor() || dischargeBlocked || lim.dischargeCap() == 0
+	return r.SoC == nil || *r.SoC <= lim.HardSoCFloor() || dischargeBlocked || lim.DischargeCap() == 0
 }
 
 // blockedDischargeKeepW is the discharge the blocked packs must keep after
@@ -4279,7 +4186,7 @@ func chargeAll(store *telemetry.Store, capacities map[string]float64, limits map
 		if h == nil || !h.CanControl() {
 			continue
 		}
-		target := limits[name].chargeCap()
+		target := limits[name].ChargeCap()
 		// Site convention: + = charge.
 		out = append(out, DispatchTarget{Driver: name, TargetW: target})
 	}
@@ -4292,8 +4199,8 @@ func chargeAll(store *telemetry.Store, capacities map[string]float64, limits map
 func clampTargetsToPowerLimits(targets []DispatchTarget, limits map[string]PowerLimits) []DispatchTarget {
 	for i := range targets {
 		lim := limits[targets[i].Driver]
-		maxC := lim.chargeCap()
-		maxD := lim.dischargeCap()
+		maxC := lim.ChargeCap()
+		maxD := lim.DischargeCap()
 		if targets[i].TargetW > maxC {
 			targets[i].TargetW = maxC
 			targets[i].Clamped = true
@@ -5236,10 +5143,10 @@ func holdFleetAtZero(store *telemetry.Store, capacities map[string]float64) []Di
 // A battery that is empty or reports a blocked direction may still be moving
 // in that direction, but core must not send a command that asks it to continue.
 func fuseTargetBounds(r *telemetry.DerReading, lim PowerLimits) (lower, upper float64) {
-	lower = -lim.dischargeCap()
-	upper = lim.chargeCap()
+	lower = -lim.DischargeCap()
+	upper = lim.ChargeCap()
 	dischargeBlocked, chargeBlocked := batteryDirectionBlocks(r.Data)
-	if r.SoC == nil || *r.SoC <= lim.socFloor() || dischargeBlocked {
+	if r.SoC == nil || *r.SoC <= lim.SoCFloor() || dischargeBlocked {
 		lower = 0
 	}
 	if chargeBlocked || r.SoC != nil && *r.SoC >= readingChargeCeiling(r, lim) {

@@ -209,7 +209,7 @@ func TestNoExportCutsDischargeAtOnceWhenLoadDrops(t *testing.T) {
 			if exportTicks > tc.maxExportTicks || exportTicks < tc.minExportTicks {
 				t.Fatalf("exported in %d ticks (%.1f Wh), want %d–%d", exportTicks, exportWh, tc.minExportTicks, tc.maxExportTicks)
 			}
-			if !tc.mode.batteryMayNotExport() {
+			if !tc.mode.BatteryMayNotExport() {
 				return
 			}
 			if grid := 542 + battery; grid < 0 || grid > 2*42 {

@@ -344,13 +344,13 @@ func TestBatteryBoostKeepsTheNoExportBand(t *testing.T) {
 			var grid float64
 			for i := range 40 {
 				grid = site.tick(500, 8000, 8000, 8000)
-				if grid < 0 && tc.mode.batteryMayNotExport() {
+				if grid < 0 && tc.mode.BatteryMayNotExport() {
 					t.Fatalf("tick %d: battery %.0f W exports %.0f W", i, site.battery, -grid)
 				}
 			}
 			grid = site.tick(500, 8000, 8000, 8000)
 			lo, hi := tol-1, 2*tol
-			if !tc.mode.batteryMayNotExport() {
+			if !tc.mode.BatteryMayNotExport() {
 				lo, hi = -tol, tol
 			}
 			if grid < lo || grid > hi {

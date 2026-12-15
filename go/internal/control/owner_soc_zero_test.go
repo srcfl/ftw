@@ -27,10 +27,10 @@ func TestSoCFloorsUnderCoresOwn(t *testing.T) {
 		{"not a level", PowerLimits{SoCMin: math.NaN(), SoCMinSet: true}, 0.05, 0.05},
 		{"under empty", PowerLimits{SoCMin: -0.2, SoCMinSet: true}, 0.05, 0.05},
 	} {
-		if got := tc.lim.socFloor(); got != tc.owner {
+		if got := tc.lim.SoCFloor(); got != tc.owner {
 			t.Errorf("%s: socFloor = %v, want %v", tc.name, got, tc.owner)
 		}
-		if got := tc.lim.hardSoCFloor(); got != tc.inAll {
+		if got := tc.lim.HardSoCFloor(); got != tc.inAll {
 			t.Errorf("%s: hardSoCFloor = %v, want %v", tc.name, got, tc.inAll)
 		}
 	}

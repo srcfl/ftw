@@ -2885,7 +2885,7 @@ func main() {
 			if reason := setupRuntimeBlockReason(); reason != "" {
 				return reason
 			}
-			return siteDispatchNow(tel, cfg, cfgMu, ctrl, ctrlMu, time.Now()).offGrid(offGrid.Held()).Reason
+			return siteDispatchNow(tel, cfg, cfgMu, ctrl, ctrlMu, time.Now()).OffGrid(offGrid.Held()).Reason
 		},
 		SetupRuntimeMeasurementOnly: func() bool { return setupMeasurementAtBoot },
 		SetupMeterIdentity:          func(name string) (string, bool) { return runningDeviceID(reg, name) },
@@ -3420,9 +3420,9 @@ func main() {
 				freshness.Reason = reason
 			}
 			offGridHeld := offGrid.Held()
-			freshness = freshness.offGrid(offGridHeld)
-			pendingDefaults, enteredStale, recovered := staleDefaults.update(
-				freshness.owesDefaults(offGridHeld), siteMeterDriver, reg.Names(),
+			freshness = freshness.OffGrid(offGridHeld)
+			pendingDefaults, enteredStale, recovered := staleDefaults.Update(
+				freshness.OwesDefaults(offGridHeld), siteMeterDriver, reg.Names(),
 			)
 			if enteredStale {
 				slog.Warn("site dispatch inhibited — reverting controllable drivers to autonomous",

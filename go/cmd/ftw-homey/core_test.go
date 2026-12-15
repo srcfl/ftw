@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"testing"
 	"time"
+
+	"github.com/srcfl/ftw/go/internal/sitelogic"
 )
 
 // fakeSiteConfig runs testdata/fake_site.lua as the site meter and the only
@@ -88,8 +90,8 @@ func TestStaleSiteMeterBlocksDispatchAndDefaultsOnce(t *testing.T) {
 		c.Tick(context.Background(), time.Now())
 	}
 	st := c.Status()
-	if st.Dispatch != gateMeterStale {
-		t.Fatalf("dispatch = %q, want %q", st.Dispatch, gateMeterStale)
+	if st.Dispatch != sitelogic.GateMeterStale {
+		t.Fatalf("dispatch = %q, want %q", st.Dispatch, sitelogic.GateMeterStale)
 	}
 	if len(st.Targets) != 0 {
 		t.Fatalf("targets = %+v with a stale meter", st.Targets)

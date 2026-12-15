@@ -26,22 +26,6 @@ func TestEvaluateSiteDispatchFreshnessRejectsStaleMeter(t *testing.T) {
 	}
 }
 
-func TestEvaluateSiteDispatchFreshnessRejectsStalePhaseCurrents(t *testing.T) {
-	now := time.Date(2026, 7, 18, 12, 0, 0, 0, time.UTC)
-	metrics := []telemetry.MetricSnapshot{
-		{Name: "meter_l1_a", Value: 8, UpdatedAt: now},
-		{Name: "meter_l2_a", Value: 9, UpdatedAt: now.Add(-2 * time.Minute)},
-		{Name: "meter_l3_a", Value: 7, UpdatedAt: now},
-	}
-	amps, available, fresh := phaseCurrentsFromSnapshots(metrics, 3, time.Minute, now)
-	if !available {
-		t.Fatal("phase telemetry should be available")
-	}
-	if fresh {
-		t.Fatalf("phase telemetry unexpectedly fresh: %v", amps)
-	}
-}
-
 func TestEvaluateSiteDispatchFreshnessPhaseRecovery(t *testing.T) {
 	tel := telemetry.NewStore()
 	tel.Update("meter", telemetry.DerMeter, 1200, nil, nil)
@@ -101,14 +85,14 @@ func TestFrozenSiteMeterClosesDispatchGate(t *testing.T) {
 	if !open.Allowed() {
 		t.Fatalf("fresh meter blocked: %q", open.Reason)
 	}
-	if got := open.frozenMeter(false); !got.Allowed() {
+	if got := open.FrozenMeter(false); !got.Allowed() {
 		t.Fatalf("meter that is not frozen blocked: %q", got.Reason)
 	}
-	if got := open.frozenMeter(true); got.Reason != siteDispatchMeterStale {
+	if got := open.FrozenMeter(true); got.Reason != siteDispatchMeterStale {
 		t.Fatalf("frozen meter reason = %q, want %q", got.Reason, siteDispatchMeterStale)
 	}
 	phases := siteDispatchDecision{Reason: siteDispatchPhaseCurrentsStale}
-	if got := phases.frozenMeter(true); got.Reason != siteDispatchPhaseCurrentsStale {
+	if got := phases.FrozenMeter(true); got.Reason != siteDispatchPhaseCurrentsStale {
 		t.Fatalf("frozen meter replaced reason %q with %q", siteDispatchPhaseCurrentsStale, got.Reason)
 	}
 }
@@ -168,25 +152,25 @@ func TestStaleSiteDefaultTrackerIncludesOwnerOnceAndRearmsOnRecovery(t *testing.
 	var tracker staleSiteDefaultTracker
 	names := []string{"ferroamp", "sungrow", "easee"}
 
-	pending, entered, recovered := tracker.update(true, "ferroamp", names)
+	pending, entered, recovered := tracker.Update(true, "ferroamp", names)
 	if !entered || recovered {
 		t.Fatalf("first stale transition: entered=%v recovered=%v", entered, recovered)
 	}
 	assertStringsEqual(t, pending, names)
 
-	pending, entered, recovered = tracker.update(true, "ferroamp", names)
+	pending, entered, recovered = tracker.Update(true, "ferroamp", names)
 	if len(pending) != 0 || entered || recovered {
 		t.Fatalf("steady stale state must not spam defaults: pending=%v entered=%v recovered=%v",
 			pending, entered, recovered)
 	}
 
-	pending, _, _ = tracker.update(true, "ferroamp", append(names, "new-battery"))
+	pending, _, _ = tracker.Update(true, "ferroamp", append(names, "new-battery"))
 	assertStringsEqual(t, pending, []string{"new-battery"})
 
-	if _, _, recovered = tracker.update(false, "ferroamp", names); !recovered {
+	if _, _, recovered = tracker.Update(false, "ferroamp", names); !recovered {
 		t.Fatal("fresh transition was not reported")
 	}
-	pending, entered, _ = tracker.update(true, "ferroamp", names)
+	pending, entered, _ = tracker.Update(true, "ferroamp", names)
 	if !entered {
 		t.Fatal("tracker did not re-arm after recovery")
 	}

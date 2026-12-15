@@ -551,6 +551,26 @@ phases, timeout, now)` reads the meter and its phase metrics, runs
 a site without a meter (the box allows dispatch without one; Homey v0 has
 no mode that needs it).
 
+**Done (2026-12-15).** `go/internal/sitelogic` holds the pieces above, with
+`boundary_test.go` enforcing the import list and pure tests for the gate,
+the defaults tracker and the limits. In `control`, `Mode`, `PowerLimits` and
+`MaxCommandW` are aliases. `meter_freeze.go` and the new `site_gate.go` are
+adapters: they read telemetry, parse the meter's JSON and log with the same
+messages and fields. `cmd/ftw`'s gate file is now aliases and one wrapper.
+The Homey core calls `State.SiteMeterGate` and `sitelogic.DefaultTracker`
+in place of its copies. Those copies had already drifted: the Homey gate
+read the meter with `OnlineMeterW` where the box uses the reading's own
+time.
+
+Test changes are renames only: `offGrid` → `OffGrid` and the like, now
+exported, plus one phase-current test moved from `cmd/ftw` to `sitelogic`
+with the function it tests. All tests pass: `internal/control` (151 s),
+`sitelogic`, `ftw-homey`; the `cmd/ftw` gate, off-grid, tracker and limit
+tests (`-run`, not the whole package); and `api`, `appproto`, `appuplink`,
+`configreload`, `ha` and `journal`. `go vet ./...`, the native
+`go build ./...`, the js/wasm build, the telemetry-read check and the
+protocol boundary check pass too.
+
 ### Stage B: dispatch decisions (next)
 
 `ComputeDispatch` is one 5,800-line file that reads the telemetry store

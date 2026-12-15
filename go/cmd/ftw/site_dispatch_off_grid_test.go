@@ -9,14 +9,14 @@ import (
 // The latch closes the gate with its own reason. A gate already shut by a
 // stale meter or a setup block keeps the reason that shut it (#2125).
 func TestTheGateClosesOffGrid(t *testing.T) {
-	if d := (siteDispatchDecision{}).offGrid(true); d.Allowed() || d.Reason != siteDispatchOffGrid {
+	if d := (siteDispatchDecision{}).OffGrid(true); d.Allowed() || d.Reason != siteDispatchOffGrid {
 		t.Fatalf("off grid: %+v", d)
 	}
-	if d := (siteDispatchDecision{}).offGrid(false); !d.Allowed() {
+	if d := (siteDispatchDecision{}).OffGrid(false); !d.Allowed() {
 		t.Fatalf("on grid closed the gate: %+v", d)
 	}
 	for _, reason := range []string{siteDispatchMeterStale, siteDispatchPhaseCurrentsStale, "setup_measurement_only"} {
-		if d := (siteDispatchDecision{Reason: reason}).offGrid(true); d.Reason != reason {
+		if d := (siteDispatchDecision{Reason: reason}).OffGrid(true); d.Reason != reason {
 			t.Fatalf("%s off grid: %+v", reason, d)
 		}
 	}
@@ -30,17 +30,17 @@ func TestOffGridSendsNoEntryDefault(t *testing.T) {
 	var tr staleSiteDefaultTracker
 	names := []string{"fox", "easee"}
 	for _, d := range []siteDispatchDecision{{}, {Reason: siteDispatchMeterStale}} {
-		gate := d.offGrid(true)
-		if pending, entered, _ := tr.update(gate.owesDefaults(true), "meter", names); entered || len(pending) != 0 {
+		gate := d.OffGrid(true)
+		if pending, entered, _ := tr.Update(gate.OwesDefaults(true), "meter", names); entered || len(pending) != 0 {
 			t.Fatalf("%q off grid: entered=%v pending=%v", gate.Reason, entered, pending)
 		}
 	}
-	stale := siteDispatchDecision{Reason: siteDispatchMeterStale}.offGrid(false)
-	pending, entered, _ := tr.update(stale.owesDefaults(false), "meter", names)
+	stale := siteDispatchDecision{Reason: siteDispatchMeterStale}.OffGrid(false)
+	pending, entered, _ := tr.Update(stale.OwesDefaults(false), "meter", names)
 	if !entered || len(pending) != 2 {
 		t.Fatalf("stale meter after the grid's return: entered=%v pending=%v", entered, pending)
 	}
-	if pending, _, _ = tr.update(stale.owesDefaults(false), "meter", names); len(pending) != 0 {
+	if pending, _, _ = tr.Update(stale.OwesDefaults(false), "meter", names); len(pending) != 0 {
 		t.Fatalf("defaulted twice: %v", pending)
 	}
 }

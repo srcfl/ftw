@@ -54,7 +54,7 @@ func (s *State) updateBatteryDeviceSoCMin(store *telemetry.Store, capacities map
 		if floor, ok := store.Get(name, telemetry.DerBattery).SoCFloorOnGridNow(now); ok {
 			lim := s.DriverLimits[name]
 			switch {
-			case floor < lim.socCeiling():
+			case floor < lim.SoCCeiling():
 				seen.value, seen.hasValue = floor, true
 				seen.hasUnusable = false
 				if eff == nil {
@@ -63,11 +63,11 @@ func (s *State) updateBatteryDeviceSoCMin(store *telemetry.Store, capacities map
 						eff = map[string]PowerLimits{}
 					}
 				}
-				lim.SoCMin, lim.SoCMinSet = max(floor, lim.hardSoCFloor()), true
+				lim.SoCMin, lim.SoCMinSet = max(floor, lim.HardSoCFloor()), true
 				eff[name] = lim
 			case !seen.hasUnusable || seen.unusable != floor:
 				slog.Warn("control: ignoring a battery's own minimum charge level at or above its charge ceiling",
-					"driver", name, "min_soc_on_grid_fract", floor, "soc_ceiling", lim.socCeiling())
+					"driver", name, "min_soc_on_grid_fract", floor, "soc_ceiling", lim.SoCCeiling())
 				seen.unusable, seen.hasUnusable = floor, true
 			}
 		}
@@ -82,5 +82,5 @@ func (s *State) updateBatteryDeviceSoCMin(store *telemetry.Store, capacities map
 // reports one, else the config's, never below Core's own margin. fromDevice
 // says which. Status uses it to show the number in force.
 func (s *State) SoCFloorInUse(driver string) (floor float64, fromDevice bool) {
-	return s.limits()[driver].socFloor(), s.batteryDeviceSoCMin[driver].hasValue
+	return s.limits()[driver].SoCFloor(), s.batteryDeviceSoCMin[driver].hasValue
 }

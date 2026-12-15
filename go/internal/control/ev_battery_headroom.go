@@ -57,7 +57,7 @@ func clampEVBatteryHeadroom(targets []DispatchTarget, store *telemetry.Store, st
 			}
 		} else {
 			// Without a recent order it may be discharging and stop.
-			latest[target.Driver] = -state.limits()[target.Driver].dischargeCap()
+			latest[target.Driver] = -state.limits()[target.Driver].DischargeCap()
 		}
 	}
 	// Battery charge stays under the level the EV may rise to. Ending a

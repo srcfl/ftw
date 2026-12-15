@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/srcfl/ftw/go/internal/sitelogic"
 	"github.com/srcfl/ftw/go/internal/telemetry"
 )
 
@@ -86,7 +87,7 @@ func TestFrozenMeterWithMovingOrdersIsStale(t *testing.T) {
 	}
 	t.Logf("stale after %v; battery orders %.0f..%.0f W", frozenAfter, minW, maxW)
 	// In the rig the battery swung from +5 kW to -5 kW before the verdict.
-	// Once the battery has moved past meterFreezeMoveW and the meter still
+	// Once the battery has moved past sitelogic.MeterFreezeMoveW and the meter still
 	// repeats itself, dispatch holds it.
 	if maxW-minW > 2500 {
 		t.Fatalf("battery orders swung %.0f..%.0f W on a repeated sample before the verdict", minW, maxW)
@@ -230,7 +231,7 @@ func TestFrozenMeterWaitsForTheMoveToLand(t *testing.T) {
 	setBattery(st, store, -2000)
 	poll() // the move is seen here
 	moved := clk
-	for clk.Sub(moved) < meterFreezeAfter-time.Second {
+	for clk.Sub(moved) < sitelogic.MeterFreezeAfter-time.Second {
 		clk = clk.Add(time.Second)
 		if poll() {
 			t.Fatalf("stale %v after the move", clk.Sub(moved))
