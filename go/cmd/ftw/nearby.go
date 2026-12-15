@@ -251,6 +251,18 @@ func (b nearbyBox) awaitUplink(ctx context.Context, steady time.Duration) error 
 // has it.
 const nearbyAlwaysOn = "FTW_NEARBY_ALWAYS_ON"
 
+// nearbyOwnsBluetoothVar names the setting that says this computer's
+// Bluetooth is the box's alone, so a new box forgets every Bluetooth bond
+// the computer holds (nearby.BlueZ.OwnsBluetooth). deploy/balena sets it:
+// balenaOS runs the box and nothing else, and its BlueZ cannot be told to
+// let a phone pair anew. A computer its owner also uses never has it.
+const nearbyOwnsBluetoothVar = "FTW_NEARBY_OWNS_BLUETOOTH"
+
+func nearbyOwnsBluetooth(getenv func(string) string) bool {
+	on, err := strconv.ParseBool(strings.TrimSpace(getenv(nearbyOwnsBluetoothVar)))
+	return err == nil && on
+}
+
 // nearbyAwake is how long Bluetooth setup stays on the air with no phone
 // there: nearby.Awake, or for ever where nearbyAlwaysOn says so.
 func nearbyAwake(getenv func(string) string) time.Duration {
@@ -268,7 +280,7 @@ func startNearby(ctx context.Context, enroll *appenroll.Identity, link *cloudlin
 	if enroll == nil || link == nil || !appLinkOn || !link.Available() {
 		return
 	}
-	radio := nearby.SystemRadio(slog.Default())
+	radio := nearby.SystemRadio(slog.Default(), nearbyOwnsBluetooth(os.Getenv))
 	if radio == nil {
 		return
 	}

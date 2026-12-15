@@ -119,5 +119,18 @@ restart FTW. `journalctl -u ftw` says in a line that starts `nearby:` when
 the box is on the air, when it has gone off the air and why Bluetooth is
 not available.
 
+On balenaOS (`deploy/balena`) the same setup runs from a container. Core
+speaks to the host's BlueZ and NetworkManager over the host's D-Bus
+(`io.balena.features.dbus`). balenaOS lets root alone ask NetworkManager
+for a network, so the image is built to run Core as root there
+(`FTW_RUN_AS`), and as nothing more: no capability, no way to gain a
+privilege, and its own files read-only. A new device starts empty and waits
+for its owner, as a box does (`FTW_CLAIM_LINK`). balenaOS's BlueZ cannot be
+told to let a phone pair anew, so a new box forgets the Bluetooth bonds it
+finds (`FTW_NEARBY_OWNS_BLUETOOTH=1`); that is only for a computer whose
+Bluetooth is the box's alone. A factory reset over Bluetooth is refused
+there: balena owns the release, and a device starts over when its data
+volume is purged.
+
 To try it on a Raspberry Pi and start over as often as needed, see
 [development.md](development.md#a-test-box).

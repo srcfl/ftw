@@ -25,3 +25,17 @@ func TestPrivateAndRoutedSubnetBounds(t *testing.T) {
 		t.Fatalf("/28 hosts = %v, want .17 through .30", hosts)
 	}
 }
+
+// balenaOS and Docker give the computer networks of its own. They are not
+// the home's, and a scan stays out of them.
+func TestTheComputersOwnContainerNetworksAreNotTheHomes(t *testing.T) {
+	for name, want := range map[string]bool{
+		"eth0": false, "wlan0": false, "enp3s0": false, "wlp2s0": false, "end0": false,
+		"docker0": true, "br-4f1c9a": true, "veth12ab": true, "virbr0": true,
+		"balena0": true, "supervisor0": true, "resin-vpn": true, "resin-dns": true, "Balena0": true,
+	} {
+		if got := containerInterface(name); got != want {
+			t.Errorf("containerInterface(%q) = %v, want %v", name, got, want)
+		}
+	}
+}

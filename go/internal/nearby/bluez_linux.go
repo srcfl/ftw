@@ -84,11 +84,25 @@ const (
 )
 
 // SystemRadio is this computer's Bluetooth: BlueZ on the system bus.
-func SystemRadio(log *slog.Logger) Radio { return BlueZ{Log: log} }
+// ownsBluetooth says the computer's Bluetooth is the box's alone
+// (BlueZ.OwnsBluetooth).
+func SystemRadio(log *slog.Logger, ownsBluetooth bool) Radio {
+	return BlueZ{Log: log, OwnsBluetooth: ownsBluetooth}
+}
 
 // BlueZ is the setup service's radio on Linux.
 type BlueZ struct {
 	Log *slog.Logger
+	// OwnsBluetooth says nothing else on this computer pairs over
+	// Bluetooth, as on a box whose operating system only runs the box. A
+	// new box then forgets every bond BlueZ holds as it goes on the air. A
+	// phone that paired with the box in its earlier life pairs anew, and
+	// BlueZ refuses that while it keeps the old bond, unless its
+	// JustWorksRepairing says otherwise; an operating system whose files
+	// cannot be changed, such as balenaOS, leaves that at never. On a
+	// computer its owner also uses, a keyboard's bond is not the box's to
+	// forget: there the installer sets JustWorksRepairing.
+	OwnsBluetooth bool
 	// connect opens the bus BlueZ is on: the system bus, or a test's own.
 	connect func() (*dbus.Conn, error)
 }
@@ -108,12 +122,12 @@ func (b BlueZ) Serve(ctx context.Context, desk *Desk) error {
 	if log == nil {
 		log = slog.Default()
 	}
-	return serveBlueZ(ctx, conn, desk, log)
+	return serveBlueZ(ctx, conn, desk, log, b.OwnsBluetooth)
 }
 
 // serveBlueZ runs the service on conn until ctx ends (nil), BlueZ goes away
 // or takes the advertisement off the air.
-func serveBlueZ(ctx context.Context, conn *dbus.Conn, desk *Desk, log *slog.Logger) error {
+func serveBlueZ(ctx context.Context, conn *dbus.Conn, desk *Desk, log *slog.Logger, ownsBluetooth bool) error {
 	adapter, powered, err := findAdapter(ctx, conn)
 	if err != nil {
 		return err
@@ -133,6 +147,11 @@ func serveBlueZ(ctx context.Context, conn *dbus.Conn, desk *Desk, log *slog.Logg
 		log.Warn("nearby: the adapter would not take pairing; a phone cannot give this box a network", "err", plain(err))
 	}
 	defer func() { _ = pairable(context.Background(), conn, adapter, false) }()
+	if ownsBluetooth && desk.box.New() {
+		if gone := forgetBonds(ctx, conn, adapter); gone > 0 {
+			log.Info("nearby: a new box forgot the phones this computer was paired with", "bonds", gone)
+		}
+	}
 	if err := justWorks(ctx, conn, log); err != nil {
 		log.Warn("nearby: no pairing agent; a phone cannot give this box a network", "err", plain(err))
 	} else {
@@ -205,6 +224,35 @@ func serveBlueZ(ctx context.Context, conn *dbus.Conn, desk *Desk, log *slog.Logg
 			}
 		}
 	}
+}
+
+// forgetBonds removes every device BlueZ is paired with on the adapter, and
+// says how many went. One that will not go is left: the phone it belongs to
+// then fails to pair, as it would have.
+func forgetBonds(ctx context.Context, conn *dbus.Conn, adapter dbus.ObjectPath) int {
+	var objects map[dbus.ObjectPath]map[string]map[string]dbus.Variant
+	callCtx, done := context.WithTimeout(ctx, callPatience)
+	defer done()
+	if err := conn.Object(bluezName, "/").CallWithContext(callCtx, ifaceManager+".GetManagedObjects", noStart).Store(&objects); err != nil {
+		return 0
+	}
+	gone := 0
+	for path, ifaces := range objects {
+		device, ok := ifaces[ifaceDevice]
+		if !ok {
+			continue
+		}
+		if on, _ := device["Adapter"].Value().(dbus.ObjectPath); on != adapter {
+			continue
+		}
+		if paired, _ := device["Paired"].Value().(bool); !paired {
+			continue
+		}
+		if err := call(ctx, conn, adapter, ifaceAdapter+".RemoveDevice", path); err == nil {
+			gone++
+		}
+	}
+	return gone
 }
 
 // asleepLook is how often a service that sleeps looks whether anyone is

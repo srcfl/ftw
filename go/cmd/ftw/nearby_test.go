@@ -113,6 +113,20 @@ func TestNearbyStaysOnTheAirOnlyWhereTheSettingSaysSo(t *testing.T) {
 	}
 }
 
+// Only a computer told so gives a new box the whole of its Bluetooth.
+func TestNearbyOwnsBluetoothOnlyWhereTheSettingSaysSo(t *testing.T) {
+	for value, want := range map[string]bool{"": false, "0": false, "no thanks": false, "1": true, "true": true, " True ": true} {
+		asked := ""
+		got := nearbyOwnsBluetooth(func(name string) string {
+			asked = name
+			return value
+		})
+		if got != want || asked != "FTW_NEARBY_OWNS_BLUETOOTH" {
+			t.Errorf("%q: %v (read %q), want %v", value, got, asked, want)
+		}
+	}
+}
+
 func TestNearbyNameIsTheAppsNameForTheBox(t *testing.T) {
 	// The app names a paired box by the first three bytes of its key's
 	// SHA-256, in capitals (SiteList.fingerprint in srcfl/ftw-app).

@@ -6,4 +6,4 @@ import "log/slog"
 
 // SystemRadio is nil where there is no BlueZ to speak to: the box is then
 // set up from its page, as before.
-func SystemRadio(*slog.Logger) Radio { return nil }
+func SystemRadio(*slog.Logger, bool) Radio { return nil }

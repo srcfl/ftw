@@ -77,7 +77,11 @@ type fakeBlueZ struct {
 	defaultAgent bool
 	refuse       *dbus.Error
 	// phone is a phone connected to the adapter now.
-	phone        bool
+	phone bool
+	// bonds are the devices BlueZ is paired with; removed are the ones the
+	// box asked it to forget.
+	bonds        []dbus.ObjectPath
+	removed      []dbus.ObjectPath
 	registered   chan registration
 	unregistered chan registration
 }
@@ -110,7 +114,12 @@ func newFakeBlueZ(t *testing.T, addr string) *fakeBlueZ {
 			objects[hci+"/dev_AA_BB_CC_DD_EE_01"] = map[string]map[string]dbus.Variant{ifaceDevice: {
 				"Adapter": dbus.MakeVariant(hci), "Connected": dbus.MakeVariant(f.phone)}}
 			objects["/org/bluez/hci9/dev_AA_BB_CC_DD_EE_02"] = map[string]map[string]dbus.Variant{ifaceDevice: {
-				"Adapter": dbus.MakeVariant(dbus.ObjectPath("/org/bluez/hci9")), "Connected": dbus.MakeVariant(true)}}
+				"Adapter": dbus.MakeVariant(dbus.ObjectPath("/org/bluez/hci9")), "Connected": dbus.MakeVariant(true),
+				"Paired": dbus.MakeVariant(true)}}
+			for _, bond := range f.bonds {
+				objects[bond] = map[string]map[string]dbus.Variant{ifaceDevice: {
+					"Adapter": dbus.MakeVariant(hci), "Connected": dbus.MakeVariant(false), "Paired": dbus.MakeVariant(true)}}
+			}
 			return objects, nil
 		},
 	}, "/", ifaceManager))
@@ -148,6 +157,21 @@ func newFakeBlueZ(t *testing.T, addr string) *fakeBlueZ {
 	must(f.conn.ExportMethodTable(map[string]any{
 		"RegisterApplication": register("app"), "UnregisterApplication": unregister("app"),
 	}, hci, ifaceGattMgr))
+	must(f.conn.ExportMethodTable(map[string]any{
+		"RemoveDevice": func(path dbus.ObjectPath) *dbus.Error {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			f.removed = append(f.removed, path)
+			kept := f.bonds[:0]
+			for _, bond := range f.bonds {
+				if bond != path {
+					kept = append(kept, bond)
+				}
+			}
+			f.bonds = kept
+			return nil
+		},
+	}, hci, ifaceAdapter))
 	must(f.conn.ExportMethodTable(map[string]any{
 		"RegisterAgent": func(path dbus.ObjectPath, capability string, sender dbus.Sender) *dbus.Error {
 			f.mu.Lock()
@@ -627,6 +651,47 @@ func TestAServiceThatDoesNotSleepStaysOnTheAir(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	if err := stop(); err != nil {
 		t.Fatalf("Serve: %v", err)
+	}
+}
+
+// Where the computer's Bluetooth is the box's alone, a new box forgets the
+// phones the computer was paired with, so one of them can pair anew. A box
+// with an owner keeps them, and so does a computer its owner also uses.
+func TestANewBoxThatOwnsBluetoothForgetsOldBonds(t *testing.T) {
+	const phone = dbus.ObjectPath("/org/bluez/hci0/dev_11_22_33_44_55_66")
+	const other = dbus.ObjectPath("/org/bluez/hci0/dev_11_22_33_44_55_77")
+	for _, tc := range []struct {
+		name  string
+		owns  bool
+		owned bool
+		want  int
+	}{
+		{"a new box that owns Bluetooth", true, false, 2},
+		{"a box with an owner", true, true, 0},
+		{"a computer its owner also uses", false, false, 0},
+	} {
+		addr := privateBus(t)
+		f := newFakeBlueZ(t, addr)
+		f.mu.Lock()
+		f.bonds = []dbus.ObjectPath{phone, other}
+		f.mu.Unlock()
+		box := newFakeBox(t, "FTW-A1B2C3")
+		box.owned.Store(tc.owned)
+		ctx, cancel := context.WithCancel(context.Background())
+		radio := BlueZ{Log: quiet(), OwnsBluetooth: tc.owns, connect: func() (*dbus.Conn, error) { return dbus.Connect(addr) }}
+		result := make(chan error, 1)
+		go func() { result <- radio.Serve(ctx, NewDesk(box, quiet())) }()
+		f.next(t, f.registered, "app")
+		f.next(t, f.registered, "advert")
+		f.mu.Lock()
+		removed := len(f.removed)
+		left := len(f.bonds)
+		f.mu.Unlock()
+		if removed != tc.want || left != 2-tc.want {
+			t.Errorf("%s: forgot %d and kept %d, want %d forgotten", tc.name, removed, left, tc.want)
+		}
+		cancel()
+		<-result
 	}
 }
 
