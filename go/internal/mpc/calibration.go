@@ -2,32 +2,28 @@ package mpc
 
 import (
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
-
-	"github.com/srcfl/ftw/go/internal/telemetry"
 )
 
 // calibratingBatteries names the batteries among drivers that answer and
-// calibrate themselves, sorted. nil drivers means every battery that reports.
-// A calibrating battery that has gone quiet is offline, not calibrating: the
-// plan waits for it as for any other.
+// calibrate themselves, sorted; nil drivers means every one. A calibrating
+// battery that has gone quiet is offline: the plan waits for it as for any
+// other.
 func (s *Service) calibratingBatteries(drivers []string) []string {
 	if s == nil || s.Tele == nil {
 		return nil
 	}
+	all := s.Tele.CalibratingBatteries()
 	if drivers == nil {
-		for _, r := range s.Tele.ReadingsByType(telemetry.DerBattery) {
-			drivers = append(drivers, r.Driver)
-		}
+		return all
 	}
 	var out []string
-	for _, name := range drivers {
-		if h := s.Tele.DriverHealth(name); h != nil && h.IsOnline() && h.Calibrating {
+	for _, name := range all {
+		if slices.Contains(drivers, name) {
 			out = append(out, name)
 		}
 	}
-	sort.Strings(out)
 	return out
 }
 

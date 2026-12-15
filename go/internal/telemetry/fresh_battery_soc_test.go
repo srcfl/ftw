@@ -41,3 +41,26 @@ func TestFreshBatterySoCOnlineSkipsCalibrating(t *testing.T) {
 		t.Fatal("fresh from a calibrating driver the planner skips")
 	}
 }
+
+// Only batteries that answer and report a calibration of their own are
+// calibrating; one that went quiet is offline, and a meter is no battery.
+func TestCalibratingBatteries(t *testing.T) {
+	s := NewStore()
+	soc := 0.5
+	for _, name := range []string{"sungrow", "pixii", "quiet"} {
+		s.Update(name, DerBattery, 0, &soc, nil)
+		s.RecordDriverSuccess(name)
+	}
+	s.Update("meter", DerMeter, 100, nil, nil)
+	s.RecordDriverSuccess("meter")
+	if got := s.CalibratingBatteries(); len(got) != 0 {
+		t.Fatalf("calibrating before any report: %v", got)
+	}
+	s.SetDriverCalibrating("pixii", true)
+	s.SetDriverCalibrating("quiet", true)
+	s.SetDriverCalibrating("meter", true)
+	s.DriverHealthMut("quiet").SetOffline()
+	if got := s.CalibratingBatteries(); len(got) != 1 || got[0] != "pixii" {
+		t.Fatalf("calibrating = %v, want [pixii]", got)
+	}
+}
