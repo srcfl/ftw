@@ -14,6 +14,10 @@
 // iOS's Wi-Fi Infrastructure shares or one typed by hand. Info says whether
 // the box is online and how its last join went.
 //
+// The service is on the air when the box starts and for a minute and a half
+// with no phone there (Awake); a phone that is connected keeps it on. After
+// that the box is not there to find until it starts again.
+//
 // An owner's phone can also send the box back to how it came: a factory
 // reset. The box gives a number to use once, and the phone answers with a
 // proof only a phone paired as an owner can make, from the key it paired

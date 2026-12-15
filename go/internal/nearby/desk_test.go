@@ -431,7 +431,7 @@ func TestRunIsOnTheAirWhetherOrNotTheBoxHasAnOwner(t *testing.T) {
 	defer cancel()
 	done := make(chan struct{})
 	go func() {
-		Run(ctx, box, radio, quiet())
+		Run(ctx, box, radio, quiet(), 0)
 		close(done)
 	}()
 	within(t, "the radio to serve a new box", radio.serving)
@@ -457,10 +457,88 @@ func TestARadioThatFailsIsTriedAgainNotSpun(t *testing.T) {
 	radio.fail = errors.New("no Bluetooth here")
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
-	Run(ctx, box, radio, quiet())
+	Run(ctx, box, radio, quiet(), 0)
 	// The first try, and no second inside the first wait.
 	if radio.count() != 1 {
 		t.Fatalf("tried %d times in 300 ms", radio.count())
+	}
+}
+
+// The service is on the air for a minute and a half after the box starts,
+// and again after the last phone left or asked something.
+func TestTheServiceSleepsOnceNobodyHasBeenThereForAWhile(t *testing.T) {
+	box := newFakeBox(t, "FTW-A1B2C3")
+	desk := NewDesk(box, quiet())
+	at := time.Unix(1_800_000_000, 0)
+	desk.now = func() time.Time { return at }
+
+	// A desk told nothing never sleeps: the service stays on the air.
+	if desk.Sleeps() || desk.Asleep() {
+		t.Fatal("a desk with no time to stay awake sleeps")
+	}
+	desk.StayAwake(Awake)
+	if !desk.Sleeps() {
+		t.Fatal("told to sleep, it does not")
+	}
+	// Before the service is on the air nothing counts: Bluetooth that
+	// comes up late still gets its whole time.
+	at = at.Add(time.Hour)
+	if desk.Asleep() {
+		t.Fatal("asleep before it was ever on the air")
+	}
+	desk.OnAir()
+	at = at.Add(Awake - time.Second)
+	if desk.Asleep() {
+		t.Fatal("asleep a second early")
+	}
+	at = at.Add(time.Second)
+	if !desk.Asleep() {
+		t.Fatal("still awake after its time with nobody there")
+	}
+	// A radio that comes back does not start the time over.
+	desk.OnAir()
+	if !desk.Asleep() {
+		t.Fatal("going on the air again started the time over")
+	}
+
+	// Whatever a phone asks is a phone being there.
+	asks := map[string]func(){
+		"a read":    func() { desk.Info() },
+		"an ask":    func() { desk.Ask(context.Background(), []byte{9}) },
+		"a network": func() { _ = desk.Wifi(context.Background(), []byte{9}) },
+		"a reset":   func() { desk.Control(context.Background(), []byte{9}) },
+		"connected": desk.Seen,
+	}
+	for what, ask := range asks {
+		at = at.Add(Awake)
+		if !desk.Asleep() {
+			t.Fatalf("before %s: awake after its time", what)
+		}
+		ask()
+		if desk.Asleep() {
+			t.Fatalf("%s did not count as a phone being there", what)
+		}
+		at = at.Add(Awake - time.Second)
+		if desk.Asleep() {
+			t.Fatalf("after %s: asleep a second early", what)
+		}
+	}
+}
+
+// A service that went to sleep is not put on the air again: that takes the
+// box starting again.
+func TestRunEndsWhenTheServiceSleepsAndDoesNotTryAgain(t *testing.T) {
+	box := newFakeBox(t, "FTW-A1B2C3")
+	radio := newFakeRadio()
+	radio.fail = fmt.Errorf("the radio says: %w", ErrAsleep)
+	done := make(chan struct{})
+	go func() {
+		Run(context.Background(), box, radio, quiet(), Awake)
+		close(done)
+	}()
+	within(t, "Run to return once the service slept", done)
+	if radio.count() != 1 {
+		t.Fatalf("served %d times", radio.count())
 	}
 }
 

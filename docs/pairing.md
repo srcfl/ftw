@@ -53,8 +53,11 @@ page shows why and makes no code.
 
 Not released; the protocol and the rules below await review.
 
-A box says over Bluetooth that it is here, for as long as FTW runs and
-whatever network it has. Opening the FTW app beside a box with no owner
+A box says over Bluetooth that it is here when it starts, whatever network
+it has, and stops when no phone has been there for a minute and a half: 90
+seconds after the box started, or after the last phone left. A phone that
+is connected keeps it on the air. A box that has gone quiet is found again
+once it has been started again: unplug it and plug it back in. Opening the FTW app beside a box with no owner
 brings up iOS's own card for it (AccessorySetupKit), and **Connect** there
 pairs the phone with the box over Bluetooth: LE Secure Connections, as Just
 Works, since a box has no screen. The app then shows **FTW box found**, then
@@ -112,7 +115,8 @@ belongs to its network service alone, so there the box should hand the
 network to it instead (open). On a box installed earlier run
 `sudo usermod -a -G bluetooth ftw`, `sudo rfkill unblock bluetooth` and
 restart FTW. `journalctl -u ftw` says in a line that starts `nearby:` when
-the box is on the air and why Bluetooth is not available.
+the box is on the air, when it has gone off the air and why Bluetooth is
+not available.
 
 To try it on a Raspberry Pi and start over as often as needed, see
 [development.md](development.md#a-test-box).

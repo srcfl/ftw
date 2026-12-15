@@ -234,6 +234,18 @@ FTW_RELEASE_MIRROR="http://127.0.0.1:$port" bash "$stage/install.sh" --fresh-hos
 kill "$server" 2>/dev/null || true
 trap - EXIT
 
+# A box in a home is on the air over Bluetooth for a minute and a half after
+# it starts, and while a phone is there. A test box stays on the air: the
+# people and agents who test against it reach it at any hour.
+sudo install -d -m 0755 /etc/systemd/system/ftw.service.d
+sudo tee /etc/systemd/system/ftw.service.d/testbox.conf >/dev/null <<'UNIT'
+# scripts/testbox.sh installed this: Bluetooth setup stays on the air.
+[Service]
+Environment=FTW_NEARBY_ALWAYS_ON=1
+UNIT
+sudo systemctl daemon-reload
+sudo systemctl restart ftw.service
+
 # reset, offline and online over Bluetooth too, so the box is in reach with
 # no network. Root runs them; they are the scripts this checkout runs over ssh.
 sudo systemctl disable --now ftw-testbox-ble.service >/dev/null 2>&1 || true

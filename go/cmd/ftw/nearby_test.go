@@ -89,6 +89,30 @@ func nearbyTestBox(t *testing.T, cloud *nearbyTestCloud, linked bool) (nearbyBox
 
 func up() bool { return true }
 
+// Bluetooth setup is on the air for a minute and a half after Core starts.
+// Only a box told so, a test box, keeps it on.
+func TestNearbyStaysOnTheAirOnlyWhereTheSettingSaysSo(t *testing.T) {
+	for value, want := range map[string]time.Duration{
+		"": nearby.Awake, "0": nearby.Awake, "false": nearby.Awake, "yes please": nearby.Awake,
+		"1": 0, "true": 0, " TRUE ": 0,
+	} {
+		asked := ""
+		got := nearbyAwake(func(name string) string {
+			asked = name
+			return value
+		})
+		if got != want {
+			t.Errorf("%s=%q: awake %s, want %s", nearbyAlwaysOn, value, got, want)
+		}
+		if asked != "FTW_NEARBY_ALWAYS_ON" {
+			t.Errorf("read %q", asked)
+		}
+	}
+	if nearby.Awake != 90*time.Second {
+		t.Errorf("awake for %s, want a minute and a half", nearby.Awake)
+	}
+}
+
 func TestNearbyNameIsTheAppsNameForTheBox(t *testing.T) {
 	// The app names a paired box by the first three bytes of its key's
 	// SHA-256, in capitals (SiteList.fingerprint in srcfl/ftw-app).

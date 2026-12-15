@@ -89,6 +89,13 @@ type Desk struct {
 	// joining is true while a network a phone gave is being joined.
 	joining atomic.Bool
 
+	// awake is how long the service stays on the air with no phone there;
+	// zero keeps it on for as long as the box runs.
+	awake time.Duration
+	// seen is when a phone was last there, connected or asking, in
+	// nanoseconds; before any, when the service first went on the air.
+	seen atomic.Int64
+
 	mu         sync.Mutex
 	nonce      []byte
 	nonceUntil time.Time
@@ -101,8 +108,34 @@ func NewDesk(box Box, log *slog.Logger) *Desk {
 	return &Desk{box: box, now: time.Now, random: rand.Reader, log: log}
 }
 
+// StayAwake sets how long the setup service stays on the air with no phone
+// there. Zero, as a new Desk has it, keeps it on for as long as the box runs.
+func (d *Desk) StayAwake(awake time.Duration) { d.awake = awake }
+
+// Sleeps reports that the service goes off the air when nobody is there.
+func (d *Desk) Sleeps() bool { return d.awake > 0 }
+
+// OnAir records the service going on the air. The time with nobody there
+// counts from the first time: a radio that comes back does not start it
+// over.
+func (d *Desk) OnAir() { d.seen.CompareAndSwap(0, d.now().UnixNano()) }
+
+// Seen records that a phone is there now: connected, or asking something.
+func (d *Desk) Seen() { d.seen.Store(d.now().UnixNano()) }
+
+// Asleep reports that no phone has been there for as long as the service
+// stays awake.
+func (d *Desk) Asleep() bool {
+	if d.awake <= 0 {
+		return false
+	}
+	seen := d.seen.Load()
+	return seen != 0 && d.now().Sub(time.Unix(0, seen)) >= d.awake
+}
+
 // Info is what the box says of itself now.
 func (d *Desk) Info() []byte {
+	d.Seen()
 	state := StateOwned
 	if d.box.New() {
 		state = StateNew
@@ -119,6 +152,7 @@ func (d *Desk) Info() []byte {
 // the join goes on in the background, ctx bounding it, and Info says how it
 // went. The password is never logged.
 func (d *Desk) Wifi(ctx context.Context, request []byte) error {
+	d.Seen()
 	w, err := ParseWifi(request)
 	if err != nil {
 		d.log.Warn("nearby: a network this box does not understand", "bytes", len(request))
@@ -177,6 +211,7 @@ func Name(box Box) string {
 // link, or a refusal with its word. One ask runs at a time; a second one
 // meanwhile is told the box is busy. The link is never logged.
 func (d *Desk) Ask(ctx context.Context, request []byte) []byte {
+	d.Seen()
 	if !d.busy.CompareAndSwap(false, true) {
 		return Refusal(ReasonBusy)
 	}
@@ -214,6 +249,7 @@ func (d *Desk) Ask(ctx context.Context, request []byte) []byte {
 // once the reply is on its way. Every other ask is refused, and nothing in a
 // refusal says which check failed.
 func (d *Desk) Control(ctx context.Context, request []byte) (reply []byte, after func()) {
+	d.Seen()
 	if !d.busy.CompareAndSwap(false, true) {
 		return Refusal(ReasonBusy), nil
 	}

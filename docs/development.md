@@ -92,6 +92,14 @@ box talks to the real FTW Cloud; a reset first asks it to forget the home.
 After either, the box is new and the app beside it finds it over Bluetooth
 ([pairing.md](pairing.md#beside-the-box-over-bluetooth-proposed)).
 
+A box in a home is on the air over Bluetooth for a minute and a half after
+it starts, and while a phone is there. A test box stays on the air, so the
+people and agents who test against it reach it at any hour: `install` sets
+`FTW_NEARBY_ALWAYS_ON=1` for the `ftw` service
+(`/etc/systemd/system/ftw.service.d/testbox.conf`). To see what a home's box
+does, remove that file, run `sudo systemctl daemon-reload` and restart
+`ftw`; `journalctl -u ftw` says when the box leaves the air.
+
 To start over, run `reset`, then let the phone forget the home under
 **About FTW → Remove this phone**: the next thing the app shows is the box
 found again. The box also takes a reset from an owner's phone over

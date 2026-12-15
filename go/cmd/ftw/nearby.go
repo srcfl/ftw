@@ -21,6 +21,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"log/slog"
+	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -242,9 +244,26 @@ func (b nearbyBox) awaitUplink(ctx context.Context, steady time.Duration) error 
 	}
 }
 
-// startNearby puts the box on the air for as long as Core runs. It does
-// nothing on a box that cannot pair a phone through FTW Cloud, or on a
-// computer whose Bluetooth Core cannot speak to.
+// nearbyAlwaysOn names the setting that keeps Bluetooth setup on the air
+// for as long as Core runs, in place of the minute and a half after it
+// starts: for a test box, which the agents that test against it must reach
+// at any hour. scripts/testbox.sh install sets it; a box in a home never
+// has it.
+const nearbyAlwaysOn = "FTW_NEARBY_ALWAYS_ON"
+
+// nearbyAwake is how long Bluetooth setup stays on the air with no phone
+// there: nearby.Awake, or for ever where nearbyAlwaysOn says so.
+func nearbyAwake(getenv func(string) string) time.Duration {
+	if on, err := strconv.ParseBool(strings.TrimSpace(getenv(nearbyAlwaysOn))); err == nil && on {
+		return 0
+	}
+	return nearby.Awake
+}
+
+// startNearby puts the box on the air as Core starts: for a minute and a
+// half with no phone there, and for as long as one is. It does nothing on a
+// box that cannot pair a phone through FTW Cloud, or on a computer whose
+// Bluetooth Core cannot speak to.
 func startNearby(ctx context.Context, enroll *appenroll.Identity, link *cloudlink.Link, appLinkOn bool, reset factoryReset) {
 	if enroll == nil || link == nil || !appLinkOn || !link.Available() {
 		return
@@ -257,5 +276,5 @@ func startNearby(ctx context.Context, enroll *appenroll.Identity, link *cloudlin
 	reset.cloud = link
 	box := nearbyBox{key: key, name: nearbyName(key), enroll: enroll, cloud: link, reset: reset, net: boxwifi.System(),
 		steady: nearbyUplinkSteady, look: nearbyUplinkLook, first: nearbyUplinkFirst}
-	go nearby.Run(ctx, box, radio, slog.Default())
+	go nearby.Run(ctx, box, radio, slog.Default(), nearbyAwake(os.Getenv))
 }

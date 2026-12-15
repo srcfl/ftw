@@ -76,6 +76,8 @@ type fakeBlueZ struct {
 	agent        registration
 	defaultAgent bool
 	refuse       *dbus.Error
+	// phone is a phone connected to the adapter now.
+	phone        bool
 	registered   chan registration
 	unregistered chan registration
 }
@@ -98,11 +100,18 @@ func newFakeBlueZ(t *testing.T, addr string) *fakeBlueZ {
 			if !f.adapter {
 				return map[dbus.ObjectPath]map[string]map[string]dbus.Variant{}, nil
 			}
-			return map[dbus.ObjectPath]map[string]map[string]dbus.Variant{hci: {
+			objects := map[dbus.ObjectPath]map[string]map[string]dbus.Variant{hci: {
 				ifaceAdapter: {"Powered": dbus.MakeVariant(f.powered)},
 				ifaceGattMgr: {},
 				ifaceAdvMgr:  {},
-			}}, nil
+			}}
+			// A phone BlueZ has met stays in its list; only one that is
+			// connected is there. One on another adapter is not this box's.
+			objects[hci+"/dev_AA_BB_CC_DD_EE_01"] = map[string]map[string]dbus.Variant{ifaceDevice: {
+				"Adapter": dbus.MakeVariant(hci), "Connected": dbus.MakeVariant(f.phone)}}
+			objects["/org/bluez/hci9/dev_AA_BB_CC_DD_EE_02"] = map[string]map[string]dbus.Variant{ifaceDevice: {
+				"Adapter": dbus.MakeVariant(dbus.ObjectPath("/org/bluez/hci9")), "Connected": dbus.MakeVariant(true)}}
+			return objects, nil
 		},
 	}, "/", ifaceManager))
 	must(f.conn.ExportMethodTable(map[string]any{
@@ -521,6 +530,104 @@ func TestServeEndsWhenBlueZGoesOrTakesTheAdvertisement(t *testing.T) {
 		t.Fatal(err)
 	}
 	ended(result, "stopped")
+}
+
+// The service leaves the air once no phone has been there for its time, and
+// takes the adapter's pairing, its service and its advertisement with it. A
+// phone that is connected keeps it on, whatever it last asked, and so does
+// one that asks.
+func TestTheServiceLeavesTheAirWhenNoPhoneIsThere(t *testing.T) {
+	addr := privateBus(t)
+	f := newFakeBlueZ(t, addr)
+	was := asleepLook
+	asleepLook = 20 * time.Millisecond
+	t.Cleanup(func() { asleepLook = was })
+	const awake = 150 * time.Millisecond
+
+	serve := func() (*Desk, chan error) {
+		desk := NewDesk(newFakeBox(t, "FTW-A1B2C3"), quiet())
+		desk.StayAwake(awake)
+		radio := BlueZ{Log: quiet(), connect: func() (*dbus.Conn, error) { return dbus.Connect(addr) }}
+		result := make(chan error, 1)
+		go func() { result <- radio.Serve(context.Background(), desk) }()
+		f.next(t, f.registered, "app")
+		f.next(t, f.registered, "advert")
+		return desk, result
+	}
+	asleep := func(result chan error) {
+		t.Helper()
+		select {
+		case err := <-result:
+			if !errors.Is(err, ErrAsleep) {
+				t.Fatalf("Serve: %v, want ErrAsleep", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("Serve went on with nobody there")
+		}
+		f.next(t, f.unregistered, "advert")
+		f.next(t, f.unregistered, "app")
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.pairable {
+			t.Fatal("the adapter still takes pairing after the service left the air")
+		}
+	}
+	awakeStill := func(result chan error, why string) {
+		t.Helper()
+		select {
+		case err := <-result:
+			t.Fatalf("Serve ended (%v) though %s", err, why)
+		case <-time.After(3 * awake):
+		}
+	}
+
+	// Nobody comes.
+	_, result := serve()
+	asleep(result)
+
+	// A phone is connected and asks nothing: its owner is typing.
+	f.mu.Lock()
+	f.phone = true
+	f.mu.Unlock()
+	_, result = serve()
+	awakeStill(result, "a phone is connected")
+	// It leaves, and the service follows after its time.
+	f.mu.Lock()
+	f.phone = false
+	f.mu.Unlock()
+	asleep(result)
+
+	// A phone that keeps asking is there, connected or not as BlueZ has it.
+	desk, result := serve()
+	stop := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(awake / 5):
+				desk.Info()
+			}
+		}
+	}()
+	awakeStill(result, "a phone keeps reading")
+	close(stop)
+	asleep(result)
+}
+
+// A desk told nothing stays on the air with nobody there: a test box, which
+// agents reach at any hour.
+func TestAServiceThatDoesNotSleepStaysOnTheAir(t *testing.T) {
+	addr := privateBus(t)
+	f := newFakeBlueZ(t, addr)
+	was := asleepLook
+	asleepLook = 10 * time.Millisecond
+	t.Cleanup(func() { asleepLook = was })
+	_, stop := served(t, addr, f, newFakeBox(t, "FTW-A1B2C3"))
+	time.Sleep(200 * time.Millisecond)
+	if err := stop(); err != nil {
+		t.Fatalf("Serve: %v", err)
+	}
 }
 
 func TestServeSaysWhyThereIsNoBluetooth(t *testing.T) {

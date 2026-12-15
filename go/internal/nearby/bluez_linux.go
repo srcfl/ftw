@@ -36,6 +36,7 @@ const (
 	ifaceManager  = "org.freedesktop.DBus.ObjectManager"
 	ifaceProps    = "org.freedesktop.DBus.Properties"
 	ifaceAdapter  = "org.bluez.Adapter1"
+	ifaceDevice   = "org.bluez.Device1"
 	ifaceGattMgr  = "org.bluez.GattManager1"
 	ifaceAdvMgr   = "org.bluez.LEAdvertisingManager1"
 	ifaceService  = "org.bluez.GattService1"
@@ -164,11 +165,32 @@ func serveBlueZ(ctx context.Context, conn *dbus.Conn, desk *Desk, log *slog.Logg
 	}
 	defer leave(conn, adapter, ifaceAdvMgr+".UnregisterAdvertisement", advertPath)
 
-	log.Info("nearby: a phone beside this box can find it over Bluetooth", "name", name, "adapter", string(adapter))
+	stays := "for as long as the box runs"
+	var look <-chan time.Time
+	if desk.Sleeps() {
+		// The time with nobody there counts from now, the first time.
+		desk.OnAir()
+		stays = "while a phone is there, and " + desk.awake.String() + " after"
+		tick := time.NewTicker(asleepLook)
+		defer tick.Stop()
+		look = tick.C
+	}
+	log.Info("nearby: a phone beside this box can find it over Bluetooth", "name", name, "adapter", string(adapter), "on_the_air", stays)
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
+		case <-look:
+			if !desk.Asleep() {
+				continue
+			}
+			// A phone connected to the box is there, whatever it last
+			// asked: its owner may be typing a network's password.
+			if phoneConnected(ctx, conn, adapter) {
+				desk.Seen()
+				continue
+			}
+			return ErrAsleep
 		case <-conn.Context().Done():
 			return errors.New("the bus to Bluetooth closed")
 		case <-app.released:
@@ -183,6 +205,35 @@ func serveBlueZ(ctx context.Context, conn *dbus.Conn, desk *Desk, log *slog.Logg
 			}
 		}
 	}
+}
+
+// asleepLook is how often a service that sleeps looks whether anyone is
+// there. A test shortens it.
+var asleepLook = 5 * time.Second
+
+// phoneConnected reports that some device is connected to the adapter over
+// Bluetooth now. BlueZ that does not answer counts as nobody there: the
+// service would end with it anyway.
+func phoneConnected(ctx context.Context, conn *dbus.Conn, adapter dbus.ObjectPath) bool {
+	var objects map[dbus.ObjectPath]map[string]map[string]dbus.Variant
+	callCtx, done := context.WithTimeout(ctx, callPatience)
+	defer done()
+	if err := conn.Object(bluezName, "/").CallWithContext(callCtx, ifaceManager+".GetManagedObjects", noStart).Store(&objects); err != nil {
+		return false
+	}
+	for _, ifaces := range objects {
+		device, ok := ifaces[ifaceDevice]
+		if !ok {
+			continue
+		}
+		if on, _ := device["Adapter"].Value().(dbus.ObjectPath); on != adapter {
+			continue
+		}
+		if connected, _ := device["Connected"].Value().(bool); connected {
+			return true
+		}
+	}
+	return false
 }
 
 // findAdapter is the first Bluetooth adapter that can advertise and serve
@@ -469,15 +520,33 @@ func (a *gattApp) write(path dbus.ObjectPath, answer func(context.Context, []byt
 		a.asks.Add(1)
 		go func() {
 			defer a.asks.Done()
-			defer func() { <-a.slots }()
+			free := false
+			release := func() {
+				if !free {
+					free = true
+					<-a.slots
+				}
+			}
+			defer release()
 			ctx, done := context.WithTimeout(a.ctx, askPatience)
 			defer done()
 			reply, after := answer(ctx, request)
-			for _, chunk := range Chunks(reply, size) {
+			chunks := Chunks(reply, size)
+			for i, chunk := range chunks {
+				last := i == len(chunks)-1
+				// A phone may ask again the moment it has the whole reply:
+				// the box is free for it before the last piece leaves, not
+				// a pause after. A reset keeps the box until it is done.
+				if last && after == nil {
+					release()
+				}
 				err := a.conn.Emit(path, ifaceProps+".PropertiesChanged", ifaceChar,
 					map[string]dbus.Variant{"Value": dbus.MakeVariant(chunk)}, []string{})
 				if err != nil {
 					a.log.Warn("nearby: the reply did not reach BlueZ", "err", err)
+					break
+				}
+				if last {
 					break
 				}
 				// The run's own end stops the pieces, not the ask's patience:
