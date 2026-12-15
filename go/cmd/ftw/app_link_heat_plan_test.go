@@ -54,20 +54,32 @@ func (h *heatHouse) Hold(_ context.Context, driver, control string, _ float64, d
 	return exp, nil
 }
 
-func (h *heatHouse) Active(driver string) (string, int64, bool) {
+func (h *heatHouse) Active(driver, control string) (int64, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	hd, ok := h.holds[driver]
-	if !ok || hd.exp <= h.now.UnixMilli() {
-		return "", 0, false
+	if !ok || hd.control != control || hd.exp <= h.now.UnixMilli() {
+		return 0, false
 	}
-	return hd.control, hd.exp, true
+	return hd.exp, true
 }
 
-func (h *heatHouse) Release(_ context.Context, driver string) error {
+func (h *heatHouse) Displaces(driver, control string) []string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	delete(h.holds, driver)
+	hd, ok := h.holds[driver]
+	if !ok || hd.control == control || hd.exp <= h.now.UnixMilli() {
+		return nil
+	}
+	return []string{hd.control}
+}
+
+func (h *heatHouse) Release(_ context.Context, driver, control string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.holds[driver].control == control {
+		delete(h.holds, driver)
+	}
 	return nil
 }
 
