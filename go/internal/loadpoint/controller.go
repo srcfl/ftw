@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"math"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -262,12 +263,14 @@ func (w *surplusWindow) mean() float64 {
 	return sum / float64(w.n)
 }
 
-// MaxManualHold bounds a timed manual hold so a forgotten diagnostic
-// override cannot indefinitely displace planned dispatch. Persistent
-// operator holds are exempt: they end on Stop or unplug, never on time.
-// One constant for every door that installs a hold — the HTTP route and
-// the app session validate against this same number.
-const MaxManualHold = 30 * time.Minute
+// MaxManualHold bounds a timed manual hold so a forgotten one cannot
+// indefinitely displace planned dispatch. Persistent operator holds are
+// exempt: they end on Stop or unplug, never on time. One constant for every
+// door that installs a hold — the HTTP route and the app session validate
+// against this same number, and GET /api/loadpoints reports it. It equals
+// the longest battery boost, so Charge now and the home battery's help can
+// run for the same time.
+const MaxManualHold = MaxBatteryBoostDuration
 
 // ManualHold pins a loadpoint to a specific dispatch payload until
 // ExpiresAt. PowerW is sent verbatim; PhaseMode / PhaseSplitW /
@@ -313,6 +316,14 @@ type ManualHold struct {
 	// agent's hold (docs/agents.md, Holds); a phone's or empty for an
 	// owner's. An agent may touch only a hold with its own subject.
 	SetBy string `json:"set_by,omitempty"`
+}
+
+// survivesRestart reports whether a restart brings the hold back: an owner's
+// Charge now or Pause, with a time or without. A time is absolute, so a
+// restart never extends it. An agent's hold ends with the process that
+// checked its grant.
+func (h ManualHold) survivesRestart() bool {
+	return h.Persistent || (!h.ExpiresAt.IsZero() && !strings.HasPrefix(h.SetBy, "agent:"))
 }
 
 // Directive is the loadpoint-relevant slice of mpc.SlotDirective.
@@ -1121,11 +1132,11 @@ func (c *Controller) setManualHoldLocked(id string, h ManualHold) {
 	saver := c.manualHoldSaver
 	c.holdMu.Unlock()
 	c.resetManualIdle(id)
-	// Persist outside the lock (saver may do disk I/O). Only persistent
-	// operator holds survive a restart; clearing or a timed hold writes the
-	// "cleared" sentinel so a stale persistent hold isn't resurrected.
+	// Persist outside the lock (saver may do disk I/O). An owner's hold
+	// survives a restart; clearing or an agent's hold writes the "cleared"
+	// sentinel so a stale hold isn't resurrected.
 	if saver != nil {
-		if cleared || !h.Persistent {
+		if cleared || !h.survivesRestart() {
 			saver(id, ManualHold{}, true)
 		} else {
 			saver(id, h, false)

@@ -256,6 +256,10 @@ type State struct {
 	ManualActive     bool    `json:"manual_active"`
 	ManualChargeW    float64 `json:"manual_charge_w,omitempty"`
 	ManualReleaseSoC float64 `json:"manual_release_soc,omitempty"`
+	// ManualMaxHoldS is the longest timed hold this box takes, in seconds
+	// (MaxManualHold), so a client offers only times the box accepts.
+	// Populated by the API layer.
+	ManualMaxHoldS int `json:"manual_max_hold_s,omitempty"`
 	// Manual is the live account of the hold: what was ordered, since when,
 	// and what the charger did with it. Populated by the API layer from the
 	// controller and the charger's reading; see ManualStatusFrom.

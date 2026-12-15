@@ -214,3 +214,24 @@ test('a charger that balances its own load names the power it starts on', () => 
   ui.start.fire('click');
   assert.equal(ui.sent[0].power_w, 11040);
 });
+
+// The apps can start Charge now for a time. Moving the slider here changes
+// the current, not the end; without a time it stays without one.
+test('a new current keeps the time Charge now has left', () => {
+  const lp = { ...offWholeAmps, manual_active: true, manual_charge_w: 6900 };
+  const ends = Date.now() + 3600_000;
+  const timed = build({ ...lp, manual: { state: 'charging', expires_at_ms: ends } });
+  timed.update({ ...lp, manual: { state: 'charging', expires_at_ms: ends } });
+  assert.match(timed.status.textContent, /^Back to the plan at .+\. Changes apply/);
+  timed.slider.value = '15';
+  timed.slider.fire('change');
+  assert.equal(timed.sent[0].power_w, 10400);
+  assert.ok(timed.sent[0].hold_s > 3590 && timed.sent[0].hold_s <= 3600, `hold_s ${timed.sent[0].hold_s}`);
+
+  const open = build({ ...lp, manual: { state: 'charging' } });
+  open.update({ ...lp, manual: { state: 'charging' } });
+  assert.match(open.status.textContent, /^Changes apply/);
+  open.slider.value = '15';
+  open.slider.fire('change');
+  assert.equal(open.sent[0].hold_s, 0);
+});
