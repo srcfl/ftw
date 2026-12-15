@@ -73,13 +73,13 @@ import (
 	"github.com/srcfl/ftw/go/internal/notifications"
 	"github.com/srcfl/ftw/go/internal/nova"
 	"github.com/srcfl/ftw/go/internal/ocpp"
-	"github.com/srcfl/ftw/go/internal/standby"
 	"github.com/srcfl/ftw/go/internal/prices"
 	"github.com/srcfl/ftw/go/internal/proxy"
 	"github.com/srcfl/ftw/go/internal/pvmodel"
 	"github.com/srcfl/ftw/go/internal/selftune"
 	"github.com/srcfl/ftw/go/internal/selfupdate"
 	"github.com/srcfl/ftw/go/internal/socfloor"
+	"github.com/srcfl/ftw/go/internal/standby"
 	"github.com/srcfl/ftw/go/internal/state"
 	"github.com/srcfl/ftw/go/internal/telemetry"
 	"github.com/srcfl/ftw/go/internal/thermaltwin"
@@ -794,15 +794,30 @@ func main() {
 		standbyGuard = standby.New(standby.Options{
 			Enabled:       true,
 			PrimaryURL:    cfg.Standby.PrimaryURL,
+			TakeoverMode:  cfg.Standby.EffectiveTakeoverMode(),
 			PollInterval:  time.Duration(cfg.Standby.EffectivePollIntervalS()) * time.Second,
 			FailoverAfter: time.Duration(cfg.Standby.EffectiveFailoverAfterS()) * time.Second,
 			RecoverAfter:  time.Duration(cfg.Standby.EffectiveRecoverAfterS()) * time.Second,
 			ProbeTimeout:  time.Duration(cfg.Standby.EffectiveProbeTimeoutS()) * time.Second,
-			Logger:        slog.Default(),
+			OwnHealthy: func() bool {
+				health := tel.AllHealth()
+				if len(health) == 0 {
+					return true
+				}
+				now := time.Now()
+				for _, h := range health {
+					if !h.DeviceFault && h.ShownStatus(now) == telemetry.StatusOk {
+						return true
+					}
+				}
+				return false
+			},
+			Logger: slog.Default(),
 		})
 		go standbyGuard.Run(ctx)
 		slog.Info("standby mode enabled: starting fail-closed in passive standby",
 			"primary_url", cfg.Standby.PrimaryURL,
+			"takeover_mode", cfg.Standby.EffectiveTakeoverMode(),
 			"poll_interval_s", cfg.Standby.EffectivePollIntervalS(),
 			"failover_after_s", cfg.Standby.EffectiveFailoverAfterS(),
 			"recover_after_s", cfg.Standby.EffectiveRecoverAfterS())
@@ -2901,6 +2916,18 @@ func main() {
 				return standby.Status{State: standby.StateDisabled}
 			}
 			return standbyGuard.Snapshot()
+		},
+		StandbyTakeover: func() (standby.Status, error) {
+			if standbyGuard == nil {
+				return standby.Status{State: standby.StateDisabled}, standby.ErrStandbyDisabled
+			}
+			return standbyGuard.Takeover()
+		},
+		StandbyRelease: func() (standby.Status, error) {
+			if standbyGuard == nil {
+				return standby.Status{State: standby.StateDisabled}, standby.ErrStandbyDisabled
+			}
+			return standbyGuard.Release()
 		},
 		// Rollback points an older Docker Core left beside state.db. They
 		// are listed and deleted, never taken or restored.

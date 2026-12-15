@@ -58,7 +58,6 @@ import (
 	"github.com/srcfl/ftw/go/internal/mpc"
 	"github.com/srcfl/ftw/go/internal/notifications"
 	"github.com/srcfl/ftw/go/internal/ocpp"
-	"github.com/srcfl/ftw/go/internal/standby"
 	"github.com/srcfl/ftw/go/internal/onboarding"
 	"github.com/srcfl/ftw/go/internal/prices"
 	"github.com/srcfl/ftw/go/internal/pvmodel"
@@ -66,6 +65,7 @@ import (
 	"github.com/srcfl/ftw/go/internal/scanner"
 	"github.com/srcfl/ftw/go/internal/selftune"
 	"github.com/srcfl/ftw/go/internal/selfupdate"
+	"github.com/srcfl/ftw/go/internal/standby"
 	"github.com/srcfl/ftw/go/internal/state"
 	"github.com/srcfl/ftw/go/internal/telemetry"
 	"github.com/srcfl/ftw/go/internal/thermaltwin"
@@ -296,6 +296,9 @@ type Deps struct {
 	// StandbyStatus returns the passive-standby failover state when this box
 	// is configured as a standby node. Nil leaves it out of /api/health.
 	StandbyStatus func() standby.Status
+	// StandbyTakeover and StandbyRelease confirm or release manual failover.
+	StandbyTakeover func() (standby.Status, error)
+	StandbyRelease  func() (standby.Status, error)
 
 	// Optional: the web-push provider. Nil disables GET
 	// /api/notifications/vapid — the subscription routes need only State.
@@ -513,6 +516,8 @@ func (s *Server) Route(r *http.Request) apiauth.RouteFacts {
 func (s *Server) routes() {
 	// ---- JSON endpoints ----
 	s.handle("GET  /api/health", Read, s.handleHealth)
+	s.handle("POST /api/standby/takeover", Configure, s.handleStandbyTakeover)
+	s.handle("POST /api/standby/release", Configure, s.handleStandbyRelease)
 	s.handle("GET  /api/status", Read, s.handleStatus)
 	s.handle("GET  /api/auth/status", Read, s.handleAuthStatus)
 	s.handle("POST /api/auth/login", Configure, s.handleAuthLogin)
@@ -937,6 +942,40 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, 200, resp)
+}
+
+func (s *Server) handleStandbyTakeover(w http.ResponseWriter, r *http.Request) {
+	if s.deps.StandbyTakeover == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "standby mode is not enabled"})
+		return
+	}
+	st, err := s.deps.StandbyTakeover()
+	if err != nil {
+		code := http.StatusConflict
+		if errors.Is(err, standby.ErrStandbyDisabled) {
+			code = http.StatusServiceUnavailable
+		}
+		writeJSON(w, code, map[string]any{"error": err.Error(), "standby": st})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"standby": st})
+}
+
+func (s *Server) handleStandbyRelease(w http.ResponseWriter, r *http.Request) {
+	if s.deps.StandbyRelease == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "standby mode is not enabled"})
+		return
+	}
+	st, err := s.deps.StandbyRelease()
+	if err != nil {
+		code := http.StatusConflict
+		if errors.Is(err, standby.ErrStandbyDisabled) {
+			code = http.StatusServiceUnavailable
+		}
+		writeJSON(w, code, map[string]any{"error": err.Error(), "standby": st})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"standby": st})
 }
 
 // ---- /api/status ----

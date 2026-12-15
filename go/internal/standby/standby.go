@@ -4,16 +4,21 @@
 // telemetry and remains reachable over HTTP/app without sending any device
 // writes or autonomous-default commands while the primary box is healthy.
 //
-// When the primary's /api/health endpoint has been continuously unreachable for
-// FailoverAfter, the guard transitions to StateActive (Held() == false) and
-// releases actuation so the standby box can run the site. Once the primary is
-// healthy again for RecoverAfter, the guard returns to StateStandby and
-// re-engages the actuation hold.
+// When the primary's /api/health endpoint has been continuously unreachable (or
+// has lost all healthy drivers) for FailoverAfter, and this standby box passes
+// its own local device health fence (OwnHealthy), the guard either:
+//   - transitions to StateReady (default "manual" mode, actuation still held)
+//     until the operator confirms takeover via Takeover(), or
+//   - transitions directly to StateActive ("auto" mode, Held() == false).
+//
+// Once the primary is healthy again continuously for RecoverAfter, the guard
+// returns to StateStandby and re-engages the actuation hold in both modes.
 package standby
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -29,7 +34,19 @@ type State string
 const (
 	StateDisabled State = "disabled"
 	StateStandby  State = "standby"
+	StateReady    State = "ready"
 	StateActive   State = "active"
+)
+
+const (
+	TakeoverManual = "manual"
+	TakeoverAuto   = "auto"
+)
+
+var (
+	ErrStandbyDisabled  = errors.New("standby mode is not enabled")
+	ErrPrimaryHealthy   = errors.New("primary box is healthy; refusing takeover")
+	ErrStandbyUnhealthy = errors.New("standby box has no healthy local drivers; refusing takeover")
 )
 
 // ProbeFunc checks whether the primary FTW box is currently healthy.
@@ -40,11 +57,13 @@ type ProbeFunc func(ctx context.Context) error
 type Options struct {
 	Enabled       bool
 	PrimaryURL    string
+	TakeoverMode  string
 	PollInterval  time.Duration
 	FailoverAfter time.Duration
 	RecoverAfter  time.Duration
 	ProbeTimeout  time.Duration
 	Probe         ProbeFunc
+	OwnHealthy    func() bool
 	Now           func() time.Time
 	OnTransition  func(from, to State)
 	Logger        *slog.Logger
@@ -52,34 +71,39 @@ type Options struct {
 
 // Status is the JSON-serializable snapshot surfaced on /api/health.
 type Status struct {
-	Enabled            bool   `json:"enabled"`
-	State              State  `json:"state"`
-	ActuationHeld      bool   `json:"actuation_held"`
-	PrimaryURL         string `json:"primary_url,omitempty"`
-	PrimaryHealthy     bool   `json:"primary_healthy"`
-	LastProbeAtMs      int64  `json:"last_probe_at_ms,omitempty"`
-	LastPrimarySeenMs  int64  `json:"last_primary_seen_ms,omitempty"`
-	StateChangedAtMs   int64  `json:"state_changed_at_ms,omitempty"`
-	LastError          string `json:"last_error,omitempty"`
-	FailoverCount      int    `json:"failover_count"`
-	FailoverAfterS     int    `json:"failover_after_s,omitempty"`
-	RecoverAfterS      int    `json:"recover_after_s,omitempty"`
+	Enabled               bool   `json:"enabled"`
+	State                 State  `json:"state"`
+	TakeoverMode          string `json:"takeover_mode,omitempty"`
+	ActuationHeld         bool   `json:"actuation_held"`
+	PrimaryURL            string `json:"primary_url,omitempty"`
+	PrimaryHealthy        bool   `json:"primary_healthy"`
+	OwnHealthy            bool   `json:"own_healthy"`
+	TakeoverBlockedReason string `json:"takeover_blocked_reason,omitempty"`
+	LastProbeAtMs         int64  `json:"last_probe_at_ms,omitempty"`
+	LastPrimarySeenMs     int64  `json:"last_primary_seen_ms,omitempty"`
+	StateChangedAtMs      int64  `json:"state_changed_at_ms,omitempty"`
+	LastError             string `json:"last_error,omitempty"`
+	FailoverCount         int    `json:"failover_count"`
+	FailoverAfterS        int    `json:"failover_after_s,omitempty"`
+	RecoverAfterS         int    `json:"recover_after_s,omitempty"`
 }
 
 // Guard tracks primary box reachability and controls whether actuation is held.
 type Guard struct {
 	opts Options
 
-	mu              sync.RWMutex
-	state           State
-	primaryHealthy  bool
-	lastProbeAt     time.Time
-	lastPrimarySeen time.Time
-	unhealthySince  time.Time
-	healthySince    time.Time
-	stateChangedAt  time.Time
-	lastErr         string
-	failoverCount   int
+	mu                    sync.RWMutex
+	state                 State
+	primaryHealthy        bool
+	ownHealthy            bool
+	takeoverBlockedReason string
+	lastProbeAt           time.Time
+	lastPrimarySeen       time.Time
+	unhealthySince        time.Time
+	healthySince          time.Time
+	stateChangedAt        time.Time
+	lastErr               string
+	failoverCount         int
 }
 
 // New constructs a Guard. When opts.Enabled is true, the guard starts in
@@ -100,6 +124,11 @@ func New(opts Options) *Guard {
 	if opts.ProbeTimeout <= 0 {
 		opts.ProbeTimeout = 5 * time.Second
 	}
+	mode := strings.ToLower(strings.TrimSpace(opts.TakeoverMode))
+	if mode != TakeoverAuto {
+		mode = TakeoverManual
+	}
+	opts.TakeoverMode = mode
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
 	}
@@ -113,6 +142,7 @@ func New(opts Options) *Guard {
 	return &Guard{
 		opts:           opts,
 		state:          initial,
+		ownHealthy:     true,
 		stateChangedAt: opts.Now(),
 	}
 }
@@ -123,8 +153,8 @@ func (g *Guard) Enabled() bool {
 }
 
 // Held reports whether device actuation must be blocked because this box is in
-// passive standby. Returns false when standby mode is disabled or when failover
-// is active.
+// passive standby (StateStandby or StateReady). Returns false when standby mode
+// is disabled or when failover is active (StateActive).
 func (g *Guard) Held() bool {
 	if g == nil || !g.opts.Enabled {
 		return false
@@ -156,15 +186,18 @@ func (g *Guard) Snapshot() Status {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
 	st := Status{
-		Enabled:        true,
-		State:          g.state,
-		ActuationHeld:  g.state != StateActive,
-		PrimaryURL:     g.opts.PrimaryURL,
-		PrimaryHealthy: g.primaryHealthy,
-		LastError:      g.lastErr,
-		FailoverCount:  g.failoverCount,
-		FailoverAfterS: int(g.opts.FailoverAfter / time.Second),
-		RecoverAfterS:  int(g.opts.RecoverAfter / time.Second),
+		Enabled:               true,
+		State:                 g.state,
+		TakeoverMode:          g.opts.TakeoverMode,
+		ActuationHeld:         g.state != StateActive,
+		PrimaryURL:            g.opts.PrimaryURL,
+		PrimaryHealthy:        g.primaryHealthy,
+		OwnHealthy:            g.ownHealthy,
+		TakeoverBlockedReason: g.takeoverBlockedReason,
+		LastError:             g.lastErr,
+		FailoverCount:         g.failoverCount,
+		FailoverAfterS:        int(g.opts.FailoverAfter / time.Second),
+		RecoverAfterS:         int(g.opts.RecoverAfter / time.Second),
 	}
 	if !g.lastProbeAt.IsZero() {
 		st.LastProbeAtMs = g.lastProbeAt.UnixMilli()
@@ -176,6 +209,90 @@ func (g *Guard) Snapshot() Status {
 		st.StateChangedAtMs = g.stateChangedAt.UnixMilli()
 	}
 	return st
+}
+
+func (g *Guard) checkOwnHealthy() bool {
+	if g.opts.OwnHealthy == nil {
+		return true
+	}
+	return g.opts.OwnHealthy()
+}
+
+// Takeover explicitly activates actuation from StateReady (or StateStandby
+// while the primary is unhealthy), provided the standby box passes its own
+// local health fence.
+func (g *Guard) Takeover() (Status, error) {
+	if g == nil || !g.opts.Enabled {
+		return Status{State: StateDisabled}, ErrStandbyDisabled
+	}
+	ownOK := g.checkOwnHealthy()
+	now := g.opts.Now()
+
+	var transitioned bool
+	var fromState State
+
+	g.mu.Lock()
+	g.ownHealthy = ownOK
+	if g.state == StateActive {
+		g.mu.Unlock()
+		return g.Snapshot(), nil
+	}
+	if g.primaryHealthy {
+		g.mu.Unlock()
+		return g.Snapshot(), ErrPrimaryHealthy
+	}
+	if !ownOK {
+		g.takeoverBlockedReason = "standby_devices_offline"
+		g.mu.Unlock()
+		return g.Snapshot(), ErrStandbyUnhealthy
+	}
+	fromState = g.state
+	g.state = StateActive
+	g.stateChangedAt = now
+	g.unhealthySince = time.Time{}
+	g.takeoverBlockedReason = ""
+	g.failoverCount++
+	transitioned = true
+	g.mu.Unlock()
+
+	if transitioned {
+		g.opts.Logger.Warn("standby takeover confirmed by operator, taking over site control",
+			"primary_url", g.opts.PrimaryURL)
+		if g.opts.OnTransition != nil {
+			g.opts.OnTransition(fromState, StateActive)
+		}
+	}
+	return g.Snapshot(), nil
+}
+
+// Release manually returns an active or ready standby box to passive standby.
+func (g *Guard) Release() (Status, error) {
+	if g == nil || !g.opts.Enabled {
+		return Status{State: StateDisabled}, ErrStandbyDisabled
+	}
+	now := g.opts.Now()
+	var transitioned bool
+	var fromState State
+
+	g.mu.Lock()
+	if g.state != StateStandby {
+		fromState = g.state
+		g.state = StateStandby
+		g.stateChangedAt = now
+		g.healthySince = time.Time{}
+		g.unhealthySince = time.Time{}
+		transitioned = true
+	}
+	g.mu.Unlock()
+
+	if transitioned {
+		g.opts.Logger.Info("standby released by operator, returning to passive standby",
+			"primary_url", g.opts.PrimaryURL)
+		if g.opts.OnTransition != nil {
+			g.opts.OnTransition(fromState, StateStandby)
+		}
+	}
+	return g.Snapshot(), nil
 }
 
 // Step runs a single probe and updates the state machine.
@@ -195,18 +312,22 @@ func (g *Guard) Observe(probeErr error, now time.Time) State {
 	if g == nil || !g.opts.Enabled {
 		return StateDisabled
 	}
+	ownOK := g.checkOwnHealthy()
+
 	var transitioned bool
 	var fromState, toState State
 
 	g.mu.Lock()
 	g.lastProbeAt = now
+	g.ownHealthy = ownOK
 	if probeErr == nil {
 		g.primaryHealthy = true
 		g.lastPrimarySeen = now
 		g.lastErr = ""
 		g.unhealthySince = time.Time{}
+		g.takeoverBlockedReason = ""
 
-		if g.state == StateActive {
+		if g.state == StateActive || g.state == StateReady {
 			if g.healthySince.IsZero() {
 				g.healthySince = now
 			}
@@ -229,26 +350,45 @@ func (g *Guard) Observe(probeErr error, now time.Time) State {
 				g.unhealthySince = now
 			}
 			if now.Sub(g.unhealthySince) >= g.opts.FailoverAfter {
-				fromState = g.state
-				g.state = StateActive
-				toState = g.state
-				g.stateChangedAt = now
-				g.unhealthySince = time.Time{}
-				g.failoverCount++
-				transitioned = true
+				if !ownOK {
+					g.takeoverBlockedReason = "standby_devices_offline"
+				} else {
+					g.takeoverBlockedReason = ""
+					fromState = g.state
+					if g.opts.TakeoverMode == TakeoverAuto {
+						g.state = StateActive
+						g.failoverCount++
+					} else {
+						g.state = StateReady
+					}
+					toState = g.state
+					g.stateChangedAt = now
+					g.unhealthySince = time.Time{}
+					transitioned = true
+				}
 			}
+		} else if g.state == StateReady && !ownOK {
+			g.takeoverBlockedReason = "standby_devices_offline"
+		} else if ownOK {
+			g.takeoverBlockedReason = ""
 		}
 	}
 	cur := g.state
 	g.mu.Unlock()
 
 	if transitioned {
-		if toState == StateActive {
+		switch toState {
+		case StateActive:
 			g.opts.Logger.Warn("standby failover: primary unreachable, taking over site control",
 				"primary_url", g.opts.PrimaryURL,
 				"failover_after", g.opts.FailoverAfter.String(),
 				"last_err", probeErr)
-		} else {
+		case StateReady:
+			g.opts.Logger.Warn("standby failover ready: primary unreachable, awaiting manual takeover confirmation",
+				"primary_url", g.opts.PrimaryURL,
+				"failover_after", g.opts.FailoverAfter.String(),
+				"last_err", probeErr)
+		case StateStandby:
 			g.opts.Logger.Info("standby recovery: primary healthy again, returning to passive standby",
 				"primary_url", g.opts.PrimaryURL,
 				"recover_after", g.opts.RecoverAfter.String())
@@ -279,15 +419,19 @@ func (g *Guard) Run(ctx context.Context) {
 }
 
 type peerHealthResponse struct {
-	Status  string `json:"status"`
-	Standby *struct {
+	Status          string `json:"status"`
+	DriversOK       int    `json:"drivers_ok"`
+	DriversDegraded int    `json:"drivers_degraded"`
+	DriversOffline  int    `json:"drivers_offline"`
+	DriversFaulted  int    `json:"drivers_faulted"`
+	Standby         *struct {
 		State State `json:"state"`
 	} `json:"standby,omitempty"`
 }
 
 // NewHTTPProbe returns a ProbeFunc that checks GET <primaryURL>/api/health.
-// A peer that responds HTTP 200 and is not itself in passive standby counts as
-// healthy.
+// A peer is considered healthy when it returns HTTP 200 JSON, is not itself in
+// passive standby (standby/ready), and has not lost all of its drivers.
 func NewHTTPProbe(primaryURL string, timeout time.Duration) ProbeFunc {
 	base := strings.TrimRight(strings.TrimSpace(primaryURL), "/")
 	target := base + "/api/health"
@@ -310,8 +454,11 @@ func NewHTTPProbe(primaryURL string, timeout time.Duration) ProbeFunc {
 		if err := json.Unmarshal(body, &parsed); err != nil {
 			return fmt.Errorf("primary health invalid JSON: %w", err)
 		}
-		if parsed.Standby != nil && parsed.Standby.State == StateStandby {
-			return fmt.Errorf("peer at %s is itself in passive standby", base)
+		if parsed.Standby != nil && (parsed.Standby.State == StateStandby || parsed.Standby.State == StateReady) {
+			return fmt.Errorf("peer at %s is itself in passive standby (%s)", base, parsed.Standby.State)
+		}
+		if parsed.DriversOK == 0 && (parsed.DriversOffline > 0 || parsed.DriversFaulted > 0) {
+			return fmt.Errorf("primary has no healthy drivers (offline=%d, faulted=%d)", parsed.DriversOffline, parsed.DriversFaulted)
 		}
 		return nil
 	}

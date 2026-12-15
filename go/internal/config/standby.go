@@ -11,18 +11,32 @@ const (
 	DefaultStandbyFailoverAfterS = 180
 	DefaultStandbyRecoverAfterS  = 30
 	DefaultStandbyProbeTimeoutS  = 5
+
+	StandbyTakeoverManual = "manual"
+	StandbyTakeoverAuto   = "auto"
 )
 
 // Standby configures a secondary FTW box to boot fail-closed in passive
-// standby while a primary box is healthy on the LAN, and automatically take
-// over actuation when the primary is unreachable for FailoverAfterS seconds.
+// standby while a primary box is healthy on the LAN, and take over actuation
+// when the primary is unreachable or has lost all drivers for FailoverAfterS
+// seconds.
 type Standby struct {
 	Enabled        bool   `yaml:"enabled" json:"enabled"`
 	PrimaryURL     string `yaml:"primary_url" json:"primary_url"`
+	TakeoverMode   string `yaml:"takeover_mode,omitempty" json:"takeover_mode,omitempty"`
 	PollIntervalS  int    `yaml:"poll_interval_s,omitempty" json:"poll_interval_s,omitempty"`
 	FailoverAfterS int    `yaml:"failover_after_s,omitempty" json:"failover_after_s,omitempty"`
 	RecoverAfterS  int    `yaml:"recover_after_s,omitempty" json:"recover_after_s,omitempty"`
 	ProbeTimeoutS  int    `yaml:"probe_timeout_s,omitempty" json:"probe_timeout_s,omitempty"`
+}
+
+// EffectiveTakeoverMode returns the configured takeover mode or the safe
+// default ("manual").
+func (s *Standby) EffectiveTakeoverMode() string {
+	if s == nil || strings.TrimSpace(s.TakeoverMode) == "" {
+		return StandbyTakeoverManual
+	}
+	return strings.ToLower(strings.TrimSpace(s.TakeoverMode))
 }
 
 // EffectivePollIntervalS returns the configured poll interval or the default.
@@ -69,6 +83,10 @@ func (s *Standby) Validate() error {
 	u, err := url.Parse(rawURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return fmt.Errorf("standby.primary_url must be an http:// or https:// URL with a host, got %q", s.PrimaryURL)
+	}
+	mode := s.EffectiveTakeoverMode()
+	if mode != StandbyTakeoverManual && mode != StandbyTakeoverAuto {
+		return fmt.Errorf("standby.takeover_mode must be %q or %q, got %q", StandbyTakeoverManual, StandbyTakeoverAuto, s.TakeoverMode)
 	}
 	poll := s.EffectivePollIntervalS()
 	if poll < 5 || poll > 300 {

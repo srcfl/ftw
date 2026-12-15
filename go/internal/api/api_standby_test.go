@@ -17,9 +17,11 @@ func TestHealthIncludesStandbyWhenEnabled(t *testing.T) {
 			return standby.Status{
 				Enabled:        true,
 				State:          standby.StateStandby,
+				TakeoverMode:   standby.TakeoverManual,
 				ActuationHeld:  true,
 				PrimaryURL:     "http://primary.local:8080",
 				PrimaryHealthy: true,
+				OwnHealthy:     true,
 			}
 		},
 	})
@@ -63,5 +65,47 @@ func TestHealthOmitsStandbyWhenDisabled(t *testing.T) {
 	}
 	if _, exists := raw["standby"]; exists {
 		t.Fatalf("standby field should be omitted when disabled, got %v", raw["standby"])
+	}
+}
+
+func TestStandbyTakeoverAndReleaseEndpoints(t *testing.T) {
+	g := standby.New(standby.Options{
+		Enabled:      true,
+		PrimaryURL:   "http://primary.local:8080",
+		TakeoverMode: standby.TakeoverManual,
+	})
+	srv := New(&Deps{
+		Tel:             telemetry.NewStore(),
+		StandbyStatus:   g.Snapshot,
+		StandbyTakeover: g.Takeover,
+		StandbyRelease:  g.Release,
+	})
+
+	// Takeover succeeds when primary has never been seen healthy.
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/standby/takeover", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("takeover status = %d, want 200 (body=%s)", w.Code, w.Body.String())
+	}
+	if g.State() != standby.StateActive {
+		t.Fatalf("state after takeover = %q, want active", g.State())
+	}
+
+	// Release returns to passive standby.
+	w = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/standby/release", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("release status = %d, want 200 (body=%s)", w.Code, w.Body.String())
+	}
+	if g.State() != standby.StateStandby {
+		t.Fatalf("state after release = %q, want standby", g.State())
+	}
+
+	// Disabled returns 503.
+	disabledSrv := New(&Deps{Tel: telemetry.NewStore()})
+	w = httptest.NewRecorder()
+	disabledSrv.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/standby/takeover", nil))
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("disabled takeover status = %d, want 503", w.Code)
 	}
 }

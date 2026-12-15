@@ -21,15 +21,26 @@ func TestStandbyValidate(t *testing.T) {
 	if err := valid.Validate(); err != nil {
 		t.Fatalf("minimal valid standby failed: %v", err)
 	}
-	if valid.EffectivePollIntervalS() != DefaultStandbyPollIntervalS ||
+	if valid.EffectiveTakeoverMode() != StandbyTakeoverManual ||
+		valid.EffectivePollIntervalS() != DefaultStandbyPollIntervalS ||
 		valid.EffectiveFailoverAfterS() != DefaultStandbyFailoverAfterS ||
 		valid.EffectiveRecoverAfterS() != DefaultStandbyRecoverAfterS ||
 		valid.EffectiveProbeTimeoutS() != DefaultStandbyProbeTimeoutS {
-		t.Fatalf("unexpected standby defaults: poll=%d failover=%d recover=%d timeout=%d",
+		t.Fatalf("unexpected standby defaults: mode=%q poll=%d failover=%d recover=%d timeout=%d",
+			valid.EffectiveTakeoverMode(),
 			valid.EffectivePollIntervalS(),
 			valid.EffectiveFailoverAfterS(),
 			valid.EffectiveRecoverAfterS(),
 			valid.EffectiveProbeTimeoutS())
+	}
+
+	autoValid := &Standby{
+		Enabled:      true,
+		PrimaryURL:   "http://fortytwo.local:8080",
+		TakeoverMode: "auto",
+	}
+	if err := autoValid.Validate(); err != nil {
+		t.Fatalf("auto takeover standby failed: %v", err)
 	}
 
 	cases := []struct {
@@ -51,6 +62,11 @@ func TestStandbyValidate(t *testing.T) {
 			name: "missing host",
 			cfg:  Standby{Enabled: true, PrimaryURL: "http:///api/health"},
 			want: "http:// or https://",
+		},
+		{
+			name: "invalid takeover_mode",
+			cfg:  Standby{Enabled: true, PrimaryURL: "http://primary.local:8080", TakeoverMode: "yolo"},
+			want: "takeover_mode",
 		},
 		{
 			name: "poll too small",
