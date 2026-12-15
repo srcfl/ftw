@@ -52,6 +52,7 @@ import (
 	"github.com/srcfl/ftw/go/internal/gridstate"
 	"github.com/srcfl/ftw/go/internal/ha"
 	"github.com/srcfl/ftw/go/internal/heatrun"
+	"github.com/srcfl/ftw/go/internal/heattwin"
 	"github.com/srcfl/ftw/go/internal/loadmodel"
 	"github.com/srcfl/ftw/go/internal/loadpoint"
 	"github.com/srcfl/ftw/go/internal/localzone"
@@ -197,6 +198,8 @@ type Deps struct {
 	LoadModel *loadmodel.Service
 	// Optional: shadow thermal twins of declared room sensors.
 	ThermalTwin *thermaltwin.Service
+	// Optional: the house's common heat model, shadow only.
+	HeatTwin *heattwin.Service
 	// HeatPlan is the heat zones' plan; nil when Core runs none.
 	HeatPlan *heatrun.Service
 	// ControlHolds, when set, is shared with Core's heat control so planned
