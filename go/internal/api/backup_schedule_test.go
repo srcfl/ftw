@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -279,5 +280,64 @@ func TestScheduleTriesAgainSoonWhenCoreIsBusy(t *testing.T) {
 	r.srv.backupTick(context.Background(), time.Now())
 	if n := len(r.archives(t)); n != 1 {
 		t.Fatalf("%d archives", n)
+	}
+}
+
+// A tester's Core was killed for memory during its first backup, began it
+// again five minutes after each start, and was killed again. A Core that
+// stops during a backup has failed that try.
+func TestScheduleCountsAStopDuringABackupAsAFailedTry(t *testing.T) {
+	r := newScheduleRig(t)
+	maintenance := &sync.Mutex{}
+	r.srv.deps.DataMaintenanceMu = maintenance
+	started := time.Now()
+
+	// Hold the backup at its start and read what a Core killed then leaves.
+	maintenance.Lock()
+	done := make(chan struct{})
+	go func() { defer close(done); r.srv.backupTick(context.Background(), started) }()
+	var killed backupRecord
+	for deadline := time.Now().Add(10 * time.Second); killed.StartedMs == 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			maintenance.Unlock()
+			t.Fatal("the schedule began a backup without noting it")
+		}
+		killed = r.srv.loadBackupRecord()
+	}
+	maintenance.Unlock()
+	<-done
+	if rec := r.srv.loadBackupRecord(); rec.StartedMs != 0 || rec.LastMs != started.UnixMilli() || len(r.archives(t)) != 1 {
+		t.Fatalf("after a backup that ended: %+v", rec)
+	}
+
+	// The next start of Core finds the backup it began and never ended.
+	r.srv.saveBackupRecord(killed)
+	restarted := started.Add(6 * time.Minute)
+	r.srv.backupTick(context.Background(), restarted)
+	rec := r.srv.loadBackupRecord()
+	if len(r.archives(t)) != 1 || rec.StartedMs != 0 || rec.LastError != backupStopped || rec.ErrorMs != started.UnixMilli() {
+		t.Fatalf("after a stop during the backup: %+v, %d archives", rec, len(r.archives(t)))
+	}
+	if got := r.srv.backupSchedule(restarted); got.Detail != "The last try failed: "+backupStopped {
+		t.Fatalf("schedule: %+v", got)
+	}
+	r.srv.backupTick(context.Background(), started.Add(11*time.Hour))
+	if n := len(r.archives(t)); n != 1 {
+		t.Fatalf("%d archives within half a day of the stop", n)
+	}
+	r.srv.backupTick(context.Background(), started.Add(13*time.Hour))
+	if rec := r.srv.loadBackupRecord(); len(r.archives(t)) != 2 || rec.LastError != "" || rec.StartedMs != 0 {
+		t.Fatalf("half a day later: %+v, %d archives", rec, len(r.archives(t)))
+	}
+}
+
+// Stopping Core on purpose ends a backup, and the next start begins it again.
+func TestScheduleDoesNotCountAStopOnPurpose(t *testing.T) {
+	r := newScheduleRig(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	r.srv.backupTick(ctx, time.Now())
+	if rec := r.srv.loadBackupRecord(); rec.StartedMs != 0 || rec.LastError != "" {
+		t.Fatalf("%+v", rec)
 	}
 }
