@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.196.0
+
+### Minor Changes
+
+- e7e3367: Charge now can run for a set time, up to four hours, and then hands the car back to the plan. The time survives a restart of the box, and the box tells the apps when it ends.
+
 ## 0.195.1
 
 ### Patch Changes
