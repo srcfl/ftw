@@ -3798,13 +3798,6 @@
       lp.manual && (lp.manual.requested_w === 0 || lp.manual.state === "paused" || lp.manual.state === "pausing")));
   }
 
-  // evChargeNowEndsAt is when a Charge now with a time hands the car back to
-  // the plan, or 0 when it runs until the owner stops it. The apps set a time.
-  function evChargeNowEndsAt(lp) {
-    var ends = lp && lp.manual_active && lp.manual ? Number(lp.manual.expires_at_ms) : 0;
-    return ends > Date.now() ? ends : 0;
-  }
-
   // evChargeNowTopW is the most a hold can order. Core treats the hold as a
   // ceiling and floors it to the step table within max_charge_w, so a
   // one-phase charger rated 7,360 W with a table that stops at 3,680 W
@@ -3817,6 +3810,13 @@
       if (w > topW && (maxW <= 0 || w <= maxW)) topW = w;
     });
     return topW || maxW;
+  }
+
+  // evChargeNowEndsAt is when a Charge now with a time hands the car back to
+  // the plan, or 0 when it runs until the owner stops it. The apps set a time.
+  function evChargeNowEndsAt(lp) {
+    var ends = lp && lp.manual_active && lp.manual ? Number(lp.manual.expires_at_ms) : 0;
+    return ends > Date.now() ? ends : 0;
   }
 
   function buildManualChargeSection(lp) {
