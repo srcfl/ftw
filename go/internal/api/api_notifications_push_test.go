@@ -393,7 +393,8 @@ func TestRulesPutSeedsDefaultsOnFirstTouch(t *testing.T) {
 	// device that does not do what FTW asked (Fredrik, 5 Nov 2026), and
 	// update.available: no automatic updates, but a notice (17 Nov 2026), and
 	// disk_damaged and backup_overdue: a worn SD card and a backup that
-	// stopped give no other sign (14 Dec 2026).
+	// stopped give no other sign (14 Dec 2026), and battery_calibrating: a
+	// battery that calibrates itself follows none of FTW's limits.
 	onByDefault := map[string]bool{
 		notifications.PushCloudGranted: true, notifications.PushCloudRevoked: true,
 		notifications.PushAgentAdded: true, notifications.PushAgentRequest: true,
@@ -401,6 +402,7 @@ func TestRulesPutSeedsDefaultsOnFirstTouch(t *testing.T) {
 		notifications.PushOwnerAdded: true, notifications.PushCarWhich: true,
 		notifications.PushControlNotFollowing: true, notifications.PushUpdateAvailable: true,
 		notifications.EventDiskDamaged: true, notifications.EventBackupOverdue: true,
+		notifications.EventBatteryCalibrating: true,
 	}
 	enabled := 0
 	for _, e := range notif.Events {
