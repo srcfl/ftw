@@ -1579,11 +1579,7 @@ func main() {
 		if !ok {
 			return 0, time.Time{}, false
 		}
-		r := tel.Get(driver, t)
-		if r == nil {
-			return 0, time.Time{}, false
-		}
-		return r.RawW, r.UpdatedAt, true
+		return tel.LivePower(driver, t)
 	}}
 	heatTwin.Start(ctx)
 	defer heatTwin.Stop()
