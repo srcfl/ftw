@@ -358,7 +358,7 @@ next:
 	for _, f := range windows {
 		hit := false
 		for _, w := range kept {
-			if w.From <= now && now < w.To && f.From < w.To && w.From < f.To+6*3600 {
+			if w.From <= now && now < w.To && f.From < w.To {
 				f, hit = w, true
 				break
 			}
