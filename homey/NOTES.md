@@ -492,3 +492,101 @@ In order; the first one decides whether the rest is worth doing.
     an invalid config stops FTW (devices go to their default) and then
     refuses the new one. A `check(config)` export would let the app keep
     the old core running.
+
+## 7. One logic base: `internal/sitelogic` (design)
+
+Goal (Fredrik, 2026-12-15): the box, Homey and the ESP32 run one shared
+body of control logic. Extract the pure decisions into a small Go package
+with no I/O, no database, no `net/http` and no reflection-heavy
+dependencies, so that it builds with Go and with TinyGo. `cmd/ftw` and the
+Homey wasm both call it, which also removes the gate that `ftw-homey`
+copied.
+
+### Rules of the package
+
+- **No I/O.** No files, sockets or clock: `now` is always an argument. No
+  goroutines and no locks; callers keep their own (`ctrlMu` today).
+- **No logging.** A decision that Core logs today comes back as a value
+  (an event or a warning), and the caller logs it with `slog`. Log lines
+  keep their messages and fields.
+- **Plain values in and out.** No `telemetry.Store`, `config.Config`,
+  `mpc` or `loadpoint` types. Readings arrive as small structs that the
+  adapter fills.
+- **Imports, checked by a test:** standard library `errors`, `math`, `cmp`,
+  `slices`, `maps`, `sort`, `strings`, `strconv`, `time`; and
+  `internal/socfloor`, which itself imports only `math`. Not `fmt`,
+  `encoding/json`, `reflect`, `log/slog`, `sync`, `context`, `net`, `os`.
+- Path `go/internal/sitelogic`. It stays `internal`: the ESP32 build is a
+  TinyGo `main` in this module (`go/cmd/ftw-logic`), so nothing outside the
+  module imports it and there is no public API to version yet.
+
+### Layers
+
+| Layer | Box (`cmd/ftw`) | Homey (`cmd/ftw-homey`, js/wasm) | ESP32 (TinyGo) |
+|---|---|---|---|
+| Decisions | `sitelogic` | `sitelogic` | `sitelogic`, as wasm in WAMR or wasm3, or native |
+| Adapter: telemetry → inputs, locks, logging | `internal/control` | `internal/control` | the Rust firmware fills inputs through exports |
+| I/O: drivers, API, storage | Core | Core's drivers over Node sockets | the Rust firmware |
+
+`internal/control` keeps its exported API (`control.State`,
+`ComputeDispatch`, `ObserveSiteMeterFreeze`, `control.Mode*`,
+`control.PowerLimits`) as type aliases and thin adapters. Its 30,000 lines of
+tests therefore keep exercising the same behaviour through the same calls.
+
+### Stage A: this step
+
+| Piece | From | Interface in `sitelogic` |
+|---|---|---|
+| Site dispatch gate | `cmd/ftw/site_dispatch_safety.go` (copied in `ftw-homey`) | `GateInput{Meter, MeterSeen, MeterUpdatedAt, FuseAmps, Phases, PhaseMetrics []Metric, Timeout, Now}` → `EvaluateGate(GateInput) GateDecision`; `GateDecision{Reason string}` with `Allowed`, `OffGrid(held)`, `FrozenMeter(frozen)`, `OwesDefaults(held)`; reasons `GateMeterStale`, `GatePhaseCurrentsStale`, `GateOffGrid`; `PhaseCurrents(metrics, phases, timeout, now)` |
+| Defaults once per closed spell | `staleSiteDefaultTracker` (copied in `ftw-homey`) | `DefaultTracker.Update(blocked, siteMeter, names) (pending, entered, recovered)` |
+| Frozen site meter | `control/meter_freeze.go` | `MeterFreeze.Observe(meter, ok, at, MeterSample, map[DeviceKey]Device, now) FreezeEvent`; `Frozen()`; `RepeatsAfterMove(meter, updatedAt)`. The JSON parsing of the meter's phase fields and the telemetry reads stay in `control` |
+| Modes | `control/dispatch.go` | `Mode`, the eight mode constants, `AllModes`, `IsValidMode`, `Mode.IsPlannerMode`, `Mode.BatteryMayNotExport`. `PlannerMPCMode` and the UI catalogue stay in `control` (planner, labels) |
+| Battery power limits | `control.PowerLimits`, `cmd/ftw/battery_power_limits.go` (copied in `ftw-homey`) | `PowerLimits` with `SoCFloor`, `HardSoCFloor`, `SoCCeiling`, `ChargeCap`, `DischargeCap`; `MaxCommandW`; `BatteryPowerLimits(driverChargeW, driverDischargeW, overrideCharge, overrideDischarge *float64) (PowerLimits, []LimitWarning)` |
+
+The gate adapter `control.SiteMeterGate(tel, state, meter, fuseAmps,
+phases, timeout, now)` reads the meter and its phase metrics, runs
+`ObserveSiteMeterFreeze`, and calls `EvaluateGate(...).FrozenMeter(...)`.
+`cmd/ftw`'s `siteMeterGateLocked` and `ftw-homey`'s gate both call it.
+`ftw-homey` adds two preconditions of its own in front: a stopped core, and
+a site without a meter (the box allows dispatch without one; Homey v0 has
+no mode that needs it).
+
+### Stage B: dispatch decisions (next)
+
+`ComputeDispatch` is one 5,800-line file that reads the telemetry store
+about 100 times and the planner's types about 25 times. It moves bottom-up:
+
+1. The pure helpers first: PI controller, slew limits, fuse phase math,
+   battery full and minimum SoC, export guard.
+2. A `Snapshot` struct replaces the store reads. It holds the site meter
+   (W, phase values, time, held or frozen), each battery (W, SoC, time,
+   limits, capacity, device ceilings), PV, chargers, the fuse and the
+   planner's slot directive as plain values.
+3. `DispatchState` is `control.State` without telemetry or `mpc`: PI,
+   slew, previous targets and holds.
+4. `sitelogic.Dispatch(state, snapshot, now) Result`. `control.ComputeDispatch`
+   keeps its signature and builds the snapshot, so the existing tests keep
+   covering it unchanged.
+
+Stage C is the planner. `mpc`'s plan and slot directive become plain types
+in `sitelogic`. The Go DP fallback can follow; Energyplan stays a separate
+compiled worker under its own contract.
+
+### ESP32 interface (TinyGo)
+
+The ESP32 firmware is Rust on ESP-IDF, built for the Core2's Xtensa ESP32
+and the Tab5's RISC-V P4. TinyGo cannot link into that build, so the
+realistic route is a TinyGo `wasm-unknown` module run by WAMR or wasm3,
+with exports that take scalars and a fixed binary layout in linear memory:
+no JSON, no WASI, no JS. A native TinyGo `esp32` build only proves that the
+code compiles for Xtensa. Stage A's check exports the gate and the limits
+to measure size; the full tick export comes with stage B.
+
+### Open questions for Fredrik
+
+- **Licence.** Core is AGPL-3.0-only; the ESP32 firmware's licence "is not
+  settled" (its README). Linking `sitelogic` into that firmware needs either
+  a compatible firmware licence or a separate licence for this package, as
+  `contract/` and `go/protocol/` have.
+- **A site without a meter.** The box opens the gate without a configured
+  site meter; Homey v0 refuses. Should one rule hold everywhere?
