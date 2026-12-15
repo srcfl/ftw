@@ -1,0 +1,19 @@
+# Core against go/cmd/sim-sungrow on 127.0.0.1:5502 (SH10RT register map,
+# 600 W house load, 9.6 kWh battery). Lua paths resolve against the base
+# directory the runner is given: the repo root natively, assets/ftw in the app.
+site:
+  name: Homey sim
+fuse:
+  max_amps: 16
+  phases: 3
+  voltage: 230
+drivers:
+  - name: sungrow
+    lua: drivers/sungrow.lua
+    is_site_meter: true
+    battery_capacity_wh: 9600
+    capabilities:
+      modbus:
+        host: 127.0.0.1
+        port: 5502
+        unit_id: 1

@@ -94,7 +94,90 @@ no SQLite and no Go Core. Lessons from `docs/firmware-spike.md` that apply:
 
 ## 2. wasm target
 
-_(next step)_
+**Choice: `GOOS=js GOARCH=wasm`.** Built by `homey/scripts/build-core.sh`
+from `go/cmd/ftw-homey`.
+
+| | js/wasm | wasip1 |
+|---|---|---|
+| Async host calls | A Go goroutine blocks on a channel; the runtime returns to the JS event loop and resumes when the Promise settles. Node sockets fit with no tricks. | Host imports are synchronous. Node's async sockets would need a worker thread plus `SharedArrayBuffer`/`Atomics.wait`, or JSPI (`--experimental-wasm-jspi`, off by default in Node 22.23). |
+| Timers, goroutines | `time.Sleep`, tickers and goroutines run on `setTimeout`; the instance keeps running between calls. | Same scheduler, but a reactor needs `//go:wasmexport` and the host must drive it. |
+| Node hosting | `wasm_exec.js` ships with the Go toolchain (`$(go env GOROOT)/lib/wasm`). | `node:wasi` still prints an `ExperimentalWarning` in Node 22.23. |
+| File system | Go's `os` calls Node's `fs` through `globalThis.fs` (the Lua drivers are read from the app folder). | WASI preopens; fine, but no gain here. |
+| Sockets | None (`net` is an in-memory fake): the host lends them (section 3). | `sock_accept` only; no outbound connect. |
+| Size | 17.6 MB raw, 4.4 MB gzip (section 5). | About the same code; no measured win. |
+| Tooling | No extra tools; `go vet`/`go build` with `GOOS=js`. | Same. |
+
+wasip1 would win for a non-JS host (wazero in Go, a native Homey bridge) or
+if Homey ever runs wasm outside Node. Revisit if JSPI becomes default in the
+Node that Homey ships.
+
+### How the blockers were replaced
+
+Native builds, tests and `go.mod` are unchanged. The wasm build adds:
+
+- **`homey/go.work`** (used only through `GOWORK=homey/go.work`) swaps three
+  modules for compile-only stand-ins under `homey/gostub/`:
+  - `modernc.org/sqlite`: keeps `sqlite.Error` and `sqlite.Backup`;
+    registers no `database/sql` driver, so any attempt to open a database
+    fails loudly ("unknown driver") instead of pretending to store.
+  - `github.com/goburrow/serial`: `Open` fails; reached through
+    `internal/drivers` and `github.com/simonvetter/modbus` (RTU), which
+    `internal/modbus` imports for one timeout sentinel.
+  - `github.com/parquet-go/parquet-go`: `internal/state` reads legacy Parquet
+    history with it. The real module imports protobuf, whose package inits
+    keep its descriptors and 2.3 MB of protobuf code alive. The stand-in took
+    4.2 MB of code and 3.5 MB of data out: 25.3 MB → 17.6 MB (gzip 5.7 →
+    4.4 MB).
+- **`internal/state/compact_wasm.go`, `backup_scratch_wasm.go`**: wasm
+  versions of `diskAvail` and `lockBackupScratchDir`, which existed only for
+  `unix` and `windows`. Same behaviour as Windows ("unsupported").
+- `syscall.Exec`, `Flock`, `Statfs` and `os/exec` live in `cmd/ftw` and
+  `internal/nativeupdate`, which the Homey entry does not import. `mpc`
+  still links `os/exec` but nothing calls it.
+
+Dead-code elimination already drops nearly all of `state` (7 KB left) and
+`mpc` (<1 KB): the stand-ins are about imports and package inits, not about
+code the core runs.
+
+### The entry: `go/cmd/ftw-homey`
+
+- `core.go` (all platforms): parses an ordinary FTW config with
+  `config.Parse` (YAML or JSON; site, fuse, batteries, drivers), starts the
+  drivers through `drivers.Registry` with FTW's own Modbus and MQTT
+  capabilities, and runs the control tick:
+  1. `telemetry.WatchdogScan` → stale drivers get their default mode;
+  2. the site gate: no site meter, stale or frozen site meter, or stale phase
+     currents (once the meter reports them and a fuse is set) close dispatch
+     and send every driver its default once per closed spell;
+  3. `control.ComputeDispatch` → `{"action":"battery","power_w":W}` through
+     the registry, with no lock held while commands go out.
+  Modes: `idle`, `self_consumption`, `peak_shaving`, `charge`. Planner modes
+  are refused with `ErrModeUnavailable`. `Stop` removes every driver, which
+  runs its default mode.
+- `main_js.go` (js/wasm): the bridge to the host (section 3).
+- `main_other.go` (native): the same core on the platform's sockets:
+  `ftw-homey -config c.yaml -base-dir <dir> -mode self_consumption`.
+- `core_test.go` with `testdata/fake_site.lua` (no I/O): dispatch reaches the
+  Lua driver; a stale meter closes dispatch and defaults once, not per tick;
+  planner modes are refused. Passes with `-race`.
+
+Differences from cmd/ftw's tick, on purpose for v0: no loadpoints/EV, PV
+curtailment, solar feed, off-grid latch, self-tune, battery model learning,
+planner, persistence or API. A site without a meter does not dispatch
+(cmd/ftw lets it). The gate logic is a copy of `cmd/ftw/site_dispatch_safety.go`
+because package `main` cannot be imported; it should move to an internal
+package that both entries use (section 6).
+
+Native proof (2026-12-15, go1.26.11): `go build ./...` passes with no
+workspace; `go test ./internal/mdnsresolve ./internal/modbus ./internal/mqtt
+./internal/drivers ./cmd/ftw-homey` pass; `go vet ./internal/state` passes.
+The `_wasm.go` files are not in the native file list (`go list`).
+
+Run against `go/cmd/sim-sungrow` (real `drivers/sungrow.lua` over Modbus
+TCP, native build, `self_consumption`, PV from the sim's time-of-day curve):
+the gate starts closed (`site_meter_stale`, default sent) until the first
+meter reading 4 s in, then grid export goes from −3.5 kW to about −0.2 kW in
+10 s while the battery charges at about 3.7 kW.
 
 ## 3. Host interface (Go ↔ JS)
 

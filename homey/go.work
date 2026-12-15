@@ -1,0 +1,14 @@
+// Workspace for the Homey wasm build only. Use it explicitly:
+//
+//	GOWORK=$PWD/homey/go.work GOOS=js GOARCH=wasm go build ./cmd/ftw-homey
+//
+// It swaps modernc.org/sqlite for a compile-only stand-in (gostub/sqlite),
+// because modernc.org/libc has no wasm port. The native build does not read
+// this file.
+go 1.26.0
+
+use ../go
+
+replace modernc.org/sqlite => ./gostub/sqlite
+replace github.com/goburrow/serial => ./gostub/serial
+replace github.com/parquet-go/parquet-go => ./gostub/parquet
