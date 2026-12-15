@@ -602,6 +602,31 @@ no JSON, no WASI, no JS. A native TinyGo `esp32` build only proves that the
 code compiles for Xtensa. Stage A's check exports the gate and the limits
 to measure size; the full tick export comes with stage B.
 
+### TinyGo check (2026-12-15)
+
+`scripts/tinygo-check.sh` runs the `sitelogic` tests under TinyGo, builds
+`go/cmd/ftw-logic` for `wasm-unknown` and checks the module in Node
+(`testdata/smoke.mjs`), then builds it natively for the Core2 and an
+ESP32-P4 board. `cmd/ftw-logic/main_test.go` pins the same answers for the
+normal Go build, so CI covers the exports without TinyGo.
+
+TinyGo 0.45.0 (1 December 2026; it requires Go 1.26 and adds initial
+ESP32-P4 support) is installed in `~/.cache/tinygo-0.45.0` from the
+release's linux-arm64 archive (sha256 checked), with no system install.
+
+| Build of `cmd/ftw-logic` | Size |
+|---|---:|
+| TinyGo `wasm-unknown`, `-opt=z -no-debug` | 12,251 B (6,236 gzipped); no imports; 128 KB linear memory |
+| TinyGo `-opt=s` / `-opt=2` | 12,488 / 14,270 B |
+| TinyGo `m5stack-core2` (Xtensa ESP32) | 9,076 B code, 64 B data, 8,936 B bss |
+| TinyGo `esp32p4-module-devkit` | 9,066 B code; 131 KB bss is the target's heap and stack reserve |
+| Normal Go, `GOOS=wasip1` | 2,074,425 B (606,939 gzipped), and it exports nothing: only TinyGo honours `//export` |
+
+The `sitelogic` tests pass under TinyGo, the boundary test included. All 12
+smoke checks pass in Node with an empty import object. A TinyGo build takes
+1.5 s and about 240 MB RSS for wasm, and 3.5 s and 600 MB for the Xtensa
+target.
+
 ### Open questions for Fredrik
 
 - **Licence.** Core is AGPL-3.0-only; the ESP32 firmware's licence "is not
