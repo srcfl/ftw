@@ -52,8 +52,11 @@ type driverDetailResp struct {
 	// Sensors are the metrics this driver says are a heat store's
 	// temperature. Absent for every driver that declares none.
 	Sensors []drivers.CatalogSensor `json:"sensors,omitempty"`
-	// Hold is the operator setting in force, if any, and when it ends.
+	// Hold is the latest setting in force, if any, and when it ends.
 	Hold *drivercontrol.Hold `json:"hold,omitempty"`
+	// Holds is every setting in force, the latest first. More than one only
+	// for controls the driver can release alone.
+	Holds []drivercontrol.Hold `json:"holds,omitempty"`
 	// ControlState says whether Core has confirmed autonomous default mode.
 	// It must not call a failed default safe or settled.
 	ControlState driverControlStateResp `json:"control_state"`
@@ -150,7 +153,10 @@ func (s *Server) handleDriverDetail(w http.ResponseWriter, r *http.Request) {
 		resp.Controls = entry.Controls
 		resp.Sensors = entry.Sensors
 	}
-	resp.Hold = s.controlHolds.Active(name)
+	resp.Holds = s.controlHolds.All(name)
+	if len(resp.Holds) > 0 {
+		resp.Hold = &resp.Holds[0]
+	}
 	resp.ControlState = s.driverControlState(name, resp.Hold)
 	writeJSON(w, 200, resp)
 }

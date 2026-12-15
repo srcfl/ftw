@@ -77,8 +77,10 @@ and the day's limit are kept.
 
 They are **never written**, whatever `heat.write` says:
 
-- Core holds one control per driver at a time, and a heat pump needs its
-  pause, its curve and its hot water mode held together.
+- Core can hold a pause, a curve and a hot water mode together only when the
+  pump's driver declares `release_alone` on each
+  ([writing-a-driver.md](writing-a-driver.md#several-controls-held-at-once)).
+  No driver does yet, and the rules are not wired to write.
 - Core does not keep the hot-water floor and timer of ADR 0012 yet.
 
 A household whose own script already controls the devices can compare the two:

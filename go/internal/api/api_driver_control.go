@@ -120,7 +120,8 @@ func (s *Server) handleDriverControl(w http.ResponseWriter, r *http.Request) {
 	// one per-driver lock and binds the hold to the generation that took the
 	// command. The response is written inside done, still under that lock, so
 	// the status read that explains an error is the one that caused it.
-	s.controlHolds.Send(r.Context(), name, control.ID, applied, body,
+	s.controlHolds.Send(r.Context(), name,
+		drivercontrol.Command{Control: control.ID, Value: applied, Body: body, Release: control.ReleasePayload()},
 		time.Duration(seconds)*time.Second,
 		func(hold drivercontrol.Hold, err error) {
 			if err != nil {
@@ -180,7 +181,8 @@ func (s *Server) writeControlSendError(w http.ResponseWriter, name string, err e
 	writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 }
 
-// DELETE /api/drivers/{name}/control — end the hold now.
+// DELETE /api/drivers/{name}/control — end every hold on the driver now.
+// With ?control=<id>, end only that control's hold and leave the others.
 //
 // Releasing means calling the driver's own default mode, not writing a value
 // this package invented. Only the driver knows what neutral is: heishamon's
@@ -195,7 +197,13 @@ func (s *Server) handleDriverControlRelease(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, 503, map[string]string{"error": "driver registry not available"})
 		return
 	}
-	if err := s.SendDriverDefault(context.Background(), name); err != nil {
+	release := s.SendDriverDefault
+	if control := r.URL.Query().Get("control"); control != "" {
+		release = func(ctx context.Context, name string) error {
+			return s.controlHolds.Release(ctx, name, control)
+		}
+	}
+	if err := release(context.Background(), name); err != nil {
 		// An observe_only driver is never commanded, not even back to its
 		// default; that is a refusal, not a server error.
 		if errors.Is(err, drivers.ErrObserveOnly) {

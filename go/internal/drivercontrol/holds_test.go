@@ -56,7 +56,7 @@ func send(t *testing.T, h *Holds, value any, d time.Duration) (Hold, error) {
 	t.Helper()
 	var hold Hold
 	var err error
-	h.Send(context.Background(), "heat", "set_offset", value, []byte(`{}`), d, func(got Hold, e error) {
+	h.Send(context.Background(), "heat", Command{Control: "set_offset", Value: value, Body: []byte(`{}`)}, d, func(got Hold, e error) {
 		hold, err = got, e
 	})
 	return hold, err

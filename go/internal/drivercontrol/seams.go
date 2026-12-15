@@ -46,18 +46,21 @@ func (s Seams) Lock(st *State) { st.mu.Lock() }
 // Unlock releases the per-driver lock.
 func (s Seams) Unlock(st *State) { st.mu.Unlock() }
 
-// CurrentHold returns the held setting itself, not a copy, or nil. Its
+// CurrentHold returns the latest held setting itself, not a copy, or nil. Its
 // identity is what Expire compares.
 func (s Seams) CurrentHold(st *State) *Hold {
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	return st.hold
+	if len(st.holds) == 0 {
+		return nil
+	}
+	return st.holds[len(st.holds)-1]
 }
 
 // ArmLocked arms a hold as Send does after its command; the caller holds
 // st's lock.
 func (s Seams) ArmLocked(name string, st *State, control string, value any, generation uint64, d time.Duration) *Hold {
-	return s.h.armLocked(name, st, control, value, generation, d)
+	return s.h.armLocked(name, st, Command{Control: control, Value: value}, generation, d)
 }
 
 // Expire runs what a hold's timer runs.

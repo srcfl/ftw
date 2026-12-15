@@ -183,6 +183,31 @@ than every poll. Neither takes part in device-id resolution.
 A device that answers Modbus before its registers mean anything can call
 `host.set_warmup_s(seconds)` in `driver_init` to hold off the first poll.
 
+### Several controls held at once
+
+A hold on a control ends in `driver_default_mode`, which hands back the whole
+device. So FTW holds one control at a time, and a new one replaces it. A
+driver that can hand back one control and leave the others says so:
+
+```lua
+controls = {
+  { id = "set_curve", release_alone = true,
+    input = { type = "number", min = -3, max = 3, step = 1 } },
+  { id = "set_water", release_alone = true,
+    input = { type = "number", min = 0, max = 2, step = 1 } },
+},
+```
+
+Controls that all declare it can be held together. When one hold ends while
+others remain, `driver_command(action, _, cmd)` gets that control's action with
+`cmd.release == true` and no `cmd.value`. Put back the device's own value for
+that control only, and stop renewing it. Return `false` if the device refuses:
+FTW then sends `driver_default_mode`. The last hold to end always sends
+`driver_default_mode`, so it must still hand back everything.
+
+Declare it only when the driver handles `cmd.release`. A driver that ignores it
+leaves the old value on the device until the last hold ends.
+
 ## Where FTW loads a driver from
 
 A local file wins. Otherwise the owner's selected signed version runs while it

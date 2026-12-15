@@ -443,7 +443,8 @@ func (s *Server) PrepareDriverControl(name, id string, value any, hold time.Dura
 	}
 	return func(ctx context.Context) error {
 		var sent error
-		s.controlHolds.Send(ctx, name, c.ID, value, body, hold, func(_ drivercontrol.Hold, err error) {
+		cmd := drivercontrol.Command{Control: c.ID, Value: value, Body: body, Release: c.ReleasePayload()}
+		s.controlHolds.Send(ctx, name, cmd, hold, func(_ drivercontrol.Hold, err error) {
 			if err != nil {
 				sent = s.controlSendRefusal(name, err)
 			}

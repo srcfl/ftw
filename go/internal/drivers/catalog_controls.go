@@ -1,6 +1,7 @@
 package drivers
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -26,6 +27,26 @@ type CatalogControl struct {
 	// Thermal says what this control does to heat, when the driver declares
 	// it. Nil for every other control. See catalog_thermal.go.
 	Thermal *CatalogThermalControl `json:"thermal,omitempty"`
+	// ReleaseAlone says the driver can hand back this control and leave its
+	// others as they are: driver_command gets the control's action with
+	// cmd.release = true and no value, and returns the device's own value for
+	// that control only. Controls that all declare it can be held at the same
+	// time. Without it, only driver_default_mode ends a hold, and the control
+	// is held by itself.
+	ReleaseAlone bool `json:"release_alone,omitempty"`
+}
+
+// ReleasePayload is the command that hands back this control alone, or nil
+// when the driver does not declare release_alone.
+func (c CatalogControl) ReleasePayload() []byte {
+	if !c.ReleaseAlone {
+		return nil
+	}
+	body, err := json.Marshal(map[string]any{"action": c.ID, "release": true})
+	if err != nil {
+		return nil
+	}
+	return body
 }
 
 // CatalogControlInput describes the single value a control carries. Min, max
@@ -46,6 +67,8 @@ type CatalogControlInput struct {
 }
 
 var controlEvidence = map[string]bool{"readback": true, "write_ack": true}
+
+var releaseAloneRE = regexp.MustCompile(`(?:^|[\s,{])release_alone\s*=\s*(true|false)\s*(?:[,;}]|$)`)
 
 var controlTokenRE = regexp.MustCompile(`^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$`)
 
@@ -120,6 +143,17 @@ func pickControls(block string) []CatalogControl {
 		input := nestedBlock(entry, "input")
 		if input == "" {
 			continue
+		}
+		// A misspelt promise is dropped with its control: read as absent it
+		// would hide the driver's mistake, read as true it would leave a
+		// device held by a release the driver does not know.
+		outer := withoutBlock(entry, "input")
+		if fieldPresent(outer, "release_alone") {
+			m := releaseAloneRE.FindStringSubmatch(outer)
+			if m == nil {
+				continue
+			}
+			control.ReleaseAlone = m[1] == "true"
 		}
 		control.Input = CatalogControlInput{
 			Type: fieldString(input, "type"),

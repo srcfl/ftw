@@ -1608,7 +1608,7 @@ func main() {
 		}),
 		Outdoor: heatOutdoor(st, func() int64 { return forecastSettings.Snapshot().WeatherSinceMS }),
 		Control: heatCat.control,
-		Writer:  heatrun.HoldsWriter{Holds: controlHolds},
+		Writer:  heatrun.HoldsWriter{Holds: controlHolds, Control: heatCat.control},
 		// Every plan and how the slot before it came out, for checking the
 		// planner against the house before heat.write is trusted.
 		Shadow: &heatrun.JSONLLog{Path: filepath.Join(dataDir, "heat-shadow.jsonl"), MaxBytes: 32 << 20},

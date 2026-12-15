@@ -18,10 +18,8 @@ func fp(v float64) *float64 { return &v }
 func ip(v int) *int         { return &v }
 
 type fakeWriter struct {
-	holds map[string]struct {
-		control string
-		exp     int64
-	}
+	holds      map[string]int64 // by "driver/control": when it ends
+	alone      bool             // the driver can release each control alone
 	sent       []float64
 	released   []string
 	releaseErr error
@@ -29,36 +27,44 @@ type fakeWriter struct {
 }
 
 func newWriter(now func() time.Time) *fakeWriter {
-	return &fakeWriter{holds: map[string]struct {
-		control string
-		exp     int64
-	}{}, now: now}
+	return &fakeWriter{holds: map[string]int64{}, now: now}
 }
 
 func (w *fakeWriter) Hold(_ context.Context, driver, control string, v float64, d time.Duration) (int64, error) {
+	for _, c := range w.Displaces(driver, control) {
+		delete(w.holds, driver+"/"+c)
+	}
 	exp := w.now().Add(d).UnixMilli()
-	w.holds[driver] = struct {
-		control string
-		exp     int64
-	}{control, exp}
+	w.holds[driver+"/"+control] = exp
 	w.sent = append(w.sent, v)
 	return exp, nil
 }
 
-func (w *fakeWriter) Active(driver string) (string, int64, bool) {
-	h, ok := w.holds[driver]
-	if !ok || h.exp <= w.now().UnixMilli() {
-		return "", 0, false
+func (w *fakeWriter) Active(driver, control string) (int64, bool) {
+	exp, ok := w.holds[driver+"/"+control]
+	if !ok || exp <= w.now().UnixMilli() {
+		return 0, false
 	}
-	return h.control, h.exp, true
+	return exp, true
 }
 
-func (w *fakeWriter) Release(_ context.Context, driver string) error {
+func (w *fakeWriter) Displaces(driver, control string) []string {
+	var out []string
+	for key := range w.holds {
+		d, c := splitKey(key)
+		if _, ok := w.Active(d, c); ok && d == driver && c != control && !w.alone {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func (w *fakeWriter) Release(_ context.Context, driver, control string) error {
 	if w.releaseErr != nil {
 		return w.releaseErr
 	}
-	delete(w.holds, driver)
-	w.released = append(w.released, driver)
+	delete(w.holds, driver+"/"+control)
+	w.released = append(w.released, driver+"/"+control)
 	return nil
 }
 
@@ -225,10 +231,7 @@ func TestAnOperatorsHoldIsLeftAlone(t *testing.T) {
 	h := newHouse()
 	h.now = time.Date(2026, 11, 17, 15, 0, 0, 0, time.Local)
 	h.floor = 22
-	h.w.holds["wiser_7"] = struct {
-		control string
-		exp     int64
-	}{"set_setpoint", h.now.Add(time.Hour).UnixMilli()}
+	h.w.holds["wiser_7/set_setpoint"] = h.now.Add(time.Hour).UnixMilli()
 	s := h.service()
 	s.Tick(context.Background())
 	z := s.Snapshot().Zones[0]
@@ -331,7 +334,7 @@ func TestShortDeviceHoldIsRenewedBetweenPlans(t *testing.T) {
 	for i := 0; i < 28; i++ { // 14 minutes in 30 s steps
 		h.now = h.now.Add(refreshEvery)
 		s.Refresh(context.Background())
-		if _, _, ok := h.w.Active("wiser_7"); !ok {
+		if _, ok := h.w.Active("wiser_7", "set_setpoint"); !ok {
 			t.Fatalf("the hold lapsed after %v", time.Duration(i+1)*refreshEvery)
 		}
 	}
@@ -431,7 +434,7 @@ func TestSharedDriverZonesDoNotUndoEachOther(t *testing.T) {
 			if len(h.w.sent) != 1 || len(h.w.released) != 0 {
 				t.Fatalf("tick 1: sent=%v released=%v", h.w.sent, h.w.released)
 			}
-			if _, _, ok := h.w.Active("wiser_7"); !ok {
+			if _, ok := h.w.Active("wiser_7", "set_setpoint"); !ok {
 				t.Fatalf("tick 1: hold on wiser_7 was released by sibling zone")
 			}
 			h.now = h.now.Add(slot)
@@ -439,7 +442,7 @@ func TestSharedDriverZonesDoNotUndoEachOther(t *testing.T) {
 			if len(h.w.released) != 0 {
 				t.Fatalf("tick 2: sibling zone released active hold: %v", h.w.released)
 			}
-			if _, _, ok := h.w.Active("wiser_7"); !ok {
+			if _, ok := h.w.Active("wiser_7", "set_setpoint"); !ok {
 				t.Fatalf("tick 2: hold on wiser_7 was lost")
 			}
 		})
@@ -540,7 +543,7 @@ func TestNoDeviceHoldStaysOneStepFromTheDefault(t *testing.T) {
 	if z := s.Snapshot().Zones[0]; z.Planned || !strings.Contains(z.Reason, "device-side hold") {
 		t.Fatalf("without a default: planned %v, %q", z.Planned, z.Reason)
 	}
-	if _, _, ok := h.w.Active("wiser_7"); ok {
+	if _, ok := h.w.Active("wiser_7", "set_setpoint"); ok {
 		t.Fatal("the hold outlived the plan that may no longer write it")
 	}
 }
@@ -645,5 +648,64 @@ func TestSlotStartCountsFromThePlansQuarter(t *testing.T) {
 	}
 	if got := snap.SlotStart(3).Sub(snap.SlotStart(0)); got != 3*slot {
 		t.Fatalf("slot 3 is %v after slot 0", got)
+	}
+}
+
+// Two zones with a control each on one driver. A driver that can release each
+// alone holds both, and letting go of one leaves the other; any other driver
+// holds the first zone's only.
+func TestTwoControlsOnOneDriver(t *testing.T) {
+	for _, alone := range []bool{true, false} {
+		t.Run(map[bool]string{true: "released alone", false: "device default only"}[alone], func(t *testing.T) {
+			h := newHouse()
+			h.now = time.Date(2026, 11, 17, 15, 0, 0, 0, time.Local)
+			h.floor = 22
+			h.w.alone = alone
+			second := h.cfg.Zones[0]
+			second.Name, second.Control = "hall", "wiser_7/set_other"
+			h.cfg.Zones = append(h.cfg.Zones, second)
+			s := h.service()
+			s.Tick(context.Background())
+			_, first := h.w.Active("wiser_7", "set_setpoint")
+			_, other := h.w.Active("wiser_7", "set_other")
+			if !first || other != alone {
+				t.Fatalf("held %v and %v: %q", first, other, s.Snapshot().Zones[1].Write)
+			}
+			if !alone {
+				if z := s.Snapshot().Zones[1]; !strings.Contains(z.Write, "another zone writes to this driver") {
+					t.Fatalf("second zone: %q", z.Write)
+				}
+				return
+			}
+			h.cfg.Zones = h.cfg.Zones[1:]
+			h.now = h.now.Add(refreshEvery)
+			s.Refresh(context.Background())
+			if len(h.w.released) != 1 || h.w.released[0] != "wiser_7/set_setpoint" {
+				t.Fatalf("released %v, want the removed zone's control only", h.w.released)
+			}
+			if _, ok := h.w.Active("wiser_7", "set_other"); !ok {
+				t.Fatal("the other zone lost its hold")
+			}
+		})
+	}
+}
+
+// An operator's hold on another control of the same driver stops a plan only
+// when the plan would end it.
+func TestAnOperatorsHoldOnAnotherControl(t *testing.T) {
+	for _, alone := range []bool{true, false} {
+		h := newHouse()
+		h.now = time.Date(2026, 11, 17, 15, 0, 0, 0, time.Local)
+		h.floor = 22
+		h.w.alone = alone
+		h.w.holds["wiser_7/set_mode"] = h.now.Add(time.Hour).UnixMilli()
+		s := h.service()
+		s.Tick(context.Background())
+		if _, ok := h.w.Active("wiser_7", "set_mode"); !ok {
+			t.Fatalf("alone %v: the operator's hold was ended", alone)
+		}
+		if wrote := len(h.w.sent) == 1; wrote != alone {
+			t.Fatalf("alone %v: sent %v, %q", alone, h.w.sent, s.Snapshot().Zones[0].Write)
+		}
 	}
 }

@@ -504,11 +504,20 @@
     syncControlElements(name, control);
   }
 
+  // A driver can hold several controls at once; detail.hold is only the latest.
+  function holdOn(detail, id) {
+    var holds = (detail && detail.holds) || (detail && detail.hold ? [detail.hold] : []);
+    for (var i = 0; i < holds.length; i++) {
+      if (holds[i] && holds[i].control === id) return holds[i];
+    }
+    return null;
+  }
+
   function controlBlock(name, detail) {
     var control = firstNumberControl(detail);
     if (!control) return '';
     var input = control.input || {};
-    var hold = (detail && detail.hold && detail.hold.control === control.id) ? detail.hold : null;
+    var hold = holdOn(detail, control.id);
     var held = hold && typeof hold.value === 'number';
     var step = typeof input.step === 'number' && input.step > 0 ? input.step : 1;
     var observed = observedControlValue(detail, control);
@@ -610,7 +619,7 @@
     if (!beginControl(name, control)) return;
     var request;
     try {
-      request = apiFetch('/api/drivers/' + encodeURIComponent(name) + '/control', { method: 'DELETE' });
+      request = apiFetch('/api/drivers/' + encodeURIComponent(name) + '/control?control=' + encodeURIComponent(control), { method: 'DELETE' });
     } catch (err) {
       try { controlError(el, String(err.message || err)); } finally { endControl(name, control); }
       return;

@@ -113,6 +113,38 @@ test('a hold never enables an absolute stepper without reported offset telemetry
   assert.doesNotMatch(held, /data-hpc-value=/);
 });
 
+test('a hold shows beside a later hold on another control', () => {
+  const { api } = loadHeatingHarness();
+  const later = { control: 'set_dhw_mode', value: 0, expires_at_ms: Date.now() + 60000 };
+  const detail = {
+    controls: [{ id: 'set_heat_curve_offset', label: 'Curve offset', evidence: 'readback', input: { type: 'number', min: -3, max: 3, step: 1, unit: '°C' } }],
+    hold: later,
+    holds: [later, { control: 'set_heat_curve_offset', value: 2, expires_at_ms: Date.now() + 60000 }],
+    metrics: [],
+  };
+  const html = api.controlBlock('heat', detail);
+  assert.match(html, /\+2 °C/);
+  assert.match(html, /data-hpc-release="heat"/);
+});
+
+test('release ends only the control whose button was pressed', async () => {
+  const requests = [];
+  const { api } = loadHeatingHarness({
+    noRefreshDom: true,
+    fetch(path, init) {
+      requests.push([path, init && init.method]);
+      return new Promise(() => {});
+    },
+  });
+  const button = {
+    disabled: false,
+    dataset: { hpcRelease: 'heat', hpcControl: 'set_heat_curve_offset', hpcEnabled: 'true' },
+    closest(selector) { return selector === '.ftw-hpc-release' ? this : null; },
+  };
+  click(api, button);
+  assert.deepEqual(requests, [['/api/drivers/heat/control?control=set_heat_curve_offset', 'DELETE']]);
+});
+
 function actionButton(kind, value) {
   const error = { hidden: true, textContent: '' };
   const row = {

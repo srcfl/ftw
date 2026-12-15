@@ -16,9 +16,9 @@ import (
 
 // The household's own rules (heatrules) in shadow: they are asked as often as
 // they would be if they were in charge, and what they say is shown and logged.
-// Nothing is sent. Core holds one control per driver, and a heat pump needs
-// its pause, curve and hot water held at once; the hot-water timer of
-// docs/adr/0012 is not in Core yet either.
+// Nothing is sent. A heat pump needs its pause, curve and hot water held at
+// once, which takes a driver that declares release_alone, and the hot-water
+// timer of docs/adr/0012 is not in Core yet.
 
 const (
 	rulesStateFile = "heat-rules.json"

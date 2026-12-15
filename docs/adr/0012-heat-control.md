@@ -345,7 +345,9 @@ temperature, standing loss and fill rate.
   per-driver state now in `api`, moved to a package both can use. An
   operator hold wins. The planner treats the held control as fixed at its
   held value for every zone it serves, and plans the rest around it until
-  the hold ends.
+  the hold ends. Controls whose driver declares `release_alone` are held side
+  by side, and one ending leaves the others. Any other control is held by
+  itself, since only the driver's default ends it.
 - Each slot records the planned value, the command, the driver result, the
   predicted temperature and the measured temperature. That is the evidence
   the product rules ask for, and it is what the twin learns from.

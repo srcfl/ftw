@@ -245,3 +245,26 @@ func TestBundledCatalogStillParses(t *testing.T) {
 		}
 	}
 }
+
+// release_alone is a promise that the driver hands back one control and
+// leaves the rest, so only a plain true makes it.
+func TestReleaseAlone(t *testing.T) {
+	for decl, want := range map[string]string{
+		``:                       "held by itself",
+		`release_alone = true,`:  `{"action":"set_x","release":true}`,
+		`release_alone = false,`: "held by itself",
+		`release_alone = "yes",`: "dropped",
+		`release_alone = truex,`: "dropped",
+	} {
+		got := "dropped"
+		if c := pickControls(`controls = { { id = "set_x", ` + decl + ` input = { type = "boolean" } } }`); len(c) == 1 {
+			got = "held by itself"
+			if p := c[0].ReleasePayload(); p != nil {
+				got = string(p)
+			}
+		}
+		if got != want {
+			t.Errorf("%q: %s, want %s", decl, got, want)
+		}
+	}
+}
