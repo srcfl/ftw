@@ -246,7 +246,7 @@ func (s *Service) shadowLocked(cfg *config.Heat, zones []ZonePlan, plans map[int
 	seen := map[string]bool{}
 	for i, zc := range cfg.Zones {
 		zp := zones[i]
-		twin := twins[zc.Sensor]
+		twin := twins[twinKey(zc)]
 		rec := ShadowRecord{
 			At: start, Zone: zc.Name, Sensor: zc.Sensor, Source: zc.Source,
 			HeatInput: inputKey(zc, twin), Twin: zp.Twin,

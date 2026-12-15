@@ -125,3 +125,45 @@ func TestHeatSectionReadsAHeatPump(t *testing.T) {
 		t.Fatalf("zone = %+v", h.Zones[0])
 	}
 }
+
+func TestHeatPauseAndHouseModelAreReadAndChecked(t *testing.T) {
+	const y = `
+zones:
+  - { name: bath, model: house, sensor: w/room_temp_c, boundary: outdoor, source: direct_electric, heat_kw: 0.6, target_c: 22, min_c: 20, max_c: 24 }
+pause:
+  min_saving: 80
+  min_price_gap: 75
+  min_minutes: 30
+  max_minutes_per_day: 360
+  rest_h: 3
+  payback_h: 4
+  limits: [{ min_outdoor_c: -5, max_minutes: 180 }]
+  rooms: [{ sensor: g/zone_1_temp_c, min_c: 20 }]
+`
+	read := func() *Heat {
+		var h Heat
+		if err := yaml.Unmarshal([]byte(y), &h); err != nil {
+			t.Fatal(err)
+		}
+		return &h
+	}
+	h := read()
+	if err := h.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if h.Pause.RestH != 3 || h.Pause.Limits[0].MaxMinutes != 180 || h.Pause.Rooms[0].MinC != 20 || h.Zones[0].Model != HeatModelHouse {
+		t.Fatalf("numbers were not read: %+v", h.Pause)
+	}
+	for name, change := range map[string]func(*Heat){
+		"unknown model":      func(h *Heat) { h.Zones[0].Model = "other" },
+		"house for a pump":   func(h *Heat) { h.Zones[0].Source = HeatSourceHeatPump },
+		"pause keeps nobody": func(h *Heat) { h.Pause.Rooms = nil },
+		"pause too long":     func(h *Heat) { h.Pause.Limits[0].MaxMinutes = 600 },
+	} {
+		h := read()
+		change(h)
+		if h.Validate() == nil {
+			t.Errorf("%s was accepted", name)
+		}
+	}
+}

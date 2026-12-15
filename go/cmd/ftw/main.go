@@ -1595,6 +1595,7 @@ func main() {
 			return cfg.Heat
 		},
 		Twins:  thermalTwins.Snapshot,
+		House:  heatTwin.Snapshot,
 		Latest: tel.LatestMetric,
 		Prices: heatPrices(st, func() string {
 			cfgMu.RLock()

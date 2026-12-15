@@ -19,8 +19,9 @@ const (
 // part is one thing guessed, by the twin and the challenger.
 type part struct {
 	id, name string
-	kind     kind
+	kind     Kind
 	sensor   string
+	power    string // the room's own heater, "<driver>/<metric>"
 	h        int
 	l        [2]learner // twin, challenger
 
@@ -42,6 +43,24 @@ type Response struct {
 	Full float64 `json:"full"`
 	Keep float64 `json:"keep"`
 	KW   float64 `json:"kw"`
+}
+
+// Physics reads the response, made for horizonH hours, as a room that loses
+// heat at one rate: its inertia in hours, the heat one kelvin holds, and the
+// temperature it drifts to with its heater off. ok is false for a response no
+// such room would give.
+func (r Response) Physics(horizonH float64) (tauH, kwhPerK, restC float64, ok bool) {
+	for _, v := range []float64{r.Now, r.Off, r.Full, r.Keep, r.KW, horizonH} {
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return 0, 0, 0, false
+		}
+	}
+	if horizonH <= 0 || r.KW <= 0 || r.Full-r.Off < .3 || r.Keep < .2 || r.Keep > 1.05 || math.Abs(r.Off-r.Now) > 4 {
+		return 0, 0, 0, false
+	}
+	keep := min(.97, r.Keep) // a room that never cooled would store for free
+	tauH = -horizonH / math.Log(keep)
+	return tauH, r.KW * tauH * (1 - keep) / (r.Full - r.Off), (r.Off - r.Now*keep) / (1 - keep), true
 }
 
 // steering is the variant a planner outside follows: the challenger.
@@ -86,7 +105,7 @@ type Model struct {
 
 func newModel(spec Spec) *Model {
 	m := &Model{spec: spec}
-	add := func(id, name, sensor string, k kind, h int) {
+	add := func(id, name, sensor string, k Kind, h int) {
 		p := &part{id: id, name: name, kind: k, sensor: sensor, h: h}
 		for v, brake := range []float64{8, 400} {
 			p.l[v] = learner{h: h, start: startWeights(k), brake: brake}
@@ -94,25 +113,26 @@ func newModel(spec Spec) *Model {
 		m.parts = append(m.parts, p)
 	}
 	if key := spec.signal("flow"); key != "" {
-		add("flow8", "Supply water", key, kindFlow, 32)
-		add("flow12", "Supply water", key, kindFlow, 48)
+		add("flow8", "Supply water", key, KindFlow, 32)
+		add("flow12", "Supply water", key, KindFlow, 48)
 	}
 	if key := spec.signal("hw"); key != "" {
-		add("hw3", "Hot water", key, kindHot, 12)
+		add("hw3", "Hot water", key, KindHot, 12)
 	}
 	if key := spec.signal("el"); key != "" {
-		add("power3", "Power", key, kindPower, 12)
-		add("power8", "Power", key, kindPower, 32)
-		add("power12", "Power", key, kindPower, 48)
+		add("power3", "Power", key, KindPower, 12)
+		add("power8", "Power", key, KindPower, 32)
+		add("power12", "Power", key, KindPower, 48)
 	}
 	for _, z := range spec.Loops {
 		sensor, _ := spec.loopKeys(z)
-		add(fmt.Sprintf("l%d", z.Zone), z.Name, sensor, kindLoop, 48)
+		add(fmt.Sprintf("l%d", z.Zone), z.Name, sensor, KindLoop, 48)
 	}
 	for _, f := range spec.heated() {
-		add("r:"+f.id, f.name+", air", f.room, kindAir, 12)
+		add("r:"+f.id, f.name+", air", f.room, KindAir, 12)
+		m.parts[len(m.parts)-1].power = f.power
 		if f.floor != "" {
-			add("f:"+f.id, f.name+", floor", f.floor, kindFloor, 12)
+			add("f:"+f.id, f.name+", floor", f.floor, KindFloor, 12)
 		}
 	}
 	return m
@@ -207,11 +227,11 @@ func (m *Model) update(rows []Row, look Outlook) {
 			s := &signals{heat: vh, inside: loopMean, pair: flow, next: allPower, loop: openMean}
 			var raw []float64
 			switch p.kind {
-			case kindFlow:
+			case KindFlow:
 				s.t, s.pair, raw = flow, c.hw, d.rawOf("flow")
-			case kindHot:
+			case KindHot:
 				s.t, raw = c.hw, d.rawOf("hw")
-			case kindPower:
+			case KindPower:
 				s.t, raw = pw, d.rawOf("el")
 			default:
 				continue
@@ -225,18 +245,18 @@ func (m *Model) update(rows []Row, look Outlook) {
 				}
 				var y, base float64
 				switch p.kind {
-				case kindFlow:
+				case KindFlow:
 					y = mean(flow, i, i+p.h)
 					base = mean(flow, i-2, i)
-				case kindHot:
+				case KindHot:
 					y = mean(c.hw, i+p.h-2, i+p.h)
 					base = mean(c.hw, i-2, i)
-				case kindPower:
+				case KindPower:
 					y = mean(el, i, i+p.h)
 					base = mean(el, i-12, i)
 				}
 				ref := s.t[i-1]
-				if p.kind == kindPower {
+				if p.kind == KindPower {
 					ref = base
 				}
 				all = append(all, sample{i, c.factors(s, i, p.h, c.was(i, p.h)), y - ref, y - base, mean(c.block, i, i+12) > .05})
@@ -245,7 +265,7 @@ func (m *Model) update(rows []Row, look Outlook) {
 			for v := range p.l {
 				guess(p, v, 0, steer{})
 				guess(p, v, 1, steer{block: blocked(p.h)})
-				if p.kind == kindPower {
+				if p.kind == KindPower {
 					for k, g := range p.guess[v] {
 						if g != nil {
 							y := max(0, *g-p.now+mean(el, n-12, n))
@@ -254,7 +274,7 @@ func (m *Model) update(rows []Row, look Outlook) {
 					}
 				}
 			}
-			if p.kind == kindPower {
+			if p.kind == KindPower {
 				p.now = mean(el, n-12, n)
 			}
 		}
@@ -356,7 +376,7 @@ func (m *Model) update(rows []Row, look Outlook) {
 				continue
 			}
 			t, pair := air, floor
-			if p.kind == kindFloor {
+			if p.kind == KindFloor {
 				t, pair = floor, air
 			}
 			s := &signals{t: t, heat: power, pair: pair, inside: hall, next: heat, nextAhead: true, loop: openMean}
@@ -375,7 +395,7 @@ func (m *Model) update(rows []Row, look Outlook) {
 				guess(p, v, 0, steer{heat: [3]float64{q, q, q}})
 				guess(p, v, 1, steer{})
 			}
-			if p.kind == kindAir && f.kw > 0 {
+			if p.kind == KindAir && f.kw > 0 {
 				p.resp = c.response(p, n, f.kw, look, len(rooms))
 			}
 		}
@@ -427,13 +447,13 @@ func (p *part) status(v int) string {
 	}
 	ok := share <= limit
 	switch p.kind {
-	case kindFlow, kindHot:
+	case KindFlow, KindHot:
 		if bs, _, bn := l.share(true); bn >= 48 {
 			ok = ok && bs <= limit
 		}
-	case kindLoop:
+	case KindLoop:
 		ok = ok && l.warmMiss(.5) <= miss
-	case kindAir, kindFloor: // a small bathroom swings more than a house
+	case KindAir, KindFloor: // a small bathroom swings more than a house
 		ok = ok && l.warmMiss(.75) <= miss
 	}
 	if ok {

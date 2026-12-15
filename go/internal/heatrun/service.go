@@ -25,6 +25,7 @@ import (
 	"github.com/srcfl/ftw/go/internal/config"
 	"github.com/srcfl/ftw/go/internal/drivers"
 	"github.com/srcfl/ftw/go/internal/heatplan"
+	"github.com/srcfl/ftw/go/internal/heattwin"
 	"github.com/srcfl/ftw/go/internal/thermal"
 	"github.com/srcfl/ftw/go/internal/thermaltwin"
 )
@@ -72,8 +73,11 @@ type Writer interface {
 
 // Inputs is everything the service reads. Each is read at each tick.
 type Inputs struct {
-	Config  func() *config.Heat
-	Twins   func() []thermaltwin.ZoneStatus
+	Config func() *config.Heat
+	Twins  func() []thermaltwin.ZoneStatus
+	// House is the common house model and when it last learned, for zones
+	// with model: house and for pauses. Nil means there is none.
+	House   func() ([]heattwin.Zone, time.Time)
 	Latest  func(driver, metric string) (float64, time.Time, bool)
 	Prices  func(from, to time.Time) []Price
 	Outdoor func(from time.Time, n int) ([]float64, bool)
@@ -139,6 +143,8 @@ type Snapshot struct {
 	Write   bool       `json:"write"`
 	Gate    Gate       `json:"gate"`
 	Zones   []ZonePlan `json:"zones"`
+	// Pause is when the heat pump would stand still, shadow only.
+	Pause *PausePlan `json:"pause,omitempty"`
 	// Prices is the horizon's price per slot, from At.
 	Prices []float64 `json:"prices,omitempty"`
 }
@@ -174,6 +180,9 @@ type Service struct {
 
 	tracks       map[string]*slotTrack // by zone: the slot in progress
 	shadowFailed bool
+
+	rests  map[string][]rest // by zone: the house model's drift, one day
+	pauses []PauseWindow     // the pauses begun, two days
 
 	cancel context.CancelFunc
 	done   chan struct{}
@@ -362,7 +371,7 @@ func (s *Service) tickLocked(ctx context.Context) {
 		cfg = s.in.Config()
 	}
 	snap := Snapshot{At: now}
-	if cfg == nil || len(cfg.Zones) == 0 || cfg.Validate() != nil {
+	if cfg == nil || (len(cfg.Zones) == 0 && cfg.Pause == nil) || cfg.Validate() != nil {
 		s.last = snap
 		s.releaseAllLocked(ctx)
 		return
@@ -379,6 +388,17 @@ func (s *Service) tickLocked(ctx context.Context) {
 			twins[t.Key] = t
 		}
 	}
+	house := s.house(now)
+	rests := map[string]houseRest{}
+	for _, z := range house {
+		if t, restC, ok := houseTwin(z); ok {
+			key := config.HeatModelHouse + ":" + z.Sensor
+			twins[key], rests[key] = t, houseRest{restC, z.HorizonH}
+		}
+	}
+	if cfg.Pause != nil {
+		snap.Pause = s.pauseLocked(cfg.Pause, house, price, start)
+	}
 
 	zones := make([]ZonePlan, len(cfg.Zones))
 	plans := make([]heatplan.Plan, 0, len(cfg.Zones))
@@ -386,7 +406,7 @@ func (s *Service) tickLocked(ctx context.Context) {
 	reqs := make([]*heatplan.Request, len(cfg.Zones))
 	for i, zc := range cfg.Zones {
 		zp := ZonePlan{Name: zc.Name, Sensor: zc.Sensor, Control: zc.Control, TargetC: zc.TargetC, DayTargetC: zc.TargetC}
-		req, err := s.request(zc, twins, price, start, now, &zp)
+		req, err := s.request(zc, twins, rests, price, start, now, &zp)
 		if err != nil {
 			zp.Reason = err.Error()
 			zones[i] = zp
@@ -542,12 +562,15 @@ func constant(n int, v float64) []float64 {
 }
 
 // request builds one zone's request, or says why it cannot.
-func (s *Service) request(zc config.HeatZone, twins map[string]thermaltwin.ZoneStatus, price []float64, start, now time.Time, zp *ZonePlan) (*heatplan.Request, error) {
+func (s *Service) request(zc config.HeatZone, twins map[string]thermaltwin.ZoneStatus, rests map[string]houseRest, price []float64, start, now time.Time, zp *ZonePlan) (*heatplan.Request, error) {
 	n := len(price)
 	if n < minSlots {
 		return nil, fmt.Errorf("only %d quarters of prices are known", n)
 	}
-	twin, ok := twins[zc.Sensor]
+	twin, ok := twins[twinKey(zc)]
+	if !ok && zc.Model == config.HeatModelHouse {
+		return nil, errors.New("the house model has no current response for this sensor")
+	}
 	if !ok {
 		return nil, errors.New("no thermal twin learns this sensor")
 	}
@@ -600,6 +623,9 @@ func (s *Service) request(zc config.HeatZone, twins map[string]thermaltwin.ZoneS
 		MinC:            constant(n, zc.MinC),
 		MaxC:            constant(n, zc.MaxC),
 		ComfortWeight:   zc.ComfortWeight,
+	}
+	if r, ok := rests[twinKey(zc)]; ok && zc.Model == config.HeatModelHouse {
+		s.houseDrift(zc, &z, r.restC, r.horizonH, now)
 	}
 	if zc.PriceComfort != nil && zc.PriceComfort.Enabled() {
 		if mean, ok := s.dayMean(now); ok {
@@ -743,7 +769,7 @@ func (s *Service) write(ctx context.Context, cfg *config.Heat, zc config.HeatZon
 	switch {
 	case !zp.Planned || zp.Value == nil:
 		return decline("not planned")
-	case twins[zc.Sensor].Status != thermaltwin.StatusTrusted:
+	case twins[twinKey(zc)].Status != thermaltwin.StatusTrusted:
 		return decline("twin not trusted")
 	case !gateOpen:
 		return decline("below the least saving")

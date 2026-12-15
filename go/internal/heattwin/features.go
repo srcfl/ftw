@@ -213,25 +213,26 @@ func anyNaN(a []float64, from, to int) bool {
 
 // kind is what a zone is, which only decides its start weights and how far
 // ahead it looks.
-type kind string
+// Kind is what a part of the house is.
+type Kind string
 
 const (
-	kindAir   kind = "air"
-	kindFloor kind = "floor"
-	kindLoop  kind = "water_floor"
-	kindFlow  kind = "supply"
-	kindHot   kind = "hot_water"
-	kindPower kind = "power"
+	KindAir   Kind = "air"
+	KindFloor Kind = "floor"
+	KindLoop  Kind = "water_floor"
+	KindFlow  Kind = "supply"
+	KindHot   Kind = "hot_water"
+	KindPower Kind = "power"
 )
 
 // startWeights is the push, in standard deviations.
-func startWeights(k kind) map[int]float64 {
+func startWeights(k Kind) map[int]float64 {
 	switch k {
-	case kindAir, kindFloor:
+	case KindAir, KindFloor:
 		return map[int]float64{fAhead1: .3, fAhead2: .3, fAhead3: .25, fHeat24h: -.1, fMean48h: .2, fInside: .1, fOut36h: .03}
-	case kindLoop:
+	case KindLoop:
 		return map[int]float64{fAhead1: .1, fAhead2: .08, fAhead3: .05, fHeat12h: .12, fHeatMemory: .2, fPair: .2, fOut36h: .2, fOutAhead: .2}
-	case kindFlow:
+	case KindFlow:
 		return map[int]float64{fMean48h: .5, fOutAhead: -.3, fOut36h: .1}
 	}
 	return map[int]float64{fMean48h: .6}

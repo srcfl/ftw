@@ -23,6 +23,51 @@ type Heat struct {
 	// every zone, before they are acted on. Nil means no limit.
 	Savings *heatplan.SavingsGate `yaml:"savings,omitempty" json:"savings,omitempty"`
 	Zones   []HeatZone            `yaml:"zones,omitempty" json:"zones,omitempty"`
+	// Pause proposes when a heat pump should stand still through dear hours,
+	// from the house model. It is shadow only: nothing is written, whatever
+	// Write says.
+	Pause *HeatPause `yaml:"pause,omitempty" json:"pause,omitempty"`
+}
+
+// HeatPause is the owner's rules for pausing a heat pump.
+type HeatPause struct {
+	heatplan.PauseRules `yaml:",inline"`
+	// Rooms are the water-heated rooms a pause must leave warm enough.
+	Rooms []HeatPauseRoom `yaml:"rooms" json:"rooms"`
+	// HotWaterMinC is the least a pause may leave at the top of the tank.
+	// Nil is 50 °C, the hot-water floor of docs/adr/0012.
+	HotWaterMinC *float64 `yaml:"hot_water_min_c,omitempty" json:"hot_water_min_c,omitempty"`
+}
+
+// HeatPauseRoom is one room's floor. Sensor is the house model's key for it.
+type HeatPauseRoom struct {
+	Sensor string  `yaml:"sensor" json:"sensor"`
+	MinC   float64 `yaml:"min_c" json:"min_c"`
+}
+
+// Validate refuses pause rules that cannot be read one way.
+func (p *HeatPause) Validate() error {
+	if p == nil {
+		return nil
+	}
+	if err := p.PauseRules.Validate(); err != nil {
+		return err
+	}
+	if len(p.Rooms) == 0 {
+		return fmt.Errorf("rooms: at least one room must be kept warm")
+	}
+	for i, r := range p.Rooms {
+		if !heatKey.MatchString(r.Sensor) {
+			return fmt.Errorf("rooms[%d]: sensor must be \"<driver>/<metric>\"", i)
+		}
+		if !(r.MinC >= 5 && r.MinC <= 30) {
+			return fmt.Errorf("rooms[%d]: min_c must be 5 to 30", i)
+		}
+	}
+	if w := p.HotWaterMinC; w != nil && !(*w >= 0 && *w <= 90) {
+		return fmt.Errorf("hot_water_min_c must be 0 to 90")
+	}
+	return nil
 }
 
 // HeatZone is one heated thing: a room's air, a floor.
@@ -31,6 +76,10 @@ type HeatZone struct {
 	Name string `yaml:"name" json:"name"`
 	// Sensor is the thermal twin's key for this zone, "<driver>/<metric>".
 	Sensor string `yaml:"sensor" json:"sensor"`
+	// Model is what the zone is planned with: empty for its own thermal twin,
+	// or "house" for the common house model (heat-twin.json). The house model
+	// knows this only for the air of a room with its own electric heater.
+	Model string `yaml:"model,omitempty" json:"model,omitempty"`
 	// Control is the declared control the plan moves, "<driver>/<control>".
 	// Empty means the zone is planned in shadow only.
 	Control string `yaml:"control,omitempty" json:"control,omitempty"`
@@ -76,6 +125,7 @@ const (
 	HeatBoundaryOutdoor      = "outdoor"
 	HeatSourceDirectElectric = "direct_electric"
 	HeatSourceHeatPump       = "heat_pump"
+	HeatModelHouse           = "house"
 )
 
 // HeatPump is a heat pump's efficiency as the owner knows it.
@@ -135,6 +185,9 @@ func (h *Heat) Validate() error {
 			return fmt.Errorf("heat.savings: %w", err)
 		}
 	}
+	if err := h.Pause.Validate(); err != nil {
+		return fmt.Errorf("heat.pause: %w", err)
+	}
 	seen := map[string]bool{}
 	for i, z := range h.Zones {
 		at := fmt.Sprintf("heat.zones[%d]", i)
@@ -159,6 +212,12 @@ func (h *Heat) Validate() error {
 		}
 		if z.Source != HeatSourceDirectElectric && z.Source != HeatSourceHeatPump {
 			return fmt.Errorf("%s (%s): source must be %q or %q", at, z.Name, HeatSourceDirectElectric, HeatSourceHeatPump)
+		}
+		if z.Model != "" && z.Model != HeatModelHouse {
+			return fmt.Errorf("%s (%s): model must be empty or %q", at, z.Name, HeatModelHouse)
+		}
+		if z.Model == HeatModelHouse && z.Source != HeatSourceDirectElectric {
+			return fmt.Errorf("%s (%s): model %q needs source %q", at, z.Name, HeatModelHouse, HeatSourceDirectElectric)
 		}
 		if z.HeatPump != nil && z.Source != HeatSourceHeatPump {
 			return fmt.Errorf("%s (%s): heat_pump is set but source is %q", at, z.Name, z.Source)

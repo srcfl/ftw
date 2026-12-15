@@ -260,3 +260,27 @@ func TestSpecIsRefusedWhenUnclear(t *testing.T) {
 		t.Errorf("a pump house was refused: %v", err)
 	}
 }
+
+// The physics gives back the three hours it was read from.
+func TestPhysicsGivesBackTheResponse(t *testing.T) {
+	r := Response{Now: 21.5, Off: 20.8, Full: 22, Keep: .9, KW: .9}
+	tau, c, rest, ok := r.Physics(3)
+	if !ok {
+		t.Fatal("refused")
+	}
+	keep := math.Exp(-3 / tau)
+	off := rest + (r.Now-rest)*keep
+	full := off + r.KW/c*tau*(1-keep)
+	if math.Abs(off-r.Off) > 1e-9 || math.Abs(full-r.Full) > 1e-9 {
+		t.Fatalf("off %v full %v", off, full)
+	}
+	for name, bad := range map[string]Response{
+		"no effect":  {Now: 21, Off: 20, Full: 20.1, Keep: .9, KW: 1},
+		"leaps":      {Now: 21, Off: 15, Full: 22, Keep: .9, KW: 1},
+		"not finite": {Now: 21, Off: 20, Full: 22, Keep: math.NaN(), KW: 1},
+	} {
+		if _, _, _, ok := bad.Physics(3); ok {
+			t.Errorf("%s was accepted", name)
+		}
+	}
+}

@@ -366,8 +366,9 @@ type Variant struct {
 type Zone struct {
 	ID         string  `json:"id"`
 	Name       string  `json:"name"`
-	Kind       kind    `json:"kind"`
+	Kind       Kind    `json:"kind"`
 	Sensor     string  `json:"sensor"`
+	Power      string  `json:"power,omitempty"` // the room's own heater
 	HorizonH   int     `json:"horizon_h"`
 	Samples    int     `json:"samples"`
 	Now        float64 `json:"now"`
@@ -381,7 +382,7 @@ type Zone struct {
 func (m *Model) zones() []Zone {
 	var out []Zone
 	for _, p := range m.parts {
-		z := Zone{ID: p.id, Name: p.name, Kind: p.kind, Sensor: p.sensor, HorizonH: p.h / 4, Samples: p.samples, Now: p.now, Response: p.resp}
+		z := Zone{ID: p.id, Name: p.name, Kind: p.kind, Sensor: p.sensor, Power: p.power, HorizonH: p.h / 4, Samples: p.samples, Now: p.now, Response: p.resp}
 		if p.resp != nil {
 			z.ResponseBy = steeringName
 		}
