@@ -67,9 +67,8 @@ type manualHoldResponse struct {
 	StartedAtMs int64 `json:"started_at_ms,omitempty"`
 }
 
-// maxManualHoldS bounds the hold duration so a forgotten hold can't
-// indefinitely override MPC-driven dispatch. 30 minutes is well above
-// any realistic diagnostics session. The number itself lives in the
+// maxManualHoldS bounds the hold duration so a forgotten timed hold can't
+// indefinitely override MPC-driven dispatch. The number itself lives in the
 // loadpoint package, shared with the app session's loadpoint.hold op.
 const maxManualHoldS = int(loadpoint.MaxManualHold / time.Second)
 
@@ -108,7 +107,7 @@ func (s *Server) handleLoadpointManualHold(w http.ResponseWriter, r *http.Reques
 	}
 	if req.HoldS > maxManualHoldS {
 		writeJSON(w, 400, map[string]string{
-			"error": "hold_s exceeds maximum (1800)",
+			"error": fmt.Sprintf("hold_s exceeds maximum (%d)", maxManualHoldS),
 		})
 		return
 	}
@@ -315,6 +314,7 @@ func (s *Server) decorateLoadpointsWithManual(states []loadpoint.State) {
 				states[i].ManualChargeW = h.PowerW
 				states[i].ManualReleaseSoC = h.ReleaseAtSoC
 			}
+			states[i].ManualMaxHoldS = maxManualHoldS
 			states[i].Manual = loadpoint.ManualStatusFrom(h, ok, states[i], reading, now)
 		}
 	}

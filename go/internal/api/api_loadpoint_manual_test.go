@@ -67,7 +67,8 @@ func TestManualHoldValidatesBody(t *testing.T) {
 		{"missing hold_s is persistent", `{"power_w":1380}`, http.StatusOK},
 		{"zero hold_s is persistent", `{"power_w":1380,"hold_s":0}`, http.StatusOK},
 		{"negative hold_s", `{"power_w":1380,"hold_s":-1}`, http.StatusBadRequest},
-		{"hold_s too large", `{"power_w":1380,"hold_s":99999}`, http.StatusBadRequest},
+		{"four hours", `{"power_w":1380,"hold_s":14400}`, http.StatusOK},
+		{"hold_s too large", `{"power_w":1380,"hold_s":14401}`, http.StatusBadRequest},
 		{"negative power", `{"power_w":-1,"hold_s":30}`, http.StatusBadRequest},
 		{"bad phase_mode", `{"power_w":1380,"hold_s":30,"phase_mode":"5p"}`, http.StatusBadRequest},
 		{"malformed json", `{`, http.StatusBadRequest},
@@ -370,5 +371,47 @@ func TestLoadpointsReportChargerFreshnessWithoutManualHold(t *testing.T) {
 	tel.Update("easee", telemetry.DerEV, 10800, nil, json.RawMessage(`{"is_online":true,"charging":true,"max_a":16}`))
 	if got := read(); !got.Available || got.LimitA == nil || *got.LimitA != 16 {
 		t.Fatalf("fresh report did not recover: %+v", got)
+	}
+}
+
+// A client offers only the times this box takes and shows when Charge now
+// ends, so the loadpoint says both. Without a time there is no end to show.
+func TestLoadpointsSayWhenChargeNowEnds(t *testing.T) {
+	srv, _ := newManualHoldServer(t)
+	read := func() loadpoint.State {
+		t.Helper()
+		rr := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/loadpoints", nil))
+		var got struct {
+			Loadpoints []loadpoint.State `json:"loadpoints"`
+		}
+		if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil || len(got.Loadpoints) != 1 {
+			t.Fatalf("GET /api/loadpoints = %d: %s", rr.Code, rr.Body.String())
+		}
+		return got.Loadpoints[0]
+	}
+	post := func(body string) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/api/loadpoints/garage/manual_hold", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rr := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("POST status = %d: %s", rr.Code, rr.Body.String())
+		}
+	}
+
+	if lp := read(); lp.ManualMaxHoldS != 4*3600 || lp.Manual.ExpiresAtMs != 0 {
+		t.Fatalf("idle: max %d s, ends %d", lp.ManualMaxHoldS, lp.Manual.ExpiresAtMs)
+	}
+	before := time.Now()
+	post(`{"power_w":4140,"hold_s":3600}`)
+	ends := time.UnixMilli(read().Manual.ExpiresAtMs)
+	if ends.Before(before.Add(time.Hour-time.Second)) || ends.After(time.Now().Add(time.Hour)) {
+		t.Fatalf("one hour from %v ends %v", before, ends)
+	}
+	post(`{"power_w":4140,"hold_s":0}`)
+	if lp := read(); !lp.ManualActive || lp.Manual.ExpiresAtMs != 0 {
+		t.Fatalf("without a time: active %v, ends %d", lp.ManualActive, lp.Manual.ExpiresAtMs)
 	}
 }

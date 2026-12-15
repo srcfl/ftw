@@ -21,6 +21,9 @@ type ManualStatus struct {
 	State string `json:"state,omitempty"`
 	// StartedAtMs is when the operator installed the hold.
 	StartedAtMs int64 `json:"started_at_ms,omitempty"`
+	// ExpiresAtMs is when a timed hold ends and the plan takes over. Absent
+	// for a hold that runs until Stop or unplug.
+	ExpiresAtMs int64 `json:"expires_at_ms,omitempty"`
 	// SinceMs is when the current order took effect: the hold's start, or
 	// the last change of the ordered watts (an Update on the amp slider, a
 	// fuse clamp coming or going). Elapsed time in the UI counts from here.
@@ -183,6 +186,9 @@ func ManualStatusFrom(h ManualHold, held bool, st State, ch ChargerReading, now 
 	}
 	if !h.StartedAt.IsZero() {
 		m.StartedAtMs = h.StartedAt.UnixMilli()
+	}
+	if !h.ExpiresAt.IsZero() {
+		m.ExpiresAtMs = h.ExpiresAt.UnixMilli()
 	}
 	if st.CommandedSinceMs > 0 && (st.CommandedReason == "manual_hold" || forced || clamp) {
 		if t := time.UnixMilli(st.CommandedSinceMs); t.After(since) {

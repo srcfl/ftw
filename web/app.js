@@ -3812,6 +3812,13 @@
     return topW || maxW;
   }
 
+  // evChargeNowEndsAt is when a Charge now with a time hands the car back to
+  // the plan, or 0 when it runs until the owner stops it. The apps set a time.
+  function evChargeNowEndsAt(lp) {
+    var ends = lp && lp.manual_active && lp.manual ? Number(lp.manual.expires_at_ms) : 0;
+    return ends > Date.now() ? ends : 0;
+  }
+
   function buildManualChargeSection(lp) {
     var phases = (lp && lp.phases) || 3;
     var voltage = (lp && lp.voltage_v) || 230;
@@ -3980,6 +3987,10 @@
     var lastD = null;
     var busy = false;
     var holdLineUntil = 0;
+    function endsText() {
+      var ends = evChargeNowEndsAt(lastLp);
+      return ends ? "Back to the plan at " + new Date(ends).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) + ". " : "";
+    }
     function renderStatus() {
       var on = !!(lastLp && lastLp.manual_active);
       var paused = evIsPaused(lastLp);
@@ -4006,7 +4017,7 @@
         status.textContent = "The current request is below the " + fixed.required_w + " W minimum. Choose Charge now for the full step.";
         return;
       }
-      status.textContent = restore ? "Choose Charge now to request charging, Resume plan to use your goal, or Pause charging to request a stop." : paused ? "The goal and solar rule wait until you resume the plan. Charge now requests a start when there is room." : on ? activeText : idleText;
+      status.textContent = restore ? "Choose Charge now to request charging, Resume plan to use your goal, or Pause charging to request a stop." : paused ? "The goal and solar rule wait until you resume the plan. Charge now requests a start when there is room." : on ? endsText() + activeText : idleText;
     }
     function update(nextLp, d) {
       if (nextLp) lastLp = nextLp;
@@ -4073,13 +4084,15 @@
       pauseBtn.disabled = true;
       status.textContent = pause ? "Sending pause request…" : "Asking FTW for " + orderA(a) + " A…";
       // CONTROL write — strict (FIX-B): persistent manual hold (hold_s:0)
-      // with no SoC release — see the note above the slider.
+      // with no SoC release — see the note above the slider. A new current
+      // keeps the time a running Charge now has left.
+      var ends = pause || evIsPaused(lastLp) ? 0 : evChargeNowEndsAt(lastLp);
       evWrite("/api/loadpoints/" + encodeURIComponent(lp.id) + "/manual_hold", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           power_w: pause ? 0 : orderW(a),
-          hold_s: 0,
+          hold_s: ends ? Math.max(1, Math.round((ends - Date.now()) / 1000)) : 0,
           phase_mode: phases === 1 ? "1p" : "3p",
         }),
       }).then(failOn).then(function () {

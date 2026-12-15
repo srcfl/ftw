@@ -5,11 +5,11 @@ import (
 	"time"
 )
 
-// The manual-hold saver must fire for operator (Persistent) holds so they can
-// be persisted and survive reboot/fw-update, and must fire "cleared" on Clear
-// — but NOT persist ephemeral timed holds, and NOT hammer the saver when
-// clearing a loadpoint that had no hold (ClearManualHold runs every unplugged
-// tick). Stefan 2026-06-11.
+// The manual-hold saver must fire for an owner's holds, with a time or
+// without, so they survive reboot/fw-update, and must fire "cleared" on Clear
+// — but NOT persist an agent's hold, and NOT hammer the saver when clearing a
+// loadpoint that had no hold (ClearManualHold runs every unplugged tick).
+// Stefan 2026-06-11.
 func TestManualHoldSaverPersistsOperatorHolds(t *testing.T) {
 	c := &Controller{}
 	type ev struct {
@@ -28,14 +28,17 @@ func TestManualHoldSaverPersistsOperatorHolds(t *testing.T) {
 	c.ClearManualHold("garage")
 	// 3. Clear again with no hold → must NOT call saver (no spam on unplugged ticks).
 	c.ClearManualHold("garage")
-	// 4. Timed (non-persistent) hold → persisted as cleared (ephemeral, must not survive).
+	// 4. An owner's timed hold → saved with its end.
 	c.SetManualHold("garage", ManualHold{PowerW: 3000, ExpiresAt: time.Now().Add(time.Minute)})
+	// 5. An agent's hold → persisted as cleared: its grant ends with the process.
+	c.SetManualHold("garage", ManualHold{PowerW: 2000, ExpiresAt: time.Now().Add(time.Minute), SetBy: "agent:a1"})
 
 	want := []ev{
 		{"garage", false, 6210}, // persistent saved
 		{"garage", true, 0},     // clear saved
 		// (no entry for the no-op clear)
-		{"garage", true, 0}, // timed hold → cleared sentinel
+		{"garage", false, 3000}, // timed hold saved
+		{"garage", true, 0},     // agent's hold → cleared sentinel
 	}
 	if len(got) != len(want) {
 		t.Fatalf("saver calls = %d (%+v), want %d (%+v)", len(got), got, len(want), want)
