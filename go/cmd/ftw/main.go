@@ -73,6 +73,7 @@ import (
 	"github.com/srcfl/ftw/go/internal/notifications"
 	"github.com/srcfl/ftw/go/internal/nova"
 	"github.com/srcfl/ftw/go/internal/ocpp"
+	"github.com/srcfl/ftw/go/internal/standby"
 	"github.com/srcfl/ftw/go/internal/prices"
 	"github.com/srcfl/ftw/go/internal/proxy"
 	"github.com/srcfl/ftw/go/internal/pvmodel"
@@ -785,7 +786,33 @@ func main() {
 	// Off-grid latch. Lives for the process, not the config: a reload that
 	// restarts the inverter must not clear it. Unknown does not release it.
 	offGrid := newOffGridGuard()
-	reg.ActuationHeld = offGrid.Held
+	// Passive standby failover guard. Boots fail-closed (Held() == true) when
+	// enabled so a backup box never sends device writes while the primary box
+	// is healthy on the LAN.
+	var standbyGuard *standby.Guard
+	if cfg.Standby != nil && cfg.Standby.Enabled {
+		standbyGuard = standby.New(standby.Options{
+			Enabled:       true,
+			PrimaryURL:    cfg.Standby.PrimaryURL,
+			PollInterval:  time.Duration(cfg.Standby.EffectivePollIntervalS()) * time.Second,
+			FailoverAfter: time.Duration(cfg.Standby.EffectiveFailoverAfterS()) * time.Second,
+			RecoverAfter:  time.Duration(cfg.Standby.EffectiveRecoverAfterS()) * time.Second,
+			ProbeTimeout:  time.Duration(cfg.Standby.EffectiveProbeTimeoutS()) * time.Second,
+			Logger:        slog.Default(),
+		})
+		go standbyGuard.Run(ctx)
+		slog.Info("standby mode enabled: starting fail-closed in passive standby",
+			"primary_url", cfg.Standby.PrimaryURL,
+			"poll_interval_s", cfg.Standby.EffectivePollIntervalS(),
+			"failover_after_s", cfg.Standby.EffectiveFailoverAfterS(),
+			"recover_after_s", cfg.Standby.EffectiveRecoverAfterS())
+	}
+	standbyHeld := func() bool {
+		return standbyGuard != nil && standbyGuard.Held()
+	}
+	reg.ActuationHeld = func() bool {
+		return offGrid.Held() || standbyHeld()
+	}
 	setupMeasurementAtBoot := cfg.MeasurementOnly()
 	reg.ControlBlocked = func() bool { return setupMeasurementAtBoot }
 	setupRuntimeBlockReason := func() string {
@@ -2107,6 +2134,9 @@ func main() {
 	// registry is how planner ticks never reached an OCPP wallbox.
 	evRouter := newEVCommandRouter(ocppSrv, reg.Send, reg.SendWithOutcome, reg.SendEVContinuation)
 	evSend := func(ctx context.Context, name string, payload []byte) error {
+		if standbyHeld() {
+			return drivers.ErrActuationHeld
+		}
 		if offGrid.Held() && !reg.OffGridAllows(name, payload) {
 			return drivers.ErrActuationHeld
 		}
@@ -2159,6 +2189,9 @@ func main() {
 		// ev_set_current is reported — see loadpoint.DispatchOutcomeFunc
 		// for the sends that are deliberately not.
 		lpController.SetOutcomeSender(func(ctx context.Context, name string, payload []byte, outcome func(error)) error {
+			if standbyHeld() {
+				return drivers.ErrActuationHeld
+			}
 			if offGrid.Held() && !reg.OffGridAllows(name, payload) {
 				return drivers.ErrActuationHeld
 			}
@@ -2171,7 +2204,7 @@ func main() {
 			// A pause/resume cycle is how a phase change gets sent. Off-grid
 			// does not run one, not even for a forced charge; the charger
 			// hold is the plain 0 W command.
-			if offGrid.Held() {
+			if offGrid.Held() || standbyHeld() {
 				return drivers.ErrActuationHeld
 			}
 			if reg.ControlBlocked() || reg.CommandBlocked() && !drivers.IsEVStanddown(payload) {
@@ -2863,6 +2896,12 @@ func main() {
 		BackupEveryDays:   cfg.State.BackupDays(),
 		DataMaintenanceMu: dataMaintenanceMu,
 		DiskCheck:         diskChecker.Report,
+		StandbyStatus: func() standby.Status {
+			if standbyGuard == nil {
+				return standby.Status{State: standby.StateDisabled}
+			}
+			return standbyGuard.Snapshot()
+		},
 		// Rollback points an older Docker Core left beside state.db. They
 		// are listed and deleted, never taken or restored.
 		SnapshotDir:      filepath.Join(filepath.Dir(statePath), "snapshots"),
@@ -3210,7 +3249,7 @@ func main() {
 	supCtx, stopSup := context.WithCancel(ctx)
 	defer stopSup()
 	go tickSup.run(supCtx, time.Second, time.Now, func() {
-		if offGrid.Held() {
+		if offGrid.Held() || standbyHeld() {
 			return
 		}
 		capMu.RLock()
@@ -3374,8 +3413,8 @@ func main() {
 				if !tr.Online {
 					slog.Warn("driver telemetry stale — marking offline + reverting to autonomous",
 						"name", tr.Name, "timeout", watchdogTimeout)
-					if offGrid.Held() {
-						slog.Info("off-grid: not sending watchdog default", "name", tr.Name)
+					if offGrid.Held() || standbyHeld() {
+						slog.Info("actuation held: not sending watchdog default", "name", tr.Name)
 					} else {
 						sendDriverDefault(ctx, srv, tr.Name, "watchdog", observeOnlySnap)
 					}
@@ -3392,8 +3431,8 @@ func main() {
 			// gate below doesn't send it a second default this tick. See
 			// driver_failure_default.go.
 			for _, name := range actuation.update(tickNow, observeOnlySnap) {
-				if offGrid.Held() {
-					slog.Info("off-grid: not sending fault default", "name", name)
+				if offGrid.Held() || standbyHeld() {
+					slog.Info("actuation held: not sending fault default", "name", name)
 				} else {
 					sendDriverDefault(ctx, srv, name, driverCannotActuateReason, observeOnlySnap)
 				}
@@ -3420,9 +3459,13 @@ func main() {
 				freshness.Reason = reason
 			}
 			offGridHeld := offGrid.Held()
+			standbyPassive := standbyHeld()
 			freshness = freshness.offGrid(offGridHeld)
+			if standbyPassive {
+				freshness.Reason = "standby_passive"
+			}
 			pendingDefaults, enteredStale, recovered := staleDefaults.update(
-				freshness.owesDefaults(offGridHeld), siteMeterDriver, reg.Names(),
+				freshness.owesDefaults(offGridHeld || standbyPassive), siteMeterDriver, reg.Names(),
 			)
 			if enteredStale {
 				slog.Warn("site dispatch inhibited — reverting controllable drivers to autonomous",
@@ -3450,7 +3493,7 @@ func main() {
 			// grid that stand-down is the only charger write, apart from a
 			// charge the operator forced on one charger.
 			lpMgr.RollSchedules(tickNow.UTC())
-			if lpController != nil {
+			if lpController != nil && !standbyPassive {
 				lpController.SetStandDownReason(freshness.Reason)
 				lpController.SetOffGridHold(offGridHeld)
 				lpController.TickWithDispatch(ctx, tickNow, freshness.Allowed())

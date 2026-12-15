@@ -58,6 +58,7 @@ import (
 	"github.com/srcfl/ftw/go/internal/mpc"
 	"github.com/srcfl/ftw/go/internal/notifications"
 	"github.com/srcfl/ftw/go/internal/ocpp"
+	"github.com/srcfl/ftw/go/internal/standby"
 	"github.com/srcfl/ftw/go/internal/onboarding"
 	"github.com/srcfl/ftw/go/internal/prices"
 	"github.com/srcfl/ftw/go/internal/pvmodel"
@@ -292,6 +293,9 @@ type Deps struct {
 	// DiskCheck returns the last check of the disk FTW runs from. Nil
 	// leaves it out of /api/health.
 	DiskCheck func() diskcheck.Report
+	// StandbyStatus returns the passive-standby failover state when this box
+	// is configured as a standby node. Nil leaves it out of /api/health.
+	StandbyStatus func() standby.Status
 
 	// Optional: the web-push provider. Nil disables GET
 	// /api/notifications/vapid — the subscription routes need only State.
@@ -899,6 +903,11 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		resp["disk"] = disk
 		if disk.Status == diskcheck.StatusDamaged {
 			resp["status"] = "degraded"
+		}
+	}
+	if s.deps.StandbyStatus != nil {
+		if sb := s.deps.StandbyStatus(); sb.Enabled {
+			resp["standby"] = sb
 		}
 	}
 	// storage: surface DB corruption-recovery events from this boot so a
