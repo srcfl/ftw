@@ -59,6 +59,12 @@ services:
       # balenaOS runs the box and nothing else, and its BlueZ cannot be told
       # to let a phone pair anew: a new box forgets the bonds it finds.
       FTW_NEARBY_OWNS_BLUETOOTH: "1"
+      # While a phone sets a new box up, Core holds balena's update lock
+      # (the supervisor mounts /tmp/balena in every service): the
+      # supervisor then waits with restarting the service and with
+      # rebooting the device. It did both ten seconds after a new device
+      # first got a network, in the middle of its first setup.
+      FTW_SETUP_LOCK: /tmp/balena/updates.lock
     volumes:
       - ftw-data:/app/data
     # balenaEngine restarts an unhealthy container. A new device serves only

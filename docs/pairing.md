@@ -135,7 +135,14 @@ first setup must keep the bond of the phone that is setting it up, or the
 phone is told the box removed its pairing. A factory reset removes the note. With the same setting the box switches the
 adapter off and on before it goes on the air: an adapter balenaOS switched
 on at boot can leave a phone's pairing request unanswered, so the phone
-finds the box, reads it, and then fails to pair after half a minute. A factory reset over Bluetooth is refused
+finds the box, reads it, and then fails to pair after half a minute. balena's supervisor restarts a service, and
+reboots the device, when its fleet says so, and it did ten seconds after a
+new device first got a network, in the middle of its first setup. While a
+phone sets a new box up, Core therefore holds balena's update lock
+(`FTW_SETUP_LOCK=/tmp/balena/updates.lock`): from the phone's first word to
+the box until the phone has been away for three minutes, and for thirty
+minutes at the most. The supervisor writes what the fleet asks meanwhile and
+restarts afterwards. A factory reset over Bluetooth is refused
 there: balena owns the release, and a device starts over when its data
 volume is purged.
 

@@ -95,6 +95,8 @@ type Desk struct {
 	// seen is when a phone was last there, connected or asking, in
 	// nanoseconds; before any, when the service first went on the air.
 	seen atomic.Int64
+	// met is the last time a phone was there (UnixNano), 0 for never.
+	met atomic.Int64
 
 	mu         sync.Mutex
 	nonce      []byte
@@ -121,7 +123,22 @@ func (d *Desk) Sleeps() bool { return d.awake > 0 }
 func (d *Desk) OnAir() { d.seen.CompareAndSwap(0, d.now().UnixNano()) }
 
 // Seen records that a phone is there now: connected, or asking something.
-func (d *Desk) Seen() { d.seen.Store(d.now().UnixNano()) }
+func (d *Desk) Seen() {
+	now := d.now().UnixNano()
+	d.seen.Store(now)
+	d.met.Store(now)
+}
+
+// Met is the last time a phone was at the box, connected or asking
+// something; the zero time when none has been since the box started. Going
+// on the air is not a phone.
+func (d *Desk) Met() time.Time {
+	met := d.met.Load()
+	if met == 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, met)
+}
 
 // Asleep reports that no phone has been there for as long as the service
 // stays awake.

@@ -259,6 +259,26 @@ const nearbyAlwaysOn = "FTW_NEARBY_ALWAYS_ON"
 // let a phone pair anew. A computer its owner also uses never has it.
 const nearbyOwnsBluetoothVar = "FTW_NEARBY_OWNS_BLUETOOTH"
 
+// nearbySetupLockVar names a file the box creates while a phone sets it up
+// and removes when that is over. deploy/balena points it at balena's update
+// lock (/tmp/balena/updates.lock): while the file is there balena's
+// supervisor neither restarts the box's service nor reboots the computer.
+// It did both ten seconds after a new box first got a network, in the
+// middle of its first setup (a Raspberry Pi 4, 15 December 2026). Not set,
+// nothing is held back.
+const nearbySetupLockVar = "FTW_SETUP_LOCK"
+
+// nearbySetupLock is what nearby.Run tells of a setup, or nil with no file named.
+func nearbySetupLock(getenv func(string) string, log *slog.Logger) func(bool) {
+	path := strings.TrimSpace(getenv(nearbySetupLockVar))
+	if path == "" {
+		return nil
+	}
+	lock := &setupLock{path: path, log: log}
+	lock.clearStale()
+	return lock.hold
+}
+
 // nearbyClearedFile is the mark, beside config.yaml, that the box has
 // forgotten the computer's earlier Bluetooth bonds in this life
 // (nearby.BlueZ.Cleared). A factory reset removes it with the rest.
@@ -294,5 +314,5 @@ func startNearby(ctx context.Context, enroll *appenroll.Identity, link *cloudlin
 	reset.cloud = link
 	box := nearbyBox{key: key, name: nearbyName(key), enroll: enroll, cloud: link, reset: reset, net: boxwifi.System(),
 		steady: nearbyUplinkSteady, look: nearbyUplinkLook, first: nearbyUplinkFirst}
-	go nearby.Run(ctx, box, radio, slog.Default(), nearbyAwake(os.Getenv))
+	go nearby.Run(ctx, box, radio, slog.Default(), nearbyAwake(os.Getenv), nearbySetupLock(os.Getenv, slog.Default()))
 }

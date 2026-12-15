@@ -431,7 +431,7 @@ func TestRunIsOnTheAirWhetherOrNotTheBoxHasAnOwner(t *testing.T) {
 	defer cancel()
 	done := make(chan struct{})
 	go func() {
-		Run(ctx, box, radio, quiet(), 0)
+		Run(ctx, box, radio, quiet(), 0, nil)
 		close(done)
 	}()
 	within(t, "the radio to serve a new box", radio.serving)
@@ -457,7 +457,7 @@ func TestARadioThatFailsIsTriedAgainNotSpun(t *testing.T) {
 	radio.fail = errors.New("no Bluetooth here")
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
-	Run(ctx, box, radio, quiet(), 0)
+	Run(ctx, box, radio, quiet(), 0, nil)
 	// The first try, and no second inside the first wait.
 	if radio.count() != 1 {
 		t.Fatalf("tried %d times in 300 ms", radio.count())
@@ -533,7 +533,7 @@ func TestRunEndsWhenTheServiceSleepsAndDoesNotTryAgain(t *testing.T) {
 	radio.fail = fmt.Errorf("the radio says: %w", ErrAsleep)
 	done := make(chan struct{})
 	go func() {
-		Run(context.Background(), box, radio, quiet(), Awake)
+		Run(context.Background(), box, radio, quiet(), Awake, nil)
 		close(done)
 	}()
 	within(t, "Run to return once the service slept", done)
