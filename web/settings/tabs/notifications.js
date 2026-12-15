@@ -115,7 +115,9 @@
               ? "Fires when the nightly check finds new damage on the box's disk — no threshold configurable."
               : rule.type === "backup_overdue"
                 ? "Fires once when FTW's own backups have not worked for days, such as after the backup disk was taken out — no threshold configurable."
-                : "This event type has no threshold.";
+                : rule.type === "battery_calibrating"
+                  ? "Fires once when a battery starts a calibration of its own, during which it does not follow FTW's limits — no threshold configurable."
+                  : "This event type has no threshold.";
         html += '<fieldset><legend>' + (rule.type || "event #" + ei) + '</legend>' +
           '<label><input type="checkbox" data-checkbox-path="notifications.events.' + ei + '.enabled"' + (rule.enabled ? ' checked' : '') + '> Enabled</label>';
         if (usesThreshold) {
