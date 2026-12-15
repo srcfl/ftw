@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"hash/fnv"
 	"log/slog"
 	"math"
@@ -285,27 +286,27 @@ type appModes struct {
 }
 
 func (a *appModes) SetMode(ctx context.Context, m control.Mode) error {
-	// Whether the battery may sell is stored before ApplyMode drops the hold
-	// that stands, so an agent's hold set right after reads the new word. A
-	// mode ApplyMode refuses says nothing about selling.
-	if a.prefs != nil {
-		var save func(string, string) error
-		if a.state != nil {
-			save = a.state.SaveConfig
-		}
-		a.prefs.ApplyExportFromMode(string(m), save)
+	// A mode ApplyMode would refuse is not saved, and says nothing about
+	// selling.
+	if !control.IsValidMode(m) {
+		return fmt.Errorf("control: unknown mode %q", m)
 	}
+	// Save, then apply, so the box never runs a mode a restart would undo. A
+	// mode that cannot be saved changes nothing: control, the word on selling
+	// and the planner all stay where they were, and the caller is told.
+	if a.state != nil {
+		if err := a.state.SaveConfigValues(a.prefs.ModeChangeValues(string(m))); err != nil {
+			return fmt.Errorf("save the mode: %w", err)
+		}
+	}
+	// Whether the battery may sell is set before ApplyMode drops the hold
+	// that stands, so an agent's hold set right after reads the new word.
+	a.prefs.ApplyExportFromMode(string(m))
 	a.ctrlMu.Lock()
 	err := a.ctrl.ApplyMode(m)
 	a.ctrlMu.Unlock()
 	if err != nil {
 		return err
-	}
-
-	if a.state != nil {
-		if err := a.state.SaveConfig("mode", string(m)); err != nil {
-			slog.Warn("could not persist the mode", "mode", m, "err", err)
-		}
 	}
 	if mm, ok := control.PlannerMPCMode(m); ok && a.mpc != nil {
 		// mpc.SetMode replans in the background and returns at once, so a

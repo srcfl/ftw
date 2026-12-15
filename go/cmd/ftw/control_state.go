@@ -63,6 +63,21 @@ func restoredGridTargetW(v string) (float64, bool) {
 	return f, true
 }
 
+// restoreGridTarget puts back the grid target saved in state.db. One the main
+// fuse does not allow is left out, so the configured target stays: the page
+// and Home Assistant once saved any number.
+func restoreGridTarget(ctrl *control.State, v string) {
+	w, ok := restoredGridTargetW(v)
+	if !ok {
+		return
+	}
+	if err := ctrl.CheckGridTarget(w); err != nil {
+		slog.Warn("the saved grid target is not used", "err", err)
+		return
+	}
+	ctrl.SetGridTarget(w)
+}
+
 // restorePeakLimit puts back the peak-shaving limit saved in state.db. One
 // the main fuse no longer allows is left out, so the default stays.
 func restorePeakLimit(ctrl *control.State, v string) {
