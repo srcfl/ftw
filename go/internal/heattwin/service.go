@@ -66,6 +66,10 @@ func (s *Service) Start(ctx context.Context) {
 		slog.Warn("heat twin spec", "err", err)
 		return
 	}
+	if err := s.spec.validate(); err != nil {
+		slog.Warn("heat twin spec", "err", err)
+		return
+	}
 	s.rows = load(filepath.Join(s.Dir, rowsFile))
 	s.model = newModel(s.spec)
 	s.on, s.first = true, true
@@ -187,12 +191,19 @@ func (s *Service) tick(ctx context.Context, now time.Time) {
 		return v, true
 	}
 	big := 1e6
+	add("flow", s.spec.signal("flow"), 1, 5, 89)
+	add("hw", s.spec.signal("hw"), 1, 5, 89)
+	add("el", s.spec.signal("el"), 1e-3, 0, big)
+	add("vh", s.spec.signal("vh"), 1e-3, 0, big)
+	if key := s.spec.signal("out"); key != "" {
+		add("out", key, 1, -40, 40)
+	} else if s.Outdoor != nil {
+		if v, ok := s.Outdoor(now); ok {
+			s.sum["out"] += v
+			s.cnt["out"]++
+		}
+	}
 	if p := s.spec.Pump; p != "" {
-		add("out", p+"/hp_outdoor_temp_c", 1, -40, 40)
-		add("flow", p+"/hp_flow_temp_c", 1, 5, 89)
-		add("hw", p+"/hp_hw_top_temp_c", 1, 5, 89)
-		add("el", p+"/hp_power_w", 1e-3, 0, big)
-		add("vh", p+"/house_heat_w", 1e-3, 0, big)
 		if sg, ok := read(p + "/hp_smartgrid_held"); ok {
 			b := 0.0
 			if sg > 2.9 {
@@ -211,19 +222,20 @@ func (s *Service) tick(ctx context.Context, now time.Time) {
 		}
 	}
 	for _, z := range s.spec.Loops {
-		add(fmt.Sprintf("l%d", z.Zone), fmt.Sprintf("%s/zone_%d_temp_c", s.spec.Gateway, z.Zone), 1, 10, 40)
-		add(fmt.Sprintf("o%d", z.Zone), fmt.Sprintf("%s/zone_%d_actuators_open_pct", s.spec.Gateway, z.Zone), .01, 0, 100)
+		sensor, open := s.spec.loopKeys(z)
+		add(fmt.Sprintf("l%d", z.Zone), sensor, 1, 10, 40)
+		add(fmt.Sprintf("o%d", z.Zone), open, .01, 0, 100)
 	}
 	var floors float64
-	for _, f := range s.spec.Floors {
-		add("r:"+f.Driver, f.Driver+"/room_temp_c", 1, 10, 40)
-		add("f:"+f.Driver, f.Driver+"/floor_temp_c", 1, 10, 45)
-		if v, ok := add("p:"+f.Driver, f.Driver+"/hp_power_w", 1e-3, 0, big); ok {
+	for _, f := range s.spec.heated() {
+		add("r:"+f.id, f.room, 1, 10, 40)
+		add("f:"+f.id, f.floor, 1, 10, 45)
+		if v, ok := add("p:"+f.id, f.power, 1e-3, 0, big); ok && f.power != s.spec.signal("el") {
 			floors += v
 		}
-		if f.Door {
+		if f.door {
 			if v, ok := read(s.spec.Door); ok && v >= .5 {
-				s.flag[f.Driver] = true
+				s.flag[f.id] = true
 			}
 		}
 	}
@@ -233,7 +245,7 @@ func (s *Service) tick(ctx context.Context, now time.Time) {
 		return
 	}
 	rest := meter - pv
-	for _, key := range []string{s.spec.Battery, s.spec.EV, s.spec.Pump + "/hp_power_w"} {
+	for _, key := range []string{s.spec.Battery, s.spec.EV, s.spec.signal("el")} {
 		v, _ := read(key)
 		rest -= v
 	}
@@ -256,13 +268,13 @@ func (s *Service) close() Row {
 	// warms. The quarter after is spoiled too.
 	if n := len(s.rows); n >= 1 && s.rows[n-1].K == s.slot-1 {
 		p := s.rows[n-1].V
-		for _, f := range s.spec.Floors {
-			rise := r.V["r:"+f.Driver] - p["r:"+f.Driver]
-			if f.Shower && p["hw"]-r.V["hw"] >= 1 && rise >= .2 && p["r:"+f.Driver] > 0 && r.V["hw"] > 0 {
-				s.flag[f.Driver] = true
+		for _, f := range s.spec.heated() {
+			rise := r.V["r:"+f.id] - p["r:"+f.id]
+			if f.shower && p["hw"]-r.V["hw"] >= 1 && rise >= .2 && p["r:"+f.id] > 0 && r.V["hw"] > 0 {
+				s.flag[f.id] = true
 			}
 			for _, name := range s.rows[n-1].Flag {
-				if name == f.Driver && (n < 2 || !has(s.rows[n-2].Flag, name)) {
+				if name == f.id && (n < 2 || !has(s.rows[n-2].Flag, name)) {
 					s.flag[name] = true
 				}
 			}
@@ -283,15 +295,23 @@ func has(a []string, v string) bool {
 	return false
 }
 
-// outlook is the forecast ahead, moved to agree with the house's sensor now.
+// outlook is the forecast ahead, moved to agree with the house's sensor now
+// where it has one.
 func (s *Service) outlook(now time.Time) Outlook {
-	if s.Outdoor == nil || s.spec.Pump == "" {
+	if s.Outdoor == nil {
 		return nil
 	}
-	o, at, ok := s.Tele.LatestMetric(s.spec.Pump, "hp_outdoor_temp_c")
-	base, ok2 := s.Outdoor(now)
-	if !ok || !ok2 || now.Sub(at) > maxReading {
+	base, ok := s.Outdoor(now)
+	if !ok {
 		return nil
+	}
+	o := base
+	if driver, metric, has := strings.Cut(s.spec.signal("out"), "/"); has {
+		v, at, ok := s.Tele.LatestMetric(driver, metric)
+		if !ok || now.Sub(at) > maxReading {
+			return nil
+		}
+		o = v
 	}
 	look := Outlook{}
 	var sum float64

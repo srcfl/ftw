@@ -187,3 +187,76 @@ func TestRowsSurviveARestart(t *testing.T) {
 		t.Fatalf("read back %d rows of %d", len(got), len(s.rows))
 	}
 }
+
+// The same room learned as an electric floor and as a radiator without a floor
+// sensor: the second needs no pump, floor or gateway.
+func TestLearnsARadiatorWithoutAFloorSensor(t *testing.T) {
+	m := newModel(Spec{Rooms: []Room{{ID: "b", Name: "Study", Sensor: "t/temp_c", Power: "plug/power_w", KW: .6}}})
+	rows := synthetic(96 * 14)
+	for i := range rows {
+		delete(rows[i].V, "f:b")
+	}
+	m.update(rows, Outlook{})
+	if len(m.parts) != 1 {
+		t.Fatalf("%d parts", len(m.parts))
+	}
+	p := m.part("r:b")
+	if share, _, n := p.l[0].share(false); n < minEvals || share > .3 || p.status(0) != "trusted" {
+		t.Fatalf("share %.2f over %d, %s", share, n, p.status(0))
+	}
+	if r := p.resp; r == nil || r.Full <= r.Off+.5 {
+		t.Fatalf("response %+v", r)
+	}
+}
+
+// A house on district heating: supply water from one driver, rooms from
+// others, outdoors from the forecast, and no heat pump.
+func TestReadsAHouseWithoutAPump(t *testing.T) {
+	s := &Service{Dir: t.TempDir(), Tele: fakeTele{"dh/supply_c": 41, "z/a_c": 20.5, "t/temp_c": 21, "plug/power_w": 800, "Z/meter_w": 1500, "S/pv_w": 0},
+		Outdoor: func(time.Time) (float64, bool) { return -3, true },
+		spec: Spec{Signals: map[string]string{"flow": "dh/supply_c"}, Loops: []Loop{{Zone: 1, Name: "Hall", Sensor: "z/a_c"}},
+			Rooms: []Room{{ID: "study", Name: "Study", Sensor: "t/temp_c", Power: "plug/power_w"}}, Meter: "Z/meter_w", PV: "S/pv_w"}}
+	if err := s.spec.validate(); err != nil {
+		t.Fatal(err)
+	}
+	s.model = newModel(s.spec)
+	start := time.Now().Truncate(15 * time.Minute).Add(-30 * time.Minute)
+	for m := 0; m <= 30; m++ {
+		s.tick(context.Background(), start.Add(time.Duration(m)*time.Minute))
+	}
+	if len(s.rows) == 0 {
+		t.Fatal("no rows")
+	}
+	v := s.rows[len(s.rows)-1].V
+	for name, want := range map[string]float64{"flow": 41, "l1": 20.5, "r:study": 21, "p:study": .8, "out": -3, "wx3": -3, "house": .7} {
+		if got, ok := v[name]; !ok || math.Abs(got-want) > 1e-9 {
+			t.Errorf("%s = %v %v, want %v", name, got, ok, want)
+		}
+	}
+	for _, name := range []string{"hw", "el", "vh", "o1", "f:study"} {
+		if got, ok := v[name]; ok {
+			t.Errorf("%s = %v in a house without it", name, got)
+		}
+	}
+}
+
+func TestSpecIsRefusedWhenUnclear(t *testing.T) {
+	room := Room{ID: "a", Sensor: "t/x", Power: "p/x"}
+	for name, s := range map[string]Spec{
+		"unknown signal":     {Signals: map[string]string{"wind": "a/b"}},
+		"not a key":          {Signals: map[string]string{"flow": "supply"}},
+		"loop without place": {Loops: []Loop{{Zone: 1}}},
+		"loop twice":         {Gateway: "G", Loops: []Loop{{Zone: 1}, {Zone: 1}}},
+		"room twice":         {Rooms: []Room{room, room}},
+		"room and floor":     {Floors: []Floor{{Driver: "a"}}, Rooms: []Room{room}},
+		"reserved":           {Rooms: []Room{{ID: "fire", Sensor: "t/x", Power: "p/x"}}},
+		"no power":           {Rooms: []Room{{ID: "a", Sensor: "t/x"}}},
+	} {
+		if s.validate() == nil {
+			t.Errorf("%s was accepted", name)
+		}
+	}
+	if err := (Spec{Pump: "P", Gateway: "G", Loops: []Loop{{Zone: 1}}, Floors: []Floor{{Driver: "b"}}}).validate(); err != nil {
+		t.Errorf("a pump house was refused: %v", err)
+	}
+}

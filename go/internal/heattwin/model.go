@@ -5,35 +5,6 @@ import (
 	"math"
 )
 
-// Spec names where the house's signals are, each "<driver>/<metric>".
-type Spec struct {
-	Pump    string  `json:"pump"` // driver
-	Gateway string  `json:"gateway"`
-	Loops   []Loop  `json:"loops"`
-	Floors  []Floor `json:"floors"`
-	Meter   string  `json:"meter"`
-	PV      string  `json:"pv"`
-	Battery string  `json:"battery"`
-	EV      string  `json:"ev"`
-	Door    string  `json:"door"`
-}
-
-// Loop is a room on the pump's water-heated floors.
-type Loop struct {
-	Zone int    `json:"zone"`
-	Name string `json:"name"`
-}
-
-// Floor is a room with an electric floor. Its driver reports the room, the
-// floor and the power.
-type Floor struct {
-	Driver string  `json:"driver"`
-	Name   string  `json:"name"`
-	KW     float64 `json:"kw,omitempty"`     // the floor at full power
-	Shower bool    `json:"shower,omitempty"` // a shower warms it
-	Door   bool    `json:"door,omitempty"`   // the outer door cools it
-}
-
 // carried is the heat the water takes to the house, kW, reckoned from its
 // temperature alone. The constants are one house's. The factors are
 // standardised and every zone learns its own weights, so the scale does not
@@ -122,20 +93,27 @@ func newModel(spec Spec) *Model {
 		}
 		m.parts = append(m.parts, p)
 	}
-	if spec.Pump != "" {
-		add("flow8", "Supply water", spec.Pump+"/hp_flow_temp_c", kindFlow, 32)
-		add("flow12", "Supply water", spec.Pump+"/hp_flow_temp_c", kindFlow, 48)
-		add("hw3", "Hot water", spec.Pump+"/hp_hw_top_temp_c", kindHot, 12)
-		add("power3", "Power", spec.Pump+"/hp_power_w", kindPower, 12)
-		add("power8", "Power", spec.Pump+"/hp_power_w", kindPower, 32)
-		add("power12", "Power", spec.Pump+"/hp_power_w", kindPower, 48)
+	if key := spec.signal("flow"); key != "" {
+		add("flow8", "Supply water", key, kindFlow, 32)
+		add("flow12", "Supply water", key, kindFlow, 48)
+	}
+	if key := spec.signal("hw"); key != "" {
+		add("hw3", "Hot water", key, kindHot, 12)
+	}
+	if key := spec.signal("el"); key != "" {
+		add("power3", "Power", key, kindPower, 12)
+		add("power8", "Power", key, kindPower, 32)
+		add("power12", "Power", key, kindPower, 48)
 	}
 	for _, z := range spec.Loops {
-		add(fmt.Sprintf("l%d", z.Zone), z.Name, fmt.Sprintf("%s/zone_%d_temp_c", spec.Gateway, z.Zone), kindLoop, 48)
+		sensor, _ := spec.loopKeys(z)
+		add(fmt.Sprintf("l%d", z.Zone), z.Name, sensor, kindLoop, 48)
 	}
-	for _, f := range spec.Floors {
-		add("r:"+f.Driver, f.Name+", air", f.Driver+"/room_temp_c", kindAir, 12)
-		add("f:"+f.Driver, f.Name+", floor", f.Driver+"/floor_temp_c", kindFloor, 12)
+	for _, f := range spec.heated() {
+		add("r:"+f.id, f.name+", air", f.room, kindAir, 12)
+		if f.floor != "" {
+			add("f:"+f.id, f.name+", floor", f.floor, kindFloor, 12)
+		}
 	}
 	return m
 }
@@ -187,9 +165,10 @@ func (m *Model) update(rows []Row, look Outlook) {
 		heat[i] = carried(v)
 	}
 	var rooms, powers, loops, open [][]float64
-	for _, f := range m.spec.Floors {
-		rooms = append(rooms, d.get("r:"+f.Driver))
-		powers = append(powers, d.get("p:"+f.Driver))
+	own := m.spec.heated()
+	for _, f := range own {
+		rooms = append(rooms, d.get("r:"+f.id))
+		powers = append(powers, d.get("p:"+f.id))
 	}
 	for _, z := range m.spec.Loops {
 		loops = append(loops, d.get(fmt.Sprintf("l%d", z.Zone)))
@@ -220,8 +199,8 @@ func (m *Model) update(rows []Row, look Outlook) {
 		return [2]float64{min(1, 12/float64(h/2)), max(0, float64(12-h/2)) / float64(h/2)}
 	}
 
-	// The pump first: the water it is guessed to send is the rooms' heat.
-	if m.spec.Pump != "" {
+	// The heat source first: the water it is guessed to send is the rooms' heat.
+	{
 		vh, el := d.get("vh"), d.get("el")
 		pw := memory(el, 3)
 		for _, p := range m.parts {
@@ -352,22 +331,30 @@ func (m *Model) update(rows []Row, look Outlook) {
 		}
 	}
 
-	hall := make([]float64, n)
+	// The house around these rooms: the first loop, or without one their mean.
+	hall := c.bath
 	if len(loops) > 0 {
 		hall = loops[0]
 	}
-	for j, f := range m.spec.Floors {
-		air, floor, power := rooms[j], d.get("f:"+f.Driver), powers[j]
-		ra, rf, rp := d.rawOf("r:"+f.Driver), d.rawOf("f:"+f.Driver), d.rawOf("p:"+f.Driver)
+	for j, f := range own {
+		air, power := rooms[j], powers[j]
+		ra, rp := d.rawOf("r:"+f.id), d.rawOf("p:"+f.id)
+		floor, rf := air, ra // a room without a floor sensor is its own pair
+		if f.floor != "" {
+			floor, rf = d.get("f:"+f.id), d.rawOf("f:"+f.id)
+		}
 		var idx []int
 		for i := 201; i+12 < n; i++ {
 			if (d.k0+int64(i))%2 != 0 || anyNaN(ra, i-5, i+12) || anyNaN(rf, i-5, i+12) || anyNaN(rp, i-5, i+12) ||
-				d.flagged(f.Driver, i-4, i+12) || d.flagged("fire", i-4, i+12) {
+				d.flagged(f.id, i-4, i+12) || d.flagged("fire", i-4, i+12) {
 				continue
 			}
 			idx = append(idx, i)
 		}
-		for _, p := range []*part{m.part("r:" + f.Driver), m.part("f:" + f.Driver)} {
+		for _, p := range []*part{m.part("r:" + f.id), m.part("f:" + f.id)} {
+			if p == nil {
+				continue
+			}
 			t, pair := air, floor
 			if p.kind == kindFloor {
 				t, pair = floor, air
@@ -388,8 +375,8 @@ func (m *Model) update(rows []Row, look Outlook) {
 				guess(p, v, 0, steer{heat: [3]float64{q, q, q}})
 				guess(p, v, 1, steer{})
 			}
-			if p.kind == kindAir && f.KW > 0 {
-				p.resp = c.response(p, n, f.KW, look, len(rooms))
+			if p.kind == kindAir && f.kw > 0 {
+				p.resp = c.response(p, n, f.kw, look, len(rooms))
 			}
 		}
 	}
