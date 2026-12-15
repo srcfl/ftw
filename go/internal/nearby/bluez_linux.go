@@ -29,6 +29,8 @@ import (
 
 	"github.com/godbus/dbus/v5"
 	"github.com/godbus/dbus/v5/prop"
+	"io/fs"
+	"os"
 )
 
 const (
@@ -85,9 +87,9 @@ const (
 
 // SystemRadio is this computer's Bluetooth: BlueZ on the system bus.
 // ownsBluetooth says the computer's Bluetooth is the box's alone
-// (BlueZ.OwnsBluetooth).
-func SystemRadio(log *slog.Logger, ownsBluetooth bool) Radio {
-	return BlueZ{Log: log, OwnsBluetooth: ownsBluetooth}
+// (BlueZ.OwnsBluetooth), and cleared is BlueZ.Cleared.
+func SystemRadio(log *slog.Logger, ownsBluetooth bool, cleared string) Radio {
+	return BlueZ{Log: log, OwnsBluetooth: ownsBluetooth, Cleared: cleared}
 }
 
 // BlueZ is the setup service's radio on Linux.
@@ -95,14 +97,23 @@ type BlueZ struct {
 	Log *slog.Logger
 	// OwnsBluetooth says nothing else on this computer pairs over
 	// Bluetooth, as on a box whose operating system only runs the box. A
-	// new box then forgets every bond BlueZ holds as it goes on the air. A
-	// phone that paired with the box in its earlier life pairs anew, and
-	// BlueZ refuses that while it keeps the old bond, unless its
-	// JustWorksRepairing says otherwise; an operating system whose files
-	// cannot be changed, such as balenaOS, leaves that at never. On a
-	// computer its owner also uses, a keyboard's bond is not the box's to
-	// forget: there the installer sets JustWorksRepairing.
+	// new box then forgets every bond BlueZ holds, once, when it first
+	// goes on the air (Cleared). A phone that paired with the box in its
+	// earlier life pairs anew, and BlueZ refuses that while it keeps the
+	// old bond, unless its JustWorksRepairing says otherwise; an operating
+	// system whose files cannot be changed, such as balenaOS, leaves that
+	// at never. On a computer its owner also uses, a keyboard's bond is
+	// not the box's to forget: there the installer sets JustWorksRepairing.
 	OwnsBluetooth bool
+	// Cleared is a file in the box's own data that is there once the box
+	// has forgotten the computer's earlier bonds. The box is new until it
+	// has an owner, and a phone bonds with it before that: a box that
+	// starts again in the middle of its first setup, as when its operating
+	// system restarts it, must keep that phone's bond, or the phone is
+	// told the box removed its pairing and cannot go on. A factory reset
+	// wipes the data and the mark with it, so the box forgets again in its
+	// next life. Empty, the box forgets nothing.
+	Cleared string
 	// connect opens the bus BlueZ is on: the system bus, or a test's own.
 	connect func() (*dbus.Conn, error)
 }
@@ -122,12 +133,12 @@ func (b BlueZ) Serve(ctx context.Context, desk *Desk) error {
 	if log == nil {
 		log = slog.Default()
 	}
-	return serveBlueZ(ctx, conn, desk, log, b.OwnsBluetooth)
+	return serveBlueZ(ctx, conn, desk, log, b.OwnsBluetooth, b.Cleared)
 }
 
 // serveBlueZ runs the service on conn until ctx ends (nil), BlueZ goes away
 // or takes the advertisement off the air.
-func serveBlueZ(ctx context.Context, conn *dbus.Conn, desk *Desk, log *slog.Logger, ownsBluetooth bool) error {
+func serveBlueZ(ctx context.Context, conn *dbus.Conn, desk *Desk, log *slog.Logger, ownsBluetooth bool, cleared string) error {
 	adapter, powered, err := findAdapter(ctx, conn)
 	if err != nil {
 		return err
@@ -159,9 +170,16 @@ func serveBlueZ(ctx context.Context, conn *dbus.Conn, desk *Desk, log *slog.Logg
 		log.Warn("nearby: the adapter would not take pairing; a phone cannot give this box a network", "err", plain(err))
 	}
 	defer func() { _ = pairable(context.Background(), conn, adapter, false) }()
-	if ownsBluetooth && desk.box.New() {
-		if gone := forgetBonds(ctx, conn, adapter); gone > 0 {
-			log.Info("nearby: a new box forgot the phones this computer was paired with", "bonds", gone)
+	if ownsBluetooth && cleared != "" && desk.box.New() {
+		if _, err := os.Stat(cleared); errors.Is(err, fs.ErrNotExist) {
+			if gone := forgetBonds(ctx, conn, adapter); gone > 0 {
+				log.Info("nearby: a new box forgot the phones this computer was paired with", "bonds", gone)
+			}
+			// Without the mark the box would forget again at its next
+			// start, and with that the phone that is setting it up.
+			if err := os.WriteFile(cleared, []byte("This box forgot the computer's earlier Bluetooth bonds when it first started as new.\n"), 0o600); err != nil {
+				log.Warn("nearby: could not note that the old Bluetooth bonds are forgotten; a restart during first setup will forget the phone", "err", err)
+			}
 		}
 	}
 	if err := justWorks(ctx, conn, log); err != nil {

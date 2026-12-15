@@ -8,7 +8,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -667,20 +669,26 @@ func TestAServiceThatDoesNotSleepStaysOnTheAir(t *testing.T) {
 }
 
 // Where the computer's Bluetooth is the box's alone, a new box forgets the
-// phones the computer was paired with, so one of them can pair anew. A box
-// with an owner keeps them, and so does a computer its owner also uses.
-func TestANewBoxThatOwnsBluetoothForgetsOldBonds(t *testing.T) {
+// phones the computer was paired with, so one of them can pair anew: once.
+// A box that starts again while it is still new, as in the middle of its
+// first setup, keeps the bonds it has, the phone's that is setting it up
+// among them. A box with an owner keeps them, and so does a computer its
+// owner also uses.
+func TestANewBoxThatOwnsBluetoothForgetsOldBondsOnce(t *testing.T) {
 	const phone = dbus.ObjectPath("/org/bluez/hci0/dev_11_22_33_44_55_66")
 	const other = dbus.ObjectPath("/org/bluez/hci0/dev_11_22_33_44_55_77")
 	for _, tc := range []struct {
-		name  string
-		owns  bool
-		owned bool
-		want  int
+		name    string
+		owns    bool
+		owned   bool
+		cleared bool
+		want    int
+		marks   bool
 	}{
-		{"a new box that owns Bluetooth", true, false, 2},
-		{"a box with an owner", true, true, 0},
-		{"a computer its owner also uses", false, false, 0},
+		{"a new box that owns Bluetooth, at its first start", true, false, false, 2, true},
+		{"a new box that starts again in the middle of its setup", true, false, true, 0, true},
+		{"a box with an owner", true, true, false, 0, false},
+		{"a computer its owner also uses", false, false, false, 0, false},
 	} {
 		addr := privateBus(t)
 		f := newFakeBlueZ(t, addr)
@@ -689,8 +697,14 @@ func TestANewBoxThatOwnsBluetoothForgetsOldBonds(t *testing.T) {
 		f.mu.Unlock()
 		box := newFakeBox(t, "FTW-A1B2C3")
 		box.owned.Store(tc.owned)
+		mark := filepath.Join(t.TempDir(), "bluetooth-cleared")
+		if tc.cleared {
+			if err := os.WriteFile(mark, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
 		ctx, cancel := context.WithCancel(context.Background())
-		radio := BlueZ{Log: quiet(), OwnsBluetooth: tc.owns, connect: func() (*dbus.Conn, error) { return dbus.Connect(addr) }}
+		radio := BlueZ{Log: quiet(), OwnsBluetooth: tc.owns, Cleared: mark, connect: func() (*dbus.Conn, error) { return dbus.Connect(addr) }}
 		result := make(chan error, 1)
 		go func() { result <- radio.Serve(ctx, NewDesk(box, quiet())) }()
 		f.next(t, f.registered, "app")
@@ -699,8 +713,9 @@ func TestANewBoxThatOwnsBluetoothForgetsOldBonds(t *testing.T) {
 		removed := len(f.removed)
 		left := len(f.bonds)
 		f.mu.Unlock()
-		if removed != tc.want || left != 2-tc.want {
-			t.Errorf("%s: forgot %d and kept %d, want %d forgotten", tc.name, removed, left, tc.want)
+		_, err := os.Stat(mark)
+		if removed != tc.want || left != 2-tc.want || (err == nil) != tc.marks {
+			t.Errorf("%s: forgot %d and kept %d (mark there: %v), want %d forgotten (mark there: %v)", tc.name, removed, left, err == nil, tc.want, tc.marks)
 		}
 		cancel()
 		<-result
