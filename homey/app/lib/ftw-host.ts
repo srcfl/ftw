@@ -246,7 +246,6 @@ export class FtwCore {
     g.path ??= nodePath;
     // wasm_exec.js is Go's glue from the toolchain that built the wasm; it
     // defines globalThis.Go.
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
     require(nodePath.join(opts.assetsDir, 'wasm_exec.js'));
     const GoCtor = g.Go as new () => GoInstance;
 

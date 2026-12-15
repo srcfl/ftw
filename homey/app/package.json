@@ -9,12 +9,15 @@
     "core": "bash ../scripts/build-core.sh",
     "build": "tsc",
     "lint": "tsc --noEmit",
-    "run-node": "node .homeybuild/scripts/run-node.js"
+    "run-node": "node .homeybuild/scripts/run-node.js",
+    "fake-homey": "node .homeybuild/scripts/fake-homey.js test/sungrow-sim.yaml",
+    "validate": "node scripts/validate.js"
   },
   "devDependencies": {
     "@tsconfig/node22": "22.0.8",
     "@types/homey": "npm:homey-apps-sdk-v3-types@1.8.4",
     "@types/node": "22.20.8",
+    "homey-lib": "2.55.1",
     "typescript": "5.9.3"
   }
 }

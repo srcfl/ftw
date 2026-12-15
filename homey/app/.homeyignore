@@ -1,0 +1,3 @@
+# Kept out of the Homey package: the plain-Node runner and its test config.
+scripts/
+test/

@@ -268,7 +268,67 @@ answers them (unverified); `time.Local` in js/wasm is a fixed offset from
 
 ## 4. Homey app
 
-_(next step)_
+`homey/app` is a Homey Apps SDK v3 app in TypeScript (`platforms: local`
+only: Homey Cloud runs several apps in one process and has no LAN access, and
+`wasm_exec.js` sets globals). Layout:
+
+| Path | What |
+|---|---|
+| `app.json` | manifest: one driver `site`, custom capabilities `ftw_mode` (picker), `ftw_soc`, `ftw_dispatch` |
+| `app.ts` | runs one core for the app; config and mode are app settings; status every 5 s to the device |
+| `drivers/site/` | the "FTW site" device; pairing lists exactly one |
+| `settings/index.html` | paste the FTW YAML config; saving restarts the core |
+| `lib/ftw-host.ts` | the Node host (section 3) |
+| `assets/ftw/` | `ftw-core.wasm`, `wasm_exec.js`, `drivers/*.lua` (built by `npm run core`, not committed) |
+| `scripts/` | `run-node.ts`, `fake-homey.ts`, `validate.js`; kept out of the package by `.homeyignore` |
+
+Lua drivers live in `assets/ftw/drivers`, because Homey's `drivers/` holds
+Homey device drivers. Config paths such as `lua: drivers/sungrow.lua` resolve
+against `assets/ftw`.
+
+**Device.** Grid, solar and battery power are `measure_power.grid`, `.pv`,
+`.battery` in FTW's site convention (+ into the site), with the sign in each
+title; `ftw_soc` is the capacity-weighted SoC in %; `ftw_mode` sets the mode
+(stored as the app setting `mode`; a refused mode is not stored and Homey
+reverts the picker); `ftw_dispatch` says whether FTW steers the battery and,
+if not, why. A closed gate or an unhealthy driver also sets the device
+warning. A reading that is not live is `null`, and the device is unavailable
+with the reason while the core is not running. `measure_battery` is left out
+on purpose: Homey means a device's own battery by it. The device is
+`excludedByDefault` from Homey Energy, which expects Homey's own device
+classes and signs (next steps).
+
+**Lifecycle.** Start, stop and restart are serialised. A refused config
+leaves FTW stopped with the reason on the device until a new config is saved.
+A core that dies (Go panic or exit) is restarted after 5 s, then 10, 20, …
+up to 5 minutes; five failures in 10 minutes leave it stopped (the ESP32
+lesson: a crash loop must not keep re-initialising hardware). `onUninit`
+stops the core, which runs every driver's default mode. After a crash no
+default mode runs (the Go side is gone): devices rely on their own
+communication-loss behaviour until a new core starts.
+
+**Checks.**
+
+- `npx tsc` passes (TypeScript 5.9.3, `@tsconfig/node22`, SDK types
+  `homey-apps-sdk-v3-types` 1.8.4). The `dom` lib supplies the `WebAssembly`
+  types, which `@types/node` 22 lacks.
+- `npm run validate` (homey-lib 2.55.1, the validator inside the `homey`
+  CLI): valid at `debug`; `publish` wants driver images (not made). The CLI
+  itself was not run: `homey` 4.6.4 needs Node ≥ 24 (and Docker for
+  `app run`); this machine has Node 22.23.2 and no global installs were
+  allowed. Nothing has run on a real Homey yet.
+- `npm run fake-homey` runs `app.js` and the device under a stand-in for the
+  SDK (settings, timers, capabilities, availability, warnings) against
+  `sim-sungrow`. Result, 2026-12-15: no config → unavailable with the reason;
+  core cannot load → counted as a failure, retried after 5 s, then running;
+  self-consumption brings grid from about −2.4 kW to about −0.5 kW within the
+  first poll (target 0, the simulator is noisy);
+  mode `idle` → "devices run on their own", stored; `planner_self` refused,
+  not stored; invalid YAML → stopped, unavailable, readings null; config
+  restored → steering again; app stop → unavailable "FTW is stopped".
+
+Not done: flow cards, Homey Energy devices, discovery-based pairing,
+translations, images, and a run on a real Homey Pro.
 
 ## 5. Measurements and Homey limits
 

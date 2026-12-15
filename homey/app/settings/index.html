@@ -1,0 +1,34 @@
+<!doctype html>
+<html>
+<head>
+  <script type="text/javascript" src="/homey.js" data-origin="settings"></script>
+</head>
+<body>
+  <h1 class="homey-title">FTW config</h1>
+  <p class="homey-subtitle">The same YAML config as on an FTW box. Driver paths such as
+    <code>drivers/sungrow.lua</code> name the drivers bundled with this app.
+    Saving restarts FTW; it hands every device back to its own control first.</p>
+  <fieldset class="homey-form-fieldset">
+    <textarea id="config" class="homey-form-textarea" rows="24" spellcheck="false"
+      style="font-family: monospace; width: 100%"></textarea>
+  </fieldset>
+  <button id="save" class="homey-button-primary-full">Save and restart FTW</button>
+  <p id="result"></p>
+  <script type="text/javascript">
+    function onHomeyReady(Homey) {
+      var config = document.getElementById('config');
+      var result = document.getElementById('result');
+      Homey.get('config', function (err, value) {
+        if (err) return Homey.alert(err);
+        config.value = value || '';
+        Homey.ready();
+      });
+      document.getElementById('save').addEventListener('click', function () {
+        Homey.set('config', config.value, function (err) {
+          result.textContent = err ? String(err) : 'Saved. FTW is restarting; the FTW site device shows the result.';
+        });
+      });
+    }
+  </script>
+</body>
+</html>

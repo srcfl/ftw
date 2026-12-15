@@ -1,0 +1,75 @@
+{
+  "id": "energy.ftw.homey",
+  "version": "0.0.1",
+  "compatibility": ">=12.9.0",
+  "sdk": 3,
+  "platforms": ["local"],
+  "name": { "en": "FTW" },
+  "description": { "en": "Runs FTW's control core on Homey: reads your inverter, battery and meter, and steers the battery." },
+  "category": ["energy"],
+  "permissions": [],
+  "author": { "name": "Sourceful Energy" },
+  "capabilities": {
+    "ftw_mode": {
+      "type": "enum",
+      "title": { "en": "FTW mode" },
+      "getable": true,
+      "setable": true,
+      "uiComponent": "picker",
+      "values": [
+        { "id": "idle", "title": { "en": "Idle" } },
+        { "id": "self_consumption", "title": { "en": "Self-consumption" } },
+        { "id": "peak_shaving", "title": { "en": "Peak shaving" } },
+        { "id": "charge", "title": { "en": "Charge" } }
+      ]
+    },
+    "ftw_dispatch": {
+      "type": "string",
+      "title": { "en": "Battery control" },
+      "getable": true,
+      "setable": false,
+      "uiComponent": "sensor",
+      "icon": "/assets/icon.svg"
+    },
+    "ftw_soc": {
+      "type": "number",
+      "title": { "en": "Battery charge" },
+      "getable": true,
+      "setable": false,
+      "units": { "en": "%" },
+      "min": 0,
+      "max": 100,
+      "decimals": 1,
+      "uiComponent": "sensor",
+      "icon": "/assets/icon.svg",
+      "insights": true
+    }
+  },
+  "drivers": [
+    {
+      "id": "site",
+      "name": { "en": "FTW site" },
+      "class": "other",
+      "platforms": ["local"],
+      "connectivity": ["lan"],
+      "capabilities": [
+        "measure_power.grid",
+        "measure_power.pv",
+        "measure_power.battery",
+        "ftw_soc",
+        "ftw_mode",
+        "ftw_dispatch"
+      ],
+      "capabilitiesOptions": {
+        "measure_power.grid": { "title": { "en": "Grid (+ import, − export)" } },
+        "measure_power.pv": { "title": { "en": "Solar (− produces)" } },
+        "measure_power.battery": { "title": { "en": "Battery (+ charges, − discharges)" } }
+      },
+      "energy": { "excludedByDefault": true },
+      "pair": [
+        { "id": "list_devices", "template": "list_devices", "navigation": { "next": "add_devices" } },
+        { "id": "add_devices", "template": "add_devices" }
+      ]
+    }
+  ]
+}
