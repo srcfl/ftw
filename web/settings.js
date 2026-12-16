@@ -32,8 +32,17 @@
 
   if (!modal || !openBtn) return;
 
+  // A tab may write the config itself, as Chargers does. Every accepted write
+  // moves the revision the next Save must name in If-Match. A write built on
+  // another revision holds changes currentConfig lacks, so Save must get a 409.
   function apiFetch(path, opts) {
-    return fetch(path, opts);
+    return fetch(path, opts).then(function (r) {
+      if (path === "/api/config" && opts && opts.method === "POST" && r.ok && r.headers && r.headers.get &&
+          ((opts.headers && opts.headers["If-Match"]) || null) === configETag) {
+        configETag = r.headers.get("ETag");
+      }
+      return r;
+    });
   }
 
   // Expose the registry namespace immediately so tab files that load
@@ -57,6 +66,7 @@
     var opener = document.activeElement;
     apiFetch("/api/config")
       .then(function (r) {
+        if (!r.ok) return r.json().then(function (j) { throw new Error(j.error || ("HTTP " + r.status)); });
         configETag = r.headers && r.headers.get ? r.headers.get("ETag") : null;
         return r.json();
       })
@@ -69,7 +79,8 @@
         closeBtn.focus();
       })
       .catch(function (e) {
-        setStatus("Failed to load config: " + e, "error");
+        // The status line sits inside the closed dialog.
+        alert("Could not open Settings: " + e.message);
       });
   });
 
@@ -165,7 +176,6 @@
     }); })
       .then(function (r) {
         if (!r.ok) return r.json().then(function (j) { throw new Error(j.error || ("HTTP " + r.status)); });
-        configETag = r.headers && r.headers.get ? r.headers.get("ETag") : configETag;
         return r.json();
       })
       .then(function (res) {

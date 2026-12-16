@@ -456,6 +456,18 @@ describe("late driver profile fields", () => {
   });
 });
 
+describe("opening Settings", () => {
+  it("stays closed when the box answers the config request with an error", async () => {
+    // The error body is not a config. Opening on it shows empty tabs, and a
+    // Save would send that body back as the whole config.
+    const rig = loadShell({ error: "internal error" }, false);
+    rig.elements["settings-btn"].handlers.click();
+    await settled();
+    assert.equal(rig.elements["settings-modal"].classList.contains("hidden"), true);
+    assert.deepEqual(rig.alerts, ["Could not open Settings: internal error"]);
+  });
+});
+
 describe("the settings shell after a save", () => {
   it("keeps charger warnings visible after a successful save", async () => {
     const rig = loadShell({warnings: ["Missing charger connection: select a configured charger."]});
@@ -530,6 +542,36 @@ describe("charger setup navigation and saves", () => {
     assert.equal(requests.filter(r => r.opts?.method === 'POST').length, 1);
     context.navigateTab('control');
     assert.equal(elements['settings-save'].hidden, false);
+  });
+
+  it("sends the revision of the Chargers tab's own write with the next Save", async () => {
+    // The Chargers tab writes the config itself, and each accepted write moves
+    // the revision. A Save that still names the opening revision gets 409.
+    const rig = loadShell({ loadpoints: [] });
+    let context;
+    rig.tabs.control = { render: ctx => { context = ctx; return ''; } };
+    rig.elements['settings-btn'].handlers.click();
+    await settled();
+    rig.responses['/api/config'] = () => Promise.resolve({ ok: true, status: 200,
+      headers: { get: () => '"config-8"' }, json: () => Promise.resolve({ loadpoints: [] }) });
+    await context.apiFetch('/api/config', { method: 'POST', headers: { 'If-Match': '"config-7"' }, body: '{}' });
+    await context.saveConfig();
+    assert.equal(rig.requests.at(-1).opts.headers['If-Match'], '"config-8"');
+  });
+
+  it("keeps its own revision when a charger write built on someone else's change", async () => {
+    // The charger write started from config-8, which this dialog never read.
+    // Naming the result, config-9, would let Save undo the other change.
+    const rig = loadShell({ loadpoints: [] });
+    let context;
+    rig.tabs.control = { render: ctx => { context = ctx; return ''; } };
+    rig.elements['settings-btn'].handlers.click();
+    await settled();
+    rig.responses['/api/config'] = () => Promise.resolve({ ok: true, status: 200,
+      headers: { get: () => '"config-9"' }, json: () => Promise.resolve({ loadpoints: [] }) });
+    await context.apiFetch('/api/config', { method: 'POST', headers: { 'If-Match': '"config-8"' }, body: '{}' });
+    await context.saveConfig();
+    assert.equal(rig.requests.at(-1).opts.headers['If-Match'], '"config-7"');
   });
 });
 
