@@ -2440,10 +2440,10 @@ func main() {
 			return mpc.PeakPlannedSurplusForEV(plan.Actions, time.Now(), window)
 		})
 
-		lpController.SetSiteSurplusForEV(func() (float64, bool) {
+		evSiteFlows := func() (gridW, batW, evW float64, ok bool) {
 			meterDriver, watchdog := siteMeterWatchdog(cfgMu, cfg)
 			if meterDriver == "" {
-				return 0, false
+				return 0, 0, 0, false
 			}
 			// Refuse to publish a surplus when the meter is stale —
 			// last-known SmoothedW lingers indefinitely after a
@@ -2452,36 +2452,38 @@ func main() {
 			// timeout matches what the control loop uses elsewhere
 			// for site-meter staleness.
 			if tel.IsStale(meterDriver, telemetry.DerMeter, watchdog) {
-				return 0, false
+				return 0, 0, 0, false
 			}
 			meter := tel.Get(meterDriver, telemetry.DerMeter)
 			if meter == nil {
-				return 0, false
+				return 0, 0, 0, false
 			}
-			gridW := meter.SmoothedW
+			gridW = meter.SmoothedW
 			// Sum battery only over drivers that are currently online.
 			// A crashed battery driver leaves SmoothedW at last-known
 			// (e.g. +5 kW from a sunny moment) which would inflate
 			// surplus indefinitely.
-			var batW float64
 			for _, r := range tel.ReadingsByType(telemetry.DerBattery) {
 				if h := tel.DriverHealth(r.Driver); h == nil || h.Status == telemetry.StatusOffline {
 					continue
 				}
 				batW += r.SmoothedW
 			}
-			evW := tel.SumOnlineEVW()
-			// Surplus-only EV may take leftover PV after house load.
-			// When the battery is soaking PV, that charge is not offered
-			// this tick (EV dispatch runs first). When the battery is
-			// already importing, leftover PV is the car's — surplus-only
-			// is an EV policy, not a site import ban. See
-			// loadpoint.SurplusAvailableForEVW.
-			surplusOnlyActive := false
-			if lpController != nil && lpController.AnyLoadpointSurplusActive() {
-				surplusOnlyActive = true
-			}
-			return loadpoint.SurplusAvailableForEVW(gridW, batW, evW, surplusOnlyActive), true
+			return gridW, batW, tel.SumOnlineEVW(), true
+		}
+		// Surplus-only EV may take leftover PV after house load.
+		// When the battery is soaking PV, that charge is not offered
+		// this tick (EV dispatch runs first). When the battery is
+		// already importing, leftover PV is the car's — surplus-only
+		// is an EV policy, not a site import ban. See
+		// loadpoint.SurplusAvailableForEVW.
+		lpController.SetSiteSurplusForEV(func() (float64, bool) {
+			gridW, batW, evW, ok := evSiteFlows()
+			return loadpoint.SurplusAvailableForEVW(gridW, batW, evW, lpController.AnyLoadpointSurplusActive()), ok
+		})
+		lpController.SetBatterySoakForEV(func() float64 {
+			gridW, batW, evW, _ := evSiteFlows()
+			return loadpoint.BatterySoakForEVW(gridW, batW, evW, lpController.AnyLoadpointSurplusActive())
 		})
 
 		// Bat-SoC surplus-unlock: feed the controller a live home-battery

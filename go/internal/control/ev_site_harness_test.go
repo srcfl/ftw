@@ -257,6 +257,9 @@ func newSiteClock(t *testing.T, cfg evSiteConfig) *siteClock {
 	lp.SetSiteSurplusForEV(func() (float64, bool) {
 		return loadpoint.SurplusAvailableForEVW(s.gridW, s.batW, s.evW, lp.AnyLoadpointSurplusActive()), true
 	})
+	lp.SetBatterySoakForEV(func() float64 {
+		return loadpoint.BatterySoakForEVW(s.gridW, s.batW, s.evW, lp.AnyLoadpointSurplusActive())
+	})
 	lp.SetNearTermPeakSurplusW(func(window time.Duration) (float64, bool) {
 		plan := s.planner.Latest()
 		if plan == nil {

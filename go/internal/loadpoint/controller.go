@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"math"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -78,6 +79,8 @@ type Controller struct {
 	// siteSurplusForEVW is live PV left after house load and battery soak.
 	// A false reading pauses surplus_only rather than guessing an import.
 	siteSurplusForEVW func() (float64, bool)
+	// batterySoakForEVW is the battery soak siteSurplusForEVW leaves out.
+	batterySoakForEVW func() float64
 
 	// site is the grid fuse passed through on every ev_set_current.
 	// Zero MaxAmps leaves the driver's own defaults.
@@ -214,7 +217,8 @@ const vehicleWakeTimeout = 30 * time.Second
 // surplusWindowSize is the pause/resume average, about 20 s at a 5 s tick.
 const surplusWindowSize = 4
 
-// surplusResumeMarginW keeps resume from oscillating on the minimum step.
+// surplusResumeMarginW keeps the order from swinging when the surplus hovers
+// at a step: a resume and a raise to a higher step both need this much more.
 const surplusResumeMarginW = 200.0
 
 // surplusMinPauseHold stays above Easee's ~30 s contactor minimum.
@@ -608,6 +612,15 @@ func (c *Controller) SetSiteSurplusForEV(f func() (float64, bool)) {
 		return
 	}
 	c.siteSurplusForEVW = f
+}
+
+// SetBatterySoakForEV wires the solar power the home battery takes now, which
+// the surplus reader holds back from the car. Nil counts as none.
+func (c *Controller) SetBatterySoakForEV(f func() float64) {
+	if c == nil {
+		return
+	}
+	c.batterySoakForEVW = f
 }
 
 // SetVehicleStatus wires the matched-vehicle reader used by the auto-
@@ -2203,7 +2216,7 @@ func (c *Controller) computeSurplusCmd(now time.Time, lpCfg Config, wantW float6
 	if instant < 0 {
 		instant = 0
 	}
-	avg := c.recordSurplus(lpCfg.ID, instant)
+	avg, low, peak := c.recordSurplus(lpCfg.ID, instant)
 
 	if steps == nil {
 		steps = c.pickSurplusSteps(now, lpCfg) // A hold ended after chooseTick.
@@ -2240,13 +2253,18 @@ func (c *Controller) computeSurplusCmd(now time.Time, lpCfg Config, wantW float6
 	}
 	// Setpoint magnitude: down-steps track INSTANT surplus (keeps the
 	// no-import promise tight — on a dropping cloud front the EV must shed
-	// load immediately or it leaks straight into grid import). Up-steps are
-	// gated on the rolling AVERAGE.
+	// load immediately or it leaks straight into grid import), but for a
+	// gap under half a step, which four readings must agree on. Up-steps
+	// need four readings too.
 	target := wantW
 	if instant < target {
 		target = instant
 	}
-	snapped := SnapChargeW(target, lpCfg.MinChargeW, lpCfg.MaxChargeW, steps3)
+	var soakW float64
+	if c.batterySoakForEVW != nil {
+		soakW = c.batterySoakForEVW()
+	}
+	snapped := surplusChargeW(target, soakW, lpCfg.MinChargeW, lpCfg.MaxChargeW, steps3)
 
 	// Asymmetric step smoothing (operator report 2026-05-30). surplusW counts
 	// the home battery's current charge power as EV-available, so a single-
@@ -2254,19 +2272,26 @@ func (c *Controller) computeSurplusCmd(now time.Time, lpCfg Config, wantW float6
 	// twitching) would ratchet the EV UP a step it can't hold — it collapses
 	// the next tick, and the repeated multi-kW load swing whipsaws the home
 	// battery's reactive PI into integrator windup, so the battery stops
-	// delivering its planned discharge (EV ↔ battery limit cycle). Requiring
-	// the smoothed average to ALSO clear the higher step lets the EV ramp up
-	// only on a sustained rise. Down-steps stay instant (above), so the
-	// no-import guarantee is unaffected.
+	// delivering its planned discharge (EV ↔ battery limit cycle). A raise from
+	// a running step needs every reading in the window to clear the higher
+	// step by surplusResumeMarginW. A first order has no step to swing from,
+	// and a charger without steps makes no jump, so for them the average is
+	// enough.
 	prev := c.getSurplusStepW(lpCfg.ID)
+	// A surplus under the running step but still nearest to it ends the step
+	// only when the whole window agrees. A charger that reports late shows
+	// the same gap while its own raise lands, and the order would swing.
+	if snapped < prev && peak >= prev && SnapChargeW(target, lpCfg.MinChargeW, lpCfg.MaxChargeW, steps3) == prev {
+		snapped = prev
+	}
 	if snapped > prev {
-		avgTarget := wantW
-		if avg < avgTarget {
-			avgTarget = avg
+		sustainedW := avg
+		if prev > 0 && len(steps3) > 0 {
+			sustainedW = low - surplusResumeMarginW
 		}
-		avgSnapped := SnapChargeW(avgTarget, lpCfg.MinChargeW, lpCfg.MaxChargeW, steps3)
-		if avgSnapped < snapped {
-			snapped = avgSnapped
+		sustained := surplusChargeW(math.Min(wantW, sustainedW), soakW, lpCfg.MinChargeW, lpCfg.MaxChargeW, steps3)
+		if sustained < snapped {
+			snapped = sustained
 			if snapped < prev {
 				snapped = prev // never force a down-step on an up-tick
 			}
@@ -2768,7 +2793,7 @@ func (c *Controller) resetSurplusSession(id string) {
 	// is the only natural reset point.
 }
 
-func (c *Controller) recordSurplus(id string, sample float64) float64 {
+func (c *Controller) recordSurplus(id string, sample float64) (avg, low, peak float64) {
 	c.surplusMu.Lock()
 	defer c.surplusMu.Unlock()
 	if c.surplusWin == nil {
@@ -2779,7 +2804,8 @@ func (c *Controller) recordSurplus(id string, sample float64) float64 {
 		w = &surplusWindow{}
 		c.surplusWin[id] = w
 	}
-	return w.push(sample)
+	avg = w.push(sample)
+	return avg, slices.Min(w.buf[:w.n]), slices.Max(w.buf[:w.n])
 }
 
 func (c *Controller) getSurplusPause(id string) (bool, time.Time) {
