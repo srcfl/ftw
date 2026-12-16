@@ -94,6 +94,9 @@ type forecastTracker struct {
 	observationLoadValid bool
 	issueArchiveError    bool
 	sourceChoice         forecastSourceChoice // guarded by mu
+	// plannedUnconfirmed is set while the last inputs the planner got were
+	// captured before the hardware proved its identity. Guarded by mu.
+	plannedUnconfirmed bool
 
 	learningRecoveryChecked string // guarded by learningMu; physical learning identity
 	learningRecoveryAfterMS int64  // a pre-sync clock retries when archived evidence becomes available
@@ -241,6 +244,25 @@ func forecastArchiveRetryable(err error) bool {
 	return false
 }
 
+// replanOnceConfirmed replaces a plan made before the hardware proved its
+// identity. That plan has no solar forecast and no learned house load, and
+// the next scheduled plan can be 15 minutes away.
+func (f *forecastTracker) replanOnceConfirmed() {
+	f.mu.Lock()
+	unconfirmed := f.plannedUnconfirmed
+	f.plannedUnconfirmed = false
+	f.mu.Unlock()
+	if !unconfirmed {
+		return
+	}
+	f.learningMu.RLock()
+	replan := f.requestReplan
+	f.learningMu.RUnlock()
+	if replan != nil {
+		replan("site_identity_confirmed")
+	}
+}
+
 func (f *forecastTracker) observe(ctx context.Context) {
 	if f.refreshIdentity != nil {
 		f.refreshIdentity()
@@ -267,6 +289,7 @@ func (f *forecastTracker) observe(ctx context.Context) {
 	if f.configMu != nil {
 		f.configMu.RUnlock()
 	}
+	f.replanOnceConfirmed()
 	if f.curtailed != nil && f.curtailed(now) {
 		r.PVValid = false
 		r.PVReason = "curtailed"
@@ -466,17 +489,21 @@ func (f *forecastTracker) Snapshot(_ time.Time, weather []state.ForecastPoint) m
 		// proves its binding. An explicit empty weather slice prevents fallback to
 		// old rows. The house still draws power, so the planner gets the
 		// unlearned prior at the configured annual level.
+		f.mu.Lock()
+		f.plannedUnconfirmed = true
+		f.mu.Unlock()
 		prior := f.load.PriorModel(site.Timezone)
 		return mpc.ForecastInputs{Weather: []state.ForecastPoint{}, Load: prior.PredictNoTemp}
 	}
 	site.Options.ExpectedFlows = append([]telemetry.ForecastFlow(nil), site.Options.ExpectedFlows...)
 	pv := f.pv.ForecastSnapshot()
 	load := f.load.Snapshot()
-	f.mu.RLock()
+	f.mu.Lock()
+	f.plannedUnconfirmed = false
 	history := f.errors
 	observations := f.observations
 	pvValidSinceMS, pvCheckedMS := f.pvValidSinceMS, f.observationCheckedMS
-	f.mu.RUnlock()
+	f.mu.Unlock()
 	history, observations = learningEvidence(history, observations, site.PVLearningStartedMS, site.LoadLearningStartedMS)
 	candidateState := json.RawMessage(nil)
 	if f.candidate != nil {

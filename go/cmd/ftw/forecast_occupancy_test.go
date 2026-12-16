@@ -222,3 +222,38 @@ func TestForecastPendingIdentityCannotUseSavedModels(t *testing.T) {
 		t.Fatalf("identity refreshes=%d want2", refreshes)
 	}
 }
+
+func TestForecastPlansAgainOnceWhenIdentityIsConfirmed(t *testing.T) {
+	at := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	f := trackerFixture(at)
+	site := trackerSite()
+	site.IdentityPending = true
+	f.site = func() forecastSite { return site }
+	var reasons []string
+	f.setReplan(func(reason string) { reasons = append(reasons, reason) })
+
+	f.observe(context.Background())
+	f.Snapshot(at, trackerWeather(at, at))
+	f.observe(context.Background())
+	f.observe(context.Background())
+	if len(reasons) != 0 {
+		t.Fatalf("planned again while the identity was pending: %v", reasons)
+	}
+
+	site.IdentityPending = false
+	f.observe(context.Background())
+	f.observe(context.Background())
+	if !reflect.DeepEqual(reasons, []string{"site_identity_confirmed"}) {
+		t.Fatalf("replans after the identity was confirmed = %v, want one", reasons)
+	}
+
+	// Inputs captured after the proof need no second plan.
+	site.IdentityPending = true
+	f.Snapshot(at, trackerWeather(at, at))
+	site.IdentityPending = false
+	f.Snapshot(at, trackerWeather(at, at))
+	f.observe(context.Background())
+	if len(reasons) != 1 {
+		t.Fatalf("planned again with confirmed inputs: %v", reasons)
+	}
+}
