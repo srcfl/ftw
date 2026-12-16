@@ -283,7 +283,10 @@ type Service struct {
 	// starts again from the first plan that finds the fleet short.
 	backupReserve     BackupReserve
 	reserveShortSince time.Time
-	reserveCostBusy   bool
+	// reserveCostBusy is set while one reserve cost is being priced;
+	// reserveCostWG lets Stop wait for it (reserve_cost.go).
+	reserveCostBusy bool
+	reserveCostWG   sync.WaitGroup
 	// batteryGoal is the active battery goal (battery_goal.go); nil is none.
 	batteryGoal *BatteryGoal
 	// socBands are the owner's SoC bands (soc_band.go). The battery goal is
@@ -292,13 +295,6 @@ type Service struct {
 	// siteOffGrid is set by the control loop while FTW is not actuating.
 	// A band's minimum and maximum are both released then.
 	siteOffGrid bool
-
-	shadowBusy        bool
-	shadowCancel      context.CancelFunc
-	shadowWG          sync.WaitGroup
-	pendingCoreShadow *coreDPShadowRequest
-	shadowSkip        coreDPShadowSkip
-	shadowTimeout     time.Duration // zero uses coreDPShadowTimeout; tests shorten it
 
 	stop chan struct{}
 	done chan struct{}
@@ -1208,19 +1204,15 @@ func (s *Service) Stop() {
 	if s.activeReplanCancel != nil {
 		s.activeReplanCancel()
 	}
-	if s.shadowCancel != nil {
-		s.shadowCancel()
-	}
 	s.mu.Unlock()
 	close(s.stop)
 	<-s.done
 	// beginReplanLocked performs Add while holding the same lock that set
 	// stopping, so no new Add can race with this Wait.
 	s.replanWG.Wait()
-	// startCoreDPShadow adds under the same lock that set stopping, so no new
-	// challenger can start after this point; closing the worker before its
-	// in-flight call returned would only manufacture a shadow error.
-	s.shadowWG.Wait()
+	// startReserveCost adds under the same lock, and ends within
+	// reserveCostTimeout.
+	s.reserveCostWG.Wait()
 	if s.Optimizer != nil {
 		_ = s.Optimizer.Close()
 	}
@@ -1506,9 +1498,6 @@ func (s *Service) beginReplanLocked(ctx context.Context, reason string) replanRe
 	}
 	if s.activeReplanCancel != nil {
 		s.activeReplanCancel()
-	}
-	if s.shadowCancel != nil {
-		s.shadowCancel()
 	}
 	canceledByService := &atomic.Bool{}
 	serviceCancel := func() {
@@ -2032,7 +2021,7 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 				"soc_max", p.SoCMax)
 		}
 		// The state is inside the band now, so this is an ordinary solve:
-		// baselines, shadows and the Core fallback apply as usual.
+		// baselines and the Core fallback apply as usual.
 	}
 
 	slog.Info("mpc: optimize params",
@@ -2373,12 +2362,8 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 			}
 		}
 	}
-	// The plan is published and persisted before the challenger starts, so the
-	// shadow can only ever add a measurement to it. `plan` is copied by value
-	// and its actions are read-only from here on.
-	if !coreChampion && plan.Solver != nil && !plan.Solver.Fallback {
-		s.startCoreDPShadow(plan, slots, p, reason, replanAtMs)
-	}
+	// The plan is published and saved. From here on its actions are read-only:
+	// pricing the reserve only adds a number to a copy of the plan.
 	s.startReserveCost(plan, slots, p)
 	return &plan
 }
@@ -2414,36 +2399,6 @@ func (s *Service) nextDecisionIDLocked() string {
 		}
 	}
 	return uuid.NewString()
-}
-
-func compareDPShadow(active, shadow Plan) *ShadowPlan {
-	n := min(len(active.Actions), len(shadow.Actions))
-	out := &ShadowPlan{ComparedSlots: n}
-	if n == 0 {
-		return out
-	}
-	first := shadow.Actions[0]
-	out.FirstAction = &first
-	for i := 0; i < n; i++ {
-		delta := math.Abs(active.Actions[i].BatteryW - shadow.Actions[i].BatteryW)
-		out.MeanAbsBatteryDeltaW += delta
-		out.MaxAbsBatteryDeltaW = math.Max(out.MaxAbsBatteryDeltaW, delta)
-		if shadowDirection(active.Actions[i].BatteryW) != shadowDirection(shadow.Actions[i].BatteryW) {
-			out.DirectionDisagreements++
-		}
-	}
-	out.MeanAbsBatteryDeltaW /= float64(n)
-	return out
-}
-
-func shadowDirection(powerW float64) int {
-	if powerW > IdleGateThresholdW {
-		return 1
-	}
-	if powerW < -IdleGateThresholdW {
-		return -1
-	}
-	return 0
 }
 
 // LastReplanInfo returns when the most recent replan ran and why.

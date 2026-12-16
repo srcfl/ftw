@@ -258,9 +258,10 @@ remains explicit and atomic. See
 
 Beta and stable releases use the bundled Energyplan worker when `planner.engine` is unset
 on a supported host. It solves Core's downside PV forecast. Core validates its
-plan before publishing it, then runs a bounded Core DP shadow on the same input.
-A worker error, timeout or rejected plan invokes Core DP fallback. Core validates
-fallback plans too; a failed validation leaves the prior plan in place.
+plan before publishing it. A worker error, timeout or rejected plan invokes Core
+DP fallback. Core validates fallback plans too; a failed validation leaves the
+prior plan in place. With a backup reserve set, Core DP also prices the reserve
+after the plan is out; that never changes the plan's actions.
 
 `planner.engine: core` or `energyplan` selects an engine explicitly.
 Development builds and other hosts default to Core. Older `engine: python` values

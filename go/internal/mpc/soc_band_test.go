@@ -288,7 +288,7 @@ func TestACeilingSpillPlanValidates(t *testing.T) {
 }
 
 func TestReplanPlansAPointBandLikeABatteryGoal(t *testing.T) {
-	svc := shadowTestService(t)
+	svc := plannerTestService(t)
 	start := time.Now().UTC().Truncate(time.Hour)
 	svc.now = func() time.Time { return start.Add(5 * time.Minute) }
 	by := start.Add(3 * time.Hour)
@@ -308,7 +308,7 @@ func TestReplanPlansAPointBandLikeABatteryGoal(t *testing.T) {
 }
 
 func TestReplanReleasesTheWholeBandOffGrid(t *testing.T) {
-	svc := shadowTestService(t)
+	svc := plannerTestService(t)
 	start := time.Now().UTC().Truncate(time.Hour)
 	svc.now = func() time.Time { return start.Add(5 * time.Minute) }
 	b := SocBand{ID: "outage", MinSoC: 0.8, MaxSoC: 0.9, FromMs: start.Add(2 * time.Hour).UnixMilli(), UntilMs: start.Add(4 * time.Hour).UnixMilli()}

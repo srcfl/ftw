@@ -25,7 +25,7 @@ func TestNativePlannerRecoversValidPointFromImpossibleLoadMargin(t *testing.T) {
 				{"feasible margin misses reachable departure", 12000, 0, true},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
-					svc := shadowTestService(t)
+					svc := plannerTestService(t)
 					var worker *ExternalOptimizer
 					if backend == "native" {
 						worker = nativeWorker(t, time.Second)
@@ -35,7 +35,6 @@ func TestNativePlannerRecoversValidPointFromImpossibleLoadMargin(t *testing.T) {
 					}
 					t.Cleanup(func() {
 						svc.replanWG.Wait()
-						svc.shadowWG.Wait()
 						if worker != nil {
 							_ = worker.Close()
 						}
@@ -83,7 +82,6 @@ func TestNativePlannerRecoversValidPointFromImpossibleLoadMargin(t *testing.T) {
 						}
 					}
 					plan := svc.Replan(context.Background())
-					svc.shadowWG.Wait()
 					if plan == nil || plan.Solver == nil || len(plan.Actions) != 20 || (backend == "native" && (plan.Solver.Engine != "native" || plan.Solver.Fallback)) {
 						t.Fatalf("optional caution disabled native planning: plan=%+v status=%+v", plan, svc.PlanSnapshot())
 					}

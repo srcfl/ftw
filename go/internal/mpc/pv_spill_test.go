@@ -259,9 +259,9 @@ func TestValidatePlanAcceptsSpillOnlyWhileTheBatteryTakesAllItCan(t *testing.T) 
 // then publishes Core's plan for the whole horizon, not a plan that ends
 // before the peak.
 func TestNativeEnergyplanPVPeakBeyondBatteryGetsAFullCorePlan(t *testing.T) {
-	svc := shadowTestService(t)
+	svc := plannerTestService(t)
 	worker := nativeWorker(t, 500*time.Millisecond)
-	t.Cleanup(func() { svc.replanWG.Wait(); svc.shadowWG.Wait(); _ = worker.Close() })
+	t.Cleanup(func() { svc.replanWG.Wait(); _ = worker.Close() })
 	svc.Optimizer = &EnergyplanOptimizer{ExternalOptimizer: worker}
 	start := time.Now().UTC().Truncate(time.Hour).Add(time.Hour)
 	svc.now = func() time.Time { return start }

@@ -60,7 +60,7 @@ func TestNativeEnergyplanEVRecoveryFallbackFaults(t *testing.T) {
 				if err != nil || health.Version != "0.9.0" {
 					t.Fatalf("bundle health=%+v err=%v", health, err)
 				}
-				svc := shadowTestService(t)
+				svc := plannerTestService(t)
 				svc.Optimizer = wrapper
 				svc.Defaults.Mode = ModeArbitrage
 				svc.Defaults.SoCLevels, svc.Defaults.ActionLevels = 21, 21
@@ -77,11 +77,9 @@ func TestNativeEnergyplanEVRecoveryFallbackFaults(t *testing.T) {
 					if previous == nil || previous.Solver == nil || previous.Solver.Fallback || previous.InitialSoC != svc.Defaults.SoCMin {
 						t.Fatalf("native baseline did not publish from the floor: %+v", previous)
 					}
-					svc.shadowWG.Wait()
 					if err := ValidatePlan(svc.lastSlots, svc.lastParams, previous); err != nil {
 						t.Fatal(err)
 					}
-					previous = svc.Latest()
 					previousBytes, _ = json.Marshal(previous)
 				}
 				if scenario != "feasible" {
@@ -148,7 +146,6 @@ func TestNativeEnergyplanEVRecoveryFallbackFaults(t *testing.T) {
 				if svc.Latest() == nil || svc.Latest().DecisionID != plan.DecisionID {
 					t.Fatal("valid fallback was not published")
 				}
-				svc.shadowWG.Wait()
 			})
 		}
 	}

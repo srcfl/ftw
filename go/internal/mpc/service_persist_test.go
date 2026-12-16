@@ -274,9 +274,6 @@ func TestReplanRejectsTimelineItCannotRestore(t *testing.T) {
 	if accepted == nil || accepted.DecisionID != testDecisionID1 {
 		t.Fatalf("initial valid plan = %+v", accepted)
 	}
-	// Core's comparison adds to the plan and saves it again.
-	svc.shadowWG.Wait()
-	accepted, savedBefore := svc.Latest(), saved.Load()
 
 	// SavePrices no longer stores overlapping rows, but a cache written by an
 	// earlier version can still hold them. Make the first row cover the
@@ -299,8 +296,8 @@ func TestReplanRejectsTimelineItCannotRestore(t *testing.T) {
 	if idCalls.Load() != 1 {
 		t.Fatalf("decision ID factory called %d times, want 1", idCalls.Load())
 	}
-	if saved.Load() != savedBefore {
-		t.Fatalf("diagnostic saved %d times, want %d", saved.Load(), savedBefore)
+	if saved.Load() != 1 {
+		t.Fatalf("diagnostic saved %d times, want 1", saved.Load())
 	}
 	if optimizer.calls.Load() != 1 {
 		t.Fatalf("optimizer called %d times, want 1", optimizer.calls.Load())
