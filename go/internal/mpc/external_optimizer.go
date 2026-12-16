@@ -137,7 +137,7 @@ type externalStorage struct {
 	MinEnergyWhBySlot []float64 `json:"min_energy_wh_by_slot,omitempty"`
 	// The highest energy the storage may charge to in each slot, sent only
 	// to a worker that announces storage_max_energy_schedule and only when a
-	// slot has a ceiling (addStorageMaxEnergySchedule).
+	// slot's ceiling is under the maximums (addStorageMaxEnergySchedule).
 	MaxEnergyWhBySlot []float64 `json:"max_energy_wh_by_slot,omitempty"`
 	// The energy the storage should hold at the end of each slot, 0 where a
 	// slot has none, sent only to a worker that announces
@@ -587,9 +587,10 @@ func validatePlan(slots []Slot, p Params, plan *Plan, vehicleRules bool) error {
 					return fmt.Errorf("slot %d storage %s energy %.3f discharges under its floor %.3f", i, storage.ID, energyWh, floorWh)
 				}
 				if slot.SoCCeiling > 0 {
+					// A share of 0 holds the storage at its minimum.
 					ceilShare := fleetShare(slot.SoCCeiling, p.CapacityWh, storageMinWh, storageMaxWh)
-					if ceilWh := storageFloorWh(ceilShare, storage.MinEnergyWh, storage.MaxEnergyWh); ceilShare > 0 &&
-						ceilingWorsens(storageEnergy[storage.ID], energyWh, ceilWh, energyToleranceWh) {
+					if ceilWh := storageFloorWh(ceilShare, storage.MinEnergyWh, storage.MaxEnergyWh); ceilingWorsens(
+						storageEnergy[storage.ID], energyWh, ceilWh, energyToleranceWh) {
 						return fmt.Errorf("slot %d storage %s energy %.3f charges over its ceiling %.3f", i, storage.ID, energyWh, ceilWh)
 					}
 				}
@@ -622,12 +623,12 @@ func validatePlan(slots []Slot, p Params, plan *Plan, vehicleRules bool) error {
 		}
 		lowerSoCRecovery = math.Min(lowerSoCRecovery, lowerRecovery)
 		upperSoCRecovery = math.Min(upperSoCRecovery, upperRecovery)
-		// A plan with one trajectory for the fleet holds the fleet's floor;
-		// one per storage held each storage's share above.
+		// A plan with one trajectory for the fleet holds the fleet's floor
+		// and ceiling; one per storage held each storage's share above.
 		if !perStorage && floorWorsens(startSoC, soc, slot.SoCFloor, 0.0002) {
 			return fmt.Errorf("slot %d SoC %.4f discharges under its floor %.4f", i, soc, slot.SoCFloor)
 		}
-		if ceilingWorsens(startSoC, soc, slot.SoCCeiling, 0.0002) {
+		if !perStorage && ceilingWorsens(startSoC, soc, slot.SoCCeiling, 0.0002) {
 			return fmt.Errorf("slot %d SoC %.4f charges over its ceiling %.4f", i, soc, slot.SoCCeiling)
 		}
 		totalLoadpointW := 0.0

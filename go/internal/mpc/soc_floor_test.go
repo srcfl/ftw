@@ -209,6 +209,13 @@ func TestEnergyplanRequestCarriesCeilingsOnlyWhenSetAndTaken(t *testing.T) {
 	if _, got := featureRequest(t, both, free, p); !bytes.Equal(got, baseline) {
 		t.Fatalf("request changed without a ceiling:\n%s\n%s", got, baseline)
 	}
+	full, _ := eveningDrain(0)
+	for i := range full {
+		full[i].SoCCeiling = p.SoCMax
+	}
+	if _, got := featureRequest(t, both, full, p); !bytes.Equal(got, baseline) {
+		t.Fatalf("request changed with a ceiling at the maximum:\n%s\n%s", got, baseline)
+	}
 	capped, _ := eveningDrain(0)
 	for i := range capped {
 		capped[i].SoCCeiling = 0.5
@@ -343,5 +350,41 @@ func TestValidatePlanHoldsEachBatteryToItsShare(t *testing.T) {
 	slots, p, plan = twoBatteryPlan(0, 1000)
 	if err := ValidatePlan(slots, p, &plan); err != nil {
 		t.Fatalf("b charging under its share: %v", err)
+	}
+}
+
+// The ceiling is judged the same way: b may charge up to its share while a,
+// over its own, holds, though that takes the fleet over its ceiling. Neither
+// may charge over its share, and a ceiling at the fleet's minimum leaves
+// neither any room.
+func TestValidatePlanHoldsEachBatteryToItsCeiling(t *testing.T) {
+	const minimum = 2000.0 / 15000
+	// b's share of 0.5 is 1000 + 4000*5500/12000, 2833.3 Wh: 1 kW for an
+	// hour takes it to 2150 Wh, 2 kW to 3100 Wh.
+	for _, tc := range []struct {
+		name        string
+		ceiling     float64
+		aW, bW      float64
+		wantStorage string
+	}{
+		{"b charging under its share", 0.5, 0, 1000, ""},
+		{"b charging over its share", 0.5, 0, 2000, "storage b"},
+		{"a charging from over its share", 0.5, 1000, 0, "storage a"},
+		{"b charging with the ceiling at the minimum", minimum, 0, 1000, "storage b"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			slots, p, plan := twoBatteryPlan(tc.aW, tc.bW)
+			slots[0].SoCFloor, slots[0].SoCCeiling = 0, tc.ceiling
+			err := ValidatePlan(slots, p, &plan)
+			if tc.wantStorage == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantStorage+" energy") || !strings.Contains(err.Error(), "ceiling") {
+				t.Fatalf("got %v, want %s over its ceiling", err, tc.wantStorage)
+			}
+		})
 	}
 }
