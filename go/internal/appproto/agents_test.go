@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -1045,5 +1046,110 @@ func TestTypedReadsCarryAgentIDs(t *testing.T) {
 	}
 	if len(drivers.Drivers) != 3 {
 		t.Errorf("drivers %+v", drivers)
+	}
+}
+
+// An approved request the box then refuses tells the agent and the owner
+// that it refused, and why, also when the refusal comes before the box
+// accepts the command.
+func TestAnApprovedRequestTheBoxRefusesSaysSo(t *testing.T) {
+	for name, c := range map[string]struct {
+		op     string
+		args   func(r *agentRig) map[string]any
+		before func(r *agentRig)
+		code   string
+		arg    string
+		value  any
+	}{
+		"a goal whose time has passed": {
+			op: OpBatteryGoalSet,
+			args: func(r *agentRig) map[string]any {
+				return map[string]any{"soc": 0.9, "by_ms": r.ms() + (6 * time.Hour).Milliseconds()}
+			},
+			before: func(r *agentRig) { r.now = r.now.Add(7 * time.Hour) },
+			code:   ErrUnknownOp, arg: "arg", value: "by_ms",
+		},
+		"a test while a stale meter stops dispatch": {
+			op:     OpBatterySelfTestStart,
+			args:   func(*agentRig) map[string]any { return map[string]any{"id": srcOf(fakeBattery)} },
+			before: func(r *agentRig) { r.box.snap.DispatchBlockedBy = []string{fakeHeatPump} },
+			code:   ErrUnavailable, arg: "dispatchBlockedBy", value: []any{srcOf(fakeHeatPump)},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newAgentRig(t)
+			r.site = &fakeSiteControls{}
+			row, _ := r.grant(apiauth.RoleAgent, []string{protocol.ScopeGoalsRequest, protocol.ScopePlanRead}, []string{c.op},
+				protocol.Caps{PerMin: 6}, 24*time.Hour, protocol.Principal{Client: "Claude"})
+			h, rec := r.agentSession(row)
+			plans := &testBatteryPlans{}
+			h.cfg.BatteryPlans = plans
+			reqID, bad := ask(t, h, rec, c.op, c.args(r))
+			if bad != nil {
+				t.Fatal(bad)
+			}
+			c.before(r)
+			owner, _ := r.ownerSession()
+			owner.cfg.BatteryPlans = plans
+			state, res, err := owner.Decide(context.Background(), reqID, true)
+			if err != nil || state != protocol.RequestApproved {
+				t.Fatalf("Decide: %s %v", state, err)
+			}
+			if plans.calls != 0 || len(r.site.ran) != 0 {
+				t.Fatal("a refused change acted")
+			}
+			if res == nil || res.State != CmdRejected || res.Error == nil || res.Error.Code != c.code {
+				t.Errorf("the owner's page hears %+v", res)
+			}
+
+			heard := body[protocol.AgentDecided](t, rec.last(t, protocol.MsgAgentDecided)).Result
+			deliver(t, h, protocol.MsgAgentList, ptrU32(2), struct{}{})
+			listed := body[protocol.AgentList](t, rec.last(t, protocol.MsgAgentOK)).Requests[0].Result
+			for where, got := range map[string]*CmdResult{"agent.decided": heard, "agent.list": listed} {
+				if got == nil || got.State != CmdRejected || got.Error == nil || got.Error.Code != c.code ||
+					!reflect.DeepEqual(got.Error.Args[c.arg], c.value) {
+					t.Errorf("%s says %+v", where, got)
+				}
+			}
+		})
+	}
+}
+
+// The owner's phone can lose its link as it approves. One lost answer does
+// not stop the change; with the link gone the box does not act, and the
+// agent hears that.
+func TestAnApprovalWhoseAnswerIsLostStillEndsTheRequest(t *testing.T) {
+	for name, c := range map[string]struct {
+		fail  error
+		state string
+		calls int
+	}{
+		"one frame dropped": {ErrDropped, CmdApplied, 1},
+		"the link is gone":  {errors.New("closed"), CmdRejected, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newAgentRig(t)
+			h, rec := r.agentSession(r.controlAgent())
+			reqID, bad := ask(t, h, rec, OpSetMode, map[string]any{"mode": "idle"})
+			if bad != nil {
+				t.Fatal(bad)
+			}
+			owner, orec := r.ownerSession()
+			req, _ := r.agents.pending(reqID, r.ms(), nil)
+			orec.fail = c.fail
+			frame := clientFrame(t, protocol.MsgAgentConfirm, ptrU32(1),
+				r.signer.Confirm(r.signedFor(), protocol.AgentConfirm{ReqID: reqID, Approve: true, AtMs: r.ms()}, req))
+			if err := owner.Handle(context.Background(), frame); !errors.Is(err, dropped(c.fail)) {
+				t.Errorf("the owner's session saw %v", err)
+			}
+			if r.box.setModeCalls != c.calls {
+				t.Errorf("the mode was set %d times", r.box.setModeCalls)
+			}
+			deliver(t, h, protocol.MsgAgentList, ptrU32(2), struct{}{})
+			got := body[protocol.AgentList](t, rec.last(t, protocol.MsgAgentOK)).Requests[0]
+			if got.State != protocol.RequestApproved || got.Result == nil || got.Result.State != c.state {
+				t.Errorf("the agent reads %+v, result %+v", got, got.Result)
+			}
+		})
 	}
 }
