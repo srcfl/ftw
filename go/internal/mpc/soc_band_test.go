@@ -259,6 +259,34 @@ func TestACeilingExportsSurplusInsteadOfChargingThroughIt(t *testing.T) {
 	}
 }
 
+// A battery at its ceiling takes all it can, so spill beside it is valid and
+// Core publishes its whole price plan.
+func TestACeilingSpillPlanValidates(t *testing.T) {
+	p := reserveParams(ModePassiveArbitrage)
+	p.InitialSoC = 0.4
+	p.SoCMax = 0.95
+	slots := reserveSlots(8, 500, -6000)
+	for i := range slots {
+		slots[i].SoCCeiling = 0.5
+		slots[i].Limits.MaxExportW = 2000
+	}
+	plan := Optimize(slots, p)
+	spill := 0.0
+	for _, a := range plan.Actions {
+		spill += a.PVSpillW
+	}
+	if spill < 1000 {
+		t.Fatalf("spill %.0f W, want the surplus past the export limit", spill)
+	}
+	if err := ValidatePlan(slots, p, &plan); err != nil {
+		t.Fatalf("Core rejects its own plan: %v", err)
+	}
+	plan, used, err := corePlanWithRecovery(context.Background(), slots, p)
+	if err != nil || len(used) != len(slots) || plan.Solver.Fallback {
+		t.Fatalf("err=%v slots=%d of %d fallback=%v, want the whole price plan", err, len(used), len(slots), plan.Solver != nil && plan.Solver.Fallback)
+	}
+}
+
 func TestReplanPlansAPointBandLikeABatteryGoal(t *testing.T) {
 	svc := shadowTestService(t)
 	start := time.Now().UTC().Truncate(time.Hour)
