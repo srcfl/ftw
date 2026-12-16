@@ -518,7 +518,7 @@ class FtwPriceChart extends FtwElement {
       const j = await r.json();
       const p = (j && j.price) || {};
       let changed = false;
-      if (typeof p.vat_percent === "number" && p.vat_percent > 0) {
+      if (typeof p.vat_percent === "number" && p.vat_percent >= 0) {
         this._vatPct = p.vat_percent;
         changed = true;
       }

@@ -26,7 +26,6 @@ func TestPlannerFallbackKeepsHouseReserve(t *testing.T) {
 			st.MinDispatchIntervalS = 0
 			st.DriverLimits = map[string]PowerLimits{"ferroamp": {SoCMin: 0.10}}
 			st.SlotDirective = func(time.Time) (SlotDirective, bool) { return SlotDirective{}, false }
-			st.PlanTarget = func(time.Time) (string, float64, string, bool) { return "", 0, "", false }
 
 			targets := ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), 11040)
 			if !st.PlanStale {
@@ -119,7 +118,6 @@ func staleFloorState(slew float64) *State {
 	st.MinDispatchIntervalS = 0
 	st.DriverLimits = map[string]PowerLimits{"bat": {SoCMin: 0.10}, "bat2": {SoCMin: 0.10}}
 	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return SlotDirective{}, false }
-	st.PlanTarget = func(time.Time) (string, float64, string, bool) { return "", 0, "", false }
 	return st
 }
 
@@ -524,7 +522,6 @@ func TestComputeDispatchKeepsBackupReserveInEveryMode(t *testing.T) {
 		st.SetGridTarget(0)
 		st.MinDispatchIntervalS = 0
 		st.SlotDirective = func(time.Time) (SlotDirective, bool) { return SlotDirective{}, false }
-		st.PlanTarget = func(time.Time) (string, float64, string, bool) { return "", 0, "", false }
 		for _, tg := range ComputeDispatch(store, st, caps, 25*230*3) {
 			if tg.TargetW < 0 {
 				t.Fatalf("%s: ordered %s %.0f W at SoC 45 %%, backup reserve 50 %%", mode, tg.Driver, tg.TargetW)
@@ -568,7 +565,6 @@ func TestBatteryAboveReserveCoversTheHouse(t *testing.T) {
 			st.SlewRateW = 10000
 			st.MinDispatchIntervalS = 0
 			st.SlotDirective = func(time.Time) (SlotDirective, bool) { return SlotDirective{}, false }
-			st.PlanTarget = func(time.Time) (string, float64, string, bool) { return "", 0, "", false }
 			set(st)
 			w := map[string]float64{}
 			for tick := 0; tick < 60; tick++ {
@@ -605,7 +601,6 @@ func TestReserveStopsRunningDischarge(t *testing.T) {
 		st.MinDispatchIntervalS = 0
 		st.BackupReserveSoC = 0.50
 		st.SlotDirective = func(time.Time) (SlotDirective, bool) { return SlotDirective{}, false }
-		st.PlanTarget = func(time.Time) (string, float64, string, bool) { return "", 0, "", false }
 		targets := ComputeDispatch(store, st, caps(map[string]float64{"bat": 15200}), 11040)
 		if len(targets) == 0 || targets[0].TargetW < 0 {
 			t.Errorf("%s at the reserve: %+v, want a 0 W order", mode, targets)

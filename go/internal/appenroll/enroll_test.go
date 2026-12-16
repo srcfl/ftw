@@ -430,6 +430,36 @@ func TestDeviceListAndRevoke(t *testing.T) {
 	}
 }
 
+// A revoke that cannot write the file still takes the device out of memory,
+// so it must still name what it took: the caller ends the live sessions with
+// that list, and a retry finds no row to act on.
+func TestARevokeThatCannotSaveStillNamesWhatItRemoved(t *testing.T) {
+	id, keyPath := newIdentity(t)
+	pair(t, id, apiauth.RoleOwner)
+	lost := pair(t, id, apiauth.RoleOwner)
+
+	// A folder where the file goes makes the save fail.
+	path := filepath.Join(filepath.Dir(keyPath), FileName)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(path, "full"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := id.Revoke(lost.DeviceID, OverASession)
+	if err == nil {
+		t.Fatal("the save did not fail")
+	}
+	if len(removed) != 1 || removed[0].ID != lost.DeviceID {
+		t.Fatalf("revoke returned %+v with its error; the caller cannot end the session", removed)
+	}
+	for _, d := range id.Devices() {
+		if d.ID == lost.DeviceID {
+			t.Fatal("the row is still in memory, but its removal was reported")
+		}
+	}
+}
+
 func TestLegacyBareKeyListStillReads(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, FileName)

@@ -487,8 +487,9 @@ func (t *Tunnel) promote(s *tunSession, transport *appwire.Transport, commit fun
 	sess := &session{transport: transport, handler: handler, appStatic: s.appStatic}
 
 	t.mu.Lock()
-	if s.gen != t.gen {
-		// The uplink ended while the session proved itself.
+	if t.pending[tunKey{s.dev, s.sid}] != s {
+		// The uplink ended, or the session was ended or pushed out,
+		// while it proved itself.
 		t.mu.Unlock()
 		sess.close()
 		return errTunGone
@@ -537,7 +538,9 @@ func (s tunSender) SendInLine(frame []byte) error {
 }
 
 // end closes the session once and frees its slot. It reports whether this
-// call ended it.
+// call ended it. The caller has already taken s out of both tables under
+// t.mu, and promote sets s.session under t.mu only while s is pending, so
+// the read here needs no lock.
 func (s *tunSession) end() bool {
 	ended := false
 	s.once.Do(func() {
@@ -678,9 +681,11 @@ func (t *Tunnel) each(what string, step func(*appproto.Handler) error) {
 func (t *Tunnel) dropByAppKey(pub []byte) int {
 	t.mu.Lock()
 	var gone []*tunSession
+	var live []*session
 	for _, s := range t.live {
 		if bytes.Equal(s.appStatic, pub) {
 			gone = append(gone, s)
+			live = append(live, s.session)
 		}
 	}
 	for _, s := range t.pending {
@@ -689,15 +694,13 @@ func (t *Tunnel) dropByAppKey(pub []byte) int {
 		}
 	}
 	t.mu.Unlock()
-	dropped := 0
+	for _, sess := range live {
+		_ = sess.handler.Terminate(appproto.TerminateRevoked)
+	}
 	for _, s := range gone {
-		if s.session != nil {
-			_ = s.session.handler.Terminate(appproto.TerminateRevoked)
-			dropped++
-		}
 		t.remove(s, true)
 	}
-	return dropped
+	return len(live)
 }
 
 // --------------------------------------------------------------------------

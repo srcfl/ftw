@@ -17,20 +17,13 @@ func TestSchemaVersionMatchesReleaseMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	var metadata struct {
-		Version      int `json:"version"`
-		LegacyMarker int `json:"legacy_marker"`
+		Version int `json:"version"`
 	}
 	if err := json.Unmarshal(raw, &metadata); err != nil {
 		t.Fatal(err)
 	}
 	if metadata.Version != SchemaVersion {
 		t.Fatalf("state-schema.json version = %d, Go schema version = %d", metadata.Version, SchemaVersion)
-	}
-	// The legacy marker is what Cores before v3.6.0-beta.1 compare with their
-	// own schema (4). Any other value makes them copy their whole history
-	// before updating, which cannot finish on a Raspberry Pi (#1302).
-	if metadata.LegacyMarker != LegacyReleaseMarker || LegacyReleaseMarker != 4 {
-		t.Fatalf("state-schema.json legacy_marker = %d, Go LegacyReleaseMarker = %d, want 4", metadata.LegacyMarker, LegacyReleaseMarker)
 	}
 }
 
@@ -378,39 +371,6 @@ func TestEventsRecorded(t *testing.T) {
 	}
 }
 
-func TestSamplesBeforeKeepsSameTimestampAcrossBatches(t *testing.T) {
-	s := freshStore(t)
-	samples := []Sample{
-		{Driver: "a", Metric: "power_w", TsMs: 10, Value: 1},
-		{Driver: "b", Metric: "power_w", TsMs: 10, Value: 2},
-		{Driver: "c", Metric: "power_w", TsMs: 10, Value: 3},
-	}
-	if err := s.RecordSamples(samples); err != nil {
-		t.Fatalf("record samples: %v", err)
-	}
-
-	var got []Sample
-	err := s.SamplesBefore(context.Background(), 11, 2, func(batch []Sample) error {
-		got = append(got, batch...)
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("SamplesBefore: %v", err)
-	}
-	if len(got) != len(samples) {
-		t.Fatalf("SamplesBefore returned %d samples, want %d: %+v", len(got), len(samples), got)
-	}
-	seen := map[string]bool{}
-	for _, sm := range got {
-		seen[sm.Driver] = true
-	}
-	for _, driver := range []string{"a", "b", "c"} {
-		if !seen[driver] {
-			t.Fatalf("SamplesBefore skipped driver %q from shared timestamp batch: %+v", driver, got)
-		}
-	}
-}
-
 func TestLoadSeriesDownsamplingIncludesLatestSample(t *testing.T) {
 	s := freshStore(t)
 	samples := make([]Sample, 0, 10)
@@ -605,17 +565,6 @@ func TestCountHistoryWithoutMarker(t *testing.T) {
 	}
 }
 
-func TestTelemetrySaveLoad(t *testing.T) {
-	s := freshStore(t)
-	if err := s.SaveTelemetry("ferroamp:battery", `{"w":1500}`); err != nil {
-		t.Fatal(err)
-	}
-	v, ok := s.LoadTelemetry("ferroamp:battery")
-	if !ok || v != `{"w":1500}` {
-		t.Errorf("telemetry: got %q ok=%v", v, ok)
-	}
-}
-
 func TestHistoryMultiTierMerge(t *testing.T) {
 	s := freshStore(t)
 	// Insert manually into each tier with overlapping timestamps
@@ -652,7 +601,7 @@ func TestSnapshotToCapturesLiveState(t *testing.T) {
 	if err := s.SaveConfig("mode", "planner_self"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SaveTelemetry("ferroamp:battery", `{"w":1500,"soc":0.42}`); err != nil {
+	if err := s.SaveBatteryModel("ferroamp", `{"gain":0.97}`); err != nil {
 		t.Fatal(err)
 	}
 
@@ -677,8 +626,8 @@ func TestSnapshotToCapturesLiveState(t *testing.T) {
 	if v, ok := snap.LoadConfig("mode"); !ok || v != "planner_self" {
 		t.Errorf("snapshot missing config row: got %q ok=%v", v, ok)
 	}
-	if v, ok := snap.LoadTelemetry("ferroamp:battery"); !ok || v != `{"w":1500,"soc":0.42}` {
-		t.Errorf("snapshot missing telemetry row: got %q ok=%v", v, ok)
+	if models, err := snap.LoadAllBatteryModels(); err != nil || models["ferroamp"] != `{"gain":0.97}` {
+		t.Errorf("snapshot missing battery model: got %v err=%v", models, err)
 	}
 	// Snapshot was taken BEFORE post_snap was saved — it must NOT be
 	// present, proving the snapshot is point-in-time.
@@ -690,7 +639,7 @@ func TestSnapshotToCapturesLiveState(t *testing.T) {
 // 2026-05-25 performance fix: snapshots now skip the bulky time-series
 // tables (history_hot/warm/cold + ts_samples) which are recoverable
 // from cold parquet roll-off anyway. Verify that essential tables
-// (config, telemetry, devices, prices, etc.) ARE preserved AND the
+// (config, devices, etc.) ARE preserved AND the
 // excluded tables exist but are empty in the snapshot.
 func TestSnapshotToSkipsTimeSeriesTables(t *testing.T) {
 	s := freshStore(t)

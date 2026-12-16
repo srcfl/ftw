@@ -146,8 +146,6 @@ type goldenClampAttribution struct {
 	PlanSignIntent          int      `json:"plan_sign_intent"`
 	PlanSignFloorZeroed     bool     `json:"plan_sign_floor_zeroed"`
 	PlanStale               bool     `json:"plan_stale"`
-	FuseSaturated           bool     `json:"fuse_saturated"`
-	FuseEVMaxW              float64  `json:"fuse_ev_max_w"`
 	FuseHoldLatched         bool     `json:"fuse_hold_latched"`
 	FuseHoldMaxChargeW      float64  `json:"fuse_hold_max_charge_w"`
 	FuseHoldMaxDischargeW   float64  `json:"fuse_hold_max_discharge_w"`
@@ -378,8 +376,6 @@ func runGoldenScenarioAt(sc goldenScenario, scenarioNow time.Time, slotDirective
 		PlanSignIntent:          intent,
 		PlanSignFloorZeroed:     planSignFloorZeroed,
 		PlanStale:               st.PlanStale,
-		FuseSaturated:           st.FuseSaturated,
-		FuseEVMaxW:              st.FuseEVMaxW,
 		FuseHoldLatched:         st.FuseHoldUntil.After(st.now()),
 		FuseHoldMaxChargeW:      st.FuseHoldMaxChargeW,
 		FuseHoldMaxDischargeW:   st.FuseHoldMaxDischargeW,

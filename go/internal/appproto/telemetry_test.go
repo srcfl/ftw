@@ -300,6 +300,43 @@ func TestDispatchBlockedByReachesTheClientInADelta(t *testing.T) {
 	}
 }
 
+// That dispatch runs again is said too: the empty list is on the wire, or the
+// client keeps the old one and goes on saying that the home is paused over a
+// meter that is live.
+func TestThatDispatchRunsAgainReachesTheClientInADelta(t *testing.T) {
+	h, box, rec, clock := newRig(t)
+	subscribe(t, h, rec)
+
+	clock.uptimeMs += 30_000
+	box.snap.DispatchBlockedBy = []string{"meter.p1"}
+	if err := h.Push(); err != nil {
+		t.Fatal(err)
+	}
+	rec.reset()
+	clock.uptimeMs += 1000
+	box.snap.DispatchBlockedBy = nil
+	if err := h.Push(); err != nil {
+		t.Fatal(err)
+	}
+
+	d := body[map[string]any](t, rec.only(t, MsgDelta))
+	blocked, sent := d["dispatchBlockedBy"]
+	if list, ok := blocked.([]any); !sent || !ok || len(list) != 0 {
+		t.Fatalf("dispatchBlockedBy = %v (sent: %v), want an empty list", blocked, sent)
+	}
+
+	// A delta about readings alone still says nothing of it.
+	rec.reset()
+	clock.uptimeMs += 1000
+	box.snap.GridW += 10
+	if err := h.Push(); err != nil {
+		t.Fatal(err)
+	}
+	if d := body[map[string]any](t, rec.only(t, MsgDelta)); d["dispatchBlockedBy"] != nil || d["sources"] != nil {
+		t.Fatalf("a delta about a reading carried %v", d)
+	}
+}
+
 // A source state that stays the same must not be resent, or every delta would
 // carry the whole table and lane 0 would have nothing left to spend on
 // readings.

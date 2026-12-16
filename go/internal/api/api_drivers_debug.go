@@ -872,8 +872,7 @@ func (s *Server) handleSupportDump(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// All driver health in one file — easier to scan than one-per-driver.
-	healthBody, _ := json.MarshalIndent(s.deps.Tel.AllHealth(), "", "  ")
-	addFile("drivers.json", healthBody)
+	addFile("drivers.json", supportJSON(s.deps.Tel.AllHealth()))
 	// Building the report took time too; read the clock again so a reading
 	// that arrived meanwhile is not newer than these files' clock.
 	liveAt = time.Now().UTC()
@@ -963,10 +962,10 @@ func formatLogs(entries []telemetry.LogEntry) string {
 	return b.String()
 }
 
-// redactedConfig returns the in-memory config marshalled to JSON with a
-// flat list of sensitive paths replaced by "***". YAML is harder to edit
-// in-flight; JSON is good-enough for triage and unambiguous about which
-// fields were redacted.
+// redactedConfig returns the in-memory config marshalled to JSON with
+// sensitive values, and each driver's declared config_secrets, replaced by
+// "***". YAML is harder to edit in-flight; JSON is good-enough for triage
+// and unambiguous about which fields were redacted.
 func (s *Server) redactedConfig() []byte {
 	if s.deps.Cfg == nil {
 		return nil
@@ -981,8 +980,20 @@ func (s *Server) redactedConfig() []byte {
 	if err := json.Unmarshal(cfgBytes, &asMap); err != nil {
 		return cfgBytes
 	}
-	redactSensitive(asMap)
 	top, _ := asMap.(map[string]any)
+	declared := s.driverSecretKeys()
+	driverList, _ := top["drivers"].([]any)
+	for _, d := range driverList {
+		driver, _ := d.(map[string]any)
+		lua, _ := driver["lua"].(string)
+		conf, _ := driver["config"].(map[string]any)
+		for k := range conf {
+			if isDriverSecretKey(k, declared[lua]) {
+				conf[k] = "***"
+			}
+		}
+	}
+	redactSensitive(asMap)
 	notifications, _ := top["notifications"].(map[string]any)
 	if ntfy, ok := notifications["ntfy"].(map[string]any); ok && ntfy["topic"] != nil {
 		ntfy["topic"] = "***"
@@ -1011,7 +1022,7 @@ func redactSensitive(v any) {
 				continue
 			}
 			if str, ok := val.(string); ok {
-				x[k] = dumpEmailRe.ReplaceAllString(str, "[email omitted]")
+				x[k] = redactDumpString(str)
 				continue
 			}
 			redactSensitive(val)
@@ -1019,12 +1030,19 @@ func redactSensitive(v any) {
 	case []any:
 		for i, e := range x {
 			if str, ok := e.(string); ok {
-				x[i] = dumpEmailRe.ReplaceAllString(str, "[email omitted]")
+				x[i] = redactDumpString(str)
 				continue
 			}
 			redactSensitive(e)
 		}
 	}
+}
+
+// redactDumpString hides the user and password in a URL and any e-mail
+// address.
+func redactDumpString(s string) string {
+	s = dumpURLUserRe.ReplaceAllString(s, "://***@")
+	return dumpEmailRe.ReplaceAllString(s, "[email omitted]")
 }
 
 func isSensitiveKey(k string) bool {
@@ -1137,20 +1155,51 @@ var (
 	dumpFormSecretRe = regexp.MustCompile(`(?i)\b([A-Za-z][A-Za-z0-9_-]*)=([^\s&"]+)`)
 	dumpBasicAuthRe  = regexp.MustCompile(`(?i)basic\s+[A-Za-z0-9+/=_-]+`)
 	dumpEmailRe      = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}`)
+	// dumpURLUserRe runs to the last @, because a password typed into a URL
+	// may hold any character. It may take too much, never too little.
+	dumpURLUserRe = regexp.MustCompile(`(?s)://.*@`)
+	// dumpLogURLUserRe finds a URL in running text. The first line matches a
+	// plain host and port, so that the host stays when an @ comes later in
+	// the text. The rest match a user and password with the @ after them: one
+	// already hidden, the last @ inside the quotes around a URL, or the last
+	// @ before a space. "http://user:80/rest@host" reads as a plain host, so
+	// a password that starts like a port stays.
+	dumpLogURLUserRe = regexp.MustCompile(`(?:"[A-Za-z][\w+.-]*)?://(?:(?:\[[^\]"]*\]|[\w.-]+)(?::\d{1,5})?(?:/|[:;,.)]*(?:\s|$))` +
+		`|\*\*\*@)` +
+		`|"[A-Za-z][\w+.-]*://(?:\\.|[^"\\\n])*@` +
+		`|://[^\s"]*@`)
+	// Go ends a URL at a # before it reads it, so its error quotes
+	// "http://user:pass" with no @, and then the part it could not read.
+	dumpURLErrorRe     = regexp.MustCompile(`("[A-Za-z][\w+.-]*://)[^"/?#@\[:]*:\d*(?:\\.|[^\d"/?#@\\])(?:\\.|[^"\\@\n])*(": )`)
+	dumpURLErrorPartRe = regexp.MustCompile(`(invalid (?:port|URL escape) )"(?:\\.|[^"\\\n])*"`)
 	// dumpJSONCoordRe finds a JSON number under a coordinate key, such as a
 	// car's position in an HTTP body a driver logs.
 	dumpJSONCoordRe = regexp.MustCompile(`(?i)("(?:[a-z0-9]+[_.-])*(?:lat|lon|lng|latitude|longitude)(?:[_.-][a-z0-9]+)*"\s*:\s*)(-?\d+(?:\.\d+)?(?:e[-+]?\d+)?)`)
 )
 
-// redactDumpLog removes IPv4 addresses, e-mail addresses and credentials,
-// including JSON and form fields whose keys isSensitiveKey would catch, and
-// rounds coordinates to whole degrees. Stricter on OAuth bodies that Lua
-// logs as `HTTP %d: %s`.
+// redactDumpLog removes what redactDumpSecrets removes, and IPv4 addresses.
+// Redact before cutting text: a cut secret no longer matches.
 func redactDumpLog(s string) string {
+	return dumpIPv4Re.ReplaceAllString(redactDumpSecrets(s), "[ip omitted]")
+}
+
+// redactDumpSecrets removes e-mail addresses and credentials, including the
+// user and password in a URL and JSON and form fields whose keys
+// isSensitiveKey would catch, and rounds coordinates to whole degrees.
+// Stricter on OAuth bodies that Lua logs as `HTTP %d: %s`.
+func redactDumpSecrets(s string) string {
 	if s == "" {
 		return s
 	}
-	s = dumpIPv4Re.ReplaceAllString(s, "[ip omitted]")
+	s = dumpLogURLUserRe.ReplaceAllStringFunc(s, func(m string) string {
+		if !strings.HasSuffix(m, "@") {
+			return m
+		}
+		scheme, _, _ := strings.Cut(m, "://")
+		return scheme + "://***@"
+	})
+	s = dumpURLErrorRe.ReplaceAllString(s, "$1***$2")
+	s = dumpURLErrorPartRe.ReplaceAllString(s, `$1"***"`)
 	s = dumpEmailRe.ReplaceAllString(s, "[email omitted]")
 	s = dumpBearerRe.ReplaceAllString(s, "Bearer [omitted]")
 	s = dumpBasicAuthRe.ReplaceAllString(s, "Basic [omitted]")

@@ -92,8 +92,6 @@ func (o *EnergyplanOptimizer) Optimize(ctx context.Context, slots []Slot, p Para
 	return o.ExternalOptimizer.Optimize(ctx, slots, p)
 }
 
-func (o *EnergyplanOptimizer) UsesDownsidePV() bool { return true }
-
 func (o *EnergyplanOptimizer) Health(ctx context.Context) (OptimizerRuntimeInfo, error) {
 	line, err := o.transport.RoundTrip(ctx, []byte(`{"type":"handshake","protocol_version":1}`))
 	if err != nil {
@@ -105,11 +103,6 @@ func (o *EnergyplanOptimizer) Health(ctx context.Context) (OptimizerRuntimeInfo,
 // BundledWithCore tells component diagnostics that this worker ships inside
 // the Core release and moves with its updates and rollbacks.
 func (o *EnergyplanOptimizer) BundledWithCore() bool { return true }
-
-func usesDownsidePV(optimizer PlanOptimizer) bool {
-	o, ok := optimizer.(interface{ UsesDownsidePV() bool })
-	return ok && o.UsesDownsidePV()
-}
 
 func (s *Service) OptimizerBundledWithCore() bool {
 	o, ok := s.ConfiguredOptimizer().(interface{ BundledWithCore() bool })

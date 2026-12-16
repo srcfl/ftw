@@ -71,7 +71,6 @@ type forecastTracker struct {
 	wg                   sync.WaitGroup
 	mu                   sync.RWMutex
 	errors               []forecasting.ErrorSample
-	observations         []forecasting.Observation
 	lastRevision         string
 	pvAccumulator        telemetry.ForecastAccumulator
 	pendingPV            map[int64]forecasting.Observation // PV quarters waiting for their household decision
@@ -94,9 +93,9 @@ type forecastTracker struct {
 	observationLoadValid bool
 	issueArchiveError    bool
 	sourceChoice         forecastSourceChoice // guarded by mu
-
-	learningRecoveryChecked string // guarded by learningMu; physical learning identity
-	learningRecoveryAfterMS int64  // a pre-sync clock retries when archived evidence becomes available
+	// plannedUnconfirmed is set while the last inputs the planner got were
+	// captured before the hardware proved its identity. Guarded by mu.
+	plannedUnconfirmed bool
 }
 
 func (f *forecastTracker) Start(ctx context.Context) error {
@@ -241,6 +240,25 @@ func forecastArchiveRetryable(err error) bool {
 	return false
 }
 
+// replanOnceConfirmed replaces a plan made before the hardware proved its
+// identity. That plan has no solar forecast and no learned house load, and
+// the next scheduled plan can be 15 minutes away.
+func (f *forecastTracker) replanOnceConfirmed() {
+	f.mu.Lock()
+	unconfirmed := f.plannedUnconfirmed
+	f.plannedUnconfirmed = false
+	f.mu.Unlock()
+	if !unconfirmed {
+		return
+	}
+	f.learningMu.RLock()
+	replan := f.requestReplan
+	f.learningMu.RUnlock()
+	if replan != nil {
+		replan("site_identity_confirmed")
+	}
+}
+
 func (f *forecastTracker) observe(ctx context.Context) {
 	if f.refreshIdentity != nil {
 		f.refreshIdentity()
@@ -267,6 +285,7 @@ func (f *forecastTracker) observe(ctx context.Context) {
 	if f.configMu != nil {
 		f.configMu.RUnlock()
 	}
+	f.replanOnceConfirmed()
 	if f.curtailed != nil && f.curtailed(now) {
 		r.PVValid = false
 		r.PVReason = "curtailed"
@@ -370,45 +389,6 @@ func (f *forecastTracker) observationIntervals(ctx context.Context, r telemetry.
 	return out
 }
 
-type forecastErrorKey struct {
-	Series, Config string
-	Start, End     int64
-	Lead           int
-}
-
-func mergeForecastErrors(dst map[forecastErrorKey]forecasting.ErrorSample, src []forecasting.ErrorSample) {
-	for _, e := range src {
-		key := forecastErrorKey{e.Series, e.ConfigVersion, e.StartMS, e.EndMS, e.Lead}
-		old, ok := dst[key]
-		if !ok || e.OriginMS > old.OriginMS || (e.OriginMS == old.OriginMS && (e.IssuedAtMS > old.IssuedAtMS || (e.IssuedAtMS == old.IssuedAtMS && e.IssueID > old.IssueID))) {
-			dst[key] = e
-		}
-	}
-}
-func forecastErrorValues(m map[forecastErrorKey]forecasting.ErrorSample) []forecasting.ErrorSample {
-	out := make([]forecasting.ErrorSample, 0, len(m))
-	for _, v := range m {
-		out = append(out, v)
-	}
-	sort.Slice(out, func(i, j int) bool {
-		a, b := out[i], out[j]
-		if a.StartMS != b.StartMS {
-			return a.StartMS < b.StartMS
-		}
-		if a.Series != b.Series {
-			return a.Series < b.Series
-		}
-		if a.ConfigVersion != b.ConfigVersion {
-			return a.ConfigVersion < b.ConfigVersion
-		}
-		if a.Lead != b.Lead {
-			return a.Lead < b.Lead
-		}
-		return a.EndMS < b.EndMS
-	})
-	return out
-}
-
 func (f *forecastTracker) refreshEvidence(ctx context.Context, now time.Time) {
 	readCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
@@ -417,14 +397,8 @@ func (f *forecastTracker) refreshEvidence(ctx context.Context, now time.Time) {
 		slog.Warn("forecast calibration unavailable", "err", err)
 		return
 	}
-	observations, err := f.store.LoadForecastObservations(readCtx, now.Add(-8*24*time.Hour).UnixMilli(), now.UnixMilli())
-	if err != nil {
-		slog.Warn("forecast baselines unavailable", "err", err)
-		return
-	}
 	f.mu.Lock()
 	f.errors = errors
-	f.observations = observations
 	f.mu.Unlock()
 }
 
@@ -466,18 +440,21 @@ func (f *forecastTracker) Snapshot(_ time.Time, weather []state.ForecastPoint) m
 		// proves its binding. An explicit empty weather slice prevents fallback to
 		// old rows. The house still draws power, so the planner gets the
 		// unlearned prior at the configured annual level.
+		f.mu.Lock()
+		f.plannedUnconfirmed = true
+		f.mu.Unlock()
 		prior := f.load.PriorModel(site.Timezone)
 		return mpc.ForecastInputs{Weather: []state.ForecastPoint{}, Load: prior.PredictNoTemp}
 	}
 	site.Options.ExpectedFlows = append([]telemetry.ForecastFlow(nil), site.Options.ExpectedFlows...)
 	pv := f.pv.ForecastSnapshot()
 	load := f.load.Snapshot()
-	f.mu.RLock()
+	f.mu.Lock()
+	f.plannedUnconfirmed = false
 	history := f.errors
-	observations := f.observations
 	pvValidSinceMS, pvCheckedMS := f.pvValidSinceMS, f.observationCheckedMS
-	f.mu.RUnlock()
-	history, observations = learningEvidence(history, observations, site.PVLearningStartedMS, site.LoadLearningStartedMS)
+	f.mu.Unlock()
+	history = learningEvidence(history, site.PVLearningStartedMS, site.LoadLearningStartedMS)
 	candidateState := json.RawMessage(nil)
 	if f.candidate != nil {
 		candidateState = append(json.RawMessage(nil), f.candidate.Snapshot()...)
@@ -579,11 +556,6 @@ func (f *forecastTracker) Snapshot(_ time.Time, weather []state.ForecastPoint) m
 	for _, r := range frozen {
 		if r.FetchedAtMs <= origin.UnixMilli() {
 			latest = max(latest, r.FetchedAtMs)
-		}
-	}
-	for _, o := range observations {
-		if o.ConfigVersion == site.Revision && o.AvailableAtMS <= origin.UnixMilli() {
-			latest = max(latest, o.AvailableAtMS)
 		}
 	}
 	for _, e := range history {
@@ -766,7 +738,6 @@ func (f *forecastTracker) Snapshot(_ time.Time, weather []state.ForecastPoint) m
 		if prediction != nil {
 			issue.Series = append(issue.Series, prediction.Series...)
 		}
-		issue.Series = append(issue.Series, forecastBaselines(base, frozen, observations, site, origin)...)
 		applyForecastBandsWith(&issue, calibrator)
 		job := forecastJob{issue: issue}
 		f.mu.Lock()
@@ -917,120 +888,6 @@ func forecastPoints(slots []mpc.Slot, weather []state.ForecastPoint, site foreca
 		out = append(out, forecasting.Point{PredictionStartMS: predictionStart, StartMS: s.StartMs, EndMS: s.StartMs + int64(s.LenMin)*60000,
 			PVW: math.Max(0, -s.PVW), LoadW: math.Max(0, s.LoadW), PVKnown: known, LoadKnown: true,
 			PVQuality: quality, LoadQuality: loadQuality})
-	}
-	return out
-}
-
-// baselineObservation averages a fully covered source interval by energy.
-// It never stretches one quarter's observation across an hour or fills a gap.
-func baselineObservation(obs []forecasting.Observation, site forecastSite, start, end, origin int64) (forecasting.Observation, bool) {
-	return coverBaseline(indexBaselineObservations(obs, site, origin), start, end, site.Revision)
-}
-func indexBaselineObservations(obs []forecasting.Observation, site forecastSite, origin int64) map[int64]forecasting.Observation {
-	byStart := make(map[int64]forecasting.Observation)
-	for _, o := range obs {
-		if o.ConfigVersion != site.Revision || o.AvailableAtMS > origin || o.Validate() != nil {
-			continue
-		}
-		if old, ok := byStart[o.StartMS]; !ok || o.EndMS > old.EndMS {
-			byStart[o.StartMS] = o
-		}
-	}
-	return byStart
-}
-func coverBaseline(byStart map[int64]forecasting.Observation, start, end int64, revision string) (forecasting.Observation, bool) {
-	out := forecasting.Observation{StartMS: start, EndMS: end, PVKnown: true, LoadKnown: true, ConfigVersion: revision, Quality: "observed_baseline"}
-	var pvEnergy, loadEnergy float64
-	for cursor := start; cursor < end; {
-		o, ok := byStart[cursor]
-		if !ok || o.EndMS <= cursor || o.EndMS > end {
-			return forecasting.Observation{}, false
-		}
-		duration := float64(o.EndMS - o.StartMS)
-		pvEnergy += o.PVW * duration
-		loadEnergy += o.LoadW * duration
-		out.PVKnown = out.PVKnown && o.PVKnown
-		out.LoadKnown = out.LoadKnown && o.LoadKnown
-		out.AvailableAtMS = max(out.AvailableAtMS, o.AvailableAtMS)
-		cursor = o.EndMS
-	}
-	if end <= start {
-		return forecasting.Observation{}, false
-	}
-	out.PVW = pvEnergy / float64(end-start)
-	out.LoadW = loadEnergy / float64(end-start)
-	return out, true
-}
-func baselineDayShift(target int64, days int, zone string) (int64, bool) {
-	loc, err := time.LoadLocation(zone)
-	if err != nil {
-		loc = time.UTC
-	}
-	return baselineDayShiftAt(target, days, loc)
-}
-func baselineDayShiftAt(target int64, days int, loc *time.Location) (int64, bool) {
-	local := time.UnixMilli(target).In(loc)
-	shifted := local.AddDate(0, 0, days)
-	// A spring-forward wall hour may not exist on the source day.
-	if shifted.Hour() != local.Hour() || shifted.Minute() != local.Minute() {
-		return 0, false
-	}
-	return shifted.UnixMilli(), true
-}
-func forecastBaselines(slots []mpc.Slot, weather []state.ForecastPoint, obs []forecasting.Observation, site forecastSite, origin time.Time) []forecasting.Series {
-	out := []forecasting.Series{}
-	index := indexBaselineObservations(obs, site, origin.UnixMilli())
-	loc, err := time.LoadLocation(site.Timezone)
-	if err != nil {
-		loc = time.UTC
-	}
-	for _, name := range []string{"weather_prior", "previous_day", "previous_week", "persistence"} {
-		series := forecasting.Series{Name: name, ModelVersion: "baseline-v2-local-interval"}
-		for _, s := range slots {
-			p := forecasting.Point{StartMS: s.StartMs, EndMS: s.StartMs + int64(s.LenMin)*60000, PVQuality: "missing", LoadQuality: "missing"}
-			if p.StartMS < origin.UnixMilli() && origin.UnixMilli() < p.EndMS {
-				p.PredictionStartMS = origin.UnixMilli()
-			}
-			switch name {
-			case "weather_prior":
-				if row := forecastRow(weather, p.StartMS, origin.UnixMilli()); forecastPVKnown(row, site) && forecastFinite(row.PVWEstimated) {
-					p.PVW = math.Max(0, *row.PVWEstimated)
-					p.PVKnown = true
-					p.PVQuality = "weather"
-				}
-				p.LoadW = s.LoadW
-				p.LoadKnown = true
-				p.LoadQuality = "champion_load"
-			default:
-				target, valid := p.StartMS, true
-				if name == "previous_day" {
-					target, valid = baselineDayShiftAt(p.StartMS, -1, loc)
-				}
-				if name == "previous_week" {
-					target, valid = baselineDayShiftAt(p.StartMS, -7, loc)
-				}
-				length := p.EndMS - p.StartMS
-				if name == "persistence" {
-					// The most recent complete interval of the same duration is available
-					// even if observation delivery lagged the latest quarter boundary.
-					target = 0
-					for _, o := range obs {
-						if o.ConfigVersion == site.Revision && o.AvailableAtMS <= origin.UnixMilli() && o.EndMS <= origin.UnixMilli() && o.EndMS-length > target {
-							target = o.EndMS - length
-						}
-					}
-					valid = target > 0
-				}
-				if valid {
-					if o, ok := coverBaseline(index, target, target+length, site.Revision); ok {
-						p.PVW, p.LoadW, p.PVKnown, p.LoadKnown = o.PVW, o.LoadW, o.PVKnown, o.LoadKnown
-						p.PVQuality, p.LoadQuality = "observed_baseline", "observed_baseline"
-					}
-				}
-			}
-			series.Points = append(series.Points, p)
-		}
-		out = append(out, series)
 	}
 	return out
 }

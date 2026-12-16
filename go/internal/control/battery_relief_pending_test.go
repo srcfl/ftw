@@ -64,7 +64,7 @@ func TestEndingReliefPendingRiseBounds(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			out := capBatteryCharge([]DispatchTarget{{Driver: "first", TargetW: 0}},
 				map[string]float64{"first": tc.last}, map[string]float64{"first": tc.lowest},
-				tc.pending, tc.room, tc.room)
+				tc.pending, tc.room, tc.room, 0)
 			if got := out[0].TargetW; math.Abs(got-tc.want) > 1e-6 {
 				t.Fatalf("battery %.3f W, want %.3f W", got, tc.want)
 			}
@@ -146,7 +146,7 @@ func TestEndingReliefSharingBounds(t *testing.T) {
 				out := capBatteryCharge(targets,
 					map[string]float64{"first": tc.lastFirst, "second": -2000},
 					map[string]float64{"first": tc.lowestFirst, "second": tc.lowestSecond},
-					tc.pending, reliefRoomW, reliefRoomW)
+					tc.pending, reliefRoomW, reliefRoomW, 0)
 				if first, second := targetW(out, "first"), targetW(out, "second"); math.Abs(first-tc.wantFirst) > 1e-6 || math.Abs(second-tc.wantSecond) > 1e-6 {
 					t.Fatalf("first %.3f W, second %.3f W; want %.3f W, %.3f W", first, second, tc.wantFirst, tc.wantSecond)
 				}

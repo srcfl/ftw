@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -119,5 +120,57 @@ func TestTheRosterCarriesAnAgentsGrant(t *testing.T) {
 	now = now.Add(time.Hour)
 	if devices := (CloudRoster{Enroll: r.enroll, Tunnel: true}).Devices(); len(devices) != 0 {
 		t.Errorf("an expired agent is still listed: %+v", devices)
+	}
+}
+
+// A revoke whose save fails has still taken the row out of memory, so its
+// holds and its sessions end all the same, and the error still comes back.
+func TestARevokedAgentEndsWhenTheSaveFails(t *testing.T) {
+	dir := t.TempDir()
+	enroll, err := appenroll.LoadOrCreate(filepath.Join(dir, "nova.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.UnixMilli(1_792_000_000_000)
+	enroll.SetClock(func() (time.Time, bool) { return now, true })
+	agent, _ := newAppClient()
+	row, err := enroll.AddAgent(appenroll.AtTheBoxPage, protocol.AgentAdd{
+		Key: agent.staticPublic(), Role: apiauth.RoleAgent, Scopes: []string{protocol.ScopeLiveRead},
+		ExpiresAtMs: now.Add(time.Hour).UnixMilli()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := make(chan string, 1)
+	dropped := make(chan []byte, 1)
+	access := &AgentAccess{Enroll: enroll,
+		Holds: func(subject string) { held <- subject },
+		Drop:  func(key []byte) { dropped <- key }}
+
+	// A folder where the file goes makes the save fail.
+	path := filepath.Join(dir, appenroll.FileName)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(path, "full"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := access.RevokeAgent(row.ID); err == nil {
+		t.Fatal("the save did not fail")
+	}
+	select {
+	case subject := <-held:
+		if subject != apiauth.KindAgent+":"+row.ID {
+			t.Errorf("ended the holds of %q", subject)
+		}
+	default:
+		t.Error("the agent's holds outlive its grant")
+	}
+	select {
+	case key := <-dropped:
+		if !bytes.Equal(key, agent.staticPublic()) {
+			t.Error("dropped another key's sessions")
+		}
+	case <-time.After(3 * time.Second):
+		t.Error("the agent's sessions outlive its grant")
 	}
 }

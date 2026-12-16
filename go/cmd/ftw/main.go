@@ -90,68 +90,6 @@ import (
 // local runs.
 var Version = "dev"
 
-// CandidateTag gets injected into release container builds. It binds the
-// binary to the one beta identity that produced the image manifest.
-var CandidateTag = ""
-
-// runtimeVersionFromImageTag lets one content-addressed image serve first as
-// a beta candidate and then as stable without changing its bytes. Release
-// images bake the stable product version into the binary. docker-compose
-// supplies the immutable deployed tag. The process accepts only the stable
-// identity and the exact beta identity bound into the binary at build time.
-func runtimeVersionFromImageTag(baked, candidate, imageTag string) (string, bool) {
-	imageTag = strings.TrimSpace(imageTag)
-	if imageTag == "" {
-		return baked, false
-	}
-	base, stable := releaseVersionBase(baked)
-	if !stable || base != baked {
-		return baked, false
-	}
-	if imageTag == baked {
-		return baked, true
-	}
-	candidateBase, beta := releaseVersionBase(candidate)
-	if !beta || candidateBase != baked || candidate == candidateBase || imageTag != candidate {
-		return baked, false
-	}
-	return candidate, true
-}
-
-func releaseVersionBase(tag string) (string, bool) {
-	if !strings.HasPrefix(tag, "v") {
-		return "", false
-	}
-	base := tag
-	if i := strings.Index(base, "-beta."); i >= 0 {
-		if i+len("-beta.") == len(base) || !decimalDigits(base[i+len("-beta."):]) {
-			return "", false
-		}
-		base = base[:i]
-	} else if strings.Contains(base, "-") {
-		return "", false
-	}
-	parts := strings.Split(strings.TrimPrefix(base, "v"), ".")
-	if len(parts) != 3 {
-		return "", false
-	}
-	for _, part := range parts {
-		if part == "" || !decimalDigits(part) {
-			return "", false
-		}
-	}
-	return base, true
-}
-
-func decimalDigits(s string) bool {
-	for _, r := range s {
-		if r < '0' || r > '9' {
-			return false
-		}
-	}
-	return s != ""
-}
-
 // siteIdentityLoad is the machine's own identity, not a user's.
 //
 // Bound is set when nova.key has been adopted into a hardware-protected
@@ -325,10 +263,6 @@ func main() {
 	defer func() {
 		afterShutdown(reexecAfterShutdown, exitCode, syscall.Exec, os.Exit)
 	}()
-	imageTag := os.Getenv("FTW_IMAGE_TAG")
-	builtVersion := Version
-	resolvedVersion, imageTagApplied := runtimeVersionFromImageTag(builtVersion, CandidateTag, imageTag)
-	Version = resolvedVersion
 
 	// Subcommand dispatch — a bare first non-flag argument selects one
 	// of the bootstrap CLIs, e.g. `ftw nova-claim --url=…`.
@@ -353,7 +287,7 @@ func main() {
 	}
 
 	configPath := flag.String("config", "config.yaml", "Path to config.yaml")
-	retiredShadowSocket := flag.String("ftwdb-shadow-socket", os.Getenv("FTWDB_SHADOW_SOCKET"), "Retired; DuckDB now owns time-series storage")
+	retiredShadowSocket := flag.String("ftwdb-shadow-socket", os.Getenv("FTWDB_SHADOW_SOCKET"), "Retired and ignored")
 	webDir := flag.String("web", "web", "Path to static web UI directory")
 	driverDirFlag := flag.String("drivers", "", "Path to drivers directory (default: <config-dir>/drivers)")
 	boxFile := flag.String("box-file", defaultBoxFile, "Path to the box image's ftw-box.json, which may hold the box's claim code")
@@ -419,9 +353,6 @@ func main() {
 	stdoutHandler := slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo})
 	logger := slog.New(telemetry.NewLogHandler(stdoutHandler, logRing))
 	slog.SetDefault(logger)
-	if imageTag != "" && !imageTagApplied {
-		slog.Warn("ignoring FTW_IMAGE_TAG that does not match a built release identity", "built_version", builtVersion, "built_candidate", CandidateTag, "image_tag", imageTag)
-	}
 	slog.Info("FTW starting", "version", Version, "config", *configPath)
 
 	// Route "drivers/<name>.lua" path resolution through the drivers dir
@@ -973,8 +904,7 @@ func main() {
 			slog.Warn("forecast cache invalidation failed", "err", err)
 		}
 	}
-	forecastCurtail := newForecastCurtailment(reg, st)
-	forecastCurtail.SetReleaseEvidence(forecastReleaseEvidenceForRegistry(cfg, driverCatalog, reg))
+	forecastCurtail := newForecastCurtailment(reg, reg.LiftsPVLimit, st)
 	defer forecastCurtail.Close()
 	// Notifications: pre-declared so the hot-reload Applier can push
 	// fresh config into the provider + rule engine. Constructed
@@ -1353,7 +1283,7 @@ func main() {
 				economics.ExportBonusOreKwh = newCfg.Price.ExportBonusOreKwh
 				economics.ExportFeeOreKwh = newCfg.Price.ExportFeeOreKwh
 				economics.ExportFloorOreKwh = newCfg.Price.ExportFloorOreKwh
-				economics.VATPercent = newCfg.Price.VATPercent
+				economics.VATPercent = newCfg.Price.VAT()
 				economics.DemandPricePerKW = newCfg.Price.DemandPricePerKW
 				economics.DemandTopN = newCfg.Price.DemandTopN
 				economics.DemandNightWeight = newCfg.Price.DemandNightWeight
@@ -1367,13 +1297,9 @@ func main() {
 			ctrlMu.Unlock()
 		}
 		if priceSvc != nil && newCfg.Price != nil {
-			vat := newCfg.Price.VATPercent
-			if vat == 0 {
-				vat = 25
-			}
 			priceSvc.SetApplier(prices.Applier{
 				GridTariffOreKwh: newCfg.Price.GridTariffOreKwh,
-				VATPercent:       vat,
+				VATPercent:       newCfg.Price.VAT(),
 			})
 		}
 		if deps != nil {
@@ -1442,7 +1368,6 @@ func main() {
 		if forecastSvc != nil && !reflect.DeepEqual(newCfg.Weather, oldCfg.Weather) {
 			forecastSvc.Reconfigure(newCfg.Weather, forecastRatedPVW(newCfg.Weather), "ftw/"+Version+" github.com/srcfl/ftw")
 		}
-		forecastCurtail.SetReleaseEvidence(forecastReleaseEvidenceForRegistry(newCfg, reloadCatalog, reg))
 		applyForecastModelBinding()
 
 	}
@@ -1618,13 +1543,7 @@ func main() {
 		// planner against the house before heat.write is trusted.
 		Shadow: &heatrun.JSONLLog{Path: filepath.Join(dataDir, "heat-shadow.jsonl"), MaxBytes: 32 << 20},
 		SiteFresh: func() bool {
-			cfgMu.RLock()
-			meter := cfg.SiteMeterDriver()
-			watchdog := time.Duration(cfg.Site.WatchdogTimeoutS) * time.Second
-			cfgMu.RUnlock()
-			if watchdog <= 0 {
-				watchdog = 60 * time.Second
-			}
+			meter, watchdog := siteMeterWatchdog(cfgMu, cfg)
 			return meter != "" && !tel.IsStale(meter, telemetry.DerMeter, watchdog)
 		},
 	})
@@ -1996,7 +1915,7 @@ func main() {
 				noBatteryToEV := !(ctrl.BatteryCoversEV || boostActive)
 				ctrlMu.Unlock()
 				charging, chargeDuration := lpMgr.ChargingPeriod(st.ID)
-				minW, maxW, steps := planningLimitsForLoadpoint(st, cfg)
+				minW, maxW, steps := planningLimitsForLoadpoint(st, cfgMu, cfg)
 				specs = append(specs, &mpc.LoadpointSpec{
 					ID:               st.ID,
 					CapacityWh:       capWh,
@@ -2022,7 +1941,7 @@ func main() {
 			mpcSvc.ExportBonusOreKwh = cfg.Price.ExportBonusOreKwh
 			mpcSvc.ExportFeeOreKwh = cfg.Price.ExportFeeOreKwh
 			mpcSvc.ExportFloorOreKwh = cfg.Price.ExportFloorOreKwh
-			mpcSvc.VATPercent = cfg.Price.VATPercent
+			mpcSvc.VATPercent = cfg.Price.VAT()
 			mpcSvc.DemandPricePerKW = cfg.Price.DemandPricePerKW
 			mpcSvc.DemandTopN = cfg.Price.DemandTopN
 			mpcSvc.DemandNightWeight = cfg.Price.DemandNightWeight
@@ -2225,10 +2144,9 @@ func main() {
 			Voltage:  cfg.Fuse.Voltage,
 			PhaseCnt: cfg.Fuse.Phases,
 		})
-		// Wire the joint fuse-budget allocator: when battery + EV would
-		// together bust the fuse, dispatch publishes a cap on EV W; the
-		// loadpoint controller honours it so battery and EV cooperatively
-		// share the budget instead of oscillating against the fuse guard.
+		// When battery + EV would together bust the fuse, EVFuseBudget caps
+		// the EV and the loadpoint controller honours it, so the two share
+		// the budget instead of oscillating against the fuse guard.
 		lpController.SetFuseEVMax(func() (float64, bool) {
 			ctrlMu.Lock()
 			defer ctrlMu.Unlock()
@@ -2523,7 +2441,7 @@ func main() {
 		})
 
 		lpController.SetSiteSurplusForEV(func() (float64, bool) {
-			meterDriver := cfg.SiteMeterDriver()
+			meterDriver, watchdog := siteMeterWatchdog(cfgMu, cfg)
 			if meterDriver == "" {
 				return 0, false
 			}
@@ -2533,10 +2451,6 @@ func main() {
 			// the surplus_only "never import" promise. The watchdog
 			// timeout matches what the control loop uses elsewhere
 			// for site-meter staleness.
-			watchdog := time.Duration(cfg.Site.WatchdogTimeoutS) * time.Second
-			if watchdog <= 0 {
-				watchdog = 60 * time.Second
-			}
 			if tel.IsStale(meterDriver, telemetry.DerMeter, watchdog) {
 				return 0, false
 			}
@@ -3661,22 +3575,10 @@ func main() {
 			// exporting more PV would lose money (negative spot, no
 			// positive feed-in tariff). ComputePVCurtail picks the
 			// drivers that opted in via supports_pv_curtail and emits
-			// either a `curtail` command (limit > 0) or a one-shot
+			// either a `curtail` command (limit > 0) or a
 			// `curtail_disable` when a previously-curtailed driver
 			// drops out of the active set.
-			pendingPV := forecastCurtail.PendingDrivers(reg.Names())
-			ctrlMu.Lock()
-			for _, name := range pendingPV {
-				if ctrl.LastCurtailedDrivers == nil {
-					ctrl.LastCurtailedDrivers = make(map[string]bool)
-				}
-				ctrl.LastCurtailedDrivers[name] = true
-			}
-			curtailTargets := control.ComputePVCurtail(ctrl, tel)
-			ctrlMu.Unlock()
-			// The cap is a dispatch command and its outcome is counted; the
-			// release is not. See pv_curtail_dispatch.go.
-			dispatchPVCurtail(ctx, forecastCurtail, actuation, curtailTargets, driverCmdTimeout, tickNow)
+			runPVCurtail(ctx, forecastCurtail, actuation, ctrlMu, ctrl, tel, reg.Names(), driverCmdTimeout, tickNow)
 
 			// ---- Solar-surplus feed dispatch ----
 			// Per-tick hint to drivers whose operator armed a `solar_pv`

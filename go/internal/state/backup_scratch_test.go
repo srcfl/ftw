@@ -137,6 +137,45 @@ func TestRawCopyFolderIsHeldWhileCopying(t *testing.T) {
 	}
 }
 
+// /dev/shm is open to every local account, and the raw copy holds the whole
+// database, passwords included. SQLite would create it 0644 under umask 022.
+func TestRawCopyInShmIsOwnerOnly(t *testing.T) {
+	old := syscall.Umask(0o022)
+	defer syscall.Umask(old)
+	shm := t.TempDir()
+	orig := backupShmDir
+	t.Cleanup(func() { backupShmDir = orig })
+	backupShmDir = shm
+
+	s := freshStore(t)
+	var raw, open string
+	check := func(path string) {
+		info, err := os.Stat(path)
+		if err == nil && info.Mode().Perm()&0o077 != 0 && open == "" {
+			open = fmt.Sprintf("%s has mode %v", path, info.Mode().Perm())
+		}
+	}
+	err := s.backupToCompressed(filepath.Join(t.TempDir(), "full.gz"), func(BackupProgress) {
+		names, _ := filepath.Glob(filepath.Join(shm, "ftw-backup-*"))
+		for _, name := range names {
+			check(name)
+		}
+	}, func(path string) error {
+		raw = path
+		check(path)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Dir(raw) != shm {
+		t.Fatalf("raw copy went to %s, not the shm folder", raw)
+	}
+	if open != "" {
+		t.Fatal(open)
+	}
+}
+
 // ownRawCopy finds this process's raw copy beside dst or, on Linux, among its
 // open files in /dev/shm.
 func ownRawCopy(dst string) string {

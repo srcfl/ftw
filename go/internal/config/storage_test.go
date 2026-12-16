@@ -590,3 +590,40 @@ func TestStoredZeroTimingsLoadAsDefaults(t *testing.T) {
 			got.Site.ControlIntervalS, got.Site.WatchdogTimeoutS, got.Site.SlewRateW)
 	}
 }
+
+// A home that never set VAT pays the Swedish 25 %. One that sets 0 %, such
+// as a business that reclaims VAT, keeps 0 % through a save and a reload.
+func TestStoredVATKeepsZeroApartFromUnset(t *testing.T) {
+	path, _, st := importedLiveSettings(t)
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Price = &Price{Provider: "sourceful"}
+	if got := cfg.Price.VAT(); got != 25 {
+		t.Fatalf("unset VAT = %v, want 25", got)
+	}
+	zero := 0.0
+	cfg.Price.VATPercent = &zero
+	if err := SaveStored(st, path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Price.VAT() != 0 {
+		t.Fatalf("stored 0 %% VAT reloads as %v", got.Price.VAT())
+	}
+	got.Price.VATPercent = nil
+	if err := SaveStored(st, path, got); err != nil {
+		t.Fatal(err)
+	}
+	if got, err = Load(path); err != nil || got.Price.VAT() != 25 {
+		t.Fatalf("cleared VAT reloads as %v (%v), want 25", got.Price.VAT(), err)
+	}
+	var nilPrice *Price
+	if nilPrice.VAT() != 25 {
+		t.Fatal("no price section gives no default VAT")
+	}
+}

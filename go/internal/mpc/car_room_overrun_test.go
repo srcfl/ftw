@@ -67,11 +67,8 @@ func TestValidatePlanNamesTheCarRoomOverrun(t *testing.T) {
 
 // carRoomOptimizer plans as the fleet worker does on the field night: in
 // the first slot where the house draws, the battery covers the house and
-// the car charges on the room that frees. Every other rule holds. A
-// downside worker plans the caution forecast first, as Energyplan does.
-type carRoomOptimizer struct{ downside bool }
-
-func (o carRoomOptimizer) UsesDownsidePV() bool { return o.downside }
+// the car charges on the room that frees. Every other rule holds.
+type carRoomOptimizer struct{}
 
 func (carRoomOptimizer) Optimize(_ context.Context, slots []Slot, p Params) (Plan, error) {
 	lp := p.activeLoadpoints()[0]
@@ -181,7 +178,7 @@ func TestCarRoomWorkerPlanWhenCoreCannotPlan(t *testing.T) {
 // plan's error once caution fails. Core publishes that point plan, so the
 // plan reads as one without the extra forecast margin.
 func TestCarRoomPointPlanIsWithoutCaution(t *testing.T) {
-	svc := carRoomFieldService(t, carRoomOptimizer{downside: true}, 2)
+	svc := carRoomFieldService(t, carRoomOptimizer{}, 2)
 	svc.PVForecastSafetyK = .3
 	svc.ForecastSnapshot = func(time.Time, []state.ForecastPoint) ForecastInputs {
 		return ForecastInputs{Load: func(time.Time) float64 { return 800 },

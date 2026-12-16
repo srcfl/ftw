@@ -1,3 +1,6 @@
+// Package savings works out how much the batteries and solar saved: the
+// measured grid flow at the tariff, against what the home would have paid
+// without them. Pure functions only; callers load the inputs from state.Store.
 package savings
 
 import "github.com/srcfl/ftw/go/internal/gridcost"

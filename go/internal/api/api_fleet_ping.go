@@ -20,9 +20,6 @@ type fleetPingView struct {
 	// FTWRelay lets Settings state FTW's retention rules only when the running
 	// process is using the endpoint those rules govern.
 	FTWRelay bool `json:"ftw_relay"`
-	// ThroughRelay is true when the report goes to FTW Cloud through the
-	// Oblivious HTTP relay, so FTW Cloud never sees the box's address.
-	ThroughRelay bool `json:"through_relay"`
 	// Payload is the whole message, exactly as it would be posted.
 	Payload any `json:"payload"`
 	// Energy is the daily energy report under the same answer, built by the
@@ -47,11 +44,10 @@ func (s *Server) handleFleetPing(w http.ResponseWriter, r *http.Request) {
 
 	endpoint := s.deps.FleetPing.Endpoint()
 	view := fleetPingView{
-		Enabled:      enabled,
-		Endpoint:     endpoint,
-		FTWRelay:     endpoint == config.DefaultFleetPingEndpoint || s.deps.FleetPing.ThroughRelay(),
-		ThroughRelay: s.deps.FleetPing.ThroughRelay(),
-		Payload:      s.deps.FleetPing.Payload(),
+		Enabled:  enabled,
+		Endpoint: endpoint,
+		FTWRelay: endpoint == config.DefaultFleetPingEndpoint,
+		Payload:  s.deps.FleetPing.Payload(),
 	}
 	if s.deps.EnergyReport != nil {
 		p := s.deps.EnergyReport.Preview(r.Context())

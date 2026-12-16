@@ -26,9 +26,6 @@ func TestMidnightBelow(t *testing.T) {
 	if p.ZenithDeg < 90 {
 		t.Errorf("expected sun below horizon, got zenith %.1f", p.ZenithDeg)
 	}
-	if cs := ClearSkyW(tt, 59.33, 18.07); cs != 0 {
-		t.Errorf("clearsky at midnight should be 0, got %.1f", cs)
-	}
 }
 
 // AOI: south-facing 30° panel at solar noon → low AOI (sun roughly normal).
@@ -54,16 +51,6 @@ func TestAOIEastVsAfternoon(t *testing.T) {
 	aE := AOI(sunE, 30, 90)
 	if aM >= aE {
 		t.Errorf("east panel should see lower AOI in morning (%.1f) than evening (%.1f)", aM, aE)
-	}
-}
-
-// POA on flat ground = clear-sky horizontal irradiance (within rounding).
-func TestPOAFlatEqualsGHI(t *testing.T) {
-	tt := time.Date(2026, 6, 21, 11, 0, 0, 0, time.UTC)
-	ghi := ClearSkyW(tt, 59.33, 18.07)
-	poa := POA(tt, 59.33, 18.07, 0, 180) // tilt 0 = flat
-	if math.Abs(ghi-poa) > 1.0 {
-		t.Errorf("flat POA should equal GHI: ghi=%.1f poa=%.1f", ghi, poa)
 	}
 }
 

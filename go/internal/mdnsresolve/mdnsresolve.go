@@ -314,19 +314,8 @@ func (d *Dialer) Dial(network, address string) (net.Conn, error) {
 	return d.DialContext(ctx, network, address)
 }
 
-// DialContext dials with default settings.
-func DialContext(ctx context.Context, network, address string) (net.Conn, error) {
-	var d Dialer
-	return d.DialContext(ctx, network, address)
-}
-
-// DialTimeout mirrors net.DialTimeout with mDNS resolution added.
-func DialTimeout(network, address string, timeout time.Duration) (net.Conn, error) {
-	return DialTimeoutWithOptions(network, address, timeout, false)
-}
-
-// DialTimeoutWithOptions mirrors DialTimeout and carries the core's explicit
-// mDNS trust decision to the TCP capability.
+// DialTimeoutWithOptions mirrors net.DialTimeout with mDNS resolution added
+// and carries the core's explicit mDNS trust decision to the TCP capability.
 func DialTimeoutWithOptions(network, address string, timeout time.Duration, allowUnverifiedLocal bool) (net.Conn, error) {
 	d := Dialer{
 		Dialer:               net.Dialer{Timeout: timeout},

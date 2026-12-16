@@ -824,3 +824,23 @@ func TestOnlineRawWByTypeSkipsOfflineDrivers(t *testing.T) {
 		t.Fatalf("online batteries = %v, want only a at -3000 W", got)
 	}
 }
+
+// A register that holds the largest float32 as "not available" is finite, so
+// only its size tells it from a reading.
+func TestImpossiblePowerNeverReachesSmoothing(t *testing.T) {
+	const filler = math.MaxFloat32
+	for _, tc := range []struct {
+		der DerType
+		w   float64
+	}{{DerMeter, filler}, {DerMeter, -filler}, {DerPV, -filler}, {DerBattery, filler}, {DerEV, filler}, {DerMeter, math.MaxInt32}} {
+		if ValidateReading(tc.der, tc.w, nil) == nil {
+			t.Errorf("%s: %g W was accepted", tc.der, tc.w)
+		}
+	}
+	s := NewStore()
+	s.Update("m", DerMeter, 1200, nil, nil)
+	s.Update("m", DerMeter, filler, nil, nil)
+	if r := s.Get("m", DerMeter); r == nil || r.RawW != 1200 || r.SmoothedW != 1200 {
+		t.Fatalf("reading after a filler value = %+v, want the 1200 W before it", r)
+	}
+}

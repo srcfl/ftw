@@ -736,9 +736,6 @@ func (w *writer) tunAs(kind int, frame []byte) error {
 	return nil
 }
 
-// write sends one frame under the socket's one write lock.
-func (w *writer) write(frame []byte) error { return w.writeAs(websocket.BinaryMessage, frame) }
-
 // writeAs sends one frame the way kind says where the connection carries
 // it: over QUIC, on the bulk stream or as a datagram. A WebSocket carries
 // every kind as a binary message.

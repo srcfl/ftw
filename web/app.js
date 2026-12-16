@@ -244,7 +244,6 @@
   const overviewHealth = $("overview-health");
   const overviewHealthLabel = $("overview-health-label");
   const driversGrid = $("drivers-grid");
-  const dispatchList = $("dispatch-list");
   const modeButtons = $("mode-buttons");
   const gridTargetSlider = $("grid-target-slider");
   const gridTargetValue = $("grid-target-value");
@@ -636,9 +635,7 @@
     }
 
     // PUSH CHART DATA FIRST — never let a DOM render error somewhere below
-    // silently kill the chart-update path. (Prior bug: missing #dispatch-list
-    // threw inside renderDispatch, which is between renderDrivers and
-    // pushChartData, so the chart starved while ticks kept incrementing.)
+    // silently kill the chart-update path.
     try {
       // Build a {driver → target_w} index from the dispatch array so the
       // per-battery push below doesn't need an inner loop.
@@ -1045,9 +1042,6 @@
       clearTimeout(controlFeedbackExpiry);
       controlFeedbackExpiry = setTimeout(function () { updateControlFeedback(data, false); paintEnergyFlow(data, false); }, 15000);
     }
-
-    // Dispatch
-    renderDispatch(data.dispatch || []);
 
     // Chart push happens at the top of render() for resilience to DOM errors.
     // The rAF loop redraws ~30fps for the smooth flowing feel.
@@ -1870,10 +1864,6 @@
     return actions;
   }
 
-  function formatOptionalW(w) {
-    return w == null ? "—" : formatW(w);
-  }
-
   // offGridForceConfirmed asks before a charge is forced off the grid (the
   // V2X panel and the EV Charge now button). The text lives in offgrid.js.
   function offGridForceConfirmed(name, power) {
@@ -2202,30 +2192,11 @@
     });
   }
 
-  function renderDispatch(dispatch) {
-    // index.html no longer has #dispatch-list — graceful no-op if missing
-    if (!dispatchList) return;
-    dispatchList.innerHTML = "";
-    dispatch.forEach(function (d) {
-      var item = document.createElement("div");
-      item.className = "dispatch-item";
-      item.innerHTML =
-        '<span class="dispatch-driver">' + escHtml(d.driver) + "</span>" +
-        "<span>" +
-        '<span class="dispatch-target">' + formatPower(d.target_w, "battery") + "</span>" +
-        (d.clamped ? '<span class="dispatch-clamped">CLAMPED</span>' : "") +
-        "</span>";
-      dispatchList.appendChild(item);
-    });
-    if (dispatch.length === 0) {
-      dispatchList.innerHTML = '<div class="dispatch-item" style="color:var(--text-dim)">No dispatch targets</div>';
-    }
-  }
 
-  function escHtml(str) {
-    var div = document.createElement("div");
-    div.textContent = str;
-    return div.innerHTML;
+  // Names also go inside quoted attributes, so quotes are escaped too.
+  function escHtml(s) {
+    return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   }
 
   // ---- API ----
@@ -2721,19 +2692,6 @@
       });
   }
 
-  // Fire-and-forget wrappers around postJson. postJson itself rethrows
-  // so callers that chain .then/.finally behave correctly;
-  // here we explicitly mark the rejection handled so the browser
-  // doesn't log "Uncaught (in promise)" on every network hiccup.
-  // postJson has already console.warn'd the failure.
-  function setTarget(w) {
-    postJson("/api/target", { grid_target_w: w }).catch(function () {});
-  }
-
-  function setPeakLimit(w) {
-    postJson("/api/peak_limit", { peak_limit_w: w }).catch(function () {});
-  }
-
   // POST the new hard-rule peak ceiling. 0 = disabled (operator opted
   // out of tariff protection — only the physical fuse applies).
   // Returns the postJson promise so callers can clear dirty + show
@@ -2742,12 +2700,15 @@
     return postJson("/api/peak_import_ceiling", { peak_import_ceiling_w: w });
   }
 
+  // Fire and forget. postJson has already console.warn'd a failure and
+  // rethrows it for callers that chain; marking it handled here keeps the
+  // browser from logging "Uncaught (in promise)" on a network hiccup.
   function setBatteryCoversEV(enabled) {
     postJson("/api/battery_covers_ev", { enabled: !!enabled }).catch(function () {});
   }
 
   function postJson(url, body) {
-    // CONTROL write — strict (FIX-B). Covers /api/target, /api/peak_limit,
+    // CONTROL write — strict (FIX-B). Covers /api/target,
     // /api/peak_import_ceiling, /api/battery_covers_ev,
     // /api/ev/command, … (every state-changing dashboard knob routes here).
     return apiFetch(url, {

@@ -786,6 +786,12 @@ type evMeterLimit struct {
 	batteryYield   evBatteryYield
 }
 
+// startWaits reports that a plugged pool has no cap: its start still needs
+// evRestartDwell of room, which new battery charge leaves alone meanwhile
+// (capBatteryCharge). It does not ask for roomSince: the battery's dispatch
+// may read the first reading with room before the charger's tick does.
+func (l *evMeterLimit) startWaits() bool { return l.set && l.capW <= 0 }
+
 type evPool struct {
 	offerW, wantW, minW, phases float64
 	offerKnown                  bool
@@ -1398,19 +1404,4 @@ func qualifiedFuseObservation(r *telemetry.DerReading, now time.Time) (telemetry
 	}
 	p, ok := telemetry.ControlPowerObservation(r.RawW, r.Data, r.UpdatedAt)
 	return p, ok && !p.Seen().After(now) && now.Sub(p.Seen()) <= telemetry.ControlWindowDuration
-}
-
-func publishBatterylessEVFuseBudget(store *telemetry.Store, state *State, fuseMaxW float64) {
-	meter := store.Get(state.SiteMeterDriver, telemetry.DerMeter)
-	state.FuseEVMaxW, state.FuseSaturated, state.FuseSaturatedByImport = 0, false, false
-	evInMeterW := state.evInMeterW()
-	demand := math.Max(evInMeterW, scheduledEVPowerW(state))
-	if meter == nil || demand <= 0 {
-		return
-	}
-	ceilingW := state.phaseImportCeilingW(fuseMaxW, meter)
-	cap := evHeadroomW(ceilingW, math.Max(meter.RawW, meter.SmoothedW), evInMeterW)
-	state.FuseEVMaxW = math.Min(demand, cap)
-	state.FuseSaturated = demand > cap
-	state.FuseSaturatedByImport = state.FuseSaturated && state.importLimitSets(ceilingW)
 }

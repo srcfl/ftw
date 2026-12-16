@@ -92,8 +92,7 @@ func researchSiteShape(cfg *config.Config, cfgMu *sync.RWMutex) research.SiteSha
 	}
 	if w := cfg.Weather; w != nil {
 		sh.HasPV = w.PVRatedW > 0 || len(w.PVArrays) > 0
-		sh.HasLocation = w.Latitude != 0 || w.Longitude != 0
-		sh.Latitude, sh.Longitude = w.Latitude, w.Longitude
 	}
+	sh.Latitude, sh.Longitude, sh.HasLocation = siteLocation(cfg)
 	return sh
 }

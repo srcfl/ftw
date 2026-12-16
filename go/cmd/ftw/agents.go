@@ -554,9 +554,8 @@ func (b boxPageAgents) RevokeAgent(by, id string) error {
 	}
 	err := b.p.access.RevokeAgent(id)
 	b.record(by, protocol.MsgAgentRevoke, id, err)
-	if err == nil {
-		b.p.state.Forget(id)
-	}
+	// A failed save has still removed the row.
+	b.p.state.Forget(id)
 	return err
 }
 
@@ -607,8 +606,8 @@ func (boxPageGrant) Grant() (appproto.Enrolment, bool) {
 	return appproto.Enrolment{Role: apiauth.RoleOwner, Epoch: 1}, true
 }
 
-// discardSender takes frames nobody reads: the box page reads a command's
-// outcome from the command log instead.
+// discardSender takes frames nobody reads: the box page gets a command's
+// outcome from Decide instead.
 type discardSender struct{}
 
 func (discardSender) Send([]byte) error { return nil }

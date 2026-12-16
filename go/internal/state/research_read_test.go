@@ -36,3 +36,34 @@ func TestLatestForecastIssueAtIsCausal(t *testing.T) {
 		t.Fatalf("closed archive gave %v %v", rows, err)
 	}
 }
+
+func TestFirstHistoryReadsEveryKindOfRowInTheWindow(t *testing.T) {
+	ctx := context.Background()
+	at := time.Now().Add(-48 * time.Hour).Truncate(time.Hour).UnixMilli()
+	for name, record := range map[string]func(*Store, int64) error{
+		"one tick":  func(s *Store, ms int64) error { return s.RecordHistory(HistoryPoint{TsMs: ms, JSON: `{}`}) },
+		"whole row": func(s *Store, ms int64) error { return s.RecordTick(HistoryPoint{TsMs: ms, JSON: `{}`}, nil) },
+		"a flow out": func(s *Store, ms int64) error {
+			return s.RecordTick(HistoryPoint{TsMs: ms, Missing: MissingLoad, JSON: `{}`}, nil)
+		},
+	} {
+		s := freshStore(t)
+		if err := s.EnableHistoryAggregation(); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := s.FirstHistoryMS(ctx, 0, at); err != nil || got != 0 {
+			t.Errorf("%s: an empty history starts at %d, %v", name, got, err)
+		}
+		for _, ms := range []int64{at - 3_600_000, at, at + 3_600_000} {
+			if err := record(s, ms); err != nil {
+				t.Fatal(name, err)
+			}
+		}
+		if got, err := s.FirstHistoryMS(ctx, at-1, at+7_200_000); err != nil || got != at {
+			t.Errorf("%s: first row = %d, %v, want %d", name, got, err, at)
+		}
+		if got, err := s.FirstHistoryMS(ctx, at+3_600_001, at+7_200_000); err != nil || got != 0 {
+			t.Errorf("%s: first row after the last = %d, %v", name, got, err)
+		}
+	}
+}

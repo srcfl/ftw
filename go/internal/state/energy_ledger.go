@@ -541,20 +541,3 @@ func (s *Store) PruneEnergyLedger(ctx context.Context, now time.Time) (hourly, d
 	}
 	return hourly, daily, nil
 }
-
-func (s *Store) rollupEnergyLedgerChunk(ctx context.Context, fromMS, toMS int64) (int64, error) {
-	return s.rollupEnergyLedgerWidth(ctx, fromMS, toMS, EnergyLedgerRollupBucketMS)
-}
-
-func min64(a, b int64) int64 {
-	if a < b {
-		return a
-	}
-	return b
-}
-func max64(a, b int64) int64 {
-	if a > b {
-		return a
-	}
-	return b
-}

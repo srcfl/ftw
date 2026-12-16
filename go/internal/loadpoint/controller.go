@@ -549,7 +549,7 @@ func (c *Controller) sendCycleWithDeadline(
 	return c.send(cmdCtx, driver, payload)
 }
 
-// SetFuseEVMax wires the joint allocator's verdict from control.State.
+// SetFuseEVMax wires the EV's share of the fuse, control.EVFuseBudget.
 // Called once at startup from main.go. The returned (cap_w, true) is
 // honored as a hard upper bound on this tick's EV command; (_, false)
 // means no constraint. Pass nil to disable.
@@ -2818,7 +2818,7 @@ func (c *Controller) setSurplusStepW(id string, w float64) {
 	c.surplusStepW[id] = w
 }
 
-// computeCommand resolves the W setpoint for a plugged loadpoint.
+// computeCommandForBudget resolves the W setpoint for a plugged loadpoint.
 // Returns (0, false) when the planner has no allocation for this
 // slot — caller commands an explicit 0 W standdown rather than
 // leaving the charger riding the previous setpoint.
@@ -2831,10 +2831,6 @@ func (c *Controller) setSurplusStepW(id string, w float64) {
 // the plan budget, bounded the result — the caller records that as the
 // commanded reason so a fuse-starved 0 W never reads as "the plan
 // chose 0" (#1009).
-func (c *Controller) computeCommand(now time.Time, lpCfg Config, currentPowerW float64) (float64, bool, bool) {
-	return c.computeCommandForBudget(now, lpCfg, currentPowerW, true)
-}
-
 func (c *Controller) computeCommandForBudget(now time.Time, lpCfg Config, currentPowerW float64, clampFuse bool) (float64, bool, bool) {
 	if c.plan == nil {
 		return 0, false, false
@@ -2912,8 +2908,8 @@ func (c *Controller) computeCommandForBudget(now time.Time, lpCfg Config, curren
 		}
 		wantW = maxW
 	}
-	// Joint fuse allocator (dispatch.go) caps EV demand when battery + EV
-	// would together bust the fuse. Honour it before snapping to the
+	// control.EVFuseBudget caps EV demand when battery + EV would together
+	// bust the fuse. Honour it before snapping to the
 	// charger's discrete steps so the snap chooses a level under the cap.
 	fuseCapped := false
 	if clampFuse && c.fuseEVMax != nil {

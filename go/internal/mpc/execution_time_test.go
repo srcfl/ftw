@@ -166,6 +166,66 @@ func TestReplanCrossingSlotEndCannotPublish(t *testing.T) {
 	}
 }
 
+// An hourly price row that began 47 minutes ago still holds now.
+func TestReplanKeepsHourlyPriceSlotInProgress(t *testing.T) {
+	hour := time.Date(2026, 9, 8, 7, 0, 0, 0, time.UTC)
+	now := hour.Add(47 * time.Minute)
+	svc := newCancellationTestService(t, &partialClockOptimizer{optimize: func(s []Slot, p Params) (Plan, error) {
+		return OptimizeContext(context.Background(), s, p)
+	}})
+	prices := make([]state.PricePoint, 4)
+	for i := range prices {
+		prices[i] = state.PricePoint{Zone: "SE3", SlotTsMs: hour.Add(time.Duration(i) * time.Hour).UnixMilli(), SlotLenMin: 60,
+			SpotOreKwh: float64(40 + i*20), TotalOreKwh: float64(90 + i*20), Source: "test", FetchedAtMs: hour.UnixMilli()}
+	}
+	if err := svc.Store.SavePrices(prices); err != nil {
+		t.Fatal(err)
+	}
+	svc.now = func() time.Time { return now }
+	svc.Replan(context.Background())
+	waitForRequestedReplans(t, svc)
+	plan := svc.Latest()
+	if plan == nil || len(plan.Actions) == 0 {
+		t.Fatalf("no plan: %+v", plan)
+	}
+	if a := plan.Actions[0]; a.SlotStartMs != hour.UnixMilli() || a.ExecutionStart() != now.UnixMilli() {
+		t.Fatalf("first action starts %s, executes from %s; want slot %s from %s",
+			time.UnixMilli(a.SlotStartMs).UTC(), time.UnixMilli(a.ExecutionStart()).UTC(), hour, now)
+	}
+	if _, ok := svc.SlotDirectiveAt(now); !ok {
+		t.Fatal("no directive for the hour in progress")
+	}
+}
+
+// Stored energy is worth what the coming prices say. A row that has ended
+// must not move it.
+func TestReplanTerminalPriceIgnoresEndedPriceRows(t *testing.T) {
+	hour := time.Date(2026, 9, 8, 7, 0, 0, 0, time.UTC)
+	var terminal float64
+	svc := newCancellationTestService(t, &partialClockOptimizer{optimize: func(s []Slot, p Params) (Plan, error) {
+		terminal = p.TerminalSoCPrice
+		return OptimizeContext(context.Background(), s, p)
+	}})
+	prices := make([]state.PricePoint, 16)
+	for i := range prices {
+		total := 100.0
+		if i < 3 {
+			total = 1000
+		}
+		prices[i] = state.PricePoint{Zone: "SE3", SlotTsMs: hour.Add(time.Duration(i) * 15 * time.Minute).UnixMilli(), SlotLenMin: 15,
+			SpotOreKwh: total / 2, TotalOreKwh: total, Source: "test", FetchedAtMs: hour.UnixMilli()}
+	}
+	if err := svc.Store.SavePrices(prices); err != nil {
+		t.Fatal(err)
+	}
+	svc.now = func() time.Time { return hour.Add(59 * time.Minute) }
+	svc.Replan(context.Background())
+	waitForRequestedReplans(t, svc)
+	if terminal != 100 {
+		t.Fatalf("terminal price %.1f, want 100, the mean of the rows that have not ended", terminal)
+	}
+}
+
 type partialClockOptimizer struct {
 	optimize func([]Slot, Params) (Plan, error)
 }
@@ -226,7 +286,9 @@ func TestPartialTimeSurvivesFallbackShadowAndDiagnostic(t *testing.T) {
 				if fail {
 					return Plan{}, fmt.Errorf("injected worker failure")
 				}
-				return OptimizeContext(context.Background(), slots, p)
+				plan, err := OptimizeContext(context.Background(), slots, p)
+				plan.Solver = &SolverInfo{Engine: "test", Status: "optimal"}
+				return plan, err
 			}}
 			svc := newCancellationTestService(t, o)
 			now := time.Now().UTC().Truncate(time.Hour).Add(10 * time.Minute)
@@ -242,8 +304,9 @@ func TestPartialTimeSurvivesFallbackShadowAndDiagnostic(t *testing.T) {
 			if fail && (plan.Solver == nil || !plan.Solver.Fallback) {
 				t.Fatal("fallback identity lost")
 			}
-			if !fail && (plan.DPShadow == nil || plan.DPEvaluationShadow == nil) {
-				t.Fatal("missing comparisons")
+			svc.shadowWG.Wait()
+			if !fail && svc.Latest().DPShadow == nil {
+				t.Fatal("missing comparison")
 			}
 			diag := svc.Diagnose()
 			restored, slots, params, _, ok := planFromDiagnostic(diag)

@@ -45,12 +45,3 @@ func Get(name string) (Provider, error) {
 	}
 	return p, nil
 }
-
-// Names returns all registered provider names in arbitrary order.
-func Names() []string {
-	out := make([]string, 0, len(providers))
-	for k := range providers {
-		out = append(out, k)
-	}
-	return out
-}

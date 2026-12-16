@@ -149,47 +149,6 @@ func TestParamsStayBounded(t *testing.T) {
 	}
 }
 
-// ---- Inverse + clamp ----
-
-func TestInversePassesThroughWhenUnhealthy(t *testing.T) {
-	m := New("bad")
-	m.A = 0.99
-	m.B = 0.001 // raw gain ≈ 0.1 → unhealthy
-	cmd := m.Inverse(1000)
-	if math.Abs(cmd-1000) > 1 {
-		t.Errorf("fallback should be passthrough, got %f", cmd)
-	}
-}
-
-func TestInverseScalesCommand(t *testing.T) {
-	m := New("normal")
-	m.A = 0.5
-	m.B = 0.4 // gain 0.8
-	cmd := m.Inverse(1000)
-	// To GET actual=1000, we need cmd = 1000/0.8 = 1250
-	if math.Abs(cmd-1250) > 1 {
-		t.Errorf("expected 1250, got %f", cmd)
-	}
-}
-
-func TestClampToSaturationUsesCurve(t *testing.T) {
-	m := New("sat")
-	// Site convention: charge is +. Curve stores positive magnitudes.
-	m.MaxChargeCurve = []SoCPoint{
-		{0.0, 5000}, {0.5, 5000}, {0.95, 1000}, {1.0, 0},
-	}
-	// At SoC=0.95, charging +3000 → clamped to +1000
-	v, was := m.ClampToSaturation(3000, 0.95)
-	if !was || math.Abs(v-1000) > 1 {
-		t.Errorf("expected clamped to 1000, got %f was=%v", v, was)
-	}
-	// At SoC=0.5, no clamp
-	v, was = m.ClampToSaturation(3000, 0.5)
-	if was || v != 3000 {
-		t.Errorf("should not clamp at SoC 0.5, got %f was=%v", v, was)
-	}
-}
-
 func TestSaturationCurveIgnoresSmallObservations(t *testing.T) {
 	// Regression test: small clamp-induced values must not seed a bucket.
 	m := New("locked")

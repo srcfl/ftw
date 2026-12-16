@@ -62,11 +62,11 @@ func makeSeedStore(gridW float64, pvW float64, batteries []batterySetup) *teleme
 }
 
 // slotDirective returns a SlotDirectiveFunc that always returns the given
-// directive. The slot spans 15 min centred around now.
+// directive. The slot is 15 min with now in its middle: a quarter on the clock
+// could end while the test runs, and dispatch idles in its last half second.
 func slotDirective(energyWh float64, strategy string) SlotDirectiveFunc {
+	start := time.Now().Add(-7 * time.Minute)
 	return func(_ time.Time) (SlotDirective, bool) {
-		now := time.Now()
-		start := now.Truncate(15 * time.Minute)
 		return SlotDirective{
 			SlotStart:       start,
 			SlotEnd:         start.Add(15 * time.Minute),
@@ -78,9 +78,8 @@ func slotDirective(energyWh float64, strategy string) SlotDirectiveFunc {
 
 // slotDirectiveWithGrid is like slotDirective but also carries PlannedGridW.
 func slotDirectiveWithGrid(energyWh float64, strategy string, plannedGridW float64) SlotDirectiveFunc {
+	start := time.Now().Add(-7 * time.Minute)
 	return func(_ time.Time) (SlotDirective, bool) {
-		now := time.Now()
-		start := now.Truncate(15 * time.Minute)
 		return SlotDirective{
 			SlotStart:       start,
 			SlotEnd:         start.Add(15 * time.Minute),
@@ -139,24 +138,6 @@ func assertSign(t *testing.T, label string, targets []DispatchTarget, want strin
 	if got != want {
 		t.Errorf("%s: expected sign=%q totalW=%.0f; got sign=%q (targets=%v)",
 			label, want, total, got, targets)
-	}
-}
-
-// assertApprox checks |got - want| < tol and prints a descriptive diff.
-func assertApprox(t *testing.T, label string, got, want, tol float64) {
-	t.Helper()
-	if math.Abs(got-want) > tol {
-		t.Errorf("%s: got %.1f want %.1f (tol ±%.0f)", label, got, want, tol)
-	}
-}
-
-// assertFuseNotExceeded checks that the projected grid (meter + battery correction)
-// stays within fuseMaxW.
-func assertFuseNotExceeded(t *testing.T, label string, targets []DispatchTarget, rawGridW, fuseMaxW float64) {
-	t.Helper()
-	projected := rawGridW + totalTarget(targets)
-	if math.Abs(projected) > fuseMaxW+10 {
-		t.Errorf("%s: projected grid %.0f W exceeds fuse %.0f W", label, projected, fuseMaxW)
 	}
 }
 

@@ -72,14 +72,13 @@ describe("the fleet statistics panel", () => {
     assert.equal(config.fleet_ping, undefined, "render() wrote a config section");
   });
 
-  it("says what goes beside each message through the relay", () => {
-    // The sealed request carries a random report id and the send day. A
-    // screen that says "no id, no timestamp" and leaves those out would be
-    // the claim this tab exists not to make.
-    const html = render({});
-    assert.match(html, /random number, drawn new for each report so FTW Cloud counts it once/);
-    assert.match(html, /UTC day it was sent/);
-    assert.match(html, /with what goes beside it/);
+  it("says what goes beside the energy report", () => {
+    // Its request carries a random report id and the send day. A screen that
+    // says "no box id" and leaves those out would be the claim this tab
+    // exists not to make.
+    const energy = render({}).split("Daily energy report")[1];
+    assert.match(energy, /random number, drawn new for each report so FTW Cloud counts it once/);
+    assert.match(energy, /UTC day it was sent/);
   });
 
   it("names the reports, says which are linked to the home, and that the daily ones never travel together", () => {
@@ -95,11 +94,11 @@ describe("the fleet statistics panel", () => {
     assert.doesNotMatch(html, /anonymous statistics/i);
   });
 
-  it("does not say a relay hides the address while none is named", () => {
+  it("says who sees the address of each report, and that nothing hides it", () => {
     const html = render({});
-    assert.match(html, /until FTW names a relay, the receiving service sees the address/);
+    assert.match(html, /the receiving service sees the address during the request/);
     assert.match(html, /It goes straight to FTW Cloud, which sees the address while the request is open/);
-    assert.doesNotMatch(html, /independent relay/);
+    assert.doesNotMatch(html, /relay/i);
   });
 
   it("names every field the message carries", () => {
@@ -157,15 +156,15 @@ describe("the fleet statistics panel", () => {
     assert.match(html, /<p class="hint fleet-ping-limits">Two limits/);
   });
 
-  it("says the relay keeps totals rather than reports or unique-box counts", () => {
-    const line = whereLine({ enabled: true, endpoint: "https://relay.ftw.energy/fleet", ftw_relay: true, payload });
+  it("says FTW Cloud keeps totals rather than reports or unique-box counts", () => {
+    const line = whereLine({ enabled: true, endpoint: "https://cloud.ftw.energy/v1/fleet", ftw_relay: true, payload });
     assert.match(line, /adds the report to that day.s totals/i);
     assert.match(line, /then drops it/i);
     assert.match(line, /does not save the source address/i);
     assert.match(line, /reports, not unique boxes/i);
   });
 
-  it("does not promise FTW relay handling for a custom collector", () => {
+  it("does not promise FTW Cloud's handling for a custom collector", () => {
     const line = whereLine({ enabled: true, endpoint: "https://collector.example.test/fleet", ftw_relay: false, payload });
     assert.match(line, /custom collector/i);
     assert.match(line, /cannot say what that service stores/i);
@@ -182,11 +181,11 @@ describe("the fleet statistics panel", () => {
 });
 
 describe("the line under the payload", () => {
-  const endpoint = "https://relay.ftw.energy/fleet";
+  const endpoint = "https://cloud.ftw.energy/v1/fleet";
 
   it("says where the message goes while the ping is on", () => {
     const line = whereLine({ enabled: true, endpoint, ftw_relay: true, payload });
-    assert.match(line, /Sent to https:\/\/relay\.ftw\.energy/);
+    assert.match(line, /Sent to https:\/\/cloud\.ftw\.energy\/v1\/fleet/);
     assert.match(line, /once a day/);
   });
 
@@ -209,7 +208,7 @@ describe("the line under the payload", () => {
     assert.match(line, /Nothing is sent/);
     // The address still shows: somebody deciding whether to switch it on
     // needs to see where it would go.
-    assert.match(line, /relay\.ftw\.energy/);
+    assert.match(line, /cloud\.ftw\.energy\/v1\/fleet/);
   });
 
   it("reads a missing body as off rather than as sending", () => {
@@ -236,13 +235,6 @@ describe("the statistics line", () => {
     assert.match(shareLine({ statistics: false, statisticsRequired: false }), /^Off\. This box does not use FTW Cloud, so nothing is sent/);
     assert.match(shareLine({ link: "off" }), /^Off\./);
     assert.match(shareLine(null), /Could not read/);
-  });
-
-  it("says who sees what when the report goes through the relay", () => {
-    const line = whereLine({ enabled: true, endpoint: "https://relay.example.net/ftw", ftw_relay: true, through_relay: true, payload });
-    assert.match(line, /^Sent through https:\/\/relay\.example\.net\/ftw, an independent relay, to FTW Cloud/);
-    assert.match(line, /sees this box's address but not the report/);
-    assert.match(line, /reads the report but not the address/);
   });
 });
 
@@ -372,7 +364,6 @@ describe("the daily energy report", () => {
     for (const want of [/solar generation/i, /grid import and export/i, /battery charge/i, /vehicle charge/i, /whole kWh/i, /no box id/i, /straight to FTW Cloud/i, /skipped/i]) {
       assert.match(html, want, `the paragraph does not say ${want}`);
     }
-    assert.doesNotMatch(html, /independent relay/i);
     assert.doesNotMatch(html, /does not send it/i);
   });
 });

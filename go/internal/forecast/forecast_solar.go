@@ -56,17 +56,6 @@ type Array struct {
 	RatedW     float64
 }
 
-// NewForecastSolar returns a configured provider with a single panel
-// array. For multi-plane installs, append additional entries to the
-// Arrays field after construction. ratedW is watts.
-func NewForecastSolar(tiltDeg, azimuthDeg, ratedW float64) *ForecastSolarProvider {
-	return &ForecastSolarProvider{
-		Client:  &http.Client{Timeout: 15 * time.Second},
-		BaseURL: "https://api.forecast.solar",
-		Arrays:  []Array{{TiltDeg: tiltDeg, AzimuthDeg: azimuthDeg, RatedW: ratedW}},
-	}
-}
-
 // NewForecastSolarMulti returns a provider configured for a multi-plane
 // install (e.g. south + east roofs). The order of arrays determines the
 // order in the URL path — forecast.solar sums their outputs regardless.

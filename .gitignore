@@ -13,7 +13,7 @@ data/
 
 # go/cmd/* binaries built straight into go/.
 # These are dev build outputs, never shipped — releases build into bin/ via
-# the Makefile / release-assets workflow. Keep this list in sync with go/cmd/.
+# the Makefile or native-release.yml. Keep this list in sync with go/cmd/.
 /go/forty-two-watts
 /go/ftw
 /go/sim-ferroamp

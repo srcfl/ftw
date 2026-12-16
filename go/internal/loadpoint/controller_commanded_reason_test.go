@@ -137,7 +137,7 @@ func TestCommandedReasonFuseCapZero(t *testing.T) {
 	}
 	samples := map[string]EVSample{cfg.DriverName: {Connected: true, PowerW: 0, RequestActive: true}}
 	c := newTestController(t, []Config{cfg}, dir, samples, sender)
-	// Joint fuse allocator says the EV may have nothing. computeCommand
+	// Joint fuse allocator says the EV may have nothing. computeCommandForBudget
 	// honours the cap before snapping, so the 0 is born there — it must
 	// still be named a fuse decision, never "the plan chose 0".
 	c.SetFuseEVMax(func() (float64, bool) { return 0, true })

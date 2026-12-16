@@ -90,6 +90,17 @@ measures the whole home while the home has none. A device the drivers do not
 recognise, or one on another protocol, is set up on the box's page. All three
 routes are the owner's, with Face ID.
 
+A home set up this way only measures: Core writes to no device until it knows
+the main fuse and the owner has said yes. Where a device it added is a battery
+FTW can control, the app ends with one more step, "Turn on the plan"
+(`GET` and `POST /api/setup/plan`). The owner gives what no device can say,
+the price area, the main fuse and how much the battery holds, and the box does
+the rest: it saves them while still measuring only, waits until the meter
+answers with them, turns control on through the same gates as any other way out
+of measurement mode, and restarts in the planner mode. It does not sell from
+the battery until the owner allows it. If the meter does not answer, the box
+goes on measuring and says so.
+
 Being beside a box with no owner stands in for owning it: whoever is in
 Bluetooth range can pair with it, at any time. A box has an owner once it has
 a house password, an agent or a phone, and then pairs nobody this way.

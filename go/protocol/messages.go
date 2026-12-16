@@ -336,7 +336,9 @@ type Delta struct {
 	// hears about it, so "rarely" must never become "only in the snapshot".
 	Sources map[string]SourceWire `cbor:"sources,omitempty"`
 	// DispatchBlockedBy travels with Sources; the two always move together.
-	DispatchBlockedBy []string `cbor:"dispatchBlockedBy,omitempty"`
+	// Empty is news, that dispatch runs again, and is sent; only nil, for a
+	// delta that says nothing of the sources, is left out.
+	DispatchBlockedBy []string `cbor:"dispatchBlockedBy,omitzero"`
 }
 
 // Tick says nothing changed.

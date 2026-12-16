@@ -207,7 +207,7 @@ are removed. An old Parquet sample day is removed only once its hourly summary
 matches the file; until then it stays readable. Old planner-diagnostics
 Parquet files stay on the box and remain readable. Only DuckDB beta installations need the separate offline
 [history converter](history-conversion.md). Core and normal release builds
-have no DuckDB dependency. The [FTWDB experiment is retired](ftwdb-shadow.md).
+have no DuckDB dependency.
 
 State schema 5 added aggregate history and binds state.db to a specific
 history.db generation. Portable backups export a SQLite read snapshot with row
@@ -390,9 +390,9 @@ from the same SQLite snapshot so older Core versions also read current settings.
 The web client and native iOS app use FTW Cloud. The box keeps one outbound
 connection to `cloud.ftw.energy`, over QUIC or WSS. Browsers use WSS. Each
 client's own Noise IK session still ends at the box and travels as `tun` inside
-the Cloud connection. Core opens no socket to the retired Frankfurt relay and
-advertises no old command exchange. Older box software needs an update; older
-client pairings may need a new QR. There is no legacy bridge.
+the Cloud connection. Core opens no socket to the retired Frankfurt relay.
+Older box software needs an update; older client pairings may need a new QR.
+There is no legacy bridge.
 
 The clients are optional and live outside this repository. The web client is
 [`srcfl/ftw-app/webApp`](https://github.com/srcfl/ftw-app/tree/main/webApp),
@@ -459,9 +459,13 @@ fleet reports use the separate `/v1/fleet` route, which keeps only daily totals
 for 90 days. Escrow remains a separate service. See
 [protocol-cloud.md](protocol-cloud.md) for the wire and privacy limits.
 
-The native Watch uses its phone for box commands. Its Cloud one-shot reads and
-push registrations do not open a box command exchange. [ADR 0009](adr/0009-watch-exchange.md)
-records the old relay design; Core no longer advertises or connects that path.
+The native Watch works without its phone. It reads the home from the readable
+copy with one HTTPS request, and it sends the box a command the same way: the
+request carries one message of the watch's own Noise session with the box,
+which the service hands over on the uplink and cannot read. The box takes
+`loadpoint.hold` and a read of the current state from a watch, and nothing
+else. See [ADR 0009](adr/0009-watch-exchange.md), "Through FTW Cloud", and
+[Exchange](protocol-cloud.md#exchange).
 
 ### Who is let in, and as what
 
@@ -495,13 +499,13 @@ key and taking a guest's access away are one action, not two with two sets of
 bugs. Changing a role takes effect on a session that is already open, because
 both doors re-read the grant on every privileged request.
 
-A watch is a device of its own that an owner's phone added. Only an owner's
-session may ask for its code, and only with a passkey step-up on that request;
-the code binds to that phone and has a slot of its own, so it never cancels an
-invite. The watch holds the `watch` role's scopes that its phone holds at that
-moment, spends its phone's command ids, and is listed and removed with its
-phone. The native Watch sends box commands through its phone. Cloud one-shot
-reads remain read-only; the retired relay exchange is not a current route.
+A watch is a device of its own that an owner's phone added by the watch's
+public key, with no code. Only an owner's session may add one, and only with a
+passkey step-up on that request. The box lists the watch in its next roster,
+so FTW Cloud admits it, and the watch proves it holds the key in every
+handshake after. It holds the `watch` role's scopes that its phone holds at
+that moment, spends its phone's command ids, and is listed and removed with
+its phone.
 
 The routes behind that list have two doors, and what each one PROVES decides
 what it opens:
@@ -524,30 +528,24 @@ and the answer is 400.
 
 ### The code that can be read aloud
 
-Core retains a LAN-issued spoken-code form for clients that already hold the
-box's trust material. Current web and iOS pairing uses a QR over Cloud: the
-service lists no spoken-code hash, so a new client key needs a new QR. The
-encoding and Core checks for spoken codes are described below.
-
 A phone with no printed QR and no other paired device still has to be able to
 get back into its home. The floor is somebody standing at the box, reading
 eight characters down a phone: `XXXX-XXXX`, forty bits from `crypto/rand`, in
 Crockford base32 so that I, L and O fold back to 1 and 0 for a listener who
 wrote down what they heard.
 
-It is redeemed exactly where a scanned code is, in Noise handshake message 1,
-so there is no new endpoint and no new carrier. The wire does not change: the
-app decodes the characters back to five bytes and sends those.
+A new phone redeems it on the home network, with the box's address typed
+beside it: `POST /api/app-link/pairing` with `kind: "claim"`. The box answers
+with the same enrolment link its QR carries, around a fresh sixteen-byte code
+with the same role and expiry, and the eight characters are spent. The phone
+then pairs as if it had scanned the QR. The box's static key passes straight
+from the box to the phone over the LAN, so no service hands it over.
 
-**What it cannot do, and the box's page says so on the screen:** it does not
-let in a phone that has never seen this box. The typed characters are the
-pairing code and nothing else, while the box's static key and its rendezvous
-secret travel only in the QR payload — so a phone with no record of this box
-has no way to find it and no way to be sure the box answering is the right one.
-A typed code re-admits a phone that already holds those, from its own site
-record or from a recovery copy. Closing that gap would mean putting a key in a
-code somebody reads aloud, or trusting the relay to hand one over, and the
-second gives up the property the optical anchor exists for.
+**What it cannot do:** let a new phone in from away. The eight characters
+carry neither the box's key nor its address, and FTW Cloud lists no hash of a
+code this short, since it could find the code from the hash. A phone that
+already holds the box's key may instead send the five decoded bytes in Noise
+handshake message 1, where a scanned code goes.
 
 Forty bits is safe to say out loud because of what surrounds it, not because of
 its size:
@@ -562,11 +560,10 @@ its size:
 - it is shown only on the box's own page, it is spent on first use, and it
   lives five minutes rather than a scanned code's ten;
 - **five wrong guesses burn it.** The counter is on the code, not on the
-  caller: an address-keyed counter would inherit the relay's own limiter bug,
-  where the documented TLS terminator makes the whole fleet one address. So a
-  guesser gets five tries per minting, and each minting needs a person standing
-  at the box;
-- a wrong guess costs a full Noise handshake and returns nothing at all.
+  caller: behind a proxy, every caller can share one address. So a guesser
+  gets five tries per minting, and each minting needs a person standing at the
+  box;
+- a wrong guess returns nothing but the refusal.
 
 The cost is real and accepted: anyone who can reach the box can burn a live
 code by guessing at it, and the household has to ask for another. Denying
@@ -674,13 +671,11 @@ counts health only from reports that carry it.
 
 The report goes over HTTPS to `https://cloud.ftw.energy/v1/fleet`, only from a box
 with FTW Cloud on under its current terms, and the energy report the same way
-to `https://cloud.ftw.energy/v1/energy` (ADR 0008, amended 12 November 2026);
-FTW Cloud sees the box's address while the request is open. No release names
-an Oblivious HTTP relay (`go/internal/statsrelay`), and FTW Cloud's gateway for
-one, `/v1/ohttp`, was removed on 28 November 2026 (srcfl/ftw-cloud#72). It
-never enters the Noise session. The HTTP handler validates the fixed payload, adds it to the UTC
-day's counters and drops it. It keeps 90 calendar days of totals, not raw
-reports. An operator reads totals only on the loopback metrics listener. An
+to `https://cloud.ftw.energy/v1/energy` ([ADR 0008](adr/0008-ftw-cloud.md), "Path");
+FTW Cloud sees the box's address while the request is open. The report never
+enters the Noise session. The HTTP handler validates the fixed payload, adds it
+to the UTC day's counters and drops it. It keeps 90 calendar days of totals, not
+raw reports. An operator reads totals only on the loopback metrics listener. An
 explicitly saved former default resolves to Cloud; a private collector keeps
 its chosen address.
 
@@ -688,10 +683,10 @@ Fleet totals must not form a household record. The message carries no gateway ID
 name, no counter and no timestamp — nothing in it says which box sent it —
 values are bucketed rather than reported, the version travels only when it is a
 release tag so a developer's build reports as unknown, and the send time is
-drawn fresh each day rather than sitting in one slot. Through the relay the
-sealed request also carries a random number, drawn new for each report so FTW
-Cloud counts a report once if it arrives twice, and the UTC day it was sent, so
-an old request is refused. Neither names the box, and FTW Cloud keeps a hash of
+drawn fresh each day rather than sitting in one slot. The energy report's
+request also carries a random number, drawn new for each report so FTW Cloud
+counts a report once if it arrives twice, and the UTC day it was sent, so an
+old request is refused. Neither names the box, and FTW Cloud keeps a hash of
 the number for three days only.
 
 Driver names get their own rule, because a driver file's name is whatever the
@@ -742,15 +737,14 @@ are what keep that population large rather than a proof that it is. The health
 buckets are each at most four words wide, describe the last day or week rather
 than the house, and most boxes share the common answer; the service keeps each
 field's daily count apart, never the combination. The endpoint
-also sees the source IP while the request is open when the report goes straight
-to it, though the Cloud service writes no request log or source address; through
-the relay it does not. And nothing ties two reports to one box, so the totals
-count reports, not unique boxes.
+also sees the source IP while the request is open, though the Cloud service
+writes no request log or source address. And nothing ties two reports to one
+box, so the totals count reports, not unique boxes.
 
 A failed send is forgotten, never retried. Settings → FTW app → Statistics
-renders the exact payload from the same call the sender uses, and
-what goes beside it, so the claim is checkable rather than promised. It goes
-only while FTW Cloud is on, and that screen says so; it has no switch. See
+renders the exact payload from the same call the sender uses, so the claim is
+checkable rather than promised. It goes only while FTW Cloud is on, and that
+screen says so; it has no switch. See
 [`go/internal/fleetping`](../go/internal/fleetping).
 
 ## Releases
