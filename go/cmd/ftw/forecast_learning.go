@@ -312,10 +312,10 @@ func (f *forecastTracker) learningHealth(signal string, status forecasting.Learn
 }
 
 // Calibration is per signal: a PV reset also drops joint net errors, while
-// retaining load evidence. Neither the archive nor its measured truth is erased.
-func learningEvidence(history []forecasting.ErrorSample, observations []forecasting.Observation, pvMS, loadMS int64) ([]forecasting.ErrorSample, []forecasting.Observation) {
+// retaining load evidence. The archive keeps every sample.
+func learningEvidence(history []forecasting.ErrorSample, pvMS, loadMS int64) []forecasting.ErrorSample {
 	if pvMS == 0 && loadMS == 0 {
-		return history, observations
+		return history
 	}
 	errors := append([]forecasting.ErrorSample(nil), history...)
 	for i := range errors {
@@ -327,14 +327,5 @@ func learningEvidence(history []forecasting.ErrorSample, observations []forecast
 			e.LoadKnown = false
 		}
 	}
-	truth := append([]forecasting.Observation(nil), observations...)
-	for i := range truth {
-		if truth[i].StartMS < pvMS {
-			truth[i].PVKnown = false
-		}
-		if truth[i].StartMS < loadMS {
-			truth[i].LoadKnown = false
-		}
-	}
-	return errors, truth
+	return errors
 }
