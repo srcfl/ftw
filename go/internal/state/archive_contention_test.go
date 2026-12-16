@@ -14,7 +14,7 @@ import (
 	"modernc.org/sqlite"
 )
 
-func TestPartialHourQueriesAndLiveWritesDuringArchiveBuild(t *testing.T) {
+func TestPartialHourQueriesWithLiveWrites(t *testing.T) {
 	s := freshStore(t)
 	base := time.Now().UTC().Truncate(time.Hour).Add(-7 * 24 * time.Hour).UnixMilli()
 	if err := s.RecordSamples([]Sample{
@@ -26,19 +26,13 @@ func TestPartialHourQueriesAndLiveWritesDuringArchiveBuild(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.ensureSeriesHours(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	// The slow staging/compression phase owns the archive operation lock.
-	// It must not exclude queries, including exact partial-hour boundaries.
-	s.archiveMu.Lock()
-	defer s.archiveMu.Unlock()
+	setSeriesHoursReady(t, s)
 	for i := 0; i < 8; i++ {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		points, err := s.LoadSeriesBucketsContext(ctx, "meter", "power", base+1, base+72*seriesHourMs+1, 400)
 		cancel()
 		if err != nil {
-			t.Fatal("archive build blocked a completed hourly query:", err)
+			t.Fatal("hourly query:", err)
 		}
 		var n int64
 		var sum float64
@@ -56,7 +50,7 @@ func TestPartialHourQueriesAndLiveWritesDuringArchiveBuild(t *testing.T) {
 		err = s.FlushHistory(ctx)
 		cancel()
 		if err != nil {
-			t.Fatal("archive build blocked live commit:", err)
+			t.Fatal("live commit:", err)
 		}
 	}
 	if st := s.HistoryWriterStatus(); st.Accepted != 8 || st.Committed != 8 || st.Pending != 0 || st.Rejected != 0 || st.LastError != "" {
@@ -64,11 +58,11 @@ func TestPartialHourQueriesAndLiveWritesDuringArchiveBuild(t *testing.T) {
 	}
 }
 
-func TestDenseArchiveHourReadsOutsideWriteBudgetAndRetriesSnapshot(t *testing.T) {
+func TestRollupReadsOutsideWriteBudgetAndRetriesSnapshot(t *testing.T) {
 	reading, release := make(chan struct{}), make(chan struct{})
 	var entered, released sync.Once
 	defer released.Do(func() { close(release) })
-	fn := fmt.Sprintf("test_archive_slow_hour_%d", time.Now().UnixNano())
+	fn := fmt.Sprintf("test_rollup_slow_hour_%d", time.Now().UnixNano())
 	if err := sqlite.RegisterScalarFunction(fn, 1, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
 		entered.Do(func() { close(reading); <-release })
 		return args[0], nil
@@ -89,8 +83,8 @@ func TestDenseArchiveHourReadsOutsideWriteBudgetAndRetriesSnapshot(t *testing.T)
 		t.Fatal(err)
 	}
 	for _, q := range []string{
-		`ALTER TABLE ts_samples RENAME TO slow_archive_source`,
-		`CREATE VIEW ts_samples AS SELECT driver_id,metric_id,ts_ms,` + fn + `(value) AS value FROM slow_archive_source`,
+		`ALTER TABLE ts_samples RENAME TO slow_rollup_source`,
+		`CREATE VIEW ts_samples AS SELECT driver_id,metric_id,ts_ms,` + fn + `(value) AS value FROM slow_rollup_source`,
 	} {
 		if _, err := s.history.Exec(q); err != nil {
 			t.Fatal(err)
@@ -99,7 +93,16 @@ func TestDenseArchiveHourReadsOutsideWriteBudgetAndRetriesSnapshot(t *testing.T)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- s.mergeArchivedHour(ctx, d, m, base, map[int64]float64{base + 2: 20}) }()
+	var n int64
+	var sum float64
+	go func() {
+		done <- s.rollupTransaction(ctx, func(ctx context.Context, tx *sql.Tx) error {
+			return tx.QueryRowContext(ctx, `SELECT COUNT(*),SUM(value) FROM ts_samples`).Scan(&n, &sum)
+		}, func(ctx context.Context, tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, `UPDATE ts_series_hour SET n=?,sum_value=? WHERE driver_id=? AND metric_id=? AND hour_ms=?`, n, sum, d, m, base)
+			return err
+		})
+	}()
 	select {
 	case <-reading:
 	case <-ctx.Done():
@@ -114,7 +117,7 @@ func TestDenseArchiveHourReadsOutsideWriteBudgetAndRetriesSnapshot(t *testing.T)
 		t.Fatal("slow hour read held the live writer mutex:", err)
 	}
 	s.historyWriteMu.Unlock()
-	if _, err := s.history.ExecContext(ctx, `INSERT INTO slow_archive_source(driver_id,metric_id,ts_ms,value) VALUES(?,?,?,?)`, d, m, base+3, 30); err != nil {
+	if _, err := s.history.ExecContext(ctx, `INSERT INTO slow_rollup_source(driver_id,metric_id,ts_ms,value) VALUES(?,?,?,?)`, d, m, base+3, 30); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(archiveWriteTimeout + 100*time.Millisecond)
@@ -122,35 +125,8 @@ func TestDenseArchiveHourReadsOutsideWriteBudgetAndRetriesSnapshot(t *testing.T)
 	if err := <-done; err != nil {
 		t.Fatal("dense hour could not resume:", err)
 	}
-	var n int64
-	var sum float64
-	if err := s.history.QueryRow(`SELECT n,sum_value FROM ts_series_hour WHERE driver_id=? AND metric_id=? AND hour_ms=?`, d, m, base).Scan(&n, &sum); err != nil || n != 3 || sum != 60 {
+	if err := s.history.QueryRow(`SELECT n,sum_value FROM ts_series_hour WHERE driver_id=? AND metric_id=? AND hour_ms=?`, d, m, base).Scan(&n, &sum); err != nil || n != 2 || sum != 40 {
 		t.Fatalf("snapshot retry lost the late raw sample: n=%d sum=%v err=%v", n, sum, err)
-	}
-}
-
-func TestPreparedArchiveHourRetriesInnerWriteDeadline(t *testing.T) {
-	s := freshStore(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-	defer cancel()
-	attempts := 0
-	err := s.archiveTransaction(ctx, func(context.Context, *sql.Tx) error {
-		attempts++
-		return nil
-	}, func(ctx context.Context, tx *sql.Tx) error {
-		if attempts == 1 {
-			<-ctx.Done()
-			return ctx.Err()
-		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO history_migrations(name) VALUES ('prepared-hour-retried')`)
-		return err
-	})
-	if err != nil || attempts != 2 {
-		t.Fatalf("inner deadline abandoned the prepared hour: attempts=%d err=%v", attempts, err)
-	}
-	var n int
-	if err := s.history.QueryRow(`SELECT COUNT(*) FROM history_migrations WHERE name='prepared-hour-retried'`).Scan(&n); err != nil || n != 1 {
-		t.Fatalf("retried write missing: %d %v", n, err)
 	}
 }
 

@@ -165,7 +165,7 @@ type Deps struct {
 	// configreload.Apply; only the callback's extras are skipped.
 	ConfigApplier configreload.Applier
 	WebDir        string // static assets root (default "web")
-	ColdDir       string // cold-storage root for parquet rolloff; empty disables cold fallback
+	ColdDir       string // Parquet files from releases up to v0.197; a full backup carries them
 	DataDir       string // complete persistent-data root used by portable backups
 	StatePath     string // absolute primary SQLite path used by portable backups
 	BackupDir     string // full .ftwbak output; may be an externally mounted path
@@ -174,7 +174,7 @@ type Deps struct {
 	BackupEveryDays int
 	// AnotherDisk replaces diskcheck.OnAnotherDisk in tests.
 	AnotherDisk       func(dir, other string) (bool, error)
-	DataMaintenanceMu *sync.Mutex // excludes Parquet rolloff/pruning while a full backup is captured
+	DataMaintenanceMu *sync.Mutex // excludes history pruning while a full backup is captured
 	// SnapshotDir holds the rollback points the older Docker line saved
 	// before each update. Native Core only lists and deletes them. main.go
 	// passes an absolute path; empty disables both.
@@ -3100,9 +3100,7 @@ func (s *Server) handleMPCDiagnose(w http.ResponseWriter, r *http.Request) {
 //	until  unix-ms; default now
 //	limit  max rows returned; default 500, cap 5000
 //
-// Falls back to the cold-storage parquet files when the requested
-// window extends beyond DiagnosticsRecentRetention — keeps the UI
-// working for year-old incidents without a separate code path.
+// The box keeps DiagnosticsRecentRetention of them.
 func (s *Server) handleMPCDiagnoseHistory(w http.ResponseWriter, r *http.Request) {
 	if s.deps.State == nil {
 		writeJSON(w, 200, map[string]any{"enabled": false})
@@ -3135,32 +3133,6 @@ func (s *Server) handleMPCDiagnoseHistory(w http.ResponseWriter, r *http.Request
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
 	}
-	// If the query window extends before the SQLite retention and we
-	// have a cold-storage root configured, top up with Parquet. After
-	// merging we re-sort newest-first and re-apply the caller's limit
-	// so the combined response honours the same contract as the
-	// pure-hot path (otherwise cold rows would append at the tail and
-	// break the "newest first" promise + could overshoot `limit`).
-	coldDir := s.deps.ColdDir
-	if coldDir != "" {
-		hotCutoff := now - int64(state.DiagnosticsRecentRetention/time.Millisecond)
-		if since < hotCutoff {
-			coldUntil := hotCutoff
-			if until < coldUntil {
-				coldUntil = until
-			}
-			cold, cerr := s.deps.State.LoadDiagnosticsFromParquet(coldDir, since, coldUntil)
-			if cerr == nil && len(cold) > 0 {
-				summaries = append(summaries, cold...)
-				sort.Slice(summaries, func(i, j int) bool {
-					return summaries[i].TsMs > summaries[j].TsMs
-				})
-				if limit > 0 && len(summaries) > limit {
-					summaries = summaries[:limit]
-				}
-			}
-		}
-	}
 	writeJSON(w, 200, map[string]any{
 		"enabled":   true,
 		"snapshots": summaries,
@@ -3171,7 +3143,6 @@ func (s *Server) handleMPCDiagnoseHistory(w http.ResponseWriter, r *http.Request
 // replan whose ts_ms is the largest one ≤ ts. That's the "plan that
 // was driving the EMS at that moment" semantics, so a query at 02:07
 // returns the 02:00 replan (not the 02:15 one that ran afterward).
-// Falls through to Parquet when the hit isn't in the hot table.
 func (s *Server) handleMPCDiagnoseAt(w http.ResponseWriter, r *http.Request) {
 	if s.deps.State == nil {
 		writeJSON(w, 200, map[string]any{"enabled": false})
@@ -3186,13 +3157,6 @@ func (s *Server) handleMPCDiagnoseAt(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
-	}
-	if row == nil && s.deps.ColdDir != "" {
-		row, err = s.deps.State.LoadDiagnosticFullFromParquet(s.deps.ColdDir, ts)
-		if err != nil {
-			writeJSON(w, 500, map[string]string{"error": err.Error()})
-			return
-		}
 	}
 	if row == nil {
 		writeJSON(w, 200, map[string]any{"enabled": true, "snapshot": nil})
@@ -3229,8 +3193,8 @@ func (s *Server) handleMPCDiagnoseAt(w http.ResponseWriter, r *http.Request) {
 //   - format=csv: long-format CSV with the same observation metadata instead
 //     of JSON — for spreadsheet / ML export
 //
-// Reads include SQLite and Parquet. resolution_ms, first_ms and last describe
-// the stored evidence; bounds do not imply continuous coverage.
+// resolution_ms, first_ms and last describe the stored evidence; bounds do
+// not imply continuous coverage.
 func (s *Server) handleSeries(w http.ResponseWriter, r *http.Request) {
 	driver := r.URL.Query().Get("driver")
 	metricsParam := r.URL.Query().Get("metric")

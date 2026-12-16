@@ -4,7 +4,22 @@ import (
 	"context"
 	"io"
 	"os"
+	"time"
 )
+
+// maintenancePause is the gap background work leaves between two batches.
+const maintenancePause = 100 * time.Millisecond
+
+func pauseMaintenance(ctx context.Context) error {
+	timer := time.NewTimer(maintenancePause)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
 
 // NewMaintenanceWriterPaced still syncs each bounded dirty batch. Live Core
 // backups then pause so goal writes can catch up; the offline helper does not.

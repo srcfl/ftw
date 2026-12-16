@@ -247,59 +247,6 @@ func TestLifetimeEnergyFollowsStoredHistoryNotTheClock(t *testing.T) {
 	sameFlows(t, "clock right again", lifetimeFlows(readLifetime(t, s, later)), storedFlows(t, s, start, later))
 }
 
-// The first sum waits for a history import, which may still add older rows.
-func TestLifetimeEnergyWaitsForAHistoryImport(t *testing.T) {
-	s := openLifetimeStore(t, filepath.Join(t.TempDir(), "state.db"))
-	defer s.Close()
-	start := time.Date(2026, 11, 3, 8, 0, 0, 0, time.UTC)
-	end := start.Add(2 * time.Hour)
-	lifetimeTicks(t, s, start, end, 10*time.Second, steadyHome)
-
-	s.historyMigration = &historyMigration{status: HistoryMigrationStatus{State: "running", Phase: "sqlite"}}
-	l, ok, err := s.LifetimeEnergy(end)
-	s.historyMigration = nil
-	if err != nil || ok {
-		t.Fatalf("during an import = %v, %v, %v; want not ready", l, ok, err)
-	}
-	if _, _, found, err := s.lifetimeRow(context.Background(), "base"); err != nil || found {
-		t.Fatalf("a base was saved during the import: %v, %v", found, err)
-	}
-	sameFlows(t, "after the import", lifetimeFlows(readLifetime(t, s, end)), storedFlows(t, s, start, end))
-}
-
-// The one-time history rebuild keeps the totals and their floor.
-func TestRetireRawHistoryKeepsLifetimeEnergy(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "state.db")
-	s := openLifetimeStore(t, path)
-	start := time.Date(2026, 11, 3, 8, 0, 0, 0, time.UTC)
-	end := start.Add(3 * time.Hour)
-	lifetimeTicks(t, s, start, end, 10*time.Second, steadyHome)
-	shown := readLifetime(t, s, end)
-	if err := s.RecordSamples([]Sample{{Driver: "meter", Metric: "grid_w", TsMs: start.UnixMilli(), Value: 5}}); err != nil {
-		t.Fatal(err)
-	}
-	base, through := lifetimeRowFlows(t, s, "base")
-	if err := s.RetireRawHistory(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	var raw int
-	if err := s.history.QueryRow(`SELECT COUNT(*) FROM ts_samples`).Scan(&raw); err != nil || raw != 0 {
-		t.Fatalf("raw polls survived the rebuild: %d, %v", raw, err)
-	}
-	copied, copiedThrough := lifetimeRowFlows(t, s, "base")
-	if copied != base || copiedThrough != through {
-		t.Fatalf("rebuilt base %+v through %d, want %+v through %d", copied, copiedThrough, base, through)
-	}
-	floor, _ := lifetimeRowFlows(t, s, "floor")
-	sameFlows(t, "rebuilt floor", lifetimeFlows(floor), lifetimeFlows(shown))
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
-	s = openLifetimeStore(t, path)
-	defer s.Close()
-	sameFlows(t, "after the rebuild", lifetimeFlows(readLifetime(t, s, end)), lifetimeFlows(shown))
-}
-
 // A restart at night between two folds returns what Home Assistant already
 // saw, though the stored PV total has fallen since and the last fold saved
 // a lower floor.

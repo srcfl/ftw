@@ -3,30 +3,27 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/parquet-go/parquet-go"
 	"github.com/srcfl/ftw/go/internal/state"
 )
 
-func newSeriesTestServer(t *testing.T) (*Server, *state.Store, string) {
+func newSeriesTestServer(t *testing.T) (*Server, *state.Store) {
 	t.Helper()
 	dir := t.TempDir()
 	coldDir := filepath.Join(dir, "cold")
-	st, err := state.OpenWithLegacyHistory(filepath.Join(dir, "state.db"), coldDir)
+	st, err := state.OpenForCore(filepath.Join(dir, "state.db"), coldDir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	return New(&Deps{State: st, ColdDir: coldDir}), st, coldDir
+	return New(&Deps{State: st, ColdDir: coldDir}), st
 }
 
 func getSeries(t *testing.T, srv *Server, url string) (int, map[string]any) {
@@ -44,7 +41,7 @@ func getSeries(t *testing.T, srv *Server, url string) (int, map[string]any) {
 }
 
 func TestHandleSeriesMultiMetricAndUnits(t *testing.T) {
-	srv, st, _ := newSeriesTestServer(t)
+	srv, st := newSeriesTestServer(t)
 	now := time.Now().UnixMilli()
 	var samples []state.Sample
 	for i := 0; i < 10; i++ {
@@ -92,7 +89,7 @@ func TestHandleSeriesMultiMetricAndUnits(t *testing.T) {
 }
 
 func TestHandleSeriesAbsoluteWindowAndCSV(t *testing.T) {
-	srv, st, _ := newSeriesTestServer(t)
+	srv, st := newSeriesTestServer(t)
 	base := time.Now().Add(-1 * time.Hour).UnixMilli()
 	var samples []state.Sample
 	for i := 0; i < 5; i++ {
@@ -127,61 +124,8 @@ func TestHandleSeriesAbsoluteWindowAndCSV(t *testing.T) {
 	}
 }
 
-// coldSample is the sample-day row a 2.x install archived to cold storage.
-type coldSample struct {
-	TsMs   int64   `parquet:"ts_ms"`
-	Driver string  `parquet:"driver,dict,zstd"`
-	Metric string  `parquet:"metric,dict,zstd"`
-	Value  float64 `parquet:"value,zstd"`
-}
-
-func TestHandleSeriesReadsParquetAndSQLite(t *testing.T) {
-	srv, st, coldDir := newSeriesTestServer(t)
-
-	// An older install left this day in cold storage.
-	old := time.Now().Add(-16 * 24 * time.Hour).UTC()
-	oldTs := old.UnixMilli()
-	path := filepath.Join(coldDir, old.Format("2006/01/02.parquet"))
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	f, err := os.Create(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	w := parquet.NewGenericWriter[coldSample](f)
-	if _, err := w.Write([]coldSample{{TsMs: oldTs, Driver: "meter", Metric: "grid_w", Value: 111}}); err != nil {
-		t.Fatal(err)
-	}
-	if err := errors.Join(w.Close(), f.Close()); err != nil {
-		t.Fatal(err)
-	}
-	// The day file stays in place; fresh samples go to SQLite.
-	nowTs := time.Now().UnixMilli()
-	if err := st.RecordSamples([]state.Sample{
-		{Driver: "meter", Metric: "grid_w", TsMs: nowTs, Value: 222},
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	url := fmt.Sprintf("/api/series?driver=meter&metric=grid_w&since=%d&until=%d", oldTs-1000, nowTs+1000)
-	code, body := getSeries(t, srv, url)
-	if code != 200 {
-		t.Fatalf("cold merge status = %d", code)
-	}
-	pts := body["points"].([]any)
-	if len(pts) != 2 {
-		t.Fatalf("cold+recent merge returned %d points, want 2: %v", len(pts), pts)
-	}
-	first := pts[0].(map[string]any)
-	last := pts[1].(map[string]any)
-	if first["v"].(float64) != 111 || last["v"].(float64) != 222 {
-		t.Fatalf("merged values = %v, %v; want 111 then 222", first["v"], last["v"])
-	}
-}
-
 func TestHandleSeriesCSVExposesStoredEvidence(t *testing.T) {
-	srv, st, _ := newSeriesTestServer(t)
+	srv, st := newSeriesTestServer(t)
 	if err := st.EnableHistoryAggregation(); err != nil {
 		t.Fatal(err)
 	}

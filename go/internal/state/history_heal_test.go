@@ -197,9 +197,6 @@ func convertedBetaStore(t *testing.T) string {
 	if err := s.SaveConfig("history_duckdb_generation", active); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.history.Exec(`INSERT INTO history_migrations(name) VALUES (?)`, convertedChartSummaries); err != nil {
-		t.Fatal(err)
-	}
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}

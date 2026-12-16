@@ -3,13 +3,8 @@ package state
 import (
 	"context"
 	"database/sql"
-	"errors"
-	"log/slog"
 	"math"
 	"sort"
-	"time"
-
-	"modernc.org/sqlite"
 )
 
 const (
@@ -52,244 +47,17 @@ func (s *Store) seriesHoursReady() bool {
 	return n > 0
 }
 
-func (s *Store) startSeriesHourBackfill() {
-	if s == nil || s.history == nil {
-		return
-	}
-	s.seriesHourMu.Lock()
-	if s.seriesHourCancel != nil {
-		s.seriesHourMu.Unlock()
-		return
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	s.seriesHourCancel = cancel
-	s.seriesHourWG.Add(1)
-	s.seriesHourMu.Unlock()
-	go func() {
-		defer s.seriesHourWG.Done()
-		defer cancel()
-		s.runSeriesHourBackfill(ctx, 5*time.Second)
-	}()
-}
-
-func (s *Store) runSeriesHourBackfill(ctx context.Context, retryDelay time.Duration) {
-	for ctx.Err() == nil {
-		// SQLite work checkpoints each small batch. Parquet keeps a receipt
-		// per complete file, so retain its original two-hour work budget;
-		// a short whole-attempt deadline would restart a slow day forever.
-		// Individual SQLite reads/writes remain bounded to five seconds.
-		attemptCtx, cancel := context.WithTimeout(ctx, 2*time.Hour)
-		err := s.ensureSeriesHours(attemptCtx)
-		cancel()
-		if err == nil {
-			return
-		}
-		if ctx.Err() != nil {
-			return
-		}
-		slog.Warn("hourly series rollup will resume; raw history remains available", "err", err)
-		timer := time.NewTimer(retryDelay)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return
-		case <-timer.C:
-		}
-	}
-}
-
-// The cursor follows the samples' primary key, skipping empty hours and
-// avoiding time-index reads scattered across the whole database. Every
-// completed batch saves its cursor in the same transaction as its summaries.
-// Live/late writes seed a complete hour before adding samples, so an existing
-// summary must never be replaced by a background snapshot.
-func (s *Store) ensureSeriesHours(ctx context.Context) error {
-	if s.history == nil || s.seriesHoursReady() {
-		return nil
-	}
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if s.HistoryWriterStatus().Pending >= historyCommitMaxTicks/2 {
-			if err := pauseMaintenance(ctx); err != nil {
-				return err
-			}
-			continue
-		}
-		done, err := s.backfillSeriesHours(ctx, 64)
-		if err != nil {
-			return err
-		}
-		if done {
-			break
-		}
-		if err := pauseMaintenance(ctx); err != nil {
-			return err
-		}
-	}
-	if err := s.ensureParquetHours(ctx); err != nil {
-		return err
-	}
-	if err := lockContext(ctx, s.historyWriteMu.TryLock); err != nil {
-		return err
-	}
-	defer s.historyWriteMu.Unlock()
-	conn, err := s.history.Conn(ctx)
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	tx, err := conn.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `INSERT INTO history_migrations(name) VALUES (?) ON CONFLICT DO NOTHING`, seriesHoursMigration); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM history_sqlite_progress WHERE source=?`, seriesHoursMigration); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	slog.Info("hourly series rollup ready")
-	return nil
-}
-
-func (s *Store) backfillSeriesHours(ctx context.Context, maxHours int) (bool, error) {
-	var err error
-	for attempt := 0; attempt < 3; attempt++ {
-		var done bool
-		done, err = s.backfillSeriesHoursSnapshot(ctx, maxHours)
-		if err == nil {
-			return done, nil
-		}
-		var sqliteErr *sqlite.Error
-		if !errors.As(err, &sqliteErr) || sqliteErr.Code()&0xff != 5 {
-			return false, err
-		}
-		if err := pauseMaintenance(ctx); err != nil {
-			return false, err
-		}
-	}
-	return false, err
-}
-
-func (s *Store) backfillSeriesHoursSnapshot(ctx context.Context, maxHours int) (bool, error) {
-	txCtx, cancelTx := context.WithTimeout(ctx, 10*time.Second)
-	defer cancelTx()
-	// Deferred: reading never owns SQLite's writer. A concurrent write makes
-	// the later upgrade fail with BUSY_SNAPSHOT, including the cursor write.
-	conn, err := s.history.Conn(txCtx)
-	if err != nil {
-		return false, err
-	}
-	defer conn.Close()
-	tx, err := conn.BeginTx(txCtx, nil)
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback()
-	readCtx, cancelRead := context.WithTimeout(txCtx, 5*time.Second)
-	defer cancelRead()
-	var driver, metric, through, rowsDone int64
-	err = tx.QueryRowContext(readCtx, `SELECT rows_done,driver_id,metric_id,ts_ms FROM history_sqlite_progress WHERE source=?`, seriesHoursMigration).Scan(&rowsDone, &driver, &metric, &through)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return false, err
-	}
-	type hour struct {
-		key seriesHourKey
-		acc seriesHourAcc
-	}
-	hours := make([]hour, 0, maxHours)
-	done := false
-	started := time.Now()
-	for len(hours) < maxHours {
-		var nextDriver, nextMetric, nextTs int64
-		err := tx.QueryRowContext(readCtx, `SELECT driver_id,metric_id,ts_ms FROM ts_samples
-			WHERE (driver_id,metric_id,ts_ms) > (?,?,?) ORDER BY driver_id,metric_id,ts_ms LIMIT 1`, driver, metric, through).Scan(&nextDriver, &nextMetric, &nextTs)
-		if errors.Is(err, sql.ErrNoRows) {
-			done = true
-			break
-		}
-		if err != nil {
-			return false, err
-		}
-		h := hour{key: seriesHourKey{nextDriver, nextMetric, seriesHourOf(nextTs)}}
-		if h.key.hourMs > math.MaxInt64-seriesHourMs {
-			return false, errors.New("hourly series timestamp exceeds supported range")
-		}
-		err = tx.QueryRowContext(readCtx, `SELECT SUM(value),MIN(value),MAX(value),COUNT(*),MAX(ts_ms)
-			FROM ts_samples WHERE driver_id=? AND metric_id=? AND ts_ms>=? AND ts_ms<?`,
-			nextDriver, nextMetric, h.key.hourMs, h.key.hourMs+seriesHourMs).Scan(&h.acc.sum, &h.acc.min, &h.acc.max, &h.acc.n, &h.acc.last)
-		if err != nil {
-			return false, err
-		}
-		hours = append(hours, h)
-		driver, metric, through = nextDriver, nextMetric, h.key.hourMs+seriesHourMs-1
-		rowsDone += h.acc.n
-		// Keep useful progress even on a slow disk. The read deadline still
-		// bounds an individual dense hour; background retries resume here.
-		if time.Since(started) >= 500*time.Millisecond {
-			break
-		}
-	}
-	cancelRead()
-	if len(hours) == 0 {
-		return done, tx.Commit()
-	}
-	writeCtx, cancelWrite := context.WithTimeout(txCtx, historyCommitTimeout)
-	defer cancelWrite()
-	if err := lockContext(writeCtx, s.historyWriteMu.TryLock); err != nil {
-		return false, err
-	}
-	defer func() {
-		_ = tx.Rollback()
-		_ = conn.Close()
-		s.historyWriteMu.Unlock()
-	}()
-	stmt, err := tx.PrepareContext(writeCtx, `INSERT INTO ts_series_hour
-		(driver_id,metric_id,hour_ms,sum_value,min_value,max_value,n,last_ts_ms)
-		VALUES (?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`)
-	if err != nil {
-		return false, err
-	}
-	defer stmt.Close()
-	for _, h := range hours {
-		if _, err := stmt.ExecContext(writeCtx, h.key.driverID, h.key.metricID, h.key.hourMs, h.acc.sum, h.acc.min, h.acc.max, h.acc.n, h.acc.last); err != nil {
-			return false, err
-		}
-	}
-	if _, err := tx.ExecContext(writeCtx, `INSERT INTO history_sqlite_progress(source,rows_done,driver_id,metric_id,ts_ms)
-		VALUES (?,?,?,?,?) ON CONFLICT(source) DO UPDATE SET rows_done=excluded.rows_done,
-		driver_id=excluded.driver_id,metric_id=excluded.metric_id,ts_ms=excluded.ts_ms`,
-		seriesHoursMigration, rowsDone, driver, metric, through); err != nil {
-		return false, err
-	}
-	return done, tx.Commit()
-}
-
-// Raw history remains usable until all summaries and Parquet sources are ready.
-func (s *Store) SeriesHourBackfillStatus() map[string]any {
+// seriesHourStatus says whether long charts may read the hourly summaries
+// alone. "not_imported" is a box whose older history was never fully imported;
+// charts then read the summaries together with the finer rows.
+func (s *Store) seriesHourStatus() map[string]any {
 	if s == nil || s.history == nil {
 		return map[string]any{"state": "unavailable"}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
-	defer cancel()
-	var rows int64
-	var ready bool
-	err := s.history.QueryRowContext(ctx, `SELECT
-		EXISTS(SELECT 1 FROM history_migrations WHERE name=?),
-		COALESCE((SELECT rows_done FROM history_sqlite_progress WHERE source=?),0)`, seriesHoursMigration, seriesHoursMigration).Scan(&ready, &rows)
-	if err != nil {
-		return map[string]any{"state": "unknown", "ready": false}
-	}
-	if ready {
+	if s.seriesHoursReady() {
 		return map[string]any{"state": "complete", "ready": true}
 	}
-	return map[string]any{"state": "rebuilding", "ready": false, "rows_done": rows}
+	return map[string]any{"state": "not_imported", "ready": false}
 }
 
 type seriesHourAcc struct {
@@ -446,7 +214,7 @@ func (s *Store) loadSeriesBucketsFromHours(ctx context.Context, dID, mID, sinceM
 			}
 		}
 		s.ts.mu.RUnlock()
-		return s.walkMergedSeriesStats(ctx, s.coldDir, driver, metric, from, to, func(b BucketSummary) error {
+		return s.walkMergedSeriesStats(ctx, driver, metric, from, to, func(b BucketSummary) error {
 			if !math.IsNaN(b.Sum) {
 				add((b.LastMS-sinceMs)/bucketMs, b.N, b.Sum, b.Min, b.Max, b.LastMS)
 			}

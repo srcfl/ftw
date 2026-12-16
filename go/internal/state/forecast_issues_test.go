@@ -246,7 +246,7 @@ func TestForecastHourlyLoadAfterIndexUpgrade(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	upgraded, err := OpenWithBackgroundHistory(path, "", nil)
+	upgraded, err := OpenForCore(path, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -335,7 +335,7 @@ func TestForecastHourlyIndexFailureSkipsNextStartup(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s, err = OpenWithBackgroundHistory(path, "", nil)
+	s, err = OpenForCore(path, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -349,7 +349,7 @@ func TestForecastHourlyIndexFailureSkipsNextStartup(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s, err = OpenWithBackgroundHistory(path, "", nil)
+	s, err = OpenForCore(path, "")
 	if err != nil {
 		t.Fatal(err)
 	}

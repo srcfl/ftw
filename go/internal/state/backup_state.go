@@ -164,7 +164,7 @@ func backupCopyScratch(sourceBytes int64) int64 {
 
 // At verification, the staged database gzip, outer archive, copied database
 // gzip and extracted database coexist. Extra files also occupy the archive
-// and one temporary Parquet verification file. Do not assume compression.
+// and one temporary copy while it is checked. Do not assume compression.
 func BackupArchiveScratch(sourceBytes, extraBytes int64) int64 {
 	return 4*sourceBytes + 2*extraBytes + backupScratchHeadroom
 }

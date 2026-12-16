@@ -316,8 +316,8 @@ func (s *Store) insertSamplesAndHours(ctx context.Context, tx *sql.Tx, rs []reso
 }
 
 func (s *Store) seedSeriesHours(ctx context.Context, tx *sql.Tx, rs []resolvedSample) error {
-	// A live write can reach a converted hour before background backfill.
-	// Seed that hour from existing raw rows before adding the new samples.
+	// A history from before the hourly summaries can hold raw rows in an hour
+	// that has none. Seed the hour from them before adding the new samples.
 	seeded := make(map[seriesHourKey]bool)
 	for _, r := range rs {
 		k := seriesHourKey{r.dID, r.mID, seriesHourOf(r.ts)}
@@ -614,7 +614,7 @@ func (s *Store) LoadSeriesContext(ctx context.Context, driver, metric string, si
 		}
 		return out, nil
 	}
-	merged, err := s.mergedSeries(ctx, s.coldDir, driver, metric, sinceMs, untilMs, 0)
+	merged, err := s.mergedSeries(ctx, driver, metric, sinceMs, untilMs, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -656,13 +656,11 @@ func (s *Store) LoadSeriesBucketsOrRawContext(ctx context.Context, driver, metri
 	if maxPoints > 0 {
 		return s.LoadSeriesBucketsContext(ctx, driver, metric, sinceMs, untilMs, maxPoints)
 	}
-	return s.mergedSeries(ctx, s.coldDir, driver, metric, sinceMs, untilMs, 0)
+	return s.mergedSeries(ctx, driver, metric, sinceMs, untilMs, 0)
 }
 
 // BucketWidthMs is the downsampling bucket width for a window and point
-// budget, ceiled so the bucket count never exceeds maxPoints. Exported so
-// callers merging cold (Parquet) samples into the same chart can bucket them
-// on identical boundaries (origin = sinceMs).
+// budget, ceiled so the bucket count never exceeds maxPoints.
 func BucketWidthMs(sinceMs, untilMs int64, maxPoints int) int64 {
 	if maxPoints <= 0 {
 		return 1
@@ -707,7 +705,7 @@ func (s *Store) LoadSeriesBucketsContext(ctx context.Context, driver, metric str
 			return s.loadSeriesBucketsFromHours(ctx, d, m.id, sinceMs, untilMs, maxPoints)
 		}
 	}
-	return s.mergedSeries(ctx, s.coldDir, driver, metric, sinceMs, untilMs, maxPoints)
+	return s.mergedSeries(ctx, driver, metric, sinceMs, untilMs, maxPoints)
 }
 
 // LatestSample returns the most recent value for one (driver, metric).

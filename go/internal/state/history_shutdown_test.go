@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-func TestStopHistoryCancelsBackfillAndDrainsMultipleSlowBatches(t *testing.T) {
+func TestStopHistoryDrainsMultipleSlowBatches(t *testing.T) {
 	s := freshStore(t)
 	w := s.historyWriter
 	w.commitInterval = time.Hour
@@ -17,16 +17,7 @@ func TestStopHistoryCancelsBackfillAndDrainsMultipleSlowBatches(t *testing.T) {
 	// target IO latency has separate opt-in admission fixtures.
 	w.commitTimeout = 2 * time.Second
 	w.shutdownTimeout = 10 * time.Second
-	backfill, cancel := context.WithCancel(context.Background())
-	s.seriesHourCancel = cancel
-	s.seriesHourWG.Add(1)
-	go func() { defer s.seriesHourWG.Done(); <-backfill.Done() }()
 	w.commitFn = func(ctx context.Context, batches []historyBatch, ack int64) (historyBatchCommit, error) {
-		select {
-		case <-backfill.Done():
-		case <-ctx.Done():
-			return historyBatchCommit{}, ctx.Err()
-		}
 		timer := time.NewTimer(600 * time.Millisecond)
 		defer timer.Stop()
 		select {
