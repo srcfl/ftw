@@ -100,6 +100,9 @@ type outletState struct {
 	sessionMeterWh      float64
 	lastPowerW          float64
 	forecastPower       telemetry.ForecastPowerSample
+	// sessionStartKnown: sessionStartMeterWh holds the transaction's start
+	// register. A 2.0.1 start may carry none.
+	sessionStartKnown bool
 	// meterAtMS is the newest meter sample time accepted. A heartbeat moves
 	// forecastPower's time to Core's clock; this gate stays on the meter's.
 	meterAtMS int64

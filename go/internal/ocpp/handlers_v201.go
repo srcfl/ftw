@@ -177,8 +177,20 @@ func (h *handlerV201) OnTransactionEvent(id string, req *transactions.Transactio
 		h.telSuccess(id)
 		return transactions.NewTransactionEventResponse(), nil
 	}
+	ref := req.TransactionInfo.TransactionID
+	known := o.transactionID >= 0
+	ended := req.EventType == transactions.TransactionEventEnded
+	if ended && known && o.transactionRef != ref {
+		// An end for another transaction, such as a queued one from before a
+		// restart, must not end the running one.
+		h.mu.Unlock()
+		slog.Warn("OCPP end of another transaction ignored",
+			"charger", id, "version", Version201, "evse", n, "transaction", ref)
+		h.telSuccess(id)
+		return transactions.NewTransactionEventResponse(), nil
+	}
 	acceptedPower := false
-	if req.EventType != transactions.TransactionEventEnded {
+	if !ended {
 		// A live transaction may mean a car, unless it says none is there.
 		if req.TransactionInfo.ChargingState != transactions.ChargingStateIdle {
 			o.leaveAvailable()
@@ -187,34 +199,30 @@ func (h *handlerV201) OnTransactionEvent(id string, req *transactions.Transactio
 	}
 	switch req.EventType {
 	case transactions.TransactionEventStarted:
-		// 2.0.1 transaction ids are strings; the shared state keeps an int for
-		// the 1.6 path, so record presence rather than the id itself and keep
-		// the real one alongside.
-		h.nextTxID++
-		o.transactionID = h.nextTxID
-		o.transactionRef = req.TransactionInfo.TransactionID
-		o.sessionStartMeterWh = energyWh
-		o.sessionMeterWh = 0
+		h.beginTransactionLocked(o, ref)
 		o.connected = true
 		o.connectedKnown = true
 		o.charging = true
 
 	case transactions.TransactionEventUpdated:
+		// The charger kept a transaction while Core restarted.
+		if !known && ref != "" {
+			h.beginTransactionLocked(o, ref)
+			slog.Info("OCPP running transaction taken up",
+				"charger", id, "version", Version201, "evse", n, "transaction", ref)
+		}
 		o.connected = true
 		o.connectedKnown = true
-		if hasEnergy && o.transactionID >= 0 {
-			o.sessionMeterWh = energyWh - o.sessionStartMeterWh
-		}
 		// A zero power sample during a live transaction is a genuine pause,
 		// not a missing reading. Energy/current without power keeps last watts.
 		if acceptedPower {
 			o.charging = o.lastPowerW > 0
 		}
-
-	case transactions.TransactionEventEnded:
-		if hasEnergy {
-			o.sessionMeterWh = energyWh - o.sessionStartMeterWh
-		}
+	}
+	if hasEnergy && o.transactionID >= 0 {
+		o.meterSession(energyWh)
+	}
+	if ended {
 		o.transactionID = -1
 		o.transactionRef = ""
 		o.charging = false
@@ -226,7 +234,6 @@ func (h *handlerV201) OnTransactionEvent(id string, req *transactions.Transactio
 
 	powerW := o.lastPowerW
 	sessionWh := o.sessionMeterWh
-	ended := req.EventType == transactions.TransactionEventEnded
 	h.mu.Unlock()
 
 	slog.Info("OCPP transaction event",
@@ -241,7 +248,9 @@ func (h *handlerV201) OnTransactionEvent(id string, req *transactions.Transactio
 			req.EventType == transactions.TransactionEventStarted)
 	}
 	h.pushReading(id, s)
-	if ended {
+	// An end for a transaction Core never saw carries only the meter's
+	// lifetime register.
+	if ended && known {
 		h.telOutletMetric(id, n, "ev_session_wh", sessionWh, "Wh")
 	}
 	h.telSuccess(id)
@@ -264,6 +273,18 @@ func (h *handlerV201) transactionOutletLocked(id string, s *chargerState, req *t
 	return h.soleOutletLocked(id, s)
 }
 
+// beginTransactionLocked gives outlet o the 2.0.1 transaction ref. Its start
+// register is unknown until the first energy reading. The caller holds h.mu.
+func (h *handlerV201) beginTransactionLocked(o *outletState, ref string) {
+	// The shared state keeps an int id for the 1.6 path, so record presence
+	// that way and keep the real string id alongside.
+	h.nextTxID++
+	o.transactionID = h.nextTxID
+	o.transactionRef = ref
+	o.sessionStartKnown = false
+	o.sessionMeterWh = 0
+}
+
 // ---- meter.CSMSHandler ----
 
 // OnMeterValues outside a transaction. EVSE 0 is the station's main meter:
@@ -276,7 +297,7 @@ func (h *handlerV201) OnMeterValues(id string, req *meter.MeterValuesRequest) (*
 	_, o, _ := h.meterTargetLocked(id, s, req.EvseID, nil)
 	o.recordPowerV201(req.MeterValue, time.Now(), s.powerConnectedAt)
 	if hasEnergy && o.transactionID >= 0 {
-		o.sessionMeterWh = energyWh - o.sessionStartMeterWh
+		o.meterSession(energyWh)
 	}
 	h.mu.Unlock()
 

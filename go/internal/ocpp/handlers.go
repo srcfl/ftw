@@ -873,7 +873,7 @@ func (h *Handler) OnMeterValues(id string, req *core.MeterValuesRequest) (*core.
 					h.takeUpTransactionLocked(id, s, o, *req.TransactionId, val)
 				}
 				if o.transactionID >= 0 {
-					o.sessionMeterWh = val - o.sessionStartMeterWh
+					o.meterSession(val)
 				}
 			}
 		}
@@ -900,9 +900,21 @@ func (h *Handler) takeUpTransactionLocked(id string, s *chargerState, o *outletS
 	}
 	o.transactionID = txID
 	o.sessionStartMeterWh = meterWh
+	o.sessionStartKnown = true
 	o.sessionMeterWh = 0
 	h.nextTxID = max(h.nextTxID, txID+1)
 	slog.Info("OCPP running transaction taken up", "charger", id, "txid", txID, "meter_wh", meterWh)
+}
+
+// meterSession counts session energy from an energy register reading. When
+// the start register is unknown, this reading becomes it. The caller holds
+// h.mu.
+func (o *outletState) meterSession(wh float64) {
+	if !o.sessionStartKnown {
+		o.sessionStartMeterWh = wh
+		o.sessionStartKnown = true
+	}
+	o.sessionMeterWh = wh - o.sessionStartMeterWh
 }
 
 func (h *Handler) OnStartTransaction(id string, req *core.StartTransactionRequest) (*core.StartTransactionConfirmation, error) {
@@ -922,6 +934,7 @@ func (h *Handler) OnStartTransaction(id string, req *core.StartTransactionReques
 	o := s.outletLocked(n)
 	o.transactionID = txID
 	o.sessionStartMeterWh = float64(req.MeterStart)
+	o.sessionStartKnown = true
 	o.sessionMeterWh = 0
 	o.connected = true
 	o.connectedKnown = true

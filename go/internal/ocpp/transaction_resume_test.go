@@ -8,6 +8,9 @@ import (
 
 	"github.com/lorenzodonini/ocpp-go/ocpp1.6/core"
 	"github.com/lorenzodonini/ocpp-go/ocpp1.6/types"
+	"github.com/lorenzodonini/ocpp-go/ocpp2.0.1/availability"
+	"github.com/lorenzodonini/ocpp-go/ocpp2.0.1/transactions"
+	types201 "github.com/lorenzodonini/ocpp-go/ocpp2.0.1/types"
 
 	"github.com/srcfl/ftw/go/internal/telemetry"
 )
@@ -206,5 +209,107 @@ func TestOCPP16NonFiniteRegisterIsNotTakenUp(t *testing.T) {
 				t.Fatalf("reading session_wh = %.0f, want 500", got)
 			}
 		})
+	}
+}
+
+// restartedHandlerV201 is restartedHandler for a 2.0.1 charger with a car on
+// EVSE 1.
+func restartedHandlerV201(t *testing.T, tel *telemetry.Store, id string) *handlerV201 {
+	t.Helper()
+	h := NewHandler(tel, 60)
+	h.SetApprovedIDs([]string{id})
+	h.OnConnect(id)
+	h.setVersion(id, Version201)
+	v := &handlerV201{h}
+	v.OnStatusNotification(id, &availability.StatusNotificationRequest{EvseID: 1, ConnectorID: 1, ConnectorStatus: availability.ConnectorStatusOccupied})
+	return v
+}
+
+// transactionEvent sends a 2.0.1 TransactionEvent for transaction ref on EVSE
+// 1, with an energy register reading when wh is not negative.
+func transactionEvent(v *handlerV201, id string, event transactions.TransactionEvent, ref string, wh float64) {
+	req := &transactions.TransactionEventRequest{EventType: event, Evse: &types201.EVSE{ID: 1},
+		TransactionInfo: transactions.Transaction{TransactionID: ref, ChargingState: transactions.ChargingStateCharging}}
+	if wh >= 0 {
+		req.MeterValue = []types201.MeterValue{{Timestamp: *types201.NewDateTime(time.Now()), SampledValue: []types201.SampledValue{
+			{Value: wh, Measurand: types201.MeasurandEnergyActiveImportRegister},
+		}}}
+	}
+	v.OnTransactionEvent(id, req)
+}
+
+// The meter value on Started is optional in 2.0.1. Without it the start
+// register is unknown, and the first register sent becomes the start.
+func TestOCPP201StartedWithoutRegisterCountsFromFirstSample(t *testing.T) {
+	tel := telemetry.NewStore()
+	v := restartedHandlerV201(t, tel, "charger")
+
+	transactionEvent(v, "charger", transactions.TransactionEventStarted, "A", -1)
+	transactionEvent(v, "charger", transactions.TransactionEventUpdated, "A", 12345000)
+	transactionEvent(v, "charger", transactions.TransactionEventUpdated, "A", 12345400)
+	if got := readingSessionWh(t, tel, "charger"); got != 400 {
+		t.Fatalf("reading session_wh = %.0f, want 400", got)
+	}
+
+	transactionEvent(v, "charger", transactions.TransactionEventEnded, "A", 12345900)
+	if m, _, ok := tel.LatestMetric("charger", "ev_session_wh"); !ok || m != 900 {
+		t.Fatalf("ev_session_wh metric = %v (ok %v), want 900", m, ok)
+	}
+}
+
+// Core restarts while the charger is in transaction A. Core takes A up from
+// the first event that names it and counts energy from that reading, so the
+// end reports the session, not the lifetime register.
+func TestOCPP201PicksUpRunningTransactionAfterRestart(t *testing.T) {
+	tel := telemetry.NewStore()
+	v := restartedHandlerV201(t, tel, "charger")
+
+	transactionEvent(v, "charger", transactions.TransactionEventUpdated, "A", 15200)
+	transactionEvent(v, "charger", transactions.TransactionEventUpdated, "A", 15700)
+	if s := v.Snapshot()["charger"]; s.TxID < 0 || s.SessionWh != 500 {
+		t.Fatalf("after restart: tx %d, session %.0f Wh; want a transaction, 500 Wh", s.TxID, s.SessionWh)
+	}
+
+	transactionEvent(v, "charger", transactions.TransactionEventEnded, "A", 15900)
+	if s := v.Snapshot()["charger"]; s.TxID != -1 || s.SessionWh != 700 {
+		t.Fatalf("after end: tx %d, session %.0f Wh; want tx -1, 700 Wh", s.TxID, s.SessionWh)
+	}
+	if m, _, ok := tel.LatestMetric("charger", "ev_session_wh"); !ok || m != 700 {
+		t.Fatalf("ev_session_wh metric = %v (ok %v), want 700", m, ok)
+	}
+}
+
+// An end for a transaction Core never saw carries only the meter's lifetime
+// total. That is not the session's energy.
+func TestOCPP201EndOfUnseenTransactionKeepsLifetimeMeterOut(t *testing.T) {
+	tel := telemetry.NewStore()
+	v := restartedHandlerV201(t, tel, "charger")
+
+	transactionEvent(v, "charger", transactions.TransactionEventEnded, "A", 1234567)
+
+	if s := v.Snapshot()["charger"]; s.SessionWh != 0 {
+		t.Fatalf("session_wh = %.0f, want 0: the register is the lifetime total", s.SessionWh)
+	}
+	if _, _, ok := tel.LatestMetric("charger", "ev_session_wh"); ok {
+		t.Fatal("ev_session_wh recorded for a transaction Core never saw")
+	}
+}
+
+// An end that names another transaction than the running one leaves the
+// running one alone.
+func TestOCPP201EndForAnotherTransactionKeepsTheRunningOne(t *testing.T) {
+	tel := telemetry.NewStore()
+	v := restartedHandlerV201(t, tel, "charger")
+	transactionEvent(v, "charger", transactions.TransactionEventStarted, "A", 1000)
+	transactionEvent(v, "charger", transactions.TransactionEventUpdated, "A", 3000)
+
+	transactionEvent(v, "charger", transactions.TransactionEventEnded, "Z", 9_000_000)
+
+	s := v.Snapshot()["charger"]
+	if s.TxID < 0 || s.SessionWh != 2000 || !s.Charging {
+		t.Fatalf("tx %d, session %.0f Wh, charging %v; want A running, 2000 Wh, charging", s.TxID, s.SessionWh, s.Charging)
+	}
+	if _, _, ok := tel.LatestMetric("charger", "ev_session_wh"); ok {
+		t.Fatal("ev_session_wh recorded for an end of another transaction")
 	}
 }
