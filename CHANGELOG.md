@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.197.0
+
+### Minor Changes
+
+- f3ea488: A house can now learn one common heat model for its heat pump, water-heated rooms and electric floors, in shadow. Each gets the same 41 factors, and a challenger that holds back factors that have misled it runs beside the first. `/api/thermal/twins` shows their guesses, errors and trust under `zones`. It runs only where the owner has put a `heat-twin.json` in the data directory, and it plans and commands nothing.
+
+### Patch Changes
+
+- ce00297: Two of the bundled drivers move to their newest versions.
+  
+  - Ferroamp (`ferroamp` 2.3.0): FTW sends the EnergyHub one command at a time and waits for its answer. Before, the hub refused most commands, and one that FTW sends only once, such as the release of a solar limit, could be lost. A battery under 1 % is also read as under 1 %. Before, 0.9 % was read as 90 %, so FTW could ask an empty battery for power.
+  - Tesla over Bluetooth (`tesla_vehicle` 0.4.0) says the car is at the site, and reads it again when FTW asks at a plug-in, so FTW asks less often which car it is.
+- 2ef2070: When the plan buys cheap power for the battery, the battery now keeps its charging power if the house draws more than expected. Before, every extra kW in the house came off the battery, as if the site paid a peak-power fee. The fuse and your import limit still cut the charge, and a site with a peak-power tariff still holds its import to the plan in the hours the tariff counts.
+- c3bc1ce: Preserve owner-entered vehicle SoC across a charger socket reconnect when the same charger and charging session are verified.
+- 8856698: The plan no longer holds a battery to the power it takes when it is almost full or almost empty. Most batteries ease off there by themselves, and since v0.189 the plan could take that low power as the limit for the whole day, so a 9 kW battery charged at under 4 kW. Limits learned before this update no longer steer the plan, so there is nothing to reset. A battery that gives a steady share of every order no longer has its plan lowered again and again.
+
 ## 0.196.0
 
 ### Minor Changes
