@@ -281,7 +281,7 @@ func TestPlannerPrefsSaveKeepsAHoldUnlessTheModeChanges(t *testing.T) {
 		{"safety_k only", control.ModePlannerPassiveArbitrage, config.BatteryExportNotAllowed, true},
 		{"export, same mode", control.ModePlannerPassiveArbitrage, config.BatteryExportUnknown, true},
 		{"export, new mode", control.ModePlannerPassiveArbitrage, config.BatteryExportAllowed, false},
-		{"planner_self to passive", control.ModePlannerSelf, config.BatteryExportNotAllowed, false},
+		{"arbitrage to passive", control.ModePlannerArbitrage, config.BatteryExportNotAllowed, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, ctrl := siteServer(t)
