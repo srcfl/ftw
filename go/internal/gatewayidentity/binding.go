@@ -104,28 +104,6 @@ func PathsForKey(keyPath string) (BindingPaths, error) {
 	}, nil
 }
 
-// HasSoftwareBindingMetadata reports whether an adoption has started under a
-// pinned binding directory. It does not decode the files.
-func HasSoftwareBindingMetadata(keyPath string) (bool, error) {
-	paths, err := PathsForKey(keyPath)
-	if err != nil {
-		return false, err
-	}
-	store, err := openBindingStorage(paths, defaultBindingFileOps())
-	if err != nil {
-		return false, err
-	}
-	defer store.Close()
-	if err := store.Lock(); err != nil {
-		return false, err
-	}
-	state, err := inspectBindingState(store, paths)
-	if err != nil {
-		return false, err
-	}
-	return state.hasAny(), nil
-}
-
 // PreviewSoftwareBinding returns the exact candidate without writing state.
 func PreviewSoftwareBinding(ctx context.Context, keyPath string) (SoftwareBindingPreview, error) {
 	paths, err := PathsForKey(keyPath)
@@ -635,17 +613,6 @@ func mustEncodeMarker(marker bindingMarker) []byte {
 		panic(err)
 	}
 	return data
-}
-
-func decodeMarker(data []byte, state string) (bindingMarker, error) {
-	marker, err := decodeMarkerAnyState(data)
-	if err != nil {
-		return bindingMarker{}, err
-	}
-	if marker.State != state {
-		return bindingMarker{}, fmt.Errorf("%w: marker state %q", ErrBindingMismatch, marker.State)
-	}
-	return marker, nil
 }
 
 func decodeMarkerAnyState(data []byte) (bindingMarker, error) {
