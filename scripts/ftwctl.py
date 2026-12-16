@@ -435,6 +435,13 @@ def published_package(tag: str, arch: str, work: Path) -> tuple[Path, Path, Path
     return archive, checksum, launcher
 
 
+# The last release that imports the history of a 1.x, 2.x or 3.x Core. A newer
+# one starts on such a box but leaves that history unread.
+LAST_IMPORT = "v0.198"
+WAIT_FOR_IMPORT = ('wait until /api/health shows history_storage.series_hour.state "complete", '
+                   "then install the newest release with the update command")
+
+
 def wait_for_version(api: API, wanted: str, min_drivers: int, timeout: int) -> bool:
     start = time.monotonic()
     last = 0.0
@@ -447,7 +454,7 @@ def wait_for_version(api: API, wanted: str, min_drivers: int, timeout: int) -> b
             history_state = health.get("history_storage", {}).get("migration", {}).get("state", "unknown")
             history_ready = not wanted.startswith("v0.") or history_state == "complete"
             if current == wanted and health.get("status") == "ok" and drivers >= min_drivers and history_ready:
-                say(f"Ready: {current}; health ok; {drivers} drivers ok; history {history_state}; {elapsed(start)}")
+                say(f"Ready: {current}; health ok; {drivers} drivers ok; {elapsed(start)}")
                 return True
             detail = f"version={current}, health={health.get('status')}, drivers={drivers}/{min_drivers}, history={history_state}"
         except (FTWError, ConnectionError, TimeoutError) as exc:
@@ -464,9 +471,9 @@ def wait_for_version(api: API, wanted: str, min_drivers: int, timeout: int) -> b
 def migrate_native(api: API, args) -> None:
     if args.max_wait < 60:
         raise FTWError("--max-wait must be at least 60 seconds")
-    tag = re.fullmatch(r"v0\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-beta\.([1-9][0-9]*))?", args.tag)
-    if not tag or int(tag.group(1)) < 131:
-        raise FTWError("migration needs an exact native tag v0.131.0 or later")
+    if not re.fullmatch(re.escape(LAST_IMPORT) + r"\.(0|[1-9][0-9]*)(?:-beta\.([1-9][0-9]*))?", args.tag):
+        raise FTWError(f"a 1.x, 2.x or 3.x box must run {LAST_IMPORT} first: it is the last release that imports "
+                       f"the old history. Use --tag {LAST_IMPORT}.0-beta.1, {WAIT_FOR_IMPORT}")
     safe_path = re.compile(r"/[A-Za-z0-9_./-]+")
     paths = (args.root, args.data_dir, args.config, args.user_drivers)
     if (not all(safe_path.fullmatch(path) and os.path.normpath(path) == path for path in paths) or
@@ -587,7 +594,8 @@ def migrate_native(api: API, args) -> None:
                 if not wait_for_version(api, info["current"], baseline, 180):
                     raise FTWError(f"automatic recovery failed; keep {on_box_backup} and {args.backup}, then inspect {args.unit}") from exc
             raise FTWError("migration rolled back; old Core and data are running") from exc
-        say(f"Migration complete: {args.tag}; old binary remains at its original path.")
+        say(f"The box now runs {args.tag}; old binary remains at its original path.")
+        say(f"Its old history may still be importing: {WAIT_FOR_IMPORT}.")
         say(f"Verified backup remains on this computer: {args.backup}")
         remote(args.host, "sudo", "-n", "rm", "-rf", "--", remote_dir)
 
@@ -603,9 +611,9 @@ def main(argv: list[str] | None = None) -> int:
     update_args.add_argument("--channel", choices=["beta", "stable"])
     update_args.add_argument("--backup-dir", type=Path, help="off-box directory for a required full backup")
     update_args.add_argument("--max-wait", type=int, default=3600)
-    migrate_args = sub.add_parser("migrate-native", help="move an older native/systemd site to one exact 0.x release")
+    migrate_args = sub.add_parser("migrate-native", help=f"move an older native/systemd site to {LAST_IMPORT}, which imports its history")
     migrate_args.add_argument("--host", required=True, help="SSH name of the box")
-    migrate_args.add_argument("--tag", required=True, help="exact published 0.x release")
+    migrate_args.add_argument("--tag", required=True, help=f"exact published {LAST_IMPORT} release, such as {LAST_IMPORT}.0-beta.1")
     migrate_args.add_argument("--backup", type=Path, help="fresh verified full backup on this computer")
     migrate_args.add_argument("--data-dir", required=True, help="box host path to persistent data")
     migrate_args.add_argument("--config", required=True, help="config path as seen by the systemd service")

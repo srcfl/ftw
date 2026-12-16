@@ -45,17 +45,18 @@ exact 0.x tags. Publication never installs a release on a site by itself.
 This is not the user migration path. `migrate-native` in the
 [operator CLI](../scripts/ftwctl.py) moves an older **direct native systemd**
 site, one whose unit runs `/opt/ftw/ftw` as the `ftw` user, onto 0.x release
-slots. The owner's home box was moved with it. It stages the release under a
-separate root, `/opt/ftw-native` by default, and switches the unit with a
-drop-in, so such a box keeps a different layout from a fresh install. Run it
-on another computer, through an SSH tunnel to the box's API:
+slots. It installs v0.198, the last release that imports the old history. The
+owner's home box was moved with it. It stages the release under a separate
+root, `/opt/ftw-native` by default, and switches the unit with a drop-in, so
+such a box keeps a different layout from a fresh install. Run it on another
+computer, through an SSH tunnel to the box's API:
 
 ```bash
 ssh -N -L 18080:127.0.0.1:8080 box.example
 python3 scripts/ftwctl.py --url http://127.0.0.1:18080 status
 python3 scripts/ftwctl.py --url http://127.0.0.1:18080 backup --output-dir ~/FTW-backups
 python3 scripts/ftwctl.py --url http://127.0.0.1:18080 migrate-native \
-  --host box.example --tag v0.X.Y-beta.N \
+  --host box.example --tag v0.198.0-beta.1 \
   --data-dir /srv/ftw/data --config /app/data/config.yaml \
   --user-drivers /app/data/drivers --check-only
 ```
@@ -73,6 +74,10 @@ the verified archive before retrying old Core. Keep the printed recovery-copy
 path if automatic recovery fails. The CLI prints the active phase, elapsed time and completed/total bytes when
 known; it says when a total is unknown. If LAN auth is on, set `FTW_API_TOKEN`
 in the CLI process environment. Never paste that token into a command line.
+
+Then wait until
+[the import is done](backup-and-restore.md#finish-an-old-history-import)
+before you update the box to a newer release.
 
 The pilot refuses Docker and Home Assistant installations. Use the separate
 setup paths in [the switch guide](native-beta.md#coming-from-an-older-ftw) for

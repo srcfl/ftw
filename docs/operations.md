@@ -81,8 +81,11 @@ holds:
 - `drivers/` — custom and managed drivers;
 - `backups/` — full backups, unless `state.backup_dir` points elsewhere.
 
-Core no longer writes a Parquet `cold/` directory. A box converted from an
-older version may still have one.
+A box that ran an older version may still have a `cold/` directory with
+Parquet files. Core does not read them. Release v0.198 was the last one that
+could import them; a full backup still carries them. If the dashboard says
+that older device charts are missing, see
+[Finish an old history import](backup-and-restore.md#finish-an-old-history-import).
 
 Do not store mutable state inside a container. In Docker the data directory
 must be writable by uid 100/gid 101. A native install runs as the `ftw` user.

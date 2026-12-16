@@ -185,19 +185,9 @@ func isHistoryTestWrite(query string) bool {
 // Each writer that holds historyWriteMu around a transaction keeps it until
 // SQLite has rolled a cancelled transaction back.
 func TestHistoryWriterWaitsForCancelledRollback(t *testing.T) {
-	for _, kind := range []string{"archive", "backfill", "completion", "tick", "cold-hours", "import"} {
+	for _, kind := range []string{"archive", "tick"} {
 		t.Run(kind, func(t *testing.T) {
 			s := freshStore(t)
-			if kind == "backfill" {
-				if err := s.RecordSamples([]Sample{{Driver: "meter", Metric: "pv_w", TsMs: seriesHourMs, Value: 1200}}); err != nil {
-					t.Fatal(err)
-				}
-			}
-			for _, query := range []string{`DELETE FROM ts_series_hour`, `DELETE FROM history_migrations WHERE name='ts-series-hour-v1'`} {
-				if _, err := s.history.Exec(query); err != nil {
-					t.Fatal(err)
-				}
-			}
 			if err := s.history.Close(); err != nil {
 				t.Fatal(err)
 			}
@@ -218,20 +208,11 @@ func TestHistoryWriterWaitsForCancelledRollback(t *testing.T) {
 						_, err := tx.ExecContext(ctx, `INSERT INTO history_site_cursor(key,value) VALUES ('rollback-test',1)`)
 						return err
 					})
-				case "backfill":
-					_, err := s.backfillSeriesHoursSnapshot(ctx, 64)
-					return err
 				case "tick":
 					_, err := s.recordHistoryBatch(ctx, "", "", &HistoryPoint{TsMs: seriesHourMs}, nil, nil, 0)
 					return err
-				case "cold-hours":
-					minute := BucketSummary{StartMS: seriesHourMs, ResolutionMS: ArchiveResolutionMS, FirstMS: seriesHourMs, LastMS: seriesHourMs, N: 1, Sum: 1200, Min: 1200, Max: 1200, Last: 1200}
-					return s.writeHourBuckets(ctx, map[string]*namedHour{"meter": {driver: "meter", metric: "pv_w", hour: seriesHourMs, sources: []BucketSummary{minute}}}, "plain-archive:rollback-test")
-				case "import":
-					return s.mergeHistoricalSamples(ctx, []Sample{{Driver: "meter", Metric: "pv_w", TsMs: seriesHourMs + 1000, Value: 1300}}, nil)
-				default:
-					return s.ensureSeriesHours(ctx)
 				}
+				return errors.New("unknown writer " + kind)
 			}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()

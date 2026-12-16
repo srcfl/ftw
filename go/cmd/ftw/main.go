@@ -488,8 +488,7 @@ func main() {
 		}
 	}()
 
-	state.RetireRawOnOpen = true
-	st, err := state.OpenWithBackgroundHistory(statePath, coldDir, boot.setMigration)
+	st, err := state.OpenForCore(statePath, coldDir)
 	if err != nil {
 		slog.Error("open state", "err", err)
 		os.Exit(1)
@@ -499,10 +498,6 @@ func main() {
 	}
 	if err := st.EnableHistoryAggregation(); err != nil {
 		slog.Error("enable history aggregation", "err", err)
-		os.Exit(1)
-	}
-	if err := st.AbsorbColdHistory(context.Background(), coldDir); err != nil {
-		slog.Error("absorb cold history", "err", err)
 		os.Exit(1)
 	}
 	if cleared, err := st.KeepDailyZone(context.Background(), localzone.Name()); err != nil {
@@ -3077,7 +3072,7 @@ func main() {
 	}
 
 	// ---- Background: SQLite history retention (hourly) ----
-	go rolloffLoop(ctx, st, coldDir, dataMaintenanceMu)
+	go rolloffLoop(ctx, st, dataDir, dataMaintenanceMu)
 
 	// ---- Background: daily state.db recovery snapshot ----
 	go snapshotLoop(ctx, st)
@@ -3733,7 +3728,7 @@ func snapshotLoop(ctx context.Context, st *state.Store) {
 
 // rolloffLoop applies history and diagnostic retention inside SQLite hourly
 // and warns when the data disk runs low.
-func rolloffLoop(ctx context.Context, st *state.Store, coldDir string, dataMaintenanceMu *sync.Mutex) {
+func rolloffLoop(ctx context.Context, st *state.Store, dataDir string, dataMaintenanceMu *sync.Mutex) {
 	tick := time.NewTicker(1 * time.Hour)
 	defer tick.Stop()
 	var lastDiskWarn time.Time
@@ -3750,7 +3745,7 @@ func rolloffLoop(ctx context.Context, st *state.Store, coldDir string, dataMaint
 
 		// Disk watch: an SD card that fills up takes SQLite down with it.
 		// Warn loudly (log + event feed) at most once per day.
-		if avail, err := state.DiskAvail(coldDir); err == nil {
+		if avail, err := state.DiskAvail(dataDir); err == nil {
 			const lowWater = 500 << 20 // 500 MB
 			if avail < lowWater && time.Since(lastDiskWarn) > 24*time.Hour {
 				lastDiskWarn = time.Now()

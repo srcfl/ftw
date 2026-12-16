@@ -105,11 +105,8 @@ func (s *Store) LifetimeEnergy(now time.Time) (LifetimeEnergy, bool, error) {
 	}
 	if !found {
 		// A first read, or a history file without the row: start at the
-		// oldest stored history, once an import has put it all in place.
-		// The value already shown stays the least this process returns.
-		if m := s.HistoryMigrationStatus(); !m.HistoryComplete && m.State != "failed" {
-			return LifetimeEnergy{}, false, nil
-		}
+		// oldest stored history. The value already shown stays the least
+		// this process returns.
 		oldest, _, err := s.oldestEnergyHistoryMS(ctx)
 		if err != nil {
 			return LifetimeEnergy{}, false, err

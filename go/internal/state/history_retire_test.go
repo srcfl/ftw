@@ -1,37 +1,15 @@
 package state
 
-import (
-	"testing"
-	"time"
-)
+import "testing"
 
-func sqliteLegacyHistoryTableCount(s *Store) int {
-	n := 0
-	for _, table := range historyTables {
-		var c int
-		if err := s.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&c); err != nil {
-			return -1
-		}
-		n += c
-	}
-	return n
-}
-
-func waitHistoryMigration(t *testing.T, s *Store) {
-	t.Helper()
-	if s.historyMigration == nil {
-		return
-	}
-	select {
-	case <-s.historyMigration.done:
-	case <-time.After(15 * time.Second):
-		t.Fatal("import did not finish")
-	}
-}
-
-func TestOpenLeavesSqliteHistoryForFixtureBuilders(t *testing.T) {
+// state.db keeps its own history tables: backups fill them, and they seed a
+// history.db that is new, lost or damaged.
+func TestOpenKeepsTheHistoryTablesInStateDB(t *testing.T) {
 	s := freshStore(t)
-	if n := sqliteLegacyHistoryTableCount(s); n != len(historyTables) {
-		t.Fatalf("Open dropped fixture tables: %d", n)
+	for _, table := range historyTables {
+		var n int
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&n); err != nil || n != 1 {
+			t.Errorf("%s: %d tables, %v", table, n, err)
+		}
 	}
 }

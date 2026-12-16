@@ -13,17 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/parquet-go/parquet-go"
 	"github.com/srcfl/ftw/go/internal/config"
 	"github.com/srcfl/ftw/go/internal/state"
 )
-
-type relocationSample struct {
-	TsMs   int64   `parquet:"ts_ms"`
-	Driver string  `parquet:"driver"`
-	Metric string  `parquet:"metric"`
-	Value  float64 `parquet:"value"`
-}
 
 func relocationFixture(t *testing.T, stored bool, external string) (string, string) {
 	t.Helper()
@@ -42,10 +34,7 @@ func relocationFixture(t *testing.T, stored bool, external string) (string, stri
 	writeTestFile(t, seed, yaml)
 	writeTestFile(t, filepath.Join(data, "meter.lua"), "DRIVER={id='meter'}")
 	writeTestFile(t, filepath.Join(data, "nova.key"), "private fixture identity")
-	rows := []relocationSample{{1, "meter", "power", 123}, {2, "meter", "power", 456}}
-	if err := parquet.WriteFile(filepath.Join(data, "cold", "2026", "01", "01.parquet"), rows); err != nil {
-		t.Fatal(err)
-	}
+	writeTestFile(t, filepath.Join(data, "cold", "2026", "01", "01.parquet"), "day file")
 	st, err := state.Open(database)
 	if err != nil {
 		t.Fatal(err)
@@ -87,7 +76,7 @@ func relocationFixture(t *testing.T, stored bool, external string) (string, stri
 	return data, info.Path
 }
 
-func TestRestoreRelocatesStoragePathsAndPreservesParquet(t *testing.T) {
+func TestRestoreRelocatesStoragePathsAndKeepsColdFiles(t *testing.T) {
 	for _, stored := range []bool{false, true} {
 		for _, oldManifest := range []bool{false, true} {
 			t.Run(fmtName(stored, oldManifest), func(t *testing.T) {
@@ -116,9 +105,9 @@ func TestRestoreRelocatesStoragePathsAndPreservesParquet(t *testing.T) {
 					if cfg.Site.Name != "Current site" || cfg.Drivers[0].Lua != filepath.Join(target, "meter.lua") || cfg.Drivers[0].Config["serial"] != "unchanged" {
 						t.Fatalf("settings changed: %+v", cfg)
 					}
-					rows, err := parquet.ReadFile[relocationSample](filepath.Join(cfg.State.ColdDir, "2026", "01", "01.parquet"))
-					if err != nil || len(rows) != 2 || rows[1].Value != 456 {
-						t.Fatalf("Parquet unavailable at the active path: %v %v", rows, err)
+					day, err := os.ReadFile(filepath.Join(cfg.State.ColdDir, "2026", "01", "01.parquet"))
+					if err != nil || string(day) != "day file" {
+						t.Fatalf("cold file is not at the active path: %q %v", day, err)
 					}
 					st, err := state.Open(filepath.Join(target, "state.db"))
 					if err != nil {

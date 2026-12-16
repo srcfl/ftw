@@ -83,7 +83,7 @@ func TestCreateChecksColdFilesBeforeExport(t *testing.T) {
 	}
 	defer st.Close()
 	cold := filepath.Join(root, "cold", "2026", "01", "01.parquet")
-	writeTestParquet(t, cold)
+	writeTestFile(t, cold, "day file")
 	// A backup also carries pairing and driver files. Count actual bytes,
 	// even when a file compresses well; free-space checks cannot assume that.
 	if err := os.WriteFile(filepath.Join(root, "pairing.key"), []byte(strings.Repeat("k", 2<<20)), 0600); err != nil {

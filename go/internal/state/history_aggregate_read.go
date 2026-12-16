@@ -4,18 +4,15 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"os"
-	"strings"
 )
 
 func rawBucket(ts int64, v float64) BucketSummary {
 	return BucketSummary{StartMS: ts, ResolutionMS: 1, FirstMS: ts, LastMS: ts, N: 1, Sum: v, Min: v, Max: v, Last: v}
 }
 
-// Caller holds archiveViewMu. Ten-second SQLite rows win over a published
-// minute while that minute awaits its atomic source prune. Legacy archives
-// contain separate, pre-policy contributions and are added independently.
-func (s *Store) walkAggregateSeries(ctx context.Context, cold, driver, metric string, since, until int64, visit func(BucketSummary) error) error {
+// Caller holds archiveViewMu. The finest stored rows win: ten seconds over
+// their minute, and minutes over their hour.
+func (s *Store) walkAggregateSeries(ctx context.Context, driver, metric string, since, until int64, visit func(BucketSummary) error) error {
 	rows, err := s.history.QueryContext(ctx, `SELECT b.start_ms,b.resolution_ms,b.first_ms,b.last_ms,b.n,b.sum_value,b.min_value,b.max_value,b.last_value FROM ts_buckets b JOIN ts_drivers d ON d.id=b.driver_id JOIN ts_metrics m ON m.id=b.metric_id WHERE d.name=? AND m.name=? AND b.resolution_ms=? AND b.start_ms>=? AND b.start_ms<? ORDER BY b.start_ms`, driver, metric, HistoryResolutionMS, bucketStart(since, ArchiveResolutionMS), bucketStart(until, ArchiveResolutionMS)+ArchiveResolutionMS)
 	if err != nil {
 		return err
@@ -63,32 +60,6 @@ func (s *Store) walkAggregateSeries(ctx context.Context, cold, driver, metric st
 		}
 		hot = append(hot, b)
 	}
-	paths, err := aggregatePaths(cold, since, until)
-	if err != nil {
-		return err
-	}
-	for _, path := range paths {
-		legacy := strings.Contains(path, ".legacy-buckets.")
-		if legacy {
-			original := strings.Replace(path, ".legacy-buckets.parquet", ".parquet", 1)
-			if _, err := os.Stat(original); err == nil {
-				continue
-			} else if !errors.Is(err, os.ErrNotExist) {
-				return err
-			}
-		}
-		if err := walkBucketFile(ctx, path, func(b metricBucket) error {
-			if b.Driver != driver || b.Metric != metric || b.LastMS < since || b.LastMS > until {
-				return nil
-			}
-			if hours[bucketStart(b.StartMS, HistoryHourResolutionMS)] || minutes[b.StartMS] {
-				return nil
-			}
-			return visit(b.BucketSummary)
-		}); err != nil {
-			return err
-		}
-	}
 	for _, b := range hot {
 		if b.LastMS >= since && b.LastMS <= until {
 			if err := visit(b); err != nil {
@@ -120,12 +91,8 @@ func (s *Store) storedBuckets(ctx context.Context, driver, metric string, resolu
 }
 
 func (s *Store) hasAggregateSeries(ctx context.Context, driver, metric string, since, until int64) bool {
-	paths, err := aggregatePaths(s.coldDir, since, until)
-	if err != nil || len(paths) > 0 {
-		return true
-	}
 	var n int
-	err = s.history.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM ts_buckets b JOIN ts_drivers d ON d.id=b.driver_id JOIN ts_metrics m ON m.id=b.metric_id WHERE d.name=? AND m.name=? AND b.start_ms>=? AND b.start_ms<=?)`, driver, metric, bucketStart(since, ArchiveResolutionMS), until).Scan(&n)
+	err := s.history.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM ts_buckets b JOIN ts_drivers d ON d.id=b.driver_id JOIN ts_metrics m ON m.id=b.metric_id WHERE d.name=? AND m.name=? AND b.start_ms>=? AND b.start_ms<=?)`, driver, metric, bucketStart(since, ArchiveResolutionMS), until).Scan(&n)
 	return err == nil && n > 0
 }
 
@@ -189,16 +156,7 @@ func (s *Store) walkSQLiteSeriesBuckets(ctx context.Context, driver, metric stri
 // Earlier versions may have retired source detail while retaining its hourly
 // summary. Fill those source-free hours even when recent detail exists in the
 // same request. Do not invent first/last observations absent from that table.
-func (s *Store) addSummaryOnlySeriesBuckets(ctx context.Context, cold, driver, metric string, since, until, width int64, acc map[int64]*seriesBucketAcc) error {
-	for _, pathsFn := range []func(string, int64, int64) ([]string, error){parquetPaths, aggregatePaths} {
-		paths, err := pathsFn(cold, since, until)
-		if err != nil {
-			return err
-		}
-		if len(paths) > 0 {
-			return nil
-		}
-	}
+func (s *Store) addSummaryOnlySeriesBuckets(ctx context.Context, driver, metric string, since, until, width int64, acc map[int64]*seriesBucketAcc) error {
 	if err := lockContext(ctx, s.archiveViewMu.TryRLock); err != nil {
 		return err
 	}

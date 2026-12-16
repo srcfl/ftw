@@ -637,7 +637,7 @@
   }
 
   // The live values are cheap and refresh every 30 s. Month/year history is
-  // comparatively expensive SQLite/Parquet range scans, so cache those series
+  // comparatively expensive range scans, so cache those series
   // for five minutes per heat pump.
   function fetchPumpHistory(name) {
     var cached = historyCache[name];

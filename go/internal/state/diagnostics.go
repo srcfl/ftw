@@ -8,11 +8,10 @@ import (
 )
 
 // DiagnosticsRecentRetention is how long planner snapshots stay in SQLite.
-// Plain history maintenance deletes older rows; the older aggregate path
-// rolled them into daily Parquet files first, which the time-travel UI still
-// reads. The rows are heavy: a real site measured ~85 kB JSON per replan ≈
-// 485 MB in SQLite at 30 days, which also ballooned every state snapshot and
-// backup. 7 days keeps the common debugging window at ~115 MB.
+// Plain history maintenance deletes older rows. The rows are heavy: a real
+// site measured ~85 kB JSON per replan ≈ 485 MB in SQLite at 30 days, which
+// also ballooned every state snapshot and backup. 7 days keeps the common
+// debugging window at ~115 MB.
 const DiagnosticsRecentRetention = 7 * 24 * time.Hour
 
 // DiagnosticSummary is the light-weight row the timeline UI consumes. No
@@ -25,8 +24,7 @@ type DiagnosticSummary struct {
 	HorizonSlots int     `json:"horizon_slots"`
 }
 
-// DiagnosticRow is the full persisted record — used by the detail view
-// and the rolloff path.
+// DiagnosticRow is the full persisted record the detail view shows.
 type DiagnosticRow struct {
 	DiagnosticSummary
 	JSON string `json:"json"`
@@ -198,67 +196,6 @@ func (s *Store) pruneDiagnosticsBefore(ctx context.Context, cutoffMs int64) (int
 		}
 		if err := pauseMaintenance(ctx); err != nil {
 			return deleted, err
-		}
-	}
-}
-
-// DeleteDiagnosticsBefore drops all snapshots with ts_ms < cutoffMs. Used
-// by the rolloff path after successfully writing Parquet, and by a
-// periodic retention prune if cold storage is disabled.
-func (s *Store) DeleteDiagnosticsBefore(ctx context.Context, cutoffMs int64) (int64, error) {
-	res, err := s.db.ExecContext(ctx,
-		`DELETE FROM planner_diagnostics WHERE ts_ms < ?`, cutoffMs)
-	if err != nil {
-		return 0, err
-	}
-	return res.RowsAffected()
-}
-
-// DiagnosticsBefore streams rows older than cutoffMs in batches — used by
-// the Parquet rolloff to avoid loading 30 days of snapshots into memory
-// at once. Visitor returning an error stops the scan.
-func (s *Store) DiagnosticsBefore(ctx context.Context, cutoffMs int64,
-	batchSize int, visit func(batch []DiagnosticRow) error) error {
-	if batchSize <= 0 {
-		batchSize = 256
-	}
-	// Keyset pagination on ts_ms — PK ordering means this is a simple
-	// forward scan without offset scanning overhead.
-	var lastTs int64 = -1
-	for {
-		q := `SELECT ts_ms, reason, zone, total_cost_ore, horizon_slots, json
-		      FROM planner_diagnostics
-		      WHERE ts_ms < ? AND ts_ms > ?
-		      ORDER BY ts_ms ASC
-		      LIMIT ?`
-		rows, err := s.db.QueryContext(ctx, q, cutoffMs, lastTs, batchSize)
-		if err != nil {
-			return err
-		}
-		batch := make([]DiagnosticRow, 0, batchSize)
-		for rows.Next() {
-			var r DiagnosticRow
-			if err := rows.Scan(&r.TsMs, &r.Reason, &r.Zone,
-				&r.TotalCostOre, &r.HorizonSlots, &r.JSON); err != nil {
-				rows.Close()
-				return err
-			}
-			batch = append(batch, r)
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return err
-		}
-		rows.Close()
-		if len(batch) == 0 {
-			return nil
-		}
-		if err := visit(batch); err != nil {
-			return err
-		}
-		lastTs = batch[len(batch)-1].TsMs
-		if len(batch) < batchSize {
-			return nil
 		}
 	}
 }

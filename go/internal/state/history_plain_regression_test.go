@@ -25,9 +25,7 @@ func TestPlainHistoryRetentionIncludesSummaryTables(t *testing.T) {
 	if err := s.FlushHistory(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.ensureSeriesHours(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	setSeriesHoursReady(t, s)
 	if err := s.MaintainPlainHistory(context.Background(), now); err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +161,7 @@ func TestSQLiteChartBucketsMatchStoredHistory(t *testing.T) {
 			t.Run(fmt.Sprintf("%d/%d/%d", window[0], window[1], budget), func(t *testing.T) {
 				width := BucketWidthMs(window[0], window[1], budget)
 				expected := map[int64]*seriesBucketAcc{}
-				err := s.walkMergedSeriesStats(context.Background(), s.coldDir, "meter", "amps", window[0], window[1], func(b BucketSummary) error {
+				err := s.walkMergedSeriesStats(context.Background(), "meter", "amps", window[0], window[1], func(b BucketSummary) error {
 					key := (b.LastMS - window[0]) / width
 					if expected[key] == nil {
 						expected[key] = &seriesBucketAcc{}
@@ -174,7 +172,7 @@ func TestSQLiteChartBucketsMatchStoredHistory(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				got, err := s.mergedSeries(context.Background(), s.coldDir, "meter", "amps", window[0], window[1], budget)
+				got, err := s.mergedSeries(context.Background(), "meter", "amps", window[0], window[1], budget)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -251,9 +249,7 @@ func TestSQLiteChartIncludesRetiredHoursBesideRecentDetail(t *testing.T) {
 	if err := s.RecordSamples([]Sample{{Driver: "meter", Metric: "amps", TsMs: old, Value: 8}, {Driver: "meter", Metric: "amps", TsMs: old + 5000, Value: 32}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.ensureSeriesHours(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	setSeriesHoursReady(t, s)
 	// Match an upgraded box: raw rows are gone, but their hourly record remains.
 	if _, err := s.history.Exec(`DELETE FROM ts_samples`); err != nil {
 		t.Fatal(err)
@@ -279,7 +275,7 @@ func TestSQLiteChartIncludesRetiredHoursBesideRecentDetail(t *testing.T) {
 	}
 	// The direct merged path must also combine both contributions when they
 	// share one output bucket, preserving the actual newest observation.
-	points, err = s.mergedSeries(context.Background(), s.coldDir, "meter", "amps", old, recent+1000, 1)
+	points, err = s.mergedSeries(context.Background(), "meter", "amps", old, recent+1000, 1)
 	if err != nil || len(points) != 1 || points[0].N != 3 || math.Abs(points[0].V-56.0/3) > 1e-9 || points[0].Last == nil || *points[0].Last != 16 || points[0].FirstMS != 0 {
 		t.Fatalf("combined chart: %+v %v", points, err)
 	}

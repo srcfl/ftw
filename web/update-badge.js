@@ -58,7 +58,6 @@
       this._connected = true;         // header liveness light; see setConnected()
       this._bootHealth = null;
       this._bootConnected = true;
-      this._migrationHTML = "";
       this._resumeGeneration = 0;
       this._requestPending = false;
       this._actionError = "";
@@ -147,7 +146,6 @@
       this._bootConnected = !!health;
       if (health && health.status !== "starting") {
         this._bootHealth = null;
-        this._migrationHTML = "";
         if (wasStarting) {
           if (!this._expectedRun && this._phase === "updating") {
             this._phase = "dialog";
@@ -159,15 +157,7 @@
         return;
       }
       if (health) this._bootHealth = health;
-      if (!this._bootHealth) return;
-      const snapshot = this._bootHealth;
-      const connected = this._bootConnected;
-      import("/history-migration.js").then(({ migrationHTML }) => {
-        if (this._bootHealth !== snapshot || this._bootConnected !== connected) return;
-        this._migrationHTML = migrationHTML(snapshot.migration, { boot: true, connected });
-        this._render();
-      }).catch(() => {});
-      this._render();
+      if (this._bootHealth) this._render();
     }
 
     // Public: called by the header #version click handler in index.html so
@@ -226,7 +216,7 @@
         .then(async (r) => {
           const body = await r.json().catch(() => null);
           if (r.status === 503 && body?.error === "starting") {
-            this.setBootHealth({ status: "starting", migration: body.migration });
+            this.setBootHealth({ status: "starting" });
             return null;
           }
           if (r.status === 503 && body?.error === "self-update disabled") {
@@ -738,7 +728,7 @@
       if (this._bootHealth) {
         return `<div class="backdrop"></div><div class="modal" role="dialog" aria-modal="true" aria-labelledby="boot-title">
           <header><h3 id="boot-title">Starting FTW</h3></header><div class="body">
-          ${this._migrationHTML || '<p>Core is preparing to start. Control has not started yet.</p><p>Keep the box powered. This page checks progress automatically.</p>'}
+          <p>Core is preparing to start. Control has not started yet.</p><p>Keep the box powered. This page checks progress automatically.</p>
           <p class="dim">${this._bootConnected ? "The box is responding." : "Cannot reach the box. The last report may be out of date."}</p>
           </div><footer><button class="btn btn-primary" data-action="reload">Reload status</button>
           <span class="dim">Reloading this page does not restart the box.</span></footer></div>`;

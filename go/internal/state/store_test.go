@@ -637,8 +637,8 @@ func TestSnapshotToCapturesLiveState(t *testing.T) {
 }
 
 // 2026-05-25 performance fix: snapshots now skip the bulky time-series
-// tables (history_hot/warm/cold + ts_samples) which are recoverable
-// from cold parquet roll-off anyway. Verify that essential tables
+// tables (history_hot/warm/cold + ts_samples), whose live rows are in
+// history.db. Verify that essential tables
 // (config, devices, etc.) ARE preserved AND the
 // excluded tables exist but are empty in the snapshot.
 func TestSnapshotToSkipsTimeSeriesTables(t *testing.T) {
@@ -647,7 +647,7 @@ func TestSnapshotToSkipsTimeSeriesTables(t *testing.T) {
 	if err := s.SaveConfig("mode", "passive_arbitrage"); err != nil {
 		t.Fatal(err)
 	}
-	// Seed a DuckDB history_hot row so we can verify the snapshot skips it.
+	// Seed a history_hot row so we can verify the snapshot skips it.
 	if err := s.BulkRecordHistory([]HistoryPoint{{
 		TsMs:  time.Now().UnixMilli(),
 		GridW: 1234, PVW: -2345, BatW: 567, LoadW: 890, JSON: "{}",

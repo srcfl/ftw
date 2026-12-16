@@ -695,8 +695,9 @@ func (p *archiveProgress) publish() {
 	}
 }
 
-// Verify checks archive structure, every file hash, SQLite quick_check and
-// Parquet readability. A matching hash alone cannot detect a damaged source.
+// Verify checks archive structure, every file hash and SQLite quick_check.
+// Core does not read the old Parquet files in cold/; they are only copied, so
+// the hash is their whole check.
 func Verify(archivePath string) (Manifest, error) {
 	return verifyInWorkspace(archivePath, "")
 }
@@ -795,17 +796,12 @@ func verifyInWorkspaceProgressContext(ctx context.Context, archivePath, workspac
 		h := sha256.New()
 		var writer io.Writer = h
 		var dbFile *os.File
-		parquetPath := ""
 		sqliteSide := ""
 		if entry.Path == manifest.DatabaseEntry {
 			dbFile, err = os.OpenFile(dbGzip, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		} else if path.Base(entry.Path) == state.ForecastLongArchiveFilename {
 			sqliteSide = filepath.Join(tmpDir, state.ForecastLongArchiveFilename)
 			dbFile, err = os.OpenFile(sqliteSide, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-		} else if strings.HasSuffix(strings.ToLower(entry.Path), ".parquet") {
-			// Stage and remove one day at a time, not the entire cold archive.
-			parquetPath = filepath.Join(tmpDir, "parquet.tmp")
-			dbFile, err = os.OpenFile(parquetPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		}
 		if err != nil {
 			return Manifest{}, err
@@ -826,14 +822,6 @@ func verifyInWorkspaceProgressContext(ctx context.Context, archivePath, workspac
 		}
 		if got := hex.EncodeToString(h.Sum(nil)); got != entry.SHA256 {
 			return Manifest{}, fmt.Errorf("backup: hash mismatch for %s", entry.Path)
-		}
-		if parquetPath != "" {
-			if err := state.VerifyParquetFile(ctx, parquetPath); err != nil {
-				return Manifest{}, fmt.Errorf("backup: unreadable Parquet %s: %w", entry.Path, err)
-			}
-			if err := os.Remove(parquetPath); err != nil {
-				return Manifest{}, err
-			}
 		}
 		if sqliteSide != "" {
 			if err := verifyDatabaseContext(ctx, sqliteSide); err != nil {

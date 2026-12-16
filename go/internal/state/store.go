@@ -1,5 +1,5 @@
-// Package state stores durable goals and device state separately from SQLite
-// telemetry, with streaming Parquet archives for older samples.
+// Package state stores durable goals and device state separately from the
+// telemetry history. Every store is SQLite.
 package state
 
 import (
@@ -40,17 +40,14 @@ type Store struct {
 	aggregateHistory  atomic.Bool
 	history           *sql.DB
 	historyPath       string
-	historyImportMu   sync.Mutex
+	oldHistoryLeft    bool // v0.198 could still import some; set by OpenForCore
 	historyWriteMu    sync.Mutex
 	historyWriter     *historyWriter
-	historyMigration  *historyMigration
 	maintenanceRunMu  sync.Mutex
 	maintenanceCancel context.CancelFunc // guarded by maintenanceStatusMu
 	maintenancePaused int                // guarded by maintenanceStatusMu
 
-	archiveMu     sync.Mutex   // Serializes archive construction and retention.
-	archiveViewMu sync.RWMutex // Protects file publication/pruning against readers.
-	coldDir       string
+	archiveViewMu sync.RWMutex // Keeps rollups and pruning apart from readers.
 	db            *sql.DB
 	cache         *sql.DB
 	ts            *internCache
@@ -81,13 +78,8 @@ type Store struct {
 	// bucketsRead is where the check of ts_buckets goes on, under checkMu.
 	bucketsRead bucketPlace
 
-	seriesHourWG     sync.WaitGroup
-	seriesHourMu     sync.Mutex
-	seriesHourCancel context.CancelFunc
-
 	maintenanceStatusMu sync.Mutex
 	maintenanceStatus   HistoryMaintenanceStatus
-	coldUnreadable      []string // guarded by maintenanceStatusMu
 	// offlineBackup is set by OpenBackupSource. Live Core backups yield
 	// between copy batches so goal and control writes stay within latency
 	// limits; the offline helper must not inherit that 100 ms live pause.
@@ -124,61 +116,6 @@ type Store struct {
 // then runs all migrations. The connection pragmas (WAL, synchronous(NORMAL),
 // foreign_keys, busy_timeout) and a small pool live in openRaw — see heal.go.
 func Open(path string) (*Store, error) {
-	return openStore(path, "", false, nil)
-}
-
-// OpenWithLegacyHistory is the synchronous entry point for offline tools.
-// Core uses OpenWithBackgroundHistory so raw history does not block startup.
-func OpenWithLegacyHistory(path, coldDir string) (*Store, error) {
-	s, err := openStore(path, coldDir, true, nil)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.ensureSeriesHours(context.Background()); err != nil {
-		s.Close()
-		return nil, err
-	}
-	return s, nil
-}
-
-// OpenWithBackgroundHistory seeds the catalog and energy accounting before
-// starting telemetry. Frozen raw samples and Parquet then import in bounded
-// transactions while the same primary database serves live readers and writers.
-// A later boot whose SQLite import already verified every source does not
-// start an import or report import progress.
-func OpenWithBackgroundHistory(path, coldDir string, onProgress func(HistoryMigrationStatus)) (*Store, error) {
-	m := newHistoryMigration(onProgress)
-	s, err := openStore(path, coldDir, false, m)
-	if err != nil {
-		m.cancel()
-		return nil, err
-	}
-	// Build the optional forecast index before starting history import or
-	// returning the store to Core's live writers. SQLite holds its writer
-	// lock while building the index.
-	s.prepareForecastHourlyIndex()
-	idle, err := s.legacyHistoryIdle()
-	if err != nil {
-		s.historyMigration = nil
-		m.cancel()
-		s.Close()
-		return nil, err
-	}
-	if idle {
-		s.historyMigration = nil
-		m.cancel()
-		if onProgress != nil {
-			onProgress(s.HistoryMigrationStatus())
-		}
-		s.CompactIfBloated()
-		s.startSeriesHourBackfill()
-		return s, nil
-	}
-	go s.runHistoryMigration(coldDir)
-	return s, nil
-}
-
-func openStore(path, coldDir string, importLegacy bool, migration *historyMigration) (*Store, error) {
 	if err := requireConvertedBeta(path); err != nil {
 		return nil, err
 	}
@@ -208,7 +145,7 @@ func openStore(path, coldDir string, importLegacy bool, migration *historyMigrat
 	slog.Info("state: integrity gate complete", "elapsed", time.Since(tGate).Round(time.Millisecond))
 
 	s := &Store{
-		db: db, cache: cache, ts: newInternCache(), mainDBPath: absolutePath, historyMigration: migration, coldDir: coldDir,
+		db: db, cache: cache, ts: newInternCache(), mainDBPath: absolutePath,
 	}
 	for _, ev := range []*HealEvent{stEv, caEv} {
 		if ev != nil {
@@ -246,6 +183,22 @@ func openStore(path, coldDir string, importLegacy bool, migration *historyMigrat
 	}
 	s.historyWriter = newHistoryWriter(s)
 	writeCleanMarker(path)
+	return s, nil
+}
+
+// OpenForCore opens the store Core runs on. SQLite holds its writer lock while
+// it builds the forecast index, so that comes before any live writer. It also
+// says in the log what an older release left in coldDir.
+func OpenForCore(path, coldDir string) (*Store, error) {
+	s, err := Open(path)
+	if err != nil {
+		return nil, err
+	}
+	s.prepareForecastHourlyIndex()
+	// Without the marker long charts read more rows; that is no reason to stop.
+	if err := s.noteOldHistory(context.Background(), coldDir); err != nil {
+		slog.Warn("could not check for old history", "err", err)
+	}
 	return s, nil
 }
 
@@ -358,16 +311,6 @@ func (s *Store) StopHistory() error {
 		cancel()
 	}
 	s.verifyWG.Wait()
-	if s.historyMigration != nil {
-		s.historyMigration.cancel()
-		<-s.historyMigration.done
-	}
-	s.seriesHourMu.Lock()
-	if s.seriesHourCancel != nil {
-		s.seriesHourCancel()
-	}
-	s.seriesHourMu.Unlock()
-	s.seriesHourWG.Wait()
 
 	if s.historyWriter != nil {
 		return s.historyWriter.close()
@@ -411,10 +354,10 @@ func (s *Store) RecordHealEvent(ev HealEvent) {
 }
 
 // snapshotExcludedTables lists tables whose contents are intentionally
-// dropped from compact recovery snapshots. They're the bulky time-series stores
-// — recoverable from cold parquet roll-off, so excluding them from
-// snapshots drops disk + wall-clock cost while retaining the config, planner,
-// identity, and model state needed for corruption recovery.
+// dropped from compact recovery snapshots. They're the bulky time-series
+// stores; history.db holds the live ones, so excluding them from snapshots
+// drops disk + wall-clock cost while retaining the config, planner, identity,
+// and model state needed for corruption recovery.
 //
 // 2026-05-25 measurement on a 1 GB state.db: VACUUM INTO took ~30 s
 // and produced a 1 GB snapshot. After this exclusion the same path
@@ -425,8 +368,8 @@ var snapshotExcludedTables = map[string]bool{
 	"history_cold": true,
 	"ts_samples":   true,
 	// ~85 kB JSON per replan (measured 485 MB at 30 d retention on a real
-	// site) and recoverable from the diagnostics Parquet rolloff — the same
-	// rationale as ts_samples. Including it made every snapshot ~470 MB.
+	// site), and nothing Core needs to run. Including it made every snapshot
+	// ~470 MB.
 	"planner_diagnostics": true,
 }
 
@@ -704,9 +647,8 @@ func (s *Store) migrate() error {
 		// horizon_slots so the timeline UI can render summary rows without
 		// unmarshalling every JSON blob.
 		//
-		// Retention: DiagnosticsRecentRetention (7 d) in SQLite. Plain history
-		// maintenance deletes older rows; the older aggregate path rolled them
-		// to <coldDir>/diagnostics/YYYY/MM/DD.parquet first.
+		// Retention: DiagnosticsRecentRetention (7 d). Plain history
+		// maintenance deletes older rows.
 		`CREATE TABLE IF NOT EXISTS planner_diagnostics (
 			ts_ms          INTEGER PRIMARY KEY NOT NULL,
 			reason         TEXT    NOT NULL,

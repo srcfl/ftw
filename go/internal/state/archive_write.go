@@ -4,34 +4,23 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
-	"errors"
 	"fmt"
 	"time"
 )
 
 const archiveWriteTimeout = time.Second
 
-// Archive transactions must yield the writer mutex instead of spending the
-// live commit's entire budget in SQLite's busy handler. Only the reserved
+// Maintenance must yield the writer mutex instead of spending the live
+// commit's entire budget in SQLite's busy handler. Only the reserved
 // connection uses a zero busy timeout; restore it before returning to the pool.
 func (s *Store) writeArchiveBatch(ctx context.Context, write func(context.Context, *sql.Tx) error) error {
-	return s.archiveTransaction(ctx, nil, write)
-}
-
-// Preparation reads a SQLite snapshot without owning either writer lock. A
-// live commit makes a later snapshot upgrade return BUSY; retry preparation
-// as well as the write so a new sample cannot be lost from an hourly total.
-func (s *Store) archiveTransaction(ctx context.Context, prepare, write func(context.Context, *sql.Tx) error) error {
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if s.HistoryWriterStatus().Pending < historyCommitMaxTicks/2 {
-			err := s.tryArchiveBatch(ctx, prepare, write)
-			// A prepared hour stays in its current file job on a transient
-			// write/lock deadline. Pruning returns deadlines to split its batch.
-			retryPrepared := prepare != nil && ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded)
-			if !historyWriteBusy(err) && !retryPrepared {
+			err := s.tryArchiveBatch(ctx, nil, write)
+			if !historyWriteBusy(err) {
 				return err
 			}
 		}

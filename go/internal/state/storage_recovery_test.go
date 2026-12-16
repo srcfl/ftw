@@ -2,9 +2,9 @@ package state
 
 import (
 	"bufio"
-	"cmp"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -12,14 +12,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
-
-	"github.com/parquet-go/parquet-go"
-	"github.com/parquet-go/parquet-go/compress/zstd"
 )
 
 func TestFreshSQLiteStoreDoesNotCreateBetaFiles(t *testing.T) {
@@ -34,142 +29,7 @@ func TestFreshSQLiteStoreDoesNotCreateBetaFiles(t *testing.T) {
 	}
 }
 
-func TestSQLiteInitialBindingResumesAfterInterruptedSave(t *testing.T) {
-	for _, n := range []int{0, 2300} {
-		for _, background := range []bool{false, true} {
-			t.Run(fmt.Sprintf("rows=%d/background=%t", n, background), func(t *testing.T) {
-				path, cold := legacyMigrationFixture(t, n)
-				cfg, err := openRaw(path)
-				if err != nil {
-					t.Fatal(err)
-				}
-				_, err = cfg.Exec(`CREATE TRIGGER interrupt_binding BEFORE INSERT ON config
-					WHEN NEW.key='history_sqlite_generation' BEGIN SELECT RAISE(ABORT,'interrupted binding'); END`)
-				cfg.Close()
-				if err != nil {
-					t.Fatal(err)
-				}
-				open := func() (*Store, error) {
-					if background {
-						return OpenWithBackgroundHistory(path, cold, nil)
-					}
-					return Open(path)
-				}
-				if st, err := open(); err == nil {
-					st.Close()
-					t.Fatal("binding unexpectedly completed")
-				} else if !strings.Contains(err.Error(), "interrupted binding") {
-					t.Fatal(err)
-				}
-				cfg, err = openRaw(path)
-				if err != nil {
-					t.Fatal(err)
-				}
-				_, err = cfg.Exec(`DROP TRIGGER interrupt_binding`)
-				cfg.Close()
-				if err != nil {
-					t.Fatal(err)
-				}
-				st, err := open()
-				if err != nil {
-					t.Fatalf("restart must finish its own binding: %v", err)
-				}
-				defer st.Close()
-				if background {
-					waitHistoryMigration(t, st)
-				}
-				got, err := st.LoadSeries("meter", "power", 1, 2300, 0)
-				if err != nil || len(got) != n {
-					t.Fatalf("restart lost history: rows=%d err=%v", len(got), err)
-				}
-				var generation string
-				if err := st.history.QueryRow(`SELECT name FROM history_migrations WHERE name LIKE 'generation:%'`).Scan(&generation); err != nil {
-					t.Fatal(err)
-				}
-				active, _ := st.historyConfig("history_sqlite_generation")
-				pending, _ := st.historyConfig("history_sqlite_pending_generation")
-				if active == "" || generation != "generation:"+active || pending != "" {
-					t.Fatalf("binding not finished: active=%q generation=%q pending=%q", active, generation, pending)
-				}
-			})
-		}
-	}
-}
-
-func TestSQLiteLegacyResumeRetainsParquetIdentityAndLiveTicks(t *testing.T) {
-	path, cold := legacyMigrationFixture(t, 5000)
-	day := time.Now().AddDate(0, 0, -90).UTC().Truncate(24 * time.Hour)
-	dir := filepath.Join(cold, day.Format("2006/01"))
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	pq := filepath.Join(dir, day.Format("02.parquet"))
-	if err := writeParquetDay(pq, []parquetSampleRow{{TsMs: day.UnixMilli(), Driver: "meter", Metric: "power", Value: 99}}); err != nil {
-		t.Fatal(err)
-	}
-	before, err := historyFileHash(pq)
-	if err != nil {
-		t.Fatal(err)
-	}
-	reached, release := make(chan struct{}), make(chan struct{})
-	var once sync.Once
-	s, err := OpenWithBackgroundHistory(path, cold, func(st HistoryMigrationStatus) {
-		if st.Phase == "sqlite" && st.RowsDone == historyImportRows {
-			once.Do(func() { close(reached); <-release })
-		}
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-reached:
-	case <-time.After(10 * time.Second):
-		t.Fatal("import never reached a committed chunk")
-	}
-	if err := s.EnqueueTelemetryTick(nil, []Sample{{TsMs: 6000, Driver: "meter", Metric: "power", Value: 6}}, nil); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	if err := s.FlushHistory(ctx); err != nil {
-		t.Fatal(err)
-	}
-	s.historyMigration.cancel()
-	close(release)
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
-	s, err = OpenWithBackgroundHistory(path, cold, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	waitHistoryMigration(t, s)
-	if !s.HistoryMigrationStatus().HistoryComplete {
-		t.Fatal(s.HistoryMigrationStatus())
-	}
-	var id int64
-	if err := s.history.QueryRow(`SELECT id FROM ts_drivers WHERE name='meter'`).Scan(&id); err != nil || id != 7 {
-		t.Fatalf("identity changed: %d %v", id, err)
-	}
-	got, err := s.LoadSeries("meter", "power", 1, 6000, 0)
-	if err != nil || len(got) != 5001 {
-		t.Fatalf("resume dropped samples: %d %v", len(got), err)
-	}
-	got, err = s.LoadSeries("meter", "power", day.UnixMilli(), day.Add(time.Hour).UnixMilli(), 0)
-	if err != nil || len(got) != 1 || got[0].Value != 99 {
-		t.Fatalf("legacy Parquet unavailable: %v %v", got, err)
-	}
-	after, err := historyFileHash(pq)
-	if err != nil || before != after {
-		t.Fatal("legacy Parquet changed", err)
-	}
-	if n := sqliteLegacyHistoryTableCount(s); n != len(historyTables) {
-		t.Fatal("legacy SQLite source deleted", n)
-	}
-}
-
-func TestHistoryReaderAndArchiveLockDoNotBlockGoalsOrEnergyCommit(t *testing.T) {
+func TestHistoryReaderDoesNotBlockGoalsOrEnergyCommit(t *testing.T) {
 	s := freshStore(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -185,8 +45,6 @@ func TestHistoryReaderAndArchiveLockDoNotBlockGoalsOrEnergyCommit(t *testing.T) 
 	if err := reader.QueryRow(`SELECT COUNT(*) FROM ts_samples`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
-	s.archiveMu.Lock()
-	defer s.archiveMu.Unlock()
 	started := time.Now()
 	if err := s.SaveConfig("ev_session:test", `{"estimated_wh":12345}`); err != nil {
 		t.Fatal(err)
@@ -201,7 +59,7 @@ func TestHistoryReaderAndArchiveLockDoNotBlockGoalsOrEnergyCommit(t *testing.T) 
 		t.Fatal(err)
 	}
 	if time.Since(started) > 500*time.Millisecond {
-		t.Fatal("read snapshot or archive lock blocked live work")
+		t.Fatal("read snapshot blocked live work")
 	}
 	if s.HistoryWriterStatus().Committed != 1 {
 		t.Fatal(s.HistoryWriterStatus())
@@ -259,36 +117,7 @@ func TestQueryLimitsRejectBeforeHugeOutput(t *testing.T) {
 	}
 }
 
-func TestArchiveSummaryIncludesLateRawPointOnce(t *testing.T) {
-	s := freshStore(t)
-	stage, err := openArchiveStage(filepath.Join(t.TempDir(), "stage.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stage.Close()
-	ctx := context.Background()
-	if err := insertArchiveRows(ctx, stage, []parquetSampleRow{{TsMs: 1, Driver: "ev", Metric: "power", Value: 100}, {TsMs: 2, Driver: "ev", Metric: "power", Value: 200}}); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.RecordSamples([]Sample{{TsMs: 2, Driver: "ev", Metric: "power", Value: 200}, {TsMs: 3, Driver: "ev", Metric: "power", Value: 900}}); err != nil {
-		t.Fatal(err)
-	}
-	for i := 0; i < 2; i++ {
-		if err := s.archiveDayHours(ctx, stage); err != nil {
-			t.Fatal(err)
-		}
-	}
-	var n int64
-	var sum, peak float64
-	if err := s.history.QueryRow(`SELECT n,sum_value,max_value FROM ts_series_hour`).Scan(&n, &sum, &peak); err != nil {
-		t.Fatal(err)
-	}
-	if n != 3 || sum != 1200 || peak != 900 {
-		t.Fatalf("summary lost/duplicated late sample: %d %v %v", n, sum, peak)
-	}
-}
-
-func TestFirstLiveTickBeforeConvertedHourBackfill(t *testing.T) {
+func TestLiveTickSeedsAnHourWithoutSummary(t *testing.T) {
 	s := freshStore(t)
 	if err := s.RecordSamples([]Sample{{TsMs: 1, Driver: "ev", Metric: "power", Value: 100}}); err != nil {
 		t.Fatal(err)
@@ -299,16 +128,13 @@ func TestFirstLiveTickBeforeConvertedHourBackfill(t *testing.T) {
 	if err := s.RecordSamples([]Sample{{TsMs: 2, Driver: "ev", Metric: "power", Value: 200}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.ensureSeriesHours(context.Background()); err != nil {
-		t.Fatal(err)
-	}
 	var n int
 	var sum float64
 	if err := s.history.QueryRow(`SELECT n,sum_value FROM ts_series_hour`).Scan(&n, &sum); err != nil {
 		t.Fatal(err)
 	}
 	if n != 2 || sum != 300 {
-		t.Fatalf("live write hid converted history: %d %v", n, sum)
+		t.Fatalf("live write hid older raw rows: %d %v", n, sum)
 	}
 }
 
@@ -466,24 +292,6 @@ func TestHistoryCommitSyncsWAL(t *testing.T) {
 	}
 }
 
-// writeParquetDay writes a cold sample day in the layout a 2.x install left
-// behind: rows ordered by time, driver and metric.
-func writeParquetDay(path string, rows []parquetSampleRow) error {
-	rows = slices.Clone(rows)
-	slices.SortFunc(rows, func(a, b parquetSampleRow) int {
-		return cmp.Or(cmp.Compare(a.TsMs, b.TsMs), strings.Compare(a.Driver, b.Driver), strings.Compare(a.Metric, b.Metric))
-	})
-	f, err := os.Create(path)
-	if err != nil {
-		return err
-	}
-	w := parquet.NewGenericWriter[parquetSampleRow](f, parquet.Compression(&zstd.Codec{Level: zstd.DefaultLevel}))
-	if _, err := w.Write(rows); err != nil {
-		return errors.Join(err, w.Close(), f.Close())
-	}
-	return errors.Join(w.Close(), f.Close())
-}
-
 // Opt-in admission fixture: records kernel peak RSS on the target. Also use
 // an enforced memory limit when the host kernel supports one.
 func TestStorageAdmissionDurableGoalsWithoutBackup(t *testing.T) {
@@ -629,31 +437,6 @@ loop:
 	t.Logf("verified %d snapshot rows, %d live commits, max durable setting write %v", n, writes, worst)
 }
 
-func TestCloseCancelsBlockedSeriesBackfill(t *testing.T) {
-	s := freshStore(t)
-	s.coldDir = t.TempDir()
-	dir := filepath.Join(s.coldDir, "2026", "01")
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := writeParquetDay(filepath.Join(dir, "01.parquet"), []parquetSampleRow{{TsMs: 1767225600000, Driver: "ev", Metric: "power", Value: 7000}}); err != nil {
-		t.Fatal(err)
-	}
-	s.archiveMu.Lock()
-	defer s.archiveMu.Unlock()
-	s.startSeriesHourBackfill()
-	done := make(chan error, 1)
-	go func() { done <- s.Close() }()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("shutdown waited for archive backfill")
-	}
-}
-
 func TestBetaOpenRefusalDoesNotChangeStateSource(t *testing.T) {
 	path, _ := betaSQLiteFixture(t)
 	before, err := historyFileHash(path)
@@ -673,63 +456,30 @@ func TestBetaOpenRefusalDoesNotChangeStateSource(t *testing.T) {
 }
 
 // A box that converted its DuckDB history keeps the beta key. The guard for
-// unconverted history must let it start, with and without the summary marker
-// that only the later converters wrote.
+// unconverted history must let it start, and its raw rows must stay.
 func TestConvertedBetaHistoryKeepsStarting(t *testing.T) {
 	path := convertedBetaStore(t)
-	for _, drop := range []bool{false, true} {
-		s, err := Open(path)
+	for start := 0; start < 2; start++ {
+		s, err := OpenForCore(path, "")
 		if err != nil {
-			t.Fatal("converted beta history does not start", drop, err)
+			t.Fatal("converted beta history does not start", start, err)
 		}
-		if drop {
-			if _, err := s.history.Exec(`DELETE FROM ts_samples; DELETE FROM history_migrations WHERE name=?`, convertedChartSummaries); err != nil {
-				t.Fatal(err)
-			}
+		if events := s.HealEvents(); len(events) != 0 {
+			t.Fatal("converted history was replaced by an empty one", events)
+		}
+		if err := s.RecordSamples([]Sample{{TsMs: 1, Driver: "old", Metric: "power", Value: 1}}); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := s.LoadSeries("old", "power", 0, 2, 0); err != nil || len(got) != 1 {
+			t.Fatal("converted raw rows are gone", got, err)
 		}
 		if err := s.Close(); err != nil {
 			t.Fatal(err)
 		}
 	}
-	s, err := Open(path)
-	if err != nil {
-		t.Fatal("converted history without raw rows does not start", err)
-	}
-	defer s.Close()
-	if events := s.HealEvents(); len(events) != 0 {
-		t.Fatal("converted history was replaced by an empty one", events)
-	}
 }
 
-// Without summaries the raw rows are the only copy of their days, so the box
-// must not start and retire them.
-func TestConvertedBetaHistoryWithoutSummariesIsRefused(t *testing.T) {
-	path := convertedBetaStore(t)
-	s, err := Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.RecordSamples([]Sample{{TsMs: 1, Driver: "meter", Metric: "power", Value: 1}}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.history.Exec(`DELETE FROM history_migrations WHERE name=?`, convertedChartSummaries); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
-	before, err := historyFileHash(historyDatabasePath(path))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if s, err := Open(path); !errors.Is(err, errIncompleteConvertedCharts) {
-		if s != nil {
-			s.Close()
-		}
-		t.Fatal("started on converted history without summaries", err)
-	}
-	after, err := historyFileHash(historyDatabasePath(path))
-	if err != nil || before != after {
-		t.Fatal("the refusal changed history", err)
-	}
+func historyFileHash(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	return fmt.Sprintf("%x", sha256.Sum256(data)), err
 }

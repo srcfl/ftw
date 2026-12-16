@@ -2,29 +2,14 @@ package backup
 
 import (
 	"context"
-	"encoding/binary"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/parquet-go/parquet-go"
 	"github.com/srcfl/ftw/go/internal/state"
 )
-
-func writeTestParquet(t *testing.T, path string) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := parquet.WriteFile(path, []struct {
-		Ts    int64
-		Value float64
-	}{{Ts: 1, Value: 123}}); err != nil {
-		t.Fatal(err)
-	}
-}
 
 // restoreFresh restores into a new data directory, the way ftw-backup restores
 // onto a fresh install.
@@ -33,79 +18,6 @@ func restoreFresh(archive, dataDir string, now time.Time) (RestoreResult, error)
 		return RestoreResult{}, err
 	}
 	return RestoreContents(archive, dataDir, now)
-}
-
-// writeColdSampleDay writes a sample day in the cold layout a 2.x install
-// left behind.
-func writeColdSampleDay(t *testing.T, path string, tsMs int64, driver, metric string, value float64) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		t.Fatal(err)
-	}
-	type sample struct {
-		TsMs   int64   `parquet:"ts_ms"`
-		Driver string  `parquet:"driver,dict,zstd"`
-		Metric string  `parquet:"metric,dict,zstd"`
-		Value  float64 `parquet:"value,zstd"`
-	}
-	if err := parquet.WriteFile(path, []sample{{TsMs: tsMs, Driver: driver, Metric: metric, Value: value}}); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestBackupRejectsUnreadableParquetWithMatchingHash(t *testing.T) {
-	for _, corruption := range []string{"truncated", "pages"} {
-		t.Run(corruption, func(t *testing.T) {
-			root := t.TempDir()
-			statePath := filepath.Join(root, "state.db")
-			st, err := state.Open(statePath)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer st.Close()
-			pq := filepath.Join(root, "cold", "2026", "01", "01.parquet")
-			writeTestParquet(t, pq)
-			data, err := os.ReadFile(pq)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if corruption == "truncated" {
-				data = data[:len(data)/2]
-			} else {
-				footer := int(binary.LittleEndian.Uint32(data[len(data)-8:]))
-				clear(data[4 : len(data)-8-footer])
-			}
-			if err := os.WriteFile(pq, data, 0600); err != nil {
-				t.Fatal(err)
-			}
-			if info, err := Create(context.Background(), CreateOptions{State: st, StatePath: statePath, DataDir: root, OutputDir: filepath.Join(root, "backups")}); err == nil {
-				t.Errorf("published unreadable Parquet as verified: %+v", info)
-			}
-			// A hash only proves that the archive kept the bytes it received.
-			// Also exercise verification of an archive produced elsewhere.
-			db := filepath.Join(t.TempDir(), "state.db.gz")
-			if _, _, err := st.BackupWithConfiguration(db, nil); err != nil {
-				t.Fatal(err)
-			}
-			sources := []sourceEntry{{archivePath: "data/state.db.gz", sourcePath: db}, {archivePath: "data/cold/2026/01/01.parquet", sourcePath: pq}}
-			manifest := Manifest{Format: Format, SchemaVersion: SchemaVersion, CreatedAt: time.Now(), DatabaseFile: "state.db", DatabaseEntry: "data/state.db.gz"}
-			for i := range sources {
-				entry, err := describeSource(context.Background(), root, sources[i])
-				if err != nil {
-					t.Fatal(err)
-				}
-				sources[i].entry = entry
-				manifest.Files = append(manifest.Files, entry)
-			}
-			archive := filepath.Join(t.TempDir(), "bad.ftwbak")
-			if err := writeArchive(context.Background(), archive, manifest, sources, true); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := Verify(archive); err == nil {
-				t.Fatal("accepted matching hashes for unreadable Parquet")
-			}
-		})
-	}
 }
 
 func TestOfflineBackupCreateVerifyRestore(t *testing.T) {
@@ -197,7 +109,7 @@ func TestCreateVerifyAndRestoreCompleteBackup(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeTestFile(t, filepath.Join(dataDir, "config.yaml"), "site:\n  name: backup-test\n")
-	writeTestParquet(t, filepath.Join(dataDir, "cold", "2026", "07", "17.parquet"))
+	writeTestFile(t, filepath.Join(dataDir, "cold", "2026", "07", "17.parquet"), "day file")
 	installed := filepath.Join(dataDir, "driver-repository", "installed", "official", "meter", "1.2.3", "meter.lua")
 	writeTestFile(t, installed, "DRIVER = { id = 'meter', version = '1.2.3' }")
 	active := filepath.Join(dataDir, "driver-repository", "active", "meter.lua")
@@ -281,7 +193,10 @@ func TestCreateVerifyAndRestoreCompleteBackup(t *testing.T) {
 	}
 }
 
-func TestSQLiteBackupKeepsParquetAndOmitsLiveDatabaseFiles(t *testing.T) {
+// Core no longer reads the files in cold/, but they are the owner's. A backup
+// carries every byte of them, whatever is in them. It leaves out live database
+// files and what DuckDB betas and stopped archive runs left behind.
+func TestBackupKeepsColdFilesAndOmitsLiveDatabaseFiles(t *testing.T) {
 	root := t.TempDir()
 	dataDir := filepath.Join(root, "source")
 	if err := os.MkdirAll(dataDir, 0700); err != nil {
@@ -293,16 +208,28 @@ func TestSQLiteBackupKeepsParquetAndOmitsLiveDatabaseFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	old := time.Now().Add(-40 * 24 * time.Hour).UTC()
-	coldDir := filepath.Join(dataDir, "cold")
-	writeColdSampleDay(t, filepath.Join(coldDir, old.Format("2006/01/02.parquet")), old.UnixMilli(), "meter", "power", 123)
-	liveTmp := state.HistoryDatabasePath(statePath) + ".tmp"
-	if err := os.MkdirAll(liveTmp, 0700); err != nil {
+	if err := st.BulkRecordHistory([]state.HistoryPoint{{TsMs: 1000, GridW: 42}}); err != nil {
 		t.Fatal(err)
 	}
-	writeTestFile(t, filepath.Join(liveTmp, "spill.bin"), "transient history data")
-	writeTestFile(t, filepath.Join(state.HistoryDatabasePath(statePath)+".import-abandoned", "staging.duckdb"), "abandoned import staging")
-	writeTestParquet(t, filepath.Join(coldDir, "diagnostics", "2026", "01", "01.parquet"))
+	cold := map[string]string{
+		"2026/01/01.parquet":                    "day",
+		"2026/01/01.buckets.parquet":            "buckets",
+		"2026/01/02.buckets.parquet.unreadable": "cut sho",
+		"diagnostics/2026/01/01.parquet":        "plans",
+	}
+	for rel, text := range cold {
+		writeTestFile(t, filepath.Join(dataDir, "cold", filepath.FromSlash(rel)), text)
+	}
+	history := state.HistoryDatabasePath(statePath)
+	for _, left := range []string{
+		filepath.Join(history+".tmp", "spill.bin"),
+		filepath.Join(history+".import-abandoned", "staging.duckdb"),
+		state.BetaHistoryDatabasePath(statePath),
+		state.BetaHistoryDatabasePath(statePath) + ".wal",
+		filepath.Join(dataDir, "cold", "2026", "01", ".ftw-buckets-01.pending.db"),
+	} {
+		writeTestFile(t, left, "left behind")
+	}
 	info, err := Create(context.Background(), CreateOptions{State: st, StatePath: statePath, DataDir: dataDir, OutputDir: filepath.Join(root, "backups")})
 	if err != nil {
 		t.Fatal(err)
@@ -312,8 +239,8 @@ func TestSQLiteBackupKeepsParquetAndOmitsLiveDatabaseFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, f := range manifest.Files {
-		if strings.Contains(f.Path, ".duckdb") || strings.Contains(f.Path, ".history.db") {
-			t.Fatalf("live or duplicated history in archive: %s", f.Path)
+		if strings.HasPrefix(f.Path, "data/"+filepath.Base(state.BetaHistoryDatabasePath(statePath))) || strings.Contains(f.Path, "duckdb") || strings.Contains(f.Path, "history.db") || strings.Contains(f.Path, ".ftw-") {
+			t.Fatalf("live or left-behind file in archive: %s", f.Path)
 		}
 	}
 	st.Close()
@@ -321,15 +248,18 @@ func TestSQLiteBackupKeepsParquetAndOmitsLiveDatabaseFiles(t *testing.T) {
 	if _, err := restoreFresh(info.Path, restoredDir, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	// The kept cold day is read back once.
-	restored, err := state.OpenWithLegacyHistory(filepath.Join(restoredDir, "custom.db"), filepath.Join(restoredDir, "cold"))
+	restored, err := state.OpenForCore(filepath.Join(restoredDir, "custom.db"), filepath.Join(restoredDir, "cold"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer restored.Close()
-	samples, err := restored.LoadSeries("meter", "power", 0, time.Now().UnixMilli(), 0)
-	if err != nil || len(samples) != 1 || samples[0].Value != 123 {
-		t.Fatalf("restored history: %+v %v", samples, err)
+	if rows, err := restored.LoadHistory(1000, 1000, 0); err != nil || len(rows) != 1 || rows[0].GridW != 42 {
+		t.Fatalf("restored history: %+v %v", rows, err)
+	}
+	for rel, text := range cold {
+		if data, err := os.ReadFile(filepath.Join(restoredDir, "cold", filepath.FromSlash(rel))); err != nil || string(data) != text {
+			t.Errorf("%s after restore = %q, %v", rel, data, err)
+		}
 	}
 }
 
