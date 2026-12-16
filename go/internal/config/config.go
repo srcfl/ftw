@@ -2075,7 +2075,9 @@ func (c *Config) Validate() error {
 	// own local inverter/meter hardware. Control loop becomes a no-op
 	// (SiteMeterDriver() returns "" and telemetry lookups just miss);
 	// the site meter check below only fires once at least one driver
-	// exists.
+	// exists, and not while the home only measures: many homes have an
+	// inverter FTW reads and no meter it can. validateSetup asks for the
+	// meter before control is turned on.
 	siteMeters := 0
 	names := make(map[string]bool, len(c.Drivers))
 	owners := make(map[string]string, len(c.Drivers))
@@ -2132,7 +2134,7 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("driver %q: observe_only requires battery_capacity_wh > 0", d.Name)
 		}
 	}
-	if len(c.Drivers) > 0 && siteMeters == 0 {
+	if len(c.Drivers) > 0 && siteMeters == 0 && !c.MeasurementOnly() {
 		return errors.New("at least one driver must be is_site_meter: true")
 	}
 	// SiteMeterDriver() returns the first match, so a second is_site_meter
