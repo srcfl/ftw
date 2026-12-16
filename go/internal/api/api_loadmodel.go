@@ -75,7 +75,7 @@ func (s *Server) handleLoadModelProfile(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if s.deps.MPC != nil {
-		s.deps.MPC.ReplanWithReason(r.Context(), "load_profile_changed")
+		s.deps.MPC.RequestReplan("load_profile_changed")
 	}
 	writeJSON(w, 200, map[string]any{"status": "ok", "profile": profile})
 }

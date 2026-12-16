@@ -180,7 +180,15 @@ func workerEnv(env []string) []string {
 
 func (t *ProcessTransport) ensureStartedLocked() error {
 	if t.cmd != nil {
-		return nil
+		select {
+		case err := <-t.waitCh:
+			// The worker exited while idle. Put the result back for
+			// stopLocked, then start a fresh worker for this call.
+			t.waitCh <- err
+			t.stopLocked()
+		default:
+			return nil
+		}
 	}
 	// Resolve the worker before fork/exec so an absent one returns
 	// errOptimizerWorkerMissing rather than the low-level exec error.

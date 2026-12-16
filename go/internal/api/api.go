@@ -3069,7 +3069,8 @@ func (s *Server) handleMPCReplan(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]string{"error": "mpc disabled"})
 		return
 	}
-	plan := s.deps.MPC.Replan(r.Context())
+	// A client that hangs up must not cancel the solve into a fallback plan.
+	plan := s.deps.MPC.Replan(context.WithoutCancel(r.Context()))
 	writeJSON(w, 200, map[string]any{"enabled": true, "plan": plan})
 }
 
