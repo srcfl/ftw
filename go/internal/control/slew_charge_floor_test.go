@@ -67,7 +67,6 @@ func TestSlewMayNotReopenArbitrageIdleChargeBlock(t *testing.T) {
 	})
 	st := NewState(0, 60, "meter")
 	st.Mode = ModePlannerPassiveArbitrage
-	st.UseEnergyDispatch = true
 	st.SlewRateW = 500
 	st.MinDispatchIntervalS = 0
 	st.SlotDirective = func(time.Time) (SlotDirective, bool) {
@@ -95,7 +94,6 @@ func TestSlewMayNotReopenPlannerArbitrageIdleChargeBlock(t *testing.T) {
 	})
 	st := NewState(0, 60, "meter")
 	st.Mode = ModePlannerArbitrage
-	st.UseEnergyDispatch = true
 	st.SlewRateW = 500
 	st.MinDispatchIntervalS = 0
 	st.SlotDirective = func(time.Time) (SlotDirective, bool) {
@@ -176,7 +174,6 @@ func TestIdlePlanWithdrawsDischargeDespiteSlew(t *testing.T) {
 	}{{"ferroamp", -2000, .55, ""}})
 	st := NewState(0, 60, "meter")
 	st.Mode = ModePlannerPassiveArbitrage
-	st.UseEnergyDispatch = true
 	st.SlewRateW = 500
 	st.MinDispatchIntervalS = 0
 	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return idleArbitrageSlot(now, "passive_arbitrage"), true }

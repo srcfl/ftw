@@ -10,47 +10,44 @@ import (
 	"github.com/srcfl/ftw/go/internal/state"
 )
 
-// An operator who set use_energy_dispatch: false before v0.27 chose the legacy
-// dispatch path on purpose. Removing the key must not flip that site to the
-// energy path, and the old key kept winning over legacy_dispatch when both were
-// set.
-func TestUseEnergyDispatchLoadsAsLegacyDispatch(t *testing.T) {
+// planner.legacy_dispatch and the older planner.use_energy_dispatch chose a
+// dispatch path that is gone. Either key is dropped with one notice, and the
+// rest of the planner section still counts.
+func TestRemovedDispatchChoiceIsDroppedWithANotice(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		planner    string
-		wantLegacy bool
-		wantNotice bool
+		name, planner string
+		wantNotice    bool
 	}{
-		{"false picks legacy", "  use_energy_dispatch: false\n", true, true},
-		{"true overrides legacy_dispatch", "  legacy_dispatch: true\n  use_energy_dispatch: true\n", false, true},
-		{"unset leaves legacy_dispatch alone", "  legacy_dispatch: true\n", true, false},
-		{"neither set runs the energy path", "", false, false},
+		{"legacy dispatch", "  legacy_dispatch: true\n", true},
+		{"the older key", "  use_energy_dispatch: false\n", true},
+		{"both", "  legacy_dispatch: true\n  use_energy_dispatch: true\n", true},
+		{"a value FTW never wrote", "  legacy_dispatch: maybe\n", true},
+		{"neither", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, err := Parse([]byte(minimalYAML+"planner:\n  enabled: true\n"+tc.planner), "/tmp")
 			if err != nil {
 				t.Fatal(err)
 			}
-			if c.Planner.LegacyDispatch != tc.wantLegacy {
-				t.Fatalf("legacy_dispatch = %v, want %v", c.Planner.LegacyDispatch, tc.wantLegacy)
+			if c.Planner == nil || !c.Planner.Enabled {
+				t.Fatalf("planner = %+v, want it enabled", c.Planner)
 			}
-			if got := len(c.Retired) == 1 && strings.Contains(c.Retired[0], "use_energy_dispatch"); got != tc.wantNotice {
-				t.Fatalf("retired notices = %q, want a use_energy_dispatch notice: %v", c.Retired, tc.wantNotice)
+			if tc.wantNotice != (len(c.Retired) == 1 && strings.Contains(c.Retired[0], "legacy_dispatch")) || !tc.wantNotice && len(c.Retired) != 0 {
+				t.Fatalf("retired notices = %q, want a legacy_dispatch notice: %v", c.Retired, tc.wantNotice)
 			}
 			raw, err := json.Marshal(c)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if strings.Contains(string(raw), "use_energy_dispatch") {
-				t.Fatalf("the removed key survives loading: %s", raw)
+			if strings.Contains(string(raw), "_dispatch\"") {
+				t.Fatalf("a removed key survives loading: %s", raw)
 			}
 		})
 	}
 }
 
-// Settings live in state.db after first boot. A stored use_energy_dispatch
-// must keep steering the site through legacy_dispatch, and both it and the
-// never-read battery weight must leave the stored document.
+// Settings live in state.db after first boot. A stored choice of dispatch
+// path and the never-read battery weight must leave the stored document.
 func TestStoredRetiredControlSettingsMigrateAndAreDeleted(t *testing.T) {
 	dir := t.TempDir()
 	path, database := filepath.Join(dir, "config.yaml"), filepath.Join(dir, "state.db")
@@ -69,7 +66,7 @@ func TestStoredRetiredControlSettingsMigrateAndAreDeleted(t *testing.T) {
 	if _, err := InitializeStorage(path, database, cfg, st); err != nil {
 		t.Fatal(err)
 	}
-	// Settings saved by a Core that still had both keys.
+	// Settings saved by a Core that still had these keys.
 	current, _, err := st.Configuration()
 	if err != nil {
 		t.Fatal(err)
@@ -79,7 +76,7 @@ func TestStoredRetiredControlSettingsMigrateAndAreDeleted(t *testing.T) {
 		t.Fatal(err)
 	}
 	stored := doc["config"].(map[string]any)
-	stored["planner"] = map[string]any{"enabled": true, "mode": "cheap_charge", "use_energy_dispatch": false}
+	stored["planner"] = map[string]any{"enabled": true, "mode": "cheap_charge", "legacy_dispatch": true, "use_energy_dispatch": false}
 	stored["batteries"] = map[string]any{"ferroamp": map[string]any{"soc_min": 0.1, "weight": 2.0}}
 	raw, err := json.Marshal(doc)
 	if err != nil {
@@ -93,28 +90,25 @@ func TestStoredRetiredControlSettingsMigrateAndAreDeleted(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stored retired control settings stopped startup: %v", err)
 	}
-	if loaded.Planner == nil || !loaded.Planner.LegacyDispatch {
-		t.Fatalf("planner = %+v; the stored legacy choice no longer steers the site", loaded.Planner)
-	}
-	if loaded.Planner.Mode != "passive_arbitrage" {
-		t.Fatalf("planner.mode = %q; the stored removed mode would stop planning", loaded.Planner.Mode)
+	if loaded.Planner == nil || loaded.Planner.Mode != "passive_arbitrage" {
+		t.Fatalf("planner = %+v; the stored removed mode would stop planning", loaded.Planner)
 	}
 	if len(loaded.Retired) != 2 {
-		t.Fatalf("retired notices = %q; want the planner mode and use_energy_dispatch", loaded.Retired)
+		t.Fatalf("retired notices = %q; want the planner mode and the dispatch choice", loaded.Retired)
 	}
 	if _, err := InitializeStorage(path, database, loaded, st); err != nil {
 		t.Fatalf("startup storage check after migrating retired settings: %v", err)
 	}
 
 	removed, err := DropRetiredSettings(st, path, loaded)
-	if err != nil || len(removed) != 3 {
-		t.Fatalf("DropRetiredSettings = %v, %v; want the planner mode, use_energy_dispatch and the battery weight", removed, err)
+	if err != nil || len(removed) != 4 {
+		t.Fatalf("DropRetiredSettings = %v, %v; want the planner mode, both dispatch keys and the battery weight", removed, err)
 	}
 	after, _, err := st.Configuration()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(after.Document), "use_energy_dispatch") ||
+	if strings.Contains(string(after.Document), "_dispatch\"") ||
 		strings.Contains(string(after.Document), "cheap_charge") ||
 		strings.Contains(string(after.Document), `"weight"`) {
 		t.Fatalf("stored settings still carry removed control settings: %s", after.Document)
@@ -122,9 +116,6 @@ func TestStoredRetiredControlSettingsMigrateAndAreDeleted(t *testing.T) {
 	reloaded, err := Load(path)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if !reloaded.Planner.LegacyDispatch {
-		t.Fatal("the legacy choice was lost when the old key was deleted")
 	}
 	if soc := reloaded.Batteries["ferroamp"].SoCMin; soc == nil || *soc != 0.1 {
 		t.Fatalf("battery soc_min = %v; deleting the weight lost the battery's other settings", soc)

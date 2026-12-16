@@ -320,22 +320,3 @@ func TestRestoreStoredModeLeavesAnUnknownValueAlone(t *testing.T) {
 		t.Fatalf("stored mode = %q, want it untouched", saved)
 	}
 }
-
-// Boot and hot reload read the dispatch path from one place. A reload that
-// removed the planner section used to keep the legacy path a fresh boot
-// would not pick.
-func TestEnergyDispatchEnabled(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		planner *config.Planner
-		want    bool
-	}{
-		{"no planner section", nil, true},
-		{"planner without legacy_dispatch", &config.Planner{Enabled: true}, true},
-		{"legacy_dispatch", &config.Planner{Enabled: true, LegacyDispatch: true}, false},
-	} {
-		if got := energyDispatchEnabled(&config.Config{Planner: tc.planner}); got != tc.want {
-			t.Errorf("%s: energyDispatchEnabled = %v, want %v", tc.name, got, tc.want)
-		}
-	}
-}

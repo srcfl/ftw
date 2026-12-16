@@ -1282,9 +1282,6 @@ func main() {
 			if newCfg.Planner != nil {
 				applyPlannerScalars(mpcSvc, newCfg.Planner)
 			}
-			ctrlMu.Lock()
-			ctrl.UseEnergyDispatch = energyDispatchEnabled(newCfg)
-			ctrlMu.Unlock()
 		}
 		if priceSvc != nil && newCfg.Price != nil {
 			priceSvc.SetApplier(prices.Applier{
@@ -1968,12 +1965,9 @@ func main() {
 		restoreLatestMPCDiagnostic(st, mpcSvc, time.Now())
 		mpcSvc.Start(ctx)
 		defer mpcSvc.Stop()
-		// Inject plan → control.State. Both callbacks are wired:
-		//   PlanTarget — legacy grid-target path (grid_target_w, mode str)
-		//   SlotDirective — new energy-allocation path (Wh per slot)
-		// State.UseEnergyDispatch picks which one is actually used when a
-		// planner mode is active.
-		ctrl.PlanTarget = mpcSvc.SlotAt
+		// Inject plan → control.State. The plan is a scheduler (decides
+		// WHEN each strategy applies); the EMS is the regulator (decides
+		// HOW batteries react — from live telemetry, not plan forecasts).
 		ctrl.SlotDirective = func(now time.Time) (control.SlotDirective, bool) {
 			d, ok := mpcSvc.SlotDirectiveAt(now)
 			if !ok {
@@ -1984,15 +1978,6 @@ func main() {
 			dir := control.SlotDirectiveFromMPC(d)
 			return dir, control.PlanningPVDirectiveValid(ctrl, tel, dir)
 		}
-		// Default to the energy-allocation path. The plan is a
-		// scheduler (decides WHEN each strategy applies); the EMS is
-		// the regulator (decides HOW batteries react — from live
-		// telemetry, not plan forecasts).
-		// `planner.legacy_dispatch: true` opts back to the old
-		// PI-on-grid-target path for emergency rollback. Config loading
-		// has already turned the removed `use_energy_dispatch` key into
-		// legacy_dispatch.
-		ctrl.UseEnergyDispatch = energyDispatchEnabled(cfg)
 		slog.Info("mpc planner started",
 			"mode", mpcSvc.Defaults.Mode,
 			"capacity_wh", mpcSvc.Defaults.CapacityWh,

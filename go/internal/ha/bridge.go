@@ -1425,7 +1425,7 @@ func (b *Bridge) publishPlan() {
 }
 
 // planActionLabel converts a signed battery power to a human-readable label.
-// Mirrors the logic in mpc.Service.SlotAt.
+// Mirrors the logic in mpc.actionToSlot.
 func planActionLabel(batteryW float64) string {
 	if batteryW > 100 {
 		return "charge"

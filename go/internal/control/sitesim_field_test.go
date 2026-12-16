@@ -991,7 +991,7 @@ func runFieldCase(c fieldCase, trace func(string, ...any)) (*simSite, *fieldRun)
 // fieldBatteryPlan has the plan charge the home battery at w in every slot,
 // with the car's slot in the same directive as the planner sends it.
 func fieldBatteryPlan(s *simSite, w float64) {
-	s.state.Mode, s.state.UseEnergyDispatch = ModePlannerArbitrage, true
+	s.state.Mode = ModePlannerArbitrage
 	s.state.SlotDirective = func(now time.Time) (SlotDirective, bool) {
 		start := now.Truncate(fieldSlot)
 		d := SlotDirective{SlotStart: start, SlotEnd: start.Add(fieldSlot), BatteryEnergyWh: w * fieldSlot.Hours(), Strategy: "arbitrage"}

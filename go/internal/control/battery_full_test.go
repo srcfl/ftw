@@ -24,7 +24,6 @@ func TestFullBatteryStopsChargingAcrossModes(t *testing.T) {
 		t.Run(string(mode), func(t *testing.T) {
 			tel, st, capacities := fullBatterySite(1, 2000)
 			st.Mode = mode
-			st.UseEnergyDispatch = true
 			st.SlewEnabled, st.SlewRateW = true, 10
 			st.SlotDirective = func(now time.Time) (SlotDirective, bool) {
 				return SlotDirective{SlotStart: now, SlotEnd: now.Add(15 * time.Minute), BatteryEnergyWh: 500, Strategy: "arbitrage"}, true

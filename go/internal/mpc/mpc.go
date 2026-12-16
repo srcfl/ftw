@@ -328,7 +328,7 @@ type Action struct {
 	SoC           float64  `json:"soc"`       // 0–1 at END of slot
 	CostOre       float64  `json:"cost_ore"`  // this slot's cost (öre). Negative = revenue.
 	Reason        string   `json:"reason"`    // short human-readable explanation
-	EMSMode       string   `json:"ems_mode"`  // effective EMS mode for this slot (set by SlotAt post-processing)
+	EMSMode       string   `json:"ems_mode"`  // effective EMS mode for this slot (actionToSlot)
 
 	// PVLimitW is the recommended cap on PV inverter output (W, positive).
 	// When PVCurtailActive is false, 0 means no cap (a dispatch hint may

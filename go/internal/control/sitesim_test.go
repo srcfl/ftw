@@ -573,7 +573,7 @@ func homeBoxNight(name string, volts float64) simScenario {
 		setup: func(s *simSite) {
 			s.every, s.state.SiteFuseVoltage = 3*time.Second, 230
 			s.ctrl.SetSiteFuse(loadpoint.SiteFuse{MaxAmps: 20, Voltage: 230, PhaseCnt: 3})
-			s.state.Mode, s.state.UseEnergyDispatch = ModePlannerArbitrage, true
+			s.state.Mode = ModePlannerArbitrage
 			s.state.SlotDirective = func(now time.Time) (SlotDirective, bool) {
 				slot, w := now.Truncate(15*time.Minute), 711.0
 				if slot.Minute() == 45 {
@@ -593,7 +593,7 @@ func homeBoxNight(name string, volts float64) simScenario {
 // planBatteryCharge has the plan charge the battery at w for the hour.
 func planBatteryCharge(w float64) func(*simSite) {
 	return func(s *simSite) {
-		s.state.Mode, s.state.UseEnergyDispatch = ModePlannerArbitrage, true
+		s.state.Mode = ModePlannerArbitrage
 		slot := SlotDirective{SlotStart: s.p.Now, SlotEnd: s.p.Now.Add(time.Hour), BatteryEnergyWh: w, Strategy: "arbitrage"}
 		s.state.SlotDirective = func(time.Time) (SlotDirective, bool) { return slot, true }
 	}

@@ -75,15 +75,6 @@ func restorePeakLimit(ctrl *control.State, v string) {
 	}
 }
 
-// energyDispatchEnabled reports whether planner modes run the
-// energy-allocation dispatch. planner.legacy_dispatch: true is the only way
-// back to the PI-on-grid-target path, and a config without a planner section
-// takes the default. Boot and hot reload both read it here so a reload cannot
-// leave a site on a path a fresh boot would not choose.
-func energyDispatchEnabled(cfg *config.Config) bool {
-	return cfg.Planner == nil || !cfg.Planner.LegacyDispatch
-}
-
 // replacedModes maps stored control modes FTW no longer resumes to the mode
 // it boots into instead. Priority held every battery at its measured power,
 // because nothing ever set its battery order, and weighted split equally

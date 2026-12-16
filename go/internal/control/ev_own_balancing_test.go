@@ -251,7 +251,6 @@ func TestBatteryHoldsUntilABalancingChargerReports(t *testing.T) {
 			s.car, s.lag = ramp, 12
 			dir := SlotDirective{SlotStart: s.now, SlotEnd: s.now.Add(15 * time.Minute), BatteryEnergyWh: slot.wh,
 				Strategy: "arbitrage", HasPlannedGridW: true, PlannedGridW: slot.plannedW}
-			s.st.UseEnergyDispatch = true
 			s.st.SlotDirective = func(time.Time) (SlotDirective, bool) { return dir, true }
 			s.run(90)
 			t.Logf("%s, %s: deepest discharge %.0f W", mode, slot.name, s.lowest)

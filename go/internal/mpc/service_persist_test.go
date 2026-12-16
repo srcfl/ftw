@@ -174,10 +174,6 @@ func TestReplanCallsSaveDiag(t *testing.T) {
 		t.Fatalf("directive identity = (%q, %d), want (%q, %d)",
 			directive.DecisionID, directive.SlotStart.UnixMilli(), plan.DecisionID, plan.Actions[0].ExecutionStart())
 	}
-	if _, _, decisionID, ok := svc.SlotAt(slotNow); !ok || decisionID != plan.DecisionID {
-		t.Fatalf("legacy slot identity = (%q, %t), want (%q, true)",
-			decisionID, ok, plan.DecisionID)
-	}
 }
 
 // TestReplanWithoutSaveDiagAssignsDistinctDecisionIDs checks that the

@@ -102,7 +102,6 @@ func staleDirective() SlotDirectiveFunc {
 func baseState(mode Mode, meter string) *State {
 	st := NewState(0, 60, meter)
 	st.Mode = mode
-	st.UseEnergyDispatch = true
 	st.SlewRateW = 100_000 // effectively unbounded
 	st.MinDispatchIntervalS = 0
 	return st

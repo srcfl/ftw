@@ -16,23 +16,18 @@ func cappedBatterySite(soc, power float64) (*telemetry.Store, *State, map[string
 
 func TestSoCMaxStopsChargingInEveryMode(t *testing.T) {
 	for _, mode := range AllModes() {
-		for _, energy := range []bool{false, true} {
-			t.Run(string(mode)+"/energy="+map[bool]string{false: "off", true: "on"}[energy], func(t *testing.T) {
-				tel, st, capacities := cappedBatterySite(.9, 2000)
-				st.Mode, st.UseEnergyDispatch = mode, energy
-				st.SlewEnabled, st.SlewRateW = true, 10
-				st.SlotDirective = func(now time.Time) (SlotDirective, bool) {
-					return SlotDirective{SlotStart: now, SlotEnd: now.Add(15 * time.Minute), BatteryEnergyWh: 500}, true
-				}
-				st.PlanTarget = func(time.Time) (string, float64, string, bool) {
-					return string(ModeCharge), 2000, "charge", true
-				}
-				got := ComputeDispatch(tel, st, capacities, 13800)
-				if len(got) != 1 || got[0].TargetW > 0 || !st.BatteryChargePaused("battery") {
-					t.Fatalf("90%% ceiling did not stop charging: %+v", got)
-				}
-			})
-		}
+		t.Run(string(mode), func(t *testing.T) {
+			tel, st, capacities := cappedBatterySite(.9, 2000)
+			st.Mode = mode
+			st.SlewEnabled, st.SlewRateW = true, 10
+			st.SlotDirective = func(now time.Time) (SlotDirective, bool) {
+				return SlotDirective{SlotStart: now, SlotEnd: now.Add(15 * time.Minute), BatteryEnergyWh: 500}, true
+			}
+			got := ComputeDispatch(tel, st, capacities, 13800)
+			if len(got) != 1 || got[0].TargetW > 0 || !st.BatteryChargePaused("battery") {
+				t.Fatalf("90%% ceiling did not stop charging: %+v", got)
+			}
+		})
 	}
 }
 

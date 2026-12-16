@@ -791,13 +791,6 @@ type Planner struct {
 	// mode, so the battery cycles only when the gain beats it. It steers the
 	// plan only; savings stay on real prices. 0 (default) = no wear cost.
 	BatteryWearOreKwh float64 `yaml:"battery_wear_ore_kwh,omitempty" json:"battery_wear_ore_kwh,omitempty"`
-
-	// LegacyDispatch reverts the control loop from the default
-	// energy-allocation path back to the legacy PI-on-grid-target
-	// path. Provided for emergency rollback only — the energy path
-	// respects the principle "plan allocates energy, EMS reacts to
-	// live data".
-	LegacyDispatch bool `yaml:"legacy_dispatch,omitempty" json:"legacy_dispatch,omitempty"`
 }
 
 // Planner engines accepted by configuration.

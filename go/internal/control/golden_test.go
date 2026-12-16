@@ -2,14 +2,15 @@ package control
 
 // Golden replay of ComputeDispatch.
 //
-// testdata/golden/ holds 446 recorded dispatch ticks: nine families covering
+// testdata/golden/ holds 443 recorded dispatch ticks: nine families covering
 // the reactive modes, both planner modes, fuse pressure in both
 // directions, degraded siblings, EV and battery-boost reserves, the slew
 // limiter at rates a site actually runs, the three early exits meeting a
 // protection that binds, and the incident scenarios that
 // forecast_scenarios_test.go already names. Each record stores the inputs to
 // one ComputeDispatch call — telemetry, State, slot directive, driver
-// capacities, fuse ceiling — next to the per-driver targets and clamp
+// capacities, fuse ceiling (and use_energy_dispatch, a removed switch the
+// replay ignores) — next to the per-driver targets and clamp
 // attributions that call returned. This test rebuilds each scenario, calls
 // the real ComputeDispatch, and checks the answer still matches.
 //
@@ -64,7 +65,7 @@ const (
 
 	// goldenExpectedRecords guards against a half-written re-recording
 	// silently shrinking the net.
-	goldenExpectedRecords = 446
+	goldenExpectedRecords = 443
 
 	// goldenSlewBindingMarginW is how far a record's targets have to move
 	// when the slew limiter is switched off before that record counts as

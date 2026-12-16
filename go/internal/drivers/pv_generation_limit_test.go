@@ -124,7 +124,7 @@ func TestPVProofUsesLoadedBytesAndEffectiveInit(t *testing.T) {
 	}
 }
 
-func TestPVRevocationStopsEVAndLegacyPlanConsumers(t *testing.T) {
+func TestPVRevocationStopsThePlan(t *testing.T) {
 	for _, reason := range []string{"generation", "release", "health", "command fault"} {
 		t.Run(reason, func(t *testing.T) {
 			tel := telemetry.NewStore()
@@ -144,9 +144,6 @@ func TestPVRevocationStopsEVAndLegacyPlanConsumers(t *testing.T) {
 			if dir, ok := svc.SlotDirectiveAt(now); !ok || dir.LoadpointEnergyWh["ev"] != 500 {
 				t.Fatalf("initial EV directive=%+v %v", dir, ok)
 			}
-			if _, _, _, ok := svc.SlotAt(now); !ok {
-				t.Fatal("initial legacy directive missing")
-			}
 			switch reason {
 			case "generation":
 				reg.rec["pv"].generation++
@@ -163,9 +160,6 @@ func TestPVRevocationStopsEVAndLegacyPlanConsumers(t *testing.T) {
 			}
 			if _, ok := svc.SlotDirectiveAt(now); ok {
 				t.Fatal("EV/battery plan kept revoked capability")
-			}
-			if _, _, _, ok := svc.SlotAt(now); ok {
-				t.Fatal("legacy plan kept revoked capability")
 			}
 			if snapshot := svc.PlanSnapshot(); !snapshot.Outdated || snapshot.Plan == nil {
 				t.Fatalf("history/execution distinction lost: %+v", snapshot)

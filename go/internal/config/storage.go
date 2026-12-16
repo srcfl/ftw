@@ -293,10 +293,10 @@ func SaveStored(st *state.Store, path string, cfg *Config) error {
 // DropRetiredSettings rewrites stored settings that still carry settings of a
 // removed feature. Ask why kept an OpenRouter key there. Nothing reads it, but
 // a restored backup from before v0.136 still holds it, and it must not stay in
-// state.db and every later backup. Battery weights no longer do anything,
-// planner.use_energy_dispatch is now planner.legacy_dispatch, and planner.mode
-// cheap_charge is now passive_arbitrage. Saving the typed Config, which loading
-// already cleaned, writes the document without them. It names what it removed.
+// state.db and every later backup. Battery weights and the choice of a legacy
+// dispatch no longer do anything, and planner.mode cheap_charge is now
+// passive_arbitrage. Saving the typed Config, which loading already cleaned,
+// writes the document without them. It names what it removed.
 func DropRetiredSettings(st *state.Store, path string, cfg *Config) ([]string, error) {
 	current, found, err := st.Configuration()
 	if err != nil || !found {
