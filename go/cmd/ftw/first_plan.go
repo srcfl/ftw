@@ -64,15 +64,13 @@ func planInputsReady(svc *mpc.Service, tel *telemetry.Store, needBattery bool) f
 		if svc == nil || svc.Store == nil {
 			return false
 		}
-		prices, err := svc.Store.LoadPrices(svc.Zone, now.Add(-mpc.LongestPriceSlot).UnixMilli(), now.Add(time.Hour).UnixMilli())
-		if err != nil {
+		prices, err := svc.LoadPrices(now, now.Add(time.Hour))
+		if err != nil || len(prices) == 0 {
 			return false
 		}
-		for _, p := range prices {
-			if p.SlotTsMs+int64(p.SlotLenMin)*60000 > now.UnixMilli() {
-				return !needBattery || tel != nil && tel.FreshBatterySoCOnline(now)
-			}
+		if !needBattery {
+			return true
 		}
-		return false
+		return tel != nil && tel.FreshBatterySoCOnline(now)
 	}
 }

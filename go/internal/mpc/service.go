@@ -49,9 +49,18 @@ type LoadPredictor func(t time.Time) float64
 // writers store 60-minute rows.
 const plannerWeatherLookback = time.Hour
 
-// LongestPriceSlot is the longest price row a provider publishes. A plan
-// loads rows that began this long ago, so the row in progress stays in it.
-const LongestPriceSlot = time.Hour
+// longestPriceSlot is the longest price row a provider publishes. A row that
+// began this long ago can still be in progress.
+const longestPriceSlot = time.Hour
+
+// LoadPrices returns the price rows up to until, from the one in progress at
+// now. Rows that have ended are left out.
+func (s *Service) LoadPrices(now, until time.Time) ([]state.PricePoint, error) {
+	prices, err := s.Store.LoadPrices(s.Zone, now.Add(-longestPriceSlot).UnixMilli(), until.UnixMilli())
+	return slices.DeleteFunc(prices, func(p state.PricePoint) bool {
+		return p.SlotTsMs+int64(p.SlotLenMin)*60000 <= now.UnixMilli()
+	}), err
+}
 
 // LoadpointProbe returns the EV loadpoint state the DP should extend
 // itself with. Called once per replan. It gives the departure as a time
@@ -1820,10 +1829,8 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 	if horizon <= 0 {
 		horizon = 48 * time.Hour
 	}
-	untilMs := now.Add(horizon).UnixMilli()
-	sinceMs := now.Add(-LongestPriceSlot).UnixMilli()
-
-	prices, err := s.Store.LoadPrices(s.Zone, sinceMs, untilMs)
+	until := now.Add(horizon)
+	prices, err := s.LoadPrices(now, until)
 	if err != nil {
 		slog.Warn("mpc: load prices", "err", err)
 		return fail("inputs", "Could not load electricity prices: "+err.Error())
@@ -1837,9 +1844,9 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 		return fail("inputs", "Waiting for electricity prices")
 	}
 
-	// Include the weather row that covers the start of the oldest price row.
-	forecastSinceMs := sinceMs - plannerWeatherLookback.Milliseconds()
-	forecasts, err := s.Store.LoadForecasts(forecastSinceMs, untilMs)
+	// Include the weather row that covers the start of the price row in progress.
+	forecastSince := now.Add(-longestPriceSlot - plannerWeatherLookback)
+	forecasts, err := s.Store.LoadForecasts(forecastSince.UnixMilli(), until.UnixMilli())
 	if err != nil {
 		slog.Warn("mpc: load forecasts", "err", err)
 		// continue without PV forecast
@@ -2729,10 +2736,6 @@ func buildSlots(prices []state.PricePoint, forecasts []state.ForecastPoint, base
 		slotLen := pr.SlotLenMin
 		if slotLen <= 0 {
 			slotLen = 60
-		}
-		slotEnd := pr.SlotTsMs + int64(slotLen)*60*1000
-		if slotEnd <= nowMs {
-			continue // past slot
 		}
 		slotT := time.UnixMilli(pr.SlotTsMs).UTC()
 		// Slot midpoint feeds the residual ramp-off: dt measured from

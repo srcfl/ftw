@@ -197,6 +197,35 @@ func TestReplanKeepsHourlyPriceSlotInProgress(t *testing.T) {
 	}
 }
 
+// Stored energy is worth what the coming prices say. A row that has ended
+// must not move it.
+func TestReplanTerminalPriceIgnoresEndedPriceRows(t *testing.T) {
+	hour := time.Date(2026, 9, 8, 7, 0, 0, 0, time.UTC)
+	var terminal float64
+	svc := newCancellationTestService(t, &partialClockOptimizer{optimize: func(s []Slot, p Params) (Plan, error) {
+		terminal = p.TerminalSoCPrice
+		return OptimizeContext(context.Background(), s, p)
+	}})
+	prices := make([]state.PricePoint, 16)
+	for i := range prices {
+		total := 100.0
+		if i < 3 {
+			total = 1000
+		}
+		prices[i] = state.PricePoint{Zone: "SE3", SlotTsMs: hour.Add(time.Duration(i) * 15 * time.Minute).UnixMilli(), SlotLenMin: 15,
+			SpotOreKwh: total / 2, TotalOreKwh: total, Source: "test", FetchedAtMs: hour.UnixMilli()}
+	}
+	if err := svc.Store.SavePrices(prices); err != nil {
+		t.Fatal(err)
+	}
+	svc.now = func() time.Time { return hour.Add(59 * time.Minute) }
+	svc.Replan(context.Background())
+	waitForRequestedReplans(t, svc)
+	if terminal != 100 {
+		t.Fatalf("terminal price %.1f, want 100, the mean of the rows that have not ended", terminal)
+	}
+}
+
 type partialClockOptimizer struct {
 	optimize func([]Slot, Params) (Plan, error)
 }
