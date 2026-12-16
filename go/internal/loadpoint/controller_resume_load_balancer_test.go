@@ -5,9 +5,29 @@ import (
 	"context"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
+
+// lockedBuffer holds the log while a test reads it. slog's default is shared,
+// so a wallbox cycle an earlier test started may still write to it.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
 
 // Field report, srcfl/ftw#1948: an Easee Equalizer held the start for 11–14
 // minutes after FTW resumed the charger, and Core logged a failed start after
@@ -27,7 +47,7 @@ func TestResumeWarningWaitsOutALoadBalancerHold(t *testing.T) {
 		{"hold ends without a start", true, 5 * time.Minute, 5 * time.Minute},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var logs bytes.Buffer
+			var logs lockedBuffer
 			previous := slog.Default()
 			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 			t.Cleanup(func() { slog.SetDefault(previous) })
