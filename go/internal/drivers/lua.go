@@ -1034,8 +1034,8 @@ func registerHost(L *lua.LState, env *HostEnv) {
 	}))
 
 	host.RawSetString("modbus_read", L.NewFunction(func(L *lua.LState) int {
-		addr := L.CheckInt(1)
-		count := L.CheckInt(2)
+		addr := checkRegisterArg(L, 1, 0)
+		count := checkRegisterArg(L, 2, 0)
 		kindS := L.CheckString(3)
 		if !env.permissionAllowed("modbus.read") {
 			env.recordPollModbusRead(errors.New("modbus.read: permission not granted"))
@@ -1056,7 +1056,7 @@ func registerHost(L *lua.LState, env *HostEnv) {
 			L.Push(lua.LString("unknown modbus kind: " + kindS))
 			return 2
 		}
-		regs, err := env.modbusRead(uint16(addr), uint16(count), kind)
+		regs, err := env.modbusRead(addr, count, kind)
 		if err != nil {
 			L.Push(lua.LNil)
 			L.Push(lua.LString(err.Error()))
@@ -1071,8 +1071,8 @@ func registerHost(L *lua.LState, env *HostEnv) {
 	}))
 
 	host.RawSetString("modbus_write", L.NewFunction(func(L *lua.LState) int {
-		addr := L.CheckInt(1)
-		val := L.CheckInt(2)
+		addr := checkRegisterArg(L, 1, 0)
+		val := checkRegisterArg(L, 2, -32768)
 		if env.Modbus == nil {
 			L.Push(lua.LString("no modbus capability"))
 			return 1
@@ -1081,7 +1081,7 @@ func registerHost(L *lua.LState, env *HostEnv) {
 			L.Push(lua.LString(err.Error()))
 			return 1
 		}
-		if err := env.Modbus.WriteSingle(uint16(addr), uint16(val)); err != nil {
+		if err := env.Modbus.WriteSingle(addr, val); err != nil {
 			L.Push(lua.LString(err.Error()))
 			return 1
 		}
@@ -1089,8 +1089,21 @@ func registerHost(L *lua.LState, env *HostEnv) {
 	}))
 
 	host.RawSetString("modbus_write_multi", L.NewFunction(func(L *lua.LState) int {
-		addr := L.CheckInt(1)
+		addr := checkRegisterArg(L, 1, 0)
 		t := L.CheckTable(2)
+		entries := 0
+		t.ForEach(func(lua.LValue, lua.LValue) { entries++ })
+		if entries != t.Len() {
+			L.ArgError(2, "must be a list with no gaps")
+		}
+		vals := make([]uint16, t.Len())
+		for i := range vals {
+			v, ok := registerWord(t.RawGetInt(i+1), -32768)
+			if !ok {
+				L.ArgError(2, fmt.Sprintf("entry %d must be a number from -32768 to 65535", i+1))
+			}
+			vals[i] = v
+		}
 		if env.Modbus == nil {
 			L.Push(lua.LString("no modbus capability"))
 			return 1
@@ -1099,13 +1112,7 @@ func registerHost(L *lua.LState, env *HostEnv) {
 			L.Push(lua.LString(err.Error()))
 			return 1
 		}
-		vals := make([]uint16, 0, t.Len())
-		t.ForEach(func(_ lua.LValue, v lua.LValue) {
-			if n, ok := v.(lua.LNumber); ok {
-				vals = append(vals, uint16(n))
-			}
-		})
-		if err := env.Modbus.WriteMulti(uint16(addr), vals); err != nil {
+		if err := env.Modbus.WriteMulti(addr, vals); err != nil {
 			L.Push(lua.LString(err.Error()))
 			return 1
 		}
@@ -1811,6 +1818,28 @@ func normalizeHexFingerprint(s string) string {
 		return ""
 	}
 	return out
+}
+
+// checkRegisterArg reads argument n as a 16-bit Modbus word and raises a
+// Lua error when it does not fit, so a driver bug cannot reach the wrong
+// register or send a wrapped value.
+func checkRegisterArg(L *lua.LState, n int, lowest lua.LNumber) uint16 {
+	w, ok := registerWord(L.Get(n), lowest)
+	if !ok {
+		L.ArgError(n, fmt.Sprintf("must be a number from %v to 65535", lowest))
+	}
+	return w
+}
+
+// registerWord converts a Lua number to a 16-bit word and cuts off any
+// fraction. Addresses and counts start at 0. A value may go down to
+// -32768 and is sent in two's complement for signed registers.
+func registerWord(v lua.LValue, lowest lua.LNumber) (uint16, bool) {
+	n, ok := v.(lua.LNumber)
+	if !ok || math.IsNaN(float64(n)) || n < lowest || n > 65535 {
+		return 0, false
+	}
+	return uint16(int(n)), true
 }
 
 func modbusKindFromString(s string) (int32, bool) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -309,6 +310,74 @@ end
 				t.Fatal("modbus Read was called for an unknown kind")
 			}
 		})
+	}
+}
+
+// A Modbus address or word is 16 bits. A driver value that does not fit
+// must fail, not wrap to another register or drop out of a list and move
+// the values after it one register down.
+func TestLuaModbusArgsMustFitSixteenBits(t *testing.T) {
+	for _, body := range []string{
+		`host.modbus_write_multi(100, {1, "10", 3})`,
+		`host.modbus_write_multi(100, {1, nil, 3})`,
+		`host.modbus_write_multi(100, {1, 70000})`,
+		`host.modbus_write_multi(65536, {1})`,
+		`host.modbus_write(65536 + 5, 1)`,
+		`host.modbus_write(-1, 1)`,
+		`host.modbus_write(5, 70000)`,
+		`host.modbus_write(5, -32769)`,
+		`host.modbus_write(5, 0/0)`,
+		`host.modbus_read(65536, 1, "holding")`,
+		`host.modbus_read(0, 65537, "holding")`,
+	} {
+		t.Run(body, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "wide.lua")
+			src := "function driver_command(action, w, cmd)\n" + body + "\nend\n"
+			if err := os.WriteFile(path, []byte(src), 0644); err != nil {
+				t.Fatal(err)
+			}
+			modbus := newRecordingModbus()
+			d, err := NewLuaDriver(path, NewHostEnv("wide", telemetry.NewStore()).WithModbus(modbus))
+			if err != nil {
+				t.Fatalf("load: %v", err)
+			}
+			defer d.Cleanup()
+			if err := d.Command(context.Background(), []byte(`{"action":"test"}`)); err == nil {
+				t.Fatal("Command succeeded, want an argument error")
+			}
+			if len(modbus.writes) != 0 {
+				t.Fatalf("device got writes %v", modbus.writes)
+			}
+		})
+	}
+}
+
+// Signed registers take a negative word in two's complement, and a
+// fraction is cut off, as before.
+func TestLuaModbusWriteKeepsSignedAndFractionalWords(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "signed.lua")
+	src := `
+function driver_command(action, w, cmd)
+    local err = host.modbus_write(5, -1)
+    if err then return err end
+    return host.modbus_write_multi(6, {-32768, 65535, 12.7})
+end
+`
+	if err := os.WriteFile(path, []byte(src), 0644); err != nil {
+		t.Fatal(err)
+	}
+	modbus := newRecordingModbus()
+	d, err := NewLuaDriver(path, NewHostEnv("signed", telemetry.NewStore()).WithModbus(modbus))
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	defer d.Cleanup()
+	if err := d.Command(context.Background(), []byte(`{"action":"test"}`)); err != nil {
+		t.Fatalf("Command: %v", err)
+	}
+	want := []modbusWrite{{5, 0xFFFF}, {6, 0x8000}, {7, 0xFFFF}, {8, 12}}
+	if !slices.Equal(modbus.writes, want) {
+		t.Fatalf("writes = %v, want %v", modbus.writes, want)
 	}
 }
 
