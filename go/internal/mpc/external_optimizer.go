@@ -135,6 +135,10 @@ type externalStorage struct {
 	// only to a worker that announces storage_min_energy_schedule and only
 	// when a slot has a floor (addStorageMinEnergySchedule).
 	MinEnergyWhBySlot []float64 `json:"min_energy_wh_by_slot,omitempty"`
+	// The highest energy the storage may charge to in each slot, sent only
+	// to a worker that announces storage_max_energy_schedule and only when a
+	// slot has a ceiling (addStorageMaxEnergySchedule).
+	MaxEnergyWhBySlot []float64 `json:"max_energy_wh_by_slot,omitempty"`
 	// The energy the storage should hold at the end of each slot, 0 where a
 	// slot has none, sent only to a worker that announces
 	// storage_energy_targets and only when a slot has a target

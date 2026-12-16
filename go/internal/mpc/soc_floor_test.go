@@ -139,12 +139,15 @@ func TestPlanningSlotsRejectAnUnusableFloor(t *testing.T) {
 	}
 }
 
-type floorFeatureTransport struct{ feature bool }
+type floorFeatureTransport struct{ feature, ceiling bool }
 
 func (c floorFeatureTransport) RoundTrip(context.Context, []byte) ([]byte, error) {
 	features := []string{"champion", "published_prices"}
 	if c.feature {
 		features = append(features, "storage_min_energy_schedule")
+	}
+	if c.ceiling {
+		features = append(features, "storage_max_energy_schedule")
 	}
 	return json.Marshal(map[string]any{"name": "ftw-solver", "version": "test", "protocol_version": 1, "features": features})
 }
@@ -152,7 +155,12 @@ func (floorFeatureTransport) Close() error { return nil }
 
 func floorRequest(t *testing.T, feature bool, slots []Slot, p Params) (externalRequest, []byte) {
 	t.Helper()
-	external := &ExternalOptimizer{cfg: ExternalOptimizerConfig{Timeout: time.Second}, transport: floorFeatureTransport{feature: feature}}
+	return featureRequest(t, floorFeatureTransport{feature: feature}, slots, p)
+}
+
+func featureRequest(t *testing.T, transport floorFeatureTransport, slots []Slot, p Params) (externalRequest, []byte) {
+	t.Helper()
+	external := &ExternalOptimizer{cfg: ExternalOptimizerConfig{Timeout: time.Second}, transport: transport}
 	o := &EnergyplanOptimizer{ExternalOptimizer: external}
 	r := external.buildRequest(slots, p)
 	if err := o.prepareEnergyplanRequest(context.Background(), &r, slots, p); err != nil {
@@ -188,6 +196,67 @@ func TestEnergyplanRequestCarriesFloorsOnlyWhenSetAndTaken(t *testing.T) {
 		if math.Abs(wh-4800) > 1e-6 {
 			t.Fatalf("slot %d floor %.3f Wh, want 4800", i, wh)
 		}
+	}
+}
+
+// A slot's ceiling reaches a worker that announces
+// storage_max_energy_schedule as each storage's highest energy, and no other
+// worker. A request without a ceiling does not change.
+func TestEnergyplanRequestCarriesCeilingsOnlyWhenSetAndTaken(t *testing.T) {
+	free, p := eveningDrain(0)
+	both := floorFeatureTransport{feature: true, ceiling: true}
+	_, baseline := floorRequest(t, true, free, p)
+	if _, got := featureRequest(t, both, free, p); !bytes.Equal(got, baseline) {
+		t.Fatalf("request changed without a ceiling:\n%s\n%s", got, baseline)
+	}
+	capped, _ := eveningDrain(0)
+	for i := range capped {
+		capped[i].SoCCeiling = 0.5
+	}
+	if _, got := floorRequest(t, true, capped, p); bytes.Contains(got, []byte("max_energy_wh_by_slot")) {
+		t.Fatalf("a worker without the feature got ceilings: %s", got)
+	}
+	r, _ := featureRequest(t, both, capped, p)
+	got := r.Storages[0].MaxEnergyWhBySlot
+	if len(got) != len(capped) {
+		t.Fatalf("ceilings %v for %d slots", got, len(capped))
+	}
+	for i, wh := range got {
+		if math.Abs(wh-4800) > 1e-6 {
+			t.Fatalf("slot %d ceiling %.3f Wh, want 4800", i, wh)
+		}
+	}
+}
+
+// Two batteries share the fleet's ceiling as they share its floor. A slot
+// without a ceiling sends each maximum, and a ceiling under the slot's
+// floor is sent at the floor, which the worker requires.
+func TestTwoBatteriesShareTheFleetCeiling(t *testing.T) {
+	slots, p := eveningDrain(0)
+	slots[0].SoCCeiling = 0.5
+	slots[2].SoCCeiling, slots[2].SoCFloor = 0.4, 0.6
+	p.CapacityWh = 15000
+	p.Storages = []StorageAssetSpec{
+		{ID: "a", CapacityWh: 10000, MinEnergyWh: 1000, MaxEnergyWh: 9000},
+		{ID: "b", CapacityWh: 5000, MinEnergyWh: 1000, MaxEnergyWh: 5000},
+	}
+	request := externalRequest{Slots: make([]externalSlot, len(slots))}
+	for _, s := range p.Storages {
+		request.Storages = append(request.Storages, externalStorage{ID: s.ID, CapacityWh: s.CapacityWh,
+			MinEnergyWh: s.MinEnergyWh, MaxEnergyWh: s.MaxEnergyWh})
+	}
+	addStorageMinEnergySchedule(&request, slots, p)
+	addStorageMaxEnergySchedule(&request, slots, p)
+	a, b := request.Storages[0].MaxEnergyWhBySlot, request.Storages[1].MaxEnergyWhBySlot
+	if math.Abs(a[0]+b[0]-7500) > 1e-6 || math.Abs(a[0]-(1000+8000*5500.0/12000)) > 1e-6 {
+		t.Fatalf("slot 0 ceilings %.1f + %.1f, want 7500 Wh shared by room", a[0], b[0])
+	}
+	if a[1] != 9000 || b[1] != 5000 {
+		t.Fatalf("a slot without a ceiling gives %.1f and %.1f, want each maximum", a[1], b[1])
+	}
+	floorA, floorB := request.Storages[0].MinEnergyWhBySlot[2], request.Storages[1].MinEnergyWhBySlot[2]
+	if a[2] != floorA || b[2] != floorB {
+		t.Fatalf("a ceiling under the floor gives %.1f and %.1f, want the floors %.1f and %.1f", a[2], b[2], floorA, floorB)
 	}
 }
 

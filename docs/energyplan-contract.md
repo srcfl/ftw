@@ -39,12 +39,14 @@ and Energyplan release numbers. Current features are `champion`,
 `forecast_reset`, `partial_slots`, `demand_charges`, `ev_duty`,
 `charging_periods`, `published_prices`, `hourly_import_caps`,
 `demand_elapsed_hours`, `storage_slot_limits`,
-`storage_min_energy_schedule` and `storage_energy_targets`; the worker also
-reports `forecast_protocol_version`. Core negotiates `charging_periods` before
+`storage_min_energy_schedule`, `storage_max_energy_schedule` and
+`storage_energy_targets`; the worker also reports
+`forecast_protocol_version`. Core negotiates `charging_periods` before
 sending its optional fields, `hourly_import_caps` before sending
 `hourly_import_caps`, `storage_slot_limits` before sending a storage's
-per-slot limits, `storage_min_energy_schedule` before sending a
-storage's per-slot minimum energy, and `storage_energy_targets` before
+per-slot limits, `storage_min_energy_schedule` before sending a storage's
+per-slot minimum energy, `storage_max_energy_schedule` before sending a
+storage's per-slot maximum energy, and `storage_energy_targets` before
 sending a storage's energy targets.
 Core negotiates `demand_elapsed_hours` before sending a demand hour that
 starts before the first slot or ended by its execution start.
@@ -127,6 +129,22 @@ between its minimum and maximum, and sends the arrays only when a slot's
 floor is above the minimums. Core rejects a plan in which a storage
 discharges under its share. A worker without `storage_min_energy_schedule`
 gets none of the arrays, and Core holds its plan to the same shares.
+
+A storage may carry `max_energy_wh_by_slot`: the highest energy, in Wh, it
+may charge to in each slot, when a need the owner stated, such as a top
+charge level for a while, holds it lower. The array is absent, or has one
+finite entry per slot in slot order, from the slot's minimum
+(`min_energy_wh_by_slot` where sent, else `min_energy_wh`) to
+`max_energy_wh`; an entry under the slot's minimum, `[]` and `null` are
+invalid. A slot may not end over its entry and over the energy the storage
+began it with: a storage under the entry stops there, and one over it may
+discharge or hold but not charge. It need not discharge down to the entry.
+So the array can never make a plan infeasible, and a request without it
+plans as before. Core shares the fleet's ceiling over the storages as it
+shares the floor, and sends the arrays only when a slot's ceiling is under
+the maximums. Core rejects a plan in which a storage charges over its share.
+The worker refuses the array together with `balancing_reserves`. A worker
+without `storage_max_energy_schedule` gets none of the arrays.
 
 A storage may carry `target_energy_wh_by_slot`: the energy, in Wh, it should
 hold at the end of each slot, such as a battery goal by a time or a reserve

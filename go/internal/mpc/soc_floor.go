@@ -96,3 +96,43 @@ func addStorageMinEnergySchedule(request *externalRequest, slots []Slot, p Param
 		}
 	}
 }
+
+// addStorageMaxEnergySchedule puts the slots' ceilings on the wire of a
+// worker that announces storage_max_energy_schedule, as each storage's
+// highest energy per slot, shared as the floors are. A ceiling under a
+// floor sent before it is raised to that floor, since the worker refuses
+// a ceiling under a floor. A request whose slots have no ceiling is left
+// as it was.
+func addStorageMaxEnergySchedule(request *externalRequest, slots []Slot, p Params) {
+	if len(request.Slots) != len(slots) {
+		return
+	}
+	var minWh, maxWh float64
+	for _, s := range request.Storages {
+		minWh += s.MinEnergyWh
+		maxWh += s.MaxEnergyWh
+	}
+	shares := make([]float64, len(slots))
+	lowered := false
+	for t, slot := range slots {
+		shares[t] = 1
+		if slot.SoCCeiling > 0 {
+			shares[t] = fleetShare(slot.SoCCeiling, p.CapacityWh, minWh, maxWh)
+			lowered = true
+		}
+	}
+	if !lowered {
+		return
+	}
+	for i := range request.Storages {
+		s := &request.Storages[i]
+		s.MaxEnergyWhBySlot = make([]float64, len(slots))
+		for t, share := range shares {
+			ceiling := storageFloorWh(share, s.MinEnergyWh, s.MaxEnergyWh)
+			if t < len(s.MinEnergyWhBySlot) {
+				ceiling = max(ceiling, s.MinEnergyWhBySlot[t])
+			}
+			s.MaxEnergyWhBySlot[t] = ceiling
+		}
+	}
+}
