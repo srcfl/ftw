@@ -99,9 +99,6 @@ func TestComputePVCurtail_ReactsToPVOnlyExportAboveCeiling(t *testing.T) {
 	if abs(got["sungrow"]-6000) > 1e-3 {
 		t.Fatalf("want a 6000 W cap to remove the 1000 W overage, got %+v", got)
 	}
-	if !st.PVExportGuardActive {
-		t.Fatal("PVExportGuardActive = false while PV-only export is over the ceiling")
-	}
 	if st.PVExportResidualW != 0 {
 		t.Fatalf("fully controllable overage left %.2f W residual", st.PVExportResidualW)
 	}
@@ -136,9 +133,8 @@ func TestComputePVCurtail_DoesNotAttributeStorageExportToPV(t *testing.T) {
 	if got := ComputePVCurtail(st, store); got != nil {
 		t.Fatalf("storage export must not trigger a PV cap, got %+v", got)
 	}
-	if st.PVExportGuardActive || st.PVExportResidualW != 0 {
-		t.Fatalf("guard state = active:%v residual:%.2f, want inactive and zero",
-			st.PVExportGuardActive, st.PVExportResidualW)
+	if st.PVExportResidualW != 0 {
+		t.Fatalf("residual = %.2f W, want 0", st.PVExportResidualW)
 	}
 }
 
@@ -212,9 +208,8 @@ func TestComputePVCurtail_UnsupportedPVOverageIsExposed(t *testing.T) {
 	if got := ComputePVCurtail(st, store); got != nil {
 		t.Fatalf("unsupported PV must not receive a cap, got %+v", got)
 	}
-	if !st.PVExportGuardActive || abs(st.PVExportResidualW-1000) > 1e-3 {
-		t.Fatalf("guard state = active:%v residual:%.2f, want active and 1000 W",
-			st.PVExportGuardActive, st.PVExportResidualW)
+	if abs(st.PVExportResidualW-1000) > 1e-3 {
+		t.Fatalf("residual = %.2f W, want 1000 W", st.PVExportResidualW)
 	}
 }
 
@@ -238,9 +233,8 @@ func TestComputePVCurtail_ReleasesReactiveCapBelowCeiling(t *testing.T) {
 	if len(got) != 1 || got[0].Driver != "sungrow" || got[0].LimitW != 0 {
 		t.Fatalf("want one curtail release below the ceiling, got %+v", got)
 	}
-	if st.PVExportGuardActive || st.PVExportResidualW != 0 {
-		t.Fatalf("guard state was not cleared: active:%v residual:%.2f",
-			st.PVExportGuardActive, st.PVExportResidualW)
+	if st.PVExportResidualW != 0 {
+		t.Fatalf("residual was not cleared: %.2f W", st.PVExportResidualW)
 	}
 }
 

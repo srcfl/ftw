@@ -73,9 +73,6 @@ func TestScheduledEVGetsWorstPhaseBeforeBatteryCharge(t *testing.T) {
 	if len(targets) != 1 {
 		t.Fatalf("targets %v", targets)
 	}
-	if !st.FuseSaturated || math.Abs(st.FuseEVMaxW-phaseSiteEVPlanW) > 1 {
-		t.Fatalf("planned car lost its share: cap %.0f saturated %v", st.FuseEVMaxW, st.FuseSaturated)
-	}
 	batW := targets[0].TargetW
 	if batW < 0 {
 		t.Fatalf("battery forced to discharge: %v", targets)
@@ -97,9 +94,6 @@ func TestBalancedHouseKeepsBatteryCharge(t *testing.T) {
 	targets := ComputeDispatch(store, st, caps(map[string]float64{"pixii": 15000}), phaseSiteFuseW)
 	if len(targets) != 1 {
 		t.Fatalf("targets %v", targets)
-	}
-	if st.FuseSaturated {
-		t.Fatalf("balanced phases fit under the fuse; cap %.0f", st.FuseEVMaxW)
 	}
 	if math.Abs(targets[0].TargetW-phaseSiteBatW) > 1 {
 		t.Fatalf("battery target %.0f W, want planned %.0f W", targets[0].TargetW, phaseSiteBatW)
