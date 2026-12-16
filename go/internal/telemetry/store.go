@@ -747,6 +747,25 @@ func (s *Store) LiveBatteryReadings() []DerReading {
 	return out
 }
 
+// SiteReadings returns a copy of every reading of one type and true while
+// every driver behind them is live. One driver that is not live makes it
+// return false: a sum without that driver is not the site's.
+func (s *Store) SiteReadings(t DerType) ([]DerReading, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]DerReading, 0)
+	for _, r := range s.readings {
+		if r.DerType != t {
+			continue
+		}
+		if h, ok := s.health[r.Driver]; !ok || !h.TelemetryLive() {
+			return nil, false
+		}
+		out = append(out, *r)
+	}
+	return out, true
+}
+
 // SumOnlineEVW returns the summed SmoothedW across every EV driver that
 // is still reporting. Used by the status endpoint, the loadmodel sampler,
 // the MPC divergence check, the app snapshot, and the control loop's
