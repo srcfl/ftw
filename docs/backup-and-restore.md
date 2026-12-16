@@ -212,6 +212,12 @@ dashboard and live device telemetry before removing it. To undo the restore,
 stop the service and run `ftw-backup revert` with that path; see
 [Native helper](#native-helper).
 
+A backup from before v0.155.1 may hold older history that current releases do
+not import. Restore it with
+[v0.197.0-beta.1](https://github.com/srcfl/ftw/releases/tag/v0.197.0-beta.1),
+let that release run until `ftw status` shows `History: complete`, and then
+update.
+
 ## Restore an older Docker install (1.x–3.x)
 
 [`scripts/restore-full-backup.sh`](../scripts/restore-full-backup.sh) works

@@ -197,13 +197,12 @@ power integration in the energy ledger, which consumes original observations.
 Five-minute energy detail becomes hourly after 30 days and daily after two
 years; totals remain. Reads have time and output limits.
 
-Fresh installations create these buckets directly. Older layouts convert at
-startup: frozen legacy history imports in bounded transactions, a history.db
-that still holds raw polls is replaced by a copy with only buckets and the
-ledger, and old Parquet bucket files are folded into hourly rows before they
-are removed. An old Parquet sample day is removed only once its hourly summary
-matches the file; until then it stays readable. Old planner-diagnostics
-Parquet files stay on the box and remain readable.
+Core does not convert older layouts. Release v0.197 was the last one that
+imported raw polls from before v0.131 and the Parquet files in `cold/`. Core
+starts on a box that still has them, names that release in the log, and
+leaves the rows and files as they are. The frozen chart tables `history_hot`,
+`history_warm` and `history_cold` hold charts from before the buckets and
+stay readable.
 
 Betas 3.2 to 3.4 kept history in DuckDB. Core does not start on such a box
 until its history is converted, so it never takes the older SQLite rows for
@@ -212,7 +211,7 @@ converter, `ftw-history-migrate`.
 
 State schema 5 added aggregate history and binds state.db to a specific
 history.db generation. Portable backups export a SQLite read snapshot with row
-counts and hashes checked, plus any Parquet files still on the box. A
+counts and hashes checked, plus any old files in `cold/`. A
 config-only snapshot cannot recover missing history. If history.db is damaged,
 empty or missing at startup, Core moves it aside as `history.db.corrupt-<ms>`,
 starts an empty history bound to a new generation and reports the loss on
