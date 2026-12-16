@@ -274,7 +274,8 @@ ops:
 # tier decides placement, not permission:
 #   primary  — forecast-driven strategies; the Plan card sets them through household prefs, not buttons
 #   advanced — manual fallbacks, behind "Manual…"
-#   hidden   — valid over the API but never rendered as a button
+#   hidden   — never rendered as a button. No mode has it now; a box from before
+#              planner_self and planner_cheap were removed still sends both with it
 # ---------------------------------------------------------------------------
 modes:
   - { key: planner_passive_arbitrage, tier: primary }
@@ -283,8 +284,6 @@ modes:
   - { key: self_consumption, tier: advanced }
   - { key: peak_shaving, tier: advanced }
   - { key: charge, tier: advanced }
-  - { key: planner_self, tier: hidden }
-  - { key: planner_cheap, tier: hidden }
 
 # ---------------------------------------------------------------------------
 # Error codes the box sends. The box sends the code and args; this app owns all

@@ -87,7 +87,7 @@ func TestCoreRecoveryKeepsSafePrefixBeforeImpossibleForecast(t *testing.T) {
 }
 
 func TestCoreRecoveryPreservesModeAndHandlesLongPartialHorizon(t *testing.T) {
-	for _, mode := range []Mode{ModeSelfConsumption, ModeCheapCharge, ModePassiveArbitrage, ModeArbitrage} {
+	for _, mode := range []Mode{ModeSelfConsumption, ModePassiveArbitrage, ModeArbitrage} {
 		t.Run(string(mode), func(t *testing.T) {
 			slots, p := recoveryFixture()
 			p.Mode, p.InitialSoC = mode, p.SoCMin

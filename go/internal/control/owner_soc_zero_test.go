@@ -63,7 +63,7 @@ func dispatchAtSoC(mode Mode, energy bool, lim PowerLimits, currentW, soc float6
 func TestAChosenZeroFloorUsesTheWholeBattery(t *testing.T) {
 	chosen := PowerLimits{SoCMinSet: true}
 	discharges := 0
-	for _, mode := range []Mode{ModeSelfConsumption, ModePlannerSelf, ModePlannerArbitrage} {
+	for _, mode := range []Mode{ModeSelfConsumption, ModePlannerPassiveArbitrage, ModePlannerArbitrage} {
 		for _, energy := range []bool{false, true} {
 			for _, running := range []float64{0, -2000} {
 				got, want := dispatchAtSoC(mode, energy, chosen, running, 0.03), dispatchAtSoC(mode, energy, PowerLimits{}, running, 0.50)

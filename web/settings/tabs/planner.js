@@ -12,8 +12,6 @@
   var STRATEGY_LABELS = {
     planner_passive_arbitrage: "Passive arbitrage",
     planner_arbitrage: "Active arbitrage",
-    planner_self: "Self-consumption (planner, legacy)",
-    planner_cheap: "Cheap charge (planner, legacy)",
   };
 
   function strategyLabel(mode, catalog) {

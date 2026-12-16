@@ -92,32 +92,6 @@ func TestDeadbandExitMayNotStrandBlockedCharge(t *testing.T) {
 	}
 }
 
-// Same law through the second site-wide authority: planner_self with no fresh
-// plan is discharge-only. The battery is charging at +2500 W and the meter is
-// 40 W inside the deadband because of it.
-func TestDeadbandExitMayNotStrandStalePlanChargeBlock(t *testing.T) {
-	store := seedDeadbandSite(-40, []deadbandBattery{{"ferroamp", 2500, 0.60, ""}})
-	st := NewState(0, 60, "meter")
-	st.Mode = ModePlannerSelf
-	st.UseEnergyDispatch = true
-	st.SlewRateW = 500
-	st.MinDispatchIntervalS = 0
-	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return SlotDirective{}, false }
-
-	targets := ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), 11040)
-	if len(targets) == 0 {
-		t.Fatalf("no target issued — a stale plan left the battery charging at +2500 W")
-	}
-	got := targetsByDriver(targets)
-	if math.Abs(got["ferroamp"].TargetW) > 0.01 {
-		t.Errorf("ferroamp TargetW = %.1f W, want 0 W — planner_self on a stale plan may not charge",
-			got["ferroamp"].TargetW)
-	}
-	if !st.PlanStale {
-		t.Errorf("scenario did not arm the stale-plan gate — the test proves nothing")
-	}
-}
-
 // The per-driver authority: the driver itself reported charge_capable=false
 // while measured mid-charge. Same deadband, same silence, and the earlier
 // charge command keeps running into hardware that has said it cannot take it.
@@ -283,8 +257,7 @@ func TestDeadbandIdlePlanWithdrawsDischarge(t *testing.T) {
 // pins that bound: identical inputs, quiet inside the window, withdrawn the
 // moment it expires. Reaching the block from the holdoff exit would mean
 // hoisting the meter read, the battery gather and the gate computation above
-// it — and the two planner_self gates that ARE known there without the
-// arbitrage one are exactly the partial enumeration #809 argued against.
+// it.
 func TestHoldoffDelaysTheChargeBlockButDoesNotDefeatIt(t *testing.T) {
 	now := time.Now()
 	caps := caps(map[string]float64{"ferroamp": 15200})

@@ -1,6 +1,7 @@
 package control
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/srcfl/ftw/go/internal/mpc"
@@ -15,8 +16,6 @@ func TestPlannerMPCModeMapping(t *testing.T) {
 		in   Mode
 		want mpc.Mode
 	}{
-		{ModePlannerSelf, mpc.ModeSelfConsumption},
-		{ModePlannerCheap, mpc.ModeCheapCharge},
 		{ModePlannerPassiveArbitrage, mpc.ModePassiveArbitrage},
 		{ModePlannerArbitrage, mpc.ModeArbitrage},
 	}
@@ -57,7 +56,6 @@ func TestAllModesCoversPlannerModes(t *testing.T) {
 	want := []Mode{
 		ModeIdle, ModeSelfConsumption, ModePeakShaving,
 		ModeCharge,
-		ModePlannerSelf, ModePlannerCheap,
 		ModePlannerPassiveArbitrage, ModePlannerArbitrage,
 	}
 	got := AllModes()
@@ -79,9 +77,9 @@ func TestIsValidModeAgreesWithAllModes(t *testing.T) {
 			t.Errorf("IsValidMode(%q) = false, want true (mode is in AllModes)", m)
 		}
 	}
-	// priority and weighted were removed: priority never regulated, because
-	// nothing set its battery order. No door may accept either again.
-	for _, bad := range []Mode{"", "planner", "self", "arbitrage", "PLANNER_ARBITRAGE", "priority", "weighted"} {
+	// FTW removed the last four. No door may accept one again.
+	for _, bad := range []Mode{"", "planner", "self", "arbitrage", "PLANNER_ARBITRAGE",
+		"priority", "weighted", "planner_self", "planner_cheap"} {
 		if IsValidMode(bad) {
 			t.Errorf("IsValidMode(%q) = true, want false", bad)
 		}
@@ -98,5 +96,24 @@ func TestEveryPlannerModeIsValid(t *testing.T) {
 		if !IsValidMode(m) {
 			t.Errorf("planner mode %q is not valid per IsValidMode", m)
 		}
+	}
+}
+
+// Every door answers with this error. For a removed planner mode it names the
+// one to use, and ApplyMode does not run that one unasked.
+func TestRemovedPlannerModesAreRefusedWithTheirReplacement(t *testing.T) {
+	for _, removed := range []Mode{"planner_self", "planner_cheap"} {
+		st := NewState(0, 50, "meter")
+		st.Mode = ModeIdle
+		err := st.ApplyMode(removed)
+		if err == nil || !strings.Contains(err.Error(), string(removed)) || !strings.Contains(err.Error(), string(ModePlannerPassiveArbitrage)) {
+			t.Errorf("ApplyMode(%q) = %v, want a refusal that names the replacement", removed, err)
+		}
+		if st.Mode != ModeIdle {
+			t.Errorf("a refused mode changed the state to %q", st.Mode)
+		}
+	}
+	if _, ok := ModeInstead("turbo"); ok {
+		t.Error("a mode FTW never had has a replacement")
 	}
 }

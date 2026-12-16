@@ -23,7 +23,7 @@ func TestModeCatalogCoversAllModes(t *testing.T) {
 			t.Errorf("ModeCatalog entry %q has an empty label", info.Key)
 		}
 		switch info.Tier {
-		case TierPrimary, TierAdvanced, TierHidden:
+		case TierPrimary, TierAdvanced:
 		default:
 			t.Errorf("ModeCatalog entry %q has unknown tier %q", info.Key, info.Tier)
 		}

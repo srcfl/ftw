@@ -179,7 +179,7 @@ func validatePlanningParams(p Params) error {
 		return fmt.Errorf("pv_curtailment requires identified drivers")
 	}
 	switch p.Mode {
-	case ModeSelfConsumption, ModeCheapCharge, ModePassiveArbitrage, ModeArbitrage:
+	case ModeSelfConsumption, ModePassiveArbitrage, ModeArbitrage:
 	default:
 		return fmt.Errorf("unsupported mode %q", p.Mode)
 	}

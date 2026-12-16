@@ -981,9 +981,8 @@ func TestHandleEnergyDailyDaysClamping(t *testing.T) {
 	}
 }
 
-// passive_arbitrage merges planner_self + planner_cheap into one
-// operator-facing mode. The API must accept the new value and propagate
-// the corresponding mpc.Mode to the planner service.
+// The API must accept passive_arbitrage and propagate the corresponding
+// mpc.Mode to the planner service.
 func TestHandleSetModeAcceptsPassiveArbitrage(t *testing.T) {
 	st, err := state.Open(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
@@ -1018,14 +1017,20 @@ func TestHandleSetModeAcceptsPassiveArbitrage(t *testing.T) {
 // Priority mode held every battery at its measured power, because nothing set
 // its battery order: a battery discharging when the load dropped kept
 // discharging into export. Weighted was an equal split under another name.
-// Both were removed, so the API must refuse them rather than run them.
+// Both were removed, so the API must refuse them rather than run them. The
+// removed planner modes have a replacement, and the refusal names it. The API
+// does not switch to it unasked: planner_self never charged from the grid.
 func TestHandleSetModeRefusesRemovedModes(t *testing.T) {
 	st, err := state.Open(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatalf("state.Open: %v", err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	for _, mode := range []string{"priority", "weighted"} {
+	for mode, instead := range map[string]string{
+		"priority": "", "weighted": "",
+		"planner_self":  string(control.ModePlannerPassiveArbitrage),
+		"planner_cheap": string(control.ModePlannerPassiveArbitrage),
+	} {
 		t.Run(mode, func(t *testing.T) {
 			ctrl := control.NewState(0, 50, "meter")
 			srv := New(&Deps{
@@ -1043,6 +1048,9 @@ func TestHandleSetModeRefusesRemovedModes(t *testing.T) {
 			srv.Handler().ServeHTTP(rr, req)
 			if rr.Code != http.StatusBadRequest {
 				t.Fatalf("status = %d, want 400; body: %s", rr.Code, rr.Body.String())
+			}
+			if body := rr.Body.String(); !strings.Contains(body, mode) || !strings.Contains(body, instead) {
+				t.Errorf("refusal %s does not name %q and %q", body, mode, instead)
 			}
 			if ctrl.Mode != control.ModeSelfConsumption {
 				t.Errorf("ctrl.Mode = %q after a refused mode, want self_consumption", ctrl.Mode)

@@ -26,14 +26,9 @@ const (
 	ModePeakShaving     Mode = "peak_shaving"
 	ModeCharge          Mode = "charge"
 
-	// Planner modes read the current plan slot. A stale planner_self plan
-	// holds the batteries at 0 W, so a missing plan cannot absorb PV in a
-	// high-price export window. The other planner modes fall back to
-	// self_consumption. planner_self and planner_cheap do not export.
-	// planner_cheap and planner_passive_arbitrage may charge from the grid.
-	// planner_arbitrage may also export, within SoC and power limits.
-	ModePlannerSelf             Mode = "planner_self"
-	ModePlannerCheap            Mode = "planner_cheap"
+	// Planner modes read the current plan slot, and fall back to
+	// self_consumption without one. Both may charge from the grid. Only
+	// planner_arbitrage sells from the battery, within SoC and power limits.
 	ModePlannerPassiveArbitrage Mode = "planner_passive_arbitrage"
 	ModePlannerArbitrage        Mode = "planner_arbitrage"
 )
@@ -43,7 +38,6 @@ func AllModes() []Mode {
 	return []Mode{
 		ModeIdle, ModeSelfConsumption, ModePeakShaving,
 		ModeCharge,
-		ModePlannerSelf, ModePlannerCheap,
 		ModePlannerPassiveArbitrage, ModePlannerArbitrage,
 	}
 }
@@ -62,10 +56,6 @@ func IsValidMode(m Mode) bool {
 // for every other mode, so a caller cannot push an empty mpc.Mode.
 func PlannerMPCMode(m Mode) (mpc.Mode, bool) {
 	switch m {
-	case ModePlannerSelf:
-		return mpc.ModeSelfConsumption, true
-	case ModePlannerCheap:
-		return mpc.ModeCheapCharge, true
 	case ModePlannerPassiveArbitrage:
 		return mpc.ModePassiveArbitrage, true
 	case ModePlannerArbitrage:
@@ -76,18 +66,13 @@ func PlannerMPCMode(m Mode) (mpc.Mode, bool) {
 
 // IsPlannerMode reports whether the mode is one of the planner modes.
 func (m Mode) IsPlannerMode() bool {
-	return m == ModePlannerSelf ||
-		m == ModePlannerCheap ||
-		m == ModePlannerPassiveArbitrage ||
-		m == ModePlannerArbitrage
+	return m == ModePlannerPassiveArbitrage || m == ModePlannerArbitrage
 }
 
-// batteryMayNotExport reports the planner modes whose battery never sells to
-// the grid. Only planner_arbitrage may.
+// batteryMayNotExport reports the planner mode whose battery never sells to
+// the grid.
 func (m Mode) batteryMayNotExport() bool {
-	return m == ModePlannerSelf ||
-		m == ModePlannerCheap ||
-		m == ModePlannerPassiveArbitrage
+	return m == ModePlannerPassiveArbitrage
 }
 
 // noExportGridAimW lifts a grid aim to the top of the dead band when the
@@ -989,7 +974,7 @@ func updateSlotDeliveryMetrics(state *State, currentTotalW float64, now time.Tim
 	if state == nil || state.SlotDirective == nil {
 		return
 	}
-	dir, ok := plannerSelfDirectiveAt(state, now)
+	dir, ok := slotDirectiveAt(state, now)
 	if !ok {
 		state.slotActualLastTs = now
 		state.slotActualDirective = SlotDirective{}
@@ -1093,52 +1078,7 @@ func scoreSlotDeliveryMetrics(state *State) {
 	}
 }
 
-type plannerSelfDecision struct {
-	idleGate          bool
-	exportSurplusGate bool
-	// noChargeOnStalePlan: planner_self is price-aware, so a stale plan
-	// has no opinion on whether right-now is an export slot or a charge
-	// slot. The old "fall back to plain self_consumption" path could
-	// silently absorb PV that the planner would have exported; the
-	// briefly-tried "hold at 0 W" was the opposite mistake and left the
-	// house importing through every restart. The middle path: run the
-	// reactive grid-zero regulator (cover load with discharge as usual)
-	// but block self-charge until a fresh plan exists, so unexpected
-	// PV surplus exports instead of charging blind.
-	noChargeOnStalePlan bool
-}
-
-func preparePlannerSelf(state *State, now time.Time) plannerSelfDecision {
-	state.SetGridTarget(0)
-	// Reset the energy-allocation bookkeeping so a future switch to
-	// planner_cheap / planner_arbitrage within the same 15-minute slot
-	// can't read stale `slotDelivered` accumulated before the operator
-	// hopped through planner_self. Without this reset, the SlotStart
-	// comparison in the energy path would match and skip its own rollover
-	// reset. Codex P2 on PR #131.
-	resetEnergyDispatchBookkeeping(state)
-
-	dir, planFresh := plannerSelfDirectiveAt(state, now)
-	planFresh = planFresh && !dir.EVOnly
-	if !planFresh {
-		if !state.PlanStale {
-			slog.Warn("planner_self: plan stale — discharge-only self_consumption (no self-charge until fresh plan)")
-		}
-		state.PlanStale = true
-		return plannerSelfDecision{noChargeOnStalePlan: true}
-	}
-	state.controlSlotDecisionID = dir.DecisionID
-	state.controlPlanSnapshot.source = controlPlanDirective
-
-	state.PlanStale = false
-	return plannerSelfDecision{
-		idleGate:            plannerSelfDirectiveIsIdle(dir),
-		exportSurplusGate:   plannerSelfDirectiveExportsSurplus(dir),
-		noChargeOnStalePlan: false,
-	}
-}
-
-func plannerSelfDirectiveAt(state *State, now time.Time) (SlotDirective, bool) {
+func slotDirectiveAt(state *State, now time.Time) (SlotDirective, bool) {
 	if state.controlPlanSnapshot.active {
 		if !state.controlPlanSnapshot.directiveCaptured {
 			state.controlPlanSnapshot.directiveCaptured = true
@@ -1193,7 +1133,7 @@ func planDirectiveForIntent(state *State) (SlotDirective, bool) {
 		}
 		return SlotDirective{}, false
 	}
-	return plannerSelfDirectiveAt(state, state.now())
+	return slotDirectiveAt(state, state.now())
 }
 
 func planTargetForIntent(state *State) (string, float64, bool) {
@@ -1207,37 +1147,6 @@ func planTargetForIntent(state *State) (string, float64, bool) {
 	}
 	mode, gridW, _, ok := planTargetAt(state, state.now())
 	return mode, gridW, ok
-}
-
-func plannerSelfDirectiveIsIdle(dir SlotDirective) bool {
-	slotH := dir.SlotEnd.Sub(dir.SlotStart).Hours()
-	if slotH <= 0 {
-		return false
-	}
-	// Idle decision is derived from the plan's forecast baseline grid
-	// (what the grid would be with the battery doing nothing: house load,
-	// PV, and any planned EV draw), not only from the DP's quantized
-	// battery action. Small forecast surplus/deficit can quantize to
-	// BatteryEnergyWh=0; treating that as deliberate idle would hold the
-	// battery at 0 while the same surplus exports or deficit imports.
-	if dir.HasPlannedGridW {
-		baselineW := dir.PlannedGridW - dir.BatteryEnergyWh/slotH
-		return math.Abs(baselineW) < mpc.IdleGateThresholdW
-	}
-	return math.Abs(dir.BatteryEnergyWh)/slotH < mpc.IdleGateThresholdW
-}
-
-func plannerSelfDirectiveExportsSurplus(dir SlotDirective) bool {
-	slotH := dir.SlotEnd.Sub(dir.SlotStart).Hours()
-	if slotH <= 0 || !dir.HasPlannedGridW {
-		return false
-	}
-	battW := dir.BatteryEnergyWh / slotH
-	if battW > mpc.IdleGateThresholdW {
-		return false
-	}
-	baselineW := dir.PlannedGridW - battW
-	return baselineW < -mpc.IdleGateThresholdW
 }
 
 // NewState creates default control state (port of Rust ControlState::new).
@@ -1468,24 +1377,16 @@ func ComputeDispatch(
 	}
 
 	// The plan picks the slot. This loop picks the watts from the meter.
-	// planner_self stays reactive. The other planner modes follow the
-	// energy budget unless UseEnergyDispatch is off, in which case the PI
-	// chases the plan's grid target.
+	// Planner modes follow the energy budget unless UseEnergyDispatch is
+	// off, in which case the PI chases the plan's grid target.
 	effectiveMode := state.Mode
 	useEnergyPath := false
-	// planner_self gates charge only. Discharge to cover load stays on.
-	// An idle slot absorbs surplus above the gate. An export slot, and a
-	// missing plan, block charge.
-	plannerSelfIdleGate := false
-	plannerSelfExportSurplusGate := false
-	plannerSelfNoChargeStalePlan := false
-	// arbitrageFamilyIdleSlot tracks "we're in planner_passive_arbitrage on an
-	// idle plan-slot (BatteryEnergyWh ≈ 0)". For these slots the DP picked
+	// arbitrageFamilyIdleSlot tracks "we're in a planner mode on an idle
+	// plan-slot (BatteryEnergyWh ≈ 0)". For these slots the DP picked
 	// idle deliberately; the live-export gate below uses this to suppress
 	// reactive absorption when actual conditions show PV surplus the
-	// forecast missed (mirror of plannerSelfExportSurplusGate, but
-	// triggered by LIVE grid sign rather than planned grid — since
-	// passive_arbitrage idle slots can be set with planned grid near zero).
+	// forecast missed. It reads the LIVE grid sign, not the planned one:
+	// an idle slot can have a planned grid near zero.
 	arbitrageFamilyIdleSlot := false
 	// coverLoadDischargeSlot: planner_arbitrage discharge slot the DP
 	// picked for covering load rather than peak export (PlannedGridW ≈ 0).
@@ -1517,8 +1418,7 @@ func ComputeDispatch(
 	if manualHoldActive {
 		state.holdLeftover = true
 		// Reset PI + slot accumulators so reverting to a planner mode
-		// after the hold expires doesn't read stale state — same reset
-		// that the ModePlannerSelf branch performs below.
+		// after the hold expires doesn't read stale state.
 		state.PI.Reset()
 		resetEnergyDispatchBookkeeping(state)
 		state.PlanStale = false
@@ -1532,16 +1432,9 @@ func ComputeDispatch(
 	switch {
 	case manualHoldActive:
 		// Already handled — leave effectiveMode at ModeSelfConsumption.
-	case state.Mode == ModePlannerSelf:
-		effectiveMode = ModeSelfConsumption
-		decision := preparePlannerSelf(state, state.now())
-		plannerSelfIdleGate = decision.idleGate
-		plannerSelfExportSurplusGate = decision.exportSurplusGate
-		plannerSelfNoChargeStalePlan = decision.noChargeOnStalePlan
 	case state.Mode.IsPlannerMode():
-		// planner_cheap / planner_arbitrage.
 		if state.UseEnergyDispatch && state.SlotDirective != nil {
-			if dir, ok := plannerSelfDirectiveAt(state, state.now()); ok && !dir.EVOnly {
+			if dir, ok := slotDirectiveAt(state, state.now()); ok && !dir.EVOnly {
 				state.controlSlotDecisionID = dir.DecisionID
 				state.controlPlanSnapshot.source = controlPlanDirective
 				currentDirective = dir
@@ -1557,9 +1450,7 @@ func ComputeDispatch(
 				// decision. arbitrage-family discharge slots are
 				// caught by coverLoadDischargeSlot below. Codex P2 / #375
 				// follow-up.
-				arbitrageFamilyIdleSlot = (state.Mode == ModePlannerPassiveArbitrage ||
-					state.Mode == ModePlannerArbitrage) &&
-					math.Abs(dir.intentEnergyWh()) <= idleWhGate
+				arbitrageFamilyIdleSlot = math.Abs(dir.intentEnergyWh()) <= idleWhGate
 				// planner_arbitrage cover-load discharge slots: same fallthrough.
 				// The energy path's "extra export is bonus revenue" carve-out
 				// (see SlotDirective.PlannedGridW doc) is correct for peak-export
@@ -1574,19 +1465,10 @@ func ComputeDispatch(
 				// passive cover-load discharge (BatteryEnergyWh <= idleWh
 				// captures non-charge slots). Operator-report 2026-05-28.
 				const coverLoadExportToleranceW = 100.0
-				// Same cover-load reasoning applies in both planner_arbitrage
-				// and planner_passive_arbitrage. Both modes can plan a
-				// discharge slot whose purpose is to *cover load* (not to
-				// export at peak price); both need reactive PI on grid=0
-				// when the forecast load is wrong. The earlier (#378)
-				// implementation only listed planner_arbitrage and relied
-				// on the passive_arbitrage flag's loose predicate to fold
-				// in the passive variant — Codex P2 / #375 follow-up
-				// tightened that flag to true-idle only, so include the
-				// passive mode explicitly here.
-				coverLoadDischargeSlot = (state.Mode == ModePlannerArbitrage ||
-					state.Mode == ModePlannerPassiveArbitrage) &&
-					dir.HasPlannedGridW &&
+				// Both planner modes can plan a discharge slot whose purpose
+				// is to *cover load* (not to export at peak price); both need
+				// reactive PI on grid=0 when the forecast load is wrong.
+				coverLoadDischargeSlot = dir.HasPlannedGridW &&
 					dir.intentEnergyWh() < -idleWhGate &&
 					dir.PlannedGridW > -coverLoadExportToleranceW
 				if !arbitrageFamilyIdleSlot && !coverLoadDischargeSlot {
@@ -1601,8 +1483,7 @@ func ComputeDispatch(
 				// Carve-out slots chase grid=0, not the plan's grid.
 				if arbitrageFamilyIdleSlot || coverLoadDischargeSlot {
 					state.SetGridTarget(0)
-					// Mirror preparePlannerSelf (dispatch.go:797-804):
-					// if the slot was previously on the energy path —
+					// If the slot was previously on the energy path —
 					// directly or via an operator mode-hop earlier in
 					// the same 15-min window — slotDelivered /
 					// lastTickTs / currentDirective hold stale values.
@@ -1802,14 +1683,7 @@ func ComputeDispatch(
 			}
 		}
 	}
-	planNonDischargeIntent := !manualHoldActive && !boostCover && planHasNonDischargeIntent(state)
-	// planner_self gates intentionally NOT in noSelfDischarge — the
-	// operator's "never import" floor takes precedence over the
-	// planner's slot preference, so discharge to cover load is always
-	// allowed when planner_self is the active mode. The other planner
-	// modes' non-discharge intent (planner_cheap / planner_arbitrage
-	// during charging slots) remains in scope.
-	noSelfDischarge := planNonDischargeIntent
+	noSelfDischarge := !manualHoldActive && !boostCover && planHasNonDischargeIntent(state)
 
 	// ---- Sum of battery current power (site-signed) ----
 	// Used by both paths: legacy distributors take (currentTotal + correction);
@@ -1835,8 +1709,7 @@ func ComputeDispatch(
 	// baseline-grid-with-battery-at-zero shows export, sustain the DP's
 	// "don't charge" choice rather than letting reactive PI swallow it.
 	// baselineGridW removes the batteries' current contribution from the
-	// live meter — same shape as planner_self's planned-baseline gate, but
-	// computed from telemetry instead of the (possibly-stale) plan.
+	// live meter, from telemetry instead of the (possibly-stale) plan.
 	// Extended to cover-load discharge slots too (#379 follow-up): a
 	// planned-discharge slot whose forecast load doesn't materialise must
 	// not turn into "absorb the live PV surplus" via reactive PI on grid=0.
@@ -1853,12 +1726,7 @@ func ComputeDispatch(
 			arbitrageFamilyIdleLiveExportGate = true
 		}
 	}
-	// CHARGE-direction safeties for planner_self. exportSurplusGate +
-	// stale-plan block charge fully; idleGate applies a soft ceiling
-	// computed from live PV surplus (handled below, not via this flag).
-	// arbitrageFamilyIdleLiveExportGate is the live-grid mirror that
-	// extends the same charge-block to planner_passive_arbitrage idle slots.
-	noSelfCharge := !manualHoldActive && (plannerSelfExportSurplusGate || plannerSelfNoChargeStalePlan || arbitrageFamilyIdleLiveExportGate)
+	noSelfCharge := !manualHoldActive && arbitrageFamilyIdleLiveExportGate
 
 	// ---- Compute totalCorrection — paths diverge here ----
 	var totalCorrection float64
@@ -2070,9 +1938,8 @@ func ComputeDispatch(
 	default:
 		// Legacy PI-on-grid-target path. Used by:
 		//   - manual modes (self_consumption, peak_shaving)
-		//   - planner_self (the "participate reactively" branch — idle-gate
-		//     already handled above)
-		//   - planner_cheap / planner_arbitrage when UseEnergyDispatch=false
+		//   - planner modes in an idle or cover-load slot, without a fresh
+		//     plan, or when UseEnergyDispatch=false
 
 		// A battery doing what a limit forbids. The deadband exit below
 		// and the held-meter exit both fall through to cut it.
@@ -2383,19 +2250,6 @@ func ComputeDispatch(
 				totalCorrection = -currentTotal
 			}
 		}
-		// planner_self idle slot: cap charge to the threshold-filtered
-		// PV surplus. Reactive PI may have commanded any positive
-		// number from live near-balanced grid noise — only allow
-		// absorption when there's genuine surplus that the planner
-		// would also have chosen to capture. Discharge stays unconstrained
-		// so live import is still covered.
-		if plannerSelfIdleGate {
-			chargeCeiling := plannerSelfIdleDesiredTotal(surplus, state)
-			targetTotal2 := currentTotal + totalCorrection
-			if targetTotal2 > chargeCeiling {
-				totalCorrection = chargeCeiling - currentTotal
-			}
-		}
 		// Economically replaceable arbitrage idle slot: unlike the default
 		// idle gate, allow reactive PI to absorb a genuine live PV surplus,
 		// but never beyond the energy-derived SoC cap the plan supplied. The
@@ -2563,15 +2417,12 @@ func ComputeDispatch(
 			index: i,
 			liveW: anchor, preSlewW: preSlewTarget, ordinaryW: preSlewTarget,
 		}
-		// Planned PV-export slots are explicitly trying to stop battery
-		// motion and let the surplus cross the meter. Slew-limiting that
-		// stop keeps a charging battery absorbing PV for multiple control
-		// cycles, which visibly violates the smart self-consumption plan.
-		// A direct move to 0 W is safe here: it only removes battery load /
+		// A battery told to stop by a hold goes to 0 W at once, with no
+		// ramp. That is safe here: it only removes battery load /
 		// discharge, and the fuse overflow guard below can still force
 		// discharge if the site actually needs it.
 		scopedSiblingStanddown := manualHoldActive && manualHold.Driver != "" && raw[i].Driver != manualHold.Driver
-		if (plannerSelfExportSurplusGate || scopedSiblingStanddown ||
+		if (scopedSiblingStanddown ||
 			(manualHoldActive && math.Abs(manualHold.PowerW) < 1)) &&
 			math.Abs(raw[i].TargetW) < 1 {
 			raw[i].TargetW = 0
@@ -3857,14 +3708,6 @@ func (a surplusAccounting) trueMeterExportWithoutBatteryW() float64 {
 	return exportW
 }
 
-func (a surplusAccounting) idleChargeOnlySurplusW(thresholdW float64) float64 {
-	chargeW := a.trueMeterExportWithoutBatteryW() - a.evReserveRemainingW
-	if chargeW <= thresholdW {
-		return 0
-	}
-	return chargeW
-}
-
 func (a surplusAccounting) effectiveChargeSurplusW() float64 {
 	surplusW := -a.effectiveGridW + a.currentBatteryW
 	if surplusW < 0 {
@@ -3899,14 +3742,6 @@ func (a surplusAccounting) chargeCeilingAfterEVReserveW() float64 {
 		return 0
 	}
 	return ceiling
-}
-
-func plannerSelfIdleDesiredTotal(surplus surplusAccounting, state *State) float64 {
-	threshold := mpc.IdleGateThresholdW
-	if state != nil && state.PVSurplusAbsorbThresholdW > 0 {
-		threshold = state.PVSurplusAbsorbThresholdW
-	}
-	return surplus.idleChargeOnlySurplusW(threshold)
 }
 
 // unexpectedExportBeyondPlanW is the export runtime may redirect without
@@ -4148,41 +3983,17 @@ func planHasNonDischargeIntent(state *State) bool {
 	if state == nil || !state.Mode.IsPlannerMode() {
 		return false
 	}
-	// planner_self is pure reactive PI on grid=0 in non-idle slots —
-	// the plannerSelfIdleGate ALONE decides whether to discharge. The
-	// plan's per-slot charge intent (BatteryEnergyWh > 0) must NOT
-	// gate discharge here: SC mode's contract is "always chase
-	// grid=0" so a forecast miss that leaves the meter importing has
-	// to be covered by the battery. Without this exemption, a slot
-	// the planner forecast as +675 W of PV absorption would refuse to
-	// discharge even when the cloud rolled in and the live meter is
-	// importing 500 W — the symptom the operator hit on v0.79.5
-	// before this carve-out.
-	//
-	// planner_passive_arbitrage was previously NOT in the carve-out to
-	// protect deliberate grid-charge decisions: when the DP picks cheap
-	// hours for refilling, a plan slot of "charge X Wh" is realisable
-	// intent (not just a forecast that happened to land positive), and
-	// overriding it with reactive discharge would undo that decision.
-	// Operators who want strict "never grid-charge regardless of price"
-	// should keep planner_self.
-	// Idle in an arbitrage plan preserves energy for later. A forecast miss
-	// requests a new plan; it must not silently spend that stored energy.
-	if state.Mode == ModePlannerSelf {
-		return false
-	}
+	// A planned charge is a choice, such as a refill in cheap hours, and a
+	// reactive discharge would undo it. Idle in an arbitrage plan keeps the
+	// energy for later. A forecast miss asks for a new plan; it must not
+	// spend that stored energy unasked.
 	const idleWh = 50.0
 	const idleGridW = 100.0
 	if state.SlotDirective != nil {
 		if dir, ok := planDirectiveForIntent(state); ok {
-			if state.Mode == ModePlannerPassiveArbitrage || state.Mode == ModePlannerArbitrage {
-				if coverLoadChargeSlot(state, dir) {
-					return false
-				}
-				return dir.intentEnergyWh() >= -idleWh
+			if coverLoadChargeSlot(state, dir) {
+				return false
 			}
-			// planner_cheap (and any other planner mode): idle slots keep the
-			// non-discharge block; only deliberate discharge slots are exempt.
 			return dir.intentEnergyWh() >= -idleWh
 		}
 	}
@@ -4966,12 +4777,9 @@ func phaseFuseReliefW(p phaseSample, state *State, moveW float64) (importW, expo
 
 // applyPlanSignFloor enforces "executed battery total must agree in sign
 // with the plan's intent for this slot" — the safety rail described at
-// the call-site comment. Only active in planner_cheap / planner_arbitrage.
-// planner_self is excluded because its non-idle slots are live-reactive
-// self-consumption: plan sign must not prevent covering live import or
-// absorbing live export. When the sum of post-distribute, post-clamp
-// targets has the opposite sign to the active slot's plan intent, every
-// target is forced to zero (idle).
+// the call-site comment. Only active in the planner modes. When the sum
+// of post-distribute, post-clamp targets has the opposite sign to the
+// active slot's plan intent, every target is forced to zero (idle).
 //
 // Sources of plan intent (first-non-empty wins):
 //   - state.SlotDirective(now).BatteryEnergyWh — energy-allocation path
@@ -4984,8 +4792,7 @@ func phaseFuseReliefW(p phaseSample, state *State, moveW float64) (importW, expo
 // against. Threshold of 100 W matches mpc.IdleGateThresholdW so a
 // near-zero plan target counts as "idle, no opinion on sign".
 func applyPlanSignFloor(targets []DispatchTarget, state *State) []DispatchTarget {
-	if len(targets) == 0 || state == nil || !state.Mode.IsPlannerMode() ||
-		state.Mode == ModePlannerSelf {
+	if len(targets) == 0 || state == nil || !state.Mode.IsPlannerMode() {
 		return targets
 	}
 	intent := planSignIntent(state)

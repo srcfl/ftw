@@ -154,7 +154,7 @@ func TestScheduledEVFallsBackToMeanWithoutOnPower(t *testing.T) {
 }
 
 func TestChargerOfferReservesFuseBeforeOptionalBatteryCharge(t *testing.T) {
-	for _, mode := range []Mode{ModeSelfConsumption, ModePlannerSelf, ModePlannerArbitrage} {
+	for _, mode := range []Mode{ModeSelfConsumption, ModePlannerPassiveArbitrage, ModePlannerArbitrage} {
 		t.Run(string(mode), func(t *testing.T) {
 			now := time.Now()
 			dir := SlotDirective{SlotStart: now, SlotEnd: now.Add(time.Minute), EVOnly: true,

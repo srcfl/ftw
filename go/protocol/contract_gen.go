@@ -663,8 +663,6 @@ var RegistryModeTiers = map[string]string{
 	"self_consumption":          "advanced",
 	"peak_shaving":              "advanced",
 	"charge":                    "advanced",
-	"planner_self":              "hidden",
-	"planner_cheap":             "hidden",
 }
 
 // Where a car's level comes from: the registry's car_soc_sources.

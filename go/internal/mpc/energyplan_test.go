@@ -176,7 +176,7 @@ func TestNativeEnergyplanRejectsUnsafeFallback(t *testing.T) {
 func TestNativeEnergyplanRecoveryWithEV(t *testing.T) {
 	o := nativeWorker(t, 500*time.Millisecond)
 	t.Cleanup(func() { o.Close() })
-	for _, mode := range []Mode{ModeArbitrage, ModeSelfConsumption, ModePassiveArbitrage, ModeCheapCharge} {
+	for _, mode := range []Mode{ModeArbitrage, ModeSelfConsumption, ModePassiveArbitrage} {
 		for _, initial := range []float64{.025, .975} {
 			slots, p := nativeFixture()
 			p.Mode, p.InitialSoC = mode, initial

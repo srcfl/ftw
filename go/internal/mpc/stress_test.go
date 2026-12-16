@@ -245,10 +245,10 @@ func TestAnnualSavingsProjection(t *testing.T) {
 		maxChg = 5000.0
 		maxDis = 5000.0
 	)
-	modes := []Mode{ModeSelfConsumption, ModeCheapCharge, ModeArbitrage}
+	modes := []Mode{ModeSelfConsumption, ModePassiveArbitrage, ModeArbitrage}
 	fmt.Printf("\n=== ANNUAL SAVINGS PROJECTION (SEK / year) ===\n")
 	fmt.Printf("%-18s  %-8s  %10s  %10s  %10s\n",
-		"SCENARIO", "WEIGHT", "SELF", "CHEAP", "ARB")
+		"SCENARIO", "WEIGHT", "SELF", "PASSIVE", "ARB")
 	fmt.Println("-----------------------------------------------------------------")
 	totals := map[Mode]float64{}
 	for _, sc := range scenarios {
@@ -278,10 +278,10 @@ func TestAnnualSavingsProjection(t *testing.T) {
 	}
 	fmt.Println("-----------------------------------------------------------------")
 	fmt.Printf("%-18s  %-9s%10.0f  %10.0f  %10.0f\n", "TOTAL SEK/yr", "",
-		totals[ModeSelfConsumption], totals[ModeCheapCharge], totals[ModeArbitrage])
+		totals[ModeSelfConsumption], totals[ModePassiveArbitrage], totals[ModeArbitrage])
 	fmt.Println()
 	// Sanity: at least one mode should save something per year.
-	best := math.Max(totals[ModeCheapCharge], totals[ModeArbitrage])
+	best := math.Max(totals[ModePassiveArbitrage], totals[ModeArbitrage])
 	if best <= 0 {
 		t.Errorf("no positive savings projected — something is off: %+v", totals)
 	}
@@ -300,7 +300,7 @@ func TestStrategyComparison(t *testing.T) {
 		maxDis = 5000.0
 	)
 
-	modes := []Mode{ModeSelfConsumption, ModeCheapCharge, ModeArbitrage}
+	modes := []Mode{ModeSelfConsumption, ModePassiveArbitrage, ModeArbitrage}
 	// COST_SEK is energy cost over the horizon alone.
 	// NET_SEK subtracts the value of the kWh still in the battery at horizon end,
 	// valued at the mean spot price — a fairer apples-to-apples across modes.
@@ -334,7 +334,7 @@ func TestStrategyComparison(t *testing.T) {
 			// SoC, so raw spent-energy cost doesn't capture the
 			// terminal value of stored kWh. The DP *does* account for
 			// it internally via TerminalSoCPrice — that's why
-			// cheap_charge/arbitrage "spend more today" to end at 95%.
+			// passive/active arbitrage "spend more today" to end at 95%.
 		}
 		fmt.Println()
 	}

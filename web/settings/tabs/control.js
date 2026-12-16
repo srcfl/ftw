@@ -63,7 +63,7 @@
         '</fieldset>' +
         '<fieldset><legend>PV surplus absorber</legend>' +
         '<p style="color:var(--fg-dim);font-size:0.85rem;margin:0 0 8px">' +
-        'Live underlay for planner_cheap / planner_arbitrage. The planner enables it automatically ' +
+        'Live underlay for passive and active arbitrage. The planner enables it automatically ' +
         'when surplus now can replace a more expensive future grid charge. ' +
         'When the plan would still leave the grid exporting beyond the threshold AND ' +
         'average battery SoC is below the cap, the leftover export is redirected into the battery ' +

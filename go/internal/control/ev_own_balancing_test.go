@@ -226,7 +226,7 @@ func TestBatteryHoldsUntilABalancingChargerReports(t *testing.T) {
 		}
 		return 11040
 	}
-	for _, mode := range []Mode{ModePlannerSelf, ModePeakShaving} {
+	for _, mode := range []Mode{ModePlannerPassiveArbitrage, ModePeakShaving} {
 		for _, lag := range []int{0, 4, 12} {
 			s := newLateChargerSite(mode)
 			s.car, s.lag = ramp, lag
@@ -235,7 +235,7 @@ func TestBatteryHoldsUntilABalancingChargerReports(t *testing.T) {
 			if s.lowest < -900 {
 				t.Errorf("%s, reading %d s late: the battery discharged %.0f W with a 500 W house", mode, lag*5, -s.lowest)
 			}
-			if mode == ModePlannerSelf && s.bat > -300 {
+			if mode == ModePlannerPassiveArbitrage && s.bat > -300 {
 				t.Errorf("%s, reading %d s late: the battery gives %.0f W, want the house's 500 W", mode, lag*5, -s.bat)
 			}
 		}
@@ -261,7 +261,7 @@ func TestBatteryHoldsUntilABalancingChargerReports(t *testing.T) {
 		}
 	}
 	// The same late reading from an ordinary charger, for comparison.
-	s := newLateChargerSite(ModePlannerSelf)
+	s := newLateChargerSite(ModePlannerPassiveArbitrage)
 	s.car, s.lag, s.balancing = ramp, 12, false
 	s.run(90)
 	if s.lowest > -2000 {
@@ -278,7 +278,7 @@ func TestBatteryCoversTheHouseAfterTheNextReading(t *testing.T) {
 		ticks int
 	}{{"car below its full current", 8000, 16}, {"car at its full current", 11040, 8}, {"car that does not charge", 0, 16}} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := newLateChargerSite(ModePlannerSelf)
+			s := newLateChargerSite(ModePlannerPassiveArbitrage)
 			s.car = func(int) float64 { return tc.carW }
 			s.run(40)
 			s.house = func(int) float64 { return 2500 }
@@ -292,7 +292,7 @@ func TestBatteryCoversTheHouseAfterTheNextReading(t *testing.T) {
 
 // A boost and the site-wide setting let the battery cover the car.
 func TestUnreportedDrawStaysOutOfACoveredCar(t *testing.T) {
-	s := newLateChargerSite(ModePlannerSelf)
+	s := newLateChargerSite(ModePlannerPassiveArbitrage)
 	s.car = func(i int) float64 {
 		if i < 12 {
 			return 4140
@@ -321,7 +321,7 @@ func stepAt(at int, w float64) func(int) float64 {
 func TestBatteryHoldsThroughRepeatedReports(t *testing.T) {
 	for _, undated := range []bool{false, true} {
 		for _, ticks := range []int{3, 6, 12, 24} {
-			s := newLateChargerSite(ModePlannerSelf)
+			s := newLateChargerSite(ModePlannerPassiveArbitrage)
 			s.car, s.reportTicks, s.undated = stepAt(25, 8000), ticks, undated
 			s.run(120)
 			if s.lowest < -900 || s.bat > -300 {
@@ -331,7 +331,7 @@ func TestBatteryHoldsThroughRepeatedReports(t *testing.T) {
 	}
 	// A rise waits evUseMaxAge for a value that never changes, so a house
 	// load is not held for good.
-	s := newLateChargerSite(ModePlannerSelf)
+	s := newLateChargerSite(ModePlannerPassiveArbitrage)
 	s.car, s.undated = stepAt(0, 0), true
 	s.run(10)
 	s.house = func(int) float64 { return 2500 }
@@ -343,7 +343,7 @@ func TestBatteryHoldsThroughRepeatedReports(t *testing.T) {
 
 // The car draws until Core's stop lands; the battery holds until then.
 func TestBatteryHoldsWhileAStopLands(t *testing.T) {
-	s := newLateChargerSite(ModePlannerSelf)
+	s := newLateChargerSite(ModePlannerPassiveArbitrage)
 	s.reportTicks = 12
 	s.car = func(i int) float64 {
 		switch {
@@ -370,7 +370,7 @@ func TestBatteryHoldsWhileAStopLands(t *testing.T) {
 
 // A boost lets the battery cover the boosted car, and no other.
 func TestBoostForOneCarKeepsTheHoldForAnother(t *testing.T) {
-	s := newLateChargerSite(ModePlannerSelf)
+	s := newLateChargerSite(ModePlannerPassiveArbitrage)
 	s.car, s.reportTicks = stepAt(13, 8000), 24
 	s.other = loadpoint.State{ID: "other", DriverName: "easee", PluggedIn: true, CommandedKnown: true,
 		CommandedW: 1400, CommandedPhases: 1, BatteryBoosted: true}
@@ -380,7 +380,7 @@ func TestBoostForOneCarKeepsTheHoldForAnother(t *testing.T) {
 		t.Fatalf("deepest discharge %.0f W, want the house and the boosted car, 1900 W", s.lowest)
 	}
 	// The balancing charger's own boost ends its hold.
-	s = newLateChargerSite(ModePlannerSelf)
+	s = newLateChargerSite(ModePlannerPassiveArbitrage)
 	s.car, s.boosted = stepAt(13, 8000), true
 	s.run(24)
 	if len(s.st.evOwnBalancing) != 0 || s.st.evUnreportedW != 0 {

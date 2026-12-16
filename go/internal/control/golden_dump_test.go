@@ -367,8 +367,7 @@ func runGoldenScenarioAt(sc goldenScenario, scenarioNow time.Time, slotDirective
 	projected := sc.Inputs.GridW - currentBatOfTargeted + sumTarget
 
 	mode := Mode(si.Mode)
-	planSignFloorZeroed := allZeroClamped && intent != 0 &&
-		mode.IsPlannerMode() && mode != ModePlannerSelf
+	planSignFloorZeroed := allZeroClamped && intent != 0 && mode.IsPlannerMode()
 
 	attr := goldenClampAttribution{
 		ClampedDrivers:          clampedDrivers,
@@ -484,23 +483,6 @@ func incidentScenarios() []goldenScenario {
 		State:     planner(ModePlannerArbitrage),
 		Slot:      slotFor(-2000, "arbitrage"),
 	}))
-	out = append(out, mk("A5_planner_self_idle_slot_pv_miss", goldenInputs{
-		FuseMaxW: 11040, GridW: 600,
-		PV:        []goldenPV{{Driver: "pv-0", PowerW: -140}},
-		Batteries: []goldenBattery{gb("ferroamp", 15200, 0, 0.70)},
-		State:     planner(ModePlannerSelf),
-		Slot:      slotFor(0, "self_consumption"),
-	}))
-	a6slot := slotFor(0, "self_consumption")
-	a6slot.PlannedGridW = -2000
-	a6slot.HasPlannedGridW = true
-	out = append(out, mk("A6_planner_self_planned_export_no_self_charge", goldenInputs{
-		FuseMaxW: 11040, GridW: 100,
-		PV:        []goldenPV{{Driver: "pv-0", PowerW: -2500}},
-		Batteries: []goldenBattery{gb("ferroamp", 15200, 0, 0.75)},
-		State:     planner(ModePlannerSelf),
-		Slot:      a6slot,
-	}))
 
 	out = append(out, mk("B7_self_consumption_import_discharges", goldenInputs{
 		FuseMaxW: 11040, GridW: 800,
@@ -522,12 +504,6 @@ func incidentScenarios() []goldenScenario {
 		FuseMaxW: 11040, GridW: 0,
 		Batteries: []goldenBattery{gb("ferroamp", 15200, 0, 0.96)},
 		State:     defaultGoldenState(ModeCharge),
-	}))
-	out = append(out, mk("B11_planner_self_empty_battery_no_discharge", goldenInputs{
-		FuseMaxW: 11040, GridW: 500,
-		Batteries: []goldenBattery{gb("ferroamp", 15200, 0, 0.04)},
-		State:     planner(ModePlannerSelf),
-		Slot:      slotFor(0, "self_consumption"),
 	}))
 	out = append(out, mk("B12_stale_plan_falls_back_to_self_consumption", goldenInputs{
 		FuseMaxW: 11040, GridW: 700,
@@ -593,7 +569,7 @@ func incidentScenarios() []goldenScenario {
 		Batteries: f27b,
 		State:     defaultGoldenState(ModeSelfConsumption),
 	}))
-	for _, mode := range []Mode{ModePlannerArbitrage, ModePlannerCheap, ModePlannerPassiveArbitrage} {
+	for _, mode := range []Mode{ModePlannerArbitrage, ModePlannerPassiveArbitrage} {
 		out = append(out, mk("F28_stale_plan_fallback_"+string(mode), goldenInputs{
 			FuseMaxW: 11040, GridW: 700,
 			Batteries: []goldenBattery{gb("ferroamp", 15200, 0, 0.60)},
@@ -778,14 +754,14 @@ func targetedScenarios() []goldenScenario {
 	}))
 
 	// Joint fuse allocator: EV + battery charge share the import budget.
-	jf := defaultGoldenState(ModePlannerCheap)
+	jf := defaultGoldenState(ModePlannerPassiveArbitrage)
 	jf.UseEnergyDispatch = true
 	jf.EVChargingW = 6000
 	out = append(out, mk("fuse_joint_ev_allocator_saturates", goldenInputs{
 		FuseMaxW: 11040, GridW: 7000,
 		Batteries: []goldenBattery{gb("ferroamp", 15200, 0, 0.40), gb("sungrow", 9600, 0, 0.35)},
 		State:     jf,
-		Slot:      slotFor(1500, "cheap"),
+		Slot:      slotFor(1500, "passive_arbitrage"),
 	}))
 
 	// MaxExportW ceiling tighter than the fuse on a discharge slot.
@@ -807,16 +783,6 @@ func targetedScenarios() []goldenScenario {
 		FuseMaxW: 11040, GridW: 4000,
 		Batteries: []goldenBattery{gb("ferroamp", 15200, 0, 0.30)},
 		State:     pi,
-	}))
-
-	// Stale plan on planner_cheap: fallback grid target 0, PlanStale latched.
-	sp := defaultGoldenState(ModePlannerCheap)
-	sp.UseEnergyDispatch = true
-	out = append(out, mk("stale_plan_fallback_planner_cheap", goldenInputs{
-		FuseMaxW: 11040, GridW: 900,
-		Batteries: []goldenBattery{gb("ferroamp", 15200, 0, 0.55)},
-		State:     sp,
-		Slot:      staleSlot(),
 	}))
 
 	return out
@@ -1154,9 +1120,9 @@ func earlyExitScenarios() []goldenScenario {
 //	SlewRateW 500 -> noSelfCharge pins the fleet total to 0 W, the slew
 //	limiter re-anchors on +2000 W and commands +1500 W of charging.
 //
-// The snap-to-zero carve-out in the slew loop covers plannerSelfExportSurplus
-// and the zero-power manual hold; it does not cover the stale-plan block or
-// the arbitrage-family live-export gate, so those two leak. The corpus records
+// The snap-to-zero carve-out in the slew loop covers the zero-power manual
+// hold; it does not cover the arbitrage-family live-export gate, so that one
+// leaks. The corpus records
 // behaviour as of this commit, not desired behaviour: when the fix lands,
 // these records move, and the diff is the fix stated in watts. That is the
 // point of recording them.
@@ -1180,14 +1146,6 @@ func slewScenarios() []goldenScenario {
 	// idleSlot is the arbitrage-family idle slot: the DP deliberately chose
 	// to move no energy, which is what arms the live-export charge gate.
 	idleSlot := func(strategy string) *goldenSlot { return slotFor(0, strategy) }
-	// exportSurplusSlot arms plannerSelfExportSurplusGate: no battery energy
-	// planned and a planned export baseline.
-	exportSurplusSlot := func() *goldenSlot {
-		s := slotFor(0, "self_consumption")
-		s.PlannedGridW = -2000
-		s.HasPlannedGridW = true
-		return s
-	}
 	var out []goldenScenario
 
 	// ---- anchoring: measured output far from the commanded target --------
@@ -1251,12 +1209,6 @@ func slewScenarios() []goldenScenario {
 		State:     plan(ModePlannerArbitrage, 500),
 		Slot:      slotFor(-2000, "arbitrage"),
 	}))
-	out = append(out, mk("reversal_planner_charge_slot_from_discharging", goldenInputs{
-		FuseMaxW: 11040, GridW: 500,
-		Batteries: []goldenBattery{gb("ferroamp", 15200, -2500, 0.40)},
-		State:     plan(ModePlannerCheap, 500),
-		Slot:      slotFor(2000, "cheap"),
-	}))
 
 	// ---- the bug: a closed charge block re-opened by slew ----------------
 	//
@@ -1308,15 +1260,6 @@ func slewScenarios() []goldenScenario {
 		State: plan(ModePlannerPassiveArbitrage, 500),
 		Slot:  idleSlot("passive_arbitrage"),
 	}))
-	// planner_self with no fresh plan: the stale-plan charge block, which
-	// the snap-to-zero carve-out does not cover either.
-	out = append(out, mk("bug_no_self_charge_stale_plan_leak", goldenInputs{
-		FuseMaxW: 11040, GridW: -1500,
-		PV:        []goldenPV{{Driver: "pv-0", PowerW: -4000}},
-		Batteries: []goldenBattery{gb("ferroamp", 15200, 2500, 0.60)},
-		State:     plan(ModePlannerSelf, 500),
-		Slot:      staleSlot(),
-	}))
 	// A discharge-blocked battery is parked at 0 W by the distributor. Slew
 	// used to walk it back toward its live discharge; floorBlockedDischarge
 	// now holds it at 0 W while the fuse does not need the ramp.
@@ -1336,48 +1279,11 @@ func slewScenarios() []goldenScenario {
 		State:     react(ModeSelfConsumption, 500),
 	}))
 
-	// ---- snap-to-zero carve-out: where it applies ------------------------
-	//
-	// plannerSelfExportSurplusGate is one of the two gates the carve-out
-	// covers. Same battery, same rate, same pinned total as the bug records
-	// above — and the target lands on 0 W instead of leaking.
-	out = append(out, mk("carveout_export_surplus_gate_snaps_to_zero", goldenInputs{
-		FuseMaxW: 11040, GridW: -1500,
-		PV:        []goldenPV{{Driver: "pv-0", PowerW: -4000}},
-		Batteries: []goldenBattery{gb("ferroamp", 15200, 2500, 0.60)},
-		State:     plan(ModePlannerSelf, 500),
-		Slot:      exportSurplusSlot(),
-	}))
-	// The carve-out is direction-blind: a live discharge is snapped too.
-	out = append(out, mk("carveout_export_surplus_gate_snaps_discharge", goldenInputs{
-		FuseMaxW: 11040, GridW: -4000,
-		PV:        []goldenPV{{Driver: "pv-0", PowerW: -6000}},
-		Batteries: []goldenBattery{gb("ferroamp", 15200, -800, 0.70)},
-		State:     plan(ModePlannerSelf, 500),
-		Slot:      exportSurplusSlot(),
-	}))
-	// ...and where it does not: identical tick, stale plan instead of a
-	// planned export, so the carve-out predicate misses the gate and the
-	// limiter walks its step away from the 0 W the block asked for.
-	out = append(out, mk("carveout_absent_stale_plan_walks_a_step", goldenInputs{
-		FuseMaxW: 11040, GridW: -4000,
-		PV:        []goldenPV{{Driver: "pv-0", PowerW: -6000}},
-		Batteries: []goldenBattery{gb("ferroamp", 15200, -800, 0.70)},
-		State:     plan(ModePlannerSelf, 500),
-		Slot:      staleSlot(),
-	}))
-
 	// ---- the other side of the gate: discharge IS floored downstream -----
 	//
 	// floorNegativeTargets runs for noSelfDischarge, so the mirror-image
 	// leak on the discharge side is caught after the limiter. Recorded next
 	// to the charge-side records above: the asymmetry is the bug.
-	out = append(out, mk("no_self_discharge_charge_slot_live_discharging", goldenInputs{
-		FuseMaxW: 11040, GridW: 500,
-		Batteries: []goldenBattery{gb("ferroamp", 15200, -2000, 0.40)},
-		State:     plan(ModePlannerCheap, 500),
-		Slot:      slotFor(2000, "cheap"),
-	}))
 	out = append(out, mk("no_self_discharge_arbitrage_charge_slot_live_discharging", goldenInputs{
 		FuseMaxW: 11040, GridW: 500,
 		Batteries: []goldenBattery{gb("ferroamp", 15200, -2500, 0.35)},
@@ -1397,12 +1303,6 @@ func slewScenarios() []goldenScenario {
 			State:     react(ModeSelfConsumption, rate),
 		}))
 	}
-	out = append(out, mk("fuse_relief_from_charging_anchor_planner", goldenInputs{
-		FuseMaxW: 11040, GridW: 15500,
-		Batteries: []goldenBattery{gb("ferroamp", 15200, 2500, 0.65)},
-		State:     plan(ModePlannerCheap, 500),
-		Slot:      slotFor(1500, "cheap"),
-	}))
 	// Over the fuse only because the battery is charging: the guard shrinks
 	// the post-slew target back under the ceiling, the forced discharge
 	// never has to fire, and the limiter is still in play upstream.
@@ -1525,16 +1425,14 @@ func slewScenarios() []goldenScenario {
 // the combinations nobody did. Seeds are fixed, so the set is reproducible.
 func slewSeeded() []goldenScenario {
 	rates := []float64{250, 500, 750, 1000, 1500, 2000, 3000}
-	// The empty slots held the removed priority and weighted modes. Their
-	// records were dropped and the rotation kept, so every other record
-	// keeps the seed and mode it was recorded with.
+	// The empty slots held removed modes: priority, weighted, planner_self
+	// and planner_cheap. Their records were dropped and the rotation kept,
+	// so every other record keeps the seed and mode it was recorded with.
 	modes := []Mode{
 		ModeSelfConsumption, ModePeakShaving, "", "",
-		ModePlannerSelf, ModePlannerCheap, ModePlannerPassiveArbitrage, ModePlannerArbitrage,
+		"", "", ModePlannerPassiveArbitrage, ModePlannerArbitrage,
 	}
 	strategies := map[Mode]string{
-		ModePlannerSelf:             "self_consumption",
-		ModePlannerCheap:            "cheap",
 		ModePlannerPassiveArbitrage: "passive_arbitrage",
 		ModePlannerArbitrage:        "arbitrage",
 	}
@@ -1712,10 +1610,9 @@ func seededReactive() []goldenScenario {
 }
 
 func seededPlanner() []goldenScenario {
-	modes := []Mode{ModePlannerSelf, ModePlannerCheap, ModePlannerPassiveArbitrage, ModePlannerArbitrage}
+	// The empty slots held planner_self and planner_cheap: see slewSeeded.
+	modes := []Mode{"", "", ModePlannerPassiveArbitrage, ModePlannerArbitrage}
 	strategies := map[Mode]string{
-		ModePlannerSelf:             "self_consumption",
-		ModePlannerCheap:            "cheap",
 		ModePlannerPassiveArbitrage: "passive_arbitrage",
 		ModePlannerArbitrage:        "arbitrage",
 	}
@@ -1724,6 +1621,9 @@ func seededPlanner() []goldenScenario {
 		seed := int64(2000 + i)
 		rng := rand.New(rand.NewSource(seed))
 		mode := modes[i%len(modes)]
+		if mode == "" {
+			continue
+		}
 		n := 1 + rng.Intn(2)
 		bats := seededBatteries(rng, n, 0.05, 0.95)
 		st := defaultGoldenState(mode)
@@ -1740,7 +1640,7 @@ func seededPlanner() []goldenScenario {
 			in.PV = []goldenPV{{Driver: "pv-0", PowerW: -roundW(rng.Float64() * 7000)}}
 		}
 
-		useLegacy := (mode == ModePlannerCheap || mode == ModePlannerArbitrage) && rng.Float64() < 0.15
+		useLegacy := mode == ModePlannerArbitrage && rng.Float64() < 0.15
 		switch {
 		case useLegacy:
 			in.State.UseEnergyDispatch = false
@@ -1972,10 +1872,7 @@ func seededEVBoost() []goldenScenario {
 		case 0:
 			st = defaultGoldenState(ModeSelfConsumption)
 		case 1:
-			st = defaultGoldenState(ModePlannerCheap)
-			st.GridToleranceW = 60
-			st.UseEnergyDispatch = true
-			slot = slotFor(roundW(500+rng.Float64()*2000), "cheap")
+			continue // was planner_cheap: see slewSeeded
 		case 2:
 			st = defaultGoldenState(ModePlannerArbitrage)
 			st.GridToleranceW = 60

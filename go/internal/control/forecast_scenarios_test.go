@@ -206,42 +206,6 @@ func TestScenario_A4_PlannerArb_DischargeSlot_LivePVSurplus_KeepsDischarging(t *
 	assertSign(t, "A4", targets, "discharge")
 }
 
-// A5. planner_self + idle slot + PV miss → discharge (existing regression).
-// Mirrors A1 but for the planner_self mode.
-func TestScenario_A5_PlannerSelf_IdleSlot_PVMiss_Discharges(t *testing.T) {
-	store := makeSeedStore(600, -140, []batterySetup{
-		{name: "ferroamp", currentW: 0, soc: 0.70, online: true},
-	})
-	st := baseState(ModePlannerSelf, "meter")
-	st.SlotDirective = slotDirective(0, "self_consumption")
-
-	targets := ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), 11040)
-	// planner_self idle gate: discharge to cover import is always permitted
-	assertSign(t, "A5", targets, "discharge")
-}
-
-// A6. planner_self + planned PV export + small live deficit → no self-charge.
-// The plan expects the slot to export PV (HasPlannedGridW with negative value,
-// battery idle). Small live import triggers the exportSurplusGate → charge
-// BLOCKED, battery stays at 0 or tries a tiny discharge.
-func TestScenario_A6_PlannerSelf_PlannedExport_NoSelfCharge(t *testing.T) {
-	// Plan: battery idle (0 Wh), slot expects PV export → plannedGridW = -2000 W.
-	// Live grid: +100 W (tiny import — cloud shadow momentarily).
-	store := makeSeedStore(100, -2500, []batterySetup{
-		{name: "ferroamp", currentW: 0, soc: 0.75, online: true},
-	})
-	st := baseState(ModePlannerSelf, "meter")
-	st.SlotDirective = slotDirectiveWithGrid(0, "self_consumption", -2000)
-
-	targets := ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), 11040)
-	// Charge is forbidden by the export surplus gate.
-	// Either returns nothing (within deadband) or a tiny discharge.
-	total := totalTarget(targets)
-	if total > 100 {
-		t.Errorf("A6: planned export slot must not trigger self-charge; got total=%.0f W (targets=%v)", total, targets)
-	}
-}
-
 // ---- B. Mode interactions -----------------------------------------------
 
 // B7. self_consumption + grid importing 800 W → discharge toward 0.
@@ -319,23 +283,7 @@ func TestScenario_B10_ChargeMode_NearFull_ClampedAtSoC(t *testing.T) {
 	}
 }
 
-// B11. planner_self + battery empty + live import → no discharge (SoC clamp).
-func TestScenario_B11_PlannerSelf_EmptyBattery_NoDischarge(t *testing.T) {
-	store := makeSeedStore(500, 0, []batterySetup{
-		{name: "ferroamp", currentW: 0, soc: 0.04, online: true}, // <5% SoC
-	})
-	st := baseState(ModePlannerSelf, "meter")
-	st.SlotDirective = slotDirective(0, "self_consumption")
-
-	targets := ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), 11040)
-	total := totalTarget(targets)
-	if total < 0 {
-		t.Errorf("B11: empty battery (SoC=4%%) must not discharge; got %.0f W", total)
-	}
-}
-
-// B12. stale plan fallback → behaves like manual self_consumption (no charge
-// on stale plan for planner_self, reactive reactive-PI for planner_arbitrage).
+// B12. stale plan fallback → behaves like manual self_consumption.
 func TestScenario_B12_StalePlan_FallsBackToSelfConsumption(t *testing.T) {
 	// Live: importing 700 W. Stale plan → fallback.
 	store := makeSeedStore(700, 0, []batterySetup{
@@ -755,7 +703,7 @@ func TestScenario_F28_StalePlan_FallbackGridZero(t *testing.T) {
 	store := makeSeedStore(700, 0, []batterySetup{
 		{name: "ferroamp", currentW: 0, soc: 0.60, online: true},
 	})
-	for _, mode := range []Mode{ModePlannerArbitrage, ModePlannerCheap, ModePlannerPassiveArbitrage} {
+	for _, mode := range []Mode{ModePlannerArbitrage, ModePlannerPassiveArbitrage} {
 		t.Run(string(mode), func(t *testing.T) {
 			st := baseState(mode, "meter")
 			st.SlotDirective = staleDirective()
@@ -816,14 +764,11 @@ func TestForecastScenarios(t *testing.T) {
 		{"A2_PassiveArb_IdleSlot_LoadMiss", TestScenario_A2_PassiveArb_IdleSlot_LoadMiss_Holds},
 		{"A3_PassiveArb_ChargeSlot_LiveImport", TestScenario_A3_PassiveArb_ChargeSlot_LiveImport_KeepsCharging},
 		{"A4_PlannerArb_DischargeSlot_LivePVSurplus", TestScenario_A4_PlannerArb_DischargeSlot_LivePVSurplus_KeepsDischarging},
-		{"A5_PlannerSelf_IdleSlot_PVMiss", TestScenario_A5_PlannerSelf_IdleSlot_PVMiss_Discharges},
-		{"A6_PlannerSelf_PlannedExport_NoSelfCharge", TestScenario_A6_PlannerSelf_PlannedExport_NoSelfCharge},
 		// B. Mode interactions
 		{"B7_SelfConsumption_Import_Discharges", TestScenario_B7_SelfConsumption_Import_Discharges},
 		{"B8_SelfConsumption_Export_Charges", TestScenario_B8_SelfConsumption_Export_Charges},
 		{"B9_IdleMode_NeverMoves", TestScenario_B9_IdleMode_NeverMoves},
 		{"B10_ChargeMode_NearFull_ClampedAtSoC", TestScenario_B10_ChargeMode_NearFull_ClampedAtSoC},
-		{"B11_PlannerSelf_EmptyBattery_NoDischarge", TestScenario_B11_PlannerSelf_EmptyBattery_NoDischarge},
 		{"B12_StalePlan_FallsBackToSelfConsumption", TestScenario_B12_StalePlan_FallsBackToSelfConsumption},
 		// C. PV forecast trust
 		{"C13_ForecastTrust_ColdModel", TestScenario_C13_ForecastTrust_ColdModelCannotCapProvider},

@@ -83,8 +83,6 @@ func TestModeOptionsIncludePublishedPlannerModes(t *testing.T) {
 		"self_consumption",
 		"peak_shaving",
 		"charge",
-		"planner_self",
-		"planner_cheap",
 		"planner_passive_arbitrage",
 		"planner_arbitrage",
 	}

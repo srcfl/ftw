@@ -24,7 +24,7 @@ func targetDay(target float64, at int) ([]Slot, Params) {
 	if at >= 0 {
 		slots[at].SoCTarget = target
 	}
-	p := Params{Mode: ModeCheapCharge, CapacityWh: 9600, SoCMin: 0.05, SoCMax: 0.95, InitialSoC: 0.2,
+	p := Params{Mode: ModePassiveArbitrage, CapacityWh: 9600, SoCMin: 0.05, SoCMax: 0.95, InitialSoC: 0.2,
 		MaxChargeW: 5000, MaxDischargeW: 5000, ChargeEfficiency: 0.95, DischargeEfficiency: 0.95,
 		SoCLevels: 49, ActionLevels: 21,
 		Storages: []StorageAssetSpec{{ID: "b", CapacityWh: 9600, InitialEnergyWh: 1920, MinEnergyWh: 480,
