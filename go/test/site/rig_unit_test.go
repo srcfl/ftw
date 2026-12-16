@@ -383,13 +383,13 @@ func TestS8JudgesAtTheFuse(t *testing.T) {
 	}
 }
 
-// A run that selects planner_self plans in self_consumption; any other run
-// selects planner_passive_arbitrage and plans in passive_arbitrage. s15bat
-// needs Self, where PV surplus charges the battery (#1875).
+// A run selects planner_passive_arbitrage unless it names a mode, and plans
+// in passive_arbitrage. s15bat names self_consumption, where PV surplus
+// charges the battery (#1875).
 func TestRigModeMatchesItsPlannerConfig(t *testing.T) {
 	for _, tc := range []struct{ spec, mode, planner string }{
 		{"", "planner_passive_arbitrage", "passive_arbitrage"},
-		{"planner_self", "planner_self", "self_consumption"},
+		{"self_consumption", "self_consumption", "passive_arbitrage"},
 	} {
 		st := newStack(nil, lane(21700), t.TempDir(), stackSpec{fuseA: 16, mode: tc.spec})
 		st.prices = newPriceServer(time.Now())
