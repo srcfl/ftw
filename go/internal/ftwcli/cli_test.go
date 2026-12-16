@@ -547,7 +547,7 @@ func TestUpdateStopsWhenTheDiskCannotHoldTheNextRelease(t *testing.T) {
 	}
 }
 
-func TestUpdateShowsHistoryMigrationWhileTheNewCoreStarts(t *testing.T) {
+func TestUpdateShowsThePhaseWhileTheNewCoreStarts(t *testing.T) {
 	f, srv := newFakeCore(t)
 	var mu sync.Mutex
 	finished := false
@@ -577,15 +577,15 @@ func TestUpdateShowsHistoryMigrationWhileTheNewCoreStarts(t *testing.T) {
 		reply(202, `{"target":"v0.132.2-beta.1"}`)(w, r)
 	})
 	f.on("GET", "/api/health", sequence(
-		`{"status":"starting","phase":"initializing state","migration":{"state":"running","source_bytes_done":300000000,"source_bytes_total":1200000000}}`,
-		`{"status":"starting","phase":"initializing state","migration":{"state":"running","source_bytes_done":600000000,"source_bytes_total":1200000000}}`,
+		`{"status":"starting","phase":"initializing state"}`,
+		`{"status":"starting","phase":"initializing state"}`,
 		`{"status":"ok","drivers_ok":1}`,
 	))
 	e := testEnv()
 	e.logEvery = 0 // log every reading
 	code, out, errOut := runCLI(t, e, "update", "--url", srv.URL)
-	if code != exitOK || !strings.Contains(out, "3/3 Starting the new Core once   25%  300.0 MB of 1.2 GB") ||
-		!strings.Contains(out, "Core migrating history") {
+	if code != exitOK || !strings.Contains(out, "3/3 Starting the new Core once") ||
+		!strings.Contains(out, "Core starting: initializing state") {
 		t.Fatalf("exit %d\n%s%s", code, out, errOut)
 	}
 }

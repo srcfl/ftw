@@ -259,15 +259,6 @@ func (c *client) follow(ctx context.Context, m *meter, action, target string, st
 			var h health
 			if c.get(ctx, "/api/health", &h) == nil && h.Status == "starting" {
 				between.detail = "Core starting: " + orUnknown(h.Phase)
-				if mig := h.Migration; mig != nil && mig.State != "" && mig.State != "complete" {
-					between.detail = "Core migrating history"
-					switch {
-					case mig.SourceBytesTotal != nil && *mig.SourceBytesTotal > 0 && mig.SourceBytesDone != nil:
-						between.unit, between.done, between.total = "bytes", *mig.SourceBytesDone, *mig.SourceBytesTotal
-					case mig.RowsTotal > 0:
-						between.unit, between.done, between.total = "rows", mig.RowsDone, mig.RowsTotal
-					}
-				}
 			}
 			m.show(between)
 		}

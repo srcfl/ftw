@@ -98,14 +98,6 @@ type health struct {
 	} `json:"history_storage"`
 	// Disk is the nightly disk check; an older Core leaves it out.
 	Disk *diskHealth `json:"disk"`
-	// Migration is the history migration a starting Core reports.
-	Migration *struct {
-		State            string `json:"state"`
-		RowsDone         int64  `json:"rows_done"`
-		RowsTotal        int64  `json:"rows_total"`
-		SourceBytesDone  *int64 `json:"source_bytes_done"`
-		SourceBytesTotal *int64 `json:"source_bytes_total"`
-	} `json:"migration"`
 }
 
 type diskHealth struct {
