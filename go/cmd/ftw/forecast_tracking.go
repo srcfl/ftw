@@ -370,45 +370,6 @@ func (f *forecastTracker) observationIntervals(ctx context.Context, r telemetry.
 	return out
 }
 
-type forecastErrorKey struct {
-	Series, Config string
-	Start, End     int64
-	Lead           int
-}
-
-func mergeForecastErrors(dst map[forecastErrorKey]forecasting.ErrorSample, src []forecasting.ErrorSample) {
-	for _, e := range src {
-		key := forecastErrorKey{e.Series, e.ConfigVersion, e.StartMS, e.EndMS, e.Lead}
-		old, ok := dst[key]
-		if !ok || e.OriginMS > old.OriginMS || (e.OriginMS == old.OriginMS && (e.IssuedAtMS > old.IssuedAtMS || (e.IssuedAtMS == old.IssuedAtMS && e.IssueID > old.IssueID))) {
-			dst[key] = e
-		}
-	}
-}
-func forecastErrorValues(m map[forecastErrorKey]forecasting.ErrorSample) []forecasting.ErrorSample {
-	out := make([]forecasting.ErrorSample, 0, len(m))
-	for _, v := range m {
-		out = append(out, v)
-	}
-	sort.Slice(out, func(i, j int) bool {
-		a, b := out[i], out[j]
-		if a.StartMS != b.StartMS {
-			return a.StartMS < b.StartMS
-		}
-		if a.Series != b.Series {
-			return a.Series < b.Series
-		}
-		if a.ConfigVersion != b.ConfigVersion {
-			return a.ConfigVersion < b.ConfigVersion
-		}
-		if a.Lead != b.Lead {
-			return a.Lead < b.Lead
-		}
-		return a.EndMS < b.EndMS
-	})
-	return out
-}
-
 func (f *forecastTracker) refreshEvidence(ctx context.Context, now time.Time) {
 	readCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
@@ -921,11 +882,6 @@ func forecastPoints(slots []mpc.Slot, weather []state.ForecastPoint, site foreca
 	return out
 }
 
-// baselineObservation averages a fully covered source interval by energy.
-// It never stretches one quarter's observation across an hour or fills a gap.
-func baselineObservation(obs []forecasting.Observation, site forecastSite, start, end, origin int64) (forecasting.Observation, bool) {
-	return coverBaseline(indexBaselineObservations(obs, site, origin), start, end, site.Revision)
-}
 func indexBaselineObservations(obs []forecasting.Observation, site forecastSite, origin int64) map[int64]forecasting.Observation {
 	byStart := make(map[int64]forecasting.Observation)
 	for _, o := range obs {
@@ -938,6 +894,9 @@ func indexBaselineObservations(obs []forecasting.Observation, site forecastSite,
 	}
 	return byStart
 }
+
+// coverBaseline averages a fully covered source interval by energy. It never
+// stretches one quarter's observation across an hour or fills a gap.
 func coverBaseline(byStart map[int64]forecasting.Observation, start, end int64, revision string) (forecasting.Observation, bool) {
 	out := forecasting.Observation{StartMS: start, EndMS: end, PVKnown: true, LoadKnown: true, ConfigVersion: revision, Quality: "observed_baseline"}
 	var pvEnergy, loadEnergy float64
@@ -960,13 +919,6 @@ func coverBaseline(byStart map[int64]forecasting.Observation, start, end int64, 
 	out.PVW = pvEnergy / float64(end-start)
 	out.LoadW = loadEnergy / float64(end-start)
 	return out, true
-}
-func baselineDayShift(target int64, days int, zone string) (int64, bool) {
-	loc, err := time.LoadLocation(zone)
-	if err != nil {
-		loc = time.UTC
-	}
-	return baselineDayShiftAt(target, days, loc)
 }
 func baselineDayShiftAt(target int64, days int, loc *time.Location) (int64, bool) {
 	local := time.UnixMilli(target).In(loc)

@@ -90,7 +90,7 @@ func TestForecastBaselineRequiresWholeHourAndLocalDay(t *testing.T) {
 		t.Fatal("missing quarter stretched into an hour")
 	}
 	springMissing := time.Date(2026, 3, 30, 2, 0, 0, 0, loc)
-	if _, ok := baselineDayShift(springMissing.UnixMilli(), -1, site.Timezone); ok {
+	if _, ok := baselineDayShiftAt(springMissing.UnixMilli(), -1, loc); ok {
 		t.Fatal("nonexistent source wall hour accepted")
 	}
 }
@@ -283,25 +283,6 @@ func TestForecastIndependentPVIntervalsAndCurtailment(t *testing.T) {
 	}
 	if len(out) != 1 || out[0].PVKnown || !out[0].LoadKnown || math.Abs(out[0].LoadW-1000) > 1e-6 {
 		t.Fatalf("curtailment became available PV or hid house: %+v", out)
-	}
-}
-func TestForecastMergeDeduplicatesTargetLead(t *testing.T) {
-	samples := make(map[forecastErrorKey]forecasting.ErrorSample)
-	a := forecasting.ErrorSample{Series: "champion", ConfigVersion: "v1", StartMS: 1000, EndMS: 2000, Lead: 0, OriginMS: 100, IssuedAtMS: 101, IssueID: "a"}
-	b := a
-	b.OriginMS = 200
-	b.IssuedAtMS = 201
-	b.IssueID = "b"
-	for i := 0; i < 1000; i++ {
-		mergeForecastErrors(samples, []forecasting.ErrorSample{b, a})
-	}
-	if len(samples) != 1 || forecastErrorValues(samples)[0].IssueID != "b" {
-		t.Fatal("replans multiplied evidence")
-	}
-	b.ConfigVersion = "v2"
-	mergeForecastErrors(samples, []forecasting.ErrorSample{b})
-	if len(samples) != 2 {
-		t.Fatal("config epochs merged")
 	}
 }
 func TestForecastArchiveRejectsCurrentPartialAsEvidence(t *testing.T) {

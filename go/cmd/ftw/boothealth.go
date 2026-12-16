@@ -39,10 +39,6 @@ type bootHandler struct {
 	migration atomic.Pointer[json.RawMessage]
 }
 
-func bootPhaseHandler() http.Handler {
-	return newBootPhaseHandler("")
-}
-
 func newBootPhaseHandler(webDir string) *bootHandler {
 	return &bootHandler{webDir: webDir}
 }
