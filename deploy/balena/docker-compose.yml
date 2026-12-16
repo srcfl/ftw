@@ -1,16 +1,16 @@
 # FTW 0.x on balenaOS, for Sourceful's openBalena fleets.
 #
-# Deploy from the repository root:
-#   balena deploy <org>/<fleet> --source deploy/balena --build
+# Deploy from the repository root, which sends the release named below:
+#   scripts/deploy-balena.sh <org>/<fleet>
 #
 # Core is the same checksummed release package as deploy/docker, without the
 # launcher: balena replaces the release, so `ftw update` does not apply.
-# Update or go back by changing FTW_VERSION below and deploying again.
+# Update or go back by changing FTW_VERSION below, on master, and deploying
+# again, so this file says what the boxes run.
 #
 # Data lives in the ftw-data volume and survives releases. Open
 # http://ftw.local:8080/setup on a new device, or set it up from the FTW
-# app beside it over Bluetooth, which needs a release that has Bluetooth
-# setup (proposed, not yet in a published one).
+# app beside it over Bluetooth.
 version: "2.4"
 
 services:
@@ -18,7 +18,7 @@ services:
     build:
       context: ./ftw
       args:
-        FTW_VERSION: v0.154.1-beta.1
+        FTW_VERSION: v0.198.0-beta.1
         # Root, for the host's NetworkManager; see below.
         FTW_RUN_AS: "0:0"
         # A new device waits for its owner on FTW Cloud and says over
