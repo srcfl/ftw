@@ -1854,10 +1854,9 @@ func TestEnergyDispatchSyncsPISetpointWithGridTarget(t *testing.T) {
 	}
 }
 
-// When the energy path is enabled but the plan is stale, the legacy path
-// runs (PI on grid_target=0, self_consumption distribution). Verifies the
-// fallback doesn't leave the path flag mis-set.
-func TestEnergyDispatchFallsBackToLegacyWhenDirectiveUnavailable(t *testing.T) {
+// With no directive the energy path covers the house (grid target 0) and
+// marks the plan stale.
+func TestEnergyDispatchCoversTheHouseWhenDirectiveUnavailable(t *testing.T) {
 	store := seedStore(1000, []struct {
 		name          string
 		currentW, soc float64
@@ -1869,18 +1868,18 @@ func TestEnergyDispatchFallsBackToLegacyWhenDirectiveUnavailable(t *testing.T) {
 	st.UseEnergyDispatch = true
 	// Directive returns ok=false — plan stale.
 	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return SlotDirective{}, false }
-	// Legacy fallback hook: return ok=false too, should route to the
-	// "plan stale" self-consumption-with-grid-target=0 branch.
-	st.PlanTarget = func(time.Time) (string, float64, string, bool) { return "", 0, "", false }
+	// The same slot's grid target asks for full charge. The energy path must
+	// not read it.
+	st.PlanTarget = func(time.Time) (string, float64, string, bool) { return string(ModeCharge), 0, "", true }
 
 	targets := ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), 11040)
 	if !st.PlanStale {
-		t.Error("expected PlanStale=true when both energy + legacy paths lack a plan")
+		t.Error("expected PlanStale=true when the energy path lacks a plan")
 	}
 	// With grid = +1000 and target = 0, stale fallback behaves like
 	// self-consumption and discharges toward grid zero.
 	if len(targets) == 0 {
-		t.Error("expected some dispatch under legacy fallback, got nothing")
+		t.Error("expected some dispatch without a plan, got nothing")
 	}
 	if len(targets) > 0 && targets[0].TargetW >= 0 {
 		t.Errorf("stale planner fallback should discharge like self_consumption, got %f", targets[0].TargetW)
@@ -3318,7 +3317,6 @@ func TestPlannerSelfStalePlanDischargesToCoverLoad(t *testing.T) {
 	st.SlewRateW = 10000
 	st.MinDispatchIntervalS = 0
 	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return SlotDirective{}, false }
-	st.PlanTarget = func(time.Time) (string, float64, string, bool) { return "", 0, "", false }
 
 	targets := ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), 11040)
 	if len(targets) != 1 {
@@ -3351,7 +3349,6 @@ func TestPlannerSelfStalePlanBlocksPVCharging(t *testing.T) {
 	st.SlewRateW = 10000
 	st.MinDispatchIntervalS = 0
 	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return SlotDirective{}, false }
-	st.PlanTarget = func(time.Time) (string, float64, string, bool) { return "", 0, "", false }
 
 	targets := ComputeDispatch(store, st, caps(map[string]float64{
 		"ferroamp": 15200,
@@ -4417,7 +4414,6 @@ func TestLegacyPlanSignGuardUsesOnlyMatchingDirectiveIdentity(t *testing.T) {
 	st := NewState(0, 0, "ferroamp")
 	st.Mode = ModePlannerArbitrage
 	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return SlotDirective{}, false }
-	st.PlanTarget = func(time.Time) (string, float64, string, bool) { return "", 0, "", false }
 	st.controlPlanSnapshot = controlPlanSnapshot{
 		active:      true,
 		source:      controlPlanLegacyTarget,

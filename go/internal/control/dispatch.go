@@ -563,11 +563,9 @@ type State struct {
 
 	LastTargets []DispatchTarget
 
-	// PlanTarget is consulted at the top of each control cycle when
-	// Mode is a planner mode. Nil outside planner modes. Injected from
-	// main.go — the control package doesn't need to know about mpc.
-	//
-	// Legacy (grid-target driven). The new path uses SlotDirective.
+	// PlanTarget drives the legacy grid-target path. Dispatch reads it only
+	// in a planner mode with UseEnergyDispatch off. Injected from main.go —
+	// the control package doesn't need to know about mpc.
 	PlanTarget PlanTargetFunc
 
 	// SlotDirective is the new plan→EMS callback (energy-allocation
@@ -1492,8 +1490,7 @@ func ComputeDispatch(
 	// coverLoadDischargeSlot: planner_arbitrage discharge slot the DP
 	// picked for covering load rather than peak export (PlannedGridW ≈ 0).
 	// Same outer-scope lift as arbitrageFamilyIdleSlot so the post-block
-	// fall-through can recognise carve-out slots and force grid_target=0
-	// instead of letting PlanTarget set the planned import.
+	// fall-through does not take a carve-out slot for a missing plan.
 	coverLoadDischargeSlot := false
 	var currentDirective SlotDirective
 
@@ -1601,14 +1598,7 @@ func ComputeDispatch(
 				// online batteries.
 				effectiveMode = ModeSelfConsumption
 				state.PlanStale = false
-				// Carve-out slots must chase grid=0, not the legacy
-				// PlanTarget's planned grid. main.go wires PlanTarget
-				// alongside SlotDirective; for arbitrage cover-load,
-				// PlanTarget returns ("self_consumption", planned_import),
-				// and falling through to the !useEnergyPath branch below
-				// would SetGridTarget(+plannedImport) — defeating the
-				// reactive carve-out entirely. Force the setpoint here
-				// and skip the legacy lookup. Codex P1, PR #378 follow-up.
+				// Carve-out slots chase grid=0, not the plan's grid.
 				if arbitrageFamilyIdleSlot || coverLoadDischargeSlot {
 					state.SetGridTarget(0)
 					// Mirror preparePlannerSelf (dispatch.go:797-804):
@@ -1628,7 +1618,9 @@ func ComputeDispatch(
 			var modeStr, decisionID string
 			var gridW float64
 			ok := false
-			if state.PlanTarget != nil {
+			// On the energy path a refused directive means no plan. The grid
+			// target of the same slot could charge every battery at full power.
+			if !state.UseEnergyDispatch {
 				modeStr, gridW, decisionID, ok = planTargetAt(state, state.now())
 			}
 			if ok {
