@@ -163,12 +163,6 @@ func (s *Service) loop(ctx context.Context) {
 	}
 }
 
-// parseECB decodes the ECB XML into the envelope struct. Exposed so
-// tests don't have to go through the fetch loop.
-func parseECB(body []byte, env *ecbEnvelope) error {
-	return xml.Unmarshal(body, env)
-}
-
 // ecbEnvelope mirrors the small subset of the ECB daily XML we parse.
 type ecbEnvelope struct {
 	XMLName xml.Name `xml:"Envelope"`
