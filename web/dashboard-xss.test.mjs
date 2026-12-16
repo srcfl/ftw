@@ -37,3 +37,33 @@ test('PV curtail options are DOM nodes, not innerHTML of driver names', () => {
   assert.doesNotMatch(fn, /sel\.innerHTML/);
   assert.doesNotMatch(fn, /<option value="\$\{/);
 });
+
+// A browser serialises text with only & < > escaped, so a helper built on
+// textContent and innerHTML leaves quotes alone. This stub does the same.
+const textDocument = {
+  createElement() {
+    let text = '';
+    return {
+      set textContent(v) { text = String(v); },
+      get innerHTML() { return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); },
+    };
+  },
+};
+
+function helper(source, name) {
+  const m = source.match(new RegExp('function ' + name + '\\(\\w+\\) \\{[\\s\\S]*?\\n  \\}'));
+  assert.ok(m, name + ' must exist');
+  return new Function('document', m[0] + '; return ' + name + ';')(textDocument);
+}
+
+test('driver names cannot break out of a quoted attribute', () => {
+  const models = readFileSync(new URL('./models.js', import.meta.url), 'utf8');
+  const evil = 'x" onmouseover="alert(1)" y=\'';
+  for (const esc of [helper(app, 'escHtml'), helper(models, 'esc')]) {
+    const html = '<button data-drv="' + esc(evil) + '">';
+    assert.doesNotMatch(html, /"\s+onmouseover=/, html);
+    assert.equal(esc(evil), 'x&quot; onmouseover=&quot;alert(1)&quot; y=&#39;');
+    assert.equal(esc('a & <b>'), 'a &amp; &lt;b&gt;');
+    assert.equal(esc(null), '');
+  }
+});

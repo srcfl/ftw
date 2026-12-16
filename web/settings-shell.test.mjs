@@ -616,3 +616,45 @@ describe('electricity connection settings', () => {
     assert.deepEqual(await rig.save(), rig.original);
   });
 });
+
+// A driver name is a free-text key. A dot in it once split the battery path,
+// and a quote ended the data-path attribute.
+describe("Batteries tab with names that hold a dot or a quote", () => {
+  const names = ["Sungrow 1.5kW", 'x" onfocus="alert(1)'];
+  const decode = s => s.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+
+  async function batteriesShell() {
+    const rig = loadShell({
+      drivers: names.map(name => ({ name, battery_capacity_wh: 10000 })),
+      batteries: { [names[0]]: { soc_min: 0.1 }, [names[1]]: { soc_min: 0.2 } },
+    });
+    rig.loadTab("./settings/tabs/batteries.js");
+    const inputs = [];
+    const body = rig.elements["settings-body"];
+    body.querySelectorAll = selector => selector === "[data-path]" ? inputs : [];
+    let context;
+    rig.tabs.control = { render: ctx => { context = ctx; return ""; } };
+    rig.elements["settings-btn"].handlers.click();
+    await settled();
+    context.navigateTab("batteries");
+    for (const m of body.innerHTML.matchAll(/<input ([^>]*)>/g)) {
+      const attrs = [...m[1].matchAll(/([\w-]+)="([^"]*)"/g)];
+      const get = name => decode(attrs.find(a => a[1] === name)?.[2] ?? "");
+      const input = Object.assign(stubElement(), { attrs: attrs.map(a => a[1]), type: get("type"), value: get("value"), defaultValue: get("value"), dataset: { path: get("data-path") } });
+      inputs.push(input);
+    }
+    return { ...rig, inputs, context, saved: () => JSON.parse(rig.requests.filter(r => r.opts?.method === "POST").at(-1).opts.body) };
+  }
+
+  it("shows and saves each battery's own limits", async () => {
+    const rig = await batteriesShell();
+    assert.equal(rig.inputs.length, 10);
+    for (const input of rig.inputs) assert.deepEqual(input.attrs, ["type", "data-path", "value"]);
+    const mins = rig.inputs.filter(input => input.dataset.path.includes("soc_min") && !input.dataset.path.includes("off_grid"));
+    assert.deepEqual(mins.map(input => input.value), ["0.1", "0.2"]);
+    mins[0].value = "0.25";
+    mins[1].value = "0.3";
+    await rig.context.saveConfig();
+    assert.deepEqual(rig.saved().batteries, { [names[0]]: { soc_min: 0.25 }, [names[1]]: { soc_min: 0.3 } });
+  });
+});
