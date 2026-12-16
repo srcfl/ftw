@@ -38,6 +38,45 @@ if (( useradd_line > claim_line || claim_line > enable_line )) || ! synced_betwe
 fi
 grep -qF 'install -m 0600 -o ftw -g ftw "${work}/claim-link" /var/lib/ftw/claim-link' "$installer" ||
   fail "the assistant answer is not the service account's alone"
+# The service account may use Bluetooth before Core first starts, and only
+# where the computer has the group: a new box is found by the app beside it.
+bluetooth_line="$(line_of 'usermod -a -G bluetooth ftw')"
+if [[ -z "$bluetooth_line" ]] || (( bluetooth_line < useradd_line || bluetooth_line > enable_line )); then
+  fail "the service account is not let into Bluetooth before FTW starts"
+fi
+grep -B1 -F 'usermod -a -G bluetooth ftw' "$installer" | grep -qF 'if getent group bluetooth >/dev/null 2>&1; then' ||
+  fail "the installer adds the bluetooth group where there is none"
+# Raspberry Pi OS ships Bluetooth switched off; a box that stays so is never
+# found. A computer without rfkill must still install.
+grep -A3 -F 'usermod -a -G bluetooth ftw' "$installer" | grep -qF 'as_root rfkill unblock bluetooth 2>/dev/null || true' ||
+  fail "the installer leaves Bluetooth switched off, or fails without rfkill"
+# A phone whose app was installed again pairs anew: BlueZ allows that over
+# an old bond, only where Bluetooth is, and restarts only when it changed.
+repair_line="$(line_of 'JustWorksRepairing = always/')"
+if [[ -z "$repair_line" ]] || (( repair_line < bluetooth_line || repair_line > enable_line )); then
+  fail "the installer leaves a phone that forgot the box unable to pair again"
+fi
+grep -A16 -F 'usermod -a -G bluetooth ftw' "$installer" | grep -qF "! as_root grep -qE '^[[:space:]]*JustWorksRepairing[[:space:]]*=[[:space:]]*always[[:space:]]*\$' \"\$bluez_conf\"; then" ||
+  fail "the installer restarts Bluetooth when nothing changed"
+grep -A18 -F 'usermod -a -G bluetooth ftw' "$installer" | grep -qF 'as_root systemctl try-restart bluetooth.service 2>/dev/null || true' ||
+  fail "a changed Bluetooth setting waits for the next restart, or a computer without it fails"
+# The service account may join the Wi-Fi network a phone gives a new box,
+# through NetworkManager, before Core first starts, and only where the
+# computer has NetworkManager and polkit. The rule allows the account three
+# actions and nothing else, and root owns it.
+wifi_line="$(line_of '/etc/polkit-1/rules.d/50-ftw-wifi.rules')"
+if [[ -z "$wifi_line" ]] || (( wifi_line < useradd_line || wifi_line > enable_line )); then
+  fail "the service account cannot join a network before FTW starts"
+fi
+grep -F 'if command -v nmcli >/dev/null 2>&1 && as_root test -d /etc/polkit-1/rules.d; then' "$installer" >/dev/null ||
+  fail "the installer writes a NetworkManager rule where there is no NetworkManager or polkit"
+grep -qF 'as_root install -m 0644 -o root -g root "${work}/50-ftw-wifi.rules" /etc/polkit-1/rules.d/50-ftw-wifi.rules' "$installer" ||
+  fail "the Wi-Fi rule is not root's"
+rule="$(awk "/<<'RULES'/{on=1; next} /^RULES\$/{on=0} on" "$installer")"
+grep -qF 'subject.user == "ftw"' <<<"$rule" || fail "the Wi-Fi rule is not for the service account alone"
+actions="$(grep -oE '"org\.freedesktop\.[A-Za-z0-9.-]+"' <<<"$rule" | sort | tr '\n' ' ')"
+[[ "$actions" == '"org.freedesktop.NetworkManager.enable-disable-wifi" "org.freedesktop.NetworkManager.network-control" "org.freedesktop.NetworkManager.settings.modify.system" ' ]] ||
+  fail "the Wi-Fi rule allows more than joining a network: $actions"
 # An existing /var/lib/ftw keeps its mode and owner: the installer makes it
 # only when it is missing.
 grep -B1 -F 'install -d -m 0700 -o ftw -g ftw /var/lib/ftw' "$installer" | grep -qF 'if ! as_root test -d /var/lib/ftw; then' ||

@@ -8,6 +8,17 @@ ARG FTW_VERSION
 # as Core's variable of the same name reads them. It exists to test releases
 # that are not published; leave it unset.
 ARG FTW_RELEASE_MIRROR
+# The account Core runs as, and the owner of its data. Docker's own compose
+# keeps the default. deploy/balena sets 0:0: on balenaOS only root may ask
+# the host's NetworkManager for a network, and Core checks that its keys
+# belong to the account it runs as, so the data is that account's from the
+# start and needs no capability to write.
+ARG FTW_RUN_AS=100:101
+# "on" makes a new device start empty and wait for its owner on FTW Cloud,
+# as install.sh's answer does on a native install, in place of the setup
+# wizard alone: Bluetooth setup needs it. The file lands in a new data
+# volume the first time it is mounted; a bind mount never sees it.
+ARG FTW_CLAIM_LINK
 # tzdata keeps zoneinfo for plan windows; curl fetches the package and runs
 # the health check.
 RUN apt-get update && \
@@ -27,7 +38,12 @@ RUN set -eu; \
     tar -xzf "${pkg}" -C /app; \
     cp /app/release-version.json /app/image/; \
     ln -s /app/ftw-cli /usr/local/bin/ftw; \
-    chown -R 100:101 /app/data /opt/ftw
+    case "${FTW_CLAIM_LINK}" in \
+      "") ;; \
+      on|off) printf '%s\n' "${FTW_CLAIM_LINK}" > /app/data/claim-link ;; \
+      *) echo "FTW_CLAIM_LINK is on, off or unset" >&2; exit 1 ;; \
+    esac; \
+    chown -R "${FTW_RUN_AS}" /app/data /opt/ftw
 
 # `docker compose exec ftw ftw status` runs the same status, update, rollback,
 # backup and support commands as a native install.
@@ -36,7 +52,7 @@ RUN set -eu; \
 # make data from an older FTW compatible. HOME points into the data volume
 # because no account exists.
 ENV HOME=/app/data
-USER 100:101
+USER ${FTW_RUN_AS}
 WORKDIR /app/data
 EXPOSE 8080
 # Core runs through ftw-launcher from release slots in /opt/ftw, as on a

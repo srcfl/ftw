@@ -68,7 +68,13 @@ var agentWritesElsewhere = map[string]string{
 	"POST /api/drivers/verify_tesla":    "Use the setup draft's test.",
 	"POST /api/ev/chargers":             "Use the setup draft's discovery or test.",
 	"POST /api/oauth/myuplink/exchange": "Use the setup draft's vendor sign-in.",
-	"POST /api/drivers/{id}/draft":      useDriverLab, "POST /api/drivers/{id}/draft/keep": useDriverLab,
+	// The FTW app's first setup: the box looks for devices on the home's
+	// network and the owner adds them one at a time, beside the box. An
+	// assistant looks and adds through the draft, which waits for the
+	// owner's yes.
+	"POST /api/discovery":          "Use the setup draft's discovery.",
+	"POST /api/devices/add":        useSetup,
+	"POST /api/drivers/{id}/draft": useDriverLab, "POST /api/drivers/{id}/draft/keep": useDriverLab,
 	"POST /api/drivers/{id}/draft/revert": useDriverLab, "POST /api/drivers/{id}/lint": useDriverLab,
 	"POST /api/version/fix/keep": useCoreFix, "POST /api/version/fix/revert": useCoreFix,
 	"PUT /api/cars/{id}/goal":              useCarGoal,

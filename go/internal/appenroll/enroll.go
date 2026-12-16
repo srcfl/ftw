@@ -19,6 +19,7 @@
 package appenroll
 
 import (
+	"crypto/ecdh"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
@@ -374,6 +375,37 @@ func LoadOrCreate(keyPath string) (*Identity, error) {
 	default:
 		return nil, fmt.Errorf("appenroll: reading %s: %w", path, err)
 	}
+}
+
+// OwnerSecret is the secret this box shares with one of its owners' phones:
+// X25519 of the box's static key and the phone's. ok is false for a key
+// that is not a phone paired as an owner now; a viewer, a watch and an agent
+// have none. A proof made with it shows the asker holds that phone's key,
+// as the phone's Noise handshake does, without a session.
+func (i *Identity) OwnerSecret(appStatic []byte) (secret []byte, ok bool) {
+	key := base64.RawURLEncoding.EncodeToString(appStatic)
+	i.mu.Lock()
+	meta := i.authorised[key]
+	owner := meta != nil && meta.role == apiauth.RoleOwner && meta.agent == nil && meta.parent == ""
+	mine := append([]byte(nil), i.staticSecret...)
+	i.mu.Unlock()
+	if !owner {
+		return nil, false
+	}
+	priv, err := ecdh.X25519().NewPrivateKey(mine)
+	if err != nil {
+		return nil, false
+	}
+	peer, err := ecdh.X25519().NewPublicKey(appStatic)
+	if err != nil {
+		return nil, false
+	}
+	// A key of low order shares no secret; ECDH refuses it.
+	shared, err := priv.ECDH(peer)
+	if err != nil {
+		return nil, false
+	}
+	return shared, true
 }
 
 func (i *Identity) load(raw []byte) error {

@@ -959,6 +959,52 @@ main() {
   if ! id ftw >/dev/null 2>&1; then
     as_root useradd --system --user-group --home-dir /var/lib/ftw --no-create-home ftw
   fi
+  # A new box says over Bluetooth that it is here, so the app beside it finds
+  # it. BlueZ lets the service account in through this group. A computer
+  # without Bluetooth has no such group, and nothing changes there.
+  if getent group bluetooth >/dev/null 2>&1; then
+    as_root usermod -a -G bluetooth ftw
+    # Raspberry Pi OS ships Bluetooth switched off, and Core's account
+    # cannot switch it on. Without rfkill there is nothing to switch.
+    as_root rfkill unblock bluetooth 2>/dev/null || true
+    # A phone that forgot the box, its app removed and installed again, has
+    # to pair anew, and BlueZ refuses that while it keeps the old bond: the
+    # box would be out of the app's reach (proposed). The bond gives a phone
+    # nothing a new pairing would not, as owning the box goes through the
+    # app's own keys. BlueZ reads this at its start; Core offers its service
+    # again when BlueZ comes back.
+    bluez_conf=/etc/bluetooth/main.conf
+    if as_root test -f "$bluez_conf" &&
+      ! as_root grep -qE '^[[:space:]]*JustWorksRepairing[[:space:]]*=[[:space:]]*always[[:space:]]*$' "$bluez_conf"; then
+      if as_root grep -qE '^[#[:space:]]*JustWorksRepairing[[:space:]]*=' "$bluez_conf"; then
+        as_root sed -i -E 's/^[#[:space:]]*JustWorksRepairing[[:space:]]*=.*/JustWorksRepairing = always/' "$bluez_conf"
+      else
+        as_root sed -i -E 's/^\[General\][[:space:]]*$/[General]\nJustWorksRepairing = always/' "$bluez_conf"
+      fi
+      as_root systemctl try-restart bluetooth.service 2>/dev/null || true
+    fi
+  fi
+  # A new box joins the Wi-Fi network the phone beside it gives over
+  # Bluetooth (proposed). NetworkManager asks polkit for each change; this
+  # rule lets the service account save a network and join it, and nothing
+  # else. Without NetworkManager and polkit there is nothing to allow.
+  if command -v nmcli >/dev/null 2>&1 && as_root test -d /etc/polkit-1/rules.d; then
+    cat > "${work}/50-ftw-wifi.rules" <<'RULES'
+// FTW joins the Wi-Fi network a phone beside a new box gives it over
+// Bluetooth (proposed). Installed by FTW's scripts/install.sh.
+var ftwWifi = [
+    "org.freedesktop.NetworkManager.network-control",        // join a network
+    "org.freedesktop.NetworkManager.settings.modify.system", // save it, or remove a refused one
+    "org.freedesktop.NetworkManager.enable-disable-wifi"
+];
+polkit.addRule(function (action, subject) {
+    if (subject.user == "ftw" && ftwWifi.indexOf(action.id) >= 0) {
+        return polkit.Result.YES;
+    }
+});
+RULES
+    as_root install -m 0644 -o root -g root "${work}/50-ftw-wifi.rules" /etc/polkit-1/rules.d/50-ftw-wifi.rules
+  fi
   as_root install -d -m 0755 /opt/ftw
   as_root cp -a "${stage}/." /opt/ftw/
   as_root install -m 0755 "${work}/ftw-launcher" /opt/ftw/ftw-launcher

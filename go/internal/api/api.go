@@ -336,6 +336,11 @@ type Server struct {
 	setup                *onboarding.Service
 	setupRestartRevision int64 // Protected by configWriteMu; a lost reply must not queue another restart.
 
+	// discovery is the last look for devices the app asked for, and
+	// discoveryLook a test's own look (api_discovery.go).
+	discovery     discoveryJob
+	discoveryLook func(context.Context) ([]scannedDevice, error)
+
 	planNowState planNowTracker
 
 	// dailyCache memoizes per-local-day energy totals keyed by "YYYY-MM-DD".
@@ -641,6 +646,11 @@ func (s *Server) routes() {
 	s.handle("GET  /api/series/catalog", Read, s.handleSeriesCatalog)
 	s.handle("GET  /api/devices", Read, s.handleDevices)
 	s.handle("GET  /api/scan", Configure, s.handleScan)
+	// Looking changes nothing, so the owner's phone needs no fresh Face ID
+	// for it right after the passkey it just made; adding a device does.
+	s.handle("POST /api/discovery", Configure, s.handleDiscoveryStart, NoStepUp)
+	s.handle("GET  /api/discovery", Configure, s.handleDiscovery, NoStepUp)
+	s.handle("POST /api/devices/add", Configure, s.handleDeviceAdd)
 	s.handle("GET  /api/ev/status", Read, s.handleEVStatus)
 	s.handle("POST /api/ev/command", Actuate, s.handleEVCommand)
 	s.handle("GET  /api/v2x/policy", Read, s.handleV2XPolicy)

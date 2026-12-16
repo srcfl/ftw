@@ -287,6 +287,8 @@ type Link struct {
 	// wake is signalled when the grant or the roster changes, so the
 	// sender acts within one tick.
 	wake chan struct{}
+	// redial ends the pause before the next dial; see Redial.
+	redial chan struct{}
 
 	mu                 sync.Mutex
 	seq                uint64
@@ -409,7 +411,7 @@ func New(opts Options) (*Link, error) {
 	}
 	l := &Link{
 		opts: opts, log: opts.Logger.With("component", "cloudlink"), boot: boot,
-		wake: make(chan struct{}, 1), sent: map[string]sentFrame{}, quicOn: quicOn,
+		wake: make(chan struct{}, 1), redial: make(chan struct{}, 1), sent: map[string]sentFrame{}, quicOn: quicOn,
 		tickets: tls.NewLRUClientSessionCache(4), quicTickets: tls.NewLRUClientSessionCache(4),
 	}
 	if err := l.load(); err != nil {
@@ -1211,7 +1213,21 @@ func (l *Link) Run(ctx context.Context) error {
 			timer.Stop()
 			return ctx.Err()
 		case <-timer.C:
+		case <-l.redial:
+			timer.Stop()
 		}
+	}
+}
+
+// Redial ends the pause before the next dial to FTW Cloud. The pause grows
+// to a minute while the box has no network; a caller that knows the network
+// just came back, as when the box joins one, need not wait it out. It never
+// blocks, and on a link that is up it does nothing but shorten the next
+// pause once.
+func (l *Link) Redial() {
+	select {
+	case l.redial <- struct{}{}:
+	default:
 	}
 }
 
