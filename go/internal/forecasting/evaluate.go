@@ -508,12 +508,6 @@ func (c *Calibrator) bandForInterval(series, signal, cellSignal string, start, e
 	return b
 }
 
-// Calibrate is the compatibility wrapper for one-off callers. Issue creation
-// should build one Calibrator and reuse it across all series and slots.
-func Calibrate(history []ErrorSample, series, config, signal string, origin, start int64, prediction float64) Band {
-	return NewCalibrator(history, config, origin).Band(series, signal, start, prediction)
-}
-
 // CumulativeEnergySample is one net-load energy error from a single issue.
 // Each interval in the window has complete load and available-PV truth.
 type CumulativeEnergySample struct {
