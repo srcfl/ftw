@@ -78,10 +78,9 @@ func (m Mode) batteryMayNotExport() bool {
 // noExportGridAimW lifts a grid aim to the top of the dead band when the
 // battery may not export and the aim asks the fleet to discharge past the
 // band. Aimed at 0 W, each drop in house load sold battery energy until
-// the next correction, about as often as the site imported, and a negative
-// planned grid had the battery export outright. A little import costs
-// less: that energy stays in the battery for later. A discharge inside the
-// dead band, such as a standby reading, keeps the plain aim.
+// the next correction, about as often as the site imported. A little import
+// costs less: that energy stays in the battery for later. A discharge inside
+// the dead band, such as a standby reading, keeps the plain aim.
 func noExportGridAimW(state *State, currentTotal, gridW, aimW float64) float64 {
 	if state.Mode.batteryMayNotExport() && currentTotal-(gridW-aimW) < -state.GridToleranceW {
 		return math.Max(aimW, state.GridToleranceW)
@@ -106,11 +105,6 @@ func latestMeterAndFleetW(store *telemetry.Store, meterDriver string, onlineBats
 	}
 	return meterW, fleetW, true
 }
-
-// PlanTargetFunc returns the current slot as mode, grid target W,
-// decision id, and ok. ok false means the plan is missing. The decision
-// id is report metadata. New callers use SlotDirectiveFunc.
-type PlanTargetFunc func(now time.Time) (string, float64, string, bool)
 
 // SlotDirective mirrors mpc.SlotDirective — we redefine here to keep the
 // control package import-cycle free. Populated by main.go's injected
@@ -165,8 +159,7 @@ type SlotDirective struct {
 // SlotDirectiveFunc returns the plan's energy-allocation directive for
 // the slot containing `now`. When ok=false the plan is stale or missing
 // and the control loop falls back to auto_fallback (local self-consumption
-// rule with no forward-planning) — same behavior as PlanTargetFunc's
-// stale-plan branch.
+// rule with no forward-planning).
 type SlotDirectiveFunc func(now time.Time) (SlotDirective, bool)
 
 // MaxCommandW is the default per-command power cap (±5 kW), applied when
@@ -341,30 +334,18 @@ type CurtailTarget struct {
 	LimitW float64 `json:"limit_w"`
 }
 
-type controlPlanSource uint8
-
-const (
-	controlPlanNone controlPlanSource = iota
-	controlPlanDirective
-	controlPlanLegacyTarget
-)
-
 // controlPlanSnapshot keeps every plan-dependent safety check in one battery
 // control tick on the same accepted plan. ComputeDispatch owns its lifetime.
 type controlPlanSnapshot struct {
 	active bool
-	source controlPlanSource
-	tickAt time.Time
+	// followed is true once the tick steers by directive. A refused or
+	// EV-only directive leaves it false, and the batteries have no plan.
+	followed bool
+	tickAt   time.Time
 
 	directiveCaptured bool
 	directiveOK       bool
 	directive         SlotDirective
-
-	legacyCaptured bool
-	legacyOK       bool
-	legacyMode     string
-	legacyGridW    float64
-	legacyID       string
 }
 
 // State holds all persistent state for one instance of the control loop.
@@ -548,21 +529,11 @@ type State struct {
 
 	LastTargets []DispatchTarget
 
-	// PlanTarget drives the legacy grid-target path. Dispatch reads it only
-	// in a planner mode with UseEnergyDispatch off. Injected from main.go —
-	// the control package doesn't need to know about mpc.
-	PlanTarget PlanTargetFunc
-
-	// SlotDirective is the new plan→EMS callback (energy-allocation
-	// contract). When set AND UseEnergyDispatch is true, ComputeDispatch
-	// uses the energy-driven code path instead of the PI-on-grid-target
-	// path. Injected from main.go like PlanTarget.
+	// SlotDirective gives a planner mode the current slot's energy budget.
+	// Without one the mode runs as self-consumption with a stale plan.
+	// Injected from main.go — the control package doesn't need to know
+	// about the mpc service.
 	SlotDirective SlotDirectiveFunc
-
-	// UseEnergyDispatch toggles between the legacy PI-on-grid path and
-	// the new energy-allocation path. False until validated in production
-	// and flipped via config. Default off preserves today's behavior.
-	UseEnergyDispatch bool
 
 	// PVSurplusAbsorbSoCCap lets surprise export charge the battery while
 	// fleet SoC is under this cap. Zero leaves the choice to the slot.
@@ -578,7 +549,7 @@ type State struct {
 
 	// currentDirective + slotDelivered track the active slot's energy
 	// accounting. Reset when the slot rolls over (by SlotStart equality).
-	// Zero-valued until UseEnergyDispatch fires its first cycle.
+	// Zero-valued until the energy path runs its first cycle.
 	currentDirective SlotDirective
 	storageDelivery  storageSlotDelivery
 	slotDelivered    float64   // Wh delivered to batteries since slot start
@@ -1094,59 +1065,14 @@ func slotDirectiveAt(state *State, now time.Time) (SlotDirective, bool) {
 	return state.SlotDirective(now)
 }
 
-func planTargetAt(state *State, now time.Time) (string, float64, string, bool) {
-	if state.controlPlanSnapshot.active {
-		if !state.controlPlanSnapshot.legacyCaptured {
-			state.controlPlanSnapshot.legacyCaptured = true
-			if state.PlanTarget != nil {
-				state.controlPlanSnapshot.legacyMode,
-					state.controlPlanSnapshot.legacyGridW,
-					state.controlPlanSnapshot.legacyID,
-					state.controlPlanSnapshot.legacyOK = state.PlanTarget(state.controlPlanSnapshot.tickAt)
-			}
-		}
-		return state.controlPlanSnapshot.legacyMode,
-			state.controlPlanSnapshot.legacyGridW,
-			state.controlPlanSnapshot.legacyID,
-			state.controlPlanSnapshot.legacyOK
-	}
-	if state.PlanTarget == nil {
-		return "", 0, "", false
-	}
-	return state.PlanTarget(now)
-}
-
 func planDirectiveForIntent(state *State) (SlotDirective, bool) {
 	if state.controlPlanSnapshot.active {
-		switch state.controlPlanSnapshot.source {
-		case controlPlanDirective:
-			return state.controlPlanSnapshot.directive, state.controlPlanSnapshot.directiveOK
-		case controlPlanLegacyTarget:
-			// Legacy PI uses PlanTarget for its setpoint but keeps the energy
-			// directive as an independent sign guard. Reuse it only when both
-			// callbacks identify the same accepted plan; a replan between the
-			// two reads must not mix generations.
-			if state.controlPlanSnapshot.directiveOK &&
-				state.controlPlanSnapshot.directive.DecisionID == state.controlPlanSnapshot.legacyID {
-				return state.controlPlanSnapshot.directive, true
-			}
+		if !state.controlPlanSnapshot.followed {
+			return SlotDirective{}, false
 		}
-		return SlotDirective{}, false
+		return state.controlPlanSnapshot.directive, state.controlPlanSnapshot.directiveOK
 	}
 	return slotDirectiveAt(state, state.now())
-}
-
-func planTargetForIntent(state *State) (string, float64, bool) {
-	if state.controlPlanSnapshot.active {
-		if state.controlPlanSnapshot.source != controlPlanLegacyTarget {
-			return "", 0, false
-		}
-		return state.controlPlanSnapshot.legacyMode,
-			state.controlPlanSnapshot.legacyGridW,
-			state.controlPlanSnapshot.legacyOK
-	}
-	mode, gridW, _, ok := planTargetAt(state, state.now())
-	return mode, gridW, ok
 }
 
 // NewState creates default control state (port of Rust ControlState::new).
@@ -1377,8 +1303,7 @@ func ComputeDispatch(
 	}
 
 	// The plan picks the slot. This loop picks the watts from the meter.
-	// Planner modes follow the energy budget unless UseEnergyDispatch is
-	// off, in which case the PI chases the plan's grid target.
+	// Planner modes follow the slot's energy budget.
 	effectiveMode := state.Mode
 	useEnergyPath := false
 	// arbitrageFamilyIdleSlot tracks "we're in a planner mode on an idle
@@ -1433,10 +1358,10 @@ func ComputeDispatch(
 	case manualHoldActive:
 		// Already handled — leave effectiveMode at ModeSelfConsumption.
 	case state.Mode.IsPlannerMode():
-		if state.UseEnergyDispatch && state.SlotDirective != nil {
+		if state.SlotDirective != nil {
 			if dir, ok := slotDirectiveAt(state, state.now()); ok && !dir.EVOnly {
 				state.controlSlotDecisionID = dir.DecisionID
-				state.controlPlanSnapshot.source = controlPlanDirective
+				state.controlPlanSnapshot.followed = true
 				currentDirective = dir
 				// Idle arbitrage slots use live control subject to the idle
 				// charge and discharge gates. Fuse protection may still spend
@@ -1496,28 +1421,12 @@ func ComputeDispatch(
 			}
 		}
 		if !useEnergyPath && !arbitrageFamilyIdleSlot && !coverLoadDischargeSlot {
-			var modeStr, decisionID string
-			var gridW float64
-			ok := false
-			// On the energy path a refused directive means no plan. The grid
-			// target of the same slot could charge every battery at full power.
-			if !state.UseEnergyDispatch {
-				modeStr, gridW, decisionID, ok = planTargetAt(state, state.now())
+			if !state.PlanStale {
+				slog.Warn("mpc plan stale — falling back to self_consumption")
 			}
-			if ok {
-				state.controlSlotDecisionID = decisionID
-				state.controlPlanSnapshot.source = controlPlanLegacyTarget
-				effectiveMode = Mode(modeStr)
-				state.SetGridTarget(gridW)
-				state.PlanStale = false
-			} else {
-				if !state.PlanStale {
-					slog.Warn("mpc plan stale — falling back to self_consumption")
-				}
-				effectiveMode = ModeSelfConsumption
-				state.SetGridTarget(0)
-				state.PlanStale = true
-			}
+			effectiveMode = ModeSelfConsumption
+			state.SetGridTarget(0)
+			state.PlanStale = true
 		}
 	}
 
@@ -1686,8 +1595,8 @@ func ComputeDispatch(
 	noSelfDischarge := !manualHoldActive && !boostCover && planHasNonDischargeIntent(state)
 
 	// ---- Sum of battery current power (site-signed) ----
-	// Used by both paths: legacy distributors take (currentTotal + correction);
-	// energy path computes correction as (desired_total - currentTotal).
+	// Used by both paths: the reactive one takes (currentTotal + correction);
+	// the energy path computes correction as (desired_total - currentTotal).
 	var currentTotal float64
 	for _, b := range onlineBats {
 		currentTotal += b.currentW
@@ -1833,9 +1742,9 @@ func ComputeDispatch(
 			targetTotalW = remainingWh * 3600.0 / remainingS
 		}
 		// Grid target is a pure observation on this path — useful for UI
-		// + legacy API, not driving PI. Use SetGridTarget so both
+		// and API, not driving PI. Use SetGridTarget so both
 		// GridTargetW *and* PI.Setpoint move to 0 in lockstep: if the
-		// operator later switches out of a planner mode, the legacy
+		// operator later switches out of a planner mode, the reactive
 		// path's PI.Update would otherwise compute error against a
 		// stale setpoint while deadband/error checks use the synced
 		// GridTargetW, producing wrong corrections.
@@ -1936,10 +1845,10 @@ func ComputeDispatch(
 
 		totalCorrection = targetTotalW - currentTotal
 	default:
-		// Legacy PI-on-grid-target path. Used by:
+		// Reactive path: the PI chases a grid target. Used by:
 		//   - manual modes (self_consumption, peak_shaving)
-		//   - planner modes in an idle or cover-load slot, without a fresh
-		//     plan, or when UseEnergyDispatch=false
+		//   - planner modes in an idle or cover-load slot, or without a
+		//     fresh plan
 
 		// A battery doing what a limit forbids. The deadband exit below
 		// and the held-meter exit both fall through to cut it.
@@ -1961,7 +1870,7 @@ func ComputeDispatch(
 			break
 		}
 
-		// Surplus-only EV reserve (legacy/reactive path): when an EV
+		// Surplus-only EV reserve (reactive path): when an EV
 		// under a surplus_only loadpoint is connected, bias the grid
 		// signal so the PI leaves `reserveRemaining` of export untouched
 		// for the EV. Without this, the PI drives gridW→0 by absorbing
@@ -2039,7 +1948,7 @@ func ComputeDispatch(
 			errW = biasedGridW - activeGridTargetW
 		}
 
-		// Deadband only applies to the legacy path — the energy formula
+		// Deadband only applies to the reactive path — the energy formula
 		// produces small corrections naturally when close to target.
 		// Surplus-only EV reserve override: when reserve is active, do
 		// NOT short-circuit on small error. The bias above can collapse
@@ -2194,7 +2103,7 @@ func ComputeDispatch(
 
 		// Surplus-only EV reserve cap: stack on top of the meter clamp.
 		// Mirror the energy-path cap so the battery target on the
-		// legacy/reactive path also respects the EV reserve. The PI bias
+		// reactive path also respects the EV reserve. The PI bias
 		// above tries to steer the integrator the right way, but PI
 		// windup, deadband interaction, and the slow integrator unwind
 		// would otherwise leave the battery on a stale charge command
@@ -3988,33 +3897,11 @@ func planHasNonDischargeIntent(state *State) bool {
 	// energy for later. A forecast miss asks for a new plan; it must not
 	// spend that stored energy unasked.
 	const idleWh = 50.0
-	const idleGridW = 100.0
-	if state.SlotDirective != nil {
-		if dir, ok := planDirectiveForIntent(state); ok {
-			if coverLoadChargeSlot(state, dir) {
-				return false
-			}
-			return dir.intentEnergyWh() >= -idleWh
-		}
+	dir, ok := planDirectiveForIntent(state)
+	if !ok || coverLoadChargeSlot(state, dir) {
+		return false
 	}
-	if state.PlanTarget != nil {
-		if modeStr, gridW, ok := planTargetForIntent(state); ok {
-			switch Mode(modeStr) {
-			case ModeCharge:
-				return true
-			case ModeSelfConsumption:
-				// passive_arbitrage on a self_consumption slot: only block
-				// reactive discharge when the plan's grid target is
-				// import-directed (i.e. a deliberate grid-charge). Idle
-				// export slots (gridW near zero or negative) are free.
-				if state.Mode == ModePlannerPassiveArbitrage {
-					return gridW > idleGridW
-				}
-				return gridW >= -idleGridW
-			}
-		}
-	}
-	return false
+	return dir.intentEnergyWh() >= -idleWh
 }
 
 // chargeAll forces every online battery to its per-driver MaxChargeW
@@ -4781,16 +4668,9 @@ func phaseFuseReliefW(p phaseSample, state *State, moveW float64) (importW, expo
 // of post-distribute, post-clamp targets has the opposite sign to the
 // active slot's plan intent, every target is forced to zero (idle).
 //
-// Sources of plan intent (first-non-empty wins):
-//   - state.SlotDirective(now).BatteryEnergyWh — energy-allocation path
-//   - state.PlanTarget(now) "charge" mode → charge intent
-//   - state.PlanTarget(now) "self_consumption" with negative gridW →
-//     discharge-to-export intent (matches mpc.actionToSlot's mapping)
-//
-// If no source is available (no planner callbacks wired, or both
-// returned !ok) the floor is a no-op — there's no intent to compare
-// against. Threshold of 100 W matches mpc.IdleGateThresholdW so a
-// near-zero plan target counts as "idle, no opinion on sign".
+// The intent is the slot's planned battery energy. Without a directive
+// the floor is a no-op — there's no intent to compare against. A target
+// sum under 100 W counts as idle.
 func applyPlanSignFloor(targets []DispatchTarget, state *State) []DispatchTarget {
 	if len(targets) == 0 || state == nil || !state.Mode.IsPlannerMode() {
 		return targets
@@ -4826,44 +4706,23 @@ func applyPlanSignFloor(targets []DispatchTarget, state *State) []DispatchTarget
 }
 
 // planSignIntent returns +1 for charge, -1 for discharge, 0 for idle /
-// unknown. Reads SlotDirective first (energy path), falls back to
-// PlanTarget (legacy path). Centralises the multi-source lookup so the
-// floor and any future intent-aware code stay aligned.
+// unknown.
 func planSignIntent(state *State) int {
-	const idleWh = 50.0     // a near-zero per-slot energy is idle, not signed
-	const idleGridW = 100.0 // matches mpc.IdleGateThresholdW for sign decisions
-	if state.SlotDirective != nil {
-		if dir, ok := planDirectiveForIntent(state); ok {
-			if dir.intentEnergyWh() > idleWh {
-				// A charge-from-PV-surplus slot has no hard charge commitment
-				// (see coverLoadChargeSlot) — report idle intent so the sign
-				// floor doesn't clamp a legitimate cover-load discharge.
-				if coverLoadChargeSlot(state, dir) {
-					return 0
-				}
-				return +1
-			}
-			if dir.intentEnergyWh() < -idleWh {
-				return -1
-			}
+	const idleWh = 50.0 // a near-zero per-slot energy is idle, not signed
+	dir, ok := planDirectiveForIntent(state)
+	switch {
+	case !ok:
+		return 0
+	case dir.intentEnergyWh() > idleWh:
+		// A charge-from-PV-surplus slot has no hard charge commitment
+		// (see coverLoadChargeSlot) — report idle intent so the sign
+		// floor doesn't clamp a legitimate cover-load discharge.
+		if coverLoadChargeSlot(state, dir) {
 			return 0
 		}
-	}
-	if state.PlanTarget != nil {
-		if modeStr, gridW, ok := planTargetForIntent(state); ok {
-			switch Mode(modeStr) {
-			case ModeCharge:
-				return +1
-			case ModeSelfConsumption:
-				// mpc.actionToSlot encodes a planned discharge-to-export
-				// as ("self_consumption", negative_grid_w). Mirror that
-				// mapping here: negative grid target = discharge intent.
-				if gridW < -idleGridW {
-					return -1
-				}
-				return 0
-			}
-		}
+		return +1
+	case dir.intentEnergyWh() < -idleWh:
+		return -1
 	}
 	return 0
 }

@@ -79,7 +79,7 @@ func runImportPlan(t *testing.T, c importPlanCase) (hours []importPlanHour, prom
 	}
 	s.setup = func(s *simSite) {
 		s.state.PeakImportCeilingW, s.state.importHourZone = c.ceilingW, zone
-		s.state.Mode, s.state.UseEnergyDispatch = ModePlannerArbitrage, true
+		s.state.Mode = ModePlannerArbitrage
 		s.state.SlotDirective = func(now time.Time) (SlotDirective, bool) {
 			d, ok := svc.SlotDirectiveAt(now)
 			if !ok {

@@ -20,7 +20,6 @@ func TestBatteryBoostEnergyDispatchCoversOnlyLeasedLoadpointWatts(t *testing.T) 
 	now := time.Now()
 	state := NewState(0, 0, "ferroamp")
 	state.Mode = ModePlannerArbitrage
-	state.UseEnergyDispatch = true
 	state.SlewRateW = 100000
 	state.MinDispatchIntervalS = 0
 	state.BatteryBoostEVChargingW = 3000
@@ -167,7 +166,6 @@ func TestBatteryBoostCoversCarWhatTheSlotSays(t *testing.T) {
 			now := time.Now()
 			state := NewState(0, 0, "ferroamp")
 			state.Mode = ModePlannerArbitrage
-			state.UseEnergyDispatch = true
 			state.SlewRateW = 100000
 			state.MinDispatchIntervalS = 0
 			state.DriverLimits = map[string]PowerLimits{"battery": {MaxChargeW: 10000, MaxDischargeW: 10000}}
@@ -212,7 +210,6 @@ func TestBatteryBoostFollowsTheCarBothWays(t *testing.T) {
 			now := time.Now()
 			state := NewState(0, 0, "ferroamp")
 			state.Mode = ModePlannerArbitrage
-			state.UseEnergyDispatch = true
 			state.SlewRateW = tc.slewW
 			state.MinDispatchIntervalS = 0
 			state.DriverLimits = map[string]PowerLimits{"battery": {MaxChargeW: 10000, MaxDischargeW: 10000}}
@@ -276,7 +273,6 @@ func newBoostSite(t *testing.T, mode Mode, slot SlotDirective, toleranceW, slewW
 	}{{"ferroamp", 0, 0.6}})
 	s.st = NewState(0, toleranceW, "ferroamp")
 	s.st.Mode = mode
-	s.st.UseEnergyDispatch = true
 	s.st.SlewRateW = slewW
 	s.st.MinDispatchIntervalS = 0
 	s.st.DriverLimits = map[string]PowerLimits{"ferroamp": {MaxChargeW: 10000, MaxDischargeW: 10000}}
@@ -404,44 +400,28 @@ func TestBatteryBoostNoExportCutsAtOnceWhenTheCarStops(t *testing.T) {
 // A boost that ends where the plan's charge slot begins: the car stops as
 // the slot turns. The hold after the boost does not hold the charge back.
 // The discharge stops on the next tick, past the slew limit, and the
-// battery reaches the plan's charge within the 500 W slew ramp, on the
-// energy path and on the legacy grid-target path.
+// battery reaches the plan's charge within the 500 W slew ramp.
 func TestBatteryBoostEndingAtAChargeSlotCharges(t *testing.T) {
 	for _, mode := range []Mode{ModePlannerArbitrage, ModePlannerPassiveArbitrage} {
-		for _, legacy := range []bool{false, true} {
-			name := string(mode)
-			if legacy {
-				name += " legacy"
+		t.Run(string(mode), func(t *testing.T) {
+			site := newBoostSite(t, mode, boostIdleSlot, 42, 500)
+			for range 40 {
+				site.tick(500, 8000, 8000, 8000)
 			}
-			t.Run(name, func(t *testing.T) {
-				site := newBoostSite(t, mode, boostIdleSlot, 42, 500)
-				planGridW := 500.0
-				if legacy {
-					site.st.UseEnergyDispatch = false
-					site.st.SlotDirective = nil
-					site.st.PlanTarget = func(time.Time) (string, float64, string, bool) {
-						return string(ModeSelfConsumption), planGridW, "plan", true
-					}
+			if site.battery > -8000 {
+				t.Fatalf("boost: battery %.0f W, want the 8.5 kW covered", site.battery)
+			}
+			site.setSlot(boostChargeSlot)
+			var grid float64
+			for i := range 20 {
+				grid = site.tick(500, 0, 0, 0)
+				if site.battery < 0 {
+					t.Fatalf("tick %d after the boost: battery %.0f W, want the discharge cut", i, site.battery)
 				}
-				for range 40 {
-					site.tick(500, 8000, 8000, 8000)
-				}
-				if site.battery > -8000 {
-					t.Fatalf("boost: battery %.0f W, want the 8.5 kW covered", site.battery)
-				}
-				site.setSlot(boostChargeSlot)
-				planGridW = boostChargeSlot.PlannedGridW
-				var grid float64
-				for i := range 20 {
-					grid = site.tick(500, 0, 0, 0)
-					if site.battery < 0 {
-						t.Fatalf("tick %d after the boost: battery %.0f W, want the discharge cut", i, site.battery)
-					}
-				}
-				if math.Abs(site.battery-5000) > 100 || math.Abs(grid-5500) > 100 {
-					t.Fatalf("charge slot: battery %.0f W, grid %.0f W, want the plan's 5 kW charge at 5.5 kW import", site.battery, grid)
-				}
-			})
-		}
+			}
+			if math.Abs(site.battery-5000) > 100 || math.Abs(grid-5500) > 100 {
+				t.Fatalf("charge slot: battery %.0f W, grid %.0f W, want the plan's 5 kW charge at 5.5 kW import", site.battery, grid)
+			}
+		})
 	}
 }

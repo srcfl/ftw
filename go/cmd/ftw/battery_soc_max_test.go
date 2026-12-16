@@ -18,7 +18,6 @@ func TestConfiguredSoCMaxStopsDispatch(t *testing.T) {
 			ctrl := newControlStateFromConfig(cfg)
 			ctrl.Mode = mode
 			ctrl.SlewEnabled = false
-			ctrl.UseEnergyDispatch = true
 			ctrl.SlotDirective = func(now time.Time) (control.SlotDirective, bool) {
 				return control.SlotDirective{
 					SlotStart: now, SlotEnd: now.Add(15 * time.Minute),

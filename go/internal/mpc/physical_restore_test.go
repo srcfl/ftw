@@ -59,9 +59,8 @@ func TestNativeRestoredPVPlanCannotRegainExecution(t *testing.T) {
 		return // refusing activation is safe
 	}
 	dir, active := svc.SlotDirectiveAt(now)
-	_, _, _, legacy := svc.SlotAt(now)
-	if active || legacy || !svc.PlanSnapshot().Outdated {
-		t.Fatalf("restored PV plan regained execution: active=%v legacy=%v outdated=%v proof=%+v EV budgets=%v", active, legacy, svc.PlanSnapshot().Outdated, dir.PVCurtailment, dir.LoadpointEnergyWh)
+	if active || !svc.PlanSnapshot().Outdated {
+		t.Fatalf("restored PV plan regained execution: active=%v outdated=%v proof=%+v EV budgets=%v", active, svc.PlanSnapshot().Outdated, dir.PVCurtailment, dir.LoadpointEnergyWh)
 	}
 }
 
@@ -100,9 +99,6 @@ func TestNativeRestoreFuturePVDependencyRequiresNewPlan(t *testing.T) {
 	}
 	if _, ok := svc.SlotDirectiveAt(now); ok {
 		t.Fatal("future PV dependency regained execution")
-	}
-	if _, _, _, ok := svc.SlotAt(now); ok {
-		t.Fatal("legacy path regained execution")
 	}
 	svc.InstallPlan(plan, p, p.Loadpoint.ID)
 	if _, ok := svc.SlotDirectiveAt(now); !ok {
@@ -145,9 +141,8 @@ func TestNativeReserveCostKeepsExecutionButCannotActivateArchive(t *testing.T) {
 	assertExecution := func(want bool) {
 		t.Helper()
 		_, active := svc.SlotDirectiveAt(time.Now())
-		_, _, _, legacy := svc.SlotAt(time.Now())
-		if active != want || legacy != want || svc.PlanSnapshot().Outdated == want {
-			t.Fatalf("execution=%v legacy=%v outdated=%v, want execution=%v", active, legacy, svc.PlanSnapshot().Outdated, want)
+		if active != want || svc.PlanSnapshot().Outdated == want {
+			t.Fatalf("execution=%v outdated=%v, want execution=%v", active, svc.PlanSnapshot().Outdated, want)
 		}
 	}
 	assertExecution(true)

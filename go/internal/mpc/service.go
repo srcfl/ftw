@@ -715,9 +715,8 @@ type SlotDirective struct {
 }
 
 // SlotDirectiveAt returns the energy-allocation directive for the slot
-// containing `now`. Non-breaking companion to SlotAt — the control loop
-// switches to this when the new dispatch path is enabled; SlotAt stays
-// for the legacy grid-target path until that's retired.
+// containing `now`. The plan is a scheduler (decides WHEN); the EMS is the
+// regulator (decides HOW).
 func (s *Service) SlotDirectiveAt(now time.Time) (SlotDirective, bool) {
 	if s == nil {
 		return SlotDirective{}, false
@@ -920,44 +919,8 @@ func livePVSurplusSoCCap(actions []Action, current int, p Params) float64 {
 	return cap
 }
 
-// SlotAt returns the plan's directive for the slot containing `now`.
-// Returns (mode, grid_target_w, decision_id, ok). Dispatch uses `mode` to
-// select the EMS strategy and `grid_target_w` as the PI setpoint. decision_id
-// identifies the same accepted plan used for that target. The plan is a
-// scheduler (decides WHEN); the EMS is the regulator (decides HOW).
-//
-// Legacy — the new path uses SlotDirectiveAt.
-func (s *Service) SlotAt(now time.Time) (string, float64, string, bool) {
-	if s == nil {
-		return "", 0, "", false
-	}
-	s.mu.RLock()
-	p := s.last
-	currentContract := s.executionPlan == p
-	failedReplacement := s.failedReplanGeneration > s.publishedReplanGeneration
-	params := s.lastParams
-	if params.Mode == "" {
-		params = s.Defaults
-	}
-	s.mu.RUnlock()
-	if p == nil || failedReplacement || !s.planExecutionAllowed(p, params.PVCurtailment, currentContract) {
-		return "", 0, "", false
-	}
-	if time.Since(time.UnixMilli(p.GeneratedAtMs)) > MaxPlanAge {
-		return "", 0, "", false
-	}
-	nowMs := now.UnixMilli()
-	for _, a := range p.Actions {
-		end := a.SlotStartMs + int64(a.SlotLenMin)*60*1000
-		if nowMs >= a.ExecutionStart() && nowMs < end {
-			mode, gridW, ok := actionToSlot(a, params.Mode)
-			return mode, gridW, p.DecisionID, ok
-		}
-	}
-	return "", 0, "", false
-}
-
 // actionToSlot translates an MPC action into (mode_string, grid_target_w, true).
+// The mode string is the action's ems_mode. Dispatch reads neither.
 // The mapping from planner-mode + action to EMS mode:
 //   - self_consumption → always self_consumption with grid_target=0
 //   - passive_arbitrage → "charge" when the plan says charge, otherwise

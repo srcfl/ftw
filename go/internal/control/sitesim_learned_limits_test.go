@@ -72,7 +72,7 @@ func runLearnedNight(t *testing.T, learned bool) []learnedNightQuarter {
 	p.HouseW = [3]float64{400, 400, 400}
 	s := &simSite{p: p, lp: simLoadpoint()}
 	s.setup = func(s *simSite) {
-		s.state.Mode, s.state.UseEnergyDispatch = ModePlannerArbitrage, true
+		s.state.Mode = ModePlannerArbitrage
 		s.state.SlotDirective = func(now time.Time) (SlotDirective, bool) {
 			d, ok := svc.SlotDirectiveAt(now)
 			if !ok {

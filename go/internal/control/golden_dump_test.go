@@ -90,11 +90,6 @@ type goldenSlot struct {
 	RemainingS float64 `json:"remaining_s"`
 }
 
-type goldenLegacyPlan struct {
-	Mode  string  `json:"mode"`
-	GridW float64 `json:"grid_w"`
-}
-
 type goldenStateInputs struct {
 	Mode                      string            `json:"mode"`
 	GridTargetW               float64           `json:"grid_target_w"`
@@ -103,7 +98,6 @@ type goldenStateInputs struct {
 	SlewEnabled               bool              `json:"slew_enabled"`
 	MinDispatchIntervalS      int               `json:"min_dispatch_interval_s"`
 	HoldoffActive             bool              `json:"holdoff_active"`
-	UseEnergyDispatch         bool              `json:"use_energy_dispatch"`
 	EVChargingW               float64           `json:"ev_charging_w"`
 	BatteryCoversEV           bool              `json:"battery_covers_ev"`
 	BatteryBoostEVChargingW   float64           `json:"battery_boost_ev_charging_w"`
@@ -131,7 +125,6 @@ type goldenInputs struct {
 	Batteries   []goldenBattery   `json:"batteries"`
 	State       goldenStateInputs `json:"state"`
 	Slot        *goldenSlot       `json:"slot,omitempty"`
-	LegacyPlan  *goldenLegacyPlan `json:"legacy_plan,omitempty"`
 }
 
 type goldenTarget struct {
@@ -274,7 +267,6 @@ func runGoldenScenarioAt(sc goldenScenario, scenarioNow time.Time, slotDirective
 	st.SlewRateW = si.SlewRateW
 	st.SlewEnabled = si.SlewEnabled
 	st.MinDispatchIntervalS = si.MinDispatchIntervalS
-	st.UseEnergyDispatch = si.UseEnergyDispatch
 	st.EVChargingW = si.EVChargingW
 	st.BatteryCoversEV = si.BatteryCoversEV
 	st.BatteryBoostEVChargingW = si.BatteryBoostEVChargingW
@@ -318,12 +310,6 @@ func runGoldenScenarioAt(sc goldenScenario, scenarioNow time.Time, slotDirective
 				HasPlannedGridW:     slot.HasPlannedGridW,
 				LivePVSurplusSoCCap: slot.LivePVSurplusSoCCap,
 			}, true
-		}
-	}
-	if sc.Inputs.LegacyPlan != nil {
-		lp := *sc.Inputs.LegacyPlan
-		st.PlanTarget = func(_ time.Time) (string, float64, string, bool) {
-			return lp.Mode, lp.GridW, "", true
 		}
 	}
 
@@ -452,7 +438,6 @@ func incidentScenarios() []goldenScenario {
 	planner := func(mode Mode) goldenStateInputs {
 		s := defaultGoldenState(mode)
 		s.GridToleranceW = 60
-		s.UseEnergyDispatch = true
 		return s
 	}
 	var out []goldenScenario
@@ -683,7 +668,6 @@ func targetedScenarios() []goldenScenario {
 
 	// Per-phase overage, export side (signed negative amps, discharge slot).
 	pe := defaultGoldenState(ModePlannerArbitrage)
-	pe.UseEnergyDispatch = true
 	pe.SiteFuseAmps = 16
 	pe.SiteFuseVoltage = 230
 	pe.SiteFusePhases = 3
@@ -698,7 +682,6 @@ func targetedScenarios() []goldenScenario {
 
 	// Plan/exec sign floor: discharge slot, slew-anchored exec still charging.
 	sf := defaultGoldenState(ModePlannerArbitrage)
-	sf.UseEnergyDispatch = true
 	sf.SlewRateW = 500
 	out = append(out, mk("plan_sign_floor_discharge_slot", goldenInputs{
 		FuseMaxW: 11040, GridW: 500,
@@ -709,7 +692,6 @@ func targetedScenarios() []goldenScenario {
 
 	// Plan/exec sign floor: charge slot, slew-anchored exec still discharging.
 	sfc := defaultGoldenState(ModePlannerArbitrage)
-	sfc.UseEnergyDispatch = true
 	sfc.SlewRateW = 500
 	out = append(out, mk("plan_sign_floor_charge_slot", goldenInputs{
 		FuseMaxW: 11040, GridW: 500,
@@ -755,7 +737,6 @@ func targetedScenarios() []goldenScenario {
 
 	// Joint fuse allocator: EV + battery charge share the import budget.
 	jf := defaultGoldenState(ModePlannerPassiveArbitrage)
-	jf.UseEnergyDispatch = true
 	jf.EVChargingW = 6000
 	out = append(out, mk("fuse_joint_ev_allocator_saturates", goldenInputs{
 		FuseMaxW: 11040, GridW: 7000,
@@ -766,7 +747,6 @@ func targetedScenarios() []goldenScenario {
 
 	// MaxExportW ceiling tighter than the fuse on a discharge slot.
 	me := defaultGoldenState(ModePlannerArbitrage)
-	me.UseEnergyDispatch = true
 	me.MaxExportW = 8000
 	out = append(out, mk("max_export_ceiling_scales_discharge", goldenInputs{
 		FuseMaxW: 11040, GridW: -3000,
@@ -1006,7 +986,6 @@ func earlyExitScenarios() []goldenScenario {
 	// reason for the breaker to trip.
 	stale := phases3(defaultGoldenState(ModePlannerArbitrage), 0)
 	stale.GridToleranceW = 60
-	stale.UseEnergyDispatch = true
 	out = append(out, mk("deadband_stale_plan_fallback_per_phase_binds", goldenInputs{
 		FuseMaxW: 11040, GridW: 20,
 		MeterPhases: &goldenPhases{L1A: 19, L2A: 5, L3A: 5},
@@ -1140,7 +1119,6 @@ func slewScenarios() []goldenScenario {
 	plan := func(mode Mode, slewW float64) goldenStateInputs {
 		s := react(mode, slewW)
 		s.GridToleranceW = 60
-		s.UseEnergyDispatch = true
 		return s
 	}
 	// idleSlot is the arbitrage-family idle slot: the DP deliberately chose
@@ -1502,7 +1480,6 @@ func slewSeeded() []goldenScenario {
 		}
 		if mode.IsPlannerMode() {
 			in.State.GridToleranceW = 60
-			in.State.UseEnergyDispatch = true
 			if rng.Float64() < 0.12 {
 				in.Slot = staleSlot()
 			} else {
@@ -1628,7 +1605,6 @@ func seededPlanner() []goldenScenario {
 		bats := seededBatteries(rng, n, 0.05, 0.95)
 		st := defaultGoldenState(mode)
 		st.GridToleranceW = 60
-		st.UseEnergyDispatch = true
 
 		in := goldenInputs{
 			FuseMaxW:  11040,
@@ -1640,16 +1616,10 @@ func seededPlanner() []goldenScenario {
 			in.PV = []goldenPV{{Driver: "pv-0", PowerW: -roundW(rng.Float64() * 7000)}}
 		}
 
-		useLegacy := mode == ModePlannerArbitrage && rng.Float64() < 0.15
+		if mode == ModePlannerArbitrage && rng.Float64() < 0.15 {
+			continue // ran on the removed legacy plan target
+		}
 		switch {
-		case useLegacy:
-			in.State.UseEnergyDispatch = false
-			lpModes := []string{"self_consumption", "charge"}
-			lp := &goldenLegacyPlan{Mode: lpModes[rng.Intn(2)]}
-			if lp.Mode == "self_consumption" {
-				lp.GridW = roundW(rng.Float64()*4000 - 2000)
-			}
-			in.LegacyPlan = lp
 		case rng.Float64() < 0.12:
 			in.Slot = staleSlot()
 		default:
@@ -1720,7 +1690,6 @@ func seededFuse() []goldenScenario {
 		case 3:
 			st = defaultGoldenState(ModePlannerArbitrage)
 			st.GridToleranceW = 60
-			st.UseEnergyDispatch = true
 			energy := 2500.0
 			if !importSide {
 				energy = -2500.0
@@ -1826,7 +1795,6 @@ func seededSiblings() []goldenScenario {
 		if i%5 == 4 {
 			st = defaultGoldenState(ModePlannerArbitrage)
 			st.GridToleranceW = 60
-			st.UseEnergyDispatch = true
 			energy := -1200.0
 			if !importDir {
 				energy = 1200.0
@@ -1876,7 +1844,6 @@ func seededEVBoost() []goldenScenario {
 		case 2:
 			st = defaultGoldenState(ModePlannerArbitrage)
 			st.GridToleranceW = 60
-			st.UseEnergyDispatch = true
 			slot = slotFor(-roundW(500+rng.Float64()*2000), "arbitrage")
 		}
 		st.BatteryCoversEV = i%2 == 0

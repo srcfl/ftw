@@ -22,7 +22,6 @@ func coverLoadSite(mode Mode, toleranceW, gridW, batteryW float64) (*telemetry.S
 	}{{"ferroamp", batteryW, 0.6}})
 	st := NewState(0, toleranceW, "ferroamp")
 	st.Mode = mode
-	st.UseEnergyDispatch = true
 	st.SlewRateW = 100_000
 	st.MinDispatchIntervalS = 0
 	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return dir, true }
@@ -74,30 +73,6 @@ func TestNoExportDischargeHoldsTheBandAboveZero(t *testing.T) {
 				t.Fatalf("settled at %.0f W discharge with the grid at %.0f W, want 0–84 W import", battery, grid)
 			}
 		})
-	}
-}
-
-// The legacy plan path can carry a negative grid target, meant for PV
-// export. An idle battery under such a plan must not discharge toward it,
-// not even on the first tick.
-func TestNoExportIgnoresANegativePlannedGridForTheBattery(t *testing.T) {
-	store, st := coverLoadSite(ModePlannerPassiveArbitrage, 42, 800, 0)
-	st.SlotDirective = nil
-	st.PlanTarget = func(time.Time) (string, float64, string, bool) {
-		return string(ModeSelfConsumption), -1365, "plan", true
-	}
-	load, battery := 800.0, 0.0
-	for i := range 10 {
-		grid, soc := load+battery, 0.6
-		store.Update("ferroamp", telemetry.DerMeter, grid, nil, nil)
-		store.Update("ferroamp", telemetry.DerBattery, battery, &soc, nil)
-		battery = batteryTarget(t, store, st, battery)
-		if grid := load + battery; grid < 0 {
-			t.Fatalf("tick %d: discharging %.0f W exports %.0f W", i, -battery, -grid)
-		}
-	}
-	if battery > -700 {
-		t.Fatalf("settled at %.0f W, want the 800 W load covered", battery)
 	}
 }
 

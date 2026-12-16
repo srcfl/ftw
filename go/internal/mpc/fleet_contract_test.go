@@ -204,9 +204,6 @@ func TestRestoredPVPlanWithoutCapabilityCannotExecute(t *testing.T) {
 	if _, ok := s.SlotDirectiveAt(now); ok {
 		t.Fatal("missing proof permitted EV/battery execution")
 	}
-	if _, _, _, ok := s.SlotAt(now); ok {
-		t.Fatal("missing proof permitted legacy execution")
-	}
 	if !s.PlanSnapshot().Outdated {
 		t.Fatal("missing proof was shown as executable")
 	}

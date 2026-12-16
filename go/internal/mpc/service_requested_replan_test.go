@@ -53,10 +53,7 @@ func TestPlanSnapshotFailedRequestDoesNotMakeOldPlanCurrent(t *testing.T) {
 func assertPlanDispatchAvailable(t *testing.T, svc *Service, now time.Time, want bool) {
 	t.Helper()
 	if _, ok := svc.SlotDirectiveAt(now); ok != want {
-		t.Fatalf("energy dispatch available=%v, want %v", ok, want)
-	}
-	if _, _, _, ok := svc.SlotAt(now); ok != want {
-		t.Fatalf("legacy dispatch available=%v, want %v", ok, want)
+		t.Fatalf("dispatch available=%v, want %v", ok, want)
 	}
 }
 

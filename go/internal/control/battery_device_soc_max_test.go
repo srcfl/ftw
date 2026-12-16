@@ -15,8 +15,8 @@ import (
 func deviceCappedBatterySite(soc float64, data string) (*telemetry.Store, *State, map[string]float64) {
 	tel, st, capacities := fullBatterySite(soc, 0)
 	tel.Update("battery", telemetry.DerBattery, 0, &soc, json.RawMessage(data))
-	st.PlanTarget = func(time.Time) (string, float64, string, bool) {
-		return string(ModeCharge), 2000, "charge", true
+	st.SlotDirective = func(now time.Time) (SlotDirective, bool) {
+		return SlotDirective{SlotStart: now, SlotEnd: now.Add(15 * time.Minute), BatteryEnergyWh: 500}, true
 	}
 	return tel, st, capacities
 }

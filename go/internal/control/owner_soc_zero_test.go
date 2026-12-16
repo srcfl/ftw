@@ -36,21 +36,19 @@ func TestSoCFloorsUnderCoresOwn(t *testing.T) {
 	}
 }
 
-func dispatchAtSoC(mode Mode, energy bool, lim PowerLimits, currentW, soc float64) []DispatchTarget {
+func dispatchAtSoC(mode Mode, lim PowerLimits, currentW, soc float64) []DispatchTarget {
 	store := seedStore(2000+currentW, []struct {
 		name          string
 		currentW, soc float64
 	}{{"bat", currentW, soc}})
 	st := NewState(0, 50, "ferroamp")
 	st.Mode = mode
-	st.UseEnergyDispatch = energy
 	st.SlewRateW = 10000
 	st.MinDispatchIntervalS = 0
 	st.DriverLimits = map[string]PowerLimits{"bat": lim}
 	st.SlotDirective = func(now time.Time) (SlotDirective, bool) {
 		return SlotDirective{SlotStart: now, SlotEnd: now.Add(15 * time.Minute), BatteryEnergyWh: -500, Strategy: "arbitrage"}, true
 	}
-	st.PlanTarget = func(time.Time) (string, float64, string, bool) { return "self_consumption", 0, "self", true }
 	out := ComputeDispatch(store, st, caps(map[string]float64{"bat": 15200}), 11040)
 	for i := range out {
 		out[i].TargetW = math.Round(out[i].TargetW) // the energy path counts real time
@@ -64,23 +62,21 @@ func TestAChosenZeroFloorUsesTheWholeBattery(t *testing.T) {
 	chosen := PowerLimits{SoCMinSet: true}
 	discharges := 0
 	for _, mode := range []Mode{ModeSelfConsumption, ModePlannerPassiveArbitrage, ModePlannerArbitrage} {
-		for _, energy := range []bool{false, true} {
-			for _, running := range []float64{0, -2000} {
-				got, want := dispatchAtSoC(mode, energy, chosen, running, 0.03), dispatchAtSoC(mode, energy, PowerLimits{}, running, 0.50)
-				if !reflect.DeepEqual(got, want) {
-					t.Errorf("%s energy=%v at %.0f W, floor 0, SoC 3 %%: %+v, want %+v as at 50 %%", mode, energy, running, got, want)
-				}
-				if len(got) == 1 && got[0].TargetW < 0 {
-					discharges++
-				}
-				empty, atFive := dispatchAtSoC(mode, energy, chosen, running, 0), dispatchAtSoC(mode, energy, PowerLimits{}, running, 0.05)
-				if !reflect.DeepEqual(empty, atFive) {
-					t.Errorf("%s energy=%v at %.0f W, floor 0, empty: %+v, want %+v as at 5 %%", mode, energy, running, empty, atFive)
-				}
-				for _, tg := range append(empty, dispatchAtSoC(mode, energy, PowerLimits{SoCMin: 0.03}, running, 0.03)...) {
-					if tg.TargetW < 0 {
-						t.Errorf("%s energy=%v at %.0f W: %+v, want no discharge when empty or at 3 %% nobody chose", mode, energy, running, tg)
-					}
+		for _, running := range []float64{0, -2000} {
+			got, want := dispatchAtSoC(mode, chosen, running, 0.03), dispatchAtSoC(mode, PowerLimits{}, running, 0.50)
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("%s at %.0f W, floor 0, SoC 3 %%: %+v, want %+v as at 50 %%", mode, running, got, want)
+			}
+			if len(got) == 1 && got[0].TargetW < 0 {
+				discharges++
+			}
+			empty, atFive := dispatchAtSoC(mode, chosen, running, 0), dispatchAtSoC(mode, PowerLimits{}, running, 0.05)
+			if !reflect.DeepEqual(empty, atFive) {
+				t.Errorf("%s at %.0f W, floor 0, empty: %+v, want %+v as at 5 %%", mode, running, empty, atFive)
+			}
+			for _, tg := range append(empty, dispatchAtSoC(mode, PowerLimits{SoCMin: 0.03}, running, 0.03)...) {
+				if tg.TargetW < 0 {
+					t.Errorf("%s at %.0f W: %+v, want no discharge when empty or at 3 %% nobody chose", mode, running, tg)
 				}
 			}
 		}

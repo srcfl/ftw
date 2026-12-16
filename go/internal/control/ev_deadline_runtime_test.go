@@ -37,7 +37,6 @@ func TestJoinedNoBatteryNoPlanGoalContinuity(t *testing.T) {
 	tel.RecordDriverSuccess(cfg.DriverName)
 	st := NewState(0, 0, "meter")
 	st.Mode = ModePlannerArbitrage
-	st.UseEnergyDispatch = true
 	st.SiteFuseAmps = 25
 	st.SiteFuseVoltage = 230
 	st.SiteFusePhases = 3
@@ -126,7 +125,6 @@ func TestJoinedMixedPhaseNoCreditBeforeMeasuredReduction(t *testing.T) {
 	tel := telemetry.NewStore()
 	st := NewState(0, 0, "meter")
 	st.Mode = ModePlannerArbitrage
-	st.UseEnergyDispatch = true
 	st.SiteFuseAmps = 25
 	st.SiteFuseVoltage = 230
 	st.SiteFusePhases = 3
@@ -253,7 +251,6 @@ func TestJoinedNoPlanGoalSmallCarGetsChargerMinimum(t *testing.T) {
 		tel.RecordDriverSuccess(cfg.DriverName)
 		st := NewState(0, 0, "meter")
 		st.Mode = ModePlannerArbitrage
-		st.UseEnergyDispatch = true
 		st.SiteFuseAmps = 25
 		st.SiteFuseVoltage = 230
 		st.SiteFusePhases = 3

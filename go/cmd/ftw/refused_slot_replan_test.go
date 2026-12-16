@@ -47,7 +47,6 @@ func TestRefusedSlotReplansOnce(t *testing.T) {
 	lookup := func(string) mpc.PVCurtailment { return proof }
 	ctrl := control.NewState(0, 50, "meter")
 	ctrl.Mode = control.ModePlannerArbitrage
-	ctrl.UseEnergyDispatch = true
 	ctrl.MinDispatchIntervalS = 0
 	ctrl.SupportsPVCurtail = map[string]bool{"pv": true}
 	ctrl.PVGenerationLimit = lookup
@@ -81,9 +80,6 @@ func TestRefusedSlotReplansOnce(t *testing.T) {
 		}
 		dir := control.SlotDirectiveFromMPC(d)
 		return dir, control.PlanningPVDirectiveValid(ctrl, tel, dir)
-	}
-	ctrl.PlanTarget = func(time.Time) (string, float64, string, bool) {
-		return string(control.ModeCharge), 0, "refused", true
 	}
 	tick := func() []control.DispatchTarget {
 		return control.ComputeDispatch(tel, ctrl, map[string]float64{"bat": 10000}, 11040)

@@ -211,7 +211,6 @@ func newSiteClock(t *testing.T, cfg evSiteConfig) *siteClock {
 
 	st := NewState(0, 0, evSiteMeter)
 	st.Mode = ModePlannerArbitrage
-	st.UseEnergyDispatch = true
 	st.SlewEnabled = false
 	st.SlewRateW = 100_000
 	st.MinDispatchIntervalS = 0

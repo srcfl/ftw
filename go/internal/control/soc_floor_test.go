@@ -21,7 +21,6 @@ func TestPlannerFallbackKeepsHouseReserve(t *testing.T) {
 			})
 			st := NewState(0, 50, "ferroamp")
 			st.Mode = mode
-			st.UseEnergyDispatch = true
 			st.SlewRateW = 10000
 			st.MinDispatchIntervalS = 0
 			st.DriverLimits = map[string]PowerLimits{"ferroamp": {SoCMin: 0.10}}
@@ -113,7 +112,6 @@ func TestFuseReliefPassesBoostReserveButKeepsSoCFloor(t *testing.T) {
 func staleFloorState(slew float64) *State {
 	st := NewState(0, 50, "ferroamp")
 	st.Mode = ModePlannerPassiveArbitrage
-	st.UseEnergyDispatch = true
 	st.SlewRateW = slew
 	st.MinDispatchIntervalS = 0
 	st.DriverLimits = map[string]PowerLimits{"bat": {SoCMin: 0.10}, "bat2": {SoCMin: 0.10}}
@@ -225,28 +223,24 @@ func TestClampWithSoCBlocksDischargeAtFloor(t *testing.T) {
 
 // A fresh plan that asks for discharge at exactly 5 % gets no discharge.
 func TestFreshPlanNoDischargeAtFloor(t *testing.T) {
-	for _, energy := range []bool{false, true} {
-		store := seedStore(2000, []struct {
-			name          string
-			currentW, soc float64
-		}{{"bat", 0, 0.05}})
-		st := NewState(0, 50, "ferroamp")
-		st.Mode = ModePlannerArbitrage
-		st.UseEnergyDispatch = energy
-		st.SlewRateW = 10000
-		st.MinDispatchIntervalS = 0
-		st.SlotDirective = func(now time.Time) (SlotDirective, bool) {
-			return SlotDirective{SlotStart: now, SlotEnd: now.Add(15 * time.Minute), BatteryEnergyWh: -500, Strategy: "arbitrage"}, true
-		}
-		st.PlanTarget = func(time.Time) (string, float64, string, bool) { return "discharge", -2000, "discharge", true }
-		targets := ComputeDispatch(store, st, caps(map[string]float64{"bat": 15200}), 11040)
-		if st.PlanStale {
-			t.Fatalf("energy=%v: expected a fresh plan", energy)
-		}
-		for _, tg := range targets {
-			if tg.TargetW < 0 {
-				t.Errorf("energy=%v: SoC exactly 5 %%, %s ordered %.0f W", energy, tg.Driver, tg.TargetW)
-			}
+	store := seedStore(2000, []struct {
+		name          string
+		currentW, soc float64
+	}{{"bat", 0, 0.05}})
+	st := NewState(0, 50, "ferroamp")
+	st.Mode = ModePlannerArbitrage
+	st.SlewRateW = 10000
+	st.MinDispatchIntervalS = 0
+	st.SlotDirective = func(now time.Time) (SlotDirective, bool) {
+		return SlotDirective{SlotStart: now, SlotEnd: now.Add(15 * time.Minute), BatteryEnergyWh: -500, Strategy: "arbitrage"}, true
+	}
+	targets := ComputeDispatch(store, st, caps(map[string]float64{"bat": 15200}), 11040)
+	if st.PlanStale {
+		t.Fatal("expected a fresh plan")
+	}
+	for _, tg := range targets {
+		if tg.TargetW < 0 {
+			t.Errorf("SoC exactly 5 %%, %s ordered %.0f W", tg.Driver, tg.TargetW)
 		}
 	}
 }
@@ -287,38 +281,34 @@ func TestFuseTargetBoundsAtFloor(t *testing.T) {
 // the planner sets soc_min 10 %, and most discharge orders in seeds 207534
 // and 207536 came on a fresh plan.
 func TestFreshPlanKeepsSoCMin(t *testing.T) {
-	run := func(energy bool, soc float64) []DispatchTarget {
+	run := func(soc float64) []DispatchTarget {
 		store := seedStore(2000, []struct {
 			name          string
 			currentW, soc float64
 		}{{"bat", 0, soc}})
 		st := NewState(0, 50, "ferroamp")
 		st.Mode = ModePlannerPassiveArbitrage
-		st.UseEnergyDispatch = energy
 		st.SlewRateW = 10000
 		st.MinDispatchIntervalS = 0
 		st.DriverLimits = map[string]PowerLimits{"bat": {SoCMin: 0.10}}
 		st.SlotDirective = func(now time.Time) (SlotDirective, bool) {
 			return SlotDirective{SlotStart: now, SlotEnd: now.Add(15 * time.Minute), BatteryEnergyWh: -500, Strategy: "self_consumption"}, true
 		}
-		st.PlanTarget = func(time.Time) (string, float64, string, bool) { return "self_consumption", 0, "self", true }
 		targets := ComputeDispatch(store, st, caps(map[string]float64{"bat": 15200}), 11040)
 		if st.PlanStale {
-			t.Fatalf("energy=%v SoC %.2f: expected a fresh plan", energy, soc)
+			t.Fatalf("SoC %.2f: expected a fresh plan", soc)
 		}
 		return targets
 	}
-	for _, energy := range []bool{false, true} {
-		for _, soc := range []float64{0.08, 0.10} {
-			for _, tg := range run(energy, soc) {
-				if tg.TargetW < 0 {
-					t.Errorf("energy=%v SoC %.2f, soc_min 10 %%: %s ordered %.0f W", energy, soc, tg.Driver, tg.TargetW)
-				}
+	for _, soc := range []float64{0.08, 0.10} {
+		for _, tg := range run(soc) {
+			if tg.TargetW < 0 {
+				t.Errorf("SoC %.2f, soc_min 10 %%: %s ordered %.0f W", soc, tg.Driver, tg.TargetW)
 			}
 		}
-		if targets := run(energy, 0.12); len(targets) == 0 || targets[0].TargetW >= 0 {
-			t.Errorf("energy=%v SoC 12 %%, soc_min 10 %%: %+v, want discharge", energy, targets)
-		}
+	}
+	if targets := run(0.12); len(targets) == 0 || targets[0].TargetW >= 0 {
+		t.Errorf("SoC 12 %%, soc_min 10 %%: %+v, want discharge", targets)
 	}
 }
 
@@ -348,7 +338,6 @@ func TestHardFloorStopsRunningDischarge(t *testing.T) {
 				st.SlotDirective = func(now time.Time) (SlotDirective, bool) {
 					return SlotDirective{SlotStart: now, SlotEnd: now.Add(15 * time.Minute), Strategy: "self_consumption"}, true
 				}
-				st.PlanTarget = func(time.Time) (string, float64, string, bool) { return "self_consumption", 0, "self", true }
 				targets := ComputeDispatch(store, st, caps(map[string]float64{"bat": 15200}), 11040)
 				if len(targets) == 0 {
 					t.Errorf("%s %s SoC %.2f: no target, the -2000 W setpoint stays", mode, c.name, soc)
@@ -456,7 +445,6 @@ func TestHardFloorStandbyRandomWalk(t *testing.T) {
 func TestOwnerFloorStandbyRandomWalk(t *testing.T) {
 	st := NewState(0, 50, "ferroamp")
 	st.Mode = ModePlannerArbitrage
-	st.UseEnergyDispatch = true
 	st.SlewEnabled = true
 	st.SlewRateW = 3000
 	st.MinDispatchIntervalS = 0

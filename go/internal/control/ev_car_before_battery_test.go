@@ -22,7 +22,6 @@ func runCarBeforeBattery(t *testing.T, coversEV bool, siteW, carW, startBatteryW
 	})
 	st := NewState(0, 50, "ferroamp")
 	st.Mode = ModePlannerPassiveArbitrage
-	st.UseEnergyDispatch = true
 	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return SlotDirective{}, false }
 	st.EVChargingW = carW
 	st.BatteryCoversEV = coversEV
@@ -149,7 +148,6 @@ func TestCarBeforeBatteryEnergyPathPVChargeOnly(t *testing.T) {
 			})
 			st := NewState(0, 50, "ferroamp")
 			st.Mode = ModePlannerPassiveArbitrage
-			st.UseEnergyDispatch = true
 			st.SlotDirective = func(time.Time) (SlotDirective, bool) { return dir, true }
 			st.EVChargingW = carW
 			st.BatteryCoversEV = coversEV

@@ -52,7 +52,6 @@ func seedDeadbandSite(gridW float64, bats []deadbandBattery) *telemetry.Store {
 func passiveArbitrageIdleState(now time.Time) *State {
 	st := NewState(0, 60, "meter")
 	st.Mode = ModePlannerPassiveArbitrage
-	st.UseEnergyDispatch = true
 	st.SlewRateW = 500
 	st.MinDispatchIntervalS = 0
 	st.SlotDirective = func(time.Time) (SlotDirective, bool) {
