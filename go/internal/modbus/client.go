@@ -55,6 +55,7 @@ type sharedConn struct {
 	addr                 string
 	allowUnverifiedLocal bool
 	requestTimeout       time.Duration
+	solarmanSerial       uint32
 	externalWriteOwner   bool // guarded by mu; only changes at process startup
 	localWaiters         atomic.Int32
 
@@ -106,16 +107,30 @@ func Dial(host string, port, unitID int) (*Capability, error) {
 // connection, dialing it only if no other capability holds it, with the
 // core's explicit policy for unauthenticated mDNS names.
 func DialWithOptions(host string, port, unitID int, allowUnverifiedLocal bool) (*Capability, error) {
-	return DialWithTimeout(host, port, unitID, allowUnverifiedLocal, 0)
+	return DialDevice(host, port, unitID, Options{AllowUnverifiedLocal: allowUnverifiedLocal})
 }
 
-// DialWithTimeout is DialWithOptions for a device slower than most: timeout
-// is how long one connect or one request may take. Zero keeps the default.
-// Handles that share an endpoint share its longest timeout, because the
-// socket, and the device's slowness, are the same for all of them.
-func DialWithTimeout(host string, port, unitID int, allowUnverifiedLocal bool, timeout time.Duration) (*Capability, error) {
-	if timeout <= 0 {
-		timeout = modbusRequestTimeout
+// Options is what one device needs beyond its address. The zero value is
+// right for most.
+type Options struct {
+	// AllowUnverifiedLocal is the core's policy for unauthenticated mDNS
+	// names.
+	AllowUnverifiedLocal bool
+	// Timeout is how long one connect or one request may take, for a device
+	// slower than most. Zero keeps the default. Handles that share an
+	// endpoint share its longest timeout, because the socket, and the
+	// device's slowness, are the same for all of them.
+	Timeout time.Duration
+	// SolarmanSerial is the serial number of the Solarman logger the device
+	// is behind: its requests go in that logger's envelope, and only reads
+	// go at all. Zero is plain Modbus TCP.
+	SolarmanSerial uint32
+}
+
+// DialDevice is DialWithOptions for a device that needs Options.
+func DialDevice(host string, port, unitID int, opt Options) (*Capability, error) {
+	if opt.Timeout <= 0 {
+		opt.Timeout = modbusRequestTimeout
 	}
 	if err := validateEndpoint(host, port, unitID); err != nil {
 		return nil, err
@@ -127,12 +142,17 @@ func DialWithTimeout(host string, port, unitID int, allowUnverifiedLocal bool, t
 	if existing := endpointConns[addr]; existing != nil {
 		existing.refs++
 		refs := existing.refs
-		mismatch := existing.allowUnverifiedLocal != allowUnverifiedLocal
+		mismatch := existing.allowUnverifiedLocal != opt.AllowUnverifiedLocal
+		if existing.solarmanSerial != opt.SolarmanSerial {
+			existing.refs--
+			registryMu.Unlock()
+			return nil, fmt.Errorf("modbus endpoint %s is already in use with another solarman_serial", addr)
+		}
 		registryMu.Unlock()
 		// The default never lengthens a session, so it must not wait for a
 		// request in flight.
-		if timeout > modbusRequestTimeout {
-			existing.raiseTimeout(timeout)
+		if opt.Timeout > modbusRequestTimeout {
+			existing.raiseTimeout(opt.Timeout)
 		}
 		slog.Info("modbus endpoint shared — reusing the device's single session",
 			"url", url, "users", refs, "unit_id", unitID)
@@ -145,8 +165,9 @@ func DialWithTimeout(host string, port, unitID int, allowUnverifiedLocal bool, t
 	conn := &sharedConn{
 		url:                  url,
 		addr:                 addr,
-		allowUnverifiedLocal: allowUnverifiedLocal,
-		requestTimeout:       timeout,
+		allowUnverifiedLocal: opt.AllowUnverifiedLocal,
+		requestTimeout:       opt.Timeout,
+		solarmanSerial:       opt.SolarmanSerial,
 		activeUnitID:         1,
 		now:                  time.Now,
 		refs:                 1,
@@ -156,7 +177,7 @@ func DialWithTimeout(host string, port, unitID int, allowUnverifiedLocal bool, t
 
 	capability := &Capability{conn: conn, unitID: unitID, url: url}
 	conn.mu.Lock()
-	cli := newTCPClientWithOptions(addr, timeout, modbusTCPKeepAlive, allowUnverifiedLocal)
+	cli := newTCPClient(addr, modbusTCPKeepAlive, opt)
 	if err := cli.Open(); err != nil {
 		if !isRetryableDialError(err) {
 			conn.mu.Unlock()
@@ -431,12 +452,13 @@ func (c *Capability) executePDU(unitID uint8, pdu []byte) ([]byte, error) {
 	return res, markTransport(err)
 }
 
-// ReadOnly tells the registry that external clients own this device. The
-// transport still checks every write, including tests and lifecycle hooks.
+// ReadOnly tells the registry that external clients own this device, or that
+// it is behind a Solarman logger. The transport still checks every write,
+// including tests and lifecycle hooks.
 func (c *Capability) ReadOnly() bool {
 	c.conn.mu.Lock()
 	defer c.conn.mu.Unlock()
-	return c.conn.externalWriteOwner
+	return c.conn.externalWriteOwner || c.conn.solarmanSerial != 0
 }
 
 // applyUnit programs the handle's unit id into the live client when it
@@ -552,7 +574,7 @@ func (c *sharedConn) reconnect() error {
 	if timeout <= 0 {
 		timeout = modbusRequestTimeout
 	}
-	cli := newTCPClientWithOptions(c.addr, timeout, modbusTCPKeepAlive, c.allowUnverifiedLocal)
+	cli := newTCPClient(c.addr, modbusTCPKeepAlive, Options{AllowUnverifiedLocal: c.allowUnverifiedLocal, Timeout: timeout, SolarmanSerial: c.solarmanSerial})
 	if err := cli.Open(); err != nil {
 		c.noteTransportFailure()
 		return markTransport(err)

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/srcfl/ftw/go/internal/api"
 	"github.com/srcfl/ftw/go/internal/arp"
@@ -118,9 +119,18 @@ func firstRunProbeDeps(configPath, driverDir string) api.Deps {
 			return mqttcli.DialWithOptions(c.Host, c.Port, c.Username, c.Password, "ftw-"+name, c.AllowUnverifiedLocal)
 		},
 		DriverModbusFactory: func(name string, c *config.ModbusConfig) (drivers.ModbusCap, error) {
-			return modbusEngine.Open(c.Host, c.Port, c.UnitID, c.AllowUnverifiedLocal)
+			return modbusEngine.OpenDevice(c.Host, c.Port, c.UnitID, modbusOptions(c))
 		},
 		DriverARPLookup: arp.Lookup,
+	}
+}
+
+// modbusOptions is what a device's settings ask of its Modbus link.
+func modbusOptions(c *config.ModbusConfig) modbuscli.Options {
+	return modbuscli.Options{
+		AllowUnverifiedLocal: c.AllowUnverifiedLocal,
+		Timeout:              time.Duration(c.TimeoutS) * time.Second,
+		SolarmanSerial:       c.SolarmanSerial,
 	}
 }
 
