@@ -33,7 +33,7 @@ help:
 	@echo "  build-amd64          cross-compile for linux/amd64"
 	@echo "  release-linux        linux tarballs in release/"
 	@echo "  release              Linux archives"
-	@echo "  run-sim              start Ferroamp + Sungrow + PCS simulators"
+	@echo "  run-sim              start Ferroamp + Sungrow simulators"
 	@echo "  sim-ocpp             dial Evify OCPP chargers at a running FTW"
 	@echo "  dev                  start sims + main app against config.local.yaml"
 	@echo "  e2e                  run the full-stack e2e test"
@@ -216,7 +216,6 @@ build:
 	else ln -sf ftw bin/forty-two-watts; fi
 	cd go && go build -tags=$(GO_TAGS) -ldflags="$(LDFLAGS)" -o ../bin/sim-ferroamp ./cmd/sim-ferroamp
 	cd go && go build -tags=$(GO_TAGS) -ldflags="$(LDFLAGS)" -o ../bin/sim-sungrow ./cmd/sim-sungrow
-	cd go && go build -tags=$(GO_TAGS) -ldflags="$(LDFLAGS)" -o ../bin/sim-pcs ./cmd/sim-pcs
 	cd go && go build -tags=$(GO_TAGS) -ldflags="$(LDFLAGS)" -o ../bin/sim-ocpp ./cmd/sim-ocpp
 	@ls -la bin/
 
@@ -256,7 +255,6 @@ run-sim:
 	@trap 'kill 0' SIGINT; \
 	(cd go && go run ./cmd/sim-ferroamp) & \
 	(cd go && go run ./cmd/sim-sungrow) & \
-	(cd go && go run ./cmd/sim-pcs) & \
 	wait
 
 # Charge-point client: needs a running FTW with ocpp.enabled (see
