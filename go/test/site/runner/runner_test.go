@@ -32,7 +32,7 @@ func TestPlanRunsWhatIsDue(t *testing.T) {
 	gh := fakeGitHub{
 		master: "m1",
 		pulls: []pull{
-			pr(1, "a1", "srcfl/ftw", false),   // control code: short set
+			pr(1, "a1", "srcfl/ftw", false),   // control code: a fast run
 			pr(2, "b1", "srcfl/ftw", false),   // docs only: nothing
 			pr(3, "c1", "someone/ftw", false), // a fork: never by default
 			pr(4, "d1", "srcfl/ftw", false),   // already has its status
@@ -41,7 +41,7 @@ func TestPlanRunsWhatIsDue(t *testing.T) {
 			1: {"go/internal/control/dispatch.go"}, 2: {"docs/x.md"},
 			3: {"go/internal/ocpp/handlers.go"}, 4: {"go/internal/loadpoint/x.go"},
 		},
-		contexts: map[string]map[string]bool{"d1": {ctxShort: true}},
+		contexts: map[string]map[string]bool{"d1": {ctxFast: true}},
 	}
 	cfg := config{Repo: "srcfl/ftw", Drafts: true, RandomAt: 2, RandomSeeds: 10}
 	night := time.Date(2026, 10, 23, 3, 0, 0, 0, time.Local)
@@ -53,13 +53,18 @@ func TestPlanRunsWhatIsDue(t *testing.T) {
 	for _, j := range jobs {
 		got = append(got, j.String()+" "+j.Set)
 	}
-	want := []string{"siterig/full on master m1 full", "siterig/short on #1 a1 short", "siterig/random on master m1 random:"}
+	want := []string{"siterig/full on master m1 full", "siterig/fast on #1 a1 full", "siterig/random on master m1 random:"}
 	if len(got) != len(want) {
 		t.Fatalf("jobs %v, want %v", got, want)
 	}
 	for i := range want {
 		if !strings.HasPrefix(got[i], want[i]) {
 			t.Fatalf("job %d: %q, want %q", i, got[i], want[i])
+		}
+		// Only a pull request runs on the fast clock; a release rests on
+		// master's run in real time.
+		if fast := jobs[i].Speed != 0; fast != (jobs[i].PR != 0) {
+			t.Errorf("%s: speed %d", got[i], jobs[i].Speed)
 		}
 	}
 

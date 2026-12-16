@@ -124,6 +124,7 @@ make verify       # tests, compose migration, vet and build
 make e2e          # full local stack
 make dev          # simulators + app
 make siterig      # FTW against device-simulator's house and a real fuse
+make siterig-fast SITERIG_LANES=10  # every scenario in 10 min; Linux
 make build-arm64  # Raspberry Pi binary
 make release      # local release artifacts only
 npm test          # web tests
