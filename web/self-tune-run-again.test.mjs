@@ -131,3 +131,25 @@ test("a failed status poll keeps polling and shows the error", async () => {
   assert.equal(elements.get("self-tune-status").textContent, "Status unavailable: unauthorized");
   assert.equal(elements.get("self-tune-cancel").style.display, "inline-block");
 });
+
+test("a good status check clears the status error and nothing else", async () => {
+  let failing = null;
+  const { elements, intervals } = await loadSelfTune({
+    active: true,
+    answer: (path) => (path === failing ? unauthorized : null),
+  });
+  const status = elements.get("self-tune-status");
+  const poll = async () => { [...intervals.values()][0](); await settle(); };
+  failing = "/api/self_tune/status";
+  await poll();
+  assert.equal(status.textContent, "Status unavailable: unauthorized");
+
+  failing = "/api/self_tune/cancel";
+  await poll();
+  assert.equal(status.textContent, "");
+
+  elements.get("self-tune-cancel").click();
+  await settle();
+  await poll();
+  assert.equal(status.textContent, "Cancel failed: unauthorized");
+});

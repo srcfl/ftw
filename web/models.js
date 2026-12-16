@@ -245,6 +245,8 @@
       apiFetch("/api/self_tune/status")
         .then(json)
         .then(function (s) {
+          // Keep other messages, such as a failed Cancel.
+          if (statusEl.textContent.startsWith("Status unavailable")) setStatus("");
           if (s.active) {
             renderProgress(s);
           } else {
