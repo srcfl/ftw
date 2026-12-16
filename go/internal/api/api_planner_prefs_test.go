@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/srcfl/ftw/go/internal/appproto"
 	"github.com/srcfl/ftw/go/internal/config"
@@ -263,6 +264,41 @@ func TestPlannerPrefsCommandKeepsTheOtherPreference(t *testing.T) {
 			}
 			if mode == control.ModeSelfConsumption && ctrl.Mode != mode {
 				t.Fatalf("preference write left manual mode: %s", ctrl.Mode)
+			}
+		})
+	}
+}
+
+// A save that keeps the planner mode keeps a battery hold. A save that
+// changes the mode ends it, as any mode change does.
+func TestPlannerPrefsSaveKeepsAHoldUnlessTheModeChanges(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mode   control.Mode
+		export config.BatteryExport
+		kept   bool
+	}{
+		{"safety_k only", control.ModePlannerPassiveArbitrage, config.BatteryExportNotAllowed, true},
+		{"export, same mode", control.ModePlannerPassiveArbitrage, config.BatteryExportUnknown, true},
+		{"export, new mode", control.ModePlannerPassiveArbitrage, config.BatteryExportAllowed, false},
+		{"planner_self to passive", control.ModePlannerSelf, config.BatteryExportNotAllowed, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, ctrl := siteServer(t)
+			ctrl.Mode = tc.mode
+			now := time.Now()
+			hold := control.BatteryManualHold{PowerW: 2000, SetBy: "agent:a", ExpiresAt: now.Add(30 * time.Minute)}
+			if err := srv.HoldBattery(hold, now); err != nil {
+				t.Fatal(err)
+			}
+			if err := srv.applyPlannerPrefs(0.7, tc.export); err != nil {
+				t.Fatal(err)
+			}
+			if _, held := srv.BatteryHold(now); held != tc.kept {
+				t.Fatalf("held = %v, want %v; mode=%s", held, tc.kept, ctrl.Mode)
+			}
+			if want := control.Mode(tc.export.PlannerModeKey()); ctrl.Mode != want {
+				t.Fatalf("mode = %s, want %s", ctrl.Mode, want)
 			}
 		})
 	}
