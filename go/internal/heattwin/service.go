@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"math"
 	"os"
@@ -18,6 +19,8 @@ const (
 	specFile   = "heat-twin.json"
 	rowsFile   = "heat-twin-rows.jsonl"
 	maxReading = 15 * time.Minute // a floor gateway reports every five
+	keepRows   = 366 * 96         // a year of quarters is more than the weights need
+	slackRows  = 30 * 96          // so the file is rewritten once a month at most
 )
 
 // MetricReader is the part of the telemetry store the service reads.
@@ -66,7 +69,11 @@ func (s *Service) Start(ctx context.Context) {
 		slog.Warn("heat twin spec", "err", err)
 		return
 	}
-	s.rows = load(filepath.Join(s.Dir, rowsFile))
+	path := filepath.Join(s.Dir, rowsFile)
+	if err := compact(path, keepRows, slackRows); err != nil {
+		slog.Warn("heat twin rows", "err", err)
+	}
+	s.rows = load(path)
 	s.model = newModel(s.spec)
 	s.on, s.first = true, true
 	slog.Info("heat twin started", "quarters", len(s.rows))
@@ -117,11 +124,69 @@ func load(path string) []Row {
 		}
 		rows = append(rows, r)
 	}
-	// A year is more than the weights need, and a bad clock is not history.
-	for len(rows) > 0 && rows[0].K < rows[len(rows)-1].K-366*96 {
+	// A bad clock is not history.
+	for len(rows) > 0 && rows[0].K < rows[len(rows)-1].K-keepRows {
 		rows = rows[1:]
 	}
 	return rows
+}
+
+// compact rewrites the file with its newest keep lines once it holds more
+// than keep+slack. It counts lines and reads no times: one row from a clock
+// set wrong must not delete a year.
+func compact(path string, keep, slack int) error {
+	f, err := os.Open(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	lines := 0
+	for r := bufio.NewReader(f); ; {
+		part, err := r.ReadSlice('\n')
+		if err == nil || (err == io.EOF && len(part) > 0) {
+			lines++
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil && err != bufio.ErrBufferFull {
+			return err
+		}
+	}
+	if lines <= keep+slack {
+		return nil
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	r := bufio.NewReader(f)
+	for drop := lines - keep; drop > 0; {
+		_, err := r.ReadSlice('\n')
+		if err == nil {
+			drop--
+		} else if err != bufio.ErrBufferFull {
+			return err
+		}
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), rowsFile+".*") // 0600, as the file
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = io.Copy(tmp, r)
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if e := tmp.Close(); err == nil {
+		err = e
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 func (s *Service) append(r Row) {
@@ -141,6 +206,16 @@ func (s *Service) append(r Row) {
 		}
 	}
 	if err != nil {
+		slog.Warn("heat twin rows", "err", err)
+	}
+	if len(s.rows) <= keepRows+slackRows {
+		return
+	}
+	// The model counts from the first row, so it starts over on the rows that
+	// are left, as after a restart.
+	s.rows = append([]Row(nil), s.rows[len(s.rows)-keepRows:]...)
+	s.model = newModel(s.spec)
+	if err := compact(filepath.Join(s.Dir, rowsFile), keepRows, slackRows); err != nil {
 		slog.Warn("heat twin rows", "err", err)
 	}
 }
