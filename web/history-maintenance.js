@@ -1,4 +1,5 @@
-// The dashboard banner for background work on saved history.
+// The dashboard banners for saved history: background work on it, and old
+// history that was never fully imported.
 const count = value => Math.max(0, Number.isFinite(Number(value)) ? Number(value) : 0);
 const number = value => count(value).toLocaleString("en-US");
 function duration(seconds) {
@@ -56,4 +57,39 @@ export function updateMaintenanceBanner(health) {
     main.parentNode.insertBefore(banner, main);
   }
   if (banner.innerHTML !== html) banner.innerHTML = html;
+}
+
+// A box that left v0.197 before its import was done keeps the old files, and
+// Core says so in series_hour. `ftw status` shows the same text. The owner can
+// close the notice; it comes back only if the import is complete in between.
+const CLOSED_KEY = "ftw-old-history-closed";
+let closed = false;
+function oldHistoryClosed() {
+  try { return closed || localStorage.getItem(CLOSED_KEY) === "1"; } catch { return closed; }
+}
+function setOldHistoryClosed(value) {
+  closed = value;
+  try {
+    if (value) localStorage.setItem(CLOSED_KEY, "1");
+    else localStorage.removeItem(CLOSED_KEY);
+  } catch { /* no storage: closed until the page reloads */ }
+}
+export function updateOldHistoryNotice(health) {
+  const state = health?.history_storage?.series_hour?.state;
+  if (!state) return; // Core does not answer, is starting, or does not say
+  const shown = document.getElementById("old-history-notice");
+  if (state === "complete") setOldHistoryClosed(false);
+  if (state !== "not_imported" || oldHistoryClosed()) { shown?.remove(); return; }
+  const main = document.querySelector("main");
+  if (shown || !main) return;
+  const notice = document.createElement("section");
+  notice.id = "old-history-notice";
+  notice.className = "storage-banner";
+  notice.setAttribute("aria-label", "Old history");
+  notice.innerHTML = `<span class="storage-banner-text"><strong>Some older device charts are missing.</strong> Site charts, energy and cost are complete, and the old files are still on the box. Go back to v0.197 and wait until it has imported them. <a href="https://github.com/srcfl/ftw/blob/master/docs/backup-and-restore.md#finish-an-old-history-import" target="_blank" rel="noopener">How to do it</a></span><button class="storage-banner-dismiss" type="button" aria-label="Close">&times;</button>`;
+  notice.querySelector("button").addEventListener("click", () => {
+    setOldHistoryClosed(true);
+    notice.remove();
+  });
+  main.parentNode.insertBefore(notice, main);
 }

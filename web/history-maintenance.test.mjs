@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
-import { maintenanceHTML } from "./history-maintenance.js";
+import { maintenanceHTML, updateOldHistoryNotice } from "./history-maintenance.js";
 
 test("maintenance shows saved progress, write freshness and failures without a false percentage", () => {
   const status = { state: "pending", work: { sample_archive: { file: "2026-06-04", operation: "copy_samples", rows_done: 10240 } } };
@@ -59,4 +60,62 @@ test("backup and long running passes explain the task and user action", () => {
   assert.match(html, /Organizing saved history/);
   assert.match(html, /keep charts fast and storage within its limits/);
   assert.match(html, /FTW saved the latest measurements 1 s ago/);
+});
+
+// A page with the little of the DOM the notice touches, and storage that
+// outlives a reload.
+function dashboard(stored = new Map()) {
+  let notice = null;
+  globalThis.localStorage = {
+    getItem: key => stored.get(key) ?? null,
+    setItem: (key, value) => stored.set(key, value),
+    removeItem: key => stored.delete(key),
+  };
+  globalThis.document = {
+    getElementById: () => notice,
+    querySelector: () => ({ parentNode: { insertBefore(el) { notice = el; } } }),
+    createElement: () => {
+      const button = { addEventListener(_, fn) { button.click = fn; } };
+      return { setAttribute() {}, querySelector: () => button, remove() { notice = null; } };
+    },
+  };
+  return { text: () => notice?.innerHTML ?? "", close: () => notice.querySelector("button").click() };
+}
+const history = state => ({ status: "ok", history_storage: { migration: { state: "complete" }, series_hour: { state } } });
+
+test("the old history notice shows only on a box with history left to import", () => {
+  const page = dashboard();
+  for (const health of [history("complete"), history("unavailable"), { status: "ok", history_storage: {} }, { status: "starting" }, null]) {
+    updateOldHistoryNotice(health);
+    assert.equal(page.text(), "");
+  }
+  updateOldHistoryNotice(history("not_imported"));
+  assert.match(page.text(), /Some older device charts are missing/);
+  assert.match(page.text(), /Site charts, energy and cost are complete/);
+  assert.match(page.text(), /the old files are still on the box/);
+  assert.match(page.text(), /Go back to v0\.197/);
+  updateOldHistoryNotice(null);
+  assert.notEqual(page.text(), "", "a lost connection says nothing about the history");
+  updateOldHistoryNotice(history("complete"));
+  assert.equal(page.text(), "");
+});
+test("a closed old history notice stays closed over a reload, until the import is complete", async () => {
+  const stored = new Map();
+  let page = dashboard(stored);
+  updateOldHistoryNotice(history("not_imported"));
+  page.close();
+  assert.equal(page.text(), "");
+  updateOldHistoryNotice(history("not_imported"));
+  assert.equal(page.text(), "");
+  page = dashboard(stored);
+  const reloaded = await import("./history-maintenance.js?reloaded");
+  reloaded.updateOldHistoryNotice(history("not_imported"));
+  assert.equal(page.text(), "");
+  reloaded.updateOldHistoryNotice(history("complete"));
+  reloaded.updateOldHistoryNotice(history("not_imported"));
+  assert.notEqual(page.text(), "");
+});
+test("the dashboard passes each health answer to both history banners", () => {
+  const app = readFileSync(new URL("./app.js", import.meta.url), "utf8");
+  assert.match(app, /ui\.updateMaintenanceBanner\(health\); ui\.updateOldHistoryNotice\(health\);/);
 });

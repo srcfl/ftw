@@ -11,7 +11,7 @@
   const overviewFreshnessUI = import("/overview-freshness.js").catch(function () { return null; });
   const carsUI = import("/cars.js").catch(function () { return null; });
   function showBoxHealth(health) {
-    historyMaintenanceUI.then(function (ui) { if (ui) ui.updateMaintenanceBanner(health); }).catch(function () {});
+    historyMaintenanceUI.then(function (ui) { if (ui) { ui.updateMaintenanceBanner(health); ui.updateOldHistoryNotice(health); } }).catch(function () {});
     if (updateBadge && typeof updateBadge.setBootHealth === "function") updateBadge.setBootHealth(health);
   }
 
