@@ -564,10 +564,8 @@ const (
 )
 
 const (
-	ModbusCoil     int32 = 0
-	ModbusDiscrete int32 = 1
-	ModbusHolding  int32 = 2
-	ModbusInput    int32 = 3
+	ModbusHolding int32 = 2
+	ModbusInput   int32 = 3
 )
 
 // Why a read failed decides whether the whole poll is worthless or just

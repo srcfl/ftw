@@ -1815,14 +1815,10 @@ func normalizeHexFingerprint(s string) string {
 
 func modbusKindFromString(s string) (int32, bool) {
 	switch s {
-	case "coil":
-		return 0, true
-	case "discrete":
-		return 1, true
 	case "holding":
-		return 2, true
+		return ModbusHolding, true
 	case "input":
-		return 3, true
+		return ModbusInput, true
 	}
 	return 0, false
 }

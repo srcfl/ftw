@@ -278,32 +278,37 @@ func (m *luaKindTestModbus) WriteSingle(uint16, uint16) error  { return nil }
 func (m *luaKindTestModbus) WriteMulti(uint16, []uint16) error { return nil }
 func (m *luaKindTestModbus) Close() error                      { return nil }
 
+// Core reads registers only. A coil or discrete input kind would go out as
+// an input register read and hand the driver 16-bit words as bits.
 func TestLuaModbusReadRejectsUnknownKind(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "bad_kind.lua")
-	src := `
+	for _, kind := range []string{"inputs", "coil", "discrete"} {
+		t.Run(kind, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "bad_kind.lua")
+			src := `
 function driver_command(action, w, cmd)
-    local regs, err = host.modbus_read(1, 1, "inputs")
+    local regs, err = host.modbus_read(1, 1, "` + kind + `")
     if err then return err end
     return "expected unknown kind error"
 end
 `
-	if err := os.WriteFile(path, []byte(src), 0644); err != nil {
-		t.Fatal(err)
-	}
-	modbus := &luaKindTestModbus{}
-	d, err := NewLuaDriver(path, NewHostEnv("bad-kind", telemetry.NewStore()).WithModbus(modbus))
-	if err != nil {
-		t.Fatalf("load: %v", err)
-	}
-	defer d.Cleanup()
+			if err := os.WriteFile(path, []byte(src), 0644); err != nil {
+				t.Fatal(err)
+			}
+			modbus := &luaKindTestModbus{}
+			d, err := NewLuaDriver(path, NewHostEnv("bad-kind", telemetry.NewStore()).WithModbus(modbus))
+			if err != nil {
+				t.Fatalf("load: %v", err)
+			}
+			defer d.Cleanup()
 
-	err = d.Command(context.Background(), []byte(`{"action":"test"}`))
-	if err == nil || !strings.Contains(err.Error(), "unknown modbus kind") {
-		t.Fatalf("Command error = %v, want unknown modbus kind", err)
-	}
-	if modbus.called {
-		t.Fatal("modbus Read was called for an unknown kind")
+			err = d.Command(context.Background(), []byte(`{"action":"test"}`))
+			if err == nil || !strings.Contains(err.Error(), "unknown modbus kind") {
+				t.Fatalf("Command error = %v, want unknown modbus kind", err)
+			}
+			if modbus.called {
+				t.Fatal("modbus Read was called for an unknown kind")
+			}
+		})
 	}
 }
 
