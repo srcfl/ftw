@@ -178,6 +178,55 @@ func TestConcurrentEditsHaveOneWinner(t *testing.T) {
 	}
 }
 
+// An update may remove a setting. A draft saved before it must still open,
+// change and restart, without that setting.
+func TestDraftWithARemovedSettingStillOpens(t *testing.T) {
+	live := testLive(t)
+	store := draftStore(t)
+	draft, err := New(store).Edit(live, 0, json.RawMessage(`{"site":{"name":"My home"},"nova":{"enabled":false,"url":"https://nova.example"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Earlier releases stored this key for every box with a nova section.
+	draft.Config = json.RawMessage(strings.Replace(string(draft.Config), `"nova":{`, `"nova":{"reconcile_interval_h":24,`, 1))
+	draft.SHA256 = digest(draft.Config, draft.BaseRevision)
+	raw, err := json.Marshal(draft)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "reconcile_interval_h") {
+		t.Fatal("the draft does not hold the removed setting")
+	}
+	if err := store.SaveConfig(draftKey, string(raw)); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := New(store).Read(live)
+	if err != nil {
+		t.Fatalf("a removed setting locked the draft: %v", err)
+	}
+	// The checksum names the revision the owner saw, also in a saved receipt.
+	if got.Revision != draft.Revision || got.SHA256 != draft.SHA256 {
+		t.Fatalf("revision %d %s, want %d %s", got.Revision, got.SHA256, draft.Revision, draft.SHA256)
+	}
+	if strings.Contains(string(got.Config), "reconcile_interval_h") || !strings.Contains(string(got.Config), "nova.example") {
+		t.Fatalf("draft = %s; want it without the removed setting only", got.Config)
+	}
+	if _, err := New(store).Checked(live.Revision, got.Revision, got.SHA256); err != nil {
+		t.Fatalf("the draft cannot be saved: %v", err)
+	}
+	edited, err := New(store).Edit(live, got.Revision, json.RawMessage(`{"site":{"name":"Our home"}}`))
+	if err != nil {
+		t.Fatalf("the draft cannot be changed: %v", err)
+	}
+	if _, err := New(store).Restart(live, edited.Revision); err != nil {
+		t.Fatalf("the draft cannot be restarted: %v", err)
+	}
+	if _, err := New(store).Edit(live, edited.Revision+1, json.RawMessage(`{"nova":{"reconcile_interval_h":24}}`)); err == nil {
+		t.Fatal("a patch may not name a removed setting")
+	}
+}
+
 func TestDamagedDraftIsNotSilentlyReplaced(t *testing.T) {
 	live := testLive(t)
 	store := draftStore(t)

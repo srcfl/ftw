@@ -176,9 +176,7 @@ buckets for five years. Hourly maintenance rolls complete minute hours into
 hourly buckets and deletes expired rows in short transactions that yield to
 live collection. It reads and writes no Parquet. A tick older than an
 interval that maintenance has closed returns an explicit collection error.
-Planner diagnostics stay in state.db for seven days. The old
-`state.cold_retention_days` setting no longer controls this policy; startup
-reports a stored nonzero value.
+Planner diagnostics stay in state.db for seven days.
 
 Dashboard site summaries keep 10-second rows for 24 hours, one-minute rows
 for 30 days and five-minute rows for two years.
