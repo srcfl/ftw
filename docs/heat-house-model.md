@@ -21,6 +21,11 @@ a trial is for.
 
 ## 1. Say where the readings are
 
+Until a house has the file below, `/api/thermal/twins` shows one made from what
+its drivers report, as `suggested.spec`. Save that as `heat-twin.json`, name the
+rooms in it, and read `suggested.missing`: what the house lacks, or what you must
+choose.
+
 Put `heat-twin.json` in the data directory and restart FTW. Each reading is
 `"<driver>/<metric>"`. A house with a heat pump and room sensors on a gateway:
 

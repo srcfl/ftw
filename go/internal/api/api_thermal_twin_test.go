@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/srcfl/ftw/go/internal/heattwin"
+	"github.com/srcfl/ftw/go/internal/telemetry"
 	"github.com/srcfl/ftw/go/internal/thermaltwin"
 )
 
@@ -84,5 +85,25 @@ func TestHeatTwinZonesOnlyWhereSetUp(t *testing.T) {
 	}
 	if string(got["shadow"]) != "true" || string(got["twins"]) != "[]" {
 		t.Errorf("got %v", got)
+	}
+}
+
+// A house with heating and no heat-twin.json is shown one to start from.
+func TestHeatTwinIsSuggestedFromTheDrivers(t *testing.T) {
+	off := &heattwin.Service{Dir: t.TempDir(), Tele: twinTele{}}
+	tel := telemetry.NewStore()
+	if got := getThermalTwins(t, New(&Deps{HeatTwin: off, Tel: tel})); got["suggested"] != nil {
+		t.Errorf("without heating = %s", got["suggested"])
+	}
+	for _, m := range []string{"room_temp_c", "floor_temp_c", "hp_power_w"} {
+		tel.EmitMetric("bath", m, 21, "", "", "")
+	}
+	tel.DriverHealthMut("bath").RecordSuccess()
+	var got heattwin.Suggestion
+	if err := json.Unmarshal(getThermalTwins(t, New(&Deps{HeatTwin: off, Tel: tel}))["suggested"], &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Spec.Floors) != 1 || got.Spec.Floors[0].Driver != "bath" {
+		t.Errorf("suggested %+v", got)
 	}
 }
