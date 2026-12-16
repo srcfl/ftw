@@ -53,10 +53,8 @@ Set `FTW_PROXY_READONLY=0` only for an intentional live write session.
 ## Containers
 
 [`deploy/docker`](../deploy/docker) builds a local 0.x image from a published
-release package; see [native-beta.md](native-beta.md). The root
-`docker-compose.yml` and `docker-compose.macos.yml` (Core, `ftw-updater`
-sidecar and Mosquitto) belong to the frozen 1.x–3.x Docker line. Local Compose
-overrides are machine-specific and untracked.
+release package; see [native-beta.md](native-beta.md). Local Compose overrides
+are machine-specific and untracked.
 
 ## Generated files
 

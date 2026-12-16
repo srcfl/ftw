@@ -14,5 +14,5 @@ else
   set -- ./cmd/ftw ./cmd/ftw-backup ./cmd/ftw-cli ./cmd/ftw-launcher
 fi
 go build -trimpath -tags=netgo,osusergo \
-  -ldflags "-s -w -X main.Version=${VERSION:-dev} -X main.CandidateTag=${CANDIDATE_TAG:-}" \
+  -ldflags "-s -w -X main.Version=${VERSION:-dev}" \
   -o "$output/" "$@"

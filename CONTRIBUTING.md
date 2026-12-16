@@ -94,5 +94,4 @@ contributor can do.
 
 The repository owner cuts every release and may merge ahead of a pending
 review to keep pace; the review then happens on the running beta. The full
-rules, including the old Docker line's repair path, are in the Releases section of
-[`AGENTS.md`](AGENTS.md).
+rules are in the Releases section of [`AGENTS.md`](AGENTS.md).

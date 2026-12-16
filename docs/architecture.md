@@ -207,7 +207,7 @@ are removed. An old Parquet sample day is removed only once its hourly summary
 matches the file; until then it stays readable. Old planner-diagnostics
 Parquet files stay on the box and remain readable. Only DuckDB beta installations need the separate offline
 [history converter](history-conversion.md). Core and normal release builds
-have no DuckDB dependency. The [FTWDB experiment is retired](ftwdb-shadow.md).
+have no DuckDB dependency.
 
 State schema 5 added aggregate history and binds state.db to a specific
 history.db generation. Portable backups export a SQLite read snapshot with row
