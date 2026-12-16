@@ -344,8 +344,9 @@ fleet_ping:
 #       min_c: 20
 #       max_c: 24
 #   # The household's own rules for pausing, preheating, hot water, loops,
-#   # electric floors and a stove, in shadow. docs/heat-rules.example.yaml is a
-#   # whole one to start from.
+#   # electric floors and a stove. docs/heat-rules.example.yaml is a whole one to
+#   # start from. They run in shadow unless write is on here and rules.write
+#   # names the heat pump's controls: docs/heat-house-model.md, section 4.
 #   rules: {}
 
 # Peak-power tariff (weekday 06–20 local time). Same minor units as

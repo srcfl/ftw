@@ -25,8 +25,8 @@ type Heat struct {
 	Savings *heatplan.SavingsGate `yaml:"savings,omitempty" json:"savings,omitempty"`
 	Zones   []HeatZone            `yaml:"zones,omitempty" json:"zones,omitempty"`
 	// Rules are the household's own rules for the heat pump and the electric
-	// floors, worked out in shadow: what they would do is shown and logged,
-	// and nothing is written, whatever Write says.
+	// floors. What they would do is shown and logged. The heat pump's are
+	// written only when Write is on and Rules.Write names its controls.
 	Rules *heatrules.Config `yaml:"rules,omitempty" json:"rules,omitempty"`
 }
 
@@ -148,6 +148,12 @@ func (h *Heat) Validate() error {
 	if err := h.Rules.Validate(); err != nil {
 		return fmt.Errorf("heat.rules: %w", err)
 	}
+	ruled := map[string]bool{}
+	if h.Rules != nil {
+		for _, c := range h.Rules.Write.Controls() {
+			ruled[c] = true
+		}
+	}
 	seen := map[string]bool{}
 	for i, z := range h.Zones {
 		at := fmt.Sprintf("heat.zones[%d]", i)
@@ -163,6 +169,9 @@ func (h *Heat) Validate() error {
 		}
 		if z.Control != "" && !heatKey.MatchString(z.Control) {
 			return fmt.Errorf("%s (%s): control must be \"<driver>/<control>\"", at, z.Name)
+		}
+		if ruled[z.Control] {
+			return fmt.Errorf("%s (%s): heat.rules.write already uses %s", at, z.Name, z.Control)
 		}
 		if z.HeatInput != "" && !heatKey.MatchString(z.HeatInput) {
 			return fmt.Errorf("%s (%s): heat_input must be \"<driver>/<metric>\"", at, z.Name)
@@ -216,13 +225,13 @@ func (h *Heat) Validate() error {
 			}
 		}
 	}
-	if h.Write {
+	if h.Write && len(ruled) == 0 {
 		for _, z := range h.Zones {
 			if z.Control != "" {
 				return nil
 			}
 		}
-		return fmt.Errorf("heat.write is on but no zone has a control to write to")
+		return fmt.Errorf("heat.write is on but neither a zone nor heat.rules.write has a control to write to")
 	}
 	return nil
 }

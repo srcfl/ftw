@@ -2,8 +2,8 @@
 # pump, three water-heated rooms, a stove and two bathrooms with electric
 # floors. Copy what fits under `heat:` in config.yaml and change every number.
 # A rule that is left out does nothing. Prices are in the unit FTW stores them
-# in, per kWh with tax and grid fee. They run in shadow: see
-# docs/heat-house-model.md.
+# in, per kWh with tax and grid fee. They run in shadow unless heat.write and
+# rules.write are both set: see docs/heat-house-model.md.
 heat:
   rules:
     pump:

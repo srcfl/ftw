@@ -82,10 +82,22 @@ func pickThermalControl(entry string, input CatalogControlInput) (*CatalogTherma
 		return nil, false
 	}
 	want, known := controlStrategyInput[out.Strategy]
-	if !known || input.Type != want {
+	// A mode is a named option, or a whole number where the device counts
+	// its modes.
+	counted := out.Strategy == thermal.InfluenceDiscreteMode && input.Type == "number"
+	if !known || (input.Type != want && !counted) {
 		return nil, false
 	}
-	if out.Strategy == thermal.InfluenceDiscreteMode && len(input.Options) < 2 {
+	if counted {
+		for _, v := range []*float64{input.Min, input.Max, input.Step} {
+			if v == nil || *v != math.Trunc(*v) {
+				return nil, false
+			}
+		}
+		if *input.Step != 1 {
+			return nil, false
+		}
+	} else if out.Strategy == thermal.InfluenceDiscreteMode && len(input.Options) < 2 {
 		return nil, false
 	}
 	if fieldPresent(entry, "zone") && !validControlToken(out.Zone) {

@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"strings"
 	"time"
 )
 
@@ -21,6 +22,81 @@ import (
 type Config struct {
 	Pump   *Pump   `yaml:"pump,omitempty" json:"pump,omitempty"`
 	Floors *Floors `yaml:"floors,omitempty" json:"floors,omitempty"`
+	// Write is where the pump's rules are sent once heat.write is on too.
+	// Without it they run in shadow.
+	Write *Write `yaml:"write,omitempty" json:"write,omitempty"`
+}
+
+// Write names the heat pump's controls, "<driver>/<control>". One that is
+// left out stays in shadow. The rooms' loops and the electric floors are
+// never written: a thermostat keeps its setpoint when FTW stops.
+type Write struct {
+	Pause    *PauseControl    `yaml:"pause,omitempty" json:"pause,omitempty"`
+	Curve    string           `yaml:"curve,omitempty" json:"curve,omitempty"`
+	HotWater *HotWaterControl `yaml:"hot_water,omitempty" json:"hot_water,omitempty"`
+	Tank     *Tank            `yaml:"tank,omitempty" json:"tank,omitempty"`
+}
+
+// PauseControl is the control that pauses the heat pump, and the value that
+// does.
+type PauseControl struct {
+	Control string  `yaml:"control" json:"control"`
+	Value   float64 `yaml:"value" json:"value"`
+}
+
+// HotWaterControl is the hot water mode and its values for less and more.
+type HotWaterControl struct {
+	Control string  `yaml:"control" json:"control"`
+	Economy float64 `yaml:"economy" json:"economy"`
+	Comfort float64 `yaml:"comfort" json:"comfort"`
+}
+
+// Controls are the controls that are set.
+func (w *Write) Controls() []string {
+	if w == nil {
+		return nil
+	}
+	var out []string
+	if w.Pause != nil {
+		out = append(out, w.Pause.Control)
+	}
+	if w.Curve != "" {
+		out = append(out, w.Curve)
+	}
+	if w.HotWater != nil {
+		out = append(out, w.HotWater.Control)
+	}
+	return out
+}
+
+func (w *Write) validate(p *Pump) error {
+	if w == nil {
+		return nil
+	}
+	if p == nil {
+		return errors.New("only the pump's rules are written, and there are none")
+	}
+	if len(w.Controls()) == 0 {
+		return errors.New("name at least one control")
+	}
+	seen := map[string]bool{}
+	for _, c := range w.Controls() {
+		if driver, control, ok := strings.Cut(c, "/"); !ok || driver == "" || control == "" || strings.Contains(control, "/") {
+			return fmt.Errorf("%q must be \"<driver>/<control>\"", c)
+		}
+		if seen[c] {
+			return fmt.Errorf("%s is used twice", c)
+		}
+		seen[c] = true
+	}
+	if h := w.HotWater; h != nil && h.Economy == h.Comfort {
+		return errors.New("hot_water: economy and comfort must differ")
+	}
+	// A pause and a lower hot water mode both stop the tank from reheating.
+	if (w.Pause != nil || w.HotWater != nil) && p.HotWaterTop == "" {
+		return errors.New("pause and hot_water need pump.hot_water_top, to keep the tank warm")
+	}
+	return w.Tank.validate()
 }
 
 // Economy is cooler comfort on dear days.
@@ -241,6 +317,9 @@ func (c *Config) Validate() error {
 		if err := c.Floors.validate(); err != nil {
 			return fmt.Errorf("floors: %w", err)
 		}
+	}
+	if err := c.Write.validate(c.Pump); err != nil {
+		return fmt.Errorf("write: %w", err)
 	}
 	return nil
 }

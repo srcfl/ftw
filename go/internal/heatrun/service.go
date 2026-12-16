@@ -235,6 +235,7 @@ func (s *Service) Start(ctx context.Context) {
 func (s *Service) Refresh(ctx context.Context) {
 	s.mu.Lock()
 	s.rulesLocked()
+	s.writeRulesLocked(ctx)
 	s.refreshLocked(ctx)
 	moved := s.dropReleasedLocked()
 	changed := s.changed
@@ -316,6 +317,9 @@ func (s *Service) Stop() {
 	defer s.mu.Unlock()
 	for key := range s.held {
 		s.releaseLocked(ctx, key)
+	}
+	for key := range s.rules.held {
+		s.releaseFrom(ctx, s.rules.held, key)
 	}
 }
 
@@ -874,24 +878,28 @@ func (s *Service) releaseAllLocked(ctx context.Context) {
 // service's: an operator's newer hold is not undone. If Release fails, the
 // entry is kept marked releasing so the next Refresh or Tick retries it.
 func (s *Service) releaseLocked(ctx context.Context, key string) {
-	ours, ok := s.held[key]
+	s.releaseFrom(ctx, s.held, key)
+}
+
+func (s *Service) releaseFrom(ctx context.Context, held map[string]held, key string) {
+	ours, ok := held[key]
 	if !ok {
 		return
 	}
 	if s.in.Writer == nil {
-		delete(s.held, key)
+		delete(held, key)
 		return
 	}
 	driver, control := splitKey(key)
 	if exp, active := s.in.Writer.Active(driver, control); !active || exp != ours.expiresMs {
-		delete(s.held, key)
+		delete(held, key)
 		return
 	}
 	if err := s.in.Writer.Release(ctx, driver, control); err != nil {
 		ours.releasing = true
-		s.held[key] = ours
+		held[key] = ours
 		slog.Warn("heat: release failed", "control", key, "err", err)
 		return
 	}
-	delete(s.held, key)
+	delete(held, key)
 }

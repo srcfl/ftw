@@ -3,7 +3,8 @@
 The house model (`heattwin`) learns a whole house at once: supply water, hot
 water, electricity, water-heated rooms and rooms with their own electric
 heater. This page is for an owner who wants to try it. Nothing here writes to
-a device unless `heat.write` is on, and the rules in section 4 never do.
+a device unless `heat.write` is on, and the rules in section 4 need a setting
+of their own too.
 
 It has run in one house. What it does in another is not known, which is what
 a trial is for.
@@ -63,7 +64,7 @@ Set `model: house` on a zone in `heat.zones` for the air of a room with its
 own electric heater, and leave `heat.write` off. The plan is in
 `/api/heat/plan`, and each slot's outcome in `heat-shadow.jsonl`.
 
-## 4. The household's own rules, in shadow
+## 4. The household's own rules
 
 `heat.rules` holds rules a planner does not know: when to pause a heat pump,
 preheat before it, time the hot water, close and reopen the rooms' loops, how
@@ -75,13 +76,40 @@ What they would do now is under `rules` in `/api/heat/plan`, and every change
 in `heat-rules.jsonl`. Their state survives a restart, so a pause under way
 and the day's limit are kept.
 
-They are **never written**, whatever `heat.write` says:
+They are in shadow until **both** `heat.write` is on and `heat.rules.write`
+names the heat pump's controls:
 
-- Core can hold a pause, a curve and a hot water mode together only when the
-  pump's driver declares `release_alone` on each
-  ([writing-a-driver.md](writing-a-driver.md#several-controls-held-at-once)).
-  No driver does yet, and the rules are not wired to write.
-- Core does not keep the hot-water floor and timer of ADR 0012 yet.
+```yaml
+heat:
+  write: true
+  rules:
+    write:
+      pause: { control: HP/set_smartgrid, value: 3 }
+      curve: HP/set_curve_offset
+      hot_water: { control: HP/set_dhw_mode, economy: 0, comfort: 2 }
+      tank: { floor_c: 50, max_under_minutes: 120, min_c: 45 }   # the default
+```
+
+Core then holds each control at what the rules say and looks again every half
+minute. What it did is under `rules.writes`. A control goes back to the pump
+when the rules leave it alone, the site meter goes stale, the rules have not
+been asked lately, or either setting is turned off. One that someone else holds
+is left alone.
+
+- The driver must declare, on each control, `release_alone`
+  ([writing-a-driver.md](writing-a-driver.md#several-controls-held-at-once)),
+  `device_hold_max_s`, `asset = "space_heat"` (`"dhw"` for the hot water mode)
+  and a strategy. The pump then takes itself back if FTW stops.
+- `tank` is the hot-water floor of ADR 0012, and Core keeps it whatever the
+  rules say. A pause and the economy mode end when the top of the tank has been
+  under `floor_c` for `max_under_minutes`, is under `min_c`, or has no fresh
+  reading. They may start again once the tank is back at `floor_c`. The timer
+  survives a restart.
+- The rooms' loops and the electric floors are **never written**: a thermostat
+  keeps its setpoint when FTW stops. They stay in shadow.
+
+Turn it on only after comparing in shadow, and stop any script that controls
+the same pump first.
 
 A household whose own script already controls the devices can compare the two:
 the rules read the same house and say what they would have done.

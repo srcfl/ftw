@@ -14,11 +14,9 @@ import (
 	"github.com/srcfl/ftw/go/internal/heattwin"
 )
 
-// The household's own rules (heatrules) in shadow: they are asked as often as
-// they would be if they were in charge, and what they say is shown and logged.
-// Nothing is sent. A heat pump needs its pause, curve and hot water held at
-// once, which takes a driver that declares release_alone, and the hot-water
-// timer of docs/adr/0012 is not in Core yet.
+// The household's own rules (heatrules): they are asked as often as they would
+// be if they were in charge, and what they say is shown and logged. Nothing is
+// sent from here; rules_write.go sends the heat pump's when the owner asks.
 
 const (
 	rulesStateFile = "heat-rules.json"
@@ -34,6 +32,9 @@ type RulesNow struct {
 	Pump     *heatrules.PumpOut `json:"pump,omitempty"`
 	FloorsAt *time.Time         `json:"floors_at,omitempty"`
 	Floors   []FloorNow         `json:"floors,omitempty"`
+	// Writes is what was done with each of the pump's controls. Empty is
+	// shadow.
+	Writes []RuleWrite `json:"writes,omitempty"`
 }
 
 // FloorNow is one room's.
@@ -45,6 +46,7 @@ type FloorNow struct {
 type rulesState struct {
 	Pump   heatrules.PumpState   `json:"pump"`
 	Floors heatrules.FloorsState `json:"floors"`
+	Tank   heatrules.TankState   `json:"tank"`
 }
 
 type ruleRun struct {
@@ -54,6 +56,7 @@ type ruleRun struct {
 	saved  time.Time
 	logged [2]string // the last pump and floors decision in the log
 	door   map[string]time.Time
+	held   map[string]held // by "driver/control": what the rules hold
 }
 
 func (s *Service) rulesLocked() {
@@ -208,6 +211,9 @@ func (s *Service) pumpIn(p *heatrules.Pump, slots []heatrules.Slot, house []heat
 		OutdoorC: s.fresh(p.Outdoor, now, maxReadingAge), HotWaterC: s.fresh(p.HotWaterTop, now, maxReadingAge)}
 	if v := s.fresh(p.Offset, now, maxReadingAge); v != nil {
 		in.CurveOffset = *v
+	}
+	if w := s.ruleWrite(); w != nil && w.HotWater != nil {
+		in.HotWaterBusy = s.othersHold(w.HotWater.Control)
 	}
 	if s.in.Outdoor != nil {
 		start := now.Truncate(time.Hour)
