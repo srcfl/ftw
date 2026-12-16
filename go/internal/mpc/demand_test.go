@@ -602,3 +602,39 @@ func TestEnergyplanTimeBudgetUsesFleetWhenDemandCharges(t *testing.T) {
 		t.Fatalf("budget=%s, want %s", got, energyplanFleetBudget)
 	}
 }
+
+// Dispatch backs a planned grid charge off only where its import can set a
+// new peak, so the directive must say which slots count.
+func TestSlotDirectiveMarksImportThatCountsTowardAPeak(t *testing.T) {
+	// Friday 11 September 2026: the weekday rule counts 06-20.
+	day := time.Date(2026, 9, 11, 0, 0, 0, 0, time.UTC)
+	at := func(h, m int) time.Time { return day.Add(time.Duration(h)*time.Hour + time.Duration(m)*time.Minute) }
+	var slots []Slot
+	for s := at(4, 0); s.Before(at(23, 0)); s = s.Add(15 * time.Minute) {
+		slots = append(slots, Slot{StartMs: s.UnixMilli(), LenMin: 15, LoadW: 1000})
+	}
+	weekday := bindDemandCharges(slots, 7000, 3, 0, 0, time.UTC, at(4, 0), nil, HourImport{})
+	allHours := bindDemandCharges(slots, 7000, 3, 0, 0.5, time.UTC, at(4, 0), nil, HourImport{})
+	for _, tc := range []struct {
+		name    string
+		charges []DemandCharge
+		start   time.Time
+		want    bool
+	}{
+		{"no tariff", nil, at(7, 0), false},
+		{"before the counted hours", weekday, at(5, 45), false},
+		{"the first counted quarter", weekday, at(6, 0), true},
+		{"the last counted quarter", weekday, at(19, 45), true},
+		{"after the counted hours", weekday, at(20, 0), false},
+		{"a night hour at half weight", allHours, at(4, 0), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plan := &Plan{GeneratedAtMs: time.Now().UnixMilli(), Actions: []Action{{SlotStartMs: tc.start.UnixMilli(), SlotLenMin: 15, BatteryW: 3000, GridW: 4000}}}
+			svc := &Service{last: plan, executionPlan: plan, lastParams: Params{Mode: ModeArbitrage, DemandCharges: tc.charges}}
+			d, ok := svc.SlotDirectiveAt(tc.start.Add(time.Minute))
+			if !ok || d.PeakTariff != tc.want {
+				t.Fatalf("ok=%v PeakTariff=%v, want %v", ok, d.PeakTariff, tc.want)
+			}
+		})
+	}
+}

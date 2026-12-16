@@ -437,6 +437,17 @@ func hasElapsedDemand(charges []DemandCharge) bool {
 	return false
 }
 
+// countsTowardPeak reports whether import between startMs and endMs falls in
+// an hour a charge with a price counts.
+func countsTowardPeak(charges []DemandCharge, startMs, endMs int64) bool {
+	for _, c := range charges {
+		if c.PricePerKW > 0 && slices.ContainsFunc(c.Hours, func(h DemandHour) bool { return h.StartMs < endMs && h.EndMs > startMs }) {
+			return true
+		}
+	}
+	return false
+}
+
 func slotEndMs(slot Slot) (int64, bool) {
 	durationMs := int64(slot.LenMin) * 60_000
 	end := slot.StartMs + durationMs

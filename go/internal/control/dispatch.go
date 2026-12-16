@@ -146,12 +146,17 @@ type SlotDirective struct {
 	PVCurtailment   mpc.PVCurtailment
 
 	// PlannedGridW is the plan's slot-average grid W, site-signed.
-	// On a charge slot it caps live import when PV falls short of the plan.
+	// On a slot that charges from PV it caps live import when PV falls
+	// short of the plan. A slot that buys its charge keeps its power, unless
+	// PeakTariff is set.
 	// An export slot is not capped: backing off undoes the plan's sale.
 	// A cover-load discharge (near 0 or import) is routed to grid 0.
 	// HasPlannedGridW is a bool so the zero directive leaves the cap off.
 	PlannedGridW    float64
 	HasPlannedGridW bool
+	// PeakTariff marks a slot whose import counts toward a peak-power
+	// tariff: import above the plan can then cost more than the energy.
+	PeakTariff bool
 
 	// LivePVSurplusSoCCap mirrors mpc.SlotDirective. When non-zero,
 	// the plan has proved that enough later grid-funded battery charge clears
@@ -2062,7 +2067,13 @@ func ComputeDispatch(
 		// planned charge on grid import until the replan, about 10 minutes
 		// later. Export slots stay open: backing off would undo the sale.
 		// Below 100 W is meter noise.
-		if currentDirective.HasPlannedGridW && targetTotalW > 0 {
+		// A slot that buys its charge keeps it: the house drawing more than
+		// its forecast does not change the price the plan chose to pay. The
+		// fuse and the hour's import limit still cut it below. Where the
+		// import counts toward a peak-power tariff, more import than planned
+		// can set a new peak, so that slot backs off too.
+		backsOff := currentDirective.HasPlannedGridW && (!deliberateGridCharge || currentDirective.PeakTariff)
+		if backsOff && targetTotalW > 0 {
 			const planGridDeadband = 100.0
 			// As before the car came first, the projection leaves out the
 			// car the battery does not cover, while the plan's grid counts

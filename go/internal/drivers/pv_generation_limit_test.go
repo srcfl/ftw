@@ -60,7 +60,13 @@ func TestPlannerPVThroughLoadedFerroampAndRelease(t *testing.T) {
 	}
 	state.SlotDirective = func(time.Time) (control.SlotDirective, bool) { return control.SlotDirective{}, false }
 	mark = len(mqtt.Published())
+	// Core sends the release once. The hub still works on the limit, so the
+	// driver must keep the release and send it when the hub is free.
 	send(control.ComputePVCurtail(state, tel))
+	if p := publishedSinceMark(mqtt, mark); len(p) != 0 {
+		t.Fatalf("the release went to a busy hub: %v", p)
+	}
+	pollFerroamp(t, d)
 	if p := publishedSinceMark(mqtt, mark); len(p) != 1 || !strings.Contains(p[0], `"pplim","arg":15000`) {
 		t.Fatalf("wrong release: %v", p)
 	}

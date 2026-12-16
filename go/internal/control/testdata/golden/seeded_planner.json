@@ -1,7 +1,7 @@
 {
   "family": "seeded_planner",
   "generated_by": "FTW_GOLDEN_DUMP=1 go test ./internal/control/ -run TestGoldenDump",
-  "ftw_commit": "37b2631c332298dc3ac1a98b1b3f3bb711995320",
+  "ftw_commit": "7d8b44e2ccd1bd1ac4de0def6cf7f21e9fff91a8",
   "record_count": 100,
   "records": [
     {
@@ -1028,32 +1028,34 @@
       "per_driver_targets": [
         {
           "driver": "ferroamp",
-          "target_w": 0,
-          "clamped": false
+          "target_w": 1414,
+          "clamped": true
         }
       ],
       "clamp_attributions": {
-        "clamped_drivers": [],
+        "clamped_drivers": [
+          "ferroamp"
+        ],
         "all_targets_zero_clamped": false,
         "plan_sign_intent": 1,
         "plan_sign_floor_zeroed": false,
         "plan_stale": false,
         "fuse_saturated": false,
         "fuse_ev_max_w": 0,
-        "fuse_hold_latched": false,
-        "fuse_hold_max_charge_w": 0,
+        "fuse_hold_latched": true,
+        "fuse_hold_max_charge_w": 1414,
         "fuse_hold_max_discharge_w": 0,
         "per_phase_overage_w": 0,
         "effective_import_ceiling_w": 11040,
         "effective_export_ceiling_w": 11040,
-        "import_ceiling_binding": false,
+        "import_ceiling_binding": true,
         "export_ceiling_binding": false
       },
       "site_totals": {
         "battery_current_w": -2984,
-        "battery_target_sum_w": 0,
+        "battery_target_sum_w": 1414,
         "raw_grid_w": 6642,
-        "projected_grid_w": 9626
+        "projected_grid_w": 11040
       }
     },
     {
@@ -5376,12 +5378,12 @@
       "per_driver_targets": [
         {
           "driver": "ferroamp",
-          "target_w": 698.5148514851485,
+          "target_w": 1166.4959599408219,
           "clamped": false
         },
         {
           "driver": "sungrow",
-          "target_w": 2123.4851485148515,
+          "target_w": 3546.1477182200983,
           "clamped": false
         }
       ],
@@ -5404,9 +5406,9 @@
       },
       "site_totals": {
         "battery_current_w": 1759,
-        "battery_target_sum_w": 2822,
+        "battery_target_sum_w": 4712.64367816092,
         "raw_grid_w": 1444,
-        "projected_grid_w": 2507
+        "projected_grid_w": 4397.64367816092
       }
     },
     {
@@ -6023,12 +6025,14 @@
       "per_driver_targets": [
         {
           "driver": "ferroamp",
-          "target_w": 2412,
-          "clamped": false
+          "target_w": 5000,
+          "clamped": true
         }
       ],
       "clamp_attributions": {
-        "clamped_drivers": [],
+        "clamped_drivers": [
+          "ferroamp"
+        ],
         "all_targets_zero_clamped": false,
         "plan_sign_intent": 1,
         "plan_sign_floor_zeroed": false,
@@ -6046,9 +6050,9 @@
       },
       "site_totals": {
         "battery_current_w": -1970,
-        "battery_target_sum_w": 2412,
+        "battery_target_sum_w": 5000,
         "raw_grid_w": -3363,
-        "projected_grid_w": 1019
+        "projected_grid_w": 3607
       }
     },
     {
@@ -6213,17 +6217,20 @@
       "per_driver_targets": [
         {
           "driver": "ferroamp",
-          "target_w": 977.8064516129025,
-          "clamped": false
+          "target_w": 5000,
+          "clamped": true
         },
         {
           "driver": "sungrow",
-          "target_w": 1548.1935483870957,
-          "clamped": false
+          "target_w": 5000,
+          "clamped": true
         }
       ],
       "clamp_attributions": {
-        "clamped_drivers": [],
+        "clamped_drivers": [
+          "ferroamp",
+          "sungrow"
+        ],
         "all_targets_zero_clamped": false,
         "plan_sign_intent": 1,
         "plan_sign_floor_zeroed": false,
@@ -6241,9 +6248,9 @@
       },
       "site_totals": {
         "battery_current_w": -2798,
-        "battery_target_sum_w": 2525.999999999998,
+        "battery_target_sum_w": 10000,
         "raw_grid_w": -3154,
-        "projected_grid_w": 2169.999999999998
+        "projected_grid_w": 9644
       }
     },
     {
