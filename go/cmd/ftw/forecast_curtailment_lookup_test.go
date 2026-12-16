@@ -20,6 +20,11 @@ func (c *countingCurtailStore) LookupDeviceByDriverName(name string) *state.Devi
 	return c.Store.LookupDeviceByDriverName(name)
 }
 
+func (c *countingCurtailStore) CachedDevices() []state.Device {
+	c.lookups.Add(1)
+	return c.Store.CachedDevices()
+}
+
 func TestPendingDriversSkipsIdentityLookupsWithNothingCurtailed(t *testing.T) {
 	st, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
 	if err != nil {
@@ -27,7 +32,7 @@ func TestPendingDriversSkipsIdentityLookupsWithNothingCurtailed(t *testing.T) {
 	}
 	defer st.Close()
 	store := &countingCurtailStore{Store: st}
-	f := newForecastCurtailment(&stubSender{}, store)
+	f := newTestForecastCurtailment(&stubSender{}, store)
 	defer f.Close()
 	if f.Active() {
 		t.Fatal("precondition: nothing curtailed, nothing persisted")

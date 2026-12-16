@@ -3,10 +3,39 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"sync"
 	"time"
 
 	"github.com/srcfl/ftw/go/internal/control"
+	"github.com/srcfl/ftw/go/internal/telemetry"
 )
+
+// runPVCurtail decides and sends one control tick's PV limits and releases.
+// A driver that still owes a release counts as limited, so ComputePVCurtail
+// releases it again until the command succeeds.
+func runPVCurtail(
+	ctx context.Context,
+	curtail *forecastCurtailment,
+	tracker *driverActuationTracker,
+	ctrlMu *sync.Mutex,
+	ctrl *control.State,
+	tel *telemetry.Store,
+	running []string,
+	timeout time.Duration,
+	now time.Time,
+) {
+	pending := curtail.PendingDrivers(running)
+	ctrlMu.Lock()
+	for _, name := range pending {
+		if ctrl.LastCurtailedDrivers == nil {
+			ctrl.LastCurtailedDrivers = make(map[string]bool)
+		}
+		ctrl.LastCurtailedDrivers[name] = true
+	}
+	targets := control.ComputePVCurtail(ctrl, tel)
+	ctrlMu.Unlock()
+	dispatchPVCurtail(ctx, curtail, tracker, targets, timeout, now)
+}
 
 // dispatchPVCurtail sends this tick's curtail decision and files what each
 // inverter made of it.

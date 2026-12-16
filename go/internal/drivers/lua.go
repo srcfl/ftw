@@ -192,6 +192,16 @@ func driverDeclaresReadOnly(L *lua.LState) bool {
 	return ok && meta.RawGetString("read_only") == lua.LTrue
 }
 
+// driverCatalogID is the id the DRIVER table declares, the same one the
+// catalog lists, or "" without one.
+func driverCatalogID(L *lua.LState) string {
+	meta, ok := L.GetGlobal("DRIVER").(*lua.LTable)
+	if !ok {
+		return ""
+	}
+	return lua.LVAsString(meta.RawGetString("id"))
+}
+
 func driverDeclaresReadOnlyBattery(L *lua.LState) bool {
 	return driverDeclaresReadOnly(L) && driverDeclaresCapability(L, "battery")
 }

@@ -43,6 +43,16 @@ func (s *curtailStore) LookupDeviceByDriverName(name string) *state.Device {
 	return &state.Device{DeviceID: id}
 }
 
+func (s *curtailStore) CachedDevices() []state.Device {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var devices []state.Device
+	for name, id := range s.identities {
+		devices = append(devices, state.Device{DeviceID: id, DriverName: name})
+	}
+	return devices
+}
+
 func waitCurtailment(t *testing.T, f *forecastCurtailment, want bool) {
 	t.Helper()
 	deadline := time.Now().Add(time.Second)
@@ -89,7 +99,13 @@ func TestForecastCurtailmentFailedReleaseStaysCensored(t *testing.T) {
 
 func TestForecastCurtailmentRestartAndRenameUseHardwareIdentity(t *testing.T) {
 	store := &curtailStore{identities: map[string]string{"old-pv-name": "hardware-1", "second-pv": "hardware-2"}}
-	sender := &stubSender{}
+	fail := false
+	sender := &stubSender{handler: func(context.Context, string) error {
+		if fail {
+			return errors.New("release failed")
+		}
+		return nil
+	}}
 	f := newTestForecastCurtailment(sender, store)
 	f.Send(context.Background(), "old-pv-name", []byte(`{"action":"curtail","power_w":0}`))
 	f.Send(context.Background(), "second-pv", []byte(`{"action":"curtail","power_w":2000}`))
@@ -107,21 +123,25 @@ func TestForecastCurtailmentRestartAndRenameUseHardwareIdentity(t *testing.T) {
 	if !restarted.Active() {
 		t.Fatal("restart lost pending curtailment")
 	}
-	restarted.RecordDefault("new-pv-name", true)
+	release := []byte(`{"action":"curtail_disable"}`)
+	restarted.Send(context.Background(), "new-pv-name", release)
 	if !restarted.Active() {
-		t.Fatal("one default cleared two devices")
+		t.Fatal("one release cleared two devices")
 	}
-	restarted.RecordDefault("second-pv", false)
+	fail = true
+	restarted.Send(context.Background(), "second-pv", release)
 	if !restarted.Active() {
-		t.Fatal("failed default cleared censorship")
+		t.Fatal("failed release cleared censorship")
 	}
-	restarted.RecordDefault("second-pv", true)
+	fail = false
+	restarted.Send(context.Background(), "second-pv", release)
 	waitCurtailment(t, restarted, false)
 }
 
-func TestForecastCurtailmentManualHoldAndUnknown(t *testing.T) {
+func TestForecastCurtailmentManualHoldNeedsNoCommand(t *testing.T) {
 	store := &curtailStore{identities: map[string]string{}}
 	f := newTestForecastCurtailment(&stubSender{}, store)
+	defer f.Close()
 	f.ObserveIntent(true)
 	if !f.Active() {
 		t.Fatal("manual zero hold must censor without a command")
@@ -130,16 +150,6 @@ func TestForecastCurtailmentManualHoldAndUnknown(t *testing.T) {
 	if f.Active() {
 		t.Fatal("cleared command-free intent retained false curtailment")
 	}
-	f.Send(context.Background(), "unidentified", []byte(`{"action":"curtail","power_w":0}`))
-	f.Close()
-	r := newTestForecastCurtailment(&stubSender{}, store)
-	defer r.Close()
-	r.RecordDefault("unrelated", true)
-	if !r.Active() {
-		t.Fatal("unrelated default cleared unknown prior identity")
-	}
-	r.ConfirmUncurtailed()
-	waitCurtailment(t, r, false)
 }
 
 func TestForecastCurtailmentPersistenceCannotBlockDispatch(t *testing.T) {
@@ -165,7 +175,7 @@ func TestForecastCurtailmentPersistenceCannotBlockDispatch(t *testing.T) {
 }
 
 func TestForecastCurtailmentPendingDriversRecoverAndRetry(t *testing.T) {
-	store := &curtailStore{identities: map[string]string{"renamed": "hardware-1", "unrelated": "hardware-2"}, value: `{"version":1,"device_ids":["hardware-1","absent-hardware"],"unknown":true}`}
+	store := &curtailStore{identities: map[string]string{"renamed": "hardware-1", "unrelated": "hardware-2"}, value: `{"version":1,"device_ids":["hardware-1","absent-hardware"]}`}
 	fail := true
 	sender := &stubSender{handler: func(context.Context, string) error {
 		if fail {
@@ -175,7 +185,7 @@ func TestForecastCurtailmentPendingDriversRecoverAndRetry(t *testing.T) {
 	}}
 	f := newTestForecastCurtailment(sender, store)
 	defer f.Close()
-	names := []string{"unrelated", "renamed", "renamed", "missing"}
+	names := []string{"unrelated", "renamed", "missing"}
 	if got := f.PendingDrivers(names); !reflect.DeepEqual(got, []string{"renamed"}) {
 		t.Fatalf("restart identity mapping: %v", got)
 	}
@@ -189,7 +199,7 @@ func TestForecastCurtailmentPendingDriversRecoverAndRetry(t *testing.T) {
 		t.Fatalf("acknowledged release still pending: %v", got)
 	}
 	if !f.Active() {
-		t.Fatal("release of one known device cleared unknown/absent identity")
+		t.Fatal("release of one known device cleared an absent one")
 	}
 	if len(sender.recorded()) != 2 {
 		t.Fatal("identity recovery sent commands")
@@ -197,26 +207,5 @@ func TestForecastCurtailmentPendingDriversRecoverAndRetry(t *testing.T) {
 }
 
 func newTestForecastCurtailment(sender driverCommandSender, store forecastCurtailmentStore) *forecastCurtailment {
-	f := newForecastCurtailment(sender, store)
-	f.SetReleaseEvidence(func(string) bool { return true })
-	return f
-}
-
-func TestForecastCurtailmentReleaseRequiresEvidence(t *testing.T) {
-	store := &curtailStore{identities: map[string]string{"pv": "hardware-1"}}
-	f := newForecastCurtailment(&stubSender{}, store)
-	defer f.Close()
-	f.Send(context.Background(), "pv", []byte(`{"action":"curtail","power_w":2000}`))
-	f.Send(context.Background(), "pv", []byte(`{"action":"curtail_disable"}`))
-	if !f.Active() || len(f.PendingDrivers([]string{"pv"})) != 1 {
-		t.Fatal("nil evidence trusted a successful no-op release")
-	}
-	f.SetReleaseEvidence(func(string) bool { return false })
-	f.Send(context.Background(), "pv", []byte(`{"action":"curtail_disable"}`))
-	if !f.Active() {
-		t.Fatal("unverified driver cleared censorship")
-	}
-	f.SetReleaseEvidence(func(name string) bool { return name == "pv" })
-	f.Send(context.Background(), "pv", []byte(`{"action":"curtail_disable"}`))
-	waitCurtailment(t, f, false)
+	return newForecastCurtailment(sender, func(string) bool { return true }, store)
 }

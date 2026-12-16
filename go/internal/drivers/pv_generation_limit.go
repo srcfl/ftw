@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
 )
 
 // PVGenerationLimit proves a generation ceiling in integer watts, with a
@@ -79,4 +80,22 @@ func (r *Registry) PVGenerationLimit(name string) PVGenerationLimit {
 		proof.Token = fmt.Sprintf("%d/%s", s.Generation, proof.Token)
 	}
 	return proof
+}
+
+// LiftsPVLimit reports whether a successful curtail_disable lifts the running
+// driver's PV limit. The Ferroamp driver without pplim_release_w answers with
+// success but sends nothing, and the EnergyHub keeps its last limit.
+func (r *Registry) LiftsPVLimit(name string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	rd := r.rec[name]
+	if rd == nil {
+		return false
+	}
+	if rd.catalogID != "ferroamp" {
+		return true
+	}
+	// The driver rounds down to whole watts and sends nothing at 0.
+	w, err := strconv.ParseFloat(strings.TrimSpace(fmt.Sprint(rd.cfg.Config["pplim_release_w"])), 64)
+	return err == nil && w >= 1
 }
