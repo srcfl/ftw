@@ -2,6 +2,7 @@ package control
 
 import (
 	"fmt"
+	"math/rand"
 	"testing"
 	"time"
 
@@ -80,5 +81,101 @@ func TestIssue1868ClosedLoopPriorityAndRecovery(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// Site rig s18-16: a battery held on 6 kW charge beside a car that takes
+// 0 or 4140 W on a 16 A fuse. The battery used to fill the room as it came
+// back, in steps that each started the car's 35 s wait over, down to exactly
+// the car's minimum. The car then started after 77 s on a perfect meter, and
+// not within 16 minutes on one with 10 mA of noise. The car starts first; the
+// battery takes what is left.
+func TestIssue1868IdleCarStartsBeforeTheBatteryFills(t *testing.T) {
+	const back = 3*time.Minute + 30*time.Second
+	for _, tc := range []struct {
+		name  string
+		plant func(*sitesim.Plant)
+	}{
+		{"house leaves room again", func(p *sitesim.Plant) {
+			p.Events = []sitesim.Event{
+				{At: 2 * time.Minute, Kind: sitesim.Change, Do: func(p *sitesim.Plant) { p.HouseW = houseA(16, 16, 16) }},
+				{At: back, Kind: sitesim.Change, Do: func(p *sitesim.Plant) { p.HouseW = houseA(3, 3, 3) }},
+			}
+		}},
+		{"car arrives beside a charging battery", func(p *sitesim.Plant) {
+			p.Car.Plugged = false
+			p.Events = []sitesim.Event{{At: back, Kind: sitesim.Change, Do: func(p *sitesim.Plant) { p.Car.Plugged = true }}}
+		}},
+	} {
+		for _, noiseA := range []float64{0, .01} {
+			t.Run(fmt.Sprintf("%s/meter noise %.2f A", tc.name, noiseA), func(t *testing.T) {
+				rng := rand.New(rand.NewSource(1868))
+				s := runSimScenario(simScenario{run: 10 * time.Minute,
+					plant: func(p *sitesim.Plant) {
+						p.Fuse.RatingA, p.HouseW = 16, houseA(3, 3, 3)
+						p.EVSE.Delay, p.EVSE.ReadbackLag, p.Car.MaxW = time.Second, 0, 4140
+						p.Battery = &sitesim.Battery{Phases: 3, MaxChargeW: 6000, MaxDischargeW: 6000, CapacityWh: 10000, SoC: .4, Latency: 2 * time.Second}
+						tc.plant(p)
+					},
+					lp: func(c *loadpoint.Config) {
+						c.MinChargeW, c.MaxChargeW, c.AllowedStepsW = 4140, 4140, []float64{0, 4140}
+					},
+					setup: func(s *simSite) {
+						s.state.SetBatteryManualHold(BatteryManualHold{PowerW: 6000, ExpiresAt: s.p.Now.Add(time.Hour)})
+						s.meterNoise = func() float64 { return noiseA * rng.NormFloat64() }
+					},
+				}, simStart)
+				if s.failure != "" {
+					t.Fatal(s.failure)
+				}
+				var wait time.Duration
+				for _, c := range s.commands {
+					if at := c.at.Sub(simStart.Add(back)); c.device == "evse" && c.w > 0 && at >= 0 {
+						wait = at
+						break
+					}
+				}
+				// The wait itself, and 10 s for the battery to make room.
+				if wait < evRestartDwell || wait > evRestartDwell+10*time.Second {
+					t.Fatalf("the car's order came after %v, want %v to %v", wait, evRestartDwell, evRestartDwell+10*time.Second)
+				}
+				// 16 A less 3 A of house and 6 A of car leave the battery 7 A.
+				if s.p.EVSE.DrawW < 4139 || s.batteryW() < 4700 {
+					t.Fatalf("at the end: car %.0f W, battery %.0f W; want 4140 W and about 4830 W", s.p.EVSE.DrawW, s.batteryW())
+				}
+				t.Logf("the car's order came after %v", wait)
+			})
+		}
+	}
+}
+
+// A hob's pulses on L1 leave the car no 35 s of room in a row. The battery
+// must not stand still for a car that cannot start.
+func TestIssue1868BatteryChargesWhilePulsesHoldTheCar(t *testing.T) {
+	s := runSimScenario(simScenario{run: time.Hour,
+		plant: func(p *sitesim.Plant) {
+			p.Fuse.RatingA, p.HouseW = 16, houseA(3, 3, 3)
+			p.EVSE.Delay, p.EVSE.ReadbackLag, p.Car.MaxW = time.Second, 0, 4140
+			p.Battery = &sitesim.Battery{Phases: 3, MaxChargeW: 6000, MaxDischargeW: 6000, CapacityWh: 10000, SoC: .4, Latency: 2 * time.Second}
+			for at := time.Minute; at < time.Hour; at += 42 * time.Second {
+				p.Events = append(p.Events,
+					sitesim.Event{At: at, Kind: sitesim.Change, Do: func(p *sitesim.Plant) { p.HouseW = houseA(12, 3, 3) }},
+					sitesim.Event{At: at + 12*time.Second, Kind: sitesim.Change, Do: func(p *sitesim.Plant) { p.HouseW = houseA(3, 3, 3) }})
+			}
+		},
+		lp: func(c *loadpoint.Config) {
+			c.MinChargeW, c.MaxChargeW, c.AllowedStepsW = 4140, 4140, []float64{0, 4140}
+		},
+		setup: func(s *simSite) {
+			s.state.SetBatteryManualHold(BatteryManualHold{PowerW: 6000, ExpiresAt: s.p.Now.Add(2 * time.Hour)})
+		},
+	}, simStart)
+	if s.failure != "" {
+		t.Fatal(s.failure)
+	}
+	if gotWh := (s.p.Battery.SoC - .4) * s.p.Battery.CapacityWh; gotWh < 1000 {
+		t.Fatalf("the battery took %.0f Wh in an hour beside a car that could not start, want over 1000 Wh", gotWh)
+	} else {
+		t.Logf("the battery took %.0f Wh, the car %.0f Wh", gotWh, s.p.EVSE.SessionWh)
 	}
 }
