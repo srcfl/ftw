@@ -1150,14 +1150,15 @@ func statusTime(t *types.DateTime) time.Time {
 // holdAvailablePower records the 0 W of an empty connector. A meter sample
 // the charger took before the status cannot bring back the car's draw; a
 // newer one wins. The gate uses the charger's clock, so a clock that runs
-// behind Core's does not reject the next session's samples. Without a
-// status time it stays where it was. The caller holds h.mu.
+// behind Core's does not reject the next session's samples. The status may be
+// as far ahead as a sample may. Without a status time the gate stays where it
+// was. The caller holds h.mu.
 func (o *outletState) holdAvailablePower(now, at time.Time) {
 	ms := now.UnixMilli()
 	o.available = true
 	o.lastPowerW = 0
 	if !at.IsZero() {
-		o.meterAtMS = max(o.meterAtMS, min(at.UnixMilli(), ms))
+		o.meterAtMS = max(o.meterAtMS, min(at.UnixMilli(), now.Add(meterClockAhead).UnixMilli()))
 	}
 	o.forecastPower = telemetry.ForecastPowerSample{Version: 1, Known: true, Watts: 0, MeasuredAtMS: ms, ReceivedAtMS: ms}
 }

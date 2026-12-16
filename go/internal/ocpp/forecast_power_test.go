@@ -524,6 +524,30 @@ func TestOCPPAvailableGateFollowsTheChargerClock(t *testing.T) {
 	}
 }
 
+// A charger whose clock runs ahead stamps both its status and its samples
+// ahead. Their order on its clock still decides.
+func TestOCPPAvailableGateHoldsWhenTheChargerClockIsAhead(t *testing.T) {
+	for _, version := range []string{"1.6", "2.0.1"} {
+		t.Run(version, func(t *testing.T) {
+			f := newForecastOCPPFixture(t, version)
+			ahead := time.Now().Add(3 * time.Second)
+			f.status()
+			f.power(7200, ahead.Add(-time.Second))
+			f.availableAt(ahead)
+			f.wantMeasuredZero(t, "after the session")
+			f.power(7200, ahead.Add(-500*time.Millisecond))
+			f.wantMeasuredZero(t, "late session sample")
+
+			// The next car's first sample is newer than the status.
+			f.status()
+			f.power(3000, ahead.Add(time.Second))
+			if r := f.live(); r.LoadQuality != telemetry.LoadMeasured || r.EVW != 3000 {
+				t.Fatalf("the next car's first sample was rejected: %s (%s), EV %v W", r.LoadQuality, r.LoadReason, r.EVW)
+			}
+		})
+	}
+}
+
 func TestOCPPZeroEndsWhenTheCarArrives(t *testing.T) {
 	for _, version := range []string{"1.6", "2.0.1"} {
 		for name, arrive := range map[string]func(forecastOCPPFixture){
