@@ -112,10 +112,11 @@ in the unit if your home is not `/home/$USER` or Go lives elsewhere.
 
 ## How long it takes
 
-On an M5 MacBook (10 cores), 27 October 2026: the full set took about
-2 h 20 min in three lanes. `s12-20` alone took up to 56 minutes on
-22 October, so more than four lanes do not help. Each lane is one `ftw` and
-one `simulator run`, both mostly idle.
+The scenarios run in real time, about 7 h 20 min of them, and `r4-25` alone
+takes 41 min. Each lane is one `ftw` and one `simulator run`, both mostly
+idle, so the number of lanes sets the time: about 2 h in four lanes and
+45 min in twelve. Ten lanes kept about one of 32 cores busy on
+16 December 2026.
 
 ## Flags
 

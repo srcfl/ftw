@@ -27,11 +27,12 @@ var pinnedSEKPerKWh = [24]float64{
 // through price.base_url, which also turns off the live Nord Pool fallback.
 type priceServer struct {
 	start time.Time
+	zone  *time.Location // FTW's, for the days it asks for
 	srv   *httptest.Server
 }
 
-func newPriceServer(now time.Time) *priceServer {
-	p := &priceServer{start: now.Truncate(15 * time.Minute)}
+func newPriceServer(now time.Time, zone *time.Location) *priceServer {
+	p := &priceServer{start: now.Truncate(15 * time.Minute), zone: zone}
 	p.srv = httptest.NewServer(http.HandlerFunc(p.serve))
 	return p
 }
@@ -46,9 +47,9 @@ type priceRow struct {
 	TimeEnd   string  `json:"time_end"`
 }
 
-// rows are the pinned quarters that start on the given local date.
+// rows are the pinned quarters that start on the given date in FTW's zone.
 func (p *priceServer) rows(year, month, day int) []priceRow {
-	from := time.Date(year, time.Month(month), day, 0, 0, 0, 0, time.Local)
+	from := time.Date(year, time.Month(month), day, 0, 0, 0, 0, p.zone)
 	to := from.AddDate(0, 0, 1)
 	var out []priceRow
 	for i := 0; i < 4*len(pinnedSEKPerKWh); i++ {

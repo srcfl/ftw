@@ -4,6 +4,7 @@ package site
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -283,6 +284,9 @@ type stackSpec struct {
 	// startAfterS runs the house this long before FTW starts, as a site
 	// runs before Core boots; FTW's start is marked ftw_start.
 	startAfterS float64
+	// hour is when FTW's local clock hour starts, on a whole minute; zero
+	// leaves the host's zone.
+	hour time.Time
 }
 
 type stack struct {
@@ -364,7 +368,14 @@ func (st *stack) up() error {
 	if err := os.MkdirAll(st.rundir, 0o755); err != nil {
 		return err
 	}
-	st.prices = newPriceServer(time.Now())
+	zone := time.Local
+	if !st.spec.hour.IsZero() {
+		var err error
+		if zone, err = writeHourZone(st.zoneFile(), st.spec.hour); err != nil {
+			return err
+		}
+	}
+	st.prices = newPriceServer(time.Now(), zone)
 	spec, _ := json.MarshalIndent(st.houseSpec(), "", "  ")
 	specPath := filepath.Join(st.rundir, "house.json")
 	if err := os.WriteFile(specPath, spec, 0o644); err != nil {
@@ -415,10 +426,31 @@ func (st *stack) up() error {
 	return nil
 }
 
+func (st *stack) zoneFile() string { return filepath.Join(st.rundir, "zone") }
+
+// writeHourZone writes a zone file whose clock hour starts at hour, less
+// than an hour east of UTC, and returns the zone.
+func writeHourZone(path string, hour time.Time) (*time.Location, error) {
+	b := append([]byte("TZif"), make([]byte, 40)...) // version 1: no transitions
+	binary.BigEndian.PutUint32(b[36:], 1)            // one zone
+	binary.BigEndian.PutUint32(b[40:], 4)            // its name's length
+	b = binary.BigEndian.AppendUint32(b, uint32((60-hour.UTC().Minute())%60*60))
+	b = append(b, "\x00\x00RIG\x00"...) // no DST, the name at 0
+	zone, err := time.LoadLocationFromTZData("RIG", b)
+	if err != nil {
+		return nil, err
+	}
+	return zone, os.WriteFile(path, b, 0o644)
+}
+
 func (st *stack) startFTW() error {
+	env := []string{"GOMAXPROCS=4"}
+	if !st.spec.hour.IsZero() {
+		env = append(env, "TZ="+st.zoneFile())
+	}
 	if err := st.ps.start("ftw", []string{st.env.ftwBin, "-config", st.cfg,
 		"-web", filepath.Join(st.env.root, "web"), "-drivers", filepath.Join(st.env.root, "drivers")},
-		st.rundir, []string{"GOMAXPROCS=4"}, filepath.Join(st.rundir, "ftw.log")); err != nil {
+		st.rundir, env, filepath.Join(st.rundir, "ftw.log")); err != nil {
 		return err
 	}
 	return waitHTTP(st.ftw+"/api/status", 90*time.Second)
