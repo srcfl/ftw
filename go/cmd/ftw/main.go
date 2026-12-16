@@ -904,8 +904,7 @@ func main() {
 			slog.Warn("forecast cache invalidation failed", "err", err)
 		}
 	}
-	forecastCurtail := newForecastCurtailment(reg, st)
-	forecastCurtail.SetReleaseEvidence(forecastReleaseEvidenceForRegistry(cfg, driverCatalog, reg))
+	forecastCurtail := newForecastCurtailment(reg, reg.LiftsPVLimit, st)
 	defer forecastCurtail.Close()
 	// Notifications: pre-declared so the hot-reload Applier can push
 	// fresh config into the provider + rule engine. Constructed
@@ -1369,7 +1368,6 @@ func main() {
 		if forecastSvc != nil && !reflect.DeepEqual(newCfg.Weather, oldCfg.Weather) {
 			forecastSvc.Reconfigure(newCfg.Weather, forecastRatedPVW(newCfg.Weather), "ftw/"+Version+" github.com/srcfl/ftw")
 		}
-		forecastCurtail.SetReleaseEvidence(forecastReleaseEvidenceForRegistry(newCfg, reloadCatalog, reg))
 		applyForecastModelBinding()
 
 	}
@@ -3577,22 +3575,10 @@ func main() {
 			// exporting more PV would lose money (negative spot, no
 			// positive feed-in tariff). ComputePVCurtail picks the
 			// drivers that opted in via supports_pv_curtail and emits
-			// either a `curtail` command (limit > 0) or a one-shot
+			// either a `curtail` command (limit > 0) or a
 			// `curtail_disable` when a previously-curtailed driver
 			// drops out of the active set.
-			pendingPV := forecastCurtail.PendingDrivers(reg.Names())
-			ctrlMu.Lock()
-			for _, name := range pendingPV {
-				if ctrl.LastCurtailedDrivers == nil {
-					ctrl.LastCurtailedDrivers = make(map[string]bool)
-				}
-				ctrl.LastCurtailedDrivers[name] = true
-			}
-			curtailTargets := control.ComputePVCurtail(ctrl, tel)
-			ctrlMu.Unlock()
-			// The cap is a dispatch command and its outcome is counted; the
-			// release is not. See pv_curtail_dispatch.go.
-			dispatchPVCurtail(ctx, forecastCurtail, actuation, curtailTargets, driverCmdTimeout, tickNow)
+			runPVCurtail(ctx, forecastCurtail, actuation, ctrlMu, ctrl, tel, reg.Names(), driverCmdTimeout, tickNow)
 
 			// ---- Solar-surplus feed dispatch ----
 			// Per-tick hint to drivers whose operator armed a `solar_pv`
