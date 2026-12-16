@@ -64,6 +64,9 @@ def package(root, binaries, output, arch):
     packaged = []
 
     def normalized(info):
+        # Nothing on a box runs the web tests.
+        if info.name.startswith("web/") and info.name.endswith(".test.mjs"):
+            return None
         if info.issym() or info.islnk():
             raise ValueError(f"unexpected resource link: {info.name}")
         if info.isreg():
