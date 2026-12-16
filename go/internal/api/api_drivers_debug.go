@@ -640,9 +640,9 @@ func hostFromAllowlistEntry(entry string) string {
 	return entry
 }
 
-// rejectUnsafeProbeHost stops a driver test or fingerprint from dialing
-// the box itself or link-local/metadata addresses. Hostnames such as
-// zap.local still probe unless they resolve to a forbidden address.
+// rejectUnsafeProbeHost stops a driver test from dialing the box itself or
+// link-local/metadata addresses. Hostnames such as zap.local still probe
+// unless they resolve to a forbidden address.
 func rejectUnsafeProbeHost(host string) error {
 	host = strings.TrimSpace(host)
 	if i := strings.Index(host, "%"); i >= 0 {

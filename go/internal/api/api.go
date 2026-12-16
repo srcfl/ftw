@@ -572,7 +572,6 @@ func (s *Server) routes() {
 	s.handle("POST /api/drivers/{id}/own_file/use", Configure, s.handleOwnFileUse)
 	s.handle("POST /api/driver-lab/review", Local, s.handleDriverLabReview)
 	s.handle("POST /api/community/cases", Local, s.handleCommunityCases)
-	s.handle("POST /api/drivers/fingerprint", Configure, s.handleDriverFingerprint)
 	s.handle("GET  /api/drivers/{name}", Read, s.handleDriverDetail)
 	s.handle("GET  /api/drivers/{name}/logs", Local, s.handleDriverLogs)
 	s.handle("GET  /api/logs", Local, s.handleGlobalLogs)

@@ -64,7 +64,6 @@ var agentWritesElsewhere = map[string]string{
 	// fill in the stored secrets. The draft's own test blocks writes and
 	// sends a secret only where it was saved for.
 	"POST /api/drivers/test":            "Use the setup draft's test or the driver_lab call's test.",
-	"POST /api/drivers/fingerprint":     "Use the setup draft's discovery.",
 	"POST /api/drivers/verify_tesla":    "Use the setup draft's test.",
 	"POST /api/ev/chargers":             "Use the setup draft's discovery or test.",
 	"POST /api/oauth/myuplink/exchange": "Use the setup draft's vendor sign-in.",
