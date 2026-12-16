@@ -48,7 +48,7 @@ func TestRigPricesArePinnedToTheRunStart(t *testing.T) {
 		t.Skip("no time zone data:", err)
 	}
 	read := func(start time.Time) []float64 {
-		ps := newPriceServer(start)
+		ps := newPriceServer(start, time.Local)
 		defer ps.close()
 		svc := prices.FromConfig(&config.Price{Provider: "elprisetjustnu", Zone: "SE3", BaseURL: ps.url()}, nil, nil)
 		var out []float64

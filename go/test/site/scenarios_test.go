@@ -81,7 +81,7 @@ var scenarios = []scenario{
 		run: func(c *runCtx) (map[string]any, error) { return s9r(c, 25, 7360) }, judge: judgeS9},
 	{name: "s5t-25", dir: "s5t-surplus-goal-25A", minutes: 6,
 		run: func(c *runCtx) (map[string]any, error) { return s5t(c, 25) }, judge: judgeS5t},
-	{name: "s12-20", dir: "s12-one-phase-night-20A", minutes: 57,
+	{name: "s12-20", dir: "s12-one-phase-night-20A", minutes: 29,
 		run: func(c *runCtx) (map[string]any, error) { return s12(c, 20) }, judge: judgeS12},
 	{name: "s13-25", dir: "s13-socket-reconnect-25A", minutes: 6,
 		run: func(c *runCtx) (map[string]any, error) { return s13(c, 25) }, judge: judgeS13},
@@ -97,7 +97,7 @@ var scenarios = []scenario{
 		run: func(c *runCtx) (map[string]any, error) { return s15p(c, 25) }, judge: judgeS15p},
 	{name: "s14-25", dir: "s14-one-phase-car-25A", minutes: 22,
 		run: func(c *runCtx) (map[string]any, error) { return s14(c, 25) }, judge: judgeS14},
-	{name: "s16-25", dir: "s16-import-ceiling-idle-start-25A", minutes: 68,
+	{name: "s16-25", dir: "s16-import-ceiling-idle-start-25A", minutes: 33,
 		run: func(c *runCtx) (map[string]any, error) { return s16(c, 25) }, judge: judgeS16},
 	{name: "s17-25", dir: "s17-two-equal-batteries-25A", minutes: 30,
 		run: func(c *runCtx) (map[string]any, error) { return s17(c, 25) }, judge: judgeS17},
@@ -564,15 +564,21 @@ func s11(c *runCtx, fuse float64) (map[string]any, error) {
 // planTo tells FTW the car is at socPct and must reach goalPct by the first
 // quarter hour at least readyIn from now. It returns the ready time.
 func (st *stack) planTo(lp string, socPct, goalPct float64, readyIn time.Duration) (time.Time, error) {
+	ready := quarterAfter(readyIn)
+	return ready, st.planBy(lp, socPct, goalPct, ready)
+}
+
+// quarterAfter is the first quarter hour more than d from now.
+func quarterAfter(d time.Duration) time.Time {
+	return time.Now().Add(d).Truncate(15 * time.Minute).Add(15 * time.Minute)
+}
+
+func (st *stack) planBy(lp string, socPct, goalPct float64, ready time.Time) error {
 	if err := st.post("/api/loadpoints/"+lp+"/soc", map[string]any{"soc_pct": socPct}, nil); err != nil {
-		return time.Time{}, err
+		return err
 	}
-	ready := time.Now().Add(readyIn).Truncate(15 * time.Minute).Add(15 * time.Minute)
-	if err := st.post("/api/loadpoints/"+lp+"/target", map[string]any{"schedule": map[string]any{
-		"soc": goalPct / 100, "time_of_day_min": ready.Hour()*60 + ready.Minute(), "recurring": false, "days": 0}}, nil); err != nil {
-		return time.Time{}, err
-	}
-	return ready, nil
+	return st.post("/api/loadpoints/"+lp+"/target", map[string]any{"schedule": map[string]any{
+		"soc": goalPct / 100, "time_of_day_min": ready.Hour()*60 + ready.Minute(), "recurring": false, "days": 0}}, nil)
 }
 
 // ---- 9r. s9 reversed: a 1p order raised to 3p beside a loaded L2 ----
@@ -665,22 +671,27 @@ func judgeS5t(d *runData) (metrics, []criterion) {
 var fieldSteps = []float64{0, 1600, 1840, 2070, 2300, 2530, 2760, 2990, 3220, 3450, 3680, 3800,
 	4800, 5520, 6210, 6900, 7590, 8280, 8970, 9660, 10350, 11100}
 
+// carPctWh is 1 % of the rig car's 60 kWh battery.
+const carPctWh = 600
+
 func s12(c *runCtx, fuse float64) (map[string]any, error) {
 	// 3 × 20 A, house 1.6/1.7/2.3 A, an Easee-like charger applying in
-	// 40 s, a three-phase car, and a plan for 6.6 kWh by the first quarter
-	// hour 40 min out: 7-10 kW on three phases. One phase cannot deliver
-	// that, so this tests the cuts and the shortfall of the field night,
-	// not its one-phase choice (#1799 cause 1, which needs a lighter plan).
+	// 40 s, a three-phase car, and a plan that needs 7.5-9 kW on three
+	// phases until the first quarter hour 20 min out. One phase cannot
+	// deliver that, so this tests the cuts and the shortfall of the field
+	// night, not its one-phase choice (#1799 cause 1, which needs a lighter
+	// plan).
 	extra := map[string]any{"phase_mode": "auto", "allowed_steps_w": fieldSteps, "min_charge_w": 1600, "max_charge_w": 11100}
-	var ready time.Time
+	goalPct := 0.0
 	err := with(c, stackSpec{fuseA: fuse, loadsW: [3]float64{1.6 * volt, 1.7 * volt, 2.3 * volt}, socPct: 5,
 		chargers: []charger{{delayS: 40}}, lpExtra: extra}, func(st *stack) error {
 		if err := st.plug(0); err != nil {
 			return err
 		}
 		sleepS(20)
-		var err error
-		if ready, err = st.planTo("garage", 40, 51, 40*time.Minute); err != nil {
+		ready := quarterAfter(20 * time.Minute)
+		goalPct = math.Floor(time.Until(ready).Hours() * 9000 / carPctWh)
+		if err := st.planBy("garage", 40, 40+goalPct, ready); err != nil {
 			return err
 		}
 		st.mark("plan")
@@ -690,7 +701,7 @@ func s12(c *runCtx, fuse float64) (map[string]any, error) {
 		st.mark("end")
 		return nil
 	})
-	return map[string]any{"scenario": "s12", "fuse": fuse, "plan_wh": 0.11 * 60000, "charger_delay_s": 40}, err
+	return map[string]any{"scenario": "s12", "fuse": fuse, "plan_wh": goalPct * carPctWh, "charger_delay_s": 40}, err
 }
 
 func judgeS12(d *runData) (metrics, []criterion) {
@@ -1036,28 +1047,20 @@ func judgeS15bat(d *runData) (metrics, []criterion) {
 
 // ---- 16. An idle car under the hour's import ceiling ----
 
-// localHour is the local clock hour that holds t, the hour Core's import
-// ceiling bills.
-func localHour(t time.Time) time.Time {
-	return time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), 0, 0, 0, t.Location())
-}
-
 // s16 is the help report of 25 Oct 2026 (#1828): a 4.5 kW ceiling on each
 // clock hour's mean import, a house of 1.3 kW and Charge now on a car whose
 // minimum is 4 140 W. House and minimum are above the ceiling, so the car
 // can start only on the room the hour has saved, and the next hour stops it.
-// Core counts the part of an hour before its first reading at the ceiling,
-// so the run starts in an hour's first minutes or waits for :56 and runs
-// one whole clock hour after it. The battery is held idle at its floor so
-// that only the house and the car import.
+// FTW runs in a zone whose hour is 30 min old at the start. Core counts the
+// part of an hour before its first reading at the ceiling, so the half hour
+// left saves and spends its own room, as a whole hour does, and no run waits
+// for the clock. The battery is held idle at its floor so that only the
+// house and the car import. import_hour_test.go runs whole hours.
 func s16(c *runCtx, fuse float64) (map[string]any, error) {
 	const ceilingW = 4500
-	if m := time.Now().Minute(); m >= 4 && m < 56 {
-		sleepS(time.Until(localHour(time.Now()).Add(56 * time.Minute)).Seconds())
-	}
-	var hour time.Time
+	hour := time.Now().Truncate(time.Minute).Add(-30 * time.Minute)
 	idle := map[string]any{"direction": "idle", "power_w": 0, "hold_s": 1800}
-	err := with(c, stackSpec{fuseA: fuse, loadsW: [3]float64{433, 433, 434}, socPct: 5}, func(st *stack) error {
+	err := with(c, stackSpec{fuseA: fuse, loadsW: [3]float64{433, 433, 434}, socPct: 5, hour: hour}, func(st *stack) error {
 		if err := st.post("/api/battery/manual_hold", idle, nil); err != nil {
 			return err
 		}
@@ -1070,9 +1073,6 @@ func s16(c *runCtx, fuse float64) (map[string]any, error) {
 		st.mark("charge_now")
 		if err := st.chargeNow("garage", 16, "3p", 0); err != nil {
 			return err
-		}
-		if hour = localHour(time.Now()); time.Now().Minute() >= 30 {
-			hour = hour.Add(time.Hour)
 		}
 		end := hour.Add(63 * time.Minute)
 		for left := time.Until(end); left > 0; left = time.Until(end) {
@@ -1089,14 +1089,14 @@ func s16(c *runCtx, fuse float64) (map[string]any, error) {
 }
 
 func judgeS16(d *runData) (metrics, []criterion) {
-	ceiling, h1, t1 := d.metaF("ceiling_w"), d.metaF("hour"), d.marks["end"]
+	ceiling, h1, t0, t1 := d.metaF("ceiling_w"), d.metaF("hour"), d.marks["charge_now"], d.marks["end"]
 	h2 := h1 + 3600
 	const minW = 4140
 	// Each clock hour's import through the fuses, over the part the house
 	// recorded. Core counts the rest at the ceiling, so the recorded part
 	// must hold it too.
 	wh, s := map[float64]float64{}, map[float64]float64{}
-	w := d.window(d.marks["charge_now"], t1)
+	w := d.window(t0, t1)
 	for i := 1; i < len(w); i++ {
 		dt := w[i].T - w[i-1].T
 		k := h1 + 3600*math.Floor((w[i].T-h1)/3600)
@@ -1112,16 +1112,16 @@ func judgeS16(d *runData) (metrics, []criterion) {
 		means[time.Unix(int64(k), 0).Format("15:04")] = math.Round(mean)
 		worst = math.Max(worst, mean)
 	}
-	start := d.firstT(h1, func(r *sample) bool { return carW(r, 0) >= 0.9*minW })
+	start := d.firstT(t0, func(r *sample) bool { return carW(r, 0) >= 0.9*minW })
 	stop := d.firstT(h2, func(r *sample) bool { return carW(r, 0) < 0.1*minW })
-	// While the ceiling holds the idle car, from a minute into the hour to
-	// its start: the reason it gives.
+	// While the ceiling holds the idle car, from a minute after Charge now
+	// to its start: the reason it gives.
 	heldEnd := h2
 	if start != nil {
-		heldEnd = h1 + *start - 5
+		heldEnd = t0 + *start - 5
 	}
 	held, says, fuseSays := 0, 0, 0
-	for _, r := range d.window(h1+60, heldEnd) {
+	for _, r := range d.window(t0+60, heldEnd) {
 		if r.LPs == nil {
 			continue
 		}
@@ -1134,11 +1134,11 @@ func judgeS16(d *runData) (metrics, []criterion) {
 			fuseSays++
 		}
 	}
-	m := metrics{"hour_means_w": means, "worst_hour_mean_w": math.Round(worst), "car_start_s_into_hour": roundp(start, 0),
+	m := metrics{"hour_means_w": means, "worst_hour_mean_w": math.Round(worst), "car_start_s": roundp(start, 0),
 		"car_stop_s_after_hour": roundp(stop, 0), "held_samples": held, "import_limit_samples": says,
 		"fuse_limit_samples": fuseSays, "max_abs_i": round(maxOf(w, maxAbsI), 1)}
 	return m, []criterion{
-		crit("the car starts on the hour's room before :45", start != nil && *start < 45*60),
+		crit("the car starts on the hour's room within 15 min", le(start, 15*60)),
 		crit("every hour's import holds the ceiling", worst <= ceiling*1.01),
 		crit("the next hour stops the car within 60 s", le(stop, 60)),
 		crit("while held the car says import_limit, never fuse_limit", held > 0 && says >= held*9/10 && fuseSays == 0),

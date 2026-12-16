@@ -5,6 +5,7 @@ package site
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -392,7 +393,7 @@ func TestRigModeMatchesItsPlannerConfig(t *testing.T) {
 		{"self_consumption", "self_consumption", "passive_arbitrage"},
 	} {
 		st := newStack(nil, lane(21700), t.TempDir(), stackSpec{fuseA: 16, mode: tc.spec})
-		st.prices = newPriceServer(time.Now())
+		st.prices = newPriceServer(time.Now(), time.Local)
 		path, err := st.ftwConfig()
 		st.prices.close()
 		if err != nil {
@@ -413,6 +414,24 @@ func TestRigModeMatchesItsPlannerConfig(t *testing.T) {
 		if st.mode() != tc.mode || cfg.Planner.Mode != tc.planner {
 			t.Errorf("spec mode %q: selects %q and plans in %q, want %q and %q",
 				tc.spec, st.mode(), cfg.Planner.Mode, tc.mode, tc.planner)
+		}
+	}
+}
+
+// FTW's clock hour starts where the scenario puts it, at any minute.
+func TestHourZoneStartsTheHour(t *testing.T) {
+	for m := range 60 {
+		hour := time.Date(2026, 12, 16, 19, m, 0, 0, time.UTC)
+		path := filepath.Join(t.TempDir(), "zone")
+		zone, err := writeHourZone(path, hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := hour.In(zone).Format("04:05"); got != "00:00" {
+			t.Errorf("hour from %s reads %s past", hour.Format("15:04"), got)
+		}
+		if b, err := os.ReadFile(path); err != nil || len(b) != 54 {
+			t.Errorf("zone file: %d bytes, %v", len(b), err)
 		}
 	}
 }
