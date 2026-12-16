@@ -188,7 +188,7 @@ func (s *Server) nightTotals(ctx context.Context, from, to int64, zone string, e
 			return nightTotals{}, err
 		}
 		slots := priceSlotsOf(raw)
-		bat, socDrivers := ledgerBattery(s.deps.Cfg)
+		bat, socDrivers := s.ledgerBattery()
 		if bat.CapacityWh > 0 {
 			pts := s.batterySOCSamples(ctx, socDrivers, from, to)
 			if wh, ok := socWhAt(pts, from, bat.CapacityWh); ok && wh > bat.StartWh {
