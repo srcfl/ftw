@@ -59,18 +59,8 @@ func (e *Easee) WithBaseURL(u string) *Easee {
 	return &cp
 }
 
-// Describe is the wizard's hook for rendering an Easee-flavored form
-// (HTTP transport, "Email" as the username label).
-func (e *Easee) Describe() Descriptor {
-	return Descriptor{
-		Name:          "easee",
-		Label:         "Easee",
-		Transport:     TransportHTTP,
-		NeedsAuth:     true,
-		UsernameLabel: "Email",
-		LuaDriver:     "drivers/easee_cloud.lua",
-	}
-}
+// NeedsAuth implements Provider: the cloud account has a login.
+func (e *Easee) NeedsAuth() bool { return true }
 
 // ListChargers logs in with the credentials from cfg and returns the
 // chargers on the account. cfg.HTTP.BaseURL overrides the default base

@@ -577,7 +577,6 @@ func (s *Server) routes() {
 	s.handle("POST /api/drivers/{id}/own_file/use", Configure, s.handleOwnFileUse)
 	s.handle("POST /api/driver-lab/review", Local, s.handleDriverLabReview)
 	s.handle("POST /api/community/cases", Local, s.handleCommunityCases)
-	s.handle("POST /api/drivers/fingerprint", Configure, s.handleDriverFingerprint)
 	s.handle("GET  /api/drivers/{name}", Read, s.handleDriverDetail)
 	s.handle("GET  /api/drivers/{name}/logs", Local, s.handleDriverLogs)
 	s.handle("GET  /api/logs", Local, s.handleGlobalLogs)
@@ -665,7 +664,6 @@ func (s *Server) routes() {
 	s.handle("GET  /api/v2x/policy", Read, s.handleV2XPolicy)
 	s.handle("POST /api/v2x/command", Actuate, s.handleV2XCommand)
 	s.handle("POST /api/ev/chargers", Configure, s.handleEVChargers)
-	s.handle("GET  /api/ev/providers", Read, s.handleEVProviders)
 	s.handle("GET  /api/loadpoints", Read, s.handleLoadpoints)
 	s.handle("GET  /api/cars", Read, s.handleCars)
 	// The box page keeps the owner's cars with the same ops as the owner's
@@ -4112,13 +4110,6 @@ func applyManualEVHold(deps *Deps, driverName string, action string) {
 		"lp", lpID, "action", action, "hold_w", maxW)
 }
 
-// GET /api/ev/providers — return the descriptor for every registered EV
-// charger provider. The wizard reads this to decide which transport +
-// auth fields to render for the user's pick.
-func (s *Server) handleEVProviders(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, evcloud.Describe())
-}
-
 // POST /api/ev/chargers — probe a provider for the chargers reachable
 // from the supplied config. Body is the EVCharger shape (provider +
 // transport block + optional auth). For providers that need auth and
@@ -4133,10 +4124,8 @@ func (s *Server) handleEVChargers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg.Normalize()
-	// Provider must come from the caller. The api stays vendor-agnostic
-	// — the wizard's GET /api/ev/providers enumerates the registry, the
-	// operator picks one, and that choice is what arrives here. Defaulting
-	// to a specific brand would silently couple the api to one vendor.
+	// The caller names the provider: a default would tie the api to one
+	// brand.
 	if cfg.Provider == "" {
 		writeJSON(w, 400, map[string]string{"error": "provider required"})
 		return
@@ -4146,8 +4135,8 @@ func (s *Server) handleEVChargers(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]string{"error": err.Error()})
 		return
 	}
-	desc := p.Describe()
-	if desc.NeedsAuth && cfg.Password == "" && s.storedEVPasswordAllowed(&cfg) {
+	needsAuth := p.NeedsAuth()
+	if needsAuth && cfg.Password == "" && s.storedEVPasswordAllowed(&cfg) {
 		if pw, ok := s.deps.State.LoadConfig(evPasswordKey); ok {
 			cfg.Password = pw
 		}
@@ -4156,7 +4145,7 @@ func (s *Server) handleEVChargers(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]string{"error": err.Error()})
 		return
 	}
-	if desc.NeedsAuth && cfg.Password == "" {
+	if needsAuth && cfg.Password == "" {
 		writeJSON(w, 400, map[string]string{"error": "password required"})
 		return
 	}

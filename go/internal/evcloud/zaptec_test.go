@@ -137,19 +137,3 @@ func TestZaptecTimeoutBounded(t *testing.T) {
 		t.Fatal("ListChargers did not return within 2s despite 200ms client timeout")
 	}
 }
-
-func TestZaptecDescribe(t *testing.T) {
-	d := NewZaptec().Describe()
-	if d.Name != "zaptec" || d.Label != "Zaptec" {
-		t.Errorf("name/label: %+v", d)
-	}
-	if d.Transport != TransportHTTP {
-		t.Errorf("transport: %s, want http", d.Transport)
-	}
-	if !d.NeedsAuth || d.UsernameLabel != "Email" {
-		t.Errorf("auth form: %+v", d)
-	}
-	if d.LuaDriver != "drivers/zaptec_cloud.lua" {
-		t.Errorf("lua driver hint: %q", d.LuaDriver)
-	}
-}

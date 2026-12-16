@@ -48,18 +48,8 @@ func (t *TeslaWC) WithBaseURL(u string) *TeslaWC {
 	return &cp
 }
 
-// Describe is the wizard's hook for a local HTTP form (host, no auth).
-func (t *TeslaWC) Describe() Descriptor {
-	return Descriptor{
-		Name:      "tesla-wc",
-		Label:     "Tesla Wall Connector",
-		Transport: TransportHTTP,
-		NeedsAuth: false,
-		// Installed from the device-drivers pin as drivers/tesla_wall_connector.lua.
-		// Tests load the in-tree copy at go/internal/drivers/testdata/.
-		LuaDriver: "drivers/tesla_wall_connector.lua",
-	}
-}
+// NeedsAuth implements Provider: the LAN API has no login.
+func (t *TeslaWC) NeedsAuth() bool { return false }
 
 // ListChargers probes the configured LAN origin and returns the wall
 // connector's serial from GET /api/1/version. A vitals-only box that
