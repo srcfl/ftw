@@ -341,6 +341,11 @@ type Server struct {
 	discovery     discoveryJob
 	discoveryLook func(context.Context) ([]scannedDevice, error)
 
+	// planSetup is the app's "Turn on the plan", and planSetupPatience a
+	// test's shorter wait for the meter (api_setup_plan.go).
+	planSetup         planSetupJob
+	planSetupPatience time.Duration
+
 	planNowState planNowTracker
 
 	// dailyCache memoizes per-local-day energy totals keyed by "YYYY-MM-DD".
@@ -651,6 +656,10 @@ func (s *Server) routes() {
 	s.handle("POST /api/discovery", Configure, s.handleDiscoveryStart, NoStepUp)
 	s.handle("GET  /api/discovery", Configure, s.handleDiscovery, NoStepUp)
 	s.handle("POST /api/devices/add", Configure, s.handleDeviceAdd)
+	// Reading what a plan could control needs no fresh Face ID; letting FTW
+	// control it does.
+	s.handle("GET  /api/setup/plan", Configure, s.handlePlanSetup, NoStepUp)
+	s.handle("POST /api/setup/plan", Configure, s.handlePlanSetupStart)
 	s.handle("GET  /api/ev/status", Read, s.handleEVStatus)
 	s.handle("POST /api/ev/command", Actuate, s.handleEVCommand)
 	s.handle("GET  /api/v2x/policy", Read, s.handleV2XPolicy)
