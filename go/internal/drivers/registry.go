@@ -645,6 +645,16 @@ func (r *Registry) Add(ctx context.Context, cfg config.Driver) error {
 	return r.add(ctx, cfg, true)
 }
 
+// observeOnlyModbus is the link of a driver that may only watch its device: a
+// connection test, or a device the owner set to observe_only. Skipping the
+// driver's default mode is not enough, because a driver can write in its own
+// driver_init: sungrow puts the inverter back in self-consumption there, which
+// takes it from whoever controls it.
+type observeOnlyModbus struct{ ModbusCap }
+
+func (observeOnlyModbus) WriteSingle(uint16, uint16) error  { return ErrObserveOnly }
+func (observeOnlyModbus) WriteMulti(uint16, []uint16) error { return ErrObserveOnly }
+
 // AddProbe spawns a short-lived, read-only probe. Probes must not write a
 // device's default mode during connection testing, and Send rejects them via
 // the observe-only flag on the private config copy.
@@ -778,11 +788,14 @@ func (r *Registry) add(ctx context.Context, cfg config.Driver, startupDefault bo
 		if err != nil {
 			return fmt.Errorf("modbus capability: %w", err)
 		}
-		env.WithModbus(cap)
 		if policy, ok := cap.(interface{ ReadOnly() bool }); ok && policy.ReadOnly() {
 			cfg.ObserveOnly = true
 			env.DeviceReadOnly = true
 		}
+		if cfg.ObserveOnly {
+			cap = observeOnlyModbus{cap}
+		}
+		env.WithModbus(cap)
 		env.SetEndpoint(fmt.Sprintf("modbus://%s:%d", dialCfg.Host, dialCfg.Port))
 		if r.ARPLookup != nil {
 			if mac, ok := r.ARPLookup(dialCfg.Host); ok {
