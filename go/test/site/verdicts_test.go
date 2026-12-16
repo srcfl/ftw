@@ -366,8 +366,21 @@ func judgeS7(d *runData) (metrics, []criterion) {
 	if tk, ok := d.marks["today_known"]; ok {
 		m["today_known_after_s"] = math.Round(tk - tCN)
 	}
-	minAfterStop := minOf(d.window(tStop, t1), car)
-	m["car_min_after_stop"] = math.Round(minAfterStop)
+	// FTW orders no charge before it has read the meter once, so a charger
+	// that reconnects first stands still for those seconds. That is the
+	// safety rule, not a lost Charge now. The first order for another reason
+	// ends the wait. A meter lost after that, or any other stop, fails.
+	meterRead := tUp
+	for _, r := range d.window(tUp, tUp+15) {
+		reason := firstLP(r).CommandedReason
+		if reason == "site_meter_stale" {
+			meterRead = r.T + 3 // the charger takes the next order in that time
+		} else if reason != "" {
+			break
+		}
+	}
+	minAfterStop := math.Min(minOf(d.window(tStop, tUp), car), minOf(d.window(meterRead, t1), car))
+	m["car_min_after_stop"], m["meter_wait_s"] = math.Round(minAfterStop), round(meterRead-tUp, 1)
 	var fullFrom *float64
 	dip, dipMin := 0, preCar
 	for _, r := range post {
@@ -388,7 +401,7 @@ func judgeS7(d *runData) (metrics, []criterion) {
 		// Charge now continues without a stop and is back at full power
 		// within 420 s of Core being up, for at least the last 30 s. The
 		// dip is recorded.
-		crit("Charge now never stops", minAfterStop >= 0.95*minW),
+		crit("Charge now never stops but for the first meter reading", minAfterStop >= 0.95*minW),
 		crit("full power within 420 s", fullFrom != nil && *fullFrom <= 420 && t1-tUp-*fullFrom >= 30),
 	}
 	if d.meta["short"] != true {

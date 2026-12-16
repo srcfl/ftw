@@ -12,7 +12,7 @@
 #   make clean                — remove all build artifacts
 
 .PHONY: help test compose-migration-test container-boundary-test release-workflow-test build build-arm64 build-amd64 release release-linux release-linux-arm64 release-linux-amd64 \
-        run-sim sim-ocpp dev fmt vet clean e2e siterig siterig-full siterig-random siterig-coverage siterig-judge ci ci-ui docs \
+        run-sim sim-ocpp dev fmt vet clean e2e siterig siterig-full siterig-fast siterig-random siterig-coverage siterig-judge ci ci-ui docs \
 		verify verify-all install-hooks driver-repository-validate driver-versions protocol-boundary cloudlink-boundary \
         drivers drivers-present driver-versions-across-pin
 
@@ -135,6 +135,12 @@ siterig: drivers-present
 
 siterig-full:
 	$(MAKE) siterig SITERIG_SET=full
+
+# Every scenario on a clock that runs five times as fast
+# (go/test/site/fastclock): about 10 min in ten lanes. Linux only.
+siterig-fast:
+	overlay=$$(cd go && go run ./test/site/runner -overlay 5) && \
+		GOFLAGS="$(GOFLAGS) -overlay=$$overlay" $(MAKE) siterig SITERIG_SET=full
 
 # Random cases: SEED=n replays one, COUNT=m runs m seeds from SEED.
 SEED ?= 1

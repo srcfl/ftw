@@ -1,6 +1,6 @@
 // siterig-runner runs FTW's site test (go/test/site) on a machine of its own
 // and publishes the result as a GitHub commit status on the exact commit:
-// siterig/full on each new master commit, siterig/short on the head of each
+// siterig/full on each new master commit, siterig/fast on the head of each
 // open pull request that touches code on the control path (watchedPaths),
 // and siterig/random for a night's random seeds. native-release.yml reads
 // siterig/full before it publishes a beta. See README.md.
@@ -18,6 +18,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/srcfl/ftw/go/test/site/fastclock"
 )
 
 func main() {
@@ -33,7 +35,16 @@ func main() {
 	flag.IntVar(&cfg.RandomAt, "random-at", 2, "local hour of the nightly random seeds; -1 never")
 	flag.IntVar(&cfg.RandomSeeds, "random-seeds", 10, "random seeds a night")
 	once := flag.Bool("once", false, "run what is due and exit")
+	overlay := flag.Int("overlay", 0, "write the go build overlay for a clock this many times as fast, print its path and exit")
 	flag.Parse()
+	if *overlay != 0 {
+		path, err := fastclock.Today(".", *overlay)
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println(path)
+		return
+	}
 
 	r := &runner{cfg: cfg, gh: ghCLI{repo: cfg.Repo}, work: *work, lanes: *lanes, portBase: *portBase, keep: *keep}
 	if err := r.prepare(); err != nil {
@@ -80,7 +91,7 @@ func (r *runner) prepare() error {
 // tick runs everything that is due, one job at a time.
 func (r *runner) tick() {
 	stateFile := filepath.Join(r.work, "last-random")
-	// Plan again before each job: a run takes about 20 minutes, in which a
+	// Plan again before each job: a run takes 10 to 50 minutes, in which a
 	// pull request can move on or a second runner can take the same commit.
 	ran := map[string]bool{}
 	for {
@@ -145,6 +156,15 @@ func (r *runner) runJob(j job) (state, desc string) {
 	test.Dir, test.Stdout, test.Stderr = filepath.Join(wt, "go"), log1, log1
 	test.Env = append(os.Environ(), "FTW_SITE="+j.Set, fmt.Sprintf("FTW_SITE_LANES=%d", r.lanes),
 		fmt.Sprintf("FTW_SITE_PORT_BASE=%d", r.portBase), "FTW_SITE_OUT="+out)
+	if j.Speed != 0 {
+		overlay, err := fastclock.Today(test.Dir, j.Speed)
+		if err != nil {
+			log.Printf("fast clock: %v", err)
+			return "error", "no fast clock: see the runner's log"
+		}
+		// The rig builds FTW and the house with go, which reads GOFLAGS.
+		test.Env = append(test.Env, "GOFLAGS="+strings.TrimSpace(os.Getenv("GOFLAGS")+" -overlay="+overlay))
+	}
 	test.Run() // the summary, not the exit code, says what passed
 	summary, _ := os.ReadFile(filepath.Join(out, "summary.json"))
 	state, desc = describe(summary, time.Since(t0))

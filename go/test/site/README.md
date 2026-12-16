@@ -25,6 +25,7 @@ simulator commit in [`devsim.version`](devsim.version).
 ```bash
 make siterig                          # the short set, two lanes
 make siterig-full                     # every scenario
+make siterig-fast SITERIG_LANES=10    # every scenario, five times as fast
 make siterig SITERIG_SET=s1-25,s9-25  # named scenarios
 make siterig-coverage CATALOG=../reports/felkatalog/catalog.yaml
 make siterig-judge DIR=/tmp/ftw-site-123  # judge a recorded run again
@@ -56,10 +57,21 @@ laptop stretches every wait and proves nothing.
 
 Not in GitHub Actions. `siterig-runner` ([runner/](runner/README.md)) runs
 on a machine of its own, watches `master` and open pull requests, and posts
-the result on the exact commit as the status `siterig/short` (pull requests
+the result on the exact commit as the status `siterig/fast` (pull requests
 that touch control, loadpoint, OCPP or telemetry code), `siterig/full`
 (each new `master` commit) or `siterig/random`. A beta needs
 `siterig/full` on its commit.
+
+## The fast clock
+
+`make siterig-fast` and `siterig/fast` build FTW, the house and the test with
+[fastclock](fastclock/fastclock.go): every clock, timer and deadline in them
+runs five times as fast, and the full set takes about 10 minutes in ten
+lanes. It needs Linux and changes no code of FTW's. Real work is not faster,
+so a start or a plan takes five times as long on that clock, as on a slow
+box. Trust `siterig/full` where the two disagree, and then read why: the
+fast run meets other orders of events. At ten times the speed two scenarios
+failed on 16 December 2026.
 
 ## Known failures
 
@@ -98,7 +110,7 @@ the fuse and 1.2 × the fuse as Core does: it counts only once its 60 s heat
 | `s5-25`, `s5s-25` Surplus only | 25 A, 9.3 kW surplus, `auto`; s5 without steps, s5s with Easee's | no offer above 16 A; fuse holds; only 6–16 A; ≥ 4 140 W 90 % of the time | |
 | `s5t-25` Surplus with a goal | as s5s with a goal, 3.8 kW of export, a charger that switches phases | no offer above 16 A; fuse holds; ≥ 6 A on one phase 90 % of the time | |
 | `s6-25` Inverter offline | 1.5 kW PV, the inverter silent for 300 s | Home use shown and marked estimated throughout; measured before and after; never estimated while every driver reads | |
-| `s7-25` Restart | Charge now, 16-26 min, Core down 20 s early in a minute, 420 s after | the day's Home use is kept; Home use back within 30 s; Charge now never below 4 140 W; full power within 420 s | |
+| `s7-25` Restart | Charge now, 16-26 min, Core down 20 s early in a minute, 420 s after | the day's Home use is kept; Home use back within 30 s; Charge now never below 4 140 W, but for the seconds before FTW has read the meter; full power within 420 s | |
 | `s7s-25` Short restart | as s7, restarted after 60 s | as s7 without the day total, which needs the long run (10 % rule) | yes |
 | `s8-60-25`, `s8-120-25` Slow charger | 15 A per phase, battery at its 5 % floor, profiles applied 60 or 120 s late | fuse holds; over the limit at most the delay + 7 s | 60 s |
 | `s9-25` 3p to 1p | 10 A per phase, a 32 A charger that switches phases; Charge now 7 360 W on 3p, after 90 s on 1p | fuse holds; over the limit at most 3 s before and after the switch | |

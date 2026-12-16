@@ -3,7 +3,7 @@
 # sudo systemctl enable --now siterig-runner
 # README.md also shows how to run it as a user service.
 [Unit]
-Description=FTW site test runner (siterig/short, siterig/full commit statuses)
+Description=FTW site test runner (siterig/fast, siterig/full commit statuses)
 After=network-online.target
 Wants=network-online.target
 

@@ -457,3 +457,45 @@ func TestJudgeR3AndR5aAllowTheHeatBudget(t *testing.T) {
 		t.Error("R5a: 30.5 A, over 1.2 x the fuse, for 15 s passes")
 	}
 }
+
+// After a restart a charger may stand still only until FTW has read the
+// meter. Any other stop ends Charge now, whenever it comes.
+func TestJudgeS7AllowsTheWaitForTheMeter(t *testing.T) {
+	marks := map[string]float64{"charge_now": 0, "ftw_stop": 100, "ftw_up": 120, "end": 540}
+	run := func(stopFrom, stopTo, staleFrom, staleTo int) bool {
+		d := synth(541, marks, map[string]any{"fuse": 25.0, "short": true}, func(i int, r *sample) {
+			r.Status, r.CarW[0] = &ftwStatus{}, 11040
+			if i >= stopFrom && i < stopTo {
+				r.CarW[0] = 0
+			}
+			lp := ftwLoadpoint{CommandedReason: "manual_hold"}
+			if i >= staleFrom && i < staleTo {
+				lp.CommandedReason = "site_meter_stale"
+			} else if i >= 120 && i < 123 {
+				lp.CommandedReason = "" // the charger is not back yet
+			}
+			r.LPs = []ftwLoadpoint{lp}
+		})
+		_, cs := judgeS7(d)
+		return verdictsOf(cs)["Charge now never stops but for the first meter reading"]
+	}
+	for _, tc := range []struct {
+		name               string
+		stopFrom, stopTo   int
+		staleFrom, staleTo int
+		want               bool
+	}{
+		{"no stop", 0, 0, 0, 0, true},
+		{"the charger is back before the meter", 124, 126, 123, 125, true},
+		{"a stop with the meter read", 124, 126, 0, 0, false},
+		{"a stop while FTW is down", 105, 107, 123, 125, false},
+		{"a stop that outlasts the meter's return", 124, 135, 123, 125, false},
+		{"a meter that stays away", 124, 200, 123, 200, false},
+		{"a stop before the meter is lost again", 125, 126, 130, 131, false},
+		{"a stop while the meter is lost again", 130, 132, 130, 132, false},
+	} {
+		if got := run(tc.stopFrom, tc.stopTo, tc.staleFrom, tc.staleTo); got != tc.want {
+			t.Errorf("%s: passes %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

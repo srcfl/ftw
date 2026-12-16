@@ -10,13 +10,18 @@ import (
 
 // Status contexts the runner publishes on a commit.
 const (
-	ctxShort  = "siterig/short"
+	ctxFast   = "siterig/fast"
 	ctxFull   = "siterig/full"
 	ctxRandom = "siterig/random"
 )
 
-// watchedPaths are the parts of the tree whose changes get the short set on
-// a pull request: the control packages, every internal package they import,
+// fastSpeed is how many times as fast as the real clock a pull request's run
+// goes (fastclock). At 5 the full set passes as it does in real time; at 10
+// two of 38 scenarios failed on 16 December 2026.
+const fastSpeed = 5
+
+// watchedPaths are the parts of the tree whose changes get a run on a pull
+// request: the control packages, every internal package they import,
 // and the rig itself. TestWatchedPathsCoverImports keeps the imports in.
 var watchedPaths = []string{
 	"go/cmd/ftw/", // control tick wiring
@@ -48,8 +53,9 @@ var controlPackages = []string{
 type job struct {
 	Context string // which status it publishes
 	SHA     string
-	Set     string // FTW_SITE: short, full or random:<first seed>:<count>
+	Set     string // FTW_SITE: full or random:<first seed>:<count>
 	PR      int    // 0 for master
+	Speed   int    // of the clock; 0 runs in real time
 }
 
 func (j job) String() string {
@@ -131,7 +137,7 @@ func plan(gh github, cfg config, now time.Time, lastRandom string) ([]job, error
 		if err != nil {
 			return nil, err
 		}
-		if have[ctxShort] {
+		if have[ctxFast] {
 			continue
 		}
 		files, err := gh.Files(p.Number)
@@ -139,7 +145,7 @@ func plan(gh github, cfg config, now time.Time, lastRandom string) ([]job, error
 			return nil, err
 		}
 		if touchesWatched(files) {
-			jobs = append(jobs, job{Context: ctxShort, SHA: p.Head.SHA, Set: "short", PR: p.Number})
+			jobs = append(jobs, job{Context: ctxFast, SHA: p.Head.SHA, Set: "full", PR: p.Number, Speed: fastSpeed})
 		}
 	}
 	day := now.Format("2006-01-02")

@@ -6,7 +6,7 @@ the result as a GitHub commit status on the exact commit it tested:
 | Status | When | What runs |
 |---|---|---|
 | `siterig/full` | each new commit on `master` | every scenario |
-| `siterig/short` | the head of each open pull request from this repository that touches a watched path (below) | the short set |
+| `siterig/fast` | the head of each open pull request from this repository that touches a watched path (below) | every scenario, on [a clock five times as fast](../README.md#the-fast-clock) |
 | `siterig/random` | once a night on `master` | that night's random seeds |
 
 The watched paths are the control packages, every internal package they
@@ -40,10 +40,16 @@ The description says how it went, for example `16 pass, 3 known, 0 fail of
 
 ## The machine
 
-Any Mac or Linux host with Go, git, make and the `gh` CLI that can stay
-awake. A laptop works if it does not sleep: a sleeping host stretches the
-rig's timing, and the rig then fails the run as "host paused". Not the home
-energy box: the rig needs the CPU, and the box is production.
+A Linux host with Go, git, make and the `gh` CLI that can stay awake. A Mac
+runs everything but `siterig/fast`. A laptop works if it does not sleep: a
+sleeping host stretches the rig's timing, and the rig then fails the run as
+"host paused". Not the home energy box: the rig needs the CPU, and the box is
+production.
+
+On a host with the cores for it, run two: one for `master`, and one for pull
+requests so they need not wait for an hour-long run. The second starts with
+its own `-work` and `-port-base`, `-random-at -1`, and a minute later
+(`ExecStartPre=/bin/sleep 60`), so the first has taken `master`.
 
 The rig uses 100 ports per lane from `-port-base` (default 18700) on
 127.0.0.1: lane k uses `port-base + 100k` up to 99 above it, so three lanes
@@ -131,3 +137,4 @@ idle, so the number of lanes sets the time: about 2 h in four lanes and
 | `-drafts` | `true` | also run draft pull requests |
 | `-allow-forks` | `false` | also run forks' pull requests |
 | `-once` | | one pass, then exit |
+| `-overlay` | | write the overlay for a clock this many times as fast, print its path, then exit |
