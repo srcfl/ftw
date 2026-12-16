@@ -489,6 +489,28 @@ func TestSumOnlineEVWSkipsOfflineDrivers(t *testing.T) {
 	}
 }
 
+// One driver's power is read only while it is live: not when it is unknown,
+// lacks that type or has gone offline, but still with a device fault.
+func TestLivePowerNeedsALiveDriver(t *testing.T) {
+	s := NewStore()
+	s.Update("easee", DerEV, 3600, nil, nil)
+	if _, _, ok := s.LivePower("nobody", DerEV); ok {
+		t.Error("an unknown driver has no power")
+	}
+	s.DriverHealthMut("easee").RecordSuccess()
+	if _, _, ok := s.LivePower("easee", DerPV); ok {
+		t.Error("a charger has no pv power")
+	}
+	s.SetDriverDeviceFault("easee", true, "setpoint refused")
+	if w, at, ok := s.LivePower("easee", DerEV); !ok || w != 3600 || at.IsZero() {
+		t.Errorf("live = %v %v %v, want 3600", w, at, ok)
+	}
+	s.DriverHealthMut("easee").SetOffline()
+	if _, _, ok := s.LivePower("easee", DerEV); ok {
+		t.Error("an offline driver's cached reading was used")
+	}
+}
+
 // Non-EV readings (meter, pv, battery) must never leak into the sum —
 // otherwise swapping the type enum order would silently change behaviour.
 func TestSumOnlineEVWIgnoresOtherDerTypes(t *testing.T) {

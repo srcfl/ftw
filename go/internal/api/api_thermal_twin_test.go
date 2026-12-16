@@ -4,9 +4,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/srcfl/ftw/go/internal/heattwin"
 	"github.com/srcfl/ftw/go/internal/thermaltwin"
 )
 
@@ -49,5 +52,37 @@ func TestThermalTwinsAreAlwaysMarkedShadow(t *testing.T) {
 	}
 	if len(twins) != 1 || twins[0].Key != "wiser/room_temp_c" || twins[0].Status != thermaltwin.StatusNoHeatInput {
 		t.Errorf("twins = %+v", twins)
+	}
+}
+
+// The common heat model adds its zones beside the twins, and leaves the answer
+// as it was in a house without one.
+func TestHeatTwinZonesOnlyWhereSetUp(t *testing.T) {
+	off := &heattwin.Service{Dir: t.TempDir(), Tele: twinTele{}}
+	off.Start(t.Context())
+	defer off.Stop()
+	if got := getThermalTwins(t, New(&Deps{HeatTwin: off})); got["zones"] != nil {
+		t.Errorf("without a spec = %v", got)
+	}
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "heat-twin.json"), []byte(`{"floors":[{"driver":"b","name":"Bath"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	on := &heattwin.Service{Dir: dir, Tele: twinTele{}}
+	on.Start(t.Context())
+	defer on.Stop()
+	for at := time.Now(); time.Since(at) < 5*time.Second; time.Sleep(10 * time.Millisecond) {
+		if z, _ := on.Snapshot(); len(z) > 0 {
+			break
+		}
+	}
+	got := getThermalTwins(t, New(&Deps{HeatTwin: on}))
+	var zones []heattwin.Zone
+	if err := json.Unmarshal(got["zones"], &zones); err != nil || len(zones) != 2 {
+		t.Fatalf("zones = %s", got["zones"])
+	}
+	if string(got["shadow"]) != "true" || string(got["twins"]) != "[]" {
+		t.Errorf("got %v", got)
 	}
 }
