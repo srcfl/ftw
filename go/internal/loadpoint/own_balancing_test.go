@@ -153,7 +153,7 @@ func TestOwnBalancingStepFitsTheSiteLimit(t *testing.T) {
 			f := c.FixedChargers()["a"]
 			lp := config.Loadpoint{DriverName: "a", PhaseMode: "3p", MinChargeW: f.StepW, MaxChargeW: f.StepW, AllowedStepsW: []float64{0, f.StepW}}
 			cfg := Config{PhaseMode: "3p", MinChargeW: f.StepW, MaxChargeW: f.StepW, AllowedStepsW: lp.AllowedStepsW, OwnBalancing: true, FuseStartW: f.FuseStartW(lp)}
-			w, why := clampManualPower(cfg, ManualHold{PowerW: f.StepW, PhaseMode: "3p"}, SiteFuse{MaxAmps: fuseA, Voltage: v, PhaseCnt: 3})
+			w, why := clampManualPowerOn(cfg, ManualHold{PowerW: f.StepW, PhaseMode: "3p"}, SiteFuse{MaxAmps: fuseA, Voltage: v, PhaseCnt: 3}, "3p")
 			if w != f.StepW || cfg.FuseStartW == 0 {
 				t.Fatalf("%.0f A at %.1f V: step %v W starts on %v W, Charge now orders %v W (%s)", fuseA, v, f.StepW, cfg.FuseStartW, w, why)
 			}
