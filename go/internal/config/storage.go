@@ -294,12 +294,6 @@ func SaveStored(st *state.Store, path string, cfg *Config) error {
 	return saveStored(st, path, cfg, "")
 }
 
-// SaveStoredWithValues commits a settings change and its companion records
-// in the same SQLite transaction, for example a setup commit receipt.
-func SaveStoredWithValues(st *state.Store, path string, cfg *Config, values map[string]string) error {
-	return saveStoredValues(st, path, cfg, "", values, nil, nil)
-}
-
 // DropRetiredSettings rewrites stored settings that still carry settings of a
 // removed feature. Ask why kept an OpenRouter key there; nothing reads it, so
 // it must not stay in state.db and every backup. Device Support repositories,
@@ -331,12 +325,6 @@ func saveStored(st *state.Store, path string, cfg *Config, sourceHash string) er
 
 // ErrReviewedConfigChanged means a save would differ from the reviewed document.
 var ErrReviewedConfigChanged = errors.New("configuration changed after review; validate and review the returned draft again")
-
-// SaveStoredReviewedWithValues checks the portable document after all save-time
-// normalization, before committing either settings or companion records.
-func SaveStoredReviewedWithValues(st *state.Store, path string, cfg *Config, values map[string]string, reviewedJSON []byte) error {
-	return SaveStoredReviewedWithCheck(st, path, cfg, values, reviewedJSON, nil)
-}
 
 // SaveStoredReviewedWithCheck checks authority after all save preparation,
 // immediately before committing the reviewed settings and companion records.
