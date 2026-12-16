@@ -179,11 +179,13 @@ func backupScratchFile(dstPath string, sourceBytes int64) (path string, cleanup 
 	need := sourceBytes + backupScratchHeadroom
 	avail, err := diskAvail(backupShmDir)
 	if err == nil && avail >= need {
+		// SQLite opens the empty 0600 file as an empty database. A file it
+		// created itself would follow the umask, and other accounts can
+		// read /dev/shm.
 		f, err := os.CreateTemp(backupShmDir, "ftw-backup-*.raw")
 		if err == nil {
 			name := f.Name()
 			_ = f.Close()
-			_ = os.Remove(name)
 			return name, func() { _ = os.Remove(name) }
 		}
 	}
