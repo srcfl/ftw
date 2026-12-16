@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -159,19 +160,25 @@ func (s *Server) socBandsStatus(now time.Time) map[string]any {
 	return out
 }
 
+// saveSocBands stores the list and the goal keys an older Core reads, in one
+// write, so a failed save leaves none of them changed.
 func (s *Server) saveSocBands(list []mpc.SocBand) error {
 	if s.deps.State == nil {
 		return nil
 	}
-	raw := ""
+	values := map[string]string{StateKeyBatterySocBands: "", StateKeyBatteryGoalSoC: "", StateKeyBatteryGoalByMs: ""}
 	if len(list) > 0 {
 		b, err := json.Marshal(list)
 		if err != nil {
 			return err
 		}
-		raw = string(b)
+		values[StateKeyBatterySocBands] = string(b)
 	}
-	return s.deps.State.SaveConfigValues(map[string]string{StateKeyBatterySocBands: raw})
+	if g := goalFromBands(list); g != nil {
+		values[StateKeyBatteryGoalSoC] = strconv.FormatFloat(g.SoC, 'f', -1, 64)
+		values[StateKeyBatteryGoalByMs] = strconv.FormatInt(g.ByMs, 10)
+	}
+	return s.deps.State.SaveConfigValues(values)
 }
 
 func (s *Server) commitSocBands(list []mpc.SocBand, reason string) error {
@@ -179,9 +186,6 @@ func (s *Server) commitSocBands(list []mpc.SocBand, reason string) error {
 		return err
 	}
 	if err := s.saveSocBands(list); err != nil {
-		return err
-	}
-	if err := s.saveBatteryGoal(goalFromBands(list)); err != nil {
 		return err
 	}
 	s.deps.MPC.SetSocBands(list)

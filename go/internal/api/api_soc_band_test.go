@@ -1,10 +1,12 @@
 package api
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -13,6 +15,7 @@ import (
 	"github.com/srcfl/ftw/go/internal/config"
 	"github.com/srcfl/ftw/go/internal/control"
 	"github.com/srcfl/ftw/go/internal/mpc"
+	"github.com/srcfl/ftw/go/internal/state"
 	"github.com/srcfl/ftw/go/internal/telemetry"
 )
 
@@ -152,5 +155,53 @@ func TestStatusShowsTheBandAndReleasesItOffGrid(t *testing.T) {
 	off := status(true)["soc_bands"].(map[string]any)
 	if off["released"] != true || off["effective_floor_soc"] != 0.0 || off["effective_ceiling_soc"] != nil {
 		t.Fatalf("off grid %+v", off)
+	}
+}
+
+// A band or goal write that fails leaves state.db as it was, so a band the
+// caller was told failed does not come back after a restart.
+func TestAFailedBandWriteStoresNothing(t *testing.T) {
+	for _, name := range []string{"band", "goal"} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "t.db")
+			st, err := state.Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = st.Close() })
+			svc := mpc.New(st, nil, "SE3", mpc.Params{Mode: mpc.ModePassiveArbitrage, SoCLevels: 11, ActionLevels: 5,
+				CapacityWh: 10000, InitialSoC: .5, SoCMin: .1, SoCMax: .95, MaxChargeW: 3000, MaxDischargeW: 3000,
+				ChargeEfficiency: .95, DischargeEfficiency: .95})
+			srv := New(&Deps{MPC: svc, State: st})
+
+			// Refuse writes to one of the keys, as a failing disk could.
+			db, err := sql.Open("sqlite", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			for _, ev := range []string{"INSERT", "UPDATE"} {
+				if _, err := db.Exec(`CREATE TRIGGER fail_goal_` + ev + ` BEFORE ` + ev + ` ON config WHEN NEW.key='` +
+					StateKeyBatteryGoalSoC + `' BEGIN SELECT RAISE(ABORT,'disk full'); END`); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			now := time.Now()
+			if name == "band" {
+				err = srv.ApplySocBand(&mpc.SocBand{ID: "keep", MinSoC: 0.4, UntilMs: now.Add(26 * time.Hour).UnixMilli()})
+			} else {
+				err = srv.ApplyBatteryGoal(&mpc.BatteryGoal{SoC: 0.8, ByMs: now.Add(3 * time.Hour).UnixMilli()})
+			}
+			if err == nil {
+				t.Fatal("the write did not fail")
+			}
+			if n := len(svc.SocBands(now)); n != 0 {
+				t.Fatalf("planner took %d band(s)", n)
+			}
+			if stored := LoadSocBands(st.LoadConfig, now); len(stored) != 0 {
+				t.Fatalf("state.db holds %+v", stored)
+			}
+		})
 	}
 }
