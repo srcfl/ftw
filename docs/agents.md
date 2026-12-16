@@ -383,7 +383,8 @@ Answer `{reqId, state, cmdId}`: `state` is `approved` or `declined`, and
 ### `agent.decided` — the box tells an agent how a request ended
 
 Box to agent, unsolicited, when its session is open: `{reqId, state, cmdId,
-result}`. `result` is the command's `cmd.result` body when the request ran.
+result}`. `result` is the command's `cmd.result` body. An approved request
+always has one, also when the box refused the change.
 
 ### `audit.get` — what agents and owners did
 
@@ -411,7 +412,7 @@ result}`. `result` is the command's `cmd.result` body when the request ran.
 `{reqId, agent, op, args, why, atMs, expiresAtMs, state, names, result}`.
 `state` is `pending`, `approved`, `declined` or `expired`. `reqId` is 16
 random bytes in base64url. `approved` is the owner's answer, not the box's:
-`result` is the command's `cmd.result` body once the box ran it, without the
+`result` is the command's `cmd.result` body once an owner approved it, without the
 car or charger, and its `state` says `applied`, `unconfirmed` or `rejected`
 with the error. `names`, to an owner only, maps an argument's key to what the box
 calls its value now: a car's, charger's or device's name, a control's label,

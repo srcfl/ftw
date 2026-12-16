@@ -343,6 +343,28 @@ func TestWrongOCPPVersionIsLogged(t *testing.T) {
 	}
 }
 
+// A charger that redials while its old socket is still open is refused. To
+// the charger that looks like a wrong password, so the log says what it is.
+func TestDuplicateHandshakeIsLogged(t *testing.T) {
+	logs := captureLog(t)
+	srv := credentialServer(t, false, "carport")
+
+	first := ws.NewClient()
+	first.SetBasicAuth("ftw", testShared)
+	if _, _, err := dialChargePoint16(t, wsURL(srv.cfg.Port), "carport", first, nil); err != nil {
+		t.Fatalf("first connection: %v", err)
+	}
+	second := ws.NewClient()
+	second.SetBasicAuth("ftw", testShared)
+	if _, _, err := dialChargePoint16(t, wsURL(srv.cfg.Port), "carport", second, nil); err == nil {
+		t.Fatal("a second socket for a connected charger was admitted")
+	}
+	lines := logs.refusals()
+	if len(lines) != 1 || !strings.Contains(lines[0], "already connected on another socket") || !strings.Contains(lines[0], "carport") {
+		t.Fatalf("want one line naming the open socket:\n%s", logs)
+	}
+}
+
 func TestRefusalLogLimitsEachAddress(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	l := newRefusalLog()

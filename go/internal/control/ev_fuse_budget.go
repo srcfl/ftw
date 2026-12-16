@@ -786,6 +786,12 @@ type evMeterLimit struct {
 	batteryYield   evBatteryYield
 }
 
+// startWaits reports that a plugged pool has no cap: its start still needs
+// evRestartDwell of room, which new battery charge leaves alone meanwhile
+// (capBatteryCharge). It does not ask for roomSince: the battery's dispatch
+// may read the first reading with room before the charger's tick does.
+func (l *evMeterLimit) startWaits() bool { return l.set && l.capW <= 0 }
+
 type evPool struct {
 	offerW, wantW, minW, phases float64
 	offerKnown                  bool

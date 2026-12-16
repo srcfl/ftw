@@ -141,8 +141,9 @@ func (a *authorizer) basicAuth(user, pass string) bool {
 // Where a charger has its own credential, this also requires the connection
 // to present that exact credential under that exact identity: the shared
 // password no longer buys an attacker an adopted charger's name, only a
-// pending row. A per-charger password is an additional gate, not a substitute
-// for the certificate binding.
+// pending row. Nor does its own credential buy any other charger's name. A
+// per-charger password is an additional gate, not a substitute for the
+// certificate binding.
 //
 // It also enforces the configured bind address. The library builds its listen
 // address from the port alone, so the socket itself is unavoidably on every
@@ -164,11 +165,18 @@ func (a *authorizer) checkClient(id string, r *http.Request) bool {
 			return false
 		}
 	}
+	user, pass, ok := r.BasicAuth()
 	secret, hasOwn := a.perCharger[id]
 	if !hasOwn {
+		// Another charger's own password stands only for that charger, unless
+		// it is also the shared one.
+		if _, other := a.perCharger[user]; other && !secretEqual(pass, a.sharedPass) {
+			a.refused(r, "it presented another charger's own password",
+				"charger", id, "presented_user", user)
+			return false
+		}
 		return true
 	}
-	user, pass, ok := r.BasicAuth()
 	if !ok || user != id || !secretEqual(pass, secret) {
 		a.refused(r, "this charger has a password of its own and did not present it under its own name",
 			"charger", id, "presented_user", user)

@@ -119,3 +119,60 @@ describe("weather defaults are what Core uses", () => {
     assert.equal(defaults["weather.pv_rated_w"], "");
   });
 });
+
+// The map starts on a pin nobody chose. Saved, it reads as the home's place.
+describe("the starting pin is not the home's place", () => {
+  function open(config) {
+    const inputs = [];
+    const buttons = {};
+    const ctx = {
+      ...stubCtx(),
+      config,
+      field: (label, path, type, dflt) => { inputs.push(input(path, dflt)); return ""; },
+      selectField: (label, path, options, dflt) => { inputs.push(input(path, dflt)); return ""; },
+      bodyEl: { querySelectorAll: (selector) => {
+        assert.equal(selector, '[data-path^="weather."]');
+        return inputs;
+      } },
+    };
+    globalThis.document = { getElementById: (id) => id === "pv-array-add"
+      ? { addEventListener: (type, fn) => { buttons.add = fn; } } : null };
+    tab.render(ctx);
+    tab.after(ctx);
+    return { buttons, input: (path) => inputs.find((el) => el.path === path) };
+  }
+  function input(path, value) {
+    const handlers = [];
+    return { path, value, addEventListener: (type, fn) => { if (type === "input") handlers.push(fn); },
+      edit() { handlers.forEach((fn) => fn()); } };
+  }
+
+  it("leaves the config alone when the owner only looks", () => {
+    for (const config of [{}, { weather: { provider: "met_no", latitude: 55.9, longitude: 13.4 } }]) {
+      const before = JSON.stringify(config);
+      open(config);
+      assert.equal(JSON.stringify(config), before);
+    }
+  });
+
+  it("stores the pin the form shows with the owner's first edit", () => {
+    for (const path of ["weather.provider", "weather.latitude", "weather.longitude", "weather.pv_rated_w"]) {
+      const config = {};
+      open(config).input(path).edit();
+      assert.deepEqual(config, { weather: { latitude: 59.3293, longitude: 18.0686 } }, path);
+    }
+  });
+
+  it("keeps a stored place through an edit", () => {
+    const config = { weather: { provider: "none", latitude: 55.9, longitude: 13.4 } };
+    open(config).input("weather.provider").edit();
+    assert.deepEqual(config, { weather: { provider: "none", latitude: 55.9, longitude: 13.4 } });
+  });
+
+  it("adds the first array to a config without weather", () => {
+    const config = {};
+    open(config).buttons.add();
+    assert.deepEqual(config.weather, { latitude: 59.3293, longitude: 18.0686,
+      pv_arrays: [{ name: "", rated_w: 0, tilt_deg: 35, azimuth_deg: 180 }] });
+  });
+});

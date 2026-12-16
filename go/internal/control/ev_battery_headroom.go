@@ -78,7 +78,11 @@ func clampEVBatteryHeadroom(targets []DispatchTarget, store *telemetry.Store, st
 			releaseSpare = math.Min(releaseSpare, phaseSpare)
 		}
 	}
-	out := capBatteryCharge(targets, latest, lowest, state.pendingBatteryCommandsW(now), spare, releaseSpare)
+	startKeepW := 0.0
+	if state.evLimit.startWaits() {
+		startKeepW = evStepA * state.SiteFuseVoltage * float64(state.SiteFusePhases)
+	}
+	out := capBatteryCharge(targets, latest, lowest, state.pendingBatteryCommandsW(now), spare, releaseSpare, startKeepW)
 	// Charge needed to bring measured export inside its hard ceiling is
 	// not optional. Preserve that part of the already validated offer;
 	// this stage never invents or increases an original battery command.
@@ -106,7 +110,12 @@ func clampEVBatteryHeadroom(targets []DispatchTarget, store *telemetry.Store, st
 // discharge is our increase too: the part releaseSpare, less our unshown
 // increases, cannot take stays as discharge, never below lowest, the lowest
 // order each battery's bounds allow (0 W without a reading).
-func capBatteryCharge(targets []DispatchTarget, latest, lowest map[string]float64, pendingW, spare, releaseSpare float64) []DispatchTarget {
+//
+// startKeepW is over 0 while an idle car waits to start, and new charge then
+// must not start that wait over. The start test counts an increase twice for
+// evSettle, in the meter and as an order it may not show, so new charge
+// takes half the room, less startKeepW for the house's small changes.
+func capBatteryCharge(targets []DispatchTarget, latest, lowest map[string]float64, pendingW, spare, releaseSpare, startKeepW float64) []DispatchTarget {
 	if !finiteFuseValue(spare) || !finiteFuseValue(pendingW) {
 		return floorPositiveEVBatteryTargets(targets)
 	}
@@ -127,7 +136,11 @@ func capBatteryCharge(targets []DispatchTarget, latest, lowest map[string]float6
 	if spare < 0 && holdW > 0 {
 		holdScale = math.Max(0, 1+spare/holdW)
 	}
-	if room := spare - pendingW; room > 0 && increaseW > 0 {
+	room := spare - pendingW
+	if startKeepW > 0 {
+		room = (spare-startKeepW)/2 - pendingW
+	}
+	if room > 0 && increaseW > 0 {
 		increaseScale = math.Min(1, room/increaseW)
 	}
 	for i := range out {

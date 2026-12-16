@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"sync"
 	"time"
 
@@ -264,6 +265,9 @@ func (s *Server) setLimitOn(ctx context.Context, id string, connector int, amps 
 	if amps < 0 {
 		amps = 0
 	}
+	// OCPP allows one decimal in a limit. Round down, never above what the
+	// site allocated.
+	amps = math.Floor(amps*10) / 10
 
 	alias, err := s.sockets.currentID(id)
 	if err != nil {

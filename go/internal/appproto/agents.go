@@ -418,9 +418,15 @@ func (h *Handler) noteCmd(cmdID string, row cmdAudit) {
 	h.cmdAudits[cmdID] = row
 }
 
-type cmdAudit struct{ by, what, target string }
+type cmdAudit struct {
+	by, what, target string
+	// result, when set, gets the command's outcome, whatever stage it ended
+	// at. CmdLog holds only commands the box accepted.
+	result *CmdResult
+}
 
-// auditCmdResult writes the audit row for a command's outcome.
+// auditCmdResult writes the audit row for a command's outcome, and hands the
+// outcome to whoever noted the command.
 func (h *Handler) auditCmdResult(res CmdResult) {
 	h.mu.Lock()
 	row, ok := h.cmdAudits[res.CmdID]
@@ -428,6 +434,9 @@ func (h *Handler) auditCmdResult(res CmdResult) {
 	h.mu.Unlock()
 	if !ok {
 		return
+	}
+	if row.result != nil {
+		*row.result = res
 	}
 	result := res.State
 	if res.Error != nil && res.State != CmdRejected {
@@ -704,33 +713,34 @@ func (h *Handler) onAgentConfirm(ctx context.Context, env Envelope) error {
 		return h.refuse(env.ID, protocol.ErrNotFound, map[string]any{"reqId": m.ReqID})
 	}
 	h.audit("", env.T, m.ReqID, protocol.RequestApproved)
-	cmdID := "req:" + m.ReqID
-	if err := h.agentOK(env.ID, map[string]any{"reqId": m.ReqID, "state": protocol.RequestApproved, "cmdId": cmdID}); err != nil {
+	// The approval stands even when its answer is lost. On a link that is gone
+	// the command fails at its ack, before the box acts.
+	okErr := h.agentOK(env.ID, map[string]any{"reqId": m.ReqID, "state": protocol.RequestApproved, "cmdId": "req:" + m.ReqID})
+	if _, err := h.runRequest(ctx, req); err != nil {
 		return err
 	}
-	return h.runRequest(ctx, req)
+	return okErr
 }
 
 // runRequest runs an approved request as a command on this session, under
 // its caller's scopes, and tells the agent how it went.
-func (h *Handler) runRequest(ctx context.Context, req protocol.Request) error {
+func (h *Handler) runRequest(ctx context.Context, req protocol.Request) (CmdResult, error) {
 	cmdID := "req:" + req.ReqID
-	h.noteCmd(cmdID, cmdAudit{what: "agent.request.run", target: req.Op + " " + req.ReqID})
+	// This stands when the command ends without an outcome: the owner's link
+	// failed before the box acted.
+	res := CmdResult{CmdID: cmdID, State: CmdRejected, Error: &ErrorBody{
+		Code: ErrUnavailable, Retryable: ErrorRetryable[ErrUnavailable],
+	}}
+	h.noteCmd(cmdID, cmdAudit{what: "agent.request.run", target: req.Op + " " + req.ReqID, result: &res})
 	snap := h.cfg.Site.Snapshot()
 	err := h.runCmd(ctx, Cmd{
 		CmdID: cmdID, Op: req.Op, Args: req.Args,
 		NotValidAfterMs: h.cfg.Clock.UptimeMs() + confirmRunMs,
 		Expect:          Expect{Rev: snap.ControlRev},
 	}, "")
-	d := protocol.AgentDecided{ReqID: req.ReqID, State: protocol.RequestApproved, CmdID: cmdID}
-	if rec, ok := h.cfg.Commands.lookup(h.cmdRoot(), cmdID); ok {
-		d.Result = rec.result
-	}
-	if d.Result != nil {
-		h.cfg.Agents.ran(req.ReqID, *d.Result)
-	}
-	h.cfg.Agents.tell(req.Agent, d)
-	return err
+	h.cfg.Agents.ran(req.ReqID, res)
+	h.cfg.Agents.tell(req.Agent, protocol.AgentDecided{ReqID: req.ReqID, State: protocol.RequestApproved, CmdID: cmdID, Result: &res})
+	return res, err
 }
 
 // confirmRunMs is how long a confirmed request's command stays valid: it
@@ -1126,14 +1136,11 @@ func (h *Handler) Decide(ctx context.Context, reqID string, approve bool) (strin
 		return "", nil, protocol.Refuse(protocol.ErrNotFound, map[string]any{"reqId": reqID})
 	}
 	h.audit("", protocol.MsgAgentConfirm, reqID, protocol.RequestApproved)
-	if err := h.runRequest(ctx, req); err != nil {
+	res, err := h.runRequest(ctx, req)
+	if err != nil {
 		return protocol.RequestApproved, nil, err
 	}
-	var res *CmdResult
-	if rec, ok := h.cfg.Commands.lookup(h.cmdRoot(), "req:"+reqID); ok {
-		res = rec.result
-	}
-	return protocol.RequestApproved, res, nil
+	return protocol.RequestApproved, &res, nil
 }
 
 // Requests lists every request the box holds, for an owner, with what the box

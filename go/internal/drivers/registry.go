@@ -318,6 +318,7 @@ type runningDriver struct {
 	env                *HostEnv
 	cfg                config.Driver
 	readOnly           bool
+	catalogID          string
 	generation         uint64
 	statusMu           sync.RWMutex
 	controlBlocked     bool
@@ -956,6 +957,7 @@ func (r *Registry) add(ctx context.Context, cfg config.Driver, startupDefault bo
 		env:             env,
 		cfg:             cfg,
 		readOnly:        driverDeclaresReadOnly(luaDrv.L),
+		catalogID:       driverCatalogID(luaDrv.L),
 		lifecycleCtx:    lifecycleCtx,
 		lifecycleCancel: lifecycleCancel,
 		cmdCh:           make(chan driverCmd, 8),
