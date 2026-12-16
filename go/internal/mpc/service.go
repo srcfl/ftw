@@ -702,12 +702,16 @@ type SlotDirective struct {
 	// GridW is the plan's forecast of slot-average grid power given the
 	// planned battery / load / PV mix (site-signed: + = import). The
 	// dispatch layer treats it as a CHARGE-ONLY soft reactive cap on
-	// the energy path — on a charging slot, the battery target is
-	// pulled back when live gridW imports more than plan. Discharge
+	// the energy path — on a slot that charges from PV, the battery target
+	// is pulled back when live gridW imports more than plan. A slot that
+	// buys its charge is pulled back only under PeakTariff. Discharge
 	// slots are intentionally not clamped (extra export = bonus revenue
 	// at the slot's chosen price). See control.SlotDirective.PlannedGridW
 	// and the energy-allocation comment in control/dispatch.go.
 	GridW float64
+	// PeakTariff reports that the slot's import counts toward one of the
+	// plan's DemandCharges.
+	PeakTariff bool
 
 	// LivePVSurplusSoCCap enables economically justified live surplus
 	// capture for this slot. It is the current planned SoC plus the stored
@@ -779,6 +783,7 @@ func (s *Service) SlotDirectiveAt(now time.Time) (SlotDirective, bool) {
 			PVCurtailActive:     a.PVCurtailActive,
 			PVCurtailment:       params.PVCurtailment,
 			GridW:               a.GridW,
+			PeakTariff:          countsTowardPeak(params.DemandCharges, a.ExecutionStart(), endMs),
 			LivePVSurplusSoCCap: a.LivePVSurplusSoCCap,
 		}
 		if len(params.Storages) > 0 && len(a.StoragePowerW) > 0 {

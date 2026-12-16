@@ -3,6 +3,7 @@ package drivers
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -25,6 +26,7 @@ type fakeMQTT struct {
 	subs   []string
 	pubs   []MQTTMessage
 	closed bool
+	mute   bool // leave commands unanswered
 }
 
 func (f *fakeMQTT) Subscribe(topic string) error {
@@ -38,6 +40,16 @@ func (f *fakeMQTT) Publish(topic string, payload []byte) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.pubs = append(f.pubs, MQTTMessage{Topic: topic, Payload: string(payload)})
+	// The EnergyHub answers every command and takes the next one only after
+	// its result. A test that pushes its own answer first wins over this one.
+	if topic == "extapi/control/request" && !f.mute {
+		if m := regexp.MustCompile(`"transId":"([^"]+)"`).FindSubmatch(payload); m != nil {
+			for _, kind := range []string{"response", "result"} {
+				f.queue = append(f.queue, MQTTMessage{Topic: "extapi/control/" + kind,
+					Payload: fmt.Sprintf(`{"transId":"%s","status":"ack","msg":""}`, m[1])})
+			}
+		}
+	}
 	return nil
 }
 
@@ -86,8 +98,18 @@ func newTestFerroampDriver(t *testing.T, tel *telemetry.Store, mqtt *fakeMQTT) (
 	if err := d.Init(context.Background(), nil); err != nil {
 		t.Fatalf("init: %v", err)
 	}
+	pollFerroamp(t, d)
 	t.Cleanup(d.Cleanup)
 	return d, env
+}
+
+// pollFerroamp lets the driver read the hub's answers and send the order that
+// waits for them, if any. After init it clears the way for the next command.
+func pollFerroamp(t *testing.T, d *LuaDriver) {
+	t.Helper()
+	if _, err := d.Poll(context.Background()); err != nil {
+		t.Fatalf("poll: %v", err)
+	}
 }
 
 func newBundledMQTTDriver(t *testing.T, filename, name string, tel *telemetry.Store, mqtt *fakeMQTT, cfg map[string]any) *LuaDriver {
@@ -732,19 +754,24 @@ func TestFerroampZeroBatteryCommandForcesIdleNotAuto(t *testing.T) {
 		t.Fatalf("second zero command publish count = %d, want %d (forced idle refresh)", got, initial+2)
 	}
 
+	// A discharge waits until the hub has reported the idle command's result.
 	if err := d.Command(context.Background(), []byte(`{"action":"battery","power_w":-1200}`)); err != nil {
 		t.Fatalf("discharge command: %v", err)
 	}
+	if got := len(mqtt.Published()); got != initial+2 {
+		t.Fatalf("publish count = %d, want %d: the discharge must wait for the hub", got, initial+2)
+	}
+	pollFerroamp(t, d)
 	pubs = mqtt.Published()
 	if got := len(pubs); got != initial+3 {
 		t.Fatalf("discharge publish count = %d, want %d", got, initial+3)
 	}
-	if !strings.Contains(pubs[len(pubs)-1].Payload, `"name":"discharge"`) {
+	if !strings.Contains(pubs[len(pubs)-1].Payload, `"name":"discharge","arg":1200`) {
 		t.Fatalf("last payload = %s, want discharge command", pubs[len(pubs)-1].Payload)
 	}
 
-	// Back to zero from a real discharge: must publish forced idle again
-	// (last_control_mode is now "discharge", not "idle").
+	// Back to zero from a real discharge: must publish forced idle again,
+	// at once, although the hub still works on the discharge.
 	if err := d.Command(context.Background(), []byte(`{"action":"battery","power_w":0}`)); err != nil {
 		t.Fatalf("release-to-idle command: %v", err)
 	}

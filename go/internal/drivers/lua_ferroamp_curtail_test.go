@@ -49,6 +49,7 @@ func newFerroampDriverWithConfig(t *testing.T, tel *telemetry.Store, mqtt *fakeM
 	if err := d.Init(context.Background(), config); err != nil {
 		t.Fatalf("init: %v", err)
 	}
+	pollFerroamp(t, d)
 	t.Cleanup(d.Cleanup)
 	return d
 }
@@ -156,7 +157,7 @@ func TestFerroampCurtailDisableWithReleaseWattsPublishesRelease(t *testing.T) {
 // metric so ops dashboards can alert on rate.
 func TestFerroampExtapiNakIncrementsCounterMetric(t *testing.T) {
 	tel := telemetry.NewStore()
-	mqtt := &fakeMQTT{}
+	mqtt := &fakeMQTT{mute: true} // only the answers below count
 	d := newFerroampDriverWithConfig(t, tel, mqtt, nil)
 
 	// Drain any init-time emit_metric chatter so we measure only what
