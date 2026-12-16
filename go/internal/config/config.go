@@ -727,7 +727,7 @@ func (e *EVCharger) Validate() error {
 }
 
 // Planner configures the MPC scheduler (optional — disabled if omitted).
-// Mode: "self_consumption" (default) | "cheap_charge" | "arbitrage".
+// Mode: "self_consumption" (default) | "passive_arbitrage" | "arbitrage".
 type Planner struct {
 	Enabled bool   `yaml:"enabled" json:"enabled"`
 	Mode    string `yaml:"mode,omitempty" json:"mode,omitempty"`
@@ -868,8 +868,8 @@ type Site struct {
 	SlewEnabled *bool `yaml:"slew_enabled,omitempty" json:"slew_enabled,omitempty"`
 
 	// PVSurplusAbsorbSoCCapPct is the operator override for the PV-surplus
-	// absorber underlay in the energy-dispatch path (planner_cheap /
-	// planner_arbitrage). When the planner's slot allocation would still
+	// absorber underlay in the energy-dispatch path of the planner
+	// modes. When the planner's slot allocation would still
 	// leave grid exporting beyond pv_surplus_absorb_threshold_w AND
 	// average SoC is below this cap, the dispatch redirects the leftover
 	// export into the battery instead of crossing the meter. Never
@@ -2320,6 +2320,11 @@ func (c *Config) Validate() error {
 		// Migrate the retired engine when loading or saving an older config.
 		if strings.EqualFold(strings.TrimSpace(p.Engine), "python") {
 			p.Engine = PlannerEngineEnergyplan
+		}
+		// Passive arbitrage took over from the removed mode. Without this
+		// the planner refuses the mode and the box runs without a plan.
+		if p.Mode == removedPlannerMode {
+			p.Mode = "passive_arbitrage"
 		}
 		if p.ForecastTrust != "" {
 			if _, ok := ParseForecastTrust(p.ForecastTrust); !ok {

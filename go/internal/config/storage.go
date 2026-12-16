@@ -304,9 +304,9 @@ func SaveStoredWithValues(st *state.Store, path string, cfg *Config, values map[
 // removed feature. Ask why kept an OpenRouter key there; nothing reads it, so
 // it must not stay in state.db and every backup. Device Support repositories,
 // driver control opt-ins and battery weights no longer do anything, and
-// planner.use_energy_dispatch is now planner.legacy_dispatch. Saving the typed
-// Config, which loading already cleaned, writes the document without them. It
-// names what it removed.
+// planner.use_energy_dispatch is now planner.legacy_dispatch, and planner.mode
+// cheap_charge is now passive_arbitrage. Saving the typed Config, which loading
+// already cleaned, writes the document without them. It names what it removed.
 func DropRetiredSettings(st *state.Store, path string, cfg *Config) ([]string, error) {
 	current, found, err := st.Configuration()
 	if err != nil || !found {
