@@ -355,6 +355,29 @@ DRIVER = {
 	}
 }
 
+// People type a password into a URL as it is, so it may hold characters a
+// URL does not allow there.
+func TestRedactDumpStringHidesURLPasswords(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"http://admin:pass@192.168.1.5:8080/x", "http://***@192.168.1.5:8080/x"},
+		{"http://admin:pa#ss@192.168.1.5/x", "http://***@192.168.1.5/x"},
+		{"http://admin:pa/ss@192.168.1.5/x", "http://***@192.168.1.5/x"},
+		{"http://admin:pa?ss@192.168.1.5/x", "http://***@192.168.1.5/x"},
+		{"http://admin:pa%ss@192.168.1.5/x", "http://***@192.168.1.5/x"},
+		{"http://admin:pa[ss@192.168.1.5/x", "http://***@192.168.1.5/x"},
+		{"http://admin:pa ss@192.168.1.5/x", "http://***@192.168.1.5/x"},
+		{"http://admin:pa@ss@192.168.1.5/x", "http://***@192.168.1.5/x"},
+		{"http://me@example.com:pass@inverter.local/x", "http://***@inverter.local/x"},
+		{"192.168.1.5 and http://a:b@nas/x", "192.168.1.5 and http://***@nas/x"},
+		{"http://192.168.1.5:8080/x", "http://192.168.1.5:8080/x"},
+		{"owner@example.com", "[email omitted]"},
+	} {
+		if got := redactDumpString(tc.in); got != tc.want {
+			t.Errorf("redactDumpString(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
 // readSupportZip fetches /api/support/dump and returns each file by its path
 // inside the archive's top folder.
 func readSupportZip(t *testing.T, srv *Server) map[string]string {

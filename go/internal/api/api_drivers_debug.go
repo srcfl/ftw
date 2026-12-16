@@ -1042,10 +1042,7 @@ func redactSensitive(v any) {
 // redactDumpString hides the user and password in a URL and any e-mail
 // address.
 func redactDumpString(s string) string {
-	if u, err := url.Parse(s); err == nil && u.User != nil && u.Host != "" {
-		u.User = url.User("***")
-		s = u.String()
-	}
+	s = dumpURLUserRe.ReplaceAllString(s, "://***@")
 	return dumpEmailRe.ReplaceAllString(s, "[email omitted]")
 }
 
@@ -1159,6 +1156,9 @@ var (
 	dumpFormSecretRe = regexp.MustCompile(`(?i)\b([A-Za-z][A-Za-z0-9_-]*)=([^\s&"]+)`)
 	dumpBasicAuthRe  = regexp.MustCompile(`(?i)basic\s+[A-Za-z0-9+/=_-]+`)
 	dumpEmailRe      = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}`)
+	// dumpURLUserRe runs to the last @, because a password typed into a URL
+	// may hold any character. It may take too much, never too little.
+	dumpURLUserRe = regexp.MustCompile(`(?s)://.*@`)
 	// dumpJSONCoordRe finds a JSON number under a coordinate key, such as a
 	// car's position in an HTTP body a driver logs.
 	dumpJSONCoordRe = regexp.MustCompile(`(?i)("(?:[a-z0-9]+[_.-])*(?:lat|lon|lng|latitude|longitude)(?:[_.-][a-z0-9]+)*"\s*:\s*)(-?\d+(?:\.\d+)?(?:e[-+]?\d+)?)`)
