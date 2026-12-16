@@ -18,8 +18,8 @@ func TestTeslaWCListChargers(t *testing.T) {
 		case "/api/1/version":
 			versionHits++
 			_ = json.NewEncoder(w).Encode(map[string]string{
-				"serial_number": "TWCabc123",
-				"part_number":   "1529455-02-J",
+				"serial_number":    "TWCabc123",
+				"part_number":      "1529455-02-J",
 				"firmware_version": "22.36.1",
 			})
 		case "/api/1/vitals":
