@@ -2225,10 +2225,9 @@ func main() {
 			Voltage:  cfg.Fuse.Voltage,
 			PhaseCnt: cfg.Fuse.Phases,
 		})
-		// Wire the joint fuse-budget allocator: when battery + EV would
-		// together bust the fuse, dispatch publishes a cap on EV W; the
-		// loadpoint controller honours it so battery and EV cooperatively
-		// share the budget instead of oscillating against the fuse guard.
+		// When battery + EV would together bust the fuse, EVFuseBudget caps
+		// the EV and the loadpoint controller honours it, so the two share
+		// the budget instead of oscillating against the fuse guard.
 		lpController.SetFuseEVMax(func() (float64, bool) {
 			ctrlMu.Lock()
 			defer ctrlMu.Unlock()

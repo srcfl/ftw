@@ -563,11 +563,9 @@ type State struct {
 
 	LastTargets []DispatchTarget
 
-	// PlanTarget is consulted at the top of each control cycle when
-	// Mode is a planner mode. Nil outside planner modes. Injected from
-	// main.go — the control package doesn't need to know about mpc.
-	//
-	// Legacy (grid-target driven). The new path uses SlotDirective.
+	// PlanTarget drives the legacy grid-target path. Dispatch reads it only
+	// in a planner mode with UseEnergyDispatch off. Injected from main.go —
+	// the control package doesn't need to know about mpc.
 	PlanTarget PlanTargetFunc
 
 	// SlotDirective is the new plan→EMS callback (energy-allocation
@@ -687,29 +685,12 @@ type State struct {
 	// leave the inverter capped after a slot rolls over.
 	LastCurtailedDrivers map[string]bool
 
-	// PVExportGuardActive says fresh meter data showed solar-attributable
-	// export above the effective site ceiling on this tick.
-	// PVExportResidualW is the part of that overage which Core could not
-	// remove with safe, positive caps on online curtail-capable PV. It stays
-	// non-zero when PV is unsupported or when clearing the overage would
-	// require the still-ambiguous zero-watt curtail command.
-	PVExportGuardActive bool
-	PVExportResidualW   float64
-
-	// FuseEVMaxW is the joint allocator's verdict for the EV's allowed
-	// wattage this tick. Only meaningful when FuseSaturated is true.
-	// Read by the loadpoint controller (via a hook) to curtail the EV
-	// command so battery and EV cooperatively share the fuse budget.
-	// Recomputed every dispatch tick.
-	FuseEVMaxW float64
-	// FuseSaturated signals that the joint allocator had to scale battery
-	// and/or EV demand to fit under the fuse this tick. Used to gate the
-	// loadpoint controller's read of FuseEVMaxW and as the trigger for
-	// an MPC reactive replan from main.go.
-	FuseSaturated bool
-	// FuseSaturatedByImport says the clock hour's import limit, not the
-	// fuse, set the ceiling FuseSaturated hit.
-	FuseSaturatedByImport bool
+	// PVExportResidualW is the solar-attributable export above the effective
+	// site ceiling which Core could not remove with safe, positive caps on
+	// online curtail-capable PV. It stays non-zero when PV is unsupported or
+	// when clearing the overage would require the still-ambiguous zero-watt
+	// curtail command.
+	PVExportResidualW float64
 
 	// DriverLimits maps driver name → per-battery charge/discharge cap.
 	// Missing entries and unset fields fall through to the global
@@ -1509,8 +1490,7 @@ func ComputeDispatch(
 	// coverLoadDischargeSlot: planner_arbitrage discharge slot the DP
 	// picked for covering load rather than peak export (PlannedGridW ≈ 0).
 	// Same outer-scope lift as arbitrageFamilyIdleSlot so the post-block
-	// fall-through can recognise carve-out slots and force grid_target=0
-	// instead of letting PlanTarget set the planned import.
+	// fall-through does not take a carve-out slot for a missing plan.
 	coverLoadDischargeSlot := false
 	var currentDirective SlotDirective
 
@@ -1618,14 +1598,7 @@ func ComputeDispatch(
 				// online batteries.
 				effectiveMode = ModeSelfConsumption
 				state.PlanStale = false
-				// Carve-out slots must chase grid=0, not the legacy
-				// PlanTarget's planned grid. main.go wires PlanTarget
-				// alongside SlotDirective; for arbitrage cover-load,
-				// PlanTarget returns ("self_consumption", planned_import),
-				// and falling through to the !useEnergyPath branch below
-				// would SetGridTarget(+plannedImport) — defeating the
-				// reactive carve-out entirely. Force the setpoint here
-				// and skip the legacy lookup. Codex P1, PR #378 follow-up.
+				// Carve-out slots chase grid=0, not the plan's grid.
 				if arbitrageFamilyIdleSlot || coverLoadDischargeSlot {
 					state.SetGridTarget(0)
 					// Mirror preparePlannerSelf (dispatch.go:797-804):
@@ -1645,7 +1618,9 @@ func ComputeDispatch(
 			var modeStr, decisionID string
 			var gridW float64
 			ok := false
-			if state.PlanTarget != nil {
+			// On the energy path a refused directive means no plan. The grid
+			// target of the same slot could charge every battery at full power.
+			if !state.UseEnergyDispatch {
 				modeStr, gridW, decisionID, ok = planTargetAt(state, state.now())
 			}
 			if ok {
@@ -1807,7 +1782,6 @@ func ComputeDispatch(
 	}
 	state.expireOfflineFuseRelief(onlineBats)
 	if len(onlineBats) == 0 {
-		publishBatterylessEVFuseBudget(store, state, fuseMaxW)
 		state.LastTargets = nil
 		return nil
 	}
@@ -2486,23 +2460,18 @@ func ComputeDispatch(
 		}
 	}
 
-	// Share the site ceiling between EV and battery charge. An accepted
+	// Cut battery charge to what the EV leaves under the site ceiling;
+	// EVFuseBudget sets the EV's own cap. An accepted
 	// EV plan reserves its demand before optional battery charge, including
 	// while the car ramps up. Unscheduled EV draw retains proportional sharing.
 	// Infer house net power from measured EV draw, never from planned demand.
 	// The ceiling gives up the worst phase's imbalance: a charger's own load
 	// balancer cuts the car on that phase while the total still fits.
-	state.FuseEVMaxW = 0
-	state.FuseSaturated, state.FuseSaturatedByImport = false, false
 	plannedEVW := scheduledEVPowerW(state)
 	evInMeterW := state.evInMeterW()
 	if fuseMaxW > 0 && math.Max(evInMeterW, plannedEVW) > 0 {
-		// Use the effective import ceiling (fuse minus safety margin,
-		// or the hour's import limit when tighter) so PeakImportCeilingW
-		// throttles the EV through the same surface as the fuse. Steady-state
-		// with peak active and BatteryCoversEV=false: the EV settles
-		// at this scaled rate; the battery's transient discharge to
-		// bridge the ramp-down is handled by forceFuseDischarge below.
+		// The fuse minus its safety margin, or the hour's import limit when
+		// that is tighter.
 		ceilingW := state.phaseImportCeilingW(fuseMaxW, siteMeter)
 		targetTotal := currentTotal + totalCorrection
 		B := math.Max(0, targetTotal)
@@ -2514,15 +2483,12 @@ func ComputeDispatch(
 			if plannedEVW > 0 {
 				// A timed EV goal takes its share before optional battery charge.
 				available := evHeadroomW(ceilingW, rawGridW-currentTotal+Bn, evInMeterW)
-				state.FuseEVMaxW = math.Min(E, available)
-				newBattery := Bn + math.Min(B, math.Max(0, available-state.FuseEVMaxW))
+				newBattery := Bn + math.Min(B, math.Max(0, available-E))
 				totalCorrection = newBattery - currentTotal
 			} else {
 				scale := math.Max(0, math.Min(1, (ceilingW-H-Bn)/(B+E)))
 				totalCorrection = Bn + B*scale - currentTotal
-				state.FuseEVMaxW = E * scale
 			}
-			state.FuseSaturated, state.FuseSaturatedByImport = true, state.importLimitSets(ceilingW)
 		}
 	}
 
@@ -2916,7 +2882,6 @@ func applyDispatchSafetyPipeline(
 	targets = clampEVBatteryHeadroom(targets, store, state, fuseMaxW)
 	targets = state.applyEVBatteryYield(targets)
 	targets = state.floorFullBatteryCharge(targets)
-	republishFuseEVCapAfterFuseDischarge(targets, store, state, fuseMaxW)
 	recordDispatchTargets(targets, state, opts.updatePrevTargets, opts.recordDispatch)
 	if opts.recordDispatch {
 		state.recordFuseRelief(beforeRelief, targets)
@@ -2974,49 +2939,6 @@ func floorMissingSoCDischarge(targets []DispatchTarget, store *telemetry.Store) 
 		targets[i].Clamped = true
 	}
 	return targets
-}
-
-func republishFuseEVCapAfterFuseDischarge(targets []DispatchTarget, store *telemetry.Store, state *State, fuseMaxW float64) {
-	// The joint allocator computes FuseEVMaxW assuming the battery target it
-	// produced is what gets dispatched. forceFuseDischarge may flip that target
-	// from charge to discharge, freeing additional fuse headroom for the EV.
-	if state == nil || !state.FuseSaturated || state.EVChargingW <= 0 || fuseMaxW <= 0 {
-		return
-	}
-	peakBindingW := fuseMaxW - state.fuseSafetyMarginW()
-	if state.effectiveImportCeilingW(fuseMaxW) < peakBindingW {
-		return
-	}
-
-	var currentBat, postBat float64
-	seen := make(map[string]struct{}, len(targets))
-	for _, t := range targets {
-		if _, ok := seen[t.Driver]; ok {
-			continue
-		}
-		seen[t.Driver] = struct{}{}
-		postBat += t.TargetW
-		if r := store.Get(t.Driver, telemetry.DerBattery); r != nil {
-			currentBat += r.SmoothedW
-		}
-	}
-
-	siteMeter := store.Get(state.SiteMeterDriver, telemetry.DerMeter)
-	ceilingW := state.phaseImportCeilingW(fuseMaxW, siteMeter)
-	var rawGridW float64
-	if siteMeter != nil {
-		rawGridW = siteMeter.SmoothedW
-	}
-	H := rawGridW - currentBat - state.EVChargingW
-	headroom := ceilingW - H - postBat
-	if headroom < 0 {
-		headroom = 0
-	}
-	newCap := headroom
-	if demand := math.Max(state.EVChargingW, scheduledEVPowerW(state)); newCap > demand {
-		newCap = demand
-	}
-	state.FuseEVMaxW = newCap
 }
 
 func recordDispatchTargets(targets []DispatchTarget, state *State, updatePrevTargets, recordDispatch bool) {
@@ -3436,7 +3358,6 @@ func ComputePVCurtail(state *State, store *telemetry.Store) []CurtailTarget {
 	}
 	guard.residualW = pvExportResidualAfterCaps(guard.overageW, state, store, next)
 	previousResidualW := state.PVExportResidualW
-	state.PVExportGuardActive = guard.active
 	state.PVExportResidualW = guard.residualW
 	if guard.residualW > 0 && previousResidualW <= 0 {
 		slog.Warn("pv export guard left an uncontrollable residual",
@@ -4547,13 +4468,6 @@ func (s *State) fuseSafetyMarginW() float64 {
 		return 0
 	}
 	return s.SiteFuseSafetyA * s.SiteFuseVoltage * float64(s.SiteFusePhases)
-}
-
-// importLimitSets reports whether the clock hour's import limit is the
-// ceiling ceilingW, rather than the fuse.
-func (s *State) importLimitSets(ceilingW float64) bool {
-	limitW, _, ok := s.importHourLimitsW()
-	return ok && limitW <= ceilingW
 }
 
 // effectiveImportCeilingW returns the binding ceiling for grid import in
