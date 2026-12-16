@@ -4,6 +4,7 @@ import (
 	"errors"
 	"math"
 	"testing"
+	"time"
 )
 
 type sessionMemory struct {
@@ -104,12 +105,89 @@ func TestFirstSessionProofDoesNotCrossConnectionChanges(t *testing.T) {
 func TestUnseenReconnectResetsConfirmedSoC(t *testing.T) {
 	store := &sessionMemory{data: map[string]string{}}
 	m := sessionManager(store, "garage", "charger")
+	m.observeConnectionProof("garage", 1, false)
 	m.ObserveSession("garage", true, 4300, 9000, true, "easee:ABC", "session-1")
 	m.SetCurrentSoC("garage", .84)
 	// A charger returns after an outage. No unplug sample reached core.
+	m.observeConnectionProof("garage", 2, false)
 	m.ObserveSession("garage", true, 4300, 12000, true, "easee:ABC", "session-2")
 	if s, _ := m.State("garage"); s.SoCSource != "assumed" {
 		t.Fatalf("previous car level leaked: %+v", s)
+	}
+}
+
+func TestConfirmedSoCDoesNotSurviveUnplugDuringSocketReconnect(t *testing.T) {
+	store := &sessionMemory{data: map[string]string{}}
+	m := sessionManager(store, "garage", "charger")
+	m.observeConnectionProof("garage", 1, false)
+	m.ObserveSession("garage", true, 4300, 9000, true, "easee:ABC", "session-1")
+	m.SetCurrentSoC("garage", .40)
+	m.observeConnectionProof("garage", 2, false)
+	m.ObserveSession("garage", false, 0, 9000, false, "easee:ABC", "")
+	m.ObserveSession("garage", true, 4300, 9000, true, "easee:ABC", "session-1")
+	if s, _ := m.State("garage"); s.SoCSource != "assumed" {
+		t.Fatalf("level survived an observed unplug: %+v", s)
+	}
+}
+
+func TestConfirmedSoCSurvivesSameSessionSocketReconnect(t *testing.T) {
+	store := &sessionMemory{data: map[string]string{}}
+	m := sessionManager(store, "garage", "charger")
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	m.SetNowFn(func() time.Time { return now })
+	m.observeConnectionProof("garage", 1, false)
+	m.ObserveSession("garage", true, 4300, 9000, true, "easee:ABC", "session-1")
+	if !m.SetCurrentSoC("garage", .40) {
+		t.Fatal("could not set the owner-entered SoC")
+	}
+	m.SetTarget("garage", .80, time.Time{})
+
+	// The socket reconnects without a fresh physical unplug. The driver proves
+	// the same charger and session again. The session starts from the owner's
+	// 40% level and continues toward the 80% target.
+	m.observeConnectionProof("garage", 2, false)
+	if s, _ := m.State("garage"); s.SoCSource != "assumed" || s.SoCRetention != "unavailable" {
+		t.Fatalf("lost connection still exposed a confirmed level: %+v", s)
+	}
+	m.ObserveSession("garage", true, 4300, 9000, true, "easee:ABC", "session-1")
+	s, _ := m.State("garage")
+	if s.TargetSoC != .80 || s.SoCSource == "assumed" || s.SoCRetention != "session" || math.Abs(s.CurrentSoC-.40) > 1e-9 {
+		t.Fatalf("same-session reconnect did not restore the owner's 40%% start toward 80%%: %+v", s)
+	}
+	now = now.Add(time.Second)
+	m.ObserveSession("garage", true, 4300, 12000, true, "easee:ABC", "session-1")
+
+	s, _ = m.State("garage")
+	want := .40 + 3000*DefaultChargeEfficiency/60000
+	if s.SoCSource == "assumed" || s.SoCRetention != "session" || math.Abs(s.CurrentSoC-want) > 1e-9 {
+		t.Fatalf("same-session reconnect lost the owner-entered SoC: got %+v, want current_soc=%v", s, want)
+	}
+}
+
+func TestConfirmedSoCDoesNotSurviveDifferentChargerReconnect(t *testing.T) {
+	store := &sessionMemory{data: map[string]string{}}
+	m := sessionManager(store, "garage", "charger")
+	m.observeConnectionProof("garage", 1, false)
+	m.ObserveSession("garage", true, 4300, 9000, true, "easee:ABC", "session-1")
+	m.SetCurrentSoC("garage", .40)
+	m.observeConnectionProof("garage", 2, false)
+	m.ObserveSession("garage", true, 4300, 12000, true, "easee:OTHER", "session-1")
+	if s, _ := m.State("garage"); s.SoCSource != "assumed" {
+		t.Fatalf("level followed a different charger: %+v", s)
+	}
+}
+
+func TestConfirmedSoCDoesNotSurviveConfigChangeDuringSocketReconnect(t *testing.T) {
+	store := &sessionMemory{data: map[string]string{}}
+	m := sessionManager(store, "garage", "charger")
+	m.observeConnectionProof("garage", 1, false)
+	m.ObserveSession("garage", true, 4300, 9000, true, "easee:ABC", "session-1")
+	m.SetCurrentSoC("garage", .40)
+	m.observeConnectionProof("garage", 2, false)
+	m.Load([]Config{{ID: "garage", DriverName: "replacement", VehicleCapacityWh: 60000}})
+	m.ObserveSession("garage", true, 4300, 12000, true, "easee:ABC", "session-1")
+	if s, _ := m.State("garage"); s.SoCSource != "assumed" {
+		t.Fatalf("level survived a loadpoint config change: %+v", s)
 	}
 }
 func TestObservedUnplugErasesConfirmedSoC(t *testing.T) {

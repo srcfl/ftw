@@ -2,6 +2,7 @@ package battery
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ type shortfall struct {
 	orderW         float64 // 5 kW when zero
 	grid, a, tempC *float64
 	batteryW       func(i int) float64
+	soc            func(i int) float64 // 50 % when nil
 }
 
 func f(v float64) *float64 { return &v }
@@ -34,7 +36,11 @@ func feed(p *Plateaus, start time.Time, n int, s shortfall) time.Time {
 		if order == 0 {
 			order = 5000
 		}
-		p.Tick(at, &ShortfallSample{At: at, Charge: s.charge, OrderW: order, BatteryW: s.batteryW(i), BatteryA: a, GridW: grid, GridAt: at, TempC: s.tempC})
+		soc := 0.5
+		if s.soc != nil {
+			soc = s.soc(i)
+		}
+		p.Tick(at, &ShortfallSample{At: at, Charge: s.charge, OrderW: order, BatteryW: s.batteryW(i), BatteryA: a, GridW: grid, GridAt: at, TempC: s.tempC, SoC: &soc})
 		at = at.Add(5 * time.Second)
 	}
 	at = at.Add(time.Minute)
@@ -409,5 +415,189 @@ func TestSteadyHouseUnderGridHoldIsNotAPackLimit(t *testing.T) {
 	}
 	if got := p.KnownAt(nil); len(got) != 0 {
 		t.Fatalf("ambiguous site hold promoted to battery limit: %+v", got)
+	}
+}
+
+// A battery that eases off near full or near empty does so every day, so the
+// verdict must know it. The planner must not: it would hold that power in
+// every slot. A user's 9.4 kW battery was planned at 3.8 kW all night from
+// what it took at 89 %, and at 2.8 kW out from what it gave at 11 %.
+func TestOnlyLimitsFromTheMiddleOfTheBatteryReachThePlan(t *testing.T) {
+	from := func(lo, perSample float64) func(int) float64 {
+		return func(i int) float64 { return lo + perSample*float64(i) }
+	}
+	for _, c := range []struct {
+		name   string
+		charge bool
+		soc    func(int) float64
+		plans  bool
+	}{
+		{"charge near full", true, from(0.89, 0.0005), false},
+		{"charge just above half", true, from(0.51, 0.0005), false},
+		{"charge from near empty", true, from(0.12, 0.0005), true},
+		{"charge from just under half to above it", true, from(0.49, 0.0005), true},
+		{"discharge near empty", false, from(0.12, -0.0001), false},
+		{"discharge just under half", false, from(0.49, -0.0005), false},
+		{"discharge from near full", false, from(0.95, -0.0005), true},
+		{"discharge from just above half to under it", false, from(0.51, -0.0005), true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := &Plateaus{}
+			s := shortfall{charge: c.charge, orderW: 6800, a: f(7.4), soc: c.soc, batteryW: func(i int) float64 { return 3800 + 10*math.Sin(float64(i)) }}
+			for d := range 4 {
+				feed(p, day0.Add(time.Duration(d)*24*time.Hour), 60, s)
+			}
+			if got := p.Known(); len(got) != 2 {
+				t.Fatalf("known %+v, want the current and the power the battery showed", got)
+			}
+			// The verdict still explains the same shortfall.
+			if _, ok := p.Explain(ShortfallSample{At: day0, Charge: c.charge, OrderW: 6800, BatteryW: 3800, BatteryA: f(7.4)}); !ok {
+				t.Fatal("the shortfall is no longer explained")
+			}
+			want := 0
+			if c.plans {
+				want = 2
+			}
+			if got := p.KnownAt(nil); len(got) != want {
+				t.Fatalf("the plan gets %+v, want %d limits", got, want)
+			}
+		})
+	}
+}
+
+// Runs near full do not count toward a limit the plan takes, and do not
+// replace one it has.
+func TestRunsNearFullLeaveThePlansLimitAlone(t *testing.T) {
+	p := &Plateaus{}
+	run := func(day int, w, soc float64) {
+		feed(p, day0.Add(time.Duration(day)*24*time.Hour), 60, shortfall{charge: true, orderW: 9400, batteryW: func(int) float64 { return w },
+			soc: func(int) float64 { return soc }})
+	}
+	for d := range 4 {
+		run(d, 7000, 0.3)
+	}
+	for d := 4; d < 12; d++ {
+		run(d, 5000, 0.92)
+	}
+	if got := p.Known(); len(got) != 1 || math.Abs(got[0].Value-5000) > 1 {
+		t.Fatalf("known %+v, want the newest level, 5 kW", got)
+	}
+	if got := p.KnownAt(nil); len(got) != 1 || math.Abs(got[0].Value-7000) > 1 || got[0].Seen != 4 {
+		t.Fatalf("the plan gets %+v, want the 7 kW the battery held at 30 %%", got)
+	}
+}
+
+// Runs stored before Core kept the SoC cannot say where they held, so they
+// explain a shortfall and do not limit the plan. A box that learned its
+// limits near full is free after the update, with nothing to reset.
+func TestStoredRunsWithoutSoCDoNotLimitThePlan(t *testing.T) {
+	const stored = `{"series":[{"direction":"charge","kind":"battery_power","runs":[
+		{"pack_evidence":true,"start_ms":%d,"end_ms":%d,"median":3790,"samples":20},
+		{"pack_evidence":true,"start_ms":%d,"end_ms":%d,"median":3795,"samples":20},
+		{"pack_evidence":true,"start_ms":%d,"end_ms":%d,"median":3800,"samples":20}]}]}`
+	var at []any
+	for d := range 3 {
+		start := day0.Add(time.Duration(d) * 24 * time.Hour)
+		at = append(at, start.UnixMilli(), start.Add(2*time.Minute).UnixMilli())
+	}
+	var p Plateaus
+	if err := json.Unmarshal([]byte(fmt.Sprintf(stored, at...)), &p); err != nil {
+		t.Fatal(err)
+	}
+	if got := p.Known(); len(got) != 1 {
+		t.Fatalf("known %+v, want the stored limit", got)
+	}
+	if got := p.KnownAt(nil); len(got) != 0 {
+		t.Fatalf("the plan gets %+v from runs that do not say their SoC", got)
+	}
+	// What the box learns from now on is stored with its SoC.
+	feed(&p, day0.Add(4*24*time.Hour), 60, shortfall{charge: true, batteryW: func(int) float64 { return 3790 }, soc: func(i int) float64 { return 0.2 + 0.001*float64(i) }})
+	raw, err := json.Marshal(&p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back Plateaus
+	if err := json.Unmarshal(raw, &back); err != nil {
+		t.Fatal(err)
+	}
+	runs := back.Series[0].Runs
+	last := runs[len(runs)-1]
+	if len(runs) != 4 || last.SoCMin == nil || last.SoCMax == nil || math.Abs(*last.SoCMin-0.2) > 1e-9 || math.Abs(*last.SoCMax-0.259) > 1e-9 {
+		t.Fatalf("last run %+v, want SoC 0.2 to 0.259", last)
+	}
+}
+
+// A battery that gives 88 % of any order has no limit at 88 % of the plan's:
+// each lower plan would make a lower one. The plan keeps the first level, and
+// a later order above it can still find a real limit.
+func TestAShareOfTheOrderNeverLowersThePlanTwice(t *testing.T) {
+	p := &Plateaus{}
+	limit := func() float64 {
+		w := 9400.0
+		for _, k := range p.KnownAt(nil) {
+			if k.Kind == LimitBatteryPower {
+				w = min(w, k.Value)
+			}
+		}
+		return w
+	}
+	night := func(day int, orderW, gives float64) {
+		start := day0.Add(time.Duration(day) * 24 * time.Hour)
+		for i := range 2 {
+			feed(p, start.Add(time.Duration(i)*time.Hour), 60, shortfall{charge: true, orderW: orderW, a: f(gives / 400),
+				batteryW: func(int) float64 { return gives }, soc: func(int) float64 { return 0.3 }})
+		}
+	}
+	low := 9400.0
+	for d := range 90 {
+		order := limit()
+		night(d, order, 0.88*order)
+		low = min(low, limit())
+	}
+	if want := 0.88 * 9400; math.Abs(low-want) > 10 {
+		t.Fatalf("the plan went down to %.0f W in 90 nights, want it to stop at %.0f W", low, want)
+	}
+	if got := p.Known(); len(got) == 0 {
+		t.Fatal("the verdict no longer knows the battery's shortfall")
+	}
+}
+
+// Under a peak-power tariff Core moves the order so the grid holds still. A
+// battery that gives 88 % of it then shows a flat grid that is Core's doing,
+// not a cap in the inverter. A real cap under the same moving order still
+// makes a run.
+func TestCoresOwnGridHoldIsNotAnInverterCap(t *testing.T) {
+	const plannedGridW = 10500
+	for _, c := range []struct {
+		name  string
+		gives func(orderW, houseW float64) float64
+		cap   bool
+	}{
+		{"a share of the order", func(orderW, _ float64) float64 { return 0.88 * orderW }, false},
+		{"an inverter that holds 8 kW", func(_, houseW float64) float64 { return 8000 - houseW }, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := &Plateaus{}
+			for d := range 4 {
+				at := day0.Add(time.Duration(d) * 24 * time.Hour)
+				for i := range 240 {
+					house := 2200 + 1000*math.Sin(float64(i)/20)
+					order := plannedGridW - house
+					gives := c.gives(order, house) + 10*math.Sin(float64(3*i))
+					p.Tick(at, &ShortfallSample{At: at, Charge: true, OrderW: order, BatteryW: gives, GridW: f(house + gives), GridAt: at, SoC: f(0.3)})
+					at = at.Add(5 * time.Second)
+				}
+				p.Tick(at.Add(time.Minute), nil)
+			}
+			grid := 0
+			for _, k := range p.KnownAt(nil) {
+				if k.Kind == LimitGridImport {
+					grid++
+				}
+			}
+			if (grid == 1) != c.cap {
+				t.Fatalf("known %+v, want an import cap: %v", p.KnownAt(nil), c.cap)
+			}
+		})
 	}
 }
