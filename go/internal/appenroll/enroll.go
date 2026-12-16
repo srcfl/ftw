@@ -33,6 +33,7 @@ import (
 	"time"
 
 	"github.com/srcfl/ftw/go/internal/apiauth"
+	"github.com/srcfl/ftw/go/internal/durablefile"
 	"github.com/srcfl/ftw/go/protocol"
 	"github.com/srcfl/ftw/go/protocol/appwire"
 )
@@ -573,13 +574,8 @@ func (i *Identity) persistLocked(s stored) error {
 		return fmt.Errorf("appenroll: encoding %s: %w", i.path, err)
 	}
 
-	tmp := i.path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return fmt.Errorf("appenroll: writing %s: %w", tmp, err)
-	}
-	if err := os.Rename(tmp, i.path); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("appenroll: replacing %s: %w", i.path, err)
+	if err := durablefile.Replace(i.path, raw, 0o600); err != nil {
+		return fmt.Errorf("appenroll: writing %s: %w", i.path, err)
 	}
 	if latched {
 		i.claim.Owned = true
