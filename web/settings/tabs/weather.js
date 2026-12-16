@@ -294,12 +294,18 @@
       .catch(function (e) { container.textContent = "map unavailable: " + e.message; });
   }
 
+  // The form shows the starting pin to a home that has set no place. Its first
+  // weather edit stores that pin too, or a provider or a latitude chosen
+  // beside it would be saved with 0 for the rest.
+  function editWeather(config) {
+    if (!config.weather) config.weather = { latitude: 59.3293, longitude: 18.0686 };
+    return config.weather;
+  }
+
   S.tabs.weather = {
     render: function (ctx) {
       var field = ctx.field, selectField = ctx.selectField, help = ctx.help, config = ctx.config;
-      if (!config.weather) config.weather = { latitude: 59.3293, longitude: 18.0686 };
-      if (!Array.isArray(config.weather.pv_arrays)) config.weather.pv_arrays = [];
-      var n = config.weather.pv_arrays.length;
+      var n = ((config.weather && config.weather.pv_arrays) || []).length;
       return '<fieldset><legend>Weather forecast &amp; PV</legend>' +
         // Defaults are what Core uses: no provider means no forecast, and no
         // rated power means none to scale it by.
@@ -333,6 +339,9 @@
         '</fieldset></details>';
     },
     after: function (ctx) {
+      ctx.bodyEl.querySelectorAll('[data-path^="weather."]').forEach(function (input) {
+        input.addEventListener("input", function () { editWeather(ctx.config); });
+      });
       initWeatherMap(ctx);
       renderPVArrays(ctx);
       refreshArraysSummary(ctx.config);
@@ -342,7 +351,9 @@
       renderCoverage(ctx, w.latitude, w.longitude);
       var addBtn = document.getElementById("pv-array-add");
       if (addBtn) addBtn.addEventListener("click", function () {
-        ctx.config.weather.pv_arrays.push({ name: "", rated_w: 0, tilt_deg: 35, azimuth_deg: 180 });
+        var w = editWeather(ctx.config);
+        w.pv_arrays = w.pv_arrays || [];
+        w.pv_arrays.push({ name: "", rated_w: 0, tilt_deg: 35, azimuth_deg: 180 });
         renderPVArrays(ctx);
         refreshArraysSummary(ctx.config);
       });

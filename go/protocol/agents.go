@@ -366,7 +366,8 @@ type ApprovalKeyInfo struct {
 }
 
 // AgentDecided is how a request ended, sent to the agent's open session.
-// Result is the command's outcome when the request ran.
+// Result is the command's outcome once an owner approved: what the box did, or
+// why it refused.
 type AgentDecided struct {
 	ReqID  string     `cbor:"reqId"`
 	State  string     `cbor:"state"`

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -254,25 +255,27 @@ func TestForecastSiteSeparatesLearningAndEvaluationRevisions(t *testing.T) {
 	}
 }
 
-func TestForecastReleaseEvidenceDoesNotCrossDriverRestart(t *testing.T) {
-	current := uint64(4)
-	live := true
-	get := func(string) (uint64, bool) { return current, live }
-	evidence := bindForecastReleaseGeneration(func(string) bool { return true }, []string{"solar"}, get)
-	if !evidence("solar") || evidence("other") {
-		t.Fatal("incorrect initial binding")
+func TestForecastScriptDigestUsesExactResolvedBytes(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "driver.lua")
+	data := []byte("return true\n")
+	if err := os.WriteFile(p, data, 0600); err != nil {
+		t.Fatal(err)
 	}
-	current++
-	if evidence("solar") {
-		t.Fatal("new driver instance inherited old release proof")
+	got, err := forecastScriptDigest(p)
+	want := sha256.Sum256(data)
+	if err != nil || got != hex.EncodeToString(want[:]) {
+		t.Fatalf("digest=%s err=%v", got, err)
 	}
-	evidence = bindForecastReleaseGeneration(func(string) bool { return true }, []string{"solar"}, get)
-	if !evidence("solar") {
-		t.Fatal("fresh proof did not bind new driver")
+	for _, invalid := range []string{"driver.lua", filepath.Dir(p), p + ".missing"} {
+		if _, err := forecastScriptDigest(invalid); err == nil {
+			t.Fatalf("invalid path accepted: %s", invalid)
+		}
 	}
-	live = false
-	if evidence("solar") {
-		t.Fatal("missing driver retained release proof")
+	if err := os.WriteFile(p, make([]byte, (1<<20)+1), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := forecastScriptDigest(p); err == nil {
+		t.Fatal("unbounded driver source accepted")
 	}
 }
 

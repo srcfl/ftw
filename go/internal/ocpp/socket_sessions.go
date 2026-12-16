@@ -87,12 +87,19 @@ type socketHandshake struct {
 	stop   func() bool
 }
 
-func (s *socketSessions) reserveConnection(id string, r *http.Request) bool {
+// reserveConnection holds id for this handshake. It returns why it cannot,
+// or "" when it did.
+func (s *socketSessions) reserveConnection(id string, r *http.Request) string {
 	slot := s.slot(id)
 	slot.mu.Lock()
 	defer slot.mu.Unlock()
-	if slot.current != nil || slot.pending != nil || r.Context().Err() != nil || !s.admitHandshake() {
-		return false
+	switch {
+	case slot.current != nil || slot.pending != nil:
+		return "the charger is already connected on another socket; that one closes when it goes quiet"
+	case r.Context().Err() != nil:
+		return "the charger hung up during the handshake"
+	case !s.admitHandshake():
+		return "FTW is stopping"
 	}
 	pending := &socketHandshake{remote: r.RemoteAddr}
 	slot.pending = pending
@@ -104,7 +111,7 @@ func (s *socketSessions) reserveConnection(id string, r *http.Request) bool {
 			s.handshakes.Done()
 		}
 	})
-	return true
+	return ""
 }
 
 // admitHandshake counts one more handshake past the connection check, unless

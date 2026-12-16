@@ -2,10 +2,14 @@ package main
 
 import (
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"math"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -357,13 +361,43 @@ const forecastScriptUnavailable = "unavailable"
 func forecastScriptDigests(inputs []config.Driver) map[string]string {
 	scripts := make(map[string]string)
 	for _, d := range inputs {
-		digest, err := forecastReleaseScriptDigest(d.Lua)
+		digest, err := forecastScriptDigest(d.Lua)
 		if err != nil {
 			digest = forecastScriptUnavailable
 		}
 		scripts[d.Name] = digest
 	}
 	return scripts
+}
+
+// forecastScriptDigest hashes the Lua bytes at the resolved path.
+func forecastScriptDigest(path string) (string, error) {
+	// A relative path could name a different script from the one the host
+	// resolved.
+	if !filepath.IsAbs(path) {
+		return "", fmt.Errorf("unresolved driver path")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() || info.Size() > 1<<20 {
+		return "", fmt.Errorf("invalid driver source size or type")
+	}
+	h := sha256.New()
+	n, err := io.Copy(h, io.LimitReader(f, (1<<20)+1))
+	if err != nil {
+		return "", err
+	}
+	if n > 1<<20 {
+		return "", fmt.Errorf("driver source exceeds size limit")
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // forecastRevisionOf hashes the given driver entries and script digests.

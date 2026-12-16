@@ -857,14 +857,18 @@ func (h *Handler) OnMeterValues(id string, req *core.MeterValuesRequest) (*core.
 				}
 				samples = append(samples, powerSample{w: val, phase: string(sv.Phase)})
 			case types.MeasurandEnergyActiveImportRegister:
+				// A per-phase register is one phase's share, not the total.
+				if sv.Phase != "" {
+					continue
+				}
 				if sv.Unit == types.UnitOfMeasureKWh {
 					val *= 1000
 				}
-				if !station && o.transactionID < 0 && sv.Phase == "" && req.TransactionId != nil {
+				if !station && o.transactionID < 0 && req.TransactionId != nil {
 					h.takeUpTransactionLocked(id, s, o, *req.TransactionId, val)
 				}
 				if o.transactionID >= 0 {
-					o.sessionMeterWh = val - o.sessionStartMeterWh
+					o.meterSession(val)
 				}
 			}
 		}
@@ -891,9 +895,21 @@ func (h *Handler) takeUpTransactionLocked(id string, s *chargerState, o *outletS
 	}
 	o.transactionID = txID
 	o.sessionStartMeterWh = meterWh
+	o.sessionStartKnown = true
 	o.sessionMeterWh = 0
 	h.nextTxID = max(h.nextTxID, txID+1)
 	slog.Info("OCPP running transaction taken up", "charger", id, "txid", txID, "meter_wh", meterWh)
+}
+
+// meterSession counts session energy from an energy register reading. When
+// the start register is unknown, this reading becomes it. The caller holds
+// h.mu.
+func (o *outletState) meterSession(wh float64) {
+	if !o.sessionStartKnown {
+		o.sessionStartMeterWh = wh
+		o.sessionStartKnown = true
+	}
+	o.sessionMeterWh = wh - o.sessionStartMeterWh
 }
 
 func (h *Handler) OnStartTransaction(id string, req *core.StartTransactionRequest) (*core.StartTransactionConfirmation, error) {
@@ -913,6 +929,7 @@ func (h *Handler) OnStartTransaction(id string, req *core.StartTransactionReques
 	o := s.outletLocked(n)
 	o.transactionID = txID
 	o.sessionStartMeterWh = float64(req.MeterStart)
+	o.sessionStartKnown = true
 	o.sessionMeterWh = 0
 	o.connected = true
 	o.connectedKnown = true
@@ -1110,18 +1127,30 @@ func meterPowerW(samples []powerSample) (float64, bool) {
 	return 0, false
 }
 
+// meterClockAhead is how far ahead of Core's clock a charger may stamp a
+// sample. A charger without good time runs a few seconds off; one far ahead
+// has a wrong clock, and its stamps say nothing.
+const meterClockAhead = 5 * time.Second
+
+// meterClockBehind is how long before its socket opened a sample may be
+// stamped. A charger that was offline sends the samples it kept, hours old,
+// and after a restart Core holds no newer one to compare with.
+const meterClockBehind = 30 * time.Second
+
 // recordPower is the shared accept rule for forecast and dispatch lastPowerW.
-// Present, unphased-or-summed, finite, >= 0, and not older than the last
-// accepted timestamp. Samples from before this socket (since) or in the
-// future cannot revive a stale or synthesized reading. The caller holds h.mu.
+// Present, unphased-or-summed, finite, >= 0, newer than the last accepted
+// sample on the charger's clock, not far ahead of Core's and not from well
+// before this socket (since). A sample stamped ahead counts as taken on
+// arrival, so it never looks newer than it is. The caller holds h.mu.
 func (o *outletState) recordPower(w float64, measured, received, since time.Time) bool {
-	if math.IsNaN(w) || math.IsInf(w, 0) || w < 0 || measured.IsZero() || measured.After(received) || measured.Before(since) || measured.UnixMilli() <= o.meterAtMS {
+	if math.IsNaN(w) || math.IsInf(w, 0) || w < 0 || measured.IsZero() || measured.After(received.Add(meterClockAhead)) || measured.Before(since.Add(-meterClockBehind)) || measured.UnixMilli() <= o.meterAtMS {
 		return false
 	}
 	o.lastPowerW = w
 	o.metered = true
 	o.meterAtMS = measured.UnixMilli()
-	o.forecastPower = telemetry.ForecastPowerSample{Version: 1, Known: true, Watts: w, MeasuredAtMS: measured.UnixMilli(), ReceivedAtMS: received.UnixMilli()}
+	measuredAtMS := min(measured.UnixMilli(), received.UnixMilli())
+	o.forecastPower = telemetry.ForecastPowerSample{Version: 1, Known: true, Watts: w, MeasuredAtMS: measuredAtMS, ReceivedAtMS: received.UnixMilli()}
 	return true
 }
 
@@ -1136,14 +1165,15 @@ func statusTime(t *types.DateTime) time.Time {
 // holdAvailablePower records the 0 W of an empty connector. A meter sample
 // the charger took before the status cannot bring back the car's draw; a
 // newer one wins. The gate uses the charger's clock, so a clock that runs
-// behind Core's does not reject the next session's samples. Without a
-// status time it stays where it was. The caller holds h.mu.
+// behind Core's does not reject the next session's samples. The status may be
+// as far ahead as a sample may. Without a status time the gate stays where it
+// was. The caller holds h.mu.
 func (o *outletState) holdAvailablePower(now, at time.Time) {
 	ms := now.UnixMilli()
 	o.available = true
 	o.lastPowerW = 0
 	if !at.IsZero() {
-		o.meterAtMS = max(o.meterAtMS, min(at.UnixMilli(), ms))
+		o.meterAtMS = max(o.meterAtMS, min(at.UnixMilli(), now.Add(meterClockAhead).UnixMilli()))
 	}
 	o.forecastPower = telemetry.ForecastPowerSample{Version: 1, Known: true, Watts: 0, MeasuredAtMS: ms, ReceivedAtMS: ms}
 }

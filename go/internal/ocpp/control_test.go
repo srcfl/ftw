@@ -170,6 +170,28 @@ func TestSetCurrentConvertsPowerToAmps(t *testing.T) {
 	}
 }
 
+// OCPP allows one decimal in a limit, and a charger that checks its schema
+// rejects more. The limit rounds down, so the site never gets more than it
+// was allocated.
+func TestLimitHasOneDecimalRoundedDown(t *testing.T) {
+	port, srv := startServer(t, telemetry.NewStore())
+	_, fake, _ := connectCharger(t, srv, port, "garage-left")
+
+	// 7000 W over 3 phases at 230 V ≈ 10.145 A per phase.
+	err := srv.Command(context.Background(), "garage-left", mustPayload(t, map[string]any{
+		"action":      "ev_set_current",
+		"power_w":     7000.0,
+		"voltage":     230.0,
+		"site_phases": 3,
+	}))
+	if err != nil {
+		t.Fatalf("set current: %v", err)
+	}
+	if got := fake.lastLimit(t); got != 10.1 {
+		t.Errorf("limit: got %v A, want 10.1 A", got)
+	}
+}
+
 // Below the IEC 61851 minimum the charger must be told zero, never a rounded-up
 // 6 A the site fuse was not asked to carry.
 func TestBelowMinimumBecomesZero(t *testing.T) {

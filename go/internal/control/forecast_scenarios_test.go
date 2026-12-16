@@ -62,11 +62,11 @@ func makeSeedStore(gridW float64, pvW float64, batteries []batterySetup) *teleme
 }
 
 // slotDirective returns a SlotDirectiveFunc that always returns the given
-// directive. The slot spans 15 min centred around now.
+// directive. The slot is 15 min with now in its middle: a quarter on the clock
+// could end while the test runs, and dispatch idles in its last half second.
 func slotDirective(energyWh float64, strategy string) SlotDirectiveFunc {
+	start := time.Now().Add(-7 * time.Minute)
 	return func(_ time.Time) (SlotDirective, bool) {
-		now := time.Now()
-		start := now.Truncate(15 * time.Minute)
 		return SlotDirective{
 			SlotStart:       start,
 			SlotEnd:         start.Add(15 * time.Minute),
@@ -78,9 +78,8 @@ func slotDirective(energyWh float64, strategy string) SlotDirectiveFunc {
 
 // slotDirectiveWithGrid is like slotDirective but also carries PlannedGridW.
 func slotDirectiveWithGrid(energyWh float64, strategy string, plannedGridW float64) SlotDirectiveFunc {
+	start := time.Now().Add(-7 * time.Minute)
 	return func(_ time.Time) (SlotDirective, bool) {
-		now := time.Now()
-		start := now.Truncate(15 * time.Minute)
 		return SlotDirective{
 			SlotStart:       start,
 			SlotEnd:         start.Add(15 * time.Minute),
