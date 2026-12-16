@@ -64,7 +64,7 @@ func (s *Server) handleEnergyPeaks(w http.ResponseWriter, r *http.Request) {
 		if p := s.deps.Cfg.Price; p != nil && p.DemandPricePerKW > 0 {
 			rule = mpc.PeakHours{Tariff: true, NightWeight: p.DemandNightWeight}
 			topN = mpc.DemandTopN(p.DemandTopN)
-			pricePerKW, vatPercent = p.DemandPricePerKW, p.VATPercent
+			pricePerKW, vatPercent = p.DemandPricePerKW, p.VAT()
 		}
 		s.deps.CfgMu.RUnlock()
 	}

@@ -567,8 +567,7 @@ func parseENTSOETime(s string) (time.Time, error) {
 type Applier struct {
 	// GridTariffOreKwh is the fixed per-kWh transport fee added to spot
 	GridTariffOreKwh float64
-	// VATPercent is Swedish default 25.0
-	VATPercent float64
+	VATPercent       float64
 }
 
 // Apply computes the total the consumer pays, (spot + grid tariff) ×
@@ -670,16 +669,12 @@ func FromConfig(cfg *config.Price, st *state.Store, fx FXConverter) *Service {
 	default:
 		return nil
 	}
-	vat := cfg.VATPercent
-	if vat == 0 {
-		vat = 25
-	}
 	return &Service{
 		Provider: p,
 		Store:    st,
 		Zone:     zone,
 		Currency: currency,
-		Applier:  Applier{GridTariffOreKwh: cfg.GridTariffOreKwh, VATPercent: vat},
+		Applier:  Applier{GridTariffOreKwh: cfg.GridTariffOreKwh, VATPercent: cfg.VAT()},
 		stop:     make(chan struct{}),
 		done:     make(chan struct{}),
 	}

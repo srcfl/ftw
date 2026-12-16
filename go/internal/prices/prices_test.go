@@ -380,6 +380,18 @@ func TestVATPercentIsTheRateTheTotalsAreTaxedAt(t *testing.T) {
 	}
 }
 
+// A home that sets 0 % VAT pays spot plus tariff and nothing more.
+func TestFromConfigKeepsZeroVAT(t *testing.T) {
+	zero := 0.0
+	s := FromConfig(&config.Price{Provider: "sourceful", GridTariffOreKwh: 30, VATPercent: &zero}, nil, nil)
+	if got := s.VATPercent(); got != 0 {
+		t.Fatalf("VAT = %v, want 0", got)
+	}
+	if _, total := s.Applier.Apply(1.00); total != 130 {
+		t.Fatalf("total = %v, want 130", total)
+	}
+}
+
 // A base_url reads that server only: a day it does not have stays empty
 // instead of falling back to live Nord Pool prices.
 func TestFromConfigBaseURLReadsOnlyThatServer(t *testing.T) {
