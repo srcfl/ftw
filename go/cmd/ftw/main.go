@@ -63,6 +63,7 @@ import (
 	"github.com/srcfl/ftw/go/internal/gridstate"
 	"github.com/srcfl/ftw/go/internal/ha"
 	"github.com/srcfl/ftw/go/internal/heatrun"
+	"github.com/srcfl/ftw/go/internal/heattwin"
 	"github.com/srcfl/ftw/go/internal/journal"
 	"github.com/srcfl/ftw/go/internal/loadmodel"
 	"github.com/srcfl/ftw/go/internal/loadpoint"
@@ -1578,6 +1579,18 @@ func main() {
 	thermalTwins.Start(ctx)
 	defer thermalTwins.Stop()
 
+	// One model with a challenger for the pump, the rooms and the floors. It
+	// runs only where the owner has put a heat-twin.json, and commands nothing.
+	heatTwin := &heattwin.Service{Dir: dataDir, Tele: tel, Outdoor: loadSvc.Temp, Flow: func(driver, kind string) (float64, time.Time, bool) {
+		t, ok := map[string]telemetry.DerType{"meter": telemetry.DerMeter, "pv": telemetry.DerPV, "battery": telemetry.DerBattery, "ev": telemetry.DerEV}[kind]
+		if !ok {
+			return 0, time.Time{}, false
+		}
+		return tel.LivePower(driver, t)
+	}}
+	heatTwin.Start(ctx)
+	defer heatTwin.Stop()
+
 	// ---- Heat control (docs/adr/0012) ----
 	// Plans the owner's heat.zones every quarter. It writes nothing unless
 	// heat.write is on, and then only through the shared control holds.
@@ -2893,6 +2906,7 @@ func main() {
 		PVModel:          pvSvc,
 		LoadModel:        loadSvc,
 		ThermalTwin:      thermalTwins,
+		HeatTwin:         heatTwin,
 		HeatPlan:         heatSvc,
 		ControlHolds:     controlHolds,
 		ForecastLearning: forecastTrackerSvc,

@@ -464,6 +464,7 @@ type loadpointRuntime struct {
 	lastSessionCommitSeq     uint64
 	sessionDeviceID          string
 	sessionID                string
+	reconnectSoC             *reconnectSoCState
 	socRetention             string
 	completionNotified       bool
 	// goalRiskNotified latches charging.goal_at_risk once per plug-in.
@@ -1249,6 +1250,7 @@ func (m *Manager) SetCurrentSoC(id string, socPct float64) bool {
 	lp.notRequestingSince = time.Time{}
 	at := m.now()
 	reanchorSoCLocked(lp, socPct, at)
+	refreshReconnectSoC(lp)
 	soc, observer := lp.currentSoC, m.levelObserver
 	m.mu.Unlock()
 	m.persistSession(id)
@@ -1306,6 +1308,7 @@ func (m *Manager) AnchorVehicleSoCAt(id string, socPct float64, observedAt time.
 		lp.socConfirmedAt = observedAt
 	}
 	lp.vehicleAnchored = true
+	refreshReconnectSoC(lp)
 	if lp.targetSoC > 0 && lp.currentSoC >= lp.targetSoC && !lp.completionNotified {
 		lp.completionNotified = true
 		completion = &events.ChargingSessionComplete{LoadpointID: id, KWh: lp.deliveredWhSession / 1000, At: m.now()}

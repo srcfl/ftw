@@ -2248,9 +2248,10 @@ func TestEnergyDispatchPassiveArbitrageBatteryCoversEVCoversEVOnPVChargeSlot(t *
 
 // TestEnergyDispatchPlannedGridCapKeepsFloorOnGridChargeSlot guards the
 // scope of the cover-load discharge above: on a DELIBERATE grid-charge
-// slot (PlannedGridW > 0 — the DP chose to buy from the grid to refill),
-// a load surge must still only back the charge off to 0, never flip to
-// discharge — undoing the planned refill would defeat the arbitrage.
+// slot (PlannedGridW > 0 — the DP chose to buy from the grid to refill)
+// that backs off for a peak tariff, a load surge must still only back the
+// charge off to 0, never flip to discharge — undoing the planned refill
+// would defeat the arbitrage.
 func TestEnergyDispatchPlannedGridCapKeepsFloorOnGridChargeSlot(t *testing.T) {
 	now := time.Now()
 	dir := SlotDirective{
@@ -2260,6 +2261,7 @@ func TestEnergyDispatchPlannedGridCapKeepsFloorOnGridChargeSlot(t *testing.T) {
 		Strategy:        "arbitrage",
 		PlannedGridW:    2000, // plan: import 2 kW to grid-charge
 		HasPlannedGridW: true,
+		PeakTariff:      true,
 	}
 	// Live import +3000 W (load surged beyond the planned 2 kW), battery 0.
 	store := seedStore(3000, []struct {

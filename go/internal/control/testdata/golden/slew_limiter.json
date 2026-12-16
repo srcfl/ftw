@@ -1,7 +1,7 @@
 {
   "family": "slew_limiter",
   "generated_by": "FTW_GOLDEN_DUMP=1 go test ./internal/control/ -run TestGoldenDump",
-  "ftw_commit": "37b2631c332298dc3ac1a98b1b3f3bb711995320",
+  "ftw_commit": "7d8b44e2ccd1bd1ac4de0def6cf7f21e9fff91a8",
   "record_count": 127,
   "records": [
     {
@@ -5845,17 +5845,18 @@
       "per_driver_targets": [
         {
           "driver": "ferroamp",
-          "target_w": 0,
-          "clamped": false
+          "target_w": 388,
+          "clamped": true
         },
         {
           "driver": "sungrow",
-          "target_w": 687,
+          "target_w": 3687,
           "clamped": true
         }
       ],
       "clamp_attributions": {
         "clamped_drivers": [
+          "ferroamp",
           "sungrow"
         ],
         "all_targets_zero_clamped": false,
@@ -5875,9 +5876,9 @@
       },
       "site_totals": {
         "battery_current_w": 1075,
-        "battery_target_sum_w": 687,
+        "battery_target_sum_w": 4075,
         "raw_grid_w": 3725,
-        "projected_grid_w": 3337
+        "projected_grid_w": 6725
       }
     },
     {

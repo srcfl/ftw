@@ -686,6 +686,24 @@ func (s *Store) LiveMeterPower(driver string) (ControlObservation, bool) {
 	return ControlPowerObservation(r.RawW, r.Data, r.UpdatedAt)
 }
 
+// LivePower returns one driver's measured power of a type, with when it was
+// measured, only while that driver is live. A cached reading survives its
+// driver going stale or offline. A DeviceFault does not hide it: a charger
+// that cannot take a command still draws.
+func (s *Store) LivePower(driver string, t DerType) (float64, time.Time, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	h, ok := s.health[driver]
+	if !ok || !h.TelemetryLive() {
+		return 0, time.Time{}, false
+	}
+	r := s.readings[key(driver, t)]
+	if r == nil {
+		return 0, time.Time{}, false
+	}
+	return r.RawW, r.UpdatedAt, true
+}
+
 // ReadingsByType returns all readings of a given type (e.g. all batteries).
 func (s *Store) ReadingsByType(t DerType) []*DerReading {
 	s.mu.RLock()
