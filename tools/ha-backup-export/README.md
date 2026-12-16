@@ -93,5 +93,7 @@ To return, stop and disable the new Core before restoring the old app backup.
 
 This export tool checks file recovery. It does not prove a whole Supervisor
 API/UI restore, every community layout or physical device control after a
-switch. DuckDB sources still need the
-[offline history converter](https://github.com/srcfl/ftw/blob/master/docs/history-conversion.md).
+switch. A source with DuckDB history (betas 3.2 to 3.4) first needs
+`ftw-history-migrate` from release
+[v0.142.1-beta.1](https://github.com/srcfl/ftw/releases/tag/v0.142.1-beta.1),
+the last one with that tool.

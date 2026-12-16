@@ -205,9 +205,12 @@ that still holds raw polls is replaced by a copy with only buckets and the
 ledger, and old Parquet bucket files are folded into hourly rows before they
 are removed. An old Parquet sample day is removed only once its hourly summary
 matches the file; until then it stays readable. Old planner-diagnostics
-Parquet files stay on the box and remain readable. Only DuckDB beta installations need the separate offline
-[history converter](history-conversion.md). Core and normal release builds
-have no DuckDB dependency.
+Parquet files stay on the box and remain readable.
+
+Betas 3.2 to 3.4 kept history in DuckDB. Core does not start on such a box
+until its history is converted, so it never takes the older SQLite rows for
+the current history. Release `v0.142.1-beta.1` was the last one with the
+converter, `ftw-history-migrate`.
 
 State schema 5 added aggregate history and binds state.db to a specific
 history.db generation. Portable backups export a SQLite read snapshot with row
