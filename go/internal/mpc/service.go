@@ -152,10 +152,10 @@ type Service struct {
 	// models' lock.
 	LearnedBatteryLimits func(driver string, tempC *float64) []battery.Plateau
 	Load                 LoadPredictor // optional — overrides flat BaseLoad
-	// Optimizer is the external mathematical planning engine. Nil — the
-	// default since #1020 — makes the in-process Go DP the champion. When
-	// non-nil, any engine/process/validation failure falls back to the DP for
-	// this replan and is recorded in Plan.Solver.
+	// Optimizer is the external planning engine, the bundled Energyplan worker
+	// in a release. It plans on the caution forecast first. If it fails, Core's
+	// own DP makes the plan and Plan.Solver records the fallback. Nil makes
+	// Core's DP the planner (planner.engine: core).
 	Optimizer PlanOptimizer
 
 	// PVUncertaintyW returns the current PV forecast error std (W) — wired to
@@ -1494,7 +1494,7 @@ func (s *Service) beginReplanLocked(ctx context.Context, reason string) replanRe
 	if s.activeReplanCancel != nil {
 		s.activeReplanCancel()
 	}
-	if usesDownsidePV(s.Optimizer) && s.shadowCancel != nil {
+	if s.shadowCancel != nil {
 		s.shadowCancel()
 	}
 	canceledByService := &atomic.Bool{}
@@ -2045,13 +2045,9 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 	}
 	var plan Plan
 	coreChampion := s.Optimizer == nil
-	downsidePrimary := usesDownsidePV(s.Optimizer)
-	if downsidePrimary {
-		slots = fallbackSlots
-	}
+	slots = fallbackSlots
 	if coreChampion {
 		// Keep a point plan before trying optional forecast caution.
-		slots = fallbackSlots
 		solverInputs = baseForecastSlots
 		solveStart := time.Now()
 		choice, err := corePlanWithForecastRecovery(context.WithoutCancel(ctx), slots, baseForecastSlots, p, baseLoad, liveLoadOK, s.planningNow)
@@ -2074,25 +2070,20 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 		setCoreReserveSolver(&plan, p, msSince(solveStart))
 	} else {
 		solverInputs = slots
-		var candidate Plan
-		var err error
-		if downsidePrimary {
-			choice, solveErr := planWithForecastMargin(ctx, baseForecastSlots, fallbackSlots, p, s.planningNow,
-				func(ctx context.Context, inputs []Slot, p Params) (Plan, []Slot, error) {
-					plan, err := s.Optimizer.Optimize(ctx, inputs, p)
-					return plan, inputs, err
-				})
-			candidate, slots, err = choice.plan, choice.slots, solveErr
-			cautionOff = cautionOff || choice.withoutCaution
-			if choice.warning != "" {
-				s.recordPlanningFailure(request, "forecast_caution", choice.warning, fallbackSlots, p, choice.marginErr)
-				warnings = append(warnings, choice.warning)
-			}
-			if err == nil {
-				fallbackSlots = append([]Slot(nil), slots...)
-			}
-		} else {
-			candidate, err = s.Optimizer.Optimize(ctx, slots, p)
+		choice, err := planWithForecastMargin(ctx, baseForecastSlots, fallbackSlots, p, s.planningNow,
+			func(ctx context.Context, inputs []Slot, p Params) (Plan, []Slot, error) {
+				plan, err := s.Optimizer.Optimize(ctx, inputs, p)
+				return plan, inputs, err
+			})
+		candidate := choice.plan
+		slots = choice.slots
+		cautionOff = cautionOff || choice.withoutCaution
+		if choice.warning != "" {
+			s.recordPlanningFailure(request, "forecast_caution", choice.warning, fallbackSlots, p, choice.marginErr)
+			warnings = append(warnings, choice.warning)
+		}
+		if err == nil {
+			fallbackSlots = append([]Slot(nil), slots...)
 		}
 		solverInputs = slots
 		optimizerErr = err
@@ -2110,8 +2101,7 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 					break
 				}
 				if retryErr == nil {
-					// Only a downside planner solved the caution forecast.
-					cautionOff = cautionOff || (downsidePrimary && !sameForecast(fallbackSlots, baseForecastSlots))
+					cautionOff = cautionOff || !sameForecast(fallbackSlots, baseForecastSlots)
 					candidate, slots, err = recovered, attempt.slots, nil
 					baseForecastSlots = append([]Slot(nil), attempt.base...)
 					fallbackSlots = append([]Slot(nil), attempt.slots...)
@@ -2129,58 +2119,6 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 			return s.canceledReplan(request, "primary-solve")
 		}
 		if err == nil {
-			if downsidePrimary || coreDPModelError(p) != nil {
-				candidate.DPEvaluationShadow = nil
-				candidate.DPShadow = nil
-				candidate.Baselines = nil
-				slog.Debug("mpc: deferring Core DP comparison",
-					"background", downsidePrimary,
-					"soc_start", p.InitialSoC,
-					"soc_min", p.SoCMin,
-					"soc_max", p.SoCMax)
-			} else {
-				evaluationStart := time.Now()
-				dpEvaluation := Optimize(slots, p)
-				dpEvaluation.Solver = coreSolverInfo(p, msSince(evaluationStart))
-				candidate.DPEvaluationShadow = compareDPShadow(candidate, dpEvaluation)
-				candidate.DPEvaluationShadow.ForecastBasis = "same base forecast input"
-				candidate.DPEvaluationShadow.Solver = dpEvaluation.Solver
-				candidate.DPEvaluationShadow.TotalCostOre = dpEvaluation.TotalCostOre
-				candidate.DPEvaluationShadow.ActiveMinusShadowOre = candidate.TotalCostOre - dpEvaluation.TotalCostOre
-				if candidate.DPEvaluationShadow.FirstAction != nil {
-					mode, _, _ := actionToSlot(*candidate.DPEvaluationShadow.FirstAction, p.Mode)
-					candidate.DPEvaluationShadow.FirstAction.EMSMode = mode
-				}
-
-				downsideStart := time.Now()
-				dpShadow := Optimize(fallbackSlots, p)
-				dpShadow.Solver = coreSolverInfo(p, msSince(downsideStart))
-				candidate.DPShadow = compareDPShadow(candidate, dpShadow)
-				candidate.DPShadow.ForecastBasis = "downside-pv fallback input"
-				candidate.DPShadow.Solver = dpShadow.Solver
-				candidate.DPShadow.TotalCostOre = dpShadow.TotalCostOre
-				candidate.DPShadow.ActiveMinusShadowOre = candidate.TotalCostOre - dpShadow.TotalCostOre
-				if candidate.DPShadow.FirstAction != nil {
-					mode, _, _ := actionToSlot(*candidate.DPShadow.FirstAction, p.Mode)
-					candidate.DPShadow.FirstAction.EMSMode = mode
-				}
-
-				optimizerSolveMs := 0.0
-				if candidate.Solver != nil {
-					optimizerSolveMs = candidate.Solver.SolveMs
-				}
-				slog.Info("mpc: active optimizer vs DP shadow",
-					"optimizer_cost_ore", candidate.TotalCostOre,
-					"dp_evaluation_cost_ore", dpEvaluation.TotalCostOre,
-					"active_minus_evaluation_ore", candidate.DPEvaluationShadow.ActiveMinusShadowOre,
-					"dp_shadow_cost_ore", dpShadow.TotalCostOre,
-					"active_minus_shadow_ore", candidate.DPShadow.ActiveMinusShadowOre,
-					"optimizer_solve_ms", optimizerSolveMs)
-			}
-			if request.wasCanceledByService() {
-				return s.canceledReplan(request, "dp-shadow")
-			}
-
 			plan = candidate
 		} else if overrun := (*planOverrun)(nil); errors.As(err, &overrun) && coreDPModelError(p) != nil {
 			// Core cannot plan this site itself. The worker's plan keeps
@@ -2194,7 +2132,7 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 			plan = overrun.plan
 			// planWithForecastMargin returns only a point solve's error, so
 			// this plan leaves out a caution forecast that differed.
-			if downsidePrimary && !sameForecast(baseForecastSlots, fallbackSlots) {
+			if !sameForecast(baseForecastSlots, fallbackSlots) {
 				cautionOff = true
 				warnings = append(warnings, "Forecast caution gave no plan Core could publish; using the point forecast.")
 			}
@@ -2430,7 +2368,7 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 	// The plan is published and persisted before the challenger starts, so the
 	// shadow can only ever add a measurement to it. `plan` is copied by value
 	// and its actions are read-only from here on.
-	if downsidePrimary && !plan.Solver.Fallback {
+	if !coreChampion && plan.Solver != nil && !plan.Solver.Fallback {
 		s.startCoreDPShadow(plan, slots, p, reason, replanAtMs)
 	}
 	s.startReserveCost(plan, slots, p)
