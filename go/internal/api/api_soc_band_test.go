@@ -1,7 +1,6 @@
 package api
 
 import (
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -16,6 +15,7 @@ import (
 	"github.com/srcfl/ftw/go/internal/control"
 	"github.com/srcfl/ftw/go/internal/mpc"
 	"github.com/srcfl/ftw/go/internal/state"
+	"github.com/srcfl/ftw/go/internal/state/statetest"
 	"github.com/srcfl/ftw/go/internal/telemetry"
 )
 
@@ -174,18 +174,7 @@ func TestAFailedBandWriteStoresNothing(t *testing.T) {
 				ChargeEfficiency: .95, DischargeEfficiency: .95})
 			srv := New(&Deps{MPC: svc, State: st})
 
-			// Refuse writes to one of the keys, as a failing disk could.
-			db, err := sql.Open("sqlite", path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer db.Close()
-			for _, ev := range []string{"INSERT", "UPDATE"} {
-				if _, err := db.Exec(`CREATE TRIGGER fail_goal_` + ev + ` BEFORE ` + ev + ` ON config WHEN NEW.key='` +
-					StateKeyBatteryGoalSoC + `' BEGIN SELECT RAISE(ABORT,'disk full'); END`); err != nil {
-					t.Fatal(err)
-				}
-			}
+			statetest.RefuseConfigWrites(t, path, StateKeyBatteryGoalSoC)
 
 			now := time.Now()
 			if name == "band" {
