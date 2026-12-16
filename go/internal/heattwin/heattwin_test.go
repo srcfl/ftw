@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -282,5 +283,63 @@ func TestPhysicsGivesBackTheResponse(t *testing.T) {
 		if _, _, _, ok := bad.Physics(3); ok {
 			t.Errorf("%s was accepted", name)
 		}
+	}
+}
+
+// The file keeps its newest lines as they are, whatever time they claim, and
+// is left alone until the slack is used up.
+func TestCompactKeepsTheNewestLines(t *testing.T) {
+	path := t.TempDir() + "/" + rowsFile
+	if err := compact(path, 3, 2); err != nil {
+		t.Fatalf("no file: %v", err)
+	}
+	long := strings.Repeat("x", 10_000) // longer than the reader's buffer
+	for _, c := range []struct{ have, want string }{
+		{"1\n2\n3\n4\n5\n", "1\n2\n3\n4\n5\n"},
+		{"1\n2\n3\n4\n5\n6\n", "4\n5\n6\n"},
+		{"1\n2\n" + long + "\n4\n" + long + "\n6\ncut", long + "\n6\ncut"},
+	} {
+		if err := os.WriteFile(path, []byte(c.have), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := compact(path, 3, 2); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := os.ReadFile(path); string(got) != c.want {
+			t.Fatalf("%d bytes became %d, want %d", len(c.have), len(got), len(c.want))
+		}
+	}
+	if st, _ := os.Stat(path); st.Mode().Perm() != 0o600 {
+		t.Fatalf("mode %v", st.Mode())
+	}
+	if d, _ := os.ReadDir(path[:len(path)-len(rowsFile)]); len(d) != 1 {
+		t.Fatalf("left %d files", len(d))
+	}
+}
+
+// A service that never restarts drops its oldest rows too, and goes on
+// learning from the ones that are left.
+func TestRowsAreBoundedWhileRunning(t *testing.T) {
+	spec := Spec{Floors: []Floor{{Driver: "b", Name: "Bath"}}}
+	s := &Service{Dir: t.TempDir(), spec: spec, model: newModel(spec)}
+	const first, full = 1_000_000, keepRows + slackRows
+	var file strings.Builder
+	for i := 0; i < full; i++ {
+		s.rows = append(s.rows, Row{K: int64(first + i)})
+		fmt.Fprintf(&file, "{\"k\":%d}\n", first+i)
+	}
+	if err := os.WriteFile(s.Dir+"/"+rowsFile, []byte(file.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := s.model
+	s.append(Row{K: first + full})
+	got := load(s.Dir + "/" + rowsFile)
+	for _, rows := range [][]Row{s.rows, got} {
+		if len(rows) != keepRows || rows[len(rows)-1].K != first+full {
+			t.Fatalf("%d rows", len(rows))
+		}
+	}
+	if s.model == old {
+		t.Fatal("the model still counts from a row that is gone")
 	}
 }
