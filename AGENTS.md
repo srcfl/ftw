@@ -219,10 +219,10 @@ priority.
 
 2.x and 3.x get no more releases, not even safety hotfixes or betas. Do not
 recommend 3.x beta as an install or a step on the way. The old Docker
-workflows, tags and receipts stay for recovery and audit only: do not
-dispatch old workflow revisions or the old Home Assistant path, and do not
-move old `latest` aliases to 0.x, since installed old clients cannot migrate
-through them.
+tags and receipts stay for recovery and audit only, and Git history keeps the
+workflows. Do not dispatch old workflow revisions or the old Home Assistant
+path, and do not move old `latest` aliases to 0.x, since installed old clients
+cannot migrate through them.
 
 To switch a site, use a second SD card or host, or a separate Docker project
 with new data; guided migration of settings and history has not shipped.

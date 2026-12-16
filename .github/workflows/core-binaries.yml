@@ -14,7 +14,6 @@ on:
       - 'optimizer/native/**'
       - 'deploy/ftw-native.service'
       - '.github/workflows/core-binaries.yml'
-      - '.github/workflows/release-assets.yml'
   push:
     branches: [master]
     paths:
@@ -28,7 +27,6 @@ on:
       - 'optimizer/native/**'
       - 'deploy/ftw-native.service'
       - '.github/workflows/core-binaries.yml'
-      - '.github/workflows/release-assets.yml'
 
 permissions:
   contents: read

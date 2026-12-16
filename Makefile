@@ -104,20 +104,12 @@ release-workflow-test:
 	bash scripts/test-install-native.sh
 	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_ftwctl.py'
 	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_package_linux.py'
-	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_package_legacy_linux.py'
 	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_check_native_release_order.py'
 	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_check_native_schema.py'
 	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_write_native_release_notes.py'
 	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_ha_addon_dispatch.py'
 	bash scripts/test-upload-release-assets.sh
-	bash -n scripts/check-ghcr-write-access.sh scripts/test-ghcr-write-access.sh
-	bash -n scripts/test-exact-image-promotion.sh scripts/build-core.sh
-	bash -n scripts/github-release-by-id.sh scripts/test-github-release-by-id.sh scripts/promote-paired-latest.sh
-	bash -n scripts/test-promote-paired-latest.sh
-	bash scripts/test-exact-image-promotion.sh
-	bash scripts/test-github-release-by-id.sh
-	bash scripts/test-ghcr-write-access.sh
-	bash scripts/test-promote-paired-latest.sh
+	bash -n scripts/build-core.sh
 
 e2e: drivers-present
 	cd go && FTW_E2E=1 go test ./test/e2e -v -timeout 180s

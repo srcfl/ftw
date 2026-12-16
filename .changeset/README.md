@@ -23,8 +23,8 @@ workflow consumes accumulated changesets to:
    that check and with no open `release-blocker`.
 
 Native releases use exact tags and leave GitHub `releases/latest` and Docker
-`:latest` on the old 2.x line. The old `beta.yml` and `release.yml` workflows
-are only for an explicit, critical 2.x safety repair.
+`:latest` on the old 2.x line. `release.yml` only keeps the Version Packages PR
+current.
 
 No changeset → nothing to release. The "changeset check" workflow on
 PRs enforces this.
