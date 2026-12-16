@@ -1728,22 +1728,24 @@ func (r *Registry) Names() []string {
 	return out
 }
 
-// ShutdownAll stops every driver. Blocks until all poll loops exit.
+// ShutdownAll stops every driver at once, so a slow or unreachable device
+// does not hold back the others' default mode. Blocks until all poll loops
+// exit.
 func (r *Registry) ShutdownAll() {
 	// An attempt in flight holds its gate and tears its driver down itself
 	// once it sees the registry closed. Wait for it.
 	for _, n := range r.closeSpawnRetries() {
 		r.acquireLifecycle(n)()
 	}
-	r.mu.Lock()
-	names := make([]string, 0, len(r.rec))
-	for n := range r.rec {
-		names = append(names, n)
+	var wg sync.WaitGroup
+	for _, n := range r.Names() {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r.Remove(n)
+		}()
 	}
-	r.mu.Unlock()
-	for _, n := range names {
-		r.Remove(n)
-	}
+	wg.Wait()
 }
 
 // Reload diffs a new driver list against running state and applies add/

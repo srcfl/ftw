@@ -3,7 +3,9 @@ package drivers
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/srcfl/ftw/go/internal/config"
 	"github.com/srcfl/ftw/go/internal/telemetry"
@@ -222,5 +224,39 @@ func TestReplacementSurvivesCanceledCaller(t *testing.T) {
 				t.Fatalf("replacement status = %+v, want confirmed startup default", status)
 			}
 		})
+	}
+}
+
+// slowStopDriver answers its startup default at once and takes a second over
+// the default it gets on stop, like a device that answers slowly.
+const slowStopDriver = `
+local calls = 0
+function driver_init(config)
+    host.set_poll_interval(1000)
+end
+function driver_poll() return 1000 end
+function driver_command(action, w, cmd) return true end
+function driver_default_mode()
+    calls = calls + 1
+    if calls > 1 then host.sleep(1000) end
+end
+function driver_cleanup() end
+`
+
+func TestShutdownAllStopsDriversTogether(t *testing.T) {
+	path := writeTestDriver(t, slowStopDriver)
+	r := NewRegistry(telemetry.NewStore())
+	const n = 4
+	for i := 0; i < n; i++ {
+		if err := r.Add(context.Background(), config.Driver{Name: fmt.Sprintf("d%d", i), Lua: path}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := time.Now()
+	r.ShutdownAll()
+	// One after another, the stops would take n seconds. A slow device must
+	// not keep the others from their default before the process is killed.
+	if took := time.Since(start); took > 2500*time.Millisecond {
+		t.Fatalf("ShutdownAll took %v for %d drivers that each take 1 s to stop", took, n)
 	}
 }
