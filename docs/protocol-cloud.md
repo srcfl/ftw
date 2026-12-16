@@ -1945,6 +1945,6 @@ all. The daily fleet report goes straight to `POST /v1/fleet`, which sees the
 box's address.
 
 Core sends no daily energy report since the amendment of 16 December 2026 in
-ADR 0008. Releases from v0.171.2-beta.1 to v0.197.0-beta.1 post one to
+ADR 0008. Releases from v0.171.2-beta.1 to v0.198.0-beta.1 post one to
 `POST /v1/energy`. The service answers 204, the only answer they count as
 delivered, and stores nothing from it.

@@ -448,7 +448,7 @@ daily report. So:
   gained a field, and the terms did not change.
 - Core deletes the one value the energy report stored, the last day it sent
   (`energy_report.last_date`).
-- Releases from v0.171.2-beta.1 to v0.197.0-beta.1 keep sending the report
+- Releases from v0.171.2-beta.1 to v0.198.0-beta.1 keep sending the report
   until the box updates. FTW Cloud answers `POST /v1/energy` with 204, the
   only answer those releases count as delivered, and stores nothing from it.
   They never retry. Earlier releases never sent one.
