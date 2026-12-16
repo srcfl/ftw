@@ -6,12 +6,12 @@
 
   const evPlanUI = import("/ev-plan.js").catch(function () { return null; });
   const POLL_INTERVAL = 2000;        // status poll cadence — snappier cards
-  const historyMigrationUI = import("/history-migration.js").catch(function () { return null; });
+  const historyMaintenanceUI = import("/history-maintenance.js").catch(function () { return null; });
   const energyTodayUI = import("/energy-today.js").catch(function () { return null; });
   const overviewFreshnessUI = import("/overview-freshness.js").catch(function () { return null; });
   const carsUI = import("/cars.js").catch(function () { return null; });
-  function updateHistoryMigration(health) {
-    historyMigrationUI.then(function (ui) { if (ui) ui.updateMigrationBanner(health); }).catch(function () {});
+  function showBoxHealth(health) {
+    historyMaintenanceUI.then(function (ui) { if (ui) ui.updateMaintenanceBanner(health); }).catch(function () {});
     if (updateBadge && typeof updateBadge.setBootHealth === "function") updateBadge.setBootHealth(health);
   }
 
@@ -2359,7 +2359,7 @@
       boundedApiRead("/api/health", function (r) { return r.ok ? r.json() : null; })
         .catch(function () { return null; })
         .then(function (health) {
-          updateHistoryMigration(health);
+          showBoxHealth(health);
           return health;
         }),
     ])
