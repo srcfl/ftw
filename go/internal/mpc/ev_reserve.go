@@ -57,10 +57,10 @@ func coreReservePlan(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 			return Plan{}, err
 		}
 		hours := slot.DurationHours()
-		// The slot's floor (soc_floor.go) bounds discharge as SoCMin does:
-		// a battery under it discharges nothing.
+		// The slot's floor and ceiling (soc_floor.go) bound the battery as
+		// SoCMin and SoCMax do: past one, it moves no further that way.
 		minBatteryW := -min(p.MaxDischargeW, max(0, energy-slotLowerSoC(slot, p)*p.CapacityWh)*dischargeEff/hours)
-		maxBatteryW := min(p.MaxChargeW, max(0, p.SoCMax*p.CapacityWh-energy)/chargeEff/hours)
+		maxBatteryW := min(p.MaxChargeW, max(0, slotUpperSoC(slot, p)*p.CapacityWh-energy)/chargeEff/hours)
 		// Retain energy for later import peaks and empty capacity for later
 		// export peaks. EV charging uses the room left after this reserve.
 		minBatteryW = max(minBatteryW, reservePowerForEnergy(bands[i+1].min-energy, hours, chargeEff, dischargeEff))
