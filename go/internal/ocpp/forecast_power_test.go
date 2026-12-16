@@ -185,7 +185,10 @@ func TestForecastOCPPStatusCannotRefreshOldPower(t *testing.T) {
 	for _, version := range []string{"1.6", "2.0.1"} {
 		t.Run(version, func(t *testing.T) {
 			f := newForecastOCPPFixture(t, version)
-			// The source sample is old; receipt is fresh.
+			// The connection predates the delayed source sample; receipt is fresh.
+			f.h.mu.Lock()
+			f.h.chargers["charger"].powerConnectedAt = time.Now().Add(-time.Hour)
+			f.h.mu.Unlock()
 			f.power(700, time.Now().Add(-2*time.Minute))
 			f.status()
 			f.energy()
@@ -241,6 +244,26 @@ func TestForecastOCPPAcceptsSmallChargerClockSkew(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A charger that was offline sends the samples it kept. After a restart Core
+// has no newer sample to compare with, and the battery plans around the
+// car's power, so an old one must not become the power now.
+func TestForecastOCPPReplayedSampleIsNotThePowerNow(t *testing.T) {
+	for _, version := range []string{"1.6", "2.0.1"} {
+		t.Run(version, func(t *testing.T) {
+			f := newForecastOCPPFixture(t, version)
+			f.status()
+			f.power(7200, time.Now().Add(-time.Hour))
+			if raw := f.tel.Get("charger", telemetry.DerEV); raw != nil && raw.RawW != 0 {
+				t.Fatalf("a sample from an hour ago became the power now: %+v", raw)
+			}
+			f.power(3600, time.Now())
+			if raw := f.tel.Get("charger", telemetry.DerEV); raw == nil || raw.RawW != 3600 {
+				t.Fatalf("a fresh sample was dropped after the replay: %+v", raw)
+			}
+		})
 	}
 }
 
@@ -511,6 +534,9 @@ func TestOCPPAvailableGateFollowsTheChargerClock(t *testing.T) {
 		} {
 			t.Run(version+" "+name, func(t *testing.T) {
 				f := newForecastOCPPFixture(t, version)
+				f.h.mu.Lock()
+				f.h.chargers["charger"].powerConnectedAt = time.Now().Add(-time.Hour)
+				f.h.mu.Unlock()
 				// The charger's clock is 30 s behind Core's. The car plugs in at once.
 				behind := time.Now().Add(-30 * time.Second)
 				f.availableAt(stamp(behind))

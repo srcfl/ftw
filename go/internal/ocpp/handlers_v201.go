@@ -183,7 +183,7 @@ func (h *handlerV201) OnTransactionEvent(id string, req *transactions.Transactio
 		if req.TransactionInfo.ChargingState != transactions.ChargingStateIdle {
 			o.leaveAvailable()
 		}
-		acceptedPower = o.recordPowerV201(req.MeterValue, time.Now())
+		acceptedPower = o.recordPowerV201(req.MeterValue, time.Now(), s.powerConnectedAt)
 	}
 	switch req.EventType {
 	case transactions.TransactionEventStarted:
@@ -274,7 +274,7 @@ func (h *handlerV201) OnMeterValues(id string, req *meter.MeterValuesRequest) (*
 
 	h.mu.Lock()
 	_, o, _ := h.meterTargetLocked(id, s, req.EvseID, nil)
-	o.recordPowerV201(req.MeterValue, time.Now())
+	o.recordPowerV201(req.MeterValue, time.Now(), s.powerConnectedAt)
 	if hasEnergy && o.transactionID >= 0 {
 		o.sessionMeterWh = energyWh - o.sessionStartMeterWh
 	}
@@ -336,7 +336,7 @@ func unitIsKilo(u *types201.UnitOfMeasure) bool {
 	}
 }
 
-func (o *outletState) recordPowerV201(values []types201.MeterValue, received time.Time) bool {
+func (o *outletState) recordPowerV201(values []types201.MeterValue, received, since time.Time) bool {
 	accepted := false
 	for _, mv := range values {
 		var samples []powerSample
@@ -366,7 +366,7 @@ func (o *outletState) recordPowerV201(values []types201.MeterValue, received tim
 		if measured.IsZero() {
 			measured = received
 		}
-		if o.recordPower(w, measured, received) {
+		if o.recordPower(w, measured, received, since) {
 			accepted = true
 		}
 	}

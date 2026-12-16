@@ -91,7 +91,8 @@ type chargerState struct {
 	// Distinct from an outlet's connected, which tracks whether a vehicle is
 	// on it. A charger can be online with nothing plugged in, and still
 	// needs to accept a default charging profile in that state.
-	online bool
+	online           bool
+	powerConnectedAt time.Time
 	// outlets holds each connector's state by connectorId (1.6) or evseId
 	// (2.0.1). Connector 0 is the charge point itself and holds only a meter
 	// a charger with more than one outlet reports there.
@@ -594,6 +595,7 @@ func (h *Handler) OnConnect(id string) {
 	s := h.state(id)
 	h.mu.Lock()
 	s.online = true
+	s.powerConnectedAt = time.Now().Truncate(time.Second)
 	s.connectionGeneration++
 	for _, o := range s.outlets {
 		o.connectedKnown = false
@@ -876,7 +878,7 @@ func (h *Handler) OnMeterValues(id string, req *core.MeterValuesRequest) (*core.
 			}
 		}
 		if w, ok := meterPowerW(samples); ok {
-			o.recordPower(w, measured, received)
+			o.recordPower(w, measured, received, s.powerConnectedAt)
 			s.meterCancelsBootLimitLocked(nil, w)
 		}
 	}
@@ -1122,13 +1124,18 @@ func meterPowerW(samples []powerSample) (float64, bool) {
 // has a wrong clock, and its stamps say nothing.
 const meterClockAhead = 5 * time.Second
 
+// meterClockBehind is how long before its socket opened a sample may be
+// stamped. A charger that was offline sends the samples it kept, hours old,
+// and after a restart Core holds no newer one to compare with.
+const meterClockBehind = 30 * time.Second
+
 // recordPower is the shared accept rule for forecast and dispatch lastPowerW.
 // Present, unphased-or-summed, finite, >= 0, newer than the last accepted
-// sample on the charger's clock, and not far ahead of Core's. A sample
-// stamped ahead counts as taken on arrival, so it never looks newer than it
-// is. The caller holds h.mu.
-func (o *outletState) recordPower(w float64, measured, received time.Time) bool {
-	if math.IsNaN(w) || math.IsInf(w, 0) || w < 0 || measured.IsZero() || measured.After(received.Add(meterClockAhead)) || measured.UnixMilli() <= o.meterAtMS {
+// sample on the charger's clock, not far ahead of Core's and not from well
+// before this socket (since). A sample stamped ahead counts as taken on
+// arrival, so it never looks newer than it is. The caller holds h.mu.
+func (o *outletState) recordPower(w float64, measured, received, since time.Time) bool {
+	if math.IsNaN(w) || math.IsInf(w, 0) || w < 0 || measured.IsZero() || measured.After(received.Add(meterClockAhead)) || measured.Before(since.Add(-meterClockBehind)) || measured.UnixMilli() <= o.meterAtMS {
 		return false
 	}
 	o.lastPowerW = w
