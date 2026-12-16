@@ -189,6 +189,14 @@ func (h *handlerV201) OnTransactionEvent(id string, req *transactions.Transactio
 		h.telSuccess(id)
 		return transactions.NewTransactionEventResponse(), nil
 	}
+	if req.EventType == transactions.TransactionEventUpdated && !known && ref != "" && ref == o.endedRef {
+		// A late update must not open a transaction that has ended.
+		h.mu.Unlock()
+		slog.Warn("OCPP update of an ended transaction ignored",
+			"charger", id, "version", Version201, "evse", n, "transaction", ref)
+		h.telSuccess(id)
+		return transactions.NewTransactionEventResponse(), nil
+	}
 	acceptedPower := false
 	if !ended {
 		// A live transaction may mean a car, unless it says none is there.
@@ -225,6 +233,7 @@ func (h *handlerV201) OnTransactionEvent(id string, req *transactions.Transactio
 	if ended {
 		o.transactionID = -1
 		o.transactionRef = ""
+		o.endedRef = ref
 		o.charging = false
 		// Available may come first; the car has gone then.
 		if !o.available {

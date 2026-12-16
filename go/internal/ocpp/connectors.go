@@ -95,7 +95,9 @@ type outletState struct {
 	transactionRef string
 	// stoppedTxID is the last transaction this outlet stopped. A late meter
 	// value for it must not take it up again.
-	stoppedTxID         int
+	stoppedTxID int
+	// endedRef is the same for 2.0.1: the last transaction that ended here.
+	endedRef            string
 	sessionStartMeterWh float64
 	sessionMeterWh      float64
 	lastPowerW          float64

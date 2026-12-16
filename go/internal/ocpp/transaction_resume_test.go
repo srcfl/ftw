@@ -279,6 +279,26 @@ func TestOCPP201PicksUpRunningTransactionAfterRestart(t *testing.T) {
 	}
 }
 
+// A charger that was offline can send an update after the end. It must not
+// open the ended transaction again. The next transaction counts as usual.
+func TestOCPP201EndedTransactionIsNotTakenUpAgain(t *testing.T) {
+	tel := telemetry.NewStore()
+	v := restartedHandlerV201(t, tel, "charger")
+	transactionEvent(v, "charger", transactions.TransactionEventStarted, "A", 1000)
+	transactionEvent(v, "charger", transactions.TransactionEventEnded, "A", 3000)
+
+	transactionEvent(v, "charger", transactions.TransactionEventUpdated, "A", 2500)
+	if s := v.Snapshot()["charger"]; s.TxID != -1 || s.SessionWh != 2000 || s.Charging {
+		t.Fatalf("after a late update: tx %d, session %.0f Wh, charging %v; want tx -1, 2000 Wh, not charging", s.TxID, s.SessionWh, s.Charging)
+	}
+
+	transactionEvent(v, "charger", transactions.TransactionEventUpdated, "B", 3000)
+	transactionEvent(v, "charger", transactions.TransactionEventUpdated, "B", 3400)
+	if s := v.Snapshot()["charger"]; s.TxID < 0 || s.SessionWh != 400 {
+		t.Fatalf("next transaction: tx %d, session %.0f Wh; want a transaction, 400 Wh", s.TxID, s.SessionWh)
+	}
+}
+
 // An end for a transaction Core never saw carries only the meter's lifetime
 // total. That is not the session's energy.
 func TestOCPP201EndOfUnseenTransactionKeepsLifetimeMeterOut(t *testing.T) {
