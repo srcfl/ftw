@@ -676,7 +676,9 @@ func (m *Manager) setCommandedPhases(id string, phases int) {
 }
 
 // Load replaces the configured set. Idempotent: existing state is
-// carried across when the ID is kept; removed IDs are dropped.
+// carried across when the ID is kept; removed IDs are dropped. A new
+// loadpointRuntime field is carried here or listed in resetByLoad
+// (reload_order_test.go).
 func (m *Manager) Load(cfgs []Config) {
 	m.intentMu.Lock()
 	defer m.intentMu.Unlock()
@@ -754,6 +756,11 @@ func (m *Manager) Load(cfgs []Config) {
 				lp.sessionID = existing.sessionID
 				lp.socRetention = existing.socRetention
 				lp.completionNotified = existing.completionNotified
+				lp.goalRiskNotified = existing.goalRiskNotified
+				lp.vehicleAnchored = existing.vehicleAnchored
+				lp.chargedSinceStart = existing.chargedSinceStart
+				lp.carPhases = existing.carPhases
+				lp.reconnectSoC = existing.reconnectSoC
 				lp.manualRestoreUnconfirmed = existing.manualRestoreUnconfirmed
 				lp.manualSaveError = existing.manualSaveError
 				lp.manualSavePending = existing.manualSavePending
