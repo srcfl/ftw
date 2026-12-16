@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"math"
 	"path/filepath"
-	"slices"
 	"sort"
 )
 
@@ -369,11 +368,15 @@ func judgeS7(d *runData) (metrics, []criterion) {
 	}
 	// FTW orders no charge before it has read the meter once, so a charger
 	// that reconnects first stands still for those seconds. That is the
-	// safety rule, not a lost Charge now. Any other stop fails the run.
+	// safety rule, not a lost Charge now. The first order for another reason
+	// ends the wait. A meter lost after that, or any other stop, fails.
 	meterRead := tUp
 	for _, r := range d.window(tUp, tUp+15) {
-		if slices.Contains(reasons(r), "site_meter_stale") {
+		reason := firstLP(r).CommandedReason
+		if reason == "site_meter_stale" {
 			meterRead = r.T + 3 // the charger takes the next order in that time
+		} else if reason != "" {
+			break
 		}
 	}
 	minAfterStop := math.Min(minOf(d.window(tStop, tUp), car), minOf(d.window(meterRead, t1), car))
