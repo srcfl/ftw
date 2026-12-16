@@ -2,9 +2,11 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/srcfl/ftw/go/internal/standby"
 	"github.com/srcfl/ftw/go/internal/telemetry"
@@ -81,8 +83,16 @@ func TestStandbyTakeoverAndReleaseEndpoints(t *testing.T) {
 		StandbyRelease:  g.Release,
 	})
 
-	// Takeover succeeds when primary has never been seen healthy.
+	// Takeover is refused until the primary has been checked once.
 	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/standby/takeover", nil))
+	if w.Code != http.StatusConflict || g.State() != standby.StateStandby {
+		t.Fatalf("takeover before the first probe = %d in %q, want 409 in standby", w.Code, g.State())
+	}
+
+	// Takeover succeeds when primary has never been seen healthy.
+	g.Observe(errors.New("connection refused"), time.Now())
+	w = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/standby/takeover", nil))
 	if w.Code != http.StatusOK {
 		t.Fatalf("takeover status = %d, want 200 (body=%s)", w.Code, w.Body.String())

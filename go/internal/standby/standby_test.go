@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/srcfl/ftw/go/internal/telemetry"
 )
 
 func TestGuardDisabled(t *testing.T) {
@@ -52,6 +54,11 @@ func TestGuardManualTakeoverDefaultAndRecovery(t *testing.T) {
 	}
 	if snap := g.Snapshot(); snap.TakeoverMode != TakeoverManual {
 		t.Fatalf("default TakeoverMode = %q, want %q", snap.TakeoverMode, TakeoverManual)
+	}
+
+	// Refuses takeover before the first probe has landed.
+	if _, err := g.Takeover(); !errors.Is(err, ErrPrimaryUnknown) || !g.Held() {
+		t.Fatalf("Takeover before the first probe = %v held=%v, want ErrPrimaryUnknown/true", err, g.Held())
 	}
 
 	// Refuses takeover while primary is healthy.
@@ -199,6 +206,25 @@ func TestGuardSelfFencingBlocksTakeoverWhenOwnDevicesOffline(t *testing.T) {
 	now = base.Add(80 * time.Second)
 	if got := g.Observe(probeErr, now); got != StateActive || g.Held() {
 		t.Fatalf("failover did not proceed after OwnHealthy=true: state=%q held=%v", got, g.Held())
+	}
+}
+
+func TestAnyDriverLive(t *testing.T) {
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		name   string
+		health map[string]telemetry.DriverHealth
+		want   bool
+	}{
+		{"no drivers", nil, false},
+		{"just booted", map[string]telemetry.DriverHealth{"a": {}}, false},
+		{"offline", map[string]telemetry.DriverHealth{"a": {LastSuccess: &now, Status: telemetry.StatusOffline}}, false},
+		{"faulted", map[string]telemetry.DriverHealth{"a": {LastSuccess: &now, DeviceFault: true}}, false},
+		{"one of two", map[string]telemetry.DriverHealth{"a": {}, "b": {LastSuccess: &now}}, true},
+	} {
+		if got := AnyDriverLive(c.health, now); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
 	}
 }
 

@@ -26,6 +26,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/srcfl/ftw/go/internal/telemetry"
 )
 
 // State describes the current role of a standby guard.
@@ -46,6 +48,7 @@ const (
 var (
 	ErrStandbyDisabled  = errors.New("standby mode is not enabled")
 	ErrPrimaryHealthy   = errors.New("primary box is healthy; refusing takeover")
+	ErrPrimaryUnknown   = errors.New("primary box has not been checked yet; try again in a few seconds")
 	ErrStandbyUnhealthy = errors.New("standby box has no healthy local drivers; refusing takeover")
 )
 
@@ -241,6 +244,11 @@ func (g *Guard) Takeover() (Status, error) {
 		g.mu.Unlock()
 		return g.Snapshot(), ErrPrimaryHealthy
 	}
+	// Before the first probe has landed, nothing says the primary is down.
+	if g.lastProbeAt.IsZero() {
+		g.mu.Unlock()
+		return g.Snapshot(), ErrPrimaryUnknown
+	}
 	if !ownOK {
 		g.takeoverBlockedReason = "standby_devices_offline"
 		g.mu.Unlock()
@@ -398,6 +406,19 @@ func (g *Guard) Observe(probeErr error, now time.Time) State {
 		}
 	}
 	return cur
+}
+
+// AnyDriverLive reports whether at least one driver has delivered a reading
+// and still answers. A record starts out as StatusOk before the driver has
+// said anything, so a box without drivers, or one that has just booted, is
+// not yet able to control the site.
+func AnyDriverLive(health map[string]telemetry.DriverHealth, now time.Time) bool {
+	for _, h := range health {
+		if h.LastSuccess != nil && !h.DeviceFault && h.ShownStatus(now) == telemetry.StatusOk {
+			return true
+		}
+	}
+	return false
 }
 
 // Run polls the primary on PollInterval until ctx is canceled.

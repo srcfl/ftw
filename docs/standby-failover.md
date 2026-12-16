@@ -23,6 +23,8 @@ offline due to hardware failure, SD-card corruption, or network loss.
   box verifies that it can reach at least one of its own configured drivers
   (`own_healthy: true`). If the standby box itself lost LAN/Wi-Fi connectivity,
   takeover is blocked (`takeover_blocked_reason: "standby_devices_offline"`).
+  A box with no drivers, or whose drivers have not delivered a first reading
+  since boot, is blocked the same way.
 - **Safe default (`manual`) vs unattended (`auto`) takeover:**
   - `takeover_mode: "manual"` (default): After `failover_after_s` of primary
     outage, the standby enters `state: "ready"` while keeping `ActuationHeld`
@@ -41,6 +43,12 @@ Because the probe runs over the local network without an external third-party
 witness, **`takeover_mode: "auto"` cannot distinguish a dead primary from a
 LAN partition** where the primary is still connected to the inverter/charger
 while the standby cannot reach the primary.
+
+When the primary comes back after a takeover, **both boxes can actuate for a
+short while**, in both modes: the standby steps down only once the primary has
+answered healthy for `recover_after_s`, and it looks every `poll_interval_s`.
+With the defaults that is up to about 45 s. `POST /api/standby/release` ends it
+at once.
 
 - Keep the default `takeover_mode: "manual"` if you want zero risk of
   split-brain actuation during LAN glitches.
@@ -101,7 +109,10 @@ When standby mode is enabled, `GET /api/health` includes a `standby` object:
 Manual confirmation endpoints (require `Configure` auth):
 
 - `POST /api/standby/takeover` — confirm takeover when the primary is unhealthy
-  and `own_healthy` is true.
-- `POST /api/standby/release` — immediately return to passive `standby`.
+  and `own_healthy` is true. Refused with 409 until the primary has been probed
+  once after boot.
+- `POST /api/standby/release` — immediately return to passive `standby`. In
+  `auto` mode the box takes over again after `failover_after_s` if the primary
+  is still down.
 
 When `standby.enabled` is false or omitted, `/api/health` is unchanged.

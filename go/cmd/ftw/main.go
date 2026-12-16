@@ -800,17 +800,7 @@ func main() {
 			RecoverAfter:  time.Duration(cfg.Standby.EffectiveRecoverAfterS()) * time.Second,
 			ProbeTimeout:  time.Duration(cfg.Standby.EffectiveProbeTimeoutS()) * time.Second,
 			OwnHealthy: func() bool {
-				health := tel.AllHealth()
-				if len(health) == 0 {
-					return true
-				}
-				now := time.Now()
-				for _, h := range health {
-					if !h.DeviceFault && h.ShownStatus(now) == telemetry.StatusOk {
-						return true
-					}
-				}
-				return false
+				return standby.AnyDriverLive(tel.AllHealth(), time.Now())
 			},
 			Logger: slog.Default(),
 		})
