@@ -442,13 +442,16 @@ class FtwBatteryControl extends FtwElement {
 
   _refresh() {
     apiFetch("/api/battery/manual_hold")
-      .then((r) => r.json())
+      .then((r) => {
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        return r.json();
+      })
       .then((d) => {
         this._calibratingDrivers = d.calibrating_drivers || [];
         this._renderInstallAvailability();
         this._renderActive(d);
       })
-      .catch(() => { /* network blip — leave previous state */ });
+      .catch(() => { /* keep the last state the box confirmed */ });
   }
 
   _install() {
