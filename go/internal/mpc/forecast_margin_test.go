@@ -43,7 +43,7 @@ func (o *optionalMarginOptimizer) Optimize(ctx context.Context, slots []Slot, p 
 func TestNativeForecastMarginKeepsPointAfterOptionalFailure(t *testing.T) {
 	for _, fault := range []string{"infeasible", "broken reply", "timeout", "invalid plan"} {
 		t.Run(fault, func(t *testing.T) {
-			svc := shadowTestService(t)
+			svc := plannerTestService(t)
 			start := time.Now().UTC().Truncate(time.Hour)
 			svc.now = func() time.Time { return start.Add(5 * time.Minute) }
 			worker := nativeWorker(t, time.Second)
@@ -97,7 +97,7 @@ func TestNativeForecastMarginInvalidPVKeepsFullPointHorizon(t *testing.T) {
 	for _, backend := range []string{"core", "native"} {
 		for _, badSlot := range []int{0, 2} {
 			t.Run(fmt.Sprintf("%s/slot%d", backend, badSlot), func(t *testing.T) {
-				svc := shadowTestService(t)
+				svc := plannerTestService(t)
 				start := time.Now().UTC().Truncate(time.Hour)
 				svc.now = func() time.Time { return start.Add(5 * time.Minute) }
 				if backend == "native" {
@@ -125,7 +125,7 @@ func TestNativeForecastMarginInvalidPVKeepsFullPointHorizon(t *testing.T) {
 func TestNativeForecastMarginRetainsRealDepartureShortfall(t *testing.T) {
 	for _, backend := range []string{"core", "native", "worker unavailable"} {
 		t.Run(backend, func(t *testing.T) {
-			svc := shadowTestService(t)
+			svc := plannerTestService(t)
 			if backend == "native" {
 				worker := nativeWorker(t, time.Second)
 				t.Cleanup(func() { svc.replanWG.Wait(); _ = worker.Close() })
@@ -376,7 +376,7 @@ func TestNativeForecastMarginBadOptionalParametersKeepPoint(t *testing.T) {
 				raw  any
 			}{{"NaN", math.NaN(), "NaN"}, {"positive infinity", math.Inf(1), "+Inf"}, {"negative infinity", math.Inf(-1), "-Inf"}, {"negative", -1, float64(-1)}} {
 				t.Run(backend+"/"+field+"/"+bad.name, func(t *testing.T) {
-					svc := shadowTestService(t)
+					svc := plannerTestService(t)
 					start := time.Now().UTC().Truncate(time.Hour)
 					svc.now = func() time.Time { return start.Add(5 * time.Minute) }
 					svc.Defaults.MaxChargeW, svc.Defaults.MaxDischargeW = 0, 0

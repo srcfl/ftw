@@ -12,7 +12,7 @@ import (
 	"github.com/srcfl/ftw/go/internal/state"
 )
 
-func shadowTestService(t *testing.T) *Service {
+func plannerTestService(t *testing.T) *Service {
 	t.Helper()
 	st, err := state.Open(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
@@ -85,7 +85,7 @@ func (*fixedPlanner) Close() error { return nil }
 // solves nothing after it: a Raspberry Pi 4 spent up to 10 s of CPU on a
 // comparison nobody read (#1957).
 func TestAcceptedWorkerPlanStartsNoSecondSolve(t *testing.T) {
-	svc := shadowTestService(t)
+	svc := plannerTestService(t)
 	// The grid a box uses, so a solve in the background still runs below.
 	svc.Defaults.SoCLevels, svc.Defaults.ActionLevels = 201, 401
 	worker := &fixedPlanner{plan: func(slots []Slot, p Params) (Plan, error) {
@@ -130,7 +130,7 @@ func TestCorePlansWhenTheWorkerCannot(t *testing.T) {
 		}, "grid"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			svc := shadowTestService(t)
+			svc := plannerTestService(t)
 			worker := &fixedPlanner{plan: tc.plan}
 			svc.Optimizer = worker
 			saved := 0
@@ -157,7 +157,7 @@ func TestCorePlansWhenTheWorkerCannot(t *testing.T) {
 // block. They still decode and restore, and Core does not write the block
 // again.
 func TestStoredDiagnosticWithDPShadowStillRestores(t *testing.T) {
-	svc := shadowTestService(t)
+	svc := plannerTestService(t)
 	if svc.Replan(context.Background()) == nil {
 		t.Fatal("no plan")
 	}
@@ -190,7 +190,7 @@ func TestStoredDiagnosticWithDPShadowStillRestores(t *testing.T) {
 // Stop waits for the reserve cost it started, so nothing touches the service
 // after it returns.
 func TestStopWaitsForTheReserveCost(t *testing.T) {
-	svc := shadowTestService(t)
+	svc := plannerTestService(t)
 	svc.Start(context.Background())
 	svc.reserveCostWG.Add(1)
 	stopped := make(chan struct{})

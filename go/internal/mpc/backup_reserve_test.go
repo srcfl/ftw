@@ -212,7 +212,7 @@ func TestBackupReserveFloorForDispatch(t *testing.T) {
 // the base load if higher, with no PV instead (review on #2129).
 func TestAnInvalidCautionValueKeepsTheReservesFullPlan(t *testing.T) {
 	for _, badSlot := range []int{0, 2} {
-		svc := shadowTestService(t)
+		svc := plannerTestService(t)
 		start := time.Now().UTC().Truncate(time.Hour)
 		svc.now = func() time.Time { return start.Add(5 * time.Minute) }
 		svc.SetBackupReserve(BackupReserve{Kind: BackupReserveHours, Value: 2})

@@ -18,7 +18,7 @@ import (
 func TestNativePlannerRetainsPricesAndHorizonAfterBadForecast(t *testing.T) {
 	for _, fault := range []string{"primary", "legacy", "both", "legacy only", "nan load", "infinite load", "negative load", "both nan", "huge load", "risk nan load", "risk load", "risk energy"} {
 		t.Run(fault, func(t *testing.T) {
-			svc := shadowTestService(t)
+			svc := plannerTestService(t)
 			worker := nativeWorker(t, 500*time.Millisecond)
 			t.Cleanup(func() { svc.replanWG.Wait(); _ = worker.Close() })
 			svc.Optimizer = &EnergyplanOptimizer{ExternalOptimizer: worker}
@@ -207,7 +207,7 @@ func TestForecastRecoveryOnlyHandlesStructuredInfeasibility(t *testing.T) {
 func TestRecordMarksOnlyRecoveredLoads(t *testing.T) {
 	for _, invalid := range []bool{false, true} {
 		t.Run(map[bool]string{false: "live meter", true: "invalid model load"}[invalid], func(t *testing.T) {
-			svc := shadowTestService(t)
+			svc := plannerTestService(t)
 			start := time.Now().UTC().Truncate(time.Hour)
 			svc.now = func() time.Time { return start.Add(5 * time.Minute) }
 			svc.HouseholdMeasurement = func() telemetry.ForecastReading {

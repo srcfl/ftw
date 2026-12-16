@@ -25,7 +25,7 @@ func TestNativePlannerRecoversValidPointFromImpossibleLoadMargin(t *testing.T) {
 				{"feasible margin misses reachable departure", 12000, 0, true},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
-					svc := shadowTestService(t)
+					svc := plannerTestService(t)
 					var worker *ExternalOptimizer
 					if backend == "native" {
 						worker = nativeWorker(t, time.Second)

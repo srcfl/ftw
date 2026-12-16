@@ -116,7 +116,7 @@ func TestNativeRestoreFuturePVDependencyRequiresNewPlan(t *testing.T) {
 func TestNativeReserveCostKeepsExecutionButCannotActivateArchive(t *testing.T) {
 	o := nativeWorker(t, 500*time.Millisecond)
 	t.Cleanup(func() { o.Close() })
-	svc := shadowTestService(t)
+	svc := plannerTestService(t)
 	// Hourly fixtures can fall outside Service's 15-minute lookback. Keep a
 	// current slot so this test checks execution permission at any wall time.
 	if _, err := svc.Store.ClearPrices(); err != nil {

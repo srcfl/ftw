@@ -82,7 +82,7 @@ func TestABatteryGoalEndsWhenItIsDue(t *testing.T) {
 // A replan charges for the goal and publishes what it does for it,
 // including a shortfall the batteries cannot close in time.
 func TestReplanPlansForTheBatteryGoal(t *testing.T) {
-	svc := shadowTestService(t)
+	svc := plannerTestService(t)
 	start := time.Now().UTC().Truncate(time.Hour)
 	svc.now = func() time.Time { return start.Add(5 * time.Minute) }
 	by := start.Add(3 * time.Hour)
@@ -137,7 +137,7 @@ func TestBatteryGoalShortfallDoesNotLeakIntoReserveRefill(t *testing.T) {
 }
 
 func TestReplanDoesNotCountChargeAfterGoal(t *testing.T) {
-	svc := shadowTestService(t)
+	svc := plannerTestService(t)
 	start := time.Now().UTC().Truncate(time.Hour)
 	svc.now = func() time.Time { return start.Add(time.Minute) }
 	by := start.Add(5*time.Minute + 30*time.Second)

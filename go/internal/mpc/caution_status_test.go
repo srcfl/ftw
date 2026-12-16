@@ -29,7 +29,7 @@ func TestCautionOffIsPublishedAndClears(t *testing.T) {
 		{"no caution asked with invalid inputs", 0, "nan uncertainty", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			svc := shadowTestService(t)
+			svc := plannerTestService(t)
 			start := time.Now().UTC().Truncate(time.Hour)
 			svc.now = func() time.Time { return start.Add(5 * time.Minute) }
 			svc.FuseMaxW, svc.PVForecastSafetyK = 3000, tc.k
@@ -83,7 +83,7 @@ func TestCautionOffIsPublishedAndClears(t *testing.T) {
 // A changed message is new evidence. A hard failure that returns after a
 // recovered plan is current again rather than marked recovered.
 func TestRepeatedPlanningFailureIsWrittenOnce(t *testing.T) {
-	svc := shadowTestService(t)
+	svc := plannerTestService(t)
 	start := time.Now().UTC().Truncate(time.Hour)
 	svc.now = func() time.Time { return start.Add(5 * time.Minute) }
 	svc.PVForecastSafetyK = .3
@@ -289,7 +289,7 @@ func (o priorOnlyOptimizer) Optimize(ctx context.Context, slots []Slot, p Params
 
 // A plan recovered with a prior has lost the caution forecast.
 func TestPriorRecoveryMarksCautionOff(t *testing.T) {
-	svc := shadowTestService(t)
+	svc := plannerTestService(t)
 	start := time.Now().UTC().Truncate(time.Hour)
 	svc.now = func() time.Time { return start.Add(5 * time.Minute) }
 	svc.PVForecastSafetyK = .3
@@ -314,7 +314,7 @@ func TestPriorRecoveryMarksCautionOff(t *testing.T) {
 // A slot number or a watt figure that moves between replans does not make a
 // lasting failure new evidence.
 func TestRepeatedFailureIgnoresChangingNumbers(t *testing.T) {
-	svc := shadowTestService(t)
+	svc := plannerTestService(t)
 	svc.lastPlanningFailure = &PlanningFailure{Stage: "forecast_caution", Error: "slot 6 grid_w -120.5 violates grid limits"}
 	if !svc.repeatsPlanningFailure("forecast_caution", "slot 17 grid_w -98.25 violates grid limits") {
 		t.Fatal("changed numbers made the same failure new")

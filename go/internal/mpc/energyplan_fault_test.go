@@ -60,7 +60,7 @@ func TestNativeEnergyplanEVRecoveryFallbackFaults(t *testing.T) {
 				if err != nil || health.Version != "0.9.0" {
 					t.Fatalf("bundle health=%+v err=%v", health, err)
 				}
-				svc := shadowTestService(t)
+				svc := plannerTestService(t)
 				svc.Optimizer = wrapper
 				svc.Defaults.Mode = ModeArbitrage
 				svc.Defaults.SoCLevels, svc.Defaults.ActionLevels = 21, 21

@@ -89,7 +89,7 @@ func TestAnchorPVToMeasured(t *testing.T) {
 // Energyplan's worker sees no measured PV, so the nowcast has to run on the
 // forecast it selected. The stub halves whatever PV it is given.
 func TestReplanAnchorsThePlanAfterTheForecastIsSelected(t *testing.T) {
-	svc := shadowTestService(t)
+	svc := plannerTestService(t)
 	start := time.Now().UTC().Truncate(time.Hour)
 	for i := 0; i < 4; i++ {
 		if err := svc.Store.SavePrices([]state.PricePoint{{

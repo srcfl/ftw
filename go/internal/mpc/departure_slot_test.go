@@ -49,7 +49,7 @@ func TestBatteryGoalDoesNotMoveTheCarsDeparture(t *testing.T) {
 		name string
 		goal time.Duration // after the slot starts; 0 is no goal
 	}{{"no goal", 0}, {"goal due in the current slot", 5 * time.Minute}, {"goal due in a later slot", 70 * time.Minute}} {
-		svc := shadowTestService(t)
+		svc := plannerTestService(t)
 		start := time.Now().UTC().Truncate(time.Hour)
 		for i, total := range []float64{300, 260, 220, 40} {
 			if err := svc.Store.SavePrices([]state.PricePoint{{Zone: "SE3", SlotTsMs: start.Add(time.Duration(i) * time.Hour).UnixMilli(),

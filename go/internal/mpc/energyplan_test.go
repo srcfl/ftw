@@ -91,7 +91,7 @@ func TestNativeEnergyplanPlansOnTheDownsidePV(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { o.Close() })
-	svc := shadowTestService(t)
+	svc := plannerTestService(t)
 	svc.Optimizer = o
 	info, err := svc.Optimizer.(*EnergyplanOptimizer).Health(context.Background())
 	if err != nil || info.Name != "ftw-solver" || info.Version != "0.9.0" {
@@ -138,7 +138,7 @@ func TestNativeEnergyplanPlansFromTheBandEdge(t *testing.T) {
 		t.Run(fmt.Sprint(initial), func(t *testing.T) {
 			o := nativeWorker(t, 500*time.Millisecond)
 			t.Cleanup(func() { o.Close() })
-			svc := shadowTestService(t)
+			svc := plannerTestService(t)
 			svc.Defaults.InitialSoC = initial
 			svc.Optimizer = &EnergyplanOptimizer{ExternalOptimizer: o}
 			plan := svc.Replan(context.Background())
@@ -165,7 +165,7 @@ func TestNativeEnergyplanPlansFromTheBandEdge(t *testing.T) {
 func TestNativeEnergyplanRejectsUnsafeFallback(t *testing.T) {
 	o := nativeWorker(t, 500*time.Millisecond)
 	t.Cleanup(func() { o.Close() })
-	svc := shadowTestService(t)
+	svc := plannerTestService(t)
 	svc.Optimizer = &EnergyplanOptimizer{ExternalOptimizer: o}
 	svc.BaseLoad, svc.FuseMaxW = 20000, 1000
 	if plan := svc.Replan(context.Background()); plan != nil {
