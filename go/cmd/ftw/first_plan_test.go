@@ -129,3 +129,26 @@ func TestPlanInputsReady(t *testing.T) {
 		t.Fatal("ready on a charge level older than the planner accepts")
 	}
 }
+
+func TestPlanInputsReadyNeedsAPriceRowThatHasNotEnded(t *testing.T) {
+	st, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	svc := mpc.New(st, nil, "CH", mpc.Params{})
+	ready := planInputsReady(svc, nil, false)
+	hour := time.Date(2026, 9, 8, 7, 0, 0, 0, time.UTC)
+	if err := st.SavePrices([]state.PricePoint{
+		{Zone: "CH", SlotTsMs: hour.UnixMilli(), SlotLenMin: 60, SpotOreKwh: 50, TotalOreKwh: 100, Source: "test", FetchedAtMs: hour.UnixMilli()},
+		{Zone: "CH", SlotTsMs: hour.Add(2 * time.Hour).UnixMilli(), SlotLenMin: 15, SpotOreKwh: 50, TotalOreKwh: 100, Source: "test", FetchedAtMs: hour.UnixMilli()},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !ready(hour.Add(47 * time.Minute)) {
+		t.Fatal("not ready inside an hourly price slot")
+	}
+	if ready(hour.Add(2*time.Hour + 40*time.Minute)) {
+		t.Fatal("ready on a price slot that has ended")
+	}
+}

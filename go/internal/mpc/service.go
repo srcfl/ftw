@@ -49,6 +49,10 @@ type LoadPredictor func(t time.Time) float64
 // writers store 60-minute rows.
 const plannerWeatherLookback = time.Hour
 
+// LongestPriceSlot is the longest price row a provider publishes. A plan
+// loads rows that began this long ago, so the row in progress stays in it.
+const LongestPriceSlot = time.Hour
+
 // LoadpointProbe returns the EV loadpoint state the DP should extend
 // itself with. Called once per replan. It gives the departure as a time
 // (LoadpointSpec.TargetAt); the service finds the slot, because only it
@@ -1817,7 +1821,7 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 		horizon = 48 * time.Hour
 	}
 	untilMs := now.Add(horizon).UnixMilli()
-	sinceMs := now.UnixMilli() - 15*60*1000 // small margin — slot starting ≤15min ago still in-flight
+	sinceMs := now.Add(-LongestPriceSlot).UnixMilli()
 
 	prices, err := s.Store.LoadPrices(s.Zone, sinceMs, untilMs)
 	if err != nil {
@@ -1833,10 +1837,7 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 		return fail("inputs", "Waiting for electricity prices")
 	}
 
-	// Price rows may start up to 15 minutes before now, while weather rows
-	// are normally hourly. Include the preceding weather hour so the row that
-	// covers an in-flight price slot is not dropped just because its own start
-	// is older than the price margin.
+	// Include the weather row that covers the start of the oldest price row.
 	forecastSinceMs := sinceMs - plannerWeatherLookback.Milliseconds()
 	forecasts, err := s.Store.LoadForecasts(forecastSinceMs, untilMs)
 	if err != nil {
