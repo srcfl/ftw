@@ -39,14 +39,6 @@ func historyMeasurementOptions(cfg *config.Config, catalog []drivers.CatalogEntr
 	return opts
 }
 
-// forecastMeasurementTopologyUnknown names sources whose presence config cannot
-// establish. Callers must require fresh observations of these optional flows
-// before qualifying a complete household balance; this is not only a log hint.
-func forecastMeasurementTopologyUnknown(cfg *config.Config, catalog []drivers.CatalogEntry) []string {
-	_, unknown, _ := forecastMeasurementTopology(cfg, catalog)
-	return unknown
-}
-
 // optional holds PV flows that config does not declare; see historyMeasurementOptions.
 func forecastMeasurementTopology(cfg *config.Config, catalog []drivers.CatalogEntry) (opts telemetry.ForecastOptions, unknown []string, optional map[telemetry.ForecastFlow]bool) {
 	optional = make(map[telemetry.ForecastFlow]bool)

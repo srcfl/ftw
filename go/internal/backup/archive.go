@@ -1338,10 +1338,6 @@ func extractArchive(archivePath, staging string) error {
 	return nil
 }
 
-func verifyCompressedDatabase(src, workDir string) error {
-	return verifyCompressedDatabaseContext(context.Background(), src, workDir)
-}
-
 func verifyCompressedDatabaseContext(ctx context.Context, src, workDir string) error {
 	tmp, err := os.CreateTemp(workDir, ".ftw-backup-db-*.sqlite")
 	if err != nil {
@@ -1379,15 +1375,6 @@ func verifyDatabaseContext(ctx context.Context, dbPath string) error {
 		return fmt.Errorf("backup: SQLite quick_check: %s", result)
 	}
 	return nil
-}
-
-func gunzipFile(src, dst string) error {
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	return gunzipTo(in, dst, 0o600)
 }
 
 func gunzipTo(in io.Reader, dst string, mode fs.FileMode) error {

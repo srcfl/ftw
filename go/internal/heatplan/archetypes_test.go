@@ -141,8 +141,3 @@ func pool(n int, price, outdoor []float64) Request {
 func summerDay(n int) []float64 {
 	return hours(n, func(h float64) float64 { return 18 - 6*math.Cos((h-3)*math.Pi/12) })
 }
-
-// A winter day: −6 °C at dawn, 2 °C mid-afternoon.
-func winterDay(n int) []float64 {
-	return hours(n, func(h float64) float64 { return -2 - 4*math.Cos((h-3)*math.Pi/12) })
-}

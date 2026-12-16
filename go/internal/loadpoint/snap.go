@@ -91,29 +91,6 @@ func PhaseFor(mode string, wantW, splitW float64) int {
 	}
 }
 
-// FilterStepsByPhase keeps steps for phases. 0 stays. step <= splitW is 1Φ.
-func FilterStepsByPhase(steps []float64, phases int, splitW float64) []float64 {
-	if len(steps) == 0 {
-		return nil
-	}
-	if splitW <= 0 {
-		splitW = 3680 // 16 A × 230 V when the caller has no site split
-	}
-	out := make([]float64, 0, len(steps))
-	out = append(out, 0)
-	for _, s := range steps {
-		if s <= 0 {
-			continue
-		}
-		if phases == 1 && s <= splitW {
-			out = append(out, s)
-		} else if phases == 3 && s > splitW {
-			out = append(out, s)
-		}
-	}
-	return out
-}
-
 // EnergyBudgetToPowerW is remainingWh × 3600 / remainingS.
 // A spent budget or a closed window is 0.
 func EnergyBudgetToPowerW(remainingWh, remainingS float64) float64 {

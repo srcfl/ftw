@@ -57,7 +57,8 @@ func TestForecastMeasurementNoPVSiteAndUnknownHybrid(t *testing.T) {
 	cfg.Drivers = append(cfg.Drivers, config.Driver{Name: "hybrid", Lua: "drivers/hybrid.lua"})
 	opts := forecastMeasurementOptions(cfg, measurementCatalog())
 	r = tel.ForecastMeasurement(time.Now(), "site", opts)
-	if r.Valid || r.PVValid || len(forecastMeasurementTopologyUnknown(cfg, measurementCatalog())) != 1 {
+	_, unknown, _ := forecastMeasurementTopology(cfg, measurementCatalog())
+	if r.Valid || r.PVValid || len(unknown) != 1 {
 		t.Fatalf("implicit hybrid PV absence became zero: %+v", r)
 	}
 	tel.Update("hybrid", telemetry.DerPV, 0, nil, nil)
@@ -116,7 +117,7 @@ func TestForecastCatalogFailureRetainsProvisionalObservedFlows(t *testing.T) {
 	if r := tel.ForecastMeasurement(time.Now(), "site", opts); !r.Valid {
 		t.Fatalf("catalog failure blocked coherent observed site: %+v", r)
 	}
-	if len(forecastMeasurementTopologyUnknown(cfg, nil)) == 0 {
+	if _, unknown, _ := forecastMeasurementTopology(cfg, nil); len(unknown) == 0 {
 		t.Fatal("unknown capabilities concealed")
 	}
 }

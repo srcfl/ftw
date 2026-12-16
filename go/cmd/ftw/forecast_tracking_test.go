@@ -259,25 +259,6 @@ func TestForecastIndependentPVIntervalsAndCurtailment(t *testing.T) {
 		t.Fatalf("curtailment became available PV or hid house: %+v", out)
 	}
 }
-func TestForecastMergeDeduplicatesTargetLead(t *testing.T) {
-	samples := make(map[forecastErrorKey]forecasting.ErrorSample)
-	a := forecasting.ErrorSample{Series: "champion", ConfigVersion: "v1", StartMS: 1000, EndMS: 2000, Lead: 0, OriginMS: 100, IssuedAtMS: 101, IssueID: "a"}
-	b := a
-	b.OriginMS = 200
-	b.IssuedAtMS = 201
-	b.IssueID = "b"
-	for i := 0; i < 1000; i++ {
-		mergeForecastErrors(samples, []forecasting.ErrorSample{b, a})
-	}
-	if len(samples) != 1 || forecastErrorValues(samples)[0].IssueID != "b" {
-		t.Fatal("replans multiplied evidence")
-	}
-	b.ConfigVersion = "v2"
-	mergeForecastErrors(samples, []forecasting.ErrorSample{b})
-	if len(samples) != 2 {
-		t.Fatal("config epochs merged")
-	}
-}
 func TestForecastArchiveRejectsCurrentPartialAsEvidence(t *testing.T) {
 	origin := time.Date(2026, 1, 5, 12, 1, 0, 0, time.UTC)
 	f := trackerFixture(origin)

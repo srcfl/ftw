@@ -11,13 +11,10 @@ import (
 // is that minimum. The reason names what held the order below the hold:
 // below_phase_minimum when the hold is under the lowest level its phases
 // can run, charger_limit for any other limit.
-func clampManualPower(cfg Config, hold ManualHold, site SiteFuse) (float64, string) {
-	return clampManualPowerOn(cfg, hold, site, holdPhaseMode(hold, cfg, site))
-}
-
-// clampManualPowerOn is clampManualPower on the phases the command will name.
-// A forced off-grid charge names one phase whatever the hold or the
-// configuration say, so its clamp measures the minimum on one phase.
+//
+// mode is the phases the command will name. A forced off-grid charge names
+// one phase whatever the hold or the configuration say, so its clamp
+// measures the minimum on one phase.
 func clampManualPowerOn(cfg Config, hold ManualHold, site SiteFuse, mode string) (float64, string) {
 	limits := phaseLimits(cfg, mode, site)
 	ceiling := hold.PowerW

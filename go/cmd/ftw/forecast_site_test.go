@@ -222,7 +222,7 @@ func TestForecastSiteSeparatesLearningAndEvaluationRevisions(t *testing.T) {
 	cfg.ForecastPriors.IncludesHeating = &noEV
 	s.Configure(cfg, nil)
 	prior := s.Snapshot()
-	if prior.LearningRevision != build.LearningRevision || prior.Revision == build.Revision || s.AnnualBase() != annual {
+	if base, _ := s.AnnualPrior(); prior.LearningRevision != build.LearningRevision || prior.Revision == build.Revision || base != annual {
 		t.Fatal("owner estimates must change predictions without discarding measured learning")
 	}
 	cfg.ForecastPriors.Source = "corrected source label"

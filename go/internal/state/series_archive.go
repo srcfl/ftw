@@ -44,12 +44,9 @@ func parquetPaths(coldDir string, since, until int64) ([]string, error) {
 	return out, nil
 }
 
-// walkMergedSeries only holds one selected series/day in memory. Raw SQLite
-// wins on matching timestamps during a retry between file publish and prune.
-func (s *Store) walkMergedSeries(ctx context.Context, coldDir, driver, metric string, since, until int64, visit func(int64, float64) error) error {
-	return s.walkMergedSeriesStats(ctx, coldDir, driver, metric, since, until, func(b BucketSummary) error { return visit(b.LastMS, b.Sum/float64(b.N)) })
-}
-
+// walkMergedSeriesStats only holds one selected series/day in memory. Raw
+// SQLite wins on matching timestamps during a retry between file publish and
+// prune.
 func (s *Store) walkMergedSeriesStats(ctx context.Context, coldDir, driver, metric string, since, until int64, visit func(BucketSummary) error) error {
 	return s.walkMergedSeriesStatsBinned(ctx, coldDir, driver, metric, since, until, 0, visit)
 }

@@ -8,6 +8,8 @@ import (
 	"github.com/srcfl/ftw/go/internal/mpc"
 )
 
+const hourMs int64 = 60 * 60 * 1000
+
 func at(h int) int64 { return int64(h) * hourMs }
 
 // fixturePrices is one winter day: cheap night and morning, an expensive
