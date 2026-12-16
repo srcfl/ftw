@@ -185,10 +185,7 @@ func TestForecastOCPPStatusCannotRefreshOldPower(t *testing.T) {
 	for _, version := range []string{"1.6", "2.0.1"} {
 		t.Run(version, func(t *testing.T) {
 			f := newForecastOCPPFixture(t, version)
-			// The connection predates the delayed source sample; receipt is fresh.
-			f.h.mu.Lock()
-			f.h.chargers["charger"].powerConnectedAt = time.Now().Add(-time.Hour)
-			f.h.mu.Unlock()
+			// The source sample is old; receipt is fresh.
 			f.power(700, time.Now().Add(-2*time.Minute))
 			f.status()
 			f.energy()
@@ -219,6 +216,31 @@ func TestForecastOCPPRejectsFutureAndOutOfOrderSamples(t *testing.T) {
 				t.Fatalf("out-of-order power replaced dispatch lastPowerW: %+v", raw)
 			}
 		})
+	}
+}
+
+// A charger without good time runs a few seconds off Core's clock. Its power
+// still counts on a fresh socket. A sample stamped ahead counts as taken on
+// arrival, so it never looks newer than it is.
+func TestForecastOCPPAcceptsSmallChargerClockSkew(t *testing.T) {
+	for _, version := range []string{"1.6", "2.0.1"} {
+		for name, offset := range map[string]time.Duration{"ahead": 2 * time.Second, "behind": -10 * time.Second} {
+			t.Run(version+" "+name, func(t *testing.T) {
+				f := newForecastOCPPFixture(t, version)
+				f.status()
+				f.power(7200, time.Now().Add(offset))
+				received := time.Now()
+				if raw := f.tel.Get("charger", telemetry.DerEV); raw == nil || raw.RawW != 7200 {
+					t.Fatalf("7200 W stamped %v from Core's clock was dropped: %+v", offset, raw)
+				}
+				f.h.mu.Lock()
+				sample := f.h.chargers["charger"].outlets[1].forecastPower
+				f.h.mu.Unlock()
+				if !sample.Known || sample.MeasuredAtMS > received.UnixMilli() {
+					t.Fatalf("forecast sample %+v; want known and not after %d", sample, received.UnixMilli())
+				}
+			})
+		}
 	}
 }
 
@@ -489,9 +511,6 @@ func TestOCPPAvailableGateFollowsTheChargerClock(t *testing.T) {
 		} {
 			t.Run(version+" "+name, func(t *testing.T) {
 				f := newForecastOCPPFixture(t, version)
-				f.h.mu.Lock()
-				f.h.chargers["charger"].powerConnectedAt = time.Now().Add(-time.Hour)
-				f.h.mu.Unlock()
 				// The charger's clock is 30 s behind Core's. The car plugs in at once.
 				behind := time.Now().Add(-30 * time.Second)
 				f.availableAt(stamp(behind))
