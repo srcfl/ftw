@@ -1,10 +1,10 @@
 // Package fleetping adds anonymous reports to FTW's daily fleet totals without
-// telling the relay which box sent which report.
+// telling the service which box sent which report.
 //
 // It answers one question, and it is the owner's: how many households run FTW,
 // on which version, with which drivers, so engineering effort lands where the
 // fleet actually is. It runs against the constraint in docs/architecture.md:
-// the daily totals must not give the relay a stable household record.
+// the daily totals must not give the service a stable household record.
 // It also says, coarsely, how the box ran over the last day: how slow its
 // slowest plan was, whether plans fell back, how often driver polls failed and
 // whether an update failed, so the fleet's trouble is found where it is.
@@ -24,18 +24,13 @@
 //   - a send time that moves. A box that pings at 03:17 every night has told
 //     the endpoint its name in a field nobody thought to look at.
 //
-// Sent straight to an endpoint, the source IP is what this cannot fix: the
-// endpoint sees it, and a household often keeps one for months. A release
-// that names a relay (package statsrelay) sends the report to FTW Cloud
-// through it instead, sealed with Oblivious HTTP, so FTW Cloud reads the
-// report without the address and the relay sees the address without the
-// report. The sealed request also carries a random number drawn new for each
-// report, and the day it was sent (package reportwire); neither joins two
-// pings. Without a relay, this design makes the *payload* useless as an
-// identifier; it does not make the connection anonymous. The drifting send time is what stops arrival time
-// becoming a second selector alongside it — though the drift is a random walk
-// in six-hour steps, so it takes about four days to spread across the clock,
-// and until then one box's arrival times are still loosely related.
+// The source IP is what this cannot fix: the endpoint sees it, and a
+// household often keeps one for months. This design makes the *payload*
+// useless as an identifier; it does not make the connection anonymous. The
+// drifting send time is what stops arrival time becoming a second selector
+// alongside it — though the drift is a random walk in six-hour steps, so it
+// takes about four days to spread across the clock, and until then one box's
+// arrival times are still loosely related.
 //
 // The residual risk worth naming: the payload is still a quasi-identifier. A
 // beta box in DK2 with a 31 kWh battery and an unusual driver pair may be the
@@ -64,7 +59,6 @@ import (
 
 	"github.com/srcfl/ftw/go/internal/config"
 	"github.com/srcfl/ftw/go/internal/prices"
-	"github.com/srcfl/ftw/go/internal/statsrelay"
 	"github.com/srcfl/ftw/go/protocol/fleetwire"
 )
 
@@ -390,9 +384,10 @@ type Provider interface {
 	Send(ctx context.Context, p Payload) error
 }
 
-// HTTPProvider posts the report to the relay's separate HTTPS endpoint. It
-// never enters the encrypted WebSocket path: the endpoint validates the six
-// fields, adds them to daily totals and keeps neither the request nor an id.
+// HTTPProvider posts the report to its own HTTPS route: FTW Cloud's /v1/fleet,
+// or a collector the household chose. It never enters the box's Cloud
+// connection. FTW Cloud validates the fields, adds them to daily totals and
+// keeps neither the request nor an id.
 type HTTPProvider struct {
 	Endpoint string
 	Client   *http.Client
@@ -460,26 +455,6 @@ func (h *HTTPProvider) Send(ctx context.Context, p Payload) error {
 	}
 	return nil
 }
-
-// RelayProvider sends the report through the relay (package statsrelay), as
-// its own message at its own time: never beside the energy report, whose
-// sums a driver set and a price zone could otherwise tie to one home.
-type RelayProvider struct {
-	c *statsrelay.Client
-}
-
-func NewRelayProvider(c *statsrelay.Client) *RelayProvider { return &RelayProvider{c: c} }
-
-func (p *RelayProvider) Send(ctx context.Context, payload Payload) error {
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return err
-	}
-	return p.c.Send(ctx, body)
-}
-
-// EndpointURL is the relay, which is where the box sends.
-func (p *RelayProvider) EndpointURL() string { return p.c.Relay() }
 
 // Options wires the pinger. Everything except the injectable seams is required.
 type Options struct {
@@ -563,12 +538,6 @@ func (p *Pinger) Endpoint() string {
 // Enabled is whether the next report would go, read the way the sender reads
 // it, so Settings says what the box does.
 func (p *Pinger) Enabled() bool { return p.enabled() }
-
-// ThroughRelay reports whether the running provider sends through the relay.
-func (p *Pinger) ThroughRelay() bool {
-	_, ok := p.provider.(*RelayProvider)
-	return ok
-}
 
 // Run pings once a day until ctx ends.
 func (p *Pinger) Run(ctx context.Context) {

@@ -95,19 +95,15 @@
   // clock, and until then one box's arrival times are still loosely related.
   function whereLine(body) {
     var endpoint = (body && body.endpoint) || "nowhere";
-    var relayed = !!(body && body.through_relay);
-    var where = relayed ? "through " + endpoint + ", an independent relay, to FTW Cloud" : "to " + endpoint;
-    var handling = relayed
-      ? " The relay sees this box's address but not the report. FTW Cloud reads the report but not the address, adds it to that day's totals and keeps nothing of it. These are reports, not unique boxes."
-      : body && body.ftw_relay
-        ? " FTW Cloud adds the report to that day's totals, then drops it and does not save the source address. These are reports, not unique boxes."
-        : " This box uses a custom collector. FTW cannot say what that service stores or whether it counts unique boxes.";
+    var handling = body && body.ftw_relay
+      ? " FTW Cloud adds the report to that day's totals, then drops it and does not save the source address. These are reports, not unique boxes."
+      : " This box uses a custom collector. FTW cannot say what that service stores or whether it counts unique boxes.";
     if (body && body.enabled) {
-      return "Sent " + where +
+      return "Sent to " + endpoint +
         ", once a day, at a time that moves from day to day — it takes a few days to work its way round the clock." +
         handling;
     }
-    return "Nothing is sent. This is the message that would go " + where +
+    return "Nothing is sent. This is the message that would go to " + endpoint +
       ", once a day, with FTW Cloud on." + handling;
   }
 
@@ -207,15 +203,6 @@
     exact.className = "fleet-ping-json";
     exact.textContent = JSON.stringify(body.payload, null, 2);
     slot.appendChild(exact);
-    if (body.through_relay) sealedRows(slot);
-  }
-
-  // sealedRows shows what goes beside a report inside its padded request,
-  // sealed when it goes through the relay: drawn when it is sent, so not
-  // shown as values.
-  function sealedRows(slot) {
-    slot.appendChild(row("Report id", "a random number, new for each report"));
-    slot.appendChild(row("Send day", "the UTC day it is sent"));
   }
 
   function paintEnergy(energy) {
@@ -246,7 +233,10 @@
     exact.className = "fleet-ping-json";
     exact.textContent = JSON.stringify(energy.payload, null, 2);
     slot.appendChild(exact);
-    sealedRows(slot);
+    // What goes beside the report in its request. The box draws both when it
+    // sends, so this says what they are and not their values.
+    slot.appendChild(row("Report id", "a random number, new for each report"));
+    slot.appendChild(row("Send day", "the UTC day it is sent"));
   }
 
   // refreshShare reads from /api/cloud whether this box shares statistics.
@@ -316,16 +306,12 @@
         "drivers failed to read, and whether its newest update of the last week " +
         "failed. Nothing else — no id, no key, no serial, no site name, no " +
         "counter, no timestamp — so nothing in the message says which box sent " +
-        "it. The message itself cannot prove how many unique boxes sent reports. " +
-        "Sent through the relay, two things go with it, sealed: a random number, " +
-        "drawn new for each report so FTW Cloud counts it once, and the UTC day it " +
-        "was sent. Neither says which box sent it.</p>" +
+        "it. The message itself cannot prove how many unique boxes sent reports.</p>" +
         '<p class="hint fleet-ping-limits">Two limits, plainly. Those ten things still describe ' +
         "you: a beta box in a small price zone with a big battery may be the " +
-        "only one of its kind. And until FTW names a relay, the receiving service sees the address during " +
+        "only one of its kind. And the receiving service sees the address during " +
         "the request, the way any website does. What it keeps depends on the " +
-        "endpoint shown below. Here is the whole message, as this box would send it right now, " +
-        "with what goes beside it.</p>" +
+        "endpoint shown below. Here is the whole message, as this box would send it right now.</p>" +
         '<div id="fleet-ping-payload"></div>' +
         '<h4 class="fleet-energy-title">Daily energy report</h4>' +
         '<p class="hint">The other report: the date, and the ' +

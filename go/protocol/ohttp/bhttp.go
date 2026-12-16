@@ -1,13 +1,13 @@
+// Package ohttp reads and writes known-length Binary HTTP messages (RFC
+// 9292), the form of the box's daily energy report (package reportwire).
+// Indeterminate-length messages are not read: nothing here sends them.
+// Nothing here encrypts; TLS protects the message on its way.
 package ohttp
 
 import (
 	"encoding/binary"
 	"errors"
 )
-
-// Known-length Binary HTTP (RFC 9292), the message inside a request and its
-// response. Indeterminate-length messages are not read: nothing here sends
-// them.
 
 // ErrMessage is a malformed Binary HTTP message.
 var ErrMessage = errors.New("ohttp: invalid binary HTTP message")
@@ -77,26 +77,6 @@ func ParseRequest(b []byte) (Request, error) {
 	trailers := d.fields()
 	if d.err != nil || len(trailers) != 0 || !d.padding() {
 		return Request{}, ErrMessage
-	}
-	return r, nil
-}
-
-// ParseResponse reads a known-length final response.
-func ParseResponse(b []byte) (Response, error) {
-	d := decoder{b: b}
-	if d.varint() != knownResponse {
-		return Response{}, ErrMessage
-	}
-	status := d.varint()
-	if d.err != nil || status < 200 || status > 599 {
-		return Response{}, ErrMessage
-	}
-	r := Response{Status: int(status)}
-	r.Fields = d.fields()
-	r.Content = d.optional()
-	trailers := d.fields()
-	if d.err != nil || len(trailers) != 0 || !d.padding() {
-		return Response{}, ErrMessage
 	}
 	return r, nil
 }
