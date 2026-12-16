@@ -60,9 +60,9 @@ var scenarios = []scenario{
 		run: func(c *runCtx) (map[string]any, error) { return s5(c, 25, easeeSteps) }, judge: judgeS5},
 	{name: "s6-25", dir: "s6-inverter-offline-25A", minutes: 7.7,
 		run: func(c *runCtx) (map[string]any, error) { return s6(c, 25) }, judge: judgeS6},
-	{name: "s7-25", dir: "s7-restart-25A", minutes: 30,
+	{name: "s7-25", dir: "s7-restart-25A", minutes: 28,
 		run: func(c *runCtx) (map[string]any, error) { return s7(c, 25, false) }, judge: judgeS7},
-	// The full s7 runs 22 min before the restart, because the day's Home
+	// The full s7 runs 15 min or more before the restart, because the day's Home
 	// use may have at most 10 % unknown time. The short one restarts after
 	// a minute and leaves the day total out.
 	{name: "s7s-25", dir: "s7s-restart-short-25A", minutes: 9, short: true,
@@ -391,7 +391,6 @@ func s6(c *runCtx, fuse float64) (map[string]any, error) {
 
 func s7(c *runCtx, fuse float64, short bool) (map[string]any, error) {
 	err := with(c, stackSpec{fuseA: fuse, loadsW: houseA(3), socPct: 50}, func(st *stack) error {
-		up := time.Now()
 		if err := st.plug(0); err != nil {
 			return err
 		}
@@ -405,17 +404,19 @@ func s7(c *runCtx, fuse float64, short bool) (map[string]any, error) {
 		} else {
 			// A new box has minutes of history; unknown time may be at most
 			// 10 % of it (history_dashboard.go). Wait until the day total is
-			// known, then until the history is long enough that the restart's
-			// ~110 s of unknown time stays below the rule, as on a box that has
-			// run since morning. The total is known 1-8 min after the start, so
-			// the wait counts from the start: 18 min of history is too little.
+			// known, then long enough that the restart's unknown time stays
+			// below the rule, as on a box that has run since morning.
 			if waitUntil(900*time.Second, 5*time.Second, func() bool {
 				var s ftwStatus
 				return st.get("/api/status", &s) == nil && s.Energy.Today.LoadWh != nil
 			}) {
 				st.mark("today_known")
 			}
-			sleepS(1300 - time.Since(up).Seconds())
+			sleepS(900)
+			// History knows or does not know a whole minute. Stop early in
+			// one, so the 20 s down and the devices' return fit in it: across
+			// two minutes 15 min of history is too little.
+			sleepS(time.Until(time.Now().Truncate(time.Minute).Add(62 * time.Second)).Seconds())
 		}
 		st.mark("ftw_stop")
 		st.stopFTW(syscall.SIGTERM)
