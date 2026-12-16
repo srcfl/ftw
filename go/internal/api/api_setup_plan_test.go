@@ -207,6 +207,35 @@ func TestAMeterThatDoesNotAnswerLeavesTheBoxMeasuring(t *testing.T) {
 	}
 }
 
+// A driver that has just started answers for its address until it has read the
+// serial number. The yes must not be bound to that.
+func TestThePlanWaitsForTheMetersOwnIdentity(t *testing.T) {
+	for name, c := range map[string]struct {
+		ids  []string // one per look; the last one stays
+		want string
+	}{
+		"the same device again":      {[]string{"serial-1", "ep:502", "ep:502", "serial-1"}, "serial-1"},
+		"a name that only now is on": {[]string{"ep:502", "", "ep:503", "serial-1"}, "serial-1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, restarts := planServer(t, func(*config.Config) error { return nil })
+			var looks atomic.Int32
+			s.deps.SetupMeterIdentity = func(string) (string, bool) {
+				id := c.ids[min(int(looks.Add(1))-1, len(c.ids)-1)]
+				return id, id != ""
+			}
+			setupCall(t, s, http.MethodPost, "/api/setup/plan", planAnswers())
+			deadline := time.Now().Add(5 * time.Second)
+			for restarts.Load() == 0 && time.Now().Before(deadline) {
+				time.Sleep(5 * time.Millisecond)
+			}
+			if got := planCfg(s).Setup.MeterIdentity; got != c.want {
+				t.Fatalf("bound to %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
 func TestAnswersAHomeCannotHaveAreRefused(t *testing.T) {
 	s, restarts := planServer(t, func(*config.Config) error { return nil })
 	revision := s.deps.Cfg.Revision

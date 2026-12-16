@@ -58,6 +58,12 @@ const (
 // of a slow meter, and a reconnect.
 const planPatience = 90 * time.Second
 
+// planSettled is how long an identity the meter did not have before must
+// hold. A driver that has just started answers for its address until it has
+// read the serial number. The owner's yes is bound to the identity, so a
+// passing one would block control for good after the restart.
+const planSettled = 10 * time.Second
+
 type planSetupJob struct {
 	mu    sync.Mutex
 	state string // "", planSetupWorking or planSetupFailed
@@ -208,6 +214,7 @@ func (s *Server) handlePlanSetupStart(w http.ResponseWriter, r *http.Request) {
 	job.state, job.code, job.err = planSetupWorking, "", ""
 	job.mu.Unlock()
 
+	meter := s.siteMeterIdentity()
 	if err := s.editSettings(r, func(doc map[string]any) { answerPlanSetup(doc, req, price) }); err != nil {
 		slog.Warn("turn on the plan: the answers were not saved", "err", err)
 		job.fail(planSetupErrSave, err)
@@ -215,7 +222,7 @@ func (s *Server) handlePlanSetupStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The phone may go away now; the box goes on.
-	go s.finishPlanSetup(r.Clone(context.WithoutCancel(r.Context())))
+	go s.finishPlanSetup(r.Clone(context.WithoutCancel(r.Context())), meter)
 	writeJSON(w, http.StatusAccepted, s.planSetupNow())
 }
 
@@ -299,22 +306,42 @@ func answerPlanSetup(doc map[string]any, req planSetupRequest, price *config.Pri
 	}
 }
 
+// siteMeterIdentity is which device the running site meter says it is, or "".
+func (s *Server) siteMeterIdentity() string {
+	s.deps.CfgMu.RLock()
+	meter := s.deps.Cfg.SiteMeterDriver()
+	s.deps.CfgMu.RUnlock()
+	id, _ := s.deps.SetupMeterIdentity(meter)
+	return id
+}
+
 // finishPlanSetup waits for the meter, turns control on and restarts Core.
-func (s *Server) finishPlanSetup(r *http.Request) {
+// before is the meter's identity when the owner said yes.
+func (s *Server) finishPlanSetup(r *http.Request, before string) {
 	job := &s.planSetup
-	patience, pause := planPatience, time.Second
+	patience, settled, pause := planPatience, planSettled, time.Second
 	if s.planSetupPatience > 0 {
-		patience, pause = s.planSetupPatience, s.planSetupPatience/20
+		patience, settled, pause = s.planSetupPatience, s.planSetupPatience/4, s.planSetupPatience/40
 	}
 	deadline := time.Now().Add(patience)
 	var candidate *config.Config
+	held, since := "", time.Now()
 	for {
 		live, err := s.setupLive()
 		if err == nil {
 			candidate, err = s.planSetupCandidate(live)
 		}
 		if err == nil {
-			break
+			id := candidate.Setup.MeterIdentity
+			if id != held {
+				held, since = id, time.Now()
+			}
+			if id == before || time.Since(since) >= settled {
+				break
+			}
+			err = errors.New("the meter is still saying which device it is")
+		} else {
+			held = ""
 		}
 		if time.Now().After(deadline) {
 			slog.Warn("turn on the plan: the meter did not answer in time; the box goes on measuring only", "err", err)
