@@ -97,9 +97,6 @@ type forecastTracker struct {
 	// plannedUnconfirmed is set while the last inputs the planner got were
 	// captured before the hardware proved its identity. Guarded by mu.
 	plannedUnconfirmed bool
-
-	learningRecoveryChecked string // guarded by learningMu; physical learning identity
-	learningRecoveryAfterMS int64  // a pre-sync clock retries when archived evidence becomes available
 }
 
 func (f *forecastTracker) Start(ctx context.Context) error {
