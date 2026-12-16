@@ -222,6 +222,51 @@ func TestForecastOCPPRejectsFutureAndOutOfOrderSamples(t *testing.T) {
 	}
 }
 
+// A charger without good time runs a few seconds off Core's clock. Its power
+// still counts on a fresh socket. A sample stamped ahead counts as taken on
+// arrival, so it never looks newer than it is.
+func TestForecastOCPPAcceptsSmallChargerClockSkew(t *testing.T) {
+	for _, version := range []string{"1.6", "2.0.1"} {
+		for name, offset := range map[string]time.Duration{"ahead": 2 * time.Second, "behind": -10 * time.Second} {
+			t.Run(version+" "+name, func(t *testing.T) {
+				f := newForecastOCPPFixture(t, version)
+				f.status()
+				f.power(7200, time.Now().Add(offset))
+				received := time.Now()
+				if raw := f.tel.Get("charger", telemetry.DerEV); raw == nil || raw.RawW != 7200 {
+					t.Fatalf("7200 W stamped %v from Core's clock was dropped: %+v", offset, raw)
+				}
+				f.h.mu.Lock()
+				sample := f.h.chargers["charger"].outlets[1].forecastPower
+				f.h.mu.Unlock()
+				if !sample.Known || sample.MeasuredAtMS > received.UnixMilli() {
+					t.Fatalf("forecast sample %+v; want known and not after %d", sample, received.UnixMilli())
+				}
+			})
+		}
+	}
+}
+
+// A charger that was offline sends the samples it kept. After a restart Core
+// has no newer sample to compare with, and the battery plans around the
+// car's power, so an old one must not become the power now.
+func TestForecastOCPPReplayedSampleIsNotThePowerNow(t *testing.T) {
+	for _, version := range []string{"1.6", "2.0.1"} {
+		t.Run(version, func(t *testing.T) {
+			f := newForecastOCPPFixture(t, version)
+			f.status()
+			f.power(7200, time.Now().Add(-time.Hour))
+			if raw := f.tel.Get("charger", telemetry.DerEV); raw != nil && raw.RawW != 0 {
+				t.Fatalf("a sample from an hour ago became the power now: %+v", raw)
+			}
+			f.power(3600, time.Now())
+			if raw := f.tel.Get("charger", telemetry.DerEV); raw == nil || raw.RawW != 3600 {
+				t.Fatalf("a fresh sample was dropped after the replay: %+v", raw)
+			}
+		})
+	}
+}
+
 func TestForecastOCPP201TransactionPowerAndMissingPower(t *testing.T) {
 	f := newForecastOCPPFixture(t, "2.0.1")
 	v := &handlerV201{f.h}
@@ -502,6 +547,30 @@ func TestOCPPAvailableGateFollowsTheChargerClock(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A charger whose clock runs ahead stamps both its status and its samples
+// ahead. Their order on its clock still decides.
+func TestOCPPAvailableGateHoldsWhenTheChargerClockIsAhead(t *testing.T) {
+	for _, version := range []string{"1.6", "2.0.1"} {
+		t.Run(version, func(t *testing.T) {
+			f := newForecastOCPPFixture(t, version)
+			ahead := time.Now().Add(3 * time.Second)
+			f.status()
+			f.power(7200, ahead.Add(-time.Second))
+			f.availableAt(ahead)
+			f.wantMeasuredZero(t, "after the session")
+			f.power(7200, ahead.Add(-500*time.Millisecond))
+			f.wantMeasuredZero(t, "late session sample")
+
+			// The next car's first sample is newer than the status.
+			f.status()
+			f.power(3000, ahead.Add(time.Second))
+			if r := f.live(); r.LoadQuality != telemetry.LoadMeasured || r.EVW != 3000 {
+				t.Fatalf("the next car's first sample was rejected: %s (%s), EV %v W", r.LoadQuality, r.LoadReason, r.EVW)
+			}
+		})
 	}
 }
 
