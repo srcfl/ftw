@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/srcfl/ftw/go/internal/config"
-	"github.com/srcfl/ftw/go/internal/energyreport"
 	"github.com/srcfl/ftw/go/internal/fleetping"
 	"github.com/srcfl/ftw/go/internal/state"
 )
@@ -164,57 +163,5 @@ func TestFleetPingSaysSoWhenItIsNotRunning(t *testing.T) {
 	s.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/fleet-ping", nil))
 	if w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status %d, want 503", w.Code)
-	}
-}
-
-// dayLedger is one site meter that recorded every bucket of every day.
-type dayLedger struct{}
-
-func (dayLedger) EnergyAssets() ([]state.EnergyAsset, error) {
-	return []state.EnergyAsset{{AssetID: "m/grid_meter", Kind: state.AssetGridMeter, FirstSeenMS: 0, LastSeenMS: 1 << 62}}, nil
-}
-
-func (dayLedger) LoadEnergyHistoryContext(_ context.Context, q state.EnergyHistoryQuery) ([]state.EnergyLedgerPoint, bool, error) {
-	var out []state.EnergyLedgerPoint
-	for at := q.SinceMS; at < q.UntilMS; at += state.EnergyLedgerBucketMS {
-		out = append(out, state.EnergyLedgerPoint{Flow: state.FlowGridImport, BucketStartMS: at, BucketLenMS: state.EnergyLedgerBucketMS, EnergyWh: 50, Quality: "measured"})
-	}
-	return out, false, nil
-}
-
-// Settings shows the daily energy report beside the fleet report, built by
-// the call its sender uses, and says it goes straight to FTW Cloud.
-func TestFleetPingShowsTheEnergyReportItWouldSend(t *testing.T) {
-	cfg := &config.Config{FleetPing: &config.FleetPing{Enabled: true}}
-	srv := fleetPingServer(t, cfg)
-	sender, err := energyreport.New(energyreport.Options{Ledger: dayLedger{}, Enabled: func() bool { return true },
-		Now: func() time.Time { return time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC) }})
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv.deps.EnergyReport = sender
-
-	w := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/fleet-ping", nil))
-	var got struct {
-		Energy struct {
-			Endpoint string         `json:"endpoint"`
-			Sending  bool           `json:"sending"`
-			Day      string         `json:"day"`
-			Payload  map[string]any `json:"payload"`
-		} `json:"energy"`
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	var keys struct {
-		Energy map[string]json.RawMessage `json:"energy"`
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &keys); err != nil || len(keys.Energy) != 4 {
-		t.Fatalf("energy keys %v: %v", keys.Energy, err)
-	}
-	e := got.Energy
-	if e.Endpoint != "https://cloud.ftw.energy/v1/energy" || !e.Sending || e.Day != "2026-10-23" || e.Payload["grid_import_kwh"] != 14.0 || e.Payload["date"] != "2026-10-23" || len(e.Payload) != 8 {
-		t.Fatalf("energy = %+v", e)
 	}
 }

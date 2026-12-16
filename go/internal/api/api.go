@@ -44,7 +44,6 @@ import (
 	"github.com/srcfl/ftw/go/internal/drivercontrol"
 	"github.com/srcfl/ftw/go/internal/driverrepo"
 	"github.com/srcfl/ftw/go/internal/drivers"
-	"github.com/srcfl/ftw/go/internal/energyreport"
 	"github.com/srcfl/ftw/go/internal/evcloud"
 	"github.com/srcfl/ftw/go/internal/events"
 	"github.com/srcfl/ftw/go/internal/fleetping"
@@ -133,9 +132,6 @@ type Deps struct {
 	// of drivers. Nil leaves the numbers off.
 	DriverUsage *fleetping.Usage
 
-	// EnergyReport is the anonymous daily energy report, held for the same
-	// reason: Settings shows the report it would send. Nil leaves it out.
-	EnergyReport *energyreport.Sender
 	// Research is the owner's research-sharing choice and its uploads. Nil
 	// in tests and when the state store is missing.
 	Research *research.Sharer
