@@ -558,6 +558,21 @@ describe("charger setup navigation and saves", () => {
     await context.saveConfig();
     assert.equal(rig.requests.at(-1).opts.headers['If-Match'], '"config-8"');
   });
+
+  it("keeps its own revision when a charger write built on someone else's change", async () => {
+    // The charger write started from config-8, which this dialog never read.
+    // Naming the result, config-9, would let Save undo the other change.
+    const rig = loadShell({ loadpoints: [] });
+    let context;
+    rig.tabs.control = { render: ctx => { context = ctx; return ''; } };
+    rig.elements['settings-btn'].handlers.click();
+    await settled();
+    rig.responses['/api/config'] = () => Promise.resolve({ ok: true, status: 200,
+      headers: { get: () => '"config-9"' }, json: () => Promise.resolve({ loadpoints: [] }) });
+    await context.apiFetch('/api/config', { method: 'POST', headers: { 'If-Match': '"config-8"' }, body: '{}' });
+    await context.saveConfig();
+    assert.equal(rig.requests.at(-1).opts.headers['If-Match'], '"config-7"');
+  });
 });
 
 async function electricalShell(fuse) {

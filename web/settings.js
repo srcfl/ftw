@@ -33,10 +33,12 @@
   if (!modal || !openBtn) return;
 
   // A tab may write the config itself, as Chargers does. Every accepted write
-  // moves the revision the next Save must name in If-Match.
+  // moves the revision the next Save must name in If-Match. A write built on
+  // another revision holds changes currentConfig lacks, so Save must get a 409.
   function apiFetch(path, opts) {
     return fetch(path, opts).then(function (r) {
-      if (path === "/api/config" && opts && opts.method === "POST" && r.ok && r.headers && r.headers.get) {
+      if (path === "/api/config" && opts && opts.method === "POST" && r.ok && r.headers && r.headers.get &&
+          ((opts.headers && opts.headers["If-Match"]) || null) === configETag) {
         configETag = r.headers.get("ETag");
       }
       return r;
