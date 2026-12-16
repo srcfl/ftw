@@ -205,3 +205,42 @@ func TestAFailedBandWriteStoresNothing(t *testing.T) {
 		})
 	}
 }
+
+// Writers that add bands at the same moment each keep their band.
+func TestBandsWrittenAtOnceAreAllKept(t *testing.T) {
+	srv, svc, st := backupReserveServer(t)
+	until := time.Now().Add(26 * time.Hour).UnixMilli()
+	const n = 8
+	start := make(chan struct{})
+	errs := make(chan error, n+1)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			errs <- srv.ApplySocBand(&mpc.SocBand{ID: fmt.Sprintf("b%d", i), MinSoC: 0.1 + float64(i)*0.01, UntilMs: until})
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		<-start
+		errs <- srv.ApplyBatteryGoal(&mpc.BatteryGoal{SoC: 0.8, ByMs: time.Now().Add(3 * time.Hour).UnixMilli()})
+	}()
+	close(start)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now()
+	if got := len(svc.SocBands(now)); got != n+1 {
+		t.Fatalf("planner holds %d bands, want %d", got, n+1)
+	}
+	if got := len(LoadSocBands(st.LoadConfig, now)); got != n+1 {
+		t.Fatalf("state.db holds %d bands, want %d", got, n+1)
+	}
+}

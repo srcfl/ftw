@@ -124,6 +124,8 @@ func (s *Server) ApplyBatteryGoal(g *mpc.BatteryGoal) error {
 	if s.deps.MPC == nil {
 		return errors.New("planner not available")
 	}
+	s.socBandsMu.Lock()
+	defer s.socBandsMu.Unlock()
 	now := time.Now()
 	if g != nil {
 		if err := g.Validate(now); err != nil {

@@ -329,6 +329,8 @@ func (s *Server) ApplySocBand(b *mpc.SocBand) error {
 	if b.ID == mpc.SocBandGoalID {
 		return rejectedBand{errors.New("id goal is /api/battery/goal")}
 	}
+	s.socBandsMu.Lock()
+	defer s.socBandsMu.Unlock()
 	now := time.Now()
 	if b.FromMs == 0 {
 		b.FromMs = now.UnixMilli()
@@ -391,6 +393,8 @@ func (s *Server) ClearSocBand(id string) error {
 	if s.deps.MPC == nil {
 		return errors.New("planner not available")
 	}
+	s.socBandsMu.Lock()
+	defer s.socBandsMu.Unlock()
 	now := time.Now()
 	if id == "" {
 		return s.commitSocBands(nil, "soc_bands_cleared")
