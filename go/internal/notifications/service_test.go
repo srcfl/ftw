@@ -144,6 +144,42 @@ func TestOfflineFiresOncePerOutage(t *testing.T) {
 	}
 }
 
+func TestOfflineFiresForDriverThatNeverSucceeded(t *testing.T) {
+	pub := &fakePub{}
+	svc, clk := newSvc(baseCfg(), pub)
+	started := clk.now()
+	failing := func(ticks uint64) map[string]telemetry.DriverHealth {
+		return map[string]telemetry.DriverHealth{
+			"sungrow": {Name: "sungrow", TickCount: ticks, ConsecutiveErrors: int(ticks),
+				StartedAt: started, Status: telemetry.StatusOffline},
+		}
+	}
+	// Not polled yet: cold start stays silent.
+	clk.advance(2 * time.Hour)
+	svc.Observe(map[string]telemetry.DriverHealth{
+		"sungrow": {Name: "sungrow", StartedAt: started},
+	})
+	if n := len(pub.Messages()); n != 0 {
+		t.Fatalf("cold start: got %d msgs", n)
+	}
+
+	svc, clk = newSvc(baseCfg(), pub)
+	started = clk.now()
+	// Failing since start, under the threshold: silent.
+	clk.advance(400 * time.Second)
+	svc.Observe(failing(80))
+	if n := len(pub.Messages()); n != 0 {
+		t.Fatalf("below threshold: got %d msgs", n)
+	}
+	// Still failing past the threshold: one notice.
+	clk.advance(2 * time.Hour)
+	svc.Observe(failing(400))
+	svc.Observe(failing(401))
+	if n := len(pub.Messages()); n != 1 {
+		t.Fatalf("driver failing since start for 2h: got %d msgs, want 1", n)
+	}
+}
+
 func TestCooldownBlocksBackToBack(t *testing.T) {
 	pub := &fakePub{}
 	svc, clk := newSvc(baseCfg(), pub)
