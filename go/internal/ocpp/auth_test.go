@@ -107,6 +107,15 @@ func TestPerChargerCredentialBlocksImpersonation(t *testing.T) {
 		}
 	})
 
+	t.Run("its own password does not buy another charger's name", func(t *testing.T) {
+		if !a.basicAuth("garage", "garage-only-secret") {
+			t.Fatal("basic auth rejected the charger's own credential")
+		}
+		if a.checkClient("carport", requestFrom(t, "garage", "garage-only-secret", "")) {
+			t.Error("garage's own password admitted a connection named carport")
+		}
+	})
+
 	t.Run("chargers without one keep using the shared credential", func(t *testing.T) {
 		if !a.basicAuth("ftw", "shared-secret") {
 			t.Error("shared credential rejected")
