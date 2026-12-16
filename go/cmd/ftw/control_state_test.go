@@ -35,7 +35,7 @@ func TestControlSlotDirectiveFromMPCPreservesDecisionIdentity(t *testing.T) {
 		DecisionID: "00000000-0000-4000-8000-000000000123",
 		SlotStart:  start, SlotEnd: start.Add(15 * time.Minute),
 		BatteryEnergyWh: 100, SoCTarget: 0.42, Strategy: mpc.ModePassiveArbitrage,
-		PVLimitW: 7000, GridW: -6400, LivePVSurplusSoCCap: 0.65,
+		PVLimitW: 7000, GridW: -6400, PeakTariff: true, LivePVSurplusSoCCap: 0.65,
 		LoadpointEnergyWh: loadpoints,
 	}
 
@@ -43,7 +43,7 @@ func TestControlSlotDirectiveFromMPCPreservesDecisionIdentity(t *testing.T) {
 	if got.DecisionID != in.DecisionID || !got.SlotStart.Equal(in.SlotStart) || !got.SlotEnd.Equal(in.SlotEnd) {
 		t.Fatalf("identity or timing changed across adapter: %+v", got)
 	}
-	if got.BatteryEnergyWh != in.BatteryEnergyWh || got.PlannedGridW != in.GridW || !got.HasPlannedGridW {
+	if got.BatteryEnergyWh != in.BatteryEnergyWh || got.PlannedGridW != in.GridW || !got.HasPlannedGridW || !got.PeakTariff {
 		t.Fatalf("power allocation changed across adapter: %+v", got)
 	}
 	if !reflect.DeepEqual(got.LoadpointEnergyWh, loadpoints) {
