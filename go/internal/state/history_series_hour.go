@@ -348,30 +348,6 @@ func upsertSeriesHoursTableTx(ctx context.Context, tx *sql.Tx, table string, acc
 	return nil
 }
 
-// refreshSeriesHoursTx rebuilds hour rows from ts_samples. Used after deletes.
-func (s *Store) refreshSeriesHoursTx(ctx context.Context, tx *sql.Tx, hours []seriesHourKey) error {
-	if len(hours) == 0 {
-		return nil
-	}
-	for _, h := range hours {
-		if _, err := tx.ExecContext(ctx,
-			`DELETE FROM ts_series_hour WHERE driver_id=? AND metric_id=? AND hour_ms=?`,
-			h.driverID, h.metricID, h.hourMs); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO ts_series_hour (driver_id, metric_id, hour_ms, sum_value, min_value, max_value, n, last_ts_ms)
-			SELECT driver_id, metric_id, (ts_ms / ?) * ?, SUM(value), MIN(value), MAX(value), COUNT(*), MAX(ts_ms)
-			FROM ts_samples
-			WHERE driver_id=? AND metric_id=? AND ts_ms >= ? AND ts_ms < ?
-			GROUP BY 1, 2, 3`,
-			seriesHourMs, seriesHourMs, h.driverID, h.metricID, h.hourMs, h.hourMs+seriesHourMs); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 type seriesBucketAcc struct {
 	first, resolution int64
 	lastValue         *float64

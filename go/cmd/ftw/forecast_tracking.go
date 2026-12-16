@@ -389,45 +389,6 @@ func (f *forecastTracker) observationIntervals(ctx context.Context, r telemetry.
 	return out
 }
 
-type forecastErrorKey struct {
-	Series, Config string
-	Start, End     int64
-	Lead           int
-}
-
-func mergeForecastErrors(dst map[forecastErrorKey]forecasting.ErrorSample, src []forecasting.ErrorSample) {
-	for _, e := range src {
-		key := forecastErrorKey{e.Series, e.ConfigVersion, e.StartMS, e.EndMS, e.Lead}
-		old, ok := dst[key]
-		if !ok || e.OriginMS > old.OriginMS || (e.OriginMS == old.OriginMS && (e.IssuedAtMS > old.IssuedAtMS || (e.IssuedAtMS == old.IssuedAtMS && e.IssueID > old.IssueID))) {
-			dst[key] = e
-		}
-	}
-}
-func forecastErrorValues(m map[forecastErrorKey]forecasting.ErrorSample) []forecasting.ErrorSample {
-	out := make([]forecasting.ErrorSample, 0, len(m))
-	for _, v := range m {
-		out = append(out, v)
-	}
-	sort.Slice(out, func(i, j int) bool {
-		a, b := out[i], out[j]
-		if a.StartMS != b.StartMS {
-			return a.StartMS < b.StartMS
-		}
-		if a.Series != b.Series {
-			return a.Series < b.Series
-		}
-		if a.ConfigVersion != b.ConfigVersion {
-			return a.ConfigVersion < b.ConfigVersion
-		}
-		if a.Lead != b.Lead {
-			return a.Lead < b.Lead
-		}
-		return a.EndMS < b.EndMS
-	})
-	return out
-}
-
 func (f *forecastTracker) refreshEvidence(ctx context.Context, now time.Time) {
 	readCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()

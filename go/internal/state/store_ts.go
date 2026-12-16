@@ -625,40 +625,6 @@ func (s *Store) LoadSeriesContext(ctx context.Context, driver, metric string, si
 	return out, nil
 }
 
-func (s *Store) loadArchiveSeriesRaw(ctx context.Context, driver, metric string, sinceMs, untilMs int64) ([]SeriesPoint, error) {
-	if s.history == nil || untilMs < sinceMs {
-		return nil, nil
-	}
-	if err := s.hydrateIntern(); err != nil {
-		return nil, err
-	}
-	ts := s.ts
-	ts.mu.RLock()
-	dID, dOK := ts.drivers[driver]
-	mEnt, mOK := ts.metrics[metric]
-	ts.mu.RUnlock()
-	if !dOK || !mOK {
-		return nil, nil
-	}
-	rows, err := s.history.QueryContext(ctx, `SELECT ts_ms, value FROM ts_samples
-		WHERE driver_id = ? AND metric_id = ? AND ts_ms BETWEEN ? AND ?
-		ORDER BY ts_ms ASC`, dID, mEnt.id, sinceMs, untilMs)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]SeriesPoint, 0, 256)
-	for rows.Next() {
-		var p SeriesPoint
-		if err := rows.Scan(&p.TsMs, &p.V); err != nil {
-			return out, err
-		}
-		p.Min, p.Max, p.N = p.V, p.V, 1
-		out = append(out, p)
-	}
-	return out, rows.Err()
-}
-
 // SeriesPoint is one downsampling bucket of a metric: the average, the
 // envelope (min/max — a short spike must not vanish from a zoomed-out
 // chart the way pick-every-Nth-sample downsampling made it), and the
@@ -744,46 +710,6 @@ func (s *Store) LoadSeriesBucketsContext(ctx context.Context, driver, metric str
 	return s.mergedSeries(ctx, s.coldDir, driver, metric, sinceMs, untilMs, maxPoints)
 }
 
-func (s *Store) loadArchiveSeriesBuckets(ctx context.Context, driver, metric string, sinceMs, untilMs int64, maxPoints int) ([]SeriesPoint, error) {
-	if s.history == nil || untilMs < sinceMs {
-		return nil, nil
-	}
-	if err := s.hydrateIntern(); err != nil {
-		return nil, err
-	}
-	ts := s.ts
-	ts.mu.RLock()
-	dID, dOK := ts.drivers[driver]
-	mEnt, mOK := ts.metrics[metric]
-	ts.mu.RUnlock()
-	if !dOK || !mOK {
-		return nil, nil
-	}
-
-	if s.seriesHoursReady() && useSeriesHourRollup(sinceMs, untilMs) {
-		return s.loadSeriesBucketsFromHours(ctx, dID, mEnt.id, sinceMs, untilMs, maxPoints)
-	}
-	bucketMs := BucketWidthMs(sinceMs, untilMs, maxPoints)
-	rows, err := s.history.QueryContext(ctx, `SELECT MAX(ts_ms), AVG(value), MIN(value), MAX(value), COUNT(*)
-		FROM ts_samples
-		WHERE driver_id = ? AND metric_id = ? AND ts_ms BETWEEN ? AND ?
-		GROUP BY (ts_ms - ?) / ?
-		ORDER BY 1 ASC`, dID, mEnt.id, sinceMs, untilMs, sinceMs, bucketMs)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]SeriesPoint, 0, maxPoints)
-	for rows.Next() {
-		var p SeriesPoint
-		if err := rows.Scan(&p.TsMs, &p.V, &p.Min, &p.Max, &p.N); err != nil {
-			return out, err
-		}
-		out = append(out, p)
-	}
-	return out, rows.Err()
-}
-
 // LatestSample returns the most recent value for one (driver, metric).
 // Returns sql.ErrNoRows if nothing has been recorded.
 func (s *Store) LatestSample(driver, metric string) (Sample, error) {
@@ -848,65 +774,4 @@ func (s *Store) DriverNames() ([]string, error) {
 		out = append(out, n)
 	}
 	return out, nil
-}
-
-// SamplesBefore streams every sample with ts_ms < cutoff in batches sorted
-// ascending by ts_ms, calling the visitor for each batch. The visitor MUST
-// not retain the slice past the call (it is reused).
-func (s *Store) SamplesBefore(ctx context.Context, cutoffMs int64, batchSize int, visit func([]Sample) error) error {
-	if err := s.hydrateIntern(); err != nil {
-		return err
-	}
-	if batchSize <= 0 {
-		batchSize = 10000
-	}
-	// Rebuild reverse maps so we can return strings.
-	ts := s.ts
-	ts.mu.RLock()
-	dRev := make(map[int64]string, len(ts.drivers))
-	for n, id := range ts.drivers {
-		dRev[id] = n
-	}
-	mRev := make(map[int64]string, len(ts.metrics))
-	for n, m := range ts.metrics {
-		mRev[m.id] = n
-	}
-	ts.mu.RUnlock()
-
-	var lastTs, lastDriverID, lastMetricID int64
-	cursorSet := 0
-	batch := make([]Sample, 0, batchSize)
-	for {
-		rows, err := s.history.QueryContext(ctx, `SELECT driver_id, metric_id, ts_ms, value
-			FROM ts_samples
-			WHERE ts_ms < ?
-			  AND (? = 0 OR ts_ms > ? OR (ts_ms = ? AND (driver_id > ? OR (driver_id = ? AND metric_id > ?))))
-			ORDER BY ts_ms ASC, driver_id ASC, metric_id ASC
-			LIMIT ?`, cutoffMs, cursorSet, lastTs, lastTs, lastDriverID, lastDriverID, lastMetricID, batchSize)
-		if err != nil {
-			return err
-		}
-		batch = batch[:0]
-		for rows.Next() {
-			var dID, mID, t int64
-			var v float64
-			if err := rows.Scan(&dID, &mID, &t, &v); err != nil {
-				rows.Close()
-				return err
-			}
-			batch = append(batch, Sample{Driver: dRev[dID], Metric: mRev[mID], TsMs: t, Value: v})
-			lastTs, lastDriverID, lastMetricID = t, dID, mID
-			cursorSet = 1
-		}
-		rows.Close()
-		if len(batch) == 0 {
-			return nil
-		}
-		if err := visit(batch); err != nil {
-			return err
-		}
-		if len(batch) < batchSize {
-			return nil
-		}
-	}
 }

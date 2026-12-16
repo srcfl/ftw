@@ -173,16 +173,6 @@ func TestPassiveArbitragePVChargeBonusDoesNotMotivateGridCharge(t *testing.T) {
 	}
 }
 
-// 2026-05-25 morning regression: with SoC below the operational safety
-// floor and PV surplus available NOW, the planner used to defer
-// charging to peak-PV hours because terminal credit alone gave only a
-// marginal preference for charging. Operator's mental model and risk
-// management both want "fill the battery NOW while sun is shining".
-//
-// With SoCSafetyFloorPct + SafetyFloorPenaltyOreKwhHour, the DP gets a
-// per-slot penalty for every kWh-hour the SoC ends below the floor on
-// a PV-surplus slot — so deferring to a later slot costs strictly more
-// than charging in slot 0.
 // In passive_arbitrage the DP picks the cheapest charging source per slot
 // (PV when surplus exists, grid otherwise). Discharge is still confined to
 // local load — no battery export to grid. The strict-SC bias still

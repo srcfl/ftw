@@ -15,14 +15,7 @@ import (
 // single source of truth, so an old client polling forecast_trust always sees
 // the step the slider actually sits nearest.
 func (s *Server) plannerPrefsSnapshot() (trust config.ForecastTrust, export config.BatteryExport, safetyK float64, mappedMode string) {
-	_, export, storedK := s.deps.PlannerPrefs.Get()
-	var planner *config.Planner
-	if s.deps.Cfg != nil {
-		s.deps.CfgMu.RLock()
-		planner = s.deps.Cfg.Planner
-		s.deps.CfgMu.RUnlock()
-	}
-	safetyK = planner.EffectiveSafetyK(storedK)
+	_, export, safetyK = s.deps.PlannerPrefs.Get()
 	trust = config.TrustFromSafetyK(safetyK)
 	mappedMode = export.PlannerModeKey()
 	return
@@ -162,13 +155,7 @@ func (s *Server) applyPlannerPrefsLocked(safetyK float64, export config.BatteryE
 		}
 	}
 	if s.deps.MPC != nil {
-		var planner *config.Planner
-		if s.deps.Cfg != nil {
-			s.deps.CfgMu.RLock()
-			planner = s.deps.Cfg.Planner
-			s.deps.CfgMu.RUnlock()
-		}
-		s.deps.MPC.SetSafetyK(planner.EffectiveSafetyK(safetyK))
+		s.deps.MPC.SetSafetyK(safetyK)
 	}
 	return nil
 }

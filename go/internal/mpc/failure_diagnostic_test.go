@@ -18,7 +18,7 @@ type diagnosticFailureTransport struct {
 }
 
 func TestFailureEvidenceKeepsRejectedDownsideInputs(t *testing.T) {
-	svc := shadowTestService(t)
+	svc := plannerTestService(t)
 	start := time.Now().UTC().Truncate(time.Hour)
 	svc.now = func() time.Time { return start.Add(5 * time.Minute) }
 	svc.PV = func(time.Time, float64) float64 { return 1000 }
@@ -60,7 +60,7 @@ func (f *diagnosticFailureTransport) RoundTrip(_ context.Context, payload []byte
 func (f *diagnosticFailureTransport) Close() error { return nil }
 
 func TestFailureEvidenceKeepsExactWorkerExchangeAfterRecovery(t *testing.T) {
-	svc := shadowTestService(t)
+	svc := plannerTestService(t)
 	transport := &diagnosticFailureTransport{}
 	svc.Optimizer = &ExternalOptimizer{cfg: ExternalOptimizerConfig{Timeout: time.Second}, transport: transport}
 	plan := svc.Replan(context.Background())
@@ -87,7 +87,7 @@ func TestFailureEvidenceKeepsExactWorkerExchangeAfterRecovery(t *testing.T) {
 }
 
 func TestFailureEvidenceRetainsEffectiveLimitsWhenFallbackFails(t *testing.T) {
-	svc := shadowTestService(t)
+	svc := plannerTestService(t)
 	start := time.Now().UTC().Truncate(time.Hour)
 	svc.now = func() time.Time { return start.Add(5 * time.Minute) }
 	svc.FuseMaxW, svc.BaseLoad = 1000, 40000
@@ -139,7 +139,7 @@ func TestFailureEvidenceBoundsMalformedRepliesAndRetainedInputs(t *testing.T) {
 	if !large.Truncated || large.SizeBytes != 2*planningFailureByteLimit || large.Text != "" || large.JSON != nil {
 		t.Fatal("oversized reply was presented as complete JSON")
 	}
-	svc := shadowTestService(t)
+	svc := plannerTestService(t)
 	r := svc.beginReplan(context.Background(), "test-limit")
 	defer svc.finishReplan(r)
 	for len(slots) <= 600 {
@@ -181,7 +181,7 @@ func (o *supersededFailureOptimizer) Optimize(context.Context, []Slot, Params) (
 func (o *supersededFailureOptimizer) Close() error { return nil }
 
 func TestFailureEvidenceCannotBeOverwrittenBySupersededWork(t *testing.T) {
-	svc := shadowTestService(t)
+	svc := plannerTestService(t)
 	o := &supersededFailureOptimizer{started: make(chan struct{}), release: make(chan struct{})}
 	svc.Optimizer = o
 	done := make(chan struct{})
@@ -209,7 +209,7 @@ func TestFailureEvidenceCannotBeOverwrittenBySupersededWork(t *testing.T) {
 }
 
 func TestFailureEvidenceStorageRestoresWireAndRecoveryWithoutExecution(t *testing.T) {
-	svc := shadowTestService(t)
+	svc := plannerTestService(t)
 	transport := &diagnosticFailureTransport{}
 	svc.Optimizer = &ExternalOptimizer{cfg: ExternalOptimizerConfig{Timeout: time.Second}, transport: transport}
 	plan := svc.Replan(context.Background())
@@ -246,7 +246,7 @@ func TestFailureEvidenceStorageRestoresWireAndRecoveryWithoutExecution(t *testin
 }
 
 func TestFailureEvidenceStorageRejectsCorruptRecordsAndReportsReadErrors(t *testing.T) {
-	svc := shadowTestService(t)
+	svc := plannerTestService(t)
 	for _, raw := range []string{`{`, `null`, `{"schema_version":2}`, `{"schema_version":1,"inputs":{}}`, strings.Repeat(" ", planningFailureRecordByteLimit+1)} {
 		if err := svc.Store.SaveConfig(planningFailureConfigKey, raw); err != nil {
 			t.Fatal(err)
@@ -264,7 +264,7 @@ func TestFailureEvidenceStorageRejectsCorruptRecordsAndReportsReadErrors(t *test
 }
 
 func TestFailureEvidenceStorageFailureKeepsMemoryAndReportsError(t *testing.T) {
-	svc := shadowTestService(t)
+	svc := plannerTestService(t)
 	_ = svc.Store.Close()
 	svc.Replan(context.Background())
 	failure := svc.PlanningFailureSnapshot()
@@ -275,7 +275,7 @@ func TestFailureEvidenceStorageFailureKeepsMemoryAndReportsError(t *testing.T) {
 }
 
 func TestFailureEvidenceStorageMarksRecoveryAfterRestart(t *testing.T) {
-	svc := shadowTestService(t)
+	svc := plannerTestService(t)
 	valid := svc.Defaults
 	svc.Defaults.ChargeEfficiency = math.NaN()
 	svc.Replan(context.Background())
@@ -296,7 +296,7 @@ func TestFailureEvidenceStorageMarksRecoveryAfterRestart(t *testing.T) {
 }
 
 func TestFailureEvidenceStorageDoesNotHoldDispatchLock(t *testing.T) {
-	svc := shadowTestService(t)
+	svc := plannerTestService(t)
 	start := time.Now().UTC().Truncate(time.Hour)
 	svc.now = func() time.Time { return start.Add(5 * time.Minute) }
 	svc.Optimizer = &ExternalOptimizer{cfg: ExternalOptimizerConfig{Timeout: time.Second}, transport: &diagnosticFailureTransport{}}
@@ -331,7 +331,7 @@ func TestFailureEvidenceStorageDoesNotHoldDispatchLock(t *testing.T) {
 func TestNativeSupportFailureEvidenceMatchesRejectedWorkerRequest(t *testing.T) {
 	worker := nativeWorker(t, time.Second)
 	defer worker.Close()
-	svc := shadowTestService(t)
+	svc := plannerTestService(t)
 	svc.FuseMaxW = 11040
 	start := time.Now().UTC().Truncate(time.Hour)
 	svc.now = func() time.Time { return start.Add(5 * time.Minute) }

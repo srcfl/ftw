@@ -136,7 +136,7 @@ func TestNativeFleetFailureCannotDropAssetsIntoDP(t *testing.T) {
 			o := nativeWorker(t, 500*time.Millisecond)
 			defer o.Close()
 			wrapped := &EnergyplanOptimizer{ExternalOptimizer: o}
-			svc := shadowTestService(t)
+			svc := plannerTestService(t)
 			_, p := topologyFixture(2, 2)
 			svc.Defaults = p
 			svc.Optimizer = wrapped

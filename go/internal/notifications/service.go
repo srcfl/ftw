@@ -832,6 +832,10 @@ func (s *Service) observeAt(health map[string]telemetry.DriverHealth, now time.T
 			var since time.Duration
 			if h.LastSuccess != nil {
 				since = now.Sub(*h.LastSuccess)
+			} else if h.TickCount > 0 && !h.StartedAt.IsZero() {
+				// Polled but never succeeded: measure from start, as the
+				// watchdog does.
+				since = now.Sub(h.StartedAt)
 			}
 			key := rule.Type + "|" + driver
 

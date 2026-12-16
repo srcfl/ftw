@@ -19,18 +19,6 @@ import (
 // UTC-based Features(). Fresh state must earn new coverage.
 const stateKey = "pvmodel/state_utc"
 
-// legacyFeatureHash is the fingerprint of the feature space in force when the
-// envelope was introduced. State written before then carries no fingerprint,
-// but it was fitted against exactly this space, so it is still worth
-// restoring — and only while the running build still computes that space.
-//
-// This constant is frozen. The first change to Features moves FeatureHash()
-// away from it, and unversioned state is discarded from then on, which is the
-// whole point. Never update it to match a new FeatureHash(): that would
-// re-arm the migration under features the old coefficients were never fitted
-// against, restoring exactly the silent-wrong-model fault this guards.
-const legacyFeatureHash = "fd42eb2a7c1e9f55"
-
 // ClearSkyFunc is injected by main.go to decouple pvmodel from the
 // forecast package. Returns clear-sky GHI (W/m²) for the site's lat/lon
 // baked into the closure.
@@ -92,7 +80,7 @@ func NewService(st *state.Store, tel *telemetry.Store, cs ClearSkyFunc, cf Cloud
 	if st != nil {
 		if js, ok := st.LoadConfig(stateKey); ok && js != "" {
 			var m Model
-			res := modelstate.Unwrap(js, FeatureHash(), legacyFeatureHash, &m)
+			res := modelstate.Unwrap(js, FeatureHash(), &m)
 			reason := res.Reason
 			if res.OK() && m.Forgetting <= 0 {
 				// No forgetting factor means no usable RLS state, whatever
@@ -119,8 +107,7 @@ func NewService(st *state.Store, tel *telemetry.Store, cs ClearSkyFunc, cf Cloud
 				m.Beta[0] = 0
 				s.model = &m
 				slog.Info("pvmodel restored",
-					"samples", m.Samples, "mae_w", m.MAE, "quality", m.Quality(),
-					"unversioned", res.Legacy())
+					"samples", m.Samples, "mae_w", m.MAE, "quality", m.Quality())
 			}
 		}
 	}

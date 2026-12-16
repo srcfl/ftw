@@ -942,8 +942,8 @@ import {
         const cost = plan.total_cost_ore / 100;
         const costLabel = cost >= 0 ? 'expected cost' : 'expected earnings';
         // The cost and the age of the plan are for everyone. The planner's
-        // workings (mode, horizon, slots, solver, DP shadow, start SoC) show
-        // in the Advanced view.
+        // workings (mode, horizon, slots, solver, start SoC) show in the
+        // Advanced view.
         const parts = [];
         const expert = [];
         // The /api/mpc/plan response carries the INTERNAL mpc.Mode (e.g.
@@ -981,27 +981,6 @@ import {
           expert.push(
             `<span title="${escapeHTML(solverTitle)}"><span class="s-label">solver </span>` +
             `<span class="s-value">${escapeHTML(solverLabel)}</span></span>`
-          );
-        }
-        if (plan.dp_shadow) {
-          const shadow = plan.dp_shadow;
-          const energyplan = plan.solver?.backend === 'value_curve_rust';
-          const deltaSek = ((energyplan ? shadow.active_minus_shadow_terminal_corrected_ore : shadow.active_minus_shadow_ore) || 0) / 100;
-          const comparison = shadow.solver?.status === 'rejected' || !shadow.compared_slots
-            ? 'unavailable'
-            : deltaSek <= 0
-            ? `${Math.abs(deltaSek).toFixed(2)} ${state.currency} below DP`
-            : `${deltaSek.toFixed(2)} ${state.currency} above DP`;
-          const shadowTitle =
-            `Core DP shadow over ${shadow.compared_slots || 0} slots; ` +
-            (shadow.solver?.fallback_reason ? `${shadow.solver.fallback_reason}; ` : '') +
-            (energyplan ? 'cost includes end-of-horizon stored energy value; ' : '') +
-            `mean battery difference ${(shadow.mean_abs_battery_delta_w || 0).toFixed(0)} W; ` +
-            `direction disagreements ${shadow.direction_disagreements || 0}; ` +
-            `basis: ${shadow.forecast_basis || 'unknown'}. DP does not drive dispatch.`;
-          expert.push(
-            `<span title="${escapeHTML(shadowTitle)}"><span class="s-label">DP shadow </span>` +
-            `<span class="s-value">${escapeHTML(comparison)}</span></span>`
           );
         }
         const startSoc = socPercent(plan.initial_soc);

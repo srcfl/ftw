@@ -5,10 +5,9 @@
 // wedged into a device row is not editing, it is squinting -- so this opens as
 // its own surface with room to read the code.
 //
-// Ace is vendored under /vendor/ace/ rather than pulled from a CDN, for the
-// same reason three.js is: a gateway has to work without the internet, and a
-// driver editor is most needed exactly when something is wrong. It loads on
-// first open, not on page load.
+// Ace is vendored under /vendor/ace/ rather than pulled from a CDN: a gateway
+// has to work without the internet, and a driver editor is most needed exactly
+// when something is wrong. It loads on first open, not on page load.
 (function () {
   var S = (window.FTWSettings = window.FTWSettings || { tabs: {} });
 

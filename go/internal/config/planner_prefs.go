@@ -234,18 +234,6 @@ func MigrateOldDefaultSafetyK(k float64, stored, done string) (float64, bool) {
 	return k, true
 }
 
-// EffectiveSafetyK is the haircut scale the planner runs with, clamped to the
-// slider's range. An explicit pv_forecast_safety_k in YAML does not win here:
-// it seeds the first boot (ResolvePlannerPrefs) and nothing else — the Plan
-// card's slider owns the live value, the same stored-wins contract
-// forecast_trust itself has. The old precedence rendered the slider
-// permanently disabled with a "config.yaml wins" note, which is a config file
-// acting as a user interface. The receiver stays so call sites still ask the
-// config and get the same answer.
-func (p *Planner) EffectiveSafetyK(k float64) float64 {
-	return ClampSafetyK(k)
-}
-
 // PlannerPrefs is the in-memory household planner object. SQLite is the
 // durable copy; this is what /api/status reads on every poll. SafetyK is the
 // primitive; Trust is kept in step with it via TrustFromSafetyK.

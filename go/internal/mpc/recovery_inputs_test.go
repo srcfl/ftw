@@ -15,7 +15,7 @@ func TestRecoveryPublishesBeforeCorruptFutureInputs(t *testing.T) {
 	for _, external := range []bool{false, true} {
 		for _, fault := range []string{"nan pv", "infinite price"} {
 			t.Run(fault+map[bool]string{false: "/core", true: "/worker failure"}[external], func(t *testing.T) {
-				svc := shadowTestService(t)
+				svc := plannerTestService(t)
 				start := time.Now().UTC().Truncate(time.Hour)
 				svc.now = func() time.Time { return start.Add(5 * time.Minute) }
 				svc.Defaults.TerminalSoCPrice = 0 // derive it without the broken future tariff
@@ -78,7 +78,7 @@ func TestRecoveryMissingBatteryStateCannotInventEnergy(t *testing.T) {
 	for _, fleet := range []bool{false, true} {
 		for _, fault := range []string{"missing reading", "missing soc", "aged soc", "future soc", "nan soc", "offline", "command fault"} {
 			t.Run(fault+map[bool]string{false: "/aggregate", true: "/fleet"}[fleet], func(t *testing.T) {
-				svc := shadowTestService(t)
+				svc := plannerTestService(t)
 				svc.Tele = telemetry.NewStore()
 				if fleet {
 					svc.BatteryFleet = []BatteryFleetMember{{Driver: "battery", CapacityWh: 10000, MaxChargeW: 2000, MaxDischargeW: 2000}}
@@ -137,7 +137,7 @@ func (successfulPrefixOptimizer) Optimize(ctx context.Context, slots []Slot, p P
 func (successfulPrefixOptimizer) Close() error { return nil }
 
 func TestShortenedExternalPlanKeepsOptimizerIdentity(t *testing.T) {
-	svc := shadowTestService(t)
+	svc := plannerTestService(t)
 	start := time.Now().UTC().Truncate(time.Hour)
 	svc.now = func() time.Time { return start.Add(5 * time.Minute) }
 	svc.Optimizer = successfulPrefixOptimizer{}
@@ -164,7 +164,7 @@ func TestShortenedExternalPlanKeepsOptimizerIdentity(t *testing.T) {
 func TestRecoveryReportedExcessLoadsUseQualifiedCurrentMeasurement(t *testing.T) {
 	for _, forecastW := range []float64{21400, 55700} {
 		for _, qualified := range []bool{false, true} {
-			svc := shadowTestService(t)
+			svc := plannerTestService(t)
 			start := time.Now().UTC().Truncate(time.Hour)
 			svc.now = func() time.Time { return start.Add(5 * time.Minute) }
 			svc.FuseMaxW, svc.BaseLoad = 17250, forecastW

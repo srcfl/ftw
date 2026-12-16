@@ -166,23 +166,6 @@ func TestResolvePlannerPrefsPassiveStaysOff(t *testing.T) {
 	}
 }
 
-func TestPlannerEffectiveSafetyKIsTheStoredK(t *testing.T) {
-	// The slider owns the live haircut: a YAML k no longer wins (it only
-	// seeds the first boot, see TestResolvePlannerPrefsSeedsFromYAMLK).
-	yaml := 0.5
-	p := &Planner{PVForecastSafetyK: &yaml}
-	if got := p.EffectiveSafetyK(2); got != 2 {
-		t.Errorf("stored 2 → 2 despite YAML k, got %v", got)
-	}
-	if got := p.EffectiveSafetyK(0.85); got != 0.85 {
-		t.Errorf("fractional k must survive, got %v", got)
-	}
-	empty := &Planner{}
-	if got := empty.EffectiveSafetyK(3); got != 2 {
-		t.Errorf("out-of-range k=%v, want clamp to 2", got)
-	}
-}
-
 func TestParseForecastTrustRejectsJunk(t *testing.T) {
 	if _, ok := ParseForecastTrust("spicy"); ok {
 		t.Fatal("spicy must not parse")

@@ -2,9 +2,9 @@
 
 Ace 1.44.0, BSD-3-Clause. See `LICENSE`.
 
-Vendored rather than pulled from a CDN, for the same reason as `/vendor/three/`:
-a gateway has to work without reaching the internet, and a driver editor is
-most needed exactly when something is wrong.
+Vendored rather than pulled from a CDN: a gateway has to work without reaching
+the internet, and a driver editor is most needed exactly when something is
+wrong.
 
 Only the files the driver editor uses are here, taken from the `ace-builds`
 npm package (`src-min-noconflict/`):

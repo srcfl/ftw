@@ -176,9 +176,7 @@ buckets for five years. Hourly maintenance rolls complete minute hours into
 hourly buckets and deletes expired rows in short transactions that yield to
 live collection. It reads and writes no Parquet. A tick older than an
 interval that maintenance has closed returns an explicit collection error.
-Planner diagnostics stay in state.db for seven days. The old
-`state.cold_retention_days` setting no longer controls this policy; startup
-reports a stored nonzero value.
+Planner diagnostics stay in state.db for seven days.
 
 Dashboard site summaries keep 10-second rows for 24 hours, one-minute rows
 for 30 days and five-minute rows for two years.
@@ -258,9 +256,10 @@ remains explicit and atomic. See
 
 Beta and stable releases use the bundled Energyplan worker when `planner.engine` is unset
 on a supported host. It solves Core's downside PV forecast. Core validates its
-plan before publishing it, then runs a bounded Core DP shadow on the same input.
-A worker error, timeout or rejected plan invokes Core DP fallback. Core validates
-fallback plans too; a failed validation leaves the prior plan in place.
+plan before publishing it. A worker error, timeout or rejected plan invokes Core
+DP fallback. Core validates fallback plans too; a failed validation leaves the
+prior plan in place. With a backup reserve set, Core DP also prices the reserve
+after the plan is out; that never changes the plan's actions.
 
 `planner.engine: core` or `energyplan` selects an engine explicitly.
 Development builds and other hosts default to Core. Older `engine: python` values

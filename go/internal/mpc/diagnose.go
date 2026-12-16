@@ -117,7 +117,6 @@ type Diagnostic struct {
 	Horizon               int              `json:"horizon_slots"`
 	TotalCostOre          float64          `json:"total_cost_ore"`
 	Solver                *SolverInfo      `json:"solver,omitempty"`
-	DPShadow              *ShadowPlan      `json:"dp_shadow,omitempty"`
 	CautionOff            bool             `json:"caution_off,omitempty"`
 	OptimizerInput        json.RawMessage  `json:"optimizer_input,omitempty"`
 	Params                DiagnosticParams `json:"params"`
@@ -216,7 +215,6 @@ func buildDiagnostic(plan *Plan, slots []Slot, p Params, zone string,
 		Horizon:               plan.HorizonSlots,
 		TotalCostOre:          plan.TotalCostOre,
 		Solver:                plan.Solver,
-		DPShadow:              plan.DPShadow,
 		CautionOff:            plan.CautionOff,
 		OptimizerInput:        append(json.RawMessage(nil), plan.OptimizerInput...),
 		Params: DiagnosticParams{
@@ -458,7 +456,6 @@ func planFromDiagnostic(d *Diagnostic) (*Plan, []Slot, Params, time.Time, bool) 
 		TotalCostOre:   d.TotalCostOre,
 		Actions:        actions,
 		Solver:         d.Solver,
-		DPShadow:       d.DPShadow,
 		CautionOff:     d.CautionOff,
 		OptimizerInput: append(json.RawMessage(nil), d.OptimizerInput...),
 	}

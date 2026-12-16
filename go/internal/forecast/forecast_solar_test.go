@@ -91,7 +91,7 @@ func TestForecastSolar_RateLimitedError(t *testing.T) {
 // Zero or negative kWp is a config mistake — fail fast instead of
 // emitting a nonsense URL.
 func TestForecastSolar_RejectsZeroKWp(t *testing.T) {
-	fs := NewForecastSolar(35, 180, 0)
+	fs := NewForecastSolarMulti([]Array{{TiltDeg: 35, AzimuthDeg: 180}})
 	if _, err := fs.Fetch(context.Background(), 0, 0); err == nil {
 		t.Error("expected error for kWp=0, got nil")
 	}

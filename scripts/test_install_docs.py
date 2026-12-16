@@ -21,9 +21,6 @@ INSTALL_LINE_PAGES = (
     'docs/setup-guide/update-sv.md',
     'docs/setup-guide/en.md',
     'docs/setup-guide/sv.md',
-    'docs/setup-guide/de.md',
-    'docs/setup-guide/fr.md',
-    'docs/setup-guide/es.md',
 )
 
 # A fenced block, also one indented under a list item.

@@ -55,11 +55,7 @@ func decodeStored(c state.Configuration, database, baseDir string) (*Config, err
 	cfg.ConfigDatabase = database
 	cfg.Revision = c.Revision
 	cfg.LANPasswordHash = doc.LANPasswordHash
-	var legacy struct {
-		Config retiredDriverSettings `json:"config"`
-	}
-	_ = json.Unmarshal(c.Document, &legacy)
-	cfg.dropRetired(legacy.Config)
+	cfg.dropRetiredDriverSources()
 	var legacyControl struct {
 		Config retiredControlSettings `json:"config"`
 	}
@@ -294,16 +290,10 @@ func SaveStored(st *state.Store, path string, cfg *Config) error {
 	return saveStored(st, path, cfg, "")
 }
 
-// SaveStoredWithValues commits a settings change and its companion records
-// in the same SQLite transaction, for example a setup commit receipt.
-func SaveStoredWithValues(st *state.Store, path string, cfg *Config, values map[string]string) error {
-	return saveStoredValues(st, path, cfg, "", values, nil, nil)
-}
-
 // DropRetiredSettings rewrites stored settings that still carry settings of a
-// removed feature. Ask why kept an OpenRouter key there; nothing reads it, so
-// it must not stay in state.db and every backup. Device Support repositories,
-// driver control opt-ins and battery weights no longer do anything, and
+// removed feature. Ask why kept an OpenRouter key there. Nothing reads it, but
+// a restored backup from before v0.136 still holds it, and it must not stay in
+// state.db and every later backup. Battery weights no longer do anything,
 // planner.use_energy_dispatch is now planner.legacy_dispatch, and planner.mode
 // cheap_charge is now passive_arbitrage. Saving the typed Config, which loading
 // already cleaned, writes the document without them. It names what it removed.
@@ -318,7 +308,10 @@ func DropRetiredSettings(st *state.Store, path string, cfg *Config) ([]string, e
 	if err := json.Unmarshal(current.Document, &saved); err != nil {
 		return nil, err
 	}
-	removed := append(storedRetiredSettings(saved.Config), storedRetiredControl(saved.Config)...)
+	removed := storedRetiredControl(saved.Config)
+	if _, ok := saved.Config["assistant"]; ok {
+		removed = append(removed, "Ask why settings and API key")
+	}
 	if len(removed) == 0 {
 		return nil, nil
 	}
@@ -331,12 +324,6 @@ func saveStored(st *state.Store, path string, cfg *Config, sourceHash string) er
 
 // ErrReviewedConfigChanged means a save would differ from the reviewed document.
 var ErrReviewedConfigChanged = errors.New("configuration changed after review; validate and review the returned draft again")
-
-// SaveStoredReviewedWithValues checks the portable document after all save-time
-// normalization, before committing either settings or companion records.
-func SaveStoredReviewedWithValues(st *state.Store, path string, cfg *Config, values map[string]string, reviewedJSON []byte) error {
-	return SaveStoredReviewedWithCheck(st, path, cfg, values, reviewedJSON, nil)
-}
 
 // SaveStoredReviewedWithCheck checks authority after all save preparation,
 // immediately before committing the reviewed settings and companion records.

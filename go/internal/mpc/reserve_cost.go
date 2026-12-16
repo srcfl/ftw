@@ -14,9 +14,12 @@ import (
 // each net of the energy it leaves stored at the terminal price, is what
 // holding the reserve costs over the horizon; per day it is scaled to 24
 // hours. Core DP gives both numbers on one basis whichever planner made the
-// plan. It runs after publication, bounded as the Core DP shadow is, and
-// only adds the number to the plan: it never changes the plan's actions.
-// Core DP cannot plan several storages, so there the cost is unknown.
+// plan. It runs after publication, within reserveCostTimeout, and only adds
+// the number to the plan: it never changes the plan's actions. Core DP cannot
+// plan several storages, so there the cost is unknown.
+
+// reserveCostTimeout bounds the two solves together.
+const reserveCostTimeout = 10 * time.Second
 
 // withoutReserve is slots without the reserve's floors and refill target,
 // keeping a battery goal's target and any SoC band. The cost of the
@@ -40,6 +43,16 @@ func withoutReserve(slots []Slot, goal *GoalPlan, bands []BandPlan) []Slot {
 		stampPlannedBand(out, b)
 	}
 	return out
+}
+
+// replayedGridCost is what a plan's grid energy costs, on Core's grid cost
+// model.
+func replayedGridCost(slots []Slot, p Params, plan Plan) float64 {
+	total := 0.0
+	for i, slot := range slots {
+		total += SlotGridCostOre(slot, plan.Actions[i].GridW*slot.DurationHours()/1000, p)
+	}
+	return total
 }
 
 // reserveCostOre is the terminal-corrected cost of holding the reserve over
@@ -88,10 +101,10 @@ func (s *Service) startReserveCost(plan Plan, slots []Slot, p Params) {
 		return
 	}
 	s.reserveCostBusy = true
-	s.shadowWG.Add(1)
+	s.reserveCostWG.Add(1)
 	s.mu.Unlock()
 	go func() {
-		defer s.shadowWG.Done()
+		defer s.reserveCostWG.Done()
 		defer func() {
 			if r := recover(); r != nil {
 				slog.Error("mpc: reserve cost panicked", "panic", r, "decision_id", plan.DecisionID)
@@ -100,11 +113,7 @@ func (s *Service) startReserveCost(plan Plan, slots []Slot, p Params) {
 			s.reserveCostBusy = false
 			s.mu.Unlock()
 		}()
-		timeout := s.shadowTimeout
-		if timeout == 0 {
-			timeout = coreDPShadowTimeout
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		ctx, cancel := context.WithTimeout(context.Background(), reserveCostTimeout)
 		defer cancel()
 		horizon, perDay, err := reserveCostOre(ctx, slots, without, p)
 		if err != nil {

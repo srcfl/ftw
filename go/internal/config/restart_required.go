@@ -9,7 +9,7 @@ import "reflect"
 //
 // Restart is only for process wiring that is constructed once: listen
 // sockets, database files, price/planner/nova/OCPP/EV clients. Ordinary
-// operator settings (retention, gain, tick rate, watchdog, weather
+// operator settings (gain, tick rate, watchdog, weather
 // geometry, price tariff, planner SoC) apply live. Keep this in sync
 // with cmd/ftw/main.go's applier. When in doubt, list the section —
 // a stale silent process is worse than an extra prompt.

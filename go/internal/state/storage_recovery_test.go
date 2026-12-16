@@ -283,9 +283,13 @@ func TestBetaConversionKeepsOriginalsAndResumesAfterPublish(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	pts, err := s.loadArchiveSeriesRaw(context.Background(), "meter", "power", 1, 2300)
-	if err != nil || len(pts) != 2300 {
-		t.Fatalf("converted data=%d %v", len(pts), err)
+	var converted int
+	err = s.history.QueryRow(`SELECT COUNT(*) FROM ts_samples s
+		JOIN ts_drivers d ON d.id = s.driver_id
+		JOIN ts_metrics m ON m.id = s.metric_id
+		WHERE d.name = 'meter' AND m.name = 'power' AND s.ts_ms BETWEEN 1 AND 2300`).Scan(&converted)
+	if err != nil || converted != 2300 {
+		t.Fatalf("converted data=%d %v", converted, err)
 	}
 	if got, _ := s.LoadConfig("saved_goal"); got != "80% by 07:00" {
 		t.Fatal("goal changed", got)

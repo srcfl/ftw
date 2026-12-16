@@ -33,10 +33,6 @@ type tcpClient struct {
 	conn                 net.Conn
 }
 
-func newTCPClient(addr string, timeout, keepAlive time.Duration) *tcpClient {
-	return newTCPClientWithOptions(addr, timeout, keepAlive, false)
-}
-
 func newTCPClientWithOptions(addr string, timeout, keepAlive time.Duration, allowUnverifiedLocal bool) *tcpClient {
 	return &tcpClient{
 		addr:                 addr,

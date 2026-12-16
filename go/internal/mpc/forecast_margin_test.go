@@ -43,11 +43,11 @@ func (o *optionalMarginOptimizer) Optimize(ctx context.Context, slots []Slot, p 
 func TestNativeForecastMarginKeepsPointAfterOptionalFailure(t *testing.T) {
 	for _, fault := range []string{"infeasible", "broken reply", "timeout", "invalid plan"} {
 		t.Run(fault, func(t *testing.T) {
-			svc := shadowTestService(t)
+			svc := plannerTestService(t)
 			start := time.Now().UTC().Truncate(time.Hour)
 			svc.now = func() time.Time { return start.Add(5 * time.Minute) }
 			worker := nativeWorker(t, time.Second)
-			t.Cleanup(func() { svc.replanWG.Wait(); svc.shadowWG.Wait(); _ = worker.Close() })
+			t.Cleanup(func() { svc.replanWG.Wait(); _ = worker.Close() })
 			optimizer := &optionalMarginOptimizer{worker: worker, fault: fault}
 			svc.Optimizer = optimizer
 			svc.Defaults.MaxChargeW, svc.Defaults.MaxDischargeW = 0, 0
@@ -67,7 +67,6 @@ func TestNativeForecastMarginKeepsPointAfterOptionalFailure(t *testing.T) {
 				defer cancel()
 			}
 			plan := svc.Replan(ctx)
-			svc.shadowWG.Wait()
 			if plan == nil || len(plan.Actions) != 4 || plan.Solver.Engine != "native" || plan.Solver.Fallback || optimizer.calls != 2 {
 				t.Fatalf("optional failure lost the native point plan: status=%+v calls=%d", svc.PlanSnapshot(), optimizer.calls)
 			}
@@ -90,7 +89,6 @@ func TestNativeForecastMarginKeepsPointAfterOptionalFailure(t *testing.T) {
 			if next := svc.Replan(context.Background()); next == nil || next.CautionOff || next.Solver.Engine != "native" {
 				t.Fatalf("working caution did not clear the flag on the Energyplan path: %+v", svc.PlanSnapshot())
 			}
-			svc.shadowWG.Wait()
 		})
 	}
 }
@@ -99,12 +97,12 @@ func TestNativeForecastMarginInvalidPVKeepsFullPointHorizon(t *testing.T) {
 	for _, backend := range []string{"core", "native"} {
 		for _, badSlot := range []int{0, 2} {
 			t.Run(fmt.Sprintf("%s/slot%d", backend, badSlot), func(t *testing.T) {
-				svc := shadowTestService(t)
+				svc := plannerTestService(t)
 				start := time.Now().UTC().Truncate(time.Hour)
 				svc.now = func() time.Time { return start.Add(5 * time.Minute) }
 				if backend == "native" {
 					worker := nativeWorker(t, time.Second)
-					t.Cleanup(func() { svc.replanWG.Wait(); svc.shadowWG.Wait(); _ = worker.Close() })
+					t.Cleanup(func() { svc.replanWG.Wait(); _ = worker.Close() })
 					svc.Optimizer = &EnergyplanOptimizer{ExternalOptimizer: worker}
 				}
 				svc.ForecastSnapshot = func(time.Time, []state.ForecastPoint) ForecastInputs {
@@ -112,7 +110,6 @@ func TestNativeForecastMarginInvalidPVKeepsFullPointHorizon(t *testing.T) {
 						Risk: func(_, risk []Slot, _ float64) { risk[badSlot].PVW = math.NaN() }}
 				}
 				plan := svc.Replan(context.Background())
-				svc.shadowWG.Wait()
 				if plan == nil || len(plan.Actions) != 4 || len(svc.lastSlots) != 4 {
 					t.Fatal("invalid optional PV removed a valid point interval")
 				}
@@ -128,10 +125,10 @@ func TestNativeForecastMarginInvalidPVKeepsFullPointHorizon(t *testing.T) {
 func TestNativeForecastMarginRetainsRealDepartureShortfall(t *testing.T) {
 	for _, backend := range []string{"core", "native", "worker unavailable"} {
 		t.Run(backend, func(t *testing.T) {
-			svc := shadowTestService(t)
+			svc := plannerTestService(t)
 			if backend == "native" {
 				worker := nativeWorker(t, time.Second)
-				t.Cleanup(func() { svc.replanWG.Wait(); svc.shadowWG.Wait(); _ = worker.Close() })
+				t.Cleanup(func() { svc.replanWG.Wait(); _ = worker.Close() })
 				svc.Optimizer = &EnergyplanOptimizer{ExternalOptimizer: worker}
 			} else if backend == "worker unavailable" {
 				svc.Optimizer = &physicsGateFailingOptimizer{}
@@ -154,7 +151,6 @@ func TestNativeForecastMarginRetainsRealDepartureShortfall(t *testing.T) {
 					}}
 			}
 			plan := svc.Replan(context.Background())
-			svc.shadowWG.Wait()
 			want := 10380 - 4140*(55.0/60)*.9
 			if plan == nil || len(plan.Actions) != 4 || math.Abs(plan.LoadpointShortfallWh["car"]-want) > 1 || plan.Actions[0].LoadpointW != 4140 {
 				t.Fatalf("unreachable goal changed the real shortfall: %+v", svc.PlanSnapshot())
@@ -380,7 +376,7 @@ func TestNativeForecastMarginBadOptionalParametersKeepPoint(t *testing.T) {
 				raw  any
 			}{{"NaN", math.NaN(), "NaN"}, {"positive infinity", math.Inf(1), "+Inf"}, {"negative infinity", math.Inf(-1), "-Inf"}, {"negative", -1, float64(-1)}} {
 				t.Run(backend+"/"+field+"/"+bad.name, func(t *testing.T) {
-					svc := shadowTestService(t)
+					svc := plannerTestService(t)
 					start := time.Now().UTC().Truncate(time.Hour)
 					svc.now = func() time.Time { return start.Add(5 * time.Minute) }
 					svc.Defaults.MaxChargeW, svc.Defaults.MaxDischargeW = 0, 0
@@ -388,7 +384,7 @@ func TestNativeForecastMarginBadOptionalParametersKeepPoint(t *testing.T) {
 					svc.PV = func(time.Time, float64) float64 { return 1000 }
 					if backend == "native" {
 						worker := nativeWorker(t, time.Second)
-						t.Cleanup(func() { svc.replanWG.Wait(); svc.shadowWG.Wait(); _ = worker.Close() })
+						t.Cleanup(func() { svc.replanWG.Wait(); _ = worker.Close() })
 						svc.Optimizer = &EnergyplanOptimizer{ExternalOptimizer: worker}
 					}
 					switch field {
@@ -400,7 +396,6 @@ func TestNativeForecastMarginBadOptionalParametersKeepPoint(t *testing.T) {
 						svc.PVForecastSafetyK = bad.v
 					}
 					plan := svc.Replan(context.Background())
-					svc.shadowWG.Wait()
 					if plan == nil || len(plan.Actions) != 4 || len(svc.PlanSnapshot().Warnings) == 0 {
 						t.Fatalf("optional %s blocked the point plan: %+v", field, svc.PlanSnapshot())
 					}

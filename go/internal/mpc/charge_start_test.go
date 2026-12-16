@@ -155,7 +155,7 @@ func TestChargeStartIsPricedInEnergy(t *testing.T) {
 func TestServicePricesChargeStartsFromTheForecast(t *testing.T) {
 	now := time.Now().UTC()
 	cost := func(tempC float64) float64 {
-		svc := shadowTestService(t)
+		svc := plannerTestService(t)
 		svc.now = func() time.Time { return now }
 		hour := now.Truncate(time.Hour)
 		var rows []state.ForecastPoint
