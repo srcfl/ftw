@@ -286,7 +286,9 @@ func TestPartialTimeSurvivesFallbackShadowAndDiagnostic(t *testing.T) {
 				if fail {
 					return Plan{}, fmt.Errorf("injected worker failure")
 				}
-				return OptimizeContext(context.Background(), slots, p)
+				plan, err := OptimizeContext(context.Background(), slots, p)
+				plan.Solver = &SolverInfo{Engine: "test", Status: "optimal"}
+				return plan, err
 			}}
 			svc := newCancellationTestService(t, o)
 			now := time.Now().UTC().Truncate(time.Hour).Add(10 * time.Minute)
@@ -302,8 +304,9 @@ func TestPartialTimeSurvivesFallbackShadowAndDiagnostic(t *testing.T) {
 			if fail && (plan.Solver == nil || !plan.Solver.Fallback) {
 				t.Fatal("fallback identity lost")
 			}
-			if !fail && (plan.DPShadow == nil || plan.DPEvaluationShadow == nil) {
-				t.Fatal("missing comparisons")
+			svc.shadowWG.Wait()
+			if !fail && svc.Latest().DPShadow == nil {
+				t.Fatal("missing comparison")
 			}
 			diag := svc.Diagnose()
 			restored, slots, params, _, ok := planFromDiagnostic(diag)

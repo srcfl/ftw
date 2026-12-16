@@ -45,8 +45,8 @@ type PVResidualCorrector func(now, tTarget time.Time, basePrediction float64) fl
 type LoadPredictor func(t time.Time) float64
 
 // plannerWeatherLookback keeps the hourly weather row that can overlap the
-// first price slot in a plan or twin-drift comparison. Production forecast
-// writers store 60-minute rows.
+// first price slot in a plan. Production forecast writers store 60-minute
+// rows.
 const plannerWeatherLookback = time.Hour
 
 // longestPriceSlot is the longest price row a provider publishes. A row that
@@ -165,10 +165,10 @@ type Service struct {
 	// models' lock.
 	LearnedBatteryLimits func(driver string, tempC *float64) []battery.Plateau
 	Load                 LoadPredictor // optional — overrides flat BaseLoad
-	// Optimizer is the external mathematical planning engine. Nil — the
-	// default since #1020 — makes the in-process Go DP the champion. When
-	// non-nil, any engine/process/validation failure falls back to the DP for
-	// this replan and is recorded in Plan.Solver.
+	// Optimizer is the external planning engine, the bundled Energyplan worker
+	// in a release. It plans on the caution forecast first. If it fails, Core's
+	// own DP makes the plan and Plan.Solver records the fallback. Nil makes
+	// Core's DP the planner (planner.engine: core).
 	Optimizer PlanOptimizer
 
 	// PVUncertaintyW returns the current PV forecast error std (W) — wired to
@@ -218,29 +218,11 @@ type Service struct {
 	PVDivergenceWh   float64       // |integrated gap|; 0 disables (default 250 Wh)
 	LoadDivergenceWh float64       // |integrated gap|; 0 disables (default 200 Wh)
 
-	// TwinDriftPVW and TwinDriftLoadW trigger a replan when the PV /
-	// load twin's CURRENT prediction over the next TwinDriftHorizonSlots
-	// slots diverges (RMSE, W) from the prediction snapshot baked into
-	// the active plan. Complements the integral-of-error path: the
-	// integrators only see the current slot, but the twins self-correct
-	// continuously (RLS) — so when their next-few-hours forecast shifts
-	// materially, the plan goes stale even while the current slot looks
-	// fine. 0 disables.
-	TwinDriftPVW          float64 // RMSE threshold (W), default 250
-	TwinDriftLoadW        float64 // RMSE threshold (W), default 200
-	TwinDriftHorizonSlots int     // how many forward slots to compare (default 16 ≈ 4 h @15-min)
-
 	// Leaky integrals (Wh) of (actual − predicted) over the last
 	// ~WindowMin minutes. Decayed each tick so old divergence fades.
 	pvErrIntWh   float64
 	loadErrIntWh float64
 	lastTickMs   int64
-
-	// plannedPredictions snapshots the per-slot PV + load predictions
-	// the most recent successful replan was built on, so the twin-drift
-	// detector can compare today's prediction against the one the active
-	// plan committed to. Updated under s.mu in replan().
-	plannedPredictions *plannedPredictions
 
 	// SiteMeter is the driver name whose meter reading represents the
 	// site's grid connection. Used by the reactive-replan check to
@@ -323,19 +305,6 @@ type Service struct {
 	// stopped closes after every accepted replan has returned and the optional
 	// optimizer has closed. Concurrent Stop callers wait on this boundary.
 	stopped chan struct{}
-}
-
-// plannedPredictions captures the PV + load twin predictions the most
-// recent replan was built on, plus the slot grid they were sampled at.
-// The twin-drift check polls the predictors again at the same slot
-// timestamps and computes RMSE — any material shift means the plan is
-// running on a forecast the twins have since corrected away from.
-type plannedPredictions struct {
-	pv        []float64   // per-slot W (magnitude, ≥ 0)
-	pvCovered []bool      // the issued plan had weather for this PV sample
-	load      []float64   // per-slot W (≥ 0)
-	slotStart []time.Time // slot-start timestamps for re-sampling
-	builtAt   time.Time
 }
 
 // replanRequest is an immutable snapshot of the caller's intent. In
@@ -475,16 +444,13 @@ func New(st *state.Store, tl *telemetry.Store, zone string, p Params) *Service {
 		// Pi 4 (51 SoC × 21 action × 193 slots DP, sub-1 % CPU) — being
 		// stingy was leaving stale plans in place every time the cover-
 		// load reactive carve-out fired (PR #378).
-		MinReplanGap:          30 * time.Second,
-		PVDivergenceWh:        250, // 250 Wh sustained gap over ~8 min
-		LoadDivergenceWh:      200,
-		TwinDriftPVW:          250,
-		TwinDriftLoadW:        200,
-		TwinDriftHorizonSlots: 16, // ~4 h at 15-min slots — short enough to keep RMSE meaningful
-		decisionIDFactory:     uuid.NewString,
-		stop:                  make(chan struct{}),
-		done:                  make(chan struct{}),
-		stopped:               make(chan struct{}),
+		MinReplanGap:      30 * time.Second,
+		PVDivergenceWh:    250, // 250 Wh sustained gap over ~8 min
+		LoadDivergenceWh:  200,
+		decisionIDFactory: uuid.NewString,
+		stop:              make(chan struct{}),
+		done:              make(chan struct{}),
+		stopped:           make(chan struct{}),
 	}
 	s.restorePlanningFailure()
 	return s
@@ -1313,7 +1279,6 @@ func (s *Service) loop(ctx context.Context) {
 			s.replan(ctx, "scheduled")
 		case <-reactiveTick:
 			s.checkDivergence(ctx)
-			s.checkTwinDrift(ctx)
 		}
 	}
 }
@@ -1416,157 +1381,6 @@ func (s *Service) checkDivergence(ctx context.Context) {
 	s.pvErrIntWh = 0
 	s.loadErrIntWh = 0
 	s.mu.Unlock()
-	s.replan(ctx, reason)
-}
-
-// snapshotPredictions samples the PV + load twins at the build-time slot
-// grid so the twin-drift detector can later re-sample at the same
-// timestamps and compute RMSE. Returns nil when neither predictor is
-// wired — twin-drift is a no-op in that case.
-func (s *Service) snapshotPredictions(slots []Slot, forecasts []state.ForecastPoint, pvFn PVPredictor, loadFn LoadPredictor) *plannedPredictions {
-	if s == nil || (pvFn == nil && loadFn == nil) {
-		return nil
-	}
-	horizon := s.TwinDriftHorizonSlots
-	if horizon <= 0 {
-		horizon = 16
-	}
-	n := len(slots)
-	if n > horizon {
-		n = horizon
-	}
-	if n == 0 {
-		return nil
-	}
-	pp := &plannedPredictions{
-		slotStart: make([]time.Time, n),
-		builtAt:   time.Now(),
-	}
-	if pvFn != nil {
-		pp.pv = make([]float64, n)
-		pp.pvCovered = make([]bool, n)
-	}
-	if loadFn != nil {
-		pp.load = make([]float64, n)
-	}
-	for i := 0; i < n; i++ {
-		ts := time.UnixMilli(slots[i].StartMs).UTC()
-		pp.slotStart[i] = ts
-		if pvFn != nil {
-			_, directInput := lookupPVInput(forecasts, slots[i].StartMs)
-			cloud, cloudInput := lookupCloudInput(forecasts, slots[i].StartMs)
-			if directInput == nil && cloudInput == nil {
-				// The plan did not call the twin without a covered weather
-				// interval, so this slot has no model-drift baseline either.
-			} else {
-				pp.pvCovered[i] = true
-				pv := pvFn(ts, cloud)
-				if math.IsNaN(pv) || math.IsInf(pv, 0) || pv < 0 {
-					pv = 0
-				}
-				pp.pv[i] = pv
-			}
-		}
-		if loadFn != nil {
-			ld := loadFn(ts)
-			if math.IsNaN(ld) || math.IsInf(ld, 0) || ld < 0 {
-				ld = 0
-			}
-			pp.load[i] = ld
-		}
-	}
-	return pp
-}
-
-// checkTwinDrift compares the PV + load twin's CURRENT predictions over
-// the next horizon slots to the snapshot the active plan was built on.
-// RMSE per signal; trigger replan when either exceeds its threshold.
-// Subject to MinReplanGap cooldown. No-op when no snapshot exists (e.g.
-// before the first replan) or predictors aren't wired.
-func (s *Service) checkTwinDrift(ctx context.Context) {
-	if s == nil {
-		return
-	}
-	s.mu.RLock()
-	pp := s.plannedPredictions
-	last := s.lastReplanAt
-	pvThresh := s.TwinDriftPVW
-	loadThresh := s.TwinDriftLoadW
-	pvFn := s.PV
-	loadFn := s.Load
-	s.mu.RUnlock()
-	if pp == nil || len(pp.slotStart) == 0 {
-		return
-	}
-	if pvFn == nil && loadFn == nil {
-		return
-	}
-	if pvThresh <= 0 && loadThresh <= 0 {
-		return
-	}
-	if time.Since(last) < s.MinReplanGap {
-		return
-	}
-
-	// Re-sample at the same slot timestamps. Need forecasts again for
-	// cloud lookup (PV predictor signature). Read from store; on error
-	// we fall back to a 50% cloud prior — the comparison is still valid
-	// because the original snapshot would have used the same fallback.
-	var forecasts []state.ForecastPoint
-	if s.Store != nil && pvFn != nil {
-		untilMs := pp.slotStart[len(pp.slotStart)-1].UnixMilli() + 24*3600*1000
-		sinceMs := pp.slotStart[0].Add(-plannerWeatherLookback).UnixMilli()
-		if fs, err := s.Store.LoadForecasts(sinceMs, untilMs); err == nil {
-			forecasts = fs
-		}
-	}
-
-	var pvSumSq, loadSumSq float64
-	pvCount, loadCount := 0, 0
-	for i, ts := range pp.slotStart {
-		if pvFn != nil && pvThresh > 0 && len(pp.pv) == len(pp.slotStart) {
-			covered := len(pp.pvCovered) == 0 || (len(pp.pvCovered) == len(pp.slotStart) && pp.pvCovered[i])
-			if covered {
-				cloud := lookupCloud(forecasts, ts.UnixMilli())
-				pv := pvFn(ts, cloud)
-				if math.IsNaN(pv) || math.IsInf(pv, 0) || pv < 0 {
-					pv = 0
-				}
-				d := pv - pp.pv[i]
-				pvSumSq += d * d
-				pvCount++
-			}
-		}
-		if loadFn != nil && loadThresh > 0 && len(pp.load) == len(pp.slotStart) {
-			ld := loadFn(ts)
-			if math.IsNaN(ld) || math.IsInf(ld, 0) || ld < 0 {
-				ld = 0
-			}
-			d := ld - pp.load[i]
-			loadSumSq += d * d
-			loadCount++
-		}
-	}
-	var pvRMSE, loadRMSE float64
-	if pvCount > 0 {
-		pvRMSE = math.Sqrt(pvSumSq / float64(pvCount))
-	}
-	if loadCount > 0 {
-		loadRMSE = math.Sqrt(loadSumSq / float64(loadCount))
-	}
-
-	reason := ""
-	switch {
-	case pvThresh > 0 && pvRMSE > pvThresh:
-		reason = "twin-drift-pv"
-		slog.Info("mpc: reactive replan", "trigger", "twin-drift-pv", "rmse", pvRMSE)
-	case loadThresh > 0 && loadRMSE > loadThresh:
-		reason = "twin-drift-load"
-		slog.Info("mpc: reactive replan", "trigger", "twin-drift-load", "rmse", loadRMSE)
-	}
-	if reason == "" {
-		return
-	}
 	s.replan(ctx, reason)
 }
 
@@ -1693,7 +1507,7 @@ func (s *Service) beginReplanLocked(ctx context.Context, reason string) replanRe
 	if s.activeReplanCancel != nil {
 		s.activeReplanCancel()
 	}
-	if usesDownsidePV(s.Optimizer) && s.shadowCancel != nil {
+	if s.shadowCancel != nil {
 		s.shadowCancel()
 	}
 	canceledByService := &atomic.Bool{}
@@ -2239,13 +2053,9 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 	}
 	var plan Plan
 	coreChampion := s.Optimizer == nil
-	downsidePrimary := usesDownsidePV(s.Optimizer)
-	if downsidePrimary {
-		slots = fallbackSlots
-	}
+	slots = fallbackSlots
 	if coreChampion {
 		// Keep a point plan before trying optional forecast caution.
-		slots = fallbackSlots
 		solverInputs = baseForecastSlots
 		solveStart := time.Now()
 		choice, err := corePlanWithForecastRecovery(context.WithoutCancel(ctx), slots, baseForecastSlots, p, baseLoad, liveLoadOK, s.planningNow)
@@ -2268,25 +2078,20 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 		setCoreReserveSolver(&plan, p, msSince(solveStart))
 	} else {
 		solverInputs = slots
-		var candidate Plan
-		var err error
-		if downsidePrimary {
-			choice, solveErr := planWithForecastMargin(ctx, baseForecastSlots, fallbackSlots, p, s.planningNow,
-				func(ctx context.Context, inputs []Slot, p Params) (Plan, []Slot, error) {
-					plan, err := s.Optimizer.Optimize(ctx, inputs, p)
-					return plan, inputs, err
-				})
-			candidate, slots, err = choice.plan, choice.slots, solveErr
-			cautionOff = cautionOff || choice.withoutCaution
-			if choice.warning != "" {
-				s.recordPlanningFailure(request, "forecast_caution", choice.warning, fallbackSlots, p, choice.marginErr)
-				warnings = append(warnings, choice.warning)
-			}
-			if err == nil {
-				fallbackSlots = append([]Slot(nil), slots...)
-			}
-		} else {
-			candidate, err = s.Optimizer.Optimize(ctx, slots, p)
+		choice, err := planWithForecastMargin(ctx, baseForecastSlots, fallbackSlots, p, s.planningNow,
+			func(ctx context.Context, inputs []Slot, p Params) (Plan, []Slot, error) {
+				plan, err := s.Optimizer.Optimize(ctx, inputs, p)
+				return plan, inputs, err
+			})
+		candidate := choice.plan
+		slots = choice.slots
+		cautionOff = cautionOff || choice.withoutCaution
+		if choice.warning != "" {
+			s.recordPlanningFailure(request, "forecast_caution", choice.warning, fallbackSlots, p, choice.marginErr)
+			warnings = append(warnings, choice.warning)
+		}
+		if err == nil {
+			fallbackSlots = append([]Slot(nil), slots...)
 		}
 		solverInputs = slots
 		optimizerErr = err
@@ -2304,8 +2109,7 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 					break
 				}
 				if retryErr == nil {
-					// Only a downside planner solved the caution forecast.
-					cautionOff = cautionOff || (downsidePrimary && !sameForecast(fallbackSlots, baseForecastSlots))
+					cautionOff = cautionOff || !sameForecast(fallbackSlots, baseForecastSlots)
 					candidate, slots, err = recovered, attempt.slots, nil
 					baseForecastSlots = append([]Slot(nil), attempt.base...)
 					fallbackSlots = append([]Slot(nil), attempt.slots...)
@@ -2323,58 +2127,6 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 			return s.canceledReplan(request, "primary-solve")
 		}
 		if err == nil {
-			if downsidePrimary || coreDPModelError(p) != nil {
-				candidate.DPEvaluationShadow = nil
-				candidate.DPShadow = nil
-				candidate.Baselines = nil
-				slog.Debug("mpc: deferring Core DP comparison",
-					"background", downsidePrimary,
-					"soc_start", p.InitialSoC,
-					"soc_min", p.SoCMin,
-					"soc_max", p.SoCMax)
-			} else {
-				evaluationStart := time.Now()
-				dpEvaluation := Optimize(slots, p)
-				dpEvaluation.Solver = coreSolverInfo(p, msSince(evaluationStart))
-				candidate.DPEvaluationShadow = compareDPShadow(candidate, dpEvaluation)
-				candidate.DPEvaluationShadow.ForecastBasis = "same base forecast input"
-				candidate.DPEvaluationShadow.Solver = dpEvaluation.Solver
-				candidate.DPEvaluationShadow.TotalCostOre = dpEvaluation.TotalCostOre
-				candidate.DPEvaluationShadow.ActiveMinusShadowOre = candidate.TotalCostOre - dpEvaluation.TotalCostOre
-				if candidate.DPEvaluationShadow.FirstAction != nil {
-					mode, _, _ := actionToSlot(*candidate.DPEvaluationShadow.FirstAction, p.Mode)
-					candidate.DPEvaluationShadow.FirstAction.EMSMode = mode
-				}
-
-				downsideStart := time.Now()
-				dpShadow := Optimize(fallbackSlots, p)
-				dpShadow.Solver = coreSolverInfo(p, msSince(downsideStart))
-				candidate.DPShadow = compareDPShadow(candidate, dpShadow)
-				candidate.DPShadow.ForecastBasis = "downside-pv fallback input"
-				candidate.DPShadow.Solver = dpShadow.Solver
-				candidate.DPShadow.TotalCostOre = dpShadow.TotalCostOre
-				candidate.DPShadow.ActiveMinusShadowOre = candidate.TotalCostOre - dpShadow.TotalCostOre
-				if candidate.DPShadow.FirstAction != nil {
-					mode, _, _ := actionToSlot(*candidate.DPShadow.FirstAction, p.Mode)
-					candidate.DPShadow.FirstAction.EMSMode = mode
-				}
-
-				optimizerSolveMs := 0.0
-				if candidate.Solver != nil {
-					optimizerSolveMs = candidate.Solver.SolveMs
-				}
-				slog.Info("mpc: active optimizer vs DP shadow",
-					"optimizer_cost_ore", candidate.TotalCostOre,
-					"dp_evaluation_cost_ore", dpEvaluation.TotalCostOre,
-					"active_minus_evaluation_ore", candidate.DPEvaluationShadow.ActiveMinusShadowOre,
-					"dp_shadow_cost_ore", dpShadow.TotalCostOre,
-					"active_minus_shadow_ore", candidate.DPShadow.ActiveMinusShadowOre,
-					"optimizer_solve_ms", optimizerSolveMs)
-			}
-			if request.wasCanceledByService() {
-				return s.canceledReplan(request, "dp-shadow")
-			}
-
 			plan = candidate
 		} else if overrun := (*planOverrun)(nil); errors.As(err, &overrun) && coreDPModelError(p) != nil {
 			// Core cannot plan this site itself. The worker's plan keeps
@@ -2388,7 +2140,7 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 			plan = overrun.plan
 			// planWithForecastMargin returns only a point solve's error, so
 			// this plan leaves out a caution forecast that differed.
-			if downsidePrimary && !sameForecast(baseForecastSlots, fallbackSlots) {
+			if !sameForecast(baseForecastSlots, fallbackSlots) {
 				cautionOff = true
 				warnings = append(warnings, "Forecast caution gave no plan Core could publish; using the point forecast.")
 			}
@@ -2497,19 +2249,6 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 		plan.Baselines = &bl
 	}
 
-	// Snapshot the twin predictions that went into this plan so the
-	// twin-drift detector can compare today's predictor output against
-	// the prediction the plan committed to. Sampled at the same slot
-	// timestamps buildSlots used. forecasts cloud lookup mirrors the
-	// path buildSlots takes for the PV predictor so the snapshot is
-	// apples-to-apples with what's re-sampled later.
-	var pp *plannedPredictions
-	if captured.Resolve == nil {
-		pp = s.snapshotPredictions(slots, forecasts, pv, load)
-	}
-	// The legacy shadow must not trigger drift replans for a primary forecast
-	// it did not produce. Scheduled and live-power replan triggers still apply.
-
 	s.mu.Lock()
 	if s.stopping || request.wasCanceledByService() {
 		s.mu.Unlock()
@@ -2570,7 +2309,6 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 	s.lastParams = p
 	s.lastLoadpointID = loadpointID
 	s.lastReplanAt = time.Now()
-	s.plannedPredictions = pp
 	s.lastReason = request.reason
 	s.publishedReplanGeneration = request.generation
 	s.lastPlanningError = ""
@@ -2638,7 +2376,7 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 	// The plan is published and persisted before the challenger starts, so the
 	// shadow can only ever add a measurement to it. `plan` is copied by value
 	// and its actions are read-only from here on.
-	if downsidePrimary && !plan.Solver.Fallback {
+	if !coreChampion && plan.Solver != nil && !plan.Solver.Fallback {
 		s.startCoreDPShadow(plan, slots, p, reason, replanAtMs)
 	}
 	s.startReserveCost(plan, slots, p)
@@ -2991,13 +2729,6 @@ func lookupHasRadiation(forecasts []state.ForecastPoint, ts int64) bool {
 		}
 	}
 	return false
-}
-
-// lookupCloud returns the cloud cover (%) for the forecast row covering
-// `ts`. 50% is the neutral prior if no forecast covers the interval.
-func lookupCloud(forecasts []state.ForecastPoint, ts int64) float64 {
-	cloud, _ := lookupCloudInput(forecasts, ts)
-	return cloud
 }
 
 // lookupCloudInput returns the cloud value and the cached row consulted for

@@ -261,6 +261,8 @@ func TestReplanNewestRequestWinsWhenOlderSolveFinishesLast(t *testing.T) {
 	// plan is published.
 	gotSaved := <-saved
 	waitForRequestedReplans(t, svc)
+	svc.shadowWG.Wait()
+	<-saved // Core's comparison saves the same decision again
 
 	published := svc.Latest()
 	if published == nil || published.Solver == nil || published.Solver.Status != "new-arbitrage" {
@@ -489,6 +491,11 @@ func TestStopWaitsForExternalReplanBeforeClosingOptimizer(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("initial scheduled replan did not publish")
+	}
+	select {
+	case <-saved: // Core's comparison saves the same decision again
+	case <-time.After(time.Second):
+		t.Fatal("initial plan got no Core comparison")
 	}
 
 	externalDone := make(chan *Plan, 1)

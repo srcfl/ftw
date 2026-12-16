@@ -178,7 +178,6 @@ func TestForecastLearningNativeDisabledPVDoesNotPersistIntentOrBlockLoad(t *test
 func TestForecastLearningCalibrationDropsPVAndNetRetainsLoadAndArchive(t *testing.T) {
 	base := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC).UnixMilli()
 	var history []forecasting.ErrorSample
-	var truth []forecasting.Observation
 	for day := 0; day < 7; day++ {
 		for hour := 0; hour < 8; hour++ {
 			start := base + int64(day*24+hour)*3600000
@@ -189,14 +188,12 @@ func TestForecastLearningCalibrationDropsPVAndNetRetainsLoadAndArchive(t *testin
 				t.Fatal(err)
 			}
 			history = append(history, e)
-			truth = append(truth, forecasting.Observation{StartMS: start, EndMS: start + 3600000, PVKnown: true, LoadKnown: true})
 		}
 	}
 	archived := append([]forecasting.ErrorSample(nil), history...)
-	rawTruth := append([]forecasting.Observation(nil), truth...)
 	cutoff := base + 8*24*3600000
 	before := forecasting.NewCalibrator(history, "cfg", cutoff)
-	filtered, observations := learningEvidence(history, truth, cutoff, 0)
+	filtered := learningEvidence(history, cutoff, 0)
 	after := forecasting.NewCalibrator(filtered, "cfg", cutoff)
 	for _, signal := range []string{"pv", "net", "load"} {
 		previous := before.Band("energyplan", signal, cutoff+2*3600000, 1000)
@@ -212,10 +209,7 @@ func TestForecastLearningCalibrationDropsPVAndNetRetainsLoadAndArchive(t *testin
 			t.Fatalf("%s retained pre-reset errors: %+v", signal, got)
 		}
 	}
-	if !reflect.DeepEqual(history, archived) || !reflect.DeepEqual(truth, rawTruth) {
+	if !reflect.DeepEqual(history, archived) {
 		t.Fatal("reset rewrote archived evidence")
-	}
-	if observations[0].PVKnown || !observations[0].LoadKnown {
-		t.Fatal("observation evidence reset crossed signals")
 	}
 }

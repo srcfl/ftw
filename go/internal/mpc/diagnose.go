@@ -118,7 +118,6 @@ type Diagnostic struct {
 	TotalCostOre          float64          `json:"total_cost_ore"`
 	Solver                *SolverInfo      `json:"solver,omitempty"`
 	DPShadow              *ShadowPlan      `json:"dp_shadow,omitempty"`
-	DPEvaluationShadow    *ShadowPlan      `json:"dp_evaluation_shadow,omitempty"`
 	CautionOff            bool             `json:"caution_off,omitempty"`
 	OptimizerInput        json.RawMessage  `json:"optimizer_input,omitempty"`
 	Params                DiagnosticParams `json:"params"`
@@ -218,7 +217,6 @@ func buildDiagnostic(plan *Plan, slots []Slot, p Params, zone string,
 		TotalCostOre:          plan.TotalCostOre,
 		Solver:                plan.Solver,
 		DPShadow:              plan.DPShadow,
-		DPEvaluationShadow:    plan.DPEvaluationShadow,
 		CautionOff:            plan.CautionOff,
 		OptimizerInput:        append(json.RawMessage(nil), plan.OptimizerInput...),
 		Params: DiagnosticParams{
@@ -451,19 +449,18 @@ func planFromDiagnostic(d *Diagnostic) (*Plan, []Slot, Params, time.Time, bool) 
 		horizon = len(actions)
 	}
 	plan := &Plan{
-		DecisionID:         d.DecisionID,
-		GeneratedAtMs:      generatedAtMs,
-		Mode:               params.Mode,
-		HorizonSlots:       horizon,
-		CapacityWh:         params.CapacityWh,
-		InitialSoC:         params.InitialSoC,
-		TotalCostOre:       d.TotalCostOre,
-		Actions:            actions,
-		Solver:             d.Solver,
-		DPShadow:           d.DPShadow,
-		DPEvaluationShadow: d.DPEvaluationShadow,
-		CautionOff:         d.CautionOff,
-		OptimizerInput:     append(json.RawMessage(nil), d.OptimizerInput...),
+		DecisionID:     d.DecisionID,
+		GeneratedAtMs:  generatedAtMs,
+		Mode:           params.Mode,
+		HorizonSlots:   horizon,
+		CapacityWh:     params.CapacityWh,
+		InitialSoC:     params.InitialSoC,
+		TotalCostOre:   d.TotalCostOre,
+		Actions:        actions,
+		Solver:         d.Solver,
+		DPShadow:       d.DPShadow,
+		CautionOff:     d.CautionOff,
+		OptimizerInput: append(json.RawMessage(nil), d.OptimizerInput...),
 	}
 	return plan, slots, params, time.UnixMilli(replanAtMs), true
 }
