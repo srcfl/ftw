@@ -221,11 +221,6 @@ func openStore(path, coldDir string, importLegacy bool, migration *historyMigrat
 		cache.Close()
 		return nil, err
 	}
-	if err := s.migrateLegacyTierSplit(); err != nil {
-		db.Close()
-		cache.Close()
-		return nil, err
-	}
 	if err := s.loadDeviceCache(); err != nil {
 		db.Close()
 		cache.Close()
@@ -669,11 +664,6 @@ func (s *Store) migrate() error {
 			ts_ms INTEGER PRIMARY KEY NOT NULL,
 			event TEXT NOT NULL
 		)`,
-		// telemetry snapshots for crash recovery
-		`CREATE TABLE IF NOT EXISTS telemetry (
-			key TEXT PRIMARY KEY NOT NULL,
-			json TEXT NOT NULL
-		)`,
 		// battery models (JSON-serialized), keyed by driver name
 		`CREATE TABLE IF NOT EXISTS battery_models (
 			name TEXT PRIMARY KEY NOT NULL,
@@ -1001,77 +991,6 @@ func (s *Store) addColumn(table, column, decl string) error {
 	return nil
 }
 
-// migrateLegacyTierSplit moves prices/forecasts rows from a pre-tiering
-// state.db into cache.db, then drops them from state.db. Idempotent: a no-op
-// once state.db has no such tables. Best-effort on copy — a read failure on the
-// (possibly corrupt) source is logged and skipped, since the data is
-// re-fetchable.
-func (s *Store) migrateLegacyTierSplit() error {
-	for _, tbl := range []string{"prices", "forecasts"} {
-		var name string
-		err := s.db.QueryRow(
-			`SELECT name FROM sqlite_master WHERE type='table' AND name=?`, tbl).Scan(&name)
-		if errors.Is(err, sql.ErrNoRows) {
-			continue // already migrated / fresh install
-		}
-		if err != nil {
-			return fmt.Errorf("legacy check %s: %w", tbl, err)
-		}
-		if err := s.copyTableToCache(tbl); err != nil {
-			slog.Warn("legacy tier migration: copy failed, skipping (data re-fetchable)",
-				"table", tbl, "err", err)
-		}
-		if _, err := s.db.Exec(`DROP TABLE ` + tbl); err != nil {
-			return fmt.Errorf("drop legacy %s: %w", tbl, err)
-		}
-		slog.Info("migrated legacy table to cache.db", "table", tbl)
-	}
-	return nil
-}
-
-// copyTableToCache streams every row of tbl from state.db into the
-// already-created cache.db table via a parameterized INSERT OR IGNORE.
-func (s *Store) copyTableToCache(tbl string) error {
-	rows, err := s.db.Query(`SELECT * FROM ` + tbl)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	cols, err := rows.Columns()
-	if err != nil {
-		return err
-	}
-	placeholders := make([]string, len(cols))
-	for i := range placeholders {
-		placeholders[i] = "?"
-	}
-	insert := fmt.Sprintf(`INSERT OR IGNORE INTO %s (%s) VALUES (%s)`,
-		tbl, strings.Join(cols, ","), strings.Join(placeholders, ","))
-
-	tx, err := s.cache.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	for rows.Next() {
-		vals := make([]any, len(cols))
-		ptrs := make([]any, len(cols))
-		for i := range vals {
-			ptrs[i] = &vals[i]
-		}
-		if err := rows.Scan(ptrs...); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(insert, vals...); err != nil {
-			return err
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
 // ---- Config key-value ----
 
 // SaveConfig writes a config k/v. Upserts on conflict.
@@ -1134,27 +1053,6 @@ func (s *Store) RecentEvents(limit int) ([]Event, error) {
 type Event struct {
 	TsMs  int64
 	Event string
-}
-
-// ---- Telemetry snapshots ----
-
-// SaveTelemetry stores the latest known state of one DER key for crash recovery.
-func (s *Store) SaveTelemetry(key, json string) error {
-	_, err := s.db.Exec(`INSERT INTO telemetry (key, json) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET json = excluded.json`, key, json)
-	return err
-}
-
-// LoadTelemetry returns the most recent saved JSON blob for a key.
-func (s *Store) LoadTelemetry(key string) (string, bool) {
-	var v string
-	err := s.db.QueryRow(`SELECT json FROM telemetry WHERE key = ?`, key).Scan(&v)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", false
-	}
-	if err != nil {
-		return "", false
-	}
-	return v, true
 }
 
 // ---- Battery models ----

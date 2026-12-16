@@ -2812,7 +2812,7 @@ func (s *Server) handleEnergyDaily(w http.ResponseWriter, r *http.Request) {
 			de = d
 		} else {
 			// Two-tier cache: in-memory first, then the persistent
-			// energy_daily table. The persistent layer survives
+			// energy_daily_partial table. The persistent layer survives
 			// restarts — the 2026-05-25 baseline was 25 s for
 			// days=30 cold-start because every closed day re-ran a
 			// per-day DailyEnergy SQL pass; with the table populated

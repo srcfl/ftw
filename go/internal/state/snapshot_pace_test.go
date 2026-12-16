@@ -79,11 +79,11 @@ func TestSnapshotCopiesOnePointInTime(t *testing.T) {
 			return nil
 		}
 		wrote = true
-		// config is copied before events, telemetry after.
+		// Tables are copied in name order: config before events, nova_ders after.
 		if err := s.SaveConfig("goal", "after"); err != nil {
 			return err
 		}
-		return s.SaveTelemetry("late", `{"w":1}`)
+		return s.UpsertNovaDER(NovaDER{DeviceID: "late", DerType: "battery"})
 	}
 	dst := filepath.Join(t.TempDir(), "snap.db")
 	if err := s.SnapshotTo(dst); err != nil {
@@ -101,7 +101,7 @@ func TestSnapshotCopiesOnePointInTime(t *testing.T) {
 	if v, ok := snap.LoadConfig("goal"); !ok || v != "before" {
 		t.Fatalf("snapshot goal = %q, %v; want the value when the copy began", v, ok)
 	}
-	if _, ok := snap.LoadTelemetry("late"); ok {
+	if snap.GetNovaDER("late", "battery") != nil {
 		t.Fatal("snapshot holds a row written after the copy began")
 	}
 	if v, ok := s.LoadConfig("goal"); !ok || v != "after" {
