@@ -185,7 +185,6 @@ describe("component fallback palette", () => {
     "components/ftw-notif-status.js",
     "components/ftw-notif-test-button.js",
     "components/ftw-notif-history.js",
-    "components/ftw-pv-arrays-3d.js",
   ];
   const audited = [
     ...registeredComponents,
@@ -217,12 +216,6 @@ describe("component fallback palette", () => {
     }
   });
 
-  it("resolves PV scene label chrome from the active theme", () => {
-    const pvScene = read("components/ftw-pv-arrays-3d.js");
-    assert.match(pvScene, /themeColor\("--on-accent",\s*"#0a0a0a"\)/);
-    assert.match(pvScene, /themeColor\("--accent-e",\s*"#f5b942"\)/);
-  });
-
   it("uses tokens for tooltip and recessed component surfaces", () => {
     const savings = read("components/ftw-savings-card.js");
     assert.match(savings, /\.spark-tip\s*\{[^}]*var\(--ink-elevated\)/s);
@@ -235,16 +228,10 @@ describe("component fallback palette", () => {
 
   it("keeps every registered component in the explicit theme audit", () => {
     const registry = read("components/index.js");
-    for (const path of registeredComponents.filter(
-      (path) => !path.endsWith("ftw-pv-arrays-3d.js"),
-    )) {
+    for (const path of registeredComponents) {
       const file = path.split("/").at(-1).replace(".", "\\.");
       assert.match(registry, new RegExp(file), path);
     }
-    assert.match(
-      read("settings/tabs/weather.js"),
-      /ftw-pv-arrays-3d\.js/,
-    );
   });
 });
 
