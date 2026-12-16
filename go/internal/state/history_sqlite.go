@@ -94,8 +94,8 @@ func sqliteCorrupt(err error) bool {
 	return errors.As(err, &e) && (e.Code()&0xff == 11 || e.Code()&0xff == 26) // SQLITE_CORRUPT, SQLITE_NOTADB
 }
 
-// The beta converter publishes a verified SQLite file before selecting its
-// generation. Never reopen the frozen pre-beta tables as current history.
+// Never reopen the frozen tables from before the DuckDB beta as current
+// history.
 func (s *Store) openHistoryOnce() error {
 	s.historyPath = historyDatabasePath(s.mainDBPath)
 	active, err := s.historyConfig("history_sqlite_generation")
@@ -115,7 +115,7 @@ func (s *Store) openHistoryOnce() error {
 		return err
 	}
 	if beta != "" && active == "" && restore == "" {
-		return errors.New("beta history needs conversion: stop Core and run ftw-history-migrate; keep history.duckdb and history-hot.db")
+		return errUnconvertedBeta
 	}
 	if _, err := os.Stat(s.historyPath); errors.Is(err, os.ErrNotExist) && active != "" && restore == "" {
 		return errHistoryMissing
@@ -340,7 +340,7 @@ func copyVerifiedTable(ctx context.Context, source historyQueryer, dest *sql.DB,
 		}
 		pending++
 		copied++
-		pendingBytes += conversionRowBytes(values)
+		pendingBytes += historyRowBytes(values)
 		if pending == 1024 || pendingBytes >= batchBytes {
 			stmt.Close()
 			stmt = nil
@@ -414,6 +414,21 @@ func appendHistoryRows(conn *sql.Conn, points []HistoryPoint) error {
 		}
 	}
 	return nil
+}
+
+func historyRowBytes(row []any) int {
+	n := 0
+	for _, value := range row {
+		switch x := value.(type) {
+		case string:
+			n += len(x)
+		case []byte:
+			n += len(x)
+		default:
+			n += 8
+		}
+	}
+	return n
 }
 
 func historyFileHash(path string) (string, error) {
@@ -801,6 +816,15 @@ func (s *Store) historyConfig(key string) (string, error) {
 // HistoryDatabasePath identifies the primary file for backup inventory only.
 func HistoryDatabasePath(statePath string) string { return historyDatabasePath(statePath) }
 
+// BetaHistoryDatabasePath is where the DuckDB betas kept history. Backups
+// leave the file out and on disk.
+func BetaHistoryDatabasePath(statePath string) string {
+	if filepath.Base(statePath) == "state.db" {
+		return filepath.Join(filepath.Dir(statePath), "history.duckdb")
+	}
+	return strings.TrimSuffix(statePath, filepath.Ext(statePath)) + ".history.duckdb"
+}
+
 func canonicalHistoryFloat(value float64) float64 {
 	if value == 0 {
 		return 0
@@ -962,8 +986,18 @@ func scanHistoryPages(ctx context.Context, db historyQueryer, table, filter stri
 	}
 }
 
-// A beta with an unconverted archive must fail before migration or healing
-// can change its frozen source. Corruption still goes through the usual gate.
+// Betas 3.2 to 3.4 kept history in DuckDB. Release v0.142.1-beta.1 was the
+// last one with the tool that converts it.
+var errUnconvertedBeta = errors.New("this box still has DuckDB beta history: install release v0.142.1-beta.1, run its ftw-history-migrate with Core stopped, start that release once, then update; the old files are unchanged")
+
+const convertedChartSummaries = "beta-chart-summaries-v1"
+
+var errIncompleteConvertedCharts = errors.New("the converted beta history lacks chart summaries: keep this directory, restore the full backup from before the conversion and convert it with ftw-history-migrate from release v0.142.1-beta.1")
+
+// A box with DuckDB history that was never converted must fail before
+// migration or healing can change its frozen source. A box that has run
+// v0.142.1 or later since the conversion always passes. Corruption still goes
+// through the usual gate.
 func requireConvertedBeta(path string) error {
 	if _, err := os.Stat(path); err != nil {
 		return nil
@@ -979,7 +1013,7 @@ func requireConvertedBeta(path string) error {
 	var beta, selected, restore string
 	err = db.QueryRowContext(ctx, `SELECT COALESCE((SELECT value FROM config WHERE key='history_duckdb_generation'),''),COALESCE((SELECT value FROM config WHERE key='history_sqlite_generation'),''),COALESCE((SELECT value FROM config WHERE key='history_restore_generation'),'')`).Scan(&beta, &selected, &restore)
 	if err == nil && beta != "" && selected == "" && restore == "" {
-		return errors.New("beta history needs conversion: stop Core and run ftw-history-migrate; original sources remain unchanged")
+		return errUnconvertedBeta
 	}
 	if err == nil && beta != "" {
 		// An older converter may already have selected SQLite. Check its
@@ -1022,7 +1056,7 @@ func requireConvertedBeta(path string) error {
 				return fmt.Errorf("check remaining converted raw history: %w", err)
 			}
 			if raw != 0 {
-				return errors.New(incompleteConvertedCharts)
+				return errIncompleteConvertedCharts
 			}
 		}
 	}

@@ -140,7 +140,7 @@ func (s *Store) mergeRetiredChartTable(ctx context.Context, source *sql.DB, tabl
 		}
 		pending++
 		verified++
-		pendingBytes += conversionRowBytes(values)
+		pendingBytes += historyRowBytes(values)
 		if pending >= 1024 || pendingBytes >= 1<<20 {
 			if err := tx.Commit(); err != nil {
 				return err

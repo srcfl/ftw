@@ -476,8 +476,8 @@ func collectSources(dataDir, statePath, outputDir string) ([]sourceEntry, error)
 			}
 			return nil
 		}
-		// Beta originals remain on disk for recovery; the converter verified
-		// their rows into the canonical history exported above.
+		// DuckDB beta files stay on disk for recovery. Their rows went into
+		// the history exported above when the box was converted.
 		betaRel, _ := filepath.Rel(dataDir, state.BetaHistoryDatabasePath(statePath))
 		if rel == betaRel || rel == betaRel+".wal" || first == state.HotHistoryFilename || first == state.HotHistoryFilename+"-wal" || first == state.HotHistoryFilename+"-shm" {
 			return nil

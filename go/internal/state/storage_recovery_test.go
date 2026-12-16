@@ -2,12 +2,10 @@ package state
 
 import (
 	"bufio"
-	"bytes"
 	"cmp"
 	"compress/gzip"
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -249,138 +247,6 @@ func betaSQLiteFixture(t *testing.T) (string, *sql.DB) {
 	return path, source
 }
 
-func TestBetaConversionKeepsOriginalsAndResumesAfterPublish(t *testing.T) {
-	// This fixture exercises the engine-independent copy/recovery contract.
-	// The separate converter module repeats it with a real DuckDB source.
-	path, source := betaSQLiteFixture(t)
-	if s, err := Open(path); err == nil {
-		s.Close()
-		t.Fatal("silently opened beta data without conversion")
-	}
-	original := filepath.Join(filepath.Dir(path), "history.duckdb")
-	before, err := historyFileHash(original)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	err = ConvertBetaHistory(ctx, path, source, func(phase string) {
-		if phase == "published verified history" {
-			cancel()
-		}
-	})
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("expected interrupted bind: %v", err)
-	}
-	if err := ConvertBetaHistory(context.Background(), path, source, nil); err != nil {
-		t.Fatal(err)
-	}
-	after, err := historyFileHash(original)
-	if err != nil || before != after {
-		t.Fatal("beta original changed", err)
-	}
-	s, err := Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	var converted int
-	err = s.history.QueryRow(`SELECT COUNT(*) FROM ts_samples s
-		JOIN ts_drivers d ON d.id = s.driver_id
-		JOIN ts_metrics m ON m.id = s.metric_id
-		WHERE d.name = 'meter' AND m.name = 'power' AND s.ts_ms BETWEEN 1 AND 2300`).Scan(&converted)
-	if err != nil || converted != 2300 {
-		t.Fatalf("converted data=%d %v", converted, err)
-	}
-	if got, _ := s.LoadConfig("saved_goal"); got != "80% by 07:00" {
-		t.Fatal("goal changed", got)
-	}
-	if err := s.RetireRawHistory(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	kept, err := s.LoadSeriesBucketsOrRaw("meter", "power", 0, 10000, 0)
-	if err != nil || len(kept) != 1 || kept[0].N != 2300 {
-		t.Fatalf("retirement lost converted chart summaries: %v %v", kept, err)
-	}
-}
-
-func TestBetaConversionRefusesReceiptWithoutChartSummaries(t *testing.T) {
-	path, source := betaSQLiteFixture(t)
-	if err := ConvertBetaHistory(context.Background(), path, source, nil); err != nil {
-		t.Fatal(err)
-	}
-	dest := historyDatabasePath(path)
-	db, err := openRaw(dest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`DELETE FROM history_migrations WHERE name=?`, convertedChartSummaries); err != nil {
-		t.Fatal(err)
-	}
-	db.Close()
-	before, err := historyFileHash(dest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = ConvertBetaHistory(context.Background(), path, source, nil)
-	if err == nil || !strings.Contains(err.Error(), "lacks chart summaries") {
-		t.Fatal("accepted an older incomplete conversion", err)
-	}
-	after, err := historyFileHash(dest)
-	if err != nil || before != after {
-		t.Fatal("incomplete destination changed", err)
-	}
-	stateBefore, err := historyFileHash(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	previous := RetireRawOnOpen
-	RetireRawOnOpen = true
-	t.Cleanup(func() { RetireRawOnOpen = previous })
-	if s, err := Open(path); err == nil || !strings.Contains(err.Error(), "lacks chart summaries") {
-		if s != nil {
-			s.Close()
-		}
-		t.Fatal("Core accepted an older incomplete conversion", err)
-	}
-	after, err = historyFileHash(dest)
-	if err != nil || before != after {
-		t.Fatal("Core changed incomplete history", err)
-	}
-	stateAfter, err := historyFileHash(path)
-	if err != nil || stateBefore != stateAfter {
-		t.Fatal("Core changed config before refusing conversion", err)
-	}
-}
-
-func TestBetaConversionAlreadyPlainHistoryKeepsStarting(t *testing.T) {
-	path, source := betaSQLiteFixture(t)
-	if err := ConvertBetaHistory(context.Background(), path, source, nil); err != nil {
-		t.Fatal(err)
-	}
-	previous := RetireRawOnOpen
-	RetireRawOnOpen = true
-	t.Cleanup(func() { RetireRawOnOpen = previous })
-	s, err := Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.history.Exec(`DELETE FROM history_migrations WHERE name=?`, convertedChartSummaries); err != nil {
-		t.Fatal(err)
-	}
-	s.Close()
-	// Earlier releases already retired raw rows on some sites. No further
-	// retirement can drop their data; keep these stores usable during upgrade.
-	s, err = Open(path)
-	if err != nil {
-		t.Fatal("already plain history cannot upgrade", err)
-	}
-	defer s.Close()
-	points, err := s.LoadSeriesBucketsOrRaw("meter", "power", 0, 10000, 0)
-	if err != nil || len(points) != 1 || points[0].N != 2300 {
-		t.Fatal("already retained summaries changed", points, err)
-	}
-}
-
 func TestQueryLimitsRejectBeforeHugeOutput(t *testing.T) {
 	s := freshStore(t)
 	if _, err := s.LoadSeriesBuckets("ev", "power", 0, 10000, maxSeriesBuckets+1); !errors.Is(err, ErrHistoryQueryLimit) {
@@ -453,7 +319,7 @@ func TestOfflineBackupRefusesUnconvertedBeta(t *testing.T) {
 		s.Close()
 		t.Fatal("backup silently used frozen SQLite rows")
 	}
-	if !strings.Contains(err.Error(), "convert beta history") {
+	if !strings.Contains(err.Error(), "v0.142.1-beta.1") {
 		t.Fatal(err)
 	}
 }
@@ -573,59 +439,6 @@ func TestHistorySurvivesProcessKillAfterCommit(t *testing.T) {
 	pts, err := s.LoadSeries("ev", "power", 0, 200, 0)
 	if err != nil || len(pts) != 1 || pts[0].Value != 0 {
 		t.Fatalf("committed telemetry lost: %v %v", pts, err)
-	}
-}
-
-func TestBetaHotLedgerRetryKeepsCounterEnergyOnce(t *testing.T) {
-	s := freshStore(t)
-	ctx := context.Background()
-	base := int64(1_800_000_000_000)
-	asset := HardwareEnergyAssetID("easee:stable", AssetVehicleCharger)
-	var observations []EnergyObservation
-	for i, c := range []float64{100, 200, 300} {
-		observations = append(observations, ledgerObservation(asset, AssetVehicleCharger, FlowVehicleCharge, base+int64(i)*60_000, energyPtr(c), energyPtr(6000)))
-	}
-	for _, o := range observations[:2] {
-		recordEnergyTestTick(t, s, o.AtMs, o)
-	}
-	hot, err := openRaw(filepath.Join(t.TempDir(), "hot.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer hot.Close()
-	if err := ensureSqliteLegacyHistory(func(q string) error { _, err := hot.Exec(q); return err }); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := hot.Exec(`CREATE TABLE hot_ticks(id TEXT,ts_ms INTEGER,payload TEXT)`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.history.Exec(`CREATE TABLE conversion_progress(name TEXT PRIMARY KEY,cursor TEXT NOT NULL)`); err != nil {
-		t.Fatal(err)
-	}
-	for i, o := range observations {
-		payload, err := json.Marshal(historyPayload{Observations: []EnergyObservation{o}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := hot.Exec(`INSERT INTO hot_ticks VALUES(?,?,?)`, fmt.Sprint(i), o.AtMs, string(payload)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for i := 0; i < 2; i++ {
-		if err := mergeBetaHotHistory(ctx, hot, s.history); err != nil {
-			t.Fatal(err)
-		}
-		// Simulate loss of the phase marker after durable row commits.
-		if _, err := s.history.Exec(`DELETE FROM conversion_progress WHERE name='hot:ledger:complete'`); err != nil {
-			t.Fatal(err)
-		}
-	}
-	var total float64
-	for _, p := range loadLedgerTestPoints(t, s, asset, base, base+180_000) {
-		total += p.EnergyWh
-	}
-	if total != 200 {
-		t.Fatalf("counter energy duplicated/lost: %v", total)
 	}
 }
 
@@ -816,191 +629,6 @@ loop:
 	t.Logf("verified %d snapshot rows, %d live commits, max durable setting write %v", n, writes, worst)
 }
 
-func TestBetaConversionRejectsMalformedLegacySample(t *testing.T) {
-	s := freshStore(t)
-	legacy, err := openRaw(filepath.Join(t.TempDir(), "legacy.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer legacy.Close()
-	if _, err := legacy.Exec(`CREATE TABLE ts_samples(driver_id INTEGER,metric_id INTEGER,ts_ms INTEGER,value REAL); INSERT INTO ts_samples VALUES(1,1,1,'broken')`); err != nil {
-		t.Fatal(err)
-	}
-	err = mergeLegacyConversionTable(context.Background(), legacy, s.history, "ts_samples")
-	if err == nil || !strings.Contains(err.Error(), "invalid value types") {
-		t.Fatalf("malformed source must fail without panic: %v", err)
-	}
-	var count int
-	if err := s.history.QueryRow(`SELECT COUNT(*) FROM ts_samples`).Scan(&count); err != nil || count != 0 {
-		t.Fatal("malformed source changed destination", count, err)
-	}
-}
-
-func TestBetaConversionResumesBeforePublish(t *testing.T) {
-	path, source := betaSQLiteFixture(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	err := ConvertBetaHistory(ctx, path, source, func(phase string) {
-		if phase == "copy and verify energy_daily" {
-			cancel()
-		}
-	})
-	if !errors.Is(err, context.Canceled) {
-		t.Fatal("expected interrupted copy", err)
-	}
-	if err := ConvertBetaHistory(context.Background(), path, source, nil); err != nil {
-		t.Fatal("resume", err)
-	}
-}
-
-func TestBetaConversionRefusesChangedSourceOnResume(t *testing.T) {
-	path, source := betaSQLiteFixture(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	err := ConvertBetaHistory(ctx, path, source, func(phase string) {
-		if phase == "copy and verify energy_daily" {
-			cancel()
-		}
-	})
-	if !errors.Is(err, context.Canceled) {
-		t.Fatal(err)
-	}
-	cfg, err := openRaw(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = cfg.Exec(`UPDATE config SET value='new source state' WHERE key='saved_goal'`)
-	cfg.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := ConvertBetaHistory(context.Background(), path, source, nil); err == nil || !strings.Contains(err.Error(), "source changed") {
-		t.Fatal("mixed different sources", err)
-	}
-}
-
-func TestBetaConversionPreservesUncheckpointedStateWALOnCancel(t *testing.T) {
-	path, source := betaSQLiteFixture(t)
-	cfg, err := openRaw(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := cfg.Exec(`PRAGMA wal_autocheckpoint=0; UPDATE config SET value='90% by 08:00' WHERE key='saved_goal'`); err != nil {
-		t.Fatal(err)
-	}
-	mainBytes, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	walBytes, err := os.ReadFile(path + "-wal")
-	if err != nil || len(walBytes) <= 32 {
-		t.Fatal("fixture must have committed WAL frames", len(walBytes), err)
-	}
-	if err := cfg.Close(); err != nil {
-		t.Fatal(err)
-	}
-	// Restore the frozen main/WAL pair, as left by an exited process. No
-	// other connection may checkpoint it while the converter runs.
-	for name, data := range map[string][]byte{path: mainBytes, path + "-wal": walBytes} {
-		if err := os.WriteFile(name, data, 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	err = ConvertBetaHistory(ctx, path, source, func(phase string) {
-		if phase == "copy and verify energy_daily" {
-			cancel()
-		}
-	})
-	if !errors.Is(err, context.Canceled) {
-		t.Fatal("expected interrupted copy", err)
-	}
-	for name, expected := range map[string][]byte{path: mainBytes, path + "-wal": walBytes} {
-		got, err := os.ReadFile(name)
-		if err != nil || !bytes.Equal(got, expected) {
-			t.Fatal("interrupted converter changed its source", filepath.Base(name), err)
-		}
-	}
-	if err := ConvertBetaHistory(context.Background(), path, source, nil); err != nil {
-		t.Fatal("resume from frozen WAL", err)
-	}
-	cfg, err = sql.Open("sqlite", ReadOnlyDatabaseURI(path))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cfg.Close()
-	var goal string
-	if err := cfg.QueryRow(`SELECT value FROM config WHERE key='saved_goal'`).Scan(&goal); err != nil || goal != "90% by 08:00" {
-		t.Fatal("committed WAL goal changed", goal, err)
-	}
-}
-
-func TestBetaFingerprintIgnoresOnlyEmptySQLiteWAL(t *testing.T) {
-	path, _ := betaSQLiteFixture(t)
-	ctx := context.Background()
-	before, err := betaSourceHash(ctx, path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, wal := range []string{path + "-wal", hotHistoryPath(path) + "-wal"} {
-		if err := os.WriteFile(wal, nil, 0600); err != nil {
-			t.Fatal(err)
-		}
-		got, err := betaSourceHash(ctx, path)
-		if err != nil || got != before {
-			t.Fatal("empty reader WAL changed source fingerprint", err)
-		}
-		if err := os.WriteFile(wal, []byte("nonempty WAL must remain protected"), 0600); err != nil {
-			t.Fatal(err)
-		}
-		got, err = betaSourceHash(ctx, path)
-		if err != nil || got == before {
-			t.Fatal("nonempty WAL was not fingerprinted", err)
-		}
-		if err := os.Remove(wal); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
-func TestBetaConversionResumesBeforeTimeIndex(t *testing.T) {
-	path, source := betaSQLiteFixture(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	err := ConvertBetaHistory(ctx, path, source, func(phase string) {
-		if phase == "build sample time index" {
-			cancel()
-		}
-	})
-	if !errors.Is(err, context.Canceled) {
-		t.Fatal("expected interrupted index build", err)
-	}
-	partial, err := sql.Open("sqlite", ReadOnlyDatabaseURI(historyDatabasePath(path)+".converting"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var journalMode string
-	if err := partial.QueryRow(`PRAGMA journal_mode`).Scan(&journalMode); err != nil || journalMode != "delete" {
-		t.Fatal("index build still stages its pages in WAL", journalMode, err)
-	}
-	var indexed, rows int
-	if err := partial.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE name='idx_ts_samples_ts'`).Scan(&indexed); err != nil || indexed != 0 {
-		t.Fatal("time index built before raw copy completed", indexed, err)
-	}
-	if err := partial.QueryRow(`SELECT COUNT(*) FROM ts_samples`).Scan(&rows); err != nil || rows != 2300 {
-		t.Fatal("copied samples missing before index build", rows, err)
-	}
-	partial.Close()
-	if err := ConvertBetaHistory(context.Background(), path, source, nil); err != nil {
-		t.Fatal("index build resume", err)
-	}
-	dest, err := sql.Open("sqlite", ReadOnlyDatabaseURI(historyDatabasePath(path)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer dest.Close()
-	if err := dest.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE name='idx_ts_samples_ts'`).Scan(&indexed); err != nil || indexed != 1 {
-		t.Fatal("published history lacks the time index", indexed, err)
-	}
-}
-
 func TestCloseCancelsBlockedSeriesBackfill(t *testing.T) {
 	s := freshStore(t)
 	s.coldDir = t.TempDir()
@@ -1032,12 +660,76 @@ func TestBetaOpenRefusalDoesNotChangeStateSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s, err := Open(path); err == nil {
-		s.Close()
-		t.Fatal("unconverted beta opened")
+	if s, err := Open(path); !errors.Is(err, errUnconvertedBeta) {
+		if s != nil {
+			s.Close()
+		}
+		t.Fatal("unconverted beta opened", err)
 	}
 	after, err := historyFileHash(path)
 	if err != nil || before != after {
 		t.Fatal("failed startup changed conversion source", err)
+	}
+}
+
+// A box that converted its DuckDB history keeps the beta key. The guard for
+// unconverted history must let it start, with and without the summary marker
+// that only the later converters wrote.
+func TestConvertedBetaHistoryKeepsStarting(t *testing.T) {
+	path := convertedBetaStore(t)
+	for _, drop := range []bool{false, true} {
+		s, err := Open(path)
+		if err != nil {
+			t.Fatal("converted beta history does not start", drop, err)
+		}
+		if drop {
+			if _, err := s.history.Exec(`DELETE FROM ts_samples; DELETE FROM history_migrations WHERE name=?`, convertedChartSummaries); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal("converted history without raw rows does not start", err)
+	}
+	defer s.Close()
+	if events := s.HealEvents(); len(events) != 0 {
+		t.Fatal("converted history was replaced by an empty one", events)
+	}
+}
+
+// Without summaries the raw rows are the only copy of their days, so the box
+// must not start and retire them.
+func TestConvertedBetaHistoryWithoutSummariesIsRefused(t *testing.T) {
+	path := convertedBetaStore(t)
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordSamples([]Sample{{TsMs: 1, Driver: "meter", Metric: "power", Value: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.history.Exec(`DELETE FROM history_migrations WHERE name=?`, convertedChartSummaries); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	before, err := historyFileHash(historyDatabasePath(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, err := Open(path); !errors.Is(err, errIncompleteConvertedCharts) {
+		if s != nil {
+			s.Close()
+		}
+		t.Fatal("started on converted history without summaries", err)
+	}
+	after, err := historyFileHash(historyDatabasePath(path))
+	if err != nil || before != after {
+		t.Fatal("the refusal changed history", err)
 	}
 }

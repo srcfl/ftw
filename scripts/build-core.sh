@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Core and backup are pure Go. The one-off beta converter has its own module.
+# Core and backup are pure Go.
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 target_os=${1:?usage: build-core.sh OS ARCH OUTPUT_DIR}

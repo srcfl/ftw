@@ -328,9 +328,9 @@ anything may change, and that is the true state of FTW.
   update or rollback moves them with Core; the signed channel serves older
   installs and lets an owner pick another signed version of one driver. See
   [device repository](../device-repository.md).
-- **`history-migrate`.** It links DuckDB with CGO. It ships in the tarball as
-  a second, dynamically linked binary, or moves into Core behind a build tag.
-  That choice is made in its own PR.
+- **`history-migrate`.** It linked DuckDB with CGO and shipped as its own
+  package. It is gone since 2026-12-16; release `v0.142.1-beta.1` was the last
+  one with it.
 
 ## Consequences
 
