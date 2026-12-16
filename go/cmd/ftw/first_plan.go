@@ -64,7 +64,7 @@ func planInputsReady(svc *mpc.Service, tel *telemetry.Store, needBattery bool) f
 		if svc == nil || svc.Store == nil {
 			return false
 		}
-		prices, err := svc.Store.LoadPrices(svc.Zone, now.Add(-15*time.Minute).UnixMilli(), now.Add(time.Hour).UnixMilli())
+		prices, err := svc.LoadPrices(now, now.Add(time.Hour))
 		if err != nil || len(prices) == 0 {
 			return false
 		}
