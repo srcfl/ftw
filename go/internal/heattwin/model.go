@@ -177,6 +177,7 @@ func (m *Model) update(rows []Row, look Outlook) {
 	if d.n < 100 {
 		return
 	}
+	d.markFires(m.spec)
 	m.k0 = d.k0
 	n := d.n
 	flow := d.get("flow")

@@ -68,7 +68,7 @@ type Row struct {
 	K int64              `json:"k"` // unix seconds / 900
 	V map[string]float64 `json:"v"`
 	// Flag names floors with a shower or an open door in the quarter. "fire"
-	// is the stove, and spoils every room.
+	// is the stove, and spoils every room; markFires finds it.
 	Flag []string `json:"flag,omitempty"`
 }
 

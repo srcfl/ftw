@@ -25,6 +25,9 @@ type Spec struct {
 	Battery string            `json:"battery,omitempty"`
 	EV      string            `json:"ev,omitempty"`
 	Door    string            `json:"door,omitempty"`
+	// Stove is a temperature, °C, in a room with a stove that is not among
+	// Loops because the stove warms it. It only tells when there is a fire.
+	Stove string `json:"stove,omitempty"`
 }
 
 // Loop is a room heated by the supply water: a floor loop or a radiator.
@@ -125,7 +128,7 @@ func (s Spec) validate() error {
 			return err
 		}
 	}
-	for what, v := range map[string]string{"meter": s.Meter, "pv": s.PV, "battery": s.Battery, "ev": s.EV, "door": s.Door} {
+	for what, v := range map[string]string{"meter": s.Meter, "pv": s.PV, "battery": s.Battery, "ev": s.EV, "door": s.Door, "stove": s.Stove} {
 		if err := key(what, v, false); err != nil {
 			return err
 		}

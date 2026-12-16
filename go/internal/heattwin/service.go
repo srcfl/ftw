@@ -301,6 +301,7 @@ func (s *Service) tick(ctx context.Context, now time.Time) {
 		add(fmt.Sprintf("l%d", z.Zone), sensor, 1, 10, 40)
 		add(fmt.Sprintf("o%d", z.Zone), open, .01, 0, 100)
 	}
+	add("stove", s.spec.Stove, 1, 5, 60)
 	var floors float64
 	for _, f := range s.spec.heated() {
 		add("r:"+f.id, f.room, 1, 10, 40)

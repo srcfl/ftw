@@ -54,7 +54,12 @@ the log says why.
 It needs weeks, not days: a room is trusted when, over its latest 336 judged
 half-hours, it misses at most 80 % as much as "nothing changes" does and is
 seldom too warm a guess. `/api/thermal/twins` shows each under `zones`. A fire
-in a stove is not noticed and teaches the rooms wrong; avoid judging a week
+in a stove is noticed when a water-heated room rises 1.5 °C in an hour, another
+rises far less, and the sun does not shine. The hours until the rooms have
+stopped cooling, 12 to 16 after the warmest, then teach nothing. That takes two
+water-heated rooms, or one and `"stove": "driver/metric"`: a temperature in the
+room with the stove, left out of `loops`. A small or steady fire is missed, and
+so is a stove that heats the radiators' water; avoid judging a week
 with one.
 
 ## 3. Plan with it, in shadow
