@@ -1117,7 +1117,7 @@ func (s *State) CheckGridTarget(w float64) error {
 		return fmt.Errorf("grid_target_w must be a finite number, got %v", w)
 	}
 	if ceiling := s.peakLimitCeilingW(); ceiling > 0 && math.Abs(w) > ceiling {
-		return fmt.Errorf("grid_target_w %.0f W is outside what the main fuse allows (±%.0f W)", w, ceiling)
+		return fmt.Errorf("grid_target_w %g W is outside what the main fuse allows (±%.0f W)", w, ceiling)
 	}
 	return nil
 }

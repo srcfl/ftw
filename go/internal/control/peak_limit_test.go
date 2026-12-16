@@ -198,6 +198,8 @@ func TestCheckGridTargetKeepsToTheFuseBothWays(t *testing.T) {
 	for _, w := range []float64{10696, -10696, 1e308, -1e308} {
 		if err := st.CheckGridTarget(w); err == nil {
 			t.Errorf("CheckGridTarget(%v) past a 10695 W ceiling must be rejected", w)
+		} else if len(err.Error()) > 100 {
+			t.Errorf("CheckGridTarget(%v) answers with %d characters: %v", w, len(err.Error()), err)
 		}
 	}
 }
