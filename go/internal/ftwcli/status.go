@@ -375,7 +375,7 @@ func (c *client) printUnusedRollbackPoints(ctx context.Context, out io.Writer) {
 // oldHistoryLeft says what a box is missing whose old history was never fully
 // imported. The dashboard shows the same in web/history-maintenance.js.
 const oldHistoryLeft = "site charts, energy and cost are complete, and the old files are still on the box. " +
-	"Go back to v0.197 and wait until it has imported them: " +
+	"Go back to v0.198 and wait until it has imported them: " +
 	"https://github.com/srcfl/ftw/blob/master/docs/backup-and-restore.md#finish-an-old-history-import"
 
 // offlineRollback is the way back when Core does not start, for an install

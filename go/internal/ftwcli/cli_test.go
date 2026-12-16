@@ -334,7 +334,7 @@ func TestStatusShowsOldHistoryLeftOnTheBox(t *testing.T) {
 	} {
 		f, srv := newFakeCore(t)
 		f.on("GET", "/api/health", reply(200, `{"status":"ok","history_storage":{"migration":{"state":"complete"},"writer":{"commit_failures":0}`+series+`}}`))
-		f.on("GET", "/api/version/check", reply(200, `{"current":"v0.198.0-beta.1","native":true,"channel":"beta"}`))
+		f.on("GET", "/api/version/check", reply(200, `{"current":"v0.199.0-beta.1","native":true,"channel":"beta"}`))
 		f.on("GET", "/api/version/update/status", reply(200, `{"state":"idle"}`))
 		f.on("GET", "/api/version/snapshots", reply(200, `{}`))
 		f.on("GET", "/api/backups", reply(200, `{}`))
@@ -346,7 +346,7 @@ func TestStatusShowsOldHistoryLeftOnTheBox(t *testing.T) {
 		if left {
 			want = "History:  some older device charts are missing; 0 write failures\nImport:   " + oldHistoryLeft + "\n"
 		}
-		if !strings.Contains(out, want) || strings.Contains(out, "v0.197") != left {
+		if !strings.Contains(out, want) || strings.Contains(out, "v0.198") != left {
 			t.Fatalf("%s: want %q in\n%s", series, want, out)
 		}
 	}

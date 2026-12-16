@@ -59,7 +59,7 @@ export function updateMaintenanceBanner(health) {
   if (banner.innerHTML !== html) banner.innerHTML = html;
 }
 
-// A box that left v0.197 before its import was done keeps the old files, and
+// A box that left v0.198 before its import was done keeps the old files, and
 // Core says so in series_hour. `ftw status` shows the same text. The owner can
 // close the notice; it comes back only if the import is complete in between.
 const CLOSED_KEY = "ftw-old-history-closed";
@@ -86,7 +86,7 @@ export function updateOldHistoryNotice(health) {
   notice.id = "old-history-notice";
   notice.className = "storage-banner";
   notice.setAttribute("aria-label", "Old history");
-  notice.innerHTML = `<span class="storage-banner-text"><strong>Some older device charts are missing.</strong> Site charts, energy and cost are complete, and the old files are still on the box. Go back to v0.197 and wait until it has imported them. <a href="https://github.com/srcfl/ftw/blob/master/docs/backup-and-restore.md#finish-an-old-history-import" target="_blank" rel="noopener">How to do it</a></span><button class="storage-banner-dismiss" type="button" aria-label="Close">&times;</button>`;
+  notice.innerHTML = `<span class="storage-banner-text"><strong>Some older device charts are missing.</strong> Site charts, energy and cost are complete, and the old files are still on the box. Go back to v0.198 and wait until it has imported them. <a href="https://github.com/srcfl/ftw/blob/master/docs/backup-and-restore.md#finish-an-old-history-import" target="_blank" rel="noopener">How to do it</a></span><button class="storage-banner-dismiss" type="button" aria-label="Close">&times;</button>`;
   notice.querySelector("button").addEventListener("click", () => {
     setOldHistoryClosed(true);
     notice.remove();

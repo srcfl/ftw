@@ -437,7 +437,7 @@ def published_package(tag: str, arch: str, work: Path) -> tuple[Path, Path, Path
 
 # The last release that imports the history of a 1.x, 2.x or 3.x Core. A newer
 # one starts on such a box but leaves that history unread.
-LAST_IMPORT = "v0.197"
+LAST_IMPORT = "v0.198"
 WAIT_FOR_IMPORT = ('wait until /api/health shows history_storage.series_hour.state "complete", '
                    "then install the newest release with the update command")
 

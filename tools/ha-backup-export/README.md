@@ -64,7 +64,7 @@ The tool does not turn an unknown community layout into a blank installation.
 
 The extracted settings still refer to the old app's `/data` directory. Keep
 that root when running the published `ftw-backup create` helper. Use release
-[v0.197.0-beta.1](https://github.com/srcfl/ftw/releases/tag/v0.197.0-beta.1)
+[v0.198.0-beta.1](https://github.com/srcfl/ftw/releases/tag/v0.198.0-beta.1)
 for the backup, the restore and the first start. It is the last release that
 imports the history of a 2.x or 3.x app. For example, with a Docker image
 already built from its verified release package:
@@ -89,7 +89,7 @@ restore can map config and managed-driver choices to the target directory.
 
 Use the resulting verified `.ftwbak` in the normal
 [offline restore](https://github.com/srcfl/ftw/blob/master/docs/backup-and-restore.md#native-helper). Keep
-Core stopped until the old app's automatic start paths are off. Let v0.197 run
+Core stopped until the old app's automatic start paths are off. Let v0.198 run
 until `/api/health` shows `"state":"complete"` in `series_hour` before you
 update; `History: complete` in `ftw status` comes too early. See
 [Finish an old history import](https://github.com/srcfl/ftw/blob/master/docs/backup-and-restore.md#finish-an-old-history-import).

@@ -165,7 +165,7 @@ type Deps struct {
 	// configreload.Apply; only the callback's extras are skipped.
 	ConfigApplier configreload.Applier
 	WebDir        string // static assets root (default "web")
-	ColdDir       string // Parquet files from releases up to v0.197; a full backup carries them
+	ColdDir       string // Parquet files from releases up to v0.198; a full backup carries them
 	DataDir       string // complete persistent-data root used by portable backups
 	StatePath     string // absolute primary SQLite path used by portable backups
 	BackupDir     string // full .ftwbak output; may be an externally mounted path

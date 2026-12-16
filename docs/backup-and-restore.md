@@ -214,20 +214,20 @@ stop the service and run `ftw-backup revert` with that path; see
 
 A backup from before v0.155.1 may hold older history that current releases do
 not import. Restore it with
-[v0.197.0-beta.1](https://github.com/srcfl/ftw/releases/tag/v0.197.0-beta.1),
+[v0.198.0-beta.1](https://github.com/srcfl/ftw/releases/tag/v0.198.0-beta.1),
 wait until [the import is done](#finish-an-old-history-import), and then
 update.
 
 ## Finish an old history import
 
-v0.197 is the last release that imports device history from FTW's older
+v0.198 is the last release that imports device history from FTW's older
 releases. It does so in the background while FTW runs as usual. If a box
 updates before the import is done, some older device charts are missing. Site
 charts, energy and cost are complete, and the old files stay on the box. The
-dashboard and `ftw status` say so. To check a box that still runs v0.197, go
+dashboard and `ftw status` say so. To check a box that still runs v0.198, go
 to step 2.
 
-1. Go back to v0.197. `ftw rollback` does that when `ftw status` shows v0.197
+1. Go back to v0.198. `ftw rollback` does that when `ftw status` shows v0.198
    after `Previous:`. If it shows another release, or FTW runs as a Home
    Assistant app, [ask first](https://discord.gg/UK2ygPBu8N); the files can
    wait.
@@ -240,7 +240,7 @@ to step 2.
    `"state":"rebuilding"` means that the import still runs. It is done at
    `"state":"complete"`. You can also open `http://<box-address>:8080/api/health`
    in a browser and look for `series_hour`. Do not go by `History: complete`
-   in `ftw status`: v0.197 shows that before it has read all the files.
+   in `ftw status`: v0.198 shows that before it has read all the files.
 3. Run `ftw update`.
 
 ## Restore an older Docker install (1.x–3.x)

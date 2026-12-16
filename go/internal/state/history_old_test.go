@@ -254,7 +254,7 @@ func TestUnimportedHistoryIsLeftInPlace(t *testing.T) {
 		{name: "sample day changed after its import", files: []string{day}, seed: seed{noMarker, dayReceipt(day, hash(next))}},
 		{name: "imported sample day without marker", files: []string{day}, seed: seed{noMarker, dayReceipt(day, hash(day))}, ready: true, quiet: true},
 		{name: "imported sample day with marker", files: []string{day}, seed: seed{dayReceipt(day, hash(day))}, ready: true, quiet: true},
-		{name: "sample day v0.197 went past", files: []string{day}, ready: true, quiet: true},
+		{name: "sample day v0.198 went past", files: []string{day}, ready: true, quiet: true},
 		{name: "unreadable sample day", broken: []string{day}, seed: seed{noMarker}, ready: true, quiet: true},
 		{name: "unreadable sample day beside one to import", files: []string{next}, broken: []string{day}, seed: seed{noMarker}},
 		{name: "bucket day without marker", files: []string{bucket, legacy}, seed: seed{noMarker}},

@@ -82,7 +82,7 @@ holds:
 - `backups/` — full backups, unless `state.backup_dir` points elsewhere.
 
 A box that ran an older version may still have a `cold/` directory with
-Parquet files. Core does not read them. Release v0.197 was the last one that
+Parquet files. Core does not read them. Release v0.198 was the last one that
 could import them; a full backup still carries them. If the dashboard says
 that older device charts are missing, see
 [Finish an old history import](backup-and-restore.md#finish-an-old-history-import).

@@ -93,7 +93,7 @@ test("the old history notice shows only on a box with history left to import", (
   assert.match(page.text(), /Some older device charts are missing/);
   assert.match(page.text(), /Site charts, energy and cost are complete/);
   assert.match(page.text(), /the old files are still on the box/);
-  assert.match(page.text(), /Go back to v0\.197/);
+  assert.match(page.text(), /Go back to v0\.198/);
   updateOldHistoryNotice(null);
   assert.notEqual(page.text(), "", "a lost connection says nothing about the history");
   updateOldHistoryNotice(history("complete"));

@@ -172,10 +172,10 @@ class FTWCTLTests(unittest.TestCase):
             self.assertEqual(list(Path(directory).iterdir()), [])
 
     def test_old_box_stops_at_the_last_release_that_imports_its_history(self):
-        for tag in ("v0.198.0-beta.1", "v0.198.0", "v0.1970.0", "v0.140.0-beta.1", "v1.0.0", "latest"):
+        for tag in ("v0.199.0-beta.1", "v0.199.0", "v0.1980.0", "v0.140.0-beta.1", "v1.0.0", "latest"):
             api = FakeAPI({})
             with mock.patch.object(ftwctl, "remote") as remote, \
-                 self.assertRaisesRegex(ftwctl.FTWError, r"must run v0\.197 first.*--tag v0\.197\.0-beta\.1.*"
+                 self.assertRaisesRegex(ftwctl.FTWError, r"must run v0\.198 first.*--tag v0\.198\.0-beta\.1.*"
                                         r'series_hour\.state "complete".*update command'):
                 ftwctl.migrate_native(api, SimpleNamespace(tag=tag, max_wait=60))
             remote.assert_not_called()
@@ -186,7 +186,7 @@ class FTWCTLTests(unittest.TestCase):
             ("GET", "/api/version/check"): {"current": "v3.8.0-beta.1", "native": False},
             ("GET", "/api/health"): {"status": "ok", "drivers_ok": 3},
         })
-        args = SimpleNamespace(host="homelab-rpi", tag="v0.197.0-beta.1",
+        args = SimpleNamespace(host="homelab-rpi", tag="v0.198.0-beta.1",
             root="/opt/ftw-native", data_dir="/srv/ftw/data", config="/app/data/config.yaml",
             user_drivers="/app/data/drivers", unit="ftw.service", check_only=True,
             backup=None, max_wait=60)
@@ -227,7 +227,7 @@ class FTWCTLTests(unittest.TestCase):
                     "sha256": digest, "size_bytes": backup.stat().st_size,
                     "created_at": datetime.now(timezone.utc).isoformat()}]},
             })
-            args = SimpleNamespace(host="homelab-rpi", tag="v0.197.0-beta.1",
+            args = SimpleNamespace(host="homelab-rpi", tag="v0.198.0-beta.1",
                 root="/opt/ftw-native", data_dir="/srv/ftw/data", config="/app/data/config.yaml",
                 user_drivers="/app/data/drivers", unit="ftw.service", check_only=False,
                 backup=backup, max_wait=60)
@@ -255,7 +255,7 @@ class FTWCTLTests(unittest.TestCase):
                         return reported_site_sha[0] + "  nova.key"
                     return digest + "  backup"
                 if command[-1:] == ("status",):
-                    return '{"current":"v0.197.0-beta.1"}'
+                    return '{"current":"v0.198.0-beta.1"}'
                 return ""
 
             def fake_package(tag, arch, work):
@@ -280,7 +280,7 @@ class FTWCTLTests(unittest.TestCase):
             self.assertIn(("sudo", "-n", "sha256sum", on_box_backup), commands)
             self.assertEqual(copied.call_count, 3)
             self.assertTrue(all(call.args[1] != backup for call in copied.call_args_list))
-            self.assertIn(("sudo", "-n", "/opt/ftw-native/releases/v0.197.0-beta.1/ftw-backup",
+            self.assertIn(("sudo", "-n", "/opt/ftw-native/releases/v0.198.0-beta.1/ftw-backup",
                            "restore", "-archive", on_box_backup, "-data", "/srv/ftw/data", "-yes"), commands)
             stop = ("sudo", "-n", "systemctl", "stop", "ftw.service")
             remove = ("sudo", "-n", "rm", "-f", "/etc/systemd/system/ftw.service.d/zz-native-migration.conf")
@@ -315,7 +315,7 @@ class FTWCTLTests(unittest.TestCase):
                         return {"status": "ok", "drivers_ok": 3,
                                 "history_storage": {"migration": {"state": "complete"}}}
                     if path == "/api/version/check":
-                        current = "v0.197.0-beta.1" if self.started else "v3.8.0-beta.1"
+                        current = "v0.198.0-beta.1" if self.started else "v3.8.0-beta.1"
                         return {"current": current, "native": self.started}
                     if path == "/api/drivers":
                         return {"easee": {}, "myuplink": {}, "sungrow": {}}
@@ -326,7 +326,7 @@ class FTWCTLTests(unittest.TestCase):
                     raise AssertionError((method, path))
 
             api = SwitchAPI()
-            args = SimpleNamespace(host="homelab-rpi", tag="v0.197.0-beta.1",
+            args = SimpleNamespace(host="homelab-rpi", tag="v0.198.0-beta.1",
                 root="/opt/ftw-native", data_dir="/srv/ftw/data", config="/app/data/config.yaml",
                 user_drivers="/app/data/drivers", unit="ftw.service", check_only=False,
                 backup=backup, max_wait=60)
@@ -355,7 +355,7 @@ class FTWCTLTests(unittest.TestCase):
                         return site_sha + "  nova.key"
                     return digest + "  backup"
                 if command[-1:] == ("status",):
-                    return '{"current":"v0.197.0-beta.1"}'
+                    return '{"current":"v0.198.0-beta.1"}'
                 return ""
 
             def fake_package(tag, arch, work):

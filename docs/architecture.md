@@ -197,7 +197,7 @@ power integration in the energy ledger, which consumes original observations.
 Five-minute energy detail becomes hourly after 30 days and daily after two
 years; totals remain. Reads have time and output limits.
 
-Core does not convert older layouts. Release v0.197 was the last one that
+Core does not convert older layouts. Release v0.198 was the last one that
 imported raw polls from before v0.131 and the Parquet files in `cold/`. Core
 starts on a box that still has them, names that release in the log, shows
 `series_hour.state` as `not_imported` in `/api/health`, and leaves the rows and

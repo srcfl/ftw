@@ -240,7 +240,7 @@ const (
 //
 // Raw polls from before v0.131 can be a hundred million rows. They come along
 // only from a backup; otherwise they stay in state.db, without the marker
-// that would tell v0.197 they are imported.
+// that would tell v0.198 they are imported.
 func (s *Store) seedHistory(ctx context.Context, generation string, restoring bool) error {
 	marker := historyImported
 	for _, table := range sqliteHistoryTables {

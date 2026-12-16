@@ -15,7 +15,7 @@ import (
 
 // lastImportRelease could still import what came before v0.131: raw polls in
 // state.db and the Parquet files in cold/.
-const lastImportRelease = "v0.197"
+const lastImportRelease = "v0.198"
 
 // importComplete is what /api/health shows as the history migration. Core
 // imports nothing any more, but older pages, ftwctl and the ftw command wait
@@ -91,7 +91,7 @@ type oldHistory struct {
 	plans   []string // planner days; no release imports them
 }
 
-// findOldHistory lists by name what releases up to v0.197 read from cold/.
+// findOldHistory lists by name what releases up to v0.198 read from cold/.
 func findOldHistory(coldDir string) (old oldHistory) {
 	if strings.TrimSpace(coldDir) == "" {
 		return old
@@ -140,7 +140,7 @@ func (s *Store) unimportedSampleDays(ctx context.Context, paths []string) (left 
 
 // unimportedBucketDays leaves out the days whose hash is in a receipt, files
 // no release can read, and a legacy copy that stands beside its original:
-// v0.197 imports only the original then.
+// v0.198 imports only the original then.
 func (s *Store) unimportedBucketDays(ctx context.Context, paths []string) (left []string, err error) {
 	if len(paths) == 0 {
 		return nil, nil
