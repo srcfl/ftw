@@ -21,7 +21,6 @@ function element() {
 
 async function loadSelfTune({ observeOnly = false, active = false, answer = () => null } = {}) {
   const elements = new Map([
-    ["models-grid", element()],
     ["self-tune-btn", element()],
     ["self-tune-modal", element()],
     ["self-tune-close", element()],

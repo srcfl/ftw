@@ -216,5 +216,4 @@ export function socBandLine(status, lang) {
 if (typeof window !== "undefined") {
   window.ftwBatteryFloorLines = batteryFloorLines;
   window.ftwBatteryFloorLinesFor = batteryFloorLinesFor;
-  window.ftwBackupLine = backupLine;
 }

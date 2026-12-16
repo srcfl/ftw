@@ -30,9 +30,9 @@
   <!-- Design tokens FIRST — every sheet and every <ftw-*> shadow root reads
        from :root declared in /components/theme.css. -->
   <link rel="stylesheet" href="/components/theme.css">
-  <link rel="stylesheet" href="/style.css?v=cars3">
+  <link rel="stylesheet" href="/style.css">
   <!-- Dashboard layout is layered on the shared base styles. -->
-  <link rel="stylesheet" href="/app.css?v=driverlab3">
+  <link rel="stylesheet" href="/app.css">
   <!-- Three.js bare-specifier resolution. Three is vendored under
        /vendor/three/ (pinned 0.160.0) rather than pulled from a CDN
        so the dashboard has no runtime CDN dependency. The modules
@@ -49,8 +49,8 @@
     }
   }
   </script>
-  <script type="module" src="/theme-runtime.js?v=theme1"></script>
-  <script type="module" src="/components/index.js?v=savings1"></script>
+  <script type="module" src="/theme-runtime.js"></script>
+  <script type="module" src="/components/index.js"></script>
 </head>
 <body class="ftw-app">
   <header>
@@ -698,7 +698,6 @@
         <h2 style="font-size:0.9rem;color:var(--text-dim)">Calibration</h2>
         <button id="self-tune-btn" class="btn-send">Self-tune</button>
       </div>
-      <div class="models-grid" id="models-grid"></div>
     </section>
 
   </main>
@@ -1057,47 +1056,46 @@
     </div>
   </ftw-modal>
 
-  <script src="/project-statistics.js?v=door1"></script>
-  <script src="/lan-auth.js?v=words1"></script>
-  <script type="module" src="/battery-floors.js?v=floors2"></script>
-  <script type="module" src="/offgrid.js?v=offgrid3"></script>
+  <script src="/project-statistics.js"></script>
+  <script src="/lan-auth.js"></script>
+  <script type="module" src="/battery-floors.js"></script>
+  <script type="module" src="/offgrid.js"></script>
   <script type="module" src="/control-feedback-view.js"></script>
-  <script type="module" src="/research-ask.js?v=research1"></script>
-  <script src="/driver-control.js?v=readonly1"></script>
+  <script type="module" src="/research-ask.js"></script>
+  <script src="/driver-control.js"></script>
   <script src="/power-words.js"></script>
-  <script src="/app.js?v=floors1"></script>
-  <script src="/settings.js?v=diag3"></script>
-  <script src="/settings/tabs/control.js?v=tabsplit1"></script>
-  <script src="/settings/driver-editor.js?v=driverlab3"></script>
-  <script src="/settings/driver-lab.js?v=driverlab5"></script>
-  <script src="/device-flow.js?v=flow1"></script>
-  <script src="/settings/tabs/devices.js?v=driverlab3"></script>
-  <script src="/settings/tabs/loadpoints.js?v=readonly1"></script>
-  <script src="/settings/tabs/cars.js?v=cars2"></script>
-  <script src="/settings/tabs/price.js?v=demand1"></script>
-  <script src="/settings/tabs/weather.js?v=mlcov1"></script>
-  <script src="/settings/tabs/batteries.js?v=floors1"></script>
-  <script src="/settings/tabs/planner.js?v=cvxpy1"></script>
-  <script src="/settings/tabs/ha.js?v=habroker1"></script>
-  <script src="/settings/tabs/app.js?v=phonelink1"></script>
-  <script src="/claim-code.js?v=door2"></script>
-  <script src="/settings/tabs/access.js?v=settings1"></script>
-  <script src="/settings/tabs/fleet.js?v=energy1"></script>
-  <script src="/settings/tabs/research.js?v=research1"></script>
-  <script src="/settings/tabs/notifications.js?v=tabsplit2"></script>
-  <script src="/settings/tabs/ev.js?v=tabsplit2"></script>
-  <script src="/settings/tabs/system.js?v=door3"></script>
-  <script src="/diagnostics-modal.js?v=diag3"></script>
-  <script src="/models.js?v=diag2"></script>
-  <script type="module" src="/plan.js?v=soc2"></script>
-  <script src="/twins.js?v=forecasts1"></script>
-  <script src="/heating.js?v=heat13"></script>
-  <script src="/loadpoints.js?v=readonly1"></script>
-  <script src="/energy-history.js?v=story1"></script>
-  <script src="/battery-return.js?v=3"></script>
-  <script src="/diagnose.js?v=zones1"></script>
-  <script type="module" src="/mobile-navigation.js?v=scroll1"></script>
-  <script src="/update-badge.js?v=host1" defer></script>
+  <script src="/app.js"></script>
+  <script src="/settings.js"></script>
+  <script src="/settings/tabs/control.js"></script>
+  <script src="/settings/driver-editor.js"></script>
+  <script src="/settings/driver-lab.js"></script>
+  <script src="/device-flow.js"></script>
+  <script src="/settings/tabs/devices.js"></script>
+  <script src="/settings/tabs/loadpoints.js"></script>
+  <script src="/settings/tabs/cars.js"></script>
+  <script src="/settings/tabs/price.js"></script>
+  <script src="/settings/tabs/weather.js"></script>
+  <script src="/settings/tabs/batteries.js"></script>
+  <script src="/settings/tabs/planner.js"></script>
+  <script src="/settings/tabs/ha.js"></script>
+  <script src="/settings/tabs/app.js"></script>
+  <script src="/claim-code.js"></script>
+  <script src="/settings/tabs/access.js"></script>
+  <script src="/settings/tabs/fleet.js"></script>
+  <script src="/settings/tabs/research.js"></script>
+  <script src="/settings/tabs/notifications.js"></script>
+  <script src="/settings/tabs/system.js"></script>
+  <script src="/diagnostics-modal.js"></script>
+  <script src="/models.js"></script>
+  <script type="module" src="/plan.js"></script>
+  <script src="/twins.js"></script>
+  <script src="/heating.js"></script>
+  <script src="/loadpoints.js"></script>
+  <script src="/energy-history.js"></script>
+  <script src="/battery-return.js"></script>
+  <script src="/diagnose.js"></script>
+  <script type="module" src="/mobile-navigation.js"></script>
+  <script src="/update-badge.js" defer></script>
   <script>
     // Bridge: clicking the plain-text version span opens the version dialog
     // (the <ftw-update-badge> dot is tiny and easy to miss). Kept inline so
@@ -1210,7 +1208,7 @@
       });
     })();
   </script>
-  <script type="module" src="/power-now.js?v=dashboard1"></script>
+  <script type="module" src="/power-now.js"></script>
 
 
 </body>

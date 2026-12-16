@@ -8,7 +8,6 @@
   const TUNE_POLL = 1000;
   let modelPollHandle = null;
 
-  const grid = document.getElementById("models-grid");
   const openBtn = document.getElementById("self-tune-btn");
   const modal = document.getElementById("self-tune-modal");
   const closeBtn = document.getElementById("self-tune-close");
@@ -17,7 +16,7 @@
   const body = document.getElementById("self-tune-body");
   const statusEl = document.getElementById("self-tune-status");
 
-  if (!grid) return;
+  if (!openBtn || !modal) return;
 
   function apiFetch(path, opts) {
     return fetch(path, opts);
@@ -36,10 +35,6 @@
   let tunePollHandle = null;
   let lastTuneStatus = null;
 
-  // Keep the latest models payload available for advanced diagnostics and
-  // self-tune, but do not render model internals on normal driver cards.
-  window._lastBatteryModels = lastModels;
-
   // ---- Model cache: refreshed once per /api/battery_models poll ----
 
   function fetchModels() {
@@ -48,23 +43,9 @@
       .then(function (data) {
         if (!data) return;
         lastModels = data;
-        window._lastBatteryModels = data;
-        renderModels(data);
       })
       .catch(function () { /* silent */ });
   }
-
-  function renderModels(models) {
-    // Keep #models-grid empty. The visible surface here is only the
-    // Self-tune entry point; raw model internals stay out of the dashboard.
-    if (grid) grid.innerHTML = '';
-  }
-
-  // Driver cards stay operator-focused. Battery model internals are still
-  // fetched for calibration and API diagnostics, but hidden from the main UI.
-  window.renderInlineBatteryModel = function (name) {
-    return "";
-  };
 
   // ---- Self-tune modal ----
 
@@ -255,7 +236,6 @@
             cancelBtn.style.display = "none";
             startBtn.textContent = "Run again";
             renderDiff(s);
-            // Refresh model cards once tune is done
             fetchModels();
             if (s.last_error) setStatus(s.last_error, "error");
           }
@@ -282,9 +262,9 @@
   }
 
   // Wire events
-  if (openBtn) openBtn.addEventListener("click", openModal);
+  openBtn.addEventListener("click", openModal);
   if (closeBtn) closeBtn.addEventListener("click", closeModal);
-  if (modal) modal.addEventListener("click", function (e) { if (e.target === modal) closeModal(); });
+  modal.addEventListener("click", function (e) { if (e.target === modal) closeModal(); });
 
   if (startBtn) startBtn.addEventListener("click", function () {
     var batteries = selectedBatteries();
