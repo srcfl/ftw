@@ -390,7 +390,7 @@ func (s *Service) restore(z Zone) *Twin {
 		return t
 	}
 	var stored Twin
-	res := modelstate.Unwrap(js, FeatureHash(), "", &stored)
+	res := modelstate.Unwrap(js, FeatureHash(), &stored)
 	if !res.OK() {
 		slog.Info("thermal twin cold start", "zone", key, "reason", res.Reason)
 		return t

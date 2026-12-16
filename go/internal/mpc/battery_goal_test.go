@@ -24,41 +24,6 @@ func TestBatteryGoalValidates(t *testing.T) {
 	}
 }
 
-// The goal is the target of the slot it is due in, at most the band's top,
-// and the higher of it and a refill target holds. A goal past the horizon
-// waits for its time to come into the plan.
-func TestABatteryGoalTargetsTheSlotItIsDueIn(t *testing.T) {
-	slots := reserveSlots(8, 1000, 0)
-	p := reserveParams(ModePassiveArbitrage)
-	by := time.UnixMilli(slots[4].StartMs).Add(30 * time.Minute)
-	set := append([]Slot(nil), slots...)
-	set[4].SoCTarget = 0.5
-	plan := applyBatteryGoal([][]Slot{set}, slots, p, BatteryGoal{SoC: 1, ByMs: by.UnixMilli()})
-	if !plan.InHorizon || plan.PlannedSoC != p.SoCMax {
-		t.Fatalf("%+v", plan)
-	}
-	for i, s := range set {
-		want := 0.0
-		if i == 4 {
-			want = p.SoCMax
-		}
-		if s.SoCTarget != want {
-			t.Fatalf("slot %d target %.2f, want %.2f", i, s.SoCTarget, want)
-		}
-	}
-	set = append([]Slot(nil), slots...)
-	later := time.UnixMilli(slots[7].StartMs).Add(5 * time.Hour)
-	plan = applyBatteryGoal([][]Slot{set}, slots, p, BatteryGoal{SoC: 0.8, ByMs: later.UnixMilli()})
-	if plan.InHorizon {
-		t.Fatalf("a goal past the horizon planned: %+v", plan)
-	}
-	for i, s := range set {
-		if s.SoCTarget != 0 {
-			t.Fatalf("slot %d target %.2f for a goal past the horizon", i, s.SoCTarget)
-		}
-	}
-}
-
 func TestABatteryGoalEndsWhenItIsDue(t *testing.T) {
 	svc := &Service{}
 	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
@@ -82,7 +47,7 @@ func TestABatteryGoalEndsWhenItIsDue(t *testing.T) {
 // A replan charges for the goal and publishes what it does for it,
 // including a shortfall the batteries cannot close in time.
 func TestReplanPlansForTheBatteryGoal(t *testing.T) {
-	svc := shadowTestService(t)
+	svc := plannerTestService(t)
 	start := time.Now().UTC().Truncate(time.Hour)
 	svc.now = func() time.Time { return start.Add(5 * time.Minute) }
 	by := start.Add(3 * time.Hour)
@@ -137,7 +102,7 @@ func TestBatteryGoalShortfallDoesNotLeakIntoReserveRefill(t *testing.T) {
 }
 
 func TestReplanDoesNotCountChargeAfterGoal(t *testing.T) {
-	svc := shadowTestService(t)
+	svc := plannerTestService(t)
 	start := time.Now().UTC().Truncate(time.Hour)
 	svc.now = func() time.Time { return start.Add(time.Minute) }
 	by := start.Add(5*time.Minute + 30*time.Second)

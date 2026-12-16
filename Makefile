@@ -12,7 +12,7 @@
 #   make clean                — remove all build artifacts
 
 .PHONY: help test compose-migration-test container-boundary-test release-workflow-test build build-arm64 build-amd64 release release-linux release-linux-arm64 release-linux-amd64 \
-        run-sim sim-ocpp dev fmt vet clean e2e siterig siterig-full siterig-random siterig-coverage siterig-judge ci ci-ui ci-hw-pi docs \
+        run-sim sim-ocpp dev fmt vet clean e2e siterig siterig-full siterig-random siterig-coverage siterig-judge ci ci-ui docs \
 		verify verify-all install-hooks driver-repository-validate driver-versions protocol-boundary cloudlink-boundary \
         drivers drivers-present driver-versions-across-pin
 
@@ -46,7 +46,6 @@ help:
 	@echo "  driver-versions-across-pin  same rule, asked of the pinned snapshots"
 	@echo "  ci                   run local CI incl. browser smoke"
 	@echo "  ci-ui                browser smoke against FTW_BASE_URL"
-	@echo "  ci-hw-pi             deploy candidate to Pi CI slot + browser smoke"
 	@echo "  fmt vet              Go format + static checks"
 	@echo "  protocol-boundary    prove go/protocol imports nothing from the box"
 	@echo "  cloudlink-boundary   prove the FTW Cloud uplink reaches no control code"
@@ -169,9 +168,6 @@ ci:
 
 ci-ui:
 	./scripts/ci-ui-browser.sh $${FTW_BASE_URL:-http://localhost:8080}
-
-ci-hw-pi:
-	./scripts/ci-hw-pi.sh
 
 # ---- Fast local verification ----
 #

@@ -57,14 +57,11 @@ type Config struct {
 	LoadpointWarnings []string `yaml:"-" json:"-"`
 	// Retired names settings of removed features that loading dropped so
 	// they cannot steer the site, and stored values that match an old
-	// default. Startup warns once for each; DropRetiredSettings deletes the
-	// removed settings from stored settings and leaves the values alone.
-	Retired []string `yaml:"-" json:"-"`
-	// Used once at startup to end an old calendar's persisted away selection.
-	RetiredCalendarEnabled bool   `yaml:"-" json:"-"`
-	ConfigDatabase         string `yaml:"config_database,omitempty" json:"-"`
-	Revision               int64  `yaml:"-" json:"-"`
-	LANPasswordHash        string `yaml:"-" json:"-"`
+	// default. Startup warns once for each.
+	Retired         []string `yaml:"-" json:"-"`
+	ConfigDatabase  string   `yaml:"config_database,omitempty" json:"-"`
+	Revision        int64    `yaml:"-" json:"-"`
+	LANPasswordHash string   `yaml:"-" json:"-"`
 	// Startup write ownership stays in force until restart, including after
 	// saving a different proxy mode or a failed listener start.
 	ModbusProxyWriteOwners map[string]bool `yaml:"-" json:"-"`
@@ -419,18 +416,17 @@ type NotificationRule struct {
 //   - "unified": publish FTW's clean payload directly. Enable
 //     once the Nova schema-alignment PR lands.
 type Nova struct {
-	Enabled            bool   `yaml:"enabled" json:"enabled"`
-	URL                string `yaml:"url" json:"url"`
-	MQTTHost           string `yaml:"mqtt_host" json:"mqtt_host"`
-	MQTTPort           int    `yaml:"mqtt_port,omitempty" json:"mqtt_port,omitempty"`
-	MQTTTLS            bool   `yaml:"mqtt_tls,omitempty" json:"mqtt_tls,omitempty"`
-	GatewaySerial      string `yaml:"gateway_serial" json:"gateway_serial"`
-	OrgID              string `yaml:"org_id" json:"org_id"`
-	SiteID             string `yaml:"site_id" json:"site_id"`
-	KeyPath            string `yaml:"key_path,omitempty" json:"key_path,omitempty"`
-	SchemaMode         string `yaml:"schema_mode,omitempty" json:"schema_mode,omitempty"`
-	PublishIntervalS   int    `yaml:"publish_interval_s,omitempty" json:"publish_interval_s,omitempty"`
-	ReconcileIntervalH int    `yaml:"reconcile_interval_h,omitempty" json:"reconcile_interval_h,omitempty"`
+	Enabled          bool   `yaml:"enabled" json:"enabled"`
+	URL              string `yaml:"url" json:"url"`
+	MQTTHost         string `yaml:"mqtt_host" json:"mqtt_host"`
+	MQTTPort         int    `yaml:"mqtt_port,omitempty" json:"mqtt_port,omitempty"`
+	MQTTTLS          bool   `yaml:"mqtt_tls,omitempty" json:"mqtt_tls,omitempty"`
+	GatewaySerial    string `yaml:"gateway_serial" json:"gateway_serial"`
+	OrgID            string `yaml:"org_id" json:"org_id"`
+	SiteID           string `yaml:"site_id" json:"site_id"`
+	KeyPath          string `yaml:"key_path,omitempty" json:"key_path,omitempty"`
+	SchemaMode       string `yaml:"schema_mode,omitempty" json:"schema_mode,omitempty"`
+	PublishIntervalS int    `yaml:"publish_interval_s,omitempty" json:"publish_interval_s,omitempty"`
 }
 
 // Loadpoint is one EV charge point the planner can reason about.
@@ -750,15 +746,6 @@ type Planner struct {
 	SoCMax    float64  `yaml:"soc_max,omitempty" json:"soc_max,omitempty"`
 	SoCMinPct float64  `yaml:"soc_min_pct,omitempty" json:"soc_min_pct,omitempty"`
 	SoCMaxPct float64  `yaml:"soc_max_pct,omitempty" json:"soc_max_pct,omitempty"`
-
-	// Deprecated: SoCSafetyFloorPct / SafetyFloorPenaltyOreKwhHour. The
-	// SoC-percentage safety floor was replaced by downside-PV planning
-	// (PVForecastSafetyK) — a percentage is the wrong unit (relative to
-	// battery size) for an absolute forecast risk. Still parsed so old
-	// config files load; ignored at runtime with a warning. Remove from
-	// your config and set pv_forecast_safety_k instead.
-	SoCSafetyFloorPct            float64 `yaml:"soc_safety_floor_pct,omitempty" json:"soc_safety_floor_pct,omitempty"`
-	SafetyFloorPenaltyOreKwhHour float64 `yaml:"safety_floor_penalty_ore_kwh_hour,omitempty" json:"safety_floor_penalty_ore_kwh_hour,omitempty"`
 
 	// PVForecastSafetyK scales the downside-PV haircut: the MPC plans
 	// against forecast PV minus k·σ, where σ is the recent PV forecast
@@ -1192,12 +1179,10 @@ type HomeAssistant struct {
 }
 
 // StateConf locates local state and backup files. Core uses a fixed EMS
-// history policy. ColdRetentionDays remains readable for old configurations
-// but no longer controls retention; startup reports a nonzero retired value.
+// history policy.
 type StateConf struct {
-	Path              string `yaml:"path" json:"path"`
-	ColdDir           string `yaml:"cold_dir" json:"cold_dir"`
-	ColdRetentionDays int    `yaml:"cold_retention_days,omitempty" json:"cold_retention_days,omitempty"`
+	Path    string `yaml:"path" json:"path"`
+	ColdDir string `yaml:"cold_dir" json:"cold_dir"`
 	// BackupDir stores verified full-backup archives. Relative paths resolve
 	// beside state.db; an absolute path can point at an externally mounted
 	// USB disk or network share.
@@ -1607,20 +1592,7 @@ func Parse(data []byte, baseDir string) (*Config, error) {
 	if err := doc.Decode(&c); err != nil {
 		return nil, fmt.Errorf("yaml: %w", err)
 	}
-	// Old calendars no longer supply occupancy or charging targets. Read only
-	// the enable flag so obsolete settings cannot prevent an upgrade from booting.
-	var retired struct {
-		CalDAV struct {
-			Enabled bool `yaml:"enabled"`
-		} `yaml:"caldav"`
-	}
-	if doc.Decode(&retired) == nil && retired.CalDAV.Enabled {
-		c.RetiredCalendarEnabled = true
-		c.LoadWarnings = append(c.LoadWarnings, "Calendar support has been removed. Set future charging targets under Loadpoints; calendar events no longer change charging or occupancy. Stored calendar data remains in state.db.")
-	}
-	var retiredDrivers retiredDriverSettings
-	_ = doc.Decode(&retiredDrivers)
-	c.dropRetired(retiredDrivers)
+	c.dropRetiredDriverSources()
 	var retiredControl retiredControlSettings
 	_ = doc.Decode(&retiredControl)
 	c.applyRetiredControl(retiredControl)
@@ -2032,9 +2004,6 @@ func applyDefaults(c *Config) {
 		if c.Nova.PublishIntervalS == 0 {
 			c.Nova.PublishIntervalS = 5
 		}
-		if c.Nova.ReconcileIntervalH == 0 {
-			c.Nova.ReconcileIntervalH = 24
-		}
 	}
 }
 
@@ -2070,9 +2039,6 @@ func (c *Config) Validate() error {
 	}
 	if err := c.normalizeLoadpointSteps(); err != nil {
 		return err
-	}
-	if c.State != nil && c.State.ColdRetentionDays < 0 {
-		return fmt.Errorf("state.cold_retention_days must be >= 0, got %d", c.State.ColdRetentionDays)
 	}
 	if c.State != nil && (c.State.BackupDays() < 0 || c.State.BackupDays() > 365) {
 		return fmt.Errorf("state.backup_every_days must be 0 (never) to 365, got %d", c.State.BackupDays())

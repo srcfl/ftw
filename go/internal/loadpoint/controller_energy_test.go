@@ -84,13 +84,13 @@ func TestDutyPlanCommandsOnPowerThenStopsAtEnergyBudget(t *testing.T) {
 	dir := &Directive{SlotStart: start, SlotEnd: start.Add(15 * time.Minute), LoadpointEnergyWh: map[string]float64{"garage": 100}, LoadpointMaxPowerW: map[string]float64{"garage": 11000}}
 	c := newTestController(t, []Config{cfg}, dir, map[string]EVSample{}, &fakeSender{})
 	c.observeEnergy(cfg, EVSample{Connected: true, SessionWh: 1000}, start)
-	got, _, _ := c.computeCommand(start, cfg, 0)
+	got, _, _ := c.computeCommandForBudget(start, cfg, 0, true)
 	if got != 11000 {
 		t.Fatalf("command %.0f, want legal on-power 11000", got)
 	}
 	later := start.Add(35 * time.Second)
 	c.observeEnergy(cfg, EVSample{Connected: true, SessionWh: 1100}, later)
-	got, _, _ = c.computeCommand(later, cfg, 0)
+	got, _, _ = c.computeCommandForBudget(later, cfg, 0, true)
 	if got != 0 {
 		t.Fatalf("spent budget still commands %.0f", got)
 	}

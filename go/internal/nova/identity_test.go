@@ -1135,7 +1135,12 @@ func TestIdentityOpenDoesNotFollowSymlink(t *testing.T) {
 	if err := os.Symlink(target, link); err != nil {
 		t.Fatal(err)
 	}
-	file, err := openIdentityFileNoFollow(link)
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	file, err := openIdentityRootFileNoFollow(root, "link")
 	if file != nil {
 		file.Close()
 	}

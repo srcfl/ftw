@@ -3,9 +3,9 @@
 MapLibre GL JS 6.9.0, BSD-3-Clause. See `LICENSE.txt`.
 
 Vendored rather than pulled from a CDN, for the same reason as
-`/vendor/three/`, `/vendor/ace/` and the Leaflet copy this replaced: the box
-UI must not execute third-party JS from a CDN, and the weather map has to
-load even when the gateway cannot reach the internet.
+`/vendor/ace/` and the Leaflet copy this replaced: the box UI must not
+execute third-party JS from a CDN, and the weather map has to load even when
+the gateway cannot reach the internet.
 
 v6 ships ESM only and is code-split, so this is the entry module plus the
 two files it loads by relative URL, taken from the `maplibre-gl` npm package

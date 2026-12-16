@@ -465,7 +465,7 @@ func (*failingWorker) Close() error { return nil }
 func TestWorkerFailureFallsBackWithinTheSameSlotLimits(t *testing.T) {
 	for _, code := range []string{"numerical_failure", "deadline_exceeded"} {
 		t.Run(code, func(t *testing.T) {
-			svc := shadowTestService(t)
+			svc := plannerTestService(t)
 			svc.Defaults.Mode = ModeArbitrage
 			svc.Defaults.SoCLevels, svc.Defaults.ActionLevels = 21, 21
 			svc.UpdateBatteryFleet([]BatteryFleetMember{{Driver: "battery", CapacityWh: 10000, MaxChargeW: 5000, MaxDischargeW: 5000}}, 10000, 5000, 5000)
@@ -508,7 +508,6 @@ func TestWorkerFailureFallsBackWithinTheSameSlotLimits(t *testing.T) {
 			if !atLimit {
 				t.Fatalf("the fallback never reached a slot limit, so the case shows nothing: %+v", plan.Actions)
 			}
-			svc.shadowWG.Wait()
 		})
 	}
 }

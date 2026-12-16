@@ -19,11 +19,6 @@ import (
 // package from the forecast module.
 type TempFunc func(t time.Time) (float64, bool)
 
-// legacyStateKey was bumped from "loadmodel/state" after HourOfWeek
-// switched to UTC coercion. It remains as the one-time migration source
-// for the default home profile.
-const legacyStateKey = "loadmodel/state_utc"
-
 const (
 	stateKeyPrefix  = "loadmodel/state_utc:"
 	profileStateKey = "loadmodel/profile"
@@ -35,19 +30,6 @@ const defaultSampleInterval = time.Minute
 // TrainingInterval is the width of one training label: the household mean
 // over a closed quarter-hour of the same source energy as daily Home use.
 const TrainingInterval = 15 * time.Minute
-
-// legacyFeatureHash is the fingerprint of the feature space in force when the
-// envelope was introduced. State written before then — both the per-profile
-// keys and legacyStateKey — carries no fingerprint, but it was fitted against
-// exactly this space, so it is still worth restoring, and only while the
-// running build still computes that space.
-//
-// This constant is frozen. The first change to the bucket indexing or the
-// heating shape moves FeatureHash() away from it, and unversioned state is
-// discarded from then on, which is the whole point. Never update it to match
-// a new FeatureHash(): that would re-arm the migration under features the old
-// coefficients were never fitted against.
-const legacyFeatureHash = "f79385ff0412d66b"
 
 func stateKey(profile Profile) string { return stateKeyPrefix + string(profile) }
 
@@ -108,7 +90,6 @@ func NewService(st *state.Store, tel *telemetry.Store, siteMeter string, peakW, 
 		s.models[profile].MaxPlausibleW = 0
 	}
 	if st != nil {
-		loadedProfiles := make(map[Profile]bool)
 		if v, ok := st.LoadConfig(profileStateKey); ok {
 			if profile, valid := ParseProfile(v); valid {
 				s.active = profile
@@ -118,23 +99,10 @@ func NewService(st *state.Store, tel *telemetry.Store, siteMeter string, peakW, 
 			if js, ok := st.LoadConfig(stateKey(profile)); ok && js != "" {
 				if m := restoreModel(js, peakW, maxPlausibleW, profile); m != nil {
 					s.models[profile] = m
-					loadedProfiles[profile] = true
 					slog.Info("loadmodel restored",
 						"profile", profile, "samples", m.Samples,
 						"mae_w", m.MAE, "quality", m.Quality())
 				}
-			}
-		}
-		if js, ok := st.LoadConfig(legacyStateKey); ok && js != "" && !loadedProfiles[ProfileHome] {
-			// The pre-profile key. It goes through the same restore as every
-			// other blob, so the feature fingerprint gates it too: this is
-			// the oldest state on any box, and the likeliest to have been
-			// fitted against a feature space nobody remembers.
-			if m := restoreModel(js, peakW, maxPlausibleW, ProfileHome); m != nil {
-				s.models[ProfileHome] = m
-				slog.Info("loadmodel migrated legacy state",
-					"profile", ProfileHome, "samples", m.Samples,
-					"mae_w", m.MAE, "quality", m.Quality())
 			}
 		}
 	}
@@ -192,7 +160,7 @@ func (s *Service) SetSiteMeter(name string) {
 // when that state cannot be trusted and the caller must cold start.
 func restoreModel(js string, peakW, maxPlausibleW float64, profile Profile) *Model {
 	var m Model
-	res := modelstate.Unwrap(js, FeatureHash(), legacyFeatureHash, &m)
+	res := modelstate.Unwrap(js, FeatureHash(), &m)
 	if !res.OK() || m.Alpha <= 0 {
 		reason := res.Reason
 		if reason == "" {

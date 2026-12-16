@@ -721,10 +721,6 @@ func (s *Server) awaitDriverTelemetry(ctx context.Context, name string, expected
 	}
 }
 
-func (s *Server) runningDriverIdentity(name string) string {
-	return s.runningDriverDevice(name).DeviceID
-}
-
 func (s *Server) runningDriverDevice(name string) state.Device {
 	if s.deps.Registry == nil {
 		return state.Device{}

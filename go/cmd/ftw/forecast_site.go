@@ -564,12 +564,6 @@ func (s *forecastSiteConfig) ModelPriors() (heating, rated float64) {
 	return s.heatingPrior, s.ratedPV
 }
 
-func (s *forecastSiteConfig) AnnualBase() float64 {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.annualBase
-}
-
 func (s *forecastSiteConfig) AnnualPrior() (float64, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

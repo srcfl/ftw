@@ -14,7 +14,7 @@ func TestManualSelectionIsAPowerCeiling(t *testing.T) {
 		{1000, 11000, 0}, {0, 11000, 0}, {math.NaN(), 11000, 0},
 	} {
 		cfg.MaxChargeW = tc.max
-		got, _ := clampManualPower(cfg, ManualHold{PowerW: tc.request, PhaseMode: "3p"}, SiteFuse{MaxAmps: 16, Voltage: 230, PhaseCnt: 3})
+		got, _ := clampManualPowerOn(cfg, ManualHold{PowerW: tc.request, PhaseMode: "3p"}, SiteFuse{MaxAmps: 16, Voltage: 230, PhaseCnt: 3}, "3p")
 		if got != tc.want {
 			t.Errorf("request %v max %v: got %v want %v", tc.request, tc.max, got, tc.want)
 		}
@@ -102,7 +102,7 @@ func TestForcedOffGridHoldClampsOnOnePhase(t *testing.T) {
 	cfg.PhaseMode = "3p"
 	site := SiteFuse{MaxAmps: 16, Voltage: 230, PhaseCnt: 3}
 	hold := ManualHold{PowerW: 2760}
-	if got, why := clampManualPower(cfg, hold, site); got != 0 || why != "below_phase_minimum" {
+	if got, why := clampManualPowerOn(cfg, hold, site, holdPhaseMode(hold, cfg, site)); got != 0 || why != "below_phase_minimum" {
 		t.Fatalf("three phases: got %v %q, want 0 below_phase_minimum", got, why)
 	}
 	got, why := clampManualPowerOn(cfg, hold, site, "1p")

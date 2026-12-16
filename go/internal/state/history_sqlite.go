@@ -572,30 +572,6 @@ func hashHistoryRow(h hash.Hash, values []any) error {
 	return nil
 }
 
-func hashHistoryRows(rows *sql.Rows) (string, int64, error) {
-	columns, err := rows.Columns()
-	if err != nil {
-		return "", 0, err
-	}
-	vals := make([]any, len(columns))
-	ptrs := make([]any, len(columns))
-	for i := range vals {
-		ptrs[i] = &vals[i]
-	}
-	h := sha256.New()
-	var n int64
-	for rows.Next() {
-		if err := rows.Scan(ptrs...); err != nil {
-			return "", n, err
-		}
-		if err := hashHistoryRow(h, vals); err != nil {
-			return "", n, err
-		}
-		n++
-	}
-	return fmt.Sprintf("%x", h.Sum(nil)), n, rows.Err()
-}
-
 // exportDatabase makes path one database of state.db and the history, as every
 // full backup holds them. The history comes first: its copy replaces the file.
 func (s *Store) exportDatabase(ctx context.Context, path string) error {

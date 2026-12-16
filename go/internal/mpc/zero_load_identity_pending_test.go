@@ -16,7 +16,7 @@ import (
 // planner.base_load_w was unset. Core planned 0 W of house load in every slot
 // for 12 hours while the house drew 1.4-4.8 kW.
 func TestPendingIdentityNeverPlansZeroHouseLoad(t *testing.T) {
-	svc := shadowTestService(t)
+	svc := plannerTestService(t)
 	svc.BaseLoad = 0 // planner.base_load_w unset, as on the field site
 	svc.HouseholdMeasurement = func() telemetry.ForecastReading {
 		return telemetry.ForecastReading{HouseholdW: 4800, Valid: false, Reason: "unconfirmed_device_identity"}

@@ -2,6 +2,7 @@ package currency
 
 import (
 	"context"
+	"encoding/xml"
 	"math"
 	"path/filepath"
 	"testing"
@@ -31,7 +32,7 @@ const sampleXML = `<?xml version="1.0" encoding="UTF-8"?>
 
 func TestParseECBXML(t *testing.T) {
 	var env ecbEnvelope
-	if err := parseECB([]byte(sampleXML), &env); err != nil {
+	if err := xml.Unmarshal([]byte(sampleXML), &env); err != nil {
 		t.Fatal(err)
 	}
 	if env.Cube.Cube.Time != "2026-04-14" {

@@ -29,6 +29,29 @@ describe("weather PV array nameplate", () => {
     assert.doesNotMatch(source, /kwp: 0/);
   });
 
+  it("writes each array field back to the config", () => {
+    const host = {};
+    const saved = globalThis.document;
+    globalThis.document = { getElementById: (id) => id === "pv-arrays-list" ? host : null };
+    const ctx = stubCtx({ pv_arrays: [{ name: "south", kwp: 6, tilt_deg: 35, azimuth_deg: 180 }] });
+    ctx.bodyEl = { querySelectorAll: () => [] };
+    try {
+      tab.after(ctx);
+      const edit = (field, value) => host.oninput({ target: { value, dataset: { pvArr: "0", field } } });
+      edit("name", "east roof");
+      edit("rated_w", "7200");
+      edit("tilt_deg", "27");
+      edit("azimuth_deg", "90");
+      edit("azimuth_deg", "");
+      assert.deepEqual(ctx.config.weather.pv_arrays,
+        [{ name: "east roof", tilt_deg: 27, azimuth_deg: 90, rated_w: 7200 }]);
+      host.onclick({ target: { dataset: { pvArrRemove: "0" } } });
+      assert.deepEqual(ctx.config.weather.pv_arrays, []);
+    } finally {
+      globalThis.document = saved;
+    }
+  });
+
   it("converts a leftover kwp into rated_w", () => {
     assert.match(source, /function ratedWattsFromLegacyKwp/);
     assert.match(source, /v >= 1000 \? v : v \* 1000/);

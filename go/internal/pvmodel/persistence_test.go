@@ -1,7 +1,6 @@
 package pvmodel
 
 import (
-	"encoding/json"
 	"testing"
 	"time"
 
@@ -13,23 +12,11 @@ import (
 func storedModel(t *testing.T, js string) Model {
 	t.Helper()
 	var m Model
-	res := modelstate.Unwrap(js, FeatureHash(), legacyFeatureHash, &m)
+	res := modelstate.Unwrap(js, FeatureHash(), &m)
 	if !res.OK() {
 		t.Fatalf("stored state did not restore: %s", res.Reason)
 	}
 	return m
-}
-
-// requireLegacyAdoption skips a case that depends on pre-envelope state still
-// being adopted. Once the features move, that state is correctly discarded and
-// the case stops existing — the migration and the tests that cover it retire
-// together, so a feature change never leaves a test demanding the old
-// behaviour back.
-func requireLegacyAdoption(t *testing.T) {
-	t.Helper()
-	if FeatureHash() != legacyFeatureHash {
-		t.Skip("features have moved on; unversioned state is discarded, as designed")
-	}
 }
 
 // TestFeatureHashPinned is a tripwire, not a rule. Changing the feature
@@ -40,9 +27,7 @@ func requireLegacyAdoption(t *testing.T) {
 //
 // If this test fails: confirm the feature change is intended, update the
 // literal below, and say in the changeset that the PV model cold-starts on
-// upgrade. Do NOT touch legacyFeatureHash in service.go — that constant is
-// frozen on purpose, and moving it would restore pre-envelope coefficients
-// under the new features, which is the exact fault this guards against.
+// upgrade.
 func TestFeatureHashPinned(t *testing.T) {
 	const want = "fd42eb2a7c1e9f55"
 	if got := FeatureHash(); got != want {
@@ -129,70 +114,28 @@ func TestStateFittedAgainstOtherFeaturesColdStarts(t *testing.T) {
 	}
 }
 
-// State written before the envelope existed is adopted, because the feature
-// space it was fitted against is still the one this build computes. Upgrading
-// must not cost every site its learned twin.
-func TestUnversionedStateIsAdopted(t *testing.T) {
-	requireLegacyAdoption(t)
-	db := openTestDB(t)
-	cs := func(time.Time) float64 { return 500 }
-	cl := func(time.Time) (float64, bool) { return 20, true }
-
-	trained := NewModel(5000)
-	trained.Samples = 480
-	trained.MAE = 31
-	trained.Beta[3] = 0.75
-	bare, err := json.Marshal(trained) // pre-envelope on-disk shape
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := db.SaveConfig(stateKey, string(bare)); err != nil {
-		t.Fatal(err)
-	}
-
-	got := NewService(db, nil, cs, cl, 5000).Model()
-
-	if got.Samples != 480 || got.Beta[3] != 0.75 {
-		t.Fatalf("unversioned state should be adopted, got %+v", got)
-	}
-}
-
-// The pre-#134 migration: a drifted intercept is zeroed on load. It survives
-// the move to the envelope, on both the versioned and the unversioned path.
-func TestBetaZeroMigrationSurvivesEnvelope(t *testing.T) {
+// The pre-#134 migration: a drifted intercept is zeroed on load.
+func TestDriftedInterceptIsZeroedOnLoad(t *testing.T) {
 	cs := func(time.Time) float64 { return 500 }
 	cl := func(time.Time) (float64, bool) { return 20, true }
 
 	drifted := NewModel(5000)
 	drifted.Samples = 300
 	drifted.Beta[0] = 812 // intercept that drifted before #134
-
-	versioned, err := modelstate.Wrap(FeatureHash(), drifted)
+	js, err := modelstate.Wrap(FeatureHash(), drifted)
 	if err != nil {
 		t.Fatal(err)
 	}
-	bare, err := json.Marshal(drifted)
-	if err != nil {
+	db := openTestDB(t)
+	if err := db.SaveConfig(stateKey, js); err != nil {
 		t.Fatal(err)
 	}
-
-	for name, js := range map[string]string{"versioned": versioned, "unversioned": string(bare)} {
-		t.Run(name, func(t *testing.T) {
-			if name == "unversioned" {
-				requireLegacyAdoption(t)
-			}
-			db := openTestDB(t)
-			if err := db.SaveConfig(stateKey, js); err != nil {
-				t.Fatal(err)
-			}
-			got := NewService(db, nil, cs, cl, 5000).Model()
-			if got.Samples != 300 {
-				t.Fatalf("model should have restored, got %+v", got)
-			}
-			if got.Beta[0] != 0 {
-				t.Errorf("Beta[0] = %v, want 0: the #134 migration must still run", got.Beta[0])
-			}
-		})
+	got := NewService(db, nil, cs, cl, 5000).Model()
+	if got.Samples != 300 {
+		t.Fatalf("model should have restored, got %+v", got)
+	}
+	if got.Beta[0] != 0 {
+		t.Errorf("Beta[0] = %v, want 0: the #134 migration must still run", got.Beta[0])
 	}
 }
 

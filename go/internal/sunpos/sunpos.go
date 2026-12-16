@@ -99,51 +99,6 @@ func AOI(sun Position, panelTiltDeg, panelAzDeg float64) float64 {
 	return math.Acos(cosAOI) * 180 / math.Pi
 }
 
-// ClearSkyW returns extraterrestrial irradiance on a horizontal surface
-// in W/m² (the "what the sun could deliver if there was no atmosphere").
-// Multiplied by an atmospheric transmissivity factor (0.7 default) to
-// approximate ground-level clear-sky GHI. Used as the prior signal for
-// the PV twin.
-//
-// Returns 0 when the sun is below the horizon.
-func ClearSkyW(t time.Time, lat, lon float64) float64 {
-	sun := At(t, lat, lon)
-	if sun.ZenithDeg >= 90 {
-		return 0
-	}
-	// Solar constant adjusted for orbital distance (Spencer 1971).
-	doy := float64(t.UTC().YearDay())
-	gamma := 2 * math.Pi * (doy - 1) / 365
-	e0 := 1.000110 +
-		0.034221*math.Cos(gamma) + 0.001280*math.Sin(gamma) +
-		0.000719*math.Cos(2*gamma) + 0.000077*math.Sin(2*gamma)
-	const I0 = 1361.0 // solar constant W/m²
-	dni := I0 * e0
-	// Atmospheric transmissivity (Bird simple model uses ~0.75 average).
-	const tau = 0.7
-	return dni * tau * math.Cos(sun.ZenithDeg*math.Pi/180)
-}
-
-// POA estimates plane-of-array irradiance for one tilted panel using the
-// isotropic-sky model, driven by the package's own clear-sky prior. It splits
-// that clear-sky horizontal irradiance into beam (DNI) and diffuse (DHI)
-// components with a fixed 20% diffuse fraction, then projects each onto the
-// panel. Used as the prior signal for the PV twin when no measured irradiance
-// is available.
-//
-// Returns W/m² on the panel surface; clamped to ≥ 0.
-//
-// When a data source supplies measured irradiance, prefer the two variants
-// below: POAFromComponents (GHI + DHI both known, e.g. SMHI STRÅNG params
-// 117 + 122) or POAFromGHI (only GHI known, e.g. Open-Meteo shortwave).
-func POA(t time.Time, lat, lon, panelTiltDeg, panelAzDeg float64) float64 {
-	sun := At(t, lat, lon)
-	ghi := ClearSkyW(t, lat, lon)
-	// No measured diffuse component from the clear-sky prior, so keep the
-	// historical fixed 20% diffuse fraction for this variant.
-	return POAFromComponents(sun, ghi, 0.2*ghi, panelTiltDeg, panelAzDeg)
-}
-
 // POAFromComponents projects measured global (GHI) and diffuse (DHI)
 // horizontal irradiance onto a tilted panel using the isotropic-sky model,
 // reusing AOI for the beam projection. All irradiances in W/m²; returns the

@@ -125,14 +125,20 @@ func SurplusPotentialW(states []State) float64 {
 // runs before battery dispatch, so a battery still soaking PV is not
 // yet free for the car. Import beyond the car is the battery buying.
 func SurplusAvailableForEVW(gridW, batW, evW float64, surplusOnlyActive bool) float64 {
-	leftover := -gridW + batW + evW
-	if surplusOnlyActive {
-		leftover -= PlannedPVSoakW(batW, gridW-evW)
-	}
+	leftover := -gridW + batW + evW - BatterySoakForEVW(gridW, batW, evW, surplusOnlyActive)
 	if leftover < 0 {
 		return 0
 	}
 	return leftover
+}
+
+// BatterySoakForEVW is the part of the house leftover that
+// SurplusAvailableForEVW holds back because the battery takes it now.
+func BatterySoakForEVW(gridW, batW, evW float64, surplusOnlyActive bool) float64 {
+	if !surplusOnlyActive {
+		return 0
+	}
+	return PlannedPVSoakW(batW, gridW-evW)
 }
 
 // PlannedPVSoakW is the portion of a battery charge that is soaking

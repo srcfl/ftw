@@ -212,7 +212,7 @@ func TestBackupReserveFloorForDispatch(t *testing.T) {
 // the base load if higher, with no PV instead (review on #2129).
 func TestAnInvalidCautionValueKeepsTheReservesFullPlan(t *testing.T) {
 	for _, badSlot := range []int{0, 2} {
-		svc := shadowTestService(t)
+		svc := plannerTestService(t)
 		start := time.Now().UTC().Truncate(time.Hour)
 		svc.now = func() time.Time { return start.Add(5 * time.Minute) }
 		svc.SetBackupReserve(BackupReserve{Kind: BackupReserveHours, Value: 2})
@@ -221,7 +221,7 @@ func TestAnInvalidCautionValueKeepsTheReservesFullPlan(t *testing.T) {
 				Risk: func(_, risk []Slot, _ float64) { risk[badSlot].PVW = math.NaN() }}
 		}
 		plan := svc.Replan(context.Background())
-		svc.shadowWG.Wait()
+		svc.reserveCostWG.Wait()
 		if plan == nil || len(plan.Actions) != 4 || plan.Reserve == nil {
 			t.Fatalf("slot %d: an invalid caution value cut the plan: %+v", badSlot, plan)
 		}

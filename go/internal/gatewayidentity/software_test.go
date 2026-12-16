@@ -1,10 +1,12 @@
 package gatewayidentity
 
 import (
-	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"math/big"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -27,7 +29,7 @@ func TestBoundSoftwareIdentitySignsWireFormat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !Verify(publicKey, message, signature) {
+	if !verifyRawSignature(publicKey, message, signature) {
 		t.Fatal("bound identity signature did not verify")
 	}
 	returned := identity.PublicKey()
@@ -92,16 +94,12 @@ func TestLoadBoundSoftwareIdentityUsesExactFiles(t *testing.T) {
 	if got != binding || identity.GatewayID() != binding.GatewayID {
 		t.Fatalf("loaded identity = %q, binding = %+v", identity.GatewayID(), got)
 	}
-	providerIdentity, err := (BoundSoftwareProvider{KeyPath: keyPath}).Identity(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if hex.EncodeToString(providerIdentity.PublicKey()) != hex.EncodeToString(publicKey) {
-		t.Fatal("bound provider returned a different key")
+	if hex.EncodeToString(identity.PublicKey()) != hex.EncodeToString(publicKey) {
+		t.Fatal("loaded identity holds a different key")
 	}
 }
 
-func TestSoftwareProviderDoesNotCreateBesideBindingMetadata(t *testing.T) {
+func TestUnboundNovaIdentityIsNotCreatedBesideBindingMetadata(t *testing.T) {
 	dir := t.TempDir()
 	keyPath := filepath.Join(dir, "nova.key")
 	if err := os.WriteFile(
@@ -109,16 +107,27 @@ func TestSoftwareProviderDoesNotCreateBesideBindingMetadata(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
-	_, err := (SoftwareProvider{
-		KeyPath: keyPath,
-		GatewayID: func(context.Context) (string, error) {
-			return "012300112201334455", nil
-		},
-	}).Identity(context.Background())
+	_, err := LoadOrCreateUnboundNovaIdentity(keyPath)
 	if !errors.Is(err, ErrBindingIncomplete) {
-		t.Fatalf("provider error = %v", err)
+		t.Fatalf("create error = %v", err)
 	}
 	if _, err := os.Lstat(keyPath); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("provider created a key beside binding metadata: %v", err)
+		t.Fatalf("created a key beside binding metadata: %v", err)
 	}
+}
+
+// verifyRawSignature checks a raw 64-byte r||s signature over SHA-256(message).
+func verifyRawSignature(publicKey, message, signature []byte) bool {
+	if ValidatePublicKey(publicKey) != nil || len(signature) != SignatureBytes {
+		return false
+	}
+	public := &ecdsa.PublicKey{
+		Curve: elliptic.P256(),
+		X:     new(big.Int).SetBytes(publicKey[:32]),
+		Y:     new(big.Int).SetBytes(publicKey[32:]),
+	}
+	digest := sha256.Sum256(message)
+	r := new(big.Int).SetBytes(signature[:32])
+	s := new(big.Int).SetBytes(signature[32:])
+	return ecdsa.Verify(public, digest[:], r, s)
 }

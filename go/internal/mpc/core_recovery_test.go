@@ -159,7 +159,7 @@ func TestCoreRecoveryRejectsUnsafeCurrentSlotAndInvalidInputs(t *testing.T) {
 func TestRecoveryPublishesFullPriorAndReturnsToModel(t *testing.T) {
 	for _, externalFailure := range []bool{false, true} {
 		t.Run(map[bool]string{false: "core", true: "external failure"}[externalFailure], func(t *testing.T) {
-			svc := shadowTestService(t)
+			svc := plannerTestService(t)
 			start := time.Now().UTC().Truncate(time.Hour)
 			svc.now = func() time.Time { return start.Add(5 * time.Minute) }
 			svc.Defaults.Mode = ModeArbitrage

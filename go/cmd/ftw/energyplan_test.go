@@ -45,6 +45,30 @@ func TestBuildMPCBetaStartsBundledEnergyplan(t *testing.T) {
 	t.Cleanup(func() { svc.Optimizer.Close() })
 }
 
+func TestBuildMPCUsesTheOwnersPlannerSettings(t *testing.T) {
+	floor := 0.2
+	for _, tc := range []struct {
+		name                                 string
+		planner                              config.Planner
+		min, max, charge, discharge, pv, exp float64
+	}{
+		{"defaults", config.Planner{}, 0.10, 0.95, 0.95, 0.95, 0, 0},
+		{"chosen", config.Planner{SoCMin: &floor, SoCMax: 0.8, ChargeEfficiency: 0.9, DischargeEfficiency: 0.85,
+			PVChargeBonusOreKwh: 3, ExportOrePerKWh: 40}, 0.2, 0.8, 0.9, 0.85, 3, 40},
+		{"out of range", config.Planner{SoCMax: 2, ChargeEfficiency: -1, PVChargeBonusOreKwh: -5}, 0.10, 0.95, 0.95, 0.95, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.planner.Enabled, tc.planner.Engine = true, "core"
+			cfg, capacities := plannerEngineConfig(&tc.planner)
+			d := buildMPC(cfg, nil, nil, capacities).Defaults
+			if d.SoCMin != tc.min || d.SoCMax != tc.max || d.ChargeEfficiency != tc.charge ||
+				d.DischargeEfficiency != tc.discharge || d.PVChargeBonusOreKwh != tc.pv || d.ExportOrePerKWh != tc.exp {
+				t.Fatalf("planner starts with %+v", d)
+			}
+		})
+	}
+}
+
 func TestBuildMPCWithoutHomeBattery(t *testing.T) {
 	cfg, _ := plannerEngineConfig(&config.Planner{Enabled: true, Engine: "energyplan"})
 	cfg.Drivers = nil
