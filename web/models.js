@@ -23,6 +23,14 @@
     return fetch(path, opts);
   }
 
+  // An error answer has none of the fields the self-tune views read.
+  function json(r) {
+    return r.json().then(function (body) {
+      if (!r.ok) throw new Error(body.error || ("HTTP " + r.status));
+      return body;
+    });
+  }
+
   let lastModels = {};
   let observeOnlyDrivers = {};
   let tunePollHandle = null;
@@ -235,7 +243,7 @@
     if (tunePollHandle) return;
     tunePollHandle = setInterval(function () {
       apiFetch("/api/self_tune/status")
-        .then(function (r) { return r.json(); })
+        .then(json)
         .then(function (s) {
           if (s.active) {
             renderProgress(s);
@@ -249,7 +257,8 @@
             fetchModels();
             if (s.last_error) setStatus(s.last_error, "error");
           }
-        });
+        })
+        .catch(function (e) { setStatus("Status unavailable: " + e.message, "error"); });
     }, TUNE_POLL);
   }
 
@@ -287,7 +296,7 @@
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ batteries: batteries }),
     })
-      .then(function (r) { return r.ok ? r.json() : r.json().then(function (e) { throw new Error(e.error || ("HTTP " + r.status)); }); })
+      .then(json)
       .then(function () {
         setStatus("");
         startBtn.style.display = "none";
@@ -300,6 +309,7 @@
   if (cancelBtn) cancelBtn.addEventListener("click", function () {
     setStatus("Cancelling...");
     apiFetch("/api/self_tune/cancel", { method: "POST" })
+      .then(json)
       .then(function () {
         stopTunePolling();
         setStatus("Cancelled");
@@ -307,7 +317,8 @@
         cancelBtn.style.display = "none";
         startBtn.textContent = "Start calibration";
         renderChecklist();
-      });
+      })
+      .catch(function (e) { setStatus("Cancel failed: " + e.message, "error"); });
   });
 
   function esc(s) {
