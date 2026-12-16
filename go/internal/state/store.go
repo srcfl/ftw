@@ -287,7 +287,7 @@ func OpenBackupSource(path string) (*Store, error) {
 		}
 		if beta != "" && active == "" {
 			db.Close()
-			return nil, errors.New("convert beta history before making a portable backup; frozen legacy tables are not a complete backup")
+			return nil, errors.New("this box still has DuckDB beta history: convert it with ftw-history-migrate from release v0.142.1-beta.1 before making a portable backup")
 		}
 		if active != "" {
 			if _, err := os.Stat(s.historyPath); err != nil {
