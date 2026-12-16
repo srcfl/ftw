@@ -390,9 +390,9 @@ from the same SQLite snapshot so older Core versions also read current settings.
 The web client and native iOS app use FTW Cloud. The box keeps one outbound
 connection to `cloud.ftw.energy`, over QUIC or WSS. Browsers use WSS. Each
 client's own Noise IK session still ends at the box and travels as `tun` inside
-the Cloud connection. Core opens no socket to the retired Frankfurt relay and
-advertises no old command exchange. Older box software needs an update; older
-client pairings may need a new QR. There is no legacy bridge.
+the Cloud connection. Core opens no socket to the retired Frankfurt relay.
+Older box software needs an update; older client pairings may need a new QR.
+There is no legacy bridge.
 
 The clients are optional and live outside this repository. The web client is
 [`srcfl/ftw-app/webApp`](https://github.com/srcfl/ftw-app/tree/main/webApp),
@@ -459,9 +459,13 @@ fleet reports use the separate `/v1/fleet` route, which keeps only daily totals
 for 90 days. Escrow remains a separate service. See
 [protocol-cloud.md](protocol-cloud.md) for the wire and privacy limits.
 
-The native Watch uses its phone for box commands. Its Cloud one-shot reads and
-push registrations do not open a box command exchange. [ADR 0009](adr/0009-watch-exchange.md)
-records the old relay design; Core no longer advertises or connects that path.
+The native Watch works without its phone. It reads the home from the readable
+copy with one HTTPS request, and it sends the box a command the same way: the
+request carries one message of the watch's own Noise session with the box,
+which the service hands over on the uplink and cannot read. The box takes
+`loadpoint.hold` and a read of the current state from a watch, and nothing
+else. See [ADR 0009](adr/0009-watch-exchange.md), "Through FTW Cloud", and
+[Exchange](protocol-cloud.md#exchange).
 
 ### Who is let in, and as what
 
@@ -495,13 +499,13 @@ key and taking a guest's access away are one action, not two with two sets of
 bugs. Changing a role takes effect on a session that is already open, because
 both doors re-read the grant on every privileged request.
 
-A watch is a device of its own that an owner's phone added. Only an owner's
-session may ask for its code, and only with a passkey step-up on that request;
-the code binds to that phone and has a slot of its own, so it never cancels an
-invite. The watch holds the `watch` role's scopes that its phone holds at that
-moment, spends its phone's command ids, and is listed and removed with its
-phone. The native Watch sends box commands through its phone. Cloud one-shot
-reads remain read-only; the retired relay exchange is not a current route.
+A watch is a device of its own that an owner's phone added by the watch's
+public key, with no code. Only an owner's session may add one, and only with a
+passkey step-up on that request. The box lists the watch in its next roster,
+so FTW Cloud admits it, and the watch proves it holds the key in every
+handshake after. It holds the `watch` role's scopes that its phone holds at
+that moment, spends its phone's command ids, and is listed and removed with
+its phone.
 
 The routes behind that list have two doors, and what each one PROVES decides
 what it opens:
@@ -524,30 +528,24 @@ and the answer is 400.
 
 ### The code that can be read aloud
 
-Core retains a LAN-issued spoken-code form for clients that already hold the
-box's trust material. Current web and iOS pairing uses a QR over Cloud: the
-service lists no spoken-code hash, so a new client key needs a new QR. The
-encoding and Core checks for spoken codes are described below.
-
 A phone with no printed QR and no other paired device still has to be able to
 get back into its home. The floor is somebody standing at the box, reading
 eight characters down a phone: `XXXX-XXXX`, forty bits from `crypto/rand`, in
 Crockford base32 so that I, L and O fold back to 1 and 0 for a listener who
 wrote down what they heard.
 
-It is redeemed exactly where a scanned code is, in Noise handshake message 1,
-so there is no new endpoint and no new carrier. The wire does not change: the
-app decodes the characters back to five bytes and sends those.
+A new phone redeems it on the home network, with the box's address typed
+beside it: `POST /api/app-link/pairing` with `kind: "claim"`. The box answers
+with the same enrolment link its QR carries, around a fresh sixteen-byte code
+with the same role and expiry, and the eight characters are spent. The phone
+then pairs as if it had scanned the QR. The box's static key passes straight
+from the box to the phone over the LAN, so no service hands it over.
 
-**What it cannot do, and the box's page says so on the screen:** it does not
-let in a phone that has never seen this box. The typed characters are the
-pairing code and nothing else, while the box's static key and its rendezvous
-secret travel only in the QR payload — so a phone with no record of this box
-has no way to find it and no way to be sure the box answering is the right one.
-A typed code re-admits a phone that already holds those, from its own site
-record or from a recovery copy. Closing that gap would mean putting a key in a
-code somebody reads aloud, or trusting the relay to hand one over, and the
-second gives up the property the optical anchor exists for.
+**What it cannot do:** let a new phone in from away. The eight characters
+carry neither the box's key nor its address, and FTW Cloud lists no hash of a
+code this short, since it could find the code from the hash. A phone that
+already holds the box's key may instead send the five decoded bytes in Noise
+handshake message 1, where a scanned code goes.
 
 Forty bits is safe to say out loud because of what surrounds it, not because of
 its size:
@@ -562,11 +560,10 @@ its size:
 - it is shown only on the box's own page, it is spent on first use, and it
   lives five minutes rather than a scanned code's ten;
 - **five wrong guesses burn it.** The counter is on the code, not on the
-  caller: an address-keyed counter would inherit the relay's own limiter bug,
-  where the documented TLS terminator makes the whole fleet one address. So a
-  guesser gets five tries per minting, and each minting needs a person standing
-  at the box;
-- a wrong guess costs a full Noise handshake and returns nothing at all.
+  caller: behind a proxy, every caller can share one address. So a guesser
+  gets five tries per minting, and each minting needs a person standing at the
+  box;
+- a wrong guess returns nothing but the refusal.
 
 The cost is real and accepted: anyone who can reach the box can burn a live
 code by guessing at it, and the household has to ask for another. Denying

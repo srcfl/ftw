@@ -587,34 +587,11 @@ only when new prices land or the VAT rate changes. The box looks at prices once 
 `prices` only when a hash of `t0Ms`, `slotMs`, `spotMinor`, `totalMinor` and
 `vatPermille` changes. A gap between stored slots is `null`.
 
-### `plan`: `ftw.plan.read`
+### `plan` and `health`: not sent
 
-| Field | Type | Meaning |
-|---|---|---|
-| `decisionId` | text | The plan's id. The box sends `plan` only when it changes |
-| `genMs` | int | Wall time the plan was made |
-| `stale` | bool | The planner could not run |
-| `fallback` | bool | Core's Go fallback made this plan, not the solver |
-| `t0Ms` | int | Wall time the first slot starts |
-| `slotMs` | uint | Slot length |
-| `batteryW` | [int or null] | Battery power per slot, site convention |
-| `gridW` | [int or null] | Grid power per slot |
-| `socPermille` | [uint or null] | Planned battery level at slot end |
-| `evW` | [int or null] | Planned charging power |
-| `pvLimitW` | [int or null] | Planned solar limit, null where none |
-| `priceMinor` | [int or null] | Import price, minor units per kWh |
-| `reason` | [text] | Stable code per slot |
-
-The grid ceiling the plan defends is not sent.
-
-### `health`: `ftw.health.read`
-
-| Field | Type | Meaning |
-|---|---|---|
-| `ok` | uint | Drivers working |
-| `degraded` | uint | Drivers working with faults |
-| `faulted` | uint | Drivers failing |
-| `offline` | uint | Drivers not answering |
+`cloudwire.ClassScope` names these two classes, with the scopes
+`ftw.plan.read` and `ftw.health.read`. Neither has a body, and no box sends
+them. A phone reads the plan over its own session with the box.
 
 ### `event`: `ftw.events.read`
 
@@ -910,8 +887,8 @@ back `box.unreachable` until the box returns or an hour passes.
   once if the last `live` left a period ago or more, and otherwise when that
   period ends. So the copy costs what it did, and a reading from a device
   read once a second waits for nothing.
-- `plan` goes only when `decisionId` changes, `prices` only when its hash
-  changes, `tiles` when a bucket closes, and `event` at once.
+- `prices` goes only when its hash changes, `tiles` when a bucket closes, and
+  `event` at once.
 - Every 15 minutes, and after a `resync`, the box sends a full `live` with
   `sources` and `fieldSources`, a full `lp` and a full `car`.
 - **Heartbeat.** The box sends `hb` whenever neither `live` nor `hb` has left
