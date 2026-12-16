@@ -29,6 +29,8 @@ const (
 	backupRetry       = 12 * time.Hour
 	backupPoll        = 5 * time.Minute
 	backupScheduleKey = "backup/schedule"
+	// backupStopped is the failure of a scheduled backup that never ended.
+	backupStopped = "FTW stopped before the backup was done."
 )
 
 // backupRecord is what the schedule remembers between starts. The archives
@@ -41,6 +43,9 @@ type backupRecord struct {
 	LastError string `json:"last_error,omitempty"`
 	ErrorMs   int64  `json:"error_ms,omitempty"`
 	ToldMs    int64  `json:"told_ms,omitempty"`
+	// StartedMs is when a scheduled backup began that has not ended. A start
+	// of Core that finds it knows Core stopped during that backup.
+	StartedMs int64 `json:"started_ms,omitempty"`
 }
 
 // The states of backupSchedule.
@@ -195,14 +200,26 @@ func (s *Server) backupTick(ctx context.Context, now time.Time) {
 		rec = backupRecord{Dir: dir, SinceMs: now.UnixMilli()}
 		s.saveBackupRecord(rec)
 	}
+	if rec.StartedMs > 0 {
+		// Killed for memory, a tester's Core began the same backup five
+		// minutes after each start. Such a stop is a failed try.
+		slog.Warn("a scheduled backup did not end: FTW stopped during it", "dir", dir, "started", time.UnixMilli(rec.StartedMs))
+		rec.LastError, rec.ErrorMs, rec.StartedMs = backupStopped, rec.StartedMs, 0
+		s.saveBackupRecord(rec)
+	}
 	// Create would make the directory, and fill FTW's own disk while the
 	// backup disk is out.
 	if another, err := s.anotherDisk(dir, s.deps.DataDir); err == nil && another && rec.due(now, every) {
+		rec.StartedMs = now.UnixMilli()
+		s.saveBackupRecord(rec)
 		_, _, err := s.makeBackup(ctx, dir, true)
+		rec.StartedMs = 0
 		var refused *backupRefusal
 		switch {
 		case ctx.Err() != nil || (errors.As(err, &refused) && refused.busy):
-			return // stopping, or busy; the next tick tries again
+			// Stopping, or busy; the next tick tries again.
+			s.saveBackupRecord(rec)
+			return
 		case err != nil:
 			rec.LastError, rec.ErrorMs = err.Error(), now.UnixMilli()
 		default:

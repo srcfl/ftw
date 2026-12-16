@@ -178,6 +178,7 @@ func TestBackupScratchUsesTmpfsWhenItFits(t *testing.T) {
 	if _, err := os.Stat("/dev/shm"); err != nil {
 		t.Skip("no tmpfs")
 	}
+	withBackupMemory(t, 1<<40)
 	path, cleanup := backupScratchFile(filepath.Join(t.TempDir(), "full.gz"), 1<<20)
 	defer cleanup()
 	if !strings.HasPrefix(path, "/dev/shm/") {
