@@ -1964,6 +1964,6 @@ Since 24 October 2026 a box without Cloud starts no statistics-only roster
 November 2026 statistics come only with FTW Cloud (ADR 0008, amendment of
 that date). A box ends a statistics-only roster at its next start, so the
 service deletes its rows, and a box without Cloud sends no statistics at
-all. No relay runs: both daily reports go straight to FTW Cloud, the fleet
-report to `/v1/fleet` and the energy report to `/v1/energy`, and each route
-sees the box's address.
+all. Both daily reports go straight to FTW Cloud, the fleet report to
+`/v1/fleet` and the energy report to `/v1/energy`, and each route sees the
+box's address.

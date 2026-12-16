@@ -2,31 +2,21 @@ package reportwire
 
 import (
 	"encoding/json"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/srcfl/ftw/go/protocol/energywire"
-	"github.com/srcfl/ftw/go/protocol/fleetwire"
 	"github.com/srcfl/ftw/go/protocol/ohttp"
 )
 
-// The largest report of either kind fills the same padded request, so the
-// relay cannot tell a fleet report from an energy report, or one box's from
-// another's, by its length.
+// The largest and the smallest report fill the same padded request, so its
+// length says nothing about the energy in it.
 func TestEveryReportHasOneLength(t *testing.T) {
-	drivers := make([]string, 16)
-	for i := range drivers {
-		drivers[i] = strings.Repeat(string(rune('a'+i)), 64)
-	}
-	fleet, _ := json.Marshal(fleetwire.Report{Schema: fleetwire.Schema, Version: "v1234.1234.1234-beta.1234", Channel: "unknown",
-		Drivers: drivers, Battery: "30+", Zone: strings.Repeat("Z", 16), Age: "unknown",
-		Solve: "none", Fallbacks: "none", Errors: "none", Update: "failed"})
 	energy, _ := json.Marshal(energywire.Report{Schema: energywire.Schema, Date: "2026-10-23", PVGeneration: 1000, GridImport: 1000,
 		GridExport: 1000, BatteryCharge: 1000, BatteryDischarge: 1000, VehicleCharge: 1000})
 	small, _ := json.Marshal(energywire.Report{Schema: energywire.Schema, Date: "2026-10-23"})
 	id := []byte("0123456789abcdef")
-	for _, body := range [][]byte{fleet, energy, small} {
+	for _, body := range [][]byte{energy, small} {
 		msg, ok := Request(Report{ID: id, Day: "2026-10-24", Body: body})
 		if !ok || len(msg) != RequestSize {
 			t.Fatalf("%d-byte report padded to %d", len(body), len(msg))
@@ -36,7 +26,7 @@ func TestEveryReportHasOneLength(t *testing.T) {
 			t.Fatalf("read back %+v", got)
 		}
 	}
-	if Schema(fleet) != fleetwire.Schema || Schema(energy) != energywire.Schema || Schema([]byte("x")) != "" {
+	if Schema(energy) != energywire.Schema || Schema([]byte("x")) != "" {
 		t.Fatal("schema")
 	}
 	for name, r := range map[string]Report{
@@ -49,12 +39,9 @@ func TestEveryReportHasOneLength(t *testing.T) {
 			t.Fatalf("%s was padded", name)
 		}
 	}
-	if len(Response(204)) != ResponseSize {
-		t.Fatal("response padding")
-	}
 }
 
-func TestOnlyTheOneInnerRequestIsRead(t *testing.T) {
+func TestOnlyTheOneRequestIsRead(t *testing.T) {
 	fields := []ohttp.Field{{Name: "report-id", Value: "MDEyMzQ1Njc4OWFiY2RlZg"}, {Name: "report-day", Value: "2026-10-24"}}
 	good := ohttp.Request{Method: Method, Scheme: Scheme, Authority: Authority, Path: Path, Fields: fields, Content: []byte("{}")}
 	if _, ok := Read(good.Marshal(RequestSize)); !ok {
@@ -77,7 +64,7 @@ func TestOnlyTheOneInnerRequestIsRead(t *testing.T) {
 		"swapped":        other(func(r *ohttp.Request) { r.Fields = []ohttp.Field{fields[1], fields[0]} }),
 		"not padded":     good.Marshal(0),
 		"padded more":    good.Marshal(RequestSize + 1),
-		"a response":     Response(200),
+		"a response":     ohttp.Response{Status: 200}.Marshal(RequestSize),
 	} {
 		if _, ok := Read(msg); ok {
 			t.Fatalf("%s was read", name)

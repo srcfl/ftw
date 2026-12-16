@@ -674,13 +674,11 @@ counts health only from reports that carry it.
 
 The report goes over HTTPS to `https://cloud.ftw.energy/v1/fleet`, only from a box
 with FTW Cloud on under its current terms, and the energy report the same way
-to `https://cloud.ftw.energy/v1/energy` (ADR 0008, amended 12 November 2026);
-FTW Cloud sees the box's address while the request is open. No release names
-an Oblivious HTTP relay (`go/internal/statsrelay`), and FTW Cloud's gateway for
-one, `/v1/ohttp`, was removed on 28 November 2026 (srcfl/ftw-cloud#72). It
-never enters the Noise session. The HTTP handler validates the fixed payload, adds it to the UTC
-day's counters and drops it. It keeps 90 calendar days of totals, not raw
-reports. An operator reads totals only on the loopback metrics listener. An
+to `https://cloud.ftw.energy/v1/energy` ([ADR 0008](adr/0008-ftw-cloud.md), "Path");
+FTW Cloud sees the box's address while the request is open. The report never
+enters the Noise session. The HTTP handler validates the fixed payload, adds it
+to the UTC day's counters and drops it. It keeps 90 calendar days of totals, not
+raw reports. An operator reads totals only on the loopback metrics listener. An
 explicitly saved former default resolves to Cloud; a private collector keeps
 its chosen address.
 
@@ -688,10 +686,10 @@ Fleet totals must not form a household record. The message carries no gateway ID
 name, no counter and no timestamp — nothing in it says which box sent it —
 values are bucketed rather than reported, the version travels only when it is a
 release tag so a developer's build reports as unknown, and the send time is
-drawn fresh each day rather than sitting in one slot. Through the relay the
-sealed request also carries a random number, drawn new for each report so FTW
-Cloud counts a report once if it arrives twice, and the UTC day it was sent, so
-an old request is refused. Neither names the box, and FTW Cloud keeps a hash of
+drawn fresh each day rather than sitting in one slot. The energy report's
+request also carries a random number, drawn new for each report so FTW Cloud
+counts a report once if it arrives twice, and the UTC day it was sent, so an
+old request is refused. Neither names the box, and FTW Cloud keeps a hash of
 the number for three days only.
 
 Driver names get their own rule, because a driver file's name is whatever the
@@ -742,15 +740,14 @@ are what keep that population large rather than a proof that it is. The health
 buckets are each at most four words wide, describe the last day or week rather
 than the house, and most boxes share the common answer; the service keeps each
 field's daily count apart, never the combination. The endpoint
-also sees the source IP while the request is open when the report goes straight
-to it, though the Cloud service writes no request log or source address; through
-the relay it does not. And nothing ties two reports to one box, so the totals
-count reports, not unique boxes.
+also sees the source IP while the request is open, though the Cloud service
+writes no request log or source address. And nothing ties two reports to one
+box, so the totals count reports, not unique boxes.
 
 A failed send is forgotten, never retried. Settings → FTW app → Statistics
-renders the exact payload from the same call the sender uses, and
-what goes beside it, so the claim is checkable rather than promised. It goes
-only while FTW Cloud is on, and that screen says so; it has no switch. See
+renders the exact payload from the same call the sender uses, so the claim is
+checkable rather than promised. It goes only while FTW Cloud is on, and that
+screen says so; it has no switch. See
 [`go/internal/fleetping`](../go/internal/fleetping).
 
 ## Releases
