@@ -1,7 +1,9 @@
 package main
 
 import (
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -74,6 +76,16 @@ func TestPlanRunsWhatIsDue(t *testing.T) {
 	if len(jobs) != 1 || jobs[0].PR != 1 {
 		t.Fatalf("second look: %v", jobs)
 	}
+
+	// The second runner leaves master alone, also while its status is due.
+	gh.contexts["m1"] = nil
+	cfg.PullsOnly = true
+	jobs, _ = plan(gh, cfg, night, "")
+	if len(jobs) != 1 || jobs[0].PR != 1 {
+		t.Fatalf("pulls only: %v", jobs)
+	}
+	gh.contexts["m1"], cfg.PullsOnly = map[string]bool{ctxFull: true}, false
+
 	cfg.AllowForks = true
 	jobs, _ = plan(gh, cfg, night.Add(-2*time.Hour), "")
 	if len(jobs) != 2 || jobs[1].PR != 3 {
@@ -203,5 +215,54 @@ func TestPlanTakesRecentPullFirstAndNextSkipsWhatRan(t *testing.T) {
 	ran[j.Context+" "+j.SHA] = true
 	if _, ok = next(jobs, ran); ok {
 		t.Fatal("a third job after both ran")
+	}
+}
+
+// A pull request is tested as it would land: its head with the latest
+// master in it, or not at all when the two conflict.
+func TestMergeMaster(t *testing.T) {
+	dir := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		if err := run(dir, "git", append([]string{"-c", "user.name=t", "-c", "user.email=t@localhost"}, args...)...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(name, text string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	commit := func(name, text string) {
+		t.Helper()
+		write(name, text)
+		git("add", name)
+		git("commit", "--quiet", "-m", name)
+	}
+	git("init", "--quiet")
+	commit("rig", "old\n")
+	git("branch", "clean")
+	git("branch", "conflict")
+	commit("rig", "new\n")
+	git("update-ref", "refs/remotes/origin/master", "HEAD")
+
+	git("checkout", "--quiet", "--detach", "clean")
+	commit("change", "x\n")
+	with, err := mergeMaster(dir)
+	if err != nil || !strings.HasPrefix(with, ", with master ") {
+		t.Fatalf("%q %v", with, err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "rig")); string(b) != "new\n" {
+		t.Errorf("the rig is %q, want master's", b)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "change")); err != nil {
+		t.Errorf("the pull request's change is gone: %v", err)
+	}
+
+	git("checkout", "--quiet", "--detach", "conflict")
+	commit("rig", "other\n")
+	if with, err := mergeMaster(dir); err == nil {
+		t.Errorf("a conflict merged: %q", with)
 	}
 }

@@ -20,6 +20,9 @@ const (
 // two of 38 scenarios failed on 16 December 2026.
 const fastSpeed = 5
 
+// maxDescription is how many characters of a description GitHub takes.
+const maxDescription = 140
+
 // watchedPaths are the parts of the tree whose changes get a run on a pull
 // request: the control packages, every internal package they import,
 // and the rig itself. TestWatchedPathsCoverImports keeps the imports in.
@@ -99,7 +102,8 @@ type config struct {
 	Repo        string
 	AllowForks  bool // a fork's code runs on this machine; off by default
 	Drafts      bool
-	RandomAt    int // local hour of the nightly random run; -1 never
+	PullsOnly   bool // leave master and the random seeds to another runner
+	RandomAt    int  // local hour of the nightly random run; -1 never
 	RandomSeeds int
 }
 
@@ -116,7 +120,7 @@ func plan(gh github, cfg config, now time.Time, lastRandom string) ([]job, error
 	if err != nil {
 		return nil, err
 	}
-	if !have[ctxFull] {
+	if !have[ctxFull] && !cfg.PullsOnly {
 		jobs = append(jobs, job{Context: ctxFull, SHA: master, Set: "full"})
 	}
 	pulls, err := gh.Pulls()
@@ -149,7 +153,7 @@ func plan(gh github, cfg config, now time.Time, lastRandom string) ([]job, error
 		}
 	}
 	day := now.Format("2006-01-02")
-	if cfg.RandomAt >= 0 && cfg.RandomSeeds > 0 && now.Hour() >= cfg.RandomAt && lastRandom != day {
+	if !cfg.PullsOnly && cfg.RandomAt >= 0 && cfg.RandomSeeds > 0 && now.Hour() >= cfg.RandomAt && lastRandom != day {
 		// One seed range per day, so each night tries new timelines.
 		first := int(now.Unix()/86400) * cfg.RandomSeeds
 		jobs = append(jobs, job{Context: ctxRandom, SHA: master, Set: fmt.Sprintf("random:%d:%d", first, cfg.RandomSeeds)})
@@ -188,7 +192,7 @@ type outcome struct {
 }
 
 // describe turns summary.json into a status: success when nothing failed,
-// with counts that fit GitHub's 140 characters.
+// with counts that fit GitHub's limit.
 func describe(summary []byte, took time.Duration) (state, desc string) {
 	var outs []outcome
 	if err := json.Unmarshal(summary, &outs); err != nil || len(outs) == 0 {
@@ -210,7 +214,7 @@ func describe(summary []byte, took time.Duration) (state, desc string) {
 	if len(failed) > 0 {
 		desc += ": " + strings.Join(failed, " ")
 	}
-	if len(desc) > 140 {
+	if len(desc) > maxDescription {
 		desc = desc[:137] + "..."
 	}
 	return state, desc
