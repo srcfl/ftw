@@ -963,10 +963,10 @@ func formatLogs(entries []telemetry.LogEntry) string {
 	return b.String()
 }
 
-// redactedConfig returns the in-memory config marshalled to JSON with a
-// flat list of sensitive paths replaced by "***". YAML is harder to edit
-// in-flight; JSON is good-enough for triage and unambiguous about which
-// fields were redacted.
+// redactedConfig returns the in-memory config marshalled to JSON with
+// sensitive values, and each driver's declared config_secrets, replaced by
+// "***". YAML is harder to edit in-flight; JSON is good-enough for triage
+// and unambiguous about which fields were redacted.
 func (s *Server) redactedConfig() []byte {
 	if s.deps.Cfg == nil {
 		return nil
@@ -981,8 +981,20 @@ func (s *Server) redactedConfig() []byte {
 	if err := json.Unmarshal(cfgBytes, &asMap); err != nil {
 		return cfgBytes
 	}
-	redactSensitive(asMap)
 	top, _ := asMap.(map[string]any)
+	declared := s.driverSecretKeys()
+	driverList, _ := top["drivers"].([]any)
+	for _, d := range driverList {
+		driver, _ := d.(map[string]any)
+		lua, _ := driver["lua"].(string)
+		conf, _ := driver["config"].(map[string]any)
+		for k := range conf {
+			if isDriverSecretKey(k, declared[lua]) {
+				conf[k] = "***"
+			}
+		}
+	}
+	redactSensitive(asMap)
 	notifications, _ := top["notifications"].(map[string]any)
 	if ntfy, ok := notifications["ntfy"].(map[string]any); ok && ntfy["topic"] != nil {
 		ntfy["topic"] = "***"
@@ -1011,7 +1023,7 @@ func redactSensitive(v any) {
 				continue
 			}
 			if str, ok := val.(string); ok {
-				x[k] = dumpEmailRe.ReplaceAllString(str, "[email omitted]")
+				x[k] = redactDumpString(str)
 				continue
 			}
 			redactSensitive(val)
@@ -1019,12 +1031,22 @@ func redactSensitive(v any) {
 	case []any:
 		for i, e := range x {
 			if str, ok := e.(string); ok {
-				x[i] = dumpEmailRe.ReplaceAllString(str, "[email omitted]")
+				x[i] = redactDumpString(str)
 				continue
 			}
 			redactSensitive(e)
 		}
 	}
+}
+
+// redactDumpString hides the user and password in a URL and any e-mail
+// address.
+func redactDumpString(s string) string {
+	if u, err := url.Parse(s); err == nil && u.User != nil && u.Host != "" {
+		u.User = url.User("***")
+		s = u.String()
+	}
+	return dumpEmailRe.ReplaceAllString(s, "[email omitted]")
 }
 
 func isSensitiveKey(k string) bool {

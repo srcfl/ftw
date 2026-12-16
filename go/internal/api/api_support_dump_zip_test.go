@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -299,6 +301,57 @@ func TestSupportDumpHidesWhereTheHouseIsAndTheNtfyTopic(t *testing.T) {
 	}
 	if strings.Contains(rec.Body.String(), topic) {
 		t.Errorf("help report leaked the ntfy topic:\n%s", rec.Body.String())
+	}
+}
+
+// A driver names its own secrets in config_secrets, and some, such as a
+// portal cookie or a pre-shared key, carry no word that marks them. The
+// support file must hide what the config page hides, and a password written
+// into a device URL.
+func TestSupportDumpHidesDriverSecretsTheDriverDeclares(t *testing.T) {
+	driverDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(driverDir, "vag_vehicle.lua"), []byte(`
+DRIVER = {
+  id = "vag_vehicle",
+  name = "VAG vehicle",
+  protocols = { "http" },
+  config_secrets = { "cookie", "psk" },
+}
+`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{Drivers: []config.Driver{{
+		Name: "vag", Lua: "drivers/vag_vehicle.lua",
+		Config: map[string]any{
+			"cookie":    "COOKIE-VALUE-123",
+			"psk":       "PSK-789",
+			"local_key": "LOCALKEY-456",
+			"url":       "http://admin:URLPASS@192.168.1.5:8080/x",
+			"vin_hint":  "WVW-visible",
+		},
+	}}}
+	srv := New(&Deps{
+		Ctrl: control.NewState(0, 50, "meter"), CtrlMu: &sync.Mutex{},
+		Tel: telemetry.NewStore(), LogRing: telemetry.NewLogRing(), Version: "test",
+		Cfg: cfg, CfgMu: &sync.RWMutex{},
+		DriverDir: driverDir, ConfigPath: filepath.Join(t.TempDir(), "config.yaml"),
+	})
+	files := readSupportZip(t, srv)
+	for name, body := range files {
+		for _, leak := range []string{"COOKIE-VALUE-123", "PSK-789", "LOCALKEY-456", "URLPASS"} {
+			if strings.Contains(body, leak) {
+				t.Errorf("%s leaked %q", name, leak)
+			}
+		}
+	}
+	cfgJSON := files["config.redacted.yaml"]
+	for _, want := range []string{"WVW-visible", "192.168.1.5:8080/x"} {
+		if !strings.Contains(cfgJSON, want) {
+			t.Errorf("config.redacted.yaml lacks %s:\n%s", want, cfgJSON)
+		}
+	}
+	if got := cfg.Drivers[0].Config["cookie"]; got != "COOKIE-VALUE-123" {
+		t.Errorf("the dump changed the live config: cookie = %v", got)
 	}
 }
 
