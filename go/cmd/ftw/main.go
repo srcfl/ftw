@@ -1353,7 +1353,7 @@ func main() {
 				economics.ExportBonusOreKwh = newCfg.Price.ExportBonusOreKwh
 				economics.ExportFeeOreKwh = newCfg.Price.ExportFeeOreKwh
 				economics.ExportFloorOreKwh = newCfg.Price.ExportFloorOreKwh
-				economics.VATPercent = newCfg.Price.VATPercent
+				economics.VATPercent = newCfg.Price.VAT()
 				economics.DemandPricePerKW = newCfg.Price.DemandPricePerKW
 				economics.DemandTopN = newCfg.Price.DemandTopN
 				economics.DemandNightWeight = newCfg.Price.DemandNightWeight
@@ -1367,13 +1367,9 @@ func main() {
 			ctrlMu.Unlock()
 		}
 		if priceSvc != nil && newCfg.Price != nil {
-			vat := newCfg.Price.VATPercent
-			if vat == 0 {
-				vat = 25
-			}
 			priceSvc.SetApplier(prices.Applier{
 				GridTariffOreKwh: newCfg.Price.GridTariffOreKwh,
-				VATPercent:       vat,
+				VATPercent:       newCfg.Price.VAT(),
 			})
 		}
 		if deps != nil {
@@ -2016,7 +2012,7 @@ func main() {
 			mpcSvc.ExportBonusOreKwh = cfg.Price.ExportBonusOreKwh
 			mpcSvc.ExportFeeOreKwh = cfg.Price.ExportFeeOreKwh
 			mpcSvc.ExportFloorOreKwh = cfg.Price.ExportFloorOreKwh
-			mpcSvc.VATPercent = cfg.Price.VATPercent
+			mpcSvc.VATPercent = cfg.Price.VAT()
 			mpcSvc.DemandPricePerKW = cfg.Price.DemandPricePerKW
 			mpcSvc.DemandTopN = cfg.Price.DemandTopN
 			mpcSvc.DemandNightWeight = cfg.Price.DemandNightWeight

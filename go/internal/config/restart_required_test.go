@@ -47,8 +47,8 @@ func TestRestartRequiredFor_HotReloadable(t *testing.T) {
 	newC.Site.Gain = 0.7
 	newC.Site.Name = "renamed"
 	newC.State = &StateConf{ColdRetentionDays: 400, BackupDir: "backups"}
-	newC.Price = &Price{Provider: "sourceful", Zone: "SE4", GridTariffOreKwh: 30, VATPercent: 25}
-	old.Price = &Price{Provider: "sourceful", Zone: "SE4", GridTariffOreKwh: 20, VATPercent: 25}
+	newC.Price = &Price{Provider: "sourceful", Zone: "SE4", GridTariffOreKwh: 30}
+	old.Price = &Price{Provider: "sourceful", Zone: "SE4", GridTariffOreKwh: 20}
 	newC.Planner = &Planner{Enabled: true, SoCMin: f64(0.15), SoCMax: 0.9, MinArbitrageSpreadOreKwh: 5}
 	old.Planner = &Planner{Enabled: true, SoCMin: f64(0.1), SoCMax: 0.95}
 	newC.Weather.HeatingWPerDegC = 250
@@ -136,9 +136,9 @@ func TestRestartRequiredFor_WeatherOnToOffIsHot(t *testing.T) {
 
 func TestRestartRequiredFor_PriceTariffIsHotWhenProviderStays(t *testing.T) {
 	old := baseCfg()
-	old.Price = &Price{Provider: "sourceful", Zone: "SE4", GridTariffOreKwh: 20, VATPercent: 25}
+	old.Price = &Price{Provider: "sourceful", Zone: "SE4", GridTariffOreKwh: 20}
 	n := baseCfg()
-	n.Price = &Price{Provider: "sourceful", Zone: "SE4", GridTariffOreKwh: 45, VATPercent: 25, ExportBonusOreKwh: 5}
+	n.Price = &Price{Provider: "sourceful", Zone: "SE4", GridTariffOreKwh: 45, ExportBonusOreKwh: 5}
 	if r := RestartRequiredFor(old, n); len(r) != 0 {
 		t.Fatalf("price tariff should be live, got %v", r)
 	}
