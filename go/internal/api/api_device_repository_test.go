@@ -257,7 +257,7 @@ func TestManagedDriverUpdateAcceptsSerialAfterMAC(t *testing.T) {
 				t.Fatal(err)
 			}
 			f.reading(102)
-			if got := f.s.runningDriverIdentity("p1"); got != "mac:b827b9358d1a" {
+			if got := f.s.runningDriverDevice("p1").DeviceID; got != "mac:b827b9358d1a" {
 				t.Fatalf("pre-update identity = %q", got)
 			}
 			if changedMAC {
@@ -276,7 +276,7 @@ func TestManagedDriverUpdateAcceptsSerialAfterMAC(t *testing.T) {
 				t.Fatalf("same MAC with serial did not verify: %v", response)
 			}
 			f.reading(103)
-			if got := f.s.runningDriverIdentity("p1"); got != "esphome:P1-123" {
+			if got := f.s.runningDriverDevice("p1").DeviceID; got != "esphome:P1-123" {
 				t.Fatalf("post-update identity = %q", got)
 			}
 		})
