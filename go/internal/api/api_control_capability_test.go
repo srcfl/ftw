@@ -27,6 +27,7 @@ import (
 // ordered 5 kW; the battery gave a flat 21.6-23.1 A DC, 4.0-4.4 kW as the
 // pack voltage moved. These traces replay those patterns.
 type sungrowTrace struct {
+	soc    func() float64 // 50 % when nil
 	tel    *telemetry.Store
 	srv    *Server
 	models map[string]*battery.Model
@@ -69,6 +70,9 @@ func (s *sungrowTrace) poll() {
 	}
 	s.tel.Update("sungrow", telemetry.DerMeter, grid, nil, []byte(`{"power_origin":"external_meter"}`))
 	soc := 0.5
+	if s.soc != nil {
+		soc = s.soc()
+	}
 	s.polls++
 	s.tel.UpdateFromPoll("sungrow", telemetry.DerBattery, w, &soc, []byte(fmt.Sprintf(`{"setpoint_w":%g,"a":%.1f,"v":%.1f%s}`, s.cmdW, a, v, extra)), s.polls)
 	if s.inverter != nil {
@@ -658,4 +662,57 @@ func TestLowShareLimitNeedsTheDriversReport(t *testing.T) {
 			t.Fatalf("reported limit: %s", jsonOf(last))
 		}
 	})
+}
+
+// A battery that takes its full order until it is nearly full and then
+// eases off to 3.8 kW, night after night, as a user's did at 89 %: just under
+// the 90 % where the verdict says battery_nearly_full by itself. The verdict
+// learns that it eases off; the plan must not hold 3.8 kW in every slot. A
+// battery that takes only 3.8 kW from near empty does limit the plan.
+func TestABatteryThatEasesOffNearFullKeepsItsPlan(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		easesAtSoC float64
+		limitsPlan bool
+	}{{"near full", 0.86, false}, {"near empty", 0.12, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := newSungrowTrace()
+				start, seconds := time.Now(), 0.0
+				var easing ControlFeedback
+				for night := range 4 {
+					soc := 0.12
+					s.soc = func() float64 { return soc }
+					s.battery = func() (float64, float64, float64, string) {
+						seconds++
+						s.houseW = 1500 + 800*math.Sin(seconds/90)
+						w := 6800.0
+						if soc >= tc.easesAtSoC {
+							w = 3790
+						}
+						soc = min(0.99, soc+w/3600/15000)
+						w += 5 * math.Sin(seconds)
+						return w, w / 512, 512, ""
+					}
+					s.run(2*time.Hour, 6800, func(f ControlFeedback) {
+						if soc >= tc.easesAtSoC+0.01 && soc < 0.9 {
+							easing = f
+						}
+					})
+					s.soc = nil
+					s.idle(start.Add(time.Duration(night+1) * 24 * time.Hour))
+				}
+				if easing.Reason != "learned_limit" {
+					t.Errorf("the battery easing off reads %s/%s, want learned_limit", easing.State, easing.Reason)
+				}
+				p := s.models["sungrow"].Plateaus
+				if len(p.Known()) == 0 {
+					t.Fatal("nothing learned")
+				}
+				if got := p.KnownAt(nil); (len(got) > 0) != tc.limitsPlan {
+					t.Errorf("the plan gets %+v, want a limit: %v", got, tc.limitsPlan)
+				}
+			})
+		})
+	}
 }

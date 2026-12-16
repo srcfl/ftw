@@ -126,7 +126,7 @@ func (s *Server) explainBatteryShortfall(f *ControlFeedback, data json.RawMessag
 	if f.Reason == "power_below_target" && math.Abs(actual) >= battery.PlateauMinShortfallW {
 		grid, gridAt := s.siteGridW(f.Driver, meter, blocked, charge, now)
 		f.shortfall = &battery.ShortfallSample{At: now, Charge: charge, OrderW: math.Abs(sent), BatteryW: math.Abs(actual),
-			BatteryA: b.currentA(), GridW: grid, GridAt: gridAt, TempC: b.tempC()}
+			BatteryA: b.currentA(), GridW: grid, GridAt: gridAt, TempC: b.tempC(), SoC: f.BatterySoC}
 	}
 	// 0 means the device allows nothing now, as when charging below 0 °C.
 	if limit := b.available(charge); limit != nil && *limit < math.Abs(sent) &&

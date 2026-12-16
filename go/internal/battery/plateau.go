@@ -79,6 +79,14 @@ const (
 // when the house takes 3 kW.
 const plateauMinShare = 0.5
 
+// plateauPlanSoC is the SoC a battery power or current run must reach to
+// limit the plan, which holds one limit at every SoC: a charge run must have
+// held at or below it, a discharge run at or above it. A battery eases off by
+// itself near full and near empty, and what it gives there says nothing about
+// the rest. A Ferroamp site gave 9.4 kW up to 89 % and 3.8 kW from there, and
+// 2.8 kW under 12 %; every slot was then planned at 3.8 and 2.8 kW.
+const plateauPlanSoC = 0.5
+
 // plateauMeterEvery is the slowest site meter a grid run accepts: one that
 // measures at least every 20 s on average. That is also about the slowest
 // whose readings stay inside the 15 s the verdict allows a grid reading,
@@ -99,6 +107,8 @@ type ShortfallSample struct {
 	GridW    *float64
 	GridAt   time.Time
 	TempC    *float64
+	// SoC is the battery's state of charge, 0 to 1; nil when unknown.
+	SoC *float64
 }
 
 // share reports whether the battery gives enough of its order for a battery
@@ -117,6 +127,23 @@ type PlateauRun struct {
 	EndMs        int64   `json:"end_ms"`
 	Median       float64 `json:"median"`
 	Samples      int     `json:"samples"`
+	// SoCMin and SoCMax span the battery's SoC over the run; nil when it
+	// reported none, as in runs stored before Core kept it.
+	SoCMin *float64 `json:"soc_min,omitempty"`
+	SoCMax *float64 `json:"soc_max,omitempty"`
+}
+
+// limitsPlan reports whether a battery power or current run may limit every
+// slot of a plan: it is about the battery alone, and held away from the end
+// the battery moved toward (see plateauPlanSoC).
+func (r PlateauRun) limitsPlan(direction string) bool {
+	if !r.PackEvidence || r.SoCMin == nil || r.SoCMax == nil {
+		return false
+	}
+	if direction == directionOf(true) {
+		return *r.SoCMin <= plateauPlanSoC
+	}
+	return *r.SoCMax >= plateauPlanSoC
 }
 
 // PlateauSeries keeps the recent flat runs of one amount, for one direction
@@ -152,8 +179,12 @@ type plateauRun struct {
 	values      map[string][]float64
 	// batteryW is every sample's battery power and gridAt each grid
 	// value's measurement time: what a grid run must show to be a cap.
+	// orderW is every sample's order.
 	batteryW []float64
+	orderW   []float64
 	gridAt   []time.Time
+	// soc is the lowest and highest SoC so far; nil until one is known.
+	soc *[2]float64
 }
 
 // Tick feeds one journal sample; s is nil when the battery is not short of
@@ -191,6 +222,13 @@ func (p *Plateaus) Tick(now time.Time, s *ShortfallSample) {
 		return false
 	}
 	o.batteryW = append(o.batteryW, s.BatteryW)
+	o.orderW = append(o.orderW, s.OrderW)
+	if s.SoC != nil && finite(*s.SoC) {
+		if o.soc == nil {
+			o.soc = &[2]float64{*s.SoC, *s.SoC}
+		}
+		o.soc[0], o.soc[1] = math.Min(o.soc[0], *s.SoC), math.Max(o.soc[1], *s.SoC)
+	}
 	if add(gridKind(s.Charge), s.GridW) {
 		o.gridAt = append(o.gridAt, s.GridAt)
 	}
@@ -214,10 +252,20 @@ func gridKind(charge bool) string {
 // measurement time moves on at least once per plateauMeterEvery on average
 // over the run, and no single value makes up half of the samples. A driver
 // that resends a cached value repeats it exactly; a real cap jitters (the
-// home Sungrow's 4.32 kW cap had a 41 W spread).
+// home Sungrow's 4.32 kW cap had a 41 W spread). And the battery must not
+// give a steady share of its order: it then follows the order, and the grid
+// is steady because Core moves the order to hold it, as under a peak-power
+// tariff.
 func (o *plateauRun) liveCap(grid []float64) bool {
 	median, iqr := middle(o.batteryW)
 	if iqr <= math.Max(plateauFlatShare*median, plateauFloorW) {
+		return false
+	}
+	share := make([]float64, len(o.batteryW))
+	for i, w := range o.batteryW {
+		share[i] = w / o.orderW[i]
+	}
+	if median, iqr := middle(share); iqr <= plateauFlatShare*median {
 		return false
 	}
 	measured := 1
@@ -267,10 +315,36 @@ func (p *Plateaus) close() {
 				continue
 			}
 		}
-		run := PlateauRun{PackEvidence: !flatGrid, StartMs: o.start.UnixMilli(), EndMs: o.last.UnixMilli(), Median: median, Samples: len(v)}
+		run := PlateauRun{PackEvidence: !flatGrid && !p.withinPlanLimit(o, kind, median), StartMs: o.start.UnixMilli(), EndMs: o.last.UnixMilli(), Median: median, Samples: len(v)}
+		if o.soc != nil {
+			lowest, highest := o.soc[0], o.soc[1]
+			run.SoCMin, run.SoCMax = &lowest, &highest
+		}
 		series := p.series(directionOf(o.charge), kind, o.band)
 		series.Runs = append(series.Runs, run)
 	}
+}
+
+// withinPlanLimit reports whether the run's order asked no more than the limit
+// the plan already has from this amount. A battery that falls short of such an
+// order shows a battery that gives a share of what it is asked, not a lower
+// limit: taking it as one would lower the plan, then the order, then what the
+// battery gives, night after night. A limit that really fell reaches the plan
+// when the runs behind the old one are gone.
+func (p *Plateaus) withinPlanLimit(o *plateauRun, kind string, median float64) bool {
+	orderW, _ := middle(o.orderW)
+	batteryW, _ := middle(o.batteryW)
+	// The order in the amount's own unit.
+	asked := median * orderW / batteryW
+	for _, s := range p.Series {
+		if s.Direction != directionOf(o.charge) || s.Kind != kind || !sameBand(s.TempBandC, o.band) {
+			continue
+		}
+		if limit, ok := s.planLimit(); ok && asked <= limit.Value+math.Max(plateauNearShare*limit.Value, floor(kind)) {
+			return true
+		}
+	}
+	return false
 }
 
 // prune drops runs older than plateauKeepFor, keeps the last plateauKeepMax
@@ -353,7 +427,9 @@ func (p *Plateaus) Known() []Plateau {
 
 // KnownAt lists the trusted plateaus of the temperature band tempC is in, or
 // of no band when tempC is nil, as Explain matches them. The planner reads
-// them; a battery's temperature moves slowly over a plan.
+// them and holds each in every slot: a battery's temperature moves slowly
+// over a plan, but its SoC does not, so a battery power or current plateau
+// counts only the runs that may limit a whole plan (limitsPlan).
 func (p *Plateaus) KnownAt(tempC *float64) []Plateau {
 	band := tempBand(tempC)
 	out := []Plateau{}
@@ -364,20 +440,25 @@ func (p *Plateaus) KnownAt(tempC *float64) []Plateau {
 		if !sameBand(series.TempBandC, band) {
 			continue
 		}
-		if series.Kind == LimitBatteryPower || series.Kind == LimitBatteryCurrent {
-			var runs []PlateauRun
-			for _, r := range series.Runs {
-				if r.PackEvidence {
-					runs = append(runs, r)
-				}
-			}
-			series.Runs = runs
-		}
-		if known, ok := series.plateau(); ok {
+		if known, ok := series.planLimit(); ok {
 			out = append(out, known)
 		}
 	}
 	return out
+}
+
+// planLimit is the trusted plateau of the runs that may limit a whole plan.
+func (s PlateauSeries) planLimit() (Plateau, bool) {
+	if s.Kind == LimitBatteryPower || s.Kind == LimitBatteryCurrent {
+		var runs []PlateauRun
+		for _, r := range s.Runs {
+			if r.limitsPlan(s.Direction) {
+				runs = append(runs, r)
+			}
+		}
+		s.Runs = runs
+	}
+	return s.plateau()
 }
 
 // plateau is the series' trusted plateau: of the groups of runs that agree,
