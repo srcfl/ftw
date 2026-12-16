@@ -508,7 +508,6 @@ func TestWorkerFailureFallsBackWithinTheSameSlotLimits(t *testing.T) {
 			if !atLimit {
 				t.Fatalf("the fallback never reached a slot limit, so the case shows nothing: %+v", plan.Actions)
 			}
-			svc.shadowWG.Wait()
 		})
 	}
 }

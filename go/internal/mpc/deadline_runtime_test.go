@@ -27,7 +27,7 @@ func TestDeadlineRuntimeContinuesThroughMissingPlan(t *testing.T) {
 			mgr.SetTarget(cfg.ID, .8, now.Add(time.Second)) // Deliberately impossible.
 			svc := shadowTestService(t)
 			svc.LoadpointStates = mgr.States
-			t.Cleanup(func() { svc.replanWG.Wait(); svc.shadowWG.Wait() })
+			t.Cleanup(func() { svc.replanWG.Wait() })
 			var providerCalled bool
 			svc.Loadpoints = func() []*LoadpointSpec { providerCalled = true; return nil }
 			switch fault {

@@ -4307,7 +4307,7 @@ func buildMPC(cfg *config.Config, st *state.Store, tel *telemetry.Store, capacit
 			slog.Error("mpc: configure Energyplan failed", "err", err)
 		} else {
 			svc.Optimizer = ext
-			slog.Info("mpc: Energyplan primary with Core DP shadow and fallback", "binary", binary)
+			slog.Info("mpc: Energyplan primary with Core DP fallback", "binary", binary)
 		}
 	} else {
 		slog.Info("mpc: Core DP planner")

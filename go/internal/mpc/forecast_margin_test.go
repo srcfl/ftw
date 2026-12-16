@@ -47,7 +47,7 @@ func TestNativeForecastMarginKeepsPointAfterOptionalFailure(t *testing.T) {
 			start := time.Now().UTC().Truncate(time.Hour)
 			svc.now = func() time.Time { return start.Add(5 * time.Minute) }
 			worker := nativeWorker(t, time.Second)
-			t.Cleanup(func() { svc.replanWG.Wait(); svc.shadowWG.Wait(); _ = worker.Close() })
+			t.Cleanup(func() { svc.replanWG.Wait(); _ = worker.Close() })
 			optimizer := &optionalMarginOptimizer{worker: worker, fault: fault}
 			svc.Optimizer = optimizer
 			svc.Defaults.MaxChargeW, svc.Defaults.MaxDischargeW = 0, 0
@@ -67,7 +67,6 @@ func TestNativeForecastMarginKeepsPointAfterOptionalFailure(t *testing.T) {
 				defer cancel()
 			}
 			plan := svc.Replan(ctx)
-			svc.shadowWG.Wait()
 			if plan == nil || len(plan.Actions) != 4 || plan.Solver.Engine != "native" || plan.Solver.Fallback || optimizer.calls != 2 {
 				t.Fatalf("optional failure lost the native point plan: status=%+v calls=%d", svc.PlanSnapshot(), optimizer.calls)
 			}
@@ -90,7 +89,6 @@ func TestNativeForecastMarginKeepsPointAfterOptionalFailure(t *testing.T) {
 			if next := svc.Replan(context.Background()); next == nil || next.CautionOff || next.Solver.Engine != "native" {
 				t.Fatalf("working caution did not clear the flag on the Energyplan path: %+v", svc.PlanSnapshot())
 			}
-			svc.shadowWG.Wait()
 		})
 	}
 }
@@ -104,7 +102,7 @@ func TestNativeForecastMarginInvalidPVKeepsFullPointHorizon(t *testing.T) {
 				svc.now = func() time.Time { return start.Add(5 * time.Minute) }
 				if backend == "native" {
 					worker := nativeWorker(t, time.Second)
-					t.Cleanup(func() { svc.replanWG.Wait(); svc.shadowWG.Wait(); _ = worker.Close() })
+					t.Cleanup(func() { svc.replanWG.Wait(); _ = worker.Close() })
 					svc.Optimizer = &EnergyplanOptimizer{ExternalOptimizer: worker}
 				}
 				svc.ForecastSnapshot = func(time.Time, []state.ForecastPoint) ForecastInputs {
@@ -112,7 +110,6 @@ func TestNativeForecastMarginInvalidPVKeepsFullPointHorizon(t *testing.T) {
 						Risk: func(_, risk []Slot, _ float64) { risk[badSlot].PVW = math.NaN() }}
 				}
 				plan := svc.Replan(context.Background())
-				svc.shadowWG.Wait()
 				if plan == nil || len(plan.Actions) != 4 || len(svc.lastSlots) != 4 {
 					t.Fatal("invalid optional PV removed a valid point interval")
 				}
@@ -131,7 +128,7 @@ func TestNativeForecastMarginRetainsRealDepartureShortfall(t *testing.T) {
 			svc := shadowTestService(t)
 			if backend == "native" {
 				worker := nativeWorker(t, time.Second)
-				t.Cleanup(func() { svc.replanWG.Wait(); svc.shadowWG.Wait(); _ = worker.Close() })
+				t.Cleanup(func() { svc.replanWG.Wait(); _ = worker.Close() })
 				svc.Optimizer = &EnergyplanOptimizer{ExternalOptimizer: worker}
 			} else if backend == "worker unavailable" {
 				svc.Optimizer = &physicsGateFailingOptimizer{}
@@ -154,7 +151,6 @@ func TestNativeForecastMarginRetainsRealDepartureShortfall(t *testing.T) {
 					}}
 			}
 			plan := svc.Replan(context.Background())
-			svc.shadowWG.Wait()
 			want := 10380 - 4140*(55.0/60)*.9
 			if plan == nil || len(plan.Actions) != 4 || math.Abs(plan.LoadpointShortfallWh["car"]-want) > 1 || plan.Actions[0].LoadpointW != 4140 {
 				t.Fatalf("unreachable goal changed the real shortfall: %+v", svc.PlanSnapshot())
@@ -388,7 +384,7 @@ func TestNativeForecastMarginBadOptionalParametersKeepPoint(t *testing.T) {
 					svc.PV = func(time.Time, float64) float64 { return 1000 }
 					if backend == "native" {
 						worker := nativeWorker(t, time.Second)
-						t.Cleanup(func() { svc.replanWG.Wait(); svc.shadowWG.Wait(); _ = worker.Close() })
+						t.Cleanup(func() { svc.replanWG.Wait(); _ = worker.Close() })
 						svc.Optimizer = &EnergyplanOptimizer{ExternalOptimizer: worker}
 					}
 					switch field {
@@ -400,7 +396,6 @@ func TestNativeForecastMarginBadOptionalParametersKeepPoint(t *testing.T) {
 						svc.PVForecastSafetyK = bad.v
 					}
 					plan := svc.Replan(context.Background())
-					svc.shadowWG.Wait()
 					if plan == nil || len(plan.Actions) != 4 || len(svc.PlanSnapshot().Warnings) == 0 {
 						t.Fatalf("optional %s blocked the point plan: %+v", field, svc.PlanSnapshot())
 					}

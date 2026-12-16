@@ -116,7 +116,6 @@ func TestReplanAnchorsThePlanAfterTheForecastIsSelected(t *testing.T) {
 		}
 	}
 	plan := svc.Replan(context.Background())
-	svc.shadowWG.Wait()
 	if plan == nil || len(plan.Actions) == 0 {
 		t.Fatalf("no plan: %+v", svc.PlanSnapshot())
 	}

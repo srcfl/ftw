@@ -303,7 +303,6 @@ func TestPriorRecoveryMarksCautionOff(t *testing.T) {
 			}}
 	}
 	plan := svc.Replan(context.Background())
-	svc.shadowWG.Wait()
 	if plan == nil || plan.Solver == nil || plan.Solver.Fallback || svc.lastSlots[3].LoadW != svc.BaseLoad {
 		t.Fatalf("no prior plan from the optimizer: %+v", svc.PlanSnapshot())
 	}

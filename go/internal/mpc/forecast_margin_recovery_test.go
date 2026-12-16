@@ -35,7 +35,6 @@ func TestNativePlannerRecoversValidPointFromImpossibleLoadMargin(t *testing.T) {
 					}
 					t.Cleanup(func() {
 						svc.replanWG.Wait()
-						svc.shadowWG.Wait()
 						if worker != nil {
 							_ = worker.Close()
 						}
@@ -83,7 +82,6 @@ func TestNativePlannerRecoversValidPointFromImpossibleLoadMargin(t *testing.T) {
 						}
 					}
 					plan := svc.Replan(context.Background())
-					svc.shadowWG.Wait()
 					if plan == nil || plan.Solver == nil || len(plan.Actions) != 20 || (backend == "native" && (plan.Solver.Engine != "native" || plan.Solver.Fallback)) {
 						t.Fatalf("optional caution disabled native planning: plan=%+v status=%+v", plan, svc.PlanSnapshot())
 					}

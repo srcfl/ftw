@@ -221,7 +221,7 @@ func TestAnInvalidCautionValueKeepsTheReservesFullPlan(t *testing.T) {
 				Risk: func(_, risk []Slot, _ float64) { risk[badSlot].PVW = math.NaN() }}
 		}
 		plan := svc.Replan(context.Background())
-		svc.shadowWG.Wait()
+		svc.reserveCostWG.Wait()
 		if plan == nil || len(plan.Actions) != 4 || plan.Reserve == nil {
 			t.Fatalf("slot %d: an invalid caution value cut the plan: %+v", badSlot, plan)
 		}

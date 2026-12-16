@@ -432,7 +432,6 @@ type Plan struct {
 	Actions       []Action    `json:"actions"`
 	Baselines     *Baselines  `json:"baselines,omitempty"`
 	Solver        *SolverInfo `json:"solver,omitempty"`
-	DPShadow      *ShadowPlan `json:"dp_shadow,omitempty"`
 	// OptimizerInput is the exact versioned request used by an external
 	// optimizer. It is omitted from the live plan API and copied into the
 	// persisted Diagnostic for deterministic replay.
@@ -451,31 +450,6 @@ type Plan struct {
 	Goal *GoalPlan `json:"goal,omitempty"`
 	// Bands is what the plan does for each SoC band. Empty when none is set.
 	Bands []BandPlan `json:"bands,omitempty"`
-}
-
-// ShadowPlan is a challenger candidate calculated alongside the active plan.
-// It is diagnostic only and is never read by dispatch. ActiveMinusShadowOre is
-// negative when the challenger has lower raw cost.
-type ShadowPlan struct {
-	TotalCostOre           float64     `json:"total_cost_ore"`
-	ActiveMinusShadowOre   float64     `json:"active_minus_shadow_ore"`
-	ForecastBasis          string      `json:"forecast_basis"`
-	MeanAbsBatteryDeltaW   float64     `json:"mean_abs_battery_delta_w"`
-	MaxAbsBatteryDeltaW    float64     `json:"max_abs_battery_delta_w"`
-	DirectionDisagreements int         `json:"direction_disagreements"`
-	ComparedSlots          int         `json:"compared_slots"`
-	FirstAction            *Action     `json:"first_action,omitempty"`
-	Solver                 *SolverInfo `json:"solver,omitempty"`
-
-	// Terminal-corrected costs net out the terminal-SoC credit both solvers
-	// optimize with but neither reports. Two plans that park the horizon at
-	// different SoC are not comparable on raw cost: the fuller one is storing
-	// value, not overspending, and on a 9.6 kWh pack that artifact is worth up
-	// to ~21 SEK. Filled by the Core DP shadow; zero on blocks written before
-	// it existed.
-	ActiveTerminalCorrectedOre            float64 `json:"active_terminal_corrected_ore,omitempty"`
-	TerminalCorrectedOre                  float64 `json:"terminal_corrected_ore,omitempty"`
-	ActiveMinusShadowTerminalCorrectedOre float64 `json:"active_minus_shadow_terminal_corrected_ore,omitempty"`
 }
 
 // terminalCorrectedOre nets the terminal-SoC credit out of a raw grid cost so

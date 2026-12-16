@@ -71,7 +71,7 @@ func TestReplanPricesTheReserve(t *testing.T) {
 	svc.now = func() time.Time { return start.Add(5 * time.Minute) }
 	svc.SetBackupReserve(BackupReserve{Kind: BackupReservePercent, Value: 50})
 	plan := svc.Replan(context.Background())
-	svc.shadowWG.Wait()
+	svc.reserveCostWG.Wait()
 	latest := svc.Latest()
 	if plan == nil || latest == nil || latest.Reserve == nil || latest.Reserve.CostPerDayOre == nil || latest.Reserve.CostOre == nil {
 		t.Fatalf("no reserve cost: %+v", latest)

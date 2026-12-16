@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"math"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -42,7 +41,7 @@ func TestCoreDPNearCeilingReplaysPower(t *testing.T) {
 	}
 }
 
-func TestCoreDPShadowCancellation(t *testing.T) {
+func TestCoreDPStopsAtItsDeadline(t *testing.T) {
 	slots, p := nativeBenchmarkFixture(true)
 	p.SoCLevels, p.ActionLevels = 101, 201
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Millisecond)
@@ -84,7 +83,7 @@ func TestNativeEVPulsePricesImportAboveSolarSurplus(t *testing.T) {
 	}
 }
 
-func TestNativeEnergyplanDownsideAndAsyncShadow(t *testing.T) {
+func TestNativeEnergyplanPlansOnTheDownsidePV(t *testing.T) {
 	template := nativeWorker(t, 500*time.Millisecond)
 	defer template.Close()
 	o, err := NewEnergyplanOptimizer(template.cfg.Command[0])
@@ -110,36 +109,9 @@ func TestNativeEnergyplanDownsideAndAsyncShadow(t *testing.T) {
 	svc.PVRelativeUncertainty = func() float64 { return .1 }
 	svc.PVForecastSafetyK = 1
 	svc.PV = func(time.Time, float64) float64 { return 1500 }
-	var published atomic.Bool
-	var measured atomic.Bool
-	svc.SaveDiag = func(d *Diagnostic, _ string) error {
-		if d.DPShadow == nil {
-			published.Store(true)
-		} else {
-			if !published.Load() {
-				t.Error("shadow ran before publication")
-			}
-			measured.Store(true)
-		}
-		return nil
-	}
 	plan := svc.Replan(context.Background())
 	if plan == nil || plan.Solver.Fallback || plan.Solver.Backend != "value_curve_rust" {
 		t.Fatalf("Energyplan inactive: %+v", plan)
-	}
-	before, _ := json.Marshal(plan.Actions)
-	waitFor(t, "Core DP shadow", func() bool { return measured.Load() })
-	svc.shadowWG.Wait()
-	d := svc.Diagnose()
-	if d.DPShadow == nil || d.DPShadow.Solver.Engine != "core" || d.DPShadow.ComparedSlots == 0 {
-		t.Fatalf("missing Core comparison: %+v", d.DPShadow)
-	}
-	if math.Abs(d.DPShadow.TotalCostOre) < .001 {
-		t.Fatal("shadow grid cost missing")
-	}
-	after, _ := json.Marshal(svc.Latest().Actions)
-	if string(before) != string(after) {
-		t.Fatal("shadow changed active actions")
 	}
 	var input externalRequest
 	if err := json.Unmarshal(plan.OptimizerInput, &input); err != nil {
@@ -156,16 +128,6 @@ func TestNativeEnergyplanDownsideAndAsyncShadow(t *testing.T) {
 	}
 	if input.Settings.TimeLimitS != .5 {
 		t.Fatalf("deterministic downside request budget=%g, want 0.5", input.Settings.TimeLimitS)
-	}
-}
-
-func TestCoreDPShadowDoesNotAttachToNewerPlan(t *testing.T) {
-	svc := shadowTestService(t)
-	old := Plan{DecisionID: "old"}
-	svc.last = &Plan{DecisionID: "new"}
-	svc.recordCoreDPShadow(old, nil, Params{}, "test", 0, &ShadowPlan{TotalCostOre: 123})
-	if svc.Latest().DPShadow != nil {
-		t.Fatal("old comparison attached to new plan")
 	}
 }
 
@@ -188,11 +150,13 @@ func TestNativeEnergyplanPlansFromTheBandEdge(t *testing.T) {
 			if err := ValidatePlan(svc.lastSlots, svc.lastParams, plan); err != nil {
 				t.Fatal(err)
 			}
-			waitFor(t, "recovery Core DP shadow", func() bool { return svc.Latest().DPShadow != nil })
-			svc.shadowWG.Wait()
-			shadow := svc.Latest().DPShadow
-			if shadow.Solver.Engine != "core" || shadow.ComparedSlots != len(plan.Actions) {
-				t.Fatalf("recovery shadow unavailable: %+v", shadow)
+			// Core DP can plan the same start, should the worker fail.
+			fallback, err := OptimizeContext(context.Background(), svc.lastSlots, svc.lastParams)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := ValidatePlan(svc.lastSlots, svc.lastParams, &fallback); err != nil {
+				t.Fatal(err)
 			}
 		})
 	}
@@ -229,49 +193,6 @@ func TestNativeEnergyplanRecoveryWithEV(t *testing.T) {
 				t.Fatalf("recovery lost real energy or EV target: %+v", plan)
 			}
 		}
-	}
-}
-
-func TestCoreDPShadowKeepsNewestPendingComparison(t *testing.T) {
-	svc := shadowTestService(t)
-	base := svc.Replan(context.Background())
-	if base == nil {
-		t.Fatal("no base plan")
-	}
-	svc.shadowBusy = true
-	first := *base
-	first.DecisionID = "first"
-	svc.last = &first
-	svc.startCoreDPShadow(first, svc.lastSlots, svc.lastParams, "first", 1)
-	second := *base
-	second.DecisionID = "second"
-	svc.last = &second
-	svc.startCoreDPShadow(second, svc.lastSlots, svc.lastParams, "second", 2)
-	if svc.pendingCoreShadow == nil || svc.pendingCoreShadow.champion.DecisionID != "second" {
-		t.Fatal("newest comparison was not retained")
-	}
-	svc.finishCoreDPShadow()
-	svc.shadowWG.Wait()
-	latest := svc.Latest()
-	if latest.DecisionID != "second" || latest.DPShadow == nil || latest.DPShadow.ComparedSlots == 0 {
-		t.Fatalf("newest comparison did not finish: %+v", latest.DPShadow)
-	}
-}
-
-func TestCoreDPShadowCancellationPreservesPreviousComparison(t *testing.T) {
-	svc := shadowTestService(t)
-	slots, p := nativeBenchmarkFixture(true)
-	p.SoCLevels, p.ActionLevels = 101, 201
-	previous := &ShadowPlan{TotalCostOre: 123}
-	champion := Plan{DecisionID: "same", DPShadow: previous}
-	svc.last = &champion
-	svc.startCoreDPShadow(champion, slots, p, "cancel", 0)
-	svc.mu.Lock()
-	svc.shadowCancel()
-	svc.mu.Unlock()
-	svc.shadowWG.Wait()
-	if svc.Latest().DPShadow != previous {
-		t.Fatal("cancellation replaced a comparison with rejection")
 	}
 }
 

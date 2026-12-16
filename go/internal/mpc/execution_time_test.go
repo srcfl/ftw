@@ -277,7 +277,7 @@ func TestPartialIntervalAdmissionRejectsInvalidStart(t *testing.T) {
 	}
 }
 
-func TestPartialTimeSurvivesFallbackShadowAndDiagnostic(t *testing.T) {
+func TestPartialTimeSurvivesFallbackAndDiagnostic(t *testing.T) {
 	for _, fail := range []bool{false, true} {
 		t.Run(fmt.Sprint("fallback=", fail), func(t *testing.T) {
 			var input []Slot
@@ -303,10 +303,6 @@ func TestPartialTimeSurvivesFallbackShadowAndDiagnostic(t *testing.T) {
 			}
 			if fail && (plan.Solver == nil || !plan.Solver.Fallback) {
 				t.Fatal("fallback identity lost")
-			}
-			svc.shadowWG.Wait()
-			if !fail && svc.Latest().DPShadow == nil {
-				t.Fatal("missing comparison")
 			}
 			diag := svc.Diagnose()
 			restored, slots, params, _, ok := planFromDiagnostic(diag)

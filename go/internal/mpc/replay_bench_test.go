@@ -55,9 +55,9 @@ func loadDiagnosticBlob(data []byte) (*Diagnostic, error) {
 	return &d, nil
 }
 
-// terminalCorrectedOre and planEndSoC now live in mpc.go: the Energyplan
-// field shadow reports the same correction every replan, so the bench
-// and the running planner must not drift apart on the formula.
+// terminalCorrectedOre and planEndSoC live in mpc.go: the backup reserve's
+// cost uses the same correction, so the bench and the running planner must
+// not drift apart on the formula.
 
 // TestReplayBenchSnapshots is the A/B instrument. Skipped without
 // FTW_MPC_SNAPSHOT_DIR. Optional knobs:

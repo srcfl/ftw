@@ -64,16 +64,10 @@ demand-charge and import-cap requests, each fitted to its call's deadline) are
 in the contract.
 Core applies PV uncertainty once when forming the downside horizon. This does
 not add worker scenarios or extend the solve budget by itself.
-The transport timeout is 7 s. After Core validates and publishes a plan, one
-Core DP shadow runs with a 10 s limit when Core DP can represent the site.
-Its result appears in
-`dp_shadow`, tied to the same decision ID. It cannot change the active actions.
-Both plans use Core's grid cost model, with a separate terminal-energy-adjusted
-comparison. A failed comparison reports `rejected`, without a cost verdict.
-After a shadow runs out of time, Core skips shadows with at least as much DP
-work per slot for an hour. Each skip reports `skipped`, with the reason and the
-time of the next try. Smaller shadows still run: a battery-only plan keeps its
-comparison while shadows with a car are skipped.
+The transport timeout is 7 s. Core publishes a valid plan as it is. Core DP
+makes the plan only when the worker fails or Core rejects its plan. To compare
+the two planners on saved inputs, use the replay bench in
+[`replay_bench_test.go`](../../go/internal/mpc/replay_bench_test.go).
 
 Energyplan plans from the measured battery energy, including starts below the
 reserve or above the charge limit. Each action must hold or reduce any existing

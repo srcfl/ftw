@@ -261,7 +261,7 @@ func TestValidatePlanAcceptsSpillOnlyWhileTheBatteryTakesAllItCan(t *testing.T) 
 func TestNativeEnergyplanPVPeakBeyondBatteryGetsAFullCorePlan(t *testing.T) {
 	svc := shadowTestService(t)
 	worker := nativeWorker(t, 500*time.Millisecond)
-	t.Cleanup(func() { svc.replanWG.Wait(); svc.shadowWG.Wait(); _ = worker.Close() })
+	t.Cleanup(func() { svc.replanWG.Wait(); _ = worker.Close() })
 	svc.Optimizer = &EnergyplanOptimizer{ExternalOptimizer: worker}
 	start := time.Now().UTC().Truncate(time.Hour).Add(time.Hour)
 	svc.now = func() time.Time { return start }

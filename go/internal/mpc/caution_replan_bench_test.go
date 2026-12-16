@@ -56,7 +56,6 @@ func BenchmarkNativeCautionReplan(b *testing.B) {
 							if plan := svc.Replan(context.Background()); plan == nil {
 								b.Fatalf("no warm-up plan: %+v", svc.PlanSnapshot())
 							}
-							svc.shadowWG.Wait()
 						}
 						var walls []float64
 						off := 0
@@ -75,7 +74,6 @@ func BenchmarkNativeCautionReplan(b *testing.B) {
 								}
 							}
 							walls = append(walls, float64(wall.Microseconds())/1000)
-							svc.shadowWG.Wait()
 							b.StartTimer()
 						}
 						slices.Sort(walls)

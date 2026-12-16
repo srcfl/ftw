@@ -110,7 +110,10 @@ func TestNativeRestoreFuturePVDependencyRequiresNewPlan(t *testing.T) {
 	}
 }
 
-func TestNativeShadowPreservesCurrentExecutionButCannotActivateArchive(t *testing.T) {
+// Pricing the backup reserve replaces the plan with a copy that carries the
+// cost. The copy keeps the plan's permission to execute, and never gives one
+// to a restored archive.
+func TestNativeReserveCostKeepsExecutionButCannotActivateArchive(t *testing.T) {
 	o := nativeWorker(t, 500*time.Millisecond)
 	t.Cleanup(func() { o.Close() })
 	svc := shadowTestService(t)
@@ -130,13 +133,14 @@ func TestNativeShadowPreservesCurrentExecutionButCannotActivateArchive(t *testin
 		}
 	}
 	svc.Optimizer = &EnergyplanOptimizer{ExternalOptimizer: o}
+	svc.SetBackupReserve(BackupReserve{Kind: BackupReservePercent, Value: 30})
 	plan := svc.Replan(context.Background())
 	if plan == nil || plan.Solver == nil || plan.Solver.Fallback || len(plan.Actions[0].StoragePowerW) == 0 {
 		t.Fatalf("fixture needs a native physical plan: %+v", plan)
 	}
-	svc.shadowWG.Wait()
-	if svc.Latest().DPShadow == nil {
-		t.Fatal("Core DP shadow did not finish")
+	svc.reserveCostWG.Wait()
+	if latest := svc.Latest(); latest == plan || latest.Reserve == nil || latest.Reserve.CostOre == nil {
+		t.Fatalf("the reserve was not priced: %+v", latest.Reserve)
 	}
 	assertExecution := func(want bool) {
 		t.Helper()
@@ -159,12 +163,12 @@ func TestNativeShadowPreservesCurrentExecutionButCannotActivateArchive(t *testin
 		t.Fatal("archive was not retained")
 	}
 	assertExecution(false)
-	// The same decision ID may finish its shadow after an archive is restored.
-	// Comparison data must not grant execution to that archive.
-	svc.recordCoreDPShadow(*plan, nil, Params{}, "late shadow", time.Now().UnixMilli(), &ShadowPlan{})
+	// The cost of the same decision may arrive after its archive is restored.
+	svc.startReserveCost(*plan, svc.lastSlots, svc.lastParams)
+	svc.reserveCostWG.Wait()
 	assertExecution(false)
 	fresh := svc.Replan(context.Background())
-	svc.shadowWG.Wait()
+	svc.reserveCostWG.Wait()
 	if fresh == nil || fresh.DecisionID == plan.DecisionID {
 		t.Fatal("fresh replan did not publish a new decision")
 	}

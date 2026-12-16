@@ -587,16 +587,13 @@ func TestReplanRejectsInvalidPhysicsBeforeSolver(t *testing.T) {
 			if accepted == nil || accepted.DecisionID == "" {
 				t.Fatalf("valid baseline plan = %+v", accepted)
 			}
-			// Core's comparison adds to the plan and saves it again.
-			svc.shadowWG.Wait()
-			accepted = svc.Latest()
 			tc.mutate(svc)
 			got := svc.Replan(context.Background())
 			if got != accepted || svc.Latest() != accepted {
 				t.Fatalf("invalid inputs replaced prior plan: got=%p accepted=%p latest=%p", got, accepted, svc.Latest())
 			}
-			if optimizer.calls.Load() != 1 || idCalls.Load() != 1 || saveCalls.Load() != 2 {
-				t.Fatalf("calls after rejection: optimizer=%d id=%d save=%d, want 1/1/2",
+			if optimizer.calls.Load() != 1 || idCalls.Load() != 1 || saveCalls.Load() != 1 {
+				t.Fatalf("calls after rejection: optimizer=%d id=%d save=%d, want 1/1/1",
 					optimizer.calls.Load(), idCalls.Load(), saveCalls.Load())
 			}
 			if d := svc.Diagnose(); d == nil || d.DecisionID != accepted.DecisionID {

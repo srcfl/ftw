@@ -14,7 +14,7 @@ func TestNativePrimaryForecastReachesSolverBeforeRisk(t *testing.T) {
 	worker := nativeWorker(t, 500*time.Millisecond)
 	t.Cleanup(func() { _ = worker.Close() })
 	svc := shadowTestService(t)
-	t.Cleanup(func() { svc.replanWG.Wait(); svc.shadowWG.Wait() })
+	t.Cleanup(func() { svc.replanWG.Wait() })
 	svc.Optimizer = &EnergyplanOptimizer{ExternalOptimizer: worker}
 	svc.PVForecastSafetyK = 1
 	var legacy, archivedBase, archivedPlanning []Slot
@@ -78,7 +78,7 @@ func TestNativePrimaryForecastReachesSolverBeforeRisk(t *testing.T) {
 
 func TestPrimaryForecastDoesNotLockDispatchAndCancelsSupersededWork(t *testing.T) {
 	svc := shadowTestService(t)
-	t.Cleanup(func() { svc.replanWG.Wait(); svc.shadowWG.Wait() })
+	t.Cleanup(func() { svc.replanWG.Wait() })
 	started, canceled := make(chan struct{}), make(chan struct{})
 	var calls atomic.Int32
 	svc.ForecastSnapshot = func(time.Time, []state.ForecastPoint) ForecastInputs {
