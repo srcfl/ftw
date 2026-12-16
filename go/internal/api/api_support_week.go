@@ -169,8 +169,8 @@ type supportWeek struct {
 	// EventBefore is the last start or stop event before the window, so
 	// the first start inside it can be judged. Nil on a new box.
 	EventBefore *state.Event
-	// FirstData is the earliest stored series point in the window. Zero
-	// when there is none.
+	// FirstData is the earliest stored history row or loaded series point in
+	// the window. Zero when there is none.
 	FirstData  time.Time
 	Digest     []state.LogDigest
 	DigestMore bool
@@ -226,6 +226,12 @@ func (s *Server) loadSupportWeek(ctx context.Context, now time.Time, allSeries b
 		case e.TsMs < sinceMs && isStartStop(e.Event):
 			w.EventBefore = &e
 		}
+	}
+
+	firstMs, err := st.FirstHistoryMS(ctx, sinceMs, untilMs)
+	gap("start of the history", err)
+	if firstMs > 0 {
+		w.FirstData = time.UnixMilli(firstMs)
 	}
 
 	units := s.metricUnits()
@@ -741,7 +747,7 @@ func weekFindings(w *supportWeek) []finding {
 }
 
 // periodsBeforeData counts the leading periods that end before the first
-// stored series point. They have nothing to show.
+// stored reading. They have nothing to show.
 func periodsBeforeData(w *supportWeek) int {
 	if w.FirstData.IsZero() {
 		return 0
