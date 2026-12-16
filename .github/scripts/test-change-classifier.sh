@@ -62,7 +62,7 @@ for path in deploy/docker/.dockerignore deploy/balena/docker-compose.yml deploy/
 done
 
 # Pages that carry the install line run the install-docs test.
-for path in README.md docs/install.md docs/setup-guide/install-sv.md docs/setup-guide/en.md docs/setup-guide/es.md; do
+for path in README.md docs/install.md docs/setup-guide/install-sv.md docs/setup-guide/en.md docs/setup-guide/sv.md; do
   assert_paths "$path" \
     'core=false' 'web=false' 'drivers=false' 'compose=true'
 done
