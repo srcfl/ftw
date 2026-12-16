@@ -9,10 +9,11 @@ package mpc
 // a start under it needs no clamp: the planner plans from the real energy,
 // so a battery that has not reached its floor is not taken to hold it.
 //
-// With several batteries, each holds its share of the fleet's floor
-// (fleetShare), and a plan with a trajectory per battery is judged per
-// battery. A fleet rule would not match: a battery above its share could
-// then not discharge while another is under its own.
+// With several batteries, each holds its share of the fleet's floor and
+// ceiling (fleetShare), and a plan with a trajectory per battery is judged
+// per battery. A fleet rule would not match: a battery above its share
+// could then not discharge while another is under its own, and one under
+// its ceiling could not charge while another is over its own.
 
 // floorWorsens reports whether a slot that starts at from and ends at to
 // discharges under its floor, in SoC or in Wh.
@@ -93,6 +94,46 @@ func addStorageMinEnergySchedule(request *externalRequest, slots []Slot, p Param
 		s.MinEnergyWhBySlot = make([]float64, len(slots))
 		for t, share := range shares {
 			s.MinEnergyWhBySlot[t] = storageFloorWh(share, s.MinEnergyWh, s.MaxEnergyWh)
+		}
+	}
+}
+
+// addStorageMaxEnergySchedule puts the slots' ceilings on the wire of a
+// worker that announces storage_max_energy_schedule, as each storage's
+// highest energy per slot, shared as the floors are. A ceiling under a
+// floor sent before it is raised to that floor, since the worker refuses
+// a ceiling under a floor. A request whose slots have no ceiling under the
+// storages' maximums is left as it was.
+func addStorageMaxEnergySchedule(request *externalRequest, slots []Slot, p Params) {
+	if len(request.Slots) != len(slots) {
+		return
+	}
+	var minWh, maxWh float64
+	for _, s := range request.Storages {
+		minWh += s.MinEnergyWh
+		maxWh += s.MaxEnergyWh
+	}
+	shares := make([]float64, len(slots))
+	lowered := false
+	for t, slot := range slots {
+		shares[t] = 1
+		if slot.SoCCeiling > 0 {
+			shares[t] = fleetShare(slot.SoCCeiling, p.CapacityWh, minWh, maxWh)
+		}
+		lowered = lowered || shares[t] < 1
+	}
+	if !lowered {
+		return
+	}
+	for i := range request.Storages {
+		s := &request.Storages[i]
+		s.MaxEnergyWhBySlot = make([]float64, len(slots))
+		for t, share := range shares {
+			ceiling := storageFloorWh(share, s.MinEnergyWh, s.MaxEnergyWh)
+			if t < len(s.MinEnergyWhBySlot) {
+				ceiling = max(ceiling, s.MinEnergyWhBySlot[t])
+			}
+			s.MaxEnergyWhBySlot[t] = ceiling
 		}
 	}
 }
