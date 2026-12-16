@@ -64,6 +64,7 @@
     var opener = document.activeElement;
     apiFetch("/api/config")
       .then(function (r) {
+        if (!r.ok) return r.json().then(function (j) { throw new Error(j.error || ("HTTP " + r.status)); });
         configETag = r.headers && r.headers.get ? r.headers.get("ETag") : null;
         return r.json();
       })
@@ -76,7 +77,8 @@
         closeBtn.focus();
       })
       .catch(function (e) {
-        setStatus("Failed to load config: " + e, "error");
+        // The status line sits inside the closed dialog.
+        alert("Could not open Settings: " + e.message);
       });
   });
 

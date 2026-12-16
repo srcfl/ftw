@@ -456,6 +456,18 @@ describe("late driver profile fields", () => {
   });
 });
 
+describe("opening Settings", () => {
+  it("stays closed when the box answers the config request with an error", async () => {
+    // The error body is not a config. Opening on it shows empty tabs, and a
+    // Save would send that body back as the whole config.
+    const rig = loadShell({ error: "internal error" }, false);
+    rig.elements["settings-btn"].handlers.click();
+    await settled();
+    assert.equal(rig.elements["settings-modal"].classList.contains("hidden"), true);
+    assert.deepEqual(rig.alerts, ["Could not open Settings: internal error"]);
+  });
+});
+
 describe("the settings shell after a save", () => {
   it("keeps charger warnings visible after a successful save", async () => {
     const rig = loadShell({warnings: ["Missing charger connection: select a configured charger."]});
