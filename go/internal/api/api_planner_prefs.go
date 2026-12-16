@@ -141,14 +141,16 @@ func (s *Server) applyPlannerPrefsLocked(safetyK float64, export config.BatteryE
 			hold.HouseOnly = true
 		}
 		inPlanner := s.deps.Ctrl.Mode.IsPlannerMode()
+		var err error
+		if inPlanner && s.deps.Ctrl.Mode != mapped {
+			// Only a mode change ends a battery hold.
+			err = s.deps.Ctrl.ApplyMode(mapped)
+		}
 		s.deps.CtrlMu.Unlock()
+		if err != nil {
+			return err
+		}
 		if inPlanner {
-			s.deps.CtrlMu.Lock()
-			err := s.deps.Ctrl.ApplyMode(mapped)
-			s.deps.CtrlMu.Unlock()
-			if err != nil {
-				return err
-			}
 			if mm, ok := control.PlannerMPCMode(mapped); ok && s.deps.MPC != nil {
 				s.deps.MPC.SetMode(mm)
 			}
