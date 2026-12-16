@@ -885,9 +885,9 @@ func (s *State) SlotEnergy() SlotEnergySnapshot {
 //     drivers are left uncapped (and released if they were capped
 //     under the planner directive on the previous tick).
 //
-// LimitW is the absolute cap in watts (≥ 0). 0 W means "force PV off"
-// for the scoped surface — useful for verifying that the curtail action
-// reaches the inverter at all.
+// LimitW is the absolute cap in watts (≥ 0). Each inverter gets at least
+// reactivePVCurtailFloorW, so 0 W sends that floor: PV as near off as a
+// driver can take.
 type PVManualHold struct {
 	Driver    string
 	LimitW    float64
@@ -3354,9 +3354,8 @@ func ComputePVCurtail(state *State, store *telemetry.Store) []CurtailTarget {
 	guard := computePVExportGuard(state, store)
 
 	// Decide which drivers should be curtailed this tick. A hold with
-	// LimitW == 0 is still a valid cap (force PV off on the scoped
-	// surface) — only release entirely when there is no active hold AND
-	// the planner isn't asking for curtail.
+	// LimitW == 0 is still a cap — only release entirely when there is no
+	// active hold AND the planner isn't asking for curtail.
 	next := map[string]float64{}
 	baseCurtailActive := holdActive || limit > 0
 	wantCurtail := baseCurtailActive || lowerActive || guard.active
@@ -3406,6 +3405,13 @@ func ComputePVCurtail(state *State, store *telemetry.Store) []CurtailTarget {
 				for _, d := range drivers {
 					next[d.name] = limit * (d.abs / total)
 				}
+			}
+		}
+		// A driver reads 0 W as no limit and the send loop drops shares
+		// under 1 W, so a hold sends at least the floor.
+		if holdActive {
+			for d, w := range next {
+				next[d] = math.Max(w, reactivePVCurtailFloorW)
 			}
 		}
 	}
