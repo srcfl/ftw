@@ -3,17 +3,22 @@ package api
 import (
 	"archive/zip"
 	"bytes"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/srcfl/ftw/go/internal/config"
 	"github.com/srcfl/ftw/go/internal/control"
+	"github.com/srcfl/ftw/go/internal/state"
 	"github.com/srcfl/ftw/go/internal/telemetry"
 )
 
@@ -374,6 +379,154 @@ func TestRedactDumpStringHidesURLPasswords(t *testing.T) {
 	} {
 		if got := redactDumpString(tc.in); got != tc.want {
 			t.Errorf("redactDumpString(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+// Logs and errors quote a URL as the owner typed it. The text around it, the
+// host and the port stay, because support needs them.
+func TestRedactDumpLogHidesURLPasswords(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{`parse "http://admin:pa%ss@192.0.2.5/x": invalid URL escape "%ss"`, `parse "http://***@[ip omitted]/x": invalid URL escape "***"`},
+		{`GET http://admin:pass@inverter.local:8080/x failed`, `GET http://***@inverter.local:8080/x failed`},
+		{`GET https://admin:pass@inverter.local/x failed`, `GET https://***@inverter.local/x failed`},
+		{`dial mqtt://ftw:pass@broker.lan:1883: refused`, `dial mqtt://***@broker.lan:1883: refused`},
+		{`open rtsp://cam:pass@camera.lan:554/live`, `open rtsp://***@camera.lan:554/live`},
+		{`open modbus+tcp://ftw:pass@gateway:502`, `open modbus+tcp://***@gateway:502`},
+		{`open tcp://ftw:pass@[fe80::1]:502`, `open tcp://***@[fe80::1]:502`},
+		{`GET http://tokenonly@nas/x`, `GET http://***@nas/x`},
+		{`GET http://admin:1234@nas/x`, `GET http://***@nas/x`},
+		{`GET http://me@example.com:pass@nas/x`, `GET http://***@nas/x`},
+
+		// Characters a URL does not allow in a password.
+		{`GET http://admin:pa@ss@nas/x`, `GET http://***@nas/x`},
+		{`GET http://admin:pa/ss@nas/x`, `GET http://***@nas/x`},
+		{`GET http://admin:/pass@nas/x`, `GET http://***@nas/x`},
+		{`GET http://admin:pa?s#s@nas/x`, `GET http://***@nas/x`},
+		{`GET http://admin:pa[s'<s>&,;@nas/x`, `GET http://***@nas/x`},
+		{`parse "http://admin:pa ss@nas/x": invalid userinfo`, `parse "http://***@nas/x": invalid userinfo`},
+		{`parse "http://admin:pa\"s s@nas/x": invalid userinfo`, `parse "http://***@nas/x": invalid userinfo`},
+
+		// An @ that does not end a user and password keeps the host before it.
+		{`GET http://nas.local:8080 failed, mail owner@example.com`, `GET http://nas.local:8080 failed, mail [email omitted]`},
+		{`GET http://nas.local:8080: refused, mail owner@example.com`, `GET http://nas.local:8080: refused, mail [email omitted]`},
+		{`GET http://nas.local:8080/x failed, mail owner@example.com`, `GET http://nas.local:8080/x failed, mail [email omitted]`},
+		{`"http://nas.local/x failed, mail owner@example.com"`, `"http://nas.local/x failed, mail [email omitted]"`},
+		{`{"url":"http://nas.local","owner":"owner@example.com"}`, `{"url":"http://nas.local","owner":"[email omitted]"}`},
+		{`GET https://cloud.example/users/owner@example.com`, `GET https://cloud.example/users/[email omitted]`},
+
+		{`http://a:b@one.lan/x moved to http://c:d@two.lan/y`, `http://***@one.lan/x moved to http://***@two.lan/y`},
+		{`http://one.lan/x moved to http://c:d@two.lan/y`, `http://one.lan/x moved to http://***@two.lan/y`},
+		{`"http://one.lan/x moved to http://c:d@two.lan/y"`, `"http://one.lan/x moved to http://***@two.lan/y"`},
+		{`poll ok w=1234 at 10:15, 50 % of 3 @ 16 A`, `poll ok w=1234 at 10:15, 50 % of 3 @ 16 A`},
+	} {
+		got := redactDumpLog(tc.in)
+		if got != tc.want {
+			t.Errorf("redactDumpLog(%s)\n got %s\nwant %s", tc.in, got, tc.want)
+		}
+		// The archive passes the help report through twice.
+		if again := redactDumpLog(got); again != got {
+			t.Errorf("a second pass changed %s\n to %s", got, again)
+		}
+	}
+}
+
+// Go names the fault in a URL it cannot read: it ends the URL at a #, and
+// quotes as a port or an escape what is part of the password.
+func TestRedactDumpLogHidesPasswordsInGoURLErrors(t *testing.T) {
+	for _, password := range []string{"QZ#JK", "QZ/JK", "QZ?JK", "QZ%JK", "QZ JK", "QZ[JK", `QZ"JK`, `QZ\JK`,
+		"QZ@JK", "QZ@J K", "Q Z#JK", "#QZJK", "/QZJK", "%QZ#JK", "12QZ#JK", "QZ'JK"} {
+		raw := "http://admin:" + password + "@nas.local:8080/x"
+		text := "Get " + strconv.Quote(raw) + ": timeout"
+		if _, err := url.Parse(raw); err != nil {
+			text = err.Error()
+		}
+		got := redactDumpLog(text)
+		if strings.ContainsAny(got, "QZJK") {
+			t.Errorf("password %q: %s\n leaked in %s", password, text, got)
+		}
+		if strings.Contains(text, "nas.local") && !strings.Contains(got, "***@nas.local:8080/x") {
+			t.Errorf("password %q: %s\n lost the host in %s", password, text, got)
+		}
+	}
+	for _, keep := range []string{
+		`parse "http://nas.local:8080/%zz": no such page`,
+		`Get "http://nas.local:8080": refused`,
+		`Get "http://[fe80::1]:8080": refused`,
+	} {
+		if got := redactDumpLog(keep); got != keep {
+			t.Errorf("redactDumpLog changed %s\n to %s", keep, got)
+		}
+	}
+}
+
+// An error reaches the support file from the log, a driver's health and the
+// stored week. A secret must not leave by any of them, nor because a table
+// cut the text between a password and the @ after it.
+func TestSupportFileHidesSecretsInErrors(t *testing.T) {
+	const badURL = `parse "http://admin:ZQX-pa%ss-long-enough-to-be-cut@inverter.local:8080/x": invalid URL escape`
+	const oauth = `HTTP 400: {"refresh_token":"ZQX-refresh"}`
+	// Each table cuts its text at another length. Put the cut in the password.
+	cutAt := func(n int) string {
+		return strings.Repeat("x", n-len(`parse "http://admin:ZQX`)-1) + " " + badURL
+	}
+	st, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	now := time.Now()
+	hour := now.Add(-2 * time.Hour).Truncate(time.Hour)
+	if err := st.AddLogDigest(t.Context(), []state.LogDigest{{HourMs: hour.UnixMilli(), Level: "WARN", Driver: "inv",
+		Pattern: "poll", Msg: cutAt(160), Attrs: "err=" + badURL, Count: 5000,
+		FirstMs: hour.UnixMilli(), LastMs: hour.Add(time.Minute).UnixMilli()}}); err != nil {
+		t.Fatal(err)
+	}
+	solver, err := json.Marshal(map[string]any{"solver": map[string]any{"engine": "core", "backend": "dp",
+		"status": "fallback", "fallback": true, "fallback_reason": cutAt(200) + " " + oauth}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveDiagnostic(hour.UnixMilli(), "scheduled", "SE3", 10, 96, string(solver)); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordNotification(state.NotificationEntry{TsMs: hour.UnixMilli(),
+		EventType: "driver_offline", Driver: "inv", Title: "Offline", Body: badURL + " " + oauth, Status: "sent"}); err != nil {
+		t.Fatal(err)
+	}
+
+	tel := telemetry.NewStore()
+	for _, name := range []string{"inv", "broker", "faulted"} {
+		tel.EnsureDriverHealth(name)
+	}
+	tel.RecordDriverError("inv", cutAt(90)+" "+oauth)
+	tel.SetDriverLink("broker", true, now.Add(-time.Minute), "mqtt://ftw:ZQX-link@broker.lan:1883: refused")
+	tel.SetDriverDeviceFault("faulted", true, badURL)
+	ring := telemetry.NewLogRing()
+	ring.Append(telemetry.LogEntry{TS: now, Level: "WARN", Driver: "inv", Msg: badURL, Attrs: cutAt(200)})
+	srv := New(&Deps{
+		Ctrl: control.NewState(0, 50, "meter"), CtrlMu: &sync.Mutex{},
+		Tel: tel, LogRing: ring, Version: "test", State: st,
+	})
+
+	files := readSupportZip(t, srv)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/support/report", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/support/report = %d, want 200", rec.Code)
+	}
+	files["the help report alone"] = rec.Body.String()
+	for name, body := range files {
+		for i, line := range strings.Split(body, "\n") {
+			if strings.Contains(line, "ZQX") {
+				t.Errorf("%s:%d leaked a secret: %s", name, i+1, line)
+			}
+		}
+	}
+	for _, name := range []string{"the help report alone", "00-help-report.md", "drivers.json", "logs/global.log",
+		"logs/inv.log", "logs/warnings-week.log", "week/plans.json", "week/notifications.json"} {
+		if !strings.Contains(files[name], "***@inverter.local:8080/x") {
+			t.Errorf("%s lost the host and port of the URL", name)
 		}
 	}
 }

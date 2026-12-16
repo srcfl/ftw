@@ -495,7 +495,7 @@ func writeWeekSection(b *strings.Builder, w *supportWeek) {
 			if g.Driver != "" {
 				fmt.Fprintf(b, " [%s]", g.Driver)
 			}
-			fmt.Fprintf(b, " %s (last %s)\n", redactDumpLog(truncateReport(g.Msg, 160)), time.UnixMilli(g.LastMs).In(time.Local).Format("Mon 15:04"))
+			fmt.Fprintf(b, " %s (last %s)\n", truncateReport(redactDumpLog(g.Msg), 160), time.UnixMilli(g.LastMs).In(time.Local).Format("Mon 15:04"))
 		}
 		b.WriteString("```\n\n")
 	}
@@ -658,7 +658,7 @@ func weekFindings(w *supportWeek) []finding {
 			fmt.Sprintf("%d of %d plans this week came from Core's own planner instead of the optimizer. "+
 				"The last, %s: %s.", fallbacks, len(w.Replans),
 				time.UnixMilli(last.TsMs).In(time.Local).Format("Mon 2 Jan 15:04"),
-				strings.TrimSuffix(redactDumpLog(truncateReport(last.FallbackReason, 200)), "."))})
+				strings.TrimSuffix(truncateReport(redactDumpLog(last.FallbackReason), 200), "."))})
 	}
 
 	if busy, ok := busyPeriod(w.Periods); ok {
@@ -707,7 +707,7 @@ func weekFindings(w *supportWeek) []finding {
 		}
 		out = append(out, finding{sev, "One message dominates the week's log",
 			fmt.Sprintf("%q%s was logged %d times. The table of repeated messages below has the rest.",
-				redactDumpLog(truncateReport(g.Msg, 160)), who, g.Count)})
+				truncateReport(redactDumpLog(g.Msg), 160), who, g.Count)})
 	}
 
 	empty := periodsBeforeData(w)
@@ -926,13 +926,6 @@ func addWeekFiles(add func(string, []byte), w *supportWeek) {
 	if w == nil {
 		return
 	}
-	redacted := func(v any) []byte {
-		raw, err := json.MarshalIndent(v, "", "  ")
-		if err != nil {
-			return []byte(`{"error":` + fmt.Sprintf("%q", err.Error()) + `}`)
-		}
-		return []byte(redactDumpLog(string(raw)))
-	}
 	window := func(extra map[string]any) map[string]any {
 		extra["since_ms"], extra["until_ms"] = w.Since.UnixMilli(), w.Until.UnixMilli()
 		return extra
@@ -941,7 +934,7 @@ func addWeekFiles(add func(string, []byte), w *supportWeek) {
 	for _, ser := range w.Series {
 		index = append(index, map[string]any{"driver": ser.Driver, "metric": ser.Metric, "unit": ser.Unit, "buckets": len(ser.Points)})
 	}
-	add("week/summary.json", redacted(window(map[string]any{
+	add("week/summary.json", supportJSON(window(map[string]any{
 		"tz": w.Until.Location().String(), "bucket_ms": state.BucketWidthMs(w.Since.UnixMilli(), w.Until.UnixMilli(), supportWeekPoints()),
 		"periods": w.Periods, "series": index, "gaps": append([]string{}, w.Gaps...),
 	})))
@@ -949,14 +942,14 @@ func addWeekFiles(add func(string, []byte), w *supportWeek) {
 	for _, sp := range w.Spans {
 		spans = append(spans, toJournalSpan(sp, w.Until.UnixMilli()))
 	}
-	add("week/control-journal.json", redacted(window(map[string]any{"spans": spans, "more": w.SpansMore})))
-	add("week/plans.json", redacted(window(map[string]any{"replans": w.Replans})))
-	add("week/notifications.json", redacted(window(map[string]any{"notifications": w.Notices, "more": w.NoticesMore})))
+	add("week/control-journal.json", supportJSON(window(map[string]any{"spans": spans, "more": w.SpansMore})))
+	add("week/plans.json", supportJSON(window(map[string]any{"replans": w.Replans})))
+	add("week/notifications.json", supportJSON(window(map[string]any{"notifications": w.Notices, "more": w.NoticesMore})))
 	events := make([]map[string]any, 0, len(w.Events))
 	for _, e := range w.Events {
 		events = append(events, map[string]any{"ts_ms": e.TsMs, "event": e.Event})
 	}
-	add("week/events.json", redacted(window(map[string]any{"events": events})))
+	add("week/events.json", supportJSON(window(map[string]any{"events": events})))
 
 	for _, ser := range w.Series {
 		var b strings.Builder
