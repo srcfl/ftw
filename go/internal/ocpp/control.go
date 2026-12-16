@@ -482,18 +482,6 @@ func (s *Server) sendProfileV201(id string, amps float64, numberPhases *int, tar
 	}, target.connector, profile)
 }
 
-// DefaultMode is what a charger is left in when FTW stops steering it, and
-// mirrors the stance every EV driver already takes: hold the last limit.
-//
-// An EV charger has no autonomous self-consumption mode to fall back to, and
-// dropping to zero would strand a driver with an uncharged car because the EMS
-// lost contact. Holding the last granted current keeps the site within the
-// envelope that was already judged safe.
-func (s *Server) DefaultMode(_ context.Context, id string) error {
-	slog.Info("ocpp: leaving charger at its last granted limit", "charger", id)
-	return nil
-}
-
 // IsOnline reports whether a charge point currently holds a WebSocket session.
 //
 // This is deliberately not the same as having a vehicle plugged in. A default
@@ -562,19 +550,4 @@ func (h *Handler) setLastAmps(id string, connector int, amps float64) {
 		return
 	}
 	s.lastAmps = amps
-}
-
-// Names returns the charge points seen since start, connected or not. main.go
-// uses it to decide whether a loadpoint driver name belongs to OCPP.
-func (h *Handler) Names() []string {
-	if h == nil {
-		return nil
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	out := make([]string, 0, len(h.chargers))
-	for id := range h.chargers {
-		out = append(out, id)
-	}
-	return out
 }

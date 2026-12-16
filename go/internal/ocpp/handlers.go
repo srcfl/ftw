@@ -359,15 +359,6 @@ func (h *Handler) telHealth(id string) {
 	}
 }
 
-func (h *Handler) telError(id, msg string) {
-	h.mu.Lock()
-	names := h.namesLocked(id)
-	h.mu.Unlock()
-	for _, name := range names {
-		h.tel.RecordDriverError(name, msg)
-	}
-}
-
 // telOutletError records an error that belongs to one outlet.
 func (h *Handler) telOutletError(id string, n int, msg string) {
 	h.mu.Lock()
