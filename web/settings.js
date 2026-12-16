@@ -381,8 +381,19 @@
     });
   }
 
+  // A path is "a.b.c", or an array of keys when a key is a name that may hold
+  // a dot. data-path holds an array as JSON.
+  function pathParts(path) {
+    if (Array.isArray(path)) return path;
+    return path.charAt(0) === "[" ? JSON.parse(path) : path.split(".");
+  }
+
+  function pathAttr(path) {
+    return escHtml(Array.isArray(path) ? JSON.stringify(path) : path);
+  }
+
   function setByPath(obj, path, val) {
-    var parts = path.split(".");
+    var parts = pathParts(path);
     var node = obj;
     for (var i = 0; i < parts.length - 1; i++) {
       if (!node[parts[i]]) node[parts[i]] = {};
@@ -392,7 +403,7 @@
   }
 
   function getByPath(obj, path, dflt) {
-    var parts = path.split(".");
+    var parts = pathParts(path);
     var node = obj;
     for (var i = 0; i < parts.length; i++) {
       if (node == null) return dflt;
@@ -408,7 +419,7 @@
   function field(label, path, type, dflt, helpText) {
     var val = getByPath(currentConfig, path, dflt);
     return '<label>' + label + (helpText ? ' ' + help(helpText) : '') + '</label>' +
-      '<input type="' + type + '" data-path="' + path + '" value="' + escHtml(val == null ? "" : String(val)) + '">';
+      '<input type="' + type + '" data-path="' + pathAttr(path) + '" value="' + escHtml(val == null ? "" : String(val)) + '">';
   }
 
   function selectField(label, path, options, dflt, helpText) {
@@ -420,15 +431,13 @@
       return '<option value="' + o + '"' + (o === val ? ' selected' : '') + '>' + o + '</option>';
     }).join("");
     return '<label>' + label + (helpText ? ' ' + help(helpText) : '') + '</label>' +
-      '<select data-path="' + path + '">' + opts + '</select>';
+      '<select data-path="' + pathAttr(path) + '">' + opts + '</select>';
   }
 
-  // The tabs put this inside quoted attributes as well as text, and a
-  // browser's text serializer leaves quotes alone, so escape them here.
+  // The tabs put this inside quoted attributes as well as text.
   function escHtml(s) {
-    var div = document.createElement("div");
-    div.textContent = s == null ? "" : String(s);
-    return div.innerHTML.replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+    return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   }
 
   function renderTab(tab) {
