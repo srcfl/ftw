@@ -1611,13 +1611,7 @@ func main() {
 		// planner against the house before heat.write is trusted.
 		Shadow: &heatrun.JSONLLog{Path: filepath.Join(dataDir, "heat-shadow.jsonl"), MaxBytes: 32 << 20},
 		SiteFresh: func() bool {
-			cfgMu.RLock()
-			meter := cfg.SiteMeterDriver()
-			watchdog := time.Duration(cfg.Site.WatchdogTimeoutS) * time.Second
-			cfgMu.RUnlock()
-			if watchdog <= 0 {
-				watchdog = 60 * time.Second
-			}
+			meter, watchdog := siteMeterWatchdog(cfgMu, cfg)
 			return meter != "" && !tel.IsStale(meter, telemetry.DerMeter, watchdog)
 		},
 	})
@@ -1989,7 +1983,7 @@ func main() {
 				noBatteryToEV := !(ctrl.BatteryCoversEV || boostActive)
 				ctrlMu.Unlock()
 				charging, chargeDuration := lpMgr.ChargingPeriod(st.ID)
-				minW, maxW, steps := planningLimitsForLoadpoint(st, cfg)
+				minW, maxW, steps := planningLimitsForLoadpoint(st, cfgMu, cfg)
 				specs = append(specs, &mpc.LoadpointSpec{
 					ID:               st.ID,
 					CapacityWh:       capWh,
@@ -2516,7 +2510,7 @@ func main() {
 		})
 
 		lpController.SetSiteSurplusForEV(func() (float64, bool) {
-			meterDriver := cfg.SiteMeterDriver()
+			meterDriver, watchdog := siteMeterWatchdog(cfgMu, cfg)
 			if meterDriver == "" {
 				return 0, false
 			}
@@ -2526,10 +2520,6 @@ func main() {
 			// the surplus_only "never import" promise. The watchdog
 			// timeout matches what the control loop uses elsewhere
 			// for site-meter staleness.
-			watchdog := time.Duration(cfg.Site.WatchdogTimeoutS) * time.Second
-			if watchdog <= 0 {
-				watchdog = 60 * time.Second
-			}
 			if tel.IsStale(meterDriver, telemetry.DerMeter, watchdog) {
 				return 0, false
 			}
