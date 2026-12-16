@@ -183,6 +183,13 @@ func (f *forecastCurtailment) run() {
 
 func (f *forecastCurtailment) persist() {
 	f.mu.Lock()
+	// A driver limited before its device row existed has one now, or waits.
+	for name := range f.unnamed {
+		if device := f.store.LookupDeviceByDriverName(name); device != nil {
+			f.ids[device.DeviceID] = true
+			delete(f.unnamed, name)
+		}
+	}
 	saved := forecastCurtailmentState{Version: 1, Intent: f.intent}
 	for id := range f.ids {
 		saved.DeviceIDs = append(saved.DeviceIDs, id)

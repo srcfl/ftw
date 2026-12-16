@@ -138,6 +138,28 @@ func TestForecastCurtailmentRestartAndRenameUseHardwareIdentity(t *testing.T) {
 	waitCurtailment(t, restarted, false)
 }
 
+// A limit sent before the inverter has a device row is saved under the row it
+// gets later, so a restart still owes that inverter its release.
+func TestForecastCurtailmentLimitBeforeRegistrationSurvivesRestart(t *testing.T) {
+	store := &curtailStore{identities: map[string]string{}}
+	sender := &stubSender{}
+	lifts := func(string) bool { return true }
+	f := newForecastCurtailment(sender, lifts, store)
+	if err := f.Send(context.Background(), "pv", []byte(`{"action":"curtail"}`)); err != nil {
+		t.Fatal(err)
+	}
+	store.mu.Lock()
+	store.identities["pv"] = "hardware-1"
+	store.mu.Unlock()
+	f.Close()
+
+	f = newForecastCurtailment(sender, lifts, store)
+	defer f.Close()
+	if got := f.PendingDrivers([]string{"pv"}); !reflect.DeepEqual(got, []string{"pv"}) {
+		t.Fatalf("after restart %v owe a release, want pv", got)
+	}
+}
+
 func TestForecastCurtailmentManualHoldNeedsNoCommand(t *testing.T) {
 	store := &curtailStore{identities: map[string]string{}}
 	f := newTestForecastCurtailment(&stubSender{}, store)
