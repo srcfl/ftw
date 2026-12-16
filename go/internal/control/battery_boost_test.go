@@ -331,9 +331,6 @@ func TestBatteryBoostKeepsTheNoExportBand(t *testing.T) {
 		mode Mode
 		slot SlotDirective
 	}{
-		{"planner_self", ModePlannerSelf, boostIdleSlot},
-		{"planner_cheap idle", ModePlannerCheap, boostIdleSlot},
-		{"planner_cheap charge", ModePlannerCheap, boostChargeSlot},
 		{"passive idle", ModePlannerPassiveArbitrage, boostIdleSlot},
 		{"passive charge", ModePlannerPassiveArbitrage, boostChargeSlot},
 		{"arbitrage idle", ModePlannerArbitrage, boostIdleSlot},
@@ -371,9 +368,6 @@ func TestBatteryBoostNoExportCutsAtOnceWhenTheCarStops(t *testing.T) {
 		mode Mode
 		slot SlotDirective
 	}{
-		{"planner_self", ModePlannerSelf, boostIdleSlot},
-		{"planner_cheap idle", ModePlannerCheap, boostIdleSlot},
-		{"planner_cheap charge", ModePlannerCheap, boostChargeSlot},
 		{"passive idle", ModePlannerPassiveArbitrage, boostIdleSlot},
 		{"passive charge", ModePlannerPassiveArbitrage, boostChargeSlot},
 	} {
@@ -413,7 +407,7 @@ func TestBatteryBoostNoExportCutsAtOnceWhenTheCarStops(t *testing.T) {
 // battery reaches the plan's charge within the 500 W slew ramp, on the
 // energy path and on the legacy grid-target path.
 func TestBatteryBoostEndingAtAChargeSlotCharges(t *testing.T) {
-	for _, mode := range []Mode{ModePlannerArbitrage, ModePlannerCheap} {
+	for _, mode := range []Mode{ModePlannerArbitrage, ModePlannerPassiveArbitrage} {
 		for _, legacy := range []bool{false, true} {
 			name := string(mode)
 			if legacy {

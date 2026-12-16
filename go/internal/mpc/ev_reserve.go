@@ -237,7 +237,7 @@ func reserveBatteryPowerRange(slot Slot, p Params, peak float64) (low, high, exp
 		switch p.Mode {
 		case ModeSelfConsumption:
 			low, high = max(low, -max(0, baseline)), min(high, max(0, -baseline))
-		case ModeCheapCharge, ModePassiveArbitrage:
+		case ModePassiveArbitrage:
 			low = max(low, -max(0, baseline))
 		}
 	}

@@ -93,7 +93,7 @@ func TestValidateServiceGridLimits(t *testing.T) {
 }
 
 func TestValidatePlanningParamsAcceptsSupportedPhysicalStates(t *testing.T) {
-	modes := []Mode{ModeSelfConsumption, ModeCheapCharge, ModePassiveArbitrage, ModeArbitrage}
+	modes := []Mode{ModeSelfConsumption, ModePassiveArbitrage, ModeArbitrage}
 	for _, mode := range modes {
 		p := validPlanningParams()
 		p.Mode = mode

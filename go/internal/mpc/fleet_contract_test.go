@@ -47,7 +47,7 @@ func TestNativeAllPhysicalTopologies(t *testing.T) {
 		if len(req.Storages) != counts[0] || len(req.FlexLoads) != counts[1] {
 			t.Fatalf("invented/duplicated assets: %+v", req)
 		}
-		for _, mode := range []Mode{ModeArbitrage, ModeSelfConsumption, ModeCheapCharge, ModePassiveArbitrage} {
+		for _, mode := range []Mode{ModeArbitrage, ModeSelfConsumption, ModePassiveArbitrage} {
 			p.Mode = mode
 			plan, err := o.Optimize(context.Background(), slots, p)
 			if err != nil {

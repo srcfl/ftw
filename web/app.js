@@ -2643,9 +2643,9 @@
   // The dashboard no longer hard-codes which modes exist or how they're
   // labelled. GET /api/modes returns every selectable mode with a label,
   // tooltip, and tier; we render `primary` into the strategy row and
-  // `advanced` behind the "Manual…" toggle (hidden modes are valid but not
-  // shown). This is the UI-side counterpart to the HA discovery fix — both
-  // surfaces derive from control.AllModes, so they can't drift.
+  // `advanced` behind the "Manual…" toggle. This is the UI-side
+  // counterpart to the HA discovery fix — both surfaces derive from
+  // control.AllModes, so they can't drift.
   //
   // /api/modes is static, non-sensitive metadata, so it rides a plain fetch
   // (not the frequently-polled status path). If it fails — offline
@@ -2668,7 +2668,7 @@
         if (!modes.length) return false;
         var frags = { primary: document.createDocumentFragment(), advanced: document.createDocumentFragment() };
         modes.forEach(function (m) {
-          if (m.tier !== "primary" && m.tier !== "advanced") return; // skip hidden
+          if (m.tier !== "primary" && m.tier !== "advanced") return;
           // Household prefs on the Plan card replaced Passive/Active as
           // the primary knobs. Catalog keys stay primary for HA/app.
           if (String(m.key || "").indexOf("planner_") === 0) return;

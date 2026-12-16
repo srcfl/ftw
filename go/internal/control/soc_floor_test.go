@@ -11,7 +11,7 @@ import (
 // A planner mode with no plan falls back to self-consumption. It must keep
 // the owner's reserve (planner soc_min 10 %), not discharge to Core's 5 %.
 func TestPlannerFallbackKeepsHouseReserve(t *testing.T) {
-	for _, mode := range []Mode{ModePlannerSelf, ModePlannerCheap, ModePlannerPassiveArbitrage, ModePlannerArbitrage} {
+	for _, mode := range []Mode{ModePlannerPassiveArbitrage, ModePlannerArbitrage} {
 		t.Run(string(mode), func(t *testing.T) {
 			store := seedStore(2000, []struct {
 				name          string
@@ -112,7 +112,7 @@ func TestFuseReliefPassesBoostReserveButKeepsSoCFloor(t *testing.T) {
 
 func staleFloorState(slew float64) *State {
 	st := NewState(0, 50, "ferroamp")
-	st.Mode = ModePlannerCheap
+	st.Mode = ModePlannerPassiveArbitrage
 	st.UseEnergyDispatch = true
 	st.SlewRateW = slew
 	st.MinDispatchIntervalS = 0
@@ -293,7 +293,7 @@ func TestFreshPlanKeepsSoCMin(t *testing.T) {
 			currentW, soc float64
 		}{{"bat", 0, soc}})
 		st := NewState(0, 50, "ferroamp")
-		st.Mode = ModePlannerSelf
+		st.Mode = ModePlannerPassiveArbitrage
 		st.UseEnergyDispatch = energy
 		st.SlewRateW = 10000
 		st.MinDispatchIntervalS = 0
@@ -333,7 +333,7 @@ func TestHardFloorStopsRunningDischarge(t *testing.T) {
 		{"inside deadband", 20, 10000},
 		{"after slew", 2000, 500},
 	}
-	for _, mode := range []Mode{ModeSelfConsumption, ModePlannerSelf} {
+	for _, mode := range []Mode{ModeSelfConsumption, ModePlannerPassiveArbitrage} {
 		for _, c := range cases {
 			for _, soc := range []float64{0.05, 0.04} {
 				store := seedStore(c.gridW, []struct {
@@ -452,23 +452,20 @@ func TestHardFloorStandbyRandomWalk(t *testing.T) {
 	}
 }
 
-// The same at the owner floor, in a planner mode with a fresh plan.
+// The same at the owner floor, in a slot that covers the house.
 func TestOwnerFloorStandbyRandomWalk(t *testing.T) {
-	for _, energy := range []bool{false, true} {
-		st := NewState(0, 50, "ferroamp")
-		st.Mode = ModePlannerSelf
-		st.UseEnergyDispatch = energy
-		st.SlewEnabled = true
-		st.SlewRateW = 3000
-		st.MinDispatchIntervalS = 0
-		st.DriverLimits = map[string]PowerLimits{"bat": {SoCMin: 0.10}}
-		st.SlotDirective = func(now time.Time) (SlotDirective, bool) {
-			return SlotDirective{SlotStart: now, SlotEnd: now.Add(15 * time.Minute), Strategy: "self_consumption"}, true
-		}
-		st.PlanTarget = func(time.Time) (string, float64, string, bool) { return "self_consumption", 0, "self", true }
-		if sent := floorStandbyWalk(st, 0.10); sent != 0 {
-			t.Errorf("planner_self energy=%v, SoC 10 %%, -15 W standby: %d of 300 ticks sent an order, want 0", energy, sent)
-		}
+	st := NewState(0, 50, "ferroamp")
+	st.Mode = ModePlannerArbitrage
+	st.UseEnergyDispatch = true
+	st.SlewEnabled = true
+	st.SlewRateW = 3000
+	st.MinDispatchIntervalS = 0
+	st.DriverLimits = map[string]PowerLimits{"bat": {SoCMin: 0.10}}
+	st.SlotDirective = func(now time.Time) (SlotDirective, bool) {
+		return SlotDirective{SlotStart: now, SlotEnd: now.Add(15 * time.Minute), BatteryEnergyWh: -500, HasPlannedGridW: true, Strategy: "arbitrage"}, true
+	}
+	if sent := floorStandbyWalk(st, 0.10); sent != 0 {
+		t.Errorf("SoC 10 %%, -15 W standby: %d of 300 ticks sent an order, want 0", sent)
 	}
 }
 
@@ -515,7 +512,7 @@ func TestImportCeilingKeepsBackupReserve(t *testing.T) {
 // Without the reserve each of these modes covers the 3 kW house from the
 // battery at 45 %.
 func TestComputeDispatchKeepsBackupReserveInEveryMode(t *testing.T) {
-	for _, mode := range []Mode{ModeSelfConsumption, ModePlannerSelf, ModePlannerPassiveArbitrage} {
+	for _, mode := range []Mode{ModeSelfConsumption, ModePlannerPassiveArbitrage} {
 		store, st, caps := setupPerPhaseSite(3, 230, 3000, 4.3, 4.3, 4.3, 0.45, 10000)
 		st.Mode = mode
 		st.BackupReserveSoC = 0.50
@@ -555,7 +552,7 @@ func TestFuseReliefPassesBackupReserveButKeepsSoCFloor(t *testing.T) {
 // share handed to the battery at its reserve is bought from the grid.
 func TestBatteryAboveReserveCoversTheHouse(t *testing.T) {
 	const houseW = 4000.0
-	for _, mode := range []Mode{ModeSelfConsumption, ModePlannerSelf} {
+	for _, mode := range []Mode{ModeSelfConsumption, ModePlannerPassiveArbitrage} {
 		for name, set := range map[string]func(*State){
 			"backup": func(st *State) { st.BackupReserveSoC = 0.50 },
 			"boost":  func(st *State) { st.BatteryBoostReserveSoC = 0.50 },
@@ -590,7 +587,7 @@ func TestBatteryAboveReserveCoversTheHouse(t *testing.T) {
 // grid sits in the deadband. A tick with no targets would leave the driver on
 // its last -2000 W setpoint, under the reserve.
 func TestReserveStopsRunningDischarge(t *testing.T) {
-	for _, mode := range []Mode{ModeSelfConsumption, ModePlannerSelf} {
+	for _, mode := range []Mode{ModeSelfConsumption, ModePlannerPassiveArbitrage} {
 		store := seedStore(20, []struct {
 			name          string
 			currentW, soc float64

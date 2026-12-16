@@ -87,10 +87,11 @@ func energyDispatchEnabled(cfg *config.Config) bool {
 // replacedModes maps stored control modes FTW no longer resumes to the mode
 // it boots into instead. Priority held every battery at its measured power,
 // because nothing ever set its battery order, and weighted split equally
-// because nothing set its weights. planner_self and planner_cheap are the
-// legacy planner modes; passive arbitrage is the planner mode that replaced
-// both and, like them, never sells from the battery. With the planner off
-// they become self-consumption, since no plan would drive them.
+// because nothing set its weights. planner_self and planner_cheap are
+// removed planner modes; passive arbitrage took over from both and, like
+// them, never sells from the battery. With the planner off they become
+// self-consumption, since no plan would drive them. A restored old backup
+// comes through here too.
 var replacedModes = map[string]control.Mode{
 	"priority":      control.ModeSelfConsumption,
 	"weighted":      control.ModeSelfConsumption,
@@ -100,8 +101,7 @@ var replacedModes = map[string]control.Mode{
 
 // restoreStoredMode keeps durable modes, but never resumes forced Charge.
 // Charge returns to the planner, or Idle if planning is disabled. Removed
-// and legacy modes become their replacement; unknown values keep the default
-// mode.
+// modes become their replacement; unknown values keep the default mode.
 func restoreStoredMode(ctrl *control.State, st *state.Store, cfg *config.Config) {
 	v, ok := st.LoadConfig("mode")
 	if !ok {
@@ -144,7 +144,7 @@ func restoreStoredMode(ctrl *control.State, st *state.Store, cfg *config.Config)
 		if cfg == nil || cfg.Planner == nil || !cfg.Planner.Enabled {
 			next = control.ModeSelfConsumption
 		}
-		// Neither legacy mode sold from the battery. Keep that answer, or
+		// Neither removed mode sold from the battery. Keep that answer, or
 		// the replacement would derive "unknown" and ask the household to
 		// allow selling again. A stored or configured answer still wins.
 		storedExport, _ := st.LoadConfig(config.StateKeyBatteryExport)

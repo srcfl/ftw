@@ -217,7 +217,7 @@ func TestCoreRecoveryGeneratedForecastFaults(t *testing.T) {
 	for trial := range 300 {
 		slots, p := recoveryFixture()
 		p.InitialSoC = p.SoCMin + rng.Float64()*(p.SoCMax-p.SoCMin)
-		p.Mode = []Mode{ModeSelfConsumption, ModeCheapCharge, ModePassiveArbitrage, ModeArbitrage}[trial%4]
+		p.Mode = []Mode{ModeSelfConsumption, ModePassiveArbitrage, ModeArbitrage}[trial%3]
 		if trial%2 == 0 {
 			p.Loadpoint = nil
 		}

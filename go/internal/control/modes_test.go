@@ -15,8 +15,6 @@ func TestPlannerMPCModeMapping(t *testing.T) {
 		in   Mode
 		want mpc.Mode
 	}{
-		{ModePlannerSelf, mpc.ModeSelfConsumption},
-		{ModePlannerCheap, mpc.ModeCheapCharge},
 		{ModePlannerPassiveArbitrage, mpc.ModePassiveArbitrage},
 		{ModePlannerArbitrage, mpc.ModeArbitrage},
 	}
@@ -57,7 +55,6 @@ func TestAllModesCoversPlannerModes(t *testing.T) {
 	want := []Mode{
 		ModeIdle, ModeSelfConsumption, ModePeakShaving,
 		ModeCharge,
-		ModePlannerSelf, ModePlannerCheap,
 		ModePlannerPassiveArbitrage, ModePlannerArbitrage,
 	}
 	got := AllModes()
@@ -79,9 +76,9 @@ func TestIsValidModeAgreesWithAllModes(t *testing.T) {
 			t.Errorf("IsValidMode(%q) = false, want true (mode is in AllModes)", m)
 		}
 	}
-	// priority and weighted were removed: priority never regulated, because
-	// nothing set its battery order. No door may accept either again.
-	for _, bad := range []Mode{"", "planner", "self", "arbitrage", "PLANNER_ARBITRAGE", "priority", "weighted"} {
+	// FTW removed the last four. No door may accept one again.
+	for _, bad := range []Mode{"", "planner", "self", "arbitrage", "PLANNER_ARBITRAGE",
+		"priority", "weighted", "planner_self", "planner_cheap"} {
 		if IsValidMode(bad) {
 			t.Errorf("IsValidMode(%q) = true, want false", bad)
 		}

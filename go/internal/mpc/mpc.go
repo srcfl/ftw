@@ -56,24 +56,11 @@ const (
 	// Matches the behavior of the base control loop (no planning needed).
 	ModeSelfConsumption Mode = "self_consumption"
 
-	// ModeCheapCharge: allow importing to charge when prices are low
-	// (the DP decides based on forecast). Still never export battery to
-	// grid — discharge stays ≤ local load.
-	//
-	// Superseded by ModePassiveArbitrage as of v0.82 — the merged mode
-	// covers the same use case (charge from cheapest available source,
-	// never export battery) and removes the operator-facing choice
-	// between "smart self-consumption" and "cheap charge" that the
-	// planner is already capable of making on its own. Kept here for
-	// existing-config compatibility.
-	ModeCheapCharge Mode = "cheap_charge"
-
 	// ModePassiveArbitrage: charge the battery from the cheapest
 	// available energy source — PV surplus when there's sun, grid
 	// during cheap night hours when not — for use BY THE HOUSE.
-	// Battery never exports to grid. Subsumes both self_consumption
-	// (summer behavior, PV always wins) and cheap_charge (winter
-	// behavior, grid wins during off-peak). The DP picks per slot.
+	// Battery never exports to grid. PV wins in summer, the grid wins
+	// off-peak in winter. The DP picks per slot.
 	//
 	// Uses the strict-self-consumption bias (battery prefers covering
 	// house load over letting the grid do it) and the mean-import
@@ -92,13 +79,10 @@ const (
 	ModeArbitrage Mode = "arbitrage"
 )
 
-// IdleGateThresholdW is the per-slot average battery power below which the
-// plan is treated as "idle this slot" by the planner_self control branch.
-// Mirrors the chargeThresh used by reasonFor — a slot averaging less than
-// this much battery action is interpreted as the DP declining to
-// participate (e.g. saving surplus for a later slot with a richer price/PV
-// mix). The control package duplicates this constant (same import-avoidance
-// trick as SlotDirective) — keep the two in sync.
+// IdleGateThresholdW is the power below which dispatch takes a flow for
+// noise: in a slot the plan left idle, the battery stays out of the PV
+// surplus once the site exports more than this without the battery.
+// Mirrors the chargeThresh used by reasonFor.
 const IdleGateThresholdW = 100.0
 
 // inputProvenanceSchemaVersion identifies the diagnostic meaning of the
@@ -1442,17 +1426,12 @@ func modeAllows(m Mode, baselineGridW, gridW, actW float64) bool {
 			return gridW <= modeTolW && gridW >= baselineGridW-modeTolW
 		}
 		return math.Abs(actW) < modeTolW
-	case ModeCheapCharge, ModePassiveArbitrage:
+	case ModePassiveArbitrage:
 		// Allow charging from grid (any actW ≥ 0), but never discharge past
 		// the local load: i.e. gridW must stay ≥ 0 when we'd otherwise be
 		// importing, OR ≥ baseline when we'd otherwise be exporting.
 		// Simpler rule: no battery-driven export, i.e. gridW ≥ min(0, baseline).
-		//
-		// ModePassiveArbitrage shares this contract with ModeCheapCharge —
-		// "charge from cheapest, never export from battery". The two
-		// constants exist for back-compat during the v0.82 deprecation
-		// window; semantically the merged mode IS cheap_charge plus the
-		// strict-SC house-import bias (handled in the DP cost above).
+		// The strict-SC house-import bias is in the DP cost above.
 		minGrid := 0.0
 		if baselineGridW < 0 {
 			minGrid = baselineGridW

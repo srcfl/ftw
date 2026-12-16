@@ -366,7 +366,7 @@ func restartSim(house [3]float64) *simSite {
 	}
 	s := &simSite{p: p, lp: simLoadpoint()}
 	s.setup = func(s *simSite) {
-		s.state.Mode = ModePlannerSelf
+		s.state.Mode = ModePlannerPassiveArbitrage
 		s.state.SiteFuseSafetyA = 0
 		s.ctrl.SetManualHold(s.lp.ID, loadpoint.ManualHold{PowerW: 6210, PhaseMode: "3p", Persistent: true, StartedAt: s.p.Now, UpdatedAt: s.p.Now})
 	}

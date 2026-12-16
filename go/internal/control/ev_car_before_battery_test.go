@@ -8,19 +8,12 @@ import (
 	"github.com/srcfl/ftw/go/internal/telemetry"
 )
 
-// runCarBeforeBattery drives planner_self in a charge slot against a plant
-// whose meter is the site without the battery plus the battery's last
-// target. siteW is house plus car minus PV, site-signed. It returns every
+// runCarBeforeBattery drives a planner mode that waits for a plan, and so
+// steers on the meter, against a plant whose meter is the site without the
+// battery plus the battery's last target. siteW is house plus car minus PV, site-signed. It returns every
 // target the battery received.
 func runCarBeforeBattery(t *testing.T, coversEV bool, siteW, carW, startBatteryW float64) []float64 {
 	t.Helper()
-	now := time.Now()
-	dir := SlotDirective{
-		SlotStart:       now,
-		SlotEnd:         now.Add(15 * time.Minute),
-		BatteryEnergyWh: 350, // a PV charge slot: 1.4 kW for 15 minutes
-		Strategy:        "self_consumption",
-	}
 	store := seedStore(siteW+startBatteryW, []struct {
 		name          string
 		currentW, soc float64
@@ -28,9 +21,9 @@ func runCarBeforeBattery(t *testing.T, coversEV bool, siteW, carW, startBatteryW
 		{"ferroamp", startBatteryW, 0.5},
 	})
 	st := NewState(0, 50, "ferroamp")
-	st.Mode = ModePlannerSelf
+	st.Mode = ModePlannerPassiveArbitrage
 	st.UseEnergyDispatch = true
-	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return dir, true }
+	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return SlotDirective{}, false }
 	st.EVChargingW = carW
 	st.BatteryCoversEV = coversEV
 	st.SlewRateW = 100000
@@ -144,7 +137,7 @@ func TestCarBeforeBatteryEnergyPathPVChargeOnly(t *testing.T) {
 				SlotStart:       now,
 				SlotEnd:         now.Add(15 * time.Minute),
 				BatteryEnergyWh: 1000, // 4 kW for 15 minutes
-				Strategy:        "cheap",
+				Strategy:        "passive_arbitrage",
 				PlannedGridW:    tc.plannedW,
 				HasPlannedGridW: true,
 			}
@@ -155,7 +148,7 @@ func TestCarBeforeBatteryEnergyPathPVChargeOnly(t *testing.T) {
 				{"ferroamp", 0, 0.5},
 			})
 			st := NewState(0, 50, "ferroamp")
-			st.Mode = ModePlannerCheap
+			st.Mode = ModePlannerPassiveArbitrage
 			st.UseEnergyDispatch = true
 			st.SlotDirective = func(time.Time) (SlotDirective, bool) { return dir, true }
 			st.EVChargingW = carW

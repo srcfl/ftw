@@ -183,9 +183,8 @@ func TestPassiveArbitragePVChargeBonusDoesNotMotivateGridCharge(t *testing.T) {
 // per-slot penalty for every kWh-hour the SoC ends below the floor on
 // a PV-surplus slot — so deferring to a later slot costs strictly more
 // than charging in slot 0.
-// passive_arbitrage merges planner_self + planner_cheap into one mode
-// where the DP picks the cheapest charging source per slot (PV when
-// surplus exists, grid otherwise). Discharge is still confined to
+// In passive_arbitrage the DP picks the cheapest charging source per slot
+// (PV when surplus exists, grid otherwise). Discharge is still confined to
 // local load — no battery export to grid. The strict-SC bias still
 // applies so house load is preferentially served from battery.
 //
@@ -229,7 +228,7 @@ func TestPassiveArbitrageChargesFromPVWhenSurplusAvailable(t *testing.T) {
 // Winter-like scenario: no PV, cheap night prices followed by expensive
 // morning. DP should grid-charge during the cheap window for use during
 // the expensive window. This is what differentiates passive_arbitrage
-// from planner_self (which forbids grid-charge entirely).
+// from self_consumption (which forbids grid-charge entirely).
 func TestPassiveArbitrageGridChargesAtCheapHours(t *testing.T) {
 	// 4 cheap-night slots (spot 5 öre, retail 30) + 4 expensive-morning
 	// slots (spot 200 öre, retail 250). No PV throughout. Load 500 W.
@@ -559,44 +558,6 @@ func TestSmartSelfConsumptionExportsMorningPVAndChargesNegativeMidday(t *testing
 	}
 }
 
-// ---- Mode: cheap_charge ----
-
-func TestCheapChargeUsesCheapGrid(t *testing.T) {
-	// Flat 1000W load, no PV. Prices 100,100,50,100,100,100. Cheap hour
-	// is slot 2. The planner SHOULD charge in slot 2 to reduce import
-	// later — but since there's no expensive hour later, it only helps
-	// if we credit SoC at the terminal. Set a modest terminal credit.
-	prices := []float64{100, 100, 50, 100, 100, 100}
-	slots := flatLoadSlots(prices)
-	p := baseParams(ModeCheapCharge)
-	p.InitialSoC = 0.3
-	p.TerminalSoCPrice = 100 // credit stored energy at 100 öre/kWh
-	plan := Optimize(slots, p)
-
-	cheapSlotBattery := plan.Actions[2].BatteryW
-	expensiveSlotBattery := plan.Actions[0].BatteryW
-	if cheapSlotBattery <= expensiveSlotBattery {
-		t.Errorf("cheap_charge should charge more in cheap slot: cheap=%f expensive=%f",
-			cheapSlotBattery, expensiveSlotBattery)
-	}
-}
-
-func TestCheapChargeNeverExports(t *testing.T) {
-	// With a very expensive slot, arbitrage would discharge to grid.
-	// cheap_charge must not.
-	prices := []float64{50, 50, 500, 50}
-	slots := flatLoadSlots(prices)
-	p := baseParams(ModeCheapCharge)
-	p.InitialSoC = 0.9
-	p.ExportOrePerKWh = 400 // tempting
-	plan := Optimize(slots, p)
-	for i, a := range plan.Actions {
-		if a.GridW < -1e-6 {
-			t.Errorf("slot %d: grid export %fW in cheap_charge", i, a.GridW)
-		}
-	}
-}
-
 // ---- Mode: arbitrage ----
 
 func TestArbitrageDischargesToExpensive(t *testing.T) {
@@ -842,7 +803,7 @@ func TestEmptySlotsReturnsEmptyPlan(t *testing.T) {
 
 func TestImportTariffRaisesMPCImportCost(t *testing.T) {
 	// Tariff-free vs heavy-tariff day: same spot, very different consumer
-	// prices. cheap_charge should charge LESS aggressively when import
+	// prices. arbitrage should charge LESS aggressively when import
 	// tariff is high (because grid import is more expensive).
 	makeSlots := func(total float64) []Slot {
 		s := make([]Slot, 4)
@@ -857,7 +818,7 @@ func TestImportTariffRaisesMPCImportCost(t *testing.T) {
 		}
 		return s
 	}
-	p := baseParams(ModeCheapCharge)
+	p := baseParams(ModeArbitrage)
 	p.InitialSoC = 0.3
 	p.TerminalSoCPrice = 100
 

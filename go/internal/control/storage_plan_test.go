@@ -304,7 +304,7 @@ func TestInterchangeableStoragesKeepTheLocalControllerWhenIdleOrBlind(t *testing
 	now := time.Now()
 	dir := SlotDirective{DecisionID: "p", SlotStart: now, SlotEnd: now.Add(15 * time.Minute), StorageEnergyWh: map[string]float64{"a": 0, "b": 0}}
 	s := newStateWithEnergyDispatch(dir, "site")
-	s.Mode = ModePlannerSelf
+	s.Mode = ModePlannerPassiveArbitrage
 	s.clock = func() time.Time { return now }
 	bats := []batteryInfo{{driver: "a", capacityWh: 10000, soc: .5}, {driver: "b", capacityWh: 10000, soc: .5}}
 	if _, ok := distributePlannedStorages(s, bats, 3000, false); ok {

@@ -109,36 +109,6 @@ func TestSlewMayNotReopenPlannerArbitrageIdleChargeBlock(t *testing.T) {
 	}
 }
 
-// planner_self with no fresh plan is discharge-only: it may cover live import
-// but may not buy or absorb into the pack until a plan arrives. The stale-plan
-// block is the second of the two charge gates the slew loop's snap-to-zero
-// carve-out never learned about.
-func TestSlewMayNotReopenStalePlanChargeBlock(t *testing.T) {
-	store := seedChargeFloorSite(t, -1500, []struct {
-		name          string
-		currentW, soc float64
-		capability    string
-	}{
-		{"ferroamp", 2500, 0.60, ""},
-	})
-	st := NewState(0, 60, "meter")
-	st.Mode = ModePlannerSelf
-	st.UseEnergyDispatch = true
-	st.SlewRateW = 500
-	st.MinDispatchIntervalS = 0
-	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return SlotDirective{}, false }
-
-	targets := ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), 11040)
-	got := targetsByDriver(targets)
-	if got["ferroamp"].TargetW > 0.01 {
-		t.Errorf("ferroamp TargetW = %.1f W — planner_self on a stale plan is discharge-only; slew re-opened the charge block",
-			got["ferroamp"].TargetW)
-	}
-	if !st.PlanStale {
-		t.Errorf("scenario did not arm the stale-plan gate — the test proves nothing")
-	}
-}
-
 // The per-driver half. A battery that reports charge_capable=false is parked
 // at 0 W by the distributor and its share handed to a capable sibling; the
 // limiter then anchored it on its own live charge and commanded +1500 W into

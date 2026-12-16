@@ -25,7 +25,7 @@ func distributePlannedStorages(state *State, bats []batteryInfo, desired float64
 		return nil, false
 	}
 	now := state.now()
-	dir, ok := plannerSelfDirectiveAt(state, now)
+	dir, ok := slotDirectiveAt(state, now)
 	if !ok || len(dir.StorageEnergyWh) < 2 {
 		state.storageDelivery = storageSlotDelivery{}
 		return nil, false

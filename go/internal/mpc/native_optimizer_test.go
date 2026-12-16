@@ -46,7 +46,7 @@ func TestNativeProcessCoreContract(t *testing.T) {
 	p.ExportBonusOreKwh, p.ExportFeeOreKwh, p.ExportFloorOreKwh = 12, 3, &floor
 	p.PVChargeBonusOreKwh, p.MinArbitrageSpreadOreKwh = 30, 20
 	slots[0].PVW = -4500
-	for _, mode := range []Mode{ModeArbitrage, ModeSelfConsumption, ModePassiveArbitrage, ModeCheapCharge} {
+	for _, mode := range []Mode{ModeArbitrage, ModeSelfConsumption, ModePassiveArbitrage} {
 		p.Mode = mode
 		plan, err := o.Optimize(context.Background(), slots, p)
 		if err != nil {
@@ -139,7 +139,7 @@ func TestNativeProcessRejectsMaximumOnlyPVSettings(t *testing.T) {
 func TestNativeFullHorizonPhysicalBoundaries(t *testing.T) {
 	o := nativeWorker(t, 500*time.Millisecond)
 	defer o.Close()
-	for _, mode := range []Mode{ModeSelfConsumption, ModeArbitrage, ModePassiveArbitrage, ModeCheapCharge} {
+	for _, mode := range []Mode{ModeSelfConsumption, ModeArbitrage, ModePassiveArbitrage} {
 		for _, blocksBattery := range []bool{false, true} {
 			slots, p := nativeBenchmarkFixture(true)
 			p.Mode, p.Loadpoint.NoBatteryToEV = mode, blocksBattery

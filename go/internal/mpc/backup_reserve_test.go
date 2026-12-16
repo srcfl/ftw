@@ -87,7 +87,7 @@ func TestARefillTargetOnlyWhereTheGridMayCharge(t *testing.T) {
 	r := BackupReserve{Kind: BackupReservePercent, Value: 50}
 	slots := reserveSlots(16, 1000, 0)
 	since := time.UnixMilli(slots[0].StartMs).Add(-2 * time.Hour)
-	for _, mode := range []Mode{ModePassiveArbitrage, ModeCheapCharge, ModeArbitrage, ModeSelfConsumption} {
+	for _, mode := range []Mode{ModePassiveArbitrage, ModeArbitrage, ModeSelfConsumption} {
 		set := append([]Slot(nil), slots...)
 		plan := applyBackupReserve([][]Slot{set}, set, reserveParams(mode), r, 500, since)
 		if plan == nil || plan.FloorSoC != 0.5 || plan.RefillByMs != since.Add(12*time.Hour).UnixMilli() {

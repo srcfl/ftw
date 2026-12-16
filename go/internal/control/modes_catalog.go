@@ -9,9 +9,6 @@ const (
 	TierPrimary ModeTier = "primary"
 	// TierAdvanced — manual fallbacks, shown behind the "Manual…" toggle.
 	TierAdvanced ModeTier = "advanced"
-	// TierHidden — valid modes that exist for the API / HA / planner
-	// machinery but are intentionally not rendered as dashboard buttons.
-	TierHidden ModeTier = "hidden"
 )
 
 // ModeInfo is one mode's operator-facing presentation: its stable key plus
@@ -28,10 +25,8 @@ type ModeInfo struct {
 
 // ModeCatalog returns every operator-selectable mode annotated with its
 // label, tooltip, and tier, in dashboard presentation order (primary first,
-// then advanced, then hidden). The dashboard builds its mode buttons from
-// this list instead of hard-coding them; primary + advanced render as
-// buttons (advanced behind the "Manual…" toggle), hidden modes stay valid
-// but unshown.
+// then advanced). The dashboard builds its mode buttons from this list
+// instead of hard-coding them; advanced sits behind the "Manual…" toggle.
 //
 // Invariant: exactly one entry per AllModes() value — no missing, extra, or
 // duplicate keys. TestModeCatalogCoversAllModes enforces it, so a new mode
@@ -55,8 +50,5 @@ func ModeCatalog() []ModeInfo {
 		{ModeSelfConsumption, "Self (manual)", "Keeps the grid meter near zero with the home battery, without the plan. The battery also covers a car that is charging. To keep the battery for the house, choose Passive or Active arbitrage.", TierAdvanced},
 		{ModePeakShaving, "Peak", "Limit grid import to the configured peak limit.", TierAdvanced},
 		{ModeCharge, "Charge", "Force full charge regardless of price.", TierAdvanced},
-		// Hidden — valid (API + HA + planner) but not surfaced as buttons.
-		{ModePlannerSelf, "Planner (self)", "Forecast-driven self-consumption — never grid-charges, never exports.", TierHidden},
-		{ModePlannerCheap, "Planner (cheap)", "Forecast-driven — grid-charges during cheap hours, never exports.", TierHidden},
 	}
 }

@@ -249,13 +249,18 @@ func TestPlanNowExplainsTheGap(t *testing.T) {
 	}
 }
 
-// In planner_self the battery chases zero grid, so a missed forecast still
-// leaves the plan's words wrong, and the owner still gets the reason.
+// A missed forecast leaves the plan's words wrong in every planner mode, and
+// the owner gets the reason.
 func TestPlanNowHoldsInEveryPlannerMode(t *testing.T) {
 	srv, ctrl := planNowSite(t, -1231)
-	ctrl.Mode = control.ModePlannerSelf
-	if got := srv.planNow(time.Now(), nil); got == nil || got.Why != "less_solar" {
-		t.Fatalf("plan_now = %+v", got)
+	for _, mode := range control.AllModes() {
+		if !mode.IsPlannerMode() {
+			continue
+		}
+		ctrl.Mode = mode
+		if got := srv.planNow(time.Now(), nil); got == nil || got.Why != "less_solar" {
+			t.Fatalf("%s: plan_now = %+v", mode, got)
+		}
 	}
 }
 

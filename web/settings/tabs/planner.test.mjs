@@ -18,8 +18,10 @@ describe("strategyLabel", () => {
   it("maps every planner mode via the local fallback", () => {
     assert.equal(strategyLabel("planner_passive_arbitrage", null), "Passive arbitrage");
     assert.equal(strategyLabel("planner_arbitrage", null), "Active arbitrage");
-    assert.equal(strategyLabel("planner_self", null), "Self-consumption (planner, legacy)");
-    assert.equal(strategyLabel("planner_cheap", null), "Cheap charge (planner, legacy)");
+  });
+
+  it("shows the raw name of a mode it does not know", () => {
+    assert.equal(strategyLabel("planner_new", null), "Planner new");
   });
 
   it("suffixes non-planner modes as manual", () => {

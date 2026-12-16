@@ -82,7 +82,7 @@ func TestOptimizePrefersCheapSlotsForEV(t *testing.T) {
 			LoadW: 500},
 	}
 	p := Params{
-		Mode:                ModeCheapCharge,
+		Mode:                ModePassiveArbitrage,
 		SoCLevels:           11,
 		CapacityWh:          5000,
 		SoCMin: 0.1,
@@ -144,7 +144,7 @@ func TestOptimizeNilLoadpointUnchanged(t *testing.T) {
 			LoadW: 500},
 	}
 	p := Params{
-		Mode:                ModeCheapCharge,
+		Mode:                ModePassiveArbitrage,
 		SoCLevels:           21,
 		CapacityWh:          10000,
 		SoCMin: 0.1,
