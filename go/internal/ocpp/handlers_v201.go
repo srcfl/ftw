@@ -318,43 +318,43 @@ func (h *handlerV201) OnAuthorize(id string, _ *authorization.AuthorizeRequest) 
 	}), nil
 }
 
-// sampledEnergyV201 pulls active-import energy out of a 2.0.1 meter value set,
-// normalising kWh to Wh. Power goes through recordPowerV201 so a missing
+// sampledEnergyV201 pulls the active-import energy register out of a 2.0.1
+// meter value set, in Wh. Power goes through recordPowerV201 so a missing
 // measurand cannot write 0 W.
 //
 // 2.0.1 always states the measurand, so unlike 1.6 there is no default to
 // assume. hasEnergy distinguishes "no energy sample in this batch" from a
 // genuine zero reading, which matters because session energy is a difference
-// against the transaction's starting register.
+// against the transaction's starting register. A per-phase register is one
+// phase's share, not the total.
 func sampledEnergyV201(values []types201.MeterValue) (energyWh float64, hasEnergy bool) {
 	for _, mv := range values {
 		for _, sv := range mv.SampledValue {
-			if sv.Measurand != types201.MeasurandEnergyActiveImportRegister {
+			if sv.Measurand != types201.MeasurandEnergyActiveImportRegister || sv.Phase != "" {
 				continue
 			}
-			val := sv.Value
-			if unitIsKilo(sv.UnitOfMeasure) {
-				val *= 1000
-			}
-			energyWh = val
+			energyWh = scaledV201(sv)
 			hasEnergy = true
 		}
 	}
 	return energyWh, hasEnergy
 }
 
-// unitIsKilo reports whether a sample is expressed in kW or kWh. An absent unit
-// means the 2.0.1 default, which is already W/Wh.
-func unitIsKilo(u *types201.UnitOfMeasure) bool {
+// scaledV201 is a 2.0.1 sample in W or Wh: kW and kWh count 1000, and the
+// unit's multiplier is a power of ten. An absent unit means W or Wh.
+func scaledV201(sv types201.SampledValue) float64 {
+	v := sv.Value
+	u := sv.UnitOfMeasure
 	if u == nil {
-		return false
+		return v
 	}
-	switch u.Unit {
-	case "kW", "kWh":
-		return true
-	default:
-		return false
+	if u.Unit == "kW" || u.Unit == "kWh" {
+		v *= 1000
 	}
+	if u.Multiplier != nil {
+		v *= math.Pow10(*u.Multiplier)
+	}
+	return v
 }
 
 func (o *outletState) recordPowerV201(values []types201.MeterValue, received, since time.Time) bool {
@@ -365,19 +365,10 @@ func (o *outletState) recordPowerV201(values []types201.MeterValue, received, si
 			if sv.Measurand != types201.MeasurandPowerActiveImport {
 				continue
 			}
-			w := sv.Value
-			if unit := sv.UnitOfMeasure; unit != nil {
-				if unit.Unit != "" && unit.Unit != "W" && unit.Unit != "kW" {
-					continue
-				}
-				if unit.Unit == "kW" {
-					w *= 1000
-				}
-				if unit.Multiplier != nil {
-					w *= math.Pow10(*unit.Multiplier)
-				}
+			if u := sv.UnitOfMeasure; u != nil && u.Unit != "" && u.Unit != "W" && u.Unit != "kW" {
+				continue
 			}
-			samples = append(samples, powerSample{w: w, phase: string(sv.Phase)})
+			samples = append(samples, powerSample{w: scaledV201(sv), phase: string(sv.Phase)})
 		}
 		w, ok := meterPowerW(samples)
 		if !ok {

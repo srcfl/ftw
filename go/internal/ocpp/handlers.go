@@ -866,10 +866,14 @@ func (h *Handler) OnMeterValues(id string, req *core.MeterValuesRequest) (*core.
 				}
 				samples = append(samples, powerSample{w: val, phase: string(sv.Phase)})
 			case types.MeasurandEnergyActiveImportRegister:
+				// A per-phase register is one phase's share, not the total.
+				if sv.Phase != "" {
+					continue
+				}
 				if sv.Unit == types.UnitOfMeasureKWh {
 					val *= 1000
 				}
-				if !station && o.transactionID < 0 && sv.Phase == "" && req.TransactionId != nil {
+				if !station && o.transactionID < 0 && req.TransactionId != nil {
 					h.takeUpTransactionLocked(id, s, o, *req.TransactionId, val)
 				}
 				if o.transactionID >= 0 {

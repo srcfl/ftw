@@ -313,3 +313,57 @@ func TestOCPP201EndForAnotherTransactionKeepsTheRunningOne(t *testing.T) {
 		t.Fatal("ev_session_wh recorded for an end of another transaction")
 	}
 }
+
+// A per-phase energy register is one phase's share, not the meter total. Only
+// the unphased register counts, and with none in a batch the session holds.
+func TestOCPP16PhaseEnergyRegisterIsNotTheTotal(t *testing.T) {
+	tel := telemetry.NewStore()
+	h := restartedHandler(t, tel, "charger")
+	conf, err := h.OnStartTransaction("charger", &core.StartTransactionRequest{ConnectorId: 1, IdTag: "card", MeterStart: 1000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	register := func(samples ...types.SampledValue) {
+		h.OnMeterValues("charger", &core.MeterValuesRequest{ConnectorId: 1, TransactionId: &conf.TransactionId,
+			MeterValue: []types.MeterValue{{Timestamp: types.NewDateTime(time.Now()), SampledValue: samples}}})
+	}
+	phase := func(wh string, p types.Phase) types.SampledValue {
+		return types.SampledValue{Value: wh, Measurand: types.MeasurandEnergyActiveImportRegister, Unit: types.UnitOfMeasureWh, Phase: p}
+	}
+
+	register(phase("4000", ""), phase("1300", types.PhaseL1), phase("1300", types.PhaseL2), phase("1400", types.PhaseL3))
+	if got := readingSessionWh(t, tel, "charger"); got != 3000 {
+		t.Fatalf("session_wh = %.0f, want 3000 from the total register", got)
+	}
+	register(phase("1500", types.PhaseL1))
+	if got := readingSessionWh(t, tel, "charger"); got != 3000 {
+		t.Fatalf("session_wh = %.0f after a phase register alone, want 3000", got)
+	}
+}
+
+// 2.0.1 energy follows the same unit rules as power: kWh and the unit's
+// multiplier scale the value, and a per-phase register is not the total.
+func TestOCPP201EnergyRegisterUnitsAndPhase(t *testing.T) {
+	tel := telemetry.NewStore()
+	v := restartedHandlerV201(t, tel, "charger")
+	kilo := 3
+	event := func(event transactions.TransactionEvent, samples ...types201.SampledValue) {
+		v.OnTransactionEvent("charger", &transactions.TransactionEventRequest{EventType: event, Evse: &types201.EVSE{ID: 1},
+			TransactionInfo: transactions.Transaction{TransactionID: "A", ChargingState: transactions.ChargingStateCharging},
+			MeterValue:      []types201.MeterValue{{Timestamp: *types201.NewDateTime(time.Now()), SampledValue: samples}}})
+	}
+	register := func(value float64, unit string, multiplier *int, phase types201.Phase) types201.SampledValue {
+		return types201.SampledValue{Value: value, Measurand: types201.MeasurandEnergyActiveImportRegister, Phase: phase,
+			UnitOfMeasure: &types201.UnitOfMeasure{Unit: unit, Multiplier: multiplier}}
+	}
+
+	event(transactions.TransactionEventStarted, register(1.0, "Wh", &kilo, ""))
+	event(transactions.TransactionEventUpdated, register(4.5, "Wh", &kilo, ""), register(1.2, "Wh", &kilo, types201.PhaseL1))
+	if got := readingSessionWh(t, tel, "charger"); got != 3500 {
+		t.Fatalf("session_wh = %.0f, want 3500", got)
+	}
+	event(transactions.TransactionEventUpdated, register(5.0, "kWh", nil, ""))
+	if got := readingSessionWh(t, tel, "charger"); got != 4000 {
+		t.Fatalf("session_wh = %.0f after a kWh register, want 4000", got)
+	}
+}
