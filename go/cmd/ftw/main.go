@@ -519,12 +519,6 @@ func main() {
 	if *retiredShadowSocket != "" {
 		slog.Warn("FTWDB shadow has been retired; remove its service and socket setting")
 	}
-	if cfg.RetiredCalendarEnabled {
-		if err := st.RetireCalendarProfile(); err != nil {
-			slog.Error("retire calendar profile", "err", err)
-			os.Exit(1)
-		}
-	}
 	cfg, err = config.InitializeStorage(*configPath, statePath, cfg, st)
 	if err != nil {
 		slog.Error("initialize config database", "err", err)

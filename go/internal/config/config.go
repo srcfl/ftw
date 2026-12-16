@@ -57,14 +57,11 @@ type Config struct {
 	LoadpointWarnings []string `yaml:"-" json:"-"`
 	// Retired names settings of removed features that loading dropped so
 	// they cannot steer the site, and stored values that match an old
-	// default. Startup warns once for each; DropRetiredSettings deletes the
-	// removed settings from stored settings and leaves the values alone.
-	Retired []string `yaml:"-" json:"-"`
-	// Used once at startup to end an old calendar's persisted away selection.
-	RetiredCalendarEnabled bool   `yaml:"-" json:"-"`
-	ConfigDatabase         string `yaml:"config_database,omitempty" json:"-"`
-	Revision               int64  `yaml:"-" json:"-"`
-	LANPasswordHash        string `yaml:"-" json:"-"`
+	// default. Startup warns once for each.
+	Retired         []string `yaml:"-" json:"-"`
+	ConfigDatabase  string   `yaml:"config_database,omitempty" json:"-"`
+	Revision        int64    `yaml:"-" json:"-"`
+	LANPasswordHash string   `yaml:"-" json:"-"`
 	// Startup write ownership stays in force until restart, including after
 	// saving a different proxy mode or a failed listener start.
 	ModbusProxyWriteOwners map[string]bool `yaml:"-" json:"-"`
@@ -1607,20 +1604,7 @@ func Parse(data []byte, baseDir string) (*Config, error) {
 	if err := doc.Decode(&c); err != nil {
 		return nil, fmt.Errorf("yaml: %w", err)
 	}
-	// Old calendars no longer supply occupancy or charging targets. Read only
-	// the enable flag so obsolete settings cannot prevent an upgrade from booting.
-	var retired struct {
-		CalDAV struct {
-			Enabled bool `yaml:"enabled"`
-		} `yaml:"caldav"`
-	}
-	if doc.Decode(&retired) == nil && retired.CalDAV.Enabled {
-		c.RetiredCalendarEnabled = true
-		c.LoadWarnings = append(c.LoadWarnings, "Calendar support has been removed. Set future charging targets under Loadpoints; calendar events no longer change charging or occupancy. Stored calendar data remains in state.db.")
-	}
-	var retiredDrivers retiredDriverSettings
-	_ = doc.Decode(&retiredDrivers)
-	c.dropRetired(retiredDrivers)
+	c.dropRetiredDriverSources()
 	var retiredControl retiredControlSettings
 	_ = doc.Decode(&retiredControl)
 	c.applyRetiredControl(retiredControl)

@@ -55,11 +55,7 @@ func decodeStored(c state.Configuration, database, baseDir string) (*Config, err
 	cfg.ConfigDatabase = database
 	cfg.Revision = c.Revision
 	cfg.LANPasswordHash = doc.LANPasswordHash
-	var legacy struct {
-		Config retiredDriverSettings `json:"config"`
-	}
-	_ = json.Unmarshal(c.Document, &legacy)
-	cfg.dropRetired(legacy.Config)
+	cfg.dropRetiredDriverSources()
 	var legacyControl struct {
 		Config retiredControlSettings `json:"config"`
 	}
@@ -301,9 +297,9 @@ func SaveStoredWithValues(st *state.Store, path string, cfg *Config, values map[
 }
 
 // DropRetiredSettings rewrites stored settings that still carry settings of a
-// removed feature. Ask why kept an OpenRouter key there; nothing reads it, so
-// it must not stay in state.db and every backup. Device Support repositories,
-// driver control opt-ins and battery weights no longer do anything, and
+// removed feature. Ask why kept an OpenRouter key there. Nothing reads it, but
+// a restored backup from before v0.136 still holds it, and it must not stay in
+// state.db and every later backup. Battery weights no longer do anything, and
 // planner.use_energy_dispatch is now planner.legacy_dispatch. Saving the typed
 // Config, which loading already cleaned, writes the document without them. It
 // names what it removed.
@@ -318,7 +314,10 @@ func DropRetiredSettings(st *state.Store, path string, cfg *Config) ([]string, e
 	if err := json.Unmarshal(current.Document, &saved); err != nil {
 		return nil, err
 	}
-	removed := append(storedRetiredSettings(saved.Config), storedRetiredControl(saved.Config)...)
+	removed := storedRetiredControl(saved.Config)
+	if _, ok := saved.Config["assistant"]; ok {
+		removed = append(removed, "Ask why settings and API key")
+	}
 	if len(removed) == 0 {
 		return nil, nil
 	}
