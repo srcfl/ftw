@@ -1219,18 +1219,9 @@ func (i *Identity) Revoke(id string, from Presence) ([]Removed, error) {
 		}
 	}
 	sort.Strings(gone[1:])
-	for _, key := range gone {
-		delete(i.authorised, key)
-	}
-	i.mu.Unlock()
-
-	err := i.save()
-	i.changed()
-	if err != nil {
-		return nil, err
-	}
 	out := make([]Removed, 0, len(gone))
 	for _, key := range gone {
+		delete(i.authorised, key)
 		raw, err := base64.RawURLEncoding.DecodeString(key)
 		if err != nil {
 			// The key was minted by EncodeToString; this cannot happen
@@ -1239,7 +1230,13 @@ func (i *Identity) Revoke(id string, from Presence) ([]Removed, error) {
 		}
 		out = append(out, Removed{ID: deviceID(key), Key: raw})
 	}
-	return out, nil
+	i.mu.Unlock()
+
+	// A failed save leaves the rows gone from memory all the same, so the
+	// caller still gets them, to end what they run.
+	err := i.save()
+	i.changed()
+	return out, err
 }
 
 // RosterEntry is one paired device with its whole key, for the roster the box

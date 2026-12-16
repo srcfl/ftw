@@ -554,9 +554,8 @@ func (b boxPageAgents) RevokeAgent(by, id string) error {
 	}
 	err := b.p.access.RevokeAgent(id)
 	b.record(by, protocol.MsgAgentRevoke, id, err)
-	if err == nil {
-		b.p.state.Forget(id)
-	}
+	// A failed save has still removed the row.
+	b.p.state.Forget(id)
 	return err
 }
 
