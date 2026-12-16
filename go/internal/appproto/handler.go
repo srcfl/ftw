@@ -1229,7 +1229,7 @@ func (h *Handler) settleAndReport(cmdID string, res CmdResult) error {
 func modeArg(op string, args map[string]any) (control.Mode, *ErrorBody) {
 	raw, _ := args["mode"].(string)
 	if !control.IsValidMode(control.Mode(raw)) {
-		return "", badArg(op, "mode", raw)
+		return "", badMode(op, "mode", raw)
 	}
 	return control.Mode(raw), nil
 }

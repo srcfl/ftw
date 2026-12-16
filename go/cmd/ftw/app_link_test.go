@@ -5,6 +5,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -273,11 +274,20 @@ func TestHomeAssistantSetModeFinishesWhenTheModeCannotBeSaved(t *testing.T) {
 	if _, export, _ := prefs.Get(); export != config.BatteryExportAllowed {
 		t.Fatalf("battery export = %q; the mode change stopped before the planner preference", export)
 	}
-	if err := callbacks.SetMode("priority"); err == nil {
-		t.Fatal("Home Assistant set a removed mode")
-	}
-	if ctrl.Mode != control.ModePlannerArbitrage {
-		t.Fatalf("a refused mode changed the state to %q", ctrl.Mode)
+	for _, removed := range []string{"priority", "planner_self", "planner_cheap"} {
+		err := callbacks.SetMode(removed)
+		if err == nil {
+			t.Fatalf("Home Assistant set %s, a removed mode", removed)
+		}
+		if removed != "priority" && !strings.Contains(err.Error(), string(control.ModePlannerPassiveArbitrage)) {
+			t.Fatalf("%s: the refusal does not name the mode to use: %v", removed, err)
+		}
+		if ctrl.Mode != control.ModePlannerArbitrage {
+			t.Fatalf("a refused mode changed the state to %q", ctrl.Mode)
+		}
+		if _, export, _ := prefs.Get(); export != config.BatteryExportAllowed {
+			t.Fatalf("a refused mode changed battery export to %q", export)
+		}
 	}
 }
 

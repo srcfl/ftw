@@ -2069,7 +2069,7 @@ func (s *Server) handleSetMode(w http.ResponseWriter, r *http.Request) {
 	// single source of truth — the same list the HA discovery `select`
 	// options derive from — so the validator and the HA bridge can't drift.
 	if !control.IsValidMode(m) {
-		writeJSON(w, 400, map[string]string{"error": "unknown mode: " + req.Mode})
+		writeJSON(w, 400, map[string]string{"error": control.UnknownModeError(m).Error()})
 		return
 	}
 	// Whether the battery may sell is stored before ApplyMode drops the hold

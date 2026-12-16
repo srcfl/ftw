@@ -13,6 +13,7 @@ import (
 	"github.com/srcfl/ftw/go/internal/apiauth"
 	"github.com/srcfl/ftw/go/internal/appenroll"
 	"github.com/srcfl/ftw/go/internal/appenroll/approvaltest"
+	"github.com/srcfl/ftw/go/internal/control"
 	"github.com/srcfl/ftw/go/internal/redact"
 	"github.com/srcfl/ftw/go/protocol"
 	"github.com/srcfl/ftw/go/protocol/appwire"
@@ -945,6 +946,13 @@ func TestARequestsArgsAreCheckedAndTheAgentHearsTheEnd(t *testing.T) {
 		deliver(t, h, protocol.MsgAgentRequest, ptrU32(1), protocol.AgentRequest{Op: OpSetMode, Args: args})
 		if got := errCode(t, rec); got != ErrUnknownOp {
 			t.Errorf("%s: %s", name, got)
+		}
+	}
+	for _, removed := range []string{"planner_self", "planner_cheap"} {
+		deliver(t, h, protocol.MsgAgentRequest, ptrU32(1), protocol.AgentRequest{Op: OpSetMode, Args: map[string]any{"mode": removed}})
+		e := body[ErrorBody](t, rec.last(t, MsgError))
+		if e.Code != ErrUnknownOp || e.Args["value"] != removed || e.Args["use"] != string(control.ModePlannerPassiveArbitrage) {
+			t.Errorf("%s: %+v, want the mode to use instead", removed, e)
 		}
 	}
 	rec.reset()

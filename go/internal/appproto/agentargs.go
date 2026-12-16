@@ -21,6 +21,18 @@ func badArg(op, arg string, value any) *ErrorBody {
 	return &ErrorBody{Code: ErrUnknownOp, Args: map[string]any{"op": op, "arg": arg, "value": value}}
 }
 
+// badMode refuses a mode the box does not have, and names the one to use
+// instead of a removed one.
+func badMode(op, arg string, value any) *ErrorBody {
+	e := badArg(op, arg, value)
+	if s, ok := value.(string); ok {
+		if use, removed := control.ModeInstead(control.Mode(s)); removed {
+			e.Args["use"] = string(use)
+		}
+	}
+	return e
+}
+
 // agentArgs checks an agent's args for op against the registry and the
 // grant's caps, and returns them with every agent id resolved to the box's
 // own name. The caller passes the resolved args on; the agent's stay as
@@ -66,7 +78,7 @@ func (h *Handler) agentArg(op string, a protocol.AgentArg, value any, caps proto
 	case "mode":
 		s, ok := value.(string)
 		if !ok || !control.IsValidMode(control.Mode(s)) {
-			return nil, badArg(op, a.Name, value)
+			return nil, badMode(op, a.Name, value)
 		}
 		return s, nil
 	case "loadpoint":

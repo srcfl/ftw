@@ -1,6 +1,7 @@
 package control
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/srcfl/ftw/go/internal/mpc"
@@ -95,5 +96,24 @@ func TestEveryPlannerModeIsValid(t *testing.T) {
 		if !IsValidMode(m) {
 			t.Errorf("planner mode %q is not valid per IsValidMode", m)
 		}
+	}
+}
+
+// Every door answers with this error. For a removed planner mode it names the
+// one to use, and ApplyMode does not run that one unasked.
+func TestRemovedPlannerModesAreRefusedWithTheirReplacement(t *testing.T) {
+	for _, removed := range []Mode{"planner_self", "planner_cheap"} {
+		st := NewState(0, 50, "meter")
+		st.Mode = ModeIdle
+		err := st.ApplyMode(removed)
+		if err == nil || !strings.Contains(err.Error(), string(removed)) || !strings.Contains(err.Error(), string(ModePlannerPassiveArbitrage)) {
+			t.Errorf("ApplyMode(%q) = %v, want a refusal that names the replacement", removed, err)
+		}
+		if st.Mode != ModeIdle {
+			t.Errorf("a refused mode changed the state to %q", st.Mode)
+		}
+	}
+	if _, ok := ModeInstead("turbo"); ok {
+		t.Error("a mode FTW never had has a replacement")
 	}
 }

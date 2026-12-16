@@ -19,6 +19,25 @@ func cmdSetMode(mode string, rev uint64, notValidAfterMs int64, guards []Guard) 
 	}
 }
 
+// A mode the box no longer has is refused, not swapped: passive arbitrage may
+// charge from the grid and planner_self never did. The refusal names it.
+func TestSetModeRefusesARemovedModeAndNamesTheOneToUse(t *testing.T) {
+	for _, removed := range []string{"planner_self", "planner_cheap"} {
+		h, box, rec, _ := newRig(t)
+		subscribe(t, h, rec)
+		box.mode = control.ModeIdle
+		deliver(t, h, MsgCmd, nil, cmdSetMode(removed, 7, 200_000, nil))
+		res := body[CmdResult](t, rec.only(t, MsgCmdResult))
+		if res.State != CmdRejected || res.Error == nil || res.Error.Code != ErrUnknownOp ||
+			res.Error.Args["value"] != removed || res.Error.Args["use"] != string(control.ModePlannerPassiveArbitrage) {
+			t.Fatalf("%s: %+v %+v", removed, res, res.Error)
+		}
+		if box.mode != control.ModeIdle {
+			t.Fatalf("a refused mode changed the box to %q", box.mode)
+		}
+	}
+}
+
 // The ack says the dispatcher took the intent. The result says the driver read
 // the value back. Collapsing them would make the app claim knowledge it does
 // not have.
