@@ -59,6 +59,21 @@ func floorChargeW(want, min, max float64, steps []float64) float64 {
 	return best
 }
 
+// surplusChargeW picks the nearest step too, but a higher one only when the
+// sun covers it: soakW is what the home battery takes from it now and gives
+// up for the car. Else it is the step below. Under the lowest step it stays on
+// that step: the pause rule decides when the car stops. The 1 W is for float
+// error just under a step.
+func surplusChargeW(wantW, soakW, min, max float64, steps []float64) float64 {
+	nearest := SnapChargeW(wantW, min, max, steps)
+	if nearest > wantW+soakW+1 {
+		if lower := floorChargeW(wantW, min, max, steps); lower > 0 {
+			return lower
+		}
+	}
+	return nearest
+}
+
 // PhaseFor maps mode and splitW to 1 or 3. Unknown modes stay on 3.
 // splitW must come from the site, not a hard-coded 230 V. Drivers own
 // the decision this function documents.

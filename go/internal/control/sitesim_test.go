@@ -124,18 +124,24 @@ func (s *simSite) boot() {
 	s.ctrl.SetFusePhaseRoomA(func() (float64, bool) { return EVFusePhaseRoomA(s.state) })
 	s.ctrl.SetFuseLimitReason(func() string { return EVLimitReason(s.state) })
 	s.ctrl.SetSitePhases(func() (loadpoint.SitePhases, bool) { return SitePhases(s.store, s.state) })
-	s.ctrl.SetSiteSurplusForEV(func() (float64, bool) {
+	flows := func() (meterW, batW, evW float64, ok bool) {
 		if !s.meterFresh() {
-			return 0, false
+			return 0, 0, 0, false
 		}
-		var batW float64
 		for _, r := range s.store.ReadingsByType(telemetry.DerBattery) {
 			if h := s.store.DriverHealth(r.Driver); h != nil && h.Status != telemetry.StatusOffline {
 				batW += r.SmoothedW
 			}
 		}
-		meterW := s.store.Get("meter", telemetry.DerMeter).SmoothedW
-		return loadpoint.SurplusAvailableForEVW(meterW, batW, s.store.SumOnlineEVW(), s.ctrl.AnyLoadpointSurplusActive()), true
+		return s.store.Get("meter", telemetry.DerMeter).SmoothedW, batW, s.store.SumOnlineEVW(), true
+	}
+	s.ctrl.SetSiteSurplusForEV(func() (float64, bool) {
+		meterW, batW, evW, ok := flows()
+		return loadpoint.SurplusAvailableForEVW(meterW, batW, evW, s.ctrl.AnyLoadpointSurplusActive()), ok
+	})
+	s.ctrl.SetBatterySoakForEV(func() float64 {
+		meterW, batW, evW, _ := flows()
+		return loadpoint.BatterySoakForEVW(meterW, batW, evW, s.ctrl.AnyLoadpointSurplusActive())
 	})
 	s.ctrl.SetBatSoCProvider(func() (float64, bool) {
 		r := s.store.Get("battery", telemetry.DerBattery)

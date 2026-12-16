@@ -241,6 +241,55 @@ func TestSurplusCmd_StepSnap(t *testing.T) {
 	}
 }
 
+// TestSurplusCmd_NeverRoundsAboveTheSurplus: between two steps the order is
+// the lower one, also when the higher is nearer, unless the home battery takes
+// enough solar power to cover the gap. Two cases wait. A surplus a little
+// under the running step ends it after four readings, or a late reading swings
+// the order. One reading under the lowest step does not stop the car, since a
+// stop opens the contactor: the average does.
+func TestSurplusCmd_NeverRoundsAboveTheSurplus(t *testing.T) {
+	now := time.Date(2026, 5, 3, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name           string
+		wantW, soakW   float64
+		steadyW, thenW float64 // five readings of the first, then
+		readings       int     // this many of the second
+		want           float64
+	}{
+		{name: "nearer the higher step", wantW: 11040, steadyW: 5600, want: 4140},
+		{name: "just above the lowest step", wantW: 11040, steadyW: 4200, want: 4140},
+		{name: "just under a step", wantW: 11040, steadyW: 6890, want: 4140},
+		{name: "float error under a step", wantW: 11040, steadyW: 6900 - 1e-6, want: 6900},
+		{name: "at a step", wantW: 11040, steadyW: 6900, want: 6900},
+		{name: "the battery takes enough for the higher step", wantW: 11040, steadyW: 6100, soakW: 900, want: 6900},
+		{name: "the battery takes too little for it", wantW: 11040, steadyW: 6100, soakW: 700, want: 4140},
+		{name: "the plan wants less", wantW: 4140, steadyW: 8000, want: 4140},
+		{name: "one reading a little under the running step", wantW: 11040, steadyW: 8000, thenW: 6000, readings: 1, want: 6900},
+		{name: "four readings a little under it", wantW: 11040, steadyW: 8000, thenW: 6000, readings: 4, want: 4140},
+		{name: "one reading far under it", wantW: 11040, steadyW: 8000, thenW: 5000, readings: 1, want: 4140},
+		{name: "one reading above a step the average is under", wantW: 11040, steadyW: 5600, thenW: 8000, readings: 1, want: 4140},
+		{name: "one reading under the lowest step", wantW: 11040, steadyW: 6000, thenW: 3000, readings: 1, want: 4140},
+		{name: "the average under the lowest step", wantW: 11040, steadyW: 6000, thenW: 3000, readings: 3, want: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := NewController(NewManager(), nil, nil, nil)
+			cfg := surplusTestConfig()
+			surplus, got := tc.steadyW, 0.0
+			c.SetSiteSurplusForEV(func() (float64, bool) { return surplus, true })
+			c.SetBatterySoakForEV(func() float64 { return tc.soakW })
+			for i := range 5 + tc.readings {
+				if i == 5 {
+					surplus = tc.thenW
+				}
+				got = c.computeSurplusCmd(now, cfg, tc.wantW, c.pickSurplusSteps(now, cfg))
+			}
+			if got != tc.want {
+				t.Fatalf("order %.0f W, want %.0f W", got, tc.want)
+			}
+		})
+	}
+}
+
 // TestSurplusCmd_NoReader_ReturnsWantW verifies the test-path fallback:
 // when no live surplus reader is wired, computeSurplusCmd returns wantW
 // untouched. This is what unit tests of unrelated controller paths rely

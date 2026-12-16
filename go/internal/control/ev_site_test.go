@@ -208,6 +208,50 @@ func TestEVSiteSurplusOnlyTakesPVSoakWithoutImport(t *testing.T) {
 	}
 }
 
+func TestEVSiteSurplusOnlyHoldsTheStepTheSunCovers(t *testing.T) {
+	// The battery takes what the car leaves, so the surplus the charger reads
+	// ends at or under a step the sun covers. The car must still reach that
+	// step and hold it, and never go over the leftover after the house (the
+	// harness checks that on each tick).
+	ampSteps := []float64{0}
+	for a := 6.0; a <= 16; a++ {
+		ampSteps = append(ampSteps, a*690)
+	}
+	for _, tc := range []struct {
+		name         string
+		steps        []float64
+		leftoverW    float64
+		batteryPlanW float64
+		want         float64
+	}{
+		{"nearer the higher step", nil, 6000, 0, 4140},
+		{"battery beside, under the higher step", nil, 6500, 4000, 4140},
+		{"battery beside, over the higher step", nil, 9500, 4000, 6900},
+		{"battery beside, at the charger's maximum", ampSteps, 11500, 4000, 11040},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lp := surplusOnlyGarage()
+			lp.AllowedStepsW = tc.steps // nil takes the harness's coarse table
+			pvW := -(evComboLoadW + tc.leftoverW)
+			site := newSiteClock(t, evSiteConfig{
+				Start:    evComboSiteStart(),
+				Plan:     injectedChargePlan(evComboSlotStart(), 120, tc.batteryPlanW, 0, evComboLoadW, pvW),
+				LP:       lp,
+				LoadW:    evComboLoadW,
+				PVW:      pvW,
+				BatCapWh: 200000,
+			})
+			site.run(600)
+			for _, rec := range site.ticks[500:] {
+				if rec.EVW != tc.want {
+					t.Fatalf("tick %d: EV %.0f W of %.0f W leftover, want %.0f W held (battery %.0f W, grid %.0f W)",
+						rec.N, rec.EVW, tc.leftoverW, tc.want, rec.BatW, rec.GridW)
+				}
+			}
+		})
+	}
+}
+
 func TestEVSiteBatteryDoesNotDischargeIntoSurplusOnlyEV(t *testing.T) {
 	start := evComboSiteStart()
 	site := newSiteClock(t, evSiteConfig{
