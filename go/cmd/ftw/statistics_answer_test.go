@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -8,10 +9,12 @@ import (
 	"io"
 	"log/slog"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/srcfl/ftw/go/internal/cloudlink"
+	"github.com/srcfl/ftw/go/internal/config"
 	"github.com/srcfl/ftw/go/internal/state"
 	"github.com/srcfl/ftw/go/protocol"
 	"github.com/srcfl/ftw/go/protocol/cloudwire"
@@ -62,8 +65,7 @@ func TestTheFleetReportReadsTheOneStatisticsAnswer(t *testing.T) {
 	st := openStatsStore(t)
 	link := statsLink(t, st)
 	retireLocalStatistics(st, link)
-	// startFleetPing hands the pinger this function. It takes no config: the
-	// retired fleet switch and a partner's control change nothing.
+	// startFleetPing hands the pinger this function.
 	fleet := statsAnswer{link: link}.shares
 	check := func(name string, want bool) {
 		t.Helper()
@@ -88,6 +90,31 @@ func TestTheFleetReportReadsTheOneStatisticsAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("FTW Cloud turned off", false)
+}
+
+// With FTW Cloud on, the fleet report goes also when the retired fleet switch
+// says off and when a partner controls the site.
+func TestNoSettingStopsTheFleetReport(t *testing.T) {
+	st := openStatsStore(t)
+	link := statsLink(t, st)
+	if err := link.Grant(cloudlink.GrantRequest{Scopes: []string{protocol.ScopeLiveRead}, Policy: cloudwire.CloudTermsPolicy, By: "owner"}); err != nil {
+		t.Fatal(err)
+	}
+	// Cancelled first, so the sender's schedule ends at once and nothing goes.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for name, cfg := range map[string]*config.Config{
+		"the retired fleet switch off": {FleetPing: &config.FleetPing{Enabled: false}},
+		"a partner controls the site":  {FleetPing: &config.FleetPing{Enabled: true}, Nova: &config.Nova{Enabled: true}},
+	} {
+		pinger, err := startFleetPing(ctx, cfg, &sync.RWMutex{}, st, statsAnswer{link: link}, nil, nil, "v1.4.0", t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !pinger.Enabled() {
+			t.Errorf("%s: the fleet report does not go", name)
+		}
+	}
 }
 
 // Earlier releases kept the day of their last daily energy report. Core
