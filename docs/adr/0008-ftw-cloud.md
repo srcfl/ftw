@@ -175,9 +175,9 @@ Owners who decline use the box locally without Cloud.
 
 Local-only users get a separate question, with Yes as the suggested action.
 Nothing starts before an active answer. No leaves local control working.
-(Replaced on 24 October 2026: a box without Cloud shares the two anonymous
-reports until its owner turns them off; see "Anonymous daily reports and one
-statistics answer" below.)
+(Replaced on 24 October 2026, and again on 28 November 2026: a box without
+Cloud sends no statistics; see "Anonymous daily reports and one statistics
+answer" below.)
 This statistics-only link publishes no phone keys, pairing codes, Noise key,
 read grant, live state or remote access. It reuses the signed upload path.
 A policy or purpose change requires a new version and a fresh answer.
@@ -409,7 +409,8 @@ else. Fredrik: either no cloud at all, or FTW Cloud with the project
 statistics included. So:
 
 - With FTW Cloud on under the current terms, the box sends the hourly upload
-  and the daily reports, as above. The hourly reports are linked to the
+  and the daily reports, as above (one daily report since 16 December 2026,
+  below). The hourly reports are linked to the
   Cloud home for 48 hours so they can be deleted, so the box and its pages
   do not call them anonymous. Cloud under older terms sends none.
 - Both daily reports go straight to FTW Cloud, the fleet report to
@@ -436,64 +437,58 @@ statistics included. So:
   says `standalone: false`, `local_optional: false` and
   `local_default: "off"`.
 
-**Two reports, never one message.** Each leaves at its own random time:
+**Amended 16 December 2026.** The daily energy report is gone. The hourly
+upload has run since 8 November 2026 and carries the same six energy flows,
+and vehicle discharge, so Fredrik chose to keep the hourly values and drop the
+daily report. So:
 
-- the fleet report (`go/internal/fleetping`): version, channel, drivers,
-  battery size, price zone, install age, as before;
-- the energy report (`go/internal/energyreport`): once per closed UTC day,
-  1 to 12 hours after it closes, the date and six whole-kWh sums (solar
-  generation, grid import and export, battery charge and discharge, vehicle
-  charge). A day with a gap in the energy ledger is skipped, never sent in
-  part. Never for a site a partner controls.
+- Core sends two things: the hourly `stats` body on its FTW Cloud link, with
+  a statistics id that the service ties to the home, and the daily fleet
+  report, without a box id. The service keeps each hour for 48 hours. Neither
+  gained a field, and the terms did not change.
+- Core deletes the one value the energy report stored, the last day it sent
+  (`energy_report.last_date`).
+- Releases from v0.171.2-beta.1 to v0.197.0-beta.1 keep sending the report
+  until the box updates. FTW Cloud answers `POST /v1/energy` with 204, the
+  only answer those releases count as delivered, and stores nothing from it.
+  They never retry. Earlier releases never sent one.
+- `GET /v1/energy/public` is gone, and with it the public energy days. The
+  public energy figures come from the hourly cells alone: at least 20 homes,
+  and no home above 30 percent of a sum.
 
-With a fleet of about eight boxes, a driver set such as Sungrow, Easee,
-myuplink and tesla-ha in SE4 points at one home. Energy sent beside it would
-be that home's energy again. So the two share no field and never travel
-together.
+**The fleet report** (`go/internal/fleetping`) leaves at its own random time
+each day: version, channel, drivers, battery size, price zone, install age
+and four rough marks of how the box ran. It carries no energy. With a fleet
+of about eight boxes, a driver set such as Sungrow, Easee, myuplink and
+tesla-ha in SE4 points at one home. Energy sent beside it would be that
+home's energy.
 
-**Path.** Each report goes straight to FTW Cloud over HTTPS, in a request of
-its own. The fleet report goes to `POST /v1/fleet` as JSON, or to a collector
-the household set in `fleet_ping.endpoint`. The energy report goes to
-`POST /v1/energy` (`statsrelay.DirectURL`) as one padded request of 1,536
-bytes (`go/protocol/reportwire`), so its length says nothing about the energy
-in it. Beside the report that request carries a random id and the UTC date it
-was sent. FTW Cloud adds the report to its day's totals and keeps nothing per
-report but a hash of its id, for three days, so a replay or a retry counts
-once. An energy report sent before yesterday is refused. Both public views
-(`/v1/fleet/public`, `/v1/energy/public`) list closed days only, so nobody
-can match a new count to the report that just arrived.
+**Path.** The fleet report goes straight to FTW Cloud over HTTPS, to
+`POST /v1/fleet` as JSON, or to a collector the household set in
+`fleet_ping.endpoint`. The public view (`/v1/fleet/public`) lists closed days
+only, so nobody can match a new count to the report that just arrived.
 
 The first design, of 24 October 2026, sealed both reports with Oblivious HTTP
 (RFC 9458) and sent them through a relay someone else would run, so that FTW
 Cloud would never see the box's address. No relay ever ran. Fredrik chose the
 direct path for the fleet report on 8 November and for the energy report on
-12 November, so that stats.ftw.energy can show energy. FTW Cloud dropped its
+12 November, so that stats.ftw.energy could show energy. FTW Cloud dropped its
 gateway, `POST /v1/ohttp`, on 28 November (srcfl/ftw-cloud#72), and Core
 dropped its side in December. No release had pinned a relay, so no box ever
 sent through one.
 
 **Who sees what.** FTW Cloud sees the box's address while the request is open
-and keeps neither the address nor the report. It keeps per date only the
-counts and sums; a public energy date appears once no report may still name
-it, four days after it ends, and needs at least 5 reports. A sum that one to
-four of them had any of shows null: five reports with one car would otherwise
-publish that car's charge.
+and keeps neither the address nor the fleet report. It keeps per date only
+the counts.
 
 Limits, plainly:
 
-- Sourceful alone could match an energy report to a fleet report by address
-  and time. That it does not is a rule in code.
-- FTW Cloud holds readings from homes whose owners turned on the readable
-  copy, including 48 hours of history tiles. The same daily sums could be
-  computed from them and matched with a report. FTW Cloud does not do this
-  and keeps nothing to match with, but that is a rule in code, not one the
-  cryptography enforces.
-- The floor of five counts reports, not boxes; Fredrik accepted this on
-  24 October 2026. An anonymous report cannot prove that a real box sent
-  it. Someone sending fakes can isolate one home's day only on a day when
-  one real home reported. Rejecting replays and listing closed days only
-  remove the cheap attacks. Anonymous tokens (Privacy Pass) are the later
-  fix, once the fleet grows or someone shows a need.
+- Sourceful alone could match a fleet report to a home by the address and
+  time, as the box's Cloud link comes from the same address. That it does not
+  is a rule in code, not one the cryptography enforces.
+- An anonymous report cannot prove that a real box sent it, so the public
+  counts are counts of reports, not of boxes. Anonymous tokens (Privacy Pass)
+  are the later fix, once the fleet grows or someone shows a need.
 
 **Open for Fredrik's lawyer, not decided here.** The first design argued that
 reports a relay made anonymous to Sourceful should be outside GDPR. There is
@@ -503,3 +498,4 @@ owner's equipment to make them may still need consent under the ePrivacy
 rule (Swedish LEK, chapter 9, section 28). If it does, neither the opt-out for
 boxes without Cloud nor the requirement with Cloud holds, and both need an
 active yes. Fredrik chose this design; it is built as he asked. C8 stays off.
+(The hourly upload started on 8 November 2026.)

@@ -655,8 +655,10 @@ zone and an install-age range. The driver lists show how many boxes ran exactly 
 version the last closed day, from one and up. That count is all FTW says about a
 driver; there is no separate verification status. It answers
 how many reports arrive and what they describe, which helps size engineering
-bets. It is one of two anonymous daily reports, with the energy report beside
-it, and both go only while FTW Cloud is on under the current terms (ADR 0008).
+bets. It carries no energy and goes only while FTW Cloud is on under the current
+terms (ADR 0008). Energy goes in the hourly `stats` body on the FTW Cloud link,
+which names the home ([FTW Cloud protocol](protocol-cloud.md)). Core sent a
+daily energy report too until December 2026.
 
 Since `ftw.fleet/2` it also says, in four buckets, how the box ran: the
 slowest plan of the last 24 hours (`none`, `0-1s`, `1-5s`, `5s+`), how many of
@@ -671,8 +673,7 @@ was installed does not become a field. The service accepts both schemas and
 counts health only from reports that carry it.
 
 The report goes over HTTPS to `https://cloud.ftw.energy/v1/fleet`, only from a box
-with FTW Cloud on under its current terms, and the energy report the same way
-to `https://cloud.ftw.energy/v1/energy` ([ADR 0008](adr/0008-ftw-cloud.md), "Path");
+with FTW Cloud on under its current terms ([ADR 0008](adr/0008-ftw-cloud.md), "Path");
 FTW Cloud sees the box's address while the request is open. The report never
 enters the Noise session. The HTTP handler validates the fixed payload, adds it
 to the UTC day's counters and drops it. It keeps 90 calendar days of totals, not
@@ -684,11 +685,7 @@ Fleet totals must not form a household record. The message carries no gateway ID
 name, no counter and no timestamp — nothing in it says which box sent it —
 values are bucketed rather than reported, the version travels only when it is a
 release tag so a developer's build reports as unknown, and the send time is
-drawn fresh each day rather than sitting in one slot. The energy report's
-request also carries a random number, drawn new for each report so FTW Cloud
-counts a report once if it arrives twice, and the UTC day it was sent, so an
-old request is refused. Neither names the box, and FTW Cloud keeps a hash of
-the number for three days only.
+drawn fresh each day rather than sitting in one slot.
 
 Driver names get their own rule, because a driver file's name is whatever the
 thing that installed it called it, and a household can install its own. A name
