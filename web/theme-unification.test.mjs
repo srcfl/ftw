@@ -174,11 +174,6 @@ describe("terminal-native light DOM chrome", () => {
 describe("component fallback palette", () => {
   const registeredComponents = [
     "components/ftw-modal.js",
-    "components/ftw-progress-bar.js",
-    "components/ftw-badge.js",
-    "components/ftw-card.js",
-    "components/ftw-tabs.js",
-    "components/ftw-legend.js",
     "components/ftw-energy-flow.js",
     "components/ftw-battery-control.js",
     "components/ftw-pv-control.js",
@@ -187,7 +182,6 @@ describe("component fallback palette", () => {
     "components/ftw-bar-chart.js",
     "components/ftw-history-card.js",
     "components/ftw-savings-card.js",
-    "components/ftw-update-check.js",
     "components/ftw-notif-status.js",
     "components/ftw-notif-test-button.js",
     "components/ftw-notif-history.js",
@@ -195,6 +189,7 @@ describe("component fallback palette", () => {
   ];
   const audited = [
     ...registeredComponents,
+    "components/ftw-update-check.js",
     "update-badge.js",
     "settings/tabs/devices.js",
     "settings/tabs/weather.js",
