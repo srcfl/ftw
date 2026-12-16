@@ -384,32 +384,6 @@ func mustFrame(t *testing.T, typ string, body any) []byte {
 	return frame
 }
 
-// countingConn counts the bytes and packets a UDP socket moves.
-type countingConn struct {
-	net.PacketConn
-	mu                 sync.Mutex
-	sent, recv         int
-	sentPkts, recvPkts int
-}
-
-func (c *countingConn) WriteTo(p []byte, addr net.Addr) (int, error) {
-	n, err := c.PacketConn.WriteTo(p, addr)
-	c.mu.Lock()
-	c.sent += n
-	c.sentPkts++
-	c.mu.Unlock()
-	return n, err
-}
-
-func (c *countingConn) ReadFrom(p []byte) (int, net.Addr, error) {
-	n, addr, err := c.PacketConn.ReadFrom(p)
-	c.mu.Lock()
-	c.recv += n
-	c.recvPkts++
-	c.mu.Unlock()
-	return n, addr, err
-}
-
 // What counts as QUIC failing on a network, and what does not.
 func TestWhatCountsAsQUICFailing(t *testing.T) {
 	for _, c := range []struct {
