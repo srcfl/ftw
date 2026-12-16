@@ -46,7 +46,7 @@ func TestRestartRequiredFor_HotReloadable(t *testing.T) {
 	newC.Site.SmoothingAlpha = 0.9
 	newC.Site.Gain = 0.7
 	newC.Site.Name = "renamed"
-	newC.State = &StateConf{ColdRetentionDays: 400, BackupDir: "backups"}
+	newC.State = &StateConf{BackupDir: "backups"}
 	newC.Price = &Price{Provider: "sourceful", Zone: "SE4", GridTariffOreKwh: 30}
 	old.Price = &Price{Provider: "sourceful", Zone: "SE4", GridTariffOreKwh: 20}
 	newC.Planner = &Planner{Enabled: true, SoCMin: f64(0.15), SoCMax: 0.9, MinArbitrageSpreadOreKwh: 5}
@@ -113,15 +113,6 @@ func TestRestartRequiredFor_WeatherGeometryIsHot(t *testing.T) {
 	n.Weather.Provider = "open_meteo"
 	if r := RestartRequiredFor(old, n); len(r) != 0 {
 		t.Fatalf("weather geometry/provider swap should be live, got %v", r)
-	}
-}
-
-func TestRestartRequiredFor_StateRetentionIsHot(t *testing.T) {
-	old := baseCfg()
-	n := baseCfg()
-	n.State = &StateConf{ColdRetentionDays: 400}
-	if r := RestartRequiredFor(old, n); len(r) != 0 {
-		t.Fatalf("cold_retention_days should be live, got %v", r)
 	}
 }
 

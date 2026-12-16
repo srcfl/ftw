@@ -132,7 +132,7 @@ jobs:
           test -z "$(git status --porcelain)"
           release_dir="${RUNNER_TEMP}/native-release"
           for arch in amd64 arm64; do
-            VERSION="${TAG}" CANDIDATE_TAG="${TAG}" \
+            VERSION="${TAG}" \
               bash scripts/build-core.sh linux "${arch}" "${RUNNER_TEMP}/native-bin-${arch}"
             build_info=$(go version -m "${RUNNER_TEMP}/native-bin-${arch}/ftw")
             git_rev=$(awk '$1 == "build" && $2 ~ /^vcs.revision=/ {sub(/^vcs.revision=/, "", $2); print $2}' <<<"${build_info}")

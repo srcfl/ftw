@@ -176,10 +176,9 @@ type Params struct {
 	// is a record, not an input: nothing solves from it.
 	InitialSoCUnclamped float64
 
-	// Forecast-risk reserve is handled outside the DP cost now: the planner
+	// Forecast-risk reserve is handled outside the DP cost: the planner
 	// optimises against downside PV (forecast − k·σ) via
-	// service.go:applyPVDownside, replacing the former SoCSafetyFloorPct /
-	// SafetyFloorPenaltyOreKwhHour soft floor. See the Alt 2 design spec.
+	// service.go:applyPVDownside.
 
 	// PVChargeBonusOreKwh credits each kWh of battery charge that
 	// comes from live PV surplus. Operator preference: prefer using

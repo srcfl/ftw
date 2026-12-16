@@ -519,12 +519,6 @@ func main() {
 	if *retiredShadowSocket != "" {
 		slog.Warn("FTWDB shadow has been retired; remove its service and socket setting")
 	}
-	if cfg.RetiredCalendarEnabled {
-		if err := st.RetireCalendarProfile(); err != nil {
-			slog.Error("retire calendar profile", "err", err)
-			os.Exit(1)
-		}
-	}
 	cfg, err = config.InitializeStorage(*configPath, statePath, cfg, st)
 	if err != nil {
 		slog.Error("initialize config database", "err", err)
@@ -538,10 +532,6 @@ func main() {
 	if err := config.BindCredentialOwners(st, *configPath, cfg); err != nil {
 		slog.Error("bind driver credential owners", "err", err)
 		os.Exit(1)
-	}
-
-	if cfg.State != nil && cfg.State.ColdRetentionDays != 0 {
-		slog.Warn("state.cold_retention_days is retired; fixed EMS history retention applies", "previous_days", cfg.State.ColdRetentionDays)
 	}
 
 	// The repository is entirely local on startup: existing active symlinks are
@@ -1822,7 +1812,7 @@ func main() {
 		// Downside-PV safety planning (forecast − k·σ) — replaces the old SoC
 		// safety floor. k comes from the Plan card's slider (resolved above);
 		// nothing stored → 1.0, k=0 → raw forecast.
-		mpcSvc.PVForecastSafetyK = cfg.Planner.EffectiveSafetyK(safetyK)
+		mpcSvc.PVForecastSafetyK = safetyK
 		if cfg.Planner != nil {
 			mpcSvc.MinArbitrageSpreadOreKwh = cfg.Planner.MinArbitrageSpreadOreKwh
 		}
@@ -4235,34 +4225,12 @@ func buildMPC(cfg *config.Config, st *state.Store, tel *telemetry.Store, capacit
 	if mode == "" {
 		mode = mpc.ModeSelfConsumption
 	}
-	socMin, _ := pl.SoCFloor()
-	socMax := pl.SoCMax
-	if socMax <= 0 || socMax > 1 {
-		socMax = 0.95
-	}
-	if pl.SoCSafetyFloorPct != 0 || pl.SafetyFloorPenaltyOreKwhHour != 0 {
-		slog.Warn("config: soc_safety_floor_pct / safety_floor_penalty_ore_kwh_hour are deprecated and ignored — forecast-risk reserve is now handled by pv_forecast_safety_k (downside-PV planning)")
-	}
-	pvBonus := pl.PVChargeBonusOreKwh
-	if pvBonus < 0 {
-		pvBonus = 0
-	}
-	chgEff := pl.ChargeEfficiency
-	if chgEff <= 0 {
-		chgEff = 0.95
-	}
-	disEff := pl.DischargeEfficiency
-	if disEff <= 0 {
-		disEff = 0.95
-	}
+	// applyPlannerScalars below sets the rest from the owner's settings.
 	params := mpc.Params{
-		Mode:                mode,
-		SoCLevels:           201,
-		CapacityWh:          totalCap,
-		SoCMin:              socMin,
-		SoCMax:              socMax,
-		PVChargeBonusOreKwh: pvBonus,
-		InitialSoC:          0.50,
+		Mode:       mode,
+		SoCLevels:  201,
+		CapacityWh: totalCap,
+		InitialSoC: 0.50,
 		// Coarse action grids lose borderline-PV slots: at 21 levels
 		// (900 W step on a ±9 kW range) or 41 (450 W), the smallest
 		// legal charge action on a 273 W net surplus overshoots
@@ -4282,12 +4250,9 @@ func buildMPC(cfg *config.Config, st *state.Store, tel *telemetry.Store, capacit
 		// An active EV loadpoint multiplies this grid, so service.go
 		// derates it to 101×201 for those replans; see
 		// derateResolutionForLoadpoint.
-		ActionLevels:        401,
-		MaxChargeW:          maxChg,
-		MaxDischargeW:       maxDis,
-		ChargeEfficiency:    chgEff,
-		DischargeEfficiency: disEff,
-		ExportOrePerKWh:     pl.ExportOrePerKWh,
+		ActionLevels:  401,
+		MaxChargeW:    maxChg,
+		MaxDischargeW: maxDis,
 	}
 	if totalCap == 0 {
 		params.InitialSoC = 0

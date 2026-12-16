@@ -82,8 +82,16 @@ func (s *Service) current() (Draft, bool, error) {
 	if len(raw) > MaxDraftBytes || json.Unmarshal([]byte(raw), &d) != nil || d.Version != 1 || d.Revision < 1 || d.BaseRevision < 0 {
 		return Draft{}, false, errors.New("stored setup draft is invalid; it has not been replaced")
 	}
-	if _, err := decodeConfig(d.Config); err != nil || d.SHA256 != digest(d.Config, d.BaseRevision) {
+	var cfg config.Config
+	if err := config.DecodeJSON(d.Config, &cfg); err != nil || d.SHA256 != digest(d.Config, d.BaseRevision) {
 		return Draft{}, false, errors.New("stored setup draft failed its integrity check; it has not been replaced")
+	}
+	if _, err := decodeConfig(d.Config); err != nil {
+		// An update removed a setting this draft still holds. Go on without
+		// it. SHA256 stays: it names the revision the owner reviewed.
+		if d.Config, err = json.Marshal(&cfg); err != nil {
+			return Draft{}, false, err
+		}
 	}
 	return d, true, nil
 }
