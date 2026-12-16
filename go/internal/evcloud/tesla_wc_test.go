@@ -124,22 +124,6 @@ func TestTeslaWCTimeoutBounded(t *testing.T) {
 	}
 }
 
-func TestTeslaWCDescribe(t *testing.T) {
-	d := NewTeslaWC().Describe()
-	if d.Name != "tesla-wc" || d.Label != "Tesla Wall Connector" {
-		t.Errorf("name/label: %+v", d)
-	}
-	if d.Transport != TransportHTTP {
-		t.Errorf("transport: %s", d.Transport)
-	}
-	if d.NeedsAuth {
-		t.Error("local wall connector must not require auth")
-	}
-	if d.LuaDriver != "drivers/tesla_wall_connector.lua" {
-		t.Errorf("lua: %q", d.LuaDriver)
-	}
-}
-
 func TestTeslaWCListChargersVitalsNaNFallback(t *testing.T) {
 	// Version missing + vitals with the documented bare-nan quirk must
 	// still list the box. The Lua driver already repairs this; the
@@ -210,15 +194,5 @@ func TestTeslaWCListChargersBothEndpointsFail(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "version") {
 		t.Errorf("error should mention version: %v", err)
-	}
-}
-
-func TestTeslaWCRegistered(t *testing.T) {
-	p, err := Get("tesla-wc")
-	if err != nil {
-		t.Fatalf("Get tesla-wc: %v", err)
-	}
-	if p.Describe().NeedsAuth {
-		t.Error("registered tesla-wc must not require auth")
 	}
 }

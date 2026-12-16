@@ -615,9 +615,8 @@ type V2XPolicy struct {
 }
 
 // EVCharger is the high-level EV charger config written by the Settings UI.
-// Exactly one transport block (HTTP or Modbus) is meaningful per provider —
-// the runtime picks which to populate based on the provider's declared
-// transport in evcloud.Provider.
+// Exactly one transport block (HTTP or Modbus) is meaningful per provider;
+// Validate says which.
 //
 // Password is stored in state.db (key "ev_charger_password"), NOT in config.yaml.
 // It is populated at runtime by main.go after loading state and by the API

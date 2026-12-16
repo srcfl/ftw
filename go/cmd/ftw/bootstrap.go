@@ -67,9 +67,6 @@ func runBootstrap(configPath, webDir, driverDir string) {
 	driverTest, scan := api.FirstRunProbes(firstRunProbeDeps(configPath, driverDir))
 	mux.Handle("POST /api/drivers/test", driverTest)
 	mux.Handle("GET /api/scan", scan)
-	mux.HandleFunc("GET /api/ev/providers", func(w http.ResponseWriter, _ *http.Request) {
-		writeBootstrapJSON(w, http.StatusOK, evcloud.Describe())
-	})
 	mux.HandleFunc("POST /api/ev/chargers", func(w http.ResponseWriter, r *http.Request) {
 		var cfg config.EVCharger
 		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&cfg); err != nil {
@@ -85,12 +82,11 @@ func runBootstrap(configPath, webDir, driverDir string) {
 			writeBootstrapJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
-		desc := p.Describe()
 		if err := cfg.Validate(); err != nil {
 			writeBootstrapJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
-		if desc.NeedsAuth && cfg.Password == "" {
+		if p.NeedsAuth() && cfg.Password == "" {
 			writeBootstrapJSON(w, http.StatusBadRequest, map[string]string{"error": "password required"})
 			return
 		}
