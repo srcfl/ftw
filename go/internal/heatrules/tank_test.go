@@ -54,24 +54,53 @@ func TestTankTimerAfterTheClockJumpsBack(t *testing.T) {
 func TestWriteIsRefusedWhenUnclear(t *testing.T) {
 	pump := &Pump{HotWaterTop: "hp/hw"}
 	pause := &PauseControl{Control: "hp/sg", Value: 3}
+	bath := &Floors{Rooms: []FloorRoom{{Name: "bath"}}}
 	for name, c := range map[string]struct {
 		w    *Write
 		p    *Pump
+		f    *Floors
 		want string
 	}{
-		"fine":         {&Write{Pause: pause, Curve: "hp/curve", HotWater: &HotWaterControl{"hp/dhw", 0, 2}}, pump, ""},
-		"only a curve": {&Write{Curve: "hp/curve"}, &Pump{}, ""},
-		"no pump":      {&Write{Curve: "hp/curve"}, nil, "there are none"},
-		"nothing":      {&Write{}, pump, "at least one"},
-		"not a key":    {&Write{Curve: "curve"}, pump, "must be"},
-		"twice":        {&Write{Pause: pause, Curve: "hp/sg"}, pump, "twice"},
-		"one mode":     {&Write{HotWater: &HotWaterControl{"hp/dhw", 1, 1}}, pump, "must differ"},
-		"blind pause":  {&Write{Pause: pause}, &Pump{}, "hot_water_top"},
-		"tank":         {&Write{Pause: pause, Tank: &Tank{FloorC: 45, MinC: 50}}, pump, "min_c"},
+		"fine":         {&Write{Pause: pause, Curve: "hp/curve", HotWater: &HotWaterControl{"hp/dhw", 0, 2}}, pump, nil, ""},
+		"only a curve": {&Write{Curve: "hp/curve"}, &Pump{}, nil, ""},
+		"no pump":      {&Write{Curve: "hp/curve"}, nil, nil, "there are none"},
+		"nothing":      {&Write{}, pump, nil, "at least one"},
+		"not a key":    {&Write{Curve: "curve"}, pump, nil, "must be"},
+		"twice":        {&Write{Pause: pause, Curve: "hp/sg"}, pump, nil, "twice"},
+		"one mode":     {&Write{HotWater: &HotWaterControl{"hp/dhw", 1, 1}}, pump, nil, "must differ"},
+		"blind pause":  {&Write{Pause: pause}, &Pump{}, nil, "hot_water_top"},
+		"tank":         {&Write{Pause: pause, Tank: &Tank{FloorC: 45, MinC: 50}}, pump, nil, "min_c"},
+		"only floors":  {&Write{Floors: map[string]string{"bath": "b/set"}}, nil, bath, ""},
+		"no such room": {&Write{Floors: map[string]string{"hall": "b/set"}}, nil, bath, "hall"},
+		"no floors":    {&Write{Floors: map[string]string{"bath": "b/set"}}, pump, nil, "bath"},
+		"floor twice":  {&Write{Curve: "b/set", Floors: map[string]string{"bath": "b/set"}}, pump, bath, "twice"},
 	} {
-		err := c.w.validate(c.p)
+		err := c.w.validate(c.p, c.f)
 		if (err == nil) != (c.want == "") || (err != nil && !strings.Contains(err.Error(), c.want)) {
 			t.Errorf("%s: %v, want %q", name, err, c.want)
+		}
+	}
+}
+
+// The figures one house measured: the tank stops at 35 °C from 4 °C outdoors.
+func TestEconomyLowersTheCurveOnlyAsFarAsTheTankFollows(t *testing.T) {
+	e := Economy{CurveOffset: -2, Tank: &TankCurve{AtZeroC: 37, PerK: 0.5, MinC: 35}}
+	for outdoor, want := range map[float64]float64{-10: -2, 0: -2, 0.5: -1.5, 1: -1.5, 2: -1, 3: -0.5, 3.5: 0, 4: 0, 12: 0} {
+		if got := e.offset(&outdoor); got != want {
+			t.Errorf("%g °C: %g, want %g", outdoor, got, want)
+		}
+	}
+	if got := e.offset(nil); got != -2 {
+		t.Errorf("outdoor not read: %g", got)
+	}
+	e.Tank = nil
+	mild := 10.0
+	if got := e.offset(&mild); got != -2 {
+		t.Errorf("no tank curve: %g", got)
+	}
+	for _, bad := range []TankCurve{{37, 0, 35}, {35, 0.5, 35}, {37, 0.5, 5}, {80, 0.5, 35}} {
+		if (&Economy{Tank: &bad}).validate() == nil {
+			t.Errorf("accepted %+v", bad)
 		}
 	}
 }

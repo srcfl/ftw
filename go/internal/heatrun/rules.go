@@ -16,7 +16,7 @@ import (
 
 // The household's own rules (heatrules): they are asked as often as they would
 // be if they were in charge, and what they say is shown and logged. Nothing is
-// sent from here; rules_write.go sends the heat pump's when the owner asks.
+// sent from here; rules_write.go does when the owner asks.
 
 const (
 	rulesStateFile = "heat-rules.json"
@@ -32,8 +32,7 @@ type RulesNow struct {
 	Pump     *heatrules.PumpOut `json:"pump,omitempty"`
 	FloorsAt *time.Time         `json:"floors_at,omitempty"`
 	Floors   []FloorNow         `json:"floors,omitempty"`
-	// Writes is what was done with each of the pump's controls. Empty is
-	// shadow.
+	// Writes is what was done with each control. Empty is shadow.
 	Writes []RuleWrite `json:"writes,omitempty"`
 }
 

@@ -690,9 +690,11 @@ func (r *run) ordinary(cur int, peakNow bool, next *Window, lowest float64, any 
 		}
 	}
 	if r.st.Economy && r.Economy != nil && any && lowest >= r.minC() {
-		r.out.CurveOffset = r.Economy.CurveOffset
-		r.say("lowered for an economy day")
-		return
+		if o := r.Economy.offset(r.in.OutdoorC); o != 0 {
+			r.out.CurveOffset = o
+			r.say("lowered for an economy day")
+			return
+		}
 	}
 	if w := r.Milder; w != nil && r.in.OutdoorC != nil {
 		s, n := 0.0, 0

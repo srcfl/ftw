@@ -88,10 +88,11 @@ heat:
       curve: HP/set_curve_offset
       hot_water: { control: HP/set_dhw_mode, economy: 0, comfort: 2 }
       tank: { floor_c: 50, max_under_minutes: 120, min_c: 45 }   # the default
+      floors: { bathroom: BATH/set_setpoint }   # by the room's name in floors.rooms
 ```
 
-Core then holds each control at what the rules say and looks again every half
-minute. What it did is under `rules.writes`. A control goes back to the pump
+Name one or several. Core then holds each control at what the rules say and looks again every half
+minute. What it did is under `rules.writes`. A control goes back to the device
 when the rules leave it alone, the site meter goes stale, the rules have not
 been asked lately, or either setting is turned off. One that someone else holds
 is left alone.
@@ -99,17 +100,26 @@ is left alone.
 - The driver must declare, on each control, `release_alone`
   ([writing-a-driver.md](writing-a-driver.md#several-controls-held-at-once)),
   `device_hold_max_s`, `asset = "space_heat"` (`"dhw"` for the hot water mode)
-  and a strategy. The pump then takes itself back if FTW stops.
+  and a strategy. The device then takes itself back if FTW stops.
 - `tank` is the hot-water floor of ADR 0012, and Core keeps it whatever the
   rules say. A pause and the economy mode end when the top of the tank has been
   under `floor_c` for `max_under_minutes`, is under `min_c`, or has no fresh
   reading. They may start again once the tank is back at `floor_c`. The timer
   survives a restart.
-- The rooms' loops and the electric floors are **never written**: a thermostat
-  keeps its setpoint when FTW stops. They stay in shadow.
+- An electric floor is held only while the rules want something else than its
+  `setpoint_c`, which must be the thermostat's own. It needs a thermostat whose
+  override ends by itself.
+- The rooms' loops are **never written**: their thermostats keep a setpoint when
+  FTW stops. They stay in shadow.
 
 Turn it on only after comparing in shadow, and stop any script that controls
 the same pump first.
+
+On an economy day `curve_offset` is all of the lowering. With `economy.tank` it
+is no more than the tank can follow. Under the tank's least setpoint a lower
+curve only mixes colder water for the rooms, and the pump is no more efficient.
+Read the tank's setpoint at a few outdoor temperatures with the curve not
+lowered to find the numbers.
 
 A household whose own script already controls the devices can compare the two:
 the rules read the same house and say what they would have done.

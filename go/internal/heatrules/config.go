@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 )
@@ -22,19 +23,22 @@ import (
 type Config struct {
 	Pump   *Pump   `yaml:"pump,omitempty" json:"pump,omitempty"`
 	Floors *Floors `yaml:"floors,omitempty" json:"floors,omitempty"`
-	// Write is where the pump's rules are sent once heat.write is on too.
+	// Write is where the rules are sent once heat.write is on too.
 	// Without it they run in shadow.
 	Write *Write `yaml:"write,omitempty" json:"write,omitempty"`
 }
 
-// Write names the heat pump's controls, "<driver>/<control>". One that is
-// left out stays in shadow. The rooms' loops and the electric floors are
-// never written: a thermostat keeps its setpoint when FTW stops.
+// Write names the controls of the heat pump and of the rooms with electric
+// floors, "<driver>/<control>". One that is left out stays in shadow. The
+// loops are never written: their thermostats keep a setpoint when FTW stops.
 type Write struct {
 	Pause    *PauseControl    `yaml:"pause,omitempty" json:"pause,omitempty"`
 	Curve    string           `yaml:"curve,omitempty" json:"curve,omitempty"`
 	HotWater *HotWaterControl `yaml:"hot_water,omitempty" json:"hot_water,omitempty"`
 	Tank     *Tank            `yaml:"tank,omitempty" json:"tank,omitempty"`
+	// Floors is each room's setpoint control, by the room's name in
+	// Floors.Rooms.
+	Floors map[string]string `yaml:"floors,omitempty" json:"floors,omitempty"`
 }
 
 // PauseControl is the control that pauses the heat pump, and the value that
@@ -66,15 +70,23 @@ func (w *Write) Controls() []string {
 	if w.HotWater != nil {
 		out = append(out, w.HotWater.Control)
 	}
+	for _, c := range w.Floors {
+		out = append(out, c)
+	}
 	return out
 }
 
-func (w *Write) validate(p *Pump) error {
+func (w *Write) validate(p *Pump, f *Floors) error {
 	if w == nil {
 		return nil
 	}
-	if p == nil {
-		return errors.New("only the pump's rules are written, and there are none")
+	if p == nil && (w.Pause != nil || w.Curve != "" || w.HotWater != nil) {
+		return errors.New("pause, curve and hot_water write the pump's rules, and there are none")
+	}
+	for name := range w.Floors {
+		if f == nil || !slices.ContainsFunc(f.Rooms, func(r FloorRoom) bool { return r.Name == name }) {
+			return fmt.Errorf("floors: %q is not one of the rules' floors", name)
+		}
 	}
 	if len(w.Controls()) == 0 {
 		return errors.New("name at least one control")
@@ -110,6 +122,32 @@ type Economy struct {
 	// longer pauses. For the pump only.
 	CurveOffset float64 `yaml:"curve_offset,omitempty" json:"curve_offset,omitempty"`
 	Limits      []Limit `yaml:"limits,omitempty" json:"limits,omitempty"`
+	// Tank keeps the curve from being lowered further than the tank can
+	// follow. Nil lowers it by all of CurveOffset.
+	Tank *TankCurve `yaml:"tank,omitempty" json:"tank,omitempty"`
+}
+
+// TankCurve is the setpoint of the tank the house is fed from, with the curve
+// not lowered: AtZeroC when it is 0 °C outdoors, PerK less for each degree
+// milder, and never under MinC. At MinC a lower curve only mixes colder water
+// for the rooms. The pump works against the same tank and is no more
+// efficient for it.
+type TankCurve struct {
+	AtZeroC float64 `yaml:"at_zero_c" json:"at_zero_c"`
+	PerK    float64 `yaml:"per_k" json:"per_k"`
+	MinC    float64 `yaml:"min_c" json:"min_c"`
+}
+
+// offset is how far the curve is lowered, in half degrees.
+func (e *Economy) offset(outdoor *float64) float64 {
+	if e.Tank == nil || outdoor == nil {
+		return e.CurveOffset
+	}
+	room := e.Tank.AtZeroC - e.Tank.PerK**outdoor - e.Tank.MinC
+	if room < 0.5 {
+		return 0
+	}
+	return max(e.CurveOffset, -math.Floor(room*2)/2)
 }
 
 func (e *Economy) on(mean float64, known bool) bool {
@@ -318,7 +356,7 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("floors: %w", err)
 		}
 	}
-	if err := c.Write.validate(c.Pump); err != nil {
+	if err := c.Write.validate(c.Pump, c.Floors); err != nil {
 		return fmt.Errorf("write: %w", err)
 	}
 	return nil
@@ -333,6 +371,9 @@ func (e *Economy) validate() error {
 	}
 	if e.LowerC < 0 || e.LowerC > 3 {
 		return errors.New("economy: lower_c must be 0 to 3")
+	}
+	if t := e.Tank; t != nil && (t.PerK <= 0 || t.MinC < 20 || t.AtZeroC <= t.MinC || t.AtZeroC > 70) {
+		return errors.New("economy: tank needs per_k above 0, min_c of 20 or more and at_zero_c above it, up to 70")
 	}
 	return nil
 }

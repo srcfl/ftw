@@ -39,6 +39,9 @@ heat:
         over_price: 200
         lower_c: 1
         curve_offset: -2
+        # Lowered only as far as the tank follows: its setpoint is 37 at 0 °C
+        # outdoors, half a degree less for each milder one, and never under 35.
+        tank: { at_zero_c: 37, per_k: 0.5, min_c: 35 }
         limits: [{ min_outdoor_c: -5, max_minutes: 240 }, { min_outdoor_c: -15, max_minutes: 120 }]
 
       # Around the pause.

@@ -13,7 +13,7 @@ import (
 	"github.com/srcfl/ftw/go/internal/thermal"
 )
 
-// RuleWrite is what was done with one of the heat pump's controls.
+// RuleWrite is what was done with one control.
 type RuleWrite struct {
 	Control string   `json:"control"`
 	Value   *float64 `json:"value,omitempty"` // nil when the device runs itself
@@ -28,6 +28,9 @@ type ruleWant struct {
 	asset  thermal.AssetKind
 	chills bool // it holds back the tank's heat
 	urgent bool // the tank is cold: no waiting for min_interval_s
+	blind  bool // the room's own reading is missing
+	asked  *time.Time
+	every  time.Duration // how often that rule is asked
 }
 
 // ruleWrite is where the rules are to be written, or nil in shadow.
@@ -36,7 +39,7 @@ func (s *Service) ruleWrite() *heatrules.Write {
 		return nil
 	}
 	var cfg *config.Heat = s.in.Config()
-	if cfg == nil || !cfg.Write || cfg.Rules == nil || cfg.Rules.Pump == nil || cfg.Validate() != nil {
+	if cfg == nil || !cfg.Write || cfg.Rules == nil || cfg.Validate() != nil {
 		return nil
 	}
 	return cfg.Rules.Write
@@ -49,7 +52,33 @@ func (s *Service) othersHold(key string) bool {
 	return ok && (!mine || exp != ours.expiresMs)
 }
 
-func ruleWants(w *heatrules.Write, out *heatrules.PumpOut) []ruleWant {
+func (s *Service) ruleWants(w *heatrules.Write, rules *heatrules.Config, r *RulesNow, now time.Time) []ruleWant {
+	var wants []ruleWant
+	if rules.Pump != nil && r.Pump != nil {
+		wants = pumpWants(w, r.Pump)
+		for i := range wants {
+			wants[i].asked, wants[i].every = r.PumpAt, time.Duration(rules.Pump.EveryMinutes)*time.Minute
+		}
+	}
+	if rules.Floors == nil || len(r.Floors) != len(rules.Floors.Rooms) {
+		return wants
+	}
+	for i, room := range rules.Floors.Rooms {
+		key, ok := w.Floors[room.Name]
+		if !ok || r.Floors[i].Name != room.Name {
+			continue
+		}
+		want := ruleWant{key: key, asset: thermal.AssetSpaceHeat, asked: r.FloorsAt, every: time.Minute,
+			blind: s.fresh(room.Air, now, maxReadingAge) == nil}
+		if v := r.Floors[i].SetC; v != nil && *v != room.SetpointC {
+			want.value = v
+		}
+		wants = append(wants, want)
+	}
+	return wants
+}
+
+func pumpWants(w *heatrules.Write, out *heatrules.PumpOut) []ruleWant {
 	var wants []ruleWant
 	if c := w.Pause; c != nil {
 		want := ruleWant{key: c.Control, asset: thermal.AssetSpaceHeat}
@@ -78,9 +107,9 @@ func ruleWants(w *heatrules.Write, out *heatrules.PumpOut) []ruleWant {
 	return wants
 }
 
-// writeRulesLocked sends the heat pump what its rules last said. It runs at
+// writeRulesLocked sends the devices what the rules last said. It runs at
 // every refresh, not only when the rules are asked, so a tank that reaches
-// its limit, a stale meter or a switched-off setting hands the pump back
+// its limit, a stale meter or a switched-off setting hands a device back
 // within half a minute.
 func (s *Service) writeRulesLocked(ctx context.Context) {
 	r := &s.rules
@@ -88,7 +117,7 @@ func (s *Service) writeRulesLocked(ctx context.Context) {
 		r.held = map[string]held{}
 	}
 	w := s.ruleWrite()
-	if w == nil || r.now == nil || r.now.Pump == nil || r.now.PumpAt == nil {
+	if w == nil || r.now == nil {
 		for key := range r.held {
 			s.releaseFrom(ctx, r.held, key)
 		}
@@ -97,9 +126,11 @@ func (s *Service) writeRulesLocked(ctx context.Context) {
 		}
 		return
 	}
-	now, pump := s.in.Now(), s.in.Config().Rules.Pump
-	tank := r.state.Tank
-	cold := w.Tank.Check(&r.state.Tank, s.fresh(pump.HotWaterTop, now, maxReadingAge), now)
+	now, rules := s.in.Now(), s.in.Config().Rules
+	tank, cold := r.state.Tank, ""
+	if rules.Pump != nil {
+		cold = w.Tank.Check(&r.state.Tank, s.fresh(rules.Pump.HotWaterTop, now, maxReadingAge), now)
+	}
 	if (tank.UnderSince == nil) != (r.state.Tank.UnderSince == nil) || tank.Reheat != r.state.Tank.Reheat {
 		if s.in.RulesDir != "" {
 			if err := saveRules(s.in.RulesDir, r.state); err != nil {
@@ -110,24 +141,28 @@ func (s *Service) writeRulesLocked(ctx context.Context) {
 	stop := ""
 	if s.in.SiteFresh == nil || !s.in.SiteFresh() {
 		stop = "site meter is stale"
-	} else if now.Sub(*r.now.PumpAt) > 2*time.Duration(pump.EveryMinutes)*time.Minute {
-		stop = "the rules have not been asked lately"
 	}
-	wants := ruleWants(w, r.now.Pump)
+	wants := s.ruleWants(w, rules, r.now, now)
 	wanted := map[string]bool{}
 	writes := make([]RuleWrite, len(wants))
 	for i, want := range wants {
 		wanted[want.key] = true
 		writes[i] = RuleWrite{Control: want.key}
 		why := stop
-		if why == "" && want.chills {
+		switch {
+		case why != "":
+		case want.asked == nil || now.Sub(*want.asked) > 2*want.every:
+			why = "the rules have not been asked lately"
+		case want.blind:
+			why = "the room's temperature is not read"
+		case want.chills:
 			why = cold
 		}
 		if want.value == nil {
 			why = "the rules leave it alone"
 		}
 		if why == "" {
-			want.urgent = cold != ""
+			want.urgent = cold != "" && want.asset == thermal.AssetDHW
 			did, err := s.holdRule(ctx, want, now)
 			writes[i].Did = did
 			if err == nil {
@@ -152,7 +187,7 @@ func (s *Service) writeRulesLocked(ctx context.Context) {
 }
 
 // ruleWritable is Core's check against the control's own declaration. The
-// rules move the pump far from its default, so the pump must take itself back
+// rules move a device far from its default, so it must take itself back
 // if FTW dies, and must be able to hand back each control alone.
 func ruleWritable(c drivers.CatalogControl, want ruleWant) error {
 	if c.Thermal == nil || c.Thermal.Asset != want.asset {

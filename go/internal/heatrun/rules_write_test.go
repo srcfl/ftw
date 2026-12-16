@@ -23,6 +23,8 @@ type pumpHouse struct {
 	hwAt     time.Time
 	out      heatrules.PumpOut
 	askedAgo time.Duration
+	airAt    time.Time
+	airAgo   time.Duration
 }
 
 func newPumpHouse(t *testing.T) *pumpHouse {
@@ -269,4 +271,70 @@ func TestStopHandsThePumpBack(t *testing.T) {
 	if len(p.w.holds) != 0 {
 		t.Fatalf("still holds %v", p.w.holds)
 	}
+}
+
+// bathHouse is a pumpHouse with a bathroom's electric floor too.
+func newBathHouse(t *testing.T) *pumpHouse {
+	t.Helper()
+	p := newPumpHouse(t)
+	p.decl["set"] = drivers.CatalogControl{ReleaseAlone: true, Input: drivers.CatalogControlInput{Type: "number", Min: fp(5), Max: fp(30)},
+		Thermal: &drivers.CatalogThermalControl{Asset: thermal.AssetSpaceHeat, DeviceHoldMaxS: ip(1800)}}
+	p.cfg.Rules.Floors = &heatrules.Floors{MinC: 20, MaxC: 26, HorizonH: 24, WaitH: 6, SteadyH: 3, Peak: heatrules.Peak{Factor: 3, WindowH: 12},
+		Rooms: []heatrules.FloorRoom{{Name: "bath", Air: "bath/air", SetpointC: 21, MinSetC: 5, MaxSetC: 30}, {Name: "hall", Air: "hall/air", SetpointC: 19, MinSetC: 5, MaxSetC: 30}}}
+	p.cfg.Rules.Write = &heatrules.Write{Floors: map[string]string{"bath": "bath/set"}}
+	if err := p.cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	latest := p.s.in.Latest
+	p.s.in.Latest = func(d, m string) (float64, time.Time, bool) {
+		if m == "air" {
+			return 21, p.airAt, true
+		}
+		return latest(d, m)
+	}
+	return p
+}
+
+func (p *pumpHouse) floor(d time.Duration, set float64) string {
+	p.now = p.now.Add(d)
+	p.airAt = p.now.Add(-p.airAgo)
+	at := p.now.Add(-p.askedAgo)
+	hall := 23.0
+	p.s.rules.now = &RulesNow{FloorsAt: &at, Floors: []FloorNow{{"bath", heatrules.FloorOut{SetC: &set}}, {"hall", heatrules.FloorOut{SetC: &hall}}}}
+	p.s.writeRulesLocked(context.Background())
+	return p.held()
+}
+
+func TestRulesWriteAnElectricFloor(t *testing.T) {
+	p := newBathHouse(t)
+	p.cfg.Rules.Pump = nil // a house needs no heat pump for it
+	p.want(t, "raised", p.floor(0, 23), "bath/set=23")
+	p.want(t, "lowered", p.floor(30*time.Second, 20), "bath/set=20")
+	p.want(t, "the owner's own setpoint", p.floor(30*time.Second, 21), "")
+	if n := len(p.w.holds); n != 0 {
+		t.Errorf("%d holds; the hall has no control and must stay in shadow", n)
+	}
+	for name, change := range map[string]func(){
+		"the air is not read": func() { p.airAgo = time.Hour },
+		"stale meter":         func() { p.meterStale = true },
+		"not asked lately":    func() { p.askedAgo = 3 * time.Minute },
+		"a thermostat that keeps its value": func() {
+			c := p.decl["set"]
+			c.Thermal = &drivers.CatalogThermalControl{Asset: thermal.AssetSpaceHeat}
+			p.decl["set"] = c
+		},
+		"heat.write off": func() { p.cfg.Write = false },
+	} {
+		p = newBathHouse(t)
+		p.want(t, name+": before", p.floor(0, 23), "bath/set=23")
+		change()
+		p.want(t, name, p.floor(30*time.Second, 23), "")
+	}
+}
+
+func TestAColdTankLeavesTheFloorsAlone(t *testing.T) {
+	p := newBathHouse(t)
+	p.cfg.Rules.Write.Pause = &heatrules.PauseControl{Control: "hp/sg", Value: 3}
+	p.hw = 44
+	p.want(t, "cold tank", p.floor(0, 23), "bath/set=23")
 }

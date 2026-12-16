@@ -25,8 +25,8 @@ type Heat struct {
 	Savings *heatplan.SavingsGate `yaml:"savings,omitempty" json:"savings,omitempty"`
 	Zones   []HeatZone            `yaml:"zones,omitempty" json:"zones,omitempty"`
 	// Rules are the household's own rules for the heat pump and the electric
-	// floors. What they would do is shown and logged. The heat pump's are
-	// written only when Write is on and Rules.Write names its controls.
+	// floors. What they would do is shown and logged. They are written only
+	// when Write is on, to the controls Rules.Write names.
 	Rules *heatrules.Config `yaml:"rules,omitempty" json:"rules,omitempty"`
 }
 
