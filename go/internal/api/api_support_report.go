@@ -253,7 +253,7 @@ func (s *Server) buildSupportReportWith(ctx context.Context, now time.Time, week
 	s.writeComponentSection(&b, ctx, plan)
 	s.writeLogSection(&b)
 	writeReportFooter(&b)
-	return b.String()
+	return redactDumpSecrets(b.String())
 }
 
 func writePlanControlDecision(b *strings.Builder, plan *mpc.Plan, slot control.SlotEnergySnapshot) {
@@ -580,7 +580,7 @@ func writeDeviceSection(b *strings.Builder, health map[string]telemetry.DriverHe
 			lastErr = "—"
 		}
 		fmt.Fprintf(b, "| %s | %s | %s | %d | %s |\n",
-			n, state, last, h.ConsecutiveErrors, truncateReport(lastErr, 90))
+			n, state, last, h.ConsecutiveErrors, truncateReport(redactDumpSecrets(lastErr), 90))
 	}
 	b.WriteString("\n")
 }
@@ -695,7 +695,7 @@ func (s *Server) writeLogSection(b *strings.Builder) {
 		}
 		if g.Attrs != "" {
 			b.WriteByte(' ')
-			b.WriteString(redactDumpLog(truncateReport(g.Attrs, 200)))
+			b.WriteString(truncateReport(redactDumpLog(g.Attrs), 200))
 		}
 		b.WriteByte('\n')
 	}

@@ -360,7 +360,7 @@ func (w *historyWriter) run() {
 		w.mu.Lock()
 		committed := w.status.Committed
 		w.mu.Unlock()
-		if target := w.flushTarget.Load(); target > 0 && committed+uint64(len(held)) >= target {
+		if target := w.flushTarget.Load(); target > 0 && committed < target && committed+uint64(len(held)) >= target {
 			return true
 		}
 		if w.commitInterval <= 0 {
@@ -403,11 +403,10 @@ func (w *historyWriter) run() {
 			}
 			held = append(held, b)
 		case <-w.flushCh:
+			// The signal may be left over from a flush already met;
+			// shouldCommit decides on the next pass.
 			timer.Stop()
 			drainQueue()
-			if !commitHeld() {
-				return
-			}
 		case <-timer.C:
 			if !commitHeld() {
 				return

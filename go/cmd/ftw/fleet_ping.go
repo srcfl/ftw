@@ -6,7 +6,6 @@ import (
 	"path"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -16,7 +15,6 @@ import (
 	"github.com/srcfl/ftw/go/internal/fleetping"
 	"github.com/srcfl/ftw/go/internal/selfupdate"
 	"github.com/srcfl/ftw/go/internal/state"
-	"github.com/srcfl/ftw/go/internal/statsrelay"
 	"github.com/srcfl/ftw/go/internal/telemetry"
 )
 
@@ -76,7 +74,7 @@ func startFleetPing(
 	endpoint := cfg.FleetPing.Resolved()
 	cfgMu.RUnlock()
 
-	provider, err := fleetProvider(endpoint, statsrelay.Pinned())
+	provider, err := fleetping.NewHTTPProvider(endpoint, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -84,9 +82,7 @@ func startFleetPing(
 	installedAt := firstSeen(st, time.Now())
 
 	pinger, err := fleetping.New(fleetping.Options{
-		// The one answer decides, on every path (Fredrik, 8 November 2026:
-		// every box that shares reports, relay or not). FTW Cloud keeps no
-		// report and no address.
+		// The one answer decides, a collector the household chose included.
 		Enabled: answer.shares,
 		Facts: func() fleetping.Facts {
 			// Drivers can be installed without restarting FTW. Read the signed
@@ -160,18 +156,6 @@ func fleetHealth(st *state.Store, tel *telemetry.Store, updates *selfupdate.Chec
 		}
 	}
 	return h
-}
-
-// fleetProvider sends the report to FTW Cloud through the relay when this
-// build names one, and only then: FTW Cloud then never sees the box's
-// address. A build without a relay posts straight to /v1/fleet as before. An
-// endpoint the household chose is its own collector and is posted to
-// directly.
-func fleetProvider(endpoint string, relay *statsrelay.Client) (fleetping.Provider, error) {
-	if relay != nil && strings.TrimSpace(endpoint) == config.DefaultFleetPingEndpoint {
-		return fleetping.NewRelayProvider(relay), nil
-	}
-	return fleetping.NewHTTPProvider(endpoint, nil)
 }
 
 // statsAnswer is the one answer for both anonymous daily reports, the fleet

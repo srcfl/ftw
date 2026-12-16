@@ -52,6 +52,32 @@ func TestHistoryWriterFlushCommitsHeldTicks(t *testing.T) {
 	}
 }
 
+func TestHistoryWriterBatchesAgainAfterFlush(t *testing.T) {
+	s := freshStore(t)
+	s.historyWriter.commitInterval = time.Hour
+	if err := s.EnqueueTelemetryTick(nil, []Sample{{TsMs: 1, Driver: "live", Metric: "power", Value: 1}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := s.FlushHistory(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.EnqueueTelemetryTick(nil, []Sample{{TsMs: 2, Driver: "live", Metric: "power", Value: 2}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if st := s.HistoryWriterStatus(); st.Committed != 1 || st.Pending != 1 {
+		t.Fatalf("tick after a flush committed before the interval: %+v", st)
+	}
+	if err := s.FlushHistory(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if st := s.HistoryWriterStatus(); st.Committed != 2 || st.Pending != 0 {
+		t.Fatalf("second flush=%+v", st)
+	}
+}
+
 func TestHistoryWriterSplitsBatchAfterCommitTimeout(t *testing.T) {
 	s := freshStore(t)
 	w := s.historyWriter

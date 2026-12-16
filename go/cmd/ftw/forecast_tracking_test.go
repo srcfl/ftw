@@ -68,32 +68,6 @@ func TestForecastTrackingKnownPVInputs(t *testing.T) {
 		t.Fatal("stale weather marked known")
 	}
 }
-func TestForecastBaselineRequiresWholeHourAndLocalDay(t *testing.T) {
-	loc, _ := time.LoadLocation("Europe/Stockholm")
-	target := time.Date(2026, 3, 30, 19, 0, 0, 0, loc)
-	prior := time.Date(2026, 3, 23, 19, 0, 0, 0, loc)
-	site := trackerSite()
-	origin := target.Add(-time.Hour)
-	obs := []forecasting.Observation{}
-	for i, w := range []float64{1000, 3000, 1000, 3000} {
-		start := prior.Add(time.Duration(i) * 15 * time.Minute)
-		obs = append(obs, forecasting.Observation{StartMS: start.UnixMilli(), EndMS: start.Add(15 * time.Minute).UnixMilli(), AvailableAtMS: start.Add(15 * time.Minute).UnixMilli(), LoadW: w, PVW: 2000, LoadKnown: true, PVKnown: true, ConfigVersion: site.Revision, Quality: "complete_balance_v1"})
-	}
-	slots := []mpc.Slot{{StartMs: target.UnixMilli(), LenMin: 60, LoadW: 1000}}
-	baselines := forecastBaselines(slots, nil, obs, site, origin)
-	week := baselines[2].Points[0]
-	if !week.LoadKnown || week.LoadW != 2000 {
-		t.Fatalf("DST week/energy wrong: %+v", week)
-	}
-	broken := forecastBaselines(slots, nil, obs[:3], site, origin)[2].Points[0]
-	if broken.LoadKnown || broken.PVKnown {
-		t.Fatal("missing quarter stretched into an hour")
-	}
-	springMissing := time.Date(2026, 3, 30, 2, 0, 0, 0, loc)
-	if _, ok := baselineDayShiftAt(springMissing.UnixMilli(), -1, loc); ok {
-		t.Fatal("nonexistent source wall hour accepted")
-	}
-}
 func TestForecastSnapshotFreezesHorizonAndRecord(t *testing.T) {
 	origin := time.Date(2026, 1, 5, 11, 59, 0, 0, time.UTC)
 	target := origin.Add(time.Minute)

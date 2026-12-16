@@ -344,19 +344,24 @@ func Create(ctx context.Context, opts CreateOptions) (Info, error) {
 		_ = os.Remove(tmpPath)
 		return Info{}, fmt.Errorf("backup: verify finished archive: %w", err)
 	}
+	info, err := os.Stat(tmpPath)
+	if err != nil {
+		_ = os.Remove(tmpPath)
+		return Info{}, err
+	}
+	sum, err := hashFile(ctx, tmpPath)
+	if err != nil {
+		_ = os.Remove(tmpPath)
+		return Info{}, err
+	}
 	if err := os.Rename(tmpPath, finalPath); err != nil {
 		_ = os.Remove(tmpPath)
 		return Info{}, fmt.Errorf("backup: publish archive: %w", err)
 	}
+	// Nobody records or cleans up the archive of a failed backup, so leave
+	// none behind.
 	if err := syncDir(outputDir); err != nil {
-		return Info{}, err
-	}
-	info, err := os.Stat(finalPath)
-	if err != nil {
-		return Info{}, err
-	}
-	sum, err := hashFile(ctx, finalPath)
-	if err != nil {
+		_ = os.Remove(finalPath)
 		return Info{}, err
 	}
 	return Info{ID: id, Path: finalPath, CreatedAt: created, SizeBytes: info.Size(), SHA256: sum, Verified: true}, nil

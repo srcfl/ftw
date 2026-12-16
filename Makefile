@@ -33,7 +33,7 @@ help:
 	@echo "  build-amd64          cross-compile for linux/amd64"
 	@echo "  release-linux        linux tarballs in release/"
 	@echo "  release              Linux archives"
-	@echo "  run-sim              start Ferroamp + Sungrow + PCS simulators"
+	@echo "  run-sim              start Ferroamp + Sungrow simulators"
 	@echo "  sim-ocpp             dial Evify OCPP chargers at a running FTW"
 	@echo "  dev                  start sims + main app against config.local.yaml"
 	@echo "  e2e                  run the full-stack e2e test"
@@ -57,7 +57,7 @@ help:
 #
 # drivers/ is a snapshot of srcfl/device-drivers at the commit pinned in
 # drivers/BUNDLED_SOURCE.json. It is fetched, not authored here. The Go tests
-# read it, the container image copies it, and the release tarballs carry it,
+# read it and the release tarballs carry it,
 # so it has to be populated before any of those run.
 
 # Fetch the snapshot. Safe to re-run; it writes the same bytes every time.
@@ -95,7 +95,6 @@ compose-migration-test:
 	bash scripts/test-upgrade-paired-release.sh
 
 container-boundary-test: release-workflow-test
-	bash scripts/test-container-boundaries.sh
 	bash scripts/test-balena-mdns.sh
 	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_install_docs.py'
 	bash scripts/test-release-docker-context.sh
@@ -104,20 +103,12 @@ release-workflow-test:
 	bash scripts/test-install-native.sh
 	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_ftwctl.py'
 	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_package_linux.py'
-	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_package_legacy_linux.py'
 	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_check_native_release_order.py'
 	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_check_native_schema.py'
 	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_write_native_release_notes.py'
 	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_ha_addon_dispatch.py'
 	bash scripts/test-upload-release-assets.sh
-	bash -n scripts/check-ghcr-write-access.sh scripts/test-ghcr-write-access.sh
-	bash -n scripts/test-exact-image-promotion.sh scripts/build-core.sh
-	bash -n scripts/github-release-by-id.sh scripts/test-github-release-by-id.sh scripts/promote-paired-latest.sh
-	bash -n scripts/test-promote-paired-latest.sh
-	bash scripts/test-exact-image-promotion.sh
-	bash scripts/test-github-release-by-id.sh
-	bash scripts/test-ghcr-write-access.sh
-	bash scripts/test-promote-paired-latest.sh
+	bash -n scripts/build-core.sh
 
 e2e: drivers-present
 	cd go && FTW_E2E=1 go test ./test/e2e -v -timeout 180s
@@ -216,7 +207,6 @@ build:
 	else ln -sf ftw bin/forty-two-watts; fi
 	cd go && go build -tags=$(GO_TAGS) -ldflags="$(LDFLAGS)" -o ../bin/sim-ferroamp ./cmd/sim-ferroamp
 	cd go && go build -tags=$(GO_TAGS) -ldflags="$(LDFLAGS)" -o ../bin/sim-sungrow ./cmd/sim-sungrow
-	cd go && go build -tags=$(GO_TAGS) -ldflags="$(LDFLAGS)" -o ../bin/sim-pcs ./cmd/sim-pcs
 	cd go && go build -tags=$(GO_TAGS) -ldflags="$(LDFLAGS)" -o ../bin/sim-ocpp ./cmd/sim-ocpp
 	@ls -la bin/
 
@@ -256,7 +246,6 @@ run-sim:
 	@trap 'kill 0' SIGINT; \
 	(cd go && go run ./cmd/sim-ferroamp) & \
 	(cd go && go run ./cmd/sim-sungrow) & \
-	(cd go && go run ./cmd/sim-pcs) & \
 	wait
 
 # Charge-point client: needs a running FTW with ocpp.enabled (see

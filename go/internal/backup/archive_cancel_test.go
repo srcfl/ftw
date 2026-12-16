@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -84,4 +85,74 @@ func TestBackupVerificationCancellationDoesNotPublish(t *testing.T) {
 	if err != nil || len(files) != 0 {
 		t.Fatalf("published cancelled backup: %v %v", files, err)
 	}
+}
+
+// publishedContext ends the moment an archive has its final name.
+type publishedContext struct {
+	context.Context
+	output string
+}
+
+func (c publishedContext) Err() error {
+	if files, _ := filepath.Glob(filepath.Join(c.output, "*.ftwbak")); len(files) > 0 {
+		return context.Canceled
+	}
+	return c.Context.Err()
+}
+
+// The schedule never deletes an archive whose backup it recorded as failed,
+// so a failed backup must leave none.
+func TestFailedBackupLeavesNoArchive(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "state.db")
+	s, err := state.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	archives := func(output string) []string {
+		files, err := filepath.Glob(filepath.Join(output, "*.ftwbak"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return files
+	}
+
+	t.Run("stopped once the archive is in place", func(t *testing.T) {
+		output := t.TempDir()
+		info, err := Create(publishedContext{context.Background(), output}, CreateOptions{
+			State: s, StatePath: path, DataDir: root, OutputDir: output,
+		})
+		if err != nil {
+			t.Fatalf("a finished backup reported %v and left %v", err, archives(output))
+		}
+		if sum, err := hashFile(context.Background(), info.Path); err != nil || sum != info.SHA256 {
+			t.Fatalf("SHA256 %s, want %s (%v)", info.SHA256, sum, err)
+		}
+	})
+
+	t.Run("directory not synced", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("needs a directory that this user may write but not read")
+		}
+		output := t.TempDir()
+		t.Cleanup(func() { _ = os.Chmod(output, 0o700) })
+		_, err := Create(context.Background(), CreateOptions{
+			State: s, StatePath: path, DataDir: root, OutputDir: output,
+			Progress: func(p state.BackupProgress) {
+				if p.Phase == "verifying_archive" {
+					_ = os.Chmod(output, 0o300)
+				}
+			},
+		})
+		if chmodErr := os.Chmod(output, 0o700); chmodErr != nil {
+			t.Fatal(chmodErr)
+		}
+		if !errors.Is(err, os.ErrPermission) {
+			t.Fatalf("err = %v, want the failed directory sync", err)
+		}
+		if files := archives(output); len(files) != 0 {
+			t.Fatalf("a failed backup left %v", files)
+		}
+	})
 }

@@ -14,10 +14,7 @@ import (
 
 	"github.com/srcfl/ftw/go/internal/cloudlink"
 	"github.com/srcfl/ftw/go/internal/config"
-	"github.com/srcfl/ftw/go/internal/fleetping"
 	"github.com/srcfl/ftw/go/internal/state"
-	"github.com/srcfl/ftw/go/internal/statsrelay"
-	"github.com/srcfl/ftw/go/internal/statsrelay/statsrelaytest"
 	"github.com/srcfl/ftw/go/protocol"
 	"github.com/srcfl/ftw/go/protocol/cloudwire"
 )
@@ -122,33 +119,5 @@ func TestWithoutALinkNothingIsSent(t *testing.T) {
 	}
 	if v, _ := st.LoadConfig("statistics/share_v1"); v != "off" {
 		t.Fatalf("the old local answer is %q, want off", v)
-	}
-}
-
-// A build with a relay sends the fleet report to FTW Cloud only through it.
-// A collector the household chose is posted to directly, and a build without
-// a relay keeps the direct path.
-func TestTheFleetReportTakesTheRelayToFTWCloud(t *testing.T) {
-	client, _, _ := statsrelaytest.New(t, time.Now())
-	for name, c := range map[string]struct {
-		endpoint string
-		relay    bool
-		want     bool
-	}{
-		"FTW Cloud with a relay":    {config.DefaultFleetPingEndpoint, true, true},
-		"FTW Cloud without a relay": {config.DefaultFleetPingEndpoint, false, false},
-		"a household's collector":   {"https://collector.example.test/fleet", true, false},
-	} {
-		var relay *statsrelay.Client
-		if c.relay {
-			relay = client
-		}
-		p, err := fleetProvider(c.endpoint, relay)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, through := p.(*fleetping.RelayProvider); through != c.want {
-			t.Fatalf("%s: through the relay %v", name, through)
-		}
 	}
 }

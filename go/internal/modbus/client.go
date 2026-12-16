@@ -555,7 +555,7 @@ func (c *sharedConn) reconnect() error {
 	cli := newTCPClientWithOptions(c.addr, timeout, modbusTCPKeepAlive, c.allowUnverifiedLocal)
 	if err := cli.Open(); err != nil {
 		c.noteTransportFailure()
-		return err
+		return markTransport(err)
 	}
 	c.client = cli
 	c.activeUnitID = 1 // fresh client default; applyUnit reprograms per request

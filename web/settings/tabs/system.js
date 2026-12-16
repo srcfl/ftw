@@ -357,11 +357,7 @@
           window.dispatchEvent(new CustomEvent("ftw-savings-baseline", { detail: { baseline: baseline } }));
         });
       }
-      var escHtml = (ctx && ctx.escHtml) || function (s) {
-        var div = document.createElement("div");
-        div.textContent = s == null ? "" : String(s);
-        return div.innerHTML;
-      };
+      var escHtml = ctx.escHtml;
       function setBar(id, pct) {
         var el = document.getElementById(id);
         if (el) el.innerHTML = bar(pct);

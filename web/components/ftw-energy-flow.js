@@ -1445,21 +1445,6 @@ function rollLife(p, now) {
   p.amp = 2.5 + Math.random() * 3.5;
 }
 
-// Tiny xorshift — deterministic per-particle jitter so re-renders don't
-// shuffle the stream. Returns a value in [0, 1).
-function seedRand(seed) {
-  let x = (seed + 0x9E3779B9) | 0;
-  x ^= x << 13; x ^= x >>> 17; x ^= x << 5;
-  return ((x >>> 0) / 4294967295);
-}
-function hashStr(s) {
-  let h = 2166136261;
-  for (let i = 0; i < s.length; i++) {
-    h ^= s.charCodeAt(i); h = Math.imul(h, 16777619);
-  }
-  return h;
-}
-
 // ---------- nodes ----------
 
 // Circular node for the × layout. Text is centered and respread for a

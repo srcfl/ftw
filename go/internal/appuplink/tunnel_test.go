@@ -319,6 +319,35 @@ func TestDropEndsEverySession(t *testing.T) {
 	r.silent(t, 300*time.Millisecond)
 }
 
+// A pending session that has been ended, as when newer handshakes from its
+// device push it out, must not go live if it proves itself at that moment: a
+// dead session would hold the device's place.
+func TestAnEndedPendingSessionNeverGoesLive(t *testing.T) {
+	r := newTunRig(t)
+	app := r.pair(t)
+	dev := cloudwire.DeviceID(app.staticPublic())
+	m1, err := app.message1(r.enroll.StaticKey().Public(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Built as startLocked builds it, but no longer in the pending table.
+	r.tunnel.mu.Lock()
+	s := &tunSession{dev: dev, sid: 1, gen: r.tunnel.gen,
+		in: make(chan []byte, tunSessionInbox), stop: make(chan struct{})}
+	r.tunnel.mu.Unlock()
+	transport, commit, err := r.tunnel.handshake(s, m1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.end()
+	if err := r.tunnel.promote(s, transport, commit); err == nil {
+		t.Error("an ended session was promoted")
+	}
+	if r.tunnel.count() != 0 {
+		t.Error("an ended session is live")
+	}
+}
+
 // The phone ending its session, with an empty d, ends it at the box.
 func TestAnEmptyDEndsTheSession(t *testing.T) {
 	r := newTunRig(t)

@@ -274,6 +274,9 @@ func TestReplanRejectsTimelineItCannotRestore(t *testing.T) {
 	if accepted == nil || accepted.DecisionID != testDecisionID1 {
 		t.Fatalf("initial valid plan = %+v", accepted)
 	}
+	// Core's comparison adds to the plan and saves it again.
+	svc.shadowWG.Wait()
+	accepted, savedBefore := svc.Latest(), saved.Load()
 
 	// SavePrices no longer stores overlapping rows, but a cache written by an
 	// earlier version can still hold them. Make the first row cover the
@@ -296,15 +299,17 @@ func TestReplanRejectsTimelineItCannotRestore(t *testing.T) {
 	if idCalls.Load() != 1 {
 		t.Fatalf("decision ID factory called %d times, want 1", idCalls.Load())
 	}
-	if saved.Load() != 1 {
-		t.Fatalf("diagnostic saved %d times, want 1", saved.Load())
+	if saved.Load() != savedBefore {
+		t.Fatalf("diagnostic saved %d times, want %d", saved.Load(), savedBefore)
 	}
 	if optimizer.calls.Load() != 1 {
 		t.Fatalf("optimizer called %d times, want 1", optimizer.calls.Load())
 	}
 }
 
-func TestReplanRejectsOptimizerTimelineThatChangesActionKey(t *testing.T) {
+// An optimizer plan on another timeline is never published: Core plans
+// instead, on the price slots.
+func TestReplanFallsBackWhenOptimizerTimelineChangesActionKey(t *testing.T) {
 	st, err := state.Open(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -336,30 +341,20 @@ func TestReplanRejectsOptimizerTimelineThatChangesActionKey(t *testing.T) {
 		}
 		return testDecisionID2
 	}
-	var saved atomic.Int32
-	svc.SaveDiag = func(*Diagnostic, string) error {
-		saved.Add(1)
-		return nil
-	}
-
 	accepted := svc.Replan(context.Background())
 	if accepted == nil || accepted.DecisionID != testDecisionID1 {
 		t.Fatalf("initial valid plan = %+v", accepted)
 	}
 	optimizer.shiftFirstStart.Store(true)
 	got := svc.Replan(context.Background())
-	if got != accepted || svc.Latest() != accepted {
-		t.Fatalf("misaligned optimizer plan replaced the accepted plan: got=%p accepted=%p latest=%p",
-			got, accepted, svc.Latest())
+	if got == nil || got.DecisionID != testDecisionID2 || got.Solver == nil || !got.Solver.Fallback {
+		t.Fatalf("misaligned optimizer plan did not fall back to Core: %+v", got)
+	}
+	if got.Actions[0].SlotStartMs != priceStart.UnixMilli() {
+		t.Fatalf("first action starts at %d, want the price slot %d", got.Actions[0].SlotStartMs, priceStart.UnixMilli())
 	}
 	if optimizer.calls.Load() != 2 {
 		t.Fatalf("optimizer called %d times, want 2", optimizer.calls.Load())
-	}
-	if idCalls.Load() != 1 {
-		t.Fatalf("decision ID factory called %d times, want 1", idCalls.Load())
-	}
-	if saved.Load() != 1 {
-		t.Fatalf("diagnostic saved %d times, want 1", saved.Load())
 	}
 }
 

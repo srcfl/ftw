@@ -1399,18 +1399,3 @@ func qualifiedFuseObservation(r *telemetry.DerReading, now time.Time) (telemetry
 	p, ok := telemetry.ControlPowerObservation(r.RawW, r.Data, r.UpdatedAt)
 	return p, ok && !p.Seen().After(now) && now.Sub(p.Seen()) <= telemetry.ControlWindowDuration
 }
-
-func publishBatterylessEVFuseBudget(store *telemetry.Store, state *State, fuseMaxW float64) {
-	meter := store.Get(state.SiteMeterDriver, telemetry.DerMeter)
-	state.FuseEVMaxW, state.FuseSaturated, state.FuseSaturatedByImport = 0, false, false
-	evInMeterW := state.evInMeterW()
-	demand := math.Max(evInMeterW, scheduledEVPowerW(state))
-	if meter == nil || demand <= 0 {
-		return
-	}
-	ceilingW := state.phaseImportCeilingW(fuseMaxW, meter)
-	cap := evHeadroomW(ceilingW, math.Max(meter.RawW, meter.SmoothedW), evInMeterW)
-	state.FuseEVMaxW = math.Min(demand, cap)
-	state.FuseSaturated = demand > cap
-	state.FuseSaturatedByImport = state.FuseSaturated && state.importLimitSets(ceilingW)
-}

@@ -30,12 +30,6 @@ body.ftw-app > header {
   z-index: 10;
 }
 
-/* Drawer-only Live / Diagnose nav duplicates are hidden everywhere by
-   default and only revealed when the mobile drawer is open (see the
-   ≤720 px block further down). The primary .app-tabs in the header
-   row is what the operator sees on wider viewports. */
-body.ftw-app .drawer-nav-btn { display: none; }
-
 body.ftw-app main {
   max-width: 1560px;
   margin: 0 auto;
@@ -857,8 +851,6 @@ body.ftw-app .val-generation  { color: var(--amber); }
 body.ftw-app .val-charging    { color: var(--cyan); }
 body.ftw-app .val-discharging { color: var(--energy-gives); }
 body.ftw-app .val-neutral     { color: var(--fg); }
-body.ftw-app .val-ev-charging { color: var(--violet); }
-body.ftw-app .val-ev-connected{ color: var(--fg-dim); }
 /* "Unknown" is no reading, not an import or an export: no direction colour. */
 body.ftw-app .is-unknown      { color: var(--fg-muted); }
 
@@ -968,8 +960,6 @@ body.ftw-app .fuse-fill {
   background: var(--green-e);
   transition: width 0.3s, background 0.3s;
 }
-body.ftw-app .fuse-phase-fill.crit,
-body.ftw-app .fuse-fill.crit { background: var(--alarm); }
 body.ftw-app .fuse-phase-fill.export { background: var(--green-e); }
 body.ftw-app .fuse-bar {
   /* Fallback single-bar track (used when the site meter doesn't
@@ -996,35 +986,6 @@ body.ftw-app .fuse-fallback-value {
    `range="week"|"month"` attribute onto every child tile so the
    pill drives all three charts in lock-step. */
 body.ftw-app .history-row {
-  margin-top: 12px;
-}
-/* Savings row — one card wide; web component owns its own chrome.
-   Just sets the top margin so it doesn't collide with the history
-   wrapper above. */
-body.ftw-app .savings-row {
-  margin-top: 12px;
-}
-body.ftw-app .history-technical {
-  margin-top: 18px;
-  padding: 14px 16px 16px;
-  border: 1px solid var(--line-soft);
-  border-radius: var(--radius-md);
-  background: color-mix(in oklch, var(--ink-raised) 58%, transparent);
-}
-body.ftw-app .history-technical-label {
-  margin: 0 0 8px;
-  color: var(--fg-muted);
-  font-family: var(--mono);
-  font-size: 9px;
-  font-weight: 650;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
-}
-body.ftw-app .history-technical .energy-history-header,
-body.ftw-app .history-technical .diagnose-header {
-  margin-top: 0;
-}
-body.ftw-app .history-technical-plan {
   margin-top: 12px;
 }
 body.ftw-app .history-group {
@@ -1231,12 +1192,6 @@ body.ftw-app .energy-tile .card-value {
   body.ftw-app .summary-cards { grid-template-columns: repeat(2, 1fr); }
 }
 
-/* ---- Controls row (strategy + sliders) ---- */
-body.ftw-app .controls-row {
-  grid-template-columns: 1.2fr 1fr 1fr;
-  gap: 12px;
-  margin-top: 4px;
-}
 body.ftw-app .control-card {
   background: var(--ink-raised);
   border: 1px solid var(--line);
@@ -1733,7 +1688,6 @@ body.ftw-app .live-plan-row {
 }
 @media (max-width: 1100px) {
   body.ftw-app .live-plan-row { grid-template-columns: 1fr; }
-  body.ftw-app .controls-row  { grid-template-columns: 1fr; }
 }
 
 body.ftw-app #chart-section,
@@ -2226,16 +2180,6 @@ body.ftw-app .modal-close {
 body.ftw-app .modal-close:hover {
   color: var(--fg);
 }
-body.ftw-app .ev-cover-info {
-  background: rgba(251,191,36,0.10);
-  border: 1px solid rgba(251,191,36,0.22);
-  border-radius: var(--radius-sm);
-  color: var(--fg);
-  font-size: 0.78rem;
-  line-height: 1.4;
-  margin-top: 10px;
-  padding: 8px 10px;
-}
 body.ftw-app .modal-tabs {
   gap: 0;
   padding: 8px 16px 0;
@@ -2618,23 +2562,6 @@ body.ftw-app .drv-editor-clean {
   font-size: 0.72rem;
 }
 
-/* Same box as the read view, so switching to edit does not move the code. */
-body.ftw-app .drv-source-editor {
-  background: var(--surface2, rgba(0, 0, 0, 0.25));
-  border: 1px solid var(--line-soft);
-  border-radius: 6px;
-  color: var(--fg);
-  font-family: var(--mono);
-  font-size: 0.72rem;
-  line-height: 1.5;
-  max-width: 100%;
-  min-height: 300px;
-  padding: 10px 12px;
-  resize: vertical;
-  tab-size: 2;
-  white-space: pre;
-  width: 100%;
-}
 body.ftw-app .drv-draft-status,
 body.ftw-app .drv-editor-status {
   color: var(--fg-muted);
@@ -2952,10 +2879,6 @@ body.ftw-app .diagnose-detail {
   body.ftw-app .overview-today-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  body.ftw-app .history-technical {
-    margin-top: 12px;
-    padding: 11px;
-  }
   /* Same rail alignment as desktop, but with the mobile 12 px gutter:
      header's outer border sits 12 px inside the viewport, matching
      main's 12 px content inset. */
@@ -3024,20 +2947,6 @@ body.ftw-app .diagnose-detail {
     justify-self: end;
   }
 
-  /* Drawer-only navigation buttons — styling for when the hamburger
-     drawer is open. Base `display: none` is hoisted out of the media
-     query below so desktop hides them globally (previously the rule
-     only fired at ≤720 px and the ▶/⏲ glyphs leaked into the header
-     right-cluster on wider viewports). */
-  body.ftw-app .drawer-nav-btn {
-    background: transparent;
-    border: 1px solid var(--line);
-    color: var(--fg);
-    font-family: var(--mono);
-    font-size: 14px;
-    cursor: pointer;
-  }
-
   /* Drawer layering: the drawer must sit above the energy-flow hero
      (which owns its own stacking context via the :host gradient) and
      the fuse-bar progress animations. 1000 is below the legacy modal
@@ -3062,12 +2971,10 @@ body.ftw-app .diagnose-detail {
     box-shadow: 0 10px 32px rgba(0, 0, 0, 0.45);
     z-index: 1001;
   }
-  /* .app-tabs stays hidden in the drawer — the drawer-nav-btn
-     duplicates replace it with consistent drawer styling. */
+  /* .mobile-destinations replaces .app-tabs on a phone. */
   body.ftw-app > header.menu-open .app-tabs {
     display: none;
   }
-  body.ftw-app > header.menu-open .header-right .drawer-nav-btn,
   body.ftw-app > header.menu-open .header-right .icon-btn,
   body.ftw-app > header.menu-open .header-right .settings-btn {
     width: 100%;
@@ -3077,11 +2984,6 @@ body.ftw-app .diagnose-detail {
     justify-content: flex-start;
     padding: 0 12px;
   }
-  body.ftw-app > header.menu-open .header-right .drawer-nav-btn.active {
-    background: var(--ink-raised);
-    border-color: var(--accent-e);
-    color: var(--accent-e);
-  }
   body.ftw-app > header.menu-open .header-right #ui-mode-toggle,
   body.ftw-app > header.menu-open .header-right .version {
     text-align: left;
@@ -3089,7 +2991,6 @@ body.ftw-app .diagnose-detail {
   /* Labels render next to the glyph in the drawer. Without this the
      hamburger menu is a column of cryptic icons — a hard-to-read UX
      on a narrow screen where tooltips are harder to reach. */
-  body.ftw-app > header.menu-open .header-right .drawer-nav-btn[data-menu-label]::after,
   body.ftw-app > header.menu-open .header-right .icon-btn[data-menu-label]::after,
   body.ftw-app > header.menu-open .header-right .settings-btn[data-menu-label]::after {
     content: attr(data-menu-label);

@@ -99,9 +99,6 @@ func TestComputePVCurtail_ReactsToPVOnlyExportAboveCeiling(t *testing.T) {
 	if abs(got["sungrow"]-6000) > 1e-3 {
 		t.Fatalf("want a 6000 W cap to remove the 1000 W overage, got %+v", got)
 	}
-	if !st.PVExportGuardActive {
-		t.Fatal("PVExportGuardActive = false while PV-only export is over the ceiling")
-	}
 	if st.PVExportResidualW != 0 {
 		t.Fatalf("fully controllable overage left %.2f W residual", st.PVExportResidualW)
 	}
@@ -136,9 +133,8 @@ func TestComputePVCurtail_DoesNotAttributeStorageExportToPV(t *testing.T) {
 	if got := ComputePVCurtail(st, store); got != nil {
 		t.Fatalf("storage export must not trigger a PV cap, got %+v", got)
 	}
-	if st.PVExportGuardActive || st.PVExportResidualW != 0 {
-		t.Fatalf("guard state = active:%v residual:%.2f, want inactive and zero",
-			st.PVExportGuardActive, st.PVExportResidualW)
+	if st.PVExportResidualW != 0 {
+		t.Fatalf("residual = %.2f W, want 0", st.PVExportResidualW)
 	}
 }
 
@@ -172,13 +168,14 @@ func TestComputePVCurtail_ResidualUsesMergedStricterCap(t *testing.T) {
 	emitPV(t, store, "unsupported", -6000)
 	emitMeter(t, store, "meter", -8000)
 
+	// The 1.5 W hold goes out as the 2 W floor, which the guard keeps.
 	got := findCurtail(ComputePVCurtail(st, store))
-	if abs(got["sungrow"]-1.5) > 1e-3 {
-		t.Fatalf("want the existing 1.5 W positive cap to stay tighter, got %+v", got)
+	if abs(got["sungrow"]-reactivePVCurtailFloorW) > 1e-3 {
+		t.Fatalf("want the hold at the 2 W floor, got %+v", got)
 	}
-	// The merged cap safely removes 1998.5 W of the 3000 W overage.
-	if abs(st.PVExportResidualW-1001.5) > 1e-3 {
-		t.Fatalf("residual = %.2f W, want 1001.5 W after the merged cap",
+	// The merged cap safely removes 1998 W of the 3000 W overage.
+	if abs(st.PVExportResidualW-1002) > 1e-3 {
+		t.Fatalf("residual = %.2f W, want 1002 W after the merged cap",
 			st.PVExportResidualW)
 	}
 }
@@ -212,9 +209,8 @@ func TestComputePVCurtail_UnsupportedPVOverageIsExposed(t *testing.T) {
 	if got := ComputePVCurtail(st, store); got != nil {
 		t.Fatalf("unsupported PV must not receive a cap, got %+v", got)
 	}
-	if !st.PVExportGuardActive || abs(st.PVExportResidualW-1000) > 1e-3 {
-		t.Fatalf("guard state = active:%v residual:%.2f, want active and 1000 W",
-			st.PVExportGuardActive, st.PVExportResidualW)
+	if abs(st.PVExportResidualW-1000) > 1e-3 {
+		t.Fatalf("residual = %.2f W, want 1000 W", st.PVExportResidualW)
 	}
 }
 
@@ -238,9 +234,8 @@ func TestComputePVCurtail_ReleasesReactiveCapBelowCeiling(t *testing.T) {
 	if len(got) != 1 || got[0].Driver != "sungrow" || got[0].LimitW != 0 {
 		t.Fatalf("want one curtail release below the ceiling, got %+v", got)
 	}
-	if st.PVExportGuardActive || st.PVExportResidualW != 0 {
-		t.Fatalf("guard state was not cleared: active:%v residual:%.2f",
-			st.PVExportGuardActive, st.PVExportResidualW)
+	if st.PVExportResidualW != 0 {
+		t.Fatalf("residual was not cleared: %.2f W", st.PVExportResidualW)
 	}
 }
 
@@ -456,6 +451,66 @@ func TestComputePVCurtail_ExpiredHoldReleasesDriver(t *testing.T) {
 	// And the hold itself should be evicted as a side effect of GetPVManualHold.
 	if _, active := st.GetPVManualHold(time.Now()); active {
 		t.Errorf("hold should be evicted after expiry")
+	}
+}
+
+// A hold at 0 W or a share under 1 W goes out as the 2 W floor. A driver
+// reads 0 W as no limit, so without the floor no command left at all.
+func TestComputePVCurtail_ManualHoldSendsFloor(t *testing.T) {
+	cases := map[string]struct {
+		hold PVManualHold
+		want map[string]float64
+	}{
+		"site off":     {PVManualHold{LimitW: 0}, map[string]float64{"sungrow": 2, "solaredge": 2}},
+		"small shares": {PVManualHold{LimitW: 2}, map[string]float64{"sungrow": 2, "solaredge": 2}},
+		"one off":      {PVManualHold{Driver: "sungrow", LimitW: 0}, map[string]float64{"sungrow": 2}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			st := NewState(0, 100, "meter")
+			st.SlotDirective = stubSlotDirective(SlotDirective{PVLimitW: 0})
+			st.SupportsPVCurtail = map[string]bool{"sungrow": true, "solaredge": true}
+			store := telemetry.NewStore()
+			emitPV(t, store, "sungrow", -3000)
+			emitPV(t, store, "solaredge", -1000)
+			tc.hold.ExpiresAt = time.Now().Add(time.Minute)
+			st.SetPVManualHold(tc.hold)
+
+			got := findCurtail(ComputePVCurtail(st, store))
+			if len(got) != len(tc.want) {
+				t.Fatalf("want %v, got %v", tc.want, got)
+			}
+			for d, w := range tc.want {
+				if abs(got[d]-w) > 1e-3 {
+					t.Errorf("%s: want %.1f W, got %v", d, w, got)
+				}
+			}
+		})
+	}
+}
+
+// A plan's cap that a 0 W hold replaced is still released when the hold ends.
+func TestComputePVCurtail_ZeroHoldThenExpiryReleasesPlanCap(t *testing.T) {
+	st := NewState(0, 100, "meter")
+	st.SupportsPVCurtail = map[string]bool{"sungrow": true}
+	store := telemetry.NewStore()
+	emitPV(t, store, "sungrow", -3000)
+
+	st.SlotDirective = stubSlotDirective(SlotDirective{PVLimitW: 1500})
+	if got := findCurtail(ComputePVCurtail(st, store)); got["sungrow"] != 1500 {
+		t.Fatalf("tick1: want sungrow=1500, got %v", got)
+	}
+
+	st.SlotDirective = stubSlotDirective(SlotDirective{PVLimitW: 0})
+	st.SetPVManualHold(PVManualHold{LimitW: 0, ExpiresAt: time.Now().Add(time.Minute)})
+	if got := findCurtail(ComputePVCurtail(st, store)); abs(got["sungrow"]-reactivePVCurtailFloorW) > 1e-3 {
+		t.Fatalf("tick2: want sungrow at the 2 W floor, got %v", got)
+	}
+
+	st.ManualPVHold.ExpiresAt = time.Now().Add(-time.Second)
+	t3 := ComputePVCurtail(st, store)
+	if len(t3) != 1 || t3[0].Driver != "sungrow" || t3[0].LimitW != 0 {
+		t.Fatalf("tick3: want a single release {sungrow, 0}, got %+v", t3)
 	}
 }
 

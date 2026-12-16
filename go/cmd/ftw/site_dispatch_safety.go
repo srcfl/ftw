@@ -110,6 +110,19 @@ func siteDispatchNow(
 	return siteDispatchGateLocked(tel, ctrl, timeout, now)
 }
 
+// siteMeterWatchdog is the site meter's driver and how old its reading may
+// be, read under cfgMu.
+func siteMeterWatchdog(cfgMu *sync.RWMutex, cfg *config.Config) (string, time.Duration) {
+	cfgMu.RLock()
+	meter := cfg.SiteMeterDriver()
+	watchdog := time.Duration(cfg.Site.WatchdogTimeoutS) * time.Second
+	cfgMu.RUnlock()
+	if watchdog <= 0 {
+		watchdog = 60 * time.Second
+	}
+	return meter, watchdog
+}
+
 // siteDispatchGateLocked is the pre-dispatch verdict the tick and
 // siteDispatchNow share: the site meter's age and phase currents, and
 // whether it repeats one reading while FTW's devices move. Call it with

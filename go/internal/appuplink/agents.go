@@ -45,11 +45,8 @@ func (a *AgentAccess) WidenAgent(deviceID string, m protocol.AgentWiden) (protoc
 // revoke; the grant is already gone, so its next call fails either way.
 func (a *AgentAccess) RevokeAgent(id string) error {
 	removed, err := a.Enroll.Revoke(id, appenroll.OverASession)
-	if err != nil {
-		return err
-	}
 	a.drop(removed)
-	return nil
+	return err
 }
 
 func (a *AgentAccess) drop(removed []appenroll.Removed) {

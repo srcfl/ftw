@@ -102,7 +102,7 @@ func TestEnergyPeaksWithoutTariffGivesEachDaysHighestHour(t *testing.T) {
 func TestEnergyPeaksWithTariffGivesTopHoursAndBasis(t *testing.T) {
 	// The night-weighted rule counts every day, so the fixture's weekdays
 	// do not matter.
-	srv, last := peaksFixture(t, &config.Price{Zone: "SE3", DemandPricePerKW: 5000, DemandTopN: 2, DemandNightWeight: 0.5, VATPercent: 25})
+	srv, last := peaksFixture(t, &config.Price{Zone: "SE3", DemandPricePerKW: 5000, DemandTopN: 2, DemandNightWeight: 0.5})
 	body := getPeaks(t, srv, "?month="+last.Format("2006-01"), http.StatusOK)
 	if body.Hours != "all_night_weighted" || body.Night != 0.5 {
 		t.Fatalf("rule = %q %.2f, want all_night_weighted 0.5", body.Hours, body.Night)
@@ -115,6 +115,22 @@ func TestEnergyPeaksWithTariffGivesTopHoursAndBasis(t *testing.T) {
 	}
 	if body.BasisKW == nil || *body.BasisKW != 7.0 {
 		t.Fatalf("basis = %v, want 7.0", body.BasisKW)
+	}
+}
+
+// The demand tariff is taxed at the rate the spot totals use: 25 % when the
+// home never set VAT, and an explicit 0 % stays 0 %.
+func TestEnergyPeaksTariffUsesTheSameVATAsPrices(t *testing.T) {
+	zero := 0.0
+	for _, tc := range []struct {
+		vat  *float64
+		want float64
+	}{{nil, 25}, {&zero, 0}} {
+		srv, last := peaksFixture(t, &config.Price{Zone: "SE3", DemandPricePerKW: 5000, VATPercent: tc.vat})
+		body := getPeaks(t, srv, "?month="+last.Format("2006-01"), http.StatusOK)
+		if body.Tariff["vat_percent"] != tc.want {
+			t.Fatalf("vat %v: tariff reports %v %%, want %v", tc.vat, body.Tariff["vat_percent"], tc.want)
+		}
 	}
 }
 

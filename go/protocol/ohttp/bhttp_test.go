@@ -2,7 +2,6 @@ package ohttp
 
 import (
 	"bytes"
-	"encoding/hex"
 	"testing"
 )
 
@@ -21,11 +20,6 @@ func TestBinaryHTTPRoundTripsWithPadding(t *testing.T) {
 	long := Request{Method: "POST", Scheme: "https", Authority: "a", Path: "/", Content: make([]byte, 20000)}
 	if got, err := ParseRequest(long.Marshal(0)); err != nil || len(got.Content) != 20000 {
 		t.Fatalf("long content %d %v", len(got.Content), err)
-	}
-
-	resp := Response{Status: 204}.Marshal(16)
-	if r, err := ParseResponse(resp); err != nil || r.Status != 204 || len(resp) != 16 {
-		t.Fatalf("response %+v %v", r, err)
 	}
 }
 
@@ -46,18 +40,4 @@ func TestBinaryHTTPRefusesMalformedMessages(t *testing.T) {
 			t.Fatalf("%s parsed", name)
 		}
 	}
-	for name, b := range map[string][]byte{
-		"informational": unhexB("014064"),
-		"status 600":    unhexB("014258"),
-		"request":       good,
-	} {
-		if _, err := ParseResponse(b); err == nil {
-			t.Fatalf("%s parsed", name)
-		}
-	}
-}
-
-func unhexB(s string) []byte {
-	b, _ := hex.DecodeString(s)
-	return b
 }

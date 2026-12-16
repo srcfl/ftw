@@ -1100,16 +1100,20 @@ func (b *Bridge) publishState() {
 	planStale := b.ctrl.PlanStale
 	b.ctrlMu.Unlock()
 
+	meter := b.tel.Get(siteMeter, telemetry.DerMeter)
+	meterLive := meter == nil || b.tel.DriverHealth(siteMeter).TelemetryLive()
 	gridW := 0.0
-	if r := b.tel.Get(siteMeter, telemetry.DerMeter); r != nil {
-		gridW = r.SmoothedW
+	if meter != nil {
+		gridW = meter.SmoothedW
 	}
 	var pvW, batW, sumSoC float64
 	var socCount int
-	for _, r := range b.tel.ReadingsByType(telemetry.DerPV) {
+	pvs, pvLive := b.tel.SiteReadings(telemetry.DerPV)
+	for _, r := range pvs {
 		pvW += r.SmoothedW
 	}
-	for _, r := range b.tel.ReadingsByType(telemetry.DerBattery) {
+	bats, batLive := b.tel.SiteReadings(telemetry.DerBattery)
+	for _, r := range bats {
 		batW += r.SmoothedW
 		if r.SoC != nil {
 			sumSoC += *r.SoC
@@ -1128,19 +1132,13 @@ func (b *Bridge) publishState() {
 	}
 	live := b.tel.LiveMeasurementNow(siteMeter, options)
 
-	b.publishValue("grid_w", gridW)
-	b.publishValue("pv_w", pvW)
-	b.publishValue("bat_w", batW)
+	b.publishLive(b.stateTopic("grid_w"), gridW, meterLive)
+	b.publishLive(b.stateTopic("pv_w"), pvW, pvLive)
+	b.publishLive(b.stateTopic("bat_w"), batW, batLive)
 	b.publishValue("ev_w", evW)
 	b.publishValue("v2x_w", v2xW)
-	if live.LoadKnown {
-		b.publishValue("load_w", live.LoadW)
-	} else {
-		// HA's numeric MQTT sensors ignore an empty payload. The literal
-		// None replaces the previous value with unknown.
-		b.publishString("load_w", "None")
-	}
-	b.publishValue("bat_soc_pct", units.PercentFromFraction(avgSoC))
+	b.publishLive(b.stateTopic("load_w"), live.LoadW, live.LoadKnown)
+	b.publishLive(b.stateTopic("bat_soc_pct"), units.PercentFromFraction(avgSoC), batLive)
 	b.publishValue("grid_target_w", gridTarget)
 	b.publishValue("peak_limit_w", peakLimit)
 	b.publishValue("peak_import_ceiling_w", peakCeiling)
@@ -1154,7 +1152,7 @@ func (b *Bridge) publishState() {
 	b.syncLegacyCover(b.discoveryDevice(), batteryCoversEV, false)
 
 	// ---- Per-phase power + current (from site meter DerReading.Data) ----
-	if r := b.tel.Get(siteMeter, telemetry.DerMeter); r != nil && len(r.Data) > 0 {
+	if meter != nil && len(meter.Data) > 0 {
 		var phase struct {
 			L1W *float64 `json:"l1_w"`
 			L2W *float64 `json:"l2_w"`
@@ -1163,24 +1161,24 @@ func (b *Bridge) publishState() {
 			L2A *float64 `json:"l2_a"`
 			L3A *float64 `json:"l3_a"`
 		}
-		if json.Unmarshal(r.Data, &phase) == nil {
+		if json.Unmarshal(meter.Data, &phase) == nil {
 			if phase.L1W != nil {
-				b.publishValue("phase_1_w", *phase.L1W)
+				b.publishLive(b.stateTopic("phase_1_w"), *phase.L1W, meterLive)
 			}
 			if phase.L2W != nil {
-				b.publishValue("phase_2_w", *phase.L2W)
+				b.publishLive(b.stateTopic("phase_2_w"), *phase.L2W, meterLive)
 			}
 			if phase.L3W != nil {
-				b.publishValue("phase_3_w", *phase.L3W)
+				b.publishLive(b.stateTopic("phase_3_w"), *phase.L3W, meterLive)
 			}
 			if phase.L1A != nil {
-				b.publishValue("phase_1_a", *phase.L1A)
+				b.publishLive(b.stateTopic("phase_1_a"), *phase.L1A, meterLive)
 			}
 			if phase.L2A != nil {
-				b.publishValue("phase_2_a", *phase.L2A)
+				b.publishLive(b.stateTopic("phase_2_a"), *phase.L2A, meterLive)
 			}
 			if phase.L3A != nil {
-				b.publishValue("phase_3_a", *phase.L3A)
+				b.publishLive(b.stateTopic("phase_3_a"), *phase.L3A, meterLive)
 			}
 		}
 	}
@@ -1214,28 +1212,30 @@ func (b *Bridge) publishState() {
 	// ---- Per-driver ----
 	dev := b.discoveryDevice()
 	for _, name := range b.driverNames {
+		h := b.tel.DriverHealth(name)
+		live := h.TelemetryLive()
 		if r := b.tel.Get(name, telemetry.DerMeter); r != nil {
-			b.publishDriver(name, "meter_w", r.SmoothedW)
+			b.publishLive(b.driverTopic(name, "meter_w"), r.SmoothedW, live)
 		}
 		if r := b.tel.Get(name, telemetry.DerPV); r != nil {
-			b.publishDriver(name, "pv_w", r.SmoothedW)
+			b.publishLive(b.driverTopic(name, "pv_w"), r.SmoothedW, live)
 		}
 		if r := b.tel.Get(name, telemetry.DerBattery); r != nil {
-			b.publishDriver(name, "bat_w", r.SmoothedW)
+			b.publishLive(b.driverTopic(name, "bat_w"), r.SmoothedW, live)
 			if r.SoC != nil {
-				b.publishDriver(name, "bat_soc_pct", units.PercentFromFraction(*r.SoC))
+				b.publishLive(b.driverTopic(name, "bat_soc_pct"), units.PercentFromFraction(*r.SoC), live)
 			}
 		}
 		if r := b.tel.Get(name, telemetry.DerV2X); r != nil {
-			b.publishDriver(name, "v2x_w", r.SmoothedW)
+			b.publishLive(b.driverTopic(name, "v2x_w"), r.SmoothedW, live)
 			if r.SoC != nil {
-				b.publishDriver(name, "v2x_vehicle_soc_pct", units.PercentFromFraction(*r.SoC))
+				b.publishLive(b.driverTopic(name, "v2x_vehicle_soc_pct"), units.PercentFromFraction(*r.SoC), live)
 			}
 		}
 
 		// Health: boolean state + rich JSON attributes.
 		online := false
-		if h := b.tel.DriverHealth(name); h != nil {
+		if h != nil {
 			online = h.IsOnline()
 			attrs := map[string]any{
 				"status":             h.Status.String(),
@@ -1281,7 +1281,7 @@ func (b *Bridge) publishState() {
 		if !known {
 			b.announceEVDriver(dev, name)
 		}
-		b.publishDriver(name, "ev_w", r.SmoothedW)
+		b.publishLive(b.driverTopic(name, "ev_w"), r.SmoothedW, b.tel.DriverHealth(name).TelemetryLive())
 		// Publish raw Data as JSON attributes so HA can surface charging_state,
 		// charge_limit_pct, and any other fields the driver emits.
 		attrs := map[string]any{
@@ -1449,6 +1449,16 @@ func (b *Bridge) publishKWh(name string, wh float64) {
 }
 func (b *Bridge) publishString(name string, s string) {
 	b.publish(b.stateTopic(name), []byte(s), false)
+}
+
+// publishLive sends v, or None while its source is not live. HA's numeric
+// MQTT sensors ignore an empty payload; None sets them to unknown.
+func (b *Bridge) publishLive(topic string, v float64, live bool) {
+	if !live {
+		b.publish(topic, []byte("None"), false)
+		return
+	}
+	b.publish(topic, []byte(strconv.FormatFloat(v, 'f', 2, 64)), false)
 }
 func (b *Bridge) publishDriver(driver, field string, v float64) {
 	b.publish(b.driverTopic(driver, field), []byte(strconv.FormatFloat(v, 'f', 2, 64)), false)

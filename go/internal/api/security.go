@@ -273,6 +273,7 @@ func protectedReadPath(path string) bool {
 	switch path {
 	case "/api/config",
 		"/api/setup/draft",
+		"/api/setup/plan",
 		"/api/support/dump",
 		"/api/support/report",
 		"/api/logs",

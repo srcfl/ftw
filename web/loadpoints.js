@@ -138,10 +138,9 @@
     return '';
   }
 
-  // Badge: small pill matching the existing .ftw-badge convention from
-  // ftw-badge.js / app.css. Uses theme tokens so light mode flips
-  // correctly. Two variants: "on" = amber accent (matches .accent-e
-  // affordance), "off" = muted hairline.
+  // Badge: small pill in theme tokens so light mode flips correctly. Two
+  // variants: "on" = amber accent (matches .accent-e affordance), "off" =
+  // muted hairline.
   function badge(label, on) {
     const cls = on ? 'lp-badge lp-badge-on' : 'lp-badge';
     return `<span class="${cls}">${label}</span>`;

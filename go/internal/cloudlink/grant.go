@@ -14,6 +14,7 @@ import (
 	"os"
 	"slices"
 
+	"github.com/srcfl/ftw/go/internal/durablefile"
 	"github.com/srcfl/ftw/go/protocol"
 	"github.com/srcfl/ftw/go/protocol/cloudwire"
 )
@@ -182,8 +183,6 @@ func loadKey(path string) (*ecdsa.PrivateKey, error) {
 
 // createKey makes cloud.key, and never replaces one: a key on disk is a
 // home id phones may already dial, and a silent new one would strand them.
-// os.Link fails when the file exists, so a race with another writer cannot
-// replace it either.
 func createKey(path string) (*ecdsa.PrivateKey, error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -193,12 +192,7 @@ func createKey(path string) (*ecdsa.PrivateKey, error) {
 	if err != nil {
 		return nil, err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}), 0o600); err != nil {
-		return nil, fmt.Errorf("cloudlink: writing %s: %w", tmp, err)
-	}
-	defer os.Remove(tmp)
-	if err := os.Link(tmp, path); err != nil {
+	if err := durablefile.Create(path, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}), 0o600); err != nil {
 		return nil, fmt.Errorf("cloudlink: %s: %w", path, err)
 	}
 	return key, nil

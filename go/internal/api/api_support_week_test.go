@@ -305,3 +305,62 @@ func TestSupportWeekOnANewBox(t *testing.T) {
 		t.Errorf("week table has %d rows for an hour of data:\n%s", rows, week)
 	}
 }
+
+// The help report reads only the battery and charger series. A charger added
+// midweek does not make the box new: the grid energy before it is stored.
+func TestSupportWeekStartsWithTheHistoryNotTheCharger(t *testing.T) {
+	st, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	now := time.Now()
+	var history []state.HistoryPoint
+	var samples []state.Sample
+	for ts := now.AddDate(0, 0, -8); ts.Before(now); ts = ts.Add(5 * time.Minute) {
+		history = append(history, state.HistoryPoint{TsMs: ts.UnixMilli(), GridW: 1500, LoadW: 1500, JSON: `{}`})
+		if ts.After(now.AddDate(0, 0, -3)) {
+			samples = append(samples, state.Sample{Driver: "easee", Metric: "ev_w", TsMs: ts.UnixMilli(), Unit: "W"})
+		}
+	}
+	if err := st.BulkRecordHistory(history); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordSamples(samples); err != nil {
+		t.Fatal(err)
+	}
+	srv := New(&Deps{
+		Ctrl: control.NewState(0, 50, "meter"), CtrlMu: &sync.Mutex{},
+		Tel: telemetry.NewStore(), LogRing: telemetry.NewLogRing(), Version: "test", State: st,
+	})
+	for _, allSeries := range []bool{false, true} {
+		report, _, _ := srv.buildSupportReport(context.Background(), func() time.Time { return now }, allSeries)
+		week := sectionOf(report, "## What happened over the last week")
+		if strings.Contains(week, "no stored data") || strings.Contains(week, "The stored week starts late") {
+			t.Errorf("all series %v: eight stored days read as a new box:\n%s", allSeries, week)
+		}
+	}
+}
+
+// A box with neither battery nor charger is as new as its history.
+func TestSupportWeekOnANewBoxWithOnlyAMeter(t *testing.T) {
+	st, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	now := time.Now()
+	for ts := now.Add(-time.Hour); ts.Before(now); ts = ts.Add(time.Minute) {
+		if err := st.RecordHistory(state.HistoryPoint{TsMs: ts.UnixMilli(), GridW: 1500, LoadW: 1500, JSON: `{}`}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	srv := New(&Deps{
+		Ctrl: control.NewState(0, 50, "meter"), CtrlMu: &sync.Mutex{},
+		Tel: telemetry.NewStore(), LogRing: telemetry.NewLogRing(), Version: "test", State: st,
+	})
+	report, _, _ := srv.buildSupportReport(context.Background(), func() time.Time { return now }, false)
+	if week := sectionOf(report, "## What happened over the last week"); !strings.Contains(week, "The stored week starts late") {
+		t.Errorf("the empty days before the install should fold into one row:\n%s", week)
+	}
+}

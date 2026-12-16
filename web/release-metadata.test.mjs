@@ -14,13 +14,6 @@ const releaseWorkflow = readFileSync(
   join(repoRoot, ".github", "workflows", "release.yml"),
   "utf8",
 );
-const betaWorkflow = readFileSync(
-  join(repoRoot, ".github", "workflows", "beta.yml"),
-  "utf8",
-);
-const stateSchema = JSON.parse(
-  readFileSync(join(repoRoot, "state-schema.json"), "utf8"),
-);
 const changesetCheckWorkflow = readFileSync(
   join(repoRoot, ".github", "workflows", "changeset-check.yml"),
   "utf8",
@@ -76,19 +69,10 @@ function runWorkflowStep(stepName, env) {
 }
 
 describe("release metadata", () => {
-  it("keeps master on the native 0.x line and reserves Docker dispatch for 2.x", () => {
+  it("keeps master on the native 0.x line", () => {
     const version = /^0\.(\d+)\.(\d+)$/.exec(packageJSON.version);
     assert.ok(version, `Core must use a native 0.x version, got ${packageJSON.version}`);
     assert.ok(Number(version[1]) >= 131, "native versions start at 0.131.0");
-
-    const dockerGuard = releaseWorkflow.indexOf(
-      'bash scripts/check-legacy-release-line.sh "v${version}"',
-    );
-    const versionAction = releaseWorkflow.indexOf("uses: changesets/action@v2");
-    const stableTagWrite = releaseWorkflow.indexOf('git tag -a "${TAG}"');
-    assert.ok(dockerGuard >= 0 && dockerGuard < versionAction);
-    assert.ok(dockerGuard < stableTagWrite);
-    assert.match(betaWorkflow, /bash scripts\/check-legacy-release-line\.sh "\$\{TAG\}"/);
   });
 
   it("keeps package.json and package-lock.json root identity in sync", () => {
@@ -105,34 +89,6 @@ describe("release metadata", () => {
       /changeset version.+npm install --package-lock-only/,
     );
     assert.match(releaseWorkflow, /version-script:\s+npm run version-packages/);
-  });
-
-  it("reads the changesets output name its action major publishes", () => {
-    // changesets/action v2 renamed every input and output to kebab-case.
-    // A stale `hasChangesets` reads as empty, so the stable promotion
-    // steps guarded by it would skip in silence and release nothing.
-    assert.match(releaseWorkflow, /uses: changesets\/action@v2\b/);
-    assert.doesNotMatch(releaseWorkflow, /outputs\.hasChangesets/);
-    assert.match(releaseWorkflow, /outputs\.has-changesets/);
-  });
-
-  it("publishes the state schema in beta and stable release notes", () => {
-    assert.ok(Number.isInteger(stateSchema.version) && stateSchema.version > 0);
-    // Cores before v3.6.0-beta.1 read only the legacy marker and copy their
-    // whole history when it differs from their schema, 4 (#1302).
-    assert.equal(stateSchema.legacy_marker, 4);
-    assert.match(betaWorkflow, /require\('\.\/state-schema\.json'\)\.version/);
-    assert.match(betaWorkflow, /require\('\.\/state-schema\.json'\)\.legacy_marker/);
-    assert.match(
-      betaWorkflow,
-      /--notes "\$\(printf '<!-- ftw-state-schema:%s -->\\n<!-- ftw-state-schema-v2:%s -->' "\$\{LEGACY_MARKER\}" "\$\{STATE_SCHEMA\}"\)"/,
-    );
-    assert.match(releaseWorkflow, /require\('\.\/state-schema\.json'\)\.version/);
-    assert.match(releaseWorkflow, /require\('\.\/state-schema\.json'\)\.legacy_marker/);
-    assert.match(
-      releaseWorkflow,
-      /<!-- ftw-state-schema:%s -->\\n<!-- ftw-state-schema-v2:%s -->\\n' "\$\{LEGACY_MARKER\}" "\$\{STATE_SCHEMA\}" >> release-notes\.md/,
-    );
   });
 
   it("validates Changesets against the fetched PR base", () => {
@@ -231,48 +187,5 @@ describe("release metadata", () => {
     assert.match(changesetCheckWorkflow, /GITHUB_STEP_SUMMARY/);
     assert.match(changesetCheckWorkflow, /npx changeset status/);
     assert.doesNotMatch(changesetCheckWorkflow, /continue-on-error/);
-  });
-
-  it("checks the completed paired beta before any stable write", () => {
-    const prereleaseCheck = releaseWorkflow.indexOf(
-      'BETA_RELEASE_JSON="$(gh release view "${BETA_TAG}"',
-    );
-    const coreImageCheck = releaseWorkflow.indexOf(
-      'verify_beta_image "ghcr.io/srcfl/ftw:${BETA_TAG}"',
-    );
-    const updaterImageCheck = releaseWorkflow.indexOf(
-      'verify_beta_image "ghcr.io/srcfl/ftw-updater:${BETA_TAG}"',
-    );
-    const stableTagWrite = releaseWorkflow.indexOf('git tag -a "${TAG}"');
-    const stableReleaseWrite = releaseWorkflow.indexOf(
-      'gh release create "${TAG}"',
-    );
-    const assetDispatch = releaseWorkflow.lastIndexOf(
-      "gh workflow run release-assets.yml",
-    );
-
-    assert.ok(prereleaseCheck >= 0, "stable must require a completed beta release");
-    assert.ok(coreImageCheck >= 0, "stable must inspect the Core beta image");
-    assert.ok(updaterImageCheck >= 0, "stable must inspect the updater beta image");
-    assert.ok(stableTagWrite > updaterImageCheck, "beta checks must precede the stable tag");
-    assert.ok(
-      stableReleaseWrite > updaterImageCheck,
-      "beta checks must precede the stable release",
-    );
-    assert.ok(assetDispatch > updaterImageCheck, "beta checks must precede asset dispatch");
-    assert.match(releaseWorkflow, /BETA_COMMIT.+GITHUB_SHA/s);
-    assert.match(releaseWorkflow, /\.tagName == \$tag/);
-    assert.match(releaseWorkflow, /\.isDraft == false/);
-    assert.match(releaseWorkflow, /\.isPrerelease == true/);
-    assert.match(releaseWorkflow, /\.publishedAt/);
-    assert.match(
-      releaseWorkflow,
-      /python3 - "\$\{metadata\}" "\$\{GITHUB_SHA\}" "\$\{VERSION\}"/,
-    );
-    assert.match(releaseWorkflow, /current_digest.+expected_digest/s);
-    assert.match(releaseWorkflow, /image_ref.+expected_digest/s);
-    assert.match(releaseWorkflow, /required_platforms = \("linux\/amd64", "linux\/arm64"\)/);
-    assert.match(releaseWorkflow, /org\.opencontainers\.image\.revision/);
-    assert.match(releaseWorkflow, /org\.opencontainers\.image\.version/);
   });
 });
