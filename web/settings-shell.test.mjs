@@ -531,6 +531,21 @@ describe("charger setup navigation and saves", () => {
     context.navigateTab('control');
     assert.equal(elements['settings-save'].hidden, false);
   });
+
+  it("sends the revision of the Chargers tab's own write with the next Save", async () => {
+    // The Chargers tab writes the config itself, and each accepted write moves
+    // the revision. A Save that still names the opening revision gets 409.
+    const rig = loadShell({ loadpoints: [] });
+    let context;
+    rig.tabs.control = { render: ctx => { context = ctx; return ''; } };
+    rig.elements['settings-btn'].handlers.click();
+    await settled();
+    rig.responses['/api/config'] = () => Promise.resolve({ ok: true, status: 200,
+      headers: { get: () => '"config-8"' }, json: () => Promise.resolve({ loadpoints: [] }) });
+    await context.apiFetch('/api/config', { method: 'POST', headers: { 'If-Match': '"config-7"' }, body: '{}' });
+    await context.saveConfig();
+    assert.equal(rig.requests.at(-1).opts.headers['If-Match'], '"config-8"');
+  });
 });
 
 async function electricalShell(fuse) {
