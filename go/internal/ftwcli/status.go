@@ -92,6 +92,11 @@ type health struct {
 		Migration struct {
 			State string `json:"state"`
 		} `json:"migration"`
+		// SeriesHour is "not_imported" while older device charts wait for a
+		// release that can import them.
+		SeriesHour struct {
+			State string `json:"state"`
+		} `json:"series_hour"`
 		Writer struct {
 			CommitFailures uint64 `json:"commit_failures"`
 		} `json:"writer"`
@@ -224,7 +229,15 @@ func runStatus(args []string, out io.Writer, e env) error {
 	fmt.Fprintf(out, "Health:   %s; %s\n", h.Status, h.drivers())
 	c.printDrivers(ctx, out)
 	if h.History != nil {
-		fmt.Fprintf(out, "History:  %s; %d write failures\n", orUnknown(h.History.Migration.State), h.History.Writer.CommitFailures)
+		left := h.History.SeriesHour.State == "not_imported"
+		state := orUnknown(h.History.Migration.State)
+		if left {
+			state = "some older device charts are missing"
+		}
+		fmt.Fprintf(out, "History:  %s; %d write failures\n", state, h.History.Writer.CommitFailures)
+		if left {
+			fmt.Fprintf(out, "Import:   %s\n", oldHistoryLeft)
+		}
 	}
 	if h.Disk != nil {
 		fmt.Fprintf(out, "Disk:     %s\n", h.Disk.line())
@@ -358,6 +371,12 @@ func (c *client) printUnusedRollbackPoints(ctx context.Context, out io.Writer) {
 	fmt.Fprintf(out, "Unused:   %d rollback points from older updates, %s, in %s; native Core does not use them\n",
 		len(list.Snapshots), formatBytes(size), list.Dir)
 }
+
+// oldHistoryLeft says what a box is missing whose old history was never fully
+// imported. The dashboard shows the same in web/history-maintenance.js.
+const oldHistoryLeft = "site charts, energy and cost are complete, and the old files are still on the box. " +
+	"Go back to v0.197 and wait until it has imported them: " +
+	"https://github.com/srcfl/ftw/blob/master/docs/backup-and-restore.md#finish-an-old-history-import"
 
 // offlineRollback is the way back when Core does not start, for an install
 // made by install.sh.

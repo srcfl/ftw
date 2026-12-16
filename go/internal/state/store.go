@@ -40,6 +40,7 @@ type Store struct {
 	aggregateHistory  atomic.Bool
 	history           *sql.DB
 	historyPath       string
+	oldHistoryLeft    bool // v0.197 could still import some; set by OpenForCore
 	historyWriteMu    sync.Mutex
 	historyWriter     *historyWriter
 	maintenanceRunMu  sync.Mutex

@@ -323,6 +323,35 @@ func TestRollbackReturnsToThePreviousRelease(t *testing.T) {
 	}
 }
 
+// The migration still reads "complete" for older readers, so the leftover
+// comes from series_hour alone. A Core that does not send it has nothing left.
+func TestStatusShowsOldHistoryLeftOnTheBox(t *testing.T) {
+	for series, left := range map[string]bool{
+		`,"series_hour":{"state":"not_imported","ready":false}`: true,
+		`,"series_hour":{"state":"not_imported","ready":true}`:  true,
+		`,"series_hour":{"state":"complete","ready":true}`:      false,
+		``: false,
+	} {
+		f, srv := newFakeCore(t)
+		f.on("GET", "/api/health", reply(200, `{"status":"ok","history_storage":{"migration":{"state":"complete"},"writer":{"commit_failures":0}`+series+`}}`))
+		f.on("GET", "/api/version/check", reply(200, `{"current":"v0.198.0-beta.1","native":true,"channel":"beta"}`))
+		f.on("GET", "/api/version/update/status", reply(200, `{"state":"idle"}`))
+		f.on("GET", "/api/version/snapshots", reply(200, `{}`))
+		f.on("GET", "/api/backups", reply(200, `{}`))
+		code, out, _ := runCLI(t, testEnv(), "status", "--url", srv.URL)
+		if code != exitOK {
+			t.Fatalf("%s: exit %d", series, code)
+		}
+		want := "History:  complete; 0 write failures\n"
+		if left {
+			want = "History:  some older device charts are missing; 0 write failures\nImport:   " + oldHistoryLeft + "\n"
+		}
+		if !strings.Contains(out, want) || strings.Contains(out, "v0.197") != left {
+			t.Fatalf("%s: want %q in\n%s", series, want, out)
+		}
+	}
+}
+
 func TestStatusShowsReleaseLastRunAndHealth(t *testing.T) {
 	f, srv := newFakeCore(t)
 	f.on("GET", "/api/health", reply(200, `{"status":"ok","drivers_ok":1,"history_storage":{"migration":{"state":"complete"},"writer":{"commit_failures":0}}}`))

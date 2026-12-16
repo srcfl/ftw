@@ -47,17 +47,19 @@ func (s *Store) seriesHoursReady() bool {
 	return n > 0
 }
 
-// seriesHourStatus says whether long charts may read the hourly summaries
-// alone. "not_imported" is a box whose older history was never fully imported;
-// charts then read the summaries together with the finer rows.
+// seriesHourStatus says "not_imported" on a box whose older device history was
+// never fully imported, and "complete" on any other. ready is whether long
+// charts may read the hourly summaries alone; without it they read the
+// summaries together with the finer rows.
 func (s *Store) seriesHourStatus() map[string]any {
 	if s == nil || s.history == nil {
 		return map[string]any{"state": "unavailable"}
 	}
-	if s.seriesHoursReady() {
-		return map[string]any{"state": "complete", "ready": true}
+	ready := s.seriesHoursReady()
+	if s.oldHistoryLeft || !ready {
+		return map[string]any{"state": "not_imported", "ready": ready}
 	}
-	return map[string]any{"state": "not_imported", "ready": false}
+	return map[string]any{"state": "complete", "ready": true}
 }
 
 type seriesHourAcc struct {

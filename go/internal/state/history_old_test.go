@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"database/sql"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -207,45 +210,88 @@ func dropMarkers(t *testing.T, path string, names ...string) {
 	}
 }
 
+// oldFile is what the tests put in cold/: readable to a check of the first and
+// last bytes, or not.
+func oldFile(rel string, readable bool) string {
+	if readable {
+		return "PAR1" + rel + "PAR1"
+	}
+	return "PAR1" + rel
+}
+
 // A box that never finished the old import starts, says once which release
-// can finish it, and changes neither the files nor the rows.
+// can finish it, and changes neither the files nor the rows. A file that is
+// imported, or that no release can read, is no reason to go back.
 func TestUnimportedHistoryIsLeftInPlace(t *testing.T) {
+	const day, next = "2026/01/02.parquet", "2026/01/03.parquet"
+	const bucket, legacy = "2026/01/02.buckets.parquet", "2026/01/02.legacy-buckets.parquet"
+	exec := func(query string, args ...any) func(*testing.T, *sql.DB) {
+		return func(t *testing.T, db *sql.DB) {
+			if _, err := db.Exec(query, args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	hash := func(rel string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(oldFile(rel, true)))) }
+	dayReceipt := func(rel, sum string) func(*testing.T, *sql.DB) {
+		return exec(`INSERT INTO ts_archive_days(path,sha256) VALUES(?,?)`, rel, sum)
+	}
+	bucketReceipt := func(rel string) func(*testing.T, *sql.DB) {
+		return exec(`INSERT INTO history_migrations(name) VALUES(?)`, "plain-archive:"+hash(rel))
+	}
+	noMarker := exec(`DELETE FROM history_migrations WHERE name=?`, seriesHoursMigration)
+	type seed = []func(*testing.T, *sql.DB)
 	for _, tc := range []struct {
-		name  string
-		files []string
-		seed  func(t *testing.T, path string)
-		ready bool // the summaries already cover every reading
-		quiet bool // no release can import what is left
+		name   string
+		files  []string
+		broken []string // files no release can read
+		seed   seed
+		ready  bool // the summaries already cover every reading
+		quiet  bool // no release can import what is left
 	}{
-		{name: "sample day without marker", files: []string{"2026/01/02.parquet"}, seed: func(t *testing.T, path string) { dropMarkers(t, path, seriesHoursMigration) }},
-		{name: "bucket day without marker", files: []string{"2026/01/02.buckets.parquet", "2026/01/02.legacy-buckets.parquet"}, seed: func(t *testing.T, path string) { dropMarkers(t, path, seriesHoursMigration) }},
-		{name: "bucket day with marker", files: []string{"2026/01/02.buckets.parquet"}, ready: true},
-		{name: "unreadable bucket day", files: []string{"2026/01/02.buckets.parquet.unreadable"}, seed: func(t *testing.T, path string) { dropMarkers(t, path, seriesHoursMigration) }, ready: true, quiet: true},
-		{name: "planner days", files: []string{"diagnostics/2026/01/02.parquet"}, ready: true, quiet: true},
-		{name: "raw rows in history.db", seed: func(t *testing.T, path string) {
-			dropMarkers(t, path, seriesHoursMigration)
+		{name: "sample day without marker", files: []string{day}, seed: seed{noMarker}},
+		{name: "half the sample days imported", files: []string{day, next}, seed: seed{noMarker, dayReceipt(day, hash(day))}},
+		{name: "sample day changed after its import", files: []string{day}, seed: seed{noMarker, dayReceipt(day, hash(next))}},
+		{name: "imported sample day without marker", files: []string{day}, seed: seed{noMarker, dayReceipt(day, hash(day))}, ready: true, quiet: true},
+		{name: "imported sample day with marker", files: []string{day}, seed: seed{dayReceipt(day, hash(day))}, ready: true, quiet: true},
+		{name: "sample day v0.197 went past", files: []string{day}, ready: true, quiet: true},
+		{name: "unreadable sample day", broken: []string{day}, seed: seed{noMarker}, ready: true, quiet: true},
+		{name: "unreadable sample day beside one to import", files: []string{next}, broken: []string{day}, seed: seed{noMarker}},
+		{name: "bucket day without marker", files: []string{bucket, legacy}, seed: seed{noMarker}},
+		{name: "bucket day with marker", files: []string{bucket}, ready: true},
+		{name: "imported bucket day", files: []string{bucket}, seed: seed{bucketReceipt(bucket)}, ready: true, quiet: true},
+		{name: "one bucket day of two imported", files: []string{bucket, "2026/01/03.buckets.parquet"}, seed: seed{bucketReceipt(bucket)}, ready: true},
+		{name: "unreadable bucket day", broken: []string{bucket}, seed: seed{noMarker}, ready: true, quiet: true},
+		{name: "unreadable bucket day moved aside", files: []string{legacy}, broken: []string{bucket + ".unreadable"}, seed: seed{noMarker}, ready: true, quiet: true},
+		{name: "planner days", files: []string{"diagnostics/" + day}, ready: true, quiet: true},
+		{name: "raw rows in history.db", seed: seed{noMarker, exec(`INSERT INTO ts_samples VALUES(7,9,1000,5)`)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path, hour, frozen := v0155Store(t)
 			db, err := openDurableHistory(historyDatabasePath(path))
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer db.Close()
-			if _, err := db.Exec(`INSERT INTO ts_samples VALUES(7,9,1000,5)`); err != nil {
+			for _, apply := range tc.seed {
+				apply(t, db)
+			}
+			if err := db.Close(); err != nil {
 				t.Fatal(err)
 			}
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			path, hour, frozen := v0155Store(t)
-			if tc.seed != nil {
-				tc.seed(t, path)
-			}
 			cold := filepath.Join(filepath.Dir(path), "cold")
+			want := map[string]string{}
 			for _, rel := range tc.files {
+				want[rel] = oldFile(rel, true)
+			}
+			for _, rel := range tc.broken {
+				want[rel] = oldFile(rel, false)
+			}
+			for rel, data := range want {
 				file := filepath.Join(cold, filepath.FromSlash(rel))
 				if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(file, []byte("not parquet: "+rel), 0o600); err != nil {
+				if err := os.WriteFile(file, []byte(data), 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -256,14 +302,17 @@ func TestUnimportedHistoryIsLeftInPlace(t *testing.T) {
 				if err != nil {
 					t.Fatalf("start %d: old history stopped Core: %v", start, err)
 				}
-				want := 1
+				named, state := 1, "not_imported"
 				if tc.quiet {
-					want = 0
+					named, state = 0, "complete"
 				}
-				if n := strings.Count(log.String(), lastImportRelease+" can still import it"); n != want {
-					t.Fatalf("start %d named the release %d times, want %d: %s", start, n, want, log)
+				if n := strings.Count(log.String(), lastImportRelease+" can still import it"); n != named {
+					t.Fatalf("start %d named the release %d times, want %d: %s", start, n, named, log)
 				}
 				assertHistoryComplete(t, s, tc.ready)
+				if got := s.HistoryBackend()["series_hour"].(map[string]any)["state"]; got != state {
+					t.Fatalf("start %d: series_hour.state = %v, want %s", start, got, state)
+				}
 				assertV0155History(t, s, hour, frozen)
 				if err := s.MaintainPlainHistory(context.Background(), time.Now()); err != nil {
 					t.Fatal(err)
@@ -272,7 +321,6 @@ func TestUnimportedHistoryIsLeftInPlace(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			var found []string
 			if err := filepath.WalkDir(filepath.Dir(path), func(file string, d os.DirEntry, err error) error {
 				if err != nil || d.IsDir() || !strings.Contains(file, string(filepath.Separator)+"cold"+string(filepath.Separator)) {
 					return err
@@ -282,16 +330,16 @@ func TestUnimportedHistoryIsLeftInPlace(t *testing.T) {
 					return err
 				}
 				rel = filepath.ToSlash(rel)
-				found = append(found, rel)
-				if data, err := os.ReadFile(file); err != nil || string(data) != "not parquet: "+rel {
+				if data, err := os.ReadFile(file); err != nil || string(data) != want[rel] {
 					t.Errorf("%s changed: %q, %v", rel, data, err)
 				}
+				delete(want, rel)
 				return nil
 			}); err != nil {
 				t.Fatal(err)
 			}
-			if len(found) != len(tc.files) {
-				t.Fatalf("files in cold = %v, want %v", found, tc.files)
+			if len(want) != 0 {
+				t.Fatalf("files gone from cold: %v", want)
 			}
 		})
 	}
