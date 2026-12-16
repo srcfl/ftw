@@ -126,6 +126,31 @@ func TestPerChargerCredentialBlocksImpersonation(t *testing.T) {
 	})
 }
 
+// The shared user name may also be the name of a charger with its own entry.
+func TestSharedUserNamedAsACharger(t *testing.T) {
+	for _, tt := range []struct {
+		name, own string
+		want      bool
+	}{
+		{name: "its own password admits no other charger", own: "garage-only-secret", want: false},
+		{name: "the same password in both is still the shared one", own: "shared-secret", want: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			a := newAuthorizer(&Config{
+				Username:       "garage",
+				Password:       "shared-secret",
+				ChargerSecrets: map[string]string{"garage": tt.own},
+			})
+			if !a.basicAuth("garage", tt.own) {
+				t.Fatal("basic auth rejected the charger's own credential")
+			}
+			if got := a.checkClient("carport", requestFrom(t, "garage", tt.own, "")); got != tt.want {
+				t.Errorf("a connection named carport admitted = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 // Bind is enforced at the handshake because the socket cannot be pinned: the
 // library builds its listen address from the port alone.
 func TestBindAddressIsEnforcedAtTheHandshake(t *testing.T) {
