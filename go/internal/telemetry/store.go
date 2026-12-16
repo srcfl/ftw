@@ -401,11 +401,19 @@ func key(driver string, t DerType) string {
 	return driver + ":" + t.String()
 }
 
+// maxReadingW is far past any home's connection. A device fills a register it
+// has no value for with the largest number the register holds. As float32 or
+// int32 that is finite, so only its size tells it from a reading.
+const maxReadingW = 100e6
+
 // ValidateReading enforces the site-convention invariants before telemetry
 // reaches smoothing, history buffering, control, or models.
 func ValidateReading(t DerType, rawW float64, soc *float64) error {
 	if !finite(rawW) {
 		return fmt.Errorf("%s power is non-finite: %v", t, rawW)
+	}
+	if math.Abs(rawW) > maxReadingW {
+		return fmt.Errorf("%s power %g W is not a reading", t, rawW)
 	}
 	if soc != nil && !finite(*soc) {
 		return fmt.Errorf("%s soc is non-finite: %v", t, *soc)
