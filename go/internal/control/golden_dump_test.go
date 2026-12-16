@@ -753,6 +753,17 @@ func targetedScenarios() []goldenScenario {
 		State:     dc,
 	}))
 
+	// Joint fuse allocator: EV + battery charge share the import budget.
+	jf := defaultGoldenState(ModePlannerPassiveArbitrage)
+	jf.UseEnergyDispatch = true
+	jf.EVChargingW = 6000
+	out = append(out, mk("fuse_joint_ev_allocator_saturates", goldenInputs{
+		FuseMaxW: 11040, GridW: 7000,
+		Batteries: []goldenBattery{gb("ferroamp", 15200, 0, 0.40), gb("sungrow", 9600, 0, 0.35)},
+		State:     jf,
+		Slot:      slotFor(1500, "passive_arbitrage"),
+	}))
+
 	// MaxExportW ceiling tighter than the fuse on a discharge slot.
 	me := defaultGoldenState(ModePlannerArbitrage)
 	me.UseEnergyDispatch = true
