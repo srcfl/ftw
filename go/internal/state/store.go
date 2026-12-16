@@ -672,11 +672,6 @@ func (s *Store) migrate() error {
 			ts_ms INTEGER PRIMARY KEY NOT NULL,
 			event TEXT NOT NULL
 		)`,
-		// telemetry snapshots for crash recovery
-		`CREATE TABLE IF NOT EXISTS telemetry (
-			key TEXT PRIMARY KEY NOT NULL,
-			json TEXT NOT NULL
-		)`,
 		// battery models (JSON-serialized), keyed by driver name
 		`CREATE TABLE IF NOT EXISTS battery_models (
 			name TEXT PRIMARY KEY NOT NULL,
@@ -1066,27 +1061,6 @@ func (s *Store) RecentEvents(limit int) ([]Event, error) {
 type Event struct {
 	TsMs  int64
 	Event string
-}
-
-// ---- Telemetry snapshots ----
-
-// SaveTelemetry stores the latest known state of one DER key for crash recovery.
-func (s *Store) SaveTelemetry(key, json string) error {
-	_, err := s.db.Exec(`INSERT INTO telemetry (key, json) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET json = excluded.json`, key, json)
-	return err
-}
-
-// LoadTelemetry returns the most recent saved JSON blob for a key.
-func (s *Store) LoadTelemetry(key string) (string, bool) {
-	var v string
-	err := s.db.QueryRow(`SELECT json FROM telemetry WHERE key = ?`, key).Scan(&v)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", false
-	}
-	if err != nil {
-		return "", false
-	}
-	return v, true
 }
 
 // ---- Battery models ----
