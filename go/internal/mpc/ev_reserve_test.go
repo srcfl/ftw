@@ -172,3 +172,31 @@ func TestEVReserveHoldsTheSlotFloor(t *testing.T) {
 		t.Fatalf("without a floor the battery makes the car room: %+v", plan.Actions[0])
 	}
 }
+
+// With a ceiling, the EV reserve charges the battery no higher than it and
+// spills the PV past the export limit, and Core publishes the whole plan.
+func TestEVReserveHoldsTheSlotCeiling(t *testing.T) {
+	slots, p := nearTargetReserveFixture()
+	slots = slots[:24]
+	p.Mode = ModePassiveArbitrage
+	p.InitialSoC = .4
+	p.Loadpoint.InitialSoC = .5
+	p.Loadpoint.TargetSlotIdx = 20
+	for i := range slots {
+		slots[i].PVW = -5000
+		slots[i].SoCCeiling = .45
+		slots[i].Limits.MaxExportW = 1000
+	}
+	plan := mustCoreReservePlan(t, slots, p)
+	if err := ValidatePlan(slots, p, &plan); err != nil {
+		t.Fatal(err)
+	}
+	for i, a := range plan.Actions {
+		if a.SoC > .45+1e-6 {
+			t.Fatalf("slot %d charges to %.4f over its ceiling", i, a.SoC)
+		}
+	}
+	if _, used, err := corePlanWithRecovery(context.Background(), slots, p); err != nil || len(used) != len(slots) {
+		t.Fatalf("err=%v slots=%d of %d, want the whole reserve plan", err, len(used), len(slots))
+	}
+}
