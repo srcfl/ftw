@@ -90,11 +90,14 @@ restore can map config and managed-driver choices to the target directory.
 Use the resulting verified `.ftwbak` in the normal
 [offline restore](https://github.com/srcfl/ftw/blob/master/docs/backup-and-restore.md#native-helper). Keep
 Core stopped until the old app's automatic start paths are off. Let v0.197 run
-until `ftw status` shows `History: complete` before you update. Check old
-history, goals, driver choices, live readings and new writes before accepting
-the move. Keep the original Home Assistant backup, its key and the matching
-old app image. To return, stop and disable the new Core before restoring the
-old app backup.
+until `/api/health` shows `"state":"complete"` in `series_hour` before you
+update; `History: complete` in `ftw status` comes too early. See
+[Finish an old history import](https://github.com/srcfl/ftw/blob/master/docs/backup-and-restore.md#finish-an-old-history-import).
+
+Check old history, goals, driver choices, live readings and new writes before
+accepting the move. Keep the original Home Assistant backup, its key and the
+matching old app image. To return, stop and disable the new Core before
+restoring the old app backup.
 
 This export tool checks file recovery. It does not prove a whole Supervisor
 API/UI restore, every community layout or physical device control after a

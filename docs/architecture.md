@@ -199,8 +199,10 @@ years; totals remain. Reads have time and output limits.
 
 Core does not convert older layouts. Release v0.197 was the last one that
 imported raw polls from before v0.131 and the Parquet files in `cold/`. Core
-starts on a box that still has them, names that release in the log, and
-leaves the rows and files as they are. The frozen chart tables `history_hot`,
+starts on a box that still has them, names that release in the log, shows
+`series_hour.state` as `not_imported` in `/api/health`, and leaves the rows and
+files as they are. A file with a receipt from that release, or one that it
+could not read, does not count. The frozen chart tables `history_hot`,
 `history_warm` and `history_cold` hold charts from before the buckets and
 stay readable.
 
