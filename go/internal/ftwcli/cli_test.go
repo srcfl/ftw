@@ -1000,3 +1000,53 @@ func TestOnTheBoxNamesTheContainerOnlyAtLoopback(t *testing.T) {
 		}
 	}
 }
+
+func TestStatusShowsTheDiskCheck(t *testing.T) {
+	f, srv := newFakeCore(t)
+	f.on("GET", "/api/version/check", reply(503, `{"error":"self-update disabled"}`))
+	f.on("GET", "/api/status", reply(200, `{"version":"v0.195.0-beta.1"}`))
+	f.on("GET", "/api/backups", reply(404, `{}`))
+	for _, c := range []struct{ disk, want string }{
+		{`{"status":"pending"}`, "Disk:     not checked since Core started\n"},
+		{`{"status":"ok","checked_at_ms":1797215400000}`, "Disk:     no damage found (checked Dec "},
+		{`{"status":"ok","checked_at_ms":1797215400000,"not_checked":["system files: no readable Debian package list"]}`,
+			"; not checked: system files: no readable Debian package list\n"},
+	} {
+		f.on("GET", "/api/health", reply(200, `{"status":"ok","disk":`+c.disk+`}`))
+		if code, out, _ := runCLI(t, testEnv(), "status", "--url", srv.URL); code != exitOK || !strings.Contains(out, c.want) {
+			t.Fatalf("%s: exit %d, want %q in\n%s", c.disk, code, c.want, out)
+		}
+	}
+	f.on("GET", "/api/health", reply(200, `{"status":"degraded","disk":{"status":"damaged","checked_at_ms":1797215400000,"summary":"2 system files are damaged: /a, /b."}}`))
+	code, out, errOut := runCLI(t, testEnv(), "status", "--url", srv.URL)
+	if code != exitFailed || !strings.Contains(out, ": 2 system files are damaged: /a, /b.") || !strings.Contains(errOut, "the disk is damaged") {
+		t.Fatalf("damaged: exit %d %q\n%s", code, errOut, out)
+	}
+	f.on("GET", "/api/health", reply(200, `{"status":"ok"}`))
+	if _, out, _ := runCLI(t, testEnv(), "status", "--url", srv.URL); strings.Contains(out, "Disk:") {
+		t.Fatalf("an older Core has no disk check:\n%s", out)
+	}
+}
+
+func TestStatusShowsTheBackupSchedule(t *testing.T) {
+	f, srv := newFakeCore(t)
+	f.on("GET", "/api/health", reply(200, `{"status":"ok"}`))
+	f.on("GET", "/api/version/check", reply(503, `{"error":"self-update disabled"}`))
+	f.on("GET", "/api/status", reply(200, `{"version":"v0.195.0-beta.1"}`))
+	for _, c := range []struct{ schedule, want string }{
+		{`{"state":"scheduled","every_days":7,"last_ms":1797215400000}`, "Schedule: every 7 days, last Dec 14 "},
+		{`{"state":"scheduled","every_days":1}`, "Schedule: every day, none yet\n"},
+		{`{"state":"off"}`, "Schedule: off\n"},
+		{`{"state":"no_disk","every_days":7,"detail":"Backups are on the same disk as FTW's data."}`, "Schedule: none. Backups are on the same disk as FTW's data.\n"},
+		{`{"state":"overdue","every_days":7,"detail":"/mnt/b does not exist."}`, "Schedule: OVERDUE, every 7 days, none yet. /mnt/b does not exist.\n"},
+	} {
+		f.on("GET", "/api/backups", reply(200, `{"dir":"/mnt/b","backups":[],"schedule":`+c.schedule+`}`))
+		if _, out, _ := runCLI(t, testEnv(), "status", "--url", srv.URL); !strings.Contains(out, c.want) {
+			t.Fatalf("%s: want %q in\n%s", c.schedule, c.want, out)
+		}
+	}
+	f.on("GET", "/api/backups", reply(200, `{"dir":"/mnt/b","backups":[]}`))
+	if _, out, _ := runCLI(t, testEnv(), "status", "--url", srv.URL); strings.Contains(out, "Schedule:") {
+		t.Fatalf("an older Core has no schedule:\n%s", out)
+	}
+}

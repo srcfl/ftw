@@ -20,10 +20,31 @@ func floorWorsens(from, to, floor, tolerance float64) bool {
 	return to < floor-tolerance && to < from-tolerance
 }
 
+// ceilingWorsens reports whether a slot that starts at from and ends at to
+// charges over its ceiling. A ceiling of 0 is none. One already over it may
+// discharge or hold, never charge, so a ceiling cannot make a plan infeasible:
+// idle is always allowed. Surplus the battery will not take is exported when
+// the mode allows it, and past the export limit it is the existing PV spill.
+func ceilingWorsens(from, to, ceiling, tolerance float64) bool {
+	if ceiling <= 0 {
+		return false
+	}
+	return to > ceiling+tolerance && to > from+tolerance
+}
+
 // slotLowerSoC is the lowest SoC a slot may end at from a start above it:
 // the higher of the operating floor and the slot's own.
 func slotLowerSoC(slot Slot, p Params) float64 {
 	return max(p.SoCMin, slot.SoCFloor)
+}
+
+// slotUpperSoC is the highest SoC a slot may charge to: the operating top,
+// or the slot's ceiling when that is lower. A ceiling of 0 adds nothing.
+func slotUpperSoC(slot Slot, p Params) float64 {
+	if slot.SoCCeiling > 0 && slot.SoCCeiling < p.SoCMax {
+		return slot.SoCCeiling
+	}
+	return p.SoCMax
 }
 
 // fleetShare is the part, 0..1, of the storages' room between their

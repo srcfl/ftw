@@ -976,6 +976,7 @@ func main() {
 	// Event bus: decouples core loops (control tick, API) from
 	// cross-cutting subscribers (notifications today, audit/webhooks later).
 	bus := events.NewBus()
+	diskChecker := newDiskChecker(st, dataDir, bus)
 
 	// ---- EV loadpoints ----
 	// Manager is created early so the config hot-reload closure can
@@ -1380,7 +1381,10 @@ func main() {
 					backup = filepath.Join(dataDir, backup)
 				}
 			}
+			cfgMu.Lock() // the backup schedule reads both from its own goroutine
 			deps.BackupDir = backup
+			deps.BackupEveryDays = newCfg.State.BackupDays()
+			cfgMu.Unlock()
 		}
 
 		// Hot-reload EV loadpoints so operators can add / remove /
@@ -2856,7 +2860,9 @@ func main() {
 		DataDir:           dataDir,
 		StatePath:         statePath,
 		BackupDir:         backupDir,
+		BackupEveryDays:   cfg.State.BackupDays(),
 		DataMaintenanceMu: dataMaintenanceMu,
+		DiskCheck:         diskChecker.Report,
 		// Rollback points an older Docker Core left beside state.db. They
 		// are listed and deleted, never taken or restored.
 		SnapshotDir:      filepath.Join(filepath.Dir(statePath), "snapshots"),
@@ -2973,11 +2979,6 @@ func main() {
 		reconcileNativeFallback(nativeRoot, Version, selfUpdater)
 	}
 
-	// Belt-and-suspenders integrity scan, off the startup hot path: a clean
-	// restart skips the blocking boot check (so a multi-GB DB starts in seconds),
-	// and this still catches at-rest corruption without making control wait. It
-	// self-arms a heal on the next boot if it finds rot.
-	st.VerifyInBackground()
 	defer func() {
 		shutdownCtx, c := context.WithTimeout(context.Background(), 5*time.Second)
 		defer c()
@@ -3141,6 +3142,12 @@ func main() {
 	// ---- Background: daily state.db recovery snapshot ----
 	go snapshotLoop(ctx, st)
 
+	// ---- Background: nightly check for silent disk damage ----
+	go diskChecker.Run(ctx)
+
+	// ---- Background: full backups on another disk ----
+	go srv.RunBackupSchedule(ctx)
+
 	// ---- Control loop ----
 	controlInterval := time.Duration(cfg.Site.ControlIntervalS) * time.Second
 	if controlInterval <= 0 {
@@ -3271,11 +3278,22 @@ func main() {
 			if gridChanged {
 				slog.Info("grid state changed", "state", gs.State, "since", time.UnixMilli(gs.SinceMs).UTC(), "reports", gs.Reports)
 			}
-			if held, changed := offGrid.Observe(gs); changed {
+			held, gridHoldChanged := offGrid.Observe(gs)
+			if gridHoldChanged {
 				if held {
 					slog.Warn("off-grid: FTW is observing and will not actuate", "grid", gs.State)
 				} else {
 					slog.Info("on-grid: FTW may actuate again", "grid", gs.State)
+				}
+			}
+			// A band's minimum and maximum are both released while actuation
+			// is held, and the next plan on either side of that edge is
+			// made without or with the band. FTW still sends nothing off
+			// the grid.
+			if mpcSvc != nil {
+				mpcSvc.SetSiteOffGrid(held)
+				if gridHoldChanged {
+					mpcSvc.RequestReplan("grid_state")
 				}
 			}
 			// A forced charge lasts its session or the outage, whichever
@@ -3539,6 +3557,8 @@ func main() {
 				ctrl.BatteryBoostReserveSoC = boostReserveSoC
 				if mpcSvc != nil {
 					ctrl.BackupReserveSoC = mpcSvc.BackupReserveFloorSoC()
+					ctrl.SocBandFloorSoC = mpcSvc.SocBandFloorSoC(tickNow)
+					ctrl.SocBandCeilingSoC = mpcSvc.SocBandCeilingSoC(tickNow)
 				}
 				ctrl.BatteryBoostActive = boostActive
 				ctrl.SetEVCommanded(lpStatesSnapshot)
@@ -4340,7 +4360,7 @@ func buildMPC(cfg *config.Config, st *state.Store, tel *telemetry.Store, capacit
 	// plan after a restart.
 	if st != nil {
 		svc.SetBackupReserve(api.LoadBackupReserve(st.LoadConfig))
-		svc.SetBatteryGoal(api.LoadBatteryGoal(st.LoadConfig, time.Now()))
+		svc.SetSocBands(api.LoadSocBands(st.LoadConfig, time.Now()))
 	}
 	// Release defaults select the beta worker. An explicit engine wins;
 	// Core DP remains available as an explicit choice and as fallback.

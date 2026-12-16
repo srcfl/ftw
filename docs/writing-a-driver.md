@@ -220,12 +220,13 @@ puts the previous driver back. The assistant sets `confirmed` itself, so FTW
 cannot tell your yes from one that a web page or document put into the chat.
 Your controls in FTW, below, are the backstop.
 
-1. **Read.** The assistant reads the Lua file a device runs now, with its
-   version and where it came from.
+1. **Read.** The assistant reads the Lua a device runs now, with its version
+   and where it came from. A signed channel build wraps its source; the
+   assistant gets the plain source inside it, the same as in
+   [srcfl/device-drivers](https://github.com/srcfl/device-drivers).
 2. **Stage.** It sends the complete new source. Keep passwords, tokens and
-   keys out of Lua; the driver gets them from its configuration. A signed
-   channel build wraps its source; the assistant sends the plain source from
-   [srcfl/device-drivers](https://github.com/srcfl/device-drivers) instead.
+   keys out of Lua; the driver gets them from its configuration. FTW refuses
+   a draft that is itself a signed build.
 3. **Test.** FTW runs the draft read-only in a separate worker against the
    device's own connection: Modbus, one MQTT topic, or up to eight HTTP URLs
    on the device's hosts. The topic must be one the device's configuration
@@ -287,9 +288,14 @@ curl -sS -X POST http://127.0.0.1:8080/api/drivers/test \
 FTW does not watch Lua files. An active driver needs an FTW restart, or a real
 config change that restarts its registry entry, after the file changes. Restart
 Docker with `docker compose restart ftw`, or systemd with
-`sudo systemctl restart ftw`. To roll back a local overlay, move the local file
-out of the user-driver directory and restart; FTW then selects the managed or
-bundled file without changing its managed cache.
+`sudo systemctl restart ftw`.
+
+To go from your own file back to FTW's version, open Settings → Devices →
+Versions and press **Use FTW's v… instead**. FTW restarts the devices that use
+the driver and saves your file in `.ftw-own` in the user-driver directory.
+**Use this** on the same line runs your file again. If FTW's version does not
+start, FTW puts your file back and says why. A setting written into your own
+file, such as a VIN, must be filled in under Settings → Devices first.
 
 Host-side Lua tests live beside [`go/internal/drivers`](../go/internal/drivers):
 

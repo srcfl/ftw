@@ -1371,3 +1371,19 @@ func (l *lateAPI) ApplyBackupReserve(r mpc.BackupReserve) error {
 	}
 	return srv.ApplyBackupReserve(r)
 }
+
+func (l *lateAPI) ApplySocBand(b mpc.SocBand) error {
+	srv := l.srv.Load()
+	if srv == nil {
+		return errors.New("the box is still starting")
+	}
+	return srv.ApplySocBand(&b)
+}
+
+func (l *lateAPI) ClearSocBand(id string) error {
+	srv := l.srv.Load()
+	if srv == nil {
+		return errors.New("the box is still starting")
+	}
+	return srv.ClearSocBand(id)
+}

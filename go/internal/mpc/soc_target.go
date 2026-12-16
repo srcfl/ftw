@@ -68,6 +68,30 @@ func hasBatteryTarget(slots []Slot) bool {
 	return false
 }
 
+// hasBatteryCap reports whether any slot pays for ending over a cap.
+func hasBatteryCap(slots []Slot) bool {
+	for _, slot := range slots {
+		if slot.SoCCap > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// batteryCapCostOre is the objective's cost of ending a slot above its cap.
+// The penalty is the same one a short target pays, so the plan gets under
+// the cap unless the battery cannot discharge in time.
+func batteryCapCostOre(slot Slot, soc, capacityWh, penaltyOre float64) float64 {
+	if slot.SoCCap <= 0 {
+		return 0
+	}
+	over := soc - slot.SoCCap
+	if over <= 0 {
+		return 0
+	}
+	return over * capacityWh / 1000 * penaltyOre
+}
+
 // batteryTargetCostOre is the objective's cost of ending a slot at soc
 // against its target.
 func batteryTargetCostOre(slot Slot, soc, capacityWh, penaltyOre float64) float64 {

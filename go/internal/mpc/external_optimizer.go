@@ -582,6 +582,13 @@ func validatePlan(slots []Slot, p Params, plan *Plan, vehicleRules bool) error {
 					floorWorsens(storageEnergy[storage.ID], energyWh, floorWh, energyToleranceWh) {
 					return fmt.Errorf("slot %d storage %s energy %.3f discharges under its floor %.3f", i, storage.ID, energyWh, floorWh)
 				}
+				if slot.SoCCeiling > 0 {
+					ceilShare := fleetShare(slot.SoCCeiling, p.CapacityWh, storageMinWh, storageMaxWh)
+					if ceilWh := storageFloorWh(ceilShare, storage.MinEnergyWh, storage.MaxEnergyWh); ceilShare > 0 &&
+						ceilingWorsens(storageEnergy[storage.ID], energyWh, ceilWh, energyToleranceWh) {
+						return fmt.Errorf("slot %d storage %s energy %.3f charges over its ceiling %.3f", i, storage.ID, energyWh, ceilWh)
+					}
+				}
 				storageLowerRecovery[storage.ID] = math.Min(storageLowerRecovery[storage.ID], lowerRecovery)
 				storageUpperRecovery[storage.ID] = math.Min(storageUpperRecovery[storage.ID], upperRecovery)
 				storageEnergy[storage.ID] = energyWh
@@ -615,6 +622,9 @@ func validatePlan(slots []Slot, p Params, plan *Plan, vehicleRules bool) error {
 		// one per storage held each storage's share above.
 		if !perStorage && floorWorsens(startSoC, soc, slot.SoCFloor, 0.0002) {
 			return fmt.Errorf("slot %d SoC %.4f discharges under its floor %.4f", i, soc, slot.SoCFloor)
+		}
+		if ceilingWorsens(startSoC, soc, slot.SoCCeiling, 0.0002) {
+			return fmt.Errorf("slot %d SoC %.4f charges over its ceiling %.4f", i, soc, slot.SoCCeiling)
 		}
 		totalLoadpointW := 0.0
 		for lpIdx, lp := range activeLoadpoints {

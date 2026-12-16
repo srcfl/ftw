@@ -296,11 +296,7 @@ func (s *Store) migrateSQLiteHistory(ctx context.Context, generation string) err
 // Source is frozen or a read snapshot. The destination is not selected until
 // every row has passed a type-aware digest comparison. Commits are bounded.
 func copyHistoryTable(ctx context.Context, source historyQueryer, dest *sql.DB, table string) error {
-	return copyHistoryTablePaced(ctx, source, dest, table, nil)
-}
-
-func copyHistoryTablePaced(ctx context.Context, source historyQueryer, dest *sql.DB, table string, yield func() error) error {
-	return copyVerifiedTable(ctx, source, dest, table, scanHistoryTable, yield)
+	return copyVerifiedTable(ctx, source, dest, table, scanHistoryTable, nil)
 }
 
 type historyScanner func(context.Context, historyQueryer, string, func([]any) error) (int64, error)
@@ -585,6 +581,24 @@ func hashHistoryRows(rows *sql.Rows) (string, int64, error) {
 	return fmt.Sprintf("%x", h.Sum(nil)), n, rows.Err()
 }
 
+// exportDatabase makes path one database of state.db and the history, as every
+// full backup holds them. The history comes first: its copy replaces the file.
+func (s *Store) exportDatabase(ctx context.Context, path string) error {
+	if err := s.exportHistoryToSQLite(ctx, path); err != nil {
+		return fmt.Errorf("backup history: %w", err)
+	}
+	if err := s.copyStateForBackup(ctx, path); err != nil {
+		return fmt.Errorf("backup state: %w", err)
+	}
+	if s.history == nil {
+		return nil
+	}
+	if err := bindExportedHistory(ctx, path); err != nil {
+		return fmt.Errorf("backup history: %w", err)
+	}
+	return nil
+}
+
 func (s *Store) exportHistoryToSQLite(ctx context.Context, path string) error {
 	if s.history == nil {
 		return nil
@@ -646,8 +660,22 @@ func (s *Store) exportHistoryToSQLite(ctx context.Context, path string) error {
 			tables = append(append([]string{}, tables...), table)
 		}
 	}
-	// This is an unpublished scratch file. Flush each small commit, then
-	// pause, so the next goal/session sync does not inherit a dirty backlog.
+	// A copy of the pages would bring the hole along.
+	for _, table := range sqliteHistoryBaseTables {
+		var exists int
+		if err := src.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&exists); err != nil {
+			return err
+		}
+		if exists == 0 {
+			return fmt.Errorf("history table %s is missing; keep the source and restore a verified full backup", table)
+		}
+	}
+	if err := src.Rollback(); err != nil {
+		return err
+	}
+	if err := s.copyHistoryPages(ctx, path); err != nil {
+		return fmt.Errorf("copy history: %w", withContextErr(ctx, err))
+	}
 	dest, err := openBackupDestination(path)
 	if err != nil {
 		return err
@@ -657,14 +685,112 @@ func (s *Store) exportHistoryToSQLite(ctx context.Context, path string) error {
 	if err := ensureHistorySchema(func(q string) error { _, err := dest.ExecContext(ctx, q); return err }); err != nil {
 		return err
 	}
-	for _, table := range tables {
-		if _, err := dest.ExecContext(ctx, `DELETE FROM `+table); err != nil {
-			return err
+	// What only this box's history.db needs, such as its generation.
+	own, err := storedTables(ctx, dest)
+	if err != nil {
+		return err
+	}
+	for _, table := range own {
+		if slices.Contains(tables, table) || strings.HasPrefix(table, "sqlite_") {
+			continue
 		}
-		if err := copyHistoryTablePaced(ctx, src, dest, table, s.backupCopyYield(ctx)); err != nil {
+		if _, err := dest.ExecContext(ctx, `DELETE FROM `+quoteHistoryIdentifier(table)); err != nil {
 			return err
 		}
 	}
+	return nil
+}
+
+const (
+	// historyCopyPages is how much of history.db is copied between rests.
+	historyCopyPages = 256
+	// historyCopySync is how many such pieces may wait in the kernel. A later
+	// fsync of a charging goal on the same card waits for all of them.
+	historyCopySync = 8
+)
+
+// copyHistoryPages makes path a copy of history.db as one read transaction
+// sees it. Row by row, with the indexes built along the way, a 10 GB history
+// took a Raspberry Pi longer than liveBackupTimeout and wrote many times its
+// size. A page the disk lost fails the copy or the quick_check of the archive.
+func (s *Store) copyHistoryPages(ctx context.Context, path string) error {
+	conn, err := s.history.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, `BEGIN`); err != nil {
+		return err
+	}
+	defer conn.ExecContext(context.WithoutCancel(ctx), `ROLLBACK`)
+	// The first read fixes what the transaction sees. Without it the copy
+	// starts over each time Core commits a measurement.
+	var pageSize int64
+	if err := conn.QueryRowContext(ctx, `SELECT page_size FROM pragma_page_size,(SELECT count(*) FROM sqlite_master)`).Scan(&pageSize); err != nil {
+		return err
+	}
+	report, _ := ctx.Value(backupReportKey{}).(func(BackupProgress))
+	return conn.Raw(func(raw any) (err error) {
+		source, ok := raw.(interface {
+			NewBackup(string) (*sqlite.Backup, error)
+		})
+		if !ok {
+			return fmt.Errorf("no page copy from a %T", raw)
+		}
+		copying, err := source.NewBackup(path)
+		if err != nil {
+			return err
+		}
+		defer func() { err = errors.Join(err, copying.Finish()) }()
+		file, err := os.OpenFile(path, os.O_RDWR, 0)
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		for n, more := 1, true; more; n++ {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			start := time.Now()
+			if more, err = copying.Step(historyCopyPages); err != nil {
+				return err
+			}
+			if n%historyCopySync == 0 {
+				if err := file.Sync(); err != nil {
+					return err
+				}
+			}
+			total, left := int64(copying.PageCount()), int64(copying.Remaining())
+			reportBackupProgress(report, BackupProgress{Phase: BackupPhaseCopying, Table: HistoryFilename,
+				CompletedBytes: (total - left) * pageSize, TotalBytes: total * pageSize})
+			if err := s.backupRest(ctx, time.Since(start)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// backupRest gives a live Core the disk for as long as a copy just had it.
+func (s *Store) backupRest(ctx context.Context, worked time.Duration) error {
+	switch {
+	case s.OfflineBackup():
+		return nil
+	case s.backupPause != nil:
+		return s.backupPause(ctx)
+	}
+	return restAsLong(ctx, worked)
+}
+
+// bindExportedHistory makes the Core that restores path take the history in
+// it for its own, under a generation of its own.
+func bindExportedHistory(ctx context.Context, path string) error {
+	dest, err := openBackupDestination(path)
+	if err != nil {
+		return err
+	}
+	defer dest.Close()
+	dest.SetMaxOpenConns(1)
 	tx, err := dest.BeginTx(ctx, nil)
 	if err != nil {
 		return err

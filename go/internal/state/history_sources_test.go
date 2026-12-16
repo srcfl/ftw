@@ -308,10 +308,7 @@ func TestSourceLoadRetentionBackupAndDayBoundary(t *testing.T) {
 		}
 	}
 	backup := filepath.Join(t.TempDir(), "restored.db")
-	if err := s.copyStateForBackup(context.Background(), backup); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.exportHistoryToSQLite(context.Background(), backup); err != nil {
+	if err := s.exportDatabase(context.Background(), backup); err != nil {
 		t.Fatal(err)
 	}
 	db, err := openRaw(backup)

@@ -286,6 +286,8 @@ var RegistryOps = map[string]string{
 	"battery.goal.set": "ftw.dispatch.write",
 	// battery.reserve.set — Set or turn off the backup reserve.
 	"battery.reserve.set": "ftw.dispatch.write",
+	// battery.soc_band.set — Set or clear a battery state-of-charge band.
+	"battery.soc_band.set": "ftw.dispatch.write",
 	// battery.hold — Hold the battery at a fixed setpoint.
 	"battery.hold": "ftw.dispatch.write",
 	// battery.selftest.start — Test one battery's response for about three minutes.
@@ -327,6 +329,7 @@ var RegistryAgentOps = map[string]string{
 	"planner.prefs.set":          "ftw.goals.request",
 	"battery.goal.set":           "ftw.goals.request",
 	"battery.reserve.set":        "ftw.goals.request",
+	"battery.soc_band.set":       "ftw.goals.request",
 	"battery.hold":               "ftw.dispatch.hold",
 	"battery.selftest.start":     "ftw.goals.request",
 	"pv.hold":                    "ftw.dispatch.hold",
@@ -362,6 +365,15 @@ var RegistryAgentArgs = map[string][]AgentArg{
 	},
 	"battery.selftest.start": {
 		{Name: "id", Kind: "source", Unit: "", Required: true, Cap: "", Label: "Battery"},
+	},
+	"battery.soc_band.set": {
+		{Name: "min_soc", Kind: "ratio", Unit: "", Min: bound(0), Max: bound(1), Required: false, Cap: "", Label: "Minimum charge"},
+		{Name: "max_soc", Kind: "ratio", Unit: "", Min: bound(0), Max: bound(1), Required: false, Cap: "", Label: "Maximum charge"},
+		{Name: "from_ms", Kind: "number", Unit: "", Min: bound(1), Required: false, Cap: "", Label: "From"},
+		{Name: "until_ms", Kind: "number", Unit: "", Min: bound(1), Required: false, Cap: "", Label: "Until"},
+		{Name: "id", Kind: "text", Unit: "", Required: false, Cap: "", Label: "Band"},
+		{Name: "clear", Kind: "bool", Unit: "", Required: false, Cap: "", Label: "Remove this band"},
+		{Name: "clear_all", Kind: "bool", Unit: "", Required: false, Cap: "", Label: "Remove every band"},
 	},
 	"car.goal.set": {
 		{Name: "id", Kind: "car", Unit: "", Required: false, Cap: "", Label: "Car"},

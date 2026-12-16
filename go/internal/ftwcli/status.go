@@ -96,6 +96,8 @@ type health struct {
 			CommitFailures uint64 `json:"commit_failures"`
 		} `json:"writer"`
 	} `json:"history_storage"`
+	// Disk is the nightly disk check; an older Core leaves it out.
+	Disk *diskHealth `json:"disk"`
 	// Migration is the history migration a starting Core reports.
 	Migration *struct {
 		State            string `json:"state"`
@@ -104,6 +106,28 @@ type health struct {
 		SourceBytesDone  *int64 `json:"source_bytes_done"`
 		SourceBytesTotal *int64 `json:"source_bytes_total"`
 	} `json:"migration"`
+}
+
+type diskHealth struct {
+	Status      string   `json:"status"`
+	CheckedAtMs int64    `json:"checked_at_ms"`
+	Summary     string   `json:"summary"`
+	NotChecked  []string `json:"not_checked"`
+}
+
+func (d diskHealth) line() string {
+	checked := " (checked " + time.UnixMilli(d.CheckedAtMs).Format("Jan 2 15:04") + ")"
+	switch d.Status {
+	case "ok":
+		line := "no damage found" + checked
+		if len(d.NotChecked) > 0 {
+			line += "; not checked: " + strings.Join(d.NotChecked, "; ")
+		}
+		return line
+	case "damaged":
+		return "DAMAGED" + checked + ": " + d.Summary
+	}
+	return "not checked since Core started"
 }
 
 func (h health) drivers() string {
@@ -210,6 +234,12 @@ func runStatus(args []string, out io.Writer, e env) error {
 	if h.History != nil {
 		fmt.Fprintf(out, "History:  %s; %d write failures\n", orUnknown(h.History.Migration.State), h.History.Writer.CommitFailures)
 	}
+	if h.Disk != nil {
+		fmt.Fprintf(out, "Disk:     %s\n", h.Disk.line())
+		if h.Disk.Status == "damaged" {
+			problems = append(problems, "the disk is damaged")
+		}
+	}
 	printNextSteps(out, e)
 	if h.Status != "ok" {
 		problems = append([]string{"health is " + h.Status}, problems...)
@@ -277,6 +307,12 @@ func (c *client) printBackups(ctx context.Context, out io.Writer) {
 		Backups   []struct {
 			SizeBytes int64 `json:"size_bytes"`
 		} `json:"backups"`
+		Schedule struct {
+			State     string `json:"state"`
+			EveryDays int    `json:"every_days"`
+			LastMs    int64  `json:"last_ms"`
+			Detail    string `json:"detail"`
+		} `json:"schedule"`
 	}
 	if c.get(ctx, "/api/backups", &list) != nil || list.Dir == "" {
 		return
@@ -286,6 +322,28 @@ func (c *client) printBackups(ctx context.Context, out io.Writer) {
 		line += ", " + formatBytes(list.FreeBytes) + " free"
 	}
 	fmt.Fprintf(out, "Backups:  %s\n", line)
+	last := "none yet"
+	if list.Schedule.LastMs > 0 {
+		last = "last " + time.UnixMilli(list.Schedule.LastMs).Format("Jan 2 15:04")
+	}
+	plan := fmt.Sprintf("every %d days, %s", list.Schedule.EveryDays, last)
+	if list.Schedule.EveryDays == 1 {
+		plan = "every day, " + last
+	}
+	switch list.Schedule.State {
+	case "": // an older Core has no schedule
+		return
+	case "off":
+		plan = "off"
+	case "no_disk":
+		plan = "none"
+	case "overdue":
+		plan = "OVERDUE, " + plan
+	}
+	if list.Schedule.Detail != "" {
+		plan += ". " + list.Schedule.Detail
+	}
+	fmt.Fprintf(out, "Schedule: %s\n", plan)
 }
 
 // printUnusedRollbackPoints reports rollback points an older Core left.

@@ -120,3 +120,69 @@ func TestChargeNowDoesNotFollowAnotherSessionAfterRestart(t *testing.T) {
 	tickWants(t, c, sender, now.Add(21*time.Second), 0, true)
 	tickWants(t, c, sender, now.Add(22*time.Second), 0, true)
 }
+
+// Charge now for a time keeps its end across a restart. It neither stops
+// early nor starts its time anew.
+func TestChargeNowForATimeKeepsItsEndAfterRestart(t *testing.T) {
+	store := &sessionMemory{data: map[string]string{}}
+	sample := EVSample{Connected: true, RequestActive: true, ConnectionGeneration: 1, DeviceID: "easee:A"}
+	samples := map[string]EVSample{"easee": sample}
+	c, sender := bootController(t, store, samples)
+	now := time.Now()
+	ends := now.Add(2 * time.Hour)
+	c.SetManualHold("garage", ManualHold{PowerW: 4140, ExpiresAt: ends})
+	tickWants(t, c, sender, now, 4140, false)
+
+	c, sender = bootController(t, store, samples)
+	tickWants(t, c, sender, now.Add(20*time.Second), 4140, false)
+	if h, ok := c.GetManualHold("garage", now); !ok || !h.ExpiresAt.Equal(ends) {
+		t.Fatalf("hold after restart = %+v, held %v, want end %v", h, ok, ends)
+	}
+	if h, ok := c.GetManualHold("garage", ends); ok {
+		t.Fatalf("Charge now outlived its time: %+v", h)
+	}
+}
+
+// When the time runs out while Core is down the plan has the car, also
+// before the charger says who it is. Nothing is left to confirm.
+func TestChargeNowForATimeThatRanOutLeavesThePlan(t *testing.T) {
+	store := &sessionMemory{data: map[string]string{}}
+	sample := EVSample{Connected: true, RequestActive: true, ConnectionGeneration: 1, DeviceID: "easee:A"}
+	samples := map[string]EVSample{"easee": sample}
+	c, sender := bootController(t, store, samples)
+	now := time.Now()
+	c.SetManualHold("garage", ManualHold{PowerW: 4140, ExpiresAt: now.Add(30 * time.Millisecond)})
+	tickWants(t, c, sender, now, 4140, false)
+	time.Sleep(40 * time.Millisecond)
+
+	samples["easee"] = EVSample{ConnectionUnknown: true, ConnectionGeneration: 1}
+	c, _ = bootController(t, store, samples)
+	for i, s := range []EVSample{samples["easee"], sample} {
+		samples["easee"] = s
+		later := time.Now()
+		c.Tick(context.Background(), later)
+		if h, ok := c.GetManualHold("garage", later); ok {
+			t.Fatalf("reading %d: an ended Charge now holds the car: %+v", i, h)
+		}
+		if st, _ := c.manager.State("garage"); st.ManualRestoreUnconfirmed {
+			t.Fatalf("reading %d: asks the owner to confirm a Charge now that ended", i)
+		}
+	}
+}
+
+// An agent's hold ends with the process that checked its grant.
+func TestAnAgentsHoldDoesNotSurviveARestart(t *testing.T) {
+	store := &sessionMemory{data: map[string]string{}}
+	sample := EVSample{Connected: true, RequestActive: true, ConnectionGeneration: 1, DeviceID: "easee:A"}
+	samples := map[string]EVSample{"easee": sample}
+	c, sender := bootController(t, store, samples)
+	now := time.Now()
+	c.SetManualHold("garage", ManualHold{PowerW: 4140, ExpiresAt: now.Add(time.Hour), SetBy: "agent:a1"})
+	tickWants(t, c, sender, now, 4140, false)
+
+	c, _ = bootController(t, store, samples)
+	c.Tick(context.Background(), now.Add(20*time.Second))
+	if h, ok := c.GetManualHold("garage", now); ok {
+		t.Fatalf("an agent's hold came back: %+v", h)
+	}
+}

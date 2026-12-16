@@ -93,6 +93,8 @@ running Core; inspect containers and their restart rules. A service called
 - Running any older FTW already, perhaps from the Raspberry Pi image?
   Read [Coming from an older FTW](#coming-from-an-older-ftw) first.
 - Port 8080 free and about 250 MB of free space.
+- 1 GB of memory or more. The service caps FTW at 512 MB (`MemoryMax` in
+  `deploy/ftw-native.service`); the rest is for the system.
 - The programs `curl`, `tar`, `gzip`, `sha256sum`, `grep`, `awk` and
   `mktemp`, and `sudo` unless you install as root. Raspberry Pi OS, Debian
   and Ubuntu come with them. If one is missing, the installer names its

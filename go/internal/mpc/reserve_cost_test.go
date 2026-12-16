@@ -16,7 +16,7 @@ func TestWithoutReserveKeepsTheGoal(t *testing.T) {
 	slots[4].SoCTarget = 0.9 // the goal's
 	goal := &GoalPlan{Goal: BatteryGoal{SoC: 0.9, ByMs: time.UnixMilli(slots[4].StartMs).Add(30 * time.Minute).UnixMilli()},
 		PlannedSoC: 0.9, InHorizon: true}
-	out := withoutReserve(slots, goal)
+	out := withoutReserve(slots, goal, nil)
 	for i, s := range out {
 		want := 0.0
 		if i == 4 {

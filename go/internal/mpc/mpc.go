@@ -145,6 +145,18 @@ type Slot struct {
 	// kWh short costs far more than any price, so a plan falls short only
 	// where the battery cannot get there (soc_target.go). Zero is none.
 	SoCTarget float64 `json:",omitempty"`
+
+	// SoCCeiling is the fleet SoC (0..1) the batteries may not charge
+	// above in this slot. One already over it may discharge or hold, never
+	// charge (ceilingWorsens). Zero is no ceiling. The operating top
+	// SoCMax still applies.
+	SoCCeiling float64 `json:",omitempty"`
+
+	// SoCCap is the fleet SoC (0..1) the batteries should be at or under
+	// by the end of this slot. Unlike a ceiling it makes the planner
+	// discharge: each kWh over costs the same penalty as a short target
+	// (soc_target.go). Zero is none.
+	SoCCap float64 `json:",omitempty"`
 }
 
 // Params bounds the optimization. All fields are required.
@@ -436,8 +448,10 @@ type Plan struct {
 	// when none is set.
 	Reserve *ReservePlan `json:"reserve,omitempty"`
 	// Goal is what the plan does for the battery goal; nil when none is
-	// active.
+	// active. The goal is the band with id "goal".
 	Goal *GoalPlan `json:"goal,omitempty"`
+	// Bands is what the plan does for each SoC band. Empty when none is set.
+	Bands []BandPlan `json:"bands,omitempty"`
 }
 
 // ShadowPlan is a challenger candidate calculated alongside the active plan.
@@ -706,9 +720,10 @@ func OptimizeContext(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 	meanPrice := horizonMeanPrice(slots)
 	spillPenalty := spillPenaltyOreKwh(slots, p)
 	importCaps, carImportCaps := importHourCapsW(slots, p)
-	// A slot's target costs its shortfall in the decision (soc_target.go).
+	// A slot's target costs its shortfall, and its cap costs being over,
+	// in the decision (soc_target.go).
 	targetPenaltyOre := 0.0
-	if hasBatteryTarget(slots) {
+	if hasBatteryTarget(slots) || hasBatteryCap(slots) {
 		targetPenaltyOre = batteryTargetPenaltyOre(slots, p)
 	}
 
@@ -863,9 +878,13 @@ func OptimizeContext(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 					if floorWorsens(soc, battSoc2, slot.SoCFloor, 1e-9) {
 						continue
 					}
+					if ceilingWorsens(soc, battSoc2, slot.SoCCeiling, 1e-9) {
+						continue
+					}
 					targetCost := 0.0
 					if targetPenaltyOre > 0 {
 						targetCost = batteryTargetCostOre(slot, battSoc2, p.CapacityWh, targetPenaltyOre)
+						targetCost += batteryCapCostOre(slot, battSoc2, p.CapacityWh, targetPenaltyOre)
 					}
 
 					for ea := 0; ea < EA; ea++ {
@@ -1202,11 +1221,12 @@ func OptimizeContext(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 		ba := pol / EA
 		ea := pol % EA
 		lower := slotLowerSoC(slot, p)
+		upper := slotUpperSoC(slot, p)
 		actW := clipBatteryPowerToBand(soc, actionAt(t, ba), dtH, p.CapacityWh,
-			p.ChargeEfficiency, p.DischargeEfficiency, lower, p.SoCMax)
+			p.ChargeEfficiency, p.DischargeEfficiency, lower, upper)
 		evW := evActionW(ea)
 		soc2 := soc + loadpoint.BatteryEnergyDeltaWh(actW, dtH, p.ChargeEfficiency, p.DischargeEfficiency)/p.CapacityWh
-		if operatingBoundWorsens(soc, soc2, lower, p.SoCMax) {
+		if operatingBoundWorsens(soc, soc2, lower, upper) {
 			actW = 0
 			soc2 = soc
 		}
@@ -1238,10 +1258,12 @@ func OptimizeContext(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 		// policy's action may sit a grid step below the room the real
 		// charge level leaves.
 		if spillW := slot.Limits.spillW(gridW); spillW > 0 && p.CapacityWh > 0 {
+			// Spill may charge the battery up to the slot's ceiling, not
+			// through a band the owner asked it to stay under.
 			raised := clipBatteryPowerToBand(soc, min(p.MaxChargeW, actW+spillW), dtH, p.CapacityWh,
-				p.ChargeEfficiency, p.DischargeEfficiency, p.SoCMin, p.SoCMax)
+				p.ChargeEfficiency, p.DischargeEfficiency, p.SoCMin, upper)
 			raisedSoC := soc + loadpoint.BatteryEnergyDeltaWh(raised, dtH, p.ChargeEfficiency, p.DischargeEfficiency)/p.CapacityWh
-			if raised > actW && !operatingBoundWorsens(soc, raisedSoC, p.SoCMin, p.SoCMax) {
+			if raised > actW && !operatingBoundWorsens(soc, raisedSoC, p.SoCMin, upper) {
 				actW, soc2 = raised, raisedSoC
 				gridW = loadpoint.GridW(slot.LoadW, slot.PVW, actW, evW)
 			}

@@ -23,20 +23,16 @@ func TestLiveBackupPastItsLimitNamesTheLimitAndTable(t *testing.T) {
 	orig := liveBackupTimeout
 	t.Cleanup(func() { liveBackupTimeout = orig })
 	liveBackupTimeout = time.Second
-	// Each batch waits as a commit on the SD card did; four outlast the limit.
+	// One rest outlasts the limit.
 	s.backupPause = func(ctx context.Context) error {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(300 * time.Millisecond):
-			return nil
-		}
+		<-ctx.Done()
+		return ctx.Err()
 	}
 	err := s.BackupToCompressed(filepath.Join(t.TempDir(), "full.gz"))
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("backup past its limit = %v", err)
 	}
-	for _, want := range []string{"live backup reached its time limit of 1s", "copy history_hot"} {
+	for _, want := range []string{"live backup reached its time limit of 1s", "copy history:"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("reason %q does not say %q", err, want)
 		}

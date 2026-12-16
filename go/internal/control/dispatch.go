@@ -458,6 +458,19 @@ type State struct {
 	// the hour's import limit included, while fuse protection may still
 	// discharge under it to keep the main fuse from tripping (#2125).
 	BackupReserveSoC float64
+	// SocBandFloorSoC is the fleet SoC an active band's minimum holds now
+	// (0..1), or 0 when none holds or the site is off the grid. main.go
+	// refreshes it every tick from mpc.Service.SocBandFloorSoC.
+	// The risk it guards is spending, before the hold ends, energy the
+	// owner asked to have on hand. Fuse protection may still discharge
+	// under it. It is a planning floor, not an inverter register.
+	SocBandFloorSoC float64
+	// SocBandCeilingSoC is the fleet SoC an active band's maximum holds
+	// now (0..1), or 0 when none holds or the site is off the grid.
+	// Dispatch will not charge above it. It does not discharge the battery
+	// to get under it: that is the plan's job, and a tick with no plan
+	// must not take energy the house is using. Zero releases the ceiling.
+	SocBandCeilingSoC float64
 	// BatteryBoostActive reports a valid lease on a plugged-in loadpoint
 	// that is not surplus-only, whether or not its car draws yet. The room
 	// a battery makes counts for the car from the start
@@ -2872,6 +2885,10 @@ func applyDispatchSafetyPipeline(
 	// emergency remains superior and may still discharge to prevent a trip.
 	// The hour's import limit is not a fuse and keeps the reserve.
 	targets = applyBatteryBoostReserve(targets, store, state, driverCapacities)
+	// A band's maximum stops charge the way its minimum stops discharge.
+	// It does not force a discharge: with no plan the tick must not take
+	// energy from the house to get under the ceiling.
+	targets = applySocBandCeiling(targets, store, state, driverCapacities)
 
 	// forceFuseDischarge runs after the normal policy rails. A fuse overflow can
 	// demand a battery target far beyond what slew would allow in one tick;
@@ -3046,19 +3063,56 @@ func (s *State) batteryMayCoverEV() bool {
 }
 
 // dischargeReserveSoC is the SoC no battery is discharged under but by fuse
-// protection: the higher of a boost lease's reserve and the owner's backup
-// reserve. Zero is none.
+// protection: the higher of a boost lease's reserve, the owner's backup
+// reserve and an active band's minimum. Zero is none.
 func (s *State) dischargeReserveSoC() float64 {
 	if s == nil {
 		return 0
 	}
 	reserve := 0.0
-	for _, soc := range []float64{s.BatteryBoostReserveSoC, s.BackupReserveSoC} {
+	for _, soc := range []float64{s.BatteryBoostReserveSoC, s.BackupReserveSoC, s.SocBandFloorSoC} {
 		if soc > reserve && soc <= 1 && !math.IsNaN(soc) {
 			reserve = soc
 		}
 	}
 	return reserve
+}
+
+func applySocBandCeiling(targets []DispatchTarget, store *telemetry.Store, state *State, driverCapacities map[string]float64) []DispatchTarget {
+	if state == nil || store == nil || state.SocBandCeilingSoC <= 0 || state.SocBandCeilingSoC > 1 {
+		return targets
+	}
+	out := make([]DispatchTarget, len(targets))
+	copy(out, targets)
+	for i := range out {
+		if out[i].TargetW <= 0 {
+			continue
+		}
+		r := store.Get(out[i].Driver, telemetry.DerBattery)
+		if upper := socBandCeilingUpperW(r, driverCapacities[out[i].Driver], state); out[i].TargetW > upper {
+			out[i].TargetW = upper
+			out[i].Clamped = true
+		}
+	}
+	return out
+}
+
+// socBandCeilingUpperW is the highest charge that keeps a battery under the
+// band's maximum until the next tick. Without a ceiling it is +Inf.
+func socBandCeilingUpperW(r *telemetry.DerReading, capacityWh float64, state *State) float64 {
+	ceiling := state.SocBandCeilingSoC
+	if ceiling <= 0 || ceiling > 1 {
+		return math.Inf(1)
+	}
+	if r == nil || r.SoC == nil || capacityWh <= 0 || *r.SoC >= ceiling {
+		return 0
+	}
+	dtS := float64(state.MinDispatchIntervalS)
+	if dtS <= 0 {
+		dtS = 5
+	}
+	headroomWh := (ceiling - *r.SoC) * capacityWh
+	return headroomWh * 0.9 * 3600 / dtS
 }
 
 func applyBatteryBoostReserve(targets []DispatchTarget, store *telemetry.Store, state *State, driverCapacities map[string]float64) []DispatchTarget {

@@ -2399,8 +2399,9 @@
         var health = results[3];
         lastStatusPayload = data;
         // Surface DB corruption-recovery events (boot-time, immutable per
-        // process) as a top banner. Tolerant: health may be null.
-        try { updateStorageBanner(health && health.storage); }
+        // process) and damage the nightly disk check found as a top banner.
+        // Tolerant: health may be null.
+        try { updateStorageBanner(health && health.storage, health && health.disk); }
         catch (eSb) { /* silent */ }
         if (lp && Array.isArray(lp.loadpoints)) {
           loadpointsFetchedAt = Date.now();
@@ -2474,11 +2475,6 @@
     }
   }
 
-  // ---- Storage-health banner (DB corruption auto-recovered) ----
-  // storage = { state, cache, history, last_event_ms, detail } from /api/health.
-  // Heal events are set once at boot and never change, so a session-scoped
-  // dismissal (keyed on the event) hides it without losing a fresh alert
-  // after a later restart.
   // The battery's minimum charge levels with where each came from, and the
   // backup time. All text comes from battery-floors.js; nothing numeric lives
   // here. Hidden when Core's status carries no floors.
@@ -2519,16 +2515,23 @@
     }
   }
 
-  function updateStorageBanner(storage) {
+  // ---- Storage-health banner ----
+  // From /api/health: storage = { state, cache, history, last_event_ms,
+  // detail } is a database repaired at boot, disk = { status, summary } the
+  // nightly disk check. Damage that is there now goes before a repair that is
+  // done. A session-scoped dismissal is keyed on what the banner says, so a
+  // fresh alert shows again.
+  function updateStorageBanner(storage, disk) {
     var existing = document.getElementById("storage-banner");
-    var bad = !!storage && (
+    var damaged = !!disk && disk.status === "damaged";
+    var bad = damaged || !!storage && (
       (storage.state && storage.state !== "ok") ||
       (storage.cache && storage.cache !== "ok") ||
       (storage.history && storage.history !== "ok")
     );
     if (!bad) { if (existing) existing.remove(); return; }
 
-    var key = String(storage.last_event_ms || storage.detail || "1");
+    var key = damaged ? "disk:" + disk.summary : String(storage.last_event_ms || storage.detail || "1");
     try {
       if (sessionStorage.getItem("ftw-storage-banner-dismissed") === key) {
         if (existing) existing.remove();
@@ -2536,17 +2539,18 @@
       }
     } catch (e) { /* sessionStorage unavailable — show anyway */ }
 
-    var detail = storage.detail || "Database recovered from a problem.";
+    var detail = damaged ? disk.summary : storage.detail || "Database recovered from a problem.";
     if (existing) {
       var t = existing.querySelector(".storage-banner-text");
       if (t) t.textContent = detail;
+      existing.classList.toggle("is-damaged", damaged);
       existing.setAttribute("data-key", key);
       return;
     }
 
     var banner = document.createElement("div");
     banner.id = "storage-banner";
-    banner.className = "storage-banner";
+    banner.className = damaged ? "storage-banner is-damaged" : "storage-banner";
     banner.setAttribute("data-key", key);
 
     var tag = document.createElement("span");
@@ -3808,6 +3812,13 @@
     return topW || maxW;
   }
 
+  // evChargeNowEndsAt is when a Charge now with a time hands the car back to
+  // the plan, or 0 when it runs until the owner stops it. The apps set a time.
+  function evChargeNowEndsAt(lp) {
+    var ends = lp && lp.manual_active && lp.manual ? Number(lp.manual.expires_at_ms) : 0;
+    return ends > Date.now() ? ends : 0;
+  }
+
   function buildManualChargeSection(lp) {
     var phases = (lp && lp.phases) || 3;
     var voltage = (lp && lp.voltage_v) || 230;
@@ -3976,6 +3987,10 @@
     var lastD = null;
     var busy = false;
     var holdLineUntil = 0;
+    function endsText() {
+      var ends = evChargeNowEndsAt(lastLp);
+      return ends ? "Back to the plan at " + new Date(ends).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) + ". " : "";
+    }
     function renderStatus() {
       var on = !!(lastLp && lastLp.manual_active);
       var paused = evIsPaused(lastLp);
@@ -4002,7 +4017,7 @@
         status.textContent = "The current request is below the " + fixed.required_w + " W minimum. Choose Charge now for the full step.";
         return;
       }
-      status.textContent = restore ? "Choose Charge now to request charging, Resume plan to use your goal, or Pause charging to request a stop." : paused ? "The goal and solar rule wait until you resume the plan. Charge now requests a start when there is room." : on ? activeText : idleText;
+      status.textContent = restore ? "Choose Charge now to request charging, Resume plan to use your goal, or Pause charging to request a stop." : paused ? "The goal and solar rule wait until you resume the plan. Charge now requests a start when there is room." : on ? endsText() + activeText : idleText;
     }
     function update(nextLp, d) {
       if (nextLp) lastLp = nextLp;
@@ -4069,13 +4084,15 @@
       pauseBtn.disabled = true;
       status.textContent = pause ? "Sending pause request…" : "Asking FTW for " + orderA(a) + " A…";
       // CONTROL write — strict (FIX-B): persistent manual hold (hold_s:0)
-      // with no SoC release — see the note above the slider.
+      // with no SoC release — see the note above the slider. A new current
+      // keeps the time a running Charge now has left.
+      var ends = pause || evIsPaused(lastLp) ? 0 : evChargeNowEndsAt(lastLp);
       evWrite("/api/loadpoints/" + encodeURIComponent(lp.id) + "/manual_hold", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           power_w: pause ? 0 : orderW(a),
-          hold_s: 0,
+          hold_s: ends ? Math.max(1, Math.round((ends - Date.now()) / 1000)) : 0,
           phase_mode: phases === 1 ? "1p" : "3p",
         }),
       }).then(failOn).then(function () {

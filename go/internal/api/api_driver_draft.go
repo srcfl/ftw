@@ -672,7 +672,16 @@ func (s *Server) restartSelectedDriverUsing(ctx context.Context, filename, selec
 // resolveOverlayPath answers with the file the driver resolver would pick,
 // searching the overlays in the order it uses them.
 func (s *Server) resolveOverlayPath(filename string) string {
-	for _, dir := range []string{s.deps.UserDriverDir, s.managedDriverDir(), s.deps.DriverDir} {
+	return firstDriverFile(filename, s.deps.UserDriverDir, s.managedDriverDir(), s.deps.DriverDir)
+}
+
+// releasedDriverPath is resolveOverlayPath without the owner's own file.
+func (s *Server) releasedDriverPath(filename string) string {
+	return firstDriverFile(filename, s.managedDriverDir(), s.deps.DriverDir)
+}
+
+func firstDriverFile(filename string, dirs ...string) string {
+	for _, dir := range dirs {
 		if dir == "" {
 			continue
 		}

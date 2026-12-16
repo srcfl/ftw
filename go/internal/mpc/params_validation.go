@@ -23,6 +23,8 @@ func validatePlanningSlots(slots []Slot) error {
 			{"max_export_w", slot.Limits.MaxExportW},
 			{"soc_floor", slot.SoCFloor},
 			{"soc_target", slot.SoCTarget},
+			{"soc_ceiling", slot.SoCCeiling},
+			{"soc_cap", slot.SoCCap},
 		} {
 			if !finite(value.v) {
 				return fmt.Errorf("%s.%s must be finite", field, value.name)
@@ -33,6 +35,12 @@ func validatePlanningSlots(slots []Slot) error {
 		}
 		if slot.SoCTarget < 0 || slot.SoCTarget > 1 {
 			return fmt.Errorf("%s.soc_target must be within 0..1, got %.6g", field, slot.SoCTarget)
+		}
+		if slot.SoCCeiling < 0 || slot.SoCCeiling > 1 {
+			return fmt.Errorf("%s.soc_ceiling must be within 0..1, got %.6g", field, slot.SoCCeiling)
+		}
+		if slot.SoCCap < 0 || slot.SoCCap > 1 {
+			return fmt.Errorf("%s.soc_cap must be within 0..1, got %.6g", field, slot.SoCCap)
 		}
 		if slot.PVW > 0 {
 			return fmt.Errorf("%s.pv_w must be non-positive in the site sign convention", field)

@@ -300,14 +300,14 @@ func TestLoadpointHoldAcksThenConfirmsFromAReadBack(t *testing.T) {
 	}
 }
 
-// hold_s above zero is the bounded diagnostic hold, expiring on the wall
-// clock the box counts from now.
+// hold_s above zero is Charge now for a time, up to four hours, expiring on
+// the wall clock the box counts from now.
 func TestATimedHoldCarriesItsExpiry(t *testing.T) {
 	h, lp, _, rec, clock := newEVRig(t)
 	subscribe(t, h, rec)
 
 	args := holdArgs()
-	args["hold_s"] = 600
+	args["hold_s"] = 4 * 3600
 	deliver(t, h, MsgCmd, nil, cmdLoadpoint(OpLoadpointHold, "cmd-hold-2", args, 7, 200_000))
 
 	if res := body[CmdResult](t, rec.only(t, MsgCmdResult)); res.State != CmdApplied {
@@ -316,7 +316,7 @@ func TestATimedHoldCarriesItsExpiry(t *testing.T) {
 	if lp.hold.Persistent {
 		t.Fatal("a timed hold was installed as persistent")
 	}
-	want := clock.now.Add(600 * time.Second)
+	want := clock.now.Add(4 * time.Hour)
 	if !lp.hold.ExpiresAt.Equal(want) {
 		t.Fatalf("hold expires %v, want %v", lp.hold.ExpiresAt, want)
 	}
@@ -660,7 +660,7 @@ func TestAMalformedLoadpointCommandIsRefused(t *testing.T) {
 		{"negative power", OpLoadpointHold,
 			map[string]any{"id": "lp1", "power_w": -100, "hold_s": 0}, "power_w"},
 		{"hold beyond the cap", OpLoadpointHold,
-			map[string]any{"id": "lp1", "power_w": 7360, "hold_s": 1801}, "hold_s"},
+			map[string]any{"id": "lp1", "power_w": 7360, "hold_s": 4*3600 + 1}, "hold_s"},
 		{"fractional hold seconds", OpLoadpointHold,
 			map[string]any{"id": "lp1", "power_w": 7360, "hold_s": 1.5}, "hold_s"},
 		{"phase mode the box does not know", OpLoadpointHold,

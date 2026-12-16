@@ -19,8 +19,9 @@ import (
 // Core DP cannot plan several storages, so there the cost is unknown.
 
 // withoutReserve is slots without the reserve's floors and refill target,
-// keeping a battery goal's target.
-func withoutReserve(slots []Slot, goal *GoalPlan) []Slot {
+// keeping a battery goal's target and any SoC band. The cost of the
+// backup reserve is then not also the cost of a band.
+func withoutReserve(slots []Slot, goal *GoalPlan, bands []BandPlan) []Slot {
 	out := append([]Slot(nil), slots...)
 	goalSlot := -1
 	if goal != nil && goal.InHorizon {
@@ -29,9 +30,14 @@ func withoutReserve(slots []Slot, goal *GoalPlan) []Slot {
 	for i := range out {
 		out[i].SoCFloor = 0
 		out[i].SoCTarget = 0
+		out[i].SoCCeiling = 0
+		out[i].SoCCap = 0
 		if i == goalSlot {
 			out[i].SoCTarget = goal.PlannedSoC
 		}
+	}
+	for _, b := range bands {
+		stampPlannedBand(out, b)
 	}
 	return out
 }
@@ -75,7 +81,7 @@ func (s *Service) startReserveCost(plan Plan, slots []Slot, p Params) {
 	if plan.Reserve == nil || coreDPModelError(p) != nil {
 		return
 	}
-	without := withoutReserve(slots, plan.Goal)
+	without := withoutReserve(slots, plan.Goal, plan.Bands)
 	s.mu.Lock()
 	if s.stopping || s.reserveCostBusy {
 		s.mu.Unlock()

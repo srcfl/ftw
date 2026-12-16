@@ -76,6 +76,7 @@ func defaultOps() map[string]opSpec {
 		// of cars is the owner's alone: ftw.cars.write is in no other role.
 		OpBatteryGoalSet:    {scope: ScopeDispatchWrite},
 		OpBatteryReserveSet: {scope: ScopeDispatchWrite},
+		OpBatterySocBandSet: {scope: ScopeDispatchWrite},
 		OpCarGoalSet:        {scope: ScopeDispatchWrite, dispatchWrite: false},
 		OpCarSoCSet:         {scope: ScopeDispatchWrite, dispatchWrite: false},
 		OpSessionCarSet:     {scope: ScopeDispatchWrite, dispatchWrite: false},

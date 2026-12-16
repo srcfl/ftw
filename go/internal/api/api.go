@@ -40,6 +40,7 @@ import (
 	"github.com/srcfl/ftw/go/internal/configreload"
 	"github.com/srcfl/ftw/go/internal/control"
 	"github.com/srcfl/ftw/go/internal/coverage"
+	"github.com/srcfl/ftw/go/internal/diskcheck"
 	"github.com/srcfl/ftw/go/internal/drivercontrol"
 	"github.com/srcfl/ftw/go/internal/driverrepo"
 	"github.com/srcfl/ftw/go/internal/drivers"
@@ -161,12 +162,17 @@ type Deps struct {
 	// config exactly like a file edit would. Nil (tests, minimal
 	// embeddings) still applies control-level fields via
 	// configreload.Apply; only the callback's extras are skipped.
-	ConfigApplier     configreload.Applier
-	WebDir            string      // static assets root (default "web")
-	ColdDir           string      // cold-storage root for parquet rolloff; empty disables cold fallback
-	DataDir           string      // complete persistent-data root used by portable backups
-	StatePath         string      // absolute primary SQLite path used by portable backups
-	BackupDir         string      // full .ftwbak output; may be an externally mounted path
+	ConfigApplier configreload.Applier
+	WebDir        string // static assets root (default "web")
+	ColdDir       string // cold-storage root for parquet rolloff; empty disables cold fallback
+	DataDir       string // complete persistent-data root used by portable backups
+	StatePath     string // absolute primary SQLite path used by portable backups
+	BackupDir     string // full .ftwbak output; may be an externally mounted path
+	// BackupEveryDays is how often Core makes a backup by itself while
+	// BackupDir is on another disk; 0 is never.
+	BackupEveryDays int
+	// AnotherDisk replaces diskcheck.OnAnotherDisk in tests.
+	AnotherDisk       func(dir, other string) (bool, error)
 	DataMaintenanceMu *sync.Mutex // excludes Parquet rolloff/pruning while a full backup is captured
 	// SnapshotDir holds the rollback points the older Docker line saved
 	// before each update. Native Core only lists and deletes them. main.go
@@ -283,6 +289,9 @@ type Deps struct {
 	// Optional: outbound push-notification service. Nil disables
 	// /api/notifications/* endpoints.
 	Notifications *notifications.Service
+	// DiskCheck returns the last check of the disk FTW runs from. Nil
+	// leaves it out of /api/health.
+	DiskCheck func() diskcheck.Report
 
 	// Optional: the web-push provider. Nil disables GET
 	// /api/notifications/vapid — the subscription routes need only State.
@@ -532,6 +541,10 @@ func (s *Server) routes() {
 	s.handle("GET  /api/battery/goal", Read, s.handleGetBatteryGoal)
 	s.handle("POST /api/battery/goal", Actuate, s.handleSetBatteryGoal, Via(appproto.OpBatteryGoalSet))
 	s.handle("DELETE /api/battery/goal", Actuate, s.handleClearBatteryGoal, Via(appproto.OpBatteryGoalSet))
+	s.handle("GET  /api/battery/soc-bands", Read, s.handleGetSocBands)
+	s.handle("POST /api/battery/soc-bands", Actuate, s.handlePostSocBand, Via(appproto.OpBatterySocBandSet))
+	s.handle("DELETE /api/battery/soc-bands", Actuate, s.handleClearSocBands, Via(appproto.OpBatterySocBandSet))
+	s.handle("DELETE /api/battery/soc-bands/{id}", Actuate, s.handleDeleteSocBand, Via(appproto.OpBatterySocBandSet))
 	s.handle("GET  /api/modes", Read, s.handleModes)
 	s.handle("POST /api/target", Actuate, s.handleSetTarget, Via(appproto.OpSiteLimitsSet))
 	s.handle("POST /api/peak_limit", Actuate, s.handleSetPeakLimit, Via(appproto.OpSiteLimitsSet))
@@ -547,6 +560,8 @@ func (s *Server) routes() {
 	s.handle("GET  /api/drivers/{id}/draft", Read, s.handleDriverDraftStatus)
 	s.handle("POST /api/drivers/{id}/draft/keep", Local, s.handleDriverDraftKeep)
 	s.handle("POST /api/drivers/{id}/draft/revert", Local, s.handleDriverDraftRevert)
+	s.handle("POST /api/drivers/{id}/own_file/set_aside", Configure, s.handleOwnFileSetAside)
+	s.handle("POST /api/drivers/{id}/own_file/use", Configure, s.handleOwnFileUse)
 	s.handle("POST /api/driver-lab/review", Local, s.handleDriverLabReview)
 	s.handle("POST /api/community/cases", Local, s.handleCommunityCases)
 	s.handle("POST /api/drivers/fingerprint", Configure, s.handleDriverFingerprint)
@@ -876,6 +891,15 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"drivers_degraded": deg,
 		"drivers_offline":  off,
 		"drivers_faulted":  fault,
+	}
+	// disk: the last nightly check of the disk itself. Damage is a problem
+	// of the box even while every device answers.
+	if s.deps.DiskCheck != nil {
+		disk := s.deps.DiskCheck()
+		resp["disk"] = disk
+		if disk.Status == diskcheck.StatusDamaged {
+			resp["status"] = "degraded"
+		}
 	}
 	// storage: surface DB corruption-recovery events from this boot so a
 	// corrupt database is never a silent, blank-dashboard failure again.
@@ -1464,6 +1488,10 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	// Each battery's minimum charge levels with their source, and the backup
 	// energy above the off-grid ones (api_battery_floors.go).
 	resp["battery_floors"], resp["backup"] = s.batteryFloorsStatus(&ctrl, caps, time.Now())
+	// Reserve windows and the floor they hold now. Absent without a planner.
+	if bands := s.socBandsStatus(time.Now()); bands != nil {
+		resp["soc_bands"] = bands
+	}
 	// On grid, islanded or unknown, from the inverters' own status (#2125).
 	resp["grid_state"] = s.deps.GridState.Status()
 	// control_held is why FTW is not actuating. It stays off_grid while the

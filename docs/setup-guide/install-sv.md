@@ -10,6 +10,12 @@ Har du kört FTW förut, här eller på en annan dator? Läs
 - En dator som alltid är på: Home Assistant OS, eller en 64-bitars
   Linux-dator, till exempel en Raspberry Pi 3 eller nyare, en minidator eller
   en gammal laptop.
+- Minne och lagring. På en Linux-dator får FTW:s tjänst använda högst 512 MB
+  minne, så räkna med minst 1 GB så att systemet får sin del, och ungefär
+  250 MB ledigt lagringsutrymme till att börja med. Historiken växer sedan i
+  tre månader, till [ungefär 2 GB för ett hem med 100
+  mätvärden](../backup-and-restore.md#which-disk). I Home Assistant delar FTW datorns minne med
+  Home Assistant och dess andra appar.
 - Utrustning som FTW stöder. Leta upp din växelriktare, ditt batteri, din
   elmätare och din laddbox i
   [enhetskatalogen](https://srcfl.github.io/device-drivers/). En laddbox som

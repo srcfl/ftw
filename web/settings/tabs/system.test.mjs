@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 
 globalThis.window = {};
 await import("./system.js");
-const { optimizerStatus, bundleDisplay, fixNotice, fixDetailsHtml } = globalThis.window.FTWSettings.tabs.system._pure;
+const { optimizerStatus, bundleDisplay, fixNotice, fixDetailsHtml, backupView } = globalThis.window.FTWSettings.tabs.system._pure;
 
 describe("optimizerStatus", () => {
   it("shows the active Go fallback and its reason", () => {
@@ -66,7 +66,7 @@ describe("optimizerStatus", () => {
 
 describe("Setup wizard", () => {
   it("offers the wizard and says that saving it replaces the settings", () => {
-    const html = globalThis.window.FTWSettings.tabs.system.render();
+    const html = globalThis.window.FTWSettings.tabs.system.render({ field: () => "" });
     assert.match(html, /<legend>Setup wizard<\/legend>/);
     assert.match(html, /href="\/setup"/);
     assert.match(html, /replaces the current settings/);
@@ -76,6 +76,7 @@ describe("Setup wizard", () => {
 describe("Ask why is gone", () => {
   it("renders no assistant settings, even for a config that still has them", () => {
     const html = globalThis.window.FTWSettings.tabs.system.render({
+      field: () => "",
       config: { assistant: { enabled: true, has_api_key: true, model: "openrouter/free" } },
     });
     assert.doesNotMatch(html, /Ask why|OpenRouter|assistant\./);
@@ -169,5 +170,39 @@ describe("fixNotice", () => {
     assert.equal(noRecord.revert, "");
     // Its own record, before Core marks the trial as running, shows nothing.
     assert.equal(fixNotice({ running: fix.tag, release: "v0.140.0", fix: { ...fix, state: "prepared" } }, now), null);
+  });
+});
+
+describe("backupView", () => {
+  const archive = { id: "a.ftwbak", created_at: "2026-12-07T01:00:00Z", size_bytes: 512 * 1024 * 1024, download_url: "/api/backups/a.ftwbak" };
+
+  it("shows the latest backup, where it lies and when the next one comes", () => {
+    const view = backupView({ backups: [archive], on_device: false,
+      schedule: { state: "scheduled", every_days: 7, next_ms: Date.parse("2026-12-14T01:00:00Z") } });
+    assert.match(view.text, /^Latest: .*512 MB, on another disk\. Next: /);
+    assert.equal(view.alert, "");
+    assert.equal(view.download, "/api/backups/a.ftwbak");
+    assert.equal(view.running, false);
+  });
+
+  it("says that a backup on FTW's own disk is lost with it", () => {
+    const detail = "Backups are on the same disk as FTW's data and are lost with it.";
+    const view = backupView({ backups: [archive], on_device: true, schedule: { state: "no_disk", detail } });
+    assert.match(view.text, /on FTW's own disk\.$/);
+    assert.equal(view.alert, detail);
+  });
+
+  it("tells an owner whose backup disk is out, with the last date it knows", () => {
+    const view = backupView({ backups: [], schedule: { state: "overdue", last_ms: Date.parse("2026-11-20T01:00:00Z"), detail: "/mnt/b does not exist." } });
+    assert.match(view.text, /^Latest: .*20/);
+    assert.equal(view.alert, "No new backup for too long. /mnt/b does not exist.");
+    assert.equal(view.download, "");
+  });
+
+  it("follows a backup that runs, and a Core without a schedule", () => {
+    const view = backupView({ backups: [], progress: { phase: "copying_database", completed_bytes: 30, total_bytes: 100 } });
+    assert.equal(view.text, "Making a backup: copying the database 30 %. No backup yet.");
+    assert.equal(view.running, true);
+    assert.equal(backupView({ progress: { phase: "failed" } }).running, false);
   });
 });

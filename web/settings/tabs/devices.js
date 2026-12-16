@@ -308,8 +308,11 @@
     var releaseRuns = !!(opts && opts.runningSource === "bundled");
     panel.textContent = "";
 
+    var own = (body && body.own_file) || {};
+
     if (rows.length === 0 && !release && !releaseRuns) {
       panel.textContent = "No versions found for this driver.";
+      if (own.running || own.set_aside) renderOwnFileRow(panel, driverID, opts, own);
       renderCheckForVersions(panel, driverID, opts);
       return;
     }
@@ -323,6 +326,7 @@
         "version here keeps it ready without taking over.";
       panel.appendChild(note);
     }
+    if (own.running || own.set_aside) renderOwnFileRow(panel, driverID, opts, own);
 
     // The release's own copy comes first: it is what runs unless the owner
     // picks something else, and the way back once they have. The bundled
@@ -338,6 +342,94 @@
     });
 
     renderCheckForVersions(panel, driverID, opts);
+  }
+
+  // The way out of an owner's own file, and back to it. FTW saves the file
+  // when it stops running, so neither button can lose the owner's work.
+  function renderOwnFileRow(panel, driverID, opts, own) {
+    var line = document.createElement("div");
+    line.dataset.row = "own";
+    line.style.display = "flex";
+    line.style.alignItems = "center";
+    line.style.flexWrap = "wrap";
+    line.style.gap = "8px";
+    line.style.marginTop = "4px";
+
+    var label = document.createElement("span");
+    label.className = "creds-badge";
+    label.textContent = "your own file";
+    line.appendChild(label);
+
+    var detail = document.createElement("span");
+    detail.className = "drv-version-detail";
+    detail.textContent = own.running ? "running now" : "saved";
+    line.appendChild(detail);
+
+    var status = document.createElement("span");
+    status.className = "drv-version-status";
+
+    // Without another copy of the driver there is nothing to go back to.
+    if (own.running && !own.next_source) {
+      status.textContent = "FTW has no other copy of this driver.";
+    } else {
+      var action = document.createElement("button");
+      action.type = "button";
+      action.className = "btn-add";
+      action.textContent = own.running
+        ? "Use FTW's " + (own.next_version ? "v" + own.next_version : "version") + " instead"
+        : "Use this";
+      action.addEventListener("click", function () {
+        action.disabled = true;
+        status.textContent = "Switching…";
+        switchOwnFile(driverID, own.running ? "set_aside" : "use", opts).then(function (body) {
+          var said = own.running
+            ? "FTW's " + (body.running ? "v" + body.running : "version") + " runs now. Your file is saved."
+            : "Your own file runs now.";
+          return refreshSummary(opts, driverID).then(function () {
+            return listVersions(driverID);
+          }).then(function (versions) {
+            renderVersionPicker(panel, driverID, versions, opts);
+            var row = null;
+            Array.prototype.forEach.call(panel.children, function (child) {
+              if (child.dataset && child.dataset.row === "own") row = child;
+            });
+            var note = row && row.querySelector(".drv-version-status");
+            if (note) note.textContent = said;
+          }, function () {
+            // The switch is done; only the list could not be read again.
+            status.textContent = said;
+          });
+        }).catch(function (err) {
+          status.textContent = err.message;
+          action.disabled = false;
+        });
+      });
+      line.appendChild(action);
+    }
+    line.appendChild(status);
+    panel.appendChild(line);
+  }
+
+  function switchOwnFile(driverID, action, opts) {
+    return apiFetch("/api/drivers/" + encodeURIComponent(driverID) + "/own_file/" + action, {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({logical_path: (opts && opts.logicalPath) || ""})
+    }).then(function (r) {
+      return r.json().then(function (b) {
+        if (!r.ok) throw new Error(b.error || "could not switch the driver file");
+        return b;
+      });
+    });
+  }
+
+  function listVersions(driverID) {
+    return apiFetch("/api/device_repository/drivers/" + encodeURIComponent(driverID) + "/versions").then(function (r) {
+      return r.json().then(function (b) {
+        if (!r.ok) throw new Error(b.error || "could not list versions");
+        return b;
+      });
+    });
   }
 
   // Looking for newer versions is the owner's move, not a notification. It
@@ -369,12 +461,7 @@
         });
       }).then(function (refreshed) {
         warnings = (refreshed && refreshed.warnings) || [];
-        return apiFetch("/api/device_repository/drivers/" + encodeURIComponent(driverID) + "/versions");
-      }).then(function (r) {
-        return r.json().then(function (b) {
-          if (!r.ok) throw new Error(b.error || "could not list versions");
-          return b;
-        });
+        return listVersions(driverID);
       }).then(function (body) {
         renderVersionPicker(panel, driverID, body, opts);
         if (warnings.length) {
