@@ -142,24 +142,6 @@ func assertSign(t *testing.T, label string, targets []DispatchTarget, want strin
 	}
 }
 
-// assertApprox checks |got - want| < tol and prints a descriptive diff.
-func assertApprox(t *testing.T, label string, got, want, tol float64) {
-	t.Helper()
-	if math.Abs(got-want) > tol {
-		t.Errorf("%s: got %.1f want %.1f (tol ±%.0f)", label, got, want, tol)
-	}
-}
-
-// assertFuseNotExceeded checks that the projected grid (meter + battery correction)
-// stays within fuseMaxW.
-func assertFuseNotExceeded(t *testing.T, label string, targets []DispatchTarget, rawGridW, fuseMaxW float64) {
-	t.Helper()
-	projected := rawGridW + totalTarget(targets)
-	if math.Abs(projected) > fuseMaxW+10 {
-		t.Errorf("%s: projected grid %.0f W exceeds fuse %.0f W", label, projected, fuseMaxW)
-	}
-}
-
 // ---- A. Regression for fixed bugs (T31 / T32 / T33 adaptations) --------
 
 // A1. A PV miss does not consume energy reserved by an idle arbitrage slot.
