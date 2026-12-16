@@ -194,7 +194,9 @@ func TestEVSiteSurplusOnlyTakesPVSoakWithoutImport(t *testing.T) {
 	})
 	site.run(12)
 	for _, rec := range site.ticks {
-		if rec.N < 4 {
+		// The battery gives way one tick after the car's last raise, which
+		// waits for four readings after the first order.
+		if rec.N < 6 {
 			continue
 		}
 		if rec.GridW > loadpoint.SitePowerEpsW {

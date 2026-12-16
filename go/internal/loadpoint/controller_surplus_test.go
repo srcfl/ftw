@@ -1,6 +1,8 @@
 package loadpoint
 
 import (
+	"fmt"
+	"math/rand/v2"
 	"testing"
 	"time"
 )
@@ -243,10 +245,11 @@ func TestSurplusCmd_StepSnap(t *testing.T) {
 
 // TestSurplusCmd_NeverRoundsAboveTheSurplus: between two steps the order is
 // the lower one, also when the higher is nearer, unless the home battery takes
-// enough solar power to cover the gap. Two cases wait. A surplus a little
+// enough solar power to cover the gap. Some changes wait. A surplus a little
 // under the running step ends it after four readings, or a late reading swings
-// the order. One reading under the lowest step does not stop the car, since a
-// stop opens the contactor: the average does.
+// the order. A raise needs four readings clear of the higher step. One reading
+// under the lowest step does not stop the car, since a stop opens the
+// contactor: the average does.
 func TestSurplusCmd_NeverRoundsAboveTheSurplus(t *testing.T) {
 	now := time.Date(2026, 5, 3, 12, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
@@ -268,6 +271,9 @@ func TestSurplusCmd_NeverRoundsAboveTheSurplus(t *testing.T) {
 		{name: "four readings a little under it", wantW: 11040, steadyW: 8000, thenW: 6000, readings: 4, want: 4140},
 		{name: "one reading far under it", wantW: 11040, steadyW: 8000, thenW: 5000, readings: 1, want: 4140},
 		{name: "one reading above a step the average is under", wantW: 11040, steadyW: 5600, thenW: 8000, readings: 1, want: 4140},
+		{name: "too little above the higher step", wantW: 11040, steadyW: 5600, thenW: 7050, readings: 4, want: 4140},
+		{name: "enough above it for three readings", wantW: 11040, steadyW: 5600, thenW: 7150, readings: 3, want: 4140},
+		{name: "enough above it for four readings", wantW: 11040, steadyW: 5600, thenW: 7150, readings: 4, want: 6900},
 		{name: "one reading under the lowest step", wantW: 11040, steadyW: 6000, thenW: 3000, readings: 1, want: 4140},
 		{name: "the average under the lowest step", wantW: 11040, steadyW: 6000, thenW: 3000, readings: 3, want: 0},
 	} {
@@ -285,6 +291,43 @@ func TestSurplusCmd_NeverRoundsAboveTheSurplus(t *testing.T) {
 			}
 			if got != tc.want {
 				t.Fatalf("order %.0f W, want %.0f W", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestSurplusCmd_HoldsAStepWhenTheSurplusHoversAtIt: a surplus that moves
+// around a step must not swing the order between that step and the one below.
+// Each swing is a 2.8 kW load change the home battery has to follow.
+func TestSurplusCmd_HoldsAStepWhenTheSurplusHoversAtIt(t *testing.T) {
+	for _, tc := range []struct {
+		centreW, noiseW float64
+		maxChanges      int // in 20 minutes of readings 2 s apart
+	}{
+		{6900, 150, 2},
+		{6900, 400, 8},
+		{7000, 400, 12},
+		{7300, 400, 1},
+	} {
+		t.Run(fmt.Sprintf("%.0f W, %.0f W either way", tc.centreW, tc.noiseW), func(t *testing.T) {
+			now := time.Date(2026, 5, 3, 12, 0, 0, 0, time.UTC)
+			c := NewController(NewManager(), nil, nil, nil)
+			cfg := surplusTestConfig()
+			var surplus float64
+			c.SetSiteSurplusForEV(func() (float64, bool) { return surplus, true })
+			noise := rand.New(rand.NewPCG(1, 1))
+			prev, changes := 0.0, 0
+			for range 600 {
+				now = now.Add(2 * time.Second)
+				surplus = tc.centreW + (noise.Float64()*2-1)*tc.noiseW
+				got := c.computeSurplusCmd(now, cfg, 11040, c.pickSurplusSteps(now, cfg))
+				if got != prev {
+					changes++
+				}
+				prev = got
+			}
+			if changes > tc.maxChanges {
+				t.Fatalf("the order changed %d times, want at most %d", changes, tc.maxChanges)
 			}
 		})
 	}
