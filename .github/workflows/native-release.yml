@@ -196,7 +196,9 @@ jobs:
           CHANNEL: ${{ inputs.channel }}
           TAG: ${{ inputs.tag }}
           SOURCE_COMMIT: ${{ steps.source.outputs.commit }}
-          GH_TOKEN: ${{ secrets.CI_TOKEN }}
+          # GitHub names the token's owner as the release's author, so whoever
+          # starts it and has a token of their own here publishes with that.
+          GH_TOKEN: ${{ github.triggering_actor == 'davmoz' && secrets.RELEASE_TOKEN_DAVMOZ || secrets.CI_TOKEN }}
         run: |
           set -euo pipefail
           release_dir="${RUNNER_TEMP}/native-release"
