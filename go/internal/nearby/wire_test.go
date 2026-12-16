@@ -279,8 +279,8 @@ func TestInfoIsWhatThePhoneReads(t *testing.T) {
 // The phone writes a network as these bytes (NearbyWire.wifi in
 // srcfl/ftw-app makes the same).
 func TestANetworkIsTheBytesThePhoneWrites(t *testing.T) {
-	w := Wifi{SSID: "Orion", Password: "correct horse"}
-	if got := hex.EncodeToString(w.Bytes()); got != "010005"+"4f72696f6e"+"636f727265637420686f727365" {
+	w := Wifi{SSID: "Fjord", Password: "correct horse"}
+	if got := hex.EncodeToString(w.Bytes()); got != "010005"+"466a6f7264"+"636f727265637420686f727365" {
 		t.Fatalf("%s", got)
 	}
 	if got := hex.EncodeToString(Wifi{SSID: "Café", Hidden: true, SAEOnly: true}.Bytes()); got != "010305"+"436166c3a9" {

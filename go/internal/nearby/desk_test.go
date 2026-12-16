@@ -580,7 +580,7 @@ func TestANewBoxJoinsTheNetworkThePhoneGives(t *testing.T) {
 	if info := infoOf(t, d); info.Online || info.Wifi != "" || info.State != StateNew {
 		t.Fatalf("before: %+v", info)
 	}
-	given := Wifi{SSID: "Orion", Password: "correct horse"}
+	given := Wifi{SSID: "Fjord", Password: "correct horse"}
 	if err := d.Wifi(context.Background(), given.Bytes()); err != nil {
 		t.Fatal(err)
 	}
@@ -601,7 +601,7 @@ func TestABoxWithAnOwnerTakesNoNetwork(t *testing.T) {
 	box := newFakeBox(t, "FTW-A1B2C3")
 	box.owned.Store(true)
 	d := NewDesk(box, quiet())
-	if err := d.Wifi(context.Background(), Wifi{SSID: "Orion", Password: "correct horse"}.Bytes()); !errors.Is(err, ErrOwned) {
+	if err := d.Wifi(context.Background(), Wifi{SSID: "Fjord", Password: "correct horse"}.Bytes()); !errors.Is(err, ErrOwned) {
 		t.Fatalf("%v", err)
 	}
 	select {
@@ -619,7 +619,7 @@ func TestOneJoinAtATime(t *testing.T) {
 	release := make(chan struct{})
 	box.join = func(context.Context, Wifi) error { <-release; return nil }
 	d := NewDesk(box, quiet())
-	if err := d.Wifi(context.Background(), Wifi{SSID: "Orion"}.Bytes()); err != nil {
+	if err := d.Wifi(context.Background(), Wifi{SSID: "Fjord"}.Bytes()); err != nil {
 		t.Fatal(err)
 	}
 	<-box.joins
@@ -646,7 +646,7 @@ func TestAJoinThatFailsSaysWhy(t *testing.T) {
 		box := newFakeBox(t, "FTW-A1B2C3")
 		box.join = func(context.Context, Wifi) error { return c.err }
 		d := NewDesk(box, quiet())
-		if err := d.Wifi(context.Background(), Wifi{SSID: "Orion", Password: "wrong password"}.Bytes()); err != nil {
+		if err := d.Wifi(context.Background(), Wifi{SSID: "Fjord", Password: "wrong password"}.Bytes()); err != nil {
 			t.Fatal(err)
 		}
 		if info := wifiBecomes(t, d, c.want); info.Online {
@@ -663,7 +663,7 @@ func TestAJoinEndsWithTheService(t *testing.T) {
 	}
 	d := NewDesk(box, quiet())
 	ctx, cancel := context.WithCancel(context.Background())
-	if err := d.Wifi(ctx, Wifi{SSID: "Orion"}.Bytes()); err != nil {
+	if err := d.Wifi(ctx, Wifi{SSID: "Fjord"}.Bytes()); err != nil {
 		t.Fatal(err)
 	}
 	<-box.joins

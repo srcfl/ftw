@@ -231,18 +231,18 @@ func TestTheBoxSavesTheNetworkAndJoinsIt(t *testing.T) {
 	addr := privateBus(t)
 	f := newFakeNM(t, addr)
 	// A profile saved for the same network before, by the setup page.
-	f.add(t, homeSettings("wlan0", "Orion", "an old password", false, false))
+	f.add(t, homeSettings("wlan0", "Fjord", "an old password", false, false))
 	n := netOn(addr)
 	if n.Online() {
 		t.Fatal("online before joining")
 	}
-	if err := n.Join(context.Background(), "Orion", "correct horse", false, false); err != nil {
+	if err := n.Join(context.Background(), "Fjord", "correct horse", false, false); err != nil {
 		t.Fatal(err)
 	}
-	if ids := f.ids(); len(ids) != 1 || ids[0] != "ftw-wifi Orion" {
+	if ids := f.ids(); len(ids) != 1 || ids[0] != "ftw-wifi Fjord" {
 		t.Fatalf("profiles %v", ids)
 	}
-	if on := f.on(); on != "Orion" {
+	if on := f.on(); on != "Fjord" {
 		t.Fatalf("on %q", on)
 	}
 	// Online is remembered a moment; a new Net asks again.
@@ -251,7 +251,7 @@ func TestTheBoxSavesTheNetworkAndJoinsIt(t *testing.T) {
 	}
 	// The network it is on already is left as it is.
 	saved := len(f.ids())
-	if err := n.Join(context.Background(), "Orion", "anything at all", false, false); err != nil || len(f.ids()) != saved {
+	if err := n.Join(context.Background(), "Fjord", "anything at all", false, false); err != nil || len(f.ids()) != saved {
 		t.Fatalf("joining the network it is on: %v, %d profiles", err, len(f.ids()))
 	}
 }
@@ -259,7 +259,7 @@ func TestTheBoxSavesTheNetworkAndJoinsIt(t *testing.T) {
 func TestANetworkThatRefusesTheBoxIsRemovedAgain(t *testing.T) {
 	addr := privateBus(t)
 	f := newFakeNM(t, addr)
-	err := netOn(addr).Join(context.Background(), "Orion", "a wrong password", false, false)
+	err := netOn(addr).Join(context.Background(), "Fjord", "a wrong password", false, false)
 	var je *JoinError
 	if !errors.As(err, &je) || je.Reason != ReasonPassword {
 		t.Fatalf("%v", err)
@@ -273,7 +273,7 @@ func TestNoNetworkManagerIsAFailureNotAHang(t *testing.T) {
 	addr := privateBus(t)
 	ctx, done := context.WithTimeout(context.Background(), 5*time.Second)
 	defer done()
-	err := netOn(addr).Join(ctx, "Orion", "correct horse", false, false)
+	err := netOn(addr).Join(ctx, "Fjord", "correct horse", false, false)
 	var je *JoinError
 	if !errors.As(err, &je) || je.Reason != ReasonFailed {
 		t.Fatalf("%v", err)

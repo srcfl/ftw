@@ -357,7 +357,7 @@ func TestAPhoneGivesANewBoxANetwork(t *testing.T) {
 	if info := read(); info.Online || info.Wifi != "" {
 		t.Fatalf("before: %+v", info)
 	}
-	given := Wifi{SSID: "Orion", Password: "correct horse"}
+	given := Wifi{SSID: "Fjord", Password: "correct horse"}
 	if err := wifi.Call(ifaceChar+".WriteValue", 0, given.Bytes(), map[string]dbus.Variant{}).Err; err != nil {
 		t.Fatal(err)
 	}

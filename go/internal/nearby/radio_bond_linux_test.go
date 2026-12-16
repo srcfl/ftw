@@ -124,7 +124,7 @@ func TestBondOverARadio(t *testing.T) {
 			}
 		}
 	}
-	network := Wifi{SSID: "Orion", Password: "correct horse"}.Bytes()
+	network := Wifi{SSID: "Fjord", Password: "correct horse"}.Bytes()
 	write := func() error {
 		writeCtx, done := context.WithTimeout(ctx, 20*time.Second)
 		defer done()

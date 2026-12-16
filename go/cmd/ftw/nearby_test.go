@@ -443,7 +443,7 @@ func TestNearbyBoxIsOnlineByFTWCloudOrItsNetwork(t *testing.T) {
 func TestNearbyJoinSaysWhyInThePhonesWords(t *testing.T) {
 	cloud := &nearbyTestCloud{tun: true}
 	box, _ := nearbyTestBox(t, cloud, false)
-	w := nearby.Wifi{SSID: "Orion", Password: "correct horse"}
+	w := nearby.Wifi{SSID: "Fjord", Password: "correct horse"}
 	var je *nearby.JoinError
 	if err := box.JoinWifi(context.Background(), w); !errors.As(err, &je) || je.Reason != nearby.WifiFailed {
 		t.Fatalf("a box that cannot join: %v", err)
@@ -457,7 +457,7 @@ func TestNearbyJoinSaysWhyInThePhonesWords(t *testing.T) {
 		net := &nearbyTestNet{err: &boxwifi.JoinError{Reason: reason}}
 		box.net = net
 		err := box.JoinWifi(context.Background(), w)
-		if !errors.As(err, &je) || je.Reason != want || !slices.Equal(net.joined, []string{"Orion"}) {
+		if !errors.As(err, &je) || je.Reason != want || !slices.Equal(net.joined, []string{"Fjord"}) {
 			t.Fatalf("%s: %v, joined %v", reason, err, net.joined)
 		}
 	}

@@ -11,12 +11,12 @@ import (
 )
 
 func TestAHomeNetworkIsSavedAsBoxNetSavesOne(t *testing.T) {
-	s := homeSettings("wlan0", "Orion", "correct horse", false, false)
-	if s["connection"]["id"].Value() != "ftw-wifi Orion" || s["connection"]["autoconnect"].Value() != true ||
+	s := homeSettings("wlan0", "Fjord", "correct horse", false, false)
+	if s["connection"]["id"].Value() != "ftw-wifi Fjord" || s["connection"]["autoconnect"].Value() != true ||
 		s["connection"]["interface-name"].Value() != "wlan0" || s["connection"]["type"].Value() != "802-11-wireless" {
 		t.Fatalf("connection %v", s["connection"])
 	}
-	if ssid, _ := s["802-11-wireless"]["ssid"].Value().([]byte); string(ssid) != "Orion" {
+	if ssid, _ := s["802-11-wireless"]["ssid"].Value().([]byte); string(ssid) != "Fjord" {
 		t.Fatalf("ssid %v", s["802-11-wireless"])
 	}
 	if _, hidden := s["802-11-wireless"]["hidden"]; hidden {
