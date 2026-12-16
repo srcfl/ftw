@@ -2,8 +2,9 @@
 // and publishes the result as a GitHub commit status on the exact commit:
 // siterig/full on each new master commit, siterig/fast on the head of each
 // open pull request that touches code on the control path (watchedPaths),
-// and siterig/random for a night's random seeds. native-release.yml reads
-// siterig/full before it publishes a beta. See README.md.
+// merged with master, and siterig/random for a night's random seeds.
+// native-release.yml reads siterig/full before it publishes a beta. See
+// README.md.
 package main
 
 import (
@@ -32,6 +33,7 @@ func main() {
 	keep := flag.Duration("keep", 14*24*time.Hour, "how long to keep results")
 	flag.BoolVar(&cfg.AllowForks, "allow-forks", false, "also run pull requests from forks (their code runs here)")
 	flag.BoolVar(&cfg.Drafts, "drafts", true, "also run draft pull requests")
+	flag.BoolVar(&cfg.PullsOnly, "pulls-only", false, "run only pull requests; another runner has master and the random seeds")
 	flag.IntVar(&cfg.RandomAt, "random-at", 2, "local hour of the nightly random seeds; -1 never")
 	flag.IntVar(&cfg.RandomSeeds, "random-seeds", 10, "random seeds a night")
 	once := flag.Bool("once", false, "run what is due and exit")
@@ -144,6 +146,14 @@ func (r *runner) runJob(j job) (state, desc string) {
 	if err := run(r.clone(), "git", "worktree", "add", "--detach", wt, j.SHA); err != nil {
 		return "error", "commit not found"
 	}
+	var with string
+	if j.PR > 0 {
+		var err error
+		if with, err = mergeMaster(wt); err != nil {
+			log.Printf("%s: %v", j, err)
+			return "error", "conflicts with master: merge it into the branch for a run"
+		}
+	}
 	log1, _ := os.Create(filepath.Join(out, "rig.log"))
 	defer log1.Close()
 	mk := exec.Command("make", "drivers")
@@ -171,7 +181,22 @@ func (r *runner) runJob(j job) (state, desc string) {
 	if state == "success" && test.ProcessState != nil && !test.ProcessState.Success() {
 		state, desc = "failure", "the rig failed outside the scenarios: "+desc
 	}
+	if with != "" && len(desc)+len(with) <= maxDescription {
+		desc += with
+	}
 	return state, desc
+}
+
+// mergeMaster merges the fetched master into the pull request's worktree:
+// the run tests what would land, with the rig as it is now. It returns the
+// words that say so, or an error when the two conflict.
+func mergeMaster(wt string) (string, error) {
+	if err := run(wt, "git", "-c", "user.name=siterig", "-c", "user.email=siterig@localhost",
+		"merge", "--quiet", "--no-edit", "origin/master"); err != nil {
+		return "", err
+	}
+	out, err := exec.Command("git", "-C", wt, "rev-parse", "origin/master").Output()
+	return ", with master " + short(strings.TrimSpace(string(out))), err
 }
 
 // prune drops results older than keep.

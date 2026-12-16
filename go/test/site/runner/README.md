@@ -1,7 +1,7 @@
 # siterig-runner
 
 Runs FTW's site test (`go/test/site`) on a machine of its own and publishes
-the result as a GitHub commit status on the exact commit it tested:
+the result as a GitHub commit status on the commit it tested:
 
 | Status | When | What runs |
 |---|---|---|
@@ -26,6 +26,10 @@ import, and the rig itself:
 `go/cmd/ftw` imports every package, the API and UI among them; only its own
 files are watched. A change to the API or UI alone does not run the rig.
 
+A pull request is tested merged with the latest `master`: what would land,
+with the rig as it is now. The description names that `master`. One that
+conflicts with it gets an `error` until it is resolved.
+
 `watchedPaths` in `runner.go` is the list; `TestTouchesWatched` pins it.
 `TestWatchedPathsCoverImports` fails when a control package starts to
 import an internal package that is not on the list.
@@ -47,9 +51,8 @@ sleeping host stretches the rig's timing, and the rig then fails the run as
 production.
 
 On a host with the cores for it, run two: one for `master`, and one for pull
-requests so they need not wait for an hour-long run. The second starts with
-its own `-work` and `-port-base`, `-random-at -1`, and a minute later
-(`ExecStartPre=/bin/sleep 60`), so the first has taken `master`.
+requests so they need not wait for an hour-long run. Give the second
+`-pulls-only` and its own `-work` and `-port-base`.
 
 The rig uses 100 ports per lane from `-port-base` (default 18700) on
 127.0.0.1: lane k uses `port-base + 100k` up to 99 above it, so three lanes
@@ -135,6 +138,7 @@ idle, so the number of lanes sets the time: about 2 h in four lanes and
 | `-port-base` | `18700` | first port |
 | `-random-at`, `-random-seeds` | `2`, `10` | local hour and count of the nightly random seeds; `-random-at -1` turns them off |
 | `-drafts` | `true` | also run draft pull requests |
+| `-pulls-only` | `false` | leave `master` and the random seeds to another runner |
 | `-allow-forks` | `false` | also run forks' pull requests |
 | `-once` | | one pass, then exit |
 | `-overlay` | | write the overlay for a clock this many times as fast, print its path, then exit |

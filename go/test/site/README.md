@@ -58,7 +58,8 @@ laptop stretches every wait and proves nothing.
 Not in GitHub Actions. `siterig-runner` ([runner/](runner/README.md)) runs
 on a machine of its own, watches `master` and open pull requests, and posts
 the result on the exact commit as the status `siterig/fast` (pull requests
-that touch control, loadpoint, OCPP or telemetry code), `siterig/full`
+that touch control, loadpoint, OCPP or telemetry code, merged with the latest
+`master`), `siterig/full`
 (each new `master` commit) or `siterig/random`. A beta needs
 `siterig/full` on its commit.
 
