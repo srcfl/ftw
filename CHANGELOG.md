@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.199.1
+
+### Patch Changes
+
+- a51fc79: `deploy/balena` names the FTW release that balena devices run, and `scripts/deploy-balena.sh` deploys exactly that one. Before, the version in the repository was an old one, and the real one was put in by hand.
+- 3ffbf21: Testing a device no longer changes it. When a Sungrow inverter was tried out, as the app and the setup page do before adding it, its driver put the inverter back in self-consumption, which took it from any other system that was controlling it. A device set to `observe_only` was changed the same way at every start. Neither can be written to now.
+- 2e82d69: A home with solar panels and no electricity meter that FTW can read can now be set up. Before, FTW refused the inverter until some device was named as the home's meter. Such a home only measures: turning on control still needs a meter.
+
 ## 0.199.0
 
 ### Minor Changes
