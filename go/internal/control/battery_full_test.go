@@ -29,7 +29,6 @@ func TestFullBatteryStopsChargingAcrossModes(t *testing.T) {
 			st.SlotDirective = func(now time.Time) (SlotDirective, bool) {
 				return SlotDirective{SlotStart: now, SlotEnd: now.Add(15 * time.Minute), BatteryEnergyWh: 500, Strategy: "arbitrage"}, true
 			}
-			st.PlanTarget = func(time.Time) (string, float64, string, bool) { return string(ModeCharge), 2000, "test", true }
 			got := ComputeDispatch(tel, st, capacities, 13800)
 			if len(got) == 0 {
 				t.Fatal("full battery still charging: no stop command")

@@ -77,9 +77,8 @@ go test ./internal/drivers -run 'Zap|zap'
 - `.local` name does not resolve: with `allow_unverified_local` enabled, FTW
   asks the host's `avahi-daemon` where its socket is mounted, then queries the
   LAN. It needs to be on the same L2 segment as the device. That is the case
-  with the Linux Compose topology
-  (`network_mode: host`); under `docker-compose.macos.yml` the container is
-  bridged and multicast does not reach the LAN, so configure the device by IP
+  with `deploy/docker/compose.yaml` (`network_mode: host`); in a bridged
+  container multicast does not reach the LAN, so configure the device by IP
   there. The log line naming the failure is `mDNS resolution failed`, and a
   successful lookup logs `via=avahi` or `via=multicast`; see
   [docs/operations.md](operations.md);

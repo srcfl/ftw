@@ -57,7 +57,7 @@ func spillPenaltyOreKwh(slots []Slot, p Params) float64 {
 
 // validateSpill accepts PV spill only at the export limit and only while
 // every battery takes all it can: full charge power, or full at the end of
-// the slot. A plan that spills while a battery could still charge would push
+// the slot. A single battery is full at the slot's ceiling. A plan that spills while a battery could still charge would push
 // export past the limit on a site whose inverter does not cut it.
 func validateSpill(slot Slot, p Params, a Action, socEnd float64, storageEnergyWh map[string]float64) error {
 	if a.PVSpillW < 0 || a.PVSpillW > -slot.PVW+2 {
@@ -80,7 +80,7 @@ func validateSpill(slot Slot, p Params, a Action, socEnd float64, storageEnergyW
 		}
 		return nil
 	}
-	if p.CapacityWh > 0 && a.BatteryW < p.MaxChargeW-2 && socEnd < p.SoCMax-0.0002 {
+	if p.CapacityWh > 0 && a.BatteryW < p.MaxChargeW-2 && socEnd < slotUpperSoC(slot, p)-0.0002 {
 		return fmt.Errorf("pv_spill_w %.3f while the battery can still charge", a.PVSpillW)
 	}
 	return nil

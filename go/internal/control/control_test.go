@@ -1606,20 +1606,12 @@ func TestEnergyDispatchBatteryCoversEVOnLetsPlanRun(t *testing.T) {
 	}
 }
 
-// Joint fuse-budget allocator: when EV draw + plan's battery charge would
-// exceed the fuse, both should be scaled proportionally — battery charge
-// reduced AND state.FuseEVMaxW published so the loadpoint controller can
-// curtail the EV. Operator report: oscillation loop where plan ramps
-// battery, fuse guard cuts it, plan ramps again.
+// When the car's draw and the planned battery charge together exceed the
+// fuse, the battery charge gives way. EVFuseBudget sets the car's own cap.
 //
-// Scenario: house 200 W, EV at 8 kW, plan wants battery +5 kW, fuse 11 kW.
-// Naive: total grid = 200+8000+5000 = 13.2 kW → fuse busts.
-// Joint allocator: scale = (11000-200-0)/(5000+8000) ≈ 0.831.
-//
-//	battery charge → ~4150 W
-//	FuseEVMaxW    → ~6650 W
-//	sum + house    ≈ 11.0 kW. Fuse respected.
-func TestJointFuseAllocatorScalesBothBatteryAndEV(t *testing.T) {
+// House 200 W, EV 8 kW, plan +5 kW, fuse 11 kW: charging as planned would
+// import 13.2 kW.
+func TestJointFuseAllocatorCutsBatteryCharge(t *testing.T) {
 	now := time.Now()
 	dir := SlotDirective{
 		SlotStart:       now,
@@ -1647,30 +1639,11 @@ func TestJointFuseAllocatorScalesBothBatteryAndEV(t *testing.T) {
 		t.Fatalf("want 1 target, got %d", len(targets))
 	}
 	got := targets[0].TargetW
-	// Allocator contract: FuseEVMaxW published so loadpoint can throttle.
-	// In *this* tick, EV is still at 8 kW (hasn't seen the cap yet), so the
-	// existing fuse guard further clamps battery to ~2800 W (= 11000 −
-	// 8200). Within 1 follow-up tick (after EV throttles to ~6650 W),
-	// battery climbs to ~4150 W. Joint stable point: 4150 + 6650 = 10800
-	// + 200 house = 11 kW = fuse.
 	if got > 4500 {
 		t.Errorf("TargetW = %.0f W — battery charge not cut by joint allocator (want ≤ 4500)", got)
 	}
 	if got < 0 {
 		t.Errorf("TargetW = %.0f W — battery shouldn't be discharging here", got)
-	}
-	if !st.FuseSaturated || st.FuseSaturatedByImport {
-		t.Errorf("FuseSaturated = %v, by import %v; want the fuse after joint scaling", st.FuseSaturated, st.FuseSaturatedByImport)
-	}
-	// EV cap is the post-republish verdict: after applyFuseGuard +
-	// forceFuseDischarge constrain battery further (and may swing it
-	// into discharge), the cap accounts for the now-greater fuse
-	// headroom. Bound below by ~6000 (the original allocator's
-	// pessimistic cap) and above by the current EV draw — a cap
-	// greater than the EV is currently drawing would be loose.
-	if st.FuseEVMaxW < 6000 || st.FuseEVMaxW > st.EVChargingW {
-		t.Errorf("FuseEVMaxW = %.0f — want in [6000, %.0f] (post-republish cap)",
-			st.FuseEVMaxW, st.EVChargingW)
 	}
 	// Sanity: post-dispatch projected grid stays at or below fuse.
 	projected := 8200.0 + got
@@ -1679,9 +1652,9 @@ func TestJointFuseAllocatorScalesBothBatteryAndEV(t *testing.T) {
 	}
 }
 
-// The same site under a 9 kW hourly import ceiling: the hour's limit, not
-// the fuse, sets the ceiling the allocator hits, and says so.
-func TestJointFuseAllocatorNamesTheHoursImportLimit(t *testing.T) {
+// The same site under a 9 kW hourly import limit: the battery may charge only
+// in the 800 W the car and the house leave under it.
+func TestJointFuseAllocatorUsesTheHoursImportLimit(t *testing.T) {
 	now := time.Now()
 	dir := SlotDirective{SlotStart: now, SlotEnd: now.Add(15 * time.Minute), BatteryEnergyWh: 1250, Strategy: "arbitrage"}
 	store := seedStore(8200, []struct {
@@ -1690,9 +1663,9 @@ func TestJointFuseAllocatorNamesTheHoursImportLimit(t *testing.T) {
 	}{{"ferroamp", 0, 0.5}})
 	st := newStateWithEnergyDispatch(dir, "ferroamp")
 	st.EVChargingW, st.BatteryCoversEV, st.PeakImportCeilingW = 8000, true, 9000
-	ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), 11000)
-	if !st.FuseSaturated || !st.FuseSaturatedByImport {
-		t.Fatalf("FuseSaturated = %v, by import %v; want the hour's import limit", st.FuseSaturated, st.FuseSaturatedByImport)
+	targets := ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), 11000)
+	if len(targets) != 1 || targets[0].TargetW < 0 || targets[0].TargetW > 800.1 {
+		t.Fatalf("targets = %v; want one charge within the hour's 800 W", targets)
 	}
 }
 
@@ -1723,9 +1696,6 @@ func TestJointFuseAllocatorIgnoresDischarge(t *testing.T) {
 	if got > -1500 {
 		t.Errorf("TargetW = %.0f W — discharge unexpectedly cut", got)
 	}
-	if st.FuseSaturated {
-		t.Errorf("FuseSaturated = true; want false (discharge helps fuse, no joint scaling needed)")
-	}
 }
 
 // No EV competition: plan wants battery charge, no EV active. Allocator
@@ -1751,9 +1721,6 @@ func TestJointFuseAllocatorNoOpWithoutEV(t *testing.T) {
 	got := targets[0].TargetW
 	if got < 4500 || got > 5500 {
 		t.Errorf("TargetW = %.0f — no EV present, plan should run as-is (~5000 W)", got)
-	}
-	if st.FuseSaturated {
-		t.Errorf("FuseSaturated = true with no EV — should be false")
 	}
 }
 
@@ -1887,10 +1854,9 @@ func TestEnergyDispatchSyncsPISetpointWithGridTarget(t *testing.T) {
 	}
 }
 
-// When the energy path is enabled but the plan is stale, the legacy path
-// runs (PI on grid_target=0, self_consumption distribution). Verifies the
-// fallback doesn't leave the path flag mis-set.
-func TestEnergyDispatchFallsBackToLegacyWhenDirectiveUnavailable(t *testing.T) {
+// With no directive the energy path covers the house (grid target 0) and
+// marks the plan stale.
+func TestEnergyDispatchCoversTheHouseWhenDirectiveUnavailable(t *testing.T) {
 	store := seedStore(1000, []struct {
 		name          string
 		currentW, soc float64
@@ -1902,18 +1868,18 @@ func TestEnergyDispatchFallsBackToLegacyWhenDirectiveUnavailable(t *testing.T) {
 	st.UseEnergyDispatch = true
 	// Directive returns ok=false — plan stale.
 	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return SlotDirective{}, false }
-	// Legacy fallback hook: return ok=false too, should route to the
-	// "plan stale" self-consumption-with-grid-target=0 branch.
-	st.PlanTarget = func(time.Time) (string, float64, string, bool) { return "", 0, "", false }
+	// The same slot's grid target asks for full charge. The energy path must
+	// not read it.
+	st.PlanTarget = func(time.Time) (string, float64, string, bool) { return string(ModeCharge), 0, "", true }
 
 	targets := ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), 11040)
 	if !st.PlanStale {
-		t.Error("expected PlanStale=true when both energy + legacy paths lack a plan")
+		t.Error("expected PlanStale=true when the energy path lacks a plan")
 	}
 	// With grid = +1000 and target = 0, stale fallback behaves like
 	// self-consumption and discharges toward grid zero.
 	if len(targets) == 0 {
-		t.Error("expected some dispatch under legacy fallback, got nothing")
+		t.Error("expected some dispatch without a plan, got nothing")
 	}
 	if len(targets) > 0 && targets[0].TargetW >= 0 {
 		t.Errorf("stale planner fallback should discharge like self_consumption, got %f", targets[0].TargetW)
@@ -3351,7 +3317,6 @@ func TestPlannerSelfStalePlanDischargesToCoverLoad(t *testing.T) {
 	st.SlewRateW = 10000
 	st.MinDispatchIntervalS = 0
 	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return SlotDirective{}, false }
-	st.PlanTarget = func(time.Time) (string, float64, string, bool) { return "", 0, "", false }
 
 	targets := ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), 11040)
 	if len(targets) != 1 {
@@ -3384,7 +3349,6 @@ func TestPlannerSelfStalePlanBlocksPVCharging(t *testing.T) {
 	st.SlewRateW = 10000
 	st.MinDispatchIntervalS = 0
 	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return SlotDirective{}, false }
-	st.PlanTarget = func(time.Time) (string, float64, string, bool) { return "", 0, "", false }
 
 	targets := ComputeDispatch(store, st, caps(map[string]float64{
 		"ferroamp": 15200,
@@ -4309,111 +4273,6 @@ func TestPlannerSelfResetsEnergyBookkeepingOnEntry(t *testing.T) {
 	}
 }
 
-// Regression for the post-forceFuseDischarge republish of FuseEVMaxW.
-// Before the fix, the joint allocator computed FuseEVMaxW assuming the
-// battery target it produced is what gets dispatched. But the reactive
-// fuse-saver (PR #208) runs LAST and may swing battery from charge to
-// discharge, freeing fuse headroom — yet FuseEVMaxW stayed at the
-// original (too-conservative) value, throttling EV unnecessarily for
-// one tick. With the fix, FuseEVMaxW reflects the post-saver battery
-// totals and the EV gets the headroom it actually has.
-func TestFuseEVMaxWRecomputedAfterForceFuseDischarge(t *testing.T) {
-	now := time.Now()
-	dir := SlotDirective{
-		SlotStart:       now,
-		SlotEnd:         now.Add(15 * time.Minute),
-		BatteryEnergyWh: 1250, // plan: charge 5 kW
-		Strategy:        "arbitrage",
-	}
-	// Construct a scenario where the joint allocator engages (EV +
-	// battery charge over fuse), AND the fuse-saver subsequently
-	// flips battery to discharge. Easiest: rawGridW already over
-	// fuseMaxW so applyFuseGuard zeros battery charge AND
-	// forceFuseDischarge then drives it negative.
-	store := seedStore(13000, []struct {
-		name          string
-		currentW, soc float64
-	}{
-		{"ferroamp", 0, 0.6},
-	})
-	st := newStateWithEnergyDispatch(dir, "ferroamp")
-	st.EVChargingW = 8000
-	st.BatteryCoversEV = true
-	const fuseMaxW = 11000
-	targets := ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), fuseMaxW)
-	if len(targets) != 1 {
-		t.Fatalf("want 1 target, got %d", len(targets))
-	}
-	if !st.FuseSaturated {
-		t.Fatalf("FuseSaturated = false; expected joint allocator to engage")
-	}
-	// The published FuseEVMaxW must reflect the post-saver battery
-	// total. Concretely: with battery driven into discharge, the EV's
-	// available headroom is greater than the joint allocator's initial
-	// guess. So FuseEVMaxW should be ≥ the initial scaled value.
-	if st.FuseEVMaxW <= 0 {
-		t.Errorf("FuseEVMaxW = %.0f after republish; should publish a positive cap", st.FuseEVMaxW)
-	}
-	// Specifically: with battery target negative (discharging),
-	// projected_grid = H + postBat + E ≤ fuse implies E_cap = fuse − H − postBat.
-	// postBat is whatever the saver landed on; verify the published
-	// value never exceeds the actual EV draw or goes negative.
-	if st.FuseEVMaxW > st.EVChargingW {
-		t.Errorf("FuseEVMaxW = %.0f exceeds current EV draw %.0f — implies the cap is loose",
-			st.FuseEVMaxW, st.EVChargingW)
-	}
-}
-
-// BatteryCoversEV mode regression: the joint allocator's H computation
-// uses rawGridW directly, so its math is independent of the
-// BatteryCoversEV branch (which only affects PI's gridW). Both modes
-// should produce the same allocator behaviour given identical raw
-// telemetry. Documents the design choice — protects against a future
-// refactor that conflates the two.
-func TestJointFuseAllocatorWithBatteryCoversEV(t *testing.T) {
-	now := time.Now()
-	dir := SlotDirective{
-		SlotStart:       now,
-		SlotEnd:         now.Add(15 * time.Minute),
-		BatteryEnergyWh: 1250,
-		Strategy:        "arbitrage",
-	}
-	mkState := func(coversEV bool) (*State, *telemetry.Store) {
-		store := seedStore(8200, []struct {
-			name          string
-			currentW, soc float64
-		}{
-			{"ferroamp", 0, 0.5},
-		})
-		st := newStateWithEnergyDispatch(dir, "ferroamp")
-		st.EVChargingW = 8000
-		st.BatteryCoversEV = coversEV
-		return st, store
-	}
-	st1, store1 := mkState(true)
-	st2, store2 := mkState(false)
-	const fuseMaxW = 11000
-	_ = ComputeDispatch(store1, st1, caps(map[string]float64{"ferroamp": 15200}), fuseMaxW)
-	_ = ComputeDispatch(store2, st2, caps(map[string]float64{"ferroamp": 15200}), fuseMaxW)
-	// Both must engage the joint allocator: same fuse-vs-EV+battery
-	// arithmetic, regardless of operator-toggle for "let battery cover EV".
-	if !st1.FuseSaturated || !st2.FuseSaturated {
-		t.Errorf("FuseSaturated must engage in both modes: covers=%v others=%v",
-			st1.FuseSaturated, st2.FuseSaturated)
-	}
-	// The PI / energy-path branch produces different battery TARGETS
-	// in the two modes (that's the BatteryCoversEV behaviour). But the
-	// JOINT allocator's E_cap formula depends only on rawGridW + E,
-	// so the published FuseEVMaxW should be in the same ballpark
-	// (within ~500 W, since post-republish accounts for the different
-	// battery targets the two modes produce).
-	delta := math.Abs(st1.FuseEVMaxW - st2.FuseEVMaxW)
-	if delta > 1500 {
-		t.Errorf("FuseEVMaxW differs by %.0f W between BatteryCoversEV true/false (%v vs %v) — math should be mode-independent",
-			delta, st1.FuseEVMaxW, st2.FuseEVMaxW)
-	}
-}
-
 // Plan/exec sign-mismatch floor — operator-report 2026-04-28 (08:00–08:15
 // CEST): planner_arbitrage peak slot wanted -2400 W (discharge to export
 // at 334 öre), dispatch produced +1640 W (charged surplus). The floor's
@@ -4555,7 +4414,6 @@ func TestLegacyPlanSignGuardUsesOnlyMatchingDirectiveIdentity(t *testing.T) {
 	st := NewState(0, 0, "ferroamp")
 	st.Mode = ModePlannerArbitrage
 	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return SlotDirective{}, false }
-	st.PlanTarget = func(time.Time) (string, float64, string, bool) { return "", 0, "", false }
 	st.controlPlanSnapshot = controlPlanSnapshot{
 		active:      true,
 		source:      controlPlanLegacyTarget,

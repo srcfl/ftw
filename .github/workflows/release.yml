@@ -1,9 +1,7 @@
 name: release
 
-# Pushes keep the Changesets Version Packages PR for new 0.x current.
-# Manual publication of the retired 2.x/3.x Docker line is blocked before
-# checkout or credentials. All new releases use native-release.yml.
-# The old publication steps remain only as recovery/audit records.
+# Pushes keep the Changesets Version Packages PR for 0.x current. It publishes
+# nothing: releases use native-release.yml.
 
 on:
   push:
@@ -16,45 +14,25 @@ on:
       - 'package.json'
       - 'package-lock.json'
       - 'CHANGELOG.md'
-      - 'scripts/apply-codename.cjs'
       - '.github/workflows/release.yml'
-  workflow_dispatch:
-    inputs:
-      source_beta:
-        description: "Retired input; manual publication is blocked. Use native-release.yml."
-        required: true
-        type: string
 
-# changesets/action needs to push the Version PR. The draft step pushes the tag,
-# creates or reuses a draft release, and dispatches release-assets.
+# changesets/action needs to push the Version PR.
 permissions:
   contents: write
   issues: write
   pull-requests: write
-  actions: write   # required by `gh workflow run release-assets.yml` at the end
-  packages: write  # stable package access is proved before tag/draft creation
 
 # Serialize release workflow runs. Two concurrent "push to master"
-# events otherwise race on the Version PR branch + tag creation.
+# events otherwise race on the Version PR branch.
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   release:
-    name: changesets version PR (old publication blocked)
+    name: changesets version PR
     runs-on: ubuntu-latest
-    outputs:
-      published: ${{ steps.publish.outputs.published }}
-      version:   ${{ steps.publish.outputs.version }}
-      beta_tag:  ${{ steps.publish.outputs.beta_tag }}
     steps:
-      - name: Refuse retired Docker publication
-        if: github.event_name == 'workflow_dispatch'
-        run: |
-          echo "::error::2.x and 3.x releases are retired. Use native-release.yml for new 0.x."
-          exit 1
-
       - name: Checkout
         uses: actions/checkout@v7
         with:
@@ -73,13 +51,6 @@ jobs:
           node-version: '22'
           cache: npm
           cache-dependency-path: package-lock.json
-
-      - name: Historical 2.x input check (publication blocked)
-        if: github.event_name == 'workflow_dispatch'
-        run: |
-          set -euo pipefail
-          version="$(node -p "require('./package.json').version")"
-          bash scripts/check-legacy-release-line.sh "v${version}"
 
       - name: Install dependencies
         run: npm ci --prefer-offline --no-audit --no-fund
@@ -125,8 +96,7 @@ jobs:
           # and rewrite CHANGELOG.md, then synchronizes package-lock.json's
           # root package metadata with the generated version.
           # No publish-script: this action only maintains the version PR.
-          # New releases use native-release.yml. Manual Docker publication
-          # stops at the retirement gate above.
+          # Releases use native-release.yml.
           version-script: npm run version-packages
           pr-title: "chore(release): version packages"
           commit-message: "chore(release): version packages"
@@ -145,275 +115,3 @@ jobs:
             echo "Expected one GitHub auth header after restoring the release credential; found ${AUTH_HEADER_COUNT}." >&2
             exit 1
           fi
-
-      - name: Set up Docker Buildx for stable promotion validation
-        if: github.event_name == 'workflow_dispatch' && steps.changesets.outputs.has-changesets == 'false'
-        uses: docker/setup-buildx-action@v4
-
-      - name: Require the compatibility package credential
-        if: github.event_name == 'workflow_dispatch' && steps.changesets.outputs.has-changesets == 'false'
-        env:
-          LEGACY_GHCR_TOKEN: ${{ secrets.LEGACY_GHCR_TOKEN }}
-        run: |
-          if [ -z "${LEGACY_GHCR_TOKEN}" ]; then
-            echo "LEGACY_GHCR_TOKEN is missing; rotate the package-only credential before releasing." >&2
-            exit 1
-          fi
-
-      - name: Verify canonical package writes before stable release state
-        if: github.event_name == 'workflow_dispatch' && steps.changesets.outputs.has-changesets == 'false'
-        env:
-          GHCR_USERNAME: ${{ github.actor }}
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: bash scripts/check-ghcr-write-access.sh srcfl/ftw srcfl/ftw-updater
-
-      - name: Verify compatibility package writes before stable release state
-        if: github.event_name == 'workflow_dispatch' && steps.changesets.outputs.has-changesets == 'false'
-        env:
-          GHCR_USERNAME: frahlg
-          GHCR_TOKEN: ${{ secrets.LEGACY_GHCR_TOKEN }}
-        run: bash scripts/check-ghcr-write-access.sh frahlg/forty-two-watts frahlg/forty-two-watts-updater
-
-      - name: Tag and prepare draft GitHub Release
-        id: publish
-        # Stable is an explicit promotion after real beta validation. Pushes
-        # still maintain the Version Packages PR but never publish stable.
-        if: github.event_name == 'workflow_dispatch' && steps.changesets.outputs.has-changesets == 'false'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          INPUT_BETA: ${{ inputs.source_beta }}
-        run: |
-          set -euo pipefail
-
-          VERSION="$(node -p "require('./package.json').version")"
-          TAG="v${VERSION}"
-
-          TAG_EXISTS=false
-          if git ls-remote --exit-code --tags origin "${TAG}" >/dev/null 2>&1; then
-            TAG_EXISTS=true
-            git fetch --force origin "refs/tags/${TAG}:refs/tags/${TAG}"
-            STABLE_COMMIT="$(git rev-list -n 1 "${TAG}")"
-            if [ "${STABLE_COMMIT}" != "${GITHUB_SHA}" ]; then
-              echo "Existing stable tag ${TAG} points to ${STABLE_COMMIT}, not candidate ${GITHUB_SHA}." >&2
-              exit 1
-            fi
-          fi
-          RELEASE_EXISTS=false
-          RELEASE_IS_DRAFT=false
-          # GitHub's REST release collection can omit drafts even for a token
-          # that may update them. `gh release view` falls back to GitHub's
-          # pending-tag lookup and therefore resolves both public and draft
-          # releases by tag. A failed lookup is safe here: the later create
-          # either creates the missing draft or fails, and the exact draft is
-          # read back and checked before asset dispatch.
-          if RELEASE_JSON="$(gh release view "${TAG}" \
-            --repo "${GITHUB_REPOSITORY}" \
-            --json tagName,isDraft,isPrerelease,publishedAt 2>/dev/null)"; then
-            jq -e --arg tag "${TAG}" '
-              .tagName == $tag
-              and .isPrerelease == false
-              and ((.isDraft == true and .publishedAt == null)
-                   or (.isDraft == false and (.publishedAt | type == "string")))
-            ' \
-              <<<"${RELEASE_JSON}" >/dev/null
-            RELEASE_EXISTS=true
-            RELEASE_IS_DRAFT="$(jq -r '.isDraft' <<<"${RELEASE_JSON}")"
-          fi
-
-          if [ "${RELEASE_EXISTS}" = "true" ] && [ "${TAG_EXISTS}" != "true" ]; then
-            echo "GitHub Release ${TAG} exists without its annotated tag; refusing to continue." >&2
-            exit 1
-          fi
-
-          # A draft is deliberately not done: validate the chosen beta again
-          # and redispatch assets so an interrupted run can resume. Never run
-          # clobbering upload jobs against a release that is already public.
-          if [ "${TAG_EXISTS}" = "true" ] && [ "${RELEASE_EXISTS}" = "true" ] && \
-             [ "${RELEASE_IS_DRAFT}" = "false" ]; then
-            echo "${TAG} is already public; refusing to rerun draft asset uploads." >&2
-            exit 1
-          fi
-
-          # Stable is a promotion, never the first public channel for a commit.
-          # beta.yml also checks that the prerelease base matches package.json.
-          git fetch --force --tags origin
-          BETA_TAG="${INPUT_BETA}"
-          if [[ ! "${BETA_TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+$ ]] || \
-             [ "${BETA_TAG%-beta.*}" != "${TAG}" ]; then
-            echo "source_beta must name the exact tested ${TAG}-beta.N candidate." >&2
-            exit 1
-          fi
-          if ! git show-ref --verify --quiet "refs/tags/${BETA_TAG}"; then
-            echo "Selected beta tag ${BETA_TAG} does not exist." >&2
-            exit 1
-          fi
-          BETA_COMMIT="$(git rev-list -n 1 "${BETA_TAG}")"
-          if [ "${BETA_COMMIT}" != "${GITHUB_SHA}" ]; then
-            echo "${BETA_TAG} points to ${BETA_COMMIT}, but stable candidate is ${GITHUB_SHA}." >&2
-            echo "Publish a beta from this exact commit before promotion." >&2
-            exit 1
-          fi
-
-          BETA_RELEASE_JSON="$(gh release view "${BETA_TAG}" \
-            --repo "${GITHUB_REPOSITORY}" \
-            --json tagName,isDraft,isPrerelease,publishedAt 2>/dev/null || true)"
-          if ! jq -e --arg tag "${BETA_TAG}" '
-            .tagName == $tag
-            and .isDraft == false
-            and .isPrerelease == true
-            and (.publishedAt | type == "string" and length > 0)
-          ' <<<"${BETA_RELEASE_JSON}" >/dev/null; then
-            echo "${BETA_TAG} is not a completed GitHub prerelease." >&2
-            exit 1
-          fi
-
-          DIGEST_DIR="${RUNNER_TEMP}/beta-digests"
-          mkdir -p "${DIGEST_DIR}"
-          gh release download "${BETA_TAG}" \
-            --repo "${GITHUB_REPOSITORY}" \
-            --pattern ftw-image-digests.json \
-            --dir "${DIGEST_DIR}"
-          DIGEST_RECORD="${DIGEST_DIR}/ftw-image-digests.json"
-          jq -e \
-            --arg tag "${BETA_TAG}" \
-            --arg commit "${GITHUB_SHA}" \
-            --arg version "${VERSION}" '
-              .schema == 1
-              and .tag == $tag
-              and .commit == $commit
-              and .stable_version == $version
-              and (.images.core.digest | test("^sha256:[0-9a-f]{64}$"))
-              and (.images.updater.digest | test("^sha256:[0-9a-f]{64}$"))
-            ' "${DIGEST_RECORD}" >/dev/null
-          CORE_DIGEST="$(jq -r '.images.core.digest' "${DIGEST_RECORD}")"
-          UPDATER_DIGEST="$(jq -r '.images.updater.digest' "${DIGEST_RECORD}")"
-
-          verify_beta_image() {
-            local image_ref="$1"
-            local expected_digest="$2"
-            local metadata
-            local current_digest
-            metadata="${RUNNER_TEMP}/$(echo "${image_ref}" | tr '/:' '--').json"
-            current_digest="$(scripts/inspect-image-digest.sh "${image_ref}")"
-            if [ "${current_digest}" != "${expected_digest}" ]; then
-              echo "Published beta tag ${image_ref} moved: recorded ${expected_digest}, current ${current_digest}." >&2
-              exit 1
-            fi
-            if ! docker buildx imagetools inspect "${image_ref}@${expected_digest}" \
-              --format '{{json .Image}}' > "${metadata}"; then
-              echo "Published beta image ${image_ref} is unavailable." >&2
-              exit 1
-            fi
-            python3 - "${metadata}" "${GITHUB_SHA}" "${VERSION}" "${image_ref}" <<'PY'
-          import json
-          import sys
-
-          path, expected_revision, expected_version, image_ref = sys.argv[1:]
-          with open(path, encoding="utf-8") as source:
-              images = json.load(source)
-
-          required_platforms = ("linux/amd64", "linux/arm64")
-          for platform in required_platforms:
-              image = images.get(platform)
-              if image is None:
-                  raise SystemExit(f"{image_ref} is missing required platform {platform}")
-              labels = image.get("config", {}).get("Labels", {})
-              revision = labels.get("org.opencontainers.image.revision")
-              version = labels.get("org.opencontainers.image.version")
-              if revision != expected_revision or version != expected_version:
-                  raise SystemExit(
-                      f"{image_ref} metadata mismatch for {platform}: "
-                      f"revision={revision!r} version={version!r}"
-                  )
-          PY
-          }
-
-          verify_beta_image "ghcr.io/srcfl/ftw:${BETA_TAG}" "${CORE_DIGEST}"
-          verify_beta_image "ghcr.io/srcfl/ftw-updater:${BETA_TAG}" "${UPDATER_DIGEST}"
-          echo "Promoting tested ${BETA_TAG} to ${TAG}."
-
-          # Build codename-annotated release notes. The script extracts
-          # the latest section from CHANGELOG.md (between `## <version>`
-          # and the next version-shaped heading) and prepends the
-          # Hitchhiker codename header.
-          node scripts/apply-codename.cjs "${VERSION}" > release-notes.md
-          STATE_SCHEMA="$(node -p "require('./state-schema.json').version")"
-          if [[ ! "${STATE_SCHEMA}" =~ ^[1-9][0-9]*$ ]]; then
-            echo "state-schema.json must contain a positive integer version" >&2
-            exit 1
-          fi
-          # Cores before v3.6.0-beta.1 read only the legacy marker and copy
-          # their whole history when it differs from their schema (#1302).
-          LEGACY_MARKER="$(node -p "require('./state-schema.json').legacy_marker")"
-          if [[ ! "${LEGACY_MARKER}" =~ ^[1-9][0-9]*$ ]]; then
-            echo "state-schema.json must contain a positive integer legacy_marker" >&2
-            exit 1
-          fi
-          printf '\n\n<!-- ftw-state-schema:%s -->\n<!-- ftw-state-schema-v2:%s -->\n' "${LEGACY_MARKER}" "${STATE_SCHEMA}" >> release-notes.md
-          echo "--- release-notes.md ---"
-          cat release-notes.md
-          echo "--- end ---"
-
-          if [ "${TAG_EXISTS}" = "false" ]; then
-            git tag -a "${TAG}" -m "Release ${TAG}"
-            # Push with the restored GITHUB_TOKEN credential. The explicit
-            # dispatch below binds the chosen beta before assets can publish.
-            # Checkout does not persist its own credential; see the Checkout step.
-            git push origin "${TAG}"
-          fi
-
-          if [ "${RELEASE_EXISTS}" = "false" ]; then
-            gh release create "${TAG}" \
-              --repo "${GITHUB_REPOSITORY}" \
-              --verify-tag \
-              --title "${TAG}" \
-              --notes-file release-notes.md \
-              --draft
-          else
-            test "${RELEASE_IS_DRAFT}" = "true"
-            gh release edit "${TAG}" \
-              --repo "${GITHUB_REPOSITORY}" \
-              --draft=true \
-              --prerelease=false \
-              --title "${TAG}" \
-              --notes-file release-notes.md
-            echo "Refreshed draft GitHub Release ${TAG}; release-assets will resume it."
-          fi
-
-          # A prior failed attempt may have left stale notes. The state-schema
-          # marker controls updater backup policy, so dispatch only the exact
-          # body built from this candidate.
-          DRAFT_JSON="$(gh release view "${TAG}" \
-            --repo "${GITHUB_REPOSITORY}" \
-            --json databaseId,tagName,name,body,isDraft,isPrerelease,publishedAt)"
-          printf '%s' "${DRAFT_JSON}" | \
-            python3 scripts/check-stable-release.py draft \
-              "${TAG}" "${STATE_SCHEMA}" release-notes.md
-          RELEASE_ID="$(jq -r '.databaseId' <<<"${DRAFT_JSON}")"
-          [[ "${RELEASE_ID}" =~ ^[1-9][0-9]*$ ]]
-
-          {
-            echo "published=true"
-            echo "version=${VERSION}"
-            echo "beta_tag=${BETA_TAG}"
-            echo "release_id=${RELEASE_ID}"
-          } >> "${GITHUB_OUTPUT}"
-          echo "Prepared draft ${TAG} for verified asset publication"
-
-      - name: Dispatch release-assets workflow
-        # release-assets.yml only accepts explicit dispatches, which carry the
-        # exact validated beta selected above.
-        if: steps.publish.outputs.published == 'true'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: v${{ steps.publish.outputs.version }}
-          BETA_TAG: ${{ steps.publish.outputs.beta_tag }}
-          RELEASE_ID: ${{ steps.publish.outputs.release_id }}
-        run: |
-          set -euo pipefail
-          echo "Dispatching release-assets.yml for ${TAG}"
-          gh workflow run release-assets.yml \
-            --repo "${GITHUB_REPOSITORY}" \
-            --ref "${TAG}" \
-            -f source_beta="${BETA_TAG}" \
-            -f release_id="${RELEASE_ID}"

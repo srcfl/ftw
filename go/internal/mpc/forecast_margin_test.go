@@ -19,8 +19,7 @@ type optionalMarginOptimizer struct {
 	calls  int
 }
 
-func (*optionalMarginOptimizer) UsesDownsidePV() bool { return true }
-func (*optionalMarginOptimizer) Close() error         { return nil }
+func (*optionalMarginOptimizer) Close() error { return nil }
 func (o *optionalMarginOptimizer) Optimize(ctx context.Context, slots []Slot, p Params) (Plan, error) {
 	o.calls++
 	// The fixture's point load is 1000 W and its caution load 1200 W.

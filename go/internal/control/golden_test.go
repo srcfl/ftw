@@ -240,10 +240,10 @@ func assertGoldenCoverage(t *testing.T, all []goldenRecord, byID map[string]gold
 	assertGoldenEarlyExitCoverage(t, all, byID)
 
 	// Generic scans across the whole corpus.
-	var nFuseSaturated, nHoldLatched, nPerPhase, nStale, nBlocked, nEmpty int
+	var nCarAtCeiling, nHoldLatched, nPerPhase, nStale, nBlocked, nEmpty int
 	for _, r := range all {
-		if r.ClampAttributions.FuseSaturated {
-			nFuseSaturated++
+		if r.Inputs.State.EVChargingW > 0 && r.ClampAttributions.ImportCeilingBinding {
+			nCarAtCeiling++
 		}
 		if r.ClampAttributions.FuseHoldLatched {
 			nHoldLatched++
@@ -264,9 +264,9 @@ func assertGoldenCoverage(t *testing.T, all []goldenRecord, byID map[string]gold
 			}
 		}
 	}
-	t.Logf("coverage: fuse_saturated=%d hold_latched=%d per_phase=%d stale_plan=%d blocked_batteries=%d no_dispatch=%d",
-		nFuseSaturated, nHoldLatched, nPerPhase, nStale, nBlocked, nEmpty)
-	if nFuseSaturated == 0 || nHoldLatched == 0 || nPerPhase == 0 || nStale == 0 {
+	t.Logf("coverage: car_at_import_ceiling=%d hold_latched=%d per_phase=%d stale_plan=%d blocked_batteries=%d no_dispatch=%d",
+		nCarAtCeiling, nHoldLatched, nPerPhase, nStale, nBlocked, nEmpty)
+	if nCarAtCeiling == 0 || nHoldLatched == 0 || nPerPhase == 0 || nStale == 0 {
 		t.Error("coverage gap: one of the generic families never fired its clamp")
 	}
 }
@@ -687,8 +687,6 @@ func diffGoldenRecord(want, got goldenRecord) []string {
 	}
 	addBool("plan_sign_floor_zeroed", wa.PlanSignFloorZeroed, ga.PlanSignFloorZeroed)
 	addBool("plan_stale", wa.PlanStale, ga.PlanStale)
-	addBool("fuse_saturated", wa.FuseSaturated, ga.FuseSaturated)
-	addWatts("fuse_ev_max_w", wa.FuseEVMaxW, ga.FuseEVMaxW)
 	addBool("fuse_hold_latched", wa.FuseHoldLatched, ga.FuseHoldLatched)
 	addWatts("fuse_hold_max_charge_w", wa.FuseHoldMaxChargeW, ga.FuseHoldMaxChargeW)
 	addWatts("fuse_hold_max_discharge_w", wa.FuseHoldMaxDischargeW, ga.FuseHoldMaxDischargeW)

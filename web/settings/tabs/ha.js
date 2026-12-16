@@ -86,8 +86,15 @@
         });
       }
       refresh();
-      if (window._haStatusTimer) clearInterval(window._haStatusTimer);
-      window._haStatusTimer = setInterval(refresh, 5000);
+      // Another tab or a new render replaces el; closing Settings only hides it.
+      var timer = setInterval(function () {
+        var modal = document.getElementById("settings-modal");
+        if (!el.isConnected || !modal || modal.classList.contains("hidden")) {
+          clearInterval(timer);
+          return;
+        }
+        if (!document.hidden) refresh();
+      }, 5000);
     },
     _pure: {
       statusView: statusView,

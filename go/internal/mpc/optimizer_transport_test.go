@@ -190,6 +190,38 @@ func TestProcessTransportKeepsReplyAfterWorkerExit(t *testing.T) {
 	}
 }
 
+// A worker that exits between calls, for example after an out-of-memory kill,
+// must be replaced on the next call rather than fail it.
+func TestProcessTransportReplacesWorkerThatExitedWhileIdle(t *testing.T) {
+	if os.Args[len(os.Args)-1] == "one-reply-helper" {
+		if bufio.NewScanner(os.Stdin).Scan() {
+			_, _ = os.Stdout.WriteString(`{"ok":true}` + "\n")
+		}
+		os.Exit(0)
+	}
+	transport, err := NewProcessTransport(ProcessTransportConfig{
+		Command: []string{os.Args[0], "-test.run=^TestProcessTransportReplacesWorkerThatExitedWhileIdle$", "--", "one-reply-helper"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = transport.Close() })
+	for call := 0; call < 3; call++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		response, err := transport.RoundTrip(ctx, []byte(`{}`))
+		cancel()
+		if err != nil || string(response) != `{"ok":true}` {
+			t.Fatalf("call %d = %s, %v; want a reply from a fresh worker", call, response, err)
+		}
+		select {
+		case err := <-transport.waitCh:
+			transport.waitCh <- err // the transport still owns reaping the worker
+		case <-time.After(5 * time.Second):
+			t.Fatal("helper did not exit")
+		}
+	}
+}
+
 // An install missing the bundled worker must say that the Go planner is used,
 // not surface a bare "not found in $PATH" that reads as a missing Core
 // dependency. Regression guard for the masked-fallback bug.

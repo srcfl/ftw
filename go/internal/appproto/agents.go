@@ -601,10 +601,11 @@ func (h *Handler) onAgentRevoke(env Envelope) error {
 	}
 	err := h.cfg.Access.RevokeAgent(m.ID)
 	h.audit(env.By, env.T, m.ID, resultOf(err))
+	// A failed save has still removed the row.
+	h.cfg.Agents.Forget(m.ID)
 	if err != nil {
 		return h.refuseErr(env.ID, err)
 	}
-	h.cfg.Agents.Forget(m.ID)
 	return h.agentOK(env.ID, map[string]any{"id": m.ID})
 }
 

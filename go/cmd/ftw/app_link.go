@@ -1272,9 +1272,6 @@ func (a *appLinkAPI) RevokeDevice(id string, atTheBox bool) error {
 		}
 	}
 	removed, err := a.enroll.Revoke(id, appenroll.Presence(atTheBox))
-	if err != nil {
-		return appLinkError(err)
-	}
 	// An agent row this took, by its id or with the phone that approved it,
 	// goes the way a revoke goes: its holds end, its state goes, and the
 	// audit log says so.
@@ -1303,7 +1300,7 @@ func (a *appLinkAPI) RevokeDevice(id string, atTheBox bool) error {
 			}
 		}
 	}
-	return nil
+	return appLinkError(err)
 }
 
 // appLinkError translates enrollment's refusals into the API's.

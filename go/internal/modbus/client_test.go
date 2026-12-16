@@ -380,6 +380,61 @@ func TestReadReconnectsAfterServerTimesOut(t *testing.T) {
 	}
 }
 
+// A redial that the device refuses is a link failure. The driver host
+// counts only errors marked ErrModbusTransport as one; anything else it
+// takes as the device answering, so a poll with one good read would pass
+// as fresh while the link is down.
+func TestRefusedRedialIsATransportFailure(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer listener.Close()
+
+	go func() {
+		c, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		hdr := make([]byte, 12)
+		if _, err := io.ReadFull(c, hdr); err != nil {
+			return
+		}
+		_, _ = c.Write([]byte{hdr[0], hdr[1], 0, 0, 0, 5, hdr[6], hdr[7], 2, 0, 111})
+		// The next request finds the socket closed and nothing listening.
+		if _, err := io.ReadFull(c, hdr); err != nil {
+			return
+		}
+		_ = listener.Close()
+		_ = c.Close()
+	}()
+
+	host, portStr, _ := net.SplitHostPort(listener.Addr().String())
+	var port int
+	if _, err := fmtSscan(portStr, &port); err != nil {
+		t.Fatalf("bad listener port: %v", err)
+	}
+	cap, err := Dial(host, port, 1)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer cap.Close()
+
+	if _, err := cap.Read(0, 1, drivers.ModbusInput); err != nil {
+		t.Fatalf("first read: %v", err)
+	}
+	_, err = cap.Read(1, 1, drivers.ModbusInput)
+	if !errors.Is(err, drivers.ErrModbusTransport) {
+		t.Fatalf("read with refused redial = %v, want ErrModbusTransport", err)
+	}
+	// The next read waits out the backoff. It never left the host, so it
+	// stays a skip and is not counted as a second link failure.
+	_, err = cap.Read(2, 1, drivers.ModbusInput)
+	if !errors.Is(err, drivers.ErrModbusBackoff) || errors.Is(err, drivers.ErrModbusTransport) {
+		t.Fatalf("read during backoff = %v, want only ErrModbusBackoff", err)
+	}
+}
+
 func TestWriteSingleAndMultiEncodeRequests(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

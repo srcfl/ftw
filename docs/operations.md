@@ -248,8 +248,7 @@ binary for the release `ftw status` names:
 /opt/ftw/releases/v0.X.Y/ftw password reset
 ```
 
-On Docker, run the box's own binary in its container (add
-`-f docker-compose.macos.yml` on Docker Desktop):
+On Docker, run the box's own binary in its container:
 
 ```bash
 docker compose exec ftw /app/ftw password reset
@@ -410,10 +409,9 @@ Failures log `mDNS resolution failed`, and the message names both backends when
 both were tried.
 
 Either way multicast has to reach the LAN. A native install is on the host
-network, and both Docker compose files for Linux use `network_mode: host`.
-Under the old `docker-compose.macos.yml` the container is bridged and
-multicast does not reach the LAN, so configure devices by IP there. The
-direct path sends on every active, non-loopback multicast
+network, and `deploy/docker/compose.yaml` uses `network_mode: host`. In a
+bridged container multicast does not reach the LAN, so configure devices by IP
+there. The direct path sends on every active, non-loopback multicast
 interface. It supports IPv4 and IPv6; a link-local IPv6 answer is used only
 with its interface zone, and an unscoped link-local answer is discarded.
 
@@ -462,8 +460,7 @@ still use the configured proxy. A TLS pin does not bypass the mDNS gate yet.
 
 A native install uses `/run/avahi-daemon/socket` when the host runs
 `avahi-daemon`. In Docker, host networking shares ports, not Unix sockets, so
-avahi has to be bind-mounted in. The older `docker-compose.yml` carries the
-line commented out:
+avahi has to be bind-mounted in. Add this line to `compose.yaml`:
 
 ```yaml
     volumes:
@@ -476,8 +473,7 @@ directory created where the socket belongs stops `avahi-daemon` from ever
 starting. Restarting avahi detaches the mount, so restart FTW after you do.
 
 This is an optimisation, not a requirement: device connectivity is unchanged
-without it. In the older image it also lets `getent hosts zap.local`, `curl`
-and `wget` check the name from inside the container.
+without it.
 
 Under the Home Assistant add-on none of this applies: Supervisor mounts only a
 fixed set of named paths, so the socket cannot be provided and FTW always

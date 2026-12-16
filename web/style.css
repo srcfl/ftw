@@ -787,32 +787,6 @@ html[data-theme="light"] .ftw-mark .l { fill-opacity: 0.16; }
   color: var(--energy-gives);
 }
 
-.val-ev-charging {
-  color: var(--violet);
-}
-
-.val-ev-connected {
-  color: var(--fg-dim);
-}
-
-/* ---- SoC bar ---- */
-.soc-bar {
-  width: 100%;
-  height: 8px;
-  background: var(--surface2);
-  border-radius: 4px;
-  margin-top: 0.5rem;
-  overflow: hidden;
-}
-
-.soc-fill {
-  height: 100%;
-  background: var(--cyan);
-  border-radius: 4px;
-  transition: width 0.5s ease;
-  width: 0%;
-}
-
 /* ---- Controls ---- */
 .controls {
   display: grid;
@@ -857,23 +831,6 @@ html[data-theme="light"] .ftw-mark .l { fill-opacity: 0.16; }
 .mode-buttons button:disabled {
   opacity: 0.45;
   cursor: not-allowed;
-}
-
-.slider-group {
-  margin-top: 0.5rem;
-}
-
-.slider-group input[type="range"] {
-  width: 100%;
-  accent-color: var(--accent);
-}
-
-.slider-labels {
-  display: flex;
-  justify-content: space-between;
-  font-size: 0.7rem;
-  color: var(--text-dim);
-  margin-top: 0.25rem;
 }
 
 .slider-current {
@@ -933,8 +890,7 @@ html[data-theme="light"] .ftw-mark .l { fill-opacity: 0.16; }
 }
 
 /* ---- Drivers ---- */
-#drivers-section h2,
-#dispatch-section h2 {
+#drivers-section h2 {
   font-size: 1rem;
   margin-bottom: 0.75rem;
   color: var(--text-dim);
@@ -1033,38 +989,6 @@ html[data-theme="light"] .ftw-mark .l { fill-opacity: 0.16; }
   border-radius: 3px;
   transition: width 0.5s ease;
   width: 0%;
-}
-
-/* ---- Dispatch ---- */
-.dispatch-list {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 0.75rem;
-}
-
-.dispatch-item {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 0.75rem 1rem;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  font-size: 0.85rem;
-}
-
-.dispatch-driver {
-  font-weight: 600;
-}
-
-.dispatch-target {
-  font-variant-numeric: tabular-nums;
-}
-
-.dispatch-clamped {
-  font-size: 0.7rem;
-  color: var(--fg-dim);
-  margin-left: 0.5rem;
 }
 
 /* ---- Footer ---- */
@@ -1175,7 +1099,7 @@ footer {
   margin-top: 2px;
 }
 
-.soc-bar, .fuse-bar {
+.fuse-bar {
   height: 6px;
   background: var(--border);
   border-radius: 3px;
@@ -1183,14 +1107,13 @@ footer {
   overflow: hidden;
 }
 
-/* The grid's hue, as the iPhone's meter; alarm only near the limit. */
+/* The grid's hue, as the iPhone's meter; app.js turns it to alarm near the
+   limit. */
 .fuse-fill {
   height: 100%;
   background: var(--green-e);
   transition: width 0.3s, background 0.3s;
 }
-
-.fuse-fill.crit { background: var(--alarm); }
 
 /* Per-phase fuse bars — one row per phase configured in fuse.phases. */
 .fuse-phases {
@@ -1198,12 +1121,6 @@ footer {
   flex-direction: column;
   gap: 4px;
   margin-top: 8px;
-}
-.fuse-phase-row {
-  display: grid;
-  grid-template-columns: 24px 1fr 48px;
-  align-items: center;
-  gap: 6px;
 }
 .fuse-phase-label {
   font-size: 11px;
@@ -1221,7 +1138,6 @@ footer {
   background: var(--green-e);
   transition: width 0.3s, background 0.3s;
 }
-.fuse-phase-fill.crit { background: var(--alarm); }
 /* The grid is one hue both ways; the signed value says export. */
 .fuse-phase-fill.export { background: var(--green-e); }
 .fuse-phase-val {
@@ -1229,13 +1145,6 @@ footer {
   color: var(--text);
   font-family: monospace;
   text-align: right;
-}
-
-.controls-row {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 8px;
-  margin-top: 12px;
 }
 
 .control-card {
@@ -1335,35 +1244,6 @@ footer {
 @media (max-width: 900px) {
   .summary-cards {
     grid-template-columns: repeat(3, 1fr);
-  }
-  .controls-row {
-    grid-template-columns: 1fr;
-  }
-}
-
-.energy-cards {
-  display: grid;
-  grid-template-columns: repeat(6, 1fr);
-  gap: 8px;
-  margin-top: 8px;
-}
-
-.energy-card {
-  padding: 8px 12px;
-}
-
-.energy-card .card-label {
-  font-size: 0.65rem;
-  margin-bottom: 2px;
-}
-
-.energy-card .card-value {
-  font-size: 1.1rem;
-}
-
-@media (max-width: 900px) {
-  .energy-cards {
-    grid-template-columns: repeat(2, 1fr);
   }
 }
 
@@ -1695,7 +1575,6 @@ footer {
   display: inline-block;
   vertical-align: middle;
 }
-.control-strategy { min-width: 320px; }
 
 /* Strategy block when embedded inside the Plan card. Sits between the
  * chart-header and the plan-help paragraph; visually a thin separator
@@ -1789,20 +1668,6 @@ footer {
   background: color-mix(in srgb, var(--fg-muted) 8%, transparent);
   color: var(--fg-dim, #a0a0a0);
 }
-
-.copy-btn { flex: 0 0 auto; }
-
-.copy-btn {
-  padding: 5px 10px;
-  font-size: 0.75rem;
-  font-family: inherit;
-  background: var(--surface2);
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  color: var(--text);
-  cursor: pointer;
-}
-.copy-btn:hover { border-color: var(--accent); }
 
 /* ---- The FTW app settings tab ---- */
 /* One paired phone. The row is the whole of sharing: who this is, what they
@@ -2358,11 +2223,6 @@ body.ftw-app .forecast-card .twin-profile-toggle button { min-height: 40px; font
   .forecast-card { padding: 16px; }
   .forecast-card .twin-row { flex-wrap: wrap; gap: 4px 12px; }
 }
-.models-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-  gap: 12px;
-}
 
 /* Loadpoints section — match the inter-section spacing other advanced
    sections use (#models-section: margin-top 20px). Without this the
@@ -2497,7 +2357,7 @@ body.ftw-app .forecast-card .twin-profile-toggle button { min-height: 40px; font
   letter-spacing: 0.07em;
   color: var(--fg, var(--text, #e8e8e8));
 }
-.lp-boost-copy, .lp-boost-reason, .lp-boost-blocked, .lp-boost-msg {
+.lp-boost-copy, .lp-boost-reason {
   display: block;
   margin-top: 6px;
   color: var(--fg-dim, var(--text-dim, #a0a0a0));
@@ -2636,7 +2496,6 @@ body.ftw-app .forecast-card .twin-profile-toggle button { min-height: 40px; font
 .cs-numbers dl { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; margin: 6px 0; font-size: .82rem; }
 .cs-numbers dt { color: var(--fg-dim); }
 .cs-numbers dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.cs-note { margin: 4px 0 0; font-size: .78rem; color: var(--fg-muted); }
 .control-curve { width: 100%; max-height: 140px; }
 .control-curve .zero { stroke: var(--line); stroke-width: 1; }
 .control-curve .device { stroke: var(--cyan); stroke-width: 3; }

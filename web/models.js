@@ -8,7 +8,6 @@
   const TUNE_POLL = 1000;
   let modelPollHandle = null;
 
-  const grid = document.getElementById("models-grid");
   const openBtn = document.getElementById("self-tune-btn");
   const modal = document.getElementById("self-tune-modal");
   const closeBtn = document.getElementById("self-tune-close");
@@ -17,20 +16,24 @@
   const body = document.getElementById("self-tune-body");
   const statusEl = document.getElementById("self-tune-status");
 
-  if (!grid) return;
+  if (!openBtn || !modal) return;
 
   function apiFetch(path, opts) {
     return fetch(path, opts);
+  }
+
+  // An error answer has none of the fields the self-tune views read.
+  function json(r) {
+    return r.json().then(function (body) {
+      if (!r.ok) throw new Error(body.error || ("HTTP " + r.status));
+      return body;
+    });
   }
 
   let lastModels = {};
   let observeOnlyDrivers = {};
   let tunePollHandle = null;
   let lastTuneStatus = null;
-
-  // Keep the latest models payload available for advanced diagnostics and
-  // self-tune, but do not render model internals on normal driver cards.
-  window._lastBatteryModels = lastModels;
 
   // ---- Model cache: refreshed once per /api/battery_models poll ----
 
@@ -40,23 +43,9 @@
       .then(function (data) {
         if (!data) return;
         lastModels = data;
-        window._lastBatteryModels = data;
-        renderModels(data);
       })
       .catch(function () { /* silent */ });
   }
-
-  function renderModels(models) {
-    // Keep #models-grid empty. The visible surface here is only the
-    // Self-tune entry point; raw model internals stay out of the dashboard.
-    if (grid) grid.innerHTML = '';
-  }
-
-  // Driver cards stay operator-focused. Battery model internals are still
-  // fetched for calibration and API diagnostics, but hidden from the main UI.
-  window.renderInlineBatteryModel = function (name) {
-    return "";
-  };
 
   // ---- Self-tune modal ----
 
@@ -235,8 +224,10 @@
     if (tunePollHandle) return;
     tunePollHandle = setInterval(function () {
       apiFetch("/api/self_tune/status")
-        .then(function (r) { return r.json(); })
+        .then(json)
         .then(function (s) {
+          // Keep other messages, such as a failed Cancel.
+          if (statusEl.textContent.startsWith("Status unavailable")) setStatus("");
           if (s.active) {
             renderProgress(s);
           } else {
@@ -245,11 +236,11 @@
             cancelBtn.style.display = "none";
             startBtn.textContent = "Run again";
             renderDiff(s);
-            // Refresh model cards once tune is done
             fetchModels();
             if (s.last_error) setStatus(s.last_error, "error");
           }
-        });
+        })
+        .catch(function (e) { setStatus("Status unavailable: " + e.message, "error"); });
     }, TUNE_POLL);
   }
 
@@ -271,9 +262,9 @@
   }
 
   // Wire events
-  if (openBtn) openBtn.addEventListener("click", openModal);
+  openBtn.addEventListener("click", openModal);
   if (closeBtn) closeBtn.addEventListener("click", closeModal);
-  if (modal) modal.addEventListener("click", function (e) { if (e.target === modal) closeModal(); });
+  modal.addEventListener("click", function (e) { if (e.target === modal) closeModal(); });
 
   if (startBtn) startBtn.addEventListener("click", function () {
     var batteries = selectedBatteries();
@@ -287,7 +278,7 @@
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ batteries: batteries }),
     })
-      .then(function (r) { return r.ok ? r.json() : r.json().then(function (e) { throw new Error(e.error || ("HTTP " + r.status)); }); })
+      .then(json)
       .then(function () {
         setStatus("");
         startBtn.style.display = "none";
@@ -300,6 +291,7 @@
   if (cancelBtn) cancelBtn.addEventListener("click", function () {
     setStatus("Cancelling...");
     apiFetch("/api/self_tune/cancel", { method: "POST" })
+      .then(json)
       .then(function () {
         stopTunePolling();
         setStatus("Cancelled");
@@ -307,13 +299,14 @@
         cancelBtn.style.display = "none";
         startBtn.textContent = "Start calibration";
         renderChecklist();
-      });
+      })
+      .catch(function (e) { setStatus("Cancel failed: " + e.message, "error"); });
   });
 
+  // Names also go inside quoted attributes, so quotes are escaped too.
   function esc(s) {
-    var d = document.createElement("div");
-    d.textContent = s == null ? "" : String(s);
-    return d.innerHTML;
+    return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   }
 
   function advancedVisible() {

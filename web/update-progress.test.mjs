@@ -4,7 +4,6 @@ import test from "node:test";
 
 const badge = readFileSync(new URL("./update-badge.js", import.meta.url), "utf8");
 const setup = readFileSync(new URL("./components/ftw-update-check.js", import.meta.url), "utf8");
-const dockerfile = readFileSync(new URL("../Dockerfile", import.meta.url), "utf8");
 
 test("update UI resumes work and shows each server phase", () => {
   assert.match(badge, /_resumeUpdateStatus\(\)/);
@@ -26,13 +25,6 @@ test("setup names ftw update and offers no update button", () => {
   assert.match(setup, /info\.native === true/);
   assert.match(setup, /<div class="banner-hint">After setup, install it on the machine that runs FTW with <code>ftw update<\/code>\.<\/div>\s+<div class="banner-actions">\s+<button class="btn-skip" data-action="dismiss">Continue<\/button>/);
   assert.doesNotMatch(setup, /\/api\/version\/update|data-action="update"|sidecar_ready/);
-});
-
-test("Core image sets ownership during copy without a duplicate app layer", () => {
-  assert.match(dockerfile, /COPY --from=builder --chown=100:101 \/out\/ftw\s+\/app\/ftw/);
-  assert.match(dockerfile, /COPY --chown=100:101 drivers\/\s+\/app\/drivers\//);
-  assert.match(dockerfile, /COPY --chown=100:101 web\/\s+\/app\/web\//);
-  assert.doesNotMatch(dockerfile, /chown -R 100:101 \/app/);
 });
 
 test("a failed GitHub check retries a few times instead of waiting three hours", () => {

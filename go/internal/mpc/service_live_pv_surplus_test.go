@@ -148,7 +148,7 @@ func TestReplanStoresLivePVSurplusSoCCap(t *testing.T) {
 			if got := plan.Solver != nil && plan.Solver.Fallback; got != tc.fallback {
 				t.Fatalf("fallback = %v, want %v", got, tc.fallback)
 			}
-			if svc.Latest() != plan {
+			if svc.Latest().DecisionID != plan.DecisionID {
 				t.Fatal("Replan returned a plan it did not publish")
 			}
 			got := plan.Actions[0].LivePVSurplusSoCCap
@@ -205,6 +205,7 @@ func TestRestoredDiagnosticKeepsLivePVSurplusSoCCap(t *testing.T) {
 		return err
 	}
 	plan := svc.Replan(context.Background())
+	svc.shadowWG.Wait()
 	if plan == nil || saved == nil {
 		t.Fatalf("plan = %+v, diagnostic saved = %t", plan, saved != nil)
 	}

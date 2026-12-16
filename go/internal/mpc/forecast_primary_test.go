@@ -74,9 +74,6 @@ func TestNativePrimaryForecastReachesSolverBeforeRisk(t *testing.T) {
 			t.Fatal("forecast selection changed prices")
 		}
 	}
-	if svc.plannedPredictions != nil {
-		t.Fatal("legacy shadow controls the primary drift trigger")
-	}
 }
 
 func TestPrimaryForecastDoesNotLockDispatchAndCancelsSupersededWork(t *testing.T) {

@@ -607,7 +607,7 @@ import {
     const p25 = sortedTotals[Math.floor(sortedTotals.length * 0.25)] || priceMin;
     const p75 = sortedTotals[Math.floor(sortedTotals.length * 0.75)] || priceMax;
     const gridTariff = (state.priceCfg && state.priceCfg.grid_tariff_ore_kwh) || 0;
-    const vatPct     = (state.priceCfg && state.priceCfg.vat_percent) || 0;
+    const vatPct     = state.priceCfg?.vat_percent ?? 25;
     state.priceBarBounds = []; // {x0,x1,yMinPx,yMaxPx, action} for hover hit-test
     ctx.save();
     clipPriceBand();
@@ -1118,7 +1118,7 @@ import {
       // the colored segments one-for-one.
       const tipSpot = a.spot_ore ?? a.spot_ore_kwh ?? null;
       const tipGrid = (state.priceCfg && state.priceCfg.grid_tariff_ore_kwh) || 0;
-      const tipVat  = (state.priceCfg && state.priceCfg.vat_percent) || 0;
+      const tipVat  = state.priceCfg?.vat_percent ?? 25;
       if (tipSpot != null && (tipGrid > 0 || tipVat > 0)) {
         const tipVatOre = Math.max(0, (tipSpot + tipGrid) * (tipVat / 100));
         lines.push(

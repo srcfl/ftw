@@ -87,7 +87,7 @@ Two facts make a simpler shape available now. Core is already a static binary:
 `CGO_ENABLED=0` and `-tags=netgo,osusergo`. And every release already
 publishes `ftw-linux-{amd64,arm64}.tar.gz` with the binary, `ftw-backup`,
 `web/`, `drivers/`, the Energyplan bundle and a sha256 file
-([`release-assets.yml`](../../.github/workflows/release-assets.yml)).
+(`release-assets.yml`, since removed).
 
 Comparable projects do less. evcc ships no in-app update at all: `apt` or
 `docker compose pull`, and the UI only says a new version exists. Syncthing,

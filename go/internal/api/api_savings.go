@@ -8,7 +8,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/srcfl/ftw/go/internal/config"
 	"github.com/srcfl/ftw/go/internal/localzone"
 	"github.com/srcfl/ftw/go/internal/mpc"
 	"github.com/srcfl/ftw/go/internal/savings"
@@ -473,7 +472,7 @@ func (s *Server) writeLedgerSavings(w http.ResponseWriter, r *http.Request, days
 		windows[i] = savings.DayWindow{StartMs: start.UnixMilli(), EndMs: end.UnixMilli()}
 		keys[i] = start.Format("2006-01-02")
 	}
-	bat, socDrivers := ledgerBattery(s.deps.Cfg)
+	bat, socDrivers := s.ledgerBattery()
 	socPts := s.batterySOCSamples(r.Context(), socDrivers, windowStart.UnixMilli(), until.UnixMilli())
 	if bat.CapacityWh > 0 {
 		if wh, ok := socWhAt(socPts, windowStart.UnixMilli(), bat.CapacityWh); ok && wh > bat.StartWh {
@@ -586,14 +585,7 @@ func (s *Server) addTodayForecast(ctx context.Context, row map[string]any, now, 
 		StoredValueOreKwh: value, Export: ep,
 	}
 	if plan.CapacityWh > 0 {
-		var drivers []string
-		if s.deps.CfgMu != nil {
-			s.deps.CfgMu.RLock()
-		}
-		_, drivers = ledgerBattery(s.deps.Cfg)
-		if s.deps.CfgMu != nil {
-			s.deps.CfgMu.RUnlock()
-		}
+		_, drivers := s.ledgerBattery()
 		soc, ok := s.batterySOCAt(ctx, drivers, dayStart.UnixMilli())
 		if !ok {
 			return
@@ -640,9 +632,15 @@ func (s *Server) batterySOCAt(ctx context.Context, drivers []string, at int64) (
 	return sum / float64(len(drivers)), true
 }
 
-func ledgerBattery(cfg *config.Config) (savings.Battery, []string) {
+// ledgerBattery is the configured battery and its drivers, read under CfgMu.
+func (s *Server) ledgerBattery() (savings.Battery, []string) {
+	cfg := s.deps.Cfg
 	if cfg == nil {
 		return savings.Battery{}, nil
+	}
+	if s.deps.CfgMu != nil {
+		s.deps.CfgMu.RLock()
+		defer s.deps.CfgMu.RUnlock()
 	}
 	var capacity, chargeW, dischargeW float64
 	var names []string

@@ -412,11 +412,10 @@ statistics included. So:
   and the daily reports, as above. The hourly reports are linked to the
   Cloud home for 48 hours so they can be deleted, so the box and its pages
   do not call them anonymous. Cloud under older terms sends none.
-- No release names an Oblivious HTTP relay yet. Both daily reports go
-  straight to FTW Cloud, the fleet report to `/v1/fleet` and the energy
-  report to `/v1/energy` (amendment of 12 November, below). FTW Cloud sees
-  the box's address while the request is open, an address it already has
-  from the box's Cloud link.
+- Both daily reports go straight to FTW Cloud, the fleet report to
+  `/v1/fleet` and the energy report to `/v1/energy` ("Path", below). FTW
+  Cloud sees the box's address while the request is open, an address it
+  already has from the box's Cloud link.
 - Without Cloud the box sends no statistics: no fleet report, no energy
   report, no hourly upload, and it does not fetch the public driver counts.
   There is no switch. Settings → FTW app → Statistics says which
@@ -452,74 +451,54 @@ myuplink and tesla-ha in SE4 points at one home. Energy sent beside it would
 be that home's energy again. So the two share no field and never travel
 together.
 
-**Path.** Both go through one independent Oblivious HTTP relay (RFC 9458) to
-FTW Cloud's gateway, `POST /v1/ohttp` in `ftwcloudd`, as one padded inner
-request each (`go/protocol/reportwire`, 1,536 bytes; the relay always sees
-1,591). Inside, each report carries a random id and the UTC date it was
-sent. The gateway reads the schema, adds the report to its own day totals
-(`/v1/fleet/public`, `/v1/energy/public`) and keeps nothing per report but
-a hash of its id, for three days, so a replay or a retry counts once
-(RFC 9458, section 6.5). A report sent before yesterday is refused. Both
-public views list closed days only, so nobody can match a new count to the
-report that just arrived.
-`go/internal/statsrelay` holds the relay URL and the gateway key as
-compile-time pins. The box encrypts only to the pinned key and never asks the
-service for one, so every box on a release uses the same key and a key
-swapped in at the service opens nothing. Until both pins are set, the energy
-report is not sent, and the fleet report posts straight to `/v1/fleet` as
-before, but only from a box that said yes: FTW Cloud's terms or a local yes.
-A box that shares only by default never posts straight to FTW Cloud, which
-would see its address; it waits for the relay (Fredrik, 24 October 2026). A
-build with the relay sends the fleet report to FTW Cloud only through it.
-`POST /v1/fleet` stays for boxes on older releases; it can go one stable
-release after the first that pins the relay. A collector the household set
-in `fleet_ping.endpoint` is still posted to directly.
+**Path.** Each report goes straight to FTW Cloud over HTTPS, in a request of
+its own. The fleet report goes to `POST /v1/fleet` as JSON, or to a collector
+the household set in `fleet_ping.endpoint`. The energy report goes to
+`POST /v1/energy` (`statsrelay.DirectURL`) as one padded request of 1,536
+bytes (`go/protocol/reportwire`), so its length says nothing about the energy
+in it. Beside the report that request carries a random id and the UTC date it
+was sent. FTW Cloud adds the report to its day's totals and keeps nothing per
+report but a hash of its id, for three days, so a replay or a retry counts
+once. An energy report sent before yesterday is refused. Both public views
+(`/v1/fleet/public`, `/v1/energy/public`) list closed days only, so nobody
+can match a new count to the report that just arrived.
 
-**Amended 12 November 2026.** No relay runs. On 8 November Fredrik decided
-that every box that shares sends its fleet report straight to `/v1/fleet`.
-On 12 November he decided the same for the energy report, so that
-stats.ftw.energy can show energy: the box posts it to `POST /v1/energy`
-(`statsrelay.DirectURL`). That route takes the same padded inner request,
-unsealed, checks its id and day the same way and adds it to the same totals.
-FTW Cloud then sees the box's address while the request is open and keeps
-neither the address nor the report. Sourceful alone could still match an
-energy report to a fleet report by address and time; that it does not is a
-rule in code.
+The first design, of 24 October 2026, sealed both reports with Oblivious HTTP
+(RFC 9458) and sent them through a relay someone else would run, so that FTW
+Cloud would never see the box's address. No relay ever ran. Fredrik chose the
+direct path for the fleet report on 8 November and for the energy report on
+12 November, so that stats.ftw.energy can show energy. FTW Cloud dropped its
+gateway, `POST /v1/ohttp`, on 28 November (srcfl/ftw-cloud#72), and Core
+dropped its side in December. No release had pinned a relay, so no box ever
+sent through one.
 
-*Removed 28 November 2026:* `ftwcloudd` no longer serves `POST /v1/ohttp` or
-holds a gateway key (srcfl/ftw-cloud#72). No release had pinned a relay, so
-no box ever sent through it. A build that pins one needs a new gateway first.
-The energy report never takes this path; it goes to `/v1/energy` only.
-
-**Who sees what.** The relay sees the box's address, the time and a
-ciphertext of fixed length, never a report. Cloudflare's relay, if chosen,
-keeps those logs for about 124 days. The gateway sees each report, the
-relay's address and the time, never the box's address. FTW Cloud keeps per
-date only the counts and sums; a public energy date appears once no report
-may still name it, four days after it ends, and needs at least 5 reports. A
-sum that one to four of them had any of shows null: five reports with one car
-would otherwise publish that car's charge.
+**Who sees what.** FTW Cloud sees the box's address while the request is open
+and keeps neither the address nor the report. It keeps per date only the
+counts and sums; a public energy date appears once no report may still name
+it, four days after it ends, and needs at least 5 reports. A sum that one to
+four of them had any of shows null: five reports with one car would otherwise
+publish that car's charge.
 
 Limits, plainly:
 
-- The relay and Sourceful together could join reports to addresses by time.
-  The relay's independence is the control.
+- Sourceful alone could match an energy report to a fleet report by address
+  and time. That it does not is a rule in code.
 - FTW Cloud holds readings from homes whose owners turned on the readable
   copy, including 48 hours of history tiles. The same daily sums could be
-  computed from them and matched with a report. The gateway does not do this
+  computed from them and matched with a report. FTW Cloud does not do this
   and keeps nothing to match with, but that is a rule in code, not one the
   cryptography enforces.
 - The floor of five counts reports, not boxes; Fredrik accepted this on
   24 October 2026. An anonymous report cannot prove that a real box sent
-  it. The relay alone can drop the other reports and add fakes to isolate
-  one home's day, and that shows on our side as missing reports. Anyone
-  else can do it only on a day when one real home reported. Rejecting
-  replays and listing closed days only remove the cheap attacks. Anonymous
-  tokens (Privacy Pass) are the later fix, once the fleet grows or someone
-  shows a need.
+  it. Someone sending fakes can isolate one home's day only on a day when
+  one real home reported. Rejecting replays and listing closed days only
+  remove the cheap attacks. Anonymous tokens (Privacy Pass) are the later
+  fix, once the fleet grows or someone shows a need.
 
-**Open for Fredrik's lawyer, not decided here.** Reports that are anonymous
-to Sourceful through OHTTP should be outside GDPR. Reading data from the
+**Open for Fredrik's lawyer, not decided here.** The first design argued that
+reports a relay made anonymous to Sourceful should be outside GDPR. There is
+no relay, and FTW Cloud sees the address while a request is open, so that
+argument does not cover the reports as they go today. Reading data from the
 owner's equipment to make them may still need consent under the ePrivacy
 rule (Swedish LEK, chapter 9, section 28). If it does, neither the opt-out for
 boxes without Cloud nor the requirement with Cloud holds, and both need an

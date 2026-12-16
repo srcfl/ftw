@@ -74,6 +74,7 @@ var agentWritesElsewhere = map[string]string{
 	// owner's yes.
 	"POST /api/discovery":          "Use the setup draft's discovery.",
 	"POST /api/devices/add":        useSetup,
+	"POST /api/setup/plan":         useSetup,
 	"POST /api/drivers/{id}/draft": useDriverLab, "POST /api/drivers/{id}/draft/keep": useDriverLab,
 	"POST /api/drivers/{id}/draft/revert": useDriverLab, "POST /api/drivers/{id}/lint": useDriverLab,
 	"POST /api/version/fix/keep": useCoreFix, "POST /api/version/fix/revert": useCoreFix,

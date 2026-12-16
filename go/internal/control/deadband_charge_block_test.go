@@ -103,7 +103,6 @@ func TestDeadbandExitMayNotStrandStalePlanChargeBlock(t *testing.T) {
 	st.SlewRateW = 500
 	st.MinDispatchIntervalS = 0
 	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return SlotDirective{}, false }
-	st.PlanTarget = func(time.Time) (string, float64, string, bool) { return "", 0, "", false }
 
 	targets := ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), 11040)
 	if len(targets) == 0 {
@@ -272,27 +271,6 @@ func TestDeadbandIdlePlanWithdrawsDischarge(t *testing.T) {
 	targets := ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), 11040)
 	if len(targets) != 1 || targets[0].TargetW != 0 {
 		t.Fatalf("idle plan must withdraw discharge, got %v", targets)
-	}
-}
-
-// The discharge-side clause on the line above the new one still behaves the
-// same way. It was the precedent for this fix; a regression in it would make
-// the argument for the fix false.
-func TestDeadbandDischargeCarveOutStillFires(t *testing.T) {
-	now := time.Now()
-	store := seedDeadbandSite(30, []deadbandBattery{{"ferroamp", -2000, 0.55, ""}})
-	st := NewState(0, 60, "meter")
-	st.Mode = ModePlannerCheap
-	st.UseEnergyDispatch = true
-	st.SlewRateW = 500
-	st.MinDispatchIntervalS = 0
-	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return SlotDirective{}, false }
-	st.PlanTarget = func(time.Time) (string, float64, string, bool) { return "charge", 0, "", true }
-	_ = now
-
-	targets := ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), 11040)
-	if len(targets) == 0 {
-		t.Fatalf("no target issued — a charge slot with the battery discharging must not take the deadband exit")
 	}
 }
 

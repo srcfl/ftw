@@ -44,7 +44,7 @@ func (s *Store) KeepDailyZone(ctx context.Context, zone string) (cleared bool, e
 	}
 	cleared = len(marks) > 0
 	if cleared {
-		for _, table := range []string{"energy_daily", "energy_daily_partial", "history_daily_quality"} {
+		for _, table := range []string{"energy_daily_partial", "history_daily_quality"} {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM `+table); err != nil {
 				return false, err
 			}

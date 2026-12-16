@@ -380,6 +380,18 @@ func TestVATPercentIsTheRateTheTotalsAreTaxedAt(t *testing.T) {
 	}
 }
 
+// A home that sets 0 % VAT pays spot plus tariff and nothing more.
+func TestFromConfigKeepsZeroVAT(t *testing.T) {
+	zero := 0.0
+	s := FromConfig(&config.Price{Provider: "sourceful", GridTariffOreKwh: 30, VATPercent: &zero}, nil, nil)
+	if got := s.VATPercent(); got != 0 {
+		t.Fatalf("VAT = %v, want 0", got)
+	}
+	if _, total := s.Applier.Apply(1.00); total != 130 {
+		t.Fatalf("total = %v, want 130", total)
+	}
+}
+
 // A base_url reads that server only: a day it does not have stays empty
 // instead of falling back to live Nord Pool prices.
 func TestFromConfigBaseURLReadsOnlyThatServer(t *testing.T) {
@@ -613,6 +625,30 @@ func TestENTSOEMixedResolutionKeepsFinestRows(t *testing.T) {
 	}
 	if quarters != 4 {
 		t.Fatalf("quarters=%d, want 4: %+v", quarters, rows)
+	}
+}
+
+// Before a day is published the platform answers 200 with an
+// Acknowledgement. That is no prices yet, not a failure, so the scheduler
+// retries quietly. Any other document is still an error.
+func TestENTSOEAcknowledgementIsNoPrices(t *testing.T) {
+	p, closeFn := entsoeServer(t, `<?xml version="1.0" encoding="utf-8"?>
+<Acknowledgement_MarketDocument xmlns="urn:iec62325.351:tc57wg16:451-1:acknowledgementdocument:7:0">
+  <mRID>abc</mRID>
+  <createdDateTime>2026-12-16T12:10:00Z</createdDateTime>
+  <Reason><code>999</code><text>No matching data found for Data item Day-ahead prices [12.1.D]</text></Reason>
+</Acknowledgement_MarketDocument>`)
+	defer closeFn()
+	day, _ := time.Parse("2006-01-02", "2026-12-17")
+	rows, err := p.Fetch(context.Background(), "SE3", day)
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("acknowledgement: rows %+v err %v, want none and no error", rows, err)
+	}
+
+	other, closeOther := entsoeServer(t, `<?xml version="1.0"?><GL_MarketDocument><TimeSeries/></GL_MarketDocument>`)
+	defer closeOther()
+	if _, err := other.Fetch(context.Background(), "SE3", day); err == nil {
+		t.Fatal("an unknown document read as no prices, want an error")
 	}
 }
 

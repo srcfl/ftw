@@ -151,6 +151,11 @@ func (o *EnergyplanOptimizer) prepareEnergyplanRequest(ctx context.Context, requ
 	if optimizerHasFeature(info, "storage_min_energy_schedule") {
 		addStorageMinEnergySchedule(request, slots, p)
 	}
+	// A worker without the feature plans to each storage's constant
+	// maximum; Core's check rejects a plan over a slot's ceiling.
+	if optimizerHasFeature(info, "storage_max_energy_schedule") {
+		addStorageMaxEnergySchedule(request, slots, p)
+	}
 	// A worker without the feature plans as if no slot had a target; Core
 	// reports the shortfall its plan leaves.
 	if optimizerHasFeature(info, "storage_energy_targets") {

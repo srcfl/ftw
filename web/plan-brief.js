@@ -27,8 +27,6 @@ function readableReason(reason) {
     manual: "You requested a fresh plan",
     "reactive-pv": "Solar production changed more than expected",
     "reactive-load": "Home use changed more than expected",
-    "twin-drift-pv": "The solar forecast was corrected",
-    "twin-drift-load": "The home-use forecast was corrected",
     surplus_only_disabled: "EV surplus-only charging was changed",
     loadpoint_schedule_changed: "An EV schedule was changed",
     loadpoint_target_changed: "An EV charge target was changed",

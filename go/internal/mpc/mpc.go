@@ -422,18 +422,17 @@ type Plan struct {
 	// active do not get an execution-facing identity. Together with an
 	// Action's SlotStartMs it forms the stable key for one planned decision.
 	// Direct Optimize callers leave it empty; the service fills it on publish.
-	DecisionID         string      `json:"decision_id,omitempty"`
-	GeneratedAtMs      int64       `json:"generated_at_ms"`
-	Mode               Mode        `json:"mode"`
-	HorizonSlots       int         `json:"horizon_slots"`
-	CapacityWh         float64     `json:"capacity_wh"`
-	InitialSoC         float64     `json:"initial_soc"`
-	TotalCostOre       float64     `json:"total_cost_ore"`
-	Actions            []Action    `json:"actions"`
-	Baselines          *Baselines  `json:"baselines,omitempty"`
-	Solver             *SolverInfo `json:"solver,omitempty"`
-	DPShadow           *ShadowPlan `json:"dp_shadow,omitempty"`
-	DPEvaluationShadow *ShadowPlan `json:"dp_evaluation_shadow,omitempty"`
+	DecisionID    string      `json:"decision_id,omitempty"`
+	GeneratedAtMs int64       `json:"generated_at_ms"`
+	Mode          Mode        `json:"mode"`
+	HorizonSlots  int         `json:"horizon_slots"`
+	CapacityWh    float64     `json:"capacity_wh"`
+	InitialSoC    float64     `json:"initial_soc"`
+	TotalCostOre  float64     `json:"total_cost_ore"`
+	Actions       []Action    `json:"actions"`
+	Baselines     *Baselines  `json:"baselines,omitempty"`
+	Solver        *SolverInfo `json:"solver,omitempty"`
+	DPShadow      *ShadowPlan `json:"dp_shadow,omitempty"`
 	// OptimizerInput is the exact versioned request used by an external
 	// optimizer. It is omitted from the live plan API and copied into the
 	// persisted Diagnostic for deterministic replay.
