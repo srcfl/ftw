@@ -57,7 +57,7 @@ help:
 #
 # drivers/ is a snapshot of srcfl/device-drivers at the commit pinned in
 # drivers/BUNDLED_SOURCE.json. It is fetched, not authored here. The Go tests
-# read it, the container image copies it, and the release tarballs carry it,
+# read it and the release tarballs carry it,
 # so it has to be populated before any of those run.
 
 # Fetch the snapshot. Safe to re-run; it writes the same bytes every time.
@@ -95,7 +95,6 @@ compose-migration-test:
 	bash scripts/test-upgrade-paired-release.sh
 
 container-boundary-test: release-workflow-test
-	bash scripts/test-container-boundaries.sh
 	bash scripts/test-balena-mdns.sh
 	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_install_docs.py'
 	bash scripts/test-release-docker-context.sh

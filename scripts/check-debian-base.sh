@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Reports whether the Debian suite pinned by the Core container image is still
+# Reports whether the Debian suite pinned by deploy/docker/Dockerfile is still
 # the current Debian stable.
 #
 # The image pins a codename (debian:trixie-slim) rather than a suite alias
@@ -26,14 +26,15 @@ RELEASE_URL="${DEBIAN_RELEASE_URL:-https://deb.debian.org/debian/dists/stable/Re
 # check cannot drift away from what actually ships.
 pinned_debian() { sed -n 's/^FROM debian:\([a-z][a-z]*\)-slim.*/\1/p' "$1" | head -1; }
 
-core=$(pinned_debian Dockerfile)
+dockerfile=deploy/docker/Dockerfile
+core=$(pinned_debian "$dockerfile")
 if [ -z "$core" ]; then
-  echo "could not read a Debian suite from Dockerfile" >&2
+  echo "could not read a Debian suite from $dockerfile" >&2
   exit 2
 fi
 
 echo "pinned suite:"
-printf '  %-22s %s\n' "Dockerfile" "$core"
+printf '  %-26s %s\n' "$dockerfile" "$core"
 
 release=$(curl -fsSL --max-time 20 "$RELEASE_URL" 2>/dev/null) || {
   echo "could not fetch $RELEASE_URL" >&2

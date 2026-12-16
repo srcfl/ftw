@@ -22,7 +22,7 @@ while IFS= read -r file; do
       ;;
     # contract/ is here because the Go suite checks the generated constants
     # against the registry.
-    go/*|contract/*|drivers/*|config*.yaml|Dockerfile|.dockerignore|.github/scripts/race.sh)
+    go/*|contract/*|drivers/*|config*.yaml|.github/scripts/race.sh)
       core=true
       ;;
     optimizer/*|Dockerfile.optimizer|go/internal/mpc/*|go/cmd/ftw/main.go)
@@ -31,7 +31,7 @@ while IFS= read -r file; do
     web/*|package.json|package-lock.json)
       web=true
       ;;
-    deploy/docker/*|deploy/balena/*|scripts/test-balena-mdns.sh|README.md|docs/install.md|docs/native-beta.md|docs/setup-guide/*.md|scripts/test_install_docs.py|scripts/test-release-docker-context.sh|Dockerfile|Dockerfile.optimizer|docker-compose*.yml|scripts/enable-modular-stack.sh|scripts/migrate-legacy-compose.sh|scripts/upgrade-paired-release.sh|scripts/test-upgrade-paired-release.sh|scripts/test-modular-compose.sh|scripts/test-container-boundaries.sh|scripts/install-macos.sh|.github/scripts/classify-test-changes.sh|.github/scripts/test-change-classifier.sh)
+    deploy/docker/*|deploy/balena/*|scripts/test-balena-mdns.sh|README.md|docs/install.md|docs/native-beta.md|docs/setup-guide/*.md|scripts/test_install_docs.py|scripts/test-release-docker-context.sh|scripts/enable-modular-stack.sh|scripts/migrate-legacy-compose.sh|scripts/upgrade-paired-release.sh|scripts/test-upgrade-paired-release.sh|scripts/test-modular-compose.sh|scripts/install-macos.sh|.github/scripts/classify-test-changes.sh|.github/scripts/test-change-classifier.sh)
       compose=true
       ;;
     scripts/install.sh|scripts/test-install-native.sh|scripts/testdata/install/*|scripts/package-linux.py|scripts/test_package_linux.py|scripts/ftwctl.py|scripts/test_ftwctl.py|scripts/upload-release-assets.sh|scripts/test-upload-release-assets.sh)

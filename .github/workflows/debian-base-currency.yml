@@ -1,6 +1,6 @@
 name: debian base currency
 
-# The Core container image pins a Debian codename (debian:trixie-slim) rather than a
+# deploy/docker/Dockerfile pins a Debian codename (debian:trixie-slim) rather than a
 # suite alias, so that a major-version jump can never arrive silently on some
 # future rebuild. The cost of pinning is that nothing notices when a new stable
 # ships, and a base left behind quietly stops receiving security updates once
@@ -69,9 +69,9 @@ jobs:
         run: |
           title="Container base is behind Debian stable"
           body="$(printf '%s\n\n```\n%s\n```\n\n%s\n\nFrom %s\n\nThis issue is rewritten by each run of the `debian base currency` workflow. Closing it without moving the pin means it comes back next Monday.\n' \
-            "The Debian suite pinned by the Core container image is no longer the current Debian stable." \
+            "The Debian suite pinned by \`deploy/docker/Dockerfile\` is no longer the current Debian stable." \
             "${REPORT}" \
-            "Moving the pin means updating the FROM lines in \`Dockerfile\`, then rebuilding and checking Core health. If the readiness line above says a tag is not published yet, wait for it." \
+            "Moving the pin means updating the FROM lines in \`deploy/docker/Dockerfile\` and \`deploy/balena/mdns/Dockerfile\`, then rebuilding and checking Core health. If the readiness line above says a tag is not published yet, wait for it." \
             "${RUN_URL}")"
 
           existing="$(gh issue list --state open --search "in:title \"${title}\"" \
