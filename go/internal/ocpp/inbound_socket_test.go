@@ -316,13 +316,13 @@ func TestStopWaitsForAHandshakePastTheCheck(t *testing.T) {
 	s := newSocketSessions()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	if !s.reserveConnection("garage", httptest.NewRequest(http.MethodGet, "/garage", nil).WithContext(ctx)) {
+	if s.reserveConnection("garage", httptest.NewRequest(http.MethodGet, "/garage", nil).WithContext(ctx)) != "" {
 		t.Fatal("handshake refused before stop")
 	}
 	stopped := make(chan bool, 1)
 	go func() { stopped <- s.refuseHandshakes(time.Minute) }()
 	awaitIdentityCondition(t, func() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.closed })
-	if s.reserveConnection("carport", httptest.NewRequest(http.MethodGet, "/carport", nil)) {
+	if s.reserveConnection("carport", httptest.NewRequest(http.MethodGet, "/carport", nil)) == "" {
 		t.Fatal("a handshake was admitted after stop began")
 	}
 	select {

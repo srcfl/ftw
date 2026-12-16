@@ -69,7 +69,8 @@ func (g *guardedServer) SetCheckClientHandler(handler func(id string, r *http.Re
 		if !g.check(id, r) || (handler != nil && !handler(id, r)) {
 			return false
 		}
-		if !g.sessions.reserveConnection(id, r) {
+		if reason := g.sessions.reserveConnection(id, r); reason != "" {
+			g.auth.refused(r, reason, "charger", id)
 			return false
 		}
 		// Every gate passed. The library now upgrades, and closes the
