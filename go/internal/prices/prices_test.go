@@ -616,6 +616,30 @@ func TestENTSOEMixedResolutionKeepsFinestRows(t *testing.T) {
 	}
 }
 
+// Before a day is published the platform answers 200 with an
+// Acknowledgement. That is no prices yet, not a failure, so the scheduler
+// retries quietly. Any other document is still an error.
+func TestENTSOEAcknowledgementIsNoPrices(t *testing.T) {
+	p, closeFn := entsoeServer(t, `<?xml version="1.0" encoding="utf-8"?>
+<Acknowledgement_MarketDocument xmlns="urn:iec62325.351:tc57wg16:451-1:acknowledgementdocument:7:0">
+  <mRID>abc</mRID>
+  <createdDateTime>2026-12-16T12:10:00Z</createdDateTime>
+  <Reason><code>999</code><text>No matching data found for Data item Day-ahead prices [12.1.D]</text></Reason>
+</Acknowledgement_MarketDocument>`)
+	defer closeFn()
+	day, _ := time.Parse("2006-01-02", "2026-12-17")
+	rows, err := p.Fetch(context.Background(), "SE3", day)
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("acknowledgement: rows %+v err %v, want none and no error", rows, err)
+	}
+
+	other, closeOther := entsoeServer(t, `<?xml version="1.0"?><GL_MarketDocument><TimeSeries/></GL_MarketDocument>`)
+	defer closeOther()
+	if _, err := other.Fetch(context.Background(), "SE3", day); err == nil {
+		t.Fatal("an unknown document read as no prices, want an error")
+	}
+}
+
 // A EUR document with no way to reach SEK must fail the fetch. Storing the
 // EUR figure as if it were SEK would understate every price elevenfold and
 // steer the planner; no prices at all is the safe answer.
