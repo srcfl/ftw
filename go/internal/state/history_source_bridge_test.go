@@ -158,7 +158,7 @@ func TestSourceLoadMarksEveryEstimatedMinute(t *testing.T) {
 	}
 	marked := func(width int64) []int64 {
 		t.Helper()
-		rows, err := s.history.Query(`SELECT start_ms FROM history_quality WHERE kind='source_energy' AND resolution_ms=? AND missing&?<>0 ORDER BY start_ms`, width, EstimatedLoad)
+		rows, err := s.queryNewest(context.Background(), `SELECT start_ms FROM history_quality WHERE kind='source_energy' AND resolution_ms=? AND missing&?<>0 ORDER BY start_ms`, width, EstimatedLoad)
 		if err != nil {
 			t.Fatal(err)
 		}

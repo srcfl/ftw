@@ -147,7 +147,7 @@ func TestMaintenanceBudgetCancelsAndLiveHistoryCommits(t *testing.T) {
 	}
 }
 
-func TestRepeatedPollsStayInBuckets(t *testing.T) {
+func TestRepeatedPollsStayInOneBlock(t *testing.T) {
 	s := freshStore(t)
 	if err := s.EnableHistoryAggregation(); err != nil {
 		t.Fatal(err)
@@ -170,11 +170,11 @@ func TestRepeatedPollsStayInBuckets(t *testing.T) {
 	if err := s.history.QueryRow(`SELECT COUNT(*) FROM ts_samples`).Scan(&raw); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.history.QueryRow(`SELECT COUNT(*) FROM ts_buckets`).Scan(&buckets); err != nil {
+	if err := s.history.QueryRow(`SELECT COUNT(*) FROM ts_blocks`).Scan(&buckets); err != nil {
 		t.Fatal(err)
 	}
-	if raw != 0 || buckets < 2 || buckets > 6 {
-		t.Fatalf("200 polls became raw=%d buckets=%d", raw, buckets)
+	if raw != 0 || buckets < 1 || buckets > 2 {
+		t.Fatalf("200 polls became raw=%d blocks=%d", raw, buckets)
 	}
 }
 

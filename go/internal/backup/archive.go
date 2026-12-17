@@ -468,9 +468,11 @@ func collectSources(dataDir, statePath, outputDir string) ([]sourceEntry, error)
 			return nil
 		}
 		// Primary history is exported from one read transaction into the
-		// SQLite backup above. Never copy a live database file or WAL.
+		// SQLite backup above, which first stores what its journal holds. Never
+		// copy a live database file, WAL or journal.
 		historyRel, _ := filepath.Rel(dataDir, state.HistoryDatabasePath(statePath))
-		if rel == historyRel || rel == historyRel+"-wal" || rel == historyRel+"-shm" || strings.HasPrefix(rel, historyRel+".") {
+		journalRel, _ := filepath.Rel(dataDir, state.HistoryJournalPath(statePath))
+		if rel == historyRel || rel == historyRel+"-wal" || rel == historyRel+"-shm" || rel == journalRel || strings.HasPrefix(rel, historyRel+".") {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}

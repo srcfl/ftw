@@ -87,7 +87,7 @@ func (s *Store) OldestHistoryMS(ctx context.Context) (int64, error) {
 		return 0, nil
 	}
 	var oldest sql.NullInt64
-	if err := s.history.QueryRowContext(ctx, `SELECT MIN(m) FROM (
+	if err := s.queryNewestRow(ctx, `SELECT MIN(m) FROM (
  SELECT MIN(start_ms) AS m FROM history_dashboard
  UNION ALL SELECT MIN(ts_ms) FROM history_hot)`).Scan(&oldest); err != nil {
 		return 0, err
@@ -103,7 +103,7 @@ func (s *Store) FirstHistoryMS(ctx context.Context, sinceMs, untilMs int64) (int
 		return 0, nil
 	}
 	var first sql.NullInt64
-	err := s.history.QueryRowContext(ctx, `SELECT MIN(m) FROM (
+	err := s.queryNewestRow(ctx, `SELECT MIN(m) FROM (
  SELECT MIN(start_ms) AS m FROM history_dashboard WHERE start_ms BETWEEN ?1 AND ?2
  UNION ALL SELECT MIN(start_ms) FROM history_dashboard_partial WHERE start_ms BETWEEN ?1 AND ?2
  UNION ALL SELECT MIN(ts_ms) FROM history_hot WHERE ts_ms BETWEEN ?1 AND ?2)`, sinceMs, untilMs).Scan(&first)

@@ -38,7 +38,7 @@ func (s *Store) LedgerFlowBuckets(ctx context.Context, since, until int64) ([]Le
 	// Zero-energy rows stay in so a known 0 W Home use can be told from no
 	// record; gap markers alone do not count. A bucket still needs energy
 	// in some flow to be returned.
-	rows, err := s.history.QueryContext(ctx, `
+	rows, err := s.queryNewest(ctx, `
 		SELECT bucket_start_ms, bucket_len_ms, flow,
 		       SUM(CASE WHEN energy_wh > 0 THEN energy_wh ELSE 0 END),
 		       MAX(energy_wh > 0 OR quality IN ('integrated', 'measured'))

@@ -76,8 +76,8 @@ var historyStageForTest func(name string, ctx context.Context) (replaced bool, e
 // The caller serializes it with backup/restore. Each stage has a deadline; a
 // spent budget stays pending so the caller can resume, and real failures
 // remain visible.
-// It counts every age from what clock returns.
-func (s *Store) maintainHistory(parent context.Context, clock func(context.Context) (time.Time, error)) error {
+// It counts every age from what recorded makes of clock.
+func (s *Store) maintainHistory(parent context.Context, clock time.Time, recorded func(context.Context, time.Time) (time.Time, error)) error {
 	if !s.maintenanceRunMu.TryLock() {
 		if err := lockContext(parent, s.maintenanceRunMu.TryLock); err != nil {
 			return err
@@ -104,9 +104,9 @@ func (s *Store) maintainHistory(parent context.Context, clock func(context.Conte
 		run  func() error
 	}
 	stages := []maintenanceStage{
-		{"plain_buckets", func() error { return s.maintainPlainBuckets(ctx, now) }},
+		{"plain_buckets", func() error { return s.maintainPlainBuckets(ctx, clock, now) }},
 		{"dashboard_rollup", func() error {
-			if !s.aggregateHistory.Load() {
+			if s.live.Load() == nil {
 				return nil
 			}
 			return s.maintainDashboard(ctx, now)
@@ -118,7 +118,7 @@ func (s *Store) maintainHistory(parent context.Context, clock func(context.Conte
 		}},
 	}
 	var err error
-	now, err = clock(ctx)
+	now, err = recorded(ctx, clock)
 	if err != nil {
 		// Without a time to count from, nothing may be deleted.
 		stages = nil
