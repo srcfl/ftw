@@ -97,11 +97,94 @@ func (s *Store) deletePlainRows(ctx context.Context, query string, args ...any) 
 	}
 }
 
+// bucketDeleteSpan is how many buckets in a row one delete takes from a series,
+// and bucketDeleteTime how long a batch may go on to further series. The rest
+// of archiveWriteTimeout is for the commit. The card has to miss that time
+// bucketDeleteTries times in a row, the last with one series, before the run
+// fails: cards stall for a second or more now and then.
+const (
+	bucketDeleteSpan  = 120
+	bucketDeleteTime  = archiveWriteTimeout / 4
+	bucketDeleteTries = 6
+)
+
+// deleteBucketSpan deletes the buckets of one width that start before cutoff,
+// oldest first. Each batch takes a stretch of time from one series after
+// another, because a page holds some forty buckets in a row of one series.
+// Going by age alone wrote a page per series to free a few buckets on each,
+// and an SD card could not delete as fast as a home of 588 series stores.
 func (s *Store) deleteBucketSpan(ctx context.Context, resolution, cutoff int64) error {
-	return s.deletePlainRows(ctx, `DELETE FROM ts_buckets
- WHERE (driver_id,metric_id,start_ms,resolution_ms) IN (
- SELECT driver_id,metric_id,start_ms,resolution_ms FROM ts_buckets
- WHERE resolution_ms=? AND start_ms<? ORDER BY start_ms LIMIT ?)`, resolution, cutoff)
+	for {
+		var first sql.NullInt64
+		if err := s.history.QueryRowContext(ctx, `SELECT MIN(start_ms) FROM ts_buckets WHERE resolution_ms=? AND start_ms<?`, resolution, cutoff).Scan(&first); err != nil {
+			return err
+		}
+		if !first.Valid {
+			return nil
+		}
+		span := bucketDeleteSpan * resolution
+		until := min(cutoff, bucketStart(first.Int64, span)+span)
+		series, err := s.bucketSeries(ctx, resolution, first.Int64, until)
+		if err != nil {
+			return err
+		}
+		limit, missed := len(series), 0
+		for len(series) > 0 {
+			var done int
+			start := time.Now()
+			err := s.writeArchiveBatch(ctx, func(ctx context.Context, tx *sql.Tx) error {
+				start = time.Now() // after the wait for other work
+				for done = 0; done < min(limit, len(series)) && (done == 0 || time.Since(start) < bucketDeleteTime); done++ {
+					if _, err := tx.ExecContext(ctx, `DELETE FROM ts_buckets WHERE driver_id=? AND metric_id=? AND resolution_ms=? AND start_ms>=? AND start_ms<?`,
+						series[done][0], series[done][1], resolution, first.Int64, until); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+			switch {
+			case err == nil:
+				series = series[done:]
+				limit, missed = min(2*limit, len(series)), 0
+			case ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded):
+				return err
+			case limit == 1 && missed >= bucketDeleteTries-1:
+				return fmt.Errorf("history maintenance cannot commit one item within its write budget: %w", err)
+			default:
+				limit, missed = max(1, done/2), missed+1
+			}
+			// Copy the batch's pages back here. The next live commit would
+			// otherwise do it, with the writer lock held.
+			if err := s.CheckpointHistory(ctx); err != nil {
+				return err
+			}
+			if err := restAsLong(ctx, time.Since(start)); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+// bucketSeries lists the series with buckets of one width in [from, until). It
+// reads the rows too, so the delete finds their pages in memory and does not
+// wait for the card with the writer lock held.
+func (s *Store) bucketSeries(ctx context.Context, resolution, from, until int64) ([][2]int64, error) {
+	rows, err := s.history.QueryContext(ctx, `SELECT driver_id,metric_id,SUM(n) FROM ts_buckets
+ WHERE resolution_ms=? AND start_ms>=? AND start_ms<? GROUP BY driver_id,metric_id`, resolution, from, until)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out [][2]int64
+	for rows.Next() {
+		var key [2]int64
+		var n int64
+		if err := rows.Scan(&key[0], &key[1], &n); err != nil {
+			return nil, err
+		}
+		out = append(out, key)
+	}
+	return out, rows.Err()
 }
 
 // Seek between series using the existing primary key. A time-only scan of

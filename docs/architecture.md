@@ -174,8 +174,9 @@ Scalar history is stored as buckets in history.db, not as raw polls:
 10-second buckets for seven days, one-minute buckets for 90 days and hourly
 buckets for five years. Maintenance rolls complete minute hours into
 hourly buckets and deletes expired rows in short transactions that yield to
-live collection. It reads and writes no Parquet. A tick older than an
-interval that maintenance has closed returns an explicit collection error.
+live collection. It runs each hour, and each minute while it is behind. It
+reads and writes no Parquet. A tick older than an interval that maintenance has
+closed returns an explicit collection error.
 These ages count recorded hours, not the clock alone: hours without history do
 not age the rest. So a clock that jumps ahead deletes nothing, and after a long
 stop old detail stays until seven more days are recorded. A wrong clock that
