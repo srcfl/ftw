@@ -917,7 +917,8 @@ func main() {
 	}
 	defer closeControlWrites(evWrites, "EV state")
 	modelWrites := st.NewBatteryModelWrites()
-	defer closeControlWrites(modelWrites, "battery models")
+	modelSaves := newBatteryModelSaves(modelWrites, modelsMu, models, batteryIdentity, time.Now())
+	defer modelSaves.close()
 	lpMgr.SetSessionStore(evWrites)
 	if len(cfg.Loadpoints) > 0 {
 		lpMgr.Load(buildLoadpointConfigs(cfg.Loadpoints, cfg.FixedChargers()))
@@ -3089,8 +3090,6 @@ func main() {
 
 	ticker := time.NewTicker(controlInterval)
 	defer ticker.Stop()
-	modelSaves := &batteryModelSaves{writes: modelWrites, mu: modelsMu, models: models, identity: batteryIdentity, last: time.Now()}
-	defer modelSaves.save()
 	var lastMissingPlanReplan time.Time
 	const missingPlanReplanCooldown = 5 * time.Second
 	// One-shot replan when the FIRST DerVehicle reading arrives. The

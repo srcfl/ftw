@@ -25,6 +25,16 @@ func closeControlWrites(w *state.ControlWrites, name string) {
 // shorter time wears the SD card for little.
 const batteryModelSaveInterval = time.Hour
 
+// batteryModelFirstSave is when Core first stores the models after a start,
+// so a Core that crashes again and again still keeps what it learns.
+const batteryModelFirstSave = 2 * time.Minute
+
+func newBatteryModelSaves(writes *state.ControlWrites, mu *sync.Mutex, models map[string]*battery.Model,
+	identity func(string) (string, bool), start time.Time) *batteryModelSaves {
+	return &batteryModelSaves{writes: writes, mu: mu, models: models, identity: identity,
+		last: start.Add(batteryModelFirstSave - batteryModelSaveInterval)}
+}
+
 // batteryModelSaves stores the battery models once in a while, at a stop, and
 // when an owner's calibration has ended.
 type batteryModelSaves struct {
@@ -34,6 +44,12 @@ type batteryModelSaves struct {
 	identity   func(name string) (string, bool)
 	last       time.Time
 	calibrated map[string]int64
+}
+
+// close stores the models and commits them; it is what a stop runs.
+func (b *batteryModelSaves) close() {
+	b.save()
+	closeControlWrites(b.writes, "battery models")
 }
 
 func (b *batteryModelSaves) tick(now time.Time) {
