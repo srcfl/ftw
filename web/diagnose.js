@@ -6,7 +6,7 @@
 //
 // Fetches from /api/mpc/diagnose/history for the timeline list and
 // /api/mpc/diagnose/at?ts=<ms> for the detail pane. Persistence lands
-// in SQLite planner_diagnostics for seven days.
+// in SQLite planner_plans for seven days.
 //
 // The detail canvas chart is intentionally simpler than plan.js — just
 // a stacked band of price + battery + grid + EV power + SoC so the

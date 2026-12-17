@@ -1934,7 +1934,7 @@ func main() {
 			return tel.ForecastMeasurementNow(site.Meter, site.Options)
 		}
 		// Persist every replan's Diagnostic so operators can inspect
-		// past decisions in the planner_diagnostics table.
+		// past decisions in the planner_plans table.
 		mpcSvc.SaveDiag = func(d *mpc.Diagnostic, reason string) error {
 			js, err := json.Marshal(d)
 			if err != nil {

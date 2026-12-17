@@ -371,6 +371,7 @@ var snapshotExcludedTables = map[string]bool{
 	// site), and nothing Core needs to run. Including it made every snapshot
 	// ~470 MB.
 	"planner_diagnostics": true,
+	"planner_plans":       true,
 }
 
 // SnapshotTo writes a compact copy of state.db to dstPath for automatic
@@ -649,6 +650,19 @@ func (s *Store) migrate() error {
 		//
 		// Retention: DiagnosticsRecentRetention (7 d). Plain history
 		// maintenance deletes older rows.
+		//
+		// planner_plans holds each snapshot once, with the JSON packed.
+		// planner_diagnostics is where releases to v0.199 put it as text.
+		// Core still reads and ages what they left.
+		`CREATE TABLE IF NOT EXISTS planner_plans (
+			ts_ms          INTEGER PRIMARY KEY NOT NULL,
+			reason         TEXT    NOT NULL,
+			zone           TEXT    NOT NULL,
+			total_cost_ore REAL    NOT NULL,
+			horizon_slots  INTEGER NOT NULL,
+			solver_json    TEXT    NOT NULL,
+			json_gz        BLOB    NOT NULL
+		) STRICT`,
 		`CREATE TABLE IF NOT EXISTS planner_diagnostics (
 			ts_ms          INTEGER PRIMARY KEY NOT NULL,
 			reason         TEXT    NOT NULL,
