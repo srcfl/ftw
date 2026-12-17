@@ -27,7 +27,7 @@ func thinIssues(issues []forecasting.Issue) []forecasting.Issue {
 
 // trackedIssues issues forecasts the way a cloudy day replans: every 20 s to
 // 3 min, sometimes exactly on a quarter, with weather and series that change.
-func trackedIssues(t *testing.T, start time.Time, hours int, seed int64) []forecasting.Issue {
+func trackedIssues(t *testing.T, start time.Time, hours int, seed int64, shift time.Duration) []forecasting.Issue {
 	t.Helper()
 	r := rand.New(rand.NewSource(seed))
 	var out []forecasting.Issue
@@ -47,7 +47,7 @@ func trackedIssues(t *testing.T, start time.Time, hours int, seed int64) []forec
 			weather = append(weather, trackerWeather(origin.Truncate(time.Hour).Add(time.Duration(h)*time.Hour), origin)...)
 		}
 		in := f.Snapshot(origin, weather)
-		slots := trackerSlots(origin.Truncate(15*time.Minute), 96)
+		slots := trackerSlots(origin.Add(-shift).Truncate(15*time.Minute).Add(shift), 96)
 		for i := range slots {
 			slots[i].LoadW = 500 + float64(r.Intn(3000))
 			slots[i].PVW = -float64(r.Intn(4000))
@@ -69,9 +69,9 @@ func trackedIssues(t *testing.T, start time.Time, hours int, seed int64) []forec
 	return out
 }
 
-func trackedObservations(start time.Time, hours int) []forecasting.Observation {
+func trackedObservations(start time.Time, hours int, shift time.Duration) []forecasting.Observation {
 	var obs []forecasting.Observation
-	for at := start.Truncate(15 * time.Minute).Add(-time.Hour); at.Before(start.Add(time.Duration(hours+30) * time.Hour)); at = at.Add(15 * time.Minute) {
+	for at := start.Truncate(15 * time.Minute).Add(shift - time.Hour); at.Before(start.Add(time.Duration(hours+30) * time.Hour)); at = at.Add(15 * time.Minute) {
 		end := at.Add(15 * time.Minute).UnixMilli()
 		obs = append(obs, forecasting.Observation{StartMS: at.UnixMilli(), EndMS: end, AvailableAtMS: end, PVW: 1500, LoadW: 1200,
 			PVKnown: true, LoadKnown: true, Quality: "complete_balance_v1", ConfigVersion: trackerSite().Revision})
@@ -83,15 +83,23 @@ func trackedObservations(start time.Time, hours int) []forecasting.Observation {
 // quarter. Dropping the issues in between must leave every error row and
 // every research snapshot exactly as it was.
 func TestForecastIssueThinningKeepsEveryScoreAndSnapshot(t *testing.T) {
+	for _, shift := range []time.Duration{0, 7 * time.Minute} {
+		t.Run(shift.String(), func(t *testing.T) { testForecastIssueThinning(t, shift) })
+	}
+}
+
+// With shift, plan slots start off the quarter, so a lead bucket can end
+// inside a quarter of origins.
+func testForecastIssueThinning(t *testing.T, shift time.Duration) {
 	start := time.Date(2026, 6, 5, 5, 3, 0, 0, time.UTC)
 	const hours = 6
 	for seed := int64(1); seed <= 3; seed++ {
-		all := trackedIssues(t, start, hours, seed)
+		all := trackedIssues(t, start, hours, seed, shift)
 		kept := thinIssues(all)
 		if len(kept)*2 > len(all) {
 			t.Fatalf("seed %d: kept %d of %d issues; expected far fewer", seed, len(kept), len(all))
 		}
-		obs := trackedObservations(start, hours)
+		obs := trackedObservations(start, hours, shift)
 		asOf := start.Add(time.Duration(hours+31) * time.Hour).UnixMilli()
 		t.Logf("seed %d: kept %d of %d issues", seed, len(kept), len(all))
 		want := forecasting.Errors(all, obs, asOf)

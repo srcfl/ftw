@@ -64,7 +64,10 @@ func forecastIssueSupersedes(held, next forecasting.Issue) bool {
 				continue // held scores nothing here
 			}
 			q, ok := points[span{p.StartMS, p.EndMS}]
-			if !ok || (p.PVKnown && !q.PVKnown) || (p.LoadKnown && !q.LoadKnown) {
+			// Slots need not start on a quarter, so the lead bucket can
+			// differ even within one quarter of origins.
+			if !ok || (p.PVKnown && !q.PVKnown) || (p.LoadKnown && !q.LoadKnown) ||
+				forecasting.LeadBucket(held.OriginMS, p.StartMS) != forecasting.LeadBucket(next.OriginMS, p.StartMS) {
 				return false
 			}
 		}
