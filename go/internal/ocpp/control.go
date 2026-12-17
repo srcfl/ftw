@@ -194,12 +194,19 @@ func (s *Server) Command(ctx context.Context, name string, payload []byte) (resu
 		return s.setLimitOn(ctx, id, connector, 0, nil)
 
 	case "ev_start", "ev_resume":
-		// A resume without a rate means "as fast as previously allowed".
-		amps := c.amps()
+		// A resume without a rate means "as fast as previously allowed", on
+		// the phases that rate was given for. A profile that names no phases
+		// means three to the charger, so a one-phase rate resumed without
+		// them would switch the car to three phases at that current.
+		amps, phases := c.amps(), c.numberPhases()
 		if amps <= 0 {
-			amps = s.handler.LastAmps(name, c.ceiling())
+			var lastPhases *int
+			amps, lastPhases = s.handler.lastLimit(name, c.ceiling())
+			if phases == nil {
+				phases = lastPhases
+			}
 		}
-		return s.setLimitOn(ctx, id, connector, amps, c.numberPhases())
+		return s.setLimitOn(ctx, id, connector, amps, phases)
 
 	default:
 		return fmt.Errorf("ocpp: unknown action %q for %s", c.Action, name)
@@ -315,7 +322,7 @@ func (s *Server) setLimitOn(ctx context.Context, id string, connector int, amps 
 	// instead of where it left off.
 	_, err = boundCall(s.sockets, alias, func(id string) (bool, error) {
 		if amps > 0 {
-			s.handler.setLastAmps(id, connector, amps)
+			s.handler.setLastAmps(id, connector, amps, numberPhases)
 		}
 		return true, nil
 	})
@@ -519,34 +526,49 @@ func (h *Handler) resolve(name string) (string, int) {
 // LastAmps returns the last limit granted to a charger or one of its outlets,
 // or fallback if none has been set yet.
 func (h *Handler) LastAmps(name string, fallback float64) float64 {
+	amps, _ := h.lastLimit(name, fallback)
+	return amps
+}
+
+// lastLimit is the last accepted rate and the phases it named (nil for
+// none). The fallback names no phases.
+func (h *Handler) lastLimit(name string, fallback float64) (float64, *int) {
 	if h == nil {
-		return fallback
+		return fallback, nil
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	id, n := h.resolveLocked(name)
 	s, ok := h.chargers[id]
 	if !ok {
-		return fallback
+		return fallback, nil
 	}
-	amps := s.lastAmps
+	amps, phases := s.lastAmps, s.lastPhases
 	if n > 0 {
-		amps = 0
+		amps, phases = 0, 0
 		if o := s.outlets[n]; o != nil {
-			amps = o.lastAmps
+			amps, phases = o.lastAmps, o.lastPhases
 		}
 	}
 	if amps <= 0 {
-		return fallback
+		return fallback, nil
 	}
-	return amps
+	if phases <= 0 {
+		return amps, nil
+	}
+	return amps, &phases
 }
 
-// setLastAmps records an accepted limit so a later resume can restore it.
+// setLastAmps records an accepted limit, and the phases it named, so a
+// later resume can restore it.
 // Connector 0 is the charger-wide limit.
-func (h *Handler) setLastAmps(id string, connector int, amps float64) {
+func (h *Handler) setLastAmps(id string, connector int, amps float64, numberPhases *int) {
 	if h == nil {
 		return
+	}
+	phases := 0
+	if numberPhases != nil {
+		phases = *numberPhases
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -555,8 +577,9 @@ func (h *Handler) setLastAmps(id string, connector int, amps float64) {
 		return
 	}
 	if connector > 0 {
-		s.outletLocked(connector).lastAmps = amps
+		o := s.outletLocked(connector)
+		o.lastAmps, o.lastPhases = amps, phases
 		return
 	}
-	s.lastAmps = amps
+	s.lastAmps, s.lastPhases = amps, phases
 }

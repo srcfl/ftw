@@ -917,7 +917,8 @@ func main() {
 	}
 	defer closeControlWrites(evWrites, "EV state")
 	modelWrites := st.NewBatteryModelWrites()
-	defer closeControlWrites(modelWrites, "battery models")
+	modelSaves := newBatteryModelSaves(modelWrites, modelsMu, models, batteryIdentity, time.Now())
+	defer modelSaves.close()
 	lpMgr.SetSessionStore(evWrites)
 	if len(cfg.Loadpoints) > 0 {
 		lpMgr.Load(buildLoadpointConfigs(cfg.Loadpoints, cfg.FixedChargers()))
@@ -3089,7 +3090,6 @@ func main() {
 
 	ticker := time.NewTicker(controlInterval)
 	defer ticker.Stop()
-	var saveCount uint64
 	var lastMissingPlanReplan time.Time
 	const missingPlanReplanCooldown = 5 * time.Second
 	// One-shot replan when the FIRST DerVehicle reading arrives. The
@@ -3147,6 +3147,9 @@ func main() {
 			cloudLink.Bye(cloudwire.ByeShutdown, cloudByeWait)
 			markNativeCleanExit(nativeRoot)
 			ctrlJournal.shutdown()
+			// A charger order a rise left for the minute is written now;
+			// the deferred close of evWrites commits it.
+			lpController.SaveOffersOnStop()
 			flushLogDigest(context.Background(), logRing, st, time.Now())
 			flushHistoryOnStop(st)
 			if err := st.RecordEvent("shutdown"); err != nil {
@@ -3164,6 +3167,9 @@ func main() {
 			cloudLink.Bye(cloudwire.ByeUpdate, cloudByeWait)
 			markNativeCleanExit(nativeRoot)
 			ctrlJournal.shutdown()
+			// A charger order a rise left for the minute is written now;
+			// the deferred close of evWrites commits it.
+			lpController.SaveOffersOnStop()
 			flushLogDigest(context.Background(), logRing, st, time.Now())
 			flushHistoryOnStop(st)
 			if err := st.RecordEvent("restart"); err != nil {
@@ -3639,23 +3645,7 @@ func main() {
 				slog.Warn("tick persistence failed", "samples", sampleCount, "err", err)
 			}
 
-			// ---- Periodic battery-model persistence (every 12 cycles ≈ 60s) ----
-			saveCount++
-			if saveCount%12 == 0 {
-				modelsMu.Lock()
-				for name, m := range models {
-					if data, err := json.Marshal(m); err == nil {
-						key := name
-						if id, ok := batteryIdentity(name); ok {
-							key = id
-						}
-						if err := modelWrites.SaveConfig(key, string(data)); err != nil && !errors.Is(err, state.ErrWritePending) {
-							slog.Warn("failed to persist battery model", "battery", name, "err", err)
-						}
-					}
-				}
-				modelsMu.Unlock()
-			}
+			modelSaves.tick(time.Now())
 			tickDone()
 		}
 	}

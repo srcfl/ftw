@@ -120,6 +120,8 @@ type outletState struct {
 	// lastAmps is the most recent per-phase limit this outlet accepted when
 	// a loadpoint names it. A resume with no rate of its own restores it.
 	lastAmps float64
+	// lastPhases is the phase count lastAmps named; 0 named none.
+	lastPhases int
 	// vehicleID is the identity presented when the current/last transaction
 	// on this outlet started.
 	vehicleID       string
