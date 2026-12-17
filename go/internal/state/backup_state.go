@@ -60,7 +60,7 @@ func (s *Store) backupCopyYield(ctx context.Context) func() error {
 		// A fixed sleep per 1,024 rows alone exceeded the two-hour budget
 		// for the Pi's 161 million samples. Keep dirty commits bounded, but
 		// pace wall time and give queued live measurements immediate priority.
-		if s.backupPause != nil || time.Since(last) >= time.Second || s.HistoryWriterStatus().Pending >= historyCommitMaxTicks/2 {
+		if s.backupPause != nil || time.Since(last) >= time.Second || s.HistoryWriterStatus().behind() {
 			if err := pause(ctx); err != nil {
 				return err
 			}
