@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math/rand"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -55,7 +56,8 @@ func TestADayOfPlansTakesLittleRoom(t *testing.T) {
 // json_gz, stay in reach beside the new ones until they are a week old. A
 // step back to such a release finds the solver part of the new ones in json.
 func TestPlansOfTheReleaseBeforeStayInReach(t *testing.T) {
-	st := openTestStore(t)
+	st := openLifetimeStore(t, filepath.Join(t.TempDir(), "state.db"))
+	defer st.Close()
 	now := time.Now().UnixMilli()
 	hour := time.Hour.Milliseconds()
 	old := func(ts int64, js string) {
@@ -81,6 +83,8 @@ func TestPlansOfTheReleaseBeforeStayInReach(t *testing.T) {
 		plain != `{"solver":{"engine":"energyplan","solve_ms":5000}}` {
 		t.Errorf("json of a new plan, as v0.199 reads it: %q, %v", plain, err)
 	}
+	// Retention counts the hours the box recorded, so the box ran the whole time.
+	recordHours(t, st, time.UnixMilli(now).Truncate(time.Hour).Add(-9*24*time.Hour), time.UnixMilli(now))
 	if err := st.MaintainPlainHistory(context.Background(), time.UnixMilli(now)); err != nil {
 		t.Fatal(err)
 	}
