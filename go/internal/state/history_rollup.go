@@ -15,7 +15,7 @@ func (s *Store) rollupTransaction(ctx context.Context, prepare, write func(conte
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if s.HistoryWriterStatus().Pending < historyCommitMaxTicks/2 {
+		if !s.HistoryWriterStatus().behind() {
 			var err error
 			if conflicts < 3 {
 				err = s.tryArchiveBatch(ctx, prepare, write)

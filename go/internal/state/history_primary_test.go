@@ -72,7 +72,7 @@ func TestHistoryQueueDoesNotWaitOnDiskAndRejectsOverflow(t *testing.T) {
 	}
 	samples[0].Value = 999 // caller memory may change immediately after admission
 	status := s.HistoryWriterStatus()
-	if status.Committed != 0 || status.Accepted != 64 || status.Rejected != 1 || status.Pending != 64 {
+	if status.Committed != 0 || status.Accepted != historyQueueTicks || status.Rejected != 1 || status.Pending != historyQueueTicks {
 		t.Fatalf("false commit or admission counts: %+v", status)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
@@ -87,8 +87,8 @@ func TestHistoryQueueDoesNotWaitOnDiskAndRejectsOverflow(t *testing.T) {
 	if err := s.FlushHistory(ctx2); err != nil {
 		t.Fatal(err)
 	}
-	v, err := s.LoadSeries("meter", "power", 0, 100, 0)
-	if err != nil || len(v) != 64 {
+	v, err := s.LoadSeries("meter", "power", 0, historyQueueTicks+1, 0)
+	if err != nil || len(v) != historyQueueTicks {
 		t.Fatalf("drained samples=%d err=%v", len(v), err)
 	}
 	for _, sm := range v {

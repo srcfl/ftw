@@ -16,14 +16,16 @@ import (
 )
 
 const (
-	historyQueueTicks         = 64
+	historyQueueTicks         = 128
 	historyQueueBytes         = 16 << 20
 	historyBatchBytes         = 1 << 20
 	historyMaintenanceTimeout = 2 * time.Minute
-	historyCommitTimeout      = 5 * time.Second
+	historyCommitTimeout      = 20 * time.Second
 	historyShutdownTimeout    = 20 * time.Second
-	historyCommitInterval     = 15 * time.Second
-	historyCommitMaxTicks     = 32
+	// historyCommitInterval is how much of the newest history a power cut can
+	// take. Each series has a page of its own, which every commit writes again.
+	historyCommitInterval = 60 * time.Second
+	historyCommitMaxTicks = 32
 )
 
 type historyPayload struct {
@@ -480,6 +482,10 @@ func (s *Store) HistoryWriterStatus() HistoryWriterStatus {
 	defer w.mu.Unlock()
 	return w.status
 }
+
+// behind reports that ticks wait for more than the next commit, so other work
+// on history.db should let the writer through.
+func (st HistoryWriterStatus) behind() bool { return st.Pending > historyCommitMaxTicks }
 
 // FlushHistory waits only for ticks accepted before this call. New ticks may
 // continue arriving, so a backup cannot wait forever on an active household.

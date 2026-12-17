@@ -18,7 +18,7 @@ func (s *Store) writeArchiveBatch(ctx context.Context, write func(context.Contex
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if s.HistoryWriterStatus().Pending < historyCommitMaxTicks/2 {
+		if !s.HistoryWriterStatus().behind() {
 			err := s.tryArchiveBatch(ctx, nil, write)
 			if !historyWriteBusy(err) {
 				return err
