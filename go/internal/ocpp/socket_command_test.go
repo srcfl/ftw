@@ -90,7 +90,7 @@ func TestOldSocketAcceptedCommandCannotAcknowledgeReplacement(t *testing.T) {
 			if count() != 0 {
 				t.Fatal("old command or retry reached replacement")
 			}
-			if got := srv.Handler().LastAmps("garage", 7); got != 7 {
+			if got, _ := srv.Handler().LastLimit("garage", 7); got != 7 {
 				t.Fatalf("old ACK stored %v A on replacement", got)
 			}
 			if err := srv.Command(context.Background(), "garage", []byte(`{"action":"ev_set_current","power_w":4140}`)); err != nil {

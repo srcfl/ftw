@@ -386,13 +386,13 @@ func TestOutletLimitGoesToItsConnector(t *testing.T) {
 	}
 
 	// A resume restores each outlet's own last rate.
-	if a := srv.Handler().LastAmps("garage:2", 0); a != 10 {
+	if a, _ := srv.Handler().LastLimit("garage:2", 0); a != 10 {
 		t.Errorf("garage:2 last amps %.1f, want 10", a)
 	}
-	if a := srv.Handler().LastAmps("garage:1", 0); a != 16 {
+	if a, _ := srv.Handler().LastLimit("garage:1", 0); a != 16 {
 		t.Errorf("garage:1 last amps %.1f, want 16", a)
 	}
-	if a := srv.Handler().LastAmps("garage", 0); a != 12 {
+	if a, _ := srv.Handler().LastLimit("garage", 0); a != 12 {
 		t.Errorf("garage last amps %.1f, want 12", a)
 	}
 }

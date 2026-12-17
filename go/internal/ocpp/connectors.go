@@ -117,9 +117,9 @@ type outletState struct {
 	// status change when it happens, so any later message from the charger
 	// confirms the reading.
 	available bool
-	// lastAmps is the most recent per-phase limit this outlet accepted when
-	// a loadpoint names it. A resume with no rate of its own restores it.
-	lastAmps float64
+	// last is the most recent limit this outlet accepted when a loadpoint
+	// names it. A resume with no rate of its own restores it.
+	last limit
 	// vehicleID is the identity presented when the current/last transaction
 	// on this outlet started.
 	vehicleID       string

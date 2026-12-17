@@ -266,6 +266,46 @@ func TestResumeRestoresLastLimit(t *testing.T) {
 	}
 }
 
+// The previous rate was for the phases it named. Restoring the amps without
+// them let a phase-switching charger take 16 A on three phases where one had
+// been offered: 11 kW instead of 3.7.
+func TestResumeRestoresThePhasesOfTheLastLimit(t *testing.T) {
+	for _, name := range []string{"garage-left", "garage-left:1"} {
+		t.Run(name, func(t *testing.T) {
+			port, srv := startServer(t, telemetry.NewStore())
+			_, fake, _ := connectCharger(t, srv, port, "garage-left")
+			send := func(cmd map[string]any) {
+				t.Helper()
+				if err := srv.Command(context.Background(), name, mustPayload(t, cmd)); err != nil {
+					t.Fatalf("%v: %v", cmd, err)
+				}
+			}
+			offer := func(mode string, watts float64) {
+				t.Helper()
+				send(map[string]any{"action": "ev_set_current", "power_w": watts, "voltage": 230.0, "site_phases": 3, "phase_mode": mode})
+			}
+			resumed := func(wantA float64, wantPhases int) {
+				t.Helper()
+				send(map[string]any{"action": "ev_resume"})
+				phases := 0
+				if n := fake.lastNumberPhases(t); n != nil {
+					phases = *n
+				}
+				if got := fake.lastLimit(t); got != wantA || phases != wantPhases {
+					t.Errorf("resumed at %v A, numberPhases %d; want %v A, %d", got, phases, wantA, wantPhases)
+				}
+			}
+
+			offer("1p", 3680)
+			resumed(16, 1) // straight after the offer, as the loadpoint sends it
+			send(map[string]any{"action": "ev_pause"})
+			resumed(16, 1)
+			offer("3p", 6900)
+			resumed(10, 0) // three phases stay the charger's own choice
+		})
+	}
+}
+
 func TestRejectedProfileIsAnError(t *testing.T) {
 	port, srv := startServer(t, telemetry.NewStore())
 	_, fake, _ := connectCharger(t, srv, port, "garage-left")

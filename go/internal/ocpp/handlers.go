@@ -101,9 +101,9 @@ type chargerState struct {
 	// its plain id for the outlets no loadpoint names. The next one goes out
 	// even at 0 W, so the earlier value does not linger.
 	remainderPublished bool
-	// lastAmps is the most recent charge-point-wide per-phase limit this
-	// charger accepted. A resume with no rate of its own restores it.
-	lastAmps float64
+	// last is the most recent charge-point-wide limit this charger
+	// accepted. A resume with no rate of its own restores it.
+	last limit
 	// version is the OCPP dialect this charger connected with, which decides
 	// how commands are encoded on the way back.
 	version Version
@@ -487,7 +487,7 @@ func (h *Handler) Snapshot() map[string]ChargerView {
 			SessionWh:       agg.sessionMeterWh,
 			TxID:            agg.transactionID,
 			Version:         string(s.version),
-			LastAmps:        s.lastAmps,
+			LastAmps:        s.last.amps,
 			Vendor:          s.vendor,
 			Model:           s.model,
 			Serial:          s.serial,
@@ -515,7 +515,7 @@ func (h *Handler) Snapshot() map[string]ChargerView {
 				PowerW:          o.lastPowerW,
 				SessionWh:       o.sessionMeterWh,
 				TxID:            o.transactionID,
-				LastAmps:        o.lastAmps,
+				LastAmps:        o.last.amps,
 				VehicleID:       o.vehicleID,
 				VehicleIDSource: o.vehicleIDSource,
 				Adopted:         h.split[id][n],
