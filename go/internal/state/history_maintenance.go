@@ -23,7 +23,7 @@ type HistoryMaintenanceStatus struct {
 	RowsDone         int64                                 `json:"rows_done"`
 	RowsTotal        int64                                 `json:"rows_total,omitempty"`
 	UpdatedMS        int64                                 `json:"updated_ms,omitempty"`
-	ClockAheadMS     int64                                 `json:"clock_ahead_ms,omitempty"`
+	HistoryGapMS     int64                                 `json:"history_gap_ms,omitempty"`
 	Work             map[string]HistoryMaintenanceProgress `json:"work,omitempty"`
 }
 

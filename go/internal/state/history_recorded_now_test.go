@@ -2,6 +2,7 @@ package state
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -65,8 +66,8 @@ func TestClockAheadDeletesNoHistory(t *testing.T) {
 			if err := s.MaintainPlainHistory(context.Background(), wrong.Add(3*time.Hour)); err != nil {
 				t.Fatal(err)
 			}
-			if st := s.HistoryMaintenanceStatus(); st.ClockAheadMS < (ahead - 2*time.Hour).Milliseconds() {
-				t.Errorf("health says the clock is %d ms ahead, want about %s", st.ClockAheadMS, ahead)
+			if st := s.HistoryMaintenanceStatus(); st.HistoryGapMS < (ahead - 2*time.Hour).Milliseconds() {
+				t.Errorf("health says the history has a gap of %d ms, want about %s", st.HistoryGapMS, ahead)
 			}
 			if err := s.Close(); err != nil {
 				t.Fatal(err)
@@ -85,6 +86,135 @@ func TestClockAheadDeletesNoHistory(t *testing.T) {
 				t.Errorf("a tick at the right time after the clock came back: %v", err)
 			}
 		})
+	}
+}
+
+// What a wrong clock stamps ahead stays in history. A second spell on it must
+// not count those hours as its own: together they were over a week and took
+// every minute older than 90 days by the wrong clock.
+func TestSpellsOnAWrongClockDoNotAddUp(t *testing.T) {
+	s := openLifetimeStore(t, filepath.Join(t.TempDir(), "state.db"))
+	defer s.Close()
+	ctx, now, ahead := context.Background(), time.Now().UTC().Truncate(time.Hour), 6*365*24*time.Hour
+	recordHours(t, s, now.Add(-20*24*time.Hour), now)
+	if err := s.MaintainPlainHistory(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	minutes := func() (n int) {
+		if err := s.history.QueryRow(`SELECT COUNT(*) FROM ts_buckets WHERE resolution_ms=? AND start_ms<?`, ArchiveResolutionMS, now.UnixMilli()).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	before := minutes()
+	for _, hours := range []time.Duration{97 * time.Hour, 86 * time.Hour} {
+		recordHours(t, s, now.Add(ahead), now.Add(ahead+hours))
+		if err := s.MaintainPlainHistory(ctx, now.Add(ahead+hours)); err != nil {
+			t.Fatal(err)
+		}
+		if after := minutes(); after < before {
+			t.Fatalf("%d minutes, then %d after %s on a wrong clock", before, after, hours)
+		}
+		// The clock is right again for two days.
+		now = now.Add(hours + 48*time.Hour)
+		recordHours(t, s, now.Add(-48*time.Hour), now)
+		if err := s.MaintainPlainHistory(ctx, now); err != nil {
+			t.Fatal(err)
+		}
+		before = minutes()
+	}
+}
+
+// Ticks from a clock that was set back land in site chart minutes rolled
+// before. They add to the minute, also when the roll is cut off half way.
+func TestLateTicksAddToARolledSiteChart(t *testing.T) {
+	s := openLifetimeStore(t, filepath.Join(t.TempDir(), "state.db"))
+	defer s.Close()
+	ctx, now := context.Background(), time.Now().UTC().Truncate(time.Hour)
+	tick := func(at time.Time, w float64) {
+		t.Helper()
+		p := HistoryPoint{TsMs: at.UnixMilli(), GridW: w, PVW: -w, BatW: w / 2, LoadW: w / 2, BatSoC: w / 2000, JSON: fmt.Sprint(w)}
+		if err := s.EnqueueTelemetryTick(&p, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.FlushHistory(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for h := 40; h > 0; h-- {
+		tick(now.Add(-time.Duration(h)*time.Hour), 1000)
+	}
+	if err := s.MaintainPlainHistory(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	back := now.Add(-28 * time.Hour)
+	if err := s.MaintainPlainHistory(ctx, back); err != nil {
+		t.Fatal(err)
+	}
+	tick(back.Add(time.Second), 200)
+	tick(back.Add(20*time.Second), 300)
+
+	if _, err := s.history.Exec(`CREATE TRIGGER cut BEFORE DELETE ON history_dashboard BEGIN SELECT RAISE(ABORT,'cut off'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MaintainPlainHistory(ctx, now); err == nil {
+		t.Fatal("the roll was not cut off, so this shows nothing")
+	}
+	if _, err := s.history.Exec(`DROP TRIGGER cut`); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := s.MaintainPlainHistory(ctx, now); err != nil {
+			t.Fatal(err)
+		}
+		var rows, n int64
+		var p HistoryPoint
+		if err := s.history.QueryRow(`SELECT COUNT(*),SUM(n),SUM(grid_w),SUM(pv_w),SUM(bat_w),SUM(load_w),SUM(bat_soc),MAX(json) FROM history_dashboard WHERE start_ms>=? AND start_ms<?`,
+			back.UnixMilli(), back.Add(time.Minute).UnixMilli()).Scan(&rows, &n, &p.GridW, &p.PVW, &p.BatW, &p.LoadW, &p.BatSoC, &p.JSON); err != nil {
+			t.Fatal(err)
+		}
+		if rows != 1 || n != 3 || p.GridW != 500 || p.PVW != -500 || p.BatW != 250 || p.LoadW != 250 || p.BatSoC != 0.25 || p.JSON != "300" {
+			t.Fatalf("%d rows of %d ticks: %+v, want one of 3 with their mean, 500 W", rows, n, p)
+		}
+	}
+}
+
+// The same for energy older than two years: a late minute adds its Wh to the
+// quarter it belongs to.
+func TestLateEnergyAddsToARolledQuarter(t *testing.T) {
+	s := freshStore(t)
+	quarter := (15 * time.Minute).Milliseconds()
+	for _, table := range []string{"history_site_energy", sourceEnergyTable} {
+		wh := ",10,20,30,40,50,60,70"
+		if table == sourceEnergyTable {
+			wh += ",80,90"
+		}
+		for _, row := range []string{
+			fmt.Sprintf("(0,%d,0,60000,60000,1%s)", quarter, wh),
+			fmt.Sprintf("(120000,%d,120000,180000,60000,1%s)", ArchiveResolutionMS, wh),
+		} {
+			if _, err := s.history.Exec(`INSERT INTO ` + table + ` VALUES` + row); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for range 2 {
+			if err := s.rollSiteEnergy(context.Background(), 2*quarter); err != nil {
+				t.Fatal(err)
+			}
+			sum := "import_wh+export_wh+pv_wh+bat_charge_wh+bat_discharge_wh+load_wh+ev_wh"
+			want := 560.
+			if table == sourceEnergyTable {
+				sum, want = sum+"+ev_charge_wh+ev_discharge_wh", 900
+			}
+			var rows, last, covered, n int64
+			var got float64
+			if err := s.history.QueryRow(`SELECT COUNT(*),SUM(last_ms),SUM(covered_ms),SUM(n),SUM(`+sum+`) FROM `+table).Scan(&rows, &last, &covered, &n, &got); err != nil {
+				t.Fatal(err)
+			}
+			if rows != 1 || last != 180000 || covered != 120000 || n != 2 || got != want {
+				t.Fatalf("%s: %d rows to %d ms, %d ms covered, %d intervals, %g Wh; want one with %g", table, rows, last, covered, n, got, want)
+			}
+		}
 	}
 }
 
@@ -135,8 +265,8 @@ func TestRetentionOnARightClock(t *testing.T) {
 		if h := old(t, s); h < 167 || h > 169 {
 			t.Fatalf("oldest ten-second bucket is %d h old, want 168", h)
 		}
-		if st := s.HistoryMaintenanceStatus(); st.ClockAheadMS > time.Hour.Milliseconds() {
-			t.Fatalf("clock ahead by %d ms on a right clock", st.ClockAheadMS)
+		if st := s.HistoryMaintenanceStatus(); st.HistoryGapMS != 0 {
+			t.Fatalf("a gap of %d ms in history without one", st.HistoryGapMS)
 		}
 	})
 	t.Run("off for a month, back for a week", func(t *testing.T) {
@@ -146,6 +276,21 @@ func TestRetentionOnARightClock(t *testing.T) {
 		recordHours(t, s, at(8), now)
 		if h := old(t, s); h < 167 || h > 169 {
 			t.Fatalf("oldest ten-second bucket is %d h old, want 168", h)
+		}
+		if st := s.HistoryMaintenanceStatus(); st.HistoryGapMS != 0 {
+			t.Fatalf("a gap of %d ms after a week without one", st.HistoryGapMS)
+		}
+	})
+	t.Run("off for a month, back for three days", func(t *testing.T) {
+		s := openLifetimeStore(t, filepath.Join(t.TempDir(), "state.db"))
+		defer s.Close()
+		recordHours(t, s, at(43), at(33))
+		recordHours(t, s, at(3), now)
+		if h := old(t, s); h < 37*24-1 || h > 37*24+1 {
+			t.Fatalf("oldest ten-second bucket is %d h old, want seven recorded days: 37 days", h)
+		}
+		if st := s.HistoryMaintenanceStatus(); st.HistoryGapMS != (30 * 24 * time.Hour).Milliseconds() {
+			t.Fatalf("gap of %d ms, want the 30 days it was off", st.HistoryGapMS)
 		}
 	})
 	t.Run("eight hours a day", func(t *testing.T) {

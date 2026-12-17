@@ -82,13 +82,13 @@ func TestAggregateDashboardReadYieldsAndRetriesLateRows(t *testing.T) {
 	}
 	s := freshStore(t)
 	for _, q := range []string{
-		`ALTER TABLE history_dashboard RENAME TO dashboard_source`,
-		`INSERT INTO dashboard_source VALUES(0,10000,0,9000,3,100,0,0,100,0.5,'first',X'')`,
-		`CREATE VIEW history_dashboard AS SELECT start_ms,resolution_ms,first_ms,last_ms,n,grid_w,pv_w,bat_w,load_w,bat_soc,` + fn + `(json) AS json,seen_ms FROM dashboard_source`,
-		`CREATE TRIGGER insert_dashboard INSTEAD OF INSERT ON history_dashboard BEGIN
- INSERT OR REPLACE INTO dashboard_source VALUES(NEW.start_ms,NEW.resolution_ms,NEW.first_ms,NEW.last_ms,NEW.n,NEW.grid_w,NEW.pv_w,NEW.bat_w,NEW.load_w,NEW.bat_soc,NEW.json,NEW.seen_ms); END`,
-		`CREATE TRIGGER delete_dashboard INSTEAD OF DELETE ON history_dashboard BEGIN
- DELETE FROM dashboard_source WHERE start_ms=OLD.start_ms AND resolution_ms=OLD.resolution_ms; END`,
+		`INSERT INTO history_dashboard VALUES(0,10000,0,9000,3,100,0,0,100,0.5,'first',X'')`,
+		// The roll reads the quality of each row in the same query.
+		`ALTER TABLE history_quality RENAME TO quality_source`,
+		`INSERT INTO quality_source VALUES('dashboard',0,10000,0)`,
+		`CREATE VIEW history_quality AS SELECT kind,start_ms,resolution_ms,` + fn + `(missing) AS missing FROM quality_source`,
+		`CREATE TRIGGER delete_quality INSTEAD OF DELETE ON history_quality BEGIN
+ DELETE FROM quality_source WHERE kind=OLD.kind AND start_ms=OLD.start_ms AND resolution_ms=OLD.resolution_ms; END`,
 	} {
 		if _, err := s.history.Exec(q); err != nil {
 			t.Fatal(err)
@@ -114,7 +114,7 @@ func TestAggregateDashboardReadYieldsAndRetriesLateRows(t *testing.T) {
 		<-done
 		t.Fatal("dashboard scan blocked live writes:", err)
 	}
-	if _, err := s.history.Exec(`INSERT INTO dashboard_source VALUES(10000,10000,10000,19000,1,300,0,0,300,0.9,'last',X'')`); err != nil {
+	if _, err := s.history.Exec(`INSERT INTO history_dashboard VALUES(10000,10000,10000,19000,1,300,0,0,300,0.9,'last',X'')`); err != nil {
 		t.Fatal(err)
 	}
 	released.Do(func() { close(release) })
@@ -124,7 +124,7 @@ func TestAggregateDashboardReadYieldsAndRetriesLateRows(t *testing.T) {
 	var n, first, last int64
 	var power, soc float64
 	var detail string
-	if err := s.history.QueryRow(`SELECT n,first_ms,last_ms,grid_w,bat_soc,json FROM dashboard_source WHERE resolution_ms=60000`).Scan(&n, &first, &last, &power, &soc, &detail); err != nil {
+	if err := s.history.QueryRow(`SELECT n,first_ms,last_ms,grid_w,bat_soc,json FROM history_dashboard WHERE resolution_ms=60000`).Scan(&n, &first, &last, &power, &soc, &detail); err != nil {
 		t.Fatal(err)
 	}
 	if n != 4 || first != 0 || last != 19000 || power != 150 || soc != .6 || detail != "last" {
