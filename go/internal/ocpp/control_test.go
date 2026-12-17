@@ -266,6 +266,41 @@ func TestResumeRestoresLastLimit(t *testing.T) {
 	}
 }
 
+// A resume without a rate after a one-phase order keeps one phase. A profile
+// that names no phases means three, so the car would switch to three phases
+// at the one-phase current: 11 kW for a 3.7 kW order.
+func TestResumeKeepsOnePhase(t *testing.T) {
+	port, srv := startServer(t, telemetry.NewStore())
+	_, fake, _ := connectCharger(t, srv, port, "garage-left")
+
+	ctx := context.Background()
+	send := func(cmd map[string]any) {
+		t.Helper()
+		if err := srv.Command(ctx, "garage-left", mustPayload(t, cmd)); err != nil {
+			t.Fatalf("%v: %v", cmd["action"], err)
+		}
+	}
+	send(map[string]any{"action": "ev_set_current", "power_w": 3680.0, "voltage": 230.0, "site_phases": 3, "phase_mode": "1p"})
+	send(map[string]any{"action": "ev_resume"})
+	if got := fake.lastLimit(t); got != 16 {
+		t.Fatalf("resumed limit: got %v A, want 16 A", got)
+	}
+	if n := fake.lastNumberPhases(t); n == nil || *n != 1 {
+		t.Fatalf("resumed phases: got %v, want 1", n)
+	}
+
+	// A three-phase order after it names no phases, and neither does its resume.
+	send(map[string]any{"action": "ev_set_current", "power_w": 6900.0, "voltage": 230.0, "site_phases": 3})
+	send(map[string]any{"action": "ev_pause"})
+	send(map[string]any{"action": "ev_resume"})
+	if got := fake.lastLimit(t); got != 10 {
+		t.Fatalf("resumed limit: got %v A, want 10 A", got)
+	}
+	if n := fake.lastNumberPhases(t); n != nil {
+		t.Fatalf("resumed phases: got %d, want none", *n)
+	}
+}
+
 func TestRejectedProfileIsAnError(t *testing.T) {
 	port, srv := startServer(t, telemetry.NewStore())
 	_, fake, _ := connectCharger(t, srv, port, "garage-left")

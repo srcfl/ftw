@@ -92,6 +92,7 @@ type forecastTracker struct {
 	pvValidSinceMS       int64
 	observationLoadValid bool
 	issueArchiveError    bool
+	issueHoldCheck       time.Duration        // how often a held issue's quarter is checked; 0 means 10 s
 	sourceChoice         forecastSourceChoice // guarded by mu
 	// plannedUnconfirmed is set while the last inputs the planner got were
 	// captured before the hardware proved its identity. Guarded by mu.
@@ -142,7 +143,10 @@ func (f *forecastTracker) now() time.Time {
 }
 
 func (f *forecastTracker) run(ctx context.Context) {
-	var pending *forecastJob
+	// pending is being written; held is the newest issue, kept in memory until
+	// a later one shows it is not needed or its quarter ends (see
+	// forecastIssueSupersedes). Shutdown writes both.
+	var pending, held *forecastJob
 	defer func() {
 		f.mu.Lock()
 		f.stopped = true
@@ -159,6 +163,9 @@ func (f *forecastTracker) run(ctx context.Context) {
 		if pending != nil {
 			save(*pending)
 		}
+		if held != nil {
+			save(*held)
+		}
 		for {
 			select {
 			case job := <-f.queue:
@@ -168,26 +175,47 @@ func (f *forecastTracker) run(ctx context.Context) {
 			}
 		}
 	}()
+	// store reports false when the worker must stop.
+	store := func(job forecastJob) bool {
+		pending = &job
+		err := saveForecastIssueWithRetry(ctx, job.issue, f.store.SaveForecastIssue)
+		f.mu.Lock()
+		f.issueArchiveError = err != nil
+		f.mu.Unlock()
+		if err != nil {
+			if ctx.Err() != nil {
+				return false
+			}
+			slog.Warn("forecast archive: issue not saved", "id", job.issue.ID, "err", err)
+		}
+		pending = nil
+		return true
+	}
 	f.refreshEvidence(ctx, f.now())
+	every := f.issueHoldCheck
+	if every <= 0 {
+		every = 10 * time.Second
+	}
+	check := time.NewTicker(every)
+	defer check.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case job := <-f.queue:
-			pending = &job
-			err := saveForecastIssueWithRetry(ctx, job.issue, f.store.SaveForecastIssue)
-			f.mu.Lock()
-			f.issueArchiveError = err != nil
-			f.mu.Unlock()
-			if err != nil {
-				if ctx.Err() != nil {
+			prev := held
+			held = &job
+			if prev != nil && !forecastIssueSupersedes(prev.issue, job.issue) && !store(*prev) {
+				return
+			}
+		case <-check.C:
+			if held != nil && f.now().UnixMilli() >= forecastIssueQuarterEnd(held.issue.IssuedAtMS) {
+				job := *held
+				held = nil
+				if !store(job) {
 					return
 				}
-				pending = nil
-				slog.Warn("forecast archive: issue not saved", "id", job.issue.ID, "err", err)
-				continue
 			}
-			pending = nil
 		}
 	}
 }
