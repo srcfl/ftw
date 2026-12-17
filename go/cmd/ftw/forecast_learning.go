@@ -275,10 +275,10 @@ func (f *forecastTracker) learningHealth(signal string, status forecasting.Learn
 	}
 	if f.store != nil {
 		writer := f.store.HistoryWriterStatus()
-		if writer.LastError != "" {
+		if writer.LastError != "" || writer.Stuck() {
 			return "degraded", "history_write_pending"
 		}
-		if writer.MaintenanceError != "" || f.store.HistoryMaintenanceStatus().LastError != "" {
+		if f.store.HistoryMaintenanceStatus().LastError != "" {
 			return "degraded", "history_maintenance_failed"
 		}
 	}

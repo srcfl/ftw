@@ -70,8 +70,10 @@ holds:
 
 - `config.yaml` — operator configuration;
 - `state.db` plus SQLite WAL files — settings, state and learned models;
-- `history.db` — history as SQLite buckets (10 s for 7 days, 1 min for
-  90 days, 1 h for 5 years) and the energy ledger;
+- `history.db` — history in SQLite (10 s for 90 days, 1 h for 5 years) and the
+  energy ledger;
+- `history.journal` — the newest history, at most 15 minutes of it, until
+  history.db has it; never delete or copy one of the two without the other;
 - `cache.db` — prices and forecasts; past prices cost the savings history
   and come back only from a full backup;
 - `forecast-archive.db` — issued forecasts and quarter-hour measurements

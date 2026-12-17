@@ -1,6 +1,9 @@
 package state
 
-import "context"
+import (
+	"context"
+	"database/sql"
+)
 
 // dailyZonePrefix marks, in history_migrations, the household zone the cached
 // local-day energy was computed on.
@@ -16,45 +19,40 @@ const dailyZonePrefix = "daily-zone:"
 func (s *Store) KeepDailyZone(ctx context.Context, zone string) (cleared bool, err error) {
 	s.historyWriteMu.Lock()
 	defer s.historyWriteMu.Unlock()
-	tx, err := s.history.BeginTx(ctx, nil)
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, `SELECT name FROM history_migrations WHERE name LIKE ?`, dailyZonePrefix+"%")
-	if err != nil {
-		return false, err
-	}
-	var marks []string
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			rows.Close()
-			return false, err
+	err = s.changeHistory(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `SELECT name FROM history_migrations WHERE name LIKE ?`, dailyZonePrefix+"%")
+		if err != nil {
+			return err
 		}
-		marks = append(marks, name)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return false, err
-	}
-	want := dailyZonePrefix + zone
-	if len(marks) == 1 && marks[0] == want {
-		return false, nil
-	}
-	cleared = len(marks) > 0
-	if cleared {
-		for _, table := range []string{"energy_daily_partial", "history_daily_quality"} {
-			if _, err := tx.ExecContext(ctx, `DELETE FROM `+table); err != nil {
-				return false, err
+		defer rows.Close()
+		var marks []string
+		for rows.Next() {
+			var name string
+			if err := rows.Scan(&name); err != nil {
+				return err
+			}
+			marks = append(marks, name)
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		want := dailyZonePrefix + zone
+		if len(marks) == 1 && marks[0] == want {
+			return nil
+		}
+		cleared = len(marks) > 0
+		if cleared {
+			for _, table := range []string{"energy_daily_partial", "history_daily_quality"} {
+				if _, err := tx.ExecContext(ctx, `DELETE FROM `+table); err != nil {
+					return err
+				}
+			}
+			if _, err := tx.ExecContext(ctx, `DELETE FROM history_migrations WHERE name LIKE ?`, dailyZonePrefix+"%"); err != nil {
+				return err
 			}
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM history_migrations WHERE name LIKE ?`, dailyZonePrefix+"%"); err != nil {
-			return false, err
-		}
-	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO history_migrations(name) VALUES(?)`, want); err != nil {
-		return false, err
-	}
-	return cleared, tx.Commit()
+		_, err = tx.ExecContext(ctx, `INSERT INTO history_migrations(name) VALUES(?)`, want)
+		return err
+	})
+	return cleared && err == nil, err
 }

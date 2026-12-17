@@ -141,7 +141,7 @@ func TestHandleSeriesCSVExposesStoredEvidence(t *testing.T) {
 	for _, check := range []struct {
 		days       int
 		resolution int64
-	}{{0, 10000}, {8, 60000}, {91, 3600000}} {
+	}{{0, 10000}, {8, 10000}, {92, 3600000}} {
 		if check.days > 0 {
 			now := time.UnixMilli(base).Add(time.Duration(check.days) * 24 * time.Hour)
 			// Retention counts recorded hours, so the box has to run until now.
@@ -157,6 +157,9 @@ func TestHandleSeriesCSVExposesStoredEvidence(t *testing.T) {
 				}
 			}
 			if err := st.MaintainPlainHistory(context.Background(), now); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.FlushHistory(context.Background()); err != nil {
 				t.Fatal(err)
 			}
 		}

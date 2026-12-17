@@ -136,7 +136,7 @@ func (s *Store) HistoryEnergyCoverage(ctx context.Context, from, to int64) (int6
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	var covered int64
-	err := s.history.QueryRowContext(ctx, siteEnergyCTE+`
+	err := s.queryNewestRow(ctx, siteEnergyCTE+`
  SELECT COALESCE(SUM(e.covered_ms),0) FROM energy e `+siteEnergyWhere,
 		bucketStart(from, EnergyLedgerDailyBucketMS), to, from, to).Scan(&covered)
 	return covered, err

@@ -3,59 +3,20 @@ package state
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"strings"
 )
 
-// Unlike prepared hourly archives, rollups return a short write deadline so
-// their caller can reduce the batch. Busy snapshots still reread their input.
-func (s *Store) rollupTransaction(ctx context.Context, prepare, write func(context.Context, *sql.Tx) error) error {
-	conflicts := 0
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if !s.HistoryWriterStatus().behind() {
-			var err error
-			if conflicts < 3 {
-				err = s.tryArchiveBatch(ctx, prepare, write)
-			} else {
-				// Constant live commits can invalidate every read snapshot. One
-				// attempt may read under the lock, within the same one-second
-				// total budget. The caller shrinks the batch if it cannot fit.
-				err = s.tryArchiveBatch(ctx, nil, func(ctx context.Context, tx *sql.Tx) error {
-					// Reserve SQLite's writer as well: compatibility writers and
-					// another process do not share the Go mutex. No rows change.
-					if _, err := tx.ExecContext(ctx, `UPDATE history_receipts SET batch_id=batch_id WHERE 0`); err != nil {
-						return err
-					}
-					if err := prepare(ctx, tx); err != nil {
-						return err
-					}
-					return write(ctx, tx)
-				})
-			}
-			conflicts++
-			if !historyWriteBusy(err) {
-				return err
-			}
-		}
-		if err := pauseMaintenance(ctx); err != nil {
-			return err
-		}
-	}
-}
+// Rows one rollup of the energy ledger reads and replaces.
+const ledgerRollupRows = 128
 
 func (s *Store) rollupEnergyLedgerWidth(ctx context.Context, fromMS, toMS, width int64) (int64, error) {
 	var total int64
-	limit := 128
 	for {
 		var ids []any
 		var deleted int64
-		err := s.rollupTransaction(ctx, func(ctx context.Context, tx *sql.Tx) error {
-			ids = nil
+		err := s.writeArchiveBatch(ctx, func(ctx context.Context, tx *sql.Tx) error {
 			rows, err := tx.QueryContext(ctx, `SELECT schema_version,asset_id,flow,bucket_start_ms,bucket_len_ms,source,quality,provenance FROM energy_ledger_entries
- WHERE bucket_len_ms<? AND bucket_start_ms>=? AND bucket_start_ms<? ORDER BY bucket_start_ms,asset_id,flow,schema_version,bucket_len_ms,source,quality,provenance LIMIT ?`, width, fromMS, toMS, limit)
+ WHERE bucket_len_ms<? AND bucket_start_ms>=? AND bucket_start_ms<? ORDER BY bucket_start_ms,asset_id,flow,schema_version,bucket_len_ms,source,quality,provenance LIMIT ?`, width, fromMS, toMS, ledgerRollupRows)
 			if err != nil {
 				return err
 			}
@@ -68,12 +29,10 @@ func (s *Store) rollupEnergyLedgerWidth(ctx context.Context, fromMS, toMS, width
 				}
 				ids = append(ids, version, asset, flow, start, length, source, quality, provenance)
 			}
-			return rows.Err()
-		}, func(ctx context.Context, tx *sql.Tx) error {
-			deleted = 0
-			if len(ids) == 0 {
-				return nil
+			if err := rows.Err(); err != nil || len(ids) == 0 {
+				return err
 			}
+			rows.Close()
 			in := "(" + strings.TrimSuffix(strings.Repeat("(?,?,?,?,?,?,?,?),", len(ids)/8), ",") + ")"
 			args := append([]any{width, width, width}, ids...)
 			if _, err := tx.ExecContext(ctx, `INSERT INTO energy_ledger_entries(
@@ -95,16 +54,11 @@ func (s *Store) rollupEnergyLedgerWidth(ctx context.Context, fromMS, toMS, width
 			return err
 		})
 		if err != nil {
-			if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
-				limit = max(1, limit/2)
-			} else {
-				return total, err
-			}
-		} else {
-			total += deleted
-			if len(ids) == 0 {
-				return total, nil
-			}
+			return total, err
+		}
+		total += deleted
+		if len(ids) == 0 {
+			return total, nil
 		}
 		if err := pauseMaintenance(ctx); err != nil {
 			return total, err

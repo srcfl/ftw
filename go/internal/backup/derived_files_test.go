@@ -20,6 +20,7 @@ func TestCollectSourcesSkipsDerivedStateFiles(t *testing.T) {
 		"state.db.snapshot", "state.db.snapshot.tmp", "state.db.snapshot.tmp-journal",
 		"state.db.snapshot.tmp-wal", "state.db.snapshot.tmp-shm",
 		"cache.db", "cache.db-wal", "cache.db-shm", "cache.db-journal",
+		"history.db", "history.db-wal", "history.db-shm", "history.journal",
 	} {
 		if err := os.WriteFile(filepath.Join(dataDir, name), []byte("x"), 0o600); err != nil {
 			t.Fatal(err)

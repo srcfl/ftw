@@ -30,11 +30,12 @@ func (s *Store) recordedNow(ctx context.Context, now time.Time) (time.Time, erro
 	oldest, total := now.UnixMilli()+1, time.Duration(0)
 	for run := time.Duration(0); run < recordedSpan && total < recordedReach; run, total = run+time.Hour, total+time.Hour {
 		var last sql.NullInt64
-		if err := s.history.QueryRowContext(ctx, `SELECT MAX(ms) FROM (
+		if err := s.queryNewestRow(ctx, `SELECT MAX(ms) FROM (
  SELECT MAX(start_ms) AS ms FROM ts_buckets WHERE resolution_ms=? AND start_ms<?
+ UNION ALL SELECT MAX(start_ms) FROM ts_blocks WHERE start_ms<?
  UNION ALL SELECT MAX(last_ms) FROM history_dashboard WHERE last_ms<?
  UNION ALL SELECT MAX(last_ms) FROM history_dashboard_partial WHERE last_ms<?)`,
-			ArchiveResolutionMS, oldest, oldest, oldest).Scan(&last); err != nil {
+			ArchiveResolutionMS, oldest, oldest, oldest, oldest).Scan(&last); err != nil {
 			return time.Time{}, err
 		}
 		if !last.Valid {

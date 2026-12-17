@@ -12,7 +12,7 @@ func (s *Store) hotEarliestMs(ctx context.Context) (int64, bool, error) {
 		return 0, false, nil
 	}
 	var ts sql.NullInt64
-	if err := s.history.QueryRowContext(ctx, `SELECT MIN(ts_ms) FROM history_hot`).Scan(&ts); err != nil {
+	if err := s.queryNewestRow(ctx, `SELECT MIN(ts_ms) FROM history_hot`).Scan(&ts); err != nil {
 		return 0, false, err
 	}
 	if !ts.Valid {
@@ -47,7 +47,7 @@ func (s *Store) dailyEnergyFromHot(ctx context.Context, sinceMs, untilMs int64) 
 		WHERE prev_ts IS NOT NULL AND (ts_ms - prev_ts) <= ?
 	`
 	var d DayEnergy
-	err := s.history.QueryRowContext(ctx, q, sinceMs, untilMs, maxCostIntegrationGap.Milliseconds()).Scan(
+	err := s.queryNewestRow(ctx, q, sinceMs, untilMs, maxCostIntegrationGap.Milliseconds()).Scan(
 		&d.ImportWh, &d.ExportWh, &d.PVWh,
 		&d.BatChargedWh, &d.BatDischargedWh, &d.LoadWh,
 		&d.Intervals,
