@@ -7,7 +7,7 @@ import (
 )
 
 func TestValidatePlanExportPolicyDistinguishesIdleResidueFromDischarge(t *testing.T) {
-	for _, mode := range []Mode{ModeSelfConsumption, ModeArbitrage, ModePassiveArbitrage, ModeCheapCharge} {
+	for _, mode := range []Mode{ModeSelfConsumption, ModeArbitrage, ModePassiveArbitrage} {
 		for _, blocksBattery := range []bool{false, true} {
 			for _, tc := range []struct {
 				name     string

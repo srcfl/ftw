@@ -32,8 +32,17 @@
 
   if (!modal || !openBtn) return;
 
+  // A tab may write the config itself, as Chargers does. Every accepted write
+  // moves the revision the next Save must name in If-Match. A write built on
+  // another revision holds changes currentConfig lacks, so Save must get a 409.
   function apiFetch(path, opts) {
-    return fetch(path, opts);
+    return fetch(path, opts).then(function (r) {
+      if (path === "/api/config" && opts && opts.method === "POST" && r.ok && r.headers && r.headers.get &&
+          ((opts.headers && opts.headers["If-Match"]) || null) === configETag) {
+        configETag = r.headers.get("ETag");
+      }
+      return r;
+    });
   }
 
   // Expose the registry namespace immediately so tab files that load
@@ -57,6 +66,7 @@
     var opener = document.activeElement;
     apiFetch("/api/config")
       .then(function (r) {
+        if (!r.ok) return r.json().then(function (j) { throw new Error(j.error || ("HTTP " + r.status)); });
         configETag = r.headers && r.headers.get ? r.headers.get("ETag") : null;
         return r.json();
       })
@@ -69,7 +79,8 @@
         closeBtn.focus();
       })
       .catch(function (e) {
-        setStatus("Failed to load config: " + e, "error");
+        // The status line sits inside the closed dialog.
+        alert("Could not open Settings: " + e.message);
       });
   });
 
@@ -165,10 +176,10 @@
     }); })
       .then(function (r) {
         if (!r.ok) return r.json().then(function (j) { throw new Error(j.error || ("HTTP " + r.status)); });
-        configETag = r.headers && r.headers.get ? r.headers.get("ETag") : configETag;
         return r.json();
       })
       .then(function (res) {
+        if (res && currentConfig) currentConfig.fixed_chargers = res.fixed_chargers || {};
         var warnings = res && Array.isArray(res.warnings) ? res.warnings : [];
         var savedText = "Saved ✓" + (warnings.length ? " " + warnings.join(" ") : "");
         setStatus(savedText, warnings.length ? "warning" : "success");
@@ -361,9 +372,11 @@
       // A displayed default must not become a saved setting on an unchanged form.
       if (fieldValue(input, input.defaultValue) === input.value) return;
       var path = input.dataset.path;
-      var val = input.type === "number" ? parseFloat(input.value) : input.value;
-      if (input.type === "number" && isNaN(val)) val = 0;
-      if (input.type === "number" && input.dataset.unitScale) {
+      var val = input.type === "number" || input.dataset.valueType === "number" ? parseFloat(input.value) : input.value;
+      // A blank number is unset, so Core uses its default. Saving 0 instead
+      // gave a battery a 0 % charge ceiling.
+      if (input.type === "number" && isNaN(val)) val = null;
+      else if (input.type === "number" && input.dataset.unitScale) {
         val = val * parseFloat(input.dataset.unitScale);
       }
       // Preserve a stored password when the user hasn't typed over it.
@@ -378,8 +391,19 @@
     });
   }
 
+  // A path is "a.b.c", or an array of keys when a key is a name that may hold
+  // a dot. data-path holds an array as JSON.
+  function pathParts(path) {
+    if (Array.isArray(path)) return path;
+    return path.charAt(0) === "[" ? JSON.parse(path) : path.split(".");
+  }
+
+  function pathAttr(path) {
+    return escHtml(Array.isArray(path) ? JSON.stringify(path) : path);
+  }
+
   function setByPath(obj, path, val) {
-    var parts = path.split(".");
+    var parts = pathParts(path);
     var node = obj;
     for (var i = 0; i < parts.length - 1; i++) {
       if (!node[parts[i]]) node[parts[i]] = {};
@@ -389,7 +413,7 @@
   }
 
   function getByPath(obj, path, dflt) {
-    var parts = path.split(".");
+    var parts = pathParts(path);
     var node = obj;
     for (var i = 0; i < parts.length; i++) {
       if (node == null) return dflt;
@@ -405,7 +429,7 @@
   function field(label, path, type, dflt, helpText) {
     var val = getByPath(currentConfig, path, dflt);
     return '<label>' + label + (helpText ? ' ' + help(helpText) : '') + '</label>' +
-      '<input type="' + type + '" data-path="' + path + '" value="' + escHtml(val == null ? "" : String(val)) + '">';
+      '<input type="' + type + '" data-path="' + pathAttr(path) + '" value="' + escHtml(val == null ? "" : String(val)) + '">';
   }
 
   function selectField(label, path, options, dflt, helpText) {
@@ -417,13 +441,13 @@
       return '<option value="' + o + '"' + (o === val ? ' selected' : '') + '>' + o + '</option>';
     }).join("");
     return '<label>' + label + (helpText ? ' ' + help(helpText) : '') + '</label>' +
-      '<select data-path="' + path + '">' + opts + '</select>';
+      '<select data-path="' + pathAttr(path) + '">' + opts + '</select>';
   }
 
+  // The tabs put this inside quoted attributes as well as text.
   function escHtml(s) {
-    var div = document.createElement("div");
-    div.textContent = s == null ? "" : String(s);
-    return div.innerHTML;
+    return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   }
 
   function renderTab(tab) {
@@ -457,7 +481,7 @@
     try {
       html = (def.render ? def.render(ctx) : "") || "";
     } catch (e) {
-      html = '<p style="color:var(--red-e)">Render error: ' + escHtml(e.message) + '</p>';
+      html = '<p style="color:var(--alarm)">Render error: ' + escHtml(e.message) + '</p>';
       console.error("tab render:", tab, e);
     }
     bodyEl.innerHTML = html;

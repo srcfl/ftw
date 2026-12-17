@@ -67,7 +67,6 @@ func TestSlewMayNotReopenArbitrageIdleChargeBlock(t *testing.T) {
 	})
 	st := NewState(0, 60, "meter")
 	st.Mode = ModePlannerPassiveArbitrage
-	st.UseEnergyDispatch = true
 	st.SlewRateW = 500
 	st.MinDispatchIntervalS = 0
 	st.SlotDirective = func(time.Time) (SlotDirective, bool) {
@@ -95,7 +94,6 @@ func TestSlewMayNotReopenPlannerArbitrageIdleChargeBlock(t *testing.T) {
 	})
 	st := NewState(0, 60, "meter")
 	st.Mode = ModePlannerArbitrage
-	st.UseEnergyDispatch = true
 	st.SlewRateW = 500
 	st.MinDispatchIntervalS = 0
 	st.SlotDirective = func(time.Time) (SlotDirective, bool) {
@@ -106,37 +104,6 @@ func TestSlewMayNotReopenPlannerArbitrageIdleChargeBlock(t *testing.T) {
 	got := targetsByDriver(targets)
 	if got["ferroamp"].TargetW > 0.01 {
 		t.Errorf("ferroamp TargetW = %.1f W — idle arbitrage slot over an exporting meter must not charge", got["ferroamp"].TargetW)
-	}
-}
-
-// planner_self with no fresh plan is discharge-only: it may cover live import
-// but may not buy or absorb into the pack until a plan arrives. The stale-plan
-// block is the second of the two charge gates the slew loop's snap-to-zero
-// carve-out never learned about.
-func TestSlewMayNotReopenStalePlanChargeBlock(t *testing.T) {
-	store := seedChargeFloorSite(t, -1500, []struct {
-		name          string
-		currentW, soc float64
-		capability    string
-	}{
-		{"ferroamp", 2500, 0.60, ""},
-	})
-	st := NewState(0, 60, "meter")
-	st.Mode = ModePlannerSelf
-	st.UseEnergyDispatch = true
-	st.SlewRateW = 500
-	st.MinDispatchIntervalS = 0
-	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return SlotDirective{}, false }
-	st.PlanTarget = func(time.Time) (string, float64, string, bool) { return "", 0, "", false }
-
-	targets := ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), 11040)
-	got := targetsByDriver(targets)
-	if got["ferroamp"].TargetW > 0.01 {
-		t.Errorf("ferroamp TargetW = %.1f W — planner_self on a stale plan is discharge-only; slew re-opened the charge block",
-			got["ferroamp"].TargetW)
-	}
-	if !st.PlanStale {
-		t.Errorf("scenario did not arm the stale-plan gate — the test proves nothing")
 	}
 }
 
@@ -207,7 +174,6 @@ func TestIdlePlanWithdrawsDischargeDespiteSlew(t *testing.T) {
 	}{{"ferroamp", -2000, .55, ""}})
 	st := NewState(0, 60, "meter")
 	st.Mode = ModePlannerPassiveArbitrage
-	st.UseEnergyDispatch = true
 	st.SlewRateW = 500
 	st.MinDispatchIntervalS = 0
 	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return idleArbitrageSlot(now, "passive_arbitrage"), true }

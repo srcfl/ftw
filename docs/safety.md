@@ -51,11 +51,48 @@ available battery energy and hardware power capability.
 
 The EV hard limit treats the main fuse as heat, not as one reading. It
 low-passes each phase's I² from the site meter with a 60 s time constant.
-A phase over the fuse less 1 A cuts the EVs once that filtered current
-passes the same limit, and at once above 1.2 × the fuse. A rise or start
-reads the higher of the reading and that filtered current. Where the meter
+Each phase's working limit is the fuse rating less `fuse.safety_margin_a`;
+no amps are held back beyond that setting. A phase over the limit cuts the
+EVs once that filtered current passes the same limit, and at once above
+1.2 × the fuse. A running car rises one step, or the rest of its demand,
+only when that step fits under the limit, and not within 20 s of a cut. Its
+rise reads the higher of the reading and that filtered current. An idle
+car's start reads each phase as it is, plus its new current; the filtered
+current holds it back only while it is over the limit. Neither counts
+battery discharge that the fuse guard added as room: that relief ends once
+the site fits without it. Where the meter
 reports phase currents, they replace total import as the EVs' fuse check; a
 tariff import ceiling still applies.
+
+A phase's current takes its direction from the same phase's power. It
+counts as export only when that power shows it clearly and the phases'
+powers add up to the meter's total; otherwise it counts as import. The
+battery's fuse checks make one exception for a meter with no phase power
+while the total exports: a phase counts as export when the other phases'
+currents cannot carry that export alone. An
+exporting phase is never cut for: less EV load would raise its export. A
+rise or start on it reads its current as it is, without its heat.
+
+A start/stop charger normally waits until its whole step fits under that
+limit. One whose owner sets `own_load_balancing: true` in its driver config
+has its own current clamp on the main supply and sets its own current. It
+starts where 6 A per phase fits, and its order then means run, not a power:
+it may draw up to its full step. Core counts 6 A per phase of it as ordered
+and reads the rest only on the site meter, so any cut stops it. It may have
+paused itself already, so Core never counts such a cut as load on its way
+off the fuse; the next reading cuts another charger if the fuse is still over.
+The setting moves no limit: the heat rule above, the instant cut and the
+import ceiling stand. The charger does not know the import ceiling, so while
+one is set Core counts its whole step, as without the setting. The charger's own
+grid limit belongs at least 1 A below the main fuse: above Core's working
+limit, Core stops it again and again.
+While such a charger has an order, and for up to three minutes after Core
+stops it, a rise in site consumption since its last reading counts as the car.
+A battery that must not cover the car keeps its output until the charger
+reports. A reading with no time of its own that repeats the same value is not
+a report; Core then waits at most three minutes. A house load that starts in
+that time waits too, and one that comes and goes waits after each reading: the
+grid covers it meanwhile.
 
 The implementation and tests in [`go/internal/control`](../go/internal/control)
 are authoritative. Planner-side limits in [`go/internal/mpc`](../go/internal/mpc)

@@ -35,7 +35,7 @@ func TestControlSlotDirectiveFromMPCPreservesDecisionIdentity(t *testing.T) {
 		DecisionID: "00000000-0000-4000-8000-000000000123",
 		SlotStart:  start, SlotEnd: start.Add(15 * time.Minute),
 		BatteryEnergyWh: 100, SoCTarget: 0.42, Strategy: mpc.ModePassiveArbitrage,
-		PVLimitW: 7000, GridW: -6400, LivePVSurplusSoCCap: 0.65,
+		PVLimitW: 7000, GridW: -6400, PeakTariff: true, LivePVSurplusSoCCap: 0.65,
 		LoadpointEnergyWh: loadpoints,
 	}
 
@@ -43,7 +43,7 @@ func TestControlSlotDirectiveFromMPCPreservesDecisionIdentity(t *testing.T) {
 	if got.DecisionID != in.DecisionID || !got.SlotStart.Equal(in.SlotStart) || !got.SlotEnd.Equal(in.SlotEnd) {
 		t.Fatalf("identity or timing changed across adapter: %+v", got)
 	}
-	if got.BatteryEnergyWh != in.BatteryEnergyWh || got.PlannedGridW != in.GridW || !got.HasPlannedGridW {
+	if got.BatteryEnergyWh != in.BatteryEnergyWh || got.PlannedGridW != in.GridW || !got.HasPlannedGridW || !got.PeakTariff {
 		t.Fatalf("power allocation changed across adapter: %+v", got)
 	}
 	if !reflect.DeepEqual(got.LoadpointEnergyWh, loadpoints) {
@@ -167,6 +167,29 @@ func TestBatteryLimitConfigBothZeroUsesDefault(t *testing.T) {
 	}
 }
 
+// A config with no fuse.safety_margin_a reaches Core at the fuse rating, and
+// an explicit value still wins.
+func TestUnsetFuseMarginReachesCoreAsZero(t *testing.T) {
+	cfg := parseBatteryLimitConfig(t, "", "    max_charge_w: 10000\n")
+	ctrl := newControlStateFromConfig(cfg)
+	if ctrl.SiteFuseSafetyA != 0 {
+		t.Fatalf("unset margin reached Core as %v A, want 0", ctrl.SiteFuseSafetyA)
+	}
+	// 63 A × 230 V × 3 = 43470 W is the ceiling with no margin.
+	if err := ctrl.SetPeakLimit(43470); err != nil {
+		t.Fatalf("peak limit at the fuse: %v", err)
+	}
+	if err := ctrl.SetPeakLimit(43471); err == nil {
+		t.Fatal("a peak limit 1 W over the fuse was accepted")
+	}
+
+	half := 0.5
+	cfg.Fuse.SafetyMarginA = &half
+	if got := newControlStateFromConfig(cfg).SiteFuseSafetyA; got != 0.5 {
+		t.Fatalf("explicit 0.5 A reached Core as %v A", got)
+	}
+}
+
 // A "NaN" saved from an MQTT command must not come back as the PI setpoint
 // on every boot.
 func TestRestoredGridTargetIgnoresNonFinite(t *testing.T) {
@@ -180,14 +203,20 @@ func TestRestoredGridTargetIgnoresNonFinite(t *testing.T) {
 	}
 }
 
-// Priority and weighted were removed. A site that stored one must boot into
-// self-consumption and store it, not keep a mode no door accepts any more.
-func TestRestoreStoredModeMapsRemovedModesToSelfConsumption(t *testing.T) {
+// Priority and weighted were removed, and planner_self and planner_cheap are
+// legacy. A site that stored one must boot into the replacement and store it,
+// not keep a mode the dashboard no longer offers.
+func TestRestoreStoredModeReplacesRemovedAndLegacyModes(t *testing.T) {
 	for stored, want := range map[string]control.Mode{
-		"priority":          control.ModeSelfConsumption,
-		"weighted":          control.ModeSelfConsumption,
-		"planner_arbitrage": control.ModePlannerArbitrage,
-		"peak_shaving":      control.ModePeakShaving,
+		"priority":                  control.ModeSelfConsumption,
+		"weighted":                  control.ModeSelfConsumption,
+		"idle":                      control.ModeIdle,
+		"self_consumption":          control.ModeSelfConsumption,
+		"peak_shaving":              control.ModePeakShaving,
+		"planner_self":              control.ModePlannerPassiveArbitrage,
+		"planner_cheap":             control.ModePlannerPassiveArbitrage,
+		"planner_passive_arbitrage": control.ModePlannerPassiveArbitrage,
+		"planner_arbitrage":         control.ModePlannerArbitrage,
 	} {
 		t.Run(stored, func(t *testing.T) {
 			st, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
@@ -201,7 +230,7 @@ func TestRestoreStoredModeMapsRemovedModesToSelfConsumption(t *testing.T) {
 			ctrl := control.NewState(0, 50, "meter")
 			ctrl.Mode = control.ModeIdle
 
-			restoreStoredMode(ctrl, st)
+			restoreStoredMode(ctrl, st, &config.Config{Planner: &config.Planner{Enabled: true}})
 
 			if ctrl.Mode != want {
 				t.Fatalf("mode = %q, want %q", ctrl.Mode, want)
@@ -210,6 +239,63 @@ func TestRestoreStoredModeMapsRemovedModesToSelfConsumption(t *testing.T) {
 				t.Fatalf("stored mode = %q, want %q", saved, want)
 			}
 		})
+	}
+}
+
+// A legacy planner mode must not start selling from the battery: with no
+// stored permission, the replacement still derives "not allowed". With the
+// planner off there is no plan to follow, so it becomes self-consumption.
+func TestRestoreStoredModeLegacyPlannerModes(t *testing.T) {
+	enabled := &config.Config{Planner: &config.Planner{Enabled: true}}
+	disabled := &config.Config{Planner: &config.Planner{Enabled: false}}
+	for _, tc := range []struct {
+		stored string
+		cfg    *config.Config
+		want   control.Mode
+	}{
+		{"planner_self", enabled, control.ModePlannerPassiveArbitrage},
+		{"planner_cheap", enabled, control.ModePlannerPassiveArbitrage},
+		{"planner_self", disabled, control.ModeSelfConsumption},
+		{"planner_cheap", disabled, control.ModeSelfConsumption},
+		{"planner_self", &config.Config{}, control.ModeSelfConsumption},
+		{"planner_cheap", nil, control.ModeSelfConsumption},
+	} {
+		st, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = st.Close() })
+		if err := st.SaveConfig("mode", tc.stored); err != nil {
+			t.Fatal(err)
+		}
+		ctrl := control.NewState(0, 50, "meter")
+
+		restoreStoredMode(ctrl, st, tc.cfg)
+
+		if ctrl.Mode != tc.want {
+			t.Fatalf("%s: mode = %q, want %q", tc.stored, ctrl.Mode, tc.want)
+		}
+		if saved, _ := st.LoadConfig("mode"); saved != string(tc.want) {
+			t.Fatalf("%s: stored mode = %q, want %q", tc.stored, saved, tc.want)
+		}
+		storedExport, _ := st.LoadConfig(config.StateKeyBatteryExport)
+		if _, export, _, _ := config.ResolvePlannerPrefs("", storedExport, "", string(ctrl.Mode), "", "", nil); export != config.BatteryExportNotAllowed {
+			t.Fatalf("%s: derived battery export = %q, want not_allowed", tc.stored, export)
+		}
+	}
+
+	// A stored permission is the household's answer and is kept.
+	st, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	if err := st.SaveConfigValues(map[string]string{"mode": "planner_self", config.StateKeyBatteryExport: "allowed"}); err != nil {
+		t.Fatal(err)
+	}
+	restoreStoredMode(control.NewState(0, 50, "meter"), st, enabled)
+	if export, _ := st.LoadConfig(config.StateKeyBatteryExport); export != "allowed" {
+		t.Fatalf("stored battery export = %q, want it kept as allowed", export)
 	}
 }
 
@@ -225,31 +311,12 @@ func TestRestoreStoredModeLeavesAnUnknownValueAlone(t *testing.T) {
 	}
 	ctrl := control.NewState(0, 50, "meter")
 
-	restoreStoredMode(ctrl, st)
+	restoreStoredMode(ctrl, st, nil)
 
 	if ctrl.Mode != control.ModeSelfConsumption {
 		t.Fatalf("mode = %q, want the default", ctrl.Mode)
 	}
 	if saved, _ := st.LoadConfig("mode"); saved != "turbo" {
 		t.Fatalf("stored mode = %q, want it untouched", saved)
-	}
-}
-
-// Boot and hot reload read the dispatch path from one place. A reload that
-// removed the planner section used to keep the legacy path a fresh boot
-// would not pick.
-func TestEnergyDispatchEnabled(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		planner *config.Planner
-		want    bool
-	}{
-		{"no planner section", nil, true},
-		{"planner without legacy_dispatch", &config.Planner{Enabled: true}, true},
-		{"legacy_dispatch", &config.Planner{Enabled: true, LegacyDispatch: true}, false},
-	} {
-		if got := energyDispatchEnabled(&config.Config{Planner: tc.planner}); got != tc.want {
-			t.Errorf("%s: energyDispatchEnabled = %v, want %v", tc.name, got, tc.want)
-		}
 	}
 }

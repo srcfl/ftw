@@ -20,7 +20,7 @@ const (
 	AggregateRetention             = 2 * 365 * 24 * time.Hour
 )
 
-// Core enables this once before collection starts. Import and recovery tools
+// Core enables this once before collection starts. Tests and recovery tools
 // keep their explicit raw-write API. All reads understand both formats.
 func (s *Store) EnableHistoryAggregation() error {
 	var through int64
@@ -71,21 +71,15 @@ func addBucketTimestamp(seen []byte, offset int64) ([]byte, bool) {
 // sample-weighted gauge mean, never an energy calculation or a status code.
 // The energy ledger consumes the original observations in the same commit.
 type BucketSummary struct {
-	StartMS      int64   `parquet:"start_ms"`
-	ResolutionMS int64   `parquet:"resolution_ms"`
-	FirstMS      int64   `parquet:"first_ms"`
-	LastMS       int64   `parquet:"last_ms"`
-	N            int64   `parquet:"n"`
-	Sum          float64 `parquet:"sum"`
-	Min          float64 `parquet:"min"`
-	Max          float64 `parquet:"max"`
-	Last         float64 `parquet:"last"`
-}
-
-type metricBucket struct {
-	Driver string `parquet:"driver,dict,zstd"`
-	Metric string `parquet:"metric,dict,zstd"`
-	BucketSummary
+	StartMS      int64
+	ResolutionMS int64
+	FirstMS      int64
+	LastMS       int64
+	N            int64
+	Sum          float64
+	Min          float64
+	Max          float64
+	Last         float64
 }
 
 type bucketKey struct{ driver, metric, start, width int64 }
@@ -136,12 +130,6 @@ func (b BucketSummary) validate() error {
 // Retry receipts wrap these updates, so an uncertain commit cannot add the
 // same tick twice. Collapse duplicate source timestamps before aggregation.
 func (s *Store) insertAggregateSamples(ctx context.Context, tx *sql.Tx, rs []resolvedSample) (err error) {
-	return s.aggregateSamples(ctx, tx, rs, true)
-}
-
-// Offline conversion already holds the complete raw dataset. It builds its
-// summaries separately, then keeps any older hours whose raw rows expired.
-func (s *Store) aggregateSamples(ctx context.Context, tx *sql.Tx, rs []resolvedSample, updateSeriesHours bool) (err error) {
 	timing := newHistoryWriteTiming("group_samples")
 	defer func() { err = timing.failure(err) }()
 	unique := make(map[[3]int64]resolvedSample, len(rs))
@@ -193,12 +181,10 @@ func (s *Store) aggregateSamples(ctx context.Context, tx *sql.Tx, rs []resolvedS
 		}
 		addSeriesHourSample(hours, r.dID, r.mID, r.ts, r.v)
 	}
-	// Seed legacy source hours before adding new summaries during migration.
-	if updateSeriesHours {
-		timing.next("seed_hours")
-		if err := s.seedSeriesHours(ctx, tx, rs); err != nil {
-			return err
-		}
+	// Seed the hour from raw rows already there before adding new summaries.
+	timing.next("seed_hours")
+	if err := s.seedSeriesHours(ctx, tx, rs); err != nil {
+		return err
 	}
 	for k, b := range groups {
 		if err := b.validate(); err != nil {
@@ -232,15 +218,8 @@ func (s *Store) aggregateSamples(ctx context.Context, tx *sql.Tx, rs []resolvedS
 			}
 		}
 	}
-	timing.next("write_aggregate_hours")
-	if err := upsertSeriesHoursTableTx(ctx, tx, "ts_aggregate_hours", hours); err != nil {
-		return err
-	}
-	if updateSeriesHours {
-		timing.next("write_series_hours")
-		return s.upsertSeriesHoursTx(ctx, tx, hours)
-	}
-	return nil
+	timing.next("write_series_hours")
+	return s.upsertSeriesHoursTx(ctx, tx, hours)
 }
 
 func nonNilBytes(b []byte) []byte {

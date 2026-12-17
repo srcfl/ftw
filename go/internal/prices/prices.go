@@ -353,9 +353,10 @@ func (e *ENTSOEProvider) Fetch(ctx context.Context, zone string, day time.Time) 
 //
 // The struct tags carry no namespace, which encoding/xml matches by local
 // name regardless of the document's default xmlns — so the dotted element
-// names (price.amount, currency_Unit.name) bind directly.
+// names (price.amount, currency_Unit.name) bind directly. XMLName has no
+// tag, so any root decodes and parseXML checks which one came.
 type entsoePublication struct {
-	XMLName    xml.Name           `xml:"Publication_MarketDocument"`
+	XMLName    xml.Name
 	TimeSeries []entsoeTimeSeries `xml:"TimeSeries"`
 }
 
@@ -411,13 +412,20 @@ func (e *ENTSOEProvider) perMWhToNative(amountPerMWh float64, from string) (floa
 }
 
 // parseXML decodes a day-ahead Publication_MarketDocument into raw slots.
-// Returns ({}, nil) when the document carries no price data (e.g. an
-// Acknowledgement returned for a day the auction hasn't published yet),
-// mirroring the elprisetjustnu 404 path so the scheduler just retries.
+// An Acknowledgement, which the platform sends for a day it has not
+// published yet, gives no rows and no error, as the elprisetjustnu 404 path
+// does, so the scheduler just retries.
 func (e *ENTSOEProvider) parseXML(body []byte) ([]RawPrice, error) {
 	var doc entsoePublication
 	if err := xml.Unmarshal(body, &doc); err != nil {
 		return nil, fmt.Errorf("entsoe: decode: %w", err)
+	}
+	switch doc.XMLName.Local {
+	case "Publication_MarketDocument":
+	case "Acknowledgement_MarketDocument":
+		return nil, nil
+	default:
+		return nil, fmt.Errorf("entsoe: unexpected document <%s>", doc.XMLName.Local)
 	}
 	var out []RawPrice
 	for _, ts := range doc.TimeSeries {
@@ -559,8 +567,7 @@ func parseENTSOETime(s string) (time.Time, error) {
 type Applier struct {
 	// GridTariffOreKwh is the fixed per-kWh transport fee added to spot
 	GridTariffOreKwh float64
-	// VATPercent is Swedish default 25.0
-	VATPercent float64
+	VATPercent       float64
 }
 
 // Apply computes the total the consumer pays, (spot + grid tariff) ×
@@ -598,6 +605,15 @@ func (s *Service) SetApplier(a Applier) {
 	s.applierMu.Lock()
 	s.Applier = a
 	s.applierMu.Unlock()
+}
+
+// VATPercent is the VAT rate the next fetch applies to the consumer total,
+// after the default. Read under the same lock SetApplier takes, so a reader
+// never sees a rate halfway through a config reload.
+func (s *Service) VATPercent() float64 {
+	s.applierMu.Lock()
+	defer s.applierMu.Unlock()
+	return s.Applier.VATPercent
 }
 
 // FXConverter abstracts currency conversion so the prices package
@@ -638,7 +654,13 @@ func FromConfig(cfg *config.Price, st *state.Store, fx FXConverter) *Service {
 		sp.FX = fx
 		p = withFallback(sp, np)
 	case "elprisetjustnu":
-		p = withFallback(NewElpriser(), np)
+		ep := NewElpriser()
+		if base := strings.TrimRight(cfg.BaseURL, "/"); base != "" {
+			ep.BaseURL = base
+			p = ep
+		} else {
+			p = withFallback(ep, np)
+		}
 	case "entsoe":
 		ep := NewENTSOE(cfg.APIKey)
 		ep.Currency = currency
@@ -647,16 +669,12 @@ func FromConfig(cfg *config.Price, st *state.Store, fx FXConverter) *Service {
 	default:
 		return nil
 	}
-	vat := cfg.VATPercent
-	if vat == 0 {
-		vat = 25
-	}
 	return &Service{
 		Provider: p,
 		Store:    st,
 		Zone:     zone,
 		Currency: currency,
-		Applier:  Applier{GridTariffOreKwh: cfg.GridTariffOreKwh, VATPercent: vat},
+		Applier:  Applier{GridTariffOreKwh: cfg.GridTariffOreKwh, VATPercent: cfg.VAT()},
 		stop:     make(chan struct{}),
 		done:     make(chan struct{}),
 	}
@@ -806,4 +824,9 @@ func (s *Service) fetchAndStore(ctx context.Context) {
 // Load is a convenience wrapper around store.LoadPrices using the service's zone.
 func (s *Service) Load(sinceMs, untilMs int64) ([]state.PricePoint, error) {
 	return s.Store.LoadPrices(s.Zone, sinceMs, untilMs)
+}
+
+// Visit is Load one row at a time, through store.VisitPrices.
+func (s *Service) Visit(ctx context.Context, sinceMs, untilMs int64, visit func(state.PricePoint) error) error {
+	return s.Store.VisitPrices(ctx, s.Zone, sinceMs, untilMs, visit)
 }

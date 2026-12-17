@@ -39,6 +39,8 @@ const (
 	FidGridL3Da Fid = 13
 	// FidGridFuseDa — current, unit dA.
 	FidGridFuseDa Fid = 14
+	// FidPvRatedW — power, unit W.
+	FidPvRatedW Fid = 15
 )
 
 // FrozenFieldNames maps a frozen field id to its registry name.
@@ -85,6 +87,7 @@ var FieldNames = map[Fid]string{
 	FidGridL2Da:   "grid_l2_da",
 	FidGridL3Da:   "grid_l3_da",
 	FidGridFuseDa: "grid_fuse_da",
+	FidPvRatedW:   "pv_rated_w",
 }
 
 // FieldUnits maps every field id, frozen or extra, to its unit, empty when it has none.
@@ -103,6 +106,7 @@ var FieldUnits = map[Fid]string{
 	FidGridL2Da:   "dA",
 	FidGridL3Da:   "dA",
 	FidGridFuseDa: "dA",
+	FidPvRatedW:   "W",
 }
 
 // Capabilities are presence, not levels. An app hides what is absent and
@@ -123,6 +127,7 @@ const (
 	CapPlanDispatch    = "plan.dispatch"
 	CapNetWebrtc       = "net.webrtc"
 	CapPriceSpot       = "price.spot"
+	CapPriceSummary    = "price.summary"
 	CapApiPassthrough  = "api.passthrough"
 	CapCloudLink       = "cloud.link"
 	CapCloudTun        = "cloud.tun"
@@ -130,6 +135,7 @@ const (
 	CapAccessAgents    = "access.agents"
 	CapAccessInvites   = "access.invites"
 	CapDerCar          = "der.car"
+	CapCarGoals        = "car.goals"
 )
 
 // AllCapabilities is every capability name the registry defines.
@@ -149,6 +155,7 @@ var AllCapabilities = []string{
 	CapPlanDispatch,
 	CapNetWebrtc,
 	CapPriceSpot,
+	CapPriceSummary,
 	CapApiPassthrough,
 	CapCloudLink,
 	CapCloudTun,
@@ -156,6 +163,7 @@ var AllCapabilities = []string{
 	CapAccessAgents,
 	CapAccessInvites,
 	CapDerCar,
+	CapCarGoals,
 }
 
 // Scopes are an object and a verb. Roles are a projection over these,
@@ -272,8 +280,24 @@ var RegistryOps = map[string]string{
 	"site.mode.set": "ftw.mode.write",
 	// planner.prefs.set — Set household planner preferences.
 	"planner.prefs.set": "ftw.mode.write",
+	// site.time_zone.propose — Offer the phone's time zone to a box that keeps none.
+	"site.time_zone.propose": "ftw.setup.write",
+	// battery.goal.set — Set or clear a timed battery charge goal.
+	"battery.goal.set": "ftw.dispatch.write",
+	// battery.reserve.set — Set or turn off the backup reserve.
+	"battery.reserve.set": "ftw.dispatch.write",
+	// battery.soc_band.set — Set or clear a battery state-of-charge band.
+	"battery.soc_band.set": "ftw.dispatch.write",
 	// battery.hold — Hold the battery at a fixed setpoint.
 	"battery.hold": "ftw.dispatch.write",
+	// battery.selftest.start — Test one battery's response for about three minutes.
+	"battery.selftest.start": "ftw.dispatch.write",
+	// pv.hold — Limit solar power for a time.
+	"pv.hold": "ftw.dispatch.write",
+	// site.limits.set — Set the site's import limits and grid target.
+	"site.limits.set": "ftw.dispatch.write",
+	// driver.control — Set a control a driver declares for a time.
+	"driver.control": "ftw.dispatch.write",
 	// loadpoint.hold — Charge the car now at a fixed current.
 	"loadpoint.hold": "ftw.dispatch.write",
 	// loadpoint.boost — Boost the car from the house battery.
@@ -303,7 +327,16 @@ var RegistryOps = map[string]string{
 var RegistryAgentOps = map[string]string{
 	"site.mode.set":              "ftw.goals.request",
 	"planner.prefs.set":          "ftw.goals.request",
+	"battery.goal.set":           "ftw.goals.request",
+	"battery.reserve.set":        "ftw.goals.request",
+	"battery.soc_band.set":       "ftw.goals.request",
+	"battery.hold":               "ftw.dispatch.hold",
+	"battery.selftest.start":     "ftw.goals.request",
+	"pv.hold":                    "ftw.dispatch.hold",
+	"site.limits.set":            "ftw.goals.request",
+	"driver.control":             "ftw.goals.request",
 	"loadpoint.hold":             "ftw.dispatch.hold",
+	"loadpoint.boost":            "ftw.dispatch.hold",
 	"loadpoint.soc.set":          "ftw.goals.request",
 	"loadpoint.surplus_only.set": "ftw.goals.request",
 	"car.goal.set":               "ftw.goals.request",
@@ -314,6 +347,34 @@ var RegistryAgentOps = map[string]string{
 // box refuses any other key, kind or range, in a cmd and in an
 // agent.request, as it arrives.
 var RegistryAgentArgs = map[string][]AgentArg{
+	"battery.goal.set": {
+		{Name: "soc", Kind: "ratio", Unit: "", Min: bound(0), Max: bound(1), Required: false, Cap: "", Label: "Charge level to reach"},
+		{Name: "by_ms", Kind: "number", Unit: "", Min: bound(1), Required: false, Cap: "", Label: "Deadline in Unix milliseconds"},
+		{Name: "cancel", Kind: "bool", Unit: "", Required: false, Cap: "", Label: "Clear the goal"},
+	},
+	"battery.hold": {
+		{Name: "direction", Kind: "enum", Unit: "", Values: []string{"charge", "discharge", "idle"}, Required: false, Cap: "", Label: "What the battery does"},
+		{Name: "power_w", Kind: "power", Unit: "W", Min: bound(0), Required: false, Cap: "maxW", Label: "Battery power"},
+		{Name: "hold_s", Kind: "duration", Unit: "s", Min: bound(1), Required: false, Cap: "holdS", Label: "For how long"},
+		{Name: "id", Kind: "source", Unit: "", Required: false, Cap: "", Label: "Battery"},
+		{Name: "clear", Kind: "bool", Unit: "", Required: false, Cap: "", Label: "Stop the agent's own hold"},
+	},
+	"battery.reserve.set": {
+		{Name: "kind", Kind: "enum", Unit: "", Values: []string{"percent", "hours", "off"}, Required: true, Cap: "", Label: "Reserve unit"},
+		{Name: "value", Kind: "number", Unit: "", Min: bound(0), Max: bound(100), Required: false, Cap: "", Label: "Percent or hours to keep"},
+	},
+	"battery.selftest.start": {
+		{Name: "id", Kind: "source", Unit: "", Required: true, Cap: "", Label: "Battery"},
+	},
+	"battery.soc_band.set": {
+		{Name: "min_soc", Kind: "ratio", Unit: "", Min: bound(0), Max: bound(1), Required: false, Cap: "", Label: "Minimum charge"},
+		{Name: "max_soc", Kind: "ratio", Unit: "", Min: bound(0), Max: bound(1), Required: false, Cap: "", Label: "Maximum charge"},
+		{Name: "from_ms", Kind: "number", Unit: "", Min: bound(1), Required: false, Cap: "", Label: "From"},
+		{Name: "until_ms", Kind: "number", Unit: "", Min: bound(1), Required: false, Cap: "", Label: "Until"},
+		{Name: "id", Kind: "text", Unit: "", Required: false, Cap: "", Label: "Band"},
+		{Name: "clear", Kind: "bool", Unit: "", Required: false, Cap: "", Label: "Remove this band"},
+		{Name: "clear_all", Kind: "bool", Unit: "", Required: false, Cap: "", Label: "Remove every band"},
+	},
 	"car.goal.set": {
 		{Name: "id", Kind: "car", Unit: "", Required: false, Cap: "", Label: "Car"},
 		{Name: "charger_id", Kind: "loadpoint", Unit: "", Required: false, Cap: "", Label: "Charger"},
@@ -328,6 +389,21 @@ var RegistryAgentArgs = map[string][]AgentArg{
 		{Name: "id", Kind: "car", Unit: "", Required: false, Cap: "", Label: "Car"},
 		{Name: "charger_id", Kind: "loadpoint", Unit: "", Required: false, Cap: "", Label: "Charger"},
 		{Name: "soc", Kind: "ratio", Unit: "", Min: bound(0), Max: bound(1), Required: true, Cap: "", Label: "The car's charge level"},
+	},
+	"driver.control": {
+		{Name: "id", Kind: "source", Unit: "", Required: true, Cap: "", Label: "Device"},
+		{Name: "control", Kind: "control", Unit: "", Required: false, Cap: "", Label: "What to change"},
+		{Name: "value", Kind: "control_value", Unit: "", Required: false, Cap: "", Label: "New value"},
+		{Name: "hold_s", Kind: "duration", Unit: "s", Min: bound(60), Max: bound(86400), Required: false, Cap: "", Label: "For how long"},
+		{Name: "release", Kind: "bool", Unit: "", Required: false, Cap: "", Label: "Hand the device back to its own control"},
+	},
+	"loadpoint.boost": {
+		{Name: "id", Kind: "loadpoint", Unit: "", Required: true, Cap: "", Label: "Charger"},
+		{Name: "duration_s", Kind: "duration", Unit: "s", Min: bound(60), Required: false, Cap: "holdS", Label: "For how long"},
+		{Name: "max_w", Kind: "power", Unit: "W", Min: bound(1), Required: false, Cap: "maxW", Label: "The most battery power to the car"},
+		{Name: "min_battery_soc_pct", Kind: "number", Unit: "%", Min: bound(5), Max: bound(100), Required: false, Cap: "", Label: "Charge the battery keeps"},
+		{Name: "ev_target_soc_pct", Kind: "number", Unit: "%", Min: bound(0), Max: bound(100), Required: false, Cap: "", Label: "Car level to stop at"},
+		{Name: "cancel", Kind: "bool", Unit: "", Required: false, Cap: "", Label: "Stop the agent's own boost"},
 	},
 	"loadpoint.hold": {
 		{Name: "id", Kind: "loadpoint", Unit: "", Required: true, Cap: "", Label: "Charger"},
@@ -348,10 +424,35 @@ var RegistryAgentArgs = map[string][]AgentArg{
 		{Name: "safety_k", Kind: "number", Unit: "", Min: bound(0), Max: bound(2), Required: false, Cap: "", Label: "How cautious the plan is"},
 		{Name: "battery_export", Kind: "enum", Unit: "", Values: []string{"unknown", "not_allowed", "allowed"}, Required: false, Cap: "", Label: "Whether the battery may sell to the grid"},
 	},
+	"pv.hold": {
+		{Name: "limit_w", Kind: "power", Unit: "W", Min: bound(0), Max: bound(100000), Required: false, Cap: "", Label: "The most solar power"},
+		{Name: "hold_s", Kind: "duration", Unit: "s", Min: bound(1), Required: false, Cap: "holdS", Label: "For how long"},
+		{Name: "id", Kind: "source", Unit: "", Required: false, Cap: "", Label: "Inverter"},
+		{Name: "clear", Kind: "bool", Unit: "", Required: false, Cap: "", Label: "Stop the agent's own hold"},
+	},
+	"site.limits.set": {
+		{Name: "import_ceiling_w", Kind: "power", Unit: "W", Min: bound(0), Required: false, Cap: "", Label: "Hourly import limit"},
+		{Name: "peak_limit_w", Kind: "power", Unit: "W", Min: bound(0), Required: false, Cap: "", Label: "Import limit in peak shaving"},
+		{Name: "grid_target_w", Kind: "power", Unit: "W", Required: false, Cap: "", Label: "Grid power to aim for"},
+	},
 	"site.mode.set": {
 		{Name: "mode", Kind: "mode", Unit: "", Required: true, Cap: "", Label: "Operating mode"},
 	},
 }
+
+// AgentOpsUnlisted are the ops a grant may name on a box whose agent.list
+// names none.
+var AgentOpsUnlisted = []string{
+	"site.mode.set",
+	"planner.prefs.set",
+	"loadpoint.hold",
+	"loadpoint.soc.set",
+	"loadpoint.surplus_only.set",
+	"car.goal.set",
+	"car.soc.set",
+}
+
+const MsgPriceSummaryGet = "price.summary.get"
 
 const MsgAPIRead = "api.read"
 
@@ -367,6 +468,8 @@ var RegistryReads = map[string]string{
 	"plan.get": "ftw.plan.read",
 	// price.get — Electricity prices.
 	"price.get": "ftw.plan.read",
+	// price.summary.get — Mean and lowest and highest price per day or month.
+	"price.summary.get": "ftw.plan.read",
 	// hist.query — Stored history.
 	"hist.query": "ftw.history.read",
 	// health.get — The health summary.
@@ -517,9 +620,9 @@ const (
 type Resolution string
 
 const (
-	// ResN1h comes from the hourly_rollup.
+	// ResN1h comes from the power_history.
 	ResN1h Resolution = "1h"
-	// ResN5m comes from the energy_ledger.
+	// ResN5m comes from the power_history.
 	ResN5m Resolution = "5m"
 )
 
@@ -535,6 +638,21 @@ var ResolutionRetentionDays = map[Resolution]int{
 	ResN5m: 30,
 }
 
+// PricePer is what price.summary.get groups stored prices by: a day or a
+// month in the box's own time zone.
+type PricePer string
+
+const (
+	PricePerDay   PricePer = "day"
+	PricePerMonth PricePer = "month"
+)
+
+// PricePerMaxRows is the most rows one price.summary answer carries.
+var PricePerMaxRows = map[PricePer]int{
+	PricePerDay:   62,
+	PricePerMonth: 24,
+}
+
 // RegistryModeTiers is the app's copy of this repository's mode tiers.
 // control.ModeCatalog() remains the authority — this exists only so
 // TestRegistryModesMatchCatalog can catch the two drifting apart.
@@ -545,8 +663,6 @@ var RegistryModeTiers = map[string]string{
 	"self_consumption":          "advanced",
 	"peak_shaving":              "advanced",
 	"charge":                    "advanced",
-	"planner_self":              "hidden",
-	"planner_cheap":             "hidden",
 }
 
 // Where a car's level comes from: the registry's car_soc_sources.
@@ -585,11 +701,12 @@ var CarFields = []string{
 	"energySinceWh",       // Energy delivered to the car since then. Negative when a V2X session took energy out
 	"socEstimate",         // The box counts the level as an estimate
 	"chargeLimitPermille", // The charge limit the car reported with its level
-	"goal",                // What the car should reach and when. Absent when none
+	"goal",                // The goal for the car's next departure and one of goals. Absent when none
 	"goal.targetPermille", // The level to reach
 	"goal.readyByMin",     // Ready time in minutes after midnight in the box's time zone
 	"goal.days",           // ISO weekdays with Monday in bit 0. 0 is once at the next ready time and 127 every day
 	"goal.finishAtLimit",  // Charge on to the car's own limit rather than to targetPermille
+	"goals",               // Every goal of the car with the fields of goal. No weekday is in two and at most one is once. Absent when none
 	"surplusOnly",         // The car charges from surplus PV only wherever it is plugged in
 	"identifiers",         // RFID tags and MAC addresses and eMAIDs that name the car to a charger
 	"sources",             // The vehicle drivers on this box that report the car's level. Each box has its own

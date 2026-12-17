@@ -159,11 +159,6 @@ func claimAndProvision(
 		return fmt.Errorf("open state: %w", err)
 	}
 	defer st.Close()
-	if cfg.RetiredCalendarEnabled {
-		if err := st.RetireCalendarProfile(); err != nil {
-			return fmt.Errorf("retire calendar profile: %w", err)
-		}
-	}
 	cfg, err = config.InitializeStorage(configPath, statePath, cfg, st)
 	if err != nil {
 		return fmt.Errorf("initialize config: %w", err)

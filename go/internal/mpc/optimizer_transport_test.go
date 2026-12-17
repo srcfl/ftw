@@ -190,6 +190,38 @@ func TestProcessTransportKeepsReplyAfterWorkerExit(t *testing.T) {
 	}
 }
 
+// A worker that exits between calls, for example after an out-of-memory kill,
+// must be replaced on the next call rather than fail it.
+func TestProcessTransportReplacesWorkerThatExitedWhileIdle(t *testing.T) {
+	if os.Args[len(os.Args)-1] == "one-reply-helper" {
+		if bufio.NewScanner(os.Stdin).Scan() {
+			_, _ = os.Stdout.WriteString(`{"ok":true}` + "\n")
+		}
+		os.Exit(0)
+	}
+	transport, err := NewProcessTransport(ProcessTransportConfig{
+		Command: []string{os.Args[0], "-test.run=^TestProcessTransportReplacesWorkerThatExitedWhileIdle$", "--", "one-reply-helper"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = transport.Close() })
+	for call := 0; call < 3; call++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		response, err := transport.RoundTrip(ctx, []byte(`{}`))
+		cancel()
+		if err != nil || string(response) != `{"ok":true}` {
+			t.Fatalf("call %d = %s, %v; want a reply from a fresh worker", call, response, err)
+		}
+		select {
+		case err := <-transport.waitCh:
+			transport.waitCh <- err // the transport still owns reaping the worker
+		case <-time.After(5 * time.Second):
+			t.Fatal("helper did not exit")
+		}
+	}
+}
+
 // An install missing the bundled worker must say that the Go planner is used,
 // not surface a bare "not found in $PATH" that reads as a missing Core
 // dependency. Regression guard for the masked-fallback bug.
@@ -322,5 +354,44 @@ func TestProtocolWindowDefaultsToTheReportedVersion(t *testing.T) {
 	info = OptimizerRuntimeInfo{ProtocolVersion: 2, ProtocolMin: 3, ProtocolMax: 1}
 	if min, max := info.protocolWindow(); min != 1 || max != 3 {
 		t.Fatalf("window = %d-%d, want 1-3", min, max)
+	}
+}
+
+// The solver runs with Core's environment, less the secrets it never needs.
+// In the Home Assistant app that environment holds the Supervisor token and
+// the broker login.
+func TestProcessTransportKeepsCoreSecretsFromTheWorker(t *testing.T) {
+	if os.Args[len(os.Args)-1] == "env-helper" {
+		seen := []string{}
+		for _, name := range []string{"SUPERVISOR_TOKEN", "HASSIO_TOKEN", "FTW_HA_MQTT_PASSWORD", "FTW_WORKER_ENV_PROBE"} {
+			if _, ok := os.LookupEnv(name); ok {
+				seen = append(seen, name)
+			}
+		}
+		_, _ = os.Stdout.WriteString(strings.Join(seen, ",") + "\n")
+		os.Exit(0)
+	}
+	t.Setenv("SUPERVISOR_TOKEN", "token")
+	t.Setenv("HASSIO_TOKEN", "token")
+	t.Setenv("FTW_HA_MQTT_PASSWORD", "pw")
+	t.Setenv("FTW_WORKER_ENV_PROBE", "1")
+	transport, err := NewProcessTransport(ProcessTransportConfig{
+		Command: []string{os.Args[0], "-test.run=^TestProcessTransportKeepsCoreSecretsFromTheWorker$", "--", "env-helper"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = transport.Close() })
+	if err := transport.ensureStartedLocked(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	line, err := scanLine(ctx, transport.scanner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(line) != "FTW_WORKER_ENV_PROBE" {
+		t.Fatalf("the worker saw %q; want only the probe, not Core's secrets", line)
 	}
 }

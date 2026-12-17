@@ -231,7 +231,7 @@ func TestDownloaderFailsASilentTransfer(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			started := time.Now()
-			err := d.fetch(ctx, "v0.131.0-beta.1", asset, target, 1<<20, nil)
+			err := d.fetch(ctx, d.ReleaseBaseURL, "v0.131.0-beta.1", asset, target, 1<<20, nil)
 			if !errors.Is(err, errFetchIdle) {
 				t.Fatalf("silent transfer error = %v, want %v", err, errFetchIdle)
 			}

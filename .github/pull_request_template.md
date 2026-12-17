@@ -27,4 +27,3 @@ and the PR as a proposal/draft until complete. Separate simulations from HW. -->
 - [ ] Relevant checks cover the changed behaviour and failure paths.
 - [ ] A human reviewed changed UI in a browser, or no UI changed.
 - [ ] A Changeset is included, or the change is exempt.
-- [ ] Every commit has a DCO sign-off.

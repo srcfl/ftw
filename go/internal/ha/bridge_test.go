@@ -83,8 +83,6 @@ func TestModeOptionsIncludePublishedPlannerModes(t *testing.T) {
 		"self_consumption",
 		"peak_shaving",
 		"charge",
-		"planner_self",
-		"planner_cheap",
 		"planner_passive_arbitrage",
 		"planner_arbitrage",
 	}
@@ -213,7 +211,7 @@ func TestReloadAfterStopRejected(t *testing.T) {
 // makes this test deadlock — that's the regression it guards.
 func TestStopAfterFailedConnectDoesNotDeadlock(t *testing.T) {
 	b := &Bridge{
-		topicPrefix:    "forty-two-watts",
+		topicPrefix:    "ftw",
 		discoPrefix:    "homeassistant",
 		deviceID:       "forty_two_watts",
 		connectTimeout: 100 * time.Millisecond,

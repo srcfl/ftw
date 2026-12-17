@@ -34,6 +34,10 @@ func WithSecurityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
 		w.Header().Set("X-Frame-Options", "DENY")
+		if HomeAssistantIngress(r) {
+			w.Header().Set("Content-Security-Policy", "frame-ancestors 'self'")
+			w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+		}
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		next.ServeHTTP(w, r)
@@ -103,7 +107,7 @@ func Authenticate(next http.Handler, policy MutationPolicy) http.Handler {
 			}
 		}
 		caller, _ := apiauth.From(r.Context())
-		if !remoteRequired && lanAuthOn(policy) && !isLoopbackClient(r.RemoteAddr) &&
+		if !remoteRequired && lanAuthOn(policy) && !unproxiedLoopback(r) &&
 			caller.Kind == apiauth.KindLAN && !lanAuthExempt(r.URL.Path) && !houseOK {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="ftw-lan"`)
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "valid LAN password required"})
@@ -154,7 +158,7 @@ func lanAuthExempt(path string) bool {
 }
 
 func decideLANCaller(r *http.Request, policy MutationPolicy, houseOK bool) apiauth.Caller {
-	if !lanAuthOn(policy) || isLoopbackClient(r.RemoteAddr) || houseOK ||
+	if !lanAuthOn(policy) || unproxiedLoopback(r) || houseOK ||
 		validBearerToken(r.Header.Get("Authorization"), policy.Token) {
 		return localCaller(r)
 	}
@@ -167,11 +171,18 @@ func decideLANCaller(r *http.Request, policy MutationPolicy, houseOK bool) apiau
 // counted as a house-password guess. The outer listener and Server.Handler
 // both wrap Authenticate; a context flag stops the inner wrap from hashing
 // or counting twice.
+//
+// The proof counts from the box itself too, so a browser on the box can let
+// an assistant in once it signs in. Loopback stays an owner for settings
+// without it, so it is not a wall against programs on the box: drivers
+// cannot reach the API at all (drivers/selfguard.go), and anything else
+// running there can already change every setting. An app session is proved
+// by its own key and never presents this one.
 func resolveLANSecret(r *http.Request, policy MutationPolicy) (bool, *http.Request) {
 	if ok, checked := lanSecretFrom(r.Context()); checked {
 		return ok, r
 	}
-	if !lanAuthOn(policy) || isLoopbackClient(r.RemoteAddr) || !isLocalClient(r.RemoteAddr) {
+	if !lanAuthOn(policy) || !isLocalClient(r.RemoteAddr) || appLinkOverSession(r) {
 		return false, r
 	}
 	if secret, ok := parseBearer(r.Header.Get("Authorization")); ok {
@@ -262,12 +273,15 @@ func protectedReadPath(path string) bool {
 	switch path {
 	case "/api/config",
 		"/api/setup/draft",
+		"/api/setup/plan",
 		"/api/support/dump",
 		"/api/support/report",
 		"/api/logs",
 		"/api/system/info",
 		"/api/storage/inventory",
 		"/api/research/load/dump",
+		"/api/research/share",
+		"/api/research/share/preview",
 		"/api/app-link/devices",
 		"/api/devices",
 		"/api/drivers/catalog",
@@ -281,6 +295,7 @@ func protectedReadPath(path string) bool {
 		"/api/notifications/history",
 		"/api/version/snapshots",
 		"/api/scan",
+		"/api/discovery",
 		"/api/oauth/myuplink/start",
 		"/api/drivers",
 		"/api/ev/status",
@@ -293,6 +308,7 @@ func protectedReadPath(path string) bool {
 		"/api/agents",
 		"/api/agents/audit",
 		"/api/agent-invites",
+		"/api/claim",
 		"/api/ocpp/chargers":
 		return true
 	}
@@ -444,6 +460,14 @@ func isLocalAuthority(a authority) bool {
 		strings.HasSuffix(host, ".localhost") ||
 		strings.HasSuffix(host, ".local") ||
 		strings.HasSuffix(host, ".home.arpa")
+}
+
+// unproxiedLoopback is a loopback request that no proxy touched. A reverse
+// proxy on the box sends a forwarding header, and what it passes on is a
+// request from the home network, which needs the house password while it is
+// on.
+func unproxiedLoopback(r *http.Request) bool {
+	return isLoopbackClient(r.RemoteAddr) && !hasForwardingHeader(r.Header)
 }
 
 func isLocalClient(remoteAddr string) bool {

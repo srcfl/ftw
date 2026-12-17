@@ -4,7 +4,6 @@ import { test } from "node:test";
 import vm from "node:vm";
 
 const heatingSource = readFileSync(new URL("./heating.js", import.meta.url), "utf8");
-const evSource = readFileSync(new URL("./settings/tabs/ev.js", import.meta.url), "utf8");
 const readWeb = (name) => readFileSync(new URL(name, import.meta.url), "utf8");
 
 function inertElement() {
@@ -104,92 +103,6 @@ function rigHeating({ hidden = false } = {}) {
   };
 }
 
-function rigEv({ hidden = false } = {}) {
-  const documentListeners = new Map();
-  const intervals = new Map();
-  const fetches = [];
-  const observers = [];
-  let nextTimer = 1;
-  const modalHidden = new Set();
-  let indicator = { className: "", textContent: "" };
-  const modal = {
-    classList: {
-      contains: (name) => modalHidden.has(name),
-      add(name) {
-        modalHidden.add(name);
-        for (const observer of observers) observer.fn();
-      },
-      remove(name) { modalHidden.delete(name); },
-    },
-  };
-  class MutationObserver {
-    constructor(fn) { this.fn = fn; observers.push(this); }
-    observe() {}
-    disconnect() {}
-  }
-  const document = {
-    hidden,
-    getElementById(id) {
-      if (id === "ev-status-indicator") return indicator;
-      if (id === "settings-modal") return modal;
-      return null;
-    },
-    addEventListener(type, fn) { documentListeners.set(type, fn); },
-    removeEventListener(type, fn) {
-      if (documentListeners.get(type) === fn) documentListeners.delete(type);
-    },
-  };
-  const windowObj = { FTWSettings: { tabs: {} } };
-  const sandbox = {
-    window: windowObj,
-    document,
-    fetch(path) {
-      const entry = { path: String(path), settled: false };
-      entry.promise = new Promise((resolve, reject) => {
-        entry.resolve = resolve;
-        entry.reject = reject;
-      });
-      fetches.push(entry);
-      return entry.promise;
-    },
-    setInterval(fn, ms) {
-      const id = nextTimer++;
-      intervals.set(id, { fn, ms });
-      return id;
-    },
-    clearInterval(id) { intervals.delete(id); },
-    MutationObserver,
-    console, JSON, Object, String, Array,
-  };
-  windowObj.window = windowObj;
-  vm.createContext(sandbox);
-  vm.runInContext(evSource, sandbox);
-  function mount() { sandbox.window.FTWSettings.tabs.ev.after({
-    bodyEl: { querySelector() { return null; } },
-    config: { ev_charger: {} },
-    getByPath() { return ""; },
-    captureCurrentTab() {},
-    renderTab() {},
-  }); }
-  mount();
-  return {
-    indicator() { return indicator; },
-    rerender() { indicator = { className: "", textContent: "" }; mount(); },
-    fetches,
-    pollTimers() { return [...intervals.values()].filter((timer) => timer.ms === 5000); },
-    setHidden(next) {
-      document.hidden = next;
-      documentListeners.get("visibilitychange")();
-    },
-    closeSettings() { modal.classList.add("hidden"); },
-    runPollTimers() {
-      for (const timer of [...intervals.values()]) {
-        if (timer.ms === 5000) timer.fn();
-      }
-    },
-  };
-}
-
 test("heating polling stays single-flight while visible and pauses when hidden", async () => {
   const heating = rigHeating();
 
@@ -239,27 +152,6 @@ test("heating starts dormant when loaded in a hidden document", () => {
   assert.equal(heating.pollTimers().length, 1);
 });
 
-test("EV settings poll pauses when hidden and stops on close", () => {
-  const ev = rigEv();
-
-  assert.equal(ev.fetches.length, 1, "opening the EV tab should fetch status once");
-  assert.equal(ev.pollTimers().length, 1, "opening the EV tab should own one 5s timer");
-
-  ev.setHidden(true);
-  ev.runPollTimers();
-  assert.equal(ev.fetches.length, 1, "hidden settings should make no more status GETs");
-  assert.equal(ev.pollTimers().length, 0, "hidden settings should clear its timer");
-
-  ev.setHidden(false);
-  assert.equal(ev.fetches.length, 2, "visible settings should refresh once");
-  assert.equal(ev.pollTimers().length, 1, "visible settings should restore only one timer");
-
-  ev.closeSettings();
-  ev.runPollTimers();
-  assert.equal(ev.fetches.length, 2, "closing settings should make no more status GETs");
-  assert.equal(ev.pollTimers().length, 0, "closing settings should clear its timer");
-});
-
 test("plan, cards, and remaining settings pollers hook visibilitychange", () => {
   assert.match(readWeb("./plan.js"), /visibilitychange/);
   assert.match(readWeb("./loadpoints.js"), /visibilitychange/);
@@ -269,20 +161,4 @@ test("plan, cards, and remaining settings pollers hook visibilitychange", () => 
   assert.match(readWeb("./components/ftw-price-chart.js"), /visibilitychange/);
   assert.match(readWeb("./settings/tabs/system.js"), /visibilitychange/);
   assert.match(readWeb("./components/ftw-energy-flow.js"), /document\.hidden/);
-});
-
-
-test("EV status polling follows the new element after a provider rerender", async () => {
-  const ev = rigEv();
-  const old = ev.indicator();
-  ev.rerender();
-  assert.equal(ev.pollTimers().length, 1);
-  for (const entry of ev.fetches) entry.resolve({ json: async () => ({}) });
-  await new Promise(resolve => setImmediate(resolve));
-  const oldText = old.textContent;
-  ev.runPollTimers();
-  ev.fetches.at(-1).resolve({ json: async () => ({ drivers: { easee: { status: "online", device_id: "new-status" } } }) });
-  await new Promise(resolve => setImmediate(resolve));
-  assert.match(ev.indicator().textContent, /new-status/);
-  assert.equal(old.textContent, oldText, "the old timer must not update its detached element");
 });

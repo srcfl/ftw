@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/srcfl/ftw/go/internal/localzone"
 	"gopkg.in/yaml.v3"
 )
 
@@ -32,6 +33,7 @@ type Config struct {
 	Price            *Price             `yaml:"price,omitempty" json:"price,omitempty"`
 	Weather          *Weather           `yaml:"weather,omitempty" json:"weather,omitempty"`
 	Planner          *Planner           `yaml:"planner,omitempty" json:"planner,omitempty"`
+	Heat             *Heat              `yaml:"heat,omitempty" json:"heat,omitempty"`
 	Batteries        map[string]Battery `yaml:"batteries,omitempty" json:"batteries,omitempty"`
 	EVCharger        *EVCharger         `yaml:"ev_charger,omitempty" json:"ev_charger,omitempty"`
 	Loadpoints       []Loadpoint        `yaml:"loadpoints,omitempty" json:"loadpoints,omitempty"`
@@ -54,14 +56,12 @@ type Config struct {
 	LoadWarnings      []string `yaml:"-" json:"-"`
 	LoadpointWarnings []string `yaml:"-" json:"-"`
 	// Retired names settings of removed features that loading dropped so
-	// they cannot steer the site. Startup warns once for each;
-	// DropRetiredSettings deletes them from stored settings.
-	Retired []string `yaml:"-" json:"-"`
-	// Used once at startup to end an old calendar's persisted away selection.
-	RetiredCalendarEnabled bool   `yaml:"-" json:"-"`
-	ConfigDatabase         string `yaml:"config_database,omitempty" json:"-"`
-	Revision               int64  `yaml:"-" json:"-"`
-	LANPasswordHash        string `yaml:"-" json:"-"`
+	// they cannot steer the site, and stored values that match an old
+	// default. Startup warns once for each.
+	Retired         []string `yaml:"-" json:"-"`
+	ConfigDatabase  string   `yaml:"config_database,omitempty" json:"-"`
+	Revision        int64    `yaml:"-" json:"-"`
+	LANPasswordHash string   `yaml:"-" json:"-"`
 	// Startup write ownership stays in force until restart, including after
 	// saving a different proxy mode or a failed listener start.
 	ModbusProxyWriteOwners map[string]bool `yaml:"-" json:"-"`
@@ -215,8 +215,8 @@ func (o *OCPP) ChargerSecrets() map[string]string {
 
 // AppLink controls the outbound connection the FTW app reaches this box
 // through. It defaults on when the section is absent; an explicit false is the
-// opt-out. One switch is enough because the relay is content-blind and fixed
-// by the protocol, so there is no endpoint or transport to choose.
+// opt-out. App sessions use the existing FTW Cloud tunnel, so there is no
+// separate endpoint or transport to choose.
 type AppLink struct {
 	Enabled bool `yaml:"enabled" json:"enabled"`
 }
@@ -254,8 +254,9 @@ type FleetPing struct {
 // forgotten, never retried.
 const DefaultFleetPingEndpoint = "https://cloud.ftw.energy/v1/fleet"
 
-// On reports whether the ping is switched on, and is the only place that
-// answers it.
+// On reports what the retired switch says. Core no longer reads it: the
+// daily reports follow FTW Cloud (Fredrik, 28 November 2026). It stays for
+// configs that carry the field.
 //
 // Nil means never configured, which is the state every existing box is in, and
 // applyDefaults reads it as on. Config posted to /api/config does not pass
@@ -294,7 +295,7 @@ func (f *FleetPing) Validate() error {
 // ValidateFleetPingEndpoint refuses anything that is not a plain HTTPS URL.
 //
 // Plain HTTP would put the site's shape in the clear for every network between
-// the house and the relay — a worse leak than the ones the payload is designed
+// the house and the collector — a worse leak than the ones the payload is designed
 // around. Credentials, a query and a fragment are refused because none of them
 // addresses a collector: a URL carrying one is far more likely a mistake than a
 // choice, and credentials in a config field are a mistake whatever they are for.
@@ -415,18 +416,17 @@ type NotificationRule struct {
 //   - "unified": publish FTW's clean payload directly. Enable
 //     once the Nova schema-alignment PR lands.
 type Nova struct {
-	Enabled            bool   `yaml:"enabled" json:"enabled"`
-	URL                string `yaml:"url" json:"url"`
-	MQTTHost           string `yaml:"mqtt_host" json:"mqtt_host"`
-	MQTTPort           int    `yaml:"mqtt_port,omitempty" json:"mqtt_port,omitempty"`
-	MQTTTLS            bool   `yaml:"mqtt_tls,omitempty" json:"mqtt_tls,omitempty"`
-	GatewaySerial      string `yaml:"gateway_serial" json:"gateway_serial"`
-	OrgID              string `yaml:"org_id" json:"org_id"`
-	SiteID             string `yaml:"site_id" json:"site_id"`
-	KeyPath            string `yaml:"key_path,omitempty" json:"key_path,omitempty"`
-	SchemaMode         string `yaml:"schema_mode,omitempty" json:"schema_mode,omitempty"`
-	PublishIntervalS   int    `yaml:"publish_interval_s,omitempty" json:"publish_interval_s,omitempty"`
-	ReconcileIntervalH int    `yaml:"reconcile_interval_h,omitempty" json:"reconcile_interval_h,omitempty"`
+	Enabled          bool   `yaml:"enabled" json:"enabled"`
+	URL              string `yaml:"url" json:"url"`
+	MQTTHost         string `yaml:"mqtt_host" json:"mqtt_host"`
+	MQTTPort         int    `yaml:"mqtt_port,omitempty" json:"mqtt_port,omitempty"`
+	MQTTTLS          bool   `yaml:"mqtt_tls,omitempty" json:"mqtt_tls,omitempty"`
+	GatewaySerial    string `yaml:"gateway_serial" json:"gateway_serial"`
+	OrgID            string `yaml:"org_id" json:"org_id"`
+	SiteID           string `yaml:"site_id" json:"site_id"`
+	KeyPath          string `yaml:"key_path,omitempty" json:"key_path,omitempty"`
+	SchemaMode       string `yaml:"schema_mode,omitempty" json:"schema_mode,omitempty"`
+	PublishIntervalS int    `yaml:"publish_interval_s,omitempty" json:"publish_interval_s,omitempty"`
 }
 
 // Loadpoint is one EV charge point the planner can reason about.
@@ -452,11 +452,49 @@ type Loadpoint struct {
 
 	// PhaseMode selects how the controller picks between 1Φ and 3Φ
 	// delivery: "3p" (default) | "1p" | "auto". Empty == "3p" for
-	// backward compat with pre-switching configs. See loadpoint.Config.
+	// backward compat with pre-switching configs. "auto" charges on three
+	// phases and uses one only for surplus charging below the 3Φ minimum.
+	// See loadpoint.Config.
 	PhaseMode     string  `yaml:"phase_mode,omitempty" json:"phase_mode,omitempty"`
 	PhaseSplitW   float64 `yaml:"phase_split_w,omitempty" json:"phase_split_w,omitempty"`
 	MinPhaseHoldS int     `yaml:"min_phase_hold_s,omitempty" json:"min_phase_hold_s,omitempty"`
 	SurplusOnly   bool    `yaml:"surplus_only,omitempty" json:"surplus_only,omitempty"`
+
+	// Car is the car this charger is for: a car's id, LoadpointCarVisitors
+	// for a charger for visitors, or empty for any car (docs/cars.md).
+	Car string `yaml:"car,omitempty" json:"car,omitempty"`
+}
+
+// HasLoadpoint reports whether a loadpoint uses the driver.
+func (c *Config) HasLoadpoint(driver string) bool {
+	for _, lp := range c.Loadpoints {
+		if driver != "" && lp.DriverName == driver {
+			return true
+		}
+	}
+	return false
+}
+
+// LoadpointCarVisitors is the car of a charger for visitors. Core reads the
+// same word as loadpoint.CarVisitors.
+const LoadpointCarVisitors = "visitors"
+
+// validLoadpointCar accepts a charger's car: none, the visitors word, or the
+// shape of a car id, 32 lowercase hex digits (cars.newID). Config cannot know
+// which cars exist; Core treats an id no car has as none.
+func validLoadpointCar(car string) bool {
+	if car == "" || car == LoadpointCarVisitors {
+		return true
+	}
+	if len(car) != 32 {
+		return false
+	}
+	for _, c := range car {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // Vehicle is a car profile the loadpoint can switch to when a charging
@@ -573,9 +611,8 @@ type V2XPolicy struct {
 }
 
 // EVCharger is the high-level EV charger config written by the Settings UI.
-// Exactly one transport block (HTTP or Modbus) is meaningful per provider —
-// the runtime picks which to populate based on the provider's declared
-// transport in evcloud.Provider.
+// Exactly one transport block (HTTP or Modbus) is meaningful per provider;
+// Validate says which.
 //
 // Password is stored in state.db (key "ev_charger_password"), NOT in config.yaml.
 // It is populated at runtime by main.go after loading state and by the API
@@ -685,7 +722,7 @@ func (e *EVCharger) Validate() error {
 }
 
 // Planner configures the MPC scheduler (optional — disabled if omitted).
-// Mode: "self_consumption" (default) | "cheap_charge" | "arbitrage".
+// Mode: "self_consumption" (default) | "passive_arbitrage" | "arbitrage".
 type Planner struct {
 	Enabled bool   `yaml:"enabled" json:"enabled"`
 	Mode    string `yaml:"mode,omitempty" json:"mode,omitempty"`
@@ -702,19 +739,12 @@ type Planner struct {
 	BaseLoadW    float64 `yaml:"base_load_w,omitempty" json:"base_load_w,omitempty"`
 	HorizonHours int     `yaml:"horizon_hours,omitempty" json:"horizon_hours,omitempty"`
 	IntervalMin  int     `yaml:"interval_min,omitempty" json:"interval_min,omitempty"`
-	SoCMin       float64 `yaml:"soc_min,omitempty" json:"soc_min,omitempty"`
-	SoCMax       float64 `yaml:"soc_max,omitempty" json:"soc_max,omitempty"`
-	SoCMinPct    float64 `yaml:"soc_min_pct,omitempty" json:"soc_min_pct,omitempty"`
-	SoCMaxPct    float64 `yaml:"soc_max_pct,omitempty" json:"soc_max_pct,omitempty"`
-
-	// Deprecated: SoCSafetyFloorPct / SafetyFloorPenaltyOreKwhHour. The
-	// SoC-percentage safety floor was replaced by downside-PV planning
-	// (PVForecastSafetyK) — a percentage is the wrong unit (relative to
-	// battery size) for an absolute forecast risk. Still parsed so old
-	// config files load; ignored at runtime with a warning. Remove from
-	// your config and set pv_forecast_safety_k instead.
-	SoCSafetyFloorPct            float64 `yaml:"soc_safety_floor_pct,omitempty" json:"soc_safety_floor_pct,omitempty"`
-	SafetyFloorPenaltyOreKwhHour float64 `yaml:"safety_floor_penalty_ore_kwh_hour,omitempty" json:"safety_floor_penalty_ore_kwh_hour,omitempty"`
+	// SoCMin is the level the planner discharges to, 0..1. Unset uses
+	// DefaultPlannerSoCMin; 0 is a choice, the whole battery (SoCFloor).
+	SoCMin    *float64 `yaml:"soc_min,omitempty" json:"soc_min,omitempty"`
+	SoCMax    float64  `yaml:"soc_max,omitempty" json:"soc_max,omitempty"`
+	SoCMinPct float64  `yaml:"soc_min_pct,omitempty" json:"soc_min_pct,omitempty"`
+	SoCMaxPct float64  `yaml:"soc_max_pct,omitempty" json:"soc_max_pct,omitempty"`
 
 	// PVForecastSafetyK scales the downside-PV haircut: the MPC plans
 	// against forecast PV minus k·σ, where σ is the recent PV forecast
@@ -756,12 +786,11 @@ type Planner struct {
 	// statistics stay on real spot economics. 0 (default) = disabled.
 	MinArbitrageSpreadOreKwh float64 `yaml:"min_arbitrage_spread_ore_kwh,omitempty" json:"min_arbitrage_spread_ore_kwh,omitempty"`
 
-	// LegacyDispatch reverts the control loop from the default
-	// energy-allocation path back to the legacy PI-on-grid-target
-	// path. Provided for emergency rollback only — the energy path
-	// respects the principle "plan allocates energy, EMS reacts to
-	// live data".
-	LegacyDispatch bool `yaml:"legacy_dispatch,omitempty" json:"legacy_dispatch,omitempty"`
+	// BatteryWearOreKwh is the owner's price of battery wear, in minor units
+	// per kWh the home battery discharges. Both planners count it in every
+	// mode, so the battery cycles only when the gain beats it. It steers the
+	// plan only; savings stay on real prices. 0 (default) = no wear cost.
+	BatteryWearOreKwh float64 `yaml:"battery_wear_ore_kwh,omitempty" json:"battery_wear_ore_kwh,omitempty"`
 }
 
 // Planner engines accepted by configuration.
@@ -798,6 +827,11 @@ type Site struct {
 	SlewRateW            float64 `yaml:"slew_rate_w" json:"slew_rate_w"`
 	MinDispatchIntervalS int     `yaml:"min_dispatch_interval_s" json:"min_dispatch_interval_s"`
 
+	// TimeZone is the household's IANA zone: the clock car goals, the import
+	// hour, daily history and savings read. Empty keeps the host's zone.
+	// Core reads it once at start (localzone.Use).
+	TimeZone string `yaml:"time_zone,omitempty" json:"time_zone,omitempty"`
+
 	// SlewEnabled gates the external per-cycle ramp limiter. Both
 	// supported inverter families (Ferroamp, Sungrow) have their own
 	// internal power-ramp control loops; the external slew was
@@ -813,8 +847,8 @@ type Site struct {
 	SlewEnabled *bool `yaml:"slew_enabled,omitempty" json:"slew_enabled,omitempty"`
 
 	// PVSurplusAbsorbSoCCapPct is the operator override for the PV-surplus
-	// absorber underlay in the energy-dispatch path (planner_cheap /
-	// planner_arbitrage). When the planner's slot allocation would still
+	// absorber underlay in the energy-dispatch path of the planner
+	// modes. When the planner's slot allocation would still
 	// leave grid exporting beyond pv_surplus_absorb_threshold_w AND
 	// average SoC is below this cap, the dispatch redirects the leftover
 	// export into the battery instead of crossing the meter. Never
@@ -866,11 +900,22 @@ type Site struct {
 	MaxExportW float64 `yaml:"max_export_w,omitempty" json:"max_export_w,omitempty"`
 }
 
-// DefaultFuseSafetyMarginA is the fall-back per-phase amp headroom
-// applied when fuse.safety_margin_a is unset (nil) in the YAML.
-// Single source of truth — main.go routes through Fuse.Effective-
-// SafetyMarginA() rather than re-declaring it.
-const DefaultFuseSafetyMarginA = 0.5
+// MaxBatteryWearOreKwh bounds planner.battery_wear_ore_kwh at 10 SEK (or
+// 10 EUR) per kWh. A new home battery at 5 000 SEK/kWh that lasts 3 000
+// cycles wears about 1.7 SEK per kWh; ten times more is a typo, and a value
+// that high would stop the battery for good without saying why.
+const MaxBatteryWearOreKwh = 1000
+
+// DefaultFuseSafetyMarginA is the per-phase margin applied when
+// fuse.safety_margin_a is unset (nil). Core works to the fuse rating by
+// default; a margin is opt-in. Single source of truth: main.go routes
+// through Fuse.EffectiveSafetyMarginA() rather than re-declaring it.
+const DefaultFuseSafetyMarginA = 0.0
+
+// oldDefaultFuseSafetyMarginA was the default until FTW worked to the fuse
+// rating. A stored value equal to it may be the settings form's old prefill
+// rather than a choice, so loading names it once and keeps it.
+const oldDefaultFuseSafetyMarginA = 0.5
 
 // Fuse describes the shared breaker limit used by the fuse guard.
 type Fuse struct {
@@ -878,15 +923,11 @@ type Fuse struct {
 	Phases  int     `yaml:"phases" json:"phases"`
 	Voltage float64 `yaml:"voltage" json:"voltage"`
 
-	// SafetyMarginA reserves headroom (per-phase amps) below MaxAmps
-	// inside the dispatch fuse guard. Pointer so we can distinguish
-	// "unset" (nil → DefaultFuseSafetyMarginA) from "explicitly
-	// disabled" (non-nil 0.0). Inverters often have their own per-
-	// phase current protection that trips before the breaker; without
-	// a margin the dispatch can ride right up to MaxAmps and the
-	// inverter cuts to 0 W in one tick, then dispatch ramps back up —
-	// visible as a flap. 0.5 A × 230 V × 3 phases ≈ 345 W of aggregate
-	// headroom.
+	// SafetyMarginA is an opt-in per-phase margin below MaxAmps: each
+	// phase's working limit is MaxAmps − SafetyMarginA. Pointer so an
+	// explicit value, 0 included, always wins over the default (nil →
+	// DefaultFuseSafetyMarginA, which is 0). Set it for an inverter whose
+	// own per-phase limiter trips at the rating and cuts to 0 W.
 	SafetyMarginA *float64 `yaml:"safety_margin_a,omitempty" json:"safety_margin_a,omitempty"`
 }
 
@@ -895,15 +936,25 @@ func (f Fuse) MaxPowerW() float64 {
 	return f.MaxAmps * f.Voltage * float64(f.Phases)
 }
 
-// EffectiveSafetyMarginA returns the per-phase amp headroom to apply,
-// resolving nil ("unset → use default") vs an explicit value (including
-// 0.0 to disable the margin entirely). Single read site so the default
-// can never drift across consumers.
+// EffectiveSafetyMarginA returns the per-phase margin to apply: the
+// explicit value when set, otherwise DefaultFuseSafetyMarginA. Single read
+// site so the default can never drift across consumers.
 func (f Fuse) EffectiveSafetyMarginA() float64 {
 	if f.SafetyMarginA == nil {
 		return DefaultFuseSafetyMarginA
 	}
 	return *f.SafetyMarginA
+}
+
+// noteOldFuseMargin adds one notice when fuse.safety_margin_a holds FTW's
+// old default. The value stays: from April to September 2026 the settings
+// form saved its 0.5 A prefill on any save, but a value saved later is the
+// user's choice, and the stored document cannot tell the two apart.
+func (c *Config) noteOldFuseMargin() {
+	if m := c.Fuse.SafetyMarginA; m != nil && *m == oldDefaultFuseSafetyMarginA {
+		c.Retired = append(c.Retired,
+			"fuse.safety_margin_a is 0.5 A, FTW's old default. FTW now works to the fuse rating. Set 0 to use it.")
+	}
 }
 
 // Driver is one driver entry. Each driver is a Lua script loaded by
@@ -1011,11 +1062,24 @@ type MQTTConfig struct {
 	AllowUnverifiedLocal bool `yaml:"-" json:"-"`
 }
 
+// MaxModbusTimeoutS bounds timeout_s: a request holds the driver's poll and
+// command loop until it ends, so a device cannot be waited for without end.
+const MaxModbusTimeoutS = 30
+
 // ModbusConfig grants access to one Modbus TCP endpoint.
 type ModbusConfig struct {
 	Host   string `yaml:"host" json:"host"`
 	Port   int    `yaml:"port,omitempty" json:"port,omitempty"`       // default 502
 	UnitID int    `yaml:"unit_id,omitempty" json:"unit_id,omitempty"` // default 1
+	// TimeoutS is how many seconds one connect or request may take on a
+	// device slower than most, such as a gateway on weak Wi-Fi. Zero is the
+	// default of 5 s. A late answer counts as a lost link, so a device whose
+	// answers take longer than this reads as offline.
+	TimeoutS int `yaml:"timeout_s,omitempty" json:"timeout_s,omitempty"`
+	// SolarmanSerial is the serial number on the Solarman Wi-Fi logger the
+	// device is behind, such as the one in a Deye microinverter; its port is
+	// 8899. FTW only reads such a device. Leave it out for plain Modbus TCP.
+	SolarmanSerial uint32 `yaml:"solarman_serial,omitempty" json:"solarman_serial,omitempty"`
 	// ProxyListen is the local Modbus TCP address FTW binds for this
 	// backend when modbus_proxy is enabled. Required when the site has
 	// more than one unique host:port; a single-endpoint site uses
@@ -1050,13 +1114,13 @@ type HTTPCapability struct {
 	// for this driver only; when empty, standard verification against the
 	// system roots applies (unchanged for every existing HTTP driver).
 	TLSPinSHA256 string `yaml:"tls_pin_sha256,omitempty" json:"tls_pin_sha256,omitempty"`
-	// AllowWrite grants host.http_patch — the verb REST device APIs use for
-	// state-changing writes — as a separate, explicit operator decision, the
-	// HTTP twin of a read-only Modbus driver versus one allowed to write
-	// registers. Scope is exactly http_patch: http_get stays a read and
-	// http_post stays under the plain HTTP grant (existing drivers POST to
-	// query-style APIs), so granting HTTP for telemetry never implicitly
-	// grants the ability to mutate a device. Default off.
+	// AllowWrite grants host.http_patch and host.http_put — the verbs REST
+	// device APIs use for state-changing writes — as a separate, explicit
+	// operator decision, the HTTP twin of a read-only Modbus driver versus
+	// one allowed to write registers. Scope is exactly those verbs: http_get
+	// stays a read and http_post stays under the plain HTTP grant (existing
+	// drivers POST to query-style APIs), so granting HTTP for telemetry never
+	// implicitly grants the ability to mutate a device. Default off.
 	AllowWrite bool `yaml:"allow_write,omitempty" json:"allow_write,omitempty"`
 }
 
@@ -1111,16 +1175,28 @@ type HomeAssistant struct {
 }
 
 // StateConf locates local state and backup files. Core uses a fixed EMS
-// history policy. ColdRetentionDays remains readable for old configurations
-// but no longer controls retention; startup reports a nonzero retired value.
+// history policy.
 type StateConf struct {
-	Path              string `yaml:"path" json:"path"`
-	ColdDir           string `yaml:"cold_dir" json:"cold_dir"`
-	ColdRetentionDays int    `yaml:"cold_retention_days,omitempty" json:"cold_retention_days,omitempty"`
+	Path    string `yaml:"path" json:"path"`
+	ColdDir string `yaml:"cold_dir" json:"cold_dir"`
 	// BackupDir stores verified full-backup archives. Relative paths resolve
 	// beside state.db; an absolute path can point at an externally mounted
 	// USB disk or network share.
 	BackupDir string `yaml:"backup_dir,omitempty" json:"backup_dir,omitempty"`
+	// BackupEveryDays is how often Core makes a full backup by itself while
+	// BackupDir is on another disk than the data. Unset is every seventh
+	// day, and 0 is never.
+	BackupEveryDays *int `yaml:"backup_every_days,omitempty" json:"backup_every_days,omitempty"`
+}
+
+const defaultBackupEveryDays = 7
+
+// BackupDays is how many days apart Core makes backups, 0 for never.
+func (s *StateConf) BackupDays() int {
+	if s == nil || s.BackupEveryDays == nil {
+		return defaultBackupEveryDays
+	}
+	return *s.BackupEveryDays
 }
 
 // Price is the spot-price source config.
@@ -1128,8 +1204,15 @@ type Price struct {
 	Provider         string  `yaml:"provider" json:"provider"` // sourceful | elprisetjustnu | entsoe | none
 	Zone             string  `yaml:"zone,omitempty" json:"zone,omitempty"`
 	GridTariffOreKwh float64 `yaml:"grid_tariff_ore_kwh,omitempty" json:"grid_tariff_ore_kwh,omitempty"`
-	VATPercent       float64 `yaml:"vat_percent,omitempty" json:"vat_percent,omitempty"`
-	APIKey           string  `yaml:"api_key,omitempty" json:"api_key,omitempty"`
+	// VATPercent is the VAT on spot, grid tariff and demand charge. Unset
+	// is the Swedish 25 % and 0 is no VAT; read it through VAT.
+	VATPercent *float64 `yaml:"vat_percent,omitempty" json:"vat_percent,omitempty"`
+	APIKey     string   `yaml:"api_key,omitempty" json:"api_key,omitempty"`
+	// BaseURL is for tests and development only. It points the
+	// elprisetjustnu provider at another server with the same API and
+	// turns off the Nord Pool fallback, so the site rig can pin prices.
+	// Only the elprisetjustnu provider reads it; other providers ignore it.
+	BaseURL string `yaml:"base_url,omitempty" json:"base_url,omitempty"`
 
 	// Currency is the ISO code for pricing (default "SEK"). ENTSOE
 	// returns EUR/MWh; we convert using ECB daily FX rates.
@@ -1163,6 +1246,16 @@ type Price struct {
 	// clock hour, all days, with 22:00–06:00 multiplied by this weight.
 	// Zero keeps weekday 06–20 only.
 	DemandNightWeight float64 `yaml:"demand_night_weight,omitempty" json:"demand_night_weight,omitempty"`
+}
+
+const defaultVATPercent = 25
+
+// VAT is the VAT rate in percent: the one set, or 25 when none is.
+func (p *Price) VAT() float64 {
+	if p == nil || p.VATPercent == nil {
+		return defaultVATPercent
+	}
+	return *p.VATPercent
 }
 
 func (p *Price) Validate() error {
@@ -1250,9 +1343,32 @@ func (a PVArray) CompleteGeometry() (tiltDeg, azimuthDeg, ratedW float64, ok boo
 	return tiltDeg, azimuthDeg, ratedW, true
 }
 
+// DefaultPlannerSoCMin is the level the planner discharges to when the config
+// sets none.
+const DefaultPlannerSoCMin = 0.10
+
+// SoCFloor is the level the planner discharges to. chosen says the owner set
+// it: then it holds even under Core's own margin (socfloor.CoreFloor).
+func (p *Planner) SoCFloor() (level float64, chosen bool) {
+	if p == nil || p.SoCMin == nil || !(*p.SoCMin >= 0) {
+		return DefaultPlannerSoCMin, false
+	}
+	return *p.SoCMin, true
+}
+
+// DefaultDischargeEfficiency is the planner's discharge efficiency when the
+// config sets none. Status uses it to turn backup energy into time.
+const DefaultDischargeEfficiency = 0.95
+
 // Battery is per-battery overrides (keyed by driver name in the top-level map).
 type Battery struct {
-	SoCMin        *float64 `yaml:"soc_min,omitempty" json:"soc_min,omitempty"`
+	SoCMin *float64 `yaml:"soc_min,omitempty" json:"soc_min,omitempty"`
+	// SoCMinOffGrid is the minimum charge level the inverter keeps while it
+	// feeds the house off the grid, 0..1. It is only a fallback for an
+	// inverter whose driver does not report it: a reported value wins
+	// (internal/socfloor). FTW shows it and counts backup time down to it;
+	// it never controls anything off the grid.
+	SoCMinOffGrid *float64 `yaml:"soc_min_off_grid,omitempty" json:"soc_min_off_grid,omitempty"`
 	SoCMax        *float64 `yaml:"soc_max,omitempty" json:"soc_max,omitempty"`
 	MaxChargeW    *float64 `yaml:"max_charge_w,omitempty" json:"max_charge_w,omitempty"`
 	MaxDischargeW *float64 `yaml:"max_discharge_w,omitempty" json:"max_discharge_w,omitempty"`
@@ -1472,23 +1588,11 @@ func Parse(data []byte, baseDir string) (*Config, error) {
 	if err := doc.Decode(&c); err != nil {
 		return nil, fmt.Errorf("yaml: %w", err)
 	}
-	// Old calendars no longer supply occupancy or charging targets. Read only
-	// the enable flag so obsolete settings cannot prevent an upgrade from booting.
-	var retired struct {
-		CalDAV struct {
-			Enabled bool `yaml:"enabled"`
-		} `yaml:"caldav"`
-	}
-	if doc.Decode(&retired) == nil && retired.CalDAV.Enabled {
-		c.RetiredCalendarEnabled = true
-		c.LoadWarnings = append(c.LoadWarnings, "Calendar support has been removed. Set future charging targets under Loadpoints; calendar events no longer change charging or occupancy. Stored calendar data remains in state.db.")
-	}
-	var retiredDrivers retiredDriverSettings
-	_ = doc.Decode(&retiredDrivers)
-	c.dropRetired(retiredDrivers)
+	c.dropRetiredDriverSources()
 	var retiredControl retiredControlSettings
 	_ = doc.Decode(&retiredControl)
 	c.applyRetiredControl(retiredControl)
+	c.noteOldFuseMargin()
 	// An omitted app_link section follows the new default. An explicit YAML
 	// null was a valid opt-out before that default changed, so retain it as an
 	// explicit disabled section instead of letting applyDefaults turn it on.
@@ -1681,6 +1785,23 @@ func relToBaseDir(baseDir, p string) string {
 	return rel
 }
 
+// FillUnsetTimings treats a zero control interval or watchdog timeout as
+// unset. Neither has a meaning at zero: a 0 s interval panics the boot ticker
+// and a 0 s watchdog marks every driver stale. Every decoded settings
+// document runs this, not only YAML, so a partial save cannot store a zero
+// that the next boot cannot start from.
+func (s *Site) FillUnsetTimings() {
+	if s.ControlIntervalS == 0 {
+		// 2 s matches Ferroamp's ehub MQTT cadence (~1 Hz) without
+		// dispatching twice on the same telemetry sample, and halves
+		// the perceived response lag operators saw at the original 5 s.
+		s.ControlIntervalS = 2
+	}
+	if s.WatchdogTimeoutS == 0 {
+		s.WatchdogTimeoutS = 60
+	}
+}
+
 // applyDefaults fills in sensible zero-value defaults.
 func applyDefaults(c *Config) {
 	if c.DeviceRepository == nil {
@@ -1706,32 +1827,25 @@ func applyDefaults(c *Config) {
 		}
 	}
 	if c.AppLink == nil {
-		// The app relay carries only end-to-end encrypted frames under a handle
-		// that changes every hour. It still sees connection metadata. Existing
+		// FTW Cloud carries end-to-end encrypted app sessions. It sees
+		// connection metadata. Existing
 		// sites with no app_link section join the supported remote path after
 		// upgrading; an explicit enabled:false block remains the operator opt-out.
 		c.AppLink = &AppLink{Enabled: true}
 	}
 	if c.FleetPing == nil {
 		// Absent means never configured, which is the state every existing
-		// box is in. Enabled is the owner's call; an explicit
-		// `fleet_ping: {enabled: false}` block is the opt-out and survives
-		// this because only a missing section is filled in.
+		// box is in. Enabled is no longer read: statistics follow FTW Cloud
+		// and nothing else (Fredrik, 28 November 2026). A box without Cloud
+		// sends no daily report, also not to a collector of its own set in
+		// Endpoint.
 		c.FleetPing = &FleetPing{Enabled: true}
 	}
 	// Endpoint is deliberately left blank: Resolved() supplies the default at
 	// use, so the collector's address is never written into a household's YAML.
-	if c.Site.ControlIntervalS == 0 {
-		// 2 s matches Ferroamp's ehub MQTT cadence (~1 Hz) without
-		// dispatching twice on the same telemetry sample, and halves
-		// the perceived response lag operators saw at the original 5 s.
-		c.Site.ControlIntervalS = 2
-	}
+	c.Site.FillUnsetTimings()
 	if c.Site.GridToleranceW == 0 {
 		c.Site.GridToleranceW = 42 // The Answer
-	}
-	if c.Site.WatchdogTimeoutS == 0 {
-		c.Site.WatchdogTimeoutS = 60
 	}
 	if c.Site.SmoothingAlpha == 0 {
 		c.Site.SmoothingAlpha = 0.3
@@ -1886,9 +2000,6 @@ func applyDefaults(c *Config) {
 		if c.Nova.PublishIntervalS == 0 {
 			c.Nova.PublishIntervalS = 5
 		}
-		if c.Nova.ReconcileIntervalH == 0 {
-			c.Nova.ReconcileIntervalH = 24
-		}
 	}
 }
 
@@ -1918,14 +2029,15 @@ func isLegacyDefaultDriverRepository(repo DriverRepositorySource) bool {
 // Validate ensures the config is internally consistent and safe to run with.
 func (c *Config) Validate() error {
 	c.NormalizeUnits()
+	c.dropZeroBatteryCeilings()
 	if err := c.validateSetup(); err != nil {
 		return err
 	}
 	if err := c.normalizeLoadpointSteps(); err != nil {
 		return err
 	}
-	if c.State != nil && c.State.ColdRetentionDays < 0 {
-		return fmt.Errorf("state.cold_retention_days must be >= 0, got %d", c.State.ColdRetentionDays)
+	if c.State != nil && (c.State.BackupDays() < 0 || c.State.BackupDays() > 365) {
+		return fmt.Errorf("state.backup_every_days must be 0 (never) to 365, got %d", c.State.BackupDays())
 	}
 	if c.EVCharger != nil {
 		c.EVCharger.Normalize()
@@ -1934,6 +2046,9 @@ func (c *Config) Validate() error {
 		}
 	}
 	if err := c.FleetPing.Validate(); err != nil {
+		return err
+	}
+	if err := c.Heat.Validate(); err != nil {
 		return err
 	}
 	if err := c.validateModbusProxy(); err != nil {
@@ -1945,8 +2060,18 @@ func (c *Config) Validate() error {
 	if err := c.validateVehicles(); err != nil {
 		return err
 	}
+	for _, lp := range c.Loadpoints {
+		if !validLoadpointCar(lp.Car) {
+			return fmt.Errorf("charger %q: car must be a car's id or %q", lp.ID, LoadpointCarVisitors)
+		}
+	}
 	if err := c.Price.Validate(); err != nil {
 		return err
+	}
+	if c.Site.TimeZone != "" {
+		if _, err := localzone.Load(c.Site.TimeZone); err != nil {
+			return fmt.Errorf("site.time_zone: %w", err)
+		}
 	}
 
 	// Empty drivers list is a valid shape — e.g. an EV-only site that
@@ -1954,7 +2079,9 @@ func (c *Config) Validate() error {
 	// own local inverter/meter hardware. Control loop becomes a no-op
 	// (SiteMeterDriver() returns "" and telemetry lookups just miss);
 	// the site meter check below only fires once at least one driver
-	// exists.
+	// exists, and not while the home only measures: many homes have an
+	// inverter FTW reads and no meter it can. validateSetup asks for the
+	// meter before control is turned on.
 	siteMeters := 0
 	names := make(map[string]bool, len(c.Drivers))
 	owners := make(map[string]string, len(c.Drivers))
@@ -1988,6 +2115,9 @@ func (c *Config) Validate() error {
 			d.Capabilities.TCP == nil {
 			return fmt.Errorf("driver %q: must have mqtt, modbus, serial, http, websocket, tcp, or standalone capability", d.Name)
 		}
+		if mb := d.EffectiveModbus(); mb != nil && (mb.TimeoutS < 0 || mb.TimeoutS > MaxModbusTimeoutS) {
+			return fmt.Errorf("driver %q: modbus timeout_s must be 0 (default) to %d", d.Name, MaxModbusTimeoutS)
+		}
 		if serial := d.Capabilities.Serial; serial != nil {
 			if strings.TrimSpace(serial.Address) == "" {
 				return fmt.Errorf("driver %q: serial address is required", d.Name)
@@ -2008,7 +2138,7 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("driver %q: observe_only requires battery_capacity_wh > 0", d.Name)
 		}
 	}
-	if len(c.Drivers) > 0 && siteMeters == 0 {
+	if len(c.Drivers) > 0 && siteMeters == 0 && !c.MeasurementOnly() {
 		return errors.New("at least one driver must be is_site_meter: true")
 	}
 	// SiteMeterDriver() returns the first match, so a second is_site_meter
@@ -2058,7 +2188,7 @@ func (c *Config) Validate() error {
 	}
 	// safety_margin_a must be in [0, max_amps) when explicitly set.
 	// Negative would *raise* the per-phase threshold above the breaker
-	// rating (defeating the guard); >= max_amps zeroes the headroom
+	// rating (defeating the guard); >= max_amps leaves no working limit
 	// and silently disables the per-phase clamp — both are real safety
 	// holes if reached through a typo'd config. nil (unset) is OK and
 	// resolves to DefaultFuseSafetyMarginA at the consumer.
@@ -2146,11 +2276,19 @@ func (c *Config) Validate() error {
 	if c.Planner != nil && c.Planner.MinArbitrageSpreadOreKwh < 0 {
 		return fmt.Errorf("planner.min_arbitrage_spread_ore_kwh must be ≥ 0, got %g", c.Planner.MinArbitrageSpreadOreKwh)
 	}
+	if c.Planner != nil && !(c.Planner.BatteryWearOreKwh >= 0 && c.Planner.BatteryWearOreKwh <= MaxBatteryWearOreKwh) {
+		return fmt.Errorf("planner.battery_wear_ore_kwh must be 0–%g, got %g", float64(MaxBatteryWearOreKwh), c.Planner.BatteryWearOreKwh)
+	}
 	if c.Planner != nil {
 		p := c.Planner
 		// Migrate the retired engine when loading or saving an older config.
 		if strings.EqualFold(strings.TrimSpace(p.Engine), "python") {
 			p.Engine = PlannerEngineEnergyplan
+		}
+		// Passive arbitrage took over from the removed mode. Without this
+		// the planner refuses the mode and the box runs without a plan.
+		if p.Mode == removedPlannerMode {
+			p.Mode = "passive_arbitrage"
 		}
 		if p.ForecastTrust != "" {
 			if _, ok := ParseForecastTrust(p.ForecastTrust); !ok {

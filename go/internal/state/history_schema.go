@@ -10,6 +10,7 @@ var historySchema = append(append([]string{}, sqliteLegacyHistoryStmts...),
 	`CREATE INDEX IF NOT EXISTS idx_source_period_end ON history_source_periods(last_ms,start_ms)`,
 	strings.Replace(dashboardSchema, "history_dashboard", "history_dashboard_partial", 1), strings.Replace(siteEnergySchema, "history_site_energy", "history_site_energy_partial", 1), strings.Replace(siteEnergyCursorSchema, "history_site_cursor", "history_partial_cursor", 1),
 	`CREATE TABLE IF NOT EXISTS energy_daily_partial(day TEXT PRIMARY KEY,import_wh REAL NOT NULL,export_wh REAL NOT NULL,pv_wh REAL NOT NULL,bat_charged_wh REAL NOT NULL,bat_discharged_wh REAL NOT NULL,load_wh REAL NOT NULL,computed_at_ms INTEGER NOT NULL) STRICT`,
+	lifetimeEnergySchema,
 	`CREATE INDEX IF NOT EXISTS idx_partial_dashboard_last ON history_dashboard_partial(last_ms)`,
 	`CREATE INDEX IF NOT EXISTS idx_partial_dashboard_age ON history_dashboard_partial(resolution_ms,start_ms)`,
 	`CREATE INDEX IF NOT EXISTS idx_partial_energy_age ON history_site_energy_partial(resolution_ms,start_ms)`,
@@ -31,6 +32,8 @@ var historySchema = append(append([]string{}, sqliteLegacyHistoryStmts...),
 			last_ts_ms BIGINT NOT NULL,
 			PRIMARY KEY (driver_id, metric_id, hour_ms)
 		)`,
+	// Nothing writes this copy of ts_series_hour any more. Backups and older
+	// releases still expect the table, so it stays until its rows expire.
 	`CREATE TABLE IF NOT EXISTS ts_aggregate_hours (
  driver_id INTEGER NOT NULL,metric_id INTEGER NOT NULL,hour_ms INTEGER NOT NULL,
  sum_value REAL NOT NULL,min_value REAL NOT NULL,max_value REAL NOT NULL,n INTEGER NOT NULL,last_ts_ms INTEGER NOT NULL,

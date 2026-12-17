@@ -5,16 +5,25 @@ import { flowReadingsFromStatus, fmtKwhShort } from "./components/energy-flow-re
 
 it("shows current household power without a note about the past energy mean", () => {
   const estimate = {watts: 886, from_ms: Date.UTC(2026,9,18,10), to_ms: Date.UTC(2026,9,18,10,1), age_ms: 90000, end_age_ms:60000, energy_basis:'mixed', timing_basis: 'mixed'};
-  const status = {load_w: 1800, load_estimate: estimate, energy:{today:{load_wh:2000,import_wh:500,history_quality:'estimated'}}};
+  const status = {load_w: 1800, load_quality: "measured", load_estimate: estimate, energy:{today:{load_wh:2000,import_wh:500,history_quality:'estimated'}}};
   const result = flowReadingsFromStatus(status);
   assert.equal(result.load, 1.8);
-  assert.equal(result.loadEstimated, true);
+  // An older Core also sent an energy mean; it never marks live Home use.
+  assert.equal(result.loadEstimated, false);
   assert.equal(status.load_w, 1800);
   assert.equal(result.selfPoweredPctToday, null);
   assert.equal("homeEstimateNote" in result, false);
   assert.equal(flowReadingsFromStatus({...status,load_estimate:{watts:null}}).load, 1.8);
   assert.equal(flowReadingsFromStatus({...status,load_estimate:{...estimate,end_age_ms:181000}}).load, 1.8);
   assert.equal(flowReadingsFromStatus({...status,load_w:null}).load, null);
+});
+
+it("marks Home use estimated only when Core says so", () => {
+  for (const [quality, estimated] of [["measured", false], [undefined, false], ["estimated", true], ["unknown", false]]) {
+    const result = flowReadingsFromStatus({load_w: 640, load_quality: quality, history_quality: "complete"});
+    assert.equal(result.load, 0.64);
+    assert.equal(result.loadEstimated, estimated, String(quality));
+  }
 });
 
 it("never lets a past zero mean overwrite a positive current Load", () => {
@@ -27,7 +36,7 @@ it("never lets a past zero mean overwrite a positive current Load", () => {
 
 it("keeps a qualified power balance visible while the energy interval is unavailable", () => {
   for (const reason of ["incomplete_source_window", "charger_source_time_unavailable", "stale_source_window"]) {
-    const status = {load_w: 1234, history_quality: "complete", load_estimate:{watts:null, reason}};
+    const status = {load_w: 1234, history_quality: "complete", load_quality: "estimated", load_estimate:{watts:null, reason}};
     const result = flowReadingsFromStatus(status);
     assert.equal(result.load, 1.234);
     assert.equal(result.loadEstimated, true);
@@ -235,4 +244,36 @@ it("draws Core's estimated Home use as an estimate, not a blank", () => {
   assert.equal(result.load, 0.98);
   assert.equal(result.loadEstimated, true);
   assert.equal(flowReadingsFromStatus({load_w: 980, load_quality: "measured"}).loadEstimated, false);
+});
+
+it("shows an unplugged charger even without power and preserves connected idle", () => {
+  for (const ev_w of [null, 0, 1000]) {
+    const r = flowReadingsFromStatus({drivers:{easee:{status:"ok",ev_connected:false,ev_w}}});
+    const ev = r.planets.find(p => p.id === "ev-easee");
+    assert.equal(ev.sub, "not connected");
+    assert.equal(ev.kw, 0);
+  }
+  const r = flowReadingsFromStatus({drivers:{easee:{status:"ok",ev_connected:true,ev_w:0}}});
+  assert.equal(r.planets.find(p => p.id === "ev-easee").sub, "idle");
+});
+
+it("keeps a known connected state when charger power is unavailable", () => {
+  const r = flowReadingsFromStatus({drivers:{easee:{status:"ok",ev_connected:true,ev_w:null}}});
+  const ev = r.planets.find(p => p.id === "ev-easee");
+  assert.equal(ev.sub, "connected · no data");
+  assert.equal(ev.placeholder, true);
+});
+
+it("keeps charger connection information when control feedback has no power", () => {
+  const feedback = {driver:"easee",kind:"ev",status:"waiting",severity:"info",readings_fresh:false};
+  const status = {drivers:{easee:{status:"ok",ev_connected:false,ev_w:null}},
+    control_feedback:[{...feedback,reason:"not_connected"}]};
+  const disconnected = flowReadingsFromStatus(status).planets.find(p => p.id === "ev-easee");
+  assert.equal(disconnected.sub, "not connected");
+  assert.equal(disconnected.placeholder, false);
+  status.drivers.easee.ev_connected = true;
+  status.control_feedback[0].reason = "telemetry_stale";
+  const connected = flowReadingsFromStatus(status).planets.find(p => p.id === "ev-easee");
+  assert.equal(connected.sub, "connected · no data");
+  assert.equal(connected.placeholder, true);
 });

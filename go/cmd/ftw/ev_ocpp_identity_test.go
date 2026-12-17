@@ -47,3 +47,33 @@ func TestEVSampleUsesCurrentOCPPBootHardware(t *testing.T) {
 		t.Fatalf("unadopted hardware trusted: %q", got)
 	}
 }
+
+// Two outlets of one box are two loadpoints. Each keeps state of its own,
+// keyed by the box's hardware plus its connector; the whole box keeps the
+// id it always had.
+func TestOCPPOutletsGetTheirOwnDeviceIdentity(t *testing.T) {
+	h := ocpp.NewHandler(telemetry.NewStore(), 60)
+	h.SetApprovedIDs([]string{"box:1", "box:2"})
+	h.OnConnect("box")
+	boot := &core.BootNotificationRequest{ChargePointVendor: "CTEK", ChargePointModel: "Chargestorm", ChargePointSerialNumber: "S1"}
+	if _, err := h.OnBootNotification("box", boot); err != nil {
+		t.Fatal(err)
+	}
+	if got := currentOCPPDeviceID(h, "box:1"); got != "ctek:S1#connector-1" {
+		t.Fatalf("outlet 1: %q", got)
+	}
+	if got := currentOCPPDeviceID(h, "box:2"); got != "ctek:S1#connector-2" {
+		t.Fatalf("outlet 2: %q", got)
+	}
+	if got := currentOCPPDeviceID(h, "box:3"); got != "" {
+		t.Fatalf("an outlet no loadpoint names was trusted: %q", got)
+	}
+	ident, ok := h.CurrentIdentity("box:2")
+	if !ok {
+		t.Fatal("no identity for box:2")
+	}
+	ident.Serial = ""
+	if dev := ocppDevice("box:2", ident); dev.Endpoint != "ocpp://box#connector-2" {
+		t.Fatalf("serial-less outlet endpoint: %q", dev.Endpoint)
+	}
+}

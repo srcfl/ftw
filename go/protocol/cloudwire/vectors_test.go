@@ -65,6 +65,16 @@ type vectorSigned struct {
 
 func i64(v int64) *int64 { return &v }
 
+// claimLookup is the roster's lookup for the claim code 7K2PQ-9XM4D, as in
+// go/protocol/testdata/box-claim-vectors.json.
+var claimLookup = func() []byte {
+	b, err := protocol.BoxClaimLookup("7K2PQ-9XM4D")
+	if err != nil {
+		panic(err)
+	}
+	return b
+}()
+
 // The two cars the vectors carry, by their 128-bit ids.
 const (
 	vectorCarTesla = "5f0c1e2d3a4b5c6d7e8f90a1b2c3d4e5"
@@ -155,8 +165,9 @@ func vectorBodies(grantKey []byte, boxPK []byte) []struct {
 		{"prices", "box", MsgPrices, Prices{
 			Header: h(6, 64_520), Zone: "SE3", Currency: "SEK",
 			T0Ms: 1_791_820_800_000, SlotMs: 900_000,
-			SpotMinor:  []*int64{i64(42), i64(40), nil, i64(-3)},
-			TotalMinor: []*int64{i64(118), i64(115), nil, i64(71)},
+			SpotMinor:   []*int64{i64(42), i64(40), nil, i64(-3)},
+			TotalMinor:  []*int64{i64(118), i64(115), nil, i64(71)},
+			VATPermille: 250,
 		}},
 		{"hb", "box", MsgHB, HB{
 			Header: h(7, 69_020), Clock: ClockNTP, SrcRev: 1, LiveSeq: 4, LpSeq: 5,
@@ -268,6 +279,10 @@ func vectorBodies(grantKey []byte, boxPK []byte) []struct {
 		{"statistics closed hour", "box", MsgStats, Stats{Header: h(20, 83_000), StatsID: bytes.Repeat([]byte{0x88}, 16), Policy: StatsPolicy, HourMS: wall/StatsHourMS*StatsHourMS - StatsHourMS, Metrics: map[string]int64{"flexible_power_w": 11000, "pv_generation_wh": 120}}},
 		{"statistics only roster", "box", MsgRoster, Roster{Header: h(23, 86_000), RosterSeq: 7, TTLS: 86400, Grant: Grant{ID: bytes.Repeat([]byte{0x44}, GrantIDBytes), Scopes: []string{}, Purposes: []string{protocol.CloudPurposeStats}, Controller: ControllerSourceful, TermsPolicy: StatsPolicy, StatsID: bytes.Repeat([]byte{0x88}, 16), StatsPolicy: StatsPolicy, StatsSinceMs: wall - 2*StatsHourMS}}},
 		{"roster statistics consent", "box", MsgRoster, Roster{Header: h(21, 84_000), RosterSeq: 6, TTLS: 86400, Grant: Grant{TermsPolicy: CloudTermsPolicy, ID: bytes.Repeat([]byte{0x44}, GrantIDBytes), Purposes: []string{protocol.CloudPurposeServe, protocol.CloudPurposeStats}, Controller: ControllerSourceful, StatsID: bytes.Repeat([]byte{0x88}, 16), StatsPolicy: StatsPolicy, StatsSinceMs: wall - 2*StatsHourMS}}},
+		{"hello_ok service time", "service", MsgHelloOK, HelloOK{BoxNonce: bytes.Repeat([]byte{0x33}, NonceBytes), EKM: bytes.Repeat([]byte{0x22}, EKMBytes), Have: map[string]string{}, RosterSeq: 3, NowMs: wall}},
+		// A new box waiting for its owner: no device, no grant, the claim
+		// code's lookup (ADR 0014). The code is 7K2PQ-9XM4D.
+		{"roster claimable box", "box", MsgRoster, Roster{Header: h(24, 88_000), RosterSeq: 8, TTLS: 86400, Grant: Grant{Controller: ControllerSourceful}, Noise: bytes.Repeat([]byte{0x5a}, 32), Claim: &Claim{Lookup: claimLookup}}},
 	}
 }
 

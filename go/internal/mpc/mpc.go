@@ -56,24 +56,11 @@ const (
 	// Matches the behavior of the base control loop (no planning needed).
 	ModeSelfConsumption Mode = "self_consumption"
 
-	// ModeCheapCharge: allow importing to charge when prices are low
-	// (the DP decides based on forecast). Still never export battery to
-	// grid — discharge stays ≤ local load.
-	//
-	// Superseded by ModePassiveArbitrage as of v0.82 — the merged mode
-	// covers the same use case (charge from cheapest available source,
-	// never export battery) and removes the operator-facing choice
-	// between "smart self-consumption" and "cheap charge" that the
-	// planner is already capable of making on its own. Kept here for
-	// existing-config compatibility.
-	ModeCheapCharge Mode = "cheap_charge"
-
 	// ModePassiveArbitrage: charge the battery from the cheapest
 	// available energy source — PV surplus when there's sun, grid
 	// during cheap night hours when not — for use BY THE HOUSE.
-	// Battery never exports to grid. Subsumes both self_consumption
-	// (summer behavior, PV always wins) and cheap_charge (winter
-	// behavior, grid wins during off-peak). The DP picks per slot.
+	// Battery never exports to grid. PV wins in summer, the grid wins
+	// off-peak in winter. The DP picks per slot.
 	//
 	// Uses the strict-self-consumption bias (battery prefers covering
 	// house load over letting the grid do it) and the mean-import
@@ -92,13 +79,10 @@ const (
 	ModeArbitrage Mode = "arbitrage"
 )
 
-// IdleGateThresholdW is the per-slot average battery power below which the
-// plan is treated as "idle this slot" by the planner_self control branch.
-// Mirrors the chargeThresh used by reasonFor — a slot averaging less than
-// this much battery action is interpreted as the DP declining to
-// participate (e.g. saving surplus for a later slot with a richer price/PV
-// mix). The control package duplicates this constant (same import-avoidance
-// trick as SlotDirective) — keep the two in sync.
+// IdleGateThresholdW is the power below which dispatch takes a flow for
+// noise: in a slot the plan left idle, the battery stays out of the PV
+// surplus once the site exports more than this without the battery.
+// Mirrors the chargeThresh used by reasonFor.
 const IdleGateThresholdW = 100.0
 
 // inputProvenanceSchemaVersion identifies the diagnostic meaning of the
@@ -133,6 +117,30 @@ type Slot struct {
 	// See power_limits.go for use cases (peak-tariff capacity, DSO
 	// curtailment, service-entrance current limit).
 	Limits PowerLimits
+
+	// SoCFloor is the fleet SoC (0..1) the batteries may not discharge
+	// below in this slot. One already under it may charge or hold, never
+	// discharge (soc_floor.go). At or under Params.SoCMin it adds nothing;
+	// zero is no floor.
+	SoCFloor float64 `json:",omitempty"`
+
+	// SoCTarget is the fleet SoC (0..1) the batteries should hold at the
+	// end of this slot. Unlike a floor it makes the planner charge: each
+	// kWh short costs far more than any price, so a plan falls short only
+	// where the battery cannot get there (soc_target.go). Zero is none.
+	SoCTarget float64 `json:",omitempty"`
+
+	// SoCCeiling is the fleet SoC (0..1) the batteries may not charge
+	// above in this slot. One already over it may discharge or hold, never
+	// charge (ceilingWorsens). Zero is no ceiling. The operating top
+	// SoCMax still applies.
+	SoCCeiling float64 `json:",omitempty"`
+
+	// SoCCap is the fleet SoC (0..1) the batteries should be at or under
+	// by the end of this slot. Unlike a ceiling it makes the planner
+	// discharge: each kWh over costs the same penalty as a short target
+	// (soc_target.go). Zero is none.
+	SoCCap float64 `json:",omitempty"`
 }
 
 // Params bounds the optimization. All fields are required.
@@ -152,10 +160,9 @@ type Params struct {
 	// is a record, not an input: nothing solves from it.
 	InitialSoCUnclamped float64
 
-	// Forecast-risk reserve is handled outside the DP cost now: the planner
+	// Forecast-risk reserve is handled outside the DP cost: the planner
 	// optimises against downside PV (forecast − k·σ) via
-	// service.go:applyPVDownside, replacing the former SoCSafetyFloorPct /
-	// SafetyFloorPenaltyOreKwhHour soft floor. See the Alt 2 design spec.
+	// service.go:applyPVDownside.
 
 	// PVChargeBonusOreKwh credits each kWh of battery charge that
 	// comes from live PV surplus. Operator preference: prefer using
@@ -223,6 +230,13 @@ type Params struct {
 	// (SlotGridCostOre), so savings accounting is unaffected. 0 disables.
 	MinArbitrageSpreadOreKwh float64
 
+	// BatteryWearOreKwh is the owner's wear price in öre per kWh the home
+	// battery discharges, in every mode. Both planners count it: the DP
+	// here, and Energyplan as each storage's cycle_cost_per_kwh. Like the
+	// spread it biases the decision only; Plan.CostOre stays the raw grid
+	// cost. 0 (default) = no wear cost.
+	BatteryWearOreKwh float64
+
 	// Loadpoint extends the DP state space with one EV charge point.
 	// Nil (default) keeps the battery-only optimization path. See
 	// LoadpointSpec for the state/action shape.
@@ -248,6 +262,14 @@ type Params struct {
 	// DemandCharges are peak-power tariffs Core expanded to clock hours.
 	// Empty leaves Energyplan on energy prices only.
 	DemandCharges []DemandCharge
+
+	// ImportHours carry the owner's hourly import ceiling: each clock hour
+	// the plan spans may import ImportMeanW over its length, less what it had
+	// used. ValidatePlan holds every plan to them, Core's own planners spread
+	// each hour over its slots, and a worker that announces
+	// hourly_import_caps gets them on its wire.
+	ImportMeanW float64
+	ImportHours []ImportHour
 }
 
 // StorageAssetSpec is one independently constrained home battery in the
@@ -263,6 +285,9 @@ type StorageAssetSpec struct {
 	MaxDischargeW       float64
 	ChargeEfficiency    float64
 	DischargeEfficiency float64
+	// Learned is what this battery has shown it can do. Both planners plan
+	// each slot within it (slotLimits); it never raises the limits above.
+	Learned LearnedLimits
 }
 
 func (p Params) activeLoadpoints() []*LoadpointSpec {
@@ -303,7 +328,7 @@ type Action struct {
 	SoC           float64  `json:"soc"`       // 0–1 at END of slot
 	CostOre       float64  `json:"cost_ore"`  // this slot's cost (öre). Negative = revenue.
 	Reason        string   `json:"reason"`    // short human-readable explanation
-	EMSMode       string   `json:"ems_mode"`  // effective EMS mode for this slot (set by SlotAt post-processing)
+	EMSMode       string   `json:"ems_mode"`  // effective EMS mode for this slot (actionToSlot)
 
 	// PVLimitW is the recommended cap on PV inverter output (W, positive).
 	// When PVCurtailActive is false, 0 means no cap (a dispatch hint may
@@ -315,6 +340,11 @@ type Action struct {
 	// the driver advertises `supports_pv_curtail`.
 	PVLimitW        float64 `json:"pv_limit_w,omitempty"`
 	PVCurtailActive bool    `json:"pv_curtail_active,omitempty"`
+
+	// PVSpillW is forecast PV (W, positive) beyond what the battery, the
+	// loads and the export limit can take. GridW stays at the limit; the
+	// inverter's own limit cuts the rest (see pv_spill.go).
+	PVSpillW float64 `json:"pv_spill_w,omitempty"`
 
 	// LoadpointW is the EV charger power (W, positive = charging) the
 	// DP picked for this slot. Zero when no loadpoint was in Params
@@ -375,18 +405,16 @@ type Plan struct {
 	// active do not get an execution-facing identity. Together with an
 	// Action's SlotStartMs it forms the stable key for one planned decision.
 	// Direct Optimize callers leave it empty; the service fills it on publish.
-	DecisionID         string      `json:"decision_id,omitempty"`
-	GeneratedAtMs      int64       `json:"generated_at_ms"`
-	Mode               Mode        `json:"mode"`
-	HorizonSlots       int         `json:"horizon_slots"`
-	CapacityWh         float64     `json:"capacity_wh"`
-	InitialSoC         float64     `json:"initial_soc"`
-	TotalCostOre       float64     `json:"total_cost_ore"`
-	Actions            []Action    `json:"actions"`
-	Baselines          *Baselines  `json:"baselines,omitempty"`
-	Solver             *SolverInfo `json:"solver,omitempty"`
-	DPShadow           *ShadowPlan `json:"dp_shadow,omitempty"`
-	DPEvaluationShadow *ShadowPlan `json:"dp_evaluation_shadow,omitempty"`
+	DecisionID    string      `json:"decision_id,omitempty"`
+	GeneratedAtMs int64       `json:"generated_at_ms"`
+	Mode          Mode        `json:"mode"`
+	HorizonSlots  int         `json:"horizon_slots"`
+	CapacityWh    float64     `json:"capacity_wh"`
+	InitialSoC    float64     `json:"initial_soc"`
+	TotalCostOre  float64     `json:"total_cost_ore"`
+	Actions       []Action    `json:"actions"`
+	Baselines     *Baselines  `json:"baselines,omitempty"`
+	Solver        *SolverInfo `json:"solver,omitempty"`
 	// OptimizerInput is the exact versioned request used by an external
 	// optimizer. It is omitted from the live plan API and copied into the
 	// persisted Diagnostic for deterministic replay.
@@ -397,31 +425,14 @@ type Plan struct {
 	// invalid, or a caution plan could not keep the point plan's limits and
 	// departure goals. The planning warnings say why.
 	CautionOff bool `json:"caution_off,omitempty"`
-}
-
-// ShadowPlan is a challenger candidate calculated alongside the active plan.
-// It is diagnostic only and is never read by dispatch. ActiveMinusShadowOre is
-// negative when the challenger has lower raw cost.
-type ShadowPlan struct {
-	TotalCostOre           float64     `json:"total_cost_ore"`
-	ActiveMinusShadowOre   float64     `json:"active_minus_shadow_ore"`
-	ForecastBasis          string      `json:"forecast_basis"`
-	MeanAbsBatteryDeltaW   float64     `json:"mean_abs_battery_delta_w"`
-	MaxAbsBatteryDeltaW    float64     `json:"max_abs_battery_delta_w"`
-	DirectionDisagreements int         `json:"direction_disagreements"`
-	ComparedSlots          int         `json:"compared_slots"`
-	FirstAction            *Action     `json:"first_action,omitempty"`
-	Solver                 *SolverInfo `json:"solver,omitempty"`
-
-	// Terminal-corrected costs net out the terminal-SoC credit both solvers
-	// optimize with but neither reports. Two plans that park the horizon at
-	// different SoC are not comparable on raw cost: the fuller one is storing
-	// value, not overspending, and on a 9.6 kWh pack that artifact is worth up
-	// to ~21 SEK. Filled by the Core DP shadow; zero on blocks written before
-	// it existed.
-	ActiveTerminalCorrectedOre            float64 `json:"active_terminal_corrected_ore,omitempty"`
-	TerminalCorrectedOre                  float64 `json:"terminal_corrected_ore,omitempty"`
-	ActiveMinusShadowTerminalCorrectedOre float64 `json:"active_minus_shadow_terminal_corrected_ore,omitempty"`
+	// Reserve is what the plan does for the owner's backup reserve; nil
+	// when none is set.
+	Reserve *ReservePlan `json:"reserve,omitempty"`
+	// Goal is what the plan does for the battery goal; nil when none is
+	// active. The goal is the band with id "goal".
+	Goal *GoalPlan `json:"goal,omitempty"`
+	// Bands is what the plan does for each SoC band. Empty when none is set.
+	Bands []BandPlan `json:"bands,omitempty"`
 }
 
 // terminalCorrectedOre nets the terminal-SoC credit out of a raw grid cost so
@@ -648,6 +659,9 @@ func OptimizeContext(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 	evLevels := 1
 	if p.Loadpoint.active() {
 		evLevels = max(2, p.Loadpoint.Levels)
+		if p.Loadpoint.Charging.StartCostOre > 0 {
+			evLevels *= 2 // charging before the slot, or not
+		}
 	}
 	workingBytes := (float64(N)+1)*float64(S)*(16*float64(evLevels)+48) + (float64(A)+1)*8
 	const maxDPWorkingBytes = 64 * 1024 * 1024
@@ -660,6 +674,14 @@ func OptimizeContext(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 
 	// The mean price scales the EV deadline penalty and labels reasons.
 	meanPrice := horizonMeanPrice(slots)
+	spillPenalty := spillPenaltyOreKwh(slots, p)
+	importCaps, carImportCaps := importHourCapsW(slots, p)
+	// A slot's target costs its shortfall, and its cap costs being over,
+	// in the decision (soc_target.go).
+	targetPenaltyOre := 0.0
+	if hasBatteryTarget(slots) || hasBatteryCap(slots) {
+		targetPenaltyOre = batteryTargetPenaltyOre(slots, p)
+	}
 
 	// Action grid spans −MaxDischargeW … +MaxChargeW and always contains
 	// 0 W. With asymmetric charge/discharge limits, an odd number of evenly
@@ -689,7 +711,17 @@ func OptimizeContext(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 			idleActionIdx = i
 		}
 	}
-	actionAt := func(j int) float64 { return actionGrid[j] }
+	// What the batteries have shown they can do holds each slot's actions:
+	// an action past a slot's limit runs at that limit. Without learned
+	// limits every slot keeps the grid above.
+	chargeLimitW, dischargeLimitW := fleetSlotLimitsW(slots, p)
+	actionAt := func(t, j int) float64 {
+		w := actionGrid[j]
+		if chargeLimitW != nil {
+			w = max(-dischargeLimitW[t], min(w, chargeLimitW[t]))
+		}
+		return w
+	}
 
 	// EV dimensions. When no loadpoint is active, EL=EA=1 and the
 	// EV loops degenerate to a single pass that adds zero power /
@@ -727,20 +759,34 @@ func OptimizeContext(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 		}
 		return evSteps[ea]
 	}
+	// With a start cost the EV index also holds whether the car charged in
+	// the slot before: e*R + 1 when it did. Without one R is 1. The cost is
+	// part of the choice, never of the reported bill.
+	R := 1
+	startCost := 0.0
+	if evActive && lp.Charging.StartCostOre > 0 {
+		R, startCost = 2, lp.Charging.StartCostOre
+	}
+	running := func(evW float64) int {
+		if R == 2 && evW > 0 {
+			return 1
+		}
+		return 0
+	}
 
 	// V[t][s][e] = minimum expected cost from slot t onward, starting
-	// from battery SoC index s and EV SoC index e. Backward-filled.
+	// from battery SoC index s and EV index e. Backward-filled.
 	V := make([][][]float64, N+1)
 	Policy := make([][][]int, N) // encodes (battActionIdx * EA + evActionIdx)
 	for t := 0; t <= N; t++ {
 		V[t] = make([][]float64, S)
 		for si := 0; si < S; si++ {
-			V[t][si] = make([]float64, EL)
+			V[t][si] = make([]float64, EL*R)
 		}
 		if t < N {
 			Policy[t] = make([][]int, S)
 			for si := 0; si < S; si++ {
-				Policy[t][si] = make([]int, EL)
+				Policy[t][si] = make([]int, EL*R)
 			}
 		}
 	}
@@ -758,7 +804,7 @@ func OptimizeContext(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 	for si := 0; si < S; si++ {
 		battKwh := p.CapacityWh * socAt(si) / 1000.0
 		battCredit := -p.TerminalSoCPrice * battKwh
-		for ei := 0; ei < EL; ei++ {
+		for ei := 0; ei < EL*R; ei++ {
 			V[N][si][ei] = battCredit
 		}
 	}
@@ -774,16 +820,27 @@ func OptimizeContext(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 			soc := socAt(si)
 			for ei := 0; ei < EL; ei++ {
 				evSoc := evSocAt(ei)
-				bestV := math.Inf(1)
-				bestPolicy := 0
+				bestV := [2]float64{math.Inf(1), math.Inf(1)}
+				bestPolicy := [2]int{}
 				for ba := 0; ba < A; ba++ {
-					battW := actionAt(ba)
+					battW := actionAt(t, ba)
 
 					// Battery SoC transition (independent of EV).
 					dBattWh := loadpoint.BatteryEnergyDeltaWh(battW, dtH, p.ChargeEfficiency, p.DischargeEfficiency)
 					battSoc2 := soc + dBattWh/p.CapacityWh
 					if battSoc2 < p.SoCMin-1e-9 || battSoc2 > p.SoCMax+1e-9 {
 						continue
+					}
+					if floorWorsens(soc, battSoc2, slot.SoCFloor, 1e-9) {
+						continue
+					}
+					if ceilingWorsens(soc, battSoc2, slot.SoCCeiling, 1e-9) {
+						continue
+					}
+					targetCost := 0.0
+					if targetPenaltyOre > 0 {
+						targetCost = batteryTargetCostOre(slot, battSoc2, p.CapacityWh, targetPenaltyOre)
+						targetCost += batteryCapCostOre(slot, battSoc2, p.CapacityWh, targetPenaltyOre)
 					}
 
 					for ea := 0; ea < EA; ea++ {
@@ -802,6 +859,13 @@ func OptimizeContext(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 						}
 						// EV appears as a site load (+ site-signed).
 						gridW := loadpoint.GridW(slot.LoadW, slot.PVW, battW, evW)
+						// Export past the limit is spill, never from a
+						// discharging battery (pv_spill.go).
+						spillW := slot.Limits.spillW(gridW)
+						if spillW > 0 && battW < 0 {
+							continue
+						}
+						gridW += spillW
 
 						// Surplus-only EV: take at most leftover PV
 						// after house load. Site import caused by a
@@ -853,7 +917,10 @@ func OptimizeContext(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 						// conservation check as ValidatePlan and the runtime
 						// clamp in control/dispatch.go (search CANONICAL
 						// "battery may not feed EV"): loadpoint.BatteryDischargeFeedsEV.
-						if evActive && lp.blocksBatteryToEV() && loadpoint.BatteryDischargeFeedsEV(battW, evW, slot.LoadW, slot.PVW) {
+						// Under an import limit the car must also fit beside the
+						// house with the battery idle, as the runtime room does
+						// (control.evBatteryDischargeW).
+						if evActive && lp.blocksBatteryToEV() && loadpoint.BatteryDischargeFeedsEVUnderImport(battW, evW, slot.LoadW, slot.PVW, carImportLimitW(slot, importCaps, carImportCaps, t)) {
 							continue
 						}
 
@@ -866,8 +933,12 @@ func OptimizeContext(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 							continue
 						}
 
-						// Per-slot power limits.
+						// Per-slot power limits, and the slot's share of
+						// its clock hour's import budget.
 						if !slot.Limits.allowsImport(gridW) || !slot.Limits.allowsExport(gridW) {
+							continue
+						}
+						if importCaps != nil && (gridW > importCaps[t] || evW > 0 && gridW > carImportCaps[t]) {
 							continue
 						}
 
@@ -878,6 +949,7 @@ func OptimizeContext(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 						} else {
 							cost = -SlotExportPriceOre(slot, p) * (-gridKWh)
 						}
+						cost += spillPenalty * spillW * dtH / 1000.0
 
 						// Strict self-consumption bias. When the mode
 						// is self_consumption we add a penalty equal
@@ -971,6 +1043,12 @@ func OptimizeContext(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 							dischargeKWh := -battW * dtH / 1000.0
 							cost += p.MinArbitrageSpreadOreKwh * dischargeKWh
 						}
+						// Battery wear: the owner's price per kWh the
+						// battery delivers, in every mode, so a cycle must
+						// earn more than it wears. Virtual like the spread.
+						if p.BatteryWearOreKwh > 0 && battW < 0 {
+							cost += p.BatteryWearOreKwh * (-battW * dtH / 1000.0)
+						}
 
 						// Deadline slot: if this slot is the EV's
 						// deadline AND target isn't met with this
@@ -1025,14 +1103,22 @@ func OptimizeContext(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 							}
 							eFrac = f - float64(eLo)
 						}
+						run := running(evW)
+						eLo, eHi = eLo*R+run, eHi*R+run
 						vNext := (1-frac)*(1-eFrac)*V[t+1][lo][eLo] +
 							(1-frac)*eFrac*V[t+1][lo][eHi] +
 							frac*(1-eFrac)*V[t+1][hi][eLo] +
 							frac*eFrac*V[t+1][hi][eHi]
-						total := cost + vNext
-						if total < bestV {
-							bestV = total
-							bestPolicy = ba*EA + ea
+						total := cost + targetCost + vNext
+						for before := 0; before < R; before++ {
+							v := total
+							if run > before {
+								v += startCost
+							}
+							if v < bestV[before] {
+								bestV[before] = v
+								bestPolicy[before] = ba*EA + ea
+							}
 						}
 					}
 				}
@@ -1048,11 +1134,13 @@ func OptimizeContext(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 				// EV off. The +Inf V propagates upstream so the
 				// DP avoids routing through this infeasible region
 				// when a legal path exists.
-				if math.IsInf(bestV, 1) {
-					bestPolicy = idleActionIdx * EA
+				for before := 0; before < R; before++ {
+					if math.IsInf(bestV[before], 1) {
+						bestPolicy[before] = idleActionIdx * EA
+					}
+					V[t][si][ei*R+before] = bestV[before]
+					Policy[t][si][ei*R+before] = bestPolicy[before]
 				}
-				V[t][si][ei] = bestV
-				Policy[t][si][ei] = bestPolicy
 			}
 		}
 	}
@@ -1073,22 +1161,28 @@ func OptimizeContext(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 	si := gridIndex(soc, p.SoCMin, socStep, S)
 	ei := 0
 	var evSoc float64
+	run := 0
 	if evActive {
 		evSoc = lp.InitialSoC
 		ei = gridIndex(evSoc, lp.SoCMin, evSocStep, EL)
+		if R == 2 && lp.Charging.InitialCharging {
+			run = 1
+		}
 	}
 	var totalCost float64
 	for t := 0; t < N; t++ {
 		slot := slots[t]
 		dtH := slot.DurationHours()
-		pol := Policy[t][si][ei]
+		pol := Policy[t][si][ei*R+run]
 		ba := pol / EA
 		ea := pol % EA
-		actW := clipBatteryPowerToBand(soc, actionAt(ba), dtH, p.CapacityWh,
-			p.ChargeEfficiency, p.DischargeEfficiency, p.SoCMin, p.SoCMax)
+		lower := slotLowerSoC(slot, p)
+		upper := slotUpperSoC(slot, p)
+		actW := clipBatteryPowerToBand(soc, actionAt(t, ba), dtH, p.CapacityWh,
+			p.ChargeEfficiency, p.DischargeEfficiency, lower, upper)
 		evW := evActionW(ea)
 		soc2 := soc + loadpoint.BatteryEnergyDeltaWh(actW, dtH, p.ChargeEfficiency, p.DischargeEfficiency)/p.CapacityWh
-		if operatingBoundWorsens(soc, soc2, p.SoCMin, p.SoCMax) {
+		if operatingBoundWorsens(soc, soc2, lower, upper) {
 			actW = 0
 			soc2 = soc
 		}
@@ -1102,6 +1196,36 @@ func OptimizeContext(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 			}
 		}
 		gridW := loadpoint.GridW(slot.LoadW, slot.PVW, actW, evW)
+		// The real SoC can leave the battery short of the policy's
+		// discharge. The car then gives way to the hour's import, as
+		// Core's live limit cuts the car first.
+		if evW > 0 && carImportCaps != nil && gridW > carImportCaps[t] {
+			evW = 0
+			for k := len(evSteps) - 1; k > 0; k-- {
+				if loadpoint.GridW(slot.LoadW, slot.PVW, actW, evSteps[k]) <= carImportCaps[t] {
+					evW = evSteps[k]
+					break
+				}
+			}
+			evSoc2 = evSoc + evW*dtH*evChargeEff/lp.CapacityWh
+			gridW = loadpoint.GridW(slot.LoadW, slot.PVW, actW, evW)
+		}
+		// A slot spills only while the battery takes all it can. The
+		// policy's action may sit a grid step below the room the real
+		// charge level leaves.
+		if spillW := slot.Limits.spillW(gridW); spillW > 0 && p.CapacityWh > 0 {
+			// Spill may charge the battery up to the slot's ceiling, not
+			// through a band the owner asked it to stay under.
+			raised := clipBatteryPowerToBand(soc, min(p.MaxChargeW, actW+spillW), dtH, p.CapacityWh,
+				p.ChargeEfficiency, p.DischargeEfficiency, p.SoCMin, upper)
+			raisedSoC := soc + loadpoint.BatteryEnergyDeltaWh(raised, dtH, p.ChargeEfficiency, p.DischargeEfficiency)/p.CapacityWh
+			if raised > actW && !operatingBoundWorsens(soc, raisedSoC, p.SoCMin, upper) {
+				actW, soc2 = raised, raisedSoC
+				gridW = loadpoint.GridW(slot.LoadW, slot.PVW, actW, evW)
+			}
+		}
+		spillW := slot.Limits.spillW(gridW)
+		gridW += spillW
 		gridKWh := gridW * dtH / 1000.0
 		// Report the ACTUAL expected cost using the raw (un-blended)
 		// prices so the UI summary reflects "what we'd actually pay
@@ -1121,6 +1245,10 @@ func OptimizeContext(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 			SoC:              soc2,
 			CostOre:          cost,
 			Reason:           reasonFor(slot, actW, gridW, meanPrice),
+			PVSpillW:         spillW,
+		}
+		if spillW > 0 {
+			a.Reason += " · PV above export limit"
 		}
 		if evActive {
 			a.LoadpointW = evW
@@ -1132,6 +1260,7 @@ func OptimizeContext(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 		if evActive {
 			evSoc = evSoc2
 			ei = gridIndex(evSoc, lp.SoCMin, evSocStep, EL)
+			run = running(evW)
 		}
 	}
 	plan.TotalCostOre = totalCost
@@ -1270,17 +1399,12 @@ func modeAllows(m Mode, baselineGridW, gridW, actW float64) bool {
 			return gridW <= modeTolW && gridW >= baselineGridW-modeTolW
 		}
 		return math.Abs(actW) < modeTolW
-	case ModeCheapCharge, ModePassiveArbitrage:
+	case ModePassiveArbitrage:
 		// Allow charging from grid (any actW ≥ 0), but never discharge past
 		// the local load: i.e. gridW must stay ≥ 0 when we'd otherwise be
 		// importing, OR ≥ baseline when we'd otherwise be exporting.
 		// Simpler rule: no battery-driven export, i.e. gridW ≥ min(0, baseline).
-		//
-		// ModePassiveArbitrage shares this contract with ModeCheapCharge —
-		// "charge from cheapest, never export from battery". The two
-		// constants exist for back-compat during the v0.82 deprecation
-		// window; semantically the merged mode IS cheap_charge plus the
-		// strict-SC house-import bias (handled in the DP cost above).
+		// The strict-SC house-import bias is in the DP cost above.
 		minGrid := 0.0
 		if baselineGridW < 0 {
 			minGrid = baselineGridW

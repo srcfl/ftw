@@ -5,14 +5,15 @@
 // wedged into a device row is not editing, it is squinting -- so this opens as
 // its own surface with room to read the code.
 //
-// Ace is vendored under /vendor/ace/ rather than pulled from a CDN, for the
-// same reason three.js is: a gateway has to work without the internet, and a
-// driver editor is most needed exactly when something is wrong. It loads on
-// first open, not on page load.
+// Ace is vendored under /vendor/ace/ rather than pulled from a CDN: a gateway
+// has to work without the internet, and a driver editor is most needed exactly
+// when something is wrong. It loads on first open, not on page load.
 (function () {
   var S = (window.FTWSettings = window.FTWSettings || { tabs: {} });
 
-  var ACE_BASE = "/vendor/ace";
+  // Home Assistant ingress puts its prefix on every "/…/" and "/name.js" string
+  // in this file, so only the base may start with a slash.
+  var ACE_BASE = "/vendor/ace/";
   var acePromise = null;
 
   function loadScript(src) {
@@ -29,14 +30,14 @@
   // fetched separately when the mode starts.
   function loadAce() {
     if (acePromise) return acePromise;
-    acePromise = loadScript(ACE_BASE + "/ace.js")
+    acePromise = loadScript(ACE_BASE + "ace.js")
       .then(function () {
         window.ace.config.set("basePath", ACE_BASE);
         window.ace.config.set("workerPath", ACE_BASE);
         return Promise.all([
-          loadScript(ACE_BASE + "/mode-lua.js"),
-          loadScript(ACE_BASE + "/theme-tomorrow_night.js"),
-          loadScript(ACE_BASE + "/ext-searchbox.js")
+          loadScript(ACE_BASE + "mode-lua.js"),
+          loadScript(ACE_BASE + "theme-tomorrow_night.js"),
+          loadScript(ACE_BASE + "ext-searchbox.js")
         ]);
       })
       .then(function () { return window.ace; })

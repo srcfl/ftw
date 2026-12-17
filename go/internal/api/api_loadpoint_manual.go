@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/srcfl/ftw/go/internal/config"
 	"github.com/srcfl/ftw/go/internal/loadpoint"
 	"github.com/srcfl/ftw/go/internal/telemetry"
 )
@@ -66,9 +67,8 @@ type manualHoldResponse struct {
 	StartedAtMs int64 `json:"started_at_ms,omitempty"`
 }
 
-// maxManualHoldS bounds the hold duration so a forgotten hold can't
-// indefinitely override MPC-driven dispatch. 30 minutes is well above
-// any realistic diagnostics session. The number itself lives in the
+// maxManualHoldS bounds the hold duration so a forgotten timed hold can't
+// indefinitely override MPC-driven dispatch. The number itself lives in the
 // loadpoint package, shared with the app session's loadpoint.hold op.
 const maxManualHoldS = int(loadpoint.MaxManualHold / time.Second)
 
@@ -107,7 +107,7 @@ func (s *Server) handleLoadpointManualHold(w http.ResponseWriter, r *http.Reques
 	}
 	if req.HoldS > maxManualHoldS {
 		writeJSON(w, 400, map[string]string{
-			"error": "hold_s exceeds maximum (1800)",
+			"error": fmt.Sprintf("hold_s exceeds maximum (%d)", maxManualHoldS),
 		})
 		return
 	}
@@ -249,14 +249,18 @@ func (s *Server) handleLoadpointManualHoldGet(w http.ResponseWriter, r *http.Req
 // slider (range from min/max charge W ÷ phases ÷ voltage) and reflect
 // whether a manual hold is currently pinned. Phases come from the
 // loadpoint's phase_mode (1p/3p) or the site fuse; voltage from the
-// site fuse. Mutates states in place.
+// site fuse. A charger that cannot run three phases reports one unless
+// pinned to 3p, as Core runs it. Mutates states in place.
 func (s *Server) decorateLoadpointsWithManual(states []loadpoint.State) {
 	var fusePhases int
-	var voltage float64
+	var fixed map[string]config.FixedCharger
+	var voltage, maxAmps float64
 	if s.deps.CfgMu != nil && s.deps.Cfg != nil {
 		s.deps.CfgMu.RLock()
 		fusePhases = s.deps.Cfg.Fuse.Phases
 		voltage = s.deps.Cfg.Fuse.Voltage
+		maxAmps = s.deps.Cfg.Fuse.MaxAmps
+		fixed = s.deps.Cfg.FixedChargers()
 		s.deps.CfgMu.RUnlock()
 	}
 	if fusePhases <= 0 {
@@ -266,10 +270,11 @@ func (s *Server) decorateLoadpointsWithManual(states []loadpoint.State) {
 		voltage = 230
 	}
 
-	phaseModeByID := map[string]string{}
+	site := loadpoint.SiteFuse{MaxAmps: maxAmps, Voltage: voltage, PhaseCnt: fusePhases}
+	cfgByID := map[string]loadpoint.Config{}
 	if s.deps.Loadpoints != nil {
 		for _, c := range s.deps.Loadpoints.Configs() {
-			phaseModeByID[c.ID] = c.PhaseMode
+			cfgByID[c.ID] = c
 		}
 	}
 
@@ -277,11 +282,14 @@ func (s *Server) decorateLoadpointsWithManual(states []loadpoint.State) {
 	chargers := s.chargerReadings()
 	for i := range states {
 		phases := fusePhases
-		switch phaseModeByID[states[i].ID] {
-		case "1p":
+		cfg, known := cfgByID[states[i].ID]
+		switch {
+		case cfg.PhaseMode == "1p":
 			phases = 1
-		case "3p":
+		case cfg.PhaseMode == "3p":
 			phases = 3
+		case known && !loadpoint.ThreePhaseCapable(cfg, site):
+			phases = 1
 		}
 		states[i].Phases = phases
 		states[i].VoltageV = voltage
@@ -295,6 +303,10 @@ func (s *Server) decorateLoadpointsWithManual(states []loadpoint.State) {
 			status.LimitA = &limit
 		}
 		states[i].Charger = status
+		if f, exists := fixed[states[i].DriverName]; exists && f.Problem == "" && f.Phases == phases && cfg.MaxChargeW >= f.RequiredW && cfg.MinChargeW == cfg.MaxChargeW {
+			states[i].FixedAmps = float64(f.Amps)
+			reading.FixedStepW, reading.FixedAmps = cfg.MaxChargeW, states[i].FixedAmps
+		}
 		if s.deps.LoadpointCtrl != nil {
 			h, ok := s.deps.LoadpointCtrl.GetManualHold(states[i].ID, now)
 			if ok {
@@ -302,7 +314,8 @@ func (s *Server) decorateLoadpointsWithManual(states []loadpoint.State) {
 				states[i].ManualChargeW = h.PowerW
 				states[i].ManualReleaseSoC = h.ReleaseAtSoC
 			}
-			states[i].Manual = loadpoint.ManualStatusFrom(h, ok, states[i], chargers[states[i].DriverName], now)
+			states[i].ManualMaxHoldS = maxManualHoldS
+			states[i].Manual = loadpoint.ManualStatusFrom(h, ok, states[i], reading, now)
 		}
 	}
 }
@@ -325,6 +338,8 @@ func (s *Server) chargerReadings() map[string]loadpoint.ChargerReading {
 			Reason         string   `json:"reason_no_current_label"`
 			CommandStalled bool     `json:"command_stalled"`
 			Online         *bool    `json:"is_online"`
+			LimitA         *float64 `json:"current_limit_a"`
+			LimitedBy      string   `json:"current_limited_by"`
 		}
 		if len(rd.Data) > 0 {
 			_ = json.Unmarshal(rd.Data, &d)
@@ -336,6 +351,12 @@ func (s *Server) chargerReadings() map[string]loadpoint.ChargerReading {
 		if d.MaxA != nil {
 			r.LimitA = *d.MaxA
 			r.LimitKnown = true
+		}
+		if loadpoint.LoadBalancerHoldsStart(d.LimitA, d.LimitedBy) {
+			r.BalancerA = d.LimitA
+			if cmd, ok := s.deps.Tel.CommandEvidence(rd.Driver, telemetry.DerEV.String()); ok {
+				r.NoPowerSince, r.NoPowerAt = cmd.NoPowerSince, cmd.NoPowerAt
+			}
 		}
 		out[rd.Driver] = r
 	}

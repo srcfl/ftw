@@ -5,13 +5,15 @@ package api
 // An owner phone manages agents over its session, each grant signed by its
 // approval key. On the home network the box is itself the authority, so
 // these routes ask for no signature. They ask for something else: widening
-// access needs another device on the home network, signed in with the house
-// password. The box itself never counts, password or not: a driver's Lua and
-// the session passthrough reach it from inside. With api.lan_auth off, which
-// is the default, every device on the home network is an owner with no
-// sign-in at all, and granting a remote agent from there would let any of
-// them open the house to the outside. Narrowing stays open to any LAN
-// client, as DELETE /api/cloud/grant does.
+// access needs a browser signed in with the house password, on another
+// device or on the box itself. What proves the owner is the password, not
+// the address: a driver's Lua reaches the box from inside but does not know
+// it, and the session passthrough is refused outright. With api.lan_auth
+// off every device on the home network is an owner with no sign-in at all,
+// and granting a remote agent from there would let any of them open the
+// house to the outside; the page asks for a password first, and choosing
+// one signs that browser in. Narrowing stays open to any LAN client, as
+// DELETE /api/cloud/grant does.
 //
 // Every route is local: the session passthrough never carries them, so a
 // phone must use its signed messages and an agent can never reach them.
@@ -33,7 +35,9 @@ import (
 // for the audit log: "box" for the box itself, or "lan:<address>".
 type AgentAdmin interface {
 	Agents() []protocol.AgentRow
-	Requests() []AgentRequest
+	// Requests are what agents wait on, as an owner reads them: with the
+	// box's own ids and the names it has for them.
+	Requests() []protocol.Request
 	ApprovalKeys() []protocol.ApprovalKeyInfo
 	// Home is this box's home id at FTW Cloud, or "" before it links.
 	Home() string
@@ -58,17 +62,6 @@ type AgentAdmin interface {
 	Facts() AgentFacts
 }
 
-// AgentRequest is a request as the box page lists it: the owner's view,
-// with the box's own ids.
-type AgentRequest struct {
-	protocol.Request
-	// Names maps each arg that names a charger or car the box still knows
-	// to what the box calls it. The page is local and its caller an owner,
-	// so it may name them; nothing an agent or FTW Cloud reads carries
-	// this.
-	Names map[string]string `json:"names,omitempty"`
-}
-
 // AgentFacts say whether this box can take a grant now, and where the owner's
 // browser looks a code up.
 type AgentFacts struct {
@@ -86,9 +79,9 @@ type AgentFacts struct {
 	NowMs  int64 `json:"nowMs"`
 	MarkMs int64 `json:"markMs"`
 	// Widen says this request would pass the gate for widening access: a
-	// LAN client signed in with the house password, never the box itself.
-	// The list sets it per request, so the page stops before a code is
-	// spent on a grant the box would refuse.
+	// browser signed in with the house password. The list sets it per
+	// request, so the page stops before a code is spent on a grant the box
+	// would refuse.
 	Widen bool `json:"widen"`
 	// LongestMs is the longest grant the box takes for each role, so the
 	// page offers no length the box would refuse.
@@ -111,12 +104,12 @@ func (s *Server) agentRoutes() {
 	s.handle("GET    /api/agents", Local, s.handleAgentsList)
 	s.handle("GET    /api/agents/audit", Local, s.handleAgentsAudit)
 	s.handle("POST   /api/agents/offer", Local, s.handleAgentsOffer)
-	s.handle("POST   /api/agents", Local, s.handleAgentsAdd)
-	s.handle("POST   /api/agents/{id}/widen", Local, s.handleAgentsWiden)
-	s.handle("DELETE /api/agents/{id}", Local, s.handleAgentsRevoke)
-	s.handle("POST   /api/agent-requests/{reqId}", Local, s.handleAgentsDecide)
-	s.handle("POST   /api/agents/approval-key", Local, s.handleAgentsApprovalKey)
-	s.handle("POST   /api/agents/clock-reset", Local, s.handleAgentsClockReset)
+	s.handle("POST   /api/agents", Local, s.handleAgentsAdd, Access)
+	s.handle("POST   /api/agents/{id}/widen", Local, s.handleAgentsWiden, Access)
+	s.handle("DELETE /api/agents/{id}", Local, s.handleAgentsRevoke, Access)
+	s.handle("POST   /api/agent-requests/{reqId}", Local, s.handleAgentsDecide, Access)
+	s.handle("POST   /api/agents/approval-key", Local, s.handleAgentsApprovalKey, Access)
+	s.handle("POST   /api/agents/clock-reset", Local, s.handleAgentsClockReset, Access)
 }
 
 // handleAgentsClockReset is for a clock that once ran ahead and now keeps
@@ -135,9 +128,8 @@ func (s *Server) handleAgentsClockReset(w http.ResponseWriter, r *http.Request) 
 }
 
 // agentsGate admits a client on the home network, and with widen only one
-// signed in with the house password. Loopback never is: the sign-in is not
-// read there, since a driver's Lua and the session passthrough can both reach
-// the box from inside it. It returns the caller's name for the audit log.
+// signed in with the house password, the box itself included. It returns
+// the caller's name for the audit log.
 func (s *Server) agentsGate(w http.ResponseWriter, r *http.Request, widen bool) (string, bool) {
 	if s.deps == nil || s.deps.Agents == nil {
 		writeAppLinkError(w, http.StatusServiceUnavailable, "agents are not available on this box")
@@ -194,7 +186,7 @@ func agentError(w http.ResponseWriter, err error) {
 // agent ops, so the page names nothing by hand.
 type agentsPage struct {
 	Agents   []protocol.AgentRow        `json:"agents"`
-	Requests []AgentRequest             `json:"requests"`
+	Requests []protocol.Request         `json:"requests"`
 	Keys     []protocol.ApprovalKeyInfo `json:"keys"`
 	Box      AgentFacts                 `json:"box"`
 	Registry agentsRegistry             `json:"registry"`
@@ -276,7 +268,7 @@ func (s *Server) handleAgentsAudit(w http.ResponseWriter, r *http.Request) {
 
 // agentAddBody is a grant offer, as FTW Cloud's consent page shows it, and
 // what the owner chose to grant of it. A field left out grants what the
-// offer asks, except ttlS, which grants at most 30 days.
+// offer asks, except ttlS, which grants at most 90 days.
 type agentAddBody struct {
 	Offer  string         `json:"offer"`
 	Scopes []string       `json:"scopes,omitempty"`
@@ -417,8 +409,9 @@ func (s *Server) handleAgentsOffer(w http.ResponseWriter, r *http.Request) {
 }
 
 // defaultTTLS is the length a grant gets when the request names none and the
-// offer asks for more: 30 days, where the app starts.
-const defaultTTLS = 30 * 24 * 60 * 60
+// offer asks for more: 90 days, where the box page and the apps start
+// (Fredrik, 28 November 2026).
+const defaultTTLS = 90 * 24 * 60 * 60
 
 // grantEnd is the end of a grant of ttlS seconds from now. A length past the
 // role's longest grant is refused here, as the box would refuse it, before

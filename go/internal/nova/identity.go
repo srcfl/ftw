@@ -1176,18 +1176,6 @@ func loadIdentityWithHook(
 	return &Identity{priv: priv}, nil
 }
 
-func openIdentityFileNoFollow(path string) (*os.File, error) {
-	flag, err := identityNoFollowFlag()
-	if err != nil {
-		return nil, err
-	}
-	nonblock, err := identityNonblockFlag()
-	if err != nil {
-		return nil, err
-	}
-	return os.OpenFile(path, os.O_RDONLY|flag|nonblock, 0)
-}
-
 func openIdentityRootFileNoFollow(root *os.Root, name string) (*os.File, error) {
 	flag, err := identityNoFollowFlag()
 	if err != nil {

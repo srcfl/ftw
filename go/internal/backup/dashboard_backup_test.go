@@ -13,7 +13,7 @@ func TestBackupRestoresDashboardEnergyAndCursor(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "state.db")
 	cold := filepath.Join(root, "cold")
-	st, err := state.OpenWithLegacyHistory(path, cold)
+	st, err := state.OpenForCore(path, cold)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +39,7 @@ func TestBackupRestoresDashboardEnergyAndCursor(t *testing.T) {
 	if _, err := restoreFresh(info.Path, dst, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	restored, err := state.OpenWithLegacyHistory(filepath.Join(dst, "state.db"), filepath.Join(dst, "cold"))
+	restored, err := state.OpenForCore(filepath.Join(dst, "state.db"), filepath.Join(dst, "cold"))
 	if err != nil {
 		t.Fatal(err)
 	}

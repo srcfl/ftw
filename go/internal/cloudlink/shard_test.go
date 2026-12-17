@@ -375,6 +375,39 @@ func TestAShardRestartDoesNotMakeTheBoxForgetItsHost(t *testing.T) {
 
 // A 4503 before hello_ok, again and again, makes the backoff grow: only a
 // box that was connected treats it as a restart.
+func TestRedialEndsThePauseBeforeTheNextDial(t *testing.T) {
+	svc := newFakeService(t)
+	svc.restartBeforeOK = true
+	h := newHarness(t, svc)
+	h.setRoster(func(r *fakeRosterState) { r.tun = true })
+	attempts := func() int {
+		h.link.mu.Lock()
+		defer h.link.mu.Unlock()
+		return h.link.attempt
+	}
+	next := func(after int) time.Duration {
+		start := time.Now()
+		for attempts() <= after {
+			if time.Since(start) > 30*time.Second {
+				t.Fatalf("no dial after attempt %d in 30 s", after)
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+		return time.Since(start)
+	}
+	for attempts() < 3 {
+		next(attempts())
+	}
+	// The pause left alone, then one cut short.
+	alone := next(attempts())
+	n := attempts()
+	time.Sleep(30 * time.Millisecond)
+	h.link.Redial()
+	if cut := next(n); cut > 250*time.Millisecond && cut > alone/2 {
+		t.Fatalf("Redial did not end the pause: the next dial came after %s, against %s left alone", cut, alone)
+	}
+}
+
 func TestARestartBeforeHelloOKKeepsTheBackoff(t *testing.T) {
 	svc := newFakeService(t)
 	svc.restartBeforeOK = true

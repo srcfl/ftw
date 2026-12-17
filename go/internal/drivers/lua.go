@@ -22,7 +22,7 @@
 //	host.mqtt_sub / mqtt_subscribe, host.mqtt_pub / mqtt_publish, host.mqtt_messages
 //	host.modbus_read, host.modbus_write / write, host.modbus_write_multi / write_registers
 //	host.serial_read, host.aes_gcm_decrypt, host.json_decode, host.json_encode
-//	host.http_get, host.http_post, host.http_patch
+//	host.http_get, host.http_post, host.http_patch, host.http_put
 //	host.ws_open, host.ws_send, host.ws_messages, host.ws_is_open, host.ws_close
 //	host.tcp_open, host.tcp_recv, host.tcp_is_open, host.tcp_close
 //
@@ -44,6 +44,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	net_http "net/http"
 	net_url "net/url"
 	"os"
@@ -59,6 +60,14 @@ import (
 // maxDriverWatchdogTimeout is the longest a Lua driver may stretch the
 // per-driver staleness window. Tesla's 5-minute BLE proxy fits; a year does not.
 const maxDriverWatchdogTimeout = 15 * time.Minute
+
+// maxDriverCommandTimeout caps host.set_command_timeout_s.
+const maxDriverCommandTimeout = 30 * time.Second
+
+// driverInitTimeout bounds driver_init. An init that runs past it fails like
+// any other init error, so a looping or hung init cannot block boot, a reload
+// or a settings save.
+var driverInitTimeout = 30 * time.Second
 
 // LuaDriver wraps a running Lua VM bound to a HostEnv.
 type LuaDriver struct {
@@ -107,13 +116,30 @@ func NewLuaDriverWithPolicy(path string, env *HostEnv, policy *RuntimePolicy) (*
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
+	return newLuaDriverSource(nil, path, string(src), env)
+}
+
+// NewTrialDriver loads an exact reviewed source in a bounded worker. It
+// never reads a file or gives the draft write access.
+func NewTrialDriver(ctx context.Context, source string, env *HostEnv) (*LuaDriver, error) {
+	env.ProbeReadOnly = true
+	return newLuaDriverSource(ctx, "reviewed draft", source, env)
+}
+
+func newLuaDriverSource(ctx context.Context, path, source string, env *HostEnv) (*LuaDriver, error) {
 	L := lua.NewState(lua.Options{SkipOpenLibs: true})
+	if ctx != nil {
+		L.SetContext(ctx)
+	}
 	openRestrictedLibraries(L)
-	d := &LuaDriver{Env: env, Path: path, L: L, loadedSourceSHA256: fmt.Sprintf("%x", sha256.Sum256(src))}
+	d := &LuaDriver{Env: env, Path: path, L: L, loadedSourceSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(source)))}
 	registerHost(L, env)
-	if err := L.DoString(string(src)); err != nil {
+	if err := L.DoString(source); err != nil {
 		L.Close()
 		return nil, fmt.Errorf("execute %s: %w", path, err)
+	}
+	if ctx != nil {
+		L.RemoveContext()
 	}
 	env.requiresFreshModbusRead = driverRequiresFreshModbusRead(L, env.Modbus != nil)
 	// A read-only gateway can expose a real battery without being a battery
@@ -166,6 +192,16 @@ func driverDeclaresReadOnly(L *lua.LState) bool {
 	return ok && meta.RawGetString("read_only") == lua.LTrue
 }
 
+// driverCatalogID is the id the DRIVER table declares, the same one the
+// catalog lists, or "" without one.
+func driverCatalogID(L *lua.LState) string {
+	meta, ok := L.GetGlobal("DRIVER").(*lua.LTable)
+	if !ok {
+		return ""
+	}
+	return lua.LVAsString(meta.RawGetString("id"))
+}
+
 func driverDeclaresReadOnlyBattery(L *lua.LState) bool {
 	return driverDeclaresReadOnly(L) && driverDeclaresCapability(L, "battery")
 }
@@ -213,7 +249,7 @@ func (d *LuaDriver) callInitLocked(ctx context.Context) error {
 	if d.initConfig != nil {
 		arg = goToLua(d.L, d.initConfig)
 	}
-	cleanup := d.setLifecycleContext(ctx)
+	cleanup := d.setLuaCallContext(ctx, driverInitTimeout)
 	defer cleanup()
 	return d.L.CallByParam(lua.P{Fn: fn, NRet: 0, Protect: true}, arg)
 }
@@ -470,6 +506,21 @@ func (d *LuaDriver) DefaultModeContext(ctx context.Context) error {
 	return d.call(ctx, "driver_default_mode")
 }
 
+// ErrNoRelease means the driver defines no driver_release. The registry then
+// stops it with driver_default_mode, as before release existed.
+var ErrNoRelease = errors.New("driver defines no driver_release")
+
+// ReleaseContext calls driver_release() when the owner removes or disables
+// the driver: FTW stops managing the device for good, so the driver gives
+// back the owner's own settings instead of holding FTW's safe stop. A
+// restart, a shutdown or a stale reading still uses driver_default_mode.
+func (d *LuaDriver) ReleaseContext(ctx context.Context) error {
+	if !d.hasEntrypoint("driver_release") {
+		return ErrNoRelease
+	}
+	return d.call(ctx, "driver_release")
+}
+
 // hasEntrypoint reports whether the loaded driver defines a callable global.
 // Missing lifecycle hooks remain optional for reporting-only drivers, so the
 // registry uses this only when it has already established that an operator
@@ -489,7 +540,7 @@ func (d *LuaDriver) call(ctx context.Context, name string) error {
 	if fn == lua.LNil {
 		return nil
 	}
-	cleanup := d.setLuaCallContext(ctx, 5*time.Second)
+	cleanup := d.setLuaCallContext(ctx, d.lifecycleCallTimeout())
 	defer cleanup()
 	if err := d.L.CallByParam(lua.P{Fn: fn, NRet: 1, Protect: true}); err != nil {
 		return err
@@ -497,6 +548,16 @@ func (d *LuaDriver) call(ctx context.Context, name string) error {
 	ret := d.L.Get(-1)
 	d.L.Pop(1)
 	return luaReturnError(name, ret)
+}
+
+// lifecycleCallTimeout bounds one lifecycle call: 5 s, or longer when the
+// driver asked for it with host.set_command_timeout_s.
+func (d *LuaDriver) lifecycleCallTimeout() time.Duration {
+	timeout := 5 * time.Second
+	if t := d.Env.CommandTimeout(); t > timeout {
+		timeout = t
+	}
+	return timeout
 }
 
 func luaReturnError(name string, ret lua.LValue) error {
@@ -599,6 +660,15 @@ func registerHost(L *lua.LState, env *HostEnv) {
 	//              since stale_after_s — UI should de-emphasize).
 	//              w is unused for vehicle readings (charger's DerEV owns
 	//              the power number).
+	//   inverter -> a stream, not a DER: a battery or hybrid driver's AC
+	//              stage. W (AC power, site convention), VA, Hz, L1_V…L3_W,
+	//              rated_W, available_import_W / available_export_W (how
+	//              much more it takes from / gives to the grid now, 0 to
+	//              100 kW), grid_state ("on_grid" | "off_grid", only from an
+	//              explicit vendor status read in this poll, never from V or
+	//              Hz; see package gridstate). Core keeps the latest reading
+	//              per driver for the verdict, the driver views and the
+	//              site's grid state; no site sum reads it.
 	host.RawSetString("emit", L.NewFunction(func(L *lua.LState) int {
 		typ := L.CheckString(1)
 		tbl := L.CheckTable(2)
@@ -607,6 +677,9 @@ func registerHost(L *lua.LState, env *HostEnv) {
 			m = map[string]any{}
 		}
 		m["type"] = typ
+		if typ == "inverter" {
+			dropNonFinite(m)
+		}
 		blob, err := json.Marshal(m)
 		if err != nil {
 			L.Push(lua.LString("encode failed: " + err.Error()))
@@ -752,6 +825,13 @@ func registerHost(L *lua.LState, env *HostEnv) {
 		return 0
 	}))
 
+	host.RawSetString("set_calibrating", L.NewFunction(func(L *lua.LState) int {
+		if env.Telemetry != nil {
+			env.Telemetry.SetDriverCalibrating(env.DriverName, L.CheckBool(1))
+		}
+		return 0
+	}))
+
 	host.RawSetString("set_sn", L.NewFunction(func(L *lua.LState) int {
 		env.setSN(L.CheckString(1))
 		return 0
@@ -789,6 +869,26 @@ func registerHost(L *lua.LState, env *HostEnv) {
 	// Time already spent in driver_init counts towards the window.
 	host.RawSetString("set_warmup_s", L.NewFunction(func(L *lua.LState) int {
 		env.setWarmupS(float64(L.CheckNumber(1)))
+		return 0
+	}))
+
+	// host.set_command_timeout_s(seconds) — call from driver_init. A
+	// driver whose vendor cloud answers slowly gets this long for each
+	// command, default mode, release and cleanup call, instead of 5 s. The
+	// control tick still waits only its own short deadline; the command
+	// finishes in the driver's actor and its result is recorded there.
+	// 0 restores the default. Values above 30 s are capped so a hung
+	// cloud cannot hold the driver's safety default for long.
+	host.RawSetString("set_command_timeout_s", L.NewFunction(func(L *lua.LState) int {
+		secs := float64(L.CheckNumber(1))
+		if secs < 0 || math.IsNaN(secs) || math.IsInf(secs, 0) {
+			L.Push(lua.LString("set_command_timeout_s: timeout must be >= 0"))
+			return 1
+		}
+		if limit := maxDriverCommandTimeout.Seconds(); secs > limit {
+			secs = limit
+		}
+		env.setCommandTimeoutS(secs)
 		return 0
 	}))
 
@@ -847,7 +947,7 @@ func registerHost(L *lua.LState, env *HostEnv) {
 			L.Push(lua.LString("no mqtt capability"))
 			return 1
 		}
-		if err := env.allowWrite("mqtt.publish"); err != nil {
+		if err := env.allowMQTTPublish(topic, len(payload)); err != nil {
 			L.Push(lua.LString(err.Error()))
 			return 1
 		}
@@ -944,8 +1044,8 @@ func registerHost(L *lua.LState, env *HostEnv) {
 	}))
 
 	host.RawSetString("modbus_read", L.NewFunction(func(L *lua.LState) int {
-		addr := L.CheckInt(1)
-		count := L.CheckInt(2)
+		addr := checkRegisterArg(L, 1, 0)
+		count := checkRegisterArg(L, 2, 0)
 		kindS := L.CheckString(3)
 		if !env.permissionAllowed("modbus.read") {
 			env.recordPollModbusRead(errors.New("modbus.read: permission not granted"))
@@ -966,7 +1066,7 @@ func registerHost(L *lua.LState, env *HostEnv) {
 			L.Push(lua.LString("unknown modbus kind: " + kindS))
 			return 2
 		}
-		regs, err := env.modbusRead(uint16(addr), uint16(count), kind)
+		regs, err := env.modbusRead(addr, count, kind)
 		if err != nil {
 			L.Push(lua.LNil)
 			L.Push(lua.LString(err.Error()))
@@ -981,8 +1081,8 @@ func registerHost(L *lua.LState, env *HostEnv) {
 	}))
 
 	host.RawSetString("modbus_write", L.NewFunction(func(L *lua.LState) int {
-		addr := L.CheckInt(1)
-		val := L.CheckInt(2)
+		addr := checkRegisterArg(L, 1, 0)
+		val := checkRegisterArg(L, 2, -32768)
 		if env.Modbus == nil {
 			L.Push(lua.LString("no modbus capability"))
 			return 1
@@ -991,7 +1091,7 @@ func registerHost(L *lua.LState, env *HostEnv) {
 			L.Push(lua.LString(err.Error()))
 			return 1
 		}
-		if err := env.Modbus.WriteSingle(uint16(addr), uint16(val)); err != nil {
+		if err := env.Modbus.WriteSingle(addr, val); err != nil {
 			L.Push(lua.LString(err.Error()))
 			return 1
 		}
@@ -999,8 +1099,21 @@ func registerHost(L *lua.LState, env *HostEnv) {
 	}))
 
 	host.RawSetString("modbus_write_multi", L.NewFunction(func(L *lua.LState) int {
-		addr := L.CheckInt(1)
+		addr := checkRegisterArg(L, 1, 0)
 		t := L.CheckTable(2)
+		entries := 0
+		t.ForEach(func(lua.LValue, lua.LValue) { entries++ })
+		if entries != t.Len() {
+			L.ArgError(2, "must be a list with no gaps")
+		}
+		vals := make([]uint16, t.Len())
+		for i := range vals {
+			v, ok := registerWord(t.RawGetInt(i+1), -32768)
+			if !ok {
+				L.ArgError(2, fmt.Sprintf("entry %d must be a number from -32768 to 65535", i+1))
+			}
+			vals[i] = v
+		}
 		if env.Modbus == nil {
 			L.Push(lua.LString("no modbus capability"))
 			return 1
@@ -1009,13 +1122,7 @@ func registerHost(L *lua.LState, env *HostEnv) {
 			L.Push(lua.LString(err.Error()))
 			return 1
 		}
-		vals := make([]uint16, 0, t.Len())
-		t.ForEach(func(_ lua.LValue, v lua.LValue) {
-			if n, ok := v.(lua.LNumber); ok {
-				vals = append(vals, uint16(n))
-			}
-		})
-		if err := env.Modbus.WriteMulti(uint16(addr), vals); err != nil {
+		if err := env.Modbus.WriteMulti(addr, vals); err != nil {
 			L.Push(lua.LString(err.Error()))
 			return 1
 		}
@@ -1211,12 +1318,12 @@ func registerHost(L *lua.LState, env *HostEnv) {
 			if len(via) >= 10 {
 				return fmt.Errorf("stopped after 10 redirects")
 			}
-			// A redirected PATCH is unsafe: Go re-issues 301/302/303 as a
-			// body-less GET, so the device write silently never lands while the
-			// call still reports success. Refuse it — a write must reach the
-			// host it was checked against, or fail loudly.
-			if len(via) > 0 && via[0].Method == "PATCH" {
-				return fmt.Errorf("redirect not followed for PATCH (a redirected write cannot be verified)")
+			// A redirected PATCH or PUT is unsafe: Go re-issues 301/302/303 as
+			// a body-less GET, so the device write silently never lands while
+			// the call still reports success. Refuse it — a write must reach
+			// the host it was checked against, or fail loudly.
+			if len(via) > 0 && (via[0].Method == "PATCH" || via[0].Method == "PUT") {
+				return fmt.Errorf("redirect not followed for %s (a redirected write cannot be verified)", via[0].Method)
 			}
 			// The managed read-only OAuth exception authorizes one exact path.
 			// A 307/308 must not carry its POST body to a device write endpoint.
@@ -1273,6 +1380,10 @@ func registerHost(L *lua.LState, env *HostEnv) {
 			},
 		}
 		httpClient.Transport = tr
+	}
+
+	if env.TrialHTTP != nil {
+		httpClient.Transport = env.TrialHTTP
 	}
 
 	applyHeaders := func(req *net_http.Request, L *lua.LState, argIdx int) {
@@ -1397,60 +1508,70 @@ func registerHost(L *lua.LState, env *HostEnv) {
 	// grant, so granting HTTP for telemetry never implicitly grants the ability
 	// to mutate a device. Same allowlist, TLS pinning and 1MB response cap as
 	// the other verbs.
-	host.RawSetString("http_patch", L.NewFunction(func(L *lua.LState) int {
-		if !env.HTTP {
-			L.Push(lua.LNil)
-			L.Push(lua.LString("http: capability not granted"))
-			return 2
+	//
+	// host.http_put(url, body, headers?) is the same write under PUT, for
+	// device APIs that replace a resource instead of patching it (the
+	// sonnenBatterie JSON API v2 /configurations endpoint). It shares the
+	// allow_write gate and every other rule with http_patch.
+	httpWrite := func(method string) lua.LGFunction {
+		permission := "http." + strings.ToLower(method)
+		return func(L *lua.LState) int {
+			if !env.HTTP {
+				L.Push(lua.LNil)
+				L.Push(lua.LString("http: capability not granted"))
+				return 2
+			}
+			if !env.HTTPAllowWrite {
+				L.Push(lua.LNil)
+				L.Push(lua.LString("http: write not granted (set capabilities.http.allow_write)"))
+				return 2
+			}
+			if err := env.allowWrite(permission); err != nil {
+				L.Push(lua.LNil)
+				L.Push(lua.LString(err.Error()))
+				return 2
+			}
+			url := L.CheckString(1)
+			if ok, reason := hostAllowed(url); !ok {
+				L.Push(lua.LNil)
+				L.Push(lua.LString("http: " + reason))
+				return 2
+			}
+			payload := L.CheckString(2)
+			// Keep the same ordering rule as POST: the registry actor must not send
+			// a default while this older mutating request can still finish normally.
+			req, err := net_http.NewRequest(method, url, strings.NewReader(payload))
+			if err != nil {
+				L.Push(lua.LNil)
+				L.Push(lua.LString(err.Error()))
+				return 2
+			}
+			req.Header.Set("Content-Type", "application/json")
+			applyHeaders(req, L, 3)
+			resp, err := httpClient.Do(req)
+			if err != nil {
+				L.Push(lua.LNil)
+				L.Push(lua.LString(err.Error()))
+				return 2
+			}
+			defer resp.Body.Close()
+			body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+			if err != nil {
+				L.Push(lua.LNil)
+				L.Push(lua.LString(err.Error()))
+				return 2
+			}
+			if resp.StatusCode >= 400 {
+				L.Push(lua.LNil)
+				L.Push(lua.LString(fmt.Sprintf("HTTP %d: %s", resp.StatusCode, string(body))))
+				return 2
+			}
+			L.Push(lua.LString(string(body)))
+			return 1
 		}
-		if !env.HTTPAllowWrite {
-			L.Push(lua.LNil)
-			L.Push(lua.LString("http: write not granted (set capabilities.http.allow_write)"))
-			return 2
-		}
-		if err := env.allowWrite("http.patch"); err != nil {
-			L.Push(lua.LNil)
-			L.Push(lua.LString(err.Error()))
-			return 2
-		}
-		url := L.CheckString(1)
-		if ok, reason := hostAllowed(url); !ok {
-			L.Push(lua.LNil)
-			L.Push(lua.LString("http: " + reason))
-			return 2
-		}
-		payload := L.CheckString(2)
-		// Keep the same ordering rule as POST: the registry actor must not send
-		// a default while this older mutating request can still finish normally.
-		req, err := net_http.NewRequest("PATCH", url, strings.NewReader(payload))
-		if err != nil {
-			L.Push(lua.LNil)
-			L.Push(lua.LString(err.Error()))
-			return 2
-		}
-		req.Header.Set("Content-Type", "application/json")
-		applyHeaders(req, L, 3)
-		resp, err := httpClient.Do(req)
-		if err != nil {
-			L.Push(lua.LNil)
-			L.Push(lua.LString(err.Error()))
-			return 2
-		}
-		defer resp.Body.Close()
-		body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		if err != nil {
-			L.Push(lua.LNil)
-			L.Push(lua.LString(err.Error()))
-			return 2
-		}
-		if resp.StatusCode >= 400 {
-			L.Push(lua.LNil)
-			L.Push(lua.LString(fmt.Sprintf("HTTP %d: %s", resp.StatusCode, string(body))))
-			return 2
-		}
-		L.Push(lua.LString(string(body)))
-		return 1
-	}))
+	}
+	host.RawSetString("http_patch", L.NewFunction(httpWrite("PATCH")))
+	host.RawSetString("http_put", L.NewFunction(httpWrite("PUT")))
 
 	registerHTTPRequest(L, host, env, httpClient, hostAllowed)
 
@@ -1485,7 +1606,7 @@ func registerHost(L *lua.LState, env *HostEnv) {
 				}
 			})
 		}
-		if err := env.WS.Open(url, headers); err != nil {
+		if err := env.WS.Open(luaCallContext(L), url, headers); err != nil {
 			L.Push(lua.LNil)
 			L.Push(lua.LString(err.Error()))
 			return 2
@@ -1709,16 +1830,34 @@ func normalizeHexFingerprint(s string) string {
 	return out
 }
 
+// checkRegisterArg reads argument n as a 16-bit Modbus word and raises a
+// Lua error when it does not fit, so a driver bug cannot reach the wrong
+// register or send a wrapped value.
+func checkRegisterArg(L *lua.LState, n int, lowest lua.LNumber) uint16 {
+	w, ok := registerWord(L.Get(n), lowest)
+	if !ok {
+		L.ArgError(n, fmt.Sprintf("must be a number from %v to 65535", lowest))
+	}
+	return w
+}
+
+// registerWord converts a Lua number to a 16-bit word and cuts off any
+// fraction. Addresses and counts start at 0. A value may go down to
+// -32768 and is sent in two's complement for signed registers.
+func registerWord(v lua.LValue, lowest lua.LNumber) (uint16, bool) {
+	n, ok := v.(lua.LNumber)
+	if !ok || math.IsNaN(float64(n)) || n < lowest || n > 65535 {
+		return 0, false
+	}
+	return uint16(int(n)), true
+}
+
 func modbusKindFromString(s string) (int32, bool) {
 	switch s {
-	case "coil":
-		return 0, true
-	case "discrete":
-		return 1, true
 	case "holding":
-		return 2, true
+		return ModbusHolding, true
 	case "input":
-		return 3, true
+		return ModbusInput, true
 	}
 	return 0, false
 }

@@ -49,10 +49,8 @@ type Publisher struct {
 	stop chan struct{}
 	done chan struct{}
 
-	mu             sync.Mutex
-	lastPublishMs  int64
-	publishedCount int64
-	missingDERs    map[string]bool // one-shot WARN dedupe per (device,type)
+	mu          sync.Mutex
+	missingDERs map[string]bool // one-shot WARN dedupe per (device,type)
 
 	driverInventory       DriverInventoryProvider
 	driverInventoryWake   chan struct{}
@@ -171,36 +169,6 @@ func (p *Publisher) Stop() {
 	}
 	<-p.done
 	p.client.Disconnect(500)
-}
-
-// IsConnected reports whether the paho client currently has an active
-// connection.
-func (p *Publisher) IsConnected() bool {
-	if p == nil || p.client == nil {
-		return false
-	}
-	return p.client.IsConnected()
-}
-
-// LastPublishMs is the Unix-milli timestamp of the most recent successful
-// publish, or 0 if none yet.
-func (p *Publisher) LastPublishMs() int64 {
-	if p == nil {
-		return 0
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.lastPublishMs
-}
-
-// PublishedCount is the lifetime count of successful DER publishes.
-func (p *Publisher) PublishedCount() int64 {
-	if p == nil {
-		return 0
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.publishedCount
 }
 
 func (p *Publisher) run() {
@@ -328,12 +296,7 @@ func (p *Publisher) publishOnce() {
 			tok := p.client.Publish(topic, 0, false, wire)
 			if !tok.WaitTimeout(2*time.Second) || tok.Error() != nil {
 				slog.Warn("nova: publish", "topic", topic, "err", tok.Error())
-				continue
 			}
-			p.mu.Lock()
-			p.lastPublishMs = nowMs
-			p.publishedCount++
-			p.mu.Unlock()
 		}
 	}
 }

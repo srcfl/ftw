@@ -1197,6 +1197,54 @@ func TestAddInjectsGlobalTroubleshootingMode(t *testing.T) {
 	}
 }
 
+// A charger driver learns before its first driver_default_mode whether a
+// loadpoint uses it: Core steers that charger and only reads any other. The
+// answer is live, so the next start follows a changed config.
+func TestStartTellsDriverWhetherALoadpointUsesIt(t *testing.T) {
+	r := NewRegistry(telemetry.NewStore())
+	loadpointDriver := "steered"
+	r.HasLoadpoint = func(driver string) bool { return driver == loadpointDriver }
+	path := writeTestDriver(t, `
+local steered = false
+function driver_init(config)
+  steered = config ~= nil and config._loadpoint == true
+end
+function driver_poll() return 1000 end
+function driver_command(action, w, cmd) end
+function driver_default_mode()
+  host.emit_metric("default_steered", steered and 1 or 0)
+end
+`)
+	steered := config.Driver{Name: "steered", Lua: path, Config: map[string]any{"local": true}}
+	readOnly := config.Driver{Name: "read", Lua: path}
+	for _, cfg := range []config.Driver{steered, readOnly} {
+		if err := r.Add(context.Background(), cfg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	samples := r.tel.FlushSamples()
+	if !sawMetricValue(samples, "steered", "default_steered", 1) {
+		t.Error("the startup default ran before the driver knew a loadpoint uses it")
+	}
+	if !sawMetricValue(samples, "read", "default_steered", 0) {
+		t.Error("a driver with no loadpoint was told one uses it")
+	}
+	if _, ok := steered.Config["_loadpoint"]; ok {
+		t.Error("the runtime loadpoint key leaked into the driver config map")
+	}
+
+	loadpointDriver = "read"
+	r.ShutdownAll()
+	r.tel.FlushSamples()
+	if err := r.Add(context.Background(), readOnly); err != nil {
+		t.Fatal(err)
+	}
+	if !sawMetricValue(r.tel.FlushSamples(), "read", "default_steered", 1) {
+		t.Error("a restart missed the loadpoint the owner added")
+	}
+	r.ShutdownAll()
+}
+
 func TestAddInjectsPVCurtailOwnershipWithoutMutatingConfig(t *testing.T) {
 	r := NewRegistry(telemetry.NewStore())
 	path := writeTestDriver(t, registryPVCurtailConfigTestDriver)
@@ -1330,5 +1378,31 @@ function driver_command(action, w, cmd) end
 	// the operator (and notification rules) see the outage.
 	if h.LastSuccess != nil {
 		t.Errorf("LastSuccess advanced without any host.emit call: %v", h.LastSuccess)
+	}
+}
+
+// The fleet report's share of failed polls counts the poll loop's polls,
+// failed or not, and nothing else.
+func TestRunLoopCountsPollsAndFailedPolls(t *testing.T) {
+	r := NewRegistry(telemetry.NewStore())
+	src := `
+local n = 0
+function driver_init(config) host.set_poll_interval(50) end
+function driver_poll()
+  n = n + 1
+  if n % 2 == 0 then error("meter did not answer") end
+  return 50
+end
+function driver_command(action, w, cmd) end
+`
+	path := writeTestDriver(t, src)
+	if err := r.Add(context.Background(), config.Driver{Name: "d1", Lua: path}); err != nil {
+		t.Fatal(err)
+	}
+	defer r.Remove("d1")
+	time.Sleep(400 * time.Millisecond)
+	polls, errors, _ := r.tel.PollsLastDay(time.Now())
+	if polls < 4 || errors < 2 || errors > polls/2+1 {
+		t.Fatalf("polls %d, failed %d after 400ms of 50ms polls, every second one failing", polls, errors)
 	}
 }

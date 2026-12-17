@@ -46,7 +46,7 @@ const (
 	APIChunkBytes = 12288
 
 	// APIMaxBytes is the most of an answer the box will send. A 4 MB answer
-	// is some 340 chunks, which is fine over a relay and is why the app's
+	// is some 340 chunks, which is fine through FTW Cloud and is why the app's
 	// timeout for this matches its history timeout.
 	APIMaxBytes = 8 << 20
 
@@ -310,7 +310,7 @@ func (h *Handler) gateAPI(caller apiauth.Caller, facts apiauth.RouteFacts, req A
 		if facts.ReplacesAll {
 			// A body that replaces a whole document drops every field the
 			// sender did not know about. On the LAN the browser had just
-			// loaded that document from this box; a phone on a relay, possibly
+			// loaded that document from this box; a phone through FTW Cloud, possibly
 			// a year behind the box, has no such guarantee. The app's sentence
 			// for this is that the setting lives on the box's own page.
 			return &ErrorBody{

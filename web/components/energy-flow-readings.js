@@ -51,9 +51,9 @@ function planetColor(role, watts, thresholdW) {
   }
   if (role === "pv") return isIdle(watts, thresholdW) ? "var(--fg-muted)" : "var(--amber)";
   if (role === "battery") {
-    return isIdle(watts, thresholdW) ? "var(--cyan)" : watts >= 0 ? "var(--green-e)" : "var(--red-e)";
+    return !isIdle(watts, thresholdW) && watts < 0 ? "var(--energy-gives)" : "var(--cyan)";
   }
-  if (role === "ev") return isIdle(watts, thresholdW) ? "var(--white-s)" : "var(--green-e)";
+  if (role === "ev") return isIdle(watts, thresholdW) ? "var(--white-s)" : "var(--violet)";
   return "var(--fg)";
 }
 
@@ -73,11 +73,9 @@ function placeholderPlanet(partial) {
  * @param {object} status  GET /api/status body
  * @param {object} [opts]
  * @param {number} [opts.idleW]
- * @param {(name: string, driver: object, batW: number) => string} [opts.batterySub]
  */
 export function flowReadingsFromStatus(status, opts) {
   const thresholdW = (opts && opts.idleW) || idleW();
-  const batterySub = opts && opts.batterySub;
   const planets = [];
   const today = (status && status.energy && status.energy.today) || {};
   const importWh = num(today.import_wh);
@@ -88,8 +86,8 @@ export function flowReadingsFromStatus(status, opts) {
     { text: `↑ ${formatEnergyToday(today, "export_wh", false)}`, color: "var(--green-e)", bold: true },
   ];
   const batDailyParts = [
-    { text: `↑ ${formatEnergyToday(today, "bat_charged_wh", false)}`, color: "var(--green-e)", bold: true },
-    { text: `↓ ${formatEnergyToday(today, "bat_discharged_wh", false)}`, color: "var(--red-e)", bold: true },
+    { text: `↑ ${formatEnergyToday(today, "bat_charged_wh", false)}`, color: "var(--cyan)", bold: true },
+    { text: `↓ ${formatEnergyToday(today, "bat_discharged_wh", false)}`, color: "var(--energy-gives)", bold: true },
   ];
 
   const gridW = num(status && status.grid_w);
@@ -155,10 +153,10 @@ export function flowReadingsFromStatus(status, opts) {
     if (batW !== null) {
       const bIdle = isIdle(batW, thresholdW);
       const soc = num(d.bat_soc);
-      const defaultSub = d.observe_only === true
-        ? "observe only"
-        : bIdle ? "idle" : batW >= 0 ? "charging" : "discharging";
-      const sub = batterySub ? batterySub(name, d, batW) : defaultSub;
+      // The bubble prints a size, so this line says the direction. The
+      // bubble has no room for "observe only" on the same line; the
+      // component puts it under the title.
+      const sub = bIdle ? "idle" : batW >= 0 ? "charging" : "discharging";
       const planet = {
         id: `bat-${name}`, corner: "top-right", title: "BATTERY", role: "battery", name,
         kw: batW / 1000, toHub: batW < 0,
@@ -169,6 +167,7 @@ export function flowReadingsFromStatus(status, opts) {
         dailyScope: "aggregate",
         dailyAggregateMembers: batDailyMembers,
         clickable: d.observe_only !== true,
+        observeOnly: d.observe_only === true,
       };
       if (online) {
         live.battery = true;
@@ -181,17 +180,25 @@ export function flowReadingsFromStatus(status, opts) {
       }
     }
 
-    const evW = num(d.ev_w);
-    if (evW !== null) {
+    const disconnected = d.ev_connected === false;
+    // An explicit disconnect takes precedence over any lingering power reading.
+    const evW = disconnected ? 0 : num(d.ev_w);
+    if (evW !== null || typeof d.ev_connected === "boolean") {
       const active = !isIdle(evW, thresholdW);
       const planet = {
         id: `ev-${name}`, corner: "bottom-right", title: "EV CHARGER", role: "ev", name,
         kw: Math.abs(evW) / 1000, toHub: false,
         color: planetColor("ev", evW, thresholdW),
-        sub: active ? "charging" : "idle",
+        sub: disconnected ? "not connected" : active ? "charging" : "idle",
         clickable: true,
       };
-      if (online) {
+      if (online && evW === null) {
+        live.ev = true;
+        planets.push(placeholderPlanet({
+          id: planet.id, corner: planet.corner, title: planet.title,
+          role: planet.role, name, sub: "connected · no data", clickable: true,
+        }));
+      } else if (online) {
         live.ev = true;
         planets.push(planet);
       } else {
@@ -208,7 +215,7 @@ export function flowReadingsFromStatus(status, opts) {
   }
 
   // Core says "estimated" when it left an unread device out of Home use.
-  const hasEstimate = status?.load_estimate != null || status?.load_quality === "estimated";
+  const hasEstimate = status?.load_quality === "estimated";
   // Core qualifies this balance, including missing flows and stale meters.
   // A past energy interval is separate from Power now: it must neither hide
   // nor overwrite current household power. Never derive another balance from
@@ -225,10 +232,21 @@ export function flowReadingsFromStatus(status, opts) {
     selfPoweredPctToday = Math.max(0, Math.min(100, (1 - importWh / loadWh) * 100));
   }
 
+  const markedPlanets = withControlMarks(planets, status?.control_feedback, opts?.live !== false);
+  for (const planet of markedPlanets) {
+    const driver = status?.drivers?.[planet.name];
+    if (planet.role !== "ev" || !driverOnline(driver) || opts?.live === false) continue;
+    if (driver?.ev_connected === false) {
+      Object.assign(planet, {placeholder: false, kw: 0, sub: "not connected"});
+    } else if (driver?.ev_connected === true && num(driver.ev_w) === null) {
+      planet.sub = "connected · no data";
+    }
+  }
+
   return {
     load: loadW === null ? null : loadW / 1000,
     loadEstimated: hasEstimate,
-    planets: withControlMarks(planets, status?.control_feedback, opts?.live !== false),
+    planets: markedPlanets,
     selfPoweredPctToday,
   };
 }

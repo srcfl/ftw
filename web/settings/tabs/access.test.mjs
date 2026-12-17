@@ -29,6 +29,7 @@ const registry = {
     "loadpoint.surplus_only.set": "ftw.goals.request",
     "car.goal.set": "ftw.goals.request",
     "car.soc.set": "ftw.goals.request",
+    "battery.goal.set": "ftw.goals.request",
   },
   writeScopes: ["ftw.dispatch.write", "ftw.mode.write", "ftw.dispatch.hold", "ftw.goals.request", "ftw.setup.write"],
   callScopes: ["ftw.setup.write"],
@@ -43,6 +44,22 @@ const registry = {
       { name: "target", label: "The level to reach", kind: "ratio" },
       { name: "ready_by_min", label: "Ready by", kind: "number" },
       { name: "surplus_only", label: "Charge from solar only", kind: "bool" },
+    ],
+    "battery.goal.set": [
+      { name: "soc", label: "Charge level to reach", kind: "ratio" },
+      { name: "by_ms", label: "Deadline in Unix milliseconds", kind: "number" },
+      { name: "cancel", label: "Clear the goal", kind: "bool" },
+    ],
+    "site.limits.set": [
+      { name: "import_ceiling_w", label: "Hourly import limit", kind: "power", unit: "W" },
+      { name: "peak_limit_w", label: "Import limit in peak shaving", kind: "power", unit: "W" },
+      { name: "grid_target_w", label: "Grid power to aim for", kind: "power", unit: "W" },
+    ],
+    "driver.control": [
+      { name: "id", label: "Device", kind: "source" },
+      { name: "control", label: "What to change", kind: "control" },
+      { name: "value", label: "New value", kind: "control_value" },
+      { name: "hold_s", label: "For how long", kind: "duration", unit: "s" },
     ],
   },
 };
@@ -62,10 +79,11 @@ describe("the page's words follow the registry", () => {
     for (const scope of Object.keys(P.SCOPE_WORDS)) assert.ok(agentScopes.includes(scope), scope);
   });
 
-  it("warns that diagnostic access reads full backups that can contain saved credentials", () => {
+  // A backup holds the app link's Noise secret: no assistant downloads one.
+  it("says diagnostic access reads diagnostics, and backups stay on the box", () => {
     const words = P.SCOPE_WORDS["ftw.diag.run"];
-    assert.match(words, /full technical diagnostics, source, logs and backups/);
-    assert.match(words, /backups can contain saved credentials/);
+    assert.match(words, /full technical diagnostics, source and logs/);
+    assert.match(words, /backups stay on the box/);
     assert.doesNotMatch(words, /checks that change nothing/);
   });
 
@@ -218,12 +236,16 @@ describe("what the owner grants", () => {
     // Renewing Sourceful offers nothing past its 14 days.
     assert.deepEqual(P.lengthOptions(P.longestS(box, "support")), [day, 7 * day]);
     assert.equal(P.lengthText(365 * day), "1 year");
-    // The page still starts at a week.
-    assert.equal(P.defaultLength(P.lengthOptions(365 * day)), 7 * day);
+    // The page starts at 90 days, as the apps do (Fredrik, 28 November 2026).
+    assert.equal(P.defaultLength(P.lengthOptions(365 * day)), 90 * day);
+    // A box that names no longest takes 30 days, so that is where it starts.
+    assert.equal(P.defaultLength(P.lengthOptions(Math.min(365 * day, P.longestS({}, "agent")))), 30 * day);
   });
 
-  it("chooses a week unless the offer asks for less", () => {
-    assert.equal(P.defaultLength(P.lengthOptions(30 * 86400)), 7 * 86400);
+  it("chooses 90 days unless the offer or the box takes less", () => {
+    assert.equal(P.defaultLength(P.lengthOptions(365 * 86400)), 90 * 86400);
+    assert.equal(P.defaultLength(P.lengthOptions(90 * 86400)), 90 * 86400);
+    assert.equal(P.defaultLength(P.lengthOptions(30 * 86400)), 30 * 86400);
     assert.equal(P.defaultLength(P.lengthOptions(3 * 86400)), 86400);
     assert.equal(P.defaultLength(P.lengthOptions(3600)), 3600);
   });
@@ -239,25 +261,56 @@ describe("what the owner grants", () => {
   });
 });
 
+describe("FTW Cloud for an assistant", () => {
+  it("is ready once Cloud runs under the current terms, wherever they were accepted", () => {
+    assert.equal(P.cloudReady({ link: "on", cloudTermsAccepted: true, statisticsOnly: false }), true);
+    for (const cloud of [null, { link: "off" }, { link: "ending" }, { link: "on", cloudTermsAccepted: false },
+      { link: "on", cloudTermsAccepted: true, statisticsOnly: true }]) {
+      assert.equal(P.cloudReady(cloud), false, JSON.stringify(cloud));
+    }
+  });
+});
+
 describe("what stops a grant before a code is spent", () => {
   const ok = { box: { offers: true, clock: "ok", lookup: "https://cloud.ftw.energy/oauth/requests", widen: true } };
   const on = { lan_auth: true, configured: true };
 
   it("is nothing once the house password is on and the box can take an offer", () => {
     assert.equal(P.readiness(ok, "", on), null);
+    assert.equal(P.readiness(ok, "", { home_assistant: true, lan_auth: false, configured: false }), null);
   });
 
   it("names each block, in the order to fix them", () => {
     assert.equal(P.readiness(null, "off", on).kind, "unavailable");
     assert.equal(P.readiness(null, "", on).kind, "loading");
-    assert.equal(P.readiness(ok, "", { lan_auth: false, configured: true }).kind, "password");
-    assert.equal(P.readiness(ok, "", { lan_auth: true, configured: false }).kind, "password");
-    assert.equal(P.readiness(ok, "", null).kind, "password");
-    // On the box itself, or through a tunnel, the password does not count.
-    assert.equal(P.readiness({ box: { ...ok.box, widen: false } }, "", on).kind, "here");
+    // No house password yet: the page lets the owner choose one right here.
+    assert.equal(P.readiness(ok, "", { lan_auth: false, configured: false }).kind, "choose");
+    assert.equal(P.readiness(ok, "", { lan_auth: false, configured: true }).kind, "choose");
+    assert.equal(P.readiness(ok, "", { lan_auth: true, configured: false }).kind, "choose");
+    // A box that could not say whether it has one is not offered "choose".
+    assert.equal(P.readiness(ok, "", null).kind, "unknown");
+    // A password, but this browser has not signed in, wherever it runs.
+    assert.equal(P.readiness({ box: { ...ok.box, widen: false } }, "", on).kind, "signin");
     assert.equal(P.readiness({ box: { ...ok.box, offers: false } }, "", on).kind, "keys");
     assert.equal(P.readiness({ box: { ...ok.box, clock: "behind", nowMs: 1, markMs: 2 } }, "", on).kind, "behind");
     assert.equal(P.readiness({ box: { ...ok.box, clock: "unsynced" } }, "", on).kind, "clock");
+  });
+});
+
+describe("the house password in the owner's words", () => {
+  it("never shows the box's own wording for a wrong or short password", () => {
+    assert.match(P.passwordFailureText(401, { error: "invalid password" }), /not the house password.*30 seconds/);
+    assert.match(P.passwordFailureText(401, { error: "valid LAN password required" }), /Sign in with the house password/);
+    const door = "Sign in first: with the house password, or with the claim code on the box's label if you have not set a password.";
+    assert.equal(P.passwordFailureText(401, { error: door }), door);
+    assert.match(P.passwordFailureText(503, {}), /did not answer/);
+    assert.doesNotMatch(P.passwordFailureText(401, { error: "invalid password" }), /loopback|Bearer|curl|docker/i);
+  });
+
+  it("warns about a short password and never refuses it", () => {
+    assert.match(P.shortPasswordHint("1234"), /easy to guess.*still use/);
+    assert.equal(P.shortPasswordHint(""), "");
+    assert.equal(P.shortPasswordHint("eight ch"), "");
   });
 });
 
@@ -339,6 +392,57 @@ describe("a request waiting for the owner", () => {
     assert.equal(P.requestArgs({ op: "x", args: { n: Infinity } }, registry)[0].value, "?");
   });
 
+  it("shows a battery goal's deadline as a date, never as milliseconds", () => {
+    const byMs = Date.UTC(2026, 11, 13, 6, 0);
+    const rows = P.requestArgs({ op: "battery.goal.set", args: { soc: 0.8, by_ms: byMs } }, registry);
+    assert.deepEqual(rows.map((r) => r.label), ["Charge level to reach", "Deadline"]);
+    assert.equal(rows[0].value, "80 %");
+    assert.match(rows[1].value, /2026/);
+    assert.doesNotMatch(rows[1].value, new RegExp(String(byMs)));
+    const odd = P.requestArgs({ op: "battery.goal.set", args: { by_ms: 1e300 } }, registry);
+    assert.equal(odd[0].value, "1e+300");
+  });
+
+  it("shows a soc band's times as dates", () => {
+    const from = Date.UTC(2026, 11, 14, 12, 0);
+    const until = Date.UTC(2026, 11, 14, 17, 0);
+    const reg = {
+      agentArgs: {
+        "battery.soc_band.set": [
+          { name: "min_soc", label: "Minimum charge", kind: "ratio" },
+          { name: "max_soc", label: "Maximum charge", kind: "ratio" },
+          { name: "from_ms", label: "From", kind: "number" },
+          { name: "until_ms", label: "Until", kind: "number" },
+        ],
+      },
+    };
+    const rows = P.requestArgs({
+      op: "battery.soc_band.set",
+      args: { min_soc: 0.5, max_soc: 0.6, from_ms: from, until_ms: until },
+    }, reg);
+    assert.deepEqual(rows.map((r) => r.label), ["Minimum charge", "Maximum charge", "From", "Until"]);
+    assert.equal(rows[0].value, "50 %");
+    assert.equal(rows[1].value, "60 %");
+    assert.match(rows[2].value, /2026/);
+    assert.match(rows[3].value, /2026/);
+    assert.doesNotMatch(rows[2].value, new RegExp(String(from)));
+  });
+
+  it("shows limits to the watt, and one that is off as off", () => {
+    const rows = (args) => P.requestArgs({ op: "site.limits.set", args }, registry).map((r) => r.value);
+    assert.deepEqual(rows({ import_ceiling_w: 6250, peak_limit_w: 4000, grid_target_w: -50 }), ["6.25 kW", "4 kW", "50 W to the grid"]);
+    assert.deepEqual(rows({ grid_target_w: 200 }), ["200 W from the grid"]);
+    assert.deepEqual(rows({ grid_target_w: 0 }), ["0 W"]);
+    assert.deepEqual(rows({ import_ceiling_w: 0, peak_limit_w: 0 }), ["off", "0 W"]);
+  });
+
+  it("shows a device, its control and the value as the box names them", () => {
+    const req = { op: "driver.control", args: { id: "0123456789abcdef", control: "set_offset", value: 2, hold_s: 28800 } };
+    const rows = (names) => P.requestArgs({ ...req, names }, registry).map((r) => r.value);
+    assert.deepEqual(rows({ id: "heat", control: "Heat curve offset", value: "2 °C" }), ["heat", "Heat curve offset", "2 °C", "8 h"]);
+    assert.deepEqual(rows({}), ["0123456789abcdef", "set_offset", "2", "8 h"]);
+  });
+
   it("says how an approved request ended", () => {
     assert.match(P.resultText({ state: "declined" }), /Declined/);
     assert.match(P.resultText({ state: "approved", result: { State: "applied" } }), /made the change/);
@@ -357,7 +461,7 @@ describe("the tab", () => {
 
   it("sits in Settings beside the FTW app, without a Save button", () => {
     assert.match(index, /<button data-tab="app">FTW app<\/button>\s*<button data-tab="access">Access<\/button>/);
-    assert.match(index, /src="\/settings\/tabs\/access\.js\?v=\w+"/);
+    assert.match(index, /src="\/settings\/tabs\/access\.js"/);
     assert.match(shell, /tab === "access"/);
   });
 });

@@ -27,7 +27,7 @@ describe("a new car", () => {
   });
 
   it("sends its name, size in Wh and an optional VIN", () => {
-    const body = P.addBody(" EV6 ", "77,4", "", (b) => b.fill(1));
+    const body = P.addBody(" EV6 ", "77,4", "", "0/0", (b) => b.fill(1));
     assert.deepEqual(body, { id: "01".repeat(16), name: "EV6", capacity_wh: 77400 });
     assert.equal(P.addBody("Model Y", "75", " 5yjygdee0mf000001 ").vin, "5YJYGDEE0MF000001");
   });
@@ -74,6 +74,37 @@ describe("a car's edit", () => {
   });
 });
 
+describe("the most a car charges at", () => {
+  it("offers what cars take, in whole amps, with nothing chosen first", () => {
+    assert.deepEqual(P.chargesChoices({}, false), [
+      ["0/0", "Not set"],
+      ["3680/1", "3.7 kW, one phase"],
+      ["7360/1", "7.4 kW, one phase"],
+      ["7360/2", "7.4 kW, two phases"],
+      ["11040/3", "11 kW, three phases"],
+      ["22080/3", "22 kW, three phases"],
+    ]);
+    assert.match(tab.render(), /<option value="11040\/3">11 kW, three phases<\/option>/);
+  });
+
+  it("keeps a value the box got elsewhere, and says when one is hidden", () => {
+    assert.deepEqual(P.chargesChoices({ max_w: 6600, phases: 1 }, false).at(-1), ["6600/1", "6.6 kW, one phase"]);
+    assert.deepEqual(P.chargesChoices({ max_w: 11000 }, false).at(-1), ["11000/0", "11 kW"]);
+    assert.deepEqual(P.chargesChoices({ max_w: 11040, phases: 3 }, false).length, 6);
+    assert.match(P.chargesChoices({}, true)[0][1], /^Hidden/);
+  });
+
+  it("sends the watts and the phases together, only when they change", () => {
+    const car = { id: "a".repeat(32), name: "Car 1", capacity_wh: 60000, max_w: 11040, phases: 3 };
+    assert.equal(P.updateBody(car, "Car 1", "60", "11040/3"), null);
+    assert.deepEqual(P.updateBody(car, "Car 1", "60", "7360/2"), { max_w: 7360, phases: 2 });
+    assert.deepEqual(P.updateBody(car, "Car 1", "60", "0/0"), { max_w: 0, phases: 0 }, "not set clears both");
+    const added = P.addBody("Leaf", "40", "", "7360/1");
+    assert.equal(added.max_w, 7360);
+    assert.equal(added.phases, 1);
+  });
+});
+
 describe("how the box knows a car", () => {
   it("lists the VIN, the level sources and the charger tags", () => {
     const rows = P.knownBy({ vin: "5YJYGDEE0MF000001", make: "Tesla", sources: ["tesla-ha"], identifiers: ["RFID-1", "MAC-2"] });
@@ -114,7 +145,7 @@ describe("a refusal in words", () => {
 describe("the tab", () => {
   it("sits beside Chargers and loads", () => {
     assert.match(index, /data-tab="loadpoints">Chargers<\/button>\s*<button data-tab="cars">Cars<\/button>/);
-    assert.match(index, /<script src="\/settings\/tabs\/cars\.js\?v=\w+"><\/script>/);
+    assert.match(index, /<script src="\/settings\/tabs\/cars\.js"><\/script>/);
     assert.match(tab.render(), /id="cars-list"/);
     assert.match(tab.render(), /id="cars-add"/);
   });

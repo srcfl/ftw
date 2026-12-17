@@ -104,15 +104,16 @@ func (s *Server) handlePVManualHold(w http.ResponseWriter, r *http.Request) {
 		limitW = 0
 	}
 
-	expires := time.Now().Add(time.Duration(req.HoldS) * time.Second)
+	now := time.Now()
 	hold := control.PVManualHold{
 		Driver:    req.Driver,
 		LimitW:    limitW,
-		ExpiresAt: expires,
+		ExpiresAt: now.Add(time.Duration(req.HoldS) * time.Second),
 	}
-	s.deps.CtrlMu.Lock()
-	s.deps.Ctrl.SetPVManualHold(hold)
-	s.deps.CtrlMu.Unlock()
+	if err := s.HoldSolar(hold, now); err != nil {
+		writeControlRefusal(w, err)
+		return
+	}
 
 	slog.Info("pv manual hold installed",
 		"driver", req.Driver,
@@ -127,9 +128,10 @@ func (s *Server) handlePVManualHoldClear(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, 503, map[string]string{"error": "control state not available"})
 		return
 	}
-	s.deps.CtrlMu.Lock()
-	s.deps.Ctrl.ClearPVManualHold()
-	s.deps.CtrlMu.Unlock()
+	if err := s.ClearSolarHold("", time.Now()); err != nil {
+		writeControlRefusal(w, err)
+		return
+	}
 	slog.Info("pv manual hold cleared")
 	writeJSON(w, 200, pvManualHoldResponse{Active: false})
 }
@@ -139,9 +141,7 @@ func (s *Server) handlePVManualHoldGet(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 503, map[string]string{"error": "control state not available"})
 		return
 	}
-	s.deps.CtrlMu.Lock()
-	h, active := s.deps.Ctrl.GetPVManualHold(time.Now())
-	s.deps.CtrlMu.Unlock()
+	h, active := s.SolarHold(time.Now())
 	writeJSON(w, 200, pvManualHoldResponseFrom(h, active))
 }
 

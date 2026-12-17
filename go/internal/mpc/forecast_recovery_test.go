@@ -18,16 +18,16 @@ import (
 func TestNativePlannerRetainsPricesAndHorizonAfterBadForecast(t *testing.T) {
 	for _, fault := range []string{"primary", "legacy", "both", "legacy only", "nan load", "infinite load", "negative load", "both nan", "huge load", "risk nan load", "risk load", "risk energy"} {
 		t.Run(fault, func(t *testing.T) {
-			svc := shadowTestService(t)
+			svc := plannerTestService(t)
 			worker := nativeWorker(t, 500*time.Millisecond)
-			t.Cleanup(func() { svc.replanWG.Wait(); svc.shadowWG.Wait(); _ = worker.Close() })
+			t.Cleanup(func() { svc.replanWG.Wait(); _ = worker.Close() })
 			svc.Optimizer = &EnergyplanOptimizer{ExternalOptimizer: worker}
 			start := time.Now().UTC().Truncate(time.Hour)
 			svc.now = func() time.Time { return start.Add(5 * time.Minute) }
 			svc.FuseMaxW, svc.BaseLoad, svc.PVForecastSafetyK = 17250, 800, 1
 			svc.Defaults.Mode = ModeArbitrage
 			svc.Defaults.MaxChargeW, svc.Defaults.MaxDischargeW = 0, 0
-			svc.Loadpoint = func(int) *LoadpointSpec {
+			svc.Loadpoint = func() *LoadpointSpec {
 				return &LoadpointSpec{ID: "car", CapacityWh: 10000, InitialSoC: .2, SoCMax: 1, PluggedIn: true,
 					TargetSoC: .8, TargetSlotIdx: 3, Levels: 11, MaxChargeW: 11000, MinChargeW: 4140,
 					AllowedStepsW: []float64{0, 4140, 6900, 11000}, ChargeEfficiency: .9, NoBatteryToEV: true}
@@ -207,7 +207,7 @@ func TestForecastRecoveryOnlyHandlesStructuredInfeasibility(t *testing.T) {
 func TestRecordMarksOnlyRecoveredLoads(t *testing.T) {
 	for _, invalid := range []bool{false, true} {
 		t.Run(map[bool]string{false: "live meter", true: "invalid model load"}[invalid], func(t *testing.T) {
-			svc := shadowTestService(t)
+			svc := plannerTestService(t)
 			start := time.Now().UTC().Truncate(time.Hour)
 			svc.now = func() time.Time { return start.Add(5 * time.Minute) }
 			svc.HouseholdMeasurement = func() telemetry.ForecastReading {

@@ -422,7 +422,7 @@ func TestCarOps(t *testing.T) {
 	h := newHarness(t, homeConfig(), nil, nil)
 	h.start()
 	id := h.only().ID
-	car, err := h.rt.SetGoal(id, &protocol.CarGoal{TargetPermille: 700, ReadyByMin: 480}, false, boolp(true))
+	car, err := h.rt.SetGoal(id, GoalEdit{One: &protocol.CarGoal{TargetPermille: 700, ReadyByMin: 480}}, boolp(true))
 	if err != nil || car.Goal == nil || car.Goal.Days != 0 || !car.SurplusOnly {
 		t.Fatalf("goal %+v %v", car, err)
 	}
@@ -433,7 +433,7 @@ func TestCarOps(t *testing.T) {
 	if err != nil || car.SocSource != protocol.CarSoCManual || *car.SocPermille != 420 {
 		t.Fatalf("level %+v %v", car, err)
 	}
-	if _, err := h.rt.SetGoal("nope", nil, true, nil); err != ErrUnknownCar {
+	if _, err := h.rt.SetGoal("nope", GoalEdit{Clear: true}, nil); err != ErrUnknownCar {
 		t.Fatalf("unknown car: %v", err)
 	}
 	if _, err := h.rt.SetSessionCar("easee", "", id); err != ErrUnplugged {

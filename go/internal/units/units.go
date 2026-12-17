@@ -119,11 +119,6 @@ func PermilleFromFraction(f float64) int64 {
 	return int64(math.Round(ClampFraction(f) * 1000.0))
 }
 
-// FractionFromPermille is the appproto inbound door.
-func FractionFromPermille(p int64) float64 {
-	return ClampFraction(float64(p) / 1000.0)
-}
-
 // ValidFraction reports whether f is a finite value in [0, 1].
 func ValidFraction(f float64) bool {
 	return !math.IsNaN(f) && !math.IsInf(f, 0) && f >= 0 && f <= 1

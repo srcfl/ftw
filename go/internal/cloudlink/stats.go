@@ -28,6 +28,12 @@ func (w *writer) statistics(snap grantSnapshot, st *cadence, now time.Time) erro
 		!slices.Contains(g.Purposes, protocol.CloudPurposeStats) || !w.link.clockSynced() {
 		return nil
 	}
+	// Only Cloud under the current terms sends an hour. Older terms, or a
+	// statistics-only link an earlier release left, send none, whatever the
+	// grant still carries.
+	if !cloudCoversStatistics(g) {
+		return nil
+	}
 	hour := now.UTC().Truncate(time.Hour).Add(-time.Hour).UnixMilli()
 	if hour < g.StatsAtMs || st.statsHour == hour || now.Sub(st.statsCheckedAt) < time.Minute {
 		return nil

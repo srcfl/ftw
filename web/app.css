@@ -30,12 +30,6 @@ body.ftw-app > header {
   z-index: 10;
 }
 
-/* Drawer-only Live / Diagnose nav duplicates are hidden everywhere by
-   default and only revealed when the mobile drawer is open (see the
-   ≤720 px block further down). The primary .app-tabs in the header
-   row is what the operator sees on wider viewports. */
-body.ftw-app .drawer-nav-btn { display: none; }
-
 body.ftw-app main {
   max-width: 1560px;
   margin: 0 auto;
@@ -53,10 +47,6 @@ body.ftw-app .view-heading h2 {
   font-family: var(--sans);
   font-size: clamp(20px, 2.4vw, 28px);
   letter-spacing: -0.025em;
-}
-body.ftw-app .view-heading > p:last-child {
-  max-width: 62ch;
-  color: var(--fg-dim);
 }
 body.ftw-app .view-kicker {
   color: var(--accent-e);
@@ -94,8 +84,7 @@ body.ftw-app > header {
    (minus the side pads on main), giving the same alignment without
    explicit margin math. */
 body.ftw-app > header .header-logo {
-  height: 30px;
-  border-radius: 6px;
+  height: 29px;
 }
 body.ftw-app .app-tabs {
   gap: 4px;
@@ -209,7 +198,7 @@ body.ftw-app .icon-btn:hover {
 }
 body.ftw-app .icon-btn[aria-pressed="true"] {
   color: var(--fg);
-  background: oklch(0.3 0.1 var(--accent-hue) / 0.2);
+  background: color-mix(in oklab, var(--accent-e) 12%, transparent);
   border-color: var(--accent-e);
 }
 body.ftw-app .icon-btn[aria-pressed="true"]:hover {
@@ -258,10 +247,6 @@ body.ftw-app .overview-heading p {
 }
 body.ftw-app .overview-heading h2 {
   margin-top: 3px;
-}
-body.ftw-app .overview-heading > div:first-child > p:last-child {
-  max-width: 62ch;
-  color: var(--fg-dim);
 }
 
 /* Direct child of the 12-column Overview grid: span the row or the
@@ -346,7 +331,7 @@ body.ftw-app #overview-cars[hidden] {
   display: none !important;
 }
 body.ftw-app .overview-cars-age {
-  color: var(--amber);
+  color: var(--fg-dim);
   font-family: var(--mono);
   font-size: 11px;
 }
@@ -410,6 +395,15 @@ body.ftw-app .car-tile-foot {
   gap: 10px;
   margin-top: 4px;
 }
+body.ftw-app .car-tile-facts {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+body.ftw-app .car-tile-facts .car-tile-open {
+  flex: none;
+}
 body.ftw-app .car-tile-open {
   padding: 0.3rem 0;
   border: 0;
@@ -434,15 +428,122 @@ body.ftw-app .overview-health-dot {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: var(--red-e);
-  box-shadow: 0 0 0 3px color-mix(in oklch, var(--red-e) 14%, transparent);
+  background: var(--alarm);
+  box-shadow: 0 0 0 3px color-mix(in oklch, var(--alarm) 14%, transparent);
 }
 body.ftw-app .overview-health.is-connected {
   color: var(--fg-dim);
 }
+/* Light means live: the box answers, but a device does not, so the dot is
+   a ring and never green. */
 body.ftw-app .overview-health.is-connected .overview-health-dot {
-  background: var(--green-e);
-  box-shadow: 0 0 0 3px color-mix(in oklch, var(--green-e) 14%, transparent);
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--fg-muted);
+}
+body.ftw-app .overview-health.is-live .overview-health-dot {
+  background: var(--live);
+  box-shadow: 0 0 0 3px color-mix(in oklch, var(--live) 14%, transparent);
+}
+body.ftw-app #overview-quiet {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 16px;
+  padding: 14px 16px;
+  border-color: color-mix(in oklch, var(--alarm) 45%, var(--line));
+}
+/* The one-time research question: full row, two answers of equal weight. */
+body.ftw-app #research-ask {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 8px;
+  padding: 14px 16px;
+}
+body.ftw-app #research-ask[hidden] {
+  display: none !important;
+}
+body.ftw-app #research-ask h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+body.ftw-app #research-ask p {
+  margin: 0;
+  font-size: 0.9rem;
+}
+body.ftw-app #research-ask .research-ask-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+body.ftw-app #research-ask .research-ask-answer {
+  min-width: 7rem;
+  margin-top: 0;
+  border-color: var(--fg-dim);
+  color: var(--fg);
+  font-size: 0.85rem;
+}
+body.ftw-app #research-ask .research-ask-answer:hover:not(:disabled) {
+  border-color: var(--fg);
+}
+body.ftw-app #research-ask a {
+  color: var(--accent-e);
+  font-size: 0.85rem;
+}
+body.ftw-app #research-ask .research-ask-error {
+  color: var(--alarm);
+}
+body.ftw-app #overview-quiet[hidden] {
+  display: none !important;
+}
+body.ftw-app #overview-quiet ul {
+  flex: 1 1 18rem;
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.9rem;
+}
+body.ftw-app #overview-quiet li::before {
+  content: "▲ ";
+  color: var(--alarm);
+}
+body.ftw-app #overview-quiet small {
+  display: block;
+  margin-top: 2px;
+  color: var(--fg-muted);
+  font-family: var(--mono);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+body.ftw-app .overview-price-note {
+  margin: 10px 0 0;
+  font-size: 0.8rem;
+}
+body.ftw-app .overview-price-note[hidden] {
+  display: none;
+}
+body.ftw-app .overview-price-note button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fg-dim);
+  font: inherit;
+  text-align: left;
+  text-decoration: underline;
+  cursor: pointer;
+}
+body.ftw-app #overview-quiet button {
+  padding: 0.3rem 0;
+  border: 0;
+  background: none;
+  color: var(--accent-e);
+  font: inherit;
+  font-size: 0.9rem;
+  text-decoration: underline;
+  cursor: pointer;
 }
 body.ftw-app .section-kicker {
   margin: 0 0 3px;
@@ -683,6 +784,8 @@ body.ftw-app .overview-plan-constraint {
   margin-top: 4px;
   color: var(--fg-muted);
 }
+body.ftw-app .overview-plan-constraint:empty,
+body.ftw-app #plan-constraint:empty { display: none; }
 body.ftw-app .overview-detail-link {
   align-self: flex-start;
   margin-top: auto;
@@ -746,10 +849,10 @@ body.ftw-app .val-import      { color: var(--red-e); }
 body.ftw-app .val-export      { color: var(--green-e); }
 body.ftw-app .val-generation  { color: var(--amber); }
 body.ftw-app .val-charging    { color: var(--cyan); }
-body.ftw-app .val-discharging { color: var(--cyan-dim); }
+body.ftw-app .val-discharging { color: var(--energy-gives); }
 body.ftw-app .val-neutral     { color: var(--fg); }
-body.ftw-app .val-ev-charging { color: var(--green-e); }
-body.ftw-app .val-ev-connected{ color: var(--amber); }
+/* "Unknown" is no reading, not an import or an export: no direction colour. */
+body.ftw-app .is-unknown      { color: var(--fg-muted); }
 
 /* Fuse — own row, one box per phase. */
 body.ftw-app .fuse-row {
@@ -814,7 +917,7 @@ body.ftw-app .fuse-phase-col .fuse-phase-w {
   padding: 0 4px;
 }
 body.ftw-app .fuse-phase-col .fuse-phase-w.export {
-  color: var(--cyan);
+  color: var(--green-e);
 }
 body.ftw-app .fuse-phase-box .fuse-phase-label {
   font-family: var(--mono);
@@ -857,11 +960,7 @@ body.ftw-app .fuse-fill {
   background: var(--green-e);
   transition: width 0.3s, background 0.3s;
 }
-body.ftw-app .fuse-phase-fill.warn,
-body.ftw-app .fuse-fill.warn { background: var(--amber); }
-body.ftw-app .fuse-phase-fill.crit,
-body.ftw-app .fuse-fill.crit { background: var(--red-e); }
-body.ftw-app .fuse-phase-fill.export { background: var(--cyan); }
+body.ftw-app .fuse-phase-fill.export { background: var(--green-e); }
 body.ftw-app .fuse-bar {
   /* Fallback single-bar track (used when the site meter doesn't
      report per-phase amperage). Same theme-aware background as the
@@ -887,35 +986,6 @@ body.ftw-app .fuse-fallback-value {
    `range="week"|"month"` attribute onto every child tile so the
    pill drives all three charts in lock-step. */
 body.ftw-app .history-row {
-  margin-top: 12px;
-}
-/* Savings row — one card wide; web component owns its own chrome.
-   Just sets the top margin so it doesn't collide with the history
-   wrapper above. */
-body.ftw-app .savings-row {
-  margin-top: 12px;
-}
-body.ftw-app .history-technical {
-  margin-top: 18px;
-  padding: 14px 16px 16px;
-  border: 1px solid var(--line-soft);
-  border-radius: var(--radius-md);
-  background: color-mix(in oklch, var(--ink-raised) 58%, transparent);
-}
-body.ftw-app .history-technical-label {
-  margin: 0 0 8px;
-  color: var(--fg-muted);
-  font-family: var(--mono);
-  font-size: 9px;
-  font-weight: 650;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
-}
-body.ftw-app .history-technical .energy-history-header,
-body.ftw-app .history-technical .diagnose-header {
-  margin-top: 0;
-}
-body.ftw-app .history-technical-plan {
   margin-top: 12px;
 }
 body.ftw-app .history-group {
@@ -988,6 +1058,9 @@ body.ftw-app .history-toggle::before {
   transition: transform 260ms cubic-bezier(0.4, 0, 0.2, 1);
   z-index: 0;
 }
+body.ftw-app #history-toggle::before {
+  width: calc(33.333% - 1.3px);
+}
 /* Slide the amber pill to the right side of the toggle when the
    second option is active. Generalised so both Week/Month
    (data-active="month") and Bars/Cakes (data-active="cakes") share
@@ -997,6 +1070,9 @@ body.ftw-app .history-toggle[data-active="month"]::before,
 body.ftw-app .history-toggle[data-active="cakes"]::before {
   transform: translateX(100%);
 }
+body.ftw-app #history-toggle[data-active="this-month"]::before { transform: translateX(100%); }
+body.ftw-app #history-toggle[data-active="last-month"]::before { transform: translateX(200%); }
+body.ftw-app #history-toggle[data-active="picked-month"]::before { opacity: 0; }
 body.ftw-app .history-toggle button {
   position: relative;
   z-index: 1;
@@ -1012,12 +1088,42 @@ body.ftw-app .history-toggle button {
   cursor: pointer;
   transition: color 220ms ease;
 }
-body.ftw-app .history-toggle button.active { color: #0a0a0a; }
+body.ftw-app .history-toggle button.active { color: var(--on-accent); }
 body.ftw-app .history-toggle button:not(.active):hover { color: var(--fg); }
 body.ftw-app .history-toggle button:focus-visible {
   outline: 1px solid var(--accent-e);
   outline-offset: 2px;
   border-radius: 999px;
+}
+body.ftw-app .history-month-picker-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+body.ftw-app .history-month-picker {
+  min-height: 32px;
+  padding: 4px 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--ink-sunken);
+  color: var(--fg-label);
+  font: 500 11px var(--mono);
+}
+body.ftw-app .history-month-picker:focus-visible {
+  outline: 1px solid var(--accent-e);
+  outline-offset: 2px;
+}
+body.ftw-app #history-toggle button {
+  min-height: 32px;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  padding-inline: 10px;
 }
 /* Inner tile grid — 2×2 on desktop (Imported / Produced / Consumed /
    Exported), collapses to one column on narrow viewports so each
@@ -1086,12 +1192,6 @@ body.ftw-app .energy-tile .card-value {
   body.ftw-app .summary-cards { grid-template-columns: repeat(2, 1fr); }
 }
 
-/* ---- Controls row (strategy + sliders) ---- */
-body.ftw-app .controls-row {
-  grid-template-columns: 1.2fr 1fr 1fr;
-  gap: 12px;
-  margin-top: 4px;
-}
 body.ftw-app .control-card {
   background: var(--ink-raised);
   border: 1px solid var(--line);
@@ -1167,7 +1267,7 @@ body.ftw-app .mode-buttons button:hover {
   color: var(--fg);
 }
 body.ftw-app .mode-buttons button.active {
-  background: oklch(0.3 0.1 var(--accent-hue) / 0.25);
+  background: color-mix(in oklab, var(--accent-e) 14%, transparent);
   border-color: var(--accent-e);
   color: var(--fg);
 }
@@ -1228,7 +1328,7 @@ body.ftw-app .plan-style-steps button:hover {
   color: var(--fg);
 }
 body.ftw-app .plan-style-steps button[aria-checked="true"] {
-  background: oklch(0.3 0.1 var(--accent-hue) / 0.35);
+  background: color-mix(in oklab, var(--accent-e) 18%, transparent);
   box-shadow: inset 0 0 0 1px var(--accent-e);
   color: var(--fg);
 }
@@ -1267,11 +1367,12 @@ body.ftw-app .plan-style-note {
   color: var(--fg-dim);
 }
 body.ftw-app .plan-style-note .btn-link {
+  padding-left: 0;
   font-family: var(--sans);
   font-size: 13px;
 }
 body.ftw-app .plan-style-status {
-  color: var(--red-e);
+  color: var(--alarm);
 }
 /* The numbers describe the plan that is still running until the new one
    lands, so they step back while the box replans. */
@@ -1364,10 +1465,12 @@ body.ftw-app .plan-strategy .strategy-hint {
 /* "Use the plan" is the one action on this card while a manual mode
    drives, so it takes the accent the mode buttons do not — and only the
    width its label needs. */
-body.ftw-app #plan-use-row {
+body.ftw-app #plan-use-row,
+body.ftw-app #plan-restart-row {
   margin-top: 12px;
 }
-body.ftw-app .mode-buttons #plan-use-btn {
+body.ftw-app .mode-buttons #plan-use-btn,
+body.ftw-app .mode-buttons #plan-restart-btn {
   flex: 0 0 auto;
   background: var(--accent-e);
   border: 1px solid var(--accent-e);
@@ -1375,10 +1478,28 @@ body.ftw-app .mode-buttons #plan-use-btn {
   font-weight: 600;
   padding: 8px 16px;
 }
-body.ftw-app .mode-buttons #plan-use-btn:hover {
+body.ftw-app .mode-buttons #plan-use-btn:hover,
+body.ftw-app .mode-buttons #plan-restart-btn:hover {
   background: var(--accent-e);
   color: var(--on-accent);
   opacity: 0.9;
+}
+body.ftw-app .plan-use-status {
+  margin: 8px 0 0;
+  max-width: 70ch;
+  color: var(--fg);
+  font-family: var(--sans);
+  font-size: 13px;
+  line-height: 1.45;
+}
+body.ftw-app .plan-use-status.is-error {
+  color: var(--alarm);
+}
+/* The card hides what does not apply yet (plan-use.js planCardView). Rows
+   here set their own display, which would otherwise win over [hidden]. */
+body.ftw-app .plan-strategy [hidden],
+body.ftw-app .plan-now [hidden] {
+  display: none;
 }
 body.ftw-app .engine-details {
   margin-top: 16px;
@@ -1465,8 +1586,7 @@ body.ftw-app .plan-horizon button {
 body.ftw-app .plan-horizon button:hover { color: var(--fg); }
 body.ftw-app .plan-horizon button.active {
   background: var(--accent-e);
-  /* On-accent text is near-black per the shared design system, never white. */
-  color: #0a0a0a;
+  color: var(--on-accent);
 }
 
 body.ftw-app .chart-title-row {
@@ -1568,7 +1688,6 @@ body.ftw-app .live-plan-row {
 }
 @media (max-width: 1100px) {
   body.ftw-app .live-plan-row { grid-template-columns: 1fr; }
-  body.ftw-app .controls-row  { grid-template-columns: 1fr; }
 }
 
 body.ftw-app #chart-section,
@@ -1637,9 +1756,17 @@ body.ftw-app .live-stat-value {
 }
 body.ftw-app .live-stat-value.is-import   { color: var(--red-e); }
 body.ftw-app .live-stat-value.is-export   { color: var(--green-e); }
-body.ftw-app .live-stat-value.is-charging { color: var(--accent-e); }
-body.ftw-app .live-stat-value.is-discharging { color: var(--blue-e, #60a5fa); }
+body.ftw-app .live-stat-value.is-charging { color: var(--cyan); }
+body.ftw-app .live-stat-value.is-discharging { color: var(--energy-gives); }
 body.ftw-app .live-stat-value.is-neutral { color: var(--fg-dim); }
+/* The direction word under a two-way value, so a narrow cell keeps the
+   size on one line. */
+body.ftw-app .live-stat-dir {
+  display: block;
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+}
 
 /* 24 h battery + SoC history block — sits below the live power chart.
  * Section label matches the Plan card's chart-section labels. */
@@ -1686,12 +1813,9 @@ body.ftw-app .range-buttons button:not(.active):hover {
   border-color: var(--fg-dim);
 }
 body.ftw-app .range-buttons button.active {
-  /* On-accent text per the shared design system is near-black, not white — so the
-     amber ON state is readable in both themes and stops looking
-     washed-out in light mode where the old oklch(0.15 …) barely
-     differed from pure black. */
+  /* The ON state is ink with --on-accent text, so it reads in both themes. */
   background: var(--accent-e);
-  color: #0a0a0a;
+  color: var(--on-accent);
   border-color: var(--accent-e);
   font-weight: 600;
 }
@@ -1758,19 +1882,21 @@ body.ftw-app .plan-now-secondary > div {
   flex-direction: column;
   gap: 2px;
 }
+/* One column per shown cell: Expected charge goes without a battery and
+   Planner shows in the Advanced view only. The first cell always shows. */
 body.ftw-app .plan-now-meta {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
   margin: 0;
   border-top: 1px solid var(--line);
 }
 body.ftw-app .plan-now-meta > div {
   min-width: 0;
   padding: 9px 16px 11px;
-  border-right: 1px solid var(--line);
 }
-body.ftw-app .plan-now-meta > div:last-child {
-  border-right: 0;
+body.ftw-app .plan-now-meta > div + div {
+  border-left: 1px solid var(--line);
 }
 body.ftw-app .plan-now-meta dt {
   margin: 0 0 3px;
@@ -1831,8 +1957,8 @@ body.ftw-app .plan-state-badge {
   text-transform: uppercase;
 }
 body.ftw-app .plan-state-badge.is-active {
-  border-color: color-mix(in oklch, var(--green-e) 55%, var(--line));
-  color: var(--green-e);
+  border-color: color-mix(in oklab, var(--live) 55%, var(--line));
+  color: var(--live);
 }
 body.ftw-app .plan-state-badge.is-warn {
   border-color: color-mix(in oklch, var(--accent-e) 60%, var(--line));
@@ -1865,43 +1991,11 @@ body.ftw-app .plan-warning-details > pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-body.ftw-app .plan-help {
-  font-family: var(--sans);
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--fg-muted);
-  margin: 6px 0 4px;
-  max-width: 68ch;
-}
 body.ftw-app .plan-actions { gap: 10px; display: flex; align-items: center; }
-
-/* The "why is it doing that?" escape hatch, below the chart because
-   that's where the question forms. Understated: it should be findable
-   when something looks wrong, not compete with the plan itself. */
-body.ftw-app .plan-help-request {
-  margin: 10px 0 2px;
-  padding-top: 10px;
-  border-top: 1px solid var(--border);
-}
-body.ftw-app .plan-help-request button { padding-left: 0; }
-body.ftw-app .plan-help-request button[disabled] {
-  opacity: 0.6;
-  cursor: default;
-  text-decoration: none;
-}
-body.ftw-app .plan-help-request small {
-  display: block;
-  font-family: var(--sans);
-  font-size: 11px;
-  line-height: 1.5;
-  color: var(--fg-muted);
-  margin-top: 2px;
-  max-width: 68ch;
-}
 
 body.ftw-app .more-actions {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
   gap: 12px;
   margin-bottom: 18px;
 }
@@ -1920,6 +2014,7 @@ body.ftw-app .more-action {
   text-decoration: none;
   cursor: pointer;
 }
+body.ftw-app .more-action[disabled] { cursor: default; opacity: 0.7; }
 body.ftw-app .more-action:hover {
   border-color: var(--accent-e);
   background: color-mix(in oklch, var(--ink-raised) 92%, var(--accent-e));
@@ -1930,6 +2025,12 @@ body.ftw-app .more-action > span:last-child {
   gap: 2px;
 }
 body.ftw-app .more-action small { color: var(--fg-dim); }
+body.ftw-app .more-help-title {
+  margin: 6px 0 10px;
+  color: var(--fg-dim);
+  font-size: 0.9rem;
+  font-weight: 600;
+}
 body.ftw-app .more-action-icon {
   display: grid;
   flex: 0 0 36px;
@@ -2079,16 +2180,6 @@ body.ftw-app .modal-close {
 body.ftw-app .modal-close:hover {
   color: var(--fg);
 }
-body.ftw-app .ev-cover-info {
-  background: rgba(251,191,36,0.10);
-  border: 1px solid rgba(251,191,36,0.22);
-  border-radius: var(--radius-sm);
-  color: var(--fg);
-  font-size: 0.78rem;
-  line-height: 1.4;
-  margin-top: 10px;
-  padding: 8px 10px;
-}
 body.ftw-app .modal-tabs {
   gap: 0;
   padding: 8px 16px 0;
@@ -2204,20 +2295,20 @@ body.ftw-app .btn-add:disabled {
   opacity: 0.75;
 }
 body.ftw-app .btn-remove {
-  color: var(--red-e);
+  color: var(--alarm);
   flex: 0 0 auto;
 }
 body.ftw-app .btn-remove:hover {
   background: transparent;
-  border-color: var(--red-e);
+  border-color: var(--alarm);
 }
 body.ftw-app .settings-status {
   color: var(--fg-muted);
   font-family: var(--mono);
 }
-body.ftw-app .settings-status.success { color: var(--green-e); }
-body.ftw-app .settings-status.warning { color: var(--amber); }
-body.ftw-app .settings-status.error { color: var(--red-e); }
+body.ftw-app .settings-status.success { color: var(--live); }
+body.ftw-app .settings-status.warning { color: var(--alarm); }
+body.ftw-app .settings-status.error { color: var(--alarm); }
 body.ftw-app .creds-badge {
   border-radius: 999px;
   font-family: var(--mono);
@@ -2226,9 +2317,9 @@ body.ftw-app .creds-badge {
   text-transform: uppercase;
 }
 body.ftw-app .creds-badge.creds-saved {
-  background: color-mix(in srgb, var(--green-e) 10%, transparent);
-  border-color: color-mix(in srgb, var(--green-e) 35%, transparent);
-  color: var(--green-e);
+  background: color-mix(in srgb, var(--live) 10%, transparent);
+  border-color: color-mix(in srgb, var(--live) 35%, transparent);
+  color: var(--live);
 }
 body.ftw-app .creds-badge.creds-missing {
   background: color-mix(in srgb, var(--accent-e) 10%, transparent);
@@ -2259,6 +2350,15 @@ body.ftw-app .drv-module-detail,
 body.ftw-app .drv-version-detail {
   color: var(--fg-muted);
   font-size: 0.75rem;
+}
+/* FTW reads this device but cannot control it. A plain sentence, set apart
+   so it is read before anyone relies on the device. */
+body.ftw-app .read-only-note {
+  border-left: 2px solid var(--accent-e, var(--fg-muted));
+  color: var(--fg);
+  font-size: 0.8rem;
+  margin: 6px 0 10px;
+  padding: 2px 0 2px 8px;
 }
 /* What changed in a version: a quiet link beside the prose, not a button. */
 body.ftw-app .drv-version-changes {
@@ -2344,12 +2444,6 @@ body.ftw-app .drv-catalog-tag {
   padding: 1px 7px;
   text-transform: uppercase;
 }
-/* Four of thirty-seven have run on customer hardware. That is the difference
-   worth showing, so it is the only tag that carries colour. */
-body.ftw-app .drv-catalog-proven {
-  border-color: color-mix(in srgb, var(--green-e) 40%, transparent);
-  color: var(--green-e);
-}
 body.ftw-app .drv-catalog-unproven {
   border-color: color-mix(in srgb, var(--accent-e) 30%, transparent);
   color: var(--accent-e);
@@ -2360,6 +2454,14 @@ body.ftw-app .drv-catalog-foot {
   font-size: 0.66rem;
   line-height: 1.35;
 }
+/* What the driver says to turn on at the device before FTW can read it. */
+body.ftw-app .drv-catalog-setup,
+body.ftw-app .driver-test-hint {
+  color: var(--fg-dim);
+  font-size: 0.75rem;
+  line-height: 1.4;
+}
+body.ftw-app .driver-test-hint { margin-top: 6px; }
 
 /* The driver editor: its own surface over everything else. A driver is tens of
    kilobytes of Lua, and the settings modal is not the shape for reading it. */
@@ -2401,6 +2503,9 @@ body.ftw-app .drv-editor-foot {
   flex-direction: column;
   align-items: stretch;
   gap: 8px;
+}
+body.ftw-app .drv-editor-foot[hidden] {
+  display: none;
 }
 body.ftw-app .drv-editor-provenance {
   color: var(--fg-muted);
@@ -2449,31 +2554,14 @@ body.ftw-app .drv-editor-problem {
   text-align: left;
 }
 body.ftw-app .drv-editor-problem:hover { color: var(--fg); }
-body.ftw-app .drv-editor-error { border-left-color: var(--red-e); }
+body.ftw-app .drv-editor-error { border-left-color: var(--alarm); }
 body.ftw-app .drv-editor-warning { border-left-color: var(--accent-e); }
 body.ftw-app .drv-editor-clean {
-  color: var(--green-e);
+  color: var(--live);
   font-family: var(--mono);
   font-size: 0.72rem;
 }
 
-/* Same box as the read view, so switching to edit does not move the code. */
-body.ftw-app .drv-source-editor {
-  background: var(--surface2, rgba(0, 0, 0, 0.25));
-  border: 1px solid var(--line-soft);
-  border-radius: 6px;
-  color: var(--fg);
-  font-family: var(--mono);
-  font-size: 0.72rem;
-  line-height: 1.5;
-  max-width: 100%;
-  min-height: 300px;
-  padding: 10px 12px;
-  resize: vertical;
-  tab-size: 2;
-  white-space: pre;
-  width: 100%;
-}
 body.ftw-app .drv-draft-status,
 body.ftw-app .drv-editor-status {
   color: var(--fg-muted);
@@ -2488,6 +2576,51 @@ body.ftw-app .drv-module-versions-panel {
 }
 body.ftw-app .drv-module-versions-panel > div {
   justify-content: flex-end;
+}
+body.ftw-app .driver-lab {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+}
+body.ftw-app .driver-lab summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+body.ftw-app .driver-lab-body {
+  padding-top: 6px;
+}
+body.ftw-app .driver-lab p {
+  margin: 8px 0;
+  overflow-wrap: anywhere;
+}
+body.ftw-app .driver-lab p:empty {
+  display: none;
+}
+body.ftw-app .driver-lab button {
+  width: auto;
+  margin: 4px 6px 6px 0;
+}
+body.ftw-app .driver-lab ul {
+  margin: 4px 0 8px;
+  padding-left: 18px;
+}
+body.ftw-app .driver-lab-draft + .driver-lab-draft {
+  border-top: 1px solid var(--line-soft);
+  margin-top: 8px;
+  padding-top: 8px;
+}
+body.ftw-app .driver-lab pre {
+  background: var(--ink-sunken);
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+  font: 0.75rem/1.5 var(--mono);
+  margin: 8px 0;
+  max-height: 15rem;
+  overflow: auto;
+  padding: 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 body.ftw-app .driver-test-panel {
   align-items: center;
@@ -2508,10 +2641,10 @@ body.ftw-app .driver-test-status {
   font-size: 0.75rem;
 }
 body.ftw-app .driver-test-status.ok {
-  color: var(--green-e);
+  color: var(--live);
 }
 body.ftw-app .driver-test-status.error {
-  color: var(--red-e);
+  color: var(--alarm);
 }
 body.ftw-app .driver-test-output {
   background: var(--ink-sunken);
@@ -2565,10 +2698,10 @@ body.ftw-app .v2x-command-status {
   min-height: 1em;
 }
 body.ftw-app .v2x-command-status.ok {
-  color: var(--green-e);
+  color: var(--live);
 }
 body.ftw-app .v2x-command-status.error {
-  color: var(--red-e);
+  color: var(--alarm);
 }
 @media (max-width: 720px) {
   body.ftw-app .v2x-control-panel {
@@ -2642,7 +2775,7 @@ body.ftw-app .driver-test-empty {
   font-size: 0.78rem;
 }
 body.ftw-app .driver-test-error {
-  color: var(--red-e);
+  color: var(--alarm);
   margin-top: 8px;
 }
 
@@ -2676,9 +2809,6 @@ body.ftw-app .diagnose-detail {
   body.ftw-app .overview-heading {
     grid-column: 1;
     align-items: start;
-  }
-  body.ftw-app .overview-heading > div:first-child > p:last-child {
-    display: none;
   }
   body.ftw-app .overview-health {
     padding-top: 4px;
@@ -2749,10 +2879,6 @@ body.ftw-app .diagnose-detail {
   body.ftw-app .overview-today-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  body.ftw-app .history-technical {
-    margin-top: 12px;
-    padding: 11px;
-  }
   /* Same rail alignment as desktop, but with the mobile 12 px gutter:
      header's outer border sits 12 px inside the viewport, matching
      main's 12 px content inset. */
@@ -2764,7 +2890,7 @@ body.ftw-app .diagnose-detail {
     padding: 10px 12px;
     position: relative;
   }
-  body.ftw-app > header .header-logo { height: 26px; }
+  body.ftw-app > header .header-logo { height: 25px; }
   body.ftw-app footer {
     width: calc(100% - 24px);
     margin: 10px auto 0;
@@ -2821,20 +2947,6 @@ body.ftw-app .diagnose-detail {
     justify-self: end;
   }
 
-  /* Drawer-only navigation buttons — styling for when the hamburger
-     drawer is open. Base `display: none` is hoisted out of the media
-     query below so desktop hides them globally (previously the rule
-     only fired at ≤720 px and the ▶/⏲ glyphs leaked into the header
-     right-cluster on wider viewports). */
-  body.ftw-app .drawer-nav-btn {
-    background: transparent;
-    border: 1px solid var(--line);
-    color: var(--fg);
-    font-family: var(--mono);
-    font-size: 14px;
-    cursor: pointer;
-  }
-
   /* Drawer layering: the drawer must sit above the energy-flow hero
      (which owns its own stacking context via the :host gradient) and
      the fuse-bar progress animations. 1000 is below the legacy modal
@@ -2859,12 +2971,10 @@ body.ftw-app .diagnose-detail {
     box-shadow: 0 10px 32px rgba(0, 0, 0, 0.45);
     z-index: 1001;
   }
-  /* .app-tabs stays hidden in the drawer — the drawer-nav-btn
-     duplicates replace it with consistent drawer styling. */
+  /* .mobile-destinations replaces .app-tabs on a phone. */
   body.ftw-app > header.menu-open .app-tabs {
     display: none;
   }
-  body.ftw-app > header.menu-open .header-right .drawer-nav-btn,
   body.ftw-app > header.menu-open .header-right .icon-btn,
   body.ftw-app > header.menu-open .header-right .settings-btn {
     width: 100%;
@@ -2874,11 +2984,6 @@ body.ftw-app .diagnose-detail {
     justify-content: flex-start;
     padding: 0 12px;
   }
-  body.ftw-app > header.menu-open .header-right .drawer-nav-btn.active {
-    background: var(--ink-raised);
-    border-color: var(--accent-e);
-    color: var(--accent-e);
-  }
   body.ftw-app > header.menu-open .header-right #ui-mode-toggle,
   body.ftw-app > header.menu-open .header-right .version {
     text-align: left;
@@ -2886,7 +2991,6 @@ body.ftw-app .diagnose-detail {
   /* Labels render next to the glyph in the drawer. Without this the
      hamburger menu is a column of cryptic icons — a hard-to-read UX
      on a narrow screen where tooltips are harder to reach. */
-  body.ftw-app > header.menu-open .header-right .drawer-nav-btn[data-menu-label]::after,
   body.ftw-app > header.menu-open .header-right .icon-btn[data-menu-label]::after,
   body.ftw-app > header.menu-open .header-right .settings-btn[data-menu-label]::after {
     content: attr(data-menu-label);
@@ -2925,15 +3029,15 @@ body.ftw-app .diagnose-detail {
     text-align: left;
   }
   body.ftw-app .plan-now-meta {
+    grid-auto-flow: row;
     grid-template-columns: 1fr;
   }
   body.ftw-app .plan-now-meta > div {
     padding: 9px 12px;
-    border-right: 0;
-    border-bottom: 1px solid var(--line);
   }
-  body.ftw-app .plan-now-meta > div:last-child {
-    border-bottom: 0;
+  body.ftw-app .plan-now-meta > div + div {
+    border-left: 0;
+    border-top: 1px solid var(--line);
   }
   body.ftw-app .plan-actions { align-items: stretch; flex-wrap: wrap; }
   body.ftw-app .more-actions { grid-template-columns: 1fr; }
@@ -2984,9 +3088,6 @@ html[data-theme="light"] body.ftw-app > header .version,
 html[data-theme="light"] body.ftw-app > header .icon-btn,
 html[data-theme="light"] body.ftw-app > header .settings-btn {
   color: var(--fg);
-}
-html[data-theme="light"] body.ftw-app .mode-buttons button.active {
-  background: oklch(0.75 0.14 var(--accent-hue) / 0.25);
 }
 html[data-theme="light"] body.ftw-app .status-bar {
   background: var(--ink-sunken);
@@ -3072,7 +3173,7 @@ body.ftw-app .twin-profile-toggle button {
 
 body.ftw-app .twin-profile-toggle button.active {
   background: var(--accent-e);
-  color: #0a0a0a;
+  color: var(--on-accent);
 }
 
 body.ftw-app .twin-profile-toggle button:not(.active):hover {
@@ -3132,7 +3233,7 @@ body.ftw-app .twin-profile-toggle button:focus-visible {
 .ev-charge-levels > div { display: flex; flex-direction: column; gap: 5px; }
 .ev-charge-levels span, .ev-charge-levels small { font-size: .78rem; color: var(--text-dim); }
 .ev-charge-levels strong { font-size: 1.8rem; font-weight: 600; line-height: 1.2; }
-.ev-timeline { --ev-plan-color: #22d3ee; margin: 16px 0; padding: 14px; border: 1px solid var(--line); border-radius: 10px; }
+.ev-timeline { --ev-plan-color: var(--violet); margin: 16px 0; padding: 14px; border: 1px solid var(--line); border-radius: 10px; }
 .ev-timeline-heading { display: flex; justify-content: space-between; gap: 12px; font-size: .85rem; }
 .ev-timeline-heading > span { color: var(--text-dim); white-space: nowrap; }
 .ev-plan-track { position: relative; height: 28px; margin-top: 14px; border-radius: 5px; overflow: hidden; background: color-mix(in srgb, var(--line) 65%, transparent); }
@@ -3153,5 +3254,4 @@ body.ftw-app .twin-profile-toggle button:focus-visible {
 .ev-plan-ticks > span:first-child { text-align: left; }
 .ev-plan-ticks > span:last-child { text-align: right; }
 .ev-plan-ticks small { display: block; font: inherit; margin-top: 3px; }
-[data-theme="light"] .ev-timeline { --ev-plan-color: #0891b2; }
 .ev-charge-levels[hidden] { display: none; }

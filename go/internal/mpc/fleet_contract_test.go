@@ -47,7 +47,7 @@ func TestNativeAllPhysicalTopologies(t *testing.T) {
 		if len(req.Storages) != counts[0] || len(req.FlexLoads) != counts[1] {
 			t.Fatalf("invented/duplicated assets: %+v", req)
 		}
-		for _, mode := range []Mode{ModeArbitrage, ModeSelfConsumption, ModeCheapCharge, ModePassiveArbitrage} {
+		for _, mode := range []Mode{ModeArbitrage, ModeSelfConsumption, ModePassiveArbitrage} {
 			p.Mode = mode
 			plan, err := o.Optimize(context.Background(), slots, p)
 			if err != nil {
@@ -136,12 +136,12 @@ func TestNativeFleetFailureCannotDropAssetsIntoDP(t *testing.T) {
 			o := nativeWorker(t, 500*time.Millisecond)
 			defer o.Close()
 			wrapped := &EnergyplanOptimizer{ExternalOptimizer: o}
-			svc := shadowTestService(t)
+			svc := plannerTestService(t)
 			_, p := topologyFixture(2, 2)
 			svc.Defaults = p
 			svc.Optimizer = wrapped
 			// This service has a single one-hour slot, so both targets fit it.
-			svc.Loadpoints = func(int) []*LoadpointSpec { return p.Loadpoints }
+			svc.Loadpoints = func() []*LoadpointSpec { return p.Loadpoints }
 			accepted := svc.Replan(context.Background())
 			if accepted == nil {
 				t.Fatal("no baseline fleet plan")
@@ -203,9 +203,6 @@ func TestRestoredPVPlanWithoutCapabilityCannotExecute(t *testing.T) {
 	s.InstallPlan(Plan{GeneratedAtMs: now.UnixMilli(), Actions: []Action{{SlotStartMs: now.Add(-time.Minute).UnixMilli(), SlotLenMin: 15, PVCurtailActive: true, PVLimitW: 100}}}, Params{Mode: ModeArbitrage}, "")
 	if _, ok := s.SlotDirectiveAt(now); ok {
 		t.Fatal("missing proof permitted EV/battery execution")
-	}
-	if _, _, _, ok := s.SlotAt(now); ok {
-		t.Fatal("missing proof permitted legacy execution")
 	}
 	if !s.PlanSnapshot().Outdated {
 		t.Fatal("missing proof was shown as executable")

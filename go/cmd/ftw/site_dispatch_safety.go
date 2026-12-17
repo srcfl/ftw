@@ -13,6 +13,11 @@ const (
 	siteDispatchReady              = ""
 	siteDispatchMeterStale         = "site_meter_stale"
 	siteDispatchPhaseCurrentsStale = "site_phase_currents_stale"
+	// siteDispatchOffGrid closes dispatch while the off-grid latch is held
+	// (offgrid_guard.go). The inverter's own backup logic keeps the house
+	// up. FTW sends it nothing, not even a default on the way in, and holds
+	// the chargers at 0 W; see offGrid.
+	siteDispatchOffGrid = "off_grid"
 )
 
 // siteDispatchDecision is the single pre-dispatch freshness verdict shared
@@ -23,6 +28,36 @@ type siteDispatchDecision struct {
 }
 
 func (d siteDispatchDecision) Allowed() bool { return d.Reason == siteDispatchReady }
+
+// offGrid closes an open gate while the off-grid latch is held. A meter or
+// setup reason that already holds it shut keeps its own name. held is the
+// latch, not gridstate's debounced state: a fresh off-grid report closes it
+// at once, and unknown after a reload keeps it shut.
+func (d siteDispatchDecision) offGrid(held bool) siteDispatchDecision {
+	if held && d.Allowed() {
+		d.Reason = siteDispatchOffGrid
+	}
+	return d
+}
+
+// owesDefaults reports whether a closed gate hands the drivers back to their
+// autonomous default once (staleSiteDefaultTracker). Off grid it does not:
+// the latch refuses every write, the entry default included, and the house
+// is left to the inverter's own backup logic. A stale meter while held waits
+// too; if it is still stale when the grid is back, the defaults go then.
+func (d siteDispatchDecision) owesDefaults(held bool) bool {
+	return !d.Allowed() && !held
+}
+
+// frozenMeter closes the gate when the site meter repeats one reading while
+// FTW's orders moved (control.State.ObserveSiteMeterFreeze). Such a meter
+// answers every poll, so its UpdatedAt alone looks fresh.
+func (d siteDispatchDecision) frozenMeter(frozen bool) siteDispatchDecision {
+	if frozen && d.Allowed() {
+		d.Reason = siteDispatchMeterStale
+	}
+	return d
+}
 
 // evaluateSiteDispatchFreshnessAt rejects physical dispatch when the site
 // meter itself is stale. Per-phase currents are optional until the configured
@@ -71,11 +106,51 @@ func siteDispatchNow(
 		timeout = 60 * time.Second
 	}
 	ctrlMu.Lock()
-	siteMeter := ctrl.SiteMeterDriver
-	fuseAmps := ctrl.SiteFuseAmps
-	phases := ctrl.SiteFusePhases
-	ctrlMu.Unlock()
-	return evaluateSiteDispatchFreshnessAt(tel, siteMeter, fuseAmps, phases, timeout, now)
+	defer ctrlMu.Unlock()
+	return siteDispatchGateLocked(tel, ctrl, timeout, now)
+}
+
+// siteMeterWatchdog is the site meter's driver and how old its reading may
+// be, read under cfgMu.
+func siteMeterWatchdog(cfgMu *sync.RWMutex, cfg *config.Config) (string, time.Duration) {
+	cfgMu.RLock()
+	meter := cfg.SiteMeterDriver()
+	watchdog := time.Duration(cfg.Site.WatchdogTimeoutS) * time.Second
+	cfgMu.RUnlock()
+	if watchdog <= 0 {
+		watchdog = 60 * time.Second
+	}
+	return meter, watchdog
+}
+
+// siteDispatchGateLocked is the pre-dispatch verdict the tick and
+// siteDispatchNow share: the site meter's age and phase currents, and
+// whether it repeats one reading while FTW's devices move. Call it with
+// ctrlMu held.
+func siteDispatchGateLocked(
+	tel *telemetry.Store,
+	ctrl *control.State,
+	timeout time.Duration,
+	now time.Time,
+) siteDispatchDecision {
+	return siteMeterGateLocked(tel, ctrl, ctrl.SiteMeterDriver, ctrl.SiteFuseAmps, ctrl.SiteFusePhases, timeout, now)
+}
+
+// siteMeterGateLocked is siteDispatchGateLocked for a given meter and fuse.
+// Setup uses it to judge a candidate's fuse before it enables control. Only
+// the running site meter can be frozen. Call it with ctrlMu held.
+func siteMeterGateLocked(
+	tel *telemetry.Store,
+	ctrl *control.State,
+	meter string,
+	fuseAmps float64,
+	phases int,
+	timeout time.Duration,
+	now time.Time,
+) siteDispatchDecision {
+	ctrl.ObserveSiteMeterFreeze(tel, now)
+	frozen := meter == ctrl.SiteMeterDriver && ctrl.SiteMeterFrozen()
+	return evaluateSiteDispatchFreshnessAt(tel, meter, fuseAmps, phases, timeout, now).frozenMeter(frozen)
 }
 
 // sitePhaseCurrentsAt returns the configured phases in L1/L2/L3 order.

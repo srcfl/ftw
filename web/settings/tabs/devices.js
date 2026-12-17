@@ -9,6 +9,12 @@
     return fetch(path, opts);
   }
 
+  // Finding, adding and testing a device are shared with the setup guide in
+  // device-flow.js, so a device is added the same way in both places.
+  function flow() {
+    return window.FTWDeviceFlow;
+  }
+
   function catalogEntryForLua(lua) {
     return lua ? (S.catalogByLua || {})[lua] : null;
   }
@@ -17,6 +23,17 @@
     var entry = catalogEntryForLua(lua);
     var caps = (entry && entry.capabilities) || [];
     return caps.indexOf(capability) >= 0;
+  }
+
+  // Whether FTW can control a driver's device, in the shared words of
+  // driver-control.js. Nothing when that file is missing.
+  function readOnlyNote(entry) {
+    var words = window.FTWDriverControl;
+    return words ? words.readOnlyNote(entry) : null;
+  }
+  function readOnlySentence(note) {
+    var words = window.FTWDriverControl;
+    return words && note ? words.sentence(note) : "";
   }
 
   // ---- Opt-in write path -------------------------------------------------
@@ -73,7 +90,7 @@
       '<input type="number" min="0" step="100" class="drv-write-max" ' +
       'data-path="drivers.' + idx + '.config.write.max_w" value="' + escHtml(ceilingValue) + '" ' +
       'placeholder="e.g. 9000">' +
-      '<p class="drv-write-warning" style="color:var(--red-e);font-size:0.78rem;margin:6px 0 0" hidden></p>' +
+      '<p class="drv-write-warning" style="color:var(--alarm);font-size:0.78rem;margin:6px 0 0" hidden></p>' +
       '<p style="color:var(--text-dim);font-size:0.75rem;margin:8px 0 0">' +
       'On the pump itself: set the Local REST API to <strong>read/write</strong> (installer menu 7.5.15) and turn on the external Solar PV source — ' +
       '“<strong>Modbus TCP/IP Ext. (Solar PV)</strong>”, register 2107, in the pump’s <strong>solar electricity</strong> settings (menu 4.2.2; a plus function, added from installer menu 7.2.1 if the menu is missing). ' +
@@ -117,37 +134,18 @@
 
   S.writeFeed = { fill: fillWriteSlot };
 
-  // Some drivers expose more than one fixed register map. Keep these choices
-  // in the UI until the signed driver catalog grows a general config-schema
-  // field. Version gating prevents an older bundled GoodWe driver from being
-  // offered a profile it cannot load.
-  var DRIVER_CONFIG_PROFILES = {
-    goodwe: [
-      { value: "community-v1", label: "Community v1", unitId: 1 },
-      { value: "gw8kn-et-hk3000", label: "GW8KN-ET + HK3000", unitId: 247 }
-    ]
-  };
-
-  function versionAtLeast(version, minimum) {
-    var got = String(version || "").match(/^(\d+)\.(\d+)\.(\d+)/);
-    var want = String(minimum || "").match(/^(\d+)\.(\d+)\.(\d+)/);
-    if (!got || !want) return false;
-    for (var i = 1; i <= 3; i++) {
-      var g = parseInt(got[i], 10);
-      var w = parseInt(want[i], 10);
-      if (g !== w) return g > w;
-    }
-    return true;
+  // How many boxes ran exactly this version the last closed day, in the same
+  // words the setup guide uses. Nothing when the counts are not known.
+  function usageLabel(count) {
+    return flow().usageLabel(count);
   }
 
-  // DRIVER.verification_status, in the same words the setup wizard uses. A
-  // driver must not describe its own testing differently depending on which
-  // screen you meet it on.
-  function verificationLabel(status) {
-    if (status === "production") return "verified on hardware";
-    if (status === "beta") return "in testing";
-    if (status === "experimental") return "untested";
-    return "";
+  // The fleet's counts per "driver@version", from the catalog reply.
+  var knownRunBy = null;
+  function rememberRunBy(data) { if (data && data.run_by) knownRunBy = data.run_by; }
+  function runByVersion(driverID, version) {
+    if (!knownRunBy) return undefined;
+    return knownRunBy[driverID + "@" + version] || 0;
   }
 
   // Every driver runs locally; they are just fetched from different places.
@@ -177,7 +175,7 @@
     // file instead, which is what they would edit or delete.
     var local = source === "local";
     var detail = [local ? entry.path || "" : originLabel(entry),
-                  verificationLabel(entry.verification_status)].filter(Boolean);
+                  usageLabel(entry.run_by)].filter(Boolean);
     return {
       source: source,
       headline: local ? "your own file" : "v" + (entry.installed_version || entry.version || "unknown"),
@@ -250,7 +248,7 @@
         downloaded: !!onDisk,
         active: selected(onDisk, driver.version),
         chosen: !!(selected(onDisk, driver.version) && chosen && driver.version === chosen),
-        verification: verificationLabel((driver.metadata || {}).verification_status)
+        verification: usageLabel(runByVersion(body.driver_id, driver.version))
       });
     });
 
@@ -283,55 +281,11 @@
   // /versions payload. The previous version of this code read the wrong field
   // and rendered nothing; the test that covered it matched the source with a
   // regex, so it passed while the panel was empty on screen.
-  // Everything an operator might type: the manufacturer, the driver's name,
-  // and the models it has been run against. tested_models is the one that
-  // matters -- you know you own an SH10RT, not that you need "Sungrow SH
-  // Hybrid Inverter".
-  function catalogHaystack(e) {
-    return [e.name, e.manufacturer, e.id, e.filename]
-      .concat(e.tested_models || [])
-      .concat(e.protocols || [])
-      .join(" ").toLowerCase();
-  }
-
-  // Proven first. Four of thirty-seven have run on customer hardware and the
-  // rest have not; alphabetical order buries that.
-  var VERIFICATION_RANK = {production: 0, beta: 1, experimental: 2};
-
-  function catalogRank(e) {
-    var rank = VERIFICATION_RANK[e.verification_status];
-    return rank === undefined ? 3 : rank;
-  }
-
-  // Every term has to match somewhere, so "sungrow hybrid" narrows rather
-  // than widens.
-  function searchCatalog(entries, query) {
-    var terms = String(query || "").trim().toLowerCase().split(/\s+/).filter(Boolean);
-    var matches = (entries || []).filter(function (e) {
-      if (terms.length === 0) return true;
-      var hay = catalogHaystack(e);
-      return terms.every(function (t) { return hay.indexOf(t) >= 0; });
-    });
-    return matches.sort(function (a, b) {
-      var byRank = catalogRank(a) - catalogRank(b);
-      if (byRank !== 0) return byRank;
-      return String(a.name || "").localeCompare(String(b.name || ""));
-    });
-  }
-
-  // Several drivers already begin with the manufacturer, which read as
-  // "CTEK CTEK Chargestorm".
-  function catalogTitle(e) {
-    var name = e.name || e.filename || e.id || "";
-    var maker = e.manufacturer || "";
-    if (!maker || name.toLowerCase().indexOf(maker.toLowerCase()) === 0) return name;
-    return maker + " " + name;
-  }
-
   S.driverVersions = {
     runtimeVerified: runtimeVerified,
     runningSummary: runningSummary,
-    verificationLabel: verificationLabel,
+    usageLabel: usageLabel,
+    rememberRunBy: rememberRunBy,
     versionRows: versionRows,
     render: function (panel, driverID, body, opts) {
       return renderVersionPicker(panel, driverID, body, opts);
@@ -340,8 +294,8 @@
     unifiedDiff: function (before, after, context) { return unifiedDiff(before, after, context); },
     suggestUpstreamURL: function (body, edited) { return suggestUpstreamURL(body, edited); },
     maxSuggestionURL: function () { return MAX_SUGGESTION_URL; },
-    searchCatalog: function (entries, query) { return searchCatalog(entries, query); },
-    catalogTitle: function (entry) { return catalogTitle(entry); }
+    searchCatalog: function (entries, query) { return flow().search(entries, query); },
+    catalogTitle: function (entry) { return flow().title(entry); }
   };
 
   // One list of everything this driver could run, and one click to switch.
@@ -354,8 +308,11 @@
     var releaseRuns = !!(opts && opts.runningSource === "bundled");
     panel.textContent = "";
 
+    var own = (body && body.own_file) || {};
+
     if (rows.length === 0 && !release && !releaseRuns) {
       panel.textContent = "No versions found for this driver.";
+      if (own.running || own.set_aside) renderOwnFileRow(panel, driverID, opts, own);
       renderCheckForVersions(panel, driverID, opts);
       return;
     }
@@ -369,6 +326,7 @@
         "version here keeps it ready without taking over.";
       panel.appendChild(note);
     }
+    if (own.running || own.set_aside) renderOwnFileRow(panel, driverID, opts, own);
 
     // The release's own copy comes first: it is what runs unless the owner
     // picks something else, and the way back once they have. The bundled
@@ -384,6 +342,94 @@
     });
 
     renderCheckForVersions(panel, driverID, opts);
+  }
+
+  // The way out of an owner's own file, and back to it. FTW saves the file
+  // when it stops running, so neither button can lose the owner's work.
+  function renderOwnFileRow(panel, driverID, opts, own) {
+    var line = document.createElement("div");
+    line.dataset.row = "own";
+    line.style.display = "flex";
+    line.style.alignItems = "center";
+    line.style.flexWrap = "wrap";
+    line.style.gap = "8px";
+    line.style.marginTop = "4px";
+
+    var label = document.createElement("span");
+    label.className = "creds-badge";
+    label.textContent = "your own file";
+    line.appendChild(label);
+
+    var detail = document.createElement("span");
+    detail.className = "drv-version-detail";
+    detail.textContent = own.running ? "running now" : "saved";
+    line.appendChild(detail);
+
+    var status = document.createElement("span");
+    status.className = "drv-version-status";
+
+    // Without another copy of the driver there is nothing to go back to.
+    if (own.running && !own.next_source) {
+      status.textContent = "FTW has no other copy of this driver.";
+    } else {
+      var action = document.createElement("button");
+      action.type = "button";
+      action.className = "btn-add";
+      action.textContent = own.running
+        ? "Use FTW's " + (own.next_version ? "v" + own.next_version : "version") + " instead"
+        : "Use this";
+      action.addEventListener("click", function () {
+        action.disabled = true;
+        status.textContent = "Switching…";
+        switchOwnFile(driverID, own.running ? "set_aside" : "use", opts).then(function (body) {
+          var said = own.running
+            ? "FTW's " + (body.running ? "v" + body.running : "version") + " runs now. Your file is saved."
+            : "Your own file runs now.";
+          return refreshSummary(opts, driverID).then(function () {
+            return listVersions(driverID);
+          }).then(function (versions) {
+            renderVersionPicker(panel, driverID, versions, opts);
+            var row = null;
+            Array.prototype.forEach.call(panel.children, function (child) {
+              if (child.dataset && child.dataset.row === "own") row = child;
+            });
+            var note = row && row.querySelector(".drv-version-status");
+            if (note) note.textContent = said;
+          }, function () {
+            // The switch is done; only the list could not be read again.
+            status.textContent = said;
+          });
+        }).catch(function (err) {
+          status.textContent = err.message;
+          action.disabled = false;
+        });
+      });
+      line.appendChild(action);
+    }
+    line.appendChild(status);
+    panel.appendChild(line);
+  }
+
+  function switchOwnFile(driverID, action, opts) {
+    return apiFetch("/api/drivers/" + encodeURIComponent(driverID) + "/own_file/" + action, {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({logical_path: (opts && opts.logicalPath) || ""})
+    }).then(function (r) {
+      return r.json().then(function (b) {
+        if (!r.ok) throw new Error(b.error || "could not switch the driver file");
+        return b;
+      });
+    });
+  }
+
+  function listVersions(driverID) {
+    return apiFetch("/api/device_repository/drivers/" + encodeURIComponent(driverID) + "/versions").then(function (r) {
+      return r.json().then(function (b) {
+        if (!r.ok) throw new Error(b.error || "could not list versions");
+        return b;
+      });
+    });
   }
 
   // Looking for newer versions is the owner's move, not a notification. It
@@ -415,12 +461,7 @@
         });
       }).then(function (refreshed) {
         warnings = (refreshed && refreshed.warnings) || [];
-        return apiFetch("/api/device_repository/drivers/" + encodeURIComponent(driverID) + "/versions");
-      }).then(function (r) {
-        return r.json().then(function (b) {
-          if (!r.ok) throw new Error(b.error || "could not list versions");
-          return b;
-        });
+        return listVersions(driverID);
       }).then(function (body) {
         renderVersionPicker(panel, driverID, body, opts);
         if (warnings.length) {
@@ -642,6 +683,7 @@
     return apiFetch("/api/drivers/catalog")
       .then(function (r) { return r.json(); })
       .then(function (data) {
+        rememberRunBy(data);
         var entries = (data && data.entries) || [];
         var entry = null;
         entries.forEach(function (e) { if (e && e.path === opts.logicalPath) entry = e; });
@@ -660,6 +702,11 @@
         badge.textContent = summary.headline;
         if (opts.detailEl) opts.detailEl.textContent = summary.detail;
         if (opts.readOnlyEl) opts.readOnlyEl.style.display = entry.read_only ? "" : "none";
+        if (opts.readOnlyNoteEl) {
+          var note = readOnlyNote(entry);
+          opts.readOnlyNoteEl.hidden = !note;
+          opts.readOnlyNoteEl.textContent = readOnlySentence(note);
+        }
       })
       .catch(function () { /* the switch itself already reported its result */ });
   }
@@ -1060,16 +1107,58 @@
     });
   }
 
+  // Some drivers expose more than one fixed register map; device-flow.js
+  // keeps the list until the signed catalog grows a general config schema.
   function configProfilesFor(entry) {
-    if (!entry || entry.id !== "goodwe" || !versionAtLeast(entry.version, "1.0.2")) return [];
-    return DRIVER_CONFIG_PROFILES.goodwe;
+    return flow().configProfiles(entry);
   }
 
   function profileByValue(profiles, value) {
-    for (var i = 0; i < profiles.length; i++) {
-      if (profiles[i].value === value) return profiles[i];
+    return flow().profileByValue(profiles, value);
+  }
+
+  function connectionFieldset(driver, entry, idx, help, escHtml) {
+    var kind = flow().connectionKind(driver, entry);
+    if (!kind) return '';
+    var cfg = driver.config || {};
+    var legend = {myenergi_zappi: 'myenergi connection', home_assistant_charger: 'Home Assistant charger',
+      home_assistant_vehicle: 'Car from Home Assistant', teslamate_vehicle: 'Car from TeslaMate'}[kind];
+    var html = '<fieldset><legend>' + legend + '</legend>';
+    // The driver's own file has the automation for a car.
+    var examples = {home_assistant_charger: 'docs/home-assistant-charger.md', home_assistant_vehicle: 'drivers/lua/home_assistant_vehicle.lua'}[kind];
+    if (examples) {
+      html += '<p><a href="https://github.com/srcfl/device-drivers/blob/main/' + examples + '" target="_blank" rel="noopener" style="color:var(--accent-e)">Home Assistant automation examples</a></p>';
     }
-    return profiles[0] || null;
+    flow().connectionFields(driver, entry).forEach(function (field) {
+      var path = 'drivers.' + idx + '.config.' + field.key;
+      var id = 'charger-' + idx + '-' + field.key;
+      var label = field.label + (field.help ? ' ' + help(field.help) : '');
+      var value = cfg[field.key];
+      if (field.type === 'checkbox') {
+        html += '<label><input type="checkbox" data-checkbox-path="' + path + '"' +
+          (value === true ? ' checked' : '') + '> ' + label + '</label>' +
+          (field.note ? '<p class="connection-hint">' + escHtml(field.note) + '</p>' : '');
+        return;
+      }
+      if (field.type === 'password' && value) label += ' <span class="creds-badge creds-saved">✓ Set — not shown here</span>';
+      html += '<label for="' + id + '">' + label + '</label>';
+      var binding = ' id="' + id + '" data-path="' + path + '"';
+      if (field.options) {
+        var current = Number(value == null ? field.defaultValue : value);
+        html += '<select' + binding + ' data-value-type="number">' + field.options.map(function (option) {
+          return '<option value="' + option.value + '"' + (current === option.value ? ' selected' : '') + '>' + option.label + '</option>';
+        }).join('') + '</select>';
+        return;
+      }
+      var attrs = field.type === 'number' ? ' min="' + field.min + '" max="' + field.max + '" step="1"' : '';
+      if (field.inputmode) attrs += ' inputmode="' + field.inputmode + '"';
+      if (field.type === 'password') attrs += ' autocomplete="off"';
+      var placeholder = field.type === 'password' && value ? 'Leave empty to keep' : field.placeholder || '';
+      html += '<input type="' + field.type + '"' + binding + attrs +
+        ' value="' + escHtml(field.type === 'password' || value == null ? '' : String(value)) + '"' +
+        ' placeholder="' + escHtml(placeholder) + '">';
+    });
+    return html + '</fieldset>';
   }
 
   S.tabs.devices = {
@@ -1079,7 +1168,7 @@
       var html = S.chargerSetup ? '<section aria-label="Charger connection"><h3>Connect your charger</h3>' +
         '<p>Choose your charger below and enter its connection details. Continue to charging when the connection is ready.</p>' +
         '<button type="button" class="btn-add" id="charger-setup-continue"' + (S.chargerSetupPending ? '' : ' disabled') + '>Continue to charging</button>' +
-        '<p id="charger-setup-status" role="status"></p></section>' : '';
+        '<p id="charger-setup-status" role="status"></p></section>' : '<div class="driver-lab" data-driver-lab hidden></div>';
       html += '<fieldset><legend>' + (S.chargerSetup ? 'Choose your charger' : 'Add from catalog') + '</legend>' +
         '<div class="field-row"><div>' +
         // You know your hardware, not which driver covers it. The catalog
@@ -1092,9 +1181,9 @@
         // the cards are what an operator actually looks at.
         '<select id="driver-catalog-picker" hidden><option value="">Loading catalog…</option></select>' +
         '<div id="driver-catalog-results" class="drv-catalog-results">Loading catalog…</div>' +
-        // New driver types reach the beta channel first. Fetching them is the
-        // owner's move; they join the same list, marked, and nothing else
-        // changes until one is added.
+        // The list already holds every driver in the box's copy of the
+        // signed channel. This asks the channel again now; nothing changes
+        // until a driver is added.
         '<p style="margin:6px 0 0"><button type="button" class="btn-add" id="driver-catalog-more">Look for more drivers</button> ' +
         '<span id="driver-catalog-more-status" class="drv-version-status"></span></p>' +
         '<div class="field-row"><div>' +
@@ -1138,17 +1227,18 @@
           '</div></div>' +
           '<label><input type="checkbox" data-checkbox-path="drivers.' + idx + '.is_site_meter"' + (d.is_site_meter ? ' checked' : '') + '> Site meter ' + help('Exactly one driver should be the site meter — its grid reading defines the point-of-measurement the PI loop balances.') + '</label>';
         if (mqtt) {
+          var mqttPath = 'drivers.' + idx + (cap.mqtt ? '.capabilities.mqtt.' : '.mqtt.');
           html += '<fieldset><legend>MQTT</legend>' +
             '<div class="field-row"><div>' +
-            '<label>Host ' + help('IP or hostname of the MQTT broker exposing the device data (e.g. the Ferroamp EnergyHub).') + '</label>' +
-            '<input type="text" data-path="drivers.' + idx + '.capabilities.mqtt.host" value="' + escHtml(mqtt.host) + '">' +
+            '<label>Host ' + help('IP or hostname of the MQTT broker: the device itself, or the broker it publishes to.') + '</label>' +
+            '<input type="text" data-path="' + mqttPath + 'host" value="' + escHtml(mqtt.host) + '">' +
             '</div><div>' +
-            '<label>Port</label><input type="number" data-path="drivers.' + idx + '.capabilities.mqtt.port" value="' + (mqtt.port || 1883) + '">' +
+            '<label>Port</label><input type="number" data-path="' + mqttPath + 'port" value="' + (mqtt.port || 1883) + '">' +
             '</div></div>' +
             '<div class="field-row"><div>' +
-            '<label>Username</label><input type="text" data-path="drivers.' + idx + '.capabilities.mqtt.username" value="' + escHtml(mqtt.username || "") + '">' +
+            '<label>Username</label><input type="text" data-path="' + mqttPath + 'username" value="' + escHtml(mqtt.username || "") + '">' +
             '</div><div>' +
-            '<label>Password</label><input type="password" data-path="drivers.' + idx + '.capabilities.mqtt.password" value="' + escHtml(mqtt.password || "") + '">' +
+            '<label>Password</label><input type="password" data-path="' + mqttPath + 'password" value="' + escHtml(mqtt.password || "") + '">' +
             '</div></div></fieldset>';
         }
         if (modbus) {
@@ -1175,15 +1265,16 @@
         var hasApiCredsField = Object.prototype.hasOwnProperty.call(dcfg, 'client_id') ||
                                Object.prototype.hasOwnProperty.call(dcfg, 'client_secret');
         var catalogEntry = (S.catalogByLua || {})[d.lua];
+        var knownCharger = flow().connectionKind(d, catalogEntry);
         var caps = (catalogEntry && catalogEntry.capabilities) || [];
         var isVehicleDriver = cap.http != null &&
           (caps.indexOf("vehicle") >= 0 ||
            Object.prototype.hasOwnProperty.call(dcfg, 'vin') ||
            Object.prototype.hasOwnProperty.call(dcfg, 'ip'));
-        var isLocalHTTP = !isVehicleDriver && cap.http != null && hasHostField;
+        var isLocalHTTP = !knownCharger && !isVehicleDriver && cap.http != null && hasHostField;
         // OAuth2 client_credentials drivers (e.g. MyUplink): identify via client_id/client_secret keys.
         var isApiCredsDriver = !isVehicleDriver && cap.http != null && !hasHostField && hasApiCredsField;
-        var isCloudDriver = !isVehicleDriver && !isApiCredsDriver && cap.http != null && !hasHostField &&
+        var isCloudDriver = !knownCharger && !isVehicleDriver && !isApiCredsDriver && cap.http != null && !hasHostField &&
           (hasAuthField || Object.keys(dcfg).length === 0);
         if (isVehicleDriver) {
           var vcfg = d.config || {};
@@ -1369,6 +1460,7 @@
             '</details>' +
             '</fieldset>';
         }
+        html += connectionFieldset(d, catalogEntry, idx, help, escHtml);
         // Slot for catalog-declared config_secrets (e.g. sonnen Auth-Token).
         // Filled by the after() pass once /api/drivers/catalog has resolved.
         html += '<div class="drv-secrets-slot" data-driver-idx="' + idx + '"></div>';
@@ -1424,6 +1516,8 @@
       var bodyEl = ctx.bodyEl;
       var escHtml = ctx.escHtml;
       var help = ctx.help;
+      var driverLab = bodyEl.querySelector("[data-driver-lab]");
+      if (driverLab && S.mountDriverLab) S.mountDriverLab(driverLab, apiFetch);
 
       function moduleOptions(slot) {
         var versions = slot.querySelector(".drv-module-versions");
@@ -1437,6 +1531,7 @@
           headlineEl: slot.querySelector(".drv-module-headline"),
           detailEl: slot.querySelector(".drv-module-detail"),
           readOnlyEl: slot.querySelector(".drv-module-readonly"),
+          readOnlyNoteEl: slot.querySelector(".drv-module-readonly-note"),
           onPathChanged: function (previous, next) {
             config.drivers.forEach(function (driver, idx) {
               if (driver.name !== slot.dataset.driverName || driver.lua !== previous) return;
@@ -1451,63 +1546,9 @@
         };
       }
 
-      function fmtW(v) {
-        if (!Number.isFinite(v)) return "—";
-        return Math.abs(v) >= 1000 ? (v / 1000).toFixed(2) + " kW" : v.toFixed(0) + " W";
-      }
-
-      function fmtNum(v) {
-        if (!Number.isFinite(v)) return "—";
-        return Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(2);
-      }
-
-      function fmtAge(ms) {
-        if (!Number.isFinite(ms) || ms < 0) return "—";
-        var s = Math.floor(ms / 1000);
-        return s < 60 ? s + "s ago" : Math.floor(s / 60) + "m ago";
-      }
-
+      // The full test reply, in the shared words of device-flow.js.
       function renderProbeOutput(res) {
-        var readings = res.readings || res.Readings || [];
-        var metrics = res.metrics || res.Metrics || [];
-        var health = res.health || res.Health || {};
-        var identity = res.identity || res.Identity || {};
-        var html = '<div class="driver-test-kv">';
-        html += '<span>status</span><strong>' + escHtml(res.ok ? "connected" : "failed") + '</strong>';
-        html += '<span>elapsed</span><strong>' + escHtml(String(res.elapsed_ms || res.ElapsedMs || 0)) + ' ms</strong>';
-        if (health.TickCount != null) {
-          html += '<span>ticks</span><strong>' + escHtml(String(health.TickCount)) + '</strong>';
-        }
-        if (identity.make || identity.sn || identity.endpoint) {
-          html += '<span>identity</span><strong>' + escHtml([identity.make, identity.sn, identity.endpoint].filter(Boolean).join(" · ")) + '</strong>';
-        }
-        html += '</div>';
-        if (res.error) {
-          html += '<div class="driver-test-error">' + escHtml(res.error) + '</div>';
-        }
-        if (readings.length) {
-          html += '<div class="driver-test-values">';
-          readings.forEach(function (r) {
-            var soc = r.soc != null ? " · SoC " + (r.soc * 100).toFixed(1) + "%" : "";
-            var age = r.updated_at_ms ? " · " + fmtAge(Date.now() - r.updated_at_ms) : "";
-            html += '<div><span>' + escHtml(r.type) + '</span><strong>' + escHtml(fmtW(r.smoothed_w)) + '</strong><small>raw ' + escHtml(fmtW(r.raw_w)) + soc + age + '</small></div>';
-          });
-          html += '</div>';
-        }
-        if (metrics.length) {
-          html += '<div class="driver-test-metrics">';
-          metrics.slice(0, 12).forEach(function (m) {
-            html += '<span>' + escHtml(m.name) + '</span><strong>' + escHtml(fmtNum(m.value)) + '</strong>';
-          });
-          if (metrics.length > 12) {
-            html += '<span>more</span><strong>' + escHtml(String(metrics.length - 12)) + '</strong>';
-          }
-          html += '</div>';
-        }
-        if (!readings.length && !metrics.length && !res.error) {
-          html += '<div class="driver-test-empty">No values returned.</div>';
-        }
-        return html;
+        return flow().probeHTML(res, escHtml);
       }
 
       // Driver catalog picker — fetch async, render into select.
@@ -1520,6 +1561,9 @@
         var entry = chosen ? { id: chosen.dataset.id, version: chosen.dataset.version } : null;
         var profiles = configProfilesFor(entry);
         wrap.hidden = profiles.length === 0;
+        // A list refresh with the same driver chosen keeps the chosen profile;
+        // its default carries another Unit ID.
+        var keptProfile = profileSelect.value;
         profileSelect.innerHTML = "";
         profiles.forEach(function (profile) {
           var opt = document.createElement("option");
@@ -1527,11 +1571,16 @@
           opt.textContent = profile.label + " · Unit ID " + profile.unitId;
           profileSelect.appendChild(opt);
         });
+        if (profiles.some(function (profile) { return profile.value === keptProfile; })) {
+          profileSelect.value = keptProfile;
+        }
       }
 
       function populateCatalogPicker(entries, channel) {
         var sel = document.getElementById("driver-catalog-picker");
         if (!sel) return;
+        // Channel drivers can join after the operator has chosen a card.
+        var kept = sel.value;
         sel.innerHTML = "";
         if (entries.length === 0) {
           sel.innerHTML = "<option value=''>(no drivers found)</option>";
@@ -1560,6 +1609,7 @@
           opt.dataset.readOnly = e.read_only ? "true" : "false";
           sel.appendChild(opt);
         });
+        if (kept) sel.value = kept;
         S.catalogEntries = entries;
         renderCatalogCards(entries);
         syncCatalogProfilePicker();
@@ -1575,7 +1625,7 @@
         var choices = S.chargerSetup ? entries.filter(function (entry) {
           return (entry.capabilities || []).indexOf('ev') >= 0;
         }) : entries;
-        var matches = searchCatalog(choices, query);
+        var matches = flow().search(choices, query);
 
         host.textContent = "";
         if (matches.length === 0) {
@@ -1593,60 +1643,22 @@
       }
 
       function catalogCard(e, picker, host, entries) {
-        var card = document.createElement("button");
-        card.type = "button";
-        card.className = "drv-catalog-card";
-        if (picker.value === e.path) card.classList.add("is-chosen");
-
-        var title = document.createElement("div");
-        title.className = "drv-catalog-title";
-        title.textContent = catalogTitle(e);
-        card.appendChild(title);
-
-        var tags = document.createElement("div");
-        tags.className = "drv-catalog-tags";
-        (S.chargerSetup ? [] : (e.capabilities || [])).forEach(function (cap) {
-          var tag = document.createElement("span");
-          tag.className = "drv-catalog-tag";
-          tag.textContent = cap;
-          tags.appendChild(tag);
+        return flow().card(e, {
+          chosen: picker.value === e.path,
+          // Choosing a charger needs its name, not a list of DER kinds.
+          hideCapabilities: !!S.chargerSetup,
+          onChoose: function () {
+            picker.value = e.path;
+            // The rest of the form listens to the select, so tell it the value
+            // moved rather than only setting it.
+            picker.dispatchEvent(new Event("change", {bubbles: true}));
+            renderCatalogCards(entries);
+          }
         });
-        if (e.channel === "beta" || e.channel === "stable") {
-          var origin = document.createElement("span");
-          origin.className = "drv-catalog-tag" + (e.channel === "beta" ? " drv-catalog-unproven" : "");
-          origin.textContent = e.channel === "beta" ? "beta" : "from the driver channel";
-          tags.appendChild(origin);
-        }
-        var verdict = verificationLabel(e.verification_status);
-        if (verdict) {
-          var badge = document.createElement("span");
-          badge.className = "drv-catalog-tag drv-catalog-" +
-            (e.verification_status === "production" ? "proven" : "unproven");
-          badge.textContent = verdict;
-          tags.appendChild(badge);
-        }
-        card.appendChild(tags);
-
-        // The models this has actually been run against — the thing an
-        // operator can compare with the label on their own unit.
-        var models = (e.tested_models || []).slice(0, 3).join(", ");
-        var foot = document.createElement("div");
-        foot.className = "drv-catalog-foot";
-        foot.textContent = [(e.protocols || []).join(" + "), e.version ? "v" + e.version : "", models]
-          .filter(Boolean).join(" · ");
-        card.appendChild(foot);
-
-        card.addEventListener("click", function () {
-          picker.value = e.path;
-          // The rest of the form listens to the select, so tell it the value
-          // moved rather than only setting it.
-          picker.dispatchEvent(new Event("change", {bubbles: true}));
-          renderCatalogCards(entries);
-        });
-        return card;
       }
 
       apiFetch("/api/drivers/catalog").then(function (r) { return r.json(); }).then(function (data) {
+        rememberRunBy(data);
         var entries = (data && data.entries) || [];
         // Capability-driven reveal: show the Disable-PV checkbox only
         // on drivers whose catalog entry advertises BOTH meter and pv.
@@ -1675,7 +1687,7 @@
           // show or hide it: whether a driver may control anything differs
           // between versions of the same driver.
           html += ' <span class="creds-badge drv-module-readonly"' +
-            (entry.read_only ? '' : ' style="display:none"') + '>telemetry only</span>';
+            (entry.read_only ? '' : ' style="display:none"') + '>reads only</span>';
           // Versions is the one place a driver version is seen and changed.
           // Nothing here announces a newer one: a new driver does not light
           // up, the owner looks when they want to and picks.
@@ -1688,6 +1700,12 @@
           html += ' <button class="btn-add drv-module-source" type="button" data-driver-id="' +
             escHtml(entry.id) + '">Source</button>';
           html += ' <span class="drv-module-action"></span>';
+          // A charger, battery, car or heat pump that FTW only reads says so
+          // in words, with the driver's own reason. Present but hidden for
+          // other drivers, so a version switch can show it.
+          var readOnly = readOnlyNote(entry);
+          html += '<p class="drv-module-readonly-note read-only-note" role="note"' + (readOnly ? '' : ' hidden') + '>' +
+            escHtml(readOnlySentence(readOnly)) + '</p>';
           html += '<div class="drv-module-versions-panel" style="display:none;margin-top:6px"></div>';
           html += '<div class="drv-module-source-panel" style="display:none;margin-top:6px"></div>';
           slot.innerHTML = html;
@@ -1772,6 +1790,9 @@
           var entry = byLua[d.lua];
           var secrets = (entry && entry.config_secrets) || [];
           var dcfg = d.config || {};
+          if (flow().connectionKind(d, entry) === 'myenergi_zappi') {
+            secrets = secrets.filter(function (key) { return key !== 'api_key'; });
+          }
           // OAuth apicreds drivers (client_id/client_secret) render the
           // Client Secret in their own "MyUplink connection" fieldset, and
           // the refresh_token is managed by the Connect flow — never hand-
@@ -1888,6 +1909,11 @@
           wrap.hidden = caps.indexOf("apicreds") < 0;
         });
         populateCatalogPicker(entries, "release");
+        // Every driver in the signed channel joins the list without a click.
+        // This reads the box's own copy, which Core refreshes once a day.
+        fetchCatalog("/api/device_repository/catalog").then(function (data) {
+          addChannelEntries(channelEntries(data, "stable"));
+        }).catch(function () {});
       });
 
       // Filtering happens over the catalog already fetched, so typing costs
@@ -1898,10 +1924,9 @@
       });
 
       // The release carries a set of drivers; the signed channel has more.
-      // Fetching them is the owner's move: they join the same list, marked
-      // by where they come from, and nothing changes until one is added.
-      // Versions of a driver already listed are not added here; those are
-      // chosen per device under Versions.
+      // They join the same list, marked by where they come from, and nothing
+      // changes until one is added. Versions of a driver already listed are
+      // not added here; those are chosen per device under Versions.
       function channelEntries(data, channel) {
         return ((data && data.entries) || []).map(function (candidate) {
           var signed = (candidate && candidate.driver) || {};
@@ -1915,6 +1940,21 @@
             repository_id: candidate.repository_id || ""
           });
         });
+      }
+      // Adds the channel drivers the list lacks and returns them.
+      function addChannelEntries(candidates) {
+        var listed = S.catalogEntries || [];
+        var known = {};
+        listed.forEach(function (e) { known[e.id] = true; known[e.filename] = true; });
+        var added = [];
+        candidates.forEach(function (e) {
+          if (!e.id || known[e.id] || known[e.filename]) return;
+          known[e.id] = true;
+          known[e.filename] = true;
+          added.push(e);
+        });
+        if (added.length) populateCatalogPicker(listed.concat(added), "release");
+        return added;
       }
       function fetchCatalog(path) {
         return apiFetch(path).then(function (r) {
@@ -1935,25 +1975,16 @@
           var failed = settled.filter(function (r) { return r.status !== "fulfilled"; });
           if (failed.length === settled.length) throw failed[0].reason;
           var results = settled.map(function (r) { return r.status === "fulfilled" ? r.value : null; });
-          var listed = S.catalogEntries || [];
-          var known = {};
-          listed.forEach(function (e) { known[e.id] = true; known[e.filename] = true; });
-          var added = [];
-          channelEntries(results[0], "stable").concat(channelEntries(results[1], "beta")).forEach(function (e) {
-            if (!e.id || known[e.id] || known[e.filename]) return;
-            known[e.id] = true;
-            known[e.filename] = true;
-            added.push(e);
-          });
-          populateCatalogPicker(listed.concat(added), "release");
+          var added = addChannelEntries(channelEntries(results[0], "stable").concat(channelEntries(results[1], "beta")));
           var beta = added.filter(function (e) { return e.channel === "beta"; }).length;
           var parts = [];
           if (added.length > beta) parts.push((added.length - beta) + " from the driver channel");
           if (beta) parts.push(beta + " in testing, marked beta");
+          // The reason is what lets an owner, or whoever helps them, fix it.
           var note = failed.length ? " " + (results[1] ? "The driver channel" : "The beta channel") +
-            " could not be reached." : "";
+            " failed: " + ((failed[0].reason && failed[0].reason.message) || "no answer") + "." : "";
           if (status) status.textContent = (added.length === 0
-            ? "The release already has every signed driver."
+            ? "The list already has every signed driver."
             : "Added " + parts.join(" and ") + ".") + note;
         }).catch(function (err) {
           if (status) status.textContent = err.message;
@@ -1981,69 +2012,13 @@
         }
         ctx.captureCurrentTab();
         var chosen = sel.options[sel.selectedIndex];
-        var protocols = (chosen.dataset.protocols || "").split("+");
         var name = (nameEl.value || "").trim() || chosen.dataset.id || ("driver-" + config.drivers.length);
-        var driver = { name: name, lua: sel.value };
-        driver.capabilities = {};
-        if (protocols.indexOf("mqtt") >= 0) driver.capabilities.mqtt = { host: "", port: 1883 };
-        if (protocols.indexOf("modbus") >= 0) driver.capabilities.modbus = { host: "", port: 502, unit_id: 1 };
+        var entry = (S.catalogEntries || []).filter(function (e) { return e.path === sel.value; })[0] ||
+          (S.catalogByLua || {})[sel.value];
+        if (!entry) return;
         var profileSelect = document.getElementById("driver-catalog-profile");
-        var profiles = configProfilesFor({ id: chosen.dataset.id, version: chosen.dataset.version });
-        if (profileSelect && profiles.length > 0) {
-          var selectedProfile = profileByValue(profiles, profileSelect.value);
-          driver.config = { profile: selectedProfile.value };
-          if (driver.capabilities.modbus) driver.capabilities.modbus.unit_id = selectedProfile.unitId;
-        }
-        if (protocols.indexOf("http") >= 0) {
-          var hosts = (chosen.dataset.httpHosts || "").split(",").filter(Boolean);
-          driver.capabilities.http = { allowed_hosts: hosts };
-          // Vehicle drivers (e.g. tesla_vehicle) take {ip, vin}, not
-          // {host} or {email,password,serial}. Detect via catalog
-          // capability so existing local-HTTP and cloud branches stay
-          // untouched.
-          var entry = (S.catalogByLua || {})[sel.value] || {
-            capabilities: JSON.parse(chosen.dataset.capabilities || "[]"),
-            read_only: chosen.dataset.readOnly === "true"
-          };
-          var entryCaps = (entry && entry.capabilities) || [];
-          if (entry && entry.read_only && entryCaps.indexOf("battery") >= 0) {
-            // Admit the battery reading without adding the gateway to the
-            // dispatch pool. battery_capacity_wh remains the control opt-in.
-            driver.battery_telemetry_only = true;
-          }
-          var connHost = chosen.dataset.connectionHost || "";
-          if (entryCaps.indexOf("vehicle") >= 0) {
-            driver.config = { ip: "", vin: "" };
-          } else if (connHost) {
-            driver.config = { host: connHost };
-		  } else if (entryCaps.indexOf("apicreds") >= 0 && (chosen.dataset.connPort || "")) {
-            // Local HTTP device with HTTP Basic auth (e.g. NIBE local REST API):
-            // host + username + password + an optional self-signed cert pin. The
-            // backend auto-derives capabilities.http.allowed_hosts from config.host.
-            driver.config = { host: "", username: "", password: "" };
-		  } else if (entryCaps.indexOf("apicreds") >= 0) {
-            // OAuth2 client_credentials drivers (e.g. MyUplink).
-			  driver.config = { client_id: "", client_secret: "" };
-		  } else if (entryCaps.indexOf("meter") >= 0 ||
-                     entryCaps.indexOf("pv") >= 0 ||
-                     entryCaps.indexOf("battery") >= 0 ||
-                     (entryCaps.indexOf("ev") >= 0 && hosts.length === 0)) {
-            // Local-HTTP meter / PV / battery driver without a canned
-            // hostname in connection_defaults (typical for generic
-            // ESPHome / DSMR firmwares — every install picks its own
-            // mDNS name from `name:` in the YAML, so no hard-coded
-            // default would be right). The operator types the IP or
-            // hostname into the Host/IP field; empty config is a
-            // local-HTTP signal, NOT a cloud one.
-			  driver.config = { host: "" };
-          } else {
-            // Account-based cloud service (easee_cloud, etc.). HTTP
-            // capability + no host pre-fill + no meter/pv/battery
-            // capability narrows the field down enough to assume
-            // {email, password, serial} is the right shape.
-            driver.config = { email: "", password: "", serial: "" };
-          }
-        }
+        // The same driver block the setup guide adds, from device-flow.js.
+        var driver = flow().newDriver(entry, { name: name, profile: profileSelect && profileSelect.value });
         var finishAdd = function () {
           config.drivers.push(driver);
           if (S.chargerSetup) S.chargerSetupPending = driver.name;
@@ -2091,12 +2066,16 @@
         var charger = (config.drivers || []).find(function (device) { return device.name === S.chargerSetupPending; });
         var status = document.getElementById('charger-setup-status');
         if (!charger) { status.textContent = 'Choose your charger below first.'; return; }
+        var entry = catalogEntryForLua(charger.lua);
         var connection = charger.config || {};
-        if (Object.prototype.hasOwnProperty.call(connection, 'email') && (!connection.email || !connection.serial)) {
+        var chargerError = flow().connectionError(charger, entry);
+        if (chargerError) { status.textContent = chargerError; return; }
+        var knownCharger = flow().connectionKind(charger, entry);
+        if (!knownCharger && Object.prototype.hasOwnProperty.call(connection, 'email') && (!connection.email || !connection.serial)) {
           status.textContent = 'Connect your account and choose the charger first.';
           return;
         }
-        if (Object.prototype.hasOwnProperty.call(connection, 'host') && !connection.host) {
+        if (!knownCharger && Object.prototype.hasOwnProperty.call(connection, 'host') && !connection.host) {
           status.textContent = 'Enter your charger’s address first.';
           return;
         }
@@ -2202,15 +2181,15 @@
               var soc = res.body.soc_pct != null ? Math.round(res.body.soc_pct) + "%" : "?";
               var lim = res.body.charge_limit_pct != null ? Math.round(res.body.charge_limit_pct) + "%" : "?";
               var st = res.body.charging_state || "";
-              statusEl.style.color = "var(--green-e)";
+              statusEl.style.color = "var(--live)";
               statusEl.textContent = "✓ SoC " + soc + " · limit " + lim + (st ? " · " + st : "");
             } else {
-              statusEl.style.color = "var(--red-e)";
+              statusEl.style.color = "var(--alarm)";
               statusEl.textContent = "✗ " + ((res.body && res.body.error) || "verification failed");
             }
           }).catch(function (e) {
             if (statusEl) {
-              statusEl.style.color = "var(--red-e)";
+              statusEl.style.color = "var(--alarm)";
               statusEl.textContent = "✗ " + e.message;
             }
           }).finally(function () {
@@ -2233,7 +2212,7 @@
           function setStatus(msg, color) {
             if (statusEl) { statusEl.textContent = msg; statusEl.style.color = color || "var(--text-dim)"; }
           }
-          if (!name) { setStatus("Save the driver name first", "var(--red-e)"); return; }
+          if (!name) { setStatus("Save the driver name first", "var(--alarm)"); return; }
           setStatus("Opening MyUplink…");
           cbtn.disabled = true;
           var redirectURI = location.origin + "/api/oauth/myuplink/callback";
@@ -2243,13 +2222,13 @@
             .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, body: j }; }); })
             .then(function (res) {
               if (!res.ok || !res.body || !res.body.authorize_url) {
-                setStatus("✗ " + ((res.body && res.body.error) || "could not start consent — save Client ID + Secret first"), "var(--red-e)");
+                setStatus("✗ " + ((res.body && res.body.error) || "could not start consent — save Client ID + Secret first"), "var(--alarm)");
                 return;
               }
               window.open(res.body.authorize_url, "_blank");
-              setStatus("Complete the consent in the new tab. If it returns here, reload; if not, paste the URL below.", "var(--green-e)");
+              setStatus("Complete the consent in the new tab. If it returns here, reload; if not, paste the URL below.", "var(--fg)");
             })
-            .catch(function (e) { setStatus("✗ " + e.message, "var(--red-e)"); })
+            .catch(function (e) { setStatus("✗ " + e.message, "var(--alarm)"); })
             .finally(function () { cbtn.disabled = false; });
         });
       });
@@ -2266,7 +2245,7 @@
             if (statusEl) { statusEl.textContent = msg; statusEl.style.color = color || "var(--text-dim)"; }
           }
           var url = input ? input.value.trim() : "";
-          if (!url) { setStatus("Paste the redirect URL first", "var(--red-e)"); return; }
+          if (!url) { setStatus("Paste the redirect URL first", "var(--alarm)"); return; }
           setStatus("Completing…");
           mbtn.disabled = true;
           apiFetch("/api/oauth/myuplink/exchange", {
@@ -2277,12 +2256,12 @@
             .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, body: j }; }); })
             .then(function (res) {
               if (res.ok && res.body && res.body.status === "connected") {
-                setStatus("✓ Connected — reload to refresh the badge.", "var(--green-e)");
+                setStatus("✓ Connected — reload to refresh the badge.", "var(--live)");
               } else {
-                setStatus("✗ " + ((res.body && res.body.error) || "exchange failed"), "var(--red-e)");
+                setStatus("✗ " + ((res.body && res.body.error) || "exchange failed"), "var(--alarm)");
               }
             })
-            .catch(function (e) { setStatus("✗ " + e.message, "var(--red-e)"); })
+            .catch(function (e) { setStatus("✗ " + e.message, "var(--alarm)"); })
             .finally(function () { mbtn.disabled = false; });
         });
       });
@@ -2298,6 +2277,13 @@
           ctx.captureCurrentTab();
           var driver = config.drivers && config.drivers[dIdx];
           if (!driver) return;
+          var chargerError = flow().connectionError(driver, catalogEntryForLua(driver.lua));
+          if (chargerError && statusEl) {
+            statusEl.textContent = chargerError;
+            statusEl.className = "driver-test-status error";
+            if (outputEl) outputEl.hidden = true;
+            return;
+          }
           if (statusEl) {
             statusEl.textContent = "Testing...";
             statusEl.className = "driver-test-status";
@@ -2307,17 +2293,7 @@
             outputEl.innerHTML = '<div class="driver-test-empty">Waiting for live values...</div>';
           }
           testBtn.disabled = true;
-          apiFetch("/api/drivers/test", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(driver),
-          }).then(function (r) {
-            return r.json().then(function (j) { return { ok: r.ok, status: r.status, body: j }; });
-          }).then(function (res) {
-            var body = res.body || {};
-            if (!res.ok) {
-              body = { ok: false, error: body.error || ("HTTP " + res.status) };
-            }
+          flow().test(driver, apiFetch).then(function (body) {
             if (statusEl) {
               statusEl.textContent = body.ok ? "Connected" : "Failed";
               statusEl.className = "driver-test-status " + (body.ok ? "ok" : "error");
@@ -2325,6 +2301,9 @@
             if (outputEl) {
               outputEl.hidden = false;
               outputEl.innerHTML = renderProbeOutput(body);
+              // What the driver says to turn on at the device, beside the error.
+              var hint = body.ok ? "" : flow().setupHint(catalogEntryForLua(driver.lua));
+              if (hint) outputEl.innerHTML += '<div class="driver-test-hint">' + escHtml(hint) + '</div>';
             }
           }).catch(function (e) {
             if (statusEl) {
@@ -2372,6 +2351,7 @@
         if (card.scrollIntoView) card.scrollIntoView({ block: "center" });
         var field = card.querySelector(
           '[data-path="drivers.' + idx + '.config.email"],' +
+          '[data-path="drivers.' + idx + '.config.hub_serial"],' +
           '[data-path="drivers.' + idx + '.config.host"],' +
           '[data-path="drivers.' + idx + '.config.ip"],' +
           '[data-path="drivers.' + idx + '.capabilities.mqtt.host"],' +

@@ -132,9 +132,6 @@ func TestPermilleDoor(t *testing.T) {
 	if got := PermilleFromFraction(0.624); got != 624 {
 		t.Fatalf("permille = %d, want 624", got)
 	}
-	if got := FractionFromPermille(624); got != 0.624 {
-		t.Fatalf("fraction = %v, want 0.624", got)
-	}
 	if got := PermilleFromFraction(math.NaN()); got != 0 {
 		t.Fatalf("NaN permille = %d, want 0", got)
 	}
@@ -143,12 +140,6 @@ func TestPermilleDoor(t *testing.T) {
 	}
 	if got := PermilleFromFraction(1.5); got != 1000 {
 		t.Fatalf("overflow fraction permille = %d, want 1000", got)
-	}
-	if got := FractionFromPermille(1500); got != 1 {
-		t.Fatalf("overflow permille → %v, want 1", got)
-	}
-	if got := FractionFromPermille(-5); got != 0 {
-		t.Fatalf("negative permille → %v, want 0", got)
 	}
 }
 

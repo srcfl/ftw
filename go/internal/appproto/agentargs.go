@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/srcfl/ftw/go/internal/control"
+	"github.com/srcfl/ftw/go/internal/mpc"
 	"github.com/srcfl/ftw/go/protocol"
 	"github.com/srcfl/ftw/go/protocol/cloudwire"
 )
@@ -18,6 +19,18 @@ import (
 
 func badArg(op, arg string, value any) *ErrorBody {
 	return &ErrorBody{Code: ErrUnknownOp, Args: map[string]any{"op": op, "arg": arg, "value": value}}
+}
+
+// badMode refuses a mode the box does not have, and names the one to use
+// instead of a removed one.
+func badMode(op, arg string, value any) *ErrorBody {
+	e := badArg(op, arg, value)
+	if s, ok := value.(string); ok {
+		if use, removed := control.ModeInstead(control.Mode(s)); removed {
+			e.Args["use"] = string(use)
+		}
+	}
+	return e
 }
 
 // agentArgs checks an agent's args for op against the registry and the
@@ -65,7 +78,7 @@ func (h *Handler) agentArg(op string, a protocol.AgentArg, value any, caps proto
 	case "mode":
 		s, ok := value.(string)
 		if !ok || !control.IsValidMode(control.Mode(s)) {
-			return nil, badArg(op, a.Name, value)
+			return nil, badMode(op, a.Name, value)
 		}
 		return s, nil
 	case "loadpoint":
@@ -88,6 +101,35 @@ func (h *Handler) agentArg(op string, a protocol.AgentArg, value any, caps proto
 			return nil, badArg(op, a.Name, s)
 		}
 		return id, nil
+	case "source":
+		s, ok := value.(string)
+		if !ok {
+			return nil, badArg(op, a.Name, value)
+		}
+		name, found := h.resolveSource(op, s)
+		if !found {
+			return nil, badArg(op, a.Name, s)
+		}
+		return name, nil
+	case "control":
+		// The op's own check knows what the source declares.
+		s, ok := value.(string)
+		if !ok {
+			return nil, badArg(op, a.Name, value)
+		}
+		return s, nil
+	case "control_value":
+		switch value.(type) {
+		case bool, string, int64, uint64, float64:
+			return value, nil
+		}
+		return nil, badArg(op, a.Name, value)
+	case "text":
+		s, ok := value.(string)
+		if !ok || !mpc.ValidSocBandID(s) {
+			return nil, badArg(op, a.Name, value)
+		}
+		return s, nil
 	case "number", "power", "duration", "ratio":
 		n, ok := argNum(map[string]any{"v": value}, "v")
 		if !ok || (a.Min != nil && n < *a.Min) || (a.Max != nil && n > *a.Max) {
@@ -122,11 +164,17 @@ func (h *Handler) opArgs(op string, args map[string]any) *ErrorBody {
 	case OpSetMode:
 		_, bad := modeArg(op, args)
 		return bad
+	case OpBatteryGoalSet, OpBatteryReserveSet, OpBatterySocBandSet:
+		_, bad := h.batteryPlanArgs(op, args)
+		return bad
 	case OpPlannerPrefsSet:
 		if h.cfg.PlannerPrefs == nil {
 			return &ErrorBody{Code: ErrUnavailable, Retryable: ErrorRetryable[ErrUnavailable], Args: map[string]any{"op": op}}
 		}
 		_, _, bad := plannerPrefsArgs(op, args)
+		return bad
+	case OpSiteLimitsSet, OpDriverControl, OpBatterySelfTestStart:
+		_, bad := h.prepareControl(op, args)
 		return bad
 	case OpLoadpointSoCSet:
 		if _, _, bad := h.loadpointArg(op, args); bad != nil {
@@ -164,6 +212,11 @@ func (h *Handler) agentCarID(id string) string {
 	return cloudwire.CarID(h.cfg.AgentKey, id)
 }
 
+// agentHeatZoneID is a heat zone's id as agents see it.
+func (h *Handler) agentHeatZoneID(id string) string {
+	return cloudwire.HeatZoneID(h.cfg.AgentKey, id)
+}
+
 // resolveCar finds the car behind an agent's id.
 func (h *Handler) resolveCar(agentID string) (string, bool) {
 	if h.cfg.Cars == nil {
@@ -190,12 +243,15 @@ func (h *Handler) resolveLoadpoint(agentID string) (string, bool) {
 	return "", false
 }
 
-// ArgNames names each charger and car in a request as the owner's view
-// holds it, by the box's own id, with what the box calls it: a car by its
-// name, a charger by its id, which is its name on the box. An id the box no
-// longer knows gets none. Only the box page reads these; answers to agents
-// name nothing, since FTW Cloud reads them.
+// ArgNames names each charger, car and device in a request as the owner's
+// view holds it, by the box's own id, with what the box calls it: a car by
+// its name, a charger by its id, which is its name on the box. An id the box
+// no longer knows gets none. Only owners read these; answers to agents name
+// nothing, since FTW Cloud reads them.
 func (h *Handler) ArgNames(req protocol.Request) map[string]string {
+	if req.Op == OpDriverControl || req.Op == OpBatterySelfTestStart {
+		return h.controlArgNames(req.Op, req.Args)
+	}
 	var out map[string]string
 	for _, a := range protocol.RegistryAgentArgs[req.Op] {
 		id, _ := req.Args[a.Name].(string)
@@ -230,35 +286,39 @@ func (h *Handler) ArgNames(req protocol.Request) map[string]string {
 }
 
 // holdRules are the hold rules beyond the args: an agent's hold always ends,
-// and an agent never touches a hold someone else set.
-func (h *Handler) holdRules(cmd Cmd) *ErrorBody {
-	if cmd.Op != OpLoadpointHold {
-		return nil
-	}
-	clear, _ := cmd.Args["clear"].(bool)
-	if !clear {
-		if _, ok := cmd.Args["hold_s"]; !ok {
-			// No hold_s is the persistent operator hold, which no agent
-			// may set.
-			return badArg(cmd.Op, "hold_s", nil)
-		}
-	}
-	id, _ := cmd.Args["id"].(string)
-	if h.cfg.Loadpoints == nil || id == "" {
-		return nil
-	}
-	held, ok := h.cfg.Loadpoints.ObservedHold(id, h.cfg.Clock.Now())
+// and an agent never touches a hold or boost someone else set. target is
+// what the hold gap counts by, empty for a cmd that sets no hold: one that
+// only stops the agent's own always gets through.
+func (h *Handler) holdRules(cmd Cmd, caps protocol.Caps) (target string, refusal *ErrorBody) {
+	hold, ok := h.agentHold(cmd)
 	if !ok {
-		if clear {
-			// Nothing of its own to release.
-			return &ErrorBody{Code: protocol.ErrNotFound, Args: map[string]any{"op": cmd.Op}}
+		return "", nil
+	}
+	stop, _ := cmd.Args[hold.stop].(bool)
+	if _, ends := cmd.Args[hold.end]; !stop && !ends {
+		// A hold without an end is an owner's alone.
+		return "", badArg(cmd.Op, hold.end, nil)
+	}
+	switch {
+	case hold.held && hold.setBy != h.cfg.Caller.Subject:
+		return "", &ErrorBody{Code: protocol.ErrNeedsOwner, Args: map[string]any{"op": cmd.Op, "reason": hold.reason}}
+	case stop && !hold.held:
+		// Nothing of its own to release.
+		return "", &ErrorBody{Code: protocol.ErrNotFound, Args: map[string]any{"op": cmd.Op}}
+	case stop:
+		return "", nil
+	}
+	if cmd.Op == OpLoadpointBoost {
+		if _, ok := cmd.Args["min_battery_soc_pct"]; !ok {
+			return "", badArg(cmd.Op, "min_battery_soc_pct", nil)
 		}
-		return nil
+		if _, ok := cmd.Args["max_w"]; !ok {
+			// A boost follows the car's draw, so an agent's always has the
+			// cap its owner gave it.
+			cmd.Args["max_w"] = float64(caps.MaxW)
+		}
 	}
-	if held.SetBy != h.cfg.Caller.Subject {
-		return &ErrorBody{Code: protocol.ErrNeedsOwner, Args: map[string]any{"op": cmd.Op, "reason": "hold"}}
-	}
-	return nil
+	return cmd.Op + "\x00" + hold.target, nil
 }
 
 // withArgs is cmd with its args replaced.
@@ -305,13 +365,17 @@ func (h *Handler) forAgent(args map[string]any) map[string]any {
 			continue
 		case "value":
 			if s, ok := v.(string); ok {
-				switch {
-				case args["arg"] == "id" && (args["op"] == OpCarGoalSet || args["op"] == OpCarSoCSet):
+				switch argKind(args) {
+				case "car":
 					out[k] = h.agentCarID(s)
-				case args["arg"] == "id" || args["arg"] == "charger_id":
+				case "source":
+					out[k] = h.srcID(s)
+				case "loadpoint":
 					out[k] = h.agentLoadpointID(s)
-				case codeWord.MatchString(s):
-					out[k] = s
+				default:
+					if codeWord.MatchString(s) {
+						out[k] = s
+					}
 				}
 				continue
 			}
@@ -322,6 +386,22 @@ func (h *Handler) forAgent(args map[string]any) map[string]any {
 		out[k] = v
 	}
 	return out
+}
+
+// argKind is the registry's kind of the arg an error names.
+func argKind(args map[string]any) string {
+	op, _ := args["op"].(string)
+	name, _ := args["arg"].(string)
+	for _, a := range protocol.RegistryAgentArgs[op] {
+		if a.Name == name {
+			return a.Kind
+		}
+	}
+	if name == "id" || name == "charger_id" {
+		// An op with no args for agents: its ids are chargers.
+		return "loadpoint"
+	}
+	return ""
 }
 
 // forAgentResult is a command's outcome as an agent may read it: a car by

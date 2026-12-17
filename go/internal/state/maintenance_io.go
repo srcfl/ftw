@@ -4,13 +4,21 @@ import (
 	"context"
 	"io"
 	"os"
+	"time"
 )
 
-// NewMaintenanceWriter bounds dirty backup/archive output between syncs.
-// The caller still owns the file and must sync the final tail before publishing.
-// It must not wrap goal/session writes: those must never wait for this pacing.
-func NewMaintenanceWriter(ctx context.Context, f *os.File) io.Writer {
-	return NewMaintenanceWriterPaced(ctx, f, true)
+// maintenancePause is the gap background work leaves between two batches.
+const maintenancePause = 100 * time.Millisecond
+
+func pauseMaintenance(ctx context.Context) error {
+	timer := time.NewTimer(maintenancePause)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 // NewMaintenanceWriterPaced still syncs each bounded dirty batch. Live Core

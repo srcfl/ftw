@@ -25,11 +25,11 @@ func TestDeadlineRuntimeContinuesThroughMissingPlan(t *testing.T) {
 			mgr.Observe(cfg.ID, true, 0, 0, true)
 			mgr.SetCurrentSoC(cfg.ID, .3)
 			mgr.SetTarget(cfg.ID, .8, now.Add(time.Second)) // Deliberately impossible.
-			svc := shadowTestService(t)
+			svc := plannerTestService(t)
 			svc.LoadpointStates = mgr.States
-			t.Cleanup(func() { svc.replanWG.Wait(); svc.shadowWG.Wait() })
+			t.Cleanup(func() { svc.replanWG.Wait() })
 			var providerCalled bool
-			svc.Loadpoints = func(int) []*LoadpointSpec { providerCalled = true; return nil }
+			svc.Loadpoints = func() []*LoadpointSpec { providerCalled = true; return nil }
 			switch fault {
 			case "battery unavailable before goal provider":
 				svc.Tele = telemetry.NewStore()
@@ -100,6 +100,8 @@ func TestDeadlineReserveSmallRemainderLeavesRoomForOtherGoal(t *testing.T) {
 	now := time.Now()
 	a, b := deadlineGoalState(now, "a"), deadlineGoalState(now, "b")
 	a.CurrentSoC = a.TargetSoC - loadpoint.DefaultChargeEfficiency/a.VehicleCapacityWh // 1 AC Wh.
+	// Within the latest start.
+	a.TargetTime = now.Add(30 * time.Minute)
 	svc := &Service{LoadpointStates: func() []loadpoint.State { return []loadpoint.State{a, b} }}
 	d, ok := svc.SlotDirectiveAt(now)
 	if !ok || math.Abs(d.LoadpointEnergyWh["a"]-1) > 1e-6 || d.LoadpointMaxPowerW["a"] != a.MinChargeW || d.LoadpointMaxPowerW["b"] != b.MaxChargeW {

@@ -21,10 +21,26 @@ func validatePlanningSlots(slots []Slot) error {
 			{"load_w", slot.LoadW},
 			{"max_import_w", slot.Limits.MaxImportW},
 			{"max_export_w", slot.Limits.MaxExportW},
+			{"soc_floor", slot.SoCFloor},
+			{"soc_target", slot.SoCTarget},
+			{"soc_ceiling", slot.SoCCeiling},
+			{"soc_cap", slot.SoCCap},
 		} {
 			if !finite(value.v) {
 				return fmt.Errorf("%s.%s must be finite", field, value.name)
 			}
+		}
+		if slot.SoCFloor < 0 || slot.SoCFloor > 1 {
+			return fmt.Errorf("%s.soc_floor must be within 0..1, got %.6g", field, slot.SoCFloor)
+		}
+		if slot.SoCTarget < 0 || slot.SoCTarget > 1 {
+			return fmt.Errorf("%s.soc_target must be within 0..1, got %.6g", field, slot.SoCTarget)
+		}
+		if slot.SoCCeiling < 0 || slot.SoCCeiling > 1 {
+			return fmt.Errorf("%s.soc_ceiling must be within 0..1, got %.6g", field, slot.SoCCeiling)
+		}
+		if slot.SoCCap < 0 || slot.SoCCap > 1 {
+			return fmt.Errorf("%s.soc_cap must be within 0..1, got %.6g", field, slot.SoCCap)
 		}
 		if slot.PVW > 0 {
 			return fmt.Errorf("%s.pv_w must be non-positive in the site sign convention", field)
@@ -73,11 +89,10 @@ func validateBatteryFleetMembers(fleet []BatteryFleetMember) error {
 	return nil
 }
 
-// planningParamsRequireRecovery marks states the external model represents
-// directly, with an operating-band recovery ratchet, and the discrete Go DP
-// does not: the DP snaps its initial SoC onto the operating grid, so solving
-// from an out-of-band start plans from energy the site does not have (or
-// discards energy it does have).
+// planningParamsRequireRecovery marks a start outside the operating band.
+// Replan clamps it onto the band edge for every planner: the discrete Go DP
+// snaps its initial SoC onto the operating grid, and Energyplan 0.7.0 with a
+// car kept such a battery idle for a whole horizon (#2043).
 func planningParamsRequireRecovery(p Params) bool {
 	if p.CapacityWh == 0 && len(p.Storages) == 0 {
 		return false
@@ -94,8 +109,8 @@ func planningParamsRequireRecovery(p Params) bool {
 }
 
 // clampParamsIntoOperatingBand pulls a battery that has drifted outside
-// soc_min…soc_max back onto the nearest band edge so the Core planner can plan
-// at all, and records the real reading in InitialSoCUnclamped. It reports
+// soc_min…soc_max back onto the nearest band edge so every planner can plan
+// from it, and records the real reading in InitialSoCUnclamped. It reports
 // whether anything moved, and whether the state was recoverable.
 //
 // Why clamping beats refusing, which is what a reviewer will ask. The clamp
@@ -105,9 +120,8 @@ func planningParamsRequireRecovery(p Params) bool {
 // the driver's own discharge floor, which exist because planner output is
 // never sent directly to hardware. Refusing leaves the site executing a stale
 // plan for hours and then falling back to live balancing, which is the worse
-// failure. That was tolerable only while reaching this path required a missing
-// optimizer; Core is the planner now. The field case is a Ferroamp driver
-// floor at 0.10 with the pack settling at 0.09 overnight.
+// failure. The field cases are a Ferroamp driver floor at 0.10 with the pack
+// settling at 0.09 overnight, and a Pixii settling at 0.097 (#2043).
 //
 // Non-finite or physically impossible readings — SoC outside 0..1, storage
 // energy outside 0..capacity — are broken telemetry rather than a recoverable
@@ -165,7 +179,7 @@ func validatePlanningParams(p Params) error {
 		return fmt.Errorf("pv_curtailment requires identified drivers")
 	}
 	switch p.Mode {
-	case ModeSelfConsumption, ModeCheapCharge, ModePassiveArbitrage, ModeArbitrage:
+	case ModeSelfConsumption, ModePassiveArbitrage, ModeArbitrage:
 	default:
 		return fmt.Errorf("unsupported mode %q", p.Mode)
 	}
@@ -225,6 +239,7 @@ func validatePlanningParams(p Params) error {
 	}{
 		{"pv_charge_bonus_ore_kwh", p.PVChargeBonusOreKwh},
 		{"min_arbitrage_spread_ore_kwh", p.MinArbitrageSpreadOreKwh},
+		{"battery_wear_ore_kwh", p.BatteryWearOreKwh},
 		{"pv_uncertainty_w", p.PVUncertaintyW},
 		{"pv_relative_uncertainty", p.PVRelativeUncertainty},
 		{"pv_forecast_safety_k", p.PVForecastSafetyK},
@@ -291,6 +306,15 @@ func validateStorageSpecs(p Params, assetIDs map[string]string) error {
 		}
 		if err := requireNonNegativePlanningValue(field+".max_discharge_w", storage.MaxDischargeW); err != nil {
 			return err
+		}
+		learned := storage.Learned
+		for _, l := range []struct {
+			name string
+			w    float64
+		}{{"charge_w", learned.ChargeW}, {"discharge_w", learned.DischargeW}, {"grid_import_w", learned.GridImportW}} {
+			if err := requireNonNegativePlanningValue(field+".learned."+l.name, l.w); err != nil {
+				return err
+			}
 		}
 		if err := requirePlanningEfficiency(field+".charge_efficiency", storage.ChargeEfficiency, false); err != nil {
 			return err

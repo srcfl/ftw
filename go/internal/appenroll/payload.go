@@ -72,6 +72,15 @@ func (i *Identity) EnrollmentURL(code []byte, lanHint string) (string, error) {
 // enrollmentURL builds v2, or v3 with the home id when withHome is set and
 // the box is linked.
 func (i *Identity) enrollmentURL(code []byte, lanHint string, withHome bool) (string, error) {
+	home := ""
+	if withHome {
+		home = i.homeID()
+	}
+	return i.enrollmentURLFor(code, lanHint, home)
+}
+
+// enrollmentURLFor builds v3 for a valid home id, and v2 for any other.
+func (i *Identity) enrollmentURLFor(code []byte, lanHint, home string) (string, error) {
 	if len(code) != PairingCodeBytes {
 		return "", fmt.Errorf("appenroll: pairing code is %d bytes, need %d", len(code), PairingCodeBytes)
 	}
@@ -94,7 +103,7 @@ func (i *Identity) enrollmentURL(code []byte, lanHint string, withHome bool) (st
 		enc.EncodeToString([]byte(lanHint)),
 		enc.EncodeToString(i.RendezvousSecret()),
 	}
-	if home := i.homeID(); withHome && cloudwire.ValidHome(home) {
+	if cloudwire.ValidHome(home) {
 		segments[0] = PayloadVersionHome
 		segments = append(segments, enc.EncodeToString([]byte(home)))
 	}

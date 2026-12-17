@@ -86,6 +86,10 @@ func TestDailyCostBreakdown_LoadBaselineCountsAvoidedImportAndExport(t *testing.
 	if !approxEq(b.ActualCostOre(), -75, 0.01) {
 		t.Errorf("ActualCostOre = %.4f, want -75", b.ActualCostOre())
 	}
+	// Every legacy interval has Home use, so the saving compares the whole bill.
+	if b.ComparedCostOre != b.ActualCostOre() {
+		t.Errorf("ComparedCostOre = %.4f, want the bill %.4f", b.ComparedCostOre, b.ActualCostOre())
+	}
 	if !approxEq(b.SavedOre(), 375, 0.01) {
 		t.Errorf("SavedOre = %.4f, want 375", b.SavedOre())
 	}

@@ -50,7 +50,7 @@ type ExternalOptimizer struct {
 	cfg            ExternalOptimizerConfig
 	transport      OptimizerTransport
 	timeBudget     func([]Slot, Params) time.Duration
-	prepareRequest func(context.Context, *externalRequest, Params) error
+	prepareRequest func(context.Context, *externalRequest, []Slot, Params) error
 }
 
 func NewExternalOptimizer(cfg ExternalOptimizerConfig) (*ExternalOptimizer, error) {
@@ -75,6 +75,8 @@ type externalRequest struct {
 	FlexLoads     []externalFlexLoad     `json:"flex_loads"`
 	ThermalLoads  []map[string]any       `json:"thermal_loads"`
 	DemandCharges []externalDemandCharge `json:"demand_charges,omitempty"`
+	// Sent only to a worker that announces hourly_import_caps.
+	HourlyImportCaps []externalImportCap `json:"hourly_import_caps,omitempty"`
 }
 
 type externalSettings struct {
@@ -94,6 +96,9 @@ type externalSettings struct {
 	CVaRWeight               float64  `json:"cvar_weight"` // always 0, see optimizerCVaRAlpha
 	CVaRAlpha                float64  `json:"cvar_alpha"`
 	ScenarioPolicy           string   `json:"scenario_policy,omitempty"`
+	// What each kWh a storage ends a slot under its target costs, sent with
+	// the targets (addStorageEnergyTargets).
+	StorageTargetShortfallOreKwh *float64 `json:"storage_target_shortfall_per_kwh,omitempty"`
 }
 
 type externalSlot struct {
@@ -121,6 +126,24 @@ type externalStorage struct {
 	DischargeEfficiency float64 `json:"discharge_efficiency"`
 	TerminalPriceOreKWh float64 `json:"terminal_price_per_kwh"`
 	CycleCostOreKWh     float64 `json:"cycle_cost_per_kwh"`
+	// What the battery can do in each slot, sent only to a worker that
+	// announces storage_slot_limits and only where it has shown less than
+	// its configured limit (storageSlotLimits).
+	MaxChargeWBySlot    []float64 `json:"max_charge_w_by_slot,omitempty"`
+	MaxDischargeWBySlot []float64 `json:"max_discharge_w_by_slot,omitempty"`
+	// The lowest energy the storage may discharge to in each slot, sent
+	// only to a worker that announces storage_min_energy_schedule and only
+	// when a slot has a floor (addStorageMinEnergySchedule).
+	MinEnergyWhBySlot []float64 `json:"min_energy_wh_by_slot,omitempty"`
+	// The highest energy the storage may charge to in each slot, sent only
+	// to a worker that announces storage_max_energy_schedule and only when a
+	// slot's ceiling is under the maximums (addStorageMaxEnergySchedule).
+	MaxEnergyWhBySlot []float64 `json:"max_energy_wh_by_slot,omitempty"`
+	// The energy the storage should hold at the end of each slot, 0 where a
+	// slot has none, sent only to a worker that announces
+	// storage_energy_targets and only when a slot has a target
+	// (addStorageEnergyTargets).
+	TargetEnergyWhBySlot []float64 `json:"target_energy_wh_by_slot,omitempty"`
 }
 
 type externalDemandCharge struct {
@@ -129,6 +152,16 @@ type externalDemandCharge struct {
 	TopN       int                  `json:"top_n"`
 	AlreadyKW  []float64            `json:"already_kw,omitempty"`
 	Hours      []externalDemandHour `json:"hours,omitempty"`
+}
+
+// externalImportCap is one clock hour of the owner's import ceiling: the
+// plan's import in it may reach MaxMeanW over the hour less what the hour
+// had used before the plan starts.
+type externalImportCap struct {
+	StartMs         int64   `json:"start_ms"`
+	EndMs           int64   `json:"end_ms"`
+	MaxMeanW        float64 `json:"max_mean_w"`
+	ElapsedImportWh float64 `json:"elapsed_import_wh"`
 }
 
 type externalDemandHour struct {
@@ -213,9 +246,20 @@ func (o *ExternalOptimizer) Optimize(ctx context.Context, slots []Slot, p Params
 	}
 	request := o.buildRequest(slots, p)
 	if o.prepareRequest != nil {
-		if err := o.prepareRequest(ctx, &request, p); err != nil {
+		if err := o.prepareRequest(ctx, &request, slots, p); err != nil {
 			return Plan{}, fmt.Errorf("prepare optimizer request: %w", err)
 		}
+	}
+	if deadline, ok := ctx.Deadline(); ok && o.timeBudget != nil {
+		// The budget counts from the frozen execution start. A later call,
+		// such as caution after a point solve, has less time before its own
+		// deadline, and a worker that uses its whole limit must answer by it.
+		left := time.Until(deadline)
+		limit := energyplanSolveTime(left)
+		if limit <= 0 {
+			return Plan{}, fmt.Errorf("remaining call time %s is below the Energyplan budget", left)
+		}
+		request.Settings.TimeLimitS = math.Min(request.Settings.TimeLimitS, limit.Seconds())
 	}
 	payload, err = json.Marshal(request)
 	if err != nil {
@@ -248,6 +292,9 @@ func (o *ExternalOptimizer) Optimize(ctx context.Context, slots []Slot, p Params
 	}
 	if err := validateExternalAssets(request, response.Plan); err != nil {
 		return Plan{}, fmt.Errorf("optimizer contract rejected: %w", err)
+	}
+	if err := validateStorageSlotLimits(request, response.Plan); err != nil {
+		return Plan{}, fmt.Errorf("optimizer plan rejected: %w", err)
 	}
 	plan = response.toPlan(slots, p)
 	plan.OptimizerInput = append(json.RawMessage(nil), payload...)
@@ -307,6 +354,7 @@ func (o *ExternalOptimizer) buildRequest(slots []Slot, p Params) externalRequest
 				ChargeEfficiency:    storage.ChargeEfficiency,
 				DischargeEfficiency: storage.DischargeEfficiency,
 				TerminalPriceOreKWh: p.TerminalSoCPrice,
+				CycleCostOreKWh:     p.BatteryWearOreKwh,
 			})
 		}
 	} else if p.CapacityWh > 0 {
@@ -318,6 +366,7 @@ func (o *ExternalOptimizer) buildRequest(slots []Slot, p Params) externalRequest
 			MaxChargeW:      p.MaxChargeW, MaxDischargeW: p.MaxDischargeW,
 			ChargeEfficiency: p.ChargeEfficiency, DischargeEfficiency: p.DischargeEfficiency,
 			TerminalPriceOreKWh: p.TerminalSoCPrice,
+			CycleCostOreKWh:     p.BatteryWearOreKwh,
 		}}
 	}
 	// A departure past the horizon becomes a goal at its last slot, as in Core
@@ -350,7 +399,13 @@ func (o *ExternalOptimizer) buildRequest(slots []Slot, p Params) externalRequest
 			SurplusOnly: lp.SurplusOnly, NoStorageToLoad: lp.blocksBatteryToEV(),
 		})
 	}
-	for _, charge := range p.DemandCharges {
+	req.DemandCharges = externalDemandCharges(p.DemandCharges)
+	return req
+}
+
+func externalDemandCharges(charges []DemandCharge) []externalDemandCharge {
+	var out []externalDemandCharge
+	for _, charge := range charges {
 		wire := externalDemandCharge{
 			ID: charge.ID, PricePerKW: charge.PricePerKW, TopN: charge.TopN,
 			AlreadyKW: charge.AlreadyKW,
@@ -361,9 +416,9 @@ func (o *ExternalOptimizer) buildRequest(slots []Slot, p Params) externalRequest
 				Weight: hour.Weight, Group: hour.Group,
 			})
 		}
-		req.DemandCharges = append(req.DemandCharges, wire)
+		out = append(out, wire)
 	}
-	return req
+	return out
 }
 
 func (r externalResponse) toPlan(slots []Slot, p Params) Plan {
@@ -389,7 +444,9 @@ func (r externalResponse) toPlan(slots []Slot, p Params) Plan {
 			PriceOre: slot.PriceOre, SpotOre: slot.SpotOre,
 			PVW: slot.PVW, LoadW: slot.LoadW,
 			BatteryW: candidate.BatteryW, GridW: candidate.GridW,
-			SoC: candidate.SoCPct / 100, CostOre: candidate.CostOre,
+			// The solver can land a hair under an empty battery. The replay
+			// check works on the energy and still refuses a real shortfall.
+			SoC: math.Max(0, candidate.SoCPct/100), CostOre: candidate.CostOre,
 			PVLimitW:           candidate.PVLimitW,
 			PVCurtailActive:    candidate.PVCurtailActive,
 			StoragePowerW:      candidate.StoragePowerW,
@@ -459,10 +516,13 @@ func validatePlan(slots []Slot, p Params, plan *Plan, vehicleRules bool) error {
 	storageEnergy := make(map[string]float64, len(p.Storages))
 	storageLowerRecovery := make(map[string]float64, len(p.Storages))
 	storageUpperRecovery := make(map[string]float64, len(p.Storages))
+	var storageMinWh, storageMaxWh float64
 	for _, storage := range p.Storages {
 		storageEnergy[storage.ID] = storage.InitialEnergyWh
 		storageLowerRecovery[storage.ID] = math.Max(0, storage.MinEnergyWh-storage.InitialEnergyWh)
 		storageUpperRecovery[storage.ID] = math.Max(0, storage.InitialEnergyWh-storage.MaxEnergyWh)
+		storageMinWh += storage.MinEnergyWh
+		storageMaxWh += storage.MaxEnergyWh
 	}
 	lowerSoCRecovery := math.Max(0, p.SoCMin-p.InitialSoC)
 	upperSoCRecovery := math.Max(0, p.InitialSoC-p.SoCMax)
@@ -472,13 +532,16 @@ func validatePlan(slots []Slot, p Params, plan *Plan, vehicleRules bool) error {
 	for _, lp := range activeLoadpoints {
 		evSoC[lp.ID] = lp.InitialSoC
 	}
+	// The first slot where the battery makes a car's import room. The plan
+	// is still checked against every other rule (planOverrun).
+	var carRoom error
 	totalCost := 0.0
 	for i, slot := range slots {
 		a := plan.Actions[i]
 		if err := validateAssetMaps(p, a); err != nil {
 			return fmt.Errorf("slot %d: %w", i, err)
 		}
-		values := []float64{a.BatteryW, a.GridW, a.SoC, a.CostOre, a.LoadpointW, a.LoadpointSoC, a.PVLimitW}
+		values := []float64{a.BatteryW, a.GridW, a.SoC, a.CostOre, a.LoadpointW, a.LoadpointSoC, a.PVLimitW, a.PVSpillW}
 		for _, value := range values {
 			if math.IsNaN(value) || math.IsInf(value, 0) {
 				return fmt.Errorf("slot %d contains non-finite output", i)
@@ -491,8 +554,11 @@ func validatePlan(slots []Slot, p Params, plan *Plan, vehicleRules bool) error {
 			return fmt.Errorf("slot %d battery_w %.3f exceeds bounds", i, a.BatteryW)
 		}
 		dtH := slot.DurationHours()
-		if len(p.Storages) > 0 && len(a.StoragePowerW) > 0 {
+		startSoC := soc
+		perStorage := len(p.Storages) > 0 && len(a.StoragePowerW) > 0
+		if perStorage {
 			var totalPowerW, totalEnergyWh float64
+			share := fleetShare(slot.SoCFloor, p.CapacityWh, storageMinWh, storageMaxWh)
 			for _, storage := range p.Storages {
 				powerW, powerOK := a.StoragePowerW[storage.ID]
 				reportedEnergyWh, energyOK := a.StorageEnergyWh[storage.ID]
@@ -515,6 +581,18 @@ func validatePlan(slots []Slot, p Params, plan *Plan, vehicleRules bool) error {
 				upperRecovery := math.Max(0, energyWh-storage.MaxEnergyWh)
 				if lowerRecovery > storageLowerRecovery[storage.ID]+energyToleranceWh || upperRecovery > storageUpperRecovery[storage.ID]+energyToleranceWh {
 					return fmt.Errorf("slot %d storage %s worsens operating-bound recovery", i, storage.ID)
+				}
+				if floorWh := storageFloorWh(share, storage.MinEnergyWh, storage.MaxEnergyWh); share > 0 &&
+					floorWorsens(storageEnergy[storage.ID], energyWh, floorWh, energyToleranceWh) {
+					return fmt.Errorf("slot %d storage %s energy %.3f discharges under its floor %.3f", i, storage.ID, energyWh, floorWh)
+				}
+				if slot.SoCCeiling > 0 {
+					// A share of 0 holds the storage at its minimum.
+					ceilShare := fleetShare(slot.SoCCeiling, p.CapacityWh, storageMinWh, storageMaxWh)
+					if ceilWh := storageFloorWh(ceilShare, storage.MinEnergyWh, storage.MaxEnergyWh); ceilingWorsens(
+						storageEnergy[storage.ID], energyWh, ceilWh, energyToleranceWh) {
+						return fmt.Errorf("slot %d storage %s energy %.3f charges over its ceiling %.3f", i, storage.ID, energyWh, ceilWh)
+					}
 				}
 				storageLowerRecovery[storage.ID] = math.Min(storageLowerRecovery[storage.ID], lowerRecovery)
 				storageUpperRecovery[storage.ID] = math.Min(storageUpperRecovery[storage.ID], upperRecovery)
@@ -545,6 +623,14 @@ func validatePlan(slots []Slot, p Params, plan *Plan, vehicleRules bool) error {
 		}
 		lowerSoCRecovery = math.Min(lowerSoCRecovery, lowerRecovery)
 		upperSoCRecovery = math.Min(upperSoCRecovery, upperRecovery)
+		// A plan with one trajectory for the fleet holds the fleet's floor
+		// and ceiling; one per storage held each storage's share above.
+		if !perStorage && floorWorsens(startSoC, soc, slot.SoCFloor, 0.0002) {
+			return fmt.Errorf("slot %d SoC %.4f discharges under its floor %.4f", i, soc, slot.SoCFloor)
+		}
+		if !perStorage && ceilingWorsens(startSoC, soc, slot.SoCCeiling, 0.0002) {
+			return fmt.Errorf("slot %d SoC %.4f charges over its ceiling %.4f", i, soc, slot.SoCCeiling)
+		}
 		totalLoadpointW := 0.0
 		for lpIdx, lp := range activeLoadpoints {
 			powerW := a.LoadpointPowerW[lp.ID]
@@ -598,7 +684,10 @@ func validatePlan(slots []Slot, p Params, plan *Plan, vehicleRules bool) error {
 		if a.PVLimitW < 0 || (!a.PVCurtailActive && a.PVLimitW > 0 && a.PVLimitW > -slot.PVW+2) {
 			return fmt.Errorf("slot %d pv_limit_w %.3f exceeds forecast generation %.3f", i, a.PVLimitW, -slot.PVW)
 		}
-		effectivePVW := slot.PVW
+		if err := validateSpill(slot, p, a, soc, storageEnergy); err != nil {
+			return fmt.Errorf("slot %d %w", i, err)
+		}
+		effectivePVW := slot.PVW + a.PVSpillW
 		if a.PVCurtailActive {
 			// Applied cap, including a true zero. GridW must already
 			// include it; this is the optimizer encoding.
@@ -612,7 +701,7 @@ func validatePlan(slots []Slot, p Params, plan *Plan, vehicleRules bool) error {
 			// leaves GridW on the uncurtailed identity. An optimizer
 			// that applied a positive cap (legacy, no flag) matches
 			// the curtailed identity instead.
-			uncurtailedGridW := loadpoint.GridW(slot.LoadW, slot.PVW, a.BatteryW, totalLoadpointW)
+			uncurtailedGridW := loadpoint.GridW(slot.LoadW, effectivePVW, a.BatteryW, totalLoadpointW)
 			if math.Abs(a.GridW-uncurtailedGridW) > 2 {
 				if a.PVLimitW > 0 {
 					effectivePVW = loadpoint.EffectivePVW(slot.PVW, a.PVLimitW, true)
@@ -642,6 +731,12 @@ func validatePlan(slots []Slot, p Params, plan *Plan, vehicleRules bool) error {
 			if vehicleRules && lp.blocksBatteryToEV() && loadpoint.BatteryDischargeFeedsEV(a.BatteryW, powerW, slot.LoadW, effectivePVW) {
 				return fmt.Errorf("slot %d battery discharge feeds loadpoint %s", i, lp.ID)
 			}
+			// The cars together must fit the import limit beside the house
+			// with the battery idle, or the discharge made their room.
+			if vehicleRules && carRoom == nil && lp.blocksBatteryToEV() && powerW > solverZeroPowerToleranceW &&
+				loadpoint.BatteryDischargeFeedsEVUnderImport(a.BatteryW, totalLoadpointW, slot.LoadW, effectivePVW, slot.Limits.MaxImportW) {
+				carRoom = fmt.Errorf("slot %d battery discharge makes the import room for loadpoint %s", i, lp.ID)
+			}
 		}
 		if surplusOnlyExceedsHousePV(totalSurplusOnlyW, slot.LoadW, effectivePVW) {
 			return fmt.Errorf("slot %d surplus-only EVs exceed shared leftover PV", i)
@@ -655,7 +750,11 @@ func validatePlan(slots []Slot, p Params, plan *Plan, vehicleRules bool) error {
 			(slot.Limits.MaxExportW > 0 && a.GridW < -slot.Limits.MaxExportW-solverGridLimitToleranceW) {
 			return fmt.Errorf("slot %d grid_w %.3f violates grid limits", i, a.GridW)
 		}
-		if err := validateEVPulse(slot, p, a, effectivePVW, vehicleRules); err != nil {
+		if err := validateEVPulse(slot, p, a, effectivePVW, vehicleRules); errors.Is(err, errPulseCarRoom) {
+			if carRoom == nil {
+				carRoom = fmt.Errorf("slot %d: %w", i, err)
+			}
+		} else if err != nil {
 			return fmt.Errorf("slot %d: %w", i, err)
 		}
 		wantCost := reserveSlotCost(slot, p, a)
@@ -668,6 +767,11 @@ func validatePlan(slots []Slot, p Params, plan *Plan, vehicleRules bool) error {
 	plan.LoadpointShortfallWh = deadlineShortfall
 	if math.Abs(plan.TotalCostOre-totalCost) > 0.1 {
 		return fmt.Errorf("total cost %.4f, want %.4f", plan.TotalCostOre, totalCost)
+	}
+	// Last, so an overrun hour and the car's room are the only rules the
+	// plan breaks.
+	if hours := validateImportHours(slots, p, plan.Actions); hours != nil || carRoom != nil {
+		return &planOverrun{plan: *plan, hours: hours, carRoom: carRoom}
 	}
 	return nil
 }

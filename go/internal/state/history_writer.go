@@ -16,14 +16,16 @@ import (
 )
 
 const (
-	historyQueueTicks         = 64
+	historyQueueTicks         = 128
 	historyQueueBytes         = 16 << 20
 	historyBatchBytes         = 1 << 20
 	historyMaintenanceTimeout = 2 * time.Minute
-	historyCommitTimeout      = 5 * time.Second
+	historyCommitTimeout      = 20 * time.Second
 	historyShutdownTimeout    = 20 * time.Second
-	historyCommitInterval     = 15 * time.Second
-	historyCommitMaxTicks     = 32
+	// historyCommitInterval is how much of the newest history a power cut can
+	// take. Each series has a page of its own, which every commit writes again.
+	historyCommitInterval = 60 * time.Second
+	historyCommitMaxTicks = 32
 )
 
 type historyPayload struct {
@@ -96,7 +98,7 @@ type historyWriter struct {
 func newHistoryWriter(s *Store) *historyWriter {
 	ctx, cancel := context.WithCancel(context.Background())
 	w := &historyWriter{store: s, queue: make(chan historyBatch, historyQueueTicks), changed: make(chan struct{}), done: make(chan struct{}), ctx: ctx, cancel: cancel,
-		maintenanceRowsLimit: 64 * historyImportRows, maintenanceDue: time.Now().Add(time.Hour), maintenanceRetryDelay: 30 * time.Second,
+		maintenanceRowsLimit: 64 * 2048, maintenanceDue: time.Now().Add(time.Hour), maintenanceRetryDelay: 30 * time.Second,
 		commitInterval: historyCommitInterval, commitTimeout: historyCommitTimeout, commitMaxTicks: historyCommitMaxTicks,
 		flushCh: make(chan struct{}, 1)}
 	w.maintenanceCtx, w.maintenanceCancel = context.WithCancel(ctx)
@@ -360,7 +362,7 @@ func (w *historyWriter) run() {
 		w.mu.Lock()
 		committed := w.status.Committed
 		w.mu.Unlock()
-		if target := w.flushTarget.Load(); target > 0 && committed+uint64(len(held)) >= target {
+		if target := w.flushTarget.Load(); target > 0 && committed < target && committed+uint64(len(held)) >= target {
 			return true
 		}
 		if w.commitInterval <= 0 {
@@ -403,11 +405,10 @@ func (w *historyWriter) run() {
 			}
 			held = append(held, b)
 		case <-w.flushCh:
+			// The signal may be left over from a flush already met;
+			// shouldCommit decides on the next pass.
 			timer.Stop()
 			drainQueue()
-			if !commitHeld() {
-				return
-			}
 		case <-timer.C:
 			if !commitHeld() {
 				return
@@ -481,6 +482,10 @@ func (s *Store) HistoryWriterStatus() HistoryWriterStatus {
 	defer w.mu.Unlock()
 	return w.status
 }
+
+// behind reports that ticks wait for more than the next commit, so other work
+// on history.db should let the writer through.
+func (st HistoryWriterStatus) behind() bool { return st.Pending > historyCommitMaxTicks }
 
 // FlushHistory waits only for ticks accepted before this call. New ticks may
 // continue arriving, so a backup cannot wait forever on an active household.

@@ -148,6 +148,13 @@ func (f *fakeLoadpoints) Boost(id string, lease loadpoint.BatteryBoostLease, _ t
 	return nil
 }
 
+func (f *fakeLoadpoints) BoostIfOwn(id string, lease loadpoint.BatteryBoostLease, now time.Time) error {
+	if cur := f.ObservedBoost(id, now); cur.Active && cur.SetBy != lease.SetBy {
+		return loadpoint.ErrBatteryBoostHeld
+	}
+	return f.Boost(id, lease, now)
+}
+
 func (f *fakeLoadpoints) CancelBoost(id string, _ time.Time) {
 	f.cancelCalls++
 	if f.boostID == id {
@@ -155,9 +162,17 @@ func (f *fakeLoadpoints) CancelBoost(id string, _ time.Time) {
 	}
 }
 
+func (f *fakeLoadpoints) CancelBoostIfOwn(id, setBy string, now time.Time) bool {
+	if cur := f.ObservedBoost(id, now); !cur.Active || cur.SetBy != setBy {
+		return false
+	}
+	f.CancelBoost(id, now)
+	return true
+}
+
 func (f *fakeLoadpoints) ObservedBoost(id string, _ time.Time) loadpoint.BatteryBoostStatus {
 	if f.boostActive && f.boostID == id {
-		return loadpoint.BatteryBoostStatus{State: "active", Active: true}
+		return loadpoint.BatteryBoostStatus{State: "active", Active: true, MaxW: f.boostLease.MaxW, SetBy: f.boostLease.SetBy}
 	}
 	return loadpoint.BatteryBoostStatus{State: "inactive"}
 }
@@ -285,14 +300,14 @@ func TestLoadpointHoldAcksThenConfirmsFromAReadBack(t *testing.T) {
 	}
 }
 
-// hold_s above zero is the bounded diagnostic hold, expiring on the wall
-// clock the box counts from now.
+// hold_s above zero is Charge now for a time, up to four hours, expiring on
+// the wall clock the box counts from now.
 func TestATimedHoldCarriesItsExpiry(t *testing.T) {
 	h, lp, _, rec, clock := newEVRig(t)
 	subscribe(t, h, rec)
 
 	args := holdArgs()
-	args["hold_s"] = 600
+	args["hold_s"] = 4 * 3600
 	deliver(t, h, MsgCmd, nil, cmdLoadpoint(OpLoadpointHold, "cmd-hold-2", args, 7, 200_000))
 
 	if res := body[CmdResult](t, rec.only(t, MsgCmdResult)); res.State != CmdApplied {
@@ -301,7 +316,7 @@ func TestATimedHoldCarriesItsExpiry(t *testing.T) {
 	if lp.hold.Persistent {
 		t.Fatal("a timed hold was installed as persistent")
 	}
-	want := clock.now.Add(600 * time.Second)
+	want := clock.now.Add(4 * time.Hour)
 	if !lp.hold.ExpiresAt.Equal(want) {
 		t.Fatalf("hold expires %v, want %v", lp.hold.ExpiresAt, want)
 	}
@@ -605,6 +620,27 @@ func TestControlRefusingTheBoostIsReportedNotSwallowed(t *testing.T) {
 	if res.State != CmdRejected || res.Error == nil || res.Error.Code != ErrUnavailable {
 		t.Fatalf("result = %+v", res)
 	}
+	if _, named := res.Error.Args["reason"]; named {
+		t.Fatalf("args = %v: prose is no reason", res.Error.Args)
+	}
+}
+
+// A refusal with a reason names it in the stop reasons' words, so the app can
+// say the home battery is too low (xorath, 21 Nov 2026).
+func TestARefusedBoostNamesItsReason(t *testing.T) {
+	h, lp, _, rec, _ := newEVRig(t)
+	subscribe(t, h, rec)
+	lp.boostErr = &loadpoint.BatteryBoostRefusal{Reason: loadpoint.BatteryBoostStoppedBatteryReserve}
+
+	deliver(t, h, MsgCmd, nil, cmdLoadpoint(OpLoadpointBoost, "cmd-low", boostArgs(), 7, 200_000))
+
+	res := body[CmdResult](t, rec.only(t, MsgCmdResult))
+	if res.State != CmdRejected || res.Error == nil || res.Error.Code != ErrUnavailable {
+		t.Fatalf("result = %+v", res)
+	}
+	if res.Error.Args["op"] != OpLoadpointBoost || res.Error.Args["reason"] != "battery_reserve_reached" {
+		t.Fatalf("args = %v, want the op and battery_reserve_reached", res.Error.Args)
+	}
 }
 
 // Arguments are validated to the same rules the HTTP bodies enforce, and a
@@ -624,7 +660,7 @@ func TestAMalformedLoadpointCommandIsRefused(t *testing.T) {
 		{"negative power", OpLoadpointHold,
 			map[string]any{"id": "lp1", "power_w": -100, "hold_s": 0}, "power_w"},
 		{"hold beyond the cap", OpLoadpointHold,
-			map[string]any{"id": "lp1", "power_w": 7360, "hold_s": 1801}, "hold_s"},
+			map[string]any{"id": "lp1", "power_w": 7360, "hold_s": 4*3600 + 1}, "hold_s"},
 		{"fractional hold seconds", OpLoadpointHold,
 			map[string]any{"id": "lp1", "power_w": 7360, "hold_s": 1.5}, "hold_s"},
 		{"phase mode the box does not know", OpLoadpointHold,

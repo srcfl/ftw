@@ -200,7 +200,7 @@ func writeSourceIntervalTx(ctx context.Context, tx *sql.Tx, from, until int64, v
 	// the nearby cached dates; source rows and old history stay intact.
 	low := time.UnixMilli(from).UTC().AddDate(0, 0, -1).Format("2006-01-02")
 	high := time.UnixMilli(until).UTC().AddDate(0, 0, 1).Format("2006-01-02")
-	for _, table := range []string{"energy_daily", "energy_daily_partial", "history_daily_quality"} {
+	for _, table := range []string{"energy_daily_partial", "history_daily_quality"} {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE day>=? AND day<=?`, low, high); err != nil {
 			return err
 		}
@@ -261,7 +261,7 @@ func (s *Store) refreshSourceDayCache(ctx context.Context) error {
 		return err
 	}
 	// Day keys are local dates; a day of margin covers any time zone.
-	for _, table := range []string{"energy_daily", "energy_daily_partial", "history_daily_quality"} {
+	for _, table := range []string{"energy_daily_partial", "history_daily_quality"} {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE day>=(SELECT date(CAST(value AS INTEGER)/1000,'unixepoch','-1 day') FROM history_source_cursor WHERE key='from')`); err != nil {
 			return err
 		}

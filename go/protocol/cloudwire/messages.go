@@ -42,9 +42,9 @@ const (
 )
 
 // Downlink is the closed set of types the service may send the box. None of
-// the first five asks the box to act. tun carries ciphertext the box decrypts
-// itself and judges as it judges the same session over the relay.
-var Downlink = []string{MsgChallenge, MsgHelloOK, MsgWatch, MsgResync, MsgPurged, MsgTun}
+// the first five asks the box to act. tun and x carry ciphertext the box
+// decrypts itself and judges as it judges the same session anywhere else.
+var Downlink = []string{MsgChallenge, MsgHelloOK, MsgWatch, MsgResync, MsgPurged, MsgTun, MsgX}
 
 // ClassScope is the scope a device needs to read each class the service
 // forwards. hb maps to "" because every device in the roster gets it: it
@@ -114,6 +114,10 @@ type HelloOK struct {
 	// Have maps tile id to etag for the tiles the service holds.
 	Have      map[string]string `cbor:"have"`
 	RosterSeq uint64            `cbor:"rosterSeq"`
+	// NowMs is the service's wall time as it signs, in ms. The box checks its
+	// own clock against it and never sets its clock from it. An older
+	// service leaves it out.
+	NowMs int64 `cbor:"nowMs,omitempty"`
 }
 
 // Watch raises the period to one second for 60 seconds.
@@ -307,6 +311,9 @@ type Prices struct {
 	// has no price. TotalMinor includes tariff and VAT.
 	SpotMinor  []*int64 `cbor:"spotMinor"`
 	TotalMinor []*int64 `cbor:"totalMinor"`
+	// VATPermille is the VAT rate in TotalMinor, as in the app protocol's
+	// price answer: 250 is 25 %, and 0 means no VAT.
+	VATPermille int64 `cbor:"vatPermille"`
 }
 
 // HB says the box is there and how old its readings are. It never vouches
@@ -338,6 +345,16 @@ type Roster struct {
 	// WebPush holds browser farewells encrypted and signed by the box.
 	// The service never forwards these rows to a phone.
 	WebPush []WebPushRow `cbor:"webpush,omitempty"`
+	// Claim is set while the box waits for its owner (ADR 0014): it has a
+	// claim code, no owner, its claim link on and no lock from wrong codes.
+	// A roster without it means no claim reaches this box.
+	Claim *Claim `cbor:"claim,omitempty"`
+}
+
+// Claim lists a box that waits for its owner. Lookup is
+// protocol.BoxClaimLookup of its claim code: three bytes, never the code.
+type Claim struct {
+	Lookup []byte `cbor:"lookup"`
 }
 
 // WebPushRow is a pre-encrypted box.unreachable notice for one browser.

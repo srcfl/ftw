@@ -12,6 +12,16 @@
   // switching tabs doesn't re-fetch. The Nordic fallback is what shipped
   // before the catalog existed — enough to keep the tab usable offline.
   var zones = null;
+
+  // The grid tariff field holds everything paid per kWh on top of spot,
+  // excluding VAT, and in Sweden that always includes energy tax. The
+  // lowest rate is in the northern municipalities with the reduced tax
+  // (26.4 öre in 2026, 36.0 elsewhere). Many northern grid operators charge
+  // no transfer fee per kWh, so a correct total can sit just above it; a
+  // value below it has left the tax out.
+  var SE_LOWEST_ENERGY_TAX_ORE = "26.4";
+  var SE_TARIFF_WARN_BELOW_ORE = 26;
+
   var FALLBACK = [
     { code: "SE1", country: "Sweden", currency: "SEK", name: "Sweden — Luleå" },
     { code: "SE2", country: "Sweden", currency: "SEK", name: "Sweden — Sundsvall" },
@@ -92,8 +102,8 @@
           "change it only if you are billed in something else. Switching it clears cached prices.") +
         '<div class="field-row"><div>' +
         field("Grid tariff excl. VAT (" + escHtml(unit) + "/kWh)", "price.grid_tariff_ore_kwh", "number", 60,
-          "Per-kWh network/distribution fee from your DSO, excluding VAT. This is the cost of moving " +
-          "electricity over the wire, independent of the spot price.") +
+          "Everything you pay per kWh on top of the spot price, excluding VAT: the grid operator's " +
+          "transfer fee, energy tax and your retailer's mark-up.") +
         '</div><div>' +
         field("VAT (%)", "price.vat_percent", "number", 25) +
         '</div></div>' +
@@ -110,9 +120,9 @@
         field("Export fee (" + escHtml(unit) + "/kWh)", "price.export_fee_ore_kwh", "number", 0) +
         '</div></div>' +
         '<p id="tariff-warning" class="tariff-warning" style="display:none">' +
-        '⚠ Grid tariff below ~60 öre/kWh (0.06 €/kWh) is unusually low. ' +
-        'Underestimating it will make the MPC planner over-charge from the grid — you may lose money. ' +
-        'Include DSO transmission fee + any fixed taxes.</p>' +
+        '⚠ This is less than the lowest Swedish energy tax on electricity, ' +
+        SE_LOWEST_ENERGY_TAX_ORE + ' öre/kWh excl. VAT. Include energy tax, the transfer fee and ' +
+        'your retailer\'s mark-up. Too low a value makes the planner charge from the grid too often.</p>' +
         '<p id="country-note" class="tariff-warning" style="display:none">' +
         '⚠ Grid tariff and VAT still hold their Swedish defaults. Set both for your own country — ' +
         'the planner prices every decision with them.</p>' +
@@ -183,7 +193,7 @@
       if (providerEl) providerEl.addEventListener("change", function () { rerender(); });
       if (currencyEl) currencyEl.addEventListener("change", function () { rerender(); });
 
-      // The 60 öre floor is a Swedish number. Outside SEK we can't name a
+      // The floor is a Swedish number. Outside SEK we can't name a
       // threshold without inventing one, so the note replaces the warning.
       var input = bodyEl.querySelector('[data-path="price.grid_tariff_ore_kwh"]');
       var warn = bodyEl.querySelector("#tariff-warning");
@@ -196,7 +206,7 @@
       if (!input || !warn) return;
       function check() {
         var v = parseFloat(input.value);
-        var low = currency === "SEK" && !isNaN(v) && v < 60;
+        var low = currency === "SEK" && !isNaN(v) && v < SE_TARIFF_WARN_BELOW_ORE;
         warn.style.display = low ? "block" : "none";
         input.classList.toggle("field-warn", low);
       }

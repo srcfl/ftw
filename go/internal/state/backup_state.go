@@ -60,7 +60,7 @@ func (s *Store) backupCopyYield(ctx context.Context) func() error {
 		// A fixed sleep per 1,024 rows alone exceeded the two-hour budget
 		// for the Pi's 161 million samples. Keep dirty commits bounded, but
 		// pace wall time and give queued live measurements immediate priority.
-		if s.backupPause != nil || time.Since(last) >= time.Second || s.HistoryWriterStatus().Pending >= historyCommitMaxTicks/2 {
+		if s.backupPause != nil || time.Since(last) >= time.Second || s.HistoryWriterStatus().behind() {
 			if err := pause(ctx); err != nil {
 				return err
 			}
@@ -99,6 +99,40 @@ func (s *Store) BackupCache(ctx context.Context, dstPath string) (bool, error) {
 	return true, nil
 }
 
+// BackupForecastLongArchive writes a consistent, compact copy of
+// forecast-archive.db. It reports false when the archive has not been
+// created. The caller stages that copy and leaves the live file out of the
+// archive, including its WAL.
+func (s *Store) BackupForecastLongArchive(ctx context.Context, dstPath string) (bool, error) {
+	if s == nil {
+		return false, nil
+	}
+	s.forecastLongMu.Lock()
+	arch := s.forecastLong
+	s.forecastLongMu.Unlock()
+	var db *sql.DB
+	if arch != nil {
+		db = arch.db
+	} else {
+		path := ForecastLongArchivePath(s.mainDBPath)
+		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		} else if err != nil {
+			return false, err
+		}
+		ro, err := sql.Open("sqlite", ReadOnlyDatabaseURI(path))
+		if err != nil {
+			return false, err
+		}
+		defer ro.Close()
+		db = ro
+	}
+	if _, err := db.ExecContext(ctx, `VACUUM INTO ?`, dstPath); err != nil {
+		return false, fmt.Errorf("backup forecast archive: %w", err)
+	}
+	return true, nil
+}
+
 // BackupSourceBytes is the on-disk size of state and history files, including
 // WAL and SHM. Used to preflight scratch space before a portable export.
 func (s *Store) BackupSourceBytes() int64 {
@@ -130,7 +164,7 @@ func backupCopyScratch(sourceBytes int64) int64 {
 
 // At verification, the staged database gzip, outer archive, copied database
 // gzip and extracted database coexist. Extra files also occupy the archive
-// and one temporary Parquet verification file. Do not assume compression.
+// and one temporary copy while it is checked. Do not assume compression.
 func BackupArchiveScratch(sourceBytes, extraBytes int64) int64 {
 	return 4*sourceBytes + 2*extraBytes + backupScratchHeadroom
 }
@@ -145,11 +179,13 @@ func backupScratchFile(dstPath string, sourceBytes int64) (path string, cleanup 
 	need := sourceBytes + backupScratchHeadroom
 	avail, err := diskAvail(backupShmDir)
 	if err == nil && avail >= need {
+		// SQLite opens the empty 0600 file as an empty database. A file it
+		// created itself would follow the umask, and other accounts can
+		// read /dev/shm.
 		f, err := os.CreateTemp(backupShmDir, "ftw-backup-*.raw")
 		if err == nil {
 			name := f.Name()
 			_ = f.Close()
-			_ = os.Remove(name)
 			return name, func() { _ = os.Remove(name) }
 		}
 	}
@@ -189,10 +225,38 @@ func EnsureDiskSpace(dir string, needed int64) error {
 	return nil
 }
 
+// backupOnFAT replaces onFAT in tests.
+var backupOnFAT = onFAT
+
+// EnsureFileFits refuses a backup on a FAT disk when the copy of a database
+// would be larger than any file there may be. Without it the backup runs for
+// an hour and ends with "file too large".
+func EnsureFileFits(dir string, largest int64) error {
+	const fatMax = 1<<32 - 1
+	if largest <= fatMax || !backupOnFAT(dir) {
+		return nil
+	}
+	return fmt.Errorf("backup: %s is formatted as FAT32, which holds no file over 4 GB, and the databases are %d GB; format the disk as exFAT or ext4", dir, largest>>30)
+}
+
 // Copy one coherent state snapshot without recopying frozen legacy history.
 // The selected history database is exported separately. The destination is
 // temporary until the complete backup has passed verification and fsync.
 func (s *Store) copyStateForBackup(ctx context.Context, path string) error {
+	excluded := map[string]bool{}
+	if s.history != nil {
+		for _, name := range sqliteHistoryTables {
+			excluded[name] = true
+		}
+	}
+	return s.copyStateTables(ctx, path, excluded)
+}
+
+// copyStateTables copies one read snapshot of state.db, less the excluded
+// tables and their indexes, into a new SQLite file at path. Rows go over in
+// short synced batches that are checked against the source, and a live
+// Store pauses between them so goal and history commits stay prompt.
+func (s *Store) copyStateTables(ctx context.Context, path string, excluded map[string]bool) error {
 	src, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -203,12 +267,6 @@ func (s *Store) copyStateForBackup(ctx context.Context, path string) error {
 		return err
 	}
 	var items []snapshotSchemaRow
-	excluded := map[string]bool{}
-	if s.history != nil {
-		for _, name := range sqliteHistoryTables {
-			excluded[name] = true
-		}
-	}
 	for rows.Next() {
 		var item snapshotSchemaRow
 		if err := rows.Scan(&item.objType, &item.name, &item.tblName, &item.sqlText); err != nil {

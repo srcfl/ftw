@@ -144,6 +144,42 @@ func TestOfflineFiresOncePerOutage(t *testing.T) {
 	}
 }
 
+func TestOfflineFiresForDriverThatNeverSucceeded(t *testing.T) {
+	pub := &fakePub{}
+	svc, clk := newSvc(baseCfg(), pub)
+	started := clk.now()
+	failing := func(ticks uint64) map[string]telemetry.DriverHealth {
+		return map[string]telemetry.DriverHealth{
+			"sungrow": {Name: "sungrow", TickCount: ticks, ConsecutiveErrors: int(ticks),
+				StartedAt: started, Status: telemetry.StatusOffline},
+		}
+	}
+	// Not polled yet: cold start stays silent.
+	clk.advance(2 * time.Hour)
+	svc.Observe(map[string]telemetry.DriverHealth{
+		"sungrow": {Name: "sungrow", StartedAt: started},
+	})
+	if n := len(pub.Messages()); n != 0 {
+		t.Fatalf("cold start: got %d msgs", n)
+	}
+
+	svc, clk = newSvc(baseCfg(), pub)
+	started = clk.now()
+	// Failing since start, under the threshold: silent.
+	clk.advance(400 * time.Second)
+	svc.Observe(failing(80))
+	if n := len(pub.Messages()); n != 0 {
+		t.Fatalf("below threshold: got %d msgs", n)
+	}
+	// Still failing past the threshold: one notice.
+	clk.advance(2 * time.Hour)
+	svc.Observe(failing(400))
+	svc.Observe(failing(401))
+	if n := len(pub.Messages()); n != 1 {
+		t.Fatalf("driver failing since start for 2h: got %d msgs, want 1", n)
+	}
+}
+
 func TestCooldownBlocksBackToBack(t *testing.T) {
 	pub := &fakePub{}
 	svc, clk := newSvc(baseCfg(), pub)
@@ -841,5 +877,34 @@ func TestCarWhichNamesItsCharger(t *testing.T) {
 	msgs := pub.Messages()
 	if len(msgs) != 1 || msgs[0].LoadpointID != "easee" || msgs[0].Args["session"] != "7d1f0c2a9b3e4f50" {
 		t.Fatalf("car.which %+v", msgs)
+	}
+}
+
+// A worn card gives no other sign, so a box whose rules are older than the
+// kind still tells its owner. An owner who turned it off is left alone.
+func TestDiskDamageTellsTheOwner(t *testing.T) {
+	damage := events.DiskDamaged{Summary: "73 system files are damaged.", At: time.Unix(1_700_000_000, 0)}
+	pub := &fakePub{}
+	svc, _ := newSvc(pushCfg(config.NotificationRule{Type: EventDriverOffline, Enabled: true}), pub)
+	bus := events.NewBus()
+	svc.Subscribe(bus)
+	bus.Publish(damage)
+	msgs := waitForMsgs(t, pub, 1)
+	if msgs[0].Title != "FTW: damage on the box's disk" || msgs[0].Body != damage.Summary || msgs[0].Priority != 5 {
+		t.Fatalf("%+v", msgs[0])
+	}
+
+	bus.Publish(events.BackupOverdue{Summary: "The last backup is from 1 December 2026.", At: damage.At})
+	if msgs = waitForMsgs(t, pub, 2); msgs[1].Title != "FTW: no new backup" || msgs[1].Body != "The last backup is from 1 December 2026." {
+		t.Fatalf("%+v", msgs[1])
+	}
+
+	off := &fakePub{}
+	svc, _ = newSvc(pushCfg(config.NotificationRule{Type: EventDiskDamaged}), off)
+	svc.handleBoxNotice(EventDiskDamaged, damage.Summary, damage.At)
+	svc, _ = newSvc(&config.Notifications{}, off)
+	svc.handleBoxNotice(EventDiskDamaged, damage.Summary, damage.At)
+	if got := off.Messages(); len(got) != 0 {
+		t.Fatalf("sent %+v with the rule or notifications off", got)
 	}
 }

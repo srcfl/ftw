@@ -1,9 +1,8 @@
 package state
 
 const (
-	historyLegacySourcesRetiredKey  = "history_legacy_sources_retired"
-	historyLegacySourcesRetiredName = "legacy-sources-retired"
-	sampleTimeIndexSQL              = `CREATE INDEX IF NOT EXISTS idx_ts_samples_ts ON ts_samples(ts_ms)`
+	historyLegacySourcesRetiredKey = "history_legacy_sources_retired"
+	sampleTimeIndexSQL             = `CREATE INDEX IF NOT EXISTS idx_ts_samples_ts ON ts_samples(ts_ms)`
 )
 
 // sqliteLegacyHistoryStmts define the portable history schema shared with
@@ -111,9 +110,4 @@ func ensureSqliteLegacyHistory(exec func(string) error) error {
 		}
 	}
 	return nil
-}
-func (s *Store) legacyHistoryIdle() (bool, error) {
-	var n int
-	err := s.history.QueryRow(`SELECT COUNT(*) FROM history_migrations WHERE name='sqlite-v1'`).Scan(&n)
-	return n > 0, err
 }

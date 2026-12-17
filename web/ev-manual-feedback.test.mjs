@@ -32,6 +32,25 @@ test('the status line follows the charger through every state', () => {
   assert.match(statusText, /m\.since_ms/);
 });
 
+// srcfl/ftw#1948: the charger held 12 A while its load balancing allowed
+// 0 A. The line names the load balancing instead of blaming the car.
+test('a start held by load balancing names it, then reports the failure', () => {
+  const fn = new Function('formatW', 'evFmtElapsed', 'evIsPaused', statusText + '; return manualStatusText;')(
+    w => `${(w / 1000).toFixed(1)} kW`, () => '3 min', () => false);
+  const lp = {manual_active: true, manual: {active: true, state: 'accepted', requested_a: 12, commanded_a: 12, since_ms: 1,
+    load_balancer_a: 0, charger_reason: 'limited by dynamic charger current'}};
+  assert.equal(fn(lp), 'The charger holds 12 A, but its load balancing allows 0 A, too little for the car to start (3 min). ' +
+    'It raises the current slowly once the home uses less, which can take up to 15 minutes. ' +
+    'Continues until the car stops drawing, you return to the plan, or unplug.');
+  const failed = {...lp, manual: {...lp.manual, state: 'not_drawing'}};
+  assert.equal(fn(failed), 'The charger’s load balancing still allows only 0 A, so the car has not started (3 min). ' +
+    'Compare its settings with FTW’s main fuse setting.');
+  // Without that report the words stay as they were.
+  const plain = {...failed, manual: {...failed.manual, load_balancer_a: undefined}};
+  assert.match(fn(plain), /^Charger offers 12 A but the car is not drawing \(3 min\)\. Charger reports:/);
+  assert.match(fn({...lp, manual: {...lp.manual, load_balancer_a: null}}), /^Charger reports a 12 A limit\./);
+});
+
 test('the manual controls follow every poll', () => {
   assert.match(manual, /return \{ el: box, update: update \};/);
   assert.match(source, /manual\.update\(nextLp, d\);/);
@@ -87,6 +106,14 @@ test('pause status waits for the charger before claiming it stopped', () => {
   const paused = describeManual({ ...lp, manual: { ...lp.manual, state: 'paused', requested_a: 0, requested_w: 0 } });
   assert.match(paused, /Paused by you/);
   assert.match(paused, /until you resume the plan/);
+});
+
+
+test('a hold below 6 A a phase says it gets no order', () => {
+  const words = describeManual({ ...lp, manual: { ...lp.manual, state: 'limited', limit_reason: 'below_phase_minimum', commanded_a: 0 } });
+  assert.match(words, /Not charging/);
+  assert.match(words, /6 A on each phase/);
+  assert.doesNotMatch(words, /Site power limits/);
 });
 
 
@@ -149,4 +176,50 @@ test('ten amp positive clamp remains distinct from zero delivery with reason 78'
  assert.doesNotMatch(words,/Main fuse|charging resumes on its own/);
  const limited=describeManual({manual_active:true,current_power_w:0,manual:{...manual,state:'limited'}});
  assert.match(limited,/Site power limits cap this charge at 10 A/);
+});
+
+test('start/stop names the missing step separately from the site limit', () => {
+  const words = reason => describeManual({ ...lp, fixed_charge: { required_w: 11040 },
+    manual: { ...lp.manual, state: 'limited', limit_reason: reason, requested_w: 11520, commanded_a: 0 } });
+  assert.match(words('charger_limit'), /at least 11040 W/);
+  assert.match(words('fuse_limit'), /site power limit.*11520 W/);
+  assert.match(words('import_limit'), /import limit.*11520 W/);
+  assert.match(words('site_meter_stale'), /stale/);
+});
+
+// A start/stop charger that balances its own load has the whole step as its
+// order and sets its own current, so the line never calls that a shortfall.
+test('a charger that balances its own load says it sets its own current', () => {
+  const fn = new Function('formatW', 'evFmtElapsed', 'evIsPaused', statusText + '; return manualStatusText;')(
+    w => `${(w / 1000).toFixed(1)} kW`, () => '3 min', () => false);
+  const lp = {manual_active: true, current_power_w: 5500,
+    fixed_charge: {amps: 16, phases: 3, required_w: 11040, step_w: 11520, own_load_balancing: true, start_w: 4140},
+    manual: {active: true, state: 'charging', requested_a: 16, requested_w: 11520, commanded_a: 16, since_ms: 1}};
+  assert.match(fn(lp), /^Charging at 5\.5 kW — the charger sets its own current, up to 16 A\./);
+  lp.current_power_w = 0;
+  lp.manual.state = 'accepted';
+  assert.match(fn(lp), /^The charger may run, up to 16 A\. It starts by itself when the home leaves it enough current \(3 min\)\./);
+  Object.assign(lp.manual, {state: 'limited', limit_reason: 'fuse_limit'});
+  assert.match(fn(lp), /charger’s lowest current, 4140 W/);
+  lp.manual.limit_reason = 'import_limit';
+  assert.match(fn(lp), /import limit for the full 11520 W step/);
+  // Core leaves start_w out while it counts the whole step.
+  lp.fixed_charge = {...lp.fixed_charge, start_w: undefined};
+  lp.manual.limit_reason = 'fuse_limit';
+  assert.match(fn(lp), /site power limit for the full 11520 W step/);
+  lp.manual.state = 'charging';
+  lp.current_power_w = 5500;
+  assert.match(fn(lp), /the charger sets its own current/);
+  lp.manual.state = 'limited';
+  lp.current_power_w = 0;
+  lp.fixed_charge = {...lp.fixed_charge, own_load_balancing: undefined};
+  assert.match(fn(lp), /site power limit for the full 11520 W step/);
+});
+
+// Self (manual) follows the raw grid meter: the battery covers the car too.
+test('the car panel says when Self (manual) lets the battery cover the car', () => {
+  const boost = source.slice(source.indexOf('function buildEvBoostView'), source.indexOf('function evIsPaused'));
+  assert.match(boost, /Self \(manual\) is on: the home battery also covers the car/);
+  assert.match(boost, /statusNow\.mode === "self_consumption" && !coverOn && !solarOnly/);
+  assert.match(boost, /solarOnly = !!\(lpNow && lpNow\.surplus_only && !lpNow\.manual_active\)/);
 });

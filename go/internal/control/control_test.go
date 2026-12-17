@@ -143,6 +143,7 @@ func TestDispatchWrongDirectionWindupDecaysPIIntegral(t *testing.T) {
 	// every subsequent cycle (that's the 2026-05-25 sunrise regression).
 	var lastTarget float64
 	for i := 0; i < 5; i++ {
+		store.Update("ferroamp", telemetry.DerMeter, -1000, nil, nil) // the PI acts once per new sample
 		targets := ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), 11040)
 		if len(targets) == 1 {
 			lastTarget = targets[0].TargetW
@@ -356,39 +357,6 @@ func TestSelfConsumptionDischargesOnImport(t *testing.T) {
 	}
 }
 
-// planner_self idle gate constrains charge, never discharge. A battery
-// already discharging to cover load is doing exactly what classic
-// self_consumption would have it do — stopping it would silently flip the
-// site to importing, which violates the operator's "never import" floor.
-// The deadband suppresses dispatch when error is within tolerance, so the
-// expected outcome is "no new target, leave the battery alone".
-func TestPlannerSelfIdleGateLeavesExistingDischargeAloneInsideDeadband(t *testing.T) {
-	now := time.Now()
-	dir := SlotDirective{
-		SlotStart:       now,
-		SlotEnd:         now.Add(15 * time.Minute),
-		BatteryEnergyWh: 0,
-		Strategy:        "self_consumption",
-	}
-	// Grid balanced — battery is covering load fine. Deadband → no
-	// dispatch issued, but the running battery state is preserved.
-	store := seedStore(0, []struct {
-		name          string
-		currentW, soc float64
-	}{
-		{"ferroamp", -900, 0.5},
-	})
-	st := NewState(0, 50, "ferroamp")
-	st.Mode = ModePlannerSelf
-	st.UseEnergyDispatch = true
-	st.SlewRateW = 100000
-	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return dir, true }
-	targets := ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), 11040)
-	if len(targets) != 0 {
-		t.Fatalf("inside deadband with grid already at target: want no dispatch, got %d targets (e.g. %+v)", len(targets), targets)
-	}
-}
-
 func TestSelfConsumptionChargesOnExport(t *testing.T) {
 	// grid = -2000 (exporting) → want battery to charge (positive target)
 	store := seedStore(-2000, []struct {
@@ -409,13 +377,13 @@ func TestSelfConsumptionChargesOnExport(t *testing.T) {
 	}
 }
 
-func TestPlannerSelfIdlePlanNeverDischargesIndividualBatteryWhileEVCharging(t *testing.T) {
+func TestIdlePlanNeverDischargesIndividualBatteryWhileEVCharging(t *testing.T) {
 	now := time.Now()
 	dir := SlotDirective{
 		SlotStart:       now,
 		SlotEnd:         now.Add(15 * time.Minute),
 		BatteryEnergyWh: 0,
-		Strategy:        "self_consumption",
+		Strategy:        "passive_arbitrage",
 	}
 	store := seedStore(2980, []struct {
 		name          string
@@ -425,8 +393,7 @@ func TestPlannerSelfIdlePlanNeverDischargesIndividualBatteryWhileEVCharging(t *t
 		{"sungrow", -991, 0.23},
 	})
 	st := NewState(0, 50, "ferroamp")
-	st.Mode = ModePlannerSelf
-	st.UseEnergyDispatch = true
+	st.Mode = ModePlannerPassiveArbitrage
 	st.EVChargingW = 9240
 	st.SlewRateW = 100000
 	st.MinDispatchIntervalS = 0
@@ -441,7 +408,7 @@ func TestPlannerSelfIdlePlanNeverDischargesIndividualBatteryWhileEVCharging(t *t
 	}
 	for _, tgt := range targets {
 		if tgt.TargetW < 0 {
-			t.Errorf("%s target = %f W — planner_self idle slots must not keep a battery discharging", tgt.Driver, tgt.TargetW)
+			t.Errorf("%s target = %f W — an idle slot must not keep a battery discharging", tgt.Driver, tgt.TargetW)
 		}
 	}
 }
@@ -452,7 +419,7 @@ func TestChargePlanNeverDischargesIndividualBatteryAfterSlew(t *testing.T) {
 		SlotStart:       now,
 		SlotEnd:         now.Add(15 * time.Minute),
 		BatteryEnergyWh: 1000,
-		Strategy:        "cheap_charge",
+		Strategy:        "passive_arbitrage",
 	}
 	store := seedStore(2980, []struct {
 		name          string
@@ -462,8 +429,7 @@ func TestChargePlanNeverDischargesIndividualBatteryAfterSlew(t *testing.T) {
 		{"sungrow", -991, 0.23},
 	})
 	st := NewState(0, 50, "ferroamp")
-	st.Mode = ModePlannerCheap
-	st.UseEnergyDispatch = true
+	st.Mode = ModePlannerPassiveArbitrage
 	st.SlewRateW = 500
 	st.MinDispatchIntervalS = 0
 	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return dir, true }
@@ -945,7 +911,7 @@ func TestPeakShavingActsWhenOverLimit(t *testing.T) {
 	}
 }
 
-func TestPlannerSelfBatteryCoversEVOffExcludesEVFromGrid(t *testing.T) {
+func TestPlannerBatteryCoversEVOffExcludesEVFromGrid(t *testing.T) {
 	// Planner modes keep the opt-in policy. Grid = +3000 includes 2500 W
 	// of EV charging, so the PI sees only 500 W when BatteryCoversEV is off.
 	store := seedStore(3000, []struct {
@@ -955,7 +921,7 @@ func TestPlannerSelfBatteryCoversEVOffExcludesEVFromGrid(t *testing.T) {
 		{"ferroamp", 0, 0.5},
 	})
 	st := NewState(0, 50, "ferroamp")
-	st.Mode = ModePlannerSelf
+	st.Mode = ModePlannerPassiveArbitrage
 	st.EVChargingW = 2500
 	st.BatteryCoversEV = false
 	st.SlewRateW = 100000
@@ -987,7 +953,7 @@ func TestPlannerDoesNotDischargeIntoAFaultedChargersDraw(t *testing.T) {
 	store.SetDriverDeviceFault("easee", true, "setpoint refused")
 
 	st := NewState(0, 50, "ferroamp")
-	st.Mode = ModePlannerSelf
+	st.Mode = ModePlannerPassiveArbitrage
 	st.BatteryCoversEV = false
 	st.SlewRateW = 100000
 	targets := ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), 11040)
@@ -1258,8 +1224,9 @@ func TestSurplusOnlyEVDoesNotAutoEnableBatteryCoversEV(t *testing.T) {
 	dir := SlotDirective{
 		SlotStart:       now,
 		SlotEnd:         now.Add(15 * time.Minute),
-		BatteryEnergyWh: -800, // participant slot: classic self-consumption
-		Strategy:        "self_consumption",
+		BatteryEnergyWh: -800, // covers the house, so the meter steers
+		Strategy:        "passive_arbitrage",
+		HasPlannedGridW: true,
 	}
 	// Site is importing because the EV is larger than the PV surplus:
 	// raw grid = +3 kW, EV = 9 kW, so house-side grid is -6 kW.
@@ -1272,8 +1239,7 @@ func TestSurplusOnlyEVDoesNotAutoEnableBatteryCoversEV(t *testing.T) {
 		{"ferroamp", 0, 0.5},
 	})
 	st := NewState(0, 50, "ferroamp")
-	st.Mode = ModePlannerSelf
-	st.UseEnergyDispatch = true
+	st.Mode = ModePlannerPassiveArbitrage
 	st.EVChargingW = 9000
 	st.EVSurplusOnlyReserveW = 11000
 	st.EVSurplusOnlyChargingW = 9000
@@ -1308,7 +1274,6 @@ func TestSurplusOnlyEVPlanBlocksBatteryToEVEvenWhenCoverEVEnabled(t *testing.T) 
 	})
 	st := NewState(0, 50, "ferroamp")
 	st.Mode = ModePlannerArbitrage
-	st.UseEnergyDispatch = true
 	st.BatteryCoversEV = true
 	st.EVSurplusOnlyReserveW = 5000
 	st.SlewRateW = 100000
@@ -1443,15 +1408,14 @@ func TestSlewRespectsRateWhenTracking(t *testing.T) {
 	}
 }
 
-// ---- Energy-allocation dispatch path (UseEnergyDispatch) ----
+// ---- Energy-allocation dispatch path ----
 
 // newStateWithEnergyDispatch sets up a fresh State in planner_arbitrage mode
-// with the energy-allocation path enabled. Slew + holdoff are relaxed so the
+// with a slot directive. Slew + holdoff are relaxed so the
 // test exercises the formula, not the rate limiter.
 func newStateWithEnergyDispatch(dir SlotDirective, siteMeter string) *State {
 	st := NewState(0, 0, siteMeter) // tolerance=0 so no deadband noise
 	st.Mode = ModePlannerArbitrage
-	st.UseEnergyDispatch = true
 	st.SlewRateW = 100000 // effectively unbounded for the formula test
 	st.MinDispatchIntervalS = 0
 	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return dir, true }
@@ -1603,20 +1567,12 @@ func TestEnergyDispatchBatteryCoversEVOnLetsPlanRun(t *testing.T) {
 	}
 }
 
-// Joint fuse-budget allocator: when EV draw + plan's battery charge would
-// exceed the fuse, both should be scaled proportionally — battery charge
-// reduced AND state.FuseEVMaxW published so the loadpoint controller can
-// curtail the EV. Operator report: oscillation loop where plan ramps
-// battery, fuse guard cuts it, plan ramps again.
+// When the car's draw and the planned battery charge together exceed the
+// fuse, the battery charge gives way. EVFuseBudget sets the car's own cap.
 //
-// Scenario: house 200 W, EV at 8 kW, plan wants battery +5 kW, fuse 11 kW.
-// Naive: total grid = 200+8000+5000 = 13.2 kW → fuse busts.
-// Joint allocator: scale = (11000-200-0)/(5000+8000) ≈ 0.831.
-//
-//	battery charge → ~4150 W
-//	FuseEVMaxW    → ~6650 W
-//	sum + house    ≈ 11.0 kW. Fuse respected.
-func TestJointFuseAllocatorScalesBothBatteryAndEV(t *testing.T) {
+// House 200 W, EV 8 kW, plan +5 kW, fuse 11 kW: charging as planned would
+// import 13.2 kW.
+func TestJointFuseAllocatorCutsBatteryCharge(t *testing.T) {
 	now := time.Now()
 	dir := SlotDirective{
 		SlotStart:       now,
@@ -1644,35 +1600,33 @@ func TestJointFuseAllocatorScalesBothBatteryAndEV(t *testing.T) {
 		t.Fatalf("want 1 target, got %d", len(targets))
 	}
 	got := targets[0].TargetW
-	// Allocator contract: FuseEVMaxW published so loadpoint can throttle.
-	// In *this* tick, EV is still at 8 kW (hasn't seen the cap yet), so the
-	// existing fuse guard further clamps battery to ~2800 W (= 11000 −
-	// 8200). Within 1 follow-up tick (after EV throttles to ~6650 W),
-	// battery climbs to ~4150 W. Joint stable point: 4150 + 6650 = 10800
-	// + 200 house = 11 kW = fuse.
 	if got > 4500 {
 		t.Errorf("TargetW = %.0f W — battery charge not cut by joint allocator (want ≤ 4500)", got)
 	}
 	if got < 0 {
 		t.Errorf("TargetW = %.0f W — battery shouldn't be discharging here", got)
 	}
-	if !st.FuseSaturated {
-		t.Errorf("FuseSaturated = false; want true after joint scaling")
-	}
-	// EV cap is the post-republish verdict: after applyFuseGuard +
-	// forceFuseDischarge constrain battery further (and may swing it
-	// into discharge), the cap accounts for the now-greater fuse
-	// headroom. Bound below by ~6000 (the original allocator's
-	// pessimistic cap) and above by the current EV draw — a cap
-	// greater than the EV is currently drawing would be loose.
-	if st.FuseEVMaxW < 6000 || st.FuseEVMaxW > st.EVChargingW {
-		t.Errorf("FuseEVMaxW = %.0f — want in [6000, %.0f] (post-republish cap)",
-			st.FuseEVMaxW, st.EVChargingW)
-	}
 	// Sanity: post-dispatch projected grid stays at or below fuse.
 	projected := 8200.0 + got
 	if projected > fuseMaxW+50 {
 		t.Errorf("projected grid %.0f W > fuse %.0f after dispatch", projected, float64(fuseMaxW))
+	}
+}
+
+// The same site under a 9 kW hourly import limit: the battery may charge only
+// in the 800 W the car and the house leave under it.
+func TestJointFuseAllocatorUsesTheHoursImportLimit(t *testing.T) {
+	now := time.Now()
+	dir := SlotDirective{SlotStart: now, SlotEnd: now.Add(15 * time.Minute), BatteryEnergyWh: 1250, Strategy: "arbitrage"}
+	store := seedStore(8200, []struct {
+		name          string
+		currentW, soc float64
+	}{{"ferroamp", 0, 0.5}})
+	st := newStateWithEnergyDispatch(dir, "ferroamp")
+	st.EVChargingW, st.BatteryCoversEV, st.PeakImportCeilingW = 8000, true, 9000
+	targets := ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), 11000)
+	if len(targets) != 1 || targets[0].TargetW < 0 || targets[0].TargetW > 800.1 {
+		t.Fatalf("targets = %v; want one charge within the hour's 800 W", targets)
 	}
 }
 
@@ -1703,9 +1657,6 @@ func TestJointFuseAllocatorIgnoresDischarge(t *testing.T) {
 	if got > -1500 {
 		t.Errorf("TargetW = %.0f W — discharge unexpectedly cut", got)
 	}
-	if st.FuseSaturated {
-		t.Errorf("FuseSaturated = true; want false (discharge helps fuse, no joint scaling needed)")
-	}
 }
 
 // No EV competition: plan wants battery charge, no EV active. Allocator
@@ -1731,9 +1682,6 @@ func TestJointFuseAllocatorNoOpWithoutEV(t *testing.T) {
 	got := targets[0].TargetW
 	if got < 4500 || got > 5500 {
 		t.Errorf("TargetW = %.0f — no EV present, plan should run as-is (~5000 W)", got)
-	}
-	if st.FuseSaturated {
-		t.Errorf("FuseSaturated = true with no EV — should be false")
 	}
 }
 
@@ -1835,7 +1783,7 @@ func TestEnergyDispatchRebasesSlotDeliveredOnBudgetGrow(t *testing.T) {
 }
 
 // Energy-dispatch must keep GridTargetW and PI.Setpoint in lockstep so
-// the legacy path doesn't inherit a stale PI setpoint when the operator
+// the reactive path doesn't inherit a stale PI setpoint when the operator
 // later switches out of a planner mode. Regression test for a P1
 // raised on PR #79 (Codex).
 func TestEnergyDispatchSyncsPISetpointWithGridTarget(t *testing.T) {
@@ -1867,10 +1815,9 @@ func TestEnergyDispatchSyncsPISetpointWithGridTarget(t *testing.T) {
 	}
 }
 
-// When the energy path is enabled but the plan is stale, the legacy path
-// runs (PI on grid_target=0, self_consumption distribution). Verifies the
-// fallback doesn't leave the path flag mis-set.
-func TestEnergyDispatchFallsBackToLegacyWhenDirectiveUnavailable(t *testing.T) {
+// With no directive a planner mode covers the house (grid target 0) and
+// marks the plan stale.
+func TestEnergyDispatchCoversTheHouseWhenDirectiveUnavailable(t *testing.T) {
 	store := seedStore(1000, []struct {
 		name          string
 		currentW, soc float64
@@ -1879,21 +1826,17 @@ func TestEnergyDispatchFallsBackToLegacyWhenDirectiveUnavailable(t *testing.T) {
 	})
 	st := NewState(0, 50, "ferroamp")
 	st.Mode = ModePlannerArbitrage
-	st.UseEnergyDispatch = true
 	// Directive returns ok=false — plan stale.
 	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return SlotDirective{}, false }
-	// Legacy fallback hook: return ok=false too, should route to the
-	// "plan stale" self-consumption-with-grid-target=0 branch.
-	st.PlanTarget = func(time.Time) (string, float64, string, bool) { return "", 0, "", false }
 
 	targets := ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), 11040)
 	if !st.PlanStale {
-		t.Error("expected PlanStale=true when both energy + legacy paths lack a plan")
+		t.Error("expected PlanStale=true without a plan")
 	}
 	// With grid = +1000 and target = 0, stale fallback behaves like
 	// self-consumption and discharges toward grid zero.
 	if len(targets) == 0 {
-		t.Error("expected some dispatch under legacy fallback, got nothing")
+		t.Error("expected some dispatch without a plan, got nothing")
 	}
 	if len(targets) > 0 && targets[0].TargetW >= 0 {
 		t.Errorf("stale planner fallback should discharge like self_consumption, got %f", targets[0].TargetW)
@@ -1905,10 +1848,6 @@ func TestEnergyDispatchFallsBackToLegacyWhenDirectiveUnavailable(t *testing.T) {
 // That's the point of "grid is the residual": arbitrage decides slot-by-slot
 // that this_slot_W × slot_duration of battery energy is the cost-optimal
 // cycle, and the EMS just executes it. Live export is a legal outcome.
-//
-// Contrast: under planner_self (see TestPlannerSelf* below) the same plan
-// is treated only as idle-vs-participate. Participant slots use live
-// self-consumption instead of blindly executing the forecasted Wh.
 func TestEnergyDispatchHoldsPlanUnderArbitrage(t *testing.T) {
 	now := time.Now()
 	// Plan: discharge 552 Wh this slot. In W terms that's −2208.
@@ -2049,7 +1988,7 @@ func TestEnergyDispatchPlannedGridCapAllowsPlannedImport(t *testing.T) {
 		SlotStart:       now,
 		SlotEnd:         now.Add(15 * time.Minute),
 		BatteryEnergyWh: 500, // 2000 W average over 15 min
-		Strategy:        "cheap_charge",
+		Strategy:        "passive_arbitrage",
 		PlannedGridW:    2000, // plan: import 2 kW to charge
 		HasPlannedGridW: true,
 	}
@@ -2078,7 +2017,7 @@ func TestEnergyDispatchPlannedGridCapAllowsSteadyStateCharging(t *testing.T) {
 		SlotStart:       now,
 		SlotEnd:         now.Add(15 * time.Minute),
 		BatteryEnergyWh: 500, // 2000 W average over 15 min
-		Strategy:        "cheap_charge",
+		Strategy:        "passive_arbitrage",
 		PlannedGridW:    2000,
 		HasPlannedGridW: true,
 	}
@@ -2228,9 +2167,10 @@ func TestEnergyDispatchPassiveArbitrageBatteryCoversEVCoversEVOnPVChargeSlot(t *
 
 // TestEnergyDispatchPlannedGridCapKeepsFloorOnGridChargeSlot guards the
 // scope of the cover-load discharge above: on a DELIBERATE grid-charge
-// slot (PlannedGridW > 0 — the DP chose to buy from the grid to refill),
-// a load surge must still only back the charge off to 0, never flip to
-// discharge — undoing the planned refill would defeat the arbitrage.
+// slot (PlannedGridW > 0 — the DP chose to buy from the grid to refill)
+// that backs off for a peak tariff, a load surge must still only back the
+// charge off to 0, never flip to discharge — undoing the planned refill
+// would defeat the arbitrage.
 func TestEnergyDispatchPlannedGridCapKeepsFloorOnGridChargeSlot(t *testing.T) {
 	now := time.Now()
 	dir := SlotDirective{
@@ -2240,6 +2180,7 @@ func TestEnergyDispatchPlannedGridCapKeepsFloorOnGridChargeSlot(t *testing.T) {
 		Strategy:        "arbitrage",
 		PlannedGridW:    2000, // plan: import 2 kW to grid-charge
 		HasPlannedGridW: true,
+		PeakTariff:      true,
 	}
 	// Live import +3000 W (load surged beyond the planned 2 kW), battery 0.
 	store := seedStore(3000, []struct {
@@ -2346,131 +2287,22 @@ func TestEnergyDispatchPlannedGridCapDoesNotFireOnDischarge(t *testing.T) {
 	}
 }
 
-// ---- planner_self reactive execution (issue #130) ----
-//
-// planner_self promises no grid-charging and no battery export. It bypasses
-// energy-allocation and uses reactive self-consumption, with the plan
-// providing a per-slot idle/participate gate. When the DP decided not to
-// participate this slot (|planned BatteryEnergyWh| < IdleGateThresholdW when
-// averaged over the slot) the EMS will not discharge to cover load, but it
-// may still absorb genuine live PV surplus that would otherwise cross the
-// site meter.
-
-// Motivating scenario (operator report 2026-04-19): plan wanted to charge
-// aggressively (forecast said big PV surplus), but actual PV came in low.
-// Under energy dispatch the battery imports from grid to hit the Wh budget.
-// Under the fix, the battery only absorbs what's actually available.
-func TestPlannerSelfReactsToForecastOverestimate(t *testing.T) {
-	now := time.Now()
-	dir := SlotDirective{
-		SlotStart:       now,
-		SlotEnd:         now.Add(15 * time.Minute),
-		BatteryEnergyWh: 2000, // plan: charge 2000 Wh ≈ 8 kW avg
-		Strategy:        "self_consumption",
-	}
-	// Live: grid exporting 300 W (actual PV minus actual load).
-	// Under energy dispatch the battery would charge at ~8 kW and
-	// drag grid to +7.7 kW import. Under reactive planner_self the
-	// battery's charge is bounded by the live surplus (~300 W).
-	store := seedStore(-300, []struct {
-		name          string
-		currentW, soc float64
-	}{
-		{"ferroamp", 0, 0.5},
-	})
-	st := NewState(0, 0, "ferroamp") // tolerance=0 so PI fires
-	st.Mode = ModePlannerSelf
-	st.UseEnergyDispatch = true
-	st.SlewRateW = 10000 // unbounded for single-tick formula test
-	st.MinDispatchIntervalS = 0
-	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return dir, true }
-
-	targets := ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), 11040)
-	if len(targets) != 1 {
-		t.Fatalf("want 1 target, got %d", len(targets))
-	}
-	got := targets[0].TargetW
-	// Reactive PI on grid=-300 with Kp=0.5 yields ~+150 W charge. The
-	// key assertion is "nowhere near the 8 kW the energy path would
-	// command" — that's the bug.
-	if got > 1000 {
-		t.Errorf("TargetW = %f W — planner_self must NOT charge beyond live surplus (issue #130 regression). Plan said +8 kW but reality had ~300 W surplus.", got)
-	}
-	if got < 0 {
-		t.Errorf("TargetW = %f W — expected modest charge absorbing live surplus, got discharge", got)
-	}
-}
-
-// Idle-gate scenario: DP decided to sit this slot out (save SoC for a
-// later, more profitable slot). Plan's Wh is below threshold, but live PV
-// surplus should still be absorbed because that never spends SoC and never
-// grid-charges the battery.
-// Idle-gate's CHARGE side: when real PV surplus exists, reactive PI drives
-// the battery to absorb it. The chargeCeiling clamp caps the absorption at
-// the threshold-filtered surplus so the battery doesn't try to charge past
-// what would actually have been exported. Reactive PI converges over a few
-// cycles rather than snapping the target instantly — that's the price of
-// running PI for load-cover and absorb on the same code path, and it's a
-// fine tradeoff because the per-cycle ramp at slew=500 W finishes inside
-// the slot regardless.
-func TestPlannerSelfIdleGateAbsorbsLivePVSurplus(t *testing.T) {
-	now := time.Now()
-	dir := SlotDirective{
-		SlotStart:       now,
-		SlotEnd:         now.Add(15 * time.Minute),
-		BatteryEnergyWh: 0,
-		Strategy:        "self_consumption",
-	}
-	store := seedStore(-4000, []struct {
-		name          string
-		currentW, soc float64
-	}{
-		{"ferroamp", -1000, 0.5},
-	})
-	st := NewState(0, 0, "ferroamp")
-	st.Mode = ModePlannerSelf
-	st.UseEnergyDispatch = true
-	st.SlewRateW = 10000
-	st.MinDispatchIntervalS = 0
-	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return dir, true }
-
-	// True surplus is 3000 W (export 4000 + battery contribution 1000).
-	// Run cycles, feeding back the commanded battery W → SmoothedW and
-	// keeping the non-battery residual fixed so the surplus stays real.
-	var last float64
-	for i := 0; i < 12; i++ {
-		targets := ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), 11040)
-		if len(targets) != 1 {
-			t.Fatalf("cycle %d: want 1 target, got %d", i, len(targets))
-		}
-		last = targets[0].TargetW
-		store.Update("ferroamp", telemetry.DerBattery, last, ptrF64(0.5), nil)
-		store.DriverHealthMut("ferroamp").RecordSuccess()
-		// Non-battery residual: -4000 - (-1000) = -3000 W. Keep that fixed.
-		store.Update("ferroamp", telemetry.DerMeter, -3000+last, nil, nil)
-		store.DriverHealthMut("ferroamp").RecordSuccess()
-	}
-	if math.Abs(last-3000) > 50 {
-		t.Errorf("after 12 cycles with true surplus 3000 W, final target = %f W, want ≈ 3000", last)
-	}
-}
-
-// When the plan explicitly expects PV export while the battery is idle, smart
-// self-consumption must not reinterpret that export as "free surplus to store".
+// When the plan explicitly expects PV export while the battery is idle,
+// dispatch must not reinterpret that export as "free surplus to store".
 // The planner may be preserving headroom for cheaper / negative PV later.
-func TestPlannerSelfPlannedPVExportDoesNotAbsorbLiveSurplus(t *testing.T) {
+func TestPassiveArbitragePlannedPVExportDoesNotAbsorbLiveSurplus(t *testing.T) {
 	now := time.Now()
 	dir := SlotDirective{
 		SlotStart:       now,
 		SlotEnd:         now.Add(15 * time.Minute),
 		BatteryEnergyWh: 0,
-		Strategy:        "self_consumption",
+		Strategy:        "passive_arbitrage",
 		PlannedGridW:    -2500,
 		HasPlannedGridW: true,
 	}
 	// Live mirrors the production report: battery is already charging from
 	// PV and the meter is almost zero-exporting. Without the export gate,
-	// planner_self would keep charging to chase grid=0. With the gate, it
+	// dispatch would keep charging to chase grid=0. With the gate, it
 	// should ramp the battery target back to 0 and let PV export.
 	store := seedStore(-100, []struct {
 		name          string
@@ -2479,8 +2311,7 @@ func TestPlannerSelfPlannedPVExportDoesNotAbsorbLiveSurplus(t *testing.T) {
 		{"ferroamp", 1600, 0.5},
 	})
 	st := NewState(0, 0, "ferroamp")
-	st.Mode = ModePlannerSelf
-	st.UseEnergyDispatch = true
+	st.Mode = ModePlannerPassiveArbitrage
 	st.SlewRateW = 10000
 	st.MinDispatchIntervalS = 0
 	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return dir, true }
@@ -2528,7 +2359,6 @@ func TestPlannerPassiveArbitrageIdleDoesNotAbsorbLiveSurplus(t *testing.T) {
 	})
 	st := NewState(0, 0, "ferroamp")
 	st.Mode = ModePlannerPassiveArbitrage
-	st.UseEnergyDispatch = true
 	st.SlewRateW = 10000
 	st.MinDispatchIntervalS = 0
 	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return dir, true }
@@ -2572,7 +2402,6 @@ func TestPlannerArbitrageCoverLoadBacksOffOnLoadUndershoot(t *testing.T) {
 	})
 	st := NewState(0, 0, "ferroamp")
 	st.Mode = ModePlannerArbitrage
-	st.UseEnergyDispatch = true
 	st.SlewRateW = 100_000
 	st.MinDispatchIntervalS = 0
 	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return dir, true }
@@ -2616,7 +2445,6 @@ func TestPlannerArbitrageCoverLoadRampsOnLoadOvershoot(t *testing.T) {
 	})
 	st := NewState(0, 0, "ferroamp")
 	st.Mode = ModePlannerArbitrage
-	st.UseEnergyDispatch = true
 	st.SlewRateW = 100_000
 	st.MinDispatchIntervalS = 0
 	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return dir, true }
@@ -2656,7 +2484,6 @@ func TestPlannerArbitragePeakExportSlotStaysOnEnergyPath(t *testing.T) {
 	})
 	st := NewState(0, 0, "ferroamp")
 	st.Mode = ModePlannerArbitrage
-	st.UseEnergyDispatch = true
 	st.SlewRateW = 100_000
 	st.MinDispatchIntervalS = 0
 	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return dir, true }
@@ -2693,7 +2520,6 @@ func TestPlannerArbitrageCoverLoadDoesNotDischargeIntoLiveExport(t *testing.T) {
 	})
 	st := NewState(0, 0, "ferroamp")
 	st.Mode = ModePlannerArbitrage
-	st.UseEnergyDispatch = true
 	st.SlewRateW = 100_000
 	st.MinDispatchIntervalS = 0
 	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return dir, true }
@@ -2730,7 +2556,6 @@ func TestPlannerArbitrageDischargeSlotWithoutPlannedGridWUsesEnergyPath(t *testi
 	})
 	st := NewState(0, 0, "ferroamp")
 	st.Mode = ModePlannerArbitrage
-	st.UseEnergyDispatch = true
 	st.SlewRateW = 100_000
 	st.MinDispatchIntervalS = 0
 	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return dir, true }
@@ -2767,7 +2592,6 @@ func TestPlannerPassiveArbitrageCoverLoadBacksOffOnLoadUndershoot(t *testing.T) 
 	})
 	st := NewState(0, 0, "ferroamp")
 	st.Mode = ModePlannerPassiveArbitrage
-	st.UseEnergyDispatch = true
 	st.SlewRateW = 100_000
 	st.MinDispatchIntervalS = 0
 	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return dir, true }
@@ -2785,13 +2609,6 @@ func TestPlannerPassiveArbitrageCoverLoadBacksOffOnLoadUndershoot(t *testing.T) 
 	}
 }
 
-// planner_arbitrage cover-load slot must chase grid=0, not the plan's
-// forecasted positive import. The PR #378 carve-out only sets
-// useEnergyPath=false; production wires both SlotDirective and PlanTarget,
-// so falling through to the !useEnergyPath block called PlanTarget which
-// returned `("self_consumption", +1700, true)` and then SetGridTarget(+1700)
-// made PI try to hit +1.7 kW import — undoing the carve-out's whole point.
-// The fix routes carve-out slots to grid_target=0 unconditionally.
 // Cover-load discharge slot (planned discharge to offset import) under
 // live PV surplus: don't absorb the surplus into the battery. The slot
 // was planned with the assumption of expected import; if live shows
@@ -2825,7 +2642,6 @@ func TestCoverLoadDischargeDoesNotAbsorbLiveSurplus(t *testing.T) {
 			})
 			st := NewState(0, 0, "ferroamp")
 			st.Mode = mode
-			st.UseEnergyDispatch = true
 			st.SlewRateW = 10000
 			st.MinDispatchIntervalS = 0
 			st.SlotDirective = func(time.Time) (SlotDirective, bool) { return d, true }
@@ -2840,6 +2656,8 @@ func TestCoverLoadDischargeDoesNotAbsorbLiveSurplus(t *testing.T) {
 	}
 }
 
+// planner_arbitrage cover-load slot must chase grid=0, not the plan's
+// forecasted positive import.
 func TestPlannerArbitrageCoverLoadChasesGridZeroNotPlannedImport(t *testing.T) {
 	now := time.Now()
 	d := SlotDirective{
@@ -2852,9 +2670,8 @@ func TestPlannerArbitrageCoverLoadChasesGridZeroNotPlannedImport(t *testing.T) {
 	}
 	// Live: importing 1500 W, batteries idle. The carve-out's promise is
 	// "chase grid=0 so a forecast-load undershoot doesn't lock discharge
-	// off". If PlanTarget's +1700 wins, PI sees grid=1500 vs setpoint=1700
-	// and tries to import MORE (charge battery). Battery should instead
-	// discharge ~1.5 kW to cover live load.
+	// off". A PI aimed at the planned +1700 would import MORE (charge the
+	// battery). Battery should instead discharge ~1.5 kW to cover live load.
 	store := seedStore(1500, []struct {
 		name          string
 		currentW, soc float64
@@ -2863,35 +2680,26 @@ func TestPlannerArbitrageCoverLoadChasesGridZeroNotPlannedImport(t *testing.T) {
 	})
 	st := NewState(0, 0, "ferroamp")
 	st.Mode = ModePlannerArbitrage
-	st.UseEnergyDispatch = true
 	st.SlewRateW = 10000
 	st.MinDispatchIntervalS = 0
 	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return d, true }
-	// Production wiring: PlanTarget exists alongside SlotDirective.
-	// actionToSlot returns ("self_consumption", a.GridW, true) for
-	// arbitrage discharge — i.e. would set grid_target to planned import.
-	st.PlanTarget = func(time.Time) (string, float64, string, bool) {
-		return "self_consumption", 1700, "", true
-	}
 
 	targets := ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), 11040)
 	if len(targets) != 1 {
 		t.Fatalf("want 1 target, got %d", len(targets))
 	}
 	if targets[0].TargetW > -500 {
-		t.Errorf("TargetW = %.0f W — cover-load slot with live import must discharge to cover (carve-out must override PlanTarget's planned-import setpoint)", targets[0].TargetW)
+		t.Errorf("TargetW = %.0f W — cover-load slot with live import must discharge to cover (grid target 0, not the planned import)", targets[0].TargetW)
 	}
 }
 
-// Same forward-transition risk that preparePlannerSelf already guards against
-// (see resetEnergyDispatchBookkeeping comment at dispatch.go:798-803): if the
-// site spent part of a slot on the energy-allocation path before the plan
+// See resetEnergyDispatchBookkeeping: if the site spent part of a slot on
+// the energy-allocation path before the plan
 // refined to a cover-load discharge or a passive-arbitrage idle, the stale
 // slotDelivered accumulator stays around. A subsequent transition back to
 // the energy path within the same slot (another plan refinement, an operator
-// mode-hop, etc.) would then read stale Wh and miscompute remainingWh. The
-// fix mirrors planner_self: when the reactive carve-out fires, reset the
-// energy-path bookkeeping.
+// mode-hop, etc.) would then read stale Wh and miscompute remainingWh. When
+// the reactive carve-out fires, dispatch resets the energy-path bookkeeping.
 func TestPlannerArbitrageCoverLoadResetsEnergyPathBookkeeping(t *testing.T) {
 	now := time.Now()
 	d := SlotDirective{
@@ -2910,7 +2718,6 @@ func TestPlannerArbitrageCoverLoadResetsEnergyPathBookkeeping(t *testing.T) {
 	})
 	st := NewState(0, 0, "ferroamp")
 	st.Mode = ModePlannerArbitrage
-	st.UseEnergyDispatch = true
 	st.SlewRateW = 100_000
 	st.MinDispatchIntervalS = 0
 	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return d, true }
@@ -2952,7 +2759,6 @@ func TestPlannerPassiveArbitrageIdleResetsEnergyPathBookkeeping(t *testing.T) {
 	})
 	st := NewState(0, 0, "ferroamp")
 	st.Mode = ModePlannerPassiveArbitrage
-	st.UseEnergyDispatch = true
 	st.SlewRateW = 100_000
 	st.MinDispatchIntervalS = 0
 	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return d, true }
@@ -2973,13 +2779,13 @@ func TestPlannerPassiveArbitrageIdleResetsEnergyPathBookkeeping(t *testing.T) {
 	}
 }
 
-func TestPlannerSelfPlannedPVExportStopsChargingWithoutSlew(t *testing.T) {
+func TestPassiveArbitragePlannedPVExportStopsChargingWithoutSlew(t *testing.T) {
 	now := time.Now()
 	dir := SlotDirective{
 		SlotStart:       now,
 		SlotEnd:         now.Add(15 * time.Minute),
 		BatteryEnergyWh: 0,
-		Strategy:        "self_consumption",
+		Strategy:        "passive_arbitrage",
 		PlannedGridW:    -6000,
 		HasPlannedGridW: true,
 	}
@@ -2991,8 +2797,7 @@ func TestPlannerSelfPlannedPVExportStopsChargingWithoutSlew(t *testing.T) {
 		{"ferroamp", 0, 0.5},
 	})
 	st := NewState(0, 0, "ferroamp")
-	st.Mode = ModePlannerSelf
-	st.UseEnergyDispatch = true
+	st.Mode = ModePlannerPassiveArbitrage
 	// Keep the default 500 W slew. The regression was target 1500 W:
 	// correct intent (0 W) slowed down by the slew limiter.
 	st.MinDispatchIntervalS = 0
@@ -3013,91 +2818,10 @@ func TestPlannerSelfPlannedPVExportStopsChargingWithoutSlew(t *testing.T) {
 	}
 }
 
-// Plan says participate this slot (above idle threshold) and live grid is
-// importing. planner_self then behaves like classic self-consumption: the
-// battery may discharge to pull the site meter toward zero, but it does not
-// blindly execute the planned Wh as an export command.
-func TestPlannerSelfParticipatesReactivelyDischargesOnImport(t *testing.T) {
-	now := time.Now()
-	dir := SlotDirective{
-		SlotStart:       now,
-		SlotEnd:         now.Add(15 * time.Minute),
-		BatteryEnergyWh: -800, // plan: discharge 800 Wh ≈ −3.2 kW avg
-		Strategy:        "self_consumption",
-	}
-	// Live: importing 2 kW. Reactive PI wants to reduce the import —
-	// battery should discharge from live error (not blindly at the planned
-	// −3.2 kW average).
-	store := seedStore(2000, []struct {
-		name          string
-		currentW, soc float64
-	}{
-		{"ferroamp", 0, 0.5},
-	})
-	st := NewState(0, 0, "ferroamp")
-	st.Mode = ModePlannerSelf
-	st.UseEnergyDispatch = true
-	st.SlewRateW = 10000
-	st.MinDispatchIntervalS = 0
-	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return dir, true }
-
-	targets := ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), 11040)
-	if len(targets) != 1 {
-		t.Fatalf("want 1 target, got %d", len(targets))
-	}
-	got := targets[0].TargetW
-	if got >= 0 {
-		t.Errorf("TargetW = %f W — planner_self participant slot should discharge on live import", got)
-	}
-}
-
-// planner_self in a charge-intent slot must STILL discharge when the
-// live meter shows import — the operator's directive for SC mode is
-// "always chase grid=0", which is symmetric: charge on live export,
-// discharge on live import, regardless of which direction the plan's
-// per-slot battery_w hint pointed. The plan's charge target is a
-// forecast-based budget that gets revised by the reactive replan; the
-// live PI must not refuse to cover import while waiting for replan,
-// because the operator's stored SoC is exactly there to cover the
-// load. Inverted from v0.79.5's "plan charge wins" rule after operator
-// feedback.
-func TestPlannerSelfPlanChargeStillDischargesOnLiveImport(t *testing.T) {
-	now := time.Now()
-	dir := SlotDirective{
-		SlotStart:       now,
-		SlotEnd:         now.Add(15 * time.Minute),
-		BatteryEnergyWh: 800, // plan: charge 800 Wh, above idle threshold
-		Strategy:        "self_consumption",
-	}
-	store := seedStore(1200, []struct {
-		name          string
-		currentW, soc float64
-	}{
-		{"ferroamp", 0, 0.5},
-	})
-	st := NewState(0, 0, "ferroamp")
-	st.Mode = ModePlannerSelf
-	st.UseEnergyDispatch = true
-	st.SlewRateW = 10000
-	st.MinDispatchIntervalS = 0
-	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return dir, true }
-
-	targets := ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), 11040)
-	if len(targets) != 1 {
-		t.Fatalf("want 1 target, got %d", len(targets))
-	}
-	if targets[0].TargetW >= 0 {
-		t.Errorf("TargetW = %f W — planner_self must discharge to cover live import even when the plan slot was charge", targets[0].TargetW)
-	}
-}
-
-// passive_arbitrage HONOURS plan grid-charge intent (this is the
-// key difference from planner_self). When the planner deliberately
-// picked a cheap slot to refill the battery via grid, the dispatch
-// must execute that, even if the meter is currently importing more
-// than expected — the import IS the intent. Operators who want
-// strict "never grid-charge regardless of price" should keep
-// planner_self.
+// passive_arbitrage HONOURS plan grid-charge intent. When the planner
+// deliberately picked a cheap slot to refill the battery via grid, the
+// dispatch must execute that, even if the meter is currently importing
+// more than expected — the import IS the intent.
 func TestPlannerPassiveArbitrageHonoursPlannedGridCharge(t *testing.T) {
 	now := time.Now()
 	dir := SlotDirective{
@@ -3116,7 +2840,6 @@ func TestPlannerPassiveArbitrageHonoursPlannedGridCharge(t *testing.T) {
 	})
 	st := NewState(0, 0, "ferroamp")
 	st.Mode = ModePlannerPassiveArbitrage
-	st.UseEnergyDispatch = true
 	st.SlewRateW = 10000
 	st.MinDispatchIntervalS = 0
 	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return dir, true }
@@ -3130,163 +2853,11 @@ func TestPlannerPassiveArbitrageHonoursPlannedGridCharge(t *testing.T) {
 	}
 }
 
-// Symmetric case: if the plan expected discharge but the live meter says the
-// site is exporting, planner_self should absorb the live surplus. The plan
-// only says "participate this slot", not "force discharge direction".
-func TestPlannerSelfPlanDischargeStillChargesOnLiveExport(t *testing.T) {
-	now := time.Now()
-	dir := SlotDirective{
-		SlotStart:       now,
-		SlotEnd:         now.Add(15 * time.Minute),
-		BatteryEnergyWh: -800, // plan: discharge 800 Wh, above idle threshold
-		Strategy:        "self_consumption",
-	}
-	store := seedStore(-1200, []struct {
-		name          string
-		currentW, soc float64
-	}{
-		{"ferroamp", 0, 0.5},
-	})
-	st := NewState(0, 0, "ferroamp")
-	st.Mode = ModePlannerSelf
-	st.UseEnergyDispatch = true
-	st.SlewRateW = 10000
-	st.MinDispatchIntervalS = 0
-	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return dir, true }
-
-	targets := ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), 11040)
-	if len(targets) != 1 {
-		t.Fatalf("want 1 target, got %d", len(targets))
-	}
-	if targets[0].TargetW <= 0 {
-		t.Errorf("TargetW = %f W — planner_self must absorb live export even when the plan slot was discharge", targets[0].TargetW)
-	}
-}
-
-func TestPlannerSelfParticipantMatchesManualSelfConsumption(t *testing.T) {
-	now := time.Now()
-	dir := SlotDirective{
-		SlotStart:       now,
-		SlotEnd:         now.Add(15 * time.Minute),
-		BatteryEnergyWh: -800, // participant slot, not idle/charge-only
-		Strategy:        "self_consumption",
-	}
-	tests := []struct {
-		name  string
-		gridW float64
-	}{
-		{name: "import", gridW: 2000},
-		{name: "export", gridW: -1200},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			manualStore := seedStore(tt.gridW, []struct {
-				name          string
-				currentW, soc float64
-			}{
-				{"ferroamp", 0, 0.5},
-			})
-			plannerStore := seedStore(tt.gridW, []struct {
-				name          string
-				currentW, soc float64
-			}{
-				{"ferroamp", 0, 0.5},
-			})
-
-			manual := NewState(0, 0, "ferroamp")
-			manual.Mode = ModeSelfConsumption
-			manual.SlewRateW = 10000
-			manual.MinDispatchIntervalS = 0
-
-			planner := NewState(0, 0, "ferroamp")
-			planner.Mode = ModePlannerSelf
-			planner.UseEnergyDispatch = true
-			planner.SlewRateW = 10000
-			planner.MinDispatchIntervalS = 0
-			planner.SlotDirective = func(time.Time) (SlotDirective, bool) { return dir, true }
-
-			want := ComputeDispatch(manualStore, manual, caps(map[string]float64{"ferroamp": 15200}), 11040)
-			got := ComputeDispatch(plannerStore, planner, caps(map[string]float64{"ferroamp": 15200}), 11040)
-			if len(got) != len(want) {
-				t.Fatalf("target count mismatch: got %d want %d (%+v vs %+v)", len(got), len(want), got, want)
-			}
-			for i := range got {
-				if got[i].Driver != want[i].Driver {
-					t.Fatalf("target[%d] driver = %s, want %s", i, got[i].Driver, want[i].Driver)
-				}
-				if math.Abs(got[i].TargetW-want[i].TargetW) > 1 {
-					t.Errorf("target[%d] = %f W, want manual self_consumption parity %f W", i, got[i].TargetW, want[i].TargetW)
-				}
-			}
-		})
-	}
-}
-
-// Multi-cycle steady-state: idle-gated battery starts far from 0 and must
-// reach 0 monotonically (no PI integral-windup overshoot, slew respected).
-// Guards against the "gate goes on but PI wound up from earlier cycles
-// keeps pushing" class of bug.
-// Idle-gate now lets PI converge battery to whatever covers live load,
-// because the operator's "never import" floor overrides the planner's
-// idle preference. Battery starts at -2000 (over-discharging); live load
-// only needs -1500 to hold grid=0. PI ramps back to -1500 over a few
-// cycles. Crucially: it does NOT ramp to 0 (which is what the old
-// "idle = always 0" contract did); ramping to 0 would force the site
-// to import the load instead.
-func TestPlannerSelfIdleGateConvergesBatteryToCoverLoadOverCycles(t *testing.T) {
-	now := time.Now()
-	dir := SlotDirective{
-		SlotStart:       now,
-		SlotEnd:         now.Add(15 * time.Minute),
-		BatteryEnergyWh: 0, // idle-gated
-		Strategy:        "self_consumption",
-	}
-	// Battery at -2000 W, grid -500 (exporting only because battery is
-	// over-discharging by 500). Non-battery residual = +1500 W of load
-	// the battery needs to cover.
-	store := seedStore(-500, []struct {
-		name          string
-		currentW, soc float64
-	}{
-		{"ferroamp", -2000, 0.5},
-	})
-	st := NewState(0, 0, "ferroamp")
-	st.Mode = ModePlannerSelf
-	st.UseEnergyDispatch = true
-	st.SlewRateW = 500
-	st.MinDispatchIntervalS = 0
-	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return dir, true }
-
-	baseGridW := 1500.0
-	var last float64
-	for i := 0; i < 12; i++ {
-		targets := ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), 11040)
-		if len(targets) != 1 {
-			t.Fatalf("cycle %d: want 1 target, got %d", i, len(targets))
-		}
-		last = targets[0].TargetW
-		store.Update("ferroamp", telemetry.DerBattery, last, ptrF64(0.5), nil)
-		store.DriverHealthMut("ferroamp").RecordSuccess()
-		store.Update("ferroamp", telemetry.DerMeter, baseGridW+last, nil, nil)
-		store.DriverHealthMut("ferroamp").RecordSuccess()
-	}
-	if math.Abs(last+1500) > 50 {
-		t.Errorf("after 12 cycles, expected final target ≈ -1500 (discharge to cover the +1500 W residual), got %f", last)
-	}
-}
-
 // EV load on the grid meter is subtracted from gridW before the PI kicks
-// in (dispatch.go: `gridW := rawGridW - state.EVChargingW`). Verify that
-// planner_self inherits this — an active EV should NOT drive the battery
-// to cover EV charging.
-func TestPlannerSelfRespectsEVChargingSignal(t *testing.T) {
-	now := time.Now()
-	dir := SlotDirective{
-		SlotStart:       now,
-		SlotEnd:         now.Add(15 * time.Minute),
-		BatteryEnergyWh: -200, // plan above idle threshold
-		Strategy:        "self_consumption",
-	}
+// in (dispatch.go: `gridW := rawGridW - state.EVChargingW`). A planner mode
+// that steers on the meter keeps this: an active EV should NOT drive the
+// battery to cover EV charging.
+func TestPlannerWithoutAPlanRespectsEVChargingSignal(t *testing.T) {
 	// Grid reads +3000 (total import), but 3000 W of it is the EV.
 	// Effective house gridW = 0 → battery should sit still.
 	store := seedStore(3000, []struct {
@@ -3296,86 +2867,16 @@ func TestPlannerSelfRespectsEVChargingSignal(t *testing.T) {
 		{"ferroamp", 0, 0.5},
 	})
 	st := NewState(0, 50, "ferroamp")
-	st.Mode = ModePlannerSelf
-	st.UseEnergyDispatch = true
+	st.Mode = ModePlannerPassiveArbitrage
 	st.EVChargingW = 3000
 	st.SlewRateW = 10000
 	st.MinDispatchIntervalS = 0
-	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return dir, true }
+	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return SlotDirective{}, false }
 
 	targets := ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), 11040)
 	// Effective house grid is 0 — within the 50 W deadband — dispatch skips.
 	if len(targets) != 0 {
 		t.Errorf("expected no dispatch when EV absorbs all import (effective gridW=0), got %d targets: %+v", len(targets), targets)
-	}
-}
-
-// Stale planner_self must cover local load with battery discharge — the
-// classic self_consumption behavior. Holding the battery idle during a
-// stale plan would force the operator to import while the planner
-// recovers, which is the regression that triggered the 2026-05-24 live
-// failure: 60 kWh PV but ~1.5 kW grid import because the fail-safe was
-// too aggressive.
-func TestPlannerSelfStalePlanDischargesToCoverLoad(t *testing.T) {
-	store := seedStore(1000, []struct {
-		name          string
-		currentW, soc float64
-	}{
-		{"ferroamp", 0, 0.5},
-	})
-	st := NewState(0, 50, "ferroamp")
-	st.Mode = ModePlannerSelf
-	st.UseEnergyDispatch = true
-	st.SlewRateW = 10000
-	st.MinDispatchIntervalS = 0
-	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return SlotDirective{}, false }
-	st.PlanTarget = func(time.Time) (string, float64, string, bool) { return "", 0, "", false }
-
-	targets := ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), 11040)
-	if len(targets) != 1 {
-		t.Fatalf("want 1 target, got %d", len(targets))
-	}
-	if targets[0].TargetW >= 0 {
-		t.Errorf("TargetW = %f W — stale planner_self must discharge to cover load (classic self_consumption fallback)", targets[0].TargetW)
-	}
-	if !st.PlanStale {
-		t.Error("expected PlanStale=true when planner_self sees no directive")
-	}
-}
-
-// Stale planner_self must NOT absorb PV surplus. The original incident
-// (operator note 2026-05-24) was the system briefly charging during a
-// planned-export slot while the planner was rebuilding. Reactive grid-
-// zero would have charged from 2 kW of export; the noSelfCharge clamp
-// pins the post-PI target to ≤ 0 so the surplus exports instead.
-func TestPlannerSelfStalePlanBlocksPVCharging(t *testing.T) {
-	store := seedStore(-2000, []struct {
-		name          string
-		currentW, soc float64
-	}{
-		{"ferroamp", 0, 0.5},
-		{"sungrow", 0, 0.5},
-	})
-	st := NewState(0, 50, "ferroamp")
-	st.Mode = ModePlannerSelf
-	st.UseEnergyDispatch = true
-	st.SlewRateW = 10000
-	st.MinDispatchIntervalS = 0
-	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return SlotDirective{}, false }
-	st.PlanTarget = func(time.Time) (string, float64, string, bool) { return "", 0, "", false }
-
-	targets := ComputeDispatch(store, st, caps(map[string]float64{
-		"ferroamp": 15200,
-		"sungrow":  9600,
-	}), 11040)
-	if len(targets) != 2 {
-		t.Fatalf("want 2 targets, got %d", len(targets))
-	}
-	for _, target := range targets {
-		if target.TargetW > 1 {
-			t.Errorf("%s TargetW = %f W — stale planner_self must NOT charge from PV (planned export gets stolen)",
-				target.Driver, target.TargetW)
-		}
 	}
 }
 
@@ -3495,6 +2996,43 @@ func TestInverterAffinity_FallsBackToProportionalOnOverflow(t *testing.T) {
 	// Sungrow gets its capacity share of the 2 kW overflow = 2000 * 9600/24800 ≈ 774.
 	if math.Abs(got["sungrow"]-774) > 1 {
 		t.Errorf("sungrow target = %f, want ≈774 (overflow × capacity share)", got["sungrow"])
+	}
+}
+
+// PV on an inverter whose battery cannot charge is not DC-local to any
+// battery that can. It reaches them over the AC bus, so the fleet total
+// is split by capacity and nothing is lost. Before, that group's PV share
+// of the total went to no battery (golden seeded_siblings/039 lost 3,316 W
+// of a 9,600 W target).
+func TestInverterAffinity_PVWithoutItsBatteryKeepsTheTotal(t *testing.T) {
+	online := []batteryInfo{
+		{driver: "sungrow", capacityWh: 15200, soc: 0.5, online: true, group: "sg"},
+		{driver: "pixii", capacityWh: 15200, soc: 0.5, online: true, group: "px"},
+	}
+	blocked := append([]batteryInfo{
+		{driver: "ferroamp", capacityWh: 10000, soc: 0.5, online: true, group: "fa", chargeBlocked: true},
+	}, online...)
+	for _, tc := range []struct {
+		name     string
+		bats     []batteryInfo
+		targetW  float64
+		wantEach float64
+	}{
+		{"battery offline", online, 6000, 3000},
+		{"battery cannot charge", blocked, 6000, 3000},
+		// Below the down group's PV, master gave the whole target to it: 0 W each.
+		{"target below that PV", online, 2000, 1000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			groupPV := map[string]float64{"fa": 3316}
+			got := map[string]float64{}
+			for _, tg := range distributeProportional(tc.bats, tc.targetW, groupPV) {
+				got[tg.Driver] = tg.TargetW
+			}
+			if math.Abs(got["sungrow"]-tc.wantEach) > 1 || math.Abs(got["pixii"]-tc.wantEach) > 1 || got["ferroamp"] != 0 {
+				t.Errorf("targets = %v, want sungrow and pixii %.0f each, ferroamp 0", got, tc.wantEach)
+			}
+		})
 	}
 }
 
@@ -3811,212 +3349,6 @@ func TestPVCurtailReleasesDriverThatWentOffline(t *testing.T) {
 	}
 }
 
-// planner_self idle slots may absorb large live surplus via reactive PI.
-// The chargeCeiling clamp keeps the target from overshooting the actual
-// surplus; convergence takes a few cycles at Kp=0.5 / Ki=0.1.
-func TestPlannerSelfIdleGateAbsorbsLargeLiveSurplus(t *testing.T) {
-	now := time.Now()
-	dir := SlotDirective{
-		SlotStart:       now,
-		SlotEnd:         now.Add(15 * time.Minute),
-		BatteryEnergyWh: 0,
-		Strategy:        "self_consumption",
-	}
-	store := seedStore(-3000, []struct {
-		name          string
-		currentW, soc float64
-	}{
-		{"ferroamp", 0, 0.5},
-	})
-	st := NewState(0, 0, "ferroamp")
-	st.Mode = ModePlannerSelf
-	st.UseEnergyDispatch = true
-	st.SlewRateW = 100000
-	st.MinDispatchIntervalS = 0
-	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return dir, true }
-
-	// Surplus residual without battery is 3000 W. Hold it fixed as PI
-	// drives the battery up.
-	var last float64
-	for i := 0; i < 12; i++ {
-		targets := ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), 11040)
-		if len(targets) != 1 {
-			t.Fatalf("cycle %d: want 1 target, got %d", i, len(targets))
-		}
-		last = targets[0].TargetW
-		store.Update("ferroamp", telemetry.DerBattery, last, ptrF64(0.5), nil)
-		store.DriverHealthMut("ferroamp").RecordSuccess()
-		store.Update("ferroamp", telemetry.DerMeter, -3000+last, nil, nil)
-		store.DriverHealthMut("ferroamp").RecordSuccess()
-	}
-	if math.Abs(last-3000) > 50 {
-		t.Errorf("after 12 cycles with 3 kW true surplus, final target = %f W, want ≈ 3000", last)
-	}
-}
-
-// The idle gate ignores tiny live export inside the noise threshold.
-func TestPlannerSelfIdleGateHoldsWhenLiveSurplusUnderThreshold(t *testing.T) {
-	now := time.Now()
-	dir := SlotDirective{
-		SlotStart:       now,
-		SlotEnd:         now.Add(15 * time.Minute),
-		BatteryEnergyWh: 0,
-		Strategy:        "self_consumption",
-	}
-	// Live: grid exporting 50 W — below IdleGateThresholdW.
-	store := seedStore(-50, []struct {
-		name          string
-		currentW, soc float64
-	}{
-		{"ferroamp", 0, 0.5},
-	})
-	st := NewState(0, 0, "ferroamp")
-	st.Mode = ModePlannerSelf
-	st.UseEnergyDispatch = true
-	st.SlewRateW = 100000
-	st.MinDispatchIntervalS = 0
-	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return dir, true }
-
-	targets := ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), 11040)
-	if len(targets) != 1 {
-		t.Fatalf("want 1 target, got %d", len(targets))
-	}
-	if math.Abs(targets[0].TargetW) > 1 {
-		t.Errorf("TargetW = %f — idle-gate should hold under small export; "+
-			"want ~0", targets[0].TargetW)
-	}
-}
-
-// Battery-created export must not flip the idle gate into a self-feeding
-// charge loop. With the battery discharging 1 kW and meter exporting 500 W,
-// the non-battery residual is +500 W (load > PV). Reactive PI drives the
-// battery to cover that 500 W of load, i.e. it ramps DOWN to -500 — it
-// never charges from its own export. The chargeCeiling clamp guarantees
-// the charge side is pinned at 0 because trueMeterExportWithoutBatteryW
-// is negative here (load-dominated).
-func TestPlannerSelfIdleGateDoesNotTreatBatteryDischargeAsSurplus(t *testing.T) {
-	now := time.Now()
-	dir := SlotDirective{
-		SlotStart:       now,
-		SlotEnd:         now.Add(15 * time.Minute),
-		BatteryEnergyWh: 0,
-		Strategy:        "self_consumption",
-	}
-	store := seedStore(-500, []struct {
-		name          string
-		currentW, soc float64
-	}{
-		{"ferroamp", -1000, 0.5},
-	})
-	st := NewState(0, 0, "ferroamp")
-	st.Mode = ModePlannerSelf
-	st.UseEnergyDispatch = true
-	st.SlewRateW = 10000
-	st.MinDispatchIntervalS = 0
-	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return dir, true }
-
-	// Non-battery residual: -500 - (-1000) = +500 (load 500). Battery
-	// should land on -500 once PI converges, not flip into charge.
-	var last float64
-	for i := 0; i < 12; i++ {
-		targets := ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), 11040)
-		if len(targets) != 1 {
-			t.Fatalf("cycle %d: want 1 target, got %d", i, len(targets))
-		}
-		last = targets[0].TargetW
-		store.Update("ferroamp", telemetry.DerBattery, last, ptrF64(0.5), nil)
-		store.DriverHealthMut("ferroamp").RecordSuccess()
-		store.Update("ferroamp", telemetry.DerMeter, 500+last, nil, nil)
-		store.DriverHealthMut("ferroamp").RecordSuccess()
-	}
-	if last > 1 {
-		t.Errorf("TargetW = %f — battery-created export must not flip into charge; want ≤ 0", last)
-	}
-	if math.Abs(last+500) > 50 {
-		t.Errorf("TargetW = %f — battery should land discharging 500 W to cover residual load; want ≈ -500", last)
-	}
-}
-
-// EV-and-surplus tests need convergence loops on the new reactive PI
-// path. EV draws 3 kW, meter still exports 1 kW → the idle absorber
-// should converge on charging 1 kW, never reaching into the 4 kW
-// house-side surplus that's already accounted for by the EV.
-func TestPlannerSelfIdleGateChargesOnlyActualMeterSurplusWithEVActive(t *testing.T) {
-	now := time.Now()
-	dir := SlotDirective{
-		SlotStart:       now,
-		SlotEnd:         now.Add(15 * time.Minute),
-		BatteryEnergyWh: 0,
-		Strategy:        "self_consumption",
-	}
-	store := seedStore(-1000, []struct {
-		name          string
-		currentW, soc float64
-	}{
-		{"ferroamp", 0, 0.5},
-	})
-	st := NewState(0, 0, "ferroamp")
-	st.Mode = ModePlannerSelf
-	st.UseEnergyDispatch = true
-	st.EVChargingW = 3000
-	st.SlewRateW = 10000
-	st.MinDispatchIntervalS = 0
-	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return dir, true }
-
-	var last float64
-	for i := 0; i < 12; i++ {
-		targets := ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), 11040)
-		if len(targets) != 1 {
-			t.Fatalf("cycle %d: want 1 target, got %d", i, len(targets))
-		}
-		last = targets[0].TargetW
-		store.Update("ferroamp", telemetry.DerBattery, last, ptrF64(0.5), nil)
-		store.DriverHealthMut("ferroamp").RecordSuccess()
-		// Non-battery residual stays at -1000 (export 1 kW with EV at 3 kW)
-		store.Update("ferroamp", telemetry.DerMeter, -1000+last, nil, nil)
-		store.DriverHealthMut("ferroamp").RecordSuccess()
-	}
-	if math.Abs(last-1000) > 50 {
-		t.Errorf("TargetW = %f — should converge on absorbing only the actual meter export (~1000)", last)
-	}
-}
-
-func TestPlannerSelfIdleGateLeavesSurplusOnlyEVReserve(t *testing.T) {
-	now := time.Now()
-	dir := SlotDirective{
-		SlotStart:       now,
-		SlotEnd:         now.Add(15 * time.Minute),
-		BatteryEnergyWh: 0,
-		Strategy:        "self_consumption",
-	}
-	// The meter exports 3 kW while an EV is already taking 1 kW. A
-	// surplus-only EV controller has asked us to leave 3 kW total reserved,
-	// so the battery may absorb only the 1 kW beyond the remaining EV headroom.
-	store := seedStore(-3000, []struct {
-		name          string
-		currentW, soc float64
-	}{
-		{"ferroamp", 0, 0.5},
-	})
-	st := NewState(0, 0, "ferroamp")
-	st.Mode = ModePlannerSelf
-	st.UseEnergyDispatch = true
-	st.EVChargingW = 1000
-	st.EVSurplusOnlyReserveW = 3000
-	st.EVSurplusOnlyChargingW = 1000
-	st.SlewRateW = 10000
-	st.MinDispatchIntervalS = 0
-	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return dir, true }
-
-	targets := ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), 11040)
-	if len(targets) != 1 {
-		t.Fatalf("want 1 target, got %d", len(targets))
-	}
-	if math.Abs(targets[0].TargetW-1000) > 1 {
-		t.Errorf("TargetW = %f — idle gate must leave surplus-only EV reserve; want ~1000", targets[0].TargetW)
-	}
-}
-
 // Regression: the surplus-only EV reserve must never DISCHARGE the home
 // battery to manufacture the reserved export. When PV surplus is below the
 // reserve, the within-reserve grid bias (biasedGridW=0 in the −reserve..0
@@ -4046,301 +3378,6 @@ func TestSelfConsumptionEVReserveNeverDischargesToExport(t *testing.T) {
 	}
 	if targets[0].TargetW < -1 {
 		t.Errorf("TargetW = %.0f W — EV reserve must not discharge the battery to manufacture export; want >= 0 (idle)", targets[0].TargetW)
-	}
-}
-
-func TestPlannerSelfIdleGateSplitsLiveSurplusAcrossBatteries(t *testing.T) {
-	now := time.Now()
-	dir := SlotDirective{
-		SlotStart:       now,
-		SlotEnd:         now.Add(15 * time.Minute),
-		BatteryEnergyWh: 0,
-		Strategy:        "self_consumption",
-	}
-	store := seedStore(-4000, []struct {
-		name          string
-		currentW, soc float64
-	}{
-		{"ferroamp", 0, 0.5},
-		{"sungrow", 0, 0.5},
-	})
-	st := NewState(0, 0, "ferroamp")
-	st.Mode = ModePlannerSelf
-	st.UseEnergyDispatch = true
-	st.SlewRateW = 100000
-	st.MinDispatchIntervalS = 0
-	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return dir, true }
-
-	var ferroLast, sungrowLast float64
-	for i := 0; i < 12; i++ {
-		targets := ComputeDispatch(store, st, caps(map[string]float64{
-			"ferroamp": 15200,
-			"sungrow":  9600,
-		}), 11040)
-		if len(targets) != 2 {
-			t.Fatalf("cycle %d: want 2 targets, got %d", i, len(targets))
-		}
-		for _, tg := range targets {
-			switch tg.Driver {
-			case "ferroamp":
-				ferroLast = tg.TargetW
-			case "sungrow":
-				sungrowLast = tg.TargetW
-			}
-		}
-		store.Update("ferroamp", telemetry.DerBattery, ferroLast, ptrF64(0.5), nil)
-		store.DriverHealthMut("ferroamp").RecordSuccess()
-		store.Update("sungrow", telemetry.DerBattery, sungrowLast, ptrF64(0.5), nil)
-		store.DriverHealthMut("sungrow").RecordSuccess()
-		// Non-battery residual: -4000 W of surplus.
-		store.Update("ferroamp", telemetry.DerMeter, -4000+ferroLast+sungrowLast, nil, nil)
-		store.DriverHealthMut("ferroamp").RecordSuccess()
-	}
-	sum := ferroLast + sungrowLast
-	if ferroLast <= 0 || sungrowLast <= 0 {
-		t.Errorf("ferro=%f sungrow=%f — both should be charging when absorbing live surplus", ferroLast, sungrowLast)
-	}
-	if math.Abs(sum-4000) > 100 {
-		t.Errorf("aggregate target = %f — should split 4 kW of surplus across both batteries", sum)
-	}
-}
-
-// The user-visible contract change (2026-05-24): planner_self idle slots
-// must still cover live import with battery discharge. The "never import
-// what stored energy could've covered" floor takes precedence over the
-// planner's idle preference. Previously a stale or wrong PV forecast
-// could plan-into-idle and leave the operator importing through it.
-func TestPlannerSelfIdleGateDischargesToCoverLiveImport(t *testing.T) {
-	now := time.Now()
-	dir := SlotDirective{
-		SlotStart:       now,
-		SlotEnd:         now.Add(15 * time.Minute),
-		BatteryEnergyWh: 0,
-		Strategy:        "self_consumption",
-	}
-	// Live: grid importing 2 kW. Battery idle, has SoC to spare.
-	store := seedStore(2000, []struct {
-		name          string
-		currentW, soc float64
-	}{
-		{"ferroamp", 0, 0.5},
-	})
-	st := NewState(0, 0, "ferroamp")
-	st.Mode = ModePlannerSelf
-	st.UseEnergyDispatch = true
-	st.SlewRateW = 100000
-	st.MinDispatchIntervalS = 0
-	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return dir, true }
-
-	targets := ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), 11040)
-	if len(targets) != 1 {
-		t.Fatalf("want 1 target, got %d", len(targets))
-	}
-	if targets[0].TargetW >= 0 {
-		t.Errorf("TargetW = %f — idle-gate must discharge to cover 2 kW live import (operator's never-import floor)", targets[0].TargetW)
-	}
-}
-
-// Even when the plan asks for active PV export, live import must still be
-// covered by discharge. The export preference applies only to the charge
-// direction (don't absorb PV that could've exported); discharging to cover
-// load is always allowed.
-func TestPlannerSelfExportSurplusGateStillCoversLiveImport(t *testing.T) {
-	now := time.Now()
-	dir := SlotDirective{
-		SlotStart:       now,
-		SlotEnd:         now.Add(15 * time.Minute),
-		BatteryEnergyWh: 0,
-		PlannedGridW:    -1500, // plan: export 1.5 kW
-		Strategy:        "self_consumption",
-	}
-	// Plan said "export 1.5 kW"; reality is grid importing 1 kW (PV
-	// forecast was way too high). Battery must discharge to cover.
-	store := seedStore(1000, []struct {
-		name          string
-		currentW, soc float64
-	}{
-		{"ferroamp", 0, 0.5},
-	})
-	st := NewState(0, 0, "ferroamp")
-	st.Mode = ModePlannerSelf
-	st.UseEnergyDispatch = true
-	st.SlewRateW = 100000
-	st.MinDispatchIntervalS = 0
-	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return dir, true }
-
-	targets := ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), 11040)
-	if len(targets) != 1 {
-		t.Fatalf("want 1 target, got %d", len(targets))
-	}
-	if targets[0].TargetW >= 0 {
-		t.Errorf("TargetW = %f — export-surplus gate must still discharge to cover live import", targets[0].TargetW)
-	}
-}
-
-// Codex P2 on PR #131: planner_cheap → planner_self → planner_cheap within
-// the same 15-minute slot must not let the energy path read stale
-// `slotDelivered` accumulated before the planner_self hop. If that leak
-// happens, the second cheap cycle computes `remainingWh` off the pre-hop
-// delivery number and over-commands battery for the rest of the slot.
-func TestPlannerSelfResetsEnergyBookkeepingOnEntry(t *testing.T) {
-	now := time.Now()
-	dir := SlotDirective{
-		SlotStart:       now,
-		SlotEnd:         now.Add(15 * time.Minute),
-		BatteryEnergyWh: 200,
-		Strategy:        "arbitrage",
-	}
-	store := seedStore(0, []struct {
-		name          string
-		currentW, soc float64
-	}{
-		{"ferroamp", 800, 0.5}, // mid-charge so cheap path accumulates delivery
-	})
-	st := NewState(0, 0, "ferroamp")
-	st.Mode = ModePlannerArbitrage
-	st.UseEnergyDispatch = true
-	st.SlewRateW = 100000
-	st.MinDispatchIntervalS = 0
-	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return dir, true }
-
-	// 1. Run arbitrage — primes state.currentDirective / slotDelivered / lastTickTs.
-	_ = ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), 11040)
-	if st.currentDirective.SlotStart.IsZero() {
-		t.Fatal("precondition: arbitrage cycle should have set currentDirective")
-	}
-
-	// 2. Operator flips to planner_self inside the same slot.
-	st.Mode = ModePlannerSelf
-	_ = ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), 11040)
-
-	// After planner_self runs the energy-path bookkeeping must be
-	// cleared so a future cheap/arbitrage cycle can't read stale state.
-	if !st.currentDirective.SlotStart.IsZero() {
-		t.Errorf("currentDirective.SlotStart = %v after planner_self, want zero", st.currentDirective.SlotStart)
-	}
-	if st.slotDelivered != 0 {
-		t.Errorf("slotDelivered = %f after planner_self, want 0", st.slotDelivered)
-	}
-	if !st.lastTickTs.IsZero() {
-		t.Errorf("lastTickTs = %v after planner_self, want zero", st.lastTickTs)
-	}
-
-	// 3. Flip back to arbitrage — the SlotStart-equality branch should
-	// no longer match, so the code takes the rollover-reset path
-	// cleanly rather than accumulating off a frozen baseline.
-	st.Mode = ModePlannerArbitrage
-	_ = ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), 11040)
-	// The re-primed directive should equal the fresh one exactly (reset
-	// branch fires), which implies slotDelivered starts from 0 again.
-	if !st.currentDirective.SlotStart.Equal(dir.SlotStart) {
-		t.Errorf("arbitrage cycle after planner_self didn't re-prime directive; SlotStart=%v want %v",
-			st.currentDirective.SlotStart, dir.SlotStart)
-	}
-}
-
-// Regression for the post-forceFuseDischarge republish of FuseEVMaxW.
-// Before the fix, the joint allocator computed FuseEVMaxW assuming the
-// battery target it produced is what gets dispatched. But the reactive
-// fuse-saver (PR #208) runs LAST and may swing battery from charge to
-// discharge, freeing fuse headroom — yet FuseEVMaxW stayed at the
-// original (too-conservative) value, throttling EV unnecessarily for
-// one tick. With the fix, FuseEVMaxW reflects the post-saver battery
-// totals and the EV gets the headroom it actually has.
-func TestFuseEVMaxWRecomputedAfterForceFuseDischarge(t *testing.T) {
-	now := time.Now()
-	dir := SlotDirective{
-		SlotStart:       now,
-		SlotEnd:         now.Add(15 * time.Minute),
-		BatteryEnergyWh: 1250, // plan: charge 5 kW
-		Strategy:        "arbitrage",
-	}
-	// Construct a scenario where the joint allocator engages (EV +
-	// battery charge over fuse), AND the fuse-saver subsequently
-	// flips battery to discharge. Easiest: rawGridW already over
-	// fuseMaxW so applyFuseGuard zeros battery charge AND
-	// forceFuseDischarge then drives it negative.
-	store := seedStore(13000, []struct {
-		name          string
-		currentW, soc float64
-	}{
-		{"ferroamp", 0, 0.6},
-	})
-	st := newStateWithEnergyDispatch(dir, "ferroamp")
-	st.EVChargingW = 8000
-	st.BatteryCoversEV = true
-	const fuseMaxW = 11000
-	targets := ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), fuseMaxW)
-	if len(targets) != 1 {
-		t.Fatalf("want 1 target, got %d", len(targets))
-	}
-	if !st.FuseSaturated {
-		t.Fatalf("FuseSaturated = false; expected joint allocator to engage")
-	}
-	// The published FuseEVMaxW must reflect the post-saver battery
-	// total. Concretely: with battery driven into discharge, the EV's
-	// available headroom is greater than the joint allocator's initial
-	// guess. So FuseEVMaxW should be ≥ the initial scaled value.
-	if st.FuseEVMaxW <= 0 {
-		t.Errorf("FuseEVMaxW = %.0f after republish; should publish a positive cap", st.FuseEVMaxW)
-	}
-	// Specifically: with battery target negative (discharging),
-	// projected_grid = H + postBat + E ≤ fuse implies E_cap = fuse − H − postBat.
-	// postBat is whatever the saver landed on; verify the published
-	// value never exceeds the actual EV draw or goes negative.
-	if st.FuseEVMaxW > st.EVChargingW {
-		t.Errorf("FuseEVMaxW = %.0f exceeds current EV draw %.0f — implies the cap is loose",
-			st.FuseEVMaxW, st.EVChargingW)
-	}
-}
-
-// BatteryCoversEV mode regression: the joint allocator's H computation
-// uses rawGridW directly, so its math is independent of the
-// BatteryCoversEV branch (which only affects PI's gridW). Both modes
-// should produce the same allocator behaviour given identical raw
-// telemetry. Documents the design choice — protects against a future
-// refactor that conflates the two.
-func TestJointFuseAllocatorWithBatteryCoversEV(t *testing.T) {
-	now := time.Now()
-	dir := SlotDirective{
-		SlotStart:       now,
-		SlotEnd:         now.Add(15 * time.Minute),
-		BatteryEnergyWh: 1250,
-		Strategy:        "arbitrage",
-	}
-	mkState := func(coversEV bool) (*State, *telemetry.Store) {
-		store := seedStore(8200, []struct {
-			name          string
-			currentW, soc float64
-		}{
-			{"ferroamp", 0, 0.5},
-		})
-		st := newStateWithEnergyDispatch(dir, "ferroamp")
-		st.EVChargingW = 8000
-		st.BatteryCoversEV = coversEV
-		return st, store
-	}
-	st1, store1 := mkState(true)
-	st2, store2 := mkState(false)
-	const fuseMaxW = 11000
-	_ = ComputeDispatch(store1, st1, caps(map[string]float64{"ferroamp": 15200}), fuseMaxW)
-	_ = ComputeDispatch(store2, st2, caps(map[string]float64{"ferroamp": 15200}), fuseMaxW)
-	// Both must engage the joint allocator: same fuse-vs-EV+battery
-	// arithmetic, regardless of operator-toggle for "let battery cover EV".
-	if !st1.FuseSaturated || !st2.FuseSaturated {
-		t.Errorf("FuseSaturated must engage in both modes: covers=%v others=%v",
-			st1.FuseSaturated, st2.FuseSaturated)
-	}
-	// The PI / energy-path branch produces different battery TARGETS
-	// in the two modes (that's the BatteryCoversEV behaviour). But the
-	// JOINT allocator's E_cap formula depends only on rawGridW + E,
-	// so the published FuseEVMaxW should be in the same ballpark
-	// (within ~500 W, since post-republish accounts for the different
-	// battery targets the two modes produce).
-	delta := math.Abs(st1.FuseEVMaxW - st2.FuseEVMaxW)
-	if delta > 1500 {
-		t.Errorf("FuseEVMaxW differs by %.0f W between BatteryCoversEV true/false (%v vs %v) — math should be mode-independent",
-			delta, st1.FuseEVMaxW, st2.FuseEVMaxW)
 	}
 }
 
@@ -4431,23 +3468,6 @@ func TestPlanSignFloorIgnoresManualModes(t *testing.T) {
 	}
 }
 
-func TestPlanSignFloorIgnoresPlannerSelf(t *testing.T) {
-	// planner_self uses the plan only for idle-vs-participate. A non-idle
-	// slot is handled by the self-consumption path, not the planner sign
-	// floor. Charge/idle planner_self slots get their no-discharge floor
-	// separately; participant slots can discharge to hold grid near zero.
-	st := NewState(0, 0, "ferroamp")
-	st.Mode = ModePlannerSelf
-	st.SlotDirective = func(time.Time) (SlotDirective, bool) {
-		return SlotDirective{BatteryEnergyWh: -600}, true
-	}
-	in := []DispatchTarget{{Driver: "pixii", TargetW: 1700}}
-	out := applyPlanSignFloor(in, st)
-	if out[0].TargetW != 1700 {
-		t.Errorf("planner_self: TargetW = %f, want unchanged 1700", out[0].TargetW)
-	}
-}
-
 func TestPlanSignFloorIdleBandIsNoOp(t *testing.T) {
 	// An executed total inside ±100 W is "idle, no opinion on sign" —
 	// don't trigger the floor on it.
@@ -4463,55 +3483,8 @@ func TestPlanSignFloorIdleBandIsNoOp(t *testing.T) {
 	}
 }
 
-func TestPlanSignFloorReadsLegacyPlanTarget(t *testing.T) {
-	// When SlotDirective isn't wired (legacy path), intent comes from
-	// PlanTarget. mpc.actionToSlot encodes a planned discharge as
-	// ("self_consumption", negative_grid_w) — verify we follow that
-	// mapping.
-	st := NewState(0, 0, "ferroamp")
-	st.Mode = ModePlannerArbitrage
-	st.PlanTarget = func(time.Time) (string, float64, string, bool) {
-		return "self_consumption", -4000, "", true
-	}
-	in := []DispatchTarget{{Driver: "pixii", TargetW: 1700}} // charge against discharge plan
-	out := applyPlanSignFloor(in, st)
-	if out[0].TargetW != 0 {
-		t.Errorf("legacy-path discharge intent: TargetW = %f, want 0", out[0].TargetW)
-	}
-}
-
-func TestLegacyPlanSignGuardUsesOnlyMatchingDirectiveIdentity(t *testing.T) {
-	const decisionID = "00000000-0000-4000-8000-000000000304"
-	st := NewState(0, 0, "ferroamp")
-	st.Mode = ModePlannerArbitrage
-	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return SlotDirective{}, false }
-	st.PlanTarget = func(time.Time) (string, float64, string, bool) { return "", 0, "", false }
-	st.controlPlanSnapshot = controlPlanSnapshot{
-		active:      true,
-		source:      controlPlanLegacyTarget,
-		directiveOK: true,
-		directive: SlotDirective{
-			DecisionID:      decisionID,
-			BatteryEnergyWh: -600,
-		},
-		legacyOK:   true,
-		legacyMode: string(ModeSelfConsumption),
-		legacyID:   decisionID,
-	}
-
-	if got := planSignIntent(st); got != -1 {
-		t.Fatalf("matching legacy/directive plan sign = %d, want discharge (-1)", got)
-	}
-
-	st.controlPlanSnapshot.directive.DecisionID = "00000000-0000-4000-8000-000000000305"
-	if got := planSignIntent(st); got != 0 {
-		t.Fatalf("mixed-plan directive sign = %d, want neutral legacy intent (0)", got)
-	}
-}
-
 func TestPlanSignFloorNoOpWhenNoIntent(t *testing.T) {
-	// Neither callback wired, OR both return !ok → no plan to compare
-	// against; let the dispatch result through unchanged.
+	// No callback wired, or it returns !ok → no plan to compare against; let the dispatch result through unchanged.
 	st := NewState(0, 0, "ferroamp")
 	st.Mode = ModePlannerArbitrage
 	in := []DispatchTarget{{Driver: "pixii", TargetW: 1700}}
@@ -4521,33 +3494,21 @@ func TestPlanSignFloorNoOpWhenNoIntent(t *testing.T) {
 	}
 }
 
-// End-to-end through ComputeDispatch: simulate the 06:00-06:15 UTC bug
-// (planner_arbitrage discharge slot, but the dispatch math somehow
-// produces charge — e.g. because the energy-allocation path didn't
-// engage and the legacy path absorbed surplus). The floor must clamp.
-//
-// Constructed without UseEnergyDispatch so we land in the legacy PI
-// path — same path that was active during the live incident.
+// End-to-end through ComputeDispatch: a discharge slot starts while the
+// battery still charges. One slew step leaves it charging; the floor makes
+// that 0 W.
 func TestComputeDispatchAppliesSignFloorOnDischargeSlot(t *testing.T) {
 	now := time.Now()
-	store := seedStore(-1700, []struct {
+	store := seedStore(500, []struct {
 		name          string
 		currentW, soc float64
 	}{
-		{"pixii", 0, 0.15},
+		{"pixii", 4800, 0.6},
 	})
 	st := NewState(0, 0, "pixii")
 	st.Mode = ModePlannerArbitrage
-	st.SlewRateW = 100000
+	st.SlewEnabled, st.SlewRateW = true, 500
 	st.MinDispatchIntervalS = 0
-	// Legacy path: PlanTarget returns ("self_consumption", -4000, true).
-	// dispatch will set GridTargetW=-4000; but we OVERRIDE PlanTarget
-	// here to return grid_target=0 to model the bug behaviour where the
-	// negative grid target failed to plumb through (whatever the cause).
-	// The plan INTENT (discharge) still comes from SlotDirective.
-	st.PlanTarget = func(time.Time) (string, float64, string, bool) {
-		return "self_consumption", 0, "", true // bug: should have been negative
-	}
 	st.SlotDirective = func(time.Time) (SlotDirective, bool) {
 		return SlotDirective{
 			SlotStart:       now,
@@ -4559,12 +3520,9 @@ func TestComputeDispatchAppliesSignFloorOnDischargeSlot(t *testing.T) {
 	if len(targets) != 1 {
 		t.Fatalf("want 1 target, got %d", len(targets))
 	}
-	// Without the floor, PI on grid_target=0 with grid=-1700 would
-	// command +1700 W charge to absorb the export. With the floor,
-	// that charge command must be clamped to 0.
-	if targets[0].TargetW > 100 {
-		t.Errorf("TargetW = %f W — sign floor should have clamped charge to 0 on a discharge slot",
-			targets[0].TargetW)
+	if targets[0].TargetW != 0 || !targets[0].Clamped {
+		t.Errorf("TargetW = %f W, clamped %v — sign floor should have clamped charge to 0 on a discharge slot",
+			targets[0].TargetW, targets[0].Clamped)
 	}
 }
 
@@ -4614,6 +3572,25 @@ func TestBatteryManualHoldChargesAtSetpoint(t *testing.T) {
 	}
 	if math.Abs(targets[0].TargetW-3000) > 1 {
 		t.Errorf("hold sets +3000 charge, got %f", targets[0].TargetW)
+	}
+}
+
+func TestBatteryPoolSkipsCalibratingBattery(t *testing.T) {
+	store := seedStore(500, []struct {
+		name          string
+		currentW, soc float64
+	}{
+		{"bat_a", 0, 0.5},
+		{"bat_b", 0, 0.5},
+	})
+	st := NewState(0, 50, "ferroamp")
+	st.Mode = ModeSelfConsumption
+	st.SlewRateW = 100000
+	st.SetBatteryManualHold(BatteryManualHold{PowerW: 3000, ExpiresAt: time.Now().Add(time.Minute)})
+	store.SetDriverCalibrating("bat_a", true)
+	targets := ComputeDispatch(store, st, caps(map[string]float64{"bat_a": 10000, "bat_b": 10000}), 100000)
+	if len(targets) != 1 || targets[0].Driver != "bat_b" || math.Abs(targets[0].TargetW-3000) > 1 {
+		t.Fatalf("hold should only command bat_b: %+v", targets)
 	}
 }
 
@@ -4671,7 +3648,7 @@ func TestBatteryManualHoldOverridesPlannerMode(t *testing.T) {
 		{"ferroamp", 0, 0.6},
 	})
 	st := NewState(0, 50, "ferroamp")
-	st.Mode = ModePlannerSelf
+	st.Mode = ModePlannerPassiveArbitrage
 	st.SlewRateW = 100000
 	now := time.Now()
 	st.SlotDirective = func(time.Time) (SlotDirective, bool) {
@@ -4687,7 +3664,7 @@ func TestBatteryManualHoldOverridesPlannerMode(t *testing.T) {
 		t.Fatalf("expected 1 target, got %d", len(targets))
 	}
 	if math.Abs(targets[0].TargetW-(-3000)) > 1 {
-		t.Errorf("hold should override planner_self idle gate, got %f", targets[0].TargetW)
+		t.Errorf("hold should override the idle slot, got %f", targets[0].TargetW)
 	}
 }
 
@@ -4700,8 +3677,7 @@ func TestBatteryManualIdleHoldStopsChargingWithoutSlew(t *testing.T) {
 		{"sungrow", 1800, 0.5},
 	})
 	st := NewState(0, 50, "ferroamp")
-	st.Mode = ModePlannerSelf
-	st.UseEnergyDispatch = true
+	st.Mode = ModePlannerPassiveArbitrage
 	st.MinDispatchIntervalS = 0
 	// Keep default 500 W slew. A manual idle hold is an explicit operator
 	// stop command, so it must not ramp down over several cycles.
@@ -5212,8 +4188,7 @@ func TestMeterClampRespectsNonZeroGridTarget(t *testing.T) {
 // catches the gap between the planner's 15-min slot allocation and the
 // live PV/load drift — additional export beyond plan flows into the
 // battery instead of out the meter at low spot price. Only kicks in
-// planner_cheap / planner_arbitrage (the modes whose energy path doesn't
-// react to live grid), only adds charge (never reverses a discharge plan),
+// the planner modes (whose energy path doesn't react to live grid), only adds charge (never reverses a discharge plan),
 // only while SoC < cap. Otherwise the original "let it export" behavior
 // stands. See the operator-report cycle 2026-04-17 → 2026-05-15.
 
@@ -5442,20 +4417,19 @@ func TestEnergyDispatchClampsDischargeWhenEVActuallyCharging(t *testing.T) {
 // charge battery, EV is on surplus_only at 2.5 kW with 11 kW max,
 // and 3 kW is currently exporting at the real meter.
 //
-// dispatch.go:685 subtracts EVChargingW from gridW before the home-
-// battery decision so the battery sees "what export would exist
-// without the EV", which is 3000 + 2500 = 5500 W in this scenario.
-// The reserve cap then carves out reserveRemaining for the EV to
-// step up into.
+// The car comes before battery charge, so the battery sees the
+// export the car leaves: the real 3000 W, not the 5500 W there would
+// be without the car. The reserve cap then carves out
+// reserveRemaining for the EV to step up into.
 //
 // Pre-fix (reserve = full MaxChargeW = 11000): reserveRemaining
-// = 11000 - 2500 = 8500. ceiling = 5500 - 8500 = -3000 → 0. Battery
+// = 11000 - 2500 = 8500. ceiling = 3000 - 8500 → 0. Battery
 // idles; surplus dumps to grid.
 //
 // Post-fix (reserve = CurrentPowerW + EVRampHeadroomW = 4500):
-// reserveRemaining = 4500 - 2500 = 2000. ceiling = 5500 - 2000 =
-// 3500. Battery picks up the bulk of the surplus while leaving 2 kW
-// of headroom for the EV to ramp up.
+// reserveRemaining = 4500 - 2500 = 2000. ceiling = 3000 - 2000 =
+// 1000. Battery takes the surplus beyond 2 kW of headroom for the
+// EV to ramp up, and none of the car's own 2.5 kW.
 //
 // The test sets EVSurplusOnlyReserveW directly to the value
 // loadpoint.SurplusReserveW would produce; the helper itself is
@@ -5487,12 +4461,12 @@ func TestEnergyDispatchAbsorbsSurplusBeyondEVReserveActualDraw(t *testing.T) {
 		t.Fatalf("want 1 target, got %d", len(targets))
 	}
 	got := targets[0].TargetW
-	// Want ≈ 3500 W. Allow ±400 W slack for time drift / formula edge.
-	if got < 3100 {
-		t.Errorf("TargetW = %.0f W — battery should absorb the surplus that the EV's adaptive reserve no longer hoards (want ≈ 3500 W, was 0 pre-fix)", got)
+	// Want ≈ 1000 W. Allow ±100 W slack for time drift / formula edge.
+	if got < 900 {
+		t.Errorf("TargetW = %.0f W — battery should absorb the surplus that the EV's adaptive reserve no longer hoards (want ≈ 1000 W, was 0 pre-fix)", got)
 	}
-	if got > 3900 {
-		t.Errorf("TargetW = %.0f W — battery overshoot, must leave EVRampHeadroomW (2 kW) of headroom for EV ramp-up (want ≈ 3500 W)", got)
+	if got > 1100 {
+		t.Errorf("TargetW = %.0f W — battery overshoot, must leave the car's draw and EVRampHeadroomW (2 kW) of headroom for EV ramp-up (want ≈ 1000 W)", got)
 	}
 }
 
@@ -5636,7 +4610,6 @@ func TestPlannerPassiveArbitrageIdleSlotPreservesEnergy(t *testing.T) {
 	})
 	st := NewState(0, 0, "ferroamp")
 	st.Mode = ModePlannerPassiveArbitrage
-	st.UseEnergyDispatch = true
 	st.SlewRateW = 10000 // unbounded for single-tick test
 	st.MinDispatchIntervalS = 0
 	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return dir, true }
@@ -5674,7 +4647,6 @@ func TestPlannerPassiveArbitrageChargeSlotPreservedAgainstReactiveDischarge(t *t
 	})
 	st := NewState(0, 0, "ferroamp")
 	st.Mode = ModePlannerPassiveArbitrage
-	st.UseEnergyDispatch = true
 	st.SlewRateW = 10000
 	st.MinDispatchIntervalS = 0
 	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return dir, true }
@@ -5697,8 +4669,8 @@ func TestPlannerPassiveArbitrageChargeSlotPreservedAgainstReactiveDischarge(t *t
 // ---- Slot delivery observability ----
 //
 // These tests cover the path-agnostic per-slot Wh accumulator that
-// runs on EVERY dispatch tick (planner_self, planner_passive_arbitrage,
-// the planner_arbitrage cover-load carve-out from PR #378, etc.).
+// runs on EVERY dispatch tick (planner_passive_arbitrage, the
+// planner_arbitrage cover-load carve-out from PR #378, etc.).
 // The accumulator measures actual fleet delivery and compares it
 // against the plan's BatteryEnergyWh at slot rollover. Pure
 // observability — no dispatch decision reads the counters.
@@ -5710,7 +4682,6 @@ func TestPlannerPassiveArbitrageChargeSlotPreservedAgainstReactiveDischarge(t *t
 func makeSlotMetricsState(siteMeter string, dirFn SlotDirectiveFunc) *State {
 	st := NewState(0, 0, siteMeter)
 	st.Mode = ModePlannerArbitrage
-	st.UseEnergyDispatch = true
 	st.SlewRateW = 100000
 	st.MinDispatchIntervalS = 0
 	st.SlotDirective = dirFn
@@ -5765,46 +4736,10 @@ func TestControlSlotIdentityTracksSameSlotReplan(t *testing.T) {
 	}
 }
 
-func TestControlSlotIdentityTracksLegacyPlan(t *testing.T) {
-	now := time.Date(2026, 8, 16, 12, 5, 0, 0, time.UTC)
-	decisionID := "00000000-0000-4000-8000-000000000303"
-	available := true
-	calls := 0
-	store := seedStore(0, []struct {
-		name          string
-		currentW, soc float64
-	}{{"ferroamp", 0, 0.5}})
-	st := NewState(0, 0, "ferroamp")
-	st.Mode = ModePlannerArbitrage
-	st.SlewRateW = 100000
-	st.clock = func() time.Time { return now }
-	st.PlanTarget = func(time.Time) (string, float64, string, bool) {
-		calls++
-		return "self_consumption", 0, decisionID, available
-	}
-
-	_ = ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), 11040)
-	if got := st.SlotEnergy().DecisionID; got != decisionID {
-		t.Fatalf("legacy control tick decision ID = %q, want %q", got, decisionID)
-	}
-	if calls != 1 {
-		t.Fatalf("legacy control tick read %d plan generations, want 1", calls)
-	}
-
-	available = false
-	_ = ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), 11040)
-	if got := st.SlotEnergy().DecisionID; got != "" {
-		t.Fatalf("legacy tick without a plan slot retained decision ID %q", got)
-	}
-	if calls != 2 {
-		t.Fatalf("stale legacy tick read %d total plan generations, want 2", calls)
-	}
-}
-
-func TestLegacyPlanCallbacksUseOneTickTime(t *testing.T) {
+func TestPlanCallbackUsesTheTicksTime(t *testing.T) {
 	boundary := time.Date(2026, 8, 16, 12, 15, 0, 0, time.UTC)
 	clockCalls := 0
-	var directiveAt, targetAt time.Time
+	var directiveAt time.Time
 	const decisionID = "00000000-0000-4000-8000-000000000306"
 
 	store := seedStore(0, []struct {
@@ -5831,14 +4766,10 @@ func TestLegacyPlanCallbacksUseOneTickTime(t *testing.T) {
 			BatteryEnergyWh: -600,
 		}, true
 	}
-	st.PlanTarget = func(at time.Time) (string, float64, string, bool) {
-		targetAt = at
-		return string(ModeSelfConsumption), 0, decisionID, true
-	}
 
 	_ = ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), 11040)
-	if !directiveAt.Equal(targetAt) {
-		t.Fatalf("one control tick read directive at %s and legacy target at %s", directiveAt, targetAt)
+	if want := boundary.Add(-time.Nanosecond); !directiveAt.Equal(want) {
+		t.Fatalf("the control tick that began at %s read the plan at %s", want, directiveAt)
 	}
 }
 
@@ -6175,7 +5106,6 @@ func TestPlannerArbitrageIdleSlotPreservesEnergy(t *testing.T) {
 	})
 	st := NewState(0, 0, "ferroamp")
 	st.Mode = ModePlannerArbitrage
-	st.UseEnergyDispatch = true
 	st.SlewRateW = 10000
 	st.MinDispatchIntervalS = 0
 	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return dir, true }
@@ -6214,7 +5144,6 @@ func TestPlannerArbitrageIdleSlotDoesNotAbsorbLiveSurplus(t *testing.T) {
 	})
 	st := NewState(0, 0, "ferroamp")
 	st.Mode = ModePlannerArbitrage
-	st.UseEnergyDispatch = true
 	st.SlewRateW = 10000
 	st.MinDispatchIntervalS = 0
 	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return dir, true }
@@ -6254,7 +5183,6 @@ func TestPlannerPassiveArbitrageIdleSlotPreservesPlannedExportWithAbsorber(t *te
 	})
 	st := NewState(0, 0, "ferroamp")
 	st.Mode = ModePlannerPassiveArbitrage
-	st.UseEnergyDispatch = true
 	st.SlewRateW = 10000
 	st.MinDispatchIntervalS = 0
 	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return dir, true }
@@ -6290,7 +5218,6 @@ func TestPlannerArbitrageIdleSlotAbsorbsSurplusThatDisplacesGridCharge(t *testin
 	})
 	st := NewState(0, 0, "ferroamp")
 	st.Mode = ModePlannerArbitrage
-	st.UseEnergyDispatch = true
 	st.SlewRateW = 10000
 	st.MinDispatchIntervalS = 0
 	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return dir, true }
@@ -6301,42 +5228,6 @@ func TestPlannerArbitrageIdleSlotAbsorbsSurplusThatDisplacesGridCharge(t *testin
 	}
 	if got := targets[0].TargetW; got <= 0 || got > 2000 {
 		t.Errorf("TargetW = %.0f W, want positive charge bounded by the 2 kW live surplus", got)
-	}
-}
-
-// TestPlannerCheapIdleSlotStillBlocksReactiveDischarge pins the scope of the
-// idle-slot cover-load carve-out to the arbitrage family. planner_cheap idle
-// slots must keep the non-discharge block — cheap mode discharges per plan,
-// it does not chase grid=0 reactively on a forecast miss.
-func TestPlannerCheapIdleSlotStillBlocksReactiveDischarge(t *testing.T) {
-	now := time.Now()
-	dir := SlotDirective{
-		SlotStart:       now,
-		SlotEnd:         now.Add(15 * time.Minute),
-		BatteryEnergyWh: 0, // idle
-		Strategy:        "cheap",
-		PlannedGridW:    0,
-		HasPlannedGridW: true,
-	}
-	// Live: meter importing 600 W.
-	store := seedStore(600, []struct {
-		name          string
-		currentW, soc float64
-	}{
-		{"ferroamp", 0, 0.6},
-	})
-	st := NewState(0, 0, "ferroamp")
-	st.Mode = ModePlannerCheap
-	st.UseEnergyDispatch = true
-	st.SlewRateW = 10000
-	st.MinDispatchIntervalS = 0
-	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return dir, true }
-
-	targets := ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), 11040)
-	for _, tg := range targets {
-		if tg.TargetW < 0 {
-			t.Errorf("TargetW = %.0f W — planner_cheap idle slot must NOT discharge reactively (carve-out is arbitrage-only)", tg.TargetW)
-		}
 	}
 }
 

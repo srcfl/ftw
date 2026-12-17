@@ -361,6 +361,21 @@ describe("unchanged settings fields", () => {
     assert.equal(rig.saved().planner.soc_max, 0.95);
   });
 
+  // A blank Max SoC saved as 0 became a 0 % charge ceiling in Core.
+  it("saves a cleared number as unset, not 0", async () => {
+    const rig = await formShell({ site: { name: "Home" }, batteries: { pixii: { soc_max: 0, max_charge_w: 7.5 } } });
+    const number = (path, value, unitScale) => Object.assign(stubElement(), {
+      dataset: unitScale ? { path, unitScale } : { path }, type: "number", defaultValue: value, value });
+    const max = number("batteries.pixii.soc_max", "0");
+    const charge = number("batteries.pixii.max_charge_w", "7.5", "1000");
+    rig.addField(max);
+    rig.addField(charge);
+    max.value = "";
+    charge.value = "";
+    await rig.context.saveConfig();
+    assert.deepEqual(rig.saved().batteries, { pixii: { soc_max: null, max_charge_w: null } });
+  });
+
   // A select shows the first option when the stored value is none of them,
   // and an unchanged save then never stores what the form showed (#1436).
   it("shows a select's default when the stored value is not an option", async () => {
@@ -388,6 +403,7 @@ async function profileShell() {
   const original = { site: { name: "Home" }, drivers: [{ name: "GoodWe", lua: "drivers/goodwe.lua",
     capabilities: { modbus: { unit_id: 1 } }, config: {} }] };
   const rig = await formShell(original);
+  rig.loadTab("./device-flow.js");
   rig.loadTab("./settings/tabs/devices.js");
   rig.responses["/api/drivers/catalog"] = { entries: [{ id: "goodwe", path: "drivers/goodwe.lua", version: "1.0.2" }] };
   const unit = Object.assign(stubElement(), { dataset: { path: "drivers.0.capabilities.modbus.unit_id" },
@@ -437,6 +453,18 @@ describe("late driver profile fields", () => {
       assert.deepEqual(rig.saved().drivers[0], { ...rig.original.drivers[0],
         capabilities: { modbus: { unit_id: unitID } }, config: { profile } });
     }
+  });
+});
+
+describe("opening Settings", () => {
+  it("stays closed when the box answers the config request with an error", async () => {
+    // The error body is not a config. Opening on it shows empty tabs, and a
+    // Save would send that body back as the whole config.
+    const rig = loadShell({ error: "internal error" }, false);
+    rig.elements["settings-btn"].handlers.click();
+    await settled();
+    assert.equal(rig.elements["settings-modal"].classList.contains("hidden"), true);
+    assert.deepEqual(rig.alerts, ["Could not open Settings: internal error"]);
   });
 });
 
@@ -515,6 +543,36 @@ describe("charger setup navigation and saves", () => {
     context.navigateTab('control');
     assert.equal(elements['settings-save'].hidden, false);
   });
+
+  it("sends the revision of the Chargers tab's own write with the next Save", async () => {
+    // The Chargers tab writes the config itself, and each accepted write moves
+    // the revision. A Save that still names the opening revision gets 409.
+    const rig = loadShell({ loadpoints: [] });
+    let context;
+    rig.tabs.control = { render: ctx => { context = ctx; return ''; } };
+    rig.elements['settings-btn'].handlers.click();
+    await settled();
+    rig.responses['/api/config'] = () => Promise.resolve({ ok: true, status: 200,
+      headers: { get: () => '"config-8"' }, json: () => Promise.resolve({ loadpoints: [] }) });
+    await context.apiFetch('/api/config', { method: 'POST', headers: { 'If-Match': '"config-7"' }, body: '{}' });
+    await context.saveConfig();
+    assert.equal(rig.requests.at(-1).opts.headers['If-Match'], '"config-8"');
+  });
+
+  it("keeps its own revision when a charger write built on someone else's change", async () => {
+    // The charger write started from config-8, which this dialog never read.
+    // Naming the result, config-9, would let Save undo the other change.
+    const rig = loadShell({ loadpoints: [] });
+    let context;
+    rig.tabs.control = { render: ctx => { context = ctx; return ''; } };
+    rig.elements['settings-btn'].handlers.click();
+    await settled();
+    rig.responses['/api/config'] = () => Promise.resolve({ ok: true, status: 200,
+      headers: { get: () => '"config-9"' }, json: () => Promise.resolve({ loadpoints: [] }) });
+    await context.apiFetch('/api/config', { method: 'POST', headers: { 'If-Match': '"config-8"' }, body: '{}' });
+    await context.saveConfig();
+    assert.equal(rig.requests.at(-1).opts.headers['If-Match'], '"config-7"');
+  });
 });
 
 async function electricalShell(fuse) {
@@ -522,7 +580,7 @@ async function electricalShell(fuse) {
   const rig = loadShell(structuredClone(original));
   rig.loadTab('./settings/tabs/control.js');
   const fields = {};
-  for (const [key, fallback] of Object.entries({ phases: 3, voltage: 230, max_amps: 16, safety_margin_a: 0.5 })) {
+  for (const [key, fallback] of Object.entries({ phases: 3, voltage: 230, max_amps: 16, safety_margin_a: 0 })) {
     fields[key] = Object.assign(stubElement(), {
       dataset: { path: 'fuse.' + key }, type: 'number', value: String(fuse[key] ?? fallback),
     });
@@ -563,6 +621,21 @@ describe('electricity connection settings', () => {
     });
   }
 
+  it('shows an unset safety margin as 0 and offers a margin as opt-in', () => {
+    const rig = loadShell({});
+    rig.loadTab('./settings/tabs/control.js');
+    const config = { site: {}, fuse: { max_amps: 16 } };
+    const getByPath = (obj, path, dflt) => path.split('.').reduce((node, key) => node?.[key], obj) ?? dflt;
+    const html = rig.tabs.control.render({
+      config, getByPath, escHtml: s => String(s ?? ''),
+      help: text => '<span data-help="' + text + '">?</span>',
+      field: (label, path, type, dflt) => '<input data-path="' + path + '" value="' + getByPath(config, path, dflt) + '">',
+    });
+    assert.match(html, /data-path="fuse\.safety_margin_a" value="0"/);
+    assert.match(html, /Optional\. Amps to keep below the fuse rating[^"]*0 works to the rating\./);
+    assert.doesNotMatch(html, /Defaults to 0\.5 A/);
+  });
+
   it('only replaces custom voltage when the user picks a standard connection', async () => {
     const rig = await electricalShell({ phases: 2, voltage: 240, max_amps: 20, safety_margin_a: 0 });
     rig.connection.value = '3';
@@ -583,5 +656,47 @@ describe('electricity connection settings', () => {
     rig.connection.handlers.change();
     assert.equal(rig.advanced.open, true);
     assert.deepEqual(await rig.save(), rig.original);
+  });
+});
+
+// A driver name is a free-text key. A dot in it once split the battery path,
+// and a quote ended the data-path attribute.
+describe("Batteries tab with names that hold a dot or a quote", () => {
+  const names = ["Sungrow 1.5kW", 'x" onfocus="alert(1)'];
+  const decode = s => s.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+
+  async function batteriesShell() {
+    const rig = loadShell({
+      drivers: names.map(name => ({ name, battery_capacity_wh: 10000 })),
+      batteries: { [names[0]]: { soc_min: 0.1 }, [names[1]]: { soc_min: 0.2 } },
+    });
+    rig.loadTab("./settings/tabs/batteries.js");
+    const inputs = [];
+    const body = rig.elements["settings-body"];
+    body.querySelectorAll = selector => selector === "[data-path]" ? inputs : [];
+    let context;
+    rig.tabs.control = { render: ctx => { context = ctx; return ""; } };
+    rig.elements["settings-btn"].handlers.click();
+    await settled();
+    context.navigateTab("batteries");
+    for (const m of body.innerHTML.matchAll(/<input ([^>]*)>/g)) {
+      const attrs = [...m[1].matchAll(/([\w-]+)="([^"]*)"/g)];
+      const get = name => decode(attrs.find(a => a[1] === name)?.[2] ?? "");
+      const input = Object.assign(stubElement(), { attrs: attrs.map(a => a[1]), type: get("type"), value: get("value"), defaultValue: get("value"), dataset: { path: get("data-path") } });
+      inputs.push(input);
+    }
+    return { ...rig, inputs, context, saved: () => JSON.parse(rig.requests.filter(r => r.opts?.method === "POST").at(-1).opts.body) };
+  }
+
+  it("shows and saves each battery's own limits", async () => {
+    const rig = await batteriesShell();
+    assert.equal(rig.inputs.length, 10);
+    for (const input of rig.inputs) assert.deepEqual(input.attrs, ["type", "data-path", "value"]);
+    const mins = rig.inputs.filter(input => input.dataset.path.includes("soc_min") && !input.dataset.path.includes("off_grid"));
+    assert.deepEqual(mins.map(input => input.value), ["0.1", "0.2"]);
+    mins[0].value = "0.25";
+    mins[1].value = "0.3";
+    await rig.context.saveConfig();
+    assert.deepEqual(rig.saved().batteries, { [names[0]]: { soc_min: 0.25 }, [names[1]]: { soc_min: 0.3 } });
   });
 });

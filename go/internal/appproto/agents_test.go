@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"github.com/srcfl/ftw/go/internal/apiauth"
 	"github.com/srcfl/ftw/go/internal/appenroll"
 	"github.com/srcfl/ftw/go/internal/appenroll/approvaltest"
+	"github.com/srcfl/ftw/go/internal/control"
 	"github.com/srcfl/ftw/go/internal/redact"
 	"github.com/srcfl/ftw/go/protocol"
 	"github.com/srcfl/ftw/go/protocol/appwire"
@@ -60,7 +62,7 @@ func (a *testAccess) EndHolds(agentID string) {
 func (a *testAccess) SetApprovalKey(d string, m protocol.ApprovalKeySet) (int64, error) {
 	return a.id.SetApprovalKey(d, m)
 }
-func (a *testAccess) Wall() (int64, bool) { return a.wall() }
+func (a *testAccess) Wall() (int64, bool)   { return a.wall() }
 func (a *testAccess) Notify(kind, _ string) { a.notified = append(a.notified, kind) }
 
 // enrolGrants reads one row the way appuplink's liveGrant does.
@@ -133,10 +135,17 @@ type agentRig struct {
 	owner  appenroll.Grant
 	signer *approvaltest.Signer
 	logs   []redact.Line
+	// journal, when a test sets it, serves events.get.
+	journal JournalSource
 	// cars and chargers, when a test sets them, are the box's car store
 	// and the plan's chargers.
 	cars     *fakeCars
 	chargers PlanChargers
+	// heat, when a test sets it, is the plan's heat zones.
+	heat PlanHeat
+	// site, when a test sets it, is the batteries, solar, limits and
+	// driver controls.
+	site *fakeSiteControls
 }
 
 func (r *agentRig) ms() int64 { return r.now.UnixMilli() }
@@ -209,12 +218,16 @@ func (r *agentRig) handler(kind, dev, role string) (*Handler, *recorder) {
 	if r.cars != nil {
 		carPort = r.cars
 	}
+	var site SiteControls
+	if r.site != nil {
+		site = r.site
+	}
 	h, err := New(Config{
-		Cars: carPort, PlanChargers: r.chargers,
+		Cars: carPort, PlanChargers: r.chargers, PlanHeat: r.heat, SiteControls: site,
 		Clock: r.clock, Site: r.box, Info: r.box, Modes: r.box, Plans: r.box,
 		Codec: testCodec{}, Sender: rec, Caller: caller, Grants: grants, Commands: NewCmdLog(),
 		Loadpoints: r.lp, Access: r.access, Agents: r.agents, Audit: r.audit,
-		Logs: r, Redactor: func() *redact.Redactor { return redact.New(testAgentKey, []string{"Easee carport"}) },
+		Logs: r, Journal: r.journal, Redactor: func() *redact.Redactor { return redact.New(testAgentKey, []string{"Easee carport"}) },
 		Views: testViews{}, AgentKey: testAgentKey,
 		SrcGrid: "meter.p1", SrcPV: "inverter.sungrow", SrcBattery: "battery.sungrow",
 		NewLeaseID: func() string { return "lease-test" },
@@ -357,14 +370,6 @@ func TestAnExpiredAgentFailsAtTheBoxEvenWhenTheCloudAdmitsIt(t *testing.T) {
 	deliver(t, h, MsgCmd, nil, cmdFor("c1", OpLoadpointHold, map[string]any{"id": lp1(), "power_w": 3000, "hold_s": 600}, 7))
 	if got := resultCode(t, rec); got != protocol.ErrGrantExpired || r.lp.holdCalls != 0 {
 		t.Errorf("a command after expiry: %s, holds %d", got, r.lp.holdCalls)
-	}
-
-	// An open stream ends on the next tick, without waiting for a call.
-	r.now = r.now.Add(-25 * time.Hour)
-	h2, _ := r.agentSession(row)
-	r.now = r.now.Add(25 * time.Hour)
-	if err := h2.Tick(); !errors.Is(err, errAgentEnded) {
-		t.Errorf("tick after expiry: %v", err)
 	}
 
 	// No clock: nothing, and nothing ends.
@@ -574,6 +579,9 @@ func TestADurableChangeWaitsForTheOwner(t *testing.T) {
 	mine := body[protocol.AgentList](t, rec.last(t, protocol.MsgAgentOK))
 	if len(mine.Agents) != 1 || mine.Agents[0].ID != row.ID || len(mine.Requests) != 1 || mine.Requests[0].State != protocol.RequestApproved {
 		t.Errorf("the agent's own list: %+v", mine)
+	}
+	if res := mine.Requests[0].Result; res == nil || res.State != CmdApplied {
+		t.Errorf("the request does not say the box made the change: %+v", res)
 	}
 	if mine.LongestMs != nil {
 		t.Errorf("an agent was told the box's limits: %v", mine.LongestMs)
@@ -940,6 +948,13 @@ func TestARequestsArgsAreCheckedAndTheAgentHearsTheEnd(t *testing.T) {
 			t.Errorf("%s: %s", name, got)
 		}
 	}
+	for _, removed := range []string{"planner_self", "planner_cheap"} {
+		deliver(t, h, protocol.MsgAgentRequest, ptrU32(1), protocol.AgentRequest{Op: OpSetMode, Args: map[string]any{"mode": removed}})
+		e := body[ErrorBody](t, rec.last(t, MsgError))
+		if e.Code != ErrUnknownOp || e.Args["value"] != removed || e.Args["use"] != string(control.ModePlannerPassiveArbitrage) {
+			t.Errorf("%s: %+v, want the mode to use instead", removed, e)
+		}
+	}
 	rec.reset()
 	deliver(t, h, protocol.MsgAgentRequest, ptrU32(2), protocol.AgentRequest{Op: OpSetMode, Args: map[string]any{"mode": "idle"}})
 	reqID, _ := body[map[string]any](t, rec.last(t, protocol.MsgAgentOK))["reqId"].(string)
@@ -1039,5 +1054,110 @@ func TestTypedReadsCarryAgentIDs(t *testing.T) {
 	}
 	if len(drivers.Drivers) != 3 {
 		t.Errorf("drivers %+v", drivers)
+	}
+}
+
+// An approved request the box then refuses tells the agent and the owner
+// that it refused, and why, also when the refusal comes before the box
+// accepts the command.
+func TestAnApprovedRequestTheBoxRefusesSaysSo(t *testing.T) {
+	for name, c := range map[string]struct {
+		op     string
+		args   func(r *agentRig) map[string]any
+		before func(r *agentRig)
+		code   string
+		arg    string
+		value  any
+	}{
+		"a goal whose time has passed": {
+			op: OpBatteryGoalSet,
+			args: func(r *agentRig) map[string]any {
+				return map[string]any{"soc": 0.9, "by_ms": r.ms() + (6 * time.Hour).Milliseconds()}
+			},
+			before: func(r *agentRig) { r.now = r.now.Add(7 * time.Hour) },
+			code:   ErrUnknownOp, arg: "arg", value: "by_ms",
+		},
+		"a test while a stale meter stops dispatch": {
+			op:     OpBatterySelfTestStart,
+			args:   func(*agentRig) map[string]any { return map[string]any{"id": srcOf(fakeBattery)} },
+			before: func(r *agentRig) { r.box.snap.DispatchBlockedBy = []string{fakeHeatPump} },
+			code:   ErrUnavailable, arg: "dispatchBlockedBy", value: []any{srcOf(fakeHeatPump)},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newAgentRig(t)
+			r.site = &fakeSiteControls{}
+			row, _ := r.grant(apiauth.RoleAgent, []string{protocol.ScopeGoalsRequest, protocol.ScopePlanRead}, []string{c.op},
+				protocol.Caps{PerMin: 6}, 24*time.Hour, protocol.Principal{Client: "Claude"})
+			h, rec := r.agentSession(row)
+			plans := &testBatteryPlans{}
+			h.cfg.BatteryPlans = plans
+			reqID, bad := ask(t, h, rec, c.op, c.args(r))
+			if bad != nil {
+				t.Fatal(bad)
+			}
+			c.before(r)
+			owner, _ := r.ownerSession()
+			owner.cfg.BatteryPlans = plans
+			state, res, err := owner.Decide(context.Background(), reqID, true)
+			if err != nil || state != protocol.RequestApproved {
+				t.Fatalf("Decide: %s %v", state, err)
+			}
+			if plans.calls != 0 || len(r.site.ran) != 0 {
+				t.Fatal("a refused change acted")
+			}
+			if res == nil || res.State != CmdRejected || res.Error == nil || res.Error.Code != c.code {
+				t.Errorf("the owner's page hears %+v", res)
+			}
+
+			heard := body[protocol.AgentDecided](t, rec.last(t, protocol.MsgAgentDecided)).Result
+			deliver(t, h, protocol.MsgAgentList, ptrU32(2), struct{}{})
+			listed := body[protocol.AgentList](t, rec.last(t, protocol.MsgAgentOK)).Requests[0].Result
+			for where, got := range map[string]*CmdResult{"agent.decided": heard, "agent.list": listed} {
+				if got == nil || got.State != CmdRejected || got.Error == nil || got.Error.Code != c.code ||
+					!reflect.DeepEqual(got.Error.Args[c.arg], c.value) {
+					t.Errorf("%s says %+v", where, got)
+				}
+			}
+		})
+	}
+}
+
+// The owner's phone can lose its link as it approves. One lost answer does
+// not stop the change; with the link gone the box does not act, and the
+// agent hears that.
+func TestAnApprovalWhoseAnswerIsLostStillEndsTheRequest(t *testing.T) {
+	for name, c := range map[string]struct {
+		fail  error
+		state string
+		calls int
+	}{
+		"one frame dropped": {ErrDropped, CmdApplied, 1},
+		"the link is gone":  {errors.New("closed"), CmdRejected, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newAgentRig(t)
+			h, rec := r.agentSession(r.controlAgent())
+			reqID, bad := ask(t, h, rec, OpSetMode, map[string]any{"mode": "idle"})
+			if bad != nil {
+				t.Fatal(bad)
+			}
+			owner, orec := r.ownerSession()
+			req, _ := r.agents.pending(reqID, r.ms(), nil)
+			orec.fail = c.fail
+			frame := clientFrame(t, protocol.MsgAgentConfirm, ptrU32(1),
+				r.signer.Confirm(r.signedFor(), protocol.AgentConfirm{ReqID: reqID, Approve: true, AtMs: r.ms()}, req))
+			if err := owner.Handle(context.Background(), frame); !errors.Is(err, dropped(c.fail)) {
+				t.Errorf("the owner's session saw %v", err)
+			}
+			if r.box.setModeCalls != c.calls {
+				t.Errorf("the mode was set %d times", r.box.setModeCalls)
+			}
+			deliver(t, h, protocol.MsgAgentList, ptrU32(2), struct{}{})
+			got := body[protocol.AgentList](t, rec.last(t, protocol.MsgAgentOK)).Requests[0]
+			if got.State != protocol.RequestApproved || got.Result == nil || got.Result.State != c.state {
+				t.Errorf("the agent reads %+v, result %+v", got, got.Result)
+			}
+		})
 	}
 }

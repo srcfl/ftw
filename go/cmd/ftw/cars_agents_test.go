@@ -73,7 +73,7 @@ func TestATapReachesAStreamingPhoneWithTheCar(t *testing.T) {
 	var releaseOnce sync.Once
 	letGo := func() { releaseOnce.Do(func() { close(release) }) }
 	t.Cleanup(letGo)
-	svc.Loadpoints = func(int) []*mpc.LoadpointSpec {
+	svc.Loadpoints = func() []*mpc.LoadpointSpec {
 		if held.Load() {
 			<-release
 		}

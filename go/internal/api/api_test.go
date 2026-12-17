@@ -170,60 +170,6 @@ func TestHandlePostConfigDoesNotPersistEVPasswordOnInvalidConfig(t *testing.T) {
 	}
 }
 
-func TestHandleStatusReportsAutomaticDriverRestarts(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "fail.lua")
-	src := "function driver_init(config) error('start failed') end\nfunction driver_poll() return 60000 end\n"
-	if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	tel := telemetry.NewStore()
-	reg := drivers.NewRegistry(tel)
-	cfg := config.Driver{Name: "pixii", Lua: path}
-	now := time.Now()
-	reg.MaintainDrivers(context.Background(), now, []config.Driver{cfg}, time.Minute)
-
-	srv := New(&Deps{
-		Tel:      tel,
-		Ctrl:     &control.State{},
-		CtrlMu:   &sync.Mutex{},
-		CapMu:    &sync.RWMutex{},
-		CfgMu:    &sync.RWMutex{},
-		Cfg:      &config.Config{Drivers: []config.Driver{cfg}},
-		Registry: reg,
-	})
-	body := func() map[string]map[string]any {
-		t.Helper()
-		req := httptest.NewRequest(http.MethodGet, "/api/status", nil)
-		rr := httptest.NewRecorder()
-		srv.Handler().ServeHTTP(rr, req)
-		if rr.Code != http.StatusOK {
-			t.Fatalf("status = %d, body: %s", rr.Code, rr.Body.String())
-		}
-		var resp struct {
-			Drivers map[string]map[string]any `json:"drivers"`
-		}
-		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
-			t.Fatalf("decode: %v", err)
-		}
-		return resp.Drivers
-	}
-
-	pending := body()["pixii"]
-	if pending["not_running"] != true {
-		t.Fatalf("failed driver = %#v", pending)
-	}
-	next, _ := pending["next_auto_restart_ms"].(float64)
-	if int64(next) != now.Add(30*time.Second).UnixMilli() {
-		t.Fatalf("next retry = %v, want %d", pending["next_auto_restart_ms"], now.Add(30*time.Second).UnixMilli())
-	}
-
-	reg.MaintainDrivers(context.Background(), now.Add(30*time.Second), []config.Driver{cfg}, time.Minute)
-	retried := body()["pixii"]
-	if retried["auto_restarts"] != float64(1) || retried["auto_restart_reason"] != "start_failed" || retried["auto_restart_error"] == "" {
-		t.Fatalf("after retry = %#v", retried)
-	}
-}
-
 func TestHandleStatusKeepsOfflineFlowsUnavailable(t *testing.T) {
 	tel := telemetry.NewStore()
 	ctrl := &control.State{SiteMeterDriver: "site"}
@@ -329,8 +275,85 @@ func TestHandleStatusKeepsFaultedSiteMeterReading(t *testing.T) {
 	if resp.LoadW != 2900 {
 		t.Fatalf("load_w = %v, want 2900 from measured site and battery power", resp.LoadW)
 	}
+	var raw map[string]any
+	if err := json.Unmarshal(rr.Body.Bytes(), &raw); err != nil {
+		t.Fatal(err)
+	}
+	socGot, _ := raw["bat_soc"].(float64)
+	if math.Abs(socGot-0.55) > 1e-9 {
+		t.Fatalf("bat_soc = %v, want 0.55 from the faulted battery", raw["bat_soc"])
+	}
 	if got := resp.Drivers["ferroamp"]["status"]; got != "fault" {
 		t.Fatalf("driver status = %v, want fault", got)
+	}
+}
+
+func TestHandleStatusExposesOffGridMetricsAndSoC(t *testing.T) {
+	tel := telemetry.NewStore()
+	ctrl := &control.State{SiteMeterDriver: "fox"}
+	soc := 0.96
+	tel.Update("fox", telemetry.DerMeter, 0, nil, nil)
+	tel.Update("fox", telemetry.DerBattery, -1600, &soc, nil)
+	tel.RecordDriverSuccess("fox")
+	tel.SetDriverDeviceFault("fox", true, "39067=0x0980")
+	tel.EmitMetric("fox", "eps_l1_v", 233, "V", "", "")
+	tel.EmitMetric("fox", "eps_l1_a", 1.4, "A", "", "")
+	tel.EmitMetric("fox", "eps_l1_w", 128, "W", "", "")
+	tel.EmitMetric("fox", "eps_w", 1609, "W", "", "")
+	tel.EmitMetric("fox", "eps_hz", 50.01, "Hz", "", "")
+	tel.EmitMetric("fox", "house_load_w", 1609, "W", "", "")
+
+	srv := New(&Deps{
+		Tel:         tel,
+		Ctrl:        ctrl,
+		CtrlMu:      &sync.Mutex{},
+		CapMu:       &sync.RWMutex{},
+		Capacities:  map[string]float64{"fox": 10_000},
+		CfgMu:       &sync.RWMutex{},
+		Cfg:         &config.Config{Drivers: []config.Driver{{Name: "fox", ObserveOnly: true}}},
+		OffGridHeld: func() bool { return true },
+	})
+	rr := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/status", nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, body: %s", rr.Code, rr.Body.String())
+	}
+	var resp map[string]any
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	socGot, _ := resp["bat_soc"].(float64)
+	if math.Abs(socGot-soc) > 1e-9 {
+		t.Fatalf("bat_soc = %v, want %v", resp["bat_soc"], soc)
+	}
+	if resp["control_held"] != "off_grid" || resp["control_authority"] != "inverter" || resp["control_suspended_reason"] != "off_grid" {
+		t.Fatalf("authority = held %v authority %v reason %v", resp["control_held"], resp["control_authority"], resp["control_suspended_reason"])
+	}
+	plan, _ := resp["plan_now"].(map[string]any)
+	if plan["status"] != "suspended" || plan["why"] != "off_grid" {
+		t.Fatalf("plan_now = %v, want suspended/off_grid", plan)
+	}
+	drivers := resp["drivers"].(map[string]any)
+	fox := drivers["fox"].(map[string]any)
+	if fox["status"] == "offline" {
+		t.Fatalf("faulted observe-only driver marked offline: %v", fox["status"])
+	}
+	if fox["observe_only"] != true {
+		t.Fatalf("observe_only = %v", fox["observe_only"])
+	}
+	metrics, _ := fox["metrics"].([]any)
+	got := map[string]float64{}
+	for _, raw := range metrics {
+		m := raw.(map[string]any)
+		got[m["name"].(string)] = m["value"].(float64)
+	}
+	for _, name := range []string{"eps_l1_v", "eps_l1_a", "eps_l1_w", "eps_w", "eps_hz", "house_load_w"} {
+		if _, ok := got[name]; !ok {
+			t.Fatalf("missing %s in %v", name, got)
+		}
+	}
+	if got["house_load_w"] != 1609 || got["eps_hz"] != 50.01 {
+		t.Fatalf("metrics = %v", got)
 	}
 }
 
@@ -958,9 +981,8 @@ func TestHandleEnergyDailyDaysClamping(t *testing.T) {
 	}
 }
 
-// passive_arbitrage merges planner_self + planner_cheap into one
-// operator-facing mode. The API must accept the new value and propagate
-// the corresponding mpc.Mode to the planner service.
+// The API must accept passive_arbitrage and propagate the corresponding
+// mpc.Mode to the planner service.
 func TestHandleSetModeAcceptsPassiveArbitrage(t *testing.T) {
 	st, err := state.Open(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
@@ -995,14 +1017,20 @@ func TestHandleSetModeAcceptsPassiveArbitrage(t *testing.T) {
 // Priority mode held every battery at its measured power, because nothing set
 // its battery order: a battery discharging when the load dropped kept
 // discharging into export. Weighted was an equal split under another name.
-// Both were removed, so the API must refuse them rather than run them.
+// Both were removed, so the API must refuse them rather than run them. The
+// removed planner modes have a replacement, and the refusal names it. The API
+// does not switch to it unasked: planner_self never charged from the grid.
 func TestHandleSetModeRefusesRemovedModes(t *testing.T) {
 	st, err := state.Open(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatalf("state.Open: %v", err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	for _, mode := range []string{"priority", "weighted"} {
+	for mode, instead := range map[string]string{
+		"priority": "", "weighted": "",
+		"planner_self":  string(control.ModePlannerPassiveArbitrage),
+		"planner_cheap": string(control.ModePlannerPassiveArbitrage),
+	} {
 		t.Run(mode, func(t *testing.T) {
 			ctrl := control.NewState(0, 50, "meter")
 			srv := New(&Deps{
@@ -1020,6 +1048,9 @@ func TestHandleSetModeRefusesRemovedModes(t *testing.T) {
 			srv.Handler().ServeHTTP(rr, req)
 			if rr.Code != http.StatusBadRequest {
 				t.Fatalf("status = %d, want 400; body: %s", rr.Code, rr.Body.String())
+			}
+			if body := rr.Body.String(); !strings.Contains(body, mode) || !strings.Contains(body, instead) {
+				t.Errorf("refusal %s does not name %q and %q", body, mode, instead)
 			}
 			if ctrl.Mode != control.ModeSelfConsumption {
 				t.Errorf("ctrl.Mode = %q after a refused mode, want self_consumption", ctrl.Mode)

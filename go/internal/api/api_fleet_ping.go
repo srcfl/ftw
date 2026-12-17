@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/srcfl/ftw/go/internal/config"
+	"github.com/srcfl/ftw/go/internal/energyreport"
 )
 
 // What this box would add to FTW's daily fleet totals.
@@ -21,6 +22,9 @@ type fleetPingView struct {
 	FTWRelay bool `json:"ftw_relay"`
 	// Payload is the whole message, exactly as it would be posted.
 	Payload any `json:"payload"`
+	// Energy is the daily energy report under the same answer, built by the
+	// call its sender uses. Absent on a box without one.
+	Energy *energyreport.Preview `json:"energy,omitempty"`
 }
 
 func (s *Server) handleFleetPing(w http.ResponseWriter, r *http.Request) {
@@ -31,18 +35,23 @@ func (s *Server) handleFleetPing(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The switch is live, but the endpoint is fixed when the pinger starts.
-	// Report that active endpoint rather than a newly saved value that needs a
-	// restart before it can be used.
-	s.deps.CfgMu.RLock()
-	enabled := s.deps.Cfg.FleetPing.On()
-	s.deps.CfgMu.RUnlock()
+	// Enabled is whether the next report goes, read the way the sender reads
+	// it: the box's one statistics answer, and no direct post to FTW Cloud
+	// from a box that never said yes. The endpoint is fixed when the pinger
+	// starts. Report that active endpoint rather than a newly saved value
+	// that needs a restart before it can be used.
+	enabled := s.deps.FleetPing.Enabled()
 
 	endpoint := s.deps.FleetPing.Endpoint()
-	writeJSON(w, http.StatusOK, fleetPingView{
+	view := fleetPingView{
 		Enabled:  enabled,
 		Endpoint: endpoint,
 		FTWRelay: endpoint == config.DefaultFleetPingEndpoint,
 		Payload:  s.deps.FleetPing.Payload(),
-	})
+	}
+	if s.deps.EnergyReport != nil {
+		p := s.deps.EnergyReport.Preview(r.Context())
+		view.Energy = &p
+	}
+	writeJSON(w, http.StatusOK, view)
 }

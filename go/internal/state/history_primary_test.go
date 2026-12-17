@@ -72,7 +72,7 @@ func TestHistoryQueueDoesNotWaitOnDiskAndRejectsOverflow(t *testing.T) {
 	}
 	samples[0].Value = 999 // caller memory may change immediately after admission
 	status := s.HistoryWriterStatus()
-	if status.Committed != 0 || status.Accepted != 64 || status.Rejected != 1 || status.Pending != 64 {
+	if status.Committed != 0 || status.Accepted != historyQueueTicks || status.Rejected != 1 || status.Pending != historyQueueTicks {
 		t.Fatalf("false commit or admission counts: %+v", status)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
@@ -87,8 +87,8 @@ func TestHistoryQueueDoesNotWaitOnDiskAndRejectsOverflow(t *testing.T) {
 	if err := s.FlushHistory(ctx2); err != nil {
 		t.Fatal(err)
 	}
-	v, err := s.LoadSeries("meter", "power", 0, 100, 0)
-	if err != nil || len(v) != 64 {
+	v, err := s.LoadSeries("meter", "power", 0, historyQueueTicks+1, 0)
+	if err != nil || len(v) != historyQueueTicks {
 		t.Fatalf("drained samples=%d err=%v", len(v), err)
 	}
 	for _, sm := range v {
@@ -170,8 +170,8 @@ func TestHistoryWriterRetriesFailedTransaction(t *testing.T) {
 	}
 }
 
-func TestHistoryMissingOrUnboundPrimaryFails(t *testing.T) {
-	for _, kind := range []string{"missing", "unbound", "wrong-pending", "incomplete"} {
+func TestHistoryUnboundPrimaryFails(t *testing.T) {
+	for _, kind := range []string{"unbound", "wrong-pending"} {
 		t.Run(kind, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "state.db")
 			s, err := Open(path)
@@ -181,32 +181,20 @@ func TestHistoryMissingOrUnboundPrimaryFails(t *testing.T) {
 			if err := s.RecordHistory(HistoryPoint{TsMs: 1}); err != nil {
 				t.Fatal(err)
 			}
-			if kind == "unbound" || kind == "wrong-pending" {
-				if _, err := s.db.Exec(`DELETE FROM config WHERE key LIKE 'history_%'`); err != nil {
-					t.Fatal(err)
-				}
+			if _, err := s.db.Exec(`DELETE FROM config WHERE key LIKE 'history_%'`); err != nil {
+				t.Fatal(err)
 			}
 			if kind == "wrong-pending" {
 				if err := s.SaveConfig("history_sqlite_pending_generation", "unrelated"); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if kind == "incomplete" {
-				if _, err := s.history.Exec(`DELETE FROM history_migrations WHERE name='sqlite-v1'`); err != nil {
-					t.Fatal(err)
-				}
-			}
 			if err := s.Close(); err != nil {
 				t.Fatal(err)
 			}
-			if kind == "missing" {
-				if err := os.Remove(historyDatabasePath(path)); err != nil {
-					t.Fatal(err)
-				}
-			}
 			if reopened, err := Open(path); err == nil {
 				reopened.Close()
-				t.Fatal("silently accepted missing or unbound history")
+				t.Fatal("silently accepted unbound history")
 			}
 		})
 	}
@@ -235,10 +223,7 @@ func TestOfflineBackupIncludesSQLiteCorrectionsAndRestoresBesideOldPrimary(t *te
 		t.Fatal(err)
 	}
 	dst := filepath.Join(t.TempDir(), "export.db")
-	if _, err := backup.db.Exec(`VACUUM INTO '` + dst + `'`); err != nil {
-		t.Fatal(err)
-	}
-	if err := backup.exportHistoryToSQLite(context.Background(), dst); err != nil {
+	if err := backup.exportDatabase(context.Background(), dst); err != nil {
 		t.Fatal(err)
 	}
 	backup.Close()
@@ -305,7 +290,6 @@ func TestHistoryRejectsNonFiniteAndCanonicalizesZero(t *testing.T) {
 
 func TestHistoryQueryCancellation(t *testing.T) {
 	s := freshStore(t)
-	s.coldDir = t.TempDir()
 	now := time.Now().UTC()
 	if err := s.RecordSamples([]Sample{{Driver: "d", Metric: "m", TsMs: now.AddDate(0, 0, -40).UnixMilli(), Value: 1}, {Driver: "d", Metric: "m", TsMs: now.UnixMilli(), Value: 2}}); err != nil {
 		t.Fatal(err)

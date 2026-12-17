@@ -6,11 +6,12 @@
 //
 // FTW Cloud never chooses an action. This package holds that line in its
 // build: it reaches the box only through the read-only ports below and the
-// Tunnel port, and may import nothing from the box (CI checks it with go list
-// -deps). What the service may send back is a closed set of six messages.
-// Five ask the box for nothing but to send sooner, send again or forget a
-// key. The sixth, tun, carries a phone's Noise session, which this package
-// hands to the Tunnel unread.
+// Tunnel and Exchange ports, and may import nothing from the box (CI checks
+// it with go list -deps). What the service may send back is a closed set of
+// seven messages. Five ask the box for nothing but to send sooner, send again
+// or forget a key. tun carries a phone's Noise session, which this package
+// hands to the Tunnel unread, and x a watch's exchange with the box, which it
+// hands to the Exchange unread.
 //
 // The box links when it first shows a pairing code, has a phone that may
 // open a tunnel, or an owner grants the readable copy. A link record or a
@@ -186,6 +187,12 @@ type RosterSnapshot struct {
 	Devices []RosterDevice
 	Noise   []byte
 	Pending []RosterPending
+	// Claim is the claim code's lookup while a claim may reach the box
+	// (ADR 0014), else nil. The code never comes here.
+	Claim []byte
+	// Unclaimed says the box waits for its owner with its claim link on,
+	// locked by wrong codes or not. It keeps the link.
+	Unclaimed bool
 }
 
 func (l *Link) rosterSnapshot(home string) RosterSnapshot {
@@ -208,6 +215,15 @@ type Tunnel interface {
 	Deliver(t cloudwire.Tun)
 	// Drop ends every session the uplink carried, when the uplink ends.
 	Drop()
+}
+
+// Exchange answers the watches' requests that FTW Cloud carries (ADR 0009).
+// The box's exchange table implements it; the link hands it each x from the
+// service unread.
+type Exchange interface {
+	// Deliver takes one x from the service. It must not block: the link
+	// reads the service on the same goroutine.
+	Deliver(x cloudwire.X)
 }
 
 // WebPushSource renders and encrypts the notices the service may send when the box is away.
@@ -234,6 +250,9 @@ type Options struct {
 	// Tunnel serves the phones' sessions. Nil takes no tun: the box does not
 	// list tun in hello.caps, and the service sends it none.
 	Tunnel Tunnel
+	// Exchange answers the watches. Nil, or no Tunnel, takes no x: the box
+	// does not list x in hello.caps, and the service sends it none.
+	Exchange Exchange
 	// Arrivals hears each finished driver poll (telemetry.Store.Arrivals).
 	// While a phone watches, live goes when a poll lands rather than on the
 	// next check. Nil leaves live on its checks alone.
@@ -252,6 +271,9 @@ type Options struct {
 	Tick        time.Duration
 	NetDial     func(ctx context.Context, network, addr string) (net.Conn, error)
 	Now         func() time.Time
+	// clock takes the check of each hello_ok's time. Nil is the process's
+	// own, which ClockSynced reads.
+	clock *clockCheck
 }
 
 // Link is the box's one uplink to FTW Cloud.
@@ -265,6 +287,8 @@ type Link struct {
 	// wake is signalled when the grant or the roster changes, so the
 	// sender acts within one tick.
 	wake chan struct{}
+	// redial ends the pause before the next dial; see Redial.
+	redial chan struct{}
 
 	mu                 sync.Mutex
 	seq                uint64
@@ -296,9 +320,12 @@ type Link struct {
 	// tunOut and tunBulk carry framed tun messages, lane 0 and bulk, to
 	// the connection's tun writer. Nil while no uplink is up. tunBudget counts what left, apart from
 	// the readable copy's budget, and tunDropped what never did.
-	tunOut     chan []byte
-	tunBulk    chan []byte
-	tunBudget  budget
+	tunOut    chan []byte
+	tunBulk   chan []byte
+	tunBudget budget
+	// xBudget counts the watches' exchange answers apart, as well as in
+	// tunBudget once they leave.
+	xBudget    budget
 	tunDropped int64
 	sent       map[string]sentFrame
 	srcRev     uint64
@@ -372,6 +399,9 @@ func New(opts Options) (*Link, error) {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
+	if opts.clock == nil {
+		opts.clock = &cloudClock
+	}
 	if opts.Tick <= 0 {
 		opts.Tick = 250 * time.Millisecond
 	}
@@ -381,7 +411,7 @@ func New(opts Options) (*Link, error) {
 	}
 	l := &Link{
 		opts: opts, log: opts.Logger.With("component", "cloudlink"), boot: boot,
-		wake: make(chan struct{}, 1), sent: map[string]sentFrame{}, quicOn: quicOn,
+		wake: make(chan struct{}, 1), redial: make(chan struct{}, 1), sent: map[string]sentFrame{}, quicOn: quicOn,
 		tickets: tls.NewLRUClientSessionCache(4), quicTickets: tls.NewLRUClientSessionCache(4),
 	}
 	if err := l.load(); err != nil {
@@ -533,6 +563,11 @@ func (l *Link) wantsLink() bool {
 	}
 	snapshot := l.rosterSnapshot("")
 	if len(snapshot.Pending) > 0 {
+		return true
+	}
+	// A new box waits for its owner on FTW Cloud. Its claim arrives
+	// through the tunnel, so a box that takes none waits in vain.
+	if snapshot.Unclaimed && l.opts.Tunnel != nil {
 		return true
 	}
 	for _, d := range snapshot.Devices {
@@ -756,67 +791,55 @@ type StatsRequest struct {
 	By string `json:"-"`
 }
 
-// Stats adds the stats purpose to a grant already on. The first time, it
-// draws the statsId that names this box's rows at the service; later calls
-// keep it. It sends no statistics itself.
+// Stats asks for statistics. They come only with FTW Cloud (Fredrik, 28
+// November 2026): under the current terms they are already part of the
+// grant, and this keeps them so; under older terms it waits for the owner to
+// accept the current ones; without Cloud it is refused. It sends no
+// statistics itself.
 func (l *Link) Stats(req StatsRequest) error {
-	if len(l.opts.ServiceKeys) == 0 {
-		return ErrNoService
-	}
 	if strings.TrimSpace(req.Policy) == "" {
 		return fmt.Errorf("%w: name the policy the owner accepted", ErrGrantRequest)
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	switch {
-	case l.grant == nil:
-		if req.Policy != cloudwire.StatsPolicy {
-			return ErrNotGranted
-		}
-		return l.startStatisticsOnly(req)
-	case l.grant.Revoked:
-		return ErrPurgePending
+	case l.disabled || l.grant == nil || l.grant.Revoked || l.grant.statisticsOnly():
+		return ErrNotGranted
+	case cloudUnderOlderTerms(l.grant):
+		return ErrCloudTermsFirst
+	case len(l.opts.ServiceKeys) == 0:
+		return ErrNoService
 	}
 	g := *l.grant
-	if len(g.StatsID) == 0 || g.StatsPolicy != req.Policy {
-		id, err := randomBytes(statsIDBytes)
-		if err != nil {
-			return err
-		}
-		g.StatsID = id
+	if g.StatsPolicy == cloudwire.StatsPolicy && len(g.StatsID) == statsIDBytes &&
+		slices.Contains(g.Purposes, protocol.CloudPurposeStats) {
+		return nil
 	}
-	g.Purposes = withPurpose(g.Purposes, protocol.CloudPurposeStats, true)
-	g.StatsPolicy, g.By = req.Policy, req.By
-	if g.StatsAtMs == 0 || l.grant.StatsPolicy != req.Policy {
-		g.StatsAtMs = 0
-		if l.clockSynced() {
-			g.StatsAtMs = l.opts.Now().UnixMilli()
-		}
+	if err := l.includeStatistics(&g, false); err != nil {
+		return err
 	}
+	g.By = req.By
 	return l.storeLocked(g, "statistics on")
 }
 
-// StopStats removes the stats purpose and forgets the statsId. Turning it on
-// again draws a new one.
+// StopStats takes statistics off a grant that carries them without the
+// current Cloud terms, and ends a statistics-only link, whose service then
+// deletes its rows. Under the current terms statistics are part of Cloud:
+// turning Cloud off stops them. Without Cloud nothing is sent to stop.
 func (l *Link) StopStats(by string) error {
 	l.mu.Lock()
-	if l.grant != nil && !l.grant.Revoked && l.grant.Policy == cloudwire.CloudTermsPolicy {
+	if !l.disabled && cloudCoversStatistics(l.grant) {
 		l.mu.Unlock()
 		return ErrCloudNeedsStatistics
 	}
-	only := l.grant != nil && l.grant.statisticsOnly()
+	only := !l.disabled && l.grant.statisticsOnly()
 	l.mu.Unlock()
+	l.log.Info("audit: statistics off", "by", by)
 	if only {
-		if err := l.End(by); err != nil {
-			return err
-		}
-		return l.opts.KV.SaveConfig(statsDecisionKey, cloudwire.StatsPolicy)
+		return l.End(by)
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if err := l.opts.KV.SaveConfig(statsDecisionKey, cloudwire.StatsPolicy); err != nil {
-		return err
-	}
 	if l.grant == nil || l.grant.Revoked ||
 		(len(l.grant.StatsID) == 0 && !slices.Contains(l.grant.Purposes, protocol.CloudPurposeStats)) {
 		return nil
@@ -921,6 +944,15 @@ type Status struct {
 	CloudTermsAccepted         bool   `json:"cloudTermsAccepted"`
 	StatisticsOnly             bool   `json:"statisticsOnly"`
 	StatisticsDecisionRequired bool   `json:"statisticsDecisionRequired"`
+	// Statistics says the box shares them: the hourly upload and both
+	// anonymous daily reports. True exactly when FTW Cloud is on under the
+	// current terms; StatisticsRequired says the same, as there is no
+	// separate switch.
+	Statistics         bool `json:"statistics"`
+	StatisticsRequired bool `json:"statisticsRequired"`
+	// StatisticsNeedTerms is Cloud on under older terms: statistics wait
+	// until the owner accepts the current ones.
+	StatisticsNeedTerms bool `json:"statisticsNeedTerms"`
 	// State is the readable copy's: off, on or revoking.
 	State            string `json:"state"`
 	StatisticsPolicy string `json:"statisticsPolicy"`
@@ -979,17 +1011,22 @@ func (l *Link) Status() Status {
 		TunDropped: l.tunDropped,
 	}
 	s.CloudPolicy = cloudwire.CloudTermsPolicy
-	decision, _ := l.opts.KV.LoadConfig(statsDecisionKey)
-	s.StatisticsDecisionRequired = decision != cloudwire.StatsPolicy
-	if l.grant != nil && !l.grant.Revoked && l.grant.StatsPolicy == cloudwire.StatsPolicy && len(l.grant.StatsID) == 16 {
-		s.StatisticsDecisionRequired = false
+	// Nobody is asked: statistics come with the current Cloud terms and
+	// nothing else. StatisticsDecisionRequired stays false for clients that
+	// still read it, and StatisticsRequired equals Statistics.
+	g := l.grant
+	if l.disabled {
+		g = nil
 	}
+	s.Statistics = cloudCoversStatistics(g)
+	s.StatisticsRequired = s.Statistics
+	s.StatisticsNeedTerms = cloudUnderOlderTerms(g)
 	s.StatisticsOnly = l.grant.statisticsOnly()
 	s.CloudTermsAccepted = l.grant != nil && !l.grant.Revoked && l.grant.Policy == cloudwire.CloudTermsPolicy
 	s.StatisticsPolicy = cloudwire.StatsPolicy
 	s.StatisticsReady = l.connected && l.serviceStatsPolicy == cloudwire.StatsPolicy
 	if g := l.grant; g != nil {
-		s.StatisticsActive = !g.Revoked && g.StatsAtMs > 0 && g.StatsPolicy == cloudwire.StatsPolicy && len(g.StatsID) == 16 && slices.Contains(g.Purposes, protocol.CloudPurposeStats)
+		s.StatisticsActive = s.Statistics && !g.Revoked && g.StatsAtMs > 0 && g.StatsPolicy == cloudwire.StatsPolicy && len(g.StatsID) == 16 && slices.Contains(g.Purposes, protocol.CloudPurposeStats)
 	}
 	s.BudgetReached = s.BytesLast24h >= budgetBytes
 	if !l.lastSend.IsZero() {
@@ -1030,12 +1067,17 @@ func (l *Link) Home() string {
 func (l *Link) Available() bool { return len(l.opts.ServiceKeys) > 0 }
 
 // TakesTun reports whether the link carries the phones' own sessions as tun,
-// so a phone that knows the home id can reach the box without the relay.
+// the only way a phone away from home reaches the box.
 func (l *Link) TakesTun() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.Available() && l.opts.Tunnel != nil && !l.disabled && !l.grant.statisticsOnly()
 }
+
+// TakesX reports whether the link carries the watches' exchange as x, which
+// it does only beside the tunnel: a watch's roster entry opens its door
+// through tun.
+func (l *Link) TakesX() bool { return l.TakesTun() && l.opts.Exchange != nil }
 
 // SessionInfo is what a phone needs, over its Noise session with the box, to
 // reach this home through FTW Cloud: the home id, the key that signs the
@@ -1171,7 +1213,21 @@ func (l *Link) Run(ctx context.Context) error {
 			timer.Stop()
 			return ctx.Err()
 		case <-timer.C:
+		case <-l.redial:
+			timer.Stop()
 		}
+	}
+}
+
+// Redial ends the pause before the next dial to FTW Cloud. The pause grows
+// to a minute while the box has no network; a caller that knows the network
+// just came back, as when the box joins one, need not wait it out. It never
+// blocks, and on a link that is up it does nothing but shorten the next
+// pause once.
+func (l *Link) Redial() {
+	select {
+	case l.redial <- struct{}{}:
+	default:
 	}
 }
 
@@ -1196,14 +1252,18 @@ func (snap grantSnapshot) allowed(class string) bool {
 func (l *Link) caps(snap grantSnapshot) []string {
 	var out []string
 	_, cars := l.opts.Site.(CarSite)
-	for _, c := range []string{cloudwire.MsgLive, cloudwire.MsgLP, cloudwire.MsgCar, cloudwire.MsgPrices, cloudwire.MsgHB, cloudwire.MsgEvent} {
-		if snap.allowed(c) && (c != cloudwire.MsgCar || cars) {
+	_, history := l.opts.Site.(HistorySite)
+	for _, c := range []string{cloudwire.MsgLive, cloudwire.MsgLP, cloudwire.MsgCar, cloudwire.MsgPrices, cloudwire.MsgHB, cloudwire.MsgEvent, cloudwire.MsgTiles} {
+		if snap.allowed(c) && (c != cloudwire.MsgCar || cars) && (c != cloudwire.MsgTiles || history) {
 			out = append(out, c)
 		}
 	}
 	out = append(out, cloudwire.MsgRoster, cloudwire.MsgNotice)
 	if l.opts.Tunnel != nil {
 		out = append(out, cloudwire.CapTun)
+		if l.opts.Exchange != nil {
+			out = append(out, cloudwire.CapX)
+		}
 	}
 	return append(out, cloudwire.CapShard)
 }

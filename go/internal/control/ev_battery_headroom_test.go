@@ -47,7 +47,8 @@ func sent(state *State, driver string, watts ...float64) {
 		log = log.add(at, w)
 	}
 	if driver == "ev" {
-		state.evOffers, state.EVCommandedW = log, watts[len(watts)-1]
+		state.evLimit.offers = map[string]chargerOffers{"car": {log: log, settle: evSettle}}
+		state.EVCommandedW = watts[len(watts)-1]
 		return
 	}
 	state.batteryCommands[driver] = log
@@ -165,6 +166,39 @@ func TestEVBatteryKeepsChargeNeededForMeasuredExportRelief(t *testing.T) {
 	out := clampEVBatteryHeadroom([]DispatchTarget{{Driver: "first", TargetW: 12000}}, store, state, 17250)
 	if got := targetW(out, "first"); got < 9000-.01 {
 		t.Fatalf("export relief cut to %.1f W, want >= 9,000 W", got)
+	}
+}
+
+// While an idle car waits to start, new charge takes half the room beyond the
+// car's 4,140 W and an amp: the start test may count it twice. 16,560 W less
+// 2,000 W on the meter and the car leave 10,420 W. The reading that shows the
+// room may reach the battery before the charger's tick has seen it.
+func TestEVBatteryRiseLeavesRoomForAWaitingCar(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		carCap  float64
+		waiting bool
+		orders  []float64
+		wantW   float64
+	}{
+		{"waiting", 0, true, []float64{1000}, 1000 + (10420-690)/2},
+		{"waiting, a rise on its way", 0, true, []float64{0, 1000}, (10420 - 690) / 2},
+		{"its tick has not seen the room", 0, false, []float64{1000}, 1000 + (10420-690)/2},
+		{"the car has its cap", 4140, false, []float64{1000}, 1000 + 10420},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store, state := evSplitFixture(t, 2000, nil, 4140, "3p")
+			sent(state, "ev", 0)
+			sent(state, "first", tc.orders...)
+			state.evLimit.set, state.evLimit.capW = true, tc.carCap
+			if tc.waiting {
+				state.evLimit.roomSince = state.now()
+			}
+			out := clampEVBatteryHeadroom([]DispatchTarget{{Driver: "first", TargetW: 15000}}, store, state, 17250)
+			if got := targetW(out, "first"); math.Abs(got-tc.wantW) > .01 {
+				t.Fatalf("battery %.1f W, want %.0f W", got, tc.wantW)
+			}
+		})
 	}
 }
 

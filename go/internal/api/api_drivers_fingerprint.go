@@ -10,9 +10,7 @@ package api
 
 import (
 	"context"
-	"fmt"
 	"net"
-	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
@@ -26,105 +24,15 @@ import (
 	"github.com/srcfl/ftw/go/internal/telemetry"
 )
 
-type fingerprintReq struct {
-	Host     string `json:"host"`
-	Port     int    `json:"port"`
-	Protocol string `json:"protocol,omitempty"` // inferred from port when empty
-	UnitID   int    `json:"unit_id,omitempty"`  // modbus unit id, default 1
-}
-
-type fingerprintResp struct {
-	Host      string                `json:"host"`
-	Port      int                   `json:"port"`
-	Protocol  string                `json:"protocol"`
-	UnitID    int                   `json:"unit_id,omitempty"`
-	Matches   []drivers.Fingerprint `json:"matches"` // MatchYes only, best first
-	Tried     []drivers.Fingerprint `json:"tried"`   // every candidate + verdict
-	ElapsedMs int64                 `json:"elapsed_ms"`
-}
-
 // fingerprintBudget caps the whole sweep so an unreachable host doesn't
 // hang the request through every candidate's dial timeout. Checked between
 // candidates (a single in-flight Modbus read can't be cancelled mid-call).
 const fingerprintBudget = 20 * time.Second
 
-// POST /api/drivers/fingerprint — probe a Modbus endpoint against every
-// catalog driver that speaks Modbus and report which (if any) recognise
-// the device. Body: {host, port, protocol?, unit_id?}.
-func (s *Server) handleDriverFingerprint(w http.ResponseWriter, r *http.Request) {
-	var req fingerprintReq
-	if err := readJSON(r, &req); err != nil {
-		writeJSON(w, 400, map[string]string{"error": "invalid request: " + err.Error()})
-		return
-	}
-	var err error
-	req.Host, err = normalizeFingerprintHost(req.Host)
-	if err != nil {
-		writeJSON(w, 400, map[string]string{"error": err.Error()})
-		return
-	}
-	if req.Port <= 0 || req.Port > 65535 {
-		writeJSON(w, 400, map[string]string{"error": "missing or invalid port"})
-		return
-	}
-
-	protocol := strings.ToLower(strings.TrimSpace(req.Protocol))
-	if protocol == "" {
-		protocol = inferProtocol(req.Port)
-	}
-	if protocol == "" {
-		writeJSON(w, 400, map[string]string{"error": fmt.Sprintf("cannot infer protocol for port %d — specify \"protocol\"", req.Port)})
-		return
-	}
-	if !supportedFingerprintProtocol(protocol) {
-		writeJSON(w, 400, map[string]string{"error": fmt.Sprintf("fingerprinting supports protocol \"modbus\" or \"http\" (got %q)", protocol)})
-		return
-	}
-	if protocol == "modbus" && s.deps.DriverModbusFactory == nil {
-		writeJSON(w, 503, map[string]string{"error": "modbus fingerprinting unavailable"})
-		return
-	}
-
-	if req.UnitID < 0 || req.UnitID > 255 {
-		writeJSON(w, 400, map[string]string{"error": "unit_id must be between 1 and 255"})
-		return
-	}
-	unit := req.UnitID
-	if unit == 0 {
-		unit = 1
-	}
-
-	started := time.Now()
-	tried := s.sweepFingerprint(protocol, req.Host, req.Port, unit)
-	matches := matchesOf(tried)
-	sort.SliceStable(tried, func(i, j int) bool {
-		if r := matchRank(tried[i].Match) - matchRank(tried[j].Match); r != 0 {
-			return r < 0
-		}
-		return tried[i].Name < tried[j].Name
-	})
-
-	writeJSON(w, 200, fingerprintResp{
-		Host:      req.Host,
-		Port:      req.Port,
-		Protocol:  protocol,
-		UnitID:    unit,
-		Matches:   matches,
-		Tried:     tried,
-		ElapsedMs: time.Since(started).Milliseconds(),
-	})
-}
-
-// sweepFingerprint runs every catalog driver that speaks `protocol`
+// sweepFingerprintContext runs every catalog driver that speaks `protocol`
 // against host:port (unit id is only meaningful for Modbus) and returns
-// each verdict. Shared by POST /api/drivers/fingerprint and the GET
-// /api/scan enrichment. A whole-sweep budget bounds how long an
-// unreachable host can stall the caller; candidates that don't fit are
-// simply not probed.
-func (s *Server) sweepFingerprint(protocol, host string, port, unit int) []drivers.Fingerprint {
-	return s.sweepFingerprintContext(context.Background(), protocol, host, port, unit)
-}
-
+// each verdict. A whole-sweep budget bounds how long an unreachable host
+// can stall the caller; candidates that don't fit are simply not probed.
 func (s *Server) sweepFingerprintContext(ctx context.Context, protocol, host string, port, unit int) []drivers.Fingerprint {
 	dir := s.deps.DriverDir
 	if dir == "" {
@@ -179,8 +87,7 @@ func matchesOf(tried []drivers.Fingerprint) []drivers.Fingerprint {
 // fingerprintOne wires the protocol-appropriate capability into a probe
 // HostEnv for one candidate driver, runs its driver_fingerprint, and tears
 // the connection down. A capability/connection error becomes an unknown
-// verdict carrying the error so the operator can see why a candidate was
-// skipped (e.g. host unreachable).
+// verdict carrying the error (e.g. host unreachable).
 func (s *Server) fingerprintOne(luaPath, protocol, host string, port, unit int) drivers.Fingerprint {
 	target := drivers.FingerprintTarget{Host: host, Port: port, Protocol: protocol}
 	switch protocol {
@@ -212,42 +119,6 @@ func (s *Server) fingerprintOne(luaPath, protocol, host string, port, unit int) 
 
 func fingerprintEndpoint(scheme, host string, port int) string {
 	return scheme + "://" + net.JoinHostPort(host, strconv.Itoa(port))
-}
-
-// normalizeFingerprintHost accepts a bare IP address or DNS/mDNS hostname.
-// URL components, userinfo, and embedded ports are rejected so the target
-// table and HTTP allowlist always describe exactly one endpoint.
-func normalizeFingerprintHost(raw string) (string, error) {
-	host := strings.TrimSpace(raw)
-	if host == "" {
-		return "", fmt.Errorf("missing host")
-	}
-	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
-		host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
-	}
-	if ip := net.ParseIP(host); ip != nil {
-		if err := rejectUnsafeProbeHost(host); err != nil {
-			return "", err
-		}
-		return host, nil
-	}
-	if err := rejectUnsafeProbeHost(host); err != nil {
-		return "", err
-	}
-	if len(host) > 253 || strings.ContainsAny(host, "/\\@?#:") {
-		return "", fmt.Errorf("invalid host")
-	}
-	for _, label := range strings.Split(host, ".") {
-		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
-			return "", fmt.Errorf("invalid host")
-		}
-		for _, r := range label {
-			if (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '-' && r != '_' {
-				return "", fmt.Errorf("invalid host")
-			}
-		}
-	}
-	return strings.ToLower(host), nil
 }
 
 // scannedDevice augments a discovered open port with fingerprint matches.
@@ -286,27 +157,6 @@ func (s *Server) enrichScanWithFingerprintsContext(ctx context.Context, devices 
 	return out
 }
 
-// supportedFingerprintProtocol reports whether the sweep knows how to wire
-// a probe capability for this protocol. MQTT isn't here: identifying a
-// device over MQTT means subscribing and waiting for a retained/periodic
-// message, which doesn't fit the synchronous request/response probe shape.
-func supportedFingerprintProtocol(protocol string) bool {
-	return protocol == "modbus" || protocol == "http"
-}
-
-// inferProtocol maps a well-known scanner port to the protocol drivers use
-// on it. Mirrors scanner.wellKnownPorts for the ports we can fingerprint.
-func inferProtocol(port int) string {
-	switch port {
-	case 502:
-		return "modbus"
-	case 80:
-		return "http"
-	default:
-		return ""
-	}
-}
-
 func hasProtocol(protocols []string, want string) bool {
 	for _, p := range protocols {
 		if strings.EqualFold(p, want) {
@@ -329,17 +179,4 @@ func resolveDriverPath(userDir, dir, filename string) string {
 		}
 	}
 	return ""
-}
-
-// matchRank orders verdicts for display: confirmed matches first, then
-// definite non-matches, then the inconclusive remainder.
-func matchRank(m drivers.MatchState) int {
-	switch m {
-	case drivers.MatchYes:
-		return 0
-	case drivers.MatchNo:
-		return 1
-	default:
-		return 2
-	}
 }

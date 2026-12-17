@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/srcfl/ftw/go/internal/config"
+	"github.com/srcfl/ftw/go/internal/energyreport"
 	"github.com/srcfl/ftw/go/internal/fleetping"
+	"github.com/srcfl/ftw/go/internal/state"
 )
 
 type silentProvider string
@@ -18,13 +21,27 @@ type silentProvider string
 func (silentProvider) Send(context.Context, fleetping.Payload) error { return nil }
 func (p silentProvider) EndpointURL() string                         { return string(p) }
 
+// fleetPingServer is a box with FTW Cloud on under the current terms, so it
+// shares statistics.
 func fleetPingServer(t *testing.T, cfg *config.Config) *Server {
-	return fleetPingServerAt(t, cfg, config.DefaultFleetPingEndpoint)
+	return fleetPingServerWith(t, cfg, config.DefaultFleetPingEndpoint, true)
 }
 
 func fleetPingServerAt(t *testing.T, cfg *config.Config, endpoint string) *Server {
+	return fleetPingServerWith(t, cfg, endpoint, true)
+}
+
+// fleetPingServerWith is a box whose one statistics answer, which only FTW
+// Cloud under the current terms makes true, is shares.
+func fleetPingServerWith(t *testing.T, cfg *config.Config, endpoint string, shares bool) *Server {
 	t.Helper()
+	st, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
 	pinger, err := fleetping.New(fleetping.Options{
+		Enabled:  func() bool { return shares },
 		Provider: silentProvider(endpoint),
 		Facts: func() fleetping.Facts {
 			return fleetping.FactsFromConfig(cfg, "v1.4.0",
@@ -35,7 +52,7 @@ func fleetPingServerAt(t *testing.T, cfg *config.Config, endpoint string) *Serve
 	if err != nil {
 		t.Fatalf("fleetping.New: %v", err)
 	}
-	return New(&Deps{CfgMu: &sync.RWMutex{}, Cfg: cfg, FleetPing: pinger})
+	return New(&Deps{CfgMu: &sync.RWMutex{}, Cfg: cfg, FleetPing: pinger, State: st})
 }
 
 func TestFleetPingShowsTheRealPayload(t *testing.T) {
@@ -68,7 +85,7 @@ func TestFleetPingShowsTheRealPayload(t *testing.T) {
 	if !got.Enabled || got.Endpoint != config.DefaultFleetPingEndpoint || !got.FTWRelay {
 		t.Errorf("enabled=%v endpoint=%q ftw_relay=%v", got.Enabled, got.Endpoint, got.FTWRelay)
 	}
-	if got.Payload["price_zone"] != "SE3" || got.Payload["battery_kwh"] != "5-15" {
+	if got.Payload["price_zone"] != "SE3" || got.Payload["battery_kwh"] != "10" {
 		t.Errorf("payload = %v, want this box's own values", got.Payload)
 	}
 	drivers, ok := got.Payload["drivers"].([]any)
@@ -77,16 +94,16 @@ func TestFleetPingShowsTheRealPayload(t *testing.T) {
 	}
 }
 
-func TestFleetPingStillShowsThePayloadWhenSwitchedOff(t *testing.T) {
-	// Seeing the message while it is off is most of the point: somebody
-	// deciding whether to turn it on needs to read it first.
+func TestFleetPingStillShowsThePayloadWithoutFTWCloud(t *testing.T) {
+	// Seeing the message while nothing is sent is most of the point:
+	// somebody deciding whether to turn FTW Cloud on needs to read it first.
 	cfg := &config.Config{
-		FleetPing: &config.FleetPing{Enabled: false, Endpoint: config.DefaultFleetPingEndpoint},
+		FleetPing: &config.FleetPing{Enabled: true, Endpoint: config.DefaultFleetPingEndpoint},
 		Price:     &config.Price{Zone: "SE3"},
 	}
 
 	w := httptest.NewRecorder()
-	fleetPingServer(t, cfg).Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/fleet-ping", nil))
+	fleetPingServerWith(t, cfg, config.DefaultFleetPingEndpoint, false).Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/fleet-ping", nil))
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("status %d: %s", w.Code, w.Body.String())
@@ -99,7 +116,7 @@ func TestFleetPingStillShowsThePayloadWhenSwitchedOff(t *testing.T) {
 		t.Fatalf("decode: %v", err)
 	}
 	if got.Enabled {
-		t.Error("reported enabled while switched off")
+		t.Error("reported enabled on a box without FTW Cloud")
 	}
 	if got.Payload["schema"] != fleetping.Schema {
 		t.Errorf("payload = %v, want the message it would send", got.Payload)
@@ -147,5 +164,57 @@ func TestFleetPingSaysSoWhenItIsNotRunning(t *testing.T) {
 	s.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/fleet-ping", nil))
 	if w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status %d, want 503", w.Code)
+	}
+}
+
+// dayLedger is one site meter that recorded every bucket of every day.
+type dayLedger struct{}
+
+func (dayLedger) EnergyAssets() ([]state.EnergyAsset, error) {
+	return []state.EnergyAsset{{AssetID: "m/grid_meter", Kind: state.AssetGridMeter, FirstSeenMS: 0, LastSeenMS: 1 << 62}}, nil
+}
+
+func (dayLedger) LoadEnergyHistoryContext(_ context.Context, q state.EnergyHistoryQuery) ([]state.EnergyLedgerPoint, bool, error) {
+	var out []state.EnergyLedgerPoint
+	for at := q.SinceMS; at < q.UntilMS; at += state.EnergyLedgerBucketMS {
+		out = append(out, state.EnergyLedgerPoint{Flow: state.FlowGridImport, BucketStartMS: at, BucketLenMS: state.EnergyLedgerBucketMS, EnergyWh: 50, Quality: "measured"})
+	}
+	return out, false, nil
+}
+
+// Settings shows the daily energy report beside the fleet report, built by
+// the call its sender uses, and says it goes straight to FTW Cloud.
+func TestFleetPingShowsTheEnergyReportItWouldSend(t *testing.T) {
+	cfg := &config.Config{FleetPing: &config.FleetPing{Enabled: true}}
+	srv := fleetPingServer(t, cfg)
+	sender, err := energyreport.New(energyreport.Options{Ledger: dayLedger{}, Enabled: func() bool { return true },
+		Now: func() time.Time { return time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC) }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.deps.EnergyReport = sender
+
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/fleet-ping", nil))
+	var got struct {
+		Energy struct {
+			Endpoint string         `json:"endpoint"`
+			Sending  bool           `json:"sending"`
+			Day      string         `json:"day"`
+			Payload  map[string]any `json:"payload"`
+		} `json:"energy"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	var keys struct {
+		Energy map[string]json.RawMessage `json:"energy"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &keys); err != nil || len(keys.Energy) != 4 {
+		t.Fatalf("energy keys %v: %v", keys.Energy, err)
+	}
+	e := got.Energy
+	if e.Endpoint != "https://cloud.ftw.energy/v1/energy" || !e.Sending || e.Day != "2026-10-23" || e.Payload["grid_import_kwh"] != 14.0 || e.Payload["date"] != "2026-10-23" || len(e.Payload) != 8 {
+		t.Fatalf("energy = %+v", e)
 	}
 }

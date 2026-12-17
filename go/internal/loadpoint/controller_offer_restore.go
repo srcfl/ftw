@@ -50,9 +50,15 @@ func (c *Controller) saveOffer(now time.Time, cfg Config, sample EVSample, power
 	}
 	record := savedOffer{Version: 1, DeviceID: sample.DeviceID, SessionID: sample.SessionID,
 		SessionWh: sample.SessionWh, PowerW: powerW, PhaseMode: phase, Reason: reason, At: now}
-	if b, err := json.Marshal(record); err == nil && store.SaveConfig(offerKey(record.DeviceID), string(b)) == nil {
+	if b, err := json.Marshal(record); err == nil && offerAccepted(store.SaveConfig(offerKey(record.DeviceID), string(b))) {
 		c.savedOffers[cfg.ID] = record
 	}
+}
+
+// offerAccepted reports a write that is stored or on its way to disk. The
+// store tries an accepted write again itself.
+func offerAccepted(err error) bool {
+	return err == nil || persistencePending(err)
 }
 
 // restoreOffers runs before the first command after a restart. It brings back
@@ -67,8 +73,9 @@ func (c *Controller) restoreOffers(now time.Time, samples map[string]EVSample) {
 	for _, cfg := range c.manager.Configs() {
 		sample, observed := samples[cfg.DriverName]
 		if last, saved := c.savedOffers[cfg.ID]; saved && observed && !sample.Connected && !sample.ConnectionUnknown {
-			_ = store.SaveConfig(offerKey(last.DeviceID), "{}")
-			delete(c.savedOffers, cfg.ID)
+			if offerAccepted(store.SaveConfig(offerKey(last.DeviceID), "{}")) {
+				delete(c.savedOffers, cfg.ID)
+			}
 			continue
 		}
 		st, _ := c.manager.State(cfg.ID)
@@ -89,7 +96,7 @@ func (c *Controller) restoreOffers(now time.Time, samples map[string]EVSample) {
 			continue
 		}
 		c.manager.setCommandedForManual(cfg.ID, saved.PowerW, saved.Reason, time.Time{})
-		c.recordOfferPeak(now, cfg.ID, saved.PowerW, map[string]any{"phase_mode": saved.PhaseMode})
+		c.manager.setCommandedPhases(cfg.ID, c.commandPhases(saved.PhaseMode, saved.PowerW, cfg.PhaseSplitW))
 		if c.savedOffers == nil {
 			c.savedOffers = map[string]savedOffer{}
 		}

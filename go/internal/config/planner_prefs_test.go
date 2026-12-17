@@ -40,8 +40,12 @@ func TestDeriveBatteryExport(t *testing.T) {
 		{"planner_passive_arbitrage", BatteryExportNotAllowed},
 		{"planner_self", BatteryExportNotAllowed},
 		{"planner_cheap", BatteryExportNotAllowed},
-		{"idle", BatteryExportUnknown},
-		{"", BatteryExportUnknown},
+		// Manual modes and a new box never sold from the battery.
+		{"idle", BatteryExportNotAllowed},
+		{"self_consumption", BatteryExportNotAllowed},
+		{"peak_shaving", BatteryExportNotAllowed},
+		{"charge", BatteryExportNotAllowed},
+		{"", BatteryExportNotAllowed},
 	}
 	for _, tc := range cases {
 		if got := DeriveBatteryExport(tc.mode); got != tc.want {
@@ -139,27 +143,26 @@ func TestResolvePlannerPrefsActiveUpgradeAsks(t *testing.T) {
 	}
 }
 
+// A new box starts in self_consumption with nothing stored. It never sold
+// from the battery, so it must not ask whether selling may continue.
+func TestResolvePlannerPrefsNewBoxDoesNotAsk(t *testing.T) {
+	_, export, _, missing := ResolvePlannerPrefs("", "", "", "self_consumption", "", "", nil)
+	if export != BatteryExportNotAllowed {
+		t.Errorf("export=%s, want not_allowed", export)
+	}
+	if !missing {
+		t.Error("empty sqlite should be missingStored, so the answer is saved")
+	}
+	// A stored unknown is an answer already given at an earlier boot; it stays.
+	if _, export, _, _ := ResolvePlannerPrefs("", "unknown", "", "self_consumption", "", "", nil); export != BatteryExportUnknown {
+		t.Errorf("stored unknown → %s, want it kept", export)
+	}
+}
+
 func TestResolvePlannerPrefsPassiveStaysOff(t *testing.T) {
 	_, export, _, _ := ResolvePlannerPrefs("", "", "", "planner_passive_arbitrage", "", "", nil)
 	if export != BatteryExportNotAllowed {
 		t.Errorf("export=%s, want not_allowed", export)
-	}
-}
-
-func TestPlannerEffectiveSafetyKIsTheStoredK(t *testing.T) {
-	// The slider owns the live haircut: a YAML k no longer wins (it only
-	// seeds the first boot, see TestResolvePlannerPrefsSeedsFromYAMLK).
-	yaml := 0.5
-	p := &Planner{PVForecastSafetyK: &yaml}
-	if got := p.EffectiveSafetyK(2); got != 2 {
-		t.Errorf("stored 2 → 2 despite YAML k, got %v", got)
-	}
-	if got := p.EffectiveSafetyK(0.85); got != 0.85 {
-		t.Errorf("fractional k must survive, got %v", got)
-	}
-	empty := &Planner{}
-	if got := empty.EffectiveSafetyK(3); got != 2 {
-		t.Errorf("out-of-range k=%v, want clamp to 2", got)
 	}
 }
 

@@ -1,13 +1,16 @@
 package drivers
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"math"
+	"net/http"
 	net_url "net/url"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/srcfl/ftw/go/internal/telemetry"
@@ -33,8 +36,9 @@ type MQTTCap interface {
 
 // MQTTMessage is one inbound MQTT message.
 type MQTTMessage struct {
-	Topic   string `json:"topic"`
-	Payload string `json:"payload"` // raw bytes as UTF-8 string
+	Topic    string `json:"topic"`
+	Payload  string `json:"payload"` // raw bytes as UTF-8 string
+	Retained bool   `json:"-"`       // broker replay, known only to the host
 }
 
 // ModbusCap is the interface for Modbus TCP access.
@@ -61,7 +65,10 @@ type SerialCap interface {
 // implementation's background goroutine buffers inbound frames so
 // PopMessages is non-blocking.
 type WSCap interface {
-	Open(url string, headers map[string]string) error
+	// Open dials until ctx ends or the dial times out. The Lua binding
+	// passes the driver call's context, so a default or a stop can cancel
+	// a dial that holds the poll.
+	Open(ctx context.Context, url string, headers map[string]string) error
 	Send(text string) error
 	PopMessages() []string
 	IsOpen() bool
@@ -78,6 +85,8 @@ type HostEnv struct {
 	Modbus     ModbusCap // nil → modbus_* calls return ErrNoCapability
 	Serial     SerialCap // nil → serial_read returns ErrNoCapability
 	HTTP       bool      // false → http_* calls return ErrNoCapability
+	// TrialHTTP carries the owner-approved HTTP reads out of an isolated driver worker.
+	TrialHTTP http.RoundTripper
 	// HTTPAllowedHosts, when non-empty, restricts which hosts this
 	// driver can reach via host.http_get / host.http_post. Each entry
 	// is matched case-insensitively against the URL's host component
@@ -100,10 +109,10 @@ type HostEnv struct {
 	// verification (unchanged default for all existing HTTP drivers).
 	// Populated from driver config `capabilities.http.tls_pin_sha256`.
 	HTTPTLSPinSHA256 string
-	// HTTPAllowWrite gates host.http_patch, and only http_patch —
-	// http_get stays a read and http_post stays under the plain HTTP
-	// capability (existing drivers POST to query-style APIs). http_patch
-	// returns an error string unless this is set, so granting HTTP for
+	// HTTPAllowWrite gates host.http_patch and host.http_put, and only
+	// those — http_get stays a read and http_post stays under the plain
+	// HTTP capability (existing drivers POST to query-style APIs). Both
+	// return an error string unless this is set, so granting HTTP for
 	// telemetry never implicitly grants device mutation. Populated from
 	// driver config `capabilities.http.allow_write`.
 	HTTPAllowWrite bool
@@ -121,6 +130,9 @@ type HostEnv struct {
 	// RuntimePolicy is nil for bundled, local and control-capable signed
 	// drivers. A signed read-only policy denies writes in every phase.
 	RuntimePolicy *RuntimePolicy
+	// readRequests counts the declared MQTT read requests this driver sent;
+	// see allowMQTTPublish.
+	readRequests mqttReadRequestLimiter
 	// ProbeReadOnly denies every mutating host verb. Fingerprint probes set
 	// this so a buggy driver_fingerprint cannot reconfigure hardware: bundled
 	// drivers otherwise have allowWrite as a no-op.
@@ -131,6 +143,14 @@ type HostEnv struct {
 	// ControlBlocked is a live installation gate, including init and poll.
 	// Authentication paths come from this driver's catalog metadata.
 	ControlBlocked func() bool
+	// ActuationHeld refuses host writes while the site is off the grid.
+	// Polls keep reading. The function is the registry's live latch.
+	ActuationHeld func() bool
+	// HeldWrites is true only while this driver runs a command the
+	// off-grid latch admits: a charger hold at 0 W, or a charge the
+	// operator forced on this one charger. The driver's own register write
+	// for that command has to pass allowWrite.
+	HeldWrites     func() bool
 	SetupAuthPaths []string
 
 	// BatteryCapacityWh mirrors the operator's `battery_capacity_wh`
@@ -181,6 +201,10 @@ type HostEnv struct {
 	// their registers carry meaningful values. Set via host.set_warmup_s
 	// in driver_init; read once by the registry's run loop.
 	WarmupS float64
+	// CommandTimeoutS is how long one driver call may run before the host
+	// gives up on it, for drivers whose vendor cloud answers slowly. Set via
+	// host.set_command_timeout_s in driver_init. Zero keeps the host default.
+	CommandTimeoutS float64
 
 	// PersistSecret, when non-nil, lets a driver write a secret (e.g. a
 	// rotated OAuth refresh_token) into its own persisted KV namespace.
@@ -218,7 +242,15 @@ type HostEnv struct {
 	lastPollEvidence pollEvidence
 	pollTelemetry    [][]byte
 	pollMetrics      []pollMetric
+	// pollID numbers the poll that runs or ran last. Every reading a poll
+	// emits carries it, so the store can tell one poll's readings from an
+	// earlier poll's however close in time they arrive.
+	pollID uint64
 }
+
+// pollIDs numbers driver polls across every host in the process, so a
+// restarted host never reuses a number a stored reading still carries.
+var pollIDs atomic.Uint64
 
 type pollMetric struct {
 	name     string
@@ -290,6 +322,9 @@ func (h *HostEnv) allowAuthPost(rawURL string) bool {
 }
 
 func (h *HostEnv) allowWrite(permission string) error {
+	if h.ActuationHeld != nil && h.ActuationHeld() && (h.HeldWrites == nil || !h.HeldWrites()) {
+		return fmt.Errorf("%s: %w", permission, ErrActuationHeld)
+	}
 	if h.ControlBlocked != nil && h.ControlBlocked() {
 		return fmt.Errorf("%s: setup measurement mode blocks device writes", permission)
 	}
@@ -310,6 +345,7 @@ func (h *HostEnv) allowWrite(permission string) error {
 func (h *HostEnv) beginPollEvidence() {
 	h.mu.Lock()
 	h.pollActive = true
+	h.pollID = pollIDs.Add(1)
 	h.pollModbusAttempts = 0
 	h.pollModbusSuccesses = 0
 	h.pollModbusTransportFailures = 0
@@ -359,6 +395,7 @@ func (h *HostEnv) endPollEvidence(commit bool) (attempts, successes int, err err
 	attempts = ev.Attempts
 	successes = ev.Successes
 	h.lastPollEvidence = ev
+	poll := h.pollID
 	fresh := commit && ev.fresh()
 	var pendingTelemetry [][]byte
 	var pendingMetrics []pollMetric
@@ -377,7 +414,7 @@ func (h *HostEnv) endPollEvidence(commit bool) (attempts, successes int, err err
 	h.mu.Unlock()
 
 	for _, rawJSON := range pendingTelemetry {
-		if emitErr := h.emitTelemetry(rawJSON); emitErr != nil {
+		if emitErr := h.emitTelemetryFrom(rawJSON, poll); emitErr != nil {
 			return attempts, successes, emitErr
 		}
 	}
@@ -445,8 +482,8 @@ func (h *HostEnv) WithSerial(s SerialCap) *HostEnv { h.Serial = s; return h }
 // WithHTTP enables the HTTP capability.
 func (h *HostEnv) WithHTTP() *HostEnv { h.HTTP = true; return h }
 
-// WithHTTPAllowWrite grants the mutating HTTP verb host.http_patch. Scoped
-// to http_patch only; http_get/http_post are unaffected. See
+// WithHTTPAllowWrite grants the mutating HTTP verbs host.http_patch and
+// host.http_put; http_get/http_post are unaffected. See
 // HostEnv.HTTPAllowWrite.
 func (h *HostEnv) WithHTTPAllowWrite() *HostEnv { h.HTTPAllowWrite = true; return h }
 
@@ -527,10 +564,8 @@ const (
 )
 
 const (
-	ModbusCoil     int32 = 0
-	ModbusDiscrete int32 = 1
-	ModbusHolding  int32 = 2
-	ModbusInput    int32 = 3
+	ModbusHolding int32 = 2
+	ModbusInput   int32 = 3
 )
 
 // Why a read failed decides whether the whole poll is worthless or just
@@ -584,9 +619,31 @@ func (h *HostEnv) setPollInterval(ms int32) {
 //
 //	{"type": "meter"|"pv"|"battery"|"ev"|"v2x_charger"|"vehicle", "w": 123.4, "soc": 0.5 (optional), ...}
 //
+// "inverter" is a stream, not a DER, and goes to emitInverter.
+//
 // Extra fields are preserved in the reading's Data payload so the UI/API can
 // surface them verbatim.
 func (h *HostEnv) emitTelemetry(rawJSON []byte) error {
+	h.mu.Lock()
+	poll := uint64(0)
+	if h.pollActive {
+		poll = h.pollID
+	}
+	h.mu.Unlock()
+	return h.emitTelemetryFrom(rawJSON, poll)
+}
+
+// emitTelemetryFrom is emitTelemetry for an emit of driver poll number poll,
+// 0 outside a poll.
+func (h *HostEnv) emitTelemetryFrom(rawJSON []byte, poll uint64) error {
+	// The inverter stream is read field by field, so it is routed before
+	// the DER envelope, where one bad power value would fail the emit.
+	var stream struct {
+		Type string `json:"type"`
+	}
+	if json.Unmarshal(rawJSON, &stream) == nil && stream.Type == "inverter" {
+		return h.emitInverter(rawJSON, poll)
+	}
 	var env struct {
 		Type            string   `json:"type"`
 		W               *float64 `json:"w"`
@@ -663,13 +720,41 @@ func (h *HostEnv) emitTelemetry(rawJSON []byte) error {
 		return nil
 	}
 	if h.Telemetry != nil {
-		h.Telemetry.Update(h.DriverName, t, rawW, soc, rawJSON)
+		h.Telemetry.UpdateFromPoll(h.DriverName, t, rawW, soc, rawJSON, poll)
 	}
 	// Successful emit counts as a tick for health
 	if h.Telemetry != nil {
 		h.Telemetry.RecordDriverSuccess(h.DriverName)
 	}
 	return nil
+}
+
+// emitInverter keeps a driver's inverter stream: the AC stage of its battery
+// or hybrid inverter, which is not a DER (telemetry/inverter.go). It follows
+// the poll rules of a DER emit, so a poll whose reads failed drops it, but it
+// is no sign of life: a driver that sends only this goes stale.
+func (h *HostEnv) emitInverter(rawJSON []byte, poll uint64) error {
+	r, err := telemetry.ParseInverterReading(rawJSON)
+	if err != nil {
+		return fmt.Errorf("emit_telemetry: %w", err)
+	}
+	if h.bufferPollTelemetry(rawJSON) {
+		return nil
+	}
+	if h.Telemetry != nil {
+		h.Telemetry.UpdateInverter(h.DriverName, r, poll)
+	}
+	return nil
+}
+
+// dropNonFinite leaves out the top-level numbers JSON cannot carry, NaN and
+// ±Inf, so one failed register in an inverter emit does not lose the rest.
+func dropNonFinite(fields map[string]any) {
+	for key, value := range fields {
+		if f, ok := value.(float64); ok && (math.IsNaN(f) || math.IsInf(f, 0)) {
+			delete(fields, key)
+		}
+	}
 }
 
 // emitMetric buffers a scalar diagnostic metric for the long-format TS DB.
@@ -732,6 +817,26 @@ func (h *HostEnv) setWarmupS(s float64) {
 	h.mu.Lock()
 	h.WarmupS = s
 	h.mu.Unlock()
+}
+
+// setCommandTimeoutS records how long one driver call may run, in seconds.
+func (h *HostEnv) setCommandTimeoutS(s float64) {
+	h.mu.Lock()
+	h.CommandTimeoutS = s
+	h.mu.Unlock()
+}
+
+// CommandTimeout returns the call time the driver asked for, or 0.
+func (h *HostEnv) CommandTimeout() time.Duration {
+	if h == nil {
+		return 0
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.CommandTimeoutS <= 0 {
+		return 0
+	}
+	return time.Duration(h.CommandTimeoutS * float64(time.Second))
 }
 
 // DeviceModel returns the model name the driver reported, or "" if it
@@ -843,11 +948,11 @@ func (h *HostEnv) standingPollIntervalLocked() time.Duration {
 }
 
 // Bounds for an interval a driver returns from driver_poll. The control
-// loop ticks every two seconds by default, and a phone sees a reading once a
-// second over the relay, so a read faster than a second mostly costs the
-// device's bus; some catalog drivers return 200 ms or 50 ms. Through FTW
-// Cloud each poll reaches the phone as it lands, up to five a second, so a
-// driver that sets a faster interval is seen at that rate. The ceiling is half the default
+// loop ticks every two seconds by default, so a read faster than a second
+// mostly costs the device's bus; some catalog drivers return 200 ms or
+// 50 ms. Through FTW Cloud each poll reaches the phone as it lands, up to
+// five a second, so a driver that sets a faster interval is seen at that
+// rate. The ceiling is half the default
 // 60 s watchdog window, so a returned wait cannot make a driver stale by
 // itself: myuplink returns 60 s after a good read. A driver that needs longer
 // sets it with host.set_poll_interval, as the vehicle drivers do.

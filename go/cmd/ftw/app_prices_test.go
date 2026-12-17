@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/srcfl/ftw/go/internal/appproto"
+	"github.com/srcfl/ftw/go/internal/config"
 	"github.com/srcfl/ftw/go/internal/prices"
 	"github.com/srcfl/ftw/go/internal/state"
 )
@@ -146,5 +149,57 @@ func TestTheLookbackCoversTheLongestSlot(t *testing.T) {
 	}
 	if len(got) != 1 || got[0].StartMs != at {
 		t.Fatalf("the slot in progress was missed: %+v", got)
+	}
+}
+
+// The app and FTW Cloud get the rate the service taxes at, after its default.
+// A box that never set vat_percent taxes at 25 % and must say so, not send
+// the config's 0 as "no VAT".
+func TestAppPricesSendsTheServicesVATRate(t *testing.T) {
+	svc := prices.FromConfig(&config.Price{Provider: "sourceful", Zone: "SE3"}, nil, nil)
+	a := &appPrices{svc: svc}
+	if got := a.VATPercent(); got != 25 {
+		t.Fatalf("unset VAT went out as %v, want the default 25", got)
+	}
+	svc.SetApplier(prices.Applier{VATPercent: 25.5})
+	if got := a.VATPercent(); got != 25.5 {
+		t.Fatalf("after a reload VAT went out as %v, want 25.5", got)
+	}
+}
+
+// The summary walks the slots that start in its window, one at a time: no
+// lookback, since a row owns the slots that start in it, and half-open at
+// the far end like Slots, so a slot starting at midnight belongs to the next
+// day alone.
+func TestAppPricesVisitWalksSlotsStartingInTheWindow(t *testing.T) {
+	a, st := priceRig(t)
+	at := int64(1_760_000_000_000)
+	savePrices(t, st, "SE3", at, 60, 6)
+	savePrices(t, st, "NO2", at, 60, 6)
+
+	var got []int64
+	err := a.Visit(context.Background(), at+30*60_000, at+3*3_600_000, func(p appproto.PricePoint) error {
+		if p.LenMin != 60 {
+			t.Errorf("slot at %d is %d min long", p.StartMs, p.LenMin)
+		}
+		got = append(got, p.StartMs)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0] != at+3_600_000 || got[1] != at+2*3_600_000 {
+		t.Fatalf("visited %v, want SE3's slots at %d and %d", got, at+3_600_000, at+2*3_600_000)
+	}
+
+	// An error from the visitor ends the walk and comes back.
+	stop := errors.New("stop")
+	n := 0
+	err = a.Visit(context.Background(), at, at+6*3_600_000, func(appproto.PricePoint) error {
+		n++
+		return stop
+	})
+	if !errors.Is(err, stop) || n != 1 {
+		t.Fatalf("visited %d slots and returned %v after the visitor said stop", n, err)
 	}
 }

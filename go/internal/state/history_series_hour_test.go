@@ -1,10 +1,15 @@
 package state
 
-import (
-	"context"
-	"testing"
-	"time"
-)
+import "testing"
+
+// setSeriesHoursReady sets the marker that lets long charts read the hourly
+// summaries. Raw writes in a test keep those summaries up to date.
+func setSeriesHoursReady(t *testing.T, s *Store) {
+	t.Helper()
+	if _, err := s.history.Exec(`INSERT OR IGNORE INTO history_migrations(name) VALUES (?)`, seriesHoursMigration); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestHourlySeriesRollupMatchesRawYearBuckets(t *testing.T) {
 	s := freshStore(t)
@@ -20,11 +25,7 @@ func TestHourlySeriesRollupMatchesRawYearBuckets(t *testing.T) {
 	if err := s.RecordSamples(samples); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := s.ensureSeriesHours(ctx); err != nil {
-		t.Fatal(err)
-	}
+	setSeriesHoursReady(t, s)
 	until := int64(hours)*seriesHourMs - 1
 	got, err := s.LoadSeriesBuckets("meter", "pv_w", 0, until, hours)
 	if err != nil {
@@ -58,11 +59,7 @@ func TestHourlySeriesRollupKeepsPartialWindowEdges(t *testing.T) {
 	if err := s.RecordSamples(samples); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := s.ensureSeriesHours(ctx); err != nil {
-		t.Fatal(err)
-	}
+	setSeriesHoursReady(t, s)
 	got, err := s.LoadSeriesBuckets("meter", "grid_w", seriesHourMs-1, 2*seriesHourMs, 1)
 	if err != nil {
 		t.Fatal(err)
@@ -92,11 +89,7 @@ func TestHourlySeriesRollupUpdatesAfterLiveWrite(t *testing.T) {
 	if err := s.RecordSamples([]Sample{{Driver: "meter", Metric: "pv_w", TsMs: 0, Value: 1}}); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := s.ensureSeriesHours(ctx); err != nil {
-		t.Fatal(err)
-	}
+	setSeriesHoursReady(t, s)
 	if err := s.RecordSamples([]Sample{{Driver: "meter", Metric: "pv_w", TsMs: 1, Value: 3}}); err != nil {
 		t.Fatal(err)
 	}
@@ -119,11 +112,7 @@ func TestHourlySeriesRollupServesMultiDayChartsBelowHourBuckets(t *testing.T) {
 	if err := s.RecordSamples(samples); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := s.ensureSeriesHours(ctx); err != nil {
-		t.Fatal(err)
-	}
+	setSeriesHoursReady(t, s)
 	until := int64(hours)*seriesHourMs - 1
 	if BucketWidthMs(0, until, 200) >= seriesHourMs {
 		t.Fatalf("test setup: bucket should be finer than one hour")
@@ -153,11 +142,7 @@ func TestHourlySeriesRollupIgnoresDuplicateSamples(t *testing.T) {
 	if err := s.RecordSamples([]Sample{dup, {Driver: "meter", Metric: "pv_w", TsMs: 6, Value: 20}}); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := s.ensureSeriesHours(ctx); err != nil {
-		t.Fatal(err)
-	}
+	setSeriesHoursReady(t, s)
 	got, err := s.LoadSeriesBuckets("meter", "pv_w", 0, seriesHourMs, 1)
 	if err != nil {
 		t.Fatal(err)

@@ -178,10 +178,12 @@ func TestEVSiteScheduledEVMayImportOnCheapNight(t *testing.T) {
 	}
 }
 
-func TestEVSiteSurplusOnlyDoesNotClaimPVSoakWhenTogetherTheyWouldImport(t *testing.T) {
+func TestEVSiteSurplusOnlyTakesPVSoakWithoutImport(t *testing.T) {
 	// Battery plan 4 kW of 7.5 kW leftover — soak, not Pixii buying.
-	// The old live reader treated any meter import as grid-charge and
-	// offered the full leftover, so a 3Φ snap held while soak+EV imported.
+	// The car comes before battery charge (owner decision P1, 27 Oct
+	// 2026), so the car may take the soak; the battery takes what the
+	// car leaves. Together they never import, and the battery never
+	// discharges for the car.
 	start := evComboSiteStart()
 	site := newSiteClock(t, evSiteConfig{
 		Start: start,
@@ -191,15 +193,64 @@ func TestEVSiteSurplusOnlyDoesNotClaimPVSoakWhenTogetherTheyWouldImport(t *testi
 		PVW:   evComboPVW,
 	})
 	site.run(12)
-	const soakHeadroom = 3500.0 // leftover 7500 − soak 4000
 	for _, rec := range site.ticks {
-		if rec.N < 4 {
+		// The battery gives way one tick after the car's last raise, which
+		// waits for four readings after the first order.
+		if rec.N < 6 {
 			continue
 		}
-		if rec.EVW > soakHeadroom+loadpoint.SitePowerEpsW {
-			t.Fatalf("tick %d: surplus-only EV %.0f W claimed PV-soak (headroom %.0f); ticks=%s",
-				rec.N, rec.EVW, soakHeadroom, site.dumpTicks())
+		if rec.GridW > loadpoint.SitePowerEpsW {
+			t.Fatalf("tick %d: surplus-only EV %.0f W and battery %.0f W import %.0f W; ticks=%s",
+				rec.N, rec.EVW, rec.BatW, rec.GridW, site.dumpTicks())
 		}
+		if rec.BatW < -loadpoint.SitePowerEpsW {
+			t.Fatalf("tick %d: battery discharged %.0f W beside surplus-only EV %.0f W; ticks=%s",
+				rec.N, rec.BatW, rec.EVW, site.dumpTicks())
+		}
+	}
+}
+
+func TestEVSiteSurplusOnlyHoldsTheStepTheSunCovers(t *testing.T) {
+	// The battery takes what the car leaves, so the surplus the charger reads
+	// ends at or under a step the sun covers. The car must still reach that
+	// step and hold it, and never go over the leftover after the house (the
+	// harness checks that on each tick).
+	ampSteps := []float64{0}
+	for a := 6.0; a <= 16; a++ {
+		ampSteps = append(ampSteps, a*690)
+	}
+	for _, tc := range []struct {
+		name         string
+		steps        []float64
+		leftoverW    float64
+		batteryPlanW float64
+		want         float64
+	}{
+		{"nearer the higher step", nil, 6000, 0, 4140},
+		{"battery beside, under the higher step", nil, 6500, 4000, 4140},
+		{"battery beside, over the higher step", nil, 9500, 4000, 6900},
+		{"battery beside, at the charger's maximum", ampSteps, 11500, 4000, 11040},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lp := surplusOnlyGarage()
+			lp.AllowedStepsW = tc.steps // nil takes the harness's coarse table
+			pvW := -(evComboLoadW + tc.leftoverW)
+			site := newSiteClock(t, evSiteConfig{
+				Start:    evComboSiteStart(),
+				Plan:     injectedChargePlan(evComboSlotStart(), 120, tc.batteryPlanW, 0, evComboLoadW, pvW),
+				LP:       lp,
+				LoadW:    evComboLoadW,
+				PVW:      pvW,
+				BatCapWh: 200000,
+			})
+			site.run(600)
+			for _, rec := range site.ticks[500:] {
+				if rec.EVW != tc.want {
+					t.Fatalf("tick %d: EV %.0f W of %.0f W leftover, want %.0f W held (battery %.0f W, grid %.0f W)",
+						rec.N, rec.EVW, tc.leftoverW, tc.want, rec.BatW, rec.GridW)
+				}
+			}
+		})
 	}
 }
 

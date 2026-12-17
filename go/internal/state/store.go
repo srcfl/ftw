@@ -1,5 +1,5 @@
-// Package state stores durable goals and device state separately from SQLite
-// telemetry, with streaming Parquet archives for older samples.
+// Package state stores durable goals and device state separately from the
+// telemetry history. Every store is SQLite.
 package state
 
 import (
@@ -26,37 +26,28 @@ const (
 	// Increase it before a release that cannot safely reopen the same state.db
 	// with the prior Core version.
 	SchemaVersion = 7
-	// LegacyReleaseMarker is the value release notes publish in the legacy
-	// `<!-- ftw-state-schema:N -->` marker. Only Cores before v3.6.0-beta.1
-	// (schema 4 and older) read it. Those Cores copied their whole history
-	// before any update whose marker differed from their own schema, and on
-	// a Raspberry Pi with a large history that copy could not finish
-	// (#1302). Keep this at 4 so they skip the copy and update. Newer Cores
-	// read `<!-- ftw-state-schema-v2:N -->`, which carries SchemaVersion.
-	LegacyReleaseMarker = 4
 )
 
-// Store owns three SQLite databases:
+// Store owns three SQLite databases opened at startup:
 //   - history: samples, hourly summaries, energy ledger and dashboard history
 //   - db: state.db configuration, devices and learned state
 //   - cache: cache.db prices and forecasts; savings history needs past prices
 //
-// See heal.go for the boot-time integrity gate that populates healEvents.
+// forecast-archive.db is a fourth file, opened later by the forecast copier.
+// It is not on the boot path. See heal.go for the boot-time integrity gate
+// that populates healEvents.
 type Store struct {
 	aggregateHistory  atomic.Bool
 	history           *sql.DB
 	historyPath       string
-	historyImportMu   sync.Mutex
+	oldHistoryLeft    bool // v0.198 could still import some; set by OpenForCore
 	historyWriteMu    sync.Mutex
 	historyWriter     *historyWriter
-	historyMigration  *historyMigration
 	maintenanceRunMu  sync.Mutex
 	maintenanceCancel context.CancelFunc // guarded by maintenanceStatusMu
 	maintenancePaused int                // guarded by maintenanceStatusMu
 
-	archiveMu     sync.Mutex   // Serializes archive construction and retention.
-	archiveViewMu sync.RWMutex // Protects file publication/pruning against readers.
-	coldDir       string
+	archiveViewMu sync.RWMutex // Keeps rollups and pruning apart from readers.
 	db            *sql.DB
 	cache         *sql.DB
 	ts            *internCache
@@ -70,20 +61,22 @@ type Store struct {
 	// cache.db gets no marker: it is tiny + disposable, so it is always checked.
 	mainDBPath string
 
-	// healMu guards corrupt + verifyCancel. corrupt is set by the background
+	// healMu guards healEvents, corrupt, verifyCancel and verifyStopped. corrupt is set by the background
 	// integrity scan when it fails; Close consults it (a corrupt DB must NOT be
 	// marked clean). verifyCancel interrupts the in-flight background scan so
 	// Close can stop it before closing the DB — otherwise db.Close() blocks on
 	// the (multi-minute) scan, the clean marker never gets written, and the next
 	// boot is slow. verifyWG lets Close wait for the scan goroutine to unwind.
-	healMu       sync.Mutex
-	corrupt      bool
-	verifyCancel context.CancelFunc
-	verifyWG     sync.WaitGroup
-
-	seriesHourWG     sync.WaitGroup
-	seriesHourMu     sync.Mutex
-	seriesHourCancel context.CancelFunc
+	healMu        sync.Mutex
+	corrupt       bool
+	verifyCancel  context.CancelFunc
+	verifyStopped bool
+	verifyWG      sync.WaitGroup
+	// checkMu lets one CheckDatabases run at a time, so verifyCancel always
+	// names the one that runs.
+	checkMu sync.Mutex
+	// bucketsRead is where the check of ts_buckets goes on, under checkMu.
+	bucketsRead bucketPlace
 
 	maintenanceStatusMu sync.Mutex
 	maintenanceStatus   HistoryMaintenanceStatus
@@ -97,6 +90,25 @@ type Store struct {
 	deviceWriteMu  sync.Mutex
 	deviceCacheMu  sync.RWMutex
 	deviceCache    map[string]Device
+
+	// forecastLong is the long-term forecast archive. It stays nil until the
+	// copier opens it, so a slow or damaged analytics file cannot delay boot.
+	// forecastLongMu is held only to read or swap these fields, never for
+	// file work; forecastLongOpenMu keeps two opens apart.
+	forecastLongOpenMu sync.Mutex
+	forecastLongMu     sync.Mutex
+	forecastLong       *ForecastLongArchive
+	forecastLongClosed bool
+	// forecastLongDropped is a handle Sync closed after a corruption code.
+	// The next open moves the file aside without quick_check, once the last
+	// read on that handle has ended.
+	forecastLongDropped *sql.DB
+	forecastLongStatus  *ForecastLongArchiveStatus
+
+	// lifetimeMu orders LifetimeEnergy reads; lifetimeShown is the highest
+	// total returned since the floor row was last saved.
+	lifetimeMu    sync.Mutex
+	lifetimeShown LifetimeEnergy
 }
 
 // Open initializes (or creates) the precious state.db at path plus the
@@ -104,57 +116,6 @@ type Store struct {
 // then runs all migrations. The connection pragmas (WAL, synchronous(NORMAL),
 // foreign_keys, busy_timeout) and a small pool live in openRaw — see heal.go.
 func Open(path string) (*Store, error) {
-	return openStore(path, "", false, nil)
-}
-
-// OpenWithLegacyHistory is the synchronous entry point for offline tools.
-// Core uses OpenWithBackgroundHistory so raw history does not block startup.
-func OpenWithLegacyHistory(path, coldDir string) (*Store, error) {
-	s, err := openStore(path, coldDir, true, nil)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.ensureSeriesHours(context.Background()); err != nil {
-		s.Close()
-		return nil, err
-	}
-	return s, nil
-}
-
-// OpenWithBackgroundHistory seeds the catalog and energy accounting before
-// starting telemetry. Frozen raw samples and Parquet then import in bounded
-// transactions while the same primary database serves live readers and writers.
-// A later boot whose SQLite import already verified every source does not
-// start an import or report import progress.
-func OpenWithBackgroundHistory(path, coldDir string, onProgress func(HistoryMigrationStatus)) (*Store, error) {
-	m := newHistoryMigration(onProgress)
-	s, err := openStore(path, coldDir, false, m)
-	if err != nil {
-		m.cancel()
-		return nil, err
-	}
-	idle, err := s.legacyHistoryIdle()
-	if err != nil {
-		s.historyMigration = nil
-		m.cancel()
-		s.Close()
-		return nil, err
-	}
-	if idle {
-		s.historyMigration = nil
-		m.cancel()
-		if onProgress != nil {
-			onProgress(s.HistoryMigrationStatus())
-		}
-		s.CompactIfBloated()
-		s.startSeriesHourBackfill()
-		return s, nil
-	}
-	go s.runHistoryMigration(coldDir)
-	return s, nil
-}
-
-func openStore(path, coldDir string, importLegacy bool, migration *historyMigration) (*Store, error) {
 	if err := requireConvertedBeta(path); err != nil {
 		return nil, err
 	}
@@ -184,7 +145,7 @@ func openStore(path, coldDir string, importLegacy bool, migration *historyMigrat
 	slog.Info("state: integrity gate complete", "elapsed", time.Since(tGate).Round(time.Millisecond))
 
 	s := &Store{
-		db: db, cache: cache, ts: newInternCache(), mainDBPath: absolutePath, historyMigration: migration, coldDir: coldDir,
+		db: db, cache: cache, ts: newInternCache(), mainDBPath: absolutePath,
 	}
 	for _, ev := range []*HealEvent{stEv, caEv} {
 		if ev != nil {
@@ -193,11 +154,6 @@ func openStore(path, coldDir string, importLegacy bool, migration *historyMigrat
 	}
 	tMig := time.Now()
 	if err := s.migrate(); err != nil {
-		db.Close()
-		cache.Close()
-		return nil, err
-	}
-	if err := s.migrateLegacyTierSplit(); err != nil {
 		db.Close()
 		cache.Close()
 		return nil, err
@@ -218,7 +174,7 @@ func openStore(path, coldDir string, importLegacy bool, migration *historyMigrat
 	// either passed quick_check, was restored from snapshot, or rebuilt fresh), so
 	// the next boot can SKIP the (slow on a large DB) integrity check. The marker
 	// persists across restarts and crashes — it does NOT depend on a clean Close.
-	// Only VerifyInBackground finding corruption removes it, which forces the next
+	// Only CheckDatabases finding corruption removes it, which forces the next
 	// boot to run the full check + heal. This is what makes restarts reliably fast.
 	if err := s.openHistory(); err != nil {
 		db.Close()
@@ -227,6 +183,22 @@ func openStore(path, coldDir string, importLegacy bool, migration *historyMigrat
 	}
 	s.historyWriter = newHistoryWriter(s)
 	writeCleanMarker(path)
+	return s, nil
+}
+
+// OpenForCore opens the store Core runs on. SQLite holds its writer lock while
+// it builds the forecast index, so that comes before any live writer. It also
+// says in the log what an older release left in coldDir.
+func OpenForCore(path, coldDir string) (*Store, error) {
+	s, err := Open(path)
+	if err != nil {
+		return nil, err
+	}
+	s.prepareForecastHourlyIndex()
+	// Without the marker long charts read more rows; that is no reason to stop.
+	if err := s.noteOldHistory(context.Background(), coldDir); err != nil {
+		slog.Warn("could not check for old history", "err", err)
+	}
 	return s, nil
 }
 
@@ -268,7 +240,7 @@ func OpenBackupSource(path string) (*Store, error) {
 		}
 		if beta != "" && active == "" {
 			db.Close()
-			return nil, errors.New("convert beta history before making a portable backup; frozen legacy tables are not a complete backup")
+			return nil, errors.New("this box still has DuckDB beta history: convert it with ftw-history-migrate from release v0.142.1-beta.1 before making a portable backup")
 		}
 		if active != "" {
 			if _, err := os.Stat(s.historyPath); err != nil {
@@ -301,8 +273,11 @@ func (s *Store) Close() error {
 	}
 	err := s.StopHistory()
 	if s.history != nil {
+		// The last totals shown to others become the floor a restart reads.
+		err = errors.Join(err, s.saveLifetimeFloor(context.Background()))
 		err = errors.Join(err, s.history.Close())
 	}
+	err = errors.Join(err, s.closeForecastLongArchive())
 	if s.cache != nil {
 		err = errors.Join(err, s.cache.Close())
 	}
@@ -330,21 +305,12 @@ func (s *Store) StopHistory() error {
 	// instead of being SIGKILLed mid-close.
 	s.healMu.Lock()
 	cancel := s.verifyCancel
+	s.verifyStopped = true
 	s.healMu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
 	s.verifyWG.Wait()
-	if s.historyMigration != nil {
-		s.historyMigration.cancel()
-		<-s.historyMigration.done
-	}
-	s.seriesHourMu.Lock()
-	if s.seriesHourCancel != nil {
-		s.seriesHourCancel()
-	}
-	s.seriesHourMu.Unlock()
-	s.seriesHourWG.Wait()
 
 	if s.historyWriter != nil {
 		return s.historyWriter.close()
@@ -369,83 +335,29 @@ func resolveMainDBPath(path string) (string, error) {
 	return filepath.Join(parent, filepath.Base(absolute)), nil
 }
 
-// VerifyInBackground runs the integrity check OFF the startup hot path. Call it
-// once, after the app is already serving. A clean-shutdown boot skips the
-// blocking check (see openChecked) so startup stays fast on a multi-GB DB; this
-// is the belt-and-suspenders pass that still catches at-rest corruption (e.g.
-// SD-card rot) without making control wait. On failure it logs loudly and arms a
-// full check + heal for the next boot: it marks the Store corrupt (so Close
-// leaves no clean marker) and removes any existing marker.
-func (s *Store) VerifyInBackground() {
-	if s == nil || s.db == nil {
-		return
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	s.healMu.Lock()
-	s.verifyCancel = cancel
-	s.healMu.Unlock()
-	s.verifyWG.Add(1)
-	go func() {
-		defer s.verifyWG.Done()
-		s.verifyOnce(ctx)
-	}()
-}
-
-// verifyOnce is the synchronous body of VerifyInBackground (split out so it is
-// directly testable). It runs quick_check on state.db and, on failure, arms a
-// heal for the next boot. A ctx cancellation (Close interrupting the scan on
-// shutdown) is NOT a failure — the check simply didn't finish, so we leave the
-// DB's clean status untouched.
-func (s *Store) verifyOnce(ctx context.Context) {
-	t0 := time.Now()
-	ok, err := quickCheckContext(ctx, s.db)
-	if err == nil && ok {
-		slog.Info("state: background integrity check passed",
-			"elapsed", time.Since(t0).Round(time.Millisecond))
-		return
-	}
-	if ctx.Err() != nil {
-		slog.Info("state: background integrity check aborted (shutdown)",
-			"elapsed", time.Since(t0).Round(time.Millisecond))
-		return
-	}
-	// A malformed image surfaces as an error rather than an "ok != 'ok'" row, so
-	// treat ANY non-clean result as corruption: arm a heal for the next boot
-	// (don't leave a clean marker). The next boot's openChecked runs the full
-	// check and restores from snapshot if the damage is real; a transient error
-	// just costs one slower boot.
-	slog.Error("state: BACKGROUND INTEGRITY CHECK FAILED — state.db is not clean; "+
-		"it will be checked and healed from snapshot on the next restart", "err", err)
-	s.healMu.Lock()
-	s.corrupt = true
-	s.healMu.Unlock()
-	if s.mainDBPath != "" {
-		_ = os.Remove(cleanMarkerPath(s.mainDBPath))
-	}
-}
-
 // HealEvents returns the corruption-recovery events from this boot (nil = a
 // clean boot). Surfaced on /api/health so DB corruption is never silent.
 func (s *Store) HealEvents() []HealEvent {
 	if s == nil {
 		return nil
 	}
-	return s.healEvents
+	s.healMu.Lock()
+	defer s.healMu.Unlock()
+	return append([]HealEvent(nil), s.healEvents...)
 }
 
-// SnapshotTo writes a self-contained, defragmented copy of the database
-// to dstPath. The source DB remains open for the duration; readers and writers
-// continue unimpeded. This compact copy is for automatic corruption recovery;
-// it intentionally omits bulky time-series tables. User-visible update
-// rollback must use BackupToCompressed instead.
-//
-// dstPath must not exist — SQLite refuses to overwrite an existing file.
-// Safe to call while the Store is serving live traffic.
+// RecordHealEvent adds a recovery made outside Open, such as HealBeforeLoad.
+func (s *Store) RecordHealEvent(ev HealEvent) {
+	s.healMu.Lock()
+	s.healEvents = append(s.healEvents, ev)
+	s.healMu.Unlock()
+}
+
 // snapshotExcludedTables lists tables whose contents are intentionally
-// dropped from compact recovery snapshots. They're the bulky time-series stores
-// — recoverable from cold parquet roll-off, so excluding them from
-// snapshots drops disk + wall-clock cost while retaining the config, planner,
-// identity, and model state needed for corruption recovery.
+// dropped from compact recovery snapshots. They're the bulky time-series
+// stores; history.db holds the live ones, so excluding them from snapshots
+// drops disk + wall-clock cost while retaining the config, planner, identity,
+// and model state needed for corruption recovery.
 //
 // 2026-05-25 measurement on a 1 GB state.db: VACUUM INTO took ~30 s
 // and produced a 1 GB snapshot. After this exclusion the same path
@@ -456,105 +368,32 @@ var snapshotExcludedTables = map[string]bool{
 	"history_cold": true,
 	"ts_samples":   true,
 	// ~85 kB JSON per replan (measured 485 MB at 30 d retention on a real
-	// site) and recoverable from the diagnostics Parquet rolloff — the same
-	// rationale as ts_samples. Including it made every snapshot ~470 MB.
+	// site), and nothing Core needs to run. Including it made every snapshot
+	// ~470 MB.
 	"planner_diagnostics": true,
 }
 
+// SnapshotTo writes a compact copy of state.db to dstPath for automatic
+// corruption recovery. It omits snapshotExcludedTables; update rollback
+// must use BackupToCompressed instead. dstPath must not exist.
+//
+// The copy reads one SQLite snapshot and writes it the way a live backup
+// copies state: short synced batches, checked against the source, with a
+// pause between them. One unbounded INSERT ... SELECT per table left tens of
+// megabytes dirty for a single fsync, and on an SD card live history commits
+// waited behind it past their deadline (#1554).
 func (s *Store) SnapshotTo(dstPath string) error {
 	if s == nil || s.db == nil {
 		return fmt.Errorf("store: snapshot on nil store")
 	}
-	// Single-quote escape for ATTACH DATABASE path literal — bind
-	// parameters aren't honoured at the SQL grammar level. The caller
-	// constructs dstPath, but defence in depth.
-	escaped := strings.ReplaceAll(dstPath, "'", "''")
-
-	// Refuse to overwrite an existing destination. The old VACUUM INTO
-	// path errored implicitly; the ATTACH path would happily append
-	// into a pre-existing schema, which would silently corrupt a stale
-	// snapshot. The caller builds a unique path per snapshot, so a
-	// collision is a bug worth surfacing.
+	// Never write into an older file: a stale schema would merge with this copy.
 	if _, err := os.Stat(dstPath); err == nil {
 		return fmt.Errorf("snapshot: destination already exists: %s", dstPath)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("snapshot: stat dst %s: %w", dstPath, err)
 	}
-
-	// Use a single connection so ATTACH state survives across statements.
-	// db.Exec acquires a fresh connection each call, which would break
-	// the ATTACH binding.
-	conn, err := s.db.Conn(context.Background())
-	if err != nil {
-		return fmt.Errorf("snapshot: acquire conn: %w", err)
-	}
-	defer conn.Close()
-
-	ctx := context.Background()
-	if _, err := conn.ExecContext(ctx, fmt.Sprintf("ATTACH DATABASE '%s' AS snap", escaped)); err != nil {
-		return fmt.Errorf("snapshot: attach %s: %w", dstPath, err)
-	}
-	// Detach on every exit path so the connection is clean when returned
-	// to the pool.
-	defer func() { _, _ = conn.ExecContext(ctx, "DETACH DATABASE snap") }()
-
-	// Walk the source schema, replay each essential CREATE on snap, and
-	// stream the rows over. sqlite_master.sql carries the original
-	// CREATE text — we rewrite the leading identifier so it lands in
-	// the attached DB instead of main. Strict-mode tables and WITHOUT
-	// ROWID survive unchanged because the substring is purely
-	// "TABLE name" → "TABLE snap.name", before any column / option
-	// clauses.
-	rows, err := conn.QueryContext(ctx,
-		`SELECT type, name, tbl_name, sql FROM main.sqlite_master
-		 WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'
-		 ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 ELSE 2 END, name`)
-	if err != nil {
-		return fmt.Errorf("snapshot: list schema: %w", err)
-	}
-	var items []snapshotSchemaRow
-	for rows.Next() {
-		var r snapshotSchemaRow
-		if err := rows.Scan(&r.objType, &r.name, &r.tblName, &r.sqlText); err != nil {
-			_ = rows.Close()
-			return fmt.Errorf("snapshot: scan schema: %w", err)
-		}
-		items = append(items, r)
-	}
-	if err := rows.Close(); err != nil {
-		return fmt.Errorf("snapshot: close schema rows: %w", err)
-	}
-
-	for _, r := range items {
-		// Skip objects belonging to excluded tables — their CREATE
-		// statements would otherwise re-introduce empty placeholder
-		// tables on the destination.
-		if snapshotExcludedTables[r.name] || snapshotExcludedTables[r.tblName] {
-			continue
-		}
-		snapSQL, err := rewriteCreateForAttachedDB(r.sqlText, r.objType, r.name)
-		if err != nil {
-			return fmt.Errorf("snapshot: rewrite CREATE for %s: %w", r.name, err)
-		}
-		if _, err := conn.ExecContext(ctx, snapSQL); err != nil {
-			return fmt.Errorf("snapshot: create %s on snap: %w", r.name, err)
-		}
-	}
-
-	// Copy each essential table's rows over in parent-before-child order.
-	// Alphabetic sqlite_master order is not safe when a schema contains FKs.
-	copyItems, err := snapshotTableCopyOrder(ctx, conn, items, snapshotExcludedTables)
-	if err != nil {
-		return fmt.Errorf("snapshot: order tables: %w", err)
-	}
-	for _, r := range copyItems {
-		if r.objType != "table" {
-			continue
-		}
-		if _, err := conn.ExecContext(ctx,
-			fmt.Sprintf("INSERT INTO snap.%q SELECT * FROM main.%q", r.name, r.name)); err != nil {
-			return fmt.Errorf("snapshot: copy table %s: %w", r.name, err)
-		}
+	if err := s.copyStateTables(context.Background(), dstPath, snapshotExcludedTables); err != nil {
+		return fmt.Errorf("snapshot: %w", err)
 	}
 	return nil
 }
@@ -649,12 +488,8 @@ func (s *Store) backupToCompressedContext(parent context.Context, dstPath string
 	release := HoldBackupScratch(filepath.Dir(rawPath))
 	defer release()
 	reportBackupProgress(report, BackupProgress{Phase: BackupPhaseCopying})
-	if err := s.copyStateForBackup(ctx, rawPath); err != nil {
-		return fmt.Errorf("backup state: %w", err)
-	}
-
-	if err := s.exportHistoryToSQLite(ctx, rawPath); err != nil {
-		return fmt.Errorf("backup history: %w", err)
+	if err := s.exportDatabase(ctx, rawPath); err != nil {
+		return err
 	}
 
 	if capture != nil {
@@ -756,121 +591,8 @@ type snapshotSchemaRow struct {
 	sqlText string
 }
 
-func snapshotTableCopyOrder(ctx context.Context, conn *sql.Conn, items []snapshotSchemaRow, excluded map[string]bool) ([]snapshotSchemaRow, error) {
-	tables := make([]snapshotSchemaRow, 0)
-	byName := make(map[string]snapshotSchemaRow)
-	for _, r := range items {
-		if r.objType != "table" || excluded[r.name] {
-			continue
-		}
-		tables = append(tables, r)
-		byName[r.name] = r
-	}
-
-	deps := make(map[string][]string, len(tables))
-	for _, r := range tables {
-		rows, err := conn.QueryContext(ctx, "PRAGMA main.foreign_key_list("+sqliteIdent(r.name)+")")
-		if err != nil {
-			return nil, fmt.Errorf("foreign_key_list %s: %w", r.name, err)
-		}
-		for rows.Next() {
-			var id, seq int
-			var parent, from, to, onUpdate, onDelete, match string
-			if err := rows.Scan(&id, &seq, &parent, &from, &to, &onUpdate, &onDelete, &match); err != nil {
-				_ = rows.Close()
-				return nil, fmt.Errorf("scan foreign_key_list %s: %w", r.name, err)
-			}
-			if parent != r.name && !excluded[parent] {
-				deps[r.name] = append(deps[r.name], parent)
-			}
-		}
-		if err := rows.Close(); err != nil {
-			return nil, fmt.Errorf("close foreign_key_list %s: %w", r.name, err)
-		}
-	}
-
-	visiting := make(map[string]bool, len(tables))
-	visited := make(map[string]bool, len(tables))
-	ordered := make([]snapshotSchemaRow, 0, len(tables))
-	var visit func(string) error
-	visit = func(name string) error {
-		if visited[name] {
-			return nil
-		}
-		if visiting[name] {
-			return fmt.Errorf("foreign-key cycle involving %s", name)
-		}
-		row, ok := byName[name]
-		if !ok {
-			return nil
-		}
-		visiting[name] = true
-		for _, dep := range deps[name] {
-			if err := visit(dep); err != nil {
-				return err
-			}
-		}
-		visiting[name] = false
-		visited[name] = true
-		ordered = append(ordered, row)
-		return nil
-	}
-	for _, r := range tables {
-		if err := visit(r.name); err != nil {
-			return nil, err
-		}
-	}
-	return ordered, nil
-}
-
 func sqliteIdent(name string) string {
 	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
-}
-
-// rewriteCreateForAttachedDB rewrites the leading object identifier
-// in a CREATE statement so it targets the attached snap database
-// instead of main. SQLite's sqlite_master.sql column stores the
-// statement verbatim, without an explicit database prefix; we add
-// "snap." before the object name without touching any of the column
-// definitions or table options that follow.
-func rewriteCreateForAttachedDB(stmt, objType, name string) (string, error) {
-	// Find the object-type keyword and the name token that follows it.
-	// Case-insensitive search keeps the rewrite robust against future
-	// migrations that capitalise differently.
-	lower := strings.ToLower(stmt)
-	kw := strings.ToLower(objType)
-	idx := strings.Index(lower, " "+kw+" ")
-	if idx < 0 {
-		// Try start-of-string in case the prefix shape changes.
-		if strings.HasPrefix(lower, kw+" ") {
-			idx = -1
-		} else {
-			return "", fmt.Errorf("cannot locate %q in CREATE statement", objType)
-		}
-	}
-	// idx points to the space before the keyword; skip past the
-	// keyword token to land on the column where the identifier starts.
-	afterKw := idx + 1 + len(kw) + 1
-	if idx < 0 {
-		afterKw = len(kw) + 1
-	}
-	// IF NOT EXISTS clause precedes the name; advance past it.
-	rest := stmt[afterKw:]
-	restLower := strings.ToLower(rest)
-	if strings.HasPrefix(restLower, "if not exists ") {
-		afterKw += len("if not exists ")
-		rest = stmt[afterKw:]
-	}
-	// Find the unquoted name in `rest`. SQLite identifiers can be
-	// bare, quoted with double quotes, or backticked — sqlite_master
-	// almost always returns the bare form for our migrations. Locate
-	// the first occurrence of `name` and prefix it with "snap.".
-	nameIdx := strings.Index(rest, name)
-	if nameIdx < 0 {
-		return "", fmt.Errorf("cannot locate name %q in CREATE statement", name)
-	}
-	rewritten := stmt[:afterKw+nameIdx] + "snap." + stmt[afterKw+nameIdx:]
-	return rewritten, nil
 }
 
 func (s *Store) migrate() error {
@@ -884,11 +606,6 @@ func (s *Store) migrate() error {
 		`CREATE TABLE IF NOT EXISTS events (
 			ts_ms INTEGER PRIMARY KEY NOT NULL,
 			event TEXT NOT NULL
-		)`,
-		// telemetry snapshots for crash recovery
-		`CREATE TABLE IF NOT EXISTS telemetry (
-			key TEXT PRIMARY KEY NOT NULL,
-			json TEXT NOT NULL
 		)`,
 		// battery models (JSON-serialized), keyed by driver name
 		`CREATE TABLE IF NOT EXISTS battery_models (
@@ -930,9 +647,8 @@ func (s *Store) migrate() error {
 		// horizon_slots so the timeline UI can render summary rows without
 		// unmarshalling every JSON blob.
 		//
-		// Retention: DiagnosticsRecentRetention (7 d) in SQLite. Plain history
-		// maintenance deletes older rows; the older aggregate path rolled them
-		// to <coldDir>/diagnostics/YYYY/MM/DD.parquet first.
+		// Retention: DiagnosticsRecentRetention (7 d). Plain history
+		// maintenance deletes older rows.
 		`CREATE TABLE IF NOT EXISTS planner_diagnostics (
 			ts_ms          INTEGER PRIMARY KEY NOT NULL,
 			reason         TEXT    NOT NULL,
@@ -981,6 +697,49 @@ func (s *Store) migrate() error {
 			error      TEXT NOT NULL DEFAULT ''
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_notification_log_ts ON notification_log(ts_ms DESC)`,
+		// control_journal: each stretch a subject held one control verdict
+		// (control_journal.go). Small; kept in recovery snapshots.
+		`CREATE TABLE IF NOT EXISTS control_journal (
+			id            INTEGER PRIMARY KEY AUTOINCREMENT,
+			subject       TEXT NOT NULL,
+			driver        TEXT NOT NULL DEFAULT '',
+			kind          TEXT NOT NULL DEFAULT '',
+			status        TEXT NOT NULL,
+			reason        TEXT NOT NULL DEFAULT '',
+			severity      TEXT NOT NULL DEFAULT '',
+			mode          TEXT NOT NULL DEFAULT '',
+			start_ms      INTEGER NOT NULL,
+			end_ms        INTEGER,
+			updated_ms    INTEGER NOT NULL,
+			samples       INTEGER NOT NULL DEFAULT 0,
+			requested_n   INTEGER NOT NULL DEFAULT 0,
+			requested_min REAL,
+			requested_max REAL,
+			requested_sum REAL NOT NULL DEFAULT 0,
+			actual_n      INTEGER NOT NULL DEFAULT 0,
+			actual_min    REAL,
+			actual_max    REAL,
+			actual_sum    REAL NOT NULL DEFAULT 0,
+			first_json    TEXT NOT NULL DEFAULT '{}',
+			last_json     TEXT NOT NULL DEFAULT '{}'
+		) STRICT`,
+		`CREATE INDEX IF NOT EXISTS idx_control_journal_start ON control_journal(start_ms DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_control_journal_open ON control_journal(end_ms) WHERE end_ms IS NULL`,
+		// log_digest: warning and error patterns per hour (log_digest.go),
+		// so the support file can show a week of them. At most a few hundred
+		// rows an hour, pruned after eight days; kept in recovery snapshots.
+		`CREATE TABLE IF NOT EXISTS log_digest (
+			hour_ms  INTEGER NOT NULL,
+			level    TEXT NOT NULL,
+			driver   TEXT NOT NULL DEFAULT '',
+			pattern  TEXT NOT NULL,
+			msg      TEXT NOT NULL,
+			attrs    TEXT NOT NULL DEFAULT '',
+			count    INTEGER NOT NULL,
+			first_ms INTEGER NOT NULL,
+			last_ms  INTEGER NOT NULL,
+			PRIMARY KEY (hour_ms, level, driver, pattern)
+		) STRICT`,
 
 		// Independently installed Lua drivers. Content lives on disk; SQLite
 		// records activation history and the exact previous artifact used for
@@ -1174,83 +933,20 @@ func (s *Store) addColumn(table, column, decl string) error {
 	return nil
 }
 
-// migrateLegacyTierSplit moves prices/forecasts rows from a pre-tiering
-// state.db into cache.db, then drops them from state.db. Idempotent: a no-op
-// once state.db has no such tables. Best-effort on copy — a read failure on the
-// (possibly corrupt) source is logged and skipped, since the data is
-// re-fetchable.
-func (s *Store) migrateLegacyTierSplit() error {
-	for _, tbl := range []string{"prices", "forecasts"} {
-		var name string
-		err := s.db.QueryRow(
-			`SELECT name FROM sqlite_master WHERE type='table' AND name=?`, tbl).Scan(&name)
-		if errors.Is(err, sql.ErrNoRows) {
-			continue // already migrated / fresh install
-		}
-		if err != nil {
-			return fmt.Errorf("legacy check %s: %w", tbl, err)
-		}
-		if err := s.copyTableToCache(tbl); err != nil {
-			slog.Warn("legacy tier migration: copy failed, skipping (data re-fetchable)",
-				"table", tbl, "err", err)
-		}
-		if _, err := s.db.Exec(`DROP TABLE ` + tbl); err != nil {
-			return fmt.Errorf("drop legacy %s: %w", tbl, err)
-		}
-		slog.Info("migrated legacy table to cache.db", "table", tbl)
-	}
-	return nil
-}
-
-// copyTableToCache streams every row of tbl from state.db into the
-// already-created cache.db table via a parameterized INSERT OR IGNORE.
-func (s *Store) copyTableToCache(tbl string) error {
-	rows, err := s.db.Query(`SELECT * FROM ` + tbl)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	cols, err := rows.Columns()
-	if err != nil {
-		return err
-	}
-	placeholders := make([]string, len(cols))
-	for i := range placeholders {
-		placeholders[i] = "?"
-	}
-	insert := fmt.Sprintf(`INSERT OR IGNORE INTO %s (%s) VALUES (%s)`,
-		tbl, strings.Join(cols, ","), strings.Join(placeholders, ","))
-
-	tx, err := s.cache.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	for rows.Next() {
-		vals := make([]any, len(cols))
-		ptrs := make([]any, len(cols))
-		for i := range vals {
-			ptrs[i] = &vals[i]
-		}
-		if err := rows.Scan(ptrs...); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(insert, vals...); err != nil {
-			return err
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
 // ---- Config key-value ----
 
 // SaveConfig writes a config k/v. Upserts on conflict.
 func (s *Store) SaveConfig(key, value string) error {
 	return s.durableConfigWrite(func(tx *sql.Tx) error {
 		_, err := tx.Exec(`INSERT INTO config (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`, key, value)
+		return err
+	})
+}
+
+// DeleteConfig removes a config k/v. A missing key is not an error.
+func (s *Store) DeleteConfig(key string) error {
+	return s.durableConfigWrite(func(tx *sql.Tx) error {
+		_, err := tx.Exec(`DELETE FROM config WHERE key = ?`, key)
 		return err
 	})
 }
@@ -1299,27 +995,6 @@ func (s *Store) RecentEvents(limit int) ([]Event, error) {
 type Event struct {
 	TsMs  int64
 	Event string
-}
-
-// ---- Telemetry snapshots ----
-
-// SaveTelemetry stores the latest known state of one DER key for crash recovery.
-func (s *Store) SaveTelemetry(key, json string) error {
-	_, err := s.db.Exec(`INSERT INTO telemetry (key, json) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET json = excluded.json`, key, json)
-	return err
-}
-
-// LoadTelemetry returns the most recent saved JSON blob for a key.
-func (s *Store) LoadTelemetry(key string) (string, bool) {
-	var v string
-	err := s.db.QueryRow(`SELECT json FROM telemetry WHERE key = ?`, key).Scan(&v)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", false
-	}
-	if err != nil {
-		return "", false
-	}
-	return v, true
 }
 
 // ---- Battery models ----
@@ -1498,6 +1173,28 @@ func (s *Store) LoadHistoryContext(ctx context.Context, sinceMs, untilMs int64, 
 	return s.loadArchiveHistory(ctx, sinceMs, untilMs, maxPoints)
 }
 
+// historyTierUnion is every stored power row in a range, one per ts_ms:
+// the hot tier over warm over cold, then the dashboard aggregates. COALESCE
+// to 0 so NULL columns (from partial aggregations) scan cleanly; a row's
+// missing flags say which of them were not measured.
+const historyTierUnion = `
+		WITH all_rows AS (
+			SELECT ts_ms, grid_w, pv_w, bat_w, load_w, bat_soc, 0 AS tier,1 AS n,1 AS resolution_ms,ts_ms AS first_ms,0 AS missing FROM history_hot
+			WHERE ts_ms BETWEEN ? AND ?
+			UNION ALL
+			SELECT ts_ms, grid_w, pv_w, bat_w, load_w, bat_soc, 1,1,900000,ts_ms,0 FROM history_warm
+			WHERE ts_ms BETWEEN ? AND ?
+			UNION ALL
+			SELECT ts_ms, grid_w, pv_w, bat_w, load_w, bat_soc, 2,1,86400000,ts_ms,0 FROM history_cold
+			WHERE ts_ms BETWEEN ? AND ?
+		UNION ALL SELECT last_ms,grid_w,pv_w,bat_w,load_w,bat_soc,-1,n,d.resolution_ms,first_ms,COALESCE(q.missing,0) FROM history_dashboard d LEFT JOIN history_quality q ON q.kind='dashboard' AND q.start_ms=d.start_ms AND q.resolution_ms=d.resolution_ms WHERE last_ms BETWEEN ? AND ?
+		UNION ALL SELECT last_ms,grid_w,pv_w,bat_w,load_w,bat_soc,-2,n,d.resolution_ms,first_ms,COALESCE(q.missing,0) FROM history_dashboard_partial d LEFT JOIN history_quality q ON q.kind='partial_dashboard' AND q.start_ms=d.start_ms AND q.resolution_ms=d.resolution_ms WHERE last_ms BETWEEN ? AND ?
+ ),
+		deduped AS (
+			SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY ts_ms ORDER BY tier) AS rn FROM all_rows) WHERE rn=1
+		)
+	`
+
 func (s *Store) loadArchiveHistory(ctx context.Context, sinceMs, untilMs int64, maxPoints int) ([]HistoryPoint, error) {
 	if maxPoints > maxSeriesBuckets {
 		return nil, ErrHistoryQueryLimit
@@ -1530,29 +1227,9 @@ func (s *Store) loadArchiveHistory(ctx context.Context, sinceMs, untilMs int64, 
 		bucketMs = max(sourceWidth, ((bucketMs+sourceWidth-1)/sourceWidth)*sourceWidth)
 		queryFrom = bucketStart(sinceMs, ArchiveResolutionMS)
 	}
-	// Union across all three tiers. Dedupe on ts_ms preferring hot over warm over cold.
-	// COALESCE to 0 so NULL columns (from partial aggregations) scan cleanly.
-	const tierUnion = `
-		WITH all_rows AS (
-			SELECT ts_ms, grid_w, pv_w, bat_w, load_w, bat_soc, 0 AS tier,1 AS n,1 AS resolution_ms,ts_ms AS first_ms,0 AS missing FROM history_hot
-			WHERE ts_ms BETWEEN ? AND ?
-			UNION ALL
-			SELECT ts_ms, grid_w, pv_w, bat_w, load_w, bat_soc, 1,1,900000,ts_ms,0 FROM history_warm
-			WHERE ts_ms BETWEEN ? AND ?
-			UNION ALL
-			SELECT ts_ms, grid_w, pv_w, bat_w, load_w, bat_soc, 2,1,86400000,ts_ms,0 FROM history_cold
-			WHERE ts_ms BETWEEN ? AND ?
-		UNION ALL SELECT last_ms,grid_w,pv_w,bat_w,load_w,bat_soc,-1,n,d.resolution_ms,first_ms,COALESCE(q.missing,0) FROM history_dashboard d LEFT JOIN history_quality q ON q.kind='dashboard' AND q.start_ms=d.start_ms AND q.resolution_ms=d.resolution_ms WHERE last_ms BETWEEN ? AND ?
-		UNION ALL SELECT last_ms,grid_w,pv_w,bat_w,load_w,bat_soc,-2,n,d.resolution_ms,first_ms,COALESCE(q.missing,0) FROM history_dashboard_partial d LEFT JOIN history_quality q ON q.kind='partial_dashboard' AND q.start_ms=d.start_ms AND q.resolution_ms=d.resolution_ms WHERE last_ms BETWEEN ? AND ?
- ),
-		deduped AS (
-			SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY ts_ms ORDER BY tier) AS rn FROM all_rows) WHERE rn=1
-		)
-	`
-	rangeUnion := tierUnion
+	rangeUnion := historyTierUnion
 	if sourceMode {
-		rangeUnion = strings.ReplaceAll(tierUnion, "ts_ms BETWEEN ? AND ?", "ts_ms >= ? AND ts_ms < ?")
-		rangeUnion = strings.ReplaceAll(rangeUnion, "last_ms BETWEEN ? AND ?", "last_ms >= ? AND last_ms < ?")
+		rangeUnion = halfOpenHistoryRange(historyTierUnion)
 	}
 	var (
 		rows     *sql.Rows
@@ -1983,23 +1660,36 @@ func (s *Store) SavePrices(pts []PricePoint) error {
 
 // LoadPrices returns prices for zone in [sinceMs, untilMs], ordered ascending.
 func (s *Store) LoadPrices(zone string, sinceMs, untilMs int64) ([]PricePoint, error) {
-	rows, err := s.cache.Query(`SELECT zone, slot_ts_ms, slot_len_min, spot_ore_kwh, total_ore_kwh, source, fetched_at_ms
+	out := []PricePoint{}
+	err := s.VisitPrices(context.Background(), zone, sinceMs, untilMs, func(p PricePoint) error {
+		out = append(out, p)
+		return nil
+	})
+	return out, err
+}
+
+// VisitPrices hands visit the rows LoadPrices would return, one at a time,
+// so a year of quarter-hour prices can be summed up without holding it.
+// An error from visit stops the walk and is returned.
+func (s *Store) VisitPrices(ctx context.Context, zone string, sinceMs, untilMs int64, visit func(PricePoint) error) error {
+	rows, err := s.cache.QueryContext(ctx, `SELECT zone, slot_ts_ms, slot_len_min, spot_ore_kwh, total_ore_kwh, source, fetched_at_ms
 		FROM prices
 		WHERE zone = ? AND slot_ts_ms BETWEEN ? AND ?
 		ORDER BY slot_ts_ms ASC`, zone, sinceMs, untilMs)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer rows.Close()
-	out := []PricePoint{}
 	for rows.Next() {
 		var p PricePoint
 		if err := rows.Scan(&p.Zone, &p.SlotTsMs, &p.SlotLenMin, &p.SpotOreKwh, &p.TotalOreKwh, &p.Source, &p.FetchedAtMs); err != nil {
-			return out, err
+			return err
 		}
-		out = append(out, p)
+		if err := visit(p); err != nil {
+			return err
+		}
 	}
-	return out, rows.Err()
+	return rows.Err()
 }
 
 // ClearPrices drops every cached price row and returns how many went.

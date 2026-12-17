@@ -22,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/srcfl/ftw/go/internal/appenroll"
 	"github.com/srcfl/ftw/go/internal/config"
 	"github.com/srcfl/ftw/go/internal/state"
 )
@@ -95,6 +96,9 @@ type Info struct {
 	SizeBytes int64     `json:"size_bytes"`
 	SHA256    string    `json:"sha256"`
 	Verified  bool      `json:"verified"`
+	// Scheduled marks a backup Core made by itself. Core deletes the oldest
+	// of those, and never one the owner asked for.
+	Scheduled bool `json:"scheduled,omitempty"`
 }
 
 type RestoreResult struct {
@@ -183,7 +187,13 @@ func Create(ctx context.Context, opts CreateOptions) (Info, error) {
 	if err != nil {
 		return Info{}, err
 	}
+	// The live archive is excluded above. The staged consistent copy still
+	// needs room, so count the file that copy is made from.
+	extraBytes += forecastArchiveBytes(statePath)
 	if err := ensureBackupDiskSpace(outputDir, state.BackupArchiveScratch(opts.State.BackupSourceBytes(), extraBytes)); err != nil {
+		return Info{}, err
+	}
+	if err := state.EnsureFileFits(outputDir, opts.State.BackupSourceBytes()); err != nil {
 		return Info{}, err
 	}
 
@@ -246,6 +256,9 @@ func Create(ctx context.Context, opts CreateOptions) (Info, error) {
 		}
 		sources = append(filtered, sourceEntry{archivePath: archivePath, sourcePath: exported})
 	}
+	if sources, err = stageWithoutClaimCode(sources, stageDir); err != nil {
+		return Info{}, err
+	}
 	// Savings history is costed from past prices, which providers do not send
 	// again. Archive a consistent copy of cache.db, never the live file. A
 	// damaged cache must not cost the owner the rest of the backup.
@@ -258,6 +271,21 @@ func Create(ctx context.Context, opts CreateOptions) (Info, error) {
 		slog.Warn("full backup continues without cache.db; past prices are not in it", "err", err)
 	} else if found {
 		sources = append(sources, sourceEntry{archivePath: "data/" + path.Join(path.Dir(databaseFile), "cache.db"), sourcePath: stagedCache})
+	}
+	// Same treatment as cache.db: a consistent copy, never the live file or
+	// its WAL. A damaged analytics file must not cost the owner the backup.
+	stagedArchive := filepath.Join(stageDir, state.ForecastLongArchiveFilename)
+	if found, err := opts.State.BackupForecastLongArchive(ctx, stagedArchive); err != nil || (found && verifyDatabaseContext(ctx, stagedArchive) != nil) {
+		if ctx.Err() != nil {
+			return Info{}, ctx.Err()
+		}
+		if err == nil {
+			err = verifyDatabaseContext(ctx, stagedArchive)
+		}
+		_ = os.Remove(stagedArchive)
+		slog.Warn("full backup continues without forecast-archive.db", "err", err)
+	} else if found {
+		sources = append(sources, sourceEntry{archivePath: "data/" + path.Join(path.Dir(databaseFile), state.ForecastLongArchiveFilename), sourcePath: stagedArchive})
 	}
 	sources = append(sources, sourceEntry{
 		archivePath: databaseEntry,
@@ -280,6 +308,9 @@ func Create(ctx context.Context, opts CreateOptions) (Info, error) {
 	}
 	for i := range sources {
 		entry, err := describeSource(ctx, dataDir, sources[i])
+		if errors.Is(err, fs.ErrPermission) {
+			return Info{}, fmt.Errorf("FTW may not read %s. Give that file to the user FTW runs as, or move it out of the data directory", sources[i].sourcePath)
+		}
 		if err != nil {
 			return Info{}, err
 		}
@@ -313,19 +344,24 @@ func Create(ctx context.Context, opts CreateOptions) (Info, error) {
 		_ = os.Remove(tmpPath)
 		return Info{}, fmt.Errorf("backup: verify finished archive: %w", err)
 	}
+	info, err := os.Stat(tmpPath)
+	if err != nil {
+		_ = os.Remove(tmpPath)
+		return Info{}, err
+	}
+	sum, err := hashFile(ctx, tmpPath)
+	if err != nil {
+		_ = os.Remove(tmpPath)
+		return Info{}, err
+	}
 	if err := os.Rename(tmpPath, finalPath); err != nil {
 		_ = os.Remove(tmpPath)
 		return Info{}, fmt.Errorf("backup: publish archive: %w", err)
 	}
+	// Nobody records or cleans up the archive of a failed backup, so leave
+	// none behind.
 	if err := syncDir(outputDir); err != nil {
-		return Info{}, err
-	}
-	info, err := os.Stat(finalPath)
-	if err != nil {
-		return Info{}, err
-	}
-	sum, err := hashFile(ctx, finalPath)
-	if err != nil {
+		_ = os.Remove(finalPath)
 		return Info{}, err
 	}
 	return Info{ID: id, Path: finalPath, CreatedAt: created, SizeBytes: info.Size(), SHA256: sum, Verified: true}, nil
@@ -344,6 +380,55 @@ func backupExtraBytes(sources []sourceEntry) (int64, error) {
 		}
 	}
 	return total, nil
+}
+
+func forecastArchiveBytes(statePath string) int64 {
+	path := state.ForecastLongArchivePath(statePath)
+	var n int64
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		info, err := os.Lstat(path + suffix)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		n += info.Size()
+	}
+	return n
+}
+
+// stageWithoutClaimCode archives applink.json without the claim code
+// (ADR 0014), which proves on the home network that the box is its owner's:
+// a backup can leave the house. A file that does not read stays out, with a
+// warning; the box that wrote it could not read it either.
+func stageWithoutClaimCode(sources []sourceEntry, stageDir string) ([]sourceEntry, error) {
+	out := sources[:0]
+	for n, source := range sources {
+		switch path.Base(source.archivePath) {
+		case appenroll.FileName:
+		case appenroll.FileName + ".tmp":
+			// A write cut short leaves its temp file, code and all. The box
+			// never reads it back, so it stays out.
+			continue
+		default:
+			out = append(out, source)
+			continue
+		}
+		raw, err := os.ReadFile(source.sourcePath)
+		if err != nil {
+			return nil, fmt.Errorf("backup: read %s: %w", source.archivePath, err)
+		}
+		kept, err := appenroll.WithoutClaimCode(raw)
+		if err != nil {
+			slog.Warn("full backup leaves out an unreadable file", "path", source.archivePath, "err", err)
+			continue
+		}
+		staged := filepath.Join(stageDir, fmt.Sprintf("applink-%d.json", n))
+		if err := os.WriteFile(staged, kept, 0o600); err != nil {
+			return nil, fmt.Errorf("backup: stage %s: %w", source.archivePath, err)
+		}
+		source.sourcePath = staged
+		out = append(out, source)
+	}
+	return out, nil
 }
 
 func collectSources(dataDir, statePath, outputDir string) ([]sourceEntry, error) {
@@ -391,8 +476,8 @@ func collectSources(dataDir, statePath, outputDir string) ([]sourceEntry, error)
 			}
 			return nil
 		}
-		// Beta originals remain on disk for recovery; the converter verified
-		// their rows into the canonical history exported above.
+		// DuckDB beta files stay on disk for recovery. Their rows went into
+		// the history exported above when the box was converted.
 		betaRel, _ := filepath.Rel(dataDir, state.BetaHistoryDatabasePath(statePath))
 		if rel == betaRel || rel == betaRel+".wal" || first == state.HotHistoryFilename || first == state.HotHistoryFilename+"-wal" || first == state.HotHistoryFilename+"-shm" {
 			return nil
@@ -408,6 +493,13 @@ func collectSources(dataDir, statePath, outputDir string) ([]sourceEntry, error)
 		// The live cache.db is never copied; Create archives a consistent
 		// copy instead. Restore moves all of them aside anyway.
 		if strings.HasPrefix(rel, stateRel+".snapshot") || rel == cacheRel || strings.HasPrefix(rel, cacheRel+"-") {
+			return nil
+		}
+		// The long-term forecast archive is staged as a consistent copy above.
+		// Copying the live file, its WAL, or a quarantined sibling would be
+		// inconsistent and can vanish during a backup.
+		archiveRel, _ := filepath.Rel(dataDir, state.ForecastLongArchivePath(statePath))
+		if rel == archiveRel || strings.HasPrefix(rel, archiveRel+"-") || strings.HasPrefix(rel, archiveRel+".") {
 			return nil
 		}
 		// FTW Cloud's key never goes into a backup. A box restored elsewhere
@@ -603,8 +695,9 @@ func (p *archiveProgress) publish() {
 	}
 }
 
-// Verify checks archive structure, every file hash, SQLite quick_check and
-// Parquet readability. A matching hash alone cannot detect a damaged source.
+// Verify checks archive structure, every file hash and SQLite quick_check.
+// Core does not read the old Parquet files in cold/; they are only copied, so
+// the hash is their whole check.
 func Verify(archivePath string) (Manifest, error) {
 	return verifyInWorkspace(archivePath, "")
 }
@@ -703,13 +796,12 @@ func verifyInWorkspaceProgressContext(ctx context.Context, archivePath, workspac
 		h := sha256.New()
 		var writer io.Writer = h
 		var dbFile *os.File
-		parquetPath := ""
+		sqliteSide := ""
 		if entry.Path == manifest.DatabaseEntry {
 			dbFile, err = os.OpenFile(dbGzip, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-		} else if strings.HasSuffix(strings.ToLower(entry.Path), ".parquet") {
-			// Stage and remove one day at a time, not the entire cold archive.
-			parquetPath = filepath.Join(tmpDir, "parquet.tmp")
-			dbFile, err = os.OpenFile(parquetPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		} else if path.Base(entry.Path) == state.ForecastLongArchiveFilename {
+			sqliteSide = filepath.Join(tmpDir, state.ForecastLongArchiveFilename)
+			dbFile, err = os.OpenFile(sqliteSide, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		}
 		if err != nil {
 			return Manifest{}, err
@@ -731,11 +823,11 @@ func verifyInWorkspaceProgressContext(ctx context.Context, archivePath, workspac
 		if got := hex.EncodeToString(h.Sum(nil)); got != entry.SHA256 {
 			return Manifest{}, fmt.Errorf("backup: hash mismatch for %s", entry.Path)
 		}
-		if parquetPath != "" {
-			if err := state.VerifyParquetFile(ctx, parquetPath); err != nil {
-				return Manifest{}, fmt.Errorf("backup: unreadable Parquet %s: %w", entry.Path, err)
+		if sqliteSide != "" {
+			if err := verifyDatabaseContext(ctx, sqliteSide); err != nil {
+				return Manifest{}, fmt.Errorf("backup: forecast archive: %w", err)
 			}
-			if err := os.Remove(parquetPath); err != nil {
+			if err := os.Remove(sqliteSide); err != nil {
 				return Manifest{}, err
 			}
 		}
@@ -1222,11 +1314,16 @@ func extractArchive(archivePath, staging string) error {
 	if len(seen) != len(want) {
 		return errors.New("backup: archive is missing one or more manifest files during extraction")
 	}
-	return verifyDatabase(filepath.Join(staging, filepath.FromSlash(manifest.DatabaseFile)))
-}
-
-func verifyCompressedDatabase(src, workDir string) error {
-	return verifyCompressedDatabaseContext(context.Background(), src, workDir)
+	if err := verifyDatabase(filepath.Join(staging, filepath.FromSlash(manifest.DatabaseFile))); err != nil {
+		return err
+	}
+	archived := filepath.Join(staging, filepath.Dir(filepath.FromSlash(manifest.DatabaseFile)), state.ForecastLongArchiveFilename)
+	if _, err := os.Stat(archived); err == nil {
+		if err := verifyDatabase(archived); err != nil {
+			return fmt.Errorf("backup: forecast archive: %w", err)
+		}
+	}
+	return nil
 }
 
 func verifyCompressedDatabaseContext(ctx context.Context, src, workDir string) error {
@@ -1266,15 +1363,6 @@ func verifyDatabaseContext(ctx context.Context, dbPath string) error {
 		return fmt.Errorf("backup: SQLite quick_check: %s", result)
 	}
 	return nil
-}
-
-func gunzipFile(src, dst string) error {
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	return gunzipTo(in, dst, 0o600)
 }
 
 func gunzipTo(in io.Reader, dst string, mode fs.FileMode) error {

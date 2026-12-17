@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/base64"
 	"errors"
 	"net"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/srcfl/ftw/go/internal/apiauth"
+	"github.com/srcfl/ftw/go/internal/appenroll"
 	"github.com/srcfl/ftw/go/internal/appproto"
 )
 
@@ -17,7 +19,7 @@ import (
 // The box mints a single-use code and shows the payload as a QR. The app scans
 // it, or receives it directly from the box by link, paste or local code
 // exchange. The box's static key never passes through Sourceful.
-// That is what lets a hostile or compelled relay deny service without being
+// That is what lets a hostile or compelled FTW Cloud deny service without being
 // able to impersonate a box.
 //
 // Two doors, and what each one proves decides what it opens. The LAN proves
@@ -34,16 +36,17 @@ import (
 type AppEnroller interface {
 	// MintPairingCode issues a fresh single-use code for the given role and
 	// forgets any previous one, so a code left on a screen stops working as
-	// soon as another is asked for.
-	MintPairingCode(role string) ([]byte, time.Time, error)
+	// soon as another is asked for. via is the door it came from, which the
+	// phone that spends it keeps: appenroll.ViaPage or appenroll.ViaApp.
+	MintPairingCode(role, via string) ([]byte, time.Time, error)
 	// MintSpokenCode issues a box code: eight characters somebody can read
 	// down a phone. Same single-use, same replacement of any live code.
-	MintSpokenCode(role string) (string, time.Time, error)
-	// MintWatchCode issues a code that lets one watch in, bound to the owner
-	// phone named by parentID. It has a slot of its own, so it leaves a
-	// pending phone code alone. Returns ErrWatchNeedsOwner when that phone is
-	// not an owner now.
-	MintWatchCode(parentID string) ([]byte, time.Time, error)
+	MintSpokenCode(role, via string) (string, time.Time, error)
+	// AddWatch stores a watch's Noise key under the owner phone named by
+	// parentID, and returns the watch's device id. Returns
+	// ErrWatchNeedsOwner when that phone is not an owner now, and
+	// ErrWatchAppKey for a key that cannot be a watch's.
+	AddWatch(parentID string, key []byte) (string, error)
 	// EnrollmentURL is what goes in the QR.
 	EnrollmentURL(code []byte, lanHint string) (string, error)
 	// AuthorisedCount is how many phones may currently connect. Watches
@@ -84,6 +87,11 @@ type AppDevice struct {
 	// phone. The list puts each watch right after its phone, and removing
 	// the phone removes its watches.
 	Parent string `json:"parent,omitempty"`
+	// Via is how the phone joined: "page" for the box page's QR code or box
+	// code, "app" for an owner's invitation in the app, "assistant" for a
+	// phone link an owner's assistant asked for. Absent for a phone paired
+	// before the box kept it, and for a watch.
+	Via string `json:"via,omitempty"`
 }
 
 var (
@@ -97,9 +105,11 @@ var (
 	// ErrWatchAppRole is the watch role asked for where it cannot be given:
 	// a phone's code, or a role change to or from watch.
 	ErrWatchAppRole = errors.New("api: a watch comes only from its phone")
-	// ErrWatchNeedsOwner is a watch code asked for by a phone that is not an
-	// owner.
+	// ErrWatchNeedsOwner is a watch added by a phone that is not an owner.
 	ErrWatchNeedsOwner = errors.New("api: only an owner phone can add a watch")
+	// ErrWatchAppKey is a watch key the box cannot add: not 32 bytes, or a
+	// key it knows as something else.
+	ErrWatchAppKey = errors.New("api: that is not a watch's key")
 )
 
 type appLinkStatus struct {
@@ -126,8 +136,11 @@ type appLinkPairing struct {
 	// gets read to the wrong person.
 	Role string `json:"role"`
 	// ExpiresAtMs is when the code stops working, so the UI can say so rather
-	// than leaving a stale square on screen.
+	// than leaving a stale square on screen. Zero for a watch added by its
+	// key, which needs no code.
 	ExpiresAtMs int64 `json:"expires_at_ms"`
+	// DeviceID is the watch a key added, by the id the box lists it under.
+	DeviceID string `json:"device_id,omitempty"`
 }
 
 // appLinkPairingRequest is what a page or an app asks for.
@@ -142,6 +155,9 @@ type appLinkPairingRequest struct {
 	// Kind is "qr", "spoken", or "claim" for a code entered on the LAN.
 	Kind string `json:"kind"`
 	Code string `json:"code,omitempty"`
+	// Key is a watch's Noise static key, base64url without padding. With
+	// role watch it adds that watch at once, with no code.
+	Key string `json:"key,omitempty"`
 }
 
 // appLinkRoleRequest changes what one paired phone may do.
@@ -183,6 +199,12 @@ func (s *Server) handleAppLinkPairing(w http.ResponseWriter, r *http.Request) {
 		s.handlePairingClaim(w, r, req.Code)
 		return
 	}
+	// Every other kind makes a code, which changes who has access. Redeeming
+	// one shares this route and stays open, so the route takes no Access
+	// mark and asks here instead.
+	if s.signInNeeded(w, r) {
+		return
+	}
 	if req.Role == apiauth.RoleWatch {
 		s.handleWatchPairing(w, r, req)
 		return
@@ -210,7 +232,7 @@ func (s *Server) handleAppLinkPairing(w http.ResponseWriter, r *http.Request) {
 				"a code to read aloud is made on the box, at home.")
 			return
 		}
-		code, expiresAt, err := s.deps.AppEnroll.MintSpokenCode(req.Role)
+		code, expiresAt, err := s.deps.AppEnroll.MintSpokenCode(req.Role, appenroll.ViaPage)
 		if err != nil {
 			s.writeAppLinkMintError(w, err)
 			return
@@ -223,14 +245,18 @@ func (s *Server) handleAppLinkPairing(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	code, expiresAt, err := s.deps.AppEnroll.MintPairingCode(req.Role)
+	via := appenroll.ViaPage
+	if appLinkOverSession(r) {
+		via = appenroll.ViaApp
+	}
+	code, expiresAt, err := s.deps.AppEnroll.MintPairingCode(req.Role, via)
 	if err != nil {
 		s.writeAppLinkMintError(w, err)
 		return
 	}
 
 	// The LAN hint is where the app would reach this box directly. It is
-	// advisory and unused today — the relay is the only carrier — but it is
+	// advisory and unused today — FTW Cloud is the only carrier — but it is
 	// part of the payload so a LAN carrier can be added without another
 	// payload version, and so a box that knows its address says so.
 	url, err := s.deps.AppEnroll.EnrollmentURL(code, s.appLinkLANHint(r))
@@ -249,20 +275,19 @@ func (s *Server) handleAppLinkPairing(w http.ResponseWriter, r *http.Request) {
 // appPairingKindSpoken asks for a code somebody can read aloud.
 const appPairingKindSpoken = "spoken"
 
-// handleWatchPairing mints a watch code for the owner phone asking (ADR 0009,
-// decision 4).
+// handleWatchPairing adds a watch by its key for the owner phone asking (ADR
+// 0009, decision 4, "Through FTW Cloud").
 //
 // Three rules, each refused rather than bent. The request comes over a
-// session, because the code is bound to the phone that asks and the LAN has
+// session, because the watch is bound to the phone that asks and the LAN has
 // no phone to bind it to. The phone is an owner now, because a watch never
 // holds more than its phone and only an owner adds a device. And this very
 // request carried a passkey step-up: the grace window the passthrough keeps
 // for settings screens does not stand in for one, since a watch is a new key
 // that can charge the car from anywhere.
 //
-// The answer is a QR payload like any other code's, with the box's static key,
-// the rendezvous secret and the code. The phone hands it to its watch; nothing
-// in it is new to the phone, and none of it passes a Sourceful service.
+// A request without a key is refused: a watch code had no way in once the
+// relay stopped, because FTW Cloud admits only what the roster lists.
 func (s *Server) handleWatchPairing(w http.ResponseWriter, r *http.Request, req appLinkPairingRequest) {
 	caller, named := apiauth.FromRequest(r)
 	if !named || caller.Kind != apiauth.KindApp {
@@ -280,35 +305,41 @@ func (s *Server) handleWatchPairing(w http.ResponseWriter, r *http.Request, req 
 			"confirm with your passkey to add a watch.")
 		return
 	}
-	if req.Kind == appPairingKindSpoken {
+	if req.Key == "" {
 		writeAppLinkError(w, http.StatusBadRequest,
-			"a watch code goes from the phone to the watch, never read aloud.")
+			"update the FTW app to add this watch: it is added by its key.")
 		return
 	}
+	s.addWatchByKey(w, r, req.Key)
+}
 
-	code, expiresAt, err := s.deps.AppEnroll.MintWatchCode(callerDeviceID(r))
+// addWatchByKey adds the watch whose key the phone names, under the same
+// three rules as a watch code (handleWatchPairing has checked them). The
+// watch reaches the box through FTW Cloud, which admits only what the roster
+// lists, so a code it would have to carry through the service has no place:
+// the phone's own session vouches for the key, and the watch proves it holds
+// the key in every handshake after.
+func (s *Server) addWatchByKey(w http.ResponseWriter, r *http.Request, encoded string) {
+	key, err := base64.RawURLEncoding.DecodeString(encoded)
+	if err != nil {
+		writeAppLinkError(w, http.StatusBadRequest, "that is not a watch's key.")
+		return
+	}
+	id, err := s.deps.AppEnroll.AddWatch(callerDeviceID(r), key)
 	switch {
 	case err == nil:
 	case errors.Is(err, ErrWatchNeedsOwner), errors.Is(err, ErrUnknownAppDevice):
 		writeAppLinkError(w, http.StatusForbidden,
 			"only an owner's phone can add a watch.")
 		return
+	case errors.Is(err, ErrWatchAppKey):
+		writeAppLinkError(w, http.StatusBadRequest, "that is not a watch's key.")
+		return
 	default:
-		writeAppLinkError(w, http.StatusInternalServerError, "could not mint a watch code")
+		writeAppLinkError(w, http.StatusInternalServerError, "could not add the watch")
 		return
 	}
-	// No LAN hint: the watch picks its own network and reaches the box
-	// through the relay's exchange.
-	url, err := s.deps.AppEnroll.EnrollmentURL(code, "")
-	if err != nil {
-		writeAppLinkError(w, http.StatusInternalServerError, "could not build the watch code")
-		return
-	}
-	writeJSON(w, http.StatusOK, appLinkPairing{
-		URL:         url,
-		Role:        apiauth.RoleWatch,
-		ExpiresAtMs: expiresAt.UnixMilli(),
-	})
+	writeJSON(w, http.StatusOK, appLinkPairing{Role: apiauth.RoleWatch, DeviceID: id})
 }
 
 func (s *Server) writeAppLinkMintError(w http.ResponseWriter, err error) {
@@ -341,7 +372,9 @@ func (s *Server) handleAppLinkDevices(w http.ResponseWriter, r *http.Request) {
 // the world leaves a box nobody can administer and no remote way to mend it.
 // At the box it goes through: the person pressing the button is in the
 // building, and the same page mints a fresh pairing code, so refusing there
-// protects nothing and only strands a household that has lost the phone.
+// protects nothing and only strands a household that has lost the phone. On
+// a box in claimProofScope "in the building" is not proof enough: a guest is
+// in the building too, so signInDoor asks the page to sign in first.
 //
 // Which door it was comes from the caller the box named at admission, never
 // from the request — there is no field a remote caller could set to claim it.
@@ -431,8 +464,8 @@ func (s *Server) handleAppLinkDeviceRole(w http.ResponseWriter, r *http.Request)
 // A session request has no such host to offer. The passthrough builds it with
 // Host "localhost" so the API's trust boundary sees a local client, and
 // copying that into the payload would hand a guest an address pointing at
-// their own phone. No hint is the honest answer: the field is advisory, the
-// relay is the only carrier today, and a wrong hint is worse than none.
+// their own phone. No hint is the honest answer: the field is advisory, FTW
+// Cloud is the only carrier today, and a wrong hint is worse than none.
 func (s *Server) appLinkLANHint(r *http.Request) string {
 	if appLinkOverSession(r) {
 		return ""
@@ -574,15 +607,21 @@ func (s *Server) appLinkRoleAllowed(w http.ResponseWriter, r *http.Request, aske
 // reach can become a remote owner, as it could before #951. Turning the
 // house password on restores the strict gate; that is what it is for.
 //
-// The first enrollee is an owner whatever the code said (appenroll.Authorise),
-// so a viewer mint on an empty box is the same power and uses the same gate.
+// That decision holds for a box that has never had an owner. On a box in
+// claimProofScope (ADR 0014) every code and every role change needs a
+// signed-in page, viewers too: else a guest could remove the owner's phone
+// and pair one of their own.
+//
+// The first enrollee with no owner phone left is an owner whatever the code
+// said (appenroll pairingRoleLocked), so a viewer mint on a box with no owner
+// phone is the same power and uses the same gate.
 // A session request is built to look like loopback; it is not the box.
 func (s *Server) appLinkOwnerMintAllowed(w http.ResponseWriter, r *http.Request, asked string) bool {
-	needsProof := asked == apiauth.RoleOwner || s.appLinkHasNoPairedDevice()
+	needsProof := asked == apiauth.RoleOwner || s.appLinkHasNoOwnerPhone()
 	if !needsProof {
 		return true
 	}
-	if isLoopbackClient(r.RemoteAddr) && !appLinkOverSession(r) {
+	if boxItself(r) {
 		return true
 	}
 	houseOK, checked := lanSecretFrom(r.Context())
@@ -624,8 +663,18 @@ func isPrivateClient(remoteAddr string) bool {
 	return addr.IsPrivate() || addr.IsLoopback() || addr.IsLinkLocalUnicast()
 }
 
-func (s *Server) appLinkHasNoPairedDevice() bool {
-	return s.deps != nil && s.deps.AppEnroll != nil && s.deps.AppEnroll.AuthorisedCount() == 0
+// appLinkHasNoOwnerPhone says no paired phone can administer the box, so the
+// next enrollee becomes its owner whatever its code said.
+func (s *Server) appLinkHasNoOwnerPhone() bool {
+	if s.deps == nil || s.deps.AppEnroll == nil {
+		return false
+	}
+	for _, d := range s.deps.AppEnroll.Devices() {
+		if d.Role == apiauth.RoleOwner {
+			return false
+		}
+	}
+	return true
 }
 
 func writeAppLinkError(w http.ResponseWriter, code int, msg string) {
@@ -655,12 +704,19 @@ func writeAppLinkRefusal(w http.ResponseWriter, status int, code, msg string) {
 // proxy in front of a door that decides presence from an address means a
 // request from outside the house can be made to look like one from inside it,
 // and no amount of careful header reading fixes that.
+//
+// The list names what common proxies add: the standard and X- forms, Via,
+// and the client address or user that Cloudflare, Akamai and Tailscale
+// Serve pass on. A proxy that adds none of these is not seen: a reverse
+// proxy on the box must send one (docs/operations.md).
 func hasForwardingHeader(header http.Header) bool {
 	for key := range header {
+		lower := strings.ToLower(key)
 		switch {
-		case strings.EqualFold(key, "Forwarded"),
-			strings.EqualFold(key, "X-Real-IP"),
-			strings.HasPrefix(strings.ToLower(key), "x-forwarded-"):
+		case lower == "forwarded", lower == "via", lower == "x-real-ip",
+			lower == "true-client-ip", lower == "cf-connecting-ip",
+			strings.HasPrefix(lower, "x-forwarded-"),
+			strings.HasPrefix(lower, "tailscale-user-"):
 			return true
 		}
 	}

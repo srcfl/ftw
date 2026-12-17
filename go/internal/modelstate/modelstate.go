@@ -59,52 +59,28 @@ func Wrap(featureHash string, model any) (string, error) {
 	return string(js), nil
 }
 
-// Outcome is what Unwrap decided about a stored blob.
-type Outcome int
-
-const (
-	// Discard means the state could not be trusted; the caller cold starts
-	// and the destination is left as the caller supplied it.
-	Discard Outcome = iota
-	// Restored means the envelope matched and the destination is populated.
-	Restored
-	// RestoredLegacy means an unversioned blob was adopted — see Unwrap.
-	RestoredLegacy
-)
-
 // Result carries what Unwrap did, with enough detail to log it.
 type Result struct {
-	Outcome Outcome
-	// StoredHash is the fingerprint found on disk. Empty for an unversioned
-	// blob, which carries none.
+	restored bool
+	// StoredHash is the fingerprint found on disk.
 	StoredHash string
 	// Reason says why the state was discarded. Empty when it was restored.
 	Reason string
 }
 
-// OK reports whether the destination was populated.
-func (r Result) OK() bool { return r.Outcome != Discard }
+// OK reports whether the envelope matched and the destination was populated.
+// When it did not, the caller cold starts and the destination is left as the
+// caller supplied it.
+func (r Result) OK() bool { return r.restored }
 
-// Legacy reports whether the state restored was an unversioned blob.
-func (r Result) Legacy() bool { return r.Outcome == RestoredLegacy }
-
-// Unwrap restores stored state into out.
-//
-// featureHash is the fingerprint of the feature space the running build
-// computes. legacyFeatureHash is the fingerprint that was in force when the
-// caller adopted the envelope: state written before then carries no
-// fingerprint of its own, but we know which feature space produced it, so it
-// is still worth restoring — and only while the running build still computes
-// that same space. The first change to the features moves featureHash away
-// from the caller's frozen legacyFeatureHash, and unversioned state is
-// discarded from then on like any other stale fit. Nobody has to remember to
-// retire the migration; it retires itself.
+// Unwrap restores stored state into out. featureHash is the fingerprint of
+// the feature space the running build computes.
 //
 // Corrupt input is a discard, never a panic, and a discard never writes to
 // out — the caller's cold-start value survives intact. This is
 // operator-writable state read on the boot path of a control system, so a
 // half-decoded model must not be able to reach the planner.
-func Unwrap(js, featureHash, legacyFeatureHash string, out any) Result {
+func Unwrap(js, featureHash string, out any) Result {
 	trimmed := strings.TrimSpace(js)
 	if trimmed == "" || trimmed == "null" {
 		return Result{Reason: "empty"}
@@ -112,18 +88,6 @@ func Unwrap(js, featureHash, legacyFeatureHash string, out any) Result {
 	var env envelope
 	if err := json.Unmarshal([]byte(js), &env); err != nil {
 		return Result{Reason: "unreadable: " + err.Error()}
-	}
-	if env.SchemaVersion == 0 && len(env.Model) == 0 {
-		// No envelope fields at all: an unversioned blob written before this
-		// package existed. json.Unmarshal ignores unknown fields, so a bare
-		// model lands here with every envelope field at its zero value.
-		if featureHash != legacyFeatureHash {
-			return Result{Reason: "unversioned state predates the current feature space"}
-		}
-		if err := decodeInto([]byte(js), out); err != nil {
-			return Result{Reason: "unreadable: " + err.Error()}
-		}
-		return Result{Outcome: RestoredLegacy}
 	}
 	if env.SchemaVersion != Version {
 		return Result{
@@ -140,7 +104,7 @@ func Unwrap(js, featureHash, legacyFeatureHash string, out any) Result {
 	if err := decodeInto(env.Model, out); err != nil {
 		return Result{StoredHash: env.FeatureHash, Reason: "unreadable: " + err.Error()}
 	}
-	return Result{Outcome: Restored, StoredHash: env.FeatureHash}
+	return Result{restored: true, StoredHash: env.FeatureHash}
 }
 
 // decodeInto is json.Unmarshal with all-or-nothing semantics. Plain

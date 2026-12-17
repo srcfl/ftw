@@ -44,7 +44,7 @@
 //       { id: "bat-main", corner: "top-right",    title: "BATTERY",
 //         kw:  2.2, toHub: false, color: "var(--cyan)",  sub: "charging", soc: 78 },
 //       { id: "ev",       corner: "bottom-right", title: "EV CHARGER",
-//         kw:  3.7, toHub: false, color: "var(--green-e)", sub: "charging" },
+//         kw:  3.7, toHub: false, color: "var(--violet)", sub: "charging" },
 //     ],
 //   });
 
@@ -144,7 +144,7 @@ const ANGLE_BOTTOM_CENTER =  Math.PI / 2;
 const CORNER_PLACEHOLDER_COLOR = {
   "top-left":     "var(--amber)",
   "top-right":    "var(--cyan)",
-  "bottom-right": "var(--green-e)",
+  "bottom-right": "var(--violet)",
   "bottom-left":  "var(--red-e)",
 };
 const CORNER_PLACEHOLDER_ROLE = {
@@ -443,7 +443,10 @@ class FtwEnergyFlow extends FtwElement {
       .sv-hub-label  { font-size: 11px; }
       .sv-hub-sub    { font-size: 10px; }
     }
+    .sv-ev-status-compact { display: none; }
     @media (max-width: 600px) {
+      .sv-ev-status-wide { display: none; }
+      .sv-ev-status-compact { display: inline; }
       svg { height: calc(var(--efl-h-factor, 1) * 460px); }
       :host([embedded]) .ef-toggle {
         bottom: 30px;
@@ -653,12 +656,21 @@ class FtwEnergyFlow extends FtwElement {
         !p.aggregated &&
         (layerClass === "ind" || aggregateMemberCount > 1) &&
         Math.max(p._groupSize || 1, aggregateMemberCount || 1) > 1;
+      const grouped = p._groupSize > 1 && !!p.name;
       return renderCircleNode({
         pos: p._pos,
-        value: p.placeholder ? "—" : fmtKw(p.kw),
+        // A planet prints its size; the word under it gives the direction,
+        // because the UI never shows a raw minus. The hub keeps Core's sign
+        // for Home use (#1768).
+        value: p.placeholder ? "—" : fmtKw(Math.abs(p.kw)),
         title: p.title,
-        nameLabel: p._groupSize > 1 && p.name ? p.name.toUpperCase() : null,
-        sub: p.sub,
+        // The title's second line names the device in a group, or says
+        // that FTW only observes it; a phone's larger title font has room
+        // for one word. A grouped device keeps its name there and says
+        // "observed" after the direction word under the size instead.
+        nameLabel: grouped ? p.name.toUpperCase()
+          : p.observeOnly ? (this._compact ? "OBSERVED" : "OBSERVE ONLY") : null,
+        sub: grouped && p.observeOnly ? `${p.sub} · observed` : p.sub,
         color: p.color,
         soc: p.placeholder ? null : p.soc,
         chargeLimit: p.placeholder ? null : p.chargeLimit,
@@ -1167,8 +1179,8 @@ class FtwEnergyFlow extends FtwElement {
       <svg class="${this._svgClass()}" data-agg="${aggAttr}" viewBox="${P.vbX} 0 ${P.vbW} ${P.H}" preserveAspectRatio="xMidYMid meet" role="group" aria-label="Energy flow">
         <defs>
           <radialGradient id="ef-hub" cx="50%" cy="50%" r="50%">
-            <stop offset="0%" stop-color="oklch(0.85 0.18 var(--accent-hue))" stop-opacity="0.55"/>
-            <stop offset="70%" stop-color="oklch(0.5 0.12 var(--accent-hue))" stop-opacity="0.04"/>
+            <stop offset="0%" stop-color="var(--hero-glow-a)" stop-opacity="0.55"/>
+            <stop offset="70%" stop-color="var(--hero-glow-a)" stop-opacity="0.04"/>
             <stop offset="100%" stop-color="transparent"/>
           </radialGradient>
           <filter id="ef-soft">
@@ -1433,21 +1445,6 @@ function rollLife(p, now) {
   p.amp = 2.5 + Math.random() * 3.5;
 }
 
-// Tiny xorshift — deterministic per-particle jitter so re-renders don't
-// shuffle the stream. Returns a value in [0, 1).
-function seedRand(seed) {
-  let x = (seed + 0x9E3779B9) | 0;
-  x ^= x << 13; x ^= x >>> 17; x ^= x << 5;
-  return ((x >>> 0) / 4294967295);
-}
-function hashStr(s) {
-  let h = 2166136261;
-  for (let i = 0; i < s.length; i++) {
-    h ^= s.charCodeAt(i); h = Math.imul(h, 16777619);
-  }
-  return h;
-}
-
 // ---------- nodes ----------
 
 // Circular node for the × layout. Text is centered and respread for a
@@ -1568,7 +1565,7 @@ function renderCircleNode({ pos, title, nameLabel, value, sub, color, soc,
   //  - "⚠ " prefix when the vehicle reading is stale (driver lost
   //    contact with the car for more than its stale_after_s window).
   //    Used to be "★ " — but "★" universally reads as "favourite",
-  //    the opposite of "degraded". A warning glyph + amber color
+  //    the opposite of "degraded". A warning glyph in --fg-dim
   //    matches the rest of the app's stale signalling.
   // When a charge-limit is also known, render as "24/50%" — no spaces
   // around the slash, the format reads as "current of limit".
@@ -1584,7 +1581,7 @@ function renderCircleNode({ pos, title, nameLabel, value, sub, color, soc,
     const socBody = showLimit
       ? `${socPrefix}${Math.round(soc)}/${Math.round(chargeLimit)}%`
       : `${socPrefix}${Math.round(soc)}%`;
-    const fillColor = socStale ? "var(--stat-warn, #f59e0b)" : "var(--cyan)";
+    const fillColor = socStale ? "var(--fg-dim)" : "var(--cyan)";
     const titleAttr = socStale ? ` data-tooltip="Reading is stale (no recent contact with vehicle)"` : "";
     socText = `<text x="${x}" y="${y + socY}" text-anchor="middle"
              fill="${fillColor}" font-weight="600" class="sv-node-sub"${titleAttr}>${aggPrefix}${stalePrefix}${socBody}</text>`;
@@ -1596,6 +1593,14 @@ function renderCircleNode({ pos, title, nameLabel, value, sub, color, soc,
   // stroke/fill in the icon SVG.
   const iconSvg = ROLE_ICON[role] || ROLE_ICON.unknown;
   const iconScale = r * 0.45 / 10;
+  const splitEVStatus = role === "ev" && sub === "connected · no data";
+  const compactEVStatus = splitEVStatus
+    ? `<text x="${x}" y="${y + subY - 9}" text-anchor="middle"
+             fill="var(--hero-sub-text)" class="sv-node-sub sv-ev-status-compact" aria-label="${escapeXml(sub)}">
+         <tspan x="${x}">connected</tspan>
+         <tspan x="${x}" dy="1em">no data</tspan>
+       </text>`
+    : "";
   return `
     <g${groupAttrs} style="color:${color}">
       <circle cx="${x}" cy="${y}" r="${r}"
@@ -1614,21 +1619,23 @@ function renderCircleNode({ pos, title, nameLabel, value, sub, color, soc,
         ${hasParts ? renderDailyParts(dailyKwhParts) : escapeXml(dailyKwh)}
       </text>` : ""}
       <text x="${x}" y="${y + subY}" text-anchor="middle"
-            fill="var(--hero-sub-text)" class="sv-node-sub">
+            fill="var(--hero-sub-text)" class="sv-node-sub${splitEVStatus ? " sv-ev-status-wide" : ""}">
         ${escapeXml(sub)}
       </text>
+      ${compactEVStatus}
       ${socText}
     </g>`;
 }
 
-// The overview stays quiet while FTW is in control. Core's warning draws an
-// amber triangle and its alarm a red disc; the whole bubble stays the target.
+// The overview stays quiet while FTW is in control. Core's warning draws a
+// triangle and its alarm a disc, both in the alarm colour; the whole bubble
+// stays the target.
 function renderControlMark(mark, x, y, r) {
   const alarm = mark.tone === 'alarm';
   const size = Math.max(7, Math.min(11, r * 0.15));
   const glyph = alarm
-    ? '<circle r="9" fill="var(--red-e)"/><path d="M0 -4.5 V1.2 M0 4.2 V4.4" stroke="var(--hero-box-fill)" stroke-width="2.2" stroke-linecap="round"/>'
-    : '<path d="M0 -9 L9.5 7.5 H-9.5 Z" fill="var(--amber)" stroke-linejoin="round"/><path d="M0 -3.2 V1.8 M0 4.6 V4.8" stroke="var(--hero-box-fill)" stroke-width="2" stroke-linecap="round"/>';
+    ? '<circle r="9" fill="var(--alarm)"/><path d="M0 -4.5 V1.2 M0 4.2 V4.4" stroke="var(--hero-box-fill)" stroke-width="2.2" stroke-linecap="round"/>'
+    : '<path d="M0 -9 L9.5 7.5 H-9.5 Z" fill="var(--alarm)" stroke-linejoin="round"/><path d="M0 -3.2 V1.8 M0 4.6 V4.8" stroke="var(--hero-box-fill)" stroke-width="2" stroke-linecap="round"/>';
   return `<g class="ef-control-mark" data-tone="${escapeXml(mark.tone)}" transform="translate(${x + r * Math.SQRT1_2} ${y - r * Math.SQRT1_2}) scale(${size / 9})">
     <title>${escapeXml(mark.label)}</title>
     <circle r="12" fill="var(--hero-box-fill)"/>
@@ -1661,8 +1668,9 @@ function renderDailyParts(parts) {
 }
 
 function fmtKw(kw) {
-  // Input is kilowatts. Sub-kW values render as plain integer watts
-  // (no decimals) so a "30 W" import or "−12 W" battery trickle stays
+  // Input is kilowatts: a size for a planet, Home use as Core signs it
+  // for the hub. Sub-kW values render as plain integer watts (no
+  // decimals) so a "30 W" import or "12 W" battery trickle stays
   // visible as the real number. The visual "idle / balanced"
   // affordances (beam dimming, sub-label text) live on a separate
   // ±FLOW_IDLE_W threshold; this formatter only handles display.
@@ -1702,7 +1710,8 @@ function aggregateGroups(groups) {
     } else if (first.role === "pv") {
       sub = idle ? "idle" : "generating";
     } else if (first.role === "ev") {
-      sub = idle ? "idle" : "charging";
+      sub = group.every(p => p.sub === "not connected") ? "not connected"
+        : idle ? "idle" : "charging";
     }
     // SoC: simple mean across reporters. Real weighting needs per-
     // battery capacity, which the component doesn't have here — the

@@ -39,7 +39,7 @@ func SelfTuneDispatch(
 		}
 		var lim PowerLimits
 		if state != nil {
-			lim = state.DriverLimits[driver]
+			lim = state.limits()[driver]
 		}
 		lower, upper := fuseTargetBounds(r, lim)
 		targets[i].TargetW = math.Max(lower, math.Min(upper, commandW))

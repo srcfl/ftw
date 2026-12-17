@@ -1,8 +1,8 @@
 {
   "family": "targeted_invariants",
   "generated_by": "FTW_GOLDEN_DUMP=1 go test ./internal/control/ -run TestGoldenDump",
-  "ftw_commit": "68c5b6125898bb9da70728b8921259c87e96171d",
-  "record_count": 18,
+  "ftw_commit": "74d77a20d58cb902f5f62325520498143e2a2d19",
+  "record_count": 17,
   "records": [
     {
       "scenario_id": "targeted/floored_sibling_discharge",
@@ -81,8 +81,6 @@
         "plan_sign_intent": 0,
         "plan_sign_floor_zeroed": false,
         "plan_stale": false,
-        "fuse_saturated": false,
-        "fuse_ev_max_w": 0,
         "fuse_hold_latched": false,
         "fuse_hold_max_charge_w": 0,
         "fuse_hold_max_discharge_w": 0,
@@ -176,8 +174,6 @@
         "plan_sign_intent": 0,
         "plan_sign_floor_zeroed": false,
         "plan_stale": false,
-        "fuse_saturated": false,
-        "fuse_ev_max_w": 0,
         "fuse_hold_latched": false,
         "fuse_hold_max_charge_w": 0,
         "fuse_hold_max_discharge_w": 0,
@@ -272,8 +268,6 @@
         "plan_sign_intent": 0,
         "plan_sign_floor_zeroed": false,
         "plan_stale": false,
-        "fuse_saturated": false,
-        "fuse_ev_max_w": 0,
         "fuse_hold_latched": false,
         "fuse_hold_max_charge_w": 0,
         "fuse_hold_max_discharge_w": 0,
@@ -368,8 +362,6 @@
         "plan_sign_intent": 0,
         "plan_sign_floor_zeroed": false,
         "plan_stale": false,
-        "fuse_saturated": false,
-        "fuse_ev_max_w": 0,
         "fuse_hold_latched": false,
         "fuse_hold_max_charge_w": 0,
         "fuse_hold_max_discharge_w": 0,
@@ -456,8 +448,6 @@
         "plan_sign_intent": 0,
         "plan_sign_floor_zeroed": false,
         "plan_stale": false,
-        "fuse_saturated": false,
-        "fuse_ev_max_w": 0,
         "fuse_hold_latched": false,
         "fuse_hold_max_charge_w": 0,
         "fuse_hold_max_discharge_w": 0,
@@ -534,8 +524,6 @@
         "plan_sign_intent": 0,
         "plan_sign_floor_zeroed": false,
         "plan_stale": false,
-        "fuse_saturated": false,
-        "fuse_ev_max_w": 0,
         "fuse_hold_latched": false,
         "fuse_hold_max_charge_w": 0,
         "fuse_hold_max_discharge_w": 0,
@@ -612,8 +600,6 @@
         "plan_sign_intent": 0,
         "plan_sign_floor_zeroed": false,
         "plan_stale": false,
-        "fuse_saturated": false,
-        "fuse_ev_max_w": 0,
         "fuse_hold_latched": false,
         "fuse_hold_max_charge_w": 0,
         "fuse_hold_max_discharge_w": 0,
@@ -683,7 +669,7 @@
       "per_driver_targets": [
         {
           "driver": "ferroamp",
-          "target_w": -3360,
+          "target_w": -2760,
           "clamped": true
         }
       ],
@@ -695,8 +681,6 @@
         "plan_sign_intent": 0,
         "plan_sign_floor_zeroed": false,
         "plan_stale": false,
-        "fuse_saturated": false,
-        "fuse_ev_max_w": 0,
         "fuse_hold_latched": false,
         "fuse_hold_max_charge_w": 0,
         "fuse_hold_max_discharge_w": 0,
@@ -708,9 +692,9 @@
       },
       "site_totals": {
         "battery_current_w": 0,
-        "battery_target_sum_w": -3360,
+        "battery_target_sum_w": -2760,
         "raw_grid_w": 1000,
-        "projected_grid_w": -2360
+        "projected_grid_w": -1760
       }
     },
     {
@@ -782,7 +766,7 @@
       "per_driver_targets": [
         {
           "driver": "ferroamp",
-          "target_w": -2240,
+          "target_w": -0,
           "clamped": true
         }
       ],
@@ -790,15 +774,13 @@
         "clamped_drivers": [
           "ferroamp"
         ],
-        "all_targets_zero_clamped": false,
+        "all_targets_zero_clamped": true,
         "plan_sign_intent": -1,
-        "plan_sign_floor_zeroed": false,
+        "plan_sign_floor_zeroed": true,
         "plan_stale": false,
-        "fuse_saturated": false,
-        "fuse_ev_max_w": 0,
         "fuse_hold_latched": true,
         "fuse_hold_max_charge_w": 0,
-        "fuse_hold_max_discharge_w": 2240,
+        "fuse_hold_max_discharge_w": 0,
         "per_phase_overage_w": 920,
         "effective_import_ceiling_w": 11040,
         "effective_export_ceiling_w": 11040,
@@ -807,9 +789,9 @@
       },
       "site_totals": {
         "battery_current_w": -2000,
-        "battery_target_sum_w": -2240,
+        "battery_target_sum_w": 0,
         "raw_grid_w": -6000,
-        "projected_grid_w": -6240
+        "projected_grid_w": -4000
       }
     },
     {
@@ -882,8 +864,6 @@
         "plan_sign_intent": -1,
         "plan_sign_floor_zeroed": true,
         "plan_stale": false,
-        "fuse_saturated": false,
-        "fuse_ev_max_w": 0,
         "fuse_hold_latched": false,
         "fuse_hold_max_charge_w": 0,
         "fuse_hold_max_discharge_w": 0,
@@ -970,8 +950,6 @@
         "plan_sign_intent": 1,
         "plan_sign_floor_zeroed": true,
         "plan_stale": false,
-        "fuse_saturated": false,
-        "fuse_ev_max_w": 0,
         "fuse_hold_latched": false,
         "fuse_hold_max_charge_w": 0,
         "fuse_hold_max_discharge_w": 0,
@@ -1048,8 +1026,6 @@
         "plan_sign_intent": 0,
         "plan_sign_floor_zeroed": false,
         "plan_stale": false,
-        "fuse_saturated": false,
-        "fuse_ev_max_w": 0,
         "fuse_hold_latched": false,
         "fuse_hold_max_charge_w": 0,
         "fuse_hold_max_discharge_w": 0,
@@ -1126,8 +1102,6 @@
         "plan_sign_intent": 0,
         "plan_sign_floor_zeroed": false,
         "plan_stale": false,
-        "fuse_saturated": false,
-        "fuse_ev_max_w": 0,
         "fuse_hold_latched": false,
         "fuse_hold_max_charge_w": 0,
         "fuse_hold_max_discharge_w": 0,
@@ -1230,8 +1204,6 @@
         "plan_sign_intent": 0,
         "plan_sign_floor_zeroed": false,
         "plan_stale": false,
-        "fuse_saturated": false,
-        "fuse_ev_max_w": 0,
         "fuse_hold_latched": false,
         "fuse_hold_max_charge_w": 0,
         "fuse_hold_max_discharge_w": 0,
@@ -1281,7 +1253,7 @@
           }
         ],
         "state": {
-          "mode": "planner_cheap",
+          "mode": "planner_passive_arbitrage",
           "grid_target_w": 0,
           "grid_tolerance_w": 50,
           "slew_rate_w": 100000,
@@ -1307,7 +1279,7 @@
         "slot": {
           "present": true,
           "battery_energy_wh": 1500,
-          "strategy": "cheap",
+          "strategy": "passive_arbitrage",
           "planned_grid_w": 0,
           "has_planned_grid_w": false,
           "live_pv_surplus_soc_cap": 0,
@@ -1318,12 +1290,12 @@
       "per_driver_targets": [
         {
           "driver": "ferroamp",
-          "target_w": 2476.129032258064,
+          "target_w": 2476.1290322580644,
           "clamped": true
         },
         {
           "driver": "sungrow",
-          "target_w": 1563.8709677419351,
+          "target_w": 1563.8709677419354,
           "clamped": true
         }
       ],
@@ -1336,10 +1308,8 @@
         "plan_sign_intent": 1,
         "plan_sign_floor_zeroed": false,
         "plan_stale": false,
-        "fuse_saturated": true,
-        "fuse_ev_max_w": 6000,
         "fuse_hold_latched": true,
-        "fuse_hold_max_charge_w": 4039.999999999999,
+        "fuse_hold_max_charge_w": 4040,
         "fuse_hold_max_discharge_w": 0,
         "per_phase_overage_w": 0,
         "effective_import_ceiling_w": 11040,
@@ -1349,7 +1319,7 @@
       },
       "site_totals": {
         "battery_current_w": 0,
-        "battery_target_sum_w": 4039.999999999999,
+        "battery_target_sum_w": 4040,
         "raw_grid_w": 7000,
         "projected_grid_w": 11040
       }
@@ -1430,12 +1400,12 @@
       "per_driver_targets": [
         {
           "driver": "ferroamp",
-          "target_w": -3628.7625395418668,
+          "target_w": -3628.7625418060206,
           "clamped": true
         },
         {
           "driver": "sungrow",
-          "target_w": -3371.2374604581337,
+          "target_w": -3371.2374581939803,
           "clamped": true
         }
       ],
@@ -1448,8 +1418,6 @@
         "plan_sign_intent": -1,
         "plan_sign_floor_zeroed": false,
         "plan_stale": false,
-        "fuse_saturated": false,
-        "fuse_ev_max_w": 0,
         "fuse_hold_latched": true,
         "fuse_hold_max_charge_w": 0,
         "fuse_hold_max_discharge_w": 7000,
@@ -1461,9 +1429,9 @@
       },
       "site_totals": {
         "battery_current_w": -2000,
-        "battery_target_sum_w": -7000,
+        "battery_target_sum_w": -7000.000000000001,
         "raw_grid_w": -3000,
-        "projected_grid_w": -8000
+        "projected_grid_w": -8000.000000000001
       }
     },
     {
@@ -1526,8 +1494,6 @@
         "plan_sign_intent": 0,
         "plan_sign_floor_zeroed": false,
         "plan_stale": false,
-        "fuse_saturated": false,
-        "fuse_ev_max_w": 0,
         "fuse_hold_latched": true,
         "fuse_hold_max_charge_w": 2000,
         "fuse_hold_max_discharge_w": 0,
@@ -1542,92 +1508,6 @@
         "battery_target_sum_w": 2000,
         "raw_grid_w": 4000,
         "projected_grid_w": 6000
-      }
-    },
-    {
-      "scenario_id": "targeted/stale_plan_fallback_planner_cheap",
-      "seed": 0,
-      "inputs": {
-        "fuse_max_w": 11040,
-        "grid_w": 900,
-        "batteries": [
-          {
-            "driver": "ferroamp",
-            "capacity_wh": 15200,
-            "current_w": 0,
-            "soc": 0.55,
-            "online": true,
-            "device_fault": false,
-            "discharge_blocked": false,
-            "charge_blocked": false,
-            "max_charge_w": 0,
-            "max_discharge_w": 0
-          }
-        ],
-        "state": {
-          "mode": "planner_cheap",
-          "grid_target_w": 0,
-          "grid_tolerance_w": 50,
-          "slew_rate_w": 100000,
-          "slew_enabled": true,
-          "min_dispatch_interval_s": 0,
-          "holdoff_active": false,
-          "use_energy_dispatch": true,
-          "ev_charging_w": 0,
-          "battery_covers_ev": false,
-          "battery_boost_ev_charging_w": 0,
-          "battery_boost_reserve_soc": 0,
-          "ev_surplus_only_reserve_w": 0,
-          "peak_limit_w": 5000,
-          "peak_import_ceiling_w": 0,
-          "max_export_w": 0,
-          "site_fuse_amps": 0,
-          "site_fuse_voltage": 0,
-          "site_fuse_phases": 0,
-          "site_fuse_safety_a": 0,
-          "pv_surplus_absorb_soc_cap": 0,
-          "pv_surplus_absorb_threshold_w": 0
-        },
-        "slot": {
-          "present": false,
-          "battery_energy_wh": 0,
-          "strategy": "",
-          "planned_grid_w": 0,
-          "has_planned_grid_w": false,
-          "live_pv_surplus_soc_cap": 0,
-          "elapsed_s": 0,
-          "remaining_s": 0
-        }
-      },
-      "per_driver_targets": [
-        {
-          "driver": "ferroamp",
-          "target_w": -540,
-          "clamped": false
-        }
-      ],
-      "clamp_attributions": {
-        "clamped_drivers": [],
-        "all_targets_zero_clamped": false,
-        "plan_sign_intent": 0,
-        "plan_sign_floor_zeroed": false,
-        "plan_stale": true,
-        "fuse_saturated": false,
-        "fuse_ev_max_w": 0,
-        "fuse_hold_latched": false,
-        "fuse_hold_max_charge_w": 0,
-        "fuse_hold_max_discharge_w": 0,
-        "per_phase_overage_w": 0,
-        "effective_import_ceiling_w": 11040,
-        "effective_export_ceiling_w": 11040,
-        "import_ceiling_binding": false,
-        "export_ceiling_binding": false
-      },
-      "site_totals": {
-        "battery_current_w": 0,
-        "battery_target_sum_w": -540,
-        "raw_grid_w": 900,
-        "projected_grid_w": 360
       }
     }
   ]

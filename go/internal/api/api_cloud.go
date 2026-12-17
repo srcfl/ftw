@@ -33,13 +33,13 @@ type CloudGrant interface {
 
 func (s *Server) cloudRoutes() {
 	s.handle("GET  /api/cloud", Read, s.handleCloudStatus)
-	s.handle("DELETE /api/cloud", Configure, s.handleCloudEnd, NoStepUp)
+	s.handle("DELETE /api/cloud", Configure, s.handleCloudEnd, NoStepUp, Access)
 	s.handle("GET  /api/cloud/preview", Read, s.handleCloudPreview)
 	s.handle("GET /api/cloud/stats-policy", Read, s.handleCloudStatsPolicy)
-	s.handle("POST   /api/cloud/grant", Configure, s.handleCloudGrant, NoStepUp)
-	s.handle("DELETE /api/cloud/grant", Configure, s.handleCloudRevoke, NoStepUp)
-	s.handle("POST   /api/cloud/stats", Configure, s.handleCloudStats, NoStepUp)
-	s.handle("DELETE /api/cloud/stats", Configure, s.handleCloudStopStats, NoStepUp)
+	s.handle("POST   /api/cloud/grant", Configure, s.handleCloudGrant, NoStepUp, Access)
+	s.handle("DELETE /api/cloud/grant", Configure, s.handleCloudRevoke, NoStepUp, Access)
+	s.handle("POST   /api/cloud/stats", Configure, s.handleCloudStats, NoStepUp, Access)
+	s.handle("DELETE /api/cloud/stats", Configure, s.handleCloudStopStats, NoStepUp, Access)
 }
 
 // cloudGate admits an owner's session, and on the LAN a local client. A grant
@@ -63,7 +63,7 @@ func (s *Server) cloudGate(w http.ResponseWriter, r *http.Request, toGrant bool)
 		writeAppLinkError(w, http.StatusForbidden, "FTW Cloud is managed in the app or on your home network")
 		return false
 	}
-	if !toGrant || isLoopbackClient(r.RemoteAddr) {
+	if !toGrant || boxItself(r) {
 		return true
 	}
 	if ok, checked := lanSecretFrom(r.Context()); checked && ok {
@@ -168,8 +168,9 @@ func (s *Server) handleCloudRevoke(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, link.Status())
 }
 
-// POST /api/cloud/stats {policy} — contribute to statistics, a separate
-// consent under a grant already on. Same gate as the grant.
+// POST /api/cloud/stats {policy} — statistics, which come only with FTW
+// Cloud under the current terms: there it keeps them on, under older terms
+// and without Cloud it answers 409. Same gate as the grant.
 func (s *Server) handleCloudStats(w http.ResponseWriter, r *http.Request) {
 	if !s.cloudGate(w, r, true) {
 		return
@@ -189,7 +190,7 @@ func (s *Server) handleCloudStats(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, link.Status())
 	case errors.Is(err, cloudlink.ErrGrantRequest):
 		writeAppLinkError(w, http.StatusBadRequest, err.Error())
-	case errors.Is(err, cloudlink.ErrNotGranted), errors.Is(err, cloudlink.ErrPurgePending):
+	case errors.Is(err, cloudlink.ErrNotGranted), errors.Is(err, cloudlink.ErrPurgePending), errors.Is(err, cloudlink.ErrCloudTermsFirst):
 		writeAppLinkError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, cloudlink.ErrNoService):
 		writeAppLinkError(w, http.StatusServiceUnavailable, err.Error())
@@ -198,8 +199,9 @@ func (s *Server) handleCloudStats(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// DELETE /api/cloud/stats — stop contributing to statistics. Any door, as for
-// the grant.
+// DELETE /api/cloud/stats — statistics off where a grant from an earlier
+// release still carries them. Under the current terms it answers 409: turn
+// FTW Cloud off instead. Any door, as for the grant.
 func (s *Server) handleCloudStopStats(w http.ResponseWriter, r *http.Request) {
 	if !s.cloudGate(w, r, false) {
 		return

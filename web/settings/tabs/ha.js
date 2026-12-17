@@ -10,7 +10,7 @@
   function statusView(status, desiredEnabled, nowMs) {
     if (typeof desiredEnabled === "boolean" && desiredEnabled !== !!status.enabled) {
       return {
-        className: "ha-status-indicator ha-warn",
+        className: "ha-status-indicator ha-pending",
         text: desiredEnabled ? "○  unsaved change — Save to enable" : "○  unsaved change — Save to disable",
       };
     }
@@ -29,9 +29,15 @@
         text: "● connected to " + status.broker + "  ·  " + (status.sensors_announced || 0) + " sensors  ·  last publish " + age,
       };
     }
+    if (!status.broker) {
+      return {
+        className: "ha-status-indicator ha-pending",
+        text: "○  Waiting for an MQTT broker. Install the Mosquitto broker app in Home Assistant, or set a broker host below. FTW connects by itself.",
+      };
+    }
     return {
       className: "ha-status-indicator ha-warn",
-      text: "⚠  enabled but not connected to " + (status.broker || "?") + "  —  check broker + credentials",
+      text: "⚠  enabled but not connected to " + status.broker + "  —  check broker + credentials",
     };
   }
 
@@ -80,8 +86,15 @@
         });
       }
       refresh();
-      if (window._haStatusTimer) clearInterval(window._haStatusTimer);
-      window._haStatusTimer = setInterval(refresh, 5000);
+      // Another tab or a new render replaces el; closing Settings only hides it.
+      var timer = setInterval(function () {
+        var modal = document.getElementById("settings-modal");
+        if (!el.isConnected || !modal || modal.classList.contains("hidden")) {
+          clearInterval(timer);
+          return;
+        }
+        if (!document.hidden) refresh();
+      }, 5000);
     },
     _pure: {
       statusView: statusView,

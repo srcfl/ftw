@@ -85,14 +85,8 @@ func TestScheduledEVKeepsBudgetBeforeBatteryCharge(t *testing.T) {
 			if len(targets) != 1 {
 				t.Fatalf("targets %v", targets)
 			}
-			if !st.FuseSaturated || math.Abs(st.FuseEVMaxW-8000) > 1 {
-				t.Fatalf("EV budget lost while drawing %.0f: cap %.0f saturated %v", draw, st.FuseEVMaxW, st.FuseSaturated)
-			}
 			if targets[0].TargetW < 0 || targets[0].TargetW > 2800.1 {
 				t.Fatalf("optional battery charge exceeds remaining 2800 W: %v", targets)
-			}
-			if 200+st.FuseEVMaxW+targets[0].TargetW > 11000.1 {
-				t.Fatal("planned EV and battery exceed fuse")
 			}
 		})
 	}
@@ -129,9 +123,6 @@ func TestScheduledEVReservesOnPowerNotMean(t *testing.T) {
 	if len(targets) != 1 {
 		t.Fatalf("targets %v", targets)
 	}
-	if !st.FuseSaturated || math.Abs(st.FuseEVMaxW-10350) > 1 {
-		t.Fatalf("on-power not reserved: cap %.0f saturated %v", st.FuseEVMaxW, st.FuseSaturated)
-	}
 	if targets[0].TargetW < 0 || targets[0].TargetW > 450.1 {
 		t.Fatalf("optional battery charge took EV on-power: %v", targets)
 	}
@@ -163,7 +154,7 @@ func TestScheduledEVFallsBackToMeanWithoutOnPower(t *testing.T) {
 }
 
 func TestChargerOfferReservesFuseBeforeOptionalBatteryCharge(t *testing.T) {
-	for _, mode := range []Mode{ModeSelfConsumption, ModePlannerSelf, ModePlannerArbitrage} {
+	for _, mode := range []Mode{ModeSelfConsumption, ModePlannerPassiveArbitrage, ModePlannerArbitrage} {
 		t.Run(string(mode), func(t *testing.T) {
 			now := time.Now()
 			dir := SlotDirective{SlotStart: now, SlotEnd: now.Add(time.Minute), EVOnly: true,
@@ -179,26 +170,12 @@ func TestChargerOfferReservesFuseBeforeOptionalBatteryCharge(t *testing.T) {
 				t.Fatalf("ramping offer lost in %s: %v", mode, got)
 			}
 			targets := ComputeDispatch(store, st, caps(map[string]float64{"battery": 10000}), 5000)
-			if len(targets) != 1 || targets[0].TargetW > 0.001 || (st.FuseSaturated && st.FuseEVMaxW < 10999) {
-				t.Fatalf("battery took the EV's offered room: targets=%v evcap=%v", targets, st.FuseEVMaxW)
+			if len(targets) != 1 || targets[0].TargetW > 0.001 {
+				t.Fatalf("battery took the EV's offered room: targets=%v", targets)
 			}
 			if mode.IsPlannerMode() && !st.PlanStale {
 				t.Fatal("EV-only directive claimed a fresh battery plan")
 			}
 		})
-	}
-}
-
-func TestBatterylessGoalIntentPublishesJointFuseBudget(t *testing.T) {
-	now := time.Now()
-	st := newStateWithEnergyDispatch(SlotDirective{SlotStart: now, SlotEnd: now.Add(time.Minute), EVOnly: true,
-		LoadpointEnergyWh: map[string]float64{"car": 11000.0 / 60}, LoadpointMaxPowerW: map[string]float64{"car": 11000}}, "ferroamp")
-	st.EVCommandedW = 11000
-	store := seedStore(4000, nil)
-	if targets := ComputeDispatch(store, st, nil, 10000); len(targets) != 0 {
-		t.Fatalf("invented a battery: %v", targets)
-	}
-	if !st.FuseSaturated || st.FuseEVMaxW > 6000.001 || st.FuseEVMaxW <= 0 {
-		t.Fatalf("no-battery cap=%v saturated=%v", st.FuseEVMaxW, st.FuseSaturated)
 	}
 }

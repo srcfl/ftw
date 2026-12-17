@@ -1,6 +1,7 @@
 package cars
 
 import (
+	"errors"
 	"math"
 	"testing"
 	"time"
@@ -16,8 +17,21 @@ import (
 func fallback(t *testing.T, h *harness) (ok bool, maxW float64) {
 	t.Helper()
 	svc := &mpc.Service{LoadpointStates: h.mgr.States}
-	d, _ := svc.SlotDirectiveAt(h.now)
+	// Ask at the goal's deadline: before its latest start a goal with
+	// slack holds 0 W (#1718).
+	at := h.now
+	if st, ok := h.mgr.State("easee"); ok && st.TargetTime.After(at) {
+		at = st.TargetTime
+	}
+	d, _ := svc.SlotDirectiveAt(at)
 	return d.LoadpointFallback["easee"], d.LoadpointMaxPowerW["easee"]
+}
+
+// reserveNeed is the reserve's need for a session on the charger's own
+// table, as fallback's service holds it.
+func reserveNeed(st loadpoint.State) (energyWh, powerW float64, ok bool) {
+	minW, maxW, steps := loadpoint.LimitPower(st, st.AllowedStepsW)
+	return loadpoint.DeadlineNeed(st, minW, maxW, steps)
 }
 
 // A failed replan keeps the session car's goal charging, held to that car's
@@ -91,7 +105,7 @@ func TestAFailedReplanKeepsTheSessionCarsGoal(t *testing.T) {
 		t.Fatal(err)
 	}
 	st := h.state("easee")
-	need, peak, ok := loadpoint.DeadlineNeed(st)
+	need, peak, ok := reserveNeed(st)
 	want := (0.6 - 0.3) * 40000 / loadpoint.DefaultChargeEfficiency
 	if !ok || st.VehicleCapacityWh != 40000 || math.Abs(st.CurrentSoC-.3) > 1e-9 || math.Abs(need-want) > 1 || peak > 7400 {
 		t.Fatalf("the Volvo's need %v (want %v) at %v W, capacity %v, level %v", need, want, peak, st.VehicleCapacityWh, st.CurrentSoC)
@@ -107,7 +121,7 @@ func TestAFailedReplanKeepsTheSessionCarsGoal(t *testing.T) {
 
 	// (g) A visitor's goal: met, not surplus only, planned from empty, and
 	// the level still unknown.
-	if _, err := h.rt.SetSessionGoal("easee", &protocol.CarGoal{TargetPermille: 500, ReadyByMin: 420}, false, nil); err != nil {
+	if _, err := h.rt.SetSessionGoal("easee", GoalEdit{One: &protocol.CarGoal{TargetPermille: 500, ReadyByMin: 420}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	st = h.state("easee")
@@ -117,14 +131,14 @@ func TestAFailedReplanKeepsTheSessionCarsGoal(t *testing.T) {
 	if ok, _ := fallback(t, h); !ok {
 		t.Fatal("a visitor's goal got no reserve")
 	}
-	if need, _, _ := loadpoint.DeadlineNeed(st); math.Abs(need-0.5*76000/loadpoint.DefaultChargeEfficiency) > 1 {
+	if need, _, _ := reserveNeed(st); math.Abs(need-0.5*76000/loadpoint.DefaultChargeEfficiency) > 1 {
 		t.Fatalf("a visitor's need %v, want it from empty", need)
 	}
 	h.tick(time.Second)
 	if h.state("easee").SurplusOnly {
 		t.Fatal("the next tick put surplus only back")
 	}
-	if _, err := h.rt.SetSessionGoal("easee", nil, true, nil); err != nil {
+	if _, err := h.rt.SetSessionGoal("easee", GoalEdit{Clear: true}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if st := h.state("easee"); !st.SurplusOnly {
@@ -145,7 +159,7 @@ func TestTheReserveStopsAtTheCarsChargeLimit(t *testing.T) {
 	h.obs["tesla-ha"] = telemetry.VehicleObservation{Driver: "tesla-ha", SoC: .5, ChargeLimit: .7, At: h.now, ReportedAt: h.now}
 	h.tick(time.Second)
 	st := h.state("easee")
-	need, _, ok := loadpoint.DeadlineNeed(st)
+	need, _, ok := reserveNeed(st)
 	if want := (0.7 - 0.5) * 76000 / loadpoint.DefaultChargeEfficiency; !ok || st.CarChargeLimit != .7 || math.Abs(need-want) > 50 {
 		t.Fatalf("need %v (want about %v), limit %v", need, want, st.CarChargeLimit)
 	}
@@ -166,5 +180,36 @@ func TestASteadySessionDoesNotReplanEachTick(t *testing.T) {
 	}
 	if replans != before {
 		t.Fatalf("%d replans in ten quiet ticks", replans-before)
+	}
+}
+
+// The car's own maximum and phases, as the owner picks them, reach the
+// session at once and go with the car: two phases is a value the box takes,
+// and four is not.
+func TestTheCarsOwnChargerReachesTheSession(t *testing.T) {
+	h := newHarness(t, homeConfig(), nil, nil)
+	h.start()
+	h.plug("easee", "s1")
+	car := h.only()
+	maxW, phases := 7360.0, 2
+	if _, err := h.rt.UpdateCar(car.ID, Update{MaxW: &maxW, Phases: &phases}); err != nil {
+		t.Fatal(err)
+	}
+	if st := h.state("easee"); st.CarMaxW != 7360 || st.CarPhases != 2 {
+		t.Fatalf("the session has %.0f W on %d phases", st.CarMaxW, st.CarPhases)
+	}
+	if c := h.car(car.ID); c.MaxW != 7360 || c.Phases != 2 {
+		t.Fatalf("the car has %d W on %d phases", c.MaxW, c.Phases)
+	}
+	phases = 4
+	if _, err := h.rt.UpdateCar(car.ID, Update{Phases: &phases}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("four phases: %v", err)
+	}
+	maxW, phases = 0, 0
+	if _, err := h.rt.UpdateCar(car.ID, Update{MaxW: &maxW, Phases: &phases}); err != nil {
+		t.Fatal(err)
+	}
+	if st := h.state("easee"); st.CarMaxW != 0 || st.CarPhases != 0 {
+		t.Fatalf("cleared, the session still has %.0f W on %d phases", st.CarMaxW, st.CarPhases)
 	}
 }

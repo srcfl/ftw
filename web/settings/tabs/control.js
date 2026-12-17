@@ -31,15 +31,17 @@
         '</fieldset>' : '';
       return setup + '<fieldset><legend>Site</legend>' +
         field("Name", "site.name", "text", "Home") +
+        field("Time zone", "site.time_zone", "text", "",
+          "The home's clock, such as Europe/Stockholm. Car goals, the import hour and daily history read it. Empty uses the host's zone, which is UTC in Docker. FTW restarts to apply a change.") +
         '<div class="field-row"><div>' +
         field("Grid target (W)", "site.grid_target_w", "number", 0) +
         '</div><div>' +
         field("Grid tolerance (W)", "site.grid_tolerance_w", "number", 42) +
         '</div></div>' +
         '<div class="field-row"><div>' +
-        field("Slew rate (W/cycle)", "site.slew_rate_w", "number", 500) +
+        field("Slew rate (W/cycle)", "site.slew_rate_w", "number", 3000) +
         '</div><div>' +
-        field("Min dispatch interval (s)", "site.min_dispatch_interval_s", "number", 5) +
+        field("Min dispatch interval (s)", "site.min_dispatch_interval_s", "number", 2) +
         '</div></div>' +
         '<label class="checkbox-row"><input type="checkbox" data-checkbox-path="site.troubleshooting_mode"' +
           (getByPath(config, "site.troubleshooting_mode", false) ? ' checked' : '') +
@@ -54,14 +56,14 @@
           "Proportional gain of the PI controller. Higher = more aggressive correction.") +
         '</div></div>' +
         '<div class="field-row"><div>' +
-        field("Control interval (s)", "site.control_interval_s", "number", 5) +
+        field("Control interval (s)", "site.control_interval_s", "number", 2) +
         '</div><div>' +
         field("Watchdog timeout (s)", "site.watchdog_timeout_s", "number", 60) +
         '</div></div>' +
         '</fieldset>' +
         '<fieldset><legend>PV surplus absorber</legend>' +
         '<p style="color:var(--fg-dim);font-size:0.85rem;margin:0 0 8px">' +
-        'Live underlay for planner_cheap / planner_arbitrage. The planner enables it automatically ' +
+        'Live underlay for passive and active arbitrage. The planner enables it automatically ' +
         'when surplus now can replace a more expensive future grid charge. ' +
         'When the plan would still leave the grid exporting beyond the threshold AND ' +
         'average battery SoC is below the cap, the leftover export is redirected into the battery ' +
@@ -96,8 +98,8 @@
         '</div><div>' +
         field("Phase-to-neutral voltage (V)", "fuse.voltage", "number", 230) +
         '</div></div>' +
-        decimalField("Safety margin (A)", "fuse.safety_margin_a", 0.5,
-          "Headroom below max amps so the inverter's own per-phase limiter doesn't trip first. Defaults to 0.5 A.",
+        decimalField("Safety margin (A)", "fuse.safety_margin_a", 0,
+          "Optional. Amps to keep below the fuse rating, for an inverter whose own phase limiter trips at the rating. 0 works to the rating.",
           "0.1") +
         '</details></fieldset>';
     },

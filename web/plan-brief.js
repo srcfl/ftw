@@ -1,5 +1,11 @@
 import { plannedEVWatts } from "./ev-plan.js";
 import { fillPlanSoC } from "./plan-soc.js";
+import { planNowWords } from "./control-feedback.js";
+import { offGridActive, offGridView } from "./offgrid.js";
+import "./power-words.js";
+
+// The same size-and-word rule as the rest of the page.
+const powerWords = globalThis.ftwPowerWords;
 
 function formatClock(tsMs) {
   const date = new Date(tsMs);
@@ -21,8 +27,6 @@ function readableReason(reason) {
     manual: "You requested a fresh plan",
     "reactive-pv": "Solar production changed more than expected",
     "reactive-load": "Home use changed more than expected",
-    "twin-drift-pv": "The solar forecast was corrected",
-    "twin-drift-load": "The home-use forecast was corrected",
     surplus_only_disabled: "EV surplus-only charging was changed",
     loadpoint_schedule_changed: "An EV schedule was changed",
     loadpoint_target_changed: "An EV charge target was changed",
@@ -32,7 +36,7 @@ function readableReason(reason) {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-function actionLabel(action) {
+function actionLabel(action, hasBattery = true) {
   if (!action) return "Hold current operation";
   if (plannedEVWatts(action) > 100) {
     return `Charge EV at ${(plannedEVWatts(action) / 1000).toFixed(1)} kW`;
@@ -46,14 +50,7 @@ function actionLabel(action) {
   if ((action.battery_w || 0) < -100) {
     return `Use battery at ${(Math.abs(action.battery_w) / 1000).toFixed(1)} kW`;
   }
-  return "Keep the battery steady";
-}
-
-function briefPower(watts) {
-  const value = Number(watts) || 0;
-  return Math.abs(value) >= 1000
-    ? `${(value / 1000).toFixed(1)} kW`
-    : `${Math.round(value)} W`;
+  return hasBattery ? "Keep the battery steady" : "No change planned";
 }
 
 function fractionOrNull(value) {
@@ -102,7 +99,7 @@ function carChargeForecast(actions, next) {
   return { nextSoc, finalSoc };
 }
 
-function batteryIsPresent(status, actions) {
+function batteryIsPresent(status, actions, plan) {
   if (Number.isFinite(status.bat_soc)) return true;
   const drivers = status.drivers || {};
   if (Object.values(drivers).some((driver) => (
@@ -110,7 +107,15 @@ function batteryIsPresent(status, actions) {
   ))) {
     return true;
   }
+  // A plan for a home without a battery still fills soc with 0.
+  if (plan && plan.capacity_wh === 0) return false;
   return actions.some((action) => Number.isFinite(action && action.soc));
+}
+
+// Whether the Plan card should talk about a home battery at all.
+export function batteryPresent(status = {}, plan = null) {
+  const actions = plan && Array.isArray(plan.actions) ? plan.actions : [];
+  return batteryIsPresent(status || {}, actions, plan);
 }
 
 function socPercent(frac) {
@@ -139,9 +144,9 @@ export function unavailablePlannerCopy(reason) {
     "planner-disabled": {
       label: "Planner off",
       action: "Planning is turned off",
-      nextStep: "Turn the planner on in Settings → Planner",
-      why: "The planner is disabled in Settings",
-      detail: "Enable it under Settings → Planner to create a schedule",
+      nextStep: "Use the plan turns it on",
+      why: "The planner is turned off",
+      detail: "Use the plan turns it on",
       summary: "Planner is turned off",
     },
   };
@@ -172,7 +177,7 @@ function manualBrief(status, hasBattery) {
       action: "Manual control is active",
       time: "Use the plan to create a schedule",
     },
-    reason: "Planning is not controlling the battery",
+    reason: hasBattery ? "Planning is not controlling the battery" : "The planner is off",
     constraint: "FTW safety limits still apply to manual control",
     forecast: {
       label: "No plan forecast",
@@ -181,9 +186,23 @@ function manualBrief(status, hasBattery) {
     soc: batterySocNow(status, hasBattery, "Expected charge needs an active plan"),
     planner: {
       label: "Planner off",
-      detail: "Use the plan to enable it",
+      detail: "Use the plan turns it on",
     },
   };
+}
+
+// While the box still learns how this home uses and makes energy, the plan
+// says so where it explains its forecast. Core owns that state
+// (GET /api/loadmodel and /api/pvmodel → learning.status).
+const LEARNING_LINE = "FTW learns your home over the first days.";
+
+// True while either forecast model is still in its first period. A model
+// that is off, unreadable or ready says nothing.
+export function forecastStillLearning(...models) {
+  return models.some((model) => {
+    const status = model && model.enabled && model.learning && model.learning.status;
+    return status === "cold_start" || status === "learning";
+  });
 }
 
 function blockedBrief(status, hasBattery, reason) {
@@ -256,31 +275,66 @@ export function derivePlanBrief({
   now = Date.now(),
   socOpts = {},
   planning = {},
+  learning = false,
+  starting = false,
 } = {}) {
   fillPlanSoC(plan, socOpts);
   const actions = plan && Array.isArray(plan.actions) ? plan.actions : [];
-  const hasBattery = batteryIsPresent(status, actions);
+  const hasBattery = batteryIsPresent(status, actions, plan);
+  const offGrid = offGridView(status);
+  if (offGridActive(status) && offGrid) {
+    return {
+      state: { key: "suspended", label: offGrid.plan, tone: "warn" },
+      next: { action: offGrid.planDetail, time: offGrid.mode },
+      reason: offGrid.text,
+      constraint: "",
+      forecast: { label: offGrid.plan, detail: offGrid.planDetail },
+      soc: batterySocNow(status, hasBattery, offGrid.planDetail),
+      planner: { label: offGrid.plan, detail: offGrid.text },
+    };
+  }
   const plannerMode = String(status.mode || "").startsWith("planner_");
 
   if (!enabled) {
-    if (plannerMode) return blockedBrief(status, hasBattery, unavailableReason);
+    // A missing price source or battery stops planning in any mode, and
+    // "Use the plan" cannot fix it, so the card says what is missing.
+    const blocked = unavailableReason === "no-price-provider" || unavailableReason === "no-battery-capacity";
+    if (plannerMode || blocked) return blockedBrief(status, hasBattery, unavailableReason);
     return manualBrief(status, hasBattery);
   }
-  if (planning.error && !planning.replanning) return failedBrief(status, hasBattery, planning.error);
+  // Just after the owner started the plan, the box's first try often waits
+  // for the drivers' first readings and retries within seconds. Until then
+  // it is still preparing; the error shows as the reason it waits.
+  const waitingFirst = starting && !actions.length;
+  if (planning.error && !planning.replanning && !waitingFirst) return failedBrief(status, hasBattery, planning.error);
   const warningList = Array.isArray(planning.warnings) ? planning.warnings : [];
   const warnings = warningList.join(' ');
   if (!actions.length) {
     const brief = preparingBrief(status, hasBattery);
     if (warnings) brief.constraint = warnings;
+    if (waitingFirst && planning.error) brief.constraint = planning.error;
+    if (learning) brief.forecast.learning = LEARNING_LINE;
     return brief;
   }
 
   const solver = plan.solver || {};
-  const stale = Boolean(status.plan_stale);
+  // Just after a start the control loop takes a new plan on its next tick;
+  // until then the plan is ready, not old.
+  const taking = starting && Boolean(status.plan_stale);
+  const stale = Boolean(status.plan_stale) && !taking;
   // The household asked for forecast caution and this plan uses the point
   // forecast instead. The planning warnings say why.
-  const cautionOff = Boolean(plan.caution_off);
-  const cautionWarnings = cautionOff
+  //
+  // While the box still learns the home it has no measured forecast errors,
+  // so caution takes its margin from wide priors. On a first plan the
+  // cautious alternative then often fails replay (it covers load that the
+  // point forecast does not expect with battery energy that would be sold),
+  // and the box keeps the valid point plan. That is no fault of the plan
+  // that runs, and the learning line already says the forecast is new, so
+  // the card does not raise it as a warning then.
+  const cautionQuiet = Boolean(plan.caution_off) && learning;
+  const cautionOff = Boolean(plan.caution_off) && !cautionQuiet;
+  const cautionWarnings = plan.caution_off
     ? warningList.filter((warning) => /^Forecast caution\b/.test(warning))
     : [];
   const visibleWarnings = warningList.filter((warning) => !cautionWarnings.includes(warning)).join(' ');
@@ -291,7 +345,7 @@ export function derivePlanBrief({
       ? { key: "fallback", label: "Built-in plan active", tone: "warn" }
       : cautionOff
         ? { key: "caution_off", label: "Plan without extra forecast margin", tone: "warn" }
-        : plannerActive
+        : plannerActive && !taking
           ? { key: "active", label: "Plan active", tone: "active" }
           : { key: "ready", label: "Plan ready", tone: "idle" };
 
@@ -317,11 +371,13 @@ export function derivePlanBrief({
   const nextEnd = next && next.slot_start_ms + next.slot_len_min * 60_000;
 
   const clamps = (status.dispatch || []).filter((dispatch) => dispatch.clamped);
-  const cautionCopy = "FTW is using its usual forecast for solar and home use, without an extra margin for forecast errors. Battery and grid limits still apply.";
-  let constraint = cautionOff ? cautionCopy : "No active safety adjustment";
+  // Say nothing while nothing adjusts the plan; a line that reports no
+  // adjustment is one more sentence to read on every normal day.
+  const cautionCopy = "The plan uses the forecast without an extra margin for forecast errors. Battery and grid limits still apply.";
+  let constraint = cautionOff ? cautionCopy : "";
   if (clamps.length) {
     const adjusted = clamps
-      .map((dispatch) => `${dispatch.driver || "device"} to ${briefPower(dispatch.target_w)}`)
+      .map((dispatch) => `${dispatch.driver || "device"} to ${powerWords.formatPower(Number(dispatch.target_w) || 0, "battery")}`)
       .join(", ");
     constraint = `Safety adjusted ${adjusted} to stay within battery or site limits`;
   } else if (stale) {
@@ -341,6 +397,7 @@ export function derivePlanBrief({
   if (cautionOff) {
     forecast.detail = `FTW will try to include the extra margin when it replans. ${forecast.detail}`;
   }
+  if (learning) forecast.learning = LEARNING_LINE;
   // Expected charge follows the next step. Charging the car reports that
   // car's planned SoC. The home battery on the same slot (start SoC in
   // the header) is a different number — a car at 76% must not read as
@@ -366,19 +423,31 @@ export function derivePlanBrief({
   const solverName = [solver.engine, solver.backend].filter(Boolean).join(" / ") ||
     "FTW planner";
 
+  // When the batteries are not doing what this quarter planned, the card
+  // says what they do and why. It must not read "Charging, now" over a
+  // battery that discharges.
+  const offPlan = planNowWords(status.plan_now);
+
   return {
-    state,
-    next: {
-      action: actionLabel(next),
-      time: next
-        ? isNow
-          ? `Now, until ${formatClock(nextEnd)}`
-          : `At ${formatClock(next.slot_start_ms)}`
-        : "No action inside the current horizon",
-    },
-    reason: readableReason(next && next.reason),
+    state: offPlan && state.key === "active"
+      ? { key: "off_plan", label: "Not as planned", tone: "idle" }
+      : state,
+    next: offPlan
+      ? { label: "Now", action: offPlan.now, time: offPlan.plan }
+      : {
+          action: actionLabel(next, hasBattery),
+          time: next
+            ? isNow
+              ? `Now, until ${formatClock(nextEnd)}`
+              : `At ${formatClock(next.slot_start_ms)}`
+            : "No action inside the current horizon",
+        },
+    // A home without a battery has nothing to explain about a quiet step.
+    reason: offPlan
+      ? [offPlan.why, offPlan.then].filter(Boolean).join(" ")
+      : (!hasBattery && next && !meaningful(next) ? "" : readableReason(next && next.reason)),
     constraint,
-    warningDetails: cautionWarnings.join('\n\n'),
+    warningDetails: cautionOff ? cautionWarnings.join('\n\n') : '',
     forecast,
     soc,
     planner: {

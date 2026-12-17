@@ -148,7 +148,7 @@ func TestReplanStoresLivePVSurplusSoCCap(t *testing.T) {
 			if got := plan.Solver != nil && plan.Solver.Fallback; got != tc.fallback {
 				t.Fatalf("fallback = %v, want %v", got, tc.fallback)
 			}
-			if svc.Latest() != plan {
+			if svc.Latest().DecisionID != plan.DecisionID {
 				t.Fatal("Replan returned a plan it did not publish")
 			}
 			got := plan.Actions[0].LivePVSurplusSoCCap
@@ -252,24 +252,22 @@ func TestInstallPlanDoesNotWriteCallerActions(t *testing.T) {
 	}
 }
 
-// The Core DP shadow swaps in a copy of the active plan with its comparison
-// data. The copy must keep the stored caps.
-func TestCoreDPShadowKeepsLivePVSurplusSoCCap(t *testing.T) {
-	now := time.Now()
-	start := now.Add(-time.Minute)
-	svc := &Service{}
-	svc.InstallPlan(Plan{DecisionID: testDecisionID1, GeneratedAtMs: now.UnixMilli(), Actions: []Action{
-		{SlotStartMs: start.UnixMilli(), SlotLenMin: 15, SpotOre: 40, SoC: 0.5},
-		{SlotStartMs: start.Add(15 * time.Minute).UnixMilli(), SlotLenMin: 15, PriceOre: 120, BatteryW: 2000, GridW: 2500, SoC: 0.55},
-	}}, Params{Mode: ModeArbitrage, CapacityWh: 10000, ChargeEfficiency: 1}, "")
-	before := svc.Latest()
-	svc.recordCoreDPShadow(*before, nil, Params{}, "test", now.UnixMilli(), &ShadowPlan{})
+// Pricing the backup reserve swaps in a copy of the active plan with the
+// cost. The copy must keep the stored caps.
+func TestReserveCostKeepsLivePVSurplusSoCCap(t *testing.T) {
+	svc := newLiveSurplusService(t, scheduledPlanOptimizer{batteryW: []float64{0, 2000, 2000, 0}})
+	svc.SetBackupReserve(BackupReserve{Kind: BackupReservePercent, Value: 20})
+	before := svc.Replan(context.Background())
+	if before == nil || before.Solver == nil || before.Solver.Fallback {
+		t.Fatalf("plan = %+v", before)
+	}
+	svc.reserveCostWG.Wait()
 	after := svc.Latest()
-	if after == before || after.DPShadow == nil {
-		t.Fatal("shadow result did not replace the active plan")
+	if after == before || after.Reserve == nil || after.Reserve.CostOre == nil {
+		t.Fatal("the priced copy did not replace the active plan")
 	}
 	if got := after.Actions[0].LivePVSurplusSoCCap; got != before.Actions[0].LivePVSurplusSoCCap || got <= 0 {
-		t.Fatalf("cap after shadow = %v, before = %v", got, before.Actions[0].LivePVSurplusSoCCap)
+		t.Fatalf("cap after pricing = %v, before = %v", got, before.Actions[0].LivePVSurplusSoCCap)
 	}
 	assertDispatchReadsStoredCaps(t, svc, after)
 }

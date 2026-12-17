@@ -31,6 +31,36 @@ type savedSession struct {
 	CompletionNotified bool      `json:"completion_notified,omitempty"`
 }
 
+// reconnectSoCState keeps a confirmed level only until the charger proves
+// whether a lost socket returned to the same physical session. It is
+// deliberately in-memory: an unknown connection must not make an old level
+// usable until the next hardware proof matches both identities.
+type reconnectSoCState struct {
+	deviceID          string
+	sessionID         string
+	anchorSoC         float64
+	confirmedAt       time.Time
+	vehicleCapacityWh float64
+	baseCapacityWh    float64
+	configGeneration  uint64
+	capacityFromCar   bool
+	vehicleAnchored   bool
+}
+
+// refreshReconnectSoC keeps an explicit correction made while the socket is
+// unproved as the value to restore if that same physical session returns.
+// Caller holds Manager.mu.
+func refreshReconnectSoC(lp *loadpointRuntime) {
+	pending := lp.reconnectSoC
+	if pending == nil || pending.vehicleCapacityWh <= 0 {
+		return
+	}
+	delivered := lp.deliveredWhSession * DefaultChargeEfficiency / pending.vehicleCapacityWh
+	pending.anchorSoC = lp.currentSoC - delivered
+	pending.confirmedAt = lp.socConfirmedAt
+	pending.vehicleAnchored = lp.vehicleAnchored
+}
+
 func sessionKey(deviceID string) string {
 	h := sha256.Sum256([]byte(deviceID))
 	return "ev_session:" + hex.EncodeToString(h[:])
@@ -95,6 +125,20 @@ func (m *Manager) ObserveSample(id string, sample EVSample) {
 	previousDevice, previousSession := lp.sessionDeviceID, lp.sessionID
 	wasPlugged := lp.pluggedIn
 	regressed := pluggedIn && lp.pluggedIn && lp.energy != nil && lp.energy.counterRegressed(sample)
+	var reconnectSoC *reconnectSoCState
+	if pending := lp.reconnectSoC; pending != nil {
+		switch {
+		case !pluggedIn || regressed || pending.configGeneration != lp.configGeneration:
+			lp.reconnectSoC = nil
+		case deviceID != "" && deviceID != pending.deviceID:
+			lp.reconnectSoC = nil
+		case sessionID != "" && sessionID != pending.sessionID:
+			lp.reconnectSoC = nil
+		case deviceID == pending.deviceID && sessionID == pending.sessionID:
+			reconnectSoC = pending
+			lp.reconnectSoC = nil
+		}
+	}
 	firstSessionProof := deviceID != "" && previousDevice == deviceID && previousSession == "" && sessionID != "" &&
 		lp.pluggedIn && pluggedIn && !regressed
 	changed := previousDevice != deviceID || (previousSession != sessionID && !firstSessionProof)
@@ -184,6 +228,7 @@ func (m *Manager) ObserveSample(id string, sample EVSample) {
 	fired, bus = m.observe(id, pluggedIn, powerW, deliveredWh, requestActive)
 	m.mu.Lock()
 	lp = m.byID[id]
+	persistReconnectSoC := false
 	if restore != nil && lp.pluggedIn && lp.VehicleCapacityWh == restore.CapacityWh {
 		if restore.EstimatedWh != nil && finite(*restore.EstimatedWh) && *restore.EstimatedWh >= restore.ConfirmedAtWh && !restore.EstimatedAt.IsZero() {
 			lp.energy.floorWh, lp.energy.floorAt = *restore.EstimatedWh, restore.EstimatedAt
@@ -198,6 +243,26 @@ func (m *Manager) ObserveSample(id string, sample EVSample) {
 	} else if !lp.socConfirmed || deviceID == "" || sessionID == "" || m.sessionStore == nil {
 		lp.socRetention = "unavailable"
 	}
+	if reconnectSoC != nil && lp.pluggedIn && lp.configGeneration == reconnectSoC.configGeneration {
+		capacityMatches := lp.VehicleCapacityWh == reconnectSoC.vehicleCapacityWh
+		if reconnectSoC.capacityFromCar {
+			capacityMatches = lp.VehicleCapacityWh == reconnectSoC.baseCapacityWh
+		}
+		if capacityMatches {
+			if reconnectSoC.capacityFromCar {
+				lp.VehicleCapacityWh = reconnectSoC.vehicleCapacityWh
+				lp.baseCapacityWh = reconnectSoC.baseCapacityWh
+				lp.capacityFromCar = true
+			}
+			lp.sessionPluginSoC = reconnectSoC.anchorSoC
+			lp.currentSoC = estimateSoC(reconnectSoC.anchorSoC, deliveredWh, reconnectSoC.vehicleCapacityWh)
+			lp.socConfirmed = true
+			lp.socConfirmedAt = reconnectSoC.confirmedAt
+			lp.vehicleAnchored = reconnectSoC.vehicleAnchored
+			lp.socRetention = "unavailable"
+			persistReconnectSoC = true
+		}
+	}
 	// Bound unsaved progress without writing state.db on every control tick.
 	// At 75 kWh, 30 Wh is 0.036 percentage points after charging loss. A stop,
 	// user correction or failed save still gets an immediate checkpoint.
@@ -207,7 +272,7 @@ func (m *Manager) ObserveSample(id string, sample EVSample) {
 	saveProgress := lp.socConfirmed && lp.sessionID != "" && lp.energy.counterKnown &&
 		(lp.socRetention != "session" || (lp.energy.source == "power" && progressChanged && checkpointDue))
 	m.mu.Unlock()
-	if saveProgress {
+	if persistReconnectSoC || saveProgress {
 		m.persistSession(id)
 	}
 	if firstSessionProof && confirmed {
@@ -300,8 +365,9 @@ func (m *Manager) persistSession(id string) {
 }
 
 // observeConnectionProof handles a lost socket without inventing a cable
-// edge or refreshing the last physical observation. A fresh Boot alone must
-// not let an older manual Start follow an unidentified connection.
+// edge or refreshing the last physical observation. A fresh Boot alone does
+// not prove the same car. Charge now keeps its power and checks the next
+// hardware proof (restoreManualHoldForSession).
 func (m *Manager) observeConnectionProof(id string, generation uint64, unknown bool) {
 	m.sessionMu.Lock()
 	defer m.sessionMu.Unlock()
@@ -325,6 +391,15 @@ func (m *Manager) observeConnectionProof(id string, generation uint64, unknown b
 		return
 	}
 	previousDevice := lp.sessionDeviceID
+	if lp.socConfirmed && lp.sessionDeviceID != "" && lp.sessionID != "" {
+		lp.reconnectSoC = &reconnectSoCState{
+			deviceID: lp.sessionDeviceID, sessionID: lp.sessionID,
+			anchorSoC: lp.sessionPluginSoC, confirmedAt: lp.socConfirmedAt,
+			vehicleCapacityWh: lp.VehicleCapacityWh, baseCapacityWh: lp.baseCapacityWh,
+			configGeneration: lp.configGeneration, capacityFromCar: lp.capacityFromCar,
+			vehicleAnchored: lp.vehicleAnchored,
+		}
+	}
 	lp.sessionDeviceID, lp.sessionID = "", ""
 	m.nextSessionGeneration++
 	lp.sessionGeneration = m.nextSessionGeneration
@@ -346,6 +421,7 @@ func (m *Manager) observeConnectionProof(id string, generation uint64, unknown b
 	lp.steadyRunArmed = false
 	lp.notRequestingSince = time.Time{}
 	lp.chargingDeclined = false
+	lp.declineRetriedAt = time.Time{}
 	lp.completionNotified = false
 	m.mu.Unlock()
 	if m.sessionStore != nil && previousDevice != "" {

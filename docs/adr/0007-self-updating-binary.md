@@ -5,6 +5,7 @@
   no update UI (decisions 2–4, 6, 9 and 10–14); amended on 2026-09-25 so
   the Lua drivers ship with the Core release; amended on 2026-10-07 to
   allow native updates from More → Version through the same Core API;
+  amended on 2026-11-17 so Docker 0.x runs the same launcher (decision 7);
   rollout pending
 - Date: 2026-09-18
 - Issue: [#1308](https://github.com/srcfl/ftw/issues/1308)
@@ -86,7 +87,7 @@ Two facts make a simpler shape available now. Core is already a static binary:
 `CGO_ENABLED=0` and `-tags=netgo,osusergo`. And every release already
 publishes `ftw-linux-{amd64,arm64}.tar.gz` with the binary, `ftw-backup`,
 `web/`, `drivers/`, the Energyplan bundle and a sha256 file
-([`release-assets.yml`](../../.github/workflows/release-assets.yml)).
+(`release-assets.yml`, since removed).
 
 Comparable projects do less. evcc ships no in-app update at all: `apt` or
 `docker compose pull`, and the UI only says a new version exists. Syncthing,
@@ -146,14 +147,26 @@ to it. No native update needs a Docker socket or Docker engine.**
    `rpi-installer` release are removed. Cards flashed from the image keep
    old Docker until their owners switch; use a second card for a new setup now.
 
-7. **New Docker packaging builds from the release package.**
-   [`deploy/docker`](../../deploy/docker) holds a Compose file with one Core
-   service and a Dockerfile that installs the same checksummed package as
-   the native installer. There is no sidecar, `update-ipc` volume, broker or
-   published image. The owner updates by setting `FTW_VERSION` and running
-   `docker compose up -d --build`. Existing sites can switch with separate
+7. **New Docker packaging builds from the release package and runs the
+   launcher.** [`deploy/docker`](../../deploy/docker) holds a Compose file
+   with one Core service and a Dockerfile that installs the same checksummed
+   package as the native installer. There is no sidecar, `update-ipc`
+   volume, broker or published image. Existing sites can switch with separate
    data now. Guided migration of old data remains a goal to prove. The old
    Home Assistant app stays on Supervisor and does not follow new 0.x.
+
+   *Amended on 2026-11-17.* Fredrik decided that FTW never updates by
+   itself, that the owner gets a notice when a release exists, and that the
+   Update button should work in Docker too if that adds nothing complex. So
+   the container runs `ftw-launcher` with its release slots in a volume of
+   their own at `/opt/ftw`, and Docker's restart policy does what systemd
+   does. Docker gets the same button, `ftw update`, trial and fallback as a
+   native box, with no Docker socket, sidecar or root on the host. The image
+   keeps the package it was built from: the first start installs it, and a
+   rebuild with a newer `FTW_VERSION` stages that release once as next. An
+   older image changes nothing, because the slots, not the image, record
+   what the box runs; `ftw rollback` goes back. Balena fleets run Core from
+   the same image without the launcher and change release by deploying.
 
 8. **Betas aim for a weekly cadence.** The owner dispatches
    `native-release.yml` after a Version Packages merge. Once the first
@@ -227,6 +240,30 @@ to it. No native update needs a Docker socket or Docker engine.**
     files on an existing native box. Installation and migration produce
     one layout: `/opt/ftw` with `ftw-native.service`.
 
+15. **A fix trial uses the same slots, and never commits by itself.**
+    (Added 9 December 2026.) An owner's assistant may try a CI build of
+    the running release plus one patch, tagged `<release>-fix.<id>` and
+    published in `srcfl/ftw-candidates`. It starts as a trial and stays
+    one until the owner keeps it; its window, a crash or a reboot ends it,
+    and decision 2's fallback starts the release before it. The launcher
+    starts a prepared fix only within five minutes of the build being ready
+    on the box and in the same boot. Core takes only a build on the exact
+    commit it runs. Channels and updates never choose a fix tag. A fix may
+    not change the state schema or the state package: decision 13's
+    restore path does not exist, so the box could not fall back. Core
+    copies `config.yaml` and the settings document before the trial and
+    puts them back when it ends without keep, and starts no new trial while
+    a copy still waits to go back. Nothing else returns: history, access
+    grants, tokens, files and drafts the fix changed stay. Only a launcher
+    that announces fix tags in `FTW_NATIVE_FEATURES` may see them in slots,
+    as decision 14 requires. The fallback guards against a broken fix, not
+    a hostile one, and a revert removes nothing a hostile patch planted.
+    The box trusts FTW Cloud for the tag and SHA-256, and anyone who can
+    write releases or tags in `srcfl/ftw-candidates` or holds its CI token
+    to supply the build. CI's test results come from the patched code and
+    prove nothing about safety. See
+    [Fix trials](../self-update.md#fix-trials).
+
 ## Versions
 
 **The version returns to 0.x on the binary line.** Semver's major 0 means
@@ -291,9 +328,9 @@ anything may change, and that is the true state of FTW.
   update or rollback moves them with Core; the signed channel serves older
   installs and lets an owner pick another signed version of one driver. See
   [device repository](../device-repository.md).
-- **`history-migrate`.** It links DuckDB with CGO. It ships in the tarball as
-  a second, dynamically linked binary, or moves into Core behind a build tag.
-  That choice is made in its own PR.
+- **`history-migrate`.** It linked DuckDB with CGO and shipped as its own
+  package. It is gone since 2026-12-16; release `v0.142.1-beta.1` was the last
+  one with it.
 
 ## Consequences
 
@@ -331,8 +368,10 @@ anything may change, and that is the true state of FTW.
   release.** That matches what the image digest gives today. Signing the
   tarball with the driver channel's key is a natural follow-up, not a
   precondition.
-- **Risk: users with customised Compose files.** They keep the plain image and
-  lose only the button.
+- **Risk: users with customised Compose files.** A file that does not keep
+  `/opt/ftw` in a volume starts again from the image's release whenever the
+  container is recreated. Docker's restart policy must stay on, or Core
+  stays stopped after it exits to restart.
 
 ## Alternatives considered
 

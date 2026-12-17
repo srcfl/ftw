@@ -3,6 +3,10 @@ package state
 import "context"
 
 // LedgerFlowBucket is the site energy in one ledger interval, summed across assets.
+// LoadUnknown is true when the ledger holds no Home use for the interval:
+// Core books the observed consumer only while it knows Home use, so its
+// absence is not zero use. A known 0 W still leaves a zero-energy record.
+// A rolled-up hour or day counts as known when any part of it was.
 type LedgerFlowBucket struct {
 	StartMs       int64
 	LenMs         int64
@@ -12,6 +16,7 @@ type LedgerFlowBucket struct {
 	LoadWh        float64
 	EVChargeWh    float64
 	EVDischargeWh float64
+	LoadUnknown   bool
 }
 
 // LedgerFlowBuckets returns ledger intervals that start inside [since, until).
@@ -30,12 +35,16 @@ func (s *Store) LedgerFlowBuckets(ctx context.Context, since, until int64) ([]Le
 		// coverage and smear a signed balance across tariff boundaries.
 		return nil, nil
 	}
+	// Zero-energy rows stay in so a known 0 W Home use can be told from no
+	// record; gap markers alone do not count. A bucket still needs energy
+	// in some flow to be returned.
 	rows, err := s.history.QueryContext(ctx, `
-		SELECT bucket_start_ms, bucket_len_ms, flow, SUM(energy_wh)
+		SELECT bucket_start_ms, bucket_len_ms, flow,
+		       SUM(CASE WHEN energy_wh > 0 THEN energy_wh ELSE 0 END),
+		       MAX(energy_wh > 0 OR quality IN ('integrated', 'measured'))
 		FROM energy_ledger_entries
 		WHERE schema_version = ?
 		  AND bucket_start_ms >= ? AND bucket_start_ms < ?
-		  AND energy_wh > 0
 		  AND provenance != 'implausible_energy'
 		GROUP BY bucket_start_ms, bucket_len_ms, flow
 		ORDER BY bucket_start_ms, bucket_len_ms`,
@@ -46,9 +55,10 @@ func (s *Store) LedgerFlowBuckets(ctx context.Context, since, until int64) ([]Le
 	defer rows.Close()
 	var out []LedgerFlowBucket
 	var cur LedgerFlowBucket
-	var open bool
+	var open, energy, loadKnown bool
 	flush := func() {
-		if open {
+		if open && energy {
+			cur.LoadUnknown = !loadKnown
 			out = append(out, cur)
 		}
 	}
@@ -56,16 +66,23 @@ func (s *Store) LedgerFlowBuckets(ctx context.Context, since, until int64) ([]Le
 		var start, length int64
 		var flow string
 		var wh float64
-		if err := rows.Scan(&start, &length, &flow, &wh); err != nil {
+		var recorded bool
+		if err := rows.Scan(&start, &length, &flow, &wh, &recorded); err != nil {
 			return nil, err
-		}
-		if !plausibleEnergy(wh, length) {
-			continue
 		}
 		if !open || cur.StartMs != start || cur.LenMs != length {
 			flush()
 			cur = LedgerFlowBucket{StartMs: start, LenMs: length}
-			open = true
+			open, energy, loadKnown = true, false, false
+		}
+		if !plausibleEnergy(wh, length) {
+			continue
+		}
+		if EnergyFlow(flow) == FlowConsumerUse && recorded {
+			loadKnown = true
+		}
+		if wh > 0 {
+			energy = true
 		}
 		switch EnergyFlow(flow) {
 		case FlowGridImport:

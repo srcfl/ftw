@@ -134,7 +134,7 @@ func chargingNeedsFrom(req *smartcharging.NotifyEVChargingNeedsRequest, now time
 }
 
 // noteChargingNeeds records a report and, for an adopted charger, hands it to
-// the loadpoint layer.
+// the loadpoint layer under the name its outlet's loadpoint uses.
 //
 // Unlike a vehicle identity this fires on every report rather than only on
 // change: the car is allowed to revise what it wants mid-session — a departure
@@ -145,10 +145,14 @@ func (h *Handler) noteChargingNeeds(id string, n ChargingNeeds) {
 	s := h.chargersLocked(id)
 	s.needs = &n
 	fn := h.chargingNeeds
-	approved := h.approved[id]
+	evse := n.EVSEID
+	if evse <= 0 {
+		evse, _ = h.soleOutletLocked(id, s)
+	}
+	name := h.outletNameLocked(id, evse)
 	h.mu.Unlock()
-	if approved && fn != nil {
-		fn(id, n)
+	if name != "" && fn != nil {
+		h.callback(id, func() { fn(name, n) })
 	}
 }
 
@@ -198,7 +202,7 @@ func (h *handlerV201) OnNotifyEVChargingNeeds(id string, req *smartcharging.Noti
 		"departure", n.DepartureTime)
 
 	h.noteChargingNeeds(id, n)
-	h.telSuccess(id)
+	h.telHealth(id) // from the car, so no proof of Available
 	return smartcharging.NewNotifyEVChargingNeedsResponse(smartcharging.EVChargingNeedsStatusAccepted), nil
 }
 
@@ -207,7 +211,7 @@ func (h *handlerV201) OnNotifyEVChargingNeeds(id string, req *smartcharging.Noti
 // acknowledged and dropped — accepting it costs nothing and refusing would
 // make the charger retry forever.
 func (h *handlerV201) OnNotifyEVChargingSchedule(id string, _ *smartcharging.NotifyEVChargingScheduleRequest) (*smartcharging.NotifyEVChargingScheduleResponse, error) {
-	h.telSuccess(id)
+	h.telHealth(id)
 	return smartcharging.NewNotifyEVChargingScheduleResponse(types201.GenericStatusAccepted), nil
 }
 

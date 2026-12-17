@@ -24,12 +24,10 @@ func TestFullBatteryStopsChargingAcrossModes(t *testing.T) {
 		t.Run(string(mode), func(t *testing.T) {
 			tel, st, capacities := fullBatterySite(1, 2000)
 			st.Mode = mode
-			st.UseEnergyDispatch = true
 			st.SlewEnabled, st.SlewRateW = true, 10
 			st.SlotDirective = func(now time.Time) (SlotDirective, bool) {
 				return SlotDirective{SlotStart: now, SlotEnd: now.Add(15 * time.Minute), BatteryEnergyWh: 500, Strategy: "arbitrage"}, true
 			}
-			st.PlanTarget = func(time.Time) (string, float64, string, bool) { return string(ModeCharge), 2000, "test", true }
 			got := ComputeDispatch(tel, st, capacities, 13800)
 			if len(got) == 0 {
 				t.Fatal("full battery still charging: no stop command")
@@ -60,6 +58,7 @@ func TestFullBatteryManualStopDischargeAndSibling(t *testing.T) {
 		}
 	}
 	st.SetBatteryManualHold(BatteryManualHold{PowerW: -2000, ExpiresAt: time.Now().Add(time.Hour)})
+	tel.Update("ferroamp", telemetry.DerMeter, -1000, nil, nil) // a new sample allows the reversal
 	got = ComputeDispatch(tel, st, capacities, 13800)
 	for _, target := range got {
 		if target.TargetW >= 0 {

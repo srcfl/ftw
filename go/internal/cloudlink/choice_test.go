@@ -24,44 +24,34 @@ func TestCloudTermsIncludeStatisticsAndCannotOptOutSeparately(t *testing.T) {
 	if err := h.link.StopStats("owner"); !errors.Is(err, ErrCloudNeedsStatistics) {
 		t.Fatal("Cloud could opt out independently", err)
 	}
-	if !h.link.Status().CloudTermsAccepted || !h.link.Status().StatisticsActive {
+	if s := h.link.Status(); !s.CloudTermsAccepted || !s.StatisticsActive || !s.Statistics || !s.StatisticsRequired {
 		t.Fatal("new terms not active")
 	}
 }
 
-func TestLocalStatisticsPublishesNoRemoteAccess(t *testing.T) {
+// Without FTW Cloud nothing is shared (Fredrik, 28 November 2026): asking
+// for statistics is refused and links nothing to Cloud, and turning them off
+// has nothing to stop.
+func TestWithoutCloudStatisticsAreRefusedAndNothingIsShared(t *testing.T) {
 	svc := newFakeService(t)
 	h := newHarness(t, svc)
-	if err := h.link.Stats(StatsRequest{Policy: cloudwire.StatsPolicy, By: "local owner"}); err != nil {
-		t.Fatal(err)
+	if s := h.link.Status(); s.StatisticsDecisionRequired || s.Statistics || s.StatisticsRequired || h.link.SharesStatistics() {
+		t.Fatal("a box without Cloud asked, or shared", s)
 	}
-	r := h.nextRoster(t)
-	if len(r.Devices) != 0 || len(r.Pending) != 0 || len(r.Noise) != 0 || len(r.WebPush) != 0 || len(r.Grant.Scopes) != 0 || len(r.Grant.Purposes) != 1 || r.Grant.Purposes[0] != protocol.CloudPurposeStats {
-		t.Fatal("statistics-only exposed Cloud access", r)
+	if err := h.link.Stats(StatsRequest{Policy: cloudwire.StatsPolicy, By: "local owner"}); !errors.Is(err, ErrNotGranted) {
+		t.Fatalf("statistics without Cloud: %v", err)
 	}
-	if h.link.TakesTun() || h.link.Home() != "" || h.link.SessionInfo() != nil || h.link.current().copyOn() {
-		t.Fatal("local statistics enabled Cloud functions")
+	if s := h.link.Status(); s.Statistics || s.Link != "off" || s.StatisticsOnly || h.link.SharesStatistics() {
+		t.Fatal("a refused request shared statistics", s)
 	}
-	if err := h.link.SendTun(cloudwire.Tun{}, false); !errors.Is(err, ErrNoUplink) {
-		t.Fatal("statistics-only queued a tunnel", err)
-	}
-	if !h.link.Status().StatisticsOnly || h.link.Status().State != "statistics" {
-		t.Fatal("local statistics labelled Cloud")
-	}
-}
-
-func TestDecliningLocalStatisticsRecordsTheAnswerWithoutCreatingALink(t *testing.T) {
-	svc := newFakeService(t)
-	h := newHarness(t, svc)
-	if !h.link.Status().StatisticsDecisionRequired {
-		t.Fatal("an unanswered choice looked accepted")
+	if h.link.Home() != "" || h.link.SessionInfo() != nil || h.link.current().copyOn() || h.link.current().g != nil {
+		t.Fatal("asking for statistics enabled Cloud functions")
 	}
 	if err := h.link.StopStats("local owner"); err != nil {
 		t.Fatal(err)
 	}
-	s := h.link.Status()
-	if s.StatisticsDecisionRequired || s.Link != "off" || s.StatisticsActive {
-		t.Fatal("decline did not stay local", s)
+	if s := h.link.Status(); s.Statistics || s.Link != "off" || s.StatisticsActive {
+		t.Fatal("off did not stay off and local", s)
 	}
 }
 
@@ -83,31 +73,58 @@ func TestEndingCloudPreventsAutomaticRelinkFromPairedPhones(t *testing.T) {
 	}
 }
 
-func TestDailyReportRequiresCurrentAnswerAndHonoursDurableOff(t *testing.T) {
-	kv := &memKV{}
-	if StatisticsChoice(kv) {
-		t.Fatal("unanswered box may send")
+// Whatever an earlier release stored as the local answer, it is written
+// "off" once. Nothing reads it now; off keeps a rollback from sending from a
+// box without Cloud.
+func TestEveryEarlierLocalAnswerIsRetiredAsOff(t *testing.T) {
+	for _, before := range []string{"", "on", "default", "off", "unreadable"} {
+		kv := &memKV{m: map[string]string{}}
+		if before != "" {
+			kv.m[statsShareKey] = before
+		}
+		for range 2 {
+			if err := RetireLocalStatistics(kv); err != nil {
+				t.Fatal(err)
+			}
+			if v, _ := kv.LoadConfig(statsShareKey); v != "off" {
+				t.Fatalf("%q: stored %q, want off", before, v)
+			}
+		}
 	}
-	g := grantRecord{StatsPolicy: "ftw-project-stats-2026-10-v1", StatsID: make([]byte, 16)}
-	if err := saveJSON(kv, grantKey, g); err != nil {
+}
+
+// The old local answer counts for nothing. Without Cloud no answer sends;
+// under the current terms an old "off" does not stop what the terms include;
+// Cloud turned off sends none.
+func TestTheOldLocalAnswerCountsForNothing(t *testing.T) {
+	svc := newFakeService(t)
+	h := newHarness(t, svc)
+	answers := []string{"on", "default", "off"}
+	for _, share := range answers {
+		if err := h.kv.SaveConfig(statsShareKey, share); err != nil {
+			t.Fatal(err)
+		}
+		if h.link.SharesStatistics() || h.link.Status().Statistics {
+			t.Fatalf("a box without Cloud shares with the old answer %q", share)
+		}
+	}
+	if err := h.link.Grant(GrantRequest{Scopes: []string{protocol.ScopeLiveRead}, Policy: cloudwire.CloudTermsPolicy, By: "owner"}); err != nil {
 		t.Fatal(err)
 	}
-	if StatisticsChoice(kv) {
-		t.Fatal("old choice may send new report")
+	h.nextRoster(t)
+	for _, share := range answers {
+		if err := h.kv.SaveConfig(statsShareKey, share); err != nil {
+			t.Fatal(err)
+		}
+		if !h.link.SharesStatistics() || !h.link.Status().Statistics {
+			t.Fatalf("the current Cloud terms do not share with the old answer %q", share)
+		}
 	}
-	g.StatsPolicy = cloudwire.StatsPolicy
-	if err := saveJSON(kv, grantKey, g); err != nil {
+	if err := h.link.End("owner"); err != nil {
 		t.Fatal(err)
 	}
-	if !StatisticsChoice(kv) {
-		t.Fatal("current answer may not send")
-	}
-	// This flag is saved first, even if writing a later purge record fails.
-	if err := kv.SaveConfig(disabledKey, "true"); err != nil {
-		t.Fatal(err)
-	}
-	if StatisticsChoice(kv) {
-		t.Fatal("durable Cloud off did not stop daily report")
+	if h.link.SharesStatistics() || h.link.Status().Statistics {
+		t.Fatal("Cloud turned off still shares")
 	}
 }
 
@@ -153,7 +170,7 @@ func (f failingChoiceKV) SaveConfig(key, value string) error {
 }
 
 func TestWholeCloudOffStopsImmediatelyWhenLaterStorageFails(t *testing.T) {
-	for _, failKey := range []string{statsDecisionKey, linkKey, grantKey} {
+	for _, failKey := range []string{linkKey, grantKey} {
 		t.Run(failKey, func(t *testing.T) {
 			var armed atomic.Bool
 			svc := newFakeService(t)
@@ -166,12 +183,35 @@ func TestWholeCloudOffStopsImmediatelyWhenLaterStorageFails(t *testing.T) {
 			if err := h.link.End("owner"); err == nil {
 				t.Fatal("storage failure was not returned")
 			}
-			if h.link.TakesTun() || h.link.Home() != "" || h.link.SessionInfo() != nil || h.link.current().copyOn() || StatisticsChoice(h.kv) {
+			if h.link.TakesTun() || h.link.Home() != "" || h.link.SessionInfo() != nil || h.link.current().copyOn() || h.link.SharesStatistics() {
 				t.Fatal("a failed follow-up write left Cloud sharing active")
 			}
 			if disabled, _ := h.kv.LoadConfig(disabledKey); disabled != "true" {
 				t.Fatal("off choice was not saved")
 			}
 		})
+	}
+}
+
+// FTW Cloud turned off takes no notice, even with a link up: a grant that
+// could not clear the off choice leaves the link it made. The box's
+// notification history reads a taken notice as queued for the owners'
+// phones (#1785).
+func TestNoNoticeIsTakenWhileCloudIsOff(t *testing.T) {
+	var armed atomic.Bool
+	svc := newFakeService(t)
+	h := newHarnessWith(t, svc, []*ecdsa.PublicKey{&svc.key.PublicKey}, nil, func(o *Options) { o.KV = failingChoiceKV{KV: o.KV, armed: &armed, key: disabledKey} })
+	if err := h.link.End("owner"); err != nil {
+		t.Fatal(err)
+	}
+	armed.Store(true)
+	if err := h.link.Grant(GrantRequest{Scopes: []string{protocol.ScopeLiveRead}, Policy: cloudwire.CloudTermsPolicy, By: "owner"}); err == nil {
+		t.Fatal("storage failure was not returned")
+	}
+	if snap := h.link.current(); snap.link == nil || snap.link.Ending {
+		t.Fatal("the failed grant left no live link to test against")
+	}
+	if h.link.Notice(protocol.PushOwnerAdded, "") {
+		t.Fatal("FTW Cloud turned off took a notice")
 	}
 }

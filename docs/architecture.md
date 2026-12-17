@@ -57,6 +57,9 @@ plug sessions. Completion requires a live report from the session car's own
 source, made after the observed connection, and no measured charging. A car
 the box has not named cannot finish the goal. A charger declining current is reported as a refusal, never
 as an invented battery level or proof that the target was reached.
+A car that declined stays out of the plan for an hour, or until the next
+goal window, while it stays plugged in with a goal to meet. Then the plan
+takes it in once more; a car that declines again costs one short offer.
 
 ### Cars
 
@@ -149,6 +152,10 @@ SQLite history.db owns bucketed history, dashboard summaries and the energy
 ledger. A separate state.db owns goals, device identity, learned state and
 planner diagnostics. Prices and forecasts live in cache.db; full backups
 keep its past prices, which savings history needs.
+Issued forecasts and quarter-hour measurements also accumulate in
+forecast-archive.db, opened after startup and kept out of the control path.
+A full backup stores a consistent copy of that file. A problem there does
+not mark the box degraded.
 Database access stays in
 [`go/internal/state`](../go/internal/state).
 
@@ -169,9 +176,7 @@ buckets for five years. Hourly maintenance rolls complete minute hours into
 hourly buckets and deletes expired rows in short transactions that yield to
 live collection. It reads and writes no Parquet. A tick older than an
 interval that maintenance has closed returns an explicit collection error.
-Planner diagnostics stay in state.db for seven days. The old
-`state.cold_retention_days` setting no longer controls this policy; startup
-reports a stored nonzero value.
+Planner diagnostics stay in state.db for seven days.
 
 Dashboard site summaries keep 10-second rows for 24 hours, one-minute rows
 for 30 days and five-minute rows for two years.
@@ -192,21 +197,33 @@ power integration in the energy ledger, which consumes original observations.
 Five-minute energy detail becomes hourly after 30 days and daily after two
 years; totals remain. Reads have time and output limits.
 
-Fresh installations create these buckets directly. Older layouts convert at
-startup: frozen legacy history imports in bounded transactions, a history.db
-that still holds raw polls is replaced by a copy with only buckets and the
-ledger, and old Parquet bucket files are folded into hourly rows before they
-are removed. An old Parquet sample day is removed only once its hourly summary
-matches the file; until then it stays readable. Old planner-diagnostics
-Parquet files stay on the box and remain readable. Only DuckDB beta installations need the separate offline
-[history converter](history-conversion.md). Core and normal release builds
-have no DuckDB dependency. The [FTWDB experiment is retired](ftwdb-shadow.md).
+Core does not convert older layouts. Release v0.198 was the last one that
+imported raw polls from before v0.131 and the Parquet files in `cold/`. Core
+starts on a box that still has them, names that release in the log, shows
+`series_hour.state` as `not_imported` in `/api/health`, and leaves the rows and
+files as they are. A file with a receipt from that release, or one that it
+could not read, does not count. The frozen chart tables `history_hot`,
+`history_warm` and `history_cold` hold charts from before the buckets and
+stay readable.
+
+Betas 3.2 to 3.4 kept history in DuckDB. Core does not start on such a box
+until its history is converted, so it never takes the older SQLite rows for
+the current history. Release `v0.142.1-beta.1` was the last one with the
+converter, `ftw-history-migrate`.
 
 State schema 5 added aggregate history and binds state.db to a specific
 history.db generation. Portable backups export a SQLite read snapshot with row
-counts and hashes checked, plus any Parquet files still on the box. A
-config-only snapshot cannot recover missing history. To return to an older
-Core across a state-schema change, stop Core and restore a verified full backup
+counts and hashes checked, plus any old files in `cold/`. A
+config-only snapshot cannot recover missing history. If history.db is damaged,
+empty or missing at startup, Core moves it aside as `history.db.corrupt-<ms>`,
+starts an empty history bound to a new generation and reports the loss on
+`/api/health`. On a site that converted beta history this also clears the beta
+generation key; the beta originals stay on disk. A readable history.db from
+another generation is still refused.
+While Core runs, [`diskcheck`](../go/internal/diskcheck/diskcheck.go) looks for
+[damage on the disk](backup-and-restore.md#when-ftw-reports-damage-on-the-disk)
+every night. Its reads use the idle I/O class, so Core's commits go first.
+To return to an older Core across a state-schema change, stop Core and restore a verified full backup
 with its matching version; rolling back the program alone across that boundary
 is refused.
 
@@ -243,9 +260,10 @@ remains explicit and atomic. See
 
 Beta and stable releases use the bundled Energyplan worker when `planner.engine` is unset
 on a supported host. It solves Core's downside PV forecast. Core validates its
-plan before publishing it, then runs a bounded Core DP shadow on the same input.
-A worker error, timeout or rejected plan invokes Core DP fallback. Core validates
-fallback plans too; a failed validation leaves the prior plan in place.
+plan before publishing it. A worker error, timeout or rejected plan invokes Core
+DP fallback. Core validates fallback plans too; a failed validation leaves the
+prior plan in place. With a backup reserve set, Core DP also prices the reserve
+after the plan is out; that never changes the plan's actions.
 
 `planner.engine: core` or `energyplan` selects an engine explicitly.
 Development builds and other hosts default to Core. Older `engine: python` values
@@ -273,7 +291,10 @@ coverage before claiming empirical calibration. The
 resulting `champion` can therefore contain Energyplan PV with legacy load, or
 the reverse. Each slot's planning margin comes from the errors its own sources
 made on earlier issues. `legacy_shadow` keeps both legacy signals from the same frozen
-capture for a fair later comparison.
+capture for a fair later comparison. After selection, Core moves near
+quarter-hour slots toward the PV measured in the last five minutes, fading out
+over two hours. The plan uses that value; the scored `champion` keeps the
+selected forecast.
 
 Complete qualified 15-minute observations update the local models outside
 dispatch. SQLite stores the latest Energyplan state under
@@ -372,9 +393,29 @@ from the same SQLite snapshot so older Core versions also read current settings.
 The web client and native iOS app use FTW Cloud. The box keeps one outbound
 connection to `cloud.ftw.energy`, over QUIC or WSS. Browsers use WSS. Each
 client's own Noise IK session still ends at the box and travels as `tun` inside
-the Cloud connection. Core opens no socket to the retired Frankfurt relay and
-advertises no old command exchange. Older box software needs an update; older
-client pairings may need a new QR. There is no legacy bridge.
+the Cloud connection. Core opens no socket to the retired Frankfurt relay.
+Older box software needs an update; older client pairings may need a new QR.
+There is no legacy bridge.
+
+The clients are optional and live outside this repository. The web client is
+[`srcfl/ftw-app/webApp`](https://github.com/srcfl/ftw-app/tree/main/webApp),
+with its own [architecture](https://github.com/srcfl/ftw-app/blob/main/webApp/docs/architecture.md)
+and [protocol](https://github.com/srcfl/ftw-app/blob/main/webApp/docs/protocol.md)
+notes; the native iOS and Android apps are
+[`srcfl/ftw-app`](https://github.com/srcfl/ftw-app). A box with no client
+keeps all local control. The names both sides share live in
+[`contract/registry.yaml`](../contract/registry.yaml); the clients keep a
+byte-for-byte copy in `ftw-app/protocol/` ([contract/README.md](../contract/README.md)).
+
+Sourceful (Sourceful Labs AB, the copyright holder in [NOTICE](../NOTICE))
+owns and operates the `ftw.energy` domain. Of its hosts, a box dials
+`cloud.ftw.energy` for FTW Cloud and everything described below, or the shard
+directly under it that Cloud names for the home, such as `s2.cloud.ftw.energy`
+(`cloudwire.ShardHostOK`), and `research.ftw.energy` only once the owner
+chooses to share research data.
+The pairing QR code is an `https://app.ftw.energy/p#…` link, where Sourceful
+serves the web client. `ftw.energy` itself is the website and the install
+script.
 
 The path uses these packages:
 
@@ -387,7 +428,7 @@ The path uses these packages:
 - [`go/internal/appuplink`](../go/internal/appuplink) holds the box's Noise
   sessions and serves them over the Cloud tunnel.
 - [`go/internal/cloudlink`](../go/internal/cloudlink) holds the one Cloud
-  connection, the signed device roster and the optional readable copy.
+  connection, the signed device roster and the readable copy.
 
 The QR pins the box's Noise key. A forwarding service cannot impersonate the
 box. This does not protect a web client from code served by a compromised web
@@ -402,8 +443,10 @@ The gateway's display name is a label, never an authenticator.
 
 The service sees a stable home id, public keys, roster roles and scopes, pairing
 code hashes, source addresses and traffic timing. It cannot read the inner
-Noise session. A separate owner grant enables a signed, readable copy for
-Cloud features; that grant is off by default. Core's agent checks require a
+Noise session. An owner grant turns on a signed, readable copy for Cloud
+features. Pairing a phone, or accepting the Cloud terms on the box page,
+sends that grant with every scope in `cloud_scopes`. The copy has no switch
+of its own; turning FTW Cloud off withdraws it. Core's agent checks require a
 separate Noise session and a current owner grant on every request. Neither
 transport access nor a readable-copy grant grants an agent control.
 
@@ -419,9 +462,13 @@ fleet reports use the separate `/v1/fleet` route, which keeps only daily totals
 for 90 days. Escrow remains a separate service. See
 [protocol-cloud.md](protocol-cloud.md) for the wire and privacy limits.
 
-The native Watch uses its phone for box commands. Its Cloud one-shot reads and
-push registrations do not open a box command exchange. [ADR 0009](adr/0009-watch-exchange.md)
-records the old relay design; Core no longer advertises or connects that path.
+The native Watch works without its phone. It reads the home from the readable
+copy with one HTTPS request, and it sends the box a command the same way: the
+request carries one message of the watch's own Noise session with the box,
+which the service hands over on the uplink and cannot read. The box takes
+`loadpoint.hold` and a read of the current state from a watch, and nothing
+else. See [ADR 0009](adr/0009-watch-exchange.md), "Through FTW Cloud", and
+[Exchange](protocol-cloud.md#exchange).
 
 ### Who is let in, and as what
 
@@ -455,13 +502,13 @@ key and taking a guest's access away are one action, not two with two sets of
 bugs. Changing a role takes effect on a session that is already open, because
 both doors re-read the grant on every privileged request.
 
-A watch is a device of its own that an owner's phone added. Only an owner's
-session may ask for its code, and only with a passkey step-up on that request;
-the code binds to that phone and has a slot of its own, so it never cancels an
-invite. The watch holds the `watch` role's scopes that its phone holds at that
-moment, spends its phone's command ids, and is listed and removed with its
-phone. The native Watch sends box commands through its phone. Cloud one-shot
-reads remain read-only; the retired relay exchange is not a current route.
+A watch is a device of its own that an owner's phone added by the watch's
+public key, with no code. Only an owner's session may add one, and only with a
+passkey step-up on that request. The box lists the watch in its next roster,
+so FTW Cloud admits it, and the watch proves it holds the key in every
+handshake after. It holds the `watch` role's scopes that its phone holds at
+that moment, spends its phone's command ids, and is listed and removed with
+its phone.
 
 The routes behind that list have two doors, and what each one PROVES decides
 what it opens:
@@ -484,30 +531,24 @@ and the answer is 400.
 
 ### The code that can be read aloud
 
-Core retains a LAN-issued spoken-code form for clients that already hold the
-box's trust material. Current web and iOS pairing uses a QR over Cloud: the
-service lists no spoken-code hash, so a new client key needs a new QR. The
-encoding and Core checks for spoken codes are described below.
-
 A phone with no printed QR and no other paired device still has to be able to
 get back into its home. The floor is somebody standing at the box, reading
 eight characters down a phone: `XXXX-XXXX`, forty bits from `crypto/rand`, in
 Crockford base32 so that I, L and O fold back to 1 and 0 for a listener who
 wrote down what they heard.
 
-It is redeemed exactly where a scanned code is, in Noise handshake message 1,
-so there is no new endpoint and no new carrier. The wire does not change: the
-app decodes the characters back to five bytes and sends those.
+A new phone redeems it on the home network, with the box's address typed
+beside it: `POST /api/app-link/pairing` with `kind: "claim"`. The box answers
+with the same enrolment link its QR carries, around a fresh sixteen-byte code
+with the same role and expiry, and the eight characters are spent. The phone
+then pairs as if it had scanned the QR. The box's static key passes straight
+from the box to the phone over the LAN, so no service hands it over.
 
-**What it cannot do, and the box's page says so on the screen:** it does not
-let in a phone that has never seen this box. The typed characters are the
-pairing code and nothing else, while the box's static key and its rendezvous
-secret travel only in the QR payload — so a phone with no record of this box
-has no way to find it and no way to be sure the box answering is the right one.
-A typed code re-admits a phone that already holds those, from its own site
-record or from a recovery copy. Closing that gap would mean putting a key in a
-code somebody reads aloud, or trusting the relay to hand one over, and the
-second gives up the property the optical anchor exists for.
+**What it cannot do:** let a new phone in from away. The eight characters
+carry neither the box's key nor its address, and FTW Cloud lists no hash of a
+code this short, since it could find the code from the hash. A phone that
+already holds the box's key may instead send the five decoded bytes in Noise
+handshake message 1, where a scanned code goes.
 
 Forty bits is safe to say out loud because of what surrounds it, not because of
 its size:
@@ -522,11 +563,10 @@ its size:
 - it is shown only on the box's own page, it is spent on first use, and it
   lives five minutes rather than a scanned code's ten;
 - **five wrong guesses burn it.** The counter is on the code, not on the
-  caller: an address-keyed counter would inherit the relay's own limiter bug,
-  where the documented TLS terminator makes the whole fleet one address. So a
-  guesser gets five tries per minting, and each minting needs a person standing
-  at the box;
-- a wrong guess costs a full Noise handshake and returns nothing at all.
+  caller: behind a proxy, every caller can share one address. So a guesser
+  gets five tries per minting, and each minting needs a person standing at the
+  box;
+- a wrong guess returns nothing but the refusal.
 
 The cost is real and accepted: anyone who can reach the box can burn a live
 code by guessing at it, and the household has to ask for another. Denying
@@ -610,16 +650,35 @@ The honest limits, which belong here rather than in a comment nobody reads:
 
 ## Fleet ping
 
-The box's anonymous daily report is separate from the Cloud readable-copy
-grant. Once a day it posts its FTW version and channel, the driver types in use, a
-battery-capacity bucket, its price zone and an install-age bucket. It answers
+The box's anonymous daily report comes with the FTW Cloud grant but travels
+apart from the readable copy. Once a day it posts its FTW version and channel, each driver that delivered
+readings with its version (`pixii@2.1.9`), its battery to the nearest kWh, its price
+zone and an install-age range. The driver lists show how many boxes ran exactly that
+version the last closed day, from one and up. That count is all FTW says about a
+driver; there is no separate verification status. It answers
 how many reports arrive and what they describe, which helps size engineering
-bets.
+bets. It is one of two anonymous daily reports, with the energy report beside
+it, and both go only while FTW Cloud is on under the current terms (ADR 0008).
 
-It goes over HTTPS to `https://cloud.ftw.energy/v1/fleet`. It never enters the
-Noise session. The HTTP handler validates the fixed payload, adds it to the UTC
-day's counters and drops it. It keeps 90 calendar days of totals, not raw
-reports. An operator reads totals only on the loopback metrics listener. An
+Since `ftw.fleet/2` it also says, in four buckets, how the box ran: the
+slowest plan of the last 24 hours (`none`, `0-1s`, `1-5s`, `5s+`), how many of
+those plans fell back (`none`, `0`, `1-3`, `4+`), the share of driver polls
+that failed (`none`, `0`, `0-1%`, `1%+`) and the newest update of the last 7
+days (`none`, `ok`, `failed`). Core reads them from the plans it already keeps
+(`planner_diagnostics`), a 24-hour count of the driver registry's polls in
+the telemetry store and the updater's status. The poll count lives in memory,
+so until it covers six hours, as after a restart, the share says `none`.
+An OCPP charger's messages are not polls and are not counted. A box that does not update itself says `none`, so how it
+was installed does not become a field. The service accepts both schemas and
+counts health only from reports that carry it.
+
+The report goes over HTTPS to `https://cloud.ftw.energy/v1/fleet`, only from a box
+with FTW Cloud on under its current terms, and the energy report the same way
+to `https://cloud.ftw.energy/v1/energy` ([ADR 0008](adr/0008-ftw-cloud.md), "Path");
+FTW Cloud sees the box's address while the request is open. The report never
+enters the Noise session. The HTTP handler validates the fixed payload, adds it
+to the UTC day's counters and drops it. It keeps 90 calendar days of totals, not
+raw reports. An operator reads totals only on the loopback metrics listener. An
 explicitly saved former default resolves to Cloud; a private collector keeps
 its chosen address.
 
@@ -627,7 +686,11 @@ Fleet totals must not form a household record. The message carries no gateway ID
 name, no counter and no timestamp — nothing in it says which box sent it —
 values are bucketed rather than reported, the version travels only when it is a
 release tag so a developer's build reports as unknown, and the send time is
-drawn fresh each day rather than sitting in one slot.
+drawn fresh each day rather than sitting in one slot. The energy report's
+request also carries a random number, drawn new for each report so FTW Cloud
+counts a report once if it arrives twice, and the UTC day it was sent, so an
+old request is refused. Neither names the box, and FTW Cloud keeps a hash of
+the number for three days only.
 
 Driver names get their own rule, because a driver file's name is whatever the
 thing that installed it called it, and a household can install its own. A name
@@ -673,15 +736,19 @@ Three things this does not fix, and each is said on the Settings screen or the
 Cloud service's loopback stats response. The fields still describe a household, so the
 payload remains a quasi-identifier: a beta box in a small price zone with a big
 battery may be the only one like it, and coarse buckets with a small field set
-are what keep that population large rather than a proof that it is. The endpoint
-also sees the source IP while the request is open, though the Cloud service writes no
-request log or source address. And with no id there is no way to dedupe, so the totals count
-reports, not unique boxes.
+are what keep that population large rather than a proof that it is. The health
+buckets are each at most four words wide, describe the last day or week rather
+than the house, and most boxes share the common answer; the service keeps each
+field's daily count apart, never the combination. The endpoint
+also sees the source IP while the request is open, though the Cloud service
+writes no request log or source address. And nothing ties two reports to one
+box, so the totals count reports, not unique boxes.
 
-A failed send is forgotten, never retried. Settings → FTW app → Fleet statistics renders the
-exact payload from the same call the sender uses, so the claim is checkable
-rather than promised. It is on by default; saving `enabled: false` opts out
-without a restart. See [`go/internal/fleetping`](../go/internal/fleetping).
+A failed send is forgotten, never retried. Settings → FTW app → Statistics
+renders the exact payload from the same call the sender uses, so the claim is
+checkable rather than promised. It goes only while FTW Cloud is on, and that
+screen says so; it has no switch. See
+[`go/internal/fleetping`](../go/internal/fleetping).
 
 ## Releases
 

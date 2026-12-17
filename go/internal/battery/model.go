@@ -1,6 +1,6 @@
 // Package battery is per-battery online learning (ARX(1) via RLS) plus the
-// cascade controller glue (inner PI + inverse model + saturation curves).
-// Port of the Rust src/battery_model.rs + src/control.rs cascade parts.
+// saturation curves it observes.
+// Port of the Rust src/battery_model.rs.
 //
 // Under the site sign convention (+ = into site, − = out of site):
 //
@@ -8,7 +8,7 @@
 //	actual  y = same convention
 //
 // The ARX(1) model y(t+1) = a·y(t) + b·u(t) is sign-agnostic — we learn the
-// same `a` and `b` regardless of convention. Only the curves and clamps need
+// same `a` and `b` regardless of convention. Only the saturation curves need
 // to be convention-aware.
 package battery
 
@@ -27,7 +27,7 @@ const (
 	MinDeltaForRLS    = 20.0   // W after warmup
 	OutlierSigma      = 5.0    // σ threshold for rejecting a residual
 	GainHistoryLen    = 2000
-	MinSatSeedW       = 1000.0 // regression guard (see clamp_to_saturation comment)
+	MinSatSeedW       = 1000.0 // smallest value that may seed a new curve bucket
 )
 
 // Model holds the per-battery ARX(1) state + saturation envelope + health baseline.
@@ -67,6 +67,11 @@ type Model struct {
 
 	LastUpdatedMs    int64   `json:"last_updated_ts_ms"`
 	ForgettingFactor float64 `json:"forgetting_factor"`
+
+	// Plateaus are the limits this battery has shown when short of an order.
+	// They explain Core's verdict and bound what the planner plans for the
+	// battery; nothing in control reads them.
+	Plateaus *Plateaus `json:"plateaus,omitempty"`
 }
 
 // SoCPoint is one (SoC, value) pair in a saturation curve.
@@ -191,35 +196,6 @@ func (m *Model) HealthDriftPerDay() float64 {
 	}
 	slopePerMs := num / den
 	return slopePerMs * 86400_000
-}
-
-// Inverse returns the command to SEND to achieve desired actual power.
-// Falls back to passthrough if the raw gain is implausible (model hasn't
-// converged, has diverged, or the plant misbehaves).
-func (m *Model) Inverse(target float64) float64 {
-	g := m.SteadyStateGainRaw()
-	if math.Abs(g) < 0.3 || math.Abs(g) > 2.0 {
-		return target // unhealthy model, don't trust
-	}
-	return target / m.SteadyStateGain()
-}
-
-// ClampToSaturation clips a target to the empirical max observed at this SoC.
-// Site convention: + target = charging, − = discharging. Saturation curves
-// store positive magnitudes, so we compare |target| vs curve value.
-func (m *Model) ClampToSaturation(target, soc float64) (clamped float64, wasClamped bool) {
-	if target > 0 {
-		max := interpolate(m.MaxChargeCurve, soc, 5000)
-		if target > max {
-			return max, true
-		}
-	} else if target < 0 {
-		max := interpolate(m.MaxDischargeCurve, soc, 5000)
-		if -target > max {
-			return -max, true
-		}
-	}
-	return target, false
 }
 
 // Update feeds one (command, actual) observation into RLS and refreshes all
@@ -386,30 +362,6 @@ func updateCurve(curve []SoCPoint, bucket, value float64) []SoCPoint {
 		out[i], out[i-1] = out[i-1], out[i]
 	}
 	return out
-}
-
-func interpolate(curve []SoCPoint, soc, fallback float64) float64 {
-	if len(curve) == 0 {
-		return fallback
-	}
-	if soc <= curve[0].SoC {
-		return curve[0].Value
-	}
-	if soc >= curve[len(curve)-1].SoC {
-		return curve[len(curve)-1].Value
-	}
-	for i := 0; i < len(curve)-1; i++ {
-		a, b := curve[i], curve[i+1]
-		if soc >= a.SoC && soc <= b.SoC {
-			denom := b.SoC - a.SoC
-			if denom < 1e-6 {
-				return a.Value
-			}
-			t := (soc - a.SoC) / denom
-			return a.Value + t*(b.Value-a.Value)
-		}
-	}
-	return curve[len(curve)-1].Value
 }
 
 func clamp(v, lo, hi float64) float64 {

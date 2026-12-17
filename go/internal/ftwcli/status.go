@@ -92,18 +92,39 @@ type health struct {
 		Migration struct {
 			State string `json:"state"`
 		} `json:"migration"`
+		// SeriesHour is "not_imported" while older device charts wait for a
+		// release that can import them.
+		SeriesHour struct {
+			State string `json:"state"`
+		} `json:"series_hour"`
 		Writer struct {
 			CommitFailures uint64 `json:"commit_failures"`
 		} `json:"writer"`
 	} `json:"history_storage"`
-	// Migration is the history migration a starting Core reports.
-	Migration *struct {
-		State            string `json:"state"`
-		RowsDone         int64  `json:"rows_done"`
-		RowsTotal        int64  `json:"rows_total"`
-		SourceBytesDone  *int64 `json:"source_bytes_done"`
-		SourceBytesTotal *int64 `json:"source_bytes_total"`
-	} `json:"migration"`
+	// Disk is the nightly disk check; an older Core leaves it out.
+	Disk *diskHealth `json:"disk"`
+}
+
+type diskHealth struct {
+	Status      string   `json:"status"`
+	CheckedAtMs int64    `json:"checked_at_ms"`
+	Summary     string   `json:"summary"`
+	NotChecked  []string `json:"not_checked"`
+}
+
+func (d diskHealth) line() string {
+	checked := " (checked " + time.UnixMilli(d.CheckedAtMs).Format("Jan 2 15:04") + ")"
+	switch d.Status {
+	case "ok":
+		line := "no damage found" + checked
+		if len(d.NotChecked) > 0 {
+			line += "; not checked: " + strings.Join(d.NotChecked, "; ")
+		}
+		return line
+	case "damaged":
+		return "DAMAGED" + checked + ": " + d.Summary
+	}
+	return "not checked since Core started"
 }
 
 func (h health) drivers() string {
@@ -125,6 +146,11 @@ func (c *client) waitingForSetup(ctx context.Context) bool {
 	}
 	resp.Body.Close()
 	return true
+}
+
+// setupFirst is the answer of a command that needs a Core that is set up.
+func (c *client) setupFirst() error {
+	return fmt.Errorf("Core is waiting for setup; finish it at %s/setup first", c.base)
 }
 
 // selfUpdateOff reports Core's answer when it does not manage its own
@@ -203,7 +229,21 @@ func runStatus(args []string, out io.Writer, e env) error {
 	fmt.Fprintf(out, "Health:   %s; %s\n", h.Status, h.drivers())
 	c.printDrivers(ctx, out)
 	if h.History != nil {
-		fmt.Fprintf(out, "History:  %s; %d write failures\n", orUnknown(h.History.Migration.State), h.History.Writer.CommitFailures)
+		left := h.History.SeriesHour.State == "not_imported"
+		state := orUnknown(h.History.Migration.State)
+		if left {
+			state = "some older device charts are missing"
+		}
+		fmt.Fprintf(out, "History:  %s; %d write failures\n", state, h.History.Writer.CommitFailures)
+		if left {
+			fmt.Fprintf(out, "Import:   %s\n", oldHistoryLeft)
+		}
+	}
+	if h.Disk != nil {
+		fmt.Fprintf(out, "Disk:     %s\n", h.Disk.line())
+		if h.Disk.Status == "damaged" {
+			problems = append(problems, "the disk is damaged")
+		}
 	}
 	printNextSteps(out, e)
 	if h.Status != "ok" {
@@ -272,6 +312,12 @@ func (c *client) printBackups(ctx context.Context, out io.Writer) {
 		Backups   []struct {
 			SizeBytes int64 `json:"size_bytes"`
 		} `json:"backups"`
+		Schedule struct {
+			State     string `json:"state"`
+			EveryDays int    `json:"every_days"`
+			LastMs    int64  `json:"last_ms"`
+			Detail    string `json:"detail"`
+		} `json:"schedule"`
 	}
 	if c.get(ctx, "/api/backups", &list) != nil || list.Dir == "" {
 		return
@@ -281,6 +327,28 @@ func (c *client) printBackups(ctx context.Context, out io.Writer) {
 		line += ", " + formatBytes(list.FreeBytes) + " free"
 	}
 	fmt.Fprintf(out, "Backups:  %s\n", line)
+	last := "none yet"
+	if list.Schedule.LastMs > 0 {
+		last = "last " + time.UnixMilli(list.Schedule.LastMs).Format("Jan 2 15:04")
+	}
+	plan := fmt.Sprintf("every %d days, %s", list.Schedule.EveryDays, last)
+	if list.Schedule.EveryDays == 1 {
+		plan = "every day, " + last
+	}
+	switch list.Schedule.State {
+	case "": // an older Core has no schedule
+		return
+	case "off":
+		plan = "off"
+	case "no_disk":
+		plan = "none"
+	case "overdue":
+		plan = "OVERDUE, " + plan
+	}
+	if list.Schedule.Detail != "" {
+		plan += ". " + list.Schedule.Detail
+	}
+	fmt.Fprintf(out, "Schedule: %s\n", plan)
 }
 
 // printUnusedRollbackPoints reports rollback points an older Core left.
@@ -303,6 +371,12 @@ func (c *client) printUnusedRollbackPoints(ctx context.Context, out io.Writer) {
 	fmt.Fprintf(out, "Unused:   %d rollback points from older updates, %s, in %s; native Core does not use them\n",
 		len(list.Snapshots), formatBytes(size), list.Dir)
 }
+
+// oldHistoryLeft says what a box is missing whose old history was never fully
+// imported. The dashboard shows the same in web/history-maintenance.js.
+const oldHistoryLeft = "site charts, energy and cost are complete, and the old files are still on the box. " +
+	"Go back to v0.198 and wait until it has imported them: " +
+	"https://github.com/srcfl/ftw/blob/master/docs/backup-and-restore.md#finish-an-old-history-import"
 
 // offlineRollback is the way back when Core does not start, for an install
 // made by install.sh.

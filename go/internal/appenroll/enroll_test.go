@@ -2,6 +2,7 @@ package appenroll
 
 import (
 	"bytes"
+	"crypto/ecdh"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
@@ -40,6 +41,58 @@ func TestMintsOnceAndKeepsTheStaticKey(t *testing.T) {
 	}
 	if !bytes.Equal(id.RendezvousSecret(), again.RendezvousSecret()) {
 		t.Fatal("the rendezvous secret changed across a restart")
+	}
+}
+
+// The secret a factory reset's proof is checked with: the same one from both
+// ends, and only for a phone that is an owner.
+func TestOnlyAnOwnersPhoneSharesASecretWithTheBox(t *testing.T) {
+	id, _ := newIdentity(t)
+	phone, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := phone.PublicKey().Bytes()
+	if _, ok := id.OwnerSecret(app); ok {
+		t.Fatal("a phone nobody paired shares a secret with the box")
+	}
+	code, _, err := id.MintPairingCode(apiauth.RoleOwner, PairingTTL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := id.Authorise(app, code); err != nil {
+		t.Fatal(err)
+	}
+	secret, ok := id.OwnerSecret(app)
+	if !ok {
+		t.Fatal("an owner's phone shares no secret with the box")
+	}
+	box, err := ecdh.X25519().NewPublicKey(id.StaticKey().Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	theirs, err := phone.ECDH(box)
+	if err != nil || !bytes.Equal(secret, theirs) {
+		t.Fatalf("the phone's secret is not the box's: %v", err)
+	}
+
+	// A viewer's phone is paired and is no owner.
+	viewer, _ := ecdh.X25519().GenerateKey(rand.Reader)
+	code, _, err = id.MintPairingCode(apiauth.RoleViewer, InviteTTL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := id.Authorise(viewer.PublicKey().Bytes(), code); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := id.OwnerSecret(viewer.PublicKey().Bytes()); ok {
+		t.Fatal("a viewer's phone counts as an owner's")
+	}
+	// Neither is a key that is no key, or one of low order.
+	for _, bad := range [][]byte{nil, make([]byte, 5), make([]byte, 32)} {
+		if _, ok := id.OwnerSecret(bad); ok {
+			t.Fatalf("%x counts as an owner's phone", bad)
+		}
 	}
 }
 
@@ -170,27 +223,6 @@ func TestAuthorisationSurvivesARestart(t *testing.T) {
 	}
 	if _, err := again.Authorise(app, nil); err != nil {
 		t.Fatalf("after restart: %v", err)
-	}
-}
-
-func TestRotatingTheRendezvousSecretPersists(t *testing.T) {
-	id, keyPath := newIdentity(t)
-	before := id.RendezvousSecret()
-
-	after, err := id.RotateRendezvousSecret()
-	if err != nil {
-		t.Fatalf("RotateRendezvousSecret: %v", err)
-	}
-	if bytes.Equal(before, after) {
-		t.Fatal("rotation returned the same secret")
-	}
-
-	again, err := LoadOrCreate(keyPath)
-	if err != nil {
-		t.Fatalf("LoadOrCreate: %v", err)
-	}
-	if !bytes.Equal(again.RendezvousSecret(), after) {
-		t.Fatal("the rotated secret did not survive a restart")
 	}
 }
 
@@ -395,6 +427,36 @@ func TestDeviceListAndRevoke(t *testing.T) {
 	}
 	if n := again.AuthorisedCount(); n != 1 {
 		t.Fatalf("after reload: %d devices, want 1", n)
+	}
+}
+
+// A revoke that cannot write the file still takes the device out of memory,
+// so it must still name what it took: the caller ends the live sessions with
+// that list, and a retry finds no row to act on.
+func TestARevokeThatCannotSaveStillNamesWhatItRemoved(t *testing.T) {
+	id, keyPath := newIdentity(t)
+	pair(t, id, apiauth.RoleOwner)
+	lost := pair(t, id, apiauth.RoleOwner)
+
+	// A folder where the file goes makes the save fail.
+	path := filepath.Join(filepath.Dir(keyPath), FileName)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(path, "full"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := id.Revoke(lost.DeviceID, OverASession)
+	if err == nil {
+		t.Fatal("the save did not fail")
+	}
+	if len(removed) != 1 || removed[0].ID != lost.DeviceID {
+		t.Fatalf("revoke returned %+v with its error; the caller cannot end the session", removed)
+	}
+	for _, d := range id.Devices() {
+		if d.ID == lost.DeviceID {
+			t.Fatal("the row is still in memory, but its removal was reported")
+		}
 	}
 }
 

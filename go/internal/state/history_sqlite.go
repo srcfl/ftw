@@ -8,14 +8,16 @@ import (
 	"errors"
 	"fmt"
 	"hash"
-	"io"
+	"log/slog"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"modernc.org/sqlite"
 )
 
 const HistoryFilename = "history.db"
@@ -37,9 +39,63 @@ func ensureHistorySchema(exec func(string) error) error {
 	return nil
 }
 
-// The beta converter publishes a verified SQLite file before selecting its
-// generation. Never reopen the frozen pre-beta tables as current history.
+var errHistoryMissing = errors.New("primary SQLite history is missing")
+
+// historyDamage marks a history.db that SQLite cannot read.
+type historyDamage struct{ err error }
+
+func (e *historyDamage) Error() string { return e.err.Error() }
+func (e *historyDamage) Unwrap() error { return e.err }
+
+// openHistory heals a damaged, empty or missing history.db instead of refusing
+// to start: history holds charts and the ledger, never control state. The old
+// files move aside as .corrupt-<ms>, a fresh file binds a new generation and
+// /api/health reports the loss. A readable file with another generation is
+// still refused, because that is a wrong file from a restore.
 func (s *Store) openHistory() error {
+	err := s.openHistoryOnce()
+	var damage *historyDamage
+	detail := "history.db was missing — started an empty history (charts and energy totals lost)"
+	switch {
+	case errors.As(err, &damage):
+		detail = "history.db was damaged — moved aside and started an empty history (charts and energy totals lost)"
+	case !errors.Is(err, errHistoryMissing):
+		return err
+	}
+	nowMs := time.Now().UnixMilli()
+	beta, _ := s.historyConfig("history_duckdb_generation")
+	slog.Error("state: "+detail, "path", s.historyPath, "err", err, "beta_generation", beta)
+	if err := quarantine(s.historyPath, nowMs); err != nil {
+		return err
+	}
+	// Both heal paths need a bound SQLite generation, so a beta key here
+	// belongs to a finished conversion. Left in place, the fresh file would
+	// be refused as beta history that still needs conversion.
+	if _, err := s.db.Exec(`DELETE FROM config WHERE key IN ('history_sqlite_generation','history_sqlite_pending_generation','history_duckdb_generation')`); err != nil {
+		return err
+	}
+	s.healEvents = append(s.healEvents, HealEvent{Tier: tierHistory, Action: healRebuilt, Detail: detail, AtMs: nowMs})
+	return s.openHistoryOnce()
+}
+
+// historyCorrupt reports whether err, or a quick_check after it, shows that
+// SQLite cannot read the file. Busy, full or read-only errors are not damage.
+func historyCorrupt(db *sql.DB, err error) bool {
+	if sqliteCorrupt(err) {
+		return true
+	}
+	ok, qerr := quickCheck(db)
+	return (qerr == nil && !ok) || sqliteCorrupt(qerr)
+}
+
+func sqliteCorrupt(err error) bool {
+	var e *sqlite.Error
+	return errors.As(err, &e) && (e.Code()&0xff == 11 || e.Code()&0xff == 26) // SQLITE_CORRUPT, SQLITE_NOTADB
+}
+
+// Never reopen the frozen tables from before the DuckDB beta as current
+// history.
+func (s *Store) openHistoryOnce() error {
 	s.historyPath = historyDatabasePath(s.mainDBPath)
 	active, err := s.historyConfig("history_sqlite_generation")
 	if err != nil {
@@ -58,10 +114,10 @@ func (s *Store) openHistory() error {
 		return err
 	}
 	if beta != "" && active == "" && restore == "" {
-		return errors.New("beta history needs conversion: stop Core and run ftw-history-migrate; keep history.duckdb and history-hot.db")
+		return errUnconvertedBeta
 	}
 	if _, err := os.Stat(s.historyPath); errors.Is(err, os.ErrNotExist) && active != "" && restore == "" {
-		return errors.New("primary SQLite history is missing; restore a full backup")
+		return errHistoryMissing
 	}
 	db, err := openDurableHistory(s.historyPath)
 	if err != nil {
@@ -75,20 +131,26 @@ func (s *Store) openHistory() error {
 			s.history = nil
 		}
 	}()
+	damaged := func(err error) error {
+		if err != nil && restore == "" && historyCorrupt(db, err) {
+			return &historyDamage{err}
+		}
+		return err
+	}
 	var sourceTables int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('history_source_energy','history_source_cursor','history_source_periods')`).Scan(&sourceTables); err != nil {
-		return err
+		return damaged(err)
 	}
 	if sourceTables != 0 && sourceTables != 3 {
 		return errors.New("incomplete history source tables; restore a verified full backup")
 	}
 	if err := ensureHistorySchema(func(stmt string) error { _, err := db.Exec(stmt); return err }); err != nil {
-		return fmt.Errorf("history schema: %w", err)
+		return damaged(fmt.Errorf("history schema: %w", err))
 	}
 	var generation string
 	err = db.QueryRow(`SELECT name FROM history_migrations WHERE name LIKE 'generation:%'`).Scan(&generation)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
+		return damaged(err)
 	}
 	generation = strings.TrimPrefix(generation, "generation:")
 	if restore != "" && generation != "" && generation != restore {
@@ -102,6 +164,17 @@ func (s *Store) openHistory() error {
 		s.history = nil
 		ok = true
 		return s.openHistory()
+	}
+	if active != "" && restore == "" && generation == "" {
+		// No marker of any kind means an empty file, such as a 0-byte
+		// history.db after power loss. A wrong file from a restore has one.
+		var markers int
+		if err := db.QueryRow(`SELECT COUNT(*) FROM history_migrations`).Scan(&markers); err != nil {
+			return damaged(err)
+		}
+		if markers == 0 {
+			return &historyDamage{errors.New("history.db has no generation marker")}
+		}
 	}
 	if active != "" && restore == "" && active != generation {
 		return errors.New("state and history generations differ; restore a full backup")
@@ -119,18 +192,11 @@ func (s *Store) openHistory() error {
 				return err
 			}
 		}
-		if err := s.migrateSQLiteHistory(context.Background(), generation); err != nil {
+		if err := s.seedHistory(context.Background(), generation, restore != ""); err != nil {
 			return err
 		}
 	} else if active == "" && restore == "" && pending != generation {
-		return errors.New("unbound SQLite history; complete its migration before starting")
-	}
-	var complete int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM history_migrations WHERE name='sqlite-v1'`).Scan(&complete); err != nil {
-		return err
-	}
-	if complete == 0 && s.historyMigration == nil {
-		return errors.New("history import is incomplete; start Core to resume")
+		return errors.New("history.db belongs to another state.db; restore a full backup")
 	}
 
 	if err := s.SaveConfig("history_sqlite_generation", generation); err != nil {
@@ -140,18 +206,10 @@ func (s *Store) openHistory() error {
 		return err
 	}
 	if err := s.ensureEnergyLedgerVersion(); err != nil {
-		return err
+		return damaged(err)
 	}
 	if err := os.Chmod(s.historyPath, 0600); err != nil {
 		return err
-	}
-	if RetireRawOnOpen {
-		if err := s.recoverLegacyCharts(context.Background(), generation); err != nil {
-			return err
-		}
-		if err := s.RetireRawHistory(context.Background()); err != nil {
-			return err
-		}
 	}
 	// A process stop has no continuous sampling proof, even when it was brief.
 	// Keep completed energy and quality. Source history may bridge a brief
@@ -160,25 +218,47 @@ func (s *Store) openHistory() error {
  INSERT INTO history_source_cursor VALUES('stopped','1') ON CONFLICT(key) DO UPDATE SET value=excluded.value;
  UPDATE history_partial_cursor SET value=0 WHERE key IN ('last','residual_eligible');
  UPDATE history_site_cursor SET value=0 WHERE key='last'`); err != nil {
-		return err
+		return damaged(err)
 	}
 	if err := s.refreshSourceDayCache(context.Background()); err != nil {
-		return err
+		return damaged(err)
 	}
 	ok = true
 	return nil
 }
 
-func (s *Store) migrateSQLiteHistory(ctx context.Context, generation string) error {
+const (
+	// historyImported says history.db holds every row state.db had for it.
+	// A release that can import looks for it before it starts.
+	historyImported = "sqlite-v1"
+	historySeeded   = "sqlite-seed-v1"
+)
+
+// seedHistory fills a new history.db with the history tables in state.db. A
+// full backup is one file, so a restored state.db holds them all. They stay
+// there, and seed history.db again if it is ever lost or damaged.
+//
+// Raw polls from before v0.131 can be a hundred million rows. They come along
+// only from a backup; otherwise they stay in state.db, without the marker
+// that would tell v0.198 they are imported.
+func (s *Store) seedHistory(ctx context.Context, generation string, restoring bool) error {
+	marker := historyImported
 	for _, table := range sqliteHistoryTables {
-		if s.historyMigration != nil && table == "ts_samples" {
-			continue
-		}
 		var exists int
 		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&exists); err != nil {
 			return err
 		}
 		if exists == 0 {
+			continue
+		}
+		if table == "ts_samples" && !restoring {
+			var polls int
+			if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM ts_samples)`).Scan(&polls); err != nil {
+				return err
+			}
+			if polls != 0 {
+				marker = historySeeded
+			}
 			continue
 		}
 		if _, err := s.history.ExecContext(ctx, `DELETE FROM `+table); err != nil {
@@ -188,10 +268,6 @@ func (s *Store) migrateSQLiteHistory(ctx context.Context, generation string) err
 			return err
 		}
 	}
-	marker := "sqlite-v1"
-	if s.historyMigration != nil {
-		marker = "sqlite-seed-v1"
-	}
 	_, err := s.history.ExecContext(ctx, `INSERT INTO history_migrations(name) VALUES (?), (?)`, "generation:"+generation, marker)
 	return err
 }
@@ -199,11 +275,7 @@ func (s *Store) migrateSQLiteHistory(ctx context.Context, generation string) err
 // Source is frozen or a read snapshot. The destination is not selected until
 // every row has passed a type-aware digest comparison. Commits are bounded.
 func copyHistoryTable(ctx context.Context, source historyQueryer, dest *sql.DB, table string) error {
-	return copyHistoryTablePaced(ctx, source, dest, table, nil)
-}
-
-func copyHistoryTablePaced(ctx context.Context, source historyQueryer, dest *sql.DB, table string, yield func() error) error {
-	return copyVerifiedTable(ctx, source, dest, table, scanHistoryTable, yield)
+	return copyVerifiedTable(ctx, source, dest, table, scanHistoryTable, nil)
 }
 
 type historyScanner func(context.Context, historyQueryer, string, func([]any) error) (int64, error)
@@ -247,7 +319,7 @@ func copyVerifiedTable(ctx context.Context, source historyQueryer, dest *sql.DB,
 		}
 		pending++
 		copied++
-		pendingBytes += conversionRowBytes(values)
+		pendingBytes += historyRowBytes(values)
 		if pending == 1024 || pendingBytes >= batchBytes {
 			stmt.Close()
 			stmt = nil
@@ -266,13 +338,13 @@ func copyVerifiedTable(ctx context.Context, source historyQueryer, dest *sql.DB,
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("copy %s: %w", table, err)
+		return fmt.Errorf("copy %s: %w", table, withContextErr(ctx, err))
 	}
 	if tx != nil {
 		stmt.Close()
 		stmt = nil
 		if err := tx.Commit(); err != nil {
-			return err
+			return fmt.Errorf("copy %s: %w", table, withContextErr(ctx, err))
 		}
 		tx = nil
 	}
@@ -294,6 +366,17 @@ func copyVerifiedTable(ctx context.Context, source historyQueryer, dest *sql.DB,
 	return nil
 }
 
+// withContextErr puts the context's error in front of err once the context
+// has ended. database/sql rolls back a cancelled transaction and closes its
+// statements, so the copy can fail with "statement is closed" or "transaction
+// has already been committed or rolled back", which hides the deadline.
+func withContextErr(ctx context.Context, err error) error {
+	if ctxErr := ctx.Err(); ctxErr != nil && !errors.Is(err, ctxErr) {
+		return fmt.Errorf("%w: %w", ctxErr, err)
+	}
+	return err
+}
+
 func appendHistoryRows(conn *sql.Conn, points []HistoryPoint) error {
 	stmt, err := conn.PrepareContext(context.Background(), `INSERT OR REPLACE INTO history_hot VALUES (?,?,?,?,?,?,?)`)
 	if err != nil {
@@ -312,36 +395,19 @@ func appendHistoryRows(conn *sql.Conn, points []HistoryPoint) error {
 	return nil
 }
 
-func historyFileHash(path string) (string, error) {
-	return historyFileHashContext(context.Background(), path)
-}
-func historyFileHashContext(ctx context.Context, path string) (string, error) {
-	if err := ctx.Err(); err != nil {
-		return "", err
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	h := sha256.New()
-	buf := make([]byte, 256<<10)
-	for {
-		if err := ctx.Err(); err != nil {
-			return "", err
-		}
-		n, err := f.Read(buf)
-		if n > 0 {
-			h.Write(buf[:n])
-		}
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return "", err
+func historyRowBytes(row []any) int {
+	n := 0
+	for _, value := range row {
+		switch x := value.(type) {
+		case string:
+			n += len(x)
+		case []byte:
+			n += len(x)
+		default:
+			n += 8
 		}
 	}
-	return fmt.Sprintf("%x", h.Sum(nil)), nil
+	return n
 }
 
 // Signed zero carries no energy. SQLite normalizes it too; every other finite
@@ -354,7 +420,7 @@ func historyFloatBits(value float64) uint64 {
 }
 
 func (s *Store) HistoryBackend() map[string]any {
-	info := map[string]any{"engine": "sqlite", "archive": "sqlite", "file": filepath.Base(s.historyPath), "writer": s.HistoryWriterStatus(), "migration": s.HistoryMigrationStatus(), "series_hour": s.SeriesHourBackfillStatus()}
+	info := map[string]any{"engine": "sqlite", "archive": "sqlite", "file": filepath.Base(s.historyPath), "writer": s.HistoryWriterStatus(), "migration": importComplete(), "series_hour": s.seriesHourStatus()}
 	info["maintenance"] = s.HistoryMaintenanceStatus()
 	if s.aggregateHistory.Load() {
 		info["policy"] = map[string]any{"id": "sqlite-v1", "recent_resolution_ms": HistoryResolutionMS, "recent_retention_hours": int(plainTenSecondKeep.Hours()), "archive_resolution_ms": ArchiveResolutionMS, "archive_minute_days": int(plainMinuteKeep.Hours() / 24), "older_resolution_ms": HistoryHourResolutionMS, "detailed_retention_days": int(plainHourKeep.Hours() / 24)}
@@ -448,28 +514,22 @@ func hashHistoryRow(h hash.Hash, values []any) error {
 	return nil
 }
 
-func hashHistoryRows(rows *sql.Rows) (string, int64, error) {
-	columns, err := rows.Columns()
-	if err != nil {
-		return "", 0, err
+// exportDatabase makes path one database of state.db and the history, as every
+// full backup holds them. The history comes first: its copy replaces the file.
+func (s *Store) exportDatabase(ctx context.Context, path string) error {
+	if err := s.exportHistoryToSQLite(ctx, path); err != nil {
+		return fmt.Errorf("backup history: %w", err)
 	}
-	vals := make([]any, len(columns))
-	ptrs := make([]any, len(columns))
-	for i := range vals {
-		ptrs[i] = &vals[i]
+	if err := s.copyStateForBackup(ctx, path); err != nil {
+		return fmt.Errorf("backup state: %w", err)
 	}
-	h := sha256.New()
-	var n int64
-	for rows.Next() {
-		if err := rows.Scan(ptrs...); err != nil {
-			return "", n, err
-		}
-		if err := hashHistoryRow(h, vals); err != nil {
-			return "", n, err
-		}
-		n++
+	if s.history == nil {
+		return nil
 	}
-	return fmt.Sprintf("%x", h.Sum(nil)), n, rows.Err()
+	if err := bindExportedHistory(ctx, path); err != nil {
+		return fmt.Errorf("backup history: %w", err)
+	}
+	return nil
 }
 
 func (s *Store) exportHistoryToSQLite(ctx context.Context, path string) error {
@@ -486,11 +546,16 @@ func (s *Store) exportHistoryToSQLite(ctx context.Context, path string) error {
 	}
 	defer src.Rollback()
 	var sqliteComplete int
-	if err := src.QueryRowContext(ctx, `SELECT COUNT(*) FROM history_migrations WHERE name='sqlite-v1'`).Scan(&sqliteComplete); err != nil {
+	if err := src.QueryRowContext(ctx, `SELECT COUNT(*) FROM history_migrations WHERE name=?`, historyImported).Scan(&sqliteComplete); err != nil {
 		return err
 	}
-	if sqliteComplete == 0 || !s.HistoryMigrationStatus().HistoryComplete {
-		return errors.New("finish historical import before exporting a full backup; keep the verified pre-update backup")
+	if sqliteComplete == 0 {
+		// A running Core must keep making its nightly backups. Someone at a
+		// terminal may be about to replace the disk, so there the copy stops.
+		if s.OfflineBackup() {
+			return errors.New("state.db still holds readings from before v0.131 that this backup would leave out: start release " + lastImportRelease + " and let it finish the import, or make the backup from a running Core")
+		}
+		slog.Warn("the full backup leaves out the readings from before v0.131 that are still in state.db; release "+lastImportRelease+" can import them", "state_db", filepath.Base(s.mainDBPath))
 	}
 	// Published older split-history databases have none of the additive quality
 	// tables. Copy that source without upgrading it. A partial set is unsafe:
@@ -533,8 +598,22 @@ func (s *Store) exportHistoryToSQLite(ctx context.Context, path string) error {
 			tables = append(append([]string{}, tables...), table)
 		}
 	}
-	// This is an unpublished scratch file. Flush each small commit, then
-	// pause, so the next goal/session sync does not inherit a dirty backlog.
+	// A copy of the pages would bring the hole along.
+	for _, table := range sqliteHistoryBaseTables {
+		var exists int
+		if err := src.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&exists); err != nil {
+			return err
+		}
+		if exists == 0 {
+			return fmt.Errorf("history table %s is missing; keep the source and restore a verified full backup", table)
+		}
+	}
+	if err := src.Rollback(); err != nil {
+		return err
+	}
+	if err := s.copyHistoryPages(ctx, path); err != nil {
+		return fmt.Errorf("copy history: %w", withContextErr(ctx, err))
+	}
 	dest, err := openBackupDestination(path)
 	if err != nil {
 		return err
@@ -544,14 +623,112 @@ func (s *Store) exportHistoryToSQLite(ctx context.Context, path string) error {
 	if err := ensureHistorySchema(func(q string) error { _, err := dest.ExecContext(ctx, q); return err }); err != nil {
 		return err
 	}
-	for _, table := range tables {
-		if _, err := dest.ExecContext(ctx, `DELETE FROM `+table); err != nil {
-			return err
+	// What only this box's history.db needs, such as its generation.
+	own, err := storedTables(ctx, dest)
+	if err != nil {
+		return err
+	}
+	for _, table := range own {
+		if slices.Contains(tables, table) || strings.HasPrefix(table, "sqlite_") {
+			continue
 		}
-		if err := copyHistoryTablePaced(ctx, src, dest, table, s.backupCopyYield(ctx)); err != nil {
+		if _, err := dest.ExecContext(ctx, `DELETE FROM `+quoteHistoryIdentifier(table)); err != nil {
 			return err
 		}
 	}
+	return nil
+}
+
+const (
+	// historyCopyPages is how much of history.db is copied between rests.
+	historyCopyPages = 256
+	// historyCopySync is how many such pieces may wait in the kernel. A later
+	// fsync of a charging goal on the same card waits for all of them.
+	historyCopySync = 8
+)
+
+// copyHistoryPages makes path a copy of history.db as one read transaction
+// sees it. Row by row, with the indexes built along the way, a 10 GB history
+// took a Raspberry Pi longer than liveBackupTimeout and wrote many times its
+// size. A page the disk lost fails the copy or the quick_check of the archive.
+func (s *Store) copyHistoryPages(ctx context.Context, path string) error {
+	conn, err := s.history.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, `BEGIN`); err != nil {
+		return err
+	}
+	defer conn.ExecContext(context.WithoutCancel(ctx), `ROLLBACK`)
+	// The first read fixes what the transaction sees. Without it the copy
+	// starts over each time Core commits a measurement.
+	var pageSize int64
+	if err := conn.QueryRowContext(ctx, `SELECT page_size FROM pragma_page_size,(SELECT count(*) FROM sqlite_master)`).Scan(&pageSize); err != nil {
+		return err
+	}
+	report, _ := ctx.Value(backupReportKey{}).(func(BackupProgress))
+	return conn.Raw(func(raw any) (err error) {
+		source, ok := raw.(interface {
+			NewBackup(string) (*sqlite.Backup, error)
+		})
+		if !ok {
+			return fmt.Errorf("no page copy from a %T", raw)
+		}
+		copying, err := source.NewBackup(path)
+		if err != nil {
+			return err
+		}
+		defer func() { err = errors.Join(err, copying.Finish()) }()
+		file, err := os.OpenFile(path, os.O_RDWR, 0)
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		for n, more := 1, true; more; n++ {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			start := time.Now()
+			if more, err = copying.Step(historyCopyPages); err != nil {
+				return err
+			}
+			if n%historyCopySync == 0 {
+				if err := file.Sync(); err != nil {
+					return err
+				}
+			}
+			total, left := int64(copying.PageCount()), int64(copying.Remaining())
+			reportBackupProgress(report, BackupProgress{Phase: BackupPhaseCopying, Table: HistoryFilename,
+				CompletedBytes: (total - left) * pageSize, TotalBytes: total * pageSize})
+			if err := s.backupRest(ctx, time.Since(start)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// backupRest gives a live Core the disk for as long as a copy just had it.
+func (s *Store) backupRest(ctx context.Context, worked time.Duration) error {
+	switch {
+	case s.OfflineBackup():
+		return nil
+	case s.backupPause != nil:
+		return s.backupPause(ctx)
+	}
+	return restAsLong(ctx, worked)
+}
+
+// bindExportedHistory makes the Core that restores path take the history in
+// it for its own, under a generation of its own.
+func bindExportedHistory(ctx context.Context, path string) error {
+	dest, err := openBackupDestination(path)
+	if err != nil {
+		return err
+	}
+	defer dest.Close()
+	dest.SetMaxOpenConns(1)
 	tx, err := dest.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -585,6 +762,15 @@ func (s *Store) historyConfig(key string) (string, error) {
 
 // HistoryDatabasePath identifies the primary file for backup inventory only.
 func HistoryDatabasePath(statePath string) string { return historyDatabasePath(statePath) }
+
+// BetaHistoryDatabasePath is where the DuckDB betas kept history. Backups
+// leave the file out and on disk.
+func BetaHistoryDatabasePath(statePath string) string {
+	if filepath.Base(statePath) == "state.db" {
+		return filepath.Join(filepath.Dir(statePath), "history.duckdb")
+	}
+	return strings.TrimSuffix(statePath, filepath.Ext(statePath)) + ".history.duckdb"
+}
 
 func canonicalHistoryFloat(value float64) float64 {
 	if value == 0 {
@@ -747,8 +933,14 @@ func scanHistoryPages(ctx context.Context, db historyQueryer, table, filter stri
 	}
 }
 
-// A beta with an unconverted archive must fail before migration or healing
-// can change its frozen source. Corruption still goes through the usual gate.
+// Betas 3.2 to 3.4 kept history in DuckDB. Release v0.142.1-beta.1 was the
+// last one with the tool that converts it.
+var errUnconvertedBeta = errors.New("this box still has DuckDB beta history: install release v0.142.1-beta.1, run its ftw-history-migrate with Core stopped, start that release once, then update; the old files are unchanged")
+
+// A box with DuckDB history that was never converted must fail before
+// migration or healing can change its frozen source. A converted box passes,
+// because it has history_sqlite_generation. Corruption still goes through the
+// usual gate.
 func requireConvertedBeta(path string) error {
 	if _, err := os.Stat(path); err != nil {
 		return nil
@@ -764,32 +956,7 @@ func requireConvertedBeta(path string) error {
 	var beta, selected, restore string
 	err = db.QueryRowContext(ctx, `SELECT COALESCE((SELECT value FROM config WHERE key='history_duckdb_generation'),''),COALESCE((SELECT value FROM config WHERE key='history_sqlite_generation'),''),COALESCE((SELECT value FROM config WHERE key='history_restore_generation'),'')`).Scan(&beta, &selected, &restore)
 	if err == nil && beta != "" && selected == "" && restore == "" {
-		return errors.New("beta history needs conversion: stop Core and run ftw-history-migrate; original sources remain unchanged")
-	}
-	if err == nil && beta != "" {
-		// An older converter may already have selected SQLite. Check its
-		// summaries before Open can upgrade config or retire raw history.
-		if _, err := os.Stat(historyDatabasePath(path)); err != nil {
-			return fmt.Errorf("converted beta history is unavailable; preserve the originals and restore a full backup: %w", err)
-		}
-		history, err := sql.Open("sqlite", ReadOnlyDatabaseURI(historyDatabasePath(path)))
-		if err != nil {
-			return err
-		}
-		defer history.Close()
-		var summarized int
-		if err := history.QueryRowContext(ctx, `SELECT COUNT(*) FROM history_migrations WHERE name=?`, convertedChartSummaries).Scan(&summarized); err != nil {
-			return fmt.Errorf("check converted chart summaries: %w", err)
-		}
-		if summarized == 0 {
-			var raw int
-			if err := history.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM ts_samples)`).Scan(&raw); err != nil {
-				return fmt.Errorf("check remaining converted raw history: %w", err)
-			}
-			if raw != 0 {
-				return errors.New(incompleteConvertedCharts)
-			}
-		}
+		return errUnconvertedBeta
 	}
 	return nil
 }

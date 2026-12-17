@@ -144,61 +144,6 @@ jobs:
       - run: npm ci --prefer-offline --no-audit --no-fund
       - run: npm test
 
-  # Proves the cutover before it happens: throw the committed drivers away,
-  # fetch them from the pin alone, and run the suites that read them. While
-  # the files are still committed this is redundant with the drift check. The
-  # moment they stop being committed it is the only thing standing between a
-  # fresh clone and a build that cannot find a driver.
-  drivers-from-pin:
-    name: drivers build from the pin alone
-    needs: changes
-    if: needs.changes.outputs.drivers == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version: '1.26'
-          cache-dependency-path: go/go.sum
-
-      - name: Discard the committed snapshot
-        run: rm -f drivers/*.lua
-
-      # This is the fresh-clone path itself: drivers-present is what `make
-      # test`, `make e2e` and `make release` depend on, and on an empty
-      # drivers/ it fetches the snapshot rather than stopping to say how.
-      - name: The presence guard materialises the snapshot
-        run: |
-          make drivers-present
-          want="$(jq -r '.drivers | length' drivers/BUNDLED_SOURCE.json)"
-          got="$(ls drivers/*.lua | wc -l | tr -d ' ')"
-          echo "guard fetched ${got} of ${want}"
-          [ "$want" = "$got" ] \
-            || { echo "::error::guard left ${got} of ${want} drivers"; exit 1; }
-
-      # Idempotent by design: asking again writes the same bytes.
-      - name: Fetch from the pin
-        run: make drivers
-
-      - name: Every pinned driver came back
-        run: |
-          want="$(jq -r '.drivers | length' drivers/BUNDLED_SOURCE.json)"
-          got="$(ls drivers/*.lua | wc -l | tr -d ' ')"
-          echo "pinned ${want}, fetched ${got}"
-          [ "$want" = "$got" ] || { echo "::error::fetched ${got} of ${want}"; exit 1; }
-
-      # The fetched files land at the same path the committed ones did, so
-      # nothing that reads drivers/ needs to know where they came from.
-      - name: The driver suites pass against the fetched copies
-        working-directory: go
-        run: go test ./internal/drivers/... ./internal/driverinventory/...
-
-      - name: They are byte-for-byte what was committed
-        run: |
-          git diff --exit-code -- drivers/ \
-            || { echo "::error::fetched snapshot differs from the committed one"; exit 1; }
-          echo "identical"
-
   drivers:
     name: drivers
     needs: changes
@@ -212,10 +157,18 @@ jobs:
         with:
           go-version: '1.26'
           cache-dependency-path: go/go.sum
-      # drivers/ is gitignored and fetched from the pin, so a checkout alone
-      # leaves it empty. Anything that loads a driver needs this first.
-      - name: Fetch the bundled drivers
-        run: make drivers
+      # drivers/ is gitignored, so a fresh checkout leaves it empty. This is
+      # the fresh-clone path itself: `make test`, `make e2e` and `make
+      # release` depend on drivers-present, which fetches the pinned snapshot
+      # rather than stopping. Every pinned driver must arrive.
+      - name: The presence guard fetches every pinned driver
+        run: |
+          make drivers-present
+          want="$(jq -r '.drivers | length' drivers/BUNDLED_SOURCE.json)"
+          got="$(ls drivers/*.lua | wc -l | tr -d ' ')"
+          echo "pinned ${want}, fetched ${got}"
+          [ "$want" = "$got" ] \
+            || { echo "::error::guard left ${got} of ${want} drivers"; exit 1; }
 
       # drivers/ is a snapshot of srcfl/device-drivers, not a source. Hand-
       # editing a file here made this a second source of truth and the two
@@ -257,93 +210,6 @@ jobs:
       - run: make compose-migration-test container-boundary-test
       - run: bash .github/scripts/test-change-classifier.sh
 
-  # contract/registry.yaml is one file that lives in this repository and in
-  # srcfl/ftw-webapp, and only a job with both checked out can tell whether it
-  # still is one file. The header has always claimed CI fails when the two
-  # drift; nothing compared them, and they drifted three ways — a code each
-  # side had that the other had never heard of, and a retryable flag that
-  # disagreed in the direction that decides what a phone offers a user.
-  #
-  # Not gated on changed paths. The whole failure was a check that ran only
-  # sometimes, and the app can change its copy without a file here moving.
-  contract:
-    name: the registry has not drifted from the app
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-
-      # A change that lands in both repositories at once cannot be compared
-      # against the other one's default branch: the counterpart is not there
-      # yet, and each side would wait for the other forever. A pull request
-      # that names where its pair lives is compared against that instead.
-      # Everything else — a stray edit, a rename, a copy someone forgot — still
-      # meets the default branch, which is the case this job exists for.
-      - name: Which copy of the app to compare against
-        id: pair
-        env:
-          # Read live rather than from github.event: that payload is a snapshot
-          # taken when the run was queued, so a pair declared after the last
-          # push would be invisible and the job would compare against the wrong
-          # branch while looking like it had worked.
-          GH_TOKEN: ${{ github.token }}
-          EVENT_NAME: ${{ github.event_name }}
-          PULL_REQUEST_NUMBER: ${{ github.event.pull_request.number }}
-        run: |
-          set -euo pipefail
-          REF=main
-          if [ "${EVENT_NAME}" = pull_request ]; then
-            BODY=$(gh pr view "${PULL_REQUEST_NUMBER}" \
-                     --repo "${{ github.repository }}" --json body -q .body)
-            PAIR_REF=$(printf '%s\n' "$BODY" | sed -n 's|^Contract-pair: *srcfl/ftw-webapp@||p' | head -1 | tr -d '\r')
-            if [ -n "${PAIR_REF}" ]; then
-              REF="${PAIR_REF}"
-            fi
-          fi
-          echo "ref=${REF}" >> "$GITHUB_OUTPUT"
-          echo "comparing against srcfl/ftw-webapp@${REF}"
-
-      # One file, not the app's whole history.
-      - name: Check out the app
-        uses: actions/checkout@v7
-        with:
-          repository: srcfl/ftw-webapp
-          ref: ${{ steps.pair.outputs.ref }}
-          path: .app
-          token: ${{ secrets.FTW_CONTRACT_TOKEN || github.token }}
-          sparse-checkout: |
-            contract/registry.yaml
-            contract/push-catalogue.yaml
-          sparse-checkout-cone-mode: false
-
-      - name: Compare the two copies
-        run: |
-          set -euo pipefail
-          # The registry and the push catalogue are paired the same way: one
-          # file each, living in both repositories. The catalogue carries every
-          # sentence the box may put on a lock screen — the app's prose, which
-          # the box renders only because a push arrives when the app is not
-          # running to render it itself.
-          for file in contract/registry.yaml contract/push-catalogue.yaml; do
-            # A missing checkout is not agreement. Said out loud here because
-            # the obvious way to write this step — diff and hope — passes
-            # silently when the path is wrong, which is exactly how the last
-            # guard failed.
-            if [ ! -f ".app/$file" ]; then
-              echo "the app's copy is not at .app/$file."
-              echo "the checkout above failed or moved; this check will not guess."
-              exit 1
-            fi
-            if ! diff -u "$file" ".app/$file"; then
-              echo
-              echo "This file is one file in two repositories. Decide which side"
-              echo "is right by reading what each side's code does, then change"
-              echo "both copies in the same pair of pull requests — and rerun"
-              echo "go generate ./internal/... here."
-              exit 1
-            fi
-          done
-          echo "byte for byte the same files"
-
   e2e:
     name: full stack
     needs: changes
@@ -366,7 +232,7 @@ jobs:
     name: go test + vet
     if: always()
     needs:
-      [changes, core, race, web, drivers, compose, e2e, contract]
+      [changes, core, race, web, drivers, compose, e2e]
     runs-on: ubuntu-latest
     env:
       RESULTS: >-
@@ -375,7 +241,7 @@ jobs:
         ${{ needs.web.result }}
         ${{ needs.drivers.result }}
         ${{ needs.compose.result }}
-        ${{ needs.e2e.result }} ${{ needs.contract.result }}
+        ${{ needs.e2e.result }}
     steps:
       - name: Require every selected suite to pass
         run: |

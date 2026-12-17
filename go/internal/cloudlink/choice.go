@@ -2,11 +2,17 @@ package cloudlink
 
 import (
 	"errors"
+	"slices"
+
 	"github.com/srcfl/ftw/go/protocol"
 	"github.com/srcfl/ftw/go/protocol/cloudwire"
 )
 
-var ErrCloudNeedsStatistics = errors.New("cloudlink: statistics are part of FTW Cloud; turn FTW Cloud off to stop contributing")
+var ErrCloudNeedsStatistics = errors.New("cloudlink: statistics are part of FTW Cloud; turn FTW Cloud off to stop them")
+
+// ErrCloudTermsFirst is statistics asked for while Cloud runs under older
+// terms, which did not include them.
+var ErrCloudTermsFirst = errors.New("cloudlink: accept the current FTW Cloud terms first; they include statistics")
 
 // includeStatistics records the exact scope the owner read. Service approval
 // still gates every report. The caller holds mu.
@@ -34,36 +40,6 @@ func (l *Link) enableLinkChoice() error {
 	return nil
 }
 
-// startStatisticsOnly reuses the signed uplink, without publishing any phone,
-// pairing code, Noise key, live reading or grant for remote access.
-func (l *Link) startStatisticsOnly(req StatsRequest) error {
-	if err := l.linkLocked(); err != nil {
-		return err
-	}
-	if l.link.Ending {
-		return ErrLinkEnding
-	}
-	id, err := randomBytes(cloudwire.GrantIDBytes)
-	if err != nil {
-		return err
-	}
-	key, err := randomBytes(cloudwire.GrantKeyBytes)
-	if err != nil {
-		return err
-	}
-	g := grantRecord{ID: id, GrantKey: key, KeyFp: l.link.KeyFp, Policy: req.Policy, By: req.By, Controller: cloudwire.ControllerSourceful, Scopes: []string{}, Purposes: []string{protocol.CloudPurposeStats}}
-	if l.clockSynced() {
-		g.AtMs = l.opts.Now().UnixMilli()
-	}
-	if err := l.includeStatistics(&g, true); err != nil {
-		return err
-	}
-	if err := l.enableLinkChoice(); err != nil {
-		return err
-	}
-	return l.storeLocked(g, "local statistics accepted")
-}
-
 // End stops all Cloud functions, purges the home and remembers the choice so
 // a paired phone or a restart cannot silently turn the link back on.
 func (l *Link) End(by string) error {
@@ -87,9 +63,6 @@ func (l *Link) End(by string) error {
 	}
 	l.rosterDue = true
 	l.signal()
-	if err := l.opts.KV.SaveConfig(statsDecisionKey, ""); err != nil {
-		return err
-	}
 	if l.link != nil {
 		if err := saveJSON(l.opts.KV, linkKey, *l.link); err != nil {
 			return err
@@ -103,17 +76,58 @@ func (l *Link) End(by string) error {
 	return nil
 }
 
-// StatisticsChoice is the saved answer for both project reports. The daily
-// report must not turn itself on before the owner answers the new question.
-func StatisticsChoice(kv KV) bool {
-	if kv == nil {
-		return false
+// SharesStatistics is the one statistics answer, for the hourly upload and
+// both anonymous daily reports, the fleet report and the energy report.
+// Statistics are part of FTW Cloud and nothing else (Fredrik, 28 November
+// 2026): Cloud on under the current terms shares them, with no separate
+// switch, and a box without Cloud sends none. A grant counts only while the
+// link honours it, which it does only with the key it was made with, and not
+// once Cloud is turned off.
+func (l *Link) SharesStatistics() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return !l.disabled && cloudCoversStatistics(l.grant)
+}
+
+// cloudCoversStatistics reports whether g is FTW Cloud under the current
+// terms, which include statistics.
+func cloudCoversStatistics(g *grantRecord) bool {
+	return g != nil && !g.Revoked && !g.statisticsOnly() && g.Policy == cloudwire.CloudTermsPolicy
+}
+
+// cloudUnderOlderTerms is Cloud on under terms older than the current ones,
+// which did not include statistics: nothing goes until the owner accepts.
+func cloudUnderOlderTerms(g *grantRecord) bool {
+	return g != nil && !g.Revoked && !g.statisticsOnly() && g.Policy != cloudwire.CloudTermsPolicy
+}
+
+// RetireLocalStatistics handles the answer an earlier release kept for a box
+// without FTW Cloud: "on", "default" or "off". Nothing reads it any more, so
+// it can no longer send anything. It is written as "off", so a rollback to a
+// release that still reads it does not start sending from a box without
+// Cloud; under the current Cloud terms such a release sends as this one does.
+func RetireLocalStatistics(kv KV) error {
+	if v, _ := kv.LoadConfig(statsShareKey); v == "off" {
+		return nil
 	}
-	if disabled, _ := kv.LoadConfig(disabledKey); disabled == "true" {
-		return false
+	return kv.SaveConfig(statsShareKey, "off")
+}
+
+// ReconcileStatistics makes a grant from an earlier release follow the rule
+// that statistics come only with the current Cloud terms. A statistics-only
+// link, which an earlier release started for a box without Cloud, ends: the
+// service deletes its rows, as turning statistics off did. A grant under
+// older terms that still carries the stats purpose loses it. Core calls this
+// once at start, after RetireLocalStatistics.
+func (l *Link) ReconcileStatistics(by string) error {
+	l.mu.Lock()
+	g, disabled := l.grant, l.disabled
+	l.mu.Unlock()
+	if disabled || g == nil || g.Revoked || cloudCoversStatistics(g) ||
+		(len(g.StatsID) == 0 && !slices.Contains(g.Purposes, protocol.CloudPurposeStats)) {
+		return nil
 	}
-	g, err := loadJSON[grantRecord](kv, grantKey)
-	return err == nil && g != nil && !g.Revoked && g.StatsPolicy == cloudwire.StatsPolicy && len(g.StatsID) == 16
+	return l.StopStats(by)
 }
 
 // An unset clock cannot place a choice in UTC. Start its upload window only

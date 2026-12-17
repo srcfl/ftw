@@ -12,7 +12,7 @@
 #   make clean                — remove all build artifacts
 
 .PHONY: help test compose-migration-test container-boundary-test release-workflow-test build build-arm64 build-amd64 release release-linux release-linux-arm64 release-linux-amd64 \
-        run-sim sim-ocpp dev fmt vet clean e2e ci ci-ui ci-hw-pi docs \
+        run-sim sim-ocpp dev fmt vet clean e2e siterig siterig-full siterig-fast siterig-random siterig-coverage siterig-judge ci ci-ui docs \
 		verify verify-all install-hooks driver-repository-validate driver-versions protocol-boundary cloudlink-boundary \
         drivers drivers-present driver-versions-across-pin
 
@@ -33,10 +33,11 @@ help:
 	@echo "  build-amd64          cross-compile for linux/amd64"
 	@echo "  release-linux        linux tarballs in release/"
 	@echo "  release              Linux archives"
-	@echo "  run-sim              start Ferroamp + Sungrow + PCS simulators"
+	@echo "  run-sim              start Ferroamp + Sungrow simulators"
 	@echo "  sim-ocpp             dial Evify OCPP chargers at a running FTW"
 	@echo "  dev                  start sims + main app against config.local.yaml"
 	@echo "  e2e                  run the full-stack e2e test"
+	@echo "  update-chain         install, update, crash and roll back real builds"
 	@echo "  verify               fast pre-commit: test + compose + vet + build"
 	@echo "  verify-all           pre-push: verify + Linux builds"
 	@echo "  install-hooks        install git pre-commit + pre-push hooks (opt-in)"
@@ -45,7 +46,6 @@ help:
 	@echo "  driver-versions-across-pin  same rule, asked of the pinned snapshots"
 	@echo "  ci                   run local CI incl. browser smoke"
 	@echo "  ci-ui                browser smoke against FTW_BASE_URL"
-	@echo "  ci-hw-pi             deploy candidate to Pi CI slot + browser smoke"
 	@echo "  fmt vet              Go format + static checks"
 	@echo "  protocol-boundary    prove go/protocol imports nothing from the box"
 	@echo "  cloudlink-boundary   prove the FTW Cloud uplink reaches no control code"
@@ -56,7 +56,7 @@ help:
 #
 # drivers/ is a snapshot of srcfl/device-drivers at the commit pinned in
 # drivers/BUNDLED_SOURCE.json. It is fetched, not authored here. The Go tests
-# read it, the container image copies it, and the release tarballs carry it,
+# read it and the release tarballs carry it,
 # so it has to be populated before any of those run.
 
 # Fetch the snapshot. Safe to re-run; it writes the same bytes every time.
@@ -94,7 +94,6 @@ compose-migration-test:
 	bash scripts/test-upgrade-paired-release.sh
 
 container-boundary-test: release-workflow-test
-	bash scripts/test-container-boundaries.sh
 	bash scripts/test-balena-mdns.sh
 	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_install_docs.py'
 	bash scripts/test-release-docker-context.sh
@@ -103,23 +102,59 @@ release-workflow-test:
 	bash scripts/test-install-native.sh
 	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_ftwctl.py'
 	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_package_linux.py'
-	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_package_legacy_linux.py'
 	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_check_native_release_order.py'
 	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_check_native_schema.py'
 	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_write_native_release_notes.py'
 	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_ha_addon_dispatch.py'
 	bash scripts/test-upload-release-assets.sh
-	bash -n scripts/check-ghcr-write-access.sh scripts/test-ghcr-write-access.sh
-	bash -n scripts/test-exact-image-promotion.sh scripts/build-core.sh
-	bash -n scripts/github-release-by-id.sh scripts/test-github-release-by-id.sh scripts/promote-paired-latest.sh
-	bash -n scripts/test-promote-paired-latest.sh
-	bash scripts/test-exact-image-promotion.sh
-	bash scripts/test-github-release-by-id.sh
-	bash scripts/test-ghcr-write-access.sh
-	bash scripts/test-promote-paired-latest.sh
+	bash -n scripts/build-core.sh
 
 e2e: drivers-present
 	cd go && FTW_E2E=1 go test ./test/e2e -v -timeout 180s
+
+# The native update chain with real builds: install, update through a release
+# mirror, three kills in probation, then a binary rollback. Run it before
+# every stable. UPDATE_CHAIN_FROM (or FTW_UPDATE_CHAIN_FROM) lists the
+# releases to update from; by default the last three betas before HEAD. With
+# no beta tags the test fails; UPDATE_CHAIN_FROM=tree builds the previous
+# release from this tree instead.
+UPDATE_CHAIN_FROM ?= $(or $(FTW_UPDATE_CHAIN_FROM),$(shell git tag --list 'v0.*-beta.*' --merged HEAD --no-contains HEAD --sort=-v:refname 2>/dev/null | head -3))
+.PHONY: update-chain
+update-chain:
+	cd go && FTW_UPDATE_CHAIN=1 FTW_UPDATE_CHAIN_FROM="$(UPDATE_CHAIN_FROM)" \
+		go test -count=1 -timeout 60m -run 'TestUpdateChain$$' -v ./cmd/ftw-launcher/
+
+# FTW against device-simulator's house with a real fuse
+# (go/test/site/README.md). SITERIG_SET is short, full or scenario names;
+# SITERIG_LANES runs that many at once on ports 100 apart.
+SITERIG_SET ?= short
+SITERIG_LANES ?= 2
+siterig: drivers-present
+	cd go && FTW_SITE=$(SITERIG_SET) FTW_SITE_LANES=$(SITERIG_LANES) \
+		go test -count=1 -timeout 300m -run 'TestSite$$' -v ./test/site/
+
+siterig-full:
+	$(MAKE) siterig SITERIG_SET=full
+
+# Every scenario on a clock that runs five times as fast
+# (go/test/site/fastclock): about 10 min in ten lanes. Linux only.
+siterig-fast:
+	overlay=$$(cd go && go run ./test/site/runner -overlay 5) && \
+		GOFLAGS="$(GOFLAGS) -overlay=$$overlay" $(MAKE) siterig SITERIG_SET=full
+
+# Random cases: SEED=n replays one, COUNT=m runs m seeds from SEED.
+SEED ?= 1
+COUNT ?= 1
+siterig-random:
+	$(MAKE) siterig SITERIG_SET=random:$(SEED):$(COUNT)
+
+# Which fault-catalog entries have a scenario: CATALOG=path/to/catalog.yaml
+siterig-coverage:
+	cd go && FTW_SITE_CATALOG=$(CATALOG) go test -count=1 -run TestCatalogCoverage -v ./test/site/
+
+# Judge a recorded run again with the current criteria: DIR=results directory
+siterig-judge:
+	cd go && FTW_SITE_JUDGE=$(DIR) go test -count=1 -run 'TestJudge$$' -v ./test/site/
 
 driver-repository-validate: drivers-present
 	cd go && go run ./cmd/ftw-driver-repository publish -unsigned -drivers ../drivers -output ../dist/driver-repository -base-url https://example.invalid/releases/download/drivers-local -repository https://github.com/srcfl/ftw
@@ -139,9 +174,6 @@ ci:
 
 ci-ui:
 	./scripts/ci-ui-browser.sh $${FTW_BASE_URL:-http://localhost:8080}
-
-ci-hw-pi:
-	./scripts/ci-hw-pi.sh
 
 # ---- Fast local verification ----
 #
@@ -177,7 +209,6 @@ build:
 	else ln -sf ftw bin/forty-two-watts; fi
 	cd go && go build -tags=$(GO_TAGS) -ldflags="$(LDFLAGS)" -o ../bin/sim-ferroamp ./cmd/sim-ferroamp
 	cd go && go build -tags=$(GO_TAGS) -ldflags="$(LDFLAGS)" -o ../bin/sim-sungrow ./cmd/sim-sungrow
-	cd go && go build -tags=$(GO_TAGS) -ldflags="$(LDFLAGS)" -o ../bin/sim-pcs ./cmd/sim-pcs
 	cd go && go build -tags=$(GO_TAGS) -ldflags="$(LDFLAGS)" -o ../bin/sim-ocpp ./cmd/sim-ocpp
 	@ls -la bin/
 
@@ -217,7 +248,6 @@ run-sim:
 	@trap 'kill 0' SIGINT; \
 	(cd go && go run ./cmd/sim-ferroamp) & \
 	(cd go && go run ./cmd/sim-sungrow) & \
-	(cd go && go run ./cmd/sim-pcs) & \
 	wait
 
 # Charge-point client: needs a running FTW with ocpp.enabled (see

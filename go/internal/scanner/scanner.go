@@ -262,11 +262,7 @@ func localSubnets() ([]net.IPNet, error) {
 			continue
 		}
 		// Skip common virtual/container interfaces.
-		name := strings.ToLower(iface.Name)
-		if strings.HasPrefix(name, "docker") ||
-			strings.HasPrefix(name, "br-") ||
-			strings.HasPrefix(name, "veth") ||
-			strings.HasPrefix(name, "virbr") {
+		if containerInterface(iface.Name) {
 			continue
 		}
 
@@ -318,6 +314,20 @@ func localSubnets() ([]net.IPNet, error) {
 		}
 	}
 	return subnets, nil
+}
+
+// containerInterface says a network interface belongs to the computer's own
+// containers or to its container OS, not to the home: Docker's and libvirt's
+// bridges and pairs, and balenaOS's bridge, supervisor network, VPN and DNS.
+// Nothing a home's device answers on is behind one.
+func containerInterface(name string) bool {
+	name = strings.ToLower(name)
+	for _, prefix := range []string{"docker", "br-", "veth", "virbr", "balena", "supervisor", "resin-"} {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func isPrivateV4(ip net.IP) bool {

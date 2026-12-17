@@ -60,20 +60,8 @@ func (z *Zaptec) WithBaseURL(u string) *Zaptec {
 	return &cp
 }
 
-// Describe is the wizard's hook for rendering a Zaptec-flavored form
-// (HTTP transport, "Email" as the username label).
-func (z *Zaptec) Describe() Descriptor {
-	return Descriptor{
-		Name:          "zaptec",
-		Label:         "Zaptec",
-		Transport:     TransportHTTP,
-		NeedsAuth:     true,
-		UsernameLabel: "Email",
-		// Installed from the device-drivers pin as drivers/zaptec_cloud.lua.
-		// Tests load the in-tree copy at go/internal/drivers/testdata/.
-		LuaDriver: "drivers/zaptec_cloud.lua",
-	}
-}
+// NeedsAuth implements Provider: the cloud account has a login.
+func (z *Zaptec) NeedsAuth() bool { return true }
 
 // ListChargers logs in with the credentials from cfg and returns the
 // chargers on the account. cfg.HTTP.BaseURL overrides the default base

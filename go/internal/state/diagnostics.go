@@ -8,11 +8,10 @@ import (
 )
 
 // DiagnosticsRecentRetention is how long planner snapshots stay in SQLite.
-// Plain history maintenance deletes older rows; the older aggregate path
-// rolled them into daily Parquet files first, which the time-travel UI still
-// reads. The rows are heavy: a real site measured ~85 kB JSON per replan ≈
-// 485 MB in SQLite at 30 days, which also ballooned every state snapshot and
-// backup. 7 days keeps the common debugging window at ~115 MB.
+// Plain history maintenance deletes older rows. The rows are heavy: a real
+// site measured ~85 kB JSON per replan ≈ 485 MB in SQLite at 30 days, which
+// also ballooned every state snapshot and backup. 7 days keeps the common
+// debugging window at ~115 MB.
 const DiagnosticsRecentRetention = 7 * 24 * time.Hour
 
 // DiagnosticSummary is the light-weight row the timeline UI consumes. No
@@ -25,8 +24,7 @@ type DiagnosticSummary struct {
 	HorizonSlots int     `json:"horizon_slots"`
 }
 
-// DiagnosticRow is the full persisted record — used by the detail view
-// and the rolloff path.
+// DiagnosticRow is the full persisted record the detail view shows.
 type DiagnosticRow struct {
 	DiagnosticSummary
 	JSON string `json:"json"`
@@ -86,6 +84,70 @@ func (s *Store) LoadDiagnosticsInRange(sinceMs, untilMs int64,
 	return out, rows.Err()
 }
 
+// PlannerReplan is a stored replan with the solver fields the support week
+// counts: which engine made the plan, and whether it was Core's fallback.
+type PlannerReplan struct {
+	DiagnosticSummary
+	Engine         string `json:"engine,omitempty"`
+	Backend        string `json:"backend,omitempty"`
+	Status         string `json:"status,omitempty"`
+	Fallback       bool   `json:"fallback,omitempty"`
+	FallbackReason string `json:"fallback_reason,omitempty"`
+}
+
+// PlannerReplans returns the replans in [sinceMs, untilMs], oldest first.
+// A positive limit keeps the newest. SQLite reads the solver fields from
+// each blob, so Go never holds the full snapshots.
+func (s *Store) PlannerReplans(ctx context.Context, sinceMs, untilMs int64, limit int) ([]PlannerReplan, error) {
+	q := `SELECT ts_ms, reason, zone, total_cost_ore, horizon_slots,
+	        COALESCE(json_extract(json, '$.solver.engine'), ''),
+	        COALESCE(json_extract(json, '$.solver.backend'), ''),
+	        COALESCE(json_extract(json, '$.solver.status'), ''),
+	        COALESCE(json_extract(json, '$.solver.fallback') = 1, 0),
+	        COALESCE(json_extract(json, '$.solver.fallback_reason'), '')
+	      FROM planner_diagnostics WHERE ts_ms >= ? AND ts_ms <= ?
+	      ORDER BY ts_ms DESC`
+	args := []any{sinceMs, untilMs}
+	if limit > 0 {
+		q += ` LIMIT ?`
+		args = append(args, limit)
+	}
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []PlannerReplan{}
+	for rows.Next() {
+		var r PlannerReplan
+		if err := rows.Scan(&r.TsMs, &r.Reason, &r.Zone, &r.TotalCostOre, &r.HorizonSlots,
+			&r.Engine, &r.Backend, &r.Status, &r.Fallback, &r.FallbackReason); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	return out, nil
+}
+
+// PlannerDay sums the plans kept since sinceMs: how many, the longest any
+// took to solve in milliseconds, and how many were a fallback plan. The
+// anonymous fleet report coarsens these into buckets; nothing else of a plan
+// leaves this query.
+func (s *Store) PlannerDay(sinceMs int64) (plans int, slowestMs float64, fallbacks int, err error) {
+	err = s.db.QueryRow(
+		`SELECT COUNT(*),
+		        COALESCE(MAX(json_extract(json, '$.solver.solve_ms')), 0),
+		        COALESCE(SUM(json_extract(json, '$.solver.fallback') = 1), 0)
+		 FROM planner_diagnostics WHERE ts_ms >= ?`, sinceMs).Scan(&plans, &slowestMs, &fallbacks)
+	return plans, slowestMs, fallbacks, err
+}
+
 // LoadDiagnosticAt returns the snapshot that was active at tsMs — the
 // most recent one with ts_ms <= tsMs. This is the correct semantics for
 // "what plan was driving the EMS at this moment?": if a replan ran at
@@ -134,67 +196,6 @@ func (s *Store) pruneDiagnosticsBefore(ctx context.Context, cutoffMs int64) (int
 		}
 		if err := pauseMaintenance(ctx); err != nil {
 			return deleted, err
-		}
-	}
-}
-
-// DeleteDiagnosticsBefore drops all snapshots with ts_ms < cutoffMs. Used
-// by the rolloff path after successfully writing Parquet, and by a
-// periodic retention prune if cold storage is disabled.
-func (s *Store) DeleteDiagnosticsBefore(ctx context.Context, cutoffMs int64) (int64, error) {
-	res, err := s.db.ExecContext(ctx,
-		`DELETE FROM planner_diagnostics WHERE ts_ms < ?`, cutoffMs)
-	if err != nil {
-		return 0, err
-	}
-	return res.RowsAffected()
-}
-
-// DiagnosticsBefore streams rows older than cutoffMs in batches — used by
-// the Parquet rolloff to avoid loading 30 days of snapshots into memory
-// at once. Visitor returning an error stops the scan.
-func (s *Store) DiagnosticsBefore(ctx context.Context, cutoffMs int64,
-	batchSize int, visit func(batch []DiagnosticRow) error) error {
-	if batchSize <= 0 {
-		batchSize = 256
-	}
-	// Keyset pagination on ts_ms — PK ordering means this is a simple
-	// forward scan without offset scanning overhead.
-	var lastTs int64 = -1
-	for {
-		q := `SELECT ts_ms, reason, zone, total_cost_ore, horizon_slots, json
-		      FROM planner_diagnostics
-		      WHERE ts_ms < ? AND ts_ms > ?
-		      ORDER BY ts_ms ASC
-		      LIMIT ?`
-		rows, err := s.db.QueryContext(ctx, q, cutoffMs, lastTs, batchSize)
-		if err != nil {
-			return err
-		}
-		batch := make([]DiagnosticRow, 0, batchSize)
-		for rows.Next() {
-			var r DiagnosticRow
-			if err := rows.Scan(&r.TsMs, &r.Reason, &r.Zone,
-				&r.TotalCostOre, &r.HorizonSlots, &r.JSON); err != nil {
-				rows.Close()
-				return err
-			}
-			batch = append(batch, r)
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return err
-		}
-		rows.Close()
-		if len(batch) == 0 {
-			return nil
-		}
-		if err := visit(batch); err != nil {
-			return err
-		}
-		lastTs = batch[len(batch)-1].TsMs
-		if len(batch) < batchSize {
-			return nil
 		}
 	}
 }

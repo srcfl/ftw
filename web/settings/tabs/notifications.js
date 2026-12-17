@@ -101,16 +101,21 @@
         var rule = nc.events[ei];
         var def = defaults[rule.type] || {};
         // Types that use threshold_s (sustained-over window):
-        // driver_offline and fuse_over_limit. Others (driver_recovered,
-        // update_available) would render a dead field — skip with a
-        // clarifying note.
+        // driver_offline, fuse_over_limit and control.not_following. Others
+        // (driver_recovered, update_available) would render a dead field —
+        // skip with a clarifying note.
         var usesThreshold = rule.type === "driver_offline" || rule.type === "fuse_over_limit"
-          || rule.type === "driver.offline" || rule.type === "fuse.over_limit";
+          || rule.type === "driver.offline" || rule.type === "fuse.over_limit"
+          || rule.type === "control.not_following";
         var noThresholdNote = rule.type === "driver_recovered"
           ? "Fires within 30 s of telemetry resuming — no threshold configurable."
           : rule.type === "update_available"
             ? "Fires when a new release is discovered — no threshold configurable."
-            : "This event type has no threshold.";
+            : rule.type === "disk_damaged"
+              ? "Fires when the nightly check finds new damage on the box's disk — no threshold configurable."
+              : rule.type === "backup_overdue"
+                ? "Fires once when FTW's own backups have not worked for days, such as after the backup disk was taken out — no threshold configurable."
+                : "This event type has no threshold.";
         html += '<fieldset><legend>' + (rule.type || "event #" + ei) + '</legend>' +
           '<label><input type="checkbox" data-checkbox-path="notifications.events.' + ei + '.enabled"' + (rule.enabled ? ' checked' : '') + '> Enabled</label>';
         if (usesThreshold) {
@@ -155,6 +160,7 @@
         'Template fields — driver events: {{.Device}}, {{.Make}}, {{.Serial}}, {{.Duration}}, {{.DurationS}}. ' +
         'update_available: {{.Version}}, {{.PreviousVersion}}, {{.ReleaseURL}}. ' +
         'fuse_over_limit: {{.Phase}}, {{.Amps}}, {{.LimitA}}, {{.Duration}}. ' +
+        'disk_damaged and backup_overdue: {{.Detail}}. ' +
         'Always: {{.EventType}}, {{.Timestamp}}.' +
         '</p>';
       return html;

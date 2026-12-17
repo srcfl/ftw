@@ -193,9 +193,7 @@ describe("simplified dashboard overview", () => {
   });
 
   it("renders Overview and Plan from the sole plan polling path", () => {
-    // The cache-bust token moves whenever plan.js changes; what this test
-    // is about is that the page loads plan.js as a module at all.
-    assert.match(html, /<script type="module" src="\/plan\.js(\?v=[^"]*)?"><\/script>/);
+    assert.match(html, /<script type="module" src="\/plan\.js"><\/script>/);
     assert.match(plan, /import \{ derivePlanBrief, unavailablePlannerCopy \} from "\.\/plan-brief\.js"/);
     assert.equal((plan.match(/apiFetch\(['"]\/api\/mpc\/plan['"]/g) || []).length, 1);
     assert.doesNotMatch(app, /apiFetch\(['"]\/api\/mpc\/plan['"]/);
@@ -230,10 +228,15 @@ describe("simplified dashboard overview", () => {
   });
 
   it("keeps the mobile primary answers above the fixed destination bar", () => {
-    assert.match(
-      css,
-      /\.overview-heading > div:first-child > p:last-child \{\s*display: none;/,
-    );
+    const headings = html.match(/<section class="view-heading[^"]*">[\s\S]*?<\/section>/g) || [];
+    assert.ok(headings.length >= 5, "every view keeps its heading");
+    for (const heading of headings) {
+      assert.doesNotMatch(
+        heading.replace(/<p class="view-kicker">[^<]*<\/p>/, ""),
+        /<p>/,
+        "a view heading is a title, not a paragraph explaining the page",
+      );
+    }
     assert.match(
       css,
       /\.summary-card \{[\s\S]*?min-height: 44px;[\s\S]*?padding: 3px 10px;/,

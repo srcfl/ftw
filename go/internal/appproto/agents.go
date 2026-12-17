@@ -24,6 +24,7 @@ import (
 	"strings"
 
 	"github.com/srcfl/ftw/go/internal/apiauth"
+	"github.com/srcfl/ftw/go/internal/config"
 	"github.com/srcfl/ftw/go/internal/redact"
 	"github.com/srcfl/ftw/go/protocol"
 	"github.com/srcfl/ftw/go/protocol/cloudwire"
@@ -304,6 +305,8 @@ func (h *Handler) dispatchAgent(ctx context.Context, env Envelope) error {
 		return h.onPlanGet(env.ID)
 	case MsgPriceGet:
 		return h.onPriceGet(ctx, env)
+	case MsgPriceSummaryGet:
+		return h.onPriceSummaryGet(ctx, env)
 	case MsgHistQuery:
 		return h.onHistQuery(ctx, env)
 	case protocol.MsgAgentRequest:
@@ -330,22 +333,6 @@ func (h *Handler) supportBy(by string) *ErrorBody {
 	}
 	return nil
 }
-
-// agentTick ends an agent's session once its grant is gone or has run out,
-// without waiting for its next call.
-func (h *Handler) agentTick() error {
-	_, refusal, end := h.agentGate()
-	if refusal == nil || end == "" {
-		return nil
-	}
-	h.audit("", "session", "", refusal.Code)
-	// Its holds end with it, whatever they had left.
-	h.cfg.Access.EndHolds(h.selfID())
-	_ = h.Terminate(end)
-	return errAgentEnded
-}
-
-var errAgentEnded = errors.New("appproto: the agent's grant ended")
 
 // cmdCaller is liveCaller for a command, with an agent's own checks: the
 // grant, the clock, the allowlist, the rate and the caps. end names why the
@@ -386,7 +373,15 @@ func (h *Handler) cmdCaller(cmd Cmd, by string) (apiauth.Caller, Cmd, *ErrorBody
 	if refusal != nil {
 		return caller, cmd, refusal, ""
 	}
-	if ok, wait := h.cfg.Agents.allowCmd(h.selfID(), grant.Agent.Caps.PerMin, h.cfg.Clock.UptimeMs()); !ok {
+	allowed, wait := false, int64(0)
+	if h.stopsHold(cmd.Op, args) {
+		// "Stop" must get through when the minute is spent, so it counts as
+		// a read.
+		allowed, wait = h.cfg.Agents.allowRead(h.selfID(), h.cfg.Clock.UptimeMs())
+	} else {
+		allowed, wait = h.cfg.Agents.allowCmd(h.selfID(), grant.Agent.Caps.PerMin, h.cfg.Clock.UptimeMs())
+	}
+	if !allowed {
 		return caller, cmd, &ErrorBody{Code: protocol.ErrRateLimited, Retryable: true, RetryAfterMs: &wait}, ""
 	}
 	if len(cmd.Expect.Guards) > 0 && !caller.Scopes.Has(ScopeLiveRead) {
@@ -396,11 +391,12 @@ func (h *Handler) cmdCaller(cmd Cmd, by string) (apiauth.Caller, Cmd, *ErrorBody
 			Args: map[string]any{"op": cmd.Op, "needScope": ScopeLiveRead, "field": "guards"}}, ""
 	}
 	cmd = withArgs(cmd, args)
-	if refusal := h.holdRules(cmd); refusal != nil {
+	target, refusal := h.holdRules(cmd, grant.Agent.Caps)
+	if refusal != nil {
 		return caller, cmd, refusal, ""
 	}
-	if id, _ := cmd.Args["id"].(string); cmd.Op == OpLoadpointHold && id != "" {
-		if ok, wait := h.cfg.Agents.allowHold(h.selfID(), id, h.cfg.Clock.UptimeMs()); !ok {
+	if target != "" {
+		if ok, wait := h.cfg.Agents.allowHold(h.selfID(), target, h.cfg.Clock.UptimeMs()); !ok {
 			return caller, cmd, &ErrorBody{Code: protocol.ErrRateLimited, Retryable: true, RetryAfterMs: &wait,
 				Args: map[string]any{"op": cmd.Op, "reason": "hold_gap"}}, ""
 		}
@@ -422,9 +418,15 @@ func (h *Handler) noteCmd(cmdID string, row cmdAudit) {
 	h.cmdAudits[cmdID] = row
 }
 
-type cmdAudit struct{ by, what, target string }
+type cmdAudit struct {
+	by, what, target string
+	// result, when set, gets the command's outcome, whatever stage it ended
+	// at. CmdLog holds only commands the box accepted.
+	result *CmdResult
+}
 
-// auditCmdResult writes the audit row for a command's outcome.
+// auditCmdResult writes the audit row for a command's outcome, and hands the
+// outcome to whoever noted the command.
 func (h *Handler) auditCmdResult(res CmdResult) {
 	h.mu.Lock()
 	row, ok := h.cmdAudits[res.CmdID]
@@ -432,6 +434,9 @@ func (h *Handler) auditCmdResult(res CmdResult) {
 	h.mu.Unlock()
 	if !ok {
 		return
+	}
+	if row.result != nil {
+		*row.result = res
 	}
 	result := res.State
 	if res.Error != nil && res.State != CmdRejected {
@@ -564,6 +569,7 @@ func (h *Handler) onAgentWiden(env Envelope) error {
 	if err := protocol.UnmarshalSigned(env.B, &m); err != nil {
 		return h.refuse(env.ID, ErrUnknownOp, map[string]any{"t": env.T, "field": "body"})
 	}
+	before := h.agentRow(m.ID)
 	row, err := h.cfg.Access.WidenAgent(h.selfID(), m)
 	h.audit("", env.T, m.ID, resultOf(err))
 	var r *protocol.Refusal
@@ -577,7 +583,7 @@ func (h *Handler) onAgentWiden(env Envelope) error {
 	}
 	// A narrower grant ends any hold the old one set; every owner hears of
 	// a change to someone's access.
-	if !slices.Contains(row.Ops, OpLoadpointHold) || !slices.Contains(row.Scopes, protocol.ScopeDispatchHold) {
+	if Narrowed(before, row) {
 		h.cfg.Access.EndHolds(row.ID)
 	}
 	h.cfg.Access.Notify(protocol.PushAgentAdded, row.Principal.Client)
@@ -604,20 +610,24 @@ func (h *Handler) onAgentRevoke(env Envelope) error {
 	}
 	err := h.cfg.Access.RevokeAgent(m.ID)
 	h.audit(env.By, env.T, m.ID, resultOf(err))
+	// A failed save has still removed the row.
+	h.cfg.Agents.Forget(m.ID)
 	if err != nil {
 		return h.refuseErr(env.ID, err)
 	}
-	h.cfg.Agents.Forget(m.ID)
 	return h.agentOK(env.ID, map[string]any{"id": m.ID})
 }
 
-func (h *Handler) agentExists(id string) bool {
+func (h *Handler) agentExists(id string) bool { return h.agentRow(id).ID != "" }
+
+// agentRow is an agent's row now, empty when it has none.
+func (h *Handler) agentRow(id string) protocol.AgentRow {
 	for _, row := range h.cfg.Access.Agents() {
 		if row.ID == id {
-			return true
+			return row
 		}
 	}
-	return false
+	return protocol.AgentRow{}
 }
 
 // liveAgents is whether an agent still has a row, for pruning requests.
@@ -643,6 +653,12 @@ func (h *Handler) onAgentList(env Envelope) error {
 			}
 		}
 		out.Requests = h.cfg.Agents.list(h.selfID(), now, h.liveAgents())
+		for i, req := range out.Requests {
+			if req.Result != nil {
+				res := h.forAgentResult(*req.Result)
+				out.Requests[i].Result = &res
+			}
+		}
 		return h.agentOK(env.ID, out)
 	}
 	caller, enrolled := h.liveCaller()
@@ -650,7 +666,8 @@ func (h *Handler) onAgentList(env Envelope) error {
 		return h.refuse(env.ID, ErrScopeDenied, map[string]any{"needScope": ScopeMembersRead})
 	}
 	out.Agents = append(out.Agents, h.cfg.Access.Agents()...)
-	out.Requests = h.cfg.Agents.list("", now, h.liveAgents())
+	out.Requests = h.Requests()
+	out.Ops = protocol.AgentOps()
 	out.Keys = append(out.Keys, h.cfg.Access.ApprovalKeys()...)
 	out.LongestMs = protocol.LongestMs()
 	return h.agentOK(env.ID, out)
@@ -696,30 +713,34 @@ func (h *Handler) onAgentConfirm(ctx context.Context, env Envelope) error {
 		return h.refuse(env.ID, protocol.ErrNotFound, map[string]any{"reqId": m.ReqID})
 	}
 	h.audit("", env.T, m.ReqID, protocol.RequestApproved)
-	cmdID := "req:" + m.ReqID
-	if err := h.agentOK(env.ID, map[string]any{"reqId": m.ReqID, "state": protocol.RequestApproved, "cmdId": cmdID}); err != nil {
+	// The approval stands even when its answer is lost. On a link that is gone
+	// the command fails at its ack, before the box acts.
+	okErr := h.agentOK(env.ID, map[string]any{"reqId": m.ReqID, "state": protocol.RequestApproved, "cmdId": "req:" + m.ReqID})
+	if _, err := h.runRequest(ctx, req); err != nil {
 		return err
 	}
-	return h.runRequest(ctx, req)
+	return okErr
 }
 
 // runRequest runs an approved request as a command on this session, under
 // its caller's scopes, and tells the agent how it went.
-func (h *Handler) runRequest(ctx context.Context, req protocol.Request) error {
+func (h *Handler) runRequest(ctx context.Context, req protocol.Request) (CmdResult, error) {
 	cmdID := "req:" + req.ReqID
-	h.noteCmd(cmdID, cmdAudit{what: "agent.request.run", target: req.Op + " " + req.ReqID})
+	// This stands when the command ends without an outcome: the owner's link
+	// failed before the box acted.
+	res := CmdResult{CmdID: cmdID, State: CmdRejected, Error: &ErrorBody{
+		Code: ErrUnavailable, Retryable: ErrorRetryable[ErrUnavailable],
+	}}
+	h.noteCmd(cmdID, cmdAudit{what: "agent.request.run", target: req.Op + " " + req.ReqID, result: &res})
 	snap := h.cfg.Site.Snapshot()
 	err := h.runCmd(ctx, Cmd{
 		CmdID: cmdID, Op: req.Op, Args: req.Args,
 		NotValidAfterMs: h.cfg.Clock.UptimeMs() + confirmRunMs,
 		Expect:          Expect{Rev: snap.ControlRev},
 	}, "")
-	d := protocol.AgentDecided{ReqID: req.ReqID, State: protocol.RequestApproved, CmdID: cmdID}
-	if rec, ok := h.cfg.Commands.lookup(h.cmdRoot(), cmdID); ok {
-		d.Result = rec.result
-	}
-	h.cfg.Agents.tell(req.Agent, d)
-	return err
+	h.cfg.Agents.ran(req.ReqID, res)
+	h.cfg.Agents.tell(req.Agent, protocol.AgentDecided{ReqID: req.ReqID, State: protocol.RequestApproved, CmdID: cmdID, Result: &res})
+	return res, err
 }
 
 // confirmRunMs is how long a confirmed request's command stays valid: it
@@ -811,8 +832,10 @@ func (h *Handler) onRead(env Envelope) error {
 		return h.onConfigGet(env)
 	case protocol.MsgCarsGet:
 		return h.onCarsGet(env)
+	case protocol.MsgEventsGet:
+		return h.onEventsGet(env)
 	default:
-		// events.get and diag.run are in the contract and not built yet.
+		// diag.run is in the contract and not built yet.
 		return h.refuse(env.ID, ErrUnknownOp, map[string]any{"t": env.T})
 	}
 }
@@ -827,6 +850,18 @@ func (h *Handler) onLiveGet(env Envelope) error {
 	return h.sendBulk(protocol.MsgLive, env.ID, h.cfg.Views.Live(h.cfg.AgentKey))
 }
 
+// AgentChargerCheck uses the existing per-agent charger id. Before a
+// charger has been added there is no control target, so the id is absent.
+type AgentChargerCheck struct {
+	ID string `cbor:"id,omitempty"`
+	config.ChargerCheck
+}
+
+type agentLoadpoints struct {
+	cloudwire.LP
+	Checks []AgentChargerCheck `cbor:"chargerChecks,omitempty"`
+}
+
 func (h *Handler) onLoadpointsGet(env Envelope) error {
 	if h.cfg.Views == nil {
 		return h.refuse(env.ID, ErrUnavailable, map[string]any{"subsystem": "loadpoints"})
@@ -834,6 +869,17 @@ func (h *Handler) onLoadpointsGet(env Envelope) error {
 	lp, ok := h.cfg.Views.Loadpoints(h.cfg.AgentKey)
 	if !ok {
 		lp = cloudwire.LP{}
+	}
+	// Keep the normal cloud copy, phone and narrower grants unchanged.
+	if h.isAgent() && h.cfg.ChargerChecks != nil {
+		if caller, ok := h.liveCaller(); ok && caller.Role == apiauth.RoleAgent && caller.Scopes.Has(protocol.ScopeHealthRead) && caller.Scopes.Has(protocol.ScopeLiveRead) {
+			if checks := h.cfg.ChargerChecks(lp.Loadpoints); len(checks) > 0 {
+				out := agentLoadpoints{LP: lp, Checks: checks}
+				if h.fits(protocol.MsgLoadpoints, env.ID, out) {
+					return h.sendBulk(protocol.MsgLoadpoints, env.ID, out)
+				}
+			}
+		}
 	}
 	return h.sendBulk(protocol.MsgLoadpoints, env.ID, lp)
 }
@@ -864,6 +910,20 @@ func (h *Handler) onDriversGet(env Envelope) error {
 		out.Drivers = append(out.Drivers, protocol.DriverState{
 			Src: h.srcID(s.ID), Kind: s.Kind, State: string(sourceState(s, up)), AgeMs: age,
 		})
+	}
+	// What each can be told to do. A driver that measures nothing the box
+	// counts, such as a heat pump, is here for its controls alone.
+	if h.cfg.SiteControls != nil {
+		for _, t := range h.cfg.SiteControls.Targets("") {
+			src := h.srcID(t.Driver)
+			i := slices.IndexFunc(out.Drivers, func(d protocol.DriverState) bool { return d.Src == src })
+			if i < 0 {
+				i = len(out.Drivers)
+				out.Drivers = append(out.Drivers, protocol.DriverState{Src: src, Kind: "driver", State: string(t.State), AgeMs: t.AgeMs})
+			}
+			out.Drivers[i].Takes = t.Takes
+			out.Drivers[i].Controls = t.Controls
+		}
 	}
 	return h.sendBulk(protocol.MsgDrivers, env.ID, out)
 }
@@ -1076,20 +1136,22 @@ func (h *Handler) Decide(ctx context.Context, reqID string, approve bool) (strin
 		return "", nil, protocol.Refuse(protocol.ErrNotFound, map[string]any{"reqId": reqID})
 	}
 	h.audit("", protocol.MsgAgentConfirm, reqID, protocol.RequestApproved)
-	if err := h.runRequest(ctx, req); err != nil {
+	res, err := h.runRequest(ctx, req)
+	if err != nil {
 		return protocol.RequestApproved, nil, err
 	}
-	var res *CmdResult
-	if rec, ok := h.cfg.Commands.lookup(h.cmdRoot(), "req:"+reqID); ok {
-		res = rec.result
-	}
-	return protocol.RequestApproved, res, nil
+	return protocol.RequestApproved, &res, nil
 }
 
-// Requests lists every request the box holds, for the box page.
+// Requests lists every request the box holds, for an owner, with what the box
+// calls the things each names.
 func (h *Handler) Requests() []protocol.Request {
 	now, _ := h.wall()
-	return h.cfg.Agents.list("", now, h.liveAgents())
+	out := h.cfg.Agents.list("", now, h.liveAgents())
+	for i := range out {
+		out[i].Names = h.ArgNames(out[i])
+	}
+	return out
 }
 
 // sendDecided tells this agent's session how one of its requests ended.
@@ -1106,7 +1168,7 @@ func (h *Handler) sendDecided(d protocol.AgentDecided) {
 
 var (
 	reAuditWord = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.:-]{0,47}$`)
-	reAuditText = regexp.MustCompile(`^[A-Za-z0-9_.:@ -]{0,96}$`)
+	reAuditText = regexp.MustCompile(`^[A-Za-z0-9_.:@/ -]{0,96}$`)
 )
 
 // auditWord keeps a message type, op or code the sender chose only when it

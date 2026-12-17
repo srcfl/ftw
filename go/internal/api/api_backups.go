@@ -30,37 +30,20 @@ func (s *Server) handleBackups(w http.ResponseWriter, _ *http.Request) {
 	if !ok {
 		return
 	}
-	entries, err := os.ReadDir(dir)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	archives, err := listBackups(dir)
+	if err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
 	}
-	backups := make([]backupListEntry, 0)
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".ftwbak") || !validBackupID(entry.Name()) {
-			continue
-		}
-		archivePath := filepath.Join(dir, entry.Name())
-		stat, err := entry.Info()
-		if err != nil {
-			continue
-		}
-		info := backup.Info{ID: entry.Name(), CreatedAt: stat.ModTime().UTC(), SizeBytes: stat.Size()}
-		if raw, err := os.ReadFile(verificationPath(archivePath)); err == nil {
-			var verified backup.Info
-			if json.Unmarshal(raw, &verified) == nil && verified.ID == info.ID && verified.SizeBytes == info.SizeBytes {
-				info = verified
-			}
-		}
-		backups = append(backups, backupListEntry{
-			Info: info, DownloadURL: "/api/backups/" + entry.Name(),
-			OnDevice: s.deps.DataDir != "" && pathWithin(s.deps.DataDir, archivePath),
-		})
+	onDevice := s.onDataDisk(dir)
+	backups := make([]backupListEntry, 0, len(archives))
+	for _, info := range archives {
+		backups = append(backups, backupListEntry{Info: info, DownloadURL: "/api/backups/" + info.ID, OnDevice: onDevice})
 	}
-	sort.Slice(backups, func(i, j int) bool { return backups[i].CreatedAt.After(backups[j].CreatedAt) })
 	resp := map[string]any{
 		"enabled": true, "backups": backups, "dir": dir,
-		"on_device": s.deps.DataDir != "" && pathWithin(s.deps.DataDir, dir),
+		"on_device": onDevice,
+		"schedule":  s.backupSchedule(time.Now()),
 		"progress":  s.deps.State.BackupProgress(),
 	}
 	// The space left beside the archives, so an owner sees a full disk
@@ -71,6 +54,45 @@ func (s *Server) handleBackups(w http.ResponseWriter, _ *http.Request) {
 		resp["free_bytes"] = free
 	}
 	writeJSON(w, 200, resp)
+}
+
+// listBackups returns the archives in dir, newest first.
+func listBackups(dir string) ([]backup.Info, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	var out []backup.Info
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".ftwbak") || !validBackupID(entry.Name()) {
+			continue
+		}
+		archivePath := filepath.Join(dir, entry.Name())
+		stat, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		info := backup.Info{ID: entry.Name(), CreatedAt: stat.ModTime().UTC(), SizeBytes: stat.Size()}
+		if verified, ok := readVerification(archivePath); ok && verified.SizeBytes == info.SizeBytes {
+			info = verified
+		}
+		info.Path = archivePath
+		out = append(out, info)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	return out, nil
+}
+
+// onDataDisk reports whether what lies in dir is lost with FTW's own disk.
+func (s *Server) onDataDisk(dir string) bool {
+	if s.deps.DataDir == "" {
+		return false
+	}
+	if pathWithin(s.deps.DataDir, dir) {
+		return true
+	}
+	another, err := s.anotherDisk(dir, s.deps.DataDir)
+	return err == nil && !another
 }
 
 // withoutWriteDeadline lifts the server's write timeout for one response. A
@@ -106,53 +128,72 @@ func (s *Server) handleBackupCreate(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if s.deps.State == nil || s.deps.StatePath == "" || s.deps.DataDir == "" {
-		writeJSON(w, 503, map[string]string{"error": "full backup is not wired to persistent state"})
+	info, warning, err := s.makeBackup(r.Context(), dir, false)
+	if err != nil {
+		status := http.StatusInternalServerError
+		var refused *backupRefusal
+		if errors.As(err, &refused) {
+			status = refused.status
+		}
+		writeJSON(w, status, map[string]string{"error": err.Error()})
 		return
+	}
+	writeJSON(w, 201, map[string]any{
+		"status": "created", "backup": backupListEntry{
+			Info: info, DownloadURL: "/api/backups/" + info.ID, OnDevice: s.onDataDisk(dir),
+		}, "warning": warning,
+	})
+}
+
+// backupRefusal is why no backup was started. Nothing was written.
+type backupRefusal struct {
+	status int
+	reason string
+	busy   bool // another try soon may work
+}
+
+func (e *backupRefusal) Error() string { return e.reason }
+
+// makeBackup makes one verified backup in dir, for the owner or for the
+// schedule. warning names what went wrong after the archive was safe.
+func (s *Server) makeBackup(ctx context.Context, dir string, scheduled bool) (info backup.Info, warning string, err error) {
+	if s.deps.State == nil || s.deps.StatePath == "" || s.deps.DataDir == "" {
+		return info, "", &backupRefusal{status: 503, reason: "full backup is not wired to persistent state"}
 	}
 	for label, persistentPath := range map[string]string{
 		"config": s.deps.ConfigPath, "cold history": s.deps.ColdDir, "custom drivers": s.deps.UserDriverDir,
 	} {
 		if persistentPath != "" && !pathWithin(s.deps.DataDir, persistentPath) {
-			writeJSON(w, 409, map[string]string{
-				"error": fmt.Sprintf("%s path %s is outside the data directory; refusing to label an incomplete archive as a full backup", label, persistentPath),
-			})
-			return
+			return info, "", &backupRefusal{status: 409, reason: fmt.Sprintf("%s path %s is outside the data directory; refusing to label an incomplete archive as a full backup", label, persistentPath)}
 		}
 	}
 	if s.deps.DriverRepository != nil {
 		root := s.deps.DriverRepository.Status().RootDir
 		if root != "" && !pathWithin(s.deps.DataDir, root) {
-			writeJSON(w, 409, map[string]string{
-				"error": fmt.Sprintf("managed driver repository %s is outside the data directory; refusing an incomplete full backup", root),
-			})
-			return
+			return info, "", &backupRefusal{status: 409, reason: fmt.Sprintf("managed driver repository %s is outside the data directory; refusing an incomplete full backup", root)}
 		}
 	}
 	if !s.backupMu.TryLock() {
-		writeJSON(w, 409, map[string]string{"error": "backup already in progress"})
-		return
+		return info, "", &backupRefusal{status: 409, reason: "backup already in progress", busy: true}
 	}
 	defer s.backupMu.Unlock()
 	// A Core restart/update can terminate this process mid-archive. Share the
 	// component-operation mutex and inspect the update status so a full backup
 	// is either completely published or never started.
 	if !s.versionUpdateMu.TryLock() {
-		writeJSON(w, 409, map[string]string{"error": "component update or rollback already in progress"})
-		return
+		return info, "", &backupRefusal{status: 409, reason: "component update or rollback already in progress", busy: true}
 	}
 	defer s.versionUpdateMu.Unlock()
 	if s.deps.SelfUpdate != nil && versionUpdateInFlight(s.deps.SelfUpdate.Status().State) {
-		writeJSON(w, 409, map[string]string{"error": "component update or rollback already in progress"})
-		return
+		return info, "", &backupRefusal{status: 409, reason: "component update or rollback already in progress", busy: true}
 	}
 	// The caller may be gone when this ends; the journal keeps the outcome.
 	started := time.Now()
-	slog.Info("full backup started", "dir", dir)
+	slog.Info("full backup started", "dir", dir, "scheduled", scheduled)
 	s.deps.State.ReportBackupProgress(state.BackupProgress{})
-	info, err := backup.Create(r.Context(), backup.CreateOptions{
+	info, err = backup.Create(ctx, backup.CreateOptions{
 		ConfigPath: s.deps.ConfigPath, State: s.deps.State, StatePath: s.deps.StatePath, DataDir: s.deps.DataDir,
-		OutputDir: dir, Components: s.backupComponentInventory(r.Context()),
+		OutputDir: dir, Components: s.backupComponentInventory(ctx),
 		Maintenance: s.deps.DataMaintenanceMu,
 		Progress:    s.deps.State.ReportBackupProgress,
 	})
@@ -161,21 +202,15 @@ func (s *Server) handleBackupCreate(w http.ResponseWriter, r *http.Request) {
 		last := s.deps.State.BackupProgress()
 		slog.Error("full backup failed", "err", err, "phase", last.Phase, "table", last.Table, "rows_done", last.RowsDone, "elapsed", elapsed)
 		s.deps.State.ReportBackupProgress(state.BackupProgress{Phase: "failed", Table: last.Table, RowsDone: last.RowsDone, Error: err.Error()})
-		writeJSON(w, 500, map[string]string{"error": err.Error()})
-		return
+		return info, "", err
 	}
+	info.Scheduled = scheduled
 	slog.Info("full backup created", "id", info.ID, "size_bytes", info.SizeBytes, "elapsed", elapsed)
 	s.deps.State.ReportBackupProgress(state.BackupProgress{Phase: "complete", CompletedBytes: info.SizeBytes, TotalBytes: info.SizeBytes})
-	warning := ""
 	if err := writeVerification(info.Path, info); err != nil {
 		warning = "backup verified, but verification metadata could not be saved: " + err.Error()
 	}
-	writeJSON(w, 201, map[string]any{
-		"status": "created", "backup": backupListEntry{
-			Info: info, DownloadURL: "/api/backups/" + info.ID,
-			OnDevice: s.deps.DataDir != "" && pathWithin(s.deps.DataDir, info.Path),
-		}, "warning": warning,
-	})
+	return info, warning, nil
 }
 
 func (s *Server) handleBackupVerify(w http.ResponseWriter, r *http.Request) {
@@ -207,6 +242,8 @@ func (s *Server) handleBackupVerify(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	before, _ := readVerification(archivePath)
+	info.Scheduled = before.Scheduled
 	if err := writeVerification(archivePath, info); err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
@@ -259,11 +296,12 @@ func (s *Server) handleBackupDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) backupConfig(w http.ResponseWriter) (string, bool) {
-	if s.deps.BackupDir == "" {
+	dir, _ := s.backupSettings()
+	if dir == "" {
 		writeJSON(w, 503, map[string]string{"error": "full backups disabled (no BackupDir)"})
 		return "", false
 	}
-	return s.deps.BackupDir, true
+	return dir, true
 }
 
 func (s *Server) backupComponentInventory(ctx context.Context) backup.ComponentInventory {
@@ -302,6 +340,16 @@ func validBackupID(id string) bool {
 }
 
 func verificationPath(archivePath string) string { return archivePath + ".verified.json" }
+
+// readVerification returns what was written down when the archive was checked.
+func readVerification(archivePath string) (backup.Info, bool) {
+	var info backup.Info
+	raw, err := os.ReadFile(verificationPath(archivePath))
+	if err != nil || json.Unmarshal(raw, &info) != nil || info.ID != filepath.Base(archivePath) {
+		return backup.Info{}, false
+	}
+	return info, true
+}
 
 func writeVerification(archivePath string, info backup.Info) error {
 	body, err := json.MarshalIndent(info, "", "  ")

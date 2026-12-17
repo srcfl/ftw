@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/srcfl/ftw/go/internal/apiauth"
 	"github.com/srcfl/ftw/go/internal/appproto"
 	"github.com/srcfl/ftw/go/internal/config"
 	"github.com/srcfl/ftw/go/internal/control"
@@ -14,14 +15,7 @@ import (
 // single source of truth, so an old client polling forecast_trust always sees
 // the step the slider actually sits nearest.
 func (s *Server) plannerPrefsSnapshot() (trust config.ForecastTrust, export config.BatteryExport, safetyK float64, mappedMode string) {
-	_, export, storedK := s.deps.PlannerPrefs.Get()
-	var planner *config.Planner
-	if s.deps.Cfg != nil {
-		s.deps.CfgMu.RLock()
-		planner = s.deps.Cfg.Planner
-		s.deps.CfgMu.RUnlock()
-	}
-	safetyK = planner.EffectiveSafetyK(storedK)
+	_, export, safetyK = s.deps.PlannerPrefs.Get()
 	trust = config.TrustFromSafetyK(safetyK)
 	mappedMode = export.PlannerModeKey()
 	return
@@ -142,6 +136,10 @@ func (s *Server) applyPlannerPrefsLocked(safetyK float64, export config.BatteryE
 	}
 	if s.deps.Ctrl != nil && s.deps.CtrlMu != nil {
 		s.deps.CtrlMu.Lock()
+		if hold := &s.deps.Ctrl.ManualHold; export != config.BatteryExportAllowed && apiauth.AgentSubject(hold.SetBy) {
+			// The owner may have taken back leave to sell under an agent's hold.
+			hold.HouseOnly = true
+		}
 		inPlanner := s.deps.Ctrl.Mode.IsPlannerMode()
 		s.deps.CtrlMu.Unlock()
 		if inPlanner {
@@ -157,13 +155,7 @@ func (s *Server) applyPlannerPrefsLocked(safetyK float64, export config.BatteryE
 		}
 	}
 	if s.deps.MPC != nil {
-		var planner *config.Planner
-		if s.deps.Cfg != nil {
-			s.deps.CfgMu.RLock()
-			planner = s.deps.Cfg.Planner
-			s.deps.CfgMu.RUnlock()
-		}
-		s.deps.MPC.SetSafetyK(planner.EffectiveSafetyK(safetyK))
+		s.deps.MPC.SetSafetyK(safetyK)
 	}
 	return nil
 }

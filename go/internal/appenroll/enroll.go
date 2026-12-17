@@ -7,8 +7,9 @@
 //
 //   - the Noise static key, which the app pins optically and which must never
 //     change, because changing it invalidates every pairing at once;
-//   - the rendezvous secret, which is long-lived but replaceable, and which
-//     only ever feeds the HKDF that names this box on the relay;
+//   - the rendezvous secret, which named this box on the retired relay and
+//     now only fills the QR's fifth segment, so the apps' parsers still
+//     read the six segments they expect;
 //   - the pairing code, which is single-use with a short life and exists only
 //     so the box can tell the first handshake from a stranger's.
 //
@@ -18,6 +19,7 @@
 package appenroll
 
 import (
+	"crypto/ecdh"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
@@ -31,6 +33,7 @@ import (
 	"time"
 
 	"github.com/srcfl/ftw/go/internal/apiauth"
+	"github.com/srcfl/ftw/go/internal/durablefile"
 	"github.com/srcfl/ftw/go/protocol"
 	"github.com/srcfl/ftw/go/protocol/appwire"
 )
@@ -40,8 +43,9 @@ const (
 	// unguessable token, not a passphrase — nobody types it.
 	PairingCodeBytes = 16
 
-	// RendezvousSecretBytes matches the app's RENDEZVOUS_SECRET_BYTES. It is
-	// HKDF input keying material, and 32 bytes is what a SHA-256 PRF wants.
+	// RendezvousSecretBytes matches the app's RENDEZVOUS_SECRET_BYTES, which
+	// the clients' QR parsers still check. The relay handle it once fed is
+	// gone.
 	RendezvousSecretBytes = 32
 
 	// PairingTTL is how long a minted code stays usable.
@@ -121,6 +125,9 @@ type stored struct {
 	// so an update never silently unpairs a house.
 	AuthorisedApps []storedApp    `json:"authorisedApps"`
 	AgentInvites   []storedInvite `json:"agentInvites,omitempty"`
+	// Claim is the claim code and its state (box_claim.go). Absent on a
+	// file from before ADR 0014, and until SetUpClaim runs.
+	Claim *storedClaim `json:"claim,omitempty"`
 }
 
 type storedApp struct {
@@ -146,6 +153,9 @@ type storedApp struct {
 	// in base64url, and ApprovalKeySetMs when it was registered.
 	ApprovalKey      string `json:"approvalKey,omitempty"`
 	ApprovalKeySetMs int64  `json:"approvalKeySetMs,omitempty"`
+	// Via is how a phone joined: ViaPage, ViaApp or ViaAssistant. Absent
+	// on a phone paired before the box kept it, and on a watch or an agent.
+	Via string `json:"via,omitempty"`
 }
 
 // UnmarshalJSON accepts the legacy bare-string form beside the current one.
@@ -184,6 +194,8 @@ type DeviceInfo struct {
 	// Parent is the device id of the phone that added this watch, and empty
 	// for a phone. The list puts each watch right after its phone.
 	Parent string
+	// Via is how the phone joined, empty when the box does not know.
+	Via string
 }
 
 // deviceID is the row name: the first eight characters of the base64 key.
@@ -215,10 +227,7 @@ type Identity struct {
 	prepareInviteHome func() (string, error)
 	onInviteClaimed   func(protocol.AgentInvite, protocol.AgentRow)
 	pairing           *pairingCode
-	// watchPairing is the watch code, in a slot of its own so that adding a
-	// watch never cancels a phone's pending code. See MintWatchCode.
-	watchPairing *pairingCode
-	now          func() time.Time
+	now               func() time.Time
 	// randRead is the entropy source. Injectable so a test can prove the
 	// failure path instead of only the happy one.
 	randRead func([]byte) (int, error)
@@ -242,6 +251,18 @@ type Identity struct {
 	sinceMs int64
 	// onOwnerAdded hears about a phone paired as an owner.
 	onOwnerAdded []func()
+
+	// The claim (box_claim.go): its stored state, whether applink.json had
+	// one, ftw-box.json's code, install.sh's answer, whether a house password
+	// is set, who hears about a claim, and how many resets are under way.
+	claim             storedClaim
+	claimResets       int
+	claimStored       bool
+	claimBox          string
+	claimInstall      *bool
+	claimPassword     func() bool
+	claimPasswordSeen bool
+	onBoxClaimed      func(protocol.AgentRow)
 }
 
 // appMeta is what the box remembers about one paired phone.
@@ -258,6 +279,8 @@ type appMeta struct {
 	// approvalKey is an owner phone's approval key, empty when it has none.
 	approvalKey      []byte
 	approvalKeySetMs int64
+	// via is how a phone joined; see storedApp.Via.
+	via string
 }
 
 // firstEpoch is where a fresh enrolment starts.
@@ -298,9 +321,9 @@ type pairingCode struct {
 	kind string
 	// attempts counts wrong guesses against this code. See Authorise.
 	attempts int
-	// parent is the full key of the phone a watch code was minted for, and
-	// empty on a phone's code.
-	parent string
+	// via is the door the code came from, stamped on the phone that spends
+	// it: ViaPage, ViaApp or ViaAssistant.
+	via string
 }
 
 // Kinds of pairing code.
@@ -309,6 +332,16 @@ const (
 	PairingKindQR = "qr"
 	// PairingKindSpoken is five bytes, read aloud. See boxcode.go.
 	PairingKindSpoken = "spoken"
+)
+
+// How a phone joined, kept with it so the box's page can say so.
+const (
+	// ViaPage is a code made on the box's own page: its QR or a box code.
+	ViaPage = "page"
+	// ViaApp is an invitation made in an owner's app.
+	ViaApp = "app"
+	// ViaAssistant is a phone link an owner's assistant asked for.
+	ViaAssistant = "assistant"
 )
 
 // LoadOrCreate reads the material beside keyPath, minting whatever is missing.
@@ -345,6 +378,37 @@ func LoadOrCreate(keyPath string) (*Identity, error) {
 	}
 }
 
+// OwnerSecret is the secret this box shares with one of its owners' phones:
+// X25519 of the box's static key and the phone's. ok is false for a key
+// that is not a phone paired as an owner now; a viewer, a watch and an agent
+// have none. A proof made with it shows the asker holds that phone's key,
+// as the phone's Noise handshake does, without a session.
+func (i *Identity) OwnerSecret(appStatic []byte) (secret []byte, ok bool) {
+	key := base64.RawURLEncoding.EncodeToString(appStatic)
+	i.mu.Lock()
+	meta := i.authorised[key]
+	owner := meta != nil && meta.role == apiauth.RoleOwner && meta.agent == nil && meta.parent == ""
+	mine := append([]byte(nil), i.staticSecret...)
+	i.mu.Unlock()
+	if !owner {
+		return nil, false
+	}
+	priv, err := ecdh.X25519().NewPrivateKey(mine)
+	if err != nil {
+		return nil, false
+	}
+	peer, err := ecdh.X25519().NewPublicKey(appStatic)
+	if err != nil {
+		return nil, false
+	}
+	// A key of low order shares no secret; ECDH refuses it.
+	shared, err := priv.ECDH(peer)
+	if err != nil {
+		return nil, false
+	}
+	return shared, true
+}
+
 func (i *Identity) load(raw []byte) error {
 	var s stored
 	if err := json.Unmarshal(raw, &s); err != nil {
@@ -374,6 +438,9 @@ func (i *Identity) load(raw []byte) error {
 	for _, inv := range s.AgentInvites {
 		i.invites[inv.ID] = inv
 	}
+	if s.Claim != nil {
+		i.claim, i.claimStored = *s.Claim, true
+	}
 	for _, app := range s.AuthorisedApps {
 		role := app.Role
 		if role == "" {
@@ -394,6 +461,7 @@ func (i *Identity) load(raw []byte) error {
 			parent:           app.Parent,
 			agent:            app.Agent,
 			approvalKeySetMs: app.ApprovalKeySetMs,
+			via:              app.Via,
 		}
 		if app.ApprovalKey != "" {
 			meta.approvalKey, _ = base64.RawURLEncoding.DecodeString(app.ApprovalKey)
@@ -467,7 +535,7 @@ func (i *Identity) snapshotLocked() stored {
 		app := storedApp{
 			Key: key, AddedAtMs: meta.addedAtMs, LastSeenMs: meta.lastSeenMs,
 			Role: meta.role, Epoch: meta.epoch, Parent: meta.parent, Agent: meta.agent,
-			ApprovalKeySetMs: meta.approvalKeySetMs,
+			ApprovalKeySetMs: meta.approvalKeySetMs, Via: meta.via,
 		}
 		if len(meta.approvalKey) > 0 {
 			app.ApprovalKey = base64.RawURLEncoding.EncodeToString(meta.approvalKey)
@@ -483,22 +551,34 @@ func (i *Identity) snapshotLocked() stored {
 		s.AgentInvites = append(s.AgentInvites, inv)
 	}
 	sort.Slice(s.AgentInvites, func(a, b int) bool { return s.AgentInvites[a].ID < s.AgentInvites[b].ID })
+	// A claim restored without its code keeps the rest until SetUpClaim
+	// gives it one.
+	if i.claim.Code != "" || i.claimStored {
+		c := i.claim
+		s.Claim = &c
+	}
 	return s
 }
 
 func (i *Identity) persistLocked(s stored) error {
+	// A box that saves an agent, phone or watch has an owner, and keeps
+	// one until its claim is reset, also after the row goes.
+	latched := s.Claim != nil && !s.Claim.Owned && len(s.AuthorisedApps) > 0
+	if latched {
+		c := *s.Claim
+		c.Owned = true
+		s.Claim = &c
+	}
 	raw, err := json.Marshal(s)
 	if err != nil {
 		return fmt.Errorf("appenroll: encoding %s: %w", i.path, err)
 	}
 
-	tmp := i.path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return fmt.Errorf("appenroll: writing %s: %w", tmp, err)
+	if err := durablefile.Replace(i.path, raw, 0o600); err != nil {
+		return fmt.Errorf("appenroll: writing %s: %w", i.path, err)
 	}
-	if err := os.Rename(tmp, i.path); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("appenroll: replacing %s: %w", i.path, err)
+	if latched {
+		i.claim.Owned = true
 	}
 	return nil
 }
@@ -510,33 +590,13 @@ func (i *Identity) StaticKey() appwire.KeyPair {
 	return i.static
 }
 
-// RendezvousSecret is the HKDF input the relay handle is derived from.
+// RendezvousSecret fills the QR payload's fifth segment. Nothing on the box
+// reads it since the relay went; the segment stays because the clients'
+// parsers expect it.
 func (i *Identity) RendezvousSecret() []byte {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	return append([]byte(nil), i.rendezvous...)
-}
-
-// RotateRendezvousSecret replaces the secret and returns the new one.
-//
-// Every paired phone has to be told the new value before it can find this box
-// again, so the caller owns that half. Provided because the alternative — a
-// secret fixed for the life of the box — is the thing hourly rotation exists
-// to avoid, one level up.
-func (i *Identity) RotateRendezvousSecret() ([]byte, error) {
-	secret := make([]byte, RendezvousSecretBytes)
-	if _, err := i.randRead(secret); err != nil {
-		return nil, fmt.Errorf("appenroll: minting a rendezvous secret: %w", err)
-	}
-
-	i.mu.Lock()
-	i.rendezvous = secret
-	i.mu.Unlock()
-
-	if err := i.save(); err != nil {
-		return nil, err
-	}
-	return append([]byte(nil), secret...), nil
 }
 
 // MintPairingCode issues a fresh single-use code and forgets any previous one.
@@ -558,11 +618,17 @@ func (i *Identity) RotateRendezvousSecret() ([]byte, error) {
 //   - it lives for ttl and no longer;
 //   - it survives MaxPairingAttempts wrong guesses and is then burned;
 //   - it rides inside Noise handshake message 1, encrypted to this box's
-//     static key, so the relay carrying it never sees it — and a replay of
+//     static key, so FTW Cloud carrying it never sees it — and a replay of
 //     that whole message earns nothing, because the replayer holds neither
 //     the initiator's ephemeral nor its static private key and so cannot
 //     derive the session keys the box answers with.
 func (i *Identity) MintPairingCode(role string, ttl time.Duration) ([]byte, time.Time, error) {
+	return i.MintPairingCodeVia(role, ttl, "")
+}
+
+// MintPairingCodeVia is MintPairingCode for a code that says where it came
+// from: the phone that spends it is listed with via.
+func (i *Identity) MintPairingCodeVia(role string, ttl time.Duration, via string) ([]byte, time.Time, error) {
 	if err := phoneRole(role); err != nil {
 		return nil, time.Time{}, err
 	}
@@ -573,7 +639,7 @@ func (i *Identity) MintPairingCode(role string, ttl time.Duration) ([]byte, time
 	expires := i.now().Add(ttl)
 
 	i.mu.Lock()
-	i.pairing = &pairingCode{code: code, expiresAt: expires, role: role, kind: PairingKindQR}
+	i.pairing = &pairingCode{code: code, expiresAt: expires, role: role, kind: PairingKindQR, via: via}
 	i.mu.Unlock()
 	i.minted()
 
@@ -590,6 +656,12 @@ func (i *Identity) MintPairingCode(role string, ttl time.Duration) ([]byte, time
 // Returned grouped as XXXX-XXXX, ready to be shown and read. The bytes are
 // what travels; the characters are for the person.
 func (i *Identity) MintSpokenCode(role string) (string, time.Time, error) {
+	return i.MintSpokenCodeVia(role, "")
+}
+
+// MintSpokenCodeVia is MintSpokenCode for a code that says where it came
+// from.
+func (i *Identity) MintSpokenCodeVia(role, via string) (string, time.Time, error) {
 	if err := phoneRole(role); err != nil {
 		return "", time.Time{}, err
 	}
@@ -600,7 +672,7 @@ func (i *Identity) MintSpokenCode(role string) (string, time.Time, error) {
 	expires := i.now().Add(SpokenTTL)
 
 	i.mu.Lock()
-	i.pairing = &pairingCode{code: code, expiresAt: expires, role: role, kind: PairingKindSpoken}
+	i.pairing = &pairingCode{code: code, expiresAt: expires, role: role, kind: PairingKindSpoken, via: via}
 	i.mu.Unlock()
 	i.minted()
 
@@ -654,7 +726,7 @@ func knownRole(role string) error {
 }
 
 // phoneRole refuses a role a phone cannot hold: one the registry does not
-// define, watch, which only MintWatchCode hands out, and an agent's, which
+// define, watch, which only an owner's phone hands out by key (AddWatch), and an agent's, which
 // only an owner's signed grant hands out.
 func phoneRole(role string) error {
 	if err := knownRole(role); err != nil {
@@ -707,6 +779,9 @@ func (i *Identity) Check(appStatic, payload []byte) (Grant, func() (Grant, error
 func (i *Identity) CheckTunnel(appStatic, payload []byte) (Grant, func() (Grant, error), error) {
 	if protocol.IsAgentInvitePayload(payload) {
 		return i.checkAgentInvite(appStatic, payload)
+	}
+	if protocol.IsBoxClaimPayload(payload) {
+		return i.checkBoxClaim(appStatic, payload)
 	}
 	return i.check(appStatic, payload, true)
 }
@@ -765,17 +840,16 @@ func (i *Identity) check(appStatic, payload []byte, tunnel bool) (Grant, func() 
 		return Grant{}, nil, ErrBadPairing
 	}
 	// Constant time, because a byte-at-a-time comparison against a live code
-	// is exactly the oracle an attacker with a relay socket would want.
+	// is exactly the oracle an attacker with a socket to FTW Cloud would want.
 	if subtle.ConstantTimeCompare(payload, pairing.code) != 1 {
 		// A failure counter on the code itself, and this is the layer that
 		// makes forty bits safe to say out loud: a guesser gets five tries
 		// per minting, and every minting needs a person standing at the box.
 		//
-		// Deliberately not keyed on the caller's address. docs/architecture.md
-		// records that the relay's own limiter keys on the socket address,
-		// which behind the documented TLS terminator is a single address for
-		// the whole fleet — an address-keyed counter here would inherit that
-		// bug and count the world as one guesser.
+		// Deliberately not keyed on the caller's address. A phone away from
+		// home reaches the box inside FTW Cloud's link, so the box has no
+		// address of the phone's own to key on, and a counter keyed on the
+		// link would count the world as one guesser.
 		//
 		// The cost is real and accepted: anyone who can reach this box can
 		// burn a live code by guessing at it, and the household has to ask
@@ -808,7 +882,7 @@ func (i *Identity) check(appStatic, payload []byte, tunnel bool) (Grant, func() 
 		}
 		now := i.now().UnixMilli()
 		role := i.pairingRoleLocked(pairing)
-		i.authorised[key] = &appMeta{addedAtMs: now, lastSeenMs: now, role: role, epoch: firstEpoch}
+		i.authorised[key] = &appMeta{addedAtMs: now, lastSeenMs: now, role: role, epoch: firstEpoch, via: pairing.via}
 		// Spent. A second phone offering the same photographed code now meets
 		// ErrBadPairing rather than a pairing.
 		i.pairing = nil
@@ -1038,6 +1112,7 @@ func (i *Identity) Devices() []DeviceInfo {
 			ID: deviceID(key), AddedAtMs: meta.addedAtMs, LastSeenMs: meta.lastSeenMs,
 			Role:      meta.role,
 			LastOwner: lastOwner && meta.role == apiauth.RoleOwner,
+			Via:       meta.via,
 		}
 		if meta.parent != "" {
 			d.Parent = deviceID(meta.parent)
@@ -1140,22 +1215,9 @@ func (i *Identity) Revoke(id string, from Presence) ([]Removed, error) {
 		}
 	}
 	sort.Strings(gone[1:])
-	for _, key := range gone {
-		delete(i.authorised, key)
-	}
-	// A watch code minted by this phone dies with it, as its watches do.
-	if i.watchPairing != nil && i.watchPairing.parent == fullKey {
-		i.watchPairing = nil
-	}
-	i.mu.Unlock()
-
-	err := i.save()
-	i.changed()
-	if err != nil {
-		return nil, err
-	}
 	out := make([]Removed, 0, len(gone))
 	for _, key := range gone {
+		delete(i.authorised, key)
 		raw, err := base64.RawURLEncoding.DecodeString(key)
 		if err != nil {
 			// The key was minted by EncodeToString; this cannot happen
@@ -1164,7 +1226,13 @@ func (i *Identity) Revoke(id string, from Presence) ([]Removed, error) {
 		}
 		out = append(out, Removed{ID: deviceID(key), Key: raw})
 	}
-	return out, nil
+	i.mu.Unlock()
+
+	// A failed save leaves the rows gone from memory all the same, so the
+	// caller still gets them, to end what they run.
+	err := i.save()
+	i.changed()
+	return out, err
 }
 
 // RosterEntry is one paired device with its whole key, for the roster the box

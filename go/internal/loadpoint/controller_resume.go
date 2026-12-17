@@ -16,6 +16,9 @@ type resumeOffer struct {
 	deliverySince, deliveryAt time.Time
 	zeroOffer                 bool
 	noDrawSince, noDrawAt     time.Time
+	// holdSince is when the driver first reported, in this run without
+	// draw, that the charger's own load balancing holds the start.
+	holdSince time.Time
 }
 
 // Allow a missed five-second tick and ordinary cloud poll jitter. Repeating
@@ -47,6 +50,20 @@ func chargerIdleForWake(sample EVSample, now time.Time) bool {
 		!sample.PowerAt.After(now) && (sample.PowerAt.IsZero() || now.Sub(sample.PowerAt) <= sample.PowerWindow())
 }
 
+// vehicleDeclinesOffer needs fresh charger data that says the car stopped
+// asking, and a stop that has lasted SessionCompletionTimeout while Core
+// offered current. A handshake blip, Core's own pause, or stale or unknown
+// evidence is not enough. It says nothing about the battery level.
+func (c *Controller) vehicleDeclinesOffer(id string, sample EVSample, now time.Time) bool {
+	if c == nil || c.manager == nil || !sample.RequestKnown || sample.RequestActive || !sample.Connected || sample.ConnectionUnknown ||
+		sample.PowerUnavailable || !finite(sample.PowerW) || sample.PowerW < 0 || sample.PowerW >= DeliveringW ||
+		sample.PowerAt.IsZero() || sample.PowerAt.After(now) || now.Sub(sample.PowerAt) > min(sample.PowerWindow(), resumeObservationGap) {
+		return false
+	}
+	st, ok := c.manager.State(id)
+	return ok && st.VehicleDeclinesOffer(now)
+}
+
 // recoverOfferedCharge resumes our zero offer, or a known plug session that
 // still asks for charge after two minutes of accepted positive offers without
 // delivery. The current limit must succeed before this optional resume. Only
@@ -66,11 +83,27 @@ func (c *Controller) recoverOfferedCharge(ctx context.Context, cfg Config, sampl
 		c.resumeOffers[cfg.ID] = &proof
 		return
 	}
+	// A lasting vehicle-side stop is not a failed start. Do not infer a full
+	// battery or mark its goal complete; a later active request re-enables
+	// recovery. A brief stop still gets the resume after Core's own pause.
+	if c.vehicleDeclinesOffer(cfg.ID, sample, now) {
+		delete(c.resumeOffers, cfg.ID)
+		return
+	}
 	// Ten seconds near the supported minimum prove recovery. A normal
 	// charge with no recovery in progress needs no retry record at all.
 	minimum := cfg.MinChargeW
 	if minimum <= 0 {
 		minimum = offerW
+	}
+	// A charger that balances its own load may give 6 A on one phase while
+	// its order names the whole step.
+	if cfg.OwnBalancing {
+		voltage := c.siteFuse().Voltage
+		if !finite(voltage) || voltage <= 0 {
+			voltage = 230
+		}
+		minimum = math.Min(minimum, MinStartCurrentA*voltage)
 	}
 	floor := math.Max(DeliveringW, 0.9*math.Min(minimum, offerW))
 	if previous == nil {
@@ -106,6 +139,11 @@ func (c *Controller) recoverOfferedCharge(ctx context.Context, cfg Config, sampl
 		return // Already drawing: observe it rather than sending another resume.
 	}
 	previous.deliverySince, previous.deliveryAt = time.Time{}, time.Time{}
+	if !sample.LoadBalancerHold {
+		previous.holdSince = time.Time{}
+	} else if previous.holdSince.IsZero() {
+		previous.holdSince = now
+	}
 	if !previous.zeroOffer {
 		if previous.noDrawSince.IsZero() || observedAt.Before(previous.noDrawAt) ||
 			(!previous.noDrawAt.IsZero() && observedAt.Sub(previous.noDrawAt) > resumeObservationGap) {
@@ -120,8 +158,12 @@ func (c *Controller) recoverOfferedCharge(ctx context.Context, cfg Config, sampl
 		return
 	}
 	if previous.acknowledgedAttempts >= 3 {
-		if previous.acknowledgedAttempts == 3 {
-			slog.Warn("loadpoint resume acknowledged but no charge observed", "lp", cfg.ID, "driver", cfg.DriverName)
+		// The charger's own load balancing may hold a start for up to
+		// LoadBalancerRaiseWait. A start still missing after that, or one
+		// with no such hold, has failed.
+		if previous.acknowledgedAttempts == 3 && (previous.holdSince.IsZero() || now.Sub(previous.holdSince) >= LoadBalancerRaiseWait) {
+			slog.Warn("loadpoint resume acknowledged but no charge observed", "lp", cfg.ID, "driver", cfg.DriverName,
+				"load_balancer_hold", !previous.holdSince.IsZero())
 			previous.acknowledgedAttempts++
 		}
 		return
@@ -138,7 +180,8 @@ func (c *Controller) recoverOfferedCharge(ctx context.Context, cfg Config, sampl
 	// three acknowledged attempts. Only observed delivery clears the proof.
 	previous.acknowledgedAttempts++
 	slog.Info("loadpoint resume acknowledged; waiting for measured charge", "lp", cfg.ID, "driver", cfg.DriverName,
-		"attempt", previous.acknowledgedAttempts, "offer_w", offerW, "observed_w", sample.PowerW, "power_at", sample.PowerAt)
+		"attempt", previous.acknowledgedAttempts, "offer_w", offerW, "observed_w", sample.PowerW, "power_at", sample.PowerAt,
+		"load_balancer_hold", sample.LoadBalancerHold)
 	previous.nextAttempt = now.Add(30 * time.Second)
 	previous.retryDelay = 0
 }

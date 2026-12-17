@@ -2,6 +2,7 @@ package state
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"fmt"
 	"path/filepath"
@@ -308,10 +309,7 @@ func TestSourceLoadRetentionBackupAndDayBoundary(t *testing.T) {
 		}
 	}
 	backup := filepath.Join(t.TempDir(), "restored.db")
-	if err := s.copyStateForBackup(context.Background(), backup); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.exportHistoryToSQLite(context.Background(), backup); err != nil {
+	if err := s.exportDatabase(context.Background(), backup); err != nil {
 		t.Fatal(err)
 	}
 	db, err := openRaw(backup)
@@ -353,7 +351,27 @@ func sourceTableDigest(db *sql.DB, table string) (string, int64, error) {
 		return "", 0, err
 	}
 	defer rows.Close()
-	return hashHistoryRows(rows)
+	columns, err := rows.Columns()
+	if err != nil {
+		return "", 0, err
+	}
+	vals := make([]any, len(columns))
+	ptrs := make([]any, len(columns))
+	for i := range vals {
+		ptrs[i] = &vals[i]
+	}
+	h := sha256.New()
+	var n int64
+	for rows.Next() {
+		if err := rows.Scan(ptrs...); err != nil {
+			return "", n, err
+		}
+		if err := hashHistoryRow(h, vals); err != nil {
+			return "", n, err
+		}
+		n++
+	}
+	return fmt.Sprintf("%x", h.Sum(nil)), n, rows.Err()
 }
 
 func TestSourceLoadBackupRefusesIncompleteMethod(t *testing.T) {

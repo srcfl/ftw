@@ -43,6 +43,14 @@
     return Math.round(w) + ' W';
   }
 
+  // The plan's battery power as a size and its word ("1.2 kW discharge"),
+  // never a raw minus; signed, as before, only if power-words.js is missing.
+  function batteryW(w) {
+    const words = globalThis.ftwPowerWords;
+    if (w == null || !isFinite(w)) return '—';
+    return words ? words.formatPower(w, 'battery') : fmtW(w);
+  }
+
   function fmtPct(frac) {
     if (frac == null || !isFinite(frac)) return '—';
     return (frac * 100).toFixed(1) + '%';
@@ -109,6 +117,7 @@
     battery_hold: 'Battery hold took priority',
     core_mode: 'Core mode does not allow boost',
     fuse_safety_block: 'Fuse protection stopped boost',
+    import_limit_block: 'Hourly import limit stopped boost',
     restart_lease_invalid: 'Saved lease was no longer safe',
   };
 
@@ -129,10 +138,9 @@
     return '';
   }
 
-  // Badge: small pill matching the existing .ftw-badge convention from
-  // ftw-badge.js / app.css. Uses theme tokens so light mode flips
-  // correctly. Two variants: "on" = amber accent (matches .accent-e
-  // affordance), "off" = muted hairline.
+  // Badge: small pill in theme tokens so light mode flips correctly. Two
+  // variants: "on" = amber accent (matches .accent-e affordance), "off" =
+  // muted hairline.
   function badge(label, on) {
     const cls = on ? 'lp-badge lp-badge-on' : 'lp-badge';
     return `<span class="${cls}">${label}</span>`;
@@ -169,7 +177,8 @@
       if (lp.plugged_in) soc += '<span class="lp-cfg-hint">Set in the EV card on the dashboard.</span>';
     }
     const rows = [
-      ['Driver',       lp.driver_name ? escapeHtml(lp.driver_name) : '—'],
+      ['Driver',       lp.driver_name ? escapeHtml(lp.driver_name) +
+        (lp.driver_read_only ? ' · reads only, FTW cannot control it' : '') : '—'],
       ['Plugged in',   badge(lp.plugged_in ? 'YES' : 'NO', lp.plugged_in)],
       ['Surplus only', badge(lp.surplus_only ? 'ON' : 'OFF', lp.surplus_only)],
       ['Live power',   fmtW(lp.current_power_w)],
@@ -214,7 +223,7 @@
         `<td>${fmtPriceOre(a.price_ore)}</td>` +
         `<td>${fmtW(a.loadpoint_w || 0)}</td>` +
         `<td>${fmtPct(a.loadpoint_soc)}</td>` +
-        `<td>${fmtW(a.battery_w)}</td>` +
+        `<td>${batteryW(a.battery_w)}</td>` +
         `<td>${escapeHtml(a.reason || '')}</td>` +
         '</tr>';
     }).join('');

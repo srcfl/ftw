@@ -38,13 +38,5 @@
 }
 .project-statistics-panel .project-statistics-error {
   margin: 12px 0 0;
-  color: var(--red-e);
-}
-.project-statistics-saved {
-  margin: 0;
-  padding: 12px 16px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-  background: var(--ink-raised);
-  color: var(--fg);
+  color: var(--alarm);
 }

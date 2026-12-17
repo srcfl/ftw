@@ -3,16 +3,22 @@ package main
 import (
 	"encoding/json"
 	"math"
+	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/srcfl/ftw/go/internal/apiauth"
+	"github.com/srcfl/ftw/go/internal/appenroll"
 	"github.com/srcfl/ftw/go/internal/config"
 	"github.com/srcfl/ftw/go/internal/control"
 	"github.com/srcfl/ftw/go/internal/loadpoint"
+	"github.com/srcfl/ftw/go/internal/mpc"
 	"github.com/srcfl/ftw/go/internal/state"
 	"github.com/srcfl/ftw/go/internal/telemetry"
+	"github.com/srcfl/ftw/go/protocol/appwire"
 )
 
 func seedSite(t *testing.T) (*telemetry.Store, *control.State) {
@@ -268,11 +274,20 @@ func TestHomeAssistantSetModeFinishesWhenTheModeCannotBeSaved(t *testing.T) {
 	if _, export, _ := prefs.Get(); export != config.BatteryExportAllowed {
 		t.Fatalf("battery export = %q; the mode change stopped before the planner preference", export)
 	}
-	if err := callbacks.SetMode("priority"); err == nil {
-		t.Fatal("Home Assistant set a removed mode")
-	}
-	if ctrl.Mode != control.ModePlannerArbitrage {
-		t.Fatalf("a refused mode changed the state to %q", ctrl.Mode)
+	for _, removed := range []string{"priority", "planner_self", "planner_cheap"} {
+		err := callbacks.SetMode(removed)
+		if err == nil {
+			t.Fatalf("Home Assistant set %s, a removed mode", removed)
+		}
+		if removed != "priority" && !strings.Contains(err.Error(), string(control.ModePlannerPassiveArbitrage)) {
+			t.Fatalf("%s: the refusal does not name the mode to use: %v", removed, err)
+		}
+		if ctrl.Mode != control.ModePlannerArbitrage {
+			t.Fatalf("a refused mode changed the state to %q", ctrl.Mode)
+		}
+		if _, export, _ := prefs.Get(); export != config.BatteryExportAllowed {
+			t.Fatalf("a refused mode changed battery export to %q", export)
+		}
 	}
 }
 
@@ -467,5 +482,82 @@ func TestAnOfflineSiteMeterSendsNoPhases(t *testing.T) {
 
 	if got := site.Snapshot().GridPhaseA; got != [3]*float64{} {
 		t.Fatalf("an offline meter sent phases %v", got)
+	}
+}
+
+// One replan moves the plan's rev once, however many sessions read it. A
+// session that read the old plan just before another session counted the new
+// one must not count the old plan again when its turn comes.
+func TestPlanRevMovesOncePerReplanAcrossSessions(t *testing.T) {
+	svc := mpc.New(nil, nil, "SE3", mpc.Params{})
+	svc.InstallPlan(mpc.Plan{GeneratedAtMs: 1_760_000_000_000}, svc.Defaults, "")
+	plans := &appPlans{planner: svc}
+	if rev := plans.Rev(); rev != 1 {
+		t.Fatalf("first plan: rev %d, want 1", rev)
+	}
+
+	// The test holds the counter. A session that reads the plan before it
+	// takes the counter still has the old plan when it gets it.
+	plans.revMu.Lock()
+	slow := make(chan uint64)
+	go func() { slow <- plans.Rev() }()
+	time.Sleep(50 * time.Millisecond) // let the slow session reach the counter
+	svc.InstallPlan(mpc.Plan{GeneratedAtMs: 1_760_000_060_000}, svc.Defaults, "")
+	// Another session counts the replan, as its own Rev does under the lock.
+	plans.lastGen, plans.rev = 1_760_000_060_000, 2
+	plans.revMu.Unlock()
+
+	if rev := <-slow; rev != 2 {
+		t.Errorf("the slow session got rev %d for the replan, want 2", rev)
+	}
+	if rev := plans.Rev(); rev != 2 {
+		t.Errorf("the next read got rev %d with no replan since, want 2", rev)
+	}
+}
+
+// A revoke whose save fails has still taken the phone out of memory, so what
+// it held goes all the same: here, its push subscriptions. The error still
+// reaches the owner.
+func TestARevokeThatCannotSaveStillSweepsThePhone(t *testing.T) {
+	dir := t.TempDir()
+	st, err := state.Open(filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	enroll, err := appenroll.LoadOrCreate(filepath.Join(dir, "app.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lost appenroll.Grant
+	for range 2 {
+		app, _ := appwire.GenerateKeyPair()
+		code, _, _ := enroll.MintPairingCode(apiauth.RoleOwner, appenroll.PairingTTL)
+		if lost, err = enroll.Authorise(app.Public(), code); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := st.SavePushSubscription("https://push.example/opaque", "p256dh", "auth", lost.DeviceID); err != nil {
+		t.Fatal(err)
+	}
+
+	// A folder where the file goes makes the save fail.
+	path := filepath.Join(dir, appenroll.FileName)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(path, "full"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	a := &appLinkAPI{enroll: enroll, st: st}
+	if err := a.RevokeDevice(lost.DeviceID, false); err == nil {
+		t.Fatal("the save did not fail")
+	}
+	subs, err := st.PushSubscriptions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(subs) != 0 {
+		t.Errorf("a revoked phone keeps %d push subscriptions", len(subs))
 	}
 }

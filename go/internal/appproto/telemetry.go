@@ -124,6 +124,9 @@ func fieldValues(snap Snapshot, modes []ModeInfo) map[string]int64 {
 	if phases && snap.FuseA > 0 {
 		f[fidKey(FidGridFuseDa)] = deciamps(snap.FuseA)
 	}
+	if snap.PVRatedW > 0 && !math.IsInf(snap.PVRatedW, 0) {
+		f[fidKey(FidPvRatedW)] = roundW(snap.PVRatedW)
+	}
 	return f
 }
 
@@ -189,6 +192,8 @@ func fieldDict(srcGrid, srcPV, srcBattery string) map[string]FieldDef {
 		fidKey(FidGridL3Da): def(FidGridL3Da, srcGrid),
 		// The fuse is the box's config, not a reading.
 		fidKey(FidGridFuseDa): def(FidGridFuseDa, ""),
+		// So is the solar rating: a nameplate, from a driver or the config.
+		fidKey(FidPvRatedW): def(FidPvRatedW, ""),
 	}
 }
 

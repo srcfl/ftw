@@ -182,24 +182,16 @@ func isHistoryTestWrite(query string) bool {
 	return strings.HasPrefix(q, "INSERT ") || strings.HasPrefix(q, "UPDATE ") || strings.HasPrefix(q, "DELETE ")
 }
 
-func TestHistoryMaintenanceWaitsForCancelledRollback(t *testing.T) {
-	for _, kind := range []string{"archive", "backfill", "completion"} {
+// Each writer that holds historyWriteMu around a transaction keeps it until
+// SQLite has rolled a cancelled transaction back.
+func TestHistoryWriterWaitsForCancelledRollback(t *testing.T) {
+	for _, kind := range []string{"archive", "tick"} {
 		t.Run(kind, func(t *testing.T) {
 			s := freshStore(t)
-			if kind == "backfill" {
-				if err := s.RecordSamples([]Sample{{Driver: "meter", Metric: "pv_w", TsMs: seriesHourMs, Value: 1200}}); err != nil {
-					t.Fatal(err)
-				}
-			}
-			for _, query := range []string{`DELETE FROM ts_series_hour`, `DELETE FROM history_migrations WHERE name='ts-series-hour-v1'`} {
-				if _, err := s.history.Exec(query); err != nil {
-					t.Fatal(err)
-				}
-			}
 			if err := s.history.Close(); err != nil {
 				t.Fatal(err)
 			}
-			d := &slowHistoryRollbackDriver{started: make(chan struct{}), release: make(chan struct{})}
+			d := &slowHistoryRollbackDriver{blocked: make(chan struct{}), started: make(chan struct{}), release: make(chan struct{})}
 			name := fmt.Sprintf("maintenance-rollback-%s-%d", kind, time.Now().UnixNano())
 			sql.Register(name, d)
 			var err error
@@ -216,24 +208,34 @@ func TestHistoryMaintenanceWaitsForCancelledRollback(t *testing.T) {
 						_, err := tx.ExecContext(ctx, `INSERT INTO history_site_cursor(key,value) VALUES ('rollback-test',1)`)
 						return err
 					})
-				case "backfill":
-					_, err := s.backfillSeriesHoursSnapshot(ctx, 64)
+				case "tick":
+					_, err := s.recordHistoryBatch(ctx, "", "", &HistoryPoint{TsMs: seriesHourMs}, nil, nil, 0)
 					return err
-				default:
-					return s.ensureSeriesHours(ctx)
 				}
+				return errors.New("unknown writer " + kind)
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			d.armed.Store(true)
 			done := make(chan error, 1)
 			go func() { done <- run(ctx) }()
+			// Cancel once the write is under way, so the rollback held below
+			// is that write's. A deadline could land earlier, in a
+			// read that holds no writer mutex yet.
+			select {
+			case <-d.blocked:
+			case err := <-done:
+				t.Fatalf("the write ended before it wrote: %v", err)
+			case <-time.After(5 * time.Second):
+				t.Fatal("the write did not start")
+			}
+			cancel()
 			select {
 			case <-d.started:
 			case err := <-done:
-				t.Fatalf("maintenance ended before rollback: %v", err)
+				t.Fatalf("the write ended before rollback: %v", err)
 			case <-time.After(5 * time.Second):
-				t.Fatal("maintenance did not start rollback")
+				t.Fatal("the write did not start rollback")
 			}
 			waitCtx, stop := context.WithTimeout(context.Background(), 50*time.Millisecond)
 			lockErr := lockContext(waitCtx, s.historyWriteMu.TryLock)
@@ -245,13 +247,15 @@ func TestHistoryMaintenanceWaitsForCancelledRollback(t *testing.T) {
 			select {
 			case err = <-done:
 			case <-time.After(5 * time.Second):
-				t.Fatal("maintenance did not finish after rollback")
+				t.Fatal("the write did not finish after rollback")
 			}
 			if lockErr == nil {
-				t.Fatal("maintenance released the writer mutex before SQLite rollback finished")
+				t.Fatal("the write released the writer mutex before SQLite rollback finished")
 			}
-			if !errors.Is(err, context.DeadlineExceeded) {
-				t.Fatalf("cancelled maintenance: %v", err)
+			// The archive write also has its own 1 s limit, which a stalled
+			// test goroutine can let expire before it cancels.
+			if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("cancelled write: %v", err)
 			}
 			if err := run(context.Background()); err != nil {
 				t.Fatalf("retry after rollback: %v", err)

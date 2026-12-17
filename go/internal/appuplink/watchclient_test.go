@@ -9,6 +9,7 @@ import (
 	"github.com/srcfl/ftw/go/internal/appproto"
 	"github.com/srcfl/ftw/go/internal/loadpoint"
 	"github.com/srcfl/ftw/go/protocol/appwire"
+	"github.com/srcfl/ftw/go/protocol/cloudwire"
 )
 
 // watchClient is a watch, in Go: the initiator side of the exchange, built on
@@ -19,6 +20,9 @@ type watchClient struct {
 	handshake *appwire.InitiatorState
 	transport *appwire.Transport
 }
+
+// dev is the device id FTW Cloud names this watch by.
+func (w *watchClient) dev() string { return cloudwire.DeviceID(w.static.Public()) }
 
 func newWatchClient() (*watchClient, error) {
 	static, err := appwire.GenerateKeyPair()
@@ -180,7 +184,11 @@ func (c *fakeCharger) ClearHoldIfOwn(id, _ string, _ time.Time) bool {
 	return true
 }
 func (c *fakeCharger) Boost(string, loadpoint.BatteryBoostLease, time.Time) error { return nil }
-func (c *fakeCharger) CancelBoost(string, time.Time)                              {}
+func (c *fakeCharger) BoostIfOwn(string, loadpoint.BatteryBoostLease, time.Time) error {
+	return nil
+}
+func (c *fakeCharger) CancelBoost(string, time.Time)                  {}
+func (c *fakeCharger) CancelBoostIfOwn(_, _ string, _ time.Time) bool { return false }
 func (c *fakeCharger) ObservedBoost(string, time.Time) loadpoint.BatteryBoostStatus {
 	return loadpoint.BatteryBoostStatus{}
 }

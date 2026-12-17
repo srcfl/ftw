@@ -1,11 +1,1623 @@
 # Changelog
 
+## 0.199.1
+
+### Patch Changes
+
+- a51fc79: `deploy/balena` names the FTW release that balena devices run, and `scripts/deploy-balena.sh` deploys exactly that one. Before, the version in the repository was an old one, and the real one was put in by hand.
+- 3ffbf21: Testing a device no longer changes it. When a Sungrow inverter was tried out, as the app and the setup page do before adding it, its driver put the inverter back in self-consumption, which took it from any other system that was controlling it. A device set to `observe_only` was changed the same way at every start. Neither can be written to now.
+- 2e82d69: A home with solar panels and no electricity meter that FTW can read can now be set up. Before, FTW refused the inverter until some device was named as the home's meter. Such a home only measures: turning on control still needs a meter.
+
+## 0.199.0
+
+### Minor Changes
+
+- fdb27ba: FTW no longer imports history from its older releases: raw readings in `state.db` from before v0.131 and the Parquet files in `cold/`. A box that has run v0.155.1 or later has finished that work, unless the import was still running when it updated. Its charts, costs and energy totals do not change. If something is left, FTW starts as usual and keeps the old files. The dashboard and `ftw status` then say that some older device charts are missing; site charts, energy and cost are complete. v0.198 can still import the rest: see "Finish an old history import" in `docs/backup-and-restore.md`, which also shows how to check before you update. The planner page shows the last seven days and no longer reads older plans from files.
+- d44fabf: The modes `planner_self` and `planner_cheap` are gone, and passive arbitrage takes over from both. The dashboard and the apps already hid them; Home Assistant's mode select now loses both. If an automation or a script sets one, change it to `planner_passive_arbitrage`: the box refuses the old names and says which mode to use. A refused mode changes nothing, so the box stays in the mode it had. An automation that sets `charge` at night and `planner_self` in the morning would leave the box in `charge` all day, so change it before you update. Like the old modes, passive arbitrage never sells from the battery. It may charge the battery from the grid when power is cheap, which `planner_self` never did. A box that has an old mode saved, or gets one back from a backup, starts in passive arbitrage. The old setting `planner.mode: cheap_charge` becomes `passive_arbitrage`.
+
+### Patch Changes
+
+- a0ad1d6: A power cut just after you pair a phone or link the box to FTW Cloud can no longer leave the file behind it empty. Before, on some disks, that could stop phones from reaching the box until someone repaired the file by hand.
+- 61614a7: When you approve a change your assistant asked for and the box then refuses it, you and the assistant now see that it was refused, and why. Before, a battery goal approved after its time had passed, or a battery test approved while the meter was silent, showed only as approved although nothing changed. A change you approve on the phone now also goes through when the phone's link loses one message at that moment.
+- 988dd5d: The raw database copy a backup makes in `/dev/shm` can now be read only by FTW's own user. Before, any other account on the box could read it, settings passwords included, while the backup ran.
+- 8a446e2: The manual battery hold panel no longer hides a running hold when one status
+  check fails. It keeps the last answer from the box until the next one comes.
+- e75343b: Settings > Batteries now shows and saves the limits of a battery whose name holds a dot, such as "Sungrow 1.5kW". Before, the form showed blank fields, and a save stored the limit under a wrong name while it said Saved. A quote in the name can no longer end the field's attribute.
+- 2c175ba: A car that the main fuse stopped starts again about 40 seconds after the house leaves room for it, also while the home battery charges. The battery used to fill that room down to exactly what the car needs to start. Each step made the car wait again, and small changes in the house's use could keep it waiting. Now the battery leaves the car's start alone, and takes the rest once the car charges. The same goes for a car plugged in while the battery charges close to the fuse's limit, and under a limit on grid import.
+- 1032a4c: Saving settings no longer races with the planner, the EV charger's solar surplus or the savings page. They read the settings while a save replaced them, so in rare cases one plan, one control step or one savings answer used half old and half new values.
+- e75343b: A device name with a quote in it can no longer add script to the dashboard or the Self-tune dialog. Before, the quote ended the HTML attribute that held the name, so the rest of the name could add an attribute such as an event handler.
+- b289af1: Removed the 3D picture of the solar arrays in Settings → Weather. The fields for each array's name, power, tilt and direction stay and save as before. Each update is about 270 kB smaller to download.
+- aeb8055: FTW no longer ships the tool that converts history from the 3.2 to 3.4 betas, which kept it in DuckDB. A box that has run v0.142.1 or later since then is already converted and sees no change. A box whose history was never converted still refuses to start, changes no files, and now names `v0.142.1-beta.1`, the last release with the tool.
+- ffa133e: A battery band with a maximum, such as "at most 60 % until 18:00", now reaches Energyplan when its worker can take it. Before, Energyplan never saw the maximum, charged past it, and FTW dropped its plan on every replan while the band held. On a site with more than one battery or car that left the last plan in place. This needs an Energyplan worker that announces `storage_max_energy_schedule`; until FTW bundles one, nothing changes.
+- ee145a1: With ENTSO-E as the price source, a day it has not published yet now counts as no prices yet, so the box retries quietly instead of logging a failed price fetch every hour.
+- 6a4f395: While a car was plugged in, FTW wrote the charger's last order to disk on every control tick, about 43,000 writes a day, also when the order had not changed. It now writes the order when it changes and once a minute to keep it fresh for a restart. That wears the box's flash less. Unplugging the car now also clears the saved order at once, as it was meant to.
+- 69cc1d3: A full backup that fails at its last step, or that a restart cuts short there, no longer leaves its archive on the backup disk. FTW counted such an archive as the owner's own and never deleted it.
+- 8e0caae: Removed one-time fixes that only a box older than v0.155.1 needed, and four settings that did nothing: `planner.soc_safety_floor_pct`, `planner.safety_floor_penalty_ore_kwh_hour`, `state.cold_retention_days` and `nova.reconcile_interval_h`. An old `config.yaml` or a restored backup that still holds them starts as before, and Core ignores them. A setup you began before the update opens as you left it.
+- 7003a2e: Home Assistant now shows grid, solar and battery power, battery charge and the meter's phase values as unknown while the device behind them is offline. Before, it kept showing the last reading as if it were current. When one of several solar inverters or batteries is offline, the site total is unknown too, since a total without it is not the site's.
+- 8a446e2: The Home Assistant status line in Settings stops asking the box every five
+  seconds once you leave the tab or close Settings, and skips while the page is
+  in the background.
+- 718cb87: The help report no longer shows stored days as empty, or calls the box new, when the charger or the battery was added later than the rest. It reads where the week starts from the stored history.
+- 4367432: History writes stay grouped after a backup. Before, the first backup made FTW write each reading to the SD card on its own, about once a second, until it restarted. Now it goes back to one write per 15 seconds or 32 readings, which wears the card less.
+- a755469: The Home Assistant beta app no longer logs a warning about `FTW_IMAGE_TAG` at every start. Core took its version from the release package all along and now ignores that variable.
+- b31ed58: Where prices come by the hour, the plan now keeps the hour in progress. Before, a plan made 15 minutes or more into the hour started at the next hour, so the battery and car fell back to their default mode for the rest of the hour. Sites with 15-minute prices were not affected.
+- 7c1a522: FTW now refuses a power reading over 100 MW. Some devices fill a register they have no value for with the largest number it holds. Before, one such reading went into the smoothed value that control reads, and stayed there. Now the last real reading stays until a new one comes, or grows stale.
+- 7d103f0: Saving a setting while a car is plugged in no longer makes the box forget parts of that charge. Before, it could send a second "goal at risk" message for the same plug-in, say the charge was done from its own estimate for a car that reports its own level, record the car's level as typed by hand, treat a one-phase car as three-phase until the next rise in current, and lose the level you set if the charger's connection dropped and came back.
+- f9531f4: With a car target set and a battery maximum held, the box's fallback plan now keeps the battery at your maximum and lets PV past the export limit go. Before, that plan charged the battery over the maximum, failed its own check, and the box kept its old plan.
+- f9531f4: While you hold a battery maximum on a sunny day with an export limit, the box now keeps planning the whole horizon. Before, it rejected its own plan because PV past the export limit counted as spill while the battery sat at your maximum, and it fell back to a plan one interval long.
+- 582e6da: When a Modbus device drops its connection in the middle of a poll and then refuses the new one, FTW now counts the poll as a link failure and does not keep its readings. Before, it took the refusal as an answer from the device, so a poll with one good read could pass as fresh and mark the driver healthy while the device was out of reach.
+- 582e6da: A Lua driver that passes a Modbus address, count or value that does not fit in 16 bits now gets an error, and nothing goes to the device. Before, FTW wrapped the number, so a driver bug could write to the wrong register, and a list with a gap or a text entry lost that entry and moved the values after it one register down. Negative values from -32768 still go out in two's complement, as before. No bundled driver is affected.
+- cf284c3: A box that does not yet know which meter and inverter it talks to no longer makes a new plan every 30 seconds while it waits. It plans on its normal schedule, when solar or home use differs from the plan, and once more as soon as it knows the devices.
+- cd3c7ac: When Energyplan has made a plan, Core no longer solves the same plan again in the background just to compare the two. That took about 96 seconds of CPU time a day on one Raspberry Pi 4, and nothing used the result. Core's own planner still takes over when Energyplan fails or makes a plan Core rejects. The "DP shadow" line is gone from the plan's Advanced view.
+- 98c221e: An OCPP 2.0.1 charger now reports session energy, not its lifetime meter total, in two cases. When a transaction starts without a meter reading, Core now counts from the first reading the charger sends. When Core restarts during a charge, Core now takes up the running transaction from the next event that names it and counts energy from that reading; energy from before the restart is still lost. Before, the planner could read the lifetime total as energy already charged, treat the car as full and stop charging. An end that names another transaction than the running one no longer ends the running one, and an end for a transaction Core never saw no longer records a session.
+- 7af2bbc: An OCPP charger whose clock runs a few seconds off Core's no longer loses its power readings. Before, a charger stamped even a little ahead, or behind on a new connection, showed 0 W while the car charged. A charger more than 5 s ahead is still not trusted.
+- 7af2bbc: When an OCPP charger redials while its old connection is still open, the log now says so. The charger is still refused until the old connection closes, but it no longer looks like a wrong password with no trace in the log.
+- 98c221e: OCPP session energy now reads only the charger's total energy register. A charger that also sends one register per phase could have the last phase's share read as the total, so session energy came out far too low or below zero. An OCPP 2.0.1 charger that scales its energy register with a unit multiplier is now read at the right size; Core already did this for power.
+- 7af2bbc: An OCPP charger now gets its current limit with at most one decimal, rounded down, as OCPP 1.6 asks. Before, a limit could carry many decimals, and a charger that checks this could reject it and keep charging at its own rate.
+- 7af2bbc: A charger's own OCPP password now admits only that charger. Before, it also admitted a connection under the name of any charger that uses the shared password. Such a connection is now refused, and the log says why.
+- 5d63115: The "device offline" notice now also comes for a device that has not answered once since FTW started, for example an inverter that stays off after a power cut. Before, FTW marked it offline but sent no notice.
+- 8ff65bd: When FTW stops, it now sends every device its safe default mode at the same time. Before, it went one device at a time, and each unreachable device could hold the rest back by 10 seconds or more. With a few of those, the system could kill FTW before the last devices got their default, and they kept the last power FTW had set.
+- 9f9cc61: A solar hold at 0 W, or at 0 %, from the box page or `POST /api/pv/manual_hold` now limits each inverter to 2 W. Before, it sent nothing, so the inverters kept producing, and it lost track of a limit the plan had set: when the hold ended, that limit stayed on the inverter. Each inverter under a hold now gets at least 2 W, as under the assistant's hold, since a driver reads 0 W as no limit.
+- 905f009: After FTW has limited your solar, it now sends the release until the inverter has accepted it once, and then stops. Before, every control tick sent the release again, also after a restart, and FTW kept treating the solar as limited. That stopped the solar forecast from learning at every site that had limited its solar once. A Ferroamp system needs the maximum solar power to go back to (`pplim_release_w` on the driver). Without it the driver cannot lift the limit, and FTW still counts the solar as limited.
+- e3c8647: When Core refuses a planned slot because it can no longer limit your solar, the batteries now cover the house and FTW plans again at once. Before, such a slot could charge every battery at full power.
+- 03d1126: The setting `planner.legacy_dispatch` is gone, and so is the older `planner.use_energy_dispatch`. They put back an older way for the batteries to follow the plan. Every box now follows the plan's energy budget and the live meter, as a box without the setting already does. A box that has one of them saved starts as usual, says so in its log and drops it.
+- 66b73c0: Removed the `sim-pcs` development simulator. Nothing in FTW used it.
+- b03bec3: Removed code that nothing used. FTW behaves as before.
+- 8ea44da: A new plan asked for from the app, the web page or an assistant now finishes even if the caller hangs up or times out. Before, a dropped connection stopped the planner and left a simpler fallback plan and a planning failure until the next scheduled plan.
+- a0ad1d6: Removing a phone, watch or agent now ends its live sessions, holds and push subscriptions even when the box cannot save the change to disk. Before, a failed save left a removed phone still receiving live data until it reconnected. You still see the save error.
+- 8a446e2: Battery calibration no longer shows "Cancelled" when the box did not take the
+  cancel, for example after the login ran out. The page now says the cancel
+  failed, keeps the Cancel button and keeps showing progress. A failed status
+  check no longer ends the progress view either.
+- 8a446e2: When the box cannot hand over its settings, Settings now says so instead of
+  opening with empty tabs.
+- 8a446e2: Settings no longer refuses a Save after you change a charger. The Chargers tab
+  saves at once, and Settings kept asking the box to save over the version it
+  first opened. The box then answered "Settings changed. Close and reopen
+  Settings before saving.", and unsaved edits in other tabs were lost.
+- 285d3fc: Remove web code the dashboard no longer uses, and leave the web tests out of releases. The pages look and work as before.
+- 0ef13fa: The support file now hides each driver's secrets the way the settings page does. Before, a secret whose name did not say "password" or "token", such as the session cookie for a vehicle portal or a `local_key`, went into the file in plain text. A user name and password written into a device URL are hidden too, in the settings and in every log line and error text. The help report hides the same secrets.
+- 751ed00: Solar-only charging no longer rounds the car's power up past the solar power left over. With steps at 4.1 and 6.9 kW and 5.6 kW of sun to spare, the car was told to take 6.9 kW and the grid or the home battery paid for the rest; it now takes 4.1 kW. It still takes the higher step when the home battery is charging from enough sun to cover it. When the sun drops a little under the step the car is on, the step goes down after four readings, and at once when it drops further. The power goes up a step only after four readings at least 200 W over it, so sun that hovers at a step no longer swings the car between two steps. The charger's lowest step and the rule for when charging pauses are as before, so a short dip below the lowest step still does not stop the car.
+- 0fb80ae: A phone that connects through FTW Cloud several times at once can no longer leave a dead session in its place on the box. Before, a connection the box had just ended could still take that place if it finished at the same moment.
+- f6b5494: Removed two API routes that no page, app or assistant used: `POST /api/drivers/fingerprint` and `GET /api/ev/providers`. The setup scan still names the devices it finds on the home's network. FTW no longer names a device at an address or port you type in; pick its driver and test it instead.
+- d4d8656: Removed unused storage code. A box keeps its settings, history and prices through this update.
+- ee145a1: VAT can now be set to 0 %, for a home or business that pays none. Before, 0 was not saved and the box taxed prices at 25 % anyway. A home that never set VAT still pays 25 %, and now the demand charge, the peaks answer and the plan chart's price breakdown use that 25 % too, where they used 0 % before.
+- 017a451: Opening Settings → Weather and then saving another tab no longer sets the home's place to central Stockholm. A home that shares research data and never moved the pin is no longer shared as one in Stockholm; one that set its place keeps it.
+- 8ea44da: If the Energyplan worker stops between plans, for example when the system kills it for memory, the next plan now starts a fresh worker. Before, that one plan failed and fell back to the simpler built-in plan.
+
+## 0.198.0
+
+### Minor Changes
+
+- 57d28ab: Proposed: a box can be found over Bluetooth by the FTW app beside it. A box with no owner (no house password, agent or phone) hands the app the pairing link its Settings page shows under its QR, sealed to that one phone, so the owner pairs without opening the box's page; as with the first code made on the box's page, this accepts the FTW Cloud terms. A phone paired as an owner can send the box back to how it came, a factory reset: the box asks FTW Cloud to forget the home, then its owner, phones, settings, history and keys go and it starts as new. The setup service goes on the air when FTW starts, whatever network the box has and whether or not it has an owner, and stays on for a minute and a half with no phone there: it goes off the air 90 seconds after the box started or after the last phone left, and comes back when the box starts again. A phone that is connected keeps it on. `FTW_NEARBY_ALWAYS_ON=1` keeps it on for as long as FTW runs, for a test box (`scripts/testbox.sh install` sets it). A box with no network gets one from the phone beside it, before pairing: the iPhone pairs with the box over Bluetooth through iOS's accessory card (LE Secure Connections, Just Works), shares the Wi-Fi it is on or one the owner types, and the box joins it through NetworkManager; only a box with no owner takes a network this way. Where NetworkManager runs, the installer lets the `ftw` account save and join a Wi-Fi network through a polkit rule, and nothing more. Once paired, the app can ask the box to look for devices on the home's network (`/api/discovery`, a job the app polls) and add the Modbus devices a driver recognises one at a time (`POST /api/devices/add`, the same save as the settings page), each tried first. Needs Bluetooth on the computer and Linux with BlueZ; the installer lets the `ftw` account use it, switches Bluetooth on where Raspberry Pi OS ships it off, and lets a phone whose app was installed again pair anew (BlueZ `JustWorksRepairing = always`). The protocol, and treating nearness as proof of owning a box with no owner, await review. On balenaOS (`deploy/balena`) Bluetooth setup works too: Core reaches the host's BlueZ and NetworkManager over the host's D-Bus, runs as root because balenaOS lets root alone ask NetworkManager for a network, with no capability, no way to gain a privilege and its own files read-only; a new device starts empty and waits for its owner (`FTW_CLAIM_LINK`), and, since balenaOS's BlueZ cannot be told to let a phone pair anew, a new box forgets the Bluetooth bonds it finds, once, when it first starts (a box that restarts in the middle of its first setup keeps the phone's bond), and the box switches the adapter off and on before it goes on the air, because an adapter balenaOS switched on at boot can leave a phone's pairing unanswered (`FTW_NEARBY_OWNS_BLUETOOTH=1`, never set where the computer's Bluetooth is also its owner's). A scan for devices leaves the computer's own container networks alone: Docker's, and balenaOS's bridge, supervisor network and VPN. While a phone sets a new box up, Core holds balena's update lock (`FTW_SETUP_LOCK`), so the supervisor waits with a restart or a reboot until the setup is over: three minutes after the phone was last at the box, thirty at the most.
+- 8115447: A home set up from the FTW app can turn on the plan there. Until now it only measured: the app had no way to give the price area, the main fuse and the battery's size, so FTW controlled nothing until they were set elsewhere. `GET /api/setup/plan` says which batteries FTW can control, and `POST /api/setup/plan` saves the owner's three answers, waits until the meter answers, turns control on and restarts in the planner mode, without selling from the battery. A home with nothing to control is not asked.
+
+### Patch Changes
+
+- 1cdbd36: Settings → FTW app → Statistics no longer mentions a relay for the daily fleet report. No release ever used one: the report goes straight to FTW Cloud, which sees the box's address while the request is open and does not save it. What the box sends and where has not changed. `GET /api/fleet-ping` no longer carries `through_relay`, which was always false.
+- fe23696: The app stops saying "Paused · meter stale" as soon as the meter is read again, instead of at the next reconnect.
+
+## 0.197.0
+
+### Minor Changes
+
+- f3ea488: A house can now learn one common heat model for its heat pump, water-heated rooms and electric floors, in shadow. Each gets the same 41 factors, and a challenger that holds back factors that have misled it runs beside the first. `/api/thermal/twins` shows their guesses, errors and trust under `zones`. It runs only where the owner has put a `heat-twin.json` in the data directory, and it plans and commands nothing.
+
+### Patch Changes
+
+- ce00297: Two of the bundled drivers move to their newest versions.
+  
+  - Ferroamp (`ferroamp` 2.3.0): FTW sends the EnergyHub one command at a time and waits for its answer. Before, the hub refused most commands, and one that FTW sends only once, such as the release of a solar limit, could be lost. A battery under 1 % is also read as under 1 %. Before, 0.9 % was read as 90 %, so FTW could ask an empty battery for power.
+  - Tesla over Bluetooth (`tesla_vehicle` 0.4.0) says the car is at the site, and reads it again when FTW asks at a plug-in, so FTW asks less often which car it is.
+- 2ef2070: When the plan buys cheap power for the battery, the battery now keeps its charging power if the house draws more than expected. Before, every extra kW in the house came off the battery, as if the site paid a peak-power fee. The fuse and your import limit still cut the charge, and a site with a peak-power tariff still holds its import to the plan in the hours the tariff counts.
+- c3bc1ce: Preserve owner-entered vehicle SoC across a charger socket reconnect when the same charger and charging session are verified.
+- 8856698: The plan no longer holds a battery to the power it takes when it is almost full or almost empty. Most batteries ease off there by themselves, and since v0.189 the plan could take that low power as the limit for the whole day, so a 9 kW battery charged at under 4 kW. Limits learned before this update no longer steer the plan, so there is nothing to reset. A battery that gives a steady share of every order no longer has its plan lowered again and again.
+
+## 0.196.0
+
+### Minor Changes
+
+- e7e3367: Charge now can run for a set time, up to four hours, and then hands the car back to the plan. The time survives a restart of the box, and the box tells the apps when it ends.
+
+## 0.195.1
+
+### Patch Changes
+
+- e01f657: A box with a large history can make full backups again. FTW copied the history row by row, so a history of many gigabytes ran into the two-hour limit on a Raspberry Pi and no backup was made, and a USB stick took many times the backup's size in writes. It now copies the database as it lies on the disk. The check of the finished backup still takes a while: half an hour for 10 GB on a fast computer. Backups made before can still be restored.
+
+## 0.195.0
+
+### Minor Changes
+
+- 54abd10: FTW now looks for silent damage on the disk it runs from. A worn SD card can lose data without any error until a command or a restart fails. Every night, and once soon after a start, FTW checks its databases, its own program files and, on Debian and Raspberry Pi OS, the system's files against their packages' checksums, and reads the kernel's disk errors. Damage shows on the dashboard, in `ftw status` and in `/api/health`. If you have notifications on, it also reaches you through ntfy or web push; the `disk_damaged` rule turns that off. FTW repairs nothing by itself: copy a full backup to another disk and replace the card.
+- 75d18da: FTW now makes full backups by itself. Give it a directory on another disk, such as a USB disk or a network share, under Settings → System → Backup: it makes a checked backup there at once, then one every seventh night, and keeps the four newest of its own. If `state.backup_dir` already points at another disk, this starts with the update; `state.backup_every_days: 0` turns it off. With the disk out FTW writes nothing to its own card and tells you, in `ftw status`, on the Backup card and, with notifications on, through the new `backup_overdue` rule. The same card makes a backup on demand and downloads it to your computer.
+
+## 0.194.0
+
+### Minor Changes
+
+- 3da6504: An external system can keep the batteries inside a state-of-charge band for a time, or ask them to be inside it at one moment.
+  
+  `POST /api/battery/soc-bands` adds or replaces a band. A minimum alone is a floor, a maximum alone is a ceiling, and both is a band the planner works inside. A target is that band pinched shut. `POST /api/battery/goal` is the same list: a minimum-only point. Overlapping bands that cross are refused. While the site is off the grid the band is released, minimum and maximum. FTW does not write the inverter's minimum-charge registers.
+
+### Patch Changes
+
+- 30b2f32: A driver that runs from your own file can go back to FTW's version. In Settings → Devices, open **Versions** and press **Use FTW's v… instead**. FTW saves your file, and **Use this** runs it again.
+
+## 0.193.0
+
+### Minor Changes
+
+- c8f1ca3: The house reserve can now be under 5 %, down to 0, so FTW uses the whole
+  battery. Set it in Settings → Planner. Until you do, nothing changes: FTW plans
+  to 10 % and never discharges under 5 %. A minimum level the inverter reports
+  still holds, and a Ferroamp battery stops at 15 % until you set its own Min SoC
+  under Settings → Batteries. A config file that already says
+  `planner.soc_min: 0` used to mean 10 % and now means 0.
+
+### Patch Changes
+
+- d3acc1b: An assistant can now change a driver that came from the signed driver channel,
+  such as the Home Assistant charger. FTW gave it the signed build and then
+  refused every draft made from it. It now gives the plain source inside the
+  build, which the assistant can edit, test and try on the device.
+- 2bc2e39: A car that Home Assistant or TeslaMate sends over MQTT can now be set up in
+  the browser. Settings > Devices and the setup guide ask for the VIN, and for
+  the topic Home Assistant publishes to or the car's number in TeslaMate.
+  Without a VIN the driver reported nothing. The connection test now waits 40 s
+  for a car from Home Assistant, whose example automation sends every 30 s.
+- b5c2511: When FTW runs on a Mac, its connection to FTW Cloud over QUIC no longer hangs
+  when another program already uses the port it was given. Nothing changes on
+  Linux.
+- 17bfdef: The driver editor opens in Home Assistant again. "Edit and try" answered
+  "could not load …/ace.js", because the Home Assistant address was added twice
+  to the editor's files.
+- 6c5c370: Saving settings no longer stops a car that charges on three phases. The save
+  lost which phases the charger's last order used, so FTW counted the whole
+  order on one phase, saw no room under the main fuse and paused the car for
+  about 40 seconds.
+- 2a2891b: A car with a departure goal now charges from solar the inverter would otherwise cut, instead of from the grid earlier in the day. Where the solar peak is larger than the battery can take plus the export limit, Core's reserve plan lets the car charge through whole slots of that peak. When those slots do not add up to the goal exactly, the car takes one more slot of solar that would be cut and ends a little above its goal, never above its charge limit, instead of buying the rest from the grid.
+- cc8ea66: A car with a departure goal no longer loses its cheaper charging slots when the battery discharges into export ahead of a solar peak in arbitrage mode. Core's reserve plan gave the car's last bit of energy to such a slot, where the plan's own checks forbid a car charging while the battery drives export, and then kept the first plan, charging the car at the price of the earliest hours. It now gives that energy to the next cheapest slot.
+- 7e018cb: The setup guide's last step links the FTW app for Android on Google Play beside the iPhone app.
+- a4b014b: A start/stop charger on the recommended power step is no longer shown as
+  limited while it charges at its full current. The step has room for 240 V, and
+  FTW read it at 230 V as 16.7 A from a 16 A charger. FTW still warns when the
+  charger offers less than its full current.
+  
+  A device test of a driver an assistant wrote no longer fails now and then with
+  "ended without a complete result". The test could run out of address space
+  before it used the memory it is allowed.
+
+## 0.192.0
+
+### Minor Changes
+
+- d332b83: An AI assistant you let control the box can now steer the batteries, the solar
+  and the power limits, not only the charger. For at most 30 minutes, and within
+  the power you allowed, it can charge, discharge or pause the battery, limit
+  the solar, and let the battery help the car. What lasts longer waits for your
+  yes: the hourly import limit, the peak limit and the grid target, a heat
+  pump's own settings, and a battery test. Your own hold always goes first, and
+  removing the assistant ends what it started at once. An assistant you already
+  let in gets none of this until you add it.
+  
+  The peak limit now survives a restart, also when Home Assistant set it, and a
+  manual battery hold no longer resets your grid target. With peak shaving the
+  battery now goes back to rest when a hold ends, instead of staying at the
+  hold's power.
+- 06617f1: With two or more cars on one charger, FTW now names the car that is read at
+  home with its cable in after the plug-in, instead of asking which car it is.
+  This needs a car source that says where the car is, such as the Tesla
+  Bluetooth driver from version 0.4.0. At such a plug-in FTW asks each car that
+  could be on the charger for a reading at once; it does not wake a sleeping
+  car. FTW still asks when two cars both say their cable is in, when another
+  charger has a cable in, or when no car has been read since the plug-in. A
+  car you pick yourself is kept.
+
+## 0.191.0
+
+### Minor Changes
+
+- 4a2fcac: A charger that only starts and stops, such as a Zappi, can now start when 6 A
+  per phase fits instead of its full current. Turn on "The charger balances its
+  own load" under Settings > Devices. Do that only if the charger has its own
+  current clamp on the main supply and a grid limit at least 1 A below FTW's
+  main fuse. The charger then sets its own current, FTW no longer warns when the
+  power varies, and FTW still stops it if the main fuse is over its limit. While
+  a peak import limit is set, the full current must fit first, as before. The
+  home battery does not raise its output for such a car before the charger has
+  reported its new power. Self (manual) now says that the home battery also
+  covers the car.
+
+## 0.190.0
+
+### Minor Changes
+
+- 64671dc: An AI assistant you gave the setup right can now change every setting you
+  can change on the box's page: your cars and how fast each one charges, which
+  car is on a charger, alerts, driver versions, learned forecasts and FTW
+  updates. Each change waits for your yes in the chat. Who has access to the
+  box stays yours alone, and control of energy keeps its own right and limits.
+- 38c0af2: Say how fast each car charges. Settings → Cars on the box's page has a "Charges at most" choice for every car: 3.7, 7.4, 11 or 22 kW, with the phases the car uses. The plan then holds to the car when the charger gives more, so a car that takes 11 kW on a 22 kW charger starts in time. A car on one or two phases is planned right from its first slot, before the site meter has seen it draw. A car nobody has set is planned at the charger's power, as before.
+
+### Patch Changes
+
+- be2e224: 27 of the bundled drivers move to their newest versions.
+  
+  - Most inverters, meters and chargers are read again by themselves when they were asleep or silent as FTW started. Before, some stayed without a serial number or a reading until a restart. This covers CTEK, Deye, Ferroamp, Fronius, GoodWe, Growatt, Huawei, Kostal, SMA, Sofar, SolarEdge, Solis, Sungrow and Victron.
+  - A register that does not answer gives no reading instead of 0 W on Huawei, MyUplink, Pixii, SolarEdge PV, Solis string and Sungrow.
+  - Easee: a switch between one and three phases waits until the charger has stopped, so the new phase count takes effect. An Easee that FTW steers pauses when FTW starts and charges again at FTW's first order. One that FTW only reads is left alone.
+  - HeishaMon can be set to read-only with `control: false`.
+  - Tesla over Bluetooth now says whether the cable is in, so FTW can tell which car is on a charger.
+  - Deye SvK (`deye-svk`) starts again. Before, it stopped at the serial number.
+- b1c1ea5: The plan splits a car's charging only when the split saves more than a start
+  costs. A start now costs energy at the home's own electricity price: 0.05 kWh
+  on a mild night and 0.5 kWh at -10 °C, when the car heats its battery. It was
+  a fixed 5 öre, in every currency and weather. FTW's own planner follows the
+  same rule as Energyplan.
+- 11cd1f5: Core tells a charger's driver at start whether a loadpoint uses it, as
+  `config._loadpoint`. The driver can then stop a charger FTW steers when FTW
+  starts after a crash, before the first order, and leave a charger FTW only
+  reads alone.
+
+## 0.189.1
+
+### Patch Changes
+
+- 2bffb55: FTW now suggests 11,040 W when you add a 16 A start/stop charger on a 230 V three-phase site with a 16 A limit. It explains why other loads can keep the charger waiting. Assistants with permission to read the configuration can check the same suggestion before you add the charger.
+  
+  Use Check charging in Settings > Chargers to compare a manual request, FTW’s command and the latest measurement. You can review and copy a short summary. Assistants with live and health access can explain common stops without reading logs or private settings.
+
+## 0.189.0
+
+### Minor Changes
+
+- f829992: An owner's AI assistant can now give the owner a link that connects the FTW
+  iPhone app to the box as an owner's phone, also away from home.
+  
+  The assistant needs the setup right. The box makes the link only while it
+  has no phone at all; after that, add the next phone in the FTW app on a phone
+  already connected, or on the box's page under Settings → FTW app. The link
+  works once and for five minutes, and a new QR code on the box's page
+  replaces it. The box must be linked to FTW Cloud. Settings → FTW
+  app now says "Added by your assistant" beside a phone that came this way.
+- 5ae12ed: `GET /api/backup_reserve` shows what the backup reserve costs: `cost_ore`
+  over the plan's horizon and `cost_per_day_ore`, the grid cost of holding it
+  back net of the energy it keeps stored. Core prices it in the background
+  after each plan with a reserve; with several batteries it stays unknown.
+- d2f23f8: A backup reserve keeps energy in the battery for a power cut: a share of
+  its capacity, or what the house draws over the next hours by the cautious
+  forecast. Set it with `POST /api/backup_reserve` (`{"kind":"percent","value":30}`,
+  `{"kind":"hours","value":4}` or `{"kind":"off"}`); it is stored and holds
+  across restarts. The planner never plans discharge under it, and dispatch
+  stops discharge at it in every mode, the hourly import limit included. Only
+  fuse protection may use the energy under it, since a tripped main fuse is an
+  outage too. A battery under its reserve refills at the cheapest price, at
+  the latest 12 hours after it fell short, in a mode that may charge from the
+  grid; in self-consumption the reserve is a floor that solar refills.
+  `GET /api/backup_reserve` shows what the plan does for it. The settings
+  screen follows.
+- 7a12034: A battery goal asks for at least a charge level by a time, for example a full
+  battery before a planned power cut. Set it with `POST /api/battery/goal`
+  (`{"soc_pct":80,"by_ms":...}`), up to 7 days ahead; a new goal replaces the
+  old, `DELETE` clears it, and it ends when it is due. It holds across
+  restarts until then. The planner charges for it at the cheapest time it can
+  and shows the shortfall when the battery cannot get there in time. A goal
+  above the battery's top charge level is planned at the top, and
+  `GET /api/battery/goal` says so. In self-consumption it is met from solar
+  only.
+- 8e9d7a9: FTW follows the minimum charge level the inverter itself holds. When a driver
+  reports `min_soc_on_grid_fract` and `min_soc_off_grid_fract` on the battery,
+  the on-grid value replaces the configured minimum for dispatch and for the
+  planner and for the battery-boost reserve check; the configured `soc_min` is
+  only a fallback for inverters that do not report it. The app shows each level
+  and where it came from (inverter, config or unknown, also in Settings →
+  Batteries), notes when the config differs, and, while the house is off the
+  grid, shows how much backup energy is left above the off-grid minimum and how
+  long it lasts at the current load. Off the grid FTW still only observes.
+  `batteries.<name>.soc_min_off_grid` is the config fallback for the off-grid
+  level. With no value from either source, the level reads unknown and the
+  planner keeps its existing behaviour.
+- 5e377e0: The planner now plans each battery within what it has shown it can do. When
+  the battery model has learned that the inverter holds grid import while the
+  battery charges, or that the battery stops at a DC current or power, each
+  slot of the plan stays inside that limit, at the battery's temperature now.
+  At night the plan then charges over more hours at what the battery can
+  take, instead of expecting its full power and falling short every quarter.
+  Bundles Energyplan 0.9.0, which takes these per-slot limits; Core's own
+  planner holds them too. A battery with nothing learned plans as before.
+- a7df3ef: An authorized app can set a battery charge goal or a backup reserve. An
+  assistant with the corresponding grant may ask the owner to approve the
+  change. An expired goal is refused even when approval arrives late.
+
+### Patch Changes
+
+- 64afffe: The box's approval page says in plain words what an assistant asks of the battery, and shows the deadline as a date and time.
+- 501c9a2: Plan battery goals against the requested minute. A steady grid and battery together no longer teach a permanent pack limit.
+- 4ab79ff: A charger set to three phases with a maximum below 6 A on each phase now charges. Three phases cannot run below 6 A each, 4.1 kW at 230 V. With a maximum of 3.8 kW, every planned slot went out as 0 W while the reason still said "plan", so the car did not charge and nothing said why. FTW now plans and orders the lowest three-phase level, 6 A on each phase, for planned charging, the deadline reserve, spare solar and Charge now. Where the phase mode allows one phase and the level fits, the order runs on one phase as before. Saving such a charger, and starting FTW with one, shows a warning with the fix. A Charge now request below 6 A on each phase of a charger set to three phases gets no order, and the status now says "Below 6 A a phase" instead of naming a charger limit or the main fuse. On a charger that can switch phases, such a request now runs on one phase.
+- d971593: A battery goal due in the current price slot no longer moves the car's departure in the plan, so the car charges before it leaves.
+- 72100b4: The dashboard no longer prints a minus sign on grid and battery power. Charts label their axes with sizes and name what sits on each side of zero: above it what adds to the grid meter's reading (import, charge, load, the car), below it what takes away (export, discharge, solar). Grid and battery values say their direction in a word, such as "500 W export" or "1.4 kW discharge", in tooltips, the live strip, targets, driver cards, the charger card's plan table, the per-phase watts under the fuse bars and the plan's safety note. A battery that misses its target reads "short" or "over" along the target's direction. The Overview flow shows each device's size with "charging" or "discharging" under it, and a battery FTW only observes says so under its title. Home use keeps its sign for now.
+- 6042ae2: A battery at its backup reserve stops discharging at once, also when it was covering the house, and with two batteries the other one takes over its share instead of the house buying it.
+- da9a7f4: The savings card on Overview now says why a figure covers only part of the
+  time. Since 0.175.0 a saving counts only time with known Home use, so a day
+  when a charger reported no power was partial with no mark at all. A figure
+  now gets its `*` when less than 95 % of its time was compared, and the note
+  says "Home use unknown at times", "Prices missing at times" or both. Hover
+  shows the share, for example "The box knew Home use for 67% of the time."
+  The bill beside the saving is the bill over that same time.
+- 2e6544c: Settings now offers a single charging step for myenergi Zappi and Home Assistant MQTT chargers set to start and stop only. Review the step under Settings > Chargers. FTW keeps your current limits until you confirm. Charge now explains when the step cannot start and hides the current slider on these chargers.
+
+## 0.188.1
+
+### Patch Changes
+
+- acfd591: Plain words for the claim code. The sign-in dialog no longer names the
+  `ftw claim` shell command: it asks for the house password, or the claim
+  code on the box's label if no password is set. Under Settings → Access,
+  the field for FTW Cloud's code says so, and the box's own claim code moves
+  to the end, after the ways to share access, so the two codes that go
+  opposite ways no longer sit side by side.
+
+## 0.188.0
+
+### Minor Changes
+
+- c165cce: A new box can join its owner's assistant through FTW Cloud with a claim
+  code (ADR 0014). A box with no owner and its claim link on waits on FTW
+  Cloud; the owner asks ChatGPT or Claude to set up FTW and types the code
+  when it asks. The claim lets the assistant read and set up the box, never
+  control it. The code comes from `ftw-box.json` on the FTW image, or the box
+  makes one; `ftw claim` shows it, and the welcome page and Settings → Access
+  show it with a switch for the claim link. `install.sh` asks "Set up with
+  your assistant?" and prints the code; `--no-assistant` says no. Five wrong
+  codes within an hour from one assistant key, each with a signed offer, lock
+  that key out for an hour; twenty from all keys lock the claim.
+  `ftw claim reset`, or the reset in Settings → Access, removes every
+  assistant and makes a new code; the label's code then no longer works.
+  
+  A box with an owner asks you to sign in before anyone at home changes who
+  has access: with the house password, or with the claim code if you have
+  not set one. The box itself, an owner's phone and a script with
+  `FTW_API_TOKEN` skip it. The page's one sign-in takes either. That covers
+  the claim reset and link, the first house password, every pairing code (a
+  guest's too), changing or removing a phone, turning FTW Cloud on or off,
+  turning the app link off, changing an assistant's access, sending alerts to
+  a browser, sharing the home's data for research, and listing, making,
+  downloading or deleting a backup. Reads, other settings and control stay
+  open. Wrong codes count per device, so one guest cannot lock the owner
+  out, and each sign-in with the code leaves an audit line. `ftw backup` on
+  the box needs no sign-in; under Docker without host networking, `ftw` says
+  to run it inside the container. The box itself is a
+  loopback request with a loopback `Host`; a `.local` name is not. No
+  assistant downloads a backup, whatever scopes it holds: the archive holds
+  the app link's Noise secret. Backups leave the code out. A reverse proxy on
+  the box must send a forwarding header, or Core takes its requests for the
+  box itself.
+
+## 0.187.0
+
+### Minor Changes
+
+- 2472fc2: A connected assistant can now fix or write a Lua driver from chat: read the driver a device runs, stage a change, test it read-only, run it on the device for up to an hour and keep it once it shows fresh readings. You agree in chat before each step. Settings → Devices lists each draft and running trial, with Revert now, Keep and Discard. The MyUplink replay fixture and the owner approval steps for assistant tests are gone. A new draft no longer starts over a running one, so a trial can no longer become permanent by accident. Only you can keep an assistant's driver on a device whose driver could only read, because a kept driver can write. Trial logs and errors mask the device's passwords so they do not reach the chat by accident; an assistant with setup access can still read credentials in backups, so grant it only to one you trust. Replacing a trial no longer extends it, and assistant trials on one driver get 3 hours in any 24.
+- 252333f: An owner's AI assistant can now try a Core fix on the owner's own native box.
+  
+  CI in `srcfl/ftw-candidates` builds the patch on the release and commit the
+  box runs and publishes it outside the release channels. With the owner's yes
+  in the chat, the box runs it for up to an hour and returns to its release
+  when the window ends, when the fix stops, when the box restarts or when the
+  owner reverts it. Core puts back `config.yaml` and the settings document when
+  a trial ends without keep; everything else the fix changed stays. Settings →
+  System shows a running fix, the files it changes and its patch's SHA-256,
+  with **Keep this fix** and **Revert now**. A fix runs with Core's full
+  rights, CI's test results come from the patched code, and its patch and logs
+  are public. Docker,
+  Home Assistant and boxes with an older launcher refuse fix trials;
+  `install.sh --refresh` updates the launcher.
+- 2105d75: A case sent to FTW now carries a tested fix, or is a report with the box's evidence when there is no fix yet. When you and your assistant fix a Lua driver or Core, the assistant prepares the case, you say yes, and FTW opens a GitHub issue with the code: driver fixes in device-drivers, Core fixes in FTW. A report goes the same way without code, labelled `community-report` instead of `community-fix`. Only boxes linked to FTW Cloud send cases. See and withdraw them in Settings → System → Cases sent to FTW. The manual report form, automatic startup reports, known-solution lookup and `ftw-launcher incident` are gone. Earlier unsent reports on the box are deleted.
+- b7e698c: A Modbus driver can be given longer to answer. Set `timeout_s` under its
+  `capabilities.modbus` (1 to 30 seconds; the default stays 5) for a device
+  slower than most, such as a gateway on weak Wi-Fi whose answers arrive just
+  after Core has given up and redialled.
+
+### Patch Changes
+
+- 560062c: Log which forecast learning revision components changed, including meter, measurement options, weather settings, driver entries and script digests, timezone, and confirmed device identities. Existing identity receipts pick up component fingerprints at startup without changing learning reset behavior.
+- 9d5c56f: Open the live `GET /api/savings/night` window at 22:00 on the household clock
+  instead of continuing to show the previous night until midnight.
+- e2cb7e8: Settings → Access ticks setup when an assistant asks for it, because the owner already chose "Set up and configure" on FTW Cloud's page. The text now says what the right allows: setup, trials of driver and FTW fixes on the box, and sending fixes or reports, each after a yes in the chat.
+
+## 0.186.1
+
+### Patch Changes
+
+- fe2fd7a: Settings → Chargers now shows the OCPP server's answer the first time you open it. Before, on a box with no charger yet, OCPP connection settings stayed on "Checking the OCPP server…" until you left the tab and came back, and a newly loaded EV driver or a connected OCPP charger was not offered under Add charger either.
+
+## 0.186.0
+
+### Minor Changes
+
+- ef9197e: Charge two cars on one dual-outlet OCPP charger. FTW keeps each outlet's status, transaction and meter apart, so one car leaving no longer hides the other, and both sessions close with their own energy. Name an outlet as `<charger id>:1` or `:2` in a charger entry to give it its own current limit; a charger entry that names the plain id works as before.
+
+## 0.185.0
+
+### Minor Changes
+
+- 59ed4f7: Develop Lua drivers with an assistant and test them from Home Assistant or the FTW web UI. The owner chooses a real device for read tests and can open a temporary live trial for a configured driver that needs its normal connection. Chat reports the exact draft's fresh readings.
+
+## 0.184.0
+
+### Minor Changes
+
+- 7cb093a: An assistant can run a MyUplink Lua draft in FTW with built-in HTTP test data. The result shows the runtime, input type and metrics from the draft. The test needs no MyUplink login and leaves the installed driver running.
+
+## 0.183.0
+
+### Minor Changes
+
+- 3cc92cd: Review and send a case to FTW from Settings or from a draft prepared by your assistant. Keep the case queued during an outage and follow its status through a private link. Native and Home Assistant startup observations can help report a problem after Core restarts.
+
+## 0.182.0
+
+### Minor Changes
+
+- 9e945ec: Let an FTW assistant draft Lua, debug a live MQTT reading with the owner, and repeat tests on the same connection for up to 15 minutes. Keep trial readings out of production control and let the owner take the exact tested source to the local driver editor.
+
+## 0.181.3
+
+### Patch Changes
+
+- 5a1ee00: Add connection settings for myenergi Zappi and Home Assistant MQTT chargers. Give both drivers enough time to report a reading during the connection test.
+
+## 0.181.2
+
+### Patch Changes
+
+- ff3fb8e: Turning research sharing off now stops the uploads and forgets the key, and
+  the days already sent stay with research. To have them deleted, the owner
+  emails the research id, which Settings shows while sharing is on. A box that
+  began sharing before this change keeps its promise: turning it off still
+  deletes what it sent. `GET /api/research/share` says which with
+  `stop_deletes`.
+
+## 0.181.1
+
+### Patch Changes
+
+- e7976c0: The box answers `GET /api/savings/night`: last night from 22:00 to 07:00 on
+  the household clock, or the night under way. It gives what the night cost and
+  saved, the energy bought and sold, and when the car, the battery and the sun
+  ran, with a start and a stop for each. A battery that rests between planned
+  quarters counts as one charge. The Night card in the phone app reads it.
+
+## 0.181.0
+
+### Minor Changes
+
+- 68e4b9e: While the house is off the grid, FTW leaves it to the inverter. A fresh
+  off-grid report from an inverter stops control at once, before the outage
+  debounce, and an unknown grid reading, a config reload or a restarting
+  driver does not turn it back on; only a fresh on-grid report from every
+  inverter does. Dispatch closes with the reason `off_grid`, and FTW sends the
+  battery and inverter nothing: no setpoint, no PV curtailment, no phase
+  change, no resume and no default mode, not even once on the way in. The
+  house runs on the inverter's own backup logic. Chargers stay at a plain
+  0 W hold, so a car does not drain the battery that keeps the house up.
+  Manual commands are refused with `off_grid`.
+  
+  To charge a car anyway, send `force_off_grid: true` with Start or Resume on
+  `POST /api/ev/command`, or with a charge on `POST /api/v2x/command`. That
+  one charger then charges, within the main fuse and import limits and without
+  a phase change, until its session ends or the grid is back; a restart or the
+  next outage starts at 0 W again. FTW does not know how much power the
+  inverter can give off grid, so the risk is yours. Before it forces a charge (the
+  V2X panel, or Charge now on a charger) the dashboard asks for confirmation
+  with that warning; cancel sends nothing. A forced command's
+  response carries a `warning` field and FTW logs a warning line. `/api/status` shows
+  `control_authority: inverter`, the plan as suspended, the forced chargers in
+  `off_grid_forced`, and the battery level and backup load the inverter
+  reports. The dashboard shows an off-grid banner in English and Swedish. A
+  site whose inverters report no grid state behaves as before.
+
+### Patch Changes
+
+- 007efb2: The agent catalog says the web app and the phone apps are open source again
+  under the AGPL, and links their repositories. The README and roadmap say the
+  same.
+- 578bbed: A car on a charger FTW can only read, such as a Tesla Wall Connector, no
+  longer keeps solar from the home battery. With solar-only charging, FTW held
+  the car's lowest charging power back for it, but it could never start the
+  car, so that solar went to the grid. The plan now leaves such a car out, and
+  FTW stops sending the charger a command it refuses every few seconds.
+
+## 0.180.2
+
+### Patch Changes
+
+- f64505b: The app and FTW Cloud get the solar meter's scale: field 15, `pv_rated_w`. It is the inverters' rated AC power when every solar driver reports one, else the panels' rated DC power from the config, and it goes only while the box measures solar.
+
+## 0.180.1
+
+### Patch Changes
+
+- a87843a: Devices lists every driver in the signed driver channel when you add a device, without pressing Look for more drivers. When a channel fails, the note says why.
+- 14857bc: When the box cannot fetch the signed driver channel, it tries again after a minute instead of the next day. A box that starts before its network is up now sees new drivers within minutes.
+
+## 0.180.0
+
+### Minor Changes
+
+- 0312018: Bundle Energyplan 0.9.0 (`v0.9.0-beta.3`, source `d1b8be93`). Faster and more reliable planning. On a Raspberry Pi 4, beta.2 proved a plan for all 500 recorded home-box replans (up from 478/500) at half the p95 time with no deadline overruns, and proved 47% more plans on the core gate corpus at lower total cost with no regressions. Beta.3 adds faster planning for cars that send power back (V2X); it has not been measured on a Pi 4. Optimizer and forecast protocols v1 remain unchanged.
+
+## 0.179.0
+
+### Minor Changes
+
+- c403700: A car keeps a goal per weekday: a level and a ready time for each set of days, such as 80 % by 07:30 on weekdays and 60 % by 10:00 at the weekend, and one once goal beside them for a trip. The charger runs the once goal until its time, then the goal for the car's next departure. A car's single goal becomes a list of one and charges as before. Apps that know one goal keep working: what they save sets exactly the days it names, and no other goal is lost. The box lists `car.goals` so the apps know they may send the list.
+- 5569b39: The plan an app reads or is pushed now gives each charger its planned
+  quarters: the power in each, the part of it bought from the grid, the car's
+  expected level at the end of each when the box knows the car's level and
+  capacity, and what the charge should cost. All of it comes from the plan the
+  box already acts on. See "A car's plan" in `docs/protocol.md`.
+- b24c2d5: The plan an app reads (`plan.get` and the plan the box pushes) now carries each heat zone's plan as `heat`: the zone's id and name, the value the plan holds on its control in each quarter (a setpoint in °C or a heat-curve offset), the electricity it expects the zone to draw, and `write`, which says whether Core writes the plan to the device or only shows it in shadow. The box pushes the plan after each heat plan and when it hands a zone back to its device. A site without heat zones sends the plan as before, and older apps ignore the field. `GET /api/heat/plan` gains `written` and `strategy` per zone.
+
+### Patch Changes
+
+- 5269281: The box answers `price.summary.get`: its stored electricity prices as one row per day or per month, in its own time zone, with the mean and the lowest and highest slot for spot and total, and how much of each day or month it has prices for. The phone app's price history (week, month, year) can now show a year of prices without fetching 35 000 quarter-hours.
+
+## 0.178.0
+
+### Minor Changes
+
+- 74131df: Heat zones can now be planned. A new `heat` section names each zone's
+  sensor, control, boundary, heat output, target and hard band, and the owner's
+  own rules: price comfort, peak relief and a least saving per day for all
+  zones together. No number has a default. Core plans every quarter from the
+  thermal twins, the stored prices and the weather forecast, and shows the plan
+  and what it would save at `GET /api/heat/plan`. Nothing is written unless
+  `heat.write` is on; then a zone's setpoint is held through the same control
+  holds as an operator's request, only while its twin is trusted, the least
+  saving is reached and the site meter is fresh, and the device is handed back
+  to its own default otherwise. A device that drops a written value by itself is
+  written again before it does. Only space heat is written, and a device that
+  keeps a value until told otherwise is held at most one declared step from its
+  own default.
+  
+  A zone can name its heat input (`heat_input: "<driver>/<metric>"`), so a room
+  sensor on one device, such as an underfloor gateway, learns against the heat
+  of another, such as a heat pump's estimated space heat. A sensor named in
+  `heat.zones` is learned even when its driver does not declare it.
+  
+  A zone can be heated by a heat pump (`source: heat_pump`) with the owner's
+  efficiency and heat curve, and planned through a declared curve offset with
+  the owner's figures for what one unit does.
+  
+  Every plan is logged to `heat-shadow.jsonl` in the data directory, one line
+  per zone and quarter: what the plan and the device left alone would do in the
+  quarter starting, and how the quarter that ended came out against what was
+  said for it, with the zone's temperature at both ends, the heat input's
+  energy over the quarter and how much of it was covered by fresh readings. In
+  shadow the device runs itself, so the left-alone prediction is what the
+  readings can confirm before `heat.write` is trusted. Each quarter also gets
+  the temperature the planner's own model gives for the heat that actually went
+  in, which tests that model whoever controls the zone, and the electricity it
+  took and what that cost at the quarter's price. For a heat pump that
+  electricity is the whole pump's draw, hot water included. The file is moved
+  aside at 32 MB.
+  
+  A zone whose `boundary` is a measured temperature is now learned against that
+  temperature, the one the planner uses, and not against outdoors. Its twin
+  starts over once. A floor holding less than 1 kWh/K can be trusted.
+  
+  A thermal twin reads the outdoor temperature every minute. Before, a forecast
+  fetched in the second half of a window lost that window, and a fetch every
+  three hours could keep a twin from ever being judged.
+
+### Patch Changes
+
+- bee4d8d: A battery boost now makes the home battery cover the car. In the planner
+  modes a boost was only a permission: a plan that kept the battery for later,
+  or charged it, left the boosted car on the grid. While the charger reports
+  the car drawing and a battery is above the boost's reserve, the battery now
+  discharges to cover the house and that car, down to zero import, and never
+  exports for car power the meter no longer shows. In the modes that never
+  sell, it keeps the same small import margin as without a boost. A planned
+  battery charge from the grid waits until the boost ends.
+- bee4d8d: A battery boost follows the car down at once. When the boosted car slowed
+  or stopped, the battery eased down by about 1 kW every five seconds and
+  sold the rest to the grid for up to a minute. It now cuts its discharge on
+  the next tick, past the slew limit, and in the modes that never sell it
+  reads the latest meter sample to do so.
+- 44f8a63: Bundles sonnen 2.1.0 (srcfl/device-drivers#237), so FTW can control a
+  sonnenBatterie through its local API v2. Control needs
+  `capabilities.http.allow_write: true`; without it the driver only reads.
+  Each session switches the unit to manual mode with a confirmed PUT before any
+  setpoint. With no command for 60 s, the driver hands the unit back to its own
+  automatic mode, and it does the same in default mode and on shutdown. A
+  setpoint left by an earlier run is cleared at start. Discharge has so far
+  been tested only against a simulated unit.
+- 7cae6a0: The heat planner no longer stops and starts for a sliver of price: a change
+  of value must earn a share of what one slot at full output costs, so a price
+  that wobbles by a couple of percent gives 11 changes a day instead of 74 at
+  about 0.4 % higher planned cost. Two rules the owner sets are added to the
+  planner, both off at zero and with no default: a least saving a day's plans
+  must reach together before they are acted on, and a short price peak a zone
+  may sit through at the bottom of its band.
+- 87264e2: Lua drivers can now send `host.http_put(url, body, headers)`. It has the same
+  safety gates as `host.http_patch`: it needs `capabilities.http.allow_write`,
+  stays inside `allowed_hosts`, refuses redirects and cannot write during a
+  fingerprint probe. Some device APIs, such as the sonnenBatterie JSON API v2,
+  accept settings only through PUT. No existing driver changes behaviour.
+
+## 0.177.1
+
+### Patch Changes
+
+- f2945ef: The bundled `ferroamp` driver, 2.2.0, never sends the EnergyHub a setpoint
+  above the limit the hub reports when it refuses one ("Max allowed power level
+  is 18000.0 W."), or above `ehub_max_w` when set. It now scales a setpoint by
+  what the ESOs measurably deliver, so a site where one ESO stands at its limit
+  reaches its target instead of about 75% of it. Multi-ESO sites report power,
+  SoC and fault code per ESO (srcfl/device-drivers#299). Planner PV curtailment
+  accepts this version, whose pplim commands are unchanged.
+  
+  The bundled `solaredge_pv` 1.2.3 and `solaredge_legacy` 0.3.4 drivers read the
+  serial number only once the inverter answers, and ask again every five
+  minutes rather than never after three misses. An inverter asleep at a restart
+  no longer leaves the forecast identity pending until the next restart
+  (srcfl/device-drivers#298).
+- 9754e12: The plan no longer assumes an empty house after a restart while FTW waits to confirm a device's identity, for example when the solar inverter does not answer yet. It now plans with a typical household load at the configured yearly level until the learned model can be used. A house load of 0 W now counts as missing data: Core falls back to the older forecast or `planner.base_load_w`, and if neither gives a load it reports the failure instead of publishing a plan that holds the battery idle while the house imports.
+
+## 0.177.0
+
+### Minor Changes
+
+- b46741b: Settings → Planner has a Battery wear field: what each kWh the battery delivers costs you in wear, in öre (or your currency's minor unit) per kWh. Both planners count it in every mode, so the battery cycles only when a cycle earns more than it wears. It defaults to 0, which keeps today's plans. Savings figures stay on real prices. Energyplan receives it as each battery's `cycle_cost_per_kwh`; the YAML key is `planner.battery_wear_ore_kwh`.
+- 51c8e8c: Settings → Chargers has a Car choice for each charger: Any car, one of your cars, or Visitors. A charger set to a car names that car at plug-in when neither the charger nor the car says otherwise, and never guesses another car; if that car is away, FTW asks. A charger set to Visitors charges a visitor without asking which car it is, unless a tag or the car itself says otherwise.
+- 3cca3c6: FTW now says when a device's MQTT broker is not connected. After 30 seconds down, the device shows degraded with the reason, for example "MQTT broker 192.168.1.50:1883: not authorised", and the overview names it, even while its other protocol keeps reading (a CTEK charger on Modbus + MQTT). The reasons are "not authorised", "connection refused", "unreachable", "address not found" and "connection lost". It clears when the broker is back. Freshness is unchanged: readings that arrive still count as live. The help report and `/api/health` count it too.
+- c1d9d6f: An OCPP charger with no password field can now carry the password in its address: `ws://<box>:8887/<password>/<charger-name>`. FTW checks it like a Basic-auth password and never logs or shows it. FTW also logs every refused charger connection with the reason, at most once a minute per charger, so a charger that never appears leaves a trace.
+
+### Patch Changes
+
+- 1510d55: The plan's saved diagnosis now keeps PV spill and each slot's grid limits. A plan restored after a restart shows where surplus PV went, and analysis can check it against the export limit.
+- 920017a: Forecast caution no longer fills the battery too early before a solar peak above the export limit. The cautious plan now keeps the battery room the full forecast needs, so less solar is curtailed at the limit.
+- 25dcfdc: The grid tariff warning in Settings → Price now appears below 26 öre/kWh, the lowest Swedish energy tax (26.4 öre excl. VAT in the northern municipalities with the reduced rate), instead of below 60 öre. A northern household with no transfer fee per kWh pays about 30 öre on top of spot and no longer sees a warning for a correct number. The field's help now says what it holds: the transfer fee, energy tax and the retailer's mark-up, excluding VAT.
+- 5c27ec2: Adding a CTEK Chargestorm with the Modbus + MQTT driver in the setup guide now fills both hosts from the one address you give, since the charger runs its own broker. Before, the MQTT host stayed empty and the connection test said "mqtt host: missing host". Settings → Devices now describes the MQTT host as the device itself or the broker it publishes to.
+- 42a787b: A solar peak larger than the battery can take plus the export limit no longer stops the plan before the peak. On a site where FTW cannot curtail solar, Core's planner now charges the battery as hard as it can, holds export at the limit and marks the rest as solar the inverter must cut ("PV above export limit"). It keeps the battery room for that peak whenever it can, even when a negative price would pay to fill it early or a wear price is set, and forecast caution keeps that room too. Energyplan still reports such a day as infeasible, so the plan comes from Core's planner until Energyplan learns the same.
+- 7d43d6b: A car with a departure goal no longer cuts the plan short on a day when the solar peak is larger than the battery can take plus the export limit. Core's reserve plan, which it uses for a car with a goal and when price optimisation fails, now charges the battery as hard as it can, holds export at the limit and marks the rest as solar the inverter must cut ("PV above export limit"), as Core's main planner does. Before, it published a plan that ended before the peak.
+
+## 0.176.0
+
+### Minor Changes
+
+- c2aea63: FTW's MQTT topics move from `forty-two-watts/` to `ftw/`: state, commands
+  and status, for example `ftw/cmd/mode` and `ftw/state/plan_json`. FTW's
+  entities in Home Assistant follow by themselves and keep their IDs and
+  history. Automations that publish or subscribe to the old topics directly
+  must change to `ftw/`. FTW clears the old retained status when it connects,
+  so nothing shows the old prefix as online.
+
+### Patch Changes
+
+- de931f9: The bundled `vag_vehicle` driver, 0.3.1, selects the newest SoC reading by
+  measurement timestamp and explains its selection in bounded, VIN-masked logs
+  (srcfl/device-drivers#213). The bundled `deye-svk` driver, 0.2.3, skips energy
+  headroom calculation when a poll cannot read SoC (srcfl/device-drivers#224).
+- f93cd41: More on the box's page has Help, as the apps do: ask your AI assistant first (it opens Settings → Access), then the FTW community on Discord at ftw.energy/discord, with the help file to attach. System's help line says the same.
+- 37b2631: The MQTT topic `ftw/state/plan_schedule_json` now carries the
+  whole plan, not only the next 24 hours, with `generated_at_ms`, `baselines`
+  and `forecast_pv_w` and `forecast_load_w` per slot. The Home Assistant app
+  closes FTW's API to the home network, so automations that read
+  `/api/mpc/plan` can read this topic instead. The Plan entity still holds 24
+  hours.
+- 00e905c: In planner_self, planner_cheap and passive arbitrage, a battery that
+  discharges while the meter shows export now cuts that discharge on the next
+  tick, past the slew limit. With the setup guide's 500 W a tick, each drop in
+  house load, such as a heat pump's compressor stopping, sold battery energy
+  for about half a minute. Raising the discharge again still follows the slew
+  limit, and a discharge that feeds a car the battery does not cover keeps its
+  ramp.
+- 9a21a00: The setup guide now gives a new home Core's control timings: a 2 s control
+  interval, a 3000 W ramp limit per cycle and 2 s between battery commands. It
+  wrote 5 s, 500 W and 5 s, so a battery could take 30 s to follow a sudden drop
+  in house load. Settings → Control shows the same values as its defaults. Homes
+  already set up keep their stored timings.
+
+## 0.175.0
+
+### Minor Changes
+
+- 7088eea: Share your home's data with FTW research. The Overview asks once, with
+  "Share" and "Not now" side by side; Settings → FTW app → Research keeps the
+  choice. It is off until the owner says yes. When on, the box sends
+  research.ftw.energy every day it still holds, newest first, then each day
+  once it closes: household load, solar, prices, the forecasts and plans the
+  box made each hour, the meters, the battery and fuse, driver types and a
+  weather square of about 55 km, under a random id with no name, address or
+  serial. A day with any reading goes, with its coverage. "Show one day"
+  shows exactly what goes. Turning it off deletes everything sent. The schema
+  is `contract/research-episode-v1.schema.json`.
+
+## 0.174.1
+
+### Patch Changes
+
+- 53f1b25: The bundled `easee_cloud` driver, 1.5.1, reports 0 W for a charger with no
+  car (srcfl/device-drivers#290). With 1.5.0, a restart while no car was plugged
+  in left the charger's power unknown until the next car arrived. Home use then
+  went unknown, History lost those hours and the daily saving went negative.
+  Nothing else in the bundled drivers changed.
+- 33302f2: History reads answer faster. `/api/energy/daily` sums each day's recorded
+  time in SQL instead of reading every minute row into Go, and keeps it for a
+  day that is over, so a month asked for again reads no history rows. On the
+  home box a month took 1.4 s each time. `/api/energy/peaks` keeps each day of
+  the month under way once it is over and reads only the days still open. A
+  month under way took 1.4 s each time; the phone asks for it every quarter
+  hour while History is on screen.
+- 7336e8c: `/api/savings/daily` no longer charges the saving for time it has nothing to compare with. While Home use is unknown, for example while a charger's power is unknown, that time has no baseline, so its import now stays out of `saved_ore` too. A day with no known Home use saves 0 at 0 % coverage instead of minus its whole bill. The bill is unchanged: `import_cost_ore`, `export_revenue_ore` and `actual_cost_ore` still count all measured import and export. A new `compared_actual_cost_ore` is the bill for the time that has a baseline, and `saved_ore` is `baseline_cost_ore` minus it. Totals and `self_consumption_saved_ore` follow the same rule. On days recorded before source intervals, the bill now also counts import while Home use was unknown.
+
+## 0.174.0
+
+### Minor Changes
+
+- cbe4bbe: `/api/savings/daily` can say how today will end. While the day runs, today's row adds a `forecast`: the saving so far, plus what the plan saves from now to midnight, plus the battery's stored energy at midnight against where it started the day, valued at today's mean import price. A battery charged in the morning for the evening no longer reads as a loss at noon, and a day that spends energy bought yesterday pays for it. `forecast.closing_saved_ore` is what the row will read at midnight if the plan holds, since a finished day is not corrected for stored energy. The forecast is absent when there is no current plan, the plan stops before midnight, the day so far is less than 95 % measured and priced, or the battery level at midnight is unknown.
+
+## 0.173.0
+
+### Minor Changes
+
+- d162291: FTW now knows when the house is islanded. A hybrid inverter's driver that
+  reads an explicit vendor status reports `grid_state` on its inverter stream
+  (`foxess_h3_smart` 0.11.0 and `konja-261-svk` 0.5.0, once the bundled
+  drivers' pin includes them). The site is
+  off grid once a fresh report has said so for 30 seconds, and back on grid
+  after every report has said so for a minute; with no report it is unknown,
+  and nothing behaves differently. `/api/status` shows `grid_state` with when
+  it began and the reports it rests on, and the control journal keeps each
+  outage as a warning. A device fault the inverter raises while islanded does
+  not hide its grid state. The site does not yet act on it, and the push
+  notifications follow with the app.
+
+### Patch Changes
+
+- 22d5788: The bundled `foxess_h3_smart` driver, 0.11.0, reports whether the inverter is
+  on the grid or islanded, so `/api/status` shows the site's `grid_state` on a
+  FoxESS H3-Smart or 1K5 site (srcfl/device-drivers#285). Nothing else in the
+  bundled drivers changed.
+
+## 0.172.1
+
+### Patch Changes
+
+- 1505ef5: The box page, the setup wizard, the favicon and the README show FTW's mark, Planbandet: the word FTW over a band of the next twelve hours, gold where the battery gives and blue where it stores. In the box the mark follows the light or dark look. It replaces the pixel "FTW" pictures, which are gone.
+
+## 0.172.0
+
+### Minor Changes
+
+- 4ed0e9e: The box answers two new History reads for the phone apps. `/api/energy/peaks?month=YYYY-MM` gives each day's highest hour of grid import in that month. With a demand tariff set, the tariff's hours count, and the answer adds the month's top hours on different days and their mean, the basis the grid company charges on. `/api/savings/daily` takes `month=YYYY-MM` too, so a client can read a whole year one month at a time, past the 90 days that `days=` reaches.
+
+### Patch Changes
+
+- 923cac8: A box whose host never tells the kernel that NTP has set the clock, such as FTW in Docker on a Synology NAS or a host that steps its clock, now has its clock confirmed by FTW Cloud at each connect. The box checks its own time against the time the service signs in `hello_ok` and never sets its clock from it. When the two agree to within 16 s, the box turns on what waited for a known clock: statistics, history in FTW Cloud's copy, alert times, live times through FTW Cloud, the daily energy report and agents. A box on 1970, or days behind, still counts as having no clock.
+
+## 0.171.2
+
+### Patch Changes
+
+- 73ecbb0: With FTW Cloud on, the box now sends the daily energy report: the date and that closed UTC day's six whole-kWh sums, with no box id. It goes straight to FTW Cloud at `/v1/energy`, which sees the box's address while the request is open and keeps neither the address nor the report. The report had waited for an independent relay that never came, so no box sent one and stats.ftw.energy showed no energy. Without FTW Cloud nothing is sent. Settings → FTW app → Statistics says where it goes.
+
+## 0.171.1
+
+### Patch Changes
+
+- f6fe62a: The privacy and terms links in the box page now point to ftw.energy, the one public domain. Old links to ftw.sourceful.energy still work.
+- b7b9a6a: Remove the retired relay client: the relay dial, hourly handle rotation, dead man's switch and their tests. Phone sessions and watch exchanges keep running through FTW Cloud. The network route lookup that binds software identity now asks for cloud.ftw.energy. The pairing QR keeps its shape.
+
+## 0.171.0
+
+### Minor Changes
+
+- d228a5e: Home Assistant gets lifetime energy totals for its Energy dashboard: Total grid import, Total grid export, Total PV generation, Total battery charged, Total battery discharged and Total load, in kWh. They come from the box's stored energy history since it began, never go down, never return to zero at midnight and count nothing twice across a restart. FTW's entities now have short names in sentence case that Home Assistant shows after the device name, such as "FTW Grid power"; a new install gets entity IDs such as `sensor.ftw_grid_power`. The sensors that show the grid target, peak limit and EV charging power end in "setpoint", so they no longer share a name with the number entities that set them. Unique IDs do not change, so an updated install keeps its entity IDs, history and the names you set yourself.
+
+### Patch Changes
+
+- 915f6fa: Project statistics are part of FTW Cloud and nothing else. With FTW Cloud on, the box sends the hourly reports, which Sourceful links to your Cloud home for 48 hours so it can delete them, and the daily reports with no box id, as before. Without FTW Cloud it sends none, whatever an earlier release stored, and a statistics-only link from an earlier release ends. That includes a collector of your own set in `fleet_ping.endpoint`: without FTW Cloud it gets no daily report, and `fleet_ping.enabled` is no longer read. The "Share anonymous statistics" switch is gone; Settings → FTW app → Statistics says which case holds. Accepting the terms when you pair, on the box page, in the app or in the web app, is enough: the box no longer asks again, and the Overview no longer prompts for them. An assistant's access now lasts 90 days unless you pick another length, on the box page and for invitations.
+
+## 0.170.1
+
+### Patch Changes
+
+- 05ddc29: Home Assistant keeps long-term statistics for FTW's driver values: power, current, voltage, temperature and state of charge are measurements, and a driver's lifetime energy totals count up. FTW's own workings (each driver's Online sensor and metrics, Plan Stale, the per-phase values, the peak ceiling and the setpoint sensors) move to the device page's Diagnostic group, and the device page shows FTW's version. The older switch that lets the home battery feed the car with no time limit shows only while it is on. In the Home Assistant app, FTW now finds the Mosquitto broker within a minute when you add it after FTW, with no restart. Entity names and ids do not change.
+- c1d443b: The installer and the first `ftw` commands speak plainly. On a box it set up,
+  the install line now says FTW is already installed, prints the addresses and
+  points to `ftw status` and `ftw update`. After the documented
+  removal it names the data left behind and the commands that back it up and
+  clear it. It names a missing tool with the command that adds it, finds the
+  address without `ip` or `hostname -I`, checks port 8080 without `ss`, checks
+  free space before the download and unpacks it in `/var/tmp` when `/tmp` is a
+  small tmpfs. On macOS, a 32-bit system or a computer without systemd it points
+  to Raspberry Pi OS Lite (64-bit), the FTW app for Home Assistant and the
+  install guide. `ftw backup` and `ftw support` say that Core waits for setup
+  instead of printing HTTP 405 or 404.
+- aa4a676: A new box's welcome step again offers setup with ChatGPT or Claude, as one quiet link under Get started. It opens the house password and the Start assistant setup button that FTW Cloud's texts name; under Home Assistant it asks for no password. The guide's last step says you can connect an assistant later from Settings → Access.
+
+## 0.170.0
+
+### Minor Changes
+
+- 61691d5: In the Home Assistant app, FTW's entities now appear in Home Assistant without typing a broker. The app passes Home Assistant's own MQTT broker (the Mosquitto broker app) to Core. A site that never set up the Home Assistant bridge starts it with that broker, and an empty broker field means that broker. A broker you typed yourself still wins, and **Settings → Integrations → Enabled** still turns the bridge off. Outside the Home Assistant app nothing changes.
+- 51b3dca: Install FTW on a Linux computer with one pasted line and no version to copy. Without `--tag`, `install.sh --fresh-host` takes the newest stable release, or the newest beta while no stable exists; `--beta` takes the newest beta when it is newer. The script also runs safely from `curl … | bash`. It ends with the addresses to open, one per IPv4 address, such as `http://192.168.1.23:8080/setup`, plus the `.local` name when Avahi or systemd-resolved announces one. A fresh run that finds an install cut short says to finish it with `--resume`, which now takes the release from that install. In a container or WSL without systemd, it says so before it changes anything.
+- 655fcca: The setup guide adds devices the way Settings does and tests each one when it is added. A device that does not answer stays out until you fix it or choose Add anyway, and the driver's setup hint says what to turn on. Chargers are added as devices. A new box starts with the planner on and without selling from the battery. The guide asks the price area once and chooses none for you; with no area it saves no prices and says so, and a box whose area is not set now says "Price area not set, using SE3" in its status. The guide ends with a line to the FTW app for iPhone.
+
+### Patch Changes
+
+- 144d45d: The bundled drivers carry a setup hint: one sentence on what to switch on in the device before FTW can reach it, such as Modbus TCP on the inverter. Fifteen bundled drivers have one (ctek, ctek_hybrid, ctek_v2, esphome_dsmr, fronius, goodwe, huawei, kostal, nibe_local, sma, sma_pv, solis, sungrow, victron, zap). Only the version and the hint changed in each.
+- 93f55e7: The overview names each configured device that does not answer, with what Core knows about it and a link to its settings. LIVE is green only while every device answers, graded as the apps grade it; `/api/status` now carries each driver's `src_state` and `last_ok_age_ms`. A device on a wrong port no longer leaves a green LIVE beside empty circles. A driver that only reads a car (`vehicle_only`) counts only when it reports an error, so a car away from home does not dim LIVE. When Core prices by an area nobody chose, the price card says so in one line that opens Settings → Price. "Unknown" energy shows in a neutral colour. The savings card names its baseline, "no solar or battery", since that number includes what the panels bring. More → Get help says to ask in the FTW Discord with the file.
+- 48d9b62: Pairing a phone on the box takes one tap. **Show pairing code** no longer
+  asks for the FTW Cloud terms in a separate panel first: a line beside the
+  buttons says the app reaches the box through FTW Cloud and that pairing
+  accepts its terms, and the tap accepts them through the same route as the
+  Cloud panel before it shows the code. The page also shows the box address
+  beside the QR. The app link switch and its restart show only while the link
+  is off; while it runs, a quiet **Turn off the app link…** below the pairing
+  stops it. The FTW Cloud panel shows only while Cloud is in use. Inside the
+  Home Assistant app the page offers the QR and the link only, with no box
+  address or short code, since the box's own port is closed there. The page
+  no longer suggests the app works at home without pairing.
+- 4b95589: "Use the plan" on the Plan tab now turns the planner on when it is off. It saves the same setting as Settings → Planner → Enabled, restarts FTW so the planner starts, hands the house to the plan and shows the plan when the box has one, about 8 s later on a test box. If prices or a battery are missing, the card says so where the button is.
+  
+  A new box with the planner on in its config starts in the planner mode its battery-export answer maps to, so the plan drives from its first start. "New" means the box's event log is empty when it starts: every start of FTW records one, and the setup wizard records none. An existing box keeps the mode it runs, also when it never stored one. The first plan no longer waits up to 15 minutes when the startup replan ran before the first battery reading or prices: FTW replans once as soon as they are in, about 5 s after start on a test box.
+  
+  The planning style, battery export and Manual… wait for the first plan. A home without a battery gets none of them and no longer reads about a battery. While FTW still learns the home, the plan's forecast says so, and a plan without the extra forecast margin is not shown as a warning then. A box that never sold from the battery no longer asks whether selling may continue: a new box stores "not allowed", and turning the planner on from off records that answer for a box that stored "not checked". A box that sold through active arbitrage before its upgrade is still asked.
+- 4fd1d43: The daily recovery copy of the settings database no longer holds up live history writes. It used to copy each table in one large write, and on an SD card a history save could wait more than five seconds behind it, past its deadline; this happened two minutes after boot and once a day. The copy now writes short synced batches from one point in time and pauses between them, as a backup does. It also keeps the control journal's next id, so a restored copy never reuses one.
+
+## 0.169.1
+
+### Patch Changes
+
+- 270963e: The bundled sonnen driver is 2.0.4. A sonnenBatterie reports its power positive while it discharges, and 2.0.3 passed that through, so FTW showed the battery charging when it discharged and the reverse. 2.0.4 reports charge as positive, as the rest of FTW does.
+- 97b68ef: A full battery that refuses more charge is a normal limit, not a fault. A FoxESS H3 refuses forced charge from 99 %; Core used to count three such refusals as a device that cannot act, drop the battery from dispatch and the plan, return it to its own default and warn that it was not following FTW. Now a refused charge order to a battery within two points of its full level (its own ceiling, or 100 %) is not counted, and the control view says the battery is full. A refused discharge, or a refusal below full, counts as before.
+- 97c2d34: Show that FTW is waiting for fresh charger pilot data when a car is charging below its order and the charger reports no limit.
+
+## 0.169.0
+
+### Minor Changes
+
+- e703091: A car that stopped asking for charge is no longer left out for the rest of
+  the plug-in. While it stays plugged in with a goal to meet, FTW plans it
+  again an hour after it declined, or when the next ready time starts. A car
+  that is full or at its own limit declines once more and is left out again
+  after 90 seconds, so FTW offers it current at most once an hour. FTW does
+  not retry when the goal is met, when the car reports it is done or at its
+  limit, after a one-time ready time has passed, or on a charger it only
+  observes. Unplugging, a higher goal and Charge now still act at once, and
+  the plan now follows a refusal and its end right away instead of at the
+  next scheduled replan.
+
+### Patch Changes
+
+- dbf0699: Plan and charge a battery no higher than the charge level its own device
+  reports it will accept. A Pixii can stop at 90 % while the plan booked energy
+  up to 95 %, so dispatch ordered charge the battery never took. Drivers report
+  the limit as `max_soc_fract` (Pixii from driver 2.2.0). Core uses the lower of
+  it and the configured ceiling. It ignores a device limit below 50 % or at or
+  below the battery's SoC floor, and keeps the last one for up to ten minutes
+  when a reading leaves it out.
+- d94bc56: Bundle teslamate_vehicle 0.2.2. It reads TeslaMate's `location` topic as
+  well as the older latitude and longitude topics. Without a geofence the
+  driver uses that position to tell whether the car is at the site, so a car
+  on a newer TeslaMate no longer loses it.
+- 4c41555: Bundle three driver changes from srcfl/device-drivers:
+  
+  - Tibber 1.1.3 (srcfl/device-drivers#282) declares its WebSocket host. A box
+    set up from the UI now opens Tibber's live stream instead of logging
+    `ws: capability not granted`. Core grants it from the driver's `ws_hosts`
+    (srcfl/ftw#1822).
+  - Pixii 2.1.10 (srcfl/device-drivers#228) detects the battery's own
+    calibration from Pixii's running-service register. Core suspends control
+    and keeps measurements live while it lasts (srcfl/ftw#2017).
+  - Pixii 2.2.0 (srcfl/device-drivers#281) reports the battery's own charge
+    ceiling as `max_soc_fract`. Core plans and charges no higher than it
+    (srcfl/ftw#2083).
+- 4f22a77: Show when a car is not connected in the power flow. An attached car with no power reading shows that it is connected and power data is missing. Control feedback preserves these connection states.
+- 0416210: A car that stopped asking for charge while FTW offered it now reads "Car not
+  taking power" instead of "Waiting for the plan". The plan leaves such a car
+  out for the rest of the session, so the old text blamed an empty plan for a
+  stop the car made. Nothing else changes: unplugging, a higher goal, Charge
+  now, measured charging, or a car on a finish-at-limit goal reporting that it
+  is charging still lets FTW offer current again, and the battery level is never
+  guessed from the stop.
+- dbc311e: Show battery calibration as a normal operating state and suspend control and scoped manual overrides while calibration is active.
+
+## 0.168.0
+
+### Minor Changes
+
+- d5afcb6: Each car on the box's page now has its own goal button. "Set goal" or "Change goal" opens the same goal editor and "Only spare solar" switch as the charger view, saved with the car, so you can set a car's goal while it is away or unplugged. It applies wherever the car plugs in. The page sends it through a new route, `PUT /api/cars/{id}/goal`, which takes `car.goal.set`'s arguments and is served only on the box's own page, as the other car routes are.
+- 0bd640c: Read a hybrid's inverter stream, and say when its inverter has no grid
+  headroom left.
+  
+  The driver contract lets a battery or hybrid driver report its AC stage with
+  `host.emit("inverter", …)`: its power, phases, rating, and
+  `available_import_W` / `available_export_W`, how much more the inverter will
+  take from or give to the grid now. Core refused that emit, so the Solis C&I
+  drivers lost it on every poll. Core now keeps the latest inverter reading per
+  driver. `/api/status` shows it while the driver is live (`inverter_w`,
+  `inverter_available_import_w`, `inverter_available_export_w`,
+  `inverter_updated_at_ms`), and `/api/drivers/{name}` shows the last one with
+  its age (`inverter`). It is not a device type: no site total, dispatch, fuse
+  guard or energy ledger reads it, and none of it is written to history. A
+  field that is not a usable number is left out and the rest kept.
+  
+  A battery that gives part of its order while its inverter reports, in the
+  same driver poll, no more import headroom while charging, or no more export
+  headroom while discharging, now reads "Limited by the inverter", with words
+  such as "The inverter reports that it can take no more from the grid now.
+  FTW asked for 5.0 kW charge." A battery that gives nothing keeps its warning,
+  since a dead battery on a site that may not export sees no export headroom
+  either; only the battery's own report of 0 available explains it. Headroom
+  above 100 W, headroom from an earlier poll, and a stale, offline or faulted
+  driver explain nothing. Wrong direction, power above the order or while
+  idle, a changed setpoint and lost readings keep their own reasons. Limited
+  verdicts never send the "not following" notice.
+- e1de7f1: A read-only MQTT driver from the signed channel may now send the read
+  requests its signed policy declares, such as Victron's
+  `R/<portal ID>/keepalive`.
+  
+  Venus OS on a Victron GX publishes its values only while a client sends that
+  keep-alive. FTW refused every publish from a signed read-only driver, so
+  `victron_mqtt` from the channel went stale on a GX with no other MQTT client.
+  
+  Core now lets such a driver publish to a topic its signed manifest lists, and
+  to nothing else. The grant needs `mqtt.subscribe` and no write permission, so
+  an older Core runs the same signed driver read-only and refuses the request.
+  A listed topic must start with `R/`, Venus's read-request namespace; a `+`
+  stands for one whole level, and `#` is refused. Each request carries at most
+  1 KiB, and a driver may send six a minute. Setup measurement mode holds read
+  requests as it holds writes. Every other publish, Modbus write and POST from a
+  read-only driver is still refused. Bundled, local and control drivers behave
+  as before.
+
+### Patch Changes
+
+- 0bd640c: Fix two phrases from the battery limit verdicts. A reported battery limit
+  without a known target now reads "The battery reports a limit below what FTW
+  asked for." instead of doubling "the". The Numbers list now labels a
+  battery's learned current limit "Battery current limit", not "Charger lets
+  the car take". The words match the web app's.
+- c1c58c7: Bundle the driver fixes from the battery review: Growatt and victron_mqtt now report battery power with the right sign (charging positive); victron, ferroamp_modbus and growatt leave a failed read out instead of sending 0, and ferroamp_modbus drops NaN and infinite values; GoodWe, Fronius GEN24, AlphaESS and Kstar read the registers their vendors document; victron_mqtt sends the Venus OS keep-alive and declares it as a read request. None of it is verified on hardware yet.
+- 3cd3724: Bundle Energyplan 0.8.1. On a slow box such as a Raspberry Pi, the
+  planner now stops on its time budget on large sites too, instead of
+  sometimes answering a few tens of milliseconds late. Plans are the same
+  as 0.8.0's.
+- d9fa6f6: Bundle zaptec_cloud 0.3.0 and easee_cloud 1.5.0. Zaptec: a one-phase car on
+  an idle three-phase charger now starts at the charger's minimum instead of
+  getting 0 A, no positive current goes below the charger's own minimum,
+  removing the charger gives back the owner's maximum and resumes it, and slow
+  Zaptec Cloud calls get 20 s and one retry. Easee: re-sends the current limit
+  as a command, rejects out-of-order power readings, reports when Easee's load
+  balancing holds the car below FTW's order or holds a start, and exposes a
+  confirmed pilot current. Neither is confirmed on hardware yet.
+- 919ff0c: Add an opt-in Easee diagnostics collector that records charging starts and stops with the FTW order, pilot and power readings, and the available vehicle context.
+- 2351ca4: The box's page reads shorter. A tester found explaining text everywhere.
+  On the Plan page two of every three words explained instead of showed.
+  
+  The pages lose the sentence under each title and the cards in History lose
+  theirs. The Plan page loses the paragraph over the chart (tomorrow's price
+  time moved into the "?" help), the help report's blurb and "Safety limits
+  are the same in every style". The style captions, the export permission and
+  the sun lines are shorter, and the sun line speaks only while the plan holds
+  spare sun back. "No active safety adjustment" no longer shows when nothing
+  adjusts. The planner's workings (mode, horizon, slots, solver, DP shadow,
+  start SoC and the Planner cell) show in the Advanced view. The words on the
+  Plan page fall from 341 to 172 in the simple view.
+- 7913c89: The help file moves from under the plan chart to More, as a "Get help" tile next to Settings, Setup and Version. Asking for help is about the whole box, not the plan. It downloads the same file as before.
+- d11bf04: A car whose start the charger's own load balancing holds back now reads
+  "Waiting for load balancing" instead of "Not following", and Charge now no
+  longer says the car is not drawing. The driver must report that the load
+  balancing leaves less than the 6 A a car starts on. Easee's Equalizer raises
+  the current slowly, up to 15 minutes after the home uses less, so FTW waits
+  that long. A start still missing after 15 minutes is reported as before, and
+  the next step names the load balancing. The resume retries log their failed
+  start after the same wait.
+- d9fa6f6: Slow cloud chargers no longer get paused for being slow. A driver can ask for
+  up to 30 s per call with `host.set_command_timeout_s`; the control tick still
+  waits only its short deadline, and the call finishes in the driver's own
+  queue. Before, a Zaptec command that took longer than 5 s failed, and the safe
+  default then paused the charger at 0 A.
+  
+  Removing or disabling a driver now calls its optional `driver_release`, so a
+  charger goes back to the owner's own current instead of staying at FTW's 0 A.
+  A restart, a shutdown or a stale reading still uses `driver_default_mode`.
+
+## 0.167.0
+
+### Minor Changes
+
+- 1584f59: Judge a battery against what it can do now, not only against FTW's order.
+  
+  A home box with a Sungrow hybrid sent 23 "not following" notices in two
+  weeks, though its battery did all it could. At night the inverter held grid
+  import at about 4.3 kW, so the battery took 4.3 kW less the house load; on
+  discharge the battery gave a flat 22 A.
+  
+  Core now learns these limits per battery from its own control journal. When
+  a battery falls short of its order in the right direction and the grid
+  import, grid export, battery current or battery power stays flat, Core keeps
+  that run. Once the same level shows at least three times on two days, a
+  shortfall at that level reads "At its usual limit", with words such as "The
+  inverter takes at most 4.3 kW from the grid. FTW has seen this 14 times since
+  8 Nov." A battery that gives well below its limit still warns, and so does
+  one that gives less than half of its order, however often: a broken battery
+  never becomes normal. So a cold battery whose BMS lets it give, say, 46 % of
+  the order also stays a warning, unless its driver reports that limit. A grid limit counts only while the battery moves and
+  the meter shows live, changing readings, so a meter driver that resends a
+  cached value teaches nothing. A new, lower limit becomes normal only after it
+  repeats on two days, and the old one stays on record. Limits are kept per
+  temperature band when the battery reports its temperature.
+  
+  A battery whose driver reports `available_charge_W` or
+  `available_discharge_W` reads "Limited by the battery" at once when it gives
+  that much. A battery whose driver reports `device_state` standby or starting
+  still warns, now with that reason. These verdicts change the words and the
+  status only; dispatch, the fuse guard and commands do not read them. GET
+  /api/battery_models shows the learned limits, and POST
+  /api/battery_models/reset forgets them along with the rest of the model.
+  Limited verdicts never send the "not following" notice.
+- 0014493: Bundle the drivers that report what a battery can do now. Sungrow (1.7.0), Huawei, Kostal, Sigenergy, GoodWe, Solis, SolaX, SAJ, Deye, FoxESS, victron_mqtt and the Solis C&I and Konja drivers report the battery's temperature and, where the device documents one, its live charge and discharge limit; Sungrow also says when the inverter is on standby. No driver sends a battery temperature of 0 when the read fails any more. The bundle also carries the charger control from srcfl/device-drivers (go-e, OpenEVSE, Hardy Barth, Etrel, KEBA, Schrack; refused stand-downs for Alfen, ABB and Mennekes) that has so far been only in the drivers-beta channel. None of it is verified on hardware yet.
+
+### Patch Changes
+
+- e015cbe: Keep a charge under the charger's load balancing at Limited when the driver
+  briefly stops reporting its limit (srcfl/ftw#2056).
+  
+  An Easee charger read back FTW's 13 A order while its load balancing
+  signalled 8 A to the car, which took 5.44 kW. The EV status said "Limited by
+  the charger's load balancing", then "Not following" for 15 s, then Limited
+  again, though the 8 A pilot reading was still fresh. The test driver, built
+  on the open pilot change in srcfl/device-drivers#200, stops reporting its
+  limit for up to 30 s after its order reading moves. Core now lets a fresh
+  pilot below the order explain a draw that matches it. The status stays
+  Limited and reads "Limited by the charger" with the pilot current, because
+  only the driver can name the load balancing. A car that takes far less than
+  the pilot is still Not following.
+- 989dd07: Stop one late poll from reading as "Lost control".
+  
+  A home box with a Sungrow hybrid logged 341 "Lost control" alarms for its
+  battery in two weeks, each one 5 s journal sample long. The journal samples
+  at its timer's time, and the status page takes its clock before it waits
+  for the controller. A battery poll stored in between looked newer than the
+  clock, so Core called the reading stale, and a stale reading became lost
+  readings at once. A charger that said it was offline for one poll did the
+  same. Core now judges a device at the latest of its own clock and the
+  store's stamps on what it read. Readings count as lost once neither
+  measured power nor a new order has come for 30 s, or 2 min for a charger,
+  the same grace a new order gets. A reading over a minute old, or a driver
+  the watchdog gave up on, is still lost at once. Dispatch and the stale site
+  meter stop are unchanged.
+
+## 0.166.0
+
+### Minor Changes
+
+- eeae7c7: FTW now controls a Zaptec Go, Go 2 or Pro through Zaptec Cloud. The bundled
+  `zaptec_cloud` driver used to be read-only, so a Zaptec charger on a
+  loadpoint charged at whatever the Zaptec app set, and the car could overload
+  a phase next to the battery. FTW now sets the charging current within the
+  fuse budget, pauses and resumes. When FTW stands down, for example on a
+  restart or a stale meter, it sets the charger to 0 A and pauses it until the
+  next order, and tells Core when the charger refused; the setting is stored
+  on the charger, so if you stop using FTW,
+  set the current again in the Zaptec app. Experimental: not yet confirmed on a
+  real charger. Tesla Wall Connector, TeslaMate, Home Assistant cars and Tesla
+  Cloud now say why FTW can only read them.
+
+### Patch Changes
+
+- 5d1d93b: Say when FTW reads a charger, car, heat pump or battery but cannot control it.
+  
+  A driver that declares `read_only = true` used to show only a small
+  "telemetry only" badge in Settings, so an owner who added a Zaptec Go through
+  the read-only `zaptec_cloud` saw FTW accept the charger and never steer it,
+  with nothing to say why. Now the EV card, Settings → Devices, Settings →
+  Chargers, the device cards when adding one, the setup wizard and the advanced
+  charger panel say "FTW reads this charger but cannot control it", with the
+  driver's own reason when its description gives one. The EV card leaves out
+  Charge now and Pause charging for such a charger; a hold set before still
+  shows so it can be returned to the plan. A charger set to Observe only reads
+  the same way.
+  
+  `/api/drivers/catalog` entries carry `read_only_reason`, and `/api/loadpoints`
+  carries `driver_read_only` and `driver_read_only_reason`, taken from the
+  driver that runs. Meters, solar inverters and gateways that also read a
+  battery, such as Zap, get no note. No setting changes.
+
+## 0.165.3
+
+### Patch Changes
+
+- 063d824: History reads now return at most 2000 rows. `/api/history` and
+  `/api/series` cut a larger `points` value down to 2000 instead of failing
+  or building a huge reply, and they refuse a `points` value that is not a
+  whole number, or is below 0, with a 400. The dashboard's own reads are
+  unchanged.
+- fe1a68a: Setup and Settings no longer let a quote in a value break the page. The
+  setup wizard builds each driver secret field as page elements instead of
+  HTML text, and Settings now escapes quotes. Before, a value with a quote,
+  such as an MQTT username or a charger's reported features, was cut short
+  in its field and could add markup to the page.
+
+## 0.165.2
+
+### Patch Changes
+
+- bf0e4fc: When the box refuses to let the home battery charge the car, it now says
+  why. The app's refusal (`E_UNAVAILABLE` for `loadpoint.boost`) carries a
+  `reason` in the same words as a stopped boost, such as
+  `battery_reserve_reached`, so the app can say that the battery is too low
+  instead of only that it cannot help.
+- bf7779b: Bundle Energyplan 0.8.0. On our test homes its plans cost less than
+  0.7.1's at the same goals, and no test home gets a plan that meets fewer
+  of its goals. The planner keeps the same time budget, and Core still
+  validates every plan.
+- f6a6b63: The box's pairing page speaks to any phone. It said "FTW for iPhone" and
+  "Open in FTW on this iPhone"; an Android app now pairs the same way, with
+  the same QR, link and short code, so the page now says "your phone" and
+  "the FTW app".
+- fb83c07: Display the vehicle state of charge as a percentage, the measurement time in the browser's local time zone, and its age in hours, minutes, and seconds in the connection test.
+
+## 0.165.1
+
+### Patch Changes
+
+- 570b060: Bundle Energyplan 0.7.1. A battery that starts below its lowest allowed
+  charge, with a car in the plan, now gets its cheap night charge from
+  Energyplan as well, instead of an idle plan.
+- 8b3bd59: A battery that sits below its lowest allowed charge, or above its highest,
+  gets a plan again. Core now gives Energyplan the nearest allowed charge, as it
+  already did for its own planner. With a car in the plan, Energyplan had kept
+  such a battery idle for a whole day, even when cheap night power made
+  charging pay. If Energyplan fails in that state, Core now plans from that
+  charge, where its own planner can model the site, instead of keeping an old
+  plan.
+
+## 0.165.0
+
+### Minor Changes
+
+- 39a1805: FTW in Docker now updates itself as a native install does. The container runs `ftw-launcher` with its releases in a volume of their own, so **Update FTW** on the box page and in the app, `ftw update` and `ftw rollback` work in Docker, and a release that does not become ready falls back to the one before it. A rebuild with a newer `FTW_VERSION` still updates, through the same trial; an older one changes nothing.
+  
+  An existing Docker project moves over once: take `Dockerfile` and `compose.yaml` from this release and rebuild. Its `data` stays. Run `ftw update` and `ftw rollback` with `docker compose run --rm --entrypoint ftw ftw …`, since Core's restart ends commands started with `exec`. Balena deployments keep running Core from the image.
+- 2c337e1: Owners' phones now get a notice when a newer FTW is ready to install from the app: once per version, also after a restart, never for a skipped version, and only when the box can take it. Nothing installs by itself. The notice after an update no longer says the box updated itself.
+
+### Patch Changes
+
+- 68292a2: A home battery that may not cover the car no longer makes room for it under
+  the fuse or the import limit. Before, a plan could discharge the battery to
+  cover the house while the car charged against the fuse; the room that freed
+  went to the car, so battery energy charged the car although the battery
+  should cover only the house. The car now gets the room the grid gives beside
+  the house with the battery idle, in Core's planner, its reserve plan, the
+  check of every worker plan and the charger's fuse limit. A battery boost, or
+  the old site-wide battery cover, still lets the battery help the car; a
+  boosted car may also start on the battery's room before it draws.
+- 4b8d65e: Bundle heishamon 0.8.1. FTW no longer resets a Panasonic Aquarea's heat
+  curve offset at every start and watchdog trip unless FTW itself set it, so an
+  offset set from Home Assistant now stays.
+- 5e410d8: The bundled Energyplan worker now keeps a battery that may not cover the car
+  out of the car's import room, as Core requires. Until now Core rejected such a
+  plan: a site with one battery and one car got Core's own plan, and a site with
+  several batteries or cars got the worker's plan with a warning. The worker's
+  plan now passes without one.
+- acdc584: A site Core cannot plan itself, such as one with two home batteries, again
+  gets Energyplan's plan when the battery covers the house while a car the
+  battery may not cover charges under the fuse. Since the car-room fix, Core
+  rejected such a plan and kept the previous one. The plan now goes out with a
+  warning. The charger still leaves the battery's discharge out of the car's
+  room, so battery energy does not reach the car.
+- 52cd9e6: Keep issued forecasts and quarter-hour load and PV measurements in a local archive for up to two years, separate from planning. The archive keeps every run for 30 days, then one run per hour, and drops its oldest days to stay under 1 GiB.
+  
+  The archive is informational. A problem in it does not mark the box degraded, and a full backup stores a consistent copy rather than the live file.
+- 12dde0f: The help report reads the clock again after it loads the week. On a
+  Raspberry Pi that load can take most of a minute. A device that was fine then
+  showed `no_contact` with `readings_lost` and a negative "last reading" age.
+- 092269f: The notice that a newer FTW is ready now comes once per version also when the
+  owner switches between beta and stable, and stays away when the disk has no
+  room for the download.
+- d25ba28: An owner's phone can now ask the box whether a newer Core exists
+  (`GET /api/version/check`) without Face ID, so the app can show the newer
+  version and its notes. Installing it (`POST /api/version/update`) still asks
+  for Face ID, and a viewer still cannot read the check.
+
+## 0.164.0
+
+### Minor Changes
+
+- bb5e43b: History charts can show this month, last month or a selected calendar month, using local month boundaries.
+- 59173a0: The support file now answers for the last seven days, not the last hour.
+  Its help report gains "What happened over the last week": per day and
+  night, the battery's lowest and highest charge, energy in and out of the
+  battery, to the car and over the grid, how often the plan changed and why,
+  how far the battery strayed from the plan, fuse limits, devices out of
+  contact, plans that fell back to Core and restarts, with the notable ones
+  stated first. The archive carries the week behind it in `week/`: every
+  series in five-minute buckets, the control journal, plan snapshots,
+  notifications, start and stop events, and a week of warnings and errors
+  counted per hour, which the box now stores so they outlast the log buffer
+  and a restart. The redacted config and logs no longer show the owner's
+  e-mail address, account username or ntfy topic, and they round the site's
+  coordinates to whole degrees.
+
+### Patch Changes
+
+- 13b085d: A battery boost keeps running while the main fuse or the hourly import limit
+  holds the car back. FTW used to refuse or stop a boost exactly then, with
+  "fuse protection stopped it", although that is when the home battery helps
+  most. The car's limit still comes from the measured site meter, so the fuse
+  is protected as before.
+- 9c6eda8: Internal: operator driver-control holds moved from the API into their own
+  package so a later planner can share the same lock and expiry, and the unused
+  thermal policy draft (`DecideIntent`) is removed. No behaviour change.
+- fa59212: A charger with no car, which FTW asks for nothing, no longer says FTW lost control when it stops reporting. An idle Easee can go quiet once the car leaves, and the app then showed "Charger · Lost control" while the car was out on the road. Such a charger now says it waits for a car; one that goes quiet with a car on it, or while FTW asks it to charge, still raises the alarm.
+- f1b7c4b: Show requested current, charger pilot current and measured power in EV charging warnings when fresh pilot data is available.
+- 7d2b8af: In the Home Assistant app, the version in the header and the Version button under More now open a dialog. It names the running version and says Home Assistant installs updates and rollbacks for the app. Before, a click did nothing. On a Docker install, the dialog says FTW does not update itself there and to update it the way it was installed. On both, the header also shows the connection light and the optimizer warning again; they were hidden along with the update check.
+- bc75e17: Internal: a heat planner package (`heatplan`) that proposes control values
+  for one zone from prices, weather and the site's energy plan. Nothing calls
+  it yet. No behaviour change.
+- e276a02: Speed up hourly forecast calibration reads with a partial SQLite index. Prepare the index during startup before Core begins writing live data. If the build fails, record the failure so later starts skip the build and reads continue using the existing index.
+- 4824d16: The dashboard's charts now use the phone app's colours too. On the Plan, prices are shades of ink, the battery is cyan when it stores power and orange when it gives power, the car is violet and the home is ink. History draws grid export below the zero line in the grid's one pink. The live chart, the 24-hour battery chart, the heating charts, the car plan and the status marks in device cards and settings follow, and every chart redraws when the theme changes.
+- 7350a3e: A box left on one of the old planner modes, "Planner (self)" or "Planner (cheap)", now starts in Passive arbitrage after a restart and saves it. Passive arbitrage, like both old modes, never sells from the battery. Unlike "Planner (self)", it can charge the battery from the grid in cheap hours. With the planner turned off, the box starts in self-consumption instead. Unknown saved modes still fall back to the default.
+- df94ec8: The plan chart on the box page uses the phone app's colours for the battery
+  in every place. What the battery gives that the home sells is now magenta,
+  the grid's colour, as in the app: in the battery band when most of it is
+  sold, and at the outer end of the power bar for the part that is sold. The
+  SoC line takes the colour of what the battery does in each slot, and grey
+  where it waits. The legend names "Sell" while the plan sells, and an item
+  the chart hides, such as "Car charging" with no car planned, no longer shows.
+- 37ef253: The line that says the battery is not following the plan no longer mixes two
+  quarters. At a new quarter or a new plan, FTW used to hold the battery's last
+  minute against the new target and keep the old verdict for a minute, so it
+  could say "Charging 1.2 kW. The plan said: charge 4.2 kW." while the battery
+  charged 4.3 kW. FTW now starts the comparison over when the target moves.
+  A battery that comes back to the plan clears the line after 15 seconds
+  instead of a minute.
+- b3979bf: The box's price answer to the app, and FTW Cloud's price tile, now carry the VAT rate the box taxes the total at, as `vatPermille` (250 is 25 %). The rate is the one in force after the default, so a box that never set `vat_percent` says 250. With it the iPhone app can show the spot price with VAT at the box's own rate instead of a guess.
+- 91a2f0c: The diagnostic catalog an assistant reads now says that FTW Cloud, the web client and the native apps live in private repositories, points to the public archives of earlier client versions, and no longer sends assistants to a Cloud source page that is gone. The client protocol is now in Core as `docs/protocol.md`.
+- 65656e4: Keep the shared client contracts public in Core without a private-client build dependency.
+- dbca127: Show the charger's reported reason in EV charging shortfall messages when current charger readings include an explanation.
+- 1e525ac: A driver can now say what a control does to heat. A control may declare `asset` (space_heat, dhw, cooling or buffer), `strategy` (curve_offset, setpoint, on_off or discrete_mode), `zone`, `min_interval_s`, `device_hold_max_s` (how long the device keeps a value before it returns to its own regulation), and for on_off `min_on_s` and `min_off_s`. A number input may declare its `default`, the value the device runs at by itself. A driver may also list `sensors`: the metrics that are a heat store's temperature. `/api/drivers/{name}` shows both. Nothing plans for or sends a heat command because of them yet.
+  
+  A string control may declare a closed set of `options`. The control API then refuses any other value instead of passing it to the driver. A control that declares these fields wrongly is left out, as an unrenderable control is today. Drivers that declare none of them are unchanged.
+- 4d704b9: FTW now learns a thermal twin, in shadow, for each room sensor a driver declares (`sensors` with `asset = "space_heat"`). Every 30 minutes it fits the room's inertia, heat capacity, heat loss and other gains from the room temperature, the outdoor temperature and the heat pump's `hp_power_w`, and checks itself by predicting three hours ahead against what the sensor then measured. `GET /api/thermal/twins` shows each twin as learning, unproven, trusted or drifting, or says it has no heat input to learn from. A twin is trusted only when its error is small, it beats assuming the temperature stays as it is, and the heat input varied enough to learn from; a room a thermostat holds still stays unproven. `hp_power_w` is the pump's whole electrical power, so hot-water charging and defrost count as room heat until a driver can report space heat alone. A twin is deleted when its sensor is no longer declared. The twin commands nothing, and nothing plans from it yet.
+- afd4aca: Read the site meter's phase current from its phase power as well. Many P1 meters report phase current in whole amperes, so a phase could carry up to 1 A more than the meter showed, and the car's fuse limit let it stay there. Each phase now counts as at least its power over its measured voltage, when the meter reports both and the phase powers add up to its total. Meters that report no phase voltage read as before.
+
+## 0.163.0
+
+### Minor Changes
+
+- 95f1c85: The driver lists now say how many homes run exactly that version, from one and up. The labels "untested", "in testing" and "verified on hardware" are gone. A box counts a driver only if it delivered readings that day, and reports its version. The daily report now says the battery to the nearest kWh, and every box that shares statistics sends it, whether or not its owner has said yes in Settings. FTW Cloud still keeps no report and no address.
+
+## 0.162.0
+
+### Minor Changes
+
+- 5f52d9c: Show EV charging energy and cost for today, this week and this month using configured consumer prices.
+
+### Patch Changes
+
+- 4a8e509: An Easee charger's energy now comes from measured power. Easee's session figure moves in steps of about 1 kWh and FTW rejected many of them, so History showed too little: 10 of 24.3 kWh on one charge. Past days keep their old totals.
+- 68d05a6: EV charging cost says "Partial cost" when the charger's counter readings were rejected, instead of showing a low total as if it were complete.
+
+## 0.161.0
+
+### Minor Changes
+
+- 1206ee4: The box now says when the batteries are not doing what the plan meant, and why. `GET /api/status` gains `plan_now`: this quarter's planned and measured battery, solar, home and car power, `as_planned` or `off_plan` after a minute, and the measured cause. A battery's control row says "as planned" only when that is true, and the plan card shows what the battery does now beside what the plan said. The control journal keeps each stretch as `site:plan`.
+
+### Patch Changes
+
+- 837673e: The plan's first quarters follow the solar the panels are making now, fading to the forecast over two hours.
+
+## 0.160.0
+
+### Minor Changes
+
+- fd4426a: The box keeps a control journal. Every few seconds it records the answer to
+  "Are we in control?" for each controlled device, each source, whether the site
+  may dispatch and the operating mode; a change starts a new stretch, with the
+  power Core asked for and the power delivered while it held. Each scored plan
+  slot is kept too, with its planned and delivered energy. Read it over any
+  window with GET /api/control/journal, and as an agent with events.get, so the
+  owner, an assistant or support can learn afterwards why the app warned. A
+  notification the database was too busy to record is now written once it is
+  free.
+
+### Patch Changes
+
+- 1192aef: When an Easee charger's own load balancing holds the car below FTW's order, the EV sheet now says "Easee limits the charger to 12 A (its load balancing). FTW asked for 15 A; the car takes 8.3 kW." instead of "Not following". It needs easee_cloud 1.4.1, which reports the current Easee lets the car take while it is below the order, and names its load balancing when Easee's allocation shows it. Without a named cause the sheet reads "The charger lets the car take 12 A, below the 15 A FTW asked for." A car taking far less or more than the limit allows is still judged as before, and an old charger reason is never shown as the cause.
+- e3e5858: Pairing a phone no longer leaves a failed "A new owner" notification when FTW Cloud took it. FTW Cloud sends that notice to the owners' phones, but the notification history only counted the box's own channels. On a new box those have nobody to send to yet, so the row said "failed: no publisher installed" and the bell showed a red count. The history now shows the notice FTW Cloud holds as "queued", since the box cannot see it leave, and the bell stays clear. With FTW Cloud off, no notice is queued there. When no channel had anyone to send to, the row says "no phone or service to send to" instead of the wrong "no publisher installed".
+- 1192aef: Expose fresh effective EV pilot current separately from the dynamic current setting. A confirmed lower pilot that explains measured delivery is an informational charger limitation even when its internal cause is unknown. Stale or future pilot evidence cannot explain an EV shortfall. A pilot that is only past its 90 s window reads as unknown, and the driver's reported limit, such as Easee's load balancing, still stands.
+- 452ce62: Explain a charger-reported vehicle stop that lasts 90 seconds while FTW offers power, without reporting a no-power fault or assuming full SoC. A brief stop during the session handshake no longer hides a failed start or blocks the resume and wake after FTW's own pause. FTW's own 0 W stop for a car that stopped asking counts as following again.
+
+## 0.159.1
+
+### Patch Changes
+
+- fd3349a: Update the bundled Energyplan planner to 0.7.0. With a peak-power tariff it now plans with the hour already in progress, so each day's peak counts once. A new plan is never worse for the car goals or the bill than the plan the planner already holds, a site whose limits cannot all be met gets a clear reason instead of a failed plan, and the planner needs less memory. The bundle now carries the Linux workers only; a Mac keeps Core's own planner. Core still validates every plan.
+- ec8ce36: `make native-solver-check` no longer fails on a host the Energyplan bundle has
+  no worker for, such as a Mac when the bundle ships only the Linux workers. The
+  verifier still checks every bundled file and skips only the handshake there,
+  as it already did on other unsupported hosts.
+
+## 0.159.0
+
+### Minor Changes
+
+- f0a7202: A phone now hears when a device does not do what FTW asked. The new
+  `control.not_following` notification fires when the box's answer to "Are we
+  in control?" has said a device is not following for ten minutes, as when a
+  battery charges while FTW asks it to discharge. It fires once until the
+  device follows again, and at most once an hour. It is on by default for
+  owners who have notifications on, and each owner can turn it off with the
+  other notification choices.
+
+## 0.158.5
+
+### Patch Changes
+
+- 2e9c780: Bundle growatt 2.1.3. A Growatt inverter with no battery no longer shows a
+  second battery at 0 W and 0 % beside the site's real one: the driver now
+  reports a battery only when its voltage, charge level or power is above 0.
+- 3e0a9cb: The forecast caution plan is no longer lost to a late call. Core fixed each
+  worker call's time limit when planning started, so after a point plan the
+  caution call could ask the worker for more time than the call had left. A
+  worker that used its full time limit then answered after Core had given up,
+  and Core published the point plan instead. Each call's time limit now fits
+  the time left before that call's deadline, and Core skips a call that has too
+  little time left, as it already does near the end of a slot.
+- 7c8430c: Price the clock hour in progress when a plan starts part way through it. With 15-minute prices Core replans at :15, :30 and :45, and the peak-power tariff it sends the planner left out the hour already running, so a car plugged in at 17:20 could set a new monthly peak in that hour. Core now sends that hour with the import it has measured so far (from the site meter's hourly counter, else the history; time neither covers counts at no less than the house's current import), and today's completed peak goes in today's group, so each day is one sample. Only a planner that announces `demand_elapsed_hours` gets this shape; a planner without it, such as the bundled one, gets exactly the request it got before.
+
+## 0.158.4
+
+### Patch Changes
+
+- a71fb80: A battery that may not sell to the grid exports far less while it covers the
+  house. In planner_self, planner_cheap and passive arbitrage, a discharging
+  battery now holds the grid a dead band above 0 W instead of around it, so a
+  drop in house load no longer sells battery energy about half the time. The
+  site imports a little more instead; that energy stays in the battery.
+
+## 0.158.3
+
+### Patch Changes
+
+- fc4895a: A battery whose Max SoC was saved as 0 charges again. Settings used to save a
+  blank number field as 0, and since 0.157.1 that 0 was the battery's charge
+  ceiling, so charging stopped at any level, manual Charge included. Core now
+  treats a battery soc_max of 0 or less as unset and uses the planner's ceiling,
+  and Settings saves a cleared number field as unset.
+
+## 0.158.2
+
+### Patch Changes
+
+- e6e389c: Bundle zap 3.1.3. `read_pv` and `read_battery` work again on a Sourceful Zap with firmware 7.x, which renamed the PV and battery fields in its local API. A site that reads PV or battery through its Zap gets those readings back. Sites with a native inverter driver are not affected.
+
+## 0.158.1
+
+### Patch Changes
+
+- be11e36: The energy tax refund figure for battery storage now counts in proportion. Whatever leaves a battery, to the house or the grid, carries the grid's share of what the battery held, after the battery's efficiency over the year. The old order counted the house's use as grid energy first and the export as other energy first, so a battery with solar almost never got a figure. The home box's 2026 hours now give 42 kWh instead of 0.
+- 7210076: Bundle zap 3.1.2. A Sourceful Zap works as the site meter again after it updates to firmware 7.x. That firmware renamed the fields in its local API, so the driver found no power reading and FTW lost its site meter and stopped dispatching. The driver now reads both the old and the new names. `read_pv` and `read_battery` on a Zap with firmware 7.x are not covered yet.
+
+## 0.158.0
+
+### Minor Changes
+
+- 875240e: History shows the figure a Swedish household gives Skatteverket to get back the energy tax on grid electricity it stored in a battery and later sent back to the grid. Pick a calendar year to see the kWh, month by month, and download the hourly basis as CSV to keep with the application. Where the readings cannot tell where energy went, FTW counts low: solar counts first in every hour, what the house takes from the battery counts as grid energy first and what goes to the grid as other energy first, losses count as other energy, and an hour counts only when every meter read all of it. The figure needs each battery's size set, and it assumes FTW reads every solar inverter, battery and car charger on the site. The same figure is at `GET /api/energy/battery-return?year=` and the hours at `/api/energy/battery-return.csv`.
+- b322f55: Store the home's time zone on the site. Car goals, the import hour, daily history and savings now read the site's `site.time_zone` instead of the host's clock, so a Docker box on UTC meets a 17:00 goal at 17:00 at home. The app, the web client and the on-box setup offer their own zone to a box that keeps none, and the box restarts once to run on it. A box that already keeps a zone, stored or from its host, keeps it; change it under Settings → Site.
+
+### Patch Changes
+
+- 9724190: The figure for Skatteverket's energy tax refund after battery storage now works for sites with more than one battery. Each battery keeps its own account of grid and other energy, with its own size and efficiency, so one battery's exports never carry another's grid energy, and for each battery solar, a car and the other batteries count first in every hour. Each battery takes its size from the driver that reads it, and the hourly CSV has one row per battery and hour.
+- fdc2741: Bundle tesla_wall_connector 0.1.2. An idle Tesla Wall Connector Gen 3 no longer shows charging power. With the contactor open, the unit still reads 0.5–1 A of sensor offset on its legs, and the driver multiplied that by the grid voltage, so an idle charger showed about 180–280 W in the flow and in history. The driver now reports 0 W while the contactor is open, and a leg that reads 0 V carries no power.
+- cd1ce6e: The energy ledger keeps hourly totals for four years instead of two, then daily totals. Skatteverket's refund of energy tax after battery storage is worked out hour by hour for a calendar year and may be claimed until three years after the year ends; with two years of hours, the start of an older year had only daily totals and counted as incomplete.
+- c6f757b: Name the box's time zone by the rules its clock runs on. A Docker box that mounts the host's `/etc/localtime` used to tell the app and web client it was on UTC while it planned on the host's clock, so the car's ready time and the plan's days showed an hour or two off. Core now matches a copied zone file to the zone with the same rules, and says UTC only when the clock is UTC.
+
+## 0.157.3
+
+### Patch Changes
+
+- a217d77: Stop a frozen site meter from driving the home battery. When the meter has no reading newer than the one the last battery order used, for example while its reads fail inside the watchdog window, the battery keeps its last order and may only move toward 0 W. Before, a held +2 kW import reading wound the battery to 10 kW discharge in ten ticks while the site exported 8 kW.
+- 3ef88a3: A slow planner solve now finishes after a restart. The missing-plan retry no longer starts a new solve every 5 s while one is still running. Each new request cancelled the one before it, so on a slow box no plan landed.
+- edaf041: Command the battery on every control tick at the default settings. The dispatch holdoff no longer skips about every other tick: it is off when `min_dispatch_interval_s` is not longer than `control_interval_s`, and otherwise allows 0.25 s of tick jitter.
+- 7840c33: Stop asking a home battery to discharge when its charge is below 5 % or it reports that it cannot discharge. The slew limit used to ramp such a battery back toward the discharge it was already doing. If stopping it at once would put the site or one phase over the fuse or import limit, other batteries take that load first, and the blocked battery keeps only the discharge still needed.
+- 7747b9a: Keep the battery above its minimum level when no plan exists, during fuse protection and under the hourly import limit. The floor is the highest of 5 %, the battery's `soc_min` and the planner's `soc_min` (10 % by default). Below it, the car is the lever for the fuse. The hourly import limit also no longer discharges below a battery-boost reserve.
+- 1cb59ba: The home battery now protects each fuse phase in the direction its current flows. It no longer discharges into a phase that already exports past the fuse, and no longer cuts a discharge that keeps an importing phase under it. It counts its own share of each phase, so it holds a steady relief instead of switching between full relief and none on every dispatch, also when its own power reading lags the meter. When one phase imports past the line and another exports past it, it takes the move that leaves the worse phase least over instead of holding its last command. When the meter does not show its moves, because the meter repeats one reading or the battery sits on a phase other than the one over the line, it stops adding relief once it has moved one ampere per phase, instead of running out to its discharge limit. A battery on another phase then goes back to its power from before that relief, so it does not hold its own phase past the line. A load that cancels its move on a live meter does not stop it, nor do phase currents that a whole-ampere meter rounds to the same value while its total moves. It relieves to the fuse less `safety_margin_a`, the same line the car uses.
+- ed66473: Keep home battery charging out of the room a slow charger's raise still needs. When a charger's driver declares its response time, as Easee Cloud declares 180 s, the battery now counts a car's offer as not yet in the meter for that time, as the car's fuse limit already did, instead of 20 s. A charger that takes two minutes to start no longer pushes a 25 A phase to 32.6 A. A charger that declares no response time keeps the 20 s, so the battery and a car on a local charger still charge together within a minute of the car's start.
+- c51f64b: Watch the control loop from outside. When no control tick has finished for 10 seconds (or three intervals, if longer), Core sends every driver its default mode, so a battery leaves a forced setpoint. After 60 seconds Core exits and the service restarts it. An update now becomes current only after its first control tick, and a crash in dispatch math no longer keeps the control lock held.
+- 10de589: Keep the control loop free of database reads. The PV curtailment check now
+  skips device lookups when nothing is curtailed, and device lookups read the
+  in-memory device list, so a busy state database can no longer stall a tick.
+- 60303cc: Keep the control loop on time while the forecast saves its device identity. The save no longer holds the lock the control loop reads, so a busy database can no longer delay control by up to 10 seconds. After a failed save, wait 30 seconds before trying again instead of retrying every second.
+- 1cb59ba: The car now charges up to the fuse rating less `fuse.safety_margin_a`, not a fixed 1 A below it. A charging car rises one step once that step fits under the line, instead of needing two steps of room and keeping one free; an idle car starts with all the room it has. Home battery charge beside a car uses the same line, with no 1 A floor. On a three-phase site with a 0.5 A margin, a car near the fuse gets 0.5 A to 1.5 A more on each phase. Cuts above the line still wait for the fuse's heat budget, and the hour's import limit keeps its own margins. A car never rises or starts into battery discharge that the fuse guard added. When a battery goes offline, its share of that discharge counts for 20 s, the time Core gives the battery's default mode to reach the meter, and then stops holding the car back, whether or not another battery is online.
+- 61a0804: A device command that succeeds after the control tick stops waiting now counts as a success. Before, a driver that took longer than half the control interval to answer (1 s by default) was put back in its own default mode after every accepted command, so a slow battery or cloud charger switched between forced and autonomous mode on every tick. A started command now gets at least 5 s to finish; it still falls back to the default mode if it fails, runs out of that time or is cancelled.
+- 573d24f: Stop a driver whose start-up runs past 30 seconds, so it can no longer block boot or a settings save. A saved fuse, export limit or battery power limit now reaches control before any driver restarts.
+- 47b54d4: Retry a driver that fails to start, for example a USB P1 meter that is not
+  ready at boot. FTW tries again after 10 s and doubles the wait up to 5 min
+  until the driver starts, leaves the config or is removed. Before, the site
+  stayed without control until a restart or a settings save.
+- c352465: Bundle sungrow 1.6.1. After the inverter drops off the network and comes back, the driver writes the release instead of reporting it held. A forced charge or discharge left over from before the outage now usually ends within about a minute of the return. Before, it ran for three to eight minutes, or did not end. The driver also keeps reading the battery's direction and PV, instead of dropping them for the session.
+- 1cb59ba: When the home battery cuts its charge or discharge to protect the fuse, it now cuts only by the overage, so the grid settles on the limit instead of below it. It used to cut half of `safety_margin_a` more on top. Sites without a safety margin see no change.
+- 7f10c78: Let a battery back into control as soon as it reads again after an outage.
+  A device that refused commands because it was unreachable, even for less
+  than a minute, no longer stays out of dispatch for 5 min. On its first good
+  reading FTW sends its default mode again and takes it back into dispatch,
+  so FTW's next command reaches it at once. If FTW has no new command for it,
+  the device keeps whatever it last ran until the default takes hold. On a
+  Sungrow the resent default does nothing yet, so an old forced command can
+  still run until FTW sends a new one; that needs a driver fix. A device that
+  reads fine and keeps refusing still waits 5 min between tries.
+- 77b15c2: Send a driver's autonomous default on the device's first good poll after an
+  outage, when a default failed while the device was away. Before, the retry
+  waited for its backoff timer (up to 30 s), so the device could keep running
+  FTW's last forced battery command after it came back. FTW retries once per
+  return, not on every poll.
+- e948e36: Treat a site meter that repeats one reading as stale. When FTW moves its own batteries and chargers by more than 500 W in sum, the devices' own readings follow, and the meter's total and phase values still stay the same for 30 s and 3 polls after that, FTW stops dispatch, returns devices to their own control and raises no EV, as for a silent meter. From the first such repeat, battery dispatch treats the reading as held, as it does for a reading with an old timestamp: it holds the battery instead of acting on the same error again. This also holds for a meter frozen since FTW started and for a car plugged in during the freeze. A quiet site is never marked stale, nor is a meter that sends a new reading only every 10 s and loses one, nor are moves that cancel out at the meter, and the first changed reading reopens dispatch. Before, such a meter counted as fresh because each poll brought a new timestamp, and in a rig run the battery swung from +5 kW to -5 kW on 40 s of repeated data. An EV order counts only once the charger reports the car drawing it, so at a site with no battery a frozen meter is found 30 s after that, not sooner.
+- cf6a07d: Start Charge now on one phase once there is room for 6 A on that phase. An idle charger set to `1p` or `auto` on a three-phase site waited for room for the three-phase minimum (4,140 W) on a single phase, so it never started on a 16 A fuse and rarely on 25 A. It now waits for room for its own least order, 1,380 W.
+- 8a7138d: A battery at or under its minimum level no longer discharges. Before, a battery at exactly 5.0 % (or exactly at `soc_min`) still counted as above the floor. Planner modes now keep `soc_min` with a fresh plan too, not only when the plan is missing. A discharge already running stops at the floor even when the grid sits inside the deadband; before, the battery kept its last setpoint and drained on. Plain `self_consumption` and manual holds still use Core's 5 % floor.
+- 22d0bd3: After a restart, one high site reading no longer holds an idle car back for close to a minute. The fuse heat model used to start at the first reading's current, as if that overload had lasted. In seed 207539 one reading of 27.94 A on a 20 A fuse delayed the car's start by about 43 s. The model now starts at the first reading's current, at most the working limit. A sustained overload after a restart is still cut on the next reading, and readings above 1.2 × the fuse rating are still cut at once.
+- 7a60827: An OCPP charger that a loadpoint names now starts at 0 A when it boots and reports no car. Until now it ran at its own default, usually its full rating, until FTW's first order landed, so a car plugged in during that gap could draw 16 A per phase on a fuse FTW had not yet shared out. FTW waits until the connector statuses after the boot have been quiet for one second, and any socket that reports a car, or meter values that name a transaction or show power, cancels the limit, so a charger that reconnects to a restarted Core with a car charging on any socket is not paused. FTW's first order replaces the 0 A limit. A charger that refuses it is logged and not asked again until its next boot. A charger listed only under `ocpp.chargers`, which FTW meters but never orders, is left alone.
+- 1cb59ba: `fuse.safety_margin_a` now defaults to 0. On a site with no saved margin, FTW works to the fuse rating: the car, the home battery's charge and fuse relief, and the fuse's total import and export ceilings each move up 0.5 A per phase, to the rating. A margin is opt-in, for an inverter whose own phase limiter trips at the rating. FTW keeps any margin you have saved. If yours is exactly 0.5 A, FTW's old default, the log says so once at startup; set 0 to drop it.
+- 09ebd42: Charge now works on a solar-only charger when a second solar-only charger is plugged in. Before, the idle charger kept the fuse share and Charge now sent 0 A with the reason fuse_limit.
+- c0d1447: Charge now no longer ends on a single "not connected" reading. The cable must read out for 30 seconds, the same grace the car sessions use, before Charge now or Pause is cleared. A different session or charger within that time still ends it.
+- c33e87d: Keep a one-off charging goal and its ready-by time when the car plugs in. A vehicle profile's `target_soc` now applies to a session only when the car has no goal of its own.
+- 1fd653e: Stop a heavy load on one phase from marking a three-phase car as one-phase. FTW now marks a one-phase car only when its own order rises and one phase follows. A three-phase car no longer gets triple its planned order or swings between 6 A and 16 A. After a restart, a one-phase car is marked again at its next order rise.
+- 930a102: A saved car goal no longer starts the car at full power when no plan is in force, such as just after a restart or after one failed replan. Without a plan the car now waits at 0 W until its latest start: the time the rest of its goal, and of every other car goal due by the same time, takes at full power, plus one hour. A loadpoint whose minimum charge power is 0 W now also gets this reserve.
+- 0d54327: Keep OCPP charger commands flowing when a charger's boot or session message triggers slow work, such as a device registry write. That work now runs after the charger's lock is released, and a charging limit command always returns by its deadline, so one stalled write can no longer block fuse cuts to every charger and then the control loop. Each charger also holds at most one unanswered charging limit, so a stall no longer leaves a backlog of old limits to replay ahead of the current one.
+- fd928c6: Start Core when history.db is damaged, empty or missing, including on sites that converted beta history. Core moves the old file aside as `history.db.corrupt-<ms>`, starts an empty history and shows the loss in the storage banner and on `/api/health`. Before, Core exited and restarted every 5 seconds, so no driver ran.
+- 2be6210: Start again after state.db is damaged. When settings cannot be read because state.db is corrupt, FTW restores it from its last snapshot before it reads settings, instead of exiting on every start. When a restore brings back older settings, FTW runs them and reports the step back on /api/health instead of exiting.
+- 3448637: Start FTW when one old history file cannot be read. FTW renames the file with an `.unreadable` suffix and keeps it, imports the other days, keeps that day's older copy for history views, and lists the file under `unreadable_cold_files` in the history health report.
+- d35748e: Start the previous release once when the current release on disk is damaged and both read the same data. Before, Core failed every start until someone edited the install by hand. This lives in `ftw-launcher`, which `ftw update` does not replace: refresh it with the installer from this release, as described under "Launcher and command updates" in docs/native-beta.md.
+- 8c66c4a: A control interval or watchdog timeout of 0 in Settings now means "use the default" (2 s and 60 s). Before, a save with an empty or zero control interval made the next start crash in a loop. Boxes that already stored a 0 start again with the default.
+- 4e22b10: Save the update channel on the first boot that finds none. A box installed from a beta tag now stays on beta after it installs the stable that beta becomes, instead of moving to stable because its version string changed.
+- 676085a: A box on the beta channel now updates to the highest release, even when a stable is promoted after newer betas have shipped. Before, it took whichever release GitHub listed first, so a late stable hid the newest beta until the next beta shipped.
+- 168b78c: A Modbus device that comes back after an outage is reached within 10 s. Core used to wait up to 60 s between reconnect attempts, so an inverter could hold its last forced battery mode for a minute after it returned.
+- f427f21: An OCPP 1.6 charger that keeps charging while Core restarts now has its session energy counted again. Before, Core forgot the running transaction, so session energy stayed at 0 until the car was unplugged, and a stop then reported the charger's lifetime meter total as the session. Core now takes up the transaction from the first meter value the charger sends for it and counts energy from that reading. Energy from before the restart is still lost. Transaction ids now start from the clock, so a restart no longer hands out an id that a charger may still hold. A stop that names another transaction than the running one no longer ends the running one, and a NaN or Inf meter reading is now ignored.
+- 1cb59ba: The car comes before home battery charging, also when the battery does not cover the car. The battery now charges only from the solar surplus the car leaves. Before, with battery cover off, FTW took the car out of the meter reading, so the battery charged from solar the car was using while the site imported up to 10 kW. Battery cover off still means the battery never discharges into the car. A planned grid purchase keeps its charge. In manual peak shaving, a battery charge that was running when the car started now comes off while the site imports, instead of holding under the peak limit.
+- 1cb59ba: The car's fuse cut now acts on what the site meter shows. A cut the meter already shows no longer counts as still on its way, so when the house adds load after it, FTW cuts again once the fuse's heat budget is spent instead of waiting up to three minutes. A house load that moves on one phase alone is not taken for the car's cut landing, so it no longer stacks a second cut on a slow charger. A raise that is on its way but no longer fits now comes off before it lands, when it would take a phase above 1.2 times the fuse rating, or over the line on a phase whose heat budget is spent. For a car the site meter has shown on three phases, this also holds when the house steps up on one phase alone. Until then, a rise on any phase counts as the raise landing, so a car on one phase is not cut while every phase is under the line.
+- 1cb59ba: A battery charge rise now fits each phase before FTW sends it. The room is the fuse's working limit less the phase's reading and less FTW's own rises the meter does not show yet: the car's raises and the battery's earlier orders. The car's raise comes first. A battery order stays counted until the meter has had time to show the battery's own reading of it, so a battery that ramps slowly does not get a second rise on top. On a meter that reports phase currents without phase power, a phase counts as export only when the other phases cannot carry the exported total alone; any other phase counts as import. Near the line this keeps the battery from charging into a phase the meter shows full, and from stacking a rise on one the meter has not shown yet, which pushed a phase over the fuse and made the charge rise and fall around the limit. Holding a charge is never a rise, so this check never cuts a charge. A frozen meter is not covered here.
+- 1cb59ba: After a restart, the home battery no longer stays in discharge for a car the meter already shows charging. Until the charger's first order of the new run can have landed, the battery counts the car's measured draw as part of the meter reading, never above FTW's latest order to the car and never above the consumption the site meter shows. FTW does not know the charger's offer in force then: one from before the restart, under an older max_charge_w, or the charger's own default. So the battery still keeps room for the car to rise from its draw to the larger of the charger's max_charge_w and the site fuse's rating. On a site whose fuse allows more than the car's draw plus FTW's latest order, that leaves no credit; a charger with no max_charge_w gets none either. The draw counts only when the sample reached FTW at least 1 s, and at most one control interval more, before the site reading did, and the charger's last poll succeeded. FTW judges a sample by when it arrived, not by the charger's own stamp, so a charger clock running behind FTW's, as OCPP chargers stamp their own samples, does not matter. A sample already there when FTW started does not count. The lowest sample since then counts, so a rise the meter does not show yet never does. A charger that samples every 30 s or more rarely gets the credit. Before, the 0 A orders FTW sent while the meter was still starting counted as the car's draw, so a lower order looked like a rise and the battery kept discharging toward its floor.
+- 6ab2f94: Add `price.base_url`, for tests and development only. It points the elprisetjustnu price source at another server and turns off the Nord Pool fallback. The site rig uses it to pin prices. Real sites leave it unset and see no change.
+
+## 0.157.2
+
+### Patch Changes
+
+- e293e2a: Give the car priority over home battery charging at the main fuse. Reduce battery charging before cutting an existing car offer, with a fixed response timeout and the rated fuse limit still enforced. Restart the car when its minimum fits the measured room, and let it reach its requested power while the battery uses the space left over.
+
+## 0.157.1
+
+### Patch Changes
+
+- 34f425e: End manual battery Charge when FTW restarts. Return to automatic planning
+  with the saved battery export permission, or Idle when the planner is disabled.
+  Ignore old retained MQTT Charge commands so reconnecting cannot resume the
+  override. A new Charge command still works.
+- 34f425e: Stop battery charging at the configured maximum charge level in every EMS mode,
+  including manual holds and self-tuning. Use each battery's soc_max, or the
+  planner's limit when the battery has none. Charging resumes one percentage
+  point below that limit; discharge remains available.
+
+## 0.157.0
+
+### Minor Changes
+
+- c56fccf: Connecting an assistant no longer needs a terminal. When the box has no house password, Settings → Access asks you to choose one right above the assistant's code, and choosing it signs that browser in. Any browser that reaches the box may set the first one, also through a Docker port or on the box itself. A new box asks for it on the setup wizard's last step. Any password will do: a short one gets a warning, not a refusal. The Home Assistant app still needs none.
+
+  The password, not the address, now proves the owner: a browser on the box itself can let an assistant in once it is signed in. Settings → System calls it the house password and explains it without developer words. If you forget it, or someone else set it first, run `ftw password reset` on the box (`docker compose exec ftw /app/ftw password reset` on Docker), then choose a new one on the box's page. On a native box whose `ftw` command predates this release, run `/opt/ftw/releases/<release>/ftw password reset` instead.
+
+### Patch Changes
+
+- e39e7b8: The app's history for solar, grid and battery now shows the measured power, the same as the box's own charts. Before, it came from the energy counters, which on a Sungrow move in 0.1 kWh steps, so each five minutes read 0 or 1.2 kW while the sun gave 0.4 kW. Home use is unchanged. Five minutes in which a flow went unmeasured for more than half the time is now a gap for that flow, not a lower value.
+- e5edf34: Update the bundled Energyplan planner to 0.6.0. With an hourly import limit set, Energyplan keeps every clock hour under it, lets the battery cover the house so the car fits, and shows a car goal it cannot reach as short instead of promising it. Plans without a limit are unchanged. Core still validates every plan.
+- 792ef29: A car whose own charger takes less than the charger's three-phase levels now charges toward its goal when no plan is available. On a step table with both one-phase and three-phase levels, the reserve FTW falls back to without a plan gave such a car a one-phase level, which no three-phase order has, and the charger was ordered 0 W. An example is a 3.7 kW plug-in hybrid on a charger whose table runs 1.4-3.7 kW on one phase and 4.1-11 kW on three. The reserve now holds to the same limits as the plan: such a car is ordered the lowest three-phase level, and once FTW sees it draw on one phase, three times the level it takes.
+- 286ac14: The box's dashboard now uses the phone app's colours. The grid is one pink colour both ways, and the sign and the word say whether you buy or sell. The battery is cyan when it stores power and orange when it gives power, and the car is violet. Green now only means live or confirmed, and red only means refused, failed or blocked. Prices are shades of ink, not red and green.
+- b0ce810: The plan now keeps each clock hour under the hourly import limit. The planner used to see only the fuse. With a 4.5 kW limit it could plan the car at 4.8 kW for four hours, import 5.5 kWh in an hour and show a charging goal as met that FTW could not deliver. Each plan now gets every clock hour in the box's local time and what the hour in progress has used, and FTW rejects a plan that imports more in an hour than it may. A planned hour keeps a little under the limit, because the car charges in whole amps and FTW raises it only with a step to spare; the plan then promises about what the car gets. When the limit puts a goal out of reach, the plan says how much is missing. The home battery covers the house so the car gets more of the hour. If the Energyplan worker's plan breaks an hour, FTW uses its own plan. Where FTW cannot plan the site itself, it keeps the worker's plan, says the plan may break the limit, and still holds each hour to it live. A new limit replans at once.
+
+## 0.156.0
+
+### Minor Changes
+
+- 5cf4a80: Statistics are one answer on the box, for two anonymous daily reports. With FTW Cloud they are part of Cloud. Without Cloud they are on until you turn them off under Settings → FTW app → Anonymous statistics, which shows both messages; nobody is asked any more. A No, a fleet report switched off, or Cloud turned off on an earlier release stays off.
+
+  Beside the fleet report, the box can now send one energy report a day: the date and that UTC day's solar generation, grid import and export, battery charge and discharge and vehicle charge, in whole kWh, never in the same message as the fleet report and at its own time. It skips any day with a gap in the energy record and any site a partner controls. Once a release names an Oblivious HTTP relay, both reports go through it, so FTW Cloud never sees the box's address. This release names none yet: the energy report is not sent, a box that said yes sends the fleet report straight to FTW Cloud as before, and a box that shares only by default sends nothing until a relay is named.
+
+- 2d7c8eb: The anonymous daily fleet report also says, coarsely, how the box ran: how slow its slowest plan of the last day was, how many plans fell back, how often its drivers failed to read, and whether its newest update of the last week failed. Each is a bucket of a few words, under the same switch as the rest of the report. Settings shows them in the message preview.
+- d68dedc: An Apple Watch can charge the car without its iPhone near. Its commands reach the box through FTW Cloud as short encrypted exchanges the box answers itself, and an owner's phone adds the watch by its key, with a passkey step-up. The box lists `cmd.exchange` while FTW Cloud carries them.
+
+### Patch Changes
+
+- e0c0e88: A backup stopped by its time limit or by a cancel while it copies a table now reports the deadline or the cancel. Before, the reason could end in "sql: statement is closed" instead.
+- e5c7483: A battery that has been relieving the fuse no longer lets go all at once when that would put a phase back over the limit. When a kettle came on while the car charged, the battery discharged to keep the busy phase under the fuse. As soon as the meter showed room, it stopped discharging in one step, and the phase went just over the limit again. Now the battery keeps the part of its discharge that the phase cannot take, counting the car's and its own changes that the meter may not show yet, and lets the rest go as the room shows.
+- 14668f1: The bundled Easee Cloud driver (1.4.0) reads Easee's live stream instead of asking the cloud every 5 seconds: charger state, plug-in and power arrive within about 2 seconds, and the cloud is asked once a minute only to confirm. If the stream drops, the driver falls back to asking every 5 seconds as before. The bundled myUplink driver (1.2.4) retries a slow read after 2 seconds instead of 30, so one slow answer from myUplink no longer marks the heat pump offline, and a renewed sign-in is kept even when the database is busy.
+- dae4f41: An Easee Cloud charger now starts a 6 A charge at once. Easee's firmware waits about five minutes before it starts a car at 6 A. The bundled `easee_cloud` driver (1.3.8) offers 7 A per phase for that start, and only when the per-phase cap that FTW sends with each order (`cap_amps_per_phase`) allows 7 A. It steps down to 6 A as soon as the charger reports charging, or after 90 s. A charger on a phase without room for 7 A starts at 6 A as before. `start_boost: false` in the driver config turns the 7 A start off.
+- c1befee: Charge now keeps charging when a charger's connection drops and the same charger comes back without an unplug, for example after a Wi-Fi drop. Before, FTW paused it until someone pressed Start again. Another charger or session on the same loadpoint still pauses it and asks for Start.
+- bac597f: With FTW Cloud on and history in the owner's grant, the box sends FTW Cloud its last 48 hours of 5-minute history, so the iPhone app can draw a node's history while the box is offline. Each closed 12-hour tile is the same bytes the app gets from the box directly. The box adds each 5-minute bucket 30 seconds after it ends, and sends the tiles FTW Cloud lacks when it reconnects. It sends no history without NTP time, and none past the daily byte budget. The extra traffic is about 100 KB a day.
+- 21e3d16: FTW Cloud's protocol gains `x`, which carries a watch's exchange with its box through a one-shot request, so a watch can charge the car without its iPhone near.
+- 7b99353: Batteries now take the whole charge FTW asks for when another battery is down. On a site with inverter groups, the PV of an inverter whose battery is offline, faulted or cannot charge was still counted as charge for that battery, and that part of the target went to no battery. With 3.3 kW of PV on the down battery's inverter and a 9.6 kW charge target, the other two batteries got 6.3 kW in total; when the target was smaller than that PV, they got nothing and the surplus went to the grid. That PV now counts as power on the AC bus, so the other batteries share the whole target by capacity, within their limits.
+- 41f3908: A cloud driver can name the WebSocket hosts it streams from in its `DRIVER` table as `ws_hosts`, the way it names `http_hosts`. When the driver's config already grants HTTP, FTW grants the WebSocket for those hosts, so a saved driver needs no `capabilities.websocket` entry; hosts the config lists are kept. A driver without HTTP gets no network access this way.
+
+  Opening a WebSocket now gives up after 5 s instead of 15 s, ends at once when the driver call is cancelled (a stand-down or a stop), and names the HTTP status when the server refuses the upgrade. The driver's poll and its commands wait for that dial.
+
+- 0c8eaef: A driver's rotated sign-in token, a settings save and a vehicle wake reservation no longer fail at once with "database is locked (SQLITE_BUSY)" while another part of FTW writes to the database. They now wait up to five seconds for it, as other writes already did. A MyUplink token lost this way could stop the driver signing in after the next restart.
+- 3aad0d8: The Charge now slider in the EV charger dialog now stops at the most FTW can order. It took its top from the charger's maximum, so a 32 A one-phase charger whose levels stop at 3.7 kW read 6–32 A, "32 A · 7.4 kW" and "FTW received 32 A" while FTW charged at 16 A. When a charger has a list of levels, the top is now the highest level at or below its maximum: 16 A · 3.7 kW for that charger.
+- 0cb9bf2: Each charging order now tells the charger's driver how much current per phase FTW allows that charger right now, in a new `cap_amps_per_phase` field. It is the charger's share of the room below the fuse and the import limit, after the split between chargers, within the order's `max_amps_per_phase` and the charger's maximum. Until now a driver saw only the fuse rating. The Easee Cloud driver needs this to start a 6 A charge at 7 A only when 7 A fits, so a car on a tight phase is not stopped and restarted. The field adds no new limit, and FTW sends the same orders as before.
+- 8b05d54: A car whose own charger takes less than the charger's minimum now charges toward its goal when no plan is available. Without a plan, FTW falls back to a reserve that runs the goal on its own. On a charger without a step table, that reserve gave such a car 0 W, for example a 3.7 kW plug-in hybrid on an 11 or 22 kW charger whose minimum is 4.1 kW. The reserve now orders the charger's minimum, as a plan does, and the car takes what it can.
+- 69700f4: A car the plan runs at a fixed step for a quarter no longer stops a few seconds early. On mains above 230 V the car draws a little more than its step, so it used up the quarter's energy early. The stop then reached the charger in the next quarter, and on a busy phase the start test kept the car off for over a minute. A car now runs for the plan's charging time in the quarter, or until the energy is used up if that comes later. Core no longer sends a pause shorter than 20 seconds at the end of a quarter.
+- dc98087: A stopped car starts again once the meter has shown room on every phase for the usual restart wait. The start used to add its new current to the fuse heat left by the car's own earlier charging, and after a stop on a busy phase it waited over a minute and then started low. Now it reads each phase as it is, plus the car's new current. The heat holds a start back only while it is itself over the working limit, after a real overload.
+- 0216fb6: A car can now start and rise while the house exports. Fuse protection read each phase's current as a magnitude, so 20 A of solar export counted as 20 A of import and the car never started. A phase now takes its direction from the same phase's power in the meter reading, and new load on an exporting phase has more room, not less. When a meter reports no phase power, its current still counts as import.
+- 11f83b2: FTW no longer makes a new plan each time the main fuse holds the battery or an EV back. That replan could not end the overage, which the live control already holds, and on a charging night it ran several times an hour, each labelled "manual" on the Plan page, in the plan history and in the support report, on a box nobody touched. The plan made at startup now carries the reason `startup`, and "manual" means only the Replan button.
+- 3606fd1: When the import of older history or of plain archive files is stopped or runs out of time, other history writes now wait until SQLite has rolled it back. Before, the next write could start too early and then wait or fail as busy. No data was lost either way.
+- 8e33174: An idle car now starts under the hourly import limit when the hour has room for it. The limit is an hourly average, but FTW let an idle car start only if the house and the car's lowest charging power fit under the limit at that moment. With a 4.5 kW limit, about 1 kW of house load and a car that needs 4.1 kW, the car stayed at 0 W all hour although the hour had over 3 kWh to spare. When the house and the car together need more than the limit, the car now starts once the hour has saved enough room, charges to the end of the hour and stops when the next hour begins, so each hour still averages under the limit. On such a site the charger starts and stops about once an hour. In the last 15 minutes of an hour FTW starts a car only if it fits under the limit itself, so it does not start a car only to stop it minutes later.
+- b3af718: When all batteries have the same power per kWh, they share the plan's total again. In a planner mode FTW followed each battery's own share of the plan. The planner pays the same for a kWh on either battery, so it often put a whole slot on one and the next on the other: one battery worked while the other stood at 0 W, their charge levels drifted apart, and on a large load only one battery's planned rate was used and the rest came from the grid. FTW now splits the live battery target across such batteries by the energy each can still give or take. The fuller battery discharges faster and the emptier one charges faster, so their charge levels draw closer while they work. Both cover a large load within their power limits: a battery at its limit stays there and the others take the rest. A battery that reports it cannot charge or discharge hands its share to the others. In an idle slot, or when FTW does not know a battery's charge level, the split is by capacity as before. Batteries whose charge or discharge limit per kWh differs by more than 5 %, such as one on a smaller hybrid inverter, still follow their own planned energy, and so does every battery in a fleet where any one differs. There is no new setting.
+- 5e6dde0: If Core cannot open its OCPP port, because another program holds it or the TLS certificate and key do not load, the OCPP server now fails to start with that error instead of saying it started. If only the OCPP 2.0.1 port is taken, the 1.6 server still starts for the chargers that use it. The error appears in the log and in the help report, and each charger the site names shows it as its last error until it connects, so a charger that never connects has a reason beside it.
+- 3d0b4a4: Stopping the OCPP server now also closes a charger connection that was still opening. Before, that connection could stay open on the stopped server. Core stops the server only when it shuts down, so chargers on a running box are not affected.
+- f80bca7: A plan sent to the app no longer mixes a new plan with the one before it. A replan that finished while the box read the plan could send the new plan's charging windows under the old plan's number, or the old slots under the new number.
+- 722827f: A replan now moves the plan number the app sees at most once, even with two phones or a phone and a watch connected. Before, two sessions reading the plan at the same moment could move it more than once for one replan.
+- b5bd2b4: With phase mode auto, solar-only charging now runs on three phases when the spare solar is above the three-phase minimum, 6 A on each phase (4,140 W at 230 V). Before, a plan that showed little or no solar could keep the car on one phase all day, even with 9 kW spare. The spare solar measured now counts as part of the forecast, and a one-phase choice for the day gives way once the spare solar is above the minimum again. Each change between one and three phases still holds for at least 30 minutes, and a single high reading does not switch to three phases. A step of 16 A on one phase (3,680 W) no longer counts as a three-phase step, so 3.7 to 4.1 kW of spare solar stays on one phase.
+- af9c029: Surplus charging now holds a steady level when the charger reports its draw late, as Easee Cloud does. A raise on its way already uses the room it was sent for, so Core waits for a reading to show it before raising again. A charger told to stop no longer counts its old draw as spare solar. Before, the car stepped up past the surplus, landed in import and paused about every minute and a half.
+- 2ec5a1d: Solar charging works on a charger with no step table, as the settings page saves a new one. Surplus snapped every order to the table's only entry, 0 W, so the car never charged from solar. With no table the charger now gets the surplus between its minimum and maximum, and still pauses below the minimum.
+
+## 0.155.1
+
+### Patch Changes
+
+- 8ac2750: Charge now works on a one-phase charger again when the app asks for three phases. On a charger whose levels stop below 6 A on three phases, such as a 32 A one-phase charger with the levels 1.4, 2.3 and 3.7 kW, the app sent Charge now as three-phase, because FTW reported three phases for an auto charger. A three-phase order there has no level, so the car got 0 W. FTW now runs it on one phase unless the charger is set to 3p, and reports one phase for such a charger, so the app sends what it can run.
+- 5ae590a: A charger that keeps charging after FTW tells it to stop or slow down now shows as Not following, not Limited. In 0.155.0 an Easee Cloud charger that went on drawing 3.1 kW after FTW cut it to 0 W for the main fuse showed "Limited by the main fuse" for as long as it drew. A limit explains why FTW ordered less; it does not explain a charger that takes more. FTW now warns once the charger has drawn more than its order for four minutes, and raises an alarm ten minutes later. A car that takes less than a limited order is judged as it is under a plan order. Sending the same order on every tick no longer pushes the earlier order out of the two-minute response window, so a slow cloud charger is not judged on an order it could not yet have applied.
+- 62ed7ea: Charging is no longer cut twice when a cloud charger is slow to apply a cut. Easee Cloud takes 30–120 s to apply a new current, but FTW cut again after 20 s, before the first cut could show on the site meter, so a kettle on top could take the car from 10,400 W to 0 W. FTW now lets a cut it has sent cover the overage until the charger can have applied it: the time the driver declares, or 3 minutes. Only what a new load adds is cut. A raise still on its way now counts in a cut, so the phase is not left over the limit when the raise lands. Once a phase's averaged current passes 1.25 times the fuse rating, which a gG fuse carries for an hour, FTW cuts at once whatever is on its way.
+- bbeac31: Charging starts again promptly after a pause. In 0.155.0, an Easee Cloud charger that was paused and then asked to start waited up to three minutes, shown as limited by the main fuse, while the phases had plenty of room: FTW still counted the higher current it had ordered before the pause as on its way. A pause now ends that reservation, because the charger follows its latest order and the site meter shows its draw until the pause lands. In the reported case the restart now comes after 12 s instead of 2 min 47 s.
+- 5b697a5: A one-phase charger now starts while FTW raises the battery. Since 0.147.2 a car on a one-phase charger, or on a charger set to 1p, could sit at 0 W shown as limited by the main fuse with every phase far below its limit: FTW took the battery's whole new order, which the site meter could not show yet, off the room on the car's one phase, so a three-phase battery counted three times there. In the reported case Charge now waited 42 s; on a busy 16 A site with the battery stepping up every half minute the car did not start for 9 minutes. The battery's order now counts as a three-phase battery puts it, the same current on each phase. A three-phase charger's limit does not change.
+- b0cb7d4: A car that charges on one phase of a three-phase charger is planned again once FTW sees it. FTW plans such a car at a third of each three-phase order, but it gave the planner the charger's three-phase minimum, 4.1 kW, with those one-phase levels. The planner dropped every level below that minimum and planned no charging, so the car stopped about five minutes into the session and missed its goal. The planner now gets the charger's three-phase levels divided by three, for example 1.4–3.7 kW. Each level is a third of an order the charger accepts, so the car draws what the plan counts.
+- 2e84710: A one-phase car, as many plug-in hybrids are, now gets what it can take from a three-phase charger. Such a car draws the order's current per phase on one phase only, so a 4.8 kW three-phase order gave it 1.6 kW while the plan counted 4.8 kW, and the charger panel said it was not following. FTW now sees it on the site meter: when its order rises, one phase rises by about the order's current and the other two stay put, while the charger's own reading shows the car drawing that much. For the rest of that charging session the plan counts the car's one-phase levels, up to the charger's current per phase (3.7 kW at 16 A), the charger stays on three phases, and the order names the current the car should take. The charger panel says "Charging on one phase, at most 3.7 kW" instead of "Not following". A house load, a three-phase car or a two-phase car is never taken for a one-phase car, and the next car starts unknown. The fuse limit is unchanged: it counts a three-phase order's current on every phase.
+- 04dbdd2: Planned charging and Charge now run on three phases. In 0.155.0 a loadpoint set to auto could charge a three-phase car on one phase all night: with an Easee step table that also lists one-phase levels, the planner spread the charge at 3.1–3.5 kW, which only one phase can deliver, and FTW switched the charger to one phase to follow it. On a 3×20 A site the car got about 3.3 kW instead of about 10 kW. One phase never helps the fuse: it puts all the current on one phase, caps the car near 3.7 kW, and an Easee has to pause to switch back. Auto, and an unset phase mode, now mean three phases on a charger that can run 6 A on each, and a planned order is raised to that minimum (4.14 kW at 230 V). Only charging from spare solar below it uses one phase, with the same hold against flapping as before, also when that solar-only loadpoint has a goal. The planner gets only steps the charger can run on three phases. A charger whose step table, or maximum, stays below 6 A on three phases is a one-phase charger and keeps its one-phase steps and orders; so does a loadpoint set to 1p. A one-phase charger above 16 A with a longer table still needs phase mode 1p.
+- 04dbdd2: FTW no longer cuts a charging car when every phase has room. In 0.155.0 a car charging on one phase under auto was cut from 3.5 kW to 1.6 kW and then to 0 W, again and again, while the busiest phase read about 16 A on a 20 A fuse: dividing the fuse room between cars read the order as three-phase, gave the car's own current no credit, and cut it to what was left on that phase. Keeping a car's current order on the same phases is now never a cut there; only a measured overage on the site meter cuts. An order that moves the same watts onto other phases is still held to the room on those phases.
+
+## 0.155.0
+
+### Minor Changes
+
+- 767b144: Add a Home Assistant ingress mode. The HA app can use the owner's HA login for setup and settings, including installs with a saved FTW password. The ingress listener accepts Supervisor requests and local health checks; other clients cannot open the UI. Ordinary native installs keep their existing access rules.
+
+### Patch Changes
+
+- 8d5c6bf: Charge now keeps charging after an update or restart. Before, a restart turned it into a pause until someone pressed Start again. It still ends on Stop, when the car is unplugged or full, and a different car on the charger does not inherit it.
+- c14d31d: A charger is never asked for more current per phase than it supports. When FTW moves a charger that can run three phases onto one phase, the order now stops at that charger's own current per phase instead of the site fuse. Before, a 16 A charger on a 25 A fuse could be offered 18–25 A on one phase while charging from surplus or on Charge now.
+- 6aa082f: EV charging no longer pushes a phase past the fuse when a charger is slow to apply a new current, when a charge moves between three phases and one, or when one car is raised while another is cut. Each raise now counts as current on the phases its command names until the charger can have applied it: the time its driver declares, or 3 minutes when it declares none. A car takes only room that no other charger's raise holds. After a rise, a charger that declares no response time may wait up to 3 minutes before it climbs further.
+- fc621be: Charging no longer stalls or switches off when the phase mode is empty or auto, when a battery-level PV unlock is saved but not active, or on a one-phase site. The site-meter limit is now the only fuse guard for chargers: it measures room on the phases each charger is told to use, and a three-phase offer is never below 6 A per phase.
+- a2330c0: Home use is marked "≈" as soon as a device stops answering. Before, Core kept the device's last power for up to 90 s and still called Home use measured, so the page could show a wrong value and "% self-powered now" while every watt came from the grid. The last value is still shown until the age limit, but as an estimate that names the device. A device the watchdog has taken offline now stays offline until it delivers data again. Each failed read used to bring it back for a moment, so Home use flipped every few seconds and the watchdog reported the device lost again each time.
+- b5702e7: When the hourly import limit holds a car back, FTW now says so instead of blaming the main fuse. The charger's reason is `import_limit` ("Limited by the hourly import limit") whenever this hour's import budget leaves less room than the fuse, and a battery boost stopped by that budget says "Hourly import limit stopped boost". `fuse_limit` now means the main fuse alone, and the web page says "Limited by the main fuse".
+- 98e5c79: Home use is no longer marked estimated because an OCPP charger has no car. When the charger reports Available, no car is connected and no current flows, so its power counts as a measured 0 W in live Home use and in history. Each heartbeat or other message from the charger keeps that reading current, and it ends as soon as a car arrives. Unavailable and Faulted still leave the charger's power unknown. The Available a charger sends for itself (connector 0) at boot or reconnect no longer reads as an unplugged car. Core now asks OCPP chargers for a heartbeat every 30 s instead of every 60 s, so one late heartbeat no longer marks an idle charger offline: one more small request and reply a minute per charger. A heartbeat_interval_s set in the config is kept.
+- db5aec8: An idle OCPP charger no longer loses its connection about once a minute. The OCPP library closed a charger socket that had sent nothing for 60 s, the same as a 60 s heartbeat, so a charger that only sends heartbeats could be dropped as each one arrived, reconnect, and briefly show Home use as "≈". A charger socket may now stay silent for five heartbeat intervals (150 s with the default 30 s heartbeat). FTW's own watchdog still decides when a quiet charger is offline.
+
+## 0.154.4
+
+### Patch Changes
+
+- 5e8e417: Stop full backup creation and verification when the HTTP client disconnects. Ctrl-C releases the backup and update locks instead of leaving work running on the box.
+- df21447: A failed full backup now says why. Core writes when a backup starts, ends and fails to the journal, with the phase, table and row count it reached. A backup stopped by the two-hour limit for a live copy names that limit instead of only "context deadline exceeded". GET /api/backups keeps the reason, table and row count until the next backup starts, and `ftw backup` shows the last failure before it begins. When the raw copy does not fit in /dev/shm, Core warns that it is copying on the data disk and reports how much space earlier backups' scratch files still take there.
+- 7ad6948: Core now removes what a stopped full backup left behind before it accepts a new one. A backup cut short when Core stops, for example by an update, left its raw copy in /dev/shm until the next reboot. On a Raspberry Pi that held more than a gigabyte of RAM and sent the next backup's copy to the SD card, where it ran past its two-hour limit. At start Core removes such raw copies, the stage and verification folders and any unfinished archive in the backups folder, and logs each path and its size. It leaves them when another backup is running, and it removes nothing else.
+- aa8bc17: Report the longest step and step count beside each total phase time when a history write or forecast read fails. Archive failures also report connection, preparation, locks, write and commit times before cleanup. This separates one slow operation from many short operations without logging sample values or changing storage behavior.
+- 18f75ac: Home use on the energy flow no longer shows "≈" when every device is read, and "% self-powered now" is back. The page marked Home use as an estimate whenever /api/status carried a second, energy-averaged value, which it always did. It now follows Core's `load_quality` alone, and /api/status no longer sends `load_estimate`.
+
+  Home use has one value. 0.154.3 was never published as a beta; its change also ships here: Home use is the site meter minus every device that is read, shown when one device is offline (marked "≈"), and blank only when the site meter is missing or stale. The Home Assistant sensor "Load Power (energy average)" announced for 0.154.3 is removed before release; "Load Power" stays.
+
 ## 0.154.3
 
 ### Patch Changes
 
 - 01ab443: Show Home use again when one device is offline. Live Home use is the energy balance as is: the site meter minus every device that is read, as before 0.141. A device that is offline, or a setup problem, no longer blanks it; the dashboard marks it "estimated" with "≈". A negative value is shown, since it points at production FTW cannot see. After sunset at the site's map pin an offline inverter counts as 0 W. Home use is blank only when the site meter is missing or stale. `/api/status` adds `load_quality` and `load_reason` as hints.
-  
+
   Home use now has two series. The live display value is logged as the `load_display_w` metric. The energy-based Home use from closed history intervals, with its quality flags, stays what load models train on. Home Assistant gets a second sensor, "Load Power (energy average)", next to "Load Power".
 
 ## 0.154.2
@@ -21,8 +1633,9 @@
 - 4d4ce53: Keep the day's Home use when a device drops out or Core restarts. An unknown PV, battery or EV source holds its last known value, and the meter or a restart holds for up to two minutes, marked as estimated. A day's total is unknown only when more than a tenth of it is missing. Days cached under the old rule are recomputed once.
 - 9bd114e: Keep a rejected held value unknown until its source reports again. A charger that finished while silent no longer comes back as a phantom charge when the house later uses more power.
 - 85fa9e1: Train both load models on the closed quarter-hour household energy that daily Home use is built from. The built-in model no longer learns from one instant reading per minute, and the Energyplan forecast no longer keeps its own load collector, so forecasts learn the Home use shown in History.
-  
+
   Keep cold-day counters in their stored minute units when training moves to quarter-hours, preserving learned profiles and partial-day evidence.
+
 - f805c6d: Remove the timing note under the Overview energy flow. Home use still shows current power, and the diagram still marks missing or paused data.
 - bbaf0b3: Keep load-model training strict on hybrid inverters whose PV reading is optional. While such a PV source has not reported, Home use still shows the house, but the interval does not train the forecast; after dark the PV counts as 0 W and the night trains as before.
 - 266b292: Keep the day's Home use when a PV inverter goes silent at night. While the sun is below the horizon at the site's map pin, an unknown PV source counts as 0 W: past civil dusk as a measurement, so the night also trains the load models, and in twilight as a marked estimate. Without a pin, or by day, the gap stays unknown as before.
@@ -49,11 +1662,13 @@
 ### Minor Changes
 
 - 8e604db: Add a complete configuration schema and durable setup drafts. Draft edits preserve unedited settings and credentials; validation and a confirmed commit use the current Settings revision and save path. This prepares setup through MCP; first-run pairing, MCP writes and code sharing remain separate work.
-  
+
   Validation returns normalized settings as a new draft revision for review. The final save checks those exact portable settings before writing to SQLite, including credential bindings. Drafts, Settings saves and reloads preserve exact integer driver identifiers; numbers that would change are rejected with a field path.
+
 - 30ce5ad: Owners can grant an assistant setup access as a separate choice. MCP reads the box's complete setup schema, resumes a draft, edits one field or list entry, validates and saves the exact draft the user confirms. The box retains its Settings checks, reports pending restarts and preserves a save receipt. A separate confirmed call can restart to apply the exact saved setup, with a live grant and revision check before the restart. Saving does not prove physical measurement or control.
-  
+
   Every draft write and final Settings transaction rechecks the live grant and request deadline after preparation. Revoked access and ended requests leave both settings and commit receipts unchanged.
+
 - 499d5de: Share MCP access with a single-use code. Choose rights and expiry, let the recipient connect with its own key, and cancel invitations or remove access from the box page or app.
 
 ### Patch Changes
@@ -72,8 +1687,9 @@
 ### Minor Changes
 
 - ccdc740: The box's own page shows the owner's cars. The overview has a card for each car, plugged in or not, with its level, where the level came from and how old it is ("72% · From the car · 1 h ago", or "≈" once it is an estimate), its charge limit, its goal and the charger it is on. When a charger is in use and the box cannot tell which car it is, the charger's notice asks "Which car is on garage?" with one button per car and "None of these"; a car the box named itself can be corrected the same way. Settings has a Cars tab that lists each car with its VIN, its level sources and the tags a charger knows it by, and lets the owner rename a car, set its battery size, add one and remove one.
-  
+
   New routes carry the car ops for the page only: `POST /api/cars`, `PATCH` and `DELETE /api/cars/{id}`, and `POST /api/loadpoints/{id}/car`, the tap. A phone keeps sending the ops. `GET /api/cars` now leaves out each car's VIN, charge tags and sources for a request that has not proved itself as a protected one must, such as one through a public name without the API token, and says so with `redacted: true`.
+
 - cec3408: Open Battery history on a car to see its saved sensor levels for 24 hours, 7 days or 30 days. Keep reported levels separate from charging estimates and show gaps and failed reads.
 - 14f6c89: Give authorized MCP sessions the full diagnostic read API, including the energy ledger, raw series, logs, configuration, driver source and support exports. Keep technical names and addresses, list the connected box's routes, and page large answers without a total size limit. Stop reads when access ends.
 - bb6d649: Keep house-password browser sessions for 30 days across Core updates and restarts. Save only token digests in the database, and keep logout, expiry and password changes effective after a restart.
@@ -84,10 +1700,11 @@
 - 513fc60: Clear car-choice feedback when the plug-in changes, and ignore replies for an earlier plug-in.
 - ecf51ef: The Access page states that technical diagnostics include source, logs and full backups, which can contain saved credentials, before the owner grants access.
 - 8a45e06: Show Core's current power balance as Home use in Power now. Show the energy mean separately with its own period and age, so a missing or old mean cannot hide current load or replace it with a past zero. Keep missing or invalid current load unknown.
-  
+
   Use measured AC power for the live site balance when a driver such as Pixii reports both battery DC and site-side AC power. Do not substitute DC when the AC reading is unavailable.
-  
+
   Let a confirmed disconnected charger contribute a separate zero-load estimate between polls, even when it retains old power and session timestamps. Break that interval on reconnect, missing evidence, changed state or a gap.
+
 - 0922fcc: Keep live household Load visible when current meters report at different times. Use the same Core power balance and each source's freshness; keep source-alignment requirements for history and forecasts.
 - a8b6d64: Keep URL-encoded driver names intact in MCP diagnostic reads and allow large exports five minutes to finish.
 - 4ade7f4: Connect full MCP diagnostics to the running box API. The startup wrapper now
@@ -176,8 +1793,9 @@
 ### Minor Changes
 
 - e3c0bac: Settings has an Access tab, where an owner with no phone app lets an AI assistant such as Claude or ChatGPT into the home. The owner types the code from FTW Cloud's page, sees what the box read in the signed offer, and grants it or less, never more. Reads are the default; control is something the owner turns on, with caps no higher than the assistant asked for. Granting, renewing, narrowing and approving a request need the house password, and the page says so before it asks for a code. The tab lists who has access, with expiry and last use, and lets the owner renew, narrow or remove each one and answer waiting requests.
-  
+
   The box now says why it will not take an offer: unsigned, expired, for another home, unreadable, or a build that pins no offer key. A box with only an assistant, and no phone, now links to FTW Cloud, which learns of the assistant from the box's roster.
+
 - f17cb05: Include the Cloud home id in a linked box's pairing QR so the web app can pair through FTW Cloud.
 
 ### Patch Changes
@@ -249,8 +1867,9 @@
 - da2aa98: Discard missing forecast measurement intervals when the system clock changes after startup. Use wall time consistently so a clock correction cannot create false high household-load observations.
 - 2b0cf6f: Accept idle solver rounding within 0.00001 W when checking EV charging during battery export. Keep rejecting real discharge and include exact powers in rejection diagnostics.
 - 022eb41: Keep a safe plan when a later forecast cannot meet the site limits. The reserve planner prepares the battery for future peaks and reports why it shortened a plan, while Core still checks every planned action.
-  
+
   Retain valid intervals before corrupt future forecast values, use the reserve when the DP grid exceeds its memory budget, and require fresh battery charge readings before planning from live telemetry.
+
 - d7cb09d: Keep complete planner worker replies readable when the worker exits before Core reads them. Retain bounded cancellation and worker restart behavior.
 - 5636993: Include the latest failed planner inputs, worker request and response, and current charging state in support packages. Retain the latest failure across restarts with a durable SQLite commit and report storage errors. Keep failure evidence distinct from accepted plans and redact credentials before export.
 
@@ -275,7 +1894,7 @@
 
 - 4d9018a: Bundle sungrow 1.6.0, which reads grid, PV and battery power, SoC and per-phase values once a second, so live figures on the phone move every second instead of every five. Counters, temperature, frequency and fault bits keep the five-second rate.
 - 5bc76c9: Honour the interval a driver returns from `driver_poll`, as the driver contract says. Core ignored it before and polled every five seconds. The returned wait now sets the next poll, between one second and thirty seconds. A driver that calls `host.set_poll_interval` keeps that interval, as before, whatever it returns.
-  
+
   Bundled drivers that return one second now read once a second: ambibox_v2x, ferroamp, ferroamp_dc2_v2x, pixii_pv, sdm630, sonnen and zap. myuplink reads every thirty seconds instead of every five. easee_cloud, tesla_wall_connector and zaptec_cloud wait ten seconds after a failed read, and solaredge_legacy thirty seconds after a failed SunSpec probe.
 
 ## 0.142.1
@@ -422,7 +2041,7 @@
 - 4000391: A planned EV charge now gets its share of the fuse on the worst phase, not only in the site total. When house load sits mostly on one phase, the battery charges less so the car is not cut by its charger's load balancer, and the next hour of the plan leaves the same headroom.
 - e0a57fc: Show an EV departure miss only when it is more than half of one minimum charging run, about 155 Wh for a 4.14 kW charger. Energyplan treats a smaller need as met instead of starting the charger for it. A car that is charging when the plan starts still counts a miss above 1 Wh.
 - 6526638: Keep one Modbus writer per device. The proxy defaults to read only. When external writes are enabled, FTW keeps reading but stops all device writes until the owner changes the setting and restarts Core. Restrict proxy requests to configured unit IDs, give driver traffic priority, and close idle clients on shutdown.
-  
+
   Rename the Home Assistant settings tab to Integrations. Home Assistant MQTT and the Modbus proxy each keep their own section.
 
 ## 0.140.1
@@ -491,10 +2110,11 @@
 ### Minor Changes
 
 - 8386721: Show whether each device FTW controls does what FTW asked. A tap on the battery, charger or solar bubble answers "Are we in control?" first: Following FTW, Waiting, Limited, Not following, No contact or Not controlled, with one sentence and, when you can act, the next step. Manual override moves below it.
-  
+
   "How FTW knows" lists the evidence: sent, accepted, measured and confirmed by a separate grid meter, with numbers and response curves for experts. Support reports and the API carry the same status and evidence.
-  
+
   The overview stays quiet while FTW is in control and marks only devices that need a look (amber) or attention now (red). Proof follows a device through targets retuned every tick and slow cloud sources, a confirmed step survives later household loads, and a battery that takes less power as it fills is explained instead of flagged.
+
 - bf85123: The Plan card's forecast slider is now five planning styles, from Very careful to Very bold. A line under them says how much of the spare sun the plan counts on, and another says whether extra sun goes into the battery or to the grid. The default style, Balanced, holds back a smaller forecast margin than before (k 0.3 instead of 1), and a box that still runs the old default moves to it once. Settings → Planner fine-tunes the margin and saves at once. Changing the style or battery sales on one device no longer undoes a change made on another.
 
 ### Patch Changes
@@ -516,8 +2136,9 @@
 
 - 8bb3d81: Fix forecast evaluation stalling after restart. Give score writes and retention separate time budgets, skip retention sorting when the archive is within its limits, and resume after the last committed page when a step fails. Refresh calibration from saved scores even when later work needs a retry.
 - 46ae403: Installer messages now direct users to the new 0.x setup paths and explain that 2.x and 3.x receive no more updates. The scripts still exit without changing the site. Docker's missing-version message asks for an exact published new 0.x tag instead of suggesting an old example.
-  
+
   Block retired Docker release workflow dispatches before checkout or registry writes, while keeping native Changesets version PRs running.
+
 - f46deb1: Display cached vehicle SoC after restart with its source age, without using it for control.
 - 9c26d0e: Make electricity setup clearer: choose three-phase or single-phase, enter the confirmed main fuse rating, and keep voltage under Advanced. Standard connections use 230 V per phase. Show saved custom connections without changing their values. Make the country and price-zone list available during a fresh install.
 - 3cdeb81: Keep private FTW data out of the release Docker build context. Install commands stop on download errors and refuse to overwrite an earlier Docker test. The English and Swedish guides put the physical SD-card swap before installation and treat Docker as a separate path.
@@ -863,10 +2484,11 @@
   as the pin drags, so a site outside Europe learns up front that price-driven
   planning has no source there instead of getting an empty price curve with no
   explanation.
-  
+
   The registry's European price-country list is held in lockstep with
   `prices/zones.go` by a test, so a bidding zone added there cannot silently
   go missing from the coverage answer.
+
 - 6af12e8: Let Cores before v3.6.0-beta.1 update without the full history copy that could not finish on a Raspberry Pi. Release notes now carry a fixed legacy state-schema marker for those Cores and a second marker with the real schema, which newer Cores read to refuse downgrades. The stable release guard checks both.
 - 191dd88: Remove replaced Core, updater and optimizer images after a verified Core update, keeping every image a container uses and the rollback image. Beta boxes stop filling their disk with one image per update.
 - 646a52e: The Settings location picker moves from Leaflet to MapLibre GL JS 6.9.0,
@@ -876,7 +2498,7 @@
   policy as `/vendor/three` and `/vendor/ace`. Leaflet's now-unused copy is
   removed. If WebGL is unavailable the numeric latitude/longitude fields stay
   authoritative, exactly as before.
-  
+
   Static assets are also served with pinned Content-Types instead of whatever
   the host OS's MIME table says: on a Windows host whose registry maps `.mjs`
   to text/plain, the browser (correctly, under `nosniff`) refuses the vendored
@@ -899,7 +2521,7 @@
 - 792cd21: Show simple forecast status and recorded learning days in More. Put model diagnostics and relearning behind Details, remove misleading training-quality bars, and require an explicit health check before showing Healthy.
 - 19ab0ea: Keep live storage responsive during archive and history maintenance. Bound write transactions, retain completed forecast observations for retry, and expose current storage and forecast health with failure history for diagnostics.
 - 2390e61: Let users choose the car's charge limit in their charging goal while keeping existing percent targets unchanged. Show pending saves separately from saved state and write failures.
-  
+
   Show the current battery level and car limit with their sources, add readable charging windows, and include all cars in the household plan and overview.
 
 ## 3.5.3
@@ -915,8 +2537,9 @@
 - a3e3921: Build the offline converter's sample time index after copying and verifying the rows to reduce SD-card writes. Keep the primary key throughout the copy and require the time index before publishing the converted history.
 - 4675122: Stop history admission and background work before draining the accepted queue. Give the whole queue a separate shutdown budget, finish deferred cleanup on restart, and report an incomplete drain through a failed process exit. Allow 60 seconds for container shutdown during updates and restarts.
 - 6e9cb45: Copy numeric DuckDB history in larger bounded batches to reduce migration time on Raspberry Pi storage. Keep full readback checks and resume interrupted conversions from the saved row cursor.
-  
+
   Keep state read-only until the verified history is selected, so an interrupted converter cannot change its own source through a SQLite checkpoint. Treat absent and empty SQLite WAL files alike while still checking every nonempty WAL.
+
 - 84778bc: Keep forecast and model IDs valid when a software update changes gzip encoding. Compare bounded, verified record contents and retain the original archive bytes. Changed or corrupt records still fail validation.
 - ed17cf6: Read hourly history summaries before taking SQLite's write lock. Bound each read and write so a slow backfill cannot monopolize live telemetry commits; incomplete backfills keep using raw history.
 - 51fbcf7: Build hourly history in small batches that follow the primary index. Save progress with each committed batch, resume after timeouts and restarts, and expose unfinished work separately from raw-history migration. Keep live writes and late samples ahead of background work.
@@ -926,14 +2549,15 @@
 ### Patch Changes
 
 - 18c8022: Keep charger measurement times when estimating EV energy. Use fresh power between delayed session-counter updates, reconcile overlapping energy once, and retain the estimate through a verified session restart. Missing or older counters no longer reset a confirmed battery level. Expose the estimate source and measurement ages.
-  
+
   Match Easee pauses to the current vendor session even when sessionEnd is populated. Bound power estimates to its reporting cadence. Replan when a restored EV level differs from the active plan.
-  
+
   Show when a stopped charge has reached its target, and distinguish an estimated battery level from one reported by the car.
-  
+
   Pause dispatch when charger power is unavailable and retain spent pulse energy across recovery. Compare EV progress with the allowed duty curve. Bound progress checkpoints to 30 seconds or 30 Wh, with immediate saves for stops and user corrections.
+
 - 76bf6c4: Return history storage to SQLite and Parquet. Store goals and charging state in a separate database, preserve older summaries, verify archives before pruning, and bound history reads and backup writes. DuckDB beta installations use a separate offline converter that keeps their original history files. Block image-only rollback to an older history format. Send known EV safety stops before session persistence.
-  
+
   Resume the first SQLite history binding after an interrupted save, while rejecting unrelated history files. Read retained Parquet pages before marking a full backup verified, including files whose hashes match an already damaged source.
 
 ## 3.5.0
@@ -941,8 +2565,9 @@
 ### Minor Changes
 
 - fb6b118: Adopt AGPLv3 with a narrow Energyplan combination permission and expose source access. Commercial use of the AGPL-covered code remains allowed under its source-sharing terms. New Energyplan workers allow unmodified use with FTW only for a person's own private household. Free, noncommercial redistribution with FTW is allowed only for that household use, with the binary license and third-party notices. Other use or distribution requires a separate written Sourceful license, including commercial use, resale, paid installation/support and hosted or managed operation for others. Earlier grants remain unchanged.
-  
+
   Commercial installations must arrange Energyplan rights or omit the restricted worker before upgrading, including through automatic updates.
+
 - e5f281f: Optional Modbus TCP proxy. Other LAN integrations can talk to the device's one shared Modbus TCP session through FTW. Off by default; writes stay blocked unless you opt in.
 
 ### Patch Changes
@@ -965,12 +2590,14 @@
   hidden, and stop Settings EV/System timers when the modal closes. Returning
   to the tab refreshes once, then resumes a single timer.
 - 79d180b: Lua driver host: a missing `driver_command` is an error, a battery/PV/EV/V2X/heat-pump driver that can be commanded must implement `driver_default_mode`, and fingerprint probes cannot write hardware. A read-only declaration blocks dispatch before the command hook runs. The catalog now reads `auth_post_path`.
-  
+
   Update the recovery bundle to the companion driver audit, including corrected telemetry freshness, read-only declarations, and the Easee safe default. Include the read-only Zaptec Cloud and Tesla Wall Connector drivers so their setup paths also resolve offline.
+
 - e5f281f: Fresh site-meter data now makes Core trim curtail-capable solar when solar alone pushes export above the configured site limit. Core reports any overage it cannot remove without an unsafe zero-watt cap or control of unsupported solar.
 - f2874ff: Preserve valid forecast learning across the beta.3 hash-policy upgrade and keep known driver battery limits when both battery overrides are zero. Use fresh, complete telemetry for the current household-load estimate.
-  
+
   Bundle Energyplan 0.4.5. EV goals share site capacity across deadlines, retain safe partial plans when goals cannot be met, and reserve the charger's real pulse power. Report missing charge and executable pulse cost without a false optimality claim.
+
 - bd7d76b: Add `sim-ocpp`, an OCPP 1.6J / 2.0.1 charge-point simulator covering the recorded Evify charger range. Tesla Wall Connector is listed but skipped: it has no OCPP.
 - 42da9f2: Add an updater-then-Core upgrade script so a 2.x Compose site can move to a published 3.x pair without the orange Update hop.
 
@@ -1047,8 +2674,9 @@
   the locator YAML. An edited leftover seed or a wizard document cannot replace
   Settings already stored in SQLite; only an old-Core rollback save is imported.
 - 83412d1: Release retained DuckDB buffers after a failed telemetry commit runs out of memory, then retry the same queued tick. This lets live collection recover before the normal maintenance threshold and lets background history import resume.
-  
+
   Increase the primary DuckDB memory budget to 256 MB so a full telemetry tick can reconcile the observed startup gap while history queries run.
+
 - 3e2198c: Accept `FTW_API_TOKEN` on the LAN as the API token. With the house password on, a matching Bearer is no longer hashed as a password guess, and a mismatch no longer locks Settings for the household.
 - 234cb3a: Bound Lua driver safety so a stuck poll, a huge watchdog override, or a
   redirected POST cannot leave hardware on its last setpoint. Every driver VM
@@ -1076,9 +2704,9 @@
 
 - 715ec0f: Show startup and background history import progress, keep incomplete history visible, and resume the update view when another client starts the work.
 - 715ec0f: Start live collection after importing the catalog and energy accounting, then move large sample archives into DuckDB in the background. Resume verified progress after an interruption, preserve live writes, and report incomplete history until every source is checked. Release native database buffers only between active SQL connections.
-  
+
   Give Core startup more time and leave its image and data in place if readiness fails. Preserve the previous image ID before replacement. Check the updater before opening data, and stop with a clear message when an older installation needs to update its updater first.
-  
+
   Keep catalog ID allocation safe after an abrupt process exit, and defer raw-history retention until import finishes.
 
 ## 3.2.0
@@ -1086,7 +2714,7 @@
 ### Minor Changes
 
 - a62b082: Use embedded DuckDB for all time-series reads and writes, including the energy ledger. Keep SQLite for configuration and learned state, and retire the FTWDB shadow process.
-  
+
   Core verifies the import of existing SQLite and Parquet history before starting control. Health separates queued ticks from durable commits. State schema 3 requires a full backup; returning to an older Core requires a verified full restore with the matching version.
 
 ### Patch Changes
@@ -1158,8 +2786,9 @@
 ### Patch Changes
 
 - 48013fd: Restore and save rotated OAuth tokens before drivers start so myUplink can stay connected across Core restarts and updates.
-  
+
   Apply signed OAuth rules to managed drivers, including official beta installs. Allow token exchange only at the declared path, block redirects, and let each driver save only its declared secret keys with bounded keys and values.
+
 - d6da557: Close the FTWDB shadow connection after each durable batch so the next batch does not reuse a socket closed by the sidecar's idle timeout. This avoids repeated transport errors and delayed shadow copies during normal beta collection.
 - 76f811b: Keep unchanged form defaults out of saved settings. Opening Planner and saving
   now preserves an unset SoC limit, including when saving from another tab.
@@ -1183,14 +2812,14 @@
 ### Major Changes
 
 - faad896: BREAKING CHANGE: Remove the built-in CalDAV server, its API endpoints, calendar settings and calendar-driven charging and away events.
-  
+
   Use loadpoint targets and ready-by schedules for future charging. Existing goals, calendar data, learned models and forecast archives remain in place. Older config files still load and warn when calendar support was enabled.
 
 ### Minor Changes
 
 - 92ff96c: Add an optional FTWDB beta sidecar that copies committed live site history through a bounded memory queue. Keep SQLite and Parquet authoritative and report candidate gaps, errors and durable acknowledgements in health.
 - ab1431f: Store settings and credentials together in SQLite, with durable commits before applying changes. Import YAML once and retain it as a database locator and recovery export. Remove background YAML reloads. Reject stale Settings forms and preserve the previous live settings on a failed write. Capture current settings in backups and keep forecast learning state unchanged.
-  
+
   Mark the migration as state schema 2 so upgrades take a full backup. Returning to a YAML-only Core requires a matching backup restore.
 
 ### Patch Changes
@@ -1208,7 +2837,7 @@
 ### Minor Changes
 
 - 74b5cb0: Correct weather interval timing, panel direction and forecast energy. Train household and PV models only on fresh, complete measurements. Keep grid limits separate from household demand and let PV learn its scale without a battery-based guess.
-  
+
   Use the local Energyplan PV and load models as the planner's first forecast source, with no required panel geometry. Keep the previous forecast as a shadow and use it when the new model lacks a valid prediction or its worker fails. Save issued forecasts, per-signal sources and model state for causal comparison, report uncertainty by horizon, and add a read-only forecast evaluation command.
 
 ### Patch Changes
@@ -1257,7 +2886,7 @@
   same downside PV input. Core DP remains the validated fallback, with a visible
   reason when it takes over. The worker and its license ship and update with Core;
   source stays private. Explicit core and python settings keep their roles.
-  
+
   Reject EV plans above the battery limit and clip DP power at the operating band
   so fallback energy matches the power it schedules.
 
@@ -1274,10 +2903,11 @@
 - 5801b4d: Keep unchanged drivers running when settings pass through the web API. Compare numeric values from JSON and YAML equally, including nested driver settings. Bound charger settings requests so a missing reply leads to a visible retry state.
 - 8241ca1: Use Easee session evidence to retain a confirmed battery level across a restart only when the same active session is verified.
 - 9bbc69d: Keep a confirmed EV battery level across restart only when fresh charger telemetry identifies the same hardware and charging session. Show when the level cannot be retained or the disk write failed. Changing battery capacity preserves the current level and its confidence.
-  
+
   Treat a car declining current as a separate charging status. It no longer changes the estimated battery level to the target or sends a completed notification. Completion needs a fresh matched vehicle battery reading.
-  
+
   A higher goal, an explicit retry or measured charging lets the planner resume after a prior refusal.
+
 - 2e01f7f: Let the charging view save the usual car’s usable battery size without replacing other settings. Apply a saved size through the shared config path and keep the current charge level steady. A failed save leaves the previous size in use.
 - 008ba8c: Explain when the charger’s own current limit reduces a request, without blaming the main fuse.
 - 5e01da8: Add Pause charging and Resume plan beside Charge now, with status that waits for the charger to stop. Let users change battery size beside the current level. Explain whether that level survives a restart, and never call a car that declined charge full. Keep the request deadline active until the response body arrives.
@@ -1287,17 +2917,19 @@
 - 87a7e80: Show when the current car uses a different battery size from the usual size just saved.
 - a4979e5: Stop dispatching an old plan when its replacement fails, so a removed charging goal cannot keep charging the car. Keep the current plan during normal recalculation, require a successful new plan after failure, and preserve manual Start and Pause with the usual safety limits.
 - aea554e: Add a charger without inventing an ID or pressing Save again. Charger settings apply on change, with errors and a retry beside the form. OCPP setup stays separate from cloud chargers.
-  
+
   Charging feedback separates the FTW request, the charger's reported limit and measured power. Old charger readings cannot claim current charging. Manual current changes apply on release; Return to plan names the action that ends a manual hold. Charge level and schedule writes run in order, and failed requests stay visible.
-  
+
   Keep the charging goal and solar rule together, with no mode tabs. Show when Charge now overrides them. Show the current slider only while manual charging is active. Opening goal settings does not send a command.
+
 - 7e6dc2e: Guide the first charger connection from Chargers into the charger catalog and back after saving the connection. Hide the unrelated global Save button for charger autosave; keep explicit saves beside OCPP and shared-car settings.
 - 7a31411: Keep the battery level entered while waiting when the same charger first verifies its session at charging start. Count newly delivered energy from that level and save it once the session is verified.
 - 8f3b6b5: Keep EV power below the fuse budget when the budget falls between charging steps or below the minimum.
 - cca809c: Save charging goals before applying them. If storage fails, keep the previous goal and return a clear error for both goal edits and removals. A successful retry applies and saves the new goal together.
 - 27bf915: Bind a saved manual charging request to its charger hardware and verified charging session. Keep a saved pause on the same charger. When a prior positive request cannot be verified, pause and ask the owner to confirm instead of resuming automatic charging. Preserve explicit Start or Clear actions that arrive before the first charger reading.
-  
+
   A running request also stops if the charger, session or loadpoint binding changes. A clear issued before telemetry survives another immediate restart, and concurrent Set/Clear writes preserve the order shown by the controller.
+
 - 7085724: Show when a charging choice applies now but could not be saved for restart. Retry its save when fresh charger data arrives and clear the message only after storage confirms it.
 - c0c5bfb: Preserve manual charging while the charger driver starts or has no reading. An absent reading no longer counts as an unplug. A confirmed unplug still ends the manual session.
 - cf41766: Ask OCPP chargers for fresh hardware identity after reconnecting, with bounded retries for missing replies and a safe fallback when the request is unsupported. Pause an older manual Start when hardware identity is lost, keep an explicit Pause, and allow a new Start to bind to the next verified identity. Keep cable status unknown during a network interruption, and preserve the reconnect boundary even when it falls between control ticks.
@@ -1313,15 +2945,16 @@
 - 08e117d: Keep an explicit charging pause across restart even before the charger reports hardware identity. A prior Start without matching session proof restores only a pause that needs confirmation. Use the current OCPP connection's boot identity, and retry failed saves when charger data returns.
 - 7a7024b: Pause a prior manual request when a session counter resets, including when the previous session had no verified ID. Keep an explicit Start when the same uninterrupted session gains its first verified ID.
 - cd07ddc: EV modal, Manual tab: after Charge now the line under the button follows the charger instead of repeating the request. It says that the amps were sent and the box is waiting for the charger to confirm, that the charger has taken the limit and the car has not started drawing, that the car is charging, that the charger offers the current but the car is not drawing it (with the charger's own reason, such as "EV not accepting current"), that the command stalled, or that the main fuse limits the charge right now — each with the time elapsed. The plan strip above the tabs says the same while a manual charge runs, so the charger's reason is no longer hidden behind the manual sentence. A refused Start (403, 404, 409) now reads as a failure with the server's reason instead of "Charging at 16 A".
-  
+
   `GET /api/loadpoints` carries this as `manual` per loadpoint: `state` (`sent`, `accepted`, `charging`, `not_drawing`, `stalled`, `limited`), `started_at_ms`, `since_ms`, requested and commanded watts and amps, the charger's reported limit and reason. `POST …/manual_hold` answers with `started_at_ms`, and an Update of the amps keeps the first press as the start. `commanded_since_ms` says when the box's current order was first given.
+
 - 2391dd1: Full backups now include managed drivers whose active links use absolute paths inside the data directory. The archive stores relative links so restore works at a new path. Links that escape the data directory or form cycles remain blocked.
 - 3b66faf: Keep the selected optimizer image after updates and rollbacks by saving and checking its Compose pin. Report a failed pin write instead of a successful update, preserve other host settings and file permissions, and keep shell payloads containing credentials out of updater logs.
 - 2391dd1: Restart restarts the existing container and keeps its exact image, including local test builds. It never pulls or recreates from a stale Compose tag. Core refuses the unsafe restart path on older updaters and explains how to update the updater.
 - 7806f79: Stop savings database reads when an app request times out or is canceled, so the request releases its place for later app reads. Keep canceled calculations out of the daily savings cache.
 - 99371b8: Keep driver paths consistent when settings are saved. Adding a charger no longer restarts other drivers with paths that fail to load.
 - ab8f5ac: A surplus-only EV can take leftover PV while the home battery buys from the grid. Surplus-only is an EV policy, not a site-wide import ban: the car still cannot import, and the home battery still cannot feed the car.
-  
+
   Core DP includes this change. Sites using the optional Python/HiGHS planner need an updated optimizer to produce the same allocation. Core DP does not require a new optimizer image.
 
 ## 2.14.0
@@ -1330,8 +2963,9 @@
 
 - 50a0992: EV modal: one way to let the home battery help the car. "Boost from home battery" now lives in the EV modal, below the charging tabs: pick how much the home battery keeps in reserve and for how long, start it, and see why it stopped when the box ends it. The "Legacy site-wide battery cover" toggle is gone from the modal; a site that still has that older setting on sees one line about it there with a button to turn it off. The Devices card no longer carries a second copy of the boost form, only a line about an active boost.
 - 173e32e: EV modal: the plan is visible at plug-in. Above the tabs the modal now draws the planned charge windows for the car on a 24 h track, with the energy in them, under the usual one-line status. Right below sits the car's current charge, which the plan is built from: drag it to the real value and let go, and the box replans and redraws the plan. The "Set current charge" button and the SoC editor in the Scheduled tab are gone. `GET /api/loadpoints` carries the windows as `plan_windows`, and `POST /api/loadpoints/{id}/soc` replans before it answers.
-  
+
   Two fixes underneath, both seen on a real site: setting the car's charge level now clears the "session complete" latch instead of snapping back to the target on the next tick, and ten minutes of steady charging after that latch releases it, so the estimate follows the energy going in instead of sitting at the target while kilowatt-hours flow. `soc_source` reports `completed` when the latch is what pinned the value.
+
 - 43e6723: EV modal, Scheduled tab: the schedule saves as you change it. Move the target, pick a time, tick Repeat daily or choose weekdays, and the box saves, replans and redraws the plan above; the status line says so. The "Set schedule" button is gone; "Remove schedule" is the one button left. Weekday chips are new on the box (the wire and the phone client already had them).
 
 ### Patch Changes
@@ -1384,7 +3018,7 @@
   records the terminal-corrected cost difference — the field evidence
   for its scheduled removal. Set planner.engine: python to keep the old
   arrangement during the transition.
-  
+
   A battery that has drifted outside soc_min…soc_max no longer stops
   Core from planning. The planner starts from the nearest band edge,
   warns with the real reading and the difference in Wh, and records the
@@ -1396,7 +3030,7 @@
 ### Patch Changes
 
 - aa8bf39: Keep Manual… strategy buttons on the Plan card in simple view, open them when the live mode changes to a manual fallback, and mark a tap before the server confirms. Hide manual now stays hidden — the status poll no longer reopens the drawer — and a tap no longer flickers back to the previous strategy.
-  
+
   A house left in a manual mode can start planning again: the Plan card shows "Use the plan" whenever the planner is not driving. It hands the battery to the planner mode this household's own prefs imply — the passive one unless battery export is allowed — and never grants export rights on its own.
 
 ## 2.10.0
@@ -1481,10 +3115,11 @@
   identified vehicle profile. The report is visible on `GET /api/ocpp/chargers`
   as `charging_needs`, and quarantine still applies — a pending charge point's
   needs are shown but never reach a loadpoint.
-  
+
   An AC session states energy without a battery size, so no target fraction is
   derived from it; guessing one would feed the planner a number the car never
   claimed.
+
 - b824000: An adopted OCPP charger is now a device like any other. It gets a row in
   `/api/devices` and under Settings → Devices, keyed on the vendor and serial
   from its `BootNotification` rather than on the name it dialled with — that
@@ -1494,32 +3129,33 @@
   the dialled name, recorded as an endpoint so it reads as stable-until-changed.
   Pending chargers get no row: a device row says this hardware is part of the
   site, and quarantine says an unadopted charge point is not.
-  
+
   `GET /api/ocpp/chargers` now also reports each charger's `serial` and
   `firmware`, and OCPP 1.6's deprecated `chargeBoxSerialNumber` is read when the
   current field is empty — shipped firmware disagrees about which to fill, and
   losing it loses the only stable identity some chargers ever report.
-  
+
   The OCPP server's own settings — on/off, bind address, both ports, path,
   username and password — are editable under Settings → Chargers instead of
   only in `config.yaml`. TLS paths and per-charger credentials stay in the file:
   they are host filesystem paths and one secret per charger, set once at
   commissioning.
+
 - b824000: The OCPP listener can now be pinned to one interface, served over TLS, and
   given a credential per charger.
-  
+
   `ocpp.bind` finally does something. The library builds its listen address from
   the port alone, so the socket is unavoidably open on every interface; FTW now
   refuses the WebSocket handshake for a connection that arrived on any other
   address. That is an access control rather than a smaller attack surface — the
   port still answers a scan — and the docs say so.
-  
+
   `ocpp.tls` serves `wss://` instead of `ws://`, ending the plaintext basic auth
   anyone on the LAN could sniff. `client_ca_file` additionally requires every
   charge point to present a certificate signed by that CA (OCPP 2.0.1 security
   profile 3). Half a TLS section is refused at startup rather than quietly
   serving plaintext.
-  
+
   `ocpp.chargers` gives a named charge point a password of its own. On OCPP the
   basic-auth username is the charge point identity, so a listed charger must
   present both, and the shared password stops being enough to connect under its
@@ -1533,7 +3169,7 @@
 - b824000: Three fixes from running the OCPP central system against Sourceful's device
   simulator. Each one let FTW report a limit it had not actually imposed, or
   refuse a control that should have worked.
-  
+
   **Charging profiles are sent as Relative, not Absolute.** FTW's schedule is a
   single period at second 0 with no end — "hold this limit until I say
   otherwise". Absolute expresses that only with a `startSchedule` timestamp, and
@@ -1543,19 +3179,19 @@
   answers **Accepted** while charging on at full rate. Relative carries no
   timestamp, so there is nothing to misparse — and nothing that depends on the
   charger's clock agreeing with ours.
-  
-  **A charger that refuses a charge-point-wide profile is retried on connector
-  1.** OCPP 1.6 permits a `TxDefaultProfile` on connector 0 — it is how a profile
+
+  **A charger that refuses a charge-point-wide profile is retried on connector 1.** OCPP 1.6 permits a `TxDefaultProfile` on connector 0 — it is how a profile
   applies to every connector — but some chargers read the connector-0 rule as
   `ChargePointMaxProfile`-only and reject it. Rejecting means no limit at all, so
   one retry on the first connector is the difference between a charger FTW steers
   and one it can only meter.
-  
+
   **Manual EV controls reach an OCPP charger.** Pause, Resume, Force start and
   set-current posted to `/api/ev/command` went straight to the Lua driver
   registry, which an OCPP charge point is not in — it dialled us rather than
   being dialled. They failed with `driver "<id>" not found` while automatic
   dispatch steered the same charger correctly.
+
 - 4f6060d: Enabling the OCPP server from the Chargers panel now works on the first
   try: the username field carries the real default ("ftw") instead of a
   placeholder that validation then rejected, and saving an OCPP change
@@ -1639,18 +3275,18 @@
 - bf2c142: Add OCPP 1.6J support so EV chargers connect to FTW directly instead of through
   a vendor cloud. An OCPP charger needs no driver: the protocol is vendor-neutral,
   so one server in core handles every charger that speaks it.
-  
+
   Chargers dial FTW rather than the other way round, so there is nothing to add
   under `drivers:`. A charge point becomes a device on its first BootNotification,
   keyed by the last segment of the URL it connected to, and dispatch treats it
   like any other EV reading.
-  
+
   This reinstates `go/internal/ocpp`, retired as unused in #578, and wires it into
   the process behind a new `ocpp` config section. It matters because Charge Amps
   has no FTW driver at all and every current model speaks OCPP, while Easee and
   Zaptec can be commissioned once through their vendor portal and then run with no
   cloud in the runtime path.
-  
+
   FTW throttles, pauses and resumes an OCPP charger like any other EV charger.
   Every command is a current limit rather than a remote start or stop, because
   `RemoteStopTransaction` is unreliable on Charge Amps hardware — units
@@ -1658,11 +3294,12 @@
   profile is honoured consistently and keeps the session meter intact across a
   pause. Below the IEC 61851 minimum of 6 A the charger is told 0 A rather than
   being rounded up to current the site fuse was not asked to carry.
-  
+
   The server is off by default. Enabling it requires a username and password, and
   FTW refuses to start without them: the OCPP library builds its listen address
   from the port alone, so the socket is reachable on every interface and basic
   auth is the only gate. Keep the port closed at your router.
+
 - bf2c142: OCPP charge points now start quarantined. A charge point that no charger entry
   (loadpoint) names connects as "pending": it shows on Settings → Chargers with
   its vendor, dialect and live state so it can be adopted, but its telemetry is
@@ -1673,27 +3310,28 @@
   entry with its id as the charger driver and saving — charger entries
   hot-reload, so adoption and un-adoption take effect on the save.
 - bf2c142: Serve OCPP 2.0.1 alongside 1.6J, so newer chargers connect without a driver too.
-  
+
   Each version listens on its own port. A charger picks its dialect during the
   WebSocket handshake, before any message is sent, and the underlying library
   keeps one message handler per listener — so a single port cannot serve both.
   Set `ocpp.port_v201` to enable 2.0.1; leaving it unset keeps 1.6J only.
-  
+
   Only the message encoding differs. Both dialects share one charger map, one
   telemetry path and one control path, so a 2.0.1 charger is metered, throttled
   and paused exactly like a 1.6 one, and dispatch cannot tell them apart.
-  
+
   2.0.1 restructures the messages more than the names suggest: StartTransaction
   and StopTransaction collapse into a single TransactionEvent, transaction ids
   become strings, connector status loses its charging meaning, and meter samples
   arrive inside transaction events as well as on their own. The new handler
   normalises all of that back to the same charger state.
-  
+
   OCPP 2.1 is not supported. No production-grade Go implementation of it exists:
   the library FTW uses covers 1.6 and 2.0.1 and has no 2.1 support, and the Go
   projects that do claim 2.1 are early-stage validators and emulators rather than
   servers. Adding it later is one more handler and one more listener; the
   version-neutral core does not change.
+
 - a95a971: Tesla Wall Connector Gen 3 can be added as a local EV charger. The setup wizard and Settings → EV take the box's LAN address; FTW reads plug state, power and session energy over HTTP with no Tesla account. The wall connector cannot take a current setpoint — steer a Tesla through tesla_vehicle. Experimental until a live Gen 3 has been exercised.
 - bf2c142: Vehicle profiles for chargers shared by several cars. A new `vehicles:` config
   list (also editable under Settings → Chargers → Vehicles) holds each car's

@@ -6,6 +6,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 	"time"
 
@@ -14,7 +15,7 @@ import (
 )
 
 func TestHealthShowsRejectedPrimaryHistory(t *testing.T) {
-	srv, st, _ := newSeriesTestServer(t)
+	srv, st := newSeriesTestServer(t)
 	srv.deps.Tel = telemetry.NewStore()
 	if err := st.EnqueueTelemetryTick(nil, []state.Sample{{Driver: "meter", Metric: "power", Value: math.NaN()}}, nil); err == nil {
 		t.Fatal("invalid tick accepted")
@@ -38,7 +39,7 @@ func TestHealthShowsRejectedPrimaryHistory(t *testing.T) {
 }
 
 func TestHealthShowsFailedArchiveAndRecovery(t *testing.T) {
-	srv, st, _ := newSeriesTestServer(t)
+	srv, st := newSeriesTestServer(t)
 	srv.deps.Tel = telemetry.NewStore()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -70,5 +71,34 @@ func TestHealthShowsFailedArchiveAndRecovery(t *testing.T) {
 	status := st.HistoryMaintenanceStatus()
 	if status.State != "complete" || status.LastError != "" || status.LastFailureError == "" || status.LastSuccessMS == 0 {
 		t.Fatalf("recovery status=%+v", status)
+	}
+}
+
+// The import of old history is gone. Older readers of /api/health still look
+// for its status, so it stays and says the history is whole.
+func TestHealthKeepsTheMigrationFields(t *testing.T) {
+	srv, _ := newSeriesTestServer(t)
+	srv.deps.Tel = telemetry.NewStore()
+	rr := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/health", nil))
+	var body struct {
+		History struct {
+			Migration map[string]any `json:"migration"`
+			Series    map[string]any `json:"series_hour"`
+		} `json:"history_storage"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{
+		"state": "complete", "phase": "complete", "history_complete": true, "bytes_estimated": false,
+		"files_done": 0.0, "files_total": 0.0, "rows_done": 0.0, "current_source_rows_done": 0.0,
+		"started_at_ms": 0.0, "updated_at_ms": 0.0, "elapsed_ms": 0.0,
+	}
+	if !reflect.DeepEqual(body.History.Migration, want) {
+		t.Errorf("migration = %v, want %v", body.History.Migration, want)
+	}
+	if body.History.Series["state"] != "complete" || body.History.Series["ready"] != true {
+		t.Errorf("series_hour = %v", body.History.Series)
 	}
 }

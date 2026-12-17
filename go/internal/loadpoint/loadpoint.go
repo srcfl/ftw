@@ -57,16 +57,16 @@ type Config struct {
 
 	// PhaseMode selects how the controller picks between 1Φ and 3Φ
 	// delivery each tick. "3p" (default) and "1p" lock the install to
-	// one mode and filter AllowedStepsW accordingly. "auto" lets the
-	// controller switch based on the MPC budget, with a hysteresis
-	// timer (MinPhaseHoldS) preventing flap. Empty == "3p" for
-	// backward compatibility with pre-switching configs.
+	// one mode and filter AllowedStepsW accordingly. "auto" charges on
+	// three phases; only surplus charging below the 3Φ minimum switches
+	// to one, with a hysteresis timer (MinPhaseHoldS) preventing flap.
+	// Empty == "3p" for backward compatibility with pre-switching configs.
 	PhaseMode string `yaml:"phase_mode,omitempty" json:"phase_mode,omitempty"`
 
 	// PhaseSplitW is the wantW threshold below which "auto" picks 1Φ.
 	// Zero defaults to 3680 W — the ceiling a 16 A fuse can sustain
-	// on a single phase. Also used to classify AllowedStepsW entries:
-	// steps ≤ split are 1Φ-eligible, > split are 3Φ-eligible.
+	// on a single phase. It does not classify AllowedStepsW: planned and
+	// surplus charging count a step as 3Φ from 6 A on each phase.
 	PhaseSplitW float64 `yaml:"phase_split_w,omitempty" json:"phase_split_w,omitempty"`
 
 	// MinPhaseHoldS is the minimum dwell time before the controller
@@ -84,7 +84,26 @@ type Config struct {
 	// the deadline shortfall penalty outweighs the battery's terminal-
 	// SoC credit when both compete for the same surplus.
 	SurplusOnly bool `yaml:"surplus_only,omitempty" json:"surplus_only,omitempty"`
+
+	// Car is the car this charger is for: a car's id, CarVisitors, or empty
+	// for any car. The cars runtime reads it when it names the car at a
+	// plug-in (docs/cars.md); nothing here acts on it.
+	Car string `yaml:"car,omitempty" json:"car,omitempty"`
+
+	// OwnBalancing is set for a start/stop charger that keeps to the main
+	// fuse by itself (config.FixedCharger.OwnBalancing). Its order is
+	// MaxChargeW; what it draws, down to nothing, is its own choice.
+	// FuseStartW is the power the fuse must have room for before it starts.
+	// Zero is the whole step: for every other charger, for a saved step that
+	// needs review, and while an import limit is set (SetImportLimited).
+	// Both come from the driver's config and are never saved here.
+	OwnBalancing bool    `yaml:"-" json:"-"`
+	FuseStartW   float64 `yaml:"-" json:"-"`
 }
+
+// CarVisitors is the Car of a charger for visitors. A car id is 32 hex
+// digits, so it never equals this word.
+const CarVisitors = "visitors"
 
 // SiteFuse describes the shared grid-boundary breaker in terms the
 // loadpoint controller needs: max amps per phase (the rated trip
@@ -130,6 +149,9 @@ type State struct {
 	CapacitySource           string  `json:"capacity_source"`
 	// ChargingDeclined is a sustained vehicle-side refusal, not a battery level.
 	ChargingDeclined bool `json:"charging_declined"`
+	// NotRequestingSince is when the car stopped asking for the current Core
+	// offers. Zero while it asks, while Core offers none or power is unknown.
+	NotRequestingSince time.Time `json:"-"`
 	// SoCRetention reports whether the confirmed estimate can survive restart.
 	EnergySource         string    `json:"energy_source,omitempty"`
 	EnergyUpdatedAtMs    int64     `json:"energy_updated_at_ms,omitempty"`
@@ -203,6 +225,15 @@ type State struct {
 	// PlanningTarget).
 	CarMaxW        float64 `json:"-"`
 	CarChargeLimit float64 `json:"-"`
+	// CarPhases is how many phases of a three-phase order this session's
+	// car draws on. The site meter shows 1 or 3. Until it does, the car's
+	// own 1 or 2 stands (CarBinding.Phases); its 3 stays 0, unknown, since
+	// the fuse limit reads 3 as seen on the meter. CarPhase is the phase
+	// of a car seen on one, 1-3. The plan counts what the car takes of
+	// each order, and the order names the current per phase it should take
+	// (TakesW, orderForW).
+	CarPhases int `json:"-"`
+	CarPhase  int `json:"-"`
 
 	// MinChargeW / MaxChargeW / AllowedStepsW are repeated here so the
 	// UI has everything for rendering in one fetch.
@@ -225,6 +256,10 @@ type State struct {
 	ManualActive     bool    `json:"manual_active"`
 	ManualChargeW    float64 `json:"manual_charge_w,omitempty"`
 	ManualReleaseSoC float64 `json:"manual_release_soc,omitempty"`
+	// ManualMaxHoldS is the longest timed hold this box takes, in seconds
+	// (MaxManualHold), so a client offers only times the box accepts.
+	// Populated by the API layer.
+	ManualMaxHoldS int `json:"manual_max_hold_s,omitempty"`
 	// Manual is the live account of the hold: what was ordered, since when,
 	// and what the charger did with it. Populated by the API layer from the
 	// controller and the charger's reading; see ManualStatusFrom.
@@ -260,12 +295,25 @@ type State struct {
 	CommandedSinceMs int64 `json:"commanded_since_ms,omitempty"`
 	// Internal identity of the manual choice used to compute the order.
 	ManualCommandUpdatedAt time.Time `json:"-"`
+	// CommandedPhases is 1 or 3: the phases the last command lands on, from
+	// its phase_mode and split. Zero before the first command.
+	CommandedPhases int `json:"-"`
+	// OwnBalancing and FuseStartW are the loadpoint's, as Config has them.
+	OwnBalancing bool    `json:"-"`
+	FuseStartW   float64 `json:"-"`
+	// FixedAmps is the current per phase a start/stop charger takes on its
+	// whole step, MaxChargeW, which has room for more than the mains voltage.
+	// 0 for other chargers. Set by the API layer, as Phases is.
+	FixedAmps float64 `json:"-"`
+	// BatteryBoosted is set on the dispatch snapshot for a loadpoint whose
+	// battery boost is served now.
+	BatteryBoosted bool `json:"-"`
 
 	// CommandedReason names the dispatch branch that decided CommandedW:
 	// "plan", "no_plan_budget", "pv_surplus", "pv_surplus_pause",
-	// "fuse_limit", "fuse_cooldown", "site_meter_stale", "manual_hold",
-	// "wake_kick". Empty until the first dispatch tick. The UI renders
-	// the specific cause instead of a generic "paused by the box".
+	// "fuse_limit", "import_limit", "site_meter_stale", "manual_hold",
+	// "below_phase_minimum", "wake_kick". Empty until the first dispatch tick. The UI renders the specific cause
+	// instead of a generic "paused by the box".
 	CommandedReason string `json:"commanded_reason,omitempty"`
 
 	// GridDeferred is true while MPC has deferred grid-funded planning
@@ -314,6 +362,7 @@ type Manager struct {
 	mu                    sync.RWMutex
 	byID                  map[string]*loadpointRuntime
 	order                 []string // insertion-preserving id list for deterministic listing
+	importLimited         bool     // an import limit is set (setImportLimited)
 
 	// intentMu serializes durable goal and solar edits with config reloads.
 	intentMu sync.Mutex
@@ -354,6 +403,25 @@ type Manager struct {
 // SessionCompletionTimeout debounces a sustained vehicle-side refusal.
 // A refusal is not evidence that the battery reached its target.
 const SessionCompletionTimeout = 90 * time.Second
+
+// DeclineRetryInterval is how long a car that declined current stays out of
+// the plan before Core offers it current again in the same plug-in. A car
+// that is full or at its own limit declines again and the latch re-forms
+// after SessionCompletionTimeout, so each retry costs one offer: 90 s, plus
+// the charger's start delay (Easee: up to about 5 min) and a replan. An hour
+// keeps that under a tenth of the time. It is longer than the Easee start
+// delay and LoadBalancerRaiseWait, so one retry has ended before the next
+// can begin, and short enough that a car that paused on its own (a timer in
+// the car, a cold battery) loses at most an hour of a night's charging.
+const DeclineRetryInterval = time.Hour
+
+// VehicleDeclinesOffer reports a car that has refused Core's offered current
+// for SessionCompletionTimeout. A brief stop during the session handshake is
+// not enough. It says nothing about the battery level or a met goal.
+func (st State) VehicleDeclinesOffer(now time.Time) bool {
+	return st.PluggedIn && !st.NotRequestingSince.IsZero() && !st.NotRequestingSince.After(now) &&
+		now.Sub(st.NotRequestingSince) >= SessionCompletionTimeout
+}
 
 // The interruption hysteresis. A charge that had run steadily for at least
 // InterruptSteadyRun and then stops below steadyChargeFloorW for
@@ -396,6 +464,7 @@ type loadpointRuntime struct {
 	lastSessionCommitSeq     uint64
 	sessionDeviceID          string
 	sessionID                string
+	reconnectSoC             *reconnectSoCState
 	socRetention             string
 	completionNotified       bool
 	// goalRiskNotified latches charging.goal_at_risk once per plug-in.
@@ -405,6 +474,9 @@ type loadpointRuntime struct {
 	goalRiskNotified  bool
 	vehicleAnchored   bool
 	chargedSinceStart bool
+	// carPhases is this session's evidence of a one-phase car
+	// (one_phase_car.go).
+	carPhases carPhases
 	Config
 
 	pluggedIn            bool
@@ -477,6 +549,13 @@ type loadpointRuntime struct {
 	// It suspends planning while the vehicle refuses energy, without
 	// changing the estimated battery level. Cleared on plug-out.
 	chargingDeclined bool
+	// chargingDeclinedAt is when the latch last formed and
+	// declinedForTarget the deadline it formed under; declineRetriedAt is
+	// when Core last ended it to offer current again. They time the retry
+	// (retryDeclinedCharging) and reset with the plug-in.
+	chargingDeclinedAt time.Time
+	declinedForTarget  time.Time
+	declineRetriedAt   time.Time
 
 	// socConfirmed is true only after a level from the user or a matched car.
 	// A configured/default plug-in level remains a planning assumption.
@@ -507,6 +586,7 @@ type loadpointRuntime struct {
 	commandedW      float64
 	commandedKnown  bool
 	commandedReason string
+	commandedPhases int // 1 or 3: where the last command lands; 0 before it
 	// commandedSince is when the current (commandedW, commandedReason) pair
 	// was first ordered. The manual status counts elapsed time from it.
 	commandedSince         time.Time
@@ -561,9 +641,9 @@ func (m *Manager) SetCommandedW(id string, w float64) {
 // dispatch branch chose that value — the fact operators were left to
 // reverse-engineer from amp readings (#1009). Reasons are short stable
 // tokens: "plan", "no_plan_budget", "pv_surplus", "pv_surplus_pause",
-// "fuse_limit", "fuse_cooldown", "site_meter_stale", "manual_hold",
-// "wake_kick". Empty keeps whatever was recorded before (used by the
-// legacy SetCommandedW wrapper). No-op for an unknown id.
+// "fuse_limit", "import_limit", "site_meter_stale", "manual_hold",
+// "below_phase_minimum", "wake_kick". Empty keeps whatever was recorded before (used by the legacy SetCommandedW wrapper).
+// No-op for an unknown id.
 func (m *Manager) SetCommanded(id string, w float64, reason string) {
 	m.setCommandedForManual(id, w, reason, time.Time{})
 }
@@ -586,8 +666,19 @@ func (m *Manager) setCommandedForManual(id string, w float64, reason string, upd
 	}
 }
 
+// setCommandedPhases records the phases the last command lands on.
+func (m *Manager) setCommandedPhases(id string, phases int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if lp, ok := m.byID[id]; ok {
+		lp.commandedPhases = phases
+	}
+}
+
 // Load replaces the configured set. Idempotent: existing state is
-// carried across when the ID is kept; removed IDs are dropped.
+// carried across when the ID is kept; removed IDs are dropped. A new
+// loadpointRuntime field is carried here or listed in resetByLoad
+// (reload_order_test.go).
 func (m *Manager) Load(cfgs []Config) {
 	m.intentMu.Lock()
 	defer m.intentMu.Unlock()
@@ -653,6 +744,9 @@ func (m *Manager) Load(cfgs []Config) {
 			lp.lastRolledFor = existing.lastRolledFor
 			lp.notRequestingSince = existing.notRequestingSince
 			lp.chargingDeclined = existing.chargingDeclined
+			lp.chargingDeclinedAt = existing.chargingDeclinedAt
+			lp.declinedForTarget = existing.declinedForTarget
+			lp.declineRetriedAt = existing.declineRetriedAt
 			lp.socConfirmed = existing.socConfirmed && existing.DriverName == c.DriverName
 			if lp.socConfirmed {
 				lp.socConfirmedAt = existing.socConfirmedAt
@@ -662,6 +756,11 @@ func (m *Manager) Load(cfgs []Config) {
 				lp.sessionID = existing.sessionID
 				lp.socRetention = existing.socRetention
 				lp.completionNotified = existing.completionNotified
+				lp.goalRiskNotified = existing.goalRiskNotified
+				lp.vehicleAnchored = existing.vehicleAnchored
+				lp.chargedSinceStart = existing.chargedSinceStart
+				lp.carPhases = existing.carPhases
+				lp.reconnectSoC = existing.reconnectSoC
 				lp.manualRestoreUnconfirmed = existing.manualRestoreUnconfirmed
 				lp.manualSaveError = existing.manualSaveError
 				lp.manualSavePending = existing.manualSavePending
@@ -673,6 +772,7 @@ func (m *Manager) Load(cfgs []Config) {
 			lp.commandedW = existing.commandedW
 			lp.commandedReason = existing.commandedReason
 			lp.commandedKnown = existing.commandedKnown
+			lp.commandedPhases = existing.commandedPhases
 			lp.commandedSince = existing.commandedSince
 			lp.manualCommandUpdatedAt = existing.manualCommandUpdatedAt
 			lp.chargingSteadySince = existing.chargingSteadySince
@@ -768,7 +868,9 @@ func (m *Manager) Configs() []Config {
 	out := make([]Config, 0, len(m.order))
 	for _, id := range m.order {
 		if lp, ok := m.byID[id]; ok {
-			out = append(out, lp.Config)
+			cfg := lp.Config
+			cfg.FuseStartW = m.fuseStartW(lp)
+			out = append(out, cfg)
 		}
 	}
 	return out
@@ -834,11 +936,15 @@ func (m *Manager) observe(id string, pluggedIn bool, powerW, deliveredWh float64
 		lp.deliveredHistory = nil
 		lp.notRequestingSince = time.Time{}
 		lp.chargingDeclined = false
+		lp.declineRetriedAt = time.Time{}
+		lp.carPhases = carPhases{}
 	}
 	if !pluggedIn {
 		// Plug-out: drop any pending completion timer / latch.
 		lp.notRequestingSince = time.Time{}
 		lp.chargingDeclined = false
+		lp.declineRetriedAt = time.Time{}
+		lp.carPhases = carPhases{}
 		if lp.capacityFromCar {
 			// The car that measured its own capacity left with its
 			// session — the next one may be different.
@@ -881,6 +987,8 @@ func (m *Manager) observe(id string, pluggedIn bool, powerW, deliveredWh float64
 			!lp.notRequestingSince.IsZero() &&
 			now.Sub(lp.notRequestingSince) >= SessionCompletionTimeout {
 			lp.chargingDeclined = true
+			lp.chargingDeclinedAt = now
+			lp.declinedForTarget = lp.targetTime
 		}
 	} else if pluggedIn && requestActive {
 		// Vehicle is back to requesting. Reset the timer, but keep
@@ -919,9 +1027,15 @@ func (m *Manager) observe(id string, pluggedIn bool, powerW, deliveredWh float64
 		// that stopped requesting chose to stop. Neither is a failure.
 		selfInflicted := lp.surplusWithheld ||
 			(lp.commandedKnown && lp.commandedW < steadyChargeFloorW)
+		// A charger that balances its own load stops by itself when the
+		// house leaves it too little, and starts again when it can.
+		confirm := interruptConfirm
+		if lp.OwnBalancing {
+			confirm = LoadBalancerRaiseWait
+		}
 		if lp.steadyRunArmed && !lp.chargingDeclined && requestActive &&
 			!selfInflicted && !lp.stoppedSince.IsZero() &&
-			now.Sub(lp.stoppedSince) >= interruptConfirm {
+			now.Sub(lp.stoppedSince) >= confirm {
 			lp.steadyRunArmed = false
 			fired = append(fired, events.ChargingInterrupted{
 				LoadpointID: id,
@@ -983,6 +1097,13 @@ func (m *Manager) SetLocation(loc *time.Location) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.loc = loc
+}
+
+// Location is the zone Schedule.Days and ready times are read in.
+func (m *Manager) Location() *time.Location {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return zone(m.loc)
 }
 
 // estimateSoC returns the vehicle SoC (0–1) inferred from the session
@@ -1136,6 +1257,7 @@ func (m *Manager) SetCurrentSoC(id string, socPct float64) bool {
 	lp.notRequestingSince = time.Time{}
 	at := m.now()
 	reanchorSoCLocked(lp, socPct, at)
+	refreshReconnectSoC(lp)
 	soc, observer := lp.currentSoC, m.levelObserver
 	m.mu.Unlock()
 	m.persistSession(id)
@@ -1193,6 +1315,7 @@ func (m *Manager) AnchorVehicleSoCAt(id string, socPct float64, observedAt time.
 		lp.socConfirmedAt = observedAt
 	}
 	lp.vehicleAnchored = true
+	refreshReconnectSoC(lp)
 	if lp.targetSoC > 0 && lp.currentSoC >= lp.targetSoC && !lp.completionNotified {
 		lp.completionNotified = true
 		completion = &events.ChargingSessionComplete{LoadpointID: id, KWh: lp.deliveredWhSession / 1000, At: m.now()}
@@ -1348,12 +1471,25 @@ func (lp *loadpointRuntime) snapshot() State {
 		SurplusOnly:              lp.Config.SurplusOnly,
 		Schedule:                 lp.schedule,
 		ChargingDeclined:         lp.chargingDeclined,
+		NotRequestingSince:       lp.notRequestingSince,
 		SoCRetention:             lp.socRetention,
 		CarMaxW:                  lp.car.MaxW,
 		CarChargeLimit:           lp.car.ChargeLimit,
 		CommandedW:               lp.commandedW,
 		CommandedReason:          lp.commandedReason,
 		CommandedKnown:           lp.commandedKnown,
+		CommandedPhases:          lp.commandedPhases,
+		OwnBalancing:             lp.OwnBalancing,
+		FuseStartW:               lp.FuseStartW,
+		CarPhase:                 lp.carPhases.phase,
+	}
+	switch {
+	case lp.carPhases.phase > 0:
+		st.CarPhases = 1
+	case lp.carPhases.three:
+		st.CarPhases = 3
+	case lp.car.Phases == 1 || lp.car.Phases == 2:
+		st.CarPhases = lp.car.Phases
 	}
 	if lp.VehicleCapacityWh <= 0 {
 		st.VehicleCapacityWh = 60000
@@ -1653,6 +1789,45 @@ func (m *Manager) RollSchedules(now time.Time) {
 			lp.lastRolledFor = next
 		}
 	}
+}
+
+// retryDeclinedCharging ends a refusal latch so the plan takes the car in
+// again and Core offers it current once more in this plug-in. It is due
+// DeclineRetryInterval after the car declined, or when a new goal window
+// starts (the recurring deadline rolled, or the owner set another), and Core
+// ends a latch at most once per DeclineRetryInterval. It never retries a
+// goal that is met, a goal whose deadline has passed (a vehicle-limit goal
+// stays due), or a car whose own fresh reading says it is done (carDone).
+// It changes no battery level or stored intent, and reports whether it
+// ended the latch.
+func (m *Manager) retryDeclinedCharging(id string, now time.Time, carDone bool) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	lp := m.byID[id]
+	if lp == nil || !lp.pluggedIn || !lp.chargingDeclined || lp.chargingDeclinedAt.IsZero() ||
+		carDone || lp.finishGoalCompleted {
+		return false
+	}
+	st := lp.snapshot()
+	if target := PlanningTarget(st, st.CarChargeLimit); target <= 0 || st.CurrentSoC >= target ||
+		!lp.finishAtVehicleLimit && !lp.targetTime.After(now) {
+		return false
+	}
+	if !lp.declineRetriedAt.IsZero() && now.Sub(lp.declineRetriedAt) < DeclineRetryInterval {
+		return false
+	}
+	if now.Sub(lp.chargingDeclinedAt) < DeclineRetryInterval && lp.targetTime.Equal(lp.declinedForTarget) {
+		return false
+	}
+	lp.chargingDeclined = false
+	lp.notRequestingSince = time.Time{}
+	lp.declineRetriedAt = now
+	// The run before the refusal ended with the car declining. Its stop is
+	// not a fresh interruption, so a slow start after the retry must not
+	// report it as one; a new steady run arms the notice again.
+	lp.steadyRunArmed = false
+	lp.stoppedSince = time.Time{}
+	return true
 }
 
 // RetryCharging lets an explicit Start action retry a vehicle that previously

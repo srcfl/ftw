@@ -363,6 +363,66 @@ func TestFromConfigDefaultsZoneAndVAT(t *testing.T) {
 	}
 }
 
+// VATPercent is the rate the totals are taxed at: the default when the config
+// sets none, and whatever a reload swaps in after that. The app's price answer
+// and FTW Cloud's tile both send it, so it must never be the config's 0.
+func TestVATPercentIsTheRateTheTotalsAreTaxedAt(t *testing.T) {
+	s := FromConfig(&config.Price{Provider: "sourceful", GridTariffOreKwh: 30}, nil, nil)
+	if got := s.VATPercent(); got != 25 {
+		t.Fatalf("unset VAT reads as %v, want the default 25", got)
+	}
+	if _, total := s.Applier.Apply(1.00); total != (100+30)*(1+s.VATPercent()/100) {
+		t.Fatalf("total %v is not taxed at the rate VATPercent reports", total)
+	}
+	s.SetApplier(Applier{GridTariffOreKwh: 30, VATPercent: 25.5})
+	if got := s.VATPercent(); got != 25.5 {
+		t.Fatalf("after a reload VAT reads as %v, want 25.5", got)
+	}
+}
+
+// A home that sets 0 % VAT pays spot plus tariff and nothing more.
+func TestFromConfigKeepsZeroVAT(t *testing.T) {
+	zero := 0.0
+	s := FromConfig(&config.Price{Provider: "sourceful", GridTariffOreKwh: 30, VATPercent: &zero}, nil, nil)
+	if got := s.VATPercent(); got != 0 {
+		t.Fatalf("VAT = %v, want 0", got)
+	}
+	if _, total := s.Applier.Apply(1.00); total != 130 {
+		t.Fatalf("total = %v, want 130", total)
+	}
+}
+
+// A base_url reads that server only: a day it does not have stays empty
+// instead of falling back to live Nord Pool prices.
+func TestFromConfigBaseURLReadsOnlyThatServer(t *testing.T) {
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		if !strings.HasSuffix(r.URL.Path, "/2026/10-27_SE3.json") {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprint(w, `[{"SEK_per_kWh":1.25,"time_start":"2026-10-27T18:00:00+01:00","time_end":"2026-10-27T18:15:00+01:00"}]`)
+	}))
+	defer srv.Close()
+	s := FromConfig(&config.Price{Provider: "elprisetjustnu", BaseURL: srv.URL + "/"}, nil, nil)
+	if _, ok := s.Provider.(*ElpriserProvider); !ok {
+		t.Fatalf("provider = %T, want the elprisetjustnu provider alone", s.Provider)
+	}
+	loc := time.FixedZone("CET", 3600)
+	rows, err := s.Provider.Fetch(context.Background(), "SE3", time.Date(2026, 10, 27, 12, 0, 0, 0, loc))
+	if err != nil || len(rows) != 1 || rows[0].SEKPerKWh != 1.25 || rows[0].SlotLenMin != 15 {
+		t.Fatalf("today: rows %+v err %v", rows, err)
+	}
+	rows, err = s.Provider.Fetch(context.Background(), "SE3", time.Date(2026, 10, 28, 12, 0, 0, 0, loc))
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("a day the server lacks: rows %+v err %v, want none", rows, err)
+	}
+	if paths[0] != "/2026/10-27_SE3.json" {
+		t.Errorf("path %q: the trailing slash doubled", paths[0])
+	}
+}
+
 // ---- ENTSOE minimal checks ----
 
 func TestENTSOERequiresAPIKey(t *testing.T) {
@@ -565,6 +625,30 @@ func TestENTSOEMixedResolutionKeepsFinestRows(t *testing.T) {
 	}
 	if quarters != 4 {
 		t.Fatalf("quarters=%d, want 4: %+v", quarters, rows)
+	}
+}
+
+// Before a day is published the platform answers 200 with an
+// Acknowledgement. That is no prices yet, not a failure, so the scheduler
+// retries quietly. Any other document is still an error.
+func TestENTSOEAcknowledgementIsNoPrices(t *testing.T) {
+	p, closeFn := entsoeServer(t, `<?xml version="1.0" encoding="utf-8"?>
+<Acknowledgement_MarketDocument xmlns="urn:iec62325.351:tc57wg16:451-1:acknowledgementdocument:7:0">
+  <mRID>abc</mRID>
+  <createdDateTime>2026-12-16T12:10:00Z</createdDateTime>
+  <Reason><code>999</code><text>No matching data found for Data item Day-ahead prices [12.1.D]</text></Reason>
+</Acknowledgement_MarketDocument>`)
+	defer closeFn()
+	day, _ := time.Parse("2006-01-02", "2026-12-17")
+	rows, err := p.Fetch(context.Background(), "SE3", day)
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("acknowledgement: rows %+v err %v, want none and no error", rows, err)
+	}
+
+	other, closeOther := entsoeServer(t, `<?xml version="1.0"?><GL_MarketDocument><TimeSeries/></GL_MarketDocument>`)
+	defer closeOther()
+	if _, err := other.Fetch(context.Background(), "SE3", day); err == nil {
+		t.Fatal("an unknown document read as no prices, want an error")
 	}
 }
 

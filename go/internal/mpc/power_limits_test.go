@@ -83,7 +83,7 @@ func TestOptimizeRespectsImportCap(t *testing.T) {
 			LoadW: 500},
 	}
 	p := Params{
-		Mode:                ModeCheapCharge,
+		Mode:                ModePassiveArbitrage,
 		SoCLevels:           41,
 		CapacityWh:          15000,
 		SoCMin: 0.1,

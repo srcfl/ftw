@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -322,6 +323,35 @@ func TestRollbackReturnsToThePreviousRelease(t *testing.T) {
 	}
 }
 
+// The migration still reads "complete" for older readers, so the leftover
+// comes from series_hour alone. A Core that does not send it has nothing left.
+func TestStatusShowsOldHistoryLeftOnTheBox(t *testing.T) {
+	for series, left := range map[string]bool{
+		`,"series_hour":{"state":"not_imported","ready":false}`: true,
+		`,"series_hour":{"state":"not_imported","ready":true}`:  true,
+		`,"series_hour":{"state":"complete","ready":true}`:      false,
+		``: false,
+	} {
+		f, srv := newFakeCore(t)
+		f.on("GET", "/api/health", reply(200, `{"status":"ok","history_storage":{"migration":{"state":"complete"},"writer":{"commit_failures":0}`+series+`}}`))
+		f.on("GET", "/api/version/check", reply(200, `{"current":"v0.199.0-beta.1","native":true,"channel":"beta"}`))
+		f.on("GET", "/api/version/update/status", reply(200, `{"state":"idle"}`))
+		f.on("GET", "/api/version/snapshots", reply(200, `{}`))
+		f.on("GET", "/api/backups", reply(200, `{}`))
+		code, out, _ := runCLI(t, testEnv(), "status", "--url", srv.URL)
+		if code != exitOK {
+			t.Fatalf("%s: exit %d", series, code)
+		}
+		want := "History:  complete; 0 write failures\n"
+		if left {
+			want = "History:  some older device charts are missing; 0 write failures\nImport:   " + oldHistoryLeft + "\n"
+		}
+		if !strings.Contains(out, want) || strings.Contains(out, "v0.198") != left {
+			t.Fatalf("%s: want %q in\n%s", series, want, out)
+		}
+	}
+}
+
 func TestStatusShowsReleaseLastRunAndHealth(t *testing.T) {
 	f, srv := newFakeCore(t)
 	f.on("GET", "/api/health", reply(200, `{"status":"ok","drivers_ok":1,"history_storage":{"migration":{"state":"complete"},"writer":{"commit_failures":0}}}`))
@@ -410,6 +440,14 @@ func TestStatusShowsReleaseLastRunAndHealth(t *testing.T) {
 	if code, out, _ := runCLI(t, container, "status", "--url", srv.URL); code != exitFailed || !strings.Contains(out, "not answering") || strings.Contains(out, "ftw-launcher") {
 		t.Fatalf("container down: %d %s", code, out)
 	}
+	// The way back through systemd and /opt/ftw/ftw-launcher is a native
+	// host's; a container's launcher sits elsewhere and Docker restarts it.
+	if code, _, errOut := runCLI(t, testEnv(), "update", "--url", srv.URL); code != exitFailed || !strings.Contains(errOut, "systemctl restart ftw") {
+		t.Fatalf("update down: %d %s", code, errOut)
+	}
+	if code, _, errOut := runCLI(t, container, "update", "--url", srv.URL); code != exitFailed || !strings.Contains(errOut, "not answering") || strings.Contains(errOut, "systemctl") {
+		t.Fatalf("container update down: %d %s", code, errOut)
+	}
 }
 
 func TestBackupCopiesOnlyAVerifiedMatch(t *testing.T) {
@@ -472,6 +510,23 @@ func TestBackupNamesTheLastFailureAndItsOwn(t *testing.T) {
 	}
 }
 
+// A box with an owner asks another device on the home network to sign in
+// before a backup (ADR 0014). The CLI does not sign in, so it says where a
+// backup works: on the box itself.
+func TestBackupFromAnotherDeviceSaysToRunItOnTheBox(t *testing.T) {
+	f, srv := newFakeCore(t)
+	f.on("GET", "/api/backups", reply(401, `{"error":"Sign in first."}`))
+	// The fake Core listens on loopback, so Core refusing it means the
+	// request reached Core from elsewhere, as under Docker's bridge network.
+	code, out, errOut := runCLI(t, testEnv(), "backup", "--url", srv.URL)
+	if code != exitFailed || !strings.Contains(errOut, "docker compose exec ftw ftw backup") || strings.Contains(out, "Making a full backup") {
+		t.Fatalf("exit %d\n%s%s", code, out, errOut)
+	}
+	if posts := f.postedPaths(); len(posts) != 0 {
+		t.Fatalf("made a backup anyway: %v", posts)
+	}
+}
+
 func TestSupportWritesAPrivateReadableZip(t *testing.T) {
 	var archive bytes.Buffer
 	zw := zip.NewWriter(&archive)
@@ -521,7 +576,7 @@ func TestUpdateStopsWhenTheDiskCannotHoldTheNextRelease(t *testing.T) {
 	}
 }
 
-func TestUpdateShowsHistoryMigrationWhileTheNewCoreStarts(t *testing.T) {
+func TestUpdateShowsThePhaseWhileTheNewCoreStarts(t *testing.T) {
 	f, srv := newFakeCore(t)
 	var mu sync.Mutex
 	finished := false
@@ -551,15 +606,15 @@ func TestUpdateShowsHistoryMigrationWhileTheNewCoreStarts(t *testing.T) {
 		reply(202, `{"target":"v0.132.2-beta.1"}`)(w, r)
 	})
 	f.on("GET", "/api/health", sequence(
-		`{"status":"starting","phase":"initializing state","migration":{"state":"running","source_bytes_done":300000000,"source_bytes_total":1200000000}}`,
-		`{"status":"starting","phase":"initializing state","migration":{"state":"running","source_bytes_done":600000000,"source_bytes_total":1200000000}}`,
+		`{"status":"starting","phase":"initializing state"}`,
+		`{"status":"starting","phase":"initializing state"}`,
 		`{"status":"ok","drivers_ok":1}`,
 	))
 	e := testEnv()
 	e.logEvery = 0 // log every reading
 	code, out, errOut := runCLI(t, e, "update", "--url", srv.URL)
-	if code != exitOK || !strings.Contains(out, "3/3 Starting the new Core once   25%  300.0 MB of 1.2 GB") ||
-		!strings.Contains(out, "Core migrating history") {
+	if code != exitOK || !strings.Contains(out, "3/3 Starting the new Core once") ||
+		!strings.Contains(out, "Core starting: initializing state") {
 		t.Fatalf("exit %d\n%s%s", code, out, errOut)
 	}
 }
@@ -793,6 +848,25 @@ func TestACoreWaitingForSetupIsNamed(t *testing.T) {
 	if code != exitFailed || !strings.Contains(errOut, "waiting for setup; finish it at "+srv.URL+"/setup first") {
 		t.Fatalf("update %d %q", code, errOut)
 	}
+
+	// The setup wizard answers other paths with 404, and a POST with 405.
+	f.on("GET", "/api/backups", reply(404, "404 page not found"))
+	f.on("POST", "/api/backups", reply(405, "Method Not Allowed"))
+	f.on("GET", "/api/support/dump", reply(404, "404 page not found"))
+	code, out, errOut = runCLI(t, testEnv(), "backup", "--url", srv.URL)
+	if code != exitFailed || errOut != "ftw: Core is waiting for setup; finish it at "+srv.URL+"/setup first\n" ||
+		strings.Contains(out, "Making a full backup") || len(f.postedPaths()) != 0 {
+		t.Fatalf("backup %d %q %q, posted %v", code, out, errOut, f.postedPaths())
+	}
+	file := filepath.Join(t.TempDir(), "support.zip")
+	code, _, errOut = runCLI(t, testEnv(), "support", "--output", file, "--url", srv.URL)
+	if code != exitFailed || !strings.Contains(errOut, "waiting for setup; finish it at "+srv.URL+"/setup first; until then, journalctl -u ftw -n 100 shows its log") ||
+		strings.Contains(errOut, "HTTP 404") {
+		t.Fatalf("support %d %q", code, errOut)
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Fatalf("support left %s: %v", file, err)
+	}
 }
 
 func TestUpdateReportsHealthOnlyOnceItHolds(t *testing.T) {
@@ -816,5 +890,192 @@ func TestUpdateReportsHealthOnlyOnceItHolds(t *testing.T) {
 	// It needed the ok after the dip to hold for three seconds.
 	if elapsed := clk.t.Sub(time.Date(2026, 9, 24, 12, 0, 0, 0, time.UTC)); elapsed < 5*time.Second {
 		t.Fatalf("reported after %s, before ok held", elapsed)
+	}
+}
+
+// A forgotten house password is turned off from the box itself, and the
+// page then asks for a new one.
+func TestPasswordResetTurnsTheHousePasswordOff(t *testing.T) {
+	f, srv := newFakeCore(t)
+	f.on("POST", "/api/auth/password", reply(200, `{"status":"ok","lan_auth":false,"configured":false}`))
+	code, out, errOut := runCLI(t, testEnv(), "password", "reset", "--url", srv.URL)
+	if code != exitOK || !strings.Contains(out, "The house password is off") {
+		t.Fatalf("reset %d %q %q", code, out, errOut)
+	}
+	if got := f.bodies; len(got) != 1 || got[0] != `{"enabled":false}` {
+		t.Fatalf("posted %v", got)
+	}
+
+	f.on("POST", "/api/auth/password", reply(401, `{"error":"valid LAN password required"}`))
+	if code, _, errOut := runCLI(t, testEnv(), "password", "reset", "--url", srv.URL); code != exitFailed || !strings.Contains(errOut, "docker compose exec ftw ftw password reset") {
+		t.Fatalf("from elsewhere %d %q", code, errOut)
+	}
+
+	for _, args := range [][]string{{"password"}, {"password", "set"}, {"password", "reset", "now"}} {
+		if code, _, errOut := runCLI(t, testEnv(), args...); code != exitUsage || !strings.Contains(errOut, "ftw password reset") {
+			t.Fatalf("%v: exit %d, stderr %q", args, code, errOut)
+		}
+	}
+}
+
+// The owner reads the claim code on the box, or starts the claim over.
+func TestClaimShowsTheCodeAndResets(t *testing.T) {
+	f, srv := newFakeCore(t)
+	f.on("GET", "/api/claim", reply(200, `{"code":"7K2PQ-9XM4D","fromLabel":true,"link":true,"waiting":true,"reachable":true}`))
+	code, out, errOut := runCLI(t, testEnv(), "claim", "--url", srv.URL)
+	if code != exitOK || !strings.Contains(out, "Claim code: 7K2PQ-9XM4D") || !strings.Contains(out, "waits for its owner on FTW Cloud") {
+		t.Fatalf("claim %d %q %q", code, out, errOut)
+	}
+
+	f.on("POST", "/api/claim/reset", reply(200, `{"code":"ABCDE-FGHJK","link":true,"waiting":true,"reachable":true}`))
+	code, out, errOut = runCLI(t, testEnv(), "claim", "reset", "--url", srv.URL)
+	if code != exitOK || !strings.Contains(out, "Claim code: ABCDE-FGHJK") || !strings.Contains(out, "claim starts over") {
+		t.Fatalf("reset %d %q %q", code, out, errOut)
+	}
+
+	f.on("GET", "/api/claim", reply(200, `{"owner":"password","link":true,"reachable":true}`))
+	if code, out, _ := runCLI(t, testEnv(), "claim", "--url", srv.URL); code != exitOK || strings.Contains(out, "Claim code") || !strings.Contains(out, "house password") {
+		t.Fatalf("owned %d %q", code, out)
+	}
+
+	f.on("GET", "/api/claim", reply(200, `{"code":"7K2PQ-9XM4D","link":true,"lockedUntilMs":1796216400000,"reachable":true}`))
+	if code, out, _ := runCLI(t, testEnv(), "claim", "--url", srv.URL); code != exitOK || !strings.Contains(out, "Five wrong codes") {
+		t.Fatalf("locked %d %q", code, out)
+	}
+
+	// On the box, an owned box's code shows, with the retired label.
+	f.on("POST", "/api/claim/reset", reply(200, `{"code":"ABCDE-FGHJK","labelRetired":true,"owner":"device","link":true,"reachable":true}`))
+	code, out, errOut = runCLI(t, testEnv(), "claim", "reset", "--url", srv.URL)
+	if code != exitOK || !strings.Contains(out, "Claim code: ABCDE-FGHJK\n") || !strings.Contains(out, "label no longer works") ||
+		!strings.Contains(out, "has an owner") {
+		t.Fatalf("owned reset %d %q %q", code, out, errOut)
+	}
+	// A script, such as the box image's reset service, reads --json.
+	code, out, errOut = runCLI(t, testEnv(), "claim", "reset", "--json", "--url", srv.URL)
+	var got struct {
+		Code         string `json:"code"`
+		LabelRetired bool   `json:"labelRetired"`
+	}
+	if code != exitOK || json.Unmarshal([]byte(out), &got) != nil || got.Code != "ABCDE-FGHJK" || !got.LabelRetired ||
+		strings.Count(strings.TrimSpace(out), "\n") != 0 {
+		t.Fatalf("reset --json %d %q %q", code, out, errOut)
+	}
+	if code, out, _ := runCLI(t, testEnv(), "claim", "--json", "--url", srv.URL); code != exitOK || !strings.HasPrefix(out, "{") {
+		t.Fatalf("claim --json %d %q", code, out)
+	}
+
+	f.on("POST", "/api/claim/reset", reply(401, `{"error":"valid LAN password required"}`))
+	if code, _, errOut := runCLI(t, testEnv(), "claim", "reset", "--url", srv.URL); code != exitFailed || !strings.Contains(errOut, "docker compose exec ftw ftw claim reset") {
+		t.Fatalf("from elsewhere %d %q", code, errOut)
+	}
+	// Core under Docker's bridge network hides the code from the host.
+	f.on("GET", "/api/claim", reply(200, `{"owner":"agent","link":false,"reachable":true}`))
+	if code, out, _ := runCLI(t, testEnv(), "claim", "--url", srv.URL); code != exitOK ||
+		strings.Contains(out, "Claim code:") || !strings.Contains(out, "docker compose exec ftw ftw claim") {
+		t.Fatalf("hidden code %d %q", code, out)
+	}
+
+	for _, args := range [][]string{{"claim", "now"}, {"claim", "reset", "now"}, {"claim", "reset", "--wait", "1s"}} {
+		if code, _, errOut := runCLI(t, testEnv(), args...); code != exitUsage || !strings.Contains(errOut, "ftw claim") {
+			t.Fatalf("%v: exit %d, stderr %q", args, code, errOut)
+		}
+	}
+}
+
+// install.sh asks for the code right after it starts Core, which may not
+// answer yet.
+func TestClaimWaitsForCore(t *testing.T) {
+	f, srv := newFakeCore(t)
+	f.on("GET", "/api/claim", reply(200, `{"code":"7K2PQ-9XM4D","link":true,"waiting":true,"reachable":true}`))
+	url := srv.URL
+	srv.Close()
+	e := testEnv()
+	calls := 0
+	e.sleep = func(time.Duration) {
+		calls++
+		if calls == 3 {
+			srv = httptest.NewUnstartedServer(srv.Config.Handler)
+			l, err := net.Listen("tcp", strings.TrimPrefix(url, "http://"))
+			if err != nil {
+				t.Skip("cannot listen again on", url)
+			}
+			srv.Listener = l
+			srv.Start()
+			t.Cleanup(srv.Close)
+		}
+	}
+	code, out, errOut := runCLI(t, e, "claim", "--wait", "5s", "--url", url)
+	if code != exitOK || !strings.Contains(out, "7K2PQ-9XM4D") {
+		t.Fatalf("waited %d %q %q", code, out, errOut)
+	}
+	if code, _, _ := runCLI(t, testEnv(), "claim", "--url", "http://127.0.0.1:1"); code != exitFailed {
+		t.Fatalf("no wait: %d", code)
+	}
+}
+
+// From another device the hint names the box; at a loopback address it
+// names the container, since Core saw the request come from elsewhere.
+func TestOnTheBoxNamesTheContainerOnlyAtLoopback(t *testing.T) {
+	for base, want := range map[string]string{
+		"http://127.0.0.1:8080":    "docker compose exec ftw ftw backup",
+		"http://localhost:8080":    "docker compose exec ftw ftw backup",
+		"http://[::1]:8080":        "docker compose exec ftw ftw backup",
+		"http://192.168.1.40:8080": "Run this on the box itself, against http://127.0.0.1",
+		"http://ftw.local:8080":    "Run this on the box itself, against http://127.0.0.1",
+		"https://box.example.com":  "Run this on the box itself, against http://127.0.0.1",
+	} {
+		if got := onTheBox(base, "ftw backup"); !strings.Contains(got, want) {
+			t.Errorf("%s: %q", base, got)
+		}
+	}
+}
+
+func TestStatusShowsTheDiskCheck(t *testing.T) {
+	f, srv := newFakeCore(t)
+	f.on("GET", "/api/version/check", reply(503, `{"error":"self-update disabled"}`))
+	f.on("GET", "/api/status", reply(200, `{"version":"v0.195.0-beta.1"}`))
+	f.on("GET", "/api/backups", reply(404, `{}`))
+	for _, c := range []struct{ disk, want string }{
+		{`{"status":"pending"}`, "Disk:     not checked since Core started\n"},
+		{`{"status":"ok","checked_at_ms":1797215400000}`, "Disk:     no damage found (checked Dec "},
+		{`{"status":"ok","checked_at_ms":1797215400000,"not_checked":["system files: no readable Debian package list"]}`,
+			"; not checked: system files: no readable Debian package list\n"},
+	} {
+		f.on("GET", "/api/health", reply(200, `{"status":"ok","disk":`+c.disk+`}`))
+		if code, out, _ := runCLI(t, testEnv(), "status", "--url", srv.URL); code != exitOK || !strings.Contains(out, c.want) {
+			t.Fatalf("%s: exit %d, want %q in\n%s", c.disk, code, c.want, out)
+		}
+	}
+	f.on("GET", "/api/health", reply(200, `{"status":"degraded","disk":{"status":"damaged","checked_at_ms":1797215400000,"summary":"2 system files are damaged: /a, /b."}}`))
+	code, out, errOut := runCLI(t, testEnv(), "status", "--url", srv.URL)
+	if code != exitFailed || !strings.Contains(out, ": 2 system files are damaged: /a, /b.") || !strings.Contains(errOut, "the disk is damaged") {
+		t.Fatalf("damaged: exit %d %q\n%s", code, errOut, out)
+	}
+	f.on("GET", "/api/health", reply(200, `{"status":"ok"}`))
+	if _, out, _ := runCLI(t, testEnv(), "status", "--url", srv.URL); strings.Contains(out, "Disk:") {
+		t.Fatalf("an older Core has no disk check:\n%s", out)
+	}
+}
+
+func TestStatusShowsTheBackupSchedule(t *testing.T) {
+	f, srv := newFakeCore(t)
+	f.on("GET", "/api/health", reply(200, `{"status":"ok"}`))
+	f.on("GET", "/api/version/check", reply(503, `{"error":"self-update disabled"}`))
+	f.on("GET", "/api/status", reply(200, `{"version":"v0.195.0-beta.1"}`))
+	for _, c := range []struct{ schedule, want string }{
+		{`{"state":"scheduled","every_days":7,"last_ms":1797215400000}`, "Schedule: every 7 days, last Dec 14 "},
+		{`{"state":"scheduled","every_days":1}`, "Schedule: every day, none yet\n"},
+		{`{"state":"off"}`, "Schedule: off\n"},
+		{`{"state":"no_disk","every_days":7,"detail":"Backups are on the same disk as FTW's data."}`, "Schedule: none. Backups are on the same disk as FTW's data.\n"},
+		{`{"state":"overdue","every_days":7,"detail":"/mnt/b does not exist."}`, "Schedule: OVERDUE, every 7 days, none yet. /mnt/b does not exist.\n"},
+	} {
+		f.on("GET", "/api/backups", reply(200, `{"dir":"/mnt/b","backups":[],"schedule":`+c.schedule+`}`))
+		if _, out, _ := runCLI(t, testEnv(), "status", "--url", srv.URL); !strings.Contains(out, c.want) {
+			t.Fatalf("%s: want %q in\n%s", c.schedule, c.want, out)
+		}
+	}
+	f.on("GET", "/api/backups", reply(200, `{"dir":"/mnt/b","backups":[]}`))
+	if _, out, _ := runCLI(t, testEnv(), "status", "--url", srv.URL); strings.Contains(out, "Schedule:") {
+		t.Fatalf("an older Core has no schedule:\n%s", out)
 	}
 }

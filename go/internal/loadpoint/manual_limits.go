@@ -1,27 +1,49 @@
 package loadpoint
 
-import "math"
+import (
+	"math"
+	"slices"
+)
 
 // A manual selection is a ceiling. Never round it up to a larger step or
-// let it bypass the configured charger's rating.
-func clampManualPower(cfg Config, hold ManualHold, site SiteFuse) float64 {
-	minimum := manualMinChargeW(cfg, hold, site)
-	w := floorChargeW(hold.PowerW, minimum, cfg.MaxChargeW, cfg.AllowedStepsW)
+// let it bypass the configured charger's rating. The app's full power is
+// the configured maximum: on phases whose minimum is above it, full power
+// is that minimum. The reason names what held the order below the hold:
+// below_phase_minimum when the hold is under the lowest level its phases
+// can run, charger_limit for any other limit.
+//
+// mode is the phases the command will name. A forced off-grid charge names
+// one phase whatever the hold or the configuration say, so its clamp
+// measures the minimum on one phase.
+func clampManualPowerOn(cfg Config, hold ManualHold, site SiteFuse, mode string) (float64, string) {
+	limits := phaseLimits(cfg, mode, site)
+	ceiling := hold.PowerW
+	if cfg.MaxChargeW > 0 && ceiling >= cfg.MaxChargeW {
+		ceiling = math.Max(ceiling, limits.MaxChargeW)
+	}
+	w := floorChargeW(ceiling, limits.MinChargeW, limits.MaxChargeW, limits.AllowedStepsW)
 	amps := hold.MaxAmpsPerPhase
 	if site.MaxAmps > 0 && (!finite(amps) || amps <= 0 || amps > site.MaxAmps) {
 		amps = site.MaxAmps
 	}
-	if amps <= 0 {
-		return w
+	if amps > 0 {
+		w = manualCurrentCeiling(w, amps, mode, cfg, hold, site)
+		w = floorChargeW(w, limits.MinChargeW, limits.MaxChargeW, limits.AllowedStepsW)
 	}
-	mode := hold.PhaseMode
-	if mode == "" {
-		mode = cfg.PhaseMode
+	switch {
+	case w >= hold.PowerW:
+		return w, ""
+	case w == 0 && ceiling < limits.MinChargeW:
+		return 0, "below_phase_minimum"
 	}
+	return w, "charger_limit"
+}
+
+// manualCurrentCeiling is w under the hold's current ceiling, as the
+// command's own check will apply it.
+func manualCurrentCeiling(w, amps float64, mode string, cfg Config, hold ManualHold, site SiteFuse) float64 {
 	if site.Phases() == 1 {
 		mode = "1p"
-	} else if mode == "" && cfg.SurplusOnly {
-		mode = "auto"
 	}
 	voltage := site.Voltage
 	if voltage <= 0 {
@@ -36,23 +58,46 @@ func clampManualPower(cfg Config, hold ManualHold, site SiteFuse) float64 {
 	// Apply the same final ceiling until that phase choice is stable.
 	for applyCurrentCeiling(cmd) {
 	}
-	return floorChargeW(cmd["power_w"].(float64), minimum, cfg.MaxChargeW, cfg.AllowedStepsW)
+	return cmd["power_w"].(float64)
 }
 
-func manualMinChargeW(cfg Config, hold ManualHold, site SiteFuse) float64 {
-	floor := cfg.MinChargeW
-	mode := hold.PhaseMode
-	if mode == "" {
-		mode = cfg.PhaseMode
+// phaseLimits holds cfg to the orders a command on mode's phases can run:
+// at least 6 A on each phase. A maximum below that cannot be met on those
+// phases, so the order runs at the minimum, the lowest level the charger
+// has there. So does a step table with no level in reach. Startup and save
+// warn about such a loadpoint (srcfl/ftw#1861).
+func phaseLimits(cfg Config, mode string, site SiteFuse) Config {
+	cfg.MinChargeW = phaseMinChargeW(cfg, mode, site)
+	if cfg.MaxChargeW > 0 && cfg.MaxChargeW < cfg.MinChargeW {
+		cfg.MaxChargeW = cfg.MinChargeW
 	}
-	if (mode == "1p" || mode == "auto") && site.Phases() == 3 {
-		voltage := site.Voltage
-		if !finite(voltage) || voltage <= 0 {
-			voltage = 230
-		}
-		floor = math.Max(floor/3, 6*voltage)
+	inReach := func(w float64) bool {
+		return w > 0 && w >= cfg.MinChargeW && (cfg.MaxChargeW <= 0 || w <= cfg.MaxChargeW)
 	}
-	return floor
+	if cfg.MinChargeW > 0 && len(cfg.AllowedStepsW) > 0 && !slices.ContainsFunc(cfg.AllowedStepsW, inReach) {
+		cfg.AllowedStepsW = []float64{0, cfg.MinChargeW}
+	}
+	return cfg
+}
+
+// phaseMinChargeW is the smallest legal offer on the phases a command names:
+// 6 A on one phase for 1p or auto, 6 A on each phase for 3p. An empty mode
+// names no phases; the charger decides, and its configured minimum stands.
+func phaseMinChargeW(cfg Config, mode string, site SiteFuse) float64 {
+	if site.Phases() != 3 {
+		return cfg.MinChargeW
+	}
+	voltage := site.Voltage
+	if !finite(voltage) || voltage <= 0 {
+		voltage = 230
+	}
+	switch mode {
+	case "1p", "auto":
+		return math.Max(cfg.MinChargeW/3, 6*voltage)
+	case "3p":
+		return math.Max(cfg.MinChargeW, 18*voltage)
+	}
+	return cfg.MinChargeW
 }
 
 func (c *Controller) applyInstallationLimits(cmd map[string]any) {
@@ -72,6 +117,45 @@ func (c *Controller) applyInstallationLimits(cmd map[string]any) {
 			cmd["max_amps_per_phase"] = site.MaxAmps
 		}
 	}
+}
+
+// applyChargerPhaseLimit keeps a 1p order to a charger that can run three
+// phases within the current that charger takes on one phase; otherwise a
+// 25 A fuse lets 25 A onto one phase of a 16 A charger. It only lowers the
+// order's limit. A 1p charger's maximum already caps its one phase, and on
+// a one-phase site the maximum is the one-phase rating.
+func applyChargerPhaseLimit(cmd map[string]any, cfg Config, site SiteFuse) {
+	if mode, _ := cmd["phase_mode"].(string); mode != "1p" || cfg.PhaseMode == "1p" || site.Phases() != 3 {
+		return
+	}
+	a := chargerPhaseAmps(cfg, site.Voltage)
+	if a < 6 {
+		return // Not a rating any charger has; leave the order as it is.
+	}
+	limit, _ := cmd["max_amps_per_phase"].(float64)
+	if !finite(limit) || limit <= 0 || limit > a {
+		cmd["max_amps_per_phase"] = a
+	}
+}
+
+// chargerPhaseAmps is the most current the charger is known to take on one
+// phase: its maximum spread over three phases, or the split below which
+// auto puts it on one phase, whichever is larger. The maximum alone gives a
+// one-phase charger left on an empty mode a third of its current (3,680 W
+// is 5.3 A, so it never charges); the split alone gives a 32 A charger 16 A.
+func chargerPhaseAmps(cfg Config, voltage float64) float64 {
+	if !finite(voltage) || voltage <= 0 {
+		voltage = 230
+	}
+	split := cfg.PhaseSplitW
+	if !finite(split) || split <= 0 {
+		split = defaultPhaseSplitW
+	}
+	maxW := cfg.MaxChargeW
+	if !finite(maxW) || maxW < 0 {
+		maxW = 0
+	}
+	return math.Max(maxW/(3*voltage), split/voltage)
 }
 
 // The watt order must reflect the final current ceiling too. In particular,

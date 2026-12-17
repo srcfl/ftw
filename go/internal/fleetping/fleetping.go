@@ -1,10 +1,13 @@
 // Package fleetping adds anonymous reports to FTW's daily fleet totals without
-// telling the relay which box sent which report.
+// telling the service which box sent which report.
 //
 // It answers one question, and it is the owner's: how many households run FTW,
 // on which version, with which drivers, so engineering effort lands where the
 // fleet actually is. It runs against the constraint in docs/architecture.md:
-// the daily totals must not give the relay a stable household record.
+// the daily totals must not give the service a stable household record.
+// It also says, coarsely, how the box ran over the last day: how slow its
+// slowest plan was, whether plans fell back, how often driver polls failed and
+// whether an update failed, so the fleet's trouble is found where it is.
 //
 // So one ping is a picture of one box's shape and carries nothing that joins
 // two pings together:
@@ -15,24 +18,25 @@
 //     value, and a salted one still matches itself tomorrow;
 //   - no counter, no sequence number and no "last sent" time, because any of
 //     them would let two pings be ordered into one box's series;
-//   - buckets, not values. 12.4 kWh of battery and 197 days since install are
-//     close to unique across a fleet this size; "5-15" and "6-12m" are not;
+//   - no raw detail: a driver is its catalogue name and version, a battery
+//     its nearest kWh, and the time since install a range (Fredrik, 8
+//     November 2026: none of this is sensitive, and the counts start at one);
 //   - a send time that moves. A box that pings at 03:17 every night has told
 //     the endpoint its name in a field nobody thought to look at.
 //
-// What this cannot fix is the source IP, which the endpoint sees and which a
-// household often keeps for months. That is the honest limit: this design
-// makes the *payload* useless as an identifier, it does not make the
-// connection anonymous. The drifting send time is what stops arrival time
-// becoming a second selector alongside it — though the drift is a random walk
-// in six-hour steps, so it takes about four days to spread across the clock,
-// and until then one box's arrival times are still loosely related.
+// The source IP is what this cannot fix: the endpoint sees it, and a
+// household often keeps one for months. This design makes the *payload*
+// useless as an identifier; it does not make the connection anonymous. The
+// drifting send time is what stops arrival time becoming a second selector
+// alongside it — though the drift is a random walk in six-hour steps, so it
+// takes about four days to spread across the clock, and until then one box's
+// arrival times are still loosely related.
 //
 // The residual risk worth naming: the payload is still a quasi-identifier. A
-// beta box in DK2 with 30+ kWh and an unusual driver pair may be the only one
-// like it, and two such pings could be guessed to be the same box. Coarse
-// buckets, a capped driver list and a small field set are what keep that
-// population large; nothing here pretends it is a proof.
+// beta box in DK2 with a 31 kWh battery and an unusual driver pair may be the
+// only one like it, and two such pings could be guessed to be the same box.
+// The service keeps only each day's totals per field, so no report survives
+// to be compared; nothing here pretends it is a proof.
 package fleetping
 
 import (
@@ -44,10 +48,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"math/big"
 	"net/http"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -115,6 +121,12 @@ type Facts struct {
 	// what belongs in this list lives.
 	Catalogue []string
 
+	// Running is the drivers that delivered a reading in the last day, by
+	// type, with the version each runs. A driver counts only if it did: a
+	// configured one that never answers says nothing about the driver. Empty,
+	// as just after a start, counts every configured driver without a version.
+	Running map[string]string
+
 	// BatteryWh is the installed battery capacity across the site.
 	BatteryWh float64
 
@@ -124,6 +136,30 @@ type Facts struct {
 
 	// InstalledAt is when this box first ran FTW.
 	InstalledAt time.Time
+
+	// Health is how the box ran lately.
+	Health Health
+}
+
+// Health is how the box ran lately, before it is coarsened. Every field is a
+// sum over the whole box: never a driver's name, a plan's time or an
+// update's version.
+type Health struct {
+	// Plans is how many plans the planner kept in the last 24 hours,
+	// SlowestSolve the longest any of them took, and Fallbacks how many were
+	// a fallback plan.
+	Plans        int
+	SlowestSolve time.Duration
+	Fallbacks    int
+
+	// Polls is how many driver polls ran in the last 24 hours, all drivers
+	// together, and PollErrors how many failed. Both stay zero while the
+	// count covers too little of the day to say anything.
+	Polls, PollErrors uint64
+
+	// Update is the outcome of the newest update in the last 7 days: "ok",
+	// "failed", or empty without one.
+	Update string
 }
 
 // Payload is the whole ping. Every field is a bucket or a label shared with
@@ -138,14 +174,82 @@ type Payload = fleetwire.Report
 func Build(f Facts, now time.Time) Payload {
 	version, channel := releaseVersion(f.Version)
 	return Payload{
-		Schema:  Schema,
-		Version: version,
-		Channel: channel,
-		Drivers: driverTypes(f.Drivers, f.Catalogue),
-		Battery: batteryBucket(f.BatteryWh),
-		Zone:    knownZone(f.PriceZone),
-		Age:     ageBucket(f.InstalledAt, now),
+		Schema:    Schema,
+		Version:   version,
+		Channel:   channel,
+		Drivers:   driverTypes(f.Drivers, f.Catalogue, f.Running),
+		Battery:   batteryKWh(f.BatteryWh),
+		Zone:      knownZone(f.PriceZone),
+		Age:       ageBucket(f.InstalledAt, now),
+		Solve:     solveBucket(f.Health),
+		Fallbacks: fallbackBucket(f.Health),
+		Errors:    errorBucket(f.Health),
+		Update:    updateBucket(f.Health.Update),
 	}
+}
+
+// The health buckets answer where engineering time goes: is the planner fast
+// enough on the hardware boxes run, does it fall back, do drivers fail, do
+// updates. Each is three or four words wide and describes the last day, or
+// for updates the last week, so it changes as the box runs instead of
+// becoming one more fixed trait of the household. Most boxes share the
+// common answer, which is what keeps the rarer ones in a crowd.
+
+// solveBucket is the slowest plan of the last 24 hours. Five seconds is the
+// edge that matters: past it a small box's planner runs out of its budget.
+func solveBucket(h Health) string {
+	switch s := h.SlowestSolve; {
+	case h.Plans <= 0:
+		return "none"
+	case s < time.Second:
+		return "0-1s"
+	case s < 5*time.Second:
+		return "1-5s"
+	default:
+		return "5s+"
+	}
+}
+
+// fallbackBucket is how many of the last 24 hours' plans fell back.
+func fallbackBucket(h Health) string {
+	switch {
+	case h.Plans <= 0:
+		return "none"
+	case h.Fallbacks <= 0:
+		return "0"
+	case h.Fallbacks <= 3:
+		return "1-3"
+	default:
+		return "4+"
+	}
+}
+
+// errorBucket is the share of the last 24 hours' driver polls that failed.
+// A share, not a count, so a driver that polls every second and one that
+// polls every minute land in the same bucket for the same trouble. None is
+// no polls, or too few hours of them, as just after a restart.
+func errorBucket(h Health) string {
+	switch {
+	case h.Polls == 0:
+		return "none"
+	case h.PollErrors == 0:
+		return "0"
+	case h.PollErrors*100 < h.Polls:
+		return "0-1%"
+	default:
+		return "1%+"
+	}
+}
+
+// updateBucket is the newest update of the last 7 days. A box that does not
+// update itself says none, like a box that had no update, so how a box was
+// installed does not become one more field.
+func updateBucket(outcome string) string {
+	switch outcome {
+	case "ok", "failed":
+		return outcome
+	}
+	return "none"
 }
 
 // releaseTag matches the two shapes this project publishes: vX.Y.Z and
@@ -179,12 +283,14 @@ func releaseVersion(v string) (version, channel string) {
 }
 
 // driverTypes returns the sorted, deduplicated set of driver types, with
-// anything the catalogue does not name collapsed into one "other".
+// anything the catalogue does not name collapsed into one "other". A type the
+// catalogue names carries its version, as "pixii@2.1.9", so the fleet can say
+// how many run exactly that version.
 //
 // Sorted because the order drivers appear in a config is itself a detail of
 // that config; deduplicated because two Sungrow inverters are one answer to
 // "which drivers are in use" and the count would narrow the household.
-func driverTypes(configured, catalogue []string) []string {
+func driverTypes(configured, catalogue []string, running map[string]string) []string {
 	known := make(map[string]bool, len(catalogue))
 	for _, name := range catalogue {
 		known[name] = true
@@ -197,14 +303,21 @@ func driverTypes(configured, catalogue []string) []string {
 		if name == "" {
 			continue
 		}
-		if !known[name] {
-			name = "other"
-		}
-		if seen[name] {
+		version, ran := running[name]
+		if len(running) > 0 && !ran {
 			continue
 		}
-		seen[name] = true
-		out = append(out, name)
+		label := name
+		if !known[name] {
+			label = "other"
+		} else if driverVersion.MatchString(version) {
+			label = name + "@" + version
+		}
+		if seen[label] {
+			continue
+		}
+		seen[label] = true
+		out = append(out, label)
 	}
 	sort.Strings(out)
 	if len(out) > maxDrivers {
@@ -213,23 +326,18 @@ func driverTypes(configured, catalogue []string) []string {
 	return out
 }
 
-// batteryBucket answers "roughly how much storage", which is what sizing an
-// engineering bet needs. The edges are the ones the residential market lands
-// on: nothing, one module, a normal install, a big one, and everything above.
-func batteryBucket(wh float64) string {
-	kwh := wh / 1000
-	switch {
-	case !(kwh > 0):
+// driverVersion is the only shape of version a report may carry. Anything
+// else stays home and the driver counts without one.
+var driverVersion = regexp.MustCompile(`^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$`)
+
+// batteryKWh is the storage to the nearest kWh, and "none" without any
+// (Fredrik, 8 November 2026). A battery under half a kWh still reads as 1, so
+// it is not mistaken for no battery.
+func batteryKWh(wh float64) string {
+	if !(wh > 0) {
 		return "none"
-	case kwh < 5:
-		return "0-5"
-	case kwh < 15:
-		return "5-15"
-	case kwh < 30:
-		return "15-30"
-	default:
-		return "30+"
 	}
+	return strconv.Itoa(max(1, min(9999, int(math.Round(wh/1000)))))
 }
 
 // ageBucket answers "how long has this site been running", coarsely enough
@@ -276,9 +384,10 @@ type Provider interface {
 	Send(ctx context.Context, p Payload) error
 }
 
-// HTTPProvider posts the report to the relay's separate HTTPS endpoint. It
-// never enters the encrypted WebSocket path: the endpoint validates the six
-// fields, adds them to daily totals and keeps neither the request nor an id.
+// HTTPProvider posts the report to its own HTTPS route: FTW Cloud's /v1/fleet,
+// or a collector the household chose. It never enters the box's Cloud
+// connection. FTW Cloud validates the fields, adds them to daily totals and
+// keeps neither the request nor an id.
 type HTTPProvider struct {
 	Endpoint string
 	Client   *http.Client
@@ -425,6 +534,10 @@ func (p *Pinger) Endpoint() string {
 	}
 	return ""
 }
+
+// Enabled is whether the next report would go, read the way the sender reads
+// it, so Settings says what the box does.
+func (p *Pinger) Enabled() bool { return p.enabled() }
 
 // Run pings once a day until ctx ends.
 func (p *Pinger) Run(ctx context.Context) {

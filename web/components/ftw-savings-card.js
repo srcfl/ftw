@@ -1,4 +1,6 @@
-// <ftw-savings-card> — historical savings vs no-PV/no-battery baseline.
+// <ftw-savings-card> — historical savings, labelled with their baseline:
+// self-use when the box sends it and the owner chose it, otherwise buying
+// all use from the grid ("no solar or battery").
 //
 // Fetches /api/savings/daily and renders:
 //   - a headline "+247 SEK saved (+23%)" sized for scanning, color by sign
@@ -21,7 +23,10 @@ import { activeCurrency } from "./price-units.js";
 import {
   SAVINGS_LOOKBACK_DAYS,
   buildSavingsPeriods,
+  coverageNote,
+  coverageSentence,
   formatCompactMinor,
+  savingsBaseline,
 } from "./savings-periods.js";
 
 const SAVINGS_BASELINE_KEY = "ftw.savings.baseline";
@@ -188,8 +193,8 @@ class FtwSavingsCard extends FtwElement {
       display: block;
       overflow: visible;
     }
-    svg.spark .bar-pos { fill: var(--green-e); }
-    svg.spark .bar-neg { fill: var(--red-e); }
+    svg.spark .bar-pos { fill: var(--fg-dim); }
+    svg.spark .bar-neg { fill: var(--fg-muted); }
     svg.spark .baseline {
       stroke: var(--line);
       stroke-width: 1;
@@ -324,8 +329,8 @@ class FtwSavingsCard extends FtwElement {
       text-overflow: ellipsis;
       white-space: nowrap;
     }
-    :host([compact]) .compact-value.is-positive { color: var(--green-e); }
-    :host([compact]) .compact-value.is-negative { color: var(--red-e); }
+    :host([compact]) .compact-value.is-positive,
+    :host([compact]) .compact-value.is-negative { color: var(--fg); }
     :host([compact]) .compact-coverage-note:not([hidden]) {
       display: block;
       color: var(--fg-muted);
@@ -453,13 +458,12 @@ class FtwSavingsCard extends FtwElement {
     }
     const wk = this._range === "week";
     const compact = this.hasAttribute("compact");
-    const self = this._baseline === "self";
-    const compare = self ? "Compared to self-use" : "Compared to no system";
+    const compare = savingsBaseline(this._payload, this._baseline).label;
     return `
       <div class="card-inner">
         <div class="head">
           <div>
-            <div class="label" title="No system buys the recorded house and vehicle use from the grid. Self-use is the same solar and battery run blind: it stores surplus, covers the house, wastes a little on conversion, keeps a small reserve, and keeps exporting when that export costs money.">${compact ? `Savings <span class="compact-currency" data-role="compact-currency">${escapeHtml(activeCurrency())}</span>` : "Savings"}</div>
+            <div class="label" title="No solar or battery buys the recorded house use from the grid, and a car's energy at the day's average price. Self-use is the same solar and battery run blind: it stores surplus, covers the house, wastes a little on conversion, keeps a small reserve, and keeps exporting when that export costs money.">${compact ? `Savings <span class="compact-currency" data-role="compact-currency">${escapeHtml(activeCurrency())}</span>` : "Savings"}</div>
             <div class="compare" data-role="compare">${compare}</div>
           </div>
           <div class="toggle range-toggle" role="tablist" data-active="${wk ? "week" : "month"}">
@@ -481,7 +485,7 @@ class FtwSavingsCard extends FtwElement {
             <strong class="compact-value" data-role="compact-month">—</strong>
           </div>
         </div>
-        <div class="compact-coverage-note" data-role="compact-coverage" hidden>* Partial price data</div>
+        <div class="compact-coverage-note" data-role="compact-coverage" hidden></div>
         <div class="compact-status" data-role="compact-status" aria-live="polite" hidden></div>
         <div class="headline">
           <span class="total" data-role="total">—</span>
@@ -592,7 +596,7 @@ class FtwSavingsCard extends FtwElement {
       Math.floor(((e.clientX - rect.left) / rect.width) * days.length)));
     const d = days[idx];
     const savedOre = Number(d.saved_ore) || 0;
-    const actualOre = Number(d.actual_cost_ore) || 0;
+    const actualOre = comparedBill(d);
     const baselineOre = Number(d.baseline_cost_ore ?? d.flat_cost_ore) || 0;
     tip.innerHTML =
       `<div><b>${escapeHtml(fmtDayShort(d.day))}</b> ${escapeHtml(fmtSavedSekOre(savedOre))}</div>` +
@@ -641,13 +645,14 @@ class FtwSavingsCard extends FtwElement {
     statusEl.hidden = true;
     statusEl.textContent = "";
 
-    const periods = buildSavingsPeriods(days, this._baseline === "self" ? "self_consumption_saved_ore" : "saved_ore");
+    // days already carry the chosen baseline in saved_ore (see _paint).
+    const periods = buildSavingsPeriods(days, "saved_ore");
     const specs = [
       ["today", "Today", periods.today],
       ["week", "Last 7 days", periods.week],
       ["month", "Month to date", periods.month],
     ];
-    let hasPartial = false;
+    const gaps = [];
 
     for (const [key, label, period] of specs) {
       const valueEl = this.shadowRoot.querySelector(`[data-role="compact-${key}"]`);
@@ -661,17 +666,20 @@ class FtwSavingsCard extends FtwElement {
       }
 
       const partial = !period.complete;
-      hasPartial = hasPartial || partial;
+      gaps.push(period.gap);
       valueEl.textContent = formatCompactMinor(period.savedMinor) + (partial ? "*" : "");
       const tone = Math.abs(period.savedMinor) < 50
         ? ""
         : (period.savedMinor > 0 ? " is-positive" : " is-negative");
       valueEl.className = "compact-value" + tone;
       valueEl.title = `${label}: ${fmtSavedSekOre(period.savedMinor)}` +
-        (partial ? `. Price data covers ${period.pricedDays} of ${period.totalDays} days` : "");
+        (partial ? `. ${coverageSentence(period)}` : "");
       valueEl.setAttribute("aria-label", valueEl.title);
     }
-    if (coverageEl) coverageEl.hidden = !hasPartial;
+    if (coverageEl) {
+      coverageEl.textContent = coverageNote(gaps);
+      coverageEl.hidden = !coverageEl.textContent;
+    }
   }
 
   _paint() {
@@ -734,7 +742,10 @@ class FtwSavingsCard extends FtwElement {
 
     const rawDays = this._payload.days;
     const rawTotals = this._payload.totals;
-    const self = this._baseline === "self";
+    const baseline = savingsBaseline(this._payload, this._baseline);
+    const self = baseline.self;
+    const compareEl = root.querySelector('[data-role="compare"]');
+    if (compareEl) compareEl.textContent = baseline.label;
     const days = self ? rawDays.map((d) => ({
       ...d,
       saved_ore: d.self_consumption_saved_ore,
@@ -753,7 +764,7 @@ class FtwSavingsCard extends FtwElement {
     sparkWrap.style.display = "";
     const savedOre = Number(totals && totals.saved_ore) || 0;
     const baselineOre  = Number(totals && (totals.baseline_cost_ore ?? totals.flat_cost_ore)) || 0;
-    const actualOre = Number(totals && totals.actual_cost_ore) || 0;
+    const actualOre = comparedBill(totals);
     const savedSek = savedOre / 100;
     // Percentage anchors on absolute baseline cost so a zero baseline
     // doesn't divide-by-zero. When the baseline is tiny, we suppress the pct
@@ -779,19 +790,19 @@ class FtwSavingsCard extends FtwElement {
       pctEl.textContent = "";
     }
 
-    // Color: green when saved>0, red when saved<0, neutral within tiny
-    // dead zone (avoids flicker when the running total bobs across 0).
+    // Money is ink, not a state: full ink when saved or lost, dim within a
+    // tiny dead zone (avoids flicker when the running total bobs across 0).
     const deadZoneSek = 0.5;
     const color = Math.abs(savedSek) < deadZoneSek
       ? "var(--fg-dim)"
-      : (savedSek > 0 ? "var(--green-e)" : "var(--red-e)");
+      : "var(--fg)";
     this.style.setProperty('--ftw-savings-color', color);
 
-    // Sub-line: actual + no-PV/no-battery baseline in SEK. Gives the
-    // operator the two numbers the delta is derived from.
+    // Sub-line: actual + the baseline in the household's currency. Gives
+    // the operator the two numbers the delta is derived from.
     const actualSek = actualOre / 100;
     const baselineSek = baselineOre / 100;
-    const compared = self ? "self-use" : "no system";
+    const compared = baseline.short;
     subEl.innerHTML =
       `Actual <b>${fmtSek(actualSek)} ${cur}</b>, ${compared} <b>${fmtSek(baselineSek)} ${cur}</b>`;
 
@@ -858,6 +869,15 @@ class FtwSavingsCard extends FtwElement {
     ).join("");
     labelsEl.innerHTML = labels;
   }
+}
+
+// The bill over the time the saving compares: where Home use was unknown,
+// the bill has no baseline to set against it. An older box sends only the
+// whole bill.
+function comparedBill(row) {
+  if (!row) return 0;
+  const compared = Number(row.compared_actual_cost_ore);
+  return Number.isFinite(compared) ? compared : (Number(row.actual_cost_ore) || 0);
 }
 
 function fmtDayShort(iso) {

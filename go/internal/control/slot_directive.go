@@ -23,6 +23,7 @@ func SlotDirectiveFromMPC(d mpc.SlotDirective) SlotDirective {
 		PVCurtailment:       d.PVCurtailment,
 		PlannedGridW:        d.GridW,
 		HasPlannedGridW:     true,
+		PeakTariff:          d.PeakTariff,
 		LivePVSurplusSoCCap: d.LivePVSurplusSoCCap,
 		LoadpointEnergyWh:   maps.Clone(d.LoadpointEnergyWh),
 		LoadpointMaxPowerW:  maps.Clone(d.LoadpointMaxPowerW),

@@ -22,7 +22,7 @@ func TestResearchDoesNotPairMeanPowerWithLatestEVObservation(t *testing.T) {
 }
 
 func TestResearchExplainsWhenOnlyDashboardSummariesRemain(t *testing.T) {
-	srv, st, _ := newSeriesTestServer(t)
+	srv, st := newSeriesTestServer(t)
 	if err := st.EnableHistoryAggregation(); err != nil {
 		t.Fatal(err)
 	}

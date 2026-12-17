@@ -125,7 +125,7 @@ func TestLiveLoadOptionsFollowConfigurationForAppLANAndCloud(t *testing.T) {
 	options := func() telemetry.ForecastOptions { return settings.Snapshot().HistoryOptions }
 	// Both link constructors use this constructor; Cloud uses the same appSite
 	// adapter for its readable live copy as the encrypted phone session.
-	site := newAppSite(tel, ctrl, &sync.Mutex{}, &control.Revision{}, time.Minute, options)
+	site := newAppSite(tel, ctrl, &sync.Mutex{}, &control.Revision{}, time.Minute, options, pvRatings{})
 	for _, batteryDeclared := range []bool{true, false, true} {
 		settings.mu.Lock()
 		if batteryDeclared {
@@ -164,7 +164,7 @@ func TestLiveLoadOptionsFollowConfigurationForAppLANAndCloud(t *testing.T) {
 func TestLiveLoadWithoutConfiguredMeterIsUnavailable(t *testing.T) {
 	tel := telemetry.NewStore()
 	ctrl := &control.State{}
-	site := newAppSite(tel, ctrl, &sync.Mutex{}, &control.Revision{}, time.Minute, nil)
+	site := newAppSite(tel, ctrl, &sync.Mutex{}, &control.Revision{}, time.Minute, nil, pvRatings{})
 	status := liveLoadStatus(t, tel, ctrl, nil)
 	if _, present := status["load_w"]; !present || status["load_w"] != nil || status["grid_w"] != nil || site.Snapshot().LoadWKnown {
 		t.Fatal("missing configuration became a measured zero")

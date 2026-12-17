@@ -158,3 +158,17 @@ func TestTheBoxPageNamesARequestsCarAndCharger(t *testing.T) {
 		}
 	}
 }
+
+// An agent sets one goal at a time: goals is not among its arguments.
+func TestAnAgentSendsNoListOfGoals(t *testing.T) {
+	r := newAgentRig(t)
+	r.cars = newFakeCars()
+	row, _ := r.grant(apiauth.RoleAgent, []string{protocol.ScopeGoalsRequest, protocol.ScopeLiveRead},
+		[]string{OpCarGoalSet}, protocol.Caps{PerMin: 6}, time.Hour, protocol.Principal{Client: "Claude"})
+	h, rec := r.agentSession(row)
+	deliver(t, h, protocol.MsgAgentRequest, ptrU32(1), protocol.AgentRequest{Op: OpCarGoalSet,
+		Args: map[string]any{"id": carOf("c2"), "goals": []any{map[string]any{"target": 0.7, "ready_by_min": int64(420), "days": int64(31)}}}})
+	if code := errCode(t, rec); code != ErrUnknownOp {
+		t.Fatalf("goals from an agent: %s", code)
+	}
+}

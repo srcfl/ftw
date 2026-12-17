@@ -1,0 +1,48 @@
+name: Publish fix cases from FTW boxes
+
+on:
+  schedule:
+    - cron: '21 */2 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Preview without opening issues
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-community-cases
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: >-
+      github.repository == 'srcfl/ftw' && github.ref == 'refs/heads/master' &&
+      vars.FTW_COMMUNITY_PUBLISH_ENABLED == 'true'
+    permissions:
+      contents: read
+      issues: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Open one issue per sent case
+        env:
+          # srcfl/ftw issues come from github-actions[bot]. Device-drivers
+          # issues need a fine-grained token with Issues read and write on
+          # srcfl/device-drivers only.
+          GITHUB_TOKEN: ${{ github.token }}
+          FTW_DEVICE_DRIVERS_ISSUES_TOKEN: ${{ secrets.FTW_DEVICE_DRIVERS_ISSUES_TOKEN }}
+          FTW_COMMUNITY_EXPORT_TOKEN: ${{ secrets.FTW_COMMUNITY_EXPORT_TOKEN }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        run: |
+          if [ "$DRY_RUN" = true ]; then
+            python3 scripts/publish-community-cases.py --dry-run
+          else
+            python3 scripts/publish-community-cases.py
+          fi

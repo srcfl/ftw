@@ -18,8 +18,10 @@ describe("strategyLabel", () => {
   it("maps every planner mode via the local fallback", () => {
     assert.equal(strategyLabel("planner_passive_arbitrage", null), "Passive arbitrage");
     assert.equal(strategyLabel("planner_arbitrage", null), "Active arbitrage");
-    assert.equal(strategyLabel("planner_self", null), "Self-consumption (planner, legacy)");
-    assert.equal(strategyLabel("planner_cheap", null), "Cheap charge (planner, legacy)");
+  });
+
+  it("shows the raw name of a mode it does not know", () => {
+    assert.equal(strategyLabel("planner_new", null), "Planner new");
   });
 
   it("suffixes non-planner modes as manual", () => {
@@ -218,5 +220,22 @@ describe("marginModel", () => {
     m.request(0.6);
     m.settle(false);
     assert.deepEqual(m.view(), { k: 0.3, state: "failed" });
+  });
+});
+
+describe("battery wear", () => {
+  it("binds planner.battery_wear_ore_kwh above the engine controls, default 0", () => {
+    const defaults = {};
+    const ctx = {
+      config: { planner: {} },
+      field: (label, path, type, value) => { defaults[path] = { label, value }; return "[field:" + path + "]"; },
+      selectField: (label, path) => "[select:" + path + "]",
+      help: () => "[?]",
+    };
+    const html = tab.render(ctx);
+    const top = html.slice(0, html.indexOf("<details"));
+    assert.ok(top.includes("[field:planner.battery_wear_ore_kwh]"));
+    assert.equal(defaults["planner.battery_wear_ore_kwh"].value, 0);
+    assert.match(defaults["planner.battery_wear_ore_kwh"].label, /^Battery wear \(.+\/kWh\)$/);
   });
 });

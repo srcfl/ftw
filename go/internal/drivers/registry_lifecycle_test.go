@@ -3,7 +3,10 @@ package drivers
 import (
 	"context"
 	"errors"
+	"fmt"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/srcfl/ftw/go/internal/config"
 	"github.com/srcfl/ftw/go/internal/telemetry"
@@ -220,6 +223,90 @@ func TestReplacementSurvivesCanceledCaller(t *testing.T) {
 			}
 			if status.Blocked || !status.DefaultConfirmed {
 				t.Fatalf("replacement status = %+v, want confirmed startup default", status)
+			}
+		})
+	}
+}
+
+// slowStopDriver answers its startup default at once and takes a second over
+// the default it gets on stop, like a device that answers slowly.
+const slowStopDriver = `
+local calls = 0
+function driver_init(config)
+    host.set_poll_interval(1000)
+end
+function driver_poll() return 1000 end
+function driver_command(action, w, cmd) return true end
+function driver_default_mode()
+    calls = calls + 1
+    if calls > 1 then host.sleep(1000) end
+end
+function driver_cleanup() end
+`
+
+func TestShutdownAllStopsDriversTogether(t *testing.T) {
+	path := writeTestDriver(t, slowStopDriver)
+	r := NewRegistry(telemetry.NewStore())
+	const n = 4
+	for i := 0; i < n; i++ {
+		if err := r.Add(context.Background(), config.Driver{Name: fmt.Sprintf("d%d", i), Lua: path}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := time.Now()
+	r.ShutdownAll()
+	// One after another, the stops would take n seconds. A slow device must
+	// not keep the others from their default before the process is killed.
+	if took := time.Since(start); took > 2500*time.Millisecond {
+		t.Fatalf("ShutdownAll took %v for %d drivers that each take 1 s to stop", took, n)
+	}
+}
+
+// writingModbus counts the writes that reach a device.
+type writingModbus struct {
+	mockModbus
+	writes atomic.Int32
+}
+
+func (m *writingModbus) WriteSingle(uint16, uint16) error  { m.writes.Add(1); return nil }
+func (m *writingModbus) WriteMulti(uint16, []uint16) error { m.writes.Add(1); return nil }
+
+// A driver that writes as it starts, as sungrow does, reaches the device
+// only as a device FTW may control: not in a connection test, and not when
+// the owner set it to observe_only.
+func TestADriverThatOnlyWatchesNeverWritesItsDevice(t *testing.T) {
+	path := writeTestDriver(t, `
+DRIVER = { id = "writer", protocols = { "modbus" }, read_only = true }
+PROTOCOL = "modbus"
+function driver_init(config)
+    host.modbus_write(13049, 0)
+    host.modbus_write_multi(13050, { 0xCC, 0 })
+end
+function driver_poll() host.modbus_write(13049, 0) return 1000 end
+`)
+	device := config.Driver{Name: "d", Lua: path, Capabilities: config.Capabilities{
+		Modbus: &config.ModbusConfig{Host: "192.0.2.1", Port: 502, UnitID: 1}}}
+	watched := device
+	watched.ObserveOnly = true
+	for name, tc := range map[string]struct {
+		start  func(*Registry) error
+		writes bool
+	}{
+		"a connection test":     {func(r *Registry) error { return r.AddProbe(context.Background(), device) }, false},
+		"an observed device":    {func(r *Registry) error { return r.Add(context.Background(), watched) }, false},
+		"a device FTW controls": {func(r *Registry) error { return r.Add(context.Background(), device) }, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			link := &writingModbus{}
+			r := NewRegistry(telemetry.NewStore())
+			r.ModbusFactory = func(string, *config.ModbusConfig) (ModbusCap, error) { return link, nil }
+			if err := tc.start(r); err != nil {
+				t.Fatal(err)
+			}
+			defer r.RemoveProbe("d")
+			time.Sleep(50 * time.Millisecond) // the first poll
+			if got := link.writes.Load() > 0; got != tc.writes {
+				t.Errorf("%d writes reached the device", link.writes.Load())
 			}
 		})
 	}

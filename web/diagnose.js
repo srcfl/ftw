@@ -6,7 +6,7 @@
 //
 // Fetches from /api/mpc/diagnose/history for the timeline list and
 // /api/mpc/diagnose/at?ts=<ms> for the detail pane. Persistence lands
-// in SQLite planner_diagnostics + parquet cold storage — see PR-A.
+// in SQLite planner_diagnostics for seven days.
 //
 // The detail canvas chart is intentionally simpler than plan.js — just
 // a stacked band of price + battery + grid + EV power + SoC so the
@@ -51,12 +51,19 @@
     return window.ftwThemeColors
       ? window.ftwThemeColors.palette()
       : {
-          text: '#e8e8e8',
-          dim: '#a0a0a0',
-          muted: '#858585',
-          line: '#2a2a2a',
-          panel: '#161616',
-          accent: '#f5b942',
+          text: '#eef3ff',
+          dim: '#9aa5b8',
+          muted: '#727d90',
+          line: '#1b2433',
+          panel: '#0b111c',
+          accent: '#eef3ff',
+          solar: '#ffe14d',
+          stores: '#18d9ff',
+          gives: '#ffb000',
+          grid: '#ff5fa8',
+          car: '#b69cff',
+          live: '#83f52c',
+          alarm: '#ff453a',
         };
   }
 
@@ -97,6 +104,59 @@
       const badge = document.querySelector('ftw-update-badge');
       if (badge && typeof badge.open === 'function') badge.open();
     });
+    // Help asks the owner's own assistant first (Fredrik, 1 Dec 2026:
+    // support is community support and nothing else). Settings → Access is
+    // where an assistant is let in and listed.
+    const assistantShortcut = document.getElementById('more-assistant-btn');
+    if (assistantShortcut) assistantShortcut.addEventListener('click', () => {
+      if (window.FTWSettings && typeof window.FTWSettings.open === 'function') window.FTWSettings.open('access');
+    });
+    const helpShortcut = document.getElementById('more-help-btn');
+    if (helpShortcut) helpShortcut.addEventListener('click', downloadHelpReport);
+  }
+
+  // Pulls GET /api/support/dump and saves it. The archive leads with
+  // 00-help-report.md, the readable answer to "why is it doing that?" and
+  // "what happened last night?", and carries the logs, config and a week of
+  // telemetry, plans and control journal behind it. One button and one
+  // file, so a user asking for help never has to work out which download we
+  // meant. The bare report is still at /api/support/report.
+  //
+  // It sits under More's Help, after the owner's assistant and the
+  // community on Discord, where it is attached: asking for help is about
+  // the whole box, not one view of it.
+  function downloadHelpReport() {
+    const btn = document.getElementById('more-help-btn');
+    const status = document.getElementById('more-help-status');
+    if (!btn || btn.disabled) return;
+    const original = status ? status.textContent : '';
+    const say = text => { if (status) status.textContent = text; };
+    btn.disabled = true;
+    say('Building the file…');
+    const restore = text => {
+      say(text);
+      setTimeout(() => {
+        btn.disabled = false;
+        say(original);
+      }, 4000);
+    };
+    apiFetch('/api/support/dump')
+      .then(resp => {
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        return resp.blob().then(blob => {
+          const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = 'ftw-help-' + stamp + '.zip';
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 30000);
+          restore('Downloaded');
+        });
+      })
+      .catch(err => restore('Failed: ' + (err && err.message ? err.message : String(err))));
   }
 
   function applyHash() {
@@ -516,18 +576,18 @@
     ctx.fillRect(pad.l, socY0, plotW, socH);
     ctx.restore();
 
-    // Price bars — green cheap, red expensive (relative to horizon mean)
+    // Price bars — a level of ink against the horizon mean, the dearer
+    // the stronger. A price is not a state, so no red and no green.
     const priceMean = slots.reduce((a, s) => a + s.price_ore, 0) / nSlots;
+    ctx.fillStyle = C.text;
     slots.forEach((s, i) => {
       const x = pad.l + i * barW;
       const h = (s.price_ore / maxPrice) * priceH;
       const y = priceY0 + priceH - h;
-      // Cheap slots (below mean) in green, expensive in red
-      ctx.fillStyle = s.price_ore < priceMean
-        ? 'rgba(34,197,94,0.75)'
-        : 'rgba(239,68,68,0.75)';
+      ctx.globalAlpha = s.price_ore < priceMean ? 0.32 : 0.8;
       ctx.fillRect(x, y, barW, h);
     });
+    ctx.globalAlpha = 1;
 
     // Power zero line
     const powerMidY = powerY0 + powerH / 2;
@@ -542,11 +602,12 @@
     const powerScale = (powerH / 2) / maxAbsPower;
     slots.forEach((s, i) => {
       const x = pad.l + i * barW;
-      // Battery — orange charge up, purple discharge down
+      // Battery — stores up, gives down, in its two hues
       const bw = s.battery_w || 0;
+      ctx.globalAlpha = 0.75;
       if (bw !== 0) {
         const h = bw * powerScale;
-        ctx.fillStyle = bw > 0 ? 'rgba(245,158,11,0.75)' : 'rgba(139,92,246,0.75)';
+        ctx.fillStyle = bw > 0 ? C.stores : C.gives;
         ctx.fillRect(x, powerMidY - h, barW, h);
       }
       // EV — stacked atop battery when both charging
@@ -554,13 +615,14 @@
       if (ew > 0) {
         const bh = (bw > 0 ? bw : 0) * powerScale;
         const h = ew * powerScale;
-        ctx.fillStyle = 'rgba(6,182,212,0.75)';
+        ctx.fillStyle = C.car;
         ctx.fillRect(x, powerMidY - bh - h, barW, h);
       }
+      ctx.globalAlpha = 1;
     });
 
     // Grid line — overlay
-    ctx.strokeStyle = '#ef4444';
+    ctx.strokeStyle = C.grid;
     ctx.lineWidth = 1.5;
     ctx.beginPath();
     slots.forEach((s, i) => {
@@ -571,8 +633,8 @@
     });
     ctx.stroke();
 
-    // PV line — green, negative is pulled up visually (PV is −W site sign)
-    ctx.strokeStyle = '#22c55e';
+    // PV line — solar, negative is pulled up visually (PV is −W site sign)
+    ctx.strokeStyle = C.solar;
     ctx.lineWidth = 1;
     ctx.beginPath();
     slots.forEach((s, i) => {
@@ -583,8 +645,8 @@
     });
     ctx.stroke();
 
-    // SoC line — blue, in bottom band
-    ctx.strokeStyle = '#60a5fa';
+    // SoC line — the battery's storing hue, in bottom band
+    ctx.strokeStyle = C.stores;
     ctx.lineWidth = 2;
     ctx.beginPath();
     slots.forEach((s, i) => {
@@ -601,9 +663,12 @@
     ctx.textAlign = 'right';
     ctx.fillText(maxPrice.toFixed(0) + 'ö', pad.l - 4, priceY0 + 10);
     ctx.fillText('0', pad.l - 4, priceY0 + priceH - 2);
-    ctx.fillText('+' + (maxAbsPower / 1000).toFixed(1) + 'kW', pad.l - 4, powerY0 + 10);
+    ctx.fillText(powerAxisLabel(maxAbsPower), pad.l - 4, powerY0 + 10);
     ctx.fillText('0', pad.l - 4, powerMidY + 3);
-    ctx.fillText('−' + (maxAbsPower / 1000).toFixed(1) + 'kW', pad.l - 4, powerY0 + powerH - 2);
+    ctx.fillText(powerAxisLabel(-maxAbsPower), pad.l - 4, powerY0 + powerH - 2);
+    // The power labels are sizes; these words say what sits on each side.
+    const words = globalThis.ftwPowerWords;
+    if (words) words.drawSides(ctx, pad.l + 6, powerMidY, words.SIDES.diagnose, C.dim, C.panel);
     ctx.fillText('100%', pad.l - 4, socY0 + 10);
     ctx.fillText('0', pad.l - 4, socY0 + socH - 2);
 
@@ -616,6 +681,10 @@
   }
 
   // ---- Helpers ----
+  // The chart's power axis shows sizes, never a raw minus.
+  function powerAxisLabel(w) {
+    return (Math.abs(w) / 1000).toFixed(1) + 'kW';
+  }
   function fmtHHMM(ts) {
     const d = new Date(ts);
     return d.getHours().toString().padStart(2, '0') + ':' +

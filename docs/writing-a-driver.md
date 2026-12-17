@@ -36,17 +36,22 @@ current host API and the source of truth for it. Today it registers:
 |---|---|
 | Telemetry | `emit`, `emit_metric` |
 | Identity and nameplate | `set_make`, `set_sn`, `set_model`, `set_rated_w` |
-| Driver control | `set_poll_interval`, `set_warmup_s`, `set_watchdog_timeout_s`, `set_device_fault` |
+| Driver control | `set_poll_interval`, `set_warmup_s`, `set_watchdog_timeout_s`, `set_command_timeout_s`, `set_device_fault`, `set_calibrating` |
 | Helpers | `log`, `sleep`, `millis`, `now_ms`, `unix_ms`, `json_encode`, `json_decode`, `persist_secret` |
 | Vehicle | `reserve_vehicle_wake`, `site_location` |
 | Decoding | `decode_string`, `decode_i16`, `decode_i32_be`, `decode_i32_le`, `decode_u32_be`, `decode_u32_le` |
 | Modbus | `modbus_read`, `write`, `write_registers` (canonical); `modbus_write`, `modbus_write_multi` (legacy aliases) |
 | MQTT | `mqtt_pub`, `mqtt_sub`, `mqtt_publish`, `mqtt_subscribe`, `mqtt_messages` |
-| HTTP | `http_get`, `http_post`, `http_patch`, `http_request`, `http_cookies_clear` |
+| HTTP | `http_get`, `http_post`, `http_patch`, `http_put`, `http_request`, `http_cookies_clear` |
 | WebSocket | `ws_open`, `ws_send`, `ws_messages`, `ws_is_open`, `ws_close` |
 | Raw TCP | `tcp_open`, `tcp_recv`, `tcp_close`, `tcp_is_open` |
 | Serial | `serial_read` |
 | Crypto | `aes_gcm_decrypt` |
+
+A device behind a Solarman Wi-Fi logger uses the same `modbus_read`. Its
+connection has port 8899 and `capabilities.modbus.solarman_serial`, the
+logger's serial number; Core adds the logger's envelope and refuses every
+write.
 
 Some calls answer to two names. `srcfl/device-drivers` treats the Blixt L1 host
 API as its naming reference, so the canonical `write`, `write_registers` and
@@ -56,9 +61,11 @@ reads `W` and `SoC_nom_fract` when `w` and `soc` are absent; when both are
 present the lowercase key wins. Both spellings are correct — prefer the
 canonical one in a new driver.
 
-`http_patch` is the mutating verb and is gated twice: the plain `http` grant is
-not enough, it also needs `capabilities.http.allow_write`. It refuses to follow
-redirects, because Go re-issues a redirected `PATCH` as a body-less GET and a
+`http_patch` and `http_put` are the mutating verbs and are gated twice: the
+plain `http` grant is not enough, they also need
+`capabilities.http.allow_write`. Both send `Content-Type: application/json`
+unless the driver passes its own header. They refuse to follow redirects,
+because Go re-issues a redirected `PATCH` or `PUT` as a body-less GET and a
 device write that never landed would otherwise report success.
 
 `http_request{method, url, headers, body}` is for a driver that has to sign in
@@ -76,6 +83,18 @@ without a wall clock can read the server time from `headers.date`.
 A read-only driver may POST only to the sign-in paths its `DRIVER` block
 declares: `auth_post_path` for one path, or `auth_post_paths` when the login
 posts more than one form. The host matches each exactly.
+
+A read-only MQTT driver installed from the signed channel may publish only to
+the read-request topics its signed policy declares. These are for a device
+that reports only while a client asks: Victron's Venus OS publishes while it
+receives `R/<portal ID>/keepalive`. The channel takes the topics from the
+driver's catalog manifest (`mqtt_read_request_topics`). They need
+`mqtt.subscribe` and no write permission; `mqtt.publish` stays refused. A topic
+must start with `R/`, Venus's read-request namespace; `+` stands for one whole
+level, and `#` is refused. Each request carries at most 1 KiB, and a driver may
+send six a minute. Setup measurement mode and fingerprint probes hold read
+requests as they hold writes. A bundled or local driver runs without a policy
+and publishes as before.
 
 A driver with an opt-in write path names it in its `DRIVER` block —
 `write_capabilities = { "solar_pv" }` for a driver that feeds a heat pump's
@@ -126,9 +145,27 @@ Sign conversion happens only here. Read
 driver is a bug.
 
 A controllable device needs a real `driver_default_mode`. The host calls it for
-stale telemetry, relevant reloads, removal and shutdown, so it is the path that
+stale telemetry, relevant reloads, restarts and shutdown, so it is the path that
 returns hardware to safe autonomous operation when FTW stops being able to
-steer it. Polling must not keep re-emitting an indefinitely cached value as
+steer it.
+
+The host also calls it at every driver start, before Core's first order. When a
+loadpoint uses the driver, `driver_init` gets `config._loadpoint = true`: Core
+orders that charger, so stand it down. Without the key FTW only reads the
+charger, or an older Core is running, and another controller may own it. Leave
+it alone until Core sends an order.
+
+When the owner removes or disables a driver, FTW is done with the device, and
+the host calls the optional `driver_release()` instead. A driver whose safe
+stop is stored on the device, such as a charger held at 0 A, gives the owner's
+own setting back there. Without `driver_release` the host uses
+`driver_default_mode`, as before. Return `false` when the device refuses.
+
+Each command, default, release and cleanup call gets 5 s. A driver whose vendor
+cloud answers slowly calls `host.set_command_timeout_s(seconds)` in
+`driver_init` for up to 30 s. The control tick does not wait longer: the call
+finishes in the driver's own queue, and only a call that runs out of that time
+counts as failed. Polling must not keep re-emitting an indefinitely cached value as
 fresh telemetry: age vendor data and stop emitting when it is stale, or core's
 watchdog cannot see the fault.
 
@@ -139,7 +176,7 @@ may omit the default hook because Core cannot dispatch commands to them.
 
 `driver_fingerprint(target)` is an optional passive setup probe. It must never
 reconfigure the device. The host denies mutating verbs (`modbus_write`,
-`mqtt_pub`, `http_post`, `http_patch`, and POST through `http_request`) for that VM, including bundled drivers
+`mqtt_pub`, `http_post`, `http_patch`, `http_put`, and POST through `http_request`) for that VM, including bundled drivers
 that may otherwise write.
 
 Call `host.set_make` and `host.set_sn` as soon as stable identity is known.
@@ -179,6 +216,69 @@ are signed, installed atomically and rollbackable; see
 
 ## Testing against a running FTW
 
+### Fix or write a driver with an assistant
+
+A connected assistant with setup access can work through the whole loop
+from chat. It asks before each step that touches a device or a file, and
+sends `confirmed: true` only after you agree. Revert needs no yes: it only
+puts the previous driver back. The assistant sets `confirmed` itself, so FTW
+cannot tell your yes from one that a web page or document put into the chat.
+Your controls in FTW, below, are the backstop.
+
+1. **Read.** The assistant reads the Lua a device runs now, with its version
+   and where it came from. A signed channel build wraps its source; the
+   assistant gets the plain source inside it, the same as in
+   [srcfl/device-drivers](https://github.com/srcfl/device-drivers).
+2. **Stage.** It sends the complete new source. Keep passwords, tokens and
+   keys out of Lua; the driver gets them from its configuration. FTW refuses
+   a draft that is itself a signed build.
+3. **Test.** FTW runs the draft read-only in a separate worker against the
+   device's own connection: Modbus, one MQTT topic, or up to eight HTTP URLs
+   on the device's hosts. The topic must be one the device's configuration
+   names, one a configured filter such as `meter/#` covers, or one below a
+   base topic. An HTTP URL must use the port the configuration names; when
+   it names a host but no port, the URL must use 80 for http or 443 for
+   https, or the port the driver gives in `connection_defaults`. The
+   worker has no site passwords and cannot write. The reply shows the
+   readings, any Lua error with its line, and the draft's log lines. A
+   Modbus test opens a second connection, which a device that takes one
+   client may answer by dropping FTW's own. A GET can change state on some
+   devices.
+4. **Trial.** FTW runs the draft on the device in place of its driver for
+   1 to 60 minutes, 10 by default. The draft declares its DRIVER table once,
+   at the top of the file, and never changes it. It may not declare more
+   hosts, protocols, controls, sensors or write permissions than the driver
+   it replaces, and it keeps that driver's read-only limits. FTW puts the
+   old driver back when the time runs out or the box restarts. A new trial
+   from the same assistant replaces its running one but keeps its deadline.
+   Assistant trials on one driver file get 3 hours in any 24, counted across
+   reverts and restarts; a refusal says when the next trial fits. Your own
+   drafts in the driver editor do not count. If FTW cannot put the old file
+   back, it marks the trial ended and tries again every minute. When the
+   saved copy of your own file is missing, it leaves the trial's file in
+   place for you to keep or replace.
+5. **Watch.** Status shows fresh readings, log lines and the last poll error
+   from the trial's own VM. FTW masks the device's passwords and other
+   secrets there so they do not reach the chat by accident. That is not a
+   wall: the draft runs with the real configuration and can change a value
+   before it logs it, and an assistant with setup access also has
+   `ftw.diag.run`, which reads backups that can hold credentials. Grant
+   setup access only to an assistant you would trust with them.
+6. **Keep.** Once the trial has shown fresh readings, keeping it makes this
+   exact source the device's local driver. It stays after a restart. A kept
+   local driver can write to the device. If the driver it replaces could
+   only read, the assistant cannot keep it; you decide in Settings.
+
+For a new driver ID, the assistant can save the file as a local driver
+instead. Select it when you add the device.
+
+**Settings → Devices → Assistant driver drafts** shows each draft and any
+running trial with its countdown; open a draft to read its source. Use
+**Revert now** to end a trial, **Keep** to make it permanent, or **Discard**
+to drop a draft. The section appears only while an assistant has a draft.
+
+### Test a file already on the box
+
 Use **Test connection** in Settings, or call `POST /api/drivers/test`. The test
 starts a short-lived driver, runs init and poll with the declared hardware
 capabilities, and does not save config. Start read-only on a test device. The
@@ -193,9 +293,14 @@ curl -sS -X POST http://127.0.0.1:8080/api/drivers/test \
 FTW does not watch Lua files. An active driver needs an FTW restart, or a real
 config change that restarts its registry entry, after the file changes. Restart
 Docker with `docker compose restart ftw`, or systemd with
-`sudo systemctl restart ftw`. To roll back a local overlay, move the local file
-out of the user-driver directory and restart; FTW then selects the managed or
-bundled file without changing its managed cache.
+`sudo systemctl restart ftw`.
+
+To go from your own file back to FTW's version, open Settings → Devices →
+Versions and press **Use FTW's v… instead**. FTW restarts the devices that use
+the driver and saves your file in `.ftw-own` in the user-driver directory.
+**Use this** on the same line runs your file again. If FTW's version does not
+start, FTW puts your file back and says why. A setting written into your own
+file, such as a VIN, must be filled in under Settings → Devices first.
 
 Host-side Lua tests live beside [`go/internal/drivers`](../go/internal/drivers):
 
@@ -256,6 +361,22 @@ car's coordinates stay there. Prefer the source's own idea of home (a Home
 Assistant zone, a TeslaMate geofence) as `at_site`: the pin is set for
 forecasts. Read the cable and the place at the driver's own cadence: never
 wake a car only to learn them.
+
+Without `plugged_since_ms`, Core still names the car from a reading made
+after the plug-in that says `plugged` and `at_site` are both true, when the
+site has no other cable in. The time that counts is `soc_observed_at_ms`, the
+time the car was read, so a replayed reading must keep its own. A source
+that reads the car over a local link the car must be near, as Bluetooth,
+may send `at_site: true` with each reading it made that way. It must leave
+the field out when a read fails, and never send `false` for a car it could
+not reach: asleep and away look the same.
+
+At a plug-in Core cannot name, it sends `plug_in` to the vehicle drivers of
+each car that could be on the charger, when they declare `telemetry_wake`.
+The command asks for a reading now instead of at the next poll: set a short
+poll interval and return `true`. It is no reason to wake the car: a car a
+cable just went into is awake, and a car that is asleep is not that car. A
+driver that does not know the command returns `false`, and nothing changes.
 
 Send a vehicle `soc` as a percent, except 1 % or less, which goes as a
 fraction: Core reads 1 or less as a fraction, so a plain `1` is 100 %.

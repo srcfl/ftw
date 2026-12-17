@@ -19,7 +19,7 @@ func TestBackupRestoresAggregateEvidenceAndDuplicateIdentity(t *testing.T) {
 	}
 	path := filepath.Join(dir, "state.db")
 	cold := filepath.Join(dir, "cold")
-	st, err := state.OpenWithLegacyHistory(path, cold)
+	st, err := state.OpenForCore(path, cold)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +54,7 @@ func TestBackupRestoresAggregateEvidenceAndDuplicateIdentity(t *testing.T) {
 	if _, err := restoreFresh(info.Path, target, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	restored, err := state.OpenWithLegacyHistory(filepath.Join(target, "state.db"), filepath.Join(target, "cold"))
+	restored, err := state.OpenForCore(filepath.Join(target, "state.db"), filepath.Join(target, "cold"))
 	if err != nil {
 		t.Fatal(err)
 	}

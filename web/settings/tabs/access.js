@@ -8,13 +8,14 @@
 // owner sees here is what the box read, not what a web page claimed. The
 // owner then grants it, or less of it, never more.
 //
-// Granting needs another device on the home network, signed in with the
-// house password. With it off, every device on the Wi-Fi is an owner with no
-// sign-in, and letting the outside world in must not be one click from any of
-// them; on the box itself the password does not count. The box refuses; this
-// page says so before it asks for a code, because a code works once and
-// should not be spent on a refusal. Removing access and declining a request
-// stay open, as removing a phone does.
+// Granting needs a browser signed in with the house password, on any device,
+// the box itself included. With it off, every device on the Wi-Fi is an owner
+// with no sign-in, and letting the outside world in must not be one click
+// from any of them. So the page asks for the password right above the code:
+// it lets the owner choose one when there is none, and choosing it signs this
+// browser in. It asks before the code, because a code works once and should
+// not be spent on a refusal. Removing access and declining a request stay
+// open, as removing a phone does.
 //
 // Names that come from outside — the assistant's name, its host, its own
 // words in a request — only ever go into the page as text.
@@ -33,20 +34,29 @@
     "ftw.events.read": "See alerts and events",
     "ftw.logs.read": "Read the box's logs, with names and secrets taken out",
     "ftw.config.read": "Read the settings, with names and secrets taken out",
-    "ftw.diag.run": "Read full technical diagnostics, source, logs and backups; backups can contain saved credentials",
-    "ftw.setup.write": "Save the exact setup draft you confirm and restart to apply it when you confirm",
+    "ftw.diag.run": "Read full technical diagnostics, source and logs; backups stay on the box",
+    "ftw.setup.write": "Set up this box, change its settings and cars, update FTW, try driver and FTW fixes on this box, send tested fixes or reports to FTW, and give you a link that adds this box's first phone, which can control it. Each change, restart, trial, keep and send waits for your yes in the chat",
     "ftw.dispatch.hold": "Act at once, for a few minutes at a time, within these limits",
     "ftw.goals.request": "Ask for lasting changes, each waiting for your yes here",
   };
 
   var OP_WORDS = {
     "loadpoint.hold": "Charge the car now",
+    "loadpoint.boost": "Let the battery help charge the car",
+    "battery.hold": "Charge, discharge or pause the battery",
+    "pv.hold": "Limit the solar",
     "site.mode.set": "Change the operating mode",
     "planner.prefs.set": "Change how the plan works",
     "loadpoint.soc.set": "Correct the car's charge level",
     "loadpoint.surplus_only.set": "Charge the car from solar only",
     "car.goal.set": "Set how and when a car charges",
     "car.soc.set": "Set a car's charge level",
+    "battery.goal.set": "Change the battery charge goal",
+    "battery.reserve.set": "Change the backup reserve",
+    "battery.soc_band.set": "Set a charge band for a time",
+    "site.limits.set": "Change the power limits",
+    "driver.control": "Adjust a heat pump or other device",
+    "battery.selftest.start": "Test a battery for about three minutes",
   };
 
   var DAY_S = 24 * 3600;
@@ -62,6 +72,7 @@
     auth: null,      // GET /api/auth/status
     held: null,      // {raw, view, lookup, fetchedAt}
     note: null,      // {text, kind} under the code field
+    passwordNote: "", // shown once in the next house password form
     done: null,      // what the last grant gave
     editing: "",     // the row being changed
   };
@@ -204,12 +215,14 @@
     return out;
   }
 
-  // The length chosen until the owner picks another: a week, or less when the
-  // offer asks for less. A week is long enough to try an assistant and short
-  // enough that one forgotten here ends; renewing is a button on this page.
+  // The length chosen until the owner picks another: 90 days, as in the
+  // apps, or the longest offered when the offer or the box takes less
+  // (Fredrik, 28 November 2026). The box warns a day before it ends, and
+  // renewing is a button on this page.
+  var DEFAULT_S = 90 * DAY_S;
   function defaultLength(options) {
-    var week = options.filter(function (s) { return s <= 7 * DAY_S; });
-    return week.length ? week[week.length - 1] : options[0];
+    var fits = options.filter(function (s) { return s <= DEFAULT_S; });
+    return fits.length ? fits[fits.length - 1] : options[0];
   }
 
   // The longest grant the box takes for a role, in seconds, as its facts
@@ -248,17 +261,26 @@
     return "used " + Math.round(d / 86400000) + " days ago";
   }
 
+  // Whether FTW Cloud carries an assistant: on under the current terms. An
+  // owner who accepted them when pairing a phone, in the web app or on this
+  // box has nothing more to do here.
+  function cloudReady(cloud) {
+    return !!cloud && cloud.link === "on" && !cloud.statisticsOnly && !!cloud.cloudTermsAccepted;
+  }
+
   // What stops a grant before the owner types a code, or null. The order is
   // the order to fix them in.
   function readiness(list, unavailable, auth) {
-    if (state.cloudChecked && (!state.cloud || state.cloud.link !== "on" || state.cloud.statisticsOnly || !state.cloud.cloudTermsAccepted)) return {kind:"cloud"};
+    if (state.cloudChecked && !cloudReady(state.cloud)) return {kind:"cloud"};
     if (unavailable) return { kind: "unavailable" };
     if (!list) return { kind: "loading" };
-    if (!auth || !auth.lan_auth || !auth.configured) return { kind: "password" };
+    // A box that could not say offers no "choose": a signed-in owner would
+    // replace a password that is already set.
+    if (!auth) return { kind: "unknown" };
+    if (!auth.home_assistant && (!auth.lan_auth || !auth.configured)) return { kind: "choose" };
     var box = list.box || {};
-    // The box's answer for this very request: on the box itself, or through
-    // an SSH tunnel to it, the house password does not count.
-    if (!box.widen) return { kind: "here" };
+    // The box's answer for this very request: is this browser signed in?
+    if (!box.widen) return { kind: "signin" };
     if (!box.offers) return { kind: "keys" };
     if (box.clock === "behind") return { kind: "behind", nowMs: box.nowMs, markMs: box.markMs };
     if (box.clock !== "ok") return { kind: "clock" };
@@ -268,9 +290,8 @@
 
   var KEYS_TEXT = "This version of FTW cannot let assistants in yet: it does not know FTW " +
     "Cloud's signing key. An update brings it.";
-  var HERE_TEXT = "Open this page from another device on your home network, and sign in with " +
-    "the house password there. On the box itself, or through a tunnel to it, the password " +
-    "does not count, because anything running on the box could use it too.";
+  // For the owner who forgot the password: the expert steps live in the docs.
+  var RESET_URL = "https://github.com/srcfl/ftw/blob/master/docs/operations.md#house-password";
   var CLOCK_TEXT = "The box's clock is not set, so it cannot time an assistant's access. It sets " +
     "itself over the internet; check that the box is online.";
 
@@ -357,6 +378,7 @@
   // gives them, as the box sent them. A charger or car goes by the name the
   // box gave it, and by its id only when the box no longer knows it. One the
   // registry does not name comes last, by its own name.
+  var NAMED_KINDS = ["loadpoint", "car", "source", "control", "control_value"];
   function requestArgs(req, registry) {
     var known = ((registry && registry.agentArgs) || {})[req.op] || [];
     var args = req.args || {};
@@ -364,9 +386,11 @@
     var out = [];
     known.forEach(function (a) {
       if (!Object.prototype.hasOwnProperty.call(args, a.name)) return;
-      var named = (a.kind === "loadpoint" || a.kind === "car") && Object.prototype.hasOwnProperty.call(names, a.name);
+      var named = NAMED_KINDS.indexOf(a.kind) >= 0 && Object.prototype.hasOwnProperty.call(names, a.name);
       var name = named ? cleanText(names[a.name], 80) : "";
-      out.push({ label: a.label || a.name, value: name || argValue(args[a.name], a) });
+      // The registry's label names the unit for the assistant; the page shows a date.
+      var label = a.name === "by_ms" ? "Deadline" : a.label || a.name;
+      out.push({ label: label, value: name || argValue(args[a.name], a) });
     });
     Object.keys(args).sort().forEach(function (name) {
       if (!known.some(function (a) { return a.name === name; })) out.push({ label: cleanText(name, 40), value: argValue(args[name], {}) });
@@ -383,9 +407,13 @@
       if(v===127) return "Every day";
       return ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"].filter(function(_,i){return !!(v & (1<<i));}).join(", ");
     }
+    if ((arg.name === "by_ms" || arg.name === "from_ms" || arg.name === "until_ms") && Number.isInteger(v) && v > 0 && v < 1e13) return dateText(v);
     if (arg.kind === "ratio") return Math.round(v * 100) + " %";
-    if (arg.unit === "W") return kw(v) + " kW";
-    if (arg.unit === "s") return Math.round(v / 60) + " min";
+    if (arg.name === "import_ceiling_w" && v === 0) return "off";
+    // Site convention: plus is power from the grid.
+    if (arg.name === "grid_target_w" && v !== 0) return argValue(Math.abs(v), { unit: "W" }) + (v < 0 ? " to the grid" : " from the grid");
+    if (arg.unit === "W") return Math.abs(v) < 1000 ? Math.round(v) + " W" : kwExact(v) + " kW";
+    if (arg.unit === "s") return v >= 7200 ? Math.round(v / 360) / 10 + " h" : Math.round(v / 60) + " min";
     // The box's convention: a time of day is minutes after midnight, in an
     // argument named _min.
     if (/_min$/.test(arg.name || "") && v >= 0 && v < 1440) {
@@ -488,7 +516,9 @@
     slot.appendChild(box);
     switch (problem.kind) {
       case "cloud":
-        box.appendChild(el("p", {text:"Accept FTW Cloud terms above before entering the assistant code. Statistics-only sharing gives no assistant remote access. If Cloud is stopping, wait for its deletion receipt first."}));
+        box.appendChild(el("p", {text:state.cloud && state.cloud.link === "ending"
+          ? "FTW Cloud is stopping. Wait for its deletion receipt, then turn it on again above."
+          : "Assistants connect through FTW Cloud. Accept its terms above, or pair the FTW app, which accepts them."}));
         return;
       case "loading":
         box.className = "access-quiet";
@@ -501,16 +531,17 @@
         box.appendChild(el("button", { type: "button", className: "btn-send", text: "Open FTW app settings",
           onclick: function () { ctx.navigateTab("app"); } }));
         return;
-      case "password":
-        box.appendChild(el("p", { text: "Turn on the house password first. Without it, any device on " +
-          "your Wi-Fi could let an assistant into your home." }));
-        box.appendChild(el("button", { type: "button", className: "btn-send", text: "Set a house password",
-          onclick: function () { ctx.navigateTab("system"); } }));
-        box.appendChild(el("p", { className: "access-quiet", text: "It is under System, LAN password. " +
-          "Come back here once it is on." }));
+      case "unknown":
+        box.appendChild(el("p", { text: "Could not check the house password on the box. " +
+          "Press Check requests and access to try again." }));
         return;
-      case "here":
-        box.appendChild(el("p", { text: HERE_TEXT }));
+      case "choose":
+        box.className = "access-password";
+        passwordForm(ctx, box, true);
+        return;
+      case "signin":
+        box.className = "access-password";
+        passwordForm(ctx, box, false);
         return;
       case "keys":
         box.appendChild(el("p", { text: KEYS_TEXT }));
@@ -540,6 +571,91 @@
         box.appendChild(reset);
         return;
     }
+  }
+
+  // Why the box refused a house password, in the owner's words.
+  function passwordFailureText(status, body) {
+    var said = String((body && body.error) || "");
+    if (status === 401 && /invalid password/.test(said)) {
+      return "That is not the house password. After five wrong tries, wait 30 seconds.";
+    }
+    // A box with an owner says how to sign in, in words every page shares.
+    if (status === 401 && /^Sign in first/.test(said)) return said;
+    if (status === 401) return "This browser is not signed in. Sign in with the house password, then try again.";
+    return said ? "The box said: " + cleanText(said, 160) : "The box did not answer. Try again in a moment.";
+  }
+
+  // Any password is the owner's choice; a short one gets a word, not a
+  // refusal (Fredrik, 25 October 2026).
+  function shortPasswordHint(password) {
+    var n = Array.from(String(password || "")).length;
+    return n > 0 && n < 8 ? "Short passwords are easy to guess. You can still use this one." : "";
+  }
+
+  // The house password, right where the owner needs it. choose is a box with
+  // none yet: the owner picks one, which locks Settings for other devices and
+  // signs this browser in. Otherwise this browser signs in with it.
+  function passwordForm(ctx, box, choose) {
+    var form = el("form", { className: "access-password-form", autocomplete: "on" });
+    form.appendChild(el("p", { text: choose ?
+      "First, choose a house password. Other devices on your Wi-Fi then need it to let an " +
+      "assistant in or change settings. This browser stays signed in." :
+      "Sign in with the house password to let an assistant in." }));
+    var first = el("input", { type: "password", id: "access-house-password",
+      maxlength: "512", required: "required", autocomplete: choose ? "new-password" : "current-password" });
+    form.appendChild(el("label", { for: "access-house-password", text: "House password" }));
+    form.appendChild(first);
+    var again = null;
+    if (choose) {
+      var hint = el("p", { className: "access-quiet", "aria-live": "polite" });
+      first.addEventListener("input", function () { hint.textContent = shortPasswordHint(first.value); });
+      form.appendChild(hint);
+      again = el("input", { type: "password", id: "access-house-password-again", maxlength: "512",
+        required: "required", autocomplete: "new-password" });
+      form.appendChild(el("label", { for: "access-house-password-again", text: "Type it again" }));
+      form.appendChild(again);
+    }
+    var button = el("button", { type: "submit", className: "btn-send", text: choose ? "Set password and continue" : "Sign in" });
+    form.appendChild(button);
+    var note = el("p", { className: "access-note", "aria-live": "polite", text: state.passwordNote || "" });
+    state.passwordNote = "";
+    form.appendChild(note);
+    form.appendChild(el("p", { className: "access-quiet" }, [
+      document.createTextNode(choose ? "Keep it somewhere safe. " : "Forgot it? "),
+      el("a", { href: RESET_URL, target: "_blank", rel: "noopener", text: choose ? "If you forget it" : "How to reset it" }),
+    ]));
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      var password = first.value;
+      if (!password) { note.textContent = choose ? "Choose a password." : "Type the house password."; first.focus(); return; }
+      if (choose && password !== again.value) { note.textContent = "The two passwords are not the same."; again.focus(); return; }
+      button.disabled = true;
+      note.textContent = choose ? "Setting the password…" : "Signing in…";
+      postJSON(choose ? "/api/auth/password" : "/api/auth/login",
+        choose ? { enabled: true, password: password } : { password: password })
+        .then(function (r) {
+          return readJSON(r).then(function (body) {
+            if (!r.ok && choose && r.status === 401 && !/^Sign in first/.test(String(body && body.error))) {
+              // Someone set a password meanwhile: ask for it instead.
+              state.passwordNote = "This box has a house password now. Sign in with it.";
+              return refresh(ctx);
+            }
+            if (!r.ok) throw new Error(passwordFailureText(r.status, body));
+            first.value = "";
+            if (again) again.value = "";
+            if (window.dispatchEvent && typeof window.Event === "function") window.dispatchEvent(new window.Event("ftw-owner-ready"));
+            return refresh(ctx).then(function () {
+              var code = document.getElementById("access-code");
+              if (code && !code.disabled) code.focus();
+            });
+          });
+        })
+        .catch(function (err) {
+          note.textContent = err.message || String(err);
+          button.disabled = false;
+        });
+    });
+    box.appendChild(form);
   }
 
   function setNote(text, kind) {
@@ -616,8 +732,12 @@
 
   // The choices for a grant: reads ticked, control off until the owner turns
   // it on, caps no higher than given, and a length. limits are the most it
-  // may be given; current, when set, is a row being changed.
+  // may be given; current, when set, is a row being changed. Setup starts
+  // ticked when an assistant's own request asks for it: the owner chose "Set
+  // up and configure" on FTW Cloud's page (Fredrik, 9 December 2026). It
+  // starts off in an invitation and for support, where nobody chose it yet.
   function grantForm(form, given, registry, current) {
+    var asked = !current && !!given.asked;
     var suffix = given.idSuffix || (current ? current.id : "new");
     var split = splitGrant(given.scopes, given.ops, registry);
     form.appendChild(el("p", { className: "access-heading", text: given.heading || (current ? "It may" : "It asks to") }));
@@ -625,8 +745,11 @@
       form.appendChild(checkRow("read", scope, scopeWords(scope), true));
     });
     split.calls.forEach(function (scope) {
-      form.appendChild(checkRow("call", scope, scopeWords(scope), !!current));
-      form.appendChild(el("p", { className: "access-quiet", text: "Off until you choose it. This includes equipment names and connection settings. Review and confirm the exact draft before it saves, and confirm any restart separately. Saved equipment settings can affect operation; Core keeps its safety checks." }));
+      form.appendChild(checkRow("call", scope, scopeWords(scope), !!current || asked));
+      form.appendChild(el("p", { className: "access-quiet", text: (asked
+        ? "On because you chose \u201cSet up and configure\u201d for this assistant. Untick it to give reads only. "
+        : "Off until you choose it. ") +
+        "This includes equipment names and connection settings. A trial on this box ends and falls back on its own; a sent fix or report becomes a public GitHub issue. Core keeps its safety checks." }));
     });
 
     if (split.groups.length) {
@@ -719,7 +842,7 @@
     card.appendChild(el("p", { className: "access-quiet", text: "Code " + (v.code ? v.code.slice(0, 4) + "-" + v.code.slice(4) : "") +
       ". Check that it matches the assistant's page." }));
 
-    var form = grantForm(card, v, registry, null);
+    var form = grantForm(card, Object.assign({}, v, { asked: v.role !== "support" }), registry, null);
     var lengths = lengthOptions(Math.min(v.ttlS || 0, longestS(state.list && state.list.box, v.role)));
     var chosen = defaultLength(lengths);
     var select = el("select", { name: "length", id: "access-length" });
@@ -831,7 +954,7 @@
       var actions = el("div", { className: "access-actions" });
       var change = el("button", { type: "button", className: "btn-ghost", text: state.editing === row.id ? "Close" : "Renew or narrow" });
       change.disabled = !canWiden();
-      if (change.disabled) change.title = "Changing access needs another device on your network, signed in with the house password.";
+      if (change.disabled) change.title = "Changing access needs this browser signed in with the house password. Sign in above.";
       change.addEventListener("click", function () {
         state.editing = state.editing === row.id ? "" : row.id;
         drawRows();
@@ -865,8 +988,12 @@
     var select = el("select", { name: "length", id: "access-length-" + row.id });
     var left = Math.floor((row.expiresAtMs - now) / 1000);
     if (left > 60) select.appendChild(el("option", { value: "keep", text: "Keep the end, " + whenText(row.expiresAtMs) }));
-    lengthOptions(longestS(state.list && state.list.box, row.role)).forEach(function (s) {
-      select.appendChild(el("option", { value: String(s), text: lengthText(s) + " from now" }));
+    var renewals = lengthOptions(longestS(state.list && state.list.box, row.role));
+    var fresh = left > 60 ? null : defaultLength(renewals);
+    renewals.forEach(function (s) {
+      var opt = el("option", { value: String(s), text: lengthText(s) + " from now" });
+      if (s === fresh) opt.selected = true;
+      select.appendChild(opt);
     });
     form.appendChild(el("label", { for: select.id, text: "How long" }));
     form.appendChild(select);
@@ -939,7 +1066,7 @@
       var approve = el("button", { type: "button", className: "btn-send", text: "Approve" });
       var decline = el("button", { type: "button", className: "btn-ghost", text: "Decline" });
       approve.disabled = !canWiden();
-      if (approve.disabled) approve.title = "Approving needs another device on your network, signed in with the house password.";
+      if (approve.disabled) approve.title = "Approving needs this browser signed in with the house password. Sign in above.";
       function decide(yes) {
         approve.disabled = decline.disabled = true;
         postJSON("/api/agent-requests/" + encodeURIComponent(req.reqId), { approve: yes }).then(function (r) {
@@ -985,7 +1112,7 @@
     return base64Bytes([0xa4,0x61,0x76,1,0x63].concat(ascii("box"),[0x58,32],Array.from(box),[0x64],ascii("home"),[0x78,26],ascii(home),[0x66],ascii("secret"),[0x58,32],Array.from(secret)), true);
   }
 
-  function inviteWhen(ms) { return new Date(ms).toLocaleString(undefined,{day:"numeric",month:"short",year:"numeric",hour:"2-digit",minute:"2-digit",timeZoneName:"short"}); }
+  function dateText(ms) { return new Date(ms).toLocaleString(undefined,{day:"numeric",month:"short",year:"numeric",hour:"2-digit",minute:"2-digit",timeZoneName:"short"}); }
 
   var inviteTimer=null;
   function drawInvites() {
@@ -1003,7 +1130,7 @@
       if (v.state === "pending" && draft.code && boxNow()<draft.codeExpiresAtMs) {
         var code = el("input", {type:"text", readonly: "", className:"access-invite-code", "aria-label": "Invitation code", spellcheck: "false" });
         code.value = draft.code;
-        slot.appendChild(el("p", { text: "For " + cleanText(v.label || "your guest",128) + ". Use before " + inviteWhen(draft.codeExpiresAtMs) + ". Access ends " + inviteWhen(v.expiresAtMs) + "." }));
+        slot.appendChild(el("p", { text: "For " + cleanText(v.label || "your guest",128) + ". Use before " + dateText(draft.codeExpiresAtMs) + ". Access ends " + dateText(v.expiresAtMs) + "." }));
         slot.appendChild(code);
         var copyNote = el("p", { role: "status" });
         slot.appendChild(el("button", { type: "button", className:"btn-send", text: "Copy invitation code", onclick: function () {
@@ -1033,7 +1160,7 @@
       var create = el("button", { type: "button", className:"btn-send", text: "Create an invitation", onclick: function(){ state.inviteDraft={}; drawInvites(); } });
       create.disabled = !canWiden() || !state.list.box || !state.list.box.offers || state.list.box.clock !== "ok";
       slot.appendChild(create);
-      if (create.disabled) slot.appendChild(el("p", { className: "access-quiet", text: "Give access in the FTW app, or sign in with the house password on another device on your home network. The box also needs a set clock." }));
+      if (create.disabled) slot.appendChild(el("p", { className: "access-quiet", text: "Give access in the FTW app, or sign in with the house password above. The box also needs a set clock." }));
     }
     (info.invitations || []).forEach(function(v){
       var item = el("div", { className: "access-card" });
@@ -1042,7 +1169,7 @@
       var rights=el("details",{},[el("summary",{text:"What the code allows"})]);
       rights.appendChild(el("ul",{className:"access-may"},(v.scopes || []).map(function(s){return el("li",{text:scopeWords(s)});})));
       item.appendChild(rights);
-      item.appendChild(el("p", { className: "access-quiet", text: "Code ends " + inviteWhen(v.claimUntilMs) + ". Access ends " + inviteWhen(v.expiresAtMs) + "." }));
+      item.appendChild(el("p", { className: "access-quiet", text: "Code ends " + dateText(v.claimUntilMs) + ". Access ends " + dateText(v.expiresAtMs) + "." }));
       if (v.state === "pending") {
         var cancel = el("button", { type: "button", className:"btn-ghost", text: "Cancel invitation", onclick: function(){
           cancel.disabled=true;
@@ -1067,10 +1194,10 @@
     var given={idSuffix:"invite",heading:"The code allows",scopes:info.scopes,ops:info.ops,caps:info.caps};
     var limits=grantForm(form,given,state.list.registry,null);
     var length=el("select",{name:"length",id:"invite-access-length"});
-    [1,7,30,365].forEach(function(days){var opt=el("option",{value:String(days*DAY_S),text:lengthText(days*DAY_S)});opt.selected=days===7;length.appendChild(opt);});
+    lengthOptions(365*DAY_S).forEach(function(s){var opt=el("option",{value:String(s),text:lengthText(s)});opt.selected=s===DEFAULT_S;length.appendChild(opt);});
     form.appendChild(el("label",{for:"invite-access-length",text:"Access lasts"}));form.appendChild(length);
     form.appendChild(el("p",{className:"access-quiet",text:"The six-character code works once and ends within ten minutes. Access lasts as long as you choose above."}));
-    form.appendChild(el("p",{className:"access-quiet",text:"The label helps you find this invitation. It does not check the recipient's identity. Reading technical backups can reveal saved credentials. Setup and control stay off until you choose them."}));
+    form.appendChild(el("p",{className:"access-quiet",text:"The label helps you find this invitation. It does not check the recipient's identity. Setup and control stay off until you choose them."}));
     var note=el("p",{role:"status",className:"access-note"}); form.appendChild(note);
     var send=el("button",{type:"submit",className:"btn-send",text:draft.request?"Retry the same invitation":"Create code"});form.appendChild(send);
     slot.appendChild(form);
@@ -1133,11 +1260,13 @@
         '<p class="access-lede">Let an AI assistant, such as Claude or ChatGPT, read this home and, ' +
         "if you allow it, control it within limits. It connects through FTW Cloud. This box " +
         "decides what it may do and checks every call. No phone app is needed.</p>" +
-        '<p class="access-quiet">For a new box: sign in with the house password you chose, review Cloud terms, then ask your assistant to begin FTW setup. Approve its setup connection below. If its connection page offers a choice, choose “Set up and configure”. The assistant can resume the draft stored on this box.</p>' +
+        '<p class="access-quiet">' + (window.FTWHomeAssistant ?
+          'Home Assistant has signed you in. Ask your assistant to begin FTW setup and approve its connection below.' :
+          'For a new box: ask your assistant to begin FTW setup. Approve its setup connection below with the house password. If its connection page offers a choice, choose “Set up and configure”. The assistant can resume the draft stored on this box.') + '</p>' +
         '<div id="access-cloud-settings" data-project-statistics-settings></div>' +
         '<div id="access-ready"></div>' +
         '<form id="access-code-form" class="access-code-form" autocomplete="off">' +
-        '<label for="access-code">Code from the assistant\'s page</label>' +
+        '<label for="access-code">Code from FTW Cloud\'s page</label>' +
         '<div class="access-code-row">' +
         '<input type="text" id="access-code" class="mono" inputmode="text" autocapitalize="characters" ' +
         'spellcheck="false" maxlength="11" placeholder="ABCD-EFGH" disabled>' +
@@ -1158,7 +1287,11 @@
         "<legend>Assistants with access</legend>" +
         '<div id="access-rows"><p class="access-quiet">Checking the box…</p></div>' +
         "</fieldset>" +
-        '<fieldset><legend>Share access with a code</legend><div id="access-invites"></div></fieldset>'
+        '<fieldset><legend>Share access with a code</legend><div id="access-invites"></div></fieldset>' +
+        // The box's own code goes the other way, to FTW Cloud, so it stands
+        // apart from the field above that takes FTW Cloud's code.
+        '<fieldset id="access-claim-section" hidden><legend>This box\'s claim code</legend>' +
+        '<div id="access-claim" class="claim"></div></fieldset>'
       );
     },
 
@@ -1177,6 +1310,15 @@
       if (state.note) setNote(state.note.text, state.note.kind);
       draw(ctx);
       refresh(ctx);
+      // A box that waits for its owner shows its claim code; a reset ends
+      // every assistant's access, so the list is read again.
+      var claim = document.getElementById("access-claim");
+      if (claim && window.FTWClaim) {
+        window.FTWClaim.mount(claim, { reset: true, onReset: function () { refresh(ctx); } }).then(function (info) {
+          var section = document.getElementById("access-claim-section");
+          if (section) section.hidden = !info;
+        });
+      }
     },
   };
 
@@ -1194,10 +1336,13 @@
     choiceProblem: choiceProblem,
     lengthOptions: lengthOptions,
     defaultLength: defaultLength,
+    cloudReady: cloudReady,
     longestS: longestS,
     lengthText: lengthText,
     kwExact: kwExact,
     readiness: readiness,
+    passwordFailureText: passwordFailureText,
+    shortPasswordHint: shortPasswordHint,
     lookupFailureText: lookupFailureText,
     offerRefusalText: offerRefusalText,
     refusalText: refusalText,

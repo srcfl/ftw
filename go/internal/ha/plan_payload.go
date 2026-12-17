@@ -32,19 +32,32 @@ type planSlot struct {
 // MQTT consumers. It is not attached to a Home Assistant entity because it
 // can exceed the recorder limit.
 type planScheduleSlot struct {
-	Start    string  `json:"start"`
-	End      string  `json:"end"`
-	Action   string  `json:"action"`
-	BatteryW float64 `json:"battery_w"`
-	GridW    float64 `json:"grid_w"`
-	SoCPct   float64 `json:"soc_pct"`
-	PVW      float64 `json:"pv_w,omitempty"`
-	LoadW    float64 `json:"load_w,omitempty"`
-	PriceOre float64 `json:"price_ore,omitempty"`
-	SpotOre  float64 `json:"spot_ore,omitempty"`
-	CostOre  float64 `json:"cost_ore,omitempty"`
-	Reason   string  `json:"reason,omitempty"`
-	EMSMode  string  `json:"ems_mode,omitempty"`
+	Start         string   `json:"start"`
+	End           string   `json:"end"`
+	Action        string   `json:"action"`
+	BatteryW      float64  `json:"battery_w"`
+	GridW         float64  `json:"grid_w"`
+	SoCPct        float64  `json:"soc_pct"`
+	PVW           float64  `json:"pv_w,omitempty"`
+	LoadW         float64  `json:"load_w,omitempty"`
+	ForecastPVW   *float64 `json:"forecast_pv_w,omitempty"`
+	ForecastLoadW *float64 `json:"forecast_load_w,omitempty"`
+	PriceOre      float64  `json:"price_ore,omitempty"`
+	SpotOre       float64  `json:"spot_ore,omitempty"`
+	CostOre       float64  `json:"cost_ore,omitempty"`
+	Reason        string   `json:"reason,omitempty"`
+	EMSMode       string   `json:"ems_mode,omitempty"`
+}
+
+// planSchedule is the plan_schedule_json payload: the current slot, when the
+// plan was made, its baselines and every remaining slot of its horizon.
+type planSchedule struct {
+	Action        string             `json:"action"`
+	SlotStart     string             `json:"slot_start"`
+	SlotEnd       string             `json:"slot_end"`
+	GeneratedAtMs int64              `json:"generated_at_ms,omitempty"`
+	Baselines     *PlanBaselines     `json:"baselines,omitempty"`
+	Schedule      []planScheduleSlot `json:"schedule"`
 }
 
 // planSnapshot is everything publishPlan publishes about the plan.
@@ -52,15 +65,15 @@ type planSnapshot struct {
 	Action        string     // current slot label, or "unavailable"
 	Current       PlanAction // current slot; zero when no slot covers now
 	Attributes    []byte     // plan_json, bounded by planAttributesBudget
-	Schedule      []byte     // plan_schedule_json, full detail
+	Schedule      []byte     // plan_schedule_json, full detail and horizon
 	ScheduleSlots int        // slots kept in Attributes
 	Truncated     bool       // Attributes hold fewer slots than the 24 h horizon
 }
 
-func buildPlanSnapshot(actions []PlanAction, now time.Time) planSnapshot {
+func buildPlanSnapshot(plan Plan, now time.Time) planSnapshot {
 	nowMs := now.UnixMilli()
 	horizon := nowMs + 24*60*60*1000
-	sorted := append([]PlanAction(nil), actions...)
+	sorted := append([]PlanAction(nil), plan.Actions...)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].SlotStartMs < sorted[j].SlotStartMs })
 
 	snap := planSnapshot{Action: "unavailable"}
@@ -72,23 +85,25 @@ func buildPlanSnapshot(actions []PlanAction, now time.Time) planSnapshot {
 		if endMs <= nowMs {
 			continue // past slot
 		}
-		if a.SlotStartMs > horizon {
-			break // beyond 24 h
-		}
 		label := planActionLabel(a.BatteryW)
 		start := time.UnixMilli(a.SlotStartMs).UTC().Format(time.RFC3339)
 		end := time.UnixMilli(endMs).UTC().Format(time.RFC3339)
 		if a.SlotStartMs <= nowMs && nowMs < endMs {
 			snap.Action, snap.Current, curStart, curEnd = label, a, start, end
 		}
-		compact = append(compact, planSlot{
-			Start: start, Action: label,
-			BatteryW: round1(a.BatteryW), GridW: round1(a.GridW), SoCPct: round1(a.SoCPct),
-			PriceOre: round1(a.PriceOre),
-		})
+		// The entity's attributes stop at 24 h; the MQTT topic keeps the
+		// whole horizon.
+		if a.SlotStartMs <= horizon {
+			compact = append(compact, planSlot{
+				Start: start, Action: label,
+				BatteryW: round1(a.BatteryW), GridW: round1(a.GridW), SoCPct: round1(a.SoCPct),
+				PriceOre: round1(a.PriceOre),
+			})
+		}
 		full = append(full, planScheduleSlot{
 			Start: start, End: end, Action: label,
 			BatteryW: a.BatteryW, GridW: a.GridW, SoCPct: a.SoCPct, PVW: a.PVW, LoadW: a.LoadW,
+			ForecastPVW: a.ForecastPVW, ForecastLoadW: a.ForecastLoadW,
 			PriceOre: a.PriceOre, SpotOre: a.SpotOre, CostOre: a.CostOre,
 			Reason: a.Reason, EMSMode: a.EMSMode,
 		})
@@ -109,8 +124,9 @@ func buildPlanSnapshot(actions []PlanAction, now time.Time) planSnapshot {
 		"ems_mode":   cur.EMSMode,
 	}
 	snap.Attributes, snap.ScheduleSlots, snap.Truncated = marshalPlanAttributes(attrs, compact, planAttributesBudget)
-	if d, err := json.Marshal(map[string]any{
-		"action": snap.Action, "slot_start": curStart, "slot_end": curEnd, "schedule": full,
+	if d, err := json.Marshal(planSchedule{
+		Action: snap.Action, SlotStart: curStart, SlotEnd: curEnd,
+		GeneratedAtMs: plan.GeneratedAtMs, Baselines: plan.Baselines, Schedule: full,
 	}); err == nil {
 		snap.Schedule = d
 	}

@@ -21,8 +21,11 @@ func nearTargetReserveFixture() ([]Slot, Params) {
 	p.Loadpoint = &LoadpointSpec{ID: "easee", CapacityWh: 75000, InitialSoC: .7721774800618489, SoCMin: 0, SoCMax: .8, Levels: 11, PluggedIn: true, TargetSoC: .8, TargetSlotIdx: 11, MaxChargeW: 11000, ChargeEfficiency: .9, NoBatteryToEV: true}
 	slots := make([]Slot, 193)
 	start := time.Now().UTC().Truncate(15 * time.Minute)
+	// The house and the 11 kW car fit the import limit with the battery
+	// idle: a battery that may not cover the car makes it no room
+	// (TestReservePlanKeepsTheBatteryOutOfTheCarsRoom).
 	for i := range slots {
-		slots[i] = Slot{StartMs: start.Add(time.Duration(i) * 15 * time.Minute).UnixMilli(), LenMin: 15, PriceOre: 100, SpotOre: 10, LoadW: 500, Limits: PowerLimits{MaxImportW: 11040, MaxExportW: 11040}}
+		slots[i] = Slot{StartMs: start.Add(time.Duration(i) * 15 * time.Minute).UnixMilli(), LenMin: 15, PriceOre: 100, SpotOre: 10, LoadW: 500, Limits: PowerLimits{MaxImportW: 11600, MaxExportW: 11040}}
 	}
 	return slots, p
 }
@@ -125,6 +128,9 @@ func TestValidateEVPulseRejectsUnsafeOnPowerDespiteLegalAverage(t *testing.T) {
 
 func TestEVReserveUsesMinimumStepWhenHouseBlocksMaximum(t *testing.T) {
 	slots, p := nearTargetReserveFixture()
+	for i := range slots {
+		slots[i].Limits.MaxImportW = 11040 // The 500 W house leaves the 11 kW car no room.
+	}
 	p.Loadpoint.MinChargeW = 4140
 	p.InitialSoC = p.SoCMin
 	plan := mustCoreReservePlan(t, slots, p)
@@ -133,5 +139,64 @@ func TestEVReserveUsesMinimumStepWhenHouseBlocksMaximum(t *testing.T) {
 	}
 	if plan.Actions[0].LoadpointMaxPowerW["easee"] != 4140 || plan.LoadpointShortfallWh["easee"] > 1 {
 		t.Fatal("legal minimum charging step lost below the fuse")
+	}
+}
+
+// With a floor, the EV reserve keeps the battery at it: a car the battery
+// may cover gets only the room the grid gives beside the house, and the plan
+// passes Core's own check (#2127 review).
+func TestEVReserveHoldsTheSlotFloor(t *testing.T) {
+	slots, p := nearTargetReserveFixture()
+	p.Loadpoint.NoBatteryToEV = false
+	p.Loadpoint.InitialSoC = .2
+	for i := range slots {
+		slots[i].LoadW = 2000
+		slots[i].SoCFloor = .5
+	}
+	plan := mustCoreReservePlan(t, slots, p)
+	if err := ValidatePlan(slots, p, &plan); err != nil {
+		t.Fatal(err)
+	}
+	for i, a := range plan.Actions {
+		if a.BatteryW < -1e-6 {
+			t.Fatalf("slot %d discharges %.0f W at its floor", i, a.BatteryW)
+		}
+	}
+	free, p2 := nearTargetReserveFixture()
+	p2.Loadpoint.NoBatteryToEV = false
+	p2.Loadpoint.InitialSoC = .2
+	for i := range free {
+		free[i].LoadW = 2000
+	}
+	if plan := mustCoreReservePlan(t, free, p2); plan.Actions[0].BatteryW >= 0 {
+		t.Fatalf("without a floor the battery makes the car room: %+v", plan.Actions[0])
+	}
+}
+
+// With a ceiling, the EV reserve charges the battery no higher than it and
+// spills the PV past the export limit, and Core publishes the whole plan.
+func TestEVReserveHoldsTheSlotCeiling(t *testing.T) {
+	slots, p := nearTargetReserveFixture()
+	slots = slots[:24]
+	p.Mode = ModePassiveArbitrage
+	p.InitialSoC = .4
+	p.Loadpoint.InitialSoC = .5
+	p.Loadpoint.TargetSlotIdx = 20
+	for i := range slots {
+		slots[i].PVW = -5000
+		slots[i].SoCCeiling = .45
+		slots[i].Limits.MaxExportW = 1000
+	}
+	plan := mustCoreReservePlan(t, slots, p)
+	if err := ValidatePlan(slots, p, &plan); err != nil {
+		t.Fatal(err)
+	}
+	for i, a := range plan.Actions {
+		if a.SoC > .45+1e-6 {
+			t.Fatalf("slot %d charges to %.4f over its ceiling", i, a.SoC)
+		}
+	}
+	if _, used, err := corePlanWithRecovery(context.Background(), slots, p); err != nil || len(used) != len(slots) {
+		t.Fatalf("err=%v slots=%d of %d, want the whole reserve plan", err, len(used), len(slots))
 	}
 }

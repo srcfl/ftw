@@ -4,10 +4,17 @@ This version uses GNU AGPL v3 only, with the narrow Energyplan combination
 permission in [LICENSE](LICENSE). [NOTICE](NOTICE) preserves prior Apache
 rights and attribution. Third-party files retain their own licenses.
 
-The wire-format module in [`go/protocol`](go/protocol) is the exception: it
-uses Apache-2.0 only, as its own [LICENSE](go/protocol/LICENSE) states.
-Clients and services that speak the protocol, such as FTW Cloud, may import it
-on those terms. Core links it; that does not change Core's license.
+Two paths are exceptions. They use Apache-2.0 only, as their own LICENSE
+files state:
+
+- [`contract/`](contract): the shared registry and push catalogue, which the
+  official clients copy byte for byte ([LICENSE](contract/LICENSE));
+- [`go/protocol`](go/protocol): the wire-format module
+  ([LICENSE](go/protocol/LICENSE)).
+
+Clients and services that speak the protocol, such as FTW Cloud, may import
+the module on those terms. Core links it and reads the contracts; that does
+not change Core's license.
 
 ## Use and redistribution
 
@@ -21,8 +28,9 @@ These paragraphs explain the license; LICENSE contains the binding terms.
 
 Sourceful Labs AB may offer separate commercial terms for rights it controls.
 Such a contract must identify the software and rights covered. It does not
-replace third-party licenses or change earlier grants. A DCO sign-off is not
-a copyright assignment or a general right to offer proprietary licenses.
+replace third-party licenses or change earlier grants. Those rights cover
+Sourceful's own code. An outside contribution comes under the license of the
+files it changes, and Sourceful offers it under that license alone.
 
 ## Energyplan
 

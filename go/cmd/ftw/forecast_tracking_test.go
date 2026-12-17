@@ -68,32 +68,6 @@ func TestForecastTrackingKnownPVInputs(t *testing.T) {
 		t.Fatal("stale weather marked known")
 	}
 }
-func TestForecastBaselineRequiresWholeHourAndLocalDay(t *testing.T) {
-	loc, _ := time.LoadLocation("Europe/Stockholm")
-	target := time.Date(2026, 3, 30, 19, 0, 0, 0, loc)
-	prior := time.Date(2026, 3, 23, 19, 0, 0, 0, loc)
-	site := trackerSite()
-	origin := target.Add(-time.Hour)
-	obs := []forecasting.Observation{}
-	for i, w := range []float64{1000, 3000, 1000, 3000} {
-		start := prior.Add(time.Duration(i) * 15 * time.Minute)
-		obs = append(obs, forecasting.Observation{StartMS: start.UnixMilli(), EndMS: start.Add(15 * time.Minute).UnixMilli(), AvailableAtMS: start.Add(15 * time.Minute).UnixMilli(), LoadW: w, PVW: 2000, LoadKnown: true, PVKnown: true, ConfigVersion: site.Revision, Quality: "complete_balance_v1"})
-	}
-	slots := []mpc.Slot{{StartMs: target.UnixMilli(), LenMin: 60, LoadW: 1000}}
-	baselines := forecastBaselines(slots, nil, obs, site, origin)
-	week := baselines[2].Points[0]
-	if !week.LoadKnown || week.LoadW != 2000 {
-		t.Fatalf("DST week/energy wrong: %+v", week)
-	}
-	broken := forecastBaselines(slots, nil, obs[:3], site, origin)[2].Points[0]
-	if broken.LoadKnown || broken.PVKnown {
-		t.Fatal("missing quarter stretched into an hour")
-	}
-	springMissing := time.Date(2026, 3, 30, 2, 0, 0, 0, loc)
-	if _, ok := baselineDayShift(springMissing.UnixMilli(), -1, site.Timezone); ok {
-		t.Fatal("nonexistent source wall hour accepted")
-	}
-}
 func TestForecastSnapshotFreezesHorizonAndRecord(t *testing.T) {
 	origin := time.Date(2026, 1, 5, 11, 59, 0, 0, time.UTC)
 	target := origin.Add(time.Minute)
@@ -129,6 +103,64 @@ func TestForecastSnapshotFreezesHorizonAndRecord(t *testing.T) {
 	job2 := <-f.queue
 	if job.issue.Series[0].ModelVersion != job2.issue.Series[0].ModelVersion {
 		t.Fatal("one capture has multiple model revisions")
+	}
+}
+
+func TestForecastSnapshotNowcastNeedsValidMeasuredPV(t *testing.T) {
+	origin := time.Date(2026, 1, 5, 11, 59, 0, 0, time.UTC)
+	window := pvmodel.NowcastWindow.Milliseconds()
+	addSamples := func(f *forecastTracker, n int) {
+		for i := n - 1; i >= 0; i-- {
+			f.pv.Residuals.Add(origin.Add(-time.Duration(i)*time.Minute), 3000, 1400)
+		}
+	}
+	tests := []struct {
+		name         string
+		samples      int
+		validSinceMS int64
+		checkedMS    int64
+		wantNowcast  bool
+	}{
+		{"valid for the whole window", 5, origin.UnixMilli() - window, origin.UnixMilli(), true},
+		{"valid for less than the window", 5, origin.UnixMilli() - window + 1, origin.UnixMilli(), false},
+		{"PV invalid or curtailed", 5, 0, origin.UnixMilli(), false},
+		{"validity check too old", 5, origin.UnixMilli() - window, origin.UnixMilli() - pvNowcastMaxObservationAge.Milliseconds() - 1, false},
+		{"too few samples", 2, origin.UnixMilli() - window, origin.UnixMilli(), false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := trackerFixture(origin)
+			addSamples(f, tc.samples)
+			f.mu.Lock()
+			f.pvValidSinceMS, f.observationCheckedMS = tc.validSinceMS, tc.checkedMS
+			f.mu.Unlock()
+			in := f.Snapshot(origin, trackerWeather(origin, origin))
+			if (in.PVNowcast != nil) != tc.wantNowcast {
+				t.Fatalf("nowcast present=%v, want %v", in.PVNowcast != nil, tc.wantNowcast)
+			}
+			if tc.wantNowcast {
+				if got := in.PVNowcast(3800, 3900, 10*time.Minute); math.Abs(got-1500) > 1e-9 {
+					t.Fatalf("nowcast %v, want 1500", got)
+				}
+			}
+		})
+	}
+}
+
+func TestNotePVValidTracksTheStartOfAValidRun(t *testing.T) {
+	f := &forecastTracker{}
+	f.notePVValidLocked(true, 1000)
+	f.notePVValidLocked(true, 2000)
+	if f.pvValidSinceMS != 1000 {
+		t.Fatalf("a valid run started at %d, want 1000", f.pvValidSinceMS)
+	}
+	f.notePVValidLocked(false, 3000)
+	if f.pvValidSinceMS != 0 {
+		t.Fatalf("invalid PV left since=%d", f.pvValidSinceMS)
+	}
+	f.notePVValidLocked(true, 4000)
+	if f.pvValidSinceMS != 4000 {
+		t.Fatalf("a new valid run started at %d, want 4000", f.pvValidSinceMS)
 	}
 }
 
@@ -225,25 +257,6 @@ func TestForecastIndependentPVIntervalsAndCurtailment(t *testing.T) {
 	}
 	if len(out) != 1 || out[0].PVKnown || !out[0].LoadKnown || math.Abs(out[0].LoadW-1000) > 1e-6 {
 		t.Fatalf("curtailment became available PV or hid house: %+v", out)
-	}
-}
-func TestForecastMergeDeduplicatesTargetLead(t *testing.T) {
-	samples := make(map[forecastErrorKey]forecasting.ErrorSample)
-	a := forecasting.ErrorSample{Series: "champion", ConfigVersion: "v1", StartMS: 1000, EndMS: 2000, Lead: 0, OriginMS: 100, IssuedAtMS: 101, IssueID: "a"}
-	b := a
-	b.OriginMS = 200
-	b.IssuedAtMS = 201
-	b.IssueID = "b"
-	for i := 0; i < 1000; i++ {
-		mergeForecastErrors(samples, []forecasting.ErrorSample{b, a})
-	}
-	if len(samples) != 1 || forecastErrorValues(samples)[0].IssueID != "b" {
-		t.Fatal("replans multiplied evidence")
-	}
-	b.ConfigVersion = "v2"
-	mergeForecastErrors(samples, []forecasting.ErrorSample{b})
-	if len(samples) != 2 {
-		t.Fatal("config epochs merged")
 	}
 }
 func TestForecastArchiveRejectsCurrentPartialAsEvidence(t *testing.T) {

@@ -68,6 +68,8 @@ const (
 	KindNotificationDispatched  = "notifications.dispatched"
 	KindUpdateAvailable         = "update.available"
 	KindUpdateInstalled         = "update.installed"
+	KindDiskDamaged             = "disk.damaged"
+	KindBackupOverdue           = "backup.overdue"
 	KindChargingConnected       = "charging.connected"
 	KindChargingSessionComplete = "charging.session_complete"
 	KindChargingInterrupted     = "charging.interrupted"
@@ -118,22 +120,45 @@ type NotificationDispatched struct {
 	Title     string
 	Body      string
 	Priority  int
-	Status    string // "sent" | "failed"
-	Error     string // empty when Status=="sent"
+	Status    string // "sent" | "failed" | "queued" (held by FTW Cloud's uplink)
+	Error     string // empty unless Status=="failed"
 }
 
 func (NotificationDispatched) Kind() string { return KindNotificationDispatched }
 
+// DiskDamaged is fired when the nightly disk check finds damage the check
+// before it did not have.
+type DiskDamaged struct {
+	// Summary says what is damaged and what to do, in words for the owner.
+	Summary string
+	At      time.Time
+}
+
+func (DiskDamaged) Kind() string { return KindDiskDamaged }
+
+// BackupOverdue is fired once when the backups Core makes by itself have not
+// worked for days, such as after the backup disk was taken out.
+type BackupOverdue struct {
+	Summary string
+	At      time.Time
+}
+
+func (BackupOverdue) Kind() string { return KindBackupOverdue }
+
 // UpdateAvailable is emitted by the self-update checker when a new
 // release is discovered (and not on the operator's skip list). Emitted
-// at most once per unique Version so a periodic re-check doesn't spam
-// subscribers that already saw the transition.
+// at most once per unique Version, across restarts, so a periodic
+// re-check or a reboot doesn't spam subscribers that already saw it.
 type UpdateAvailable struct {
 	Version         string
 	PreviousVersion string
 	ReleaseNotesURL string
 	PublishedAt     time.Time
 	At              time.Time
+	// Installable says an owner can install Version from the app now: the
+	// box can stage it, it keeps the stored data as it is, and it has not
+	// failed here before. Only then do the owners' phones hear of it.
+	Installable bool
 }
 
 func (UpdateAvailable) Kind() string { return KindUpdateAvailable }
@@ -149,8 +174,7 @@ func (NotificationTest) Kind() string { return KindNotificationTest }
 
 // UpdateInstalled is emitted once, on the first boot of a new version: the
 // previous run wrote its version down, and this run reads a different one
-// back. It is the "everything came back on its own" moment, which is the
-// only update fact worth a lock screen.
+// back. It is the "everything came back after the restart" moment.
 type UpdateInstalled struct {
 	Version         string
 	PreviousVersion string

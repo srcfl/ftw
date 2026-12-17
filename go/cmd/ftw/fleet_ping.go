@@ -13,7 +13,9 @@ import (
 	"github.com/srcfl/ftw/go/internal/config"
 	"github.com/srcfl/ftw/go/internal/drivers"
 	"github.com/srcfl/ftw/go/internal/fleetping"
+	"github.com/srcfl/ftw/go/internal/selfupdate"
 	"github.com/srcfl/ftw/go/internal/state"
+	"github.com/srcfl/ftw/go/internal/telemetry"
 )
 
 // The anonymous fleet ping, wired to the box.
@@ -62,6 +64,9 @@ func startFleetPing(
 	cfg *config.Config,
 	cfgMu *sync.RWMutex,
 	st *state.Store,
+	answer statsAnswer,
+	tel *telemetry.Store,
+	updates *selfupdate.Checker,
 	version string,
 	managedDriverDir string,
 ) (*fleetping.Pinger, error) {
@@ -77,15 +82,35 @@ func startFleetPing(
 	installedAt := firstSeen(st, time.Now())
 
 	pinger, err := fleetping.New(fleetping.Options{
-		Enabled: func() bool { return fleetPingEnabled(cfg, cfgMu)() && cloudlink.StatisticsChoice(st) },
+		// The one answer decides, a collector the household chose included.
+		Enabled: answer.shares,
 		Facts: func() fleetping.Facts {
 			// Drivers can be installed without restarting FTW. Read the signed
 			// catalogue at the same time as the config so tomorrow's report and
 			// the Settings preview both see the install.
 			catalogue := fleetCatalogue(st, managedDriverDir)
+			health := fleetHealth(st, tel, updates, time.Now())
 			cfgMu.RLock()
 			defer cfgMu.RUnlock()
-			return fleetping.FactsFromConfig(cfg, version, catalogue, installedAt)
+			f := fleetping.FactsFromConfig(cfg, version, catalogue, installedAt)
+			f.Health = health
+			if tel == nil {
+				return f
+			}
+			f.Running = fleetping.RunningDrivers(cfg, time.Now(), func(name string) (time.Time, bool) {
+				h := tel.DriverHealth(name)
+				if h == nil || h.LastSuccess == nil {
+					return time.Time{}, false
+				}
+				return *h.LastSuccess, true
+			}, func(lua string) string {
+				entry, err := drivers.ParseCatalogFile(lua)
+				if err != nil {
+					return ""
+				}
+				return entry.Version
+			})
+			return f
 		},
 		Provider: provider,
 	})
@@ -97,18 +122,69 @@ func startFleetPing(
 	return pinger, nil
 }
 
-// fleetPingEnabled reads the switch, under the config lock, at each send.
-//
-// On() and not a second reading of nil. A config posted to /api/config never
-// passes through applyDefaults and configreload.Apply swaps it in whole, so a
-// client that saves a config with no fleet_ping object hands the box a nil
-// section. Read here as "off", that would stop the ping the first time a
-// household saved anything at all, and keep it off until the next reboot.
-func fleetPingEnabled(cfg *config.Config, cfgMu *sync.RWMutex) func() bool {
-	return func() bool {
-		cfgMu.RLock()
-		defer cfgMu.RUnlock()
-		return cfg.FleetPing.On()
+// fleetHealth reads how the box ran lately, for the report's health buckets:
+// the planner's last 24 hours from the plans it kept, the drivers' last 24
+// hours of polls once the count covers six of them, and the newest update of
+// the last 7 days. A source that is missing or too short, as the updater is
+// on a box that does not update itself, reads as nothing to report.
+func fleetHealth(st *state.Store, tel *telemetry.Store, updates *selfupdate.Checker, now time.Time) fleetping.Health {
+	var h fleetping.Health
+	if st != nil {
+		plans, slowestMs, fallbacks, err := st.PlannerDay(now.Add(-24 * time.Hour).UnixMilli())
+		if err != nil {
+			slog.Debug("fleet report: planner day unavailable", "err", err)
+		} else {
+			h.Plans, h.SlowestSolve, h.Fallbacks = plans, time.Duration(slowestMs*float64(time.Millisecond)), fallbacks
+		}
+	}
+	// Counts that cover under six hours, as after an update's restart, say
+	// too little: a start-up burst of failed polls would read as trouble.
+	if tel != nil {
+		if polls, errors, covered := tel.PollsLastDay(now); covered >= 6*time.Hour {
+			h.Polls, h.PollErrors = polls, errors
+		}
+	}
+	if updates != nil {
+		u := updates.Status()
+		if u.Action == "update" && !u.UpdatedAt.IsZero() && now.Sub(u.UpdatedAt) <= 7*24*time.Hour {
+			switch u.State {
+			case "done":
+				h.Update = "ok"
+			case "failed":
+				h.Update = "failed"
+			}
+		}
+	}
+	return h
+}
+
+// statsAnswer is the one answer for both anonymous daily reports, the fleet
+// report and the energy report: part of FTW Cloud and nothing else (Fredrik,
+// 28 November 2026). One reader, so the two reports cannot come to read
+// different answers. It asks the running Cloud link, which counts a grant
+// only with the key it was made with. With no link, nothing is sent.
+type statsAnswer struct {
+	link *cloudlink.Link
+}
+
+func (a statsAnswer) shares() bool {
+	return a.link != nil && a.link.SharesStatistics()
+}
+
+// retireLocalStatistics handles what earlier releases stored for statistics
+// without FTW Cloud: the box's own answer, written "off" once, and a
+// statistics-only Cloud link, which ends. fleet_ping.enabled is no longer
+// read: a box without Cloud sends nothing whatever it says.
+func retireLocalStatistics(st *state.Store, link *cloudlink.Link) {
+	if st != nil {
+		if err := cloudlink.RetireLocalStatistics(st); err != nil {
+			slog.Warn("could not retire the local statistics answer; nothing reads it", "err", err)
+		}
+	}
+	if link != nil {
+		if err := link.ReconcileStatistics("statistics are part of FTW Cloud"); err != nil {
+			slog.Warn("could not end statistics outside the current FTW Cloud terms", "err", err)
+		}
 	}
 }
 

@@ -17,58 +17,51 @@ type forecastCurtailmentStore interface {
 	LoadConfig(string) (string, bool)
 	SaveConfig(string, string) error
 	LookupDeviceByDriverName(string) *state.Device
+	CachedDevices() []state.Device
 }
 
 type forecastCurtailmentState struct {
 	Version   int      `json:"version"`
 	DeviceIDs []string `json:"device_ids"`
-	Unknown   bool     `json:"unknown"`
 	Intent    bool     `json:"intent"`
-}
-
-type curtailmentEntry struct {
-	active   bool
-	revision uint64
 }
 
 // forecastCurtailment only labels observations. It never sends an extra
 // command, changes a payload or changes the sender's result. Active is safe
 // under ctrlMu: it reads one atomic flag and never calls back into control.
 //
-// One background worker resolves stable identities and coalesces persistence.
+// One background worker coalesces persistence.
 // SQLite cannot extend a control command's deadline. There is a crash window
 // before a queued transition reaches disk; this is not durable-before-command
 // tracking. Close flushes the final state after dispatch has stopped.
 type forecastCurtailment struct {
-	sender          driverCommandSender
-	store           forecastCurtailmentStore
-	active          atomic.Bool
-	mu              sync.Mutex
-	intent, unknown bool
-	ids             map[string]bool
-	entries         map[string]curtailmentEntry // runtime names only, never persisted
-	revision        uint64
-	wake            chan struct{}
-	stop            chan struct{}
-	done            chan struct{}
-	closeOnce       sync.Once
-	releaseEvidence func(string) bool
+	sender    driverCommandSender
+	lifts     func(string) bool
+	store     forecastCurtailmentStore
+	active    atomic.Bool
+	mu        sync.Mutex
+	intent    bool
+	ids       map[string]bool
+	unnamed   map[string]bool // limited drivers without a device row; not saved
+	wake      chan struct{}
+	stop      chan struct{}
+	done      chan struct{}
+	closeOnce sync.Once
 }
 
-func newForecastCurtailment(sender driverCommandSender, store forecastCurtailmentStore) *forecastCurtailment {
-	f := &forecastCurtailment{sender: sender, store: store, ids: map[string]bool{}, entries: map[string]curtailmentEntry{}, wake: make(chan struct{}, 1), stop: make(chan struct{}), done: make(chan struct{})}
-	if store != nil {
-		if raw, ok := store.LoadConfig(forecastCurtailmentKey); ok && raw != "" {
-			var saved forecastCurtailmentState
-			if json.Unmarshal([]byte(raw), &saved) != nil || saved.Version != 1 {
-				f.unknown = true
-			} else {
-				f.unknown, f.intent = saved.Unknown, saved.Intent
-				for _, id := range saved.DeviceIDs {
-					if id != "" {
-						f.ids[id] = true
-					}
-				}
+// newForecastCurtailment takes lifts, which says whether a successful
+// curtail_disable lifts the named driver's PV limit; see
+// drivers.Registry.LiftsPVLimit.
+func newForecastCurtailment(sender driverCommandSender, lifts func(string) bool, store forecastCurtailmentStore) *forecastCurtailment {
+	f := &forecastCurtailment{sender: sender, lifts: lifts, store: store, ids: map[string]bool{}, unnamed: map[string]bool{}, wake: make(chan struct{}, 1), stop: make(chan struct{}), done: make(chan struct{})}
+	if raw, ok := store.LoadConfig(forecastCurtailmentKey); ok && raw != "" {
+		var saved forecastCurtailmentState
+		if json.Unmarshal([]byte(raw), &saved) != nil || saved.Version != 1 {
+			slog.Warn("stored PV curtailment state is not readable; starting with no limited inverter")
+		} else {
+			f.intent = saved.Intent
+			for _, id := range saved.DeviceIDs {
+				f.ids[id] = true
 			}
 		}
 	}
@@ -79,52 +72,31 @@ func newForecastCurtailment(sender driverCommandSender, store forecastCurtailmen
 
 func (f *forecastCurtailment) Active() bool { return f != nil && f.active.Load() }
 
-// SetReleaseEvidence installs an immutable predicate for drivers whose release
-// command attempts to remove the PV limit and reports failures. A nil predicate
-// cannot confirm release: some drivers return success for unsupported no-ops.
-func (f *forecastCurtailment) SetReleaseEvidence(evidence func(string) bool) {
-	if f == nil {
-		return
-	}
-	f.mu.Lock()
-	f.releaseEvidence = evidence
-	f.mu.Unlock()
-}
-
-// PendingDrivers maps pending hardware identities to current runtime names.
-// Call outside control locks: identity lookup may read SQLite. The caller may
-// restore these names into Core's normal curtailment state, which still decides
-// whether fresh telemetry and current intent permit release. Unknown identities
-// remain censored and never map to an arbitrary driver.
-func (f *forecastCurtailment) PendingDrivers(currentNames []string) []string {
+// PendingDrivers returns the running drivers that still owe a release. A
+// stored hardware identity counts for the driver name its device row carries,
+// so one release answers for every identity that inverter has had. The caller
+// puts these names back into Core's normal curtailment state, which still
+// decides whether fresh telemetry and current intent permit the release.
+func (f *forecastCurtailment) PendingDrivers(running []string) []string {
 	if f == nil {
 		return nil
 	}
-	identities := make(map[string]string, len(currentNames))
-	for _, name := range currentNames {
-		if f.store != nil {
-			if device := f.store.LookupDeviceByDriverName(name); device != nil {
-				identities[name] = device.DeviceID
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	limited := make(map[string]bool)
+	if len(f.ids) > 0 {
+		for _, device := range f.store.CachedDevices() {
+			if f.ids[device.DeviceID] {
+				limited[device.DriverName] = true
 			}
 		}
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	seen := make(map[string]bool, len(currentNames))
+	for name := range f.unnamed {
+		limited[name] = true
+	}
 	var pending []string
-	for _, name := range currentNames {
-		if seen[name] {
-			continue
-		}
-		seen[name] = true
-		entry, exists := f.entries[name]
-		active := f.ids[identities[name]]
-		if exists {
-			// A recent successful release overrides the older persisted ID
-			// while the background worker saves that transition.
-			active = entry.active
-		}
-		if active {
+	for _, name := range running {
+		if limited[name] {
 			pending = append(pending, name)
 		}
 	}
@@ -133,11 +105,7 @@ func (f *forecastCurtailment) PendingDrivers(currentNames []string) []string {
 }
 
 func (f *forecastCurtailment) publishLocked() {
-	active := f.intent || f.unknown || len(f.ids) > 0
-	for _, entry := range f.entries {
-		active = active || entry.active
-	}
-	f.active.Store(active)
+	f.active.Store(f.intent || len(f.ids) > 0 || len(f.unnamed) > 0)
 }
 
 func (f *forecastCurtailment) notify() {
@@ -149,7 +117,7 @@ func (f *forecastCurtailment) notify() {
 
 // ObserveIntent covers active manual/planner holds, including zero targets
 // for which Core may suppress a command. Clearing intent cannot clear an
-// unacknowledged release or an unresolved hardware identity.
+// unacknowledged release.
 func (f *forecastCurtailment) ObserveIntent(active bool) {
 	if f == nil {
 		return
@@ -164,10 +132,22 @@ func (f *forecastCurtailment) ObserveIntent(active bool) {
 	}
 }
 
-func (f *forecastCurtailment) record(name string, active bool) {
+// record files a sent limit or a successful release. The identity lookups read
+// memory; only the worker waits for SQLite.
+func (f *forecastCurtailment) record(name string, limited bool) {
 	f.mu.Lock()
-	f.revision++
-	f.entries[name] = curtailmentEntry{active, f.revision}
+	delete(f.unnamed, name)
+	if !limited {
+		for _, device := range f.store.CachedDevices() {
+			if device.DriverName == name {
+				delete(f.ids, device.DeviceID)
+			}
+		}
+	} else if device := f.store.LookupDeviceByDriverName(name); device != nil {
+		f.ids[device.DeviceID] = true
+	} else {
+		f.unnamed[name] = true
+	}
 	f.publishLocked()
 	f.mu.Unlock()
 	f.notify()
@@ -178,41 +158,14 @@ func (f *forecastCurtailment) Send(ctx context.Context, name string, payload []b
 		Action string `json:"action"`
 	}
 	_ = json.Unmarshal(payload, &command)
-	f.mu.Lock()
-	evidence := f.releaseEvidence
-	f.mu.Unlock()
 	if command.Action == "curtail" {
 		f.record(name, true)
 	}
 	err := f.sender.Send(ctx, name, payload)
-	if command.Action == "curtail_disable" && err == nil && evidence != nil && evidence(name) {
+	if command.Action == "curtail_disable" && err == nil && f.lifts(name) {
 		f.record(name, false)
 	}
 	return err
-}
-
-// RecordDefault may be called only when that driver's confirmed default
-// restores unrestricted PV. Driver startup alone is not confirmation.
-func (f *forecastCurtailment) RecordDefault(name string, success bool) {
-	if f == nil || !success {
-		return
-	}
-	f.record(name, false)
-}
-
-// ConfirmUncurtailed clears unknown identities only after the caller has
-// authoritative confirmation that all PV devices are unrestricted.
-func (f *forecastCurtailment) ConfirmUncurtailed() {
-	if f == nil {
-		return
-	}
-	f.mu.Lock()
-	f.unknown = false
-	f.ids = map[string]bool{}
-	f.entries = map[string]curtailmentEntry{}
-	f.publishLocked()
-	f.mu.Unlock()
-	f.notify()
 }
 
 func (f *forecastCurtailment) run() {
@@ -230,45 +183,19 @@ func (f *forecastCurtailment) run() {
 
 func (f *forecastCurtailment) persist() {
 	f.mu.Lock()
-	entries := make(map[string]curtailmentEntry, len(f.entries))
-	for name, e := range f.entries {
-		entries[name] = e
-	}
-	f.mu.Unlock()
-	for name, entry := range entries {
-		var device *state.Device
-		if f.store != nil {
-			device = f.store.LookupDeviceByDriverName(name)
+	// A driver limited before its device row existed has one now, or waits.
+	for name := range f.unnamed {
+		if device := f.store.LookupDeviceByDriverName(name); device != nil {
+			f.ids[device.DeviceID] = true
+			delete(f.unnamed, name)
 		}
-		f.mu.Lock()
-		if current, ok := f.entries[name]; ok && current.revision == entry.revision {
-			if device != nil && device.DeviceID != "" {
-				if entry.active {
-					f.ids[device.DeviceID] = true
-				} else {
-					delete(f.ids, device.DeviceID)
-				}
-				delete(f.entries, name)
-			} else if !entry.active {
-				delete(f.entries, name)
-			}
-		}
-		f.mu.Unlock()
 	}
-	f.mu.Lock()
-	saved := forecastCurtailmentState{Version: 1, Unknown: f.unknown, Intent: f.intent}
+	saved := forecastCurtailmentState{Version: 1, Intent: f.intent}
 	for id := range f.ids {
 		saved.DeviceIDs = append(saved.DeviceIDs, id)
 	}
-	for _, entry := range f.entries {
-		saved.Unknown = saved.Unknown || entry.active
-	}
-	f.publishLocked()
 	f.mu.Unlock()
 	sort.Strings(saved.DeviceIDs)
-	if f.store == nil {
-		return
-	}
 	encoded, err := json.Marshal(saved)
 	if err == nil {
 		err = f.store.SaveConfig(forecastCurtailmentKey, string(encoded))

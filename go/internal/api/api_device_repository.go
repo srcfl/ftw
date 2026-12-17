@@ -324,6 +324,7 @@ func (s *Server) handleDeviceRepositoryVersions(w http.ResponseWriter, r *http.R
 		"driver_id": r.PathValue("id"), "installed": versions, "available": available,
 		"logical_path": logicalPath, "release_version": release, "chosen_version": chosen,
 		"superseded_version": superseded, "release_source": s.bundledSource(),
+		"own_file": s.ownFile(r.PathValue("id")),
 	})
 }
 
@@ -718,10 +719,6 @@ func (s *Server) awaitDriverTelemetry(ctx context.Context, name string, expected
 			}
 		}
 	}
-}
-
-func (s *Server) runningDriverIdentity(name string) string {
-	return s.runningDriverDevice(name).DeviceID
 }
 
 func (s *Server) runningDriverDevice(name string) state.Device {

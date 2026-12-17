@@ -18,6 +18,7 @@ import (
 	"github.com/srcfl/ftw/go/internal/control"
 	"github.com/srcfl/ftw/go/internal/redact"
 	"github.com/srcfl/ftw/go/protocol"
+	"github.com/srcfl/ftw/go/protocol/cloudwire"
 )
 
 // Config wires the message layer to the box. Every field except Logger,
@@ -55,17 +56,29 @@ type Config struct {
 	// them. The car ops then answer E_UNAVAILABLE.
 	Cars Cars
 
+	BatteryPlans BatteryPlans
+	// SiteControls are the batteries, the solar, the site's limits and the
+	// controls drivers declare, or nil on a box without them. Their ops then
+	// answer E_UNAVAILABLE.
+	SiteControls SiteControls
 	// PlannerPrefs applies the Plan card's safety factor and battery-export
 	// permission, or nil before the API server is bound. planner.prefs.set
 	// then answers E_UNAVAILABLE, the same 503 a passthrough meets in that
 	// window.
 	PlannerPrefs PlannerPrefs
 
+	// TimeZones stores a client's time zone on a box that keeps none, or nil
+	// before the API server is bound.
+	TimeZones TimeZones
+
 	// PlanChargers puts each charger's share on the plan, or nil on a box with
 	// no chargers. PlanFeed pushes the plan when the box replans, or nil for
 	// a box that pushes it only after a command.
 	PlanChargers PlanChargers
 	PlanFeed     *PlanFeed
+	// PlanHeat puts each heat zone's plan on the plan, or nil on a box that
+	// plans no heat.
+	PlanHeat PlanHeat
 
 	// Caller is whose session this is. Required: a session always belongs to
 	// one enrolled device, and a handler that does not know which one cannot
@@ -103,10 +116,14 @@ type Config struct {
 	// Logs and Redactor serve logs.get, ConfigDoc and Redactor config.get,
 	// Views live.get and loadpoints.get. Each read answers E_UNAVAILABLE
 	// without its ports.
-	Logs      LogSource
+	Logs LogSource
+	// Journal serves events.get: the control journal and notifications.
+	Journal   JournalSource
 	Redactor  func() *redact.Redactor
 	ConfigDoc func() (any, error)
-	Views     AgentViews
+	// ChargerChecks supplies explanations without passing settings to the client.
+	ChargerChecks func([]cloudwire.Loadpoint) []AgentChargerCheck
+	Views         AgentViews
 	// AgentKey cuts the ids in every answer to an agent, and resolves the
 	// ids an agent sends. The box derives it from a secret of its own.
 	AgentKey []byte
@@ -176,11 +193,9 @@ type Handler struct {
 	proto      int
 	subscribed bool
 	bucket     int
-	// cadenceEvery is the number of one-second uplink pulses between lane 0
-	// frames. cadenceLeft counts down to the next one. Only 1 and 5 are valid:
-	// one hertz while visible, 0.2 hertz while hidden.
+	// cadenceEvery is the subscribed period in seconds. Only 1 and 5 are
+	// valid: one hertz while visible, 0.2 hertz while hidden.
 	cadenceEvery uint8
-	cadenceLeft  uint8
 	// lastFrameMs is the box uptime when this session's last reading
 	// left: a snapshot, a delta or a tick. Beat measures silence from it.
 	lastFrameMs int64
@@ -291,7 +306,6 @@ func New(cfg Config) (*Handler, error) {
 		proto:        ProtoMax,
 		bucket:       512,
 		cadenceEvery: 1,
-		cadenceLeft:  1,
 		lastSent:     map[string]int64{},
 	}
 	if h.isAgent() {
@@ -473,6 +487,8 @@ func (h *Handler) dispatch(ctx context.Context, env Envelope) error {
 		return h.onPlanGet(env.ID)
 	case MsgPriceGet:
 		return h.onPriceGet(ctx, env)
+	case MsgPriceSummaryGet:
+		return h.onPriceSummaryGet(ctx, env)
 	case MsgHistQuery:
 		return h.onHistQuery(ctx, env)
 	case MsgAPIReq:
@@ -657,14 +673,12 @@ func (h *Handler) applySub(sub Sub) error {
 		// The control bucket stays fixed for this Noise session. A visibility
 		// change updates only the cadence and preserves the delta sequence.
 		h.cadenceEvery = cadence
-		h.cadenceLeft = cadence
 		h.mu.Unlock()
 		return nil
 	}
 	h.bucket = bucket
 	h.seq = 0
 	h.cadenceEvery = cadence
-	h.cadenceLeft = cadence
 	h.mu.Unlock()
 
 	// Keep subscribed false until the full snapshot is on the wire. Otherwise
@@ -720,34 +734,6 @@ func (h *Handler) sendSnapshot() error {
 	h.lastRev = snap.ControlRev
 	h.lastFrameMs = uptimeMs
 	return nil
-}
-
-// Tick consumes one global one-second pulse. The handler gates that pulse to
-// this subscription's 1 Hz or 0.2 Hz cadence. On each due pulse it emits a
-// frame even when nothing changed, so the relay cannot distinguish an idle
-// house from an active one within the chosen cadence.
-//
-// Only a session over the relay ticks. A session that FTW Cloud carries is
-// streamed with Push and Beat instead (docs/protocol-cloud.md, "Tunnel").
-func (h *Handler) Tick() error {
-	if h.isAgent() {
-		if err := h.agentTick(); err != nil {
-			return err
-		}
-	}
-	h.mu.Lock()
-	if !h.subscribed {
-		h.mu.Unlock()
-		return nil
-	}
-	if h.cadenceLeft > 1 {
-		h.cadenceLeft--
-		h.mu.Unlock()
-		return nil
-	}
-	h.cadenceLeft = h.cadenceEvery
-	h.mu.Unlock()
-	return h.stream()
 }
 
 // Visible says Push would send: the session streams and someone sees it.
@@ -1143,8 +1129,18 @@ func (h *Handler) runCmd(ctx context.Context, cmd Cmd, by string) error {
 	switch cmd.Op {
 	case OpSetMode:
 		return h.setMode(ctx, cmd, uptimeMs)
+	case OpBatteryGoalSet, OpBatteryReserveSet, OpBatterySocBandSet:
+		return h.setBatteryPlan(cmd, uptimeMs)
+	case OpBatteryHold:
+		return h.batteryHold(cmd, uptimeMs)
+	case OpPVHold:
+		return h.pvHold(cmd, uptimeMs)
+	case OpSiteLimitsSet, OpDriverControl, OpBatterySelfTestStart:
+		return h.runControl(cmd, uptimeMs)
 	case OpPlannerPrefsSet:
 		return h.setPlannerPrefs(cmd, uptimeMs)
+	case OpSiteTimeZonePropose:
+		return h.proposeTimeZone(cmd, uptimeMs)
 	case OpLoadpointHold:
 		return h.loadpointHold(cmd, uptimeMs)
 	case OpLoadpointBoost:
@@ -1233,7 +1229,7 @@ func (h *Handler) settleAndReport(cmdID string, res CmdResult) error {
 func modeArg(op string, args map[string]any) (control.Mode, *ErrorBody) {
 	raw, _ := args["mode"].(string)
 	if !control.IsValidMode(control.Mode(raw)) {
-		return "", badArg(op, "mode", raw)
+		return "", badMode(op, "mode", raw)
 	}
 	return control.Mode(raw), nil
 }
@@ -1316,20 +1312,41 @@ func (h *Handler) onPlanGet(id *uint32) error {
 
 func (h *Handler) sendPlan(id *uint32) error { return h.writePlan(id, false) }
 
+// readPlan reads the plan, its rev and each charger's share as one plan. The
+// three are separate reads, and a replan that lands between them would mix
+// two plans in one message, under either one's rev. A plan that moved while
+// it was read is read again. A replan moves it once, and once more when the
+// planner swaps in the copy that carries its shadow result, so the third
+// read is sent as it is.
+func (h *Handler) readPlan() Plan {
+	for attempt := 1; ; attempt++ {
+		plan := h.cfg.Plans.Latest()
+		body := planFrom(
+			plan,
+			h.cfg.Plans.Rev(),
+			h.cfg.Plans.CeilingW(),
+			h.cfg.Clock.UptimeMs(),
+			h.cfg.Clock.Now(),
+		)
+		if h.cfg.PlanChargers != nil {
+			body.Chargers = h.cfg.PlanChargers.PlanChargers(h.cfg.Clock.Now())
+		}
+		if h.cfg.PlanHeat != nil {
+			body.Heat = h.cfg.PlanHeat.PlanHeat(h.cfg.Clock.Now())
+		}
+		if attempt == 3 || h.cfg.Plans.Latest() == plan {
+			return body
+		}
+	}
+}
+
 // writePlan reads the plan and sends it. With skipSame it sends nothing when
 // this session already has this plan.
 func (h *Handler) writePlan(id *uint32, skipSame bool) error {
 	h.planMu.Lock()
 	defer h.planMu.Unlock()
-	body := planFrom(
-		h.cfg.Plans.Latest(),
-		h.cfg.Plans.Rev(),
-		h.cfg.Plans.CeilingW(),
-		h.cfg.Clock.UptimeMs(),
-		h.cfg.Clock.Now(),
-	)
+	body := h.readPlan()
 	if h.cfg.PlanChargers != nil {
-		body.Chargers = h.cfg.PlanChargers.PlanChargers(h.cfg.Clock.Now())
 		if h.isAgent() {
 			// An agent knows chargers and cars by the ids loadpoints.get
 			// and cars.get gave it, never by the box's names. A copy: the
@@ -1339,6 +1356,15 @@ func (h *Handler) writePlan(id *uint32, skipSame bool) error {
 				body.Chargers[i].ID = h.agentLoadpointID(body.Chargers[i].ID)
 				body.Chargers[i].CarID = h.agentCarID(body.Chargers[i].CarID)
 			}
+		}
+	}
+	if h.isAgent() && len(body.Heat) > 0 {
+		// A zone's name is the owner's word for a room; an agent gets an
+		// opaque id instead, as for a charger.
+		body.Heat = slices.Clone(body.Heat)
+		for i := range body.Heat {
+			body.Heat[i].ID = h.agentHeatZoneID(body.Heat[i].ID)
+			body.Heat[i].Name = ""
 		}
 	}
 	same := body
@@ -1355,11 +1381,17 @@ func (h *Handler) writePlan(id *uint32, skipSame bool) error {
 	// The optimizer plans further than the wire carries: 193 fifteen-minute
 	// slots encode to ~17 kB and the largest bulk bucket is 16 kB. Send the
 	// nearest slots that fit and drop the far tail — the app shows twelve
-	// hours, and slots two days out are a guess about a guess. Then the far
-	// windows of each charger, for the same reason. What must never happen is
-	// the alternative: an encode error here used to kill the whole session,
-	// which the app experienced as "the box hangs up whenever I open the
-	// plan".
+	// hours, and slots two days out are a guess about a guess. Each heat
+	// zone's far slots go with them. The plan's own slots are cut only while
+	// the plan would not fit without the chargers' slots and cost, so those
+	// never cost the plan a slot: it keeps what it kept before chargers
+	// carried them. A charger's slots end with the plan's, then lose their
+	// far end until the plan fits, to none if they must; the cost goes after
+	// them. Then the far windows of each charger, and last each heat zone's
+	// far slots, as before. What must never happen is the alternative: an
+	// encode error here used to kill the whole session, which the app
+	// experienced as "the box hangs up whenever I open the plan".
+	cut := false
 	for {
 		env, err := newEnvelope(MsgPlan, id, body)
 		if err != nil {
@@ -1376,14 +1408,59 @@ func (h *Handler) writePlan(id *uint32, skipSame bool) error {
 			h.lastPlan = key
 			return nil
 		}
+		if !cut {
+			// Cutting changes the chargers and heat zones, and their
+			// source may hand every session the same slice.
+			body.Chargers, body.Heat, cut = slices.Clone(body.Chargers), slices.Clone(body.Heat), true
+		}
 		switch {
-		case len(body.Slots) > 1:
+		case len(body.Slots) > 1 && !fitsBulk(id, withoutCarDetail(body)):
 			body.Slots = body.Slots[:len(body.Slots)*3/4]
+			trimHeat(body.Heat)
+			last := body.Slots[len(body.Slots)-1]
+			endChargerSlots(body.Chargers, last.StartMs+last.DurationMs)
+		case trimChargerSlots(body.Chargers):
+		case dropChargerCost(body.Chargers):
 		case trimWindows(body.Chargers):
+		case trimHeat(body.Heat):
 		default:
 			return fmt.Errorf("appproto: a plan of one slot and one window per charger does not fit any bulk bucket")
 		}
 	}
+}
+
+// trimHeat drops the far quarter of each heat zone's slots, keeping the
+// next one, and reports whether anything went.
+func trimHeat(zones []PlanHeatZone) bool {
+	trimmed := false
+	for i := range zones {
+		if n := min(len(zones[i].Values), len(zones[i].ElecWh)); n > 1 {
+			keep := max(1, n*3/4)
+			zones[i].Values = zones[i].Values[:keep]
+			zones[i].ElecWh = zones[i].ElecWh[:keep]
+			trimmed = true
+		}
+	}
+	return trimmed
+}
+
+// fitsBulk says whether plan p fits a bulk bucket.
+func fitsBulk(id *uint32, p Plan) bool {
+	env, err := newEnvelope(MsgPlan, id, p)
+	if err != nil {
+		return false
+	}
+	raw, err := EncodeEnvelope(env)
+	return err == nil && bulkBucketFor(len(raw)) != 0
+}
+
+// withoutCarDetail is p as it was before chargers carried slots and cost.
+func withoutCarDetail(p Plan) Plan {
+	p.Chargers = slices.Clone(p.Chargers)
+	for i := range p.Chargers {
+		p.Chargers[i].Slots, p.Chargers[i].CostMinor, p.Chargers[i].SocEstimate = nil, nil, false
+	}
+	return p
 }
 
 // trimWindows drops the far quarter of each charger's windows, keeping the
@@ -1397,6 +1474,58 @@ func trimWindows(chargers []PlanCharger) bool {
 		}
 	}
 	return trimmed
+}
+
+// trimChargerSlots drops the far quarter of each charger's slots, the last
+// one too, and reports whether anything went.
+func trimChargerSlots(chargers []PlanCharger) bool {
+	trimmed := false
+	for i := range chargers {
+		if n := len(chargers[i].Slots); n > 0 {
+			setChargerSlots(&chargers[i], chargers[i].Slots[:n*3/4])
+			trimmed = true
+		}
+	}
+	return trimmed
+}
+
+// dropChargerCost drops each charger's cost and reports whether any went.
+func dropChargerCost(chargers []PlanCharger) bool {
+	dropped := false
+	for i := range chargers {
+		if chargers[i].CostMinor != nil {
+			chargers[i].CostMinor, dropped = nil, true
+		}
+	}
+	return dropped
+}
+
+// endChargerSlots ends each charger's slots at endMs, where the plan's last
+// slot ends. A run that goes on past it is cut there; it keeps its level,
+// which is the same all through a run.
+func endChargerSlots(chargers []PlanCharger, endMs int64) {
+	for i := range chargers {
+		slots := chargers[i].Slots
+		if n := slices.IndexFunc(slots, func(s PlanChargerSlot) bool { return s.StartMs >= endMs }); n >= 0 {
+			slots = slots[:n]
+		}
+		if k := len(slots) - 1; k >= 0 && slots[k].StartMs+slots[k].DurationMs > endMs {
+			// A copy: the source may share the slots.
+			slots = slices.Clone(slots)
+			slots[k].DurationMs = endMs - slots[k].StartMs
+		}
+		setChargerSlots(&chargers[i], slots)
+	}
+}
+
+// setChargerSlots gives a charger its slots. Without slots it has no levels,
+// so no estimate either.
+func setChargerSlots(ch *PlanCharger, slots []PlanChargerSlot) {
+	if len(slots) == 0 {
+		ch.Slots, ch.SocEstimate = nil, false
+		return
+	}
+	ch.Slots = slots
 }
 
 // --------------------------------------------------------------------------

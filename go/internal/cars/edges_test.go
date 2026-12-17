@@ -29,7 +29,7 @@ func TestAProfileEditReachesItsCar(t *testing.T) {
 	if got.Name != "Family car" || got.CapacityWh != 42000 || !slices.Equal(got.Identifiers, []string{"04:AB", "rfid-9"}) || !got.SurplusOnly {
 		t.Fatalf("after the edit %+v", got)
 	}
-	if _, err := h.rt.SetGoal(car.ID, nil, false, boolp(false)); err != nil {
+	if _, err := h.rt.SetGoal(car.ID, GoalEdit{}, boolp(false)); err != nil {
 		t.Fatal(err)
 	}
 	h.rt.Reload([]Profile{edited})

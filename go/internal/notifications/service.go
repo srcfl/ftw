@@ -56,6 +56,14 @@ const (
 	// staleness threshold semantics — a driver is "stale" when its
 	// LastSuccess is older than ThresholdS (default DefaultThresholdS).
 	EventConcurrentDriversOffline = "concurrent_drivers_offline"
+
+	// EventDiskDamaged fires when the nightly check finds damage on the
+	// disk FTW runs from (internal/diskcheck).
+	EventDiskDamaged = "disk_damaged"
+
+	// EventBackupOverdue fires when the backups Core makes by itself have
+	// not worked for days.
+	EventBackupOverdue = "backup_overdue"
 )
 
 // DefaultConcurrentThresholdN is the count of drivers that must be
@@ -87,6 +95,13 @@ func DefaultRules() []config.NotificationRule {
 		{Type: EventConcurrentDriversOffline, Enabled: false,
 			ThresholdS: 300, ThresholdN: DefaultConcurrentThresholdN,
 			Priority: 5, CooldownS: 1800},
+		// On by default, unlike the rules above: a worn SD card gives no
+		// other sign until a command or a restart fails, and a backup that
+		// stopped gives none until it is needed, so a rule that waits to be
+		// found would tell nobody. Each is sent once, so neither needs a
+		// cooldown.
+		{Type: EventDiskDamaged, Enabled: true, Priority: 5},
+		{Type: EventBackupOverdue, Enabled: true, Priority: 4},
 		// The catalogue-worded events. Their sentences come from
 		// contract/push-catalogue.yaml alone — the app's prose, which the
 		// box renders only because a push arrives when the app is not
@@ -102,11 +117,20 @@ func DefaultRules() []config.NotificationRule {
 		// plan cannot make the goal: rare, and the moment to act.
 		{Type: PushChargingGoalAtRisk, Enabled: false, Priority: 4},
 		{Type: PushUpdateInstalled, Enabled: false, Priority: 2},
+		// A newer FTW an owner can install from the app. On by default
+		// (Fredrik, 17 Nov 2026: no automatic updates, but a notice): once
+		// per version, so it cannot nag.
+		{Type: PushUpdateAvailable, Enabled: true, Priority: 3},
 		// Phone lock-screen counterparts of the operator rules above.
 		// Same thresholds so a blip or a kettle is not a notification;
 		// the sentences come from the catalogue, never from templates.
 		{Type: PushDriverOffline, Enabled: false, ThresholdS: DefaultThresholdS, Priority: 4, CooldownS: DefaultCooldownS},
 		{Type: PushFuseOverLimit, Enabled: false, ThresholdS: 30, Priority: 5, CooldownS: 900},
+		// A device that does not do what FTW asked, for ten minutes. On by
+		// default (Fredrik, 5 Nov 2026): a battery that charged while FTW
+		// asked it to discharge said so on the box's page alone, and the
+		// owner looking at the phone never heard.
+		{Type: PushControlNotFollowing, Enabled: true, ThresholdS: DefaultThresholdS, Priority: 4, CooldownS: DefaultCooldownS},
 		// FTW Cloud on or off. The only rules on by default: each says the
 		// house has started or stopped sending a readable copy of itself to
 		// a Sourceful service, and every owner should hear that without
@@ -130,15 +154,15 @@ func DefaultRules() []config.NotificationRule {
 // KnownRuleTypes is every event type a notification rule may name: the
 // template-driven built-ins plus the catalogue-worded kinds the engine
 // dispatches. box.unreachable is deliberately absent — that sentence is the
-// dead man's switch's, delivered by the relay when this box cannot speak,
+// dead man's switch's, delivered by FTW Cloud when this box cannot speak,
 // and no rule here could gate it.
 func KnownRuleTypes() []string {
 	return []string{
 		EventDriverOffline, EventDriverRecovered, EventUpdateAvailable,
-		EventFuseOverLimit, EventConcurrentDriversOffline,
+		EventFuseOverLimit, EventConcurrentDriversOffline, EventDiskDamaged, EventBackupOverdue,
 		PushChargingConnected, PushChargingSessionComplete, PushChargingInterrupted,
-		PushChargingGoalAtRisk, PushUpdateInstalled, PushDriverOffline, PushFuseOverLimit,
-		PushCloudGranted, PushCloudRevoked, PushAgentAdded, PushAgentRequest,
+		PushChargingGoalAtRisk, PushUpdateAvailable, PushUpdateInstalled, PushDriverOffline, PushFuseOverLimit,
+		PushControlNotFollowing, PushCloudGranted, PushCloudRevoked, PushAgentAdded, PushAgentRequest,
 		PushAgentExpiring, PushApprovalKeySet, PushOwnerAdded, PushCarWhich,
 	}
 }
@@ -282,9 +306,14 @@ type Service struct {
 	// Used by the fuse_over_limit rule to enforce the threshold_s
 	// sustained-over check, analogous to driver_offline's threshold.
 	fuseFirstOverAt map[string]time.Time
-	sent            uint64
-	failed          uint64
-	now             func() time.Time
+	// controlFirstAt[driver|kind] is when the control rule first saw a
+	// device function not following; controlCheckedAt when it last asked.
+	controlReader    ControlReader
+	controlFirstAt   map[string]time.Time
+	controlCheckedAt time.Time
+	sent             uint64
+	failed           uint64
+	now              func() time.Time
 	// charging answers what the plug-in rule needs to know about a
 	// loadpoint; connectedSettle is how long it waits before asking.
 	charging        func(loadpointID string) (ChargingFacts, bool)
@@ -301,6 +330,7 @@ func New(cfg *config.Notifications, pub Publisher, lookup DeviceLookup) *Service
 		alreadyFired:    map[string]bool{},
 		activeAlert:     map[string]bool{},
 		fuseFirstOverAt: map[string]time.Time{},
+		controlFirstAt:  map[string]time.Time{},
 		now:             time.Now,
 		connectedSettle: ConnectedSettle,
 	}
@@ -398,6 +428,9 @@ func (s *Service) Subscribe(bus *events.Bus) {
 		// Fuse rule runs off the same HealthTick cadence so brief
 		// inrush currents don't fire without the threshold sustaining.
 		go s.evaluateFuse(ev.Now)
+		// The control rule asks the box's own answer to "Are we in
+		// control?" on the same cadence, at most every 30 s.
+		go s.evaluateControl(ev.Now)
 	})
 	bus.Subscribe(events.KindNotificationTest, func(e events.Event) {
 		ev, ok := e.(events.NotificationTest)
@@ -420,6 +453,22 @@ func (s *Service) Subscribe(bus *events.Bus) {
 		// Dispatch in a goroutine for the same reason as HealthTick —
 		// the bus is synchronous and Publish can block up to 10 s.
 		go s.handleUpdateAvailable(ev)
+		// The owners' phones hear only of a version they can install from
+		// the app. The checker sends each version once, so no cooldown.
+		if ev.Installable {
+			go s.handleCatalogued(PushUpdateAvailable, ev.Version,
+				map[string]string{"version": ev.Version})
+		}
+	})
+	bus.Subscribe(events.KindDiskDamaged, func(e events.Event) {
+		if ev, ok := e.(events.DiskDamaged); ok {
+			go s.handleBoxNotice(EventDiskDamaged, ev.Summary, ev.At)
+		}
+	})
+	bus.Subscribe(events.KindBackupOverdue, func(e events.Event) {
+		if ev, ok := e.(events.BackupOverdue); ok {
+			go s.handleBoxNotice(EventBackupOverdue, ev.Summary, ev.At)
+		}
 	})
 	// The catalogue-worded events. Each producer already fires once per
 	// real-world moment — the loadpoint latches, the boot version check —
@@ -484,6 +533,11 @@ func (s *Service) handleCatalogued(kind, device string, args map[string]string) 
 		return
 	}
 	rule, ok := findRule(s.cfg.Events, kind)
+	if !ok {
+		// Rules saved before a release added this kind: the kind runs at
+		// its default, as the API's rules document already shows it.
+		rule, ok = findRule(DefaultRules(), kind)
+	}
 	if !ok || !rule.Enabled {
 		s.mu.Unlock()
 		return
@@ -566,6 +620,32 @@ func (s *Service) handleUpdateAvailable(ev events.UpdateAvailable) {
 		ReleaseURL:      ev.ReleaseNotesURL,
 	}
 	s.dispatch(cfg, rule, data)
+}
+
+// handleBoxNotice sends what Core found wrong with the box itself. Rules saved
+// before the kind existed have no entry for it and get the default, which is on.
+func (s *Service) handleBoxNotice(eventType, detail string, at time.Time) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	cfg := s.cfg
+	s.mu.Unlock()
+	if cfg == nil || !cfg.Enabled {
+		return
+	}
+	rule, ok := findRule(cfg.Events, eventType)
+	if !ok {
+		rule, _ = findRule(DefaultRules(), eventType)
+	}
+	if !rule.Enabled {
+		return
+	}
+	s.dispatch(cfg, rule, templateData{
+		EventType: eventType,
+		Timestamp: at.UTC().Format(time.RFC3339),
+		Detail:    detail,
+	})
 }
 
 // evaluateFuse reads the live per-phase current snapshot and fires the
@@ -752,6 +832,10 @@ func (s *Service) observeAt(health map[string]telemetry.DriverHealth, now time.T
 			var since time.Duration
 			if h.LastSuccess != nil {
 				since = now.Sub(*h.LastSuccess)
+			} else if h.TickCount > 0 && !h.StartedAt.IsZero() {
+				// Polled but never succeeded: measure from start, as the
+				// watchdog does.
+				since = now.Sub(h.StartedAt)
 			}
 			key := rule.Type + "|" + driver
 
@@ -968,6 +1052,9 @@ type templateData struct {
 	// sorted list of stale drivers; Device contains the same names
 	// joined by ", " for the default body template.
 	Devices []string
+	// Populated for disk_damaged and backup_overdue: what is wrong and what
+	// to do.
+	Detail string
 }
 
 func (s *Service) buildData(driver, eventType string, since time.Duration, now time.Time) templateData {
@@ -1073,15 +1160,24 @@ func (s *Service) dispatch(cfg *config.Notifications, rule config.NotificationRu
 
 // deliver fans one rendered message out to every installed transport and
 // settles the counters and the history trail once for the lot.
+func (s *Service) deliver(eventType, device string, msg Message) {
+	s.deliverTo(eventType, device, msg, false)
+}
+
+// deliverTo is deliver for a message FTW Cloud may also hold: queued says
+// its uplink waits to send it.
 //
 // One delivery anywhere counts as sent — the operator was told. A transport
 // answering ErrNothingToSend was absent, not failing: web push with no
-// stored subscription has not had a push fail. No transport at all is the
-// old nil-publisher case — cold-start / reload can leave notifications
-// enabled with no provider installed — and stays a truthful failure in the
+// stored subscription has not had a push fail. A message only FTW Cloud
+// holds is queued, neither sent nor failed: the uplink sends it when it
+// can, and may drop it. When every transport was absent, or none is
+// installed — cold-start / reload can leave notifications enabled with no
+// provider — nobody was told, and that stays a truthful failure in the
 // history rather than a panic or a silence.
-func (s *Service) deliver(eventType, device string, msg Message) {
-	sent, errs := publishAll(s.publishers(), msg)
+func (s *Service) deliverTo(eventType, device string, msg Message, queued bool) {
+	pubs := s.publishers()
+	sent, errs := publishAll(pubs, msg)
 	switch {
 	case sent > 0:
 		if len(errs) > 0 {
@@ -1090,11 +1186,21 @@ func (s *Service) deliver(eventType, device string, msg Message) {
 		slog.Info("notifications: sent", "event", eventType, "driver", device)
 		s.bumpSent()
 		s.emitDispatched(eventType, device, msg, "sent", "")
+	case queued:
+		if len(errs) > 0 {
+			slog.Warn("notifications: some transports failed", "event", eventType, "err", errors.Join(errs...))
+		}
+		slog.Info("notifications: queued for FTW Cloud", "event", eventType, "driver", device)
+		s.emitDispatched(eventType, device, msg, "queued", "")
 	case len(errs) > 0:
 		err := errors.Join(errs...)
 		slog.Warn("notifications: publish failed", "event", eventType, "driver", device, "err", err)
 		s.bumpFailed()
 		s.emitDispatched(eventType, device, msg, "failed", err.Error())
+	case len(pubs) > 0:
+		slog.Warn("notifications: no phone or service to send to", "event", eventType, "driver", device)
+		s.bumpFailed()
+		s.emitDispatched(eventType, device, msg, "failed", "no phone or service to send to")
 	default:
 		slog.Warn("notifications: no publisher installed — skipping", "event", eventType, "driver", device)
 		s.bumpFailed()
@@ -1198,6 +1304,10 @@ func defaultTitleFor(eventType string) string {
 		return "FTW: {{.Phase}} over fuse limit"
 	case EventConcurrentDriversOffline:
 		return "FTW: {{len .Devices}} drivers offline (likely fuse / outage)"
+	case EventDiskDamaged:
+		return "FTW: damage on the box's disk"
+	case EventBackupOverdue:
+		return "FTW: no new backup"
 	}
 	return "FTW: {{.EventType}}"
 }
@@ -1214,6 +1324,8 @@ func defaultBodyFor(eventType string) string {
 		return "{{.Phase}} draw {{printf \"%.1f\" .Amps}} A exceeded the {{printf \"%.0f\" .LimitA}} A fuse for {{.Duration}}."
 	case EventConcurrentDriversOffline:
 		return "{{len .Devices}} drivers went silent at once: {{.Device}}. Check the fuse / breaker / wifi."
+	case EventDiskDamaged, EventBackupOverdue:
+		return "{{.Detail}}"
 	}
 	return "{{.EventType}} for {{.Device}}"
 }

@@ -59,9 +59,8 @@ func TestNativeRestoredPVPlanCannotRegainExecution(t *testing.T) {
 		return // refusing activation is safe
 	}
 	dir, active := svc.SlotDirectiveAt(now)
-	_, _, _, legacy := svc.SlotAt(now)
-	if active || legacy || !svc.PlanSnapshot().Outdated {
-		t.Fatalf("restored PV plan regained execution: active=%v legacy=%v outdated=%v proof=%+v EV budgets=%v", active, legacy, svc.PlanSnapshot().Outdated, dir.PVCurtailment, dir.LoadpointEnergyWh)
+	if active || !svc.PlanSnapshot().Outdated {
+		t.Fatalf("restored PV plan regained execution: active=%v outdated=%v proof=%+v EV budgets=%v", active, svc.PlanSnapshot().Outdated, dir.PVCurtailment, dir.LoadpointEnergyWh)
 	}
 }
 
@@ -101,19 +100,19 @@ func TestNativeRestoreFuturePVDependencyRequiresNewPlan(t *testing.T) {
 	if _, ok := svc.SlotDirectiveAt(now); ok {
 		t.Fatal("future PV dependency regained execution")
 	}
-	if _, _, _, ok := svc.SlotAt(now); ok {
-		t.Fatal("legacy path regained execution")
-	}
 	svc.InstallPlan(plan, p, p.Loadpoint.ID)
 	if _, ok := svc.SlotDirectiveAt(now); !ok {
 		t.Fatal("new validated plan did not restore execution")
 	}
 }
 
-func TestNativeShadowPreservesCurrentExecutionButCannotActivateArchive(t *testing.T) {
+// Pricing the backup reserve replaces the plan with a copy that carries the
+// cost. The copy keeps the plan's permission to execute, and never gives one
+// to a restored archive.
+func TestNativeReserveCostKeepsExecutionButCannotActivateArchive(t *testing.T) {
 	o := nativeWorker(t, 500*time.Millisecond)
 	t.Cleanup(func() { o.Close() })
-	svc := shadowTestService(t)
+	svc := plannerTestService(t)
 	// Hourly fixtures can fall outside Service's 15-minute lookback. Keep a
 	// current slot so this test checks execution permission at any wall time.
 	if _, err := svc.Store.ClearPrices(); err != nil {
@@ -130,20 +129,20 @@ func TestNativeShadowPreservesCurrentExecutionButCannotActivateArchive(t *testin
 		}
 	}
 	svc.Optimizer = &EnergyplanOptimizer{ExternalOptimizer: o}
+	svc.SetBackupReserve(BackupReserve{Kind: BackupReservePercent, Value: 30})
 	plan := svc.Replan(context.Background())
 	if plan == nil || plan.Solver == nil || plan.Solver.Fallback || len(plan.Actions[0].StoragePowerW) == 0 {
 		t.Fatalf("fixture needs a native physical plan: %+v", plan)
 	}
-	svc.shadowWG.Wait()
-	if svc.Latest().DPShadow == nil {
-		t.Fatal("Core DP shadow did not finish")
+	svc.reserveCostWG.Wait()
+	if latest := svc.Latest(); latest == plan || latest.Reserve == nil || latest.Reserve.CostOre == nil {
+		t.Fatalf("the reserve was not priced: %+v", latest.Reserve)
 	}
 	assertExecution := func(want bool) {
 		t.Helper()
 		_, active := svc.SlotDirectiveAt(time.Now())
-		_, _, _, legacy := svc.SlotAt(time.Now())
-		if active != want || legacy != want || svc.PlanSnapshot().Outdated == want {
-			t.Fatalf("execution=%v legacy=%v outdated=%v, want execution=%v", active, legacy, svc.PlanSnapshot().Outdated, want)
+		if active != want || svc.PlanSnapshot().Outdated == want {
+			t.Fatalf("execution=%v outdated=%v, want execution=%v", active, svc.PlanSnapshot().Outdated, want)
 		}
 	}
 	assertExecution(true)
@@ -159,12 +158,12 @@ func TestNativeShadowPreservesCurrentExecutionButCannotActivateArchive(t *testin
 		t.Fatal("archive was not retained")
 	}
 	assertExecution(false)
-	// The same decision ID may finish its shadow after an archive is restored.
-	// Comparison data must not grant execution to that archive.
-	svc.recordCoreDPShadow(*plan, nil, Params{}, "late shadow", time.Now().UnixMilli(), &ShadowPlan{})
+	// The cost of the same decision may arrive after its archive is restored.
+	svc.startReserveCost(*plan, svc.lastSlots, svc.lastParams)
+	svc.reserveCostWG.Wait()
 	assertExecution(false)
 	fresh := svc.Replan(context.Background())
-	svc.shadowWG.Wait()
+	svc.reserveCostWG.Wait()
 	if fresh == nil || fresh.DecisionID == plan.DecisionID {
 		t.Fatal("fresh replan did not publish a new decision")
 	}

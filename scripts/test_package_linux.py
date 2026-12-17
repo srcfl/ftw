@@ -86,6 +86,28 @@ class LinuxPackageTest(unittest.TestCase):
         self.assertEqual(sorted(path.name for path in archive.parent.iterdir()),
                          ["ftw-linux-amd64.tar.gz", "ftw-linux-amd64.tar.gz.sha256"])
 
+    def test_file_list_covers_every_other_file(self):
+        with tarfile.open(self.build()) as tar:
+            files = {member.name: hashlib.sha256(tar.extractfile(member).read()).hexdigest()
+                     for member in tar.getmembers() if member.isreg()}
+            # Core takes a file newer than its list for an owner's edit.
+            self.assertEqual(tar.getnames()[-1], packager.FILE_LIST)
+            listing = tar.extractfile(packager.FILE_LIST).read().decode()
+        del files[packager.FILE_LIST]
+        self.assertEqual(dict(reversed(line.split("  ", 1)) for line in listing.splitlines()), files)
+
+    def test_web_tests_stay_out_of_the_archive_and_its_list(self):
+        (self.root / "web/settings").mkdir()
+        (self.root / "web/settings/tab.js").write_text("export {};")
+        for name in ("web/app.test.mjs", "web/settings/tab.test.mjs"):
+            (self.root / name).write_text("test")
+        with tarfile.open(self.build()) as tar:
+            web = [member.name for member in tar.getmembers()
+                   if member.isfile() and member.name.startswith("web/")]
+            listing = tar.extractfile(packager.FILE_LIST).read().decode()
+        self.assertEqual(sorted(web), ["web/index.html", "web/settings/tab.js"])
+        self.assertNotIn(".test.mjs", listing)
+
     def test_checkout_times_do_not_change_the_archive(self):
         first = self.build().read_bytes()
         for path in self.root.rglob("*"):

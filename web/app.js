@@ -6,11 +6,12 @@
 
   const evPlanUI = import("/ev-plan.js").catch(function () { return null; });
   const POLL_INTERVAL = 2000;        // status poll cadence — snappier cards
-  const historyMigrationUI = import("/history-migration.js").catch(function () { return null; });
+  const historyMaintenanceUI = import("/history-maintenance.js").catch(function () { return null; });
   const energyTodayUI = import("/energy-today.js").catch(function () { return null; });
+  const overviewFreshnessUI = import("/overview-freshness.js").catch(function () { return null; });
   const carsUI = import("/cars.js").catch(function () { return null; });
-  function updateHistoryMigration(health) {
-    historyMigrationUI.then(function (ui) { if (ui) ui.updateMigrationBanner(health); }).catch(function () {});
+  function showBoxHealth(health) {
+    historyMaintenanceUI.then(function (ui) { if (ui) { ui.updateMaintenanceBanner(health); ui.updateOldHistoryNotice(health); } }).catch(function () {});
     if (updateBadge && typeof updateBadge.setBootHealth === "function") updateBadge.setBootHealth(health);
   }
 
@@ -120,35 +121,24 @@
   var chartEVs = {};
   var statusDisplayState = {};
 
-  // Resolve a CSS custom property off :root at call time. Lazy on
-  // purpose: a runtime theme toggle rewrites the oklch values, so we
-  // re-read every paint rather than caching at module load.
-  function cssVar(name) {
-    try {
-      var v = getComputedStyle(document.documentElement)
-        .getPropertyValue(name).trim();
-      return v || null;
-    } catch (_) {
-      return null;
-    }
+  // Colour is energy: every battery takes the storing hue and every car the
+  // car's. A site with several draws each one a step fainter, in name order,
+  // so their lines still read apart; the legend names them. Canvas strokes
+  // read the resolved role; legend swatches keep var() so they follow the
+  // theme.
+  var SERIES_STEPS = [1, 0.72, 0.5, 0.34];
+  function seriesStep(group, name) {
+    var i = Object.keys(group).sort().indexOf(name);
+    return SERIES_STEPS[Math.max(0, i) % SERIES_STEPS.length];
   }
-
-  // Deterministic color palette for battery series — each driver gets a
-  // stable color based on name hash so reload is consistent.
-  var BATTERY_PALETTE = [
-    "#f59e0b", "#8b5cf6", "#ec4899", "#06b6d4",
-    "#eab308", "#14b8a6", "#f43f5e", "#a855f7",
-  ];
+  function stepSwatch(role, step) {
+    return "color-mix(in srgb, var(" + role + ") " + Math.round(step * 100) + "%, transparent)";
+  }
   function batteryColor(name) {
-    // Route the "pixii" driver through the theme's --violet token so
-    // it visibly separates from "laddning bil" (which hashes to the
-    // same purple slot in EV_PALETTE). Other names fall through.
-    if (name === "pixii") return cssVar('--violet') || BATTERY_PALETTE[7];
-    var h = 0;
-    for (var i = 0; i < name.length; i++) {
-      h = ((h << 5) - h + name.charCodeAt(i)) | 0;
-    }
-    return BATTERY_PALETTE[Math.abs(h) % BATTERY_PALETTE.length];
+    return hexAlpha(chartColors().stores, seriesStep(chartBatteries, name));
+  }
+  function batterySwatch(name) {
+    return stepSwatch("--cyan", seriesStep(chartBatteries, name));
   }
   // A driver name → presentation label. Capitalize first letter so
   // "pixii" → "Pixii"; everything else passes through as-is.
@@ -171,43 +161,37 @@
 
   // Append a legend item for any newly-discovered battery driver. Uses
   // the same markup as the static legend entries so the click handler
-  // (delegated on #chart-legend) picks them up automatically.
-  function syncBatteryLegend() {
+  // (delegated on #chart-legend) picks them up automatically. A new name
+  // can shift the others' steps, so every swatch is set again.
+  function syncSeriesLegend(group, prefix, swatchFor, labelFor) {
     var host = document.getElementById("chart-legend");
     if (!host) return;
-    Object.keys(chartBatteries).forEach(function (name) {
-      var key = "bat:" + name;
-      if (host.querySelector('[data-toggle="' + cssEscape(key) + '"]')) return;
-      var span = document.createElement("span");
-      span.className = "legend-item";
-      span.dataset.toggle = key;
-      if (legendHidden[key]) span.classList.add("legend-off");
-      var swatch = document.createElement("span");
-      swatch.className = "legend-color";
-      swatch.style.background = batteryColor(name);
-      span.appendChild(swatch);
-      span.appendChild(document.createTextNode(" " + batteryLabel(name)));
-      host.appendChild(span);
+    Object.keys(group).forEach(function (name) {
+      var key = prefix + name;
+      var span = host.querySelector('[data-toggle="' + cssEscape(key) + '"]');
+      if (!span) {
+        span = document.createElement("span");
+        span.className = "legend-item";
+        span.dataset.toggle = key;
+        if (legendHidden[key]) span.classList.add("legend-off");
+        var swatch = document.createElement("span");
+        swatch.className = "legend-color";
+        span.appendChild(swatch);
+        span.appendChild(document.createTextNode(" " + labelFor(name)));
+        host.appendChild(span);
+      }
+      span.querySelector(".legend-color").style.background = swatchFor(name);
     });
   }
+  function syncBatteryLegend() {
+    syncSeriesLegend(chartBatteries, "bat:", batterySwatch, batteryLabel);
+  }
 
-  // EV chargers use a distinct palette (magenta/fuchsia family) so they
-  // can't be confused with batteries (amber/purple) or PV (green) in
-  // the live chart. Deterministic hash → stable color across reloads.
-  var EV_PALETTE = [
-    "#ec4899", "#d946ef", "#f97316", "#0ea5e9",
-    "#84cc16", "#f43f5e", "#a855f7", "#14b8a6",
-  ];
   function evColor(name) {
-    // Route "laddning bil" through the theme's --cyan token so it
-    // doesn't collide with the Pixii battery purple (both hash to
-    // the same purple slot in their respective palettes).
-    if (name === "laddning bil") return cssVar('--cyan') || EV_PALETTE[6];
-    var h = 0;
-    for (var i = 0; i < name.length; i++) {
-      h = ((h << 5) - h + name.charCodeAt(i)) | 0;
-    }
-    return EV_PALETTE[Math.abs(h) % EV_PALETTE.length];
+    return hexAlpha(chartColors().car, seriesStep(chartEVs, name));
+  }
+  function evSwatch(name) {
+    return stepSwatch("--violet", seriesStep(chartEVs, name));
   }
   function evLabel(name) {
     if (!name) return name;
@@ -222,22 +206,7 @@
     return slot;
   }
   function syncEVLegend() {
-    var host = document.getElementById("chart-legend");
-    if (!host) return;
-    Object.keys(chartEVs).forEach(function (name) {
-      var key = "ev:" + name;
-      if (host.querySelector('[data-toggle="' + cssEscape(key) + '"]')) return;
-      var span = document.createElement("span");
-      span.className = "legend-item";
-      span.dataset.toggle = key;
-      if (legendHidden[key]) span.classList.add("legend-off");
-      var swatch = document.createElement("span");
-      swatch.className = "legend-color";
-      swatch.style.background = evColor(name);
-      span.appendChild(swatch);
-      span.appendChild(document.createTextNode(" " + evLabel(name)));
-      host.appendChild(span);
-    });
+    syncSeriesLegend(chartEVs, "ev:", evSwatch, evLabel);
   }
   // Minimal CSS.escape polyfill (legend keys contain ':').
   function cssEscape(s) { return String(s).replace(/[^a-zA-Z0-9_-]/g, function(c) { return "\\" + c; }); }
@@ -275,7 +244,6 @@
   const overviewHealth = $("overview-health");
   const overviewHealthLabel = $("overview-health-label");
   const driversGrid = $("drivers-grid");
-  const dispatchList = $("dispatch-list");
   const modeButtons = $("mode-buttons");
   const gridTargetSlider = $("grid-target-slider");
   const gridTargetValue = $("grid-target-value");
@@ -310,40 +278,35 @@
   const lastUpdate = $("last-update");
   const versionEl = $("version");
   // ---- Formatting ----
-  function formatW(w) {
-    if (w == null || !isFinite(w)) return "—";
-    const abs = Math.abs(w);
-    if (abs >= 1000) {
-      return (w / 1000).toFixed(1) + " kW";
+  // The UI never shows a raw minus. power-words.js, loaded before this file,
+  // gives a size and the word for its direction; it is read when used. If
+  // that file failed to load, the page still draws, with sizes and no words.
+  function powerWords() { return globalThis.ftwPowerWords || SIZES_ONLY; }
+  var SIZES_ONLY = (function () {
+    function size(w) {
+      if (w == null || !isFinite(w)) return "—";
+      var abs = Math.abs(w);
+      return abs >= 1000 ? (abs / 1000).toFixed(1) + " kW" : Math.round(abs) + " W";
     }
-    return Math.round(w) + " W";
-  }
+    var none = { above: "", below: "" };
+    return {
+      formatW: size, formatSignedW: size, formatPower: size,
+      formatTarget: function (w) { return "→ " + size(w); },
+      directionWord: function () { return ""; },
+      trackingGap: function (a, t) { return (Number(a) || 0) - (Number(t) || 0); },
+      trackingText: function () { return ""; },
+      SIDES: { live: none, battery: none, plan: none, diagnose: none },
+      drawSides: function () {},
+    };
+  })();
+  function formatW(w) { return powerWords().formatW(w); }
+  function formatPower(w, kind) { return powerWords().formatPower(w, kind); }
 
-  // Fuse bar color — smooth green→yellow→orange→red gradient across
-  // 0 %→100 %. Anchors land at the named color at each zone
-  // boundary: 0 %=green, 50 %=yellow, 75 %=orange, 90 %+=red. Between
-  // them the hue interpolates linearly so a bar at 45 % already reads
-  // yellow-leaning (h ≈ 100, close to yellow's 95), not solid green —
-  // matches the "45 % is more towards yellow than green" spec. Oklch
-  // holds lightness + chroma constant so the transitions don't muddy.
+  // Fuse bar color. The bar is grid power, so it takes the grid colour, as
+  // on the phone; from 90 % it takes the alarm, because operators just need
+  // to see "DANGER" there.
   function fuseFillColor(pct) {
-    var c = Math.max(0, Math.min(100, pct));
-    var h;
-    if (c < 50) {
-      // 0 → 50 : 150 (green) → 95 (yellow)
-      h = 150 - (c / 50) * (150 - 95);
-    } else if (c < 75) {
-      // 50 → 75 : 95 (yellow) → 50 (orange)
-      h = 95 - ((c - 50) / 25) * (95 - 50);
-    } else if (c < 90) {
-      // 75 → 90 : 50 (orange) → 22 (red)
-      h = 50 - ((c - 75) / 15) * (50 - 22);
-    } else {
-      // 90 → 100: solid red. Saturate rather than continue shifting
-      // hue — operators just need to see "DANGER", not a hue delta.
-      h = 22;
-    }
-    return "oklch(0.78 0.18 " + h.toFixed(1) + ")";
+    return pct >= 90 ? "var(--alarm)" : "var(--red-e)";
   }
 
   // Snap an axis range to "nice" round numbers. Returns { min, max, step }
@@ -374,14 +337,6 @@
     if (kwh >= 10) return kwh.toFixed(1) + " kWh";
     return kwh.toFixed(2) + " kWh";
   }
-  function formatSignedWh(wh) {
-    if (wh == null) return "Unknown";
-    var v = Number(wh) || 0;
-    var abs = Math.abs(v);
-    var sign = v > 0.5 ? "+" : v < -0.5 ? "-" : "±";
-    if (abs >= 1000) return sign + (abs / 1000).toFixed(2) + " kWh";
-    return sign + Math.round(abs) + " Wh";
-  }
   function formatWhMagnitude(wh) {
     if (wh == null) return "Unknown";
     var abs = Math.abs(Number(wh) || 0);
@@ -401,10 +356,25 @@
     if (kind === "bat") return v > 0 ? "is-charging" : "is-discharging";
     return "is-neutral";
   }
+  // The live strip's value: grid and battery go both ways, so a word says
+  // which, on its own line; solar and car do not. Home use keeps Core's
+  // sign (see formatSignedW).
+  function liveStatParts(key, w) {
+    if (key === "load") return { size: powerWords().formatSignedW(w), word: "" };
+    var kind = key === "grid" ? "grid" : key === "bat" ? "battery" : null;
+    return { size: formatW(w), word: kind ? powerWords().directionWord(w, kind) : "" };
+  }
   function updateLiveStat(key, w, cls) {
     var el = document.getElementById("live-stat-" + key);
     if (!el) return;
-    el.textContent = formatW(w);
+    var parts = liveStatParts(key, w);
+    el.textContent = parts.size;
+    if (parts.word) {
+      var dir = document.createElement("span");
+      dir.className = "live-stat-dir";
+      dir.textContent = " " + parts.word;
+      el.appendChild(dir);
+    }
     el.className = "live-stat-value " + (cls || "is-neutral");
   }
   function updateLiveSocStat(soc) {
@@ -416,9 +386,43 @@
   }
   function batteryTargetLine(targetW) {
     if (targetW == null || !isFinite(targetW)) return "";
-    // Just the target — the "· charging/discharging" suffix overflowed the
-    // node circle; the live W value + SoC% already convey direction.
-    return "target " + formatW(targetW);
+    // Just the target and one short word; "charging/discharging" overflowed
+    // the node circle.
+    return "target " + formatPower(targetW, "battery");
+  }
+
+  // A live tooltip row's value and target. The grid and batteries go both
+  // ways, so their rows carry a word; Home use keeps Core's sign; the other
+  // rows are sizes.
+  function tooltipPowerText(lab, i) {
+    var kind = lab.name === "Grid" ? "grid" : "target" in lab ? "battery" : null;
+    var actual = kind ? formatPower(lab.data[i], kind)
+      : lab.name === "Load" ? powerWords().formatSignedW(lab.data[i])
+      : formatW(lab.data[i]);
+    var target = lab.target && i < lab.target.length && Math.abs(lab.target[i]) > 1
+      ? powerWords().formatTarget(lab.target[i], lab.data[i], kind || "")
+      : "";
+    return { actual: actual, target: target };
+  }
+
+  // A forecast tooltip row: the plan's battery and grid say their
+  // direction, predicted Home use keeps its sign like the live value, and
+  // the other rows are sizes or text as given.
+  function forecastRowText(lab) {
+    if (lab.literal) return lab.val;
+    if (lab.showSign) return formatPower(lab.val, lab.name === "Grid" ? "grid" : "battery");
+    if (lab.name === "Load pred") return powerWords().formatSignedW(lab.val);
+    return formatW(lab.val);
+  }
+
+  // A driver card's battery row: the reading, its target and how far apart
+  // they are.
+  function batteryRowParts(actualW, targetW) {
+    return {
+      actual: formatPower(actualW, "battery"),
+      target: powerWords().formatTarget(targetW, actualW, "battery"),
+      tracking: powerWords().trackingText(actualW, targetW),
+    };
   }
 
   function hasControllableBatteryDrivers(data) {
@@ -529,17 +533,13 @@
     if (lastFlowStatus) paintEnergyFlow(lastFlowStatus);
   };
 
-  function energyFlowOpts(data) {
-    var byDriver = {};
-    (data.dispatch || []).forEach(function (d) {
-      if (d && d.driver) byDriver[d.driver] = Number(d.target_w) || 0;
-    });
+  function energyFlowOpts() {
+    // The battery bubble prints a size, so the line under it is the
+    // readings' own word: charging, discharging, idle or observe only. The
+    // target it used to show there did not fit beside that word; it stays
+    // on the battery card in the Values view and on the driver card.
     return {
       idleW: (typeof window.FTW_FLOW_IDLE_W === "number" && window.FTW_FLOW_IDLE_W) || 42,
-      batterySub: function (name, d) {
-        if (d.observe_only) return "observe only";
-        return batteryTargetLine(byDriver[name]);
-      },
     };
   }
 
@@ -563,7 +563,7 @@
       queueFlowReplay();
       return;
     }
-    var opts = energyFlowOpts(data); opts.live = lastFlowLive;
+    var opts = energyFlowOpts(); opts.live = lastFlowLive;
     lastFlowReadings = window.ftwFlowReadingsFromStatus(data, opts);
     (lastFlowReadings.planets || []).forEach(function (p) {
       if (p.role !== "ev" || p.placeholder || !p.name) return;
@@ -591,6 +591,8 @@
 
   // ---- Render ----
   function render(data) {
+    var offGrid = window.ftwOffGridView ? window.ftwOffGridView(data) : null;
+    updateOffGridBanner(offGrid);
     var batteryTargetsByDriver = {};
     var totalBatteryTargetW = 0;
     var hasBatteryTarget = false;
@@ -633,9 +635,7 @@
     }
 
     // PUSH CHART DATA FIRST — never let a DOM render error somewhere below
-    // silently kill the chart-update path. (Prior bug: missing #dispatch-list
-    // threw inside renderDispatch, which is between renderDrivers and
-    // pushChartData, so the chart starved while ticks kept incrementing.)
+    // silently kill the chart-update path.
     try {
       // Build a {driver → target_w} index from the dispatch array so the
       // per-battery push below doesn't need an inner loop.
@@ -671,7 +671,7 @@
     var targetDisp = document.getElementById("grid-target-display");
     if (targetDisp) {
       var t = data.grid_target_w || 0;
-      targetDisp.textContent = t === 0 ? "target 0" : "target " + formatW(t);
+      targetDisp.textContent = t === 0 ? "target 0" : "target " + formatPower(t, "grid");
     }
     var slotBadge = document.getElementById("grid-slot-badge");
     if (slotBadge) {
@@ -683,7 +683,8 @@
         // directions so the operator sees the slot's true exposure.
         var impWh = slot.import_wh;
         var expWh = slot.export_wh;
-        slotBadge.textContent = "15m ↑" + formatWhMagnitude(impWh) + " ↓" + formatWhMagnitude(expWh);
+        // The same arrows as the flow's daily line: ↓ import, ↑ export.
+        slotBadge.textContent = "15m ↓" + formatWhMagnitude(impWh) + " ↑" + formatWhMagnitude(expWh);
         slotBadge.className = "grid-slot-badge" +
           (impWh > expWh + 5 ? " slot-import" : expWh > impWh + 5 ? " slot-export" : "");
       } else {
@@ -718,11 +719,14 @@
       if (pvDir) pvDir.textContent = "generating";
     }
 
-    // Load
-    loadW.textContent = formatW(data.load_w);
+    // Load. Off-grid the grid meter reads 0 W; the inverter's house_load_w
+    // is the house. The banner carries the same number.
+    var shownLoadW = offGrid && offGrid.houseLoadW != null ? offGrid.houseLoadW : data.load_w;
+    loadW.textContent = powerWords().formatSignedW(shownLoadW);
     var loadDir = document.getElementById("load-dir");
     if (loadDir) {
-      loadDir.textContent = data.load_w == null || !isFinite(data.load_w) ? "no data"
+      loadDir.textContent = shownLoadW == null || !isFinite(shownLoadW) ? "no data"
+        : offGrid && offGrid.houseLoadW != null ? "house"
         : data.load_quality === "estimated" ? "estimated" : "using now";
     }
 
@@ -773,6 +777,7 @@
         ? "—"
         : Math.round(data.bat_soc * 100) + "% SoC";
     }
+    updateBatteryFloors(data, shownLoadW);
     var batTargetDisp = document.getElementById("bat-target-display");
     if (batTargetDisp) {
       batTargetDisp.textContent = hasBatteryTarget ? batteryTargetLine(totalBatteryTargetW) : "";
@@ -791,7 +796,7 @@
     var socStat = batConfigured && !batLive ? null : data.bat_soc;
     updateLiveStat("grid", data.grid_w, signClass("grid", data.grid_w));
     updateLiveStat("pv", pvStat, pvStat == null ? "is-neutral" : "is-export");
-    updateLiveStat("load", data.load_w, "is-neutral");
+    updateLiveStat("load", offGrid && offGrid.houseLoadW != null ? offGrid.houseLoadW : data.load_w, "is-neutral");
     updateLiveStat("bat", batStat, batStat == null ? "is-neutral" : signClass("bat", batStat));
     updateLiveSocStat(socStat);
 
@@ -819,19 +824,20 @@
     });
     revealManualModes(activeMode);
     // When planner is driving, grey out the grid-target slider and show a hint.
-    var plannerActive = (data.mode || "").indexOf("planner_") === 0;
-    // "Use the plan" is the way out of a manual mode. It has nothing to
-    // offer while the planner already drives, so it only shows when it does.
-    var planUseRow = document.getElementById("plan-use-row");
-    var planUseBtn = document.getElementById("plan-use-btn");
-    if (planUseBtn) planUseBtn.hidden = plannerActive;
-    if (planUseRow) planUseRow.hidden = plannerActive;
+    var plannerActive = !offGrid && (data.mode || "").indexOf("planner_") === 0;
+    document.body.classList.toggle("is-offgrid", !!offGrid);
+    // "Use the plan" belongs to plan.js, which also knows whether the
+    // planner runs.
     var gridSlider = document.getElementById("grid-target-slider");
     var gridSend = document.getElementById("grid-target-send");
     var gridHint = document.getElementById("grid-target-hint");
     if (gridSlider) gridSlider.disabled = plannerActive;
     if (gridSend) gridSend.disabled = plannerActive;
-    if (gridHint) {
+    if (offGrid && gridHint) {
+      gridHint.textContent = offGrid.mode + ". " + offGrid.text;
+      gridHint.classList.add("card-hint-warn");
+      gridHint.style.display = "block";
+    } else if (gridHint) {
       // Always show the hint inside the modal — when planner is
       // driving, the hint *is* the explanation for the disabled
       // control, so it takes a brighter style (card-hint-active);
@@ -840,8 +846,11 @@
       gridHint.style.display = "block";
       gridHint.classList.toggle("card-hint-active", plannerActive);
     }
-    // Plan-stale banner
-    if (data.plan_stale && plannerActive && gridHint) {
+    // Plan-stale banner. Off-grid already named the pause above.
+    if (offGrid) {
+      if (gridSlider) gridSlider.disabled = true;
+      if (gridSend) gridSend.disabled = true;
+    } else if (data.plan_stale && plannerActive && gridHint) {
       gridHint.textContent = "⚠ Plan stale — falling back to self_consumption.";
       gridHint.classList.add("card-hint-warn");
     } else if (gridHint) {
@@ -856,7 +865,7 @@
     // dragged then mouse-released doesn't revert before Save is clicked.
     if (gridTargetSlider && !gridTargetDirty) {
       gridTargetSlider.value = data.grid_target_w;
-      gridTargetValue.textContent = formatW(data.grid_target_w);
+      gridTargetValue.textContent = formatPower(data.grid_target_w, "grid");
     }
     // Peak import ceiling. Backed by the new peak_import_ceiling_w
     // (hard rule across modes); 0 = disabled. Falls back to the legacy
@@ -888,15 +897,21 @@
     });
     if (data.energy && data.energy.today) {
       var t = data.energy.today;
-      if (eImport) eImport.textContent = formatKwh(t.import_wh);
-      if (eExport) eExport.textContent = formatKwh(t.export_wh);
-      if (ePv) ePv.textContent = formatKwh(t.pv_wh);
-      if (eCharged) eCharged.textContent = formatKwh(t.bat_charged_wh);
-      if (eDischarged) eDischarged.textContent = formatKwh(t.bat_discharged_wh);
-      if (eLoad) eLoad.textContent = formatKwh(t.load_wh);
-      if (overviewEImport) overviewEImport.textContent = formatKwh(t.import_wh);
-      if (overviewEExport) overviewEExport.textContent = formatKwh(t.export_wh);
-      if (overviewEPv) overviewEPv.textContent = formatKwh(t.pv_wh);
+      // "Unknown" carries no direction colour (.is-unknown).
+      var setKwh = function (el, wh) {
+        if (!el) return;
+        el.textContent = formatKwh(wh);
+        el.classList.toggle("is-unknown", wh == null);
+      };
+      setKwh(eImport, t.import_wh);
+      setKwh(eExport, t.export_wh);
+      setKwh(ePv, t.pv_wh);
+      setKwh(eCharged, t.bat_charged_wh);
+      setKwh(eDischarged, t.bat_discharged_wh);
+      setKwh(eLoad, t.load_wh);
+      setKwh(overviewEImport, t.import_wh);
+      setKwh(overviewEExport, t.export_wh);
+      setKwh(overviewEPv, t.pv_wh);
     }
 
     // Fuse gauge — per-phase bars if the server reports phase amperage,
@@ -991,7 +1006,7 @@
           if (bvw) {
             var sw = rawW;
             if (Math.abs(sw) < 1) sw = 0;
-            bvw.textContent = Math.round(sw) + " W";
+            bvw.textContent = formatPower(sw, "grid");
             bvw.classList.toggle("export", rawW < -1);
           }
         }
@@ -1027,9 +1042,6 @@
       clearTimeout(controlFeedbackExpiry);
       controlFeedbackExpiry = setTimeout(function () { updateControlFeedback(data, false); paintEnergyFlow(data, false); }, 15000);
     }
-
-    // Dispatch
-    renderDispatch(data.dispatch || []);
 
     // Chart push happens at the top of render() for resilience to DOM errors.
     // The rAF loop redraws ~30fps for the smooth flowing feel.
@@ -1124,6 +1136,7 @@
     var chartFontTooltip  = smallScreen ? "14px monospace" : "10px monospace";
     var chartFontTooltipS = smallScreen ? "13px monospace" : "9px monospace";
     var chartNowStrokeW   = smallScreen ? 2 : 1;
+    var chartFontSides    = smallScreen ? "11px monospace" : "10px monospace";
     if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
       canvas.width = w * dpr;
       canvas.height = h * dpr;
@@ -1147,7 +1160,7 @@
       var mismatch = qualities.indexOf("balance_mismatch") >= 0;
       var partial = mismatch || qualities.indexOf("incomplete") >= 0;
       qualityNote.hidden = !partial;
-      qualityNote.textContent = mismatch ? "Measurements do not balance. Home use is unknown for those samples." : "Some measurements are missing. Working devices keep recording; gaps are unknown.";
+      qualityNote.textContent = mismatch ? "Measurements do not balance. Home use is unknown for those samples." : "Some measurements are missing.";
     }
     // Forward-looking forecast: at least 15 minutes so the transition
     // from actual→predicted is smooth. For longer ranges, use half the
@@ -1165,11 +1178,12 @@
     if (chartView === "energy") {
       function toKwh(arr) { return arr.map(function(x){ return x == null ? null : x / 1000; }); }
       series = [
-        { data: toKwh(chartHistory.e_import),     color: "#ef4444", width: 2, dash: [], name: "Import",     fill: true },
-        { data: toKwh(chartHistory.e_export),     color: "#22c55e", width: 2, dash: [], name: "Export",     fill: true },
-        { data: toKwh(chartHistory.e_pv),         color: "#10b981", width: 2, dash: [], name: "PV",         fill: true },
-        { data: toKwh(chartHistory.e_charged),    color: "#3b82f6", width: 2, dash: [], name: "Charged",    fill: false },
-        { data: toKwh(chartHistory.e_discharged), color: "#f59e0b", width: 2, dash: [], name: "Discharged", fill: false },
+        { data: toKwh(chartHistory.e_import),     color: C.grid,   width: 2, dash: [], name: "Import",     fill: true },
+        // One pink both ways: export is told apart by its dash, not a hue.
+        { data: toKwh(chartHistory.e_export),     color: C.grid,   width: 2, dash: [6, 4], name: "Export", fill: false },
+        { data: toKwh(chartHistory.e_pv),         color: C.solar,  width: 2, dash: [], name: "PV",         fill: true },
+        { data: toKwh(chartHistory.e_charged),    color: C.stores, width: 2, dash: [], name: "Charged",    fill: false },
+        { data: toKwh(chartHistory.e_discharged), color: C.gives,  width: 2, dash: [], name: "Discharged", fill: false },
         { data: toKwh(chartHistory.e_load),       color: C.load, width: 2, dash: [], name: "Load",       fill: false },
       ];
     } else {
@@ -1177,8 +1191,8 @@
       smoothedPVSeries = smoothSeriesForChart(chartHistory.pv, chartHistory.timestamps, chartSmoothMs);
       smoothedLoadSeries = smoothSeriesForChart(chartHistory.load, chartHistory.timestamps, chartSmoothMs);
       series = [
-        { data: smoothedGridSeries, color: "#ef4444", width: 2,   dash: [], name: "Grid", fill: true,  toggle: "grid" },
-        { data: smoothedPVSeries,   color: "#22c55e", width: 2,   dash: [], name: "PV",   fill: true,  toggle: "pv" },
+        { data: smoothedGridSeries, color: C.grid,  width: 2,   dash: [], name: "Grid", fill: true,  toggle: "grid" },
+        { data: smoothedPVSeries,   color: C.solar, width: 2,   dash: [], name: "PV",   fill: true,  toggle: "pv" },
         { data: smoothedLoadSeries, color: C.load, width: 1.5, dash: [], name: "Load", fill: false, toggle: "load" },
       ];
       // Append one actual/target pair per discovered battery driver.
@@ -1264,14 +1278,14 @@
     // it's immediately obvious what's measured vs predicted.
     var xNowShade = pad.left + plotW * (now - windowStart) / totalMs;
     if (xNowShade < pad.left + plotW) {
-      ctx.fillStyle = "rgba(251,191,36,0.06)"; // warm amber
+      ctx.fillStyle = hexAlpha(C.text, 0.04); // a trace of ink
       ctx.fillRect(xNowShade, pad.top, pad.left + plotW - xNowShade, plotH);
     }
 
     // Grid lines (drawn inside clip so they only appear in the plot area).
     // Walk yMin..yMax in yStep increments so every line lands on a round
     // number — that's what lets the y-axis labels stay readable.
-    ctx.strokeStyle = C.grid;
+    ctx.strokeStyle = C.line;
     ctx.lineWidth = 0.5;
     ctx.font = chartFontAxis;
     var steps = Math.round(yRange / yStep);
@@ -1387,13 +1401,14 @@
         ctx.stroke();
         ctx.setLineDash([]);
       };
-      if (!legendHidden.pv_fc)   drawForecast("pv_w",   "#86efac", lastActualPV);
-      if (!legendHidden.load_fc) drawForecast("load_w", "#fde68a", lastActualLoad);
+      // A forecast is a plan's mark: its hue, weaker than live.
+      if (!legendHidden.pv_fc)   drawForecast("pv_w",   hexAlpha(C.solar, 0.75), lastActualPV);
+      if (!legendHidden.load_fc) drawForecast("load_w", hexAlpha(C.load, 0.75), lastActualLoad);
     }
 
     // ---- Now-line separator (between past actuals and future forecast) ----
     var xNow = tsToX(now);
-    ctx.strokeStyle = "rgba(251,191,36,0.75)";
+    ctx.strokeStyle = hexAlpha(C.text, 0.75);
     ctx.lineWidth = 1.2;
     ctx.setLineDash([4, 4]);
     ctx.beginPath();
@@ -1401,8 +1416,8 @@
     ctx.lineTo(xNow, pad.top + plotH);
     ctx.stroke();
     ctx.setLineDash([]);
-    // No in-canvas "now" / "predicted →" labels — the amber shaded
-    // band + dashed vertical divider already communicate the boundary,
+    // No in-canvas "now" / "predicted →" labels — the shaded band +
+    // dashed vertical divider already communicate the boundary,
     // and the "now" text on the x-axis keeps the anchor obvious.
 
     ctx.restore();
@@ -1456,7 +1471,7 @@
     // where present is. Stroke width bumps on small screens so the
     // marker stays visible alongside the larger axis labels.
     var nowX = pad.left + plotW;
-    ctx.strokeStyle = C.grid;
+    ctx.strokeStyle = C.line;
     ctx.lineWidth = chartNowStrokeW;
     ctx.beginPath();
     ctx.moveTo(nowX, pad.top);
@@ -1469,7 +1484,16 @@
     for (var i2 = 0; i2 <= steps; i2++) {
       var yVal = yMin + (yRange * i2 / steps);
       var ly = pad.top + plotH - (plotH * i2 / steps);
+      // Today's totals never go below zero; that strip is only headroom.
+      if (chartView === "energy" && yVal < 0) continue;
       ctx.fillText(chartView === "energy" ? yVal.toFixed(1) + " kWh" : formatW(yVal), 2, ly + 4);
+    }
+    // The labels are sizes; these words say what sits on each side of zero.
+    if (chartView !== "energy" && yMin < 0 && yMax > 0) {
+      var zeroLabelY = pad.top + plotH * (1 - (0 - yMin) / yRange);
+      ctx.font = chartFontSides;
+      powerWords().drawSides(ctx, pad.left + 6, zeroLabelY, powerWords().SIDES.live, C.dim, C.surface);
+      ctx.font = chartFontAxis;
     }
 
     // Time labels
@@ -1489,7 +1513,8 @@
       var fresh = ageMs < 5000;
       // Dot flashes briefly when fresh data lands (discrete, not breathing)
       var dotFlash = sinceFlash < 400 ? (1 - sinceFlash / 400) : 0;
-      ctx.fillStyle = fresh ? "#22c55e" : "#f59e0b";
+      // Live is a state; a reading that has gone quiet falls to ink2.
+      ctx.fillStyle = fresh ? C.live : C.dim;
       ctx.globalAlpha = 0.35 + dotFlash * 0.5;
       ctx.beginPath();
       ctx.arc(w - pad.right - 78, pad.top + 4, 3.5 + dotFlash * 3, 0, Math.PI * 2);
@@ -1499,7 +1524,7 @@
       ctx.arc(w - pad.right - 78, pad.top + 4, 2.5, 0, Math.PI * 2);
       ctx.fill();
       ctx.font = chartFontTooltip;
-      ctx.fillStyle = fresh ? C.dim : "#f59e0b";
+      ctx.fillStyle = C.dim;
       ctx.fillText(ageStr, w - pad.right - 70, pad.top + 8);
     }
 
@@ -1523,8 +1548,10 @@
     }
   }
 
-  // hex like "#ef4444" → "rgba(239,68,68,a)"
+  // "#rrggbb" or a resolved "rgb(r, g, b)" → "rgba(r,g,b,a)"
   function hexAlpha(hex, alpha) {
+    var rgb = /^rgba?\((\d+),\s*(\d+),\s*(\d+)/.exec(hex);
+    if (rgb) return "rgba(" + rgb[1] + "," + rgb[2] + "," + rgb[3] + "," + alpha + ")";
     var h = hex.replace("#", "");
     if (h.length === 3) h = h[0]+h[0]+h[1]+h[1]+h[2]+h[2];
     var r = parseInt(h.substr(0,2), 16);
@@ -1548,24 +1575,28 @@
     _colorProbe.style.color = "var(" + name + ", " + (fallback || "#888") + ")";
     return getComputedStyle(_colorProbe).color || fallback || "#888";
   }
-  // Theme-aware chart chrome colors. Series hues stay fixed (they read on
-  // both themes); only text / gridlines / tooltip surface / the neutral
-  // "load" line flip — those are what go invisible on a light background.
-  // Cached so the animation loop doesn't getComputedStyle every frame —
-  // only recomputed when the active theme actually changes.
+  // Theme-aware chart colours: chrome, and the energy and state roles the
+  // series draw in. Cached so the animation loop doesn't getComputedStyle
+  // every frame — only recomputed when the active theme actually changes.
   var _chartColors = null, _chartColorsTheme = null;
   function chartColors() {
     var theme = document.documentElement.getAttribute("data-theme") || "";
     if (_chartColors && _chartColorsTheme === theme) return _chartColors;
     _chartColorsTheme = theme;
     _chartColors = {
-      text:    cssColor("--fg", "#e6e6e6"),
-      dim:     cssColor("--fg-dim", "#aaaaaa"),
-      muted:   cssColor("--fg-muted", "#888888"),
-      grid:    cssColor("--line", "#2a2a2a"),
-      surface: cssColor("--ink-raised", "#161616"),
-      accent:  cssColor("--accent-e", "#fbbf24"),
-      load:    cssColor("--white-s", "#e8e8e8"),
+      text:    cssColor("--fg", "#eef3ff"),
+      dim:     cssColor("--fg-dim", "#9aa5b8"),
+      muted:   cssColor("--fg-muted", "#727d90"),
+      line:    cssColor("--line", "#1b2433"),
+      surface: cssColor("--ink-raised", "#0b111c"),
+      accent:  cssColor("--accent-e", "#eef3ff"),
+      load:    cssColor("--white-s", "#eef3ff"),
+      solar:   cssColor("--amber", "#ffe14d"),
+      stores:  cssColor("--cyan", "#18d9ff"),
+      gives:   cssColor("--energy-gives", "#ffb000"),
+      grid:    cssColor("--red-e", "#ff5fa8"),
+      car:     cssColor("--violet", "#b69cff"),
+      live:    cssColor("--live", "#83f52c"),
     };
     return _chartColors;
   }
@@ -1604,16 +1635,16 @@
 
     // Tooltip box — labels match current view
     var labels = chartView === "energy" ? [
-      { name: "Import",     data: chartHistory.e_import,     color: "#ef4444" },
-      { name: "Export",     data: chartHistory.e_export,     color: "#22c55e" },
-      { name: "PV",         data: chartHistory.e_pv,         color: "#10b981" },
-      { name: "Charged",    data: chartHistory.e_charged,    color: "#3b82f6" },
-      { name: "Discharged", data: chartHistory.e_discharged, color: "#f59e0b" },
+      { name: "Import",     data: chartHistory.e_import,     color: C.grid },
+      { name: "Export",     data: chartHistory.e_export,     color: C.grid, dash: true },
+      { name: "PV",         data: chartHistory.e_pv,         color: C.solar },
+      { name: "Charged",    data: chartHistory.e_charged,    color: C.stores },
+      { name: "Discharged", data: chartHistory.e_discharged, color: C.gives },
       { name: "Load",       data: chartHistory.e_load,       color: C.load },
     ] : (function () {
       var rows = [
-        { name: "Grid", data: chartHistory.grid, color: "#ef4444" },
-        { name: "PV",   data: chartHistory.pv,   color: "#22c55e" },
+        { name: "Grid", data: chartHistory.grid, color: C.grid },
+        { name: "PV",   data: chartHistory.pv,   color: C.solar },
         { name: "Load", data: chartHistory.load, color: C.load },
       ];
       // Battery rows render their target inline as "actual W (→ target W)"
@@ -1633,7 +1664,19 @@
     var ts = chartHistory.timestamps[i] || 0;
     var timeStr = ts > 0 ? new Date(ts).toLocaleTimeString() : "";
     var lineHeight = 16;
+    // Wide enough for the longest row: name, value and target.
     var boxW = 200;
+    if (chartView !== "energy") {
+      labels.forEach(function (lab) {
+        if (i >= lab.data.length) return;
+        var t = tooltipPowerText(lab, i);
+        ctx.font = fontTooltip;
+        var need = 30 + ctx.measureText(lab.name).width + ctx.measureText(t.actual).width;
+        ctx.font = fontTooltipS;
+        if (t.target) need += 8 + ctx.measureText(t.target).width;
+        boxW = Math.max(boxW, Math.ceil(need));
+      });
+    }
     var boxH = (labels.length + 1) * lineHeight + 10;
 
     // Position tooltip (avoid going off-screen)
@@ -1642,7 +1685,7 @@
     var boxY = l.pad.top + 5;
 
     ctx.fillStyle = C.surface;
-    ctx.strokeStyle = C.grid;
+    ctx.strokeStyle = C.line;
     ctx.lineWidth = 1;
     ctx.fillRect(boxX, boxY, boxW, boxH);
     ctx.strokeRect(boxX, boxY, boxW, boxH);
@@ -1654,8 +1697,20 @@
     labels.forEach(function (lab, idx) {
       if (i >= lab.data.length) return;
       var y = boxY + (idx + 2) * lineHeight - 4;
-      ctx.fillStyle = lab.color;
-      ctx.fillRect(boxX + 6, y - 8, 8, 8);
+      if (lab.dash) {
+        // A dashed series gets a dashed mark, as in the legend.
+        ctx.strokeStyle = lab.color;
+        ctx.lineWidth = 2;
+        ctx.setLineDash([3, 2]);
+        ctx.beginPath();
+        ctx.moveTo(boxX + 6, y - 4);
+        ctx.lineTo(boxX + 14, y - 4);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      } else {
+        ctx.fillStyle = lab.color;
+        ctx.fillRect(boxX + 6, y - 8, 8, 8);
+      }
       ctx.fillStyle = lab.dim ? C.muted : C.text;
       ctx.fillText(lab.name, boxX + 18, y);
       ctx.textAlign = "right";
@@ -1663,16 +1718,16 @@
         ctx.fillStyle = C.text;
         ctx.fillText(lab.data[i].toFixed(2) + " kWh", boxX + boxW - 6, y);
       } else {
-        var actual = formatW(lab.data[i]);
+        var text = tooltipPowerText(lab, i);
         ctx.fillStyle = C.text;
-        ctx.fillText(actual, boxX + boxW - 6, y);
-        // Inline target as dim "(→ -674 W)" so user sees commanded vs actual
-        // in one glance. Skip when target is 0 to reduce visual noise.
-        if (lab.target && i < lab.target.length && Math.abs(lab.target[i]) > 1) {
-          var actualW = ctx.measureText(actual).width;
+        ctx.fillText(text.actual, boxX + boxW - 6, y);
+        // Inline target as dim "→ 674 W discharge" so user sees commanded vs
+        // actual in one glance.
+        if (text.target) {
+          var actualW = ctx.measureText(text.actual).width;
           ctx.fillStyle = C.dim;
           ctx.font = fontTooltipS;
-          ctx.fillText("→ " + formatW(lab.target[i]), boxX + boxW - 10 - actualW, y);
+          ctx.fillText(text.target, boxX + boxW - 10 - actualW, y);
           ctx.font = fontTooltip;
         }
       }
@@ -1690,7 +1745,7 @@
     var x = l.pad.left + l.plotW * (ts - l.windowStart) / l.totalMs;
 
     // Vertical line
-    ctx.strokeStyle = "rgba(251,191,36,0.4)";
+    ctx.strokeStyle = hexAlpha(C.text, 0.4);
     ctx.lineWidth = 1;
     ctx.setLineDash([2, 2]);
     ctx.beginPath();
@@ -1701,12 +1756,12 @@
 
     // Tooltip box for forecast values
     var labels = [
-      { name: "PV pred",   val: -a.pv_w,  color: "#86efac" },
-      { name: "Load pred", val: a.load_w, color: "#fde68a" },
-      { name: "Battery",   val: a.battery_w, color: "#f59e0b", showSign: true },
-      { name: "Grid",      val: a.grid_w,    color: "#ef4444", showSign: true },
-      { name: "SoC",       val: a.soc != null ? Math.round(a.soc * 100) + "%" : "—", color: "#60a5fa", literal: true },
-      { name: "Price",     val: fmtPricePerKwh(a.price_ore), color: "#fbbf24", literal: true },
+      { name: "PV pred",   val: -a.pv_w,  color: C.solar },
+      { name: "Load pred", val: a.load_w, color: C.load },
+      { name: "Battery",   val: a.battery_w, color: a.battery_w < 0 ? C.gives : C.stores, showSign: true },
+      { name: "Grid",      val: a.grid_w,    color: C.grid, showSign: true },
+      { name: "SoC",       val: a.soc != null ? Math.round(a.soc * 100) + "%" : "—", color: C.stores, literal: true },
+      { name: "Price",     val: fmtPricePerKwh(a.price_ore), color: hexAlpha(C.text, 0.5), literal: true },
     ];
 
     var lineHeight = 16;
@@ -1736,8 +1791,7 @@
       ctx.fillText(lab.name, boxX + 18, y);
       ctx.fillStyle = C.text;
       ctx.textAlign = "right";
-      var val = lab.literal ? lab.val : formatW(lab.val);
-      ctx.fillText(val, boxX + boxW - 6, y);
+      ctx.fillText(forecastRowText(lab), boxX + boxW - 6, y);
       ctx.textAlign = "left";
     });
 
@@ -1772,15 +1826,19 @@
     });
   }
 
-  function v2xCommand(driver, powerW) {
+  // v2xCommand sends force_off_grid only when the operator confirmed a
+  // forced charge off the grid (offGridForceConfirmed).
+  function v2xCommand(driver, powerW, forceOffGrid) {
+    var body = {
+      action: powerW === 0 ? "v2x_stop" : "v2x_set_power",
+      driver: driver,
+      power_w: powerW,
+    };
+    if (forceOffGrid) body.force_off_grid = true;
     return apiFetch("/api/v2x/command", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action: powerW === 0 ? "v2x_stop" : "v2x_set_power",
-        driver: driver,
-        power_w: powerW,
-      }),
+      body: JSON.stringify(body),
     }).then(function (res) {
       if (!res.ok) {
         return parseResponseError(res).then(function (msg) { throw new Error(msg); });
@@ -1806,8 +1864,11 @@
     return actions;
   }
 
-  function formatOptionalW(w) {
-    return w == null ? "—" : formatW(w);
+  // offGridForceConfirmed asks before a charge is forced off the grid (the
+  // V2X panel and the EV Charge now button). The text lives in offgrid.js.
+  function offGridForceConfirmed(name, power) {
+    var text = window.ftwOffGridForceConfirm ? window.ftwOffGridForceConfirm(name, power) : "";
+    return !!text && window.confirm(text);
   }
 
   // ---------------------------------------------------------------------
@@ -1863,17 +1924,24 @@
         if (v2xAction === "discharge" && powerW < 0) {
           if (!window.confirm("Discharge " + v2xName + " at " + formatW(powerW) + "?")) return;
         }
+        // Off the grid a charge is a forced charge: ask first, with the warning
+        // spelled out. Cancel sends nothing.
+        var forceOffGrid = false;
+        if (v2xAction === "charge" && powerW > 0 && document.body.classList.contains("is-offgrid")) {
+          if (!offGridForceConfirmed(v2xName, formatW(powerW))) return;
+          forceOffGrid = true;
+        }
 
         v2xBtn.disabled = true;
         if (status) {
           status.className = "v2x-command-status";
-          status.textContent = "Sending " + formatW(powerW) + "…";
+          status.textContent = "Sending " + formatPower(powerW, "v2x") + "…";
         }
-        v2xCommand(v2xName, powerW)
+        v2xCommand(v2xName, powerW, forceOffGrid)
           .then(function () {
             if (status) {
               status.className = "v2x-command-status ok";
-              status.textContent = powerW === 0 ? "Stopped" : "Sent " + formatW(powerW);
+              status.textContent = powerW === 0 ? "Stopped" : "Sent " + formatPower(powerW, "v2x");
             }
             setTimeout(fetchStatus, 600);
           })
@@ -1987,7 +2055,7 @@
         var v2xClass = v2xWVal < -100 ? "stat-ok" : (v2xWVal > 100 ? "stat-warn" : (connected ? "stat-warn" : "stat-dim"));
         var vehicleSoc = d.v2x_vehicle_soc != null ? formatSoc(d.v2x_vehicle_soc) : "—";
         var dcSummary = (d.v2x_dc_w != null || d.v2x_dc_v != null || d.v2x_dc_a != null)
-          ? formatOptionalW(d.v2x_dc_w) + " · " +
+          ? (d.v2x_dc_w == null ? "—" : formatPower(d.v2x_dc_w, "v2x")) + " · " +
             (d.v2x_dc_v != null ? d.v2x_dc_v.toFixed(0) + " V" : "—") + " · " +
             (d.v2x_dc_a != null ? d.v2x_dc_a.toFixed(1) + " A" : "—")
           : "—";
@@ -2005,7 +2073,7 @@
         body =
           '<div class="driver-stats">' +
           '  <span class="stat-label">State</span><span class="stat-value ' + v2xClass + '">' + escHtml(statusLabel) + '</span>' +
-          '  <span class="stat-label">Power</span><span class="stat-value">' + formatW(v2xWVal) + '</span>' +
+          '  <span class="stat-label">Power</span><span class="stat-value">' + formatPower(v2xWVal, "v2x") + '</span>' +
           '  <span class="stat-label">Vehicle SoC</span><span class="stat-value">' + vehicleSoc + '</span>' +
           '  <span class="stat-label">DC</span><span class="stat-value">' + escHtml(dcSummary) + '</span>' +
           '  <span class="stat-label">Session</span><span class="stat-value">' + escHtml(session) + '</span>' +
@@ -2055,21 +2123,24 @@
         // Battery target + tracking deviation. Skip if no dispatch (planner
         // hasn't run) OR this driver has no battery (target meaningless).
         var batteryRow =
-          '  <span class="stat-label">Battery</span><span class="stat-value">' + formatW(batWVal) + "</span>";
+          '  <span class="stat-label">Battery</span><span class="stat-value">' + formatPower(batWVal, "battery") + "</span>";
         var disp = (dispatchByDriver || {})[name];
         if (disp && d.bat_w != null && !d.observe_only) {
-          var dev = batWVal - disp.target_w;
+          // The same gap the words below describe, so a warning colour
+          // never sits on "on target".
+          var dev = powerWords().trackingGap(batWVal, disp.target_w);
           var devClass = Math.abs(dev) > 200 ? "stat-warn" : "stat-dim";
+          var row = batteryRowParts(batWVal, disp.target_w);
           batteryRow =
-            '  <span class="stat-label">Battery</span><span class="stat-value">' + formatW(batWVal) +
-            '    <span class="stat-target">→ ' + formatW(disp.target_w) + '</span>' +
-            '    <span class="' + devClass + '">Δ ' + formatW(dev) + '</span>' +
+            '  <span class="stat-label">Battery</span><span class="stat-value">' + row.actual +
+            '    <span class="stat-target">' + row.target + '</span>' +
+            '    <span class="' + devClass + '">' + row.tracking + '</span>' +
             "</span>";
         }
 
         body =
           '<div class="driver-stats">' +
-          '  <span class="stat-label">Meter</span><span class="stat-value">' + formatW(meterW) + "</span>" +
+          '  <span class="stat-label">Meter</span><span class="stat-value">' + formatPower(meterW, "grid") + "</span>" +
           '  <span class="stat-label">PV</span><span class="stat-value">' + formatW(-pvWVal) + "</span>" +
           batteryRow +
           (d.observe_only
@@ -2121,30 +2192,11 @@
     });
   }
 
-  function renderDispatch(dispatch) {
-    // index.html no longer has #dispatch-list — graceful no-op if missing
-    if (!dispatchList) return;
-    dispatchList.innerHTML = "";
-    dispatch.forEach(function (d) {
-      var item = document.createElement("div");
-      item.className = "dispatch-item";
-      item.innerHTML =
-        '<span class="dispatch-driver">' + escHtml(d.driver) + "</span>" +
-        "<span>" +
-        '<span class="dispatch-target">' + formatW(d.target_w) + "</span>" +
-        (d.clamped ? '<span class="dispatch-clamped">CLAMPED</span>' : "") +
-        "</span>";
-      dispatchList.appendChild(item);
-    });
-    if (dispatch.length === 0) {
-      dispatchList.innerHTML = '<div class="dispatch-item" style="color:var(--text-dim)">No dispatch targets</div>';
-    }
-  }
 
-  function escHtml(str) {
-    var div = document.createElement("div");
-    div.textContent = str;
-    return div.innerHTML;
+  // Names also go inside quoted attributes, so quotes are escaped too.
+  function escHtml(s) {
+    return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   }
 
   // ---- API ----
@@ -2175,11 +2227,35 @@
       return res;
     });
   }
+  // One car's goal, from the cars card, plugged in or not. After each save
+  // the modal reads the cars again, so it shows what the box holds.
+  function openCarGoal(ui, car) {
+    var modal = document.getElementById("car-goal-modal");
+    var title = document.getElementById("car-goal-modal-title");
+    var body = document.getElementById("car-goal-modal-body");
+    if (!modal || !title || !body) return;
+    function refresh() {
+      return fetchStatus().then(function () {
+        return lastCars.find(function (c) { return c.id === car.id; }) || null;
+      });
+    }
+    function show(c) {
+      title.textContent = c.name;
+      body.replaceChildren(buildCarGoal(ui, c, siteHasPV(lastStatusPayload), { refresh: refresh, rebuild: show }));
+    }
+    show(car);
+    modal.open();
+  }
   function updateCars() {
     carsUI.then(function (ui) {
       var host = document.getElementById("overview-cars");
       if (!ui || !host) return;
-      if (!carsCard) carsCard = ui.createCarsCard(document, host, { onOpenCharger: openChargerOf });
+      if (!carsCard) {
+        carsCard = ui.createCarsCard(document, host, {
+          onOpenCharger: openChargerOf,
+          onSetGoal: function (car) { openCarGoal(ui, car); },
+        });
+      }
       carsCard.update({
         cars: lastCars, loadpoints: chargingNoticePoints, fetchedAt: carsFetchedAt, now: Date.now(),
         fresh: !document.hidden && Date.now() - carsFetchedAt < 15000,
@@ -2283,7 +2359,7 @@
       boundedApiRead("/api/health", function (r) { return r.ok ? r.json() : null; })
         .catch(function () { return null; })
         .then(function (health) {
-          updateHistoryMigration(health);
+          showBoxHealth(health);
           return health;
         }),
     ])
@@ -2294,8 +2370,9 @@
         var health = results[3];
         lastStatusPayload = data;
         // Surface DB corruption-recovery events (boot-time, immutable per
-        // process) as a top banner. Tolerant: health may be null.
-        try { updateStorageBanner(health && health.storage); }
+        // process) and damage the nightly disk check found as a top banner.
+        // Tolerant: health may be null.
+        try { updateStorageBanner(health && health.storage, health && health.disk); }
         catch (eSb) { /* silent */ }
         if (lp && Array.isArray(lp.loadpoints)) {
           loadpointsFetchedAt = Date.now();
@@ -2310,7 +2387,7 @@
           carsFetchedAt = Date.now();
         }
         updateChargingNotice(lp);
-        setConnected(true);
+        setConnected(true, data);
         if (firstLoad) { firstLoad = false; }
         if (setupBannerShown) { hideSetupBanner(); }
         // Always refresh timestamp on successful fetch
@@ -2369,20 +2446,63 @@
     }
   }
 
-  // ---- Storage-health banner (DB corruption auto-recovered) ----
-  // storage = { state, cache, last_event_ms, detail } from /api/health.
-  // Heal events are set once at boot and never change, so a session-scoped
-  // dismissal (keyed on the event) hides it without losing a fresh alert
-  // after a later restart.
-  function updateStorageBanner(storage) {
+  // The battery's minimum charge levels with where each came from, and the
+  // backup time. All text comes from battery-floors.js; nothing numeric lives
+  // here. Hidden when Core's status carries no floors.
+  function updateBatteryFloors(data, loadW) {
+    var el = document.getElementById("bat-floors");
+    if (!el) return;
+    var lines = window.ftwBatteryFloorLines ? window.ftwBatteryFloorLines(data, loadW) : [];
+    el.hidden = !lines.length;
+    el.textContent = "";
+    lines.forEach(function (line) {
+      var div = document.createElement("div");
+      div.textContent = line;
+      el.appendChild(div);
+    });
+  }
+
+  function updateOffGridBanner(view) {
+    var el = document.getElementById("offgrid-banner");
+    if (!el) return;
+    if (!view) {
+      el.hidden = true;
+      return;
+    }
+    el.hidden = false;
+    var kicker = document.getElementById("offgrid-banner-kicker");
+    var text = document.getElementById("offgrid-banner-text");
+    var list = document.getElementById("offgrid-banner-lines");
+    if (kicker) kicker.textContent = view.title || "Off the grid";
+    if (text) text.textContent = view.text || "";
+    if (list) {
+      var lines = window.ftwOffGridLines ? window.ftwOffGridLines(view) : [];
+      list.textContent = "";
+      lines.slice(1).forEach(function (line) {
+        var li = document.createElement("li");
+        li.textContent = line;
+        list.appendChild(li);
+      });
+    }
+  }
+
+  // ---- Storage-health banner ----
+  // From /api/health: storage = { state, cache, history, last_event_ms,
+  // detail } is a database repaired at boot, disk = { status, summary } the
+  // nightly disk check. Damage that is there now goes before a repair that is
+  // done. A session-scoped dismissal is keyed on what the banner says, so a
+  // fresh alert shows again.
+  function updateStorageBanner(storage, disk) {
     var existing = document.getElementById("storage-banner");
-    var bad = !!storage && (
+    var damaged = !!disk && disk.status === "damaged";
+    var bad = damaged || !!storage && (
       (storage.state && storage.state !== "ok") ||
-      (storage.cache && storage.cache !== "ok")
+      (storage.cache && storage.cache !== "ok") ||
+      (storage.history && storage.history !== "ok")
     );
     if (!bad) { if (existing) existing.remove(); return; }
 
-    var key = String(storage.last_event_ms || storage.detail || "1");
+    var key = damaged ? "disk:" + disk.summary : String(storage.last_event_ms || storage.detail || "1");
     try {
       if (sessionStorage.getItem("ftw-storage-banner-dismissed") === key) {
         if (existing) existing.remove();
@@ -2390,17 +2510,18 @@
       }
     } catch (e) { /* sessionStorage unavailable — show anyway */ }
 
-    var detail = storage.detail || "Database recovered from a problem.";
+    var detail = damaged ? disk.summary : storage.detail || "Database recovered from a problem.";
     if (existing) {
       var t = existing.querySelector(".storage-banner-text");
       if (t) t.textContent = detail;
+      existing.classList.toggle("is-damaged", damaged);
       existing.setAttribute("data-key", key);
       return;
     }
 
     var banner = document.createElement("div");
     banner.id = "storage-banner";
-    banner.className = "storage-banner";
+    banner.className = damaged ? "storage-banner is-damaged" : "storage-banner";
     banner.setAttribute("data-key", key);
 
     var tag = document.createElement("span");
@@ -2522,9 +2643,9 @@
   // The dashboard no longer hard-codes which modes exist or how they're
   // labelled. GET /api/modes returns every selectable mode with a label,
   // tooltip, and tier; we render `primary` into the strategy row and
-  // `advanced` behind the "Manual…" toggle (hidden modes are valid but not
-  // shown). This is the UI-side counterpart to the HA discovery fix — both
-  // surfaces derive from control.AllModes, so they can't drift.
+  // `advanced` behind the "Manual…" toggle. This is the UI-side
+  // counterpart to the HA discovery fix — both surfaces derive from
+  // control.AllModes, so they can't drift.
   //
   // /api/modes is static, non-sensitive metadata, so it rides a plain fetch
   // (not the frequently-polled status path). If it fails — offline
@@ -2547,7 +2668,7 @@
         if (!modes.length) return false;
         var frags = { primary: document.createDocumentFragment(), advanced: document.createDocumentFragment() };
         modes.forEach(function (m) {
-          if (m.tier !== "primary" && m.tier !== "advanced") return; // skip hidden
+          if (m.tier !== "primary" && m.tier !== "advanced") return;
           // Household prefs on the Plan card replaced Passive/Active as
           // the primary knobs. Catalog keys stay primary for HA/app.
           if (String(m.key || "").indexOf("planner_") === 0) return;
@@ -2571,19 +2692,6 @@
       });
   }
 
-  // Fire-and-forget wrappers around postJson. postJson itself rethrows
-  // so callers that chain .then/.finally behave correctly;
-  // here we explicitly mark the rejection handled so the browser
-  // doesn't log "Uncaught (in promise)" on every network hiccup.
-  // postJson has already console.warn'd the failure.
-  function setTarget(w) {
-    postJson("/api/target", { grid_target_w: w }).catch(function () {});
-  }
-
-  function setPeakLimit(w) {
-    postJson("/api/peak_limit", { peak_limit_w: w }).catch(function () {});
-  }
-
   // POST the new hard-rule peak ceiling. 0 = disabled (operator opted
   // out of tariff protection — only the physical fuse applies).
   // Returns the postJson promise so callers can clear dirty + show
@@ -2592,12 +2700,15 @@
     return postJson("/api/peak_import_ceiling", { peak_import_ceiling_w: w });
   }
 
+  // Fire and forget. postJson has already console.warn'd a failure and
+  // rethrows it for callers that chain; marking it handled here keeps the
+  // browser from logging "Uncaught (in promise)" on a network hiccup.
   function setBatteryCoversEV(enabled) {
     postJson("/api/battery_covers_ev", { enabled: !!enabled }).catch(function () {});
   }
 
   function postJson(url, body) {
-    // CONTROL write — strict (FIX-B). Covers /api/target, /api/peak_limit,
+    // CONTROL write — strict (FIX-B). Covers /api/target,
     // /api/peak_import_ceiling, /api/battery_covers_ev,
     // /api/ev/command, … (every state-changing dashboard knob routes here).
     return apiFetch(url, {
@@ -2618,7 +2729,20 @@
       });
   }
 
-  function setConnected(ok) {
+  // A later answer wins: a paint queued behind the module load must not
+  // relight LIVE after the connection was lost.
+  var freshnessSeq = 0;
+  function openSettingsTab(tab) {
+    return function () {
+      if (window.FTWSettings && typeof window.FTWSettings.open === "function") window.FTWSettings.open(tab);
+    };
+  }
+  var openDevicesSettings = openSettingsTab("devices");
+  var openPriceSettings = openSettingsTab("price");
+
+  // ok says the box answered this poll; data is that answer. LIVE is lit
+  // only when every device in it answers as well (overview-freshness.js).
+  function setConnected(ok, data) {
     // update-badge.js is deferred, so on the first tick or two the element
     // may not have upgraded yet and the method is absent. Polling re-asserts
     // this every cycle and the component defaults to connected, which is
@@ -2626,13 +2750,25 @@
     if (updateBadge && typeof updateBadge.setConnected === "function") {
       updateBadge.setConnected(ok);
     }
+    var seq = ++freshnessSeq;
     if (ok) {
-      if (overviewHealth) overviewHealth.classList.add("is-connected");
-      if (overviewHealthLabel) overviewHealthLabel.textContent = "Live";
+      overviewFreshnessUI.then(function (ui) {
+        if (seq !== freshnessSeq) return;
+        if (ui) {
+          ui.paintOverviewFreshness(document, data, openDevicesSettings);
+          ui.paintPriceAreaNote(document, data, openPriceSettings);
+        } else {
+          if (overviewHealth) overviewHealth.classList.add("is-connected");
+          if (overviewHealthLabel) overviewHealthLabel.textContent = "Connected";
+        }
+      });
       // render() will update lastUpdate with timestamp
     } else {
-      if (overviewHealth) overviewHealth.classList.remove("is-connected");
+      if (overviewHealth) overviewHealth.classList.remove("is-connected", "is-live");
       if (overviewHealthLabel) overviewHealthLabel.textContent = "Connection lost";
+      // What the devices said is as old as the last answer; say nothing.
+      var quiet = document.getElementById("overview-quiet");
+      if (quiet) { quiet.hidden = true; quiet.dataset.key = ""; }
       lastUpdate.textContent = "Connection lost";
     }
   }
@@ -2651,34 +2787,8 @@
       }
     });
   }
-  // Permission to sell from the battery is a deliberate household answer, so
-  // a prefs read that fails or answers with nothing usable lands on the mode
-  // that never exports.
-  var PLANNER_FALLBACK_MODE = "planner_passive_arbitrage";
-  // "Use the plan" — the one control that hands a manually-driven house back
-  // to the planner. Which planner mode that is follows from the household's
-  // own prefs, and the server already maps them (mapped_mode), so the two
-  // surfaces cannot drift. setMode() from here on, so the optimistic paint,
-  // the pending-mode hold and the drawer all behave as they do for a tap.
-  var planUseBtn = document.getElementById("plan-use-btn");
-  if (planUseBtn) {
-    planUseBtn.addEventListener("click", function () {
-      apiFetch("/api/planner/prefs", { headers: { Accept: "application/json" } })
-        .then(function (r) {
-          if (!r.ok) throw new Error("HTTP " + r.status);
-          return r.json();
-        })
-        .then(function (prefs) {
-          var mapped = prefs && prefs.mapped_mode;
-          setMode(typeof mapped === "string" && mapped.indexOf("planner_") === 0
-            ? mapped
-            : PLANNER_FALLBACK_MODE);
-        })
-        .catch(function () {
-          setMode(PLANNER_FALLBACK_MODE);
-        });
-    });
-  }
+  // "Use the plan" lives in plan.js (plan-use.js): it may have to turn the
+  // planner on and restart FTW before it hands the house to the plan.
   var advBtn = document.getElementById("mode-advanced-btn");
   if (advBtn) {
     advBtn.addEventListener("click", function () {
@@ -2694,7 +2804,7 @@
   // poll skips overwrite while dirty. Mirrors the peak slider pattern.
   if (gridTargetSlider) {
     gridTargetSlider.addEventListener("input", function () {
-      gridTargetValue.textContent = formatW(Number(gridTargetSlider.value));
+      gridTargetValue.textContent = formatPower(Number(gridTargetSlider.value), "grid");
       gridTargetDirty = true;
       if (gridTargetSend) gridTargetSend.disabled = false;
     });
@@ -2871,6 +2981,13 @@
     return Math.round(m / 60) + " h";
   }
 
+  // offGridForcedText says why a charger runs while the house is off the
+  // grid, in the banner's language (offgrid.js).
+  function offGridForcedText() {
+    var copy = window.ftwOffGridCopy && window.ftwOffGridLanguage ? window.ftwOffGridCopy(window.ftwOffGridLanguage()) : null;
+    return copy ? copy.forcedCharge : "Charging off the grid on your request.";
+  }
+
   // manualStatusText is the one sentence the Manual tab and the plan strip
   // show while an operator hold runs. It follows the charger, not the
   // request: sent, taken by the charger, charging, not drawing, stalled or
@@ -2886,9 +3003,17 @@
     var since = m.since_ms > 0 ? evFmtElapsed(Date.now() - m.since_ms) : "";
     var sinceP = since ? " (" + since + ")" : "";
     var reason = m.charger_reason ? " Charger reports: " + m.charger_reason + "." : "";
+    // A start/stop charger that sets its own current (own_load_balancing).
+    var ownBalancing = !!(lp.fixed_charge && lp.fixed_charge.own_load_balancing);
+    // The driver reports that the charger's own load balancing lets the car
+    // take too little to start; Core waits up to 15 minutes for it.
+    var balancerA = typeof m.load_balancer_a === "number" && isFinite(m.load_balancer_a) ? Math.round(m.load_balancer_a) + " A" : "";
     var end = lp.manual_release_soc > 0
       ? " Returns to the plan at the estimated " + Math.round(lp.manual_release_soc * 100) + " % target."
       : " Continues until the car stops drawing, you return to the plan, or unplug.";
+    // Off the grid the operator forced this charge (force_off_grid); the
+    // rest of the house stays on the inverter's backup.
+    if (m.off_grid_forced) end = " " + offGridForcedText() + end;
     switch (m.state) {
       case "pausing":
         return "Pause requested. " + ((lp.current_power_w || 0) >= 100 ? formatW(lp.current_power_w) + " is still flowing. " : "") + "Waiting for the charger to stop.";
@@ -2898,13 +3023,25 @@
         return "Charger status is out of date. FTW cannot confirm whether the car is charging.";
       case "charging":
         return ((lp.current_power_w || 0) >= 100
-          ? "Charging at " + formatW(lp.current_power_w) + " — " + reqA + " requested."
+          ? "Charging at " + formatW(lp.current_power_w) + " — " + (ownBalancing
+            ? "the charger sets its own current, up to " + reqA + "." : reqA + " requested.")
           : "The charger reports charging. Waiting for a power reading.") + end;
       case "sent":
         return "FTW received " + reqA + ". Waiting for the charger to confirm the new limit." + sinceP + ((lp.current_power_w || 0) >= 100 ? " Still charging at " + formatW(lp.current_power_w) + "." : "") + end;
       case "accepted":
+        if (balancerA) {
+          return "The charger holds " + cmdA + ", but its load balancing allows " + balancerA + ", too little for the car to start" + sinceP +
+            ". It raises the current slowly once the home uses less, which can take up to 15 minutes." + end;
+        }
+        if (ownBalancing) {
+          return "The charger may run, up to " + cmdA + ". It starts by itself when the home leaves it enough current" + sinceP + "." + reason + end;
+        }
         return "Charger reports a " + cmdA + " limit. Waiting for the car to start drawing…" + sinceP + reason + end;
       case "not_drawing":
+        if (balancerA) {
+          return "The charger’s load balancing still allows only " + balancerA + ", so the car has not started" + sinceP +
+            ". Compare its settings with FTW’s main fuse setting.";
+        }
         return "Charger offers " + cmdA + " but the car is not drawing" + sinceP + "." +
           (reason || " It may be full, or held by its own charge limit or schedule.");
       case "stalled":
@@ -2913,12 +3050,27 @@
           ((lp.current_power_w || 0) >= 100 ? " Still charging at " + formatW(lp.current_power_w) + "." : "") +
           (reason || " Check the car's own charge limit or schedule, then the charger's app.");
       case "limited":
+        if (lp.fixed_charge && (m.limit_reason === "charger_limit" || m.limit_reason === "below_phase_minimum")) {
+          return lp.fixed_charge.problem || lp.fixed_charge.setup_problem || "Start and stop only. This charger needs at least " +
+            lp.fixed_charge.required_w + " W. Check its step in Settings > Chargers.";
+        }
+        if (lp.fixed_charge && (m.limit_reason === "fuse_limit" || m.limit_reason === "import_limit")) {
+          if (ownBalancing && lp.fixed_charge.start_w > 0 && m.limit_reason === "fuse_limit") {
+            return "Waiting for room under the site power limit for the charger’s lowest current, " + lp.fixed_charge.start_w + " W.";
+          }
+          var limit = m.limit_reason === "import_limit" ? "import limit" : "site power limit";
+          return "Waiting for room under the " + limit + " for the full " + m.requested_w + " W step.";
+        }
         if (m.limit_reason === "charger_limit") return "The charger limits this request to " + cmdA + " (" + reqA + " requested).";
+        if (m.limit_reason === "below_phase_minimum") return "Not charging: " + reqA + " is below 6 A on each phase, and no charger runs lower. Ask for 6 A or more.";
         if (m.limit_reason === "fuse_cooldown") {
           return "Paused by site power limits — " + reqA + " requested; charging resumes on its own." + sinceP;
         }
         if (m.limit_reason === "site_meter_stale") {
           return "Paused for safety: site-meter data is stale — " + reqA + " requested; charging resumes when telemetry recovers.";
+        }
+        if (m.limit_reason === "off_grid") {
+          return "Paused: the house is off the grid — " + reqA + " requested; charging resumes when the grid is back.";
         }
         return "Site power limits cap this charge at " + cmdA + " right now (" + reqA + " requested)." + sinceP;
     }
@@ -2968,7 +3120,9 @@
         ? "Charging on plan until " + evFmtClock(lp.plan_next_end_ms) + "." + kwPlanned
         : "Charging.";
       if (lp.commanded_reason === "fuse_limit") {
-        text += " Rate is limited by site power limits right now.";
+        text += " Rate is limited by the main fuse right now.";
+      } else if (lp.commanded_reason === "import_limit") {
+        text += " Rate is limited by the hourly import limit right now.";
       }
     } else if (lp.goal_complete === true) {
       text = "The car confirmed this charging goal is complete.";
@@ -2993,10 +3147,19 @@
       // The specific pauses beat the generic branches — this is the
       // line that stops an operator debugging cable and charger while
       // the box is protecting the main fuse (#1009).
-      text = "Paused by site power limits — the house is using the headroom; charging resumes on its own." + kwPlanned;
+      text = "Paused by the main fuse — the house is using the headroom; charging resumes on its own." + kwPlanned;
+      tone = "var(--text)";
+    } else if (lp.commanded_known && !lp.commanded_w && lp.commanded_reason === "import_limit") {
+      text = "Paused by the hourly import limit — this hour’s import budget is used; charging resumes on its own." + kwPlanned;
       tone = "var(--text)";
     } else if (lp.commanded_known && !lp.commanded_w && lp.commanded_reason === "site_meter_stale") {
       text = "Paused for safety: site-meter data is stale — charging resumes when telemetry recovers.";
+      tone = "var(--text)";
+    } else if (lp.commanded_known && !lp.commanded_w && lp.commanded_reason === "off_grid") {
+      text = "Paused: the house is off the grid — charging resumes when the grid is back.";
+      tone = "var(--text)";
+    } else if (lp.commanded_known && lp.commanded_reason === "off_grid_forced") {
+      text = offGridForcedText();
       tone = "var(--text)";
     } else if (lp.plan_pending) {
       text = "Updating the charging plan…";
@@ -3034,7 +3197,7 @@
       text = "No charging plan yet. Set a ready time, or choose Charge now.";
       tone = "var(--text)";
     } else {
-      text = "No charge window yet for this goal. Choose Charge now if you need to charge immediately.";
+      text = "No charge window yet. Choose Charge now to charge at once.";
     }
     if (lp.plan_pending && !lp.manual_active && text && text.indexOf("Updating the charging plan") < 0) text += " Updating the charging plan…";
     if (lp.manual_save_error) text = (text ? text + " " : "") + "This choice is active now, but could not be saved for restart. FTW is retrying.";
@@ -3209,6 +3372,21 @@
       } else if (setupNote) {
         setupNote.remove();
       }
+      // A charger whose driver only reads it: the plan and the charge buttons
+      // below cannot move it, so the modal says so first.
+      var readOnlyNote = evModalBody.querySelector(".ev-read-only-note");
+      var readOnly = window.FTWDriverControl ? window.FTWDriverControl.loadpointNote(matched) : null;
+      if (readOnly) {
+        if (!readOnlyNote) {
+          readOnlyNote = document.createElement("p");
+          readOnlyNote.className = "ev-read-only-note read-only-note";
+          readOnlyNote.setAttribute("role", "status");
+          evModalBody.insertBefore(readOnlyNote, evModalBody.firstChild);
+        }
+        readOnlyNote.textContent = window.FTWDriverControl.sentence(readOnly);
+      } else if (readOnlyNote) {
+        readOnlyNote.remove();
+      }
       // Plan view: what the box will do with this car (one sentence +
       // the planned windows on a 24 h track) and the car's charge level,
       // which the plan is built from. Mounted once per loadpoint so the
@@ -3237,13 +3415,17 @@
       if (matched) {
         // Rebuild only for a changed charger or a removed goal.
         var supportsVehicleLimit = lps.vehicle_limit_goal_supported === true;
+        var fixedKey = matched.fixed_charge && JSON.stringify([matched.fixed_charge, matched.phases,
+          matched.min_charge_w, matched.max_charge_w, matched.allowed_steps_w]);
         var lpChanged = evControlsEl == null || evControlsLpId !== matched.id ||
+          evControlsEl.fixedKey !== fixedKey ||
           evControlsEl.vehicleLimitSupported !== supportsVehicleLimit;
         if (lpChanged || schedNeedsRebuild || manualNeedsRebuild) {
           if (evControlsEl && evControlsEl.parentNode === evModalBody) {
             evModalBody.removeChild(evControlsEl);
           }
           evControlsEl = buildEvControls(matched, siteHasPV(status), supportsVehicleLimit);
+          evControlsEl.fixedKey = fixedKey;
           evControlsLpId = matched.id;
           schedNeedsRebuild = false;
           manualNeedsRebuild = false;
@@ -3338,6 +3520,7 @@
     battery_hold: "a battery hold took priority",
     core_mode: "the site mode does not allow it",
     fuse_safety_block: "fuse protection stopped it",
+    import_limit_block: "the hourly import limit stopped it",
     restart_lease_invalid: "the saved lease was no longer safe after a restart",
   };
 
@@ -3436,7 +3619,7 @@
     startBtn.style.cursor = "pointer";
     startBtn.style.fontWeight = "600";
     startBtn.style.background = "var(--accent-e)";
-    startBtn.style.color = "#0a0a0a";
+    startBtn.style.color = "var(--on-accent)";
     function renderStartLabel() { startBtn.textContent = "Boost for " + dur.options[dur.selectedIndex].textContent; }
     renderStartLabel();
     dur.addEventListener("change", renderStartLabel);
@@ -3482,6 +3665,17 @@
     legacy.appendChild(legacyText);
     legacy.appendChild(legacyOff);
     box.appendChild(legacy);
+
+    // Self (manual) follows the raw grid meter, so the battery covers the car
+    // as any other load, with no boost and no reserve.
+    var selfNote = document.createElement("small");
+    selfNote.style.display = "none";
+    selfNote.style.marginTop = "0.6rem";
+    selfNote.style.padding = "0.4rem 0.5rem";
+    selfNote.style.borderLeft = "3px solid var(--accent, #888)";
+    selfNote.style.background = "color-mix(in srgb, var(--accent, #888) 8%, transparent)";
+    selfNote.textContent = "Self (manual) is on: the home battery also covers the car. Choose Passive or Active arbitrage to keep the battery for the house.";
+    box.appendChild(selfNote);
 
     startBtn.addEventListener("click", function () {
       var r = parseInt(reserve.value, 10);
@@ -3543,6 +3737,9 @@
       var coverOn = !!(statusNow && statusNow.battery_covers_ev);
       legacy.style.display = coverOn ? "flex" : "none";
       if (!coverOn) legacyOff.disabled = false;
+      // A solar-only car is kept off the battery in every mode.
+      var solarOnly = !!(lpNow && lpNow.surplus_only && !lpNow.manual_active);
+      selfNote.style.display = statusNow && statusNow.mode === "self_consumption" && !coverOn && !solarOnly ? "block" : "none";
     }
 
     update(lp, status);
@@ -3550,7 +3747,7 @@
   }
 
   // buildManualChargeSection renders the Tesla-style manual override: an
-  // amp slider (range = the charger's min/max charge current) plus Start /
+  // amp slider (range = the charger's minimum up to evChargeNowTopW) plus Start /
   // Stop. Start pins a persistent manual hold at the slider's amps,
   // which overrides surplus_only and the plan (the fuse clamp still
   // applies); Stop clears the hold and drops back to whatever mode the
@@ -3562,6 +3759,27 @@
       lp.manual && (lp.manual.requested_w === 0 || lp.manual.state === "paused" || lp.manual.state === "pausing")));
   }
 
+  // evChargeNowTopW is the most a hold can order. Core treats the hold as a
+  // ceiling and floors it to the step table within max_charge_w, so a
+  // one-phase charger rated 7,360 W with a table that stops at 3,680 W
+  // charges at 16 A, not 32.
+  function evChargeNowTopW(lp) {
+    var maxW = (lp && lp.max_charge_w) || 0;
+    var steps = lp && Array.isArray(lp.allowed_steps_w) ? lp.allowed_steps_w : [];
+    var topW = 0;
+    steps.forEach(function (w) {
+      if (w > topW && (maxW <= 0 || w <= maxW)) topW = w;
+    });
+    return topW || maxW;
+  }
+
+  // evChargeNowEndsAt is when a Charge now with a time hands the car back to
+  // the plan, or 0 when it runs until the owner stops it. The apps set a time.
+  function evChargeNowEndsAt(lp) {
+    var ends = lp && lp.manual_active && lp.manual ? Number(lp.manual.expires_at_ms) : 0;
+    return ends > Date.now() ? ends : 0;
+  }
+
   function buildManualChargeSection(lp) {
     var phases = (lp && lp.phases) || 3;
     var voltage = (lp && lp.voltage_v) || 230;
@@ -3570,8 +3788,28 @@
     function aToW(a) { return Math.round(a * perA); }
 
     var minA = Math.max(1, Math.round(wToA((lp && lp.min_charge_w) || 0)) || 6);
-    var maxA = Math.round(wToA((lp && lp.max_charge_w) || 0)) || 16;
+    var topW = evChargeNowTopW(lp);
+    var fixed = lp.fixed_charge;
+    var problem = fixed && fixed.problem;
+    if (fixed && !problem && fixed.site_max_w && topW > fixed.site_max_w) {
+      problem = fixed.setup_problem || "The saved step exceeds the site's " + fixed.site_max_w +
+        " W limit. Review the " + fixed.step_w + " W step in Settings > Chargers.";
+    } else if (fixed && !problem && (phases !== fixed.phases || topW < fixed.required_w)) {
+      problem = fixed.setup_problem || "Start and stop only. This charger needs at least " + fixed.required_w +
+        " W on " + fixed.phases + (fixed.phases === 1 ? " phase." : " phases.") + " Review the step in Settings > Chargers.";
+    }
+    // No charger runs below 6 A a phase: Core orders a top below that at
+    // 6 A (srcfl/ftw#1861).
+    if (topW > 0 && topW < aToW(6)) { topW = aToW(6); }
+    var maxA = Math.round(wToA(topW)) || 16;
     if (maxA <= minA) { maxA = minA + 1; }
+    // orderW is the hold a slider position sends. The top sends the top step
+    // itself: a step off whole amps rounds down, and Core floors the rounded
+    // watts to the step below (10,400 W at 3 × 230 V reads 15 A, and
+    // 15 A = 10,350 W orders 9,700 W).
+    function orderW(a) { return (fixed || a >= maxA) && topW > 0 ? topW : aToW(a); }
+    // orderA is the current that order names: the top is the top step's.
+    function orderA(a) { return fixed ? fixed.amps : Math.round(wToA(orderW(a))); }
 
     var active = !!(lp && lp.manual_active);
     var curA = active ? Math.round(wToA((lp && lp.manual_charge_w) || 0)) : maxA;
@@ -3625,7 +3863,7 @@
     readout.style.color = "var(--fg)";
     function renderReadout() {
       var a = parseInt(slider.value, 10) || minA;
-      readout.textContent = a + " A · " + (aToW(a) / 1000).toFixed(1) + " kW";
+      readout.textContent = orderA(a) + " A · " + (orderW(a) / 1000).toFixed(1) + " kW";
     }
     renderReadout();
     var currentEditingUntil = 0;
@@ -3633,8 +3871,8 @@
 
     row.appendChild(slider);
     row.appendChild(readout);
-    row.hidden = !active;
-    row.style.display = active ? "flex" : "none";
+    row.hidden = !!fixed || !active;
+    row.style.display = row.hidden ? "none" : "flex";
     box.appendChild(row);
 
     // Status line.
@@ -3645,8 +3883,17 @@
     status.style.minHeight = "1em";
     status.setAttribute("role", "status");
     status.setAttribute("aria-live", "polite");
-    var idleText = "Starts at up to " + maxA + " A · " + (aToW(maxA) / 1000).toFixed(1) + " kW. Ignores the goal and solar rule until you return to the plan or unplug.";
-    status.textContent = active ? "Changes apply when you release the slider." : idleText;
+    var idleText = "Starts at up to " + orderA(maxA) + " A · " + (orderW(maxA) / 1000).toFixed(1) + " kW. Ignores the goal and solar rule until you return to the plan or unplug.";
+    var activeText = "Changes apply when you release the slider.";
+    if (fixed) {
+      idleText = "Start and stop only. Requests " + fixed.amps + " A per phase when " + topW + " W fits. Ignores the goal and solar rule until you return to the plan or unplug.";
+      activeText = "Start and stop only. Pause charging or return to the plan to end this request.";
+      if (fixed.own_load_balancing && fixed.start_w > 0) {
+        idleText = "Start and stop only. Starts when " + fixed.start_w + " W fits; the charger then sets its own current, up to " + fixed.amps +
+          " A per phase. Ignores the goal and solar rule until you return to the plan or unplug.";
+      }
+    }
+    status.textContent = problem || (active ? activeText : idleText);
     box.appendChild(status);
 
     // Start / Stop buttons.
@@ -3659,6 +3906,7 @@
     startBtn.type = "button";
     startBtn.textContent = "Charge now";
     startBtn.hidden = active;
+    startBtn.disabled = !!problem;
     startBtn.style.flex = "1";
     startBtn.style.padding = "0.4rem 0.6rem";
     startBtn.style.border = "none";
@@ -3666,7 +3914,7 @@
     startBtn.style.cursor = "pointer";
     startBtn.style.fontWeight = "600";
     startBtn.style.background = "var(--accent-e)";
-    startBtn.style.color = "#0a0a0a";
+    startBtn.style.color = "var(--on-accent)";
 
     var stopBtn = document.createElement("button");
     stopBtn.type = "button";
@@ -3700,6 +3948,10 @@
     var lastD = null;
     var busy = false;
     var holdLineUntil = 0;
+    function endsText() {
+      var ends = evChargeNowEndsAt(lastLp);
+      return ends ? "Back to the plan at " + new Date(ends).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) + ". " : "";
+    }
     function renderStatus() {
       var on = !!(lastLp && lastLp.manual_active);
       var paused = evIsPaused(lastLp);
@@ -3709,18 +3961,24 @@
         stopBtn.hidden = !on && !restore;
         stopBtn.disabled = !on && !restore;
         eyebrow.hidden = !on || paused || restore;
-        row.hidden = !on || paused || restore;
-        row.style.display = on && !paused && !restore ? "flex" : "none";
+        row.hidden = !!fixed || !on || paused || restore;
+        row.style.display = row.hidden ? "none" : "flex";
         pauseBtn.hidden = paused;
         pauseBtn.disabled = false;
         stopBtn.textContent = paused || restore ? "Resume plan" : "Return to plan";
         stopBtn.style.opacity = on || restore ? "1" : "0.5";
         startBtn.hidden = on && !paused && !restore;
         if (!on || paused || restore) { slider.value = String(maxA); renderReadout(); }
-        startBtn.disabled = false;
+        startBtn.disabled = !!problem;
       }
       if (busy || Date.now() < holdLineUntil) return;
-      status.textContent = restore ? "Choose Charge now to request charging, Resume plan to use your goal, or Pause charging to request a stop." : paused ? "The goal and solar rule wait until you resume the plan. Charge now starts immediately." : on ? "Changes apply when you release the slider." : idleText;
+      if (problem) { status.textContent = problem; return; }
+      if (fixed && on && !paused && !restore && lastLp.manual_charge_w < fixed.required_w) {
+        startBtn.hidden = false;
+        status.textContent = "The current request is below the " + fixed.required_w + " W minimum. Choose Charge now for the full step.";
+        return;
+      }
+      status.textContent = restore ? "Choose Charge now to request charging, Resume plan to use your goal, or Pause charging to request a stop." : paused ? "The goal and solar rule wait until you resume the plan. Charge now requests a start when there is room." : on ? endsText() + activeText : idleText;
     }
     function update(nextLp, d) {
       if (nextLp) lastLp = nextLp;
@@ -3741,6 +3999,41 @@
       });
     }
 
+    // forcedStart starts a charge off the grid once the operator confirmed
+    // it. It goes through /api/ev/command with force_off_grid, the one
+    // path that forces a charge; Pause, Return to plan and the slider keep
+    // using manual_hold, and the force ends with the hold.
+    function forcedStart() {
+      if (busy) return;
+      var a = parseInt(slider.value, 10) || minA;
+      if (!offGridForceConfirmed(lp.driver_name || lp.id, a + " A · " + (orderW(a) / 1000).toFixed(1) + " kW")) return;
+      busy = true;
+      slider.disabled = true;
+      stopBtn.disabled = true;
+      startBtn.disabled = true;
+      pauseBtn.disabled = true;
+      status.textContent = "Asking FTW for a forced charge…";
+      evWrite("/api/ev/command", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "ev_start", driver: lp.driver_name, force_off_grid: true }),
+      }).then(failOn).then(function () {
+        busy = false;
+        slider.disabled = false;
+        status.textContent = "FTW received the forced charge. Waiting for the charger…";
+        holdLineUntil = Date.now() + 6000;
+        refreshEvModalAfterWrite();
+      }).catch(function (e) {
+        busy = false;
+        slider.disabled = false;
+        startBtn.disabled = false;
+        stopBtn.disabled = !lastLp.manual_active;
+        pauseBtn.disabled = false;
+        status.textContent = "Request not confirmed: " + ((e && e.message) || "try again") + ".";
+        holdLineUntil = Infinity;
+      });
+    }
+
     function requestCharge(pause) {
       pause = pause === true;
       if (busy) return;
@@ -3750,21 +4043,23 @@
       startBtn.disabled = true;
       var a = parseInt(slider.value, 10) || minA;
       pauseBtn.disabled = true;
-      status.textContent = pause ? "Sending pause request…" : "Asking FTW for " + a + " A…";
+      status.textContent = pause ? "Sending pause request…" : "Asking FTW for " + orderA(a) + " A…";
       // CONTROL write — strict (FIX-B): persistent manual hold (hold_s:0)
-      // with no SoC release — see the note above the slider.
+      // with no SoC release — see the note above the slider. A new current
+      // keeps the time a running Charge now has left.
+      var ends = pause || evIsPaused(lastLp) ? 0 : evChargeNowEndsAt(lastLp);
       evWrite("/api/loadpoints/" + encodeURIComponent(lp.id) + "/manual_hold", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          power_w: pause ? 0 : aToW(a),
-          hold_s: 0,
+          power_w: pause ? 0 : orderW(a),
+          hold_s: ends ? Math.max(1, Math.round((ends - Date.now()) / 1000)) : 0,
           phase_mode: phases === 1 ? "1p" : "3p",
         }),
       }).then(failOn).then(function () {
         busy = false;
         slider.disabled = false;
-        status.textContent = pause ? "Pause requested. Waiting for the charger to stop…" : "FTW received " + a + " A. Waiting for the charger…";
+        status.textContent = pause ? "Pause requested. Waiting for the charger to stop…" : "FTW received " + orderA(a) + " A. Waiting for the charger…";
         holdLineUntil = Date.now() + 6000;
         refreshEvModalAfterWrite(); // read the hold and charger response without rebuilding focused inputs
       }).catch(function (e) {
@@ -3777,9 +4072,16 @@
         holdLineUntil = Infinity;
       });
     }
-    startBtn.addEventListener("click", function () { requestCharge(false); });
+    // Off the grid Charge now is a forced charge: ask first. Elsewhere it is
+    // the ordinary manual hold.
+    startBtn.addEventListener("click", function () {
+      if (problem) return;
+      if (document.body && document.body.classList.contains("is-offgrid")) { forcedStart(); return; }
+      requestCharge(false);
+    });
     pauseBtn.addEventListener("click", function () { requestCharge(true); });
     slider.addEventListener("change", function () {
+      if (fixed) return;
       if (lastLp.manual_active) requestCharge();
     });
 
@@ -4107,8 +4409,10 @@
     return { el: wrap, update: update };
   }
 
-  // Solar is a rule of the plan. A manual hold overrides it.
-  function buildPVModeSection(lp) {
+  // Solar is a rule of the plan. A manual hold overrides it. io is where
+  // the choice is saved: the charger's (the default) or one car's.
+  function buildPVModeSection(lp, io) {
+    io = io || chargerGoalIO(lp);
     var soBox = document.createElement("div");
     soBox.style.marginTop = "0.7rem";
     var soWrap = document.createElement("label");
@@ -4144,15 +4448,11 @@
       failure = "";
       soCb.disabled = true;
       soStatus.textContent = "Applying solar rule…";
-      evWrite("/api/loadpoints/" + encodeURIComponent(lp.id) + "/target", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ surplus_only: on }),
-      }).then(function (r) {
+      io.saveSurplus(on).then(function (r) {
         if (!r.ok) return r.json().then(function (j) { throw new Error(j.error || ("HTTP " + r.status)); });
         soStatus.textContent = "Solar rule saved. Reading the plan…";
         // Keep it pending until the read finishes; a poll cannot undo the choice.
-        return refreshEvModalAfterWrite();
+        return io.saved();
       }).catch(function (e) {
         failure = "Solar rule not confirmed: " + e.message;
       }).finally(function () { busy = false; update(latest); });
@@ -4168,9 +4468,11 @@
   // home battery threshold for spare solar. Persisted across
   // restarts; the backend rolls the deadline forward daily when Recurring
   // is set and arms the surplus-grab when the home battery is at/above the
-  // threshold (5 pp release hysteresis).
-  function buildScheduleSection(lp, hasPV, supportsVehicleLimit) {
-    var sched = (lp && lp.schedule) || {};
+  // threshold (5 pp release hysteresis). goalIO is the goal it edits: the
+  // charger's (the default) or one car's (carGoalIO).
+  function buildScheduleSection(lp, hasPV, supportsVehicleLimit, goalIO) {
+    var io = goalIO || chargerGoalIO(lp);
+    var sched = io.schedule;
     // The ready time is on the household clock, the box's zone, wherever
     // the browser is.
     supportsVehicleLimit = supportsVehicleLimit === true;
@@ -4197,9 +4499,9 @@
     // tomorrow morning's target tonight before plugging in. Show a
     // small hint when the loadpoint isn't currently connected so saved
     // edits don't feel inert: they'll apply at the next plug-in.
-    if (lp && !lp.plugged_in) {
+    if (io.note) {
       var unpluggedHint = document.createElement("div");
-      unpluggedHint.textContent = "Car not plugged in. Edits are saved and apply at next plug-in.";
+      unpluggedHint.textContent = io.note;
       unpluggedHint.style.fontSize = "0.72rem";
       unpluggedHint.style.color = "var(--text-dim)";
       unpluggedHint.style.marginBottom = "0.5rem";
@@ -4230,7 +4532,7 @@
     surplusBestEffortHint.style.padding = "0.4rem 0.55rem";
     surplusBestEffortHint.style.borderLeft = "2px solid var(--accent-e)";
     surplusBestEffortHint.style.background = "var(--ink-raised)";
-    surplusBestEffortHint.style.display = (lp && lp.surplus_only) ? "" : "none";
+    surplusBestEffortHint.style.display = io.surplusOnly ? "" : "none";
     box.appendChild(surplusBestEffortHint);
 
     function row(labelText, controlEl) {
@@ -4350,7 +4652,7 @@
       dayChips.forEach(function (chip) {
         chip.setAttribute("aria-pressed", chip.on ? "true" : "false");
         chip.style.background = chip.on ? "var(--accent-e)" : "transparent";
-        chip.style.color = chip.on ? "#0a0a0a" : "var(--text-dim)";
+        chip.style.color = chip.on ? "var(--on-accent)" : "var(--text-dim)";
         chip.style.borderColor = chip.on ? "var(--accent-e)" : "var(--line)";
       });
     }
@@ -4514,7 +4816,7 @@
     status.style.minHeight = "1em";
     status.setAttribute("role", "status");
     status.textContent = hasSched
-      ? "Changes save as you make them; the plan above follows."
+      ? io.savesHint
       : "No goal set yet. Choose this goal, or change the level or time.";
     box.appendChild(status);
 
@@ -4571,17 +4873,13 @@
       // Complete writes in order, even when the charger or planner is slow.
       writeQueue = writeQueue.catch(function () {}).then(function () {
         if (seq !== saveSeq) return;
-        return evWrite("/api/loadpoints/" + encodeURIComponent(lp.id) + "/target", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        }).then(function (r) {
+        return io.save(body.schedule).then(function (r) {
           if (!r.ok) return r.json().then(function (j) { throw new Error(j.error || ("HTTP " + r.status)); });
           if (seq !== saveSeq) return;
           hasSched = true;
           paintClear();
           status.textContent = "Schedule saved.";
-          refreshEvModalAfterWrite();
+          io.saved();
         }).catch(function (e) {
           if (seq === saveSeq) {
             chooseBtn.disabled = false;
@@ -4618,15 +4916,10 @@
       saveSeq++;
       status.textContent = "Removing…";
       writeQueue = writeQueue.catch(function () {}).then(function () {
-        return evWrite("/api/loadpoints/" + encodeURIComponent(lp.id) + "/target", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ schedule: null }),
-        }).then(function (r) {
+        return io.clear().then(function (r) {
           if (!r.ok) return r.json().then(function (j) { throw new Error(j.error || ("HTTP " + r.status)); });
           status.textContent = "Schedule removed.";
-          schedNeedsRebuild = true;
-          refreshEvModalAfterWrite();
+          io.cleared();
         }).catch(function (e) {
           status.textContent = "Removal not confirmed: " + e.message;
           clearBtn.disabled = false;
@@ -4646,6 +4939,29 @@
       retentionDetail.hidden = !retentionDetail.textContent;
     };
     return box;
+  }
+
+  // The charger's goal, as the EV modal edits it: the goal of the car on it,
+  // or of the car it last had (docs/cars.md, One release of overlap).
+  function chargerGoalIO(lp) {
+    function post(body) {
+      return evWrite("/api/loadpoints/" + encodeURIComponent(lp.id) + "/target", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    }
+    return {
+      schedule: (lp && lp.schedule) || {},
+      surplusOnly: !!(lp && lp.surplus_only),
+      note: lp && !lp.plugged_in ? "Car not plugged in. Edits are saved and apply at next plug-in." : "",
+      savesHint: "Changes save as you make them; the plan above follows.",
+      save: function (schedule) { return post({ schedule: schedule }); },
+      clear: function () { return post({ schedule: null }); },
+      saveSurplus: function (on) { return post({ surplus_only: on }); },
+      saved: function () { return refreshEvModalAfterWrite(); },
+      cleared: function () { schedNeedsRebuild = true; return refreshEvModalAfterWrite(); },
+    };
   }
 
   // One session view. Opening settings never changes the charging mode.
@@ -4687,7 +5003,13 @@
     container.appendChild(goal);
 
     container.update = function (nextLp, d) {
-      manual.el.hidden = !nextLp.plugged_in;
+      // A charger FTW only reads gets no Charge now or Pause charging: they
+      // cannot work, and showing them says FTW controls it. The note at the
+      // top of the sheet says why. A hold left from before still shows, so
+      // it can be returned to the plan.
+      var readOnlyIdle = nextLp.driver_read_only === true && !nextLp.manual_active &&
+        !nextLp.manual_restore_unconfirmed;
+      manual.el.hidden = !nextLp.plugged_in || readOnlyIdle;
       manual.update(nextLp, d);
       retentionError.hidden = nextLp.goal_retention !== "error";
       var s = nextLp.schedule;
@@ -4708,6 +5030,66 @@
     };
     container.update(lp, null);
     return container;
+  }
+
+  // One car's goal, wherever the car is: car.goal.set's route
+  // (docs/cars.md). ui is cars.js, which spells the op's arguments.
+  function carGoalIO(ui, car, hooks) {
+    function put(args) {
+      return evWrite(ui.goalPath(car), {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(args),
+      });
+    }
+    return {
+      schedule: ui.scheduleOfGoal(car.goal),
+      surplusOnly: !!car.surplus_only,
+      note: "Saved with the car. It applies wherever the car plugs in.",
+      savesHint: "Changes save as you make them.",
+      save: function (schedule) { return put(ui.goalArgs(schedule)); },
+      clear: function () { return put(ui.goalArgs(null)); },
+      saveSurplus: function (on) { return put(ui.surplusArgs(on)); },
+      saved: hooks.saved,
+      cleared: hooks.cleared,
+    };
+  }
+
+  // buildCarGoal is one car's goal, as the cars card opens it: the EV
+  // modal's goal editor and solar rule, saved with the car, so a car that
+  // is away gets its goal too. The site's battery rule for spare solar is
+  // the charger's and stays in the EV modal. hooks.refresh reads the cars
+  // again and gives back this car, or null; hooks.rebuild redraws it.
+  function buildCarGoal(ui, car, hasPV, hooks) {
+    var box = document.createElement("section");
+    box.className = "ev-goal";
+    box.style.cssText = "padding:0.8rem;border:1px solid var(--line);border-radius:8px";
+    var heading = document.createElement("div");
+    heading.textContent = "Your goal";
+    heading.style.cssText = "font-weight:600;font-size:0.95rem;margin-bottom:0.3rem";
+    box.appendChild(heading);
+    var summary = document.createElement("p");
+    summary.style.cssText = "margin:0;font-size:0.9rem";
+    box.appendChild(summary);
+    var io = carGoalIO(ui, car, {
+      saved: function () {
+        return hooks.refresh().then(function (next) { if (next) box.update(next); });
+      },
+      cleared: function () {
+        return hooks.refresh().then(function (next) { if (next) hooks.rebuild(next); });
+      },
+    });
+    var schedule = buildScheduleSection(null, false, true, io);
+    box.appendChild(schedule);
+    var solar = hasPV || car.surplus_only ? buildPVModeSection(car, io) : null;
+    if (solar) box.appendChild(solar);
+    box.update = function (next) {
+      summary.textContent = ui.goalText(next.goal);
+      schedule.update(next);
+      if (solar) solar.update(next);
+    };
+    box.update(car);
+    return box;
   }
 
   // The ready time as "HH:MM" on the household clock. A Core without
@@ -4904,14 +5286,17 @@
     var legend = document.getElementById("chart-legend");
     if (!legend) return;
     var items = chartView === "energy" ? [
-      ["#ef4444", "Import"], ["#22c55e", "Export"], ["#10b981", "PV"],
-      ["#3b82f6", "Charged"], ["#f59e0b", "Discharged"], ["var(--white-s)", "Load"],
+      ["var(--red-e)", "Import"], ["var(--green-e)", "Export", true], ["var(--amber)", "PV"],
+      ["var(--cyan)", "Charged"], ["var(--energy-gives)", "Discharged"], ["var(--white-s)", "Load"],
     ] : [
-      ["#ef4444", "Grid"], ["#22c55e", "PV"], ["var(--white-s)", "Load"],
-      ["#f59e0b", "Ferroamp"], ["#8b5cf6", "Sungrow"],
+      ["var(--red-e)", "Grid"], ["var(--amber)", "PV"], ["var(--white-s)", "Load"],
+      [stepSwatch("--cyan", 1), "Ferroamp"], [stepSwatch("--cyan", 0.72), "Sungrow"],
     ];
     legend.innerHTML = items.map(function(it) {
-      return '<span class="legend-item"><span class="legend-color" style="background:'+it[0]+'"></span> '+it[1]+'</span>';
+      var swatch = it[2]
+        ? '<span class="legend-color legend-dash" style="border-color:'+it[0]+'"></span>'
+        : '<span class="legend-color" style="background:'+it[0]+'"></span>';
+      return '<span class="legend-item">'+swatch+' '+it[1]+'</span>';
     }).join('');
   }
 
@@ -5045,11 +5430,10 @@
     syncStatusPolling();
   });
 
-  // ---- History wrapper: one Week/Month toggle drives all three tiles ----
+  // ---- History wrapper: one period selector drives all history tiles ----
   // The wrapper card in index.html hosts #history-toggle and the three
-  // <ftw-history-card hide-toggle range="week"> children. Clicking a
-  // button flips data-active (moves the sliding pill) and pushes
-  // `range=week|month` onto every child — the component observes that
+  // <ftw-history-card hide-toggle> children. Period selection pushes
+  // `week` or `month:YYYY-MM` onto every child — the component observes that
   // attribute and re-fetches, so the three charts stay in lock-step.
   var historyToggle = $("history-toggle");
   var historyViewToggle = $("history-view-toggle");
@@ -5059,11 +5443,76 @@
   var historyCakeWaitingForUpgrade = false;
   var historyCakeReqSeq = 0;
 
-  // historyState mirrors both toggles so the Bars/Cakes view and
-  // the Week/Month range stay coordinated. Only the cake re-fetches
+  // historyState keeps the Bars/Cakes view and selected period coordinated.
+  // Only the cake re-fetches
   // /api/energy/daily on a range change; the bar tiles each
   // re-fetch themselves when their range= attribute is updated.
+  var historyMonthTools = null;
+  var historyTimeZone = "";
+  var selectedHistoryMonth = null;
+  var historySelectionTouched = false;
+  var historyMonthPicker = $("history-month-picker");
+  // Keep the initial request timezone-independent while the box's timezone
+  // metadata loads. The markup and history cards both start on Week.
   var historyState = { range: "week", view: "bars" };
+
+  function monthKey(date) {
+    return historyMonthTools && historyTimeZone
+      ? historyMonthTools.monthKeyAt(date, historyTimeZone)
+      : null;
+  }
+  function shiftMonth(month, offset) {
+    return historyMonthTools ? historyMonthTools.shiftMonthKey(month, offset) : null;
+  }
+  function setHistoryPeriodActive(active) {
+    if (!historyToggle) return;
+    historyToggle.setAttribute("data-active", active);
+    historyToggle.querySelectorAll("button[data-range]").forEach(function (button) {
+      var action = button.getAttribute("data-range");
+      var on = action === active;
+      button.classList.toggle("active", on);
+      button.setAttribute("aria-pressed", on ? "true" : "false");
+      button.disabled = action !== "week" && !historyTimeZone;
+    });
+  }
+  function setHistoryRange(range, active) {
+    historyState.range = range;
+    setHistoryPeriodActive(active);
+    document.querySelectorAll(".history-tiles ftw-history-card").forEach(function (tile) {
+      tile.setAttribute("range", range);
+    });
+    if (historyState.view === "cakes") fetchHistoryCake();
+  }
+
+  if (historyMonthPicker) historyMonthPicker.disabled = true;
+  setHistoryPeriodActive("week");
+  if (historyToggle) {
+    import("/history-month.js")
+      .then(function (tools) {
+        historyMonthTools = tools;
+        return boundedApiRead("/api/setup/schema", function (response) {
+          if (!response.ok) throw new Error("Could not read the box timezone");
+          return response.json();
+        });
+      })
+      .then(function (schema) {
+        historyTimeZone = historyMonthTools.runtimeTimezoneFromSchema(schema);
+        var currentMonth = monthKey(new Date());
+        if (!currentMonth) throw new Error("Could not determine the current box month");
+        selectedHistoryMonth = currentMonth;
+        if (historyMonthPicker) {
+          historyMonthPicker.max = currentMonth;
+          historyMonthPicker.value = currentMonth;
+          historyMonthPicker.disabled = false;
+        }
+        setHistoryPeriodActive(historyToggle.getAttribute("data-active") || "week");
+        if (!historySelectionTouched) setHistoryRange("month:" + currentMonth, "this-month");
+      })
+      .catch(function () {
+        // Stay on the timezone-independent week range if setup metadata is
+        // unavailable; a browser-local month could select the wrong period.
+      });
+  }
 
   function fetchHistoryCake() {
     var seq = ++historyCakeReqSeq;
@@ -5079,13 +5528,15 @@
       return;
     }
     if (historyCakeWrap) historyCakeWrap.classList.add("loading");
-    var days = historyState.range === "month" ? 30 : 7;
+    var query = historyState.range.startsWith("month:")
+      ? "month=" + encodeURIComponent(historyState.range.slice(6))
+      : "days=7";
     var clearLoading = function () {
       if (seq !== historyCakeReqSeq) return;
       if (historyCakeWrap) historyCakeWrap.classList.remove("loading");
     };
     // Local API read.
-    apiFetch("/api/energy/daily?days=" + days)
+    apiFetch("/api/energy/daily?" + query)
       .then(function (r) { return r.json(); })
       .then(function (j) {
         if (seq !== historyCakeReqSeq) return;
@@ -5108,22 +5559,44 @@
     historyToggle.addEventListener("click", function (e) {
       var btn = e.target.closest("button[data-range]");
       if (!btn) return;
-      var next = btn.getAttribute("data-range");
-      if (!next || next === historyToggle.getAttribute("data-active")) return;
-      historyToggle.setAttribute("data-active", next);
-      historyState.range = next;
-      var buttons = historyToggle.querySelectorAll("button[data-range]");
-      for (var i = 0; i < buttons.length; i++) {
-        var on = buttons[i].getAttribute("data-range") === next;
-        buttons[i].classList.toggle("active", on);
-        buttons[i].setAttribute("aria-selected", on ? "true" : "false");
+      var action = btn.getAttribute("data-range");
+      if (action !== "week" && action !== "this-month" && action !== "last-month") return;
+      historySelectionTouched = true;
+      if (action === "week") {
+        if (historyState.range !== "week") setHistoryRange("week", "week");
+        else setHistoryPeriodActive("week");
+        return;
       }
-      var tiles = document.querySelectorAll(".history-tiles ftw-history-card");
-      for (var j = 0; j < tiles.length; j++) {
-        tiles[j].setAttribute("range", next);
+
+      // Read the current month at interaction time, in the box timezone. This
+      // also handles a page left open across a calendar-month boundary.
+      var currentMonth = monthKey(new Date());
+      if (!currentMonth) return;
+      selectedHistoryMonth = action === "last-month" ? shiftMonth(currentMonth, -1) : currentMonth;
+      if (!selectedHistoryMonth) return;
+      if (historyMonthPicker) {
+        historyMonthPicker.max = currentMonth;
+        historyMonthPicker.value = selectedHistoryMonth;
       }
-      // Cake: refresh only when it's the active view.
-      if (historyState.view === "cakes") fetchHistoryCake();
+      var active = action === "last-month" ? "last-month" : "this-month";
+      var next = "month:" + selectedHistoryMonth;
+      if (next !== historyState.range) setHistoryRange(next, active);
+      else setHistoryPeriodActive(active);
+    });
+  }
+
+  if (historyMonthPicker) {
+    historyMonthPicker.addEventListener("change", function () {
+      if (!historyMonthTools || !historyTimeZone || !historyMonthTools.isCalendarMonthKey(historyMonthPicker.value)) return;
+      var currentMonth = monthKey(new Date());
+      if (!currentMonth || historyMonthPicker.value > currentMonth) return;
+      historySelectionTouched = true;
+      selectedHistoryMonth = historyMonthPicker.value;
+      historyMonthPicker.max = currentMonth;
+      var active = selectedHistoryMonth === currentMonth ? "this-month" : "picked-month";
+      var next = "month:" + selectedHistoryMonth;
+      if (next !== historyState.range) setHistoryRange(next, active);
+      else setHistoryPeriodActive(active);
     });
   }
 
@@ -5152,7 +5625,9 @@
   // compact stacked canvas of (battery action bars, SoC line) over
   // the last 24 h. Mirrors the Plan card's lower charts so the two
   // cards have matching visual weight. Read-only — no interaction.
+  var lastLiveHistoryItems = null;
   function renderLiveHistory(items) {
+    lastLiveHistoryItems = items;
     var canvas = document.getElementById("live-history-chart");
     if (!canvas || !items || !items.length) return;
     // Normalise the /api/history payload: `ts` for the timestamp and
@@ -5209,15 +5684,15 @@
     };
 
     // Zero baseline for battery
-    ctx.strokeStyle = C.grid;
+    ctx.strokeStyle = C.line;
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(pad.left, batMid);
     ctx.lineTo(pad.left + plotW, batMid);
     ctx.stroke();
 
-    // Battery action bars. Charge (positive) above zero in amber-ish
-    // (matches Plan's "charge" colour), discharge in violet-ish.
+    // Battery action bars. Charge (positive) above zero in the storing
+    // hue, discharge below in the giving hue, as on the Plan.
     var barW = Math.max(1, plotW / points.length - 0.5);
     for (var j = 0; j < points.length; j++) {
       var p = points[j];
@@ -5225,7 +5700,7 @@
       if (Math.abs(bw) < 50) continue; // suppress noise
       var x = xOf(p.ts_ms);
       var y = yOfBat(bw);
-      ctx.fillStyle = bw > 0 ? "rgba(251,191,36,0.85)" : "rgba(167,139,250,0.85)";
+      ctx.fillStyle = bw > 0 ? C.stores : C.gives;
       var h = Math.abs(y - batMid);
       var top = bw > 0 ? y : batMid;
       ctx.fillRect(x - barW / 2, top, barW, h);
@@ -5239,7 +5714,7 @@
       var v = Math.max(0, Math.min(100, pct || 0));
       return socTop + socH - (v / 100) * socH;
     };
-    ctx.strokeStyle = "rgba(34,211,238,0.95)";
+    ctx.strokeStyle = C.stores;
     ctx.lineWidth = 1.5;
     ctx.beginPath();
     var started = false;
@@ -5258,9 +5733,11 @@
     ctx.font = "10px ui-monospace, SFMono-Regular, Menlo, Monaco, monospace";
     ctx.textAlign = "right";
     ctx.textBaseline = "middle";
-    // battery: max charge / max discharge labels at the edges
+    // battery: max charge / max discharge at the edges, as sizes; the words
+    // beside the zero line say which side is which.
     ctx.fillText((batMax / 1000).toFixed(1) + "kW", pad.left - 4, pad.top + 6);
-    ctx.fillText("-" + (batMax / 1000).toFixed(1) + "kW", pad.left - 4, batMid + (batH / 2) - 6);
+    ctx.fillText((batMax / 1000).toFixed(1) + "kW", pad.left - 4, batMid + (batH / 2) - 6);
+    powerWords().drawSides(ctx, pad.left + 4, batMid, powerWords().SIDES.battery, C.dim, C.surface);
     // SoC: 100% / 0% on the right
     ctx.textAlign = "left";
     ctx.fillText("100%", pad.left + plotW + 4, socTop + 6);
@@ -5327,6 +5804,11 @@
     // fan out into identical /api/history requests — only the data is
     // shared; renderLiveHistory still re-measures the canvas each call.
     fetchLiveHistory();
+  });
+  // The 24h chart draws in theme roles, so it redraws from what it last
+  // showed when the theme flips. The live chart redraws every frame.
+  window.addEventListener("ftw-theme-change", function () {
+    if (lastLiveHistoryItems) renderLiveHistory(lastLiveHistoryItems);
   });
   requestAnimationFrame(animationFrame);
 })();

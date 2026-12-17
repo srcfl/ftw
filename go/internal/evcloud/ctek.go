@@ -70,19 +70,8 @@ func (c *CTEK) WithDialer(d ctekDialFn) *CTEK {
 	return &cp
 }
 
-// Describe is the wizard's hook for rendering a CTEK-flavored form
-// (Modbus transport, no auth, port 502 / unit 1 defaults).
-func (c *CTEK) Describe() Descriptor {
-	return Descriptor{
-		Name:          "ctek",
-		Label:         "CTEK Chargestorm",
-		Transport:     TransportModbus,
-		NeedsAuth:     false,
-		DefaultPort:   ctekDefaultPort,
-		DefaultUnitID: ctekDefaultUnitID,
-		LuaDriver:     "drivers/ctek.lua",
-	}
-}
+// NeedsAuth implements Provider: local Modbus has no login.
+func (c *CTEK) NeedsAuth() bool { return false }
 
 // ListChargers dials the configured Modbus host and reads the identity
 // registers. Returns one Charger entry — CTEK exposes a single outlet

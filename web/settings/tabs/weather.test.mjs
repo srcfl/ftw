@@ -29,6 +29,29 @@ describe("weather PV array nameplate", () => {
     assert.doesNotMatch(source, /kwp: 0/);
   });
 
+  it("writes each array field back to the config", () => {
+    const host = {};
+    const saved = globalThis.document;
+    globalThis.document = { getElementById: (id) => id === "pv-arrays-list" ? host : null };
+    const ctx = stubCtx({ pv_arrays: [{ name: "south", kwp: 6, tilt_deg: 35, azimuth_deg: 180 }] });
+    ctx.bodyEl = { querySelectorAll: () => [] };
+    try {
+      tab.after(ctx);
+      const edit = (field, value) => host.oninput({ target: { value, dataset: { pvArr: "0", field } } });
+      edit("name", "east roof");
+      edit("rated_w", "7200");
+      edit("tilt_deg", "27");
+      edit("azimuth_deg", "90");
+      edit("azimuth_deg", "");
+      assert.deepEqual(ctx.config.weather.pv_arrays,
+        [{ name: "east roof", tilt_deg: 27, azimuth_deg: 90, rated_w: 7200 }]);
+      host.onclick({ target: { dataset: { pvArrRemove: "0" } } });
+      assert.deepEqual(ctx.config.weather.pv_arrays, []);
+    } finally {
+      globalThis.document = saved;
+    }
+  });
+
   it("converts a leftover kwp into rated_w", () => {
     assert.match(source, /function ratedWattsFromLegacyKwp/);
     assert.match(source, /v >= 1000 \? v : v \* 1000/);
@@ -117,5 +140,62 @@ describe("weather defaults are what Core uses", () => {
     tab.render(ctx);
     assert.equal(defaults["weather.provider"], "none");
     assert.equal(defaults["weather.pv_rated_w"], "");
+  });
+});
+
+// The map starts on a pin nobody chose. Saved, it reads as the home's place.
+describe("the starting pin is not the home's place", () => {
+  function open(config) {
+    const inputs = [];
+    const buttons = {};
+    const ctx = {
+      ...stubCtx(),
+      config,
+      field: (label, path, type, dflt) => { inputs.push(input(path, dflt)); return ""; },
+      selectField: (label, path, options, dflt) => { inputs.push(input(path, dflt)); return ""; },
+      bodyEl: { querySelectorAll: (selector) => {
+        assert.equal(selector, '[data-path^="weather."]');
+        return inputs;
+      } },
+    };
+    globalThis.document = { getElementById: (id) => id === "pv-array-add"
+      ? { addEventListener: (type, fn) => { buttons.add = fn; } } : null };
+    tab.render(ctx);
+    tab.after(ctx);
+    return { buttons, input: (path) => inputs.find((el) => el.path === path) };
+  }
+  function input(path, value) {
+    const handlers = [];
+    return { path, value, addEventListener: (type, fn) => { if (type === "input") handlers.push(fn); },
+      edit() { handlers.forEach((fn) => fn()); } };
+  }
+
+  it("leaves the config alone when the owner only looks", () => {
+    for (const config of [{}, { weather: { provider: "met_no", latitude: 55.9, longitude: 13.4 } }]) {
+      const before = JSON.stringify(config);
+      open(config);
+      assert.equal(JSON.stringify(config), before);
+    }
+  });
+
+  it("stores the pin the form shows with the owner's first edit", () => {
+    for (const path of ["weather.provider", "weather.latitude", "weather.longitude", "weather.pv_rated_w"]) {
+      const config = {};
+      open(config).input(path).edit();
+      assert.deepEqual(config, { weather: { latitude: 59.3293, longitude: 18.0686 } }, path);
+    }
+  });
+
+  it("keeps a stored place through an edit", () => {
+    const config = { weather: { provider: "none", latitude: 55.9, longitude: 13.4 } };
+    open(config).input("weather.provider").edit();
+    assert.deepEqual(config, { weather: { provider: "none", latitude: 55.9, longitude: 13.4 } });
+  });
+
+  it("adds the first array to a config without weather", () => {
+    const config = {};
+    open(config).buttons.add();
+    assert.deepEqual(config.weather, { latitude: 59.3293, longitude: 18.0686,
+      pv_arrays: [{ name: "", rated_w: 0, tilt_deg: 35, azimuth_deg: 180 }] });
   });
 });

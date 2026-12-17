@@ -1,7 +1,6 @@
 package loadmodel
 
 import (
-	"encoding/json"
 	"path/filepath"
 	"testing"
 	"time"
@@ -36,18 +35,6 @@ func trainedModel(t *testing.T) *Model {
 	return m
 }
 
-// requireLegacyAdoption skips a case that depends on pre-envelope state still
-// being adopted. Once the features move, that state is correctly discarded and
-// the case stops existing — the migration and the tests that cover it retire
-// together, so a feature change never leaves a test demanding the old
-// behaviour back.
-func requireLegacyAdoption(t *testing.T) {
-	t.Helper()
-	if FeatureHash() != legacyFeatureHash {
-		t.Skip("features have moved on; unversioned state is discarded, as designed")
-	}
-}
-
 // TestFeatureHashPinned is a tripwire, not a rule. Changing the bucket
 // indexing or the heating shape is allowed, but it makes every deployed site
 // discard its learned week — and unlike the PV twin, which relearns in an
@@ -56,9 +43,6 @@ func requireLegacyAdoption(t *testing.T) {
 //
 // If this test fails: confirm the change is intended, update the literal
 // below, and say in the changeset that the load model cold-starts on upgrade.
-// Do NOT touch legacyFeatureHash in service.go — that constant is frozen on
-// purpose, and moving it would restore pre-envelope coefficients under the
-// new features, which is the exact fault this guards against.
 func TestFeatureHashPinned(t *testing.T) {
 	const want = "f2c6a746704f8ab0"
 	if got := FeatureHash(); got != want {
@@ -154,62 +138,6 @@ func TestStateFittedAgainstOtherFeaturesColdStarts(t *testing.T) {
 	}
 	if got.HeatingW_per_degC != 0 {
 		t.Errorf("heating slope = %v, want 0 on a cold start", got.HeatingW_per_degC)
-	}
-}
-
-// State written before the envelope existed is adopted, on both the
-// per-profile key and the pre-profile one. Upgrading must not cost every site
-// its learned week.
-func TestUnversionedStateIsAdopted(t *testing.T) {
-	requireLegacyAdoption(t)
-	for name, key := range map[string]string{
-		"per-profile key": stateKey(ProfileHome),
-		"pre-profile key": legacyStateKey,
-	} {
-		t.Run(name, func(t *testing.T) {
-			st := openTestDB(t)
-			bare, err := json.Marshal(trainedModel(t)) // pre-envelope on-disk shape
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := st.SaveConfig(key, string(bare)); err != nil {
-				t.Fatal(err)
-			}
-
-			got := NewService(st, telemetry.NewStore(), "site", 4000, 17250).Model()
-
-			if got.Samples != 12 {
-				t.Fatalf("samples = %d, want 12: unversioned state should be adopted", got.Samples)
-			}
-			if got.PeakW != 4000 || got.MaxPlausibleW != 17250 {
-				t.Errorf("config-owned fields not reapplied: peak %v, max %v", got.PeakW, got.MaxPlausibleW)
-			}
-		})
-	}
-}
-
-// The pre-profile key is the oldest state on any box. It now runs the same
-// bucket repair the per-profile path has always run, so a model poisoned by
-// the pre-guard heating-subtraction bug is repaired whichever key it sits in.
-func TestLegacyKeyGetsTheBucketRepair(t *testing.T) {
-	requireLegacyAdoption(t)
-	st := openTestDB(t)
-
-	poisoned := trainedModel(t)
-	poisoned.Bucket[0].Mean = 15 // prior for bucket 0 is ~300 W
-	poisoned.Bucket[0].Samples = 400
-	bare, err := json.Marshal(poisoned)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := st.SaveConfig(legacyStateKey, string(bare)); err != nil {
-		t.Fatal(err)
-	}
-
-	got := NewService(st, telemetry.NewStore(), "site", 4000, 17250).Model()
-
-	if got.Bucket[0].Mean != got.prior(0) {
-		t.Errorf("bucket 0 mean = %.1f, want the prior %.1f", got.Bucket[0].Mean, got.prior(0))
 	}
 }
 

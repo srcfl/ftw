@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"time"
 
 	"github.com/srcfl/ftw/go/internal/state"
 	"gopkg.in/yaml.v3"
@@ -54,23 +55,63 @@ func decodeStored(c state.Configuration, database, baseDir string) (*Config, err
 	cfg.ConfigDatabase = database
 	cfg.Revision = c.Revision
 	cfg.LANPasswordHash = doc.LANPasswordHash
-	var legacy struct {
-		Config retiredDriverSettings `json:"config"`
-	}
-	_ = json.Unmarshal(c.Document, &legacy)
-	cfg.dropRetired(legacy.Config)
+	cfg.dropRetiredDriverSources()
 	var legacyControl struct {
 		Config retiredControlSettings `json:"config"`
 	}
 	_ = json.Unmarshal(c.Document, &legacyControl)
 	cfg.applyRetiredControl(legacyControl.Config)
+	cfg.noteOldFuseMargin()
 	// This is the same typed config that was validated on save. Do not apply new
 	// defaults during a storage-only reload: nil, false and zero stay distinct.
+	// The only exception is the site timings, which have no meaning at zero.
+	cfg.Site.FillUnsetTimings()
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("stored settings: %w", err)
 	}
 	cfg.ResolveDriverPaths(baseDir)
 	return cfg, nil
+}
+
+func restoredFromSnapshot(st *state.Store) bool {
+	for _, ev := range st.HealEvents() {
+		if ev.Tier == "state" && ev.Action == "restored" {
+			return true
+		}
+	}
+	return false
+}
+
+// HealSettingsDatabase runs state.HealBeforeLoad on the database a seed file
+// names. Boot calls it before Load, which reads settings before state.Open.
+func HealSettingsDatabase(path string) (*state.HealEvent, error) {
+	database, err := SettingsDatabase(path)
+	if err != nil || database == "" {
+		return nil, nil // the seed holds the settings, or Load reports the error
+	}
+	return state.HealBeforeLoad(database)
+}
+
+// SettingsDatabase returns the database that holds the live settings for
+// the seed at path, or "" when the seed itself holds them.
+func SettingsDatabase(path string) (string, error) {
+	database := filepath.Join(filepath.Dir(path), "state.db")
+	data, err := os.ReadFile(path)
+	if err == nil {
+		var source struct {
+			Database string `yaml:"config_database"`
+		}
+		if yaml.Unmarshal(data, &source) != nil || source.Database == "" {
+			return "", nil
+		}
+		database = source.Database
+		if !filepath.IsAbs(database) {
+			database = filepath.Join(filepath.Dir(path), database)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	return filepath.Abs(database)
 }
 
 func loadStored(database, baseDir string) (*Config, error) {
@@ -98,7 +139,9 @@ func loadSettingsBesideSeed(seedPath string) (*Config, bool) {
 // InitializeStorage imports YAML once, then records the database location in
 // the seed file. If a crash interrupted this last step, reuse the committed
 // document instead of importing the old YAML again. A recovered database must
-// still contain the exact settings revision loaded before state.Open.
+// still contain the exact settings revision loaded before state.Open, unless
+// state.Open restored it from an older snapshot: then the snapshot's settings
+// run and /api/health reports the step back.
 func InitializeStorage(path, database string, cfg *Config, st *state.Store) (*Config, error) {
 	database, err := filepath.Abs(database)
 	if err != nil {
@@ -112,12 +155,20 @@ func InitializeStorage(path, database string, cfg *Config, st *state.Store) (*Co
 		return nil, err
 	}
 	if cfg.ConfigDatabase != "" {
-		if !found || doc.Revision != cfg.Revision {
+		rolledBack := found && doc.Revision < cfg.Revision && restoredFromSnapshot(st)
+		if !found || (doc.Revision != cfg.Revision && !rolledBack) {
 			return nil, errors.New("database recovery lost current settings; restore a full backup")
 		}
 		current, err := decodeStored(doc, database, filepath.Dir(path))
 		if err != nil {
 			return nil, err
+		}
+		if rolledBack {
+			// The next boot would load the snapshot's settings anyway; run them
+			// now instead of exiting, and say so.
+			st.RecordHealEvent(state.HealEvent{Tier: "state", Action: "restored", AtMs: time.Now().UnixMilli(),
+				Detail: fmt.Sprintf("state.db was corrupt — restored from last snapshot; settings went back from revision %d to %d", cfg.Revision, doc.Revision)})
+			cfg = current
 		}
 		if !reflect.DeepEqual(cfg, current) {
 			return nil, errors.New("database recovery changed current settings; restore a full backup")
@@ -227,7 +278,11 @@ func wizardOrDefaultSeed(raw []byte) bool {
 	if err := yaml.Unmarshal(raw, &probe); err != nil {
 		return false
 	}
-	// setup.js buildConfig hardcodes these; applyDefaults uses 2 / 3000 / 2.
+	// Every setup guide up to 0.175 wrote 5 / 500 / 5, and an older Core
+	// still does after a rollback. The guide now writes Core's defaults,
+	// 2 / 3000 / 2, which an older Core also saves for an untuned home, so
+	// they cannot mark a guide seed: that save must still import. A new
+	// guide never writes beside a state.db (saveInitialConfig).
 	return probe.Site.ControlIntervalS == 5 && probe.Site.SlewRateW == 500 && probe.Site.MinDispatchIntervalS == 5
 }
 
@@ -235,19 +290,13 @@ func SaveStored(st *state.Store, path string, cfg *Config) error {
 	return saveStored(st, path, cfg, "")
 }
 
-// SaveStoredWithValues commits a settings change and its companion records
-// in the same SQLite transaction, for example a setup commit receipt.
-func SaveStoredWithValues(st *state.Store, path string, cfg *Config, values map[string]string) error {
-	return saveStoredValues(st, path, cfg, "", values, nil, nil)
-}
-
 // DropRetiredSettings rewrites stored settings that still carry settings of a
-// removed feature. Ask why kept an OpenRouter key there; nothing reads it, so
-// it must not stay in state.db and every backup. Device Support repositories,
-// driver control opt-ins and battery weights no longer do anything, and
-// planner.use_energy_dispatch is now planner.legacy_dispatch. Saving the typed
-// Config, which loading already cleaned, writes the document without them. It
-// names what it removed.
+// removed feature. Ask why kept an OpenRouter key there. Nothing reads it, but
+// a restored backup from before v0.136 still holds it, and it must not stay in
+// state.db and every later backup. Battery weights and the choice of a legacy
+// dispatch no longer do anything, and planner.mode cheap_charge is now
+// passive_arbitrage. Saving the typed Config, which loading already cleaned,
+// writes the document without them. It names what it removed.
 func DropRetiredSettings(st *state.Store, path string, cfg *Config) ([]string, error) {
 	current, found, err := st.Configuration()
 	if err != nil || !found {
@@ -259,7 +308,10 @@ func DropRetiredSettings(st *state.Store, path string, cfg *Config) ([]string, e
 	if err := json.Unmarshal(current.Document, &saved); err != nil {
 		return nil, err
 	}
-	removed := append(storedRetiredSettings(saved.Config), storedRetiredControl(saved.Config)...)
+	removed := storedRetiredControl(saved.Config)
+	if _, ok := saved.Config["assistant"]; ok {
+		removed = append(removed, "Ask why settings and API key")
+	}
 	if len(removed) == 0 {
 		return nil, nil
 	}
@@ -272,12 +324,6 @@ func saveStored(st *state.Store, path string, cfg *Config, sourceHash string) er
 
 // ErrReviewedConfigChanged means a save would differ from the reviewed document.
 var ErrReviewedConfigChanged = errors.New("configuration changed after review; validate and review the returned draft again")
-
-// SaveStoredReviewedWithValues checks the portable document after all save-time
-// normalization, before committing either settings or companion records.
-func SaveStoredReviewedWithValues(st *state.Store, path string, cfg *Config, values map[string]string, reviewedJSON []byte) error {
-	return SaveStoredReviewedWithCheck(st, path, cfg, values, reviewedJSON, nil)
-}
 
 // SaveStoredReviewedWithCheck checks authority after all save preparation,
 // immediately before committing the reviewed settings and companion records.

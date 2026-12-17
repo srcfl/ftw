@@ -1,16 +1,15 @@
 // Settings → Weather tab: forecast provider + location + PV arrays.
-// Owns its own MapLibre loader + PV-array editor + 3D preview loader
-// so the Settings shell stays weather-agnostic.
+// Owns its own MapLibre loader + PV-array editor so the Settings shell
+// stays weather-agnostic.
 (function () {
   var S = (window.FTWSettings = window.FTWSettings || { tabs: {} });
   S.tabs = S.tabs || {};
 
   // MapLibre GL JS (BSD-3), vendored under /vendor/maplibre and loaded on
-  // demand exactly the way this tab already lazy-loads its other heavy
-  // optional dependency — the picker is ~1 MB and only the Weather tab needs
-  // it. Shipping it on the box follows the same policy as /vendor/three and
-  // the Leaflet copy this replaced: no third-party JS from a CDN, and the map
-  // must load when the gateway cannot reach the internet.
+  // demand: the picker is ~1 MB and only the Weather tab needs it. Shipping
+  // it on the box follows the same policy as /vendor/ace: no third-party JS
+  // from a CDN, and the map must load when the gateway cannot reach the
+  // internet.
   //
   // v6 ships ESM only and is code-split (the entry pulls in
   // maplibre-gl-shared.mjs and spawns maplibre-gl-worker.mjs by relative
@@ -45,21 +44,6 @@
     return maplibreLoading;
   }
 
-  var pvArraysModulePromise = null;
-  var pvArraysModuleFailed = false;
-  function ensurePvArraysComponent() {
-    if (window.customElements.get("ftw-pv-arrays-3d")) return Promise.resolve();
-    if (pvArraysModuleFailed) return Promise.reject(new Error("pv-arrays-3d unavailable"));
-    if (pvArraysModulePromise) return pvArraysModulePromise;
-    pvArraysModulePromise = import("/components/ftw-pv-arrays-3d.js")
-      .catch(function (e) {
-        pvArraysModulePromise = null;
-        pvArraysModuleFailed = true;
-        throw e;
-      });
-    return pvArraysModulePromise;
-  }
-
   // Legacy yaml/json key `kwp` is kilowatt-peak, except values ≥ 1000
   // which were nameplate watts pasted into that field.
   function ratedWattsFromLegacyKwp(kwp) {
@@ -87,8 +71,6 @@
       host.innerHTML = '<p style="color:var(--text-dim);font-size:0.75rem;margin:4px 0 8px">No arrays defined. The model learns the production pattern from measured solar.</p>';
       return;
     }
-    var previewHtml = '<div class="pv-arrays-3d-slot" ' +
-      'style="margin:4px 0 10px"><ftw-pv-arrays-3d></ftw-pv-arrays-3d></div>';
     var rows = arrays.map(function (a, i) {
       return '<fieldset style="margin:6px 0;padding:8px 10px">' +
         '<div class="field-row" style="gap:8px;align-items:flex-end">' +
@@ -107,17 +89,7 @@
           '<button class="btn-remove" data-pv-arr-remove="' + i + '" type="button" title="Remove">✕</button>' +
         '</div></fieldset>';
     });
-    host.innerHTML = previewHtml + rows.join("");
-    var pushArraysToPreview = function () {
-      var el = host.querySelector("ftw-pv-arrays-3d");
-      if (el && typeof el.setArrays === "function") {
-        el.setArrays(config.weather.pv_arrays || []);
-      }
-    };
-    ensurePvArraysComponent().then(pushArraysToPreview).catch(function () {
-      var slot = host.querySelector(".pv-arrays-3d-slot");
-      if (slot) slot.style.display = "none";
-    });
+    host.innerHTML = rows.join("");
     host.oninput = function (e) {
       var idx = e.target && e.target.dataset && e.target.dataset.pvArr;
       if (idx == null || idx === "") return;
@@ -130,7 +102,6 @@
         var v = parseFloat(e.target.value);
         if (!isNaN(v)) arr[idx][fieldName] = v;
       }
-      pushArraysToPreview();
     };
     host.onclick = function (e) {
       var idx = e.target && e.target.dataset && e.target.dataset.pvArrRemove;
@@ -294,12 +265,18 @@
       .catch(function (e) { container.textContent = "map unavailable: " + e.message; });
   }
 
+  // The form shows the starting pin to a home that has set no place. Its first
+  // weather edit stores that pin too, or a provider or a latitude chosen
+  // beside it would be saved with 0 for the rest.
+  function editWeather(config) {
+    if (!config.weather) config.weather = { latitude: 59.3293, longitude: 18.0686 };
+    return config.weather;
+  }
+
   S.tabs.weather = {
     render: function (ctx) {
       var field = ctx.field, selectField = ctx.selectField, help = ctx.help, config = ctx.config;
-      if (!config.weather) config.weather = { latitude: 59.3293, longitude: 18.0686 };
-      if (!Array.isArray(config.weather.pv_arrays)) config.weather.pv_arrays = [];
-      var n = config.weather.pv_arrays.length;
+      var n = ((config.weather && config.weather.pv_arrays) || []).length;
       return '<fieldset><legend>Weather forecast &amp; PV</legend>' +
         // Defaults are what Core uses: no provider means no forecast, and no
         // rated power means none to scale it by.
@@ -333,6 +310,9 @@
         '</fieldset></details>';
     },
     after: function (ctx) {
+      ctx.bodyEl.querySelectorAll('[data-path^="weather."]').forEach(function (input) {
+        input.addEventListener("input", function () { editWeather(ctx.config); });
+      });
       initWeatherMap(ctx);
       renderPVArrays(ctx);
       refreshArraysSummary(ctx.config);
@@ -342,7 +322,9 @@
       renderCoverage(ctx, w.latitude, w.longitude);
       var addBtn = document.getElementById("pv-array-add");
       if (addBtn) addBtn.addEventListener("click", function () {
-        ctx.config.weather.pv_arrays.push({ name: "", rated_w: 0, tilt_deg: 35, azimuth_deg: 180 });
+        var w = editWeather(ctx.config);
+        w.pv_arrays = w.pv_arrays || [];
+        w.pv_arrays.push({ name: "", rated_w: 0, tilt_deg: 35, azimuth_deg: 180 });
         renderPVArrays(ctx);
         refreshArraysSummary(ctx.config);
       });

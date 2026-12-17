@@ -28,21 +28,21 @@ type tcpClient struct {
 	timeout              time.Duration
 	keepAlive            time.Duration
 	allowUnverifiedLocal bool
-	unitID               uint8
-	txID                 uint16
-	conn                 net.Conn
+	// solarmanSerial is the serial number of the Solarman logger the device
+	// is behind, or zero for plain Modbus TCP.
+	solarmanSerial uint32
+	unitID         uint8
+	txID           uint16
+	conn           net.Conn
 }
 
-func newTCPClient(addr string, timeout, keepAlive time.Duration) *tcpClient {
-	return newTCPClientWithOptions(addr, timeout, keepAlive, false)
-}
-
-func newTCPClientWithOptions(addr string, timeout, keepAlive time.Duration, allowUnverifiedLocal bool) *tcpClient {
+func newTCPClient(addr string, keepAlive time.Duration, opt Options) *tcpClient {
 	return &tcpClient{
 		addr:                 addr,
-		timeout:              timeout,
+		timeout:              opt.Timeout,
 		keepAlive:            keepAlive,
-		allowUnverifiedLocal: allowUnverifiedLocal,
+		allowUnverifiedLocal: opt.AllowUnverifiedLocal,
+		solarmanSerial:       opt.SolarmanSerial,
 		unitID:               1,
 	}
 }
@@ -52,7 +52,7 @@ func (c *tcpClient) Open() error {
 	// ".local" name is found again after a DHCP lease moves it — the reconnect
 	// path rebuilds the client from c.addr and picks up the new address.
 	dialer := mdnsresolve.Dialer{Dialer: net.Dialer{
-		Timeout:   modbusDialTimeout,
+		Timeout:   max(modbusDialTimeout, c.timeout),
 		KeepAlive: c.keepAlive,
 	}, AllowUnverifiedLocal: c.allowUnverifiedLocal}
 	conn, err := dialer.Dial("tcp", c.addr)
@@ -184,6 +184,9 @@ func (c *tcpClient) roundTrip(unitID uint8, pdu []byte) ([]byte, error) {
 	}
 	if len(pdu) == 0 || len(pdu) > proxyMaxPDUSize {
 		return nil, errors.New("modbus empty request pdu")
+	}
+	if c.solarmanSerial != 0 {
+		return c.solarmanRoundTrip(unitID, pdu)
 	}
 	c.txID++
 	txID := c.txID

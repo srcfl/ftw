@@ -1,11 +1,12 @@
-# The push notification catalogue — every sentence a phone's lock screen
-# may carry, and the one place they are written.
+# The shared push notification catalogue.
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Sourceful Labs AB.
 #
-# The app owns all prose; the box sends codes. Push is the sole exception,
-# stated in CLAUDE.md since the beginning: a push must render text when the
-# app is not running, so the box renders it — FROM THIS FILE, never from
-# words of its own. The box's copy is byte-identical and CI on both sides
-# compares them, exactly as contract/registry.yaml is paired.
+# Canonical source: srcfl/ftw contract/push-catalogue.yaml on master.
+# Edit here, then copy byte for byte to ftw-webapp/contract/ and
+# ftw-app/protocol/ in paired PRs. Clients check against public Core.
+# Core renders these templates when a phone is not running; it never invents
+# notification text outside this catalogue.
 #
 # `{arg}` placeholders are filled by the box from the event's own facts.
 # Every event here must be sparse by design: a notification is an
@@ -31,9 +32,22 @@ events:
     # cable must not become a night of lock-screen noise.
     title: Charging stopped early
     body: "The car stopped charging before it was done."
+  - kind: update.available
+    # To owners, once per version, across restarts and channel switches.
+    # Only a box that updates itself sends it: a native install, or Docker
+    # running ftw-launcher. Home Assistant and balena change release by
+    # deploying and send none. It goes out only when an owner can install
+    # that version from the app: the box can stage it and has room for the
+    # download, it keeps the stored data as it is, it has not failed here
+    # before, and nobody skipped it. Nothing installs by itself; the owner
+    # starts every update.
+    title: A newer FTW is ready
+    body: "{version} is ready for your box. Open FTW to see what is new and update."
   - kind: update.installed
-    title: Your box updated itself
-    body: "Now running {version}. Everything came back on its own."
+    # On the first start of a new version. The owner started the update,
+    # so this says that it finished, not that the box chose to update.
+    title: FTW is updated
+    body: "Your box now runs {version}. Everything came back after the restart."
   - kind: driver.offline
     # After the box's own threshold: ten minutes of silence from a driver
     # that had been reporting. A blip must not become a lock-screen.
@@ -44,11 +58,18 @@ events:
     # kettle must not page anyone.
     title: The house is drawing too much
     body: "{phase} is over the fuse rating."
+  - kind: control.not_following
+    # After the box's own threshold: ten minutes in which the box's answer
+    # to "Are we in control?" said a device does not do what FTW asked, as
+    # a battery that charges when told to discharge. A slow battery must not
+    # page anyone. Once until the device follows again.
+    title: A device is not following FTW
+    body: "{name} does not do what FTW asks. Open FTW to see why."
   - kind: box.unreachable
-    # The one sentence the box cannot send about itself. The relay holds
-    # this pre-encrypted and posts it only when the box has missed its
-    # deadline — the dead man's switch, and the only stored row the relay
-    # has. The box encrypts it before it ever leaves home.
+    # The one sentence the box cannot send about itself. FTW Cloud sends
+    # it after the box has been away ten minutes — the dead man's switch.
+    # For a browser it holds the sentence pre-encrypted in the box's signed
+    # roster; the box encrypts it before it ever leaves home.
     title: Your box is out of reach
     body: "It stopped answering. Power cut, or the internet at home is down."
   - kind: cloud.granted

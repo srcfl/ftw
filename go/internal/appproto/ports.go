@@ -108,6 +108,10 @@ type Snapshot struct {
 	// FuseA is the main fuse per phase, the scale the phases are read
 	// against. Sent only with at least one phase.
 	FuseA float64
+	// PVRatedW is the scale the solar power is read against: the
+	// inverters' rated AC power, else the panels' rated DC power. Zero
+	// when the box measures no solar or knows no rating, and then not sent.
+	PVRatedW float64
 
 	Sources []Source
 
@@ -179,8 +183,14 @@ type Loadpoints interface {
 	// safely honour it. The implementation carries whatever replan
 	// bookkeeping the HTTP enable route does.
 	Boost(id string, lease loadpoint.BatteryBoostLease, now time.Time) error
+	// BoostIfOwn is Boost only while no live lease of someone other than
+	// lease.SetBy is in place. It refuses with loadpoint.ErrBatteryBoostHeld.
+	BoostIfOwn(id string, lease loadpoint.BatteryBoostLease, now time.Time) error
 	// CancelBoost withdraws it. Idempotent.
 	CancelBoost(id string, now time.Time)
+	// CancelBoostIfOwn withdraws it only while the live one is setBy's. It
+	// reports whether it did.
+	CancelBoostIfOwn(id, setBy string, now time.Time) bool
 	// ObservedBoost is the boost as the box reports it right now.
 	ObservedBoost(id string, now time.Time) loadpoint.BatteryBoostStatus
 	// SetSoC re-anchors the car's current state of charge, a fraction in
@@ -214,11 +224,11 @@ type Cars interface {
 	Add(c protocol.Car) (protocol.Car, error)
 	UpdateCar(id string, u cars.Update) (protocol.Car, error)
 	Remove(id string) error
-	SetGoal(id string, goal *protocol.CarGoal, clear bool, surplusOnly *bool) (protocol.Car, error)
+	SetGoal(id string, edit cars.GoalEdit, surplusOnly *bool) (protocol.Car, error)
 	SetLevel(id string, soc float64) (protocol.Car, error)
 	// SetSessionGoal and SetSessionLevel act on a charger's session: its
 	// car, or the session itself while its car is unknown.
-	SetSessionGoal(chargerID string, goal *protocol.CarGoal, clear bool, surplusOnly *bool) (protocol.ChargerCar, error)
+	SetSessionGoal(chargerID string, edit cars.GoalEdit, surplusOnly *bool) (protocol.ChargerCar, error)
 	SetSessionLevel(chargerID string, soc float64) (protocol.ChargerCar, error)
 	SetSessionCar(chargerID, session, carID string) (protocol.ChargerCar, error)
 }
@@ -257,6 +267,20 @@ type PlannerPrefs interface {
 	Apply(safetyK *float64, export *string) (PlannerPrefsSnapshot, error)
 }
 
+// TimeZoneAnswer is what the box did with a client's time zone.
+type TimeZoneAnswer struct {
+	// Zone is the household zone the site keeps.
+	Zone string
+	// Taken is true when the offer became the site's zone.
+	Taken bool
+}
+
+// TimeZones takes a client's time zone as the household clock while the box
+// keeps none of its own. Nil answers E_UNAVAILABLE.
+type TimeZones interface {
+	ProposeTimeZone(zone string) (TimeZoneAnswer, error)
+}
+
 // PlanReader hands over the planner's current output.
 //
 // Nil means the planner has produced nothing at all, which the wire reports as
@@ -274,6 +298,12 @@ type PlanReader interface {
 // the way GET /api/loadpoints reads it, so a pushed plan and a read agree.
 type PlanChargers interface {
 	PlanChargers(now time.Time) []PlanCharger
+}
+
+// PlanHeat is each heat zone's plan as the box holds it now, read the way
+// GET /api/heat/plan reads it. Nil or empty on a box with no heat zones.
+type PlanHeat interface {
+	PlanHeat(now time.Time) []PlanHeatZone
 }
 
 // PricePoint is one stored price slot as the box holds it.
@@ -305,11 +335,19 @@ type PriceReader interface {
 	// Currency is the ISO code their minor units are in. Without it the app
 	// would have to guess whether 45 is öre or cents.
 	Currency() string
+	// VATPercent is the VAT rate the box applies to TotalMinor, after any
+	// default. Still a float, as the config keeps it; the wire rounds it once.
+	VATPercent() float64
 	// Slots returns every stored slot overlapping [fromMs, toMs), oldest
 	// first. Overlapping, not contained: the slot in progress at fromMs is
 	// the price right now, and a window starting at "now" that left it out
 	// would leave the app unable to say what the house is paying.
 	Slots(ctx context.Context, fromMs, toMs int64) ([]PricePoint, error)
+	// Visit calls visit with every stored slot that starts in
+	// [fromMs, toMs), oldest first, one at a time. A year of quarters is
+	// some 35 000 slots, which a summary needs to read and never to hold.
+	// An error from visit stops the walk and is returned.
+	Visit(ctx context.Context, fromMs, toMs int64, visit func(PricePoint) error) error
 }
 
 // Sender delivers an encoded frame to the carrier.

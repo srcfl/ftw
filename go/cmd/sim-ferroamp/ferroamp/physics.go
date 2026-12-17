@@ -118,12 +118,6 @@ func (s *Simulator) SetMode(mode Mode, argW float64) {
 	}
 }
 
-// Mode returns the current mode.
-func (s *Simulator) Mode() Mode {
-	s.mu.Lock(); defer s.mu.Unlock()
-	return s.mode
-}
-
 // Tick advances the simulation by dt. Idempotent if called with dt=0.
 // Returns the computed snapshot for this tick.
 func (s *Simulator) Tick(dt time.Duration) Snapshot {

@@ -71,35 +71,39 @@ func quicConfig() *quic.Config {
 }
 
 // dialQUIC opens the uplink over QUIC to addr, a host and port, on a UDP
-// socket of its own (pc, or a new one when nil), and sends the target. With
+// socket of its own, and sends the target. With
 // a ticket in tlsConf's session cache the target goes as early data, so the
 // service's challenge comes back in its first flight; the box sends nothing
 // else early. A service that rejects the early data gets the target again.
-func dialQUIC(ctx context.Context, addr string, tlsConf *tls.Config, pc net.PacketConn) (*quicConn, error) {
+func dialQUIC(ctx context.Context, addr string, tlsConf *tls.Config) (*quicConn, error) {
 	udp, err := net.ResolveUDPAddr("udp", addr)
 	if err != nil {
 		return nil, err
 	}
-	if pc == nil {
-		if pc, err = net.ListenUDP("udp", nil); err != nil {
-			return nil, err
-		}
+	pc, err := socketFor(udp)
+	if err != nil {
+		return nil, err
 	}
 	tc := tlsConf.Clone()
 	tc.NextProtos = []string{cloudwire.ALPNBox}
 	tr := &quic.Transport{Conn: pc}
+	// A transport leaves a socket it was given open.
+	end := func() {
+		_ = tr.Close()
+		_ = pc.Close()
+	}
 	dial := tr.Dial
 	if tc.ClientSessionCache != nil {
 		dial = tr.DialEarly
 	}
 	qc, err := dial(ctx, udp, tc, quicConfig())
 	if err != nil {
-		_ = tr.Close()
+		end()
 		return nil, err
 	}
 	fail := func(err error) (*quicConn, error) {
 		_ = qc.CloseWithError(0, "")
-		_ = tr.Close()
+		end()
 		return nil, err
 	}
 	// DialEarly comes back before the handshake only when it can send early
@@ -140,9 +144,20 @@ func dialQUIC(ctx context.Context, addr string, tlsConf *tls.Config, pc net.Pack
 		kick: make(chan struct{}, 1), limit: cloudwire.MaxTunFrame}
 	go func() {
 		<-qc.Context().Done()
-		_ = tr.Close()
+		end()
 	}()
 	return c, nil
+}
+
+// socketFor opens a UDP socket to reach addr from, in addr's address family
+// alone. macOS gives a socket for both families a port another socket may
+// already hold on 127.0.0.1. Every reply on loopback then goes to that
+// socket, and the dial hangs until its deadline.
+func socketFor(addr *net.UDPAddr) (*net.UDPConn, error) {
+	if addr.IP.To4() != nil {
+		return net.ListenUDP("udp4", nil)
+	}
+	return net.ListenUDP("udp6", nil)
 }
 
 func (c *quicConn) transport() string { return cloudwire.TransportQUIC }

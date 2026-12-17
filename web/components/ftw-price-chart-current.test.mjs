@@ -70,3 +70,13 @@ it("keeps hourly slots, tariff, VAT and supplied totals consistent", (t) => {
   assert.equal(nowValue(render([{ ...hourly, total: 109.3 }], "today", true)), "109.3 öre");
   assert.equal(nowValue(render([{ ...hourly, total: 109.3 }])), "20.0 öre");
 });
+
+it("takes the box's VAT, 0 % included, and keeps 25 % when none is set", async (t) => {
+  for (const [price, want] of [[{ vat_percent: 0 }, 0], [{ vat_percent: 12 }, 12], [{}, 25]]) {
+    t.mock.method(globalThis, "fetch", async () => ({ json: async () => ({ price }) }));
+    const chart = Object.assign(Object.create(PriceChart.prototype), { _vatPct: 25, update() {} });
+    await chart._loadConfig();
+    assert.equal(chart._vatPct, want, JSON.stringify(price));
+    t.mock.restoreAll();
+  }
+});

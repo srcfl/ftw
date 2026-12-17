@@ -1,6 +1,7 @@
 package appproto
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/srcfl/ftw/go/internal/cars"
@@ -61,14 +62,17 @@ func (f *fakeCars) Remove(id string) error {
 	return nil
 }
 
-func (f *fakeCars) SetGoal(id string, goal *protocol.CarGoal, clear bool, surplus *bool) (protocol.Car, error) {
+func (f *fakeCars) SetGoal(id string, edit cars.GoalEdit, surplus *bool) (protocol.Car, error) {
 	f.calls++
 	c, ok := f.cars[id]
 	if !ok {
 		return protocol.Car{}, cars.ErrUnknownCar
 	}
-	if goal != nil || clear {
-		c.Goal = goal
+	switch {
+	case edit.Goals != nil:
+		c.Goals = edit.Goals
+	case edit.One != nil || edit.Clear:
+		c.Goal = edit.One
 	}
 	if surplus != nil {
 		c.SurplusOnly = *surplus
@@ -89,9 +93,9 @@ func (f *fakeCars) SetLevel(id string, soc float64) (protocol.Car, error) {
 	return c, nil
 }
 
-func (f *fakeCars) SetSessionGoal(charger string, goal *protocol.CarGoal, clear bool, surplus *bool) (protocol.ChargerCar, error) {
+func (f *fakeCars) SetSessionGoal(charger string, edit cars.GoalEdit, surplus *bool) (protocol.ChargerCar, error) {
 	f.calls++
-	f.sessionGoal = goal
+	f.sessionGoal = edit.One
 	return protocol.ChargerCar{Session: "s1", CarIdentifiedBy: protocol.CarIdentifiedByNone}, nil
 }
 
@@ -358,5 +362,64 @@ func TestABriefCarFitsLaneZero(t *testing.T) {
 	res := body[CmdResult](t, rec.only(t, MsgCmdResult))
 	if res.State != CmdApplied || res.Car != nil {
 		t.Fatalf("in a 256 B session %+v", res)
+	}
+}
+
+// car.goal.set takes the car's goals as a list, each with the keys of the
+// single goal, checked before the ack: weekly goals and at most one once
+// goal. A list names the car by id, and does not mix with a single goal.
+func TestCarGoalSetTakesGoalsPerDay(t *testing.T) {
+	h, c, rec := newCarRig(t)
+	subscribe(t, h, rec)
+	weekdays := map[string]any{"target": 0.8, "ready_by_min": int64(420), "days": int64(31)}
+	weekends := map[string]any{"target": 0.6, "ready_by_min": int64(600), "days": int64(96)}
+
+	once := map[string]any{"target": 1.0, "ready_by_min": int64(300)}
+	deliver(t, h, MsgCmd, nil, cmdLoadpoint(OpCarGoalSet, "cmd-goals", map[string]any{"id": "c1",
+		"goals": []any{weekdays, weekends, once}}, 7, 200_000))
+	res := body[CmdResult](t, rec.only(t, MsgCmdResult))
+	want := []protocol.CarGoal{{TargetPermille: 800, ReadyByMin: 420, Days: 31}, {TargetPermille: 600, ReadyByMin: 600, Days: 96},
+		{TargetPermille: 1000, ReadyByMin: 300}}
+	if got := c.cars["c1"].Goals; res.State != CmdApplied || !slices.Equal(got, want) {
+		t.Fatalf("goals %+v, result %+v", got, res)
+	}
+
+	// An empty list removes every goal.
+	rec.reset()
+	deliver(t, h, MsgCmd, nil, cmdLoadpoint(OpCarGoalSet, "cmd-none", map[string]any{"id": "c1", "goals": []any{}}, 7, 200_000))
+	if res := body[CmdResult](t, rec.only(t, MsgCmdResult)); res.State != CmdApplied || c.cars["c1"].Goals == nil || len(c.cars["c1"].Goals) != 0 {
+		t.Fatalf("empty list: %+v %+v", res, c.cars["c1"].Goals)
+	}
+
+	calls := c.calls
+	for name, args := range map[string]map[string]any{
+		"by charger":     {"charger_id": "lp1", "goals": []any{weekdays}},
+		"with a target":  {"id": "c1", "goals": []any{weekdays}, "target": 0.5, "ready_by_min": int64(420)},
+		"with clear":     {"id": "c1", "goals": []any{weekdays}, "clear": true},
+		"a day in two":   {"id": "c1", "goals": []any{weekdays, weekdays}},
+		"not a list":     {"id": "c1", "goals": weekdays},
+		"a bad entry":    {"id": "c1", "goals": []any{map[string]any{"target": 0.8}}},
+		"two once goals": {"id": "c1", "goals": []any{once, map[string]any{"target": 0.8, "ready_by_min": int64(420)}}},
+	} {
+		rec.reset()
+		deliver(t, h, MsgCmd, nil, cmdLoadpoint(OpCarGoalSet, "cmd-"+name, args, 7, 200_000))
+		res := body[CmdResult](t, rec.only(t, MsgCmdResult))
+		if res.State != CmdRejected || res.Error == nil || res.Error.Args["arg"] != "goals" {
+			t.Errorf("%s: %+v", name, res)
+		}
+	}
+	if c.calls != calls {
+		t.Fatal("a refused list reached the cars")
+	}
+
+	// car.add carries the list as GET /api/cars has it, in permille.
+	rec.reset()
+	deliver(t, h, MsgCmd, nil, cmdLoadpoint(OpCarAdd, "cmd-add", map[string]any{
+		"id": "0123456789abcdef0123456789abcdef", "name": "Zoe",
+		"goals": []any{map[any]any{"target_permille": int64(800), "ready_by_min": int64(420), "days": int64(31)}},
+	}, 7, 200_000))
+	if res := body[CmdResult](t, rec.only(t, MsgCmdResult)); res.State != CmdApplied ||
+		len(c.cars["0123456789abcdef0123456789abcdef"].Goals) != 1 || c.cars["0123456789abcdef0123456789abcdef"].Goals[0] != want[0] {
+		t.Fatalf("add %+v", res)
 	}
 }

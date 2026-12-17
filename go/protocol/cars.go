@@ -51,8 +51,15 @@ type Car struct {
 	SocEstimate         bool   `cbor:"socEstimate" json:"soc_estimate"`
 	ChargeLimitPermille *int64 `cbor:"chargeLimitPermille,omitempty" json:"charge_limit_permille,omitempty"`
 
-	// Goal is one per car, used wherever the car is plugged in.
+	// Goal is the goal for the car's next departure, one of Goals: the one
+	// a charger runs for the car, wherever it is plugged in. A client that
+	// knows one goal per car reads and sets this one.
 	Goal *CarGoal `cbor:"goal,omitempty" json:"goal,omitempty"`
+	// Goals are all the car's goals: weekly goals, each for its own
+	// weekdays with no day in two, and at most one once goal (Days 0),
+	// which goes once its ready time has passed. A box that says
+	// CapCarGoals keeps and sends them.
+	Goals []CarGoal `cbor:"goals,omitempty" json:"goals,omitempty"`
 	// SurplusOnly is the car's preference: it charges from surplus PV only.
 	SurplusOnly bool `cbor:"surplusOnly" json:"surplus_only"`
 
@@ -72,7 +79,8 @@ type CarGoal struct {
 	ReadyByMin int64 `cbor:"readyByMin" json:"ready_by_min"`
 	// Days is an ISO weekday mask, Monday in bit 0. Zero is once, at the
 	// next ready time, and 127 every day. A loadpoint schedule's days reads
-	// 0 as every day when recurring; docs/cars.md maps the two.
+	// 0 as every day when recurring; docs/cars.md maps the two. A car has
+	// at most one once goal.
 	Days uint8 `cbor:"days" json:"days"`
 	// FinishAtLimit charges on until the car stops at its own limit.
 	FinishAtLimit bool `cbor:"finishAtLimit" json:"finish_at_limit"`
@@ -105,10 +113,14 @@ type ChargerCar struct {
 // acts on, a level as a fraction from 0 to 1.
 const (
 	// OpCarGoalSet sets how and when a car charges. Args: id (the car) or
-	// charger_id (a visitor's session); target, a fraction from 0 to 1, and
-	// ready_by_min, with days and finish_at_limit, which together replace
-	// the goal; clear, true to remove it; and surplus_only. The goal and
-	// surplus_only are each optional: one that is absent stays as it was.
+	// charger_id (a visitor's session); goals, a list that replaces the
+	// car's goals, each with the keys of the single goal, only with id and
+	// on a box that says CapCarGoals; or a single goal: target, a fraction
+	// from 0 to 1, and ready_by_min, with days and finish_at_limit, which
+	// set exactly the days they name (once, for days 0) and leave the other
+	// goals as they are; clear, true to remove every goal; and
+	// surplus_only. The goal and surplus_only are each optional: one that
+	// is absent stays as it was.
 	OpCarGoalSet = "car.goal.set"
 	// OpCarSoCSet sets a car's level by hand. Args: id or charger_id, and
 	// soc, a fraction from 0 to 1.

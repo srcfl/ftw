@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"strconv"
 	"time"
 
 	"github.com/srcfl/ftw/go/internal/loadpoint"
@@ -29,6 +30,8 @@ func currentEVSample(r *telemetry.DerReading, health *telemetry.DriverHealth, wa
 		PowerAt              string   `json:"power_observed_at"`
 		PowerMaxAgeS         int      `json:"power_max_age_s"`
 		EnergyAt             string   `json:"energy_observed_at"`
+		LimitA               *float64 `json:"current_limit_a"`
+		LimitedBy            string   `json:"current_limited_by"`
 	}
 	if json.Unmarshal(r.Data, &d) != nil || (d.SessionWh != nil && *d.SessionWh < 0) {
 		return loadpoint.EVSample{}, false
@@ -44,8 +47,8 @@ func currentEVSample(r *telemetry.DerReading, health *telemetry.DriverHealth, wa
 		active = *d.RequestActive
 	}
 	sample := loadpoint.EVSample{ConnectionGeneration: d.ConnectionGeneration, PowerW: r.RawW,
-		PowerAt: r.UpdatedAt, PowerMaxAge: time.Duration(min(max(d.PowerMaxAgeS, 0), 180)) * time.Second, Connected: *d.Connected, RequestActive: active, DeviceID: deviceID, SessionID: d.SessionID,
-		SessionWhUnavailable: d.SessionWh == nil}
+		PowerAt: r.UpdatedAt, PowerMaxAge: time.Duration(min(max(d.PowerMaxAgeS, 0), 180)) * time.Second, Connected: *d.Connected, RequestKnown: d.RequestActive != nil, RequestActive: active, DeviceID: deviceID, SessionID: d.SessionID,
+		SessionWhUnavailable: d.SessionWh == nil, LoadBalancerHold: loadpoint.LoadBalancerHoldsStart(d.LimitA, d.LimitedBy)}
 	_, powerKnown := telemetry.ControlPowerObservation(sample.PowerW, r.Data, r.UpdatedAt)
 	sample.PowerUnavailable = !powerKnown
 	if d.SessionWh != nil {
@@ -71,5 +74,22 @@ func currentOCPPDeviceID(h *ocpp.Handler, name string) string {
 	if !ok || ident.Serial == "" {
 		return ""
 	}
-	return state.ResolveDeviceID(ident.Vendor, ident.Serial, "", "")
+	dev := ocppDevice(name, ident)
+	return state.ResolveDeviceID(dev.Make, dev.Serial, "", "")
+}
+
+// ocppDevice is the device a loadpoint name stands for. An outlet of a
+// dual-outlet charger ("<id>:<n>") is keyed by the box's identity plus its
+// connector: stable hardware identity, and apart from the other outlet, so
+// two cars on one box keep their own saved offer, energy and history.
+func ocppDevice(name string, ident ocpp.ChargerIdentity) state.Device {
+	serial, endpoint := ident.Serial, "ocpp://"+ident.ID
+	if ident.Connector > 0 {
+		suffix := "#connector-" + strconv.Itoa(ident.Connector)
+		if serial != "" {
+			serial += suffix
+		}
+		endpoint += suffix
+	}
+	return state.Device{DriverName: name, Make: ident.Vendor, Serial: serial, Endpoint: endpoint}
 }

@@ -42,14 +42,16 @@ ftw update [--channel beta|stable] [--retry]
 ftw rollback                                # previous release, same data
 ftw backup --output-dir /media/usb/ftw      # verified full backup, copied off the disk
 ftw support [--output FILE]                 # redacted support file
+ftw claim [reset]                           # a new box's claim code; reset starts over
 sudo systemctl restart ftw
 journalctl -u ftw -n 200 --no-pager         # logs; -f follows
 ```
 
 Docker 0.x, in `~/ftw-local`: `docker compose ps`,
 `docker compose logs --tail 200` and `docker compose exec ftw ftw status`.
-Update or go back by changing `FTW_VERSION` in `.env` and running
-`docker compose up -d --build`.
+It runs the same launcher; update and go back with
+`docker compose run --rm --entrypoint ftw ftw update` and `… ftw rollback`,
+in a container of their own because Core's restart ends `exec` sessions.
 
 Older Docker installs (1.x–3.x), in `~/ftw` or `/opt/ftw` on the old
 Raspberry Pi image: `docker compose ps`,
@@ -72,12 +74,18 @@ holds:
   90 days, 1 h for 5 years) and the energy ledger;
 - `cache.db` — prices and forecasts; past prices cost the savings history
   and come back only from a full backup;
+- `forecast-archive.db` — issued forecasts and quarter-hour measurements
+  kept for later analysis, at most 1 GiB; Core moves a damaged file aside
+  and starts an empty one;
 - key files such as `nova.key` — the box's identity; keep them with the data;
 - `drivers/` — custom and managed drivers;
 - `backups/` — full backups, unless `state.backup_dir` points elsewhere.
 
-Core no longer writes a Parquet `cold/` directory. A box converted from an
-older version may still have one.
+A box that ran an older version may still have a `cold/` directory with
+Parquet files. Core does not read them. Release v0.198 was the last one that
+could import them; a full backup still carries them. If the dashboard says
+that older device charts are missing, see
+[Finish an old history import](backup-and-restore.md#finish-an-old-history-import).
 
 Do not store mutable state inside a container. In Docker the data directory
 must be writable by uid 100/gid 101. A native install runs as the `ftw` user.
@@ -95,10 +103,12 @@ remain on the same disk and cannot recover a failed SD card.
 
 Core exposes a read-only storage check at
 `GET /api/storage/inventory`. It reports allocated, live and free SQLite pages
-for `state.db` and `cache.db`, their WAL/SHM sizes, and free space on the volume
-that contains the data directory. It does not expose paths, scan a storage
+for `state.db` and `cache.db`, and for `forecast-archive.db` once Core has
+opened it, their WAL/SHM sizes, and free space on the volume that contains
+the data directory. It does not expose paths, scan a storage
 engine's internal files, change retention, checkpoint WAL, run `VACUUM`, or
-delete data. `GET /api/backups` lists full backups and their sizes.
+delete data. `GET /api/backups` lists full backups, their sizes and where
+Core's own schedule stands.
 
 ## Configuration
 
@@ -185,41 +195,121 @@ mutations remain locked.
 remote access; remote access is the FTW app. See
 [architecture.md](architecture.md#remote-access-boundary).
 
-`api.lan_auth` is off by default. Turn it on from loopback inside the
-process: `http://127.0.0.1:8080` Settings → System on the machine, or `curl`
-to `127.0.0.1`. When on, protected LAN routes need the house password or
-`FTW_API_TOKEN`. `curl` sends `Authorization: Bearer <house-password>` or
-`Authorization: Bearer <FTW_API_TOKEN>`. The browser login form sets a
-session cookie (`ftw_lan`, 12 hours). Loopback (`127.0.0.1` / `::1`) never
-asks. Live status stays readable without the password; a viewer caller is
-minted for those reads. The two secrets do not share a lockout: retrying the
-API token cannot lock the household out of Settings. A first enable from
-another LAN address is refused, so a visitor cannot set the password.
-`POST /api/config` cannot flip the flag.
+A reverse proxy on the box itself must send a forwarding header, such as
+`X-Forwarded-For`, `Forwarded` or `Via`. Core takes a loopback request with
+a loopback `Host` (`localhost`, `127.0.0.1` or `[::1]`) and no such header
+for the box itself, which needs no sign-in. A
+`.local` or `.home.arpa` name is the home network's name for the box, not
+the box itself. With the header, Core judges the request as one
+from the home network: it signs in where the box asks, with the house
+password or, on a box with an owner and none, the claim code. nginx sends none unless
+told to: add `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`.
 
-On an older Docker install under Docker Desktop (`docker-compose.macos.yml`),
-a host curl to localhost arrives as the bridge gateway, not loopback, so
-Settings and host curl get 403. Desktop SNAT uses that same peer for every
-published-port client, including LAN visitors, so it must not count as
-loopback. Enable from inside the container:
+### House password
+
+The house password (`api.lan_auth`) keeps other devices on the home network
+out of Settings and stops them letting an assistant in. Live status stays
+readable without it; a viewer caller is minted for those reads.
+
+- **A new box** asks for it on the setup wizard's last step and on the
+  assistant setup path. The Home Assistant app asks for none: Home
+  Assistant signs its users in. A script that posts first-run settings
+  without `house_password` leaves the lock off.
+- **A running box without one** asks for it where it is needed: Settings →
+  System → House password, or Settings → Access, right above the
+  assistant's code. Any browser that reaches the box may set the first
+  one. While the lock is off that browser is already an owner, so setting
+  it grants nothing new; it closes the door behind it. Choosing it signs
+  that browser in. `POST /api/config` cannot flip the flag.
+- **Any password** is accepted, however short. The page warns below 8
+  characters; the choice is the owner's.
+- **When it is on**, protected LAN routes need the password, a browser
+  session, or `FTW_API_TOKEN`. Scripts send `Authorization: Bearer
+  <house-password>` or `Authorization: Bearer <FTW_API_TOKEN>`. The browser
+  sign-in sets an `HttpOnly` session cookie (`ftw_lan`, 30 days). Five
+  wrong passwords lock every sign-in for 30 seconds; retrying the API
+  token never counts. From another device, changing or turning off the
+  password needs it.
+- **The box itself** (`127.0.0.1` / `::1`) needs no password for settings,
+  so `ftw` commands keep working and `ftw password reset` can turn it off.
+  A browser on the box signs in like any other before it lets an
+  assistant in. Drivers cannot reach the API at all; anything else that
+  runs on the box can already change every setting.
+
+**Forgot it**, or someone else set it first: turn it off on the box, then
+choose a new one on the box's page.
 
 ```bash
-docker compose -f docker-compose.macos.yml exec ftw \
-  wget -qO- --header='Content-Type: application/json' \
-  --post-data='{"enabled":true,"password":"ETT-LANGT-LOSEN"}' \
-  http://127.0.0.1:8080/api/auth/password
+ftw password reset
 ```
 
-An owner pairing QR is minted only from loopback or with the house
-password. Promoting a paired phone to owner uses the same gate. The
-first pairing on an empty box is an owner whatever the code said, so
-that mint also stays at the box. A viewer invite still works from the
-LAN once an owner exists.
+The `ftw` command moves with `install.sh --refresh`, not with `ftw update`.
+If it answers `unknown command password`, run the same step with Core's own
+binary for the release `ftw status` names:
+
+```bash
+/opt/ftw/releases/v0.X.Y/ftw password reset
+```
+
+On Docker, run the box's own binary in its container:
+
+```bash
+docker compose exec ftw /app/ftw password reset
+```
+
+Either signs every browser out. Without shell access to the box, the
+password cannot be reset.
+
+### Claim code
+
+A new box waits for its owner on FTW Cloud while it has no house password
+and no agent, phone or watch, and its claim link is on (see
+[agents.md](agents.md#a-new-boxs-claim)). Its owner asks their assistant to
+set up FTW and types the box's claim code when it asks. A box from the FTW
+image has the code on its card; `install.sh` prints it. On the box:
+
+```bash
+ftw claim            # the code, and whether the box waits for its owner
+ftw claim reset      # remove every assistant and make a new code
+ftw claim --json     # either one as one JSON object, for a script
+```
+
+`ftw claim reset` is for a box that someone else claimed first, or a box
+passed on. It ends every assistant's access, ends the hour-long locks after
+wrong codes and always makes a new code. The code on the card or label
+then no longer works; `ftw claim` and the box's page say so. A box with a
+house password or a paired phone stays owned and takes no claim. Settings →
+Access does the same reset, and its switch turns the claim link off and on.
+
+Keep the code once the box has an owner. On the home network, without a
+house password, it proves the box is yours. One rule holds: any request
+from another device that changes who has access needs the code; the box
+itself and an owner's phone do not. So the page asks for it before a reset,
+before it turns the claim link on or takes a first house password, before
+any pairing code (a guest's too), before it changes or removes a phone,
+before it turns FTW Cloud on or off or the app link off, before it removes
+an assistant, declines its request or cancels an invitation, and before it
+lists, makes, hands out or deletes a backup. `ftw backup` on the box needs
+no code. After five wrong codes from one device that device waits 30
+seconds; other devices, and the house password's sign-in, do not. Lost it?
+Run `ftw claim` on the box, which always shows it. A
+backup leaves the code out. A box restored from one takes the label's code
+again if it still used it, or else makes a new one; `ftw claim` shows which. `install.sh` stores its answer to "Set up
+with your assistant?" in `/var/lib/ftw/claim-link`; the switch overrides it.
+On Docker, run `docker compose exec ftw /app/ftw claim`, and `ftw backup`
+the same way. Without host networking, `ftw` on the host reaches Core
+through Docker's bridge, so Core does not take it for the box itself; the
+command says to run it inside the container.
+
+An owner pairing code comes from the box itself, from a browser signed in
+with the house password, or, on a box with no house password, from any
+device on the home network (29 August 2026). Once such a box has an owner,
+that device signs in with the claim code first, for an owner's code, a
+guest's code, a role change or a removal alike. The first pairing on a box with no
+owner phone is an owner whatever the code said, so a guest who removed the
+owner's phone could otherwise take the box with a guest's code.
 
 The FTW app and Home Assistant MQTT are unchanged.
-
-Recovery: `curl` to `127.0.0.1`, or set `api.lan_auth: false` in
-`config.yaml` and restart Core.
 
 ### "remote access to protected API routes is disabled"
 
@@ -322,10 +412,9 @@ Failures log `mDNS resolution failed`, and the message names both backends when
 both were tried.
 
 Either way multicast has to reach the LAN. A native install is on the host
-network, and both Docker compose files for Linux use `network_mode: host`.
-Under the old `docker-compose.macos.yml` the container is bridged and
-multicast does not reach the LAN, so configure devices by IP there. The
-direct path sends on every active, non-loopback multicast
+network, and `deploy/docker/compose.yaml` uses `network_mode: host`. In a
+bridged container multicast does not reach the LAN, so configure devices by IP
+there. The direct path sends on every active, non-loopback multicast
 interface. It supports IPv4 and IPv6; a link-local IPv6 answer is used only
 with its interface zone, and an unscoped link-local answer is discarded.
 
@@ -374,8 +463,7 @@ still use the configured proxy. A TLS pin does not bypass the mDNS gate yet.
 
 A native install uses `/run/avahi-daemon/socket` when the host runs
 `avahi-daemon`. In Docker, host networking shares ports, not Unix sockets, so
-avahi has to be bind-mounted in. The older `docker-compose.yml` carries the
-line commented out:
+avahi has to be bind-mounted in. Add this line to `compose.yaml`:
 
 ```yaml
     volumes:
@@ -388,8 +476,7 @@ directory created where the socket belongs stops `avahi-daemon` from ever
 starting. Restarting avahi detaches the mount, so restart FTW after you do.
 
 This is an optimisation, not a requirement: device connectivity is unchanged
-without it. In the older image it also lets `getent hosts zap.local`, `curl`
-and `wget` check the name from inside the container.
+without it.
 
 Under the Home Assistant add-on none of this applies: Supervisor mounts only a
 fixed set of named paths, so the socket cannot be provided and FTW always
@@ -442,8 +529,15 @@ its promoted stable build identify the same commit.
   sudo systemctl restart ftw
   ```
 
-- Docker 0.x: set the previous `FTW_VERSION` in `.env` and run
-  `docker compose up -d --build`. There is no automatic fallback.
+- Docker 0.x: `docker compose run --rm --entrypoint ftw ftw rollback`. If
+  Core does not start, roll back offline and let Docker start it again:
+
+  ```bash
+  docker compose run --rm --entrypoint /app/ftw-launcher ftw -root /opt/ftw rollback
+  docker compose restart ftw
+  ```
+
+  A lower `FTW_VERSION` in `.env` does not go back.
 - Across a state-schema change, restore a full backup made before the update;
   see [backup-and-restore.md](backup-and-restore.md).
 - Older Docker installs (1.x–3.x) roll back within their own line through

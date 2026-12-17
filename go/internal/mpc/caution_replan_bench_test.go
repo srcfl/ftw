@@ -56,7 +56,6 @@ func BenchmarkNativeCautionReplan(b *testing.B) {
 							if plan := svc.Replan(context.Background()); plan == nil {
 								b.Fatalf("no warm-up plan: %+v", svc.PlanSnapshot())
 							}
-							svc.shadowWG.Wait()
 						}
 						var walls []float64
 						off := 0
@@ -75,7 +74,6 @@ func BenchmarkNativeCautionReplan(b *testing.B) {
 								}
 							}
 							walls = append(walls, float64(wall.Microseconds())/1000)
-							svc.shadowWG.Wait()
 							b.StartTimer()
 						}
 						slices.Sort(walls)
@@ -114,7 +112,7 @@ func cautionBenchService(b *testing.B, start time.Time, slots int, ev, coversEV 
 	svc.now = func() time.Time { return start.Add(time.Minute) }
 	svc.FuseMaxW, svc.BaseLoad, svc.PVForecastSafetyK = 17250, 800, k
 	if ev {
-		svc.Loadpoint = func(int) *LoadpointSpec {
+		svc.Loadpoint = func() *LoadpointSpec {
 			return &LoadpointSpec{ID: "car", CapacityWh: 75000, InitialSoC: .4, SoCMax: 1, PluggedIn: true,
 				TargetSoC: .8, TargetSlotIdx: 28, Levels: 101, MaxChargeW: 11000, MinChargeW: 4140,
 				AllowedStepsW: []float64{0, 4140, 6900, 11000}, ChargeEfficiency: .9, NoBatteryToEV: !coversEV}

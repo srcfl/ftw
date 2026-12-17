@@ -28,11 +28,11 @@ type stubAgents struct {
 	resets   int
 	// noKeys is a build that pins no offer key.
 	noKeys   bool
-	requests []AgentRequest
+	requests []protocol.Request
 }
 
 func (a *stubAgents) Agents() []protocol.AgentRow              { return nil }
-func (a *stubAgents) Requests() []AgentRequest                 { return a.requests }
+func (a *stubAgents) Requests() []protocol.Request             { return a.requests }
 func (a *stubAgents) ApprovalKeys() []protocol.ApprovalKeyInfo { return nil }
 func (a *stubAgents) Home() string                             { return a.home }
 func (a *stubAgents) Wall() (int64, bool)                      { return 1_000_000, !a.unsynced }
@@ -307,16 +307,17 @@ func TestTheAgentListCarriesTheBoxFacts(t *testing.T) {
 	}
 }
 
-// On the box itself the house password does not count, so the list tells the
-// page that this request cannot widen access before the owner spends a code
-// on a grant the box would refuse. Another device signed in can.
+// The list tells the page whether this request can widen access before the
+// owner spends a code on a grant the box would refuse. The house password
+// counts wherever the browser runs, the box itself included; without it,
+// even the box cannot.
 func TestTheListSaysWhetherThisRequestCanWiden(t *testing.T) {
 	resetLANGuesses(t)
 	policy := lanAuthPolicy(testHousePassword)
 	s := New(&Deps{Agents: newStubAgents("")})
-	widen := func(url, remote string) (bool, int) {
+	widenWith := func(url, remote, auth string) (bool, int) {
 		var after *http.Request
-		serveLANAuth(policy, lanAuthRequest(http.MethodGet, url, remote, "Bearer "+testHousePassword),
+		serveLANAuth(policy, lanAuthRequest(http.MethodGet, url, remote, auth),
 			func(r *http.Request) { after = r })
 		w := httptest.NewRecorder()
 		s.handleAgentsList(w, after)
@@ -331,8 +332,15 @@ func TestTheListSaysWhetherThisRequestCanWiden(t *testing.T) {
 		s.handleAgentsAdd(add, post)
 		return got.Box.Widen, add.Code
 	}
-	if ok, code := widen("http://127.0.0.1:8080/api/agents", "127.0.0.1:1234"); ok || code != http.StatusForbidden {
+	widen := func(url, remote string) (bool, int) { return widenWith(url, remote, "Bearer "+testHousePassword) }
+	if ok, code := widen("http://127.0.0.1:8080/api/agents", "127.0.0.1:1234"); !ok || code != http.StatusCreated {
 		t.Errorf("on the box itself, with the house password: widen %v, grant %d", ok, code)
+	}
+	if ok, code := widenWith("http://127.0.0.1:8080/api/agents", "127.0.0.1:1234", ""); ok || code != http.StatusForbidden {
+		t.Errorf("on the box itself, without it: widen %v, grant %d", ok, code)
+	}
+	if ok, code := widenWith("http://127.0.0.1:8080/api/agents", "127.0.0.1:1234", "Bearer not-the-password"); ok || code != http.StatusForbidden {
+		t.Errorf("on the box itself, with a wrong one: widen %v, grant %d", ok, code)
 	}
 	if ok, code := widen("http://192.168.1.1:8080/api/agents", "192.168.1.5:1234"); !ok || code != http.StatusCreated {
 		t.Errorf("another device, signed in: widen %v, grant %d", ok, code)
@@ -343,12 +351,12 @@ func TestTheListSaysWhetherThisRequestCanWiden(t *testing.T) {
 // chargers and cars they name; one with nothing to name carries no names.
 func TestTheAgentListNamesARequestsChargerAndCar(t *testing.T) {
 	agents := newStubAgents("")
-	agents.requests = []AgentRequest{
-		{Request: protocol.Request{ReqID: "r1", Op: protocol.OpCarGoalSet, State: protocol.RequestPending,
-			Args: map[string]any{"id": "0123456789abcdef0123456789abcdef", "charger_id": "garage", "target": 0.8}},
+	agents.requests = []protocol.Request{
+		{ReqID: "r1", Op: protocol.OpCarGoalSet, State: protocol.RequestPending,
+			Args:  map[string]any{"id": "0123456789abcdef0123456789abcdef", "charger_id": "garage", "target": 0.8},
 			Names: map[string]string{"id": "Volvo", "charger_id": "garage"}},
-		{Request: protocol.Request{ReqID: "r2", Op: protocol.OpSetMode, State: protocol.RequestPending,
-			Args: map[string]any{"mode": "idle"}}},
+		{ReqID: "r2", Op: protocol.OpSetMode, State: protocol.RequestPending,
+			Args: map[string]any{"mode": "idle"}},
 	}
 	s := New(&Deps{Agents: agents})
 	w := httptest.NewRecorder()
@@ -515,7 +523,7 @@ func yearOfferBody(t *testing.T, extra string) string {
 	return `{"offer":"` + base64.RawURLEncoding.EncodeToString(raw) + `"` + extra + `}`
 }
 
-// A grant with no length named gets 30 days of an offer's year; one past a
+// A grant with no length named gets 90 days of an offer's year; one past a
 // year, or so long it would wrap, is refused as the box would refuse it,
 // with the latest end it takes.
 func TestTheBoxPageBoundsALength(t *testing.T) {
@@ -544,7 +552,7 @@ func TestTheBoxPageBoundsALength(t *testing.T) {
 	}
 
 	if w := post("/api/agents", yearOfferBody(t, "")); w.Code != http.StatusCreated ||
-		agents.added[0].ExpiresAtMs != 1_000_000+30*day {
+		agents.added[0].ExpiresAtMs != 1_000_000+90*day {
 		t.Fatalf("no length named: %d, ends %d", w.Code, agents.added[len(agents.added)-1].ExpiresAtMs)
 	}
 	if w := post("/api/agents", yearOfferBody(t, `,"ttlS":31536000`)); w.Code != http.StatusCreated ||

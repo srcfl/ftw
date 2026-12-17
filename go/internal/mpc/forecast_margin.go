@@ -3,6 +3,7 @@ package mpc
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -102,7 +103,7 @@ func planWithForecastMargin(ctx context.Context, point, risk []Slot, p Params, n
 		}
 	}
 	if err == nil {
-		candidate, accepted, err = solve(marginCtx, risk, p)
+		candidate, accepted, err = solveWithPointExportRoom(marginCtx, point, risk, p, solve)
 	}
 	// Both orders keep only a full point plan, so caution must be full too.
 	if err == nil && len(accepted) != len(point) {
@@ -133,6 +134,74 @@ func planWithForecastMargin(ctx context.Context, point, risk []Slot, p Params, n
 		return choice, nil
 	}
 	return forecastChoice{plan: candidate, slots: accepted}, nil
+}
+
+// Caution lowers the forecast PV, so a cautious plan expects less export than
+// the point forecast. Before a PV peak above the grid's export limit it fills
+// the battery too early and has no room left when the peak comes; the point
+// forecast's extra PV is then curtailed. Lowering each slot's export limit by
+// the PV caution took away keeps that room: cautious export plus that PV is
+// the point forecast's export.
+//
+// Dispatch runs planned curtailment as an absolute PV cap, which a lowered
+// limit would set too low, so a site whose PV Core can curtail keeps the plain
+// limits. When the extra room leaves no full, optimised plan, the plain
+// cautious solve decides, as before.
+func solveWithPointExportRoom(ctx context.Context, point, risk []Slot, p Params, solve forecastSolve) (Plan, []Slot, error) {
+	roomy := withPointExportRoom(point, risk, p)
+	if roomy == nil {
+		return solve(ctx, risk, p)
+	}
+	plan, used, err := solve(ctx, roomy, p)
+	if ctx.Err() == nil && (err != nil || len(used) != len(point) || plan.Solver != nil && plan.Solver.Fallback) {
+		return solve(ctx, risk, p)
+	}
+	if err == nil {
+		exportSpillWithinLimits(&plan, risk, p)
+		used = risk
+	}
+	return plan, used, err
+}
+
+// The room limits are a planning device, not the grid's. Under the cautious
+// forecast, spill below the real limit is export.
+func exportSpillWithinLimits(plan *Plan, slots []Slot, p Params) {
+	plan.TotalCostOre = 0
+	for i := range plan.Actions {
+		a := &plan.Actions[i]
+		if limitW := slots[i].Limits.MaxExportW; a.PVSpillW > 0 && limitW > 0 {
+			moved := min(a.PVSpillW, max(0, limitW+a.GridW))
+			a.GridW -= moved
+			a.PVSpillW -= moved
+			if a.PVSpillW <= 0 {
+				a.PVSpillW = 0
+				a.Reason = strings.TrimSuffix(a.Reason, " · PV above export limit")
+			}
+			a.CostOre = reserveSlotCost(slots[i], p, *a)
+		}
+		plan.TotalCostOre += a.CostOre
+	}
+}
+
+// withPointExportRoom returns nil when no slot's limit changes.
+func withPointExportRoom(point, risk []Slot, p Params) []Slot {
+	if len(point) != len(risk) || p.PVCurtailment.Covers(risk) {
+		return nil
+	}
+	var out []Slot
+	for i := range risk {
+		cutW := risk[i].PVW - point[i].PVW // site sign: the generation caution removed
+		limitW := risk[i].Limits.MaxExportW
+		if !(cutW > 0) || !(limitW > 0) {
+			continue
+		}
+		if out == nil {
+			out = append([]Slot(nil), risk...)
+		}
+		// 0 means no limit, so 1 W is the tightest limit a slot can carry.
+		out[i].Limits.MaxExportW = max(1, limitW-cutW)
+	}
+	return out
 }
 
 // Reuse Core replay with the same physical battery/EV choices and PV downside,

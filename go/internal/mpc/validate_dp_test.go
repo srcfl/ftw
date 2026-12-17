@@ -73,6 +73,9 @@ func TestValidatePlanAcceptsGoDPCurtailHint(t *testing.T) {
 	}
 }
 
+// A battery that cannot charge leaves PV past the export limit to the
+// inverter: the plan holds the grid at the limit and spills the rest. The
+// same idle slot reported as export past the limit is still rejected.
 func TestValidatePlanRejectsFuseViolatingIdle(t *testing.T) {
 	slots := []Slot{{
 		StartMs: 1, LenMin: 60, PriceOre: 100, LoadW: 0, PVW: -8000,
@@ -86,6 +89,15 @@ func TestValidatePlanRejectsFuseViolatingIdle(t *testing.T) {
 	if len(plan.Actions) != 1 {
 		t.Fatalf("got %d actions", len(plan.Actions))
 	}
+	if a := plan.Actions[0]; a.GridW != -100 || a.PVSpillW != 7900 {
+		t.Fatalf("idle slot: grid %.0f W spill %.0f W, want -100 W and 7900 W", a.GridW, a.PVSpillW)
+	}
+	if err := ValidatePlan(slots, p, &plan); err != nil {
+		t.Fatalf("ValidatePlan rejected spill at the export limit: %v", err)
+	}
+	plan.Actions[0].GridW, plan.Actions[0].PVSpillW = -8000, 0
+	plan.Actions[0].CostOre = reserveSlotCost(slots[0], p, plan.Actions[0])
+	plan.TotalCostOre = plan.Actions[0].CostOre
 	err := ValidatePlan(slots, p, &plan)
 	if err == nil {
 		t.Fatal("ValidatePlan accepted idle export past MaxExportW")

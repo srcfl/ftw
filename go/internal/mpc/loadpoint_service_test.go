@@ -29,7 +29,7 @@ func TestSlotDirectiveCarriesLoadpointEnergyWh(t *testing.T) {
 		}
 	}
 	p := Params{
-		Mode:                ModeCheapCharge,
+		Mode:                ModePassiveArbitrage,
 		SoCLevels:           11,
 		CapacityWh:          5000,
 		SoCMin:              0.1,
@@ -69,7 +69,7 @@ func TestSlotDirectiveCarriesLoadpointEnergyWh(t *testing.T) {
 		t.Fatalf("DP never scheduled EV charging; actions: %+v", plan.Actions)
 	}
 
-	svc := &Service{Zone: "SE3", Defaults: Params{Mode: ModeCheapCharge}}
+	svc := &Service{Zone: "SE3", Defaults: Params{Mode: ModePassiveArbitrage}}
 	svc.InstallPlan(plan, p, "garage")
 	// Query inside the charged slot.
 	queryAt := time.UnixMilli(plan.Actions[chargedSlotIdx].SlotStartMs).Add(1 * time.Minute)

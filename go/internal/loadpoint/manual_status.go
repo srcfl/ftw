@@ -21,6 +21,9 @@ type ManualStatus struct {
 	State string `json:"state,omitempty"`
 	// StartedAtMs is when the operator installed the hold.
 	StartedAtMs int64 `json:"started_at_ms,omitempty"`
+	// ExpiresAtMs is when a timed hold ends and the plan takes over. Absent
+	// for a hold that runs until Stop or unplug.
+	ExpiresAtMs int64 `json:"expires_at_ms,omitempty"`
 	// SinceMs is when the current order took effect: the hold's start, or
 	// the last change of the ordered watts (an Update on the amp slider, a
 	// fuse clamp coming or going). Elapsed time in the UI counts from here.
@@ -40,8 +43,18 @@ type ManualStatus struct {
 	// current, in its words (reason_no_current_label). Empty when it has none.
 	ChargerReason string `json:"charger_reason,omitempty"`
 	// LimitReason names the clamp behind ManualLimited: "fuse_limit",
-	// "fuse_cooldown" or "site_meter_stale".
+	// "import_limit", "fuse_cooldown", "site_meter_stale", "off_grid", "charger_limit"
+	// or "below_phase_minimum".
 	LimitReason string `json:"limit_reason,omitempty"`
+	// LoadBalancerA is the current the charger's own load balancing lets the
+	// car take, when its driver reports that this is too little to start.
+	// While it holds the start, the hold stays ManualAccepted for up to
+	// LoadBalancerRaiseWait before it is ManualNotDrawing.
+	LoadBalancerA *float64 `json:"load_balancer_a,omitempty"`
+	// OffGridForced is true while the site is off the grid and this hold
+	// runs because the operator forced it (force_off_grid). Every other
+	// charger is held at 0 W.
+	OffGridForced bool `json:"off_grid_forced,omitempty"`
 }
 
 const (
@@ -80,14 +93,23 @@ type ChargerStatus struct {
 // ChargerReading is what the charger's driver last reported, as far as the
 // manual status needs it. Known is false when there is no reading.
 type ChargerReading struct {
-	Known       bool
-	UpdatedAt   time.Time
-	Unavailable bool
-	LimitA      float64
-	LimitKnown  bool
-	Charging    bool
-	Reason      string
-	Stalled     bool
+	// A start/stop driver's configured current for a full order. Its planning
+	// watts include voltage headroom. Reading those watts back as amps would
+	// make a 32 A acknowledgement look like a refused 33.4 A request.
+	FixedStepW, FixedAmps float64
+	Known                 bool
+	UpdatedAt             time.Time
+	Unavailable           bool
+	LimitA                float64
+	LimitKnown            bool
+	Charging              bool
+	Reason                string
+	Stalled               bool
+	// BalancerA: see ManualStatus.LoadBalancerA. Nil without that report.
+	BalancerA *float64
+	// NoPowerSince and NoPowerAt bound the current run of zero delivery
+	// under positive orders, from the command evidence. Zero without one.
+	NoPowerSince, NoPowerAt time.Time
 }
 
 const (
@@ -108,7 +130,7 @@ const (
 // before the hold was installed and says nothing about it.
 func holdClampReason(reason string) bool {
 	switch reason {
-	case "fuse_limit", "fuse_cooldown", "site_meter_stale", "charger_limit":
+	case "fuse_limit", "import_limit", "fuse_cooldown", "site_meter_stale", "off_grid", "charger_limit", "below_phase_minimum":
 		return true
 	}
 	return false
@@ -127,6 +149,9 @@ func ManualStatusFrom(h ManualHold, held bool, st State, ch ChargerReading, now 
 		if perA <= 0 || w <= 0 {
 			return 0
 		}
+		if ch.FixedAmps > 0 && ch.FixedStepW > 0 && w == ch.FixedStepW {
+			return ch.FixedAmps
+		}
 		return math.Round(w/perA*10) / 10
 	}
 	m := ManualStatus{
@@ -136,6 +161,7 @@ func ManualStatusFrom(h ManualHold, held bool, st State, ch ChargerReading, now 
 		ChargerLimitA:     ch.LimitA,
 		ChargerLimitKnown: ch.Known && ch.LimitKnown,
 		ChargerReason:     ch.Reason,
+		LoadBalancerA:     ch.BalancerA,
 	}
 	if !ch.UpdatedAt.IsZero() {
 		m.ChargerUpdatedAtMs = ch.UpdatedAt.UnixMilli()
@@ -144,8 +170,11 @@ func ManualStatusFrom(h ManualHold, held bool, st State, ch ChargerReading, now 
 	// the hold branch; before that the snapshot still carries the previous
 	// automatic order, which says nothing about this hold.
 	clamp := st.CommandedKnown && holdClampReason(st.CommandedReason)
+	// A forced off-grid charge is the hold itself, under its own name.
+	forced := st.CommandedKnown && st.CommandedReason == "off_grid_forced"
+	m.OffGridForced = forced
 	ordered := h.PowerW
-	if st.CommandedKnown && (st.CommandedReason == "manual_hold" || clamp) {
+	if st.CommandedKnown && (st.CommandedReason == "manual_hold" || forced || clamp) {
 		ordered = st.CommandedW
 	}
 	m.CommandedW = ordered
@@ -158,7 +187,10 @@ func ManualStatusFrom(h ManualHold, held bool, st State, ch ChargerReading, now 
 	if !h.StartedAt.IsZero() {
 		m.StartedAtMs = h.StartedAt.UnixMilli()
 	}
-	if st.CommandedSinceMs > 0 && (st.CommandedReason == "manual_hold" || clamp) {
+	if !h.ExpiresAt.IsZero() {
+		m.ExpiresAtMs = h.ExpiresAt.UnixMilli()
+	}
+	if st.CommandedSinceMs > 0 && (st.CommandedReason == "manual_hold" || forced || clamp) {
 		if t := time.UnixMilli(st.CommandedSinceMs); t.After(since) {
 			since = t
 		}
@@ -190,6 +222,15 @@ func ManualStatusFrom(h ManualHold, held bool, st State, ch ChargerReading, now 
 		m.LimitReason = st.CommandedReason
 	}
 	limitMatches := m.ChargerLimitKnown && m.CommandedA >= 0 && math.Abs(ch.LimitA-m.CommandedA) < 1
+	// The charger holds the order, but its own load balancing does not let
+	// the car start yet. That is not a car that declines, for a while.
+	// The wait runs from the start of zero delivery, so a hold that begins
+	// after a long charge gets the same wait as one at the start.
+	zeroFor := elapsed
+	if !ch.NoPowerSince.IsZero() {
+		zeroFor = ch.NoPowerAt.Sub(ch.NoPowerSince)
+	}
+	balancerWait := (st.OwnBalancing || ch.BalancerA != nil && *ch.BalancerA+0.5 < m.CommandedA) && zeroFor < LoadBalancerRaiseWait
 	switch {
 	case ch.Unavailable || st.PowerUnavailable:
 		m.State = ManualUnavailable
@@ -205,11 +246,11 @@ func ManualStatusFrom(h ManualHold, held bool, st State, ch ChargerReading, now 
 		m.State = ManualSent
 	case st.CurrentPowerW >= manualChargingFloorW:
 		m.State = ManualCharging
-	case limitMatches && m.CommandedW >= manualChargingFloorW && elapsed >= manualAcceptGrace:
+	case limitMatches && m.CommandedW >= manualChargingFloorW && elapsed >= manualAcceptGrace && !balancerWait:
 		m.State = ManualNotDrawing
 	case clamp:
 		m.State = ManualLimited
-	case limitMatches && elapsed >= manualAcceptGrace:
+	case limitMatches && elapsed >= manualAcceptGrace && !balancerWait:
 		m.State = ManualNotDrawing
 	case limitMatches:
 		m.State = ManualAccepted

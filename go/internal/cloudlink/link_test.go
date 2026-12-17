@@ -198,6 +198,10 @@ type fakeService struct {
 	// that is stopping.
 	wrongShard      string
 	restartBeforeOK bool
+	// beforeWebSocket, when set, runs before each WebSocket upgrade.
+	beforeWebSocket func()
+	// quicAddr is where the service answers QUIC, once listenUDP ran.
+	quicAddr string
 
 	wmu   sync.Mutex
 	mu    sync.Mutex
@@ -217,6 +221,11 @@ type fakeService struct {
 	// dials again.
 	kick        int
 	statsPolicy string
+	// have is the closed tiles hello_ok names as held.
+	have map[string]string
+	// nowMs is the time hello_ok carries. Nil sends none, as an older
+	// service does.
+	nowMs func() int64
 	// usedEarly says, per QUIC connection, whether it took early data.
 	usedEarly []bool
 }
@@ -264,6 +273,12 @@ func (s *fakeService) write(conn uplinkConn, key *ecdsa.PrivateKey, home, t stri
 }
 
 func (s *fakeService) handle(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	hold := s.beforeWebSocket
+	s.mu.Unlock()
+	if hold != nil {
+		hold()
+	}
 	conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
 	if err != nil {
 		return
@@ -326,8 +341,19 @@ func (s *fakeService) serve(conn uplinkConn, ekm []byte) {
 	if s.wrongKey {
 		signer, _ = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	}
+	have := map[string]string{}
+	s.mu.Lock()
+	for id, etag := range s.have {
+		have[id] = etag
+	}
+	var nowMs int64
+	if s.nowMs != nil {
+		nowMs = s.nowMs()
+	}
+	s.mu.Unlock()
 	s.write(conn, signer, home, cloudwire.MsgHelloOK, cloudwire.HelloOK{
-		BoxNonce: hello.BoxNonce, EKM: okEKM, Have: map[string]string{}, RosterSeq: s.rosterSeqOK, StatsPolicy: s.statsPolicy})
+		BoxNonce: hello.BoxNonce, EKM: okEKM, Have: have, RosterSeq: s.rosterSeqOK, StatsPolicy: s.statsPolicy,
+		NowMs: nowMs})
 	if s.afterHello != nil {
 		go s.afterHello(conn, home)
 	}
@@ -360,10 +386,10 @@ func (s *fakeService) serve(conn uplinkConn, ekm []byte) {
 		case err != nil:
 			s.t.Errorf("box frame: %v", err)
 			return
-		case env.T == cloudwire.MsgTun:
-			// d is Noise ciphertext; the box signs no tun.
+		case env.T == cloudwire.MsgTun, env.T == cloudwire.MsgX:
+			// d is Noise ciphertext; the box signs no tun and no x.
 			if len(env.Sig) != 0 {
-				s.t.Errorf("the box signed a tun")
+				s.t.Errorf("the box signed a %s", env.T)
 			}
 		case cloudwire.Verify(pub, home, env) != nil:
 			s.t.Errorf("box envelope %q does not verify", env.T)
@@ -1139,43 +1165,35 @@ func (h *harness) nextRoster(t *testing.T) cloudwire.Roster {
 	return r
 }
 
-// Statistics are a second consent under a grant already on. The box draws a
-// statsId once, keeps it while statistics stay on, tells the service through
-// the roster and sends no statistics yet.
-func TestStatisticsAreASecondConsentUnderTheGrant(t *testing.T) {
+// Under Cloud, statistics come with the current terms. Under older terms they
+// wait: asking for them is refused rather than added beside the old terms.
+func TestStatisticsComeWithTheCurrentCloudTerms(t *testing.T) {
 	svc := newFakeService(t)
 	h := newHarness(t, svc)
-	if err := h.link.Stats(StatsRequest{Policy: "stats-2026-10"}); !errors.Is(err, ErrNotGranted) {
-		t.Fatalf("statistics with FTW Cloud off: %v", err)
-	}
-	h.grant(t)
-	first := h.nextRoster(t)
-	svc.waitFor(cloudwire.MsgLive, 5*time.Second)
 	if err := h.link.Stats(StatsRequest{}); !errors.Is(err, ErrGrantRequest) {
 		t.Fatalf("statistics without a policy: %v", err)
 	}
+	h.grant(t)
+	first := h.nextRoster(t)
+	if err := h.link.Stats(StatsRequest{Policy: cloudwire.StatsPolicy, By: "app:aaaa1111"}); !errors.Is(err, ErrCloudTermsFirst) {
+		t.Fatalf("statistics under older terms: %v", err)
+	}
+	if g := h.record(t); len(g.StatsID) != 0 || strings.Join(g.Purposes, ",") != "serve" {
+		t.Fatalf("older terms gained statistics: %+v", g)
+	}
+	if st := h.link.Status(); !st.StatisticsNeedTerms || st.Statistics || h.link.SharesStatistics() {
+		t.Fatalf("status under older terms: %+v", st)
+	}
 
-	if err := h.link.Stats(StatsRequest{Policy: "stats-2026-10", By: "app:aaaa1111"}); err != nil {
+	if err := h.link.Grant(GrantRequest{Scopes: []string{protocol.ScopeLiveRead}, Policy: cloudwire.CloudTermsPolicy, By: "owner"}); err != nil {
 		t.Fatal(err)
 	}
 	r := h.nextRoster(t)
-	if strings.Join(r.Grant.Purposes, ",") != "serve,stats" || r.RosterSeq <= first.RosterSeq {
-		t.Fatalf("roster after statistics on: purposes %v, seq %d after %d", r.Grant.Purposes, r.RosterSeq, first.RosterSeq)
+	if strings.Join(r.Grant.Purposes, ",") != "serve,stats" || r.RosterSeq <= first.RosterSeq || len(r.Grant.StatsID) != statsIDBytes {
+		t.Fatalf("roster under the current terms: %+v", r.Grant)
 	}
-	if st := h.link.Status(); strings.Join(st.Purposes, ",") != "serve,stats" {
-		t.Fatalf("status purposes %v", st.Purposes)
-	}
-	g := h.record(t)
-	if len(g.StatsID) != statsIDBytes || g.StatsPolicy != "stats-2026-10" || g.Policy != "2026-10" {
-		t.Fatalf("grant record %+v", g)
-	}
-
-	// A new policy needs a new id and consent start.
-	if err := h.link.Stats(StatsRequest{Policy: "stats-2026-11"}); err != nil {
-		t.Fatal(err)
-	}
-	if again := h.record(t); bytes.Equal(again.StatsID, g.StatsID) || again.StatsPolicy != "stats-2026-11" {
-		t.Fatalf("statsId %x became %x", g.StatsID, again.StatsID)
+	if st := h.link.Status(); !st.Statistics || !st.StatisticsRequired || st.StatisticsNeedTerms || !h.link.SharesStatistics() {
+		t.Fatalf("status under the current terms: %+v", st)
 	}
 
 	// A restart reads it back.
@@ -1184,75 +1202,86 @@ func TestStatisticsAreASecondConsentUnderTheGrant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st := reopened.Status(); strings.Join(st.Purposes, ",") != "serve,stats" {
+	if st := reopened.Status(); strings.Join(st.Purposes, ",") != "serve,stats" || !st.Statistics {
 		t.Fatalf("after a restart: %+v", st)
 	}
-
 	for _, env := range svc.received() {
 		if env.T == "stats" {
-			t.Fatal("the box sent statistics")
+			t.Fatal("the box sent statistics before the service approved them")
 		}
 	}
 }
 
-// Turning statistics off forgets the statsId; turning them on again draws a
-// new one, because the service refuses an id it has deleted.
-func TestStoppingStatisticsForgetsTheID(t *testing.T) {
-	svc := newFakeService(t)
-	h := newHarness(t, svc)
-	if err := h.link.StopStats("lan"); err != nil {
-		t.Fatalf("statistics off with FTW Cloud off: %v", err)
-	}
-	h.grant(t)
-	h.nextRoster(t)
-	if err := h.link.Stats(StatsRequest{Policy: "p"}); err != nil {
-		t.Fatal(err)
-	}
-	h.nextRoster(t)
-	old := h.record(t).StatsID
-
-	if err := h.link.StopStats("lan"); err != nil {
-		t.Fatal(err)
-	}
-	r := h.nextRoster(t)
-	if strings.Join(r.Grant.Purposes, ",") != "serve" {
-		t.Fatalf("roster after statistics off: %v", r.Grant.Purposes)
-	}
-	if g := h.record(t); len(g.StatsID) != 0 || g.StatsPolicy != "" || strings.Join(g.Purposes, ",") != "serve" {
-		t.Fatalf("grant record after statistics off: %+v", g)
-	}
-	if err := h.link.StopStats("lan"); err != nil {
-		t.Fatalf("statistics off twice: %v", err)
-	}
-
-	if err := h.link.Stats(StatsRequest{Policy: "p"}); err != nil {
-		t.Fatal(err)
-	}
-	if renewed := h.record(t).StatsID; len(renewed) != statsIDBytes || bytes.Equal(renewed, old) {
-		t.Fatalf("statsId %x after %x", renewed, old)
-	}
-}
-
-func TestNoStatisticsWhileTheCopyIsBeingDeleted(t *testing.T) {
+// While a copy that was turned off waits for its deletion receipt, nothing
+// is shared and asking for statistics is refused: they come only with Cloud
+// on. The grant being deleted stays as it was.
+func TestNothingIsSharedWhileTheCopyIsBeingDeleted(t *testing.T) {
 	svc := newFakeService(t)
 	h := newHarness(t, svc)
 	h.grant(t)
 	if err := h.link.Revoke("test"); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.link.Stats(StatsRequest{Policy: "p"}); !errors.Is(err, ErrPurgePending) {
-		t.Fatalf("statistics while revoking: %v", err)
+	for _, policy := range []string{"p", cloudwire.StatsPolicy} {
+		if err := h.link.Stats(StatsRequest{Policy: policy}); !errors.Is(err, ErrNotGranted) {
+			t.Fatalf("statistics under %q while revoking: %v", policy, err)
+		}
+	}
+	if g := h.record(t); !g.Revoked || len(g.StatsID) != 0 || h.link.SharesStatistics() {
+		t.Fatalf("grant while revoking: %+v", g)
+	}
+	if err := h.link.StopStats("lan"); err != nil || h.link.SharesStatistics() {
+		t.Fatalf("off while revoking: %v", err)
 	}
 }
 
-func TestABuildWithoutAServiceRefusesStatistics(t *testing.T) {
-	link, err := New(Options{Site: &fakeSite{}, Roster: fakeRoster{}, KV: &memKV{},
+// A stored grant counts only when the link honours it. With a cloud.key that
+// is not the one the grant was made with, the box shares nothing, whatever an
+// earlier release stored as its local answer.
+func TestOnlyAGrantTheLinkHonoursCounts(t *testing.T) {
+	svc := newFakeService(t)
+	h := newHarness(t, svc)
+	if err := h.link.Grant(GrantRequest{Scopes: []string{protocol.ScopeLiveRead}, Policy: cloudwire.CloudTermsPolicy, By: "owner"}); err != nil {
+		t.Fatal(err)
+	}
+	h.nextRoster(t)
+	if err := h.kv.SaveConfig(statsShareKey, "on"); err != nil {
+		t.Fatal(err)
+	}
+	if !h.link.SharesStatistics() {
+		t.Fatal("the current terms do not share")
+	}
+	if err := os.Remove(h.keyPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := createKey(h.keyPath); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := New(Options{Site: h.site, Roster: fakeRoster{}, KV: h.kv, KeyPath: h.keyPath, ServiceKeys: h.link.opts.ServiceKeys})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reopened.Status().State != "off" || reopened.SharesStatistics() || reopened.Status().Statistics {
+		t.Fatalf("a grant made with another key counted: %+v", reopened.Status())
+	}
+}
+
+// A build with no service has no Cloud, so it shares nothing and refuses
+// statistics, whatever policy is named.
+func TestABuildWithoutAServiceSharesNothing(t *testing.T) {
+	kv := &memKV{}
+	link, err := New(Options{Site: &fakeSite{}, Roster: fakeRoster{}, KV: kv,
 		KeyPath: filepath.Join(t.TempDir(), "cloud.key"), ServiceKeys: []*ecdsa.PublicKey{}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := link.Stats(StatsRequest{Policy: "p"}); !errors.Is(err, ErrNoService) {
-		t.Fatalf("statistics: %v", err)
+	for _, policy := range []string{"p", cloudwire.StatsPolicy} {
+		if err := link.Stats(StatsRequest{Policy: policy}); !errors.Is(err, ErrNotGranted) {
+			t.Fatalf("statistics under %q: %v", policy, err)
+		}
+	}
+	if link.SharesStatistics() || link.Status().Statistics {
+		t.Fatal("a build without a service shares")
 	}
 }
 

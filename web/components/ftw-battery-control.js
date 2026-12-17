@@ -65,7 +65,7 @@ class FtwBatteryControl extends FtwElement {
     .seg-btn:hover { color: var(--fg); }
     .seg-btn.active {
       background: var(--accent-e);
-      color: #0a0a0a;
+      color: var(--on-accent);
     }
 
     .power-wrap {
@@ -119,7 +119,7 @@ class FtwBatteryControl extends FtwElement {
     }
     .chip.active {
       background: var(--accent-e);
-      color: #0a0a0a;
+      color: var(--on-accent);
       border-color: var(--accent-e);
     }
 
@@ -145,9 +145,9 @@ class FtwBatteryControl extends FtwElement {
     }
 
     .error {
-      background: color-mix(in srgb, var(--red-e) 12%, transparent);
-      border: 1px solid var(--red-e);
-      color: var(--red-e);
+      background: color-mix(in srgb, var(--alarm) 12%, transparent);
+      border: 1px solid var(--alarm);
+      color: var(--alarm);
       padding: 8px 12px;
       border-radius: 8px;
       font-size: 13px;
@@ -201,16 +201,18 @@ class FtwBatteryControl extends FtwElement {
       font-weight: 500;
       font-size: 14px;
       background: transparent;
-      color: var(--red-e);
-      border: 1px solid var(--red-e);
+      color: var(--alarm);
+      border: 1px solid var(--alarm);
     }
-    .stop-btn:hover:not(:disabled) { background: color-mix(in srgb, var(--red-e) 12%, transparent); }
+    .stop-btn:hover:not(:disabled) { background: color-mix(in srgb, var(--alarm) 12%, transparent); }
     .stop-btn:disabled { opacity: 0.45; cursor: not-allowed; }
   `;
 
   constructor() {
     super();
     this._refreshTimer = null;
+    this._calibratingDrivers = [];
+    this._installing = false;
     this._formState = { direction: "charge", holdS: 900, scopeDriver: "", scopeMode: "pool" };
   }
 
@@ -296,6 +298,7 @@ class FtwBatteryControl extends FtwElement {
         </div>
 
         <div class="error hidden" data-error></div>
+          <p class="hidden" data-calibration role="status"></p>
           <button type="button" class="install-btn" data-install>Install hold</button>
         </details>
       </ftw-modal>
@@ -351,6 +354,7 @@ class FtwBatteryControl extends FtwElement {
       button.classList.toggle("active", on);
       button.setAttribute("aria-checked", on ? "true" : "false");
     });
+    this._renderInstallAvailability();
     this.dispatchEvent(new CustomEvent('ftw-battery-scope', {bubbles:true, composed:true,
       detail:{driver:mode === 'driver' ? this._formState.scopeDriver : ''}}));
   }
@@ -422,11 +426,32 @@ class FtwBatteryControl extends FtwElement {
     stopBtn.disabled = false;
   }
 
+  _renderInstallAvailability() {
+    const driver = this._formState.scopeMode === "driver" ? this._formState.scopeDriver : "";
+    const blocked = !!driver && this._calibratingDrivers.includes(driver);
+    const message = blocked
+      ? "Manual override is unavailable while this battery is calibrating."
+      : !driver && this._calibratingDrivers.length
+        ? "This override skips batteries that are calibrating."
+        : "";
+    const notice = this.shadowRoot.querySelector("[data-calibration]");
+    notice.textContent = message;
+    notice.classList.toggle("hidden", !message);
+    this.shadowRoot.querySelector("[data-install]").disabled = blocked || this._installing;
+  }
+
   _refresh() {
     apiFetch("/api/battery/manual_hold")
-      .then((r) => r.json())
-      .then((d) => this._renderActive(d))
-      .catch(() => { /* network blip — leave previous state */ });
+      .then((r) => {
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        return r.json();
+      })
+      .then((d) => {
+        this._calibratingDrivers = d.calibrating_drivers || [];
+        this._renderInstallAvailability();
+        this._renderActive(d);
+      })
+      .catch(() => { /* keep the last state the box confirmed */ });
   }
 
   _install() {
@@ -434,6 +459,7 @@ class FtwBatteryControl extends FtwElement {
     const dir = this._formState.direction;
     const holdS = this._formState.holdS;
     const installBtn = this.shadowRoot.querySelector("[data-install]");
+    if (installBtn.disabled) return;
     let powerW = 0;
     if (dir !== "idle") {
       const input = this.shadowRoot.querySelector("[data-power-input]");
@@ -447,7 +473,8 @@ class FtwBatteryControl extends FtwElement {
     if (this._formState.scopeMode === "driver" && this._formState.scopeDriver) {
       body.driver = this._formState.scopeDriver;
     }
-    installBtn.disabled = true;
+    this._installing = true;
+    this._renderInstallAvailability();
     apiFetch("/api/battery/manual_hold", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -463,7 +490,10 @@ class FtwBatteryControl extends FtwElement {
       })
       .then((d) => this._renderActive(d))
       .catch((err) => this._showError(err.message || "Failed to install hold"))
-      .finally(() => { installBtn.disabled = false; });
+      .finally(() => {
+        this._installing = false;
+        this._renderInstallAvailability();
+      });
   }
 
   _stop() {

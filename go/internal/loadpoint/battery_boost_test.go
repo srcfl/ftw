@@ -3,6 +3,7 @@ package loadpoint
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 )
@@ -170,8 +171,13 @@ func TestBatteryBoostSafetyAndEVTargetStop(t *testing.T) {
 	ctrl.SetBatteryBoostSafety(func(string, BatteryBoostLease) BatteryBoostStopReason {
 		return BatteryBoostStoppedBatteryReserve
 	})
-	if _, err := ctrl.EnableBatteryBoost("garage", validBatteryBoost(now), now); err == nil || err.Error() != string(BatteryBoostStoppedBatteryReserve) {
+	_, err := ctrl.EnableBatteryBoost("garage", validBatteryBoost(now), now)
+	if err == nil || err.Error() != string(BatteryBoostStoppedBatteryReserve) {
 		t.Fatalf("preflight err = %v", err)
+	}
+	var refusal *BatteryBoostRefusal
+	if !errors.As(err, &refusal) || refusal.Reason != BatteryBoostStoppedBatteryReserve {
+		t.Fatalf("preflight err = %#v, want a refusal naming the reserve", err)
 	}
 
 	ctrl.SetBatteryBoostSafety(nil)
@@ -319,5 +325,91 @@ func TestBatteryBoostLeaseJSONRoundTripIsFraction(t *testing.T) {
 	}
 	if overflow.MinBatterySoC != 1 {
 		t.Fatalf("1.02 overflow = %v, want 1 (not 0.0102)", overflow.MinBatterySoC)
+	}
+}
+
+// A lease counts before its car draws: the totals' live watts stay zero
+// until the car starts, and Core must still let the battery make it room.
+func TestHasActiveBatteryBoostBeforeTheCarDraws(t *testing.T) {
+	mgr := NewManager()
+	mgr.Load([]Config{{ID: "garage", DriverName: "garage"}, {ID: "street", DriverName: "street"}})
+	mgr.Observe("garage", true, 0, 0, true)
+	mgr.Observe("street", true, 0, 0, true)
+	ctrl := NewController(mgr, nil, nil, nil)
+	now := time.Now()
+	if ctrl.HasActiveBatteryBoost(mgr.States(), now) {
+		t.Fatal("active without a lease")
+	}
+	if _, err := ctrl.EnableBatteryBoost("street", validBatteryBoost(now), now); err != nil {
+		t.Fatal(err)
+	}
+	mgr.Observe("street", false, 0, 0, true)
+	if ctrl.HasActiveBatteryBoost(mgr.States(), now) {
+		t.Fatal("active for a lease on a loadpoint with no car plugged in")
+	}
+	if _, err := ctrl.EnableBatteryBoost("garage", validBatteryBoost(now), now); err != nil {
+		t.Fatal(err)
+	}
+	if !ctrl.HasActiveBatteryBoost(mgr.States(), now) {
+		t.Fatal("not active for a lease on a plugged-in car that does not draw yet")
+	}
+	if power, _ := ctrl.ActiveBatteryBoostTotals(mgr.States(), now); power != 0 {
+		t.Fatalf("live boost watts = %.0f, want 0 before the car draws", power)
+	}
+	var none *Controller
+	if none.HasActiveBatteryBoost(mgr.States(), now) {
+		t.Fatal("a nil controller reports an active boost")
+	}
+}
+
+// A lease with a cap lets the battery cover that much of the car and no more.
+func TestABoostsCapBoundsWhatTheBatteryCovers(t *testing.T) {
+	ctrl, _, _ := newBatteryBoostController(t, false)
+	now := time.Date(2026, 12, 13, 8, 0, 0, 0, time.UTC)
+	lease := validBatteryBoost(now)
+	lease.MaxW = 5000
+	status, err := ctrl.EnableBatteryBoost("garage", lease, now)
+	if err != nil || status.MaxW != 5000 {
+		t.Fatalf("%+v %v", status, err)
+	}
+	for draws, want := range map[float64]float64{3000: 3000, 11_000: 5000} {
+		if got, _ := ctrl.ActiveBatteryBoostTotals([]State{{ID: "garage", PluggedIn: true, CurrentPowerW: draws}}, now); got != want {
+			t.Errorf("a car at %.0f W: the battery covers %.0f W, want %.0f", draws, got, want)
+		}
+	}
+	lease.MaxW = -1
+	if _, err := ctrl.EnableBatteryBoost("garage", lease, now); err == nil {
+		t.Error("a cap below zero")
+	}
+}
+
+// Someone else's live lease stands against an IfOwn write and cancel; one
+// that ran out does not.
+func TestABoostOfSomeoneElseStands(t *testing.T) {
+	ctrl, _, _ := newBatteryBoostController(t, false)
+	now := time.Date(2026, 12, 13, 8, 0, 0, 0, time.UTC)
+	owners := validBatteryBoost(now)
+	if _, err := ctrl.EnableBatteryBoost("garage", owners, now); err != nil {
+		t.Fatal(err)
+	}
+	agents := validBatteryBoost(now)
+	agents.SetBy = "agent:a"
+	if _, err := ctrl.EnableBatteryBoostIfOwn("garage", agents, now); !errors.Is(err, ErrBatteryBoostHeld) {
+		t.Errorf("over the owner's: %v", err)
+	}
+	if ctrl.CancelBatteryBoostIfOwn("garage", "agent:a", now) {
+		t.Error("cancelled the owner's")
+	}
+	if _, status := ctrl.BatteryBoost("garage", now); !status.Active || status.SetBy != "" {
+		t.Errorf("the owner's lease: %+v", status)
+	}
+	later := now.Add(2 * time.Hour)
+	agents = validBatteryBoost(later)
+	agents.SetBy = "agent:a"
+	if _, err := ctrl.EnableBatteryBoostIfOwn("garage", agents, later); err != nil {
+		t.Errorf("after the owner's ran out: %v", err)
+	}
+	if ctrl.CancelBatteryBoostIfOwn("garage", "agent:b", later) || !ctrl.CancelBatteryBoostIfOwn("garage", "agent:a", later) {
+		t.Error("only its own agent ends it")
 	}
 }

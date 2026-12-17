@@ -329,6 +329,66 @@ func TestHandleSavingsDailyUsesLedgerForBothBaselines(t *testing.T) {
 	}
 }
 
+// A save of driver settings replaces cfg.Drivers under CfgMu while the
+// ledger path reads the battery from them. Run with -race.
+func TestHandleSavingsDailyReadsBatteryUnderConfigLock(t *testing.T) {
+	dir := t.TempDir()
+	st, err := state.Open(filepath.Join(dir, "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	now := time.Now()
+	start := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).AddDate(0, 0, -1)
+	hour := start.Add(10 * time.Hour).UnixMilli()
+	if err := st.SavePrices([]state.PricePoint{{
+		Zone: "SE3", SlotTsMs: start.UnixMilli(), SlotLenMin: 24 * 60, SpotOreKwh: 80, TotalOreKwh: 100, Source: "test",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", state.HistoryDatabasePath(filepath.Join(dir, "t.db")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	insert := `INSERT INTO energy_ledger_entries VALUES(1,'site',?,?,3600000,?,'hardware_counter','measured','counter',1,?)`
+	if _, err := db.Exec(insert, "pv_generation", hour, 2000.0, hour); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{
+		Price:   &config.Price{Zone: "SE3"},
+		Drivers: []config.Driver{{Name: "bat", BatteryCapacityWh: 10000}},
+	}
+	mu := &sync.RWMutex{}
+	srv := New(&Deps{State: st, Cfg: cfg, CfgMu: mu})
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			mu.Lock()
+			cfg.Drivers = []config.Driver{{Name: "bat", BatteryCapacityWh: float64(10000 + i%2*2000)}}
+			mu.Unlock()
+		}
+	}()
+	for i := 0; i < 50; i++ {
+		rr := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/savings/daily?days=2", nil))
+		if rr.Code != http.StatusOK {
+			t.Fatalf("%d %s", rr.Code, rr.Body.String())
+		}
+	}
+	close(stop)
+	wg.Wait()
+}
+
 func TestHandleSavingsDailyPricedDayWithoutHistoryReportsZeroCoverage(t *testing.T) {
 	st, err := state.Open(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {

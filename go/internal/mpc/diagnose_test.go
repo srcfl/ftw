@@ -591,7 +591,7 @@ func TestDiagnoseCarriesLoadpointFields(t *testing.T) {
 			LoadW: 400},
 	}
 	p := Params{
-		Mode:                ModeCheapCharge,
+		Mode:                ModePassiveArbitrage,
 		SoCLevels:           21,
 		CapacityWh:          10000,
 		SoCMin: 0.1,

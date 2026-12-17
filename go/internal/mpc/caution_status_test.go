@@ -29,7 +29,7 @@ func TestCautionOffIsPublishedAndClears(t *testing.T) {
 		{"no caution asked with invalid inputs", 0, "nan uncertainty", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			svc := shadowTestService(t)
+			svc := plannerTestService(t)
 			start := time.Now().UTC().Truncate(time.Hour)
 			svc.now = func() time.Time { return start.Add(5 * time.Minute) }
 			svc.FuseMaxW, svc.PVForecastSafetyK = 3000, tc.k
@@ -83,7 +83,7 @@ func TestCautionOffIsPublishedAndClears(t *testing.T) {
 // A changed message is new evidence. A hard failure that returns after a
 // recovered plan is current again rather than marked recovered.
 func TestRepeatedPlanningFailureIsWrittenOnce(t *testing.T) {
-	svc := shadowTestService(t)
+	svc := plannerTestService(t)
 	start := time.Now().UTC().Truncate(time.Hour)
 	svc.now = func() time.Time { return start.Add(5 * time.Minute) }
 	svc.PVForecastSafetyK = .3
@@ -275,12 +275,10 @@ func TestShortenedPointPlanIsWithoutCaution(t *testing.T) {
 // priorOnlyOptimizer finds every forecast infeasible except the configured
 // load prior, so the service recovers with the prior.
 type priorOnlyOptimizer struct {
-	downside bool
-	priorW   float64
+	priorW float64
 }
 
-func (o priorOnlyOptimizer) UsesDownsidePV() bool { return o.downside }
-func (priorOnlyOptimizer) Close() error           { return nil }
+func (priorOnlyOptimizer) Close() error { return nil }
 func (o priorOnlyOptimizer) Optimize(ctx context.Context, slots []Slot, p Params) (Plan, error) {
 	if slots[len(slots)-1].LoadW != o.priorW {
 		return Plan{}, &externalError{Code: "infeasible", Message: "test"}
@@ -289,40 +287,34 @@ func (o priorOnlyOptimizer) Optimize(ctx context.Context, slots []Slot, p Params
 	return plan, err
 }
 
-// Only a planner that solves the caution forecast loses it to a prior. A
-// planner that never used caution does not read as caution off.
-func TestPriorRecoveryMarksCautionOffOnlyForDownsidePlanners(t *testing.T) {
-	for _, downside := range []bool{false, true} {
-		t.Run(map[bool]string{false: "point planner", true: "downside planner"}[downside], func(t *testing.T) {
-			svc := shadowTestService(t)
-			start := time.Now().UTC().Truncate(time.Hour)
-			svc.now = func() time.Time { return start.Add(5 * time.Minute) }
-			svc.PVForecastSafetyK = .3
-			svc.Optimizer = priorOnlyOptimizer{downside: downside, priorW: svc.BaseLoad}
-			svc.ForecastSnapshot = func(time.Time, []state.ForecastPoint) ForecastInputs {
-				return ForecastInputs{Load: func(time.Time) float64 { return 1000 },
-					Risk: func(_, risk []Slot, _ float64) {
-						for i := range risk {
-							risk[i].LoadW = 1200
-						}
-					}}
-			}
-			plan := svc.Replan(context.Background())
-			svc.shadowWG.Wait()
-			if plan == nil || plan.Solver == nil || plan.Solver.Fallback || svc.lastSlots[3].LoadW != svc.BaseLoad {
-				t.Fatalf("no prior plan from the optimizer: %+v", svc.PlanSnapshot())
-			}
-			if plan.CautionOff != downside {
-				t.Fatalf("caution off = %v, want %v", plan.CautionOff, downside)
-			}
-		})
+// A plan recovered with a prior has lost the caution forecast.
+func TestPriorRecoveryMarksCautionOff(t *testing.T) {
+	svc := plannerTestService(t)
+	start := time.Now().UTC().Truncate(time.Hour)
+	svc.now = func() time.Time { return start.Add(5 * time.Minute) }
+	svc.PVForecastSafetyK = .3
+	svc.Optimizer = priorOnlyOptimizer{priorW: svc.BaseLoad}
+	svc.ForecastSnapshot = func(time.Time, []state.ForecastPoint) ForecastInputs {
+		return ForecastInputs{Load: func(time.Time) float64 { return 1000 },
+			Risk: func(_, risk []Slot, _ float64) {
+				for i := range risk {
+					risk[i].LoadW = 1200
+				}
+			}}
+	}
+	plan := svc.Replan(context.Background())
+	if plan == nil || plan.Solver == nil || plan.Solver.Fallback || svc.lastSlots[3].LoadW != svc.BaseLoad {
+		t.Fatalf("no prior plan from the optimizer: %+v", svc.PlanSnapshot())
+	}
+	if !plan.CautionOff {
+		t.Fatal("a plan made from the load prior reads as one with forecast caution")
 	}
 }
 
 // A slot number or a watt figure that moves between replans does not make a
 // lasting failure new evidence.
 func TestRepeatedFailureIgnoresChangingNumbers(t *testing.T) {
-	svc := shadowTestService(t)
+	svc := plannerTestService(t)
 	svc.lastPlanningFailure = &PlanningFailure{Stage: "forecast_caution", Error: "slot 6 grid_w -120.5 violates grid limits"}
 	if !svc.repeatsPlanningFailure("forecast_caution", "slot 17 grid_w -98.25 violates grid limits") {
 		t.Fatal("changed numbers made the same failure new")

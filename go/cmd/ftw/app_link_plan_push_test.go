@@ -59,7 +59,7 @@ func TestAPlugInReachesAStreamingPhoneAsAPlan(t *testing.T) {
 	mgr := loadpoint.NewManager()
 	mgr.Load([]loadpoint.Config{{ID: "easee", DriverName: "easee", VehicleCapacityWh: 60000, MinChargeW: 4100, MaxChargeW: 11000}})
 	deadline := len(prices)*4 - 1
-	svc.Loadpoints = func(int) []*mpc.LoadpointSpec {
+	svc.Loadpoints = func() []*mpc.LoadpointSpec {
 		var specs []*mpc.LoadpointSpec
 		for _, lp := range mgr.States() {
 			if lp.PluggedIn {
@@ -157,6 +157,12 @@ func streamingSession(t *testing.T, chargers appproto.PlanChargers, feed *apppro
 	if err != nil {
 		t.Fatal(err)
 	}
+	return subscribed(t, h, sent)
+}
+
+// subscribed has the phone say hello and subscribe on its session.
+func subscribed(t *testing.T, h *appproto.Handler, sent *sentFrames) pushedSession {
+	t.Helper()
 	t.Cleanup(h.Close)
 	for _, msg := range []struct {
 		t string

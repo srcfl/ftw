@@ -71,11 +71,11 @@ header h1 {
 }
 .tab-btn:hover {
   color: var(--text);
-  background: rgba(255, 255, 255, 0.04);
+  background: color-mix(in srgb, var(--fg) 4%, transparent);
 }
 .tab-btn.active {
   color: var(--text);
-  background: rgba(255, 255, 255, 0.06);
+  background: color-mix(in srgb, var(--fg) 6%, transparent);
   border-color: var(--border);
 }
 
@@ -109,7 +109,8 @@ header h1 {
   border-radius: 8px;
   padding: 1rem;
 }
-.energy-history-header h2 { font-size: 1rem; }
+.energy-history-header h2,
+.energy-history-ev h2 { font-size: 1rem; }
 .energy-history-header p,
 .energy-history-note { color: var(--text-dim); font-size: 0.82rem; }
 .energy-history-range {
@@ -181,6 +182,19 @@ header h1 {
 .energy-history-summary span { color: var(--text-dim); font-size: 0.78rem; }
 .energy-history-summary strong { font-size: 1.15rem; }
 .energy-history-summary small { color: var(--text-dim); font-size: 0.7rem; }
+.energy-history-ev { margin-top: 1rem; }
+.energy-history-ev-cost { margin-top: 0.75rem; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.6rem; }
+.energy-history-ev-cost article {
+  display: grid; gap: 0.2rem; background: var(--surface); border: 1px solid var(--border);
+  border-radius: 8px; padding: 0.8rem 1rem;
+}
+.energy-history-ev-cost span { color: var(--text-dim); font-size: 0.78rem; }
+.energy-history-ev-cost strong { font-size: 1.05rem; }
+.energy-history-ev-cost small { color: var(--text-dim); font-size: 0.7rem; }
+.energy-history-ev-cost .incomplete { color: var(--alarm); }
+@media (max-width: 720px) {
+  .energy-history-ev-cost { grid-template-columns: 1fr; }
+}
 .energy-history-insight {
   padding: 0.9rem 1rem;
   background: var(--surface);
@@ -239,8 +253,8 @@ header h1 {
   color: var(--text-dim);
   font-size: 0.78rem;
 }
-.energy-history-quality-note.good { color: var(--green); }
-.energy-history-quality-note.warning { color: var(--yellow); }
+.energy-history-quality-note.good { color: var(--live); }
+.energy-history-quality-note.warning { color: var(--fg-dim); }
 .energy-history-table-wrap {
   max-height: min(52vh, 580px);
   overflow: auto;
@@ -267,14 +281,15 @@ header h1 {
 }
 .energy-history-pager button:disabled { opacity: 0.4; cursor: default; }
 .history-disclosure .energy-history-note { margin: 0.75rem 0 0; text-align: center; }
+.history-disclosure .energy-history-note a { color: var(--text); }
 #view-energy > .history-row { margin-top: 0; }
 #view-energy > .history-row > .history-disclosure { width: 100%; }
 .history-numbers-disclosure .history-disclosure-body { padding: 0; }
 .history-numbers-disclosure .history-group { border: 0; border-radius: 0; }
 .energy-quality { border: 1px solid var(--border); border-radius: 999px; padding: 0.1rem 0.4rem; }
-.energy-quality-measured { color: var(--green); }
-.energy-quality-integrated { color: var(--yellow); }
-.energy-quality-gap, .energy-quality-reset, .energy-quality-invalid { color: var(--red); }
+.energy-quality-measured { color: var(--live); }
+.energy-quality-integrated { color: var(--fg-dim); }
+.energy-quality-gap, .energy-quality-reset, .energy-quality-invalid { color: var(--alarm); }
 
 .diagnose-header {
   background: var(--surface);
@@ -378,9 +393,9 @@ header h1 {
   color: var(--fg-dim);
 }
 .diag-reason-reactive-pv .diag-row-reason,
-.diag-reason-reactive-pv.diag-pill { background: rgba(251,146,60,0.20); color: #fdba74; }
+.diag-reason-reactive-pv.diag-pill { background: color-mix(in srgb, var(--amber) 18%, transparent); color: var(--amber); }
 .diag-reason-reactive-load .diag-row-reason,
-.diag-reason-reactive-load.diag-pill { background: rgba(250,204,21,0.20); color: #facc15; }
+.diag-reason-reactive-load.diag-pill { background: color-mix(in srgb, var(--fg) 12%, transparent); color: var(--fg); }
 .diag-reason-manual .diag-row-reason,
 .diag-reason-manual.diag-pill {
   background: color-mix(in srgb, var(--cyan) 18%, transparent);
@@ -400,9 +415,9 @@ header h1 {
   font-weight: 600;
   margin-right: 0.4rem;
 }
-.diag-ev { background: rgba(6,182,212,0.18); color: #67e8f9; }
-.diag-lp-policy { background: rgba(34,197,94,0.16); color: #86efac; }
-.diag-lp-warn { background: rgba(251,191,36,0.18); color: #fde68a; }
+.diag-ev { background: color-mix(in srgb, var(--violet) 18%, transparent); color: var(--violet); }
+.diag-lp-policy { background: color-mix(in srgb, var(--fg-muted) 18%, transparent); color: var(--fg-dim); }
+.diag-lp-warn { background: color-mix(in srgb, var(--fg) 12%, transparent); color: var(--fg); }
 
 /* Detail pane — single scroll container so the chart can roll out
    of view on short viewports (small laptops); the sticky thead still
@@ -517,31 +532,68 @@ header h1 {
 }
 
 /* ---- Setup banner (bootstrap / no-config) ---- */
+/* A first step, not a failure: ink, as .self-tune-warning. */
 .setup-banner {
-  background: rgba(245, 158, 11, 0.15);
-  border-bottom: 1px solid rgba(245, 158, 11, 0.4);
-  color: #fbbf24;
+  background: color-mix(in srgb, var(--fg) 6%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--fg) 30%, transparent);
+  color: var(--fg);
   text-align: center;
   padding: 10px 16px;
   font-size: 0.9rem;
 }
 .setup-banner a {
-  color: #f59e0b;
+  color: var(--fg);
   font-weight: 600;
   text-decoration: underline;
 }
 .setup-banner a:hover {
-  color: #fbbf24;
+  color: var(--fg-dim);
 }
 
-/* ---- Storage-health banner (DB corruption auto-recovered) ---- */
+/* ---- Off-grid: the inverter runs the house, FTW only observes ---- */
+.offgrid-banner {
+  background: color-mix(in srgb, var(--amber, #c9842a) 22%, transparent);
+  border: 2px solid var(--amber, #c9842a);
+  border-radius: var(--radius);
+  color: var(--fg);
+  padding: 14px 16px;
+  margin: 0 0 16px;
+}
+body.is-offgrid #mode-buttons-primary button.active,
+body.is-offgrid #mode-buttons button.active {
+  opacity: 0.55;
+  box-shadow: none;
+}
+.offgrid-banner[hidden] { display: none; }
+.offgrid-banner-kicker {
+  font-family: var(--mono);
+  text-transform: uppercase;
+  letter-spacing: 0.16em;
+  font-size: 0.72rem;
+  margin: 0 0 4px;
+}
+.offgrid-banner-text {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+}
+.offgrid-banner-lines {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  font-variant-numeric: tabular-nums;
+  font-size: 0.9rem;
+}
+.offgrid-banner-lines li { margin: 2px 0; }
+
+/* ---- Storage banners (a repaired database, a damaged disk, saved history) ---- */
 .storage-banner {
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 10px;
-  background: color-mix(in oklch, var(--amber) 14%, transparent);
-  border-bottom: 1px solid color-mix(in oklch, var(--amber) 45%, transparent);
+  background: color-mix(in oklch, var(--fg-dim) 14%, transparent);
+  border-bottom: 1px solid color-mix(in oklch, var(--fg-dim) 45%, transparent);
   color: var(--fg);
   text-align: center;
   padding: 9px 16px;
@@ -552,7 +604,17 @@ header h1 {
   text-transform: uppercase;
   letter-spacing: 0.18em;
   font-size: 0.7rem;
-  color: var(--amber);
+  color: var(--fg-dim);
+}
+.storage-banner.is-damaged {
+  background: color-mix(in oklch, var(--alarm) 14%, transparent);
+  border-bottom-color: color-mix(in oklch, var(--alarm) 55%, transparent);
+}
+.storage-banner.is-damaged .storage-banner-tag {
+  color: var(--alarm);
+}
+.storage-banner a {
+  color: inherit;
 }
 .storage-banner .storage-banner-dismiss {
   margin-left: 8px;
@@ -574,7 +636,7 @@ header h1 {
   padding: 12px 16px;
   font-size: 0.85rem;
   color: var(--text-dim);
-  background: rgba(255, 255, 255, 0.03);
+  background: color-mix(in srgb, var(--fg) 3%, transparent);
   border: 1px dashed var(--border);
   border-radius: var(--radius);
 }
@@ -583,7 +645,7 @@ header h1 {
   text-decoration: underline;
 }
 .no-devices-prompt a:hover {
-  color: #7788ff;
+  color: var(--fg);
 }
 
 /* ---- Main ---- */
@@ -646,7 +708,7 @@ main {
   gap: 16px;
   padding: 4px 16px;
   background: var(--bg-card, #161616);
-  border-top: 1px solid rgba(255,255,255,0.06);
+  border-top: 1px solid var(--line);
   font-size: 0.72rem;
   color: var(--text-dim, #a0a0a0);
   z-index: 50;
@@ -670,19 +732,29 @@ main {
 #sb-drivers > span {
   white-space: nowrap;
 }
-.sb-ok { color: #22c55e; }
-.sb-warn { color: #f59e0b; }
-.sb-err { color: #ef4444; }
+.sb-ok { color: var(--live); }
+.sb-warn { color: var(--fg); }
+.sb-err { color: var(--alarm); }
 
 /* Make room so content doesn't hide behind the fixed bar */
 body { padding-bottom: 28px; }
 
 .header-logo {
-  height: 36px;
+  display: block;
+  flex: none;
+  height: 29px;
   width: auto;
-  border-radius: 4px;
   margin-right: 10px;
 }
+
+/* FTW's mark, Planbandet: the word over the next twelve hours, gold where
+   the battery gives and blue where it stores. Inline in the page so it
+   follows the chosen look; the colours are the kit's. */
+.ftw-mark .w { fill: var(--fg); }
+.ftw-mark .g { fill: var(--energy-gives); }
+.ftw-mark .s { fill: var(--cyan); }
+.ftw-mark .l { fill: var(--fg); fill-opacity: 0.18; }
+html[data-theme="light"] .ftw-mark .l { fill-opacity: 0.16; }
 
 .card-target {
   font-size: 0.65rem;
@@ -695,11 +767,11 @@ body { padding-bottom: 28px; }
 }
 
 .val-import {
-  color: var(--red);
+  color: var(--red-e);
 }
 
 .val-export {
-  color: var(--green);
+  color: var(--green-e);
 }
 
 .val-neutral {
@@ -707,7 +779,7 @@ body { padding-bottom: 28px; }
 }
 
 .val-generation {
-  color: var(--green);
+  color: var(--amber);
 }
 
 .val-charging {
@@ -715,33 +787,7 @@ body { padding-bottom: 28px; }
 }
 
 .val-discharging {
-  color: var(--yellow);
-}
-
-.val-ev-charging {
-  color: var(--green);
-}
-
-.val-ev-connected {
-  color: var(--yellow);
-}
-
-/* ---- SoC bar ---- */
-.soc-bar {
-  width: 100%;
-  height: 8px;
-  background: var(--surface2);
-  border-radius: 4px;
-  margin-top: 0.5rem;
-  overflow: hidden;
-}
-
-.soc-fill {
-  height: 100%;
-  background: var(--green);
-  border-radius: 4px;
-  transition: width 0.5s ease;
-  width: 0%;
+  color: var(--energy-gives);
 }
 
 /* ---- Controls ---- */
@@ -782,29 +828,12 @@ body { padding-bottom: 28px; }
 .mode-buttons button.active {
   background: var(--accent);
   border-color: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
 }
 
 .mode-buttons button:disabled {
   opacity: 0.45;
   cursor: not-allowed;
-}
-
-.slider-group {
-  margin-top: 0.5rem;
-}
-
-.slider-group input[type="range"] {
-  width: 100%;
-  accent-color: var(--accent);
-}
-
-.slider-labels {
-  display: flex;
-  justify-content: space-between;
-  font-size: 0.7rem;
-  color: var(--text-dim);
-  margin-top: 0.25rem;
 }
 
 .slider-current {
@@ -818,7 +847,7 @@ body { padding-bottom: 28px; }
   border: 1px solid var(--accent);
   border-radius: var(--radius);
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
   cursor: pointer;
   font-size: 0.8rem;
   transition: opacity 0.2s;
@@ -864,8 +893,7 @@ body { padding-bottom: 28px; }
 }
 
 /* ---- Drivers ---- */
-#drivers-section h2,
-#dispatch-section h2 {
+#drivers-section h2 {
   font-size: 1rem;
   margin-bottom: 0.75rem;
   color: var(--text-dim);
@@ -906,15 +934,15 @@ body { padding-bottom: 28px; }
 }
 
 .status-ok {
-  background: var(--green);
+  background: var(--live);
 }
 
 .status-degraded {
-  background: var(--yellow);
+  background: var(--fg-dim);
 }
 
 .status-offline {
-  background: var(--red);
+  background: var(--alarm);
 }
 
 .driver-stats {
@@ -945,7 +973,7 @@ body { padding-bottom: 28px; }
 }
 .driver-stats .stat-warn {
   margin-left: 0.4rem;
-  color: #f59e0b;
+  color: var(--fg);
   font-size: 0.75rem;
 }
 
@@ -960,42 +988,10 @@ body { padding-bottom: 28px; }
 
 .driver-soc-fill {
   height: 100%;
-  background: var(--green);
+  background: var(--cyan);
   border-radius: 3px;
   transition: width 0.5s ease;
   width: 0%;
-}
-
-/* ---- Dispatch ---- */
-.dispatch-list {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 0.75rem;
-}
-
-.dispatch-item {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 0.75rem 1rem;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  font-size: 0.85rem;
-}
-
-.dispatch-driver {
-  font-weight: 600;
-}
-
-.dispatch-target {
-  font-variant-numeric: tabular-nums;
-}
-
-.dispatch-clamped {
-  font-size: 0.7rem;
-  color: var(--yellow);
-  margin-left: 0.5rem;
 }
 
 /* ---- Footer ---- */
@@ -1011,7 +1007,7 @@ footer {
 
 .refresh-dot {
   font-size: 0.6rem;
-  color: var(--green);
+  color: var(--live);
   animation: pulse 5s ease-in-out infinite;
 }
 
@@ -1106,7 +1102,7 @@ footer {
   margin-top: 2px;
 }
 
-.soc-bar, .fuse-bar {
+.fuse-bar {
   height: 6px;
   background: var(--border);
   border-radius: 3px;
@@ -1114,20 +1110,13 @@ footer {
   overflow: hidden;
 }
 
-.soc-fill {
-  height: 100%;
-  background: linear-gradient(90deg, #ef4444 0%, #f59e0b 30%, #22c55e 60%);
-  transition: width 0.3s;
-}
-
+/* The grid's hue, as the iPhone's meter; app.js turns it to alarm near the
+   limit. */
 .fuse-fill {
   height: 100%;
-  background: #22c55e;
+  background: var(--green-e);
   transition: width 0.3s, background 0.3s;
 }
-
-.fuse-fill.warn { background: #f59e0b; }
-.fuse-fill.crit { background: #ef4444; }
 
 /* Per-phase fuse bars — one row per phase configured in fuse.phases. */
 .fuse-phases {
@@ -1135,12 +1124,6 @@ footer {
   flex-direction: column;
   gap: 4px;
   margin-top: 8px;
-}
-.fuse-phase-row {
-  display: grid;
-  grid-template-columns: 24px 1fr 48px;
-  align-items: center;
-  gap: 6px;
 }
 .fuse-phase-label {
   font-size: 11px;
@@ -1155,28 +1138,16 @@ footer {
 }
 .fuse-phase-fill {
   height: 100%;
-  background: #22c55e;
+  background: var(--green-e);
   transition: width 0.3s, background 0.3s;
 }
-.fuse-phase-fill.warn { background: #f59e0b; }
-.fuse-phase-fill.crit { background: #ef4444; }
-/* When the phase is exporting (current flowing out of site), tint the
-   bar blue so the direction is visible at a glance. */
-.fuse-phase-fill.export { background: #3b82f6; }
-.fuse-phase-fill.export.warn { background: #60a5fa; }
-.fuse-phase-fill.export.crit { background: #93c5fd; }
+/* The grid is one hue both ways; the signed value says export. */
+.fuse-phase-fill.export { background: var(--green-e); }
 .fuse-phase-val {
   font-size: 11px;
   color: var(--text);
   font-family: monospace;
   text-align: right;
-}
-
-.controls-row {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 8px;
-  margin-top: 12px;
 }
 
 .control-card {
@@ -1276,35 +1247,6 @@ footer {
 @media (max-width: 900px) {
   .summary-cards {
     grid-template-columns: repeat(3, 1fr);
-  }
-  .controls-row {
-    grid-template-columns: 1fr;
-  }
-}
-
-.energy-cards {
-  display: grid;
-  grid-template-columns: repeat(6, 1fr);
-  gap: 8px;
-  margin-top: 8px;
-}
-
-.energy-card {
-  padding: 8px 12px;
-}
-
-.energy-card .card-label {
-  font-size: 0.65rem;
-  margin-bottom: 2px;
-}
-
-.energy-card .card-value {
-  font-size: 1.1rem;
-}
-
-@media (max-width: 900px) {
-  .energy-cards {
-    grid-template-columns: repeat(2, 1fr);
   }
 }
 
@@ -1510,8 +1452,8 @@ footer {
   margin-right: auto;
 }
 
-.settings-status.success { color: var(--green-e); }
-.settings-status.error { color: var(--red-e); }
+.settings-status.success { color: var(--live); }
+.settings-status.error { color: var(--alarm); }
 
 .devices-list {
   display: flex;
@@ -1540,7 +1482,7 @@ footer {
 .btn-remove {
   background: transparent;
   border: 1px solid var(--border);
-  color: var(--red-e);
+  color: var(--alarm);
   padding: 4px 10px;
   border-radius: 4px;
   font-size: 0.75rem;
@@ -1548,7 +1490,7 @@ footer {
 }
 
 .btn-remove:hover {
-  background: color-mix(in oklch, var(--red-e) 10%, transparent);
+  background: color-mix(in oklch, var(--alarm) 10%, transparent);
 }
 
 .btn-add {
@@ -1591,17 +1533,17 @@ footer {
   margin-left: auto;
 }
 .tariff-warning {
-  background: color-mix(in oklch, var(--amber) 14%, transparent);
-  border: 1px solid color-mix(in oklch, var(--amber) 40%, transparent);
-  color: var(--amber);
+  background: color-mix(in oklch, var(--alarm) 14%, transparent);
+  border: 1px solid color-mix(in oklch, var(--alarm) 40%, transparent);
+  color: var(--alarm);
   padding: 8px 10px;
   border-radius: 6px;
   font-size: 0.82rem;
   margin: 8px 0;
 }
 .field-warn {
-  border-color: var(--amber) !important;
-  background: color-mix(in oklch, var(--amber) 10%, transparent) !important;
+  border-color: var(--alarm) !important;
+  background: color-mix(in oklch, var(--alarm) 10%, transparent) !important;
 }
 .plan-summary {
   font-size: 0.8rem;
@@ -1636,7 +1578,6 @@ footer {
   display: inline-block;
   vertical-align: middle;
 }
-.control-strategy { min-width: 320px; }
 
 /* Strategy block when embedded inside the Plan card. Sits between the
  * chart-header and the plan-help paragraph; visually a thin separator
@@ -1690,7 +1631,7 @@ footer {
   flex-wrap: wrap;
   margin-top: 6px;
   padding-top: 6px;
-  border-top: 1px dashed rgba(255,255,255,0.08);
+  border-top: 1px dashed var(--line);
 }
 .card-hint {
   font-size: 0.72rem;
@@ -1698,46 +1639,38 @@ footer {
   margin-top: 6px;
   display: none;
 }
-.card-hint-warn { color: #fbbf24; }
+.card-hint-warn { color: var(--alarm); }
 
 .ha-status-indicator {
   padding: 8px 10px;
   border-radius: 5px;
   font-size: 0.82rem;
   margin-bottom: 10px;
-  border: 1px solid rgba(255,255,255,0.1);
-  background: rgba(255,255,255,0.03);
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--fg) 3%, transparent);
   color: var(--text-dim, #a0a0a0);
 }
 .ha-status-indicator.ha-ok {
-  border-color: rgba(34,197,94,0.4);
-  background: rgba(34,197,94,0.08);
-  color: #86efac;
+  border-color: color-mix(in srgb, var(--live) 40%, transparent);
+  background: color-mix(in srgb, var(--live) 8%, transparent);
+  color: var(--live);
 }
 .ha-status-indicator.ha-warn {
-  border-color: rgba(251,191,36,0.4);
-  background: rgba(251,191,36,0.08);
-  color: #fbbf24;
+  border-color: color-mix(in srgb, var(--alarm) 40%, transparent);
+  background: color-mix(in srgb, var(--alarm) 8%, transparent);
+  color: var(--alarm);
+}
+/* Waiting for Save or for a broker is not a failure. */
+.ha-status-indicator.ha-pending {
+  border-color: color-mix(in srgb, var(--fg) 30%, transparent);
+  background: color-mix(in srgb, var(--fg) 6%, transparent);
+  color: var(--fg);
 }
 .ha-status-indicator.ha-off {
-  border-color: rgba(148,163,184,0.3);
-  background: rgba(148,163,184,0.08);
+  border-color: color-mix(in srgb, var(--fg-muted) 30%, transparent);
+  background: color-mix(in srgb, var(--fg-muted) 8%, transparent);
   color: var(--fg-dim, #a0a0a0);
 }
-
-.copy-btn { flex: 0 0 auto; }
-
-.copy-btn {
-  padding: 5px 10px;
-  font-size: 0.75rem;
-  font-family: inherit;
-  background: var(--surface2);
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  color: var(--text);
-  cursor: pointer;
-}
-.copy-btn:hover { border-color: var(--accent); }
 
 /* ---- The FTW app settings tab ---- */
 /* One paired phone. The row is the whole of sharing: who this is, what they
@@ -1780,9 +1713,9 @@ footer {
   margin: 12px 0 8px;
 }
 /* A refused code is an answer to the press, not one more line of the help
-   text around it. Red separates it from the hint paragraphs it sits among. */
+   text around it. Alarm separates it from the hint paragraphs it sits among. */
 .app-link-error {
-  color: var(--red-e);
+  color: var(--alarm);
 }
 /* The box code is read out loud, so it is set large and spaced: somebody is
    reading it off this screen while talking into a phone. */
@@ -1799,6 +1732,12 @@ footer {
    text — and a slab is what somebody deciding about this feature skips. */
 .fleet-ping-limits {
   margin-top: 8px;
+}
+/* Whether the box shares statistics: the fact, set apart from the text that
+   explains it. */
+.fleet-share-state {
+  margin: 0 0 8px;
+  font-weight: 600;
 }
 /* The payload table. Label left, value right, and the value wraps: a site
    with several driver types produces a long line, and it must not widen the
@@ -1823,6 +1762,10 @@ footer {
 }
 /* The literal message. Scrolls inside itself rather than pushing the modal
    sideways. */
+/* One research episode is long; keep it inside a box of its own. */
+.research-json {
+  max-height: 24rem;
+}
 .fleet-ping-json {
   margin: 10px 0 0;
   padding: 8px;
@@ -1835,6 +1778,40 @@ footer {
   line-height: 1.5;
   color: var(--text-dim);
 }
+
+.fleet-energy-title {
+  margin: 18px 0 4px;
+  font-size: 0.9rem;
+}
+/* .hint carries no margin; without this the report's notes read as one slab. */
+.fleet-energy-note {
+  margin-top: 8px;
+}
+
+/* ---- Claim code (ADR 0014) ---- */
+/* The code a new box's owner types when their assistant asks. The welcome
+   page and Settings → Access both show it. */
+.claim {
+  margin: 10px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font-size: 0.85rem;
+  line-height: 1.45;
+  text-align: left;
+}
+.claim p { margin: 0 0 8px; }
+.claim .claim-label { color: var(--text-dim); font-size: 0.8rem; margin: 0; }
+.claim .claim-code {
+  color: var(--fg);
+  font-family: var(--mono);
+  font-size: 1.6rem;
+  letter-spacing: 0.08em;
+  margin: 2px 0 8px;
+}
+.claim .claim-switch { display: block; margin: 8px 0; }
+.claim .btn-ghost { margin-top: 4px; }
+.claim .claim-note:empty { display: none; }
 
 /* ---- Access settings tab ---- */
 /* Who outside the house may reach it. The page reads top to bottom in the
@@ -1856,14 +1833,29 @@ footer {
 .access-blocked {
   margin: 10px 0;
   padding: 10px 12px;
-  border: 1px solid var(--amber);
+  border: 1px solid var(--alarm);
   border-radius: 6px;
-  background: color-mix(in oklch, var(--amber) 10%, transparent);
+  background: color-mix(in oklch, var(--alarm) 10%, transparent);
   font-size: 0.85rem;
   line-height: 1.45;
 }
 .access-blocked p { margin: 0 0 8px; }
 .access-blocked button { margin-right: 8px; }
+/* The house password, asked for right where the owner needs it: a step,
+   not a warning. */
+.access-password {
+  margin: 10px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font-size: 0.85rem;
+  line-height: 1.45;
+}
+.access-password p { margin: 0 0 8px; }
+.modal-body .access-password input[type="password"] { display: block; width: 100%; max-width: 32ch; }
+.access-password .btn-send { display: block; margin-top: 12px; }
+.access-password .access-note { margin: 6px 0; }
+.access-password a { color: var(--accent); }
 .access-code-row {
   display: flex;
   gap: 8px;
@@ -1893,10 +1885,10 @@ footer {
 }
 #access-invites button { margin-right: 8px; }
 #access-invites .access-card { overflow-wrap: anywhere; }
-.access-error { margin: 6px 0 0; color: var(--red-e); font-size: 0.85rem; }
+.access-error { margin: 6px 0 0; color: var(--alarm); font-size: 0.85rem; }
 .access-error:empty { display: none; }
-.access-warn { margin: 4px 0; color: var(--amber); font-size: 0.85rem; line-height: 1.4; }
-.access-done { color: var(--green-e); font-size: 0.85rem; }
+.access-warn { margin: 4px 0; color: var(--alarm); font-size: 0.85rem; line-height: 1.4; }
+.access-done { color: var(--live); font-size: 0.85rem; }
 /* The offer, and a row being changed. A card, because it is one decision. */
 .access-card {
   margin: 12px 0 4px;
@@ -1905,8 +1897,8 @@ footer {
   border-radius: 8px;
   background: var(--surface2);
 }
-.access-card.access-done { border-color: var(--green-e); color: var(--text); }
-.access-card.access-done p:first-child { color: var(--green-e); font-weight: 600; }
+.access-card.access-done { border-color: var(--live); color: var(--text); }
+.access-card.access-done p:first-child { color: var(--live); font-weight: 600; }
 .access-title { margin: 0 0 6px; font-size: 1rem; line-height: 1.3; overflow-wrap: anywhere; }
 .access-heading { margin: 12px 0 2px; font-weight: 600; font-size: 0.85rem; }
 .access-subheading { margin: 10px 0 2px; color: var(--text-dim); font-size: 0.8rem; }
@@ -1963,7 +1955,7 @@ footer {
 }
 .cars-note { margin: 6px 0 0; font-size: 0.85rem; }
 .cars-note:empty { display: none; }
-.cars-error { margin: 6px 0 0; color: var(--red-e); font-size: 0.85rem; }
+.cars-error { margin: 6px 0 0; color: var(--alarm); font-size: 0.85rem; }
 .cars-row {
   padding: 12px 0;
   border-bottom: 1px solid var(--border);
@@ -1985,6 +1977,8 @@ footer {
   color: var(--text-dim);
 }
 .modal-body .cars-edit input[type="text"] { width: 16ch; max-width: 100%; }
+.modal-body .cars-edit input[type="text"],
+.modal-body .cars-edit select { height: 41px; }
 .modal-body .cars-edit input[name="capacity"],
 .modal-body .cars-edit input[inputmode="decimal"] { width: 8ch; }
 .modal-body .cars-edit input[name="vin"] { width: 19ch; }
@@ -2008,7 +2002,7 @@ footer {
   padding: 0;
   border: 0;
   background: none;
-  color: var(--red-e);
+  color: var(--alarm);
   font: inherit;
   font-size: 0.8rem;
   text-decoration: underline;
@@ -2032,14 +2026,14 @@ footer {
   border: 1px solid transparent;
 }
 .creds-badge.creds-saved {
-  color: #86efac;
-  background: rgba(34,197,94,0.08);
-  border-color: rgba(34,197,94,0.3);
+  color: var(--live);
+  background: color-mix(in srgb, var(--live) 8%, transparent);
+  border-color: color-mix(in srgb, var(--live) 30%, transparent);
 }
 .creds-badge.creds-missing {
-  color: #fbbf24;
-  background: rgba(251,191,36,0.08);
-  border-color: rgba(251,191,36,0.3);
+  color: var(--accent-e);
+  background: color-mix(in srgb, var(--accent-e) 8%, transparent);
+  border-color: color-mix(in srgb, var(--accent-e) 30%, transparent);
 }
 
 /* Disabled driver card — faded out so it's obvious at a glance that
@@ -2047,14 +2041,14 @@ footer {
    actionable thing on the card. */
 .driver-card-disabled {
   opacity: 0.55;
-  background: rgba(148,163,184,0.04);
+  background: color-mix(in srgb, var(--fg-muted) 4%, transparent);
 }
 
 /* Configured but not running — spawn failed (typically cloud auth).
-   Warmer colour than disabled to draw attention. */
+   A failure, so it takes the alarm state. */
 .driver-card-warn {
-  border-color: rgba(251,191,36,0.4);
-  background: rgba(251,191,36,0.04);
+  border-color: color-mix(in srgb, var(--alarm) 40%, transparent);
+  background: color-mix(in srgb, var(--alarm) 4%, transparent);
 }
 
 /* Help "?" badges with hover bubble. Uses native `title` attr too for
@@ -2067,15 +2061,15 @@ footer {
   text-align: center;
   font-size: 0.7rem;
   border-radius: 50%;
-  background: color-mix(in srgb, var(--cyan) 16%, transparent);
-  color: var(--cyan);
+  background: color-mix(in srgb, var(--fg-dim) 16%, transparent);
+  color: var(--fg-dim);
   cursor: help;
   margin-left: 4px;
   position: relative;
   font-weight: 600;
 }
 .help:hover {
-  background: color-mix(in srgb, var(--cyan) 28%, transparent);
+  background: color-mix(in srgb, var(--fg-dim) 28%, transparent);
 }
 .help:hover::after {
   content: attr(data-help);
@@ -2108,6 +2102,8 @@ footer {
 }
 .legend-item:hover { opacity: 0.8; }
 .legend-item.legend-off { opacity: 0.3; text-decoration: line-through; }
+/* inline-flex above would otherwise show an item the chart hides. */
+.legend-item[hidden] { display: none; }
 
 .strategy-hint {
   font-size: 0.78rem;
@@ -2133,14 +2129,14 @@ footer {
   min-width: 180px;
   box-shadow: 0 4px 12px rgba(0,0,0,0.4);
 }
-.plan-tip .tip-head { font-weight: 600; margin-bottom: 4px; color: #fff; }
+.plan-tip .tip-head { font-weight: 600; margin-bottom: 4px; color: var(--fg); }
 .plan-tip .tip-row { display: flex; justify-content: space-between; padding: 1px 0; }
 .plan-tip .tip-row span { color: var(--text-dim, #a0a0a0); }
 .plan-tip .tip-breakdown {
   margin: 4px 0 2px;
   padding: 4px 0 2px;
-  border-top: 1px dashed rgba(255,255,255,0.08);
-  border-bottom: 1px dashed rgba(255,255,255,0.08);
+  border-top: 1px dashed var(--line);
+  border-bottom: 1px dashed var(--line);
   font-size: 0.72rem;
 }
 .plan-tip .tip-break-row {
@@ -2161,12 +2157,12 @@ footer {
   margin-right: 6px;
   flex-shrink: 0;
 }
-.plan-tip .tip-break-row b { color: #ddd; font-weight: 500; }
+.plan-tip .tip-break-row b { color: var(--fg-label); font-weight: 500; }
 .plan-tip .tip-reason {
   margin-top: 6px;
   padding-top: 6px;
-  border-top: 1px dashed rgba(255,255,255,0.1);
-  color: #86efac;
+  border-top: 1px dashed var(--line);
+  color: var(--fg-dim);
   font-style: italic;
 }
 
@@ -2174,7 +2170,7 @@ footer {
    body.advanced reveals them. Default is simple. */
 body.simple .advanced-only { display: none !important; }
 #ui-mode-toggle { margin-right: 8px; }
-body.advanced #ui-mode-toggle { color: #fbbf24; }
+body.advanced #ui-mode-toggle { color: var(--accent-e); }
 
 .twins-grid {
   display: grid;
@@ -2183,8 +2179,8 @@ body.advanced #ui-mode-toggle { color: #fbbf24; }
   margin-top: 10px;
 }
 .twin-card {
-  background: rgba(255,255,255,0.03);
-  border: 1px solid rgba(255,255,255,0.08);
+  background: color-mix(in srgb, var(--fg) 3%, transparent);
+  border: 1px solid var(--line);
   border-radius: 6px;
   padding: 12px;
 }
@@ -2209,8 +2205,8 @@ body.advanced #ui-mode-toggle { color: #fbbf24; }
 .forecast-state::before { content: ''; width: 7px; height: 7px; flex: 0 0 7px; border-radius: 50%; background: currentColor; }
 .forecast-state[data-tone="learning"], .forecast-state[data-tone="healthy"], .forecast-state[data-tone="warning"] { color: var(--fg); }
 .forecast-state[data-tone="learning"]::before { background: var(--accent-e); }
-.forecast-state[data-tone="healthy"]::before { background: var(--green-e); }
-.forecast-state[data-tone="warning"]::before { background: var(--amber); }
+.forecast-state[data-tone="healthy"]::before { background: var(--live); }
+.forecast-state[data-tone="warning"]::before { background: var(--alarm); }
 .forecast-description { margin: 18px 0 5px; color: var(--fg-dim); font-family: var(--sans); font-size: 13px; line-height: 1.5; }
 .forecast-meta { margin: 0; font-family: var(--sans); font-size: 13px; color: var(--fg); }
 .forecast-details-button { display: flex; justify-content: space-between; align-items: center; gap: 12px; width: 100%; min-height: 44px; margin-top: 12px; padding: 8px 0; background: none; border: 0; color: var(--fg-dim); font-family: var(--sans); font-size: 12px; text-align: left; cursor: pointer; }
@@ -2229,11 +2225,6 @@ body.ftw-app .forecast-card .twin-profile-toggle button { min-height: 40px; font
 @media (max-width: 420px) {
   .forecast-card { padding: 16px; }
   .forecast-card .twin-row { flex-wrap: wrap; gap: 4px 12px; }
-}
-.models-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-  gap: 12px;
 }
 
 /* Loadpoints section — match the inter-section spacing other advanced
@@ -2325,9 +2316,8 @@ body.ftw-app .forecast-card .twin-profile-toggle button { min-height: 40px; font
   background: transparent;
 }
 .lp-badge-on {
-  /* On-accent text MUST be near-black per the shared design system, not white. */
-  color: #0a0a0a;
-  background: var(--amber, var(--accent, #5566ff));
+  color: var(--on-accent);
+  background: var(--accent-e);
   border-color: transparent;
 }
 .lp-schedule-wrap {
@@ -2339,10 +2329,9 @@ body.ftw-app .forecast-card .twin-profile-toggle button { min-height: 40px; font
 }
 .lp-schedule { font-size: 0.74rem; }
 .lp-schedule tbody tr.lp-row-charging td {
-  /* Highlight slots where the EV is actively scheduled. Subtle amber
-     wash so it reads as "this is the action" without screaming over
-     the rest of the schedule. */
-  background: color-mix(in oklch, var(--amber, #fbbf24) 14%, transparent);
+  /* Highlight slots where the EV is actively scheduled: a subtle wash
+     of the car's colour that does not shout over the rest. */
+  background: color-mix(in oklch, var(--violet) 14%, transparent);
 }
 .lp-empty {
   color: var(--fg-muted, var(--text-dim, #a0a0a0));
@@ -2358,9 +2347,9 @@ body.ftw-app .forecast-card .twin-profile-toggle button { min-height: 40px; font
 }
 .lp-boost-active {
   padding: 10px;
-  border: 1px solid color-mix(in oklch, var(--amber, #fbbf24) 45%, transparent);
+  border: 1px solid color-mix(in oklch, var(--accent-e) 45%, transparent);
   border-radius: 5px;
-  background: color-mix(in oklch, var(--amber, #fbbf24) 8%, transparent);
+  background: color-mix(in oklch, var(--accent-e) 8%, transparent);
 }
 .lp-boost-title {
   display: flex;
@@ -2371,13 +2360,12 @@ body.ftw-app .forecast-card .twin-profile-toggle button { min-height: 40px; font
   letter-spacing: 0.07em;
   color: var(--fg, var(--text, #e8e8e8));
 }
-.lp-boost-copy, .lp-boost-reason, .lp-boost-blocked, .lp-boost-msg {
+.lp-boost-copy, .lp-boost-reason {
   display: block;
   margin-top: 6px;
   color: var(--fg-dim, var(--text-dim, #a0a0a0));
   line-height: 1.35;
 }
-.lp-boost-reason, .lp-boost-msg { color: var(--amber, #fbbf24); }
 
 
 
@@ -2407,13 +2395,13 @@ body.ftw-app .forecast-card .twin-profile-toggle button { min-height: 40px; font
   background: var(--surface2);
 }
 .self-tune-warning {
-  background: rgba(245, 158, 11, 0.1);
-  border: 1px solid #f59e0b;
+  background: color-mix(in srgb, var(--fg) 6%, transparent);
+  border: 1px solid color-mix(in srgb, var(--fg) 30%, transparent);
   border-radius: 4px;
   padding: 10px 12px;
   margin: 12px 0;
   font-size: 0.85rem;
-  color: #fbbf24;
+  color: var(--fg);
 }
 .self-tune-progress {
   margin: 12px 0;
@@ -2433,7 +2421,7 @@ body.ftw-app .forecast-card .twin-profile-toggle button { min-height: 40px; font
 }
 .self-tune-bar-fill {
   height: 100%;
-  background: #3b82f6;
+  background: var(--fg);
   transition: width 0.5s linear;
 }
 .self-tune-bar-overall {
@@ -2445,7 +2433,7 @@ body.ftw-app .forecast-card .twin-profile-toggle button { min-height: 40px; font
 }
 .self-tune-bar-overall-fill {
   height: 100%;
-  background: #22c55e;
+  background: var(--fg-dim);
   transition: width 0.5s linear;
 }
 .self-tune-meta {
@@ -2473,8 +2461,9 @@ body.ftw-app .forecast-card .twin-profile-toggle button { min-height: 40px; font
   text-transform: uppercase;
   letter-spacing: 0.05em;
 }
-.tune-delta-positive { color: #22c55e; }
-.tune-delta-negative { color: #ef4444; }
+/* A change is not a state: the sign says which way. */
+.tune-delta-positive,
+.tune-delta-negative { color: var(--fg); }
 .tune-delta-neutral { color: var(--text-dim); }
 
 /* "Are we in control?" — Core's answer comes first in each device sheet.
@@ -2484,14 +2473,14 @@ body.ftw-app .forecast-card .twin-profile-toggle button { min-height: 40px; font
 .control-status[hidden] { display: none; }
 .cs-question { font-family: var(--mono); font-size: .7rem; font-weight: 500; letter-spacing: .18em; text-transform: uppercase; color: var(--fg-muted); margin: 0 0 8px; }
 .cs-block { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin: 0 0 10px; background: var(--surface); }
-.cs-block[data-tone="warning"] { border-color: var(--amber); }
-.cs-block[data-tone="alarm"] { border-color: var(--red-e); }
+.cs-block[data-tone="warning"] { border-color: var(--alarm); }
+.cs-block[data-tone="alarm"] { border-color: var(--alarm); }
 .cs-block[data-tone="stale"] { opacity: .75; }
 .cs-title { display: flex; align-items: center; gap: 8px; font-size: 1rem; font-weight: 600; margin: 0 0 4px; color: var(--fg); }
 .cs-icon { display: inline-grid; place-items: center; flex: none; width: 20px; height: 20px; border-radius: 50%; font-size: 12px; font-weight: 700; line-height: 1; background: var(--line); color: var(--fg-dim); }
-.cs-block[data-tone="ok"] .cs-icon { background: color-mix(in srgb, var(--green-e) 22%, transparent); color: var(--green-e); }
-.cs-block[data-tone="warning"] .cs-icon { background: color-mix(in srgb, var(--amber) 22%, transparent); color: var(--amber); }
-.cs-block[data-tone="alarm"] .cs-icon { background: var(--red-e); color: var(--on-accent, #0a0a0a); }
+.cs-block[data-tone="ok"] .cs-icon { background: color-mix(in srgb, var(--live) 22%, transparent); color: var(--live); }
+.cs-block[data-tone="warning"] .cs-icon { background: color-mix(in srgb, var(--alarm) 22%, transparent); color: var(--alarm); }
+.cs-block[data-tone="alarm"] .cs-icon { background: var(--alarm); color: var(--on-accent, #0a0a0a); }
 .cs-text { margin: 0; font-size: .92rem; line-height: 1.45; color: var(--fg); }
 .cs-proof, .cs-next { margin: 4px 0 0; font-size: .85rem; line-height: 1.45; color: var(--fg-dim); }
 .cs-next { color: var(--fg); }
@@ -2502,15 +2491,14 @@ body.ftw-app .forecast-card .twin-profile-toggle button { min-height: 40px; font
 .cs-steps li { display: grid; grid-template-columns: 6.5rem 1fr; gap: 8px; align-items: baseline; font-size: .85rem; overflow-wrap: anywhere; }
 .cs-step { display: flex; align-items: center; gap: 6px; color: var(--fg-dim); }
 .cs-step::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--fg-muted); }
-.cs-steps li[data-state="done"] .cs-step::before { background: var(--green-e); border-color: var(--green-e); }
+.cs-steps li[data-state="done"] .cs-step::before { background: var(--live); border-color: var(--live); }
 .cs-steps li[data-state="wait"] .cs-step::before { border-style: dashed; }
-.cs-steps li[data-state="fail"] .cs-step::before { background: var(--red-e); border-color: var(--red-e); }
+.cs-steps li[data-state="fail"] .cs-step::before { background: var(--alarm); border-color: var(--alarm); }
 .cs-steps li[data-state="none"] { opacity: .65; }
 .cs-numbers { margin-top: 8px; }
 .cs-numbers dl { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; margin: 6px 0; font-size: .82rem; }
 .cs-numbers dt { color: var(--fg-dim); }
 .cs-numbers dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.cs-note { margin: 4px 0 0; font-size: .78rem; color: var(--fg-muted); }
 .control-curve { width: 100%; max-height: 140px; }
 .control-curve .zero { stroke: var(--line); stroke-width: 1; }
 .control-curve .device { stroke: var(--cyan); stroke-width: 3; }
@@ -2519,13 +2507,13 @@ body.ftw-app .forecast-card .twin-profile-toggle button { min-height: 40px; font
 /* Values view: one line per controlled device; a tap opens its sheet. */
 .control-status-compact { margin: 0; padding: 12px 10px; border-bottom: 1px solid var(--line); }
 .cs-summary { margin: 0 0 8px; font-weight: 600; color: var(--fg); }
-.cs-summary[data-tone="ok"] { color: var(--green-e); }
-.cs-summary[data-tone="warning"] { color: var(--amber); }
-.cs-summary[data-tone="alarm"] { color: var(--red-e); }
+.cs-summary[data-tone="ok"] { color: var(--live); }
+.cs-summary[data-tone="warning"] { color: var(--alarm); }
+.cs-summary[data-tone="alarm"] { color: var(--alarm); }
 .cs-list { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
 .cs-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--fg); font: inherit; font-size: .85rem; cursor: pointer; }
-.cs-row[data-tone="warning"] { border-color: var(--amber); }
-.cs-row[data-tone="alarm"] { border-color: var(--red-e); }
+.cs-row[data-tone="warning"] { border-color: var(--alarm); }
+.cs-row[data-tone="alarm"] { border-color: var(--alarm); }
 .cs-device { color: var(--fg-dim); }
 
 .history-data-warning { color: var(--accent-e, #f5b942); font-size: 13px; margin: 8px 0; }

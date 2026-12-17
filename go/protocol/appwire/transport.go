@@ -16,8 +16,8 @@ import (
 //	8       body        ChaCha20-Poly1305 over the frame, tag included
 //
 // Why a sequence number is on the wire at all: Noise's own counter is implicit
-// and assumes an ordered, lossless carrier. The relay is a WebSocket and gives
-// us that, but the LAN carrier is a WebRTC DataChannel, which may reorder and
+// and assumes an ordered, lossless carrier. A WebSocket gives us that, but
+// the LAN carrier is a WebRTC DataChannel, which may reorder and
 // may drop. Carrying the counter lets the receiver set the nonce for whatever
 // actually arrived, so one implementation serves both carriers and a lost
 // frame costs one frame instead of the session.

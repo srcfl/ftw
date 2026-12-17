@@ -5,8 +5,6 @@ on:
     branches: [master]
     paths:
       - 'go/**'
-      - 'Dockerfile'
-      - '.dockerignore'
       - 'Makefile'
       - 'scripts/build-core.sh'
       - 'scripts/package-linux.py'
@@ -14,13 +12,10 @@ on:
       - 'optimizer/native/**'
       - 'deploy/ftw-native.service'
       - '.github/workflows/core-binaries.yml'
-      - '.github/workflows/release-assets.yml'
   push:
     branches: [master]
     paths:
       - 'go/**'
-      - 'Dockerfile'
-      - '.dockerignore'
       - 'Makefile'
       - 'scripts/build-core.sh'
       - 'scripts/package-linux.py'
@@ -28,7 +23,6 @@ on:
       - 'optimizer/native/**'
       - 'deploy/ftw-native.service'
       - '.github/workflows/core-binaries.yml'
-      - '.github/workflows/release-assets.yml'
 
 permissions:
   contents: read

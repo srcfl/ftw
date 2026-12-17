@@ -151,3 +151,24 @@ func TestAggregatePreservesOriginalEnergyObservations(t *testing.T) {
 		t.Fatalf("energy changed through gauge aggregation:\ngot %+v\nwant %+v", got, want)
 	}
 }
+
+// ts_aggregate_hours repeated every row of ts_series_hour and nothing read it,
+// yet it was a third of what a large home wrote to its SD card.
+func TestLiveTicksLeaveTheUnreadHourTableEmpty(t *testing.T) {
+	s := freshStore(t)
+	if err := s.EnableHistoryAggregation(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.EnqueueTelemetryTick(nil, []Sample{{Driver: "meter", Metric: "power", TsMs: time.Now().UnixMilli(), Value: 1}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.FlushHistory(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for table, want := range map[string]int{"ts_series_hour": 1, "ts_aggregate_hours": 0} {
+		var n int
+		if err := s.history.QueryRow(`SELECT COUNT(*) FROM ` + table).Scan(&n); err != nil || n != want {
+			t.Errorf("%s has %d rows, want %d: %v", table, n, want, err)
+		}
+	}
+}

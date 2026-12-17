@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 )
 
 type storedManualHold struct {
@@ -20,6 +21,20 @@ type pendingManualHold struct {
 
 func manualHoldKey(deviceID string) string {
 	return "ev_manual_hold:" + strings.TrimPrefix(sessionKey(deviceID), "ev_session:")
+}
+
+// holdsCar reports whether a stored record still decides for the car. An
+// empty one does not, and neither does a timed hold whose time ran out: the
+// plan has the car. A record nobody can read does.
+func holdsCar(raw string) bool {
+	if raw == "" || raw == "{}" {
+		return false
+	}
+	var record storedManualHold
+	if json.Unmarshal([]byte(raw), &record) != nil || record.Hold.ExpiresAt.IsZero() {
+		return true
+	}
+	return time.Now().Before(record.Hold.ExpiresAt)
 }
 
 // PersistManualHold records an explicit operator action. Before first hardware
@@ -86,7 +101,7 @@ func (m *Manager) flushManualHold(id string) (err error) {
 		return nil
 	}
 	body := "{}"
-	if !pending.cleared && pending.hold.Persistent {
+	if !pending.cleared && pending.hold.survivesRestart() {
 		h := pending.hold
 		if !finite(h.PowerW) || h.PowerW < 0 {
 			return fmt.Errorf("invalid stored manual power")
@@ -153,10 +168,12 @@ func (m *Manager) setManualPersistenceError(id string, err error) {
 	}
 }
 
-// RestoreManualHold returns pending until hardware identity is known. A
-// verified same-session positive hold or a hardware-bound pause is restored.
-// Unknown/changed sessions and legacy records return a persistent zero-W hold
-// plus unconfirmed: failed restoration must not start automatic charging.
+// RestoreManualHold returns pending until the record's proof is known: the
+// hardware identity, and the session ID when the record has one. A record
+// without a session ID is checked by hardware alone; most chargers never
+// report one, and an observed unplug still ends the hold. Changed hardware or
+// sessions and legacy records return a persistent zero-W hold plus
+// unconfirmed: failed restoration must not start automatic charging.
 func (m *Manager) RestoreManualHold(id string) (ManualHold, string) {
 	m.sessionMu.Lock()
 	defer m.sessionMu.Unlock()
@@ -195,7 +212,7 @@ func (m *Manager) RestoreManualHold(id string) (ManualHold, string) {
 	if deviceID == "" {
 		binding, bound := m.sessionStore.LoadConfig("ev_manual_binding:" + id)
 		if bound && binding != "" {
-			if raw, found := m.sessionStore.LoadConfig(manualHoldKey(binding)); !found || (raw != "" && raw != "{}") {
+			if raw, found := m.sessionStore.LoadConfig(manualHoldKey(binding)); !found || holdsCar(raw) {
 				return ManualHold{Persistent: true}, "pending"
 			}
 		}
@@ -208,7 +225,7 @@ func (m *Manager) RestoreManualHold(id string) (ManualHold, string) {
 	raw, found := m.sessionStore.LoadConfig(manualHoldKey(deviceID))
 	if !found {
 		if binding, ok := m.sessionStore.LoadConfig("ev_manual_binding:" + id); ok && binding != "" {
-			if old, present := m.sessionStore.LoadConfig(manualHoldKey(binding)); !present || (old != "" && old != "{}") {
+			if old, present := m.sessionStore.LoadConfig(manualHoldKey(binding)); !present || holdsCar(old) {
 				return ManualHold{Persistent: true}, "unconfirmed"
 			}
 		}
@@ -218,17 +235,23 @@ func (m *Manager) RestoreManualHold(id string) (ManualHold, string) {
 		}
 		return ManualHold{}, "none"
 	}
-	if raw == "" || raw == "{}" {
+	if !holdsCar(raw) {
 		return ManualHold{}, "none"
 	}
 	var record storedManualHold
 	if json.Unmarshal([]byte(raw), &record) != nil || record.Version != 1 ||
-		record.DeviceID != deviceID || !record.Hold.Persistent ||
-		!record.Hold.ExpiresAt.IsZero() || !finite(record.Hold.PowerW) || record.Hold.PowerW < 0 {
+		record.DeviceID != deviceID || record.Hold.Persistent != record.Hold.ExpiresAt.IsZero() ||
+		time.Until(record.Hold.ExpiresAt) > MaxManualHold ||
+		!finite(record.Hold.PowerW) || record.Hold.PowerW < 0 {
 		return ManualHold{Persistent: true}, "unconfirmed"
 	}
-	if record.Hold.PowerW == 0 || (sessionID != "" && sessionID == record.SessionID) {
+	if record.Hold.PowerW == 0 || record.SessionID == "" || sessionID == record.SessionID {
 		return record.Hold, "restored"
+	}
+	if sessionID == "" {
+		// A charger can report its session after its identity. Deciding now
+		// would turn Charge now into a pause on every restart.
+		return ManualHold{Persistent: true}, "pending"
 	}
 	return ManualHold{Persistent: true}, "unconfirmed"
 }

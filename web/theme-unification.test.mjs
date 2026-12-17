@@ -11,30 +11,50 @@ const appCss = read("app.css");
 const styleCss = read("style.css");
 const html = read("index.html");
 const setup = read("setup.html");
+const logo = read("logo.svg");
 
 describe("terminal-native palette", () => {
-  it("defines the approved neutral dark and light roles", () => {
+  it("defines the iOS app's neutral dark and light roles", () => {
     for (const value of [
-      "#0d0d0d",
-      "#101010",
-      "#161616",
-      "#1e1e1e",
-      "#2a2a2a",
-      "#e8e8e8",
-      "#a0a0a0",
-      "#858585",
-      "#f4f4f2",
-      "#ecece8",
-      "#fafaf8",
+      "#05080f",
+      "#03060c",
+      "#0b111c",
+      "#111a29",
+      "#1b2433",
+      "#141c29",
+      "#eef3ff",
+      "#c4ccda",
+      "#9aa5b8",
+      "#727d90",
+      "#f5f6f8",
+      "#eceef2",
       "#ffffff",
-      "#cecec7",
-      "#191919",
-      "#4f4f4b",
-      "#686862",
+      "#dce0e7",
+      "#e7eaf0",
+      "#0a0f1a",
+      "#2e3646",
+      "#545e70",
+      "#677184",
     ]) {
       assert.match(theme, new RegExp(value, "i"), value);
     }
-    assert.match(theme, /--on-accent:\s*#0a0a0a/i);
+    // Primary buttons are ink with ground text, as on the phone.
+    assert.match(theme, /--accent-e:\s*var\(--fg\)/);
+    assert.match(theme, /--on-accent:\s*var\(--ink\)/);
+  });
+
+  it("keeps states apart from energy", () => {
+    // The grid is one hue both ways; live and alarm are states.
+    for (const [name, dark, light] of [
+      ["red-e", "#ff5fa8", "#c2186f"],
+      ["green-e", "#ff5fa8", "#c2186f"],
+      ["energy-gives", "#ffb000", "#a35700"],
+      ["live", "#83f52c", "#2f7a00"],
+      ["alarm", "#ff453a", "#d70015"],
+    ]) {
+      const decls = [...theme.matchAll(new RegExp(`--${name}:\\s*([^;]+);`, "g"))].map((m) => m[1].trim());
+      assert.deepEqual(decls, [dark, light], name);
+    }
   });
 
   it("bridges every legacy role to the canonical palette", () => {
@@ -45,8 +65,8 @@ describe("terminal-native palette", () => {
       border: "line",
       text: "fg",
       "text-dim": "fg-dim",
-      green: "green-e",
-      red: "red-e",
+      green: "live",
+      red: "alarm",
       yellow: "amber",
       blue: "cyan",
       accent: "accent-e",
@@ -62,12 +82,22 @@ describe("terminal-native palette", () => {
 
 describe("terminal-native light DOM chrome", () => {
   it("uses one accessible FTW brand mark", () => {
-    assert.equal((html.match(/class="header-logo"/g) || []).length, 1);
-    assert.match(html, /<img[^>]+alt="FTW"[^>]+class="header-logo"/);
-    assert.doesNotMatch(html, /<h1>\s*FTW\s*<\/h1>/);
-    assert.equal((setup.match(/class="wizard-logo"/g) || []).length, 1);
-    assert.match(setup, /<img[^>]+alt="FTW"[^>]+class="wizard-logo"/);
-    assert.doesNotMatch(setup, /<h1>\s*FTW\s*<\/h1>/);
+    // Planbandet is inline so it follows the chosen look. Its shapes are
+    // logo.svg's, byte for byte, so the two cannot drift apart.
+    const shapes = logo.split("</style>")[1].split("</svg>")[0];
+    assert.match(shapes, /^<path class="w" d="M0 0H66/);
+    for (const [page, cls] of [[html, "header-logo"], [setup, "wizard-logo"]]) {
+      assert.equal((page.match(new RegExp(`class="${cls}\\b`, "g")) || []).length, 1);
+      assert.match(
+        page,
+        new RegExp(`<svg class="${cls} ftw-mark"[^>]+role="img" aria-label="FTW"><title>FTW</title>`),
+      );
+      assert.ok(page.includes(`<title>FTW</title>${shapes}</svg>`));
+      assert.doesNotMatch(page, /<h1>\s*FTW\s*<\/h1>/);
+    }
+    assert.match(styleCss, /\.ftw-mark \.w \{ fill: var\(--fg\); \}/);
+    assert.match(styleCss, /\.ftw-mark \.g \{ fill: var\(--energy-gives\); \}/);
+    assert.match(styleCss, /\.ftw-mark \.s \{ fill: var\(--cyan\); \}/);
     assert.match(
       setup,
       /\.btn-primary\s*\{[^}]*color:\s*var\(--on-accent\)/,
@@ -94,7 +124,7 @@ describe("terminal-native light DOM chrome", () => {
     );
   });
 
-  it("uses amber instead of blue for selected interface chrome", () => {
+  it("uses the ink accent instead of blue for selected interface chrome", () => {
     assert.match(
       styleCss,
       /\.diag-row\.active\s*\{[^}]*var\(--accent-e\)/,
@@ -144,11 +174,6 @@ describe("terminal-native light DOM chrome", () => {
 describe("component fallback palette", () => {
   const registeredComponents = [
     "components/ftw-modal.js",
-    "components/ftw-progress-bar.js",
-    "components/ftw-badge.js",
-    "components/ftw-card.js",
-    "components/ftw-tabs.js",
-    "components/ftw-legend.js",
     "components/ftw-energy-flow.js",
     "components/ftw-battery-control.js",
     "components/ftw-pv-control.js",
@@ -157,14 +182,13 @@ describe("component fallback palette", () => {
     "components/ftw-bar-chart.js",
     "components/ftw-history-card.js",
     "components/ftw-savings-card.js",
-    "components/ftw-update-check.js",
     "components/ftw-notif-status.js",
     "components/ftw-notif-test-button.js",
     "components/ftw-notif-history.js",
-    "components/ftw-pv-arrays-3d.js",
   ];
   const audited = [
     ...registeredComponents,
+    "components/ftw-update-check.js",
     "update-badge.js",
     "settings/tabs/devices.js",
     "settings/tabs/weather.js",
@@ -192,12 +216,6 @@ describe("component fallback palette", () => {
     }
   });
 
-  it("resolves PV scene label chrome from the active theme", () => {
-    const pvScene = read("components/ftw-pv-arrays-3d.js");
-    assert.match(pvScene, /themeColor\("--on-accent",\s*"#0a0a0a"\)/);
-    assert.match(pvScene, /themeColor\("--accent-e",\s*"#f5b942"\)/);
-  });
-
   it("uses tokens for tooltip and recessed component surfaces", () => {
     const savings = read("components/ftw-savings-card.js");
     assert.match(savings, /\.spark-tip\s*\{[^}]*var\(--ink-elevated\)/s);
@@ -210,22 +228,16 @@ describe("component fallback palette", () => {
 
   it("keeps every registered component in the explicit theme audit", () => {
     const registry = read("components/index.js");
-    for (const path of registeredComponents.filter(
-      (path) => !path.endsWith("ftw-pv-arrays-3d.js"),
-    )) {
+    for (const path of registeredComponents) {
       const file = path.split("/").at(-1).replace(".", "\\.");
       assert.match(registry, new RegExp(file), path);
     }
-    assert.match(
-      read("settings/tabs/weather.js"),
-      /ftw-pv-arrays-3d\.js/,
-    );
   });
 });
 
 describe("canvas theme integration", () => {
   it("loads the resolver and redraws themed canvases", () => {
-    assert.match(html, /src="\/theme-runtime\.js\?v=theme1"/);
+    assert.match(html, /src="\/theme-runtime\.js"/);
     assert.match(
       html,
       /new CustomEvent\("ftw-theme-change"[\s\S]*?theme:\s*theme/,

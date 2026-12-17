@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -25,15 +27,7 @@ api:
   port: 8080
 `
 
-func TestPlannerSafetyKFollowsSliderNotYAML(t *testing.T) {
-	// pv_forecast_safety_k seeds the first boot and never wins over the
-	// slider afterwards — EffectiveSafetyK is the stored k regardless of
-	// what YAML says.
-	quarter := 0.25
-	p := &Planner{PVForecastSafetyK: &quarter}
-	if got := p.EffectiveSafetyK(2.0); got != 2.0 {
-		t.Errorf("stored 2.0 despite YAML k, got %v", got)
-	}
+func TestTrustFollowsSafetyK(t *testing.T) {
 	if got := TrustFromSafetyK(0); got != ForecastTrustBold {
 		t.Errorf("k=0 derives bold, got %v", got)
 	}
@@ -80,10 +74,6 @@ planner:
 	}
 	if c0.Planner.PVForecastSafetyK == nil || *c0.Planner.PVForecastSafetyK != 0 {
 		t.Errorf("explicit 0 must parse to *0, got %v", c0.Planner.PVForecastSafetyK)
-	}
-	// The live value always follows the stored k, never the YAML k.
-	if got := c0.Planner.EffectiveSafetyK(1.0); got != 1.0 {
-		t.Errorf("EffectiveSafetyK ignores YAML k: want 1.0, got %v", got)
 	}
 }
 
@@ -971,6 +961,46 @@ func TestSlewDefaults(t *testing.T) {
 	}
 }
 
+// The setup guide and Settings → Control send and show Core's timing
+// defaults. From May to December 2026 the guide still wrote 5 s / 500 W / 5 s,
+// and a guide-made home took 30 s to cut a battery export.
+func TestGuideAndControlTabUseCoreTimingDefaults(t *testing.T) {
+	c := &Config{}
+	applyDefaults(c)
+	want := map[string]float64{
+		"control_interval_s":      float64(c.Site.ControlIntervalS),
+		"slew_rate_w":             c.Site.SlewRateW,
+		"min_dispatch_interval_s": float64(c.Site.MinDispatchIntervalS),
+	}
+	guide, err := os.ReadFile("../../../web/setup.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tab, err := os.ReadFile("../../../web/settings/tabs/control.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key, w := range want {
+		for _, src := range []struct {
+			file, pattern string
+			text          []byte
+		}{
+			{"web/setup.js", `\b` + key + `:\s*([0-9.]+)`, guide},
+			{"web/settings/tabs/control.js", `"site\.` + key + `", "number", ([0-9.]+)`, tab},
+		} {
+			found := regexp.MustCompile(src.pattern).FindAllSubmatch(src.text, -1)
+			if len(found) != 1 {
+				t.Errorf("%s: %d values for %s, want 1", src.file, len(found), key)
+				continue
+			}
+			got, err := strconv.ParseFloat(string(found[0][1]), 64)
+			if err != nil || got != w {
+				t.Errorf("%s: %s is %s, Core's default is %v", src.file, key, found[0][1], w)
+			}
+		}
+	}
+}
+
 func TestSlewExplicitDisablePreserved(t *testing.T) {
 	f := false
 	c := &Config{Site: Site{SlewEnabled: &f}}
@@ -1260,12 +1290,43 @@ func TestNotificationsMaskSecrets(t *testing.T) {
 	}
 }
 
+// An unset margin works to the fuse rating: the default is 0 and a margin
+// is opt-in (owner rule, 27 Oct 2026).
 func TestFuseSafetyMarginNilUsesDefault(t *testing.T) {
-	// Field omitted in YAML → nil pointer → default 0.5 A.
 	f := Fuse{MaxAmps: 16, Voltage: 230, Phases: 3}
-	if got := f.EffectiveSafetyMarginA(); got != DefaultFuseSafetyMarginA {
-		t.Errorf("nil margin: got %v, want %v (DefaultFuseSafetyMarginA)",
-			got, DefaultFuseSafetyMarginA)
+	if got := f.EffectiveSafetyMarginA(); got != 0 || DefaultFuseSafetyMarginA != 0 {
+		t.Errorf("nil margin: got %v (default %v), want 0", got, DefaultFuseSafetyMarginA)
+	}
+}
+
+// Every explicit margin is kept. Exactly 0.5 A was the old default, which
+// the settings form once saved on any save, so loading adds one notice for
+// it and changes nothing.
+func TestFuseSafetyMarginLoadKeepsExplicitValues(t *testing.T) {
+	for _, tc := range []struct {
+		line       string
+		want       float64
+		wantNotice bool
+	}{
+		{"", 0, false},
+		{"  safety_margin_a: 0\n", 0, false},
+		{"  safety_margin_a: 0.5\n", 0.5, true},
+		{"  safety_margin_a: 0.4\n", 0.4, false},
+		{"  safety_margin_a: 1.2\n", 1.2, false},
+	} {
+		yaml := strings.Replace(minimalYAML, "  max_amps: 16\n", "  max_amps: 16\n"+tc.line, 1)
+		c, err := Parse([]byte(yaml), "/tmp")
+		if err != nil {
+			t.Fatalf("%q: %v", tc.line, err)
+		}
+		if got := c.Fuse.EffectiveSafetyMarginA(); got != tc.want {
+			t.Errorf("%q: margin %v, want %v", tc.line, got, tc.want)
+		}
+		notice := len(c.Retired) == 1 && strings.Contains(c.Retired[0], "old default") &&
+			strings.Contains(c.Retired[0], "Set 0")
+		if notice != tc.wantNotice || (!tc.wantNotice && len(c.Retired) != 0) {
+			t.Errorf("%q: notices %q, want the old-default notice: %v", tc.line, c.Retired, tc.wantNotice)
+		}
 	}
 }
 

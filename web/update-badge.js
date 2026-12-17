@@ -53,12 +53,11 @@
       this._errorRetries = 0;
       this._statusTimer = null;
       this._elapsedTimer = null;
-      this._disabled = false;         // set true on 503 (feature gated off)
+      this._hostManaged = false;      // self-update is off: the host updates FTW
       this._components = null;        // last /api/components payload
       this._connected = true;         // header liveness light; see setConnected()
       this._bootHealth = null;
       this._bootConnected = true;
-      this._migrationHTML = "";
       this._resumeGeneration = 0;
       this._requestPending = false;
       this._actionError = "";
@@ -147,7 +146,6 @@
       this._bootConnected = !!health;
       if (health && health.status !== "starting") {
         this._bootHealth = null;
-        this._migrationHTML = "";
         if (wasStarting) {
           if (!this._expectedRun && this._phase === "updating") {
             this._phase = "dialog";
@@ -159,22 +157,13 @@
         return;
       }
       if (health) this._bootHealth = health;
-      if (!this._bootHealth) return;
-      const snapshot = this._bootHealth;
-      const connected = this._bootConnected;
-      import("/history-migration.js").then(({ migrationHTML }) => {
-        if (this._bootHealth !== snapshot || this._bootConnected !== connected) return;
-        this._migrationHTML = migrationHTML(snapshot.migration, { boot: true, connected });
-        this._render();
-      }).catch(() => {});
-      this._render();
+      if (this._bootHealth) this._render();
     }
 
     // Public: called by the header #version click handler in index.html so
-    // the operator can open the modal without aiming at the tiny dot. No-op
-    // when the backend has told us the feature is gated off.
+    // the operator can open the modal without aiming at the tiny dot. Where
+    // the host updates FTW, the dialog says what runs and who updates it.
     open() {
-      if (this._disabled) return;
       if (this._phase === "updating" || this._bootHealth) {
         this._phase = "updating";
         this._render();
@@ -183,6 +172,10 @@
       }
       this._phase = "dialog";
       this._render();
+      if (this._hostManaged) {
+        this._refreshComponents(false);
+        return;
+      }
       // Shows the last run's result, or follows one started by ftw.
       this._resumeUpdateStatus().finally(() => this._render());
       this._refresh(false); // surface the freshest info when opened
@@ -190,7 +183,6 @@
     }
 
     _refreshComponents(force) {
-      if (this._disabled) return;
       apiFetch("/api/components" + (force ? "?force=1" : ""))
         .then((r) => (r.ok ? r.json() : null))
         .then((body) => {
@@ -201,41 +193,40 @@
         .catch(() => { /* diagnostics stay optional */ });
     }
 
-    // Permanently shut the element down: stop polling, clear shadow DOM, hide
-    // from layout, and fire an event so the #version bridge can drop its
-    // cursor/pointer affordance. Only an explicit feature-disabled response
-    // does this; the same 503 status also occurs during normal startup.
-    _disable() {
-      if (this._disabled) return;
-      this._disabled = true;
-      clearInterval(this._checkTimer);
+    // Self-update is off on this install: the Home Assistant app follows
+    // Supervisor and Docker rebuilds the container. Stop asking about
+    // versions; the header marks and the version dialog keep working. Only
+    // an explicit feature-off response does this; the same 503 status also
+    // occurs during normal startup.
+    _manageByHost() {
+      if (this._hostManaged) return;
+      this._hostManaged = true;
+      this._info = null;
+      clearTimeout(this._errorRetryTimer);
       clearInterval(this._statusTimer);
       clearInterval(this._elapsedTimer);
-      this._shadow.innerHTML = "";
-      this._removeDialog();
-      this.hidden = true;
-      this.dispatchEvent(new CustomEvent("ftw-selfupdate-disabled", { bubbles: true }));
+      this._render();
     }
 
     // ---- data ----
     _refresh(force) {
-      if (this._disabled) return;
+      if (this._hostManaged) return;
       const url = force ? "/api/version/check?force=1" : "/api/version/check";
       apiFetch(url)
         .then(async (r) => {
           const body = await r.json().catch(() => null);
           if (r.status === 503 && body?.error === "starting") {
-            this.setBootHealth({ status: "starting", migration: body.migration });
+            this.setBootHealth({ status: "starting" });
             return null;
           }
           if (r.status === 503 && body?.error === "self-update disabled") {
-            this._disable();
+            this._manageByHost();
             return null;
           }
           return { ok: r.ok, body };
         })
         .then((result) => {
-          if (!result) return; // disabled, nothing to render
+          if (!result) return; // starting or host-managed, already rendered
           // The handler returns the full Info schema on both success and the
           // force=1 error path, so we render either way. When ok=false,
           // body.err carries the reason and the UI shows "Last check failed".
@@ -286,7 +277,7 @@
     }
 
     async _startUpdate(retry = false) {
-      if (this._disabled || this._phase === "updating" || this._updateBlockedReason()) return;
+      if (this._hostManaged || this._phase === "updating" || this._updateBlockedReason()) return;
       const info = this._info;
       if (retry !== (info.last_failed === info.latest)) return;
       this._actionError = "";
@@ -350,7 +341,7 @@
         clearTimeout(timeout);
         this._requestPending = false;
       }
-      if (this._disabled || !this.isConnected) return;
+      if (this._hostManaged || !this.isConnected) return;
       this._render();
       this._startStatusPolling();
     }
@@ -526,16 +517,6 @@
     }
 
     _render() {
-      // A 503 from /api/version/check permanently disables this component.
-      // Component requests start alongside that check, so their
-      // responses can arrive later. Never let one of those responses rebuild
-      // controls that open() will refuse to use.
-      if (this._disabled) {
-        this._shadow.innerHTML = "";
-        this._removeDialog();
-        this.hidden = true;
-        return;
-      }
       const info = this._info || {};
       const optimizer = this._components && this._components.optimizer;
       const pending = this._pendingUpdates();
@@ -574,7 +555,9 @@
           marks.push(`<button part="badge" class="mark warning" title="${escapeHTML(warningTitle)}" aria-label="${escapeHTML(warningTitle)}">${ICON_WARNING}</button>`);
         }
         if (!showBadge) {
-          marks.push(`<span part="badge" class="mark ok" role="img" title="Connected, nothing pending" aria-label="Connected, nothing pending">${ICON_DOT}</span>`);
+          // Where the host updates FTW, the box cannot know what is pending.
+          const okTitle = this._hostManaged ? "Connected" : "Connected, nothing pending";
+          marks.push(`<span part="badge" class="mark ok" role="img" title="${okTitle}" aria-label="${okTitle}">${ICON_DOT}</span>`);
         }
       }
 
@@ -625,6 +608,7 @@
     _modalHTML() {
       const info = this._info || {};
       if (this._phase === "updating") return this._updatingModalHTML();
+      if (this._hostManaged) return this._hostManagedHTML();
       if (!this._info) return this._versionLoadingHTML();
       return this._versionHTML(info);
     }
@@ -690,6 +674,39 @@
         </div>`;
     }
 
+    // Home Assistant or a container updates this install, so the dialog says
+    // what runs and who updates it, and offers nothing FTW cannot do here.
+    _hostManagedHTML() {
+      const components = this._components;
+      const version = ((components || {}).core || {}).version;
+      const bundle = (components || {}).bundle || {};
+      const running = version
+        ? `<p><strong>${escapeHTML(version)}</strong>${this._connected ? " is running." : " was last reported by the box."}</p>`
+        : '<p class="dim" role="status">Reading the running version…</p>';
+      // Until the box says how it was installed, say only what is true of
+      // every install that lands here.
+      let host = "<p>FTW does not update itself here.</p>";
+      if (bundle.kind === "home_assistant_addon") {
+        host = `<p>Home Assistant installs updates and rollbacks for this app.</p>
+           ${bundle.version ? `<p class="dim">Home Assistant app ${escapeHTML(bundle.version)}</p>` : ""}`;
+      } else if (components) {
+        host = "<p>FTW does not update itself here. Update it the way it was installed, for example with Docker.</p>";
+      }
+      return `
+        <div class="backdrop" data-action="close"></div>
+        <div class="modal" role="dialog" aria-modal="true" aria-labelledby="ftw-upd-title">
+          <header>
+            <h3 id="ftw-upd-title">Version</h3>
+            <button class="x" data-action="close" aria-label="Close">×</button>
+          </header>
+          <div class="body">
+            ${running}
+            ${host}
+          </div>
+          <footer><button class="btn" data-action="close">Close</button></footer>
+        </div>`;
+    }
+
     // Shown until the first version check answers.
     _versionLoadingHTML() {
       return `
@@ -711,7 +728,7 @@
       if (this._bootHealth) {
         return `<div class="backdrop"></div><div class="modal" role="dialog" aria-modal="true" aria-labelledby="boot-title">
           <header><h3 id="boot-title">Starting FTW</h3></header><div class="body">
-          ${this._migrationHTML || '<p>Core is preparing to start. Control has not started yet.</p><p>Keep the box powered. This page checks progress automatically.</p>'}
+          <p>Core is preparing to start. Control has not started yet.</p><p>Keep the box powered. This page checks progress automatically.</p>
           <p class="dim">${this._bootConnected ? "The box is responding." : "Cannot reach the box. The last report may be out of date."}</p>
           </div><footer><button class="btn btn-primary" data-action="reload">Reload status</button>
           <span class="dim">Reloading this page does not restart the box.</span></footer></div>`;
@@ -859,9 +876,9 @@
         button.mark { cursor: pointer; }
 
         /* An update waiting is an affordance — "something is downloadable,
-           open me" — so it fades to ask for attention. Blue keeps it clear
-           of every alarm colour in the palette; nothing is wrong. */
-        .mark.update { color: var(--cyan, #38bdf8); animation: fade 1.8s ease-in-out infinite; }
+           open me" — so it fades to ask for attention. Ink keeps it clear
+           of the alarm and of every energy colour; nothing is wrong. */
+        .mark.update { color: var(--fg, #eef3ff); animation: fade 1.8s ease-in-out infinite; }
 
         /* A degraded optimizer is a state, not an affordance: the planner
            has fallen back to the Go solver, which often needs no action.
@@ -869,14 +886,14 @@
            stay apart for an operator who cannot separate them by colour
            — the failure that got the old shared amber dot misread as an
            update icon in the field (#690, #693). */
-        .mark.warning { color: var(--amber, #f59e0b); animation: fade 1.8s ease-in-out infinite; }
+        .mark.warning { color: var(--fg-dim, #9aa5b8); animation: fade 1.8s ease-in-out infinite; }
 
         /* Nothing pending: the quiet "all good" light. Static, because a
            steady state should not compete with the two that want reading. */
-        .mark.ok { color: var(--green-e, #22c55e); }
+        .mark.ok { color: var(--live, #83f52c); }
 
         /* Connection lost outranks and replaces the others — see _render. */
-        .mark.offline { color: var(--red-e, #ef4444); }
+        .mark.offline { color: var(--alarm, #ff453a); }
 
         @keyframes fade {
           0%, 100% { opacity: 1; }
@@ -932,7 +949,7 @@
         .notes-link:hover { text-decoration: underline; }
         .err {
           margin-top: 0.75rem;
-          color: var(--red-e, #f87171); font-size: 0.85rem;
+          color: var(--alarm, #ff453a); font-size: 0.85rem;
         }
         .dim { color: var(--fg-dim, #a0a0a0); font-size: 0.8rem; }
         .cmd, code { font-family: var(--mono, ui-monospace, monospace); }

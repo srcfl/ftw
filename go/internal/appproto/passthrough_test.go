@@ -489,7 +489,7 @@ func TestARequestDoesNotStallTheReader(t *testing.T) {
 
 	<-started
 	// The stream keeps running underneath it.
-	if err := h.Tick(); err != nil {
+	if err := h.Push(); err != nil {
 		t.Fatalf("tick during a passthrough call: %v", err)
 	}
 	if !rec.has(MsgTick) && !rec.has(MsgDelta) {
@@ -789,7 +789,7 @@ func TestAPanickingHandlerDoesNotEndTheBox(t *testing.T) {
 	}
 
 	// And the session still works.
-	if err := h.Tick(); err != nil {
+	if err := h.Push(); err != nil {
 		t.Fatalf("tick after a panicking handler: %v", err)
 	}
 }

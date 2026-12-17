@@ -146,16 +146,6 @@ func TestDecodeCTEKSerialTrimsNulAndSpace(t *testing.T) {
 	}
 }
 
-func TestCTekDescribe(t *testing.T) {
-	d := NewCTEK().Describe()
-	if d.Name != "ctek" || d.Transport != TransportModbus || d.NeedsAuth {
-		t.Errorf("descriptor: got %+v", d)
-	}
-	if d.DefaultPort != 502 || d.DefaultUnitID != 1 {
-		t.Errorf("defaults: got port=%d unit=%d, want 502/1", d.DefaultPort, d.DefaultUnitID)
-	}
-}
-
 func TestCTekAddressFormatsHost(t *testing.T) {
 	cases := []struct {
 		name string

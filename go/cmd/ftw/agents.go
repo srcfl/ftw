@@ -12,7 +12,6 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -146,18 +145,17 @@ type agentPorts struct {
 	warned map[string]bool
 }
 
-// push tells every owner about a change to who may reach the box: through
-// the box's own transports, and as a notice through FTW Cloud. client names
-// the client given access, on agent.added.
+// push tells every owner about a change to who may reach the box: as a
+// notice through FTW Cloud, and through the box's own transports, whose
+// history also records the notice FTW Cloud queued. client names the client
+// given access, on agent.added.
 func (p *agentPorts) push(kind, client string) {
-	if p.notice != nil {
-		p.notice(kind, client)
-	}
+	viaCloud := p.notice != nil && p.notice(kind, client)
 	if p.notices == nil {
 		return
 	}
 	if svc := p.notices.svc.Load(); svc != nil {
-		svc.NotifyAgents(kind)
+		svc.NotifyAgents(kind, viaCloud)
 	}
 }
 
@@ -205,8 +203,25 @@ func (p *agentPorts) names() []string {
 
 // configDoc is the configuration as plain JSON values, for redaction.
 func (p *agentPorts) configDoc() (any, error) {
+	// Use rows, not driver names as JSON keys. The normal config redactor
+	// turns "name" into an opaque source ID even for a two-letter name.
+	type charger struct {
+		Name          string `json:"name"`
+		StartStopOnly bool   `json:"start_stop_only"`
+		config.FixedCharger
+	}
 	p.cfgMu.RLock()
-	raw, err := json.Marshal(p.cfg)
+	docWithSetup := struct {
+		*config.Config
+		Fixed []charger `json:"fixed_chargers,omitempty"`
+	}{Config: p.cfg}
+	fixed := p.cfg.FixedChargers()
+	for _, d := range p.cfg.Drivers {
+		if f, ok := fixed[d.Name]; ok && !d.Disabled {
+			docWithSetup.Fixed = append(docWithSetup.Fixed, charger{Name: d.Name, StartStopOnly: true, FixedCharger: f})
+		}
+	}
+	raw, err := json.Marshal(docWithSetup)
 	p.cfgMu.RUnlock()
 	if err != nil {
 		return nil, err
@@ -389,17 +404,12 @@ func (v agentViews) Cars(key []byte) (cloudwire.Cars, bool) {
 	return cloudlink.ProjectCars(key, v.cars.Cars()), true
 }
 
-// endAgentHolds releases every hold an agent set, by its subject.
-func endAgentHolds(lp appproto.Loadpoints) func(subject string) {
+// endAgentHolds ends every hold and battery boost an agent set, by its
+// subject.
+func endAgentHolds(lp appproto.Loadpoints, sc appproto.SiteControls) func(subject string) {
 	return func(subject string) {
-		if lp == nil {
-			return
-		}
-		now := time.Now()
-		for _, r := range lp.Readings() {
-			if lp.ClearHoldIfOwn(r.ID, subject, now) {
-				slog.Info("released an agent's hold", "loadpoint", r.ID, "agent", subject)
-			}
+		for _, op := range appproto.EndAgentHolds(lp, sc, subject, time.Now()) {
+			slog.Info("ended an agent's hold", "op", op, "agent", subject)
 		}
 	}
 }
@@ -411,18 +421,13 @@ func (b boxPageAgents) Agents() []protocol.AgentRow { return b.p.access.Agents()
 
 func (b boxPageAgents) ApprovalKeys() []protocol.ApprovalKeyInfo { return b.p.access.ApprovalKeys() }
 
-func (b boxPageAgents) Requests() []api.AgentRequest {
+func (b boxPageAgents) Requests() []protocol.Request {
 	h, err := b.p.boxPage("box")
 	if err != nil {
 		return nil
 	}
 	defer h.Close()
-	reqs := h.Requests()
-	out := make([]api.AgentRequest, 0, len(reqs))
-	for _, r := range reqs {
-		out = append(out, api.AgentRequest{Request: r, Names: h.ArgNames(r)})
-	}
-	return out
+	return h.Requests()
 }
 
 func (b boxPageAgents) Home() string {
@@ -524,10 +529,16 @@ func (b boxPageAgents) AddAgent(by string, m protocol.AgentAdd) (protocol.AgentR
 }
 
 func (b boxPageAgents) WidenAgent(by string, m protocol.AgentWiden) (protocol.AgentRow, error) {
+	var before protocol.AgentRow
+	for _, r := range b.Agents() {
+		if r.ID == m.ID {
+			before = r
+		}
+	}
 	row, err := b.p.access.Enroll.WidenAgent(appenroll.AtTheBoxPage, m)
 	b.record(by, protocol.MsgAgentWiden, m.ID, err)
 	if err == nil {
-		if !slices.Contains(row.Ops, protocol.OpLoadpointHold) || !slices.Contains(row.Scopes, protocol.ScopeDispatchHold) {
+		if appproto.Narrowed(before, row) {
 			b.p.access.EndHolds(row.ID)
 		}
 		b.p.push(protocol.PushAgentAdded, row.Principal.Client)
@@ -543,9 +554,8 @@ func (b boxPageAgents) RevokeAgent(by, id string) error {
 	}
 	err := b.p.access.RevokeAgent(id)
 	b.record(by, protocol.MsgAgentRevoke, id, err)
-	if err == nil {
-		b.p.state.Forget(id)
-	}
+	// A failed save has still removed the row.
+	b.p.state.Forget(id)
 	return err
 }
 
@@ -596,8 +606,8 @@ func (boxPageGrant) Grant() (appproto.Enrolment, bool) {
 	return appproto.Enrolment{Role: apiauth.RoleOwner, Epoch: 1}, true
 }
 
-// discardSender takes frames nobody reads: the box page reads a command's
-// outcome from the command log instead.
+// discardSender takes frames nobody reads: the box page gets a command's
+// outcome from Decide instead.
 type discardSender struct{}
 
 func (discardSender) Send([]byte) error { return nil }
@@ -621,5 +631,47 @@ func agentsForAPI(p *agentPorts) api.AgentAdmin {
 		b.record("invitation", protocol.MsgAgentAdd, row.ID, nil)
 		p.push(protocol.PushAgentAdded, row.Principal.Client)
 	})
+	// A new box claimed with its code (ADR 0014): the owners hear of it as
+	// of any agent let in.
+	p.access.Enroll.OnBoxClaimed(func(row protocol.AgentRow) {
+		boxPageAgents{p: p}.record("claim", protocol.MsgAgentAdd, row.ID, nil)
+		p.push(protocol.PushAgentAdded, row.Principal.Client)
+	})
 	return boxPageAgents{p: p}
+}
+
+// chargerChecks never joins a saved charger to a different live device.
+// An empty runtime view alone is not proof of an incomplete setup.
+func (p *agentPorts) chargerChecks(live []cloudwire.Loadpoint) []appproto.AgentChargerCheck {
+	p.cfgMu.RLock()
+	defer p.cfgMu.RUnlock()
+	fixed := p.cfg.FixedChargers()
+	var checks []appproto.AgentChargerCheck
+	bound := make(map[string]bool)
+	for _, lp := range p.cfg.Loadpoints {
+		bound[lp.DriverName] = true
+		var profile *config.FixedCharger
+		if f, ok := fixed[lp.DriverName]; ok {
+			profile = &f
+		}
+		id := cloudwire.LoadpointID(p.key, lp.ID)
+		src := cloudwire.SourceID(p.key, lp.DriverName)
+		for _, row := range live {
+			if row.ID != id || row.Src != src {
+				continue
+			}
+			if check := config.CheckCharging(profile, &lp, row.CommandedReason, row.CommandedW != nil && *row.CommandedW == 0); check != nil {
+				checks = append(checks, appproto.AgentChargerCheck{ID: id, ChargerCheck: *check})
+			}
+			break
+		}
+	}
+	for _, driver := range p.cfg.Drivers {
+		if f, ok := fixed[driver.Name]; ok && !bound[driver.Name] && !driver.Disabled {
+			if check := config.CheckCharging(&f, nil, "", false); check != nil {
+				checks = append(checks, appproto.AgentChargerCheck{ChargerCheck: *check})
+			}
+		}
+	}
+	return checks
 }

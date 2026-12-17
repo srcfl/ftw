@@ -3,7 +3,7 @@
 This document defines the agent contract. Some operations remain proposed;
 the connected box reports what its build supports. The contract is normative: "must" is a
 requirement on the box, FTW Cloud or the app. It extends the app protocol
-([srcfl/ftw-webapp docs/protocol.md](https://github.com/srcfl/ftw-webapp/blob/main/docs/protocol.md))
+([docs/protocol.md](protocol.md))
 and the [FTW Cloud protocol](protocol-cloud.md). Names in `code` that are
 scopes, roles, operations, error codes, capabilities, push kinds, agent
 arguments or reads live in `contract/registry.yaml` and
@@ -30,8 +30,9 @@ the next call whatever FTW Cloud does.
 **What FTW Cloud sees.** It holds the agent's key, so it can read every
 answer an agent gets. Typed routine reads use opaque source, charger and car ids and redact logs
 and configuration. Full technical diagnostics preserve names, addresses,
-source code, exact measurements and exports, including backups that can hold
-saved credentials. The owner-approved diagnostic scope covers those reads
+source code, exact measurements and exports. No agent downloads a backup:
+the archive holds the app link's Noise secret, which would let its holder
+act as the box. The owner-approved diagnostic scope covers those reads
 without extra endpoint grants. An agent has no `sub` stream.
 
 ## Principals
@@ -77,9 +78,9 @@ these:
 |---|---|
 | `ftw.logs.read` | Read a log excerpt that the box redacts before it leaves |
 | `ftw.config.read` | Read the configuration, redacted on the box |
-| `ftw.diag.run` | Read full technical diagnostics and exports; backups can contain saved credentials |
-| `ftw.setup.write` | Read and edit full setup drafts, save the exact confirmed draft and restart to apply it after confirmation |
-| `ftw.dispatch.hold` | Hold a charger for a capped time; the hold ends unless renewed |
+| `ftw.diag.run` | Read full technical diagnostics and exports, and list backups; the archives stay on the box |
+| `ftw.setup.write` | Read and edit full setup drafts, save the exact confirmed draft and restart to apply it after confirmation. The same right covers every other setting the box's page can change, the owner's list of cars and FTW updates among them, trying driver and Core fixes on the box and sending tested fixes or reports to FTW, each after the user's yes in the chat. It also covers asking for a link that pairs the box's first phone as an owner |
+| `ftw.dispatch.hold` | Hold a charger, the batteries or the solar, and let the battery help a car, each for a capped time; a hold ends unless renewed |
 | `ftw.goals.request` | Ask for a durable change, which waits for an owner |
 | `ftw.update.request` | Reserved: no op uses it yet |
 
@@ -88,7 +89,10 @@ The roles `agent` and `support` carry at most `ftw.live.read`,
 `ftw.logs.read`, `ftw.config.read`, `ftw.diag.run`, `ftw.setup.write`, `ftw.dispatch.hold` and
 `ftw.goals.request`. A grant names a subset. Agents read by default; an owner
 ticks control to add `ftw.dispatch.hold` or `ftw.goals.request`. Setup has its
-own choice, off by default. Control alone never adds setup access.
+own choice. It starts ticked when an assistant's request asks for it, which
+means the owner chose "Set up and configure" on FTW Cloud's page, and off in
+an invitation or a support request (Fredrik, 9 December 2026). Control alone
+never adds setup access.
 
 ## What an agent may send
 
@@ -125,12 +129,21 @@ open to an agent.
 | Op | Agent scope | For an agent |
 |---|---|---|
 | `loadpoint.hold` | `ftw.dispatch.hold` | `cmd`, under the caps and the hold rules below |
+| `battery.hold`, `pv.hold`, `loadpoint.boost` | `ftw.dispatch.hold` | `cmd`, under the caps and the [hold rules](#holds) below |
 | `site.mode.set` | `ftw.goals.request` | `agent.request` only |
 | `planner.prefs.set` | `ftw.goals.request` | `agent.request` only |
 | `loadpoint.soc.set` | `ftw.goals.request` | `agent.request` only |
 | `loadpoint.surplus_only.set` | `ftw.goals.request` | `agent.request` only |
 | `car.goal.set`, `car.soc.set` | `ftw.goals.request` | `agent.request` only, naming the car by its agent id or the charger by `charger_id` ([cars.md](cars.md)) |
-| `battery.hold`, `loadpoint.boost` | none | Never. They return when the box can bound them: `battery.hold` has no handler, and a boost has no power of its own to hold to `maxW` |
+| `battery.goal.set`, `battery.reserve.set` | `ftw.goals.request` | `agent.request` only |
+| `site.limits.set` | `ftw.goals.request` | `agent.request` only: the hourly import limit, the import limit in peak shaving and the grid target, none above the fuse |
+| `driver.control` | `ftw.goals.request` | `agent.request` only: a control the driver declares, for 60 s to 24 h |
+| `battery.selftest.start` | `ftw.goals.request` | `agent.request` only: one battery at a time, about three minutes |
+
+The rule behind the table (Fredrik, 13 December 2026): what lasts at most 30
+minutes runs at once, within the caps the owner gave. Anything longer waits
+for the owner's yes. An op that commands a bidirectional charger is not open:
+it has no end yet.
 
 - **A per-grant allowlist.** A grant lists `ops`, a subset of the ops whose
   agent scope the grant holds. The box refuses an op the grant does not list
@@ -144,10 +157,11 @@ open to an agent.
   `clear`; `voltage`, `max_amps_per_phase`, `site_phases`, `phase_split_w`
   and `min_phase_hold_s` stay with owners.
 - **Ids are the agent's.** A `loadpoint` argument is the opaque charger id
-  the agent read from `loadpoints.get`, and a `car` argument the car id it
-  read from `cars.get`. The box resolves each with its own agent key, so an
-  id from another box, or from the readable copy, names nothing
-  (`E_UNKNOWN_OP {arg: "id"}`). A command's outcome names a car and a
+  the agent read from `loadpoints.get`, a `car` argument the car id it
+  read from `cars.get`, and a `source` argument the device id it read from
+  `drivers.get`, where `takes` lists the ops that may name the device. The
+  box resolves each with its own agent key, so an id from another box, or
+  from the readable copy, names nothing (`E_UNKNOWN_OP {arg: "id"}`). A command's outcome names a car and a
   charger's car by the same ids.
 - **A durable change waits.** An agent that sends a `ftw.goals.request` op as
   `cmd` gets `E_NEEDS_OWNER`, with `{use: "agent.request"}`.
@@ -160,23 +174,56 @@ open to an agent.
 
 ### Holds
 
-- **A hold ends unless renewed.** `hold_s` runs from 1 to `caps.holdS`. A
-  `loadpoint.hold` with `hold_s` 0 or none is the persistent operator hold,
-  and an agent may never send one.
+- **A hold ends unless renewed.** `hold_s`, or `duration_s` for a boost,
+  runs from 1 to `caps.holdS`. A `loadpoint.hold` with `hold_s` 0 or none is
+  the persistent operator hold, and an agent may never send one.
 - **The owner's hold wins.** Every hold carries its setter. An agent's hold
-  carries `agent:<id>`. While a hold an owner set is active on a charger,
-  an agent's `loadpoint.hold` there gets `E_NEEDS_OWNER`, and an agent never
-  replaces or clears it. `clear` releases only a hold the same agent set,
-  and with none to release gets `E_NOT_FOUND`. The charger's controller
-  checks the setter and writes in one step, so an owner's hold that lands
-  between the check and the write still wins.
-- **One hold per charger every 30 seconds.** An agent that sets holds on
-  one charger faster gets `E_RATE_LIMITED {reason: "hold_gap"}` with
-  `retryAfterMs`, so it cannot flap a charger between nothing and full
-  power.
-- **The box ends an agent's holds** when its grant is revoked, narrowed or
-  expires, and when the owner phone that approved it is removed or stops
-  being an owner, at once, whatever the hold had left.
+  carries `agent:<id>`. While a hold someone else set is active on a
+  charger, the batteries or the solar, an agent's hold there gets
+  `E_NEEDS_OWNER {reason: "hold"}`, or `reason: "boost"` for a battery
+  boost, and an agent never replaces or ends it. `clear`, or `cancel` for a
+  boost, ends only what the same agent set, and with none to end gets
+  `E_NOT_FOUND`. The box checks the setter and writes in one step, so an
+  owner's hold that lands between the check and the write still wins. An
+  owner's hold or boost ends an agent's battery hold.
+- **One hold per target every 30 seconds.** A target is a charger, the
+  batteries or the solar. An agent that sets holds on one faster gets
+  `E_RATE_LIMITED {reason: "hold_gap"}` with `retryAfterMs`, so it cannot
+  flap a device between nothing and full power.
+- **`battery.hold`** charges, discharges or pauses all the batteries the box
+  steers, or the one `id` names; there is one such hold on the site. Fuse,
+  power and charge limits and the owner's reserve bind as always. While the
+  owner has not allowed the battery to sell, an agent's discharge stops at
+  what the house draws, also when the owner withdraws it mid-hold.
+- **`pv.hold`** only lowers. `limit_w`, at most 100,000, is the most all the
+  solar may make, or the inverter `id` names, and never raises a limit the
+  plan or the export guard set. A driver reads 0 W as no limit, so `limit_w` 0 leaves 2 W an
+  inverter.
+- **`loadpoint.boost`** lets the battery cover the car up to `max_w`, which
+  an agent must send or gets `caps.maxW`. It must send
+  `min_battery_soc_pct`, the charge the battery keeps; the owner's reserve
+  holds when it is higher.
+- **The box ends an agent's holds and boosts** when its grant is revoked,
+  narrowed or expires, and when the owner phone that approved it is removed
+  or stops being an owner, at once, whatever the hold had left.
+- **A refusal says why in one word.** These ops, and those that wait for an
+  owner, answer with a `reason`:
+
+  | Code | `reason` | Meaning |
+  |---|---|---|
+  | `E_NEEDS_OWNER` | `hold`, `boost` | Someone else's hold or battery boost stands |
+  | `E_PRECONDITION` | `planner_mode` | The plan sets the grid target while it runs |
+  | `E_UNAVAILABLE` | `starting` | The box is starting |
+  | | `no_device` | Nothing on this box takes the op |
+  | | `calibrating`, `not_ready`, `self_test` | The battery calibrates, gives no reading or is being tested |
+  | | `observe_only`, `no_controls`, `not_running` | The driver may only read, declares no control or is not running |
+  | | `off_grid`, `control_blocked` | Core holds the device back |
+  | | `site_safety_block` | The site meter gives no fresh reading, so the box steers nothing |
+  | | `not_saved`, `failed` | The box could not save or send it |
+
+  A boost also answers with the stop reasons of its own lease, such as
+  `battery_reserve_reached`. A value past the fuse or the declared range gets
+  `E_UNKNOWN_OP {op, arg, max}`, with `max` when one number is the bound.
 - **Renewal is a tool call.** FTW Cloud never renews a hold on its own; it
   sends one only in answer to the agent's tool call. Charging for longer than
   `holdS` is a durable goal: a `ftw.goals.request` op, such as the car's goal
@@ -194,7 +241,9 @@ open to an agent.
   `{cap, max}`. The box never clips an argument; it refuses, so the agent
   knows what happened.
 - A command past `perMin` gets `E_RATE_LIMITED`, with `retryAfterMs` in the
-  error body. The minute is the agent's across all its sessions.
+  error body. The minute is the agent's across all its sessions. Ending a
+  hold counts as a read instead, so "stop" gets through when the minute is
+  spent.
 - Reads are limited to 60 a minute per agent, by the box, whatever the caps
   say.
 
@@ -210,7 +259,8 @@ open to an agent.
 3. The box pushes `agent.request` to every owner through its event path, and
    writes an audit row.
 4. An owner reads it with `agent.list`. The app shows the op and each
-   argument by its label, and the agent's `why` as the agent's words. The
+   argument by its label, an id by the name in `names`, and the agent's `why`
+   as the agent's words. The
    owner answers with `agent.confirm`. Approving needs an approval signature
    over the request id, the agent, the op and the hash of the args, and a
    wall clock the box trusts, or it gets `E_UNAVAILABLE {subsystem: clock}`;
@@ -304,9 +354,10 @@ roster leaves it out. Answer `{id}`. Error: `E_NOT_FOUND`.
 ### `agent.list` — who has access
 
 `{}`. To an owner: `{agents: [agent row], requests: [request], keys:
-[{deviceId, setAtMs}], longestMs: {role: ms}}`, every row on the box and the
-longest grant it takes for each role. To an agent: its own row and its own
-requests. A viewer gets `E_SCOPE_DENIED`.
+[{deviceId, setAtMs}], longestMs: {role: ms}, ops: [op]}`, every row on the
+box, the longest grant it takes for each role and the ops a grant may name.
+To an agent: its own row and its own requests, without `names`. A viewer gets
+`E_SCOPE_DENIED`.
 
 ### `agent.request` — an agent asks for a durable change
 
@@ -332,7 +383,8 @@ Answer `{reqId, state, cmdId}`: `state` is `approved` or `declined`, and
 ### `agent.decided` — the box tells an agent how a request ended
 
 Box to agent, unsolicited, when its session is open: `{reqId, state, cmdId,
-result}`. `result` is the command's `cmd.result` body when the request ran.
+result}`. `result` is the command's `cmd.result` body. An approved request
+always has one, also when the box refused the change.
 
 ### `audit.get` — what agents and owners did
 
@@ -357,9 +409,14 @@ result}`. `result` is the command's `cmd.result` body when the request ran.
 
 ### Request
 
-`{reqId, agent, op, args, why, atMs, expiresAtMs, state}`. `state` is
-`pending`, `approved`, `declined` or `expired`. `reqId` is 16 random bytes in
-base64url.
+`{reqId, agent, op, args, why, atMs, expiresAtMs, state, names, result}`.
+`state` is `pending`, `approved`, `declined` or `expired`. `reqId` is 16
+random bytes in base64url. `approved` is the owner's answer, not the box's:
+`result` is the command's `cmd.result` body once an owner approved it, without the
+car or charger, and its `state` says `applied`, `unconfirmed` or `rejected`
+with the error. `names`, to an owner only, maps an argument's key to what the box
+calls its value now: a car's, charger's or device's name, a control's label,
+or a value with its unit. It is for reading; the signature covers `args`.
 
 ### Audit row
 
@@ -380,11 +437,11 @@ The registry's `reads` table names each read and the scope it needs.
 | `live.get` | `{}` | `live`: FTW Cloud's `live` body, with agent ids |
 | `loadpoints.get` | `{}` | `loadpoints`: FTW Cloud's `lp` body, each charger and its car by agent id |
 | `cars.get` | `{}` | `cars`: FTW Cloud's car class body, each car's level, source, age and goal by agent id |
-| `plan.get`, `price.get` | As for a phone | `plan`, `price` |
+| `plan.get`, `price.get`, `price.summary.get` | As for a phone | `plan`, `price`, `price.summary` |
 | `hist.query` | As for a phone | `hist.chunk`, `hist.end` |
 | `health.get` | `{}` | `health {version, uptimeS, clock, drivers: {ok, degraded, faulted, offline}, meter: {srcState, ageMs}, dispatchBlockedBy}` |
-| `drivers.get` | `{}` | `drivers {drivers: [{src, kind, state, ageMs}]}` |
-| `events.get` | `{n, beforeMs, afterMs}`, `n` at most 50 | `events {events, more}`, each FTW Cloud's `event` body with agent ids |
+| `drivers.get` | `{}` | `drivers {drivers: [{src, kind, state, ageMs, takes, controls}]}` |
+| `events.get` | `{n, beforeMs, afterMs, src, minSeverity}`, `n` at most 50 | `events {spans, notices, events, more}`: the control journal over the window, newest first (see below) |
 | `logs.get` | `{n, level, beforeMs, afterMs}`; `n` at most 200, `level` `WARN` by default | `logs {lines: [{ts, level, src, msg}], dropped, more}` |
 | `config.get` | `{section}` | `config {sections}` without a section; `config {section, doc}` with one |
 | `diag.run` | `{check, src}`; `check` is `clock`, `link`, `meter`, `planner` or `driver` | `diag {check, ok, facts}` |
@@ -407,11 +464,35 @@ The registry's `reads` table names each read and the scope it needs.
   source that blocks dispatch goes by its agent id. Planner solve times,
   fallbacks, refusals and plan against actual join it when the box keeps
   them; a field the box cannot fill is absent.
-- The box answers `events.get` and `diag.run` with `E_UNKNOWN_OP` until it
-  builds them. `cars.get` carries no name, maker, VIN, identifier or source,
+- `drivers.get` lists in `takes` the ops that may name the device. With
+  `driver.control` among them, `controls` gives each control the driver
+  declares: `{id, label, type, min, max, step, unit, default, options}`,
+  `type` `number`, `boolean` or `string`. A value outside them is refused,
+  not cut to fit.
+- `events.get` reads the box's control journal: each stretch in which a
+  device function, a source, the site's dispatch or the mode held one
+  verdict, each scored plan slot, and the notifications the box sent, over
+  `afterMs`..`beforeMs` (the last 24 hours by default). A span gives `kind`
+  (battery, ev, pv, v2x_charger, device, source, dispatch, mode, plan, slot),
+  `src` by agent id, Core's `status`, `reason` and `severity` as in
+  `control_feedback`, `startMs` and `endMs` (0 while it holds), `samples`,
+  `requestedW` and `actualW` as min, max and mean, and `last`: the numbers
+  of the latest verdict by field name. Text leaves only as Core's own codes,
+  never names. A `plan` span says whether the batteries did what the plan
+  meant (`as_planned` or `off_plan`) and, in `reason`, the measured cause:
+  `less_solar`, `more_solar`, `more_home`, `less_home`, `more_car`,
+  `less_car`, `device`, `manual` or `other`; `last` has the planned and
+  measured watts. `minSeverity: "warning"` keeps warnings and alarms; `src`
+  keeps one source. `events` stays empty; it is kept for older readers.
+  A source span is the driver's health as Core's watchdog sees it. A slot
+  span is the battery fleet's planned and delivered energy over one plan
+  slot, as average watts. A warning starts a span at once; a change to an
+  info verdict counts once it has held 15 s, from when it was first seen.
+- The box answers `diag.run` with `E_UNKNOWN_OP` until it builds it. `cars.get` carries no name, maker, VIN, identifier or source,
   and the redactor takes those out of `logs.get` and `config.get`; a box
   without the car store answers it `E_UNAVAILABLE`. `plan.get` names each
-  charger and its car by agent id.
+  charger and its car by agent id, and each heat zone by an id cut with
+  `heat\0` from its name, without the name.
 - `logs.get` looks back over the box's whole log ring, its newest 2,000
   lines. `beforeMs` and `afterMs` together pick the lines between them; an
   `afterMs` at or past `beforeMs` gets `E_UNKNOWN_OP {field: "beforeMs"}`.
@@ -442,6 +523,75 @@ replaces whole arrays. JSON Patch `add`, `replace` and `remove` can edit one
 entry without resending a large list. Indexes refer only to the exact draft
 revision; a concurrent edit conflicts. Core rejects unknown config fields.
 
+`setup.edit` also carries `SetupCall {driver_lab: bytes}`, a JSON request
+for Lua driver work: `stage`, `status`, `source`, `test`, `trial`, `keep`,
+`revert`, `save` or `discard`. An action that reads a device or writes a file
+needs `confirmed: true`, which the agent sends only after the user agrees in
+chat, and checks the live grant first; `revert` needs only the grant. Core
+cannot tell a user's yes from an injected one, so the owner's controls in
+FTW are the backstop. A trial runs for 1 to 60 minutes, a replacement keeps
+its deadline, and it reverts on expiry and at boot; a revert that fails tries
+again every minute. Assistant trials on one driver file get 3 hours in any
+24, across reverts and restarts. Keep needs fresh readings from the trial's
+own VM and is the owner's call when the replaced driver was read-only. Trial
+output masks the device's secrets as a courtesy, not a boundary: the draft
+runs with the real configuration, and the agent's `ftw.diag.run` already
+reads backups that can hold credentials. Errors carry a stable `code`:
+`invalid`, `not_found`, `busy`, `needs_confirmation`, `unsupported`,
+`trial_not_observed`, `trial_budget`, `access_ended` or `failed`. [writing-a-driver.md](writing-a-driver.md) describes the loop.
+
+`setup.edit` also carries `SetupCall {api: {method, path, body, confirmed}}`,
+with nothing else. It runs one of the box's own settings routes for an
+assistant, with the handler and the checks that answer the box's page. An
+assistant can change what an owner can change (Fredrik, 13 December 2026),
+so the rule is the route's tier and not a list of fields: every `Configure`
+route is open, and the list of cars and which car is on a charger are open
+too. A new settings route is open the day it is registered. These stay
+closed, and the refusal, `not_open`, says what to do instead:
+
+- who has access to the box: phones, assistants, FTW Cloud, the house
+  password, the claim, alerts in a browser, shared research and backups.
+  No grant can widen itself or approve its own request;
+- control of energy, which has its own grant, its limits and its end. The
+  refusal names the operation, or says that no assistant command does it
+  yet;
+- work with a call of its own: the setup draft, which replaces
+  `POST /api/config`, `driver_lab`, `core_fix` and `community_case`, and a
+  car's goal, which waits for the owner as `car.goal.set`.
+
+Each change needs `confirmed: true`, which the assistant sends only after the
+user agrees in chat to that exact change; without it the box changes nothing
+and answers `needs_confirmation`. The box reads the live grant again just
+before the change and writes an audit row with the method and the path,
+refused or not. Support access cannot use it. The same right opens one more
+read, `GET /api/version/check`, which can ask GitHub for the newest version.
+The catalogue at `/api/diagnostics/catalog` lists the open changes with their
+fields in `writes`, and the closed ones with what to do instead in
+`writesElsewhere`.
+
+`setup.edit` also carries `SetupCall {phone_link: true}`, with nothing
+else, from `go/protocol/setup.go`. It needs `ftw.setup.write` on an
+assistant's grant; support access gets no link. The box answers
+`{url, expires_at_ms}`: an owner's QR code as a v3 link,
+`https://app.ftw.energy/p#v3.…`, for the owner to open on the phone with the
+FTW app ([ADR 0014](adr/0014-claim-a-box-through-ftw-cloud.md), decision 7).
+The phone pairs through FTW Cloud as an owner, also away from home. The link
+works once and for five minutes, since it passes through the chat. It takes
+the one slot the page's QR code uses: a new link replaces the code on the
+screen, and the page's next code replaces the link. Only the code's hash
+enters FTW Cloud's roster. The box makes a link only while it has no phone
+at all, owner or viewer; agents and watches do not count. Otherwise it
+answers 409 with `code` `E_PRECONDITION` and `reason` `phone_paired`: the
+next phone comes from the FTW app on a phone already connected, or from the
+box's page. Without a home at FTW Cloud the link would be v2, which the
+iPhone refuses, so the box answers 503 with `E_UNAVAILABLE` and `reason`
+`cloud_home`; `reason` `app_link` means the app link is off. Each call that passes
+the right check writes an audit row, `phone_link`, link or not. `GET /api/app-link/devices`
+gives each phone's `via`: `assistant` for a phone from such a link, `page`
+for the box page's QR code or box code, `app` for an invitation from an
+owner's app, and nothing for a phone paired before the box kept it. The
+box's page says "Added by your assistant" beside the first kind.
+
 A read never discovers equipment or applies settings. The agent asks for
 missing facts in small groups, accepts unknown answers, validates the exact
 draft and shows changes and restart needs before asking the user to confirm.
@@ -460,8 +610,8 @@ addresses and connection details while masking credentials. They do not widen
 an old redacted `ftw.config.read` grant. Replies to setup writes carry the same
 masked draft under the owner's new, explicit setup grant.
 
-Setup keeps the agent's identity. It opens no general HTTP writes, access
-grants, Cloud consent, house-password changes or direct hardware commands.
+Setup keeps the agent's identity. It opens no access grants, Cloud consent,
+house-password changes or direct hardware commands.
 Saved equipment settings can affect operation under Core's safety checks.
 Physical measurement and control need separate evidence. First-run claiming,
 the guided interview and sharing codes follow [ADR 0011](adr/0011-agent-led-setup.md).
@@ -539,10 +689,10 @@ key ends as from a stranger. The watch exchange refuses it too.
   session with `session.terminate {reason: "expired"}`, answers its next
   call with `E_GRANT_EXPIRED`, loses its holds and leaves the roster. A sweep
   removes it and writes an audit row.
-- **No clock, no agents.** While the box clock is `none` (NTP has not
-  synchronised it), every call from an agent gets `E_UNAVAILABLE` with
-  `{subsystem: "clock"}`, and `agent.add` and `agent.widen` are refused the
-  same way. Owners' phones are not affected.
+- **No clock, no agents.** While the box clock is `none` (neither NTP nor
+  FTW Cloud has confirmed it), every call from an agent gets `E_UNAVAILABLE`
+  with `{subsystem: "clock"}`, and `agent.add` and `agent.widen` are refused
+  the same way. Owners' phones are not affected.
 - **No going back.** The box keeps the highest wall time it has seen on disk.
   A clock below it counts as `none` for agents, so setting the clock back
   cannot revive an expired grant.
@@ -551,9 +701,10 @@ key ends as from a stranger. The watch exchange refuses it too.
 - **A warning first.** A day before a grant runs out, the box pushes
   `agent.expiring` to every owner, whatever the grant's length.
 - **The owner picks the length.** For an `agent`, the app and the box page
-  offer 1, 7, 30 and 90 days and a year. The app starts at 30 days, the box
-  page at a week. Neither offers more than the offer's `ttlS` or the box's
-  `longestMs` for the role.
+  offer 1, 7, 30 and 90 days and a year. Both start at 90 days (Fredrik,
+  28 November 2026), or at the longest offered when that is less. Neither
+  offers more than the offer's `ttlS` or the box's `longestMs` for the role.
+  An invitation from the box page starts at 90 days too.
 
 ### Mixed versions
 
@@ -563,6 +714,16 @@ finds no `longestMs` in `agent.list` therefore offers an `agent` 30 days at
 most. FTW Cloud asks for a year in every offer, since it makes the offer
 before the owner picks a home; apps and box pages from before this change
 offer 30 days at most whatever the offer asks.
+
+A box refuses a whole grant that names one op it does not know. A client
+therefore offers an op only when the box's `agent.list` names it in `ops`,
+and to a box that sends no `ops`, only those in the registry's
+`agent_ops_unlisted`. A grant made before an op existed does not hold it: the
+owner adds it with `agent.widen`.
+
+A box from before `SetupCall.api` refuses the call with `E_UNKNOWN_OP
+{t: "setup.edit"}` and changes nothing, and its catalogue has no `writes`.
+FTW Cloud then says that the box needs an update.
 
 ## The approval signature
 
@@ -628,7 +789,7 @@ above and its approval key, and an agent can never reach them.
 | `GET /api/agents` | A client on the LAN. Rows, requests and keys, the box's facts and the registry's agent ops |
 | `GET /api/agents/audit?before=&n=` | A client on the LAN |
 | `POST /api/agents/offer {offer}` | A client on the LAN. The offer as the box reads it; grants nothing |
-| `POST /api/agents {offer, scopes, ops, caps, ttlS}` | A LAN client signed in with the house password |
+| `POST /api/agents {offer, scopes, ops, caps, ttlS}` | A browser signed in with the house password, on the LAN or on the box |
 | `POST /api/agents/{id}/widen {epoch, scopes, ops, caps, ttlS}` | The same |
 | `POST /api/agent-requests/{reqId} {approve: true}` | The same |
 | `POST /api/agents/approval-key {deviceId, pub}` | The same: a phone that lost its key |
@@ -669,16 +830,17 @@ above and its approval key, and an agent can never reach them.
   the owner types the consent page's code, and the page, in the owner's
   browser, fetches the signed offer from FTW Cloud's code lookup and posts
   it here. The owner may grant less: `scopes`, `ops`, `caps` and `ttlS`
-  replace the offer's when given. Without `ttlS` the grant lasts 30 days, or
+  replace the offer's when given. Without `ttlS` the grant lasts 90 days, or
   the offer's length if shorter. A `ttlS` past the role's longest grant is
   `E_CAP_EXCEEDED {cap: "expiresAtMs", max}`.
-- **Every route that widens access needs another device on the home
-  network, signed in with the house password.** The box never reads the
-  sign-in from loopback, so a browser on the box, or one through an SSH
-  tunnel to it, cannot widen access with or without the password: a
-  driver's Lua and the session passthrough can both reach the box from
-  inside it. `box.widen` in `GET /api/agents` says whether this request
-  would pass, so the page stops before a code is spent.
+- **Every route that widens access needs a browser signed in with the
+  house password,** on another device or on the box itself. The password,
+  not the address, proves the owner. Loopback stays an owner for settings
+  without it, so it could replace the password and then sign in: it is not
+  a wall against programs on the box. A driver cannot reach the API
+  (below), and the session passthrough is refused. `box.widen` in
+  `GET /api/agents` says whether this request would pass, so the page stops
+  before a code is spent.
 - **Drivers never reach the box's API.** A driver's HTTP, TCP or WebSocket
   connection to a port the API listens on is refused, whether it goes to a
   loopback address or to an address of the box. The check runs on the
@@ -691,16 +853,25 @@ above and its approval key, and an agent can never reach them.
 
 What the sign-in is worth today:
 
-- **Off by default.** With `api.lan_auth` off, which is the default, every
-  client on the home network is an owner with no sign-in. Granting a remote
-  agent from there would let any device on the Wi-Fi give the outside world
-  a way in, so those routes refuse with 403 until the house password is on.
-- **With the house password on.** The password has at least 10 characters
-  and is stored as argon2id (64 MiB, 3 passes). Five wrong guesses lock every
-  sign-in for 30 seconds, box-wide. A sign-in sets a random 32-byte cookie,
-  `HttpOnly` and `SameSite=Strict`, that lasts 12 hours and dies with a
-  restart. Browser requests from other sites are refused by Origin and
-  `Sec-Fetch-Site` checks.
+- **Off until someone chooses it.** A new box asks for it during setup; an
+  older box may still have it off. With `api.lan_auth` off every client on
+  the home network is an owner with no sign-in. Granting a remote agent
+  from there would let any device on the Wi-Fi give the outside world a way
+  in, so those routes refuse with 403 until the house password is on. The
+  Access page asks for it right above the code: any browser that reaches
+  the box may choose the first one, which signs that browser in. While the
+  lock is off that browser is already an owner, so choosing it grants
+  nothing new (Fredrik, 25 October 2026). An owner locked out by someone
+  else's password, or who forgot it, runs `ftw password reset` on the box;
+  see [operations.md](operations.md#house-password).
+- **With the house password on.** Its length is the owner's choice: the
+  page warns below 8 characters but takes any password that is not empty
+  (Fredrik, 25 October 2026). It is stored as argon2id (64 MiB, 3
+  passes). Five wrong guesses lock every sign-in for 30 seconds, box-wide.
+  A sign-in sets a random 32-byte cookie,
+  `HttpOnly` and `SameSite=Strict`, that lasts 30 days, survives a restart
+  and ends when the password changes. Browser requests from other sites are
+  refused by Origin and `Sec-Fetch-Site` checks.
 - **What it lacks.** The page is plain HTTP, so anyone who can read the home
   network's traffic can read the password and the cookie. There is one
   shared password and no person behind it, so the audit row names the
@@ -722,9 +893,9 @@ The owner chooses scopes, operations, caps, a label, a claim deadline within
 24 hours and a separate access expiry within the agent role's longest grant.
 The label helps the owner find the invitation; it does not verify a person's
 identity. A code grants the first recipient who uses it a separate agent key,
-never the owner's token, key or role. Technical diagnostics include complete
-backups, which can contain saved credentials. Setup and control require an
-explicit choice.
+never the owner's token, key or role. Technical diagnostics leave out backup
+archives, which stay on the box. Setup and control require an explicit
+choice.
 
 Create carries `{home, id, hash, label, scopes, ops, caps, claimUntilMs,
 expiresAtMs, atMs, sig}`. The client draws a 16-byte random `id` and a 32-byte
@@ -756,8 +927,8 @@ receipts for current agents, plus 32 old receipts, with a 128-row storage
 bound. No expired or cancelled record can reopen a valid code after pruning.
 
 The local routes are `GET/POST /api/agent-invites` and
-`DELETE /api/agent-invites/{id}`. POST uses the same house-password and
-non-loopback LAN gate as an ordinary grant. Signed app messages allow an
+`DELETE /api/agent-invites/{id}`. POST uses the same house-password gate
+as an ordinary grant. Signed app messages allow an
 owner to share access away from home. The recipient connects FTW from its
 own assistant, selects **I have an invitation code** on the consent page and
 pastes the code there. Core must be online. The normal signed-roster,
@@ -779,6 +950,87 @@ get a working code, without another Core grant. A retry before restart gets
 the same code. No secret enters a URL or log. This short-code service
 currently runs on the single OAuth instance; multiple instances require
 routing to the instance holding that mapping.
+
+## A new box's claim
+
+A new box with no owner can let its owner's assistant in with its claim code
+([ADR 0014](adr/0014-claim-a-box-through-ftw-cloud.md)). The code is ten
+Crockford base32 characters, shown as `XXXXX-XXXXX`. A box from the FTW image
+has it in `ftw-box.json` on its boot partition and on its card. A box set up
+with `install.sh` makes its own at its first start, and the installer prints
+it. `ftw claim` shows it on the box. The welcome page and Settings → Access
+show it while the box has no owner; once it has one, Access shows it only
+to someone signed in with the house password.
+
+The box has an owner once it has seen a house password or saved an agent,
+phone or watch since its claim was last reset. Removing them later leaves
+the box owned; only a reset clears it. A box with a code, no
+owner and its claim link on waits for its owner on FTW Cloud: it links even
+with nothing else to carry, and its roster names 24 bits of the code's hash,
+never the code. A new box whose installer was told yes, or whose image has a
+code, starts at once with no devices and control off, as the assistant setup
+path does. The welcome page still offers the wizard; the wizard asks for a
+house password, which makes the box owned.
+
+The owner's assistant sends the code and a signed offer through the tunnel.
+The box saves an agent row with the read scopes the offer names, and
+`ftw.setup.write` when it names it. A claim never grants control: every other
+scope that changes something, every operation and every cap is dropped. The
+owner widens the grant later on the box page or from an owner phone, as for
+any agent. The claim is audited as `agent.add` by `claim` and sends
+`agent.added`. Only a wrong code that comes with a valid signed offer
+counts, and Core counts it against the offer's key. Five from one key
+within an hour lock that key out for an hour; twenty from all keys lock the
+claim for an hour. Both last across restarts.
+
+Starting over, on Settings → Access or with `ftw claim reset` on the box,
+removes every agent and pending invitation, ends the lock and always makes
+a new code. The label's code then no longer works; the box uses it only
+when it has no stored claim, at its first start or after a reflash. A box
+that still has a house password or a phone stays owned; it takes no claim
+until those are gone too.
+
+The local routes are `GET /api/claim`, `PUT /api/claim/link` `{on}` and
+`POST /api/claim/reset`. They need the house password from
+another device while one is set, as every protected route does, and no
+agent reads them.
+
+One rule covers the home network. A box with an owner asks you to sign in
+before anyone at home changes who has access: with the house password, or
+with the claim code if you have not set one. The box itself, an owner's
+app session and a script with `FTW_API_TOKEN` skip it. Each route that
+changes access carries an `Access` mark in Core's route table, and one
+check guards them all: the claim's reset and link,
+`POST /api/auth/password`, `PATCH` and `DELETE /api/app-link/devices/{id}`,
+every `POST` and `DELETE` under `/api/cloud`, every write under
+`/api/agents`, `/api/agent-invites` and `/api/agent-requests` but reading
+an offer, the push subscriptions that send the home's alerts to a browser,
+`POST /api/research/share`, which uploads the home's data, and every
+`/api/backups` route; a backup holds the app link's Noise secret and its
+rows. A sign-in with the code leaves an `audit:` line in the log, without
+the code. Two routes carry
+other things too and make the same check in their handler:
+`POST /api/app-link/pairing` for any code it makes, since redeeming a code
+stays open, and `POST /api/config` when it turns `app_link` off. Reads,
+other settings and control stay open, so Home Assistant's REST sensors and
+LAN automations keep working. Without sign-in the box answers 401 with
+`WWW-Authenticate: Bearer realm="ftw-lan"`, and the page opens its one
+sign-in. On such a box `POST /api/auth/login` takes the claim code as
+`password`. That session lives in memory and ends when the code changes,
+when a house password is set or when Core restarts. `GET /api/claim` leaves
+out the code for anyone not signed in. Wrong codes have their own limit at
+the house password's pace, counted per device: five from one address lock
+that address out for 30 seconds, and other devices and the password's
+sign-in stay open. Past 256 addresses, new ones share one count. The box
+itself is a loopback request with no app session, no proxy header and a
+loopback `Host` (`localhost`, `127.0.0.1` or `[::1]`, with or without a
+port); a `.local` or `.home.arpa` name does not count. It needs neither:
+`ftw password reset`, `ftw claim reset` and `ftw backup` always work there,
+and `ftw claim reset --json` gives the new code to a script. Under Docker
+without host networking, run them inside the container, for example
+`docker compose exec ftw ftw backup`; from the host they arrive through
+Docker's bridge, not loopback. A backup keeps the claim without its code. The wire shape
+is in [the Cloud protocol](protocol-cloud.md#claiming-a-new-box).
 
 ## The grant offer
 
@@ -898,3 +1150,5 @@ FTW Cloud keeps its own log of what it forwarded; neither replaces the other.
 | `audit.get` | 200 rows a page; 10,000 rows and 90 days kept |
 | `by` on a support call | 64 bytes |
 | `agent.expiring` | A day before the expiry |
+| Claim code | 10 Crockford base32 characters; 5 wrong codes lock that agent key for an hour, 20 from all keys lock the claim for an hour |
+| Phone link | Works once, for 5 minutes, only while the box has no phone |

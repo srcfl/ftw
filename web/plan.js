@@ -4,6 +4,9 @@ import { plannedEVWatts, createChargingTimeline } from "./ev-plan.js";
 // the middle, SoC + PV line on bottom. Refreshes every 30s.
 
 import { derivePlanBrief, unavailablePlannerCopy } from "./plan-brief.js";
+import { forecastStillLearning, batteryPresent } from "./plan-brief.js";
+import { planCardView, startPlan, restartForPlanner, waitForPlanner } from "./plan-use.js";
+import "./power-words.js";
 import { forecastMargins, evShortfallWh } from "./plan-forecast.js";
 import { fillPlanSoC } from "./plan-soc.js";
 import { setActiveCurrency, toDisplay, unitFor } from "./components/price-units.js";
@@ -20,6 +23,8 @@ import {
   exportSentence,
   prefsFromStatus,
   prefsQueue,
+  batteryHue,
+  batterySoldW,
 } from "./plan-prefs.js";
 
 (function () {
@@ -27,6 +32,12 @@ import {
 
   const PLAN_REFRESH_MS = 30000;
   const HINT_REFRESH_MS = 5000;
+  // While the planner runs without a plan yet, look again soon, so the
+  // first plan shows as soon as the box has one.
+  const FIRST_PLAN_REFRESH_MS = 3000;
+  // Forecast learning moves over days; a slow read is enough.
+  const LEARNING_REFRESH_MS = 10 * 60 * 1000;
+  const LEARNING_RETRY_MS = 60 * 1000;
 
   function apiFetch(path, opts) {
     return fetch(path, opts);
@@ -36,14 +47,30 @@ import {
     return window.ftwThemeColors
       ? window.ftwThemeColors.palette()
       : {
-          text: '#e8e8e8',
-          dim: '#a0a0a0',
-          muted: '#858585',
-          line: '#2a2a2a',
-          panel: '#161616',
-          accent: '#f5b942',
+          text: '#eef3ff',
+          dim: '#9aa5b8',
+          muted: '#727d90',
+          line: '#1b2433',
+          panel: '#0b111c',
+          accent: '#eef3ff',
+          solar: '#ffe14d',
+          stores: '#18d9ff',
+          gives: '#ffb000',
+          grid: '#ff5fa8',
+          car: '#b69cff',
+          live: '#83f52c',
+          alarm: '#ff453a',
         };
   }
+
+  // A price is a level of ink, the dearer the stronger, as Theme.price on
+  // the phone. The grid tariff and VAT are fixed parts, fainter still.
+  const PRICE_INK = { cheap: 0.32, flat: 0.5, dear: 0.8, tariff: 0.35, vat: 0.2 };
+  const inkSwatch = (role, alpha) =>
+    `color-mix(in srgb, var(${role}) ${Math.round(alpha * 100)}%, transparent)`;
+  // A plan's marks take their hue at this strength, weaker than the full
+  // one that says live (Theme.plan on the phone).
+  const PLAN_INK = 0.75;
 
   function escapeHTML(value) {
     return String(value)
@@ -67,6 +94,12 @@ import {
     var w = Number(loadW);
     if (!(w >= 0) || isNaN(w)) return 0;
     return w;
+  }
+
+  // The power axis shows sizes, never a raw minus; the words beside the
+  // centre line say what sits on each side.
+  function powerAxisLabel(w) {
+    return (Math.abs(w) / 1000).toFixed(1) + 'kW';
   }
 
   // Horizon controls the x-axis bounds; mirrors the price chart's
@@ -190,6 +223,11 @@ import {
     // stacked as spot + grid tariff + VAT instead of one opaque number.
     state.priceCfg = (c && c.price) || null;
     state.status = s || {};
+    if (s && typeof s.mode === 'string') state.mode = s.mode;
+    // A battery in the settings is still the home's battery while its
+    // driver is offline and reports nothing.
+    state.batteryConfigured = !!(c && Array.isArray(c.drivers) &&
+      c.drivers.some((d) => d && Number(d.battery_capacity_wh) > 0));
     state.loadpoints = l && Array.isArray(l.loadpoints) ? l.loadpoints : null;
     state.prefs = prefsFromStatus(s);
     state.enabled = {
@@ -199,11 +237,56 @@ import {
       mpcReason: (m && m.reason) || "",
     };
     state.lastUpdate = new Date();
+    if (state.enabled.mpc) await refreshLearning();
     window.dispatchEvent(new CustomEvent("ftw-plan-data", {
       detail: { plan: state.plan },
     }));
     applyPlannerModeAvailability();
     render();
+    // Right after a start the control loop takes the new plan on its next
+    // tick, so a stale mark then is seconds old; look again soon for both.
+    const settling = !hasPlan() ||
+      (isEarly() && ((state.status && state.status.plan_stale) || !learningSettled));
+    if (state.enabled.mpc && settling) watchForFirstPlan();
+    else firstPlanSince = 0;
+  }
+
+  function hasPlan() {
+    return !!(state.plan && Array.isArray(state.plan.actions) && state.plan.actions.length);
+  }
+
+  // A few minutes of quick reads at most; the normal poll carries on from
+  // there. Right after a start the first try often fails while the drivers
+  // report their first readings, and the box retries within seconds, so an
+  // error does not end the watch.
+  const FIRST_PLAN_WATCH_MS = 3 * 60 * 1000;
+  let firstPlanTimer = null;
+  let firstPlanSince = 0;
+  function watchForFirstPlan() {
+    if (!firstPlanSince) firstPlanSince = Date.now();
+    if (Date.now() - firstPlanSince > FIRST_PLAN_WATCH_MS) return;
+    if (firstPlanTimer !== null || document.hidden) return;
+    firstPlanTimer = setTimeout(function () {
+      firstPlanTimer = null;
+      fetchAll();
+    }, FIRST_PLAN_REFRESH_MS);
+  }
+
+  // Whether the box still learns this home's use and solar. Read now and
+  // then, and only while the planner runs, since only the plan says it.
+  // Just after a start a model may not know its stage yet; ask again soon.
+  let learningNextAt = 0;
+  let learningSettled = false;
+  const learningKnown = (model) => !!model && (!model.enabled ||
+    ['cold_start', 'learning', 'ready'].includes(model.learning && model.learning.status));
+  async function refreshLearning() {
+    if (Date.now() < learningNextAt) return;
+    learningNextAt = Date.now() + (isEarly() ? FIRST_PLAN_REFRESH_MS : LEARNING_RETRY_MS);
+    const read = (path) => apiFetch(path).then(r => r.ok ? r.json() : null).catch(() => null);
+    const [pv, load] = await Promise.all([read('/api/pvmodel'), read('/api/loadmodel')]);
+    state.learning = forecastStillLearning(pv, load);
+    learningSettled = state.learning || (learningKnown(pv) && learningKnown(load));
+    if (learningSettled) learningNextAt = Date.now() + LEARNING_REFRESH_MS;
   }
 
   async function replan() {
@@ -279,15 +362,30 @@ import {
       status: state.status || {},
       socOpts: state.socOpts,
       planning: state.planMeta || {},
+      learning: !!state.learning,
+      starting: isStarting(),
     });
     applyStateBadge('plan-state-badge', brief.state);
+    setText('plan-next-label', brief.next.label || 'Next');
     setText('plan-next-action', brief.next.action);
     setText('plan-next-time', brief.next.time);
     setText('plan-main-reason', brief.reason);
     setText('plan-constraint', brief.constraint);
+    // No reason, no Why row; and no row at all when nothing limits the plan.
+    const reasonEl = document.getElementById('plan-main-reason');
+    if (reasonEl && reasonEl.parentElement) {
+      reasonEl.parentElement.hidden = !brief.reason;
+      const row = reasonEl.parentElement.parentElement;
+      if (row) row.hidden = !brief.reason && !brief.constraint && !brief.warningDetails;
+    }
     renderPlanWarningDetails(brief);
     setText('plan-forecast-state', brief.forecast.label);
     setText('plan-forecast-detail', brief.forecast.detail);
+    const learningLine = document.getElementById('plan-forecast-learning');
+    if (learningLine) {
+      learningLine.hidden = !brief.forecast.learning;
+      learningLine.textContent = brief.forecast.learning || '';
+    }
     setText('plan-solver-state', brief.planner.label);
     setText('plan-solver-detail', brief.planner.detail);
 
@@ -345,9 +443,9 @@ import {
       alert = document.createElement('div');
       alert.id = 'plan-optimizer-fallback';
       alert.setAttribute('role', 'alert');
-      alert.style.cssText = 'margin:8px 0;padding:9px 11px;border:1px solid #f59e0b;border-radius:6px;background:rgba(245,158,11,.12);font-size:12px;line-height:1.45;overflow-wrap:anywhere';
-      const help = section.querySelector('.plan-help');
-      section.insertBefore(alert, help || section.firstChild);
+      alert.style.cssText = 'margin:8px 0;padding:9px 11px;border:1px solid color-mix(in srgb, var(--fg) 30%, transparent);border-radius:6px;background:color-mix(in srgb, var(--fg) 6%, transparent);font-size:12px;line-height:1.45;overflow-wrap:anywhere';
+      const chart = section.querySelector('.chart-container');
+      section.insertBefore(alert, chart || section.firstChild);
     }
     const reason = solver.fallback_reason ? ' ' + solver.fallback_reason : '';
     const missingWh = evShortfallWh(plan);
@@ -483,7 +581,7 @@ import {
     // Now-line
     if (now >= tMin && now <= tMax) {
       const xNow = xScale(now);
-      ctx.strokeStyle = '#ef4444';
+      ctx.strokeStyle = C.text;
       ctx.lineWidth = 1.2;
       ctx.setLineDash([3, 3]);
       ctx.beginPath();
@@ -494,21 +592,22 @@ import {
     }
 
     // ---- Price bars ----
-    // Stacked: spot (bottom, tercile-colored) + grid tariff (middle,
-    // neutral slate) + VAT (top, lighter slate). Reads grid tariff +
+    // Stacked: spot (bottom, ink by tercile) + grid tariff (middle,
+    // faint ink3) + VAT (top, fainter ink3). Reads grid tariff +
     // VAT % from /api/config so the split matches the real tariff
     // engine (prices.Applier). Spot does all the visual work —
     // it's the part that drives the planner's timing decisions —
-    // while the fixed portions stay quiet in neutral slate so they
-    // don't distract from the cheap/expensive signal. Falls back to
-    // one opaque bar when spot_ore isn't available (legacy price
-    // points from before the Action.SpotOre surface, or a tariff
+    // while the fixed portions stay quiet so they don't distract from
+    // the cheap/expensive signal. A price is a level, not a state: no
+    // red and no green, the dearer the stronger, as on the phone.
+    // Falls back to one bar when spot_ore isn't available (legacy
+    // price points from before the Action.SpotOre surface, or a tariff
     // engine configured with zero grid tariff + VAT).
     const sortedTotals = [...totals].sort((a, b) => a - b);
     const p25 = sortedTotals[Math.floor(sortedTotals.length * 0.25)] || priceMin;
     const p75 = sortedTotals[Math.floor(sortedTotals.length * 0.75)] || priceMax;
     const gridTariff = (state.priceCfg && state.priceCfg.grid_tariff_ore_kwh) || 0;
-    const vatPct     = (state.priceCfg && state.priceCfg.vat_percent) || 0;
+    const vatPct     = state.priceCfg?.vat_percent ?? 25;
     state.priceBarBounds = []; // {x0,x1,yMinPx,yMaxPx, action} for hover hit-test
     ctx.save();
     clipPriceBand();
@@ -523,26 +622,20 @@ import {
       // the bar reads as a breakdown. Otherwise render a single flat
       // tercile-colored bar (legacy behavior).
       const spotOre = bar.spot_ore ?? bar.spot_ore_kwh ?? null;
-      let parts; // [{ore, rgb, alpha, label}] bottom→top
+      // The tercile sets the SPOT portion only — that's the number the
+      // planner is actually deciding against.
+      const level = priceVal <= p25 ? PRICE_INK.cheap
+        : priceVal >= p75 ? PRICE_INK.dear : PRICE_INK.flat;
+      let parts; // [{ore, color, alpha, label}] bottom→top
       if (spotOre != null && (gridTariff > 0 || vatPct > 0)) {
         const vatOre = Math.max(0, (spotOre + gridTariff) * (vatPct / 100));
-        // Tercile color is applied to the SPOT portion only — that's
-        // the number the planner is actually deciding against.
-        let spotRgb;
-        if (priceVal <= p25) spotRgb = '34,197,94';       // green
-        else if (priceVal >= p75) spotRgb = '239,68,68';  // red
-        else spotRgb = '148,163,184';                     // slate
         parts = [
-          { ore: spotOre,    rgb: spotRgb,       alpha: 0.72, label: 'spot' },
-          { ore: gridTariff, rgb: '100,116,139', alpha: 0.45, label: 'grid' },
-          { ore: vatOre,     rgb: '100,116,139', alpha: 0.25, label: 'vat' },
+          { ore: spotOre,    color: C.text,  alpha: level, label: 'spot' },
+          { ore: gridTariff, color: C.muted, alpha: PRICE_INK.tariff, label: 'grid' },
+          { ore: vatOre,     color: C.muted, alpha: PRICE_INK.vat, label: 'vat' },
         ];
       } else {
-        let baseRgb;
-        if (priceVal <= p25) baseRgb = '34,197,94';
-        else if (priceVal >= p75) baseRgb = '239,68,68';
-        else baseRgb = '148,163,184';
-        parts = [{ ore: priceVal, rgb: baseRgb, alpha: 0.60, label: 'price' }];
+        parts = [{ ore: priceVal, color: C.text, alpha: level, label: 'price' }];
       }
       const rectX = x0;
       const rectW = Math.max(1, x1 - x0 - 1);
@@ -556,8 +649,10 @@ import {
         const segTopY    = priceY(runningOre + part.ore);
         const segY = Math.min(segBottomY, segTopY);
         const segH = Math.abs(segBottomY - segTopY);
-        ctx.fillStyle = `rgba(${part.rgb},${part.alpha})`;
+        ctx.globalAlpha = part.alpha;
+        ctx.fillStyle = part.color;
         ctx.fillRect(rectX, segY, rectW, segH);
+        ctx.globalAlpha = 1;
         runningOre += part.ore;
       }
       // Track for hover hit-test.
@@ -585,7 +680,8 @@ import {
     // the battery behaves unexpectedly (e.g. plan says 0.8 kW PV,
     // reality is 4.6 kW, so the battery absorbs the unforecast surplus).
     // Fall back to the raw weather forecast when there's no plan.
-    ctx.strokeStyle = 'rgba(34,197,94,0.9)';
+    ctx.strokeStyle = C.solar;
+    ctx.globalAlpha = PLAN_INK;
     ctx.lineWidth = 2;
     ctx.beginPath();
     let first = true;
@@ -610,10 +706,10 @@ import {
     ctx.stroke();
 
     // Load forecast from the plan's per-slot predictions (twin-driven).
-    // Rendered above the PV curve as a pale-yellow dashed line so we can
+    // Rendered above the PV curve in ink, the home's colour, so we can
     // see what the optimizer expects the house to consume each slot.
     if (plan && plan.actions && plan.actions.length) {
-      ctx.strokeStyle = '#fde68a';
+      ctx.strokeStyle = C.text;
       ctx.lineWidth = 1.8;
       ctx.setLineDash([]);
       ctx.beginPath();
@@ -629,6 +725,7 @@ import {
       ctx.stroke();
       ctx.setLineDash([]);
     }
+    ctx.globalAlpha = 1;
 
     // The margin the plan holds back is shaded between the forecast line and
     // the value the plan counts on: sun it does not count on, and use it
@@ -637,11 +734,12 @@ import {
     const hasPointForecast = Boolean(plan?.actions?.some(a => Number.isFinite(a.forecast_pv_w)));
     if (hasPointForecast) {
       const bands = [
-        ["forecast_pv_w", "pv_w", "rgba(34,197,94,0.22)", (v) => v],
-        ["forecast_load_w", "load_w", "rgba(253,230,138,0.22)", siteLoadW],
+        ["forecast_pv_w", "pv_w", C.solar, (v) => v],
+        ["forecast_load_w", "load_w", C.text, siteLoadW],
       ];
       ctx.save();
       ctx.beginPath(); ctx.rect(pad.l, powerY0, plotW, powerH); ctx.clip();
+      ctx.globalAlpha = 0.22;
       for (const [forecastField, planField, fill, value] of bands) {
         const points = [];
         for (const a of plan.actions) {
@@ -663,14 +761,14 @@ import {
     if (legend?.classList.contains("chart-legend")) {
       const pvLegend = legend.querySelector('[title*="solar forecast"]');
       const loadLegend = legend.querySelector('[title*="load twin"]');
-      if (pvLegend) pvLegend.innerHTML = '<span class="legend-color" style="background:#22c55e"></span> ' + (hasPointForecast ? "PV forecast" : "PV the plan counts on");
-      if (loadLegend) loadLegend.innerHTML = '<span class="legend-color" style="background:#fde68a"></span> ' + (hasPointForecast ? "Load forecast" : "Load the plan prepares for");
+      if (pvLegend) pvLegend.innerHTML = '<span class="legend-color" style="background:var(--amber)"></span> ' + (hasPointForecast ? "PV forecast" : "PV the plan counts on");
+      if (loadLegend) loadLegend.innerHTML = '<span class="legend-color" style="background:var(--fg)"></span> ' + (hasPointForecast ? "Load forecast" : "Load the plan prepares for");
       let item = legend.querySelector(".planning-margin-legend");
       if (!item) {
         item = document.createElement("span");
         item.className = "legend-item planning-margin-legend";
         item.title = "Sun the plan does not count on, and use it prepares for beyond the forecast";
-        item.innerHTML = '<span class="legend-color" style="background:rgba(34,197,94,0.35)"></span> Shaded: margin the plan holds back';
+        item.innerHTML = '<span class="legend-color" style="background:' + inkSwatch('--amber', 0.35) + '"></span> Shaded: margin the plan holds back';
         legend.appendChild(item);
       }
       item.hidden = !hasPointForecast;
@@ -682,10 +780,14 @@ import {
     const evActions = plan && plan.actions || [];
     const evLegend = document.getElementById('plan-ev-legend');
     if (evLegend) evLegend.hidden = !evActions.some(a => plannedEVWatts(a) > 0);
+    // Named only while the plan sells some of what the battery gives, as
+    // the phone's legend.
+    const sellLegend = document.getElementById('plan-sell-legend');
+    if (sellLegend) sellLegend.hidden = !evActions.some(a => a.slot_start_ms <= tMax && batterySoldW(a) > 0);
     ctx.save();
     ctx.beginPath(); ctx.rect(pad.l, powerY0, plotW, powerH); ctx.clip();
-    ctx.strokeStyle = 'rgba(34,211,238,0.95)';
-    ctx.fillStyle = 'rgba(34,211,238,0.15)';
+    ctx.strokeStyle = C.car;
+    ctx.fillStyle = C.car;
     ctx.lineWidth = 1.8;
     for (const a of evActions) {
       const watts = plannedEVWatts(a);
@@ -694,7 +796,9 @@ import {
       if (watts <= 0 || end <= tMin || start >= tMax || end <= start) continue;
       const x0 = xScale(Math.max(start, tMin)), x1 = xScale(Math.min(end, tMax));
       const y = powerY(watts);
+      ctx.globalAlpha = 0.15;
       ctx.fillRect(x0, y, x1 - x0, powerYCenter - y);
+      ctx.globalAlpha = PLAN_INK;
       ctx.beginPath(); ctx.moveTo(x0, powerYCenter); ctx.lineTo(x0, y);
       ctx.lineTo(x1, y); ctx.lineTo(x1, powerYCenter); ctx.stroke();
     }
@@ -709,17 +813,10 @@ import {
     ctx.stroke();
     ctx.fillStyle = C.dim;
     ctx.textAlign = 'right';
-    ctx.fillText('+' + (pMagMax / 1000).toFixed(1) + 'kW', pad.l - 6, powerY(pMagMax) + 4);
-    ctx.fillText('−' + (pMagMax / 1000).toFixed(1) + 'kW', pad.l - 6, powerY(-pMagMax) + 4);
+    ctx.fillText(powerAxisLabel(pMagMax), pad.l - 6, powerY(pMagMax) + 4);
+    ctx.fillText(powerAxisLabel(-pMagMax), pad.l - 6, powerY(-pMagMax) + 4);
     ctx.textAlign = 'left';
-    // "Power" heading + tiny sign-convention legend so readers don't have
-    // to remember that positive means "into the site". Placed just below
-    // the heading at lower opacity to read as a subtitle.
     ctx.fillText('Power', pad.l + 4, powerY0 + 12);
-    ctx.fillStyle = C.muted;
-    ctx.font = '9px system-ui, sans-serif';
-    ctx.fillText('+ import / charge   − export / discharge', pad.l + 40, powerY0 + 12);
-    ctx.font = '11px system-ui, sans-serif';
 
     // Skip every battery-related draw layer (action band, bars, SoC
     // line + axis labels) when the site has no battery reporter.
@@ -733,13 +830,15 @@ import {
         if (a.slot_start_ms > tMax) break;
         const x0 = xScale(a.slot_start_ms);
         const x1 = xScale(a.slot_start_ms + a.slot_len_min * 60 * 1000);
-        let color;
-        if (a.battery_w > 100)       color = 'rgba(245,158,11,0.6)';   // amber = charging
-        else if (a.battery_w < -100) color = 'rgba(139,92,246,0.6)';   // purple = discharging
-        else                         color = 'rgba(100,116,139,0.2)';  // slate = idle
-        ctx.fillStyle = color;
+        // As the phone's strip: cyan stores, gold gives, the grid's
+        // magenta where most of what it gives is sold; idle is a trace of
+        // ink.
+        const hue = batteryHue(a);
+        if (hue) { ctx.fillStyle = C[hue]; ctx.globalAlpha = PLAN_INK; }
+        else     { ctx.fillStyle = C.text; ctx.globalAlpha = 0.08; }
         ctx.fillRect(x0, modeBandY0, Math.max(1, x1 - x0 - 1), modeBandH);
       }
+      ctx.globalAlpha = 1;
       ctx.fillStyle = C.dim;
       ctx.font = '9px system-ui, sans-serif';
       ctx.textAlign = 'left';
@@ -752,38 +851,55 @@ import {
         if (a.slot_start_ms > tMax) break;
         const x0 = xScale(a.slot_start_ms);
         const x1 = xScale(a.slot_start_ms + a.slot_len_min * 60 * 1000);
-        const y = powerY(a.battery_w);
-        const color = a.battery_w >= 0 ? 'rgba(245,158,11,0.65)' : 'rgba(139,92,246,0.65)';
-        ctx.fillStyle = color;
-        ctx.fillRect(x0, Math.min(y, powerYCenter), Math.max(1, x1 - x0 - 1), Math.abs(y - powerYCenter));
+        const span = (fromW, toW) => {
+          const ya = powerY(fromW), yb = powerY(toW);
+          ctx.fillRect(x0, Math.min(ya, yb), Math.max(1, x1 - x0 - 1), Math.abs(yb - ya));
+        };
+        ctx.globalAlpha = PLAN_INK;
+        // As the phone's dial: a discharge the home sells in part is two
+        // pieces, gold for what the home keeps from the zero line, then
+        // the grid's magenta for what leaves it, out to the bar's end.
+        const sold = batterySoldW(a);
+        ctx.fillStyle = a.battery_w >= 0 ? C.stores : C.gives;
+        span(0, a.battery_w + sold);
+        if (sold > 0) { ctx.fillStyle = C.grid; span(a.battery_w + sold, a.battery_w); }
       }
+      ctx.globalAlpha = 1;
       // SoC line — clip to the SoC band so a reconstructed point past
       // 0–100% cannot paint through the power bars.
       ctx.save();
       ctx.beginPath();
       ctx.rect(pad.l, socY0, plotW, socH);
       ctx.clip();
-      ctx.strokeStyle = 'rgba(96,165,250,0.95)';
+      // As the phone's level line: each slot's stretch in the colour of
+      // what the battery does in it, ink2 where it waits.
       ctx.lineWidth = 2;
-      ctx.beginPath();
-      first = true;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.globalAlpha = PLAN_INK;
+      const levelPaths = new Map();
       // Anchor at start SoC at now. Skip non-finite points: a missing
       // soc used to become canvas y=0 (a fake empty battery).
       const startSoc = socPercent(plan.initial_soc);
-      if (startSoc != null) {
-        ctx.moveTo(xScale(now), socY(startSoc));
-        first = false;
-      }
+      let last = startSoc != null ? [xScale(now), socY(startSoc)] : null;
       for (const a of plan.actions) {
         if (a.slot_start_ms > tMax) break;
         const endSoc = socPercent(a.soc);
         if (endSoc == null) continue;
-        const x = xScale(a.slot_start_ms + a.slot_len_min * 60 * 1000);
-        const y = socY(endSoc);
-        if (first) { ctx.moveTo(x, y); first = false; }
-        else ctx.lineTo(x, y);
+        const point = [xScale(a.slot_start_ms + a.slot_len_min * 60 * 1000), socY(endSoc)];
+        if (last) {
+          const role = batteryHue(a) || 'dim';
+          if (!levelPaths.has(role)) levelPaths.set(role, []);
+          levelPaths.get(role).push([last, point]);
+        }
+        last = point;
       }
-      ctx.stroke();
+      for (const [role, stretches] of levelPaths) {
+        ctx.strokeStyle = C[role];
+        ctx.beginPath();
+        for (const [[ax, ay], [bx, by]] of stretches) { ctx.moveTo(ax, ay); ctx.lineTo(bx, by); }
+        ctx.stroke();
+      }
       ctx.restore();
       // SoC axis labels: right-align flush against the plot's right edge
       // so they read as part of the chart frame instead of floating off
@@ -796,6 +912,12 @@ import {
       ctx.fillText('SoC', pad.l + 4, socY0 + 12);
     }
 
+    // The axis labels are sizes; these words say what sits on each side.
+    // Drawn after the bars and the SoC line, so nothing paints over them.
+    ctx.font = '9px system-ui, sans-serif';
+    globalThis.ftwPowerWords.drawSides(ctx, pad.l + 6, powerYCenter, globalThis.ftwPowerWords.SIDES.plan, C.dim, C.panel);
+    ctx.font = '11px system-ui, sans-serif';
+
     // ---- Summary ----
     // Structured as labeled pieces with `title=` tooltips so every number
     // in the header is self-explanatory on hover. Was a single flat string
@@ -805,7 +927,7 @@ import {
     if (summary) {
       if (!state.enabled || !state.enabled.mpc) {
         summary.textContent = unavailablePlannerCopy(state.enabled && state.enabled.mpcReason).summary;
-      } else if (state.planMeta && state.planMeta.error && !state.planMeta.replanning) {
+      } else if (state.planMeta && state.planMeta.error && !state.planMeta.replanning && !(isStarting() && !plan)) {
         summary.textContent = 'Cannot plan · ' + state.planMeta.error;
       } else if (!plan) {
         const visibleInputs = [];
@@ -819,7 +941,11 @@ import {
         const hh = plan.horizon_slots * slotMin / 60;
         const cost = plan.total_cost_ore / 100;
         const costLabel = cost >= 0 ? 'expected cost' : 'expected earnings';
+        // The cost and the age of the plan are for everyone. The planner's
+        // workings (mode, horizon, slots, solver, start SoC) show in the
+        // Advanced view.
         const parts = [];
+        const expert = [];
         // The /api/mpc/plan response carries the INTERNAL mpc.Mode (e.g.
         // "self_consumption", "passive_arbitrage", "arbitrage"). Map to the
         // operator-facing label so the badge matches the Strategy button
@@ -828,20 +954,19 @@ import {
         // currently drives the plan.
         const PLAN_MODE_LABEL = {
           self_consumption: 'Smart self-consumption (legacy)',
-          cheap_charge: 'Cheap charging (legacy)',
           passive_arbitrage: 'Passive arbitrage',
           arbitrage: 'Active arbitrage',
         };
         const modeLabel = PLAN_MODE_LABEL[plan.mode] || plan.mode;
-        parts.push(
+        expert.push(
           `<span title="Active planner strategy — choose from the Mode picker">` +
           `<span class="s-value">${modeLabel}</span></span>`
         );
-        parts.push(
+        expert.push(
           `<span title="How far ahead the planner is optimising">` +
           `<span class="s-value">${hh.toFixed(0)}h horizon</span></span>`
         );
-        parts.push(
+        expert.push(
           `<span title="Number of ${slotMin}-minute slots inside the horizon">` +
           `<span class="s-value">${plan.horizon_slots} slots</span></span>`
         );
@@ -853,35 +978,14 @@ import {
           const solverTitle = solver.fallback
             ? `Reserve plan: ${solver.fallback_reason || 'price optimisation unavailable'}`
             : `Solver status: ${solver.status || 'unknown'}; formulation: ${solver.formulation || 'unknown'}; solve: ${(solver.solve_ms || 0).toFixed(1)} ms`;
-          parts.push(
+          expert.push(
             `<span title="${escapeHTML(solverTitle)}"><span class="s-label">solver </span>` +
             `<span class="s-value">${escapeHTML(solverLabel)}</span></span>`
           );
         }
-        if (plan.dp_shadow) {
-          const shadow = plan.dp_shadow;
-          const energyplan = plan.solver?.backend === 'value_curve_rust';
-          const deltaSek = ((energyplan ? shadow.active_minus_shadow_terminal_corrected_ore : shadow.active_minus_shadow_ore) || 0) / 100;
-          const comparison = shadow.solver?.status === 'rejected' || !shadow.compared_slots
-            ? 'unavailable'
-            : deltaSek <= 0
-            ? `${Math.abs(deltaSek).toFixed(2)} ${state.currency} below DP`
-            : `${deltaSek.toFixed(2)} ${state.currency} above DP`;
-          const shadowTitle =
-            `Core DP shadow over ${shadow.compared_slots || 0} slots; ` +
-            (shadow.solver?.fallback_reason ? `${shadow.solver.fallback_reason}; ` : '') +
-            (energyplan ? 'cost includes end-of-horizon stored energy value; ' : '') +
-            `mean battery difference ${(shadow.mean_abs_battery_delta_w || 0).toFixed(0)} W; ` +
-            `direction disagreements ${shadow.direction_disagreements || 0}; ` +
-            `basis: ${shadow.forecast_basis || 'unknown'}. DP does not drive dispatch.`;
-          parts.push(
-            `<span title="${escapeHTML(shadowTitle)}"><span class="s-label">DP shadow </span>` +
-            `<span class="s-value">${escapeHTML(comparison)}</span></span>`
-          );
-        }
         const startSoc = socPercent(plan.initial_soc);
         if (startSoc != null) {
-          parts.push(
+          expert.push(
             `<span title="Battery state of charge right now — the plan starts from here">` +
             `<span class="s-label">start SoC </span>` +
             `<span class="s-value">${startSoc.toFixed(0)}%</span></span>`
@@ -909,7 +1013,9 @@ import {
             `<span class="s-value">Replanning…</span></span>`
           );
         }
-        summary.innerHTML = parts.join('<span class="s-sep">·</span>');
+        summary.innerHTML =
+          expert.map((part) => `<span class="advanced-only">${part}<span class="s-sep">·</span></span>`).join('') +
+          parts.join('<span class="s-sep">·</span>');
         summary.classList.toggle('is-replanning', replanPending);
       }
     }
@@ -990,18 +1096,18 @@ import {
       // the colored segments one-for-one.
       const tipSpot = a.spot_ore ?? a.spot_ore_kwh ?? null;
       const tipGrid = (state.priceCfg && state.priceCfg.grid_tariff_ore_kwh) || 0;
-      const tipVat  = (state.priceCfg && state.priceCfg.vat_percent) || 0;
+      const tipVat  = state.priceCfg?.vat_percent ?? 25;
       if (tipSpot != null && (tipGrid > 0 || tipVat > 0)) {
         const tipVatOre = Math.max(0, (tipSpot + tipGrid) * (tipVat / 100));
         lines.push(
           `<div class="tip-breakdown">` +
-            `<div class="tip-break-row"><span class="tip-break-sw" style="background:rgba(148,163,184,0.72)"></span>` +
+            `<div class="tip-break-row"><span class="tip-break-sw" style="background:${inkSwatch('--fg', PRICE_INK.flat)}"></span>` +
               `<span title="Raw Nord Pool wholesale price — the part that varies hour by hour and drives the planner's timing decisions">spot</span>` +
               `<b>${inUnit(tipSpot)} ${u.label}</b></div>` +
-            `<div class="tip-break-row"><span class="tip-break-sw" style="background:rgba(100,116,139,0.45)"></span>` +
+            `<div class="tip-break-row"><span class="tip-break-sw" style="background:${inkSwatch('--fg-muted', PRICE_INK.tariff)}"></span>` +
               `<span title="Fixed transport / network fee added by the grid operator — doesn't change hour to hour">grid tariff</span>` +
               `<b>+${inUnit(tipGrid)} ${u.label}</b></div>` +
-            `<div class="tip-break-row"><span class="tip-break-sw" style="background:rgba(100,116,139,0.25)"></span>` +
+            `<div class="tip-break-row"><span class="tip-break-sw" style="background:${inkSwatch('--fg-muted', PRICE_INK.vat)}"></span>` +
               `<span title="Value-added tax (moms) applied on spot + grid tariff">VAT ${tipVat.toFixed(0)}%</span>` +
               `<b>+${inUnit(tipVatOre)} ${u.label}</b></div>` +
           `</div>`
@@ -1027,11 +1133,10 @@ import {
       }
       if (a.battery_w != null) {
         const dir = a.battery_w > 100 ? 'charge' : a.battery_w < -100 ? 'discharge' : 'idle';
-        lines.push(`<div class="tip-row"><span title="Planned battery power. + = charging, − = discharging">Battery</span><b>${(a.battery_w / 1000).toFixed(1)} kW (${dir})</b></div>`);
+        lines.push(`<div class="tip-row"><span title="Planned battery power, and whether it charges or discharges">Battery</span><b>${(Math.abs(a.battery_w) / 1000).toFixed(1)} kW (${dir})</b></div>`);
       }
       if (a.grid_w != null) {
-        const gdir = a.grid_w > 0 ? 'import' : 'export';
-        lines.push(`<div class="tip-row"><span title="Net grid flow the plan expects. Import = buy from grid, export = sell back">Grid</span><b>${(Math.abs(a.grid_w) / 1000).toFixed(1)} kW ${gdir}</b></div>`);
+        lines.push(`<div class="tip-row"><span title="Net grid flow the plan expects. Import = buy from grid, export = sell back">Grid</span><b>${globalThis.ftwPowerWords.formatPower(a.grid_w, 'grid')}</b></div>`);
       }
       const endSoc = socPercent(a.soc);
       if (endSoc != null) lines.push(`<div class="tip-row"><span title="Battery state of charge at the end of this slot">SoC (end)</span><b>${endSoc.toFixed(0)}%</b></div>`);
@@ -1247,6 +1352,8 @@ import {
         actions,
         exportPermission: p.battery_export,
       });
+      const view = cardView();
+      sentence.hidden = !(view && view.exportVisible) || !sentence.textContent;
     }
   }
 
@@ -1370,10 +1477,8 @@ import {
 
   // Strategy explanation — surfaces one-sentence logic for the current mode.
   const STRATEGY_DESC = {
-    planner_passive_arbitrage: 'Passive arbitrage. Charges the battery from the cheapest available energy each slot — PV when sunny, grid during cheap night hours — for your own use. Never exports from the battery. Subsumes smart self-consumption (summer behavior) and cheap charging (winter behavior); the planner picks per slot.',
+    planner_passive_arbitrage: 'Passive arbitrage. Charges the battery from the cheapest available energy each slot — PV when sunny, grid during cheap night hours — for your own use. Never exports from the battery. The planner picks per slot.',
     planner_arbitrage: 'Active arbitrage. Full freedom: charges in the cheapest slots, discharges into the most expensive slots including export to grid. Biggest savings on volatile days; respects battery efficiency + SoC bounds.',
-    planner_self: 'Legacy: smart self-consumption. Forecast-aware grid-zero control with no grid-charge. Superseded by Passive arbitrage as of v0.82.',
-    planner_cheap: 'Legacy: cheap charging. Imports during cheap hours; never exports via battery. Superseded by Passive arbitrage as of v0.82.',
     self_consumption: 'Self (manual). Simple grid-zero controller with no planner; charges surplus and discharges to cover local import.',
     peak_shaving: 'Manual peak shaving. Limits grid import to the peak-limit setting.',
     charge: 'Manual full charge — forces the battery to charge regardless of price.',
@@ -1398,14 +1503,167 @@ import {
       replan.disabled = !enabled;
       replan.title = enabled ? 'Force a fresh plan' : copy.summary;
     }
-    // "Use the plan" carries no data-mode, so the loop above never sees it.
-    // Offering it while the planner cannot run would hand the house to a
-    // mode that then has to explain why it is not planning.
+    applyCardView();
+  }
+
+  // What the card offers for the box's state (planCardView). The mode comes
+  // from the plan read and from the quicker hint read, whichever is newer.
+  let useBusy = false;
+  // A restart failed after the planner setting and mode were saved.
+  let restartRetry = false;
+  // When this page handed the house to the plan. For a short while after,
+  // a planning error is the box's first try at a start, not a failure.
+  let startedAt = 0;
+  const STARTING_MS = 2 * 60 * 1000;
+  function isStarting() {
+    return startedAt > 0 && Date.now() - startedAt < STARTING_MS;
+  }
+  // The first minutes on this page, or after a start from it. A new box
+  // that started its planner by itself is often opened in this time, so the
+  // card looks again soon for the plan to be taken and the learning stage.
+  const pageLoadedAt = Date.now();
+  function isEarly() {
+    return isStarting() || Date.now() - pageLoadedAt < STARTING_MS;
+  }
+  function cardMode() {
+    return state.mode || (state.status && state.status.mode) || '';
+  }
+
+  function cardView() {
+    if (!state.enabled) return null;
+    return planCardView({
+      mode: cardMode(),
+      running: !!state.enabled.mpc,
+      reason: state.enabled.mpcReason || '',
+      hasPlan: hasPlan(),
+      hasBattery: !!state.batteryConfigured || batteryPresent(state.status, state.plan),
+    });
+  }
+
+  function applyCardView() {
+    const view = cardView();
+    if (!view) return;
+    // Restarted another way (Settings, a power cut): nothing left to retry.
+    if (restartRetry && state.enabled.mpc) {
+      restartRetry = false;
+      const row = document.getElementById('plan-restart-row');
+      if (row) row.hidden = true;
+      sayUse('');
+    }
+    const show = (id, on) => {
+      const el = document.getElementById(id);
+      if (el) el.hidden = !on;
+    };
+    show('plan-style-label', view.styleVisible);
+    show('plan-style', view.styleVisible);
+    show('plan-export', view.exportVisible);
+    // The dashboard opens the manual drawer for a manual mode, also while
+    // it waits hidden here. When the plan has taken over by the time it
+    // shows, nobody saw it open, so it shows closed.
+    const manual = document.getElementById('plan-manual');
+    if (manual && manual.hidden && view.manualVisible && cardMode().indexOf('planner_') === 0) {
+      const drawer = document.getElementById('mode-buttons');
+      const toggle = document.getElementById('mode-advanced-btn');
+      if (drawer) drawer.style.display = 'none';
+      if (toggle) toggle.textContent = 'Manual…';
+    }
+    show('plan-manual', view.manualVisible);
+    // A tap in progress keeps its button on screen until it has an answer.
+    // After a failed restart, "Restart FTW" is the one thing left to do.
+    show('plan-use-row', (view.useVisible || useBusy) && !restartRetry);
+    // "Use the plan" carries no data-mode, so the mode-button loop never
+    // sees it. It stays off where a tap cannot help: no prices or battery.
     const usePlan = document.getElementById('plan-use-btn');
     if (usePlan) {
-      usePlan.disabled = !enabled;
-      usePlan.title = enabled ? 'Hand the battery back to the plan' : copy.detail;
+      usePlan.disabled = useBusy || !view.useEnabled;
+      usePlan.title = view.useEnabled
+        ? 'Hand the house to the plan'
+        : unavailablePlannerCopy(state.enabled && state.enabled.mpcReason).detail;
     }
+    showStrategyBox();
+  }
+
+  function sayUse(text, isError) {
+    const el = document.getElementById('plan-use-status');
+    if (!el) return;
+    el.hidden = !text;
+    el.textContent = text || '';
+    el.classList.toggle('is-error', !!(text && isError));
+    showStrategyBox();
+  }
+
+  // The bordered box under the briefing goes when everything in it waits
+  // or has nothing to say, rather than stay as an empty strip.
+  function showStrategyBox() {
+    const box = document.getElementById('plan-strategy');
+    if (!box) return;
+    const shown = Array.from(box.children).some(function (el) {
+      return !el.hidden && el.style.display !== 'none' && el.textContent.trim() !== '';
+    });
+    box.hidden = !shown;
+  }
+
+  function blockedWords(reason) {
+    const copy = unavailablePlannerCopy(reason);
+    return copy.action + '. ' + copy.nextStep + '.';
+  }
+
+  function showRestartRetry(on) {
+    restartRetry = on;
+    const row = document.getElementById('plan-restart-row');
+    if (row) row.hidden = !on;
+    applyCardView();
+  }
+
+  // Runs one way into the plan: the step resolves to "restart" when FTW
+  // restarted, and the card then waits for the planner. Any error shows in
+  // place; a failed restart also offers to restart again.
+  async function runStart(step) {
+    if (useBusy) return;
+    useBusy = true;
+    sayUse('');
+    showRestartRetry(false);
+    applyCardView();
+    try {
+      if (await step() === 'restart') {
+        const back = await waitForPlanner({
+          api: apiFetch,
+          sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+        });
+        if (!back.running) throw Object.assign(new Error(''), { reason: back.reason });
+      }
+      sayUse('');
+      learningNextAt = 0;
+      learningSettled = false;
+      startedAt = Date.now();
+      await fetchAll();
+    } catch (e) {
+      const message = e && e.message ? e.message : String(e);
+      sayUse(e && e.reason ? blockedWords(e.reason)
+        : e && e.restart ? message
+          : 'Could not start the plan: ' + message, true);
+      showRestartRetry(!!(e && e.restart));
+      fetchAll();
+    } finally {
+      useBusy = false;
+      applyCardView();
+    }
+  }
+
+  // One tap: the planner on (and FTW restarted when it has to start), the
+  // house handed to it, and the plan shown as soon as the box has one.
+  function usePlan() {
+    const running = !!(state.enabled && state.enabled.mpc);
+    const reason = (state.enabled && state.enabled.mpcReason) || '';
+    return runStart(() => startPlan({ api: apiFetch, say: sayUse, running, reason }));
+  }
+
+  // The planner setting and the mode are saved; only the restart is left.
+  function restartAgain() {
+    return runStart(async () => {
+      await restartForPlanner({ api: apiFetch, say: sayUse });
+      return 'restart';
+    });
   }
 
   function renderStrategyHint() {
@@ -1413,6 +1671,8 @@ import {
     apiFetch('/api/status')
       .then(function (r) { return r.json(); })
       .then(function (d) {
+        if (d && typeof d.mode === 'string') state.mode = d.mode;
+        applyCardView();
         const el = document.getElementById('strategy-hint');
         if (!el) return;
         // The status read can finish before the first plan batch.
@@ -1420,15 +1680,19 @@ import {
         const enabled = !!(state.enabled && state.enabled.mpc);
         const plannerMode = String(d.mode || '').indexOf('planner_') === 0;
         if (!enabled && plannerMode) {
-          const copy = unavailablePlannerCopy(state.enabled && state.enabled.mpcReason);
-          el.textContent = copy.action + '. ' + copy.nextStep + '.';
+          el.textContent = blockedWords(state.enabled && state.enabled.mpcReason);
+          showStrategyBox();
           return;
         }
-        if (plannerMode) {
+        // The manual description belongs with the manual buttons, so it
+        // waits with them for the first plan.
+        const view = cardView();
+        if (plannerMode || (view && !view.manualVisible)) {
           el.textContent = '';
-          return;
+        } else {
+          el.textContent = STRATEGY_DESC[d.mode] || '';
         }
-        el.textContent = STRATEGY_DESC[d.mode] || '';
+        showStrategyBox();
       })
       .catch(function () {});
   }
@@ -1477,6 +1741,10 @@ import {
     window.addEventListener('ftw-theme-change', render);
     const btn = document.getElementById('plan-replan');
     if (btn) btn.addEventListener('click', replan);
+    const useBtn = document.getElementById('plan-use-btn');
+    if (useBtn) useBtn.addEventListener('click', usePlan);
+    const restartBtn = document.getElementById('plan-restart-btn');
+    if (restartBtn) restartBtn.addEventListener('click', restartAgain);
     // Horizon toggle wiring. Each click flips state.horizon, persists
     // the choice, marks the right button active, and re-renders. The
     // visual style (.toggle .active) is shared with the VAT pill.
@@ -1514,51 +1782,6 @@ import {
         else helpModal.setAttribute('open', '');
       });
     }
-    const reportBtn = document.getElementById('plan-help-report');
-    if (reportBtn) reportBtn.addEventListener('click', downloadHelpReport);
-  }
-
-  // Pulls GET /api/support/dump and saves it. That archive leads with
-  // 00-help-report.md — the readable answer to "why is it doing that?" —
-  // and carries the logs, config and telemetry behind it. One button and
-  // one file, because a user asking for help should not have to work out
-  // which of two downloads we wanted. The bare report is still at
-  // /api/support/report for anyone who wants only the text.
-  //
-  // Lives here rather than in the driver Diagnose modal because the
-  // question is asked while looking at the plan, not at a device.
-  function downloadHelpReport() {
-    const btn = document.getElementById('plan-help-report');
-    if (!btn || btn.disabled) return;
-    const original = btn.textContent;
-    btn.disabled = true;
-    btn.textContent = 'Building report…';
-    const restore = function (text) {
-      btn.textContent = text;
-      setTimeout(function () {
-        btn.disabled = false;
-        btn.textContent = original;
-      }, 4000);
-    };
-    apiFetch('/api/support/dump')
-      .then(function (resp) {
-        if (!resp.ok) throw new Error('HTTP ' + resp.status);
-        return resp.blob().then(function (blob) {
-          const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
-          const url = URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = 'ftw-help-' + stamp + '.zip';
-          document.body.appendChild(a);
-          a.click();
-          a.remove();
-          setTimeout(function () { URL.revokeObjectURL(url); }, 30000);
-          restore('Downloaded');
-        });
-      })
-      .catch(function (err) {
-        restore('Failed: ' + (err && err.message ? err.message : String(err)));
-      });
   }
 
   if (document.readyState === 'loading') {

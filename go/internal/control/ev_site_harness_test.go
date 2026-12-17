@@ -211,7 +211,6 @@ func newSiteClock(t *testing.T, cfg evSiteConfig) *siteClock {
 
 	st := NewState(0, 0, evSiteMeter)
 	st.Mode = ModePlannerArbitrage
-	st.UseEnergyDispatch = true
 	st.SlewEnabled = false
 	st.SlewRateW = 100_000
 	st.MinDispatchIntervalS = 0
@@ -256,6 +255,9 @@ func newSiteClock(t *testing.T, cfg evSiteConfig) *siteClock {
 	)
 	lp.SetSiteSurplusForEV(func() (float64, bool) {
 		return loadpoint.SurplusAvailableForEVW(s.gridW, s.batW, s.evW, lp.AnyLoadpointSurplusActive()), true
+	})
+	lp.SetBatterySoakForEV(func() float64 {
+		return loadpoint.BatterySoakForEVW(s.gridW, s.batW, s.evW, lp.AnyLoadpointSurplusActive())
 	})
 	lp.SetNearTermPeakSurplusW(func(window time.Duration) (float64, bool) {
 		plan := s.planner.Latest()

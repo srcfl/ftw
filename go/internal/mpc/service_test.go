@@ -198,38 +198,6 @@ func TestBuildSlotsDoesNotCreatePVAcrossWeatherGap(t *testing.T) {
 	}
 }
 
-func TestSnapshotPredictionsUsesFrozenPlanPredictors(t *testing.T) {
-	start := time.Date(2026, 4, 15, 10, 0, 0, 0, time.UTC)
-	cloud := 25.0
-	weather := []state.ForecastPoint{{SlotTsMs: start.UnixMilli(), SlotLenMin: 60, CloudCoverPct: &cloud}}
-	service := &Service{
-		PV:   func(time.Time, float64) float64 { return 9000 },
-		Load: func(time.Time) float64 { return 8000 },
-	}
-	points := service.snapshotPredictions(
-		[]Slot{{StartMs: start.UnixMilli(), LenMin: 60}}, weather,
-		func(time.Time, float64) float64 { return 1000 },
-		func(time.Time) float64 { return 700 },
-	)
-	if points == nil || len(points.pv) != 1 || points.pv[0] != 1000 || len(points.load) != 1 || points.load[0] != 700 {
-		t.Fatalf("drift baseline re-read live predictors: %+v", points)
-	}
-	loadOnly := service.snapshotPredictions(
-		[]Slot{{StartMs: start.UnixMilli(), LenMin: 60}}, nil,
-		nil, func(time.Time) float64 { return 700 },
-	)
-	if loadOnly == nil || loadOnly.pv != nil || len(loadOnly.load) != 1 {
-		t.Fatalf("nil frozen PV fell through to live service predictor: %+v", loadOnly)
-	}
-	withoutWeather := service.snapshotPredictions(
-		[]Slot{{StartMs: start.UnixMilli(), LenMin: 60}}, nil,
-		func(time.Time, float64) float64 { return 1000 }, nil,
-	)
-	if withoutWeather == nil || len(withoutWeather.pv) != 1 || len(withoutWeather.pvCovered) != 1 || withoutWeather.pvCovered[0] {
-		t.Fatalf("missing weather created a PV drift baseline: %+v", withoutWeather)
-	}
-}
-
 func TestLookupCloudBeforeFirstForecastDoesNotUseLaterRow(t *testing.T) {
 	firstTs := time.Date(2026, 4, 15, 10, 0, 0, 0, time.UTC).UnixMilli()
 	lastCloud := 91.0
@@ -238,9 +206,9 @@ func TestLookupCloudBeforeFirstForecastDoesNotUseLaterRow(t *testing.T) {
 		{SlotTsMs: firstTs + int64(time.Hour/time.Millisecond), SlotLenMin: 60, CloudCoverPct: &lastCloud},
 	}
 
-	got := lookupCloud(forecasts, firstTs-int64(15*time.Minute/time.Millisecond))
-	if got != 50 {
-		t.Fatalf("lookupCloud before first row = %.1f, want neutral prior 50", got)
+	got, row := lookupCloudInput(forecasts, firstTs-int64(15*time.Minute/time.Millisecond))
+	if got != 50 || row != nil {
+		t.Fatalf("lookupCloudInput before first row = %.1f %+v, want neutral prior 50 and no row", got, row)
 	}
 }
 

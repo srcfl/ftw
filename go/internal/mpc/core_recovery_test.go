@@ -54,44 +54,40 @@ func TestCoreReservePreparesBatteryForFuturePeaks(t *testing.T) {
 	}
 }
 
+// Only an import peak stops a plan now: both Core planners spill PV past the
+// battery and the export limit (pv_spill_test.go).
 func TestCoreRecoveryKeepsSafePrefixBeforeImpossibleForecast(t *testing.T) {
 	for _, ev := range []bool{false, true} {
-		for _, peak := range []string{"import", "export"} {
-			t.Run(peak+map[bool]string{true: "/ev", false: "/battery"}[ev], func(t *testing.T) {
-				slots, p := recoveryFixture()
-				if !ev {
-					p.Loadpoint = nil
-				} else {
-					p.Loadpoint.TargetSlotIdx = 20 // beyond the shortened plan
-				}
-				if peak == "import" {
-					slots[12].LoadW = 40000
-				} else {
-					slots[12].PVW = -40000
-				}
-				plan, used, err := corePlanWithRecovery(context.Background(), slots, p)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if len(used) != 12 || len(plan.Actions) != 12 || plan.HorizonSlots != 12 {
-					t.Fatalf("lost safe current slots or included the bad slot: used=%d actions=%d horizon=%d", len(used), len(plan.Actions), plan.HorizonSlots)
-				}
-				if err := ValidatePlan(used, p, &plan); err != nil {
-					t.Fatal(err)
-				}
-				if plan.Solver == nil || !plan.Solver.Fallback || !strings.Contains(plan.Solver.FallbackReason, "Plan ends at") {
-					t.Fatalf("shorter plan hidden: %+v", plan.Solver)
-				}
-				if len(plan.LoadpointShortfallWh) != 0 {
-					t.Fatal("a deadline beyond the plan was reported as missed")
-				}
-			})
-		}
+		t.Run(map[bool]string{true: "ev", false: "battery"}[ev], func(t *testing.T) {
+			slots, p := recoveryFixture()
+			if !ev {
+				p.Loadpoint = nil
+			} else {
+				p.Loadpoint.TargetSlotIdx = 20 // beyond the shortened plan
+			}
+			slots[12].LoadW = 40000
+			plan, used, err := corePlanWithRecovery(context.Background(), slots, p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(used) != 12 || len(plan.Actions) != 12 || plan.HorizonSlots != 12 {
+				t.Fatalf("lost safe current slots or included the bad slot: used=%d actions=%d horizon=%d", len(used), len(plan.Actions), plan.HorizonSlots)
+			}
+			if err := ValidatePlan(used, p, &plan); err != nil {
+				t.Fatal(err)
+			}
+			if plan.Solver == nil || !plan.Solver.Fallback || !strings.Contains(plan.Solver.FallbackReason, "Plan ends at") {
+				t.Fatalf("shorter plan hidden: %+v", plan.Solver)
+			}
+			if len(plan.LoadpointShortfallWh) != 0 {
+				t.Fatal("a deadline beyond the plan was reported as missed")
+			}
+		})
 	}
 }
 
 func TestCoreRecoveryPreservesModeAndHandlesLongPartialHorizon(t *testing.T) {
-	for _, mode := range []Mode{ModeSelfConsumption, ModeCheapCharge, ModePassiveArbitrage, ModeArbitrage} {
+	for _, mode := range []Mode{ModeSelfConsumption, ModePassiveArbitrage, ModeArbitrage} {
 		t.Run(string(mode), func(t *testing.T) {
 			slots, p := recoveryFixture()
 			p.Mode, p.InitialSoC = mode, p.SoCMin
@@ -163,14 +159,14 @@ func TestCoreRecoveryRejectsUnsafeCurrentSlotAndInvalidInputs(t *testing.T) {
 func TestRecoveryPublishesFullPriorAndReturnsToModel(t *testing.T) {
 	for _, externalFailure := range []bool{false, true} {
 		t.Run(map[bool]string{false: "core", true: "external failure"}[externalFailure], func(t *testing.T) {
-			svc := shadowTestService(t)
+			svc := plannerTestService(t)
 			start := time.Now().UTC().Truncate(time.Hour)
 			svc.now = func() time.Time { return start.Add(5 * time.Minute) }
 			svc.Defaults.Mode = ModeArbitrage
 			svc.FuseMaxW = 11040
 			_, p := recoveryFixture()
 			p.Loadpoint.TargetSlotIdx = 3
-			svc.Loadpoint = func(int) *LoadpointSpec { return p.Loadpoint }
+			svc.Loadpoint = func() *LoadpointSpec { return p.Loadpoint }
 			badForecast := true
 			var saved *Diagnostic
 			var recorded int

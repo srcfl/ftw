@@ -24,6 +24,7 @@ import (
 	"net/url"
 	"os"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -41,9 +42,17 @@ type Store interface {
 }
 
 const (
-	skippedKey           = "update.skipped_version"
-	channelKey           = "update.channel"
-	lastRunKey           = "update.last_run_version"
+	skippedKey = "update.skipped_version"
+	channelKey = "update.channel"
+	lastRunKey = "update.last_run_version"
+	// announcedKey holds the versions events.UpdateAvailable named, space
+	// separated and oldest first, so neither a restart nor a channel switch
+	// tells the owners about the same version again. A box from before the
+	// list kept one version here, which reads as a list of one.
+	announcedKey = "update.announced_version"
+	// maxAnnounced bounds that list. Each channel only moves forward, so
+	// only a switch can bring back a version, and only a recent one.
+	maxAnnounced         = 16
 	defaultCheckInterval = 1 * time.Hour
 	defaultHTTPTimeout   = 10 * time.Second
 	// staleThreshold flags an in-flight update as failed when its status
@@ -93,6 +102,19 @@ type Config struct {
 	NativeRoot       string
 	NativeRestart    func() error
 	NativeReleaseURL string // test override; empty uses the public GitHub release URL
+	// FixTrials says this install may run fix trials: native, under a
+	// launcher that reads fix tags. FixReleaseURL overrides where fix
+	// builds come from, for tests.
+	FixTrials     bool
+	FixReleaseURL string
+	// CurrentCommit is the git commit the running binary was built from,
+	// empty when the build names none or has local changes (BuildCommit).
+	// A fix must be built on this commit.
+	CurrentCommit string
+	// FixSettings copies the box's settings aside before a fix trial is
+	// staged, so they can be put back when it ends without keep. A failure
+	// stops the trial. Nil copies nothing.
+	FixSettings func(tag string) error
 	// NativeTrialTimeout is how long a new native Core may take to become
 	// ready. The next Core writes no status before it is ready, so a native
 	// "restarting" status is not stale until this much time has passed.
@@ -202,9 +224,9 @@ type Checker struct {
 	cfg   Config
 	store Store
 
-	mu               sync.RWMutex
-	info             Info
-	lastAnnouncedTag string // dedupe: last tag we emitted UpdateAvailable for
+	mu        sync.RWMutex
+	info      Info
+	announced []string // dedupe: the versions UpdateAvailable named, kept under announcedKey
 }
 
 // New constructs a Checker but does not start the background loop.
@@ -225,7 +247,9 @@ func New(cfg Config, store Store) *Checker {
 	if cfg.HTTPClient == nil {
 		cfg.HTTPClient = &http.Client{Timeout: defaultHTTPTimeout}
 	}
-	channel := inferChannel(cfg.CurrentVersion)
+	// A fix keeps the channel of the release it was built from.
+	release := nativeupdate.ReleaseOf(cfg.CurrentVersion)
+	channel := inferChannel(release)
 	if store != nil {
 		if persisted, ok := store.LoadConfig(channelKey); ok && persisted != "" {
 			if persisted == "edge" {
@@ -234,9 +258,18 @@ func New(cfg Config, store Store) *Checker {
 			} else if parsed, err := ParseChannel(persisted); err == nil {
 				channel = parsed
 			}
+		} else if isBetaTag(release) || isStableTag(release) {
+			// Save the channel this release implies. A beta box that later
+			// installs the stable its beta became must stay on beta.
+			if err := store.SaveConfig(channelKey, string(channel)); err != nil {
+				slog.Warn("selfupdate: could not save the update channel", "channel", channel, "err", err)
+			}
 		}
 	}
 	c := &Checker{cfg: cfg, store: store}
+	if store != nil {
+		c.announced = announcedVersions(store)
+	}
 	c.info.Current = cfg.CurrentVersion
 	c.info.CurrentStateSchema = cfg.CurrentStateSchema
 	c.info.FullBackupRequired = true
@@ -273,13 +306,18 @@ func (c *Checker) announceInstalled() {
 	if err := c.store.SaveConfig(lastRunKey, cur); err != nil {
 		// Fail closed on the announcement too: a version this could not
 		// record would be re-announced on every boot, and a repeated
-		// "your box updated itself" teaches the operator to ignore it.
+		// "FTW is updated" teaches the operator to ignore it.
 		slog.Warn("selfupdate: could not record the running version", "err", err)
 		return
 	}
 	if c.cfg.Bus == nil || prev == "" || prev == "dev" || cur == "dev" {
 		// A first boot has nothing to have updated from, and a dev binary
 		// changes identity every build without ever installing anything.
+		return
+	}
+	if nativeupdate.ValidFixTag(cur) || nativeupdate.ValidFixTag(prev) {
+		// A fix trial and its way back are no update; the owner's
+		// assistant started it and reports it.
 		return
 	}
 	c.cfg.Bus.Publish(events.UpdateInstalled{
@@ -355,7 +393,8 @@ func (c *Checker) Check(ctx context.Context, force bool) (Info, error) {
 		c.info.FullBackupRequired = c.cfg.CurrentStateSchema <= 0 ||
 			targetStateSchema <= 0 ||
 			targetStateSchema != c.cfg.CurrentStateSchema
-		c.info.UpdateAvailable = channelUpdateAvailable(targetTag, c.info.Current)
+		// A fix compares as the release it was built from.
+		c.info.UpdateAvailable = channelUpdateAvailable(targetTag, nativeupdate.ReleaseOf(c.info.Current))
 	} else {
 		// Either GH has no published release yet, or its package has not
 		// finished uploading. Keep the prior Latest visible (so the UI
@@ -369,14 +408,14 @@ func (c *Checker) Check(ctx context.Context, force bool) (Info, error) {
 	// Decide whether to emit under the lock, then publish outside it.
 	var announce *events.UpdateAvailable
 	if c.cfg.Bus != nil && c.info.UpdateAvailable && !c.info.Skipped &&
-		c.info.Latest != "" && c.info.Latest != c.lastAnnouncedTag {
-		c.lastAnnouncedTag = c.info.Latest
+		c.info.Latest != "" && !slices.Contains(c.announced, c.info.Latest) && c.recordAnnouncedLocked(c.info.Latest) {
 		announce = &events.UpdateAvailable{
 			Version:         c.info.Latest,
 			PreviousVersion: c.info.Current,
 			ReleaseNotesURL: c.info.ReleaseNotesURL,
 			PublishedAt:     c.info.PublishedAt,
 			At:              c.cfg.Now(),
+			Installable:     c.installableLocked(),
 		}
 	}
 	info := c.info
@@ -390,16 +429,33 @@ func (c *Checker) Check(ctx context.Context, force bool) (Info, error) {
 // resolveChannel selects the newest 0.x release on channel. Beta includes
 // stable releases, so beta testers converge back to a promoted stable build
 // instead of remaining pinned to the final prerelease.
+//
+// GitHub lists releases newest-created first. The release-order check
+// (scripts/check-native-release-order.py) refuses a stable below a published
+// stable and a beta below any published release. So the first stable listed
+// is the newest stable, and nothing listed after the first beta outranks it.
+// A stable may be promoted after newer betas, so on beta the walk keeps the
+// higher of the first stable and the first beta.
 func (c *Checker) resolveChannel(ctx context.Context, channel Channel) (ghRelease, error) {
-	return c.fetchReleaseList(ctx, func(rel ghRelease) bool {
+	var best ghRelease
+	err := c.walkReleases(ctx, func(rel ghRelease) bool {
 		if !strings.HasPrefix(rel.TagName, "v0.") {
 			return false
 		}
-		if channel == ChannelStable {
-			return !rel.Prerelease && isStableTag(rel.TagName)
+		stable := !rel.Prerelease && isStableTag(rel.TagName)
+		beta := channel != ChannelStable && rel.Prerelease && isBetaTag(rel.TagName)
+		if !stable && !beta {
+			return false
 		}
-		return !rel.Prerelease && isStableTag(rel.TagName) || rel.Prerelease && isBetaTag(rel.TagName)
+		if best.TagName == "" || isNewer(rel.TagName, best.TagName) {
+			best = rel
+		}
+		return beta || channel == ChannelStable
 	})
+	if err != nil {
+		return ghRelease{}, err
+	}
+	return best, nil
 }
 
 func hasNativeAssets(rel ghRelease, arch string) bool {
@@ -480,40 +536,42 @@ type ghRelease struct {
 	} `json:"assets"`
 }
 
-func (c *Checker) fetchReleaseList(ctx context.Context, accept func(ghRelease) bool) (ghRelease, error) {
+// walkReleases visits published releases in list order, page by page, until
+// visit returns true or the list ends.
+func (c *Checker) walkReleases(ctx context.Context, visit func(ghRelease) bool) error {
 	rawURL := c.cfg.ReleasesURL
 	seen := make(map[string]bool)
 	for rawURL != "" {
 		if seen[rawURL] {
-			return ghRelease{}, errors.New("github releases list: repeated page")
+			return errors.New("github releases list: repeated page")
 		}
 		seen[rawURL] = true
 		resp, err := c.getGitHub(ctx, rawURL)
 		if err != nil {
-			return ghRelease{}, err
+			return err
 		}
 		if resp.StatusCode >= 400 {
 			body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
 			_ = resp.Body.Close()
-			return ghRelease{}, fmt.Errorf("github releases list %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+			return fmt.Errorf("github releases list %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 		}
 		var releases []ghRelease
 		decodeErr := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&releases)
 		_ = resp.Body.Close()
 		if decodeErr != nil {
-			return ghRelease{}, decodeErr
+			return decodeErr
 		}
 		for _, rel := range releases {
-			if !rel.Draft && accept(rel) {
-				return rel, nil
+			if !rel.Draft && visit(rel) {
+				return nil
 			}
 		}
 		rawURL, err = nextReleasePage(resp.Header.Get("Link"), rawURL)
 		if err != nil {
-			return ghRelease{}, err
+			return err
 		}
 	}
-	return ghRelease{}, nil
+	return nil
 }
 
 func nextReleasePage(linkHeader, currentURL string) (string, error) {
@@ -626,9 +684,55 @@ func (c *Checker) SetChannel(channel Channel) error {
 	c.info.UpdateAvailable = false
 	c.info.Err = ""
 	c.info.Skipped = false
-	c.lastAnnouncedTag = ""
+	// The announced versions stay: a version is news once, on whichever
+	// channel it was found.
 	c.mu.Unlock()
 	return nil
+}
+
+// recordAnnouncedLocked writes tag down as announced before anyone is told,
+// as announceInstalled does with the running version. A version this could
+// not record would be announced again on every boot, so it is not announced.
+func (c *Checker) recordAnnouncedLocked(tag string) bool {
+	next := rememberAnnounced(c.announced, tag)
+	if c.store != nil {
+		if err := c.store.SaveConfig(announcedKey, strings.Join(next, " ")); err != nil {
+			slog.Warn("selfupdate: could not record the announced version", "version", tag, "err", err)
+			return false
+		}
+	}
+	c.announced = next
+	return true
+}
+
+// installableLocked is whether an owner can install Latest from the app
+// now: what TriggerUpdate checks before it downloads anything.
+func (c *Checker) installableLocked() bool {
+	if !c.info.Native || !c.info.InstallReady || c.info.FullBackupRequired ||
+		c.info.LastFailed == c.info.Latest {
+		return false
+	}
+	manager := nativeupdate.Manager{Root: c.cfg.NativeRoot}
+	slots, err := manager.Read()
+	if err != nil {
+		return false
+	}
+	return manager.CheckSpace(slots.Current) == nil
+}
+
+// announcedVersions reads the versions already announced.
+func announcedVersions(store Store) []string {
+	raw, _ := store.LoadConfig(announcedKey)
+	return strings.Fields(raw)
+}
+
+// rememberAnnounced adds tag to list and keeps the newest maxAnnounced.
+func rememberAnnounced(list []string, tag string) []string {
+	next := append(slices.DeleteFunc(slices.Clone(list), func(v string) bool { return v == tag }), tag)
+	if len(next) > maxAnnounced {
+		next = next[len(next)-maxAnnounced:]
+	}
+	return next
 }
 
 func (c *Checker) reloadSkipLocked() {
@@ -872,16 +976,10 @@ func isInFlightState(state string) bool {
 }
 
 func inferChannel(version string) Channel {
-	switch {
-	case strings.HasPrefix(version, "edge-"):
-		// Releases before the two-channel model used immutable edge tags. Treat
-		// a running legacy edge build as beta so it can converge automatically.
+	if isBetaTag(version) {
 		return ChannelBeta
-	case isBetaTag(version):
-		return ChannelBeta
-	default:
-		return ChannelStable
 	}
+	return ChannelStable
 }
 
 func channelUpdateAvailable(latest, current string) bool {
@@ -1023,32 +1121,15 @@ func truncateBody(b string) string {
 	return b[:MaxReleaseBodyBytes] + "\n\n…(truncated — see release notes for full changelog)"
 }
 
-// Release notes carry two hidden markers. Cores newer than v3.6.0-beta.1
-// read stateSchemaMarkerV2, the release's real on-disk state schema. Older
-// Cores read only stateSchemaMarkerLegacy. Those Cores copied their whole
-// history before any update whose marker differed from their own schema,
-// and on a Raspberry Pi with a large history that copy could not finish
-// (#1302). The release workflows therefore keep the legacy marker at
-// state-schema.json's legacy_marker, the last schema those Cores use, so
-// they skip the copy and update.
-const (
-	stateSchemaMarkerV2     = "<!-- ftw-state-schema-v2:"
-	stateSchemaMarkerLegacy = "<!-- ftw-state-schema:"
-)
+// stateSchemaMarker hides the release's on-disk state schema in its notes.
+const stateSchemaMarker = "<!-- ftw-state-schema-v2:"
 
 func releaseStateSchema(body string) int {
-	if schema := parseStateSchemaMarker(body, stateSchemaMarkerV2); schema > 0 {
-		return schema
-	}
-	return parseStateSchemaMarker(body, stateSchemaMarkerLegacy)
-}
-
-func parseStateSchemaMarker(body, prefix string) int {
-	start := strings.Index(body, prefix)
+	start := strings.Index(body, stateSchemaMarker)
 	if start < 0 {
 		return 0
 	}
-	value := body[start+len(prefix):]
+	value := body[start+len(stateSchemaMarker):]
 	end := strings.Index(value, "-->")
 	if end < 0 {
 		return 0
@@ -1061,18 +1142,11 @@ func parseStateSchemaMarker(body, prefix string) int {
 }
 
 func releaseBodyWithoutStateSchema(body string) string {
-	for _, prefix := range []string{stateSchemaMarkerV2, stateSchemaMarkerLegacy} {
-		body = stripStateSchemaMarker(body, prefix)
-	}
-	return body
-}
-
-func stripStateSchemaMarker(body, prefix string) string {
-	start := strings.Index(body, prefix)
+	start := strings.Index(body, stateSchemaMarker)
 	if start < 0 {
 		return body
 	}
-	rest := body[start+len(prefix):]
+	rest := body[start+len(stateSchemaMarker):]
 	end := strings.Index(rest, "-->")
 	if end < 0 {
 		return body

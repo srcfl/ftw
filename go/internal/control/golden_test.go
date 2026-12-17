@@ -2,14 +2,15 @@ package control
 
 // Golden replay of ComputeDispatch.
 //
-// testdata/golden/ holds 551 recorded dispatch ticks: nine families covering
-// the reactive modes, all four planner modes, fuse pressure in both
+// testdata/golden/ holds 443 recorded dispatch ticks: nine families covering
+// the reactive modes, both planner modes, fuse pressure in both
 // directions, degraded siblings, EV and battery-boost reserves, the slew
 // limiter at rates a site actually runs, the three early exits meeting a
 // protection that binds, and the incident scenarios that
 // forecast_scenarios_test.go already names. Each record stores the inputs to
 // one ComputeDispatch call — telemetry, State, slot directive, driver
-// capacities, fuse ceiling — next to the per-driver targets and clamp
+// capacities, fuse ceiling (and use_energy_dispatch, a removed switch the
+// replay ignores) — next to the per-driver targets and clamp
 // attributions that call returned. This test rebuilds each scenario, calls
 // the real ComputeDispatch, and checks the answer still matches.
 //
@@ -64,7 +65,7 @@ const (
 
 	// goldenExpectedRecords guards against a half-written re-recording
 	// silently shrinking the net.
-	goldenExpectedRecords = 551
+	goldenExpectedRecords = 443
 
 	// goldenSlewBindingMarginW is how far a record's targets have to move
 	// when the slew limiter is switched off before that record counts as
@@ -240,10 +241,10 @@ func assertGoldenCoverage(t *testing.T, all []goldenRecord, byID map[string]gold
 	assertGoldenEarlyExitCoverage(t, all, byID)
 
 	// Generic scans across the whole corpus.
-	var nFuseSaturated, nHoldLatched, nPerPhase, nStale, nBlocked, nEmpty int
+	var nCarAtCeiling, nHoldLatched, nPerPhase, nStale, nBlocked, nEmpty int
 	for _, r := range all {
-		if r.ClampAttributions.FuseSaturated {
-			nFuseSaturated++
+		if r.Inputs.State.EVChargingW > 0 && r.ClampAttributions.ImportCeilingBinding {
+			nCarAtCeiling++
 		}
 		if r.ClampAttributions.FuseHoldLatched {
 			nHoldLatched++
@@ -264,9 +265,9 @@ func assertGoldenCoverage(t *testing.T, all []goldenRecord, byID map[string]gold
 			}
 		}
 	}
-	t.Logf("coverage: fuse_saturated=%d hold_latched=%d per_phase=%d stale_plan=%d blocked_batteries=%d no_dispatch=%d",
-		nFuseSaturated, nHoldLatched, nPerPhase, nStale, nBlocked, nEmpty)
-	if nFuseSaturated == 0 || nHoldLatched == 0 || nPerPhase == 0 || nStale == 0 {
+	t.Logf("coverage: car_at_import_ceiling=%d hold_latched=%d per_phase=%d stale_plan=%d blocked_batteries=%d no_dispatch=%d",
+		nCarAtCeiling, nHoldLatched, nPerPhase, nStale, nBlocked, nEmpty)
+	if nCarAtCeiling == 0 || nHoldLatched == 0 || nPerPhase == 0 || nStale == 0 {
 		t.Error("coverage gap: one of the generic families never fired its clamp")
 	}
 }
@@ -304,21 +305,11 @@ func assertGoldenSlewCoverage(t *testing.T, all []goldenRecord, byID map[string]
 		}
 	}
 
-	// planner_self planned an export this slot. The snap-to-zero carve-out
-	// in the slew loop is what stops the limiter walking a charging battery
-	// back into that surplus one step at a time.
-	if cz, ok := byID["slew/carveout_export_surplus_gate_snaps_to_zero"]; !ok {
-		t.Error("missing slew/carveout_export_surplus_gate_snaps_to_zero")
-	} else if math.Abs(sumGoldenTargets(cz)) > 1 {
-		t.Errorf("snap-to-zero carve-out not exercised: target sum %.0f W from a live %.0f W anchor",
-			sumGoldenTargets(cz), goldenLiveBatteryW(cz))
-	}
-
-	// The discharge side of the same problem IS floored after the limiter,
+	// A live discharge in a charge slot IS floored after the limiter,
 	// by floorNegativeTargets. This record is the reference the charge-side
 	// records below are compared against.
-	if nd, ok := byID["slew/no_self_discharge_charge_slot_live_discharging"]; !ok {
-		t.Error("missing slew/no_self_discharge_charge_slot_live_discharging")
+	if nd, ok := byID["slew/no_self_discharge_arbitrage_charge_slot_live_discharging"]; !ok {
+		t.Error("missing slew/no_self_discharge_arbitrage_charge_slot_live_discharging")
 	} else if sumGoldenTargets(nd) < -1 {
 		t.Errorf("noSelfDischarge floor not exercised: target sum %.0f W on a charge slot",
 			sumGoldenTargets(nd))
@@ -330,7 +321,6 @@ func assertGoldenSlewCoverage(t *testing.T, all []goldenRecord, byID map[string]
 	// watts, which are today's bug and tomorrow's fix.
 	for _, id := range []string{
 		"slew/bug_no_self_charge_idle_slot_leak_500",
-		"slew/bug_no_self_charge_stale_plan_leak",
 		"slew/blocked_sibling_slew_reopens_parked_charge",
 	} {
 		r, ok := byID[id]
@@ -687,8 +677,6 @@ func diffGoldenRecord(want, got goldenRecord) []string {
 	}
 	addBool("plan_sign_floor_zeroed", wa.PlanSignFloorZeroed, ga.PlanSignFloorZeroed)
 	addBool("plan_stale", wa.PlanStale, ga.PlanStale)
-	addBool("fuse_saturated", wa.FuseSaturated, ga.FuseSaturated)
-	addWatts("fuse_ev_max_w", wa.FuseEVMaxW, ga.FuseEVMaxW)
 	addBool("fuse_hold_latched", wa.FuseHoldLatched, ga.FuseHoldLatched)
 	addWatts("fuse_hold_max_charge_w", wa.FuseHoldMaxChargeW, ga.FuseHoldMaxChargeW)
 	addWatts("fuse_hold_max_discharge_w", wa.FuseHoldMaxDischargeW, ga.FuseHoldMaxDischargeW)

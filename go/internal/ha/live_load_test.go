@@ -121,9 +121,9 @@ func TestLoadPublishClearsUnknownAndRecovers(t *testing.T) {
 	check("0.00")
 }
 
-// HA gets two Home use series: the live balance as the dashboard shows it
-// (negative included) and the energy-based mean (unknown until a full window).
-func TestLoadPublishesDisplayAndEnergySeries(t *testing.T) {
+// HA gets one Home use: the live balance as the dashboard shows it,
+// negative included.
+func TestLoadPublishesOneHomeUse(t *testing.T) {
 	b, client := liveLoadBridge(nil)
 	for _, d := range []string{"meter", "battery"} {
 		b.tel.EnsureDriverHealth(d)
@@ -134,20 +134,84 @@ func TestLoadPublishesDisplayAndEnergySeries(t *testing.T) {
 	if got := client.last(t, b.stateTopic("load_w")); got != "-800.00" {
 		t.Fatalf("display load = %s, want the negative balance as is", got)
 	}
-	if got := client.last(t, b.stateTopic("load_energy_w")); got != "None" {
-		t.Fatalf("energy load without a window = %s, want None", got)
-	}
 	b.publishDiscovery()
 	var display, energy bool
 	client.mu.Lock()
 	for topic, payloads := range client.payloads {
 		for _, p := range payloads {
 			display = display || strings.Contains(topic, "load_power/config") && strings.Contains(p, b.stateTopic("load_w"))
-			energy = energy || strings.Contains(topic, "load_energy_power/config") && strings.Contains(p, b.stateTopic("load_energy_w"))
+			energy = energy || strings.Contains(topic, "load_energy_power/config")
 		}
 	}
 	client.mu.Unlock()
-	if !display || !energy {
+	if !display || energy {
 		t.Fatalf("discovery: display=%t energy=%t", display, energy)
 	}
+}
+
+// A reading held from an offline driver is not a measurement of now. HA gets
+// None, which it shows as unknown, for the site sums and the driver's own
+// sensors. One offline driver of several makes the sum None too: a sum
+// without it is not the site.
+func TestPublishStateClearsReadingsOfOfflineDrivers(t *testing.T) {
+	b, client := liveLoadBridge(nil)
+	b.driverNames = []string{"meter", "pv", "pv2", "battery"}
+	check := func(topic, want string) {
+		t.Helper()
+		if got := client.last(t, topic); got != want {
+			t.Errorf("%s = %q, want %q", topic, got, want)
+		}
+	}
+
+	// No PV or battery at all: the site has 0 W of each.
+	b.tel.EnsureDriverHealth("meter")
+	b.tel.Update("meter", telemetry.DerMeter, 1500, nil, nil)
+	b.publishState()
+	check(b.stateTopic("pv_w"), "0.00")
+	check(b.stateTopic("bat_w"), "0.00")
+	check(b.stateTopic("bat_soc_pct"), "0.00")
+
+	soc := 0.8
+	phases := []byte(`{"l1_w":500}`)
+	for _, d := range []string{"pv", "pv2", "battery"} {
+		b.tel.EnsureDriverHealth(d)
+	}
+	b.tel.Update("meter", telemetry.DerMeter, 1500, nil, phases)
+	b.tel.Update("pv", telemetry.DerPV, -4000, nil, nil)
+	b.tel.Update("pv2", telemetry.DerPV, -1000, nil, nil)
+	b.tel.Update("battery", telemetry.DerBattery, -1000, &soc, nil)
+	b.publishState()
+	check(b.stateTopic("pv_w"), "-5000.00")
+	check(b.stateTopic("bat_soc_pct"), "80.00")
+	check(b.stateTopic("phase_1_w"), "500.00")
+
+	// One of two PV drivers offline.
+	b.tel.DriverHealthMut("pv2").SetOffline()
+	b.publishState()
+	check(b.stateTopic("pv_w"), "None")
+	check(b.driverTopic("pv", "pv_w"), "-4000.00")
+	check(b.driverTopic("pv2", "pv_w"), "None")
+
+	b.announcedEVDrivers = map[string]struct{}{}
+	b.tel.EnsureDriverHealth("charger")
+	b.tel.Update("charger", telemetry.DerEV, 7000, nil, nil)
+	for _, d := range []string{"meter", "pv", "battery", "charger"} {
+		b.tel.DriverHealthMut(d).SetOffline()
+	}
+	b.publishState()
+	check(b.driverTopic("charger", "ev_w"), "None")
+	for _, k := range []string{"grid_w", "pv_w", "bat_w", "bat_soc_pct", "phase_1_w"} {
+		check(b.stateTopic(k), "None")
+	}
+	check(b.driverTopic("meter", "meter_w"), "None")
+	check(b.driverTopic("battery", "bat_w"), "None")
+	check(b.driverTopic("battery", "bat_soc_pct"), "None")
+
+	for _, d := range []string{"meter", "pv", "pv2", "battery"} {
+		b.tel.DriverHealthMut(d).RecordSuccess()
+	}
+	b.publishState()
+	check(b.stateTopic("pv_w"), "-5000.00")
+	check(b.stateTopic("bat_soc_pct"), "80.00")
+	check(b.driverTopic("battery", "bat_w"), "-1000.00")
 }

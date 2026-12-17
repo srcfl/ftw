@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
+	"slices"
 	"sort"
 	"time"
 
 	"github.com/srcfl/ftw/go/internal/mpc"
+	"github.com/srcfl/ftw/go/internal/socfloor"
 	"github.com/srcfl/ftw/go/internal/telemetry"
 	"github.com/srcfl/ftw/go/internal/units"
 )
@@ -23,14 +26,9 @@ const (
 	ModePeakShaving     Mode = "peak_shaving"
 	ModeCharge          Mode = "charge"
 
-	// Planner modes read the current plan slot. A stale planner_self plan
-	// holds the batteries at 0 W, so a missing plan cannot absorb PV in a
-	// high-price export window. The other planner modes fall back to
-	// self_consumption. planner_self and planner_cheap do not export.
-	// planner_cheap and planner_passive_arbitrage may charge from the grid.
-	// planner_arbitrage may also export, within SoC and power limits.
-	ModePlannerSelf             Mode = "planner_self"
-	ModePlannerCheap            Mode = "planner_cheap"
+	// Planner modes read the current plan slot, and fall back to
+	// self_consumption without one. Both may charge from the grid. Only
+	// planner_arbitrage sells from the battery, within SoC and power limits.
 	ModePlannerPassiveArbitrage Mode = "planner_passive_arbitrage"
 	ModePlannerArbitrage        Mode = "planner_arbitrage"
 )
@@ -40,7 +38,6 @@ func AllModes() []Mode {
 	return []Mode{
 		ModeIdle, ModeSelfConsumption, ModePeakShaving,
 		ModeCharge,
-		ModePlannerSelf, ModePlannerCheap,
 		ModePlannerPassiveArbitrage, ModePlannerArbitrage,
 	}
 }
@@ -59,10 +56,6 @@ func IsValidMode(m Mode) bool {
 // for every other mode, so a caller cannot push an empty mpc.Mode.
 func PlannerMPCMode(m Mode) (mpc.Mode, bool) {
 	switch m {
-	case ModePlannerSelf:
-		return mpc.ModeSelfConsumption, true
-	case ModePlannerCheap:
-		return mpc.ModeCheapCharge, true
 	case ModePlannerPassiveArbitrage:
 		return mpc.ModePassiveArbitrage, true
 	case ModePlannerArbitrage:
@@ -73,16 +66,45 @@ func PlannerMPCMode(m Mode) (mpc.Mode, bool) {
 
 // IsPlannerMode reports whether the mode is one of the planner modes.
 func (m Mode) IsPlannerMode() bool {
-	return m == ModePlannerSelf ||
-		m == ModePlannerCheap ||
-		m == ModePlannerPassiveArbitrage ||
-		m == ModePlannerArbitrage
+	return m == ModePlannerPassiveArbitrage || m == ModePlannerArbitrage
 }
 
-// PlanTargetFunc returns the current slot as mode, grid target W,
-// decision id, and ok. ok false means the plan is missing. The decision
-// id is report metadata. New callers use SlotDirectiveFunc.
-type PlanTargetFunc func(now time.Time) (string, float64, string, bool)
+// batteryMayNotExport reports the planner mode whose battery never sells to
+// the grid.
+func (m Mode) batteryMayNotExport() bool {
+	return m == ModePlannerPassiveArbitrage
+}
+
+// noExportGridAimW lifts a grid aim to the top of the dead band when the
+// battery may not export and the aim asks the fleet to discharge past the
+// band. Aimed at 0 W, each drop in house load sold battery energy until
+// the next correction, about as often as the site imported. A little import
+// costs less: that energy stays in the battery for later. A discharge inside
+// the dead band, such as a standby reading, keeps the plain aim.
+func noExportGridAimW(state *State, currentTotal, gridW, aimW float64) float64 {
+	if state.Mode.batteryMayNotExport() && currentTotal-(gridW-aimW) < -state.GridToleranceW {
+		return math.Max(aimW, state.GridToleranceW)
+	}
+	return aimW
+}
+
+// latestMeterAndFleetW returns the site meter's latest sample and the sum
+// of the batteries' latest samples. A battery without a live sample counts
+// at its smoothed power. ok is false while the meter has no live sample.
+func latestMeterAndFleetW(store *telemetry.Store, meterDriver string, onlineBats []batteryInfo) (meterW, fleetW float64, ok bool) {
+	meterW, _, ok = store.OnlineMeterW(meterDriver)
+	if !ok {
+		return 0, 0, false
+	}
+	for _, b := range onlineBats {
+		w, _, live := store.OnlineRawW(b.driver, telemetry.DerBattery)
+		if !live {
+			w = b.currentW
+		}
+		fleetW += w
+	}
+	return meterW, fleetW, true
+}
 
 // SlotDirective mirrors mpc.SlotDirective — we redefine here to keep the
 // control package import-cycle free. Populated by main.go's injected
@@ -103,12 +125,17 @@ type SlotDirective struct {
 	PVCurtailment   mpc.PVCurtailment
 
 	// PlannedGridW is the plan's slot-average grid W, site-signed.
-	// On a charge slot it caps live import when PV falls short of the plan.
+	// On a slot that charges from PV it caps live import when PV falls
+	// short of the plan. A slot that buys its charge keeps its power, unless
+	// PeakTariff is set.
 	// An export slot is not capped: backing off undoes the plan's sale.
 	// A cover-load discharge (near 0 or import) is routed to grid 0.
 	// HasPlannedGridW is a bool so the zero directive leaves the cap off.
 	PlannedGridW    float64
 	HasPlannedGridW bool
+	// PeakTariff marks a slot whose import counts toward a peak-power
+	// tariff: import above the plan can then cost more than the energy.
+	PeakTariff bool
 
 	// LivePVSurplusSoCCap mirrors mpc.SlotDirective. When non-zero,
 	// the plan has proved that enough later grid-funded battery charge clears
@@ -132,8 +159,7 @@ type SlotDirective struct {
 // SlotDirectiveFunc returns the plan's energy-allocation directive for
 // the slot containing `now`. When ok=false the plan is stale or missing
 // and the control loop falls back to auto_fallback (local self-consumption
-// rule with no forward-planning) — same behavior as PlanTargetFunc's
-// stale-plan branch.
+// rule with no forward-planning).
 type SlotDirectiveFunc func(now time.Time) (SlotDirective, bool)
 
 // MaxCommandW is the default per-command power cap (±5 kW), applied when
@@ -153,6 +179,14 @@ const MaxCommandW = 5000
 // peak export plan run unmolested. 100 W matches the deadband used
 // elsewhere in this package for sign decisions.
 const evActiveThresholdW = 100.0
+
+// boostCoverHold is how long the battery stays on grid zero after a boosted
+// car stops drawing.
+const boostCoverHold = 30 * time.Second
+
+// holdoffToleranceS is how much earlier than MinDispatchIntervalS a
+// dispatch may run. It absorbs jitter in the work before each tick.
+const holdoffToleranceS = 0.25
 
 type vehiclePowerFlow struct {
 	Live          bool
@@ -227,6 +261,35 @@ type PowerLimits struct {
 	MaxDischargeW    float64
 	MaxChargeWSet    bool
 	MaxDischargeWSet bool
+	// SoCMax is the battery's charge ceiling, 0..1. An unset limit uses 100%.
+	SoCMax    float64
+	SoCMaxSet bool
+	// SoCMin is the owner's discharge floor, 0..1: the higher of the
+	// battery's and the planner's soc_min. Core stops at 5 %, unless
+	// SoCMinSet says the owner chose a lower planner floor.
+	SoCMin    float64
+	SoCMinSet bool
+}
+
+// socFloor is the lowest SoC that planner modes, fuse relief and the hourly
+// import limit may discharge to.
+func (l PowerLimits) socFloor() float64 {
+	if (l.SoCMinSet && l.SoCMin >= 0 || l.SoCMin > dischargeFloorSoC) && l.SoCMin <= 1 {
+		return l.SoCMin
+	}
+	return dischargeFloorSoC
+}
+
+// hardSoCFloor is where Core stops a discharge in every mode.
+func (l PowerLimits) hardSoCFloor() float64 {
+	return socfloor.CoreFloor(l.socFloor())
+}
+
+func (l PowerLimits) socCeiling() float64 {
+	if (l.SoCMaxSet || l.SoCMax > 0) && l.SoCMax >= 0 && l.SoCMax <= 1 {
+		return l.SoCMax
+	}
+	return 1
 }
 
 func effectivePowerLimit(value float64, set bool) float64 {
@@ -271,30 +334,18 @@ type CurtailTarget struct {
 	LimitW float64 `json:"limit_w"`
 }
 
-type controlPlanSource uint8
-
-const (
-	controlPlanNone controlPlanSource = iota
-	controlPlanDirective
-	controlPlanLegacyTarget
-)
-
 // controlPlanSnapshot keeps every plan-dependent safety check in one battery
 // control tick on the same accepted plan. ComputeDispatch owns its lifetime.
 type controlPlanSnapshot struct {
 	active bool
-	source controlPlanSource
-	tickAt time.Time
+	// followed is true once the tick steers by directive. A refused or
+	// EV-only directive leaves it false, and the batteries have no plan.
+	followed bool
+	tickAt   time.Time
 
 	directiveCaptured bool
 	directiveOK       bool
 	directive         SlotDirective
-
-	legacyCaptured bool
-	legacyOK       bool
-	legacyMode     string
-	legacyGridW    float64
-	legacyID       string
 }
 
 // State holds all persistent state for one instance of the control loop.
@@ -311,9 +362,10 @@ type State struct {
 	SiteFuseVoltage float64
 	SiteFusePhases  int
 
-	// SiteFuseSafetyA is amps held back from the breaker. Without it the
-	// inverter's own limiter trips first, output falls to 0, and dispatch
-	// ramps from idle. Zero disables the margin.
+	// SiteFuseSafetyA is an opt-in margin in amps per phase below the
+	// breaker; zero, the default, works to the rating. Set it for an
+	// inverter whose own limiter trips at the rating: output falls to 0
+	// and dispatch ramps from idle.
 	SiteFuseSafetyA float64
 
 	// Peak limit — enforced only in PeakShaving mode
@@ -339,6 +391,9 @@ type State struct {
 	EVChargingW       float64
 	ManualEVChargingW float64
 	liveEVChargingW   float64
+	// holdLeftover is a battery still at the power a manual hold left it at.
+	// Peak shaving steers nothing under its limit, so it would keep it there.
+	holdLeftover bool
 
 	// EVSurplusOnlyReserveW is PV headroom kept for surplus-only EVs.
 	// Once those EVs are drawing it, the battery may take the rest.
@@ -356,7 +411,8 @@ type State struct {
 	EVCurtailHeadroomW float64
 	// BatteryCoversEV lets the battery discharge into the EV. Off, EV
 	// load is taken out of the meter before the PI so the battery does
-	// not feed the car.
+	// not feed the car. Either way the car comes before battery charge:
+	// the battery charges only from the surplus the car leaves.
 	BatteryCoversEV bool
 
 	// BatteryBoostEVChargingW is the live charging draw belonging to
@@ -366,6 +422,34 @@ type State struct {
 	// main.go refreshes both from loadpoint.Controller every dispatch tick.
 	BatteryBoostEVChargingW float64
 	BatteryBoostReserveSoC  float64
+	// BackupReserveSoC is the owner's backup reserve now (0..1), the floor
+	// of the current plan slot (mpc.Service.BackupReserveFloorSoC); 0 is
+	// none. main.go refreshes it every dispatch tick. Dispatch holds it as
+	// it holds a boost lease's reserve (dischargeReserveSoC): in every mode,
+	// the hour's import limit included, while fuse protection may still
+	// discharge under it to keep the main fuse from tripping (#2125).
+	BackupReserveSoC float64
+	// SocBandFloorSoC is the fleet SoC an active band's minimum holds now
+	// (0..1), or 0 when none holds or the site is off the grid. main.go
+	// refreshes it every tick from mpc.Service.SocBandFloorSoC.
+	// The risk it guards is spending, before the hold ends, energy the
+	// owner asked to have on hand. Fuse protection may still discharge
+	// under it. It is a planning floor, not an inverter register.
+	SocBandFloorSoC float64
+	// SocBandCeilingSoC is the fleet SoC an active band's maximum holds
+	// now (0..1), or 0 when none holds or the site is off the grid.
+	// Dispatch will not charge above it. It does not discharge the battery
+	// to get under it: that is the plan's job, and a tick with no plan
+	// must not take energy the house is using. Zero releases the ceiling.
+	SocBandCeilingSoC float64
+	// BatteryBoostActive reports a valid lease on a plugged-in loadpoint
+	// that is not surplus-only, whether or not its car draws yet. The room
+	// a battery makes counts for the car from the start
+	// (evBatteryDischargeW): the lease's draw is zero until the car starts.
+	BatteryBoostActive bool
+	// boostCoverUntil keeps the battery on grid zero for boostCoverHold
+	// after a boosted car stops, so it drops to the house at once.
+	boostCoverUntil time.Time
 	// EVCommandedW is the frozen sum of final charger offers from this tick.
 	// It reserves site capacity before optional battery charging, even before
 	// an EV ramps up and in modes without an accepted optimizer plan.
@@ -373,6 +457,13 @@ type State struct {
 	// evCommanded is the same offers per charger driver; SetEVCommanded
 	// keeps both.
 	evCommanded map[string]float64
+	// evOwnBalancing is the chargers that set their own current and may draw
+	// on Core's order (setOwnBalancing); evUnreportedW is what they draw beyond their readings
+	// (stepUnreportedEV), from evUse and evDrawReadings.
+	evOwnBalancing map[string]evOwnBalancing
+	evUnreportedW  float64
+	evUse          []siteUse
+	evDrawReadings map[string]evDrawReading
 	// evFuseDemands keeps this tick's intent before the fuse clamp so optional
 	// battery charging yields even when the EV cannot start yet.
 	evFuseDemands    []evFuseDemand
@@ -381,16 +472,35 @@ type State struct {
 	evLimit evMeterLimit
 	// fuseHeat is the main fuse's heat per phase, from site readings only.
 	fuseHeat fuseHeat
-	// evOffers and batteryCommands are our own recent commands, the only
-	// device input the EV hard limit and the EV/battery split use.
-	evOffers        commandLog
+	// batteryCommands and evLimit.offers are our own recent commands, the
+	// only device input the EV hard limit and the EV/battery split use.
 	batteryCommands map[string]commandLog
+	// batteryReadings is each battery's own reading at our last commands,
+	// for the power the site meter may not show yet (unshownBatteryW).
+	batteryReadings map[string]commandLog
+	// batteryFuseRelief is the discharge the fuse guard added to each
+	// battery's last dispatched command (forceFuseDischarge). It ends once
+	// the site fits without it, so an EV rise or start never counts it as
+	// room (evFuseReliefW).
+	batteryFuseRelief map[string]float64
+	// batteriesOfflineSince is, per battery whose relief still counts,
+	// when dispatch first found it offline (expireOfflineFuseRelief).
+	batteriesOfflineSince map[string]time.Time
+	// phaseResponse holds the readings the batteries' phase relief checks
+	// the meter against (phaseUnresponsive).
+	phaseResponse phaseResponse
 
 	// PI controller (outer, site-level)
 	PI *PIController
 	// meterClampLogged records that the live-meter clamp was already
 	// reported, so it is logged when it engages rather than every tick.
 	meterClampLogged bool
+	// dispatchMeterAt is the UpdatedAt of the last site-meter sample the
+	// battery dispatch acted on. See siteMeterHeld.
+	dispatchMeterAt time.Time
+	// meterFreeze finds a site meter that repeats one reading while FTW's
+	// orders move. See ObserveSiteMeterFreeze.
+	meterFreeze meterFreeze
 
 	// Slew + holdoff
 	SlewRateW float64
@@ -400,9 +510,18 @@ type State struct {
 	// the operator-facing rationale.
 	SlewEnabled          bool
 	MinDispatchIntervalS int
+	ControlIntervalS     int // tick period; no holdoff when MinDispatchIntervalS <= it
 	LastDispatch         *time.Time
 	PrevTargets          map[string]float64
 	batteryChargeFull    map[string]bool
+	// batteryDeviceSoCMax is the charge ceiling each battery's device
+	// reports (max_soc_fract), as the last tick saw it. See chargeCeiling.
+	batteryDeviceSoCMax map[string]deviceSoCMax
+	// batteryDeviceSoCMin is the on-grid minimum charge level each battery's
+	// device reports (min_soc_on_grid_fract), as the last tick saw it, and
+	// effLimits is DriverLimits with those minimums applied. See limits.
+	batteryDeviceSoCMin map[string]deviceSoCMin
+	effLimits           map[string]PowerLimits
 
 	// clock is nil in production. Tests may set it to keep a dispatch
 	// scenario on one instant even when the test runner is delayed.
@@ -410,23 +529,11 @@ type State struct {
 
 	LastTargets []DispatchTarget
 
-	// PlanTarget is consulted at the top of each control cycle when
-	// Mode is a planner mode. Nil outside planner modes. Injected from
-	// main.go — the control package doesn't need to know about mpc.
-	//
-	// Legacy (grid-target driven). The new path uses SlotDirective.
-	PlanTarget PlanTargetFunc
-
-	// SlotDirective is the new plan→EMS callback (energy-allocation
-	// contract). When set AND UseEnergyDispatch is true, ComputeDispatch
-	// uses the energy-driven code path instead of the PI-on-grid-target
-	// path. Injected from main.go like PlanTarget.
+	// SlotDirective gives a planner mode the current slot's energy budget.
+	// Without one the mode runs as self-consumption with a stale plan.
+	// Injected from main.go — the control package doesn't need to know
+	// about the mpc service.
 	SlotDirective SlotDirectiveFunc
-
-	// UseEnergyDispatch toggles between the legacy PI-on-grid path and
-	// the new energy-allocation path. False until validated in production
-	// and flipped via config. Default off preserves today's behavior.
-	UseEnergyDispatch bool
 
 	// PVSurplusAbsorbSoCCap lets surprise export charge the battery while
 	// fleet SoC is under this cap. Zero leaves the choice to the slot.
@@ -442,7 +549,7 @@ type State struct {
 
 	// currentDirective + slotDelivered track the active slot's energy
 	// accounting. Reset when the slot rolls over (by SlotStart equality).
-	// Zero-valued until UseEnergyDispatch fires its first cycle.
+	// Zero-valued until the energy path runs its first cycle.
 	currentDirective SlotDirective
 	storageDelivery  storageSlotDelivery
 	slotDelivered    float64   // Wh delivered to batteries since slot start
@@ -471,6 +578,9 @@ type State struct {
 	// the API; mutated only inside ComputeDispatch under the caller's
 	// outer ctrlMu.
 	SlotDeliveryStats SlotDeliveryStats
+	// SlotScored, when set, receives each plan slot Core scored. It runs
+	// under the control lock and must not block.
+	SlotScored func(SlotDelivery)
 
 	// PlanStale tracks whether the last cycle fell back to self_consumption
 	// because the plan was missing. Surfaced via the API for the UI.
@@ -531,26 +641,12 @@ type State struct {
 	// leave the inverter capped after a slot rolls over.
 	LastCurtailedDrivers map[string]bool
 
-	// PVExportGuardActive says fresh meter data showed solar-attributable
-	// export above the effective site ceiling on this tick.
-	// PVExportResidualW is the part of that overage which Core could not
-	// remove with safe, positive caps on online curtail-capable PV. It stays
-	// non-zero when PV is unsupported or when clearing the overage would
-	// require the still-ambiguous zero-watt curtail command.
-	PVExportGuardActive bool
-	PVExportResidualW   float64
-
-	// FuseEVMaxW is the joint allocator's verdict for the EV's allowed
-	// wattage this tick. Only meaningful when FuseSaturated is true.
-	// Read by the loadpoint controller (via a hook) to curtail the EV
-	// command so battery and EV cooperatively share the fuse budget.
-	// Recomputed every dispatch tick.
-	FuseEVMaxW float64
-	// FuseSaturated signals that the joint allocator had to scale battery
-	// and/or EV demand to fit under the fuse this tick. Used to gate the
-	// loadpoint controller's read of FuseEVMaxW and as the trigger for
-	// an MPC reactive replan from main.go.
-	FuseSaturated bool
+	// PVExportResidualW is the solar-attributable export above the effective
+	// site ceiling which Core could not remove with safe, positive caps on
+	// online curtail-capable PV. It stays non-zero when PV is unsupported or
+	// when clearing the overage would require the still-ambiguous zero-watt
+	// curtail command.
+	PVExportResidualW float64
 
 	// DriverLimits maps driver name → per-battery charge/discharge cap.
 	// Missing entries and unset fields fall through to the global
@@ -610,6 +706,14 @@ type BatteryManualHold struct {
 	DeviceID  string
 	PowerW    float64
 	ExpiresAt time.Time
+	// SetBy is who set the hold: an agent's subject, agent:<id>, for an
+	// agent's, whose rules differ (docs/agents.md); empty for the box's own
+	// page and API.
+	SetBy string
+	// HouseOnly holds a discharge to what the house draws, so none of it is
+	// sold. An agent's hold has it while the owner has not allowed the
+	// battery to sell.
+	HouseOnly bool
 }
 
 // SetBatteryManualHold installs a manual override. Caller must hold the
@@ -620,6 +724,27 @@ func (s *State) SetBatteryManualHold(h BatteryManualHold) {
 		return
 	}
 	s.ManualHold = h
+}
+
+// SetBatteryManualHoldIfOwn installs h only while no live hold of someone
+// other than h.SetBy is in place. It reports whether it did. Caller must
+// hold the outer ctrlMu.
+func (s *State) SetBatteryManualHoldIfOwn(h BatteryManualHold, now time.Time) bool {
+	if cur, held := s.GetBatteryManualHold(now); held && cur.SetBy != h.SetBy {
+		return false
+	}
+	s.SetBatteryManualHold(h)
+	return true
+}
+
+// ClearBatteryManualHoldIfOwn removes the active hold only while it is
+// setBy's. It reports whether it did. Caller must hold the outer ctrlMu.
+func (s *State) ClearBatteryManualHoldIfOwn(setBy string, now time.Time) bool {
+	if cur, held := s.GetBatteryManualHold(now); !held || cur.SetBy != setBy {
+		return false
+	}
+	s.ClearBatteryManualHold()
+	return true
 }
 
 // ClearBatteryManualHold removes any active hold regardless of expiry.
@@ -697,13 +822,19 @@ func (s *State) SlotEnergy() SlotEnergySnapshot {
 //     drivers are left uncapped (and released if they were capped
 //     under the planner directive on the previous tick).
 //
-// LimitW is the absolute cap in watts (≥ 0). 0 W means "force PV off"
-// for the scoped surface — useful for verifying that the curtail action
-// reaches the inverter at all.
+// LimitW is the absolute cap in watts (≥ 0). Each inverter gets at least
+// reactivePVCurtailFloorW, so 0 W sends that floor: PV as near off as a
+// driver can take.
 type PVManualHold struct {
 	Driver    string
 	LimitW    float64
 	ExpiresAt time.Time
+	// SetBy is who set the hold, as BatteryManualHold.SetBy.
+	SetBy string
+	// LowerOnly keeps every other limit under the hold: the plan's and the
+	// protective one go on, and the hold only takes more away. The op
+	// pv.hold sets it; the box page's hold replaces the plan's limit.
+	LowerOnly bool
 }
 
 // SetPVManualHold installs a PV curtail override. Caller must hold the
@@ -714,6 +845,27 @@ func (s *State) SetPVManualHold(h PVManualHold) {
 		return
 	}
 	s.ManualPVHold = h
+}
+
+// SetPVManualHoldIfOwn installs h only while no live hold of someone other
+// than h.SetBy is in place. It reports whether it did. Caller must hold the
+// outer ctrlMu.
+func (s *State) SetPVManualHoldIfOwn(h PVManualHold, now time.Time) bool {
+	if cur, held := s.GetPVManualHold(now); held && cur.SetBy != h.SetBy {
+		return false
+	}
+	s.SetPVManualHold(h)
+	return true
+}
+
+// ClearPVManualHoldIfOwn removes the active PV hold only while it is
+// setBy's. It reports whether it did. Caller must hold the outer ctrlMu.
+func (s *State) ClearPVManualHoldIfOwn(setBy string, now time.Time) bool {
+	if cur, held := s.GetPVManualHold(now); !held || cur.SetBy != setBy {
+		return false
+	}
+	s.ClearPVManualHold()
+	return true
 }
 
 // ClearPVManualHold removes any active PV hold. Caller must hold the
@@ -739,6 +891,22 @@ func resetEnergyDispatchBookkeeping(state *State) {
 	state.currentDirective = SlotDirective{}
 	state.slotDelivered = 0
 	state.lastTickTs = time.Time{}
+}
+
+// SlotDelivery is one scored plan slot: the battery energy the plan asked
+// for over the slot, what the fleet delivered, and Core's verdict on it.
+type SlotDelivery struct {
+	SlotStart time.Time
+	SlotEnd   time.Time
+	Mode      Mode
+	PlannedWh float64
+	ActualWh  float64
+	// Ratio is |actual| / |planned|; 0 for a sign mismatch.
+	Ratio   float64
+	Replans uint64
+	// Verdict is on_target, under_delivered, over_delivered or
+	// sign_mismatch.
+	Verdict string
 }
 
 // SlotDeliveryStats tracks observed gaps between the plan's per-slot
@@ -777,7 +945,7 @@ func updateSlotDeliveryMetrics(state *State, currentTotalW float64, now time.Tim
 	if state == nil || state.SlotDirective == nil {
 		return
 	}
-	dir, ok := plannerSelfDirectiveAt(state, now)
+	dir, ok := slotDirectiveAt(state, now)
 	if !ok {
 		state.slotActualLastTs = now
 		state.slotActualDirective = SlotDirective{}
@@ -824,96 +992,64 @@ func updateSlotDeliveryMetrics(state *State, currentTotalW float64, now time.Tim
 
 func scoreSlotDeliveryMetrics(state *State) {
 	plannedWh := state.slotActualPlannedWh
-	if math.Abs(plannedWh) > slotDeliveryIdleWhCutoff {
-		actualWh := state.slotActualWh
-		// Sign mismatch is the categorical failure mode: we moved
-		// energy in the opposite direction from the plan. Caught
-		// before the magnitude-ratio check below, which would
-		// otherwise treat opposite-sign-equal-magnitude (planned
-		// −425, actual +425) as ratio 1.0 = on target.
-		if plannedWh*actualWh < 0 && math.Abs(actualWh) > slotDeliveryIdleWhCutoff {
-			slog.Info("dispatch slot sign mismatch",
+	if math.Abs(plannedWh) <= slotDeliveryIdleWhCutoff {
+		return
+	}
+	actualWh := state.slotActualWh
+	d := SlotDelivery{
+		SlotStart: state.slotActualSlotStart, SlotEnd: state.slotActualDirective.SlotEnd,
+		Mode: state.Mode, PlannedWh: plannedWh, ActualWh: actualWh,
+		Replans: state.slotActualReplans, Verdict: "on_target",
+	}
+	// Sign mismatch is the categorical failure mode: we moved
+	// energy in the opposite direction from the plan. Caught
+	// before the magnitude-ratio check below, which would
+	// otherwise treat opposite-sign-equal-magnitude (planned
+	// −425, actual +425) as ratio 1.0 = on target.
+	if plannedWh*actualWh < 0 && math.Abs(actualWh) > slotDeliveryIdleWhCutoff {
+		slog.Info("dispatch slot sign mismatch",
+			"mode", state.Mode,
+			"replans", state.slotActualReplans,
+			"planned_basis", "accepted_intervals",
+			"planned_wh", plannedWh,
+			"actual_wh", actualWh,
+			"slot_start", state.slotActualSlotStart)
+		state.SlotDeliveryStats.SignMismatchCount++
+		d.Verdict = "sign_mismatch"
+	} else {
+		ratio := math.Abs(actualWh) / math.Max(math.Abs(plannedWh), 1)
+		d.Ratio = ratio
+		switch {
+		case ratio > slotDeliveryOverThreshold:
+			slog.Info("dispatch slot over-delivery",
 				"mode", state.Mode,
 				"replans", state.slotActualReplans,
 				"planned_basis", "accepted_intervals",
 				"planned_wh", plannedWh,
 				"actual_wh", actualWh,
+				"ratio", ratio,
 				"slot_start", state.slotActualSlotStart)
-			state.SlotDeliveryStats.SignMismatchCount++
-		} else {
-			ratio := math.Abs(actualWh) / math.Max(math.Abs(plannedWh), 1)
-			switch {
-			case ratio > slotDeliveryOverThreshold:
-				slog.Info("dispatch slot over-delivery",
-					"mode", state.Mode,
-					"replans", state.slotActualReplans,
-					"planned_basis", "accepted_intervals",
-					"planned_wh", plannedWh,
-					"actual_wh", actualWh,
-					"ratio", ratio,
-					"slot_start", state.slotActualSlotStart)
-				state.SlotDeliveryStats.OverDeliveryCount++
-			case ratio < slotDeliveryUnderThreshold:
-				slog.Info("dispatch slot under-delivery",
-					"mode", state.Mode,
-					"replans", state.slotActualReplans,
-					"planned_basis", "accepted_intervals",
-					"planned_wh", plannedWh,
-					"actual_wh", actualWh,
-					"ratio", ratio,
-					"slot_start", state.slotActualSlotStart)
-				state.SlotDeliveryStats.UnderDeliveryCount++
-			}
+			state.SlotDeliveryStats.OverDeliveryCount++
+			d.Verdict = "over_delivered"
+		case ratio < slotDeliveryUnderThreshold:
+			slog.Info("dispatch slot under-delivery",
+				"mode", state.Mode,
+				"replans", state.slotActualReplans,
+				"planned_basis", "accepted_intervals",
+				"planned_wh", plannedWh,
+				"actual_wh", actualWh,
+				"ratio", ratio,
+				"slot_start", state.slotActualSlotStart)
+			state.SlotDeliveryStats.UnderDeliveryCount++
+			d.Verdict = "under_delivered"
 		}
 	}
-}
-
-type plannerSelfDecision struct {
-	idleGate          bool
-	exportSurplusGate bool
-	// noChargeOnStalePlan: planner_self is price-aware, so a stale plan
-	// has no opinion on whether right-now is an export slot or a charge
-	// slot. The old "fall back to plain self_consumption" path could
-	// silently absorb PV that the planner would have exported; the
-	// briefly-tried "hold at 0 W" was the opposite mistake and left the
-	// house importing through every restart. The middle path: run the
-	// reactive grid-zero regulator (cover load with discharge as usual)
-	// but block self-charge until a fresh plan exists, so unexpected
-	// PV surplus exports instead of charging blind.
-	noChargeOnStalePlan bool
-}
-
-func preparePlannerSelf(state *State, now time.Time) plannerSelfDecision {
-	state.SetGridTarget(0)
-	// Reset the energy-allocation bookkeeping so a future switch to
-	// planner_cheap / planner_arbitrage within the same 15-minute slot
-	// can't read stale `slotDelivered` accumulated before the operator
-	// hopped through planner_self. Without this reset, the SlotStart
-	// comparison in the energy path would match and skip its own rollover
-	// reset. Codex P2 on PR #131.
-	resetEnergyDispatchBookkeeping(state)
-
-	dir, planFresh := plannerSelfDirectiveAt(state, now)
-	planFresh = planFresh && !dir.EVOnly
-	if !planFresh {
-		if !state.PlanStale {
-			slog.Warn("planner_self: plan stale — discharge-only self_consumption (no self-charge until fresh plan)")
-		}
-		state.PlanStale = true
-		return plannerSelfDecision{noChargeOnStalePlan: true}
-	}
-	state.controlSlotDecisionID = dir.DecisionID
-	state.controlPlanSnapshot.source = controlPlanDirective
-
-	state.PlanStale = false
-	return plannerSelfDecision{
-		idleGate:            plannerSelfDirectiveIsIdle(dir),
-		exportSurplusGate:   plannerSelfDirectiveExportsSurplus(dir),
-		noChargeOnStalePlan: false,
+	if state.SlotScored != nil {
+		state.SlotScored(d)
 	}
 }
 
-func plannerSelfDirectiveAt(state *State, now time.Time) (SlotDirective, bool) {
+func slotDirectiveAt(state *State, now time.Time) (SlotDirective, bool) {
 	if state.controlPlanSnapshot.active {
 		if !state.controlPlanSnapshot.directiveCaptured {
 			state.controlPlanSnapshot.directiveCaptured = true
@@ -929,90 +1065,14 @@ func plannerSelfDirectiveAt(state *State, now time.Time) (SlotDirective, bool) {
 	return state.SlotDirective(now)
 }
 
-func planTargetAt(state *State, now time.Time) (string, float64, string, bool) {
-	if state.controlPlanSnapshot.active {
-		if !state.controlPlanSnapshot.legacyCaptured {
-			state.controlPlanSnapshot.legacyCaptured = true
-			if state.PlanTarget != nil {
-				state.controlPlanSnapshot.legacyMode,
-					state.controlPlanSnapshot.legacyGridW,
-					state.controlPlanSnapshot.legacyID,
-					state.controlPlanSnapshot.legacyOK = state.PlanTarget(state.controlPlanSnapshot.tickAt)
-			}
-		}
-		return state.controlPlanSnapshot.legacyMode,
-			state.controlPlanSnapshot.legacyGridW,
-			state.controlPlanSnapshot.legacyID,
-			state.controlPlanSnapshot.legacyOK
-	}
-	if state.PlanTarget == nil {
-		return "", 0, "", false
-	}
-	return state.PlanTarget(now)
-}
-
 func planDirectiveForIntent(state *State) (SlotDirective, bool) {
 	if state.controlPlanSnapshot.active {
-		switch state.controlPlanSnapshot.source {
-		case controlPlanDirective:
-			return state.controlPlanSnapshot.directive, state.controlPlanSnapshot.directiveOK
-		case controlPlanLegacyTarget:
-			// Legacy PI uses PlanTarget for its setpoint but keeps the energy
-			// directive as an independent sign guard. Reuse it only when both
-			// callbacks identify the same accepted plan; a replan between the
-			// two reads must not mix generations.
-			if state.controlPlanSnapshot.directiveOK &&
-				state.controlPlanSnapshot.directive.DecisionID == state.controlPlanSnapshot.legacyID {
-				return state.controlPlanSnapshot.directive, true
-			}
+		if !state.controlPlanSnapshot.followed {
+			return SlotDirective{}, false
 		}
-		return SlotDirective{}, false
+		return state.controlPlanSnapshot.directive, state.controlPlanSnapshot.directiveOK
 	}
-	return plannerSelfDirectiveAt(state, state.now())
-}
-
-func planTargetForIntent(state *State) (string, float64, bool) {
-	if state.controlPlanSnapshot.active {
-		if state.controlPlanSnapshot.source != controlPlanLegacyTarget {
-			return "", 0, false
-		}
-		return state.controlPlanSnapshot.legacyMode,
-			state.controlPlanSnapshot.legacyGridW,
-			state.controlPlanSnapshot.legacyOK
-	}
-	mode, gridW, _, ok := planTargetAt(state, state.now())
-	return mode, gridW, ok
-}
-
-func plannerSelfDirectiveIsIdle(dir SlotDirective) bool {
-	slotH := dir.SlotEnd.Sub(dir.SlotStart).Hours()
-	if slotH <= 0 {
-		return false
-	}
-	// Idle decision is derived from the plan's forecast baseline grid
-	// (what the grid would be with the battery doing nothing: house load,
-	// PV, and any planned EV draw), not only from the DP's quantized
-	// battery action. Small forecast surplus/deficit can quantize to
-	// BatteryEnergyWh=0; treating that as deliberate idle would hold the
-	// battery at 0 while the same surplus exports or deficit imports.
-	if dir.HasPlannedGridW {
-		baselineW := dir.PlannedGridW - dir.BatteryEnergyWh/slotH
-		return math.Abs(baselineW) < mpc.IdleGateThresholdW
-	}
-	return math.Abs(dir.BatteryEnergyWh)/slotH < mpc.IdleGateThresholdW
-}
-
-func plannerSelfDirectiveExportsSurplus(dir SlotDirective) bool {
-	slotH := dir.SlotEnd.Sub(dir.SlotStart).Hours()
-	if slotH <= 0 || !dir.HasPlannedGridW {
-		return false
-	}
-	battW := dir.BatteryEnergyWh / slotH
-	if battW > mpc.IdleGateThresholdW {
-		return false
-	}
-	baselineW := dir.PlannedGridW - battW
-	return baselineW < -mpc.IdleGateThresholdW
+	return slotDirectiveAt(state, state.now())
 }
 
 // NewState creates default control state (port of Rust ControlState::new).
@@ -1061,6 +1121,16 @@ func (s *State) SetGridTarget(w float64) {
 // depend on which was typed last. A limit under the base load is the
 // operator's choice. An undescribed fuse checks only the sign.
 func (s *State) SetPeakLimit(w float64) error {
+	if err := s.CheckPeakLimit(w); err != nil {
+		return err
+	}
+	s.PeakLimitW = w
+	return nil
+}
+
+// CheckPeakLimit is SetPeakLimit's check alone, for a caller that saves the
+// limit before it applies it. Callers hold the control mutex.
+func (s *State) CheckPeakLimit(w float64) error {
 	// NaN fails every comparison, so it would pass both checks below and
 	// leave `gridW > PeakLimitW` never true: shaving silently off.
 	if math.IsNaN(w) || math.IsInf(w, 0) {
@@ -1070,13 +1140,16 @@ func (s *State) SetPeakLimit(w float64) error {
 		return fmt.Errorf("peak_limit_w must be ≥ 0, got %.0f W", w)
 	}
 	if ceiling := s.peakLimitCeilingW(); ceiling > 0 && w > ceiling {
+		margin := ""
+		if s.SiteFuseSafetyA > 0 {
+			margin = fmt.Sprintf(", less a %.1f A safety margin", s.SiteFuseSafetyA)
+		}
 		return fmt.Errorf(
 			"peak_limit_w %.0f W is above the site's import ceiling %.0f W "+
-				"(fuse %.0f A × %.0f V × %d phases, less a %.1f A safety margin) "+
+				"(fuse %.0f A × %.0f V × %d phases%s) "+
 				"— a peak limit above the fuse can never bind",
-			w, ceiling, s.SiteFuseAmps, s.SiteFuseVoltage, s.SiteFusePhases, s.SiteFuseSafetyA)
+			w, ceiling, s.SiteFuseAmps, s.SiteFuseVoltage, s.SiteFusePhases, margin)
 	}
-	s.PeakLimitW = w
 	return nil
 }
 
@@ -1129,6 +1202,8 @@ type batteryInfo struct {
 	maxDischargeW    float64 // per-driver cap; see maxDischargeWSet (#145)
 	maxChargeWSet    bool    // true preserves an explicit zero (charge disabled)
 	maxDischargeWSet bool    // true preserves an explicit zero (discharge disabled)
+	socMin           float64 // the owner's discharge floor; see PowerLimits.SoCMin
+	socMinSet        bool    // true lets socMin go under Core's 5 %
 
 	// Per-direction blocks the driver reports this cycle. A battery that
 	// can't move in the demanded direction (e.g. a Ferroamp ESO floored at
@@ -1140,6 +1215,13 @@ type batteryInfo struct {
 	// batteryDirectionBlocks + distributeProportional.
 	dischargeBlocked bool
 	chargeBlocked    bool
+	socMissing       bool // no fresh SoC reading; soc is 0
+	// belowOwnerFloor: SoC at or under what the owner keeps in the battery,
+	// a backup or boost reserve in every mode (dischargeReserveSoC) and
+	// soc_min in a planner mode, with or without a plan. Unlike a driver's
+	// transient report, this must also stop a discharge already running,
+	// past the deadband and slew.
+	belowOwnerFloor bool
 }
 
 // chargeCap returns the effective per-battery charge ceiling, falling
@@ -1147,6 +1229,11 @@ type batteryInfo struct {
 // Kept a method so every clamp point queries the same fallback rule.
 func (b batteryInfo) chargeCap() float64 {
 	return effectivePowerLimit(b.maxChargeW, b.maxChargeWSet)
+}
+
+// hardSoCFloor is PowerLimits.hardSoCFloor for this battery.
+func (b batteryInfo) hardSoCFloor() float64 {
+	return PowerLimits{SoCMin: b.socMin, SoCMinSet: b.socMinSet}.hardSoCFloor()
 }
 
 // dischargeCap is the symmetric version of chargeCap for discharge
@@ -1207,7 +1294,7 @@ func ComputeDispatch(
 		for name := range driverCapacities {
 			if r := store.Get(name, telemetry.DerBattery); r != nil {
 				h := store.DriverHealth(name)
-				if h != nil && h.IsOnline() {
+				if h != nil && h.CanControl() {
 					liveBatTotal += r.SmoothedW
 				}
 			}
@@ -1216,30 +1303,20 @@ func ComputeDispatch(
 	}
 
 	// The plan picks the slot. This loop picks the watts from the meter.
-	// planner_self stays reactive. The other planner modes follow the
-	// energy budget unless UseEnergyDispatch is off, in which case the PI
-	// chases the plan's grid target.
+	// Planner modes follow the slot's energy budget.
 	effectiveMode := state.Mode
 	useEnergyPath := false
-	// planner_self gates charge only. Discharge to cover load stays on.
-	// An idle slot absorbs surplus above the gate. An export slot, and a
-	// missing plan, block charge.
-	plannerSelfIdleGate := false
-	plannerSelfExportSurplusGate := false
-	plannerSelfNoChargeStalePlan := false
-	// arbitrageFamilyIdleSlot tracks "we're in planner_passive_arbitrage on an
-	// idle plan-slot (BatteryEnergyWh ≈ 0)". For these slots the DP picked
+	// arbitrageFamilyIdleSlot tracks "we're in a planner mode on an idle
+	// plan-slot (BatteryEnergyWh ≈ 0)". For these slots the DP picked
 	// idle deliberately; the live-export gate below uses this to suppress
 	// reactive absorption when actual conditions show PV surplus the
-	// forecast missed (mirror of plannerSelfExportSurplusGate, but
-	// triggered by LIVE grid sign rather than planned grid — since
-	// passive_arbitrage idle slots can be set with planned grid near zero).
+	// forecast missed. It reads the LIVE grid sign, not the planned one:
+	// an idle slot can have a planned grid near zero.
 	arbitrageFamilyIdleSlot := false
 	// coverLoadDischargeSlot: planner_arbitrage discharge slot the DP
 	// picked for covering load rather than peak export (PlannedGridW ≈ 0).
 	// Same outer-scope lift as arbitrageFamilyIdleSlot so the post-block
-	// fall-through can recognise carve-out slots and force grid_target=0
-	// instead of letting PlanTarget set the planned import.
+	// fall-through does not take a carve-out slot for a missing plan.
 	coverLoadDischargeSlot := false
 	var currentDirective SlotDirective
 
@@ -1259,14 +1336,19 @@ func ComputeDispatch(
 			manualHoldActive = false
 		}
 	}
+	if !manualHoldActive && state.Mode != ModePeakShaving {
+		// Every other mode steers the battery itself, so nothing is left.
+		state.holdLeftover = false
+	}
 	if manualHoldActive {
+		state.holdLeftover = true
 		// Reset PI + slot accumulators so reverting to a planner mode
-		// after the hold expires doesn't read stale state — same reset
-		// that the ModePlannerSelf branch performs below.
+		// after the hold expires doesn't read stale state.
 		state.PI.Reset()
 		resetEnergyDispatchBookkeeping(state)
 		state.PlanStale = false
-		state.SetGridTarget(0)
+		// The grid target stays as it was: nothing below reads it during a
+		// hold, and the owner's own one must still be there when it ends.
 		// Force the proportional distribution path. effectiveMode stays
 		// SelfConsumption so the idle/charge short-circuits below don't
 		// fire when state.Mode is one of those.
@@ -1275,18 +1357,11 @@ func ComputeDispatch(
 	switch {
 	case manualHoldActive:
 		// Already handled — leave effectiveMode at ModeSelfConsumption.
-	case state.Mode == ModePlannerSelf:
-		effectiveMode = ModeSelfConsumption
-		decision := preparePlannerSelf(state, state.now())
-		plannerSelfIdleGate = decision.idleGate
-		plannerSelfExportSurplusGate = decision.exportSurplusGate
-		plannerSelfNoChargeStalePlan = decision.noChargeOnStalePlan
 	case state.Mode.IsPlannerMode():
-		// planner_cheap / planner_arbitrage.
-		if state.UseEnergyDispatch && state.SlotDirective != nil {
-			if dir, ok := plannerSelfDirectiveAt(state, state.now()); ok && !dir.EVOnly {
+		if state.SlotDirective != nil {
+			if dir, ok := slotDirectiveAt(state, state.now()); ok && !dir.EVOnly {
 				state.controlSlotDecisionID = dir.DecisionID
-				state.controlPlanSnapshot.source = controlPlanDirective
+				state.controlPlanSnapshot.followed = true
 				currentDirective = dir
 				// Idle arbitrage slots use live control subject to the idle
 				// charge and discharge gates. Fuse protection may still spend
@@ -1300,9 +1375,7 @@ func ComputeDispatch(
 				// decision. arbitrage-family discharge slots are
 				// caught by coverLoadDischargeSlot below. Codex P2 / #375
 				// follow-up.
-				arbitrageFamilyIdleSlot = (state.Mode == ModePlannerPassiveArbitrage ||
-					state.Mode == ModePlannerArbitrage) &&
-					math.Abs(dir.intentEnergyWh()) <= idleWhGate
+				arbitrageFamilyIdleSlot = math.Abs(dir.intentEnergyWh()) <= idleWhGate
 				// planner_arbitrage cover-load discharge slots: same fallthrough.
 				// The energy path's "extra export is bonus revenue" carve-out
 				// (see SlotDirective.PlannedGridW doc) is correct for peak-export
@@ -1317,19 +1390,10 @@ func ComputeDispatch(
 				// passive cover-load discharge (BatteryEnergyWh <= idleWh
 				// captures non-charge slots). Operator-report 2026-05-28.
 				const coverLoadExportToleranceW = 100.0
-				// Same cover-load reasoning applies in both planner_arbitrage
-				// and planner_passive_arbitrage. Both modes can plan a
-				// discharge slot whose purpose is to *cover load* (not to
-				// export at peak price); both need reactive PI on grid=0
-				// when the forecast load is wrong. The earlier (#378)
-				// implementation only listed planner_arbitrage and relied
-				// on the passive_arbitrage flag's loose predicate to fold
-				// in the passive variant — Codex P2 / #375 follow-up
-				// tightened that flag to true-idle only, so include the
-				// passive mode explicitly here.
-				coverLoadDischargeSlot = (state.Mode == ModePlannerArbitrage ||
-					state.Mode == ModePlannerPassiveArbitrage) &&
-					dir.HasPlannedGridW &&
+				// Both planner modes can plan a discharge slot whose purpose
+				// is to *cover load* (not to export at peak price); both need
+				// reactive PI on grid=0 when the forecast load is wrong.
+				coverLoadDischargeSlot = dir.HasPlannedGridW &&
 					dir.intentEnergyWh() < -idleWhGate &&
 					dir.PlannedGridW > -coverLoadExportToleranceW
 				if !arbitrageFamilyIdleSlot && !coverLoadDischargeSlot {
@@ -1341,18 +1405,10 @@ func ComputeDispatch(
 				// online batteries.
 				effectiveMode = ModeSelfConsumption
 				state.PlanStale = false
-				// Carve-out slots must chase grid=0, not the legacy
-				// PlanTarget's planned grid. main.go wires PlanTarget
-				// alongside SlotDirective; for arbitrage cover-load,
-				// PlanTarget returns ("self_consumption", planned_import),
-				// and falling through to the !useEnergyPath branch below
-				// would SetGridTarget(+plannedImport) — defeating the
-				// reactive carve-out entirely. Force the setpoint here
-				// and skip the legacy lookup. Codex P1, PR #378 follow-up.
+				// Carve-out slots chase grid=0, not the plan's grid.
 				if arbitrageFamilyIdleSlot || coverLoadDischargeSlot {
 					state.SetGridTarget(0)
-					// Mirror preparePlannerSelf (dispatch.go:797-804):
-					// if the slot was previously on the energy path —
+					// If the slot was previously on the energy path —
 					// directly or via an operator mode-hop earlier in
 					// the same 15-min window — slotDelivered /
 					// lastTickTs / currentDirective hold stale values.
@@ -1365,26 +1421,12 @@ func ComputeDispatch(
 			}
 		}
 		if !useEnergyPath && !arbitrageFamilyIdleSlot && !coverLoadDischargeSlot {
-			var modeStr, decisionID string
-			var gridW float64
-			ok := false
-			if state.PlanTarget != nil {
-				modeStr, gridW, decisionID, ok = planTargetAt(state, state.now())
+			if !state.PlanStale {
+				slog.Warn("mpc plan stale — falling back to self_consumption")
 			}
-			if ok {
-				state.controlSlotDecisionID = decisionID
-				state.controlPlanSnapshot.source = controlPlanLegacyTarget
-				effectiveMode = Mode(modeStr)
-				state.SetGridTarget(gridW)
-				state.PlanStale = false
-			} else {
-				if !state.PlanStale {
-					slog.Warn("mpc plan stale — falling back to self_consumption")
-				}
-				effectiveMode = ModeSelfConsumption
-				state.SetGridTarget(0)
-				state.PlanStale = true
-			}
+			effectiveMode = ModeSelfConsumption
+			state.SetGridTarget(0)
+			state.PlanStale = true
 		}
 	}
 
@@ -1401,7 +1443,7 @@ func ComputeDispatch(
 			recordDispatch:    true,
 		})
 	case ModeCharge:
-		targets := chargeAll(store, driverCapacities, state.DriverLimits)
+		targets := chargeAll(store, driverCapacities, state.limits())
 		return applyDispatchSafetyPipeline(targets, store, state, driverCapacities, fuseMaxW, dispatchSafetyOptions{
 			updatePrevTargets: true,
 			recordDispatch:    true,
@@ -1412,9 +1454,12 @@ func ComputeDispatch(
 	// Manual holds bypass the holdoff: the operator just installed a
 	// setpoint and expects immediate effect, not a 5 s wait. The fuse
 	// guard at the end of the cycle still protects the site.
-	if !manualHoldActive && state.LastDispatch != nil {
+	// The ticker is fixed, but the work before each dispatch varies, so
+	// two ticks can land just under the interval apart. The 0.25 s
+	// tolerance keeps that jitter from skipping every other tick.
+	if !manualHoldActive && state.LastDispatch != nil && state.MinDispatchIntervalS > state.ControlIntervalS {
 		elapsed := state.now().Sub(*state.LastDispatch).Seconds()
-		if elapsed < float64(state.MinDispatchIntervalS) {
+		if elapsed < float64(state.MinDispatchIntervalS)-holdoffToleranceS {
 			// Holdoff suppresses normal re-dispatch, but the
 			// fuse-saver overrides — an overflow can't wait 5 s for
 			// the next eligible tick.
@@ -1434,6 +1479,9 @@ func ComputeDispatch(
 	if siteMeter != nil {
 		rawGridW = siteMeter.SmoothedW
 	}
+	meterHeld := state.siteMeterHeld(siteMeter)
+	// A repeat that ignores FTW's own move is no new sample either.
+	meterHeld = meterHeld || state.siteMeterRepeatsAfterMove(siteMeter)
 	// Live EV/V2X charger readings override the manual slider on each tick —
 	// hardware truth beats guesses. Positive V2X is a vehicle charging load;
 	// negative V2X is kept separate so the default controller does not
@@ -1456,14 +1504,23 @@ func ComputeDispatch(
 	// discharge keeps its old opt-in guard so Self does not fill the home
 	// battery from a car by default.
 	gridW := rawGridW
-	if state.Mode != ModeSelfConsumption && !state.BatteryCoversEV {
-		gridW -= state.uncoveredEVChargingW()
-	}
 	if !state.BatteryCoversEV {
 		gridW -= vehicleFlow.V2XDischargeW
 	}
+	// The car comes before battery charge: charge comes only from what the
+	// meter shows left after the car. The car leaves the signal below so
+	// the battery never discharges for it.
+	chargeGridW := gridW
+	state.evUnreportedW = 0
+	if state.Mode != ModeSelfConsumption && !state.BatteryCoversEV {
+		state.stepUnreportedEV(store, gridW-state.uncoveredEVChargingW())
+		gridW -= state.uncoveredEVChargingW()
+	}
 
 	// ---- Gather online batteries ----
+	// A planner mode keeps the owner's soc_min, with or without a plan.
+	ownerFloor := !manualHoldActive && state.Mode.IsPlannerMode()
+	reserveSoC := state.dischargeReserveSoC()
 	batteries := make([]batteryInfo, 0, len(driverCapacities))
 	for name, cap := range driverCapacities {
 		r := store.Get(name, telemetry.DerBattery)
@@ -1472,9 +1529,10 @@ func ComputeDispatch(
 			continue
 		}
 		soc := 0.0
-		lim := state.DriverLimits[name]
+		lim := state.limits()[name]
 		dischargeBlocked, chargeBlocked := batteryDirectionBlocks(r.Data)
-		if r.SoC != nil {
+		socMissing := r.SoC == nil
+		if !socMissing {
 			soc = *r.SoC
 		} else {
 			// Never reported SoC: do not discharge a pack we cannot
@@ -1484,21 +1542,26 @@ func ComputeDispatch(
 		// A configured zero is a hard direction block, not the legacy
 		// "use MaxCommandW" sentinel. Feed it into the allocator as well as
 		// the clamps so capable siblings receive the blocked battery's share.
-		dischargeBlocked = dischargeBlocked || lim.dischargeCap() == 0
+		belowOwnerFloor := ownerFloor && soc <= lim.socFloor() || reserveSoC > 0 && soc <= reserveSoC
+		dischargeBlocked = dischargeBlocked || lim.dischargeCap() == 0 || belowOwnerFloor
 		chargeBlocked = chargeBlocked || lim.chargeCap() == 0 || state.BatteryChargePaused(name)
 		batteries = append(batteries, batteryInfo{
 			driver:           name,
 			capacityWh:       cap,
 			currentW:         r.SmoothedW,
 			soc:              soc,
-			online:           h.IsOnline(),
+			online:           h.CanControl(),
 			group:            state.InverterGroups[name],
 			maxChargeW:       lim.MaxChargeW,
 			maxDischargeW:    lim.MaxDischargeW,
 			maxChargeWSet:    lim.MaxChargeWSet,
 			maxDischargeWSet: lim.MaxDischargeWSet,
+			socMin:           lim.SoCMin,
+			socMinSet:        lim.SoCMinSet,
 			dischargeBlocked: dischargeBlocked,
 			chargeBlocked:    chargeBlocked,
+			socMissing:       socMissing,
+			belowOwnerFloor:  belowOwnerFloor,
 		})
 	}
 	onlineBats := make([]batteryInfo, 0, len(batteries))
@@ -1507,8 +1570,8 @@ func ComputeDispatch(
 			onlineBats = append(onlineBats, b)
 		}
 	}
+	state.expireOfflineFuseRelief(onlineBats)
 	if len(onlineBats) == 0 {
-		publishBatterylessEVFuseBudget(store, state, fuseMaxW)
 		state.LastTargets = nil
 		return nil
 	}
@@ -1516,21 +1579,35 @@ func ComputeDispatch(
 	// battery discharging just because slew anchored from a negative live
 	// reading. Plain self_consumption remains the classic grid-zero mode:
 	// it may discharge to cover local load and charge from live surplus.
-	planNonDischargeIntent := !manualHoldActive && planHasNonDischargeIntent(state)
-	// planner_self gates intentionally NOT in noSelfDischarge — the
-	// operator's "never import" floor takes precedence over the
-	// planner's slot preference, so discharge to cover load is always
-	// allowed when planner_self is the active mode. The other planner
-	// modes' non-discharge intent (planner_cheap / planner_arbitrage
-	// during charging slots) remains in scope.
-	noSelfDischarge := planNonDischargeIntent
+	// A battery boost the charger reports drawing makes the battery cover
+	// the house and that car, whatever the plan's slot says (see below the
+	// path switch). The plan's no-discharge rails step aside meanwhile.
+	// A battery at its reserve has nothing to give: the plan goes on.
+	// The live EV reading ends it a tick before the loadpoint's copy does.
+	boostCover := false
+	if !manualHoldActive && math.Min(state.BatteryBoostEVChargingW, state.EVChargingW) > evActiveThresholdW {
+		for _, b := range onlineBats {
+			if !b.dischargeBlocked {
+				boostCover = true
+			}
+		}
+	}
+	noSelfDischarge := !manualHoldActive && !boostCover && planHasNonDischargeIntent(state)
 
 	// ---- Sum of battery current power (site-signed) ----
-	// Used by both paths: legacy distributors take (currentTotal + correction);
-	// energy path computes correction as (desired_total - currentTotal).
+	// Used by both paths: the reactive one takes (currentTotal + correction);
+	// the energy path computes correction as (desired_total - currentTotal).
 	var currentTotal float64
 	for _, b := range onlineBats {
 		currentTotal += b.currentW
+	}
+	// Without the car the meter may show export the car is using. Where
+	// the battery would charge, it sees the meter with the car instead:
+	// it charges only from the surplus after the car, and never turns to
+	// discharge for it.
+	noCarGridW := gridW
+	if gridW < chargeGridW {
+		gridW = math.Max(gridW, math.Min(chargeGridW, currentTotal))
 	}
 	surplus := newSurplusAccounting(rawGridW, gridW, currentTotal, state)
 
@@ -1541,8 +1618,7 @@ func ComputeDispatch(
 	// baseline-grid-with-battery-at-zero shows export, sustain the DP's
 	// "don't charge" choice rather than letting reactive PI swallow it.
 	// baselineGridW removes the batteries' current contribution from the
-	// live meter — same shape as planner_self's planned-baseline gate, but
-	// computed from telemetry instead of the (possibly-stale) plan.
+	// live meter, from telemetry instead of the (possibly-stale) plan.
 	// Extended to cover-load discharge slots too (#379 follow-up): a
 	// planned-discharge slot whose forecast load doesn't materialise must
 	// not turn into "absorb the live PV surplus" via reactive PI on grid=0.
@@ -1559,12 +1635,7 @@ func ComputeDispatch(
 			arbitrageFamilyIdleLiveExportGate = true
 		}
 	}
-	// CHARGE-direction safeties for planner_self. exportSurplusGate +
-	// stale-plan block charge fully; idleGate applies a soft ceiling
-	// computed from live PV surplus (handled below, not via this flag).
-	// arbitrageFamilyIdleLiveExportGate is the live-grid mirror that
-	// extends the same charge-block to planner_passive_arbitrage idle slots.
-	noSelfCharge := !manualHoldActive && (plannerSelfExportSurplusGate || plannerSelfNoChargeStalePlan || arbitrageFamilyIdleLiveExportGate)
+	noSelfCharge := !manualHoldActive && arbitrageFamilyIdleLiveExportGate
 
 	// ---- Compute totalCorrection — paths diverge here ----
 	var totalCorrection float64
@@ -1580,7 +1651,22 @@ func ComputeDispatch(
 		// PI was already reset above; deadband is intentionally skipped
 		// so even small setpoints are honoured exactly. Slew, SoC clamps,
 		// and the fuse guard still apply downstream.
-		totalCorrection = manualHold.PowerW - currentTotal
+		target := manualHold.PowerW
+		if manualHold.HouseOnly && target < 0 {
+			// No more than the house draws, at the top of the dead band as
+			// where the battery may not export. The latest meter sample
+			// counts too: smoothing shows a load that stopped a tick late.
+			house := currentTotal - (gridW - state.GridToleranceW)
+			if meterNowW, batteryNowW, live := latestMeterAndFleetW(store, state.SiteMeterDriver, onlineBats); live {
+				house = math.Max(house, batteryNowW-(meterNowW-state.GridToleranceW))
+			}
+			target = math.Max(target, math.Min(house, 0))
+			if target > currentTotal && currentTotal < 0 {
+				meterClampActive = true
+				meterClampMoveW = target - currentTotal
+			}
+		}
+		totalCorrection = target - currentTotal
 	case useEnergyPath:
 		// Energy-allocation path: plan's slot directive says "this many Wh
 		// over this slot". Derive the instantaneous power needed to hit the
@@ -1656,9 +1742,9 @@ func ComputeDispatch(
 			targetTotalW = remainingWh * 3600.0 / remainingS
 		}
 		// Grid target is a pure observation on this path — useful for UI
-		// + legacy API, not driving PI. Use SetGridTarget so both
+		// and API, not driving PI. Use SetGridTarget so both
 		// GridTargetW *and* PI.Setpoint move to 0 in lockstep: if the
-		// operator later switches out of a planner mode, the legacy
+		// operator later switches out of a planner mode, the reactive
 		// path's PI.Update would otherwise compute error against a
 		// stale setpoint while deadband/error checks use the synced
 		// GridTargetW, producing wrong corrections.
@@ -1714,23 +1800,37 @@ func ComputeDispatch(
 
 		// Leave PV for a surplus-only EV. A planned import of at least
 		// 100 W keeps its charge. Discharge is left alone.
-		if state.EVSurplusOnlyReserveW > 0 && targetTotalW > 0 {
-			deliberateGridCharge := currentDirective.HasPlannedGridW && currentDirective.PlannedGridW >= 100
-			if !deliberateGridCharge {
-				ceiling := surplus.chargeCeilingAfterEVReserveW()
-				if targetTotalW > ceiling {
-					targetTotalW = ceiling
-				}
+		deliberateGridCharge := currentDirective.HasPlannedGridW && currentDirective.PlannedGridW >= 100
+		if state.EVSurplusOnlyReserveW > 0 && targetTotalW > 0 && !deliberateGridCharge {
+			ceiling := surplus.chargeCeilingAfterEVReserveW()
+			if targetTotalW > ceiling {
+				targetTotalW = ceiling
 			}
+		}
+		// The car before battery charge: a charge the plan makes from PV
+		// takes only the surplus the car leaves.
+		pvCharge := currentDirective.HasPlannedGridW && !deliberateGridCharge
+		if targetTotalW > 0 && pvCharge && gridW > noCarGridW {
+			targetTotalW = math.Min(targetTotalW, currentTotal-gridW)
 		}
 
 		// Charge slots only. If PV drops, the energy budget would hold the
 		// planned charge on grid import until the replan, about 10 minutes
 		// later. Export slots stay open: backing off would undo the sale.
 		// Below 100 W is meter noise.
-		if currentDirective.HasPlannedGridW && targetTotalW > 0 {
+		// A slot that buys its charge keeps it: the house drawing more than
+		// its forecast does not change the price the plan chose to pay. The
+		// fuse and the hour's import limit still cut it below. Where the
+		// import counts toward a peak-power tariff, more import than planned
+		// can set a new peak, so that slot backs off too.
+		backsOff := currentDirective.HasPlannedGridW && (!deliberateGridCharge || currentDirective.PeakTariff)
+		if backsOff && targetTotalW > 0 {
 			const planGridDeadband = 100.0
-			projectedGridW := gridW + (targetTotalW - currentTotal)
+			// As before the car came first, the projection leaves out the
+			// car the battery does not cover, while the plan's grid counts
+			// the car it planned. The car's draw never starts this
+			// back-off.
+			projectedGridW := noCarGridW + (targetTotalW - currentTotal)
 			gridErr := projectedGridW - currentDirective.PlannedGridW
 			if gridErr > planGridDeadband {
 				adjusted := targetTotalW - gridErr
@@ -1745,13 +1845,32 @@ func ComputeDispatch(
 
 		totalCorrection = targetTotalW - currentTotal
 	default:
-		// Legacy PI-on-grid-target path. Used by:
+		// Reactive path: the PI chases a grid target. Used by:
 		//   - manual modes (self_consumption, peak_shaving)
-		//   - planner_self (the "participate reactively" branch — idle-gate
-		//     already handled above)
-		//   - planner_cheap / planner_arbitrage when UseEnergyDispatch=false
+		//   - planner modes in an idle or cover-load slot, or without a
+		//     fresh plan
 
-		// Surplus-only EV reserve (legacy/reactive path): when an EV
+		// A battery doing what a limit forbids. The deadband exit below
+		// and the held-meter exit both fall through to cut it.
+		batteryBreaksLimit := (noSelfDischarge && anyBatteryDischarging(onlineBats)) ||
+			anyExplicitZeroDischargeViolation(onlineBats) ||
+			anyBelowOwnerFloorDischarging(onlineBats, state.PrevTargets) ||
+			anyAtHardFloorDischarging(onlineBats, state.PrevTargets) ||
+			anyBlockedBatteryCharging(onlineBats, noSelfCharge)
+
+		// The PI acts on the meter alone. A held sample carries no new
+		// error, so hold the targets and do not integrate it again. When
+		// a battery breaks a limit, skip the PI with no correction; the
+		// clamps, holdTowardZero and the safety pipeline then cut it.
+		if meterHeld {
+			if !batteryBreaksLimit {
+				return fuseSaverEarlyExit(store, state, driverCapacities, fuseMaxW)
+			}
+			totalCorrection = 0
+			break
+		}
+
+		// Surplus-only EV reserve (reactive path): when an EV
 		// under a surplus_only loadpoint is connected, bias the grid
 		// signal so the PI leaves `reserveRemaining` of export untouched
 		// for the EV. Without this, the PI drives gridW→0 by absorbing
@@ -1795,7 +1914,7 @@ func ComputeDispatch(
 		// Self-consumption follows the live grid target only. Fixed-window
 		// import/export energy is observed separately by the API; accumulated
 		// import must never lower this target and cause battery-fed export.
-		activeGridTargetW := state.GridTargetW
+		activeGridTargetW := noExportGridAimW(state, currentTotal, biasedGridW, state.GridTargetW)
 
 		var errW float64
 		switch effectiveMode {
@@ -1806,14 +1925,30 @@ func ComputeDispatch(
 				errW = gridW - state.PeakLimitW
 			} else if gridW < 0 {
 				errW = gridW // exporting → charge with surplus
+			} else if state.holdLeftover {
+				// Nothing to do here, yet the battery still runs at the
+				// power a hold left it at: back to rest.
+				errW = currentTotal
+			} else if chargeGridW > 0 && currentTotal > 0 && state.EVChargingW > evActiveThresholdW {
+				// The car before battery charge: the site imports while
+				// the car and the battery both charge. Take the charge
+				// down by the import, to 0 at most; under the peak limit
+				// the battery does not discharge.
+				errW = math.Min(chargeGridW, currentTotal)
 			} else {
 				errW = 0
+			}
+			// What the battery does is this mode's own once it is at rest,
+			// shaves the peak or takes the surplus.
+			if math.Abs(currentTotal) < state.GridToleranceW ||
+				(gridW > state.PeakLimitW && currentTotal < 0) || (gridW < 0 && currentTotal > 0) {
+				state.holdLeftover = false
 			}
 		default:
 			errW = biasedGridW - activeGridTargetW
 		}
 
-		// Deadband only applies to the legacy path — the energy formula
+		// Deadband only applies to the reactive path — the energy formula
 		// produces small corrections naturally when close to target.
 		// Surplus-only EV reserve override: when reserve is active, do
 		// NOT short-circuit on small error. The bias above can collapse
@@ -1839,10 +1974,7 @@ func ComputeDispatch(
 		// full pipeline ends in the same forceFuseDischarge the
 		// early exit's fuse-saver would have run.
 		surplusActive := state.EVSurplusOnlyReserveW > 0 && effectiveMode == ModeSelfConsumption
-		if !surplusActive && math.Abs(errW) < state.GridToleranceW &&
-			!(noSelfDischarge && anyBatteryDischarging(onlineBats)) &&
-			!anyExplicitZeroDischargeViolation(onlineBats) &&
-			!anyBlockedBatteryCharging(onlineBats, noSelfCharge) {
+		if !surplusActive && math.Abs(errW) < state.GridToleranceW && !batteryBreaksLimit {
 			// A small grid error is not a statement that the site is
 			// safe. errW compares one aggregate number against one
 			// aggregate target; two protections bind on numbers this
@@ -1917,6 +2049,30 @@ func ComputeDispatch(
 		default:
 			allowed = targetTotal
 		}
+		// A battery that may not export cuts a discharge that exports, in
+		// one tick and past the slew limit. The PI moves half the error a
+		// tick and the slew limit, 500 W a tick from the setup guide, so
+		// each drop in house load sold battery energy for half a minute.
+		// The cut reads the latest samples: smoothing shows about three
+		// quarters of a step on its first sample, and a meter polled once
+		// a tick, as a Pixii is, showed a drop in full on the third. The
+		// same floor keeps the next ticks, while the smoothed values catch
+		// up, from raising the discharge again.
+		//
+		// The cut takes only export the meter itself shows. The signal
+		// leaves out a car the battery does not cover; a discharge that
+		// feeds that car keeps its ramp, which after a restart holds a
+		// phase under the fuse while the car rises. The cut adds import
+		// up to the grid target and stops at 0 W: charging from surplus
+		// keeps the PI and the slew limit.
+		if meterNowW, batteryNowW, live := latestMeterAndFleetW(store, state.SiteMeterDriver, onlineBats); live &&
+			state.Mode.batteryMayNotExport() && effectiveMode == ModeSelfConsumption &&
+			errW < 0 && currentTotal < 0 {
+			liveErrW := errW + meterNowW - rawGridW
+			meterErrW := meterNowW - activeGridTargetW
+			floorW := batteryNowW - math.Max(liveErrW, meterErrW)
+			allowed = math.Max(allowed, math.Min(floorW, 0))
+		}
 		if allowed != targetTotal {
 			meterClampActive = true
 			meterClampMoveW = allowed - currentTotal
@@ -1939,10 +2095,15 @@ func ComputeDispatch(
 				"mode", string(effectiveMode))
 		}
 		totalCorrection = allowed - currentTotal
+		// The house alone has surplus, so a discharge would feed the
+		// car. Stop it now rather than over several PI steps.
+		if gridW > noCarGridW && currentTotal+totalCorrection < 0 {
+			totalCorrection = -currentTotal
+		}
 
 		// Surplus-only EV reserve cap: stack on top of the meter clamp.
 		// Mirror the energy-path cap so the battery target on the
-		// legacy/reactive path also respects the EV reserve. The PI bias
+		// reactive path also respects the EV reserve. The PI bias
 		// above tries to steer the integrator the right way, but PI
 		// windup, deadband interaction, and the slow integrator unwind
 		// would otherwise leave the battery on a stale charge command
@@ -1998,19 +2159,6 @@ func ComputeDispatch(
 				totalCorrection = -currentTotal
 			}
 		}
-		// planner_self idle slot: cap charge to the threshold-filtered
-		// PV surplus. Reactive PI may have commanded any positive
-		// number from live near-balanced grid noise — only allow
-		// absorption when there's genuine surplus that the planner
-		// would also have chosen to capture. Discharge stays unconstrained
-		// so live import is still covered.
-		if plannerSelfIdleGate {
-			chargeCeiling := plannerSelfIdleDesiredTotal(surplus, state)
-			targetTotal2 := currentTotal + totalCorrection
-			if targetTotal2 > chargeCeiling {
-				totalCorrection = chargeCeiling - currentTotal
-			}
-		}
 		// Economically replaceable arbitrage idle slot: unlike the default
 		// idle gate, allow reactive PI to absorb a genuine live PV surplus,
 		// but never beyond the energy-derived SoC cap the plan supplied. The
@@ -2033,23 +2181,60 @@ func ComputeDispatch(
 		}
 	}
 
-	// Share the site ceiling between EV and battery charge. An accepted
+	// Battery boost: discharge at least down to grid zero for the house and
+	// the boosted car. gridW leaves out car draw the boost does not cover,
+	// so the battery never exports for it. A plan that discharges further
+	// keeps its target on the energy path; reserve, limits and the fuse
+	// apply downstream. A battery that may not export aims at the top of
+	// its dead band instead of 0 W, as the reactive path does, and covers
+	// no more than the latest meter sample shows: smoothing shows a car
+	// that stopped a tick or two late.
+	//
+	// The plan's reactive controller moves from the battery's live output,
+	// so after the car slows or stops it eased down from the boost's
+	// discharge by about 1 kW a tick, exporting the rest. During a boost and
+	// for boostCoverHold after the car stops, a planner mode's reactive path
+	// goes straight to its grid target instead; the energy path sets an
+	// absolute target. Meanwhile a cut of discharge passes the slew limit,
+	// as the meter clamp's does, so the battery follows the car down as
+	// fast as the target moves. More discharge keeps the ramp.
+	if boostCover {
+		state.boostCoverUntil = tickAt.Add(boostCoverHold)
+	}
+	if !manualHoldActive && tickAt.Before(state.boostCoverUntil) {
+		target := currentTotal + totalCorrection
+		boostAimW := noExportGridAimW(state, currentTotal, gridW, 0)
+		gridAimW := noExportGridAimW(state, currentTotal, gridW, state.GridTargetW)
+		newTarget := target
+		if boostTotal := currentTotal - (gridW - boostAimW); boostCover && target > boostTotal {
+			newTarget = boostTotal
+			if meterNowW, batteryNowW, live := latestMeterAndFleetW(store, state.SiteMeterDriver, onlineBats); live &&
+				state.Mode.batteryMayNotExport() {
+				newTarget = math.Max(newTarget, math.Min(batteryNowW-(meterNowW-boostAimW), target))
+			}
+		} else if gridTotal := currentTotal - (gridW - gridAimW); !useEnergyPath &&
+			state.Mode.IsPlannerMode() && target < gridTotal {
+			newTarget = gridTotal
+		}
+		totalCorrection = newTarget - currentTotal
+		if newTarget > currentTotal && currentTotal < 0 {
+			meterClampActive = true
+			meterClampMoveW = totalCorrection
+		}
+	}
+
+	// Cut battery charge to what the EV leaves under the site ceiling;
+	// EVFuseBudget sets the EV's own cap. An accepted
 	// EV plan reserves its demand before optional battery charge, including
 	// while the car ramps up. Unscheduled EV draw retains proportional sharing.
 	// Infer house net power from measured EV draw, never from planned demand.
 	// The ceiling gives up the worst phase's imbalance: a charger's own load
 	// balancer cuts the car on that phase while the total still fits.
-	state.FuseEVMaxW = 0
-	state.FuseSaturated = false
 	plannedEVW := scheduledEVPowerW(state)
 	evInMeterW := state.evInMeterW()
 	if fuseMaxW > 0 && math.Max(evInMeterW, plannedEVW) > 0 {
-		// Use the effective import ceiling (fuse minus safety margin,
-		// or the hour's import limit when tighter) so PeakImportCeilingW
-		// throttles the EV through the same surface as the fuse. Steady-state
-		// with peak active and BatteryCoversEV=false: the EV settles
-		// at this scaled rate; the battery's transient discharge to
-		// bridge the ramp-down is handled by forceFuseDischarge below.
+		// The fuse minus its safety margin, or the hour's import limit when
+		// that is tighter.
 		ceilingW := state.phaseImportCeilingW(fuseMaxW, siteMeter)
 		targetTotal := currentTotal + totalCorrection
 		B := math.Max(0, targetTotal)
@@ -2061,15 +2246,12 @@ func ComputeDispatch(
 			if plannedEVW > 0 {
 				// A timed EV goal takes its share before optional battery charge.
 				available := evHeadroomW(ceilingW, rawGridW-currentTotal+Bn, evInMeterW)
-				state.FuseEVMaxW = math.Min(E, available)
-				newBattery := Bn + math.Min(B, math.Max(0, available-state.FuseEVMaxW))
+				newBattery := Bn + math.Min(B, math.Max(0, available-E))
 				totalCorrection = newBattery - currentTotal
 			} else {
 				scale := math.Max(0, math.Min(1, (ceilingW-H-Bn)/(B+E)))
 				totalCorrection = Bn + B*scale - currentTotal
-				state.FuseEVMaxW = E * scale
 			}
-			state.FuseSaturated = true
 		}
 	}
 
@@ -2144,15 +2326,12 @@ func ComputeDispatch(
 			index: i,
 			liveW: anchor, preSlewW: preSlewTarget, ordinaryW: preSlewTarget,
 		}
-		// Planned PV-export slots are explicitly trying to stop battery
-		// motion and let the surplus cross the meter. Slew-limiting that
-		// stop keeps a charging battery absorbing PV for multiple control
-		// cycles, which visibly violates the smart self-consumption plan.
-		// A direct move to 0 W is safe here: it only removes battery load /
+		// A battery told to stop by a hold goes to 0 W at once, with no
+		// ramp. That is safe here: it only removes battery load /
 		// discharge, and the fuse overflow guard below can still force
 		// discharge if the site actually needs it.
 		scopedSiblingStanddown := manualHoldActive && manualHold.Driver != "" && raw[i].Driver != manualHold.Driver
-		if (plannerSelfExportSurplusGate || scopedSiblingStanddown ||
+		if (scopedSiblingStanddown ||
 			(manualHoldActive && math.Abs(manualHold.PowerW) < 1)) &&
 			math.Abs(raw[i].TargetW) < 1 {
 			raw[i].TargetW = 0
@@ -2211,14 +2390,19 @@ func ComputeDispatch(
 	// reading), the slewed target inherits the overshoot. Re-apply the
 	// per-driver cap (DriverLimits, falling back to MaxCommandW) so we
 	// never issue a command outside safe bounds.
-	raw = clampTargetsToPowerLimits(raw, state.DriverLimits)
+	raw = clampTargetsToPowerLimits(raw, state.limits())
+	if meterHeld {
+		raw = holdTowardZero(raw, state.PrevTargets)
+	}
 
 	// ---- Fuse guard (bidirectional, #145) ----
 	return applyDispatchSafetyPipeline(raw, store, state, driverCapacities, fuseMaxW, dispatchSafetyOptions{
 		manualHoldActive:  manualHoldActive,
+		boostCover:        boostCover,
 		noSelfDischarge:   noSelfDischarge,
 		noSelfCharge:      noSelfCharge,
 		chargeBlocked:     chargeBlockedDrivers(onlineBats),
+		floorBlocked:      belowOwnerFloorDrivers(onlineBats),
 		updatePrevTargets: true,
 		recordDispatch:    true,
 	})
@@ -2313,11 +2497,82 @@ func chargeBlockedDrivers(bats []batteryInfo) map[string]bool {
 	return out
 }
 
+// belowOwnerFloorDrivers is the set of online batteries at or under the
+// owner SoC floor. Slew anchors on measured power and would hand back part
+// of a discharge the allocator already withdrew.
+func belowOwnerFloorDrivers(bats []batteryInfo) map[string]bool {
+	var out map[string]bool
+	for _, b := range bats {
+		if !b.belowOwnerFloor {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]bool, len(bats))
+		}
+		out[b.driver] = true
+	}
+	return out
+}
+
+// floorStandbyW is the largest draw a pack parked at its floor may read
+// without counting as a discharge. Packs report tens of watts of standby
+// draw there; treating that as a discharge sent an order every tick.
+const floorStandbyW = 50.0
+
+// dischargingAtFloor reports a real discharge on a pack at its floor: past
+// standby draw, or any measured discharge after FTW's own last order to it
+// was a discharge, which the driver would otherwise hold.
+func dischargingAtFloor(b batteryInfo, prev map[string]float64) bool {
+	return b.currentW < -floorStandbyW || b.currentW < -1 && prev[b.driver] < 0
+}
+
+// anyBelowOwnerFloorDischarging reports a battery at or under the owner
+// floor that is discharging. The deadband exit returns no targets, and a
+// driver keeps its last setpoint, so such a battery would drain on.
+func anyBelowOwnerFloorDischarging(bats []batteryInfo, prev map[string]float64) bool {
+	for _, b := range bats {
+		if b.belowOwnerFloor && dischargingAtFloor(b, prev) {
+			return true
+		}
+	}
+	return false
+}
+
+// anyAtHardFloorDischarging reports a battery at or under Core's own floor
+// that is discharging, in any mode. The deadband exit would leave the
+// driver on its last discharge setpoint.
+func anyAtHardFloorDischarging(bats []batteryInfo, prev map[string]float64) bool {
+	for _, b := range bats {
+		if !b.socMissing && b.soc <= b.hardSoCFloor() && dischargingAtFloor(b, prev) {
+			return true
+		}
+	}
+	return false
+}
+
+// floorBelowOwnerFloorDischarge moves a discharge target to 0 W for each
+// battery at or under the owner floor. Fuse relief runs later and stops at
+// the same floor, so it cannot reopen the discharge.
+func floorBelowOwnerFloorDischarge(targets []DispatchTarget, blocked map[string]bool) []DispatchTarget {
+	if len(blocked) == 0 {
+		return targets
+	}
+	for i := range targets {
+		if targets[i].TargetW < 0 && blocked[targets[i].Driver] {
+			targets[i].TargetW = 0
+			targets[i].Clamped = true
+		}
+	}
+	return targets
+}
+
 type dispatchSafetyOptions struct {
 	manualHoldActive  bool
+	boostCover        bool // a battery boost covers a car the charger reports drawing
 	noSelfDischarge   bool
 	noSelfCharge      bool
 	chargeBlocked     map[string]bool
+	floorBlocked      map[string]bool
 	updatePrevTargets bool
 	recordDispatch    bool
 }
@@ -2330,8 +2585,12 @@ func applyDispatchSafetyPipeline(
 	fuseMaxW float64,
 	opts dispatchSafetyOptions,
 ) []DispatchTarget {
+	if state != nil {
+		state.updateBatteryChargeFull(store, driverCapacities)
+	}
 	// ---- Fuse guard (bidirectional, #145) ----
 	targets = applyFuseGuard(targets, store, state, fuseMaxW)
+	targets = fitBatteryRisesToFuse(targets, store, state)
 
 	// ---- Plan/exec sign-mismatch floor (energy planner modes only) ----
 	// Operator-report 2026-04-28 (08:00-08:15 CEST): planner_arbitrage
@@ -2347,36 +2606,79 @@ func applyDispatchSafetyPipeline(
 	//
 	// Only applied in the energy planner modes. Manual modes have no plan to
 	// disagree with, and manual holds intentionally override planner intent.
-	if !opts.manualHoldActive {
+	if !opts.manualHoldActive && !opts.boostCover {
 		targets = applyPlanSignFloor(targets, state)
 	}
 	if opts.noSelfDischarge {
 		targets = floorNegativeTargets(targets)
 	}
 	targets = floorBlockedCharge(targets, opts.noSelfCharge, opts.chargeBlocked)
+	targets = floorBelowOwnerFloorDischarge(targets, opts.floorBlocked)
+	targets = floorBlockedDischarge(targets, store, state, driverCapacities, fuseMaxW)
 
 	// A battery-boost lease may never draw the stationary fleet below its
 	// explicit reserve. Apply this immediately before forceFuseDischarge:
 	// normal planning/operator intent is constrained, while the physical fuse
 	// emergency remains superior and may still discharge to prevent a trip.
+	// The hour's import limit is not a fuse and keeps the reserve.
 	targets = applyBatteryBoostReserve(targets, store, state, driverCapacities)
+	// A band's maximum stops charge the way its minimum stops discharge.
+	// It does not force a discharge: with no plan the tick must not take
+	// energy from the house to get under the ceiling.
+	targets = applySocBandCeiling(targets, store, state, driverCapacities)
 
 	// forceFuseDischarge runs after the normal policy rails. A fuse overflow can
 	// demand a battery target far beyond what slew would allow in one tick;
 	// slew-limiting that response would leave the fuse violated for multiple ticks.
+	beforeRelief := append([]DispatchTarget(nil), targets...)
 	targets = forceFuseDischarge(targets, store, state, driverCapacities, fuseMaxW)
 	// Keep the hardware direction contract last. forceFuseDischarge already
 	// allocates within the discharge cap, but this final check also covers any
 	// future safety stage and callers that enter the pipeline directly.
 	if state != nil {
-		targets = clampTargetsToPowerLimits(targets, state.DriverLimits)
+		targets = clampTargetsToPowerLimits(targets, state.limits())
 	}
 	targets = floorMissingSoCDischarge(targets, store)
-	targets = state.floorFullBatteryCharge(targets)
 	targets = clampEVBatteryHeadroom(targets, store, state, fuseMaxW)
-	republishFuseEVCapAfterFuseDischarge(targets, store, state, fuseMaxW)
+	targets = state.applyEVBatteryYield(targets)
+	targets = state.floorFullBatteryCharge(targets)
 	recordDispatchTargets(targets, state, opts.updatePrevTargets, opts.recordDispatch)
+	if opts.recordDispatch {
+		state.recordFuseRelief(beforeRelief, targets)
+		state.recordBatteryReadings(targets, store)
+	}
 	return targets
+}
+
+// recordFuseRelief keeps, per battery, the discharge in the final command
+// that the fuse guard added: below both the command before forceFuseDischarge
+// and 0 W. Planner or operator discharge is not relief. An offline battery
+// gets no command, so its relief carries over until
+// expireOfflineFuseRelief ends it.
+func (s *State) recordFuseRelief(before, after []DispatchTarget) {
+	if s == nil {
+		return
+	}
+	pre := make(map[string]float64, len(before))
+	for _, t := range before {
+		pre[t.Driver] += t.TargetW
+	}
+	post := make(map[string]float64, len(after))
+	for _, t := range after {
+		post[t.Driver] += t.TargetW
+	}
+	relief := make(map[string]float64)
+	for driver, w := range post {
+		if r := math.Min(pre[driver]-w, -w); r > 0 {
+			relief[driver] = r
+		}
+	}
+	for driver := range s.batteriesOfflineSince {
+		if _, ok := post[driver]; !ok && s.batteryFuseRelief[driver] > 0 {
+			relief[driver] = s.batteryFuseRelief[driver]
+		}
+	}
+	s.batteryFuseRelief = relief
 }
 
 // Unknown battery energy cannot support a discharge command, even during
@@ -2399,49 +2701,6 @@ func floorMissingSoCDischarge(targets []DispatchTarget, store *telemetry.Store) 
 	return targets
 }
 
-func republishFuseEVCapAfterFuseDischarge(targets []DispatchTarget, store *telemetry.Store, state *State, fuseMaxW float64) {
-	// The joint allocator computes FuseEVMaxW assuming the battery target it
-	// produced is what gets dispatched. forceFuseDischarge may flip that target
-	// from charge to discharge, freeing additional fuse headroom for the EV.
-	if state == nil || !state.FuseSaturated || state.EVChargingW <= 0 || fuseMaxW <= 0 {
-		return
-	}
-	peakBindingW := fuseMaxW - state.fuseSafetyMarginW()
-	if state.effectiveImportCeilingW(fuseMaxW) < peakBindingW {
-		return
-	}
-
-	var currentBat, postBat float64
-	seen := make(map[string]struct{}, len(targets))
-	for _, t := range targets {
-		if _, ok := seen[t.Driver]; ok {
-			continue
-		}
-		seen[t.Driver] = struct{}{}
-		postBat += t.TargetW
-		if r := store.Get(t.Driver, telemetry.DerBattery); r != nil {
-			currentBat += r.SmoothedW
-		}
-	}
-
-	siteMeter := store.Get(state.SiteMeterDriver, telemetry.DerMeter)
-	ceilingW := state.phaseImportCeilingW(fuseMaxW, siteMeter)
-	var rawGridW float64
-	if siteMeter != nil {
-		rawGridW = siteMeter.SmoothedW
-	}
-	H := rawGridW - currentBat - state.EVChargingW
-	headroom := ceilingW - H - postBat
-	if headroom < 0 {
-		headroom = 0
-	}
-	newCap := headroom
-	if demand := math.Max(state.EVChargingW, scheduledEVPowerW(state)); newCap > demand {
-		newCap = demand
-	}
-	state.FuseEVMaxW = newCap
-}
-
 func recordDispatchTargets(targets []DispatchTarget, state *State, updatePrevTargets, recordDispatch bool) {
 	if state == nil {
 		return
@@ -2455,7 +2714,6 @@ func recordDispatchTargets(targets []DispatchTarget, state *State, updatePrevTar
 		for _, t := range targets {
 			state.batteryCommands[t.Driver] = state.batteryCommands[t.Driver].add(now, t.TargetW)
 		}
-		state.evOffers = state.evOffers.add(now, math.Max(0, state.EVCommandedW))
 	}
 	if updatePrevTargets {
 		for _, t := range targets {
@@ -2488,17 +2746,70 @@ func (s *State) uncoveredEVChargingW() float64 {
 	}
 	w := s.EVChargingW - s.coveredEVChargingW()
 	if w < 0 {
-		return 0
+		w = 0
 	}
-	return w
+	return w + s.evUnreportedW
 }
 
 func (s *State) batteryMayCoverEV() bool {
 	return s != nil && (s.BatteryCoversEV || s.BatteryBoostEVChargingW > evActiveThresholdW)
 }
 
+// dischargeReserveSoC is the SoC no battery is discharged under but by fuse
+// protection: the higher of a boost lease's reserve, the owner's backup
+// reserve and an active band's minimum. Zero is none.
+func (s *State) dischargeReserveSoC() float64 {
+	if s == nil {
+		return 0
+	}
+	reserve := 0.0
+	for _, soc := range []float64{s.BatteryBoostReserveSoC, s.BackupReserveSoC, s.SocBandFloorSoC} {
+		if soc > reserve && soc <= 1 && !math.IsNaN(soc) {
+			reserve = soc
+		}
+	}
+	return reserve
+}
+
+func applySocBandCeiling(targets []DispatchTarget, store *telemetry.Store, state *State, driverCapacities map[string]float64) []DispatchTarget {
+	if state == nil || store == nil || state.SocBandCeilingSoC <= 0 || state.SocBandCeilingSoC > 1 {
+		return targets
+	}
+	out := make([]DispatchTarget, len(targets))
+	copy(out, targets)
+	for i := range out {
+		if out[i].TargetW <= 0 {
+			continue
+		}
+		r := store.Get(out[i].Driver, telemetry.DerBattery)
+		if upper := socBandCeilingUpperW(r, driverCapacities[out[i].Driver], state); out[i].TargetW > upper {
+			out[i].TargetW = upper
+			out[i].Clamped = true
+		}
+	}
+	return out
+}
+
+// socBandCeilingUpperW is the highest charge that keeps a battery under the
+// band's maximum until the next tick. Without a ceiling it is +Inf.
+func socBandCeilingUpperW(r *telemetry.DerReading, capacityWh float64, state *State) float64 {
+	ceiling := state.SocBandCeilingSoC
+	if ceiling <= 0 || ceiling > 1 {
+		return math.Inf(1)
+	}
+	if r == nil || r.SoC == nil || capacityWh <= 0 || *r.SoC >= ceiling {
+		return 0
+	}
+	dtS := float64(state.MinDispatchIntervalS)
+	if dtS <= 0 {
+		dtS = 5
+	}
+	headroomWh := (ceiling - *r.SoC) * capacityWh
+	return headroomWh * 0.9 * 3600 / dtS
+}
+
 func applyBatteryBoostReserve(targets []DispatchTarget, store *telemetry.Store, state *State, driverCapacities map[string]float64) []DispatchTarget {
-	if state == nil || store == nil || state.BatteryBoostReserveSoC <= 0 {
+	if state == nil || store == nil || state.dischargeReserveSoC() <= 0 {
 		return targets
 	}
 	out := make([]DispatchTarget, len(targets))
@@ -2508,29 +2819,36 @@ func applyBatteryBoostReserve(targets []DispatchTarget, store *telemetry.Store, 
 			continue
 		}
 		r := store.Get(out[i].Driver, telemetry.DerBattery)
-		capacityWh := driverCapacities[out[i].Driver]
-		if r == nil || r.SoC == nil || capacityWh <= 0 || *r.SoC <= state.BatteryBoostReserveSoC {
-			out[i].TargetW = 0
-			out[i].Clamped = true
-			continue
-		}
-		// Bound the next control interval's discharge energy to the SoC
-		// headroom above reserve. A 0.9 discharge-efficiency factor is
-		// deliberately conservative: delivering 1 Wh to the AC bus costs
-		// more than 1 Wh inside the pack. This closes the between-ticks
-		// overshoot that a threshold-only clamp would permit.
-		dtS := float64(state.MinDispatchIntervalS)
-		if dtS <= 0 {
-			dtS = 5
-		}
-		headroomWh := (*r.SoC - state.BatteryBoostReserveSoC) * capacityWh
-		maxDischargeW := headroomWh * 0.9 * 3600 / dtS
-		if -out[i].TargetW > maxDischargeW {
-			out[i].TargetW = -maxDischargeW
+		if lower := boostReserveLowerW(r, driverCapacities[out[i].Driver], state); out[i].TargetW < lower {
+			out[i].TargetW = lower
 			out[i].Clamped = true
 		}
 	}
 	return out
+}
+
+// boostReserveLowerW is the lowest target that keeps a battery above the
+// battery-boost or backup reserve (dischargeReserveSoC) until the next tick.
+// Without a reserve it is -Inf.
+func boostReserveLowerW(r *telemetry.DerReading, capacityWh float64, state *State) float64 {
+	reserve := state.dischargeReserveSoC()
+	if reserve <= 0 {
+		return math.Inf(-1)
+	}
+	if r == nil || r.SoC == nil || capacityWh <= 0 || *r.SoC <= reserve {
+		return 0
+	}
+	// Bound the next control interval's discharge energy to the SoC
+	// headroom above reserve. A 0.9 discharge-efficiency factor is
+	// deliberately conservative: delivering 1 Wh to the AC bus costs
+	// more than 1 Wh inside the pack. This closes the between-ticks
+	// overshoot that a threshold-only clamp would permit.
+	dtS := float64(state.MinDispatchIntervalS)
+	if dtS <= 0 {
+		dtS = 5
+	}
+	headroomWh := (*r.SoC - reserve) * capacityWh
+	return -headroomWh * 0.9 * 3600 / dtS
 }
 
 // protectiveCurtailLimitW caps PV at live load plus margin when SoC is
@@ -2555,7 +2873,7 @@ func protectiveCurtailLimitW(state *State, store *telemetry.Store) (float64, boo
 	var sumSoCWh, totalCap float64
 	for _, r := range store.ReadingsByType(telemetry.DerBattery) {
 		h := store.DriverHealth(r.Driver)
-		if h == nil || !h.IsOnline() || r.SoC == nil {
+		if h == nil || !h.CanControl() || r.SoC == nil {
 			continue
 		}
 		// Capacity must come from the per-driver map passed into
@@ -2656,6 +2974,12 @@ func ComputePVCurtail(state *State, store *telemetry.Store) []CurtailTarget {
 	// (Driver=="") → use LimitW as the site-wide cap and fall into the
 	// same proportional allocation the planner path uses.
 	hold, holdActive := state.GetPVManualHold(now)
+	// A hold that may only lower leaves the limits below as they are and
+	// takes more away once they are known (lowerPVCaps).
+	lowerActive := holdActive && hold.LowerOnly
+	if lowerActive {
+		holdActive = false
+	}
 	scopedDriver := ""
 
 	var limit float64
@@ -2712,12 +3036,11 @@ func ComputePVCurtail(state *State, store *telemetry.Store) []CurtailTarget {
 	guard := computePVExportGuard(state, store)
 
 	// Decide which drivers should be curtailed this tick. A hold with
-	// LimitW == 0 is still a valid cap (force PV off on the scoped
-	// surface) — only release entirely when there is no active hold AND
-	// the planner isn't asking for curtail.
+	// LimitW == 0 is still a cap — only release entirely when there is no
+	// active hold AND the planner isn't asking for curtail.
 	next := map[string]float64{}
 	baseCurtailActive := holdActive || limit > 0
-	wantCurtail := baseCurtailActive || guard.active
+	wantCurtail := baseCurtailActive || lowerActive || guard.active
 	if baseCurtailActive && store != nil && len(state.SupportsPVCurtail) > 0 {
 		if scopedDriver != "" {
 			// Driver-scoped hold: cap that one driver only, regardless
@@ -2766,12 +3089,22 @@ func ComputePVCurtail(state *State, store *telemetry.Store) []CurtailTarget {
 				}
 			}
 		}
+		// A driver reads 0 W as no limit and the send loop drops shares
+		// under 1 W, so a hold sends at least the floor.
+		if holdActive {
+			for d, w := range next {
+				next[d] = math.Max(w, reactivePVCurtailFloorW)
+			}
+		}
 	}
 
 	if plannedCap != nil && !holdActive {
 		if caps, ok := plannedPVCaps(state, store, *plannedCap, limit); ok {
 			next = caps
 		}
+	}
+	if lowerActive {
+		lowerPVCaps(state, store, hold, next)
 	}
 	// The live export guard is a safety overlay, not another planner. Merge
 	// its per-driver caps after the economic/manual allocation and keep the
@@ -2785,7 +3118,6 @@ func ComputePVCurtail(state *State, store *telemetry.Store) []CurtailTarget {
 	}
 	guard.residualW = pvExportResidualAfterCaps(guard.overageW, state, store, next)
 	previousResidualW := state.PVExportResidualW
-	state.PVExportGuardActive = guard.active
 	state.PVExportResidualW = guard.residualW
 	if guard.residualW > 0 && previousResidualW <= 0 {
 		slog.Warn("pv export guard left an uncontrollable residual",
@@ -2868,6 +3200,50 @@ func ComputePVCurtail(state *State, store *telemetry.Store) []CurtailTarget {
 	return out
 }
 
+// lowerPVCaps lays a hold that may only lower over the caps in next. A hold
+// on one inverter caps that one; a site hold shares its limit over what each
+// inverter that can be limited makes now, or may make under its cap. No
+// cap rises. A share below reactivePVCurtailFloorW is sent as that floor,
+// since a driver reads 0 W as no limit: a hold at 0 W leaves 2 W an inverter.
+func lowerPVCaps(state *State, store *telemetry.Store, hold PVManualHold, next map[string]float64) {
+	lower := func(driver string, w float64) {
+		w = math.Max(w, reactivePVCurtailFloorW)
+		if cur, ok := next[driver]; !ok || cur <= 0 || w < cur {
+			next[driver] = w
+		}
+	}
+	if hold.Driver != "" {
+		if state.SupportsPVCurtail[hold.Driver] {
+			lower(hold.Driver, hold.LimitW)
+		}
+		return
+	}
+	if store == nil {
+		return
+	}
+	makes := map[string]float64{}
+	var total float64
+	for driver, pvW := range store.OnlineRawWByType(telemetry.DerPV) {
+		// An inverter with a fault takes no limit, so it gets no share.
+		h := store.DriverHealth(driver)
+		if h == nil || !h.IsOnline() || !state.SupportsPVCurtail[driver] || pvW >= 0 {
+			continue
+		}
+		w := -pvW
+		if cur, ok := next[driver]; ok && cur > 0 {
+			w = math.Min(w, cur)
+		}
+		makes[driver] = w
+		total += w
+	}
+	if total <= 0 {
+		return
+	}
+	for driver, w := range makes {
+		lower(driver, hold.LimitW*w/total)
+	}
+}
+
 // curtailMinPerDriverW is the lower bound on a per-driver curtail
 // allocation. Anything at or below this is suppressed so we never
 // publish a near-zero pplim that some inverters (Ferroamp) treat as a
@@ -2938,7 +3314,7 @@ func liveCurtailLimitW(state *State, store *telemetry.Store) (float64, bool) {
 	var batW float64
 	for _, r := range store.ReadingsByType(telemetry.DerBattery) {
 		h := store.DriverHealth(r.Driver)
-		if h == nil || !h.IsOnline() {
+		if h == nil || !h.CanControl() {
 			continue
 		}
 		batW += r.RawW
@@ -2960,13 +3336,13 @@ func liveCurtailLimitW(state *State, store *telemetry.Store) (float64, bool) {
 	var batHeadroomW float64
 	for _, r := range store.ReadingsByType(telemetry.DerBattery) {
 		h := store.DriverHealth(r.Driver)
-		if h == nil || !h.IsOnline() {
+		if h == nil || !h.CanControl() {
 			continue
 		}
 		if r.SoC == nil || *r.SoC >= pvCurtailBatterySoCMax {
 			continue
 		}
-		batHeadroomW += state.DriverLimits[r.Driver].chargeCap()
+		batHeadroomW += state.limits()[r.Driver].chargeCap()
 	}
 
 	// EV reserve: prefer the curtail-specific value (counts plugged-
@@ -3081,8 +3457,10 @@ func distributeProportional(bats []batteryInfo, totalCorrection float64, groupPV
 // same split over a subset of batteries.
 func splitByCapacityAndPV(bats []batteryInfo, desiredTotal float64, groupPV map[string]float64) []DispatchTarget {
 	var totalCap float64
+	capByGroup := map[string]float64{}
 	for _, b := range bats {
 		totalCap += b.capacityWh
+		capByGroup[b.group] += b.capacityWh
 	}
 	if totalCap <= 0 {
 		return nil
@@ -3091,9 +3469,15 @@ func splitByCapacityAndPV(bats []batteryInfo, desiredTotal float64, groupPV map[
 	// Discharge, idle, or no PV locality info → capacity-only split.
 	// Discharge energy flows to the AC bus regardless of where it
 	// originated, so DC-locality has no win for the negative branch.
+	// PV in a group with no battery here (offline, faulted or unable to
+	// charge) is not DC-local to any of them; it reaches them over the
+	// AC bus, so it stays out of the local pool. Counting it would hand
+	// its share of the total to no battery.
 	var totalPV float64
-	for _, w := range groupPV {
-		totalPV += w
+	for g, w := range groupPV {
+		if capByGroup[g] > 0 {
+			totalPV += w
+		}
 	}
 	if desiredTotal <= 0 || totalPV <= 0 {
 		return distributeByCapacity(bats, desiredTotal, totalCap)
@@ -3111,11 +3495,6 @@ func splitByCapacityAndPV(bats []batteryInfo, desiredTotal float64, groupPV map[
 	// by capacity (same rule as the fleet-wide split).
 	localCap := math.Min(desiredTotal, totalPV)
 	overflow := desiredTotal - localCap
-
-	capByGroup := map[string]float64{}
-	for _, b := range bats {
-		capByGroup[b.group] += b.capacityWh
-	}
 
 	out := make([]DispatchTarget, 0, len(bats))
 	for _, b := range bats {
@@ -3238,14 +3617,6 @@ func (a surplusAccounting) trueMeterExportWithoutBatteryW() float64 {
 	return exportW
 }
 
-func (a surplusAccounting) idleChargeOnlySurplusW(thresholdW float64) float64 {
-	chargeW := a.trueMeterExportWithoutBatteryW() - a.evReserveRemainingW
-	if chargeW <= thresholdW {
-		return 0
-	}
-	return chargeW
-}
-
 func (a surplusAccounting) effectiveChargeSurplusW() float64 {
 	surplusW := -a.effectiveGridW + a.currentBatteryW
 	if surplusW < 0 {
@@ -3280,14 +3651,6 @@ func (a surplusAccounting) chargeCeilingAfterEVReserveW() float64 {
 		return 0
 	}
 	return ceiling
-}
-
-func plannerSelfIdleDesiredTotal(surplus surplusAccounting, state *State) float64 {
-	threshold := mpc.IdleGateThresholdW
-	if state != nil && state.PVSurplusAbsorbThresholdW > 0 {
-		threshold = state.PVSurplusAbsorbThresholdW
-	}
-	return surplus.idleChargeOnlySurplusW(threshold)
 }
 
 // unexpectedExportBeyondPlanW is the export runtime may redirect without
@@ -3371,7 +3734,7 @@ func floorNegativeTargets(targets []DispatchTarget) []DispatchTarget {
 // toward charge after noSelfCharge set 0. The snap-to-zero list inside
 // slew never grew the later charge gates, which is how an idle slot
 // commanded +1500 W. This only moves a target toward zero. Discharge
-// stays out: the fuse saver may need it.
+// has its own twin, floorBlockedDischarge, which yields to the fuse.
 func floorBlockedCharge(targets []DispatchTarget, noSelfCharge bool, chargeBlocked map[string]bool) []DispatchTarget {
 	if !noSelfCharge && len(chargeBlocked) == 0 {
 		return targets
@@ -3386,6 +3749,106 @@ func floorBlockedCharge(targets []DispatchTarget, noSelfCharge bool, chargeBlock
 		}
 	}
 	return targets
+}
+
+// floorBlockedDischarge is the discharge twin of floorBlockedCharge. Slew
+// anchors on measured watts, so a pack the distributor parked at 0 W (SoC
+// below the floor, discharge_capable=false) is walked back toward its live
+// discharge. Stop it at 0 W. If the stop would put the site or one phase
+// over the fuse or import limit, the blocked packs keep only the discharge
+// the capable packs cannot cover, and never more than their slewed ramp.
+// forceFuseDischarge then takes the rest from the capable packs.
+func floorBlockedDischarge(
+	targets []DispatchTarget,
+	store *telemetry.Store,
+	state *State,
+	driverCapacities map[string]float64,
+	fuseMaxW float64,
+) []DispatchTarget {
+	if store == nil || state == nil {
+		return targets
+	}
+	var out []DispatchTarget
+	var rampW float64 // discharge the slewed ramp still asks of blocked packs
+	blocked := make([]bool, len(targets))
+	readings := make(map[string]*telemetry.DerReading, len(targets))
+	for i, t := range targets {
+		r := store.Get(t.Driver, telemetry.DerBattery)
+		readings[t.Driver] = r
+		if t.TargetW >= 0 || r == nil {
+			continue
+		}
+		if !dischargeParked(r, state.limits()[t.Driver]) {
+			continue
+		}
+		if out == nil {
+			out = append([]DispatchTarget(nil), targets...)
+		}
+		blocked[i] = true
+		rampW -= t.TargetW
+		out[i].TargetW = 0
+		out[i].Clamped = true
+	}
+	if out == nil {
+		return targets
+	}
+	if fuseMaxW <= 0 {
+		return out
+	}
+	meter := store.Get(state.SiteMeterDriver, telemetry.DerMeter)
+	keepW := blockedDischargeKeepW(store, out, blocked, readings, meter, state, driverCapacities, fuseMaxW)
+	if keepW <= 0 {
+		return out
+	}
+	if keepW >= rampW {
+		return targets
+	}
+	for i, t := range targets {
+		if blocked[i] {
+			out[i].TargetW = t.TargetW * keepW / rampW
+		}
+	}
+	return out
+}
+
+// dischargeParked reports whether the distributor parks a pack's discharge
+// at 0 W: no SoC, SoC at or under Core's own floor, discharge_capable=false
+// or a zero discharge limit. The owner's soc_min is a planner rule; the
+// owner floor applies it separately (floorBelowOwnerFloorDischarge).
+func dischargeParked(r *telemetry.DerReading, lim PowerLimits) bool {
+	dischargeBlocked, _ := batteryDirectionBlocks(r.Data)
+	return r.SoC == nil || *r.SoC <= lim.hardSoCFloor() || dischargeBlocked || lim.dischargeCap() == 0
+}
+
+// blockedDischargeKeepW is the discharge the blocked packs must keep after
+// floorBlockedDischarge set them to 0 W. forceFuseDischarge covers the
+// aggregate overage from capable packs, so only the part beyond their room
+// stays with the blocked packs. Both read the phases as the stop leaves
+// them (phaseReliefForTargets), so a phase that only the stop puts over the
+// line is covered the same way.
+func blockedDischargeKeepW(
+	store *telemetry.Store,
+	out []DispatchTarget,
+	blocked []bool,
+	readings map[string]*telemetry.DerReading,
+	meter *telemetry.DerReading,
+	state *State,
+	driverCapacities map[string]float64,
+	fuseMaxW float64,
+) float64 {
+	reliefW := math.Max(0, fuseReliefFromSnapshot(out, readings, meter, livePhaseSample(store, state.SiteMeterDriver, meter), state, fuseMaxW))
+	var roomW float64
+	for i, t := range out {
+		r := readings[t.Driver]
+		if blocked[i] || r == nil || driverCapacities[t.Driver] <= 0 {
+			continue
+		}
+		lower, _ := fuseTargetBounds(r, state.limits()[t.Driver])
+		roomW += math.Max(0, t.TargetW-lower)
+	}
+	_, _, predicted := predictedGridFromSnapshot(out, readings, meter)
+	roomW = math.Min(roomW, math.Max(0, predicted+state.effectiveExportCeilingW(fuseMaxW)))
+	return reliefW - roomW
 }
 
 // coverLoadChargeSlot reports whether the current plan slot is a charge-from-
@@ -3429,62 +3892,16 @@ func planHasNonDischargeIntent(state *State) bool {
 	if state == nil || !state.Mode.IsPlannerMode() {
 		return false
 	}
-	// planner_self is pure reactive PI on grid=0 in non-idle slots —
-	// the plannerSelfIdleGate ALONE decides whether to discharge. The
-	// plan's per-slot charge intent (BatteryEnergyWh > 0) must NOT
-	// gate discharge here: SC mode's contract is "always chase
-	// grid=0" so a forecast miss that leaves the meter importing has
-	// to be covered by the battery. Without this exemption, a slot
-	// the planner forecast as +675 W of PV absorption would refuse to
-	// discharge even when the cloud rolled in and the live meter is
-	// importing 500 W — the symptom the operator hit on v0.79.5
-	// before this carve-out.
-	//
-	// planner_passive_arbitrage was previously NOT in the carve-out to
-	// protect deliberate grid-charge decisions: when the DP picks cheap
-	// hours for refilling, a plan slot of "charge X Wh" is realisable
-	// intent (not just a forecast that happened to land positive), and
-	// overriding it with reactive discharge would undo that decision.
-	// Operators who want strict "never grid-charge regardless of price"
-	// should keep planner_self.
-	// Idle in an arbitrage plan preserves energy for later. A forecast miss
-	// requests a new plan; it must not silently spend that stored energy.
-	if state.Mode == ModePlannerSelf {
+	// A planned charge is a choice, such as a refill in cheap hours, and a
+	// reactive discharge would undo it. Idle in an arbitrage plan keeps the
+	// energy for later. A forecast miss asks for a new plan; it must not
+	// spend that stored energy unasked.
+	const idleWh = 50.0
+	dir, ok := planDirectiveForIntent(state)
+	if !ok || coverLoadChargeSlot(state, dir) {
 		return false
 	}
-	const idleWh = 50.0
-	const idleGridW = 100.0
-	if state.SlotDirective != nil {
-		if dir, ok := planDirectiveForIntent(state); ok {
-			if state.Mode == ModePlannerPassiveArbitrage || state.Mode == ModePlannerArbitrage {
-				if coverLoadChargeSlot(state, dir) {
-					return false
-				}
-				return dir.intentEnergyWh() >= -idleWh
-			}
-			// planner_cheap (and any other planner mode): idle slots keep the
-			// non-discharge block; only deliberate discharge slots are exempt.
-			return dir.intentEnergyWh() >= -idleWh
-		}
-	}
-	if state.PlanTarget != nil {
-		if modeStr, gridW, ok := planTargetForIntent(state); ok {
-			switch Mode(modeStr) {
-			case ModeCharge:
-				return true
-			case ModeSelfConsumption:
-				// passive_arbitrage on a self_consumption slot: only block
-				// reactive discharge when the plan's grid target is
-				// import-directed (i.e. a deliberate grid-charge). Idle
-				// export slots (gridW near zero or negative) are free.
-				if state.Mode == ModePlannerPassiveArbitrage {
-					return gridW > idleGridW
-				}
-				return gridW >= -idleGridW
-			}
-		}
-	}
-	return false
+	return dir.intentEnergyWh() >= -idleWh
 }
 
 // chargeAll forces every online battery to its per-driver MaxChargeW
@@ -3495,7 +3912,7 @@ func chargeAll(store *telemetry.Store, capacities map[string]float64, limits map
 	out := make([]DispatchTarget, 0)
 	for name := range capacities {
 		h := store.DriverHealth(name)
-		if h == nil || !h.IsOnline() {
+		if h == nil || !h.CanControl() {
 			continue
 		}
 		target := limits[name].chargeCap()
@@ -3524,9 +3941,15 @@ func clampTargetsToPowerLimits(targets []DispatchTarget, limits map[string]Power
 	return targets
 }
 
+// dischargeFloorSoC is where Core stops a battery's discharge on its own,
+// unless the owner chose a lower planner floor (PowerLimits.hardSoCFloor).
+// Shared with the planner through socfloor.
+const dischargeFloorSoC = socfloor.CoreDischargeFloor
+
 // clampWithSoC applies the hard safety clamps for one battery command:
-//   - don't discharge below SoC 5 % (site: don't make target < 0 when SoC < 0.05);
-//     BMS handles fine-grained SoC but we never ask it to pull an empty pack.
+//   - don't discharge at or below Core's own floor, SoC 5 % or the lower
+//     level the owner chose; BMS handles fine-grained SoC but we never ask it
+//     to pull an empty pack.
 //   - cap charge at the battery's MaxChargeW (falls back to MaxCommandW default).
 //   - cap discharge at the battery's MaxDischargeW (same fallback).
 //
@@ -3537,7 +3960,7 @@ func clampWithSoC(target float64, b batteryInfo) (float64, bool) {
 	clamped := target
 	wasClamped := false
 	// Block discharge when the battery is empty.
-	if b.soc < 0.05 && target < 0 {
+	if b.soc <= b.hardSoCFloor() && target < 0 {
 		clamped = 0
 		wasClamped = true
 	}
@@ -3565,70 +3988,26 @@ func applyFuseGuard(targets []DispatchTarget, store *telemetry.Store, state *Sta
 	// reflected in currentGrid; subtracting them here without adding a
 	// replacement target would double-remove their contribution and miss
 	// fuse overages.
-	seenBat := make(map[string]struct{}, len(targets))
+	batteries := make(map[string]*telemetry.DerReading, len(targets))
 	var currentBat float64
 	for _, t := range targets {
-		if _, seen := seenBat[t.Driver]; seen {
+		if _, seen := batteries[t.Driver]; seen {
 			continue
 		}
-		seenBat[t.Driver] = struct{}{}
-		if r := store.Get(t.Driver, telemetry.DerBattery); r != nil {
+		r := store.Get(t.Driver, telemetry.DerBattery)
+		batteries[t.Driver] = r
+		if r != nil {
 			currentBat += r.SmoothedW
 		}
 	}
 	var currentGrid float64
+	var phases phaseSample
 	if siteMeter != "" {
-		if r := store.Get(siteMeter, telemetry.DerMeter); r != nil {
-			currentGrid = r.SmoothedW
+		if meter := store.Get(siteMeter, telemetry.DerMeter); meter != nil {
+			currentGrid = meter.SmoothedW
+			phases = livePhaseSample(store, siteMeter, meter)
 		}
 	}
-	var sumTarget float64
-	for _, t := range targets {
-		sumTarget += t.TargetW
-	}
-	predicted := currentGrid - currentBat + sumTarget
-
-	// Per-phase relief: the worst single-phase amperage above the fuse
-	// trip threshold (less the safety margin), converted by
-	// perPhaseReliefW into the AGGREGATE battery action needed to bring
-	// it back — the site's configured phase count does that conversion.
-	//
-	// This guard uses relief in BOTH directions. `perPhaseOverageW` is
-	// direction-agnostic — phase amps from the meter are absolute
-	// magnitudes. Attribute to whichever side the AGGREGATE METER is
-	// currently flowing (currentGrid), not to the post-target
-	// `predicted`. Per-phase amps and currentGrid are read from the
-	// same DerMeter sample, so they're internally consistent;
-	// `predicted` mixes in `sumTarget` (a hypothetical future state)
-	// and can swing across 0 on a large planner request, attributing
-	// a current-export overage to the import path (or vice versa) and
-	// pushing the grid further into the violating direction.
-	perPhase := perPhaseReliefW(store, state)
-	// Aggregate budget honours the safety margin too — keep dispatch
-	// commands strictly inside the breaker envelope so the inverter's
-	// own per-phase limiter doesn't fire first and cause a flap.
-	//
-	// Import ceiling is the tighter of (fuse − safety margin) and the
-	// clock hour's import limit; export ceiling is the tighter of (fuse −
-	// safety margin) and the operator's max_export_w protection limit —
-	// set when an inverter trips on sustained export below the breaker
-	// (recurring Ferroamp 0x8030 fault). Both share one enforcement surface.
-	effImportW := state.effectiveImportCeilingW(fuseMaxW)
-	effExportW := state.effectiveExportCeilingW(fuseMaxW)
-	importOverage := predicted - effImportW
-	exportOverage := -effExportW - predicted
-	if perPhase > 0 {
-		if currentGrid >= 0 {
-			if perPhase > importOverage {
-				importOverage = perPhase
-			}
-		} else {
-			if perPhase > exportOverage {
-				exportOverage = perPhase
-			}
-		}
-	}
-
 	out := make([]DispatchTarget, len(targets))
 	copy(out, targets)
 
@@ -3681,24 +4060,41 @@ func applyFuseGuard(targets []DispatchTarget, store *telemetry.Store, state *Sta
 		state.FuseHoldUntil = time.Time{}
 	}
 
+	// Predict from the held targets. Relief taken from the request would
+	// count the hold's cut a second time, and a charge limited by one phase
+	// would switch between the cap and 0 on every dispatch.
+	var sumTarget float64
+	for _, t := range out {
+		sumTarget += t.TargetW
+	}
+	predicted := currentGrid - currentBat + sumTarget
+
+	// Per phase, each way, once the targets replace the batteries' power
+	// in the same raw reading.
+	phaseImportW, phaseExportW := phaseReliefForTargets(phases, state, out, batteries)
+	// Aggregate budget honours the safety margin too — keep dispatch
+	// commands strictly inside the breaker envelope so the inverter's
+	// own per-phase limiter doesn't fire first and cause a flap.
+	//
+	// Import ceiling is the tighter of (fuse − safety margin) and the
+	// clock hour's import limit; export ceiling is the tighter of (fuse −
+	// safety margin) and the operator's max_export_w protection limit —
+	// set when an inverter trips on sustained export below the breaker
+	// (recurring Ferroamp 0x8030 fault). Both share one enforcement surface.
+	effImportW := state.effectiveImportCeilingW(fuseMaxW)
+	effExportW := state.effectiveExportCeilingW(fuseMaxW)
+	importOverage := math.Max(predicted-effImportW, phaseImportW)
+	exportOverage := math.Max(-effExportW-predicted, phaseExportW)
+
 	if importOverage <= 0 && exportOverage <= 0 {
 		return out
 	}
 
-	// Headroom buffer: shrink targets by `overage + half the configured
-	// safety margin` so post-clamp the grid sits *below* the threshold
-	// instead of riding right at it. Without this, the next dispatch
-	// tick lets the planner re-ramp into the threshold and the system
-	// oscillates at the boundary — the operator's "safety margin"
-	// becomes the active steady-state instead of a buffer below it.
-	//
-	// Half-margin chosen so the post-clamp phase amps still cluster
-	// near the threshold (operator wants the fuse used efficiently)
-	// but with enough buffer to absorb load fluctuations and per-phase
-	// imbalance on the next tick. Operators wanting tighter or looser
-	// buffer just adjust safety_margin_a.
-	buffer := state.fuseSafetyMarginW() * 0.5
-
+	// Cut by the overage only, so the grid lands on the line, not below it.
+	// The prediction from the held targets above keeps the next dispatch
+	// from re-ramping through the line, and the 30 s hold below keeps the
+	// planner at the clamped total. A site that wants headroom sets
+	// safety_margin_a, which lowers the line itself.
 	switch {
 	case importOverage > 0:
 		// Too much import (aggregate or per-phase) → shrink charging.
@@ -3715,7 +4111,7 @@ func applyFuseGuard(targets []DispatchTarget, store *telemetry.Store, state *Sta
 			// still flip idle batteries to discharge.
 			return out
 		}
-		newTotal := totalCharge - importOverage - buffer
+		newTotal := totalCharge - importOverage
 		if newTotal < 0 {
 			newTotal = 0
 		}
@@ -3743,7 +4139,7 @@ func applyFuseGuard(targets []DispatchTarget, store *telemetry.Store, state *Sta
 			// is the lever in that scenario (annotateCurtailment).
 			return out
 		}
-		newTotal := totalDischarge - exportOverage - buffer
+		newTotal := totalDischarge - exportOverage
 		if newTotal < 0 {
 			newTotal = 0
 		}
@@ -3811,130 +4207,472 @@ func (s *State) effectiveExportCeilingW(fuseMaxW float64) float64 {
 	return eff
 }
 
-// perPhaseOverageW returns the wattage by which the worst single phase
-// exceeds the per-phase fuse amperage (less the safety margin). 0 when
-// within limits, when per-phase data isn't available, or when the
-// per-phase clamp is disabled (state.SiteFuseAmps == 0). The meter
-// driver must emit l1_a / l2_a / l3_a in DerReading.Data — Pixii,
-// Ferroamp, and Sungrow all do this today.
-//
-// Only the configured phases are read, in L1/L2/L3 order, matching
-// sitePhaseCurrentsAt in cmd/ftw: a 1Φ site has no L2, so a stray
-// l2_a in the meter payload is not a breaker this site owns.
-//
-// Same law as fuseSafetyMarginW: amps become watts only through the
-// configured per-phase voltage. No hardcoded 230 V here — a site whose
-// fuse description is incomplete gets no per-phase clamp rather than an
-// invented one. Config fills both fields (fuse.voltage defaults to 230,
-// fuse.phases to 3, and validation rejects <= 0), so this only affects
-// harnesses that wire SiteFuseAmps alone.
-//
-// Direction-agnostic: phase amps from the meter are absolute magnitudes,
-// so this function reports overage regardless of whether the breaker is
-// being approached on the import or export side. The caller attributes
-// the overage to whichever direction the aggregate grid is flowing.
-func perPhaseOverageW(store *telemetry.Store, state *State) float64 {
-	if state == nil || state.SiteFuseAmps <= 0 || state.SiteMeterDriver == "" {
-		return 0
-	}
-	r := store.Get(state.SiteMeterDriver, telemetry.DerMeter)
-	return perPhaseOverageReadingW(r, state)
+// phaseSample is one meter reading's phase currents with the raw total of
+// the same reading. The zero value has no phases.
+type phaseSample struct {
+	meter  *telemetry.DerReading
+	totalW float64
+	store  *telemetry.Store
 }
 
-// perPhaseOverageReadingW is the snapshot form used when one control decision
-// must keep the aggregate reading and its phase data from the same meter sample.
-func perPhaseOverageReadingW(r *telemetry.DerReading, state *State) float64 {
-	if state == nil || state.SiteFuseAmps <= 0 || state.SiteFuseVoltage <= 0 || state.SiteFusePhases <= 0 {
-		return 0
+// livePhaseSample pairs meter with its raw total while the meter still
+// reports. A watchdog-offline meter gives no phases, since its cached
+// currents are no longer the site. So does a store that has moved on to a
+// newer reading, since its total no longer matches meter's currents.
+func livePhaseSample(store *telemetry.Store, driver string, meter *telemetry.DerReading) phaseSample {
+	if store == nil || meter == nil {
+		return phaseSample{}
 	}
-	if r == nil || len(r.Data) == 0 {
-		return 0
+	totalW, at, ok := store.OnlineMeterW(driver)
+	if !ok || !at.Equal(meter.UpdatedAt) {
+		return phaseSample{}
 	}
-	var d struct {
-		L1A *float64 `json:"l1_a"`
-		L2A *float64 `json:"l2_a"`
-		L3A *float64 `json:"l3_a"`
+	return phaseSample{meter: meter, totalW: totalW, store: store}
+}
+
+// signedPhasesA is the sample's phase currents, import positive
+// (phaseCurrentsA). When no phase reads as export while the total does, the
+// meter gives no direction per phase. A phase then counts as export only
+// when it must: when the other phases' currents, at most V × A of real power
+// each, cannot carry the exported total on their own (tolerance as in
+// phasePowersAddUp). A phase that may import counts as import,
+// phaseCurrentsA's safe side, since a reactive load can draw its whole
+// current beside exporting phases. false without usable phase currents.
+func (p phaseSample) signedPhasesA(state *State) ([]float64, bool) {
+	if p.meter == nil || state == nil {
+		return nil, false
 	}
-	if err := json.Unmarshal(r.Data, &d); err != nil {
-		return 0
+	amps, _, valid := phaseCurrentsA(p.meter, state, p.totalW)
+	if !valid || len(amps) == 0 {
+		return nil, false
 	}
-	// Use absolute magnitude — drivers like Pixii decode per-phase amps
-	// as signed i16, so export shows up as negative numbers and a naive
-	// `*p > maxA` walk starting from 0 leaves maxA = 0 (no fire) even
-	// when a phase is at -17 A. The fuse trips on current magnitude
-	// regardless of direction, and the caller attributes the overage
-	// to the active aggregate-grid direction.
-	phaseAmps := [...]*float64{d.L1A, d.L2A, d.L3A}
-	phases := state.SiteFusePhases
-	if phases > len(phaseAmps) {
-		phases = len(phaseAmps)
+	exports := p.totalW < 0
+	var sumW float64
+	for _, a := range amps {
+		exports = exports && a >= 0
+		sumW += a * state.SiteFuseVoltage
 	}
-	maxA := 0.0
-	for i := 0; i < phases; i++ {
-		p := phaseAmps[i]
-		if p == nil {
+	if !exports {
+		return amps, true
+	}
+	tolW := math.Max(250, sumW/10)
+	for i, a := range amps {
+		if sumW-a*state.SiteFuseVoltage < -p.totalW-tolW {
+			amps[i] = -a
+		}
+	}
+	return amps, true
+}
+
+// unshownBatteryW is the batteries' increase the site meter may not show
+// yet: each battery's latest order less the least the meter may show of it,
+// the lowest order of the last evSettle (as pendingBatteryCommandsW) or the
+// lowest of the battery's own readings over that time, the current one
+// included. A battery that ramps slower than evSettle has not reached an
+// order older than evSettle, so the order stays unshown until evSettle after
+// the battery reads it.
+func (s *State) unshownBatteryW(now time.Time, store *telemetry.Store) float64 {
+	var unshown float64
+	for driver, log := range s.batteryCommands {
+		low, _, latest, ok := log.span(now)
+		if !ok {
 			continue
 		}
-		a := math.Abs(*p)
-		if a > maxA {
-			maxA = a
+		if read, _, _, seen := s.batteryReadings[driver].span(now); seen {
+			low = math.Min(low, read)
 		}
+		if w, _, live := store.OnlineRawW(driver, telemetry.DerBattery); live {
+			low = math.Min(low, w)
+		}
+		unshown += math.Max(0, latest-low)
 	}
-	threshold := state.SiteFuseAmps - state.SiteFuseSafetyA
-	if threshold < 0 {
-		threshold = 0
-	}
-	if maxA <= threshold {
-		return 0
-	}
-	return (maxA - threshold) * state.SiteFuseVoltage
+	return unshown
 }
 
-// perPhaseReliefW converts a worst-phase overage into the AGGREGATE
-// battery action needed to clear it. One conversion, one law: a battery
-// spreads its action evenly across the site's phases, so each watt of
-// aggregate action relieves 1/SiteFusePhases watts on the worst phase,
-// and an overage of N watts needs N × SiteFusePhases watts of action.
-//
-// The phase count is the site's, from config — not the constant 3 the
-// two call sites used to carry separately. On a 1Φ site the aggregate
-// meter and the single phase are the same wire, so demanding 3 × N
-// there overshoots by 2 × N and can push the grid through zero into a
-// violation on the opposite side.
-//
-// Conservative for a 1Φ battery on a 3Φ site (Pixii Home etc.): it
-// over-corrects on the phases it does not sit on — less import/export
-// there, still safe.
-func perPhaseReliefW(store *telemetry.Store, state *State) float64 {
-	overage := perPhaseOverageW(store, state)
-	if overage <= 0 {
-		return 0
+// recordBatteryReadings logs each dispatched battery's reading for
+// unshownBatteryW.
+func (s *State) recordBatteryReadings(targets []DispatchTarget, store *telemetry.Store) {
+	if store == nil {
+		return
 	}
-	return overage * float64(state.SiteFusePhases)
+	now := s.now()
+	for _, t := range targets {
+		w, _, live := store.OnlineRawW(t.Driver, telemetry.DerBattery)
+		if !live {
+			continue
+		}
+		if s.batteryReadings == nil {
+			s.batteryReadings = map[string]commandLog{}
+		}
+		s.batteryReadings[t.Driver] = s.batteryReadings[t.Driver].add(now, w)
+	}
+}
+
+// fitBatteryRisesToFuse keeps battery charge rises inside the room the site
+// meter shows on its busiest phase: the working limit (fuseLineA) less the
+// phase's reading and less our own rises that reading may not show yet, the
+// chargers' offers (counted as evShownW does) and the batteries' orders
+// (unshownBatteryW). A three-phase battery puts its power evenly on
+// every phase. A rise is charge above the battery's latest order, or above
+// its reading before our first order. Holding an order is never a rise, and
+// a discharge we end uses room first. Nothing here cuts below the hold: an
+// overage is the relief's (applyFuseGuard, forceFuseDischarge), which reads
+// the battery's own power. Without usable phase currents the aggregate guard
+// is the check.
+func fitBatteryRisesToFuse(targets []DispatchTarget, store *telemetry.Store, state *State) []DispatchTarget {
+	if store == nil || state == nil || len(targets) == 0 || state.SiteFuseVoltage <= 0 || state.SiteFusePhases <= 0 {
+		return targets
+	}
+	meter := store.Get(state.SiteMeterDriver, telemetry.DerMeter)
+	if meter == nil {
+		return targets
+	}
+	amps, ok := livePhaseSample(store, state.SiteMeterDriver, meter).signedPhasesA(state)
+	if !ok {
+		return targets
+	}
+	now := state.now()
+	perA := state.SiteFuseVoltage * float64(state.SiteFusePhases)
+	unshownA := state.unshownBatteryW(now, store) / perA
+	for _, c := range state.evLimit.offers {
+		_, a := c.log.unshown(now, c.batterySettle())
+		unshownA += a // A one-phase offer may land on any phase.
+	}
+	worstA := math.Inf(-1)
+	for _, a := range amps {
+		worstA = math.Max(worstA, a)
+	}
+	roomW := (state.fuseLineA() - worstA - unshownA) * perA
+	holds := make([]float64, len(targets))
+	var riseW float64
+	for i, t := range targets {
+		var base float64
+		if _, _, latest, sent := state.batteryCommands[t.Driver].span(now); sent {
+			base = latest
+		} else if w, _, live := store.OnlineRawW(t.Driver, telemetry.DerBattery); live {
+			base = w
+		}
+		roomW -= math.Max(0, math.Min(0, t.TargetW)-math.Min(0, base))
+		holds[i] = math.Min(t.TargetW, math.Max(0, base))
+		riseW += t.TargetW - holds[i]
+	}
+	if riseW <= 0 || roomW >= riseW {
+		return targets
+	}
+	scale := math.Max(0, roomW) / riseW
+	out := append([]DispatchTarget(nil), targets...)
+	for i := range out {
+		if out[i].TargetW > holds[i] {
+			out[i].TargetW, out[i].Clamped = holds[i]+(out[i].TargetW-holds[i])*scale, true
+		}
+	}
+	return out
+}
+
+// moveW is the batteries' change from the raw power the phases hold to
+// the targets. The phase currents are raw, so the move is too. Each
+// battery's raw power comes live from the store and must be the reading in
+// batteries. false when a targeted battery has no reading, has gone
+// offline or has moved on to a newer reading: its power in the phases is
+// then unknown.
+//
+// sentW is the same change from the command each battery got in the last
+// dispatch, for a battery that got one, and from its reading otherwise.
+//
+// rawW is each battery's raw power in this reading.
+func (p phaseSample) moveW(state *State, targets []DispatchTarget, batteries map[string]*telemetry.DerReading) (moveW, sentW float64, rawW map[string]float64, ok bool) {
+	if p.store == nil {
+		return 0, 0, nil, false
+	}
+	rawW = make(map[string]float64, len(targets))
+	for _, t := range targets {
+		moveW += t.TargetW
+		sentW += t.TargetW
+		if _, seen := rawW[t.Driver]; seen {
+			continue
+		}
+		r := batteries[t.Driver]
+		if r == nil {
+			return 0, 0, nil, false
+		}
+		w, at, ok := p.store.OnlineRawW(t.Driver, telemetry.DerBattery)
+		if !ok || !at.Equal(r.UpdatedAt) {
+			return 0, 0, nil, false
+		}
+		rawW[t.Driver] = w
+		moveW -= w
+		if last, sent := state.lastDispatchedW(t.Driver); sent {
+			sentW -= last
+		} else {
+			sentW -= w
+		}
+	}
+	return moveW, sentW, rawW, true
+}
+
+// lastDispatchedW is the command driver got in the last dispatch, if it
+// got one.
+func (s *State) lastDispatchedW(driver string) (float64, bool) {
+	if s == nil {
+		return 0, false
+	}
+	log := s.batteryCommands[driver]
+	if len(log) == 0 || s.LastDispatch == nil || !log[len(log)-1].at.Equal(*s.LastDispatch) {
+		return 0, false
+	}
+	return log[len(log)-1].w, true
+}
+
+// phaseReliefForTargets is the relief that keeps every phase inside
+// fuseLineA once the targets replace the batteries' power. 0, 0 when that
+// power is unknown.
+//
+// The relief counts the batteries' move from their readings
+// (phaseFuseReliefW). A reading can lag the meter: the meter already shows
+// the battery at its last command while the reading still holds the power
+// before it. The phase then sits at the line, the reading shows no relief
+// in force, and the relief is taken back; on the next tick the reading
+// shows it and the relief goes on top of it. The order runs further out
+// each time. So a move from the last command may not pass the room the
+// meter shows either (phaseSentReliefW).
+//
+// The relief also counts on the meter showing the batteries' move. When it
+// does not, because the meter repeats one reading or the worst phase is one
+// the batteries do not reach, each tick finds the same overage and adds it
+// to a battery already moved for it: the order runs out to the battery's
+// limit. Once the meter fails to show a move it should
+// (phaseUnresponsive), the relief toward the worst phase stops. On a
+// meter that repeats its reading it stops at the last command. On a
+// battery off the worst phase it goes back to the batteries' power when
+// that phase last moved: what they moved since did not reach it, and it
+// pushes their own phase toward its line.
+func phaseReliefForTargets(p phaseSample, state *State, targets []DispatchTarget, batteries map[string]*telemetry.DerReading) (importW, exportW float64) {
+	moveW, sentW, rawW, ok := p.moveW(state, targets, batteries)
+	if !ok {
+		return 0, 0
+	}
+	importW, exportW = phaseFuseReliefW(p, state, moveW)
+	sentImportW, sentExportW := phaseSentReliefW(p, state, sentW)
+	importW, exportW = math.Max(importW, sentImportW), math.Max(exportW, sentExportW)
+	if amps, ok := p.signedPhasesA(state); ok {
+		if worst, stuck, backTo := state.phaseUnresponsive(amps, p.totalW, rawW); stuck {
+			capW := sentW
+			if backTo != nil {
+				capW = targetsMoveFromW(targets, backTo, rawW)
+			}
+			if worst > 0 {
+				importW = math.Min(importW, math.Max(0, capW))
+			} else {
+				exportW = math.Min(exportW, math.Max(0, -capW))
+			}
+		}
+	}
+	return importW, exportW
+}
+
+// targetsMoveFromW is the targets' change from the batteries' power in
+// from. A battery that from has not seen counts at its power in rawW.
+func targetsMoveFromW(targets []DispatchTarget, from, rawW map[string]float64) (moveW float64) {
+	seen := make(map[string]bool, len(targets))
+	for _, t := range targets {
+		moveW += t.TargetW
+		if seen[t.Driver] {
+			continue
+		}
+		seen[t.Driver] = true
+		if w, ok := from[t.Driver]; ok {
+			moveW -= w
+		} else {
+			moveW -= rawW[t.Driver]
+		}
+	}
+	return moveW
+}
+
+// phaseResponseA is the current a battery move must change on every phase
+// before any meter is sure to show it: one ampere, the step in which P1
+// meters report phase current. A phase that changed by less than half of
+// it has not moved.
+const phaseResponseA = 1.0
+
+// phaseResponse holds the readings phaseUnresponsive measures from, each
+// with the batteries' raw power at that reading: the one in which the
+// worst phase last moved (amps), and the one in which the meter's phases
+// or total last changed (changed: the phases, then the total). offPhase
+// is set once the batteries are found off the worst phase, phase
+// offPhaseAt, and holds until that phase's reference ends.
+type phaseResponse struct {
+	amps, changed     []float64
+	rawW, changedRawW map[string]float64
+	offPhase          bool
+	offPhaseAt        int
+}
+
+// phaseUnresponsive reports whether the meter fails to show the batteries
+// on the worst phase. worstA is the worst phase's signed current, +
+// import. It is stuck when the batteries' raw power has changed by
+// phaseResponseA or more per phase since either
+//
+//   - the meter last changed at all, phases or total: the meter repeats
+//     one reading (C5 makes such a meter stale). A P1 meter reports phase
+//     current in whole amperes, so a live one can repeat its phases while
+//     its total moves. backTo is nil: the relief holds the last command.
+//   - the worst phase last moved, while another phase moved by twice the
+//     even share of that change or more. A balanced battery moves each
+//     phase by that share, so this battery sits off the worst phase.
+//     backTo is the batteries' power when the worst phase last moved. The
+//     verdict holds until that reference ends, so the relief does not go
+//     out again once the batteries are back.
+//
+// A live meter on which the worst phase does not move is not enough: a
+// load on that phase can cancel the move, at once or step by step, and
+// there the relief must go on. The worst phase's reference ends when that
+// phase moves, when it is at or inside the line (fuseLineA), or when
+// another phase becomes the worst. Without the second, a reference kept
+// while the relief holds the phase at the line would count a load that
+// later changes on another phase against all the batteries moved since.
+func (s *State) phaseUnresponsive(amps []float64, totalW float64, rawW map[string]float64) (worstA float64, stuck bool, backTo map[string]float64) {
+	if s == nil || len(amps) == 0 {
+		return 0, false, nil
+	}
+	worst := 0
+	for i, a := range amps {
+		if math.Abs(a) > math.Abs(amps[worst]) {
+			worst = i
+		}
+	}
+	ref := &s.phaseResponse
+	perA := s.SiteFuseVoltage * float64(s.SiteFusePhases)
+	if changed := append(slices.Clone(amps), totalW); !slices.Equal(changed, ref.changed) {
+		ref.changed, ref.changedRawW = changed, maps.Clone(rawW)
+	}
+	if math.Abs(batteriesMovedW(&ref.changedRawW, rawW)) >= phaseResponseA*perA {
+		return amps[worst], true, nil
+	}
+	if len(ref.amps) != len(amps) || math.Abs(amps[worst]-ref.amps[worst]) >= phaseResponseA/2 ||
+		math.Abs(amps[worst]) <= s.fuseLineA() || (ref.offPhase && worst != ref.offPhaseAt) {
+		ref.amps, ref.rawW, ref.offPhase = slices.Clone(amps), maps.Clone(rawW), false
+		return amps[worst], false, nil
+	}
+	movedW := batteriesMovedW(&ref.rawW, rawW)
+	if ref.offPhase {
+		return amps[worst], true, ref.rawW
+	}
+	if math.Abs(movedW) < phaseResponseA*perA {
+		return amps[worst], false, nil
+	}
+	for i, a := range amps {
+		if i != worst && (a-ref.amps[i])/(movedW/perA) >= 2 {
+			ref.offPhase, ref.offPhaseAt = true, worst
+			return amps[worst], true, ref.rawW
+		}
+	}
+	return amps[worst], false, nil
+}
+
+// batteriesMovedW is the batteries' raw power change from ref. A battery
+// that ref has not seen joins it at its present power.
+func batteriesMovedW(ref *map[string]float64, rawW map[string]float64) (movedW float64) {
+	for driver, w := range rawW {
+		was, ok := (*ref)[driver]
+		if !ok {
+			if *ref == nil {
+				*ref = make(map[string]float64, len(rawW))
+			}
+			(*ref)[driver] = w
+			continue
+		}
+		movedW += w - was
+	}
+	return movedW
+}
+
+// phaseSentReliefW is the relief that keeps sentW, the batteries' move from
+// their last commands, inside the room the meter shows on each phase. A
+// phase already over the line has no room; its overage is
+// phaseFuseReliefW's. So this relief never asks for more than to stay at
+// the last command, and a battery that cannot reach its command does not
+// wind the relief up. With a phase over the export line, holding the last
+// command against the import line would pin that overage where it is, so
+// the import side gives way to phaseFuseReliefW's least-over move; the
+// same holds the other way round.
+func phaseSentReliefW(p phaseSample, state *State, sentW float64) (importW, exportW float64) {
+	amps, ok := p.signedPhasesA(state)
+	if !ok {
+		return 0, 0
+	}
+	perA := state.SiteFuseVoltage * float64(state.SiteFusePhases)
+	limitA := state.fuseLineA()
+	hi, lo := math.Inf(-1), math.Inf(1)
+	overImport, overExport := false, false
+	for _, a := range amps {
+		overImport, overExport = overImport || a > limitA, overExport || a < -limitA
+		a = math.Max(-limitA, math.Min(limitA, a)) + sentW/perA
+		hi, lo = math.Max(hi, a), math.Min(lo, a)
+	}
+	importW, exportW = math.Max(0, hi-limitA)*perA, math.Max(0, -limitA-lo)*perA
+	if importW < 1 || overExport {
+		importW = 0
+	}
+	if exportW < 1 || overImport {
+		exportW = 0
+	}
+	return importW, exportW
+}
+
+// phaseFuseReliefW is the aggregate battery move that brings every phase
+// inside the working limit, fuseLineA: the fuse less safety_margin_a, the
+// same line the car uses. importW asks for less charge or more
+// discharge, exportW for the reverse. moveW is the batteries' change from
+// the power this reading already holds (phaseSample.moveW); like the
+// relief, it spreads evenly over the site's phases.
+//
+// The phases are the meter's signed currents (signedPhasesA). When no move
+// fits every phase, the move leaves the worst phase least over, so on a
+// meter that gives each phase's direction a move never raises the current
+// on the phase it protects. Two limits remain: a meter without phase power
+// under an exporting total, where a phase the total does not force to
+// export is read as import, and a battery on one phase, which is read as
+// balanced. 0, 0 without usable phase currents.
+func phaseFuseReliefW(p phaseSample, state *State, moveW float64) (importW, exportW float64) {
+	amps, ok := p.signedPhasesA(state)
+	if !ok {
+		return 0, 0
+	}
+	perA := state.SiteFuseVoltage * float64(state.SiteFusePhases) // aggregate W per phase ampere
+	limitA := state.fuseLineA()
+	hi, lo := math.Inf(-1), math.Inf(1)
+	for _, a := range amps {
+		a += moveW / perA
+		hi, lo = math.Max(hi, a), math.Min(lo, a)
+	}
+	// The smallest shift that keeps every phase inside, or the middle one.
+	shiftA := math.Max(-limitA-lo, math.Min(0, limitA-hi))
+	if -limitA-lo > limitA-hi {
+		shiftA = -(hi + lo) / 2
+	}
+	importW, exportW = math.Max(0, -shiftA)*perA, math.Max(0, shiftA)*perA
+	// A target that fills the limit exactly can land a rounding error past it.
+	if importW < 1 {
+		importW = 0
+	}
+	if exportW < 1 {
+		exportW = 0
+	}
+	return importW, exportW
 }
 
 // applyPlanSignFloor enforces "executed battery total must agree in sign
 // with the plan's intent for this slot" — the safety rail described at
-// the call-site comment. Only active in planner_cheap / planner_arbitrage.
-// planner_self is excluded because its non-idle slots are live-reactive
-// self-consumption: plan sign must not prevent covering live import or
-// absorbing live export. When the sum of post-distribute, post-clamp
-// targets has the opposite sign to the active slot's plan intent, every
-// target is forced to zero (idle).
+// the call-site comment. Only active in the planner modes. When the sum
+// of post-distribute, post-clamp targets has the opposite sign to the
+// active slot's plan intent, every target is forced to zero (idle).
 //
-// Sources of plan intent (first-non-empty wins):
-//   - state.SlotDirective(now).BatteryEnergyWh — energy-allocation path
-//   - state.PlanTarget(now) "charge" mode → charge intent
-//   - state.PlanTarget(now) "self_consumption" with negative gridW →
-//     discharge-to-export intent (matches mpc.actionToSlot's mapping)
-//
-// If no source is available (no planner callbacks wired, or both
-// returned !ok) the floor is a no-op — there's no intent to compare
-// against. Threshold of 100 W matches mpc.IdleGateThresholdW so a
-// near-zero plan target counts as "idle, no opinion on sign".
+// The intent is the slot's planned battery energy. Without a directive
+// the floor is a no-op — there's no intent to compare against. A target
+// sum under 100 W counts as idle.
 func applyPlanSignFloor(targets []DispatchTarget, state *State) []DispatchTarget {
-	if len(targets) == 0 || state == nil || !state.Mode.IsPlannerMode() ||
-		state.Mode == ModePlannerSelf {
+	if len(targets) == 0 || state == nil || !state.Mode.IsPlannerMode() {
 		return targets
 	}
 	intent := planSignIntent(state)
@@ -3968,44 +4706,23 @@ func applyPlanSignFloor(targets []DispatchTarget, state *State) []DispatchTarget
 }
 
 // planSignIntent returns +1 for charge, -1 for discharge, 0 for idle /
-// unknown. Reads SlotDirective first (energy path), falls back to
-// PlanTarget (legacy path). Centralises the multi-source lookup so the
-// floor and any future intent-aware code stay aligned.
+// unknown.
 func planSignIntent(state *State) int {
-	const idleWh = 50.0     // a near-zero per-slot energy is idle, not signed
-	const idleGridW = 100.0 // matches mpc.IdleGateThresholdW for sign decisions
-	if state.SlotDirective != nil {
-		if dir, ok := planDirectiveForIntent(state); ok {
-			if dir.intentEnergyWh() > idleWh {
-				// A charge-from-PV-surplus slot has no hard charge commitment
-				// (see coverLoadChargeSlot) — report idle intent so the sign
-				// floor doesn't clamp a legitimate cover-load discharge.
-				if coverLoadChargeSlot(state, dir) {
-					return 0
-				}
-				return +1
-			}
-			if dir.intentEnergyWh() < -idleWh {
-				return -1
-			}
+	const idleWh = 50.0 // a near-zero per-slot energy is idle, not signed
+	dir, ok := planDirectiveForIntent(state)
+	switch {
+	case !ok:
+		return 0
+	case dir.intentEnergyWh() > idleWh:
+		// A charge-from-PV-surplus slot has no hard charge commitment
+		// (see coverLoadChargeSlot) — report idle intent so the sign
+		// floor doesn't clamp a legitimate cover-load discharge.
+		if coverLoadChargeSlot(state, dir) {
 			return 0
 		}
-	}
-	if state.PlanTarget != nil {
-		if modeStr, gridW, ok := planTargetForIntent(state); ok {
-			switch Mode(modeStr) {
-			case ModeCharge:
-				return +1
-			case ModeSelfConsumption:
-				// mpc.actionToSlot encodes a planned discharge-to-export
-				// as ("self_consumption", negative_grid_w). Mirror that
-				// mapping here: negative grid target = discharge intent.
-				if gridW < -idleGridW {
-					return -1
-				}
-				return 0
-			}
-		}
+		return +1
+	case dir.intentEnergyWh() < -idleWh:
+		return -1
 	}
 	return 0
 }
@@ -4031,15 +4748,53 @@ func fuseSaverEarlyExit(
 	driverCapacities map[string]float64,
 	fuseMaxW float64,
 ) []DispatchTarget {
-	out := fuseSaverFromLivePower(store, state, driverCapacities, fuseMaxW)
+	out, live := fuseSaverAtLivePower(store, state, driverCapacities, fuseMaxW)
 	out = state.stopFullBatteries(out, store, driverCapacities)
 	if out == nil || state == nil {
 		return out
 	}
+	// The early path starts from live power, so relief is discharge below
+	// the live power the decision read. Without a command the last one
+	// stands, and so does its relief.
+	state.recordFuseRelief(live, out)
 	state.LastTargets = out
 	now := state.now()
 	state.LastDispatch = &now
 	return out
+}
+
+// siteMeterHeld reports whether the site meter has no sample newer than the
+// one the last dispatch acted on. A failed poll keeps the old reading and its
+// UpdatedAt, and the dispatch gate passes it until the watchdog expires. Acting
+// on it again moves the battery one more held error each tick: a held +2 kW
+// import wound a battery to -10 kW in ten ticks while the site exported 8 kW.
+// A failed read does not count by itself: a poll that emits and then errors
+// still delivers a new sample.
+// The EV fuse limit follows the same rule (ev_fuse_budget.go).
+func (s *State) siteMeterHeld(meter *telemetry.DerReading) bool {
+	if meter == nil {
+		return false
+	}
+	if !meter.UpdatedAt.After(s.dispatchMeterAt) {
+		return true
+	}
+	s.dispatchMeterAt = meter.UpdatedAt
+	return false
+}
+
+// holdTowardZero keeps each target between 0 and the last command sent to
+// that battery. Without a new meter sample, dispatch may stop or reduce a
+// battery but must not raise one. A battery with no earlier command gets 0.
+func holdTowardZero(targets []DispatchTarget, prev map[string]float64) []DispatchTarget {
+	for i := range targets {
+		p := prev[targets[i].Driver]
+		w := math.Max(math.Min(targets[i].TargetW, math.Max(p, 0)), math.Min(p, 0))
+		if w != targets[i].TargetW {
+			targets[i].TargetW = w
+			targets[i].Clamped = true
+		}
+	}
+	return targets
 }
 
 // holdFleetAtZero builds the forced-idle command set: 0 W for every battery
@@ -4063,7 +4818,7 @@ func holdFleetAtZero(store *telemetry.Store, capacities map[string]float64) []Di
 	out := make([]DispatchTarget, 0, len(capacities))
 	for name := range capacities {
 		h := store.DriverHealth(name)
-		if h == nil || !h.IsOnline() {
+		if h == nil || !h.CanControl() {
 			continue
 		}
 		if r := store.Get(name, telemetry.DerBattery); r == nil {
@@ -4081,10 +4836,10 @@ func fuseTargetBounds(r *telemetry.DerReading, lim PowerLimits) (lower, upper fl
 	lower = -lim.dischargeCap()
 	upper = lim.chargeCap()
 	dischargeBlocked, chargeBlocked := batteryDirectionBlocks(r.Data)
-	if r.SoC == nil || *r.SoC < 0.05 || dischargeBlocked {
+	if r.SoC == nil || *r.SoC <= lim.socFloor() || dischargeBlocked {
 		lower = 0
 	}
-	if chargeBlocked {
+	if chargeBlocked || r.SoC != nil && *r.SoC >= readingChargeCeiling(r, lim) {
 		upper = 0
 	}
 	return lower, upper
@@ -4110,7 +4865,7 @@ func fleetAtLivePower(
 	readings = make(map[string]*telemetry.DerReading, len(capacities))
 	for name := range capacities {
 		h := store.DriverHealth(name)
-		if h == nil || !h.IsOnline() {
+		if h == nil || !h.CanControl() {
 			continue
 		}
 		r := store.Get(name, telemetry.DerBattery)
@@ -4352,7 +5107,7 @@ func fuseSnapshotStillCurrent(
 	for driver, captured := range batteryReadings {
 		r := store.Get(driver, telemetry.DerBattery)
 		h := store.DriverHealth(driver)
-		if captured == nil || r == nil || h == nil || !h.IsOnline() || !r.UpdatedAt.Equal(captured.UpdatedAt) {
+		if captured == nil || r == nil || h == nil || !h.CanControl() || !r.UpdatedAt.Equal(captured.UpdatedAt) {
 			return false
 		}
 		fresh[driver] = r
@@ -4362,7 +5117,7 @@ func fuseSnapshotStillCurrent(
 		if r == nil {
 			return false
 		}
-		lower, upper := fuseTargetBounds(r, state.DriverLimits[target.Driver])
+		lower, upper := fuseTargetBounds(r, state.limits()[target.Driver])
 		if target.TargetW < lower || target.TargetW > upper {
 			return false
 		}
@@ -4383,24 +5138,38 @@ func fuseSaverFromLivePower(
 	driverCapacities map[string]float64,
 	fuseMaxW float64,
 ) []DispatchTarget {
+	out, _ := fuseSaverAtLivePower(store, state, driverCapacities, fuseMaxW)
+	return out
+}
+
+// fuseSaverAtLivePower is fuseSaverFromLivePower that also returns the live
+// power of each online battery it started from, so the caller records relief
+// against the same reading the decision used.
+func fuseSaverAtLivePower(
+	store *telemetry.Store,
+	state *State,
+	driverCapacities map[string]float64,
+	fuseMaxW float64,
+) (out, rawLive []DispatchTarget) {
 	if fuseMaxW <= 0 || len(driverCapacities) == 0 || store == nil || state == nil {
-		return nil
+		return nil, nil
 	}
 	meter := store.Get(state.SiteMeterDriver, telemetry.DerMeter)
 	if meter == nil {
-		return nil
+		return nil, nil
 	}
-	rawLive, safeBaseline, batteryReadings := fleetAtLivePower(store, driverCapacities, state.DriverLimits)
+	rawLive, safeBaseline, batteryReadings := fleetAtLivePower(store, driverCapacities, state.limits())
 	if len(rawLive) == 0 {
-		return nil
+		return nil, nil
 	}
 	// A command-safe baseline may differ from the live snapshot even when the
 	// site is safe. Preserve the deadband in that case: this early-return path
 	// exists to answer a fuse condition, not to take control of an externally
 	// moved battery merely because its reading sits outside a command cap.
-	requiredRelief := fuseReliefFromSnapshot(rawLive, batteryReadings, meter, state, fuseMaxW, false)
+	phases := livePhaseSample(store, state.SiteMeterDriver, meter)
+	requiredRelief := fuseReliefFromSnapshot(rawLive, batteryReadings, meter, phases, state, fuseMaxW)
 	if requiredRelief <= 0 {
-		return nil
+		return nil, nil
 	}
 	_, _, predictedRaw := predictedGridFromSnapshot(rawLive, batteryReadings, meter)
 	maxRelief := predictedRaw + state.effectiveExportCeilingW(fuseMaxW)
@@ -4408,15 +5177,15 @@ func fuseSaverFromLivePower(
 		rawLive,
 		safeBaseline,
 		batteryReadings,
-		state.DriverLimits,
+		state.limits(),
 		driverCapacities,
 		requiredRelief,
 		maxRelief,
 	)
 	if len(safeBaseline) == 0 {
-		return nil
+		return nil, nil
 	}
-	out := forceFuseDischargeWithSnapshot(safeBaseline, batteryReadings, meter, state, driverCapacities, fuseMaxW, true)
+	out = forceFuseDischargeWithSnapshot(safeBaseline, batteryReadings, meter, phases, state, driverCapacities, fuseMaxW)
 	rawByDriver := make(map[string]DispatchTarget, len(rawLive))
 	for _, t := range rawLive {
 		rawByDriver[t.Driver] = t
@@ -4425,12 +5194,12 @@ func fuseSaverFromLivePower(
 		rawTarget, ok := rawByDriver[t.Driver]
 		if !ok || t.TargetW != rawTarget.TargetW || t.Clamped != rawTarget.Clamped {
 			if !fuseSnapshotStillCurrent(store, state, meter.UpdatedAt, batteryReadings, out) {
-				return nil
+				return nil, nil
 			}
-			return out
+			return out, rawLive
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 // fuseReliefFromSnapshot returns the import-side relief required for one
@@ -4439,47 +5208,49 @@ func fuseReliefFromSnapshot(
 	targets []DispatchTarget,
 	batteryReadings map[string]*telemetry.DerReading,
 	meter *telemetry.DerReading,
+	phases phaseSample,
 	state *State,
 	fuseMaxW float64,
-	accountPhaseTargetDelta bool,
 ) float64 {
+	overage, _ := fuseReliefPartsFromSnapshot(targets, batteryReadings, meter, phases, state, fuseMaxW)
+	return overage
+}
+
+// fuseReliefPartsFromSnapshot also returns limitOnlyW, the part of the relief
+// that only the hour's import limit asks for.
+func fuseReliefPartsFromSnapshot(
+	targets []DispatchTarget,
+	batteryReadings map[string]*telemetry.DerReading,
+	meter *telemetry.DerReading,
+	phases phaseSample,
+	state *State,
+	fuseMaxW float64,
+) (overage, limitOnlyW float64) {
 	if fuseMaxW <= 0 || len(targets) == 0 || state == nil {
-		return 0
+		return 0, 0
 	}
 
-	currentBat, sumTarget, predicted := predictedGridFromSnapshot(targets, batteryReadings, meter)
-	currentGrid := 0.0
-	if meter != nil {
-		currentGrid = meter.SmoothedW
-	}
+	_, _, predicted := predictedGridFromSnapshot(targets, batteryReadings, meter)
 
 	// The fuse acts on every reading. The hour's import limit is a budget:
 	// the part of its overage that an EV cut we sent will remove waits for
 	// that cut while the meter may not show it yet. Relief for the same watts
 	// would discharge the battery into export once the cut lands (#1674).
-	// Per-phase relief remains fuse-only and may act only while the matching
-	// aggregate meter sample is on the import side.
+	// Per-phase relief is fuse-only.
 	fuseW := math.Max(0, fuseMaxW-state.fuseSafetyMarginW())
-	overage := predicted - fuseW
+	overage = predicted - fuseW
+	limitOverage := math.Inf(-1)
 	if ceilingW := state.effectiveImportCeilingW(fuseMaxW); ceilingW < fuseW {
-		overage = math.Max(overage, predicted-ceilingW-state.pendingEVCutW())
+		limitOverage = predicted - ceilingW - state.pendingEVCutW()
 	}
-	if currentGrid >= 0 {
-		relief := perPhaseOverageReadingW(meter, state) * float64(state.SiteFusePhases)
-		if relief > 0 && accountPhaseTargetDelta {
-			// The early fuse baseline can only hold or reduce each included
-			// target. Count that import reduction against the raw phase relief so
-			// a command-cap clamp is not followed by the same correction twice.
-			relief += sumTarget - currentBat
-			if relief < 0 {
-				relief = 0
-			}
-		}
-		if relief > overage {
-			overage = relief
-		}
+	if phaseW, _ := phaseReliefForTargets(phases, state, targets, batteryReadings); phaseW > overage {
+		overage = phaseW
 	}
-	return overage
+	if limitOverage > overage {
+		limitOnlyW = math.Max(0, limitOverage-math.Max(0, overage))
+		overage = limitOverage
+	}
+	return overage, limitOnlyW
 }
 
 // predictedGridFromSnapshot holds non-targeted site power constant and replaces
@@ -4531,7 +5302,7 @@ func forceFuseDischarge(
 		readings[target.Driver] = store.Get(target.Driver, telemetry.DerBattery)
 	}
 	meter := store.Get(state.SiteMeterDriver, telemetry.DerMeter)
-	return forceFuseDischargeWithSnapshot(targets, readings, meter, state, driverCapacities, fuseMaxW, false)
+	return forceFuseDischargeWithSnapshot(targets, readings, meter, livePhaseSample(store, state.SiteMeterDriver, meter), state, driverCapacities, fuseMaxW)
 }
 
 // forceFuseDischargeWithSnapshot keeps all math for one decision on the same
@@ -4541,15 +5312,15 @@ func forceFuseDischargeWithSnapshot(
 	targets []DispatchTarget,
 	batteryReadings map[string]*telemetry.DerReading,
 	meter *telemetry.DerReading,
+	phases phaseSample,
 	state *State,
 	driverCapacities map[string]float64,
 	fuseMaxW float64,
-	accountPhaseTargetDelta bool,
 ) []DispatchTarget {
 	if fuseMaxW <= 0 || len(targets) == 0 || state == nil {
 		return targets
 	}
-	overage := fuseReliefFromSnapshot(targets, batteryReadings, meter, state, fuseMaxW, accountPhaseTargetDelta)
+	overage, limitOnlyW := fuseReliefPartsFromSnapshot(targets, batteryReadings, meter, phases, state, fuseMaxW)
 	if overage <= 0 {
 		return targets
 	}
@@ -4562,13 +5333,12 @@ func forceFuseDischargeWithSnapshot(
 		overage = exportRoom
 	}
 
-	type slot struct {
-		idx      int
-		headroom float64
-	}
-	slots := make([]slot, 0, len(targets))
-	var totalHeadroom float64
+	// The fuse may discharge down to the SoC floor. The hour's import limit
+	// is a bill, not a breaker: its extra part also keeps the boost reserve.
+	lowers := make([]float64, len(targets))
+	limitLowers := make([]float64, len(targets))
 	for i, t := range targets {
+		lowers[i], limitLowers[i] = math.Inf(1), math.Inf(1)
 		cap, ok := driverCapacities[t.Driver]
 		if !ok || cap <= 0 {
 			continue
@@ -4577,46 +5347,56 @@ func forceFuseDischargeWithSnapshot(
 		if r == nil {
 			continue
 		}
-		lower, _ := fuseTargetBounds(r, state.DriverLimits[t.Driver])
+		lowers[i], _ = fuseTargetBounds(r, state.limits()[t.Driver])
+		limitLowers[i] = math.Max(lowers[i], boostReserveLowerW(r, cap, state))
+	}
+	// Give the limit-only part first to the batteries above the reserve.
+	// The fuse part then takes what is left down to the SoC floor, so a
+	// battery under the reserve still serves the fuse and the total is
+	// never less than in the other order.
+	fusePartW := math.Max(0, overage-limitOnlyW)
+	out := allocateFuseRelief(targets, overage-fusePartW, limitLowers)
+	return allocateFuseRelief(out, fusePartW, lowers)
+}
+
+// allocateFuseRelief subtracts reliefW from the targets in proportion to
+// each one's room above its lower bound.
+func allocateFuseRelief(targets []DispatchTarget, reliefW float64, lowers []float64) []DispatchTarget {
+	if reliefW <= 0 {
+		return targets
+	}
+	var totalHeadroom float64
+	for i, t := range targets {
 		// Relief subtracts from the current target. Its full safe travel is
 		// the distance to the current lower command bound. A live positive
 		// target contributes charge cancellation even when SoC or the driver
 		// blocks discharge, but the target cannot cross below 0 W in that case.
-		room := t.TargetW - lower
-		if room <= 0 {
-			continue
+		if room := t.TargetW - lowers[i]; room > 0 {
+			totalHeadroom += room
 		}
-		slots = append(slots, slot{idx: i, headroom: room})
-		totalHeadroom += room
 	}
 	if totalHeadroom <= 0 {
 		return targets
 	}
-
-	allocate := overage
-	if allocate > totalHeadroom {
-		allocate = totalHeadroom
-	}
-
+	allocate := math.Min(reliefW, totalHeadroom)
 	out := make([]DispatchTarget, len(targets))
 	copy(out, targets)
-	for _, s := range slots {
-		share := allocate * (s.headroom / totalHeadroom)
+	for i, t := range targets {
+		room := t.TargetW - lowers[i]
+		if room <= 0 {
+			continue
+		}
 		// Subtract from the current target. Replacing a charge with -share
 		// removed the charge twice and discharged more than the overage.
-		out[s.idx].TargetW -= share
-		out[s.idx].Clamped = true
+		out[i].TargetW -= allocate * (room / totalHeadroom)
+		out[i].Clamped = true
 	}
 	return out
 }
 
 // evInMeterW is EV load the meter is sure to contain: the operator's declared
-// load plus the lowest managed offer of the last evSettle. This tick's new
-// offer is not in it yet. Charger readings take no part in the fuse share.
+// load plus the managed offers already shown (evShownW). Charger readings
+// take no part in the fuse share.
 func (s *State) evInMeterW() float64 {
-	low, _, _, ok := s.evOffers.span(s.now())
-	if !ok {
-		low = 0
-	}
-	return s.ManualEVChargingW + math.Max(0, low)
+	return s.ManualEVChargingW + s.evShownW(s.now())
 }
