@@ -51,15 +51,17 @@ func TestADayOfPlansTakesLittleRoom(t *testing.T) {
 	}
 }
 
-// Plans that an older release stored stay in reach beside the new ones until
-// they are a week old.
+// Plans that v0.199 and before stored, with the whole snapshot as text and no
+// json_gz, stay in reach beside the new ones until they are a week old. A
+// step back to such a release finds the solver part of the new ones in json.
 func TestPlansOfTheReleaseBeforeStayInReach(t *testing.T) {
 	st := openTestStore(t)
 	now := time.Now().UnixMilli()
 	hour := time.Hour.Milliseconds()
 	old := func(ts int64, js string) {
 		t.Helper()
-		if _, err := st.db.Exec(`INSERT INTO planner_diagnostics VALUES (?,'scheduled','SE3',10,96,?)`, ts, js); err != nil {
+		if _, err := st.db.Exec(`INSERT INTO planner_diagnostics
+			(ts_ms, reason, zone, total_cost_ore, horizon_slots, json) VALUES (?,'scheduled','SE3',10,96,?)`, ts, js); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -73,6 +75,11 @@ func TestPlansOfTheReleaseBeforeStayInReach(t *testing.T) {
 		if err := st.SaveDiagnostic(now-ago*hour, "manual", "SE3", 20, 192, js); err != nil {
 			t.Fatal(err)
 		}
+	}
+	var plain string
+	if err := st.db.QueryRow(`SELECT json FROM planner_diagnostics WHERE ts_ms = ?`, now-3*hour).Scan(&plain); err != nil ||
+		plain != `{"solver":{"engine":"energyplan","solve_ms":5000}}` {
+		t.Errorf("json of a new plan, as v0.199 reads it: %q, %v", plain, err)
 	}
 	if err := st.MaintainPlainHistory(context.Background(), time.UnixMilli(now)); err != nil {
 		t.Fatal(err)

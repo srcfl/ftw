@@ -15,14 +15,6 @@ import (
 // Plain history maintenance deletes older rows.
 const DiagnosticsRecentRetention = 7 * 24 * time.Hour
 
-// storedPlans are the snapshots from planner_plans, and those that an older
-// release left in planner_diagnostics until they have aged out. json holds at
-// least the solver's part of each snapshot.
-const storedPlans = `(
-	SELECT ts_ms, reason, zone, total_cost_ore, horizon_slots, solver_json AS json FROM planner_plans
-	UNION ALL
-	SELECT ts_ms, reason, zone, total_cost_ore, horizon_slots, json FROM planner_diagnostics)`
-
 // DiagnosticSummary is the light-weight row the timeline UI consumes. No
 // full JSON blob — the UI fetches that on demand via LoadDiagnosticAt.
 type DiagnosticSummary struct {
@@ -48,8 +40,9 @@ func (s *Store) SaveDiagnostic(tsMs int64, reason, zone string,
 	if tsMs <= 0 {
 		return fmt.Errorf("SaveDiagnostic: ts_ms must be positive")
 	}
-	// What the summaries read stays plain text. The rest is some 95 kB of JSON
-	// in each replan, which gzip makes ten times smaller.
+	// What the summaries read, and what v0.199 and before read after a step
+	// back, stays plain text in json. The whole snapshot is some 95 kB of
+	// JSON in each replan, which gzip makes ten times smaller.
 	var facts struct {
 		Solver json.RawMessage `json:"solver,omitempty"`
 	}
@@ -67,14 +60,14 @@ func (s *Store) SaveDiagnostic(tsMs int64, reason, zone string,
 		return err
 	}
 	_, err = s.db.Exec(
-		`INSERT INTO planner_plans
-		 (ts_ms, reason, zone, total_cost_ore, horizon_slots, solver_json, json_gz)
+		`INSERT INTO planner_diagnostics
+		 (ts_ms, reason, zone, total_cost_ore, horizon_slots, json, json_gz)
 		 VALUES (?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT (ts_ms) DO UPDATE SET
 		   reason=excluded.reason, zone=excluded.zone,
 		   total_cost_ore=excluded.total_cost_ore,
 		   horizon_slots=excluded.horizon_slots,
-		   solver_json=excluded.solver_json, json_gz=excluded.json_gz`,
+		   json=excluded.json, json_gz=excluded.json_gz`,
 		tsMs, reason, zone, totalCostOre, horizonSlots, string(solver), packed.Bytes())
 	return err
 }
@@ -86,7 +79,7 @@ func (s *Store) LoadDiagnosticsInRange(sinceMs, untilMs int64,
 	limit int) ([]DiagnosticSummary, error) {
 	var args []any
 	q := `SELECT ts_ms, reason, zone, total_cost_ore, horizon_slots
-	      FROM ` + storedPlans + `
+	      FROM planner_diagnostics
 	      WHERE ts_ms >= ? AND ts_ms <= ?
 	      ORDER BY ts_ms DESC`
 	args = append(args, sinceMs, untilMs)
@@ -132,7 +125,7 @@ func (s *Store) PlannerReplans(ctx context.Context, sinceMs, untilMs int64, limi
 	        COALESCE(json_extract(json, '$.solver.status'), ''),
 	        COALESCE(json_extract(json, '$.solver.fallback') = 1, 0),
 	        COALESCE(json_extract(json, '$.solver.fallback_reason'), '')
-	      FROM ` + storedPlans + ` WHERE ts_ms >= ? AND ts_ms <= ?
+	      FROM planner_diagnostics WHERE ts_ms >= ? AND ts_ms <= ?
 	      ORDER BY ts_ms DESC`
 	args := []any{sinceMs, untilMs}
 	if limit > 0 {
@@ -171,7 +164,7 @@ func (s *Store) PlannerDay(sinceMs int64) (plans int, slowestMs float64, fallbac
 		`SELECT COUNT(*),
 		        COALESCE(MAX(json_extract(json, '$.solver.solve_ms')), 0),
 		        COALESCE(SUM(json_extract(json, '$.solver.fallback') = 1), 0)
-		 FROM `+storedPlans+` WHERE ts_ms >= ?`, sinceMs).Scan(&plans, &slowestMs, &fallbacks)
+		 FROM planner_diagnostics WHERE ts_ms >= ?`, sinceMs).Scan(&plans, &slowestMs, &fallbacks)
 	return plans, slowestMs, fallbacks, err
 }
 
@@ -181,59 +174,60 @@ func (s *Store) PlannerDay(sinceMs int64) (plans int, slowestMs float64, fallbac
 // 02:00:00 and another at 02:15:00, then asking for 02:07:00 returns the
 // 02:00 snapshot. Returns (nil, nil) when no snapshot is ≤ tsMs.
 func (s *Store) LoadDiagnosticAt(tsMs int64) (*DiagnosticRow, error) {
-	var newest *DiagnosticRow
-	for _, q := range []string{
-		`SELECT ts_ms, reason, zone, total_cost_ore, horizon_slots, json_gz FROM planner_plans`,
-		`SELECT ts_ms, reason, zone, total_cost_ore, horizon_slots, json FROM planner_diagnostics`,
-	} {
-		var r DiagnosticRow
-		var data []byte
-		err := s.db.QueryRow(q+` WHERE ts_ms <= ? ORDER BY ts_ms DESC LIMIT 1`, tsMs).
-			Scan(&r.TsMs, &r.Reason, &r.Zone, &r.TotalCostOre, &r.HorizonSlots, &data)
-		if err == sql.ErrNoRows || err == nil && newest != nil && newest.TsMs >= r.TsMs {
-			continue
-		}
+	row := s.db.QueryRow(
+		`SELECT ts_ms, reason, zone, total_cost_ore, horizon_slots, json, json_gz
+		 FROM planner_diagnostics
+		 WHERE ts_ms <= ?
+		 ORDER BY ts_ms DESC
+		 LIMIT 1`, tsMs)
+	var r DiagnosticRow
+	var packed []byte
+	err := row.Scan(&r.TsMs, &r.Reason, &r.Zone,
+		&r.TotalCostOre, &r.HorizonSlots, &r.JSON, &packed)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if packed != nil { // NULL in a row from v0.199 and before
+		z, err := gzip.NewReader(bytes.NewReader(packed))
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("read planner snapshot of %d: %w", r.TsMs, err)
 		}
-		if z, err := gzip.NewReader(bytes.NewReader(data)); err == nil {
-			if data, err = io.ReadAll(z); err != nil {
-				return nil, fmt.Errorf("read planner snapshot of %d: %w", r.TsMs, err)
-			}
+		data, err := io.ReadAll(z)
+		if err != nil {
+			return nil, fmt.Errorf("read planner snapshot of %d: %w", r.TsMs, err)
 		}
 		r.JSON = string(data)
-		newest = &r
 	}
-	return newest, nil
+	return &r, nil
 }
 
 // pruneDiagnosticsBefore deletes snapshots older than cutoffMs in bounded
-// batches. The rows of an older release are 85-170 kB of JSON each, so one
+// batches. The rows of v0.199 and before are 85-170 kB of JSON each, so one
 // unbounded DELETE would free hundreds of MB inside a single write lock and
 // starve live writers, as in the 2026-07-16 prune incident. The IN-subquery
 // form works without the DELETE...LIMIT compile flag.
 func (s *Store) pruneDiagnosticsBefore(ctx context.Context, cutoffMs int64) (int64, error) {
 	const batch = 32
 	var deleted int64
-	for _, table := range []string{"planner_plans", "planner_diagnostics"} {
-		for {
-			if err := ctx.Err(); err != nil {
-				return deleted, err
-			}
-			res, err := s.db.ExecContext(ctx, `DELETE FROM `+table+` WHERE ts_ms IN (
-				SELECT ts_ms FROM `+table+` WHERE ts_ms < ? ORDER BY ts_ms LIMIT ?)`, cutoffMs, batch)
-			if err != nil {
-				return deleted, fmt.Errorf("delete old planner snapshots: %w", err)
-			}
-			n, _ := res.RowsAffected()
-			deleted += n
-			if n < batch {
-				break
-			}
-			if err := pauseMaintenance(ctx); err != nil {
-				return deleted, err
-			}
+	for {
+		if err := ctx.Err(); err != nil {
+			return deleted, err
+		}
+		res, err := s.db.ExecContext(ctx, `DELETE FROM planner_diagnostics WHERE ts_ms IN (
+			SELECT ts_ms FROM planner_diagnostics WHERE ts_ms < ? ORDER BY ts_ms LIMIT ?)`, cutoffMs, batch)
+		if err != nil {
+			return deleted, fmt.Errorf("delete old planner diagnostics: %w", err)
+		}
+		n, _ := res.RowsAffected()
+		deleted += n
+		if n < batch {
+			return deleted, nil
+		}
+		if err := pauseMaintenance(ctx); err != nil {
+			return deleted, err
 		}
 	}
-	return deleted, nil
 }
