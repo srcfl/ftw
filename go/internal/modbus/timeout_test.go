@@ -51,7 +51,7 @@ func slowSlave(t *testing.T, delay time.Duration) (string, int) {
 
 func TestADeviceSlowerThanItsTimeoutFailsAndALongerOneReadsIt(t *testing.T) {
 	host, port := slowSlave(t, 300*time.Millisecond)
-	short, err := DialWithTimeout(host, port, 1, false, 100*time.Millisecond)
+	short, err := DialDevice(host, port, 1, Options{Timeout: 100 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +60,7 @@ func TestADeviceSlowerThanItsTimeoutFailsAndALongerOneReadsIt(t *testing.T) {
 	}
 	short.Close()
 
-	long, err := DialWithTimeout(host, port, 1, false, 2*time.Second)
+	long, err := DialDevice(host, port, 1, Options{Timeout: 2 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +73,7 @@ func TestADeviceSlowerThanItsTimeoutFailsAndALongerOneReadsIt(t *testing.T) {
 
 func TestTheTimeoutSurvivesAReconnect(t *testing.T) {
 	host, port := slowSlave(t, 0)
-	c, err := DialWithTimeout(host, port, 1, false, 17*time.Second)
+	c, err := DialDevice(host, port, 1, Options{Timeout: 17 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +98,7 @@ func TestSharedHandlesKeepTheLongestTimeout(t *testing.T) {
 	if a.conn.client.timeout != modbusRequestTimeout {
 		t.Fatalf("default timeout %v", a.conn.client.timeout)
 	}
-	b, err := DialWithTimeout(host, port, 2, false, 12*time.Second)
+	b, err := DialDevice(host, port, 2, Options{Timeout: 12 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}

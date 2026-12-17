@@ -2039,7 +2039,7 @@ func sameDriverConfig(a, b config.Driver) bool {
 		return false
 	}
 	if aMb != nil && (aMb.Host != bMb.Host || aMb.Port != bMb.Port || aMb.UnitID != bMb.UnitID ||
-		aMb.TimeoutS != bMb.TimeoutS) {
+		aMb.TimeoutS != bMb.TimeoutS || aMb.SolarmanSerial != bMb.SolarmanSerial) {
 		return false
 	}
 	if !reflect.DeepEqual(a.Capabilities.Serial, b.Capabilities.Serial) ||

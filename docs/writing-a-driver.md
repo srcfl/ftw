@@ -48,6 +48,11 @@ current host API and the source of truth for it. Today it registers:
 | Serial | `serial_read` |
 | Crypto | `aes_gcm_decrypt` |
 
+A device behind a Solarman Wi-Fi logger uses the same `modbus_read`. Its
+connection has port 8899 and `capabilities.modbus.solarman_serial`, the
+logger's serial number; Core adds the logger's envelope and refuses every
+write.
+
 Some calls answer to two names. `srcfl/device-drivers` treats the Blixt L1 host
 API as its naming reference, so the canonical `write`, `write_registers` and
 `now_ms` names resolve to `modbus_write`, `modbus_write_multi` and `millis`.

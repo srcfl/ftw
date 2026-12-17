@@ -1076,6 +1076,10 @@ type ModbusConfig struct {
 	// default of 5 s. A late answer counts as a lost link, so a device whose
 	// answers take longer than this reads as offline.
 	TimeoutS int `yaml:"timeout_s,omitempty" json:"timeout_s,omitempty"`
+	// SolarmanSerial is the serial number on the Solarman Wi-Fi logger the
+	// device is behind, such as the one in a Deye microinverter; its port is
+	// 8899. FTW only reads such a device. Leave it out for plain Modbus TCP.
+	SolarmanSerial uint32 `yaml:"solarman_serial,omitempty" json:"solarman_serial,omitempty"`
 	// ProxyListen is the local Modbus TCP address FTW binds for this
 	// backend when modbus_proxy is enabled. Required when the site has
 	// more than one unique host:port; a single-endpoint site uses
