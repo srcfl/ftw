@@ -128,7 +128,36 @@ func (s *Store) SaveControlSpans(ctx context.Context, spans []*ControlSpan) erro
 			}
 			continue
 		}
-		// first_json never changes after the insert, so an update leaves it.
+		// A span keeps its start once written. Leaving start_ms out of the
+		// SET list keeps SQLite off the start index, and a span that still
+		// holds, writing its running numbers every few minutes, leaves end_ms
+		// out too and so the open-span index. If the stored start or end
+		// differs, the full update below runs. first_json never changes after
+		// the insert, so no update sets it.
+		set := `subject = ?, driver = ?, kind = ?, status = ?, reason = ?, severity = ?, mode = ?,
+				updated_ms = ?, samples = ?,
+				requested_n = ?, requested_min = ?, requested_max = ?, requested_sum = ?,
+				actual_n = ?, actual_min = ?, actual_max = ?, actual_sum = ?,
+				last_json = ?`
+		fast := append(append([]any{}, args[:7]...), args[9:len(args)-2]...)
+		fast = append(fast, args[len(args)-1])
+		where := ` WHERE id = ? AND start_ms = ? AND end_ms IS NULL`
+		if sp.EndMs != 0 {
+			set += `, end_ms = ?`
+			fast = append(fast, sp.EndMs)
+			where = ` WHERE id = ? AND start_ms = ?`
+		}
+		fast = append(fast, sp.ID, sp.StartMs)
+		res, err := tx.ExecContext(ctx, `UPDATE control_journal SET `+set+where, fast...)
+		if err != nil {
+			return fmt.Errorf("control journal: update %d: %w", sp.ID, err)
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return fmt.Errorf("control journal: update %d: %w", sp.ID, err)
+		} else if n == 1 {
+			ids[i] = sp.ID
+			continue
+		}
 		update := append(append([]any{}, args[:len(args)-2]...), args[len(args)-1], sp.ID)
 		if _, err := tx.ExecContext(ctx, `UPDATE control_journal SET
 				subject = ?, driver = ?, kind = ?, status = ?, reason = ?, severity = ?, mode = ?,
