@@ -23,6 +23,7 @@ type HistoryMaintenanceStatus struct {
 	RowsDone         int64                                 `json:"rows_done"`
 	RowsTotal        int64                                 `json:"rows_total,omitempty"`
 	UpdatedMS        int64                                 `json:"updated_ms,omitempty"`
+	ClockAheadMS     int64                                 `json:"clock_ahead_ms,omitempty"`
 	Work             map[string]HistoryMaintenanceProgress `json:"work,omitempty"`
 }
 
@@ -75,7 +76,8 @@ var historyStageForTest func(name string, ctx context.Context) (replaced bool, e
 // The caller serializes it with backup/restore. Each stage has a deadline; a
 // spent budget stays pending so the caller can resume, and real failures
 // remain visible.
-func (s *Store) maintainHistory(parent context.Context, now time.Time) error {
+// It counts every age from what clock returns.
+func (s *Store) maintainHistory(parent context.Context, clock func(context.Context) (time.Time, error)) error {
 	if !s.maintenanceRunMu.TryLock() {
 		if err := lockContext(parent, s.maintenanceRunMu.TryLock); err != nil {
 			return err
@@ -96,6 +98,7 @@ func (s *Store) maintainHistory(parent context.Context, now time.Time) error {
 	s.maintenanceStatusMu.Unlock()
 	var failures []error
 	pending := false
+	var now time.Time
 	type maintenanceStage struct {
 		name string
 		run  func() error
@@ -113,6 +116,17 @@ func (s *Store) maintainHistory(parent context.Context, now time.Time) error {
 			_, err := s.pruneDiagnosticsBefore(ctx, now.Add(-DiagnosticsRecentRetention).UnixMilli())
 			return err
 		}},
+	}
+	var err error
+	now, err = clock(ctx)
+	if err != nil {
+		// Without a time to count from, nothing may be deleted.
+		stages = nil
+		if parent.Err() == nil && ctx.Err() != nil {
+			pending = true
+		} else {
+			failures = append(failures, fmt.Errorf("clock: %w", err))
+		}
 	}
 	for _, stage := range stages {
 		s.maintenanceStatusMu.Lock()
@@ -162,7 +176,7 @@ func (s *Store) maintainHistory(parent context.Context, now time.Time) error {
 			s.maintenanceStatusMu.Unlock()
 		}
 	}
-	err := errors.Join(failures...)
+	err = errors.Join(failures...)
 	s.maintenanceStatusMu.Lock()
 	defer s.maintenanceStatusMu.Unlock()
 	s.maintenanceStatus.Phase = ""

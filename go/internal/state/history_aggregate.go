@@ -33,7 +33,7 @@ func (s *Store) EnableHistoryAggregation() error {
 	if w.status.Accepted != 0 {
 		return errors.New("history aggregation must be enabled before collection")
 	}
-	w.aggregateBeforeMS = through
+	w.aggregateBeforeMS, w.archivedThroughMS = through, through
 	s.aggregateHistory.Store(true)
 	return nil
 }
@@ -47,7 +47,9 @@ func (s *Store) reserveAggregateCutoff(cutoff int64) int64 {
 	for _, ts := range w.pendingMeasurementMS {
 		cutoff = min(cutoff, bucketStart(ts, ArchiveResolutionMS))
 	}
-	w.aggregateBeforeMS = max(w.aggregateBeforeMS, cutoff)
+	// It goes back with a clock that was set back, or every tick until that
+	// time comes again would be refused.
+	w.aggregateBeforeMS = max(w.archivedThroughMS, cutoff)
 	return cutoff
 }
 

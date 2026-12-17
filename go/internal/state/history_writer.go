@@ -68,6 +68,7 @@ type historyWriter struct {
 	mu                   sync.Mutex
 	status               HistoryWriterStatus
 	aggregateBeforeMS    int64
+	archivedThroughMS    int64 // never below this
 	pendingMeasurementMS map[string]int64
 	queue                chan historyBatch
 	changed              chan struct{}
