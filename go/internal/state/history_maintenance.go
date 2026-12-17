@@ -161,9 +161,12 @@ func (s *Store) maintainHistory(parent context.Context, clock func(context.Conte
 		stageErr := ctx.Err()
 		stop()
 		ctx = parentCtx
+		// The stages after a spent one still get their turn. A home whose
+		// buckets fill faster than one budget deletes them never reached
+		// them, and kept every plan snapshot it wrote.
 		if err != nil && parent.Err() == nil && stageErr != nil {
 			pending = true
-			break
+			continue
 		}
 		if err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", stage.name, err))

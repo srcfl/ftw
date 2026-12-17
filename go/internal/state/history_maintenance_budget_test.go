@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -42,7 +43,8 @@ func TestHistoryMaintenanceBudgetStaysPending(t *testing.T) {
 		if time.Since(started) > 2*time.Second {
 			t.Fatal("a spent stage budget blocked the maintenance turn")
 		}
-		if len(seen) != 1 || seen[0] != "plain_buckets" {
+		// A home whose buckets never fit one budget still gets the rest done.
+		if want := []string{"plain_buckets", "dashboard_rollup", "energy_rollup", "diagnostic_retention"}; !slices.Equal(seen, want) {
 			t.Fatalf("stages after the budget: %v", seen)
 		}
 		assertPending(t, s)
