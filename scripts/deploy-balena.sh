@@ -44,3 +44,7 @@ if [ "$want" != "$got" ]; then
 	exit 1
 fi
 echo "$fleet runs FTW $version, the published binary"
+
+# The fleet has the release now; a box flashed today still starts with the
+# image's. This only says so, since the deploy itself is done.
+scripts/check-box-image.sh || true
