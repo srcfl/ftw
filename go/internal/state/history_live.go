@@ -43,10 +43,11 @@ const (
 	// historyRetryMax is the longest rest between two tries at a history.db
 	// that refuses writes.
 	historyRetryMax = 5 * time.Minute
-	// historyStoreRows ends the transaction early when maintenance has changed
-	// this many rows. Its pages stay in memory until the commit, and 250,000
-	// rows of ts_buckets fill some 25 MB.
-	historyStoreRows = 250_000
+	// historyStoreBytes ends the transaction early when the pages it changed
+	// fill this much memory. They stay there until the commit. A count of rows
+	// does not bound them: deleting one day of one series from ts_buckets
+	// changes index pages of every series.
+	historyStoreBytes = 16 << 20
 	// historyWALBytes is how long the WAL may get before its pages go to
 	// history.db. Each commit changes many of the same pages, so a longer one
 	// writes less.
@@ -70,14 +71,12 @@ type liveHistory struct {
 	store *Store
 	// saveMu keeps saves and commits apart. Take it before historyWriteMu,
 	// which guards everything below.
-	saveMu sync.Mutex
-	conn   *sql.Conn
-	tx     *sql.Tx // nil from a commit to the next change
-	lost   bool    // the next transaction must be filled from the journal
-	// rowsBefore is SQLite's count of changed rows when the transaction began.
-	rowsBefore int64
-	window     seriesWindow
-	journal    historyJournal
+	saveMu  sync.Mutex
+	conn    *sql.Conn
+	tx      *sql.Tx // nil from a commit to the next change
+	lost    bool    // the next transaction must be filled from the journal
+	window  seriesWindow
+	journal historyJournal
 	// unsaved is what the journal lacks, after the sealed records on their way
 	// there.
 	unsaved liveRecord
@@ -222,9 +221,6 @@ func (l *liveHistory) begin(ctx context.Context) error {
  PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0; PRAGMA journal_size_limit=0`); err != nil {
 			return err
 		}
-	}
-	if err := l.conn.QueryRowContext(ctx, `SELECT total_changes()`).Scan(&l.rowsBefore); err != nil {
-		return err
 	}
 	tx, err := l.conn.BeginTx(ctx, nil)
 	l.tx = tx
@@ -453,9 +449,22 @@ func storeSlot(ts int64) int64 {
 
 // full reports that the transaction holds as much as it should. The caller
 // holds historyWriteMu.
-func (l *liveHistory) full(ctx context.Context) bool {
-	var rows int64
-	return l.tx != nil && l.tx.QueryRowContext(ctx, `SELECT total_changes()`).Scan(&rows) == nil && rows-l.rowsBefore > historyStoreRows
+func (l *liveHistory) full() bool {
+	return l.tx != nil && l.cacheBytes() > historyStoreBytes
+}
+
+// cacheBytes is the memory that the pages of history.db take on the live
+// connection. Clean ones beyond cache_size make room, so this is mostly the
+// pages that the transaction changed. The caller holds historyWriteMu.
+func (l *liveHistory) cacheBytes() int {
+	used := 0
+	_ = l.conn.Raw(func(c any) error {
+		if st, ok := c.(sqlite.DBStatus); ok {
+			used, _, _ = st.Status(sqlite.DBStatusCacheUsed, false)
+		}
+		return nil
+	})
+	return used
 }
 
 // due reports whether it is time to store history, or history.db is worth

@@ -242,7 +242,7 @@ func slowDeletes(t *testing.T, s *Store, cutoff int64, wait func(n int64) time.D
 // After each batch retention leaves the card alone for as long as it used it.
 func TestRetentionRestsAsLongAsItWorks(t *testing.T) {
 	t.Parallel()
-	const work = oldBucketTime + 50*time.Millisecond
+	const work = 300 * time.Millisecond
 	s, cutoff := expiredStore(t, 3)
 	batches := slowDeletes(t, s, cutoff, func(int64) time.Duration { return work })
 	start := time.Now()
@@ -252,4 +252,43 @@ func TestRetentionRestsAsLongAsItWorks(t *testing.T) {
 	if took, worked := time.Since(start), time.Duration(batches.Load())*work; batches.Load() < 3 || took < 2*worked {
 		t.Fatalf("%d batches worked %s of %s", batches.Load(), worked, took)
 	}
+}
+
+// A box that upgrades with old rows left to age out deletes them in the open
+// transaction, whose changed pages stay in memory until the commit. On a Pi
+// with 1 GB, they must not grow with the backlog or the number of series.
+func TestOldRowsKeepTheOpenTransactionSmall(t *testing.T) {
+	s := liveStore(t, t.TempDir()+"/state.db")
+	from := time.Now().UTC().Truncate(time.Hour).Add(-30 * 24 * time.Hour)
+	seedBuckets(t, s, 120, from, from.Add(10*time.Hour))
+	l := s.live.Load()
+	done := make(chan error, 1)
+	go func() { done <- s.maintainOldBuckets(context.Background(), time.Now()) }()
+	most := 0
+	for running := true; running; {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+			running = false
+		default:
+		}
+		s.historyWriteMu.Lock()
+		if l.tx != nil {
+			most = max(most, l.cacheBytes())
+		}
+		s.historyWriteMu.Unlock()
+		time.Sleep(time.Millisecond)
+	}
+	if err := s.FlushHistory(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if left := countBuckets(t, s, HistoryResolutionMS, 0, from.Add(10*time.Hour).UnixMilli()); left != 0 {
+		t.Fatalf("%d expired buckets left", left)
+	}
+	if most > historyStoreBytes+4<<20 {
+		t.Fatalf("the open transaction held %.1f MB of pages", float64(most)/1e6)
+	}
+	t.Logf("the open transaction held at most %.1f MB of pages", float64(most)/1e6)
 }

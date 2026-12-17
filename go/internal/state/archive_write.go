@@ -35,5 +35,5 @@ func (s *Store) tryArchiveBatch(ctx context.Context, write func(context.Context,
 		return false, err
 	}
 	l := s.live.Load()
-	return l != nil && l.full(ctx), nil
+	return l != nil && l.full(), nil
 }
