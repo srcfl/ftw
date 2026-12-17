@@ -5,10 +5,18 @@ ahead, controls against current measurements and shows what actually happened.
 Its default experience must be simple enough for a first-time user and good
 enough to earn the trust of someone who builds their own energy system.
 
-The product is a lean core: FTW Core and the Energy Planner. They are the
-primitives an agent or another automation needs in order to work with the
-home's energy system. Home Assistant, MQTT and a database the owner runs for
-their own analysis sit on top. Core does not absorb those tools.
+The product is a lean core: FTW Core and the Energy Planner, with device
+drivers for the equipment. They are the primitives an agent or another
+automation needs in order to work with the home's energy system. This is the
+hard part, and the one a household must be able to trust every day: a robust
+plan, safe control and device integrations that keep working. We spend our
+time there and make it as good as we can. It should work so well that nobody
+gains by building it themselves.
+
+Everything custom sits on top. People build it with their own agents or in a
+home automation system such as Home Assistant or Homey. MQTT and a database
+the owner runs for their own analysis sit there too. Core does not absorb
+those tools.
 
 FTW is agentic first. An owner sets up, configures and troubleshoots their
 home by asking their own AI assistant, which works through FTW's tools with
@@ -125,6 +133,9 @@ Recovery must establish that control works again before relying on it.
 
 ## Useful from the first day
 
+Anyone should be able to get started quickly and easily. FTW should then work
+well, every day.
+
 Discovery should obtain what the equipment can report. Ask only for what
 FTW cannot establish reliably. The user must confirm the main fuse limit and
 FTW needs a working site meter before active control.
@@ -158,11 +169,6 @@ For solar, the target is that "I have solar" is enough to start learning.
 Installed kWp is an optional starting estimate. Approximate user input must
 not permanently constrain a model when measurements support a better fit.
 Panel drawings, orientations and engineering knowledge are not prerequisites.
-
-STRÅNG, roof geometry and panel drawing are outside the selected Core scope.
-They may serve a future optional extension if a concrete need warrants it;
-the module boundary and delivery are not decided. Normal setup must work
-without choosing an irradiance source, azimuth or panel layout.
 
 Initial load and solar models must already support useful first-day planning.
 On-site learning improves them as evidence arrives. Elapsed days alone do
@@ -218,15 +224,20 @@ SoC is not proof that the requested percentage was reached.
 
 ## Comfort and heat
 
-The energy system serves household comfort. The first heat-pump phase reads
-data to improve load forecasts and planning; it leaves comfort control with
-the heat pump. Batteries and other flexible assets adapt around those needs.
+FTW controls the energy system, not comfort. A heating system is there for
+comfort, and its own control or the owner's home automation decides how warm
+the home is. FTW does not plan comfort.
 
-Later, support bounded heat storage where the installation makes it useful:
-for example, heating a buffer tank or hot water during cheap periods. That
-requires known storage and temperature bounds, a safe control path and a
-clear user goal. Do not make a detailed thermal model a setup requirement for
-every home, or turn data-only support into active heat control by implication.
+Other systems make the energy plan better by sharing what they know. A heat
+pump that tells FTW what it is about to do lets FTW plan the electricity
+around it. Weather, temperature and other data are welcome when they improve
+the forecast of what the home will use. FTW uses them to plan energy, never
+comfort.
+
+So FTW needs a simple way in. The automation lives in the other system, which
+reads prices and the plan from FTW and tells FTW what it plans to use. That is
+where an integration adds value. Prices and the plan go out today; a way to
+tell FTW about a coming load has not shipped.
 
 ## External automation and agents
 
@@ -249,31 +260,29 @@ acceptance and physical effect. Each tool says what it does and which right
 it needs. A refusal names the cause, the missing right and where the owner
 grants it, so neither the owner nor the assistant has to guess.
 
-Local access and cloud MCP access are part of the direction. Reuse the
-webapp's encrypted session and relay where they fit; verify the fit before
-adding another transport. Access requires the user's authorization and must
-be revocable. The relay and escrow stay unable to read site data. An
-authorized cloud agent is an endpoint that can read the data the user grants
-it; do not describe that access as blind. The box keeps operating when the
-agent, MCP service or network is unavailable.
+Agents need both local access and access through the cloud. Access requires
+the owner's authorization and must be revocable. An authorized cloud agent is
+an endpoint that can read the data the owner grants it; do not describe that
+access as blind. The box keeps operating when the agent, the MCP service or
+the network is unavailable.
 
-FTW Cloud is such an endpoint. It is proposed in
-[ADR 0008](docs/adr/0008-ftw-cloud.md) and has not shipped. The iPhone app is
-the way into it, and it may become a paid service. When an owner turns it on,
-the box sends Sourceful a signed, readable copy of what the owner enabled, so
-the app starts fast and its alerts, widgets and Live Activities work while it
-is closed. From the first pairing the box also links to FTW Cloud, so the
-phones reach it through one service: their encrypted session with the box
-rides through FTW Cloud as ciphertext it cannot read or forge, and the box
-judges every command as it does over the relay. For every linked home the
-service sees a stable home id, the box's address and when traffic goes, with
-the readable copy off too. FTW Cloud never chooses which actions a user is
-offered. Statistics need their own consent, off by default. This turns away
-from [#1323](https://github.com/srcfl/ftw/issues/1323), which asks that no
-feature need a Sourceful service: the iPhone app needs FTW Cloud, while the
-box does not. A household that does not want FTW Cloud runs the box itself,
-updates included, and uses the box's own page, the webapp over the blind
-relay and ntfy.
+FTW Cloud has shipped, and so have the FTW apps for iPhone, Apple Watch,
+Android and the web. The apps reach the box through FTW Cloud, and so do the
+owner's assistants, over MCP. An app's session with the box is encrypted, so
+FTW Cloud can neither read nor forge it, and the box judges every command.
+
+FTW Cloud is the owner's choice. While it is on, the box also sends Sourceful
+a signed, readable copy of the home, so the apps start fast and alerts,
+widgets and Live Activities work while they are closed. Project statistics are
+part of it. The service also sees a stable home id, the box's address and when
+traffic goes. It never chooses which actions a user is offered. It may become
+a paid service.
+
+The box does not need FTW Cloud. A household without it runs the box itself,
+updates included, and uses the box's own page and ntfy. The apps do need it,
+which turns away from [#1323](https://github.com/srcfl/ftw/issues/1323), a
+request that no feature need a Sourceful service.
+[ADR 0008](docs/adr/0008-ftw-cloud.md) holds the decisions.
 
 This document adds no new protocol operation, credential or access grant.
 New shared names belong in the contract registry and must ship with their
