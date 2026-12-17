@@ -287,6 +287,9 @@ func TestOldRowsKeepTheOpenTransactionSmall(t *testing.T) {
 	if left := countBuckets(t, s, HistoryResolutionMS, 0, from.Add(10*time.Hour).UnixMilli()); left != 0 {
 		t.Fatalf("%d expired buckets left", left)
 	}
+	if most == 0 {
+		t.Fatal("the live connection reports no cache in use, so the open transaction would never end for its size")
+	}
 	if most > historyStoreBytes+4<<20 {
 		t.Fatalf("the open transaction held %.1f MB of pages", float64(most)/1e6)
 	}
