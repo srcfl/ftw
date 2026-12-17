@@ -72,9 +72,11 @@ type Controller struct {
 	tickDirectiveOK     bool
 	tickDirective       Directive
 	// savedOffers mirrors each loadpoint's last order kept across restarts.
-	savedOffers  map[string]savedOffer
-	fuseDemandMu sync.RWMutex
-	fuseDemands  []FuseDemand
+	savedOffers map[string]savedOffer
+	// unsavedOffers holds a rise saveOffer left for the next minute.
+	unsavedOffers map[string]savedOffer
+	fuseDemandMu  sync.RWMutex
+	fuseDemands   []FuseDemand
 
 	// siteSurplusForEVW is live PV left after house load and battery soak.
 	// A false reading pauses surplus_only rather than guessing an import.

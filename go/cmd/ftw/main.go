@@ -3147,6 +3147,9 @@ func main() {
 			cloudLink.Bye(cloudwire.ByeShutdown, cloudByeWait)
 			markNativeCleanExit(nativeRoot)
 			ctrlJournal.shutdown()
+			// A charger order a rise left for the minute is written now;
+			// the deferred close of evWrites commits it.
+			lpController.SaveOffersOnStop()
 			flushLogDigest(context.Background(), logRing, st, time.Now())
 			flushHistoryOnStop(st)
 			if err := st.RecordEvent("shutdown"); err != nil {
@@ -3164,6 +3167,9 @@ func main() {
 			cloudLink.Bye(cloudwire.ByeUpdate, cloudByeWait)
 			markNativeCleanExit(nativeRoot)
 			ctrlJournal.shutdown()
+			// A charger order a rise left for the minute is written now;
+			// the deferred close of evWrites commits it.
+			lpController.SaveOffersOnStop()
 			flushLogDigest(context.Background(), logRing, st, time.Now())
 			flushHistoryOnStop(st)
 			if err := st.RecordEvent("restart"); err != nil {
