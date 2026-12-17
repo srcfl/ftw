@@ -30,8 +30,12 @@ func offerKey(deviceID string) string {
 	return "ev_offer:" + hex.EncodeToString(h[:])
 }
 
-// saveOffer keeps the order when it changes, and refreshes it once a minute
-// so its session energy and age still describe the running session.
+// saveOffer keeps the order when its session, phases or reason change, and
+// refreshes it once a minute so its session energy and age still describe
+// the running session. Power alone follows solar on every tick, so only a
+// cut, or a start from a pause, is written at once: a restart then credits
+// the fuse with at most what the charger was told, never more, and still
+// sees a charging car as charging. A rise waits for the minute.
 func (c *Controller) saveOffer(now time.Time, cfg Config, sample EVSample, powerW float64, phase, reason string) {
 	store := c.manager.sessionStore
 	if store == nil || sample.DeviceID == "" || !finite(powerW) {
@@ -45,7 +49,8 @@ func (c *Controller) saveOffer(now time.Time, cfg Config, sample EVSample, power
 		return
 	}
 	if saved && last.DeviceID == sample.DeviceID && last.SessionID == sample.SessionID &&
-		last.PowerW == powerW && last.PhaseMode == phase && last.Reason == reason && now.Sub(last.At) < time.Minute {
+		last.PhaseMode == phase && last.Reason == reason && now.Sub(last.At) < time.Minute &&
+		(powerW == last.PowerW || (powerW > last.PowerW && last.PowerW >= steadyChargeFloorW)) {
 		return
 	}
 	record := savedOffer{Version: 1, DeviceID: sample.DeviceID, SessionID: sample.SessionID,
