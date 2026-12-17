@@ -52,13 +52,12 @@ func openRaw(path string) (*sql.DB, error) {
 	return openRawPragmas(path, sqlitePragmas)
 }
 
-// openDurableHistory syncs each commit. One commit changes a page or two per
-// series, so the cache holds them all: a smaller one writes them to the WAL as
-// it fills up, and again later in the same commit. The WAL may grow to 64 MB
-// before SQLite copies it back, because each commit changes the same pages.
 func openDurableHistory(path string) (*sql.DB, error) {
-	return openRawPragmas(path, strings.NewReplacer("synchronous(NORMAL)", "synchronous(FULL)", "cache_size(-2048)", "cache_size(-8192)").
-		Replace(sqlitePragmas)+"&_pragma=wal_autocheckpoint(16000)")
+	db, err := openRawPragmas(path, strings.Replace(sqlitePragmas, "synchronous(NORMAL)", "synchronous(FULL)", 1))
+	if err == nil {
+		db.SetMaxOpenConns(5) // liveHistory holds on to one
+	}
+	return db, err
 }
 
 func openRawPragmas(path, pragmas string) (*sql.DB, error) {

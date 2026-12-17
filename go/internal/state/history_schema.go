@@ -43,6 +43,7 @@ var historySchema = append(append([]string{}, sqliteLegacyHistoryStmts...),
  first_ms INTEGER NOT NULL,last_ms INTEGER NOT NULL,n INTEGER NOT NULL,sum_value REAL NOT NULL,min_value REAL NOT NULL,max_value REAL NOT NULL,last_value REAL NOT NULL, seen_ms BLOB NOT NULL DEFAULT X'',
  PRIMARY KEY(driver_id,metric_id,start_ms,resolution_ms)) WITHOUT ROWID`,
 	`CREATE INDEX IF NOT EXISTS idx_bucket_age ON ts_buckets(resolution_ms,start_ms)`,
+	seriesBlocksSchema, seriesBlockDaysSchema,
 	`CREATE TABLE IF NOT EXISTS ts_legacy_bucket_days(day_ms INTEGER PRIMARY KEY,source_sha256 TEXT NOT NULL,sha256 TEXT NOT NULL)`,
 	`CREATE TABLE IF NOT EXISTS ts_bucket_days(day_ms INTEGER PRIMARY KEY,sha256 TEXT NOT NULL,resolution_ms INTEGER NOT NULL,through_ms INTEGER NOT NULL)`,
 )

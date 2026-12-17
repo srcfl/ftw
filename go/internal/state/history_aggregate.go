@@ -1,11 +1,8 @@
 package state
 
 import (
-	"context"
-	"database/sql"
 	"encoding/binary"
 	"errors"
-	"fmt"
 	"math"
 	"sort"
 	"time"
@@ -33,8 +30,12 @@ func (s *Store) EnableHistoryAggregation() error {
 	if w.status.Accepted != 0 {
 		return errors.New("history aggregation must be enabled before collection")
 	}
+	live, err := s.newLiveHistory()
+	if err != nil {
+		return err
+	}
 	w.aggregateBeforeMS, w.archivedThroughMS = through, through
-	s.aggregateHistory.Store(true)
+	s.live.Store(live)
 	return nil
 }
 
@@ -84,8 +85,6 @@ type BucketSummary struct {
 	Last         float64
 }
 
-type bucketKey struct{ driver, metric, start, width int64 }
-
 func bucketStart(ts, width int64) int64 {
 	start := ts / width * width
 	if ts < 0 && ts%width != 0 {
@@ -127,106 +126,4 @@ func (b BucketSummary) validate() error {
 		return errors.New("invalid history envelope")
 	}
 	return nil
-}
-
-// Retry receipts wrap these updates, so an uncertain commit cannot add the
-// same tick twice. Collapse duplicate source timestamps before aggregation.
-func (s *Store) insertAggregateSamples(ctx context.Context, tx *sql.Tx, rs []resolvedSample) (err error) {
-	timing := newHistoryWriteTiming("group_samples")
-	defer func() { err = timing.failure(err) }()
-	unique := make(map[[3]int64]resolvedSample, len(rs))
-	for _, r := range rs {
-		k := [3]int64{r.dID, r.mID, r.ts}
-		if _, exists := unique[k]; !exists {
-			unique[k] = r
-		}
-	}
-	keys := make([][3]int64, 0, len(unique))
-	for k := range unique {
-		keys = append(keys, k)
-	}
-	sort.Slice(keys, func(i, j int) bool {
-		for n := range 3 {
-			if keys[i][n] != keys[j][n] {
-				return keys[i][n] < keys[j][n]
-			}
-		}
-		return false
-	})
-	groups := make(map[bucketKey]BucketSummary)
-	seenByBucket := make(map[bucketKey][]byte)
-	hours := make(map[seriesHourKey]*seriesHourAcc)
-	for _, k := range keys {
-		r := unique[k]
-		hotKey := bucketKey{r.dID, r.mID, bucketStart(r.ts, HistoryResolutionMS), HistoryResolutionMS}
-		seen, loaded := seenByBucket[hotKey]
-		if !loaded {
-			timing.next("read_bucket")
-			err := tx.QueryRowContext(ctx, `SELECT seen_ms FROM ts_buckets WHERE driver_id=? AND metric_id=? AND start_ms=? AND resolution_ms=?`, hotKey.driver, hotKey.metric, hotKey.start, hotKey.width).Scan(&seen)
-			if err != nil && !errors.Is(err, sql.ErrNoRows) {
-				return err
-			}
-		}
-		timing.next("group_samples")
-		var added bool
-		seen, added = addBucketTimestamp(seen, r.ts-hotKey.start)
-		seenByBucket[hotKey] = seen
-		if !added {
-			continue
-		}
-		for _, width := range []int64{HistoryResolutionMS, ArchiveResolutionMS} {
-			key := bucketKey{r.dID, r.mID, bucketStart(r.ts, width), width}
-			b := groups[key]
-			b.StartMS, b.ResolutionMS = key.start, width
-			b.merge(BucketSummary{N: 1, Sum: r.v, Min: r.v, Max: r.v, Last: r.v, FirstMS: r.ts, LastMS: r.ts})
-			groups[key] = b
-		}
-		addSeriesHourSample(hours, r.dID, r.mID, r.ts, r.v)
-	}
-	// Seed the hour from raw rows already there before adding new summaries.
-	timing.next("seed_hours")
-	if err := s.seedSeriesHours(ctx, tx, rs); err != nil {
-		return err
-	}
-	for k, b := range groups {
-		if err := b.validate(); err != nil {
-			return err
-		}
-		timing.next("check_archive")
-		var sealed int
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM ts_bucket_days WHERE day_ms=? AND through_ms>?)`, bucketStart(k.start, 24*time.Hour.Milliseconds()), k.start).Scan(&sealed); err != nil {
-			return err
-		}
-		if sealed != 0 {
-			return fmt.Errorf("history interval already archived: %d; correction requires a complete bucket", k.start)
-		}
-		timing.next("write_bucket")
-		_, err := tx.ExecContext(ctx, `INSERT INTO ts_buckets(driver_id,metric_id,start_ms,resolution_ms,first_ms,last_ms,n,sum_value,min_value,max_value,last_value,seen_ms) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
- ON CONFLICT(driver_id,metric_id,start_ms,resolution_ms) DO UPDATE SET
- seen_ms=excluded.seen_ms,first_ms=MIN(first_ms,excluded.first_ms),last_ms=MAX(last_ms,excluded.last_ms),
- last_value=CASE WHEN excluded.last_ms>=last_ms THEN excluded.last_value ELSE last_value END,
- n=n+excluded.n,sum_value=sum_value+excluded.sum_value,min_value=MIN(min_value,excluded.min_value),max_value=MAX(max_value,excluded.max_value)`,
-			k.driver, k.metric, k.start, k.width, b.FirstMS, b.LastMS, b.N, b.Sum, b.Min, b.Max, b.Last, nonNilBytes(seenByBucket[k]))
-		if err != nil {
-			return err
-		}
-		if k.width == HistoryResolutionMS {
-			timing.next("write_latest")
-			// Keep one actual observation per series after its chart buckets
-			// leave SQLite. Status codes must never come from a bucket mean.
-			if _, err := tx.ExecContext(ctx, `INSERT INTO ts_latest(driver_id,metric_id,ts_ms,value) VALUES(?,?,?,?)
- ON CONFLICT(driver_id,metric_id) DO UPDATE SET ts_ms=excluded.ts_ms,value=excluded.value WHERE excluded.ts_ms>ts_latest.ts_ms`, k.driver, k.metric, b.LastMS, b.Last); err != nil {
-				return err
-			}
-		}
-	}
-	timing.next("write_series_hours")
-	return s.upsertSeriesHoursTx(ctx, tx, hours)
-}
-
-func nonNilBytes(b []byte) []byte {
-	if b == nil {
-		return []byte{}
-	}
-	return b
 }

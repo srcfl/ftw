@@ -46,10 +46,43 @@ func (s *Store) walkMergedSeriesStatsBinned(ctx context.Context, driver, metric 
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return err
 	}
-	if width > 0 {
-		return s.walkSQLiteSeriesBuckets(ctx, driver, metric, since, until, width, visit)
+	// The newest detail first: what it stands for is left out from disk.
+	newest, hours, driverID, metricID, err := s.windowSeries(driver, metric)
+	if err != nil {
+		return err
 	}
-	return s.walkAggregateSeries(ctx, driver, metric, since, until, visit)
+	if width > 0 {
+		err = s.walkSQLiteSeriesBuckets(ctx, driver, metric, since, until, width, visit)
+	} else {
+		err = s.walkAggregateSeries(ctx, driver, metric, since, until, visit)
+	}
+	if err != nil || driverID == 0 || metricID == 0 {
+		return err
+	}
+	// A long export at the stored resolution comes by the minute.
+	coarse := width == 0 && until-since > 7*dayMS
+	show := func(rows []BucketSummary) error {
+		if coarse {
+			rows = minuteBuckets(rows)
+		}
+		for _, b := range rows {
+			if b.LastMS >= since && b.LastMS <= until {
+				if err := visit(b); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	if err := walkStoredBlocks(ctx, s.history, driverID, metricID, seriesHourOf(since), until, false, func(start int64, rows []BucketSummary) error {
+		if hours[start] {
+			return nil
+		}
+		return show(rows)
+	}); err != nil {
+		return err
+	}
+	return show(newest)
 }
 
 func (s *Store) mergedSeries(ctx context.Context, driver, metric string, since, until int64, maxPoints int) ([]SeriesPoint, error) {

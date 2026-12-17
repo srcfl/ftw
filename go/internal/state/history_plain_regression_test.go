@@ -2,7 +2,6 @@ package state
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"math"
 	"reflect"
@@ -16,7 +15,7 @@ func TestPlainHistoryRetentionIncludesSummaryTables(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC().Truncate(time.Hour).Add(30 * time.Minute)
-	cutoff := bucketStart(now.Add(-plainHourKeep).UnixMilli(), HistoryHourResolutionMS)
+	cutoff := bucketStart(now.Add(-plainHourKeep).UnixMilli(), dayMS)
 	for _, ts := range []int64{cutoff - HistoryHourResolutionMS, cutoff, now.UnixMilli()} {
 		if err := s.EnqueueTelemetryTick(nil, []Sample{{Driver: "meter", Metric: "amps", TsMs: ts, Value: 32}}, nil); err != nil {
 			t.Fatal(err)
@@ -27,17 +26,20 @@ func TestPlainHistoryRetentionIncludesSummaryTables(t *testing.T) {
 	}
 	setSeriesHoursReady(t, s)
 	// Rows an older release wrote still expire.
-	if _, err := s.history.Exec(`INSERT INTO ts_aggregate_hours SELECT * FROM ts_series_hour`); err != nil {
+	if _, err := s.history.Exec(`INSERT INTO ts_aggregate_hours VALUES(1,1,?1,32,32,32,1,?1),(1,1,?2,32,32,32,1,?2)`, cutoff-HistoryHourResolutionMS, cutoff); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.maintainHistory(context.Background(), fixedClock(now)); err != nil {
-		t.Fatal(err)
-	}
-	for _, table := range []string{"ts_buckets", "ts_series_hour", "ts_aggregate_hours"} {
-		column := "hour_ms"
-		if table == "ts_buckets" {
-			column = "start_ms"
+	// The first run folds the day into hours, which the second takes away.
+	for range 2 {
+		if err := s.maintainHistory(context.Background(), now, fixedClock); err != nil {
+			t.Fatal(err)
 		}
+		if err := s.FlushHistory(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, table := range []string{"ts_series_hour", "ts_aggregate_hours"} {
+		column := "hour_ms"
 		var old, kept int
 		if err := s.history.QueryRow(`SELECT COUNT(*) FROM `+table+` WHERE `+column+`<?`, cutoff).Scan(&old); err != nil {
 			t.Fatal(err)
@@ -52,83 +54,6 @@ func TestPlainHistoryRetentionIncludesSummaryTables(t *testing.T) {
 	points, err := s.LoadSeriesBucketsOrRaw("meter", "amps", cutoff-2*HistoryHourResolutionMS, cutoff-1, 1000)
 	if err != nil || len(points) != 0 {
 		t.Fatalf("expired graph=%+v error=%v", points, err)
-	}
-}
-
-func TestPlainRollupWaitsForWriterAndRetainsLateSamples(t *testing.T) {
-	s := freshStore(t)
-	if err := s.EnableHistoryAggregation(); err != nil {
-		t.Fatal(err)
-	}
-	hour := time.Now().UTC().Add(-plainMinuteKeep - time.Hour).Truncate(time.Hour).UnixMilli()
-	add := func(ts int64, value float64) {
-		t.Helper()
-		if err := s.EnqueueTelemetryTick(nil, []Sample{{Driver: "meter", Metric: "amps", TsMs: ts, Value: value}}, nil); err != nil {
-			t.Fatal(err)
-		}
-		if err := s.FlushHistory(context.Background()); err != nil {
-			t.Fatal(err)
-		}
-	}
-	add(hour, 8)
-	add(hour+5000, 32)
-	add(hour+60000, 16)
-	s.historyWriteMu.Lock()
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	err := s.rollMinuteHour(ctx, hour)
-	cancel()
-	s.historyWriteMu.Unlock()
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("rollup ignored writer lock: %v", err)
-	}
-	var count int
-	if err := s.history.QueryRow(`SELECT COUNT(*) FROM ts_buckets WHERE resolution_ms=60000`).Scan(&count); err != nil || count != 2 {
-		t.Fatalf("source changed before commit: %d %v", count, err)
-	}
-	if err := s.rollMinuteHour(context.Background(), hour); err != nil {
-		t.Fatal(err)
-	}
-	// A resumed no-op must not erase the hour; a late minute adds its own values.
-	if err := s.rollMinuteHour(context.Background(), hour); err != nil {
-		t.Fatal(err)
-	}
-	add(hour+120000, 12)
-	if err := s.rollMinuteHour(context.Background(), hour); err != nil {
-		t.Fatal(err)
-	}
-	var n int64
-	var sum, minV, maxV, last float64
-	err = s.history.QueryRow(`SELECT n,sum_value,min_value,max_value,last_value FROM ts_buckets WHERE resolution_ms=3600000 AND start_ms=?`, hour).Scan(&n, &sum, &minV, &maxV, &last)
-	if err != nil || n != 4 || sum != 68 || minV != 8 || maxV != 32 || last != 12 {
-		t.Fatalf("n=%d sum=%v min=%v max=%v last=%v error=%v", n, sum, minV, maxV, last, err)
-	}
-}
-
-func TestPlainDeleteWaitsForWriter(t *testing.T) {
-	s := freshStore(t)
-	if err := s.EnableHistoryAggregation(); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.EnqueueTelemetryTick(nil, []Sample{{Driver: "meter", Metric: "amps", TsMs: 1000, Value: 32}}, nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.FlushHistory(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	s.historyWriteMu.Lock()
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	err := s.deleteBucketSpan(ctx, HistoryResolutionMS, 60000)
-	cancel()
-	s.historyWriteMu.Unlock()
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("delete ignored writer lock: %v", err)
-	}
-	var count int
-	if err := s.history.QueryRow(`SELECT COUNT(*) FROM ts_buckets WHERE resolution_ms=10000`).Scan(&count); err != nil || count != 1 {
-		t.Fatalf("source deleted: %d %v", count, err)
-	}
-	if err := s.deleteBucketSpan(context.Background(), HistoryResolutionMS, 60000); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -152,12 +77,6 @@ func TestSQLiteChartBucketsMatchStoredHistory(t *testing.T) {
 		}
 	}
 	if err := s.FlushHistory(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.deleteBucketSpan(context.Background(), HistoryResolutionMS, 0); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.rollMinuteHour(context.Background(), -7200000); err != nil {
 		t.Fatal(err)
 	}
 	for _, window := range [][2]int64{{-7200000, 3600000}, {-7199000, -7100000}, {-3600000, 65000}, {1000, 64000}, {120000, 170000}, {0, 0}} {
@@ -216,7 +135,7 @@ func TestPlainMaintenanceHonorsBackupPauseAndRollsEnergy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.maintainHistory(context.Background(), fixedClock(now)); err != nil {
+	if err := s.maintainHistory(context.Background(), now, fixedClock); err != nil {
 		resume()
 		t.Fatal(err)
 	}
@@ -225,7 +144,10 @@ func TestPlainMaintenanceHonorsBackupPauseAndRollsEnergy(t *testing.T) {
 		t.Fatalf("maintenance ignored backup pause: %+v", got)
 	}
 	resume()
-	if err := s.maintainHistory(context.Background(), fixedClock(now)); err != nil {
+	if err := s.maintainHistory(context.Background(), now, fixedClock); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.FlushHistory(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	var count int
@@ -241,7 +163,7 @@ func TestPlainMaintenanceHonorsBackupPauseAndRollsEnergy(t *testing.T) {
 		t.Fatalf("maintenance not visible: %+v", got)
 	}
 	policy := s.HistoryBackend()["policy"].(map[string]any)
-	if policy["recent_retention_hours"] != 168 || policy["archive_minute_days"] != 90 || policy["detailed_retention_days"] != 1825 || s.HistoryBackend()["archive"] != "sqlite" {
+	if policy["recent_retention_hours"] != 2160 || policy["archive_minute_days"] != 90 || policy["detailed_retention_days"] != 1825 || s.HistoryBackend()["archive"] != "sqlite" {
 		t.Fatalf("wrong policy: %v", policy)
 	}
 }

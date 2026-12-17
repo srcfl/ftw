@@ -37,7 +37,7 @@ const (
 // It is not on the boot path. See heal.go for the boot-time integrity gate
 // that populates healEvents.
 type Store struct {
-	aggregateHistory  atomic.Bool
+	live              atomic.Pointer[liveHistory] // set once, when Core starts to collect
 	history           *sql.DB
 	historyPath       string
 	oldHistoryLeft    bool // v0.198 could still import some; set by OpenForCore
@@ -263,6 +263,25 @@ func OpenBackupSource(path string) (*Store, error) {
 	return s, nil
 }
 
+// OpenBesideCore opens the store for a short command that may run while Core
+// does. Core holds history.db for its own writes, so this one only reads it.
+func OpenBesideCore(path string) (*Store, error) {
+	s, err := OpenBackupSource(path)
+	if err != nil {
+		return nil, err
+	}
+	_ = s.db.Close()
+	s.offlineBackup, s.ts = false, newInternCache()
+	if s.db, err = openRaw(s.mainDBPath); err == nil {
+		err = s.loadDeviceCache()
+	}
+	if err != nil {
+		s.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
 // Close drains accepted history ticks and releases the databases. Safe to call multiple times. The verified-good
 // marker is NOT managed here — it is armed by Open and removed only by a
 // background verify that finds corruption, so fast restarts never depend on this
@@ -275,6 +294,10 @@ func (s *Store) Close() error {
 	if s.history != nil {
 		// The last totals shown to others become the floor a restart reads.
 		err = errors.Join(err, s.saveLifetimeFloor(context.Background()))
+		if l := s.live.Load(); l != nil {
+			err = errors.Join(err, l.commit())
+			l.close()
+		}
 		err = errors.Join(err, s.history.Close())
 	}
 	err = errors.Join(err, s.closeForecastLongArchive())
@@ -297,7 +320,6 @@ func (s *Store) StopHistory() error {
 	}
 	if s.historyWriter != nil {
 		s.historyWriter.stopAdmission()
-		s.historyWriter.maintenanceCancel()
 	}
 	// Stop the background integrity scan first: db.Close() blocks until every
 	// in-flight query finishes, and the scan's quick_check can run for minutes on
@@ -1112,14 +1134,7 @@ func (s *Store) RecordHistory(p HistoryPoint) error {
 	if s.history == nil {
 		return errors.New("live history is unavailable")
 	}
-	s.historyWriteMu.Lock()
-	defer s.historyWriteMu.Unlock()
-	_, err := s.history.Exec(
-		`INSERT OR REPLACE INTO history_hot (ts_ms, grid_w, pv_w, bat_w, load_w, bat_soc, json)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		p.TsMs, p.GridW, p.PVW, p.BatW, p.LoadW, p.BatSoC, p.JSON,
-	)
-	return err
+	return s.storeHistory(func(ctx context.Context, tx *sql.Tx) error { return appendHistoryRows(ctx, tx, []HistoryPoint{p}) })
 }
 
 // BulkRecordHistory writes bounded transactions of at most 2048 points.
@@ -1135,32 +1150,12 @@ func (s *Store) BulkRecordHistory(pts []HistoryPoint) error {
 	}
 	for len(pts) > 0 {
 		n := min(len(pts), 2048)
-		if err := s.bulkHistoryChunk(pts[:n]); err != nil {
+		if err := s.storeHistory(func(ctx context.Context, tx *sql.Tx) error { return appendHistoryRows(ctx, tx, pts[:n]) }); err != nil {
 			return err
 		}
 		pts = pts[n:]
 	}
 	return nil
-}
-
-func (s *Store) bulkHistoryChunk(pts []HistoryPoint) error {
-	s.historyWriteMu.Lock()
-	defer s.historyWriteMu.Unlock()
-	ctx := context.Background()
-	conn, err := s.history.Conn(ctx)
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	if _, err = conn.ExecContext(ctx, `BEGIN`); err != nil {
-		return err
-	}
-	defer conn.ExecContext(ctx, `ROLLBACK`)
-	if err := appendHistoryRows(conn, pts); err != nil {
-		return err
-	}
-	_, err = conn.ExecContext(ctx, `COMMIT`)
-	return err
 }
 
 // LoadHistory returns points from ALL tiers in [sinceMs, untilMs], merged + sorted.
@@ -1230,7 +1225,7 @@ func (s *Store) loadArchiveHistory(ctx context.Context, sinceMs, untilMs int64, 
 			bucketMs = (untilMs - sinceMs + int64(maxPoints) - 1) / int64(maxPoints)
 		}
 		var sourceWidth int64
-		if err := s.history.QueryRowContext(ctx, `SELECT COALESCE(MAX(resolution_ms),?) FROM history_source_energy WHERE start_ms>=? AND start_ms<? AND start_ms+resolution_ms>?`, ArchiveResolutionMS, sinceMs-maxSourceEnergyWidth, untilMs, sinceMs).Scan(&sourceWidth); err != nil {
+		if err := s.queryNewestRow(ctx, `SELECT COALESCE(MAX(resolution_ms),?) FROM history_source_energy WHERE start_ms>=? AND start_ms<? AND start_ms+resolution_ms>?`, ArchiveResolutionMS, sinceMs-maxSourceEnergyWidth, untilMs, sinceMs).Scan(&sourceWidth); err != nil {
 			return nil, err
 		}
 		bucketMs = max(ArchiveResolutionMS, ((bucketMs+ArchiveResolutionMS-1)/ArchiveResolutionMS)*ArchiveResolutionMS)
@@ -1242,12 +1237,12 @@ func (s *Store) loadArchiveHistory(ctx context.Context, sinceMs, untilMs int64, 
 		rangeUnion = halfOpenHistoryRange(historyTierUnion)
 	}
 	var (
-		rows     *sql.Rows
+		rows     *newestRows
 		queryErr error
 	)
 	if bucketMs > 0 && untilMs >= sinceMs {
 		// Ceil the bucket width; SQLite MAX selects JSON from its newest row.
-		rows, queryErr = s.history.QueryContext(ctx, rangeUnion+`, bucketed AS (
+		rows, queryErr = s.queryNewest(ctx, rangeUnion+`, bucketed AS (
 			SELECT MAX(ts_ms) AS ts_ms,
 			       SUM(COALESCE(grid_w, 0)*n)/SUM(n) AS grid_w, SUM(COALESCE(pv_w, 0)*n)/SUM(n) AS pv_w,
 			       SUM(COALESCE(bat_w, 0)*n)/SUM(n) AS bat_w, SUM(COALESCE(load_w, 0)*n)/SUM(n) AS load_w,
@@ -1261,7 +1256,7 @@ func (s *Store) loadArchiveHistory(ctx context.Context, sinceMs, untilMs int64, 
 		         (SELECT json FROM history_cold WHERE ts_ms=b.ts_ms),'{}'),n,resolution_ms,first_ms,missing
 		FROM bucketed b ORDER BY ts_ms`, sinceMs, untilMs, sinceMs, untilMs, sinceMs, untilMs, sinceMs, untilMs, sinceMs, untilMs, queryFrom, bucketMs)
 	} else {
-		rows, queryErr = s.history.QueryContext(ctx, rangeUnion+`
+		rows, queryErr = s.queryNewest(ctx, rangeUnion+`
 			SELECT ts_ms,COALESCE(grid_w,0),COALESCE(pv_w,0),COALESCE(bat_w,0),COALESCE(load_w,0),COALESCE(bat_soc,0),
 			COALESCE((SELECT json FROM history_dashboard_partial WHERE last_ms=b.ts_ms),(SELECT json FROM history_dashboard WHERE last_ms=b.ts_ms),
  (SELECT json FROM history_hot WHERE ts_ms=b.ts_ms),
@@ -1469,7 +1464,7 @@ func (s *Store) dailyEnergyFromArchive(sinceMs, untilMs int64) (DayEnergy, error
 		WHERE prev_ts IS NOT NULL AND (ts_ms - prev_ts) <= ?
 	`
 	var d DayEnergy
-	err := s.history.QueryRow(q,
+	err := s.queryNewestRow(context.Background(), q,
 		sinceMs, untilMs,
 		sinceMs, untilMs,
 		sinceMs, untilMs,
@@ -1497,7 +1492,7 @@ func (s *Store) LoadDailyEnergy(day string) (DayEnergy, bool, error) {
 		FROM energy_daily_partial d JOIN history_daily_quality q ON q.day=d.day WHERE d.day = ?
 	`
 	var d DayEnergy
-	err := s.history.QueryRow(q, day).Scan(
+	err := s.queryNewestRow(context.Background(), q, day).Scan(
 		&d.ImportWh, &d.ExportWh, &d.PVWh,
 		&d.BatChargedWh, &d.BatDischargedWh, &d.LoadWh, &d.Missing, &d.Intervals,
 	)
@@ -1541,37 +1536,31 @@ func (s *Store) saveDailyEnergy(day string, de DayEnergy, expectedSourceMode *bo
 			load_wh           = excluded.load_wh,
 			computed_at_ms    = excluded.computed_at_ms
 	`
-	tx, err := s.history.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if expectedSourceMode != nil {
-		// Acquire SQLite's writer before checking the method, including when
-		// no cursor exists. Never upgrade a deferred read transaction to write.
-		if _, err := tx.Exec(`UPDATE history_source_cursor SET value=value WHERE key='through'`); err != nil {
+	return s.changeHistory(context.Background(), func(ctx context.Context, tx *sql.Tx) error {
+		if expectedSourceMode != nil {
+			// Acquire SQLite's writer before checking the method, including when
+			// no cursor exists. Never upgrade a deferred read transaction to write.
+			if _, err := tx.ExecContext(ctx, `UPDATE history_source_cursor SET value=value WHERE key='through'`); err != nil {
+				return err
+			}
+			var current bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM history_source_cursor WHERE key='through')`).Scan(&current); err != nil {
+				return err
+			}
+			if current != *expectedSourceMode {
+				return nil
+			}
+		}
+		if _, err := tx.ExecContext(ctx, q, day,
+			de.ImportWh, de.ExportWh, de.PVWh,
+			de.BatChargedWh, de.BatDischargedWh, de.LoadWh,
+			time.Now().UnixMilli(),
+		); err != nil {
 			return err
 		}
-		var current bool
-		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM history_source_cursor WHERE key='through')`).Scan(&current); err != nil {
-			return err
-		}
-		if current != *expectedSourceMode {
-			return nil
-		}
-	}
-	_, err = tx.Exec(q, day,
-		de.ImportWh, de.ExportWh, de.PVWh,
-		de.BatChargedWh, de.BatDischargedWh, de.LoadWh,
-		time.Now().UnixMilli(),
-	)
-	if err != nil {
+		_, err := tx.ExecContext(ctx, `INSERT INTO history_daily_quality VALUES(?,?,?) ON CONFLICT(day) DO UPDATE SET missing=excluded.missing,n=excluded.n`, day, de.Missing, de.Intervals)
 		return err
-	}
-	if _, err := tx.Exec(`INSERT INTO history_daily_quality VALUES(?,?,?) ON CONFLICT(day) DO UPDATE SET missing=excluded.missing,n=excluded.n`, day, de.Missing, de.Intervals); err != nil {
-		return err
-	}
-	return tx.Commit()
+	})
 }
 
 // CountHistoryWithoutMarker returns the number of history rows across all
