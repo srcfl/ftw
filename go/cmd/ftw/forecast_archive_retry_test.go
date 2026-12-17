@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -46,8 +47,15 @@ func TestForecastArchiveSurvivesWriterContention(t *testing.T) {
 	}
 	defer conn.ExecContext(context.Background(), "ROLLBACK")
 
-	at := time.Now().UTC().Truncate(time.Minute)
+	// The worker holds the newest issue until its quarter ends; the test
+	// clock ends it while the other writer holds the lock.
+	boundary := time.Now().UTC().Truncate(15 * time.Minute)
+	at := boundary.Add(-2 * time.Minute)
 	f := trackerFixture(at)
+	var clockMu sync.Mutex
+	clock := at
+	f.clock = func() time.Time { clockMu.Lock(); defer clockMu.Unlock(); return clock }
+	f.issueHoldCheck = 10 * time.Millisecond
 	f.store = st
 	slots := trackerSlots(at.Add(time.Minute), 193)
 	f.Snapshot(at, trackerWeather(at.Add(time.Minute), at)).Record(slots, slots, nil, "contended-decision", at.UnixMilli())
@@ -69,11 +77,14 @@ func TestForecastArchiveSurvivesWriterContention(t *testing.T) {
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
+	clockMu.Lock()
+	clock = boundary
+	clockMu.Unlock()
 	time.Sleep(3 * time.Second)
 	if _, err := conn.ExecContext(ctx, "ROLLBACK"); err != nil {
 		t.Fatal(err)
 	}
-	f.Snapshot(at.Add(time.Second), trackerWeather(at.Add(time.Minute), at)).Record(slots, slots, nil, "next-decision", at.Add(time.Second).UnixMilli())
+	f.Snapshot(boundary, trackerWeather(at.Add(time.Minute), at)).Record(slots, slots, nil, "next-decision", boundary.UnixMilli())
 
 	deadline := time.NewTimer(5 * time.Second)
 	defer deadline.Stop()

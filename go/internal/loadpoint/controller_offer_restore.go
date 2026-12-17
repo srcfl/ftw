@@ -30,8 +30,13 @@ func offerKey(deviceID string) string {
 	return "ev_offer:" + hex.EncodeToString(h[:])
 }
 
-// saveOffer keeps the order when it changes, and refreshes it once a minute
-// so its session energy and age still describe the running session.
+// saveOffer keeps the order when its session, phases or reason change, and
+// refreshes it once a minute so its session energy and age still describe
+// the running session. Power alone follows solar on every tick, so only a
+// cut, a start from a pause, or a change in the phases a restart would
+// restore is written at once: a restart then credits the fuse with at most
+// what the charger was told, never more, on the same phases. A rise waits
+// for the minute, held in memory; a clean stop writes it (SaveOffersOnStop).
 func (c *Controller) saveOffer(now time.Time, cfg Config, sample EVSample, powerW float64, phase, reason string) {
 	store := c.manager.sessionStore
 	if store == nil || sample.DeviceID == "" || !finite(powerW) {
@@ -40,18 +45,48 @@ func (c *Controller) saveOffer(now time.Time, cfg Config, sample EVSample, power
 	if c.savedOffers == nil {
 		c.savedOffers = map[string]savedOffer{}
 	}
+	if c.unsavedOffers == nil {
+		c.unsavedOffers = map[string]savedOffer{}
+	}
+	delete(c.unsavedOffers, cfg.ID)
 	last, saved := c.savedOffers[cfg.ID]
 	if !sample.Connected {
 		return
 	}
-	if saved && last.DeviceID == sample.DeviceID && last.SessionID == sample.SessionID &&
-		last.PowerW == powerW && last.PhaseMode == phase && last.Reason == reason && now.Sub(last.At) < time.Minute {
-		return
-	}
 	record := savedOffer{Version: 1, DeviceID: sample.DeviceID, SessionID: sample.SessionID,
 		SessionWh: sample.SessionWh, PowerW: powerW, PhaseMode: phase, Reason: reason, At: now}
+	if saved && last.DeviceID == sample.DeviceID && last.SessionID == sample.SessionID &&
+		last.PhaseMode == phase && last.Reason == reason && now.Sub(last.At) < time.Minute {
+		if powerW == last.PowerW {
+			return
+		}
+		st, _ := c.manager.State(cfg.ID)
+		samePhases := st.CommandedPhases == c.commandPhases(last.PhaseMode, last.PowerW, cfg.PhaseSplitW)
+		if powerW > last.PowerW && last.PowerW >= steadyChargeFloorW && samePhases {
+			c.unsavedOffers[cfg.ID] = record
+			return
+		}
+	}
+	c.writeOffer(store, cfg.ID, record)
+}
+
+func (c *Controller) writeOffer(store SessionStore, id string, record savedOffer) {
 	if b, err := json.Marshal(record); err == nil && offerAccepted(store.SaveConfig(offerKey(record.DeviceID), string(b))) {
-		c.savedOffers[cfg.ID] = record
+		c.savedOffers[id] = record
+		delete(c.unsavedOffers, id)
+	}
+}
+
+// SaveOffersOnStop writes each order a rise left waiting for the minute, so
+// a clean stop (SIGTERM, a restart from the API, an update) restores what
+// the charger was last told. Call it from the goroutine that ticks, before
+// the store is closed.
+func (c *Controller) SaveOffersOnStop() {
+	if c == nil || c.manager == nil || c.manager.sessionStore == nil {
+		return
+	}
+	for id, record := range c.unsavedOffers {
+		c.writeOffer(c.manager.sessionStore, id, record)
 	}
 }
 
@@ -73,6 +108,7 @@ func (c *Controller) restoreOffers(now time.Time, samples map[string]EVSample) {
 	for _, cfg := range c.manager.Configs() {
 		sample, observed := samples[cfg.DriverName]
 		if last, saved := c.savedOffers[cfg.ID]; saved && observed && !sample.Connected && !sample.ConnectionUnknown {
+			delete(c.unsavedOffers, cfg.ID)
 			if offerAccepted(store.SaveConfig(offerKey(last.DeviceID), "{}")) {
 				delete(c.savedOffers, cfg.ID)
 			}
