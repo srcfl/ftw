@@ -46,7 +46,7 @@ func (s *Store) LoadPowerBuckets(ctx context.Context, fromMs, toMs, bucketMs int
 		return `SUM(CASE WHEN missing&` + b + `=0 THEN COALESCE(` + column + `,0)*n END)/SUM(CASE WHEN missing&` + b + `=0 THEN n END),
 		       SUM(CASE WHEN missing&` + b + `<>0 THEN n ELSE 0 END)`
 	}
-	rows, err := s.history.QueryContext(ctx, halfOpenHistoryRange(historyTierUnion)+`
+	rows, err := s.queryNewest(ctx, halfOpenHistoryRange(historyTierUnion)+`
 		SELECT (ts_ms - ?) / ? AS bucket, SUM(n),
 		       `+flow("grid_w", MissingGrid)+`,
 		       `+flow("pv_w", MissingPV)+`,

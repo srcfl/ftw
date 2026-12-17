@@ -92,7 +92,12 @@ func (s *Store) storedBuckets(ctx context.Context, driver, metric string, resolu
 
 func (s *Store) hasAggregateSeries(ctx context.Context, driver, metric string, since, until int64) bool {
 	var n int
-	err := s.history.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM ts_buckets b JOIN ts_drivers d ON d.id=b.driver_id JOIN ts_metrics m ON m.id=b.metric_id WHERE d.name=? AND m.name=? AND b.start_ms>=? AND b.start_ms<=?)`, driver, metric, bucketStart(since, ArchiveResolutionMS), until).Scan(&n)
+	err := s.history.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM ts_buckets b JOIN ts_drivers d ON d.id=b.driver_id JOIN ts_metrics m ON m.id=b.metric_id WHERE d.name=? AND m.name=? AND b.start_ms>=? AND b.start_ms<=?)
+ OR EXISTS(SELECT 1 FROM ts_blocks b JOIN ts_drivers d ON d.id=b.driver_id WHERE d.name=? AND b.start_ms>=? AND b.start_ms<=?)`, driver, metric, bucketStart(since, ArchiveResolutionMS), until, driver, seriesHourOf(since), until).Scan(&n)
+	if err == nil && n == 0 {
+		newest, _, _, _, windowErr := s.windowSeries(driver, metric)
+		return windowErr == nil && len(newest) > 0 && newest[0].StartMS <= until && newest[len(newest)-1].LastMS >= since
+	}
 	return err == nil && n > 0
 }
 
@@ -166,6 +171,7 @@ func (s *Store) addSummaryOnlySeriesBuckets(ctx context.Context, driver, metric 
  WHERE d.name=? AND m.name=? AND h.hour_ms>=? AND h.hour_ms<=? AND h.last_ts_ms>=? AND h.last_ts_ms<=?
  AND NOT EXISTS (SELECT 1 FROM ts_buckets b INDEXED BY sqlite_autoindex_ts_buckets_1
  WHERE b.driver_id=h.driver_id AND b.metric_id=h.metric_id AND b.start_ms>=h.hour_ms AND b.start_ms<h.hour_ms+3600000)
+ AND NOT EXISTS (SELECT 1 FROM ts_blocks k WHERE k.start_ms=h.hour_ms AND k.driver_id=h.driver_id)
  AND NOT EXISTS (SELECT 1 FROM ts_samples r
  WHERE r.driver_id=h.driver_id AND r.metric_id=h.metric_id AND r.ts_ms>=h.hour_ms AND r.ts_ms<h.hour_ms+3600000)
  GROUP BY 1`, since, width, driver, metric, bucketStart(since, HistoryHourResolutionMS), bucketStart(until, HistoryHourResolutionMS), since, until)

@@ -154,7 +154,7 @@ func claimAndProvision(
 	}
 
 	// --- Step 2: provision devices + DERs ---
-	st, err := state.Open(statePath)
+	st, err := state.OpenBesideCore(statePath)
 	if err != nil {
 		return fmt.Errorf("open state: %w", err)
 	}

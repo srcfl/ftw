@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 )
@@ -153,17 +154,11 @@ func (s *Store) driverID(name string) (int64, error) {
 		return id, nil
 	}
 
-	s.historyWriteMu.Lock()
-	defer s.historyWriteMu.Unlock()
-	// ts_drivers.name is UNIQUE, so a row left by an earlier process (or by
-	// a caller that raced us before hydrate finished) resolves to the same
-	// id rather than failing the whole sample batch.
-	if _, err := s.history.Exec(
-		`INSERT INTO ts_drivers (name) VALUES (?) ON CONFLICT(name) DO NOTHING`, name,
-	); err != nil {
-		return 0, err
+	for _, used := range ts.drivers {
+		id = max(id, used)
 	}
-	if err := s.history.QueryRow(`SELECT id FROM ts_drivers WHERE name = ?`, name).Scan(&id); err != nil {
+	id, _, err := s.nameHistory(internedName{Driver: true, ID: id + 1, Name: name})
+	if err != nil {
 		return 0, err
 	}
 
@@ -198,22 +193,15 @@ func (s *Store) metricID(name, unit string) (int64, error) {
 		return m.id, nil
 	}
 
-	s.historyWriteMu.Lock()
-	defer s.historyWriteMu.Unlock()
-	// One statement covers both jobs: allocate the row, or relabel an
-	// existing one once the driver supplies a unit. An empty unit never
-	// erases a label already stored.
-	if _, err := s.history.Exec(`INSERT INTO ts_metrics (name, unit) VALUES (?, NULLIF(?, ''))
-		ON CONFLICT(name) DO UPDATE SET unit = COALESCE(NULLIF(excluded.unit, ''), ts_metrics.unit)`,
-		name, unit,
-	); err != nil {
-		return 0, err
+	id := m.id
+	if !ok {
+		for _, used := range ts.metrics {
+			id = max(id, used.id)
+		}
+		id++
 	}
-	var id int64
-	var stored string
-	if err := s.history.QueryRow(
-		`SELECT id, COALESCE(unit, '') FROM ts_metrics WHERE name = ?`, name,
-	).Scan(&id, &stored); err != nil {
+	id, stored, err := s.nameHistory(internedName{ID: id, Name: name, Unit: unit})
+	if err != nil {
 		return 0, err
 	}
 
@@ -221,6 +209,45 @@ func (s *Store) metricID(name, unit string) (int64, error) {
 	ts.metrics[name] = metricEntry{id: id, unit: stored}
 	ts.mu.Unlock()
 	return id, nil
+}
+
+// nameHistory stores a new name or unit, and returns the row that then stands.
+// While Core collects, the journal keeps the name until history.db does, so a
+// disk that fails does not stop a new device.
+func (s *Store) nameHistory(n internedName) (id int64, unit string, err error) {
+	s.historyWriteMu.Lock()
+	defer s.historyWriteMu.Unlock()
+	l := s.live.Load()
+	if l != nil {
+		l.unsaved.Names = append(l.unsaved.Names, n)
+	}
+	id, unit = n.ID, n.Unit
+	err = s.changeHistory(context.Background(), func(ctx context.Context, tx *sql.Tx) error {
+		if err := storeName(ctx, tx, n); err != nil {
+			return err
+		}
+		// A row left by an earlier process keeps its id.
+		if n.Driver {
+			return tx.QueryRowContext(ctx, `SELECT id FROM ts_drivers WHERE name=?`, n.Name).Scan(&id)
+		}
+		return tx.QueryRowContext(ctx, `SELECT id,COALESCE(unit,'') FROM ts_metrics WHERE name=?`, n.Name).Scan(&id, &unit)
+	})
+	if l != nil && err != nil {
+		slog.Warn("history.db does not take a new name; the journal keeps it", "name", n.Name, "err", err)
+		return n.ID, n.Unit, nil
+	}
+	return id, unit, err
+}
+
+// storeName adds a name, or relabels a metric once its driver supplies a unit.
+// An empty unit never erases a label already stored.
+func storeName(ctx context.Context, tx *sql.Tx, n internedName) error {
+	query, args := `INSERT INTO ts_metrics(id,name,unit) VALUES(?,?,NULLIF(?,'')) ON CONFLICT(name) DO UPDATE SET unit=COALESCE(excluded.unit,ts_metrics.unit)`, []any{n.ID, n.Name, n.Unit}
+	if n.Driver {
+		query, args = `INSERT INTO ts_drivers(id,name) VALUES(?,?) ON CONFLICT(name) DO NOTHING`, []any{n.ID, n.Name}
+	}
+	_, err := tx.ExecContext(ctx, query, args...)
+	return err
 }
 
 // RecordSamples batches a slice of samples into ts_samples. Best-effort:
@@ -246,17 +273,7 @@ func (s *Store) RecordSamples(samples []Sample) error {
 		return err
 	}
 
-	s.historyWriteMu.Lock()
-	defer s.historyWriteMu.Unlock()
-	tx, err := s.history.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err := s.insertSamplesAndHours(context.Background(), tx, rs); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return s.storeHistory(func(ctx context.Context, tx *sql.Tx) error { return s.insertSamplesAndHours(ctx, tx, rs) })
 }
 
 type resolvedSample struct {
@@ -265,20 +282,30 @@ type resolvedSample struct {
 	v        float64
 }
 
-func (s *Store) resolveSamples(samples []Sample) ([]resolvedSample, error) {
-	rs := make([]resolvedSample, 0, len(samples))
+// resolveSamples leaves out the samples whose new name could not be stored, and
+// its error is the first such failure.
+func (s *Store) resolveSamples(samples []Sample) (rs []resolvedSample, failed error) {
+	rs = make([]resolvedSample, 0, len(samples))
 	for _, sm := range samples {
 		dID, err := s.driverID(sm.Driver)
 		if err != nil {
-			return nil, fmt.Errorf("driver intern %s: %w", sm.Driver, err)
+			err = fmt.Errorf("driver intern %s: %w", sm.Driver, err)
 		}
-		mID, err := s.metricID(sm.Metric, sm.Unit)
+		var mID int64
+		if err == nil {
+			if mID, err = s.metricID(sm.Metric, sm.Unit); err != nil {
+				err = fmt.Errorf("metric intern %s: %w", sm.Metric, err)
+			}
+		}
 		if err != nil {
-			return nil, fmt.Errorf("metric intern %s: %w", sm.Metric, err)
+			if failed == nil {
+				failed = err
+			}
+			continue
 		}
 		rs = append(rs, resolvedSample{dID: dID, mID: mID, ts: sm.TsMs, v: canonicalHistoryFloat(sm.Value)})
 	}
-	return rs, nil
+	return rs, failed
 }
 
 func (s *Store) insertSamplesAndHours(ctx context.Context, tx *sql.Tx, rs []resolvedSample) error {
@@ -358,59 +385,33 @@ func (s *Store) RecordTickWithEnergy(p HistoryPoint, samples []Sample, observati
 // observations, and writes legacy history only when p is non-nil. All selected
 // writes share one transaction.
 func (s *Store) RecordTickWithOptionalHistory(p *HistoryPoint, samples []Sample, observations []EnergyObservation) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	_, err := s.recordHistoryBatch(ctx, "", "", p, samples, observations, 0)
-	return err
-}
-
-// recordHistoryBatch commits data and its retry receipt together. A receipt
-// identifies the payload, not its newest timestamp: corrections may be old.
-// Only the serial writer supplies acknowledgedSequence: it has observed that
-// commit succeed and will never retry it again. Its current, possibly uncertain
-// commit retains its receipt until a later batch succeeds.
-func (s *Store) recordHistoryBatch(ctx context.Context, batchID, payloadHash string, p *HistoryPoint, samples []Sample, observations []EnergyObservation, acknowledgedSequence int64) (int64, error) {
-	if p != nil && p.Missing != 0 && !s.aggregateHistory.Load() {
-		return 0, errors.New("partial history requires aggregate storage")
+	if l := s.live.Load(); l != nil {
+		return l.record(p, samples, observations)
+	}
+	if p != nil && p.Missing != 0 {
+		return errors.New("partial history requires aggregate storage")
 	}
 	if err := validateHistorySamples(samples); err != nil {
-		return 0, err
-	}
-	if p != nil {
-		point, err := normalizeHistoryPoint(*p)
-		if err != nil {
-			return 0, err
-		}
-		p = &point
+		return err
 	}
 	if err := s.hydrateIntern(); err != nil {
-		return 0, err
+		return err
 	}
 	rs, err := s.resolveSamples(samples)
 	if err != nil {
-		return 0, err
+		return err
 	}
-
-	s.historyWriteMu.Lock()
-	defer s.historyWriteMu.Unlock()
-	tx, end, err := s.beginHistoryWrite(ctx)
-	if err != nil {
-		return 0, err
-	}
-	defer end()
-	seq, skipped, err := s.writeHistoryBatchTx(ctx, tx, batchID, payloadHash, p, rs, observations)
-	if err != nil {
-		return 0, err
-	}
-	if !skipped {
-		if err := ackHistoryReceipts(ctx, tx, seq, acknowledgedSequence); err != nil {
-			return 0, err
+	return s.storeHistory(func(ctx context.Context, tx *sql.Tx) error {
+		if p != nil {
+			if err := appendHistoryRows(ctx, tx, []HistoryPoint{*p}); err != nil {
+				return err
+			}
 		}
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, err
-	}
-	return seq, nil
+		if err := s.insertSamplesAndHours(ctx, tx, rs); err != nil {
+			return err
+		}
+		return recordEnergyObservationsTx(tx, observations)
+	})
 }
 
 // beginHistoryWrite begins a transaction on a connection of its own, for a
@@ -432,160 +433,6 @@ func (s *Store) beginHistoryWrite(ctx context.Context) (tx *sql.Tx, end func(), 
 		_ = tx.Rollback()
 		_ = conn.Close()
 	}, nil
-}
-
-func ackHistoryReceipts(ctx context.Context, tx *sql.Tx, seq, acknowledgedSequence int64) error {
-	if acknowledgedSequence <= 0 || seq <= 0 {
-		return nil
-	}
-	if acknowledgedSequence >= seq {
-		return errors.New("history acknowledgement must precede the current commit")
-	}
-	_, err := tx.ExecContext(ctx, `DELETE FROM history_receipts WHERE sequence<=?`, acknowledgedSequence)
-	return err
-}
-
-func (s *Store) writeHistoryBatchTx(ctx context.Context, tx *sql.Tx, batchID, payloadHash string, p *HistoryPoint, rs []resolvedSample, observations []EnergyObservation) (seq int64, skipped bool, err error) {
-	if batchID != "" {
-		var previous string
-		err := tx.QueryRowContext(ctx, `SELECT payload_hash, sequence FROM history_receipts WHERE batch_id=?`, batchID).Scan(&previous, &seq)
-		if err == nil {
-			if previous != payloadHash {
-				return 0, false, errors.New("history batch ID has a different payload")
-			}
-			return seq, true, nil
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return 0, false, err
-		}
-	}
-	if s.aggregateHistory.Load() {
-		if err := s.recordDashboardTx(ctx, tx, p); err != nil {
-			return 0, false, fmt.Errorf("dashboard: %w", err)
-		}
-		if err := s.insertAggregateSamples(ctx, tx, rs); err != nil {
-			return 0, false, fmt.Errorf("samples: %w", err)
-		}
-	} else {
-		if p != nil {
-			if _, err := tx.ExecContext(ctx,
-				`INSERT OR REPLACE INTO history_hot (ts_ms, grid_w, pv_w, bat_w, load_w, bat_soc, json)
-				 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-				p.TsMs, p.GridW, p.PVW, p.BatW, p.LoadW, p.BatSoC, p.JSON,
-			); err != nil {
-				return 0, false, err
-			}
-		}
-		if err := s.insertSamplesAndHours(ctx, tx, rs); err != nil {
-			return 0, false, err
-		}
-	}
-	if err := recordEnergyObservationsTx(tx, observations); err != nil {
-		return 0, false, err
-	}
-	if batchID != "" {
-		if err := tx.QueryRowContext(ctx, `INSERT INTO history_receipts(batch_id,payload_hash) VALUES (?,?) RETURNING sequence`, batchID, payloadHash).Scan(&seq); err != nil {
-			return 0, false, err
-		}
-	}
-	return seq, false, nil
-}
-
-type historyBatchCommit struct {
-	committed int
-	rows      int
-	seq       int64
-}
-
-func (s *Store) recordHistoryBatches(ctx context.Context, batches []historyBatch, acknowledgedSequence int64) (out historyBatchCommit, err error) {
-	phase := "prepare"
-	timing := newHistoryWriteTiming("prepare")
-	defer func() {
-		if err != nil {
-			err = fmt.Errorf("history %s: %w [processed_ticks=%d batch_ticks=%d]", phase, err, out.committed, len(batches))
-		}
-	}()
-	if len(batches) == 0 {
-		return out, nil
-	}
-	type prepared struct {
-		b  historyBatch
-		p  *HistoryPoint
-		rs []resolvedSample
-	}
-	prep := make([]prepared, 0, len(batches))
-	for _, b := range batches {
-		if err := validateHistorySamples(b.payload.Samples); err != nil {
-			return out, timing.failure(err)
-		}
-		var p *HistoryPoint
-		if b.payload.Point != nil {
-			point, err := normalizeHistoryPoint(*b.payload.Point)
-			if err != nil {
-				return out, timing.failure(err)
-			}
-			p = &point
-		}
-		if err := s.hydrateIntern(); err != nil {
-			return out, timing.failure(err)
-		}
-		rs, err := s.resolveSamples(b.payload.Samples)
-		if err != nil {
-			return out, timing.failure(err)
-		}
-		prep = append(prep, prepared{b: b, p: p, rs: rs})
-	}
-
-	phase = "writer lock"
-	timing.next("writer_lock")
-	if err := lockContext(ctx, s.historyWriteMu.TryLock); err != nil {
-		return out, timing.failure(err)
-	}
-	defer s.historyWriteMu.Unlock()
-	phase = "connection"
-	timing.next("connection")
-	conn, err := s.history.Conn(ctx)
-	if err != nil {
-		return out, timing.failure(err)
-	}
-	// A cancelled Tx may report ErrTxDone before its automatic rollback
-	// releases SQLite's writer. Conn.Close waits for that rollback, so the
-	// next batch cannot read a snapshot and then fail its upgrade with BUSY.
-	defer conn.Close()
-	phase = "begin"
-	timing.next("begin")
-	tx, err := conn.BeginTx(ctx, nil)
-	if err != nil {
-		return out, timing.failure(err)
-	}
-	defer tx.Rollback()
-	phase = "tick"
-	timing.next("tick")
-	for _, item := range prep {
-		seq, skipped, err := s.writeHistoryBatchTx(ctx, tx, item.b.id, item.b.hash, item.p, item.rs, item.b.payload.Observations)
-		if err != nil {
-			return out, timing.failure(err)
-		}
-		out.committed++
-		out.seq = seq
-		if !skipped {
-			out.rows += len(item.rs) + len(item.b.payload.Observations)
-			if item.p != nil {
-				out.rows++
-			}
-		}
-	}
-	phase = "receipts"
-	timing.next("receipts")
-	if err := ackHistoryReceipts(ctx, tx, out.seq, acknowledgedSequence); err != nil {
-		return out, timing.failure(err)
-	}
-	phase = "commit"
-	timing.next("commit")
-	if err := tx.Commit(); err != nil {
-		return out, timing.failure(err)
-	}
-	return out, nil
 }
 
 // LoadSeries returns one metric's history for one driver in [sinceMs, untilMs].
@@ -719,6 +566,9 @@ func (s *Store) LatestSample(driver, metric string) (Sample, error) {
  UNION ALL SELECT s.ts_ms,s.value FROM ts_samples s JOIN identity i USING(driver_id,metric_id)
  UNION ALL SELECT b.last_ms,b.last_value FROM ts_buckets b JOIN identity i USING(driver_id,metric_id) WHERE b.resolution_ms=10000
  ) ORDER BY ts_ms DESC LIMIT 1`, driver, metric).Scan(&sm.TsMs, &sm.Value)
+	if last, ok := s.windowLatest(driver, metric); ok && (errors.Is(err, sql.ErrNoRows) || err == nil && last.ts >= sm.TsMs) {
+		sm.TsMs, sm.Value, err = last.ts, last.value, nil
+	}
 	return sm, err
 }
 

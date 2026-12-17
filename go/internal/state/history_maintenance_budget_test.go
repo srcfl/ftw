@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -42,7 +43,8 @@ func TestHistoryMaintenanceBudgetStaysPending(t *testing.T) {
 		if time.Since(started) > 2*time.Second {
 			t.Fatal("a spent stage budget blocked the maintenance turn")
 		}
-		if len(seen) != 1 || seen[0] != "plain_buckets" {
+		// A home whose buckets never fit one budget still gets the rest done.
+		if want := []string{"plain_buckets", "dashboard_rollup", "energy_rollup", "diagnostic_retention"}; !slices.Equal(seen, want) {
 			t.Fatalf("stages after the budget: %v", seen)
 		}
 		assertPending(t, s)
@@ -145,7 +147,7 @@ func TestMaintenanceBudgetCancelsAndLiveHistoryCommits(t *testing.T) {
 	}
 }
 
-func TestRepeatedPollsStayInBuckets(t *testing.T) {
+func TestRepeatedPollsStayInOneBlock(t *testing.T) {
 	s := freshStore(t)
 	if err := s.EnableHistoryAggregation(); err != nil {
 		t.Fatal(err)
@@ -168,11 +170,11 @@ func TestRepeatedPollsStayInBuckets(t *testing.T) {
 	if err := s.history.QueryRow(`SELECT COUNT(*) FROM ts_samples`).Scan(&raw); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.history.QueryRow(`SELECT COUNT(*) FROM ts_buckets`).Scan(&buckets); err != nil {
+	if err := s.history.QueryRow(`SELECT COUNT(*) FROM ts_blocks`).Scan(&buckets); err != nil {
 		t.Fatal(err)
 	}
-	if raw != 0 || buckets < 2 || buckets > 6 {
-		t.Fatalf("200 polls became raw=%d buckets=%d", raw, buckets)
+	if raw != 0 || buckets < 1 || buckets > 2 {
+		t.Fatalf("200 polls became raw=%d blocks=%d", raw, buckets)
 	}
 }
 

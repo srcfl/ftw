@@ -28,7 +28,7 @@ var historyTables = []string{
 }
 var sqliteHistoryBaseTables = append(append([]string{}, historyTables...), "ts_series_hour", "ts_archive_days", "ts_buckets", "ts_bucket_days", "ts_legacy_bucket_days", "ts_aggregate_hours", "ts_latest", "history_dashboard", "history_site_energy", "history_site_cursor")
 var historyQualityTables = []string{"history_quality", "history_daily_quality", "history_dashboard_partial", "history_site_energy_partial", "history_partial_cursor", "energy_daily_partial"}
-var sqliteHistoryTables = append(append(append([]string{}, sqliteHistoryBaseTables...), historyQualityTables...), "history_load_estimates", "history_load_estimate_pending", sourceEnergyTable, "history_source_cursor", "history_source_periods")
+var sqliteHistoryTables = append(append(append([]string{}, sqliteHistoryBaseTables...), historyQualityTables...), "history_load_estimates", "history_load_estimate_pending", sourceEnergyTable, "history_source_cursor", "history_source_periods", "ts_blocks", "ts_block_days")
 
 func ensureHistorySchema(exec func(string) error) error {
 	for _, stmt := range historySchema {
@@ -211,9 +211,13 @@ func (s *Store) openHistoryOnce() error {
 	if err := os.Chmod(s.historyPath, 0600); err != nil {
 		return err
 	}
+	// What a crash left in the journal comes before the stop.
+	if err := s.recoverHistoryJournal(); err != nil {
+		return damaged(err)
+	}
 	// A process stop has no continuous sampling proof, even when it was brief.
-	// Keep completed energy and quality. Source history may bridge a brief
-	// stop only as a marked estimate; the older paths never bridge it.
+	// Keep completed energy and quality. Source history may bridge a brief stop
+	// only as a marked estimate; the older paths never bridge it.
 	if _, err := s.history.Exec(`DELETE FROM history_load_estimate_pending;
  INSERT INTO history_source_cursor VALUES('stopped','1') ON CONFLICT(key) DO UPDATE SET value=excluded.value;
  UPDATE history_partial_cursor SET value=0 WHERE key IN ('last','residual_eligible');
@@ -377,8 +381,8 @@ func withContextErr(ctx context.Context, err error) error {
 	return err
 }
 
-func appendHistoryRows(conn *sql.Conn, points []HistoryPoint) error {
-	stmt, err := conn.PrepareContext(context.Background(), `INSERT OR REPLACE INTO history_hot VALUES (?,?,?,?,?,?,?)`)
+func appendHistoryRows(ctx context.Context, tx *sql.Tx, points []HistoryPoint) error {
+	stmt, err := tx.PrepareContext(ctx, `INSERT OR REPLACE INTO history_hot VALUES (?,?,?,?,?,?,?)`)
 	if err != nil {
 		return err
 	}
@@ -388,7 +392,7 @@ func appendHistoryRows(conn *sql.Conn, points []HistoryPoint) error {
 		if err != nil {
 			return err
 		}
-		if _, err = stmt.Exec(p.TsMs, p.GridW, p.PVW, p.BatW, p.LoadW, p.BatSoC, p.JSON); err != nil {
+		if _, err = stmt.ExecContext(ctx, p.TsMs, p.GridW, p.PVW, p.BatW, p.LoadW, p.BatSoC, p.JSON); err != nil {
 			return err
 		}
 	}
@@ -422,8 +426,8 @@ func historyFloatBits(value float64) uint64 {
 func (s *Store) HistoryBackend() map[string]any {
 	info := map[string]any{"engine": "sqlite", "archive": "sqlite", "file": filepath.Base(s.historyPath), "writer": s.HistoryWriterStatus(), "migration": importComplete(), "series_hour": s.seriesHourStatus()}
 	info["maintenance"] = s.HistoryMaintenanceStatus()
-	if s.aggregateHistory.Load() {
-		info["policy"] = map[string]any{"id": "sqlite-v1", "recent_resolution_ms": HistoryResolutionMS, "recent_retention_hours": int(plainTenSecondKeep.Hours()), "archive_resolution_ms": ArchiveResolutionMS, "archive_minute_days": int(plainMinuteKeep.Hours() / 24), "older_resolution_ms": HistoryHourResolutionMS, "detailed_retention_days": int(plainHourKeep.Hours() / 24)}
+	if s.live.Load() != nil {
+		info["policy"] = map[string]any{"id": "sqlite-v1", "recent_resolution_ms": HistoryResolutionMS, "recent_retention_hours": int(plainDetailKeep.Hours()), "archive_resolution_ms": ArchiveResolutionMS, "archive_minute_days": int(plainDetailKeep.Hours() / 24), "older_resolution_ms": HistoryHourResolutionMS, "detailed_retention_days": int(plainHourKeep.Hours() / 24)}
 	}
 	for key, path := range map[string]string{"file_bytes": s.historyPath, "wal_bytes": s.historyPath + "-wal"} {
 		if stat, err := os.Stat(path); err == nil {
@@ -431,14 +435,6 @@ func (s *Store) HistoryBackend() map[string]any {
 		}
 	}
 	return info
-}
-
-func (s *Store) CheckpointHistory(ctx context.Context) error {
-	if s.history == nil {
-		return nil
-	}
-	_, err := s.history.ExecContext(ctx, `PRAGMA wal_checkpoint(PASSIVE)`)
-	return err
 }
 
 func historyOrder(table string) string {
@@ -459,6 +455,10 @@ func historyOrder(table string) string {
 		return " ORDER BY from_ms"
 	case "ts_buckets":
 		return " ORDER BY driver_id, metric_id, start_ms, resolution_ms"
+	case "ts_blocks":
+		return " ORDER BY start_ms, driver_id"
+	case "ts_block_days":
+		return " ORDER BY day_ms, driver_id"
 	case "ts_bucket_days", "ts_legacy_bucket_days":
 		return " ORDER BY day_ms"
 	case "ts_series_hour", "ts_aggregate_hours":
@@ -589,7 +589,7 @@ func (s *Store) exportHistoryToSQLite(ctx context.Context, path string) error {
 	if sourceTables != 0 && sourceTables != 3 {
 		return errors.New("incomplete history source tables; keep the source and restore a verified full backup")
 	}
-	for _, table := range []string{"history_load_estimates", "history_load_estimate_pending", sourceEnergyTable, "history_source_cursor", "history_source_periods"} {
+	for _, table := range []string{"history_load_estimates", "history_load_estimate_pending", sourceEnergyTable, "history_source_cursor", "history_source_periods", "ts_blocks", "ts_block_days"} {
 		var exists int
 		if err := src.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&exists); err != nil {
 			return err
