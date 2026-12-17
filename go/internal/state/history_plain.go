@@ -99,10 +99,13 @@ func (s *Store) deletePlainRows(ctx context.Context, query string, args ...any) 
 
 // bucketDeleteSpan is how many buckets in a row one delete takes from a series,
 // and bucketDeleteTime how long a batch may go on to further series. The rest
-// of archiveWriteTimeout is for the commit.
+// of archiveWriteTimeout is for the commit. The card has to miss that time
+// bucketDeleteTries times in a row, the last with one series, before the run
+// fails: cards stall for a second or more now and then.
 const (
-	bucketDeleteSpan = 120
-	bucketDeleteTime = archiveWriteTimeout / 4
+	bucketDeleteSpan  = 120
+	bucketDeleteTime  = archiveWriteTimeout / 4
+	bucketDeleteTries = 6
 )
 
 // deleteBucketSpan deletes the buckets of one width that start before cutoff,
@@ -125,12 +128,13 @@ func (s *Store) deleteBucketSpan(ctx context.Context, resolution, cutoff int64) 
 		if err != nil {
 			return err
 		}
-		for limit := len(series); len(series) > 0; {
-			start := time.Now()
+		limit, missed := len(series), 0
+		for len(series) > 0 {
 			var done int
+			start := time.Now()
 			err := s.writeArchiveBatch(ctx, func(ctx context.Context, tx *sql.Tx) error {
-				began := time.Now()
-				for done = 0; done < min(limit, len(series)) && (done == 0 || time.Since(began) < bucketDeleteTime); done++ {
+				start = time.Now() // after the wait for other work
+				for done = 0; done < min(limit, len(series)) && (done == 0 || time.Since(start) < bucketDeleteTime); done++ {
 					if _, err := tx.ExecContext(ctx, `DELETE FROM ts_buckets WHERE driver_id=? AND metric_id=? AND resolution_ms=? AND start_ms>=? AND start_ms<?`,
 						series[done][0], series[done][1], resolution, first.Int64, until); err != nil {
 						return err
@@ -141,12 +145,13 @@ func (s *Store) deleteBucketSpan(ctx context.Context, resolution, cutoff int64) 
 			switch {
 			case err == nil:
 				series = series[done:]
+				limit, missed = min(2*limit, len(series)), 0
 			case ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded):
 				return err
-			case limit == 1:
+			case limit == 1 && missed >= bucketDeleteTries-1:
 				return fmt.Errorf("history maintenance cannot commit one item within its write budget: %w", err)
 			default:
-				limit = max(1, done/2)
+				limit, missed = max(1, done/2), missed+1
 			}
 			// Copy the batch's pages back here. The next live commit would
 			// otherwise do it, with the writer lock held.

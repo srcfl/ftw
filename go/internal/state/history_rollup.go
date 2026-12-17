@@ -35,9 +35,11 @@ func (s *Store) rollupTransaction(ctx context.Context, prepare, write func(conte
 					return write(ctx, tx)
 				})
 			}
-			conflicts++
-			if !historyWriteBusy(err) {
+			if !archiveBlocked(err) {
 				return err
+			}
+			if historyWriteBusy(err) {
+				conflicts++
 			}
 		}
 		if err := pauseMaintenance(ctx); err != nil {

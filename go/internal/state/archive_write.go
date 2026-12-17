@@ -4,11 +4,22 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"errors"
 	"fmt"
 	"time"
 )
 
 const archiveWriteTimeout = time.Second
+
+// errArchiveLock marks a batch that never began, because a chart read or a live
+// commit held the history for all of archiveWriteTimeout.
+var errArchiveLock = errors.New("a chart read or a live commit held the history")
+
+// archiveBlocked says whether other work kept a batch from being stored. A
+// smaller one would wait as long, so the same batch goes again until ctx ends.
+func archiveBlocked(err error) bool {
+	return historyWriteBusy(err) || errors.Is(err, errArchiveLock)
+}
 
 // Maintenance must yield the writer mutex instead of spending the live
 // commit's entire budget in SQLite's busy handler. Only the reserved
@@ -20,7 +31,7 @@ func (s *Store) writeArchiveBatch(ctx context.Context, write func(context.Contex
 		}
 		if !s.HistoryWriterStatus().behind() {
 			err := s.tryArchiveBatch(ctx, nil, write)
-			if !historyWriteBusy(err) {
+			if !archiveBlocked(err) {
 				return err
 			}
 		}
@@ -99,12 +110,12 @@ func (s *Store) tryArchiveBatch(parent context.Context, prepare, write func(cont
 	// operation wait while holding the live writer mutex.
 	timing.next("archive_view_lock")
 	if err := lockContext(ctx, s.archiveViewMu.TryLock); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errArchiveLock, err)
 	}
 	viewLocked = true
 	timing.next("writer_lock")
 	if err := lockContext(ctx, s.historyWriteMu.TryLock); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errArchiveLock, err)
 	}
 	writerLocked = true
 	timing.next("write")
