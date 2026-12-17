@@ -2,7 +2,6 @@ package state
 
 import (
 	"context"
-	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"fmt"
@@ -80,7 +79,10 @@ func TestRetentionOutpacesALargeHomeOnAnSDCard(t *testing.T) {
 	if err := reader.QueryRow(`SELECT COUNT(*) FROM ts_buckets WHERE resolution_ms=?`, HistoryResolutionMS).Scan(&buckets); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.deleteBucketSpan(context.Background(), HistoryResolutionMS, to.UnixMilli()); err != nil {
+	if err := s.maintainOldBuckets(context.Background(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.FlushHistory(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if left := countBuckets(t, s, HistoryResolutionMS, 0, to.UnixMilli()); left != 0 {
@@ -113,8 +115,8 @@ func TestThirtyDayBacklogShrinksToThePolicy(t *testing.T) {
 		from := day.Add(-time.Duration(days) * 24 * time.Hour)
 		seedBuckets(t, s, series, from, from.Add(time.Hour))
 	}
-	// The minute the policy cuts through stays whole.
-	cutoff := bucketStart(now.Add(-plainTenSecondKeep).UnixMilli(), ArchiveResolutionMS)
+	// The day the policy cuts through stays whole.
+	cutoff := bucketStart(now.Add(-plainTenSecondKeep).UnixMilli(), dayMS)
 	seedBuckets(t, s, series, time.UnixMilli(cutoff-60_000), time.UnixMilli(cutoff+60_000))
 	minutes := countBuckets(t, s, ArchiveResolutionMS, 0, now.UnixMilli())
 	recent := countBuckets(t, s, HistoryResolutionMS, cutoff, now.UnixMilli())
@@ -123,7 +125,10 @@ func TestThirtyDayBacklogShrinksToThePolicy(t *testing.T) {
 		if runs > 60 {
 			t.Fatalf("%d expired buckets left after 60 runs", countBuckets(t, s, HistoryResolutionMS, 0, cutoff))
 		}
-		if err := s.maintainHistory(context.Background(), fixedClock(now)); err != nil {
+		if err := s.maintainHistory(context.Background(), now, fixedClock); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.FlushHistory(context.Background()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -153,12 +158,7 @@ func expiredStore(t *testing.T, series int) (*Store, int64) {
 func TestMaintenanceOutwaitsAHeldLock(t *testing.T) {
 	const hold = 5 * time.Second
 	parts := map[string]func(*Store, context.Context, int64) error{
-		"delete": func(s *Store, ctx context.Context, cutoff int64) error {
-			return s.deleteBucketSpan(ctx, HistoryResolutionMS, cutoff)
-		},
-		"minutes": func(s *Store, ctx context.Context, cutoff int64) error {
-			return s.rollMinuteHour(ctx, cutoff-HistoryHourResolutionMS)
-		},
+		"old rows": func(s *Store, ctx context.Context, _ int64) error { return s.maintainOldBuckets(ctx, time.Now()) },
 		"dashboard": func(s *Store, ctx context.Context, cutoff int64) error {
 			return s.rollDashboard(ctx, HistoryResolutionMS, ArchiveResolutionMS, cutoff)
 		},
@@ -197,19 +197,19 @@ func TestHeldLockLeavesMaintenancePending(t *testing.T) {
 	previous := historyStageBudget
 	historyStageBudget = 1500 * time.Millisecond
 	t.Cleanup(func() { historyStageBudget = previous })
-	s, cutoff := expiredStore(t, 4)
+	s, _ := expiredStore(t, 4)
 	s.historyWriteMu.Lock()
 	defer s.historyWriteMu.Unlock()
 	ctx, cancel := context.WithCancel(context.Background())
 	time.AfterFunc(300*time.Millisecond, cancel)
 	start := time.Now()
-	if err := s.deleteBucketSpan(ctx, HistoryResolutionMS, cutoff); !errors.Is(err, context.Canceled) {
+	if err := s.maintainOldBuckets(ctx, time.Now()); !errors.Is(err, context.Canceled) {
 		t.Fatalf("stopped with %v", err)
 	}
 	if took := time.Since(start); took > 5*time.Second {
 		t.Fatalf("took %s to stop", took)
 	}
-	if err := s.maintainHistory(context.Background(), fixedClock(time.Now())); err != nil {
+	if err := s.maintainHistory(context.Background(), time.Now(), fixedClock); err != nil {
 		t.Fatal(err)
 	}
 	if st := s.HistoryMaintenanceStatus(); st.State != "pending" || st.LastError != "" || st.Failures != 0 {
@@ -239,65 +239,17 @@ func slowDeletes(t *testing.T, s *Store, cutoff int64, wait func(n int64) time.D
 	return &n
 }
 
-// A card that stalls for three batches in a row is slow, not broken.
-func TestRetentionOutwaitsAStalledCard(t *testing.T) {
-	t.Parallel()
-	s, cutoff := expiredStore(t, 4)
-	slowDeletes(t, s, cutoff, func(n int64) time.Duration {
-		if n <= 3 {
-			return archiveWriteTimeout + 50*time.Millisecond
-		}
-		return 0
-	})
-	if err := s.deleteBucketSpan(context.Background(), HistoryResolutionMS, cutoff); err != nil {
-		t.Fatal(err)
-	}
-	if left := countBuckets(t, s, HistoryResolutionMS, 0, cutoff); left != 0 {
-		t.Fatalf("%d expired buckets left", left)
-	}
-}
-
 // After each batch retention leaves the card alone for as long as it used it.
 func TestRetentionRestsAsLongAsItWorks(t *testing.T) {
 	t.Parallel()
-	const work = bucketDeleteTime + 50*time.Millisecond
+	const work = oldBucketTime + 50*time.Millisecond
 	s, cutoff := expiredStore(t, 3)
 	batches := slowDeletes(t, s, cutoff, func(int64) time.Duration { return work })
 	start := time.Now()
-	if err := s.deleteBucketSpan(context.Background(), HistoryResolutionMS, cutoff); err != nil {
+	if err := s.maintainOldBuckets(context.Background(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if took, worked := time.Since(start), time.Duration(batches.Load())*work; batches.Load() < 3 || took < 2*worked {
 		t.Fatalf("%d batches worked %s of %s", batches.Load(), worked, took)
-	}
-}
-
-// Retention copies its pages into the database itself. Left in the WAL, the
-// next live commit would copy them with the writer lock held.
-func TestRetentionLeavesNoPagesToTheLiveCommit(t *testing.T) {
-	s, cutoff := expiredStore(t, 8)
-	if _, err := s.history.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
-		t.Fatal(err)
-	}
-	// Opened as immutable, SQLite reads the database without its WAL.
-	count := func() (n int) {
-		db, err := sql.Open("sqlite", "file:"+s.historyPath+"?immutable=1")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer db.Close()
-		if err := db.QueryRow(`SELECT COUNT(*) FROM ts_buckets WHERE resolution_ms=? AND start_ms<?`, HistoryResolutionMS, cutoff).Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		return n
-	}
-	if count() == 0 {
-		t.Fatal("no expired buckets in the database, so this shows nothing")
-	}
-	if err := s.deleteBucketSpan(context.Background(), HistoryResolutionMS, cutoff); err != nil {
-		t.Fatal(err)
-	}
-	if left := count(); left != 0 {
-		t.Fatalf("%d deleted buckets wait in the WAL", left)
 	}
 }

@@ -1,47 +1,32 @@
 package state
 
 import (
-	"context"
 	"strings"
 	"testing"
 	"time"
 )
 
-func TestStopHistoryDrainsMultipleSlowBatches(t *testing.T) {
+// A stop saves what it holds with one short write, before the devices are let
+// go, and stores it in history.db at Close.
+func TestStopHistorySavesToTheJournalAndCloseStores(t *testing.T) {
 	s := freshStore(t)
-	w := s.historyWriter
-	w.commitInterval = time.Hour
-	w.commitMaxTicks = 1
-	// Total drain exceeds one commit budget, while each real SQLite commit
-	// has room to run under a loaded CI host. This is a lifecycle test;
-	// target IO latency has separate opt-in admission fixtures.
-	w.commitTimeout = 2 * time.Second
-	w.shutdownTimeout = 10 * time.Second
-	w.commitFn = func(ctx context.Context, batches []historyBatch, ack int64) (historyBatchCommit, error) {
-		timer := time.NewTimer(600 * time.Millisecond)
-		defer timer.Stop()
-		select {
-		case <-timer.C:
-		case <-ctx.Done():
-			return historyBatchCommit{}, ctx.Err()
-		}
-		return s.recordHistoryBatches(ctx, batches, ack)
+	disk := faultyHistory(t, s)
+	if err := s.EnableHistoryAggregation(); err != nil {
+		t.Fatal(err)
 	}
+	s.historyWriter.saveInterval = time.Hour
 	for i := 1; i <= 4; i++ {
-		if err := s.EnqueueTelemetryTick(nil, []Sample{{Driver: "live", Metric: "power", TsMs: int64(i), Value: float64(i)}}, nil); err != nil {
-			t.Fatal(err)
-		}
+		enqueue(t, s, int64(i), float64(i))
 	}
+	before := disk.commits.Load()
 	if err := s.StopHistory(); err != nil {
 		t.Fatal(err)
 	}
-	st := s.HistoryWriterStatus()
-	if st.Accepted != 4 || st.Committed != 4 || st.Pending != 0 || !st.Stopping {
+	if st := s.HistoryWriterStatus(); st.Accepted != 4 || st.Committed != 4 || st.Pending != 0 || !st.Stopping {
 		t.Fatalf("incomplete shutdown: %+v", st)
 	}
-	got, err := s.LoadSeries("live", "power", 0, 5, 0)
-	if err != nil || len(got) != 4 {
-		t.Fatalf("accepted samples missing: %v %v", got, err)
+	if n := disk.commits.Load() - before; n != 0 {
+		t.Fatalf("the stop made %d commits to history.db", n)
 	}
 	if err := s.EnqueueTelemetryTick(nil, []Sample{{Driver: "live", Metric: "power", TsMs: 5, Value: 5}}, nil); err == nil {
 		t.Fatal("accepted data after shutdown")
@@ -49,28 +34,38 @@ func TestStopHistoryDrainsMultipleSlowBatches(t *testing.T) {
 	if err := s.StopHistory(); err != nil {
 		t.Fatalf("second stop: %v", err)
 	}
-}
-
-func TestStopHistoryReportsUncommittedTicksAfterBudget(t *testing.T) {
-	s := freshStore(t)
-	w := s.historyWriter
-	w.commitInterval = time.Hour
-	w.commitTimeout = 20 * time.Millisecond
-	w.shutdownTimeout = 50 * time.Millisecond
-	w.commitFn = func(ctx context.Context, _ []historyBatch, _ int64) (historyBatchCommit, error) {
-		<-ctx.Done()
-		return historyBatchCommit{}, ctx.Err()
-	}
-	if err := s.EnqueueTelemetryTick(nil, []Sample{{Driver: "live", Metric: "power", TsMs: 1, Value: 1}}, nil); err != nil {
+	path := s.mainDBPath
+	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.StopHistory(); err == nil || !strings.Contains(err.Error(), "1 ticks uncommitted") {
-		t.Fatalf("shutdown result: %v", err)
+	if records, _, err := readJournalOf(t, path); err != nil || len(records) != 0 {
+		t.Fatalf("a clean stop left %d journal records: %v", len(records), err)
+	}
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if got, err := s.LoadSeries("live", "power", 0, HistoryResolutionMS, 0); err != nil || len(got) != 1 || got[0].Value != 2.5 {
+		t.Fatalf("accepted samples missing: %v %v", got, err)
+	}
+}
+
+func TestStopHistoryDoesNotWaitForAStuckCard(t *testing.T) {
+	s := sourceStore(t)
+	s.historyWriter.shutdownTimeout = 50 * time.Millisecond
+	s.historyWriteMu.Lock() // a write that does not end
+	enqueueOnly := []Sample{{Driver: "live", Metric: "power", TsMs: 1, Value: 1}}
+	if err := s.EnqueueTelemetryTick(nil, enqueueOnly, nil); err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now()
+	err := s.StopHistory()
+	if err == nil || !strings.Contains(err.Error(), "1 ticks uncommitted") || time.Since(started) > 5*time.Second {
+		t.Fatalf("shutdown after %v: %v", time.Since(started), err)
 	}
 	if st := s.HistoryWriterStatus(); st.Committed != 0 || st.Pending != 1 {
 		t.Fatalf("lost failure state: %+v", st)
 	}
-	if err := s.Close(); err == nil {
-		t.Fatal("Close hid the incomplete drain")
-	}
+	s.historyWriteMu.Unlock()
 }

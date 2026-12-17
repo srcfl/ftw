@@ -77,26 +77,26 @@ func (s *Store) rollDashboard(ctx context.Context, source, width, cutoff int64) 
 func (s *Store) rollDashboardTable(ctx context.Context, source, width, cutoff int64, partial bool) error {
 	table, kind := dashboardStorage(partial)
 	cutoff = bucketStart(cutoff, width)
-	limit := int64(128)
+	// A row may hold some KB of detail that has to come from the card.
+	const step = 16
 	for {
 		var first sql.NullInt64
-		if err := s.history.QueryRowContext(ctx, `SELECT MIN(start_ms) FROM `+table+` WHERE resolution_ms=? AND start_ms<?`, source, cutoff).Scan(&first); err != nil {
+		if err := s.queryNewestRow(ctx, `SELECT MIN(start_ms) FROM `+table+` WHERE resolution_ms=? AND start_ms<?`, source, cutoff).Scan(&first); err != nil {
 			return err
 		}
 		if !first.Valid {
 			return nil
 		}
 		from := bucketStart(first.Int64, width)
-		to := min(cutoff, from+limit*width)
-		// Read only the source range, including its newest detail. Joining the
-		// MAX(last_ms) back to this table made SQLite scan every recent row
-		// for each bucket, even when the write batch had shrunk to one minute.
-		var points []dashboardRollup
-		err := s.rollupTransaction(ctx, func(ctx context.Context, tx *sql.Tx) error {
-			var err error
-			points, err = readDashboardRollup(ctx, tx, source, width, from, to, partial)
-			return err
-		}, func(ctx context.Context, tx *sql.Tx) error {
+		to := min(cutoff, from+step*width)
+		if err := s.writeArchiveBatch(ctx, func(ctx context.Context, tx *sql.Tx) error {
+			// Read only the source range, including its newest detail. Joining
+			// the MAX(last_ms) back to this table made SQLite scan every recent
+			// row for each bucket.
+			points, err := readDashboardRollup(ctx, tx, source, width, from, to, partial)
+			if err != nil {
+				return err
+			}
 			for _, p := range points {
 				n := float64(p.n)
 				// Ticks from a clock that was set back can land in a bucket
@@ -118,15 +118,9 @@ func (s *Store) rollDashboardTable(ctx context.Context, source, width, cutoff in
 			if _, err := tx.ExecContext(ctx, `DELETE FROM history_quality WHERE kind='`+kind+`' AND resolution_ms=? AND start_ms>=? AND start_ms<?`, source, from, to); err != nil {
 				return err
 			}
-			_, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE resolution_ms=? AND start_ms>=? AND start_ms<?`, source, from, to)
+			_, err = tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE resolution_ms=? AND start_ms>=? AND start_ms<?`, source, from, to)
 			return err
-		})
-		if err != nil && ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
-			if limit == 1 {
-				return fmt.Errorf("dashboard bucket %d cannot commit within its write budget: %w", from, err)
-			}
-			limit = max(1, limit/2)
-		} else if err != nil && !historyWriteBusy(err) {
+		}); err != nil {
 			return err
 		}
 		if err := pauseMaintenance(ctx); err != nil {
@@ -202,7 +196,7 @@ func (s *Store) rollSiteEnergyStorage(ctx context.Context, cutoff int64, table, 
 	cutoff = bucketStart(cutoff, width)
 	for {
 		var first sql.NullInt64
-		if err := s.history.QueryRowContext(ctx, `SELECT MIN(start_ms) FROM `+table+` WHERE resolution_ms=? AND start_ms<?`, ArchiveResolutionMS, cutoff).Scan(&first); err != nil {
+		if err := s.queryNewestRow(ctx, `SELECT MIN(start_ms) FROM `+table+` WHERE resolution_ms=? AND start_ms<?`, ArchiveResolutionMS, cutoff).Scan(&first); err != nil {
 			return err
 		}
 		if !first.Valid {
@@ -210,10 +204,8 @@ func (s *Store) rollSiteEnergyStorage(ctx context.Context, cutoff int64, table, 
 		}
 		from := bucketStart(first.Int64, width)
 		to := from + width
-		// At most fifteen minute rows; a read snapshot does not hold the
-		// live writer while it computes its small additive result.
-		var r siteEnergyRow
-		err := s.rollupTransaction(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		err := s.writeArchiveBatch(ctx, func(ctx context.Context, tx *sql.Tx) error {
+			var r siteEnergyRow // the sum of at most fifteen minute rows
 			if err := tx.QueryRowContext(ctx, `SELECT COALESCE(`+historyMissingAggregate+`,0) FROM history_quality WHERE kind='`+kind+`' AND resolution_ms=? AND start_ms>=? AND start_ms<?`, ArchiveResolutionMS, from, to).Scan(&r.missing); err != nil {
 				return err
 			}
@@ -223,8 +215,9 @@ func (s *Store) rollSiteEnergyStorage(ctx context.Context, cutoff int64, table, 
 				columns = ",SUM(ev_charge_wh),SUM(ev_discharge_wh)"
 				dest = append(dest, &r.evCharge, &r.evDischarge)
 			}
-			return tx.QueryRowContext(ctx, `SELECT MIN(first_ms),MAX(last_ms),SUM(covered_ms),SUM(n),SUM(import_wh),SUM(export_wh),SUM(pv_wh),SUM(bat_charge_wh),SUM(bat_discharge_wh),SUM(load_wh),SUM(ev_wh)`+columns+` FROM `+table+` WHERE resolution_ms=? AND start_ms>=? AND start_ms<?`, ArchiveResolutionMS, from, to).Scan(dest...)
-		}, func(ctx context.Context, tx *sql.Tx) error {
+			if err := tx.QueryRowContext(ctx, `SELECT MIN(first_ms),MAX(last_ms),SUM(covered_ms),SUM(n),SUM(import_wh),SUM(export_wh),SUM(pv_wh),SUM(bat_charge_wh),SUM(bat_discharge_wh),SUM(load_wh),SUM(ev_wh)`+columns+` FROM `+table+` WHERE resolution_ms=? AND start_ms>=? AND start_ms<?`, ArchiveResolutionMS, from, to).Scan(dest...); err != nil {
+				return err
+			}
 			args := []any{from, width, r.first, r.last, r.covered, r.n, r.imp, r.exp, r.pv, r.charge, r.discharge, r.load, r.ev}
 			marks, evSum := "?,?,?,?,?,?,?,?,?,?,?,?,?", ""
 			if table == sourceEnergyTable {

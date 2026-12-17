@@ -30,7 +30,7 @@ func TestFreshSQLiteStoreDoesNotCreateBetaFiles(t *testing.T) {
 }
 
 func TestHistoryReaderDoesNotBlockGoalsOrEnergyCommit(t *testing.T) {
-	s := freshStore(t)
+	s := sourceStore(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	if err := s.RecordSamples([]Sample{{Driver: "ev", Metric: "power", TsMs: 1, Value: 7000}}); err != nil {
@@ -152,18 +152,14 @@ func TestOfflineBackupRefusesUnconvertedBeta(t *testing.T) {
 
 func TestSQLiteFullHistoryDiskKeepsGoalAndRetriesWholeTick(t *testing.T) {
 	s := freshStore(t)
-	s.history.SetMaxOpenConns(1)
 	if err := s.RecordSamples([]Sample{{TsMs: 1, Driver: "ev", Metric: "power", Value: 7000}}); err != nil {
 		t.Fatal(err)
 	}
-	var pages int
-	if err := s.history.QueryRow(`PRAGMA page_count`).Scan(&pages); err != nil {
+	disk := faultyHistory(t, s)
+	if err := s.EnableHistoryAggregation(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.history.Exec(fmt.Sprintf(`PRAGMA max_page_count=%d`, pages+2)); err != nil {
-		t.Fatal(err)
-	}
-	s.historyWriter.commitInterval = time.Hour
+	disk.refuse.Store(true)
 	p := HistoryPoint{TsMs: 2, JSON: `{"data":"` + strings.Repeat("x", 128<<10) + `"}`}
 	if err := s.EnqueueTelemetryTick(&p, []Sample{{TsMs: 2, Driver: "ev", Metric: "power", Value: 7100}}, nil); err != nil {
 		t.Fatal(err)
@@ -174,20 +170,14 @@ func TestSQLiteFullHistoryDiskKeepsGoalAndRetriesWholeTick(t *testing.T) {
 	if err == nil {
 		t.Fatal("full database unexpectedly committed")
 	}
-	if s.HistoryWriterStatus().Committed != 0 {
-		t.Fatal("partial tick acknowledged")
+	if st := s.HistoryWriterStatus(); st.LastError == "" || st.Rejected != 0 {
+		t.Fatalf("status hides that history.db takes no writes: %+v", st)
 	}
 	if err := s.SaveConfig("ev_goal", "80% by 07:00"); err != nil {
 		t.Fatal("history failure blocked durable goal", err)
 	}
-	if _, err := s.history.Exec(`PRAGMA max_page_count=2147483646`); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := s.FlushHistory(ctx); err != nil {
-		t.Fatal(err)
-	}
+	disk.refuse.Store(false)
+	flushSoon(t, s)
 	if s.HistoryWriterStatus().Committed != 1 {
 		t.Fatal(s.HistoryWriterStatus())
 	}
@@ -207,6 +197,9 @@ func TestHistoryCrashHelper(t *testing.T) {
 	}
 	s, err := Open(path)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.EnableHistoryAggregation(); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.SaveConfig("ev_session", `{"soc":0.8021,"goal":0.8,"wh":13081}`); err != nil {
@@ -300,7 +293,10 @@ func TestStorageAdmissionDurableGoalsWithoutBackup(t *testing.T) {
 	}
 	s := freshStore(t)
 	defer checkStorageAdmissionRSS(t)
-	s.historyWriter.commitInterval = 20 * time.Millisecond
+	if err := s.EnableHistoryAggregation(); err != nil {
+		t.Fatal(err)
+	}
+	s.historyWriter.saveInterval = 20 * time.Millisecond
 	var worst time.Duration
 	for i := 0; i < 200; i++ {
 		start := time.Now()
@@ -342,7 +338,10 @@ func TestStorageAdmissionBackupRestoreWithLiveWrites(t *testing.T) {
 	if err := s.SaveConfig("ev_goal", "80% by 07:00"); err != nil {
 		t.Fatal(err)
 	}
-	s.historyWriter.commitInterval = 20 * time.Millisecond
+	if err := s.EnableHistoryAggregation(); err != nil {
+		t.Fatal(err)
+	}
+	s.historyWriter.saveInterval = 20 * time.Millisecond
 	backup := filepath.Join(t.TempDir(), "full.gz")
 	done := make(chan error, 1)
 	go func() {

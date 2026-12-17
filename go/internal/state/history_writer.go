@@ -2,7 +2,6 @@ package state
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,21 +10,17 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/google/uuid"
 	"modernc.org/sqlite"
 )
 
 const (
-	historyQueueTicks         = 128
-	historyQueueBytes         = 16 << 20
-	historyBatchBytes         = 1 << 20
-	historyMaintenanceTimeout = 2 * time.Minute
-	historyCommitTimeout      = 20 * time.Second
-	historyShutdownTimeout    = 20 * time.Second
-	// historyCommitInterval is how much of the newest history a power cut can
-	// take. Each series has a page of its own, which every commit writes again.
-	historyCommitInterval = 60 * time.Second
-	historyCommitMaxTicks = 32
+	historyQueueTicks      = 128
+	historyQueueBytes      = 16 << 20
+	historyBatchBytes      = 1 << 20
+	historyShutdownTimeout = 20 * time.Second
+	// historySaveMaxTicks saves earlier than historySaveInterval when ticks
+	// come fast, so that half the queue stays free.
+	historySaveMaxTicks = historyQueueTicks / 2
 )
 
 type historyPayload struct {
@@ -35,32 +30,38 @@ type historyPayload struct {
 }
 
 type historyBatch struct {
-	id, hash string
-	payload  historyPayload
-	bytes    int
+	id      uint64
+	payload historyPayload // until the live history has it
+	bytes   int
+	newest  int64
 }
 
-// HistoryWriterStatus distinguishes volatile admission from a durable commit.
+// HistoryWriterStatus distinguishes volatile admission from a durable tick.
 // A full queue rejects a tick explicitly; it never acknowledges it as saved.
 type HistoryWriterStatus struct {
 	Accepted          uint64 `json:"accepted_ticks"`
-	Committed         uint64 `json:"committed_ticks"`
+	Committed         uint64 `json:"committed_ticks"` // on disk, in the journal or in history.db
 	Rejected          uint64 `json:"rejected_ticks"`
 	Pending           int    `json:"pending_ticks"`
-	PendingBytes      int    `json:"pending_bytes"`
+	PendingBytes      int    `json:"pending_bytes"` // of ticks that wait for their turn
 	Sequence          int64  `json:"commit_sequence"`
 	LastCommitMS      int64  `json:"last_commit_ms"`
+	LastStoreMS       int64  `json:"last_store_ms,omitempty"` // the last commit to history.db
+	BusySinceMS       int64  `json:"busy_since_ms,omitempty"` // when the write under way began
 	LastMeasurementMS int64  `json:"last_measurement_ms"`
 	LastError         string `json:"last_error,omitempty"`
+	FailingSinceMS    int64  `json:"failing_since_ms,omitempty"` // when LastError began
 	CommitFailures    uint64 `json:"commit_failures"`
 	LastFailureMS     int64  `json:"last_failure_ms,omitempty"`
 	LastFailureError  string `json:"last_failure_error,omitempty"`
 	LastRejectMS      int64  `json:"last_reject_ms,omitempty"`
 	LastRejectError   string `json:"last_reject_error,omitempty"`
 	Stopping          bool   `json:"stopping"`
-	MaintenanceError  string `json:"maintenance_error,omitempty"`
-	LastMaintenanceMS int64  `json:"last_maintenance_ms,omitempty"`
-	MaintenanceRuns   uint64 `json:"maintenance_runs"`
+}
+
+// Stuck reports that the card has not finished one write for half a minute.
+func (st HistoryWriterStatus) Stuck() bool {
+	return st.BusySinceMS != 0 && time.Now().UnixMilli()-st.BusySinceMS > 30_000
 }
 
 type historyWriter struct {
@@ -69,75 +70,29 @@ type historyWriter struct {
 	status               HistoryWriterStatus
 	aggregateBeforeMS    int64
 	archivedThroughMS    int64 // never below this
-	pendingMeasurementMS map[string]int64
-	queue                chan historyBatch
-	changed              chan struct{}
-	done                 chan struct{}
-	ctx                  context.Context
-	cancel               context.CancelFunc
-	// Owned by run, outside the short status mutex. Tests set limits before
-	// sending the first tick; production uses bounded rows, time and retries.
-	maintenanceRows       int
-	maintenanceRowsLimit  int
-	maintenanceDue        time.Time
-	maintenanceRetry      time.Time
-	maintenanceRetryDelay time.Duration
-	maintenanceRunning    atomic.Bool
-	maintenanceMu         sync.Mutex
-	maintenanceCtx        context.Context
-	maintenanceCancel     context.CancelFunc
-	shutdownTimeout       time.Duration
-	maintenanceWG         sync.WaitGroup
-	commitInterval        time.Duration
-	commitTimeout         time.Duration
-	commitMaxTicks        int
-	commitFn              func(context.Context, []historyBatch, int64) (historyBatchCommit, error)
-	flushCh               chan struct{}
-	flushTarget           atomic.Uint64
+	pendingMeasurementMS map[uint64]int64
+	// refused counts ticks that were accepted and then could not be stored.
+	refused         uint64
+	queue           chan historyBatch
+	changed         chan struct{}
+	done            chan struct{}
+	ctx             context.Context
+	cancel          context.CancelFunc
+	shutdownTimeout time.Duration
+	// Tests set these two before the first tick.
+	saveInterval time.Duration
+	saveMaxTicks int
+	flushCh      chan struct{}
+	flushTarget  atomic.Uint64
 }
 
 func newHistoryWriter(s *Store) *historyWriter {
 	ctx, cancel := context.WithCancel(context.Background())
 	w := &historyWriter{store: s, queue: make(chan historyBatch, historyQueueTicks), changed: make(chan struct{}), done: make(chan struct{}), ctx: ctx, cancel: cancel,
-		maintenanceRowsLimit: 64 * 2048, maintenanceDue: time.Now().Add(time.Hour), maintenanceRetryDelay: 30 * time.Second,
-		commitInterval: historyCommitInterval, commitTimeout: historyCommitTimeout, commitMaxTicks: historyCommitMaxTicks,
-		flushCh: make(chan struct{}, 1)}
-	w.maintenanceCtx, w.maintenanceCancel = context.WithCancel(ctx)
+		shutdownTimeout: historyShutdownTimeout, saveInterval: historySaveInterval, saveMaxTicks: historySaveMaxTicks,
+		pendingMeasurementMS: map[uint64]int64{}, flushCh: make(chan struct{}, 1)}
 	go w.run()
 	return w
-}
-
-func (w *historyWriter) maxTicks() int {
-	if w.commitMaxTicks > 0 {
-		return w.commitMaxTicks
-	}
-	return historyCommitMaxTicks
-}
-
-func (w *historyWriter) timeout() time.Duration {
-	if w.commitTimeout > 0 {
-		return w.commitTimeout
-	}
-	return historyCommitTimeout
-}
-
-func (w *historyWriter) commitBatches(ctx context.Context, batches []historyBatch, ack int64) (historyBatchCommit, error) {
-	if w.commitFn != nil {
-		return w.commitFn(ctx, batches, ack)
-	}
-	return w.store.recordHistoryBatches(ctx, batches, ack)
-}
-
-// historyCommitInterrupted is a deadline or SQLite interrupt. Retrying the
-// same batch under the same budget cannot finish; a smaller prefix can.
-func historyCommitInterrupted(err error) bool {
-	if err == nil {
-		return false
-	}
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-		return true
-	}
-	return false
 }
 
 func historyWriteBusy(err error) bool {
@@ -153,8 +108,8 @@ func (s *Store) EnqueueTelemetryTick(p *HistoryPoint, samples []Sample, observat
 	if w == nil {
 		return errors.New("history writer is unavailable")
 	}
-	if p != nil && p.Missing != 0 && !s.aggregateHistory.Load() {
-		return w.reject("partial history requires aggregate storage")
+	if s.live.Load() == nil {
+		return w.reject("history collection has not started")
 	}
 	if err := validateHistorySamples(samples); err != nil {
 		return w.reject(err.Error())
@@ -189,7 +144,7 @@ func (s *Store) EnqueueTelemetryTick(p *HistoryPoint, samples []Sample, observat
 	if err := json.Unmarshal(encoded, &payload); err != nil {
 		return w.reject(err.Error())
 	}
-	b := historyBatch{id: uuid.NewString(), hash: fmt.Sprintf("%x", sha256.Sum256(encoded)), payload: payload, bytes: max(size, len(encoded))}
+	b := historyBatch{payload: payload, bytes: max(size, len(encoded))}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.status.Stopping || w.status.Pending >= historyQueueTicks || w.status.PendingBytes+b.bytes > historyQueueBytes {
@@ -199,26 +154,22 @@ func (s *Store) EnqueueTelemetryTick(p *HistoryPoint, samples []Sample, observat
 		w.signal()
 		return errors.New("history queue is full or stopping; tick was not accepted")
 	}
-	if s.aggregateHistory.Load() {
-		first := int64(1<<63 - 1)
-		if p != nil {
-			first = p.TsMs
-		}
-		for _, sm := range samples {
-			first = min(first, sm.TsMs)
-		}
-		if first < w.aggregateBeforeMS {
-			w.status.Rejected++
-			w.status.LastRejectMS = time.Now().UnixMilli()
-			w.status.LastRejectError = "history timestamp precedes the archived interval; tick was not accepted"
-			w.signal()
-			return errors.New(w.status.LastRejectError)
-		}
-		if w.pendingMeasurementMS == nil {
-			w.pendingMeasurementMS = make(map[string]int64)
-		}
-		w.pendingMeasurementMS[b.id] = first
+	first := int64(1<<63 - 1)
+	if p != nil {
+		first, b.newest = p.TsMs, p.TsMs
 	}
+	for _, sm := range samples {
+		first, b.newest = min(first, sm.TsMs), max(b.newest, sm.TsMs)
+	}
+	if first < w.aggregateBeforeMS {
+		w.status.Rejected++
+		w.status.LastRejectMS = time.Now().UnixMilli()
+		w.status.LastRejectError = "history timestamp precedes the archived interval; tick was not accepted"
+		w.signal()
+		return errors.New(w.status.LastRejectError)
+	}
+	b.id = w.status.Accepted
+	w.pendingMeasurementMS[b.id] = first
 	w.status.Accepted++
 	w.status.Pending++
 	w.status.PendingBytes += b.bytes
@@ -252,225 +203,138 @@ func (w *historyWriter) requestFlush(target uint64) {
 	}
 }
 
+// run takes ticks into the live history as they come, and makes them durable
+// together. No tick holds up the ones after it: one that history.db
+// can never take is refused, and one that meets a failing disk is kept.
 func (w *historyWriter) run() {
 	defer close(w.done)
-	var acknowledgedSequence int64
-	var held []historyBatch
-	var firstHeld time.Time
-	commitHeld := func() bool {
-		maxAttempt := w.maxTicks()
-		for len(held) > 0 {
-			if w.ctx.Err() != nil {
-				return false
-			}
-			n := min(len(held), maxAttempt)
-			if n < 1 {
-				n = 1
-			}
-			attempt := held[:n]
-			attemptBytes := 0
-			for _, b := range attempt {
-				attemptBytes += b.bytes
-			}
-			ctx, cancel := context.WithTimeout(w.ctx, w.timeout())
-			out, err := w.commitBatches(ctx, attempt, acknowledgedSequence)
-			cancel()
-			w.mu.Lock()
-			if err == nil {
-				w.status.Committed += uint64(out.committed)
-				w.status.Pending -= out.committed
-				w.status.PendingBytes -= attemptBytes
-				if out.seq != 0 {
-					w.status.Sequence = out.seq
-				}
-				w.status.LastCommitMS = time.Now().UnixMilli()
-				for _, b := range attempt {
-					delete(w.pendingMeasurementMS, b.id)
-					if b.payload.Point != nil {
-						w.status.LastMeasurementMS = max(w.status.LastMeasurementMS, b.payload.Point.TsMs)
-					}
-					for _, sm := range b.payload.Samples {
-						w.status.LastMeasurementMS = max(w.status.LastMeasurementMS, sm.TsMs)
-					}
-				}
-				w.status.LastError = ""
-			} else {
-				if w.status.LastError != err.Error() {
-					slog.Error("history commit failed; retaining tick for retry", "err", err)
-				}
-				w.status.LastError = err.Error()
-				w.status.CommitFailures++
-				w.status.LastFailureMS = time.Now().UnixMilli()
-				w.status.LastFailureError = err.Error()
-			}
-			w.signal()
-			w.mu.Unlock()
-			if err == nil {
-				if out.seq != 0 {
-					acknowledgedSequence = out.seq
-				}
-				w.scheduleMaintenance(out.rows)
-				held = held[n:]
-				if len(held) == 0 {
-					firstHeld = time.Time{}
-				}
-				maxAttempt = w.maxTicks()
-				continue
-			}
-			if historyCommitInterrupted(err) && n > 1 {
-				next := max(1, n/2)
-				slog.Warn("history commit interrupted; retrying a smaller batch", "ticks", n, "next", next, "err", err)
-				maxAttempt = next
-				continue
-			}
-			retryDelay := time.Second
-			if historyWriteBusy(err) {
-				// A competing transaction can release its lock quickly. Keep the
-				// accepted batch and retry without a full second of dead time.
-				retryDelay = 100 * time.Millisecond
-			}
-			timer := time.NewTimer(retryDelay)
-			select {
-			case <-w.ctx.Done():
-				timer.Stop()
-				return false
-			case <-timer.C:
-			}
-		}
-		return true
-	}
-	drainQueue := func() {
-		limit := w.maxTicks()
-		for len(held) < limit {
-			select {
-			case b, ok := <-w.queue:
-				if !ok {
-					return
-				}
-				held = append(held, b)
-			default:
-				return
-			}
-		}
-	}
-	shouldCommit := func() bool {
-		if len(held) == 0 {
-			return false
-		}
-		if len(held) >= w.maxTicks() {
-			return true
-		}
+	var l *liveHistory
+	var taken []historyBatch
+	var since, retryAt time.Time
+	take := func(b historyBatch) {
+		l = w.store.live.Load() // no tick is accepted before it is there
+		err := l.add(b.payload.Point, b.payload.Samples, b.payload.Observations)
 		w.mu.Lock()
-		committed := w.status.Committed
+		w.status.PendingBytes -= b.bytes
 		w.mu.Unlock()
-		if target := w.flushTarget.Load(); target > 0 && committed < target && committed+uint64(len(held)) >= target {
-			return true
-		}
-		if w.commitInterval <= 0 {
-			return true
-		}
-		return !firstHeld.IsZero() && time.Since(firstHeld) >= w.commitInterval
-	}
-	for {
-		if len(held) == 0 {
-			select {
-			case b, ok := <-w.queue:
-				if !ok {
-					return
-				}
-				held = append(held, b)
-				firstHeld = time.Now()
-			case <-w.ctx.Done():
-				return
-			}
-			continue
-		}
-		if shouldCommit() {
-			drainQueue()
-			if !commitHeld() {
-				return
-			}
-			continue
-		}
-		wait := w.commitInterval - time.Since(firstHeld)
-		if wait < 0 {
-			wait = 0
-		}
-		timer := time.NewTimer(wait)
-		select {
-		case b, ok := <-w.queue:
-			timer.Stop()
-			if !ok {
-				_ = commitHeld()
-				return
-			}
-			held = append(held, b)
-		case <-w.flushCh:
-			// The signal may be left over from a flush already met;
-			// shouldCommit decides on the next pass.
-			timer.Stop()
-			drainQueue()
-		case <-timer.C:
-			if !commitHeld() {
-				return
-			}
-		case <-w.ctx.Done():
-			timer.Stop()
-			_ = commitHeld()
+		b.payload = historyPayload{}
+		if err != nil {
+			slog.Error("history refused a tick", "err", err)
+			w.mu.Lock()
+			w.refused++
+			w.status.Rejected++
+			w.status.LastRejectMS, w.status.LastRejectError = time.Now().UnixMilli(), err.Error()
+			w.settled(b)
+			w.mu.Unlock()
 			return
 		}
+		if len(taken) == 0 {
+			since = time.Now()
+		}
+		taken = append(taken, b)
+	}
+	queue := w.queue
+	for {
+		w.mu.Lock()
+		done := w.status.Committed + w.refused
+		w.mu.Unlock()
+		target := w.flushTarget.Load()
+		flush := done < target && done+uint64(len(taken)) >= target
+		stopping := queue == nil
+		now := time.Now()
+		if len(taken) > 0 && !now.Before(retryAt) && (flush || stopping || len(taken) >= w.saveMaxTicks || now.Sub(since) >= w.saveInterval) {
+			// At a stop the journal is enough, and one short write. Close
+			// stores history once the devices are let go.
+			if w.secure(l, taken, !stopping && (flush || l.due())) {
+				taken, retryAt = taken[:0], time.Time{}
+			} else {
+				retryAt = time.Now().Add(time.Second)
+			}
+			continue
+		}
+		if stopping && len(taken) == 0 {
+			return
+		}
+		at := since.Add(w.saveInterval)
+		if at.Before(retryAt) || stopping {
+			at = retryAt
+		}
+		timer := time.NewTimer(time.Until(at))
+		if len(taken) == 0 {
+			timer.Stop()
+		}
+		select {
+		case b, ok := <-queue:
+			if ok {
+				take(b)
+			} else {
+				queue = nil
+			}
+		case <-w.flushCh:
+		case <-timer.C:
+		case <-w.ctx.Done():
+			return
+		}
+		timer.Stop()
 	}
 }
 
-// Maintenance follows a durable commit or an OOM rollback. It never holds a catalog/write/status
-// lock, and admission can continue into the bounded queue. A long read only
-// postpones maintenance; its transaction and the new committed data stay intact.
-// The hourly checkpoint runs in the background so a slow card cannot stall
-// live commits past the site watchdog.
-func (w *historyWriter) scheduleMaintenance(rows int) {
-	if w.maintenanceCtx.Err() != nil {
-		return
+// secure puts the taken ticks on disk: in the journal, and at times in
+// history.db. Either one is enough, so a fault in one is worked around.
+func (w *historyWriter) secure(l *liveHistory, taken []historyBatch, store bool) bool {
+	w.mu.Lock()
+	w.status.BusySinceMS = time.Now().UnixMilli()
+	w.mu.Unlock()
+	var err error
+	stored := false
+	if store {
+		err = l.commit()
+		stored = err == nil
 	}
-	w.maintenanceRows += rows
-	now := time.Now()
-	if now.Before(w.maintenanceRetry) || (w.maintenanceRows < w.maintenanceRowsLimit && now.Before(w.maintenanceDue)) {
-		return
+	if !stored {
+		if saveErr := l.save(); saveErr == nil {
+			err = nil
+		} else if err = l.commit(); err != nil {
+			err = errors.Join(saveErr, err)
+		}
 	}
-	if !w.maintenanceRunning.CompareAndSwap(false, true) {
-		return
-	}
-	w.maintenanceWG.Add(1)
-	go func() {
-		defer w.maintenanceWG.Done()
-		defer w.maintenanceRunning.Store(false)
-		w.runMaintenance()
-	}()
-}
-
-func (w *historyWriter) runMaintenance() {
-	w.maintenanceMu.Lock()
-	defer w.maintenanceMu.Unlock()
-	ctx, cancel := context.WithTimeout(w.maintenanceCtx, historyMaintenanceTimeout)
-	err := w.store.CheckpointHistory(ctx)
-	cancel()
-	// A successful checkpoint may still leave the same tick too large. Back off
-	// every actual attempt; skipped calls above must not extend this deadline.
-	w.maintenanceRetry = time.Now().Add(w.maintenanceRetryDelay)
-	if err == nil {
-		w.maintenanceRows = 0
-		w.maintenanceDue = time.Now().Add(time.Hour)
-	} else {
-		slog.Warn("history maintenance postponed; committed data retained", "err", err)
-	}
+	storedAt, fault := l.state()
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if err == nil {
-		w.status.MaintenanceError = ""
-		w.status.LastMaintenanceMS = time.Now().UnixMilli()
-		w.status.MaintenanceRuns++
+	defer w.signal()
+	now := time.Now().UnixMilli()
+	w.status.BusySinceMS = 0
+	w.status.LastStoreMS = storedAt.UnixMilli()
+	if problem := errors.Join(err, fault); problem != nil {
+		if w.status.LastError == "" {
+			w.status.FailingSinceMS = now
+		}
+		if w.status.LastError != problem.Error() {
+			slog.Error("history.db does not take measurements; Core keeps them and tries again", "saved_in_journal", err == nil, "err", problem)
+		}
+		w.status.LastError = problem.Error()
+		w.status.CommitFailures++
+		w.status.LastFailureMS, w.status.LastFailureError = now, problem.Error()
 	} else {
-		w.status.MaintenanceError = "History maintenance could not finish; committed data is retained and maintenance will retry."
+		w.status.LastError, w.status.FailingSinceMS = "", 0
 	}
+	if err != nil {
+		return false
+	}
+	w.status.Committed += uint64(len(taken))
+	w.status.Sequence++
+	w.status.LastCommitMS = now
+	for _, b := range taken {
+		w.settled(b)
+		w.status.LastMeasurementMS = max(w.status.LastMeasurementMS, b.newest)
+	}
+	return true
+}
+
+// settled takes one tick off the count of pending ones. The caller holds w.mu.
+func (w *historyWriter) settled(b historyBatch) {
+	w.status.Pending--
+	delete(w.pendingMeasurementMS, b.id)
 	w.signal()
 }
 
@@ -484,12 +348,13 @@ func (s *Store) HistoryWriterStatus() HistoryWriterStatus {
 	return w.status
 }
 
-// behind reports that ticks wait for more than the next commit, so other work
-// on history.db should let the writer through.
-func (st HistoryWriterStatus) behind() bool { return st.Pending > historyCommitMaxTicks }
+// behind reports that ticks wait for more than the next save, so other work on
+// history.db should let the writer through.
+func (st HistoryWriterStatus) behind() bool { return st.Pending > historySaveMaxTicks }
 
-// FlushHistory waits only for ticks accepted before this call. New ticks may
-// continue arriving, so a backup cannot wait forever on an active household.
+// FlushHistory stores the ticks accepted before this call in history.db. New
+// ticks may continue arriving, so a backup cannot wait forever on an active
+// household.
 func (s *Store) FlushHistory(ctx context.Context) error {
 	w := s.historyWriter
 	if w == nil {
@@ -500,7 +365,7 @@ func (s *Store) FlushHistory(ctx context.Context) error {
 	w.mu.Unlock()
 	w.requestFlush(target)
 	w.mu.Lock()
-	for w.status.Committed < target {
+	for w.status.Committed+w.refused < target {
 		changed := w.changed
 		w.mu.Unlock()
 		select {
@@ -511,37 +376,30 @@ func (s *Store) FlushHistory(ctx context.Context) error {
 		w.mu.Lock()
 	}
 	w.mu.Unlock()
+	if l := s.live.Load(); l != nil {
+		return l.commit()
+	}
 	return nil
 }
 
 func (w *historyWriter) stopAdmission() {
 	w.mu.Lock()
-	target := w.status.Accepted
+	defer w.mu.Unlock()
 	if !w.status.Stopping {
 		w.status.Stopping = true
 		close(w.queue)
 		w.signal()
 	}
-	w.mu.Unlock()
-	w.requestFlush(target)
 }
 
 func (w *historyWriter) close() error {
 	w.stopAdmission()
-	w.maintenanceCancel()
-	budget := w.shutdownTimeout
-	if budget <= 0 {
-		budget = historyShutdownTimeout
-	}
-	timer := time.NewTimer(budget)
+	timer := time.NewTimer(w.shutdownTimeout)
 	defer timer.Stop()
 	select {
 	case <-w.done:
-	case <-timer.C:
-		w.cancel()
-		<-w.done
+	case <-timer.C: // the card holds a write; the rest of the stop goes on
 	}
-	w.maintenanceWG.Wait()
 	w.cancel()
 	w.mu.Lock()
 	defer w.mu.Unlock()

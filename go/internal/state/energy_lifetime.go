@@ -155,7 +155,10 @@ func (s *Store) LifetimeEnergy(now time.Time) (LifetimeEnergy, bool, error) {
 // lifetimeFloorMarginWh is how far a shown total may run ahead of the saved
 // floor before the floor is saved between folds. Close saves the rest, so
 // only a power cut can lose it, and then at most this much of a flow whose
-// stored total fell, such as PV at night.
+// stored total fell, such as PV at night. While Core collects, the floor
+// reaches the card once in historyStoreInterval, so a power cut can also lose
+// what that flow fell in that time. The energy itself comes back from the
+// journal.
 const lifetimeFloorMarginWh = 50
 
 func (l LifetimeEnergy) above(o LifetimeEnergy, margin float64) bool {
@@ -186,7 +189,7 @@ func (s *Store) saveLifetimeFloor(ctx context.Context) error {
 func (s *Store) lifetimeRow(ctx context.Context, key string) (LifetimeEnergy, int64, bool, error) {
 	var l LifetimeEnergy
 	var through int64
-	err := s.history.QueryRowContext(ctx, `SELECT through_ms,import_wh,export_wh,pv_wh,bat_charged_wh,bat_discharged_wh,load_wh FROM energy_lifetime WHERE key=?`, key).
+	err := s.queryNewestRow(ctx, `SELECT through_ms,import_wh,export_wh,pv_wh,bat_charged_wh,bat_discharged_wh,load_wh FROM energy_lifetime WHERE key=?`, key).
 		Scan(&through, &l.ImportWh, &l.ExportWh, &l.PVWh, &l.BatChargedWh, &l.BatDischargedWh, &l.LoadWh)
 	if errors.Is(err, sql.ErrNoRows) {
 		return LifetimeEnergy{}, 0, false, nil
@@ -208,27 +211,24 @@ type lifetimeRowValue struct {
 func (s *Store) saveLifetimeRows(ctx context.Context, rows ...lifetimeRowValue) error {
 	s.historyWriteMu.Lock()
 	defer s.historyWriteMu.Unlock()
-	tx, end, err := s.beginHistoryWrite(ctx)
-	if err != nil {
-		return err
-	}
-	defer end()
-	for _, row := range rows {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO energy_lifetime VALUES(?,?,?,?,?,?,?,?)
+	return s.changeHistory(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		for _, row := range rows {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO energy_lifetime VALUES(?,?,?,?,?,?,?,?)
  ON CONFLICT(key) DO UPDATE SET through_ms=excluded.through_ms,import_wh=excluded.import_wh,export_wh=excluded.export_wh,pv_wh=excluded.pv_wh,
  bat_charged_wh=excluded.bat_charged_wh,bat_discharged_wh=excluded.bat_discharged_wh,load_wh=excluded.load_wh`,
-			row.key, row.through, row.l.ImportWh, row.l.ExportWh, row.l.PVWh, row.l.BatChargedWh, row.l.BatDischargedWh, row.l.LoadWh); err != nil {
-			return err
+				row.key, row.through, row.l.ImportWh, row.l.ExportWh, row.l.PVWh, row.l.BatChargedWh, row.l.BatDischargedWh, row.l.LoadWh); err != nil {
+				return err
+			}
 		}
-	}
-	return tx.Commit()
+		return nil
+	})
 }
 
 // oldestEnergyHistoryMS is the start of the oldest stored energy evidence:
 // minute or quarter-hour energy rows, or the raw ticks older Cores kept.
 func (s *Store) oldestEnergyHistoryMS(ctx context.Context) (int64, bool, error) {
 	var oldest sql.NullInt64
-	err := s.history.QueryRowContext(ctx, `SELECT MIN(m) FROM (
+	err := s.queryNewestRow(ctx, `SELECT MIN(m) FROM (
  SELECT MIN(start_ms) AS m FROM history_site_energy UNION ALL SELECT MIN(start_ms) FROM history_site_energy_partial
  UNION ALL SELECT MIN(start_ms) FROM `+sourceEnergyTable+`
  UNION ALL SELECT MIN(ts_ms) FROM history_hot UNION ALL SELECT MIN(ts_ms) FROM history_warm UNION ALL SELECT MIN(ts_ms) FROM history_cold)`).Scan(&oldest)
@@ -242,7 +242,7 @@ func (s *Store) oldestEnergyHistoryMS(ctx context.Context) (int64, bool, error) 
 // Each table's primary key or index leads with the time, so this is cheap.
 func (s *Store) newestEnergyHistoryMS(ctx context.Context) (int64, bool, error) {
 	var newest sql.NullInt64
-	err := s.history.QueryRowContext(ctx, `SELECT MAX(m) FROM (
+	err := s.queryNewestRow(ctx, `SELECT MAX(m) FROM (
  SELECT MAX(start_ms) AS m FROM history_site_energy UNION ALL SELECT MAX(start_ms) FROM history_site_energy_partial
  UNION ALL SELECT MAX(start_ms) FROM `+sourceEnergyTable+`
  UNION ALL SELECT MAX(ts_ms) FROM history_hot UNION ALL SELECT MAX(ts_ms) FROM history_warm UNION ALL SELECT MAX(ts_ms) FROM history_cold)`).Scan(&newest)
