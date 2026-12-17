@@ -131,6 +131,10 @@ type Controller struct {
 	surplusWin      map[string]*surplusWindow
 	surplusPaused   map[string]bool
 	surplusPausedAt map[string]time.Time
+	// surplusHold is how long the current surplus pause holds, and
+	// surplusRunAt when the run before the next pause began.
+	surplusHold  map[string]time.Duration
+	surplusRunAt map[string]time.Time
 	// surplusStepW is the last applied surplus_only step per loadpoint.
 	// Used for asymmetric step smoothing: down-steps track instant surplus
 	// (no-import promise), up-steps are gated on the rolling average so a
@@ -225,6 +229,15 @@ const surplusResumeMarginW = 200.0
 
 // surplusMinPauseHold stays above Easee's ~30 s contactor minimum.
 const surplusMinPauseHold = 35 * time.Second
+
+// A surplus run shorter than surplusShortRun doubles the pause after it, up
+// to surplusMaxPauseHold, so passing clouds do not stop and start the car
+// every minute. A run that lasts resets the pause to surplusMinPauseHold.
+// Stops stay immediate: only restarts wait.
+const (
+	surplusShortRun     = 5 * time.Minute
+	surplusMaxPauseHold = 5 * time.Minute
+)
 
 // nearTermLogCooldown is one 1Φ-allowed log per 10 min per loadpoint.
 const nearTermLogCooldown = 10 * time.Minute
@@ -2234,10 +2247,11 @@ func (c *Controller) computeSurplusCmd(now time.Time, lpCfg Config, wantW float6
 	if paused {
 		// Hold a paused contactor for at least surplusMinPauseHold
 		// (Easee min on/off is ~30 s) before considering resume,
-		// regardless of how fast the rolling avg recovers.
-		held := now.Sub(pausedAt) >= surplusMinPauseHold
+		// regardless of how fast the rolling avg recovers. A pause after
+		// a short run holds longer.
+		held := now.Sub(pausedAt) >= c.surplusPauseHold(lpCfg.ID)
 		if held && avg >= minStep3+surplusResumeMarginW {
-			paused = false
+			paused, pausedAt = false, now // the run starts now
 		}
 	} else {
 		if minStep3 > 0 && avg < minStep3 {
@@ -2789,6 +2803,8 @@ func (c *Controller) resetSurplusSession(id string) {
 	delete(c.surplusWin, id)
 	delete(c.surplusPaused, id)
 	delete(c.surplusPausedAt, id)
+	delete(c.surplusHold, id)
+	delete(c.surplusRunAt, id)
 	c.surplusMu.Unlock()
 	// Phase lock survives plug cycles — it's a per-day decision,
 	// not per-session. The day-rollover check in pickSurplusSteps
@@ -2823,12 +2839,40 @@ func (c *Controller) setSurplusPause(id string, paused bool, at time.Time) {
 		c.surplusPaused = map[string]bool{}
 		c.surplusPausedAt = map[string]time.Time{}
 	}
+	if c.surplusHold == nil {
+		c.surplusHold = map[string]time.Duration{}
+		c.surplusRunAt = map[string]time.Time{}
+	}
+	was := c.surplusPaused[id]
 	c.surplusPaused[id] = paused
+	switch {
+	case paused && !was:
+		// A pause after a run shorter than surplusShortRun doubles the
+		// hold. A run that lasted, or one Core did not see start, resets it.
+		hold := surplusMinPauseHold
+		if runAt, ok := c.surplusRunAt[id]; ok && at.Sub(runAt) < surplusShortRun {
+			hold = min(surplusMaxPauseHold, max(surplusMinPauseHold, 2*c.surplusHold[id]))
+		}
+		c.surplusHold[id] = hold
+		delete(c.surplusRunAt, id)
+	case !paused && was:
+		c.surplusRunAt[id] = at
+	}
 	if paused {
 		c.surplusPausedAt[id] = at
 	} else {
 		delete(c.surplusPausedAt, id)
 	}
+}
+
+// surplusPauseHold is how long the current surplus pause holds.
+func (c *Controller) surplusPauseHold(id string) time.Duration {
+	c.surplusMu.Lock()
+	defer c.surplusMu.Unlock()
+	if hold := c.surplusHold[id]; hold > 0 {
+		return hold
+	}
+	return surplusMinPauseHold
 }
 
 func (c *Controller) getSurplusStepW(id string) float64 {

@@ -205,6 +205,69 @@ func TestSurplusCmd_MinPauseHold(t *testing.T) {
 	}
 }
 
+// A run shorter than surplusShortRun doubles the pause after it, up to
+// surplusMaxPauseHold; a run that lasts resets it. The stop is never late.
+func TestSurplusCmd_ShortRunsLengthenThePause(t *testing.T) {
+	c := NewController(NewManager(), nil, nil, nil)
+	cfg := surplusTestConfig()
+	var surplus float64
+	c.SetSiteSurplusForEV(func() (float64, bool) { return surplus, true })
+	now := time.Date(2026, 5, 3, 12, 0, 0, 0, time.UTC)
+	tick := func() float64 {
+		got := c.computeSurplusCmd(now, cfg, 6900, c.pickSurplusSteps(now, cfg))
+		now = now.Add(5 * time.Second)
+		return got
+	}
+	// pauseFor drops the surplus, checks the stop comes within the window,
+	// and returns how long the pause holds under a large surplus.
+	pauseFor := func() time.Duration {
+		t.Helper()
+		surplus = 1000
+		stopped := false
+		for i := 0; i < surplusWindowSize; i++ {
+			if tick() == 0 {
+				stopped = true
+				break
+			}
+		}
+		if !stopped {
+			t.Fatalf("no stop within the surplus window")
+		}
+		start := now.Add(-5 * time.Second)
+		surplus = 9000
+		for i := 0; i < 200; i++ {
+			if tick() > 0 {
+				return now.Add(-5 * time.Second).Sub(start)
+			}
+		}
+		t.Fatalf("no restart")
+		return 0
+	}
+	runFor := func(d time.Duration) {
+		for end := now.Add(d); now.Before(end); {
+			if tick() == 0 {
+				t.Fatalf("stopped while the surplus held")
+			}
+		}
+	}
+	surplus = 9000
+	runFor(time.Minute)
+	if got := pauseFor(); got < surplusMinPauseHold || got > surplusMinPauseHold+10*time.Second {
+		t.Fatalf("first pause held %v, want about %v", got, surplusMinPauseHold)
+	}
+	want := []time.Duration{70 * time.Second, 140 * time.Second, 280 * time.Second, surplusMaxPauseHold, surplusMaxPauseHold}
+	for i, w := range want {
+		runFor(30 * time.Second)
+		if got := pauseFor(); got < w || got > w+10*time.Second {
+			t.Fatalf("pause %d after a short run held %v, want about %v", i+2, got, w)
+		}
+	}
+	runFor(surplusShortRun)
+	if got := pauseFor(); got > surplusMinPauseHold+10*time.Second {
+		t.Fatalf("pause after a long run held %v, want about %v", got, surplusMinPauseHold)
+	}
+}
+
 // TestSurplusCmd_StepSnap verifies the magnitude side: the setpoint is
 // the lower of (planner wantW, instant surplus) snapped to a 3Φ-eligible
 // AllowedStepsW entry. Crucially, instant — not avg — drives magnitude;
