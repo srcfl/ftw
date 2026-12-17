@@ -671,6 +671,10 @@ func (s *Store) migrate() error {
 		//
 		// Retention: DiagnosticsRecentRetention (7 d). Plain history
 		// maintenance deletes older rows.
+		//
+		// Since v0.200 json holds only the snapshot's solver part and
+		// json_gz (added below) the whole snapshot, gzipped. Rows from
+		// v0.199 and before have json in full and json_gz NULL.
 		`CREATE TABLE IF NOT EXISTS planner_diagnostics (
 			ts_ms          INTEGER PRIMARY KEY NOT NULL,
 			reason         TEXT    NOT NULL,
@@ -889,6 +893,12 @@ func (s *Store) migrate() error {
 	}
 	if err := s.addColumn("driver_repo_installs", "repository_format",
 		"TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	// A column rather than a table of its own: a release before it still
+	// reads the solver part in json, writes NULL here and ages these rows
+	// out, so a step back leaves nothing that grows.
+	if err := s.addColumn("planner_diagnostics", "json_gz", "BLOB"); err != nil {
 		return err
 	}
 

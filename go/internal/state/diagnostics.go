@@ -1,17 +1,18 @@
 package state
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
+	"io"
 	"time"
 )
 
 // DiagnosticsRecentRetention is how long planner snapshots stay in SQLite.
-// Plain history maintenance deletes older rows. The rows are heavy: a real
-// site measured ~85 kB JSON per replan ≈ 485 MB in SQLite at 30 days, which
-// also ballooned every state snapshot and backup. 7 days keeps the common
-// debugging window at ~115 MB.
+// Plain history maintenance deletes older rows.
 const DiagnosticsRecentRetention = 7 * 24 * time.Hour
 
 // DiagnosticSummary is the light-weight row the timeline UI consumes. No
@@ -39,16 +40,35 @@ func (s *Store) SaveDiagnostic(tsMs int64, reason, zone string,
 	if tsMs <= 0 {
 		return fmt.Errorf("SaveDiagnostic: ts_ms must be positive")
 	}
-	_, err := s.db.Exec(
+	// What the summaries read, and what v0.199 and before read after a step
+	// back, stays plain text in json. The whole snapshot is some 95 kB of
+	// JSON in each replan, which gzip makes ten times smaller.
+	var facts struct {
+		Solver json.RawMessage `json:"solver,omitempty"`
+	}
+	_ = json.Unmarshal([]byte(js), &facts) // what is not JSON has no solver
+	solver, err := json.Marshal(facts)
+	if err != nil {
+		return err
+	}
+	var packed bytes.Buffer
+	w := gzip.NewWriter(&packed)
+	if _, err := io.WriteString(w, js); err != nil {
+		return err
+	}
+	if err := w.Close(); err != nil {
+		return err
+	}
+	_, err = s.db.Exec(
 		`INSERT INTO planner_diagnostics
-		 (ts_ms, reason, zone, total_cost_ore, horizon_slots, json)
-		 VALUES (?, ?, ?, ?, ?, ?)
+		 (ts_ms, reason, zone, total_cost_ore, horizon_slots, json, json_gz)
+		 VALUES (?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT (ts_ms) DO UPDATE SET
 		   reason=excluded.reason, zone=excluded.zone,
 		   total_cost_ore=excluded.total_cost_ore,
 		   horizon_slots=excluded.horizon_slots,
-		   json=excluded.json`,
-		tsMs, reason, zone, totalCostOre, horizonSlots, js)
+		   json=excluded.json, json_gz=excluded.json_gz`,
+		tsMs, reason, zone, totalCostOre, horizonSlots, string(solver), packed.Bytes())
 	return err
 }
 
@@ -155,25 +175,37 @@ func (s *Store) PlannerDay(sinceMs int64) (plans int, slowestMs float64, fallbac
 // 02:00 snapshot. Returns (nil, nil) when no snapshot is ≤ tsMs.
 func (s *Store) LoadDiagnosticAt(tsMs int64) (*DiagnosticRow, error) {
 	row := s.db.QueryRow(
-		`SELECT ts_ms, reason, zone, total_cost_ore, horizon_slots, json
+		`SELECT ts_ms, reason, zone, total_cost_ore, horizon_slots, json, json_gz
 		 FROM planner_diagnostics
 		 WHERE ts_ms <= ?
 		 ORDER BY ts_ms DESC
 		 LIMIT 1`, tsMs)
 	var r DiagnosticRow
+	var packed []byte
 	err := row.Scan(&r.TsMs, &r.Reason, &r.Zone,
-		&r.TotalCostOre, &r.HorizonSlots, &r.JSON)
+		&r.TotalCostOre, &r.HorizonSlots, &r.JSON, &packed)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
+	if packed != nil { // NULL in a row from v0.199 and before
+		z, err := gzip.NewReader(bytes.NewReader(packed))
+		if err != nil {
+			return nil, fmt.Errorf("read planner snapshot of %d: %w", r.TsMs, err)
+		}
+		data, err := io.ReadAll(z)
+		if err != nil {
+			return nil, fmt.Errorf("read planner snapshot of %d: %w", r.TsMs, err)
+		}
+		r.JSON = string(data)
+	}
 	return &r, nil
 }
 
 // pruneDiagnosticsBefore deletes snapshots older than cutoffMs in bounded
-// batches. The rows are large (85-170 kB of JSON each on real sites), so one
+// batches. The rows of v0.199 and before are 85-170 kB of JSON each, so one
 // unbounded DELETE would free hundreds of MB inside a single write lock and
 // starve live writers, as in the 2026-07-16 prune incident. The IN-subquery
 // form works without the DELETE...LIMIT compile flag.
