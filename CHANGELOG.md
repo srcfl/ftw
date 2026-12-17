@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.200.0
+
+### Minor Changes
+
+- d90acc6: FTW can read an inverter behind a Solarman Wi-Fi logger, such as a Deye microinverter. Give the device's Modbus connection port 8899 and `solarman_serial`, the logger's serial number. FTW only reads over such a connection and sends no command.
+
+### Patch Changes
+
+- 8e28579: balena devices run FTW 0.199.1.
+- 8297fa7: FTW writes far less to the SD card, so the card lasts longer: a large home's history now takes about 70 MB a day, and in v0.199 it took 35 GB. It saves new history to the card once a minute instead of every 15 seconds. A power cut takes at most the last minute of history, and a normal stop or update takes nothing. Charts of a device show every ten seconds for 90 days; before, they did so for seven. If you go back to an older release, energy, savings and the site charts stay whole, but the charts of each device show one value per hour for the days this release ran, and nothing for the day you change. They come back when you update again.
+- 4eda7b5: A home with many devices no longer fills its SD card with old charts. A box that has fallen behind with clearing out old history catches up every minute, in small steps and without much memory. A slow card or an open chart makes it wait, not give up for an hour. Old plan snapshots go too; they used to wait until the charts were finished.
+- dda9189: A box whose clock runs ahead no longer deletes its charts or stops storing history. The age of old charts now counts the hours the box has recorded, not the clock alone. After a long stop, old charts stay until seven more days are recorded. `/api/health` shows how large that gap is. Site charts add readings from a clock that was set back to the minutes they already have, where they used to replace them.
+
 ## 0.199.1
 
 ### Patch Changes
