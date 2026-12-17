@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.200.1
+
+### Patch Changes
+
+- a241c9e: FTW writes less to the SD card: it stores what it learned about the batteries two minutes after a start, then once an hour and when it stops, not every minute. A power cut can take the last hour of that learning. A calibration you started is still stored at once.
+- 4ad0b43: The control journal no longer rewrites its indexes when it saves the running numbers of a state that still holds, so the box writes a few MB a day less to its SD card. The journal itself is unchanged.
+- 46765f1: A car charging from solar no longer writes the charger's order to the SD card on every control tick. A cut, a start, or a change of phases is still saved at once; a rise is saved within a minute, and at once when FTW stops or restarts cleanly.
+- 4825564: The box stores the forecast behind its plan about once a quarter-hour instead of on every replan, which on a cloudy day cuts its writes to the SD card by about 30 MB a day. Forecast scores, calibration and research records come out the same, because they only use the last forecast before each quarter.
+- 891da83: An OCPP charger commanded on every control tick no longer writes two log lines each time. A first refusal, a change of status, a pause or a resume is still logged at once, and a repeating line at least every 10 minutes with the number held back.
+- 06dc566: An OCPP charger that charges a car on one phase now stays on one phase when FTW starts the car again after a pause. Before, the restart asked for the same current without naming the phases, which a charger reads as three phases, until the next order two seconds later: a phase switch and up to 11 kW instead of 3.7 kW at each start.
+- 66a4f01: FTW writes less to the SD card: it now packs the record it keeps of each plan, so a day of plans takes about a sixth of the room. The history of plans looks the same. If you go back to an older release, it still lists the plans made in between and clears them out after a week, but shows only their summary.
+- 0729fad: A car that charges on solar surplus stops and starts far less often when clouds pass. After a charging run shorter than five minutes, FTW now waits twice as long before it starts the car again, up to five minutes; a run that lasts sets the wait back to 35 seconds. The car still stops at once when the surplus goes, so the home imports no more than before. Under fast-changing clouds the car may get less solar energy than before.
+
 ## 0.200.0
 
 ### Minor Changes
