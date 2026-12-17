@@ -3089,7 +3089,8 @@ func main() {
 
 	ticker := time.NewTicker(controlInterval)
 	defer ticker.Stop()
-	var saveCount uint64
+	modelSaves := &batteryModelSaves{writes: modelWrites, mu: modelsMu, models: models, identity: batteryIdentity, last: time.Now()}
+	defer modelSaves.save()
 	var lastMissingPlanReplan time.Time
 	const missingPlanReplanCooldown = 5 * time.Second
 	// One-shot replan when the FIRST DerVehicle reading arrives. The
@@ -3639,23 +3640,7 @@ func main() {
 				slog.Warn("tick persistence failed", "samples", sampleCount, "err", err)
 			}
 
-			// ---- Periodic battery-model persistence (every 12 cycles ≈ 60s) ----
-			saveCount++
-			if saveCount%12 == 0 {
-				modelsMu.Lock()
-				for name, m := range models {
-					if data, err := json.Marshal(m); err == nil {
-						key := name
-						if id, ok := batteryIdentity(name); ok {
-							key = id
-						}
-						if err := modelWrites.SaveConfig(key, string(data)); err != nil && !errors.Is(err, state.ErrWritePending) {
-							slog.Warn("failed to persist battery model", "battery", name, "err", err)
-						}
-					}
-				}
-				modelsMu.Unlock()
-			}
+			modelSaves.tick(time.Now())
 			tickDone()
 		}
 	}
