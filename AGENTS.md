@@ -146,6 +146,7 @@ These rules have a check; the check is the authority:
 | No new direct reads of cached telemetry | `.github/scripts/check-telemetry-reads.sh` |
 | No data races in the control-loop packages | `.github/scripts/race.sh` |
 | A user-visible change has a changeset; never `major` | `.github/workflows/changeset-check.yml` |
+| The published box image holds today's onboarding | `scripts/check-box-image.sh`, also run by `scripts/deploy-balena.sh` |
 | No agent planning docs or scratch notes | `.github/check-no-planning-docs.sh` |
 | No new legacy brand copy | `.github/brand/check-brand-cleanup.sh` |
 
@@ -189,6 +190,15 @@ Operator detail: [docs/self-update.md](docs/self-update.md). Install paths:
   pin bump in the next beta. The signed driver channel brings new drivers to
   every box between releases; update and rollback keep an owner's chosen
   driver version ([docs/device-repository.md](docs/device-repository.md)).
+- **The box image follows onboarding.** People flash a published `.img` with
+  one release inside, named in `deploy/balena/image-version`. A new box runs
+  that release through its first setup, however new the fleet's is. So as soon
+  as a change affects onboarding, make and publish a new image: Bluetooth,
+  Wi-Fi, pairing, the setup steps, `deploy/balena`, or the balenaOS under it.
+  The change is not finished until that image is out. Before it is published,
+  flash a card from the file itself and set the box up with both the iPhone
+  and the Android app. Everything else reaches the boxes through the fleet
+  and needs no new image.
 
 To release:
 
