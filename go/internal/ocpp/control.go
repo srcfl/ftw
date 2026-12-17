@@ -297,8 +297,9 @@ func (s *Server) setLimitOn(ctx context.Context, id string, connector int, amps 
 	// covers the single-socket units this matters for. An outlet's own
 	// profile already names its connector, so it has nothing to retry on.
 	if connector == 0 && r.answered && !r.accepted {
-		slog.Info("ocpp: charger refused a charge-point-wide profile, retrying on connector 1",
-			"charger", id, "status", r.status)
+		level, held := s.limitLogs.level("refused:"+id, string(r.status), time.Now())
+		slog.Log(ctx, level, "ocpp: charger refused a charge-point-wide profile, retrying on connector 1",
+			"charger", id, "status", r.status, "repeats", held)
 		retry, retryErr := s.attemptLimit(ctx, id, alias, amps, numberPhases, chargerProfile(firstConnector))
 		if retryErr != nil {
 			return retryErr
@@ -328,7 +329,11 @@ func (s *Server) setLimitOn(ctx context.Context, id string, connector int, amps 
 	if err != nil {
 		return err
 	}
-	slog.Info("ocpp: charging limit applied", "charger", id, "connector", connector, "amps", amps)
+	// A new limit every tick is normal while a car follows solar. A pause or
+	// a resume is logged when it happens; the amps at least every
+	// repeatLogEvery.
+	level, held := s.limitLogs.level(fmt.Sprintf("applied:%s:%d", id, connector), fmt.Sprint(amps > 0), time.Now())
+	slog.Log(ctx, level, "ocpp: charging limit applied", "charger", id, "connector", connector, "amps", amps, "repeats", held)
 	return nil
 }
 
