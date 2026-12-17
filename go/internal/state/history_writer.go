@@ -79,9 +79,9 @@ type historyWriter struct {
 	ctx             context.Context
 	cancel          context.CancelFunc
 	shutdownTimeout time.Duration
-	// Tests set these two before the first tick.
-	saveInterval time.Duration
-	saveMaxTicks int
+	// Tests change these two while the writer runs.
+	saveInterval atomic.Int64 // a time.Duration
+	saveMaxTicks atomic.Int64
 	flushCh      chan struct{}
 	flushTarget  atomic.Uint64
 }
@@ -89,8 +89,10 @@ type historyWriter struct {
 func newHistoryWriter(s *Store) *historyWriter {
 	ctx, cancel := context.WithCancel(context.Background())
 	w := &historyWriter{store: s, queue: make(chan historyBatch, historyQueueTicks), changed: make(chan struct{}), done: make(chan struct{}), ctx: ctx, cancel: cancel,
-		shutdownTimeout: historyShutdownTimeout, saveInterval: historySaveInterval, saveMaxTicks: historySaveMaxTicks,
+		shutdownTimeout:      historyShutdownTimeout,
 		pendingMeasurementMS: map[uint64]int64{}, flushCh: make(chan struct{}, 1)}
+	w.saveInterval.Store(int64(historySaveInterval))
+	w.saveMaxTicks.Store(historySaveMaxTicks)
 	go w.run()
 	return w
 }
@@ -242,7 +244,7 @@ func (w *historyWriter) run() {
 		flush := done < target && done+uint64(len(taken)) >= target
 		stopping := queue == nil
 		now := time.Now()
-		if len(taken) > 0 && !now.Before(retryAt) && (flush || stopping || len(taken) >= w.saveMaxTicks || now.Sub(since) >= w.saveInterval) {
+		if len(taken) > 0 && !now.Before(retryAt) && (flush || stopping || int64(len(taken)) >= w.saveMaxTicks.Load() || now.Sub(since) >= time.Duration(w.saveInterval.Load())) {
 			// At a stop the journal is enough, and one short write. Close
 			// stores history once the devices are let go.
 			if w.secure(l, taken, !stopping && (flush || l.due())) {
@@ -255,7 +257,7 @@ func (w *historyWriter) run() {
 		if stopping && len(taken) == 0 {
 			return
 		}
-		at := since.Add(w.saveInterval)
+		at := since.Add(time.Duration(w.saveInterval.Load()))
 		if at.Before(retryAt) || stopping {
 			at = retryAt
 		}

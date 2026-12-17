@@ -296,7 +296,7 @@ func TestStorageAdmissionDurableGoalsWithoutBackup(t *testing.T) {
 	if err := s.EnableHistoryAggregation(); err != nil {
 		t.Fatal(err)
 	}
-	s.historyWriter.saveInterval = 20 * time.Millisecond
+	s.historyWriter.saveInterval.Store(int64(20 * time.Millisecond))
 	var worst time.Duration
 	for i := 0; i < 200; i++ {
 		start := time.Now()
@@ -341,7 +341,7 @@ func TestStorageAdmissionBackupRestoreWithLiveWrites(t *testing.T) {
 	if err := s.EnableHistoryAggregation(); err != nil {
 		t.Fatal(err)
 	}
-	s.historyWriter.saveInterval = 20 * time.Millisecond
+	s.historyWriter.saveInterval.Store(int64(20 * time.Millisecond))
 	backup := filepath.Join(t.TempDir(), "full.gz")
 	done := make(chan error, 1)
 	go func() {

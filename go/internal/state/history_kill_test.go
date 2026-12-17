@@ -83,7 +83,7 @@ func TestHistoryKillHelper(t *testing.T) {
 	if err := s.EnableHistoryAggregation(); err != nil {
 		t.Fatal(err)
 	}
-	s.historyWriter.saveInterval = time.Duration(random.Intn(6)) * time.Millisecond
+	s.historyWriter.saveInterval.Store(int64(time.Duration(random.Intn(6)) * time.Millisecond))
 	live := s.live.Load()
 	live.saveMu.Lock()
 	live.walBytes = int64(random.Intn(1 << 20))

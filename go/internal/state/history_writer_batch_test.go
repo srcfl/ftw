@@ -31,7 +31,7 @@ func waitForHistory(t testing.TB, s *Store, what string, ok func(HistoryWriterSt
 
 func TestHistoryWriterSavesTogetherAfterTheInterval(t *testing.T) {
 	s := sourceStore(t)
-	s.historyWriter.saveInterval = 80 * time.Millisecond
+	s.historyWriter.saveInterval.Store(int64(80 * time.Millisecond))
 	enqueue(t, s, 1, 1)
 	enqueue(t, s, 2, 2)
 	time.Sleep(25 * time.Millisecond)
@@ -51,7 +51,7 @@ func TestHistoryWriterSavesTogetherAfterTheInterval(t *testing.T) {
 
 func TestHistoryWriterHoldsTicksAgainAfterFlush(t *testing.T) {
 	s := sourceStore(t)
-	s.historyWriter.saveInterval = time.Hour
+	s.historyWriter.saveInterval.Store(int64(time.Hour))
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	for i := uint64(1); i <= 2; i++ {
@@ -113,7 +113,7 @@ func TestOneSlowTickDoesNotStopHistory(t *testing.T) {
 	// A commit lasts as long as 50 ticks: at a tick each three seconds, more
 	// than two minutes.
 	disk.slow.Store(int64(time.Second))
-	s.historyWriter.saveInterval = 20 * time.Millisecond
+	s.historyWriter.saveInterval.Store(int64(20 * time.Millisecond))
 	for i := int64(0); i < 100; i++ {
 		at := base + i*1000
 		if err := s.EnqueueTelemetryTick(nil, []Sample{{Driver: "meter", Metric: "grid_w", TsMs: at, Value: float64(i)}}, counter(at, 5000+float64(i))); err != nil {
@@ -144,7 +144,7 @@ func TestHistoryWriterSaysWhenTheCardHoldsAWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	disk.slow.Store(int64(300 * time.Millisecond))
-	s.historyWriter.saveInterval = 0
+	s.historyWriter.saveInterval.Store(int64(0))
 	enqueue(t, s, now, 1)
 	waitForHistory(t, s, "a write under way does not show", func(st HistoryWriterStatus) bool { return st.BusySinceMS != 0 })
 	waitForHistory(t, s, "the write still shows after it ended", func(st HistoryWriterStatus) bool { return st.BusySinceMS == 0 && st.Committed == 1 })
@@ -157,7 +157,7 @@ func TestWorkOnHistoryGoesOnBetweenSaves(t *testing.T) {
 	if err := s.EnableHistoryAggregation(); err != nil {
 		t.Fatal(err)
 	}
-	s.historyWriter.saveInterval = time.Hour
+	s.historyWriter.saveInterval.Store(int64(time.Hour))
 	for i := range historySaveMaxTicks - 2 {
 		if err := s.EnqueueTelemetryTick(nil, []Sample{{Driver: "meter", Metric: "power", TsMs: int64(i + 1), Value: 1}}, nil); err != nil {
 			t.Fatal(err)

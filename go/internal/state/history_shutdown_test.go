@@ -14,7 +14,7 @@ func TestStopHistorySavesToTheJournalAndCloseStores(t *testing.T) {
 	if err := s.EnableHistoryAggregation(); err != nil {
 		t.Fatal(err)
 	}
-	s.historyWriter.saveInterval = time.Hour
+	s.historyWriter.saveInterval.Store(int64(time.Hour))
 	for i := 1; i <= 4; i++ {
 		enqueue(t, s, int64(i), float64(i))
 	}

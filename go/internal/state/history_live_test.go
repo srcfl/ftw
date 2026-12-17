@@ -179,7 +179,7 @@ func nearlyEqual(a, b reflect.Value) bool {
 // commits each tick, before and after each of these, and after a kill.
 func TestReadersSeeTheNewestHistoryAcrossSavesCommitsAndKills(t *testing.T) {
 	held, reference := sourceStore(t), sourceStore(t)
-	held.historyWriter.saveInterval = time.Hour
+	held.historyWriter.saveInterval.Store(int64(time.Hour))
 	load, again := newHomeLoad(), newHomeLoad()
 	start := time.Now().UTC().Truncate(time.Hour).Add(-3 * time.Hour)
 	live := held.live.Load()
@@ -318,7 +318,7 @@ func TestHistoryGoesOnWhileItsFileRefusesWrites(t *testing.T) {
 	if err := s.EnableHistoryAggregation(); err != nil {
 		t.Fatal(err)
 	}
-	s.historyWriter.saveInterval = time.Hour
+	s.historyWriter.saveInterval.Store(int64(time.Hour))
 	load, again := newHomeLoad(), newHomeLoad()
 	start := time.Now().UTC().Truncate(time.Hour).Add(-4 * time.Hour)
 	for i := 0; i < 130; i++ {
@@ -360,7 +360,7 @@ func TestHistoryWithoutAJournalStoresEachSave(t *testing.T) {
 	if err := s.EnableHistoryAggregation(); err != nil {
 		t.Fatal(err)
 	}
-	s.historyWriter.saveInterval = 0
+	s.historyWriter.saveInterval.Store(int64(0))
 	now := time.Now().UnixMilli()
 	enqueue(t, s, now, 1)
 	enqueue(t, s, now+1, 2)
@@ -671,7 +671,7 @@ func TestOldBlocksGoAndTheirHoursStay(t *testing.T) {
 
 func TestCommandBesideCoreReadsHistory(t *testing.T) {
 	s := sourceStore(t)
-	s.historyWriter.saveInterval = 0
+	s.historyWriter.saveInterval.Store(int64(0))
 	now := time.Now().UnixMilli()
 	for i := int64(0); i < 3; i++ {
 		if err := s.EnqueueTelemetryTick(nil, []Sample{{Driver: "meter", Metric: "meter_w", TsMs: now + i, Value: 5}}, nil); err != nil {
