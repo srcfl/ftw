@@ -26,6 +26,10 @@ func TestPlainHistoryRetentionIncludesSummaryTables(t *testing.T) {
 		t.Fatal(err)
 	}
 	setSeriesHoursReady(t, s)
+	// Rows an older release wrote still expire.
+	if _, err := s.history.Exec(`INSERT INTO ts_aggregate_hours SELECT * FROM ts_series_hour`); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.MaintainPlainHistory(context.Background(), now); err != nil {
 		t.Fatal(err)
 	}

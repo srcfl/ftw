@@ -32,6 +32,8 @@ var historySchema = append(append([]string{}, sqliteLegacyHistoryStmts...),
 			last_ts_ms BIGINT NOT NULL,
 			PRIMARY KEY (driver_id, metric_id, hour_ms)
 		)`,
+	// Nothing writes this copy of ts_series_hour any more. Backups and older
+	// releases still expect the table, so it stays until its rows expire.
 	`CREATE TABLE IF NOT EXISTS ts_aggregate_hours (
  driver_id INTEGER NOT NULL,metric_id INTEGER NOT NULL,hour_ms INTEGER NOT NULL,
  sum_value REAL NOT NULL,min_value REAL NOT NULL,max_value REAL NOT NULL,n INTEGER NOT NULL,last_ts_ms INTEGER NOT NULL,

@@ -218,10 +218,6 @@ func (s *Store) insertAggregateSamples(ctx context.Context, tx *sql.Tx, rs []res
 			}
 		}
 	}
-	timing.next("write_aggregate_hours")
-	if err := upsertSeriesHoursTableTx(ctx, tx, "ts_aggregate_hours", hours); err != nil {
-		return err
-	}
 	timing.next("write_series_hours")
 	return s.upsertSeriesHoursTx(ctx, tx, hours)
 }

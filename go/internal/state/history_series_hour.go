@@ -89,23 +89,18 @@ func addSeriesHourSample(acc map[seriesHourKey]*seriesHourAcc, driverID, metricI
 }
 
 func (s *Store) upsertSeriesHoursTx(ctx context.Context, tx *sql.Tx, acc map[seriesHourKey]*seriesHourAcc) error {
-	return upsertSeriesHoursTableTx(ctx, tx, "ts_series_hour", acc)
-}
-
-// table is a compile-time constant at each call site.
-func upsertSeriesHoursTableTx(ctx context.Context, tx *sql.Tx, table string, acc map[seriesHourKey]*seriesHourAcc) error {
 	if len(acc) == 0 {
 		return nil
 	}
 	stmt, err := tx.PrepareContext(ctx, `
-		INSERT INTO `+table+` (driver_id, metric_id, hour_ms, sum_value, min_value, max_value, n, last_ts_ms)
+		INSERT INTO ts_series_hour (driver_id, metric_id, hour_ms, sum_value, min_value, max_value, n, last_ts_ms)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (driver_id, metric_id, hour_ms) DO UPDATE SET
-			sum_value = `+table+`.sum_value + excluded.sum_value,
-			min_value = MIN(`+table+`.min_value, excluded.min_value),
-			max_value = MAX(`+table+`.max_value, excluded.max_value),
-			n = `+table+`.n + excluded.n,
-			last_ts_ms = MAX(`+table+`.last_ts_ms, excluded.last_ts_ms)`)
+			sum_value = ts_series_hour.sum_value + excluded.sum_value,
+			min_value = MIN(ts_series_hour.min_value, excluded.min_value),
+			max_value = MAX(ts_series_hour.max_value, excluded.max_value),
+			n = ts_series_hour.n + excluded.n,
+			last_ts_ms = MAX(ts_series_hour.last_ts_ms, excluded.last_ts_ms)`)
 	if err != nil {
 		return err
 	}
