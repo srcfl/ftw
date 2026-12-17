@@ -163,19 +163,47 @@ The control loop computes a site target, allocates it across capable assets,
 applies safety constraints, then sends commands through the driver registry.
 Planner output is an input to that loop, never a direct device command.
 
-A bounded queue copies each telemetry tick before the SQLite writer commits
-its history buckets, energy ledger and retry receipt in one transaction.
-Admission to memory is separate from commit. A full queue returns a collection
-error; health reports pending, committed and rejected ticks. Reads use WAL
-snapshots. Goals and session state use a separate database and sync their WAL
-before returning success, so history maintenance does not hold their writer.
+A bounded queue copies each telemetry tick, so the control loop never waits for
+the disk. A full queue returns a collection error; health reports pending,
+committed and rejected ticks. Goals and session state use a separate database
+and sync their WAL before returning success, so history does not hold their
+writer.
 
-Scalar history is stored as buckets in history.db, not as raw polls:
-10-second buckets for seven days, one-minute buckets for 90 days and hourly
-buckets for five years. Maintenance rolls complete minute hours into
-hourly buckets and deletes expired rows in short transactions that yield to
-live collection. It reads and writes no Parquet. A tick older than an
-interval that maintenance has closed returns an explicit collection error.
+SQLite writes every page that changed, at each commit, and one tick changes
+hundreds of pages by a few bytes. So one transaction on history.db stays open
+for 15 minutes, with its pages in memory. Ticks and maintenance change it, and
+whoever asks for the newest energy, ledger or site rows reads through it. The
+commit writes each page once. The sync and the checkpoint come after it, with
+no lock held.
+
+`history.journal` beside history.db keeps what that transaction holds. Each
+minute Core adds one record and syncs it once. That minute, `historySaveInterval`
+in [`history_live.go`](../go/internal/state/history_live.go), is the most a power
+cut can take; a stop in good order takes nothing. Each commit leaves an id in
+history.db, and the journal names the commit it follows. At the next start, or
+when a transaction is lost while Core runs, the journal fills a new one, and
+its records count once. While history.db refuses writes, ticks go on into the
+journal. While the journal does, each save commits history.db.
+
+Device detail is stored by the hour: `ts_blocks` has one row for each driver and
+hour, with the 10-second buckets of all its metrics
+([`series_block.go`](../go/internal/state/series_block.go)). A value that
+repeats takes next to no room, and a bucket without a reading stays a gap. Two
+metrics that a driver read within 50 ms of each other share one time. Blocks
+stay for 90 days. Once a UTC day is over, maintenance sums it into
+`ts_series_hour`, which long charts read. After 90 days the hours go to
+`ts_buckets`, for five years.
+
+`ts_buckets` is also where releases to v0.199 kept their detail, 10-second rows
+for seven days and one-minute rows for 90. Core still reads these rows and ages
+them out; charts join both. A release that does not know blocks opens the file
+and shows energy, savings and site charts up to the last commit. Its device
+charts have hourly values for each day that was over, and none for the day it
+was changed. After a return to this release the blocks are read again.
+
+Maintenance works in short steps that rest as long as they work. It runs each
+hour, and each minute while it is behind. A tick older than an interval that
+maintenance has closed returns an explicit collection error.
 These ages count recorded hours, not the clock alone: hours without history do
 not age the rest. So a clock that jumps ahead deletes nothing, and after a long
 stop old detail stays until seven more days are recorded. A wrong clock that
@@ -192,7 +220,7 @@ Missing site observations break integration. Chart detail keeps the last
 observed JSON and its timestamp; the reader marks it as aggregate data that
 forecast training must not use. Existing legacy chart tiers remain readable.
 
-Every scalar bucket keeps count, sum, min, max, last value and the first and
+Every device bucket keeps count, sum, min, max, last value and the first and
 last observed timestamps. Means are weighted by sample count, not by elapsed
 time. An empty interval stays empty; observed bounds do not prove continuous
 coverage. The series API reports the source resolution. Latest-value reads use
@@ -216,8 +244,8 @@ the current history. Release `v0.142.1-beta.1` was the last one with the
 converter, `ftw-history-migrate`.
 
 State schema 5 added aggregate history and binds state.db to a specific
-history.db generation. Portable backups export a SQLite read snapshot with row
-counts and hashes checked, plus any old files in `cold/`. A
+history.db generation. A portable backup commits the open transaction first,
+then exports a SQLite read snapshot with row counts and hashes checked, plus any old files in `cold/`. A
 config-only snapshot cannot recover missing history. If history.db is damaged,
 empty or missing at startup, Core moves it aside as `history.db.corrupt-<ms>`,
 starts an empty history bound to a new generation and reports the loss on

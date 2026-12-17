@@ -13,8 +13,8 @@ import (
 
 func dashboardTick(t *testing.T, s *Store, id string, p *HistoryPoint) {
 	t.Helper()
-	if _, err := s.recordHistoryBatch(context.Background(), id, id, p, nil, nil, 0); err != nil {
-		t.Fatal(err)
+	if err := s.RecordTickWithOptionalHistory(p, nil, nil); err != nil {
+		t.Fatalf("tick %s: %v", id, err)
 	}
 }
 func near(t *testing.T, name string, got, want float64) {
