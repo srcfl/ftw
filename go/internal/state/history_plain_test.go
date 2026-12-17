@@ -47,7 +47,7 @@ func TestPlainHistoryRollsOldMinutesIntoHours(t *testing.T) {
 	if err := s.FlushHistory(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.MaintainPlainHistory(context.Background(), time.Now()); err != nil {
+	if err := s.maintainHistory(context.Background(), fixedClock(time.Now())); err != nil {
 		t.Fatal(err)
 	}
 	var minutes, hours int

@@ -26,7 +26,7 @@ func TestPlainMaintenancePrunesOldPlannerDiagnostics(t *testing.T) {
 		}
 	}
 
-	if err := s.MaintainPlainHistory(context.Background(), now); err != nil {
+	if err := s.maintainHistory(context.Background(), fixedClock(now)); err != nil {
 		t.Fatal(err)
 	}
 

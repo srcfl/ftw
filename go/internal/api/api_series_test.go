@@ -143,7 +143,20 @@ func TestHandleSeriesCSVExposesStoredEvidence(t *testing.T) {
 		resolution int64
 	}{{0, 10000}, {8, 60000}, {91, 3600000}} {
 		if check.days > 0 {
-			if err := st.MaintainPlainHistory(context.Background(), time.UnixMilli(base).Add(time.Duration(check.days)*24*time.Hour)); err != nil {
+			now := time.UnixMilli(base).Add(time.Duration(check.days) * 24 * time.Hour)
+			// Retention counts recorded hours, so the box has to run until now.
+			for h := 1; h <= 7*24; h++ {
+				at := now.Add(time.Duration(h-7*24) * time.Hour).UnixMilli()
+				if err := st.EnqueueTelemetryTick(nil, []state.Sample{{Driver: "meter", Metric: "meter_w", TsMs: at, Value: 1}}, nil); err != nil {
+					t.Fatal(err)
+				}
+				if h%16 == 0 || h == 7*24 {
+					if err := st.FlushHistory(context.Background()); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if err := st.MaintainPlainHistory(context.Background(), now); err != nil {
 				t.Fatal(err)
 			}
 		}

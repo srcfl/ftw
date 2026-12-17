@@ -99,7 +99,15 @@ func (s *Store) rollDashboardTable(ctx context.Context, source, width, cutoff in
 		}, func(ctx context.Context, tx *sql.Tx) error {
 			for _, p := range points {
 				n := float64(p.n)
-				if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO `+table+` VALUES(?,?,?,?,?,?,?,?,?,?,?,X'')`,
+				// Ticks from a clock that was set back can land in a bucket
+				// rolled before. The source rows go in the same commit, so none
+				// is added twice.
+				if _, err := tx.ExecContext(ctx, `INSERT INTO `+table+` VALUES(?,?,?,?,?,?,?,?,?,?,?,X'')
+ ON CONFLICT(start_ms,resolution_ms) DO UPDATE SET first_ms=MIN(first_ms,excluded.first_ms),
+ json=CASE WHEN excluded.last_ms>=last_ms THEN excluded.json ELSE json END,last_ms=MAX(last_ms,excluded.last_ms),
+ grid_w=(grid_w*n+excluded.grid_w*excluded.n)/(n+excluded.n),pv_w=(pv_w*n+excluded.pv_w*excluded.n)/(n+excluded.n),
+ bat_w=(bat_w*n+excluded.bat_w*excluded.n)/(n+excluded.n),load_w=(load_w*n+excluded.load_w*excluded.n)/(n+excluded.n),
+ bat_soc=(bat_soc*n+excluded.bat_soc*excluded.n)/(n+excluded.n),n=n+excluded.n`,
 					p.start, width, p.first, p.last, p.n, p.grid/n, p.pv/n, p.bat/n, p.load/n, p.soc/n, p.json); err != nil {
 					return err
 				}
@@ -218,12 +226,16 @@ func (s *Store) rollSiteEnergyStorage(ctx context.Context, cutoff int64, table, 
 			return tx.QueryRowContext(ctx, `SELECT MIN(first_ms),MAX(last_ms),SUM(covered_ms),SUM(n),SUM(import_wh),SUM(export_wh),SUM(pv_wh),SUM(bat_charge_wh),SUM(bat_discharge_wh),SUM(load_wh),SUM(ev_wh)`+columns+` FROM `+table+` WHERE resolution_ms=? AND start_ms>=? AND start_ms<?`, ArchiveResolutionMS, from, to).Scan(dest...)
 		}, func(ctx context.Context, tx *sql.Tx) error {
 			args := []any{from, width, r.first, r.last, r.covered, r.n, r.imp, r.exp, r.pv, r.charge, r.discharge, r.load, r.ev}
-			marks := "?,?,?,?,?,?,?,?,?,?,?,?,?"
+			marks, evSum := "?,?,?,?,?,?,?,?,?,?,?,?,?", ""
 			if table == sourceEnergyTable {
 				args = append(args, r.evCharge, r.evDischarge)
 				marks += ",?,?"
+				evSum = ",ev_charge_wh=ev_charge_wh+excluded.ev_charge_wh,ev_discharge_wh=ev_discharge_wh+excluded.ev_discharge_wh"
 			}
-			_, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO `+table+` VALUES(`+marks+`)`, args...)
+			_, err := tx.ExecContext(ctx, `INSERT INTO `+table+` VALUES(`+marks+`)
+ ON CONFLICT(start_ms,resolution_ms) DO UPDATE SET first_ms=MIN(first_ms,excluded.first_ms),last_ms=MAX(last_ms,excluded.last_ms),covered_ms=covered_ms+excluded.covered_ms,n=n+excluded.n,
+ import_wh=import_wh+excluded.import_wh,export_wh=export_wh+excluded.export_wh,pv_wh=pv_wh+excluded.pv_wh,bat_charge_wh=bat_charge_wh+excluded.bat_charge_wh,
+ bat_discharge_wh=bat_discharge_wh+excluded.bat_discharge_wh,load_wh=load_wh+excluded.load_wh,ev_wh=ev_wh+excluded.ev_wh`+evSum, args...)
 			if err != nil {
 				return err
 			}

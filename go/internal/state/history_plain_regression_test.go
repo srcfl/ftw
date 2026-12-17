@@ -30,7 +30,7 @@ func TestPlainHistoryRetentionIncludesSummaryTables(t *testing.T) {
 	if _, err := s.history.Exec(`INSERT INTO ts_aggregate_hours SELECT * FROM ts_series_hour`); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.MaintainPlainHistory(context.Background(), now); err != nil {
+	if err := s.maintainHistory(context.Background(), fixedClock(now)); err != nil {
 		t.Fatal(err)
 	}
 	for _, table := range []string{"ts_buckets", "ts_series_hour", "ts_aggregate_hours"} {
@@ -216,7 +216,7 @@ func TestPlainMaintenanceHonorsBackupPauseAndRollsEnergy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.MaintainPlainHistory(context.Background(), now); err != nil {
+	if err := s.maintainHistory(context.Background(), fixedClock(now)); err != nil {
 		resume()
 		t.Fatal(err)
 	}
@@ -225,7 +225,7 @@ func TestPlainMaintenanceHonorsBackupPauseAndRollsEnergy(t *testing.T) {
 		t.Fatalf("maintenance ignored backup pause: %+v", got)
 	}
 	resume()
-	if err := s.MaintainPlainHistory(context.Background(), now); err != nil {
+	if err := s.maintainHistory(context.Background(), fixedClock(now)); err != nil {
 		t.Fatal(err)
 	}
 	var count int

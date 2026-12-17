@@ -19,12 +19,12 @@ const (
 )
 
 // MaintainPlainHistory rolls and prunes chart buckets. It does not touch raw
-// sample rows.
+// sample rows. A clock ahead of the recorded history deletes nothing early.
 func (s *Store) MaintainPlainHistory(ctx context.Context, now time.Time) error {
 	if s == nil || s.history == nil {
 		return nil
 	}
-	return s.maintainHistory(ctx, now)
+	return s.maintainHistory(ctx, func(ctx context.Context) (time.Time, error) { return s.recordedNow(ctx, now) })
 }
 
 func (s *Store) maintainPlainBuckets(ctx context.Context, now time.Time) error {
