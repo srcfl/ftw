@@ -195,3 +195,55 @@ func TestRefusedOrderWritesAreTriedAgain(t *testing.T) {
 		t.Fatalf("saved order %q after a refused clear, want it cleared on the next tick", v)
 	}
 }
+
+// In auto, as surplus orders it, a rise across the split keeps the mode name
+// "auto" but moves the car from one phase to three. It is written at once,
+// so a restart restores three phases.
+func TestRiseAcrossThePhaseSplitIsWrittenAtOnce(t *testing.T) {
+	s := newOfferSite(t)
+	cfg, sample := holdLoadpoint(), s.samples["easee"]
+	save := func(at time.Time, w float64, phases int) uint64 {
+		t.Helper()
+		s.m.setCommandedPhases(cfg.ID, phases)
+		s.c.saveOffer(at, cfg, sample, w, "auto", "surplus")
+		if err := s.writes.Flush(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		_, seq, _ := s.writes.CommittedConfig(offerKey("easee:A"))
+		return seq
+	}
+	start := time.Now()
+	first := save(start, 2760, 1)
+	if seq := save(start.Add(2*time.Second), 3450, 1); seq != first {
+		t.Fatal("setup: a rise on one phase was written at once")
+	}
+	if seq := save(start.Add(4*time.Second), 6900, 3); seq == first {
+		t.Fatal("a rise from one phase to three waited for the minute")
+	}
+	s.start(s.writes)
+	s.c.restoreOffers(start.Add(6*time.Second), s.samples)
+	if st, _ := s.m.State("garage"); st.CommandedW != 6900 || st.CommandedPhases != 3 {
+		t.Fatalf("after a restart %.0f W on %d phases, want 6900 W on 3", st.CommandedW, st.CommandedPhases)
+	}
+}
+
+// A clean stop writes a rise that waited for the minute.
+func TestCleanStopSavesARiseThatWaited(t *testing.T) {
+	s := newOfferSite(t)
+	s.c.SetManualHold("garage", ManualHold{PowerW: 4140, Persistent: true})
+	start := time.Now()
+	_, first := s.tick(t, start)
+	s.c.SetManualHold("garage", ManualHold{PowerW: 6900, Persistent: true})
+	if _, seq := s.tick(t, start.Add(2*time.Second)); seq != first {
+		t.Fatal("setup: the rise was written at once")
+	}
+	s.c.SaveOffersOnStop()
+	if err := s.writes.Flush(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	s.start(s.writes)
+	s.c.restoreOffers(start.Add(4*time.Second), s.samples)
+	if st, _ := s.m.State("garage"); st.CommandedW != 6900 {
+		t.Fatalf("after a clean stop the order is %.0f W, want 6900 W", st.CommandedW)
+	}
+}
