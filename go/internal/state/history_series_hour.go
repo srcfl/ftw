@@ -168,7 +168,14 @@ func (s *Store) loadSeriesBucketsFromHours(ctx context.Context, dID, mID, sinceM
 	}
 
 	if firstFull <= lastFull {
-		rows, err := s.history.QueryContext(ctx, `
+		newest, hours := s.windowHours(dID, mID)
+		// One view of the rows and of which days they cover.
+		view, err := s.history.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			return nil, err
+		}
+		defer view.Rollback()
+		rows, err := view.QueryContext(ctx, `
 			SELECT hour_ms, sum_value, min_value, max_value, n, last_ts_ms
 			FROM ts_series_hour
 			WHERE driver_id=? AND metric_id=? AND hour_ms>=? AND hour_ms<=?`,
@@ -188,6 +195,35 @@ func (s *Store) loadSeriesBucketsFromHours(ctx context.Context, dID, mID, sinceM
 		err = rows.Err()
 		rows.Close()
 		if err != nil {
+			return nil, err
+		}
+		// Days that have no hourly rows yet still have their detail.
+		addBuckets := func(rows []BucketSummary) {
+			for _, b := range rows {
+				add((b.LastMS-sinceMs)/bucketMs, b.N, b.Sum, b.Min, b.Max, b.LastMS)
+			}
+		}
+		if err := walkStoredBlocks(ctx, view, dID, mID, firstFull, lastFull, true, func(start int64, rows []BucketSummary) error {
+			if !hours[start] {
+				addBuckets(rows)
+			}
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+		for hour := range hours {
+			if hour < firstFull || hour > lastFull {
+				continue
+			}
+			var rolled bool
+			if err := view.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM ts_block_days WHERE day_ms=? AND driver_id=?)`, bucketStart(hour, dayMS), dID).Scan(&rolled); err != nil {
+				return nil, err
+			}
+			if !rolled {
+				addBuckets(bucketsIn(newest, hour, hour+seriesHourMs))
+			}
+		}
+		if err := view.Rollback(); err != nil {
 			return nil, err
 		}
 	}

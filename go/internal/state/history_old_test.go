@@ -407,6 +407,9 @@ func TestStateFromBeforeV0131StartsAndKeepsItsPolls(t *testing.T) {
 				t.Fatalf("driver id %d, energy %v: %v", id, wh, err)
 			}
 			// New readings and backups work while the polls wait.
+			if err := s.EnableHistoryAggregation(); err != nil {
+				t.Fatal(err)
+			}
 			if err := s.EnqueueTelemetryTick(nil, []Sample{{Driver: "meter", Metric: "power", TsMs: time.Now().UnixMilli(), Value: 5}}, nil); err != nil {
 				t.Fatal(err)
 			}

@@ -15,8 +15,8 @@ import (
 	"time"
 )
 
-// TestStateSnapshotLiveHistoryLatency times live history commits, with their
-// real five-second deadline, while the recovery snapshot copies state.db.
+// TestStateSnapshotLiveHistoryLatency times commits of live history while the
+// recovery snapshot copies state.db.
 // It needs slow storage: on a laptop SSD every commit ends in milliseconds,
 // with or without pacing. Point FTW_SNAPSHOT_LATENCY_DIR at a directory on a
 // throttled block device. Run FTW_SNAPSHOT_LATENCY_PHASE=prepare first, drop
@@ -255,16 +255,6 @@ func measureSnapshotLatency(t *testing.T, path string) {
 		}
 	}
 	var commits, writes latencyLog
-	w := s.historyWriter
-	// Commit every tick so each control interval yields a sample; the
-	// deadline stays at historyCommitTimeout.
-	w.commitInterval = tick
-	w.commitFn = func(ctx context.Context, batches []historyBatch, ack int64) (historyBatchCommit, error) {
-		start := time.Now()
-		out, err := s.recordHistoryBatches(ctx, batches, ack)
-		commits.add(start, err)
-		return out, err
-	}
 
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
@@ -275,9 +265,9 @@ func measureSnapshotLatency(t *testing.T, path string) {
 		defer ticker.Stop()
 		for i := 1; ; i++ {
 			point, samples := latencyTick(time.Now().UnixMilli(), i)
-			if err := s.EnqueueTelemetryTick(point, samples, nil); err != nil {
-				t.Errorf("tick %d rejected: %v", i, err)
-			}
+			// Store every tick so each control interval yields a sample.
+			start := time.Now()
+			commits.add(start, s.RecordTickWithOptionalHistory(point, samples, nil))
 			select {
 			case <-stop:
 				return
@@ -327,15 +317,10 @@ func measureSnapshotLatency(t *testing.T, path string) {
 	time.Sleep(quiet)
 	close(stop)
 	wg.Wait()
-	flushCtx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	if err := s.FlushHistory(flushCtx); err != nil {
-		t.Fatal(err)
-	}
 	end := time.Now()
 
-	t.Logf("snapshot %d MiB: copy %v, quick_check %v; tick %v, commit deadline %v",
-		info.Size()>>20, checkStart.Sub(copyStart).Round(time.Millisecond), checkEnd.Sub(checkStart).Round(time.Millisecond), tick, w.timeout())
+	t.Logf("snapshot %d MiB: copy %v, quick_check %v; tick %v",
+		info.Size()>>20, checkStart.Sub(copyStart).Round(time.Millisecond), checkEnd.Sub(checkStart).Round(time.Millisecond), tick)
 	windows := []struct {
 		name     string
 		from, to time.Time
@@ -365,7 +350,5 @@ func measureSnapshotLatency(t *testing.T, path string) {
 			}
 		}
 	}
-	st := s.HistoryWriterStatus()
-	t.Logf("latency by window:%s\nwriter: accepted=%d committed=%d rejected=%d commit_failures=%d last_failure=%q",
-		report.String(), st.Accepted, st.Committed, st.Rejected, st.CommitFailures, st.LastFailureError)
+	t.Logf("latency by window:%s", report.String())
 }

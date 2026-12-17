@@ -228,7 +228,7 @@ func writeSourceIntervalTx(ctx context.Context, tx *sql.Tx, from, until int64, v
 
 func (s *Store) sourceEnergyFrom(ctx context.Context) (int64, bool, error) {
 	var from int64
-	err := s.history.QueryRowContext(ctx, `SELECT CAST(value AS INTEGER) FROM history_source_cursor WHERE key='from'`).Scan(&from)
+	err := s.queryNewestRow(ctx, `SELECT CAST(value AS INTEGER) FROM history_source_cursor WHERE key='from'`).Scan(&from)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, false, nil
 	}
@@ -239,7 +239,7 @@ func (s *Store) sourceEnergyFrom(ctx context.Context) (int64, bool, error) {
 // a day boundary, later source integration cannot change that closed day.
 func (s *Store) HistorySourceProgress(ctx context.Context) (int64, bool, error) {
 	var through int64
-	err := s.history.QueryRowContext(ctx, `SELECT CAST(value AS INTEGER) FROM history_source_cursor WHERE key='through'`).Scan(&through)
+	err := s.queryNewestRow(ctx, `SELECT CAST(value AS INTEGER) FROM history_source_cursor WHERE key='through'`).Scan(&through)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, false, nil
 	}
@@ -273,7 +273,7 @@ func (s *Store) refreshSourceDayCache(ctx context.Context) error {
 }
 
 func (s *Store) sourcePeriods(ctx context.Context, from, to int64) ([][2]int64, error) {
-	rows, err := s.history.QueryContext(ctx, `SELECT start_ms,last_ms FROM history_source_periods WHERE start_ms<=? AND last_ms>=? ORDER BY start_ms`, to, from)
+	rows, err := s.queryNewest(ctx, `SELECT start_ms,last_ms FROM history_source_periods WHERE start_ms<=? AND last_ms>=? ORDER BY start_ms`, to, from)
 	if err != nil {
 		return nil, err
 	}
@@ -307,7 +307,7 @@ func (s *Store) sourceLoadBuckets(ctx context.Context, from, to, width int64) ([
 // A positive limit counts complete, valid buckets, not empty time slots.
 // Ordered streaming bounds memory even when an older prefix has no data.
 func (s *Store) sourceLoadBucketsLimited(ctx context.Context, from, to, width int64, limit int) ([]sourceLoadBucket, error) {
-	rows, err := s.history.QueryContext(ctx, `SELECT e.start_ms,e.resolution_ms,e.first_ms,e.last_ms,e.covered_ms,e.n,
+	rows, err := s.queryNewest(ctx, `SELECT e.start_ms,e.resolution_ms,e.first_ms,e.last_ms,e.covered_ms,e.n,
  e.import_wh-e.export_wh+e.pv_wh-e.bat_charge_wh+e.bat_discharge_wh-e.ev_wh,COALESCE(q.missing,0)
  FROM history_source_energy e LEFT JOIN history_quality q ON q.kind='source_energy' AND q.start_ms=e.start_ms AND q.resolution_ms=e.resolution_ms
  WHERE e.start_ms>=? AND e.start_ms<? AND e.start_ms+e.resolution_ms>? ORDER BY e.start_ms`, from-maxSourceEnergyWidth, to, from)

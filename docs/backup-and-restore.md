@@ -322,5 +322,5 @@ Full backups** och återställer med skriptet i avsnittet för äldre
 Docker-installationer.
 
 Radera aldrig `state.db-wal`, `state.db-shm`, `history.db-wal`,
-`history.db-shm` eller en safety-katalog för att försöka tvinga igång en
+`history.db-shm`, `history.journal` eller en safety-katalog för att försöka tvinga igång en
 restore.

@@ -3711,8 +3711,18 @@ func snapshotLoop(ctx context.Context, st *state.Store) {
 	}
 }
 
-// rolloffLoop applies history and diagnostic retention inside SQLite hourly
-// and warns when the data disk runs low.
+// historyMaintenanceWait is the time to the next retention run: an hour, or a
+// minute while a run leaves work behind. One run an hour deletes less than a
+// large home stores in that hour.
+func historyMaintenanceWait(last state.HistoryMaintenanceStatus) time.Duration {
+	if last.State == "pending" {
+		return time.Minute
+	}
+	return time.Hour
+}
+
+// rolloffLoop applies history and diagnostic retention inside SQLite hourly,
+// or sooner while there is a backlog, and warns when the data disk runs low.
 func rolloffLoop(ctx context.Context, st *state.Store, dataDir string, dataMaintenanceMu *sync.Mutex) {
 	tick := time.NewTicker(1 * time.Hour)
 	defer tick.Stop()
@@ -3725,7 +3735,7 @@ func rolloffLoop(ctx context.Context, st *state.Store, dataDir string, dataMaint
 		if err := st.MaintainPlainHistory(ctx, time.Now()); err != nil {
 			slog.Warn("history maintenance incomplete", "err", err)
 		}
-		tick.Reset(time.Hour)
+		tick.Reset(historyMaintenanceWait(st.HistoryMaintenanceStatus()))
 		st.CheckpointWAL()
 
 		// Disk watch: an SD card that fills up takes SQLite down with it.

@@ -69,7 +69,8 @@ func TestDashboardRollupWithLargeRecentWindow(t *testing.T) {
 	}
 }
 
-func TestAggregateDashboardReadYieldsAndRetriesLateRows(t *testing.T) {
+// Maintenance that waits for the card holds up no tick.
+func TestCollectionGoesOnWhileDashboardRowsAreRead(t *testing.T) {
 	reading, release := make(chan struct{}), make(chan struct{})
 	var entered, released sync.Once
 	defer released.Do(func() { close(release) })
@@ -94,6 +95,9 @@ func TestAggregateDashboardReadYieldsAndRetriesLateRows(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if err := s.EnableHistoryAggregation(); err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	done := make(chan error, 1)
@@ -103,23 +107,24 @@ func TestAggregateDashboardReadYieldsAndRetriesLateRows(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	if err := s.EnqueueTelemetryTick(&HistoryPoint{TsMs: time.Now().UnixMilli(), GridW: 42, JSON: "{}"}, nil, nil); err != nil {
-		t.Fatal(err)
+	began := time.Now()
+	for i := range int64(20) {
+		if err := s.EnqueueTelemetryTick(nil, []Sample{{Driver: "meter", Metric: "power", TsMs: began.UnixMilli() + i, Value: 42}}, nil); err != nil {
+			t.Fatal(err)
+		}
 	}
-	flush, stop := context.WithTimeout(ctx, time.Second)
-	err := s.FlushHistory(flush)
-	stop()
-	if err != nil {
-		released.Do(func() { close(release) })
-		<-done
-		t.Fatal("dashboard scan blocked live writes:", err)
-	}
-	if _, err := s.history.Exec(`INSERT INTO history_dashboard VALUES(10000,10000,10000,19000,1,300,0,0,300,0.9,'last',X'')`); err != nil {
-		t.Fatal(err)
+	if took := time.Since(began); took > time.Second {
+		t.Fatalf("20 ticks waited %v for the dashboard scan", took)
 	}
 	released.Do(func() { close(release) })
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+	if err := s.FlushHistory(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if st := s.HistoryWriterStatus(); st.Committed != 20 || st.Rejected != 0 {
+		t.Fatalf("ticks lost: %+v", st)
 	}
 	var n, first, last int64
 	var power, soc float64
@@ -127,8 +132,8 @@ func TestAggregateDashboardReadYieldsAndRetriesLateRows(t *testing.T) {
 	if err := s.history.QueryRow(`SELECT n,first_ms,last_ms,grid_w,bat_soc,json FROM history_dashboard WHERE resolution_ms=60000`).Scan(&n, &first, &last, &power, &soc, &detail); err != nil {
 		t.Fatal(err)
 	}
-	if n != 4 || first != 0 || last != 19000 || power != 150 || soc != .6 || detail != "last" {
-		t.Fatalf("lost or repeated late evidence: %d %d %d %v %v %s", n, first, last, power, soc, detail)
+	if n != 3 || first != 0 || last != 9000 || power != 100 || soc != .5 || detail != "first" {
+		t.Fatalf("wrong rollup: %d %d %d %v %v %s", n, first, last, power, soc, detail)
 	}
 }
 
