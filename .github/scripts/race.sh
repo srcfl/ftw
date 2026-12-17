@@ -15,8 +15,9 @@ cd "$(dirname "$0")/../../go"
 skip='^(TestForecastRetentionLargeOverflowWithinScoringBudget|TestHistoryWriteBudget|TestOldRowsKeepTheOpenTransactionSmall)$'
 # internal/state alone took 760-898 s under -race on hosted runners in
 # December 2026, so a 900 s limit failed it by chance; with the live history
-# path it took 1200 s and more. The limit is per package binary.
-exec go test -race -count=1 -timeout 1800s -skip "$skip" \
+# path it took 1070-1200 s when it passed, and three runs at once passed
+# 1800 s. The limit is per package binary; the job has no limit of its own.
+exec go test -race -count=1 -timeout 2700s -skip "$skip" \
   ./internal/control/... ./internal/loadpoint/... ./internal/telemetry/... \
   ./internal/drivers/... ./internal/api/... ./internal/state/... \
   ./internal/mpc/... ./internal/cars/... ./internal/appproto/... \
