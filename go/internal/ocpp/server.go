@@ -68,6 +68,9 @@ type Server struct {
 	// see attemptLimit.
 	profileMu    sync.Mutex
 	profileSlots map[string]chan struct{}
+	// limitLogs keeps a limit sent on every tick out of the Info log; see
+	// logGate.
+	limitLogs logGate
 }
 
 // Start brings up the OCPP CS on the configured bind:port. It returns once
