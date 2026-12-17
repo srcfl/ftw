@@ -120,7 +120,7 @@ func TestLifetimeEnergyCountsStoredHistoryOnceAndNeverFalls(t *testing.T) {
 	want["pv"] = prev.PVWh
 	sameFlows(t, "before restart", lifetimeFlows(prev), want)
 	var through int64
-	if err := s.history.QueryRow(`SELECT through_ms FROM energy_lifetime WHERE key='base'`).Scan(&through); err != nil {
+	if err := s.queryNewestRow(context.Background(), `SELECT through_ms FROM energy_lifetime WHERE key='base'`).Scan(&through); err != nil {
 		t.Fatal(err)
 	}
 	// The newest stored row starts a minute before end.
@@ -140,7 +140,7 @@ func TestLifetimeEnergyCountsStoredHistoryOnceAndNeverFalls(t *testing.T) {
 
 	// Losing both rows while running rebuilds the base, but never below
 	// what this process already returned.
-	if _, err := s.history.Exec(`DELETE FROM energy_lifetime`); err != nil {
+	if err := s.changeNewest(`DELETE FROM energy_lifetime`); err != nil {
 		t.Fatal(err)
 	}
 	sameFlows(t, "rebuilt while running", lifetimeFlows(readLifetime(t, s, end)), lifetimeFlows(prev))
@@ -184,7 +184,7 @@ func TestLifetimeEnergyAddsUpOlderHistoryBeforeShowingIt(t *testing.T) {
 	sameFlows(t, "nine days", lifetimeFlows(got), dayFlows(stored))
 
 	// A history file that lost the row rebuilds it from the stored history.
-	if _, err := s.history.Exec(`DELETE FROM energy_lifetime WHERE key='base'`); err != nil {
+	if err := s.changeNewest(`DELETE FROM energy_lifetime WHERE key='base'`); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok, err := s.LifetimeEnergy(now); err != nil || ok {

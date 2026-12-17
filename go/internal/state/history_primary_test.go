@@ -11,20 +11,12 @@ import (
 	"time"
 )
 
-func TestHistoryPrimaryAndRetryReceipt(t *testing.T) {
+func TestHistoryGoesToItsOwnFile(t *testing.T) {
 	s := freshStore(t)
 	p := HistoryPoint{TsMs: 1000, GridW: 42, JSON: `{"source":"meter"}`}
 	samples := []Sample{{Driver: "meter", Metric: "grid_w", TsMs: 1000, Value: 42, Unit: "W"}}
-	seq, err := s.recordHistoryBatch(context.Background(), "batch-a", "hash-a", &p, samples, nil, 0)
-	if err != nil {
+	if err := s.RecordTick(p, samples); err != nil {
 		t.Fatal(err)
-	}
-	again, err := s.recordHistoryBatch(context.Background(), "batch-a", "hash-a", &p, samples, nil, 0)
-	if err != nil || seq != again || seq == 0 {
-		t.Fatalf("retry seq=%d/%d err=%v", seq, again, err)
-	}
-	if _, err := s.recordHistoryBatch(context.Background(), "batch-a", "hash-b", &p, samples, nil, 0); err == nil {
-		t.Fatal("accepted changed payload with an existing receipt")
 	}
 	p.GridW = 84
 	samples[0].Value = 84
@@ -48,7 +40,8 @@ func TestHistoryPrimaryAndRetryReceipt(t *testing.T) {
 }
 
 func TestHistoryQueueDoesNotWaitOnDiskAndRejectsOverflow(t *testing.T) {
-	s := freshStore(t)
+	s := sourceStore(t)
+	base := time.Now().UTC().Truncate(time.Minute).UnixMilli()
 	s.historyWriteMu.Lock()
 	locked := true
 	defer func() {
@@ -56,10 +49,10 @@ func TestHistoryQueueDoesNotWaitOnDiskAndRejectsOverflow(t *testing.T) {
 			s.historyWriteMu.Unlock()
 		}
 	}()
-	samples := []Sample{{Driver: "meter", Metric: "power", TsMs: 1, Value: 17}}
+	samples := []Sample{{Driver: "meter", Metric: "power", TsMs: base, Value: 17}}
 	start := time.Now()
 	for i := 0; i < historyQueueTicks; i++ {
-		samples[0].TsMs = int64(i + 1)
+		samples[0].TsMs = base + int64(i)*HistoryResolutionMS
 		if err := s.EnqueueTelemetryTick(nil, samples, nil); err != nil {
 			t.Fatal(err)
 		}
@@ -87,7 +80,7 @@ func TestHistoryQueueDoesNotWaitOnDiskAndRejectsOverflow(t *testing.T) {
 	if err := s.FlushHistory(ctx2); err != nil {
 		t.Fatal(err)
 	}
-	v, err := s.LoadSeries("meter", "power", 0, historyQueueTicks+1, 0)
+	v, err := s.LoadSeries("meter", "power", base, base+historyQueueTicks*HistoryResolutionMS, 0)
 	if err != nil || len(v) != historyQueueTicks {
 		t.Fatalf("drained samples=%d err=%v", len(v), err)
 	}
@@ -95,78 +88,6 @@ func TestHistoryQueueDoesNotWaitOnDiskAndRejectsOverflow(t *testing.T) {
 		if sm.Value != 17 {
 			t.Fatal("queued payload changed with caller memory")
 		}
-	}
-	var receipts int
-	if err := s.history.QueryRow(`SELECT COUNT(*) FROM history_receipts`).Scan(&receipts); err != nil || receipts < 1 || receipts > 32 {
-		t.Fatalf("serial writer retained %d receipts: %v", receipts, err)
-	}
-}
-
-func TestHistoryReceiptRetirementPreservesUncertainCommit(t *testing.T) {
-	s := freshStore(t)
-	ctx := context.Background()
-	first, err := s.recordHistoryBatch(ctx, "first", "first-hash", &HistoryPoint{TsMs: 1}, nil, nil, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	second, err := s.recordHistoryBatch(ctx, "second", "second-hash", &HistoryPoint{TsMs: 2}, nil, nil, first)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The writer has not observed the second result. Retrying the same payload
-	// must return its original sequence even though the first receipt is gone.
-	again, err := s.recordHistoryBatch(ctx, "second", "second-hash", &HistoryPoint{TsMs: 2}, nil, nil, first)
-	if err != nil || again != second {
-		t.Fatalf("uncertain commit retry=%d, want %d: %v", again, second, err)
-	}
-	if _, err := s.recordHistoryBatch(ctx, "second", "changed", nil, nil, nil, first); err == nil {
-		t.Fatal("uncertain receipt accepted a changed payload")
-	}
-	var count int
-	var batch string
-	if err := s.history.QueryRow(`SELECT COUNT(*),MIN(batch_id) FROM history_receipts`).Scan(&count, &batch); err != nil || count != 1 || batch != "second" {
-		t.Fatalf("receipts=%d %q: %v", count, batch, err)
-	}
-	// Invalid acknowledgement rolls back both the new data and its receipt.
-	if _, err := s.recordHistoryBatch(ctx, "invalid", "invalid-hash", &HistoryPoint{TsMs: 3}, nil, nil, math.MaxInt64); err == nil {
-		t.Fatal("accepted an acknowledgement beyond the current commit")
-	}
-	if err := s.history.QueryRow(`SELECT COUNT(*) FROM history_hot WHERE ts_ms=3`).Scan(&count); err != nil || count != 0 {
-		t.Fatalf("failed batch left data behind: %d %v", count, err)
-	}
-	if _, err := s.recordHistoryBatch(ctx, "second", "second-hash", nil, nil, nil, first); err != nil {
-		t.Fatalf("failed batch removed uncertain receipt: %v", err)
-	}
-}
-
-func TestHistoryWriterRetriesFailedTransaction(t *testing.T) {
-	s := freshStore(t)
-	s.historyWriter.commitInterval = 0
-	if _, err := s.history.Exec(`ALTER TABLE history_hot RENAME TO history_unavailable`); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.EnqueueTelemetryTick(&HistoryPoint{TsMs: 1, GridW: 42}, nil, nil); err != nil {
-		t.Fatal(err)
-	}
-	deadline := time.Now().Add(5 * time.Second)
-	for s.HistoryWriterStatus().LastError == "" && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
-	status := s.HistoryWriterStatus()
-	if status.LastError == "" || status.Pending != 1 || status.Committed != 0 {
-		t.Fatalf("failed write was not retained: %+v", status)
-	}
-	if _, err := s.history.Exec(`ALTER TABLE history_unavailable RENAME TO history_hot`); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := s.FlushHistory(ctx); err != nil {
-		t.Fatal(err)
-	}
-	var n int
-	if err := s.history.QueryRow(`SELECT COUNT(*) FROM history_receipts`).Scan(&n); err != nil || n != 1 {
-		t.Fatalf("retry receipts=%d %v", n, err)
 	}
 }
 

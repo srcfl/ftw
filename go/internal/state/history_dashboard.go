@@ -207,7 +207,7 @@ func addSiteIntervalTx(ctx context.Context, tx *sql.Tx, previous int64, p *Histo
 
 func (s *Store) siteEnergyFrom(ctx context.Context) (int64, bool, error) {
 	var from int64
-	err := s.history.QueryRowContext(ctx, `SELECT value FROM history_partial_cursor WHERE key='from' UNION ALL SELECT value FROM history_site_cursor WHERE key='from' LIMIT 1`).Scan(&from)
+	err := s.queryNewestRow(ctx, `SELECT value FROM history_partial_cursor WHERE key='from' UNION ALL SELECT value FROM history_site_cursor WHERE key='from' LIMIT 1`).Scan(&from)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, false, nil
 	}
@@ -248,7 +248,7 @@ const siteEnergyWhere = `WHERE e.start_ms>=? AND e.start_ms<? AND e.first_ms>=? 
 func (s *Store) walkSiteEnergy(ctx context.Context, from, to int64, visit func(siteEnergyRow) error) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	rows, err := s.history.QueryContext(ctx, siteEnergyCTE+`
+	rows, err := s.queryNewest(ctx, siteEnergyCTE+`
  SELECT e.start_ms,e.resolution_ms,e.first_ms,e.last_ms,e.covered_ms,e.n,e.import_wh,e.export_wh,e.pv_wh,e.bat_charge_wh,e.bat_discharge_wh,e.load_wh,e.ev_wh,COALESCE(q.missing,0),
  CASE WHEN e.kind='partial_energy' AND (q.missing & ~16) IN (136,40) THEN COALESCE((SELECT SUM(load_wh) FROM history_load_estimates x WHERE x.start_ms>=e.start_ms AND x.start_ms+x.resolution_ms<=e.start_ms+e.resolution_ms),0) ELSE 0 END,
  CASE WHEN e.kind='partial_energy' AND (q.missing & ~16) IN (136,40) THEN COALESCE((SELECT SUM(covered_ms) FROM history_load_estimates x WHERE x.start_ms>=e.start_ms AND x.start_ms+x.resolution_ms<=e.start_ms+e.resolution_ms),0) ELSE 0 END,e.kind,e.ev_charge_wh,e.ev_discharge_wh

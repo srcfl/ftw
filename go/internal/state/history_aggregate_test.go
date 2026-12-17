@@ -27,8 +27,8 @@ func TestAggregateHistoryPreservesCountsEnvelopeAndLast(t *testing.T) {
 	if err := s.history.QueryRow(`SELECT COUNT(*) FROM ts_samples`).Scan(&raw); err != nil || raw != 0 {
 		t.Fatal("raw poll rows retained", raw, err)
 	}
-	if err := s.history.QueryRow(`SELECT COUNT(*) FROM ts_buckets`).Scan(&n); err != nil || n != 2 {
-		t.Fatal("expected one 10s and one minute summary", n, err)
+	if err := s.history.QueryRow(`SELECT COUNT(*) FROM ts_blocks`).Scan(&n); err != nil || n != 1 {
+		t.Fatal("expected one block for the driver's hour", n, err)
 	}
 	rows, err := s.LoadSeriesBucketsOrRaw("ev", "power", base, base+60000, 0)
 	if err != nil || len(rows) != 1 {
@@ -41,7 +41,7 @@ func TestAggregateHistoryPreservesCountsEnvelopeAndLast(t *testing.T) {
 
 }
 
-func TestAggregateRetryRestartDuplicatesAndOutOfOrder(t *testing.T) {
+func TestAggregateRestartDuplicatesAndOutOfOrder(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.db")
 	s, err := Open(path)
 	if err != nil {
@@ -50,10 +50,10 @@ func TestAggregateRetryRestartDuplicatesAndOutOfOrder(t *testing.T) {
 	if err := s.EnableHistoryAggregation(); err != nil {
 		t.Fatal(err)
 	}
-	base := time.Now().Truncate(time.Minute).UnixMilli()
+	day := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, -1)
+	base := day.Add(12 * time.Hour).UnixMilli()
 	samples := []Sample{{Driver: "ev", Metric: "power", TsMs: base + 9000, Value: 900}, {Driver: "ev", Metric: "power", TsMs: base + 1000, Value: 100}, {Driver: "ev", Metric: "power", TsMs: base + 1000, Value: 999}}
-	seq, err := s.recordHistoryBatch(context.Background(), "uncertain", "same", nil, samples, nil, 0)
-	if err != nil {
+	if err := s.RecordTickWithOptionalHistory(nil, samples, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Close(); err != nil {
@@ -67,11 +67,10 @@ func TestAggregateRetryRestartDuplicatesAndOutOfOrder(t *testing.T) {
 	if err := s.EnableHistoryAggregation(); err != nil {
 		t.Fatal(err)
 	}
-	retry, err := s.recordHistoryBatch(context.Background(), "uncertain", "same", nil, samples, nil, 0)
-	if err != nil || retry != seq {
-		t.Fatal(retry, seq, err)
+	if err := s.RecordTickWithOptionalHistory(nil, []Sample{{Driver: "ev", Metric: "power", TsMs: base + 5000, Value: 500}}, nil); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := s.recordHistoryBatch(context.Background(), "second", "different", nil, append(samples, Sample{Driver: "ev", Metric: "power", TsMs: base + 5000, Value: 500}), nil, 0); err != nil {
+	if err := s.maintainHistory(context.Background(), day.AddDate(0, 0, 1), fixedClock); err != nil {
 		t.Fatal(err)
 	}
 	rows, err := s.LoadSeriesBucketsOrRaw("ev", "power", base, base+60000, 0)
@@ -83,7 +82,7 @@ func TestAggregateRetryRestartDuplicatesAndOutOfOrder(t *testing.T) {
 		t.Fatal(latest, err)
 	}
 	var n int64
-	if err := s.history.QueryRow(`SELECT SUM(n) FROM ts_series_hour`).Scan(&n); err != nil || n != 3 {
+	if err := s.queryNewestRow(context.Background(), `SELECT SUM(n) FROM ts_series_hour`).Scan(&n); err != nil || n != 3 {
 		t.Fatal(n, err)
 	}
 }
@@ -159,7 +158,14 @@ func TestLiveTicksLeaveTheUnreadHourTableEmpty(t *testing.T) {
 	if err := s.EnableHistoryAggregation(); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.EnqueueTelemetryTick(nil, []Sample{{Driver: "meter", Metric: "power", TsMs: time.Now().UnixMilli(), Value: 1}}, nil); err != nil {
+	now := time.Now()
+	if err := s.EnqueueTelemetryTick(nil, []Sample{{Driver: "meter", Metric: "power", TsMs: now.Add(-48 * time.Hour).UnixMilli(), Value: 1}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.FlushHistory(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.maintainHistory(context.Background(), now, fixedClock); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.FlushHistory(context.Background()); err != nil {

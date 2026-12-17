@@ -1,7 +1,6 @@
 package state
 
 import (
-	"context"
 	"fmt"
 	"math"
 	"testing"
@@ -10,8 +9,6 @@ import (
 
 func TestCounterReturnAfterLongGapCommitsWholeTick(t *testing.T) {
 	s := freshStore(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
 	// An old hardware identity can return at startup. A legitimate meter outage
 	// has the same shape: preserve the counter delta across every touched bucket.
 	from := int64(1_800_000_000_000/EnergyLedgerBucketMS*EnergyLedgerBucketMS + 60_000)
@@ -23,11 +20,7 @@ func TestCounterReturnAfterLongGapCommitsWholeTick(t *testing.T) {
 		ledgerObservation("returning-grid", AssetGridMeter, FlowGridExport, from, energyPtr(100), energyPtr(0)),
 		ledgerObservation("returning-pv", AssetPV, FlowPVGeneration, from, energyPtr(100), energyPtr(0)),
 	}
-	baseline, err := s.recordHistoryBatch(ctx, "baseline", "baseline-hash", &HistoryPoint{TsMs: from}, nil, observations, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.CheckpointHistory(ctx); err != nil {
+	if err := s.RecordTickWithOptionalHistory(&HistoryPoint{TsMs: from}, nil, observations); err != nil {
 		t.Fatal(err)
 	}
 	for i := range observations {
@@ -39,7 +32,7 @@ func TestCounterReturnAfterLongGapCommitsWholeTick(t *testing.T) {
 	}
 	point := &HistoryPoint{TsMs: to, JSON: "{}"}
 	invalid := append(append([]EnergyObservation(nil), observations...), ledgerObservation("invalid", AssetBattery, FlowBatteryCharge, to, energyPtr(-1), nil))
-	if _, err := s.recordHistoryBatch(ctx, "gap", "gap-hash", point, samples, invalid, baseline); err == nil {
+	if err := s.RecordTickWithOptionalHistory(point, samples, invalid); err == nil {
 		t.Fatal("invalid last observation committed a partial tick")
 	}
 	for query, want := range map[string]int{
@@ -47,23 +40,21 @@ func TestCounterReturnAfterLongGapCommitsWholeTick(t *testing.T) {
 		`SELECT COUNT(*) FROM ts_samples`:                                                      0,
 		`SELECT COUNT(*) FROM energy_ledger_entries WHERE provenance='counter_gap'`:            0,
 		`SELECT COUNT(*) FROM energy_ledger_cursors WHERE cursor_kind='counter' AND value=100`: 5,
-		`SELECT COUNT(*) FROM history_receipts`:                                                1,
 	} {
 		var got int
 		if err := s.history.QueryRow(query).Scan(&got); err != nil || got != want {
 			t.Fatalf("rollback %s = %d, want %d: %v", query, got, want, err)
 		}
 	}
-	sequence, err := s.recordHistoryBatch(ctx, "gap", "gap-hash", point, samples, observations, baseline)
-	if err != nil {
+	if err := s.RecordTickWithOptionalHistory(point, samples, observations); err != nil {
 		t.Fatalf("full tick after a day-long counter gap: %v", err)
 	}
-	// A lost acknowledgement must not apply the recovered energy a second time.
-	if retry, err := s.recordHistoryBatch(ctx, "gap", "gap-hash", point, samples, observations, baseline); err != nil || retry != sequence {
-		t.Fatalf("same-batch retry: sequence=%d err=%v", retry, err)
+	// The same tick once more must not apply the recovered energy a second time.
+	if err := s.RecordTickWithOptionalHistory(point, samples, observations); err != nil {
+		t.Fatal(err)
 	}
 	var total, first, last, counter float64
-	var buckets, count, history, scalar, receipts, allBuckets, counters int
+	var buckets, count, history, scalar, allBuckets, counters int
 	if err := s.history.QueryRow(`WITH entries AS (SELECT * FROM energy_ledger_entries WHERE provenance='counter_gap' AND asset_id='returning-battery' AND flow='battery_charge')
  SELECT COUNT(*), SUM(energy_wh), SUM(sample_count),
  (SELECT energy_wh FROM entries ORDER BY bucket_start_ms ASC LIMIT 1),
@@ -76,7 +67,6 @@ func TestCounterReturnAfterLongGapCommitsWholeTick(t *testing.T) {
 	for query, dest := range map[string]*int{
 		`SELECT COUNT(*) FROM history_hot`:                                                      &history,
 		`SELECT COUNT(*) FROM ts_samples`:                                                       &scalar,
-		`SELECT COUNT(*) FROM history_receipts`:                                                 &receipts,
 		`SELECT COUNT(*) FROM energy_ledger_entries WHERE provenance='counter_gap'`:             &allBuckets,
 		`SELECT COUNT(*) FROM energy_ledger_cursors WHERE cursor_kind='counter' AND value=7300`: &counters,
 	} {
@@ -85,7 +75,42 @@ func TestCounterReturnAfterLongGapCommitsWholeTick(t *testing.T) {
 		}
 	}
 	duration := float64(to - from)
-	if buckets != 289 || allBuckets != 5*289 || counters != 5 || count != 289 || math.Abs(total-7200) > 1e-8 || math.Abs(first-7200*240_000/duration) > 1e-10 || math.Abs(last-7200*120_000/duration) > 1e-10 || counter != 7300 || history != 2 || scalar != 161 || receipts != 1 {
-		t.Fatalf("gap result buckets=%d/%d counters=%d total=%v count=%d edge=%v/%v cursor=%v history=%d samples=%d receipts=%d", buckets, allBuckets, counters, total, count, first, last, counter, history, scalar, receipts)
+	if buckets != 289 || allBuckets != 5*289 || counters != 5 || count != 289 || math.Abs(total-7200) > 1e-8 || math.Abs(first-7200*240_000/duration) > 1e-10 || math.Abs(last-7200*120_000/duration) > 1e-10 || counter != 7300 || history != 2 || scalar != 161 {
+		t.Fatalf("gap result buckets=%d/%d counters=%d total=%v count=%d edge=%v/%v cursor=%v history=%d samples=%d", buckets, allBuckets, counters, total, count, first, last, counter, history, scalar)
+	}
+}
+
+// A gap of half a year has no shape to keep. Its rows stay few, its energy
+// stays whole, and each day gets its share.
+func TestCounterReturnAfterHalfAYearWritesFewRows(t *testing.T) {
+	s := freshStore(t)
+	day := 24 * time.Hour.Milliseconds()
+	from := int64(1_800_000_000_000)/day*day + 7*time.Hour.Milliseconds() + 61_000
+	to := from + 182*day + 5*time.Hour.Milliseconds()
+	tick := func(at int64, wh float64) {
+		t.Helper()
+		if err := s.RecordTickWithOptionalHistory(nil, nil, []EnergyObservation{ledgerObservation("meter", AssetGridMeter, FlowGridImport, at, energyPtr(wh), energyPtr(0))}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tick(from, 100)
+	tick(to, 100+182_000)
+	var rows int
+	var total float64
+	if err := s.history.QueryRow(`SELECT COUNT(*),SUM(energy_wh) FROM energy_ledger_entries WHERE provenance='counter_gap'`).Scan(&rows, &total); err != nil {
+		t.Fatal(err)
+	}
+	if rows > 2000 || math.Abs(total-182_000) > 1e-6 {
+		t.Fatalf("rows=%d energy=%v", rows, total)
+	}
+	perMS := 182_000 / float64(to-from)
+	for d := from / day * day; d < to; d += day {
+		var got float64
+		if err := s.history.QueryRow(`SELECT COALESCE(SUM(energy_wh),0) FROM energy_ledger_entries WHERE provenance='counter_gap' AND bucket_start_ms>=? AND bucket_start_ms<?`, d, d+day).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if want := perMS * float64(min(to, d+day)-max(from, d)); math.Abs(got-want) > 1e-6 {
+			t.Fatalf("day %d has %v Wh, want %v", (d-from)/day, got, want)
+		}
 	}
 }

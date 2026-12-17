@@ -326,8 +326,35 @@ func addLedgerInterval(tx *sql.Tx, o EnergyObservation, fromMS, toMS int64, ener
 	if toMS <= fromMS || energyWh < 0 {
 		return nil
 	}
-	// One streaming recursive insert keeps counter catch-up atomic without
-	// allocating a slice or one prepared statement per elapsed bucket.
+	// A long gap has no shape to keep, and one tick must not write a row for
+	// each five minutes of half a year. Its older part gets hourly and daily
+	// rows, as retention would make of it.
+	hourlyTo := min(toMS, max(fromMS, bucketStart(toMS-ledgerGapDetailMS, EnergyLedgerRollupBucketMS)))
+	dailyTo := min(hourlyTo, max(fromMS, bucketStart(toMS-ledgerGapHourlyMS, EnergyLedgerDailyBucketMS)))
+	for _, part := range []struct{ from, to, width int64 }{
+		{fromMS, dailyTo, EnergyLedgerDailyBucketMS},
+		{dailyTo, hourlyTo, EnergyLedgerRollupBucketMS},
+		{hourlyTo, toMS, EnergyLedgerBucketMS},
+	} {
+		if part.to <= part.from {
+			continue
+		}
+		wh := energyWh * float64(part.to-part.from) / float64(toMS-fromMS)
+		if err := addLedgerSpan(tx, o, part.from, part.to, part.width, wh, source, quality, provenance); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+const (
+	ledgerGapDetailMS = int64(24 * time.Hour / time.Millisecond)
+	ledgerGapHourlyMS = 60 * ledgerGapDetailMS
+)
+
+// addLedgerSpan is one streaming recursive insert, without a slice or one
+// prepared statement per elapsed bucket.
+func addLedgerSpan(tx *sql.Tx, o EnergyObservation, fromMS, toMS, width int64, energyWh float64, source, quality, provenance string) error {
 	_, err := tx.Exec(`WITH RECURSIVE span AS (
         SELECT ? AS from_ms, ? AS to_ms, ? AS delta_wh, ? AS bucket_ms
     ), buckets(bucket_start) AS (
@@ -346,7 +373,7 @@ func addLedgerInterval(tx *sql.Tx, o EnergyObservation, fromMS, toMS int64, ener
     DO UPDATE SET energy_wh=energy_ledger_entries.energy_wh+excluded.energy_wh,
         sample_count=energy_ledger_entries.sample_count+1,
         observed_at_ms=MAX(energy_ledger_entries.observed_at_ms,excluded.observed_at_ms)`,
-		fromMS, toMS, energyWh, EnergyLedgerBucketMS,
+		fromMS, toMS, energyWh, width,
 		EnergyLedgerSchemaVersion, o.AssetID, o.Flow, source, quality, provenance, o.AtMs)
 	return err
 }
@@ -374,7 +401,7 @@ func upsertLedgerEntry(tx *sql.Tx, o EnergyObservation, bucketStart int64, energ
 }
 
 func (s *Store) EnergyAssets() ([]EnergyAsset, error) {
-	rows, err := s.history.Query(`SELECT asset_id, device_id, kind, label, read_only,
+	rows, err := s.queryNewest(context.Background(), `SELECT asset_id, device_id, kind, label, read_only,
 		first_seen_ms, last_seen_ms FROM energy_assets ORDER BY kind, asset_id`)
 	if err != nil {
 		return nil, err
@@ -417,7 +444,7 @@ func (s *Store) LoadEnergyHistoryContext(ctx context.Context, q EnergyHistoryQue
 	}
 	if sourceMode && q.UntilMS > cut {
 		var sourceWidth int64
-		if err := s.history.QueryRowContext(ctx, `SELECT COALESCE(MAX(resolution_ms),?) FROM history_source_energy WHERE start_ms>=? AND start_ms<? AND start_ms+resolution_ms>?`, ArchiveResolutionMS, q.SinceMS-maxSourceEnergyWidth, q.UntilMS, q.SinceMS).Scan(&sourceWidth); err != nil {
+		if err := s.queryNewestRow(ctx, `SELECT COALESCE(MAX(resolution_ms),?) FROM history_source_energy WHERE start_ms>=? AND start_ms<? AND start_ms+resolution_ms>?`, ArchiveResolutionMS, q.SinceMS-maxSourceEnergyWidth, q.UntilMS, q.SinceMS).Scan(&sourceWidth); err != nil {
 			return nil, false, err
 		}
 		// All flows use the stored energy grid. Arbitrary request times and
@@ -430,7 +457,7 @@ func (s *Store) LoadEnergyHistoryContext(ctx context.Context, q EnergyHistoryQue
 		q.SinceMS = bucketStart(q.SinceMS, unit)
 	}
 	assetID := q.AssetID
-	rows, err := s.history.QueryContext(ctx, `WITH aggregated AS (
+	rows, err := s.queryNewest(ctx, `WITH aggregated AS (
 		SELECT
 			? AS schema_version,
 			CASE WHEN ? = '' THEN 'system' ELSE asset_id END AS result_asset_id,
@@ -522,7 +549,7 @@ func (s *Store) PruneEnergyLedger(ctx context.Context, now time.Time) (hourly, d
 		cutoff := (now.UnixMilli() - tier.age.Milliseconds()) / tier.width * tier.width
 		for {
 			var first sql.NullInt64
-			if err := s.history.QueryRowContext(ctx, `SELECT MIN(bucket_start_ms) FROM energy_ledger_entries WHERE bucket_len_ms < ? AND bucket_start_ms < ?`, tier.width, cutoff).Scan(&first); err != nil {
+			if err := s.queryNewestRow(ctx, `SELECT MIN(bucket_start_ms) FROM energy_ledger_entries WHERE bucket_len_ms < ? AND bucket_start_ms < ?`, tier.width, cutoff).Scan(&first); err != nil {
 				return hourly, daily, err
 			}
 			if !first.Valid {
