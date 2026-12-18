@@ -162,7 +162,7 @@ func inverterRead(r *sample) bool {
 		return false
 	}
 	for name, d := range r.Status.Drivers {
-		if (name == "sungrow" || name == "sungrow2") && d.Status != "ok" {
+		if (name == "sungrow" || name == "sungrow2" || name == "solar") && d.Status != "ok" {
 			return false
 		}
 	}
@@ -190,7 +190,7 @@ const evStepS = 10.0
 // (+ charging). One the house has taken offline makes nothing, though its
 // record keeps the last values.
 func inverterW(r *sample) (pv, bat float64) {
-	for _, dev := range []plantDevice{r.Bat, r.Bat2} {
+	for _, dev := range []plantDevice{r.Bat, r.Bat2, r.Solar} {
 		if dev.Running != nil && !*dev.Running {
 			continue
 		}

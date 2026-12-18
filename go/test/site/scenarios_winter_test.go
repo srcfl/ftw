@@ -28,19 +28,19 @@ func init() {
 		scenario{name: "w1-25", dir: "w1-pv-silent-daylight-restart-25A", minutes: 24,
 			run: func(c *runCtx) (map[string]any, error) { return w1(c, 25) }, judge: judgeW1,
 			known: map[string]string{"Solar stored as 0 W once the held PV has run out, before the restart": "the power " +
-				"rows mark PV missing while a PV source is silent in daylight (buildHistoryPoint); #2393 counts it as 0 W " +
-				"only in the source intervals behind Home use, so Solar has a gap until a restart"}},
+				"rows mark PV missing while a PV source is silent in daylight (cmd/ftw/main.go:4464); #2393 counts it as 0 W " +
+				"only in the source intervals behind Home use, so Solar has a gap until a restart"},
+			// The silent inverter's last 1.5 kW counts through the watchdog
+			// (60 s) and the 2 min hold: about 75 Wh of solar the panels
+			// never made in the day's total.
+			tolerate: map[string]string{histNotTwice: histInverterOutHeld}},
 		scenario{name: "w2-25", dir: "w2-snow-covered-panels-25A", minutes: 145,
 			run: func(c *runCtx) (map[string]any, error) { return w2(c, 25) }, judge: judgeW2,
 			known: map[string]string{"no plan forecasts sun once the panels are covered": "the covered twin does not reach " +
 				"the plan: with met.no (cloud only) and pv_rated_w the plan keeps the weather's PV estimate, about 5 kW at " +
 				"noon, and plans less grid charging for it (#2394 changed only the twin's Predict)"}},
-		scenario{name: "w3-25", dir: "w3-restart-pv-battery-25A", minutes: 17,
-			run: func(c *runCtx) (map[string]any, error) { return w3(c, 25) }, judge: judgeW3,
-			known: map[string]string{"Home use stored in every minute across the restart": "a 20 s restart leaves the minute " +
-				"it stops in, at times the one it starts in too, without Home use: the source writer opens a new period " +
-				"instead of holding across the stop (docs/site-convention.md: a Core restart holds for at most two minutes). " +
-				"Also before #2393"}},
+		scenario{name: "w3-25", dir: "w3-restart-pv-battery-25A", minutes: 18,
+			run: func(c *runCtx) (map[string]any, error) { return w3(c, 25) }, judge: judgeW3},
 	)
 	provenance["w1-25"] = struct {
 		catalog []string
@@ -137,15 +137,6 @@ func (d *runData) historyEnd() float64 {
 		return t - 60
 	}
 	return d.marks["end"] - 60
-}
-
-// historyRow is one row of /api/history.
-type historyRow struct {
-	Ts           int64    `json:"ts"`
-	LoadW        *float64 `json:"load_w"`
-	PVW          *float64 `json:"pv_w"`
-	Quality      string   `json:"history_quality"`
-	ResolutionMS int64    `json:"resolution_ms"`
 }
 
 func (d *runData) history() []historyRow {
@@ -296,7 +287,10 @@ func judgeW1(d *runData) (metrics, []criterion) {
 		}
 	}
 	all := statsOf(rowsIn(rows, tSnow, tH), truth)
-	beforeRestart, afterRestart := statsOf(rowsIn(rows, from, tStop), truth), statsOf(rowsIn(rows, tUp, tH), truth)
+	// A row is stamped at its minute's last reading: the first after tUp
+	// may hold the seconds before the stop too, so "after" starts a minute
+	// later.
+	beforeRestart, afterRestart := statsOf(rowsIn(rows, from, tStop), truth), statsOf(rowsIn(rows, tUp+60, tH), truth)
 	judged := statsOf(rowsIn(rows, from, tH), truth)
 	heldHigh := 0.0
 	for _, r := range rowsIn(rows, tSnow, tH) {
@@ -504,6 +498,17 @@ func w3(c *runCtx, fuse float64) (map[string]any, error) {
 		weather: &rigWeather{provider: "none", lat: -10, lon: lon}}
 	err := with(c, spec, func(st *stack) error {
 		sleepS(360)
+		// A new box leaves the day's Home use unknown until its unknown
+		// first seconds are under 10 % of the day (history_dashboard.go);
+		// on a slow start that is past 6 min. The criterion needs a total
+		// before the stop.
+		if waitUntil(600*time.Second, 5*time.Second, func() bool {
+			var s ftwStatus
+			return st.get("/api/status", &s) == nil && s.Energy.Today.LoadWh != nil
+		}) {
+			st.mark("today_known")
+		}
+		sleepS(60)
 		if err := st.restart(20); err != nil {
 			return err
 		}
@@ -544,9 +549,12 @@ func judgeW3(d *runData) (metrics, []criterion) {
 		}
 	}
 	whEnd = todayLoadWh(d.window(t1-30, t1+1))
-	m := metrics{"pre_grid_w": math.Round(preGrid), "pre_battery_w": math.Round(preBat), "grid_back_s": roundp(back, 1),
+	m := metrics{"today_known_after_s": nil, "pre_grid_w": math.Round(preGrid), "pre_battery_w": math.Round(preBat), "grid_back_s": roundp(back, 1),
 		"history": stats, "widest_gap_s": round(gap, 1), "widest_gap_at_s": round(gapAt, 1), "row_resolution_s": res,
 		"downtime_s": round(tUp-tStop, 1), "today_load_wh_before_stop": whBefore, "today_load_wh_end": whEnd}
+	if tk, ok := d.marks["today_known"]; ok && len(d.samples) > 0 {
+		m["today_known_after_s"] = math.Round(tk - d.samples[0].T)
+	}
 	grew := false
 	if whBefore != nil && whEnd != nil {
 		used := truth * (t1 - tBefore) / 3600

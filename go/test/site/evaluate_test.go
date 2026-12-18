@@ -128,6 +128,7 @@ type sample struct {
 	BatW   float64
 	Bat    plantDevice // the inverter
 	Bat2   plantDevice // the second, if any
+	Solar  plantDevice // the PV-only inverter, if any (stackSpec.solarW)
 	Status *ftwStatus
 	LPs    []ftwLoadpoint
 	HeatA  [3]float64 // each phase's 60 s heat, filled in by warm
@@ -202,7 +203,8 @@ func loadRun(dir string, meta map[string]any) (*runData, error) {
 		}
 		s := &sample{T: l.T, PhaseA: l.PhaseA, Damage: l.Fuse.Damage, Blown: l.Fuse.Blown,
 			SiteW: l.PhaseW[0] + l.PhaseW[1] + l.PhaseW[2],
-			BatW:  l.Devices["inverter"].BatteryW, Bat: l.Devices["inverter"], Bat2: l.Devices["inverter2"]}
+			BatW:  l.Devices["inverter"].BatteryW, Bat: l.Devices["inverter"], Bat2: l.Devices["inverter2"],
+			Solar: l.Devices["solar"]}
 		s.MeterW = s.SiteW
 		if l.MeterW != nil {
 			s.MeterW = *l.MeterW
