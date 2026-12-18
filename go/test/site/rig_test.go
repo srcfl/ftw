@@ -137,6 +137,9 @@ func selected(t *testing.T, which string) []scenario {
 	if rs, ok := randomSet(which); ok {
 		return rs
 	}
+	if rs, ok := replaySet(which); ok {
+		return rs
+	}
 	var out []scenario
 	switch which {
 	case "full", "all":
@@ -386,6 +389,7 @@ func TestJudge(t *testing.T) {
 	var outs []outcome
 	// Every scenario, s7s too: a directory holds what its run ran.
 	all := append(append([]scenario(nil), scenarios...), foundScenarios(repoRoot(t))...)
+	all = append(all, recordedReplay(dir)...)
 	for _, sc := range append(all, recordedRandom(dir)...) {
 		rundir := filepath.Join(dir, sc.dir)
 		b, err := os.ReadFile(filepath.Join(rundir, "meta.json"))

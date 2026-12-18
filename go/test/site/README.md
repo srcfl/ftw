@@ -27,6 +27,7 @@ make siterig                          # the short set, two lanes
 make siterig-full                     # every scenario
 make siterig-fast SITERIG_LANES=10    # every scenario, five times as fast
 make siterig SITERIG_SET=s1-25,s9-25  # named scenarios
+make siterig-replay                   # real households' days, nightly
 make siterig-coverage CATALOG=../reports/felkatalog/catalog.yaml
 make siterig-judge DIR=/tmp/ftw-site-123  # judge a recorded run again
 ```
@@ -42,6 +43,8 @@ make siterig-judge DIR=/tmp/ftw-site-123  # judge a recorded run again
 | `FTW_SITE_DEVSIM_SRC` | a device-simulator checkout at the pinned commit; without it the test clones the pin into the user cache |
 | `FTW_SITE_FTW_BIN`, `FTW_SITE_DEVSIM_BIN` | prebuilt binaries |
 | `FTW_SITE_CATALOG` | the fault catalog, for `TestCatalogCoverage` |
+| `FTW_RESEARCH_DATA` | the households' research days (`<research_id>/YYYY-MM-DD.json`) the `replay` set reads; unset, `~/.local/share/ftw-research/episodes` where it exists, else the replays skip |
+| `FTW_SITE_REPLAY_HOURS` | replay only the first hours of each day, for a quick look (default 24) |
 | `FTW_SITE_JUDGE` | a results directory: `TestJudge` judges its runs again with the criteria as they are now, random seeds included (from each run's `plan.json`), and rewrites their `result.json` and the summary |
 
 Each run directory keeps `house/plant.jsonl` (the house once a second, with
@@ -120,6 +123,47 @@ item whose fix deletes them.
 A scenario with a `skip` waits for a device-simulator change the pinned
 commit lacks. `TestSite` reports it as `skip` with the knob it needs; the
 pull request that pins a simulator with the knob deletes the skip.
+
+## Real days
+
+`FTW_SITE=replay` (`make siterig-replay`) runs FTW through days that
+households shared for research ([replay_test.go](replay_test.go)). Each
+quarter's Home use (spread over the three phases) and solar drive the
+house; the household's spot prices go through the price server, its grid
+tariff and 25 % VAT through FTW's price config, so FTW prices import as
+that box did; its battery's size and charge and its fuse size the house.
+FTW runs in a zone whose midnight is the day's start and starts half an
+hour before it. The next day's prices, where the household shared that
+day, come out at 13:00.
+
+The sample is one day of each kind, the same days from the same data:
+`winter` (December to February), `summer` (May to August, 5 kWh of sun or
+more), `snow` (under 0.2 kWh of sun from panels that made 2 kWh or more on
+another day that month), `highload` (the top 5 % of days by Home use) and
+`gaps` (under 95 % of the day's load known; a hole holds the last value).
+`FTW_SITE=replay:winter,snow` runs some. Each needs a battery and every
+price.
+
+The verdict: the house ran the whole day; no fuse blew and no phase was
+over its rating while the battery charged for more than 10 s; the battery
+exported at most 50 Wh and 1 % of its discharge in quarters whose plan
+did not export (`plan_now` in `/api/status`); and the day, less the
+battery's change in charge at the day's mean import price, cost no more
+than the same house without a battery (1 SEK or 3 % of slack). The
+history verdict applies as everywhere. `result.json` also has the day's
+cost beside the household's own, without its car, over the quarters its
+meter has.
+
+The days are private. They are read where they lie and never copied
+into the repository, a commit, a pull request or an issue. The scenario
+names a day by its kind; only its own run directory keeps the series its
+verdict needs. Cite aggregates only.
+
+Limits: the house's battery charges and discharges at 5 kW, whatever the
+household's did; FTW starts on a fresh `state.db`, with no forecast learnt
+from the house and no weather; the fast clock's date is not the day's, so
+the sun's height is not either. Not checked: the car (the days' car
+charging is left out), heat pumps and demand tariffs.
 
 ## The fault catalog
 

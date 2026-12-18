@@ -29,6 +29,19 @@ type priceServer struct {
 	start time.Time
 	zone  *time.Location // FTW's, for the days it asks for
 	srv   *httptest.Server
+	// replay, when set, serves a household's day instead of the pinned
+	// prices (replay_test.go).
+	replay *replayPrices
+}
+
+// replayPrices are a replayed day's spot prices, a quarter each from
+// from, and the next day's after nextAt, as day-ahead prices come out
+// about 13:00 the day before.
+type replayPrices struct {
+	from   time.Time
+	sek    []float64 // quarters from from: the day's, then the next day's
+	next   int       // the next day's first quarter in sek
+	nextAt time.Time
 }
 
 func newPriceServer(now time.Time, zone *time.Location) *priceServer {
@@ -52,6 +65,17 @@ func (p *priceServer) rows(year, month, day int) []priceRow {
 	from := time.Date(year, time.Month(month), day, 0, 0, 0, 0, p.zone)
 	to := from.AddDate(0, 0, 1)
 	var out []priceRow
+	if r := p.replay; r != nil {
+		for i, sek := range r.sek {
+			t := r.from.Add(time.Duration(i) * 15 * time.Minute)
+			if t.Before(from) || !t.Before(to) || (i >= r.next && time.Now().Before(r.nextAt)) {
+				continue
+			}
+			out = append(out, priceRow{SEKPerKWh: sek,
+				TimeStart: t.Format(time.RFC3339), TimeEnd: t.Add(15 * time.Minute).Format(time.RFC3339)})
+		}
+		return out
+	}
 	for i := 0; i < 4*len(pinnedSEKPerKWh); i++ {
 		t := p.start.Add(time.Duration(i) * 15 * time.Minute)
 		if t.Before(from) || !t.Before(to) {
