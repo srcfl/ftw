@@ -179,7 +179,7 @@ func LoadCatalogSources(sources ...CatalogSource) ([]CatalogEntry, error) {
 			if _, exists := seen[filename]; exists {
 				return nil // earlier dir already claimed this name
 			}
-			entry, err := parseCatalogEntry(path)
+			entry, err := parseCatalogEntryInfo(path, info)
 			if err != nil {
 				return nil // skip malformed
 			}
