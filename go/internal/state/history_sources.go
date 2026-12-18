@@ -49,10 +49,11 @@ type sourceCursor struct {
 	Start   int64
 	Sources HistorySources
 	// Held is each source's last known value. Its Missing names the sources
-	// not yet known since the cursor began. GridAt is when the site meter
-	// was last known.
+	// not yet known since the cursor began. GridAt and PVAt are when the
+	// site meter and PV were last known.
 	Held   *HistorySources `json:",omitempty"`
 	GridAt int64           `json:",omitempty"`
+	PVAt   int64           `json:",omitempty"`
 }
 
 // sourceFlows pairs each source's flag with its value.
@@ -139,6 +140,9 @@ func (s *Store) recordSourceEnergyTx(ctx context.Context, tx *sql.Tx, p *History
 	if cur.Missing&MissingGrid == 0 {
 		last.GridAt = at
 	}
+	if cur.Missing&MissingPV == 0 {
+		last.PVAt = at
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO history_source_periods VALUES(?,?) ON CONFLICT(start_ms) DO UPDATE SET last_ms=excluded.last_ms`, last.Start, at); err != nil {
 		return err
 	}
@@ -157,10 +161,12 @@ func (s *Store) recordSourceEnergyTx(ctx context.Context, tx *sql.Tx, p *History
 // holdSourceIntervalTx holds the previous snapshot forward to this one. Do
 // not assign a newly arrived charger value to time before its receipt. A
 // source unknown in the snapshot keeps its last known value, the site meter
-// for at most the bridge budget. Only two fully measured snapshots a safe
-// tick apart, of one topology and one process, make a measured interval;
+// for at most the bridge budget. PV silent for longer, or never seen since
+// the cursor began, counts as 0 W: an inverter under snow, or one that lost
+// its link while the meter still reads. Only two fully measured snapshots a
+// safe tick apart, of one topology and one process, make a measured interval;
 // every other interval carries EstimatedLoad, which readers never clear.
-// It returns the held sources the balance rejected.
+// It returns the held or assumed sources the balance rejected.
 func holdSourceIntervalTx(ctx context.Context, tx *sql.Tx, last sourceCursor, cur sourceReceipt) (HistoryMissing, error) {
 	v := last.Sources
 	var missing, held, rejected HistoryMissing
@@ -168,6 +174,9 @@ func holdSourceIntervalTx(ctx context.Context, tx *sql.Tx, last sourceCursor, cu
 	for flag, w := range flows {
 		switch {
 		case v.Missing&flag == 0:
+		case flag == MissingPV && (last.Held == nil || last.Held.Missing&flag != 0 || cur.AtMS-last.PVAt > maxSourceBridgeMS):
+			*w = 0
+			held |= flag
 		case last.Held == nil || last.Held.Missing&flag != 0 || flag == MissingGrid && cur.AtMS-last.GridAt > maxSourceBridgeMS:
 			missing, *w = missing|flag, 0
 		default:
@@ -176,7 +185,8 @@ func holdSourceIntervalTx(ctx context.Context, tx *sql.Tx, last sourceCursor, cu
 		}
 	}
 	// A household never feeds the site. If a held value says it does, the
-	// source changed while unknown, such as a charger that finished.
+	// source changed while unknown, such as a charger that finished, or PV
+	// counted as 0 W that is in fact exporting.
 	if held != 0 && v.GridW-v.PVW-v.BatteryW-v.EVW-v.V2XW < 0 {
 		rejected = held
 		for flag, w := range flows {
