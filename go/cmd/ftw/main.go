@@ -1241,7 +1241,10 @@ func main() {
 			if loadSvc != nil {
 				loadSvc.SetSiteMeter(newCfg.SiteMeterDriver())
 			}
-			slog.Info("site-meter hot-reloaded into mpc + loadmodel",
+			if pvSvc != nil {
+				pvSvc.SetSiteMeter(newCfg.SiteMeterDriver())
+			}
+			slog.Info("site-meter hot-reloaded into mpc + loadmodel + pvmodel",
 				"driver", newCfg.SiteMeterDriver())
 		}
 
@@ -1407,6 +1410,7 @@ func main() {
 		pvSvc = pvmodel.NewService(st, tel, clearSkyFn, cloudFn, ratedPVW)
 		pvSvc.SetForecastOptions(forecastSettings.Snapshot().Options)
 		pvSvc.CurtailmentActive = forecastCurtail.Active
+		pvSvc.SetSiteMeter(cfg.SiteMeterDriver())
 		if site := forecastSettings.Snapshot(); !site.IdentityPending {
 			pvSvc.Reconfigure(clearSkyFn, site.LearningRevision)
 		}

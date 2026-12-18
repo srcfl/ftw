@@ -82,7 +82,30 @@ type Model struct {
 	ChangeSign         int        `json:"change_sign"`
 	ChangeStartMs      int64      `json:"change_start_ms"`
 	ChangeLastMs       int64      `json:"change_last_ms"`
+	// CoveredSinceMs is when the panels were found covered (snow, say):
+	// next to nothing in light that should give a good share. Zero is not
+	// covered. While covered every prediction is 0 W and nothing is learned,
+	// so the fit of the plant survives the winter; the first real production
+	// ends it.
+	CoveredSinceMs int64 `json:"covered_since_ms,omitempty"`
+	CoverCount     int   `json:"cover_count,omitempty"`
+	CoverStartMs   int64 `json:"cover_start_ms,omitempty"`
+	CoverLastMs    int64 `json:"cover_last_ms,omitempty"`
 }
+
+// A covered plant gives under coverShare of what is expected in light that
+// should give at least coverMinExpectedW, for coverSamples samples over at
+// least coverMinSpan, so a passing shadow does not trip it. Diffuse light under heavy cloud still gives 10-25 % of
+// a clear-sky forecast, so a wrong weather forecast does not trip it; snow
+// gives almost nothing. Production of uncoverShare ends it.
+const (
+	coverShare         = 0.05
+	uncoverShare       = 0.10
+	coverMinExpectedW  = 300.0
+	coverSamples       = 60
+	coverMinSpan       = 2 * time.Hour
+	coverMinUncoveredW = 50.0
+)
 
 // relMAEMinPredictedW gates the relative-error EMA. Below it the denominator
 // is small enough that ordinary watt-level noise yields ratios of several
@@ -204,6 +227,16 @@ func FeatureHash() string { return featureHash() }
 const WarmupSamples = 50
 
 func (m Model) Predict(clearSkyW, cloudPct float64, t time.Time) float64 {
+	if m.CoveredSinceMs != 0 {
+		return 0
+	}
+	return m.predictUncovered(clearSkyW, cloudPct, t)
+}
+
+// Covered says whether the panels are taken to be covered.
+func (m Model) Covered() bool { return m.CoveredSinceMs != 0 }
+
+func (m Model) predictUncovered(clearSkyW, cloudPct float64, t time.Time) float64 {
 	if !finite(clearSkyW) || !finite(cloudPct) || clearSkyW > 2000 {
 		return 0
 	}
@@ -290,6 +323,9 @@ func (m *Model) Update(clearSkyW, cloudPct float64, t time.Time, actualPVW float
 	if m.ACLimitW > 0 && actualPVW > 1.2*m.ACLimitW {
 		return false
 	}
+	if m.observeCover(clearSkyW, cloudPct, t, actualPVW) {
+		return false
+	}
 	x := Features(clearSkyW, cloudPct, t)
 	var yHat float64
 	for i := 0; i < NFeat; i++ {
@@ -313,6 +349,10 @@ func (m *Model) Update(clearSkyW, cloudPct float64, t time.Time, actualPVW float
 	if m.Samples > WarmupSamples {
 		band := math.Max(m.MAE*10, 200)
 		if math.Abs(err) > band {
+			if m.CoverCount > 0 {
+				// Maybe snow: rejected, and no evidence of a changed plant.
+				return false
+			}
 			sign := 1
 			if err < 0 {
 				sign = -1
@@ -482,6 +522,38 @@ func (m *Model) Update(clearSkyW, cloudPct float64, t time.Time, actualPVW float
 	// drifted to a non-zero value during training.
 	m.Beta[0] = 0
 	return true
+}
+
+// observeCover follows whether the panels are covered and reports whether
+// they are, so the sample is not learned: a plant under snow is the same
+// plant.
+func (m *Model) observeCover(clearSkyW, cloudPct float64, t time.Time, actualPVW float64) bool {
+	expected := m.predictUncovered(clearSkyW, cloudPct, t)
+	now := t.UnixMilli()
+	if m.CoveredSinceMs != 0 {
+		if actualPVW >= coverMinUncoveredW && actualPVW >= uncoverShare*expected {
+			m.CoveredSinceMs, m.CoverCount = 0, 0
+			return false
+		}
+		return true
+	}
+	if expected < coverMinExpectedW || actualPVW >= coverShare*expected {
+		m.CoverCount = 0
+		return false
+	}
+	// A gap of more than an hour starts the count again.
+	if m.CoverCount == 0 || now-m.CoverLastMs > int64(time.Hour/time.Millisecond) {
+		m.CoverCount, m.CoverStartMs = 0, now
+	}
+	m.CoverLastMs = now
+	m.CoverCount++
+	if m.CoverCount >= coverSamples && now-m.CoverStartMs >= int64(coverMinSpan/time.Millisecond) {
+		m.CoveredSinceMs = now
+		return true
+	}
+	// Until then the sample is learned as any other, but it cannot retire
+	// the fit as a new operating regime (see Update).
+	return false
 }
 
 // observeScale changes the prior only after separate observations support a
