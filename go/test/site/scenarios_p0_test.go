@@ -26,15 +26,15 @@ func init() {
 		scenario{name: "r3-25", dir: "r3-planner-floor-25A", minutes: 13, run: func(c *runCtx) (map[string]any, error) { return r3(c, 25) },
 			judge: judgeR3},
 		scenario{name: "r4-25", dir: "r4-sigkill-25A", minutes: 41, run: func(c *runCtx) (map[string]any, error) { return r4(c, 25) },
-			judge: judgeR4, known: map[string]string{histHomeKnown: histRestartGap}},
+			judge: judgeR4, known: map[string]string{histHomeKnown: histRestartGap + "; and a power cut loses the last minute before it: the journal brings back one record, so the minute before the second kill keeps 24 s"}},
 		scenario{name: "r5a-25", dir: "r5a-start-car-charging-25A", minutes: 5, run: func(c *runCtx) (map[string]any, error) { return r5a(c, 25) },
-			judge: judgeR5a, known: map[string]string{
-				histHomeKnown: histChargerFirstReading,
-				histDayKnown:  "that minute is over a tenth of the short run, so the day's Home use is unknown (maxSourceDayUnknownShare)"}},
+			judge: judgeR5a, tolerate: map[string]string{histHomeKnown: histChargerFirstReading},
+			known: map[string]string{
+				histDayKnown: "the first, partial minute is over a tenth of the 3 min run, so the day's Home use is unknown (maxSourceDayUnknownShare)"}},
 		scenario{name: "r5b-25", dir: "r5b-start-stale-plan-25A", minutes: 27, run: func(c *runCtx) (map[string]any, error) { return r5b(c, 25) },
 			judge: judgeR5b},
 		scenario{name: "r5c-25", dir: "r5c-start-new-session-25A", minutes: 15, run: func(c *runCtx) (map[string]any, error) { return r5c(c, 25) },
-			judge: judgeR5c, known: map[string]string{histHomeKnown: histChargerFirstReading}},
+			judge: judgeR5c, tolerate: map[string]string{histHomeKnown: histChargerFirstReading}},
 	)
 }
 

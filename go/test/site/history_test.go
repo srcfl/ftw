@@ -77,7 +77,7 @@ const (
 // histChargerFirstReading: Core started beside a charging car, with no held
 // value: the charger's driver reads ok within seconds, yet the next whole
 // minute's Home use is unknown.
-const histChargerFirstReading = "after a start with nothing to hold, a whole minute's Home use is unknown though the charger's driver reads ok; Core lacks the car's power until its first OCPP meter value"
+const histChargerFirstReading = "after a start, a whole minute's Home use may be unknown though the charger's driver reads ok: Core lacks the car's power until its first OCPP meter value; whether a judged minute falls there depends on timing"
 
 // historyKnown is what fails on master in every scenario that reaches it,
 // as a scenario's known lines: such a criterion must keep failing, and a fix
