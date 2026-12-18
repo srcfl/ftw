@@ -30,9 +30,31 @@ type ClearSkyFunc func(t time.Time) float64
 // false if no forecast covers `t`.
 type CloudFunc func(t time.Time) (float64, bool)
 
-// SnowFunc returns the forecast snowfall in cm over (from, to] and the end
-// of the last hour in it with snow.
-type SnowFunc func(from, to time.Time) (cm float64, last time.Time)
+// SnowHour is forecast fresh snowfall in the hour that ends at End, in cm.
+type SnowHour struct {
+	End time.Time `json:"end"`
+	Cm  float64   `json:"cm"`
+}
+
+// SnowFunc returns the forecast hours with snow that end in (from, to].
+type SnowFunc func(from, to time.Time) []SnowHour
+
+// snowCovered says whether forecast snow lies on the panels at t: at least
+// snowCoverCm in the hours ending within snowCoverWindow before t, the last
+// of them after the panels last produced.
+func snowCovered(m Model, hours []SnowHour, t time.Time) bool {
+	var cm float64
+	var last time.Time
+	for _, h := range hours {
+		if h.Cm > 0 && h.End.After(t.Add(-snowCoverWindow)) && !h.End.After(t) {
+			cm += h.Cm
+			if h.End.After(last) {
+				last = h.End
+			}
+		}
+	}
+	return cm >= snowCoverCm && last.UnixMilli() > m.ProducedMs
+}
 
 // snowCoverCm of forecast snow within snowCoverWindow before a time, fallen
 // after the panels last produced, is taken to cover them then. The panels
@@ -225,8 +247,7 @@ func (s *Service) snowCovers(m Model, t time.Time) bool {
 	if s.Snow == nil {
 		return false
 	}
-	cm, last := s.Snow(t.Add(-snowCoverWindow), t)
-	return cm >= snowCoverCm && last.UnixMilli() > m.ProducedMs
+	return snowCovered(m, s.Snow(t.Add(-snowCoverWindow), t), t)
 }
 
 // Predict is the main integration point for the UI + dispatch live-reading
