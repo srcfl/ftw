@@ -228,10 +228,10 @@ func (d *runData) houseMinutes() (map[int64]*houseMinute, []int64) {
 const (
 	histRel = 0.03
 	histAbs = 10.0 // Wh
-	// A minute's Home use: chargers report over OCPP every 10 s, so the
-	// minute a car starts may book up to 10 s of an 11 kW step as Home use,
-	// 1.8 kW at worst over a minute. 30 % or 600 W catches a lost house, a
-	// house counted twice or solar booked as use, not that lag.
+	// A minute's Home use: 30 % or 600 W catches a lost house, a house
+	// counted twice or solar booked as use. A minute with a charger's step,
+	// or after one, may also book evStepS of the step: chargers report over
+	// OCPP every 10 s.
 	histMinuteRel = 0.30
 	histMinuteAbs = 600.0 // W
 	// The hold the convention allows: a restart or a silent meter keeps
@@ -357,7 +357,13 @@ func judgeHistory(d *runData) (metrics, []criterion) {
 				load.house += hl / 60
 			}
 			worstLoad = math.Max(worstLoad, math.Abs(*r.LoadW-hl))
-			if !histWithin(*r.LoadW, hl, histMinuteRel, histMinuteAbs) {
+			// A charger's step books up to evStepS of it into this minute
+			// or the next one.
+			lag := x.evStepWh
+			if prev := hm[k-1]; prev != nil {
+				lag += prev.evStepWh
+			}
+			if !histWithin(*r.LoadW, hl, histMinuteRel, histMinuteAbs+lag*60) {
 				loadOff = append(loadOff, minuteNote{AtS: at(x), Quality: r.Quality, FTW: roundp(r.LoadW, 0), House: round(hl, 0)})
 			}
 		}
