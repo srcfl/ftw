@@ -30,15 +30,29 @@ type ClearSkyFunc func(t time.Time) float64
 // false if no forecast covers `t`.
 type CloudFunc func(t time.Time) (float64, bool)
 
+// SnowFunc returns the forecast snowfall in cm over (from, to] and the end
+// of the last hour in it with snow.
+type SnowFunc func(from, to time.Time) (cm float64, last time.Time)
+
+// snowCoverCm of forecast snow within snowCoverWindow before a time, fallen
+// after the panels last produced, is taken to cover them then. The panels
+// producing again ends it, as it ends a measured cover.
+const (
+	snowCoverCm     = 1.0
+	snowCoverWindow = 24 * time.Hour
+)
+
 // Service owns the online-learning loop for the PV twin. It samples
 // measured PV telemetry once per SampleInterval, pulls the matching
 // clear-sky + cloud values for that instant, and runs one RLS update.
 // The model is persisted to state every PersistEvery samples.
 type Service struct {
-	Store          *state.Store
-	Tele           *telemetry.Store
-	ClearSky       ClearSkyFunc
-	Cloud          CloudFunc
+	Store    *state.Store
+	Tele     *telemetry.Store
+	ClearSky ClearSkyFunc
+	Cloud    CloudFunc
+	// Snow, when set, is forecast snowfall at the site.
+	Snow           SnowFunc
 	SampleInterval time.Duration
 	PersistEvery   int64 // samples between SQLite writes
 	// CurtailmentActive must include commands awaiting release confirmation.
@@ -199,10 +213,20 @@ func (s *Service) PredictStructural(t time.Time, cloudPct float64) float64 {
 	s.mu.RLock()
 	clearSky, m := s.ClearSky, *s.model
 	s.mu.RUnlock()
-	if clearSky == nil {
+	if clearSky == nil || s.snowCovers(m, t) {
 		return 0
 	}
 	return m.Predict(clearSky(t), cloudPct, t)
+}
+
+// snowCovers says whether forecast snow lies on the panels at t: enough of
+// it within snowCoverWindow before t, falling after they last produced.
+func (s *Service) snowCovers(m Model, t time.Time) bool {
+	if s.Snow == nil {
+		return false
+	}
+	cm, last := s.Snow(t.Add(-snowCoverWindow), t)
+	return cm >= snowCoverCm && last.UnixMilli() > m.ProducedMs
 }
 
 // Predict is the main integration point for the UI + dispatch live-reading
@@ -227,6 +251,9 @@ func (s *Service) Predict(t time.Time, cloudPct float64) float64 {
 	clearSky, m := s.ClearSky, *s.model
 	s.mu.RUnlock()
 	if clearSky == nil {
+		return 0
+	}
+	if s.snowCovers(m, t) {
 		return 0
 	}
 	basePred := m.Predict(clearSky(t), cloudPct, t)

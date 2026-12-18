@@ -938,6 +938,16 @@ func (s *Store) migrate() error {
 			return fmt.Errorf("cache migration %q: %w", stmt[:40]+"…", err)
 		}
 	}
+	// Forecast snowfall in cm for the hour; older rows and providers have none.
+	var snowCol int
+	if err := s.cache.QueryRow(`SELECT count(*) FROM pragma_table_info('forecasts') WHERE name='snow_cm'`).Scan(&snowCol); err != nil {
+		return fmt.Errorf("cache migration: read forecasts columns: %w", err)
+	}
+	if snowCol == 0 {
+		if _, err := s.cache.Exec(`ALTER TABLE forecasts ADD COLUMN snow_cm REAL`); err != nil {
+			return fmt.Errorf("cache migration: add forecasts.snow_cm: %w", err)
+		}
+	}
 	return nil
 }
 
@@ -1720,8 +1730,10 @@ type ForecastPoint struct {
 	TempC         *float64 `json:"temp_c,omitempty"`
 	SolarWm2      *float64 `json:"solar_wm2,omitempty"`
 	PVWEstimated  *float64 `json:"pv_w_estimated,omitempty"`
-	Source        string   `json:"source"`
-	FetchedAtMs   int64    `json:"fetched_at_ms"`
+	// SnowCm is forecast snowfall in the slot, in cm of fresh snow.
+	SnowCm      *float64 `json:"snow_cm,omitempty"`
+	Source      string   `json:"source"`
+	FetchedAtMs int64    `json:"fetched_at_ms"`
 }
 
 // SaveForecasts upserts a batch of forecast rows.
@@ -1735,14 +1747,15 @@ func (s *Store) SaveForecasts(pts []ForecastPoint) error {
 	}
 	defer tx.Rollback()
 	stmt, err := tx.Prepare(`INSERT INTO forecasts
-		(slot_ts_ms, slot_len_min, cloud_cover_pct, temp_c, solar_wm2, pv_w_estimated, source, fetched_at_ms)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		(slot_ts_ms, slot_len_min, cloud_cover_pct, temp_c, solar_wm2, pv_w_estimated, snow_cm, source, fetched_at_ms)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (slot_ts_ms) DO UPDATE SET
 			slot_len_min = excluded.slot_len_min,
 			cloud_cover_pct = excluded.cloud_cover_pct,
 			temp_c = excluded.temp_c,
 			solar_wm2 = excluded.solar_wm2,
 			pv_w_estimated = excluded.pv_w_estimated,
+			snow_cm = excluded.snow_cm,
 			source = excluded.source,
 			fetched_at_ms = excluded.fetched_at_ms`)
 	if err != nil {
@@ -1754,7 +1767,7 @@ func (s *Store) SaveForecasts(pts []ForecastPoint) error {
 		if slot <= 0 {
 			slot = 60
 		}
-		if _, err := stmt.Exec(p.SlotTsMs, slot, p.CloudCoverPct, p.TempC, p.SolarWm2, p.PVWEstimated, p.Source, p.FetchedAtMs); err != nil {
+		if _, err := stmt.Exec(p.SlotTsMs, slot, p.CloudCoverPct, p.TempC, p.SolarWm2, p.PVWEstimated, p.SnowCm, p.Source, p.FetchedAtMs); err != nil {
 			return err
 		}
 	}
@@ -1763,7 +1776,7 @@ func (s *Store) SaveForecasts(pts []ForecastPoint) error {
 
 // LoadForecasts returns forecasts in [sinceMs, untilMs], ordered ascending.
 func (s *Store) LoadForecasts(sinceMs, untilMs int64) ([]ForecastPoint, error) {
-	rows, err := s.cache.Query(`SELECT slot_ts_ms, slot_len_min, cloud_cover_pct, temp_c, solar_wm2, pv_w_estimated, source, fetched_at_ms
+	rows, err := s.cache.Query(`SELECT slot_ts_ms, slot_len_min, cloud_cover_pct, temp_c, solar_wm2, pv_w_estimated, snow_cm, source, fetched_at_ms
 		FROM forecasts
 		WHERE slot_ts_ms BETWEEN ? AND ?
 		ORDER BY slot_ts_ms ASC`, sinceMs, untilMs)
@@ -1774,7 +1787,7 @@ func (s *Store) LoadForecasts(sinceMs, untilMs int64) ([]ForecastPoint, error) {
 	out := []ForecastPoint{}
 	for rows.Next() {
 		var p ForecastPoint
-		if err := rows.Scan(&p.SlotTsMs, &p.SlotLenMin, &p.CloudCoverPct, &p.TempC, &p.SolarWm2, &p.PVWEstimated, &p.Source, &p.FetchedAtMs); err != nil {
+		if err := rows.Scan(&p.SlotTsMs, &p.SlotLenMin, &p.CloudCoverPct, &p.TempC, &p.SolarWm2, &p.PVWEstimated, &p.SnowCm, &p.Source, &p.FetchedAtMs); err != nil {
 			return out, err
 		}
 		out = append(out, p)

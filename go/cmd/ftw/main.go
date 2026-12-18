@@ -1408,6 +1408,9 @@ func main() {
 			return 0, false
 		}
 		pvSvc = pvmodel.NewService(st, tel, clearSkyFn, cloudFn, ratedPVW)
+		pvSvc.Snow = func(from, to time.Time) (float64, time.Time) {
+			return forecastSnowfall(st, from, to, forecastSettings.Snapshot().WeatherSinceMS)
+		}
 		pvSvc.SetForecastOptions(forecastSettings.Snapshot().Options)
 		pvSvc.CurtailmentActive = forecastCurtail.Active
 		pvSvc.SetSiteMeter(cfg.SiteMeterDriver())

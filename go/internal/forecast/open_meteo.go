@@ -46,7 +46,7 @@ func (o *OpenMeteoProvider) Name() string { return "open_meteo" }
 // the next ~16 days with SolarWm2 + CloudCoverPct + TempC populated.
 func (o *OpenMeteoProvider) Fetch(ctx context.Context, lat, lon float64) ([]RawForecast, error) {
 	url := fmt.Sprintf(
-		"%s?latitude=%.4f&longitude=%.4f&hourly=shortwave_radiation,cloud_cover,temperature_2m&timezone=UTC&forecast_days=16",
+		"%s?latitude=%.4f&longitude=%.4f&hourly=shortwave_radiation,cloud_cover,temperature_2m,snowfall&timezone=UTC&forecast_days=16",
 		o.BaseURL, lat, lon,
 	)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -68,6 +68,7 @@ func (o *OpenMeteoProvider) Fetch(ctx context.Context, lat, lon float64) ([]RawF
 			ShortwaveRadiation []json.RawMessage `json:"shortwave_radiation"` // W/m²
 			CloudCover         []json.RawMessage `json:"cloud_cover"`         // %
 			Temperature2m      []json.RawMessage `json:"temperature_2m"`      // °C
+			Snowfall           []json.RawMessage `json:"snowfall"`            // cm, preceding hour
 		} `json:"hourly"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&doc); err != nil {
@@ -78,6 +79,7 @@ func (o *OpenMeteoProvider) Fetch(ctx context.Context, lat, lon float64) ([]RawF
 		radiation  *float64
 		cloudCover *float64
 		tempC      *float64
+		snowCm     *float64
 	}
 	samples := make([]sample, 0, len(doc.Hourly.Time))
 	for i, ts := range doc.Hourly.Time {
@@ -97,6 +99,9 @@ func (o *OpenMeteoProvider) Fetch(ctx context.Context, lat, lon float64) ([]RawF
 		if i < len(doc.Hourly.Temperature2m) {
 			s.tempC = parseOpenMeteoNumber(doc.Hourly.Temperature2m[i], func(float64) bool { return true })
 		}
+		if i < len(doc.Hourly.Snowfall) {
+			s.snowCm = parseOpenMeteoNumber(doc.Hourly.Snowfall[i], func(v float64) bool { return v >= 0 })
+		}
 		samples = append(samples, s)
 	}
 	sort.Slice(samples, func(i, j int) bool { return samples[i].at.Before(samples[j].at) })
@@ -115,6 +120,8 @@ func (o *OpenMeteoProvider) Fetch(ctx context.Context, lat, lon float64) ([]RawF
 		startTime := end.at.Add(-time.Hour)
 		row := RawForecast{HourStart: startTime}
 		row.SolarWm2 = end.radiation
+		// Snowfall, like radiation, is the sum over the hour before its stamp.
+		row.SnowCm = end.snowCm
 		if start, ok := byTime[startTime.UnixMilli()]; ok {
 			row.CloudCoverPct = meanOpenMeteoEndpoints(start.cloudCover, end.cloudCover)
 			row.TempC = meanOpenMeteoEndpoints(start.tempC, end.tempC)
