@@ -140,12 +140,12 @@ func TestATrialAndASaveRefuseADecoyDriverTable(t *testing.T) {
 	}
 }
 
-func TestATrialMayNotWidenControlsSensorsOrHostAPI(t *testing.T) {
+func TestATrialMayNotWidenControlsOrHostAPI(t *testing.T) {
 	min := 0.0
 	max := 10.0
 	control := drivers.CatalogControl{ID: "offset", Input: drivers.CatalogControlInput{Type: "number", Min: &min, Max: &max}}
 	current := drivers.CatalogEntry{HostAPIMin: 1, HostAPIMax: 2, Controls: []drivers.CatalogControl{control},
-		Sensors: []drivers.CatalogSensor{{Metric: "flow_c", Asset: "space_heating"}}, Replaces: []string{"old"}}
+		Replaces: []string{"old"}}
 	if err := validateTrialDeclarations(current, current); err != nil {
 		t.Fatal(err)
 	}
@@ -156,10 +156,7 @@ func TestATrialMayNotWidenControlsSensorsOrHostAPI(t *testing.T) {
 			changed.Input.Max = &wider
 			e.Controls = []drivers.CatalogControl{changed}
 		},
-		"new control": func(e *drivers.CatalogEntry) { e.Controls = append(e.Controls, drivers.CatalogControl{ID: "mode"}) },
-		"new sensor": func(e *drivers.CatalogEntry) {
-			e.Sensors = append(e.Sensors, drivers.CatalogSensor{Metric: "x", Asset: "dhw"})
-		},
+		"new control":    func(e *drivers.CatalogEntry) { e.Controls = append(e.Controls, drivers.CatalogControl{ID: "mode"}) },
 		"telemetry wake": func(e *drivers.CatalogEntry) { e.TelemetryWake = true },
 		"replaces":       func(e *drivers.CatalogEntry) { e.Replaces = []string{"other"} },
 		"host api max":   func(e *drivers.CatalogEntry) { e.HostAPIMax = 3 },
@@ -167,7 +164,6 @@ func TestATrialMayNotWidenControlsSensorsOrHostAPI(t *testing.T) {
 	} {
 		candidate := current
 		candidate.Controls = append([]drivers.CatalogControl(nil), current.Controls...)
-		candidate.Sensors = append([]drivers.CatalogSensor(nil), current.Sensors...)
 		change(&candidate)
 		if validateTrialDeclarations(candidate, current) == nil {
 			t.Errorf("%s: accepted", name)

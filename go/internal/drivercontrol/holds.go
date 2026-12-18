@@ -2,11 +2,6 @@
 // time, sent and released under one per-driver lock, and handed back to the
 // device's own default when it ends.
 //
-// It moved here from the API package unchanged so that more than one caller
-// can share it. An operator's hold and, later, a planned value must go
-// through the same lock and the same expiry, or each would expire into a
-// default that undoes the other (docs/adr/0012).
-//
 // Holds are process-lifetime only, deliberately: a restart should leave no
 // device held by a setting nobody remembers making.
 package drivercontrol

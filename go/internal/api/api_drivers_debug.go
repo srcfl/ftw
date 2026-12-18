@@ -49,9 +49,6 @@ type driverDetailResp struct {
 	// Controls are what this driver says an operator may command. Absent
 	// for every driver that only reports.
 	Controls []drivers.CatalogControl `json:"controls,omitempty"`
-	// Sensors are the metrics this driver says are a heat store's
-	// temperature. Absent for every driver that declares none.
-	Sensors []drivers.CatalogSensor `json:"sensors,omitempty"`
 	// Hold is the operator setting in force, if any, and when it ends.
 	Hold *drivercontrol.Hold `json:"hold,omitempty"`
 	// ControlState says whether Core has confirmed autonomous default mode.
@@ -148,7 +145,6 @@ func (s *Server) handleDriverDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	if entry := s.driverCatalogEntry(name); entry != nil {
 		resp.Controls = entry.Controls
-		resp.Sensors = entry.Sensors
 	}
 	resp.Hold = s.controlHolds.Active(name)
 	resp.ControlState = s.driverControlState(name, resp.Hold)

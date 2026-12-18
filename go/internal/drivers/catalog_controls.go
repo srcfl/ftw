@@ -23,9 +23,6 @@ type CatalogControl struct {
 	Label    string              `json:"label,omitempty"`
 	Evidence string              `json:"evidence,omitempty"`
 	Input    CatalogControlInput `json:"input"`
-	// Thermal says what this control does to heat, when the driver declares
-	// it. Nil for every other control. See catalog_thermal.go.
-	Thermal *CatalogThermalControl `json:"thermal,omitempty"`
 }
 
 // CatalogControlInput describes the single value a control carries. Min, max
@@ -164,11 +161,6 @@ func pickControls(block string) []CatalogControl {
 		default:
 			continue
 		}
-		thermal, ok := pickThermalControl(entry, control.Input)
-		if !ok {
-			continue
-		}
-		control.Thermal = thermal
 		out = append(out, control)
 	}
 	return out
@@ -366,4 +358,49 @@ func fieldNumber(block, name string) *float64 {
 		return nil
 	}
 	return &value
+}
+
+// pickOptions reads an input's `options = { "a", "b" }`. Absent is nil and
+// fine. A list that holds anything but distinct control tokens is refused:
+// an option the API would accept and the driver would not is the gap a
+// closed set exists to remove.
+func pickOptions(input string) ([]string, bool) {
+	if !fieldPresent(input, "options") {
+		return nil, true
+	}
+	body := nestedBlock(input, "options")
+	if strings.TrimSpace(body) == "" {
+		return nil, false
+	}
+	quoted := regexp.MustCompile(`"([^"]*)"`)
+	if strings.Trim(quoted.ReplaceAllString(body, ""), ", \t\r\n") != "" {
+		return nil, false
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, m := range quoted.FindAllStringSubmatch(body, -1) {
+		if !validControlToken(m[1]) || seen[m[1]] {
+			return nil, false
+		}
+		seen[m[1]] = true
+		out = append(out, m[1])
+	}
+	return out, true
+}
+
+// fieldPresent reports whether `name =` appears as a whole field name,
+// whatever its value. It is how a malformed value is told apart from an
+// absent one.
+func fieldPresent(block, name string) bool {
+	return regexp.MustCompile(`(?:^|[\s,{])` + regexp.QuoteMeta(name) + `\s*=`).MatchString(block)
+}
+
+// withoutBlock blanks `name = { … }` so fields inside it are not read as the
+// entry's own: a `default` inside an input's options is not the input's.
+func withoutBlock(block, name string) string {
+	inner := nestedBlock(block, name)
+	if inner == "" {
+		return block
+	}
+	return strings.Replace(block, inner, strings.Repeat(" ", len(inner)), 1)
 }

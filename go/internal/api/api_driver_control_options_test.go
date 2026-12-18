@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -75,54 +76,32 @@ func TestDriverControlRefusesValueOutsideDeclaredOptions(t *testing.T) {
 	waitMetric(t, tel, "heat", "applied", 2)
 }
 
-func TestDriverDetailSurfacesThermalDeclaration(t *testing.T) {
+// A driver that still declares the heat roles Core once read (asset,
+// strategy, sensors) loads as any other: its control and options work, and
+// the old roles are not echoed.
+func TestDriverDetailIgnoresOldHeatRoles(t *testing.T) {
 	srv := serverWithDrivers(t,
 		map[string]string{"probe.lua": controlOptionsProbeLua},
 		&config.Config{Drivers: []config.Driver{{Name: "tank", Lua: "probe.lua"}}})
 
 	got := driverDetail(t, srv, "tank")
-	if len(got.Controls) != 1 || got.Controls[0].Thermal == nil {
-		t.Fatalf("controls = %+v, want one thermal control", got.Controls)
-	}
-	th := got.Controls[0].Thermal
-	if th.Asset != "dhw" || th.Strategy != "discrete_mode" {
-		t.Errorf("thermal = %+v", th)
+	if len(got.Controls) != 1 {
+		t.Fatalf("controls = %+v, want one", got.Controls)
 	}
 	if opts := got.Controls[0].Input.Options; len(opts) != 2 || opts[0] != "eco" || opts[1] != "boost" {
 		t.Errorf("options = %v", opts)
 	}
-	if len(got.Sensors) != 1 || got.Sensors[0].Metric != "tank_temp_c" || got.Sensors[0].Asset != "dhw" {
-		t.Errorf("sensors = %+v", got.Sensors)
-	}
-}
-
-// A driver that declares no heat role keeps its JSON exactly as before: no
-// sensors key, and no thermal key on its controls.
-func TestDriverDetailOmitsThermalKeysWhenNoneDeclared(t *testing.T) {
-	srv := serverWithDrivers(t,
-		map[string]string{"probe.lua": controlDriverLua},
-		&config.Config{Drivers: []config.Driver{{Name: "heat", Lua: "probe.lua"}}})
 
 	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/drivers/heat", nil))
-	var raw struct {
-		Sensors  json.RawMessage   `json:"sensors"`
-		Controls []json.RawMessage `json:"controls"`
-	}
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/drivers/tank", nil))
+	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if raw.Sensors != nil {
+	if _, present := raw["sensors"]; present {
 		t.Errorf("sensors key present: %s", rec.Body.String())
 	}
-	if len(raw.Controls) != 1 {
-		t.Fatalf("controls = %d, want 1", len(raw.Controls))
-	}
-	var control map[string]any
-	if err := json.Unmarshal(raw.Controls[0], &control); err != nil {
-		t.Fatal(err)
-	}
-	if _, present := control["thermal"]; present {
-		t.Errorf("thermal key present on a control that declares none: %s", raw.Controls[0])
+	if strings.Contains(string(raw["controls"]), "thermal") {
+		t.Errorf("thermal key on a control: %s", raw["controls"])
 	}
 }

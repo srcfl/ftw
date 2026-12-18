@@ -51,8 +51,6 @@ import (
 	"github.com/srcfl/ftw/go/internal/forecast"
 	"github.com/srcfl/ftw/go/internal/gridstate"
 	"github.com/srcfl/ftw/go/internal/ha"
-	"github.com/srcfl/ftw/go/internal/heatrun"
-	"github.com/srcfl/ftw/go/internal/heattwin"
 	"github.com/srcfl/ftw/go/internal/loadmodel"
 	"github.com/srcfl/ftw/go/internal/loadpoint"
 	"github.com/srcfl/ftw/go/internal/localzone"
@@ -68,7 +66,6 @@ import (
 	"github.com/srcfl/ftw/go/internal/selfupdate"
 	"github.com/srcfl/ftw/go/internal/state"
 	"github.com/srcfl/ftw/go/internal/telemetry"
-	"github.com/srcfl/ftw/go/internal/thermaltwin"
 	"github.com/srcfl/ftw/go/internal/units"
 	v2xpolicy "github.com/srcfl/ftw/go/internal/v2x"
 	"github.com/srcfl/ftw/go/protocol"
@@ -195,17 +192,7 @@ type Deps struct {
 	PVModel *pvmodel.Service
 
 	// Optional: load digital-twin self-learner.
-	LoadModel *loadmodel.Service
-	// Optional: shadow thermal twins of declared room sensors.
-	ThermalTwin *thermaltwin.Service
-	// Optional: the house's common heat model, shadow only.
-	HeatTwin *heattwin.Service
-	// HeatPlan is the heat zones' plan; nil when Core runs none.
-	HeatPlan *heatrun.Service
-	// ControlHolds, when set, is shared with Core's heat control so planned
-	// values and an operator's hold go through one lock. Nil gives the API
-	// holds of its own.
-	ControlHolds     *drivercontrol.Holds
+	LoadModel        *loadmodel.Service
 	ForecastLearning ForecastLearning
 
 	// Optional: EV loadpoint state consumed by the API and MPC.
@@ -419,11 +406,7 @@ func New(deps *Deps) *Server {
 		communityDrafts: &communityDrafts{items: make(map[string]communityDraft)},
 		marks:           make(map[string]routeMark),
 	}
-	if deps.ControlHolds != nil {
-		s.controlHolds = deps.ControlHolds
-	} else {
-		s.controlHolds = drivercontrol.New(s.controlRegistry)
-	}
+	s.controlHolds = drivercontrol.New(s.controlRegistry)
 	s.setup = onboarding.NewWithSecrets(deps.State, s.preserveSetupSecrets, filepath.Dir(deps.ConfigPath))
 	if deps.SaveConfigWithValues == nil && deps.State != nil {
 		deps.SaveConfigWithValues = func(path string, cfg *config.Config, values map[string]string, reviewedJSON []byte, beforeSave func() error) error {
@@ -636,8 +619,6 @@ func (s *Server) routes() {
 	s.handle("GET  /api/pvmodel", Read, s.handlePVModel)
 	s.handle("POST /api/pvmodel/reset", Configure, s.handlePVModelReset)
 	s.handle("GET  /api/loadmodel", Read, s.handleLoadModel)
-	s.handle("GET  /api/thermal/twins", Read, s.handleThermalTwins)
-	s.handle("GET  /api/heat/plan", Read, s.handleHeatPlan)
 	s.handle("POST /api/loadmodel/profile", Configure, s.handleLoadModelProfile)
 	s.handle("POST /api/loadmodel/reset", Configure, s.handleLoadModelReset)
 	s.handle("GET  /api/research/load/dump", Read, s.handleLoadResearchDump)
