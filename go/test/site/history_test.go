@@ -71,7 +71,7 @@ var historyCriteria = []string{histAnswered, histHomeKnown, histOutMarked, histH
 
 // Findings scenarios name in known lines.
 const (
-	histRestartGap = "a brief restart leaves its minute's Home use unknown, though site-convention.md holds a restart for up to two minutes: ticks with nothing read yet clear the source cursor (fix/history-restart-gap)"
+	histCarStartMinute = "the minute the car starts may show Home use unknown while every driver reads: OCPP reports the car up to 10 s late and the balance fails; whether it does depends on where the start falls in the minute"
 )
 
 // histChargerFirstReading: Core started beside a charging car, with no held

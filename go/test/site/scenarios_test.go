@@ -49,7 +49,7 @@ var scenarios = []scenario{
 	{name: "s3-16", dir: "s3-step-16A", minutes: 6.7, short: true,
 		run: func(c *runCtx) (map[string]any, error) { return s3(c, 16) }, judge: judgeS3,
 		tolerate: map[string]string{
-			histHomeKnown: "the minute the car starts may show Home use unknown while every driver reads: OCPP reports the car up to 10 s late and the balance fails; whether it does depends on where the start falls in the minute",
+			histHomeKnown: histCarStartMinute,
 		}},
 	{name: "s3-25", dir: "s3-step-25A", minutes: 6.7, short: true,
 		run: func(c *runCtx) (map[string]any, error) { return s3(c, 25) }, judge: judgeS3},
@@ -65,14 +65,14 @@ var scenarios = []scenario{
 		run: func(c *runCtx) (map[string]any, error) { return s6(c, 25) }, judge: judgeS6},
 	{name: "s7-25", dir: "s7-restart-25A", minutes: 28,
 		run: func(c *runCtx) (map[string]any, error) { return s7(c, 25, false) }, judge: judgeS7,
-		known: map[string]string{histHomeKnown: histRestartGap}},
+		tolerate: map[string]string{histHomeKnown: histCarStartMinute}},
 	// The full s7 runs 15 min or more before the restart, because the day's Home
 	// use may have at most 10 % unknown time. The short one restarts after
 	// a minute and leaves the day total out.
 	{name: "s7s-25", dir: "s7s-restart-short-25A", minutes: 9, short: true,
 		run: func(c *runCtx) (map[string]any, error) { return s7(c, 25, true) }, judge: judgeS7,
 		known: map[string]string{
-			histHomeKnown: histRestartGap,
+			histHomeKnown: "the restart minute stays unknown: the car's power changes while Core is down, so the held value fails the balance and stays unknown until the charger reports (holdSourceIntervalTx)",
 			histDayKnown:  "that one unknown minute is over a tenth of the short run, so the day's Home use is unknown (maxSourceDayUnknownShare)",
 		}},
 	{name: "s8-60-25", dir: "s8-slow60-25A", minutes: 7.5, short: true,
