@@ -74,7 +74,13 @@ func (s *Store) recordSourceEnergyTx(ctx context.Context, tx *sql.Tx, p *History
 			return err
 		}
 	}
-	if p == nil || p.Sources == nil {
+	if p == nil {
+		// A tick with nothing read yet, as right after a restart, holds no
+		// evidence. Keep the cursor: the next snapshot bridges the gap within
+		// maxSourceBridgeMS, marked, or leaves it uncovered past it.
+		return nil
+	}
+	if p.Sources == nil {
 		_, err := tx.ExecContext(ctx, `DELETE FROM history_source_cursor WHERE key IN ('last','stopped')`)
 		return err
 	}

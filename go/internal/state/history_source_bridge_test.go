@@ -2,6 +2,8 @@ package state
 
 import (
 	"context"
+	"fmt"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -242,4 +244,56 @@ func reopenSourceStore(t *testing.T, s *Store) *Store {
 		t.Fatal(err)
 	}
 	return s
+}
+
+// A restarted Core writes ticks without a point until a driver has read. They
+// must not end the bridge: the brief stop is held as a marked estimate, and a
+// charger that reconnects late keeps its last value meanwhile, so the minutes
+// around a restart keep their Home use (the site rig's s7s).
+func TestSourceLoadBridgesRestartAcrossTicksWithoutAPoint(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.EnableHistoryAggregation(); err != nil {
+		t.Fatal(err)
+	}
+	base := time.Now().UTC().Truncate(24*time.Hour).UnixMilli() + 3600000
+	full := HistorySources{Topology: "grid+charger", GridW: 9000, EVW: 7000}
+	for at := base; at <= base+50000; at += 2000 {
+		sourceTick(t, s, at, full)
+	}
+	s = reopenSourceStore(t, s)
+	// Back after 20 s; nothing has read yet.
+	for at := base + 70000; at <= base+74000; at += 2000 {
+		dashboardTick(t, s, fmt.Sprint(at), nil)
+	}
+	// The meter reads; the charger reconnects 60 s later.
+	for at := base + 76000; at <= base+180000; at += 2000 {
+		v := full
+		if at < base+136000 {
+			v.Missing, v.EVW = MissingEV, 0
+		}
+		sourceTick(t, s, at, v)
+	}
+	b, err := s.sourceLoadBuckets(context.Background(), base, base+180000, 60000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b) != 3 {
+		t.Fatalf("%d minutes, want 3", len(b))
+	}
+	for i, m := range b {
+		if m.missing&MissingPower != 0 {
+			t.Fatalf("minute %d unknown across a 20 s restart: missing %b", i, m.missing)
+		}
+	}
+	var covered int64
+	if err := s.history.QueryRow(`SELECT SUM(covered_ms) FROM history_source_energy WHERE start_ms>=? AND start_ms<?`, base, base+180000).Scan(&covered); err != nil {
+		t.Fatal(err)
+	}
+	if covered != 180000 {
+		t.Fatalf("covered %d ms of 180000: the stop was not bridged", covered)
+	}
 }
