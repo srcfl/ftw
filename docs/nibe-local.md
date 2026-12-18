@@ -133,8 +133,8 @@ internet.
 
 ## Telemetry
 
-Canonical headline metrics (stable names the heating dashboard + thermal twin
-read). Their variable ids are **auto-selected per pump** from a built-in
+Canonical headline metrics (stable names the heating dashboard
+reads). Their variable ids are **auto-selected per pump** from a built-in
 profile map keyed by the device's `firmwareId`/model reported by
 `GET /api/v1/devices` — the generic S-series default below is verified on the
 S735 and, because the S-series shares the core register ids, covers the whole
@@ -167,8 +167,7 @@ rather than logging −3276.8 °C.
 A heat pump is a **load**. Its electrical draw is positive watts into the site
 at the grid boundary — but this driver emits **diagnostics only**
 (`host.emit_metric`), never `host.emit("meter"|"pv"|"battery")`. So it performs
-no sign conversion and never double-counts against the real grid meter; the
-thermal/load models consume `hp_power_w` etc. as twins.
+no sign conversion and never double-counts against the real grid meter.
 
 ## Troubleshooting
 

@@ -296,8 +296,6 @@ var RegistryOps = map[string]string{
 	"pv.hold": "ftw.dispatch.write",
 	// site.limits.set — Set the site's import limits and grid target.
 	"site.limits.set": "ftw.dispatch.write",
-	// driver.control — Set a control a driver declares for a time.
-	"driver.control": "ftw.dispatch.write",
 	// loadpoint.hold — Charge the car now at a fixed current.
 	"loadpoint.hold": "ftw.dispatch.write",
 	// loadpoint.boost — Boost the car from the house battery.
@@ -334,7 +332,6 @@ var RegistryAgentOps = map[string]string{
 	"battery.selftest.start":     "ftw.goals.request",
 	"pv.hold":                    "ftw.dispatch.hold",
 	"site.limits.set":            "ftw.goals.request",
-	"driver.control":             "ftw.goals.request",
 	"loadpoint.hold":             "ftw.dispatch.hold",
 	"loadpoint.boost":            "ftw.dispatch.hold",
 	"loadpoint.soc.set":          "ftw.goals.request",
@@ -389,13 +386,6 @@ var RegistryAgentArgs = map[string][]AgentArg{
 		{Name: "id", Kind: "car", Unit: "", Required: false, Cap: "", Label: "Car"},
 		{Name: "charger_id", Kind: "loadpoint", Unit: "", Required: false, Cap: "", Label: "Charger"},
 		{Name: "soc", Kind: "ratio", Unit: "", Min: bound(0), Max: bound(1), Required: true, Cap: "", Label: "The car's charge level"},
-	},
-	"driver.control": {
-		{Name: "id", Kind: "source", Unit: "", Required: true, Cap: "", Label: "Device"},
-		{Name: "control", Kind: "control", Unit: "", Required: false, Cap: "", Label: "What to change"},
-		{Name: "value", Kind: "control_value", Unit: "", Required: false, Cap: "", Label: "New value"},
-		{Name: "hold_s", Kind: "duration", Unit: "s", Min: bound(60), Max: bound(86400), Required: false, Cap: "", Label: "For how long"},
-		{Name: "release", Kind: "bool", Unit: "", Required: false, Cap: "", Label: "Hand the device back to its own control"},
 	},
 	"loadpoint.boost": {
 		{Name: "id", Kind: "loadpoint", Unit: "", Required: true, Cap: "", Label: "Charger"},

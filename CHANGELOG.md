@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.201.0
+
+### Minor Changes
+
+- 8d426cc: Bundle Energyplan 0.10.0 (`v0.10.0-beta.1`). Household load and PV
+  forecasts are more accurate, also in the first days of learning, and a
+  forecast takes less time. The bundled worker is now Energyplan's build for
+  FTW, as its Home Use license says: it answers only FTW Core and plans at most
+  4 batteries and 4 cars per site. For a larger site Core keeps its last
+  validated plan. Energyplan 0.10.0 saves its forecast learning in a new form:
+  after `ftw rollback` to a release with an older Energyplan, that forecast
+  pauses and Core plans on its own forecast until FTW is updated again. The
+  learning is kept. Optimizer and forecast protocols v1 remain unchanged.
+
+### Patch Changes
+
+- 24208bc: FTW now tells its bundled Energyplan planner that FTW started it. Coming Energyplan releases for FTW answer only FTW, as their Home Use license says; nothing changes for the planner FTW ships today.
+- 441c51e: History no longer counts a device's last reading as measured after a failed read. When a driver's poll fails, the app still shows the earlier value for up to a minute, but the day's totals now treat it as unknown and hold it only as long as the history rules allow, so solar or battery energy the device never made is not added to the day.
+
 ## 0.200.3
 
 ### Patch Changes
