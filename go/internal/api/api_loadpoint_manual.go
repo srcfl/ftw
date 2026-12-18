@@ -10,6 +10,7 @@ import (
 
 	"github.com/srcfl/ftw/go/internal/config"
 	"github.com/srcfl/ftw/go/internal/loadpoint"
+	"github.com/srcfl/ftw/go/internal/state"
 	"github.com/srcfl/ftw/go/internal/telemetry"
 )
 
@@ -209,8 +210,14 @@ func (s *Server) handleLoadpointManualHoldClear(w http.ResponseWriter, r *http.R
 	writeJSON(w, 200, manualHoldResponse{Active: false})
 }
 
+// saveConfirmWait is how long an acknowledgement waits for its commit: one
+// durable write's own limit and a second for the queue. A Pi's SD card often
+// holds a sync for a second or two; a 2 s wait answered a Charge now that
+// was saved a moment later with an error.
+const saveConfirmWait = state.DurableWriteTimeout + time.Second
+
 func (s *Server) waitForLoadpointSave(w http.ResponseWriter, r *http.Request) bool {
-	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), saveConfirmWait)
 	defer cancel()
 	if err := s.deps.Loadpoints.WaitForPersistence(ctx); err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "The choice is active, but FTW could not confirm it was saved. Check storage status before restarting."})
