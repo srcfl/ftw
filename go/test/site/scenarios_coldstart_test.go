@@ -19,7 +19,7 @@ func init() {
 	scenarios = append(scenarios,
 		scenario{name: "c0-25", dir: "c0-cold-start-day0-25A", minutes: 17, run: func(c *runCtx) (map[string]any, error) { return c0(c, 25) },
 			judge: judgeC0,
-			known: map[string]string{"the day ahead plans within a factor 2 of the measured house load": "cold start: Core plans with the generic 33.5 kWh/day prior until Energyplan's load leaves cold_start after 24-30 h of measurement (forecast_tracking.go loadReady); the legacy buckets need 8 weeks and the heating fit starts after them"}})
+			known: map[string]string{"the day ahead plans within a factor 2 of the measured house load": "cold start: Core plans with the generic 33.5 kWh/day prior until Energyplan's load leaves cold_start after 24-30 h of measurement (cmd/ftw/forecast_tracking.go:686, loadReady); the legacy buckets need 8 weeks and the heating fit starts after them"}})
 	provenance["c0-25"] = struct {
 		catalog []string
 		sources []string
