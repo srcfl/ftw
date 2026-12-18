@@ -18,6 +18,7 @@ import (
 	"github.com/srcfl/ftw/go/internal/mpc"
 	"github.com/srcfl/ftw/go/internal/sitesim"
 	"github.com/srcfl/ftw/go/internal/state"
+	"github.com/srcfl/ftw/go/internal/telemetry"
 )
 
 // A day runner: one household day closed loop through Core's planner and
@@ -69,11 +70,23 @@ type dayResult struct {
 	FuseHeld        bool    `json:"fuse_held"`
 	Failure         string  `json:"failure,omitempty"`
 	// Plans counts published plans by the engine that made them.
-	Plans            map[string]int `json:"plans"`
-	NoPlanSlots      int            `json:"no_plan_slots"` // scored slots that started without a plan
-	WallMs           float64        `json:"wall_ms"`
-	ForecastMissing  bool           `json:"forecast_missing,omitempty"`
-	ForecastFromSlot int            `json:"first_forecast_slot,omitempty"`
+	Plans           map[string]int `json:"plans"`
+	NoPlanSlots     int            `json:"no_plan_slots"` // scored slots that started without a plan
+	WallMs          float64        `json:"wall_ms"`
+	ForecastMissing bool           `json:"forecast_missing,omitempty"`
+	// Trace holds one row per scored slot when FTW_SITESIM_TRACE is set.
+	Trace []daySlot `json:"trace,omitempty"`
+}
+
+// daySlot is one slot of a run: what the plan in force at its start asked
+// for and what the plant did, in Wh.
+type daySlot struct {
+	PlanBatteryWh float64 `json:"plan_battery_wh"`
+	PlanGridWh    float64 `json:"plan_grid_wh"`
+	BatteryWh     float64 `json:"battery_wh"`
+	GridWh        float64 `json:"grid_wh"`
+	UnplannedWh   float64 `json:"unplanned_wh"`
+	SoC           float64 `json:"soc"`
 }
 
 // dayEngine is the planner engine: FTW_SITE_ENGINE, else energyplan as a
@@ -236,6 +249,7 @@ func runDayInBubble(t *testing.T, d *sitesim.Day, r *dayResult, worker *outsideO
 	var plannedSell bool
 	var plannedAt time.Time
 	lastSlot := -1
+	trace := os.Getenv("FTW_SITESIM_TRACE") != ""
 	var lastPlan *mpc.Plan
 	r.Plans = map[string]int{}
 	for s.p.Now.Before(end) {
@@ -257,6 +271,13 @@ func runDayInBubble(t *testing.T, d *sitesim.Day, r *dayResult, worker *outsideO
 					r.NoPlanSlots++
 				}
 			}
+			if trace {
+				row := daySlot{SoC: p.Battery.SoC}
+				if dir, ok := svc.SlotDirectiveAt(now.Add(time.Second)); ok {
+					row.PlanBatteryWh, row.PlanGridWh = dir.BatteryEnergyWh, dir.GridW*slotLen.Hours()
+				}
+				r.Trace = append(r.Trace, row)
+			}
 		}
 		if !started && now.Sub(start) >= 10*time.Second { // Telemetry first, as at boot.
 			svc.Start(ctx)
@@ -266,6 +287,9 @@ func runDayInBubble(t *testing.T, d *sitesim.Day, r *dayResult, worker *outsideO
 		synctest.Wait() // A replan in flight finishes before the plant moves on.
 		s.step()
 		now = s.p.Now
+		// The PV inverter reports too, so Core's live house load (meter
+		// less PV less battery) is the house's.
+		s.emit("pv", telemetry.DerPV, p.PVW, nil, nil)
 		if plan := svc.Latest(); plan != nil && plan != lastPlan {
 			lastPlan = plan
 			engine := "unknown"
@@ -286,6 +310,11 @@ func runDayInBubble(t *testing.T, d *sitesim.Day, r *dayResult, worker *outsideO
 			r.ExportWh -= gridW * h
 			r.CostOre += gridW * h * d.SellOre[i] / 1000
 		}
+		if trace && len(r.Trace) > 0 {
+			row := &r.Trace[len(r.Trace)-1]
+			row.BatteryWh += batW * h
+			row.GridWh += gridW * h
+		}
 		if batW > 0 {
 			r.ChargeWh += batW * h
 		} else {
@@ -300,6 +329,9 @@ func runDayInBubble(t *testing.T, d *sitesim.Day, r *dayResult, worker *outsideO
 			r.BatteryExportWh += wh
 			if !plannedSell {
 				r.UnplannedWh += wh
+				if trace && len(r.Trace) > 0 {
+					r.Trace[len(r.Trace)-1].UnplannedWh += wh
+				}
 			}
 		}
 	}
@@ -467,7 +499,8 @@ func runDays(t *testing.T, files []string, forecasts []string, engine, binary st
 
 // TestSiteSimDays runs every day in FTW_SITESIM_DAYS (a directory of
 // sitesim.Day files) closed loop. FTW_SITESIM_FORECASTS picks the runs,
-// "box,perfect" by default; FTW_SITESIM_OUT appends one JSON line per run.
+// "box,perfect" by default; FTW_SITESIM_OUT appends one JSON line per run,
+// with a row per slot when FTW_SITESIM_TRACE is set.
 // The engine is FTW_SITE_ENGINE's, as in the site rig.
 func TestSiteSimDays(t *testing.T) {
 	dir := os.Getenv("FTW_SITESIM_DAYS")
