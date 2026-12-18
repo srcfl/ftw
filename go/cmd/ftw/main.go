@@ -4546,6 +4546,27 @@ func historySources(reading telemetry.ForecastReading) *state.HistorySources {
 			p.Missing |= flag
 		}
 	}
+	// A source whose last poll failed shows an earlier reading. History
+	// takes it as unknown, so its hold rules apply: PV keeps only the
+	// sources that still read, the others hold within their budget.
+	for _, source := range reading.Sources {
+		if !source.Held || source.PowerW == nil {
+			continue
+		}
+		switch source.Flow.DerType {
+		case telemetry.DerMeter:
+			p.Missing |= state.MissingGrid
+		case telemetry.DerPV:
+			p.Missing |= state.MissingPV
+			p.PVW -= *source.PowerW
+		case telemetry.DerBattery:
+			p.Missing |= state.MissingBattery
+		case telemetry.DerEV:
+			p.Missing |= state.MissingEV
+		case telemetry.DerV2X:
+			p.Missing |= state.MissingV2X
+		}
+	}
 	// A negative instantaneous residual does not invalidate its independent
 	// sources. Missing configuration and duplicate electrical flows do. A
 	// failed source is unknown on its own flag, so history may hold it.

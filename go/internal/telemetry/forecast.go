@@ -81,6 +81,10 @@ type ForecastSource struct {
 	SoC    *float64
 	// Dark: an unread PV source after sunset, shown as 0 W. Not a reading.
 	Dark bool
+	// Held: the driver's last poll failed, so PowerW is an earlier reading
+	// shown until the age limit. Live use shows it; history does not count
+	// it as measured.
+	Held bool
 }
 
 type ForecastReading struct {
@@ -333,6 +337,7 @@ func (s *Store) measurementLocked(now time.Time, siteMeter string, opts Forecast
 			// Held from an earlier read until the age limit: shown, not
 			// measured. History and forecasts keep their own policy.
 			note("read_failed:" + k)
+			source.Held = true
 		}
 		source.PowerW = &powerW
 		if r.SoC != nil && !math.IsNaN(*r.SoC) && !math.IsInf(*r.SoC, 0) && *r.SoC >= 0 && *r.SoC <= 1 {
