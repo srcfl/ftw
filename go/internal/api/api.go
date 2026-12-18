@@ -41,7 +41,6 @@ import (
 	"github.com/srcfl/ftw/go/internal/control"
 	"github.com/srcfl/ftw/go/internal/coverage"
 	"github.com/srcfl/ftw/go/internal/diskcheck"
-	"github.com/srcfl/ftw/go/internal/drivercontrol"
 	"github.com/srcfl/ftw/go/internal/driverrepo"
 	"github.com/srcfl/ftw/go/internal/drivers"
 	"github.com/srcfl/ftw/go/internal/energyreport"
@@ -360,16 +359,6 @@ type Server struct {
 	// the month reads only the days still open.
 	peaksDays map[string]mpc.DayPeak
 
-	// controlHolds serializes command dispatch, default dispatch, and hold
-	// transitions per driver. Process-lifetime only; see drivercontrol.
-	controlHolds *drivercontrol.Holds
-
-	// beforeDriverControlSend is a package-test seam for reproducing a
-	// lifecycle change between request validation and registry dispatch. It is
-	// nil in production; SendWithGeneration still binds every real dispatch to
-	// the selected running generation.
-	beforeDriverControlSend func()
-
 	versionUpdateMu sync.Mutex
 	driverUpdateMu  sync.Mutex
 	backupMu        sync.Mutex
@@ -406,17 +395,11 @@ func New(deps *Deps) *Server {
 		communityDrafts: &communityDrafts{items: make(map[string]communityDraft)},
 		marks:           make(map[string]routeMark),
 	}
-	s.controlHolds = drivercontrol.New(s.controlRegistry)
 	s.setup = onboarding.NewWithSecrets(deps.State, s.preserveSetupSecrets, filepath.Dir(deps.ConfigPath))
 	if deps.SaveConfigWithValues == nil && deps.State != nil {
 		deps.SaveConfigWithValues = func(path string, cfg *config.Config, values map[string]string, reviewedJSON []byte, beforeSave func() error) error {
 			return config.SaveStoredReviewedWithCheck(deps.State, path, cfg, values, reviewedJSON, beforeSave)
 		}
-	}
-	if deps.Registry != nil {
-		// Registry removal is the lifecycle boundary for a driver generation.
-		// Clear the API hold before a replacement instance can be added.
-		deps.Registry.SetLifecycleHook(s.controlHolds.Clear)
 	}
 	s.routes()
 	// A draft's timer died with the previous process, so anything left behind
@@ -566,8 +549,6 @@ func (s *Server) routes() {
 	s.handle("GET  /api/support/dump", Local, s.handleSupportDump)
 	s.handle("GET  /api/ocpp/chargers", Local, s.handleOCPPChargers)
 	s.handle("GET  /api/support/report", Local, s.handleSupportReport)
-	s.handle("POST   /api/drivers/{name}/control", Actuate, s.handleDriverControl, Via(appproto.OpDriverControl))
-	s.handle("DELETE /api/drivers/{name}/control", Actuate, s.handleDriverControlRelease, Via(appproto.OpDriverControl))
 	s.handle("POST /api/drivers/{name}/restart", Configure, s.handleDriverRestart)
 	s.handle("POST /api/drivers/{name}/disable", Configure, s.handleDriverDisable)
 	s.handle("POST /api/drivers/{name}/enable", Configure, s.handleDriverEnable)

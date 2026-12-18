@@ -1132,7 +1132,7 @@ func (h *Handler) runCmd(ctx context.Context, cmd Cmd, by string) error {
 		return h.batteryHold(cmd, uptimeMs)
 	case OpPVHold:
 		return h.pvHold(cmd, uptimeMs)
-	case OpSiteLimitsSet, OpDriverControl, OpBatterySelfTestStart:
+	case OpSiteLimitsSet, OpBatterySelfTestStart:
 		return h.runControl(cmd, uptimeMs)
 	case OpPlannerPrefsSet:
 		return h.setPlannerPrefs(cmd, uptimeMs)

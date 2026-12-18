@@ -3,9 +3,7 @@ package appproto
 import (
 	"context"
 	"errors"
-	"math"
 	"slices"
-	"strconv"
 	"time"
 
 	"github.com/srcfl/ftw/go/internal/control"
@@ -13,8 +11,8 @@ import (
 	"github.com/srcfl/ftw/go/protocol"
 )
 
-// SiteControls is how the command lane reaches the batteries, the solar, the
-// site's limits and the controls a driver declares. Behind each call sits
+// SiteControls is how the command lane reaches the batteries, the solar and
+// the site's limits. Behind each call sits
 // the code the box page's own route runs, so there is one way to the
 // hardware from either door.
 //
@@ -40,8 +38,6 @@ type SiteControls interface {
 	// asked now and returns what carries it out, so the box never asks an
 	// owner to approve something that cannot run.
 	PrepareLimits(l SiteLimits) (func(context.Context) error, error)
-	PrepareDriverControl(driver, control string, value any, hold time.Duration) (func(context.Context) error, error)
-	PrepareDriverRelease(driver string) (func(context.Context) error, error)
 	PrepareSelfTest(battery string) (func(context.Context) error, error)
 }
 
@@ -49,8 +45,6 @@ type SiteControls interface {
 type ControlTarget struct {
 	Driver string
 	Takes  []string
-	// Controls are what driver.control can set on it.
-	Controls []protocol.DriverControl
 	// State and AgeMs are its freshness, as the source table grades it.
 	State SourceState
 	AgeMs int64
@@ -321,34 +315,6 @@ func (h *Handler) prepareControl(op string, args map[string]any) (func(context.C
 			return nil, bad
 		}
 		run, err = sc.PrepareSelfTest(t.Driver)
-	case OpDriverControl:
-		t, bad := h.target(op, args)
-		if bad != nil {
-			return nil, bad
-		}
-		if release, _ := args["release"].(bool); release {
-			// The owner reads every arg, so none may stand that does nothing.
-			for _, unused := range []string{"control", "value", "hold_s"} {
-				if v, sent := args[unused]; sent {
-					return nil, badArg(op, unused, v)
-				}
-			}
-			run, err = sc.PrepareDriverRelease(t.Driver)
-			break
-		}
-		id, _ := args["control"].(string)
-		c, declared := declaredControl(t, id)
-		if !declared {
-			return nil, badArg(op, "control", id)
-		}
-		if !controlTakes(c, args["value"]) {
-			return nil, badArg(op, "value", args["value"])
-		}
-		s, ok := argInt(args, "hold_s")
-		if !ok || s < 60 || s > 24*60*60 {
-			return nil, badArg(op, "hold_s", args["hold_s"])
-		}
-		run, err = sc.PrepareDriverControl(t.Driver, id, args["value"], time.Duration(s)*time.Second)
 	default:
 		return nil, badArg(op, "op", op)
 	}
@@ -375,45 +341,8 @@ func (h *Handler) runControl(cmd Cmd, uptimeMs int64) error {
 	return h.settleAndReport(cmd.CmdID, res)
 }
 
-func declaredControl(t ControlTarget, id string) (protocol.DriverControl, bool) {
-	i := slices.IndexFunc(t.Controls, func(c protocol.DriverControl) bool { return c.ID == id })
-	if i < 0 {
-		return protocol.DriverControl{}, false
-	}
-	return t.Controls[i], true
-}
-
-// controlTakes reports whether a control takes value as it stands. The box
-// page clips a number to the declared range; a command is refused instead,
-// so what an owner approved is what the device gets.
-func controlTakes(c protocol.DriverControl, value any) bool {
-	switch c.Type {
-	case "number":
-		n, ok := argNum(map[string]any{"v": value}, "v")
-		if !ok || (c.Min != nil && n < *c.Min) || (c.Max != nil && n > *c.Max) {
-			return false
-		}
-		if c.Step != nil && *c.Step > 0 {
-			from := 0.0
-			if c.Min != nil {
-				from = *c.Min
-			}
-			steps := (n - from) / *c.Step
-			return math.Abs(steps-math.Round(steps)) < 1e-6
-		}
-		return true
-	case "boolean":
-		_, ok := value.(bool)
-		return ok
-	case "string":
-		s, ok := value.(string)
-		return ok && (len(c.Options) == 0 || slices.Contains(c.Options, s))
-	}
-	return false
-}
-
 // controlArgNames names a device op's args for an owner: the device by its
-// driver's name, the control by its label and the value with its unit.
+// driver's name.
 func (h *Handler) controlArgNames(op string, args map[string]any) map[string]string {
 	id, _ := args["id"].(string)
 	if h.cfg.SiteControls == nil || id == "" {
@@ -423,19 +352,7 @@ func (h *Handler) controlArgNames(op string, args map[string]any) map[string]str
 	if bad != nil {
 		return nil
 	}
-	out := map[string]string{"id": t.Driver}
-	name, _ := args["control"].(string)
-	c, ok := declaredControl(t, name)
-	if !ok {
-		return out
-	}
-	if c.Label != "" {
-		out["control"] = c.Label
-	}
-	if n, ok := argNum(args, "value"); ok && c.Unit != "" {
-		out["value"] = strconv.FormatFloat(n, 'f', -1, 64) + " " + c.Unit
-	}
-	return out
+	return map[string]string{"id": t.Driver}
 }
 
 // agentHold is a hold as the rules for agents see it: who set the one in

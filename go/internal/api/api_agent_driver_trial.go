@@ -10,7 +10,6 @@ import (
 	"math"
 	"net/http"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -75,7 +74,7 @@ func (s *Server) onlyDriverUsing(name, filename string) bool {
 }
 
 // An assistant's draft may use the current driver's declared connections
-// and controls but may not expand them through its DRIVER table.
+// but may not expand them through its DRIVER table.
 func validateTrialDeclarations(candidate, current drivers.CatalogEntry) error {
 	subset := func(values, existing []string) bool {
 		for _, x := range values {
@@ -84,12 +83,6 @@ func validateTrialDeclarations(candidate, current drivers.CatalogEntry) error {
 			}
 		}
 		return true
-	}
-	for _, control := range candidate.Controls {
-		i := slices.IndexFunc(current.Controls, func(c drivers.CatalogControl) bool { return c.ID == control.ID })
-		if i < 0 || !reflect.DeepEqual(control, current.Controls[i]) {
-			return errors.New("the Lua draft adds or changes a control the current driver declares")
-		}
 	}
 	if (current.ReadOnly && !candidate.ReadOnly) || !subset(candidate.HTTPHosts, current.HTTPHosts) ||
 		!subset(candidate.WSHosts, current.WSHosts) || !subset(candidate.AuthPostPaths, current.AuthPostPaths) ||

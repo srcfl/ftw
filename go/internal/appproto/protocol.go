@@ -151,12 +151,11 @@ const (
 	OpSetMode                 = protocol.OpSetMode
 	OpBatteryGoalSet          = protocol.OpBatteryGoalSet
 	OpBatteryReserveSet       = protocol.OpBatteryReserveSet
-	OpBatterySocBandSet = protocol.OpBatterySocBandSet
+	OpBatterySocBandSet       = protocol.OpBatterySocBandSet
 	OpBatteryHold             = protocol.OpBatteryHold
 	OpBatterySelfTestStart    = protocol.OpBatterySelfTestStart
 	OpPVHold                  = protocol.OpPVHold
 	OpSiteLimitsSet           = protocol.OpSiteLimitsSet
-	OpDriverControl           = protocol.OpDriverControl
 	OpPlannerPrefsSet         = protocol.OpPlannerPrefsSet
 	OpSiteTimeZonePropose     = protocol.OpSiteTimeZonePropose
 	OpLoadpointHold           = protocol.OpLoadpointHold

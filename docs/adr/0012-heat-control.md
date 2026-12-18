@@ -7,9 +7,10 @@
   thermal contract, the thermal twins, the heat twin, the heat planner or
   the heat control, and it reads no `heat` settings. Heat and temperature
   readings still reach Core as driver metrics, and the load forecast keeps
-  its learned heating coefficient. An owner's bounded hold on a control a
-  driver declares stays, through the operator control API. The rest of
-  this record is history.
+  its learned heating coefficient. The owner's bounded hold on a control a
+  driver declared, the operator control API and `driver.control` went the
+  same day, and heishamon became read-only. The rest of this record is
+  history.
 - Was implemented by: the declaration
   ([#1995](https://github.com/srcfl/ftw/pull/1995)), the twin in shadow
   ([#1996](https://github.com/srcfl/ftw/pull/1996)) and the planner package
@@ -25,9 +26,8 @@
   and on comfort that follows the day's price on 15 November 2026.
   See [Decisions](#decisions).
 - Builds on: [#520](https://github.com/srcfl/ftw/issues/520), the
-  `thermal` contract (removed), driver
-  [`controls`](../../go/internal/drivers/catalog_controls.go), the
-  [operator control API](../../go/internal/api/api_driver_control.go) and the
+  `thermal` contract (removed), driver `controls` (removed), the operator
+  control API (removed) and the
   learned heating coefficient in [`loadmodel`](../../go/internal/loadmodel/model.go).
 - Roadmap: Fredrik moves heat, space heat included, ahead of
   [Heat: data first, bounded control later](../roadmap.md) and updates that

@@ -39,6 +39,19 @@ type storedAgent struct {
 // agentMeta is the same grant in memory.
 type agentMeta = storedAgent
 
+// knownAgentOps drops the ops this box no longer has from a stored grant.
+// driver.control went in December 2026; a grant that named it keeps the
+// rest, and every later change to the grant checks a list the box knows.
+func knownAgentOps(ops []string) []string {
+	out := make([]string, 0, len(ops))
+	for _, op := range ops {
+		if _, ok := protocol.RegistryAgentOps[op]; ok {
+			out = append(out, op)
+		}
+	}
+	return out
+}
+
 // AgentGrant is an agent row's grant as it stands at this moment.
 type AgentGrant struct {
 	Scopes      []string

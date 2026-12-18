@@ -140,30 +140,18 @@ func TestATrialAndASaveRefuseADecoyDriverTable(t *testing.T) {
 	}
 }
 
-func TestATrialMayNotWidenControlsOrHostAPI(t *testing.T) {
-	min := 0.0
-	max := 10.0
-	control := drivers.CatalogControl{ID: "offset", Input: drivers.CatalogControlInput{Type: "number", Min: &min, Max: &max}}
-	current := drivers.CatalogEntry{HostAPIMin: 1, HostAPIMax: 2, Controls: []drivers.CatalogControl{control},
-		Replaces: []string{"old"}}
+func TestATrialMayNotWidenHostAPI(t *testing.T) {
+	current := drivers.CatalogEntry{HostAPIMin: 1, HostAPIMax: 2, Replaces: []string{"old"}}
 	if err := validateTrialDeclarations(current, current); err != nil {
 		t.Fatal(err)
 	}
-	wider := 20.0
 	for name, change := range map[string]func(*drivers.CatalogEntry){
-		"changed control": func(e *drivers.CatalogEntry) {
-			changed := control
-			changed.Input.Max = &wider
-			e.Controls = []drivers.CatalogControl{changed}
-		},
-		"new control":    func(e *drivers.CatalogEntry) { e.Controls = append(e.Controls, drivers.CatalogControl{ID: "mode"}) },
 		"telemetry wake": func(e *drivers.CatalogEntry) { e.TelemetryWake = true },
 		"replaces":       func(e *drivers.CatalogEntry) { e.Replaces = []string{"other"} },
 		"host api max":   func(e *drivers.CatalogEntry) { e.HostAPIMax = 3 },
 		"host api min":   func(e *drivers.CatalogEntry) { e.HostAPIMin = 0 },
 	} {
 		candidate := current
-		candidate.Controls = append([]drivers.CatalogControl(nil), current.Controls...)
 		change(&candidate)
 		if validateTrialDeclarations(candidate, current) == nil {
 			t.Errorf("%s: accepted", name)

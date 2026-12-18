@@ -137,7 +137,6 @@ open to an agent.
 | `car.goal.set`, `car.soc.set` | `ftw.goals.request` | `agent.request` only, naming the car by its agent id or the charger by `charger_id` ([cars.md](cars.md)) |
 | `battery.goal.set`, `battery.reserve.set` | `ftw.goals.request` | `agent.request` only |
 | `site.limits.set` | `ftw.goals.request` | `agent.request` only: the hourly import limit, the import limit in peak shaving and the grid target, none above the fuse |
-| `driver.control` | `ftw.goals.request` | `agent.request` only: a control the driver declares, for 60 s to 24 h |
 | `battery.selftest.start` | `ftw.goals.request` | `agent.request` only: one battery at a time, about three minutes |
 
 The rule behind the table (Fredrik, 13 December 2026): what lasts at most 30
@@ -464,11 +463,10 @@ The registry's `reads` table names each read and the scope it needs.
   source that blocks dispatch goes by its agent id. Planner solve times,
   fallbacks, refusals and plan against actual join it when the box keeps
   them; a field the box cannot fill is absent.
-- `drivers.get` lists in `takes` the ops that may name the device. With
-  `driver.control` among them, `controls` gives each control the driver
-  declares: `{id, label, type, min, max, step, unit, default, options}`,
-  `type` `number`, `boolean` or `string`. A value outside them is refused,
-  not cut to fit.
+- `drivers.get` lists in `takes` the ops that may name the device.
+  `driver.control` and its `controls` list were removed in December 2026:
+  FTW controls energy, not comfort. A grant stored with that op loads
+  without it.
 - `events.get` reads the box's control journal: each stretch in which a
   device function, a source, the site's dispatch or the mode held one
   verdict, each scored plan slot, and the notifications the box sent, over
