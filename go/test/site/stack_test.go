@@ -195,6 +195,7 @@ type houseDevice struct {
 	Driver           string            `json:"driver"`
 	CommandResponseS *float64          `json:"command_response_s,omitempty"`
 	StartupDelayS    *float64          `json:"startup_delay_s,omitempty"`
+	EMSControl       *bool             `json:"ems_control,omitempty"`
 	LoadBalancerA    *float64          `json:"load_balancer_a,omitempty"`
 	BatteryKWh       float64           `json:"battery_kwh,omitempty"`
 	SoCPct           *float64          `json:"soc_pct,omitempty"`
@@ -290,6 +291,12 @@ type stackSpec struct {
 	// replay is a household's day (replay_test.go): its battery, prices
 	// and tariff, FTW's zone and no charger.
 	replay *replayStack
+	// solarW adds a PV-only inverter, the house's device "solar", producing
+	// this much. It is a Sungrow whose battery stands still; FTW reads it
+	// as driver "solar" without a battery capacity, so only its PV counts.
+	solarW float64
+	// weather places the site; nil leaves FTW without a position.
+	weather *rigWeather
 }
 
 // replayStack is what a replayed day changes in the stack.
@@ -305,6 +312,17 @@ type replayStack struct {
 	// bootS is how long FTW may take to answer; a fast clock stretches a
 	// start.
 	bootS float64
+}
+
+// rigWeather is FTW's weather block. Without the internet the forecast
+// fetch fails, so a run that needs a weather forecast seeds one.
+type rigWeather struct {
+	provider string // none: a position only, no PV twin
+	lat, lon float64
+	ratedW   float64
+	// clearSky seeds 48 h of cloudless hourly rows into FTW's forecast
+	// cache before it starts, as met.no would have written them.
+	clearSky bool
 }
 
 type stack struct {
@@ -364,6 +382,11 @@ func (st *stack) houseSpec() houseSpec {
 		second := h.Devices[0]
 		second.ID, second.SoCPct = "inverter2", f64(st.spec.soc2Pct)
 		h.Devices = append(h.Devices, second)
+	}
+	if st.spec.solarW > 0 {
+		off := false
+		h.Devices = append(h.Devices, houseDevice{ID: "solar", Driver: "sungrow", BatteryKWh: 10,
+			SoCPct: f64(5), MinSoCPct: f64(5), PVW: st.spec.solarW, EMSControl: &off})
 	}
 	for i, c := range st.spec.chargers {
 		var delay *float64
@@ -443,6 +466,11 @@ func (st *stack) up() error {
 			return err
 		}
 	}
+	if w := st.spec.weather; w != nil && w.clearSky {
+		if err := seedClearSky(filepath.Join(st.rundir, "state.db"), w); err != nil {
+			return err
+		}
+	}
 	if st.spec.startAfterS > 0 {
 		sleepS(st.spec.startAfterS)
 		st.mark("ftw_start")
@@ -496,6 +524,11 @@ func (st *stack) startFTW() error {
 	env := []string{"GOMAXPROCS=4"}
 	if !st.spec.hour.IsZero() || st.spec.replay != nil {
 		env = append(env, "TZ="+st.zoneFile())
+	}
+	if st.spec.weather != nil {
+		// A weather provider calls the internet; the rig does not. The
+		// fetch fails at once and FTW keeps the forecast the rig seeded.
+		env = append(env, "HTTPS_PROXY=http://127.0.0.1:9", "HTTP_PROXY=http://127.0.0.1:9", "NO_PROXY=127.0.0.1,localhost")
 	}
 	if err := st.ps.start("ftw", []string{st.env.ftwBin, "-config", st.cfg,
 		"-web", filepath.Join(st.env.root, "web"), "-drivers", filepath.Join(st.env.root, "drivers")},
@@ -718,6 +751,17 @@ func (st *stack) ftwConfig() (string, error) {
 	if st.spec.soc2Pct > 0 {
 		cfg["drivers"] = append(cfg["drivers"].([]map[string]any),
 			map[string]any{"name": "sungrow2", "lua": "drivers/sungrow.lua", "battery_capacity_wh": 10000, "capabilities": modbus("inverter2")})
+	}
+	if st.spec.solarW > 0 {
+		cfg["drivers"] = append(cfg["drivers"].([]map[string]any),
+			map[string]any{"name": "solar", "lua": "drivers/sungrow.lua", "capabilities": modbus("solar")})
+	}
+	if w := st.spec.weather; w != nil {
+		weather := map[string]any{"provider": w.provider, "latitude": w.lat, "longitude": w.lon}
+		if w.ratedW > 0 {
+			weather["pv_rated_w"] = w.ratedW
+		}
+		cfg["weather"] = weather
 	}
 	path := filepath.Join(st.rundir, "config.yaml")
 	b, err := json.MarshalIndent(cfg, "", "  ") // JSON is valid YAML
