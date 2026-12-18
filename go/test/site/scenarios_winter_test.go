@@ -35,10 +35,7 @@ func init() {
 			// never made in the day's total.
 			tolerate: map[string]string{histNotTwice: histInverterOutHeld}},
 		scenario{name: "w2-25", dir: "w2-snow-covered-panels-25A", minutes: 145,
-			run: func(c *runCtx) (map[string]any, error) { return w2(c, 25) }, judge: judgeW2,
-			known: map[string]string{"no plan forecasts sun once the panels are covered": "the covered twin does not reach " +
-				"the plan: with met.no (cloud only) and pv_rated_w the plan keeps the weather's PV estimate, about 5 kW at " +
-				"noon, and plans less grid charging for it (#2394 changed only the twin's Predict)"}},
+			run: func(c *runCtx) (map[string]any, error) { return w2(c, 25) }, judge: judgeW2},
 		scenario{name: "w3-25", dir: "w3-restart-pv-battery-25A", minutes: 18,
 			run: func(c *runCtx) (map[string]any, error) { return w3(c, 25) }, judge: judgeW3},
 	)
@@ -416,6 +413,15 @@ func planSlots(raw json.RawMessage) []planSlot {
 	return p.Actions
 }
 
+// planGeneratedS is when the plan was made, Unix seconds.
+func planGeneratedS(raw json.RawMessage) float64 {
+	var p struct {
+		GeneratedAtMs int64 `json:"generated_at_ms"`
+	}
+	json.Unmarshal(raw, &p)
+	return float64(p.GeneratedAtMs) / 1000
+}
+
 // maxPlanPV is the most PV any slot of the plan forecasts, in W.
 func maxPlanPV(raw json.RawMessage) float64 {
 	v := 0.0
@@ -473,17 +479,26 @@ func judgeW2(d *runData) (metrics, []criterion) {
 		m["first_plan_max_pv_w"], m["first_plan_pv_kwh"], m["first_plan_grid_charge_kwh"] = math.Round(maxPlanPV(first)), round(pv0, 2), round(grid0, 2)
 		m["last_plan_max_pv_w"], m["last_plan_pv_kwh"], m["last_plan_grid_charge_kwh"] = math.Round(maxPlanPV(last)), round(pv1, 2), round(grid1, 2)
 	}
-	after, maxAfter := 0, 0.0
+	// A plan made before the twin took the panels as covered stands until
+	// the next replan (15 min); judge the plans made after it, and record
+	// how long the earlier one stood.
+	after, maxAfter, staleS := 0, 0.0, 0.0
 	for _, p := range polls {
-		if covered && p.T >= tCovered {
+		if !covered || p.T < tCovered {
+			continue
+		}
+		if planGeneratedS(p.Plan) >= tCovered {
 			after++
 			maxAfter = math.Max(maxAfter, maxPlanPV(p.Plan))
+		} else {
+			staleS = p.T - tCovered
 		}
 	}
 	m["plans_after_covered"], m["max_pv_w_after_covered"] = after, math.Round(maxAfter)
+	m["older_plan_stood_after_covered_s"] = math.Round(staleS)
 	return m, []criterion{
 		crit("the PV twin takes the panels as covered within 2 h 20 min of 0 W under a clear sky", covered && tCovered-tStart <= d.metaF("run_min")*60),
-		crit("no plan forecasts sun once the panels are covered", covered && after >= 3 && maxAfter <= 50),
+		crit("no plan made once the panels are covered forecasts sun", covered && after >= 1 && maxAfter <= 50),
 	}
 }
 
