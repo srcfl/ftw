@@ -144,7 +144,7 @@ describe("a refusal in words", () => {
 
 describe("the tab", () => {
   it("sits beside Chargers and loads", () => {
-    assert.match(index, /data-tab="loadpoints">Chargers<\/button>\s*<button data-tab="cars">Cars<\/button>/);
+    assert.match(index, /data-tab="loadpoints"[^>]*>Chargers<\/button>\s*<button\b[^>]*data-tab="cars"[^>]*>Cars<\/button>/);
     assert.match(index, /<script src="\/settings\/tabs\/cars\.js"><\/script>/);
     assert.match(tab.render(), /id="cars-list"/);
     assert.match(tab.render(), /id="cars-add"/);
