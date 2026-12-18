@@ -178,9 +178,12 @@ func (s *Store) recordSourceEnergyTx(ctx context.Context, tx *sql.Tx, p *History
 // the battery and V2X for at most the bridge budget. A battery port asleep
 // at its floor, or a BMS or V2X charger that stopped answering, has in fact
 // stopped; holding its last discharge longer counts it in Home use for
-// hours. PV silent for longer, or never seen since the cursor began, counts as the PV sources that
-// still read, 0 W when none does: an inverter under snow, or one that lost its
-// link while the meter still reads. Only two fully measured snapshots a safe
+// hours. PV holds only across a missed read, maxLoadEstimateTickMS from its
+// last reading, as the minute rows keep it. Silent for longer, or never seen
+// since the cursor began, it counts as the PV sources that still read, 0 W
+// when none does: an inverter under snow, or one that lost its link while
+// the meter still reads. Holding it for the whole bridge booked solar the
+// panels never made into the day. Only two fully measured snapshots a safe
 // tick apart, of one topology and one process, make a measured interval; every
 // other interval carries EstimatedLoad, which readers never clear.
 // It returns the held or assumed sources the balance rejected.
@@ -191,7 +194,7 @@ func holdSourceIntervalTx(ctx context.Context, tx *sql.Tx, last sourceCursor, cu
 	for flag, w := range flows {
 		switch {
 		case v.Missing&flag == 0:
-		case flag == MissingPV && (last.Held == nil || last.Held.Missing&flag != 0 || cur.AtMS-last.PVAt > maxSourceBridgeMS):
+		case flag == MissingPV && (last.Held == nil || last.Held.Missing&flag != 0 || cur.AtMS-last.PVAt > maxLoadEstimateTickMS):
 			// The snapshot's PV is what still reads, 0 W when nothing does.
 			held |= flag
 		case last.Held == nil || last.Held.Missing&flag != 0 || flag == MissingGrid && cur.AtMS-last.GridAt > maxSourceBridgeMS ||
