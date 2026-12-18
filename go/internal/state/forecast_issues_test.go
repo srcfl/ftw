@@ -243,6 +243,11 @@ func TestForecastHourlyLoadAfterIndexUpgrade(t *testing.T) {
 	if err != nil || len(before) != 3 || !reflect.DeepEqual(before, legacyHourly) {
 		t.Fatalf("pre-upgrade hourly load=%v, legacy=%v, err=%v", before, legacyHourly, err)
 	}
+	// The tracker keeps the load until the next refresh; it holds the samples
+	// read and no room for more.
+	if cap(before) != len(before) {
+		t.Fatalf("load holds room for %d samples, read %d", cap(before), len(before))
+	}
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}

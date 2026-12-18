@@ -646,10 +646,14 @@ func (s *Store) LoadForecastErrors(ctx context.Context, since, until int64, hour
 	}
 	timing.rows = rows
 	timing.next("scan")
-	out = make([]forecasting.ErrorSample, 0, min(MaxForecastErrors, 40000))
+	// Read into room for 40,000 samples, then hand back a copy of exactly
+	// the samples read: the caller keeps the result until the next refresh,
+	// and the full room held 15 MB on a box with no errors yet and 9 MB
+	// unused on one with a month of them.
+	read := make([]forecasting.ErrorSample, 0, min(MaxForecastErrors, 40000))
 	totalBytes := 0
 	for rows.Next() {
-		if len(out) == MaxForecastErrors {
+		if len(read) == MaxForecastErrors {
 			return nil, errors.New("forecast error load exceeds memory limit")
 		}
 		var data string
@@ -669,14 +673,16 @@ func (s *Store) LoadForecastErrors(ctx context.Context, since, until int64, hour
 		if err = sample.Validate(); err != nil {
 			return nil, fmt.Errorf("invalid archived forecast error: %w", err)
 		}
-		out = append(out, sample)
+		read = append(read, sample)
 		timing.next("scan")
 	}
 	if err = rows.Err(); err != nil {
 		return nil, err
 	}
-	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
-		out[i], out[j] = out[j], out[i]
+	// Oldest first, in a slice of exactly the samples read.
+	out = make([]forecasting.ErrorSample, len(read))
+	for i := range read {
+		out[len(read)-1-i] = read[i]
 	}
 	return out, nil
 }
