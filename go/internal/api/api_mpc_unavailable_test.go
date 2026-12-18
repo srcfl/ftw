@@ -17,7 +17,8 @@ func TestMPCDisabledEndpointsNameTheSkipReason(t *testing.T) {
 	// plans without a battery; elsewhere the default is Core DP.
 	stableDefault := mpc.ReasonNoBatteryCapacity
 	if config.SupportsBundledEnergyplan(runtime.GOOS, runtime.GOARCH) {
-		stableDefault = ""
+		// Config can run a planner, and this process has not built one.
+		stableDefault = mpc.ReasonPlannerNotStarted
 	}
 	cases := []struct {
 		name string
@@ -70,6 +71,15 @@ func TestMPCDisabledEndpointsNameTheSkipReason(t *testing.T) {
 				Planner: &config.Planner{Enabled: true, Engine: "energyplan"},
 				Price:   &config.Price{Provider: "elprisetjustnu"},
 			}},
+			want: mpc.ReasonPlannerNotStarted,
+		},
+		{
+			name: "saved price, planner not built in this process",
+			deps: &Deps{Cfg: &config.Config{
+				Planner: &config.Planner{Enabled: true},
+				Price:   &config.Price{Provider: "sourceful", Zone: "SE4"},
+			}, Capacities: map[string]float64{"battery": 15000}},
+			want: mpc.ReasonPlannerNotStarted,
 		},
 	}
 	for _, tc := range cases {

@@ -671,6 +671,19 @@ describe('setup devices — one flow with Settings', () => {
     assert.equal(rig.posted().drivers[0].is_site_meter, true);
   });
 
+  it('leaves an unconfigured Home Assistant off the review', () => {
+    const rig = wizard('?step=5');
+    assert.equal(rig.elements['setup-progress-label'].textContent, 'Step 5 of 5 · Review');
+    assert.doesNotMatch(rig.elements['review-content'].innerHTML, /1883|Home Assistant/);
+    rig.elements['ha-enabled'].checked = true;
+    rig.go(5);
+    assert.doesNotMatch(rig.elements['review-content'].innerHTML, /1883|Home Assistant/,
+      'a ticked box with no broker is not a configuration');
+    rig.elements['ha-broker'].value = '192.168.1.10';
+    rig.go(5);
+    assert.match(rig.elements['review-content'].innerHTML, /Sends readings to the broker at 192\.168\.1\.10, port 1883/);
+  });
+
   it("shows Core's reason in place when it refuses the settings", async () => {
     const rig = await devicesStep({ '/api/config': { __status: 422, error: 'driver "x": duplicate name' } });
     rig.go(4); rig.go(5);

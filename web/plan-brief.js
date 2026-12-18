@@ -141,6 +141,14 @@ export function unavailablePlannerCopy(reason) {
       detail: "The planner uses prices to decide when to charge and discharge",
       summary: "Cannot plan — no electricity prices",
     },
+    "planner-not-started": {
+      label: "Cannot plan yet",
+      action: "Prices are saved. Restart FTW to start planning",
+      nextStep: "Restart when Settings asks, or from Settings → System",
+      why: "The price source is saved. This run of FTW started before it was set",
+      detail: "A restart builds the planner with the prices you saved",
+      summary: "Cannot plan yet — restart FTW",
+    },
     "planner-disabled": {
       label: "Planner off",
       action: "Planning is turned off",
@@ -298,7 +306,7 @@ export function derivePlanBrief({
   if (!enabled) {
     // A missing price source or battery stops planning in any mode, and
     // "Use the plan" cannot fix it, so the card says what is missing.
-    const blocked = unavailableReason === "no-price-provider" || unavailableReason === "no-battery-capacity";
+    const blocked = unavailableReason === "no-price-provider" || unavailableReason === "no-battery-capacity" || unavailableReason === "planner-not-started";
     if (plannerMode || blocked) return blockedBrief(status, hasBattery, unavailableReason);
     return manualBrief(status, hasBattery);
   }

@@ -25,6 +25,93 @@
     return caps.indexOf(capability) >= 0;
   }
 
+  // The name a homeowner reads. The catalog title wins ("Solis hybrid
+  // inverter"); the file name is only a stand-in until the catalog arrives.
+  function displayName(driver, entry) {
+    var titled = "";
+    if (entry) titled = flow() && flow().title ? flow().title(entry) : (entry.name || "");
+    if (entry && entry.manufacturer && entry.name && titled) {
+      // "Ginlong Solis" plus "Solis hybrid inverter" would read the maker twice.
+      var maker = String(entry.manufacturer);
+      var name = String(entry.name);
+      var doubled = (maker + " " + name).toLowerCase();
+      if (titled.toLowerCase() === doubled) {
+        var tail = maker.split(/\s+/).pop();
+        if (tail && name.toLowerCase().indexOf(tail.toLowerCase()) === 0) return name;
+      }
+    }
+    if (titled) return titled;
+    var file = String((driver && driver.lua) || "").split("/").pop().replace(/\.lua$/i, "");
+    if (file && file !== "new") {
+      return file.charAt(0).toUpperCase() + file.slice(1).replace(/[_-]+/g, " ");
+    }
+    return (driver && driver.name) || "Device";
+  }
+
+  function batteryPercent(soc) {
+    if (soc == null || soc === "") return "";
+    var n = Number(soc);
+    if (!isFinite(n)) return "";
+    if (n >= 0 && n <= 1) n = n * 100;
+    return Math.round(n) + "%";
+  }
+
+  function joinAnd(parts) {
+    if (!parts.length) return "";
+    if (parts.length === 1) return parts[0];
+    if (parts.length === 2) return parts[0] + " & " + parts[1];
+    return parts.slice(0, -1).join(", ") + " & " + parts[parts.length - 1];
+  }
+
+  // One line for the device card. live is the driver's object from
+  // /api/status, or null when the box has not answered yet.
+  function statusLine(live) {
+    if (!live) return { state: "waiting", text: "Not read yet" };
+    var src = String(live.src_state || "");
+    var status = String(live.status || "");
+    var parts = [];
+    if (live.meter_w != null) parts.push("grid");
+    if (live.pv_w != null) parts.push("solar");
+    if (live.bat_w != null || live.bat_soc != null) parts.push("battery");
+    if (live.ev_w != null || live.ev_connected != null) parts.push("charger");
+    var what = parts.length ? " · reading " + joinAnd(parts) : "";
+    var pct = batteryPercent(live.bat_soc);
+    if (pct) what += " · " + pct;
+    var fresh = src === "live" || status === "ok";
+    var stale = src === "stale" || status === "degraded" || status === "stale";
+    var down = src === "offline" || status === "offline" || status === "fault" || status === "error";
+    if (fresh) return { state: "ok", text: "Connected" + what };
+    if (stale) return { state: "stale", text: "Last reading is old" + what };
+    if (down) return { state: "off", text: "Not connected" };
+    if (parts.length) return { state: "ok", text: "Connected" + what };
+    return { state: "waiting", text: "Not read yet" };
+  }
+
+  // A hybrid that reports the grid, and a dedicated meter. A charger that
+  // also lists "meter" is the charger's own reading, not the house.
+  function driverMeasuresGrid(entry) {
+    var caps = (entry && entry.capabilities) || [];
+    return caps.indexOf("meter") >= 0 && caps.indexOf("ev") < 0;
+  }
+
+  function noSiteMeter(drivers) {
+    return !(drivers || []).some(function (d) { return d && d.is_site_meter; });
+  }
+
+  // Turn grid measurement on for a new device only when nothing else
+  // already measures the house. An existing choice is left as it was.
+  function defaultSiteMeter(entry, drivers, chargerSetup) {
+    return !chargerSetup && driverMeasuresGrid(entry) && noSiteMeter(drivers);
+  }
+
+  S.devicePresentation = {
+    displayName: displayName,
+    statusLine: statusLine,
+    defaultSiteMeter: defaultSiteMeter,
+    noSiteMeter: noSiteMeter,
+    driverMeasuresGrid: driverMeasuresGrid
+  };
+
   // Whether FTW can control a driver's device, in the shared words of
   // driver-control.js. Nothing when that file is missing.
   function readOnlyNote(entry) {
@@ -1169,7 +1256,7 @@
         '<p>Choose your charger below and enter its connection details. Continue to charging when the connection is ready.</p>' +
         '<button type="button" class="btn-add" id="charger-setup-continue"' + (S.chargerSetupPending ? '' : ' disabled') + '>Continue to charging</button>' +
         '<p id="charger-setup-status" role="status"></p></section>' : '<div class="driver-lab" data-driver-lab hidden></div>';
-      html += '<fieldset><legend>' + (S.chargerSetup ? 'Choose your charger' : 'Add from catalog') + '</legend>' +
+      html += '<fieldset><legend>' + (S.chargerSetup ? 'Choose your charger' : 'Add a device') + '</legend>' +
         '<div class="field-row"><div>' +
         // You know your hardware, not which driver covers it. The catalog
         // carries tested_models for most drivers, so searching those is what
@@ -1187,7 +1274,7 @@
         '<p style="margin:6px 0 0"><button type="button" class="btn-add" id="driver-catalog-more">Look for more drivers</button> ' +
         '<span id="driver-catalog-more-status" class="drv-version-status"></span></p>' +
         '<div class="field-row"><div>' +
-        '<label>Friendly name</label><input type="text" id="driver-catalog-name" placeholder="e.g. ferroamp-house">' +
+        '<label class="device-plain-label">Name on this box</label><input type="text" id="driver-catalog-name" placeholder="e.g. garage inverter">' +
         '</div><div id="driver-catalog-profile-wrap" hidden>' +
         '<label>Register profile ' + help('Select the register map used by this inverter. The Unit ID remains editable after the driver is added.') + '</label>' +
         '<select id="driver-catalog-profile"></select>' +
@@ -1197,6 +1284,12 @@
         '<a href="https://github.com/srcfl/device-drivers/blob/main/SUPPORT_STATUS.md" target="_blank" rel="noopener" style="color:var(--accent-e)">Driver support and hardware test status</a>' +
         '</p>' +
         '</fieldset>';
+      var missingMeter = !S.chargerSetup && (config.drivers || []).length > 0 && noSiteMeter(config.drivers);
+      html += '<div class="device-meter-callout" id="device-meter-callout" role="status"' + (missingMeter ? '' : ' hidden') + '>' +
+        '<strong>No grid meter selected</strong>' +
+        '<p>FTW cannot see house consumption or grid power yet. Enable “Measures house grid power” on your inverter, or add a meter.</p>' +
+        '<button type="button" class="btn-add" id="device-meter-use" hidden>Use this inverter</button>' +
+        '</div>';
       html += '<div class="devices-list">';
       config.drivers.forEach(function (d, idx) {
         var cap = d.capabilities || {};
@@ -1207,53 +1300,91 @@
         var entryForDriver = catalogEntryForLua(d.lua);
         var supportsBattery = catalogHasCapability(d.lua, "battery") &&
           !(entryForDriver && entryForDriver.read_only);
+        var shown = displayName(d, entryForDriver);
+        var stem = String(d.lua || "").split("/").pop().replace(/\.lua$/i, "");
+        var customName = d.name && d.name.toLowerCase() !== stem.toLowerCase() &&
+          d.name.toLowerCase() !== shown.toLowerCase();
+        var line = statusLine(null);
         html += '<div class="device-item" data-device-idx="' + idx + '">' +
           '<div class="device-item-header">' +
-          '<strong>' + escHtml(d.name) + '</strong>' +
-          '<span class="device-meta">lua · ' + protocol + ' · ' + escHtml(driverFile) + '</span>' +
-          '<span class="driver-module-status" data-driver-name="' + escHtml(d.name) + '" data-drv-lua="' + escHtml(d.lua || '') + '"></span>' +
-          '<button class="btn-remove" data-remove-idx="' + idx + '">Remove</button>' +
+          '<div class="device-identity">' +
+          '<strong class="device-display-name">' + escHtml(shown) + '</strong>' +
+          (customName ? '<span class="device-given-name">' + escHtml(d.name) + '</span>' : '') +
           '</div>' +
-          '<div class="field-row device-core-row' + (supportsBattery ? '' : ' field-row-single') + '"><div>' +
-          '<label>Driver file ' + help('Path to the .lua driver. Absolute or relative to the config file directory.') + '</label>' +
-          '<input type="text" data-path="drivers.' + idx + '.lua" value="' + escHtml(driverFile) + '">' +
-          '</div><div class="driver-battery-capacity" data-drv-lua="' + escHtml(d.lua || '') + '"' + (supportsBattery ? '' : ' hidden style="display:none"') + '>' +
-          '<label>Battery capacity (kWh) ' + help('Nameplate storage capacity in kilowatt-hours. Stored internally as Wh.') + '</label>' +
+          '<button type="button" class="btn-remove" data-remove-idx="' + idx + '">Remove</button>' +
+          '</div>' +
+          '<p class="device-status-pill is-' + line.state + '" data-device-status="' + escHtml(d.name) + '">' + escHtml(line.text) + '</p>';
+        if (modbus) {
+          html += '<div class="device-connection"><div class="field-row"><div>' +
+            '<label class="device-plain-label">Network address</label>' +
+            '<input type="text" data-path="drivers.' + idx + '.capabilities.modbus.host" value="' + escHtml(modbus.host || "") + '">' +
+            '</div><div>' +
+            '<label class="device-plain-label">Port</label>' +
+            '<input type="number" data-path="drivers.' + idx + '.capabilities.modbus.port" value="' + (modbus.port || 502) + '">' +
+            '</div></div></div>';
+          var plainHint = entryForDriver && flow().setupHint ? flow().setupHint(entryForDriver) : "";
+          html += '<p class="connection-hint">' + escHtml(plainHint || "The address of this device on your home network.") + '</p>';
+        } else if (mqtt) {
+          var addrPath = 'drivers.' + idx + (cap.mqtt ? '.capabilities.mqtt.' : '.mqtt.');
+          html += '<div class="device-connection"><div class="field-row"><div>' +
+            '<label class="device-plain-label">Network address ' + help('IP or hostname of the MQTT broker: the device itself, or the broker it publishes to.') + '</label>' +
+            '<input type="text" data-path="' + addrPath + 'host" value="' + escHtml(mqtt.host || "") + '">' +
+            '</div><div>' +
+            '<label class="device-plain-label">Port</label>' +
+            '<input type="number" data-path="' + addrPath + 'port" value="' + (mqtt.port || 1883) + '">' +
+            '</div></div></div>';
+        }
+        var showMeter = !entryForDriver || driverMeasuresGrid(entryForDriver) || d.is_site_meter;
+        html += '<div class="device-core-row">' +
+          '<div class="driver-battery-capacity" data-drv-lua="' + escHtml(d.lua || '') + '"' + (supportsBattery ? '' : ' hidden style="display:none"') + '>' +
+          '<label class="device-plain-label">Battery size (kWh)</label>' +
           '<input type="number" step="0.1" data-path="drivers.' + idx + '.battery_capacity_wh" data-unit-scale="1000" value="' + ((d.battery_capacity_wh || 0) / 1000) + '">' +
-          '<label class="driver-observe-only" data-drv-lua="' + escHtml(d.lua || '') + '"' + (supportsBattery ? '' : ' hidden style="display:none"') + '>' +
-          '<input type="checkbox" data-checkbox-path="drivers.' + idx + '.observe_only"' + (d.observe_only ? ' checked' : '') + '> Observe only ' +
-          help('Poll battery telemetry and show it in the dashboard, but never send charge/discharge commands. Use when another party (e.g. a retailer VPP) controls the battery.') +
+          '<p class="device-choice-help">On the battery, or in its app. FTW uses this when it plans charge and discharge.</p>' +
+          '<label class="device-choice driver-observe-only" data-drv-lua="' + escHtml(d.lua || '') + '">' +
+          '<input type="checkbox" data-checkbox-path="drivers.' + idx + '.observe_only"' + (d.observe_only ? ' checked' : '') + '>' +
+          '<span class="device-choice-copy"><span class="device-choice-title">Read-only mode (do not control battery)</span>' +
+          '<span class="device-choice-help">FTW keeps showing the battery, but does not send charge or discharge commands.</span></span>' +
           '</label>' +
-          '</div></div>' +
-          '<label><input type="checkbox" data-checkbox-path="drivers.' + idx + '.is_site_meter"' + (d.is_site_meter ? ' checked' : '') + '> Site meter ' + help('Exactly one driver should be the site meter — its grid reading defines the point-of-measurement the PI loop balances.') + '</label>';
+          '</div>' +
+          (showMeter
+            ? '<label class="device-choice device-meter-choice" data-drv-lua="' + escHtml(d.lua || '') + '">' +
+              '<input type="checkbox" data-checkbox-path="drivers.' + idx + '.is_site_meter"' + (d.is_site_meter ? ' checked' : '') + '>' +
+              '<span class="device-choice-copy"><span class="device-choice-title">Measures house grid power</span>' +
+              '<span class="device-choice-help">Turn on if this inverter has the CT clamps / meter measuring total grid import and export for the house.</span></span>' +
+              '</label>'
+            : '') +
+          '</div>';
         if (mqtt) {
           var mqttPath = 'drivers.' + idx + (cap.mqtt ? '.capabilities.mqtt.' : '.mqtt.');
-          html += '<fieldset><legend>MQTT</legend>' +
-            '<div class="field-row"><div>' +
-            '<label>Host ' + help('IP or hostname of the MQTT broker: the device itself, or the broker it publishes to.') + '</label>' +
-            '<input type="text" data-path="' + mqttPath + 'host" value="' + escHtml(mqtt.host) + '">' +
-            '</div><div>' +
-            '<label>Port</label><input type="number" data-path="' + mqttPath + 'port" value="' + (mqtt.port || 1883) + '">' +
-            '</div></div>' +
-            '<div class="field-row"><div>' +
+          html += '<fieldset><legend>Sign-in</legend>';
+          if (modbus) {
+            html += '<div class="field-row"><div>' +
+              '<label>Broker address ' + help('IP or hostname of the MQTT broker: the device itself, or the broker it publishes to.') + '</label>' +
+              '<input type="text" data-path="' + mqttPath + 'host" value="' + escHtml(mqtt.host || "") + '">' +
+              '</div><div>' +
+              '<label>Broker port</label><input type="number" data-path="' + mqttPath + 'port" value="' + (mqtt.port || 1883) + '">' +
+              '</div></div>';
+          }
+          html += '<div class="field-row"><div>' +
             '<label>Username</label><input type="text" data-path="' + mqttPath + 'username" value="' + escHtml(mqtt.username || "") + '">' +
             '</div><div>' +
             '<label>Password</label><input type="password" data-path="' + mqttPath + 'password" value="' + escHtml(mqtt.password || "") + '">' +
             '</div></div></fieldset>';
         }
+        html += '<details class="device-advanced">' +
+          '<summary>Advanced / Developer details</summary>' +
+          '<div class="device-dev-row">' +
+          '<p class="device-meta">lua · ' + protocol + ' · ' + escHtml(driverFile) + '</p>' +
+          '<div class="driver-module-status" data-driver-name="' + escHtml(d.name) + '" data-drv-lua="' + escHtml(d.lua || '') + '"></div>' +
+          '</div>' +
+          '<label>Driver file ' + help('Path to the .lua driver. Absolute or relative to the config file directory.') + '</label>' +
+          '<input type="text" data-path="drivers.' + idx + '.lua" value="' + escHtml(driverFile) + '">';
         if (modbus) {
-          html += '<fieldset><legend>Modbus TCP</legend>' +
-            '<div class="field-row"><div>' +
-            '<label>Host ' + help('IP or hostname of the Modbus-TCP device (e.g. Sungrow inverter LAN port). If you use a raw IP, reserve it for the device in your router\'s DHCP settings so it can\'t change.') + '</label>' +
-            '<input type="text" data-path="drivers.' + idx + '.capabilities.modbus.host" value="' + escHtml(modbus.host) + '">' +
-            '</div><div>' +
-            '<label>Port</label><input type="number" data-path="drivers.' + idx + '.capabilities.modbus.port" value="' + (modbus.port || 502) + '">' +
-            '</div></div>' +
-            '<label>Unit ID ' + help('Slave address. Usually 1 for a single-device setup.') + '</label>' +
-            '<input type="number" data-path="drivers.' + idx + '.capabilities.modbus.unit_id" value="' + (modbus.unit_id || 1) + '">' +
-            '</fieldset>';
-          html += '<div class="drv-profile-slot" data-driver-idx="' + idx + '"></div>';
+          html += '<label>Unit number ' + help('Usually 1. Change it only when the job sheet gives another number.') + '</label>' +
+            '<input type="number" data-path="drivers.' + idx + '.capabilities.modbus.unit_id" value="' + (modbus.unit_id || 1) + '">';
         }
+        html += '</details>';
+        if (modbus) html += '<div class="drv-profile-slot" data-driver-idx="' + idx + '"></div>';
         // Local-HTTP vs cloud-HTTP vs vehicle-over-proxy detection by
         // declared config shape + catalog capabilities. Vehicle drivers
         // (e.g. tesla_vehicle against a TeslaBLEProxy) expose only
@@ -1499,16 +1630,19 @@
             '</fieldset>';
         }
         html += '<div class="driver-test-panel">' +
-          '<button class="btn-add driver-test-btn" type="button" data-driver-idx="' + idx + '">Test connection</button>' +
+          '<button class="btn-add driver-test-btn" type="button" data-driver-idx="' + idx + '">Check connection</button>' +
           '<span class="driver-test-status" data-driver-idx="' + idx + '"></span>' +
           '<div class="driver-test-output" data-driver-idx="' + idx + '" hidden></div>' +
           '</div>';
         html += '</div>';
       });
       html += '</div>' +
-        '<a href="/setup?step=3" class="btn-add" style="display:block;text-align:center;text-decoration:none">Add new device&hellip;</a>' +
-        '<button class="btn-add" id="add-mqtt">+ Add MQTT device</button>' +
-        '<button class="btn-add" id="add-modbus">+ Add Modbus device</button>';
+        '<a href="/setup?step=3" class="btn-add" style="display:block;text-align:center;text-decoration:none">Add a device from the guide&hellip;</a>' +
+        '<details class="device-advanced device-add-manual">' +
+        '<summary>Add a device by hand</summary>' +
+        '<button class="btn-add" id="add-mqtt" type="button">Add a device on the house network</button>' +
+        '<button class="btn-add" id="add-modbus" type="button">Add a Modbus device</button>' +
+        '</details>';
       return html;
     },
     after: function (ctx) {
@@ -1516,6 +1650,32 @@
       var bodyEl = ctx.bodyEl;
       var escHtml = ctx.escHtml;
       var help = ctx.help;
+
+      // Live readings, so the card says "Connected · reading grid, solar &
+      // battery" instead of a driver version. A missing status leaves
+      // "Not read yet".
+      apiFetch("/api/status").then(function (r) {
+        return r && r.ok ? r.json() : null;
+      }).then(function (status) {
+        var live = (status && status.drivers) || {};
+        bodyEl.querySelectorAll("[data-device-status]").forEach(function (el) {
+          var name = el.getAttribute("data-device-status");
+          var line = statusLine(live[name]);
+          el.textContent = line.text;
+          el.className = "device-status-pill is-" + line.state;
+        });
+      }).catch(function () {});
+
+      bodyEl.querySelectorAll(".device-meter-choice input").forEach(function (input) {
+        input.addEventListener("change", function () {
+          var any = false;
+          bodyEl.querySelectorAll(".device-meter-choice input").forEach(function (box) {
+            if (box.checked) any = true;
+          });
+          var callout = document.getElementById("device-meter-callout");
+          if (callout) callout.hidden = any;
+        });
+      });
       var driverLab = bodyEl.querySelector("[data-driver-lab]");
       if (driverLab && S.mountDriverLab) S.mountDriverLab(driverLab, apiFetch);
 
@@ -1892,13 +2052,44 @@
         bodyEl.querySelectorAll(".driver-battery-capacity").forEach(function (wrap) {
           var lua = wrap.getAttribute("data-drv-lua");
           var entry = lua && byLua[lua];
-          var row = wrap.closest(".device-core-row");
           var caps = (entry && entry.capabilities) || [];
           var show = caps.indexOf("battery") >= 0 && !(entry && entry.read_only);
           wrap.hidden = !show;
           wrap.style.display = show ? "" : "none";
-          if (row) row.classList.toggle("field-row-single", !show);
         });
+        bodyEl.querySelectorAll(".device-display-name").forEach(function (el) {
+          var card = el.closest && el.closest(".device-item");
+          var idx = card ? parseInt(card.getAttribute("data-device-idx"), 10) : -1;
+          var driver = config.drivers && config.drivers[idx];
+          if (!driver) return;
+          el.textContent = displayName(driver, byLua[driver.lua]);
+        });
+        bodyEl.querySelectorAll(".device-meter-choice").forEach(function (lbl) {
+          var lua = lbl.getAttribute("data-drv-lua") || "";
+          var entry = lua && byLua[lua];
+          if (!entry) return;
+          var input = lbl.querySelector && lbl.querySelector("input");
+          var show = driverMeasuresGrid(entry) || (input && input.checked);
+          lbl.hidden = !show;
+          if (lbl.style) lbl.style.display = show ? "" : "none";
+        });
+        var useMeter = document.getElementById("device-meter-use");
+        if (useMeter && noSiteMeter(config.drivers)) {
+          var pick = -1;
+          (config.drivers || []).forEach(function (driver, i) {
+            if (pick >= 0) return;
+            if (driverMeasuresGrid(byLua[driver.lua])) pick = i;
+          });
+          if (pick >= 0) {
+            useMeter.hidden = false;
+            useMeter.textContent = "Turn on grid measurement for " + displayName(config.drivers[pick], byLua[config.drivers[pick].lua]);
+            useMeter.onclick = function () {
+              ctx.captureCurrentTab();
+              config.drivers.forEach(function (driver, i) { driver.is_site_meter = i === pick; });
+              ctx.renderTab("devices");
+            };
+          }
+        }
         // Local-API credential fields (username + cert pin) reveal only for
         // drivers whose catalog declares apicreds — done post-fetch so a first
         // render before the catalog resolves doesn't drop them.
@@ -2019,6 +2210,7 @@
         var profileSelect = document.getElementById("driver-catalog-profile");
         // The same driver block the setup guide adds, from device-flow.js.
         var driver = flow().newDriver(entry, { name: name, profile: profileSelect && profileSelect.value });
+        if (defaultSiteMeter(entry, config.drivers, S.chargerSetup)) driver.is_site_meter = true;
         var finishAdd = function () {
           config.drivers.push(driver);
           if (S.chargerSetup) S.chargerSetupPending = driver.name;

@@ -1471,8 +1471,10 @@ footer {
 .device-item-header {
   display: flex;
   justify-content: space-between;
-  align-items: center;
+  align-items: flex-start;
+  gap: 8px;
   margin-bottom: 8px;
+  min-width: 0;
 }
 
 .device-item-header strong {

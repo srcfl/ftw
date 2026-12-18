@@ -228,6 +228,8 @@
         '  .sys-net-iface { color: var(--text-dim); margin-right: 8px; }' +
 		'  .sys-fleet-preview { grid-column: 1 / -1; max-height: 260px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 0.75rem/1.45 var(--mono, monospace); background: var(--line, rgba(255,255,255,0.06)); border-radius: 6px; padding: 10px; }' +
 		'  .sys-help-actions { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }' +
+		'  #sys-restart { min-height: 44px; }' +
+		'  #sys-restart-status:empty { display: none; }' +
 		'  .sys-help-secondary { margin:10px 0 0; color:var(--text-dim); font-size:0.8rem; }' +
 		'  .sys-help-secondary a { color:var(--accent-e, #f5b942); }' +
         '</style>' +
@@ -329,6 +331,14 @@
         '<div class="sys-grid" id="sys-components">Loading component status…</div>' +
         '</fieldset>' +
         '<fieldset>' +
+        '<legend>Restart</legend>' +
+        '<p class="sys-meta">Restarts FTW on this box. Readings pause for a few seconds, then this page comes back on its own.</p>' +
+        '<div class="sys-help-actions">' +
+        '  <button type="button" class="btn-add" id="sys-restart">Restart FTW</button>' +
+        '</div>' +
+        '<p class="sys-meta" id="sys-restart-status" role="status"></p>' +
+        '</fieldset>' +
+        '<fieldset>' +
         '<legend>Setup wizard</legend>' +
         '<p class="sys-meta">Runs the guided setup again. Saving it replaces the current settings.</p>' +
         '<div class="sys-help-actions">' +
@@ -346,6 +356,15 @@
     },
 
     after: function (ctx) {
+      var restartBtn = document.getElementById("sys-restart");
+      if (restartBtn) restartBtn.onclick = function () {
+        var status = document.getElementById("sys-restart-status");
+        restartBtn.disabled = true;
+        var done = S.restartNow ? S.restartNow(status) : Promise.reject(new Error("Restart is not available."));
+        Promise.resolve(done).catch(function () {
+          restartBtn.disabled = false;
+        });
+      };
       var savingsCompare = document.getElementById("savings-compare-self");
       if (savingsCompare) {
         var savedBaseline = "none";
