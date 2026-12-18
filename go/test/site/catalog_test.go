@@ -60,6 +60,7 @@ var provenance = map[string]struct {
 	"r5a-25":    {[]string{"ev-076", "dev-100"}, []string{"stable plan 27 Oct 2026, R5"}},
 	"r5b-25":    {[]string{"ev-076"}, []string{"stable plan 27 Oct 2026, R5", "https://github.com/srcfl/ftw/issues/1718"}},
 	"r5c-25":    {[]string{"ev-088"}, []string{"stable plan 27 Oct 2026, R5"}},
+	"e1-25":     {[]string{"tel-007", "tel-022", "ev-090"}, []string{"edge-case sweep 18 Dec 2026: a hybrid whose driver keeps restarting"}},
 }
 
 func TestEveryScenarioSaysWhereItComesFrom(t *testing.T) {
