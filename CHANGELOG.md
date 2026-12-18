@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.200.3
+
+### Patch Changes
+
+- 94b537c: Keep Home use across a short restart. A restart of under two minutes no longer leaves the minutes around it as "?": the time Core was down is filled from the last readings and shown as estimated, as the history rules say.
+- e961f82: Home use keeps the solar power of the inverters that still read when another one goes silent. Before, two minutes after one of two inverters fell silent, all solar counted as 0 W, and Home use lost what the other inverter produced.
+- 3f48062: Home use no longer counts a silent battery's last discharge for hours. When the battery stops answering while the site meter reads, its last value holds for two minutes, then that time's Home use is unknown instead of too high.
+- c7f10de: When FTW knows the panels are under snow, measured or from the weather forecast, the plan now counts on no solar power at all. Before, the weather service's own solar forecast still went into the plan, so the battery could be planned for sun that would not come.
+- e43446f: The solar forecast takes snow from the weather forecast. When at least 1 cm of snow has fallen in the last day after the panels last produced, FTW plans no solar power for them, before it has measured that they are covered. As soon as the panels produce again, the forecast is back. FTW now reads snowfall from Open-Meteo, and from met.no it reads precipitation at or below freezing as snow.
+- 3b938b3: Days that lost Home use while the solar inverter was silent, for example under snow after an update, get it back. On the first start of this release FTW goes through the stored history once: where the electricity meter read and only the solar power was missing, Home use is counted from the meter with solar as 0 W, marked as an estimate, just as new days are. Minutes when the home exported keep their gap, since the panels were producing then.
+
 ## 0.200.2
 
 ### Patch Changes
