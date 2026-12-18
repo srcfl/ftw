@@ -304,6 +304,7 @@ type stack struct {
 	// markErr is the first mark the house did not take; the run cannot be
 	// judged without it.
 	markErr error
+	started float64 // when up began, Unix seconds
 }
 
 func newStack(env *rigEnv, l lane, rundir string, spec stackSpec) *stack {
@@ -375,6 +376,7 @@ func (st *stack) up() error {
 			return err
 		}
 	}
+	st.started = now()
 	st.prices = newPriceServer(time.Now(), zone)
 	spec, _ := json.MarshalIndent(st.houseSpec(), "", "  ")
 	specPath := filepath.Join(st.rundir, "house.json")
@@ -464,6 +466,7 @@ func (st *stack) down() {
 	if st.rec != nil {
 		st.rec.close()
 	}
+	st.saveHistory()
 	st.ps.stop("ftw", syscall.SIGTERM, 30*time.Second)
 	st.ps.stop("house", syscall.SIGTERM, 15*time.Second)
 	st.ps.stopAll()

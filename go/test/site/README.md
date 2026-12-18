@@ -47,7 +47,8 @@ make siterig-judge DIR=/tmp/ftw-site-123  # judge a recorded run again
 Each run directory keeps `house/plant.jsonl` (the house once a second, with
 every event and mark), `house/ocpp-<charger>.jsonl` (every OCPP frame the
 charger read or wrote), `ftw.jsonl` (FTW's `/api/status` and
-`/api/loadpoints` once a second), `ftw.log`, `house.log`, `config.yaml`,
+`/api/loadpoints` once a second), `ftw-history.json` (its stored
+history at the end), `ftw.log`, `house.log`, `config.yaml`,
 `house.json` and `result.json`.
 
 A run whose record has a hole over 15 s fails as "host paused": a sleeping
@@ -73,6 +74,30 @@ so a start or a plan takes five times as long on that clock, as on a slow
 box. Trust `siterig/full` where the two disagree, and then read why: the
 fast run meets other orders of events. At ten times the speed two scenarios
 failed on 16 December 2026.
+
+## The history verdict
+
+Every scenario also judges what FTW stored, as an owner sees it looking back
+([history_test.go](history_test.go)). Just before the rig stops FTW it reads
+`/api/history` (per minute), `/api/energy/daily` and `/api/energy/history`
+into `ftw-history.json`, and compares them with `house/plant.jsonl`. A judged
+minute is closed before the read, after Core's first meter reading, and
+never more than the two-minute hold of
+[site-convention.md](../../../docs/site-convention.md) from Core's last one.
+
+| Criterion | Tolerance |
+|---|---|
+| Home use known (not "?") in every judged minute | none |
+| a minute with Core down or a driver silent is not `complete` | none |
+| a minute every driver read is `complete` (**known** for all: every source-energy minute is marked estimated) | none |
+| Home use matches the house in minutes every driver read | each minute 30 % or 600 W (the minute a car starts books up to 10 s of OCPP lag); in total 3 % + 10 Wh |
+| grid import and export, solar and battery over the judged minutes | 3 % + 10 Wh |
+| the day counts nothing twice: daily totals at most the house's over the recorded span | 3 % + 10 Wh |
+| the day keeps the grid energy of every judged minute | 3 % + 10 Wh |
+| the day's Home use known when every minute could be | none |
+
+A run recorded before the verdict has no `ftw-history.json` and is not
+judged on it. `make siterig-judge` judges a run again, s7s included.
 
 ## Known failures
 

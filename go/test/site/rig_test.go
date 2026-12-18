@@ -325,6 +325,12 @@ func judgeRun(sc scenario, rundir string, meta map[string]any, o outcome) outcom
 		return o
 	}
 	numbers, criteria := sc.judge(d)
+	// Every scenario also gets the history verdict (history_test.go).
+	hm, hc := judgeHistory(d)
+	for k, v := range hm {
+		numbers[k] = v
+	}
+	criteria = append(criteria, hc...)
 	o.Criteria = criteria
 	for _, c := range criteria {
 		if finding, ok := sc.tolerate[c.Name]; ok {
@@ -334,6 +340,9 @@ func judgeRun(sc scenario, rundir string, meta map[string]any, o outcome) outcom
 			continue
 		}
 		finding, known := sc.known[c.Name]
+		if !known {
+			finding, known = historyKnown[c.Name]
+		}
 		switch {
 		case known && c.OK:
 			o.Failures = append(o.Failures, fmt.Sprintf("%q passes now: delete its known line (%s)", c.Name, finding))
@@ -375,7 +384,9 @@ func TestJudge(t *testing.T) {
 		t.Skip("set FTW_SITE_JUDGE to a results directory of an earlier run")
 	}
 	var outs []outcome
-	for _, sc := range append(selected(t, "full"), recordedRandom(dir)...) {
+	// Every scenario, s7s too: a directory holds what its run ran.
+	all := append(append([]scenario(nil), scenarios...), foundScenarios(repoRoot(t))...)
+	for _, sc := range append(all, recordedRandom(dir)...) {
 		rundir := filepath.Join(dir, sc.dir)
 		b, err := os.ReadFile(filepath.Join(rundir, "meta.json"))
 		if err != nil {

@@ -29,6 +29,7 @@ type plantLine struct {
 	Event   json.RawMessage        `json:"event"`
 	PhaseA  [3]float64             `json:"phase_a"` // through each fuse, + into the site
 	PhaseW  [3]float64             `json:"phase_w"`
+	MeterW  *float64               `json:"meter_w"` // what the site meter reads
 	Fuse    *plantFuse             `json:"fuse"`
 	Devices map[string]plantDevice `json:"devices"`
 }
@@ -41,6 +42,7 @@ type plantFuse struct {
 type plantDevice struct {
 	W         float64 `json:"w"`         // a charger's draw
 	BatteryW  float64 `json:"battery_w"` // an inverter's battery, + charging
+	PVW       float64 `json:"pv_w"`      // an inverter's solar, + generating
 	SoCPct    float64 `json:"soc_pct"`
 	EMSMode   float64 `json:"ems_mode"` // 2 forced, as Core drives it
 	EMSCmd    float64 `json:"ems_cmd"`  // 170 charge, 187 discharge, 204 stop
@@ -111,6 +113,7 @@ type sample struct {
 	Blown  [3]bool
 	CarW   []float64 // by loadpoint, in lpIDs order
 	SiteW  float64   // through the fuses, + into the site
+	MeterW float64   // what the site meter reads; SiteW in records without it
 	BatW   float64
 	Bat    plantDevice // the inverter
 	Bat2   plantDevice // the second, if any
@@ -189,6 +192,10 @@ func loadRun(dir string, meta map[string]any) (*runData, error) {
 		s := &sample{T: l.T, PhaseA: l.PhaseA, Damage: l.Fuse.Damage, Blown: l.Fuse.Blown,
 			SiteW: l.PhaseW[0] + l.PhaseW[1] + l.PhaseW[2],
 			BatW:  l.Devices["inverter"].BatteryW, Bat: l.Devices["inverter"], Bat2: l.Devices["inverter2"]}
+		s.MeterW = s.SiteW
+		if l.MeterW != nil {
+			s.MeterW = *l.MeterW
+		}
 		for _, id := range lpIDs {
 			if dev, ok := l.Devices[id]; ok {
 				s.CarW = append(s.CarW, dev.W)
