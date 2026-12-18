@@ -553,7 +553,7 @@ func TestSourceLoadAlignsArbitraryRequestTimes(t *testing.T) {
 	}
 }
 
-// A PV source silent past the bridge counts as 0 W, as an estimate. If the
+// A silent PV source counts as 0 W, as an estimate. If the
 // site exports meanwhile, the PV is producing after all: that minute is
 // unknown, never a negative household.
 func TestSourceLoadCountsSilentPVAsZeroUnlessTheSiteExports(t *testing.T) {
@@ -573,7 +573,8 @@ func TestSourceLoadCountsSilentPVAsZeroUnlessTheSiteExports(t *testing.T) {
 	if err != nil || len(b) != 5 {
 		t.Fatal(err, len(b))
 	}
-	// PV's last value holds within the bridge; minute 3 counts it as 0 W.
+	// PV holds across a missed read, 10 s into minute 1; minute 3 counts
+	// it as 0 W.
 	// Minute 0 ends on the first silent snapshot, so it is an estimate too.
 	for i := range 4 {
 		if b[i].missing&MissingPower != 0 || b[i].missing&EstimatedLoad == 0 {
@@ -583,5 +584,48 @@ func TestSourceLoadCountsSilentPVAsZeroUnlessTheSiteExports(t *testing.T) {
 	near(t, "minute 3 Wh", b[3].wh, 800.0/60)
 	if b[4].missing&MissingLoad == 0 {
 		t.Fatalf("exporting with silent PV made Home use %v Wh", b[4].wh)
+	}
+}
+
+// Site rig w1 (18 December 2026): a 1.5 kW inverter went silent under snow
+// while the meter read. The minutes showed its solar as unknown, yet the day
+// held its last 1.5 kW for two more minutes: 201.7 Wh for the house's 148.3.
+// Silent PV holds only across a missed read, then counts as the PV that
+// still reads. A single failed read keeps the inverter's solar, as the
+// minute rows do.
+func TestSourceDayHoldsSilentPVOnlyAcrossAMissedRead(t *testing.T) {
+	const tick, minute = int64(5000), int64(60000)
+	for _, c := range []struct {
+		name         string
+		silent       func(off int64) bool
+		pvWh, loadWh float64
+	}{
+		// PV holds 10 s past its last reading at 4:55; the meter's rise
+		// lands in the second of those intervals.
+		{name: "silent from 5 min", silent: func(off int64) bool { return off >= 5*minute },
+			pvWh: 1500.0*5/60 + 1500.0*10/3600, loadWh: 2760.0*10/60 + 1500.0*5/3600},
+		{name: "one failed read", silent: func(off int64) bool { return off == 5*minute },
+			pvWh: 1500.0 * 10 / 60, loadWh: 2760.0 * 10 / 60},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := sourceStore(t)
+			base := time.Now().UTC().Truncate(24*time.Hour).UnixMilli() - 24*3600000
+			for at := base; at <= base+10*minute; at += tick {
+				v := HistorySources{GridW: 1260, PVW: -1500}
+				if c.silent(at - base) {
+					v.Missing, v.PVW = MissingPV, 0
+					if at-base >= 5*minute+tick {
+						v.GridW = 2760
+					}
+				}
+				sourceTick(t, s, at, v)
+			}
+			d, err := s.DailyEnergy(base, base+10*minute)
+			if err != nil {
+				t.Fatal(err)
+			}
+			near(t, "solar Wh", d.PVWh, c.pvWh)
+			near(t, "Home use Wh", d.LoadWh, c.loadWh)
+		})
 	}
 }
