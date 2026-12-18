@@ -138,9 +138,11 @@ siterig-full:
 
 # Every scenario on a clock that runs five times as fast
 # (go/test/site/fastclock): about 10 min in ten lanes. Linux only.
+# SITERIG_SET on the command line picks scenarios; without it, every one.
 siterig-fast:
 	overlay=$$(cd go && go run ./test/site/runner -overlay 5) && \
-		GOFLAGS="$(GOFLAGS) -overlay=$$overlay" $(MAKE) siterig SITERIG_SET=full
+		GOFLAGS="$(GOFLAGS) -overlay=$$overlay" $(MAKE) siterig \
+		SITERIG_SET=$(if $(filter command line,$(origin SITERIG_SET)),$(SITERIG_SET),full)
 
 # Random cases: SEED=n replays one, COUNT=m runs m seeds from SEED.
 SEED ?= 1
