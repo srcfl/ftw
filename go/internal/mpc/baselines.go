@@ -30,8 +30,11 @@ package mpc
 //     so any horizon with even partial export would show an artificially
 //     low FlatAvg, hiding timing value behind the asymmetry.
 //
-// Cheap to call — the SC re-optimize is one extra Optimize pass
-// (~10ms for the default 193 slots × 51 SoC × 21 actions).
+// The SC re-optimize is one extra Optimize pass on the planner's own grid
+// (193 slots × 201 SoC × 401 actions) on every replan. The DP skips the
+// actions self-consumption forbids before its backward pass, so the pass
+// costs about a third of an unconstrained solve
+// (BenchmarkComputeBaselines193).
 func ComputeBaselines(slots []Slot, p Params) Baselines {
 	b := Baselines{}
 	if len(slots) == 0 {

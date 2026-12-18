@@ -774,6 +774,121 @@ func OptimizeContext(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 		return 0
 	}
 
+	// slotAllows holds every rule that reads only the slot and the two
+	// powers, never the battery or car state, so it is decided once per
+	// slot and action before the backward pass. In self-consumption most
+	// of the action grid fails the mode rule; skipping those actions up
+	// front leaves the answer unchanged and cuts most of that solve, which
+	// every replan runs for its savings baseline (ComputeBaselines).
+	slotAllows := func(t int, battW, evW float64) bool {
+		slot := slots[t]
+		// EV appears as a site load (+ site-signed).
+		gridW := loadpoint.GridW(slot.LoadW, slot.PVW, battW, evW)
+		// Export past the limit is spill, never from a
+		// discharging battery (pv_spill.go).
+		spillW := slot.Limits.spillW(gridW)
+		if spillW > 0 && battW < 0 {
+			return false
+		}
+		gridW += spillW
+
+		// Surplus-only EV: take at most leftover PV
+		// after house load. Site import caused by a
+		// simultaneous home-battery grid-charge is not
+		// the car importing — forbidding gridW > 0
+		// whenever evW > 0 forced the DP to idle the
+		// car on every cheap slot the battery wanted
+		// to buy, which is how "EV takes the PV, Pixii
+		// never grid-charges" and the reverse
+		// "battery buys, car sits in the sun" both
+		// appear on the same site. evW = 0 is always
+		// feasible, so a no-PV day degrades to "miss
+		// the deadline" rather than an infeasible
+		// plan. Epsilon is loadpoint.SitePowerEpsW.
+		if evActive && lp.SurplusOnly && surplusOnlyExceedsHousePV(evW, slot.LoadW, slot.PVW) {
+			return false
+		}
+
+		// Surplus-only must not also ban home-battery
+		// grid charge. The leftover-PV rule above
+		// keeps the car off grid, and blocksBatteryToEV()
+		// below already rejects battery→EV, so the
+		// "launder cheap grid through the battery into
+		// the car" path is closed without forbidding
+		// Pixii/house-battery arbitrage while the car
+		// is taking real PV. Active arbitrage with a
+		// surplus-only EV is a real operator setup.
+
+		// Don't simultaneously discharge the home battery
+		// for grid export AND charge the EV. Either the
+		// battery is being sold for arbitrage profit (and
+		// EV charging would erode the export), or it's a
+		// roundtrip-laundering loop (battery → AC → EV at
+		// 2× round-trip loss vs. just charging the EV
+		// from grid in a different slot). Letting both
+		// happen at once is strictly worse than picking a
+		// slot that does one or the other. The deadline
+		// shortfall penalty handles "but the EV needs to
+		// charge eventually" — the DP will move EV
+		// charging to a slot where battery isn't
+		// exporting. 50 W epsilon mirrors the surplus-
+		// only constraints above.
+		if evActive && evW > 0 && battW < 0 && gridW < -50 {
+			return false
+		}
+
+		// Battery-to-EV block: operator has BatteryCoversEV=false
+		// (the default), or this loadpoint is surplus-only. Same
+		// conservation check as ValidatePlan and the runtime
+		// clamp in control/dispatch.go (search CANONICAL
+		// "battery may not feed EV"): loadpoint.BatteryDischargeFeedsEV.
+		// Under an import limit the car must also fit beside the
+		// house with the battery idle, as the runtime room does
+		// (control.evBatteryDischargeW).
+		if evActive && lp.blocksBatteryToEV() && loadpoint.BatteryDischargeFeedsEVUnderImport(battW, evW, slot.LoadW, slot.PVW, carImportLimitW(slot, importCaps, carImportCaps, t)) {
+			return false
+		}
+
+		// Mode-based feasibility. Baseline includes
+		// EV so the mode check asks "is the extra
+		// battery action pulling the grid further
+		// into import/export than baseline?".
+		baseGridW := loadpoint.GridW(slot.LoadW, slot.PVW, 0, evW)
+		if !modeAllows(p.Mode, baseGridW, gridW, battW) {
+			return false
+		}
+
+		// Per-slot power limits, and the slot's share of
+		// its clock hour's import budget.
+		if !slot.Limits.allowsImport(gridW) || !slot.Limits.allowsExport(gridW) {
+			return false
+		}
+		if importCaps != nil && (gridW > importCaps[t] || evW > 0 && gridW > carImportCaps[t]) {
+			return false
+		}
+		return true
+	}
+	// allowed[t][ba*EA+ea] is slotAllows for that slot and action pair;
+	// allowedBatt[t] lists, in grid order, the battery actions with at
+	// least one allowed car action.
+	allowed := make([][]bool, N)
+	allowedBatt := make([][]int, N)
+	for t := 0; t < N; t++ {
+		allowed[t] = make([]bool, A*EA)
+		for ba := 0; ba < A; ba++ {
+			battW := actionAt(t, ba)
+			ok := false
+			for ea := 0; ea < EA; ea++ {
+				if slotAllows(t, battW, evActionW(ea)) {
+					allowed[t][ba*EA+ea] = true
+					ok = true
+				}
+			}
+			if ok {
+				allowedBatt[t] = append(allowedBatt[t], ba)
+			}
+		}
+	}
 	// V[t][s][e] = minimum expected cost from slot t onward, starting
 	// from battery SoC index s and EV index e. Backward-filled.
 	V := make([][][]float64, N+1)
@@ -822,7 +937,7 @@ func OptimizeContext(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 				evSoc := evSocAt(ei)
 				bestV := [2]float64{math.Inf(1), math.Inf(1)}
 				bestPolicy := [2]int{}
-				for ba := 0; ba < A; ba++ {
+				for _, ba := range allowedBatt[t] {
 					battW := actionAt(t, ba)
 
 					// Battery SoC transition (independent of EV).
@@ -844,6 +959,9 @@ func OptimizeContext(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 					}
 
 					for ea := 0; ea < EA; ea++ {
+						if !allowed[t][ba*EA+ea] {
+							continue
+						}
 						evW := evActionW(ea)
 						// EV SoC transition: only charging, so non-
 						// negative by construction. Skip actions
@@ -859,88 +977,10 @@ func OptimizeContext(ctx context.Context, slots []Slot, p Params) (Plan, error) 
 						}
 						// EV appears as a site load (+ site-signed).
 						gridW := loadpoint.GridW(slot.LoadW, slot.PVW, battW, evW)
-						// Export past the limit is spill, never from a
-						// discharging battery (pv_spill.go).
+						// Export past the limit is spill (pv_spill.go); the
+						// slot rules were checked in slotAllows.
 						spillW := slot.Limits.spillW(gridW)
-						if spillW > 0 && battW < 0 {
-							continue
-						}
 						gridW += spillW
-
-						// Surplus-only EV: take at most leftover PV
-						// after house load. Site import caused by a
-						// simultaneous home-battery grid-charge is not
-						// the car importing — forbidding gridW > 0
-						// whenever evW > 0 forced the DP to idle the
-						// car on every cheap slot the battery wanted
-						// to buy, which is how "EV takes the PV, Pixii
-						// never grid-charges" and the reverse
-						// "battery buys, car sits in the sun" both
-						// appear on the same site. evW = 0 is always
-						// feasible, so a no-PV day degrades to "miss
-						// the deadline" rather than an infeasible
-						// plan. Epsilon is loadpoint.SitePowerEpsW.
-						if evActive && lp.SurplusOnly && surplusOnlyExceedsHousePV(evW, slot.LoadW, slot.PVW) {
-							continue
-						}
-
-						// Surplus-only must not also ban home-battery
-						// grid charge. The leftover-PV rule above
-						// keeps the car off grid, and blocksBatteryToEV()
-						// below already rejects battery→EV, so the
-						// "launder cheap grid through the battery into
-						// the car" path is closed without forbidding
-						// Pixii/house-battery arbitrage while the car
-						// is taking real PV. Active arbitrage with a
-						// surplus-only EV is a real operator setup.
-
-						// Don't simultaneously discharge the home battery
-						// for grid export AND charge the EV. Either the
-						// battery is being sold for arbitrage profit (and
-						// EV charging would erode the export), or it's a
-						// roundtrip-laundering loop (battery → AC → EV at
-						// 2× round-trip loss vs. just charging the EV
-						// from grid in a different slot). Letting both
-						// happen at once is strictly worse than picking a
-						// slot that does one or the other. The deadline
-						// shortfall penalty handles "but the EV needs to
-						// charge eventually" — the DP will move EV
-						// charging to a slot where battery isn't
-						// exporting. 50 W epsilon mirrors the surplus-
-						// only constraints above.
-						if evActive && evW > 0 && battW < 0 && gridW < -50 {
-							continue
-						}
-
-						// Battery-to-EV block: operator has BatteryCoversEV=false
-						// (the default), or this loadpoint is surplus-only. Same
-						// conservation check as ValidatePlan and the runtime
-						// clamp in control/dispatch.go (search CANONICAL
-						// "battery may not feed EV"): loadpoint.BatteryDischargeFeedsEV.
-						// Under an import limit the car must also fit beside the
-						// house with the battery idle, as the runtime room does
-						// (control.evBatteryDischargeW).
-						if evActive && lp.blocksBatteryToEV() && loadpoint.BatteryDischargeFeedsEVUnderImport(battW, evW, slot.LoadW, slot.PVW, carImportLimitW(slot, importCaps, carImportCaps, t)) {
-							continue
-						}
-
-						// Mode-based feasibility. Baseline includes
-						// EV so the mode check asks "is the extra
-						// battery action pulling the grid further
-						// into import/export than baseline?".
-						baseGridW := loadpoint.GridW(slot.LoadW, slot.PVW, 0, evW)
-						if !modeAllows(p.Mode, baseGridW, gridW, battW) {
-							continue
-						}
-
-						// Per-slot power limits, and the slot's share of
-						// its clock hour's import budget.
-						if !slot.Limits.allowsImport(gridW) || !slot.Limits.allowsExport(gridW) {
-							continue
-						}
-						if importCaps != nil && (gridW > importCaps[t] || evW > 0 && gridW > carImportCaps[t]) {
-							continue
-						}
 
 						gridKWh := gridW * dtH / 1000.0
 						var cost float64
