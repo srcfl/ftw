@@ -71,9 +71,13 @@ var historyCriteria = []string{histAnswered, histHomeKnown, histOutMarked, histH
 
 // Findings scenarios name in known lines.
 const (
-	histRestartGap   = "a brief restart leaves its minute's Home use unknown, though site-convention.md holds a restart for up to two minutes: ticks with nothing read yet clear the source cursor (fix/history-restart-gap)"
-	histStartCharger = "after a start with no held value, Home use is unknown until the charger reports over OCPP, a minute or more"
+	histRestartGap = "a brief restart leaves its minute's Home use unknown, though site-convention.md holds a restart for up to two minutes: ticks with nothing read yet clear the source cursor (fix/history-restart-gap)"
 )
+
+// histChargerFirstReading: Core started beside a charging car, with no held
+// value: the charger's driver reads ok within seconds, yet the next whole
+// minute's Home use is unknown.
+const histChargerFirstReading = "after a start with nothing to hold, a whole minute's Home use is unknown though the charger's driver reads ok; Core lacks the car's power until its first OCPP meter value"
 
 // historyKnown is what fails on master in every scenario that reaches it,
 // as a scenario's known lines: such a criterion must keep failing, and a fix
@@ -124,6 +128,7 @@ type houseMinute struct {
 	out      bool    // a second Core was down or a driver did not read
 	stale    float64 // the longest gap between two of FTW's site-meter readings that a second of it lies in
 	devOut   bool    // a second the inverter's driver did not read while Core ran
+	fresh    bool    // a second before Core had read every driver once since a start
 	evStep   bool    // a charger stepped by over 1 kW
 	evStepWh float64 // what its steps may book as Home use
 }
@@ -182,6 +187,15 @@ func (d *runData) houseMinutes() (map[int64]*houseMinute, []int64) {
 		}
 		next[i] = nextOK
 	}
+	// Core has nothing to hold until every driver it will have has read
+	// once: after its first start, or a stop longer than the hold.
+	drivers := 0
+	for _, r := range d.samples {
+		if r.Status != nil {
+			drivers = max(drivers, len(r.Status.Drivers))
+		}
+	}
+	seenAll := false
 	lastOK := math.Inf(-1)
 	for i, r := range d.samples {
 		k := int64(math.Floor(r.T / 60))
@@ -207,6 +221,15 @@ func (d *runData) houseMinutes() (map[int64]*houseMinute, []int64) {
 		m.load += r.MeterW + pv - bat - ev
 		m.imp += math.Max(0, r.MeterW) / 3600
 		m.exp += math.Max(0, -r.MeterW) / 3600
+		if next[i]-lastOK > histHoldS {
+			seenAll = false
+		}
+		if allRead(r) && len(r.Status.Drivers) == drivers {
+			seenAll = true
+		}
+		if !seenAll {
+			m.fresh = true
+		}
 		if meterRead(r) {
 			lastOK = r.T
 		}
@@ -309,7 +332,7 @@ func judgeHistory(d *runData) (metrics, []criterion) {
 	var judged []int64
 	for _, k := range keys {
 		x := hm[k]
-		if x.start >= firstOK && x.start+60 <= h.T-2 && x.secs >= 58 && x.stale <= histHoldS {
+		if x.start >= firstOK && x.start+60 <= h.T-2 && x.secs >= 58 && x.stale <= histHoldS && !x.fresh {
 			judged = append(judged, k)
 		}
 	}
@@ -481,7 +504,7 @@ func judgeHistory(d *runData) (metrics, []criterion) {
 		if i == 0 || x.start+60 > h.T-2 || x.start < firstOK || x.start < spanFrom-60 {
 			continue
 		}
-		if x.stale > histHoldS {
+		if x.stale > histHoldS || x.fresh {
 			gaps++
 		}
 	}

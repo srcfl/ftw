@@ -82,8 +82,10 @@ Every scenario also judges what FTW stored, as an owner sees it looking back
 `/api/history` (per minute), `/api/energy/daily` and `/api/energy/history`
 into `ftw-history.json`, and compares them with `house/plant.jsonl`. A judged
 minute is closed before the read, after Core's first meter reading, and
-never more than the two-minute hold of
-[site-convention.md](../../../docs/site-convention.md) from Core's last one.
+in a gap Core may hold as a whole (at most the two minutes of
+[site-convention.md](../../../docs/site-convention.md)), and after Core has
+read every driver once since a start or a longer stop: before that it has
+nothing to hold.
 
 | Criterion | Tolerance |
 |---|---|
