@@ -270,7 +270,10 @@ func summarize(ws []*sample) qualitySummary {
 
 func judgeS6(d *runData) (metrics, []criterion) {
 	tOff, tOn, t1 := d.marks["offline"], d.marks["online"], d.marks["end"]
-	before := summarize(d.window(tOff-40, tOff))
+	// The house takes the inverter off a moment before the rig records
+	// the mark; a sample in the second before it may already see it.
+	const markGuardS = 1.0
+	before := summarize(d.window(tOff-40, tOff-markGuardS))
 	during := summarize(d.window(tOff+15, tOn))
 	after := summarize(d.window(tOn+30, t1))
 	// From 20 s after plug-in: FTW's start and the charger's first
@@ -281,7 +284,7 @@ func judgeS6(d *runData) (metrics, []criterion) {
 	}
 	var viol []*sample
 	for _, r := range d.samples {
-		if r.T >= plugT+20 && allRead(r) && str(status(r).LoadQuality) != "measured" && !(tOff <= r.T && r.T < tOn+30) {
+		if r.T >= plugT+20 && allRead(r) && str(status(r).LoadQuality) != "measured" && !(tOff-markGuardS <= r.T && r.T < tOn+30) {
 			viol = append(viol, r)
 		}
 	}
