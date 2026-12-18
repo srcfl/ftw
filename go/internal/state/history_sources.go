@@ -324,6 +324,14 @@ func (s *Store) sourcePeriods(ctx context.Context, from, to int64) ([][2]int64, 
 	return out, rows.Err()
 }
 
+// maxSourceSkewW is how far below zero a bucket's mean Home use may fall
+// from sources read a few seconds apart. At a plan step the battery or
+// charger reports its new power a tick or two before the site meter: 2 s of
+// a 3 kW step is 100 W over a minute. Such a bucket counts 0 W, an estimate
+// that training leaves out. Further below zero is production FTW cannot
+// see, and Home use stays unknown.
+const maxSourceSkewW = 100.0
+
 type sourceLoadBucket struct {
 	start, width, first, last, covered, n int64
 	wh                                    float64
@@ -354,8 +362,15 @@ func (s *Store) sourceLoadBucketsLimited(ctx context.Context, from, to, width in
 			return false
 		}
 		// A partial tail stays live-only; never pad missing time with zero.
-		if b.covered != b.width || b.first != b.start || b.last != b.start+b.width || b.wh < 0 || !finiteHistoryValue(b.wh) {
+		if b.covered != b.width || b.first != b.start || b.last != b.start+b.width || !finiteHistoryValue(b.wh) {
 			b.missing |= MissingLoad
+		}
+		if b.wh < 0 {
+			if b.missing&MissingPower == 0 && -b.wh*3600000/float64(b.width) <= maxSourceSkewW {
+				b.wh, b.missing = 0, b.missing|EstimatedLoad
+			} else {
+				b.missing |= MissingLoad
+			}
 		}
 		if limit == 0 || b.covered > 0 && b.missing&MissingPower == 0 {
 			out = append(out, *b)
