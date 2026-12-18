@@ -595,8 +595,9 @@ func judgeReplay(d *runData) (metrics, []criterion) {
 	// import price: a day that empties the battery is not free.
 	meanBuy := mean(buy)
 	capWh := d.metaF("battery_wh")
-	socStart := d.metaF("soc_start_pct")
-	socEnd := w[len(w)-1].Bat.SoCPct
+	// The charge at midnight: FTW ran the half hour before.
+	socStart, socEnd := w[0].Bat.SoCPct, w[len(w)-1].Bat.SoCPct
+	m["soc_day_start_pct"] = round(socStart, 1)
 	ftwStoredSEK := (socEnd - socStart) / 100 * capWh / 1000 * meanBuy / 100
 	m["soc_end_pct"] = round(socEnd, 1)
 	m["cost_sek"] = map[string]any{
