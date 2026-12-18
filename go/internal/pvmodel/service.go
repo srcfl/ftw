@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -44,6 +45,7 @@ type Service struct {
 	// Curtailed production is not available PV and cannot train the model.
 	CurtailmentActive func() bool
 	forecastOptions   telemetry.ForecastOptions
+	siteMeter         string
 
 	mu         sync.RWMutex
 	model      *Model
@@ -401,6 +403,47 @@ func (s *Service) loop(ctx context.Context) {
 	}
 }
 
+// SetSiteMeter names the site meter. A silent inverter counts toward
+// covered panels only while that meter reads and the site does not export.
+func (s *Service) SetSiteMeter(driver string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.siteMeter = driver
+	s.mu.Unlock()
+}
+
+// observeSilent counts a silent inverter in daylight as one that gives
+// nothing, toward covered panels: many inverters stop answering when snow
+// leaves them without power. It never trains the model. A site that exports
+// has PV producing, and a link lost then says nothing.
+func (s *Service) observeSilent(now time.Time, cs, cloud float64, generation uint64) {
+	if s.Tele == nil || (s.CurtailmentActive != nil && s.CurtailmentActive()) {
+		return
+	}
+	s.mu.RLock()
+	options, meter := s.forecastOptions, s.siteMeter
+	s.mu.RUnlock()
+	if meter == "" {
+		return
+	}
+	m := s.Tele.ForecastMeasurement(now, meter, options)
+	silent := false
+	for _, prefix := range []string{"offline:", "stale:", "missing:"} {
+		silent = silent || strings.HasPrefix(m.PVReason, prefix)
+	}
+	if !silent || !m.Known[telemetry.DerMeter] || m.GridW < 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if generation != s.generation {
+		return
+	}
+	s.model.observeCover(cs, cloud, now, 0)
+}
+
 // sample reads current PV telemetry, pulls current clear-sky + cloud,
 // and runs one RLS update.
 func (s *Service) sample() {
@@ -429,6 +472,9 @@ func (s *Service) sampleAt(now time.Time) {
 	// site-sign (negative = generating), so flip to positive.
 	pvW, earliest, valid := s.livePVMeasurementAt(now)
 	if !valid {
+		if cloudOK {
+			s.observeSilent(now, cs, cloud, generation)
+		}
 		return
 	}
 	if learningStartedMS > 0 && earliest.UnixMilli() < learningStartedMS {
