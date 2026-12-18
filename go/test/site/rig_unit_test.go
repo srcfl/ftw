@@ -50,6 +50,9 @@ func TestKnownLinesNameCriteria(t *testing.T) {
 	for _, sc := range scenarios {
 		_, criteria := sc.judge(&runData{marks: map[string]float64{}, meta: map[string]any{"fuse": 25.0}})
 		have := map[string]bool{}
+		for _, name := range historyCriteria {
+			have[name] = true // every scenario gets the history verdict
+		}
 		for _, c := range criteria {
 			have[c.Name] = true
 		}

@@ -47,7 +47,8 @@ make siterig-judge DIR=/tmp/ftw-site-123  # judge a recorded run again
 Each run directory keeps `house/plant.jsonl` (the house once a second, with
 every event and mark), `house/ocpp-<charger>.jsonl` (every OCPP frame the
 charger read or wrote), `ftw.jsonl` (FTW's `/api/status` and
-`/api/loadpoints` once a second), `ftw.log`, `house.log`, `config.yaml`,
+`/api/loadpoints` once a second), `ftw-history.json` (its stored
+history at the end), `ftw.log`, `house.log`, `config.yaml`,
 `house.json` and `result.json`.
 
 A run whose record has a hole over 15 s fails as "host paused": a sleeping
@@ -73,6 +74,40 @@ so a start or a plan takes five times as long on that clock, as on a slow
 box. Trust `siterig/full` where the two disagree, and then read why: the
 fast run meets other orders of events. At ten times the speed two scenarios
 failed on 16 December 2026.
+
+## The history verdict
+
+Every scenario also judges what FTW stored, as an owner sees it looking back
+([history_test.go](history_test.go)). Just before the rig stops FTW it reads
+`/api/history` (per minute), `/api/energy/daily` and `/api/energy/history`
+into `ftw-history.json`, and compares them with `house/plant.jsonl`. A judged
+minute is closed before the read, after Core's first meter reading, and
+in a gap Core may hold as a whole (at most the two minutes of
+[site-convention.md](../../../docs/site-convention.md)), and after Core has
+read every driver once and shows Home use as `measured` since a start or
+a longer stop: before that it has nothing to hold.
+
+| Criterion | Tolerance |
+|---|---|
+| Home use known (not "?") in every judged minute, unless a driver was silent past the hold | none |
+| a minute with Core down or a driver silent is not `complete` | none |
+| a minute every driver read is `complete`: recorded, not judged, since Core marks every source-energy minute estimated by design | none |
+| Home use matches the house in minutes every driver read | each minute 30 % or 600 W, plus 10 s of a charger step in it or the minute before (OCPP MeterValues lag); in total, without the minutes a charger steps, 3 % + 10 Wh |
+| grid import and export, solar and battery over the judged minutes | 3 % + 10 Wh |
+| the day counts nothing twice: daily totals at most the house's over the recorded span | 3 % + 10 Wh; Home use also 10 s of each charger step, the rig's OCPP MeterValues interval |
+| the day keeps the grid energy of every judged minute, where its total is known | 3 % + 10 Wh |
+| the day's Home use known when under 5 % of the recorded span is outside judged minutes | none |
+
+The house books a charger's step a second before the site power that
+carries it, so the verdict takes the chargers' draw a second late. An
+inverter the house has taken offline makes nothing, though its record keeps
+the last values. Core leaves a day's flow unknown once a tenth of the span
+is, so a short run's first and last partial minutes alone can blank the
+day; where they start in the minute depends on timing, most of all on the
+fast clock, and the day's Home use is judged only on longer runs.
+`historyKnown` in history_test.go holds what fails in every scenario; a
+scenario's own known line holds the rest. A run recorded before the verdict has no `ftw-history.json` and is not
+judged on it. `make siterig-judge` judges a run again, s7s included.
 
 ## Known failures
 
