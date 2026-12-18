@@ -192,9 +192,13 @@ type Battery struct {
 	// import less what the rest of the site imports. The home box's Sungrow
 	// holds 4.32 kW. Discharge is not held.
 	GridImportCapW float64
-	W              float64 // power now, positive charging
-	ordered        float64 // the command in force; W follows it within the limits
-	queue          []timedW
+	// ChargeEff and DischargeEff are the share of AC energy that reaches
+	// the cells on charge and of cell energy that reaches AC on discharge;
+	// zero is lossless.
+	ChargeEff, DischargeEff float64
+	W                       float64 // power now, positive charging
+	ordered                 float64 // the command in force; W follows it within the limits
+	queue                   []timedW
 }
 
 // Command asks for w from now + Latency.
@@ -220,7 +224,13 @@ func (b *Battery) step(now time.Time, restW float64) {
 		b.W = 0
 	}
 	if b.CapacityWh > 0 {
-		b.SoC = math.Max(0, math.Min(1, b.SoC+b.W*Step.Hours()/b.CapacityWh))
+		cellW := b.W
+		if cellW > 0 && b.ChargeEff > 0 {
+			cellW *= b.ChargeEff
+		} else if cellW < 0 && b.DischargeEff > 0 {
+			cellW /= b.DischargeEff
+		}
+		b.SoC = math.Max(0, math.Min(1, b.SoC+cellW*Step.Hours()/b.CapacityWh))
 	}
 }
 
