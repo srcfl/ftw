@@ -552,3 +552,36 @@ func TestSourceLoadAlignsArbitraryRequestTimes(t *testing.T) {
 		}
 	}
 }
+
+// A PV source silent past the bridge counts as 0 W, as an estimate. If the
+// site exports meanwhile, the PV is producing after all: that minute is
+// unknown, never a negative household.
+func TestSourceLoadCountsSilentPVAsZeroUnlessTheSiteExports(t *testing.T) {
+	s := sourceStore(t)
+	base := time.Now().UTC().Truncate(24 * time.Hour).UnixMilli()
+	for at := base; at <= base+5*60000; at += 5000 {
+		v := HistorySources{GridW: 800, PVW: -400}
+		if at >= base+60000 {
+			v.Missing, v.PVW = MissingPV, 0
+		}
+		if at >= base+4*60000 {
+			v.GridW = -1500
+		}
+		sourceTick(t, s, at, v)
+	}
+	b, err := s.sourceLoadBuckets(context.Background(), base, base+5*60000, 60000)
+	if err != nil || len(b) != 5 {
+		t.Fatal(err, len(b))
+	}
+	// PV's last value holds within the bridge; minute 3 counts it as 0 W.
+	// Minute 0 ends on the first silent snapshot, so it is an estimate too.
+	for i := range 4 {
+		if b[i].missing&MissingPower != 0 || b[i].missing&EstimatedLoad == 0 {
+			t.Fatalf("minute %d missing %b, want a known estimate", i, b[i].missing)
+		}
+	}
+	near(t, "minute 3 Wh", b[3].wh, 800.0/60)
+	if b[4].missing&MissingLoad == 0 {
+		t.Fatalf("exporting with silent PV made Home use %v Wh", b[4].wh)
+	}
+}
