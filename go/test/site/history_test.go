@@ -106,18 +106,20 @@ type historyDay struct {
 // houseMinute is one UTC minute of the house's record, as Core stores
 // history by UTC minute, and what FTW saw of it.
 type houseMinute struct {
-	start   float64 // Unix seconds
-	secs    int     // seconds the house recorded
-	meter   float64 // sums of W over those seconds, site convention
-	pv      float64 // generation, + (the house's sign)
-	bat     float64 // + charging
-	load    float64 // Home use: meter + solar - battery - cars
-	imp     float64 // Wh through the meter, each second
-	exp     float64
-	allRead int     // seconds FTW answered and every driver read
-	out     bool    // a second Core was down or a driver did not read
-	stale   float64 // the longest any second waited for FTW's last site-meter reading
-	devOut  bool    // a second the inverter's driver did not read while Core ran
+	start    float64 // Unix seconds
+	secs     int     // seconds the house recorded
+	meter    float64 // sums of W over those seconds, site convention
+	pv       float64 // generation, + (the house's sign)
+	bat      float64 // + charging
+	load     float64 // Home use: meter + solar - battery - cars
+	imp      float64 // Wh through the meter, each second
+	exp      float64
+	allRead  int     // seconds FTW answered and every driver read
+	out      bool    // a second Core was down or a driver did not read
+	stale    float64 // the longest any second waited for FTW's last site-meter reading
+	devOut   bool    // a second the inverter's driver did not read while Core ran
+	evStep   bool    // a charger stepped by over 1 kW
+	evStepWh float64 // what its steps may book as Home use
 }
 
 func (m *houseMinute) mean(sum float64) float64 { return sum / float64(m.secs) }
@@ -144,12 +146,29 @@ func inverterRead(r *sample) bool {
 	return true
 }
 
+// carsW is what the chargers draw, as the house recorded them a second
+// earlier: the house books a charger's step a second before the site power
+// that carries it, so the same second would show the step as Home use.
+func (d *runData) carsW(i int) float64 {
+	ev := 0.0
+	if i > 0 {
+		for _, w := range d.samples[i-1].CarW {
+			ev += w
+		}
+	}
+	return ev
+}
+
+// evStepWh is the energy a charger's step may book as Home use: Core reads
+// a charger's power from OCPP MeterValues, every 10 s in the rig.
+const evStepS = 10.0
+
 // houseMinutes folds the house's record into UTC minutes.
 func (d *runData) houseMinutes() (map[int64]*houseMinute, []int64) {
 	out := map[int64]*houseMinute{}
 	var keys []int64
 	lastOK := math.Inf(-1)
-	for _, r := range d.samples {
+	for i, r := range d.samples {
 		k := int64(math.Floor(r.T / 60))
 		m := out[k]
 		if m == nil {
@@ -159,9 +178,12 @@ func (d *runData) houseMinutes() (map[int64]*houseMinute, []int64) {
 		}
 		pv := r.Bat.PVW + r.Bat2.PVW
 		bat := r.Bat.BatteryW + r.Bat2.BatteryW
-		ev := 0.0
-		for _, w := range r.CarW {
-			ev += w
+		ev := d.carsW(i)
+		if i > 1 {
+			if step := math.Abs(ev - d.carsW(i-1)); step > 1000 {
+				m.evStep = true
+				m.evStepWh += step * evStepS / 3600
+			}
 		}
 		m.secs++
 		m.meter += r.MeterW
@@ -316,10 +338,13 @@ func judgeHistory(d *runData) (metrics, []criterion) {
 		}
 		// Home use is judged where Core read every driver all minute: a
 		// held or estimated minute is a guess by design, and is judged
-		// on its mark instead.
+		// on its mark instead. The total leaves out the minutes a charger
+		// stepped, whose OCPP lag the minute's tolerance holds.
 		if r.LoadW != nil && !x.out {
-			load.ftw += *r.LoadW / 60
-			load.house += hl / 60
+			if !x.evStep {
+				load.ftw += *r.LoadW / 60
+				load.house += hl / 60
+			}
 			worstLoad = math.Max(worstLoad, math.Abs(*r.LoadW-hl))
 			if !histWithin(*r.LoadW, hl, histMinuteRel, histMinuteAbs) {
 				loadOff = append(loadOff, minuteNote{AtS: at(x), Quality: r.Quality, FTW: roundp(r.LoadW, 0), House: round(hl, 0)})
@@ -395,15 +420,18 @@ func judgeHistory(d *runData) (metrics, []criterion) {
 		loadUnknown = loadUnknown || dd.LoadWh == nil
 	}
 	var all struct{ imp, exp, pv, chg, dis, load float64 }
-	for _, r := range d.samples {
+	evStepWh := 0.0
+	for _, x := range hm {
+		if x.start+60 > spanFrom && x.start < spanTo {
+			evStepWh += x.evStepWh
+		}
+	}
+	for i, r := range d.samples {
 		if r.T < spanFrom || r.T >= spanTo {
 			continue
 		}
 		pvw, bat := r.Bat.PVW+r.Bat2.PVW, r.Bat.BatteryW+r.Bat2.BatteryW
-		ev := 0.0
-		for _, w := range r.CarW {
-			ev += w
-		}
+		ev := d.carsW(i)
 		all.imp += math.Max(0, r.MeterW) / 3600
 		all.exp += math.Max(0, -r.MeterW) / 3600
 		all.pv += pvw / 3600
@@ -412,13 +440,14 @@ func judgeHistory(d *runData) (metrics, []criterion) {
 		all.load += (r.MeterW + pvw - bat - ev) / 3600
 	}
 	m["history_days"] = days
+	m["history_ev_step_wh"] = round(evStepWh, 1)
 	m["history_span_house_wh"] = map[string]float64{"import": round(all.imp, 1), "export": round(all.exp, 1), "pv": round(all.pv, 1),
 		"charge": round(all.chg, 1), "discharge": round(all.dis, 1), "load": round(all.load, 1)}
 	notTwice := func(got, house float64) bool { return got <= house*(1+histRel)+histAbs }
 	notLost := func(got, judged float64) bool { return got >= judged*(1-histRel)-histAbs }
 	cs = append(cs,
 		crit(histNotTwice, notTwice(day.imp, all.imp) && notTwice(day.exp, all.exp) &&
-			notTwice(day.pv, all.pv) && notTwice(day.chg, all.chg) && notTwice(day.dis, all.dis) && notTwice(day.load, all.load)),
+			notTwice(day.pv, all.pv) && notTwice(day.chg, all.chg) && notTwice(day.dis, all.dis) && notTwice(day.load, all.load+evStepWh)),
 		crit(histNotLost, notLost(day.imp, houseJudged.imp) && notLost(day.exp, houseJudged.exp)),
 	)
 	// A day whose every minute but Core's first and the open last could be

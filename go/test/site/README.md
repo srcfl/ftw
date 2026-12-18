@@ -90,13 +90,16 @@ never more than the two-minute hold of
 | Home use known (not "?") in every judged minute | none |
 | a minute with Core down or a driver silent is not `complete` | none |
 | a minute every driver read is `complete` (**known** for all: every source-energy minute is marked estimated) | none |
-| Home use matches the house in minutes every driver read | each minute 30 % or 600 W (the minute a car starts books up to 10 s of OCPP lag); in total 3 % + 10 Wh |
+| Home use matches the house in minutes every driver read | each minute 30 % or 600 W (the minute a car starts books up to 10 s of OCPP lag); in total, without the minutes a charger steps, 3 % + 10 Wh |
 | grid import and export, solar and battery over the judged minutes | 3 % + 10 Wh |
-| the day counts nothing twice: daily totals at most the house's over the recorded span | 3 % + 10 Wh |
+| the day counts nothing twice: daily totals at most the house's over the recorded span | 3 % + 10 Wh; Home use also 10 s of each charger step, the rig's OCPP MeterValues interval |
 | the day keeps the grid energy of every judged minute | 3 % + 10 Wh |
 | the day's Home use known when every minute could be | none |
 
-A run recorded before the verdict has no `ftw-history.json` and is not
+The house books a charger's step a second before the site power that
+carries it, so the verdict takes the chargers' draw a second late.
+`historyKnown` in history_test.go holds what fails in every scenario; a
+scenario's own known line holds the rest. A run recorded before the verdict has no `ftw-history.json` and is not
 judged on it. `make siterig-judge` judges a run again, s7s included.
 
 ## Known failures
