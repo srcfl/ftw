@@ -51,6 +51,7 @@ type RawForecast struct {
 	TempC         *float64
 	SolarWm2      *float64 // direct shortwave radiation W/m² (if provider gives it)
 	PVWEstimated  *float64 // provider-native site PV output (if provider gives it, e.g. Forecast.Solar)
+	SnowCm        *float64 // fresh snowfall in the hour, cm (if the provider gives it or it follows from precipitation)
 }
 
 // ---- met.no provider ----
@@ -106,6 +107,11 @@ func (m *MetNoProvider) Fetch(ctx context.Context, lat, lon float64) ([]RawForec
 							AirTemperature    *float64 `json:"air_temperature"`
 						} `json:"details"`
 					} `json:"instant"`
+					Next1Hours *struct {
+						Details struct {
+							PrecipitationAmount *float64 `json:"precipitation_amount"`
+						} `json:"details"`
+					} `json:"next_1_hours"`
 				} `json:"data"`
 			} `json:"timeseries"`
 		} `json:"properties"`
@@ -121,14 +127,37 @@ func (m *MetNoProvider) Fetch(ctx context.Context, lat, lon float64) ([]RawForec
 		}
 		// Snap to UTC hour boundary (met.no returns exact hours in UTC)
 		t = t.UTC().Truncate(time.Hour)
+		var precip *float64
+		if n := ts.Data.Next1Hours; n != nil {
+			precip = n.Details.PrecipitationAmount
+		}
 		out = append(out, RawForecast{
 			HourStart:     t,
 			CloudCoverPct: ts.Data.Instant.Details.CloudAreaFraction,
 			TempC:         ts.Data.Instant.Details.AirTemperature,
+			SnowCm:        snowFromPrecipitation(precip, ts.Data.Instant.Details.AirTemperature),
 		})
 	}
 	return out, nil
 }
+
+// snowFromPrecipitation reads an hour's precipitation as snow when the air is
+// at or below snowMaxTempC: about 1 cm of fresh snow per mm of water. Rain
+// gives 0 cm; an unknown amount or temperature gives none.
+func snowFromPrecipitation(mm, tempC *float64) *float64 {
+	if mm == nil || tempC == nil {
+		return nil
+	}
+	cm := 0.0
+	if *tempC <= snowMaxTempC && *mm > 0 {
+		cm = *mm
+	}
+	return &cm
+}
+
+// snowMaxTempC is the air temperature at or below which precipitation is
+// taken as snow.
+const snowMaxTempC = 0.5
 
 // ---- OpenWeatherMap provider ----
 
@@ -415,6 +444,7 @@ func (s *Service) fetchAndStore(ctx context.Context) bool {
 		r.PVWEstimated = validWeatherNumber(r.PVWEstimated, 0, math.Inf(1))
 		r.CloudCoverPct = validWeatherNumber(r.CloudCoverPct, 0, 100)
 		r.TempC = validWeatherNumber(r.TempC, -100, 80)
+		r.SnowCm = validWeatherNumber(r.SnowCm, 0, 100)
 		// A negative irradiance is not physical; retain the row with a
 		// zero signal. Non-finite values are invalid provider data and must
 		// not reach SQLite, where they can become NULL silently.
@@ -465,6 +495,7 @@ func (s *Service) fetchAndStore(ctx context.Context) bool {
 			TempC:         r.TempC,
 			SolarWm2:      solarWm2,
 			PVWEstimated:  pvPtr,
+			SnowCm:        r.SnowCm,
 			Source:        provider.Name(),
 			FetchedAtMs:   nowMs,
 		})

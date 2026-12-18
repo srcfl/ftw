@@ -604,3 +604,31 @@ func forecastRatedPVW(w *config.Weather) float64 {
 func usableTrainingWeather(row state.ForecastPoint, now time.Time) bool {
 	return row.FetchedAtMs > 0 && row.FetchedAtMs <= now.UnixMilli() && now.UnixMilli()-row.FetchedAtMs <= (12*time.Hour).Milliseconds()
 }
+
+// forecastSnowfall sums the forecast snowfall, in cm, of the hours that end
+// in (from, to], and gives the end of the last of them with snow. Rows
+// fetched before sinceMs, the last weather reset, are left out. A forecast
+// row is kept for its hour after it passes, so it stands for what fell.
+func forecastSnowfall(st *state.Store, from, to time.Time, sinceMs int64) (float64, time.Time) {
+	rows, err := st.LoadForecasts(from.Add(-time.Hour).UnixMilli(), to.UnixMilli())
+	if err != nil {
+		return 0, time.Time{}
+	}
+	var cm float64
+	var last time.Time
+	for _, r := range rows {
+		slotLen := r.SlotLenMin
+		if slotLen <= 0 {
+			slotLen = 60
+		}
+		end := time.UnixMilli(r.SlotTsMs + int64(slotLen)*60*1000)
+		if r.SnowCm == nil || *r.SnowCm <= 0 || r.FetchedAtMs < sinceMs || !end.After(from) || end.After(to) {
+			continue
+		}
+		cm += *r.SnowCm
+		if end.After(last) {
+			last = end
+		}
+	}
+	return cm, last
+}

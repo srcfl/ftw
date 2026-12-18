@@ -91,6 +91,10 @@ type Model struct {
 	CoverCount     int   `json:"cover_count,omitempty"`
 	CoverStartMs   int64 `json:"cover_start_ms,omitempty"`
 	CoverLastMs    int64 `json:"cover_last_ms,omitempty"`
+	// ProducedMs is the last sample in which the panels produced, by the
+	// same measure that ends a cover. Forecast snow that falls after it is
+	// taken to lie on the panels.
+	ProducedMs int64 `json:"produced_ms,omitempty"`
 }
 
 // A covered plant gives under coverShare of what is expected in light that
@@ -530,8 +534,11 @@ func (m *Model) Update(clearSkyW, cloudPct float64, t time.Time, actualPVW float
 func (m *Model) observeCover(clearSkyW, cloudPct float64, t time.Time, actualPVW float64) bool {
 	expected := m.predictUncovered(clearSkyW, cloudPct, t)
 	now := t.UnixMilli()
+	if actualPVW >= coverMinUncoveredW && actualPVW >= uncoverShare*expected {
+		m.ProducedMs = now
+	}
 	if m.CoveredSinceMs != 0 {
-		if actualPVW >= coverMinUncoveredW && actualPVW >= uncoverShare*expected {
+		if m.ProducedMs == now {
 			m.CoveredSinceMs, m.CoverCount = 0, 0
 			return false
 		}
