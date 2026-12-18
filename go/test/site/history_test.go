@@ -69,6 +69,12 @@ const (
 // historyCriteria is every criterion judgeHistory may report.
 var historyCriteria = []string{histAnswered, histHomeKnown, histOutMarked, histHomeClose, histGrid, histPVBattery, histReadMeasured, histNotTwice, histNotLost, histDayKnown}
 
+// Findings scenarios name in known lines.
+const (
+	histRestartGap   = "a brief restart leaves its minute's Home use unknown, though site-convention.md holds a restart for up to two minutes: ticks with nothing read yet clear the source cursor (fix/history-restart-gap)"
+	histStartCharger = "after a start with no held value, Home use is unknown until the charger reports over OCPP, a minute or more"
+)
+
 // historyKnown is what fails on master in every scenario that reaches it,
 // as a scenario's known lines: such a criterion must keep failing, and a fix
 // deletes its line here. A scenario's own known or tolerate line wins.

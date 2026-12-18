@@ -64,14 +64,15 @@ var scenarios = []scenario{
 	{name: "s6-25", dir: "s6-inverter-offline-25A", minutes: 7.7,
 		run: func(c *runCtx) (map[string]any, error) { return s6(c, 25) }, judge: judgeS6},
 	{name: "s7-25", dir: "s7-restart-25A", minutes: 28,
-		run: func(c *runCtx) (map[string]any, error) { return s7(c, 25, false) }, judge: judgeS7},
+		run: func(c *runCtx) (map[string]any, error) { return s7(c, 25, false) }, judge: judgeS7,
+		known: map[string]string{histHomeKnown: histRestartGap}},
 	// The full s7 runs 15 min or more before the restart, because the day's Home
 	// use may have at most 10 % unknown time. The short one restarts after
 	// a minute and leaves the day total out.
 	{name: "s7s-25", dir: "s7s-restart-short-25A", minutes: 9, short: true,
 		run: func(c *runCtx) (map[string]any, error) { return s7(c, 25, true) }, judge: judgeS7,
 		known: map[string]string{
-			histHomeKnown: "a 20 s restart leaves its minute's Home use unknown, though site-convention.md holds a restart for up to two minutes",
+			histHomeKnown: histRestartGap,
 			histDayKnown:  "that one unknown minute is over a tenth of the short run, so the day's Home use is unknown (maxSourceDayUnknownShare)",
 		}},
 	{name: "s8-60-25", dir: "s8-slow60-25A", minutes: 7.5, short: true,

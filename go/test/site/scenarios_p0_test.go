@@ -26,13 +26,15 @@ func init() {
 		scenario{name: "r3-25", dir: "r3-planner-floor-25A", minutes: 13, run: func(c *runCtx) (map[string]any, error) { return r3(c, 25) },
 			judge: judgeR3},
 		scenario{name: "r4-25", dir: "r4-sigkill-25A", minutes: 41, run: func(c *runCtx) (map[string]any, error) { return r4(c, 25) },
-			judge: judgeR4},
+			judge: judgeR4, known: map[string]string{histHomeKnown: histRestartGap}},
 		scenario{name: "r5a-25", dir: "r5a-start-car-charging-25A", minutes: 5, run: func(c *runCtx) (map[string]any, error) { return r5a(c, 25) },
-			judge: judgeR5a},
+			judge: judgeR5a, known: map[string]string{
+				histHomeKnown: histStartCharger,
+				histDayKnown:  "that minute is over a tenth of the short run, so the day's Home use is unknown (maxSourceDayUnknownShare)"}},
 		scenario{name: "r5b-25", dir: "r5b-start-stale-plan-25A", minutes: 27, run: func(c *runCtx) (map[string]any, error) { return r5b(c, 25) },
 			judge: judgeR5b},
 		scenario{name: "r5c-25", dir: "r5c-start-new-session-25A", minutes: 15, run: func(c *runCtx) (map[string]any, error) { return r5c(c, 25) },
-			judge: judgeR5c},
+			judge: judgeR5c, known: map[string]string{histHomeKnown: histStartCharger}},
 	)
 }
 
