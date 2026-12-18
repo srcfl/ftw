@@ -84,22 +84,27 @@ into `ftw-history.json`, and compares them with `house/plant.jsonl`. A judged
 minute is closed before the read, after Core's first meter reading, and
 in a gap Core may hold as a whole (at most the two minutes of
 [site-convention.md](../../../docs/site-convention.md)), and after Core has
-read every driver once since a start or a longer stop: before that it has
-nothing to hold.
+read every driver once and shows Home use as `measured` since a start or
+a longer stop: before that it has nothing to hold.
 
 | Criterion | Tolerance |
 |---|---|
-| Home use known (not "?") in every judged minute | none |
+| Home use known (not "?") in every judged minute, unless a driver was silent past the hold | none |
 | a minute with Core down or a driver silent is not `complete` | none |
 | a minute every driver read is `complete` (**known** for all: every source-energy minute is marked estimated) | none |
 | Home use matches the house in minutes every driver read | each minute 30 % or 600 W, plus 10 s of a charger step in it or the minute before (OCPP MeterValues lag); in total, without the minutes a charger steps, 3 % + 10 Wh |
 | grid import and export, solar and battery over the judged minutes | 3 % + 10 Wh |
 | the day counts nothing twice: daily totals at most the house's over the recorded span | 3 % + 10 Wh; Home use also 10 s of each charger step, the rig's OCPP MeterValues interval |
-| the day keeps the grid energy of every judged minute | 3 % + 10 Wh |
-| the day's Home use known when every minute could be | none |
+| the day keeps the grid energy of every judged minute, where its total is known | 3 % + 10 Wh |
+| the day's Home use known when under 5 % of the recorded span is outside judged minutes | none |
 
 The house books a charger's step a second before the site power that
-carries it, so the verdict takes the chargers' draw a second late.
+carries it, so the verdict takes the chargers' draw a second late. An
+inverter the house has taken offline makes nothing, though its record keeps
+the last values. Core leaves a day's flow unknown once a tenth of the span
+is, so a short run's first and last partial minutes alone can blank the
+day; where they start in the minute depends on timing, most of all on the
+fast clock, and the day's Home use is judged only on longer runs.
 `historyKnown` in history_test.go holds what fails in every scenario; a
 scenario's own known line holds the rest. A run recorded before the verdict has no `ftw-history.json` and is not
 judged on it. `make siterig-judge` judges a run again, s7s included.

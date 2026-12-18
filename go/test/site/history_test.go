@@ -79,6 +79,14 @@ const (
 // minute's Home use is unknown.
 const histChargerFirstReading = "after a start, a whole minute's Home use may be unknown though the charger's driver reads ok: Core lacks the car's power until its first OCPP meter value; whether a judged minute falls there depends on timing"
 
+// histInverterOutHeld: when the inverter's driver faults, Core's
+// history_source_energy keeps its last solar and battery power for the
+// fault, unflagged, so the day counts energy the inverter never made (s6 at
+// normal speed: 137 Wh of solar to the house's 63, 67 Wh of discharge to
+// 23). Whether the day shows that flow or leaves it unknown depends on how
+// much of a short run the fault covers.
+const histInverterOutHeld = "the inverter's driver faults but history_source_energy keeps its last solar and battery power, unflagged, so the day counts energy it never made (state/history_sources.go); whether the day shows that flow or leaves it unknown depends on timing"
+
 // historyKnown is what fails on master in every scenario that reaches it,
 // as a scenario's known lines: such a criterion must keep failing, and a fix
 // deletes its line here. A scenario's own known or tolerate line wins.
@@ -127,6 +135,7 @@ type houseMinute struct {
 	allRead  int     // seconds FTW answered and every driver read
 	out      bool    // a second Core was down or a driver did not read
 	stale    float64 // the longest gap between two of FTW's site-meter readings that a second of it lies in
+	srcStale float64 // the same for a second every driver read: Home use needs them all
 	devOut   bool    // a second the inverter's driver did not read while Core ran
 	fresh    bool    // a second before Core had read every driver once since a start
 	evStep   bool    // a charger stepped by over 1 kW
@@ -174,6 +183,20 @@ func (d *runData) carsW(i int) float64 {
 // a charger's power from OCPP MeterValues, every 10 s in the rig.
 const evStepS = 10.0
 
+// inverterW is what the inverters make: solar (+ generating) and battery
+// (+ charging). One the house has taken offline makes nothing, though its
+// record keeps the last values.
+func inverterW(r *sample) (pv, bat float64) {
+	for _, dev := range []plantDevice{r.Bat, r.Bat2} {
+		if dev.Running != nil && !*dev.Running {
+			continue
+		}
+		pv += dev.PVW
+		bat += dev.BatteryW
+	}
+	return pv, bat
+}
+
 // houseMinutes folds the house's record into UTC minutes.
 func (d *runData) houseMinutes() (map[int64]*houseMinute, []int64) {
 	out := map[int64]*houseMinute{}
@@ -187,6 +210,14 @@ func (d *runData) houseMinutes() (map[int64]*houseMinute, []int64) {
 		}
 		next[i] = nextOK
 	}
+	nextAll := make([]float64, len(d.samples))
+	nextAllOK := math.Inf(1)
+	for i := len(d.samples) - 1; i >= 0; i-- {
+		if allRead(d.samples[i]) {
+			nextAllOK = d.samples[i].T
+		}
+		nextAll[i] = nextAllOK
+	}
 	// Core has nothing to hold until every driver it will have has read
 	// once: after its first start, or a stop longer than the hold.
 	drivers := 0
@@ -196,7 +227,7 @@ func (d *runData) houseMinutes() (map[int64]*houseMinute, []int64) {
 		}
 	}
 	seenAll := false
-	lastOK := math.Inf(-1)
+	lastOK, lastAll := math.Inf(-1), math.Inf(-1)
 	for i, r := range d.samples {
 		k := int64(math.Floor(r.T / 60))
 		m := out[k]
@@ -205,8 +236,7 @@ func (d *runData) houseMinutes() (map[int64]*houseMinute, []int64) {
 			out[k] = m
 			keys = append(keys, k)
 		}
-		pv := r.Bat.PVW + r.Bat2.PVW
-		bat := r.Bat.BatteryW + r.Bat2.BatteryW
+		pv, bat := inverterW(r)
 		ev := d.carsW(i)
 		if i > 1 {
 			if step := math.Abs(ev - d.carsW(i-1)); step > 1000 {
@@ -224,7 +254,9 @@ func (d *runData) houseMinutes() (map[int64]*houseMinute, []int64) {
 		if next[i]-lastOK > histHoldS {
 			seenAll = false
 		}
-		if allRead(r) && len(r.Status.Drivers) == drivers {
+		// A driver reports ok before its first reading lands; Core's own
+		// live Home use says when it has every source.
+		if allRead(r) && len(r.Status.Drivers) == drivers && str(r.Status.LoadQuality) == "measured" {
 			seenAll = true
 		}
 		if !seenAll {
@@ -233,9 +265,13 @@ func (d *runData) houseMinutes() (map[int64]*houseMinute, []int64) {
 		if meterRead(r) {
 			lastOK = r.T
 		}
+		if allRead(r) {
+			lastAll = r.T
+		}
 		// Core may hold a gap of at most histHoldS as a whole; a longer
 		// one is unknown throughout, also its first two minutes.
 		m.stale = math.Max(m.stale, next[i]-lastOK)
+		m.srcStale = math.Max(m.srcStale, nextAll[i]-lastAll)
 		if allRead(r) {
 			m.allRead++
 		} else {
@@ -357,7 +393,9 @@ func judgeHistory(d *runData) (metrics, []criterion) {
 		houseJudged.imp += x.imp
 		houseJudged.exp += x.exp
 		houseJudged.load += hl / 60
-		if !ok || r.LoadW == nil {
+		// Past the hold without one driver, Core cannot know Home use
+		// and must not guess it.
+		if (!ok || r.LoadW == nil) && x.srcStale <= histHoldS {
 			q := "no row"
 			if ok {
 				q = r.Quality
@@ -445,7 +483,7 @@ func judgeHistory(d *runData) (metrics, []criterion) {
 	// than the judged minutes is lost.
 	var day struct{ imp, exp, pv, chg, dis, load float64 }
 	var days []historyDay
-	loadUnknown := false
+	loadUnknown, impUnknown, expUnknown := false, false, false
 	for _, dd := range dailyResp.Days {
 		if dd.CoverageMS == 0 {
 			continue
@@ -464,6 +502,8 @@ func judgeHistory(d *runData) (metrics, []criterion) {
 		day.dis += add(dd.DischargeWh)
 		day.load += add(dd.LoadWh)
 		loadUnknown = loadUnknown || dd.LoadWh == nil
+		impUnknown = impUnknown || dd.ImportWh == nil
+		expUnknown = expUnknown || dd.ExportWh == nil
 	}
 	var all struct{ imp, exp, pv, chg, dis, load float64 }
 	evStepWh := 0.0
@@ -476,7 +516,7 @@ func judgeHistory(d *runData) (metrics, []criterion) {
 		if r.T < spanFrom || r.T >= spanTo {
 			continue
 		}
-		pvw, bat := r.Bat.PVW+r.Bat2.PVW, r.Bat.BatteryW+r.Bat2.BatteryW
+		pvw, bat := inverterW(r)
 		ev := d.carsW(i)
 		all.imp += math.Max(0, r.MeterW) / 3600
 		all.exp += math.Max(0, -r.MeterW) / 3600
@@ -490,26 +530,26 @@ func judgeHistory(d *runData) (metrics, []criterion) {
 	m["history_span_house_wh"] = map[string]float64{"import": round(all.imp, 1), "export": round(all.exp, 1), "pv": round(all.pv, 1),
 		"charge": round(all.chg, 1), "discharge": round(all.dis, 1), "load": round(all.load, 1)}
 	notTwice := func(got, house float64) bool { return got <= house*(1+histRel)+histAbs }
-	notLost := func(got, judged float64) bool { return got >= judged*(1-histRel)-histAbs }
+	// A "?" total loses nothing silently; histDayKnown judges it.
+	notLost := func(got, judged float64, unknown bool) bool { return unknown || got >= judged*(1-histRel)-histAbs }
 	cs = append(cs,
 		crit(histNotTwice, notTwice(day.imp, all.imp) && notTwice(day.exp, all.exp) &&
 			notTwice(day.pv, all.pv) && notTwice(day.chg, all.chg) && notTwice(day.dis, all.dis) && notTwice(day.load, all.load+evStepWh)),
-		crit(histNotLost, notLost(day.imp, houseJudged.imp) && notLost(day.exp, houseJudged.exp)),
+		crit(histNotLost, notLost(day.imp, houseJudged.imp, impUnknown) && notLost(day.exp, houseJudged.exp, expUnknown)),
 	)
-	// A day whose every minute but Core's first and the open last could be
-	// known has its Home use: the owner's "?" for a whole day.
-	gaps := 0
-	for i, k := range keys {
+	// Core's day total is unknown once over a tenth of its recorded span is
+	// (maxSourceDayUnknownShare). Its Home use must be known when the time
+	// outside judged minutes, Core's first and open last minute included,
+	// is under half that: a short run's edges alone may pass the rule.
+	spanS := spanTo - spanFrom
+	judgedS := 0.0
+	for _, k := range judged {
 		x := hm[k]
-		if i == 0 || x.start+60 > h.T-2 || x.start < firstOK || x.start < spanFrom-60 {
-			continue
-		}
-		if x.stale > histHoldS || x.fresh {
-			gaps++
-		}
+		judgedS += math.Max(0, math.Min(x.start+60, spanTo)-math.Max(x.start, spanFrom))
 	}
-	m["history_minutes_core_could_not_know"] = gaps
-	if gaps == 0 && len(days) > 0 {
+	unjudged := math.Max(0, spanS-judgedS)
+	m["history_span_s"], m["history_unjudged_s"] = round(spanS, 0), round(unjudged, 0)
+	if len(days) > 0 && spanS > 0 && unjudged <= 0.05*spanS {
 		cs = append(cs, crit(histDayKnown, !loadUnknown))
 	}
 	return m, cs

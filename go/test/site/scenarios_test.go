@@ -62,7 +62,8 @@ var scenarios = []scenario{
 	{name: "s5s-25", dir: "s5s-surplus-auto-steps-25A", minutes: 5.2,
 		run: func(c *runCtx) (map[string]any, error) { return s5(c, 25, easeeSteps) }, judge: judgeS5},
 	{name: "s6-25", dir: "s6-inverter-offline-25A", minutes: 7.7,
-		run: func(c *runCtx) (map[string]any, error) { return s6(c, 25) }, judge: judgeS6},
+		run: func(c *runCtx) (map[string]any, error) { return s6(c, 25) }, judge: judgeS6,
+		tolerate: map[string]string{histNotTwice: histInverterOutHeld}},
 	{name: "s7-25", dir: "s7-restart-25A", minutes: 28,
 		run: func(c *runCtx) (map[string]any, error) { return s7(c, 25, false) }, judge: judgeS7,
 		tolerate: map[string]string{histHomeKnown: histCarStartMinute}},
@@ -73,7 +74,6 @@ var scenarios = []scenario{
 		run: func(c *runCtx) (map[string]any, error) { return s7(c, 25, true) }, judge: judgeS7,
 		known: map[string]string{
 			histHomeKnown: "the restart minute stays unknown: the car's power changes while Core is down, so the held value fails the balance and stays unknown until the charger reports (holdSourceIntervalTx)",
-			histDayKnown:  "that one unknown minute is over a tenth of the short run, so the day's Home use is unknown (maxSourceDayUnknownShare)",
 		}},
 	{name: "s8-60-25", dir: "s8-slow60-25A", minutes: 7.5, short: true,
 		run: func(c *runCtx) (map[string]any, error) { return s8(c, 25, 60) }, judge: judgeS8},
