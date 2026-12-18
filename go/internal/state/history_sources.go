@@ -49,12 +49,13 @@ type sourceCursor struct {
 	Start   int64
 	Sources HistorySources
 	// Held is each source's last known value. Its Missing names the sources
-	// not yet known since the cursor began. GridAt, PVAt and BatteryAt are
-	// when the site meter, PV and the battery were last known.
+	// not yet known since the cursor began. GridAt, PVAt, BatteryAt and
+	// V2XAt are when the site meter, PV, the battery and V2X were last known.
 	Held      *HistorySources `json:",omitempty"`
 	GridAt    int64           `json:",omitempty"`
 	PVAt      int64           `json:",omitempty"`
 	BatteryAt int64           `json:",omitempty"`
+	V2XAt     int64           `json:",omitempty"`
 }
 
 // sourceFlows pairs each source's flag with its value.
@@ -153,6 +154,9 @@ func (s *Store) recordSourceEnergyTx(ctx context.Context, tx *sql.Tx, p *History
 	if cur.Missing&MissingBattery == 0 {
 		last.BatteryAt = at
 	}
+	if cur.Missing&MissingV2X == 0 {
+		last.V2XAt = at
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO history_source_periods VALUES(?,?) ON CONFLICT(start_ms) DO UPDATE SET last_ms=excluded.last_ms`, last.Start, at); err != nil {
 		return err
 	}
@@ -170,11 +174,11 @@ func (s *Store) recordSourceEnergyTx(ctx context.Context, tx *sql.Tx, p *History
 
 // holdSourceIntervalTx holds the previous snapshot forward to this one. Do
 // not assign a newly arrived charger value to time before its receipt. A
-// source unknown in the snapshot keeps its last known value, the site meter
-// and the battery for at most the bridge budget. A battery port asleep at
-// its floor, or a BMS that stopped answering, has in fact stopped; holding
-// its last discharge longer counts it in Home use for hours. PV silent for
-// longer, or never seen since the cursor began, counts as the PV sources that
+// source unknown in the snapshot keeps its last known value, the site meter,
+// the battery and V2X for at most the bridge budget. A battery port asleep
+// at its floor, or a BMS or V2X charger that stopped answering, has in fact
+// stopped; holding its last discharge longer counts it in Home use for
+// hours. PV silent for longer, or never seen since the cursor began, counts as the PV sources that
 // still read, 0 W when none does: an inverter under snow, or one that lost its
 // link while the meter still reads. Only two fully measured snapshots a safe
 // tick apart, of one topology and one process, make a measured interval; every
@@ -191,7 +195,8 @@ func holdSourceIntervalTx(ctx context.Context, tx *sql.Tx, last sourceCursor, cu
 			// The snapshot's PV is what still reads, 0 W when nothing does.
 			held |= flag
 		case last.Held == nil || last.Held.Missing&flag != 0 || flag == MissingGrid && cur.AtMS-last.GridAt > maxSourceBridgeMS ||
-			flag == MissingBattery && cur.AtMS-last.BatteryAt > maxSourceBridgeMS:
+			flag == MissingBattery && cur.AtMS-last.BatteryAt > maxSourceBridgeMS ||
+			flag == MissingV2X && cur.AtMS-last.V2XAt > maxSourceBridgeMS:
 			missing, *w = missing|flag, 0
 		default:
 			*w = *sourceFlows(last.Held)[flag]
