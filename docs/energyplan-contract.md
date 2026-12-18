@@ -33,6 +33,14 @@ JSON reply per line to stdout. Diagnostics belong on stderr. Core serializes
 calls to each warm process and matches replies to requests. It kills a worker
 whose I/O exceeds the call deadline; a later call may start a fresh process.
 
+The worker in FTW's bundle is Energyplan's FTW build, licensed for use with
+FTW only (its `LICENSE.txt`). Core starts every worker process with the
+environment variable `FTW_SOLVER_CLIENT=ftw`. Without it the FTW build
+answers the handshake and refuses every other request with the error code
+`license_required`. Its handshake also reports `build`, which is `ftw`, and
+`license`, the license it ships under; FTW's bundle check rejects a worker
+that reports another build.
+
 The handshake identifies the worker, its version, protocol range and features.
 Protocol compatibility and supported features govern use, not matching Core
 and Energyplan release numbers. Current features are `champion`,
@@ -50,6 +58,8 @@ storage's per-slot maximum energy, and `storage_energy_targets` before
 sending a storage's energy targets.
 Core negotiates `demand_elapsed_hours` before sending a demand hour that
 starts before the first slot or ended by its execution start.
+Sourceful's internal builds also offer `balancing_reserves`. The FTW build
+does not, and Core does not send `balancing_reserves`.
 
 New optional request fields need capability negotiation or a paired update
 that preserves deployed clients. Unknown optimizer request fields are errors.
@@ -86,10 +96,13 @@ Legacy response names ending in `_ore` retain the caller's cost unit.
 `soc_pct` and `initial_soc_pct` carry percentages on the wire; Core converts
 them to fractions. Do not infer new units from an old field name.
 
-The worker supports up to 64 batteries and EVs combined and up to 32 shared
-forecast scenarios. Current FTW sends one deterministic horizon with its PV
-downside already applied. Energyplan must not add that margin a second time.
-Worker model support does not prove Core can execute every supported case.
+The FTW build plans at most 4 batteries and 4 EVs per site, counting V2X
+cars as EVs, and up to 32 shared forecast scenarios. It answers a larger
+site with `invalid_request`. Core's own planner holds one battery and one
+EV, so it cannot plan such a site either and keeps its last validated plan.
+Current FTW sends one deterministic horizon with its PV downside already
+applied. Energyplan must not add that margin a second time. Worker model
+support does not prove Core can execute every supported case.
 
 Physical capacity, device power, grid limits, allowed EV steps and mode rules
 are hard limits. Measured battery energy outside an operating band may recover

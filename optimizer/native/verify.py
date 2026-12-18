@@ -93,6 +93,16 @@ def check_public_tree():
             raise ValueError(f"Rust source/build metadata must stay private: {name}")
 
 
+def check_handshake(reply, manifest):
+    """The worker's handshake must be the pinned version's and, when it names
+    its build, Energyplan's FTW build: the one licensed for use with FTW.
+    Workers before the FTW build name none."""
+    if reply.get("protocol_version") != 1 or reply.get("version") != manifest["version"] or reply.get("forecast_protocol_version") != 1:
+        raise ValueError("Worker handshake does not match the pinned version")
+    if reply.get("build", "ftw") != "ftw":
+        raise ValueError(f"Worker is Energyplan's {reply['build']!r} build, not the FTW build FTW may bundle")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--host-binary", action="store_true")
@@ -111,9 +121,7 @@ def main():
         return
     result = subprocess.run([str(binary)], input='{"type":"handshake"}\n', capture_output=True,
                             text=True, check=True, timeout=5)
-    reply = json.loads(result.stdout)
-    if reply.get("protocol_version") != 1 or reply.get("version") != manifest["version"] or reply.get("forecast_protocol_version") != 1:
-        raise ValueError("Worker handshake does not match the pinned version")
+    check_handshake(json.loads(result.stdout), manifest)
     print(f"Verified Energyplan {manifest['version']}: {len(manifest['artifacts'])} platforms; {host_key()} handshake passed")
 
 

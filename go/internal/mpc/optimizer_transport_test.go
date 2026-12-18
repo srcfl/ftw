@@ -395,3 +395,43 @@ func TestProcessTransportKeepsCoreSecretsFromTheWorker(t *testing.T) {
 		t.Fatalf("the worker saw %q; want only the probe, not Core's secrets", line)
 	}
 }
+
+// Core names itself as the worker's client in every process it starts: the
+// FTW build of Energyplan answers only that client. A value Core inherited
+// does not reach the worker.
+func TestProcessTransportNamesCoreAsTheWorkersClient(t *testing.T) {
+	if os.Args[len(os.Args)-1] == "client-helper" {
+		values := []string{}
+		for _, kv := range os.Environ() {
+			if name, value, _ := strings.Cut(kv, "="); name == "FTW_SOLVER_CLIENT" {
+				values = append(values, value)
+			}
+		}
+		_, _ = os.Stdout.WriteString(strings.Join(values, ",") + "\n")
+		os.Exit(0)
+	}
+	t.Setenv("FTW_SOLVER_CLIENT", "other")
+	transport, err := NewProcessTransport(ProcessTransportConfig{
+		Command: []string{os.Args[0], "-test.run=^TestProcessTransportNamesCoreAsTheWorkersClient$", "--", "client-helper"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = transport.Close() })
+	for start := 0; start < 2; start++ {
+		// The second start is a fresh process, as after an idle stop.
+		if err := transport.ensureStartedLocked(); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		line, err := scanLine(ctx, transport.scanner)
+		cancel()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(line) != "ftw" {
+			t.Fatalf("start %d: the worker saw FTW_SOLVER_CLIENT %q; want only \"ftw\"", start, line)
+		}
+		transport.stopLocked()
+	}
+}
