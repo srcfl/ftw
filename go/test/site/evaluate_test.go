@@ -57,12 +57,23 @@ type ftwStatus struct {
 	LoadQuality *string              `json:"load_quality"`
 	LoadReason  *string              `json:"load_reason"`
 	LoadW       *float64             `json:"load_w"`
+	PlanNow     *ftwPlanNow          `json:"plan_now,omitempty"`
 	Energy      struct {
 		Today struct {
 			LoadWh         *float64 `json:"load_wh"`
 			HistoryQuality *string  `json:"history_quality"`
 		} `json:"today"`
 	} `json:"energy"`
+}
+
+// ftwPlanNow is the plan's quarter as /api/status shows it beside now:
+// + into the battery, + use.
+type ftwPlanNow struct {
+	Status          string  `json:"status"`
+	PlannedBatteryW float64 `json:"planned_battery_w"`
+	PlannedPVW      float64 `json:"planned_pv_w"`
+	PlannedLoadW    float64 `json:"planned_load_w"`
+	PlannedEVW      float64 `json:"planned_ev_w"`
 }
 
 // ftwDispatch is one battery order Core sent: + charge, - discharge.
