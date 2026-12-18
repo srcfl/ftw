@@ -17,11 +17,11 @@ func TestForecastSnowCoversThePanelsBeforeItIsMeasured(t *testing.T) {
 	night := day0.AddDate(0, 0, 20).Add(2 * time.Hour)
 	snowEnd := night
 	snow := 0.0
-	s.Snow = func(from, to time.Time) (float64, time.Time) {
+	s.Snow = func(from, to time.Time) []SnowHour {
 		if snowEnd.After(from) && !snowEnd.After(to) {
-			return snow, snowEnd
+			return []SnowHour{{End: snowEnd, Cm: snow}}
 		}
-		return 0, time.Time{}
+		return nil
 	}
 	noon := day0.AddDate(0, 0, 20).Add(11 * time.Hour)
 	if got := s.PredictStructural(noon, 5); got < 3500 {

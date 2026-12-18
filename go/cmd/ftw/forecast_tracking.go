@@ -475,7 +475,7 @@ func (f *forecastTracker) Snapshot(_ time.Time, weather []state.ForecastPoint) m
 		return mpc.ForecastInputs{Weather: []state.ForecastPoint{}, Load: prior.PredictNoTemp}
 	}
 	site.Options.ExpectedFlows = append([]telemetry.ForecastFlow(nil), site.Options.ExpectedFlows...)
-	pv := f.pv.ForecastSnapshot()
+	pv := f.pv.ForecastSnapshotAt(f.now())
 	load := f.load.Snapshot()
 	f.mu.Lock()
 	f.plannedUnconfirmed = false
@@ -778,6 +778,20 @@ func (f *forecastTracker) Snapshot(_ time.Time, weather []state.ForecastPoint) m
 		case f.queue <- job:
 		default:
 			slog.Warn("forecast archive queue full; issue unavailable for evaluation", "decision_id", decisionID)
+		}
+	}
+	// Panels under snow make nothing, whatever the weather or the primary
+	// forecast says: the provider's PV and the blend with it assume them clear.
+	if f.pv != nil {
+		resolve := in.Resolve
+		in.Resolve = func(ctx context.Context, base []mpc.Slot) []mpc.Slot {
+			out := resolve(ctx, base)
+			for i := range out {
+				if pv.Covered(time.UnixMilli(out[i].StartMs)) {
+					out[i].PVW = 0
+				}
+			}
+			return out
 		}
 	}
 	return in

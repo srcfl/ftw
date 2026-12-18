@@ -20,14 +20,22 @@ type ResidualObservation struct {
 // one issued horizon. Weather and clear-sky inputs come from the same caller's
 // frozen forecast. Revision hashes inference state, excluding capture time.
 type ForecastSnapshot struct {
-	Model       Model                 `json:"model"`
-	Residuals   []ResidualObservation `json:"residuals"`
-	Revision    string                `json:"revision"`
-	LatestInput time.Time             `json:"latest_input"`
-	CapturedAt  time.Time             `json:"captured_at"`
+	Model     Model                 `json:"model"`
+	Residuals []ResidualObservation `json:"residuals"`
+	// Snow is forecast snowfall from a day before capture to snowHorizon
+	// after it, so the frozen plan sees the snow that covers the panels.
+	Snow        []SnowHour `json:"snow,omitempty"`
+	Revision    string     `json:"revision"`
+	LatestInput time.Time  `json:"latest_input"`
+	CapturedAt  time.Time  `json:"captured_at"`
 }
 
 func (s *Service) ForecastSnapshot() ForecastSnapshot {
+	return s.ForecastSnapshotAt(time.Now())
+}
+
+// ForecastSnapshotAt captures at now: forecast snowfall is taken around it.
+func (s *Service) ForecastSnapshotAt(now time.Time) ForecastSnapshot {
 	var out ForecastSnapshot
 	if s == nil {
 		return out
@@ -43,8 +51,12 @@ func (s *Service) ForecastSnapshot() ForecastSnapshot {
 		}
 		s.Residuals.mu.Unlock()
 	}
-	out.CapturedAt = time.Now().UTC()
+	out.CapturedAt = now.UTC()
+	snow := s.Snow
 	s.mu.RUnlock()
+	if snow != nil {
+		out.Snow = snow(out.CapturedAt.Add(-snowCoverWindow), out.CapturedAt.Add(snowHorizon))
+	}
 	if out.Model.LastMs > 0 {
 		out.LatestInput = time.UnixMilli(out.Model.LastMs).UTC()
 	}
@@ -56,14 +68,27 @@ func (s *Service) ForecastSnapshot() ForecastSnapshot {
 	state, err := json.Marshal(struct {
 		Model     Model
 		Residuals []ResidualObservation
-	}{out.Model, out.Residuals})
+		Snow      []SnowHour
+	}{out.Model, out.Residuals, out.Snow})
 	if err == nil {
 		out.Revision = fmt.Sprintf("pv-legacy/%s/%x", FeatureHash(), sha256.Sum256(state))
 	}
 	return out
 }
 
+// snowHorizon is how far ahead a snapshot keeps forecast snowfall.
+const snowHorizon = 72 * time.Hour
+
+// Covered says whether the panels are covered at target: measured now, or
+// by forecast snow fallen since they last produced.
+func (s ForecastSnapshot) Covered(target time.Time) bool {
+	return s.Model.Covered() || snowCovered(s.Model, s.Snow, target)
+}
+
 func (s ForecastSnapshot) Structural(target time.Time, clearSkyWm2, cloudPct float64) float64 {
+	if s.Covered(target) {
+		return 0
+	}
 	return s.Model.Predict(clearSkyWm2, cloudPct, target)
 }
 

@@ -8,7 +8,7 @@ import (
 	"github.com/srcfl/ftw/go/internal/state"
 )
 
-// Stored snowfall is summed over the hours that end in the window, and rows
+// Stored snowfall is given for the hours that end in the window, and rows
 // fetched before a weather reset are left out.
 func TestForecastSnowfallSumsStoredHours(t *testing.T) {
 	st, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
@@ -26,11 +26,11 @@ func TestForecastSnowfallSumsStoredHours(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	got, last := forecastSnowfall(st, base, base.Add(4*time.Hour), 0)
-	if got != 5 || !last.Equal(base.Add(2*time.Hour)) {
-		t.Fatalf("got %.1f cm ending %s, want 5 cm ending 02:00", got, last)
+	got := forecastSnowfall(st, base, base.Add(4*time.Hour), 0)
+	if len(got) != 2 || got[0].Cm+got[1].Cm != 5 || !got[1].End.Equal(base.Add(2*time.Hour)) {
+		t.Fatalf("got %+v, want 2 and 3 cm ending 01:00 and 02:00", got)
 	}
-	if got, _ := forecastSnowfall(st, base, base.Add(4*time.Hour), 15); got != 3 {
-		t.Fatalf("after a weather reset got %.1f cm, want 3", got)
+	if got := forecastSnowfall(st, base, base.Add(4*time.Hour), 15); len(got) != 1 || got[0].Cm != 3 {
+		t.Fatalf("after a weather reset got %+v, want 3 cm", got)
 	}
 }

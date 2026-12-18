@@ -1408,7 +1408,7 @@ func main() {
 			return 0, false
 		}
 		pvSvc = pvmodel.NewService(st, tel, clearSkyFn, cloudFn, ratedPVW)
-		pvSvc.Snow = func(from, to time.Time) (float64, time.Time) {
+		pvSvc.Snow = func(from, to time.Time) []pvmodel.SnowHour {
 			return forecastSnowfall(st, from, to, forecastSettings.Snapshot().WeatherSinceMS)
 		}
 		pvSvc.SetForecastOptions(forecastSettings.Snapshot().Options)
