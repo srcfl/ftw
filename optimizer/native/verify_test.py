@@ -31,6 +31,16 @@ class BundleBoundaryTest(unittest.TestCase):
     def test_valid_bundle(self):
         self.assertEqual(verify_bundle(self.root)["product"], "energyplan")
 
+    def test_handshake_must_be_the_ftw_build(self):
+        manifest = {"version": "0.10.0"}
+        shake = {"protocol_version": 1, "forecast_protocol_version": 1, "version": "0.10.0"}
+        verify.check_handshake(shake, manifest)  # a worker before the FTW build names none
+        verify.check_handshake({**shake, "build": "ftw"}, manifest)
+        with self.assertRaisesRegex(ValueError, "not the FTW build"):
+            verify.check_handshake({**shake, "build": "internal"}, manifest)
+        with self.assertRaisesRegex(ValueError, "pinned version"):
+            verify.check_handshake({**shake, "version": "0.9.0", "build": "ftw"}, manifest)
+
     def test_platform_package_rejects_extra_platforms(self):
         with self.assertRaisesRegex(ValueError, "only its target platform"):
             verify_bundle(self.root, target="linux-arm64")

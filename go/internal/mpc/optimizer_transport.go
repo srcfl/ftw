@@ -165,17 +165,28 @@ var errOptimizerWorkerMissing = errors.New(
 // Home Assistant broker login the app passes.
 var workerSecretEnv = []string{"SUPERVISOR_TOKEN", "HASSIO_TOKEN", "FTW_HA_MQTT_PASSWORD"}
 
-// workerEnv is Core's environment without workerSecretEnv.
+// workerClientEnv names Core as the worker's client. The Energyplan worker
+// FTW bundles is its FTW build, licensed for use with FTW only: without this
+// variable it answers the handshake and refuses every other request with
+// license_required (docs/energyplan-contract.md). Every process Core starts
+// gets it, so a worker restarted after its idle timeout still has it.
+const (
+	workerClientName  = "FTW_SOLVER_CLIENT"
+	workerClientValue = "ftw"
+)
+
+// workerEnv is Core's environment without workerSecretEnv, with Core named
+// as the worker's client.
 func workerEnv(env []string) []string {
-	out := make([]string, 0, len(env))
+	out := make([]string, 0, len(env)+1)
 	for _, kv := range env {
 		name, _, _ := strings.Cut(kv, "=")
-		if slices.Contains(workerSecretEnv, name) {
+		if slices.Contains(workerSecretEnv, name) || name == workerClientName {
 			continue
 		}
 		out = append(out, kv)
 	}
-	return out
+	return append(out, workerClientName+"="+workerClientValue)
 }
 
 func (t *ProcessTransport) ensureStartedLocked() error {
