@@ -143,7 +143,6 @@ type Registry struct {
 	rec              map[string]*runningDriver
 	recoveryRequired map[string]bool
 	nextGeneration   uint64
-	lifecycleHook    func(name string)
 	lifecycleMu      sync.Mutex
 	lifecycleGates   map[string]*lifecycleGate
 	spawnRetries     map[string]*spawnRetry
@@ -229,14 +228,6 @@ func (r *Registry) acquireLifecycle(name string) func() {
 func (r *Registry) SetTroubleshootingMode(enabled bool) {
 	r.mu.Lock()
 	r.troubleshootingMode = enabled
-	r.mu.Unlock()
-}
-
-// SetLifecycleHook installs the callback used by API owners to clear state
-// before a driver instance is removed. The callback runs without r.mu held.
-func (r *Registry) SetLifecycleHook(hook func(name string)) {
-	r.mu.Lock()
-	r.lifecycleHook = hook
 	r.mu.Unlock()
 }
 
@@ -677,7 +668,7 @@ func actuationCapability(caps []string) bool {
 
 // legacyDriverRequiresDefaultMode is the start-time safety gate for bundled
 // and local drivers. A driver that can receive commands and claims an
-// actuation capability (or declares operator controls) must implement
+// actuation capability must implement
 // driver_default_mode so watchdog/shutdown have somewhere to hand the
 // hardware back. read_only drivers are reporting-only even if they stub
 // driver_command to refuse.
@@ -688,9 +679,6 @@ func legacyDriverRequiresDefaultMode(path string, hasCommand bool) (bool, error)
 	}
 	if entry.ReadOnly {
 		return false, nil
-	}
-	if len(entry.Controls) > 0 {
-		return true, nil
 	}
 	return hasCommand && actuationCapability(entry.Capabilities), nil
 }
@@ -1499,16 +1487,12 @@ func (r *Registry) removeLocked(name string, skipDefault, replacing bool) {
 		r.recoveryRequired[name] = true
 	}
 	delete(r.rec, name)
-	hook := r.lifecycleHook
 	r.mu.Unlock()
 	// A legacy Lua command may be looping after it has already written the
-	// device. Cancel it before waiting for the lifecycle callback or stop
-	// signal, otherwise restart and shutdown can wait forever for runLoop.
+	// device. Cancel it before waiting for the stop signal, otherwise
+	// restart and shutdown can wait forever for runLoop.
 	rd.cancelLifecycle()
 	rd.cancelActiveCommand()
-	if hook != nil {
-		hook(name)
-	}
 	rd.stop <- skipDefault
 	<-rd.done
 	if !skipDefault {
@@ -1539,7 +1523,7 @@ func (r *Registry) removeLocked(name string, skipDefault, replacing bool) {
 // Send dispatches a command JSON blob to a specific driver. Blocks until the
 // driver's runLoop processes it or ctx expires.
 func (r *Registry) Send(ctx context.Context, name string, payload []byte) error {
-	_, err := r.SendWithGeneration(ctx, name, payload)
+	_, err := r.sendWithGeneration(ctx, name, payload, 0, false, nil)
 	return err
 }
 
@@ -1559,15 +1543,6 @@ func (r *Registry) SendWithOutcome(ctx context.Context, name string, payload []b
 func (r *Registry) SendEVContinuation(ctx context.Context, name string, payload []byte, cycleID uint64) error {
 	_, err := r.sendWithGeneration(ctx, name, payload, cycleID, true, nil)
 	return err
-}
-
-// SendWithGeneration dispatches a command to the concrete running driver that
-// was selected for this call and returns that instance's generation. Selecting
-// the instance and recording its generation under the registry lock prevents a
-// caller from pairing a command sent to a replacement with an older status
-// snapshot.
-func (r *Registry) SendWithGeneration(ctx context.Context, name string, payload []byte) (uint64, error) {
-	return r.sendWithGeneration(ctx, name, payload, 0, false, nil)
 }
 
 func (r *Registry) sendWithGeneration(ctx context.Context, name string, payload []byte, cycleID uint64, checkEVHealth bool, outcome func(error)) (uint64, error) {

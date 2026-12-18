@@ -4,6 +4,10 @@ import (
 	"crypto/elliptic"
 	"errors"
 	"math/big"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -525,5 +529,48 @@ func TestOwnersHearOfANewOwner(t *testing.T) {
 	pair(t, b.id, apiauth.RoleOwner)
 	if heard != 1 {
 		t.Errorf("heard %d", heard)
+	}
+}
+
+// A grant stored before an op was removed loads without it: the agent keeps
+// the rest, and no list it is shown names an op the box cannot run.
+func TestAGrantDropsARemovedOpAtLoad(t *testing.T) {
+	id, keyPath := newIdentity(t)
+	now := time.UnixMilli(1_792_000_000_000)
+	id.SetClock(func() (time.Time, bool) { return now, true })
+	owner := pair(t, id, apiauth.RoleOwner)
+	signer := approvaltest.New()
+	f := protocol.SignedFor{BoxKey: id.StaticKey().Public(), DeviceID: owner.DeviceID}
+	if _, err := id.SetApprovalKey(owner.DeviceID, signer.KeySet(f, now.UnixMilli())); err != nil {
+		t.Fatal(err)
+	}
+	m := protocol.AgentAdd{Key: appKey(t), Role: apiauth.RoleAgent, Scopes: []string{protocol.ScopeGoalsRequest, protocol.ScopeLiveRead},
+		Ops: []string{protocol.OpSiteLimitsSet}, ExpiresAtMs: now.UnixMilli() + 1000, AtMs: now.UnixMilli()}
+	row, err := id.AddAgent(Approver{DeviceID: owner.DeviceID}, signer.Add(f, m))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	path := filepath.Join(filepath.Dir(keyPath), FileName)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	patched := strings.Replace(string(raw), `"ops":["site.limits.set"]`, `"ops":["driver.control","site.limits.set"]`, 1)
+	if patched == string(raw) {
+		t.Fatalf("no stored ops to patch: %s", raw)
+	}
+	if err := os.WriteFile(path, []byte(patched), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	again, err := LoadOrCreate(keyPath)
+	if err != nil {
+		t.Fatalf("a grant that names a removed op stopped the box: %v", err)
+	}
+	again.SetClock(func() (time.Time, bool) { return now, true })
+	got, ok := again.Agent(row.ID)
+	if !ok || !slices.Equal(got.Ops, []string{protocol.OpSiteLimitsSet}) {
+		t.Fatalf("ops after load = %v (%v), want only site.limits.set", got.Ops, ok)
 	}
 }

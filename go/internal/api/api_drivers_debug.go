@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -29,7 +30,6 @@ import (
 	"time"
 
 	"github.com/srcfl/ftw/go/internal/config"
-	"github.com/srcfl/ftw/go/internal/drivercontrol"
 	"github.com/srcfl/ftw/go/internal/drivers"
 	"github.com/srcfl/ftw/go/internal/telemetry"
 )
@@ -46,14 +46,6 @@ type driverDetailResp struct {
 	// Inverter is the driver's inverter stream, apart from Readings
 	// because no site sum includes it. Absent until the driver sends one.
 	Inverter *inverterDTO `json:"inverter,omitempty"`
-	// Controls are what this driver says an operator may command. Absent
-	// for every driver that only reports.
-	Controls []drivers.CatalogControl `json:"controls,omitempty"`
-	// Sensors are the metrics this driver says are a heat store's
-	// temperature. Absent for every driver that declares none.
-	Sensors []drivers.CatalogSensor `json:"sensors,omitempty"`
-	// Hold is the operator setting in force, if any, and when it ends.
-	Hold *drivercontrol.Hold `json:"hold,omitempty"`
 	// ControlState says whether Core has confirmed autonomous default mode.
 	// It must not call a failed default safe or settled.
 	ControlState driverControlStateResp `json:"control_state"`
@@ -146,16 +138,11 @@ func (s *Server) handleDriverDetail(w http.ResponseWriter, r *http.Request) {
 			resp.Identity = driverIdentityDTO{Make: make, SN: sn, MAC: mac, Endpoint: ep}
 		}
 	}
-	if entry := s.driverCatalogEntry(name); entry != nil {
-		resp.Controls = entry.Controls
-		resp.Sensors = entry.Sensors
-	}
-	resp.Hold = s.controlHolds.Active(name)
-	resp.ControlState = s.driverControlState(name, resp.Hold)
+	resp.ControlState = s.driverControlState(name)
 	writeJSON(w, 200, resp)
 }
 
-func (s *Server) driverControlState(name string, hold *drivercontrol.Hold) driverControlStateResp {
+func (s *Server) driverControlState(name string) driverControlStateResp {
 	if s.deps == nil || s.deps.Registry == nil {
 		return driverControlStateResp{State: "unknown"}
 	}
@@ -167,8 +154,6 @@ func (s *Server) driverControlState(name string, hold *drivercontrol.Hold) drive
 	switch {
 	case status.Blocked:
 		state = "default_recovery"
-	case hold != nil:
-		state = "held"
 	case status.DefaultConfirmed:
 		state = "default_confirmed"
 	}
@@ -180,48 +165,27 @@ func (s *Server) driverControlState(name string, hold *drivercontrol.Hold) drive
 	}
 }
 
-// driverControls returns the controls the configured driver `name` declares.
-//
-// The lookup goes name → configured lua path → catalog entry. A driver that
-// is configured but whose file no longer parses returns nothing, which is the
-// same answer as a driver that declares nothing. That is deliberate: a parse
-// failure belongs in the catalog endpoint, where an operator is looking at
-// driver files, not here.
-func (s *Server) driverControls(name string) []drivers.CatalogControl {
-	if entry := s.driverCatalogEntry(name); entry != nil {
-		return entry.Controls
-	}
-	return nil
-}
+// driverDefaultTimeout bounds a default sent without a caller deadline.
+const driverDefaultTimeout = 10 * time.Second
 
-// driverCatalogEntry is the catalog entry for the configured driver `name`,
-// or nil. See driverControls for why a parse failure is nil too.
-func (s *Server) driverCatalogEntry(name string) *drivers.CatalogEntry {
-	cfg, ok := s.configuredDriver(name)
-	if !ok || cfg.Lua == "" {
-		return nil
+// SendDriverDefault hands a driver back to its own default mode: the
+// watchdogs' safety path. A caller without a deadline gets 10 s.
+func (s *Server) SendDriverDefault(ctx context.Context, name string) error {
+	if s.deps == nil || s.deps.Registry == nil {
+		return errors.New("driver registry not available")
 	}
-	lua := cfg.Lua
-	// Config.ResolveDriverPaths normally makes lua absolute. Read that exact
-	// file first when it is available: a local overlay may contain the same
-	// filename as a deliberately selected managed or bundled driver.
-	if info, err := os.Stat(lua); err == nil && !info.IsDir() {
-		entry, err := drivers.ParseCatalogFile(lua)
-		if err != nil {
-			return nil
-		}
-		return &entry
+	if _, ok := s.deps.Registry.ControlStatus(name); !ok {
+		return fmt.Errorf("driver %q not found", name)
 	}
-
-	dir := s.deps.DriverDir
-	if dir == "" {
-		dir = filepath.Join(filepath.Dir(s.deps.ConfigPath), "drivers")
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	entries, err := drivers.LoadCatalogMulti(s.deps.UserDriverDir, s.managedDriverDir(), dir)
-	if err != nil {
-		return nil
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, driverDefaultTimeout)
+		defer cancel()
 	}
-	return drivers.EntryForDriver(entries, lua)
+	return s.deps.Registry.SendDefault(ctx, name)
 }
 
 func (s *Server) configuredDriver(name string) (config.Driver, bool) {

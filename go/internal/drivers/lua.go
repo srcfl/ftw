@@ -6,9 +6,9 @@
 //	driver_poll()          — called every N seconds; emit telemetry
 //	driver_command(c)      — receive a control command (JSON table)
 //	driver_cleanup()       — optional, called on shutdown
-//	driver_default_mode()  — required for a non-read-only driver that
-//	                         declares controls or a battery/PV/EV/V2X/heatpump
-//	                         command path; optional for reporting-only
+//	driver_default_mode()  — required for a non-read-only driver with a
+//	                         battery/PV/EV/V2X/heatpump command path;
+//	                         optional for reporting-only
 //
 // registerHost is the complete host API. writing-a-driver.md summarises it.
 // Canonical names plus Blixt L1 aliases (write, write_registers, now_ms):

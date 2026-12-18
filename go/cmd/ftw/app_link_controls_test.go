@@ -24,8 +24,6 @@ func TestControlsBeforeTheServerSayTheBoxIsStarting(t *testing.T) {
 		"clear":   late.ClearBatteryHold("", now),
 		"solar":   late.HoldSolar(control.PVManualHold{}, now),
 		"limits":  second(late.PrepareLimits(appproto.SiteLimits{})),
-		"control": second(late.PrepareDriverControl("a", "b", 1.0, time.Hour)),
-		"release": second(late.PrepareDriverRelease("a")),
 		"test":    second(late.PrepareSelfTest("a")),
 	} {
 		var r *appproto.ControlRefusal

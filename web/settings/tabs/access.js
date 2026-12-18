@@ -55,7 +55,6 @@
     "battery.reserve.set": "Change the backup reserve",
     "battery.soc_band.set": "Set a charge band for a time",
     "site.limits.set": "Change the power limits",
-    "driver.control": "Adjust a heat pump or other device",
     "battery.selftest.start": "Test a battery for about three minutes",
   };
 
@@ -378,7 +377,7 @@
   // gives them, as the box sent them. A charger or car goes by the name the
   // box gave it, and by its id only when the box no longer knows it. One the
   // registry does not name comes last, by its own name.
-  var NAMED_KINDS = ["loadpoint", "car", "source", "control", "control_value"];
+  var NAMED_KINDS = ["loadpoint", "car", "source"];
   function requestArgs(req, registry) {
     var known = ((registry && registry.agentArgs) || {})[req.op] || [];
     var args = req.args || {};

@@ -55,11 +55,8 @@ const registry = {
       { name: "peak_limit_w", label: "Import limit in peak shaving", kind: "power", unit: "W" },
       { name: "grid_target_w", label: "Grid power to aim for", kind: "power", unit: "W" },
     ],
-    "driver.control": [
-      { name: "id", label: "Device", kind: "source" },
-      { name: "control", label: "What to change", kind: "control" },
-      { name: "value", label: "New value", kind: "control_value" },
-      { name: "hold_s", label: "For how long", kind: "duration", unit: "s" },
+    "battery.selftest.start": [
+      { name: "id", label: "Battery", kind: "source" },
     ],
   },
 };
@@ -436,11 +433,11 @@ describe("a request waiting for the owner", () => {
     assert.deepEqual(rows({ import_ceiling_w: 0, peak_limit_w: 0 }), ["off", "0 W"]);
   });
 
-  it("shows a device, its control and the value as the box names them", () => {
-    const req = { op: "driver.control", args: { id: "0123456789abcdef", control: "set_offset", value: 2, hold_s: 28800 } };
+  it("shows a device as the box names it", () => {
+    const req = { op: "battery.selftest.start", args: { id: "0123456789abcdef" } };
     const rows = (names) => P.requestArgs({ ...req, names }, registry).map((r) => r.value);
-    assert.deepEqual(rows({ id: "heat", control: "Heat curve offset", value: "2 °C" }), ["heat", "Heat curve offset", "2 °C", "8 h"]);
-    assert.deepEqual(rows({}), ["0123456789abcdef", "set_offset", "2", "8 h"]);
+    assert.deepEqual(rows({ id: "Sungrow" }), ["Sungrow"]);
+    assert.deepEqual(rows({}), ["0123456789abcdef"]);
   });
 
   it("says how an approved request ended", () => {

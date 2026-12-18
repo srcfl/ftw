@@ -50,7 +50,6 @@ import (
 	"github.com/srcfl/ftw/go/internal/control"
 	"github.com/srcfl/ftw/go/internal/currency"
 	"github.com/srcfl/ftw/go/internal/devtools"
-	"github.com/srcfl/ftw/go/internal/drivercontrol"
 	"github.com/srcfl/ftw/go/internal/driverinventory"
 	"github.com/srcfl/ftw/go/internal/driverlab"
 	"github.com/srcfl/ftw/go/internal/driverrepo"
@@ -62,8 +61,6 @@ import (
 	"github.com/srcfl/ftw/go/internal/gatewayidentity"
 	"github.com/srcfl/ftw/go/internal/gridstate"
 	"github.com/srcfl/ftw/go/internal/ha"
-	"github.com/srcfl/ftw/go/internal/heatrun"
-	"github.com/srcfl/ftw/go/internal/heattwin"
 	"github.com/srcfl/ftw/go/internal/journal"
 	"github.com/srcfl/ftw/go/internal/loadmodel"
 	"github.com/srcfl/ftw/go/internal/loadpoint"
@@ -82,7 +79,6 @@ import (
 	"github.com/srcfl/ftw/go/internal/socfloor"
 	"github.com/srcfl/ftw/go/internal/state"
 	"github.com/srcfl/ftw/go/internal/telemetry"
-	"github.com/srcfl/ftw/go/internal/thermaltwin"
 	"github.com/srcfl/ftw/go/protocol/cloudwire"
 )
 
@@ -1044,14 +1040,6 @@ func main() {
 	// the telemetry store + state DB are wired. Closure capture
 	// works because Go closes over the variable, not its value.
 	var loadSvc *loadmodel.Service
-	// Likewise constructed further down; the applier hands it the zones a
-	// changed configuration or driver catalog declares.
-	var thermalTwins *thermaltwin.Service
-	heatCat := &heatCatalog{}
-	var heatSvc *heatrun.Service
-	// One set of control holds for the API and the heat control, so a
-	// planned value and an operator's hold share a lock and an expiry.
-	controlHolds := drivercontrol.New(func() drivercontrol.Registry { return reg })
 
 	// Caller holds forecastConfigMu for a live transition. Keep persisted state
 	// intact during a short unconfirmed startup; only confirmed live bindings
@@ -1193,10 +1181,6 @@ func main() {
 		}
 		observeOnly = config.ObserveOnlyDriverSet(newCfg)
 		capMu.Unlock()
-		if thermalTwins != nil {
-			thermalTwins.SetZones(thermalTwinZones(newCfg.Drivers, reloadCatalog, newCfg.Heat))
-		}
-		heatCat.set(newCfg.Drivers, reloadCatalog)
 		warnIfEVHasBatteryCapacity(newCfg.Drivers, newCfg.Loadpoints, reloadCatalog)
 
 		// Swap inverter-group tags (#143) and per-driver power
@@ -1474,71 +1458,9 @@ func main() {
 	defer loadSvc.Stop()
 	slog.Info("loadmodel started", "peak_w", loadPeakW, "quality", loadSvc.Model().Quality())
 
-	// ---- Thermal twins, shadow only (docs/adr/0012) ----
-	// Learns each declared room sensor's inertia and heat response from the
-	// same outdoor temperature as the load model. It reads and stores, and
-	// nothing plans or dispatches from it.
-	//
-	// The zones come from the catalog already loaded for the drivers, here
-	// and again whenever a saved configuration reloads it, so the service
-	// reads no driver file itself.
-	twinDrivers := func() []config.Driver {
-		cfgMu.RLock()
-		defer cfgMu.RUnlock()
-		return append([]config.Driver(nil), cfg.Drivers...)
-	}
-	thermalTwins = thermaltwin.NewService(st, tel)
-	thermalTwins.Temp = loadSvc.Temp
-	thermalTwins.SetZones(thermalTwinZones(twinDrivers(), driverCatalog, func() *config.Heat { cfgMu.RLock(); defer cfgMu.RUnlock(); return cfg.Heat }()))
-	thermalTwins.PowerDrivers = func() []string { return thermalTwinPowerDrivers(twinDrivers()) }
-	thermalTwins.Start(ctx)
-	defer thermalTwins.Stop()
-
-	// One model with a challenger for the pump, the rooms and the floors. It
-	// runs only where the owner has put a heat-twin.json, and commands nothing.
-	heatTwin := &heattwin.Service{Dir: dataDir, Tele: tel, Outdoor: loadSvc.Temp, Flow: func(driver, kind string) (float64, time.Time, bool) {
-		t, ok := map[string]telemetry.DerType{"meter": telemetry.DerMeter, "pv": telemetry.DerPV, "battery": telemetry.DerBattery, "ev": telemetry.DerEV}[kind]
-		if !ok {
-			return 0, time.Time{}, false
-		}
-		return tel.LivePower(driver, t)
-	}}
-	heatTwin.Start(ctx)
-	defer heatTwin.Stop()
-
-	// ---- Heat control (docs/adr/0012) ----
-	// Plans the owner's heat.zones every quarter. It writes nothing unless
-	// heat.write is on, and then only through the shared control holds.
-	heatCat.set(twinDrivers(), driverCatalog)
-	heatSvc = heatrun.New(heatrun.Inputs{
-		Config: func() *config.Heat {
-			cfgMu.RLock()
-			defer cfgMu.RUnlock()
-			return cfg.Heat
-		},
-		Twins:  thermalTwins.Snapshot,
-		Latest: tel.LatestMetric,
-		Prices: heatPrices(st, func() string {
-			cfgMu.RLock()
-			defer cfgMu.RUnlock()
-			if cfg.Price == nil {
-				return ""
-			}
-			return cfg.Price.Zone
-		}),
-		Outdoor: heatOutdoor(st, func() int64 { return forecastSettings.Snapshot().WeatherSinceMS }),
-		Control: heatCat.control,
-		Writer:  heatrun.HoldsWriter{Holds: controlHolds},
-		// Every plan and how the slot before it came out, for checking the
-		// planner against the house before heat.write is trusted.
-		Shadow: &heatrun.JSONLLog{Path: filepath.Join(dataDir, "heat-shadow.jsonl"), MaxBytes: 32 << 20},
-		SiteFresh: func() bool {
-			meter, watchdog := siteMeterWatchdog(cfgMu, cfg)
-			return meter != "" && !tel.IsStale(meter, telemetry.DerMeter, watchdog)
-		},
-	})
-	heatSvc.Start(ctx)
-	defer heatSvc.Stop()
+	// Core plans no heat (VISION, "Comfort and heat"). What its heat control
+	// stored goes; heat and temperature readings keep feeding the forecast.
+	forgetHeatControl(st, dataDir)
 
 	// ---- Start OCPP 1.6J Central System (optional) ----
 	// Chargers dial us, so there is nothing to add to cfg.Drivers and no Lua
@@ -2639,7 +2561,7 @@ func main() {
 	}
 	appEnroll, appUplink, appLinkEnabled, appLinkErr := startAppLink(
 		ctx, cfg, identityKeyPath, boxID, Version,
-		st, tel, mpcSvc, heatSvc, lpMgr, lpController, carsRT, priceSvc, ctrl, ctrlMu, plannerPrefs,
+		st, tel, mpcSvc, lpMgr, lpController, carsRT, priceSvc, ctrl, ctrlMu, plannerPrefs,
 		controlRev, appLinkWatchdog, liveMeasurementOptions, appAPI, appCloud, agents, pvRated,
 	)
 	// The house password's lock, the one answer to whether it is on: Core
@@ -2799,10 +2721,6 @@ func main() {
 		PlannerPrefs:     plannerPrefs,
 		PVModel:          pvSvc,
 		LoadModel:        loadSvc,
-		ThermalTwin:      thermalTwins,
-		HeatTwin:         heatTwin,
-		HeatPlan:         heatSvc,
-		ControlHolds:     controlHolds,
 		ForecastLearning: forecastTrackerSvc,
 		Loadpoints:       lpMgr,
 		Cars:             carsRT,
