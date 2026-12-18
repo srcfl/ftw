@@ -181,6 +181,10 @@ func TestLiveLoadFailedReadHoldsValueAsEstimate(t *testing.T) {
 	if f := s.ForecastMeasurementNow("sdm", ForecastOptions{}); !f.Valid || f.Reason != "" || f.HouseholdW != 4140 {
 		t.Fatalf("history qualification changed: valid=%t %q %v", f.Valid, f.Reason, f.HouseholdW)
 	}
+	// It marks the held sources, so history can bound them.
+	if f := s.ForecastMeasurementNow("sdm", ForecastOptions{}); !f.Sources["sungrow:battery"].Held || f.Sources["sdm:meter"].Held {
+		t.Fatalf("held sources: %+v", f.Sources)
+	}
 
 	// Errors go on past degraded, then the watchdog drops the held flows.
 	// Every later failed read keeps them dropped.
