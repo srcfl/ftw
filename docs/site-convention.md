@@ -60,9 +60,10 @@ process stops and topology changes cannot become measured zero.
 
 History has two layers. Display is forgiving: an unknown battery or EV
 source holds its last known value, and the site meter, a writer pause or a
-Core restart holds for at most two minutes. An unknown PV source holds for
-two minutes too, then counts as 0 W, such as an inverter under snow; if the
-balance then says the household feeds the site, the minute is unknown.
+Core restart holds for at most two minutes. An unknown PV source holds only
+across a missed read, 15 seconds from its last reading; then it counts as the
+PV that still reads, 0 W when none does, such as an inverter under snow; if
+the balance then says the household feeds the site, the minute is unknown.
 Every such minute is marked
 `EstimatedLoad`, and readers never clear the mark. A day's flow is unknown only
 when it is unknown or unrecorded for more than a tenth of the range;
