@@ -116,7 +116,7 @@ type houseMinute struct {
 	exp      float64
 	allRead  int     // seconds FTW answered and every driver read
 	out      bool    // a second Core was down or a driver did not read
-	stale    float64 // the longest any second waited for FTW's last site-meter reading
+	stale    float64 // the longest gap between two of FTW's site-meter readings that a second of it lies in
 	devOut   bool    // a second the inverter's driver did not read while Core ran
 	evStep   bool    // a charger stepped by over 1 kW
 	evStepWh float64 // what its steps may book as Home use
@@ -167,6 +167,15 @@ const evStepS = 10.0
 func (d *runData) houseMinutes() (map[int64]*houseMinute, []int64) {
 	out := map[int64]*houseMinute{}
 	var keys []int64
+	// next[i] is the time of the first meter reading at or after sample i.
+	next := make([]float64, len(d.samples))
+	nextOK := math.Inf(1)
+	for i := len(d.samples) - 1; i >= 0; i-- {
+		if meterRead(d.samples[i]) {
+			nextOK = d.samples[i].T
+		}
+		next[i] = nextOK
+	}
 	lastOK := math.Inf(-1)
 	for i, r := range d.samples {
 		k := int64(math.Floor(r.T / 60))
@@ -195,7 +204,9 @@ func (d *runData) houseMinutes() (map[int64]*houseMinute, []int64) {
 		if meterRead(r) {
 			lastOK = r.T
 		}
-		m.stale = math.Max(m.stale, r.T-lastOK)
+		// Core may hold a gap of at most histHoldS as a whole; a longer
+		// one is unknown throughout, also its first two minutes.
+		m.stale = math.Max(m.stale, next[i]-lastOK)
 		if allRead(r) {
 			m.allRead++
 		} else {
