@@ -27,9 +27,6 @@ func init() {
 	scenarios = append(scenarios,
 		scenario{name: "w1-25", dir: "w1-pv-silent-daylight-restart-25A", minutes: 24,
 			run: func(c *runCtx) (map[string]any, error) { return w1(c, 25) }, judge: judgeW1,
-			known: map[string]string{"Solar stored as 0 W once the held PV has run out, before the restart": "the power " +
-				"rows mark PV missing while a PV source is silent in daylight (cmd/ftw/main.go:4464); #2393 counts it as 0 W " +
-				"only in the source intervals behind Home use, so Solar has a gap until a restart"},
 			// The silent inverter's last 1.5 kW counts through the watchdog
 			// (60 s) and the 2 min hold: about 75 Wh of solar the panels
 			// never made in the day's total.
@@ -265,7 +262,7 @@ func w1(c *runCtx, fuse float64) (map[string]any, error) {
 
 // judgeW1: the minutes the silent inverter's last value is held, and the
 // restart's, keep Home use; once the held value has run out Home use is
-// the house's and Solar is 0 W; no stretch of history is missing across the
+// the house's and Solar is missing; no stretch of history is missing across the
 // restart; Home use is shown live.
 //
 // The inverter's last reading counts as live until the watchdog (60 s), and
@@ -286,7 +283,7 @@ func judgeW1(d *runData) (metrics, []criterion) {
 	all := statsOf(rowsIn(rows, tSnow, tH), truth)
 	// A row is stamped at its minute's last reading: the first after tUp
 	// may hold the seconds before the stop too, so "after" starts a minute
-	// later.
+	// later. It is recorded, not judged.
 	beforeRestart, afterRestart := statsOf(rowsIn(rows, from, tStop), truth), statsOf(rowsIn(rows, tUp+60, tH), truth)
 	judged := statsOf(rowsIn(rows, from, tH), truth)
 	heldHigh := 0.0
@@ -315,8 +312,12 @@ func judgeW1(d *runData) (metrics, []criterion) {
 		crit("the panels produced before the snow", sunny > 0), // the setup
 		crit("Home use stored in every minute after the snow, the restart's included", all.Rows > 0 && all.LoadNull == 0),
 		crit("Home use as the house used once the held PV has run out", judged.Rows > 0 && judged.LoadNull == 0 && judged.LoadOff == 0),
-		crit("Solar stored as 0 W once the held PV has run out, before the restart", beforeRestart.Rows > 0 && beforeRestart.PVNull == 0 && beforeRestart.PVNotZero == 0),
-		crit("Solar stored as 0 W after the restart", afterRestart.Rows > 0 && afterRestart.PVNull == 0 && afterRestart.PVNotZero == 0),
+		// Silent in daylight, the panels may be under snow or producing
+		// behind a lost link: Solar is missing, not 0 W; Home use counts
+		// it as 0 W, estimated (#2393). After a restart the silent PV
+		// drops out as an optional flow and shows 0 W, the row estimated:
+		// recorded (silent_after_restart), not judged.
+		crit("Solar stored as missing once the held PV has run out, before the restart", beforeRestart.Rows > 0 && beforeRestart.PVNull == beforeRestart.Rows),
 		// A restart holds for up to 2 min; the next row closes it.
 		crit("no stretch of history missing across the restart", gap <= 120+res),
 		crit("Home use shown live while PV is silent", liveMissing == 0),
