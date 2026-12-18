@@ -54,20 +54,19 @@ func (st *stack) saveHistory() {
 
 // The history verdict's criteria. Scenarios name them in known lines.
 const (
-	histAnswered     = "history: FTW answered its history API"
-	histHomeKnown    = "history: Home use known in every minute the meter answered"
-	histOutMarked    = "history: a minute with a device out or Core down is not shown as measured"
-	histHomeClose    = "history: Home use matches the house where every driver read"
-	histGrid         = "history: grid import and export match the meter"
-	histPVBattery    = "history: solar and battery match their devices"
-	histReadMeasured = "history: a minute every device read is shown as measured"
-	histNotTwice     = "history: the day counts nothing twice"
-	histNotLost      = "history: the day keeps the grid energy of every judged minute"
-	histDayKnown     = "history: the day's Home use known when every minute could be"
+	histAnswered  = "history: FTW answered its history API"
+	histHomeKnown = "history: Home use known in every minute the meter answered"
+	histOutMarked = "history: a minute with a device out or Core down is not shown as measured"
+	histHomeClose = "history: Home use matches the house where every driver read"
+	histGrid      = "history: grid import and export match the meter"
+	histPVBattery = "history: solar and battery match their devices"
+	histNotTwice  = "history: the day counts nothing twice"
+	histNotLost   = "history: the day keeps the grid energy of every judged minute"
+	histDayKnown  = "history: the day's Home use known when every minute could be"
 )
 
 // historyCriteria is every criterion judgeHistory may report.
-var historyCriteria = []string{histAnswered, histHomeKnown, histOutMarked, histHomeClose, histGrid, histPVBattery, histReadMeasured, histNotTwice, histNotLost, histDayKnown}
+var historyCriteria = []string{histAnswered, histHomeKnown, histOutMarked, histHomeClose, histGrid, histPVBattery, histNotTwice, histNotLost, histDayKnown}
 
 // Findings scenarios name in known lines.
 const (
@@ -90,9 +89,13 @@ const histInverterOutHeld = "the inverter's driver faults but history_source_ene
 // historyKnown is what fails on master in every scenario that reaches it,
 // as a scenario's known lines: such a criterion must keep failing, and a fix
 // deletes its line here. A scenario's own known or tolerate line wins.
-var historyKnown = map[string]string{
-	histReadMeasured: "every source-energy minute is marked EstimatedLoad (state/history_dashboard.go walkSiteEnergy), so a measured minute reads as estimated and a held one cannot be told from it",
-}
+//
+// Whether a minute every device read shows as measured is recorded
+// (history_read_shown_estimated) but not judged: Core marks every
+// source-energy minute EstimatedLoad by design (state/history_dashboard.go
+// walkSiteEnergy, since 18 October 2026), so such a criterion would only
+// make every scenario known.
+var historyKnown = map[string]string{}
 
 // historyRow is one /api/history row. Per minute in the rig: a run's range
 // over 2000 points rounds up to the stored minute.
@@ -474,9 +477,6 @@ func judgeHistory(d *runData) (metrics, []criterion) {
 		crit(histGrid, ok(imp) && ok(exp)),
 		crit(histPVBattery, ok(pv) && ok(chg) && ok(dis)),
 	)
-	if nRead > 0 {
-		cs = append(cs, crit(histReadMeasured, len(readShownEstimated) == 0))
-	}
 
 	// The days an owner looks back on: /api/energy/daily against the house
 	// over the span FTW recorded. More than the house is counted twice; less

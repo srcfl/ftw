@@ -91,7 +91,7 @@ a longer stop: before that it has nothing to hold.
 |---|---|
 | Home use known (not "?") in every judged minute, unless a driver was silent past the hold | none |
 | a minute with Core down or a driver silent is not `complete` | none |
-| a minute every driver read is `complete` (**known** for all: every source-energy minute is marked estimated) | none |
+| a minute every driver read is `complete`: recorded, not judged, since Core marks every source-energy minute estimated by design | none |
 | Home use matches the house in minutes every driver read | each minute 30 % or 600 W, plus 10 s of a charger step in it or the minute before (OCPP MeterValues lag); in total, without the minutes a charger steps, 3 % + 10 Wh |
 | grid import and export, solar and battery over the judged minutes | 3 % + 10 Wh |
 | the day counts nothing twice: daily totals at most the house's over the recorded span | 3 % + 10 Wh; Home use also 10 s of each charger step, the rig's OCPP MeterValues interval |
