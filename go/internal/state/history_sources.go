@@ -162,10 +162,11 @@ func (s *Store) recordSourceEnergyTx(ctx context.Context, tx *sql.Tx, p *History
 // not assign a newly arrived charger value to time before its receipt. A
 // source unknown in the snapshot keeps its last known value, the site meter
 // for at most the bridge budget. PV silent for longer, or never seen since
-// the cursor began, counts as 0 W: an inverter under snow, or one that lost
-// its link while the meter still reads. Only two fully measured snapshots a
-// safe tick apart, of one topology and one process, make a measured interval;
-// every other interval carries EstimatedLoad, which readers never clear.
+// the cursor began, counts as the PV sources that still read, 0 W when none
+// does: an inverter under snow, or one that lost its link while the meter
+// still reads. Only two fully measured snapshots a safe tick apart, of one
+// topology and one process, make a measured interval; every other interval
+// carries EstimatedLoad, which readers never clear.
 // It returns the held or assumed sources the balance rejected.
 func holdSourceIntervalTx(ctx context.Context, tx *sql.Tx, last sourceCursor, cur sourceReceipt) (HistoryMissing, error) {
 	v := last.Sources
@@ -175,7 +176,7 @@ func holdSourceIntervalTx(ctx context.Context, tx *sql.Tx, last sourceCursor, cu
 		switch {
 		case v.Missing&flag == 0:
 		case flag == MissingPV && (last.Held == nil || last.Held.Missing&flag != 0 || cur.AtMS-last.PVAt > maxSourceBridgeMS):
-			*w = 0
+			// The snapshot's PV is what still reads, 0 W when nothing does.
 			held |= flag
 		case last.Held == nil || last.Held.Missing&flag != 0 || flag == MissingGrid && cur.AtMS-last.GridAt > maxSourceBridgeMS:
 			missing, *w = missing|flag, 0

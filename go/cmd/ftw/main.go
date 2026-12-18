@@ -4552,8 +4552,11 @@ func historySources(reading telemetry.ForecastReading) *state.HistorySources {
 	for flag, w := range map[state.HistoryMissing]*float64{state.MissingGrid: &p.GridW, state.MissingPV: &p.PVW, state.MissingBattery: &p.BatteryW, state.MissingEV: &p.EVW, state.MissingV2X: &p.V2XW} {
 		if math.IsNaN(*w) || math.IsInf(*w, 0) {
 			p.Missing |= flag
+			*w = 0
 		}
-		if p.Missing&flag != 0 {
+		// Unknown PV keeps the sum of the PV sources that still read: with
+		// one of two inverters silent, the other's production is evidence.
+		if p.Missing&flag != 0 && flag != state.MissingPV {
 			*w = 0
 		}
 	}
