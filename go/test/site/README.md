@@ -27,7 +27,7 @@ make siterig                          # the short set, two lanes
 make siterig-full                     # every scenario
 make siterig-fast SITERIG_LANES=10    # every scenario, five times as fast
 make siterig SITERIG_SET=s1-25,s9-25  # named scenarios
-make siterig-replay REPLAY_DIR=~/.local/share/ftw-research/days/v1  # real days, nightly
+make siterig-replay                   # real households' days, nightly
 make siterig-coverage CATALOG=../reports/felkatalog/catalog.yaml
 make siterig-judge DIR=/tmp/ftw-site-123  # judge a recorded run again
 ```
@@ -43,7 +43,7 @@ make siterig-judge DIR=/tmp/ftw-site-123  # judge a recorded run again
 | `FTW_SITE_DEVSIM_SRC` | a device-simulator checkout at the pinned commit; without it the test clones the pin into the user cache |
 | `FTW_SITE_FTW_BIN`, `FTW_SITE_DEVSIM_BIN` | prebuilt binaries |
 | `FTW_SITE_CATALOG` | the fault catalog, for `TestCatalogCoverage` |
-| `FTW_SITE_REPLAY_DIR` | the households' research days (`<research_id>/ftw-*.json.gz`) the `replay` set reads; unset, the replays skip |
+| `FTW_RESEARCH_DATA` | the households' research days (`<research_id>/YYYY-MM-DD.json`) the `replay` set reads; unset, `~/.local/share/ftw-research/episodes` where it exists, else the replays skip |
 | `FTW_SITE_REPLAY_HOURS` | replay only the first hours of each day, for a quick look (default 24) |
 | `FTW_SITE_JUDGE` | a results directory: `TestJudge` judges its runs again with the criteria as they are now, random seeds included (from each run's `plan.json`), and rewrites their `result.json` and the summary |
 

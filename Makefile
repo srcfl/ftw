@@ -145,14 +145,15 @@ siterig-fast:
 # Real households' days (go/test/site/replay_test.go): one each of winter,
 # summer, snow, high load and gaps, a whole day each on a clock REPLAY_SPEED
 # times as fast. Nightly, not per pull request: about 75 min a day at 20x.
-# REPLAY_DIR is the research days' directory; the days are private and
-# never enter the repository, and without it the replays skip. The test's
+# FTW_RESEARCH_DATA is the research days' directory (default
+# ~/.local/share/ftw-research/episodes where it exists); the days are private
+# and never enter the repository, and without them the replays skip. The test's
 # own timeout runs on the fast clock too.
 REPLAY_SPEED ?= 20
 REPLAY_SET ?= replay
 siterig-replay: drivers-present
 	overlay=$$(cd go && go run ./test/site/runner -overlay $(REPLAY_SPEED)) && \
-		cd go && GOFLAGS="$(GOFLAGS) -overlay=$$overlay" FTW_SITE=$(REPLAY_SET) FTW_SITE_REPLAY_DIR=$(REPLAY_DIR) \
+		cd go && GOFLAGS="$(GOFLAGS) -overlay=$$overlay" FTW_SITE=$(REPLAY_SET) \
 		FTW_SITE_LANES=$(SITERIG_LANES) go test -count=1 -timeout 200h -run 'TestSite$$' -v ./test/site/
 
 # Random cases: SEED=n replays one, COUNT=m runs m seeds from SEED.

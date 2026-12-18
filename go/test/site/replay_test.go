@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -22,10 +23,14 @@ import (
 // A replay scenario runs one day a household shared for research (schema
 // contract/research-episode-v1.schema.json): its load and solar each
 // quarter drive the house, its prices go through the price server, and its
-// battery and fuse size the house. The days are private. They are read from
-// FTW_SITE_REPLAY_DIR (one directory per household, a gzip JSON file per
-// day) and never copied: a run keeps only what its verdict needs, in its
+// battery and fuse size the house. The days are private. They are read where they lie and
+// never copied: a run keeps only what its verdict needs, in its
 // own run directory, and names a day by its kind, not its household or date.
+//
+// FTW_RESEARCH_DATA is the shared copy of the days, one directory per
+// household and a JSON file per day (<research_id>/YYYY-MM-DD.json; .json.gz
+// is read too). Unset, it is ~/.local/share/ftw-research/episodes where that
+// exists; without either the replays skip.
 
 // replayKinds are the kinds of day the sample takes, one day each.
 var replayKinds = []string{"winter", "summer", "snow", "highload", "gaps"}
@@ -74,12 +79,16 @@ func readEpisode(path string) (*replayEpisode, error) {
 		return nil, err
 	}
 	defer f.Close()
-	z, err := gzip.NewReader(f)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", filepath.Base(path), err)
+	var rd io.Reader = f
+	if strings.HasSuffix(path, ".gz") {
+		z, err := gzip.NewReader(f)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", filepath.Base(path), err)
+		}
+		rd = z
 	}
 	var ep replayEpisode
-	if err := json.NewDecoder(z).Decode(&ep); err != nil {
+	if err := json.NewDecoder(rd).Decode(&ep); err != nil {
 		return nil, fmt.Errorf("%s: %w", filepath.Base(path), err)
 	}
 	if len(ep.LoadW) != quartersPerDay || len(ep.PVW) != quartersPerDay || len(ep.BuyOre) != quartersPerDay || len(ep.SellOre) != quartersPerDay {
@@ -125,10 +134,12 @@ func replayable(ep *replayEpisode) bool {
 
 // replayDays reads every day under dir that can be replayed.
 func replayDays(dir string) ([]replayDay, error) {
-	files, err := filepath.Glob(filepath.Join(dir, "*", "*.json.gz"))
+	files, err := filepath.Glob(filepath.Join(dir, "*", "*.json"))
 	if err != nil {
 		return nil, err
 	}
+	gz, _ := filepath.Glob(filepath.Join(dir, "*", "*.json.gz"))
+	files = append(files, gz...)
 	sort.Strings(files)
 	var out []replayDay
 	for _, f := range files {
@@ -201,7 +212,7 @@ func pickReplayDays(days []replayDay) map[string]replayDay {
 }
 
 // replaySet parses FTW_SITE=replay (every kind) or replay:<kind>,<kind>.
-// Without FTW_SITE_REPLAY_DIR each is skipped.
+// Without the research data each is skipped.
 func replaySet(which string) ([]scenario, bool) {
 	var kinds []string
 	switch {
@@ -212,13 +223,13 @@ func replaySet(which string) ([]scenario, bool) {
 	default:
 		return nil, false
 	}
-	dir := os.Getenv("FTW_SITE_REPLAY_DIR")
+	dir := researchDataDir()
 	var picked map[string]replayDay
 	skip := ""
 	if dir == "" {
-		skip = "FTW_SITE_REPLAY_DIR is not set: the households' days are private and not in the repository"
+		skip = "FTW_RESEARCH_DATA is not set: the households' days are private and not in the repository"
 	} else if days, err := replayDays(dir); err != nil || len(days) == 0 {
-		skip = fmt.Sprintf("no replayable day in FTW_SITE_REPLAY_DIR (%v)", err)
+		skip = fmt.Sprintf("no replayable day in FTW_RESEARCH_DATA (%v)", err)
 	} else {
 		picked = pickReplayDays(days)
 	}
@@ -240,6 +251,23 @@ func replaySet(which string) ([]scenario, bool) {
 	return out, true
 }
 
+// researchDataDir is FTW_RESEARCH_DATA, else the default copy if it
+// exists, else "".
+func researchDataDir() string {
+	if d := os.Getenv("FTW_RESEARCH_DATA"); d != "" {
+		return d
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	d := filepath.Join(home, ".local", "share", "ftw-research", "episodes")
+	if st, err := os.Stat(d); err == nil && st.IsDir() {
+		return d
+	}
+	return ""
+}
+
 // recordedReplay is each replay recorded in dir, for TestJudge: the verdict
 // reads only the run directory.
 func recordedReplay(dir string) []scenario {
@@ -253,18 +281,23 @@ func recordedReplay(dir string) []scenario {
 	return out
 }
 
-// nextDayPath is the household's next day's file, if it shared it.
+// nextDayPath is the household's next day's file, if it shared it:
+// YYYY-MM-DD.json, or the older ftw-<id>-dYYYYMMDD.json.gz.
 func nextDayPath(path string) string {
 	base := filepath.Base(path)
-	i := strings.LastIndex(base, "-d")
-	if i < 0 || len(base) < i+10 {
+	var next string
+	if day, err := time.Parse("2006-01-02.json", base); err == nil {
+		next = day.AddDate(0, 0, 1).Format("2006-01-02.json")
+	} else if i := strings.LastIndex(base, "-d"); i >= 0 && len(base) >= i+10 {
+		day, err := time.Parse("20060102", base[i+2:i+10])
+		if err != nil {
+			return ""
+		}
+		next = base[:i+2] + day.AddDate(0, 0, 1).Format("20060102") + base[i+10:]
+	} else {
 		return ""
 	}
-	day, err := time.Parse("20060102", base[i+2:i+10])
-	if err != nil {
-		return ""
-	}
-	next := filepath.Join(filepath.Dir(path), base[:i+2]+day.AddDate(0, 0, 1).Format("20060102")+base[i+10:])
+	next = filepath.Join(filepath.Dir(path), next)
 	if _, err := os.Stat(next); err != nil {
 		return ""
 	}
