@@ -34,8 +34,9 @@ const (
 
 // dayUnplannedExportWh is how much battery energy a day may send to the grid
 // in slots whose plan did not sell from the battery: the dispatch trim's
-// transients, not a decision.
-const dayUnplannedExportWh = 100
+// transients, a median 45 Wh and a 95th percentile near 110 Wh a day over
+// the shared days, not a decision.
+const dayUnplannedExportWh = 200
 
 // dayResult is one run's outcome. Costs are in öre over the scored slots.
 type dayResult struct {
