@@ -27,6 +27,7 @@ make siterig                          # the short set, two lanes
 make siterig-full                     # every scenario
 make siterig-fast SITERIG_LANES=10    # every scenario, five times as fast
 make siterig SITERIG_SET=s1-25,s9-25  # named scenarios
+make siterig-replay                   # real households' days, nightly
 make siterig-coverage CATALOG=../reports/felkatalog/catalog.yaml
 make siterig-judge DIR=/tmp/ftw-site-123  # judge a recorded run again
 ```
@@ -42,6 +43,8 @@ make siterig-judge DIR=/tmp/ftw-site-123  # judge a recorded run again
 | `FTW_SITE_DEVSIM_SRC` | a device-simulator checkout at the pinned commit; without it the test clones the pin into the user cache |
 | `FTW_SITE_FTW_BIN`, `FTW_SITE_DEVSIM_BIN` | prebuilt binaries |
 | `FTW_SITE_CATALOG` | the fault catalog, for `TestCatalogCoverage` |
+| `FTW_RESEARCH_DATA` | the households' research days (`<research_id>/YYYY-MM-DD.json`) the `replay` set reads; unset, `~/.local/share/ftw-research/episodes` where it exists, else the replays skip |
+| `FTW_SITE_REPLAY_HOURS` | replay only the first hours of each day, for a quick look (default 24) |
 | `FTW_SITE_JUDGE` | a results directory: `TestJudge` judges its runs again with the criteria as they are now, random seeds included (from each run's `plan.json`), and rewrites their `result.json` and the summary |
 
 Each run directory keeps `house/plant.jsonl` (the house once a second, with
@@ -121,6 +124,47 @@ A scenario with a `skip` waits for a device-simulator change the pinned
 commit lacks. `TestSite` reports it as `skip` with the knob it needs; the
 pull request that pins a simulator with the knob deletes the skip.
 
+## Real days
+
+`FTW_SITE=replay` (`make siterig-replay`) runs FTW through days that
+households shared for research ([replay_test.go](replay_test.go)). Each
+quarter's Home use (spread over the three phases) and solar drive the
+house; the household's spot prices go through the price server, its grid
+tariff and 25 % VAT through FTW's price config, so FTW prices import as
+that box did; its battery's size and charge and its fuse size the house.
+FTW runs in a zone whose midnight is the day's start and starts half an
+hour before it. The next day's prices, where the household shared that
+day, come out at 13:00.
+
+The sample is one day of each kind, the same days from the same data:
+`winter` (December to February), `summer` (May to August, 5 kWh of sun or
+more), `snow` (under 0.2 kWh of sun from panels that made 2 kWh or more on
+another day that month), `highload` (the top 5 % of days by Home use) and
+`gaps` (under 95 % of the day's load known; a hole holds the last value).
+`FTW_SITE=replay:winter,snow` runs some. Each needs a battery and every
+price.
+
+The verdict: the house ran the whole day; no fuse blew and no phase was
+over its rating while the battery charged for more than 10 s; the battery
+exported at most 50 Wh and 1 % of its discharge in quarters whose plan
+did not export (`plan_now` in `/api/status`); and the day, less the
+battery's change in charge at the day's mean import price, cost no more
+than the same house without a battery (1 SEK or 3 % of slack). The
+history verdict applies as everywhere. `result.json` also has the day's
+cost beside the household's own, without its car, over the quarters its
+meter has.
+
+The days are private. They are read where they lie and never copied
+into the repository, a commit, a pull request or an issue. The scenario
+names a day by its kind; only its own run directory keeps the series its
+verdict needs. Cite aggregates only.
+
+Limits: the house's battery charges and discharges at 5 kW, whatever the
+household's did; FTW starts on a fresh `state.db`, with no forecast learnt
+from the house and no weather; the fast clock's date is not the day's, so
+the sun's height is not either. Not checked: the car (the days' car
+charging is left out), heat pumps and demand tariffs.
+
 ## The fault catalog
 
 Each scenario names the entries of FTW's field fault catalog it covers and
@@ -168,5 +212,6 @@ the fuse and 1.2 × the fuse as Core does: it counts only once its 60 s heat
 | `r5b-25` Start on a stale plan | a goal 40 → 60 % 8 h out, Core stopped for 20 min | no positive order in the first 30 s before a fresh plan; Home use shown within 30 s; fuse holds. It does not reach D6 on master: the saved plan is younger than 30 min and a fresh one lands within seconds | |
 | `r5c-25` Start into a new session | Charge now, Core stopped for 10 min while the car leaves and another plugs in | Core sees the car within 60 s; Home use shown within 30 s; fuse holds. Whether Charge now carries over is recorded, not judged: ev-088 waits for the owner | |
 | `s16-25` Import ceiling | 25 A, house 1.3 kW, battery idle at its floor, `peak_import_ceiling_w` 4 500, Charge now 16 A: house and the car's 4 140 W minimum are above the ceiling. FTW runs in a zone whose clock hour is 30 min old at the start, so it runs the rest of that hour and 3 min of the next without a wait | the car starts on the hour's room within 15 min; every clock hour's recorded import averages at most the ceiling + 1 %; the next hour stops the car within 60 s; while held it says `import_limit` 90 % of the time and never `fuse_limit`; fuse holds | |
+| `c0-25` Cold start, day 0 | 25 A, a heat pump home's 3 510 W, battery at 50 %, no PV, a fresh `state.db` and Energyplan; the plan polled every 30 s for 15 min | a plan within 120 s (setup); the first plan's slot in flight carries the measured load; the day ahead within a factor 2 of it (**known**: the generic 33.5 kWh/day prior until Energyplan's load leaves cold start after 24-30 h); no battery export in passive arbitrage; grid charging only in the cheapest third of prices; the battery reverses at most twice; fuse holds | |
 | `s17-25` Two equal batteries | 25 A, house 3 kW, no PV, two hybrids with 10 kWh at 74 % and 60 %, Energyplan whatever `FTW_SITE_ENGINE` says (Core DP plans one battery), a 6 h horizon. Waits up to an hour for a quarter the plan discharges, then 15 min | Energyplan's plan moves the batteries in half the polls (setup); while the fleet moves 500 W or more, each battery takes at least a quarter of it 90 % of the time; while the plan moves them, the charge gap shrinks by over 0.2 points; fuse holds | |
 | `e1-25` Flapping hybrid | 25 A, 17 A per phase, the battery held at a 3 kW discharge, Charge now 10 A; the inverter gone 25 s and back 15 s, six times, then 120 s | the battery discharged (setup); fuse holds; over the fuse at most 7 s; the 60 s heat under 1.13 × the fuse; Home use never `measured` while the inverter is gone; battery and car back at work once the link stays. At 20 A per phase, as in r2, Core gives the car no room the battery's discharge makes, so it never starts | |

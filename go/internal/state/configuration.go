@@ -112,6 +112,12 @@ func (s *Store) ConfigValue(key string) (string, bool, error) {
 	return raw, err == nil, err
 }
 
+// DurableWriteTimeout bounds one durable settings write: the wait for a
+// connection, the write lock and the synced commit. A caller that confirms a
+// save to the owner waits at least this long, or it reports a failure while
+// the write is still on its way to the SD card.
+const DurableWriteTimeout = 5 * time.Second
+
 // durableConfigWrite gives only this writer a FULL synchronous connection.
 // History keeps its existing policy. FULL syncs the WAL before acknowledging
 // settings, rather than waiting for a later checkpoint.
@@ -120,7 +126,7 @@ func (s *Store) durableConfigWrite(write func(*sql.Tx) error) error {
 }
 
 func (s *Store) durableConfigWriteContext(parent context.Context, write func(*sql.Tx) error) error {
-	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
+	ctx, cancel := context.WithTimeout(parent, DurableWriteTimeout)
 	defer cancel()
 	conn, err := s.db.Conn(ctx)
 	if err != nil {

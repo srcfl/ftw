@@ -37,8 +37,6 @@ var watchedPaths = []string{
 	"go/internal/socfloor/",  // battery minimum charge levels, shared by control and mpc
 	"go/internal/localzone/", // household clock: goal deadlines, import hour
 	"go/internal/cars/", "go/internal/sitepower/",
-	"go/internal/thermal/",  // control heat effects, imported by drivers
-	"go/internal/heatplan/", // the owner's heat rules, imported by config
 	"go/internal/events/", "go/internal/state/",
 	"drivers/", "optimizer/native/bundle/", // bundled drivers and solver
 	"go/test/site/",

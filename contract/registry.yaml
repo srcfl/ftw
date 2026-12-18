@@ -239,7 +239,6 @@ ops:
   - { name: battery.selftest.start, scope: ftw.dispatch.write, agent: ftw.goals.request, desc: Test one battery's response for about three minutes }
   - { name: pv.hold, scope: ftw.dispatch.write, agent: ftw.dispatch.hold, desc: Limit solar power for a time }
   - { name: site.limits.set, scope: ftw.dispatch.write, agent: ftw.goals.request, desc: Set the site's import limits and grid target }
-  - { name: driver.control, scope: ftw.dispatch.write, agent: ftw.goals.request, desc: Set a control a driver declares for a time }
   - { name: loadpoint.hold, scope: ftw.dispatch.write, agent: ftw.dispatch.hold, desc: Charge the car now at a fixed current }
   - { name: loadpoint.boost, scope: ftw.dispatch.write, agent: ftw.dispatch.hold, desc: Boost the car from the house battery }
   - { name: loadpoint.soc.set, scope: ftw.dispatch.write, agent: ftw.goals.request, desc: Correct the car's current charge level }
@@ -415,9 +414,6 @@ resolutions:
 #   car        the opaque car id the agent read from cars.get
 #   source     the opaque source id the agent read from drivers.get, whose
 #              takes lists the op
-#   control    the id of a control that source declares in drivers.get
-#   control_value   a value that control takes: a number, true or false, or a
-#              word, which is one of its options when it lists any
 #   mode       a key in modes
 #   enum       one of values
 #   number, power, duration   a number in unit
@@ -492,13 +488,6 @@ agent_args:
     - { name: import_ceiling_w, kind: power, unit: W, min: 0, label: Hourly import limit }
     - { name: peak_limit_w, kind: power, unit: W, min: 0, label: Import limit in peak shaving }
     - { name: grid_target_w, kind: power, unit: W, label: Grid power to aim for }
-  # value and hold_s are needed unless release.
-  driver.control:
-    - { name: id, kind: source, required: true, label: Device }
-    - { name: control, kind: control, label: What to change }
-    - { name: value, kind: control_value, label: New value }
-    - { name: hold_s, kind: duration, unit: s, min: 60, max: 86400, label: For how long }
-    - { name: release, kind: bool, label: Hand the device back to its own control }
   battery.reserve.set:
     - { name: kind, kind: enum, required: true, values: [percent, hours, off], label: Reserve unit }
     - { name: value, kind: number, min: 0, max: 100, label: Percent or hours to keep }

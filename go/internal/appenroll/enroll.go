@@ -466,6 +466,9 @@ func (i *Identity) load(raw []byte) error {
 		if app.ApprovalKey != "" {
 			meta.approvalKey, _ = base64.RawURLEncoding.DecodeString(app.ApprovalKey)
 		}
+		if meta.agent != nil {
+			meta.agent.Ops = knownAgentOps(meta.agent.Ops)
+		}
 		i.authorised[app.Key] = meta
 	}
 	// A watch whose phone is missing from the file was left behind by a
