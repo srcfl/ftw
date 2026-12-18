@@ -227,6 +227,10 @@ func (s *Store) openHistoryOnce() error {
 	if err := s.refreshSourceDayCache(context.Background()); err != nil {
 		return damaged(err)
 	}
+	// A repair that fails leaves the old gaps; it is not damage.
+	if err := s.repairSilentPVGaps(context.Background()); err != nil {
+		slog.Warn("history: could not fill old gaps of a silent PV source", "err", err)
+	}
 	ok = true
 	return nil
 }
