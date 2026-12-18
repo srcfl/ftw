@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.200.2
+
+### Patch Changes
+
+- 93cd8fc: Home use history keeps going when the solar inverter goes silent in daylight, for example under snow, as long as the electricity meter reads. After two minutes without a reading the solar power counts as 0 W, and those minutes are marked as an estimate and left out of forecast learning. Before, a restart while the inverter was silent left gaps until it reported again. If the site exports meanwhile, the panels are producing after all, and those minutes stay unknown.
+- 852ab45: When snow covers the solar panels, the plan stops counting on their sun. If the panels give almost nothing for two hours in light that should give a good share, or the inverter goes silent while the electricity meter reads and the home does not export, FTW takes the panels as covered and forecasts 0 W from them until they produce again. Before, the forecast for the next day kept most of the sun for about a week, so the plan could charge the battery from the grid at night for sun that never came, and the snow made FTW forget what it had learned about the panels. That learning now stays, and the forecast is back to normal as soon as the panels produce. Heavy cloud is not taken for snow.
+
 ## 0.200.1
 
 ### Patch Changes
