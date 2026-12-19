@@ -18,7 +18,7 @@ services:
     build:
       context: ./ftw
       args:
-        FTW_VERSION: v0.199.1-beta.1
+        FTW_VERSION: v0.201.0-beta.1
         # Root, for the host's NetworkManager; see below.
         FTW_RUN_AS: "0:0"
         # A new device waits for its owner on FTW Cloud and says over
