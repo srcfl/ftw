@@ -64,3 +64,29 @@ func TestCalibratingBatteries(t *testing.T) {
 		t.Fatalf("calibrating = %v, want [pixii]", got)
 	}
 }
+
+// The planner leaves storage out only when every battery calibrates; an
+// offline one, or one FTW controls, keeps the plan waiting.
+func TestEveryBatteryCalibrates(t *testing.T) {
+	s := NewStore()
+	if s.EveryBatteryCalibrates() {
+		t.Fatal("a site without a battery calibrates")
+	}
+	soc := 0.5
+	for _, name := range []string{"pixii", "sungrow"} {
+		s.Update(name, DerBattery, 0, &soc, nil)
+		s.RecordDriverSuccess(name)
+	}
+	s.SetDriverCalibrating("pixii", true)
+	if s.EveryBatteryCalibrates() {
+		t.Fatal("every battery calibrates while the Sungrow is controlled")
+	}
+	s.SetDriverCalibrating("sungrow", true)
+	if !s.EveryBatteryCalibrates() {
+		t.Fatal("both calibrate, but not every battery does")
+	}
+	s.DriverHealthMut("sungrow").SetOffline()
+	if s.EveryBatteryCalibrates() {
+		t.Fatal("every battery calibrates while the Sungrow is offline")
+	}
+}

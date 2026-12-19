@@ -39,7 +39,7 @@ func (gridOnlyOptimizer) Close() error { return nil }
 // the Energyplan worker when FTW_NATIVE_SOLVER names it.
 func calibrationService(t *testing.T, optimizer PlanOptimizer) *Service {
 	t.Helper()
-	svc := shadowTestService(t)
+	svc := plannerTestService(t)
 	svc.Tele = telemetry.NewStore()
 	svc.Optimizer = optimizer
 	return svc
@@ -170,5 +170,34 @@ func TestCorePlannerWaitsForTheCalibrationWithTheLastPlan(t *testing.T) {
 	}
 	if e := svc.PlanSnapshot().Error; !strings.Contains(e, "pixii to finish calibrating") {
 		t.Fatalf("error %q does not say it waits for the calibration", e)
+	}
+}
+
+// With one battery calibrating and the other offline, the plan waits for the
+// offline one as before rather than plan the site without any battery.
+func TestReplanWaitsForAnOfflineBatteryWhileAnotherCalibrates(t *testing.T) {
+	for _, fleet := range []bool{false, true} {
+		t.Run(map[bool]string{false: "aggregate", true: "fleet"}[fleet], func(t *testing.T) {
+			svc := calibrationService(t, gridOnlyOptimizer{})
+			if fleet {
+				svc.BatteryFleet = []BatteryFleetMember{
+					{Driver: "pixii", CapacityWh: 20000, MaxChargeW: 2000, MaxDischargeW: 2000},
+					{Driver: "sungrow", CapacityWh: 10000, MaxChargeW: 2000, MaxDischargeW: 2000},
+				}
+			}
+			for name, soc := range map[string]float64{"pixii": .43, "sungrow": .30} {
+				svc.Tele.Update(name, telemetry.DerBattery, 0, &soc, nil)
+				svc.Tele.RecordDriverSuccess(name)
+			}
+			svc.Tele.DriverHealthMut("sungrow").SetOffline()
+			accepted := svc.Replan(context.Background())
+			if accepted == nil {
+				t.Fatal("no healthy baseline")
+			}
+			svc.Tele.SetDriverCalibrating("pixii", true)
+			if got := svc.Replan(context.Background()); got != accepted || !svc.PlanSnapshot().Outdated {
+				t.Fatalf("planned without the offline battery: %+v", svc.PlanSnapshot())
+			}
+		})
 	}
 }

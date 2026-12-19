@@ -1768,10 +1768,11 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 			slog.Error("mpc: invalid optimization parameters; keeping previous plan", "err", err)
 			return fail("inputs", err.Error())
 		}
-		calibrating = s.calibratingBatteries(fleetDrivers(fleet))
+		drivers := fleetDrivers(fleet)
+		calibrating = s.calibratingBatteries(drivers)
 		var ok bool
 		p, ok = s.onlineFleetParams(p, fleet, fuseMaxW)
-		if !ok && len(calibrating) > 0 {
+		if !ok && onlyCalibrating(drivers, calibrating) {
 			var waiting *Plan
 			if p, waiting = planWithout(p); waiting != nil {
 				return waiting
@@ -1784,10 +1785,10 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 		var ok bool
 		p.InitialSoC, ok = currentSoC(s.Tele, p.InitialSoC)
 		if !ok {
-			calibrating = s.calibratingBatteries(nil)
-			if len(calibrating) == 0 {
+			if !s.Tele.EveryBatteryCalibrates() {
 				return fail("inputs", "Waiting for an online battery with a fresh charge level")
 			}
+			calibrating = s.calibratingBatteries(nil)
 			var waiting *Plan
 			if p, waiting = planWithout(p); waiting != nil {
 				return waiting

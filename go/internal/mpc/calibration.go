@@ -27,12 +27,29 @@ func (s *Service) calibratingBatteries(drivers []string) []string {
 	return out
 }
 
+// fleetDrivers names the fleet's batteries the planner counts.
 func fleetDrivers(fleet []BatteryFleetMember) []string {
 	out := make([]string, 0, len(fleet))
 	for _, b := range fleet {
-		out = append(out, b.Driver)
+		if b.Driver != "" && b.CapacityWh > 0 {
+			out = append(out, b.Driver)
+		}
 	}
 	return out
+}
+
+// onlyCalibrating reports whether every battery in drivers calibrates
+// itself. When another one is offline the plan waits for it, as before.
+func onlyCalibrating(drivers, calibrating []string) bool {
+	if len(calibrating) == 0 {
+		return false
+	}
+	for _, d := range drivers {
+		if !slices.Contains(calibrating, d) {
+			return false
+		}
+	}
+	return true
 }
 
 // withoutBattery plans the site as one without a battery.

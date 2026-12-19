@@ -848,6 +848,26 @@ func (s *Store) CalibratingBatteries() []string {
 	return out
 }
 
+// EveryBatteryCalibrates reports whether there is a battery and every one
+// answers and calibrates itself. One that is offline or under FTW's control
+// keeps the planner from leaving storage out.
+func (s *Store) EveryBatteryCalibrates() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	any := false
+	for _, r := range s.readings {
+		if r.DerType != DerBattery {
+			continue
+		}
+		h, ok := s.health[r.Driver]
+		if !ok || !h.IsOnline() || !h.Calibrating {
+			return false
+		}
+		any = true
+	}
+	return any
+}
+
 // SumOnlineV2XW returns the summed SmoothedW across bidirectional V2X
 // chargers that are still reporting. Positive values mean vehicle
 // charging; negative values mean the vehicle is discharging into the
