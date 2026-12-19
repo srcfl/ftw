@@ -68,40 +68,23 @@ func TestHeishamonEmitsMetricsWithoutFakeBattery(t *testing.T) {
 	}
 }
 
-func TestHeishamonClampsOffsetAndDefaultModeResetsIt(t *testing.T) {
-	d, mqtt, _ := newTestHeishamonDriver(t)
-	if err := d.Command(context.Background(), []byte(`{"action":"set_heat_curve_offset","offset":99}`)); err != nil {
-		t.Fatalf("command: %v", err)
-	}
-	if err := d.DefaultMode(); err != nil {
-		t.Fatalf("default mode: %v", err)
-	}
-
-	pubs := mqtt.Published()
-	if len(pubs) != 2 {
-		t.Fatalf("published = %v, want clamp command and safe reset", pubs)
-	}
-	if pubs[0].Topic != "panasonic_heat_pump/set/Z1_Heat_Request_Temp" || pubs[0].Payload != "3" {
-		t.Errorf("clamped publish = %+v, want offset 3", pubs[0])
-	}
-	if pubs[1].Payload != "0" {
-		t.Errorf("default-mode publish = %+v, want safe offset 0", pubs[1])
-	}
-}
-
-// Core runs default mode at every start and on watchdog trips. Until FTW has
-// written an offset, neither default mode nor cleanup may touch the pump: the
-// owner may have set the offset from Home Assistant (srcfl/device-drivers#233).
-func TestHeishamonLeavesAnOffsetFTWNeverWrote(t *testing.T) {
+// FTW controls energy, not comfort: since heishamon 0.9.0 the heat curve
+// offset belongs to Home Assistant or the pump's own controller. The driver
+// refuses every command, and neither default mode (run at every start and on
+// watchdog trips) nor cleanup may publish anything to the pump.
+func TestHeishamonIsReadOnly(t *testing.T) {
 	var mqtt *fakeMQTT
 	// Registered first, so it runs after the driver's own cleanup.
 	t.Cleanup(func() {
 		if pubs := mqtt.Published(); len(pubs) != 0 {
-			t.Errorf("published = %v, want nothing before FTW wrote an offset", pubs)
+			t.Errorf("published = %v, want nothing from a read-only driver", pubs)
 		}
 	})
 	var d *LuaDriver
 	d, mqtt, _ = newTestHeishamonDriver(t)
+	if err := d.Command(context.Background(), []byte(`{"action":"set_heat_curve_offset","offset":2}`)); err == nil {
+		t.Fatal("command accepted, want the read-only driver to refuse it")
+	}
 	if err := d.DefaultMode(); err != nil {
 		t.Fatalf("default mode: %v", err)
 	}
