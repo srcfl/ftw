@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.203.0
+
+### Minor Changes
+
+- e089aa2: The FTW box: a Raspberry Pi image with FTW already installed, for boxes
+  handed to people who have never set one up. Its label carries the claim
+  code the owner gives ChatGPT or Claude. On a cable it answers at
+  http://ftw.local. Without a network, or while FTW is new, it opens its own
+  Wi-Fi network named on the box's label, where a page picks the home Wi-Fi.
+  When no phone joins that network for three minutes, the box gives its
+  Wi-Fi chip new power by itself, as a power cut would.
+  No SSH server runs and no account can log in; the operating system patches
+  itself. `make box-image TAG=…` builds it and `make box-image-test` boots it
+  in a container. See docs/ftw-box.md and ADR 0013. FTW itself is unchanged.
+
+### Patch Changes
+
+- 503c12b: Boxes on the balena image now start FTW through its launcher, as a Linux computer and Docker do, so they get Update FTW on the box's page and in the app, `ftw update` and `ftw rollback`, and the app's factory reset. A fleet deploy with a newer release still reaches them, once as a trial that falls back if the release does not start; a box that updated itself past the fleet's release keeps its own. The first start after the deploy installs the image's release in a volume of its own; settings and history stay where they are.
+- 1ac00d6: The plan shows the evening's battery use from the morning. Until tomorrow's prices arrive around 13:00 the plan ends at midnight, and Core priced the energy left then at the dear half of the known hours, so the battery looked idle all evening on most days. It now prices that energy at what the next charge costs: the cheapest hours of the last known day, plus the charge loss. A year of prices in five areas gives the same savings for a common battery, and more for one that takes many hours to fill or when prices arrive late.
+- d9af3a9: The FTW box's Wi-Fi setup page is easier on a phone. Before the box tries your Wi-Fi, the page now says what happens if it fails: the box opens its own network again, you connect to it by hand, and the page says why. A network in the list and a typed name are now one choice ("Other network…" shows the name field), so a stray letter in the name field can no longer replace the network you ticked. The password field has a Show password box, and a refused password stays filled in so you can correct it; it is kept in memory only until the box joins.
+- 0781082: A box claimed through FTW Cloud no longer says in Settings → Access that FTW Cloud "runs under earlier terms". Its assistant already works through FTW Cloud, which keeps no copy of the home's data; the panel now says that, and that accepting FTW Cloud's terms is what the FTW app needs away from home.
+- 353adb4: Settings → Control → Equipment control shows what FTW does now and offers one plain choice, FTW controls or Only measure, with the connection check as one button when control is turned on. An untouched Swedish price form saves the 60 öre grid tariff it shows.
+- 5beeca5: An assistant's health check now says when FTW cannot save its readings because the memory card or disk fails, or when the disk check found damage, and what the owner should do: back up to another disk and replace the card. Before, the box page showed the fault while the assistant was told all was well.
+- 60656d7: The day's grid import and export and battery energy are now right across a restart of FTW. When FTW stops it hands the battery back to the inverter, which covers the house on its own within seconds; history used to book the seconds FTW was away with what the battery did before the stop. It now books them with the battery FTW reads when it is back, and the grid moved by as much. Home use was already right and stays so.
+- f0fe79f: An OCPP charger that cannot switch between one and three phases now always gets orders for the phases it is wired on. A charger limit is set in amps per phase. Only a charger that can switch phases drops to one phase when FTW asks it to, and FTW now reads whether yours can. Before, FTW could ask such a charger for 6 A on one phase. The car then took 6 A on all three phases, 4.1 kW where FTW had counted 1.4 kW against the main fuse. A charger that can switch phases, or one wired on a single phase, works as before. FTW reads the answer when the charger connects, and a charger that gives no answer is taken as one that cannot switch.
+- 0b0a3d8: When a charger reports that the car has stopped drawing (paused by FTW or the car, preparing or finishing), FTW now counts the car at 0 W from that moment instead of keeping its last draw until the charger's next meter value, up to 10 s later. The minute a car stops no longer shows Home use as unknown. When the car starts again, its draw counts as unknown until the charger reports it.
+- 76c482e: FTW no longer crashes while shutting down when the charger (OCPP) server is stopped right after it was started, for example when the box is asked to stop during boot or the charger port was taken by another program just as FTW opened it.
+- a3617ee: Starting FTW saves a new site meter before it turns control on, so a meter the setup guide has already read is not refused. If control does not start, the page says so and names Settings → Control.
+- 74019e7: While the memory card refuses writes, the box page now says so plainly: FTW cannot save new readings, the card may be failing, control keeps running, and how to back up and replace the card, with the card's own error folded away for support. The advice to go back to v0.198 for older device charts no longer shows during the fault, today's energy keeps its last totals marked with the time they count up to instead of turning Unknown, and the bell shows the fault for as long as it lasts. After two minutes of refused writes the owner is also told through the disk notice, now titled "problem with the box's disk".
+- 64c6e0c: Peak shaving rests the battery between the peaks. The battery gives what the site draws over the limit, takes what it would export and stays at 0 W in between. It used to keep its last power there, so it emptied itself after a peak and charged from the grid once the sun was gone.
+- d062a2d: The plan no longer says "Safety adjusted solis to 0 W…" when FTW holds a device back. It says what FTW holds the device at and why, in plain words.
+- 9f267fb: Settings on a phone keeps its sections on one row, and a device is described in plain language. A device card follows whether the last reading is live, late, old or missing. An inverter that can read the house grid is selected as the meter when nothing else is, and setup no longer lists an empty Home Assistant broker. Saving the price source that Settings shows stores it and restarts FTW, so the plan does not keep saying that no price source is configured. Opening Price and saving another tab leaves the stored price as it was. Settings → System also has Restart FTW, and the page comes back on its own.
+- 319cbad: Checking the connection under Settings → Control no longer says "save and measure the selected site meter" when that meter is already saved and measuring. The check now compares the meter the way the box runs it.
+- 0b0869d: The Version dialog on the box's page can now go back to the release kept before the last update, with **Go back to** that release, the same step as `ftw rollback` and the assistant's go_back. After going back it says which release you left and when, and **Skip** stops offering that release until a newer one is published. The update status now names the release a rollback left (`from`), so the assistant reads the same thing.
+
 ## 0.202.0
 
 ### Minor Changes
