@@ -1,5 +1,5 @@
 // Package scanner discovers devices on the local network by TCP-dialing
-// common energy-device ports (Modbus 502, MQTT 1883, HTTP 80, HTTPS 8443)
+// common energy-device ports (Modbus 502 and 6607, MQTT 1883, HTTP 80, HTTPS 8443)
 // across all /24 subnets attached to non-loopback, non-virtual interfaces.
 //
 // Used by the bootstrap wizard to help users find their inverters/meters
@@ -52,6 +52,7 @@ var wellKnownPorts = map[int]string{
 	502:  "modbus",
 	503:  "modbus", // common TCP-proxy port for inverters and batteries
 	1502: "modbus", // solaredge-proxy default
+	6607: "modbus", // Huawei Smart Dongle, once Modbus TCP is enabled in FusionSolar
 	1883: "mqtt",
 	80:   "http",
 	8443: "https", // NIBE S-series Local REST API + other on-prem HTTPS device APIs
