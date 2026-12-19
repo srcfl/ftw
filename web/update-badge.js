@@ -713,7 +713,7 @@
             <p><strong>${escapeHTML(info.current || "unknown")}</strong>${this._connected ? ` is running${channel}.` : " was last reported by the box."}</p>
             ${release}
             ${lastRun}
-            ${this._finishedPhasesHTML(run)}
+            ${run.state === "failed" ? this._finishedPhasesHTML(run) : ""}
             ${goBackLine}
             ${info.native && info.update_available && !info.skipped && blocked && !info.full_backup_required ? `<p class="dim">${escapeHTML(blocked)}</p>` : ""}
             ${this._actionError ? `<p class="err" role="alert">${escapeHTML(this._actionError)}</p>` : ""}

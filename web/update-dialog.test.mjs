@@ -496,12 +496,14 @@ test("no kept release, or lost contact, offers no way back", async () => {
 test("after going back, the page says from which release and lets the owner skip it", async () => {
   const rig = fixture();
   rig.badge._lastRun = { state: "done", action: "rollback", target: "v0.131.0-beta.1", from: "v0.131.0-beta.2",
-    started_at: "2026-12-19T11:36:00Z", updated_at: "2026-12-19T11:36:02Z", message: "Core is ready on v0.131.0-beta.1" };
+    started_at: "2026-12-19T11:36:00Z", updated_at: "2026-12-19T11:36:02Z", message: "Core is ready on v0.131.0-beta.1",
+    phases: [{ step: 1, total_steps: 2, message: "Starting the previous Core once", started_at: "2026-12-19T11:36:00Z", finished_at: "2026-12-19T11:36:02Z" }] };
   offer(rig, { previous: "v0.131.0-beta.2" });
   const html = rig.root().innerHTML;
   assert.match(html, /You went back from <strong>v0\.131\.0-beta\.2<\/strong> on /);
   assert.match(html, /2026/);
   assert.doesNotMatch(html, /Last rollback/);
+  assert.doesNotMatch(html, /<ol class="finished-steps"/, "a finished move lists no steps");
   assert.match(html, /data-action="skip">Skip v0\.131\.0-beta\.2/);
   assert.match(html, /data-action="update" >Update FTW/);
   assert.doesNotMatch(html, /go-back/, "the kept release is the one just left; going back to it would go forward");
