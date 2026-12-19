@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -131,27 +132,45 @@ func (s *server) join(w http.ResponseWriter, r *http.Request) {
 		s.render(w, r, http.StatusBadRequest, s.ctl.View(), "form")
 		return
 	}
-	// A typed name wins: a radio button, once picked, cannot be cleared.
-	ssid := strings.TrimSpace(r.PostForm.Get("other"))
-	if ssid == "" {
-		ssid = r.PostForm.Get("ssid")
+	f := chosen(r.PostForm)
+	again := func(status int, problem string) {
+		v := s.ctl.View()
+		v.LastSSID, v.LastPSK = f.SSID, f.Password
+		s.renderForm(w, r, status, v, problem, f)
 	}
-	psk := r.PostForm.Get("password")
 	switch {
-	case ssid == "" || len(ssid) > 32 || !utf8.ValidString(ssid):
-		s.render(w, r, http.StatusBadRequest, s.ctl.View(), "ssid")
+	case f.SSID == "" || len(f.SSID) > 32 || !utf8.ValidString(f.SSID):
+		again(http.StatusBadRequest, "ssid")
 		return
-	case validPSK(psk) != nil:
-		s.render(w, r, http.StatusBadRequest, s.ctl.View(), "password")
+	case validPSK(f.Password) != nil:
+		again(http.StatusBadRequest, "password")
 		return
 	}
-	if !s.ctl.RequestJoin(ssid, psk, s.ctl.saeOnly(ssid)) {
-		s.render(w, r, http.StatusConflict, s.ctl.View(), "busy")
+	if !s.ctl.RequestJoin(f.SSID, f.Password, s.ctl.saeOnly(f.SSID)) {
+		again(http.StatusConflict, "busy")
 		return
 	}
 	v := s.ctl.View()
-	v.LastSSID = ssid
+	v.LastSSID = f.SSID
 	s.renderJoining(w, r, v)
+}
+
+// form is what the owner chose on the page. The list and the typed name
+// are one choice: a ticked network is the answer, and the typed name
+// counts only when "Other network" is ticked (its value is empty) or
+// nothing is, so a stray character in a hidden field cannot win.
+type form struct {
+	SSID     string
+	Other    string // the typed name, as typed
+	Password string
+}
+
+func chosen(v url.Values) form {
+	f := form{SSID: v.Get("ssid"), Other: v.Get("other"), Password: v.Get("password")}
+	if f.SSID == "" {
+		f.SSID = strings.TrimSpace(f.Other)
+	}
+	return f
 }
 
 type page struct {
@@ -161,11 +180,24 @@ type page struct {
 	Problem  string // a text for what went wrong, if anything
 	BoxURL   string
 	CableURL string
+	// Picked is the listed network to tick; Other the typed name to show
+	// with "Other network" ticked, for a name the list does not have.
+	Picked string
+	Other  string
 }
 
 func (s *server) pageFor(r *http.Request, v PortalView, problem string) page {
 	t := textsFor(r.Header.Get("Accept-Language"))
 	p := page{T: t, Lang: t.Lang, View: v, BoxURL: "http://" + s.hostname + ".local"}
+	if v.LastSSID != "" {
+		p.Other = v.LastSSID
+		for _, n := range v.Networks {
+			if n.SSID == v.LastSSID {
+				p.Picked, p.Other = v.LastSSID, ""
+				break
+			}
+		}
+	}
 	if v.Ethernet != nil {
 		p.CableURL = "http://" + v.Ethernet.Addr.String()
 	}
@@ -187,9 +219,19 @@ func (s *server) pageFor(r *http.Request, v PortalView, problem string) page {
 }
 
 func (s *server) render(w http.ResponseWriter, r *http.Request, status int, v PortalView, problem string) {
+	s.renderForm(w, r, status, v, problem, form{})
+}
+
+// renderForm shows the page again with what the owner sent, so a refusal
+// does not empty the form.
+func (s *server) renderForm(w http.ResponseWriter, r *http.Request, status int, v PortalView, problem string, f form) {
+	p := s.pageFor(r, v, problem)
+	if f.Other != "" && p.Picked == "" {
+		p.Other = f.Other
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
-	if err := portalPage.Execute(w, s.pageFor(r, v, problem)); err != nil {
+	if err := portalPage.Execute(w, p); err != nil {
 		slog.Warn("setup page", "err", err)
 	}
 }
@@ -235,8 +277,13 @@ input[type=text],input[type=password]{width:100%;font:inherit;padding:.7rem .8re
 button{width:100%;font:inherit;font-weight:600;padding:.85rem;border:0;border-radius:12px;background:var(--fg);color:var(--ink);margin-top:1rem}
 .problem{border-left:3px solid var(--alarm);padding:.5rem .75rem;background:var(--raised);border-radius:6px}
 .ok{border-left:3px solid var(--live);padding:.5rem .75rem;background:var(--raised);border-radius:6px}
+.note{border-left:3px solid var(--dim);padding:.5rem .75rem;background:var(--raised);border-radius:6px;margin-top:.75rem}
 a{color:inherit}
 code{font-size:1rem}
+label.show{display:flex;align-items:center;gap:.5rem;margin-top:.6rem;color:var(--dim)}
+input[type=checkbox]{width:1.2rem;height:1.2rem;margin:0}
+.other{margin-top:.5rem}
+@supports selector(:has(a)){form:has(#pick-other:not(:checked)) .other{display:none}}
 </style>`
 
 var funcs = template.FuncMap{"bars": bars}
@@ -255,15 +302,23 @@ var portalPage = template.Must(template.New("portal").Funcs(funcs).Parse(`<!doct
 <h2>{{.T.OrWifi}}</h2>{{else}}<p>{{.T.Intro}}</p>{{end}}
 <form method="post" action="/join">
 {{if .View.Networks}}<div class="box">
-{{range .View.Networks}}<label class="net"><input type="radio" name="ssid" value="{{.SSID}}"{{if eq .SSID $.View.LastSSID}} checked{{end}}><span class="ssid">{{.SSID}}</span><span class="sig">{{if .Secured}}🔒 {{end}}{{bars .Strength}}</span></label>
-{{end}}</div>
-<p class="dim">{{$.T.NotListed}}</p>{{else}}<p class="dim">{{.T.NoneSeen}}</p>{{end}}
+{{range .View.Networks}}<label class="net"><input type="radio" name="ssid" value="{{.SSID}}"{{if eq .SSID $.Picked}} checked{{end}}><span class="ssid">{{.SSID}}</span><span class="sig">{{if .Secured}}🔒 {{end}}{{bars .Strength}}</span></label>
+{{end}}<label class="net"><input type="radio" name="ssid" value="" id="pick-other"{{if .Other}} checked{{end}}><span class="ssid">{{.T.OtherNetwork}}</span></label>
+</div>{{else}}<p class="dim">{{.T.NoneSeen}}</p>{{end}}
+<div class="other">
 <label for="other" class="dim">{{.T.OtherName}}</label>
-<input type="text" id="other" name="other" maxlength="32" autocomplete="off" autocapitalize="off" spellcheck="false">
+<input type="text" id="other" name="other" maxlength="32" autocomplete="off" autocapitalize="off" spellcheck="false" value="{{.Other}}">
+</div>
 <h2><label for="password">{{.T.Password}}</label></h2>
-<input type="password" id="password" name="password" maxlength="64" autocomplete="off">
+<input type="password" id="password" name="password" maxlength="64" autocomplete="off" autocapitalize="off" spellcheck="false" value="{{.View.LastPSK}}">
+<label class="show"><input type="checkbox" id="show-password">{{.T.ShowPassword}}</label>
 <button type="submit">{{.T.Join}}</button>
 </form>
+<script>
+var o=document.getElementById("other"),p=document.getElementById("pick-other"),w=document.getElementById("password");
+if(o&&p)o.addEventListener("input",function(){p.checked=true});
+document.getElementById("show-password").addEventListener("change",function(e){w.type=e.target.checked?"text":"password"});
+</script>
 <p class="dim">{{.T.Help}} ftw.energy/box</p>
 </main></body></html>`))
 
@@ -273,7 +328,7 @@ var joiningPage = template.Must(template.New("joining").Funcs(funcs).Parse(`<!do
 <title>{{.View.Box.SSID}}</title>` + pageStyle + `</head><body><main>
 <h1>{{.T.JoiningTitle}}</h1>
 <p>{{.T.Joining .View.LastSSID}}</p>
-<p>{{.T.ThenOpen .View.LastSSID}}</p>
-<p><a href="{{.BoxURL}}"><code>{{.BoxURL}}</code></a></p>
-<p class="dim">{{.T.IfFails .View.Box.SSID}}</p>
+<div class="ok"><p><strong>{{.T.IfWorks}}</strong> {{.T.ThenOpen .View.LastSSID}}</p>
+<p><a href="{{.BoxURL}}"><code>{{.BoxURL}}</code></a></p></div>
+<div class="note"><p><strong>{{.T.IfFailsTitle}}</strong> {{.T.IfFails .View.Box.SSID}}</p></div>
 </main></body></html>`))

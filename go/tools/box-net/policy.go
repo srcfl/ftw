@@ -156,6 +156,7 @@ type Controller struct {
 	networks     []Network
 	lastError    string // reason of the last failed join
 	lastSSID     string
+	lastPSK      string // the password last sent, in memory only, until a join works
 	joining      bool
 	snap         Snapshot
 	coreState    CoreState
@@ -208,6 +209,7 @@ func (c *Controller) RequestJoin(ssid, psk string, saeOnly bool) bool {
 	}
 	c.joining = true
 	c.lastSSID = ssid
+	c.lastPSK = psk
 	c.mu.Unlock()
 	select {
 	case c.joins <- joinRequest{ssid: ssid, psk: psk, saeOnly: saeOnly}:
@@ -228,6 +230,7 @@ type PortalView struct {
 	NoInternet bool // the cable gives an address but no internet
 	LastError  string
 	LastSSID   string
+	LastPSK    string // the refused password, so the owner can correct it
 	Joining    bool
 }
 
@@ -241,6 +244,9 @@ func (c *Controller) View() PortalView {
 		LastError: c.lastError,
 		LastSSID:  c.lastSSID,
 		Joining:   c.joining,
+	}
+	if c.lastError != "" && !c.joining {
+		v.LastPSK = c.lastPSK
 	}
 	if c.box != nil {
 		v.Box = *c.box
@@ -531,6 +537,7 @@ func (c *Controller) join(ctx context.Context, req joinRequest) {
 	if err == nil {
 		c.mu.Lock()
 		c.lastError = ""
+		c.lastPSK = ""
 		c.mu.Unlock()
 		slog.Info("joined the home network", "ssid", req.ssid)
 		return
