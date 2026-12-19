@@ -175,10 +175,15 @@ func BackupArchiveScratch(sourceBytes, extraBytes int64) int64 {
 // the on-disk batch from 256 KiB to 16 KiB still left a goal save over the
 // 2 s limit on homelab-rpi. The compressed archive stays on the destination
 // filesystem and is what gets synced.
+//
+// The copy is memory there, so it goes there only when it takes at most half
+// of what Core may still use. The service caps Core at 512 MB, and a 716 MB
+// history in /dev/shm got Core killed for memory at each try.
 func backupScratchFile(dstPath string, sourceBytes int64) (path string, cleanup func()) {
 	need := sourceBytes + backupScratchHeadroom
 	avail, err := diskAvail(backupShmDir)
-	if err == nil && avail >= need {
+	memory, memErr := backupMemoryAvail()
+	if err == nil && avail >= need && memErr == nil && memory/2 >= need {
 		// SQLite opens the empty 0600 file as an empty database. A file it
 		// created itself would follow the umask, and other accounts can
 		// read /dev/shm.
@@ -189,11 +194,16 @@ func backupScratchFile(dstPath string, sourceBytes int64) (path string, cleanup 
 			return name, func() { _ = os.Remove(name) }
 		}
 	}
-	if err == nil && avail < need {
+	switch {
+	case err != nil:
+	case avail < need:
 		// A backup cut short by a restart leaves its scratch here until
 		// reboot; on the home box that sent the next copy to the SD card.
-		slog.Warn("backup scratch does not fit in /dev/shm; copying on the data disk is slower and delays history writes",
+		slog.Warn("backup scratch does not fit in /dev/shm; it goes beside the backup, which on the data disk is slower and delays history writes",
 			"need_bytes", need, "free_bytes", avail, "backup_scratch_in_shm_bytes", shmBackupScratchBytes())
+	default:
+		slog.Info("backup scratch goes beside the backup: in /dev/shm it would take memory Core needs",
+			"need_bytes", need, "memory_free_bytes", memory, "memory_err", memErr)
 	}
 	path = dstPath + ".raw.tmp"
 	return path, func() { _ = os.Remove(path) }
