@@ -767,3 +767,49 @@ func TestElpriserHandles500(t *testing.T) {
 		t.Error("expected error for 5xx")
 	}
 }
+
+// A failed download of today's prices is remembered with when the next try
+// is due, so the page can say it failed rather than that none were
+// published. The next download that works clears it.
+func TestServiceRemembersAFailedDownloadOfToday(t *testing.T) {
+	today := time.Now().In(time.Local)
+	today = time.Date(today.Year(), today.Month(), today.Day(), 0, 0, 0, 0, time.Local)
+	todayPath := today.Format("01-02_")
+	failing := true
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if failing {
+			http.Error(w, "down", http.StatusBadGateway)
+			return
+		}
+		if strings.Contains(r.URL.Path, todayPath) {
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{"SEK_per_kWh": 1.0, "time_start": today.Format(time.RFC3339), "time_end": today.Add(15 * time.Minute).Format(time.RFC3339)},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode([]map[string]any{})
+	}))
+	defer srv.Close()
+	st, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	s := &Service{Provider: &ElpriserProvider{Client: &http.Client{}, BaseURL: srv.URL}, Store: st, Zone: "SE3"}
+
+	before := time.Now().UnixMilli()
+	s.fetchAndStore(context.Background())
+	failedAt, retryBy := s.FetchFailure()
+	if failedAt < before || failedAt > time.Now().UnixMilli() {
+		t.Fatalf("failed at %d, want the time of the download", failedAt)
+	}
+	if retryBy-failedAt != retryWithin.Milliseconds() {
+		t.Fatalf("retry by %d ms after the failure, want %d", retryBy-failedAt, retryWithin.Milliseconds())
+	}
+
+	failing = false
+	s.fetchAndStore(context.Background())
+	if failedAt, retryBy := s.FetchFailure(); failedAt != 0 || retryBy != 0 {
+		t.Fatalf("after a download that worked: %d, %d, want zeros", failedAt, retryBy)
+	}
+}

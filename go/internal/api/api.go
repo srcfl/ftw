@@ -2916,12 +2916,19 @@ func (s *Server) handlePrices(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
 	}
-	writeJSON(w, 200, map[string]any{
+	resp := map[string]any{
 		"zone":     s.deps.Prices.Zone,
 		"currency": s.deps.Prices.Currency,
 		"items":    rows,
 		"enabled":  true,
-	})
+	}
+	// The last download of today's prices failed: say when, and by when
+	// the box tries again, so an empty list is not read as "none published".
+	if failedAt, retryBy := s.deps.Prices.FetchFailure(); failedAt > 0 {
+		resp["fetch_failed_at_ms"] = failedAt
+		resp["retry_by_ms"] = retryBy
+	}
+	writeJSON(w, 200, resp)
 }
 
 // ---- /api/prices/zones ----

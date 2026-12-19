@@ -36,6 +36,7 @@ import {
   buildCompactPriceView,
   buildPriceSummary,
   formatPriceSlotLabel,
+  priceDownloadFailed,
 } from "./price-summary.js";
 import { bestBlock, consumerTotalOre, priceParts } from "./price-math.js";
 import { setActiveCurrency, toDisplay, unitFor } from "./price-units.js";
@@ -557,6 +558,8 @@ class FtwPriceChart extends FtwElement {
           lenMin: Number(it.slot_len_min) || 60,
           spot:  Number(it.spot_ore_kwh) || 0,
         })).sort((a, b) => a.tsMs - b.tsMs);
+        // Set when the box's last download of today's prices failed.
+        this._retryByMs = Number(j.retry_by_ms) || 0;
         this._data = { zone: j.zone || "", items };
         // The response says which currency the stored minor units are in;
         // it decides the label, not the arithmetic. Sharing it saves the
@@ -695,7 +698,8 @@ class FtwPriceChart extends FtwElement {
       </div>
     `;
     if (!data || !data.items.length) {
-      return head + `<div class="empty">No price data available.</div>`;
+      const none = this._retryByMs ? priceDownloadFailed(this._retryByMs) : "No price data available.";
+      return head + `<div class="empty">${escapeXml(none)}</div>`;
     }
     if (!visible.length) {
       const which = effectiveHorizon === "tomorrow" ? "tomorrow" : "today";
@@ -713,6 +717,7 @@ class FtwPriceChart extends FtwElement {
       totalOn: this._totalOn,
       gridTariffOre: this._gridTariff,
       vatPercent: this._vatPct,
+      retryByMs: this._retryByMs,
     });
     const head = `
       <div class="compact-head">
