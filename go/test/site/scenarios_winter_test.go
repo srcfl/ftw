@@ -31,7 +31,7 @@ func init() {
 			// (60 s) and the 2 min hold: about 75 Wh of solar the panels
 			// never made in the day's total.
 			tolerate: map[string]string{histNotTwice: histInverterOutHeld}},
-		scenario{name: "w2-25", dir: "w2-snow-covered-panels-25A", minutes: 145,
+		scenario{name: "w2-25", dir: "w2-snow-covered-panels-25A", minutes: 145, long: true,
 			run: func(c *runCtx) (map[string]any, error) { return w2(c, 25) }, judge: judgeW2},
 		scenario{name: "w3-25", dir: "w3-restart-pv-battery-25A", minutes: 18,
 			run: func(c *runCtx) (map[string]any, error) { return w3(c, 25) }, judge: judgeW3},
