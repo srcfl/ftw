@@ -1261,3 +1261,32 @@ func TestInvariantsACarCutIntoExportIsFTWsOwn(t *testing.T) {
 		}
 	}
 }
+
+// Seed 208040: a silence that starts inside an offline outage left the
+// simulated inverter stopped to the run's end, its registers still
+// holding the forced discharge Core sent before the outage. An inverter
+// that does not run drives no battery, whatever its registers hold, so it
+// holds no forced mode; one that runs again does.
+func TestInvariantsAStoppedInverterHoldsNoForcedMode(t *testing.T) {
+	const forced = "no forced battery mode FTW does not dispatch"
+	for _, c := range []struct {
+		name     string
+		runsFrom float64 // the inverter runs again from here
+		want     bool
+	}{
+		{"stopped to the end", 1201, true},
+		{"runs again at its return", 168, false},
+	} {
+		d := forcedCase{outage: "offline", outFrom: 100, outFor: 68, readAt: 1201,
+			cmd: 187, setW: 3028, forcedTo: 1201}.run()
+		for _, r := range d.samples {
+			if r.T >= 100 && r.T < c.runsFrom {
+				off := false
+				r.Bat.Running = &off
+			}
+		}
+		if got := judged(d)[forced]; got != c.want {
+			t.Errorf("%s: %q = %v, want %v", c.name, forced, got, c.want)
+		}
+	}
+}
