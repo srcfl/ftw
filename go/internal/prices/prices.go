@@ -203,9 +203,17 @@ func (s *SourcefulProvider) Fetch(ctx context.Context, zone string, day time.Tim
 // for current days, and 24 rows × 60 min for older days. We auto-detect
 // the resolution from the spacing between consecutive time_start values
 // so we don't have to guess per-endpoint.
+//
+// It serves SEK only. A box set to another currency gets the SEK numbers
+// converted through FX, as Sourceful and ENTSO-E convert theirs.
 type ElpriserProvider struct {
 	Client  *http.Client
 	BaseURL string // override in tests
+
+	// Currency is the ISO code the caller wants prices in. Empty means SEK.
+	Currency string
+	// FX converts SEK into Currency. Required when Currency is not SEK.
+	FX FXConverter
 }
 
 // NewElpriser returns a provider with default HTTP client.
@@ -219,6 +227,11 @@ func NewElpriser() *ElpriserProvider {
 func (e *ElpriserProvider) Name() string { return "elprisetjustnu" }
 
 func (e *ElpriserProvider) Fetch(ctx context.Context, zone string, day time.Time) ([]RawPrice, error) {
+	want := strings.ToUpper(strings.TrimSpace(e.Currency))
+	convert := want != "" && want != "SEK"
+	if convert && e.FX == nil {
+		return nil, fmt.Errorf("elprisetjustnu: no exchange rate source for SEK→%s", want)
+	}
 	url := fmt.Sprintf("%s/%d/%02d-%02d_%s.json",
 		e.BaseURL, day.Year(), day.Month(), day.Day(), zone)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -260,7 +273,15 @@ func (e *ElpriserProvider) Fetch(ctx context.Context, zone string, day time.Time
 				}
 			}
 		}
-		out = append(out, RawPrice{SlotStart: t, SlotLenMin: slotMin, SEKPerKWh: r.SEKPerKWh})
+		perKWh := r.SEKPerKWh
+		if convert {
+			native, ok := e.FX.Convert(perKWh, "SEK", want)
+			if !ok {
+				return nil, fmt.Errorf("elprisetjustnu: no SEK→%s rate yet", want)
+			}
+			perKWh = native
+		}
+		out = append(out, RawPrice{SlotStart: t, SlotLenMin: slotMin, SEKPerKWh: perKWh})
 	}
 	// Back-fill slot length from spacing if time_end wasn't present
 	if len(out) >= 2 && out[0].SlotLenMin == 60 {
@@ -655,6 +676,8 @@ func FromConfig(cfg *config.Price, st *state.Store, fx FXConverter) *Service {
 		p = withFallback(sp, np)
 	case "elprisetjustnu":
 		ep := NewElpriser()
+		ep.Currency = currency
+		ep.FX = fx
 		if base := strings.TrimRight(cfg.BaseURL, "/"); base != "" {
 			ep.BaseURL = base
 			p = ep
