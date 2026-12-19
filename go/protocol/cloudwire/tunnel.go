@@ -12,7 +12,7 @@ import (
 //
 // The phone sends tun {sid, d} on its /v1/app session. d is one message of
 // the phone's session with the box, ftw.session.v1 (Noise IK to the box's
-// static key), byte for byte as it would cross the relay. The service adds
+// static key), byte for byte as the phone wrote it. The service adds
 // the device id of the roster entry its own handshake matched and sends
 // tun {dev, sid, d} down /v1/box. The box answers tun {dev, sid, d} up, and
 // the service hands {sid, d} to that device's session. The service never
