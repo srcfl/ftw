@@ -29,7 +29,7 @@ jobs:
     if: |
       !(github.event_name == 'pull_request' && startsWith(github.event.pull_request.title, 'chore(release): version packages')) &&
       !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(release): version packages'))
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","mira"]') || 'ubuntu-latest' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7

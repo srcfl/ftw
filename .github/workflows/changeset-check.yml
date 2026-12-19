@@ -36,7 +36,7 @@ concurrency:
 jobs:
   changeset-required:
     name: changeset present (or auto-exempt)
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","mira"]') || 'ubuntu-latest' }}
     steps:
       - name: Short-circuit on auto-generated Version PR
         id: version_pr
