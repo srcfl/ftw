@@ -224,11 +224,7 @@
           .then(function (review) {
             ctx.captureCurrentTab();
             if (JSON.stringify(ctx.config.fuse) !== snapshot) throw new Error("The connection changed while FTW checked it. Check again.");
-            if (!review.can_enable_control) {
-              setupCfg.measurement_only = true;
-              root.querySelector('input[name="setup-mode"][value="measure"]').checked = true;
-              throw new Error("FTW cannot take control yet: " + review.blocked_reason);
-            }
+            if (!review.can_enable_control) throw new Error("FTW cannot take control yet: " + review.blocked_reason);
             setupCfg.connection_digest = review.connection_digest;
             setupCfg.connection_confirmed = true;
             confirmedHere = true;
@@ -239,7 +235,14 @@
               ? "The meter answers. Save to keep FTW in control with these values."
               : "The meter answers. Save to let FTW take control; it restarts to do it.";
             paint();
-          }).catch(function (e) { note.textContent = e.message; paint(); })
+          }).catch(function (e) {
+            // Any failed check, a refusal or a lost connection, leaves
+            // control unconfirmed, so the choice goes back to Only measure.
+            setupCfg.measurement_only = true;
+            root.querySelector('input[name="setup-mode"][value="measure"]').checked = true;
+            note.textContent = e && e.name === "TypeError" ? "Could not reach FTW to check the connection. Try again." : e.message;
+            paint();
+          })
           .finally(function () { confirmButton.disabled = false; });
       });
     },

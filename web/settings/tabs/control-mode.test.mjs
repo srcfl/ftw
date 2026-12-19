@@ -88,3 +88,19 @@ test("a controlling box offers the check again after the fuse changes", async ()
   ui.byId['[data-path="fuse.max_amps"]'].handlers.input();
   assert.equal(ui.confirmBox.hidden, false);
 });
+
+test("a lost connection during the check puts the choice back on Only measure", async () => {
+  const ui = mount({ measurement_only: true, connection_confirmed: false },
+    () => Promise.reject(new TypeError("Failed to fetch")));
+  await settled();
+  ui.control.checked = true;
+  ui.control.handlers.change();
+  assert.equal(ui.confirmBox.hidden, false);
+  ui.button.handlers.click();
+  await settled();
+  await settled();
+  assert.equal(ui.config.setup.measurement_only, true);
+  assert.equal(ui.measure.checked, true);
+  assert.match(ui.byId["#setup-connection-note"].textContent, /Could not reach FTW/);
+  assert.equal(ui.confirmBox.hidden, true);
+});
