@@ -40,6 +40,8 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"os"
+	"regexp"
 
 	lua "github.com/yuin/gopher-lua"
 )
@@ -150,6 +152,16 @@ func (d *LuaDriver) Fingerprint(ctx context.Context, target FingerprintTarget) (
 		}
 	}
 	return fp, nil
+}
+
+var fingerprintHook = regexp.MustCompile(`(?m)^\s*(?:function\s+driver_fingerprint\s*\(|driver_fingerprint\s*=)`)
+
+// DeclaresFingerprint says whether the driver at path has a
+// driver_fingerprint, read from its text: a sweep need not open a
+// connection to the device for a driver that has nothing to say.
+func DeclaresFingerprint(path string) bool {
+	src, err := os.ReadFile(path)
+	return err == nil && fingerprintHook.Match(src)
 }
 
 // Discard closes the underlying Lua VM WITHOUT running driver_cleanup.

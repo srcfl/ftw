@@ -493,6 +493,9 @@
       html += '<span>identity</span><strong>' + esc([identity.make, identity.sn, identity.endpoint].filter(Boolean).join(' · ')) + '</strong>';
     }
     html += '</div>';
+    if (res.slow) {
+      html += '<div>' + esc('It answers slowly. Its values come within a minute.') + '</div>';
+    }
     if (res.error) {
       html += '<div class="driver-test-error">' + esc(res.error) + '</div>';
     }

@@ -10,11 +10,13 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/srcfl/ftw/go/internal/config"
@@ -23,16 +25,38 @@ import (
 	"github.com/srcfl/ftw/go/internal/telemetry"
 )
 
-// fingerprintBudget caps the whole sweep so an unreachable host doesn't
-// hang the request through every candidate's dial timeout. Checked between
-// candidates (a single in-flight Modbus read can't be cancelled mid-call).
-const fingerprintBudget = 20 * time.Second
+// The limits of asking one device what it is. Real data loggers are slow,
+// take one connection at a time, and some need a moment between two.
+const (
+	// fingerprintBudget caps one device's sweep, so one that answers nothing
+	// does not hold up the rest. It is checked between drivers: a Modbus read
+	// in flight cannot be stopped.
+	fingerprintBudget = 45 * time.Second
+	// fingerprintTimeoutS is how long one answer is waited for. A device on
+	// the home's network that needs longer is better added by hand.
+	fingerprintTimeoutS = 2
+	// fingerprintRest is the pause before a device that dropped or refused a
+	// connection is connected to again.
+	fingerprintRest = 1200 * time.Millisecond
+	// fingerprintSure is the confidence at which no other driver is asked.
+	fingerprintSure = 0.9
+	// fingerprintAtOnce is how many devices are asked at the same time. One
+	// device is only ever asked one thing at a time.
+	fingerprintAtOnce = 4
+)
 
-// sweepFingerprintContext runs every catalog driver that speaks `protocol`
-// against host:port (unit id is only meaningful for Modbus) and returns
-// each verdict. A whole-sweep budget bounds how long an unreachable host
-// can stall the caller; candidates that don't fit are simply not probed.
-func (s *Server) sweepFingerprintContext(ctx context.Context, protocol, host string, port, unit int) []drivers.Fingerprint {
+// fingerprintCandidate is a driver that can recognise a device.
+type fingerprintCandidate struct {
+	entry drivers.CatalogEntry
+	path  string
+	unit  int
+}
+
+// fingerprintCandidates lists the drivers that speak protocol and say they
+// can recognise a device. The others cannot answer, and asking them cost
+// the device a connection each. A Modbus driver is asked on the Unit ID it
+// would be set up with, those on the usual one first.
+func (s *Server) fingerprintCandidates(protocol string) []fingerprintCandidate {
 	dir := s.deps.DriverDir
 	if dir == "" {
 		dir = filepath.Join(filepath.Dir(s.deps.ConfigPath), "drivers")
@@ -41,32 +65,145 @@ func (s *Server) sweepFingerprintContext(ctx context.Context, protocol, host str
 	if err != nil {
 		return nil
 	}
-	deadline := time.Now().Add(fingerprintBudget)
-	var tried []drivers.Fingerprint
+	var out []fingerprintCandidate
 	for _, e := range entries {
-		if ctx.Err() != nil {
-			break
-		}
 		if !hasProtocol(e.Protocols, protocol) {
 			continue
-		}
-		if time.Now().After(deadline) {
-			break // ran out of budget — stop probing further candidates
 		}
 		// The file the catalog listed: the owner's own, then the signed
 		// channel's, then the copy bundled with this release. Probing the
 		// bundled copy of a driver the channel has replaced runs the old
 		// file, and a fingerprint the channel shipped never runs.
-		luaPath := firstDriverFile(e.Filename, s.deps.UserDriverDir, s.managedDriverDir(), dir)
-		if luaPath == "" {
+		path := firstDriverFile(e.Filename, s.deps.UserDriverDir, s.managedDriverDir(), dir)
+		if path == "" || !drivers.DeclaresFingerprint(path) {
 			continue
 		}
-		fp := s.fingerprintOne(luaPath, protocol, host, port, unit)
-		fp.Driver = e.Filename
-		fp.Name = e.Name
-		tried = append(tried, fp)
+		unit := 1
+		if v, ok := intDefault(e.ConnectionDefaults["unit_id"]); ok && v > 0 {
+			unit = v
+		}
+		out = append(out, fingerprintCandidate{entry: e, path: path, unit: unit})
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].unit == 1 && out[j].unit != 1 })
+	return out
+}
+
+// sweepFingerprintContext asks the drivers that speak protocol, one after
+// another, whether host:port is theirs, and returns each verdict. It ends at
+// the first that is sure. A driver the device would not take a connection
+// for is asked once more after the others, when the device has rested.
+func (s *Server) sweepFingerprintContext(ctx context.Context, protocol, host string, port int) []drivers.Fingerprint {
+	deadline := time.Now().Add(fingerprintBudget)
+	link := &fingerprintLink{factory: s.deps.DriverModbusFactory, host: host, port: port}
+	defer link.close()
+	var tried []drivers.Fingerprint
+	ask := s.fingerprintCandidates(protocol)
+	for round := 0; round < 2 && len(ask) > 0; round++ {
+		var again []fingerprintCandidate
+		for _, c := range ask {
+			if ctx.Err() != nil || time.Now().After(deadline) {
+				return tried
+			}
+			fp := s.fingerprintOne(ctx, c, protocol, host, port, link)
+			if protocol == "modbus" && fp.Match == drivers.MatchUnknown && link.refused() {
+				again = append(again, c)
+				continue
+			}
+			fp.Driver, fp.Name = c.entry.Filename, c.entry.Name
+			tried = append(tried, fp)
+			if fp.Match == drivers.MatchYes && fp.Confidence >= fingerprintSure {
+				return tried
+			}
+		}
+		ask = again
 	}
 	return tried
+}
+
+// deviceIsTheDrivers asks the device at a driver's Modbus address whether it
+// is one the driver is for. False also when the driver cannot tell.
+func (s *Server) deviceIsTheDrivers(ctx context.Context, d config.Driver) bool {
+	mb := d.EffectiveModbus()
+	if mb == nil || s.deps.DriverModbusFactory == nil || !drivers.DeclaresFingerprint(d.Lua) {
+		return false
+	}
+	link := &fingerprintLink{factory: s.deps.DriverModbusFactory, host: mb.Host, port: mb.Port}
+	defer link.close()
+	fp := s.fingerprintOne(ctx, fingerprintCandidate{path: d.Lua, unit: mb.UnitID}, "modbus", mb.Host, mb.Port, link)
+	return fp.Match == drivers.MatchYes
+}
+
+// fingerprintLink is the one Modbus connection a device's sweep uses. The
+// drivers share it, each on its own Unit ID. One that failed is closed, and
+// the device rests before the next: a fresh connection also starts without
+// the wait the last one's failures had earned.
+type fingerprintLink struct {
+	factory func(string, *config.ModbusConfig) (drivers.ModbusCap, error)
+	host    string
+	port    int
+	held    drivers.ModbusCap
+	// failed is the last driver's link failure, nil while the device answers.
+	failed error
+}
+
+func (l *fingerprintLink) config(unit int) *config.ModbusConfig {
+	return &config.ModbusConfig{Host: l.host, Port: l.port, UnitID: unit, TimeoutS: fingerprintTimeoutS}
+}
+
+// open is a handle for one driver on the held connection.
+func (l *fingerprintLink) open(ctx context.Context, unit int) (drivers.ModbusCap, error) {
+	if l.failed != nil {
+		l.close()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(fingerprintRest):
+		}
+	}
+	l.failed = nil
+	if l.held == nil {
+		held, err := l.factory("__fingerprint", l.config(unit))
+		if err != nil {
+			l.failed = err
+			return nil, err
+		}
+		l.held = held
+	}
+	handle, err := l.factory("__fingerprint", l.config(unit))
+	if err != nil {
+		l.failed = err
+		return nil, err
+	}
+	return &fingerprintReads{ModbusCap: handle, link: l}, nil
+}
+
+func (l *fingerprintLink) close() {
+	if l.held != nil {
+		_ = l.held.Close()
+		l.held = nil
+	}
+}
+
+// refused says the last driver never got through: the device took no
+// connection. One that took it and stayed silent has had its chance.
+func (l *fingerprintLink) refused() bool {
+	var dial *net.OpError
+	return errors.Is(l.failed, drivers.ErrModbusBackoff) || errors.As(l.failed, &dial) && dial.Op == "dial"
+}
+
+// fingerprintReads notes on the link what a driver's reads ran into.
+type fingerprintReads struct {
+	drivers.ModbusCap
+	link *fingerprintLink
+}
+
+func (r *fingerprintReads) Read(addr, count uint16, kind int32) ([]uint16, error) {
+	regs, err := r.ModbusCap.Read(addr, count, kind)
+	var op *net.OpError
+	if err != nil && (errors.Is(err, drivers.ErrModbusTransport) || errors.Is(err, drivers.ErrModbusBackoff) || errors.As(err, &op)) {
+		r.link.failed = err
+	}
+	return regs, err
 }
 
 // matchesOf filters a sweep down to confirmed matches, best confidence
@@ -88,22 +225,21 @@ func matchesOf(tried []drivers.Fingerprint) []drivers.Fingerprint {
 }
 
 // fingerprintOne wires the protocol-appropriate capability into a probe
-// HostEnv for one candidate driver, runs its driver_fingerprint, and tears
-// the connection down. A capability/connection error becomes an unknown
-// verdict carrying the error (e.g. host unreachable).
-func (s *Server) fingerprintOne(luaPath, protocol, host string, port, unit int) drivers.Fingerprint {
+// HostEnv for one candidate driver and runs its driver_fingerprint. A
+// capability/connection error becomes an unknown verdict carrying the error
+// (e.g. host unreachable).
+func (s *Server) fingerprintOne(ctx context.Context, c fingerprintCandidate, protocol, host string, port int, link *fingerprintLink) drivers.Fingerprint {
 	target := drivers.FingerprintTarget{Host: host, Port: port, Protocol: protocol}
 	switch protocol {
 	case "modbus":
-		mbCfg := &config.ModbusConfig{Host: host, Port: port, UnitID: unit}
-		cap, err := s.deps.DriverModbusFactory("__fingerprint", mbCfg)
+		cap, err := link.open(ctx, c.unit)
 		if err != nil {
 			return drivers.Fingerprint{Match: drivers.MatchUnknown, Err: err.Error()}
 		}
 		defer cap.Close()
 		env := drivers.NewHostEnv("__fingerprint", telemetry.NewStore()).WithModbus(cap)
 		env.SetEndpoint(fingerprintEndpoint("modbus", host, port))
-		fp, _ := drivers.RunFingerprint(luaPath, env, target)
+		fp, _ := drivers.RunFingerprint(c.path, env, target)
 		return fp
 	case "http":
 		// HTTP is a built-in host capability (no factory). Scope the
@@ -113,7 +249,7 @@ func (s *Server) fingerprintOne(luaPath, protocol, host string, port, unit int) 
 		env := drivers.NewHostEnv("__fingerprint", telemetry.NewStore()).
 			WithHTTP().WithHTTPAllowedHosts([]string{allowedEndpoint})
 		env.SetEndpoint(fingerprintEndpoint("http", host, port))
-		fp, _ := drivers.RunFingerprint(luaPath, env, target)
+		fp, _ := drivers.RunFingerprint(c.path, env, target)
 		return fp
 	default:
 		return drivers.Fingerprint{Match: drivers.MatchUnknown, Err: "unsupported protocol: " + protocol}
@@ -134,29 +270,44 @@ type scannedDevice struct {
 }
 
 // enrichScanWithFingerprints fingerprints every fingerprintable device in
-// a scan result (Modbus on 502, HTTP on 80), attaching the confirmed
-// matches. Devices on protocols we can't fingerprint — and Modbus devices
-// when no Modbus factory is wired — pass through untouched. This is what
-// turns "port 502 is open on 10.0.0.7" into "that's a SolarEdge".
+// a scan result (Modbus and HTTP), attaching the confirmed matches. Devices
+// on protocols we can't fingerprint — and Modbus devices when no Modbus
+// factory is wired — pass through untouched. This is what turns "port 502
+// is open on 10.0.0.7" into "that's a SolarEdge".
 func (s *Server) enrichScanWithFingerprints(devices []scanner.FoundDevice) []scannedDevice {
 	return s.enrichScanWithFingerprintsContext(context.Background(), devices)
 }
 
+// enrichScanWithFingerprintsContext asks several devices at a time, and one
+// device's ports one after another: two ports are often one small computer.
+// A look that is stopped keeps every device it found, with what it knows.
 func (s *Server) enrichScanWithFingerprintsContext(ctx context.Context, devices []scanner.FoundDevice) []scannedDevice {
 	out := make([]scannedDevice, len(devices))
+	byHost := map[string][]int{}
+	var hosts []string
 	for i, d := range devices {
-		if ctx.Err() != nil {
-			return out[:i]
+		out[i] = scannedDevice{FoundDevice: d}
+		if byHost[d.IP] == nil {
+			hosts = append(hosts, d.IP)
 		}
-		sd := scannedDevice{FoundDevice: d}
-		switch {
-		case d.Protocol == "modbus" && s.deps.DriverModbusFactory != nil:
-			sd.Matches = matchesOf(s.sweepFingerprintContext(ctx, "modbus", d.IP, d.Port, 1))
-		case d.Protocol == "http":
-			sd.Matches = matchesOf(s.sweepFingerprintContext(ctx, "http", d.IP, d.Port, 1))
-		}
-		out[i] = sd
+		byHost[d.IP] = append(byHost[d.IP], i)
 	}
+	slots := make(chan struct{}, fingerprintAtOnce)
+	var wg sync.WaitGroup
+	for _, host := range hosts {
+		wg.Add(1)
+		slots <- struct{}{}
+		go func(ports []int) {
+			defer func() { <-slots; wg.Done() }()
+			for _, i := range ports {
+				d := devices[i]
+				if d.Protocol == "http" || d.Protocol == "modbus" && s.deps.DriverModbusFactory != nil {
+					out[i].Matches = matchesOf(s.sweepFingerprintContext(ctx, d.Protocol, d.IP, d.Port))
+				}
+			}
+		}(byHost[host])
+	}
+	wg.Wait()
 	return out
 }
 

@@ -327,6 +327,8 @@ type Server struct {
 	// discoveryLook a test's own look (api_discovery.go).
 	discovery     discoveryJob
 	discoveryLook func(context.Context) ([]scannedDevice, error)
+	// probeWait is how long a driver test waits for values; a test sets its own.
+	probeWait time.Duration
 
 	// planSetup is the app's "Turn on the plan", and planSetupPatience a
 	// test's shorter wait for the meter (api_setup_plan.go).

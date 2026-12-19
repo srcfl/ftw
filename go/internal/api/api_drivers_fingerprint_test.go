@@ -53,8 +53,9 @@ func TestEnrichScanProbesTheRightDriversAndRanksMatches(t *testing.T) {
 	dir := t.TempDir()
 	writeFingerprintDriver(t, dir, "a_unsure.lua", "Unsure", `"modbus"`,
 		`return true, { confidence = 0.4 }`)
+	// Below the confidence that ends the asking, so both answer.
 	writeFingerprintDriver(t, dir, "b_sure.lua", "Sure", `"modbus"`,
-		`return true, { confidence = 0.9 }`)
+		`return true, { confidence = 0.8 }`)
 	writeFingerprintDriver(t, dir, "decline.lua", "Decliner", `"modbus"`,
 		`return false`)
 	writeFingerprintDriver(t, dir, "mqttonly.lua", "MqttOnly", `"mqtt"`,
