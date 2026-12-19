@@ -97,7 +97,9 @@ var scenarios = []scenario{
 		run: func(c *runCtx) (map[string]any, error) { return s5t(c, 25) }, judge: judgeS5t},
 	{name: "s12-20", dir: "s12-one-phase-night-20A", minutes: 29,
 		run: func(c *runCtx) (map[string]any, error) { return s12(c, 20) }, judge: judgeS12,
-		tolerate: map[string]string{histHomeKnown: histChargerFirstReading}},
+		// The car stops about 47 s in; its last 11 kW reading stands until
+		// OCPP reports the stop, so that minute's balance falls below zero.
+		tolerate: map[string]string{histHomeKnown: histCarStartMinute}},
 	{name: "s13-25", dir: "s13-socket-reconnect-25A", minutes: 6,
 		run: func(c *runCtx) (map[string]any, error) { return s13(c, 25) }, judge: judgeS13},
 	{name: "s15-25", dir: "s15-one-phase-charger-chargenow-25A", minutes: 4.6, short: true,
