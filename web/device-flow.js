@@ -106,8 +106,18 @@
       if (hover) t.title = hover;
       tags.appendChild(t);
     }
-    var capLabel = { meter: 'Grid', pv: 'Solar', battery: 'Battery', ev: 'Charger', vehicle: 'Car' };
-    if (!opts.hideCapabilities) (e.capabilities || []).forEach(function (cap) { tag(capLabel[cap] || cap); });
+    // What the device is, in words. Other capabilities (apicreds,
+    // pv_curtail) are how a driver works, not what the owner bought, so
+    // they get no tag rather than a code.
+    var capLabel = { meter: 'Grid', pv: 'Solar', battery: 'Battery', ev: 'Charger', v2x_charger: 'Charger',
+      vehicle: 'Car', heatpump: 'Heat pump' };
+    var shown = {};
+    if (!opts.hideCapabilities) (e.capabilities || []).forEach(function (cap) {
+      var label = capLabel[cap];
+      if (!label || shown[label]) return;
+      shown[label] = true;
+      tag(label);
+    });
     if (e.channel === 'beta') tag('beta', 'drv-catalog-unproven');
     else if (e.channel === 'stable') tag('from the driver channel');
     var usage = usageLabel(e.run_by);
