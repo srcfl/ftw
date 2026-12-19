@@ -290,6 +290,16 @@ func m4(c *runCtx, fuse float64) (map[string]any, error) {
 	return map[string]any{"scenario": "m4", "fuse": fuse, "peak": float64(peak.UnixMilli()) / 1000}, err
 }
 
+// m4PeakShare is the part of the battery a plan sells into the peak, of the
+// usable energy it does not keep for the house before or after it.
+func m4PeakShare(peakKWh, keptKWh float64) float64 {
+	free := m4UsableKWh - keptKWh
+	if free <= 0 {
+		return 1
+	}
+	return peakKWh / free
+}
+
 func judgeM4(d *runData) (metrics, []criterion) {
 	tPeak, t1 := d.metaF("peak"), d.marks["end"]
 	var before []c0Poll
@@ -299,33 +309,45 @@ func judgeM4(d *runData) (metrics, []criterion) {
 			before = append(before, p)
 		}
 	})
-	// What each plan made before the peak takes from the battery in it.
-	var sold []float64
+	// What each plan made before the peak takes from the battery in it, as
+	// a share of what the plan does not keep for the house outside it. The
+	// house's forecast comes from FTW's load model, which reads the fast
+	// clock's hour, not the replay's: from one run to the next it wants 7.5
+	// to 9.4 kWh of the battery after the peak. Covering it beats selling at
+	// the peak (2.80 SEK plus the tariff against 3.00), so a fixed share of
+	// the usable 24 kWh failed plans that did the best thing.
+	var sold, shares []float64
 	lastMs := 0.0
 	for _, p := range before {
-		kWh := 0.0
+		kWh, kept := 0.0, 0.0
 		for _, a := range p.Actions {
 			start, h := float64(a.SlotStartMs)/1000, a.SlotLenMin/60
-			if a.BatteryW < 0 && start >= tPeak && start < tPeak+m4PeakHours*3600 {
-				kWh -= a.BatteryW * h / 1000
+			if a.BatteryW < 0 {
+				if start >= tPeak && start < tPeak+m4PeakHours*3600 {
+					kWh -= a.BatteryW * h / 1000
+				} else {
+					kept -= a.BatteryW * h / 1000
+				}
 			}
 			lastMs = math.Max(lastMs, float64(a.SlotStartMs)/1000+h*3600)
 		}
 		sold = append(sold, round(kWh, 2))
+		shares = append(shares, m4PeakShare(kWh, kept))
 	}
-	planned := 0.0
+	planned, share := 0.0, 0.0
 	if len(sold) > 0 {
-		planned = slices.Min(sold)
+		planned, share = slices.Min(sold), slices.Min(shares)
 	}
 	// A minute for the plan's slot to become the battery's order.
 	w := d.window(tPeak+60, t1)
 	batW, gridW := meanOf(w, func(r *sample) float64 { return r.BatW }), meanOf(w, func(r *sample) float64 { return r.SiteW })
 	m := metrics{"plans_before_peak": len(before), "planned_peak_discharge_min_kwh": planned, "usable_kwh": m4UsableKWh,
+		"planned_peak_share_min": round(share, 2),
 		"plan_ends_h_after_peak": round((lastMs-tPeak)/3600, 2),
 		"peak_battery_w":         math.Round(batW), "peak_grid_w": math.Round(gridW)}
 	return m, []criterion{
 		crit("a plan before the peak that ends where the known prices do", len(before) > 0 && math.Abs(lastMs-(tPeak+(24-m4PeakHour)*3600)) < 1), // the setup
-		crit("every plan before the peak uses most of the battery in it", len(before) > 0 && planned >= 0.6*m4UsableKWh),
+		crit("every plan before the peak uses most of the battery in it", len(before) > 0 && share >= 0.6),
 		crit("the battery discharges in the dearest hour", len(w) > 0 && batW <= -3000),
 		crit("the battery sells what the house does not use", len(w) > 0 && gridW <= -2000),
 		crit("fuse holds", !anyBlown(d.samples)),
