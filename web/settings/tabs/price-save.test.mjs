@@ -1,6 +1,6 @@
 // Opening Settings → Price shows Sourceful even when the box has no
-// provider stored. Save has to send that choice, or the plan keeps saying
-// no price source is configured.
+// provider stored. Drawing the tab must not write that choice; Save on
+// the Price tab is what stores it.
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -23,11 +23,11 @@ function render(price) {
   return config.price;
 }
 
-test("an empty price form stores the Sourceful choice it shows", () => {
+test("drawing an empty price form does not store the Sourceful choice it shows", () => {
   const price = render({});
-  assert.equal(price.provider, "sourceful");
-  assert.equal(price.zone, "SE3");
-  assert.equal(price.currency, "SEK");
+  assert.equal(price.provider, undefined);
+  assert.equal(price.zone, undefined);
+  assert.equal(price.currency, undefined);
 });
 
 test("keeps an explicit none", () => {
@@ -35,9 +35,9 @@ test("keeps an explicit none", () => {
   assert.equal(price.provider, "none");
 });
 
-test("fills only the missing provider when the zone was already chosen", () => {
+test("leaves a chosen zone alone when the provider is still empty", () => {
   const price = render({ zone: "SE4", currency: "SEK" });
-  assert.equal(price.provider, "sourceful");
+  assert.equal(price.provider, undefined);
   assert.equal(price.zone, "SE4");
   assert.equal(price.currency, "SEK");
 });

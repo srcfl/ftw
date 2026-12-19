@@ -64,11 +64,11 @@
       var field = ctx.field, selectField = ctx.selectField, escHtml = ctx.escHtml;
       if (!ctx.config.price) ctx.config.price = {};
       var cfg = ctx.config.price;
-      // An empty provider is not a choice. The form shows Sourceful, and a
-      // Save must store that, or the plan keeps saying no price source is
-      // configured after "Saved". "none" is a real choice and stays.
-      if (!cfg.provider) cfg.provider = "sourceful";
-      var provider = cfg.provider;
+      // An empty provider is not a choice. The form shows Sourceful; Save
+      // on this tab stores that shown choice. Drawing the tab must not
+      // write it, or opening Price and saving another tab would restart
+      // FTW. "none" is a real choice and stays.
+      var provider = cfg.provider || "sourceful";
       var zoneCode = cfg.zone || "SE3";
       // Switching to a Sweden-only provider while sitting on a foreign
       // zone would leave both selects empty, so the zone follows the
@@ -81,10 +81,6 @@
       var zone = zoneByCode(zoneCode);
       var country = zone ? zone.country : "Sweden";
       var currency = cfg.currency || (zone ? zone.currency : "SEK");
-      // Same as the provider: the zone and currency on screen are what Save
-      // sends. A later country change still overwrites them.
-      if (!cfg.zone) cfg.zone = zoneCode;
-      if (!cfg.currency) cfg.currency = currency;
       var unit = window.FTWUnits ? window.FTWUnits.unitLabel(currency) : "öre";
 
       var countryOpts = countriesFor(provider).map(function (c) {

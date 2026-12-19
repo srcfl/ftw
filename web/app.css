@@ -2365,6 +2365,7 @@ body.ftw-app .device-status-pill.is-ok {
   color: var(--live);
 }
 body.ftw-app .device-status-pill.is-stale,
+body.ftw-app .device-status-pill.is-lagging,
 body.ftw-app .device-status-pill.is-waiting {
   background: var(--ink-sunken);
   color: var(--fg-dim);

@@ -143,4 +143,19 @@ describe("Settings → Price save", () => {
     assert.ok(rig.requests.some((r) => r.path === "/api/restart" && r.opts && r.opts.method === "POST"));
     assert.match(rig.elements["settings-status"].textContent, /Restarting FTW/);
   });
+
+  it("does not store the shown Price choice when another tab is saved", async () => {
+    const rig = boot();
+    rig.elements["settings-btn"].handlers.click();
+    await settled();
+    rig.elements["settings-tabs"].handlers.click({ target: { tagName: "BUTTON", dataset: { tab: "price" } } });
+    rig.elements["settings-tabs"].handlers.click({ target: { tagName: "BUTTON", dataset: { tab: "control" } } });
+    rig.elements["settings-save"].handlers.click();
+    await settled();
+
+    const post = rig.requests.find((r) => r.path === "/api/config" && r.opts && r.opts.method === "POST");
+    const price = JSON.parse(post.opts.body).price || {};
+    assert.equal(price.provider || "", "");
+    assert.equal(rig.requests.some((r) => r.path === "/api/restart" && r.opts && r.opts.method === "POST"), false);
+  });
 });

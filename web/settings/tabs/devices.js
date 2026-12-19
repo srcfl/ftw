@@ -64,11 +64,12 @@
   }
 
   // One line for the device card. live is the driver's object from
-  // /api/status, or null when the box has not answered yet.
+  // /api/status, or null when the box has not answered yet. Freshness is
+  // src_state only: live, lagging, stale, down, never. status: "ok" can
+  // still be stale, so it must not light "Connected".
   function statusLine(live) {
     if (!live) return { state: "waiting", text: "Not read yet" };
     var src = String(live.src_state || "");
-    var status = String(live.status || "");
     var parts = [];
     if (live.meter_w != null) parts.push("grid");
     if (live.pv_w != null) parts.push("solar");
@@ -77,13 +78,10 @@
     var what = parts.length ? " · reading " + joinAnd(parts) : "";
     var pct = batteryPercent(live.bat_soc);
     if (pct) what += " · " + pct;
-    var fresh = src === "live" || status === "ok";
-    var stale = src === "stale" || status === "degraded" || status === "stale";
-    var down = src === "offline" || status === "offline" || status === "fault" || status === "error";
-    if (fresh) return { state: "ok", text: "Connected" + what };
-    if (stale) return { state: "stale", text: "Last reading is old" + what };
-    if (down) return { state: "off", text: "Not connected" };
-    if (parts.length) return { state: "ok", text: "Connected" + what };
+    if (src === "live") return { state: "ok", text: "Connected" + what };
+    if (src === "lagging") return { state: "lagging", text: "Reading is late" + what };
+    if (src === "stale") return { state: "stale", text: "Last reading is old" + what };
+    if (src === "down") return { state: "off", text: "Not connected" };
     return { state: "waiting", text: "Not read yet" };
   }
 

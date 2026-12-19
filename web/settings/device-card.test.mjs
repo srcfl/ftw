@@ -124,8 +124,15 @@ describe("device card for a homeowner", () => {
     assert.equal(line.state, "ok");
     assert.equal(line.text, "Connected · reading grid, solar & battery · 9%");
     assert.equal(S.devicePresentation.statusLine(null).text, "Not read yet");
-    assert.equal(S.devicePresentation.statusLine({ status: "offline" }).text, "Not connected");
+    assert.equal(S.devicePresentation.statusLine({ src_state: "down" }).text, "Not connected");
     assert.equal(S.devicePresentation.statusLine({ src_state: "stale", meter_w: 0 }).text, "Last reading is old · reading grid");
+    assert.equal(S.devicePresentation.statusLine({ src_state: "lagging", meter_w: 0 }).text, "Reading is late · reading grid");
+    assert.equal(S.devicePresentation.statusLine({ src_state: "never" }).text, "Not read yet");
+    // status: "ok" is the emit flag, not freshness. A stale source must not
+    // read Connected just because the last poll succeeded.
+    assert.equal(S.devicePresentation.statusLine({ status: "ok", src_state: "stale", meter_w: 0 }).text, "Last reading is old · reading grid");
+    assert.equal(S.devicePresentation.statusLine({ status: "ok", meter_w: 1100 }).text, "Not read yet");
+    assert.equal(S.devicePresentation.statusLine({ status: "offline" }).text, "Not read yet");
   });
 
   it("pre-selects grid measurement only when nothing else measures the house", () => {

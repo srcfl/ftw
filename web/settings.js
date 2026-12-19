@@ -423,9 +423,10 @@
       var untouched = fieldValue(input, input.defaultValue) === shown;
       if (untouched) {
         // An untouched control keeps what is already stored. Price is the
-        // exception: an empty provider is drawn as Sourceful, and skipping
-        // that select leaves price.provider empty after Save.
-        if (!persistShown || shown === "") return;
+        // exception, and only when Save is pressed on that tab: an empty
+        // provider is drawn as Sourceful, and skipping that select leaves
+        // price.provider empty after Save. Visiting Price must not write it.
+        if (!persistShown || currentTab !== "price" || shown === "") return;
         var stored = getByPath(currentConfig, path, undefined);
         var missing = stored == null || stored === "";
         var priceChoice = path === "price.provider" || path === "price.zone" || path === "price.currency";
