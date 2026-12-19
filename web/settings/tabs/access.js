@@ -578,7 +578,7 @@
     if (status === 401 && /invalid password/.test(said)) {
       return "That is not the house password. After five wrong tries, wait 30 seconds.";
     }
-    // A box with an owner says how to sign in, in words every page shares.
+    // The box says how to sign in, in words every page shares.
     if (status === 401 && /^Sign in first/.test(said)) return said;
     if (status === 401) return "This browser is not signed in. Sign in with the house password, then try again.";
     return said ? "The box said: " + cleanText(said, 160) : "The box did not answer. Try again in a moment.";

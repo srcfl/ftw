@@ -160,8 +160,6 @@ func (c boxClaim) endAccess(by string) error {
 
 func (c boxClaim) Claim() api.ClaimInfo { return c.info(c.enroll.ClaimStatus()) }
 
-func (c boxClaim) MatchClaimCode(typed string) bool { return c.enroll.MatchClaimCode(typed) }
-
 func (c boxClaim) SetClaimLink(by string, on, proved bool) (api.ClaimInfo, error) {
 	st, err := c.enroll.SetClaimLink(on, proved)
 	if err == nil {

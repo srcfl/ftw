@@ -956,8 +956,9 @@ Crockford base32 characters, shown as `XXXXX-XXXXX`. A box from the FTW image
 has it in `ftw-box.json` on its boot partition and on its card. A box set up
 with `install.sh` makes its own at its first start, and the installer prints
 it. `ftw claim` shows it on the box. The welcome page and Settings → Access
-show it while the box has no owner; once it has one, Access shows it only
-to someone signed in with the house password.
+show it while the box has no owner; once it has one, Access shows it to
+the owner: anyone at home while no house password is set, else someone
+signed in with it.
 
 The box has an owner once it has seen a house password or saved an agent,
 phone or watch since its claim was last reset. Removing them later leaves
@@ -992,33 +993,19 @@ The local routes are `GET /api/claim`, `PUT /api/claim/link` `{on}` and
 another device while one is set, as every protected route does, and no
 agent reads them.
 
-One rule covers the home network. A box with an owner asks you to sign in
-before anyone at home changes who has access: with the house password, or
-with the claim code if you have not set one. The box itself, an owner's
-app session and a script with `FTW_API_TOKEN` skip it. Each route that
-changes access carries an `Access` mark in Core's route table, and one
-check guards them all: the claim's reset and link,
-`POST /api/auth/password`, `PATCH` and `DELETE /api/app-link/devices/{id}`,
-every `POST` and `DELETE` under `/api/cloud`, every write under
-`/api/agents`, `/api/agent-invites` and `/api/agent-requests` but reading
-an offer, the push subscriptions that send the home's alerts to a browser,
-`POST /api/research/share`, which uploads the home's data, and every
-`/api/backups` route; a backup holds the app link's Noise secret and its
-rows. A sign-in with the code leaves an `audit:` line in the log, without
-the code. Two routes carry
-other things too and make the same check in their handler:
-`POST /api/app-link/pairing` for any code it makes, since redeeming a code
-stays open, and `POST /api/config` when it turns `app_link` off. Reads,
-other settings and control stay open, so Home Assistant's REST sensors and
-LAN automations keep working. Without sign-in the box answers 401 with
-`WWW-Authenticate: Bearer realm="ftw-lan"`, and the page opens its one
-sign-in. On such a box `POST /api/auth/login` takes the claim code as
-`password`. That session lives in memory and ends when the code changes,
-when a house password is set or when Core restarts. `GET /api/claim` leaves
-out the code for anyone not signed in. Wrong codes have their own limit at
-the house password's pace, counted per device: five from one address lock
-that address out for 30 seconds, and other devices and the password's
-sign-in stay open. Past 256 addresses, new ones share one count. The box
+One rule covers the home network: with no house password, whoever reaches
+the box's page at home is its owner, on a box with an owner too, and no
+route asks for a sign-in or a code (Fredrik, 25 October and 19 December
+2026). With a house password set, every write and every `/api/backups`
+route asks for it. Each route that changes who has access carries an
+`Access` mark in Core's route table, and no assistant writes such a route:
+the claim's reset and link, `POST /api/auth/password`, `PATCH` and
+`DELETE /api/app-link/devices/{id}`, every `POST` and `DELETE` under
+`/api/cloud`, every write under `/api/agents`, `/api/agent-invites` and
+`/api/agent-requests` but reading an offer, the push subscriptions,
+`POST /api/research/share` and every `/api/backups` route. Letting an
+assistant in from the box's page still needs the house password, as
+above. `POST /api/auth/login` takes only the house password. The box
 itself is a loopback request with no app session, no proxy header and a
 loopback `Host` (`localhost`, `127.0.0.1` or `[::1]`, with or without a
 port); a `.local` or `.home.arpa` name does not count. It needs neither:

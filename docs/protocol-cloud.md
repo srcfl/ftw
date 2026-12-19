@@ -1264,20 +1264,10 @@ agent's longest. Its next roster lists the agent and has no `claim`.
 A key that already has an agent row reconnects as that agent; its claim
 payload is ignored. Starting over, with `ftw claim reset` or on the box's
 page, removes every agent and makes a new code; the label's code no longer
-works. A box with an owner asks you to sign in before anyone at home changes
-who has access: with the house password, or with the claim code if you have
-not set one. The box itself and an owner's app session skip it. The page
-signs in before it resets the claim, turns its link on, takes a first house
-password, makes any pairing code, changes or removes a phone, turns FTW
-Cloud on or off, turns the app link off, changes an assistant's access, or
-lists, makes, hands out or deletes a backup, which holds the app link's
-Noise secret. Such a box may have no owner's phone at all, only an agent,
-so nothing else proves the person at the page is its owner. A box that
-never had an owner asks for nothing, as before. The routes are in
-[the agents guide](agents.md#a-new-boxs-claim). Core decides which boxes
-ask in one place, so the rule can narrow later. Before a reset or a link
-without sign-in, Core checks for an owner again under the claim's lock, and
-it takes no claim while a reset ends access.
+works. On the home network the box's page needs no sign-in while no house
+password is set, on a box with an owner too; with a password set, it asks
+for it. The routes are in [the agents guide](agents.md#a-new-boxs-claim).
+Core takes no claim while a reset ends access.
 A backup keeps the claim without its code.
 
 ### Pairing through the service

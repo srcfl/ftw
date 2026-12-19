@@ -1,8 +1,8 @@
 // The one sign-in on the LAN. Patches same-origin /api/ fetch so a 401 in
 // the house password's realm opens a modal, then tries the request once
-// more. A box with an owner and no house password takes its claim code
-// here instead (ADR 0014). The session cookie is HttpOnly; what was typed
-// stays in the form only.
+// more. Only a box with a house password asks: without one, the page on the
+// home network is the owner's. The session cookie is HttpOnly; what was
+// typed stays in the form only.
 (function (window, document) {
   "use strict";
   if (window.FTWLanAuth) return;
@@ -59,8 +59,8 @@
           '<h2 id="lan-auth-title">Sign in</h2>' +
         '</div>' +
         '<form id="lan-auth-form" class="modal-body">' +
-          '<p style="margin-top:0;color:var(--text-dim);font-size:0.85rem">Type the house password, or the claim code on the box\'s label if you have not set a password. Live numbers stay visible.</p>' +
-          '<label for="lan-auth-password">House password or claim code</label>' +
+          '<p style="margin-top:0;color:var(--text-dim);font-size:0.85rem">Type the house password. Live numbers stay visible.</p>' +
+          '<label for="lan-auth-password">House password</label>' +
           '<input id="lan-auth-password" type="password" name="password" autocomplete="current-password" required>' +
           '<p id="lan-auth-error" style="color:var(--alarm);font-size:0.85rem;min-height:1.2em"></p>' +
           '<div class="modal-footer" style="padding:12px 0 0;border:0">' +
@@ -122,7 +122,7 @@
             if (!r.ok) {
               var said = (body && body.error) || "";
               throw new Error(said === "invalid password" ?
-                "That is not the house password or the claim code. After five wrong tries, wait 30 seconds." :
+                "That is not the house password. After five wrong tries, wait 30 seconds." :
                 "Could not sign in. Try again in a moment.");
             }
             finish(true);

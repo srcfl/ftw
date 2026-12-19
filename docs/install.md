@@ -67,7 +67,9 @@ The installer takes the newest stable release, or the newest beta while there
 is no stable, and says which. It asks *Set up with your assistant?* Press
 Enter for yes: the box starts with no devices and control off, waits for you
 on FTW Cloud, and the installer prints its claim code. Ask ChatGPT or Claude
-to set up FTW and type the code when it asks. Answer `n`, or add
+to set up FTW and type the code when it asks. That path sets no house
+password: the box's page on your Wi-Fi then works without one, and you can
+add one later under **Settings → System**. Answer `n`, or add
 `--no-assistant` to the line, to set up in the browser instead. Without a
 terminal to ask on, the answer is yes, and the installer says so.
 

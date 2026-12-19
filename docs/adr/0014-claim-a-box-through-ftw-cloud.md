@@ -106,8 +106,9 @@ way for FTW Cloud to find the box from it.
 
 6. **Starting over takes the box.** An owner who lost access resets the
    claim on the box's page or with `ftw claim reset` on the box. On the
-   page, the owner signs in first, with the house password or, when no
-   password is set, with the box's current code. That removes every agent and
+   page, the owner signs in first with the house password if one is set;
+   without one, the page on the home network is the owner's (see the
+   19 December 2026 note under Security). That removes every agent and
    always makes a new claim code, shown on the page and by `ftw claim`; the
    label's code stops working. Reflashing a card from the image restores
    the label's code, as it restores the Wi-Fi password. On the box itself,
@@ -173,13 +174,16 @@ not store it, and a claimed code is spent: a reset draws a new one.
   app, not only setup through an assistant. Keep the label as a key.
 - A phone added either way sends commands that Core validates, as any
   phone's do.
-- The box's own page stays open on the home network until the box has an
-  owner, as a new box's page is today. A box with an owner asks you to sign
-  in before anyone at home changes who has access: with the house
-  password, or with the claim code if you have not set one (Fredrik,
-  9 December 2026). One route mark and one check carry the rule. Reads,
-  settings and control stay open to the home network, so a guest on the
-  Wi-Fi cannot take a claimed box and nothing else changes for the home.
+- The box's own page stays open on the home network while no house
+  password is set, before and after the box has an owner. With the lock off,
+  whoever reaches the page at home is the owner, as on every other route
+  (Fredrik, 25 October 2026). From 9 December 2026 a box with an owner and
+  no password asked for the claim code before anyone at home changed who
+  has access. That locked out an owner whose assistant had set the box up:
+  a balena box has no label, and the page hides the code once the box is
+  owned. Fredrik dropped it on 19 December 2026 ("krångla inte till med
+  lösenord … enkelt!"). An owner who wants the home network kept out sets a
+  house password; then the page asks for it on every change.
 
 ## What changes
 

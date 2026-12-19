@@ -9,7 +9,6 @@ import (
 
 	"github.com/srcfl/ftw/go/internal/apiauth"
 	"github.com/srcfl/ftw/go/internal/appenroll"
-	"github.com/srcfl/ftw/go/protocol"
 )
 
 // stubClaim is a claim whose owner owner names, or info.Owner without it.
@@ -47,12 +46,6 @@ func (c *stubClaim) ResetClaim(by string, proved bool) (ClaimInfo, error) {
 	c.reset++
 	c.info.Code, c.info.FromLabel, c.info.LabelRetired = "ABCDE-FGHJK", false, true
 	return c.Claim(), nil
-}
-
-func (c *stubClaim) MatchClaimCode(typed string) bool {
-	got, err := protocol.NormalizeBoxClaimCode(typed)
-	want, _ := protocol.NormalizeBoxClaimCode(c.info.Code)
-	return err == nil && got == want
 }
 
 func serveClaim(s *Server, r *http.Request) *httptest.ResponseRecorder {
@@ -166,38 +159,31 @@ const (
 	fromBox = "127.0.0.1:5555"
 )
 
-// A guest must not set the first house password on a box an assistant
-// owns, then reset the claim with it. The owner signs in with the code.
-func TestFirstHousePasswordOnAnOwnedBoxNeedsSignIn(t *testing.T) {
+// With no house password the visitor is the owner, on a box an assistant
+// owns too: they may choose the first password, as anyone at home may on a
+// box with no owner (Fredrik, 25 October 2026).
+func TestFirstHousePasswordNeedsNoSignIn(t *testing.T) {
 	resetLANGuesses(t)
-	srv := newLANAuthServer(t)
-	srv.deps.Claim = ownedByAnAgent()
 	choose := `{"enabled":true,"password":"` + testHousePassword + `"}`
-	if w := doorCall(srv, http.MethodPost, "/api/auth/password", fromLAN, choose, ""); !askedToSignIn(w) || lanPasswordConfigured(srv.deps.State) {
-		t.Fatalf("first password from a guest: %d %s", w.Code, w.Body)
-	}
-	session := signIn(t, srv, fromLAN, ownedCode)
-	w := doorCall(srv, http.MethodPost, "/api/auth/password", fromLAN, choose, session)
-	if w.Code != http.StatusOK || !lanPasswordConfigured(srv.deps.State) {
-		t.Fatalf("first password signed in with the code: %d %s", w.Code, w.Body)
-	}
-	// The browser goes on with a house password session; the code's ended.
-	if lanSessionValid(session) || !lanSessionValid(lanSessionFromRecorder(t, w)) {
-		t.Fatal("the code session outlived the house password")
-	}
-
-	// A box with no owner takes its first password from anyone at home.
-	free := newLANAuthServer(t)
-	free.deps.Claim = &stubClaim{info: ClaimInfo{Code: ownedCode}}
-	if w := doorCall(free, http.MethodPost, "/api/auth/password", fromLAN, choose, ""); w.Code != http.StatusOK {
-		t.Fatalf("first password on a box with no owner: %d %s", w.Code, w.Body)
+	for _, claim := range []*stubClaim{ownedByAnAgent(), {info: ClaimInfo{Code: ownedCode}}} {
+		srv := newLANAuthServer(t)
+		srv.deps.Claim = claim
+		w := doorCall(srv, http.MethodPost, "/api/auth/password", fromLAN, choose, "")
+		if w.Code != http.StatusOK || !lanPasswordConfigured(srv.deps.State) {
+			t.Fatalf("first password, owner %q: %d %s", claim.info.Owner, w.Code, w.Body)
+		}
+		// The browser that chose it is signed in with it.
+		if !lanSessionValid(lanSessionFromRecorder(t, w)) {
+			t.Fatal("the browser that chose the password is not signed in")
+		}
 	}
 }
 
 // The box image's last way in (ftw-box-reset.service): on the box,
 // `ftw password reset` then `ftw claim reset` work on a box with an owner
 // and a house password, and the answer carries the new code. From the home
-// network, without proof, neither does.
+// network neither works while the password is on; once it is off, the home
+// network is the owner again.
 func TestTheBoxResetsPasswordAndClaimOverLoopback(t *testing.T) {
 	resetLANGuesses(t)
 	srv := newLANAuthServer(t)
@@ -231,15 +217,8 @@ func TestTheBoxResetsPasswordAndClaimOverLoopback(t *testing.T) {
 	if w, _ := claimCall(srv, http.MethodPost, "/api/auth/password", fromBox, `{"enabled":false}`, false); w.Code != http.StatusOK || lanPasswordConfigured(srv.deps.State) {
 		t.Fatalf("password reset on the box: %d %s", w.Code, w.Body)
 	}
-	// The box still has an owner; from the home network, without sign-in,
-	// the claim reset and a new first password stay refused.
-	if w, _ := claimCall(srv, http.MethodPost, "/api/claim/reset", fromLAN, `{}`, false); !askedToSignIn(w) || claim.reset != 0 {
-		t.Fatalf("claim reset from the home network, password gone: %d %s", w.Code, w.Body)
-	}
-	if w, _ := claimCall(srv, http.MethodPost, "/api/auth/password", fromLAN, `{"enabled":true,"password":"guest"}`, false); !askedToSignIn(w) {
-		t.Fatalf("guest's first password: %d %s", w.Code, w.Body)
-	}
-	if w, _ := claimCall(srv, http.MethodPost, "/api/claim/reset", fromBox, `{}`, true); !askedToSignIn(w) || claim.reset != 0 {
+	// A proxy on the box is not the home network: the claim stays local.
+	if w, _ := claimCall(srv, http.MethodPost, "/api/claim/reset", fromBox, `{}`, true); w.Code != http.StatusForbidden || claim.reset != 0 {
 		t.Fatalf("claim reset through a proxy on the box: %d %s", w.Code, w.Body)
 	}
 
@@ -247,6 +226,10 @@ func TestTheBoxResetsPasswordAndClaimOverLoopback(t *testing.T) {
 	w, got := claimCall(srv, http.MethodPost, "/api/claim/reset", fromBox, `{}`, false)
 	if w.Code != http.StatusOK || claim.reset != 1 || got.Code != "ABCDE-FGHJK" || got.Owner != "device" {
 		t.Fatalf("claim reset on the box: %d %s", w.Code, w.Body)
+	}
+	// With the password off, the owner at home starts over too.
+	if w, _ := claimCall(srv, http.MethodPost, "/api/claim/reset", fromLAN, `{}`, false); w.Code != http.StatusOK || claim.reset != 2 {
+		t.Fatalf("claim reset from home, password off: %d %s", w.Code, w.Body)
 	}
 }
 
