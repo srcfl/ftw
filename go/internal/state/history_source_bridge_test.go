@@ -3,6 +3,7 @@ package state
 import (
 	"context"
 	"fmt"
+	"math"
 	"path/filepath"
 	"testing"
 	"time"
@@ -295,5 +296,56 @@ func TestSourceLoadBridgesRestartAcrossTicksWithoutAPoint(t *testing.T) {
 	}
 	if covered != 180000 {
 		t.Fatalf("covered %d ms of 180000: the stop was not bridged", covered)
+	}
+}
+
+// Core hands the battery back to its own control as it stops: the Sungrow
+// driver reverts it to self-consumption, and it covers the house within
+// seconds. Holding the last reading from before the stop booked the stop
+// as grid import the battery in fact covered (site rig, random seed 208067
+// on 19 December 2026). The battery after the stop stands for it, its
+// change through the meter. The first snapshot after a restart comes as
+// the charger reconnects, and the car may pause for it: the rig's s7
+// booked that pause as half a minute of export.
+func TestSourceLoadBooksAStopWithTheBatteryAfterIt(t *testing.T) {
+	const tick, minute = int64(1000), int64(60000)
+	for _, evW := range []float64{0, 2000} {
+		t.Run(fmt.Sprintf("charger %v W", evW), func(t *testing.T) {
+			s := sourceStore(t)
+			base := time.Now().UTC().Truncate(24*time.Hour).UnixMilli() - 24*3600000
+			// A 1 kW house on the grid; Core stops 60 s in, for 30 s, and
+			// finds the battery covering the house.
+			stopAt, backAt := base+minute, base+minute+30000
+			for at := base; at <= base+3*minute; at += tick {
+				if at > stopAt && at < backAt {
+					continue
+				}
+				v := HistorySources{Topology: "grid+battery", GridW: 1000 + evW, EVW: evW}
+				if at >= backAt {
+					v.GridW, v.BatteryW = evW, -1000
+				}
+				if at == backAt {
+					// The car pauses as its charger reconnects.
+					v.GridW, v.EVW = 0, 0
+				}
+				sourceTick(t, s, at, v)
+				if at == stopAt {
+					s = reopenSourceStore(t, s)
+				}
+			}
+			d, err := s.DailyEnergy(base, base+3*minute)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The car paused for one tick.
+			wantImport := (1000*60 + evW*179) / 3600
+			const wantDischarge = 1000.0 * 120 / 3600
+			if math.Abs(d.ImportWh-wantImport) > 1e-6 || d.ExportWh > 1e-6 || math.Abs(d.BatDischargedWh-wantDischarge) > 1e-6 {
+				t.Fatalf("import %.2f Wh, export %.2f, discharge %.2f; want %.2f, 0 and %.2f", d.ImportWh, d.ExportWh, d.BatDischargedWh, wantImport, wantDischarge)
+			}
+			if d.Missing&(MissingGrid|MissingBattery|MissingLoad) != 0 || math.Abs(d.LoadWh-1000.0*180/3600) > 1e-6 {
+				t.Fatalf("Home use %.2f Wh, missing %b; want 50 Wh known", d.LoadWh, d.Missing)
+			}
+		})
 	}
 }

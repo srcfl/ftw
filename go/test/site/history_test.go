@@ -223,7 +223,9 @@ type histHold struct {
 // does while Core itself is stopped and has handed it back to its own
 // control. So it holds the last reading: the site meter and the battery
 // for at most histHoldS, solar for histPVHoldS while Core runs, and
-// everything across a stop of Core no longer than histHoldS. Where the
+// everything across a stop of Core no longer than histHoldS. Over a stop
+// longer than histStopTickS it books the battery it reads after it, which
+// ran on its own meanwhile, and that change through the meter. Where the
 // held value is above what the house did, the day counts the difference;
 // that is a marked estimate, not energy counted twice. Where a held value
 // moved by over histHoldMovedW, the balance Core keeps is wrong and it may
@@ -276,7 +278,20 @@ func (d *runData) histHolds() []histHold {
 			}
 		}
 	}
-	unknowable := false
+	// nextInv[i] is the first sample at or after i where Core read every
+	// inverter, -1 for none.
+	nextInv := make([]int, len(d.samples))
+	ni := -1
+	for i := len(d.samples) - 1; i >= 0; i-- {
+		if r := d.samples[i]; r.Status != nil {
+			if histInverterRead(r) {
+				ni = i
+			}
+		}
+		nextInv[i] = ni
+	}
+	// stopped is whether Core stopped since it last read every source.
+	unknowable, stopped := false, false
 	for i, r := range d.samples {
 		if r.Status != nil {
 			if j := readAt(i, "meter"); j >= 0 {
@@ -292,6 +307,7 @@ func (d *runData) histHolds() []histHold {
 		pv, bat := inverterW(r)
 		g, hg, hpv, hbat := r.MeterW, r.MeterW, pv, bat
 		held := false
+		stopped = stopped || !up
 		// A stop of Core is held as a whole or not at all.
 		stopHeld := up || lastUp >= 0 && upAt[i]-d.samples[lastUp].T <= histHoldS
 		if lastMeter >= 0 && stopHeld && r.T-d.samples[lastMeter].T > histPollS && r.T-d.samples[lastMeter].T <= histHoldS {
@@ -312,6 +328,17 @@ func (d *runData) histHolds() []histHold {
 				hpv = 0 // the solar that still reads: none here
 			}
 		}
+		// Across a stop longer than a tick, Core books the battery it reads
+		// after it, its change through the meter; the rest as before.
+		if n := nextInv[i]; stopped && stopHeld && lastInv >= 0 && n >= 0 && r.T-d.samples[lastInv].T > histPollS &&
+			d.samples[n].T-d.samples[lastInv].T > histStopTickS {
+			_, b0 := inverterW(d.samples[lastInv])
+			_, b1 := inverterW(d.samples[n])
+			if lastMeter >= 0 && r.T-d.samples[lastMeter].T > histPollS {
+				hg += b1 - b0
+			}
+			hbat, held = b1, true
+		}
 		if held {
 			out[i] = histHold{
 				imp:  math.Max(0, math.Max(0, hg)-math.Max(0, g)) / 3600,
@@ -327,7 +354,7 @@ func (d *runData) histHolds() []histHold {
 		}
 		// A rejected hold stays unknown until its source reads again.
 		if meterOK && invOK {
-			unknowable = false
+			unknowable, stopped = false, false
 		}
 		out[i].unknowable = unknowable
 		if up {
@@ -498,6 +525,9 @@ const (
 	// (state.maxLoadEstimateTickMS, #2420): solar can move by kilowatts
 	// in the minute an inverter is silent.
 	histPVHoldS = 15.0
+	// A stop of Core longer than one tick (state.maxLoadEstimateTickMS)
+	// is booked with the battery read after it.
+	histStopTickS = 15.0
 	// A held value further than this from the house's has moved.
 	histHoldMovedW = 100.0
 	// Core polls every second: a reading older than this missed a poll,
