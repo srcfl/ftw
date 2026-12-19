@@ -9,7 +9,7 @@
 # again, so this file says what the boxes run.
 #
 # Data lives in the ftw-data volume and survives releases. Open
-# http://ftw.local:8080/setup on a new device, or set it up from the FTW
+# http://ftw.local/setup on a new device, or set it up from the FTW
 # app beside it over Bluetooth.
 version: "2.4"
 
@@ -37,8 +37,9 @@ services:
     # root alone speak to NetworkManager there (the bus's policy denies
     # everyone else, and the host has no polkit; read on balenaOS 9.1.0), so
     # the image is built to run Core as root, with its data root's own
-    # (FTW_RUN_AS), and it is root in name only: no capability at all, no
-    # way to gain a privilege, and its own files read-only. It is not
+    # (FTW_RUN_AS), and it is root in name only: one capability, port 80,
+    # where Core sends a browser that opened http://ftw.local on to :8080;
+    # no way to gain a privilege, and its own files read-only. It is not
     # privileged, holds no device and does not reach the supervisor.
     #
     # What root on that bus can do is ask the host's services for anything
@@ -47,6 +48,8 @@ services:
     # bus (proposed, not built).
     cap_drop:
       - ALL
+    cap_add:
+      - NET_BIND_SERVICE
     security_opt:
       - no-new-privileges:true
     read_only: true

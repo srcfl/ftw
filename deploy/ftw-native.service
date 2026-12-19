@@ -14,6 +14,9 @@ RestartSec=5
 StateDirectory=ftw
 StateDirectoryMode=0700
 MemoryMax=512M
+# Port 80 is the only privilege: Core answers it with a redirect to its own
+# page, so http://ftw.local works without :8080.
+AmbientCapabilities=CAP_NET_BIND_SERVICE
 
 [Install]
 WantedBy=multi-user.target

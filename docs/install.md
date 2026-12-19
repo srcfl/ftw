@@ -80,7 +80,9 @@ addresses to open, for example:
   http://ftw.local:8080/setup
 ```
 
-Open one of them in a browser on the same network.
+Open one of them in a browser on the same network. Later the short
+name is enough: `http://ftw.local` opens the same page, on a computer
+named `ftw`.
 
 Running the line again on a box it set up changes nothing. It says FTW is
 already installed and prints the addresses. It exits 0 while FTW runs or

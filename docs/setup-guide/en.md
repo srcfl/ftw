@@ -139,7 +139,7 @@ If it shows an error instead, stop there and ask in Discord (the link is at the 
 
 ## After installation
 
-Open the browser on your regular computer or your phone and go to one of those addresses. If one doesn't work, try the other.
+Open the browser on your regular computer or your phone and go to one of those addresses. If one doesn't work, try the other. Later, `http://ftw.local` is enough.
 
 The setup page asks for three things:
 
