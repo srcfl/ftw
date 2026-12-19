@@ -266,7 +266,9 @@ func nextDeparture(now time.Time, value string) (time.Time, bool) {
 	}
 	departure := time.Date(now.Year(), now.Month(), now.Day(), clock.Hour(), clock.Minute(), 0, 0, now.Location())
 	if !departure.After(now) {
-		departure = departure.Add(24 * time.Hour)
+		// Tomorrow at the same clock time: a day is 23 or 25 hours when the
+		// clocks change.
+		departure = time.Date(now.Year(), now.Month(), now.Day()+1, clock.Hour(), clock.Minute(), 0, 0, now.Location())
 	}
 	return departure, true
 }
