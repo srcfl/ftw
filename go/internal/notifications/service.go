@@ -1305,7 +1305,7 @@ func defaultTitleFor(eventType string) string {
 	case EventConcurrentDriversOffline:
 		return "FTW: {{len .Devices}} drivers offline (likely fuse / outage)"
 	case EventDiskDamaged:
-		return "FTW: damage on the box's disk"
+		return "FTW: problem with the box's disk"
 	case EventBackupOverdue:
 		return "FTW: no new backup"
 	}

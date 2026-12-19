@@ -112,7 +112,7 @@
           : rule.type === "update_available"
             ? "Fires when a new release is discovered — no threshold configurable."
             : rule.type === "disk_damaged"
-              ? "Fires when the nightly check finds new damage on the box's disk — no threshold configurable."
+              ? "Fires when the nightly check finds new damage on the box's disk, or when the memory card has refused writes for two minutes — no threshold configurable."
               : rule.type === "backup_overdue"
                 ? "Fires once when FTW's own backups have not worked for days, such as after the backup disk was taken out — no threshold configurable."
                 : "This event type has no threshold.";

@@ -890,7 +890,7 @@ func TestDiskDamageTellsTheOwner(t *testing.T) {
 	svc.Subscribe(bus)
 	bus.Publish(damage)
 	msgs := waitForMsgs(t, pub, 1)
-	if msgs[0].Title != "FTW: damage on the box's disk" || msgs[0].Body != damage.Summary || msgs[0].Priority != 5 {
+	if msgs[0].Title != "FTW: problem with the box's disk" || msgs[0].Body != damage.Summary || msgs[0].Priority != 5 {
 		t.Fatalf("%+v", msgs[0])
 	}
 

@@ -42,3 +42,16 @@ it("keeps sent and failed rows as they were", async () => {
   await h._refreshBadge();
   assert.equal(h._failCount, 1);
 });
+
+// A card that refuses writes is a fault of now: the bell counts it however
+// old it is, and the row does not claim it was sent.
+it("shows a fault that lasts now on the bell", async () => {
+  const card = { ...row("ongoing"), ts_ms: Date.now() - 3 * 86400000, event_type: "storage_failing", title: "FTW cannot save new readings" };
+  const h = history([card]);
+  const html = h._row(card);
+  assert.match(html, /<tr class="ongoing">/);
+  assert.match(html, /● now/);
+  assert.doesNotMatch(html, /sent|failed/);
+  await h._refreshBadge();
+  assert.equal(h._failCount, 1);
+});

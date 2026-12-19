@@ -3,6 +3,7 @@ package state
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"math"
 	"sort"
 )
@@ -37,14 +38,21 @@ func seriesHourOf(tsMs int64) int64 {
 }
 
 func (s *Store) seriesHoursReady() bool {
+	ready, _ := s.seriesHoursKnown()
+	return ready
+}
+
+// seriesHoursKnown is seriesHoursReady, and the error of a history.db that
+// could not say.
+func (s *Store) seriesHoursKnown() (bool, error) {
 	if s == nil || s.history == nil {
-		return false
+		return false, errors.New("live history is unavailable")
 	}
 	var n int
 	if err := s.history.QueryRow(`SELECT COUNT(*) FROM history_migrations WHERE name=?`, seriesHoursMigration).Scan(&n); err != nil {
-		return false
+		return false, err
 	}
-	return n > 0
+	return n > 0, nil
 }
 
 // seriesHourStatus says "not_imported" on a box whose older device history was
@@ -55,7 +63,12 @@ func (s *Store) seriesHourStatus() map[string]any {
 	if s == nil || s.history == nil {
 		return map[string]any{"state": "unavailable"}
 	}
-	ready := s.seriesHoursReady()
+	ready, err := s.seriesHoursKnown()
+	if err != nil && !s.oldHistoryLeft {
+		// A card that fails a read says nothing of the old import: no
+		// advice to go back a release for it.
+		return map[string]any{"state": "unknown", "ready": false}
+	}
 	if s.oldHistoryLeft || !ready {
 		return map[string]any{"state": "not_imported", "ready": ready}
 	}
