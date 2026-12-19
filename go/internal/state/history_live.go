@@ -97,6 +97,9 @@ type liveHistory struct {
 	fault      error
 	retryAt    time.Time
 	retryDelay time.Duration
+	// journalFailed says that the card refused the journal's last write. The
+	// next one that lands shows that the card takes writes again.
+	journalFailed bool
 }
 
 // liveRecord is one journal record, with the new samples of the window.
@@ -234,6 +237,16 @@ func (l *liveHistory) fail(err error) error {
 	l.fault = err
 	l.rest()
 	return err
+}
+
+// cardHealed ends the rest of history.db once the card took a write again. A
+// fault of minutes otherwise left history.db resting for up to
+// historyRetryMax after the card was well, with the old error on show. The
+// caller holds historyWriteMu.
+func (l *liveHistory) cardHealed() {
+	if l.fault != nil {
+		l.retryDelay, l.retryAt = 0, time.Time{}
+	}
 }
 
 func (l *liveHistory) rest() {
@@ -505,6 +518,7 @@ func (l *liveHistory) save() error {
 			}
 		}
 		if err := l.journal.open(); err != nil {
+			l.journalFailed = true
 			return err
 		}
 		journal, data := l.journal, l.sealed[0]
@@ -512,10 +526,15 @@ func (l *liveHistory) save() error {
 		n, err := journal.append(data)
 		mu.Lock()
 		if err != nil {
+			l.journalFailed = true
 			return err
 		}
 		l.journal.size += n
 		l.sealed = l.sealed[1:]
+		if l.journalFailed {
+			l.journalFailed = false
+			l.cardHealed()
+		}
 	}
 }
 
