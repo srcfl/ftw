@@ -44,6 +44,23 @@ jobs:
         with:
           go-version-file: go/go.mod
           cache: false
+      # Fredrik, 19 December 2026: a beta needs a green simulation lab. The
+      # lab on mira-ai (srcfl/ftw-cloud sim/) runs every master commit and
+      # posts the `simlab` status; known Core bugs it lists do not turn it
+      # red. A dry run builds without it.
+      - name: A beta needs a green simulation lab
+        if: inputs.channel == 'beta' && !inputs.dry_run
+        env:
+          GH_TOKEN: ${{ secrets.CI_TOKEN }}
+        run: |
+          set -euo pipefail
+          state=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/status" \
+            --jq '[.statuses[] | select(.context == "simlab")][0].state // "missing"')
+          echo "simlab on ${GITHUB_SHA}: ${state}"
+          if [ "${state}" != success ]; then
+            echo "::error::simlab is ${state} on ${GITHUB_SHA}; a beta waits for a green simulation lab run on this commit" >&2
+            exit 1
+          fi
       - name: Bind the candidate to its source
         env:
           CHANNEL: ${{ inputs.channel }}
