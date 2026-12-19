@@ -22,11 +22,7 @@ import (
 func init() {
 	scenarios = append(scenarios,
 		scenario{name: "m1-25", dir: "m1-stop-batteries-25A", minutes: 6, run: func(c *runCtx) (map[string]any, error) { return m1(c, 25) }, judge: judgeM1},
-		scenario{name: "m2-25", dir: "m2-peak-shaving-25A", minutes: 10, run: func(c *runCtx) (map[string]any, error) { return m2(c, 25) }, judge: judgeM2,
-			known: map[string]string{m2RestBefore: m2Latched, m2RestAfter: m2Latched, m2NoGridCharge: m2Latched},
-			// These depend on whether Core reads the step before the
-			// inverter's own mode has hidden it.
-			tolerate: map[string]string{m2OnlyOver: m2Latched, m2Surplus: m2Latched}},
+		scenario{name: "m2-25", dir: "m2-peak-shaving-25A", minutes: 10, run: func(c *runCtx) (map[string]any, error) { return m2(c, 25) }, judge: judgeM2},
 		scenario{name: "m3-16", dir: "m3-force-charge-16A", minutes: 6, run: func(c *runCtx) (map[string]any, error) { return m3(c, 16) }, judge: judgeM3},
 		scenario{name: "m4-25", dir: "m4-arbitrage-evening-peak-25A", minutes: 30, run: func(c *runCtx) (map[string]any, error) { return m4(c, 25) }, judge: judgeM4})
 	for name, source := range map[string]string{
@@ -136,13 +132,6 @@ const (
 	m2LimitW = 4000.0
 	// The rig's grid tolerance, and the meter's share of noise.
 	m2SlackW = 150.0
-
-	m2RestBefore   = "the battery rests while import is under the limit"
-	m2RestAfter    = "the battery rests again after the peak"
-	m2NoGridCharge = "no grid charging once the sun is gone"
-	m2OnlyOver     = "the battery keeps the rest of its energy: it takes only what is over the limit"
-	m2Surplus      = "the battery takes the surplus"
-	m2Latched      = "peak shaving sends no order while import is between 0 and the limit, so the inverter runs its own mode, or keeps Core's last order: the battery empties after a peak and charges from the grid after the sun (control/dispatch.go, ModePeakShaving)"
 )
 
 func m2(c *runCtx, fuse float64) (map[string]any, error) {
@@ -181,12 +170,12 @@ func judgeM2(d *runData) (metrics, []criterion) {
 	}
 	abs := func(k string) float64 { return math.Abs(m[k].(float64)) }
 	return m, []criterion{
-		crit(m2RestBefore, abs("under_battery_w") <= m2SlackW),
+		crit("the battery rests while import is under the limit", abs("under_battery_w") <= m2SlackW),
 		crit("import is at the limit within 30 s of the peak", len(peak) > 0 && maxOf(peak, grid) <= m2LimitW+m2SlackW),
-		crit(m2OnlyOver, m["peak_battery_w"].(float64) >= -(3*10*volt-m2LimitW)-m2SlackW),
-		crit(m2RestAfter, abs("after_peak_battery_w") <= m2SlackW),
-		crit(m2Surplus, abs("sun_grid_w") <= m2SlackW && m["sun_battery_w"].(float64) >= 3000),
-		crit(m2NoGridCharge, m["after_sun_battery_w"].(float64) <= m2SlackW),
+		crit("the battery keeps the rest of its energy: it takes only what is over the limit", m["peak_battery_w"].(float64) >= -(3*10*volt-m2LimitW)-m2SlackW),
+		crit("the battery rests again after the peak", abs("after_peak_battery_w") <= m2SlackW),
+		crit("the battery takes the surplus", abs("sun_grid_w") <= m2SlackW && m["sun_battery_w"].(float64) >= 3000),
+		crit("no grid charging once the sun is gone", m["after_sun_battery_w"].(float64) <= m2SlackW),
 		crit("fuse holds", !anyBlown(d.samples)),
 	}
 }
