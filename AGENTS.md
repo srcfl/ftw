@@ -124,7 +124,7 @@ make verify       # tests, compose migration, vet and build
 make e2e          # full local stack
 make dev          # simulators + app
 make siterig      # FTW against device-simulator's house and a real fuse
-make siterig-fast SITERIG_LANES=10  # every scenario in 10 min; Linux
+make siterig SITERIG_SET=s1-25,m2-25  # the scenarios you work on
 make build-arm64  # Raspberry Pi binary
 make release      # local release artifacts only
 npm test          # web tests
@@ -133,6 +133,11 @@ npm test          # web tests
 Run the narrow package or test while you work, then `make verify` before
 handoff. To prove a Core, API or control change on a running instance, use
 [`.agents/skills/verify-ftw`](.agents/skills/verify-ftw/SKILL.md).
+
+Leave the full site rig to its own machine. It runs every scenario on each open
+pull request from this repository that touches control, drafts too, and posts
+the result as the status `siterig/fast`
+([how](go/test/site/README.md#where-it-runs)).
 
 These rules have a check; the check is the authority:
 
