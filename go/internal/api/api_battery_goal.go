@@ -49,18 +49,6 @@ func (s *Server) batteryGoalResponse() batteryGoalResponse {
 	return out
 }
 
-func (s *Server) saveBatteryGoal(g *mpc.BatteryGoal) error {
-	if s.deps.State == nil {
-		return nil
-	}
-	values := map[string]string{StateKeyBatteryGoalSoC: "", StateKeyBatteryGoalByMs: ""}
-	if g != nil {
-		values[StateKeyBatteryGoalSoC] = strconv.FormatFloat(g.SoC, 'f', -1, 64)
-		values[StateKeyBatteryGoalByMs] = strconv.FormatInt(g.ByMs, 10)
-	}
-	return s.deps.State.SaveConfigValues(values)
-}
-
 // GET /api/battery/goal: the active battery goal and what the latest plan
 // does for it.
 func (s *Server) handleGetBatteryGoal(w http.ResponseWriter, r *http.Request) {
@@ -136,6 +124,8 @@ func (s *Server) ApplyBatteryGoal(g *mpc.BatteryGoal) error {
 	if s.deps.MPC == nil {
 		return errors.New("planner not available")
 	}
+	s.socBandsMu.Lock()
+	defer s.socBandsMu.Unlock()
 	now := time.Now()
 	if g != nil {
 		if err := g.Validate(now); err != nil {
@@ -152,16 +142,5 @@ func (s *Server) ApplyBatteryGoal(g *mpc.BatteryGoal) error {
 	if g != nil {
 		next = append(next, mpc.SocBand{ID: mpc.SocBandGoalID, MinSoC: g.SoC, FromMs: g.ByMs})
 	}
-	if err := mpc.BandsConflict(next); err != nil {
-		return err
-	}
-	if err := s.saveSocBands(next); err != nil {
-		return err
-	}
-	if err := s.saveBatteryGoal(g); err != nil {
-		return err
-	}
-	s.deps.MPC.SetSocBands(next)
-	s.deps.MPC.RequestReplan("battery_goal_changed")
-	return nil
+	return s.commitSocBands(next, "battery_goal_changed")
 }
