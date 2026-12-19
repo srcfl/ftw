@@ -272,7 +272,7 @@ func TestInvariantsChargeNowRoomAsCoreCountsIt(t *testing.T) {
 		{"a record without the setting", 0, nil, -5000, 1150, 0, "3p", 0, false},
 		{"no room under a 5 kW ceiling", 0, &yes, 0, 3000, 5000, "3p", 0, true},
 		{"room under a 5 kW ceiling", 0, &yes, 0, 0, 5000, "3p", 0, false},
-		{"room for one phase under a 5 kW ceiling", 0, &yes, 0, 3000, 5000, "1p", 0, false},
+		{"a one-phase request still needs three phases under a 5 kW ceiling", 0, &yes, 0, 3000, 5000, "1p", 0, true},
 		{"a hot fuse delays the start", 160, &yes, 0, 3450, 0, "3p", 61, true},
 		{"a cool fuse does not", 160, &yes, 0, 3450, 0, "3p", 0, false},
 	} {
@@ -296,6 +296,52 @@ func TestInvariantsChargeNowRoomAsCoreCountsIt(t *testing.T) {
 		if c.ceilingW > 0 {
 			plan.Actions = append([]ftwAction{{Do: "ceiling", CeilingW: c.ceilingW}}, plan.Actions...)
 			d.allMarks = append([]markLine{{T: 0.5, Label: "ftw:ceiling"}}, d.allMarks...)
+		}
+		b, _ := json.Marshal(plan)
+		if err := os.WriteFile(filepath.Join(d.dir, "plan.json"), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		d.allMarks = append(d.allMarks, markLine{T: 240, Label: "end"})
+		if got := judged(d)[chargeNow]; got != c.want {
+			t.Errorf("%s: %q = %v, want %v", c.name, chargeNow, got, c.want)
+		}
+	}
+}
+
+// Seeds 930002, 930005 and 930006: the random house's charger cannot switch
+// phases, so Core runs it on three (#2447) and leaves a Charge now below
+// 6 A on each idle (below_phase_minimum). Such a request holds the car
+// idle like a pause, and the next one that can run starts a new grace.
+func TestInvariantsChargeNowBelowThreePhaseMinimum(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		w      []float64 // the Charge nows, at 1 s and 100 s
+		startS int       // the car draws from here; 0: never
+		want   bool
+	}{
+		{"3680 W on one phase", []float64{3680}, 0, true},
+		{"1380 W on one phase", []float64{1380}, 0, true},
+		{"4140 W", []float64{4140}, 0, false},
+		{"11040 W, then 1380 W", []float64{11040, 1380}, 0, false},
+		{"1380 W, then 4140 W, car starts in its grace", []float64{1380, 4140}, 170, true},
+		{"1380 W, then 4140 W, car never starts", []float64{1380, 4140}, 0, false},
+	} {
+		// 16 A fuse, a 5 A house: 11 A of room; 72 s of grace.
+		d := randomRun(241, 16, 5, func(i int, r *sample) {
+			if c.startS > 0 && i >= c.startS {
+				r.CarW[0] = 4140
+				r.PhaseA = [3]float64{11, 11, 11}
+			}
+		})
+		withCharger(t, d, 0, 30)
+		var plan randomPlan
+		for i, w := range c.w {
+			mode := "3p"
+			if w < 4140 {
+				mode = "1p"
+			}
+			plan.Actions = append(plan.Actions, ftwAction{Do: "charge_now", W: w, PhaseMode: mode})
+			d.allMarks = append(d.allMarks, markLine{T: float64(1 + 99*i), Label: "ftw:charge_now"})
 		}
 		b, _ := json.Marshal(plan)
 		if err := os.WriteFile(filepath.Join(d.dir, "plan.json"), b, 0o644); err != nil {

@@ -325,6 +325,10 @@ const (
 	defaultRetryMaxS = 0.0 // #1915 (C11) retries the default on the first good poll after an outage
 )
 
+// randomCarMinW is the least the random house's charger runs: 6 A on each
+// of its three wired phases, since it cannot switch to one (#2447).
+const randomCarMinW = 6 * 3 * volt
+
 // reconnectBackoffMaxS is Core's Modbus reconnect backoff cap
 // (modbus/client.go reconnectBackoffMax), read from the source the rig
 // builds Core from, so R8 follows Core when the cap changes (60 s, then
@@ -824,15 +828,28 @@ func judgeInvariants(d *runData) (metrics, []criterion) {
 	// an idle car. Room is what Core counts as room: below the fuse, less
 	// battery discharge the car may not build on, and below an import
 	// ceiling (roomA, ceilingRoom).
+	//
+	// The random house's charger cannot switch phases, so Core runs it on
+	// its three wired phases (#2447): a Charge now below 6 A on each, as
+	// every 1p request the draw makes is, does not run
+	// (below_phase_minimum) and holds the car idle like a pause.
 	var holds []eventWindow
 	var graceFrom []float64
 	var holdFrom float64
 	changes, k := d.chargeNowChanges(), 0
+	requests := d.actionsOf("charge_now")
 	for _, mk := range d.allMarks {
 		switch mk.Label {
 		case "ftw:charge_now":
 			changed := k >= len(changes) || changes[k]
 			k++
+			if k <= len(requests) && requests[k-1].W < randomCarMinW {
+				if holdFrom > 0 {
+					holds = append(holds, eventWindow{holdFrom, mk.T})
+					holdFrom = 0
+				}
+				continue
+			}
 			if holdFrom == 0 || changed {
 				graceFrom = append(graceFrom, mk.T)
 			}
@@ -896,11 +913,11 @@ func judgeInvariants(d *runData) (metrics, []criterion) {
 		}
 		return fuse - (level - carW(r, 0)/(3*volt) + noRoomW[r]/(3*volt))
 	}
-	// Under an import ceiling the car's minimum for the Charge now's
-	// phases must also fit below it, on what the site imports without the
+	// Under an import ceiling the car's minimum on its three phases
+	// must also fit below it, on what the site imports without the
 	// car and with that discharge. Core's limit moves around the ceiling
 	// with the hour's budget, so the verdict asks a step of the car more.
-	ceilings, requests := d.actionsOf("ceiling"), d.actionsOf("charge_now")
+	ceilings := d.actionsOf("ceiling")
 	ceilingRoom := func(r *sample) bool {
 		ceilingW := 0.0
 		for _, a := range ceilings {
@@ -911,16 +928,7 @@ func judgeInvariants(d *runData) (metrics, []criterion) {
 		if ceilingW <= 0 {
 			return true
 		}
-		phases := 3.0
-		for _, a := range requests {
-			if a.AtS <= r.T {
-				phases = 3
-				if a.PhaseMode == "1p" {
-					phases = 1
-				}
-			}
-		}
-		needW := (6 + 1) * phases * volt // the minimum and a 1 A step
+		needW := randomCarMinW + 3*volt // the minimum and a 1 A step
 		return ceilingW-(r.MeterW-carW(r, 0)+noRoomW[r]) >= needW
 	}
 	// The car may stand idle with room for Core's dwell, the charger's
