@@ -235,16 +235,28 @@ func storedTables(ctx context.Context, db *sql.DB) ([]string, error) {
 
 // damageOf sorts a check's outcome into damage and a check that could not
 // finish. A busy or closed database says nothing about the file; a malformed
-// one or a failed read does.
+// one or a failed read does. A card that refuses a write, such as the one of
+// the shared-memory file a reader needs (SQLITE_IOERR_SHMOPEN, 4618), stops
+// the check but says nothing of what the file holds.
 func damageOf(found string, err error) (string, error) {
 	if found != "" {
 		return firstFinding(found), nil
 	}
 	var e *sqlite.Error
-	if sqliteCorrupt(err) || (errors.As(err, &e) && e.Code()&0xff == 10) { // SQLITE_IOERR
+	if sqliteCorrupt(err) || (errors.As(err, &e) && readFailed(e.Code())) {
 		return err.Error(), nil
 	}
 	return "", err
+}
+
+// readFailed reports a SQLite I/O error of a read: SQLITE_IOERR itself, and
+// its READ and SHORT_READ forms.
+func readFailed(code int) bool {
+	switch code {
+	case 10, 10 | 1<<8, 10 | 2<<8:
+		return true
+	}
+	return false
 }
 
 // firstFinding drops SQLite's "*** in database main ***" heading and keeps

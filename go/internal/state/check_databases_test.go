@@ -193,3 +193,22 @@ func TestFirstFindingDropsTheHeading(t *testing.T) {
 		t.Errorf("%q", got)
 	}
 }
+
+// A card that refuses a write stops a check, but it is no proof that the file
+// is damaged. A read that fails is.
+func TestCheckTellsAFailedWriteFromDamage(t *testing.T) {
+	for code, damage := range map[int]bool{
+		10:   true,  // SQLITE_IOERR
+		266:  true,  // SQLITE_IOERR_READ
+		522:  true,  // SQLITE_IOERR_SHORT_READ
+		778:  false, // SQLITE_IOERR_WRITE
+		1034: false, // SQLITE_IOERR_FSYNC
+		4618: false, // SQLITE_IOERR_SHMOPEN
+		4874: false, // SQLITE_IOERR_SHMSIZE
+		3850: false, // SQLITE_IOERR_LOCK
+	} {
+		if readFailed(code) != damage {
+			t.Errorf("code %d: damage %v, want %v", code, !damage, damage)
+		}
+	}
+}
