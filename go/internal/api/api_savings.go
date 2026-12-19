@@ -231,7 +231,7 @@ func (s *Server) handleSavingsDaily(w http.ResponseWriter, r *http.Request) {
 
 	if wrote, err := s.writeLedgerSavings(w, r, days, now, until, todayMidnight, zone, ep, month); wrote || err != nil {
 		if err != nil {
-			slog.Error("handleSavingsDaily: ledger savings failed", "err", err)
+			logSavingsReadFailed(r, "handleSavingsDaily: ledger savings failed", err)
 			http.Error(w, "savings load failed", http.StatusInternalServerError)
 		}
 		return
@@ -262,7 +262,7 @@ func (s *Server) handleSavingsDaily(w http.ResponseWriter, r *http.Request) {
 		if isToday || (sourceMode && sourceThrough < dayEnd.UnixMilli()) {
 			b, err := s.deps.State.DailyCostBreakdownContext(r.Context(), dayStart.UnixMilli(), min(now.UnixMilli(), dayEnd.UnixMilli()), zone, ep)
 			if err != nil {
-				slog.Error("handleSavingsDaily: DailyCostBreakdown failed", "err", err, "day", dayKey)
+				logSavingsReadFailed(r, "handleSavingsDaily: DailyCostBreakdown failed", err, "day", dayKey)
 				http.Error(w, "savings load failed", http.StatusInternalServerError)
 				return
 			}
@@ -277,7 +277,7 @@ func (s *Server) handleSavingsDaily(w http.ResponseWriter, r *http.Request) {
 				dayEnd := dayStart.AddDate(0, 0, 1)
 				b, err := s.deps.State.DailyCostBreakdownContext(r.Context(), dayStart.UnixMilli(), dayEnd.UnixMilli(), zone, ep)
 				if err != nil {
-					slog.Error("handleSavingsDaily: DailyCostBreakdown failed", "err", err, "day", dayKey)
+					logSavingsReadFailed(r, "handleSavingsDaily: DailyCostBreakdown failed", err, "day", dayKey)
 					http.Error(w, "savings load failed", http.StatusInternalServerError)
 					return
 				}
@@ -788,4 +788,17 @@ func (s *Server) ensureSavingsCache() {
 	if s.savingsCache == nil {
 		s.savingsCache = make(map[string]daySavings)
 	}
+}
+
+// logSavingsReadFailed keeps a client that left out of the error log. A
+// request whose own context ended (the app closed, the page moved on)
+// cancels its read; that is not a failed read and it names no fault (#1831).
+// Any other error stays an error.
+func logSavingsReadFailed(r *http.Request, msg string, err error, args ...any) {
+	args = append([]any{"err", err}, args...)
+	if r.Context().Err() != nil {
+		slog.Debug(msg+" (client left)", args...)
+		return
+	}
+	slog.Error(msg, args...)
 }
