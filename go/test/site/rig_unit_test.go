@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/srcfl/ftw/go/internal/api"
 )
 
 // These run in every go test, without a simulator.
@@ -473,5 +475,14 @@ func TestHourZoneStartsTheHour(t *testing.T) {
 		if b, err := os.ReadFile(path); err != nil || len(b) != 54 {
 			t.Errorf("zone file: %d bytes, %v", len(b), err)
 		}
+	}
+}
+
+// A POST that Core holds while it saves the owner's choice answers within
+// api.SaveConfirmWait; the rig waited 5 s, less than Core's 6, and failed
+// saves that Core then confirmed.
+func TestRigWaitsLongerThanCoreConfirmsASave(t *testing.T) {
+	if client.Timeout <= api.SaveConfirmWait {
+		t.Fatalf("the rig gives up after %s, before Core's %s to confirm a save", client.Timeout, api.SaveConfirmWait)
 	}
 }

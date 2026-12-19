@@ -51,10 +51,17 @@ function selectFrom(html) {
     const value = chosen ? (chosen[1].match(/value="([^"]*)"/) || [])[1] || "" : "";
     found.push({ type: "select-one", tagName: "SELECT", dataset: { path: path[1] }, value, defaultValue: undefined });
   }
+  for (const match of String(html).matchAll(/<input\b([^>]*)>/g)) {
+    const path = match[1].match(/data-path="([^"]+)"/);
+    if (!path) continue;
+    const type = (match[1].match(/type="([^"]*)"/) || [])[1] || "text";
+    const value = (match[1].match(/value="([^"]*)"/) || [])[1] || "";
+    found.push({ type, tagName: "INPUT", dataset: { path: path[1] }, value, defaultValue: value });
+  }
   return found;
 }
 
-function boot() {
+function boot(stored = {}) {
   const elements = {};
   const document = {
     getElementById: (id) => elements[id] || null,
@@ -109,7 +116,7 @@ function boot() {
       if (path === "/api/config") {
         return Promise.resolve({
           ok: true, status: 200, headers: { get: () => '"cfg-1"' },
-          json: async () => ({ price: {} }),
+          json: async () => ({ price: Object.assign({}, stored) }),
         });
       }
       return Promise.resolve({ ok: true, status: 200, headers: { get: () => null }, json: async () => ({}) });
@@ -157,5 +164,42 @@ describe("Settings → Price save", () => {
     const price = JSON.parse(post.opts.body).price || {};
     assert.equal(price.provider || "", "");
     assert.equal(rig.requests.some((r) => r.path === "/api/restart" && r.opts && r.opts.method === "POST"), false);
+  });
+
+  async function savePrice(stored, tab = "price") {
+    const rig = boot(stored);
+    rig.elements["settings-btn"].handlers.click();
+    await settled();
+    rig.elements["settings-tabs"].handlers.click({ target: { tagName: "BUTTON", dataset: { tab: "price" } } });
+    if (tab !== "price") rig.elements["settings-tabs"].handlers.click({ target: { tagName: "BUTTON", dataset: { tab } } });
+    rig.elements["settings-save"].handlers.click();
+    await settled();
+    const post = rig.requests.find((r) => r.path === "/api/config" && r.opts && r.opts.method === "POST");
+    return post ? JSON.parse(post.opts.body).price || {} : null;
+  }
+
+  it("stores the 60 öre tariff an untouched Swedish form shows, at Save", async () => {
+    const price = await savePrice({});
+    assert.equal(price.grid_tariff_ore_kwh, 60);
+  });
+
+  it("does not store the shown tariff when another tab is saved", async () => {
+    const price = await savePrice({}, "control");
+    assert.equal(price === null || price.grid_tariff_ore_kwh === undefined, true);
+  });
+
+  it("leaves an unset tariff on a saved section alone, since Core drops a stored 0", async () => {
+    const price = await savePrice({ provider: "sourceful", zone: "SE3", currency: "SEK" });
+    assert.equal(price.grid_tariff_ore_kwh, undefined);
+  });
+
+  it("keeps a tariff the owner set", async () => {
+    const price = await savePrice({ provider: "sourceful", zone: "SE3", currency: "SEK", grid_tariff_ore_kwh: 85 });
+    assert.equal(price.grid_tariff_ore_kwh, 85);
+  });
+
+  it("suggests no tariff outside SEK", async () => {
+    const price = await savePrice({ zone: "DE-LU", currency: "EUR" });
+    assert.equal(price.grid_tariff_ore_kwh, undefined);
   });
 });

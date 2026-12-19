@@ -15,6 +15,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/srcfl/ftw/go/internal/api"
 )
 
 // ocppPass is the shared OCPP credential the rig gives FTW and the chargers.
@@ -99,7 +101,11 @@ func (ps *procs) stopAll() {
 
 // ---- HTTP ----
 
-var client = &http.Client{Timeout: 5 * time.Second}
+// client outwaits Core's own bound on an acknowledged save
+// (api.SaveConfirmWait), so Core answers first: a save Core confirms is
+// not a timeout here, and one it cannot confirm is its 503. On the fast
+// clock that bound is a fifth of its seconds, as is this one.
+var client = &http.Client{Timeout: api.SaveConfirmWait + 4*time.Second}
 
 // call sends body as JSON and decodes the answer into out when out is not
 // nil. It returns the raw answer.

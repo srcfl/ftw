@@ -2270,6 +2270,29 @@ body.ftw-app .modal-body label:has(input[type="checkbox"]) {
   letter-spacing: 0;
   text-transform: none;
 }
+body.ftw-app .modal-body label.setup-mode-option {
+  color: var(--fg);
+  font-family: var(--sans);
+  font-size: 0.92rem;
+  letter-spacing: 0;
+  text-transform: none;
+  border-color: var(--line);
+  background: var(--ink-elevated);
+}
+body.ftw-app .modal-body label.setup-mode-option:has(input:checked) {
+  border-color: var(--accent-e);
+  box-shadow: inset 0 0 0 1px var(--accent-e);
+}
+body.ftw-app .modal-body label.setup-mode-option > span > span {
+  color: var(--fg-muted);
+}
+body.ftw-app .modal-body .setup-mode-status {
+  border-color: var(--line);
+  font-family: var(--sans);
+  color: var(--fg);
+}
+body.ftw-app .modal-body .setup-mode-status[data-state="paused"],
+body.ftw-app .modal-body .setup-mode-status[data-state="pending"] { border-color: var(--amber); }
 body.ftw-app .modal-body input[type="text"],
 body.ftw-app .modal-body input[type="number"],
 body.ftw-app .modal-body input[type="password"],

@@ -233,6 +233,9 @@
       .then(function (r) { return r.json().then(function (body) { if (!r.ok) throw new Error(body.error || "Could not check the electricity connection."); return body; }); })
       .then(function (review) {
         if (!currentConfig.setup.connection_confirmed || currentConfig.setup.connection_digest !== review.connection_digest) {
+          // An old confirmation no longer matches; drop it so Control
+          // shows the check button again.
+          currentConfig.setup.connection_confirmed = false;
           navigateTab("control");
           throw new Error("Review the electricity connection and confirm the shown values under Equipment control, then save again.");
         }
@@ -417,6 +420,10 @@
 
   function captureCurrentTab(persistShown) {
     var inputs = bodyEl.querySelectorAll("[data-path]");
+    // A price section never saved holds no choice of the owner's yet, so the
+    // tariff the form shows is stored too. Core does not keep a stored 0, so
+    // an unset tariff on a saved section may be the owner's 0 and stays.
+    var priceNeverSaved = !getByPath(currentConfig, "price.provider", "");
     inputs.forEach(function (input) {
       var path = input.dataset.path;
       var shown = input.value;
@@ -429,7 +436,8 @@
         if (!persistShown || currentTab !== "price" || shown === "") return;
         var stored = getByPath(currentConfig, path, undefined);
         var missing = stored == null || stored === "";
-        var priceChoice = path === "price.provider" || path === "price.zone" || path === "price.currency";
+        var priceChoice = path === "price.provider" || path === "price.zone" || path === "price.currency" ||
+          (path === "price.grid_tariff_ore_kwh" && priceNeverSaved);
         if (!missing || !priceChoice) return;
       }
       var val = input.type === "number" || input.dataset.valueType === "number" ? parseFloat(input.value) : input.value;

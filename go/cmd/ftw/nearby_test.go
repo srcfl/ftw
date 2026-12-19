@@ -236,27 +236,36 @@ func TestNearbyLinkIsRefusedWhereAPhoneCouldNotUseIt(t *testing.T) {
 
 func TestNearbyLinkWaitsForAnUplinkThatStaysUp(t *testing.T) {
 	// The uplink drops once, as it does when the terms change what the box
-	// says of itself: the link waits for it to come back and stay.
+	// says of itself: the link waits for it to come back and stay. The box's
+	// clock moves one look at each look, so a runner that is slow to wake
+	// the loop does not make the uplink seem to have stayed up longer.
 	var mu sync.Mutex
 	looks := 0
+	clock := time.Unix(0, 0)
+	box, _ := nearbyTestBox(t, nil, true)
 	cloud := &nearbyTestCloud{accepted: true, tun: true, connected: func() bool {
 		mu.Lock()
 		defer mu.Unlock()
 		looks++
+		clock = clock.Add(box.look)
 		return looks != 3
 	}}
-	box, _ := nearbyTestBox(t, cloud, true)
-	started := time.Now()
+	box.cloud = cloud
+	box.now = func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return clock
+	}
 	if _, err := box.PairingLink(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if took := time.Since(started); took < box.steady {
-		t.Fatalf("handed over after %s, before the uplink had stayed up for %s", took, box.steady)
-	}
 	mu.Lock()
 	defer mu.Unlock()
-	if looks < 6 {
-		t.Fatalf("looked %d times: the drop was not waited out", looks)
+	// Two looks before the drop (the first wait, and the terms), the drop,
+	// then the look it came back on and one look each until it has stayed
+	// up for steady.
+	if want := 4 + int(box.steady/box.look); looks != want {
+		t.Fatalf("looked %d times, want %d: the drop was not waited out", looks, want)
 	}
 }
 

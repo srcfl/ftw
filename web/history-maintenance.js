@@ -13,6 +13,8 @@ const escape = value => String(value ?? "").replace(/[&<>"']/g, c => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
 })[c]);
 
+const CARD_HELP = "https://github.com/srcfl/ftw/blob/master/docs/backup-and-restore.md#when-ftw-reports-damage-on-the-disk";
+
 export function maintenanceHTML(status, writer, { connected = true, now = Date.now() } = {}) {
   if (!status) return "";
   const failed = status.state === "failed" || !!status.last_error;
@@ -28,15 +30,19 @@ export function maintenanceHTML(status, writer, { connected = true, now = Date.n
   }
   const title = !connected ? "History status unavailable" : writeFailed ? "FTW cannot save new readings" : failed ? "Saved history needs attention" : status.state === "paused" ? "History work paused for backup" : status.state === "pending" ? "History work will continue automatically" : "Organizing saved history";
   const description = !connected ? "The box is not responding. This is its last history report."
-    : writeFailed ? "FTW is retrying. If this continues, report it with the message below and your FTW version."
+    : writeFailed ? "The memory card may be failing. Control keeps running, and FTW keeps the newest readings in memory to save once the card works again. If this lasts or comes back, back up to another disk and replace the card."
     : failed ? "FTW could not finish organizing saved readings. It will try again automatically. If this continues, report it with your FTW version."
     : status.state === "paused" ? "FTW will continue organizing saved readings after the backup. You do not need to do anything."
     : status.state === "pending" ? "FTW will continue organizing saved readings in the background. This keeps charts fast and storage within its limits. You do not need to do anything."
     : "FTW is organizing saved readings to keep charts fast and storage within its limits. You do not need to do anything.";
   const age = writer?.last_commit_ms ? duration(Math.max(0, now - writer.last_commit_ms) / 1000) : "";
   const writes = connected && !writeFailed && age ? `FTW saved the latest measurements ${age} ago.` : "";
-  const errors = connected ? [writeFailed ? `New readings: ${writer.last_error}` : "", status.last_error ? `Saved history: ${status.last_error}` : ""].filter(Boolean) : [];
-  return `<strong role="status">${escape(title)}</strong><p>${escape(description)}</p>${detail ? `<p>${escape(detail)}</p>` : ""}${writes ? `<p>${escape(writes)}</p>` : ""}${errors.map(error => `<p class="err">${escape(error)}</p>`).join("")}`;
+  const errors = connected ? [status.last_error ? `Saved history: ${status.last_error}` : ""].filter(Boolean) : [];
+  // The card's own error means nothing to an owner; it stays for support.
+  const card = writeFailed
+    ? `<p><a href="${CARD_HELP}" target="_blank" rel="noopener">How to back up and replace the card</a></p><details><summary>Details for support</summary><p class="err">${escape(`New readings: ${writer.last_error}`)}</p></details>`
+    : "";
+  return `<strong role="status">${escape(title)}</strong><p>${escape(description)}</p>${detail ? `<p>${escape(detail)}</p>` : ""}${writes ? `<p>${escape(writes)}</p>` : ""}${card}${errors.map(error => `<p class="err">${escape(error)}</p>`).join("")}`;
 }
 
 let lastHealth = null;
@@ -79,7 +85,9 @@ export function updateOldHistoryNotice(health) {
   if (!state) return; // Core does not answer, is starting, or does not say
   const shown = document.getElementById("old-history-notice");
   if (state === "complete") setOldHistoryClosed(false);
-  if (state !== "not_imported" || oldHistoryClosed()) { shown?.remove(); return; }
+  // While the card refuses writes, going back a release is no advice.
+  const cardFails = !!health?.history_storage?.writer?.last_error;
+  if (state !== "not_imported" || cardFails || oldHistoryClosed()) { shown?.remove(); return; }
   const main = document.querySelector("main");
   if (shown || !main) return;
   const notice = document.createElement("section");

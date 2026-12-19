@@ -119,3 +119,26 @@ test("the dashboard passes each health answer to both history banners", () => {
   const app = readFileSync(new URL("./app.js", import.meta.url), "utf8");
   assert.match(app, /ui\.updateMaintenanceBanner\(health\); ui\.updateOldHistoryNotice\(health\);/);
 });
+test("a card that refuses writes is told plainly, with what to do", () => {
+  const html = maintenanceHTML({ state: "complete" }, { last_error: "open /app/data/history.journal: input/output error disk I/O error (4618)" });
+  assert.match(html, /FTW cannot save new readings/);
+  assert.match(html, /memory card may be failing/);
+  assert.match(html, /Control keeps running/);
+  assert.match(html, /replace the card/);
+  assert.match(html, /href="https:\/\/github\.com\/srcfl\/ftw\/blob\/master\/docs\/backup-and-restore\.md#when-ftw-reports-damage-on-the-disk"/);
+  assert.doesNotMatch(html, /report it/);
+  // The card's own words stay out of the owner's sight, for support.
+  assert.match(html, /<details><summary>Details for support<\/summary><p class="err">New readings: open \/app\/data\/history\.journal/);
+});
+test("the old history notice gives way while the card refuses writes", async () => {
+  const page = dashboard();
+  const { updateOldHistoryNotice } = await import("./history-maintenance.js?card");
+  const failing = history("not_imported");
+  failing.history_storage.writer = { last_error: "disk I/O error (4618)" };
+  updateOldHistoryNotice(failing);
+  assert.equal(page.text(), "");
+  updateOldHistoryNotice(history("not_imported"));
+  assert.match(page.text(), /Some older device charts are missing/);
+  updateOldHistoryNotice(failing);
+  assert.equal(page.text(), "");
+});
