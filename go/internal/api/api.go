@@ -2502,7 +2502,7 @@ func (s *Server) handleResetModel(w http.ResponseWriter, r *http.Request) {
 	}
 	s.deps.ModelsMu.Unlock()
 	if s.deps.ModelWrites != nil {
-		ctx, cancel := context.WithTimeout(r.Context(), saveConfirmWait)
+		ctx, cancel := context.WithTimeout(r.Context(), SaveConfirmWait)
 		defer cancel()
 		if err := s.deps.ModelWrites.Flush(ctx); err != nil {
 			saveErr = err
