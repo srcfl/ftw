@@ -279,6 +279,33 @@ func TestHistoryVerdictJudgesAMinuteOverTheSecondsCoreRan(t *testing.T) {
 	}
 }
 
+// Core's live status has every source a second before a minute begins, but
+// its history books the first whole interval on the next tick, inside the
+// minute: that minute is rightly unknown. Ten seconds before, it is not.
+func TestHistoryVerdictLeavesTheMinuteCoreBookedItsFirstTickIn(t *testing.T) {
+	run := func(seen int) *runData {
+		d := histRun(t, func(rows []map[string]any, day map[string]any) {
+			for _, k := range []int{0, 1} {
+				rows[k]["load_w"], rows[k]["history_quality"] = nil, "incomplete"
+			}
+			day["load_wh"] = nil
+		}, nil)
+		estimated := "estimated"
+		for i, s := range d.samples[:seen] {
+			st := *s.Status
+			st.LoadQuality = &estimated
+			d.samples[i].Status = &st
+		}
+		return d
+	}
+	if f := histFailed(run(59)); len(f) != 0 {
+		t.Fatalf("every source a second before the minute: failed: %v", f)
+	}
+	if f := histFailed(run(50)); !f[histHomeKnown] {
+		t.Fatalf("every source ten seconds before the minute: failed: %v", f)
+	}
+}
+
 // Core stops 0.5 s before a minute's end and stays down. The house's last
 // second of that minute pairs with Core's status from before the stop, but
 // Core's next poll failed: the minute is not whole, and it is not judged.

@@ -136,7 +136,7 @@ type houseMinute struct {
 	stale    float64 // the longest gap between two of FTW's site-meter readings that a second of it lies in
 	srcStale float64 // the same for a second every driver read: Home use needs them all
 	devOut   bool    // a second the inverter's driver did not read while Core ran
-	fresh    bool    // a second before Core had read every driver once since a start
+	fresh    bool    // a second before Core booked every driver once since a start
 	evStep   bool    // a charger stepped by over 1 kW
 	evStepWh float64 // what its steps may book as Home use
 	// The seconds Core answered: a minute row is the mean of what Core
@@ -403,6 +403,10 @@ func (d *runData) houseMinutes() (map[int64]*houseMinute, []int64) {
 		}
 	}
 	seenAll := false
+	// Core books its first whole history interval on the history tick
+	// after it has every source, up to histTickS after its live status
+	// first says so; the time before that interval is unknown.
+	booked := math.Inf(-1)
 	lastOK, lastAll := math.Inf(-1), math.Inf(-1)
 	holds := d.histHolds()
 	for i, r := range d.samples {
@@ -434,9 +438,13 @@ func (d *runData) houseMinutes() (map[int64]*houseMinute, []int64) {
 		// A driver reports ok before its first reading lands; Core's own
 		// live Home use says when it has every source.
 		if allRead(r) && len(r.Status.Drivers) == drivers && str(r.Status.LoadQuality) == "measured" {
+			// A record that begins with every source read began after it.
+			if !seenAll && i > 0 {
+				booked = r.T + histTickS
+			}
 			seenAll = true
 		}
-		if !seenAll {
+		if !seenAll || r.T < booked {
 			m.fresh = true
 		}
 		if meterRead(r) {
@@ -495,6 +503,12 @@ const (
 	// Core polls every second: a reading older than this missed a poll,
 	// and Core holds it.
 	histPollS = 1.5
+	// Core writes history on its 2 s control tick (state.recordSourceEnergyTx).
+	// Its first snapshot with every source after a start lands up to a tick
+	// after its live status shows every source: a start in the last seconds
+	// of a minute leaves the next minute's first moments unknown, and Core
+	// rightly leaves that minute's Home use unknown.
+	histTickS = 2.0
 )
 
 func histWithin(got, want, rel, abs float64) bool {
