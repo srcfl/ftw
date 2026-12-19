@@ -1,13 +1,16 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -42,9 +45,17 @@ func testSavingsDailyCanceledRequest(t *testing.T, days int) {
 	path := "/api/savings/daily?days=" + strconv.Itoa(days)
 	req := httptest.NewRequest(http.MethodGet, path, nil).WithContext(ctx)
 	rr := httptest.NewRecorder()
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	srv.Handler().ServeHTTP(rr, req)
+	slog.SetDefault(previous)
 	if rr.Code != http.StatusInternalServerError {
 		t.Fatalf("canceled savings status = %d, want 500", rr.Code)
+	}
+	// A client that left is not a failed read (#1831).
+	if strings.Contains(logs.String(), "level=ERROR") {
+		t.Fatalf("a canceled request logged an error:\n%s", logs.String())
 	}
 	if len(srv.savingsCache) != 0 {
 		t.Fatal("canceled request cached an incomplete day")
