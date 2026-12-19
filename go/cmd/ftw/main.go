@@ -2622,9 +2622,6 @@ func main() {
 	if fleetPingErr != nil {
 		slog.Warn("fleet ping unavailable", "err", fleetPingErr)
 	}
-	// The daily energy report, under the same answer. It goes straight to
-	// FTW Cloud's /v1/energy; Settings shows what it carries.
-	energyReport := startEnergyReport(ctx, cfg, cfgMu, st, answer)
 	// Research sharing: the owner's own yes, off until Settings turns it on.
 	researchSharer := startResearch(ctx, cfg, cfgMu, st, Version)
 
@@ -2684,7 +2681,6 @@ func main() {
 		Claim:           claimForAPI(appEnroll, agents, cloudLink),
 		FleetPing:       fleetPinger,
 		DriverUsage:     fleetping.NewUsage(cfg.FleetPing.Resolved(), answer.shares),
-		EnergyReport:    energyReport,
 		Research:        researchSharer,
 		Cloud:           cloudForAPI(cloudLink),
 		CfgMu:           cfgMu, Cfg: cfg, ConfigPath: *configPath,

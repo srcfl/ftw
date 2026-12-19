@@ -72,32 +72,47 @@ describe("the fleet statistics panel", () => {
     assert.equal(config.fleet_ping, undefined, "render() wrote a config section");
   });
 
-  it("says what goes beside the energy report", () => {
-    // Its request carries a random report id and the send day. A screen that
-    // says "no box id" and leaves those out would be the claim this tab
-    // exists not to make.
-    const energy = render({}).split("Daily energy report")[1];
-    assert.match(energy, /random number, drawn new for each report so FTW Cloud counts it once/);
-    assert.match(energy, /UTC day it was sent/);
-  });
-
-  it("names the reports, says which are linked to the home, and that the daily ones never travel together", () => {
+  it("names the reports and says which are linked to the home", () => {
     // The hourly reports carry a statistics id so Sourceful can delete them:
     // they are not anonymous, and the panel must not say so.
     const html = render({});
     assert.match(html, /<legend>Statistics<\/legend>/);
-    assert.match(html, /With FTW Cloud on, this box sends hourly reports, which Sourceful links to your Cloud home for 48 hours so it can delete them, and daily reports with no box id/);
+    assert.match(html, /With FTW Cloud on, this box sends hourly reports, which Sourceful links to your Cloud home for 48 hours so it can delete them, and one daily report with no box id/);
     assert.match(html, /part of FTW Cloud's terms/);
+    assert.match(html, /Hourly reports/);
     assert.match(html, /Daily fleet report/);
-    assert.match(html, /Daily energy report/);
-    assert.match(html, /never travel together/);
-    assert.doesNotMatch(html, /anonymous statistics/i);
+    assert.doesNotMatch(html, /daily energy|energy report/i);
+    assert.doesNotMatch(html, /anonymous/i);
   });
 
-  it("says who sees the address of each report, and that nothing hides it", () => {
+  it("names every value the hourly reports carry", () => {
+    // The box lists them in cloudwire.StatsMetricKeys. A key this map does not
+    // know fails here, so the paragraph has to name it too.
+    const keys = readFileSync(new URL("../go/protocol/cloudwire/stats.go", import.meta.url), "utf8")
+      .match(/StatsMetricKeys = \[\]string\{([^}]*)\}/)[1].match(/"[a-z_]+"/g).map((k) => k.slice(1, -1));
+    const words = {
+      battery_capacity_wh: /battery size/,
+      flexible_power_w: /battery and charger power limits/,
+      pv_rated_w: /solar size/,
+      grid_import_wh: /grid import and export/,
+      grid_export_wh: /grid import and export/,
+      pv_generation_wh: /solar generation/,
+      battery_charge_wh: /battery charge and discharge/,
+      battery_discharge_wh: /battery charge and discharge/,
+      vehicle_charge_wh: /vehicle charge and discharge/,
+      vehicle_discharge_wh: /vehicle charge and discharge/,
+    };
+    const hourly = render({}).split("Hourly reports</h4>")[1].split("Daily fleet report")[0];
+    for (const key of keys) {
+      assert.ok(words[key], `the hourly paragraph has no words for ${key}`);
+      assert.match(hourly, words[key], `the hourly paragraph does not name ${key}`);
+    }
+    assert.match(hourly, /rounded to 10 Wh or 10 W/);
+  });
+
+  it("says who sees the address of the fleet report, and that nothing hides it", () => {
     const html = render({});
     assert.match(html, /the receiving service sees the address during the request/);
-    assert.match(html, /It goes straight to FTW Cloud, which sees the address while the request is open/);
     assert.doesNotMatch(html, /relay/i);
   });
 
@@ -313,57 +328,5 @@ describe("payloadRows", () => {
     assert.equal(payloadRows(null).length, 0);
     assert.equal(payloadRows(undefined).length, 0);
     assert.equal(payloadRows("not an object").length, 0);
-  });
-});
-
-describe("the daily energy report", () => {
-  const { energyRows, energyLine } = tab._pure;
-  const energy = {
-    schema: "ftw.energy/1", date: "2026-10-23", pv_generation_kwh: 12, grid_import_kwh: 30, grid_export_kwh: 4,
-    battery_charge_kwh: 9, battery_discharge_kwh: 8, vehicle_charge_kwh: 0,
-  };
-
-  it("shows every field the report carries, in kWh", () => {
-    const rows = energyRows(energy);
-    const byKey = Object.fromEntries(rows.map((r) => [r.key, r]));
-    assert.equal(rows.length, Object.keys(energy).length - 1);
-    assert.equal(byKey.pv_generation_kwh.value, "12 kWh");
-    assert.equal(byKey.vehicle_charge_kwh.label, "Vehicle charge");
-    assert.equal(byKey.date.value, "2026-10-23");
-    const extra = energyRows({ ...energy, home: "x" }).find((r) => r.key === "home");
-    assert.ok(extra, "an unexpected field was silently dropped");
-  });
-
-  it("says the report goes straight to FTW Cloud, and only with FTW Cloud on", () => {
-    const endpoint = "https://cloud.ftw.energy/v1/energy";
-    const on = energyLine({ endpoint, sending: true, day: "2026-10-23", payload: energy });
-    assert.match(on, /^Sent straight to FTW Cloud at https:\/\/cloud\.ftw\.energy\/v1\/energy/);
-    assert.match(on, /sees this box's address while the request is open/);
-    assert.match(on, /keeps neither the report nor the address/);
-    assert.doesNotMatch(on, /relay/i);
-    const off = energyLine({ endpoint, sending: false, payload: energy });
-    assert.match(off, /^Nothing is sent/);
-    assert.match(off, /with FTW Cloud on\./);
-    assert.doesNotMatch(off, /sharing/i);
-  });
-
-  it("says nothing is sent when the box has nowhere to send", () => {
-    const line = energyLine({ endpoint: "", sending: true, day: "2026-10-23", payload: energy });
-    assert.match(line, /nowhere to send/i);
-    assert.doesNotMatch(line, /^Sent/);
-  });
-
-  it("does not point at a report it is not showing", () => {
-    assert.doesNotMatch(energyLine({ endpoint: "", day: "2026-10-23", payload: null }), /this is the report/i);
-    assert.doesNotMatch(energyLine({ endpoint: "https://cloud.ftw.energy/v1/energy", day: "2026-10-23", payload: null }), /this is the report/i);
-  });
-
-  it("names the fields, the missing id and where it goes in its paragraph", () => {
-    const html = render({});
-    assert.match(html, /id="fleet-energy-payload"/);
-    for (const want of [/solar generation/i, /grid import and export/i, /battery charge/i, /vehicle charge/i, /whole kWh/i, /no box id/i, /straight to FTW Cloud/i, /skipped/i]) {
-      assert.match(html, want, `the paragraph does not say ${want}`);
-    }
-    assert.doesNotMatch(html, /does not send it/i);
   });
 });
