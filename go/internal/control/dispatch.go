@@ -391,9 +391,6 @@ type State struct {
 	EVChargingW       float64
 	ManualEVChargingW float64
 	liveEVChargingW   float64
-	// holdLeftover is a battery still at the power a manual hold left it at.
-	// Peak shaving steers nothing under its limit, so it would keep it there.
-	holdLeftover bool
 
 	// EVSurplusOnlyReserveW is PV headroom kept for surplus-only EVs.
 	// Once those EVs are drawing it, the battery may take the rest.
@@ -1336,12 +1333,7 @@ func ComputeDispatch(
 			manualHoldActive = false
 		}
 	}
-	if !manualHoldActive && state.Mode != ModePeakShaving {
-		// Every other mode steers the battery itself, so nothing is left.
-		state.holdLeftover = false
-	}
 	if manualHoldActive {
-		state.holdLeftover = true
 		// Reset PI + slot accumulators so reverting to a planner mode
 		// after the hold expires doesn't read stale state.
 		state.PI.Reset()
@@ -1919,31 +1911,19 @@ func ComputeDispatch(
 		var errW float64
 		switch effectiveMode {
 		case ModePeakShaving:
-			// Only act when grid import exceeds peak_limit. Allow any amount of
-			// export, allow import up to peak_limit.
-			if gridW > state.PeakLimitW {
-				errW = gridW - state.PeakLimitW
-			} else if gridW < 0 {
-				errW = gridW // exporting → charge with surplus
-			} else if state.holdLeftover {
-				// Nothing to do here, yet the battery still runs at the
-				// power a hold left it at: back to rest.
-				errW = currentTotal
-			} else if chargeGridW > 0 && currentTotal > 0 && state.EVChargingW > evActiveThresholdW {
-				// The car before battery charge: the site imports while
-				// the car and the battery both charge. Take the charge
-				// down by the import, to 0 at most; under the peak limit
-				// the battery does not discharge.
-				errW = math.Min(chargeGridW, currentTotal)
-			} else {
-				errW = 0
+			// The battery gives what the site draws over the limit, takes what
+			// it would export, and rests in between. The site is read without
+			// the battery: the import a battery holds under the limit would
+			// otherwise read as no peak, and stopping there would bring the
+			// peak back.
+			siteW := gridW - currentTotal
+			wantW := 0.0
+			if siteW > state.PeakLimitW {
+				wantW = state.PeakLimitW - siteW
+			} else if siteW < 0 {
+				wantW = -siteW
 			}
-			// What the battery does is this mode's own once it is at rest,
-			// shaves the peak or takes the surplus.
-			if math.Abs(currentTotal) < state.GridToleranceW ||
-				(gridW > state.PeakLimitW && currentTotal < 0) || (gridW < 0 && currentTotal > 0) {
-				state.holdLeftover = false
-			}
+			errW = currentTotal - wantW
 		default:
 			errW = biasedGridW - activeGridTargetW
 		}

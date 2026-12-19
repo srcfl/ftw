@@ -4779,7 +4779,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": false,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -4799,12 +4798,12 @@
       "per_driver_targets": [
         {
           "driver": "ferroamp",
-          "target_w": -3422.133333333333,
+          "target_w": -1979.7333333333331,
           "clamped": false
         },
         {
           "driver": "sungrow",
-          "target_w": -1711.0666666666666,
+          "target_w": -989.8666666666666,
           "clamped": false
         }
       ],
@@ -4825,9 +4824,9 @@
       },
       "site_totals": {
         "battery_current_w": -5750,
-        "battery_target_sum_w": -5133.2,
+        "battery_target_sum_w": -2969.5999999999995,
         "raw_grid_w": -1028,
-        "projected_grid_w": -411.1999999999998
+        "projected_grid_w": 1752.4000000000005
       }
     },
     {
@@ -5192,7 +5191,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": false,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -5209,9 +5207,17 @@
           "pv_surplus_absorb_threshold_w": 0
         }
       },
-      "per_driver_targets": [],
+      "per_driver_targets": [
+        {
+          "driver": "ferroamp",
+          "target_w": -1408,
+          "clamped": true
+        }
+      ],
       "clamp_attributions": {
-        "clamped_drivers": [],
+        "clamped_drivers": [
+          "ferroamp"
+        ],
         "all_targets_zero_clamped": false,
         "plan_sign_intent": 0,
         "plan_sign_floor_zeroed": false,
@@ -5227,9 +5233,9 @@
       },
       "site_totals": {
         "battery_current_w": -1658,
-        "battery_target_sum_w": 0,
+        "battery_target_sum_w": -1408,
         "raw_grid_w": 172,
-        "projected_grid_w": 172
+        "projected_grid_w": 422
       }
     },
     {
@@ -6335,7 +6341,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": false,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -6352,9 +6357,17 @@
           "pv_surplus_absorb_threshold_w": 0
         }
       },
-      "per_driver_targets": [],
+      "per_driver_targets": [
+        {
+          "driver": "ferroamp",
+          "target_w": 5000,
+          "clamped": true
+        }
+      ],
       "clamp_attributions": {
-        "clamped_drivers": [],
+        "clamped_drivers": [
+          "ferroamp"
+        ],
         "all_targets_zero_clamped": false,
         "plan_sign_intent": 0,
         "plan_sign_floor_zeroed": false,
@@ -6370,9 +6383,9 @@
       },
       "site_totals": {
         "battery_current_w": 5400,
-        "battery_target_sum_w": 0,
+        "battery_target_sum_w": 5000,
         "raw_grid_w": 78,
-        "projected_grid_w": 78
+        "projected_grid_w": -322
       }
     },
     {
@@ -8067,7 +8080,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": false,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -8084,9 +8096,23 @@
           "pv_surplus_absorb_threshold_w": 0
         }
       },
-      "per_driver_targets": [],
+      "per_driver_targets": [
+        {
+          "driver": "ferroamp",
+          "target_w": 4604,
+          "clamped": true
+        },
+        {
+          "driver": "sungrow",
+          "target_w": -115,
+          "clamped": true
+        }
+      ],
       "clamp_attributions": {
-        "clamped_drivers": [],
+        "clamped_drivers": [
+          "ferroamp",
+          "sungrow"
+        ],
         "all_targets_zero_clamped": false,
         "plan_sign_intent": 0,
         "plan_sign_floor_zeroed": false,
@@ -8102,7 +8128,7 @@
       },
       "site_totals": {
         "battery_current_w": 4489,
-        "battery_target_sum_w": 0,
+        "battery_target_sum_w": 4489,
         "raw_grid_w": 5638,
         "projected_grid_w": 5638
       }
