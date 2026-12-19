@@ -54,9 +54,7 @@ func (r *Runtime) Tick() {
 	// set a visitor's goal through a charger route, is a plan input.
 	intentMoved := r.intentMoved
 	if r.dirty || (r.levelSave && now.Sub(r.lastSave) >= levelSaveEvery) {
-		if err := r.saveLocked(); err != nil {
-			slog.Warn("cars: could not save; kept in memory", "err", err)
-		}
+		r.saveSoonLocked()
 	}
 	r.mu.Unlock()
 
