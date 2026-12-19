@@ -59,10 +59,12 @@ func dialChargingStation201(t *testing.T, url, id string, setup func(ocpp201.Cha
 // bind. In the first case Start fails, or for 2.0.1 starts without that
 // listener; in the second the library gives up on the listener without an
 // error, so a listener goroutine that exits early means the port was lost.
-// Either way, try fresh ones.
+// Either way, try fresh ones. A loss is rare on its own but common when
+// another test suite on the same host is taking ports too, so allow many
+// tries; each costs milliseconds.
 func startOCPP(t *testing.T, cfg Config, tel *telemetry.Store, v201 bool) *Server {
 	t.Helper()
-	const attempts = 5
+	const attempts = 20
 	for attempt := 1; ; attempt++ {
 		c := cfg
 		c.Port = freePort(t)
