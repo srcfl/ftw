@@ -68,36 +68,30 @@ func TestHeishamonEmitsMetricsWithoutFakeBattery(t *testing.T) {
 	}
 }
 
-func TestHeishamonClampsOffsetAndDefaultModeResetsIt(t *testing.T) {
+// FTW controls energy, not comfort: the heat curve is the owner's, so the
+// driver refuses to move it and publishes nothing (docs/adr/0012).
+func TestHeishamonRefusesToMoveTheHeatCurve(t *testing.T) {
 	d, mqtt, _ := newTestHeishamonDriver(t)
-	if err := d.Command(context.Background(), []byte(`{"action":"set_heat_curve_offset","offset":99}`)); err != nil {
-		t.Fatalf("command: %v", err)
+	if err := d.Command(context.Background(), []byte(`{"action":"set_heat_curve_offset","offset":1}`)); err == nil {
+		t.Error("the heat curve offset was accepted, want it refused")
 	}
 	if err := d.DefaultMode(); err != nil {
 		t.Fatalf("default mode: %v", err)
 	}
-
-	pubs := mqtt.Published()
-	if len(pubs) != 2 {
-		t.Fatalf("published = %v, want clamp command and safe reset", pubs)
-	}
-	if pubs[0].Topic != "panasonic_heat_pump/set/Z1_Heat_Request_Temp" || pubs[0].Payload != "3" {
-		t.Errorf("clamped publish = %+v, want offset 3", pubs[0])
-	}
-	if pubs[1].Payload != "0" {
-		t.Errorf("default-mode publish = %+v, want safe offset 0", pubs[1])
+	if pubs := mqtt.Published(); len(pubs) != 0 {
+		t.Errorf("published = %v, want nothing", pubs)
 	}
 }
 
-// Core runs default mode at every start and on watchdog trips. Until FTW has
-// written an offset, neither default mode nor cleanup may touch the pump: the
-// owner may have set the offset from Home Assistant (srcfl/device-drivers#233).
-func TestHeishamonLeavesAnOffsetFTWNeverWrote(t *testing.T) {
+// Core runs default mode at every start and on watchdog trips. Neither it nor
+// cleanup may touch the pump: the owner may have set the offset from Home
+// Assistant (srcfl/device-drivers#233).
+func TestHeishamonLeavesTheOwnersOffset(t *testing.T) {
 	var mqtt *fakeMQTT
 	// Registered first, so it runs after the driver's own cleanup.
 	t.Cleanup(func() {
 		if pubs := mqtt.Published(); len(pubs) != 0 {
-			t.Errorf("published = %v, want nothing before FTW wrote an offset", pubs)
+			t.Errorf("published = %v, want nothing", pubs)
 		}
 	})
 	var d *LuaDriver
