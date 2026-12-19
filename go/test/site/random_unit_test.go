@@ -22,6 +22,7 @@ const (
 	limitOwn  = "over the limit at most 3 s after FTW's own raise"
 	chargeNow = "Charge now charges when there is room"
 	atFloor   = "no discharge asked at the battery's floor"
+	staleRise = "no raise on a stale meter"
 )
 
 // randomRun is n one-second samples on a fuse, from start at 0 to end at
@@ -350,6 +351,38 @@ func TestInvariantsChargeNowBelowThreePhaseMinimum(t *testing.T) {
 		d.allMarks = append(d.allMarks, markLine{T: 240, Label: "end"})
 		if got := judged(d)[chargeNow]; got != c.want {
 			t.Errorf("%s: %q = %v, want %v", c.name, chargeNow, got, c.want)
+		}
+	}
+}
+
+// Seed 930000: the meter stands still from 10 s for 60 s. Core counts it
+// stale only once FTW's own devices moved more than 500 W and the meter
+// kept its values 30 s after that (#1921); before that a raise is not one
+// on a stale meter.
+func TestInvariantsNoRaiseOnAStaleMeter(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		moveAt  int // the car draws 1380 W more from here; 0: never
+		raiseAt float64
+		want    bool
+	}{
+		{"a raise before anything moved", 0, 20, true},
+		{"a raise 25 s after the car moved", 15, 40, true},
+		{"a raise 35 s after the car moved", 15, 50, false},
+		{"a raise after the meter moves again", 15, 75, true},
+		{"a raise 1 s into the freeze", 0, 11, true},
+	} {
+		d := randomRun(121, 25, 5, func(i int, r *sample) {
+			r.CarW[0] = 4140
+			if c.moveAt > 0 && i >= c.moveAt {
+				r.CarW[0] = 5520
+			}
+		})
+		withCharger(t, d, 0, 0)
+		d.events = []houseEventLine{{T: 10, Event: houseEvent{Do: "meter_late", ForS: 60}}}
+		d.frames = []frame{profileAt(0, 6), profileAt(c.raiseAt, 8)}
+		if got := judged(d)[staleRise]; got != c.want {
+			t.Errorf("%s: %q = %v, want %v", c.name, staleRise, got, c.want)
 		}
 	}
 }
