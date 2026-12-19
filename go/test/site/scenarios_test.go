@@ -31,6 +31,11 @@ type scenario struct {
 	// skip, when set, says what the pinned device-simulator lacks for this
 	// scenario: TestSite reports it skipped instead of running it.
 	skip string
+	// long keeps it out of the full set on the fast clock (siterig/fast,
+	// make siterig-fast), where its hours would set every pull request's
+	// wall time: the full set reports it skipped. siterig/full, on the real
+	// clock, runs it.
+	long bool
 }
 
 var scenarios = []scenario{
