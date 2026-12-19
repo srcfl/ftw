@@ -80,7 +80,7 @@ function loadShell(saveResponse, ok = true) {
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
   vm.runInContext(source, sandbox);
-  return { elements, document, requests, responses, alerts, timers, tabs: sandbox.window.FTWSettings.tabs,
+  return { elements, document, requests, responses, alerts, timers, tabs: sandbox.window.FTWSettings.tabs, settings: sandbox.window.FTWSettings,
     loadTab: file => vm.runInContext(readFileSync(new URL(file, import.meta.url), "utf8"), sandbox) };
 }
 
@@ -726,5 +726,36 @@ describe("Batteries tab with names that hold a dot or a quote", () => {
     mins[1].value = "0.3";
     await rig.context.saveConfig();
     assert.deepEqual(rig.saved().batteries, { [names[0]]: { soc_min: 0.25 }, [names[1]]: { soc_min: 0.3 } });
+  });
+});
+
+describe("Settings labels name their fields", () => {
+  // Each label as Settings → Devices writes it: words, then the field.
+  function form(...pairs) {
+    const labels = pairs.map(([words, field, inner]) => {
+      const label = { tag: "LABEL", text: words, htmlFor: "", inner: inner || null, nextElementSibling: field,
+        querySelector: () => inner || null };
+      return label;
+    });
+    return { labels, root: { querySelectorAll: sel => (sel === "label:not([for])" ? labels : []) } };
+  }
+
+  it("ties a label to the field that follows it, keeping an id the field already has", () => {
+    const { settings } = loadShell({});
+    const address = { tagName: "INPUT", type: "text", id: "" };
+    const port = { tagName: "INPUT", type: "number", id: "modbus-port" };
+    const profile = { tagName: "SELECT", id: "" };
+    const heading = { tagName: "DIV", id: "" };
+    const checkbox = { tagName: "INPUT", type: "checkbox", id: "" };
+    const { labels, root } = form(["Network address", address], ["Port", port], ["Register profile", profile],
+      ["Find your device", heading], ["Read only", null, checkbox]);
+    settings.tieLabels(root);
+    assert.ok(address.id, "the address field gets an id");
+    assert.equal(labels[0].htmlFor, address.id);
+    assert.equal(labels[1].htmlFor, "modbus-port");
+    assert.equal(labels[2].htmlFor, profile.id);
+    assert.notEqual(address.id, profile.id);
+    assert.equal(labels[3].htmlFor, "", "a label before something that is not a field stays as it is");
+    assert.equal(labels[4].htmlFor, "", "a label that holds its control needs no for");
   });
 });

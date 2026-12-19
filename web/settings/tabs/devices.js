@@ -1867,6 +1867,7 @@
           html += '<div class="drv-module-versions-panel" style="display:none;margin-top:6px"></div>';
           html += '<div class="drv-module-source-panel" style="display:none;margin-top:6px"></div>';
           slot.innerHTML = html;
+          if (S.tieLabels) S.tieLabels(slot);
         });
         bodyEl.querySelectorAll(".drv-module-versions").forEach(function (btn) {
           btn.addEventListener("click", function () {
@@ -1925,6 +1926,7 @@
           });
           fs += '</select></fieldset>';
           slot.innerHTML = fs;
+          if (S.tieLabels) S.tieLabels(slot);
           var select = slot.querySelector(".drv-profile-select");
           if (select) ctx.rememberFieldValue(select);
           if (select) select.addEventListener("change", function () {
@@ -2018,6 +2020,7 @@
           });
           fs += '</fieldset>';
           slot.innerHTML = fs;
+          if (S.tieLabels) S.tieLabels(slot);
         });
         // Opt-in write paths the installed driver declares. See
         // fillWriteSlot: nothing is rendered for a driver that declares none.

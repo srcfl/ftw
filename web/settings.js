@@ -409,6 +409,24 @@
   }
 
   // Async tabs register a field when they insert it, before the user can edit it.
+  // Ties each label to the field written right after it
+  // (<label>Port</label><input>), so a click on the words focuses the
+  // field and a screen reader names it. A label that holds its control or
+  // already names one is left alone. Runs again on parts drawn later.
+  var tiedLabels = 0;
+  function tieLabels(root) {
+    if (!root || !root.querySelectorAll) return;
+    root.querySelectorAll("label:not([for])").forEach(function (label) {
+      if (label.querySelector("input, select, textarea")) return;
+      var field = label.nextElementSibling;
+      if (!field || !/^(INPUT|SELECT|TEXTAREA)$/.test(field.tagName)) return;
+      if (field.type === "hidden") return;
+      if (!field.id) field.id = "settings-field-" + (++tiedLabels);
+      label.htmlFor = field.id;
+    });
+  }
+  S.tieLabels = tieLabels;
+
   function rememberFieldValue(input) {
     fieldValues.set(input, input.dataset.checkboxPath ? input.checked : input.value);
   }
@@ -569,6 +587,7 @@
     if (def.after) {
       try { def.after(ctx); } catch (e) { console.error("tab after:", tab, e); }
     }
+    tieLabels(bodyEl);
     // In-tab actions can replace their own focused button while rendering.
     if (hadBodyFocus && !modal.contains(document.activeElement)) {
       (tabsEl.querySelector("button.active") || closeBtn).focus();
