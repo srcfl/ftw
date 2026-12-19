@@ -191,27 +191,35 @@ func TestALoweringHoldSharesOnlyOverInvertersThatTakeIt(t *testing.T) {
 }
 
 // A hold taken in a mode that steers the battery itself leaves nothing for
-// peak shaving to clear up days later.
+// peak shaving to clear up days later: the battery goes on with the surplus.
 func TestAHoldInAnotherModeIsNotLeftover(t *testing.T) {
+	const houseW = -3000.0
 	st := NewState(0, 50, "ferroamp")
-	st.Mode, st.SlewRateW, st.MinDispatchIntervalS = ModeSelfConsumption, 100_000, 0
+	st.Mode, st.PeakLimitW, st.SlewRateW, st.MinDispatchIntervalS = ModeSelfConsumption, 5000, 100_000, 0
+	batteryW := 0.0
 	tick := func() {
-		ComputeDispatch(seedStore(500, []bat{{"ferroamp", 0, 0.5}}), st, caps(map[string]float64{"ferroamp": 15_200}), 100_000)
+		store := seedStore(houseW+batteryW, []bat{{"ferroamp", batteryW, 0.5}})
+		for _, target := range ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15_200}), 100_000) {
+			batteryW = target.TargetW
+		}
 	}
 	st.SetBatteryManualHold(BatteryManualHold{PowerW: 2500, SetBy: "agent:a", ExpiresAt: time.Now().Add(time.Minute)})
 	tick()
-	if !st.holdLeftover {
-		t.Fatal("the hold left no mark")
-	}
 	st.ClearBatteryManualHold()
-	tick()
-	if st.holdLeftover {
-		t.Error("the mark stayed in self-consumption")
+	for range 30 {
+		tick()
+	}
+	st.Mode = ModePeakShaving
+	for range 30 {
+		tick()
+		if math.Abs(batteryW+houseW) > 100 {
+			t.Fatalf("the battery went to %.0f W, want to keep the %.0f W of surplus", batteryW, -houseW)
+		}
 	}
 }
 
-// Peak shaving steers nothing while the import is under its limit. A hold
-// that ended still leaves the battery at rest, not at the hold's power.
+// While the import is under the limit peak shaving rests the battery. A hold
+// that ended leaves it at rest, not at the hold's power.
 func TestAHoldThatEndedLeavesTheBatteryAtRestInPeakShaving(t *testing.T) {
 	for name, c := range map[string]struct {
 		holdW, houseW, want float64
