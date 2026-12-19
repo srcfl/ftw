@@ -69,11 +69,6 @@ const (
 // historyCriteria is every criterion judgeHistory may report.
 var historyCriteria = []string{histAnswered, histHomeKnown, histOutMarked, histHomeClose, histGrid, histPVBattery, histNotTwice, histNotLost, histDayKnown}
 
-// Findings scenarios name in known lines.
-const (
-	histCarStartMinute = "the minute the car starts may show Home use unknown while every driver reads: OCPP reports the car up to 10 s late and the balance fails; whether it does depends on where the start falls in the minute"
-)
-
 // histChargerFirstReading: Core started beside a charging car, with no held
 // value: the charger's driver reads ok within seconds, yet the next whole
 // minute's Home use is unknown.
