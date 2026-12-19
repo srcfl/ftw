@@ -1487,7 +1487,8 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	// control_authority is who is steering the site. mode stays the saved
 	// strategy (planner_arbitrage and the rest) and is not live authority:
 	// a client that shows the mode as "in control" while this is "inverter"
-	// is wrong. control_suspended_reason names why, when it is not ftw.
+	// is wrong. control_suspended_reason names why, when it is not ftw:
+	// off_grid (the inverter steers) or measurement_only (nothing does).
 	// off_grid_forced lists the chargers and V2X drivers the operator
 	// forced to charge; it does not hand control back to FTW.
 	if s.deps.OffGridHeld != nil && s.deps.OffGridHeld() {
@@ -1499,6 +1500,12 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 			forced = append(forced, s.deps.OffGridForce.OffGridForcedDrivers()...)
 		}
 		resp["off_grid_forced"] = forced
+	} else if s.deps.SetupRuntimeMeasurementOnly != nil && s.deps.SetupRuntimeMeasurementOnly() {
+		// Set up to only measure (an assistant's setup, or the owner's
+		// choice in Settings → Control): nothing steers the site, and the
+		// page must not call it manual control.
+		resp["control_authority"] = "none"
+		resp["control_suspended_reason"] = "measurement_only"
 	} else {
 		resp["control_authority"] = "ftw"
 	}

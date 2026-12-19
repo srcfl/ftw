@@ -178,6 +178,29 @@ function batterySocNow(status, hasBattery, detail) {
   };
 }
 
+// Set up to only measure (control_suspended_reason measurement_only): FTW
+// reads every device and commands none, whatever the plan or mode says.
+function measuringBrief(status, hasBattery) {
+  return {
+    state: { key: "measuring", label: "Measuring", tone: "idle" },
+    next: {
+      action: "FTW only measures",
+      time: "Turn on control in Settings → Control",
+    },
+    reason: "FTW reads your devices and sends them no commands",
+    constraint: "Control is off until you turn it on",
+    forecast: {
+      label: "No plan forecast",
+      detail: "FTW plans once it controls",
+    },
+    soc: batterySocNow(status, hasBattery, "Expected charge needs control"),
+    planner: {
+      label: "Control off",
+      detail: "Turn on control in Settings → Control",
+    },
+  };
+}
+
 function manualBrief(status, hasBattery) {
   return {
     state: { key: "manual", label: "Manual", tone: "idle" },
@@ -301,6 +324,7 @@ export function derivePlanBrief({
       planner: { label: offGrid.plan, detail: offGrid.text },
     };
   }
+  if (status.control_suspended_reason === "measurement_only") return measuringBrief(status, hasBattery);
   const plannerMode = String(status.mode || "").startsWith("planner_");
 
   if (!enabled) {

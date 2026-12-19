@@ -1536,6 +1536,7 @@ import {
       reason: state.enabled.mpcReason || '',
       hasPlan: hasPlan(),
       hasBattery: !!state.batteryConfigured || batteryPresent(state.status, state.plan),
+      measuring: !!(state.status && state.status.control_suspended_reason === 'measurement_only'),
     });
   }
 
