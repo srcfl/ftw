@@ -185,3 +185,36 @@ func TestPeakLimitIsDeadAfterTheFuseShrinks(t *testing.T) {
 		t.Error("no fuse described → nothing to be dead against")
 	}
 }
+
+// The grid target keeps to the same ceiling in both directions: past it the
+// PI chases a setpoint the fuse guard holds back on every tick.
+func TestCheckGridTargetKeepsToTheFuseBothWays(t *testing.T) {
+	st := fusedState() // 10695 W ceiling
+	for _, w := range []float64{0, 500, -500, 10695, -10695} {
+		if err := st.CheckGridTarget(w); err != nil {
+			t.Errorf("CheckGridTarget(%v) inside the ceiling: %v", w, err)
+		}
+	}
+	for _, w := range []float64{10696, -10696, 1e308, -1e308} {
+		if err := st.CheckGridTarget(w); err == nil {
+			t.Errorf("CheckGridTarget(%v) past a 10695 W ceiling must be rejected", w)
+		} else if len(err.Error()) > 100 {
+			t.Errorf("CheckGridTarget(%v) answers with %d characters: %v", w, len(err.Error()), err)
+		}
+	}
+}
+
+// NaN as a setpoint poisons the PI, with or without a described fuse. An
+// undescribed fuse yields no ceiling, as for the peak limit.
+func TestCheckGridTargetRejectsNonFinite(t *testing.T) {
+	for _, st := range []*State{fusedState(), NewState(0, 50, "ferroamp")} {
+		for _, w := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+			if err := st.CheckGridTarget(w); err == nil {
+				t.Errorf("CheckGridTarget(%v) must be rejected (fuse %.0f A)", w, st.SiteFuseAmps)
+			}
+		}
+	}
+	if err := NewState(0, 50, "ferroamp").CheckGridTarget(99000); err != nil {
+		t.Errorf("no fuse described → no ceiling to enforce, got %v", err)
+	}
+}

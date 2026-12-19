@@ -105,3 +105,57 @@ func TestThePeakLimitSurvivesARestart(t *testing.T) {
 		}
 	}
 }
+
+// Home Assistant's grid target keeps to the fuse, like the page's, and one
+// the box cannot save is one it does not run.
+func TestHomeAssistantsGridTargetIsCheckedAndSavedFirst(t *testing.T) {
+	st, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctrl := control.NewState(0, 50, "meter")
+	ctrl.SiteFuseAmps, ctrl.SiteFuseVoltage, ctrl.SiteFusePhases = 16, 230, 3
+	ha := haCallbacks(ctrl, &sync.Mutex{}, st, nil, nil)
+	if err := ha.SetGridTarget(-500); err != nil || ctrl.GridTargetW != -500 || ctrl.PI.Setpoint != -500 {
+		t.Fatalf("%v %v %v", err, ctrl.GridTargetW, ctrl.PI.Setpoint)
+	}
+	if err := ha.SetGridTarget(50_000); err == nil {
+		t.Error("a target past the fuse was taken")
+	}
+	if saved, _ := st.LoadConfig("grid_target_w"); saved != "-500.0" || ctrl.GridTargetW != -500 {
+		t.Errorf("after a refused target: saved %q, runs %v", saved, ctrl.GridTargetW)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := ha.SetGridTarget(200); err == nil {
+		t.Error("a target that was not saved was reported as set")
+	}
+	if ctrl.GridTargetW != -500 || ctrl.PI.Setpoint != -500 {
+		t.Errorf("a target that was not saved runs: %v, setpoint %v", ctrl.GridTargetW, ctrl.PI.Setpoint)
+	}
+}
+
+func TestHomeAssistantsBatteryCoversEVIsSavedFirst(t *testing.T) {
+	st, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctrl := control.NewState(0, 50, "meter")
+	ha := haCallbacks(ctrl, &sync.Mutex{}, st, nil, nil)
+	if err := ha.SetBatteryCoversEV(true); err != nil || !ctrl.BatteryCoversEV {
+		t.Fatalf("%v %v", err, ctrl.BatteryCoversEV)
+	}
+	if saved, _ := st.LoadConfig("battery_covers_ev"); saved != "true" {
+		t.Errorf("saved %q", saved)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := ha.SetBatteryCoversEV(false); err == nil {
+		t.Error("a choice that was not saved was reported as set")
+	}
+	if !ctrl.BatteryCoversEV {
+		t.Error("a choice that was not saved runs")
+	}
+}

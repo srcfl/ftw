@@ -241,11 +241,13 @@ func TestAppSetModeGoesThroughApplyMode(t *testing.T) {
 	}
 }
 
-// Home Assistant's mode command is the app's door. It used to be a third copy
-// that returned when the mode could not be saved, before the export preference
-// and the planner were told, so control ran one strategy while the planner
-// planned another.
-func TestHomeAssistantSetModeFinishesWhenTheModeCannotBeSaved(t *testing.T) {
+// Home Assistant's mode command is the app's door. A mode the box cannot save
+// is one it does not run: control, the hold, the export preference and the
+// planner all stay where a restart would find them, and the caller is told.
+// It used to be a third copy that changed control and returned when the mode
+// could not be saved, before the export preference and the planner were told,
+// so control ran one strategy while the planner planned another.
+func TestAModeThatCannotBeSavedChangesNothing(t *testing.T) {
 	_, ctrl := seedSite(t)
 	ctrl.PI = &control.PIController{}
 	ctrl.SetBatteryManualHold(control.BatteryManualHold{
@@ -258,6 +260,39 @@ func TestHomeAssistantSetModeFinishesWhenTheModeCannotBeSaved(t *testing.T) {
 	if err := st.Close(); err != nil {
 		t.Fatal(err)
 	}
+	prefs := config.NewPlannerPrefs(config.ForecastTrustBalanced, config.BatteryExportNotAllowed, config.SafetyKDefault)
+	before := ctrl.Mode
+
+	callbacks := haCallbacks(ctrl, &sync.Mutex{}, st, nil, prefs)
+	if err := callbacks.SetMode(string(control.ModePlannerArbitrage)); err == nil {
+		t.Fatal("a mode that was not saved was reported as set")
+	}
+
+	if ctrl.Mode != before {
+		t.Fatalf("mode = %q; a mode that was not saved runs", ctrl.Mode)
+	}
+	if _, active := ctrl.GetBatteryManualHold(time.Now()); !active {
+		t.Fatal("a mode that was not saved dropped the manual hold")
+	}
+	if _, export, _ := prefs.Get(); export != config.BatteryExportNotAllowed {
+		t.Fatalf("battery export = %q; a mode that was not saved let the battery sell", export)
+	}
+}
+
+// The mode and the export preference it carries are saved together and then
+// applied, and a mode the box does not have is refused before anything is
+// saved.
+func TestHomeAssistantSetModeSavesThenApplies(t *testing.T) {
+	_, ctrl := seedSite(t)
+	ctrl.PI = &control.PIController{}
+	ctrl.SetBatteryManualHold(control.BatteryManualHold{
+		Driver: "battery", PowerW: -2000, ExpiresAt: time.Now().Add(time.Hour),
+	})
+	st, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
 	prefs := config.NewPlannerPrefs(config.ForecastTrustBalanced, config.BatteryExportNotAllowed, config.SafetyKDefault)
 
 	callbacks := haCallbacks(ctrl, &sync.Mutex{}, st, nil, prefs)
@@ -274,6 +309,11 @@ func TestHomeAssistantSetModeFinishesWhenTheModeCannotBeSaved(t *testing.T) {
 	if _, export, _ := prefs.Get(); export != config.BatteryExportAllowed {
 		t.Fatalf("battery export = %q; the mode change stopped before the planner preference", export)
 	}
+	for key, want := range map[string]string{"mode": string(control.ModePlannerArbitrage), config.StateKeyBatteryExport: string(config.BatteryExportAllowed)} {
+		if got, _ := st.LoadConfig(key); got != want {
+			t.Fatalf("%s is saved as %q, want %q", key, got, want)
+		}
+	}
 	for _, removed := range []string{"priority", "planner_self", "planner_cheap"} {
 		err := callbacks.SetMode(removed)
 		if err == nil {
@@ -287,6 +327,9 @@ func TestHomeAssistantSetModeFinishesWhenTheModeCannotBeSaved(t *testing.T) {
 		}
 		if _, export, _ := prefs.Get(); export != config.BatteryExportAllowed {
 			t.Fatalf("a refused mode changed battery export to %q", export)
+		}
+		if got, _ := st.LoadConfig("mode"); got != string(control.ModePlannerArbitrage) {
+			t.Fatalf("a refused mode was saved as %q", got)
 		}
 	}
 }

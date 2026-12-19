@@ -1107,6 +1107,21 @@ func (s *State) SetGridTarget(w float64) {
 	s.PI.Setpoint = w
 }
 
+// CheckGridTarget rejects a grid target an operator may not set: one that is
+// not a number, or one past the fuse in either direction, which the PI would
+// chase and the fuse guard would hold back on every tick. An undescribed
+// fuse checks only that the target is finite. Callers hold the control mutex.
+func (s *State) CheckGridTarget(w float64) error {
+	// NaN fails every comparison below, and as a setpoint it poisons the PI.
+	if math.IsNaN(w) || math.IsInf(w, 0) {
+		return fmt.Errorf("grid_target_w must be a finite number, got %v", w)
+	}
+	if ceiling := s.peakLimitCeilingW(); ceiling > 0 && math.Abs(w) > ceiling {
+		return fmt.Errorf("grid_target_w %g W is outside what the main fuse allows (±%.0f W)", w, ceiling)
+	}
+	return nil
+}
+
 // SetPeakLimit rejects a peak-shaving threshold the site cannot act on.
 // Callers hold the control mutex. There is no YAML key.
 //

@@ -1011,7 +1011,12 @@ func (b *Bridge) subscribeCommands() {
 			return
 		}
 		if b.cb.SetGridTarget != nil {
-			_ = b.cb.SetGridTarget(f)
+			// As the peak limit below: a target FTW did not take, or could
+			// not save, is logged, and the retained state topic republishes
+			// the value FTW actually holds.
+			if err := b.cb.SetGridTarget(f); err != nil {
+				slog.Warn("HA set grid target failed", "w", f, "err", err)
+			}
 		}
 	})
 	b.client.Subscribe(b.cmdTopic("peak_limit_w"), 0, func(_ paho.Client, m paho.Message) {
@@ -1042,7 +1047,9 @@ func (b *Bridge) subscribeCommands() {
 	b.client.Subscribe(b.cmdTopic("battery_covers_ev"), 0, func(_ paho.Client, m paho.Message) {
 		on := string(m.Payload()) == "ON"
 		if b.cb.SetBatteryCoversEV != nil {
-			_ = b.cb.SetBatteryCoversEV(on)
+			if err := b.cb.SetBatteryCoversEV(on); err != nil {
+				slog.Warn("HA set battery covers EV failed", "on", on, "err", err)
+			}
 		}
 	})
 }
