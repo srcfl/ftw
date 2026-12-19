@@ -344,7 +344,7 @@ describe("charts show sizes, never a raw minus", () => {
       status: { mode: "planner_passive_arbitrage", dispatch: [{ driver: "battery", clamped: true, target_w: -1800 }] },
       now,
     });
-    assert.match(brief.constraint, /Safety adjusted battery to 1\.8 kW discharge/);
+    assert.match(brief.constraint, /For now FTW holds battery at 1\.8 kW discharge/);
     noMinus(brief.constraint);
   });
 });
