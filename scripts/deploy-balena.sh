@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Deploys FTW to an openBalena fleet: the published release that
 # deploy/balena/docker-compose.yml names, and no other. Every device in the
-# fleet takes it at its next check, so run it only with the fleet owner's yes.
+# fleet that runs an older release starts it at its next check, once as a
+# trial, as `ftw update` would; one that updated itself past it keeps its own.
+# Run it only with the fleet owner's yes.
 #
 #   scripts/deploy-balena.sh <org>/<fleet>
 #
@@ -27,7 +29,7 @@ for file in ftw-linux-arm64.tar.gz ftw-linux-arm64.tar.gz.sha256; do
 	curl -fsSL --retry 3 -o "$work/$file" "$url/$file"
 done
 (cd "$work" && shasum -a 256 -c ftw-linux-arm64.tar.gz.sha256)
-want=$(tar -xOzf "$work/ftw-linux-arm64.tar.gz" ftw | shasum -a 256 | cut -c1-64)
+want=$(cut -c1-64 "$work/ftw-linux-arm64.tar.gz.sha256")
 
 # The Dockerfile is a link to deploy/docker's, which a build context outside
 # it cannot follow. Without the cache, a version is never an older download.
@@ -38,12 +40,13 @@ balena deploy "$fleet" --source "$work/stage" --build --nocache -n ftw-balena \
 	${docker_args[@]+"${docker_args[@]}"} \
 	--note "FTW $version" --release-tag ftw-version "$version"
 
-got=$(docker run --rm --entrypoint sha256sum ftw-balena_ftw:latest /app/ftw | cut -c1-64)
+# ftw-launcher installs Core from the package in /app/image.
+got=$(docker run --rm --entrypoint sha256sum ftw-balena_ftw:latest /app/image/ftw-linux-arm64.tar.gz | cut -c1-64)
 if [ "$want" != "$got" ]; then
-	echo "the image holds another binary than the release: take the fleet back to its earlier release" >&2
+	echo "the image holds another package than the release: pin the fleet to its earlier release; a device that started this one goes back with ftw rollback" >&2
 	exit 1
 fi
-echo "$fleet runs FTW $version, the published binary"
+echo "$fleet gets FTW $version, the published package"
 
 # The fleet has the release now; a box flashed today still starts with the
 # image's. This only says so, since the deploy itself is done.

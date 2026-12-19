@@ -153,9 +153,9 @@ phone sets a new box up, Core therefore holds balena's update lock
 (`FTW_SETUP_LOCK=/tmp/balena/updates.lock`): from the phone's first word to
 the box until the phone has been away for three minutes, and for thirty
 minutes at the most. The supervisor writes what the fleet asks meanwhile and
-restarts afterwards. A factory reset over Bluetooth is refused
-there: balena owns the release, and a device starts over when its data
-volume is purged.
+restarts afterwards. Core runs from release slots there too
+(`ftw-launcher`, as in Docker), so a factory reset over Bluetooth empties the
+data volume as on a box, and keeps the release.
 
 To try it on a Raspberry Pi and start over as often as needed, see
 [development.md](development.md#a-test-box).
