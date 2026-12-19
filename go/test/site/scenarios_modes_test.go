@@ -131,7 +131,7 @@ func judgeM1(d *runData) (metrics, []criterion) {
 
 const (
 	m2LimitW = 4000.0
-	// The grid tolerance (42 W) and the meter's share of noise.
+	// The rig's grid tolerance, and the meter's share of noise.
 	m2SlackW = 150.0
 
 	m2RestBefore   = "the battery rests while import is under the limit"
