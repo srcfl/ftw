@@ -828,6 +828,26 @@ func (s *Store) FreshBatterySoCOnline(now time.Time) bool {
 	return false
 }
 
+// CalibratingBatteries names the batteries that answer and calibrate
+// themselves, sorted: a battery reading from a driver that is online and
+// reports a calibration of its own. The planner leaves them out until they
+// are done. One that has gone quiet is offline, not calibrating.
+func (s *Store) CalibratingBatteries() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []string
+	for _, r := range s.readings {
+		if r.DerType != DerBattery {
+			continue
+		}
+		if h, ok := s.health[r.Driver]; ok && h.IsOnline() && h.Calibrating {
+			out = append(out, r.Driver)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
 // SumOnlineV2XW returns the summed SmoothedW across bidirectional V2X
 // chargers that are still reporting. Positive values mean vehicle
 // charging; negative values mean the vehicle is discharging into the

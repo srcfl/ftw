@@ -1751,14 +1751,32 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 		p.Mode = ModeSelfConsumption
 	}
 	fleet := request.fleet
+	// A battery that calibrates itself takes no command and its charge level
+	// is its own until it is done, so the plan leaves it out rather than
+	// keep a plan made before it began. The control tick replans when it
+	// starts and ends (battery_calibration.go in cmd/ftw). Only Energyplan
+	// plans a site without storage; Core's own planner keeps the last plan.
+	var calibrating []string
+	planWithout := func(p Params) (Params, *Plan) {
+		if s.Optimizer == nil {
+			return p, fail("inputs", calibrationWait(calibrating))
+		}
+		return withoutBattery(p), nil
+	}
 	if len(fleet) > 0 {
 		if err := validateBatteryFleetMembers(fleet); err != nil {
 			slog.Error("mpc: invalid optimization parameters; keeping previous plan", "err", err)
 			return fail("inputs", err.Error())
 		}
+		calibrating = s.calibratingBatteries(fleetDrivers(fleet))
 		var ok bool
 		p, ok = s.onlineFleetParams(p, fleet, fuseMaxW)
-		if !ok {
+		if !ok && len(calibrating) > 0 {
+			var waiting *Plan
+			if p, waiting = planWithout(p); waiting != nil {
+				return waiting
+			}
+		} else if !ok {
 			slog.Warn("mpc: no online battery capacity with SoC — keeping previous plan")
 			return fail("inputs", "Waiting for an online battery with capacity and charge level")
 		}
@@ -1766,7 +1784,14 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 		var ok bool
 		p.InitialSoC, ok = currentSoC(s.Tele, p.InitialSoC)
 		if !ok {
-			return fail("inputs", "Waiting for an online battery with a fresh charge level")
+			calibrating = s.calibratingBatteries(nil)
+			if len(calibrating) == 0 {
+				return fail("inputs", "Waiting for an online battery with a fresh charge level")
+			}
+			var waiting *Plan
+			if p, waiting = planWithout(p); waiting != nil {
+				return waiting
+			}
 		}
 	} else {
 		p.InitialSoC = 0
@@ -1889,6 +1914,9 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 		priceChargeStarts(p.Loadpoints, slots, forecasts)
 	}
 	warnings := append(forecastWarnings, limitPlanningLoadpointSteps(&p)...)
+	if len(calibrating) > 0 {
+		warnings = append(warnings, calibrationWarning(calibrating))
+	}
 	// The worker's plan was published with the battery making the car's
 	// room, because Core cannot plan this site itself (planOverrun).
 	heldCarRoom := false
