@@ -120,6 +120,19 @@ func (s *Server) sweepFingerprintContext(ctx context.Context, protocol, host str
 	return tried
 }
 
+// deviceIsTheDrivers asks the device at a driver's Modbus address whether it
+// is one the driver is for. False also when the driver cannot tell.
+func (s *Server) deviceIsTheDrivers(ctx context.Context, d config.Driver) bool {
+	mb := d.EffectiveModbus()
+	if mb == nil || s.deps.DriverModbusFactory == nil || !drivers.DeclaresFingerprint(d.Lua) {
+		return false
+	}
+	link := &fingerprintLink{factory: s.deps.DriverModbusFactory, host: mb.Host, port: mb.Port}
+	defer link.close()
+	fp := s.fingerprintOne(ctx, fingerprintCandidate{path: d.Lua, unit: mb.UnitID}, "modbus", mb.Host, mb.Port, link)
+	return fp.Match == drivers.MatchYes
+}
+
 // fingerprintLink is the one Modbus connection a device's sweep uses. The
 // drivers share it, each on its own Unit ID. One that failed is closed, and
 // the device rests before the next: a fresh connection also starts without

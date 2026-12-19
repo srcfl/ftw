@@ -86,8 +86,11 @@ type driverIdentityDTO struct {
 }
 
 type driverProbeResp struct {
-	Name      string                     `json:"name"`
-	OK        bool                       `json:"ok"`
+	Name string `json:"name"`
+	OK   bool   `json:"ok"`
+	// Slow says the device answered and is the one the driver is for, and
+	// its values were still on their way when the test ended.
+	Slow      bool                       `json:"slow,omitempty"`
 	Error     string                     `json:"error,omitempty"`
 	ElapsedMs int64                      `json:"elapsed_ms"`
 	Health    *telemetry.DriverHealth    `json:"health,omitempty"`
@@ -324,7 +327,10 @@ func (s *Server) runDriverTest(w http.ResponseWriter, r *http.Request, cfg confi
 	}
 
 	telemetryWait := driverProbeTelemetryWait(cfg.Lua)
-	ctx, cancel := context.WithTimeout(r.Context(), telemetryWait+4*time.Second)
+	if s.probeWait > 0 {
+		telemetryWait = s.probeWait
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), telemetryWait+5*time.Second)
 	defer cancel()
 	started := time.Now()
 	probeAdded := false
@@ -369,7 +375,16 @@ func (s *Server) runDriverTest(w http.ResponseWriter, r *http.Request, cfg confi
 			writeJSON(w, 200, resp)
 			return
 		case <-deadline.C:
-			resp.Error = fmt.Sprintf("no telemetry received within %s", telemetryWait)
+			// A real data logger may need longer than this for one pass: a
+			// Solis in one home takes 13 s for its nineteen reads. The
+			// phone's request ends at 15 s, so the test cannot wait for it.
+			// What it is takes a read or two.
+			if s.deviceIsTheDrivers(ctx, cfg) {
+				resp = collectDriverProbe(displayName, cfg.Name, tel, reg, started)
+				resp.OK, resp.Slow, resp.Error = true, len(resp.Readings) == 0, ""
+			} else {
+				resp.Error = fmt.Sprintf("no telemetry received within %s", telemetryWait)
+			}
 			writeJSON(w, 200, resp)
 			return
 		case <-ticker.C:

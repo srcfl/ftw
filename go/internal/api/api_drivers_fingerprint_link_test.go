@@ -2,8 +2,11 @@ package api
 
 import (
 	"encoding/binary"
+	"encoding/json"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -22,6 +25,7 @@ import (
 type dataLogger struct {
 	unit   byte
 	rest   time.Duration
+	delay  time.Duration
 	silent bool
 	// at holds the one register it has, and its value.
 	at, value uint16
@@ -71,6 +75,7 @@ func (g *dataLogger) serve(c net.Conn) {
 		if _, err := io.ReadFull(c, pdu); err != nil {
 			return
 		}
+		time.Sleep(g.delay)
 		if head[6] != g.unit {
 			continue
 		}
@@ -169,5 +174,60 @@ func TestSweepEndsAtADriverThatIsSure(t *testing.T) {
 	g := startDataLogger(t, &dataLogger{unit: 1, at: 40, value: 7})
 	if got := g.look(dir); len(got) != 1 || got[0].Driver != "a_mine.lua" {
 		t.Fatalf("matches = %+v, want a_mine.lua alone", got)
+	}
+}
+
+// tryDriver is what POST /api/drivers/test answers for the driver at path.
+func (g *dataLogger) tryDriver(t *testing.T, path string, wait time.Duration) driverProbeResp {
+	t.Helper()
+	// A test of a driver refuses loopback, so the device has a home address.
+	srv := New(&Deps{DriverModbusFactory: func(_ string, c *config.ModbusConfig) (drivers.ModbusCap, error) {
+		return modbus.DialDevice("127.0.0.1", c.Port, c.UnitID, modbus.Options{Timeout: time.Duration(c.TimeoutS) * time.Second})
+	}})
+	srv.probeWait = wait
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodPost, "/api/drivers/test", nil)
+	d := config.Driver{Name: "solis", Lua: path}
+	d.Capabilities.Modbus = &config.ModbusConfig{Host: "192.168.1.50", Port: g.addr.Port, UnitID: int(g.unit)}
+	srv.runDriverTest(w, r, d, nil)
+	var resp driverProbeResp
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("%v: %s", err, w.Body.String())
+	}
+	return resp
+}
+
+// A slow logger's values do not fit in the test: a Solis in one home needs
+// 13 s for a pass. It answered all along, so it is not said to be silent; it
+// passes when it is the device the driver is for.
+func TestDriverTestPassesASlowDeviceThatIsTheDrivers(t *testing.T) {
+	t.Parallel()
+	slowPoll := `
+function driver_init() end
+function driver_poll()
+  for i = 1, 20 do pcall(host.modbus_read, 40, 1, "holding") end
+  host.emit("pv", { w = -100 })
+  return 5000
+end
+`
+	dir := t.TempDir()
+	writeDriverOnUnit(t, dir, "mine.lua", "1", slowPoll+fingerprintHook(claims("40")))
+	writeDriverOnUnit(t, dir, "other.lua", "1", slowPoll+fingerprintHook(claims("10")))
+	writeDriverOnUnit(t, dir, "cannot_tell.lua", "1", slowPoll)
+	for _, c := range []struct {
+		lua string
+		ok  bool
+	}{{"mine.lua", true}, {"other.lua", false}, {"cannot_tell.lua", false}} {
+		t.Run(c.lua, func(t *testing.T) {
+			t.Parallel()
+			g := startDataLogger(t, &dataLogger{unit: 1, delay: 150 * time.Millisecond, at: 40, value: 7})
+			got := g.tryDriver(t, filepath.Join(dir, c.lua), time.Second)
+			if got.OK != c.ok || got.Slow != c.ok {
+				t.Fatalf("ok = %v, slow = %v (%s), want %v", got.OK, got.Slow, got.Error, c.ok)
+			}
+			if !c.ok && got.Error == "" {
+				t.Fatal("a device that did not pass has no reason")
+			}
+		})
 	}
 }
