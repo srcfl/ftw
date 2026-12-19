@@ -1004,7 +1004,11 @@ func judgeInvariants(d *runData) (metrics, []criterion) {
 	forcedS, pastS, timersS, run8, from8 := 0.0, 0.0, 0.0, 0.0, 0.0
 	for i, r := range run {
 		w, ok := dispatchW(r)
-		stray := math.Abs(batOrder(r)) > 50 && !within(inverterOut, r.T, 0)
+		// An inverter that does not run drives no battery, whatever its
+		// registers hold (seed 208040: the house kept it stopped past its
+		// outage).
+		running := r.Bat.Running == nil || *r.Bat.Running
+		stray := math.Abs(batOrder(r)) > 50 && running && !within(inverterOut, r.T, 0)
 		if !within(down, r.T, 0) {
 			stray = stray && r.Status != nil && (!ok || math.Abs(w) <= 50)
 		}
