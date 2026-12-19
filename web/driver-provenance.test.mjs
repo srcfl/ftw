@@ -50,6 +50,18 @@ test("the card carries the count, the version and the models", () => {
   assert.equal(card.tag, "button");
 });
 
+test("the card names what the device is in words, never a capability code", () => {
+  const tags = (caps) => {
+    const card = deviceFlow().card({ id: "x", name: "X", capabilities: caps });
+    return card.children.find((c) => c.className === "drv-catalog-tags").children.map((t) => t.textContent);
+  };
+  assert.deepEqual(tags(["meter", "pv", "battery", "pv_curtail"]), ["Grid", "Solar", "Battery"]);
+  assert.deepEqual(tags(["v2x_charger"]), ["Charger"]);
+  assert.deepEqual(tags(["heatpump"]), ["Heat pump"]);
+  assert.deepEqual(tags(["apicreds"]), []);
+  assert.deepEqual(tags(["ev", "v2x_charger"]), ["Charger"], "said once");
+});
+
 test("the card is built as elements, not markup from the driver file", () => {
   const hostile = '<img src=x onerror="alert(1)">';
   const card = deviceFlow().card({ id: "x", name: hostile, setup_hint: hostile, tested_models: [hostile] });
