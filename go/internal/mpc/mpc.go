@@ -196,8 +196,8 @@ type Params struct {
 
 	// Terminal valuation. If > 0, we credit the plan with
 	// TerminalSoCPrice × remaining_kwh at the final slot. Prevents the
-	// planner from always ending at SoCMin to minimize cost. A good
-	// default is the mean price over the horizon.
+	// planner from always ending at SoCMin to minimize cost. Zero lets
+	// Service set it per mode (refillPrice, selfConsumptionTerminalPrice).
 	TerminalSoCPrice float64
 
 	// Export revenue. Two modes:

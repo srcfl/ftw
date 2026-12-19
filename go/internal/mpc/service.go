@@ -1,6 +1,7 @@
 package mpc
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -8,7 +9,6 @@ import (
 	"maps"
 	"math"
 	"slices"
-	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -1852,44 +1852,20 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 		}
 	}
 
-	// Default terminal valuation. Mode-dependent because self-consumption
-	// is a constrained game: the battery can only offset local load, not
-	// export, so stored energy is worth what it SAVES on future import
-	// (retail) MINUS what you'd otherwise have earned exporting surplus
-	// PV into the grid. Using the full retail import price as the terminal
-	// value overvalues SoC by the export rate, so the DP always picks
-	// "idle, import to cover load" over "discharge now, refill from PV
-	// tomorrow" (because discharging loses η_rt while the extra retail-
-	// priced terminal credit is never realised).
+	// Default terminal valuation: what a kWh left in the battery is worth
+	// where the published prices end. Mode-dependent because
+	// self-consumption may not charge from the grid.
 	if p.TerminalSoCPrice <= 0 {
-		terminalPrices := prices
-		if inputErr != nil {
-			terminalPrices = make([]state.PricePoint, len(slots))
-			for i, slot := range slots {
-				terminalPrices[i] = state.PricePoint{TotalOreKwh: slot.PriceOre, SpotOreKwh: slot.SpotOre}
-			}
-		}
 		switch p.Mode {
 		case ModeSelfConsumption, ModePassiveArbitrage:
+			terminalPrices := prices
+			if inputErr != nil {
+				terminalPrices = slotPrices(slots)
+			}
 			p.TerminalSoCPrice = selfConsumptionTerminalPrice(terminalPrices,
 				site.ExportBonusOreKwh, site.ExportFeeOreKwh)
 		default:
-			// Arbitrage: stored SoC at horizon end will be discharged at
-			// the more expensive hours, not at a typical hour. Mean of
-			// all prices systematically undervalues this — on a site
-			// with a strong evening peak (e.g. 170 öre midday vs 345 öre
-			// peak, mean 262), it credits each kWh at 262 öre while the
-			// planner could discharge it at 345. The under-credit makes
-			// the DP too willing to dump SoC at mediocre prices because
-			// holding it "isn't worth much".
-			//
-			// Use the mean of the upper half of prices instead — a
-			// principled proxy for "discharge happens when prices are at
-			// or above median". For the 170/345 example this lifts the
-			// terminal value from ~262 to ~310, much closer to the
-			// realisable discharge value, without being naive about
-			// always discharging at the peak.
-			p.TerminalSoCPrice = upperHalfMeanPrice(terminalPrices)
+			p.TerminalSoCPrice = refillPrice(s.lastKnownDay(slots), p)
 		}
 	}
 
@@ -2557,38 +2533,72 @@ func selfConsumptionTerminalPrice(prices []state.PricePoint, bonus, fee float64)
 	return importSum / float64(len(prices))
 }
 
-// upperHalfMeanPrice returns the arithmetic mean of the upper half of
-// retail prices over the horizon — proxy for "this kWh of stored SoC
-// will be discharged when prices are at or above median". Used as the
-// arbitrage-mode terminal credit; biases the DP toward retaining SoC
-// for the more expensive hours instead of dumping it at the mean.
+// lastKnownDay returns the prices of the 24 hours that end where the plan
+// does. Until tomorrow's prices are published that reaches back into hours
+// already passed, so last night stands in for the night after the plan.
+func (s *Service) lastKnownDay(slots []Slot) []state.PricePoint {
+	if len(slots) == 0 {
+		return nil
+	}
+	last := slots[len(slots)-1]
+	since := last.StartMs + int64(last.LenMin)*60000 - (24 * time.Hour).Milliseconds()
+	day, err := s.Store.LoadPrices(s.Zone, since, slots[0].StartMs-1)
+	if err != nil {
+		// The hours ahead still give a price, only a less typical one.
+		slog.Warn("mpc: load the passed hours' prices", "err", err)
+		day = nil
+	}
+	for _, pr := range slotPrices(slots) {
+		if pr.SlotTsMs >= since {
+			day = append(day, pr)
+		}
+	}
+	return day
+}
+
+func slotPrices(slots []Slot) []state.PricePoint {
+	out := make([]state.PricePoint, len(slots))
+	for i, slot := range slots {
+		out[i] = state.PricePoint{SlotTsMs: slot.StartMs, SlotLenMin: slot.LenMin,
+			TotalOreKwh: slot.PriceOre, SpotOreKwh: slot.SpotOre}
+	}
+	return out
+}
+
+// refillPrice is the arbitrage-mode value of a kWh left in the battery when
+// the published prices end: what it costs to buy it back. That is the mean of
+// the day's cheapest hours, as many as a charge from empty to full takes,
+// over the charge efficiency. A dearer hour than that is worth a discharge,
+// because the battery can charge again before the next dear hours.
 //
-// Falls back to the plain mean for tiny horizons (≤ 4 slots) where
-// "upper half" loses statistical meaning. Returns 0 on empty input.
-func upperHalfMeanPrice(prices []state.PricePoint) float64 {
-	if len(prices) == 0 {
+// Pricing it at the dear hours instead counts their gain as lost, though the
+// battery would be full again by then: the plan then keeps the battery idle
+// every evening until tomorrow's prices arrive.
+func refillPrice(day []state.PricePoint, p Params) float64 {
+	day = slices.DeleteFunc(slices.Clone(day), func(pr state.PricePoint) bool {
+		return pr.SlotLenMin <= 0 || !finite(pr.TotalOreKwh)
+	})
+	slices.SortFunc(day, func(a, b state.PricePoint) int { return cmp.Compare(a.TotalOreKwh, b.TotalOreKwh) })
+	need := math.Inf(1)
+	if p.MaxChargeW > 0 && p.ChargeEfficiency > 0 {
+		need = 60 * p.CapacityWh * (p.SoCMax - p.SoCMin) / (p.MaxChargeW * p.ChargeEfficiency)
+	}
+	var minutes, sum float64
+	for _, pr := range day {
+		if minutes > 0 && minutes >= need {
+			break
+		}
+		minutes += float64(pr.SlotLenMin)
+		sum += pr.TotalOreKwh * float64(pr.SlotLenMin)
+	}
+	if minutes == 0 {
 		return 0
 	}
-	if len(prices) <= 4 {
-		var sum float64
-		for _, pr := range prices {
-			sum += pr.TotalOreKwh
-		}
-		return sum / float64(len(prices))
+	price := sum / minutes
+	if p.ChargeEfficiency > 0 {
+		price /= p.ChargeEfficiency
 	}
-	// Sort a copy ascending — caller's slice is shared with other
-	// price-using paths (cost calc, export math) and must not mutate.
-	vals := make([]float64, len(prices))
-	for i, pr := range prices {
-		vals[i] = pr.TotalOreKwh
-	}
-	sort.Float64s(vals)
-	half := vals[len(vals)/2:]
-	var sum float64
-	for _, v := range half {
-		sum += v
-	}
-	return sum / float64(len(half))
+	return price
 }
 
 // PlannerRadiationWeight is how much the RLS twin's prediction
