@@ -4,6 +4,7 @@ package site
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -122,6 +123,9 @@ type runCtx struct {
 	env    *rigEnv
 	lane   lane
 	rundir string
+	// dry, when set, gets the stack a scenario asks for instead of starting
+	// it (TestEveryModeHasAScenario).
+	dry func(spec stackSpec)
 }
 
 func (c *runCtx) stack(spec stackSpec) *stack { return newStack(c.env, c.lane, c.rundir, spec) }
@@ -219,8 +223,15 @@ func (st *stack) plug(i int) error {
 
 func sleepS(s float64) { time.Sleep(time.Duration(s * float64(time.Second))) }
 
+// errDry ends a dry run where its stack would start.
+var errDry = errors.New("dry run")
+
 // with brings a stack up, runs body and always takes the stack down.
 func with(c *runCtx, spec stackSpec, body func(st *stack) error) error {
+	if c.dry != nil {
+		c.dry(spec)
+		return errDry
+	}
 	st := c.stack(spec)
 	defer st.down()
 	if err := st.up(); err != nil {
