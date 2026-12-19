@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>FTW</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <!-- MapLibre GL JS is lazy-loaded by the Weather tab when the OSM picker
@@ -77,20 +77,20 @@
         <h2>Settings</h2>
         <button id="settings-close" class="modal-close" aria-label="Close settings">×</button>
       </div>
-      <div class="modal-tabs" id="settings-tabs">
-        <button data-tab="control" class="active">Control</button>
-        <button data-tab="devices">Devices</button>
-        <button data-tab="loadpoints">Chargers</button>
-        <button data-tab="cars">Cars</button>
-        <button data-tab="price">Price</button>
-        <button data-tab="weather">Weather</button>
-        <button data-tab="batteries">Batteries</button>
-        <button data-tab="planner">Planner</button>
-        <button data-tab="app">FTW app</button>
-        <button data-tab="access">Access</button>
-        <button data-tab="ha">Integrations</button>
-        <button data-tab="notifications">Notifications</button>
-        <button data-tab="system">System</button>
+      <div class="modal-tabs" id="settings-tabs" role="tablist" aria-label="Settings sections">
+        <button type="button" role="tab" data-tab="control" class="active" aria-selected="true">Control</button>
+        <button type="button" role="tab" data-tab="devices" aria-selected="false">Devices</button>
+        <button type="button" role="tab" data-tab="loadpoints" aria-selected="false">Chargers</button>
+        <button type="button" role="tab" data-tab="cars" aria-selected="false">Cars</button>
+        <button type="button" role="tab" data-tab="price" aria-selected="false">Price</button>
+        <button type="button" role="tab" data-tab="weather" aria-selected="false">Weather</button>
+        <button type="button" role="tab" data-tab="batteries" aria-selected="false">Batteries</button>
+        <button type="button" role="tab" data-tab="planner" aria-selected="false">Planner</button>
+        <button type="button" role="tab" data-tab="app" aria-selected="false">FTW app</button>
+        <button type="button" role="tab" data-tab="access" aria-selected="false">Access</button>
+        <button type="button" role="tab" data-tab="ha" aria-selected="false">Integrations</button>
+        <button type="button" role="tab" data-tab="notifications" aria-selected="false">Notifications</button>
+        <button type="button" role="tab" data-tab="system" aria-selected="false">System</button>
       </div>
       <div class="modal-body" id="settings-body">
         <!-- Filled by JS -->
@@ -116,7 +116,7 @@
         <h2>Restart required</h2>
       </div>
       <div class="modal-body">
-        <p style="margin-top:0">Saved. Some changes can't be applied while the service is running:</p>
+        <p style="margin-top:0">Saved. FTW has to restart before these take effect. Until then the plan still uses the previous setup.</p>
         <ul id="restart-reasons" style="margin:8px 0 16px 18px;color:var(--text);font-size:0.9rem"></ul>
         <p style="color:var(--text-dim);font-size:0.85rem;margin:0">Restart now to pick them up — the service comes back automatically (typically &lt;10 s).</p>
         <div id="restart-progress" class="hidden" style="margin-top:14px;color:var(--text-dim);font-size:0.85rem">

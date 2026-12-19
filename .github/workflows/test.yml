@@ -2,6 +2,10 @@ name: test
 
 # Heavy suites run independently so Go, driver and browser work do not queue
 # behind one another. The final job keeps the historical required-check name.
+#
+# Same-repository runs use the self-hosted runner on mira (Fredrik, 19 December
+# 2026); pull requests from forks stay on GitHub's machines, so no outside code
+# ever runs there.
 on:
   pull_request:
     branches: [master]
@@ -18,7 +22,7 @@ concurrency:
 jobs:
   changes:
     name: classify changes
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","mira"]') || 'ubuntu-latest' }}
     outputs:
       core: ${{ steps.paths.outputs.core }}
       web: ${{ steps.paths.outputs.web }}
@@ -77,12 +81,14 @@ jobs:
     name: core (Go)
     needs: changes
     if: needs.changes.outputs.core == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","mira"]') || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
           go-version: '1.26'
+          # mira keeps ~/go on disk; saving to GitHub's cache took minutes there.
+          cache: ${{ !(github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
           cache-dependency-path: go/go.sum
       - name: Vet
         working-directory: go
@@ -117,12 +123,14 @@ jobs:
     name: core (Go race detector)
     needs: changes
     if: needs.changes.outputs.core == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","mira"]') || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
           go-version: '1.26'
+          # mira keeps ~/go on disk; saving to GitHub's cache took minutes there.
+          cache: ${{ !(github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
           cache-dependency-path: go/go.sum
       - name: Fetch the bundled drivers
         run: make drivers
@@ -133,13 +141,14 @@ jobs:
     name: web
     needs: changes
     if: needs.changes.outputs.web == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","mira"]') || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
-          cache: npm
+          # mira keeps ~/.npm on disk; saving to GitHub's cache took minutes there.
+          cache: ${{ !(github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'npm' || '' }}
           cache-dependency-path: package-lock.json
       - run: npm ci --prefer-offline --no-audit --no-fund
       - run: npm test
@@ -148,7 +157,7 @@ jobs:
     name: drivers
     needs: changes
     if: needs.changes.outputs.drivers == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","mira"]') || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -156,6 +165,8 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: '1.26'
+          # mira keeps ~/go on disk; saving to GitHub's cache took minutes there.
+          cache: ${{ !(github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
           cache-dependency-path: go/go.sum
       # drivers/ is gitignored, so a fresh checkout leaves it empty. This is
       # the fresh-clone path itself: `make test`, `make e2e` and `make
@@ -204,6 +215,9 @@ jobs:
     name: module boundaries
     needs: changes
     if: needs.changes.outputs.compose == 'true'
+    # Stays on GitHub's machines: scripts/test-balena-mdns.sh and
+    # scripts/test-release-docker-context.sh need a Docker daemon, and the
+    # self-hosted runner on mira has none.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -214,12 +228,14 @@ jobs:
     name: full stack
     needs: changes
     if: needs.changes.outputs.core == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","mira"]') || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
           go-version: '1.26'
+          # mira keeps ~/go on disk; saving to GitHub's cache took minutes there.
+          cache: ${{ !(github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
           cache-dependency-path: go/go.sum
       # drivers/ is gitignored and fetched from the pin, so a checkout alone
       # leaves it empty. Anything that loads a driver needs this first.
@@ -233,7 +249,7 @@ jobs:
     if: always()
     needs:
       [changes, core, race, web, drivers, compose, e2e]
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","mira"]') || 'ubuntu-latest' }}
     env:
       RESULTS: >-
         ${{ needs.changes.result }} ${{ needs.core.result }}

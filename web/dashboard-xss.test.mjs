@@ -29,6 +29,13 @@ test('plan summary and tooltip escape planner reason text', () => {
   assert.doesNotMatch(plan, /tip-reason\}>\$\{a\.reason\}/);
 });
 
+test('the plan names its replan reason code only on hover', () => {
+  // Codes such as inputs_ready or price_update are for the hover, not the
+  // line an owner reads.
+  assert.match(plan, /Reason: \$\{reason\}/);
+  assert.doesNotMatch(plan, /\(\$\{reason\}\)/);
+});
+
 test('PV curtail options are DOM nodes, not innerHTML of driver names', () => {
   const fn = sliceMethod(pv, '_renderDriverOptions', '_renderActive');
   assert.match(fn, /document\.createElement\("option"\)/);

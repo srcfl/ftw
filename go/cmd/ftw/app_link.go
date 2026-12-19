@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"hash/fnv"
 	"log/slog"
 	"math"
@@ -20,7 +21,6 @@ import (
 	"github.com/srcfl/ftw/go/internal/cars"
 	"github.com/srcfl/ftw/go/internal/config"
 	"github.com/srcfl/ftw/go/internal/control"
-	"github.com/srcfl/ftw/go/internal/heatrun"
 	"github.com/srcfl/ftw/go/internal/loadpoint"
 	"github.com/srcfl/ftw/go/internal/localzone"
 	"github.com/srcfl/ftw/go/internal/mpc"
@@ -286,27 +286,27 @@ type appModes struct {
 }
 
 func (a *appModes) SetMode(ctx context.Context, m control.Mode) error {
-	// Whether the battery may sell is stored before ApplyMode drops the hold
-	// that stands, so an agent's hold set right after reads the new word. A
-	// mode ApplyMode refuses says nothing about selling.
-	if a.prefs != nil {
-		var save func(string, string) error
-		if a.state != nil {
-			save = a.state.SaveConfig
-		}
-		a.prefs.ApplyExportFromMode(string(m), save)
+	// A mode ApplyMode would refuse is not saved, and says nothing about
+	// selling.
+	if !control.IsValidMode(m) {
+		return control.UnknownModeError(m)
 	}
+	// Save, then apply, so the box never runs a mode a restart would undo. A
+	// mode that cannot be saved changes nothing: control, the word on selling
+	// and the planner all stay where they were, and the caller is told.
+	if a.state != nil {
+		if err := a.state.SaveConfigValues(a.prefs.ModeChangeValues(string(m))); err != nil {
+			return fmt.Errorf("save the mode: %w", err)
+		}
+	}
+	// Whether the battery may sell is set before ApplyMode drops the hold
+	// that stands, so an agent's hold set right after reads the new word.
+	a.prefs.ApplyExportFromMode(string(m))
 	a.ctrlMu.Lock()
 	err := a.ctrl.ApplyMode(m)
 	a.ctrlMu.Unlock()
 	if err != nil {
 		return err
-	}
-
-	if a.state != nil {
-		if err := a.state.SaveConfig("mode", string(m)); err != nil {
-			slog.Warn("could not persist the mode", "mode", m, "err", err)
-		}
 	}
 	if mm, ok := control.PlannerMPCMode(m); ok && a.mpc != nil {
 		// mpc.SetMode replans in the background and returns at once, so a
@@ -738,39 +738,6 @@ func (a *appPlanChargers) PlanChargers(now time.Time) []appproto.PlanCharger {
 	return out
 }
 
-// appPlanHeat is each heat zone's plan from the heat control's last plan
-// (docs/adr/0012), as GET /api/heat/plan serves it. A site with no heat
-// zones gets none, so its plan reads as before.
-type appPlanHeat struct{ svc *heatrun.Service }
-
-func (a appPlanHeat) PlanHeat(now time.Time) []appproto.PlanHeatZone {
-	snap := a.svc.Snapshot()
-	if !snap.Enabled || len(snap.Zones) == 0 {
-		return nil
-	}
-	out := make([]appproto.PlanHeatZone, 0, len(snap.Zones))
-	for _, z := range snap.Zones {
-		hz := appproto.PlanHeatZone{ID: z.Name, Name: z.Name, Write: z.Written, Values: []float64{}, ElecWh: []int64{}}
-		for k, sl := range z.Slots {
-			// A slot that has ended is no longer plan.
-			if !snap.SlotStart(k + 1).After(now) {
-				continue
-			}
-			if len(hz.Values) == 0 {
-				hz.StartMs = snap.SlotStart(k).UnixMilli()
-				hz.SlotMs = snap.SlotStart(k + 1).Sub(snap.SlotStart(k)).Milliseconds()
-			}
-			hz.Values = append(hz.Values, sl.Value)
-			hz.ElecWh = append(hz.ElecWh, int64(math.Round(sl.ElecKWh*1000)))
-		}
-		if len(hz.Values) > 0 {
-			hz.Strategy = z.Strategy
-		}
-		out = append(out, hz)
-	}
-	return out
-}
-
 // addSlots puts the plan's slots on a charger, what the plan expects the
 // charge to cost, and the car's expected level at the end of each slot while
 // the box knows the car's level and capacity. The level counts from the one
@@ -872,7 +839,6 @@ func startAppLink(
 	st *state.Store,
 	tel *telemetry.Store,
 	planner *mpc.Service,
-	heat *heatrun.Service,
 	lpMgr *loadpoint.Manager,
 	lpCtrl *loadpoint.Controller,
 	carsRT *cars.Runtime,
@@ -943,23 +909,15 @@ func startAppLink(
 
 	// The plan reaches every streaming phone the moment the planner
 	// replaces it, with each charger's windows, so a car plugged in shows
-	// its plan without a read. The heat zones' plan rides on it and is
-	// pushed after each heat plan and when Core hands a zone back.
+	// its plan without a read.
 	var planChargers appproto.PlanChargers
-	var planHeat appproto.PlanHeat
 	var planFeed *appproto.PlanFeed
-	if planner != nil || heat != nil {
-		planFeed = appproto.NewPlanFeed(appproto.PlanSettle)
-	}
 	if planner != nil {
+		planFeed = appproto.NewPlanFeed(appproto.PlanSettle)
 		planner.OnPlanChange(planFeed.Changed)
 		if lpMgr != nil {
 			planChargers = &appPlanChargers{planner: planner, mgr: lpMgr, ctrl: lpCtrl, cars: carsRT}
 		}
-	}
-	if heat != nil {
-		heat.OnPlanChange(planFeed.Changed)
-		planHeat = appPlanHeat{svc: heat}
 	}
 
 	// Prices ride on the price service, and only when it has a zone and a
@@ -1022,7 +980,6 @@ func startAppLink(
 				Loadpoints:   loadpoints,
 				PlanChargers: planChargers,
 				PlanFeed:     planFeed,
-				PlanHeat:     planHeat,
 				Cars:         carPort,
 				API:          gateway,
 				Caller:       caller,
@@ -1034,6 +991,7 @@ func startAppLink(
 				Audit:        agents.audit,
 				Logs:         ringLogs{ring: agents.logs},
 				Journal:      journalSrc,
+				Storage:      agents.storage,
 				Redactor:     agents.redactor,
 				Views:        views,
 				AgentKey:     agents.key,

@@ -15,6 +15,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/srcfl/ftw/go/internal/api"
 )
 
 // ocppPass is the shared OCPP credential the rig gives FTW and the chargers.
@@ -99,7 +101,11 @@ func (ps *procs) stopAll() {
 
 // ---- HTTP ----
 
-var client = &http.Client{Timeout: 5 * time.Second}
+// client outwaits Core's own bound on an acknowledged save
+// (api.SaveConfirmWait), so Core answers first: a save Core confirms is
+// not a timeout here, and one it cannot confirm is its 503. On the fast
+// clock that bound is a fifth of its seconds, as is this one.
+var client = &http.Client{Timeout: api.SaveConfirmWait + 4*time.Second}
 
 // call sends body as JSON and decodes the answer into out when out is not
 // nil. It returns the raw answer.
@@ -195,6 +201,7 @@ type houseDevice struct {
 	Driver           string            `json:"driver"`
 	CommandResponseS *float64          `json:"command_response_s,omitempty"`
 	StartupDelayS    *float64          `json:"startup_delay_s,omitempty"`
+	EMSControl       *bool             `json:"ems_control,omitempty"`
 	LoadBalancerA    *float64          `json:"load_balancer_a,omitempty"`
 	BatteryKWh       float64           `json:"battery_kwh,omitempty"`
 	SoCPct           *float64          `json:"soc_pct,omitempty"`
@@ -287,6 +294,41 @@ type stackSpec struct {
 	// hour is when FTW's local clock hour starts, on a whole minute; zero
 	// leaves the host's zone.
 	hour time.Time
+	// replay is a household's day (replay_test.go): its battery, prices
+	// and tariff, FTW's zone and no charger.
+	replay *replayStack
+	// solarW adds a PV-only inverter, the house's device "solar", producing
+	// this much. It is a Sungrow whose battery stands still; FTW reads it
+	// as driver "solar" without a battery capacity, so only its PV counts.
+	solarW float64
+	// weather places the site; nil leaves FTW without a position.
+	weather *rigWeather
+}
+
+// replayStack is what a replayed day changes in the stack.
+type replayStack struct {
+	batteryWh float64
+	minSoCPct float64
+	// midnight is when FTW's local day starts: its zone is east of UTC by
+	// whatever puts midnight there.
+	midnight time.Time
+	prices   *replayPrices
+	zone     string  // the price zone, SE1-SE4
+	tariff   float64 // grid tariff, öre/kWh before VAT
+	// bootS is how long FTW may take to answer; a fast clock stretches a
+	// start.
+	bootS float64
+}
+
+// rigWeather is FTW's weather block. Without the internet the forecast
+// fetch fails, so a run that needs a weather forecast seeds one.
+type rigWeather struct {
+	provider string // none: a position only, no PV twin
+	lat, lon float64
+	ratedW   float64
+	// clearSky seeds 48 h of cloudless hourly rows into FTW's forecast
+	// cache before it starts, as met.no would have written them.
+	clearSky bool
 }
 
 type stack struct {
@@ -308,7 +350,7 @@ type stack struct {
 }
 
 func newStack(env *rigEnv, l lane, rundir string, spec stackSpec) *stack {
-	if spec.chargers == nil {
+	if spec.chargers == nil && spec.replay == nil {
 		spec.chargers = []charger{{}}
 	}
 	return &stack{env: env, lane: l, rundir: rundir, spec: spec,
@@ -334,8 +376,11 @@ func (st *stack) houseSpec() houseSpec {
 	}
 	h := houseSpec{Name: filepath.Base(st.rundir), Random: st.spec.random,
 		Site: houseSite{FuseA: int(st.spec.fuseA), FuseProfile: "iec_gg", HouseW: st.spec.loadsW},
-		Devices: []houseDevice{{ID: "inverter", Driver: "sungrow", BatteryKWh: 10,
+		Devices: []houseDevice{{ID: "inverter", Driver: "sungrow", BatteryKWh: st.batteryWh() / 1000,
 			SoCPct: f64(st.spec.socPct), MinSoCPct: f64(5), PVW: st.spec.pvW}}}
+	if r := st.spec.replay; r != nil && r.minSoCPct > 0 {
+		h.Devices[0].MinSoCPct = f64(r.minSoCPct)
+	}
 	if st.spec.batteryDelayS > 0 {
 		h.Devices[0].CommandResponseS = f64(st.spec.batteryDelayS)
 	}
@@ -343,6 +388,11 @@ func (st *stack) houseSpec() houseSpec {
 		second := h.Devices[0]
 		second.ID, second.SoCPct = "inverter2", f64(st.spec.soc2Pct)
 		h.Devices = append(h.Devices, second)
+	}
+	if st.spec.solarW > 0 {
+		off := false
+		h.Devices = append(h.Devices, houseDevice{ID: "solar", Driver: "sungrow", BatteryKWh: 10,
+			SoCPct: f64(5), MinSoCPct: f64(5), PVW: st.spec.solarW, EMSControl: &off})
 	}
 	for i, c := range st.spec.chargers {
 		var delay *float64
@@ -376,8 +426,17 @@ func (st *stack) up() error {
 			return err
 		}
 	}
+	if r := st.spec.replay; r != nil {
+		var err error
+		if zone, err = writeZone(st.zoneFile(), midnightOffsetS(r.midnight)); err != nil {
+			return err
+		}
+	}
 	st.started = now()
 	st.prices = newPriceServer(time.Now(), zone)
+	if st.spec.replay != nil {
+		st.prices.replay = st.spec.replay.prices
+	}
 	spec, _ := json.MarshalIndent(st.houseSpec(), "", "  ")
 	specPath := filepath.Join(st.rundir, "house.json")
 	if err := os.WriteFile(specPath, spec, 0o644); err != nil {
@@ -413,6 +472,11 @@ func (st *stack) up() error {
 			return err
 		}
 	}
+	if w := st.spec.weather; w != nil && w.clearSky {
+		if err := seedClearSky(filepath.Join(st.rundir, "state.db"), w); err != nil {
+			return err
+		}
+	}
 	if st.spec.startAfterS > 0 {
 		sleepS(st.spec.startAfterS)
 		st.mark("ftw_start")
@@ -423,7 +487,7 @@ func (st *stack) up() error {
 	if _, err := call("POST", st.ftw+"/api/mode", map[string]any{"mode": st.mode()}, nil); err != nil {
 		return err
 	}
-	st.rec = &recorder{ftw: st.ftw, path: filepath.Join(st.rundir, "ftw.jsonl")}
+	st.rec = &recorder{ftw: st.ftw, path: filepath.Join(st.rundir, "ftw.jsonl"), slim: st.spec.replay != nil}
 	st.rec.start()
 	return nil
 }
@@ -433,10 +497,27 @@ func (st *stack) zoneFile() string { return filepath.Join(st.rundir, "zone") }
 // writeHourZone writes a zone file whose clock hour starts at hour, less
 // than an hour east of UTC, and returns the zone.
 func writeHourZone(path string, hour time.Time) (*time.Location, error) {
+	return writeZone(path, (60-hour.UTC().Minute())%60*60)
+}
+
+// midnightOffsetS is the offset east of UTC, from -12 h to +12 h, whose
+// local midnight falls at t.
+func midnightOffsetS(t time.Time) int {
+	day := int(t.UTC().Sub(t.UTC().Truncate(24*time.Hour)) / time.Second)
+	off := (86400 - day) % 86400
+	if off > 43200 {
+		off -= 86400
+	}
+	return off
+}
+
+// writeZone writes a zone file offsetS seconds east of UTC, without DST,
+// and returns the zone.
+func writeZone(path string, offsetS int) (*time.Location, error) {
 	b := append([]byte("TZif"), make([]byte, 40)...) // version 1: no transitions
 	binary.BigEndian.PutUint32(b[36:], 1)            // one zone
 	binary.BigEndian.PutUint32(b[40:], 4)            // its name's length
-	b = binary.BigEndian.AppendUint32(b, uint32((60-hour.UTC().Minute())%60*60))
+	b = binary.BigEndian.AppendUint32(b, uint32(int32(offsetS)))
 	b = append(b, "\x00\x00RIG\x00"...) // no DST, the name at 0
 	zone, err := time.LoadLocationFromTZData("RIG", b)
 	if err != nil {
@@ -447,15 +528,32 @@ func writeHourZone(path string, hour time.Time) (*time.Location, error) {
 
 func (st *stack) startFTW() error {
 	env := []string{"GOMAXPROCS=4"}
-	if !st.spec.hour.IsZero() {
+	if !st.spec.hour.IsZero() || st.spec.replay != nil {
 		env = append(env, "TZ="+st.zoneFile())
+	}
+	if st.spec.weather != nil {
+		// A weather provider calls the internet; the rig does not. The
+		// fetch fails at once and FTW keeps the forecast the rig seeded.
+		env = append(env, "HTTPS_PROXY=http://127.0.0.1:9", "HTTP_PROXY=http://127.0.0.1:9", "NO_PROXY=127.0.0.1,localhost")
 	}
 	if err := st.ps.start("ftw", []string{st.env.ftwBin, "-config", st.cfg,
 		"-web", filepath.Join(st.env.root, "web"), "-drivers", filepath.Join(st.env.root, "drivers")},
 		st.rundir, env, filepath.Join(st.rundir, "ftw.log")); err != nil {
 		return err
 	}
-	return waitHTTP(st.ftw+"/api/status", 90*time.Second)
+	boot := 90.0
+	if st.spec.replay != nil && st.spec.replay.bootS > boot {
+		boot = st.spec.replay.bootS
+	}
+	return waitHTTP(st.ftw+"/api/status", time.Duration(boot*float64(time.Second)))
+}
+
+// batteryWh is the hybrid's battery, in the house and in FTW's config.
+func (st *stack) batteryWh() float64 {
+	if st.spec.replay != nil && st.spec.replay.batteryWh > 0 {
+		return st.spec.replay.batteryWh
+	}
+	return 10000
 }
 
 // stopFTW stops FTW with sig: SIGTERM lets it clean up, SIGKILL is a power
@@ -509,6 +607,9 @@ func (st *stack) serial(i int) string { return st.ports.Devices[lpIDs[i]].Serial
 type recorder struct {
 	ftw  string
 	path string
+	// slim keeps only what the verdicts read of /api/status and leaves
+	// out the loadpoints: a replayed day records 86 400 seconds.
+	slim bool
 	mu   sync.Mutex
 	stop chan struct{}
 	done chan struct{}
@@ -544,12 +645,23 @@ func (r *recorder) run() {
 	for {
 		t0 := time.Now()
 		rec := map[string]any{"t": now()}
-		for key, path := range map[string]string{"status": "/api/status", "lps": "/api/loadpoints"} {
-			if b, err := call("GET", r.ftw+path, nil, nil); err != nil {
+		paths := map[string]string{"status": "/api/status", "lps": "/api/loadpoints"}
+		if r.slim {
+			delete(paths, "lps")
+		}
+		for key, path := range paths {
+			b, err := call("GET", r.ftw+path, nil, nil)
+			if err != nil {
 				rec[key+"_err"] = err.Error()
-			} else {
-				rec[key] = json.RawMessage(b)
+				continue
 			}
+			if r.slim {
+				var s ftwStatus
+				if json.Unmarshal(b, &s) == nil {
+					b, _ = json.Marshal(s)
+				}
+			}
+			rec[key] = json.RawMessage(b)
 		}
 		r.append(rec)
 		select {
@@ -614,7 +726,7 @@ func (st *stack) ftwConfig() (string, error) {
 		"fuse": map[string]any{"max_amps": st.spec.fuseA, "phases": 3, "voltage": 230, "safety_margin_a": 0},
 		"drivers": []map[string]any{
 			{"name": "meter", "lua": "drivers/sdm630.lua", "is_site_meter": true, "capabilities": modbus("meter")},
-			{"name": "sungrow", "lua": "drivers/sungrow.lua", "battery_capacity_wh": 10000, "capabilities": modbus("inverter")},
+			{"name": "sungrow", "lua": "drivers/sungrow.lua", "battery_capacity_wh": st.batteryWh(), "capabilities": modbus("inverter")},
 		},
 		"api":               map[string]any{"port": st.lane.ftwAPI()},
 		"ocpp":              ocpp,
@@ -630,6 +742,12 @@ func (st *stack) ftwConfig() (string, error) {
 		"planner": map[string]any{"enabled": true, "engine": st.engine(), "mode": "passive_arbitrage"},
 		"price":   map[string]any{"provider": "elprisetjustnu", "zone": "SE3", "base_url": st.prices.url()},
 	}
+	if r := st.spec.replay; r != nil {
+		// The household's tariff: Core prices import as (spot + tariff) ×
+		// 1.25, as the box that recorded the day did, and export at spot.
+		cfg["price"] = map[string]any{"provider": "elprisetjustnu", "zone": r.zone, "base_url": st.prices.url(),
+			"grid_tariff_ore_kwh": r.tariff, "vat_percent": 25}
+	}
 	if st.spec.horizonH > 0 {
 		cfg["planner"].(map[string]any)["horizon_hours"] = st.spec.horizonH
 	}
@@ -639,6 +757,17 @@ func (st *stack) ftwConfig() (string, error) {
 	if st.spec.soc2Pct > 0 {
 		cfg["drivers"] = append(cfg["drivers"].([]map[string]any),
 			map[string]any{"name": "sungrow2", "lua": "drivers/sungrow.lua", "battery_capacity_wh": 10000, "capabilities": modbus("inverter2")})
+	}
+	if st.spec.solarW > 0 {
+		cfg["drivers"] = append(cfg["drivers"].([]map[string]any),
+			map[string]any{"name": "solar", "lua": "drivers/sungrow.lua", "capabilities": modbus("solar")})
+	}
+	if w := st.spec.weather; w != nil {
+		weather := map[string]any{"provider": w.provider, "latitude": w.lat, "longitude": w.lon}
+		if w.ratedW > 0 {
+			weather["pv_rated_w"] = w.ratedW
+		}
+		cfg["weather"] = weather
 	}
 	path := filepath.Join(st.rundir, "config.yaml")
 	b, err := json.MarshalIndent(cfg, "", "  ") // JSON is valid YAML

@@ -229,6 +229,7 @@ metadata are the detailed reference.
 - [Self-update and release channels](docs/self-update.md)
 - [Status of old Docker upgrades](docs/upgrade-paired-release.md)
 - [Home Assistant](docs/ha-integration.md)
+- [Local API: read FTW from your own program](docs/local-api.md)
 
 Other files under [`docs/`](docs/) are focused installation or
 external-integration guides.

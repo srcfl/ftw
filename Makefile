@@ -12,9 +12,9 @@
 #   make clean                — remove all build artifacts
 
 .PHONY: help test compose-migration-test container-boundary-test release-workflow-test build build-arm64 build-amd64 release release-linux release-linux-arm64 release-linux-amd64 \
-        run-sim sim-ocpp dev fmt vet clean e2e siterig siterig-full siterig-fast siterig-random siterig-coverage siterig-judge ci ci-ui docs \
+        run-sim sim-ocpp dev fmt vet clean e2e siterig siterig-full siterig-fast siterig-replay siterig-random siterig-coverage siterig-judge ci ci-ui docs \
 		verify verify-all install-hooks driver-repository-validate driver-versions protocol-boundary cloudlink-boundary \
-        drivers drivers-present driver-versions-across-pin
+        drivers drivers-present driver-versions-across-pin box-test box-net box-image box-image-test box-wifi-test
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.Version=$(VERSION)
@@ -50,6 +50,10 @@ help:
 	@echo "  protocol-boundary    prove go/protocol imports nothing from the box"
 	@echo "  cloudlink-boundary   prove the FTW Cloud uplink reaches no control code"
 	@echo "  drivers              fetch drivers/ from the pinned device-drivers commit"
+	@echo "  box-test             test ftw-box-net, the FTW box's network helper"
+	@echo "  box-image TAG=v0.X.Y build the FTW box image for a Raspberry Pi (docs/ftw-box.md)"
+	@echo "  box-image-test IMAGE=… boot a built box image in a container and check it"
+	@echo "  box-wifi-test        test ftw-box-net's Wi-Fi in a VM with simulated radios"
 	@echo "  clean                nuke build artifacts"
 
 # ---- Bundled drivers ----
@@ -144,6 +148,20 @@ siterig-fast:
 		GOFLAGS="$(GOFLAGS) -overlay=$$overlay" $(MAKE) siterig \
 		SITERIG_SET=$(if $(filter command line,$(origin SITERIG_SET)),$(SITERIG_SET),full)
 
+# Real households' days (go/test/site/replay_test.go): one each of winter,
+# summer, snow, high load and gaps, a whole day each on a clock REPLAY_SPEED
+# times as fast. Nightly, not per pull request: about 75 min a day at 20x.
+# FTW_RESEARCH_DATA is the research days' directory (default
+# ~/.local/share/ftw-research/episodes where it exists); the days are private
+# and never enter the repository, and without them the replays skip. The test's
+# own timeout runs on the fast clock too.
+REPLAY_SPEED ?= 20
+REPLAY_SET ?= replay
+siterig-replay: drivers-present
+	overlay=$$(cd go && go run ./test/site/runner -overlay $(REPLAY_SPEED)) && \
+		cd go && GOFLAGS="$(GOFLAGS) -overlay=$$overlay" FTW_SITE=$(REPLAY_SET) \
+		FTW_SITE_LANES=$(SITERIG_LANES) go test -count=1 -timeout 200h -run 'TestSite$$' -v ./test/site/
+
 # Random cases: SEED=n replays one, COUNT=m runs m seeds from SEED.
 SEED ?= 1
 COUNT ?= 1
@@ -185,7 +203,7 @@ ci-ui:
 #
 # verify-all checks both supported Linux targets on the developer host.
 
-verify: test compose-migration-test container-boundary-test release-workflow-test native-solver-test protocol-boundary cloudlink-boundary
+verify: test compose-migration-test container-boundary-test release-workflow-test native-solver-test protocol-boundary cloudlink-boundary box-test
 	cd go && go vet -tags=$(GO_TAGS) ./...
 	cd go/protocol && go vet ./...
 	cd go && go build -tags=$(GO_TAGS) ./...
@@ -225,6 +243,40 @@ build-amd64:
 	@cp bin/linux-amd64/ftw bin/ftw-linux-amd64
 	@cp bin/linux-amd64/ftw-backup bin/ftw-backup-linux-amd64
 	@cp bin/ftw-linux-amd64 bin/forty-two-watts-linux-amd64
+
+# ---- The FTW box ----
+#
+# A Raspberry Pi image with FTW installed and ftw-box-net for the first
+# connection. The image build needs Linux and root; on a Mac it runs in the
+# OrbStack machine BOX_MACHINE. See docs/ftw-box.md.
+
+BOX_MACHINE ?= ftw-box-build
+
+box-test:
+	cd go/tools/box-net && go vet ./... && go test ./...
+
+box-net:
+	cd go/tools/box-net && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 \
+		go build -trimpath -ldflags="-s -w" -o ../../../bin/box/ftw-box-net .
+
+box-image: box-net
+	@test -n "$(TAG)" || { echo "usage: make box-image TAG=v0.X.Y[-beta.N]"; exit 2; }
+ifeq ($(shell uname -s),Darwin)
+	orb -m $(BOX_MACHINE) -u root ./deploy/box/build-image.sh --tag $(TAG) --box-net bin/box/ftw-box-net --out bin/box $(if $(ARCHIVE),--archive $(ARCHIVE))
+else
+	sudo ./deploy/box/build-image.sh --tag $(TAG) --box-net bin/box/ftw-box-net --out bin/box $(if $(ARCHIVE),--archive $(ARCHIVE))
+endif
+
+box-wifi-test: box-net
+	./deploy/box/test-wifi.sh bin/box/ftw-box-net
+
+box-image-test:
+	@test -n "$(IMAGE)" || { echo "usage: make box-image-test IMAGE=bin/box/ftw-box-….img.xz"; exit 2; }
+ifeq ($(shell uname -s),Darwin)
+	orb -m $(BOX_MACHINE) -u root ./deploy/box/test-image.sh $(IMAGE)
+else
+	sudo ./deploy/box/test-image.sh $(IMAGE)
+endif
 
 # ---- Release archives ----
 

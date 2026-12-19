@@ -55,11 +55,8 @@ const registry = {
       { name: "peak_limit_w", label: "Import limit in peak shaving", kind: "power", unit: "W" },
       { name: "grid_target_w", label: "Grid power to aim for", kind: "power", unit: "W" },
     ],
-    "driver.control": [
-      { name: "id", label: "Device", kind: "source" },
-      { name: "control", label: "What to change", kind: "control" },
-      { name: "value", label: "New value", kind: "control_value" },
-      { name: "hold_s", label: "For how long", kind: "duration", unit: "s" },
+    "battery.selftest.start": [
+      { name: "id", label: "Battery", kind: "source" },
     ],
   },
 };
@@ -283,11 +280,10 @@ describe("what stops a grant before a code is spent", () => {
   it("names each block, in the order to fix them", () => {
     assert.equal(P.readiness(null, "off", on).kind, "unavailable");
     assert.equal(P.readiness(null, "", on).kind, "loading");
-    // No house password yet: the page lets the owner choose one right here.
-    assert.equal(P.readiness(ok, "", { lan_auth: false, configured: false }).kind, "choose");
-    assert.equal(P.readiness(ok, "", { lan_auth: false, configured: true }).kind, "choose");
-    assert.equal(P.readiness(ok, "", { lan_auth: true, configured: false }).kind, "choose");
-    // A box that could not say whether it has one is not offered "choose".
+    // No house password: the person at home is the owner, nothing to choose
+    // or sign in with (Fredrik, 19 December 2026). The box says widen.
+    assert.equal(P.readiness(ok, "", { lan_auth: false, configured: false }), null);
+    assert.equal(P.readiness(ok, "", { lan_auth: false, configured: true }), null);
     assert.equal(P.readiness(ok, "", null).kind, "unknown");
     // A password, but this browser has not signed in, wherever it runs.
     assert.equal(P.readiness({ box: { ...ok.box, widen: false } }, "", on).kind, "signin");
@@ -301,16 +297,10 @@ describe("the house password in the owner's words", () => {
   it("never shows the box's own wording for a wrong or short password", () => {
     assert.match(P.passwordFailureText(401, { error: "invalid password" }), /not the house password.*30 seconds/);
     assert.match(P.passwordFailureText(401, { error: "valid LAN password required" }), /Sign in with the house password/);
-    const door = "Sign in first: with the house password, or with the claim code on the box's label if you have not set a password.";
+    const door = "Sign in first, with the house password.";
     assert.equal(P.passwordFailureText(401, { error: door }), door);
     assert.match(P.passwordFailureText(503, {}), /did not answer/);
     assert.doesNotMatch(P.passwordFailureText(401, { error: "invalid password" }), /loopback|Bearer|curl|docker/i);
-  });
-
-  it("warns about a short password and never refuses it", () => {
-    assert.match(P.shortPasswordHint("1234"), /easy to guess.*still use/);
-    assert.equal(P.shortPasswordHint(""), "");
-    assert.equal(P.shortPasswordHint("eight ch"), "");
   });
 });
 
@@ -436,11 +426,11 @@ describe("a request waiting for the owner", () => {
     assert.deepEqual(rows({ import_ceiling_w: 0, peak_limit_w: 0 }), ["off", "0 W"]);
   });
 
-  it("shows a device, its control and the value as the box names them", () => {
-    const req = { op: "driver.control", args: { id: "0123456789abcdef", control: "set_offset", value: 2, hold_s: 28800 } };
+  it("shows a device as the box names it", () => {
+    const req = { op: "battery.selftest.start", args: { id: "0123456789abcdef" } };
     const rows = (names) => P.requestArgs({ ...req, names }, registry).map((r) => r.value);
-    assert.deepEqual(rows({ id: "heat", control: "Heat curve offset", value: "2 °C" }), ["heat", "Heat curve offset", "2 °C", "8 h"]);
-    assert.deepEqual(rows({}), ["0123456789abcdef", "set_offset", "2", "8 h"]);
+    assert.deepEqual(rows({ id: "Sungrow" }), ["Sungrow"]);
+    assert.deepEqual(rows({}), ["0123456789abcdef"]);
   });
 
   it("says how an approved request ended", () => {
@@ -460,7 +450,7 @@ describe("the tab", () => {
   });
 
   it("sits in Settings beside the FTW app, without a Save button", () => {
-    assert.match(index, /<button data-tab="app">FTW app<\/button>\s*<button data-tab="access">Access<\/button>/);
+    assert.match(index, /<button\b[^>]*data-tab="app"[^>]*>FTW app<\/button>\s*<button\b[^>]*data-tab="access"[^>]*>Access<\/button>/);
     assert.match(index, /src="\/settings\/tabs\/access\.js"/);
     assert.match(shell, /tab === "access"/);
   });

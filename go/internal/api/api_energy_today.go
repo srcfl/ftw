@@ -1,6 +1,12 @@
 package api
 
-import "github.com/srcfl/ftw/go/internal/state"
+import (
+	"maps"
+	"sync"
+	"time"
+
+	"github.com/srcfl/ftw/go/internal/state"
+)
 
 func energyTodayFields(d state.DayEnergy) map[string]any {
 	if d.Intervals == 0 {
@@ -29,5 +35,35 @@ func energyTodayFields(d state.DayEnergy) map[string]any {
 		measured["load_wh"] = nil
 	}
 	out["measured"] = measured
+	return out
+}
+
+// knownToday keeps the last of today's totals that history.db gave. While
+// the card fails a read they stand in, marked with as_of_ms: the energy
+// counted up to then, not now.
+type knownToday struct {
+	mu     sync.Mutex
+	day    string
+	atMs   int64
+	fields map[string]any
+}
+
+// totals is today's energy from a read at now: fields when it worked, else
+// the last ones of the same day with as_of_ms, else nil.
+func (k *knownToday) totals(now time.Time, fields map[string]any, readErr error) map[string]any {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	day := now.Format(time.DateOnly)
+	if readErr == nil {
+		if fields != nil {
+			k.day, k.atMs, k.fields = day, now.UnixMilli(), fields
+		}
+		return fields
+	}
+	if k.fields == nil || k.day != day {
+		return nil
+	}
+	out := maps.Clone(k.fields)
+	out["as_of_ms"] = k.atMs
 	return out
 }

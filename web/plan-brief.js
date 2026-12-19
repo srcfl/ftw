@@ -141,6 +141,14 @@ export function unavailablePlannerCopy(reason) {
       detail: "The planner uses prices to decide when to charge and discharge",
       summary: "Cannot plan — no electricity prices",
     },
+    "planner-not-started": {
+      label: "Cannot plan yet",
+      action: "Prices are saved. Restart FTW to start planning",
+      nextStep: "Restart when Settings asks, or from Settings → System",
+      why: "The price source is saved. This run of FTW started before it was set",
+      detail: "A restart builds the planner with the prices you saved",
+      summary: "Cannot plan yet — restart FTW",
+    },
     "planner-disabled": {
       label: "Planner off",
       action: "Planning is turned off",
@@ -167,6 +175,29 @@ function batterySocNow(status, hasBattery, detail) {
       ? `${(status.bat_soc * 100).toFixed(0)}% now`
       : "Live value unavailable",
     detail,
+  };
+}
+
+// Set up to only measure (control_suspended_reason measurement_only): FTW
+// reads every device and commands none, whatever the plan or mode says.
+function measuringBrief(status, hasBattery) {
+  return {
+    state: { key: "measuring", label: "Measuring", tone: "idle" },
+    next: {
+      action: "FTW only measures",
+      time: "Turn on control in Settings → Control",
+    },
+    reason: "FTW reads your devices and sends them no commands",
+    constraint: "Control is off until you turn it on",
+    forecast: {
+      label: "No plan forecast",
+      detail: "FTW plans once it controls",
+    },
+    soc: batterySocNow(status, hasBattery, "Expected charge needs control"),
+    planner: {
+      label: "Control off",
+      detail: "Turn on control in Settings → Control",
+    },
   };
 }
 
@@ -293,12 +324,13 @@ export function derivePlanBrief({
       planner: { label: offGrid.plan, detail: offGrid.text },
     };
   }
+  if (status.control_suspended_reason === "measurement_only") return measuringBrief(status, hasBattery);
   const plannerMode = String(status.mode || "").startsWith("planner_");
 
   if (!enabled) {
     // A missing price source or battery stops planning in any mode, and
     // "Use the plan" cannot fix it, so the card says what is missing.
-    const blocked = unavailableReason === "no-price-provider" || unavailableReason === "no-battery-capacity";
+    const blocked = unavailableReason === "no-price-provider" || unavailableReason === "no-battery-capacity" || unavailableReason === "planner-not-started";
     if (plannerMode || blocked) return blockedBrief(status, hasBattery, unavailableReason);
     return manualBrief(status, hasBattery);
   }
@@ -376,10 +408,16 @@ export function derivePlanBrief({
   const cautionCopy = "The plan uses the forecast without an extra margin for forecast errors. Battery and grid limits still apply.";
   let constraint = cautionOff ? cautionCopy : "";
   if (clamps.length) {
-    const adjusted = clamps
-      .map((dispatch) => `${dispatch.driver || "device"} to ${powerWords.formatPower(Number(dispatch.target_w) || 0, "battery")}`)
+    // A limit is normal control, not a fault: say what FTW holds the device
+    // at, in plain words. It often shows for a moment when the mode changes.
+    const held = clamps
+      .map((dispatch) => {
+        const w = Number(dispatch.target_w) || 0;
+        const name = dispatch.driver || "a device";
+        return Math.abs(w) < 50 ? `${name} still` : `${name} at ${powerWords.formatPower(w, "battery")}`;
+      })
       .join(", ");
-    constraint = `Safety adjusted ${adjusted} to stay within battery or site limits`;
+    constraint = `For now FTW holds ${held} to keep within the battery's or the home's limits.`;
   } else if (stale) {
     constraint = "The schedule is old, so FTW is using safe live balancing";
   }

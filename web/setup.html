@@ -56,28 +56,30 @@
     }
 
     /* ---- Step indicator ---- */
+    .setup-progress-label {
+      text-align: center;
+      font-size: 0.82rem;
+      color: var(--fg-dim);
+      margin: 0 0 8px;
+    }
     .step-dots {
-      display: flex;
-      justify-content: center;
-      gap: 8px;
-      margin-bottom: 2.5rem;
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 6px;
+      margin-bottom: 1.75rem;
     }
 
     .step-dot {
-      width: 6px;
-      height: 6px;
+      width: auto;
+      height: 4px;
       border-radius: 999px;
       background: var(--line);
-      transition: background 0.3s, box-shadow 0.3s;
+      transition: background 0.3s;
     }
 
-    .step-dot.active {
-      background: var(--accent-e);
-      box-shadow: 0 0 10px var(--accent-e);
-    }
-
+    .step-dot.active,
     .step-dot.done {
-      background: var(--fg-muted);
+      background: var(--accent-e);
     }
 
     /* ---- Step panels ---- */
@@ -132,6 +134,7 @@
     .form-group input[type="search"],
     .form-group select {
       width: 100%;
+      min-height: 44px;
       padding: 10px 36px 10px 12px;
       background: var(--ink-raised);
       border: 1px solid var(--line);
@@ -185,17 +188,38 @@
 
     .form-check {
       display: flex;
-      align-items: center;
-      gap: 10px;
+      align-items: flex-start;
+      gap: 12px;
       margin: 0.9rem 0;
-      font-size: 0.88rem;
+      min-height: 44px;
+      font-size: 0.92rem;
       color: var(--fg);
     }
 
     .form-check input[type="checkbox"] {
       accent-color: var(--accent-e);
-      width: 16px;
-      height: 16px;
+      width: 22px;
+      height: 22px;
+      margin-top: 2px;
+      flex: 0 0 auto;
+    }
+    .optional-block {
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 4px 16px 12px;
+      margin-bottom: 1rem;
+      background: var(--ink-raised);
+    }
+    .optional-block > summary {
+      min-height: 44px;
+      padding: 12px 0;
+      cursor: pointer;
+      font-size: 0.95rem;
+    }
+    .optional-block .integration-section {
+      background: transparent;
+      border: 0;
+      padding: 0;
     }
 
     /* ---- Buttons ---- */
@@ -210,6 +234,7 @@
 
     .btn-primary {
       padding: 11px 18px;
+      min-height: 44px;
       border: none;
       border-radius: 8px;
       background: var(--accent-e);
@@ -226,6 +251,7 @@
 
     .btn-secondary {
       padding: 10px 18px;
+      min-height: 44px;
       border: 1px solid var(--line);
       border-radius: 8px;
       background: transparent;
@@ -481,7 +507,8 @@
       background: transparent;
       border: 1px solid var(--line);
       color: var(--alarm);
-      padding: 5px 12px;
+      padding: 8px 12px;
+      min-height: 44px;
       border-radius: 6px;
       font-family: var(--sans);
       font-size: 0.74rem;
@@ -558,10 +585,17 @@
       border-radius: 8px;
     }
 
-    @media (max-width: 480px) {
-      .wizard { padding: 2rem 0.9rem; }
+    @media (max-width: 520px) {
+      .wizard { padding: 1.25rem 1rem 2rem; overflow-x: hidden; }
       .form-row { grid-template-columns: 1fr; }
       .wizard-logo { height: 36px; }
+      .drv-catalog-results { grid-template-columns: 1fr; max-height: none; }
+      .driver-summary-item,
+      .scan-found { align-items: flex-start; flex-wrap: wrap; }
+      .scan-found span,
+      .driver-detail,
+      .review-item { overflow-wrap: anywhere; min-width: 0; }
+      .drv-catalog-card { min-height: 44px; }
     }
   </style>
 </head>
@@ -578,8 +612,9 @@
     </div>
   </div>
 
-  <!-- Step dots -->
-  <div class="step-dots" id="step-dots"></div>
+  <!-- Step progress -->
+  <p class="setup-progress-label" id="setup-progress-label"></p>
+  <div class="step-dots" id="step-dots" role="progressbar" aria-valuemin="1" aria-valuemax="5" aria-valuenow="1"></div>
 
   <!-- Step 1: Welcome -->
   <div class="step" id="step-1" data-step="1">
@@ -698,6 +733,7 @@
   <div class="step" id="step-3" data-step="3">
     <h2>Your devices</h2>
     <p>Add your meter, inverter, battery and charger. FTW tests each one as you add it.</p>
+    <p id="ocpp-later">An OCPP charger connects to FTW instead. Turn that on in Settings → Chargers after setup.</p>
 
     <div id="device-list" class="drivers-summary" aria-live="polite"></div>
     <p id="site-meter-needed" class="notice" role="status" hidden></p>
@@ -739,16 +775,18 @@
     </div>
   </div>
 
-  <!-- Step 4: Prices and Home Assistant. Chargers are devices (step 3). -->
+  <!-- Step 4: Prices. Home Assistant is optional and stays closed. -->
   <div class="step" id="step-4" data-step="4">
-    <h2>Prices and Home Assistant</h2>
-    <p>Both have defaults that work. Change them only if you need to.</p>
+    <h2>Electricity prices</h2>
+    <p>FTW uses these to plan when to charge the battery. The usual choice is already selected.</p>
 
+    <details class="optional-block" id="ha-optional">
+      <summary>Home Assistant (optional)</summary>
+      <p class="connection-hint">Leave this closed unless you already use Home Assistant.</p>
     <div class="integration-section">
-      <h3>Home Assistant</h3>
       <div class="form-check">
         <input type="checkbox" id="ha-enabled">
-        <label for="ha-enabled">Enable MQTT bridge</label>
+        <label for="ha-enabled">Send readings to Home Assistant</label>
       </div>
       <div id="ha-fields" style="display:none">
         <div class="form-row">
@@ -773,9 +811,10 @@
         </div>
       </div>
     </div>
+    </details>
 
     <div class="integration-section">
-      <h3>Price provider</h3>
+      <h3>Price source</h3>
       <div class="form-group">
         <label for="price-provider">Provider</label>
         <select id="price-provider">
@@ -822,8 +861,7 @@
     <div id="save-success" class="success-screen" style="display:none">
       <div class="checkmark">&#10003;</div>
       <h2>Saved</h2>
-      <p>FTW is starting. The overview opens in a moment.</p>
-      <p id="save-success-password" hidden>When the box asks, sign in with the house password you chose.</p>
+      <p id="save-success-detail">FTW is starting. The overview opens in a moment.</p>
     </div>
     <!-- One line from the guide to the phone app. The links are the ones
          ftw.energy uses. -->

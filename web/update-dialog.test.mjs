@@ -92,8 +92,10 @@ test("a ready native install offers an update alongside its running version and 
   assert.match(html, /briefly restart/);
   assert.match(html, /Last update failed: New Core did not reach readiness/);
   assert.match(html, /What's new/);
-  assert.deepEqual([...new Set(rig.root().actions.map(action => action.dataset.action))].sort(), ["check", "close", "update"]);
-  assert.doesNotMatch(html, /Return to v0\.130\.4|Offline restore|Snapshots|Full backup|Channel/);
+  assert.deepEqual([...new Set(rig.root().actions.map(action => action.dataset.action))].sort(), ["check", "close", "go-back", "update"]);
+  assert.match(html, /data-action="go-back" >Go back to v0\.130\.4/);
+  assert.match(html, /v0\.130\.4 is kept on the box/);
+  assert.doesNotMatch(html, /Offline restore|Snapshots|Full backup|Channel|data-action="skip"/);
 });
 
 test("a native release that changes stored data is named without a command", () => {
@@ -128,13 +130,13 @@ test("the dialog waits for the version check before reporting a version", () => 
   assert.doesNotMatch(rig.root().innerHTML, /is running/);
 });
 
-test("non-native installs have no install control, and native UI adds only update", () => {
+test("non-native installs have no install control, and native UI adds only update, go back and skip", () => {
   const rig = fixture();
-  rig.badge._info = { native: false, current: "v0.131.0-beta.1", update_available: true, latest: "v0.131.0-beta.2" };
+  rig.badge._info = { native: false, current: "v0.131.0-beta.1", previous: "v0.130.4", update_available: true, latest: "v0.131.0-beta.2" };
   rig.badge._render();
   assert.deepEqual([...new Set(rig.root().actions.map(action => action.dataset.action))].sort(), ["check", "close"]);
-  for (const route of ["/api/version/restart", "/api/version/binary-rollback",
-    "/api/version/rollback", "/api/version/channel", "/api/version/skip", "/api/version/snapshots", "/api/backups"]) {
+  for (const route of ["/api/version/restart",
+    "/api/version/rollback", "/api/version/channel", "/api/version/snapshots", "/api/backups"]) {
     assert.doesNotMatch(source, new RegExp('"' + route + "(?!/status)"), route);
   }
 });
@@ -455,4 +457,71 @@ test("unpacking shows known completed steps but no percentage or health claim", 
   assert.match(rig.root().innerHTML, /does not report a work total/);
   assert.match(rig.root().innerHTML, /Downloaded release · 4s/);
   assert.doesNotMatch(rig.root().innerHTML, /Core has started|aria-valuenow|value="[0-9]/);
+});
+
+test("going back posts the same call as ftw rollback and follows that run", async () => {
+  let posted = false;
+  const serverStart = "2020-01-01T00:00:00Z";
+  const rig = fixture({ get: (url, options) => {
+    if (options?.method === "POST") { posted = true; return reply({ status: "started", action: "rollback", target: "v0.130.4" }); }
+    return reply(posted
+      ? { state: "restarting", action: "rollback", component: "core", target: "v0.130.4", from: "v0.131.0-beta.1", started_at: serverStart, step: 1, total_steps: 2 }
+      : { state: "idle" });
+  } });
+  rig.badge._info = { native: true, install_ready: true, current: "v0.131.0-beta.1", previous: "v0.130.4", update_available: false };
+  rig.badge._render();
+  await rig.badge._goBack();
+  await settled();
+  const posts = rig.requests.filter(r => r.options?.method === "POST");
+  assert.deepEqual(posts.map(p => p.url), ["/api/version/binary-rollback"]);
+  assert.equal(posts[0].options.body, undefined);
+  assert.equal(rig.badge._expectedRun.action, "rollback");
+  assert.equal(rig.badge._expectedRun.target, "v0.130.4");
+  assert.equal(rig.badge._runStatus.action, "rollback");
+  assert.match(rig.root().innerHTML, /<h3>Going back<\/h3>/);
+});
+
+test("no kept release, or lost contact, offers no way back", async () => {
+  const rig = fixture();
+  rig.badge._info = { native: true, install_ready: true, current: "v0.131.0-beta.1" };
+  rig.badge._render();
+  assert.doesNotMatch(rig.root().innerHTML, /go-back/);
+  rig.badge._info = { native: true, install_ready: true, current: "v0.131.0-beta.1", previous: "v0.130.4" };
+  rig.badge.setConnected(false);
+  assert.match(rig.root().innerHTML, /data-action="go-back" disabled>/);
+  await rig.badge._goBack();
+  assert.equal(rig.requests.filter(r => r.options?.method === "POST").length, 0);
+});
+
+test("after going back, the page says from which release and lets the owner skip it", async () => {
+  const rig = fixture();
+  rig.badge._lastRun = { state: "done", action: "rollback", target: "v0.131.0-beta.1", from: "v0.131.0-beta.2",
+    started_at: "2026-12-19T11:36:00Z", updated_at: "2026-12-19T11:36:02Z", message: "Core is ready on v0.131.0-beta.1",
+    phases: [{ step: 1, total_steps: 2, message: "Starting the previous Core once", started_at: "2026-12-19T11:36:00Z", finished_at: "2026-12-19T11:36:02Z" }] };
+  offer(rig, { previous: "v0.131.0-beta.2" });
+  const html = rig.root().innerHTML;
+  assert.match(html, /You went back from <strong>v0\.131\.0-beta\.2<\/strong> on /);
+  assert.match(html, /2026/);
+  assert.doesNotMatch(html, /Last rollback/);
+  assert.doesNotMatch(html, /<ol class="finished-steps"/, "a finished move lists no steps");
+  assert.match(html, /data-action="skip">Skip v0\.131\.0-beta\.2/);
+  assert.match(html, /data-action="update" >Update FTW/);
+  assert.doesNotMatch(html, /go-back/, "the kept release is the one just left; going back to it would go forward");
+
+  click(rig, "skip");
+  await settled();
+  const post = rig.requests.find(r => r.options?.method === "POST");
+  assert.equal(post.url, "/api/version/skip");
+  assert.deepEqual(JSON.parse(post.options.body), { version: "v0.131.0-beta.2" });
+
+  offer(rig, { previous: "v0.131.0-beta.2", skipped: true, skipped_version: "v0.131.0-beta.2" });
+  const skipped = rig.root().innerHTML;
+  assert.match(skipped, /You skipped it, so FTW waits for a newer release/);
+  assert.doesNotMatch(skipped, /data-action="update"|data-action="skip"/);
+  assert.equal(rig.badge._pendingUpdates().total, 0);
+
+  // A newer release than the one skipped is offered again, with no skip.
+  offer(rig, { previous: "v0.131.0-beta.2", latest: "v0.131.0-beta.3", skipped_version: "v0.131.0-beta.2" });
+  assert.match(rig.root().innerHTML, /data-action="update" >Update FTW/);
+  assert.doesNotMatch(rig.root().innerHTML, /data-action="skip"/);
 });

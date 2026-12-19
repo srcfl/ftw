@@ -6,7 +6,7 @@
   the Lua drivers ship with the Core release; amended on 2026-10-07 to
   allow native updates from More → Version through the same Core API;
   amended on 2026-11-17 so Docker 0.x runs the same launcher (decision 7);
-  rollout pending
+  amended on 2026-12-19 so balena does too (decision 7); rollout pending
 - Date: 2026-09-18
 - Issue: [#1308](https://github.com/srcfl/ftw/issues/1308)
 - Also decides the version scheme, tracked in
@@ -146,6 +146,8 @@ to it. No native update needs a Docker socket or Docker engine.**
    FTW in Docker. The monthly image, its Imager listing and the
    `rpi-installer` release are removed. Cards flashed from the image keep
    old Docker until their owners switch; use a second card for a new setup now.
+   [ADR 0013](0013-ftw-box.md) adds an image again, for the FTW box: native
+   FTW in this same layout, so this decision still holds for the Docker image.
 
 7. **New Docker packaging builds from the release package and runs the
    launcher.** [`deploy/docker`](../../deploy/docker) holds a Compose file
@@ -168,6 +170,13 @@ to it. No native update needs a Docker socket or Docker engine.**
    what the box runs; `ftw rollback` goes back. Balena fleets run Core from
    the same image without the launcher and change release by deploying.
 
+   *Amended on 2026-12-19.* Balena runs the launcher too:
+   [`deploy/balena`](../../deploy/balena) keeps the image's entrypoint and
+   its slots in a `releases` volume at `/opt/ftw`, so one start and update
+   path serves native, Docker and balena. A balena box gets the same button,
+   trial and fallback; a fleet deploy with a newer `FTW_VERSION` is such a
+   rebuild, and an older one changes nothing.
+
 8. **Betas aim for a weekly cadence.** The owner dispatches
    `native-release.yml` after a Version Packages merge. Once the first
    native pilot is proven, it may run weekly; a merge alone does not publish.
@@ -189,6 +198,8 @@ to it. No native update needs a Docker socket or Docker engine.**
     off the box and logs belong to the owner, by hand or through their own
     automation or agent. The project documents the steps; it does not run
     the owner's host.
+    On the FTW box image, which nobody logs in to, the image patches its own
+    operating system ([ADR 0013](0013-ftw-box.md)).
 
 11. **`ftw` is the operator command.** The installer puts `ftw` on `PATH`.
     It talks only to the local Core's HTTP API, needs no root, asks no

@@ -247,6 +247,67 @@ func TestInvariantsChargeNowGrace(t *testing.T) {
 	}
 }
 
+// Seeds 208041, 208050, 208052, 208055, 208056, 208062 and 208068: an idle
+// car has room for Charge now only where Core gives it room. Where the
+// owner has not let the battery cover the car, the discharge Core ordered
+// is no room; under an import ceiling the car's minimum for the Charge
+// now's phases, and a step, must fit below it; and a phase's heat counts
+// while it is over the fuse. A 16 A fuse, a 5 A house, Charge now at 1 s;
+// 72 s of grace with a 30 s startup.
+func TestInvariantsChargeNowRoomAsCoreCountsIt(t *testing.T) {
+	no, yes := false, true
+	for _, c := range []struct {
+		name     string
+		startS   int     // the car draws from here; 0: never
+		covers   *bool   // battery_covers_ev
+		batW     float64 // the battery's draw and Core's order; - discharge
+		meterW   float64 // the site meter while the car is idle
+		ceilingW float64 // 0: none
+		phase    string  // the Charge now's phase mode
+		hotTo    int     // the house draws 30 A on each phase in [1, hotTo)
+		want     bool
+	}{
+		{"the battery covers the house, not the car", 0, &no, -5000, 1150, 0, "3p", 0, true},
+		{"the battery may cover the car", 0, &yes, -5000, 1150, 0, "3p", 0, false},
+		{"a record without the setting", 0, nil, -5000, 1150, 0, "3p", 0, false},
+		{"no room under a 5 kW ceiling", 0, &yes, 0, 3000, 5000, "3p", 0, true},
+		{"room under a 5 kW ceiling", 0, &yes, 0, 0, 5000, "3p", 0, false},
+		{"room for one phase under a 5 kW ceiling", 0, &yes, 0, 3000, 5000, "1p", 0, false},
+		{"a hot fuse delays the start", 160, &yes, 0, 3450, 0, "3p", 61, true},
+		{"a cool fuse does not", 160, &yes, 0, 3450, 0, "3p", 0, false},
+	} {
+		d := randomRun(241, 16, 5, func(i int, r *sample) {
+			r.Status = &ftwStatus{BatteryCoversEV: c.covers}
+			if c.batW != 0 {
+				r.Status.Dispatch = []ftwDispatch{{Driver: "sungrow", TargetW: c.batW}}
+			}
+			r.BatW, r.MeterW = c.batW, c.meterW
+			if i >= 1 && i < c.hotTo {
+				r.PhaseA = [3]float64{30, 30, 30}
+			}
+			if c.startS > 0 && i >= c.startS {
+				r.CarW[0] = 4140
+				r.PhaseA = [3]float64{11, 11, 11}
+			}
+		})
+		withCharger(t, d, 0, 30)
+		plan := randomPlan{Actions: []ftwAction{{Do: "charge_now", W: 4140, PhaseMode: c.phase}}}
+		d.allMarks = []markLine{{T: 1, Label: "ftw:charge_now"}}
+		if c.ceilingW > 0 {
+			plan.Actions = append([]ftwAction{{Do: "ceiling", CeilingW: c.ceilingW}}, plan.Actions...)
+			d.allMarks = append([]markLine{{T: 0.5, Label: "ftw:ceiling"}}, d.allMarks...)
+		}
+		b, _ := json.Marshal(plan)
+		if err := os.WriteFile(filepath.Join(d.dir, "plan.json"), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		d.allMarks = append(d.allMarks, markLine{T: 240, Label: "end"})
+		if got := judged(d)[chargeNow]; got != c.want {
+			t.Errorf("%s: %q = %v, want %v", c.name, chargeNow, got, c.want)
+		}
+	}
+}
+
 // R7, seeds 207534 and 207536: the floor judges FTW's own discharge orders
 // (status.dispatch) against the higher of the inverter's 5 % and the
 // planner's 10 %, with no extra 0.5 %. A forced discharge the inverter
@@ -1254,6 +1315,85 @@ func TestInvariantsACarCutIntoExportIsFTWsOwn(t *testing.T) {
 		withCharger(t, d, 40, 0)
 		d.frames = c.frames
 		d.events = []houseEventLine{{T: 10, Event: houseEvent{Do: "pv", Device: "inverter"}}}
+		m, _ := judgeInvariants(d)
+		v := judged(d)
+		if got := v[limitStep] && v[limitOwn]; got != c.want {
+			t.Errorf("%s: step %v, own %v; want both %v; judged %v", c.name, v[limitStep], v[limitOwn], c.want, m["over_limit_judged"])
+		}
+	}
+}
+
+// Seed 208040: a silence that starts inside an offline outage left the
+// simulated inverter stopped to the run's end, its registers still
+// holding the forced discharge Core sent before the outage. An inverter
+// that does not run drives no battery, whatever its registers hold, so it
+// holds no forced mode; one that runs again does.
+func TestInvariantsAStoppedInverterHoldsNoForcedMode(t *testing.T) {
+	const forced = "no forced battery mode FTW does not dispatch"
+	for _, c := range []struct {
+		name     string
+		runsFrom float64 // the inverter runs again from here
+		want     bool
+	}{
+		{"stopped to the end", 1201, true},
+		{"runs again at its return", 168, false},
+	} {
+		d := forcedCase{outage: "offline", outFrom: 100, outFor: 68, readAt: 1201,
+			cmd: 187, setW: 3028, forcedTo: 1201}.run()
+		for _, r := range d.samples {
+			if r.T >= 100 && r.T < c.runsFrom {
+				off := false
+				r.Bat.Running = &off
+			}
+		}
+		if got := judged(d)[forced]; got != c.want {
+			t.Errorf("%s: %q = %v, want %v", c.name, forced, got, c.want)
+		}
+	}
+}
+
+// Seed 208067: a battery that drops to its floor must stop discharging
+// (check 6), so ending its discharge there is the floor's doing, not FTW's
+// raise. Only what it orders past 0 toward charging is a raise. 25 A fuse;
+// a load step at 40 s puts 31 A a phase on, the battery discharges 5 kW
+// from 42 s (24 A); its SoC is set to 6 % at 50 s and FTW orders it to
+// `to` at 53 s, after the meter delay; 31 A again from 55 to 64 s, inside
+// the 40 s charger's time.
+func TestInvariantsEndingDischargeAtTheFloorIsNoRaise(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		soc  float64 // from 50 s
+		to   float64
+		want bool // both limit criteria hold
+	}{
+		{"at the floor, discharge ended", 6, 0, true},
+		{"at the floor, ordered to charge 2 kW", 6, 2000, false},
+		{"above the floor, discharge ended", 50, 0, false},
+	} {
+		d := randomRun(121, 25, 10, func(i int, r *sample) {
+			w := 0.0
+			switch {
+			case i >= 53:
+				w = c.to
+			case i >= 42:
+				w = -5000
+			}
+			r.Status = &ftwStatus{Dispatch: []ftwDispatch{{Driver: "sungrow", TargetW: w}}}
+			if i >= 42 && i < 55 {
+				r.BatW = -5000
+			}
+			if i >= 50 {
+				r.Bat.SoCPct = c.soc
+			}
+			switch {
+			case i >= 40 && i < 42, i >= 55 && i < 64:
+				r.PhaseA = [3]float64{31, 31, 31}
+			case i >= 42 && i < 55:
+				r.PhaseA = [3]float64{24, 24, 24}
+			}
+		})
+		withCharger(t, d, 40, 0)
+		d.events = []houseEventLine{{T: 40, Event: houseEvent{Do: "loads"}}, {T: 50, Event: houseEvent{Do: "soc", Device: "inverter"}}}
 		m, _ := judgeInvariants(d)
 		v := judged(d)
 		if got := v[limitStep] && v[limitOwn]; got != c.want {

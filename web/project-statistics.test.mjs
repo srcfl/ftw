@@ -24,6 +24,7 @@ const STATES={
   off:{link:'off',state:'off',cloudTermsAccepted:false,statisticsOnly:false},
   on:{link:'on',state:'on',cloudTermsAccepted:true,statisticsOnly:false,statistics:true},
   earlier:{link:'on',state:'on',cloudTermsAccepted:false,statisticsOnly:false,statisticsNeedTerms:true},
+  claimed:{link:'on',state:'off',cloudTermsAccepted:false,statisticsOnly:false,statisticsNeedTerms:false},
   ending:{link:'ending',state:'revoking',cloudTermsAccepted:false,statisticsOnly:false},
 };
 
@@ -94,6 +95,21 @@ test('Cloud under earlier terms is offered the current ones once, in Settings',a
   assert.equal(p.writes.length,1);assert.equal(p.writes[0].path,'/api/cloud/grant');
   assert.equal(JSON.parse(p.writes[0].body).policy,'cloud-current');
   assert.deepEqual(p.labels(p.app),['Turn FTW Cloud off']);
+});
+
+// A box claimed through FTW Cloud is linked for its assistant with no grant:
+// the owner allowed the assistant under its own terms, and Cloud keeps
+// nothing of the home (ADR 0014). It never ran under earlier terms.
+test('a box claimed through FTW Cloud is not told it runs under earlier terms',async()=>{
+  const p=page('claimed');await p.window.FTWStatistics.refresh();
+  for(const host of [p.app,p.assistant]) {
+    assert.doesNotMatch(host.textContent,/earlier terms|current terms/);
+    assert.match(host.textContent,/keeps no copy of your home's data/);
+    assert.match(host.textContent,/To use the FTW app away from home, accept FTW Cloud's terms/);
+    assert.deepEqual(p.labels(host),["Accept FTW Cloud's terms",'Turn FTW Cloud off']);
+  }
+  p.buttons()[0].events.click();await setImmediate();await setImmediate();
+  assert.equal(p.writes.length,1);assert.equal(JSON.parse(p.writes[0].body).policy,'cloud-current');
 });
 
 test('an assistant without Cloud accepts its terms once, here',async()=>{

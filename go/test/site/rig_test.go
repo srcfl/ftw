@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
@@ -130,20 +131,44 @@ func setup(t *testing.T) *rigEnv {
 	return env
 }
 
+// fastOverlay matches the overlay fastclock writes, clock-<speed>-…/overlay.json.
+var fastOverlay = regexp.MustCompile(`-overlay=\S*/clock-([0-9]+)-[^/\s]*/overlay\.json`)
+
+// fastClock is the speed of the clock the rig was built with, from the
+// fastclock overlay in goflags (as the runner and make siterig-fast pass
+// it), or 0 on the real clock.
+func fastClock(goflags string) int {
+	m := fastOverlay.FindStringSubmatch(goflags)
+	if m == nil {
+		return 0
+	}
+	n, _ := strconv.Atoi(m[1])
+	return n
+}
+
 // selected resolves FTW_SITE: "short" (the pull-request set), "full" (every
 // scenario and every saved random case), "random:<first seed>:<count>", or
-// a comma-separated list of names.
+// a comma-separated list of names. On the fast clock "full" reports the
+// long scenarios skipped; named, they run.
 func selected(t *testing.T, which string) []scenario {
+	speed := fastClock(os.Getenv("GOFLAGS"))
 	if rs, ok := randomSet(which); ok {
+		return rs
+	}
+	if rs, ok := replaySet(which); ok {
 		return rs
 	}
 	var out []scenario
 	switch which {
 	case "full", "all":
 		for _, sc := range scenarios {
-			if sc.name != "s7s-25" { // the full set runs the long s7
-				out = append(out, sc)
+			if sc.name == "s7s-25" { // the full set runs the long s7
+				continue
 			}
+			if sc.long && speed > 0 && sc.skip == "" {
+				sc.skip = fmt.Sprintf("long: %g min, run in siterig/full on the real clock, not on the %dx clock", sc.minutes, speed)
+			}
+			out = append(out, sc)
 		}
 		out = append(out, foundScenarios(repoRoot(t))...)
 	case "short":
@@ -386,6 +411,7 @@ func TestJudge(t *testing.T) {
 	var outs []outcome
 	// Every scenario, s7s too: a directory holds what its run ran.
 	all := append(append([]scenario(nil), scenarios...), foundScenarios(repoRoot(t))...)
+	all = append(all, recordedReplay(dir)...)
 	for _, sc := range append(all, recordedRandom(dir)...) {
 		rundir := filepath.Join(dir, sc.dir)
 		b, err := os.ReadFile(filepath.Join(rundir, "meta.json"))

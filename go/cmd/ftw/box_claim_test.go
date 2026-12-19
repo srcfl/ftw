@@ -108,7 +108,7 @@ func TestTheClaimResetEndsEveryAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The API leaves the code out for a caller who may not read it.
-	if got := c.Claim(); got.Code != first.Code || got.Owner != appenroll.ClaimOwnerDevice || !c.MatchClaimCode(first.Code) {
+	if got := c.Claim(); got.Code != first.Code || got.Owner != appenroll.ClaimOwnerDevice {
 		t.Fatalf("an owned box: %+v", got)
 	}
 	// Without proof the owned box ends nothing.
@@ -122,8 +122,7 @@ func TestTheClaimResetEndsEveryAgent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(enroll.Agents()) != 0 || after.Owner != "" || after.Code == "" || after.Code == first.Code ||
-		c.MatchClaimCode(first.Code) || !c.MatchClaimCode(after.Code) {
+	if len(enroll.Agents()) != 0 || after.Owner != "" || after.Code == "" || after.Code == first.Code {
 		t.Fatalf("after: %+v, %d agents", after, len(enroll.Agents()))
 	}
 }

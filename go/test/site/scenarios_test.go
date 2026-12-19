@@ -4,6 +4,7 @@ package site
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -31,6 +32,11 @@ type scenario struct {
 	// skip, when set, says what the pinned device-simulator lacks for this
 	// scenario: TestSite reports it skipped instead of running it.
 	skip string
+	// long keeps it out of the full set on the fast clock (siterig/fast,
+	// make siterig-fast), where its hours would set every pull request's
+	// wall time: the full set reports it skipped. siterig/full, on the real
+	// clock, runs it.
+	long bool
 }
 
 var scenarios = []scenario{
@@ -47,10 +53,7 @@ var scenarios = []scenario{
 	{name: "s2-16", dir: "s2-export-16A", minutes: 3.1,
 		run: func(c *runCtx) (map[string]any, error) { return s2(c, 16) }, judge: judgeS2},
 	{name: "s3-16", dir: "s3-step-16A", minutes: 6.7, short: true,
-		run: func(c *runCtx) (map[string]any, error) { return s3(c, 16) }, judge: judgeS3,
-		tolerate: map[string]string{
-			histHomeKnown: histCarStartMinute,
-		}},
+		run: func(c *runCtx) (map[string]any, error) { return s3(c, 16) }, judge: judgeS3},
 	{name: "s3-25", dir: "s3-step-25A", minutes: 6.7, short: true,
 		run: func(c *runCtx) (map[string]any, error) { return s3(c, 25) }, judge: judgeS3},
 	{name: "s4-25", dir: "s4-unlock-25A", minutes: 3.6,
@@ -65,8 +68,7 @@ var scenarios = []scenario{
 		run: func(c *runCtx) (map[string]any, error) { return s6(c, 25) }, judge: judgeS6,
 		tolerate: map[string]string{histNotTwice: histInverterOutHeld}},
 	{name: "s7-25", dir: "s7-restart-25A", minutes: 28,
-		run: func(c *runCtx) (map[string]any, error) { return s7(c, 25, false) }, judge: judgeS7,
-		tolerate: map[string]string{histHomeKnown: histCarStartMinute}},
+		run: func(c *runCtx) (map[string]any, error) { return s7(c, 25, false) }, judge: judgeS7},
 	// The full s7 runs 15 min or more before the restart, because the day's Home
 	// use may have at most 10 % unknown time. The short one restarts after
 	// a minute and leaves the day total out.
@@ -90,8 +92,7 @@ var scenarios = []scenario{
 	{name: "s5t-25", dir: "s5t-surplus-goal-25A", minutes: 6,
 		run: func(c *runCtx) (map[string]any, error) { return s5t(c, 25) }, judge: judgeS5t},
 	{name: "s12-20", dir: "s12-one-phase-night-20A", minutes: 29,
-		run: func(c *runCtx) (map[string]any, error) { return s12(c, 20) }, judge: judgeS12,
-		tolerate: map[string]string{histHomeKnown: histChargerFirstReading}},
+		run: func(c *runCtx) (map[string]any, error) { return s12(c, 20) }, judge: judgeS12},
 	{name: "s13-25", dir: "s13-socket-reconnect-25A", minutes: 6,
 		run: func(c *runCtx) (map[string]any, error) { return s13(c, 25) }, judge: judgeS13},
 	{name: "s15-25", dir: "s15-one-phase-charger-chargenow-25A", minutes: 4.6, short: true,
@@ -117,6 +118,9 @@ type runCtx struct {
 	env    *rigEnv
 	lane   lane
 	rundir string
+	// dry, when set, gets the stack a scenario asks for instead of starting
+	// it (TestEveryModeHasAScenario).
+	dry func(spec stackSpec)
 }
 
 func (c *runCtx) stack(spec stackSpec) *stack { return newStack(c.env, c.lane, c.rundir, spec) }
@@ -214,8 +218,15 @@ func (st *stack) plug(i int) error {
 
 func sleepS(s float64) { time.Sleep(time.Duration(s * float64(time.Second))) }
 
+// errDry ends a dry run where its stack would start.
+var errDry = errors.New("dry run")
+
 // with brings a stack up, runs body and always takes the stack down.
 func with(c *runCtx, spec stackSpec, body func(st *stack) error) error {
+	if c.dry != nil {
+		c.dry(spec)
+		return errDry
+	}
 	st := c.stack(spec)
 	defer st.down()
 	if err := st.up(); err != nil {

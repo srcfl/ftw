@@ -111,19 +111,6 @@ func (h *Handler) agentArg(op string, a protocol.AgentArg, value any, caps proto
 			return nil, badArg(op, a.Name, s)
 		}
 		return name, nil
-	case "control":
-		// The op's own check knows what the source declares.
-		s, ok := value.(string)
-		if !ok {
-			return nil, badArg(op, a.Name, value)
-		}
-		return s, nil
-	case "control_value":
-		switch value.(type) {
-		case bool, string, int64, uint64, float64:
-			return value, nil
-		}
-		return nil, badArg(op, a.Name, value)
 	case "text":
 		s, ok := value.(string)
 		if !ok || !mpc.ValidSocBandID(s) {
@@ -173,7 +160,7 @@ func (h *Handler) opArgs(op string, args map[string]any) *ErrorBody {
 		}
 		_, _, bad := plannerPrefsArgs(op, args)
 		return bad
-	case OpSiteLimitsSet, OpDriverControl, OpBatterySelfTestStart:
+	case OpSiteLimitsSet, OpBatterySelfTestStart:
 		_, bad := h.prepareControl(op, args)
 		return bad
 	case OpLoadpointSoCSet:
@@ -212,11 +199,6 @@ func (h *Handler) agentCarID(id string) string {
 	return cloudwire.CarID(h.cfg.AgentKey, id)
 }
 
-// agentHeatZoneID is a heat zone's id as agents see it.
-func (h *Handler) agentHeatZoneID(id string) string {
-	return cloudwire.HeatZoneID(h.cfg.AgentKey, id)
-}
-
 // resolveCar finds the car behind an agent's id.
 func (h *Handler) resolveCar(agentID string) (string, bool) {
 	if h.cfg.Cars == nil {
@@ -249,7 +231,7 @@ func (h *Handler) resolveLoadpoint(agentID string) (string, bool) {
 // no longer knows gets none. Only owners read these; answers to agents name
 // nothing, since FTW Cloud reads them.
 func (h *Handler) ArgNames(req protocol.Request) map[string]string {
-	if req.Op == OpDriverControl || req.Op == OpBatterySelfTestStart {
+	if req.Op == OpBatterySelfTestStart {
 		return h.controlArgNames(req.Op, req.Args)
 	}
 	var out map[string]string

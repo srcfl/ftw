@@ -90,7 +90,10 @@ User-visible changes need a Changeset. The Version Packages PR updates
 [`package.json`](../package.json) and [`CHANGELOG.md`](../CHANGELOG.md).
 After it merges, the owner dispatches
 [`native-release.yml`](../.github/workflows/native-release.yml) on `master`
-for an exact `v0.X.Y-beta.N` tag. The workflow checks the source commit,
+for an exact `v0.X.Y-beta.N` tag. A beta waits for a green `simlab` status on
+that commit: the simulation lab (srcfl/ftw-cloud `sim/`) runs every master
+commit end to end, from a new box to an update and a failing card. The
+workflow checks the source commit,
 runs `make verify`, builds ARM64 and AMD64 packages, verifies their hashes
 and publishes a prerelease. A `dry_run` checks the build without creating a
 tag or release. A retry may keep a published asset only if its bytes match.
@@ -150,7 +153,11 @@ with no separate updater. The dialog shows downloaded bytes, completed steps and
 connection loss during restart, then reloads and shows the result. A failed
 version needs an explicit **Try this version again** action; an unsupported
 change to stored data or an unready installation cannot start an update.
-`ftw` and the API still handle channel changes, rollback and backups. See
+When the box keeps the release before, **Go back to** it runs the same step
+as `ftw rollback`. After going back the dialog names the release it left, from
+`from` in `GET /api/version/update/status`, and **Skip** stops offering that
+release until a newer one is published (`POST /api/version/skip`).
+`ftw` and the API still handle channel changes and backups. See
 [ADR 0007](adr/0007-self-updating-binary.md) and
 [full backup and restore](backup-and-restore.md).
 
@@ -171,9 +178,11 @@ policy starts the launcher again where systemd does on a native box. Run
 (`docker compose run --rm --entrypoint ftw ftw update`): Core's restart ends
 every other process in its container. The image carries one release. The
 first start installs it; a rebuild with a newer `FTW_VERSION` installs that
-release once, as a trial; an older one changes nothing. Balena runs Core
-from the image without the launcher and changes release by deploying again.
-See [Docker](native-beta.md#docker).
+release once, as a trial; an older one changes nothing. A balena box
+([`deploy/balena`](../deploy/balena)) is built from the same image and starts
+the same way, so a fleet deploy with a newer `FTW_VERSION` is such a
+rebuild; a box goes back with `ftw rollback`, not with an older deploy. See
+[Docker](native-beta.md#docker).
 
 Core, the compiled Energyplan worker and the Lua drivers pinned in
 `drivers/BUNDLED_SOURCE.json` ship in one package, so `ftw update` and

@@ -7,6 +7,10 @@ const (
 	ReasonPlannerDisabled   = "planner-disabled"
 	ReasonNoPriceProvider   = "no-price-provider"
 	ReasonNoBatteryCapacity = "no-battery-capacity"
+	// ReasonPlannerNotStarted means the saved settings could run a planner,
+	// and this process does not have one. It was built before prices (or
+	// the planner) were turned on. A restart constructs it.
+	ReasonPlannerNotStarted = "planner-not-started"
 )
 
 // UnavailableReason is the skip gate buildMPC already logs. Empty means

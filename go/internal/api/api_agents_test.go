@@ -9,10 +9,12 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/srcfl/ftw/go/internal/apiauth"
 	"github.com/srcfl/ftw/go/internal/appenroll/approvaltest"
+	"github.com/srcfl/ftw/go/internal/config"
 	"github.com/srcfl/ftw/go/protocol"
 )
 
@@ -123,9 +125,8 @@ func offerOf(t *testing.T, offer protocol.GrantOffer, signer *approvaltest.Signe
 	return `{"offer":"` + base64.RawURLEncoding.EncodeToString(raw) + `"}`
 }
 
-// Giving an agent access from the box page needs the house password, from
-// any address: with lan_auth off every device on the Wi-Fi is an owner with
-// no sign-in, and a driver or the passthrough can reach the box from inside.
+// With a house password set, giving an agent access from the box page needs
+// it, from any address, the box itself included.
 func TestWhoMayGiveAnAgentAccessOnTheBoxPage(t *testing.T) {
 	body := offerBody(t, "home-1")
 	cases := []struct {
@@ -149,7 +150,7 @@ func TestWhoMayGiveAnAgentAccessOnTheBoxPage(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			agents := newStubAgents("home-1")
-			s := New(&Deps{Agents: agents})
+			s := New(lockOn(&Deps{Agents: agents}))
 			w := httptest.NewRecorder()
 			s.handleAgentsAdd(w, c.req)
 			if w.Code != c.want {
@@ -314,7 +315,7 @@ func TestTheAgentListCarriesTheBoxFacts(t *testing.T) {
 func TestTheListSaysWhetherThisRequestCanWiden(t *testing.T) {
 	resetLANGuesses(t)
 	policy := lanAuthPolicy(testHousePassword)
-	s := New(&Deps{Agents: newStubAgents("")})
+	s := New(lockOn(&Deps{Agents: newStubAgents("")}))
 	widenWith := func(url, remote, auth string) (bool, int) {
 		var after *http.Request
 		serveLANAuth(policy, lanAuthRequest(http.MethodGet, url, remote, auth),
@@ -381,7 +382,7 @@ func TestTheAgentListNamesARequestsChargerAndCar(t *testing.T) {
 
 func TestALostApprovalKeyIsReplacedOnlyWithThePassword(t *testing.T) {
 	agents := newStubAgents("")
-	s := New(&Deps{Agents: agents})
+	s := New(lockOn(&Deps{Agents: agents}))
 	body := `{"deviceId":"ownerPh1","pub":"` + base64.RawURLEncoding.EncodeToString(approvaltest.New().Pub()) + `"}`
 	w := httptest.NewRecorder()
 	s.handleAgentsApprovalKey(w, localRequest(http.MethodPost, "/api/agents/approval-key", body))
@@ -398,7 +399,7 @@ func TestALostApprovalKeyIsReplacedOnlyWithThePassword(t *testing.T) {
 // Resetting the clock's mark ends every grant and needs the house password.
 func TestTheClockResetNeedsThePassword(t *testing.T) {
 	agents := newStubAgents("")
-	s := New(&Deps{Agents: agents})
+	s := New(lockOn(&Deps{Agents: agents}))
 	w := httptest.NewRecorder()
 	s.handleAgentsClockReset(w, localRequest(http.MethodPost, "/api/agents/clock-reset", ""))
 	if w.Code != http.StatusForbidden || agents.resets != 0 {
@@ -415,7 +416,7 @@ func TestTheClockResetNeedsThePassword(t *testing.T) {
 // Approving a request widens what an agent did, so it needs the password.
 func TestNarrowingIsOpenOnTheLANAndApprovingIsNot(t *testing.T) {
 	agents := newStubAgents("")
-	s := New(&Deps{Agents: agents})
+	s := New(lockOn(&Deps{Agents: agents}))
 
 	w := httptest.NewRecorder()
 	r := localRequest(http.MethodDelete, "/api/agents/agent001", "")
@@ -584,5 +585,49 @@ func TestTheBoxPageListCarriesNoStrayLongest(t *testing.T) {
 	}
 	if _, stray := got["longestMs"]; stray {
 		t.Errorf("GET /api/agents carries a top-level longestMs: %s", w.Body.String())
+	}
+}
+
+// lockOn gives d a house password that is on, as api.lan_auth says.
+func lockOn(d *Deps) *Deps {
+	d.Cfg = &config.Config{API: config.API{LANAuth: true}}
+	d.CfgMu = &sync.RWMutex{}
+	return d
+}
+
+// With no house password the person at home is the owner, so letting an
+// assistant in from the box page asks for nothing (Fredrik, 19 December
+// 2026). With one set, it is asked as before.
+func TestNoHousePasswordLetsTheOwnerAtHomeGiveAccess(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		locked bool
+		want   int
+	}{{"no house password", false, http.StatusCreated}, {"house password on, not signed in", true, http.StatusForbidden}} {
+		agents := newStubAgents("home-1")
+		d := &Deps{Agents: agents}
+		if c.locked {
+			d = lockOn(d)
+		}
+		s := New(d)
+		w := httptest.NewRecorder()
+		s.handleAgentsList(w, localRequest(http.MethodGet, "/api/agents", ""))
+		var got struct {
+			Box AgentFacts `json:"box"`
+		}
+		_ = json.Unmarshal(w.Body.Bytes(), &got)
+		if got.Box.Widen != !c.locked {
+			t.Errorf("%s: the list says widen %v", c.name, got.Box.Widen)
+		}
+		w = httptest.NewRecorder()
+		s.handleAgentsAdd(w, localRequest(http.MethodPost, "/api/agents", offerBody(t, "home-1")))
+		if w.Code != c.want {
+			t.Errorf("%s: grant %d, want %d: %s", c.name, w.Code, c.want, w.Body)
+		}
+		w = httptest.NewRecorder()
+		s.handleAgentsClockReset(w, localRequest(http.MethodPost, "/api/agents/clock-reset", ""))
+		if (w.Code == http.StatusNoContent) == c.locked {
+			t.Errorf("%s: clock reset %d", c.name, w.Code)
+		}
 	}
 }

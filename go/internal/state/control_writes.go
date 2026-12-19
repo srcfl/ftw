@@ -1,6 +1,7 @@
 package state
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -248,7 +249,12 @@ func (w *ControlWrites) CommittedConfig(key string) (string, uint64, bool) {
 }
 
 func (w *ControlWrites) run() {
-	defer close(w.done)
+	defer func() {
+		close(w.done)
+		w.mu.Lock()
+		w.signalLocked() // a Flush waiting on a failed write may stop now
+		w.mu.Unlock()
+	}()
 	for {
 		w.mu.Lock()
 		if len(w.order) == 0 {
@@ -299,6 +305,9 @@ func (w *ControlWrites) run() {
 
 // Flush waits for requests accepted before this call. Later unrelated work
 // cannot extend the wait; a superseding value satisfies the older request.
+// A failed write is retried, so its error ends the wait only once nothing
+// will retry it; until then Flush waits for the commit or for ctx, and then
+// names the last failure.
 func (w *ControlWrites) Flush(ctx context.Context) error {
 	w.mu.Lock()
 	if w.overflow != nil {
@@ -315,13 +324,15 @@ func (w *ControlWrites) Flush(ctx context.Context) error {
 		want[group] = job.seq
 	}
 	for {
-		pending := false
+		var failed error
+		pending, stopped := false, w.stopped()
 		for group, seq := range want {
 			if job := w.jobs[group]; job != nil && job.first <= seq {
-				if job.err != nil {
+				if job.err != nil && stopped {
 					w.mu.Unlock()
 					return job.err
 				}
+				failed = cmp.Or(failed, job.err)
 				pending = true
 			}
 		}
@@ -333,10 +344,20 @@ func (w *ControlWrites) Flush(ctx context.Context) error {
 		w.mu.Unlock()
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return errors.Join(failed, ctx.Err())
 		case <-changed:
 		}
 		w.mu.Lock()
+	}
+}
+
+// stopped reports that run has returned, so nothing retries a failed write.
+func (w *ControlWrites) stopped() bool {
+	select {
+	case <-w.done:
+		return true
+	default:
+		return false
 	}
 }
 

@@ -80,7 +80,7 @@ function loadShell(saveResponse, ok = true) {
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
   vm.runInContext(source, sandbox);
-  return { elements, document, requests, responses, alerts, timers, tabs: sandbox.window.FTWSettings.tabs,
+  return { elements, document, requests, responses, alerts, timers, tabs: sandbox.window.FTWSettings.tabs, settings: sandbox.window.FTWSettings,
     loadTab: file => vm.runInContext(readFileSync(new URL(file, import.meta.url), "utf8"), sandbox) };
 }
 
@@ -213,8 +213,8 @@ describe("Settings dialog keyboard access", () => {
     assert.equal(rig.document.activeElement, button, "keep explicit focus from the new tab's hook");
   });
 
-  async function restartShell() {
-    const rig = loadShell({ restart_required: true });
+  async function restartShell(extra) {
+    const rig = loadShell(Object.assign({ restart_required: true }, extra));
     for (const id of ["restart-modal", "restart-reasons", "restart-later", "restart-now", "restart-progress", "restart-progress-text"])
       rig.elements[id] = stubElement(rig.document);
     rig.elements["restart-modal"].classList.add("hidden");
@@ -236,8 +236,21 @@ describe("Settings dialog keyboard access", () => {
     return event;
   }
 
+  it("restarts by itself when the saved price needs a new planner", async () => {
+    const rig = await restartShell({
+      restart_reasons: ["price.provider / zone / API key / base_url — spot-price client is constructed at startup"],
+    });
+    assert.match(rig.elements["settings-status"].textContent, /Restarting FTW/);
+    assert.doesNotMatch(rig.elements["settings-status"].textContent, /Saved ✓/);
+    assert.equal(rig.elements["restart-modal"].classList.contains("hidden"), false);
+    assert.equal(rig.elements["restart-progress"].classList.contains("hidden"), false);
+    assert.ok(rig.requests.some((request) => request.path === "/api/restart" && request.opts && request.opts.method === "POST"));
+  });
+
   it("hands focus to Restart later and returns it to Save when that dialog closes", async () => {
     const rig = await restartShell();
+    assert.match(rig.elements["settings-status"].textContent, /Restart FTW to apply it/);
+    assert.doesNotMatch(rig.elements["settings-status"].textContent, /Saved ✓/);
     assert.equal(rig.document.activeElement, rig.elements["restart-later"]);
     rig.elements["restart-later"].onclick();
     assert.equal(rig.document.activeElement, rig.elements["settings-save"]);
@@ -383,6 +396,21 @@ describe("unchanged settings fields", () => {
     const html = rig.context.selectField("Provider", "weather.provider", ["met_no", "open_meteo", "none"], "none");
     assert.match(html, /<option value="none" selected>/);
     assert.doesNotMatch(html, /<option value="met_no" selected>/);
+  });
+
+  it("shows an option's words and keeps its stored value", async () => {
+    const rig = await formShell({ site: { name: "Home" }, weather: { provider: "open_meteo" } });
+    const html = rig.context.selectField("Provider", "weather.provider", [["met_no", "MET Norway"], ["open_meteo", "Open-Meteo"]], "met_no");
+    assert.match(html, /<option value="open_meteo" selected>Open-Meteo<\/option>/);
+    assert.match(html, /<option value="met_no">MET Norway<\/option>/);
+  });
+
+  it("names every price and weather provider in words", () => {
+    for (const file of ["price.js", "weather.js"]) {
+      const src = readFileSync(new URL("./settings/tabs/" + file, import.meta.url), "utf8");
+      const call = src.match(/selectField\("Provider", "(?:price|weather)\.provider",\s*(\[[\s\S]*?\]\]),/);
+      assert.ok(call, file + " lists its providers with words");
+    }
   });
 
   it("preserves a late secret input until its value changes", async () => {
@@ -698,5 +726,36 @@ describe("Batteries tab with names that hold a dot or a quote", () => {
     mins[1].value = "0.3";
     await rig.context.saveConfig();
     assert.deepEqual(rig.saved().batteries, { [names[0]]: { soc_min: 0.25 }, [names[1]]: { soc_min: 0.3 } });
+  });
+});
+
+describe("Settings labels name their fields", () => {
+  // Each label as Settings → Devices writes it: words, then the field.
+  function form(...pairs) {
+    const labels = pairs.map(([words, field, inner]) => {
+      const label = { tag: "LABEL", text: words, htmlFor: "", inner: inner || null, nextElementSibling: field,
+        querySelector: () => inner || null };
+      return label;
+    });
+    return { labels, root: { querySelectorAll: sel => (sel === "label:not([for])" ? labels : []) } };
+  }
+
+  it("ties a label to the field that follows it, keeping an id the field already has", () => {
+    const { settings } = loadShell({});
+    const address = { tagName: "INPUT", type: "text", id: "" };
+    const port = { tagName: "INPUT", type: "number", id: "modbus-port" };
+    const profile = { tagName: "SELECT", id: "" };
+    const heading = { tagName: "DIV", id: "" };
+    const checkbox = { tagName: "INPUT", type: "checkbox", id: "" };
+    const { labels, root } = form(["Network address", address], ["Port", port], ["Register profile", profile],
+      ["Find your device", heading], ["Read only", null, checkbox]);
+    settings.tieLabels(root);
+    assert.ok(address.id, "the address field gets an id");
+    assert.equal(labels[0].htmlFor, address.id);
+    assert.equal(labels[1].htmlFor, "modbus-port");
+    assert.equal(labels[2].htmlFor, profile.id);
+    assert.notEqual(address.id, profile.id);
+    assert.equal(labels[3].htmlFor, "", "a label before something that is not a field stays as it is");
+    assert.equal(labels[4].htmlFor, "", "a label that holds its control needs no for");
   });
 });

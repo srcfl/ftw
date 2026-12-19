@@ -13,6 +13,8 @@ permissions:
 
 jobs:
   export:
+    # Stays on GitHub's machines: actions/setup-python has no 3.11 or 3.14
+    # build for Ubuntu 26.10, which the mira runner runs.
     runs-on: ubuntu-latest
     strategy:
       matrix:

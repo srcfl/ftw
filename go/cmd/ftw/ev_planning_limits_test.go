@@ -17,14 +17,14 @@ import (
 func TestConfiguredEVLimitsReachPlanner(t *testing.T) {
 	cfg := &config.Config{Fuse: config.Fuse{MaxAmps: 16, Phases: 3, Voltage: 230}, Loadpoints: []config.Loadpoint{{ID: "garage", PhaseMode: "1p"}}}
 	st := loadpoint.State{ID: "garage", MinChargeW: 1380, MaxChargeW: 3680}
-	_, _, steps := planningLimitsForLoadpoint(st, &sync.RWMutex{}, cfg)
+	_, _, steps := planningLimitsForLoadpoint(st, &sync.RWMutex{}, cfg, nil)
 	if len(steps) != 12 || steps[1] != 1380 || steps[len(steps)-1] != 3680 {
 		t.Fatalf("1-phase limits lost on 3-phase site: %v", steps)
 	}
 	cfg.Loadpoints[0].PhaseMode = "3p"
 	st.MinChargeW = 4140
 	st.MaxChargeW = 11000
-	_, _, steps = planningLimitsForLoadpoint(st, &sync.RWMutex{}, cfg)
+	_, _, steps = planningLimitsForLoadpoint(st, &sync.RWMutex{}, cfg, nil)
 	if steps[1] != 4140 || steps[len(steps)-1] != 10350 {
 		t.Fatalf("3-phase limits lost: %v", steps)
 	}
@@ -37,7 +37,7 @@ func TestConfiguredEVLimitsReachPlanner(t *testing.T) {
 func TestOnePhaseCarPlanChargesAtALevelCoreCanOrder(t *testing.T) {
 	cfg := &config.Config{Fuse: config.Fuse{MaxAmps: 25, Phases: 3, Voltage: 230}, Loadpoints: []config.Loadpoint{{ID: "garage", PhaseMode: "auto"}}}
 	st := loadpoint.State{ID: "garage", MinChargeW: 4140, MaxChargeW: 11000, CarPhases: 1}
-	minW, maxW, steps := planningLimitsForLoadpoint(st, &sync.RWMutex{}, cfg)
+	minW, maxW, steps := planningLimitsForLoadpoint(st, &sync.RWMutex{}, cfg, nil)
 	start := time.Now().Truncate(15 * time.Minute)
 	slots := make([]mpc.Slot, 8)
 	for i := range slots {
@@ -74,7 +74,7 @@ func TestEVConfigReadsHoldTheLockDuringReload(t *testing.T) {
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
 	for _, read := range []func(){
-		func() { planningLimitsForLoadpoint(st, cfgMu, cfg) },
+		func() { planningLimitsForLoadpoint(st, cfgMu, cfg, nil) },
 		func() { siteMeterWatchdog(cfgMu, cfg) },
 	} {
 		wg.Add(1)

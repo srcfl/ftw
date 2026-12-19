@@ -30,6 +30,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/gorilla/mux"
 	"github.com/gorilla/websocket"
@@ -62,6 +63,10 @@ type guardedServer struct {
 	// are the OCPP versions it accepts. Both are set before it serves.
 	listenPath   string
 	subprotocols []string
+	// started closes once the library's Start reaches the listener, by
+	// which point it has set up the dispatcher its Stop closes.
+	started   chan struct{}
+	startOnce sync.Once
 }
 
 func (g *guardedServer) SetCheckClientHandler(handler func(id string, r *http.Request) bool) {
@@ -94,6 +99,7 @@ func (g *guardedServer) AddSupportedSubprotocol(proto string) {
 
 // Start adds handshake ahead of the library's route, then starts the library.
 func (g *guardedServer) Start(port int, listenPath string) {
+	g.startOnce.Do(func() { close(g.started) })
 	g.listenPath = listenPath
 	g.Server.AddHttpHandler(everyPath, g.handshake)
 	g.Server.Start(port, listenPath)

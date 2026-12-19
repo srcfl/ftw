@@ -50,7 +50,6 @@ import (
 	"github.com/srcfl/ftw/go/internal/control"
 	"github.com/srcfl/ftw/go/internal/currency"
 	"github.com/srcfl/ftw/go/internal/devtools"
-	"github.com/srcfl/ftw/go/internal/drivercontrol"
 	"github.com/srcfl/ftw/go/internal/driverinventory"
 	"github.com/srcfl/ftw/go/internal/driverlab"
 	"github.com/srcfl/ftw/go/internal/driverrepo"
@@ -62,8 +61,6 @@ import (
 	"github.com/srcfl/ftw/go/internal/gatewayidentity"
 	"github.com/srcfl/ftw/go/internal/gridstate"
 	"github.com/srcfl/ftw/go/internal/ha"
-	"github.com/srcfl/ftw/go/internal/heatrun"
-	"github.com/srcfl/ftw/go/internal/heattwin"
 	"github.com/srcfl/ftw/go/internal/journal"
 	"github.com/srcfl/ftw/go/internal/loadmodel"
 	"github.com/srcfl/ftw/go/internal/loadpoint"
@@ -82,7 +79,6 @@ import (
 	"github.com/srcfl/ftw/go/internal/socfloor"
 	"github.com/srcfl/ftw/go/internal/state"
 	"github.com/srcfl/ftw/go/internal/telemetry"
-	"github.com/srcfl/ftw/go/internal/thermaltwin"
 	"github.com/srcfl/ftw/go/protocol/cloudwire"
 )
 
@@ -391,7 +387,7 @@ func main() {
 	}
 	if err != nil {
 		if isConfigMissing(*configPath) {
-			runBootstrap(*configPath, *webDir, resolveDriverDir())
+			runBootstrap(*configPath, *webDir, resolveDriverDir(), *boxFile)
 			return
 		}
 		slog.Error("load config", "err", err)
@@ -476,7 +472,7 @@ func main() {
 	// A driver's request from inside the box would reach the API as the box
 	// itself, so drivers may not dial its port.
 	if tcp, ok := listener.Addr().(*net.TCPAddr); ok {
-		drivers.SetSelfAPIPorts(tcp.Port)
+		guardSelfPorts(tcp.Port, startPlainPortRedirect(tcp.Port, *boxFile))
 	}
 	go func() {
 		slog.Info("HTTP API listening (boot phase)", "addr", httpSrv.Addr)
@@ -625,9 +621,7 @@ func main() {
 		}
 	}
 	if v, ok := st.LoadConfig("grid_target_w"); ok {
-		if f, ok := restoredGridTargetW(v); ok {
-			ctrl.SetGridTarget(f)
-		}
+		restoreGridTarget(ctrl, v)
 	}
 	if v, ok := st.LoadConfig("battery_covers_ev"); ok {
 		ctrl.BatteryCoversEV = v == "true"
@@ -1044,14 +1038,6 @@ func main() {
 	// the telemetry store + state DB are wired. Closure capture
 	// works because Go closes over the variable, not its value.
 	var loadSvc *loadmodel.Service
-	// Likewise constructed further down; the applier hands it the zones a
-	// changed configuration or driver catalog declares.
-	var thermalTwins *thermaltwin.Service
-	heatCat := &heatCatalog{}
-	var heatSvc *heatrun.Service
-	// One set of control holds for the API and the heat control, so a
-	// planned value and an operator's hold share a lock and an expiry.
-	controlHolds := drivercontrol.New(func() drivercontrol.Registry { return reg })
 
 	// Caller holds forecastConfigMu for a live transition. Keep persisted state
 	// intact during a short unconfirmed startup; only confirmed live bindings
@@ -1193,10 +1179,6 @@ func main() {
 		}
 		observeOnly = config.ObserveOnlyDriverSet(newCfg)
 		capMu.Unlock()
-		if thermalTwins != nil {
-			thermalTwins.SetZones(thermalTwinZones(newCfg.Drivers, reloadCatalog, newCfg.Heat))
-		}
-		heatCat.set(newCfg.Drivers, reloadCatalog)
 		warnIfEVHasBatteryCapacity(newCfg.Drivers, newCfg.Loadpoints, reloadCatalog)
 
 		// Swap inverter-group tags (#143) and per-driver power
@@ -1474,71 +1456,9 @@ func main() {
 	defer loadSvc.Stop()
 	slog.Info("loadmodel started", "peak_w", loadPeakW, "quality", loadSvc.Model().Quality())
 
-	// ---- Thermal twins, shadow only (docs/adr/0012) ----
-	// Learns each declared room sensor's inertia and heat response from the
-	// same outdoor temperature as the load model. It reads and stores, and
-	// nothing plans or dispatches from it.
-	//
-	// The zones come from the catalog already loaded for the drivers, here
-	// and again whenever a saved configuration reloads it, so the service
-	// reads no driver file itself.
-	twinDrivers := func() []config.Driver {
-		cfgMu.RLock()
-		defer cfgMu.RUnlock()
-		return append([]config.Driver(nil), cfg.Drivers...)
-	}
-	thermalTwins = thermaltwin.NewService(st, tel)
-	thermalTwins.Temp = loadSvc.Temp
-	thermalTwins.SetZones(thermalTwinZones(twinDrivers(), driverCatalog, func() *config.Heat { cfgMu.RLock(); defer cfgMu.RUnlock(); return cfg.Heat }()))
-	thermalTwins.PowerDrivers = func() []string { return thermalTwinPowerDrivers(twinDrivers()) }
-	thermalTwins.Start(ctx)
-	defer thermalTwins.Stop()
-
-	// One model with a challenger for the pump, the rooms and the floors. It
-	// runs only where the owner has put a heat-twin.json, and commands nothing.
-	heatTwin := &heattwin.Service{Dir: dataDir, Tele: tel, Outdoor: loadSvc.Temp, Flow: func(driver, kind string) (float64, time.Time, bool) {
-		t, ok := map[string]telemetry.DerType{"meter": telemetry.DerMeter, "pv": telemetry.DerPV, "battery": telemetry.DerBattery, "ev": telemetry.DerEV}[kind]
-		if !ok {
-			return 0, time.Time{}, false
-		}
-		return tel.LivePower(driver, t)
-	}}
-	heatTwin.Start(ctx)
-	defer heatTwin.Stop()
-
-	// ---- Heat control (docs/adr/0012) ----
-	// Plans the owner's heat.zones every quarter. It writes nothing unless
-	// heat.write is on, and then only through the shared control holds.
-	heatCat.set(twinDrivers(), driverCatalog)
-	heatSvc = heatrun.New(heatrun.Inputs{
-		Config: func() *config.Heat {
-			cfgMu.RLock()
-			defer cfgMu.RUnlock()
-			return cfg.Heat
-		},
-		Twins:  thermalTwins.Snapshot,
-		Latest: tel.LatestMetric,
-		Prices: heatPrices(st, func() string {
-			cfgMu.RLock()
-			defer cfgMu.RUnlock()
-			if cfg.Price == nil {
-				return ""
-			}
-			return cfg.Price.Zone
-		}),
-		Outdoor: heatOutdoor(st, func() int64 { return forecastSettings.Snapshot().WeatherSinceMS }),
-		Control: heatCat.control,
-		Writer:  heatrun.HoldsWriter{Holds: controlHolds},
-		// Every plan and how the slot before it came out, for checking the
-		// planner against the house before heat.write is trusted.
-		Shadow: &heatrun.JSONLLog{Path: filepath.Join(dataDir, "heat-shadow.jsonl"), MaxBytes: 32 << 20},
-		SiteFresh: func() bool {
-			meter, watchdog := siteMeterWatchdog(cfgMu, cfg)
-			return meter != "" && !tel.IsStale(meter, telemetry.DerMeter, watchdog)
-		},
-	})
-	heatSvc.Start(ctx)
-	defer heatSvc.Stop()
+	// Core plans no heat (VISION, "Comfort and heat"). What its heat control
+	// stored goes; heat and temperature readings keep feeding the forecast.
+	forgetHeatControl(st, dataDir)
 
 	// ---- Start OCPP 1.6J Central System (optional) ----
 	// Chargers dial us, so there is nothing to add to cfg.Drivers and no Lua
@@ -1905,7 +1825,7 @@ func main() {
 				noBatteryToEV := !(ctrl.BatteryCoversEV || boostActive)
 				ctrlMu.Unlock()
 				charging, chargeDuration := lpMgr.ChargingPeriod(st.ID)
-				minW, maxW, steps := planningLimitsForLoadpoint(st, cfgMu, cfg)
+				minW, maxW, steps := planningLimitsForLoadpoint(st, cfgMu, cfg, ocppPhasesFixed(ocppSrv))
 				specs = append(specs, &mpc.LoadpointSpec{
 					ID:               st.ID,
 					CapacityWh:       capWh,
@@ -2109,6 +2029,9 @@ func main() {
 				return health != nil && health.IsOnline()
 			},
 		))
+		// An OCPP charger that cannot switch phases runs on its wired ones;
+		// Lua drivers handle the phase order themselves.
+		lpController.SetPhasesFixed(ocppPhasesFixed(ocppSrv))
 		// An observe-only or read-only charger is never offered current
 		// again after a refusal; an approved OCPP charger may be.
 		lpController.SetChargerControlAllowed(chargerControlAllowed(reg, func(name string) bool {
@@ -2493,9 +2416,11 @@ func main() {
 	// Probes the GitHub Releases API in the background; the ftw command and
 	// the UI read the cached result via /api/version/check. Only Core started
 	// by the launcher from its release slots updates itself (ADR 0007): a
-	// native install, or Docker from deploy/docker. Balena changes
-	// FTW_VERSION and redeploys, and the Home Assistant app follows
-	// Supervisor. Deps.SelfUpdate stays nil there,
+	// native install, or the image from deploy/docker, which deploy/balena
+	// builds and starts the same way. So a balena box offers Update FTW too,
+	// and a fleet deploy with a newer FTW_VERSION still reaches it: the
+	// launcher takes the image's release as a trial (TakeImage). The Home
+	// Assistant app follows Supervisor. Deps.SelfUpdate stays nil there,
 	// which makes every /api/version/* handler return 503; the UI then says
 	// who updates FTW instead of offering an update.
 	var selfUpdater *selfupdate.Checker
@@ -2621,7 +2546,8 @@ func main() {
 	// Owners hear about agents through the notification service, bound
 	// below once it exists, as FTW Cloud's grant notices are.
 	cloudNotify := &cloudNotices{}
-	agents := &agentPorts{logs: logRing, cfg: cfg, cfgMu: cfgMu, st: st, notices: cloudNotify, cars: carsRT}
+	agents := &agentPorts{logs: logRing, cfg: cfg, cfgMu: cfgMu, st: st, notices: cloudNotify, cars: carsRT,
+		storage: storageHealth(st.HistoryWriterStatus, diskChecker.Report)}
 	// The solar meter's scale: each solar driver's rated AC power, else the
 	// panels' rated DC power from the config as it stands.
 	pvRated := pvRatings{
@@ -2639,7 +2565,7 @@ func main() {
 	}
 	appEnroll, appUplink, appLinkEnabled, appLinkErr := startAppLink(
 		ctx, cfg, identityKeyPath, boxID, Version,
-		st, tel, mpcSvc, heatSvc, lpMgr, lpController, carsRT, priceSvc, ctrl, ctrlMu, plannerPrefs,
+		st, tel, mpcSvc, lpMgr, lpController, carsRT, priceSvc, ctrl, ctrlMu, plannerPrefs,
 		controlRev, appLinkWatchdog, liveMeasurementOptions, appAPI, appCloud, agents, pvRated,
 	)
 	// The house password's lock, the one answer to whether it is on: Core
@@ -2799,10 +2725,6 @@ func main() {
 		PlannerPrefs:     plannerPrefs,
 		PVModel:          pvSvc,
 		LoadModel:        loadSvc,
-		ThermalTwin:      thermalTwins,
-		HeatTwin:         heatTwin,
-		HeatPlan:         heatSvc,
-		ControlHolds:     controlHolds,
 		ForecastLearning: forecastTrackerSvc,
 		Loadpoints:       lpMgr,
 		Cars:             carsRT,
@@ -3072,6 +2994,7 @@ func main() {
 
 	// ---- Background: nightly check for silent disk damage ----
 	go diskChecker.Run(ctx)
+	go watchCard(ctx, st.HistoryWriterStatus, bus)
 
 	// ---- Background: full backups on another disk ----
 	go srv.RunBackupSchedule(ctx)
@@ -4621,19 +4544,33 @@ func restoreLatestMPCDiagnostic(st *state.Store, svc *mpc.Service, now time.Time
 func haCallbacks(ctrl *control.State, ctrlMu *sync.Mutex, st *state.Store, mpcSvc *mpc.Service, prefs *config.PlannerPrefs) ha.CommandCallbacks {
 	modes := &appModes{ctrl: ctrl, ctrlMu: ctrlMu, state: st, mpc: mpcSvc, prefs: prefs}
 	return ha.CommandCallbacks{
-		// Home Assistant changes the mode through the app's door:
-		// control.ApplyMode, which accepts exactly the set the HA discovery
-		// `select` advertises, then the saved mode, the export preference
-		// and a replan that does not hold up the MQTT handler.
+		// Home Assistant changes the mode through the app's door: the mode
+		// is saved with the export preference, then control.ApplyMode, which
+		// accepts exactly the set the HA discovery `select` advertises, and
+		// a replan that does not hold up the MQTT handler. A mode that
+		// cannot be saved is not applied; the bridge logs the error.
 		SetMode: func(m string) error {
 			// The mode is applied at once; the replan runs in the background.
 			return modes.SetMode(context.Background(), control.Mode(m))
 		},
+		// Same check as POST /api/target, and saved before it is applied: a
+		// target the box cannot save is one it does not run. As there, the
+		// control mutex is not held across the write, so a slow disk does
+		// not hold up the control tick.
 		SetGridTarget: func(w float64) error {
 			ctrlMu.Lock()
-			defer ctrlMu.Unlock()
+			err := ctrl.CheckGridTarget(w)
+			ctrlMu.Unlock()
+			if err != nil {
+				return err
+			}
+			if err := st.SaveConfig("grid_target_w", strconv.FormatFloat(w, 'f', 1, 64)); err != nil {
+				return err
+			}
+			ctrlMu.Lock()
 			ctrl.SetGridTarget(w)
-			return st.SaveConfig("grid_target_w", strconv.FormatFloat(w, 'f', 1, 64))
+			ctrlMu.Unlock()
+			return nil
 		},
 		// Same validation as POST /api/peak_limit — an HA number can be
 		// dragged past the site's fuse just as easily as an API caller can
@@ -4661,14 +4598,14 @@ func haCallbacks(ctrl *control.State, ctrlMu *sync.Mutex, st *state.Store, mpcSv
 			return nil
 		},
 		SetBatteryCoversEV: func(enabled bool) error {
+			// Saved before it is applied, outside the control mutex.
+			if err := st.SaveConfig("battery_covers_ev", strconv.FormatBool(enabled)); err != nil {
+				return err
+			}
 			ctrlMu.Lock()
 			ctrl.BatteryCoversEV = enabled
 			ctrlMu.Unlock()
-			val := "false"
-			if enabled {
-				val = "true"
-			}
-			return st.SaveConfig("battery_covers_ev", val)
+			return nil
 		},
 	}
 }

@@ -1,0 +1,52 @@
+#!/bin/sh
+# The owner's last way back in, for one who lost both the house password and
+# their assistant. They put a file named ftw-reset.txt on the card's boot
+# partition from any computer and start the box. This turns the house
+# password off and starts the claim over (ADR 0014): every assistant's access
+# goes and the box draws a new claim code. Devices, settings and history stay.
+#
+# The answer goes to ftw-reset-done.txt beside it, with the new code, which
+# the owner then types when their assistant asks. Whoever holds the card can
+# already turn SSH on, so this opens nothing new.
+#
+# Core takes both requests on loopback without the house password. The file
+# goes once Core has answered, so a reset never repeats at the next start.
+set -u
+card=/boot/firmware
+request="$card/ftw-reset.txt"
+answer="$card/ftw-reset-done.txt"
+core=http://127.0.0.1:8080
+
+[ -e "$request" ] || exit 0
+
+say() { echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $*"; }
+
+(
+  say "Found ftw-reset.txt. Waiting for FTW on this box."
+  tries=0
+  # Any HTTP answer will do: curl fails only when nothing listens yet.
+  until curl -s -o /dev/null --max-time 5 "$core/api/claim"; do
+    tries=$((tries + 1))
+    if [ "$tries" -ge 120 ]; then
+      say "FTW did not answer in ten minutes. Nothing changed; the box tries again at its next start."
+      exit 1
+    fi
+    sleep 5
+  done
+  # A box that never had a house password answers no here; that is fine.
+  say "Turning the house password off."
+  /usr/local/bin/ftw password reset --url "$core" 2>&1
+  say "Starting the claim over."
+  if ! /usr/local/bin/ftw claim reset --url "$core" 2>&1; then
+    say "The claim did not start over. Nothing else changed; the box tries again at its next start."
+    exit 1
+  fi
+  say "Done. Give your assistant the claim code above, or open http://ftw.local on your home network."
+) > "$answer.tmp" 2>&1
+status=$?
+mv "$answer.tmp" "$answer"
+if [ "$status" -eq 0 ]; then
+  rm -f "$request"
+fi
+sync
+exit "$status"

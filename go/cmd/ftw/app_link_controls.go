@@ -91,20 +91,6 @@ func (l *lateAPI) PrepareLimits(limits appproto.SiteLimits) (func(context.Contex
 	return nil, stillStarting()
 }
 
-func (l *lateAPI) PrepareDriverControl(driver, control string, value any, hold time.Duration) (func(context.Context) error, error) {
-	if srv := l.srv.Load(); srv != nil {
-		return srv.PrepareDriverControl(driver, control, value, hold)
-	}
-	return nil, stillStarting()
-}
-
-func (l *lateAPI) PrepareDriverRelease(driver string) (func(context.Context) error, error) {
-	if srv := l.srv.Load(); srv != nil {
-		return srv.PrepareDriverRelease(driver)
-	}
-	return nil, stillStarting()
-}
-
 func (l *lateAPI) PrepareSelfTest(battery string) (func(context.Context) error, error) {
 	if srv := l.srv.Load(); srv != nil {
 		return srv.PrepareSelfTest(battery)

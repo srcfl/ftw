@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/srcfl/ftw/go/internal/api"
 )
 
 // These run in every go test, without a simulator.
@@ -42,6 +44,43 @@ func TestFullSetRunsTheLongRestart(t *testing.T) {
 	}
 	if !names["s7-25"] || names["s7s-25"] || len(names) != len(scenarios)-1 {
 		t.Fatalf("full set %v", names)
+	}
+}
+
+func TestFastClockSkipsLongScenarios(t *testing.T) {
+	if got := fastClock(" -mod=mod -overlay=/home/x/.cache/ftw-site/clock-5-1766102400-go1.25.5-amd64/overlay.json"); got != 5 {
+		t.Fatalf("fastClock = %d, want 5", got)
+	}
+	if got := fastClock("-overlay=/tmp/other/overlay.json"); got != 0 {
+		t.Fatalf("another overlay: fastClock = %d, want 0", got)
+	}
+	skipped := func(goflags, set string) map[string]string {
+		t.Setenv("GOFLAGS", goflags)
+		out := map[string]string{}
+		for _, sc := range selected(t, set) {
+			out[sc.name] = sc.skip
+		}
+		return out
+	}
+	real := skipped("", "full")
+	fast := skipped("-overlay=/c/ftw-site/clock-5-0-go1.25.5-amd64/overlay.json", "full")
+	named := skipped("-overlay=/c/ftw-site/clock-5-0-go1.25.5-amd64/overlay.json", "w2-25")
+	if real["w2-25"] != "" || named["w2-25"] != "" {
+		t.Fatalf("w2-25 skipped on the real clock (%q) or when named (%q)", real["w2-25"], named["w2-25"])
+	}
+	if len(fast) != len(real) {
+		t.Fatalf("the fast clock's full set has %d scenarios, the real one %d", len(fast), len(real))
+	}
+	for _, sc := range scenarios {
+		if _, in := real[sc.name]; !in {
+			continue
+		}
+		if long := fast[sc.name] != "" && real[sc.name] == ""; long != sc.long {
+			t.Errorf("%s: long %v, skipped on the fast clock %q", sc.name, sc.long, fast[sc.name])
+		}
+	}
+	if !strings.Contains(fast["w2-25"], "siterig/full") {
+		t.Fatalf("w2-25 on the fast clock: %q", fast["w2-25"])
 	}
 }
 
@@ -436,5 +475,14 @@ func TestHourZoneStartsTheHour(t *testing.T) {
 		if b, err := os.ReadFile(path); err != nil || len(b) != 54 {
 			t.Errorf("zone file: %d bytes, %v", len(b), err)
 		}
+	}
+}
+
+// A POST that Core holds while it saves the owner's choice answers within
+// api.SaveConfirmWait; the rig waited 5 s, less than Core's 6, and failed
+// saves that Core then confirmed.
+func TestRigWaitsLongerThanCoreConfirmsASave(t *testing.T) {
+	if client.Timeout <= api.SaveConfirmWait {
+		t.Fatalf("the rig gives up after %s, before Core's %s to confirm a save", client.Timeout, api.SaveConfirmWait)
 	}
 }

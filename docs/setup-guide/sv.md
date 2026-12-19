@@ -139,7 +139,7 @@ Visar den ett fel i stället: stanna där och fråga i Discord (länken finns l�
 
 ## Efter installationen
 
-Öppna webbläsaren på din vanliga dator eller i mobilen och gå till en av adresserna. Fungerar inte den ena, prova den andra.
+Öppna webbläsaren på din vanliga dator eller i mobilen och gå till en av adresserna. Fungerar inte den ena, prova den andra. Senare räcker `http://ftw.local`.
 
 Installationssidan frågar efter tre saker:
 

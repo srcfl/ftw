@@ -41,7 +41,6 @@ import (
 	"github.com/srcfl/ftw/go/internal/control"
 	"github.com/srcfl/ftw/go/internal/coverage"
 	"github.com/srcfl/ftw/go/internal/diskcheck"
-	"github.com/srcfl/ftw/go/internal/drivercontrol"
 	"github.com/srcfl/ftw/go/internal/driverrepo"
 	"github.com/srcfl/ftw/go/internal/drivers"
 	"github.com/srcfl/ftw/go/internal/energyreport"
@@ -51,8 +50,6 @@ import (
 	"github.com/srcfl/ftw/go/internal/forecast"
 	"github.com/srcfl/ftw/go/internal/gridstate"
 	"github.com/srcfl/ftw/go/internal/ha"
-	"github.com/srcfl/ftw/go/internal/heatrun"
-	"github.com/srcfl/ftw/go/internal/heattwin"
 	"github.com/srcfl/ftw/go/internal/loadmodel"
 	"github.com/srcfl/ftw/go/internal/loadpoint"
 	"github.com/srcfl/ftw/go/internal/localzone"
@@ -68,7 +65,6 @@ import (
 	"github.com/srcfl/ftw/go/internal/selfupdate"
 	"github.com/srcfl/ftw/go/internal/state"
 	"github.com/srcfl/ftw/go/internal/telemetry"
-	"github.com/srcfl/ftw/go/internal/thermaltwin"
 	"github.com/srcfl/ftw/go/internal/units"
 	v2xpolicy "github.com/srcfl/ftw/go/internal/v2x"
 	"github.com/srcfl/ftw/go/protocol"
@@ -195,17 +191,7 @@ type Deps struct {
 	PVModel *pvmodel.Service
 
 	// Optional: load digital-twin self-learner.
-	LoadModel *loadmodel.Service
-	// Optional: shadow thermal twins of declared room sensors.
-	ThermalTwin *thermaltwin.Service
-	// Optional: the house's common heat model, shadow only.
-	HeatTwin *heattwin.Service
-	// HeatPlan is the heat zones' plan; nil when Core runs none.
-	HeatPlan *heatrun.Service
-	// ControlHolds, when set, is shared with Core's heat control so planned
-	// values and an operator's hold go through one lock. Nil gives the API
-	// holds of its own.
-	ControlHolds     *drivercontrol.Holds
+	LoadModel        *loadmodel.Service
 	ForecastLearning ForecastLearning
 
 	// Optional: EV loadpoint state consumed by the API and MPC.
@@ -330,7 +316,7 @@ type Deps struct {
 // no-cache headers on static assets).
 type Server struct {
 	configWriteMu        sync.Mutex // Covers persistence and apply for every config writer.
-	limitsMu             sync.Mutex // Covers persistence and apply of the site limits.
+	limitsMu             sync.Mutex // Covers persistence and apply of the site limits and battery_covers_ev.
 	deps                 *Deps
 	mux                  *http.ServeMux
 	setup                *onboarding.Service
@@ -347,6 +333,8 @@ type Server struct {
 	planSetupPatience time.Duration
 
 	planNowState planNowTracker
+	// knownToday stands in for today's totals while history.db cannot be read.
+	knownToday knownToday
 
 	// dailyCache memoizes per-local-day energy totals keyed by "YYYY-MM-DD".
 	// Past days are immutable once the day ends, so we only ever recompute
@@ -372,16 +360,6 @@ type Server struct {
 	// peaksDays keeps each day of a month under way once it is over, so
 	// the month reads only the days still open.
 	peaksDays map[string]mpc.DayPeak
-
-	// controlHolds serializes command dispatch, default dispatch, and hold
-	// transitions per driver. Process-lifetime only; see drivercontrol.
-	controlHolds *drivercontrol.Holds
-
-	// beforeDriverControlSend is a package-test seam for reproducing a
-	// lifecycle change between request validation and registry dispatch. It is
-	// nil in production; SendWithGeneration still binds every real dispatch to
-	// the selected running generation.
-	beforeDriverControlSend func()
 
 	versionUpdateMu sync.Mutex
 	driverUpdateMu  sync.Mutex
@@ -419,21 +397,11 @@ func New(deps *Deps) *Server {
 		communityDrafts: &communityDrafts{items: make(map[string]communityDraft)},
 		marks:           make(map[string]routeMark),
 	}
-	if deps.ControlHolds != nil {
-		s.controlHolds = deps.ControlHolds
-	} else {
-		s.controlHolds = drivercontrol.New(s.controlRegistry)
-	}
 	s.setup = onboarding.NewWithSecrets(deps.State, s.preserveSetupSecrets, filepath.Dir(deps.ConfigPath))
 	if deps.SaveConfigWithValues == nil && deps.State != nil {
 		deps.SaveConfigWithValues = func(path string, cfg *config.Config, values map[string]string, reviewedJSON []byte, beforeSave func() error) error {
 			return config.SaveStoredReviewedWithCheck(deps.State, path, cfg, values, reviewedJSON, beforeSave)
 		}
-	}
-	if deps.Registry != nil {
-		// Registry removal is the lifecycle boundary for a driver generation.
-		// Clear the API hold before a replacement instance can be added.
-		deps.Registry.SetLifecycleHook(s.controlHolds.Clear)
 	}
 	s.routes()
 	// A draft's timer died with the previous process, so anything left behind
@@ -445,7 +413,7 @@ func New(deps *Deps) *Server {
 
 // Handler returns the http.Handler suitable for http.ListenAndServe.
 func (s *Server) Handler() http.Handler {
-	return WithSecurityHeaders(Authenticate(s.signInDoor(s.mux), s.deps.MutationPolicy))
+	return WithSecurityHeaders(Authenticate(s.mux, s.deps.MutationPolicy))
 }
 
 // ServeHTTP runs one request through the same handler the listener serves,
@@ -583,8 +551,6 @@ func (s *Server) routes() {
 	s.handle("GET  /api/support/dump", Local, s.handleSupportDump)
 	s.handle("GET  /api/ocpp/chargers", Local, s.handleOCPPChargers)
 	s.handle("GET  /api/support/report", Local, s.handleSupportReport)
-	s.handle("POST   /api/drivers/{name}/control", Actuate, s.handleDriverControl, Via(appproto.OpDriverControl))
-	s.handle("DELETE /api/drivers/{name}/control", Actuate, s.handleDriverControlRelease, Via(appproto.OpDriverControl))
 	s.handle("POST /api/drivers/{name}/restart", Configure, s.handleDriverRestart)
 	s.handle("POST /api/drivers/{name}/disable", Configure, s.handleDriverDisable)
 	s.handle("POST /api/drivers/{name}/enable", Configure, s.handleDriverEnable)
@@ -636,8 +602,6 @@ func (s *Server) routes() {
 	s.handle("GET  /api/pvmodel", Read, s.handlePVModel)
 	s.handle("POST /api/pvmodel/reset", Configure, s.handlePVModelReset)
 	s.handle("GET  /api/loadmodel", Read, s.handleLoadModel)
-	s.handle("GET  /api/thermal/twins", Read, s.handleThermalTwins)
-	s.handle("GET  /api/heat/plan", Read, s.handleHeatPlan)
 	s.handle("POST /api/loadmodel/profile", Configure, s.handleLoadModelProfile)
 	s.handle("POST /api/loadmodel/reset", Configure, s.handleLoadModelReset)
 	s.handle("GET  /api/research/load/dump", Read, s.handleLoadResearchDump)
@@ -830,7 +794,8 @@ func NoStepUp(m *routeMark) { m.noStepUp = true }
 // Access marks a route that changes who has access to the box or its data:
 // a phone, an assistant, FTW Cloud, the house password, the claim, a browser
 // that receives the home's alerts, research uploads, or a backup, which
-// holds the box's keys. signInDoor guards every such route in one place.
+// holds the box's keys. No assistant writes such a route (agentWrite); on
+// the home network the house password guards it, as every write.
 func Access(m *routeMark) { m.access = true }
 
 // ---- Common helpers ----
@@ -1403,6 +1368,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		now := time.Now()
 		midnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
 		d, err := s.deps.State.LiveDayEnergy(midnight.UnixMilli(), now.UnixMilli())
+		var fields map[string]any
 		if err == nil {
 			// Only surface today's totals once at least one integration
 			// interval exists. Right after local midnight the range has
@@ -1410,11 +1376,12 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 			// 0; rendering that as a hard "0 Wh" looks like a real reading
 			// instead of "no data yet". Mirror the old `len(pts) > 1` guard.
 			if d.Intervals > 0 {
-				energyToday = energyTodayFields(d)
+				fields = energyTodayFields(d)
 			}
 		} else {
 			slog.Warn("failed to integrate today's energy", "err", err)
 		}
+		energyToday = s.knownToday.totals(now, fields, err)
 		slot, err := currentGridEnergySlot(s.deps.State, now)
 		if err == nil {
 			energyCurrentSlot = slot
@@ -1520,7 +1487,8 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	// control_authority is who is steering the site. mode stays the saved
 	// strategy (planner_arbitrage and the rest) and is not live authority:
 	// a client that shows the mode as "in control" while this is "inverter"
-	// is wrong. control_suspended_reason names why, when it is not ftw.
+	// is wrong. control_suspended_reason names why, when it is not ftw:
+	// off_grid (the inverter steers) or measurement_only (nothing does).
 	// off_grid_forced lists the chargers and V2X drivers the operator
 	// forced to charge; it does not hand control back to FTW.
 	if s.deps.OffGridHeld != nil && s.deps.OffGridHeld() {
@@ -1532,6 +1500,12 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 			forced = append(forced, s.deps.OffGridForce.OffGridForcedDrivers()...)
 		}
 		resp["off_grid_forced"] = forced
+	} else if s.deps.SetupRuntimeMeasurementOnly != nil && s.deps.SetupRuntimeMeasurementOnly() {
+		// Set up to only measure (an assistant's setup, or the owner's
+		// choice in Settings → Control): nothing steers the site, and the
+		// page must not call it manual control.
+		resp["control_authority"] = "none"
+		resp["control_suspended_reason"] = "measurement_only"
 	} else {
 		resp["control_authority"] = "ftw"
 	}
@@ -1994,12 +1968,6 @@ func (s *Server) handlePostConfigWith(w http.ResponseWriter, r *http.Request, re
 	// The house-password flag only moves through POST /api/auth/password.
 	// A whole-document save must not turn the lock on (or off) by itself.
 	newCfg.API.LANAuth = oldCfg.API.LANAuth
-	// Turning the app link off cuts every paired phone off, so it changes
-	// who has access. The route also carries every ordinary setting, which
-	// stays open, so it takes no Access mark and asks here instead.
-	if oldCfg.AppLink.On() && !newCfg.AppLink.On() && s.signInNeeded(w, r) {
-		return
-	}
 	restartReasons := config.RestartRequiredFor(&oldCfg, &newCfg)
 
 	// Persist atomically (Password has yaml:"-" so it won't appear in YAML)
@@ -2070,23 +2038,36 @@ func (s *Server) handleSetMode(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]string{"error": control.UnknownModeError(m).Error()})
 		return
 	}
-	// Whether the battery may sell is stored before ApplyMode drops the hold
-	// that stands, so an agent's hold set right after reads the new word.
-	if s.deps.PlannerPrefs != nil && s.deps.State != nil {
-		s.deps.PlannerPrefs.ApplyExportFromMode(req.Mode, s.deps.State.SaveConfig)
+	if err := s.setMode(m); err != nil {
+		slog.Warn("failed to persist mode", "mode", req.Mode, "err", err)
+		writeJSON(w, 500, map[string]string{"error": "save failed: " + err.Error()})
+		return
 	}
+	writeJSON(w, 200, map[string]string{"status": "ok", "mode": req.Mode})
+}
+
+// setMode saves a valid mode and then applies it, so the box never runs a
+// mode a restart would undo. The planner preferences write the mode too, so
+// they share one writer at a time: what is saved is what runs.
+func (s *Server) setMode(m control.Mode) error {
+	s.configWriteMu.Lock()
+	defer s.configWriteMu.Unlock()
+	if s.deps.State != nil {
+		if err := s.deps.State.SaveConfigValues(s.deps.PlannerPrefs.ModeChangeValues(string(m))); err != nil {
+			return err
+		}
+	}
+	// Whether the battery may sell is set before ApplyMode drops the hold
+	// that stands, so an agent's hold set right after reads the new word.
+	s.deps.PlannerPrefs.ApplyExportFromMode(string(m))
 	// control.ApplyMode is the one door into a mode change: it drops any
 	// active manual hold and resets the PI integrator along with setting the
 	// mode. See its comment for what leaving either out has already cost.
 	s.deps.CtrlMu.Lock()
-	applyErr := s.deps.Ctrl.ApplyMode(m)
+	err := s.deps.Ctrl.ApplyMode(m)
 	s.deps.CtrlMu.Unlock()
-	if applyErr != nil {
-		writeJSON(w, 400, map[string]string{"error": applyErr.Error()})
-		return
-	}
-	if err := s.deps.State.SaveConfig("mode", req.Mode); err != nil {
-		slog.Warn("failed to persist mode", "err", err)
+	if err != nil {
+		return err
 	}
 	// Propagate to MPC if switching to a planner mode and request a
 	// background replan. control.PlannerMPCMode is the single source of the
@@ -2097,7 +2078,7 @@ func (s *Server) handleSetMode(w http.ResponseWriter, r *http.Request) {
 	if mm, ok := control.PlannerMPCMode(m); ok && s.deps.MPC != nil {
 		s.deps.MPC.SetMode(mm)
 	}
-	writeJSON(w, 200, map[string]string{"status": "ok", "mode": req.Mode})
+	return nil
 }
 
 // ---- /api/target ----
@@ -2215,17 +2196,28 @@ func (s *Server) handleSetBatteryCoversEV(w http.ResponseWriter, r *http.Request
 		writeJSON(w, 400, map[string]string{"error": err.Error()})
 		return
 	}
-	s.deps.CtrlMu.Lock()
-	s.deps.Ctrl.BatteryCoversEV = req.Enabled
-	s.deps.CtrlMu.Unlock()
-	if s.deps.State != nil {
-		val := "false"
-		if req.Enabled {
-			val = "true"
-		}
-		_ = s.deps.State.SaveConfig("battery_covers_ev", val)
+	if err := s.setBatteryCoversEV(req.Enabled); err != nil {
+		slog.Warn("failed to persist battery_covers_ev", "err", err)
+		writeJSON(w, 500, map[string]string{"error": "save failed: " + err.Error()})
+		return
 	}
 	writeJSON(w, 200, map[string]any{"status": "ok", "battery_covers_ev": req.Enabled})
+}
+
+// setBatteryCoversEV saves the choice and then applies it, one writer at a
+// time, so the box never runs a choice a restart would undo.
+func (s *Server) setBatteryCoversEV(enabled bool) error {
+	s.limitsMu.Lock()
+	defer s.limitsMu.Unlock()
+	if s.deps.State != nil {
+		if err := s.deps.State.SaveConfig("battery_covers_ev", strconv.FormatBool(enabled)); err != nil {
+			return err
+		}
+	}
+	s.deps.CtrlMu.Lock()
+	s.deps.Ctrl.BatteryCoversEV = enabled
+	s.deps.CtrlMu.Unlock()
+	return nil
 }
 
 // ---- /api/drivers ----
@@ -2545,7 +2537,7 @@ func (s *Server) handleResetModel(w http.ResponseWriter, r *http.Request) {
 	}
 	s.deps.ModelsMu.Unlock()
 	if s.deps.ModelWrites != nil {
-		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		ctx, cancel := context.WithTimeout(r.Context(), SaveConfirmWait)
 		defer cancel()
 		if err := s.deps.ModelWrites.Flush(ctx); err != nil {
 			saveErr = err
@@ -3023,7 +3015,13 @@ func (s *Server) mpcUnavailableReason() string {
 	if s.deps.CapMu != nil {
 		s.deps.CapMu.RUnlock()
 	}
-	return mpc.UnavailableReason(plannerOn, priceProvider, totalCap, supportsBatteryless)
+	reason := mpc.UnavailableReason(plannerOn, priceProvider, totalCap, supportsBatteryless)
+	// Settings can save a price source without constructing the planner.
+	// The plan must not keep saying that no price source exists.
+	if reason == "" && plannerOn {
+		return mpc.ReasonPlannerNotStarted
+	}
+	return reason
 }
 
 func (s *Server) handleMPCPlan(w http.ResponseWriter, r *http.Request) {
@@ -4665,6 +4663,9 @@ func (s *Server) handleNotificationsHistory(w http.ResponseWriter, r *http.Reque
 	if err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
+	}
+	if card, ok := cardFaultRow(s.deps.State.HistoryWriterStatus()); ok {
+		rows = append([]state.NotificationEntry{card}, rows...)
 	}
 	writeJSON(w, 200, rows)
 }

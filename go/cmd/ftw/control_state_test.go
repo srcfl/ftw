@@ -203,6 +203,26 @@ func TestRestoredGridTargetIgnoresNonFinite(t *testing.T) {
 	}
 }
 
+// A grid target saved before the fuse check, or under a larger fuse, must not
+// come back as a setpoint the fuse does not allow.
+func TestRestoredGridTargetKeepsToTheFuse(t *testing.T) {
+	fused := func() *control.State {
+		ctrl := control.NewState(0, 50, "meter")
+		ctrl.SiteFuseAmps, ctrl.SiteFuseVoltage, ctrl.SiteFusePhases = 16, 230, 3
+		return ctrl
+	}
+	ctrl := fused()
+	if restoreGridTarget(ctrl, "-1500.0"); ctrl.GridTargetW != -1500 || ctrl.PI.Setpoint != -1500 {
+		t.Fatalf("saved -1500.0 came back as %v, setpoint %v", ctrl.GridTargetW, ctrl.PI.Setpoint)
+	}
+	for _, stored := range []string{"11500.0", "-11500.0", "1e308", "NaN", ""} {
+		ctrl = fused()
+		if restoreGridTarget(ctrl, stored); ctrl.GridTargetW != 0 || ctrl.PI.Setpoint != 0 {
+			t.Errorf("saved %q came back as %v, setpoint %v", stored, ctrl.GridTargetW, ctrl.PI.Setpoint)
+		}
+	}
+}
+
 // Priority and weighted were removed, and planner_self and planner_cheap are
 // legacy. A site that stored one must boot into the replacement and store it,
 // not keep a mode the dashboard no longer offers.

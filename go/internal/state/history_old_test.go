@@ -539,3 +539,18 @@ func gunzip(t *testing.T, src, dst string) {
 		t.Fatal(err)
 	}
 }
+
+// A history.db that cannot be read, as on a failing card, says nothing of an
+// old import. The page must not tell the owner to go back a release for it.
+func TestOldHistoryIsUnknownWhileHistoryCannotBeRead(t *testing.T) {
+	s := freshStore(t)
+	if got := s.seriesHourStatus()["state"]; got == "unknown" {
+		t.Fatalf("a fresh store: %v", got)
+	}
+	if err := s.history.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.seriesHourStatus()["state"]; got != "unknown" {
+		t.Fatalf("history.db cannot be read: %v, want unknown", got)
+	}
+}

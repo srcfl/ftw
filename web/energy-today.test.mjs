@@ -50,3 +50,26 @@ test("the energy cards and overview mark subtotals and clear the mark after a co
   updateEnergyToday(complete, root);
   assert.equal(elements.get("overview-e-import").classList.contains("is-unknown"), false);
 });
+
+test("totals Core could not read anew say up to when they count", () => {
+  const elements = new Map();
+  const group = {append(el) { elements.set(el.id, el); }};
+  const overview = {append(el) { elements.set(el.id, el); }};
+  elements.set("overview-today", overview);
+  for (const id of ["e-pv", "overview-e-import"]) {
+    elements.set(id, {closest() { return group; }, classList: {toggle() {}}});
+  }
+  const root = {getElementById(id) { return elements.get(id); }, createElement() { return {}; }};
+  const at = new Date(2026, 11, 19, 13, 35).getTime();
+  const complete = {pv_wh: 1000, load_wh: 2000, import_wh: 500, export_wh: 0, bat_charged_wh: 0, bat_discharged_wh: 0};
+  updateEnergyToday({...complete, as_of_ms: at}, root);
+  assert.equal(elements.get("overview-e-import").textContent, "0.50 kWh");
+  assert.match(elements.get("overview-e-import").title, /^Up to (13|01).35( PM)?\. FTW cannot read its saved history right now\.$/);
+  assert.equal(elements.get("overview-today-as-of").hidden, false);
+  assert.match(elements.get("overview-today-as-of").textContent, /Up to (13|01).35/);
+  assert.equal(elements.get("energy-today-quality").hidden, false);
+  updateEnergyToday(complete, root);
+  assert.equal(elements.get("overview-today-as-of").hidden, true);
+  assert.equal(elements.get("overview-e-import").title, "");
+  assert.equal(elements.get("energy-today-quality").hidden, true);
+});

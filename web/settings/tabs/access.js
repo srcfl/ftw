@@ -8,14 +8,12 @@
 // owner sees here is what the box read, not what a web page claimed. The
 // owner then grants it, or less of it, never more.
 //
-// Granting needs a browser signed in with the house password, on any device,
-// the box itself included. With it off, every device on the Wi-Fi is an owner
-// with no sign-in, and letting the outside world in must not be one click
-// from any of them. So the page asks for the password right above the code:
-// it lets the owner choose one when there is none, and choosing it signs this
-// browser in. It asks before the code, because a code works once and should
-// not be spent on a refusal. Removing access and declining a request stay
-// open, as removing a phone does.
+// With no house password the person at home is the owner and granting asks
+// for nothing (Fredrik, 19 December 2026). With one set, granting needs a
+// browser signed in with it, on any device, the box itself included; the
+// page asks right above the code, before a code that works once is spent on
+// a refusal. Removing access and declining a request stay open, as removing
+// a phone does.
 //
 // Names that come from outside — the assistant's name, its host, its own
 // words in a request — only ever go into the page as text.
@@ -55,7 +53,6 @@
     "battery.reserve.set": "Change the backup reserve",
     "battery.soc_band.set": "Set a charge band for a time",
     "site.limits.set": "Change the power limits",
-    "driver.control": "Adjust a heat pump or other device",
     "battery.selftest.start": "Test a battery for about three minutes",
   };
 
@@ -72,7 +69,6 @@
     auth: null,      // GET /api/auth/status
     held: null,      // {raw, view, lookup, fetchedAt}
     note: null,      // {text, kind} under the code field
-    passwordNote: "", // shown once in the next house password form
     done: null,      // what the last grant gave
     editing: "",     // the row being changed
   };
@@ -274,12 +270,10 @@
     if (state.cloudChecked && !cloudReady(state.cloud)) return {kind:"cloud"};
     if (unavailable) return { kind: "unavailable" };
     if (!list) return { kind: "loading" };
-    // A box that could not say offers no "choose": a signed-in owner would
-    // replace a password that is already set.
     if (!auth) return { kind: "unknown" };
-    if (!auth.home_assistant && (!auth.lan_auth || !auth.configured)) return { kind: "choose" };
     var box = list.box || {};
-    // The box's answer for this very request: is this browser signed in?
+    // The box's answer for this very request: no house password, or this
+    // browser signed in with it.
     if (!box.widen) return { kind: "signin" };
     if (!box.offers) return { kind: "keys" };
     if (box.clock === "behind") return { kind: "behind", nowMs: box.nowMs, markMs: box.markMs };
@@ -378,7 +372,7 @@
   // gives them, as the box sent them. A charger or car goes by the name the
   // box gave it, and by its id only when the box no longer knows it. One the
   // registry does not name comes last, by its own name.
-  var NAMED_KINDS = ["loadpoint", "car", "source", "control", "control_value"];
+  var NAMED_KINDS = ["loadpoint", "car", "source"];
   function requestArgs(req, registry) {
     var known = ((registry && registry.agentArgs) || {})[req.op] || [];
     var args = req.args || {};
@@ -535,13 +529,9 @@
         box.appendChild(el("p", { text: "Could not check the house password on the box. " +
           "Press Check requests and access to try again." }));
         return;
-      case "choose":
-        box.className = "access-password";
-        passwordForm(ctx, box, true);
-        return;
       case "signin":
         box.className = "access-password";
-        passwordForm(ctx, box, false);
+        passwordForm(ctx, box);
         return;
       case "keys":
         box.appendChild(el("p", { text: KEYS_TEXT }));
@@ -579,70 +569,40 @@
     if (status === 401 && /invalid password/.test(said)) {
       return "That is not the house password. After five wrong tries, wait 30 seconds.";
     }
-    // A box with an owner says how to sign in, in words every page shares.
+    // The box says how to sign in, in words every page shares.
     if (status === 401 && /^Sign in first/.test(said)) return said;
     if (status === 401) return "This browser is not signed in. Sign in with the house password, then try again.";
     return said ? "The box said: " + cleanText(said, 160) : "The box did not answer. Try again in a moment.";
   }
 
-  // Any password is the owner's choice; a short one gets a word, not a
-  // refusal (Fredrik, 25 October 2026).
-  function shortPasswordHint(password) {
-    var n = Array.from(String(password || "")).length;
-    return n > 0 && n < 8 ? "Short passwords are easy to guess. You can still use this one." : "";
-  }
-
-  // The house password, right where the owner needs it. choose is a box with
-  // none yet: the owner picks one, which locks Settings for other devices and
-  // signs this browser in. Otherwise this browser signs in with it.
-  function passwordForm(ctx, box, choose) {
+  // The house password, right where the owner needs it: a box with one set
+  // asks this browser to sign in before it lets an assistant in.
+  function passwordForm(ctx, box) {
     var form = el("form", { className: "access-password-form", autocomplete: "on" });
-    form.appendChild(el("p", { text: choose ?
-      "First, choose a house password. Other devices on your Wi-Fi then need it to let an " +
-      "assistant in or change settings. This browser stays signed in." :
-      "Sign in with the house password to let an assistant in." }));
+    form.appendChild(el("p", { text: "Sign in with the house password to let an assistant in." }));
     var first = el("input", { type: "password", id: "access-house-password",
-      maxlength: "512", required: "required", autocomplete: choose ? "new-password" : "current-password" });
+      maxlength: "512", required: "required", autocomplete: "current-password" });
     form.appendChild(el("label", { for: "access-house-password", text: "House password" }));
     form.appendChild(first);
-    var again = null;
-    if (choose) {
-      var hint = el("p", { className: "access-quiet", "aria-live": "polite" });
-      first.addEventListener("input", function () { hint.textContent = shortPasswordHint(first.value); });
-      form.appendChild(hint);
-      again = el("input", { type: "password", id: "access-house-password-again", maxlength: "512",
-        required: "required", autocomplete: "new-password" });
-      form.appendChild(el("label", { for: "access-house-password-again", text: "Type it again" }));
-      form.appendChild(again);
-    }
-    var button = el("button", { type: "submit", className: "btn-send", text: choose ? "Set password and continue" : "Sign in" });
+    var button = el("button", { type: "submit", className: "btn-send", text: "Sign in" });
     form.appendChild(button);
-    var note = el("p", { className: "access-note", "aria-live": "polite", text: state.passwordNote || "" });
-    state.passwordNote = "";
+    var note = el("p", { className: "access-note", "aria-live": "polite" });
     form.appendChild(note);
     form.appendChild(el("p", { className: "access-quiet" }, [
-      document.createTextNode(choose ? "Keep it somewhere safe. " : "Forgot it? "),
-      el("a", { href: RESET_URL, target: "_blank", rel: "noopener", text: choose ? "If you forget it" : "How to reset it" }),
+      document.createTextNode("Forgot it? "),
+      el("a", { href: RESET_URL, target: "_blank", rel: "noopener", text: "How to reset it" }),
     ]));
     form.addEventListener("submit", function (e) {
       e.preventDefault();
       var password = first.value;
-      if (!password) { note.textContent = choose ? "Choose a password." : "Type the house password."; first.focus(); return; }
-      if (choose && password !== again.value) { note.textContent = "The two passwords are not the same."; again.focus(); return; }
+      if (!password) { note.textContent = "Type the house password."; first.focus(); return; }
       button.disabled = true;
-      note.textContent = choose ? "Setting the password…" : "Signing in…";
-      postJSON(choose ? "/api/auth/password" : "/api/auth/login",
-        choose ? { enabled: true, password: password } : { password: password })
+      note.textContent = "Signing in…";
+      postJSON("/api/auth/login", { password: password })
         .then(function (r) {
           return readJSON(r).then(function (body) {
-            if (!r.ok && choose && r.status === 401 && !/^Sign in first/.test(String(body && body.error))) {
-              // Someone set a password meanwhile: ask for it instead.
-              state.passwordNote = "This box has a house password now. Sign in with it.";
-              return refresh(ctx);
-            }
             if (!r.ok) throw new Error(passwordFailureText(r.status, body));
             first.value = "";
-            if (again) again.value = "";
             if (window.dispatchEvent && typeof window.Event === "function") window.dispatchEvent(new window.Event("ftw-owner-ready"));
             return refresh(ctx).then(function () {
               var code = document.getElementById("access-code");
@@ -1262,7 +1222,7 @@
         "decides what it may do and checks every call. No phone app is needed.</p>" +
         '<p class="access-quiet">' + (window.FTWHomeAssistant ?
           'Home Assistant has signed you in. Ask your assistant to begin FTW setup and approve its connection below.' :
-          'For a new box: ask your assistant to begin FTW setup. Approve its setup connection below with the house password. If its connection page offers a choice, choose “Set up and configure”. The assistant can resume the draft stored on this box.') + '</p>' +
+          'For a new box: ask your assistant to begin FTW setup. Approve its setup connection below. If its connection page offers a choice, choose “Set up and configure”. The assistant can resume the draft stored on this box.') + '</p>' +
         '<div id="access-cloud-settings" data-project-statistics-settings></div>' +
         '<div id="access-ready"></div>' +
         '<form id="access-code-form" class="access-code-form" autocomplete="off">' +
@@ -1342,7 +1302,6 @@
     kwExact: kwExact,
     readiness: readiness,
     passwordFailureText: passwordFailureText,
-    shortPasswordHint: shortPasswordHint,
     lookupFailureText: lookupFailureText,
     offerRefusalText: offerRefusalText,
     refusalText: refusalText,

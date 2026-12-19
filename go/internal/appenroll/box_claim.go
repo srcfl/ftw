@@ -260,19 +260,6 @@ func (i *Identity) ClaimStatus() ClaimStatus {
 	return i.claimStatusLocked(password)
 }
 
-// MatchClaimCode says typed is the box's claim code now. A person on the
-// home network types it to prove the box is theirs. It counts nothing; the
-// caller limits guesses.
-func (i *Identity) MatchClaimCode(typed string) bool {
-	code, err := protocol.NormalizeBoxClaimCode(typed)
-	if err != nil {
-		code = ""
-	}
-	i.mu.Lock()
-	defer i.mu.Unlock()
-	return i.claim.Code != "" && subtle.ConstantTimeCompare([]byte(code), []byte(i.claim.Code)) == 1
-}
-
 // claimLookupLocked is the roster's lookup while a claim may reach the box,
 // else nil.
 func (i *Identity) claimLookupLocked(password bool) []byte {

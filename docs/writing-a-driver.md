@@ -247,7 +247,7 @@ Your controls in FTW, below, are the backstop.
 4. **Trial.** FTW runs the draft on the device in place of its driver for
    1 to 60 minutes, 10 by default. The draft declares its DRIVER table once,
    at the top of the file, and never changes it. It may not declare more
-   hosts, protocols, controls, sensors or write permissions than the driver
+   hosts, protocols or write permissions than the driver
    it replaces, and it keeps that driver's read-only limits. FTW puts the
    old driver back when the time runs out or the box restarts. A new trial
    from the same assistant replaces its running one but keeps its deadline.

@@ -216,7 +216,6 @@ func TestAnAssistantNeverReachesAccessOrControlThroughSettings(t *testing.T) {
 		{"POST", "/api/battery/manual_hold", "battery.hold as a command"},
 		{"POST", "/api/pv/manual_hold", "pv.hold as a command"},
 		{"POST", "/api/loadpoints/garage/battery_boost", "loadpoint.boost as a command"},
-		{"POST", "/api/drivers/meter/control", "driver.control as agent.request"},
 		{"POST", "/api/self_tune/start", "battery.selftest.start as agent.request"},
 		{"POST", "/api/peak_import_ceiling", "site.limits.set as agent.request"},
 		{"POST", "/api/v2x/command", "moves energy"},

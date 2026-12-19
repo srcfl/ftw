@@ -51,7 +51,7 @@ describe("Plan card view", () => {
   });
 
   it("keeps it off where a tap cannot help", () => {
-    for (const reason of ["no-price-provider", "no-battery-capacity"]) {
+    for (const reason of ["no-price-provider", "no-battery-capacity", "planner-not-started"]) {
       assert.equal(planCardView({ mode: "self_consumption", reason }).useEnabled, false);
       assert.equal(planCardView({ mode: "planner_passive_arbitrage", reason }).useVisible, false);
     }
@@ -229,5 +229,12 @@ describe("waiting for the restarted planner", () => {
   it("gives up with a plain message", async () => {
     const api = async () => { throw new Error("down"); };
     await assert.rejects(waitForPlanner({ api, ...clock(), timeoutMs: 5000 }), /has not come back yet/);
+  });
+});
+
+describe("plan card on a box that only measures", () => {
+  it("offers no plan or manual mode, since nothing can act", () => {
+    const view = planCardView({ mode: "self_consumption", running: false, reason: "planner-disabled", hasPlan: true, measuring: true });
+    assert.deepEqual(view, { useVisible: false, useEnabled: false, styleVisible: false, exportVisible: false, manualVisible: false });
   });
 });

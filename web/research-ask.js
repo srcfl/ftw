@@ -6,6 +6,20 @@
 
 export const PRIVACY_URL = "https://ftw.energy/privacy#research";
 
+// Sharing sends the home's data out, so a box with an owner asks this page
+// to prove it is the owner's first. An owner who never chose a house
+// password, and has no code on the box, answers in the FTW app, whose
+// pairing is that proof (Viktor, 18 December 2026).
+export const SIGN_IN_FIRST = "Not saved: this page is not signed in. Answer in the FTW app on your phone, or sign in here with the house password.";
+
+// SignInNeeded is the box's refusal of a page that has not signed in.
+export class SignInNeeded extends Error {
+  constructor() {
+    super(SIGN_IN_FIRST);
+    this.name = "SignInNeeded";
+  }
+}
+
 // shouldAsk is the whole rule: the box has the feature, no partner controls
 // the site, the owner shares nothing yet and has not answered.
 export function shouldAsk(status) {
@@ -42,8 +56,14 @@ export function paintResearchAsk(doc, card, status, answer) {
     answer(sharing)
       .then((next) => paintResearchAsk(doc, card, next, answer))
       .catch((e) => {
-        error.textContent = (e && e.message) || "The box did not take the answer. Try again.";
-        error.hidden = false;
+        if (e instanceof SignInNeeded) {
+          // Not an error the owner made: say where the answer can go.
+          body.textContent = SIGN_IN_FIRST;
+          error.hidden = true;
+        } else {
+          error.textContent = (e && e.message) || "The box did not take the answer. Try again.";
+          error.hidden = false;
+        }
         actions.querySelectorAll("button").forEach((b) => { b.disabled = false; });
       });
   };
@@ -68,6 +88,7 @@ async function postAnswer(fetchFn, sharing) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ sharing }),
   });
+  if (r.status === 401) throw new SignInNeeded();
   const body = await r.json().catch(() => null);
   if (!r.ok) throw new Error((body && body.error) || "The box did not take the answer.");
   return body;

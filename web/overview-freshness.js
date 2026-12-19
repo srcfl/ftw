@@ -59,25 +59,33 @@ function quietRow(name, d, state) {
   };
 }
 
-// live: every configured device answers now. quiet: the ones to name.
+// live: every configured device answers now, and there is one at least.
+// A box with no device has nothing live to show (never fake live); none
+// says so. quiet: the ones to name.
 export function deviceFreshness(status) {
   const drivers = (status && status.drivers) || {};
   let live = true;
+  let devices = 0;
+  let counted = 0;
   const quiet = [];
   for (const name of Object.keys(drivers).sort()) {
     const d = drivers[name] || {};
     if (d.disabled || d.status === "disabled") continue;
+    devices++;
     // A car away from home answers nothing for hours, and after a restart
     // may not have answered at all. That is normal: Core marks a driver that
     // only reads a car vehicle_only, and it counts here only when it reports
     // an error or did not start.
     if (d.vehicle_only && !d.not_running && !(d.consecutive_errors > 0) && !d.device_fault && d.status !== "degraded") continue;
+    counted++;
     const state = sourceState(d);
     if (state !== LIVE) live = false;
     const row = quietRow(name, d, state);
     if (row) quiet.push(row);
   }
-  return { live, quiet };
+  if (devices === 0) return { live: false, quiet, none: true };
+  // Only a car away: nothing that answers now.
+  return { live: live && counted > 0, quiet };
 }
 
 function paintQuiet(doc, card, rows, openDevices) {
@@ -123,7 +131,7 @@ export function paintOverviewFreshness(doc, status, openDevices) {
     pill.classList.add("is-connected");
     pill.classList.toggle("is-live", fresh.live);
   }
-  if (label) label.textContent = fresh.live ? "Live" : "Not live";
+  if (label) label.textContent = fresh.live ? "Live" : fresh.none ? "No devices" : "Not live";
   if (card) paintQuiet(doc, card, fresh.quiet, openDevices);
   return fresh;
 }

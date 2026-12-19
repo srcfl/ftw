@@ -189,3 +189,28 @@ func hasReason(env Envelope, reason string) bool {
 	}
 	return false
 }
+
+// The night the clocks go forward a departure at 07:00 is 8 h after 22:00
+// the evening before, not 9 h; the night they go back it is 10 h.
+func TestNextDepartureKeepsTheClockTimeAcrossDST(t *testing.T) {
+	loc, err := time.LoadLocation("Europe/Stockholm")
+	if err != nil {
+		t.Skip(err)
+	}
+	for _, c := range []struct {
+		now   time.Time
+		hours float64
+	}{
+		{time.Date(2027, 3, 27, 22, 0, 0, 0, loc), 8},
+		{time.Date(2027, 10, 30, 22, 0, 0, 0, loc), 10},
+		{time.Date(2027, 1, 15, 22, 0, 0, 0, loc), 9},
+	} {
+		got, ok := nextDeparture(c.now, "07:00")
+		if !ok {
+			t.Fatalf("%v: no departure", c.now)
+		}
+		if h := got.Sub(c.now).Hours(); h != c.hours || got.In(loc).Hour() != 7 {
+			t.Errorf("%v: departure %v, %.0f h ahead; want 07:00, %.0f h", c.now, got.In(loc), h, c.hours)
+		}
+	}
+}

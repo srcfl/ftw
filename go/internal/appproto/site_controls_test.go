@@ -23,8 +23,6 @@ type fakeSiteControls struct {
 	refuse error
 	ran    []string
 	limits SiteLimits
-	value  any
-	hold   time.Duration
 }
 
 const (
@@ -32,17 +30,9 @@ const (
 	fakeHeatPump = "Heishamon"
 )
 
-func fp(v float64) *float64 { return &v }
-
 func (f *fakeSiteControls) Targets(op string) []ControlTarget {
 	all := []ControlTarget{
 		{Driver: fakeBattery, Takes: []string{OpBatteryHold, OpBatterySelfTestStart, OpPVHold}, State: SourceLive, AgeMs: 900},
-		{Driver: fakeHeatPump, Takes: []string{OpDriverControl}, State: SourceStale, AgeMs: 90_000,
-			Controls: []protocol.DriverControl{
-				{ID: "set_heat_curve_offset", Label: "Heat curve", Type: "number", Min: fp(-3), Max: fp(3), Step: fp(0.5), Unit: "°C", Default: fp(0)},
-				{ID: "quiet", Type: "boolean"},
-				{ID: "dhw_mode", Type: "string", Options: []string{"auto", "boost"}},
-			}},
 	}
 	if op == "" {
 		return all
@@ -108,15 +98,6 @@ func (f *fakeSiteControls) PrepareLimits(l SiteLimits) (func(context.Context) er
 	return f.run("limits")
 }
 
-func (f *fakeSiteControls) PrepareDriverControl(driver, id string, value any, hold time.Duration) (func(context.Context) error, error) {
-	f.value, f.hold = value, hold
-	return f.run(driver + " " + id)
-}
-
-func (f *fakeSiteControls) PrepareDriverRelease(driver string) (func(context.Context) error, error) {
-	return f.run(driver + " release")
-}
-
 func (f *fakeSiteControls) PrepareSelfTest(battery string) (func(context.Context) error, error) {
 	return f.run(battery + " test")
 }
@@ -128,7 +109,7 @@ func newSiteRig(t *testing.T) (*agentRig, protocol.AgentRow) {
 	r := newAgentRig(t)
 	r.site = &fakeSiteControls{}
 	scopes := []string{protocol.ScopeDispatchHold, protocol.ScopeGoalsRequest, protocol.ScopeLiveRead, protocol.ScopeHealthRead}
-	ops := append(slices.Clone(holdOps), OpSiteLimitsSet, OpDriverControl, OpBatterySelfTestStart)
+	ops := append(slices.Clone(holdOps), OpSiteLimitsSet, OpBatterySelfTestStart)
 	slices.Sort(scopes)
 	slices.Sort(ops)
 	row, _ := r.grant(apiauth.RoleAgent, scopes, ops,
@@ -391,59 +372,17 @@ func TestLimitsWaitForTheOwner(t *testing.T) {
 	}
 }
 
-func TestADriversControlWaitsForTheOwnerWithItsName(t *testing.T) {
+// driver.control is gone: FTW controls energy, not comfort. An agent that
+// still sends it is refused and nothing runs.
+func TestADriversControlIsRefused(t *testing.T) {
 	r, row := newSiteRig(t)
 	h, rec := r.agentSession(row)
-	pump := srcOf(fakeHeatPump)
-	for name, c := range map[string]struct {
-		args map[string]any
-		arg  string
-	}{
-		"past the range":       {map[string]any{"id": pump, "control": "set_heat_curve_offset", "value": 3.5, "hold_s": 3600}, "value"},
-		"between two steps":    {map[string]any{"id": pump, "control": "set_heat_curve_offset", "value": 0.3, "hold_s": 3600}, "value"},
-		"a word for a number":  {map[string]any{"id": pump, "control": "set_heat_curve_offset", "value": "hot", "hold_s": 3600}, "value"},
-		"not an option":        {map[string]any{"id": pump, "control": "dhw_mode", "value": "off", "hold_s": 3600}, "value"},
-		"a number for on":      {map[string]any{"id": pump, "control": "quiet", "value": 1, "hold_s": 3600}, "value"},
-		"no value":             {map[string]any{"id": pump, "control": "quiet", "hold_s": 3600}, "value"},
-		"a control not there":  {map[string]any{"id": pump, "control": "reboot", "value": 1, "hold_s": 3600}, "control"},
-		"no end":               {map[string]any{"id": pump, "control": "quiet", "value": true}, "hold_s"},
-		"more than a day":      {map[string]any{"id": pump, "control": "quiet", "value": true, "hold_s": 86401}, "hold_s"},
-		"a value with release": {map[string]any{"id": pump, "release": true, "value": 2}, "value"},
-		"a device without any": {map[string]any{"id": srcOf(fakeBattery), "control": "quiet", "value": true, "hold_s": 3600}, "id"},
-	} {
-		if _, bad := ask(t, h, rec, OpDriverControl, c.args); bad == nil || bad.Args["arg"] != c.arg {
-			t.Errorf("%s: %+v", name, bad)
-		}
+	_, bad := ask(t, h, rec, "driver.control", map[string]any{"id": srcOf(fakeHeatPump), "control": "set_heat_curve_offset", "value": 1, "hold_s": 3600})
+	if bad == nil {
+		t.Fatal("driver.control was taken")
 	}
-
-	id, bad := ask(t, h, rec, OpDriverControl, map[string]any{"id": pump, "control": "set_heat_curve_offset", "value": -1.5, "hold_s": 7200})
-	if bad != nil {
-		t.Fatal(bad)
-	}
-	req, res := r.approve(t, id)
-	want := map[string]string{"id": fakeHeatPump, "control": "Heat curve", "value": "-1.5 °C"}
-	if !reflect.DeepEqual(req.Names, want) {
-		t.Errorf("names %v, want %v", req.Names, want)
-	}
-	if res.State != CmdApplied || !slices.Equal(r.site.ran, []string{fakeHeatPump + " set_heat_curve_offset"}) ||
-		r.site.value != -1.5 || r.site.hold != 2*time.Hour {
-		t.Errorf("result %+v, ran %v, value %v for %v", res, r.site.ran, r.site.value, r.site.hold)
-	}
-
-	// The agent's own list names nothing.
-	rec.reset()
-	deliver(t, h, protocol.MsgAgentList, ptrU32(9), struct{}{})
-	mine := body[protocol.AgentList](t, rec.last(t, protocol.MsgAgentOK))
-	if len(mine.Requests) != 1 || mine.Requests[0].Names != nil || mine.Requests[0].Args["id"] != pump || mine.Ops != nil {
-		t.Errorf("the agent's list: %+v", mine)
-	}
-
-	id, bad = ask(t, h, rec, OpDriverControl, map[string]any{"id": pump, "release": true})
-	if bad != nil {
-		t.Fatal(bad)
-	}
-	if _, res := r.approve(t, id); res.State != CmdApplied || r.site.ran[len(r.site.ran)-1] != fakeHeatPump+" release" {
-		t.Errorf("release: %+v, ran %v", res, r.site.ran)
+	if len(r.site.ran) != 0 {
+		t.Errorf("ran %v", r.site.ran)
 	}
 }
 
@@ -466,27 +405,22 @@ func TestABatterySelfTestWaitsForTheOwner(t *testing.T) {
 	}
 }
 
-// drivers.get says what each source can be told to do, and a device that
-// measures nothing is there for its controls.
+// drivers.get says what each source can be told to do.
 func TestDriversGetSaysWhatEachTakes(t *testing.T) {
 	r, row := newSiteRig(t)
 	h, rec := r.agentSession(row)
 	deliver(t, h, protocol.MsgDriversGet, ptrU32(1), struct{}{})
 	got := body[protocol.Drivers](t, rec.last(t, protocol.MsgDrivers)).Drivers
-	var pump, battery *protocol.DriverState
+	var battery *protocol.DriverState
 	for i := range got {
-		switch got[i].Src {
-		case srcOf(fakeHeatPump):
-			pump = &got[i]
-		case srcOf(fakeBattery):
+		if slices.Contains(got[i].Takes, "driver.control") {
+			t.Errorf("%s takes driver.control", got[i].Src)
+		}
+		if got[i].Src == srcOf(fakeBattery) {
 			battery = &got[i]
 		}
 	}
-	if pump == nil || !slices.Equal(pump.Takes, []string{OpDriverControl}) || len(pump.Controls) != 3 ||
-		pump.Controls[0].Unit != "°C" || *pump.Controls[0].Max != 3 || pump.State != string(SourceStale) || pump.AgeMs != 90_000 {
-		t.Errorf("heat pump %+v", pump)
-	}
-	if battery == nil || !slices.Contains(battery.Takes, OpBatteryHold) || battery.Controls != nil {
+	if battery == nil || !slices.Contains(battery.Takes, OpBatteryHold) {
 		t.Errorf("battery %+v", battery)
 	}
 }

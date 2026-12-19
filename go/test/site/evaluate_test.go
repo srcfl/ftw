@@ -57,12 +57,26 @@ type ftwStatus struct {
 	LoadQuality *string              `json:"load_quality"`
 	LoadReason  *string              `json:"load_reason"`
 	LoadW       *float64             `json:"load_w"`
-	Energy      struct {
+	PlanNow     *ftwPlanNow          `json:"plan_now,omitempty"`
+	// BatteryCoversEV is the owner's setting that the battery may cover
+	// the car; nil in records from before Core showed it.
+	BatteryCoversEV *bool `json:"battery_covers_ev,omitempty"`
+	Energy          struct {
 		Today struct {
 			LoadWh         *float64 `json:"load_wh"`
 			HistoryQuality *string  `json:"history_quality"`
 		} `json:"today"`
 	} `json:"energy"`
+}
+
+// ftwPlanNow is the plan's quarter as /api/status shows it beside now:
+// + into the battery, + use.
+type ftwPlanNow struct {
+	Status          string  `json:"status"`
+	PlannedBatteryW float64 `json:"planned_battery_w"`
+	PlannedPVW      float64 `json:"planned_pv_w"`
+	PlannedLoadW    float64 `json:"planned_load_w"`
+	PlannedEVW      float64 `json:"planned_ev_w"`
 }
 
 // ftwDispatch is one battery order Core sent: + charge, - discharge.
@@ -75,6 +89,7 @@ type ftwDriver struct {
 	Status            string   `json:"status"`
 	EVSessionWh       *float64 `json:"ev_session_wh"`      // a charger's session energy
 	ConsecutiveErrors *int     `json:"consecutive_errors"` // failed polls in a row; 0 once a poll reads
+	LastOKAgeMS       *float64 `json:"last_ok_age_ms"`     // since the driver last read
 }
 
 type ftwLoadpoint struct {
@@ -117,9 +132,13 @@ type sample struct {
 	BatW   float64
 	Bat    plantDevice // the inverter
 	Bat2   plantDevice // the second, if any
+	Solar  plantDevice // the PV-only inverter, if any (stackSpec.solarW)
 	Status *ftwStatus
-	LPs    []ftwLoadpoint
-	HeatA  [3]float64 // each phase's 60 s heat, filled in by warm
+	// Stopping: Core's next poll after Status failed, so Core may have
+	// stopped before this second.
+	Stopping bool
+	LPs      []ftwLoadpoint
+	HeatA    [3]float64 // each phase's 60 s heat, filled in by warm
 }
 
 type frame struct {
@@ -191,7 +210,8 @@ func loadRun(dir string, meta map[string]any) (*runData, error) {
 		}
 		s := &sample{T: l.T, PhaseA: l.PhaseA, Damage: l.Fuse.Damage, Blown: l.Fuse.Blown,
 			SiteW: l.PhaseW[0] + l.PhaseW[1] + l.PhaseW[2],
-			BatW:  l.Devices["inverter"].BatteryW, Bat: l.Devices["inverter"], Bat2: l.Devices["inverter2"]}
+			BatW:  l.Devices["inverter"].BatteryW, Bat: l.Devices["inverter"], Bat2: l.Devices["inverter2"],
+			Solar: l.Devices["solar"]}
 		s.MeterW = s.SiteW
 		if l.MeterW != nil {
 			s.MeterW = *l.MeterW
@@ -204,6 +224,7 @@ func loadRun(dir string, meta map[string]any) (*runData, error) {
 		// A reading older than 3 s is no reading: FTW was down or slow.
 		if last != nil && l.T-last.T <= 3 {
 			s.Status = last.Status
+			s.Stopping = s.Status != nil && next < len(ftw) && ftw[next].Status == nil
 			if last.LPs != nil {
 				s.LPs = last.LPs.Loadpoints
 			}

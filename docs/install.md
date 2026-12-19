@@ -2,6 +2,8 @@
 
 For a first install. [Svenska](setup-guide/install-sv.md)
 
+Got an FTW box with FTW already on it? Start at [The FTW box](ftw-box.md).
+
 Have you run FTW before, here or on another computer? Read
 [Have you run FTW before?](before.md) first. Only one FTW may control a home.
 
@@ -67,7 +69,9 @@ The installer takes the newest stable release, or the newest beta while there
 is no stable, and says which. It asks *Set up with your assistant?* Press
 Enter for yes: the box starts with no devices and control off, waits for you
 on FTW Cloud, and the installer prints its claim code. Ask ChatGPT or Claude
-to set up FTW and type the code when it asks. Answer `n`, or add
+to set up FTW and type the code when it asks. That path sets no house
+password: the box's page on your Wi-Fi then works without one, and you can
+add one later under **Settings → System**. Answer `n`, or add
 `--no-assistant` to the line, to set up in the browser instead. Without a
 terminal to ask on, the answer is yes, and the installer says so.
 
@@ -80,7 +84,9 @@ addresses to open, for example:
   http://ftw.local:8080/setup
 ```
 
-Open one of them in a browser on the same network.
+Open one of them in a browser on the same network. Later the short
+name is enough: `http://ftw.local` opens the same page, on a computer
+named `ftw`.
 
 Running the line again on a box it set up changes nothing. It says FTW is
 already installed and prints the addresses. It exits 0 while FTW runs or

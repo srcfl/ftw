@@ -14,6 +14,18 @@
   // empty, so it has settings but no owner. The wizard asks it for the house
   // password too, which makes whoever runs it the owner.
   var waiting = false;
+  // A box the app already started is only measuring. Start FTW must save
+  // the new site meter before it asks Core to control anything.
+  var measuring = false;
+  var liveConfig = null;
+  fetch('/api/config', {cache: 'no-store'}).then(function (r) {
+    if (!r.ok) return null;
+    return r.json();
+  }).then(function (cfg) {
+    liveConfig = cfg;
+    measuring = !!(cfg && cfg.setup && cfg.setup.measurement_only === true);
+    startFromSaved(cfg);
+  }).catch(function () {});
   fetch('/api/auth/status', {cache: 'no-store'}).then(function (r) {
     firstRun = r.status === 404;
     showHousePasswordStep();
@@ -38,11 +50,9 @@
   }
 
   // A box that has started takes the house password on its own route, before
-  // the settings: the sign-in it answers with then carries the save.
-  //
-  // An assistant can claim the box while this page is open (ADR 0014). The
-  // box then asks this page to sign in with its claim code first, in the
-  // sign-in lan-auth.js shows.
+  // the settings: the sign-in it answers with then carries the save. With no
+  // password yet, whoever runs this page may choose it, even if an assistant
+  // claimed the box meanwhile.
   function setHousePassword(password) {
     return fetch('/api/auth/password', {
       method: 'POST',
@@ -154,7 +164,7 @@
 
   // Collected state. Each device carries the driver block it saves, the
   // catalog entry it came from, and what its test found.
-  var devices = [];          // [{driver, entry, tested: 'ok' | 'untested', words}]
+  var devices = [];          // [{driver, entry, tested: 'ok' | 'untested' | 'saved', words}]
   var driverCatalog = [];    // /api/drivers/catalog entries
   var catalogLoaded = false;
   var pick = null;           // {entry, scan} while one device is being added
@@ -169,6 +179,7 @@
   function renderDots() {
     var container = document.getElementById('step-dots');
     container.innerHTML = '';
+    var names = ['', 'Welcome', 'Your home', 'Your devices', 'Electricity prices', 'Review'];
     for (var i = 1; i <= TOTAL_STEPS; i++) {
       var dot = document.createElement('div');
       dot.className = 'step-dot';
@@ -176,6 +187,10 @@
       else if (i < currentStep) dot.className += ' done';
       container.appendChild(dot);
     }
+    container.setAttribute('aria-valuenow', String(currentStep));
+    container.setAttribute('aria-valuetext', 'Step ' + currentStep + ' of ' + TOTAL_STEPS);
+    var label = document.getElementById('setup-progress-label');
+    if (label) label.textContent = 'Step ' + currentStep + ' of ' + TOTAL_STEPS + ' · ' + (names[currentStep] || '');
   }
 
   window.goStep = function (n) {
@@ -283,7 +298,14 @@
       .then(function (data) {
         driverCatalog = (data && data.entries) || [];
         catalogLoaded = true;
+        devices.forEach(function (d) {
+          if (d.tested !== 'saved') return;
+          var lua = String(d.driver.lua || '');
+          var entry = driverCatalog.find(function (e) { return e.path === lua || (e.filename && lua.split('/').pop() === e.filename); });
+          if (entry) d.entry = entry;
+        });
         renderCatalog();
+        renderDeviceList();
       })
       .catch(function () {
         document.getElementById('catalog-results').textContent =
@@ -536,10 +558,14 @@
       box.checked = !hasSiteMeter();
       var boxLabel = document.createElement('label');
       boxLabel.htmlFor = 'dev-site-meter';
-      boxLabel.textContent = 'This meter measures the whole home at the grid connection';
+      boxLabel.textContent = 'Measures house grid power';
       check.appendChild(box);
       check.appendChild(boxLabel);
+      var meterHelp = document.createElement('p');
+      meterHelp.className = 'connection-hint';
+      meterHelp.textContent = 'Turn on if this inverter has the CT clamps / meter measuring total grid import and export for the house.';
       fields.appendChild(check);
+      fields.appendChild(meterHelp);
     }
 
     // What an expert may change: the name, and the port and Unit ID the
@@ -706,12 +732,13 @@
 
   function deviceDetail(d) {
     var parts = [flow().addressOf(d.driver)];
-    if (d.driver.is_site_meter) parts.push('site meter');
+    if (d.driver.is_site_meter) parts.push('measures house grid power');
     if (d.driver.battery_capacity_wh) parts.push((d.driver.battery_capacity_wh / 1000).toFixed(1) + ' kWh battery');
     return parts.filter(Boolean).join(' · ');
   }
 
   function deviceState(d) {
+    if (d.tested === 'saved') return 'Saved on this box';
     return d.tested === 'ok'
       ? 'Connected' + (d.words ? ' · ' + d.words : '')
       : 'Not tested: it did not answer';
@@ -942,21 +969,23 @@
       html += '<div class="notice" id="review-site-meter">' + esc(SITE_METER_NEEDED) + '</div>';
     }
 
-    // HA
-    var haEnabled = document.getElementById('ha-enabled').checked;
+    // Home Assistant only when someone actually named a broker. An empty
+    // checkbox, or a port with no address, is not a configuration.
+    var haBroker = (document.getElementById('ha-broker').value || '').trim();
+    var haEnabled = document.getElementById('ha-enabled').checked && haBroker;
     if (haEnabled) {
-      var haBroker = document.getElementById('ha-broker').value;
-      var haPort = document.getElementById('ha-port').value;
+      var haPort = document.getElementById('ha-port').value || '1883';
       html += '<div class="review-section"><h3>Home Assistant</h3><div class="review-item">';
-      html += esc(haBroker) + ':' + esc(haPort);
+      html += 'Sends readings to the broker at ' + esc(haBroker) + ', port ' + esc(String(haPort)) + '.';
       html += '</div></div>';
     }
 
     // Price
     var priceProv = zone ? document.getElementById('price-provider').value : '';
     if (priceProv) {
+      var providerName = { sourceful: 'Sourceful', elprisetjustnu: 'elprisetjustnu', entsoe: 'ENTSO-E' }[priceProv] || priceProv;
       html += '<div class="review-section"><h3>Price</h3><div class="review-item">';
-      html += esc(priceProv) + ' / ' + esc(zone);
+      html += esc(providerName) + ' · ' + esc(zoneLabel(zone));
       html += '</div></div>';
     }
 
@@ -970,6 +999,158 @@
 
   // --- Save config ---
 
+  // A box that is only measuring cannot turn control on in the same save
+  // that first stores its site meter. Keep the meter, the app link and the
+  // rest of the saved settings, and leave control off for this save.
+  // Run again on a box with settings, the guide changes what it asks about
+  // and keeps the rest: chargers, cars, limits, the planner and the house
+  // password. Its devices are the ones the box had, as the owner left them
+  // in step 3.
+  function configToSave(cfg) {
+    return mergeSetup(liveConfig, cfg, measuring);
+  }
+
+  function mergeSetup(live, cfg, measuring) {
+    if (!live) return cfg;
+    var doc = JSON.parse(JSON.stringify(live));
+    delete doc.fixed_chargers;
+    // Core's defaults fill only what the box lacks; the name and the
+    // household clock are the guide's.
+    doc.site = Object.assign({}, cfg.site, doc.site || {}, { name: cfg.site.name });
+    if (cfg.site.time_zone) doc.site.time_zone = cfg.site.time_zone;
+    doc.fuse = cfg.fuse;
+    doc.drivers = cfg.drivers;
+    if (cfg.price) doc.price = Object.assign({}, doc.price || {}, cfg.price);
+    if (cfg.homeassistant) doc.homeassistant = cfg.homeassistant;
+    if (measuring) {
+      doc.planner = Object.assign({}, doc.planner || {}, cfg.planner);
+      doc.setup = Object.assign({}, doc.setup || {}, { measurement_only: true });
+    } else if (!doc.planner) {
+      doc.planner = cfg.planner;
+    }
+    return doc;
+  }
+
+  // The guide opens on what the box has: its name, connection, price area
+  // and devices.
+  var savedZone = '';
+  function startFromSaved(cfg) {
+    if (!cfg) return;
+    if (cfg.site && cfg.site.name) document.getElementById('site-name').value = cfg.site.name;
+    var fuse = cfg.fuse || {};
+    if (fuse.max_amps > 0) {
+      document.getElementById('fuse-amps').value = fuse.max_amps;
+      if (fuse.phases) document.getElementById('fuse-phases').value = String(fuse.phases);
+      if (fuse.voltage) document.getElementById('fuse-voltage').value = fuse.voltage;
+      customConnection();
+    }
+    var price = cfg.price || {};
+    var provider = document.getElementById('price-provider');
+    if (price.provider && Array.prototype.some.call(provider.options, function (o) { return o.value === price.provider; })) {
+      provider.value = price.provider;
+    }
+    savedZone = price.zone || '';
+    showSavedZone();
+    (cfg.drivers || []).forEach(function (driver) {
+      if (devices.some(function (d) { return d.driver.name === driver.name; })) return;
+      devices.push({ driver: JSON.parse(JSON.stringify(driver)), entry: { name: driver.name }, tested: 'saved', words: '' });
+    });
+    if (devices.length) loadCatalog();
+    renderDeviceList();
+  }
+
+  function showSavedZone() {
+    if (!savedZone) return;
+    var zone = null;
+    for (var i = 0; i < priceZones.length; i++) if (priceZones[i].code === savedZone) zone = priceZones[i];
+    if (zone) {
+      document.getElementById('price-country').value = zone.country;
+      fillZonesForCountry();
+      connectionHelp();
+    }
+    document.getElementById('price-zone').value = savedZone;
+  }
+
+  // Batteries the plan can command, by the name Core saved, in Wh.
+  function batteriesToControl() {
+    var out = {};
+    devices.forEach(function (d) {
+      if (!d.entry || d.entry.read_only || d.driver.battery_telemetry_only) return;
+      var caps = d.entry.capabilities || [];
+      if (caps.indexOf('battery') < 0 || !(d.driver.battery_capacity_wh > 0)) return;
+      out[d.driver.name] = d.driver.battery_capacity_wh;
+    });
+    return out;
+  }
+
+  // Tries the house password until the restarted box takes it, for about
+  // half a minute. Without it the overview asks, as before.
+  function signInOnceStarted(password) {
+    var tries = 0;
+    function attempt() {
+      return fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: password })
+      }).then(function (r) { return r.ok; }, function () { return false; }).then(function (ok) {
+        if (ok || ++tries >= 30) return;
+        return wait(1000).then(attempt);
+      });
+    }
+    return wait(1000).then(attempt);
+  }
+
+  function wait(ms) {
+    return new Promise(function (resolve) { setTimeout(resolve, ms); });
+  }
+
+  // After the meter is saved, ask Core to turn control on once that same
+  // meter has answered. A meter that does not answer leaves the box reading.
+  // Control is on only when GET /api/setup/plan says so. A dropped request,
+  // including the restart that follows, is not that answer.
+  function turnControlOn(cfg) {
+    var batteries = batteriesToControl();
+    if (!Object.keys(batteries).length) return Promise.resolve('no-battery');
+    return fetch('/api/setup/plan', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        confirmed: true,
+        price_zone: cfg.price && cfg.price.zone ? cfg.price.zone : '',
+        fuse_a: cfg.fuse.max_amps,
+        phases: cfg.fuse.phases,
+        batteries: batteries
+      })
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function () {
+        if (!r.ok) return 'waiting';
+        return pollPlan(0);
+      });
+    }).catch(function () { return 'waiting'; });
+  }
+
+  function pollPlan(tries) {
+    return fetch('/api/setup/plan', { cache: 'no-store' }).then(function (r) {
+      if (!r.ok) throw new Error('plan');
+      return r.json();
+    }).then(function (body) {
+      if (body && body.state === 'on') return 'started';
+      if (body && body.state === 'failed') return 'waiting';
+      if (tries > 40) return 'waiting';
+      return wait(2000).then(function () { return pollPlan(tries + 1); });
+    }).catch(function () {
+      if (tries > 40) return 'waiting';
+      return wait(2000).then(function () { return pollPlan(tries + 1); });
+    });
+  }
+
+  function measuringDetail(how) {
+    if (how === 'no-battery') {
+      return 'The equipment is saved and FTW is reading it. Control stays off because there is no battery FTW can command. Open Settings → Control to turn control on.';
+    }
+    return 'The equipment is saved and FTW is reading it. Control stays off until the meter has answered. When the numbers stay live, open Settings → Control, turn control on there, and save.';
+  }
+
   window.saveConfig = function () {
     if (!validateConnection()) return;
     if (needsSiteMeter()) return;
@@ -977,6 +1158,14 @@
     // live, and the owner adds devices later in Settings.
     var btn = document.getElementById('save-btn');
     var errEl = document.getElementById('save-error');
+    // A box that has started but did not show its settings (the sign-in
+    // was cancelled) would lose what the guide does not ask about.
+    if (!firstRun && !liveConfig) {
+      errEl.className = 'error-msg';
+      errEl.textContent = 'Sign in with the house password and open the guide again, so it keeps your settings.';
+      errEl.style.display = 'block';
+      return;
+    }
     var cfg = buildConfig();
     var asked = asksHousePassword();
     if (asked) {
@@ -992,12 +1181,14 @@
     }
     btn.disabled = true;
     btn.textContent = 'Saving...';
+    errEl.style.display = 'none';
+    var saved = configToSave(cfg);
 
     function postConfig() {
       return fetch('/api/config', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(cfg)
+        body: JSON.stringify(saved)
       });
     }
     (asked && !firstRun ? setHousePassword(password).then(postConfig) : postConfig())
@@ -1007,15 +1198,24 @@
         return r.json();
       })
       .then(function () {
+        if (!measuring) return 'started';
+        btn.textContent = 'Reading the meter...';
+        return turnControlOn(saved);
+      })
+      .then(function (how) {
         if (asked) {
           document.getElementById('house-password').value = '';
           document.getElementById('house-password-confirm').value = '';
-          document.getElementById('save-success-password').hidden = false;
         }
+        var detail = document.getElementById('save-success-detail');
+        if (detail && how !== 'started') detail.textContent = measuringDetail(how);
         document.getElementById('house-password-step').hidden = true;
         document.getElementById('save-actions').style.display = 'none';
         document.getElementById('save-success').style.display = 'block';
-        setTimeout(function () { window.location.href = '/'; }, 3000);
+        // A new box restarts with the password just chosen. Sign in with it
+        // here, so the overview does not ask for it again at once.
+        var signedIn = asked && firstRun ? signInOnceStarted(password) : wait(3000);
+        signedIn.then(function () { window.location.href = '/'; });
       })
       .catch(function (err) {
         btn.disabled = false;
@@ -1081,12 +1281,13 @@
       if (cur) cfg.price.currency = cur;
     }
 
-    // Home Assistant
-    var haEnabled = document.getElementById('ha-enabled').checked;
-    if (haEnabled) {
+    // Home Assistant. A ticked box with no broker address is not configured,
+    // so it is not saved and the review does not print a bare port.
+    var haBroker = document.getElementById('ha-broker').value.trim();
+    if (document.getElementById('ha-enabled').checked && haBroker) {
       cfg.homeassistant = {
         enabled: true,
-        broker: document.getElementById('ha-broker').value.trim(),
+        broker: haBroker,
         port: parseInt(document.getElementById('ha-port').value, 10) || 1883,
         username: document.getElementById('ha-user').value.trim(),
         password: document.getElementById('ha-pass').value
@@ -1133,6 +1334,7 @@
         });
         countryEl.addEventListener('change', fillZonesForCountry);
         fillZonesForCountry();
+        showSavedZone();
       })
       .catch(function () { /* the Swedish fallback list stays */ });
   }
@@ -1177,11 +1379,8 @@
   // /setup?step=3, the devices step). Clamp into the valid 1..TOTAL_STEPS range so a
   // hand-typed or stale param can't land on a non-existent step. Default to
   // step 1 when absent or unparseable.
-  //
-  // NOTE: this wizard's Save REPLACES config — it does not yet pre-load and
-  // merge the existing config, so deep-linking to a later step is navigation
-  // only, not a safe additive "add a device" flow. The dashboard copy is kept
-  // honest ("Run setup wizard") to match.
+  // Start FTW keeps the box's other settings (mergeSetup), so the devices
+  // step is a safe way to add a device.
   function initialStep() {
     var raw = new URLSearchParams(window.location.search).get('step');
     if (raw == null) return 1;

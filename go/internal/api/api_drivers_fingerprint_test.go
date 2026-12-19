@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/srcfl/ftw/go/internal/config"
+	"github.com/srcfl/ftw/go/internal/driverrepo"
 	"github.com/srcfl/ftw/go/internal/drivers"
 	"github.com/srcfl/ftw/go/internal/scanner"
 )
@@ -147,5 +148,37 @@ func TestEnrichScanWithFingerprints(t *testing.T) {
 	// Non-Modbus host is passed through with no matches attached.
 	if len(out[1].Matches) != 0 {
 		t.Errorf("mqtt device got matches = %+v, want none", out[1].Matches)
+	}
+}
+
+// A driver the signed channel has replaced is probed with the channel's
+// file, as it runs. The bundled solis.lua of a release has no fingerprint;
+// the channel's copy recognises the Solis. Probing the bundled copy left a
+// Solis hybrid on port 502 as "something FTW does not know yet".
+func TestEnrichScanProbesTheChannelsCopyOfADriver(t *testing.T) {
+	root := t.TempDir()
+	bundled := filepath.Join(root, "bundled")
+	if err := os.MkdirAll(bundled, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFingerprintDriver(t, bundled, "solis.lua", "Solis hybrid inverter", `"modbus"`, `return nil`)
+	repo := driverrepo.New(nil, root, nil)
+	channel := repo.EffectiveDir()
+	if err := os.MkdirAll(channel, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFingerprintDriver(t, channel, "solis.lua", "Solis hybrid inverter", `"modbus"`,
+		`return true, { make = "Ginlong Solis", confidence = 0.9 }`)
+
+	srv := New(&Deps{
+		DriverDir:        bundled,
+		DriverRepository: repo,
+		DriverModbusFactory: func(string, *config.ModbusConfig) (drivers.ModbusCap, error) {
+			return fakeModbus{}, nil
+		},
+	})
+	out := srv.enrichScanWithFingerprints([]scanner.FoundDevice{{IP: "192.168.68.120", Port: 502, Protocol: "modbus"}})
+	if len(out) != 1 || len(out[0].Matches) != 1 || out[0].Matches[0].Driver != "solis.lua" {
+		t.Fatalf("scan = %+v, want the channel's solis.lua to recognise the inverter", out)
 	}
 }

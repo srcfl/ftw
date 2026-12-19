@@ -23,7 +23,7 @@ import (
 )
 
 // runBootstrap serves the setup wizard when config.yaml does not exist yet.
-func runBootstrap(configPath, webDir, driverDir string) {
+func runBootstrap(configPath, webDir, driverDir, boxFile string) {
 	if homeAssistantIngressEnabled() {
 		slog.Info("no config found — starting setup wizard", "access", "Home Assistant ingress")
 	} else {
@@ -101,6 +101,9 @@ func runBootstrap(configPath, webDir, driverDir string) {
 	mux.HandleFunc("POST /api/config", bootstrapConfig(configPath, saveInitial, func() error { return execCurrentProcess(nil) }))
 
 	srv := newHTTPServer(":8080", secureBootstrapMutations(mux))
+	if !homeAssistantIngressEnabled() {
+		guardSelfPorts(8080, startPlainPortRedirect(8080, boxFile))
+	}
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		slog.Error("bootstrap server", "err", err)
 		os.Exit(1)

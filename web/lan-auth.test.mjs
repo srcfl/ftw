@@ -23,9 +23,8 @@ describe("lan-auth UI", () => {
     assert.match(index, /lan-auth\.js/);
   });
 
-  // A box with an owner and no house password refuses a change to who has
-  // access in the house password's realm (ADR 0014). The one sign-in opens,
-  // takes the claim code, and the request goes once more.
+  // A box with a house password refuses in its realm. The one sign-in
+  // opens, takes the password, and the request goes once more.
   it("opens the one sign-in on a refusal in its realm, then tries once more", async () => {
     const byId = {};
     const element = () => ({ classList: { add() {}, remove() {} }, style: {}, setAttribute() {}, focus() {} });
@@ -40,7 +39,7 @@ describe("lan-auth UI", () => {
       fetch: async (path, init) => {
         calls.push([path, init && init.body]);
         if (path === "/api/auth/login") {
-          signedIn = JSON.parse(init.body).password === "7K2PQ-9XM4D";
+          signedIn = JSON.parse(init.body).password === "house";
           return reply(signedIn ? 200 : 401, signedIn ? { status: "ok" } : { error: "invalid password" });
         }
         if (path === "/api/cloud/stats-policy") return reply(401, { error: "valid Bearer token required" }, 'Bearer realm="ftw-api"');
@@ -59,10 +58,12 @@ describe("lan-auth UI", () => {
     await new Promise((r) => setTimeout(r, 0));
     const modal = byId["lan-auth-modal"];
     assert.ok(modal, "the sign-in did not open");
-    assert.match(modal.innerHTML, /house password, or the claim code on the box\\?'s label if you have not set a password/);
+    assert.match(modal.innerHTML, /Type the house password\./);
+    // Without a house password nothing asks, so there is no code to type.
+    assert.doesNotMatch(modal.innerHTML, /claim code|box's label/i);
     // An owner at home reads no command for a terminal.
     assert.doesNotMatch(modal.innerHTML, /ftw claim|terminal|ssh/i);
-    byId["lan-auth-password"].value = "7K2PQ-9XM4D";
+    byId["lan-auth-password"].value = "house";
     byId["lan-auth-form"].onsubmit({ preventDefault() {} });
     assert.equal((await answer).status, 200);
     assert.deepEqual(calls.map((c) => c[0]), ["/api/auth/status", "/api/backups", "/api/auth/login", "/api/backups"]);
@@ -78,12 +79,11 @@ describe("lan-auth UI", () => {
     assert.doesNotMatch(system, /data-path="api\.lan_auth"/);
   });
 
-  // A box with an owner and no house password asks for the claim code
-  // (ADR 0014); the tab shows the box's own words, not "current password".
+  // The tab shows the box's own sign-in words, not "current password".
   it("shows the box's sign-in words, as Access does", () => {
     const failure = system.slice(system.indexOf("function lanFailureText"), system.indexOf("var lanOn"));
     const lanFailureText = new Function(failure + "; return lanFailureText;")();
-    const door = "Sign in first: with the house password, or with the claim code on the box's label if you have not set a password.";
+    const door = "Sign in first, with the house password.";
     assert.equal(lanFailureText(401, { error: door }), door);
     assert.equal(lanFailureText(401, { error: "valid LAN password required" }), "Sign in with the current house password first.");
   });

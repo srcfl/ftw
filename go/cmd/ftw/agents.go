@@ -129,6 +129,9 @@ type agentPorts struct {
 	// whether client goes with it.
 	notice func(kind, client string) bool
 
+	// storage says why the box cannot keep what it measures, for health.get.
+	storage func() *appproto.HealthStorage
+
 	// Filled in by startAppLink.
 	access *appuplink.AgentAccess
 	state  *appproto.AgentState

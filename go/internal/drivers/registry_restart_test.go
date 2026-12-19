@@ -730,9 +730,7 @@ func TestLegacyControlDriverRequiresDefaultMode(t *testing.T) {
 	src := `
 DRIVER = {
     id = "control_without_default",
-    controls = {
-        { id = "set_offset", input = { type = "number", min = -3, max = 3 } },
-    },
+    capabilities = { "heatpump" },
 }
 function driver_init(config) host.set_poll_interval(1000) end
 function driver_poll() return 1000 end

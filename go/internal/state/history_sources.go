@@ -49,12 +49,13 @@ type sourceCursor struct {
 	Start   int64
 	Sources HistorySources
 	// Held is each source's last known value. Its Missing names the sources
-	// not yet known since the cursor began. GridAt, PVAt and BatteryAt are
-	// when the site meter, PV and the battery were last known.
+	// not yet known since the cursor began. GridAt, PVAt, BatteryAt and
+	// V2XAt are when the site meter, PV, the battery and V2X were last known.
 	Held      *HistorySources `json:",omitempty"`
 	GridAt    int64           `json:",omitempty"`
 	PVAt      int64           `json:",omitempty"`
 	BatteryAt int64           `json:",omitempty"`
+	V2XAt     int64           `json:",omitempty"`
 }
 
 // sourceFlows pairs each source's flag with its value.
@@ -153,6 +154,9 @@ func (s *Store) recordSourceEnergyTx(ctx context.Context, tx *sql.Tx, p *History
 	if cur.Missing&MissingBattery == 0 {
 		last.BatteryAt = at
 	}
+	if cur.Missing&MissingV2X == 0 {
+		last.V2XAt = at
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO history_source_periods VALUES(?,?) ON CONFLICT(start_ms) DO UPDATE SET last_ms=excluded.last_ms`, last.Start, at); err != nil {
 		return err
 	}
@@ -168,15 +172,19 @@ func (s *Store) recordSourceEnergyTx(ctx context.Context, tx *sql.Tx, p *History
 	return err
 }
 
-// holdSourceIntervalTx holds the previous snapshot forward to this one. Do
-// not assign a newly arrived charger value to time before its receipt. A
-// source unknown in the snapshot keeps its last known value, the site meter
-// and the battery for at most the bridge budget. A battery port asleep at
-// its floor, or a BMS that stopped answering, has in fact stopped; holding
-// its last discharge longer counts it in Home use for hours. PV silent for
-// longer, or never seen since the cursor began, counts as the PV sources that
-// still read, 0 W when none does: an inverter under snow, or one that lost its
-// link while the meter still reads. Only two fully measured snapshots a safe
+// holdSourceIntervalTx holds the previous snapshot forward to this one;
+// across a process stop, with the battery this one read. Do not assign a
+// newly arrived charger value to time before its receipt. A
+// source unknown in the snapshot keeps its last known value, the site meter,
+// the battery and V2X for at most the bridge budget. A battery port asleep
+// at its floor, or a BMS or V2X charger that stopped answering, has in fact
+// stopped; holding its last discharge longer counts it in Home use for
+// hours. PV holds only across a missed read, maxLoadEstimateTickMS from its
+// last reading, as the minute rows keep it. Silent for longer, or never seen
+// since the cursor began, it counts as the PV sources that still read, 0 W
+// when none does: an inverter under snow, or one that lost its link while
+// the meter still reads. Holding it for the whole bridge booked solar the
+// panels never made into the day. Only two fully measured snapshots a safe
 // tick apart, of one topology and one process, make a measured interval; every
 // other interval carries EstimatedLoad, which readers never clear.
 // It returns the held or assumed sources the balance rejected.
@@ -187,16 +195,27 @@ func holdSourceIntervalTx(ctx context.Context, tx *sql.Tx, last sourceCursor, cu
 	for flag, w := range flows {
 		switch {
 		case v.Missing&flag == 0:
-		case flag == MissingPV && (last.Held == nil || last.Held.Missing&flag != 0 || cur.AtMS-last.PVAt > maxSourceBridgeMS):
+		case flag == MissingPV && (last.Held == nil || last.Held.Missing&flag != 0 || cur.AtMS-last.PVAt > maxLoadEstimateTickMS):
 			// The snapshot's PV is what still reads, 0 W when nothing does.
 			held |= flag
 		case last.Held == nil || last.Held.Missing&flag != 0 || flag == MissingGrid && cur.AtMS-last.GridAt > maxSourceBridgeMS ||
-			flag == MissingBattery && cur.AtMS-last.BatteryAt > maxSourceBridgeMS:
+			flag == MissingBattery && cur.AtMS-last.BatteryAt > maxSourceBridgeMS ||
+			flag == MissingV2X && cur.AtMS-last.V2XAt > maxSourceBridgeMS:
 			missing, *w = missing|flag, 0
 		default:
 			*w = *sourceFlows(last.Held)[flag]
 			held |= flag
 		}
+	}
+	// Core hands the battery back to its own control as it stops, and it
+	// returns to self-consumption within seconds. Across a stop, the
+	// battery is what it reads after it, and its change flows through the
+	// site meter. Everything else is as before the stop: the first full
+	// snapshot after a restart comes as a charger reconnects, which can
+	// pause the car for a few seconds.
+	if cur.Stopped && cur.AtMS-v.AtMS > maxLoadEstimateTickMS && cur.Missing&MissingBattery == 0 && missing&(MissingGrid|MissingBattery) == 0 {
+		v.GridW += cur.BatteryW - v.BatteryW
+		v.BatteryW = cur.BatteryW
 	}
 	// A household never feeds the site. If a held value says it does, the
 	// source changed while unknown, such as a charger that finished, or PV
@@ -316,6 +335,14 @@ func (s *Store) sourcePeriods(ctx context.Context, from, to int64) ([][2]int64, 
 	return out, rows.Err()
 }
 
+// maxSourceSkewW is how far below zero a bucket's mean Home use may fall
+// from sources read a few seconds apart. At a plan step the battery or
+// charger reports its new power a tick or two before the site meter: 2 s of
+// a 3 kW step is 100 W over a minute. Such a bucket counts 0 W, an estimate
+// that training leaves out. Further below zero is production FTW cannot
+// see, and Home use stays unknown.
+const maxSourceSkewW = 100.0
+
 type sourceLoadBucket struct {
 	start, width, first, last, covered, n int64
 	wh                                    float64
@@ -346,8 +373,15 @@ func (s *Store) sourceLoadBucketsLimited(ctx context.Context, from, to, width in
 			return false
 		}
 		// A partial tail stays live-only; never pad missing time with zero.
-		if b.covered != b.width || b.first != b.start || b.last != b.start+b.width || b.wh < 0 || !finiteHistoryValue(b.wh) {
+		if b.covered != b.width || b.first != b.start || b.last != b.start+b.width || !finiteHistoryValue(b.wh) {
 			b.missing |= MissingLoad
+		}
+		if b.wh < 0 {
+			if b.missing&MissingPower == 0 && -b.wh*3600000/float64(b.width) <= maxSourceSkewW {
+				b.wh, b.missing = 0, b.missing|EstimatedLoad
+			} else {
+				b.missing |= MissingLoad
+			}
 		}
 		if limit == 0 || b.covered > 0 && b.missing&MissingPower == 0 {
 			out = append(out, *b)

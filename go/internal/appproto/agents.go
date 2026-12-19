@@ -911,8 +911,7 @@ func (h *Handler) onDriversGet(env Envelope) error {
 			Src: h.srcID(s.ID), Kind: s.Kind, State: string(sourceState(s, up)), AgeMs: age,
 		})
 	}
-	// What each can be told to do. A driver that measures nothing the box
-	// counts, such as a heat pump, is here for its controls alone.
+	// What each can be told to do.
 	if h.cfg.SiteControls != nil {
 		for _, t := range h.cfg.SiteControls.Targets("") {
 			src := h.srcID(t.Driver)
@@ -922,7 +921,6 @@ func (h *Handler) onDriversGet(env Envelope) error {
 				out.Drivers = append(out.Drivers, protocol.DriverState{Src: src, Kind: "driver", State: string(t.State), AgeMs: t.AgeMs})
 			}
 			out.Drivers[i].Takes = t.Takes
-			out.Drivers[i].Controls = t.Controls
 		}
 	}
 	return h.sendBulk(protocol.MsgDrivers, env.ID, out)
@@ -936,7 +934,24 @@ type Health struct {
 	Drivers           map[string]int `cbor:"drivers"`
 	Meter             *HealthMeter   `cbor:"meter,omitempty"`
 	DispatchBlockedBy []string       `cbor:"dispatchBlockedBy"`
+	// Storage is there only while the box cannot keep what it measures.
+	Storage *HealthStorage `cbor:"storage,omitempty"`
 }
+
+// HealthStorage says, in words for the owner, that the box's card or disk
+// fails, and what to do. Control does not stop for it.
+type HealthStorage struct {
+	State   string `cbor:"state"` // StorageFailing or StorageDamaged
+	SinceMs int64  `cbor:"sinceMs,omitempty"`
+	Says    string `cbor:"says"`
+	Do      string `cbor:"do"`
+}
+
+// HealthStorage states.
+const (
+	StorageFailing = "failing" // writes fail now
+	StorageDamaged = "damaged" // the disk check found damage
+)
 
 // HealthMeter is the site meter's freshness.
 type HealthMeter struct {
@@ -979,6 +994,9 @@ func (h *Handler) onHealthGet(env Envelope) error {
 	for _, name := range snap.DispatchBlockedBy {
 		// Names stay home: a blocked source goes by its agent id.
 		out.DispatchBlockedBy = append(out.DispatchBlockedBy, h.srcID(name))
+	}
+	if h.cfg.Storage != nil {
+		out.Storage = h.cfg.Storage()
 	}
 	return h.sendBulk(protocol.MsgHealth, env.ID, out)
 }

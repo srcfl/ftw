@@ -13,14 +13,12 @@ import (
 	"github.com/srcfl/ftw/go/internal/appproto"
 	"github.com/srcfl/ftw/go/internal/config"
 	"github.com/srcfl/ftw/go/internal/control"
-	"github.com/srcfl/ftw/go/internal/drivercontrol"
-	"github.com/srcfl/ftw/go/internal/drivers"
 	"github.com/srcfl/ftw/go/internal/telemetry"
 	"github.com/srcfl/ftw/go/protocol"
 )
 
-// What the box page and a session both do with the batteries, the solar, the
-// site's limits and a driver's controls (appproto.SiteControls). The page's
+// What the box page and a session both do with the batteries, the solar and
+// the site's limits (appproto.SiteControls). The page's
 // routes answer from the same calls, so neither door has rules of its own.
 
 var _ appproto.SiteControls = (*Server)(nil)
@@ -106,18 +104,6 @@ func (s *Server) Targets(op string) []appproto.ControlTarget {
 		}
 		if wants(appproto.OpPVHold) && s.limitableSolar(d.Name) {
 			t.Takes = append(t.Takes, appproto.OpPVHold)
-		}
-		// The declaration is read from the driver's file, so only for an op
-		// that needs it.
-		if wants(appproto.OpDriverControl) {
-			for _, c := range s.driverControls(d.Name) {
-				t.Controls = append(t.Controls, protocol.DriverControl{ID: c.ID, Label: c.Label, Type: c.Input.Type,
-					Min: c.Input.Min, Max: c.Input.Max, Step: c.Input.Step, Unit: c.Input.Unit,
-					Default: c.Input.Default, Options: c.Input.Options})
-			}
-			if len(t.Controls) > 0 {
-				t.Takes = append(t.Takes, appproto.OpDriverControl)
-			}
 		}
 		if len(t.Takes) == 0 {
 			continue
@@ -330,6 +316,9 @@ func (s *Server) applyLimits(l appproto.SiteLimits) error {
 	if l.PeakLimitW != nil {
 		err = s.deps.Ctrl.CheckPeakLimit(*l.PeakLimitW)
 	}
+	if err == nil && l.GridTargetW != nil {
+		err = s.deps.Ctrl.CheckGridTarget(*l.GridTargetW)
+	}
 	s.deps.CtrlMu.Unlock()
 	if err != nil {
 		return badLimit(err.Error())
@@ -380,91 +369,6 @@ func (s *Server) applyLimits(l appproto.SiteLimits) error {
 		s.deps.MPC.RequestReplan("import_ceiling_changed")
 	}
 	return nil
-}
-
-// ---- driver controls ----
-
-// findControl is a control the configured driver declares, or why it cannot
-// be commanded.
-func (s *Server) findControl(name, id string) (drivers.CatalogControl, error) {
-	if cfg, ok := s.configuredDriver(name); ok && cfg.ObserveOnly {
-		return drivers.CatalogControl{}, notReady(http.StatusForbidden, "observe_only", "driver is observe_only and cannot be controlled")
-	}
-	declared := s.driverControls(name)
-	if len(declared) == 0 {
-		return drivers.CatalogControl{}, notReady(http.StatusNotFound, "no_controls", "driver declares no controls")
-	}
-	for _, c := range declared {
-		if c.ID == id {
-			return c, nil
-		}
-	}
-	return drivers.CatalogControl{}, &appproto.ControlRefusal{Code: protocol.ErrUnknownOp, Arg: "control",
-		Msg: "unknown control", Status: http.StatusBadRequest}
-}
-
-// controlSendRefusal says why a driver did not take a control.
-func (s *Server) controlSendRefusal(name string, err error) error {
-	switch {
-	case errors.Is(err, drivers.ErrActuationHeld):
-		return notReady(http.StatusConflict, "off_grid", err.Error())
-	case errors.Is(err, drivers.ErrObserveOnly):
-		return notReady(http.StatusForbidden, "observe_only", err.Error())
-	case errors.Is(err, drivers.ErrControlBlocked):
-		return notReady(http.StatusConflict, "control_blocked", err.Error())
-	}
-	if s.deps.Registry != nil {
-		if _, running := s.deps.Registry.ControlStatus(name); !running {
-			return notReady(http.StatusNotFound, "not_running", "driver not running")
-		}
-	}
-	return err
-}
-
-// PrepareDriverControl checks a control and its value, which the caller has
-// held to the declaration already, and returns the send.
-func (s *Server) PrepareDriverControl(name, id string, value any, hold time.Duration) (func(context.Context) error, error) {
-	c, err := s.findControl(name, id)
-	if err != nil {
-		return nil, err
-	}
-	if s.deps.Registry == nil {
-		return nil, notReady(http.StatusServiceUnavailable, "starting", "driver registry not available")
-	}
-	switch n := value.(type) {
-	case int64:
-		value = float64(n)
-	case uint64:
-		value = float64(n)
-	}
-	body, err := controlPayload(c, value)
-	if err != nil {
-		return nil, err
-	}
-	return func(ctx context.Context) error {
-		var sent error
-		s.controlHolds.Send(ctx, name, c.ID, value, body, hold, func(_ drivercontrol.Hold, err error) {
-			if err != nil {
-				sent = s.controlSendRefusal(name, err)
-			}
-		})
-		return sent
-	}, nil
-}
-
-// PrepareDriverRelease hands a device back to its own control.
-func (s *Server) PrepareDriverRelease(name string) (func(context.Context) error, error) {
-	if s.deps.Registry == nil {
-		return nil, notReady(http.StatusServiceUnavailable, "starting", "driver registry not available")
-	}
-	return func(context.Context) error {
-		// Its own deadline, as the page's route: a caller that leaves must
-		// not cut a release short.
-		if err := s.SendDriverDefault(context.Background(), name); err != nil {
-			return s.controlSendRefusal(name, err)
-		}
-		return nil
-	}, nil
 }
 
 // ---- battery self-test ----

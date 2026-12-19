@@ -76,9 +76,6 @@ type Config struct {
 	// a box that pushes it only after a command.
 	PlanChargers PlanChargers
 	PlanFeed     *PlanFeed
-	// PlanHeat puts each heat zone's plan on the plan, or nil on a box that
-	// plans no heat.
-	PlanHeat PlanHeat
 
 	// Caller is whose session this is. Required: a session always belongs to
 	// one enrolled device, and a handler that does not know which one cannot
@@ -117,6 +114,9 @@ type Config struct {
 	// Views live.get and loadpoints.get. Each read answers E_UNAVAILABLE
 	// without its ports.
 	Logs LogSource
+	// Storage says why the box cannot keep what it measures, for health.get,
+	// or nil while it can. Nil leaves it out.
+	Storage func() *HealthStorage
 	// Journal serves events.get: the control journal and notifications.
 	Journal   JournalSource
 	Redactor  func() *redact.Redactor
@@ -1135,7 +1135,7 @@ func (h *Handler) runCmd(ctx context.Context, cmd Cmd, by string) error {
 		return h.batteryHold(cmd, uptimeMs)
 	case OpPVHold:
 		return h.pvHold(cmd, uptimeMs)
-	case OpSiteLimitsSet, OpDriverControl, OpBatterySelfTestStart:
+	case OpSiteLimitsSet, OpBatterySelfTestStart:
 		return h.runControl(cmd, uptimeMs)
 	case OpPlannerPrefsSet:
 		return h.setPlannerPrefs(cmd, uptimeMs)
@@ -1331,9 +1331,6 @@ func (h *Handler) readPlan() Plan {
 		if h.cfg.PlanChargers != nil {
 			body.Chargers = h.cfg.PlanChargers.PlanChargers(h.cfg.Clock.Now())
 		}
-		if h.cfg.PlanHeat != nil {
-			body.Heat = h.cfg.PlanHeat.PlanHeat(h.cfg.Clock.Now())
-		}
 		if attempt == 3 || h.cfg.Plans.Latest() == plan {
 			return body
 		}
@@ -1358,15 +1355,6 @@ func (h *Handler) writePlan(id *uint32, skipSame bool) error {
 			}
 		}
 	}
-	if h.isAgent() && len(body.Heat) > 0 {
-		// A zone's name is the owner's word for a room; an agent gets an
-		// opaque id instead, as for a charger.
-		body.Heat = slices.Clone(body.Heat)
-		for i := range body.Heat {
-			body.Heat[i].ID = h.agentHeatZoneID(body.Heat[i].ID)
-			body.Heat[i].Name = ""
-		}
-	}
 	same := body
 	same.UptimeMs = 0
 	raw, err := Marshal(same)
@@ -1381,14 +1369,12 @@ func (h *Handler) writePlan(id *uint32, skipSame bool) error {
 	// The optimizer plans further than the wire carries: 193 fifteen-minute
 	// slots encode to ~17 kB and the largest bulk bucket is 16 kB. Send the
 	// nearest slots that fit and drop the far tail — the app shows twelve
-	// hours, and slots two days out are a guess about a guess. Each heat
-	// zone's far slots go with them. The plan's own slots are cut only while
+	// hours, and slots two days out are a guess about a guess. The plan's own slots are cut only while
 	// the plan would not fit without the chargers' slots and cost, so those
 	// never cost the plan a slot: it keeps what it kept before chargers
 	// carried them. A charger's slots end with the plan's, then lose their
 	// far end until the plan fits, to none if they must; the cost goes after
-	// them. Then the far windows of each charger, and last each heat zone's
-	// far slots, as before. What must never happen is the alternative: an
+	// them. Then the far windows of each charger. What must never happen is the alternative: an
 	// encode error here used to kill the whole session, which the app
 	// experienced as "the box hangs up whenever I open the plan".
 	cut := false
@@ -1409,39 +1395,22 @@ func (h *Handler) writePlan(id *uint32, skipSame bool) error {
 			return nil
 		}
 		if !cut {
-			// Cutting changes the chargers and heat zones, and their
-			// source may hand every session the same slice.
-			body.Chargers, body.Heat, cut = slices.Clone(body.Chargers), slices.Clone(body.Heat), true
+			// Cutting changes the chargers, and their source may hand
+			// every session the same slice.
+			body.Chargers, cut = slices.Clone(body.Chargers), true
 		}
 		switch {
 		case len(body.Slots) > 1 && !fitsBulk(id, withoutCarDetail(body)):
 			body.Slots = body.Slots[:len(body.Slots)*3/4]
-			trimHeat(body.Heat)
 			last := body.Slots[len(body.Slots)-1]
 			endChargerSlots(body.Chargers, last.StartMs+last.DurationMs)
 		case trimChargerSlots(body.Chargers):
 		case dropChargerCost(body.Chargers):
 		case trimWindows(body.Chargers):
-		case trimHeat(body.Heat):
 		default:
 			return fmt.Errorf("appproto: a plan of one slot and one window per charger does not fit any bulk bucket")
 		}
 	}
-}
-
-// trimHeat drops the far quarter of each heat zone's slots, keeping the
-// next one, and reports whether anything went.
-func trimHeat(zones []PlanHeatZone) bool {
-	trimmed := false
-	for i := range zones {
-		if n := min(len(zones[i].Values), len(zones[i].ElecWh)); n > 1 {
-			keep := max(1, n*3/4)
-			zones[i].Values = zones[i].Values[:keep]
-			zones[i].ElecWh = zones[i].ElecWh[:keep]
-			trimmed = true
-		}
-	}
-	return trimmed
 }
 
 // fitsBulk says whether plan p fits a bulk bucket.

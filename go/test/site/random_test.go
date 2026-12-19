@@ -370,10 +370,8 @@ func worstSignedA(r *sample) float64 {
 	return w
 }
 
-// chargeNowChanges says, for each Charge now in the run's plan, whether it
-// asked for a power or phase mode other than the Charge now before it.
-// Without a plan every Charge now counts as a change.
-func (d *runData) chargeNowChanges() []bool {
+// planActions is the run's plan's actions, or nil without a plan.
+func (d *runData) planActions() []ftwAction {
 	b, err := os.ReadFile(filepath.Join(d.dir, "plan.json"))
 	if d.dir == "" || err != nil {
 		return nil
@@ -382,14 +380,42 @@ func (d *runData) chargeNowChanges() []bool {
 	if json.Unmarshal(b, &p) != nil {
 		return nil
 	}
+	return p.Actions
+}
+
+// chargeNowChanges says, for each Charge now in the run's plan, whether it
+// asked for a power or phase mode other than the Charge now before it.
+// Without a plan every Charge now counts as a change.
+func (d *runData) chargeNowChanges() []bool {
 	var out []bool
 	var last *ftwAction
-	for i, a := range p.Actions {
+	actions := d.planActions()
+	for i, a := range actions {
 		if a.Do != "charge_now" {
 			continue
 		}
 		out = append(out, last == nil || last.W != a.W || last.PhaseMode != a.PhaseMode)
-		last = &p.Actions[i]
+		last = &actions[i]
+	}
+	return out
+}
+
+// actionsOf pairs each mark FTW's label names with the plan's actions of
+// that kind, in order: the times the run made them. Without a plan, none.
+func (d *runData) actionsOf(do string) []ftwAction {
+	var plan []ftwAction
+	for _, a := range d.planActions() {
+		if a.Do == do {
+			plan = append(plan, a)
+		}
+	}
+	var out []ftwAction
+	for _, mk := range d.allMarks {
+		if mk.Label == "ftw:"+do && len(out) < len(plan) {
+			a := plan[len(out)]
+			a.AtS = mk.T
+			out = append(out, a)
+		}
 	}
 	return out
 }
@@ -555,7 +581,10 @@ func judgeInvariants(d *runData) (metrics, []criterion) {
 	// phase or more toward import (dir +1) or export (dir -1) while the
 	// inverter ran. An order moved while the inverter is out reaches no
 	// battery. While Core is down or has no order yet the inverter keeps
-	// the last one, so a missing order keeps it too.
+	// the last one, so a missing order keeps it too. At the floor FTW must
+	// end a discharge (check 6), so ending it there is the floor's doing:
+	// only an order past 0 toward charging counts as a move toward import
+	// (seed 208067).
 	batMovedIn := func(a, b float64, over bool, dir float64) bool {
 		prev, ok := 0.0, false
 		for _, r := range d.samples {
@@ -570,7 +599,11 @@ func judgeInvariants(d *runData) (metrics, []criterion) {
 				continue
 			}
 			running := !during(inverterOut, r.T) && (r.Bat.Running == nil || *r.Bat.Running)
-			if ok && has && r.T > a && dir*(w-prev) >= 0.5*3*volt && running && (!over || maxAbsI(r) > fuse) {
+			from := prev
+			if dir > 0 && r.Bat.SoCPct <= floorPct {
+				from = math.Max(prev, 0)
+			}
+			if ok && has && r.T > a && dir*(w-from) >= 0.5*3*volt && running && (!over || maxAbsI(r) > fuse) {
 				return true
 			}
 			prev, ok = w, true
@@ -788,7 +821,9 @@ func judgeInvariants(d *runData) (metrics, []criterion) {
 	// the car is idle with room, so it starts when the cut car stops. A
 	// cut with room is FTW's doing and starts nothing. While Core is down
 	// the count stops. Only a fault of the meter or of the charger excuses
-	// an idle car.
+	// an idle car. Room is what Core counts as room: below the fuse, less
+	// battery discharge the car may not build on, and below an import
+	// ceiling (roomA, ceilingRoom).
 	var holds []eventWindow
 	var graceFrom []float64
 	var holdFrom float64
@@ -811,9 +846,6 @@ func judgeInvariants(d *runData) (metrics, []criterion) {
 			}
 		}
 	}
-	// roomA is the room below the fuse for the car, Core's line; 6 A is
-	// the car's minimum on three phases.
-	roomA := func(r *sample) float64 { return fuse - (maxAbsI(r) - carW(r, 0)/(3*volt)) }
 	// While Core is down nothing can start the car.
 	var down []eventWindow
 	for i, mk := range d.allMarks {
@@ -828,6 +860,68 @@ func judgeInvariants(d *runData) (metrics, []criterion) {
 			}
 		}
 		down = append(down, eventWindow{mk.T, up})
+	}
+	// The battery discharge that is no room for the car: where the owner
+	// has not let the battery cover the car (battery_covers_ev), Core
+	// counts the discharge it ordered, as far as the inverter delivers it,
+	// as load on every phase alike (control.evBatteryDischargeW). A car
+	// that started on it would charge on the battery's energy. Core's last
+	// order holds until its next; a restart forgets it.
+	noRoomW := make(map[*sample]float64)
+	lastOrderW := 0.0
+	for _, r := range d.samples {
+		if within(down, r.T, 0) {
+			lastOrderW = 0
+		}
+		if w, ok := dispatchW(r); ok {
+			lastOrderW = w
+		}
+		if r.Status != nil && r.Status.BatteryCoversEV != nil && !*r.Status.BatteryCoversEV {
+			noRoomW[r] = math.Min(math.Max(0, -lastOrderW), math.Max(0, -r.BatW))
+		}
+	}
+	// roomA is the room below the fuse for the car, Core's line; 6 A is
+	// the car's minimum on three phases. A phase counts at its 60 s heat
+	// while that is over the fuse, as Core's start reads it
+	// (fuseHeat.startLevelA): a real overage blocks a start until the
+	// fuse has cooled.
+	roomA := func(r *sample) float64 {
+		level := 0.0
+		for k, a := range r.PhaseA {
+			a = math.Abs(a)
+			if r.HeatA[k] > fuse {
+				a = math.Max(a, r.HeatA[k])
+			}
+			level = math.Max(level, a)
+		}
+		return fuse - (level - carW(r, 0)/(3*volt) + noRoomW[r]/(3*volt))
+	}
+	// Under an import ceiling the car's minimum for the Charge now's
+	// phases must also fit below it, on what the site imports without the
+	// car and with that discharge. Core's limit moves around the ceiling
+	// with the hour's budget, so the verdict asks a step of the car more.
+	ceilings, requests := d.actionsOf("ceiling"), d.actionsOf("charge_now")
+	ceilingRoom := func(r *sample) bool {
+		ceilingW := 0.0
+		for _, a := range ceilings {
+			if a.AtS <= r.T {
+				ceilingW = a.CeilingW
+			}
+		}
+		if ceilingW <= 0 {
+			return true
+		}
+		phases := 3.0
+		for _, a := range requests {
+			if a.AtS <= r.T {
+				phases = 3
+				if a.PhaseMode == "1p" {
+					phases = 1
+				}
+			}
+		}
+		needW := (6 + 1) * phases * volt // the minimum and a 1 A step
+		return ceilingW-(r.MeterW-carW(r, 0)+noRoomW[r]) >= needW
 	}
 	// The car may stand idle with room for Core's dwell, the charger's
 	// command and startup time and a tick, plus the 2 s for the meter and
@@ -849,7 +943,7 @@ func judgeInvariants(d *runData) (metrics, []criterion) {
 			if i > 0 && regrace(ws[i-1].T, r.T) {
 				run4 = 0
 			}
-			bad := carW(r, 0) < 0.5*1380 && roomA(r) >= 6 && !within(chargerFaults, r.T, 30) && !within(down, r.T, 0)
+			bad := carW(r, 0) < 0.5*1380 && roomA(r) >= 6 && ceilingRoom(r) && !within(chargerFaults, r.T, 30) && !within(down, r.T, 0)
 			if bad && i > 0 {
 				run4 += r.T - ws[i-1].T
 				idle = math.Max(idle, run4)
@@ -917,7 +1011,11 @@ func judgeInvariants(d *runData) (metrics, []criterion) {
 	forcedS, pastS, timersS, run8, from8 := 0.0, 0.0, 0.0, 0.0, 0.0
 	for i, r := range run {
 		w, ok := dispatchW(r)
-		stray := math.Abs(batOrder(r)) > 50 && !within(inverterOut, r.T, 0)
+		// An inverter that does not run drives no battery, whatever its
+		// registers hold (seed 208040: the house kept it stopped past its
+		// outage).
+		running := r.Bat.Running == nil || *r.Bat.Running
+		stray := math.Abs(batOrder(r)) > 50 && running && !within(inverterOut, r.T, 0)
 		if !within(down, r.T, 0) {
 			stray = stray && r.Status != nil && (!ok || math.Abs(w) <= 50)
 		}
