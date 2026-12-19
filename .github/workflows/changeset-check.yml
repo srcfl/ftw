@@ -36,7 +36,7 @@ concurrency:
 jobs:
   changeset-required:
     name: changeset present (or auto-exempt)
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","mira"]') || 'ubuntu-latest' }}
     steps:
       - name: Short-circuit on auto-generated Version PR
         id: version_pr
@@ -84,7 +84,8 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: '22'
-          cache: npm
+          # mira keeps ~/.npm on disk; saving to GitHub's cache took minutes there.
+          cache: ${{ !(github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'npm' || '' }}
           cache-dependency-path: package-lock.json
 
       - name: Reject Core major bumps
@@ -211,7 +212,8 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: '22'
-          cache: npm
+          # mira keeps ~/.npm on disk; saving to GitHub's cache took minutes there.
+          cache: ${{ !(github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'npm' || '' }}
           cache-dependency-path: package-lock.json
 
       - name: Install Changesets dependencies
