@@ -172,10 +172,9 @@ func (s *Store) recordSourceEnergyTx(ctx context.Context, tx *sql.Tx, p *History
 	return err
 }
 
-// holdSourceIntervalTx holds the previous snapshot forward to this one, or,
-// across a process stop, the sources this one read back over the stop.
-// Outside a stop, do not assign a newly arrived charger value to time before
-// its receipt. A
+// holdSourceIntervalTx holds the previous snapshot forward to this one;
+// across a process stop, with the battery this one read. Do not assign a
+// newly arrived charger value to time before its receipt. A
 // source unknown in the snapshot keeps its last known value, the site meter,
 // the battery and V2X for at most the bridge budget. A battery port asleep
 // at its floor, or a BMS or V2X charger that stopped answering, has in fact
@@ -193,19 +192,6 @@ func holdSourceIntervalTx(ctx context.Context, tx *sql.Tx, last sourceCursor, cu
 	v := last.Sources
 	var missing, held, rejected HistoryMissing
 	flows := sourceFlows(&v)
-	// Core hands every device back to its own control as it stops: the
-	// battery returns to self-consumption within seconds, and the grid
-	// moves with it. Across a stop, the first readings after it are what
-	// the site did; the last ones before it are not. A source the first
-	// snapshot lacks keeps the hold below.
-	if cur.Stopped && cur.AtMS-v.AtMS > maxLoadEstimateTickMS {
-		for flag, w := range sourceFlows(&cur.HistorySources) {
-			if cur.Missing&flag == 0 {
-				*flows[flag] = *w
-				v.Missing &^= flag
-			}
-		}
-	}
 	for flag, w := range flows {
 		switch {
 		case v.Missing&flag == 0:
@@ -220,6 +206,16 @@ func holdSourceIntervalTx(ctx context.Context, tx *sql.Tx, last sourceCursor, cu
 			*w = *sourceFlows(last.Held)[flag]
 			held |= flag
 		}
+	}
+	// Core hands the battery back to its own control as it stops, and it
+	// returns to self-consumption within seconds. Across a stop, the
+	// battery is what it reads after it, and its change flows through the
+	// site meter. Everything else is as before the stop: the first full
+	// snapshot after a restart comes as a charger reconnects, which can
+	// pause the car for a few seconds.
+	if cur.Stopped && cur.AtMS-v.AtMS > maxLoadEstimateTickMS && cur.Missing&MissingBattery == 0 && missing&(MissingGrid|MissingBattery) == 0 {
+		v.GridW += cur.BatteryW - v.BatteryW
+		v.BatteryW = cur.BatteryW
 	}
 	// A household never feeds the site. If a held value says it does, the
 	// source changed while unknown, such as a charger that finished, or PV

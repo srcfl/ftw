@@ -334,10 +334,11 @@ func TestLoadRunMarksTheSecondBeforeAFailedPoll(t *testing.T) {
 
 // Core stops for 30 s in a 5 kW house. The battery takes over 20 s into
 // the stop and runs on its own until 5 s after Core is back. Core books
-// the stop with what it reads after it, the battery's 5 kW: the day
-// counts 20 s more discharge and less import than the house. That is
-// the convention's estimate, not energy counted twice.
-func TestHistoryVerdictBooksAStopWithTheReadingsAfterIt(t *testing.T) {
+// the stop with the battery it reads after it, 5 kW, and that change
+// through the meter: the day counts 20 s more discharge and less import
+// than the house. That is the convention's estimate, not energy counted
+// twice.
+func TestHistoryVerdictBooksAStopWithTheBatteryAfterIt(t *testing.T) {
 	sec := func(i int, s *sample) {
 		s.MeterW = 5000
 		if i >= 320 && i < 335 {
