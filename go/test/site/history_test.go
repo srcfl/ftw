@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 )
 
@@ -143,6 +144,11 @@ type houseMinute struct {
 	fresh    bool    // a second before Core had read every driver once since a start
 	evStep   bool    // a charger stepped by over 1 kW
 	evStepWh float64 // what its steps may book as Home use
+	// The seconds Core answered: a minute row is the mean of what Core
+	// read in it, and Core reads nothing while it is stopped.
+	upSecs               int
+	upMeter, upPV, upBat float64
+	unknowable           bool // a held source moved: Core cannot know Home use (histHolds)
 }
 
 func (m *houseMinute) mean(sum float64) float64 { return sum / float64(m.secs) }
@@ -155,18 +161,185 @@ func meterRead(r *sample) bool {
 	return ok && d.Status == "ok"
 }
 
-// inverterRead is whether every battery or solar driver read: every driver
-// but the meter and the chargers, which the rig names by their serials.
-func inverterRead(r *sample) bool {
+// histFreshMS is how old a polled driver's last reading may be for Core
+// to count it as read. Core polls the meter and the inverters every second
+// and holds a source from its first missed poll (cmd/ftw historySources);
+// a driver whose Modbus reads time out keeps its status "ok" for its first
+// three failed polls, some 30 s, so the status alone misses the start of a
+// silence.
+const histFreshMS = 3000.0
+
+// histRead is whether Core has a fresh reading from driver name in r. A
+// charger reports over OCPP every 10 s; its status is all there is.
+func histRead(r *sample, name string) bool {
 	if r.Status == nil {
 		return false
 	}
-	for name, d := range r.Status.Drivers {
-		if (name == "sungrow" || name == "sungrow2" || name == "solar") && d.Status != "ok" {
+	d, ok := r.Status.Drivers[name]
+	if !ok || d.Status != "ok" {
+		return false
+	}
+	polled := name == "meter" || histInverter(name)
+	return !polled || d.LastOKAgeMS == nil || *d.LastOKAgeMS <= histFreshMS
+}
+
+func histInverter(name string) bool {
+	return name == "sungrow" || name == "sungrow2" || name == "solar"
+}
+
+// histAllRead is allRead with every polled driver's reading fresh.
+func histAllRead(r *sample) bool {
+	if !allRead(r) {
+		return false
+	}
+	for name := range r.Status.Drivers {
+		if !histRead(r, name) {
 			return false
 		}
 	}
 	return true
+}
+
+// histInverterRead is whether Core has a fresh reading from every battery
+// or solar driver: every driver but the meter and the chargers, which the
+// rig names by their serials.
+func histInverterRead(r *sample) bool {
+	if r.Status == nil {
+		return false
+	}
+	for name := range r.Status.Drivers {
+		if histInverter(name) && !histRead(r, name) {
+			return false
+		}
+	}
+	return true
+}
+
+// histHold is what the convention's hold may book in one second beyond the
+// house, in Wh per flow, and whether Home use is knowable then.
+type histHold struct {
+	imp, exp, pv, chg, dis, load float64
+	unknowable                   bool
+}
+
+// histHolds replays the holds Core may make (state/history_sources.go
+// holdSourceIntervalTx) against the house. Core cannot tell an inverter
+// that stopped from one whose link went silent, nor see what the battery
+// does while Core itself is stopped and has handed it back to its own
+// control. So it holds the last reading: the site meter and the battery
+// for at most histHoldS, solar for histPVHoldS while Core runs, and
+// everything across a stop of Core no longer than histHoldS. Where the
+// held value is above what the house did, the day counts the difference;
+// that is a marked estimate, not energy counted twice. Where a held value
+// moved by over histHoldMovedW, the balance Core keeps is wrong and it may
+// leave Home use unknown until the source reads again.
+func (d *runData) histHolds() []histHold {
+	out := make([]histHold, len(d.samples))
+	// upAt[i] is when Core next answered at or after sample i.
+	upAt := make([]float64, len(d.samples))
+	next := math.Inf(1)
+	for i := len(d.samples) - 1; i >= 0; i-- {
+		if d.samples[i].Status != nil {
+			next = d.samples[i].T
+		}
+		upAt[i] = next
+	}
+	// lastMeter and lastInv are the samples at the driver's last reading:
+	// its age says when that was, a second or more before Core noticed.
+	lastMeter, lastInv, lastUp := -1, -1, -1
+	readAt := func(i int, names ...string) int {
+		r := d.samples[i]
+		at := math.Inf(1)
+		for _, name := range names {
+			x, ok := r.Status.Drivers[name]
+			switch {
+			case !ok:
+			case x.LastOKAgeMS != nil:
+				at = math.Min(at, r.T-*x.LastOKAgeMS/1000)
+			case x.Status == "ok":
+				at = math.Min(at, r.T)
+			default:
+				return -1
+			}
+		}
+		if math.IsInf(at, 1) {
+			return -1
+		}
+		j := i
+		for j > 0 && d.samples[j].T > at {
+			j--
+		}
+		return j
+	}
+	var inverters []string
+	for _, r := range d.samples {
+		if r.Status != nil {
+			for name := range r.Status.Drivers {
+				if histInverter(name) && !slices.Contains(inverters, name) {
+					inverters = append(inverters, name)
+				}
+			}
+		}
+	}
+	unknowable := false
+	for i, r := range d.samples {
+		if r.Status != nil {
+			if j := readAt(i, "meter"); j >= 0 {
+				lastMeter = j
+			}
+			if j := readAt(i, inverters...); j >= 0 {
+				lastInv = j
+			}
+		}
+		up := r.Status != nil
+		meterOK := histRead(r, "meter")
+		invOK := histInverterRead(r)
+		pv, bat := inverterW(r)
+		g, hg, hpv, hbat := r.MeterW, r.MeterW, pv, bat
+		held := false
+		// A stop of Core is held as a whole or not at all.
+		stopHeld := up || lastUp >= 0 && upAt[i]-d.samples[lastUp].T <= histHoldS
+		if lastMeter >= 0 && stopHeld && r.T-d.samples[lastMeter].T > histPollS && r.T-d.samples[lastMeter].T <= histHoldS {
+			hg, held = d.samples[lastMeter].MeterW, true
+		}
+		if since := r.T - d.samples[max(0, lastInv)].T; lastInv >= 0 && stopHeld && since > histPollS {
+			pv0, bat0 := inverterW(d.samples[lastInv])
+			if since <= histHoldS {
+				hbat, held = bat0, true
+			}
+			pvHold := histPVHoldS
+			if !up {
+				pvHold = histHoldS
+			}
+			if since <= pvHold {
+				hpv = pv0
+			} else {
+				hpv = 0 // the solar that still reads: none here
+			}
+		}
+		if held {
+			out[i] = histHold{
+				imp:  math.Max(0, math.Max(0, hg)-math.Max(0, g)) / 3600,
+				exp:  math.Max(0, math.Max(0, -hg)-math.Max(0, -g)) / 3600,
+				pv:   math.Max(0, hpv-pv) / 3600,
+				chg:  math.Max(0, math.Max(0, hbat)-math.Max(0, bat)) / 3600,
+				dis:  math.Max(0, math.Max(0, -hbat)-math.Max(0, -bat)) / 3600,
+				load: math.Max(0, (hg+hpv-hbat)-(g+pv-bat)) / 3600,
+			}
+			if math.Abs(hg-g) > histHoldMovedW || math.Abs(hpv-pv) > histHoldMovedW || math.Abs(hbat-bat) > histHoldMovedW {
+				unknowable = true
+			}
+		}
+		// A rejected hold stays unknown until its source reads again.
+		if meterOK && invOK {
+			unknowable = false
+		}
+		out[i].unknowable = unknowable
+		if up {
+			lastUp = i
+		}
+	}
+	return out
 }
 
 // carsW is what the chargers draw, as the house recorded them a second
@@ -216,7 +389,7 @@ func (d *runData) houseMinutes() (map[int64]*houseMinute, []int64) {
 	nextAll := make([]float64, len(d.samples))
 	nextAllOK := math.Inf(1)
 	for i := len(d.samples) - 1; i >= 0; i-- {
-		if allRead(d.samples[i]) {
+		if histAllRead(d.samples[i]) {
 			nextAllOK = d.samples[i].T
 		}
 		nextAll[i] = nextAllOK
@@ -231,6 +404,7 @@ func (d *runData) houseMinutes() (map[int64]*houseMinute, []int64) {
 	}
 	seenAll := false
 	lastOK, lastAll := math.Inf(-1), math.Inf(-1)
+	holds := d.histHolds()
 	for i, r := range d.samples {
 		k := int64(math.Floor(r.T / 60))
 		m := out[k]
@@ -268,21 +442,28 @@ func (d *runData) houseMinutes() (map[int64]*houseMinute, []int64) {
 		if meterRead(r) {
 			lastOK = r.T
 		}
-		if allRead(r) {
+		if histAllRead(r) {
 			lastAll = r.T
 		}
 		// Core may hold a gap of at most histHoldS as a whole; a longer
 		// one is unknown throughout, also its first two minutes.
 		m.stale = math.Max(m.stale, next[i]-lastOK)
 		m.srcStale = math.Max(m.srcStale, nextAll[i]-lastAll)
-		if allRead(r) {
+		if histAllRead(r) {
 			m.allRead++
 		} else {
 			m.out = true
 		}
-		if r.Status != nil && !inverterRead(r) {
+		if r.Status != nil && !histInverterRead(r) {
 			m.devOut = true
 		}
+		if r.Status != nil {
+			m.upSecs++
+			m.upMeter += r.MeterW
+			m.upPV += pv
+			m.upBat += bat
+		}
+		m.unknowable = m.unknowable || holds[i].unknowable
 	}
 	sort.Slice(keys, func(i, j int) bool { return keys[i] < keys[j] })
 	return out, keys
@@ -305,6 +486,15 @@ const (
 	// The hold the convention allows: a restart or a silent meter keeps
 	// the last reading for at most two minutes (docs/site-convention.md).
 	histHoldS = 120.0
+	// Core holds a silent inverter's solar across one missed read only
+	// (state.maxLoadEstimateTickMS, #2420): solar can move by kilowatts
+	// in the minute an inverter is silent.
+	histPVHoldS = 15.0
+	// A held value further than this from the house's has moved.
+	histHoldMovedW = 100.0
+	// Core polls every second: a reading older than this missed a poll,
+	// and Core holds it.
+	histPollS = 1.5
 )
 
 func histWithin(got, want, rel, abs float64) bool {
@@ -398,7 +588,7 @@ func judgeHistory(d *runData) (metrics, []criterion) {
 		houseJudged.load += hl / 60
 		// Past the hold without one driver, Core cannot know Home use
 		// and must not guess it.
-		if (!ok || r.LoadW == nil) && x.srcStale <= histHoldS {
+		if (!ok || r.LoadW == nil) && x.srcStale <= histHoldS && !x.unknowable {
 			q := "no row"
 			if ok {
 				q = r.Quality
@@ -437,8 +627,14 @@ func judgeHistory(d *runData) (metrics, []criterion) {
 				loadOff = append(loadOff, minuteNote{AtS: at(x), Quality: r.Quality, FTW: roundp(r.LoadW, 0), House: round(hl, 0)})
 			}
 		}
+		// A minute row is the mean of what Core read in it: where Core was
+		// stopped for part of the minute, the house's seconds Core ran.
+		if x.upSecs == 0 {
+			continue
+		}
+		up := func(sum float64) float64 { return sum / float64(x.upSecs) }
 		if r.GridW != nil {
-			g, hg := *r.GridW, x.mean(x.meter)
+			g, hg := *r.GridW, up(x.upMeter)
 			imp.ftw += math.Max(0, g) / 60
 			exp.ftw += math.Max(0, -g) / 60
 			imp.house += math.Max(0, hg) / 60
@@ -447,10 +643,10 @@ func judgeHistory(d *runData) (metrics, []criterion) {
 		if !x.devOut {
 			if r.PVW != nil {
 				pv.ftw += -*r.PVW / 60
-				pv.house += x.mean(x.pv) / 60
+				pv.house += up(x.upPV) / 60
 			}
 			if r.BatW != nil {
-				bw, hb := *r.BatW, x.mean(x.bat)
+				bw, hb := *r.BatW, up(x.upBat)
 				chg.ftw += math.Max(0, bw) / 60
 				dis.ftw += math.Max(0, -bw) / 60
 				chg.house += math.Max(0, hb) / 60
@@ -512,10 +708,18 @@ func judgeHistory(d *runData) (metrics, []criterion) {
 			evStepWh += x.evStepWh
 		}
 	}
+	var hold histHold
+	holds := d.histHolds()
 	for i, r := range d.samples {
 		if r.T < spanFrom || r.T >= spanTo {
 			continue
 		}
+		hold.imp += holds[i].imp
+		hold.exp += holds[i].exp
+		hold.pv += holds[i].pv
+		hold.chg += holds[i].chg
+		hold.dis += holds[i].dis
+		hold.load += holds[i].load
 		pvw, bat := inverterW(r)
 		ev := d.carsW(i)
 		all.imp += math.Max(0, r.MeterW) / 3600
@@ -529,12 +733,17 @@ func judgeHistory(d *runData) (metrics, []criterion) {
 	m["history_ev_step_wh"] = round(evStepWh, 1)
 	m["history_span_house_wh"] = map[string]float64{"import": round(all.imp, 1), "export": round(all.exp, 1), "pv": round(all.pv, 1),
 		"charge": round(all.chg, 1), "discharge": round(all.dis, 1), "load": round(all.load, 1)}
-	notTwice := func(got, house float64) bool { return got <= house*(1+histRel)+histAbs }
+	m["history_hold_wh"] = map[string]float64{"import": round(hold.imp, 1), "export": round(hold.exp, 1), "pv": round(hold.pv, 1),
+		"charge": round(hold.chg, 1), "discharge": round(hold.dis, 1), "load": round(hold.load, 1)}
+	// What a hold may book beyond the house is an estimate the day marks,
+	// not energy counted twice (histHolds).
+	notTwice := func(got, house, held float64) bool { return got <= house*(1+histRel)+histAbs+held }
 	// A "?" total loses nothing silently; histDayKnown judges it.
 	notLost := func(got, judged float64, unknown bool) bool { return unknown || got >= judged*(1-histRel)-histAbs }
 	cs = append(cs,
-		crit(histNotTwice, notTwice(day.imp, all.imp) && notTwice(day.exp, all.exp) &&
-			notTwice(day.pv, all.pv) && notTwice(day.chg, all.chg) && notTwice(day.dis, all.dis) && notTwice(day.load, all.load+evStepWh)),
+		crit(histNotTwice, notTwice(day.imp, all.imp, hold.imp) && notTwice(day.exp, all.exp, hold.exp) &&
+			notTwice(day.pv, all.pv, hold.pv) && notTwice(day.chg, all.chg, hold.chg) && notTwice(day.dis, all.dis, hold.dis) &&
+			notTwice(day.load, all.load+evStepWh, hold.load)),
 		crit(histNotLost, notLost(day.imp, houseJudged.imp, impUnknown) && notLost(day.exp, houseJudged.exp, expUnknown)),
 	)
 	// Core's day total is unknown once over a tenth of its recorded span is
