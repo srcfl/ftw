@@ -231,3 +231,10 @@ describe("waiting for the restarted planner", () => {
     await assert.rejects(waitForPlanner({ api, ...clock(), timeoutMs: 5000 }), /has not come back yet/);
   });
 });
+
+describe("plan card on a box that only measures", () => {
+  it("offers no plan or manual mode, since nothing can act", () => {
+    const view = planCardView({ mode: "self_consumption", running: false, reason: "planner-disabled", hasPlan: true, measuring: true });
+    assert.deepEqual(view, { useVisible: false, useEnabled: false, styleVisible: false, exportVisible: false, manualVisible: false });
+  });
+});
