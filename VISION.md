@@ -314,6 +314,11 @@ Choose the design with the least total complexity. A smaller Core that needs
 more services, contracts and deployment steps may make the product harder.
 Require a concrete reason for a new module or general framework.
 
+A control rule belongs in FTW Core only if it protects against a physical
+risk we can put a number on, or carries out a request from the owner, the
+planner or an authorized agent. A rule that serves a forecast, a chart or a
+message belongs in the part that needs it.
+
 Scope exclusions will be decided as needs arise. There is no standing list
 of banned protocols or features. A roadmap entry, green CI or available agent
 capacity does not by itself establish priority. Fredrik sets the work; finish
