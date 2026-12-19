@@ -83,6 +83,19 @@ describe("new devices — the driver block Settings and the guide both add", () 
     assert.deepEqual(plain(driver.capabilities.modbus), { host: "192.168.1.9", port: 1502, unit_id: 1 });
   });
 
+  it("takes a port written with the address, as the box shows it", () => {
+    const flow = deviceFlow();
+    const sungrow = { id: "sungrow", path: "drivers/sungrow.lua", protocols: ["modbus"], connection_defaults: { port: 502, unit_id: 1 } };
+    const driver = flow.setAddress(flow.newDriver(sungrow), sungrow, { host: "192.168.1.20:1502", port: "502" });
+    assert.deepEqual(plain(driver.capabilities.modbus), { host: "192.168.1.20", port: 1502, unit_id: 1 });
+    const hub = { id: "ferroamp", path: "drivers/ferroamp.lua", protocols: ["mqtt"] };
+    const mqtt = flow.setAddress(flow.newDriver(hub), hub, { host: "hub.local:1884" });
+    assert.deepEqual(plain(mqtt.capabilities.mqtt), { host: "hub.local", port: 1884 });
+    flow.setAddress(driver, sungrow, { host: "inverter.local" });
+    assert.equal(driver.capabilities.modbus.host, "inverter.local", "a plain name stays as typed");
+    assert.equal(driver.capabilities.modbus.port, 502);
+  });
+
   it("fills the MQTT host from the one address when a driver has Modbus and MQTT", () => {
     // CTEK hybrid: the charger runs the broker it publishes to. Without this
     // the MQTT host stays empty and the test says "mqtt host: missing host".
