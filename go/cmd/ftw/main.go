@@ -2996,6 +2996,7 @@ func main() {
 
 	// ---- Background: nightly check for silent disk damage ----
 	go diskChecker.Run(ctx)
+	go watchCard(ctx, st.HistoryWriterStatus, bus)
 
 	// ---- Background: full backups on another disk ----
 	go srv.RunBackupSchedule(ctx)

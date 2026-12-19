@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"math"
 	"net/http/httptest"
 	"path/filepath"
@@ -91,5 +92,30 @@ func TestEnergyTodayExposesMeasuredEnergyAfterPVPollGap(t *testing.T) {
 				t.Fatal("independent meter energy changed", today)
 			}
 		})
+	}
+}
+
+// A card that fails a read leaves today's totals as they last were, said to
+// be from then. A new day, or no totals yet, stays unknown.
+func TestTodayStaysAsOfTheLastReadWhileHistoryFails(t *testing.T) {
+	var k knownToday
+	morning := time.Date(2026, 12, 19, 9, 0, 0, 0, time.Local)
+	read := map[string]any{"import_wh": 1200.0}
+	failed := errors.New("disk I/O error (4618)")
+	if got := k.totals(morning, nil, failed); got != nil {
+		t.Fatalf("nothing read yet: %v", got)
+	}
+	if got := k.totals(morning, read, nil); got["import_wh"] != 1200.0 || got["as_of_ms"] != nil {
+		t.Fatalf("a read: %v", got)
+	}
+	got := k.totals(morning.Add(5*time.Minute), nil, failed)
+	if got["import_wh"] != 1200.0 || got["as_of_ms"] != morning.UnixMilli() {
+		t.Fatalf("a failed read: %v", got)
+	}
+	if read["as_of_ms"] != nil {
+		t.Fatal("the kept totals changed")
+	}
+	if got := k.totals(morning.Add(16*time.Hour), nil, failed); got != nil {
+		t.Fatalf("the next day: %v", got)
 	}
 }

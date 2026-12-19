@@ -333,6 +333,8 @@ type Server struct {
 	planSetupPatience time.Duration
 
 	planNowState planNowTracker
+	// knownToday stands in for today's totals while history.db cannot be read.
+	knownToday knownToday
 
 	// dailyCache memoizes per-local-day energy totals keyed by "YYYY-MM-DD".
 	// Past days are immutable once the day ends, so we only ever recompute
@@ -1366,6 +1368,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		now := time.Now()
 		midnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
 		d, err := s.deps.State.LiveDayEnergy(midnight.UnixMilli(), now.UnixMilli())
+		var fields map[string]any
 		if err == nil {
 			// Only surface today's totals once at least one integration
 			// interval exists. Right after local midnight the range has
@@ -1373,11 +1376,12 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 			// 0; rendering that as a hard "0 Wh" looks like a real reading
 			// instead of "no data yet". Mirror the old `len(pts) > 1` guard.
 			if d.Intervals > 0 {
-				energyToday = energyTodayFields(d)
+				fields = energyTodayFields(d)
 			}
 		} else {
 			slog.Warn("failed to integrate today's energy", "err", err)
 		}
+		energyToday = s.knownToday.totals(now, fields, err)
 		slot, err := currentGridEnergySlot(s.deps.State, now)
 		if err == nil {
 			energyCurrentSlot = slot
@@ -4628,6 +4632,9 @@ func (s *Server) handleNotificationsHistory(w http.ResponseWriter, r *http.Reque
 	if err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
+	}
+	if card, ok := cardFaultRow(s.deps.State.HistoryWriterStatus()); ok {
+		rows = append([]state.NotificationEntry{card}, rows...)
 	}
 	writeJSON(w, 200, rows)
 }

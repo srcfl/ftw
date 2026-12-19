@@ -92,6 +92,7 @@ export class FtwNotifHistory extends FtwElement {
     ftw-modal tr.sent    td .status-cell { color: var(--live, #7dd17d); }
     ftw-modal tr.failed  td .status-cell { color: var(--alarm, #e57373); }
     ftw-modal tr.queued  td .status-cell { color: var(--fg-dim, #a0a0a0); }
+    ftw-modal tr.ongoing td .status-cell { color: var(--alarm, #e57373); }
     ftw-modal .status-note { color: var(--fg-dim, #a0a0a0); }
     ftw-modal td.body    { color: var(--fg-dim, #a0a0a0); }
     ftw-modal .empty { padding: 24px; text-align: center; color: var(--fg-muted, #858585); }
@@ -147,7 +148,9 @@ export class FtwNotifHistory extends FtwElement {
     var rows = await this._fetchRows(50, force);
     var windowMs = this._failHours() * 3600 * 1000;
     var cutoff = Date.now() - windowMs;
-    var fails = rows.filter(r => r.status === "failed" && (r.ts_ms || 0) >= cutoff).length;
+    // ongoing: Core reports a fault that lasts now, such as a card that
+    // refuses writes. It counts for as long as it lasts.
+    var fails = rows.filter(r => r.status === "ongoing" || (r.status === "failed" && (r.ts_ms || 0) >= cutoff)).length;
     this._failCount = fails;
     this._updateDot();
   }
@@ -205,7 +208,9 @@ export class FtwNotifHistory extends FtwElement {
       ? '<span class="status-cell">✗ failed</span><div class="error-text">' + esc(r.error) + '</div>'
       : r.status === "queued"
         ? '<span class="status-cell">… queued</span><div class="status-note">waiting to go through FTW Cloud</div>'
-        : '<span class="status-cell">✓ sent</span>';
+        : r.status === "ongoing"
+          ? '<span class="status-cell">● now</span><div class="status-note">lasts until it is fixed</div>'
+          : '<span class="status-cell">✓ sent</span>';
     return '<tr class="' + esc(r.status || "") + '">' +
       '<td>' + esc(tsText) + '</td>' +
       '<td>' + esc(r.event_type) + (r.driver ? ' · ' + esc(r.driver) : '') + '</td>' +
