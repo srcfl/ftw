@@ -2415,9 +2415,11 @@ func main() {
 	// Probes the GitHub Releases API in the background; the ftw command and
 	// the UI read the cached result via /api/version/check. Only Core started
 	// by the launcher from its release slots updates itself (ADR 0007): a
-	// native install, or Docker from deploy/docker. Balena changes
-	// FTW_VERSION and redeploys, and the Home Assistant app follows
-	// Supervisor. Deps.SelfUpdate stays nil there,
+	// native install, or the image from deploy/docker, which deploy/balena
+	// builds and starts the same way. So a balena box offers Update FTW too,
+	// and a fleet deploy with a newer FTW_VERSION still reaches it: the
+	// launcher takes the image's release as a trial (TakeImage). The Home
+	// Assistant app follows Supervisor. Deps.SelfUpdate stays nil there,
 	// which makes every /api/version/* handler return 503; the UI then says
 	// who updates FTW instead of offering an update.
 	var selfUpdater *selfupdate.Checker

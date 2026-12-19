@@ -171,9 +171,11 @@ policy starts the launcher again where systemd does on a native box. Run
 (`docker compose run --rm --entrypoint ftw ftw update`): Core's restart ends
 every other process in its container. The image carries one release. The
 first start installs it; a rebuild with a newer `FTW_VERSION` installs that
-release once, as a trial; an older one changes nothing. Balena runs Core
-from the image without the launcher and changes release by deploying again.
-See [Docker](native-beta.md#docker).
+release once, as a trial; an older one changes nothing. A balena box
+([`deploy/balena`](../deploy/balena)) is built from the same image and starts
+the same way, so a fleet deploy with a newer `FTW_VERSION` is such a
+rebuild; a box goes back with `ftw rollback`, not with an older deploy. See
+[Docker](native-beta.md#docker).
 
 Core, the compiled Energyplan worker and the Lua drivers pinned in
 `drivers/BUNDLED_SOURCE.json` ship in one package, so `ftw update` and

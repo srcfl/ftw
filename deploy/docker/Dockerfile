@@ -11,8 +11,8 @@ ARG FTW_RELEASE_MIRROR
 # The account Core runs as, and the owner of its data. Docker's own compose
 # keeps the default. deploy/balena sets 0:0: on balenaOS only root may ask
 # the host's NetworkManager for a network, and Core checks that its keys
-# belong to the account it runs as, so the data is that account's from the
-# start and needs no capability to write.
+# belong to the account it runs as, so the data and the release slots are
+# that account's from the start and need no capability to write.
 ARG FTW_RUN_AS=100:101
 # "on" makes a new device start empty and wait for its owner on FTW Cloud,
 # as install.sh's answer does on a native install, in place of the setup
@@ -25,8 +25,9 @@ RUN apt-get update && \
     apt-get install -y --no-install-recommends ca-certificates curl tzdata && \
     rm -rf /var/lib/apt/lists/*
 
-# /app/image keeps the package for the launcher. /app holds it unpacked:
-# the launcher, the ftw command and, for balena, Core itself.
+# /app/image keeps the package for the launcher, which installs Core from it
+# into the release slots. /app holds it unpacked for the launcher and the ftw
+# command; Core runs from the slots, in Docker and on balena alike.
 RUN set -eu; \
     test -n "${FTW_VERSION}" || { echo "Set FTW_VERSION to an exact published new 0.x tag" >&2; exit 1; }; \
     pkg="ftw-linux-$(dpkg --print-architecture).tar.gz"; \
@@ -56,8 +57,10 @@ USER ${FTW_RUN_AS}
 WORKDIR /app/data
 EXPOSE 8080
 # Core runs through ftw-launcher from release slots in /opt/ftw, as on a
-# native install; compose.yaml keeps them in a volume. The first start
-# installs the image's release there. After that the launcher starts the
-# release the box updated itself to, and a newer image's release once as a
-# trial. Docker's restart policy restarts the launcher as systemd does.
+# native install; deploy/docker/compose.yaml and deploy/balena keep them in
+# a volume. The first start installs the image's release there. After that
+# the launcher starts the release the box updated itself to, and a newer
+# image's release once as a trial, so a balena fleet deploy still brings a
+# newer release. The engine's restart policy, Docker's or balena's, restarts
+# the launcher as systemd does.
 ENTRYPOINT ["/app/ftw-launcher", "-root", "/opt/ftw", "-config", "/app/data/config.yaml", "-user-drivers", "/app/data/drivers", "-image", "/app/image", "run"]
