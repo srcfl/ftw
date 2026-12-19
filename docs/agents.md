@@ -786,7 +786,7 @@ above and its approval key, and an agent can never reach them.
 | `GET /api/agents` | A client on the LAN. Rows, requests and keys, the box's facts and the registry's agent ops |
 | `GET /api/agents/audit?before=&n=` | A client on the LAN |
 | `POST /api/agents/offer {offer}` | A client on the LAN. The offer as the box reads it; grants nothing |
-| `POST /api/agents {offer, scopes, ops, caps, ttlS}` | A browser signed in with the house password, on the LAN or on the box |
+| `POST /api/agents {offer, scopes, ops, caps, ttlS}` | A client on the LAN with no house password set; with one, a browser signed in with it, on the LAN or on the box |
 | `POST /api/agents/{id}/widen {epoch, scopes, ops, caps, ttlS}` | The same |
 | `POST /api/agent-requests/{reqId} {approve: true}` | The same |
 | `POST /api/agents/approval-key {deviceId, pub}` | The same: a phone that lost its key |
@@ -830,9 +830,10 @@ above and its approval key, and an agent can never reach them.
   replace the offer's when given. Without `ttlS` the grant lasts 90 days, or
   the offer's length if shorter. A `ttlS` past the role's longest grant is
   `E_CAP_EXCEEDED {cap: "expiresAtMs", max}`.
-- **Every route that widens access needs a browser signed in with the
-  house password,** on another device or on the box itself. The password,
-  not the address, proves the owner. Loopback stays an owner for settings
+- **With a house password set, every route that widens access needs a
+  browser signed in with it,** on another device or on the box itself.
+  Without one, the person at home is the owner and these routes ask for
+  nothing (Fredrik, 19 December 2026). Loopback stays an owner for settings
   without it, so it could replace the password and then sign in: it is not
   a wall against programs on the box. A driver cannot reach the API
   (below), and the session passthrough is refused. `box.widen` in
@@ -850,15 +851,12 @@ above and its approval key, and an agent can never reach them.
 
 What the sign-in is worth today:
 
-- **Off until someone chooses it.** A new box asks for it during setup; an
-  older box may still have it off. With `api.lan_auth` off every client on
-  the home network is an owner with no sign-in. Granting a remote agent
-  from there would let any device on the Wi-Fi give the outside world a way
-  in, so those routes refuse with 403 until the house password is on. The
-  Access page asks for it right above the code: any browser that reaches
-  the box may choose the first one, which signs that browser in. While the
-  lock is off that browser is already an owner, so choosing it grants
-  nothing new (Fredrik, 25 October 2026). An owner locked out by someone
+- **Off until someone chooses it.** The setup wizard asks for it; a box an
+  assistant set up has none. With `api.lan_auth` off every client on the
+  home network is an owner with no sign-in, and may let an assistant in
+  (Fredrik, 25 October and 19 December 2026). An owner who wants the home
+  network kept out sets one under Settings → System; any browser that
+  reaches the box may choose the first one. An owner locked out by someone
   else's password, or who forgot it, runs `ftw password reset` on the box;
   see [operations.md](operations.md#house-password).
 - **With the house password on.** Its length is the owner's choice: the
@@ -1003,9 +1001,8 @@ the claim's reset and link, `POST /api/auth/password`, `PATCH` and
 `DELETE /api/app-link/devices/{id}`, every `POST` and `DELETE` under
 `/api/cloud`, every write under `/api/agents`, `/api/agent-invites` and
 `/api/agent-requests` but reading an offer, the push subscriptions,
-`POST /api/research/share` and every `/api/backups` route. Letting an
-assistant in from the box's page still needs the house password, as
-above. `POST /api/auth/login` takes only the house password. The box
+`POST /api/research/share` and every `/api/backups` route.
+`POST /api/auth/login` takes only the house password. The box
 itself is a loopback request with no app session, no proxy header and a
 loopback `Host` (`localhost`, `127.0.0.1` or `[::1]`, with or without a
 port); a `.local` or `.home.arpa` name does not count. It needs neither:
