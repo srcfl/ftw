@@ -20,14 +20,25 @@
         config.site.pv_surplus_absorb_soc_cap = config.site.pv_surplus_absorb_soc_cap_pct / 100;
       }
       delete config.site.pv_surplus_absorb_soc_cap_pct;
-      var setup = config.setup ? '<fieldset><legend>Equipment control</legend>' +
-        '<p id="setup-control-status" role="status">Checking the active mode…</p>' +
-        '<label class="checkbox-row"><input type="checkbox" data-checkbox-path="setup.measurement_only"' + (config.setup.measurement_only ? ' checked' : '') + '> Measurement mode after the next restart</label>' +
-        '<p>Mode changes need a save and restart. Until then the current mode stays active. Measurement mode keeps equipment writes off.</p>' +
-        '<p>Before enabling control or changing A, phases or voltage: check the connection below against your network contract, and check the selected equipment and grid-boundary meter.</p>' +
-        '<label class="checkbox-row"><input id="setup-confirm-connection" type="checkbox"> I checked this connection and the selected equipment</label>' +
+      // What FTW does with the equipment, as one choice with its state on
+      // top. The choice is setup.measurement_only; Core changes mode on a
+      // restart, so the status says which mode runs now and which is saved.
+      var measuring = !!(config.setup && config.setup.measurement_only);
+      var setup = config.setup ? '<fieldset class="setup-mode"><legend>Equipment control</legend>' +
+        '<p id="setup-control-status" class="setup-mode-status" role="status">Checking what FTW does now…</p>' +
+        '<div class="setup-mode-choice" role="radiogroup" aria-label="What FTW does with your equipment">' +
+          '<label class="setup-mode-option"><input type="radio" name="setup-mode" value="control"' + (measuring ? '' : ' checked') + '>' +
+            '<span><strong>FTW controls</strong><span>Charges and discharges the battery by the plan.</span></span></label>' +
+          '<label class="setup-mode-option"><input type="radio" name="setup-mode" value="measure"' + (measuring ? ' checked' : '') + '>' +
+            '<span><strong>Only measure</strong><span>FTW reads your devices and sends them no commands.</span></span></label>' +
+        '</div>' +
+        '<div id="setup-control-confirm" class="setup-mode-confirm" hidden>' +
+          '<p>Check the main fuse against your network contract before FTW controls anything.</p>' +
+          '<p id="setup-connection-summary" class="setup-mode-fact"></p>' +
+          '<button type="button" id="setup-confirm-connection" class="btn-send">This is right, check the meter</button>' +
+        '</div>' +
         '<p id="setup-connection-note" role="status"></p>' +
-        '<button type="button" id="setup-refresh-status" class="btn-ghost">Refresh active mode</button>' +
+        '<button type="button" id="setup-refresh-status" class="btn-ghost">Check again</button>' +
         '</fieldset>' : '';
       return setup + '<fieldset><legend>Site</legend>' +
         field("Name", "site.name", "text", "Home") +
@@ -132,45 +143,100 @@
       voltage.addEventListener("input", sync);
       sync();
 
-      var confirmation = root.querySelector("#setup-confirm-connection");
-      if (!confirmation) return;
+      var confirmButton = root.querySelector("#setup-confirm-connection");
+      if (!confirmButton) return;
+      var setupCfg = ctx.config.setup;
       var note = root.querySelector("#setup-connection-note");
-      var mode = root.querySelector("#setup-control-status");
-      function readMode() {
-        return ctx.apiFetch("/api/setup/draft").then(function (r) { if (!r.ok) throw new Error("Could not read active mode."); return r.json(); }).then(function (body) {
-          var c = body.commissioning;
-          if (!c) throw new Error("Active mode is unavailable on this box version.");
-          if (c.measurement_only && !c.configured_measurement_only) mode.textContent = "Measurement mode is active. Control is saved and waits for a restart.";
-          else if (!c.measurement_only && c.configured_measurement_only) mode.textContent = "Control is still active. Measurement mode is saved and waits for a restart.";
-          else mode.textContent = c.measurement_only ? "Measurement mode is active. Equipment writes are off." : "Control mode is active. Hardware tests remain separate.";
-          if (c.control_blocked_reason && !c.measurement_only) mode.textContent += " Dispatch is blocked: " + c.control_blocked_reason + ".";
-        }).catch(function (e) { mode.textContent = e.message; });
+      var status = root.querySelector("#setup-control-status");
+      var confirmBox = root.querySelector("#setup-control-confirm");
+      var factEl = root.querySelector("#setup-connection-summary");
+      var choices = root.querySelectorAll('input[name="setup-mode"]');
+      var running = null; // the commissioning answer: what runs now
+      var measuringAtOpen = !!setupCfg.measurement_only;
+      var confirmedHere = false; // the connection was checked on this page
+
+      function chosen() {
+        var picked = root.querySelector('input[name="setup-mode"]:checked');
+        return picked ? picked.value : (setupCfg.measurement_only ? "measure" : "control");
       }
+      function fuseFact() {
+        var amps = Number(root.querySelector('[data-path="fuse.max_amps"]').value);
+        var n = Number(phases.value);
+        if (!(amps > 0)) return "Main fuse: not set. Enter it under Electricity connection below.";
+        return "Main fuse: " + amps + " A, " + (n === 1 ? "single-phase" : n === 3 ? "three-phase" : n + " phases") + ".";
+      }
+      // Only turning control on needs the connection check. Turning it off
+      // is always allowed.
+      function paint() {
+        var wantControl = chosen() === "control";
+        var runsControl = running ? !running.measurement_only : !measuringAtOpen;
+        confirmBox.hidden = !(wantControl && !runsControl && !confirmedHere);
+        factEl.textContent = fuseFact();
+        if (!running) return;
+        if (wantControl === runsControl && running.measurement_only === running.configured_measurement_only) {
+          status.textContent = runsControl ? "FTW controls your equipment." : "FTW only measures. It sends no commands to your equipment.";
+          if (runsControl && running.control_blocked_reason) status.textContent += " Control is paused: " + running.control_blocked_reason + ".";
+          status.dataset.state = runsControl ? (running.control_blocked_reason ? "paused" : "control") : "measure";
+        } else {
+          status.textContent = (runsControl ? "FTW controls your equipment now." : "FTW only measures now.") +
+            (wantControl ? " FTW takes control after Save, when it restarts." : " FTW stops controlling after Save, when it restarts.");
+          status.dataset.state = "pending";
+        }
+      }
+      function readMode() {
+        return ctx.apiFetch("/api/setup/draft").then(function (r) { if (!r.ok) throw new Error("Could not read what FTW does now."); return r.json(); }).then(function (body) {
+          if (!body.commissioning) throw new Error("This box does not say what mode it runs.");
+          running = body.commissioning;
+          paint();
+        }).catch(function (e) { status.textContent = e.message; status.dataset.state = "unknown"; });
+      }
+      choices.forEach(function (input) {
+        input.addEventListener("change", function () {
+          setupCfg.measurement_only = chosen() === "measure";
+          note.textContent = "";
+          paint();
+        });
+      });
       root.querySelector("#setup-refresh-status").addEventListener("click", readMode);
+      root.querySelector('[data-path="fuse.max_amps"]').addEventListener("input", function () {
+        // A changed fuse needs a new check before control.
+        setupCfg.connection_confirmed = false;
+        confirmedHere = false;
+        paint();
+      });
+      function unconfirm() { setupCfg.connection_confirmed = false; confirmedHere = false; paint(); }
+      phases.addEventListener("input", unconfirm);
+      connection.addEventListener("change", unconfirm);
+      paint();
       readMode();
-      confirmation.addEventListener("change", function () {
-        if (!confirmation.checked) return;
+      confirmButton.addEventListener("click", function () {
         ctx.captureCurrentTab();
         if (!(ctx.config.fuse.max_amps > 0)) {
-          confirmation.checked = false;
-          note.textContent = "Enter the main fuse rating from your network contract below before confirming. Keep measurement mode on if it is unknown.";
+          note.textContent = "Enter the main fuse from your network contract under Electricity connection, then check again.";
           return;
         }
         var snapshot = JSON.stringify(ctx.config.fuse);
-        confirmation.disabled = true;
-        note.textContent = "Checking this connection and the live meter…";
+        confirmButton.disabled = true;
+        note.textContent = "Checking the connection and the live meter…";
         ctx.apiFetch("/api/setup/connection", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({fuse: ctx.config.fuse})})
-          .then(function (r) { return r.json().then(function (body) { if (!r.ok) throw new Error(body.error || "Connection check failed."); return body; }); })
+          .then(function (r) { return r.json().then(function (body) { if (!r.ok) throw new Error(body.error || "The connection check failed."); return body; }); })
           .then(function (review) {
             ctx.captureCurrentTab();
-            if (JSON.stringify(ctx.config.fuse) !== snapshot) throw new Error("The connection changed. Check the new values and confirm again.");
-            ctx.config.setup.connection_digest = review.connection_digest;
-            ctx.config.setup.connection_confirmed = true;
-            ctx.config.setup.equipment_reviewed = true;
-            if (review.meter_identity) ctx.config.setup.meter_identity = review.meter_identity;
-            note.textContent = review.can_enable_control ? "Connection confirmed for this save. Save and restart to change mode." : "Connection confirmed. Keep measurement mode on: " + review.blocked_reason;
-          }).catch(function (e) { confirmation.checked = false; note.textContent = e.message; })
-          .finally(function () { confirmation.disabled = false; });
+            if (JSON.stringify(ctx.config.fuse) !== snapshot) throw new Error("The connection changed while FTW checked it. Check again.");
+            if (!review.can_enable_control) {
+              setupCfg.measurement_only = true;
+              root.querySelector('input[name="setup-mode"][value="measure"]').checked = true;
+              throw new Error("FTW cannot take control yet: " + review.blocked_reason);
+            }
+            setupCfg.connection_digest = review.connection_digest;
+            setupCfg.connection_confirmed = true;
+            confirmedHere = true;
+            setupCfg.equipment_reviewed = true;
+            if (review.meter_identity) setupCfg.meter_identity = review.meter_identity;
+            note.textContent = "The meter answers. Save to let FTW take control; it restarts to do it.";
+            paint();
+          }).catch(function (e) { note.textContent = e.message; paint(); })
+          .finally(function () { confirmButton.disabled = false; });
       });
     },
   };

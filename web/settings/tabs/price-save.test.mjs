@@ -41,3 +41,19 @@ test("leaves a chosen zone alone when the provider is still empty", () => {
   assert.equal(price.zone, "SE4");
   assert.equal(price.currency, "SEK");
 });
+
+test("an untouched Swedish form stores the 60 öre tariff it shows", () => {
+  const price = render({});
+  assert.equal(price.grid_tariff_ore_kwh, 60);
+});
+
+test("keeps a tariff the owner set, and an unset one on a saved section", () => {
+  assert.equal(render({ grid_tariff_ore_kwh: 85 }).grid_tariff_ore_kwh, 85);
+  // Core drops a stored 0, so a saved section without one may mean 0.
+  assert.equal(render({ provider: "sourceful", zone: "SE3", currency: "SEK" }).grid_tariff_ore_kwh, undefined);
+});
+
+test("suggests no tariff outside SEK", () => {
+  const price = render({ provider: "entsoe", zone: "DE-LU", currency: "EUR" });
+  assert.equal(price.grid_tariff_ore_kwh, undefined);
+});

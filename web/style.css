@@ -1398,6 +1398,47 @@ footer {
   width: auto;
 }
 
+/* Settings → Control → Equipment control: what FTW does, as one choice. */
+.modal-body .setup-mode-status {
+  margin: 4px 0 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border, rgba(127, 127, 127, 0.3));
+  font-weight: 600;
+  color: var(--text);
+}
+.modal-body .setup-mode-status[data-state="control"] { border-color: var(--green, #3fb950); }
+.modal-body .setup-mode-status[data-state="paused"],
+.modal-body .setup-mode-status[data-state="pending"] { border-color: var(--amber, #d29922); }
+.modal-body .setup-mode-choice {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 8px;
+}
+.modal-body label.setup-mode-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 0;
+  min-height: 44px;
+  padding: 10px 12px;
+  border: 1px solid var(--border, rgba(127, 127, 127, 0.3));
+  border-radius: 10px;
+  color: var(--text);
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+.modal-body label.setup-mode-option:has(input:checked) {
+  border-color: var(--accent, currentColor);
+  box-shadow: inset 0 0 0 1px var(--accent, currentColor);
+}
+.modal-body label.setup-mode-option input[type="radio"] { width: auto; margin-top: 3px; }
+.modal-body label.setup-mode-option > span { display: flex; flex-direction: column; gap: 2px; }
+.modal-body label.setup-mode-option > span > span { color: var(--text-dim); font-size: 0.8rem; }
+.modal-body .setup-mode-confirm { margin-top: 12px; }
+.modal-body .setup-mode-confirm[hidden] { display: none; }
+.modal-body .setup-mode-fact { font-weight: 600; color: var(--text); }
+
 .modal-body input[type="text"],
 .modal-body input[type="number"],
 .modal-body input[type="password"],
