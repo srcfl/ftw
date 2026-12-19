@@ -61,13 +61,25 @@ laptop stretches every wait and proves nothing.
 
 ## Where it runs
 
-Not in GitHub Actions. `siterig-runner` ([runner/](runner/README.md)) runs
-on a machine of its own, watches `master` and open pull requests, and posts
-the result on the exact commit as the status `siterig/fast` (pull requests
-that touch control, loadpoint, OCPP or telemetry code, merged with the latest
-`master`), `siterig/full`
-(each new `master` commit) or `siterig/random`. A beta needs
-`siterig/full` on its commit.
+The full set runs on a machine of its own, not in GitHub Actions and not on
+your laptop. `siterig-runner` ([runner/](runner/README.md)) watches `master`
+and this repository's open pull requests there, and posts the result on the
+exact commit: the status `siterig/fast` for a pull request that touches a
+[watched path](runner/README.md), `siterig/full` for each new `master` commit
+and `siterig/random` once a night. A beta needs `siterig/full` on its commit.
+
+1. While you work, run the scenarios you change:
+   `make siterig SITERIG_SET=m2-25`.
+2. Open the pull request, as a draft if it is not ready. The runner merges it
+   with the latest `master` and runs every scenario: about 15 minutes, once
+   the runs before it are done.
+3. Merge when `siterig/fast` is green. If it is red, the status names the
+   scenarios that failed. `result.json` in the scenario's directory on the
+   runner's machine names the criterion, beside the logs.
+
+A new scenario needs no setup there. The runner takes the scenarios from the
+commit it tests, so a scenario runs on the pull request that adds it and, once
+merged, on every one after it.
 
 ## The fast clock
 

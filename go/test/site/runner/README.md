@@ -40,7 +40,9 @@ Actions workflow runs the rig; `native-release.yml` only reads
 `siterig/full`.
 
 The description says how it went, for example `16 pass, 3 known, 0 fail of
-19 in 24m`. The run directories stay in `~/siterig/results` for 14 days.
+19 in 24m`. The run directories stay in `results` under the runner's `-work`
+for 14 days, named by time, commit and status. Copy one to your own machine and
+judge it again with `make siterig-judge DIR=…`.
 
 ## The machine
 
