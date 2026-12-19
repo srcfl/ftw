@@ -41,3 +41,8 @@ test("leaves a chosen zone alone when the provider is still empty", () => {
   assert.equal(price.zone, "SE4");
   assert.equal(price.currency, "SEK");
 });
+
+test("drawing the form does not store the tariff it shows", () => {
+  assert.equal(render({}).grid_tariff_ore_kwh, undefined);
+  assert.equal(render({ grid_tariff_ore_kwh: 85 }).grid_tariff_ore_kwh, 85);
+});
