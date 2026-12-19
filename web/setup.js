@@ -24,6 +24,7 @@
   }).then(function (cfg) {
     liveConfig = cfg;
     measuring = !!(cfg && cfg.setup && cfg.setup.measurement_only === true);
+    startFromSaved(cfg);
   }).catch(function () {});
   fetch('/api/auth/status', {cache: 'no-store'}).then(function (r) {
     firstRun = r.status === 404;
@@ -163,7 +164,7 @@
 
   // Collected state. Each device carries the driver block it saves, the
   // catalog entry it came from, and what its test found.
-  var devices = [];          // [{driver, entry, tested: 'ok' | 'untested', words}]
+  var devices = [];          // [{driver, entry, tested: 'ok' | 'untested' | 'saved', words}]
   var driverCatalog = [];    // /api/drivers/catalog entries
   var catalogLoaded = false;
   var pick = null;           // {entry, scan} while one device is being added
@@ -297,7 +298,14 @@
       .then(function (data) {
         driverCatalog = (data && data.entries) || [];
         catalogLoaded = true;
+        devices.forEach(function (d) {
+          if (d.tested !== 'saved') return;
+          var lua = String(d.driver.lua || '');
+          var entry = driverCatalog.find(function (e) { return e.path === lua || (e.filename && lua.split('/').pop() === e.filename); });
+          if (entry) d.entry = entry;
+        });
         renderCatalog();
+        renderDeviceList();
       })
       .catch(function () {
         document.getElementById('catalog-results').textContent =
@@ -730,6 +738,7 @@
   }
 
   function deviceState(d) {
+    if (d.tested === 'saved') return 'Saved on this box';
     return d.tested === 'ok'
       ? 'Connected' + (d.words ? ' · ' + d.words : '')
       : 'Not tested: it did not answer';
@@ -993,18 +1002,73 @@
   // A box that is only measuring cannot turn control on in the same save
   // that first stores its site meter. Keep the meter, the app link and the
   // rest of the saved settings, and leave control off for this save.
+  // Run again on a box with settings, the guide changes what it asks about
+  // and keeps the rest: chargers, cars, limits, the planner and the house
+  // password. Its devices are the ones the box had, as the owner left them
+  // in step 3.
   function configToSave(cfg) {
-    if (!measuring || !liveConfig) return cfg;
-    var doc = JSON.parse(JSON.stringify(liveConfig));
+    return mergeSetup(liveConfig, cfg, measuring);
+  }
+
+  function mergeSetup(live, cfg, measuring) {
+    if (!live) return cfg;
+    var doc = JSON.parse(JSON.stringify(live));
     delete doc.fixed_chargers;
-    doc.site = Object.assign({}, doc.site || {}, cfg.site);
+    // Core's defaults fill only what the box lacks; the name and the
+    // household clock are the guide's.
+    doc.site = Object.assign({}, cfg.site, doc.site || {}, { name: cfg.site.name });
+    if (cfg.site.time_zone) doc.site.time_zone = cfg.site.time_zone;
     doc.fuse = cfg.fuse;
     doc.drivers = cfg.drivers;
-    doc.planner = Object.assign({}, doc.planner || {}, cfg.planner);
     if (cfg.price) doc.price = Object.assign({}, doc.price || {}, cfg.price);
     if (cfg.homeassistant) doc.homeassistant = cfg.homeassistant;
-    doc.setup = Object.assign({}, doc.setup || {}, { measurement_only: true });
+    if (measuring) {
+      doc.planner = Object.assign({}, doc.planner || {}, cfg.planner);
+      doc.setup = Object.assign({}, doc.setup || {}, { measurement_only: true });
+    } else if (!doc.planner) {
+      doc.planner = cfg.planner;
+    }
     return doc;
+  }
+
+  // The guide opens on what the box has: its name, connection, price area
+  // and devices.
+  var savedZone = '';
+  function startFromSaved(cfg) {
+    if (!cfg) return;
+    if (cfg.site && cfg.site.name) document.getElementById('site-name').value = cfg.site.name;
+    var fuse = cfg.fuse || {};
+    if (fuse.max_amps > 0) {
+      document.getElementById('fuse-amps').value = fuse.max_amps;
+      if (fuse.phases) document.getElementById('fuse-phases').value = String(fuse.phases);
+      if (fuse.voltage) document.getElementById('fuse-voltage').value = fuse.voltage;
+      customConnection();
+    }
+    var price = cfg.price || {};
+    var provider = document.getElementById('price-provider');
+    if (price.provider && Array.prototype.some.call(provider.options, function (o) { return o.value === price.provider; })) {
+      provider.value = price.provider;
+    }
+    savedZone = price.zone || '';
+    showSavedZone();
+    (cfg.drivers || []).forEach(function (driver) {
+      if (devices.some(function (d) { return d.driver.name === driver.name; })) return;
+      devices.push({ driver: JSON.parse(JSON.stringify(driver)), entry: { name: driver.name }, tested: 'saved', words: '' });
+    });
+    if (devices.length) loadCatalog();
+    renderDeviceList();
+  }
+
+  function showSavedZone() {
+    if (!savedZone) return;
+    var zone = null;
+    for (var i = 0; i < priceZones.length; i++) if (priceZones[i].code === savedZone) zone = priceZones[i];
+    if (zone) {
+      document.getElementById('price-country').value = zone.country;
+      fillZonesForCountry();
+      connectionHelp();
+    }
+    document.getElementById('price-zone').value = savedZone;
   }
 
   // Batteries the plan can command, by the name Core saved, in Wh.
@@ -1077,6 +1141,14 @@
     // live, and the owner adds devices later in Settings.
     var btn = document.getElementById('save-btn');
     var errEl = document.getElementById('save-error');
+    // A box that has started but did not show its settings (the sign-in
+    // was cancelled) would lose what the guide does not ask about.
+    if (!firstRun && !liveConfig) {
+      errEl.className = 'error-msg';
+      errEl.textContent = 'Sign in with the house password and open the guide again, so it keeps your settings.';
+      errEl.style.display = 'block';
+      return;
+    }
     var cfg = buildConfig();
     var asked = asksHousePassword();
     if (asked) {
@@ -1243,6 +1315,7 @@
         });
         countryEl.addEventListener('change', fillZonesForCountry);
         fillZonesForCountry();
+        showSavedZone();
       })
       .catch(function () { /* the Swedish fallback list stays */ });
   }
@@ -1287,11 +1360,8 @@
   // /setup?step=3, the devices step). Clamp into the valid 1..TOTAL_STEPS range so a
   // hand-typed or stale param can't land on a non-existent step. Default to
   // step 1 when absent or unparseable.
-  //
-  // NOTE: this wizard's Save REPLACES config — it does not yet pre-load and
-  // merge the existing config, so deep-linking to a later step is navigation
-  // only, not a safe additive "add a device" flow. The dashboard copy is kept
-  // honest ("Run setup wizard") to match.
+  // Start FTW keeps the box's other settings (mergeSetup), so the devices
+  // step is a safe way to add a device.
   function initialStep() {
     var raw = new URLSearchParams(window.location.search).get('step');
     if (raw == null) return 1;
