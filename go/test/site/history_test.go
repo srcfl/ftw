@@ -379,6 +379,11 @@ func (d *runData) houseMinutes() (map[int64]*houseMinute, []int64) {
 	var keys []int64
 	// next[i] is the time of the first meter reading at or after sample i.
 	next := make([]float64, len(d.samples))
+	// A status from before a stop of Core does not vouch for the seconds
+	// after it: r5c's Core stopped 0.9 s before a minute's end, its last
+	// tick 1.1 s before that, and the minute could not be whole.
+	meterRead := func(r *sample) bool { return !r.Stopping && meterRead(r) }
+	histAllRead := func(r *sample) bool { return !r.Stopping && histAllRead(r) }
 	nextOK := math.Inf(1)
 	for i := len(d.samples) - 1; i >= 0; i-- {
 		if meterRead(d.samples[i]) {

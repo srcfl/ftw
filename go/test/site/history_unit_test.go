@@ -4,6 +4,7 @@ package site
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -275,5 +276,58 @@ func TestHistoryVerdictJudgesAMinuteOverTheSecondsCoreRan(t *testing.T) {
 	}
 	if f := histFailed(histHouse(t, sec, nil, nil)); len(f) != 0 {
 		t.Fatalf("failed: %v", f)
+	}
+}
+
+// Core stops 0.5 s before a minute's end and stays down. The house's last
+// second of that minute pairs with Core's status from before the stop, but
+// Core's next poll failed: the minute is not whole, and it is not judged.
+func TestHistoryVerdictLeavesTheMinuteOfAStopUnjudged(t *testing.T) {
+	d := histRun(t, func(rows []map[string]any, day map[string]any) {
+		for k := 2; k < len(rows); k++ {
+			rows[k]["load_w"], rows[k]["history_quality"] = nil, "incomplete"
+		}
+		day["load_wh"] = nil
+	}, func(sec int) bool { return sec >= 180 })
+	d.samples[179].Stopping = true
+	if f := histFailed(d); f[histHomeKnown] {
+		t.Fatalf("the minute Core stopped in was judged: %v", f)
+	}
+	// The same minute with Core's next poll answered is judged.
+	d.samples[179].Stopping = false
+	if f := histFailed(d); !f[histHomeKnown] {
+		t.Fatalf("a minute Core ran through was not judged: %v", f)
+	}
+}
+
+// loadRun marks the house's second whose status Core's next poll did not
+// follow.
+func TestLoadRunMarksTheSecondBeforeAFailedPoll(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "house"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ok := `{"t":%g,"status":{"drivers":{"meter":{"status":"ok"}}}}` + "\n"
+	ftw := fmt.Sprintf(ok, 0.8) + fmt.Sprintf(ok, 1.8) + fmt.Sprintf(ok, 2.8) + `{"t":3.8,"status_err":"refused"}` + "\n" + `{"t":4.8,"status_err":"refused"}` + "\n"
+	var plant string
+	for _, at := range []float64{1.5, 2.5, 3.5, 4.5} {
+		plant += fmt.Sprintf(`{"t":%g,"phase_w":[0,0,0],"meter_w":0,"fuse":{"damage":[0,0,0],"blown":[false,false,false]},"devices":{}}`, at) + "\n"
+	}
+	if err := os.WriteFile(filepath.Join(dir, "ftw.jsonl"), []byte(ftw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "house", "plant.jsonl"), []byte(plant), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	d, err := loadRun(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, s := range d.samples {
+		got = append(got, fmt.Sprintf("%v/%v", s.Status != nil, s.Stopping))
+	}
+	if want := "[true/false true/false true/true false/false]"; fmt.Sprint(got) != want {
+		t.Fatalf("status/stopping by second: %v, want %s", got, want)
 	}
 }
