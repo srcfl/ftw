@@ -26,6 +26,15 @@ function deviceFlow() {
 }
 const plain = (v) => JSON.parse(JSON.stringify(v));
 
+describe("setup wizard — devices step", () => {
+  // The list reads as every charger FTW supports; an OCPP charger is added
+  // elsewhere (#1315).
+  it("says an OCPP charger is added in Settings → Chargers", () => {
+    const step = HTML.slice(HTML.indexOf('id="step-3"'), HTML.indexOf('id="device-find"'));
+    assert.match(step, /OCPP charger[^<]*Settings → Chargers/);
+  });
+});
+
 describe("setup wizard — ?step=N deep-link (Job 4)", () => {
   it("reads the step param from the URL on init", () => {
     assert.match(JS, /URLSearchParams\(window\.location\.search\)/,
