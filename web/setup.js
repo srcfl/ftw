@@ -1083,6 +1083,23 @@
     return out;
   }
 
+  // Tries the house password until the restarted box takes it, for about
+  // half a minute. Without it the overview asks, as before.
+  function signInOnceStarted(password) {
+    var tries = 0;
+    function attempt() {
+      return fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: password })
+      }).then(function (r) { return r.ok; }, function () { return false; }).then(function (ok) {
+        if (ok || ++tries >= 30) return;
+        return wait(1000).then(attempt);
+      });
+    }
+    return wait(1000).then(attempt);
+  }
+
   function wait(ms) {
     return new Promise(function (resolve) { setTimeout(resolve, ms); });
   }
@@ -1189,14 +1206,16 @@
         if (asked) {
           document.getElementById('house-password').value = '';
           document.getElementById('house-password-confirm').value = '';
-          document.getElementById('save-success-password').hidden = false;
         }
         var detail = document.getElementById('save-success-detail');
         if (detail && how !== 'started') detail.textContent = measuringDetail(how);
         document.getElementById('house-password-step').hidden = true;
         document.getElementById('save-actions').style.display = 'none';
         document.getElementById('save-success').style.display = 'block';
-        setTimeout(function () { window.location.href = '/'; }, 3000);
+        // A new box restarts with the password just chosen. Sign in with it
+        // here, so the overview does not ask for it again at once.
+        var signedIn = asked && firstRun ? signInOnceStarted(password) : wait(3000);
+        signedIn.then(function () { window.location.href = '/'; });
       })
       .catch(function (err) {
         btn.disabled = false;

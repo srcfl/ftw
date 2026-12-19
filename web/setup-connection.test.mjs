@@ -1038,3 +1038,28 @@ describe('setup run again on a box with settings', () => {
     assert.match(rig.elements['save-error'].textContent, /Sign in with the house password/);
   });
 });
+
+// A new box restarts with the house password the guide set. The guide signs
+// in with it, so the overview does not ask for the password just chosen.
+describe('setup signs the owner in on a new box', () => {
+  it('signs in with the new password once the box takes it, then opens the overview', async () => {
+    let tries = 0;
+    const location = { search: '', href: 'http://box.local/setup' };
+    const rig = wizard('?step=2', false, [], {
+      '/api/auth/status': { __status: 404 },
+      '/api/config': opts => (opts?.method === 'POST' ? { status: 'ok' } : { __status: 404 }),
+      '/api/auth/login': () => (++tries < 3 ? { __status: 404 } : { status: 'ok' }),
+    }, { setTimeout: fn => fn(), location });
+    await flush();
+    rig.elements['fuse-amps'].value = '20';
+    rig.elements['house-password'].value = 'first-owner-password';
+    rig.elements['house-password-confirm'].value = 'first-owner-password';
+    rig.save();
+    await flush(); await flush();
+    const logins = rig.requests.filter(r => r.path === '/api/auth/login');
+    assert.equal(logins.length, 3, 'it waits for the box to come back');
+    assert.deepEqual(JSON.parse(logins[2].opts.body), { password: 'first-owner-password' });
+    assert.equal(location.href, '/');
+    assert.doesNotMatch(html, /When the box asks, sign in/);
+  });
+});
