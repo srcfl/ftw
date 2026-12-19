@@ -28,7 +28,7 @@
         '<p id="setup-control-status" class="setup-mode-status" role="status">Checking what FTW does now…</p>' +
         '<div class="setup-mode-choice" role="radiogroup" aria-label="What FTW does with your equipment">' +
           '<label class="setup-mode-option"><input type="radio" name="setup-mode" value="control"' + (measuring ? '' : ' checked') + '>' +
-            '<span><strong>FTW controls</strong><span>Charges and discharges the battery by the plan.</span></span></label>' +
+            '<span><strong>FTW controls</strong><span>Sends your equipment commands by the plan.</span></span></label>' +
           '<label class="setup-mode-option"><input type="radio" name="setup-mode" value="measure"' + (measuring ? ' checked' : '') + '>' +
             '<span><strong>Only measure</strong><span>FTW reads your devices and sends them no commands.</span></span></label>' +
         '</div>' +
