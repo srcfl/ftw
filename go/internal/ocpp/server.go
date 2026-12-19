@@ -63,7 +63,12 @@ type Server struct {
 	// 2.0.1. A nil channel means that version was not enabled.
 	done     chan struct{}
 	doneV201 chan struct{}
-	stopOnce sync.Once
+	// started closes when the library's Start for 1.6 has reached the
+	// listener; startedV201 likewise for 2.0.1. Stop waits for it, because
+	// the library's Stop panics on a dispatcher its Start has not set up.
+	started     <-chan struct{}
+	startedV201 <-chan struct{}
+	stopOnce    sync.Once
 	// profileSlots admits one unanswered charging profile per charger id;
 	// see attemptLimit.
 	profileMu    sync.Mutex
@@ -136,7 +141,7 @@ func Start(ctx context.Context, cfg *Config, tel *telemetry.Store) (_ *Server, e
 		sockets.disconnected(cp.ID(), h.OnDisconnect)
 	})
 
-	s := &Server{cfg: cfg, cs: cs, handler: h, sockets: sockets, done: make(chan struct{})}
+	s := &Server{cfg: cfg, cs: cs, handler: h, sockets: sockets, done: make(chan struct{}), started: wsServer.started}
 	h.identityProbe = s.requestBootNotification
 	h.later = sockets.later
 	h.SetManagedIDs(cfg.ManagedIDs)
@@ -172,8 +177,10 @@ func Start(ctx context.Context, cfg *Config, tel *telemetry.Store) (_ *Server, e
 
 		s.csms = csms
 		s.doneV201 = make(chan struct{})
+		s.startedV201 = wsServer201.started
 		go func() {
 			defer close(s.doneV201)
+			listenerStarting()
 			slog.Info("OCPP central system listening",
 				"version", Version201, "scheme", cfg.Scheme(),
 				"bind", cfg.Bind, "port", cfg.PortV201, "path", cfg.Path,
@@ -202,6 +209,7 @@ func Start(ctx context.Context, cfg *Config, tel *telemetry.Store) (_ *Server, e
 
 	go func() {
 		defer close(s.done)
+		listenerStarting()
 		slog.Info("OCPP central system listening",
 			"version", Version16, "scheme", cfg.Scheme(),
 			"bind", cfg.Bind, "port", cfg.Port, "path", cfg.Path,
@@ -243,7 +251,7 @@ func checkPort(port int) error {
 // would lock out every charger on a server with no username instead of
 // admitting them all. checkClient is always safe to register; it authorizes
 // everything when nothing is configured.
-func newListener(cfg *Config, auth *authorizer, sockets *socketSessions) (ws.WsServer, error) {
+func newListener(cfg *Config, auth *authorizer, sockets *socketSessions) (*guardedServer, error) {
 	var srv *ws.Server
 	if cfg.TLS.configured() {
 		// Half a TLS section is an error, not a reason to serve plaintext:
@@ -276,6 +284,7 @@ func newListener(cfg *Config, auth *authorizer, sockets *socketSessions) (ws.WsS
 		auth:     auth,
 		prefix:   cfg.Path,
 		scheme:   cfg.Scheme(),
+		started:  make(chan struct{}),
 	}, nil
 }
 
@@ -302,8 +311,14 @@ func (s *Server) Stop() {
 		if !s.sockets.refuseHandshakes(handshakeDrainWait) {
 			slog.Warn("ocpp: a charger handshake did not finish before shutdown; its socket may stay open")
 		}
-		s.cs.Stop()
-		if s.csms != nil {
+		// A Stop that arrives before a listener goroutine has run, from a
+		// boot cancelled at once or a port lost to another process, must
+		// not reach the library before its Start has: the library's Stop
+		// closes a channel only its Start makes.
+		if waitStarted(s.started, Version16) {
+			s.cs.Stop()
+		}
+		if s.csms != nil && waitStarted(s.startedV201, Version201) {
 			s.csms.Stop()
 		}
 	})
@@ -320,6 +335,23 @@ func (s *Server) Stop() {
 		}
 	}
 }
+
+// waitStarted waits for a listener goroutine to reach the library's Start,
+// and reports whether it did. The goroutine is already running, so only a
+// stuck scheduler reaches the timeout; then the library is left alone.
+func waitStarted(started <-chan struct{}, version Version) bool {
+	select {
+	case <-started:
+		return true
+	case <-time.After(5 * time.Second):
+		slog.Warn("ocpp: listener never started; not stopping it", "version", version)
+		return false
+	}
+}
+
+// listenerStarting runs first in each listener goroutine. Tests replace it
+// to hold a listener back.
+var listenerStarting = func() {}
 
 // Handler exposes per-charger state for tests + introspection.
 func (s *Server) Handler() *Handler { return s.handler }

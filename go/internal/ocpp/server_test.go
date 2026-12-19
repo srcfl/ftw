@@ -319,3 +319,31 @@ func TestBasicAuthRejectsWrongCredentials(t *testing.T) {
 		t.Error("expected auth failure with wrong password, got nil")
 	}
 }
+
+// A Stop that comes before the listener goroutines have run, as when a boot
+// is cancelled at once or a test gives up on a port another process took,
+// must wait for them instead of panicking in the library's Stop.
+func TestStopBeforeListenersRun(t *testing.T) {
+	release := make(chan struct{})
+	prev := listenerStarting
+	listenerStarting = func() { <-release }
+	t.Cleanup(func() { listenerStarting = prev })
+
+	cfg := Config{Enabled: true, Port: freePort(t), PortV201: freePort(t)}
+	srv, err := Start(context.Background(), &cfg, telemetry.NewStore())
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	time.AfterFunc(100*time.Millisecond, func() { close(release) })
+	srv.Stop()
+	select {
+	case <-srv.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("1.6 listener goroutine did not exit after Stop")
+	}
+	select {
+	case <-srv.doneV201:
+	case <-time.After(5 * time.Second):
+		t.Fatal("2.0.1 listener goroutine did not exit after Stop")
+	}
+}
