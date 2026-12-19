@@ -134,8 +134,11 @@ type sample struct {
 	Bat2   plantDevice // the second, if any
 	Solar  plantDevice // the PV-only inverter, if any (stackSpec.solarW)
 	Status *ftwStatus
-	LPs    []ftwLoadpoint
-	HeatA  [3]float64 // each phase's 60 s heat, filled in by warm
+	// Stopping: Core's next poll after Status failed, so Core may have
+	// stopped before this second.
+	Stopping bool
+	LPs      []ftwLoadpoint
+	HeatA    [3]float64 // each phase's 60 s heat, filled in by warm
 }
 
 type frame struct {
@@ -221,6 +224,7 @@ func loadRun(dir string, meta map[string]any) (*runData, error) {
 		// A reading older than 3 s is no reading: FTW was down or slow.
 		if last != nil && l.T-last.T <= 3 {
 			s.Status = last.Status
+			s.Stopping = s.Status != nil && next < len(ftw) && ftw[next].Status == nil
 			if last.LPs != nil {
 				s.LPs = last.LPs.Loadpoints
 			}

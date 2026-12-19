@@ -1,0 +1,11 @@
+#!/usr/sbin/nft -f
+# The box never routes. NetworkManager's shared mode, which runs the box's own
+# Wi-Fi network, would otherwise pass phones on that network through to the
+# home network over the cable.
+table inet ftw_box
+delete table inet ftw_box
+table inet ftw_box {
+	chain forward {
+		type filter hook forward priority filter - 10; policy drop;
+	}
+}
