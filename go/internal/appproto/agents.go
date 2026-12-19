@@ -934,7 +934,24 @@ type Health struct {
 	Drivers           map[string]int `cbor:"drivers"`
 	Meter             *HealthMeter   `cbor:"meter,omitempty"`
 	DispatchBlockedBy []string       `cbor:"dispatchBlockedBy"`
+	// Storage is there only while the box cannot keep what it measures.
+	Storage *HealthStorage `cbor:"storage,omitempty"`
 }
+
+// HealthStorage says, in words for the owner, that the box's card or disk
+// fails, and what to do. Control does not stop for it.
+type HealthStorage struct {
+	State   string `cbor:"state"` // StorageFailing or StorageDamaged
+	SinceMs int64  `cbor:"sinceMs,omitempty"`
+	Says    string `cbor:"says"`
+	Do      string `cbor:"do"`
+}
+
+// HealthStorage states.
+const (
+	StorageFailing = "failing" // writes fail now
+	StorageDamaged = "damaged" // the disk check found damage
+)
 
 // HealthMeter is the site meter's freshness.
 type HealthMeter struct {
@@ -977,6 +994,9 @@ func (h *Handler) onHealthGet(env Envelope) error {
 	for _, name := range snap.DispatchBlockedBy {
 		// Names stay home: a blocked source goes by its agent id.
 		out.DispatchBlockedBy = append(out.DispatchBlockedBy, h.srcID(name))
+	}
+	if h.cfg.Storage != nil {
+		out.Storage = h.cfg.Storage()
 	}
 	return h.sendBulk(protocol.MsgHealth, env.ID, out)
 }

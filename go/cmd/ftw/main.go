@@ -2548,7 +2548,8 @@ func main() {
 	// Owners hear about agents through the notification service, bound
 	// below once it exists, as FTW Cloud's grant notices are.
 	cloudNotify := &cloudNotices{}
-	agents := &agentPorts{logs: logRing, cfg: cfg, cfgMu: cfgMu, st: st, notices: cloudNotify, cars: carsRT}
+	agents := &agentPorts{logs: logRing, cfg: cfg, cfgMu: cfgMu, st: st, notices: cloudNotify, cars: carsRT,
+		storage: storageHealth(st.HistoryWriterStatus, diskChecker.Report)}
 	// The solar meter's scale: each solar driver's rated AC power, else the
 	// panels' rated DC power from the config as it stands.
 	pvRated := pvRatings{

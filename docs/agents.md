@@ -438,7 +438,7 @@ The registry's `reads` table names each read and the scope it needs.
 | `cars.get` | `{}` | `cars`: FTW Cloud's car class body, each car's level, source, age and goal by agent id |
 | `plan.get`, `price.get`, `price.summary.get` | As for a phone | `plan`, `price`, `price.summary` |
 | `hist.query` | As for a phone | `hist.chunk`, `hist.end` |
-| `health.get` | `{}` | `health {version, uptimeS, clock, drivers: {ok, degraded, faulted, offline}, meter: {srcState, ageMs}, dispatchBlockedBy}` |
+| `health.get` | `{}` | `health {version, uptimeS, clock, drivers: {ok, degraded, faulted, offline}, meter: {srcState, ageMs}, dispatchBlockedBy, storage}`; `storage {state, sinceMs, says, do}` is there only while the card or disk fails: `failing` while writes fail, `damaged` when the disk check found damage |
 | `drivers.get` | `{}` | `drivers {drivers: [{src, kind, state, ageMs, takes, controls}]}` |
 | `events.get` | `{n, beforeMs, afterMs, src, minSeverity}`, `n` at most 50 | `events {spans, notices, events, more}`: the control journal over the window, newest first (see below) |
 | `logs.get` | `{n, level, beforeMs, afterMs}`; `n` at most 200, `level` `WARN` by default | `logs {lines: [{ts, level, src, msg}], dropped, more}` |

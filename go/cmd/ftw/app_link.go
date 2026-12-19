@@ -990,6 +990,7 @@ func startAppLink(
 				Audit:        agents.audit,
 				Logs:         ringLogs{ring: agents.logs},
 				Journal:      journalSrc,
+				Storage:      agents.storage,
 				Redactor:     agents.redactor,
 				Views:        views,
 				AgentKey:     agents.key,

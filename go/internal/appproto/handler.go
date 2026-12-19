@@ -114,6 +114,9 @@ type Config struct {
 	// Views live.get and loadpoints.get. Each read answers E_UNAVAILABLE
 	// without its ports.
 	Logs LogSource
+	// Storage says why the box cannot keep what it measures, for health.get,
+	// or nil while it can. Nil leaves it out.
+	Storage func() *HealthStorage
 	// Journal serves events.get: the control journal and notifications.
 	Journal   JournalSource
 	Redactor  func() *redact.Redactor

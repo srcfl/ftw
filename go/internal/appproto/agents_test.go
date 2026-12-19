@@ -144,6 +144,8 @@ type agentRig struct {
 	// site, when a test sets it, is the batteries, solar, limits and
 	// driver controls.
 	site *fakeSiteControls
+	// storage, when a test sets it, is why the box cannot keep readings.
+	storage func() *HealthStorage
 }
 
 func (r *agentRig) ms() int64 { return r.now.UnixMilli() }
@@ -226,7 +228,7 @@ func (r *agentRig) handler(kind, dev, role string) (*Handler, *recorder) {
 		Codec: testCodec{}, Sender: rec, Caller: caller, Grants: grants, Commands: NewCmdLog(),
 		Loadpoints: r.lp, Access: r.access, Agents: r.agents, Audit: r.audit,
 		Logs: r, Journal: r.journal, Redactor: func() *redact.Redactor { return redact.New(testAgentKey, []string{"Easee carport"}) },
-		Views: testViews{}, AgentKey: testAgentKey,
+		Views: testViews{}, AgentKey: testAgentKey, Storage: r.storage,
 		SrcGrid: "meter.p1", SrcPV: "inverter.sungrow", SrcBattery: "battery.sungrow",
 		NewLeaseID: func() string { return "lease-test" },
 	})
@@ -1157,5 +1159,24 @@ func TestAnApprovalWhoseAnswerIsLostStillEndsTheRequest(t *testing.T) {
 				t.Errorf("the agent reads %+v, result %+v", got, got.Result)
 			}
 		})
+	}
+}
+
+// /api/health is degraded while the card refuses writes. health.get says so
+// too, in the owner's words, and says nothing while the card is well.
+func TestHealthSaysTheCardFails(t *testing.T) {
+	r := newAgentRig(t)
+	var failing *HealthStorage
+	r.storage = func() *HealthStorage { return failing }
+	row, _ := r.grant(apiauth.RoleAgent, []string{protocol.ScopeHealthRead}, nil, protocol.Caps{}, time.Hour, protocol.Principal{Client: "ChatGPT"})
+	h, rec := r.agentSession(row)
+	deliver(t, h, protocol.MsgHealthGet, ptrU32(1), struct{}{})
+	if health := body[map[string]any](t, rec.last(t, protocol.MsgHealth)); health["storage"] != nil {
+		t.Fatalf("a well card: %+v", health)
+	}
+	failing = &HealthStorage{State: StorageFailing, SinceMs: r.ms(), Says: "FTW cannot save new readings.", Do: "Replace the card."}
+	deliver(t, h, protocol.MsgHealthGet, ptrU32(2), struct{}{})
+	if got := body[Health](t, rec.last(t, protocol.MsgHealth)).Storage; got == nil || *got != *failing {
+		t.Fatalf("a failing card: %+v", got)
 	}
 }
