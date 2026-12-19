@@ -162,7 +162,7 @@ func TestJoinChecksTheFormBeforeItQueues(t *testing.T) {
 	if w := post(url.Values{"ssid": {strings.Repeat("x", 33)}, "password": {"hemligt123"}}); w.Code != http.StatusBadRequest {
 		t.Fatalf("long name: %d", w.Code)
 	}
-	w := post(url.Values{"ssid": {"Hemma"}, "other": {"  Gästnät "}, "password": {"hemligt123"}})
+	w := post(url.Values{"ssid": {""}, "other": {"  Gästnät "}, "password": {"hemligt123"}})
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Gästnät") {
 		t.Fatalf("join: %d\n%s", w.Code, w.Body.String())
 	}
@@ -212,5 +212,88 @@ func TestThePageSaysWhenTheCableHasNoInternet(t *testing.T) {
 	r.Header.Set("Accept-Language", "sv")
 	if body := serve(testServer(ctl), r).Body.String(); !strings.Contains(body, "Kabeln sitter i, men boxen når inte internet") {
 		t.Fatalf("page:\n%s", body)
+	}
+}
+
+// The list and the typed name are one choice: a stray character in the
+// name field must not take the place of a ticked network.
+func TestATickedNetworkWinsOverAStrayTypedName(t *testing.T) {
+	cases := []struct {
+		form url.Values
+		want string
+	}{
+		{url.Values{"ssid": {"Hemma"}, "other": {"x"}}, "Hemma"},
+		{url.Values{"ssid": {""}, "other": {" Gömt nät "}}, "Gömt nät"},
+		{url.Values{"other": {"Gömt nät"}}, "Gömt nät"},
+		{url.Values{"ssid": {"Hemma"}}, "Hemma"},
+	}
+	for _, c := range cases {
+		_, _, ctl := setup(Snapshot{Radio: radioIdle}, coreRunning, testBox())
+		c.form.Set("password", "hemligt123")
+		w := serve(testServer(ctl), request("POST", "http://10.42.0.1/join", "10.42.0.1", c.form))
+		if w.Code != http.StatusOK {
+			t.Fatalf("%v: %d", c.form, w.Code)
+		}
+		if req := <-ctl.joins; req.ssid != c.want {
+			t.Errorf("%v joined %q, want %q", c.form, req.ssid, c.want)
+		}
+	}
+}
+
+func TestARefusedFormKeepsWhatWasTyped(t *testing.T) {
+	_, _, ctl := setup(Snapshot{Radio: radioIdle}, coreRunning, testBox())
+	ctl.mu.Lock()
+	ctl.networks = []Network{{SSID: "Hemma", Strength: 70, Secured: true}}
+	ctl.mu.Unlock()
+	s := testServer(ctl)
+	post := func(v url.Values) string {
+		return serve(s, request("POST", "http://10.42.0.1/join", "10.42.0.1", v)).Body.String()
+	}
+	body := post(url.Values{"ssid": {"Hemma"}, "password": {"kort"}})
+	if !strings.Contains(body, `value="Hemma" checked`) || !strings.Contains(body, `value="kort"`) {
+		t.Fatalf("a short password emptied the form:\n%s", body)
+	}
+	body = post(url.Values{"ssid": {""}, "other": {strings.Repeat("x", 33)}, "password": {"hemligt123"}})
+	if !strings.Contains(body, `id="pick-other" checked`) || !strings.Contains(body, `value="hemligt123"`) {
+		t.Fatalf("a long name emptied the form:\n%s", body)
+	}
+}
+
+func TestARefusedPasswordIsStillThereWhenThePhoneComesBack(t *testing.T) {
+	_, _, ctl := setup(Snapshot{Radio: radioIdle}, coreRunning, testBox())
+	if !ctl.RequestJoin("Gömt nät", "fel-losen-123", false) {
+		t.Fatal("join refused")
+	}
+	<-ctl.joins
+	ctl.mu.Lock()
+	ctl.joining, ctl.lastError = false, reasonPassword
+	ctl.networks = []Network{{SSID: "Hemma", Strength: 70, Secured: true}}
+	ctl.mu.Unlock()
+	body := serve(testServer(ctl), request("GET", "http://10.42.0.1/", "10.42.0.1", nil)).Body.String()
+	for _, want := range []string{`value="fel-losen-123"`, `id="pick-other" checked`, `value="Gömt nät"`, `id="show-password"`, "did not accept the password"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("page lacks %s:\n%s", want, body)
+		}
+	}
+	ctl.mu.Lock()
+	ctl.lastError = ""
+	ctl.mu.Unlock()
+	if body := serve(testServer(ctl), request("GET", "http://10.42.0.1/", "10.42.0.1", nil)).Body.String(); strings.Contains(body, "fel-losen-123") {
+		t.Fatal("the page shows a password that was not refused")
+	}
+}
+
+func TestTheJoiningPageSaysUpFrontWhatToDoIfItFails(t *testing.T) {
+	_, _, ctl := setup(Snapshot{Radio: radioIdle}, coreRunning, testBox())
+	w := serve(testServer(ctl), request("POST", "http://10.42.0.1/join", "10.42.0.1",
+		url.Values{"ssid": {"Hemma"}, "password": {"hemligt123"}}))
+	body := w.Body.String()
+	for _, want := range []string{"If it fails", "Connect your phone to FTW-7K3P by hand", "password still filled in"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("joining page lacks %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "If it does not open") {
+		t.Fatal("the joining page still waits for nothing to open")
 	}
 }

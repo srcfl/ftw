@@ -14,7 +14,10 @@ type texts struct {
 	CableNoInternet string
 	OpenOnHome      string
 	OrWifi          string
-	NotListed       string
+	OtherNetwork    string
+	ShowPassword    string
+	IfWorks         string
+	IfFailsTitle    string
 	NoneSeen        string
 	OtherName       string
 	Password        string
@@ -51,20 +54,23 @@ var english = texts{
 	CableNoInternet: "The cable is connected, but the box cannot reach the internet through it. Choose your Wi-Fi below instead.",
 	OpenOnHome:      "Go back to your usual Wi-Fi and open:",
 	OrWifi:          "Or use Wi-Fi instead of the cable",
-	NotListed:       "Not in the list? Type its name.",
+	OtherNetwork:    "Other network…",
+	ShowPassword:    "Show password",
+	IfWorks:         "If it works:",
+	IfFailsTitle:    "If it fails",
 	NoneSeen:        "The box saw no networks. Type your network's name.",
 	OtherName:       "Network name",
 	Password:        "Wi-Fi password",
 	Join:            "Join",
 	Help:            "Help:",
 	JoiningTitle:    "Joining your Wi-Fi",
-	NeedSSID:        "Choose a network or type its name.",
+	NeedSSID:        "Choose a network, or choose Other network and type its name.",
 	BadPassword:     "A Wi-Fi password has 8 to 63 characters.",
 	Busy:            "The box is already joining a network. Wait a minute.",
 	BadForm:         "Something went wrong. Try again.",
 	joining:         "The box is joining %s. Your phone leaves the box's network now.",
-	thenOpen:        "Connect your phone to %s again, then open:",
-	ifFails:         "If it does not open within two minutes, connect to %s again: the page says what went wrong.",
+	thenOpen:        "connect your phone to %s again, then open:",
+	ifFails:         "(a wrong password, say), the box opens %[1]s again within two minutes. Connect your phone to %[1]s by hand: this page then says why, with your password still filled in.",
 	failed: map[string]string{
 		reasonPassword: "%s did not accept the password. Check it and try again.",
 		reasonNotFound: "The box could not find %s. Move it closer to the router, or check the name.",
@@ -80,20 +86,23 @@ var swedish = texts{
 	CableNoInternet: "Kabeln sitter i, men boxen når inte internet genom den. Välj ditt Wi-Fi nedan i stället.",
 	OpenOnHome:      "Gå tillbaka till ditt vanliga Wi-Fi och öppna:",
 	OrWifi:          "Eller använd Wi-Fi i stället för kabeln",
-	NotListed:       "Saknas nätet? Skriv dess namn.",
+	OtherNetwork:    "Annat nät…",
+	ShowPassword:    "Visa lösenordet",
+	IfWorks:         "Om det går:",
+	IfFailsTitle:    "Om det inte går",
 	NoneSeen:        "Boxen hittade inga nät. Skriv namnet på ditt nät.",
 	OtherName:       "Nätets namn",
 	Password:        "Lösenord till Wi-Fi",
 	Join:            "Anslut",
 	Help:            "Hjälp:",
 	JoiningTitle:    "Boxen ansluter",
-	NeedSSID:        "Välj ett nät eller skriv dess namn.",
+	NeedSSID:        "Välj ett nät, eller Annat nät och skriv dess namn.",
 	BadPassword:     "Ett Wi-Fi-lösenord har 8 till 63 tecken.",
 	Busy:            "Boxen ansluter redan till ett nät. Vänta en minut.",
 	BadForm:         "Något gick fel. Försök igen.",
 	joining:         "Boxen ansluter till %s. Telefonen lämnar boxens nät nu.",
-	thenOpen:        "Anslut telefonen till %s igen och öppna:",
-	ifFails:         "Öppnas inget inom två minuter? Anslut till %s igen, så står det vad som gick fel.",
+	thenOpen:        "anslut telefonen till %s igen och öppna:",
+	ifFails:         "(till exempel fel lösenord) öppnar boxen %[1]s igen inom två minuter. Anslut telefonen till %[1]s själv: då står det här varför, och lösenordet finns kvar.",
 	failed: map[string]string{
 		reasonPassword: "%s godtog inte lösenordet. Kontrollera det och försök igen.",
 		reasonNotFound: "Boxen hittade inte %s. Flytta den närmare routern eller kontrollera namnet.",
