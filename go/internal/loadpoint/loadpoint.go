@@ -99,6 +99,30 @@ type Config struct {
 	// Both come from the driver's config and are never saved here.
 	OwnBalancing bool    `yaml:"-" json:"-"`
 	FuseStartW   float64 `yaml:"-" json:"-"`
+
+	// PhasesFixed is set for a charger that cannot switch between one and
+	// three phases (FixPhases). Its PhaseMode is then the phases it is
+	// wired on, and an order names those whatever a hold asked for.
+	PhasesFixed bool `yaml:"-" json:"-"`
+}
+
+// FixPhases is cfg for a charger that cannot switch between one and three
+// phases. An OCPP limit in amps is per phase, and only a charger that can
+// switch drops to one phase when an order names one: any other keeps the
+// limit on every phase the car uses, three times the power Core counted.
+// So Core runs such a charger on the phases it is wired on: three where it
+// can run three phases (threePhaseCapable), else one, as a loadpoint
+// pinned to that mode runs. A one-phase site has nothing to fix.
+func FixPhases(cfg Config, site SiteFuse) Config {
+	if site.Phases() != 3 {
+		return cfg
+	}
+	mode := "1p"
+	if threePhaseCapable(cfg, site) {
+		mode = "3p"
+	}
+	cfg.PhaseMode, cfg.PhasesFixed = mode, true
+	return cfg
 }
 
 // CarVisitors is the Car of a charger for visitors. A car id is 32 hex

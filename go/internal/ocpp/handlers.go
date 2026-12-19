@@ -148,6 +148,10 @@ type chargerState struct {
 	// answered, false = telemetry only, true = accepts charging profiles.
 	featureProfiles string
 	steerable       *bool
+	// switchesPhases is ConnectorSwitch3to1PhaseSupported (1.6) or
+	// SmartChargingCtrlr.Phases3to1 (2.0.1) as the probe read it. Absent,
+	// false or not yet answered: the charger keeps its wired phases.
+	switchesPhases bool
 	// needs is the last NotifyEVChargingNeeds this charger's car reported
 	// (2.0.1 only), nil until one arrives. Kept after the session ends so
 	// the UI can show what the last car asked for.

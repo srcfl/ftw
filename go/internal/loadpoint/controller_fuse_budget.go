@@ -43,7 +43,7 @@ func (c *Controller) freezeFuseBudget(now time.Time, samples map[string]EVSample
 	}
 	d, _ := c.currentDirective(now)
 	var requests []fuseRequest
-	for _, cfg := range c.manager.Configs() {
+	for _, cfg := range c.configs() {
 		sample := samples[cfg.DriverName]
 		st, _ := c.manager.State(cfg.ID)
 		request := fuseRequest{cfg: c.fuseConfig(cfg, c.tickChoices[cfg.ID].phaseMode), deadline: st.TargetTime}
@@ -233,7 +233,7 @@ func (c *Controller) phaseRoomCapW(id, mode string, wantW, split, roomA float64)
 // least order, not the configured three-phase minimum. Outside a tick, and
 // for a loadpoint that gets no command, the configured mode stands.
 func (c *Controller) FuseConfigs() []Config {
-	configs := c.manager.Configs()
+	configs := c.configs()
 	for i := range configs {
 		if mode := c.tickChoices[configs[i].ID].phaseMode; mode != "" {
 			configs[i] = c.fuseConfig(configs[i], mode)

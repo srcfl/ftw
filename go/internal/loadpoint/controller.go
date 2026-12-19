@@ -153,6 +153,9 @@ type Controller struct {
 	// chargerControlAllowed is the charger driver's write authority. nil
 	// allows, as in narrow tests.
 	chargerControlAllowed func(driver string) bool
+	// phasesFixed reports a charger that cannot switch between one and
+	// three phases. nil: every charger can, as in narrow tests.
+	phasesFixed func(driver string) bool
 
 	// peakRemainingSurplusW is the best PV-minus-load surplus left today.
 	// Below the 3Φ minimum, surplus_only locks 1Φ for the day. nil keeps 3Φ.
@@ -673,6 +676,31 @@ func (c *Controller) SetChargerControlAllowed(f func(string) bool) {
 	}
 }
 
+// SetPhasesFixed names the chargers that cannot switch between one and
+// three phases. Core runs those on the phases they are wired on; see
+// FixPhases.
+func (c *Controller) SetPhasesFixed(f func(driver string) bool) {
+	if c != nil {
+		c.phasesFixed = f
+	}
+}
+
+// configs is the manager's loadpoints as this controller runs them: a
+// charger that cannot switch phases has its wired phases as its mode.
+func (c *Controller) configs() []Config {
+	configs := c.manager.Configs()
+	if c.phasesFixed == nil {
+		return configs
+	}
+	site := c.siteFuse()
+	for i := range configs {
+		if c.phasesFixed(configs[i].DriverName) {
+			configs[i] = FixPhases(configs[i], site)
+		}
+	}
+	return configs
+}
+
 // retryDeclinedCar lets a car that declined current into the plan again
 // when Manager.retryDeclinedCharging says the refusal is due for another
 // offer. Charge now already retries at once, and a charger Core may not
@@ -893,7 +921,7 @@ func (c *Controller) AnyLoadpointSurplusActive() bool {
 	if c == nil || c.manager == nil {
 		return false
 	}
-	for _, cfg := range c.manager.Configs() {
+	for _, cfg := range c.configs() {
 		if cfg.SurplusOnly {
 			return true
 		}
@@ -1367,7 +1395,7 @@ func (c *Controller) TickWithDispatch(ctx context.Context, now time.Time, dispat
 	actuate := dispatchAllowed && !offGrid
 	forced := map[string]bool{}
 	if offGrid {
-		for _, cfg := range c.manager.Configs() {
+		for _, cfg := range c.configs() {
 			if c.offGridForced(now, cfg) {
 				forced[cfg.ID] = true
 			}
@@ -1385,7 +1413,7 @@ func (c *Controller) TickWithDispatch(ctx context.Context, now time.Time, dispat
 	}
 	var observations []observation
 	samples := map[string]EVSample{}
-	for _, cfg := range c.manager.Configs() {
+	for _, cfg := range c.configs() {
 		sample, observed := c.tel(cfg.DriverName)
 		if !observed {
 			continue
@@ -1498,6 +1526,9 @@ func (c *Controller) chooseTick(now time.Time, cfg Config, sample EVSample, disp
 // each, cannot run. The loadpoint's own mode decides those. A stop keeps
 // the client's 3p.
 func holdPhaseMode(hold ManualHold, cfg Config, site SiteFuse) string {
+	if cfg.PhasesFixed {
+		return cfg.PhaseMode // The charger runs its wired phases whatever the order says.
+	}
 	mode := hold.PhaseMode
 	belowThreePhases := hold.PowerW > 0 && hold.PowerW < phaseMinChargeW(cfg, "3p", site)
 	if mode == "" || (mode == "3p" && (!threePhaseCapable(cfg, site) || belowThreePhases)) {

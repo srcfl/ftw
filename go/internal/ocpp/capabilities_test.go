@@ -36,6 +36,8 @@ type capabilityCP struct {
 	profiles string
 	omitKey  bool
 	asked    int
+	// phaseSwitch is ConnectorSwitch3to1PhaseSupported; nil leaves it out.
+	phaseSwitch *string
 }
 
 func (c *capabilityCP) OnGetConfiguration(req *core.GetConfigurationRequest) (*core.GetConfigurationConfirmation, error) {
@@ -46,9 +48,11 @@ func (c *capabilityCP) OnGetConfiguration(req *core.GetConfigurationRequest) (*c
 		return core.NewGetConfigurationConfirmation(nil), nil
 	}
 	v := c.profiles
-	return core.NewGetConfigurationConfirmation([]core.ConfigurationKey{
-		{Key: "SupportedFeatureProfiles", Readonly: true, Value: &v},
-	}), nil
+	keys := []core.ConfigurationKey{{Key: "SupportedFeatureProfiles", Readonly: true, Value: &v}}
+	if c.phaseSwitch != nil {
+		keys = append(keys, core.ConfigurationKey{Key: "ConnectorSwitch3to1PhaseSupported", Readonly: true, Value: c.phaseSwitch})
+	}
+	return core.NewGetConfigurationConfirmation(keys), nil
 }
 
 func (c *capabilityCP) askedCount() int {
@@ -203,5 +207,35 @@ func TestCapabilityProbeUnknownWhenKeyMissing(t *testing.T) {
 	}
 	if cp.askedCount() <= askedBefore {
 		t.Errorf("probe should retry while the verdict is unknown, still %d", cp.askedCount())
+	}
+}
+
+// Only a charger that says ConnectorSwitch3to1PhaseSupported=true drops to
+// one phase when a limit names one. Absent or false, it cannot, and the
+// answer holds for its outlets too.
+func TestCapabilityProbeReadsPhaseSwitching(t *testing.T) {
+	value := func(v string) *string { return &v }
+	for name, tc := range map[string]struct {
+		key  *string
+		want bool
+	}{
+		"absent": {nil, false},
+		"false":  {value("false"), false},
+		"true":   {value("true"), true},
+		"TRUE":   {value(" TRUE "), true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			port, srv := startServer(t, telemetry.NewStore(), "cp")
+			if srv.Handler().SwitchesPhases("cp") {
+				t.Fatal("a charger that has not answered switches phases")
+			}
+			connectCapabilityCP(t, port, "cp", &capabilityCP{profiles: "Core,SmartCharging", phaseSwitch: tc.key})
+			waitSteerable(t, srv, "cp")
+			for _, n := range []string{"cp", "cp:1"} {
+				if got := srv.Handler().SwitchesPhases(n); got != tc.want {
+					t.Errorf("SwitchesPhases(%q) = %v, want %v", n, got, tc.want)
+				}
+			}
+		})
 	}
 }
