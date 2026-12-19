@@ -1107,6 +1107,7 @@ func main() {
 	var deps *api.Deps
 	// The site's grid state, observed every control tick (#2125).
 	gridTracker := gridstate.New()
+	calibrations := &batteryCalibrations{}
 
 	// Forward-declared so the saved-config callback
 	// can keep the loadpoint controller's per-phase EV fuse clamp in sync
@@ -3128,9 +3129,15 @@ func main() {
 			nowMs := tickNow.UnixMilli()
 
 			// ---- Grid state: on grid or islanded, from the inverters ----
+			health := tel.AllHealth()
 			var gridDrivers []string
-			for name := range tel.AllHealth() {
+			for name := range health {
 				gridDrivers = append(gridDrivers, name)
+			}
+			// A battery that starts or ends a calibration of its own leaves
+			// or rejoins the plan at once.
+			if logBatteryCalibrations(calibrations.observe(health)) && mpcSvc != nil {
+				mpcSvc.RequestReplan("battery_calibration")
 			}
 			gs, gridChanged := gridTracker.Observe(tickNow, gridstate.Reports(tel, gridDrivers, tickNow))
 			if gridChanged {
