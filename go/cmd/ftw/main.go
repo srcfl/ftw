@@ -1827,7 +1827,7 @@ func main() {
 				noBatteryToEV := !(ctrl.BatteryCoversEV || boostActive)
 				ctrlMu.Unlock()
 				charging, chargeDuration := lpMgr.ChargingPeriod(st.ID)
-				minW, maxW, steps := planningLimitsForLoadpoint(st, cfgMu, cfg)
+				minW, maxW, steps := planningLimitsForLoadpoint(st, cfgMu, cfg, ocppPhasesFixed(ocppSrv))
 				specs = append(specs, &mpc.LoadpointSpec{
 					ID:               st.ID,
 					CapacityWh:       capWh,
@@ -2031,6 +2031,9 @@ func main() {
 				return health != nil && health.IsOnline()
 			},
 		))
+		// An OCPP charger that cannot switch phases runs on its wired ones;
+		// Lua drivers handle the phase order themselves.
+		lpController.SetPhasesFixed(ocppPhasesFixed(ocppSrv))
 		// An observe-only or read-only charger is never offered current
 		// again after a refusal; an approved OCPP charger may be.
 		lpController.SetChargerControlAllowed(chargerControlAllowed(reg, func(name string) bool {

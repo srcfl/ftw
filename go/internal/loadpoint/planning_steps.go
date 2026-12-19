@@ -96,7 +96,7 @@ func (c *Controller) PlanningLimits(st State) (minW, maxW float64, steps []float
 		return LimitPower(st, st.AllowedStepsW)
 	}
 	cfg := Config{MinChargeW: st.MinChargeW, MaxChargeW: st.MaxChargeW, AllowedStepsW: st.AllowedStepsW}
-	for _, lp := range c.manager.Configs() {
+	for _, lp := range c.configs() {
 		if lp.ID == st.ID {
 			cfg.PhaseMode = lp.PhaseMode
 		}
