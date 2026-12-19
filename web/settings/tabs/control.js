@@ -165,12 +165,13 @@
         if (!(amps > 0)) return "Main fuse: not set. Enter it under Electricity connection below.";
         return "Main fuse: " + amps + " A, " + (n === 1 ? "single-phase" : n === 3 ? "three-phase" : n + " phases") + ".";
       }
-      // Only turning control on needs the connection check. Turning it off
-      // is always allowed.
+      // Only control needs the connection check. Turning it off is always
+      // allowed. A box that already controls needs it again once the fuse or
+      // phases change, or Save is refused with nothing here to press.
       function paint() {
         var wantControl = chosen() === "control";
         var runsControl = running ? !running.measurement_only : !measuringAtOpen;
-        confirmBox.hidden = !(wantControl && !runsControl && !confirmedHere);
+        confirmBox.hidden = !(wantControl && !setupCfg.connection_confirmed && !confirmedHere);
         factEl.textContent = fuseFact();
         if (!running) return;
         if (wantControl === runsControl && running.measurement_only === running.configured_measurement_only) {
@@ -233,7 +234,10 @@
             confirmedHere = true;
             setupCfg.equipment_reviewed = true;
             if (review.meter_identity) setupCfg.meter_identity = review.meter_identity;
-            note.textContent = "The meter answers. Save to let FTW take control; it restarts to do it.";
+            var runsControl = running ? !running.measurement_only : !measuringAtOpen;
+            note.textContent = runsControl
+              ? "The meter answers. Save to keep FTW in control with these values."
+              : "The meter answers. Save to let FTW take control; it restarts to do it.";
             paint();
           }).catch(function (e) { note.textContent = e.message; paint(); })
           .finally(function () { confirmButton.disabled = false; });

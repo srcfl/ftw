@@ -233,6 +233,9 @@
       .then(function (r) { return r.json().then(function (body) { if (!r.ok) throw new Error(body.error || "Could not check the electricity connection."); return body; }); })
       .then(function (review) {
         if (!currentConfig.setup.connection_confirmed || currentConfig.setup.connection_digest !== review.connection_digest) {
+          // An old confirmation no longer matches; drop it so Control
+          // shows the check button again.
+          currentConfig.setup.connection_confirmed = false;
           navigateTab("control");
           throw new Error("Review the electricity connection and confirm the shown values under Equipment control, then save again.");
         }
