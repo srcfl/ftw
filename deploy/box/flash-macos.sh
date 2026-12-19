@@ -38,7 +38,9 @@ if [[ "$(field 'Removable Media')" != Removable && "$(field 'Device Location')" 
   die "/dev/$disk is neither removable nor external; refusing to erase it"
 fi
 bytes="$(field 'Disk Size' | sed -n 's/.*(\([0-9]*\) Bytes).*/\1/p')"
-[[ -n "$bytes" ]] && ((bytes <= 512 * 1000 * 1000 * 1000)) || die "/dev/$disk is larger than 512 GB; refusing"
+if [[ -z "$bytes" ]] || ((bytes > 512 * 1000 * 1000 * 1000)); then
+  die "/dev/$disk is larger than 512 GB; refusing"
+fi
 
 name="$(field 'Device / Media Name')"
 echo "This erases /dev/$disk: $name, $(field 'Disk Size' | cut -d '(' -f 1)"

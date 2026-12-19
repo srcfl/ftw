@@ -3,7 +3,8 @@
 ---
 
 The FTW box: a Raspberry Pi image with FTW already installed, for boxes
-handed to people who have never set one up. On a cable it answers at
+handed to people who have never set one up. Its label carries the claim
+code the owner gives ChatGPT or Claude. On a cable it answers at
 http://ftw.local. Without a network, or while FTW is new, it opens its own
 Wi-Fi network named on the box's label, where a page picks the home Wi-Fi.
 When no phone joins that network for three minutes, the box gives its

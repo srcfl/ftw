@@ -26,11 +26,12 @@ a minute later, longer the first time. Scan the
 label's Wi-Fi code with your phone's camera, or join `FTW-<id>` with the
 password on the label. A page opens by itself; if not, open
 [http://10.42.0.1](http://10.42.0.1). Choose your home Wi-Fi, type its
-password and choose **Join**. Your phone leaves the box's network. Connect
-it to your home Wi-Fi again and open [http://ftw.local](http://ftw.local).
+password and choose **Join**. Your phone leaves the box's network; connect
+it to your home Wi-Fi again.
 
-Then FTW's own first page asks how to set up: with ChatGPT, Claude or
-another assistant, or step by step. Both are described in
+Then claim the box as with a cable: scan the label's first QR code and choose
+your assistant. If you would rather click, the box's own page at
+`http://ftw.local` sets it up step by step; see
 [Set up your home](install.md#set-up-your-home).
 
 ## If it does not open
