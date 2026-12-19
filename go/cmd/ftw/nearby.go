@@ -91,6 +91,8 @@ type nearbyBox struct {
 	// steady, look and first are nearbyUplinkSteady, nearbyUplinkLook and
 	// nearbyUplinkFirst, or a test's own.
 	steady, look, first time.Duration
+	// now is the clock awaitUplink measures steady by; nil is time.Now.
+	now func() time.Time
 }
 
 // errNearbyNoCloud is a box that cannot reach FTW Cloud, which a phone pairs
@@ -223,15 +225,19 @@ func (b nearbyBox) PairingLink(ctx context.Context) (string, error) {
 // awaitUplink waits until the uplink to FTW Cloud has stayed up for steady,
 // or ctx ends: a box with no way out makes no promise a phone cannot keep.
 func (b nearbyBox) awaitUplink(ctx context.Context, steady time.Duration) error {
+	now := b.now
+	if now == nil {
+		now = time.Now
+	}
 	tick := time.NewTicker(b.look)
 	defer tick.Stop()
 	var since time.Time
 	for {
 		if b.cloud.Status().Connected {
 			if since.IsZero() {
-				since = time.Now()
+				since = now()
 			}
-			if time.Since(since) >= steady {
+			if now().Sub(since) >= steady {
 				return nil
 			}
 		} else {
