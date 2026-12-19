@@ -74,12 +74,12 @@ describe("research question", () => {
     assert.equal(error.textContent, "house password needed");
   });
 
-  // Viktor, 18 December 2026: Share on a box set up through the app, with
-  // no house password, put the box's sign-in refusal in red on the card.
+  // Viktor, 18 December 2026: Share put the box's sign-in refusal in red on
+  // the card. Only a box with a house password asks (#2430).
   it("says where to answer, not an error, when the page is not signed in", async () => {
     const doc = fakeDocument();
     const box = (url, init) => Promise.resolve(init && init.method === "POST" ?
-      { ok: false, status: 401, json: () => Promise.resolve({ error: "Sign in first: with the house password, or with the claim code on the box's label if you have not set a password." }) } :
+      { ok: false, status: 401, json: () => Promise.resolve({ error: "Sign in first, with the house password." }) } :
       { ok: true, status: 200, json: () => Promise.resolve(ASK) });
     await mountResearchAsk(doc, box);
     doc.card.all().find((k) => k.textContent === "Share").click();
@@ -88,6 +88,7 @@ describe("research question", () => {
     assert.equal(doc.card.all().find((k) => k.className === "research-ask-error").hidden, true);
     assert.ok(doc.card.all().some((k) => k.tag === "p" && k.textContent === SIGN_IN_FIRST));
     assert.match(SIGN_IN_FIRST, /FTW app/);
+    assert.doesNotMatch(SIGN_IN_FIRST, /claim code/);
     const buttons = doc.card.all().filter((k) => k.tag === "button");
     assert.ok(buttons.every((b) => !b.disabled));
   });

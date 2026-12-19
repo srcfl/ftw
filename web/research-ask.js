@@ -10,7 +10,7 @@ export const PRIVACY_URL = "https://ftw.energy/privacy#research";
 // to prove it is the owner's first. An owner who never chose a house
 // password, and has no code on the box, answers in the FTW app, whose
 // pairing is that proof (Viktor, 18 December 2026).
-export const SIGN_IN_FIRST = "Not saved: this page is not signed in. Answer in the FTW app on your phone, or sign in here with the house password or the box's claim code.";
+export const SIGN_IN_FIRST = "Not saved: this page is not signed in. Answer in the FTW app on your phone, or sign in here with the house password.";
 
 // SignInNeeded is the box's refusal of a page that has not signed in.
 export class SignInNeeded extends Error {
