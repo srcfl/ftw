@@ -317,6 +317,7 @@ type Deps struct {
 type Server struct {
 	configWriteMu        sync.Mutex // Covers persistence and apply for every config writer.
 	limitsMu             sync.Mutex // Covers persistence and apply of the site limits and battery_covers_ev.
+	socBandsMu           sync.Mutex // Covers read, persistence and apply of the soc band list.
 	deps                 *Deps
 	mux                  *http.ServeMux
 	setup                *onboarding.Service
