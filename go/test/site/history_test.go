@@ -229,9 +229,22 @@ type histHold struct {
 // held value is above what the house did, the day counts the difference;
 // that is a marked estimate, not energy counted twice. Where a held value
 // moved by over histHoldMovedW, the balance Core keeps is wrong and it may
-// leave Home use unknown until the source reads again.
+// leave Home use unknown until the source reads again. A charger whose
+// link the house drops (reconnect, offline, silence) is held the same way:
+// its driver still reads ok, and Core learns the car's power again from the
+// charger's first meter value after it, up to evStepS later.
 func (d *runData) histHolds() []histHold {
 	out := make([]histHold, len(d.samples))
+	var chargerOut []eventWindow
+	for _, ev := range d.events {
+		switch ev.Event.Do {
+		case "reconnect", "offline", "silence":
+			if dev := ev.Event.Device; dev != "" && dev != "meter" && dev != "inverter" && !histInverter(dev) {
+				chargerOut = append(chargerOut, eventWindow{ev.T, ev.T + ev.Event.ForS + evStepS})
+			}
+		}
+	}
+	carsFrom := -1 // the sample the chargers last read at before an outage
 	// upAt[i] is when Core next answered at or after sample i.
 	upAt := make([]float64, len(d.samples))
 	next := math.Inf(1)
@@ -352,8 +365,18 @@ func (d *runData) histHolds() []histHold {
 				unknowable = true
 			}
 		}
+		if within(chargerOut, r.T, 0) {
+			if carsFrom < 0 {
+				carsFrom = max(0, i-1)
+			}
+			if math.Abs(d.carsW(i)-d.carsW(carsFrom)) > histHoldMovedW {
+				unknowable = true
+			}
+		} else {
+			carsFrom = -1
+		}
 		// A rejected hold stays unknown until its source reads again.
-		if meterOK && invOK {
+		if meterOK && invOK && carsFrom < 0 {
 			unknowable, stopped = false, false
 		}
 		out[i].unknowable = unknowable
