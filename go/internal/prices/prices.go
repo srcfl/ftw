@@ -613,8 +613,40 @@ type Service struct {
 	// can label them.
 	Currency string
 
+	// The last download of today's prices failed at failedAtMs; the next
+	// try is due by retryByMs. Both zero once a download succeeds.
+	failMu     sync.Mutex
+	failedAtMs int64
+	retryByMs  int64
+
 	stop chan struct{}
 	done chan struct{}
+}
+
+// retryWithin is how soon the loop tries again: its hourly tick.
+const retryWithin = time.Hour
+
+// FetchFailure says when the last download of today's prices failed and by
+// when the next try is due, or zeros when the last one worked. Owners see
+// it where they would otherwise read that no prices were published.
+func (s *Service) FetchFailure() (failedAtMs, retryByMs int64) {
+	if s == nil {
+		return 0, 0
+	}
+	s.failMu.Lock()
+	defer s.failMu.Unlock()
+	return s.failedAtMs, s.retryByMs
+}
+
+func (s *Service) noteToday(now time.Time, failed bool) {
+	s.failMu.Lock()
+	defer s.failMu.Unlock()
+	if !failed {
+		s.failedAtMs, s.retryByMs = 0, 0
+		return
+	}
+	s.failedAtMs = now.UnixMilli()
+	s.retryByMs = now.Add(retryWithin).UnixMilli()
 }
 
 // SetApplier swaps tariff + VAT as one value so a fetch in flight cannot
@@ -809,7 +841,13 @@ func (s *Service) fetchAndStore(ctx context.Context) {
 			} else {
 				slog.Warn("price fetch failed", "zone", s.Zone, "day", day.Format("2006-01-02"), "err", err)
 			}
+			if offset == 0 {
+				s.noteToday(now, true)
+			}
 			continue
+		}
+		if offset == 0 {
+			s.noteToday(now, false)
 		}
 		if len(rows) == 0 {
 			continue

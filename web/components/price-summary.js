@@ -82,6 +82,7 @@ export function buildCompactPriceView({
   totalOn = true,
   gridTariffOre = 0,
   vatPercent = 25,
+  retryByMs = 0,
 } = {}) {
   if (!Array.isArray(items)) {
     if (state === "unconfigured") {
@@ -93,6 +94,10 @@ export function buildCompactPriceView({
     return { kind: "loading", message: "Loading prices…" };
   }
   if (items.length === 0) {
+    // The box could not download them: say so, not that none exist.
+    if (retryByMs > 0) {
+      return { kind: "failed", message: priceDownloadFailed(retryByMs) };
+    }
     return { kind: "empty", message: "No prices published for today." };
   }
   return {
@@ -100,6 +105,14 @@ export function buildCompactPriceView({
     stale: state === "stale",
     summary: buildPriceSummary(items, { now, totalOn, gridTariffOre, vatPercent }),
   };
+}
+
+// What the box says when its last download of today's prices failed
+// (/api/prices fetch_failed_at_ms, retry_by_ms).
+export function priceDownloadFailed(retryByMs) {
+  const at = new Date(retryByMs);
+  const clock = `${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`;
+  return `Today's prices could not be downloaded. FTW tries again by ${clock}.`;
 }
 
 export function formatPriceSlotLabel(tsMs, now = Date.now()) {

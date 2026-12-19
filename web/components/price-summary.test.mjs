@@ -161,6 +161,15 @@ describe("compact price states", () => {
     );
   });
 
+  it("says a failed download, and when FTW tries again, rather than that none were published", () => {
+    const retryBy = new Date(2026, 11, 19, 14, 5).getTime();
+    assert.deepEqual(
+      buildCompactPriceView({ state: "ready", items: [], retryByMs: retryBy }),
+      { kind: "failed", message: "Today's prices could not be downloaded. FTW tries again by 14:05." },
+    );
+    assert.equal(buildCompactPriceView({ state: "ready", items: [] }).kind, "empty");
+  });
+
   it("retains prior data and marks it stale after a later fetch failure", () => {
     const view = buildCompactPriceView({
       state: "stale",
