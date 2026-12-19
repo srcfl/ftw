@@ -58,7 +58,10 @@ type ftwStatus struct {
 	LoadReason  *string              `json:"load_reason"`
 	LoadW       *float64             `json:"load_w"`
 	PlanNow     *ftwPlanNow          `json:"plan_now,omitempty"`
-	Energy      struct {
+	// BatteryCoversEV is the owner's setting that the battery may cover
+	// the car; nil in records from before Core showed it.
+	BatteryCoversEV *bool `json:"battery_covers_ev,omitempty"`
+	Energy          struct {
 		Today struct {
 			LoadWh         *float64 `json:"load_wh"`
 			HistoryQuality *string  `json:"history_quality"`
