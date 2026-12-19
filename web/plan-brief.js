@@ -384,10 +384,16 @@ export function derivePlanBrief({
   const cautionCopy = "The plan uses the forecast without an extra margin for forecast errors. Battery and grid limits still apply.";
   let constraint = cautionOff ? cautionCopy : "";
   if (clamps.length) {
-    const adjusted = clamps
-      .map((dispatch) => `${dispatch.driver || "device"} to ${powerWords.formatPower(Number(dispatch.target_w) || 0, "battery")}`)
+    // A limit is normal control, not a fault: say what FTW holds the device
+    // at, in plain words. It often shows for a moment when the mode changes.
+    const held = clamps
+      .map((dispatch) => {
+        const w = Number(dispatch.target_w) || 0;
+        const name = dispatch.driver || "the battery";
+        return Math.abs(w) < 50 ? `${name} still` : `${name} at ${powerWords.formatPower(w, "battery")}`;
+      })
       .join(", ");
-    constraint = `Safety adjusted ${adjusted} to stay within battery or site limits`;
+    constraint = `For now FTW holds ${held} to keep within the battery's or the home's limits.`;
   } else if (stale) {
     constraint = "The schedule is old, so FTW is using safe live balancing";
   }

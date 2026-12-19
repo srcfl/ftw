@@ -245,7 +245,7 @@ describe("plan brief normalization", () => {
       now,
     });
     assert.match(brief.constraint, /Easee.*11000 W/);
-    assert.match(brief.constraint, /Safety adjusted battery to 1.8 kW/);
+    assert.match(brief.constraint, /For now FTW holds battery at 1.8 kW charge to keep within/);
     assert.doesNotMatch(brief.constraint, /slot 2|baseline_grid_w|battery_w/);
     assert.equal(brief.warningDetails, caution);
   });
@@ -280,7 +280,7 @@ describe("plan brief normalization", () => {
       now,
     });
 
-    assert.match(brief.constraint, /Safety adjusted battery to 1.8 kW/);
+    assert.match(brief.constraint, /For now FTW holds battery at 1.8 kW charge to keep within/);
     assert.equal(brief.forecast.label, "Published prices");
     assert.match(brief.forecast.detail, /^Plan until \S+ 10:45$/);
   });
@@ -608,5 +608,18 @@ describe("plan brief beside what happens now", () => {
   it("does not hide a stale plan behind the comparison", () => {
     const brief = derivePlanBrief({ enabled: true, plan, now, status: { mode: "planner_arbitrage", plan_stale: true, plan_now: offPlan } });
     assert.equal(brief.state.label, "Fallback active");
+  });
+});
+
+describe("plan brief limit wording", () => {
+  it("says a device held at 0 W is held still, not that safety adjusted it", () => {
+    const brief = derivePlanBrief({
+      enabled: true,
+      plan: { actions: [slot(-7)] },
+      status: { mode: "planner_passive_arbitrage", dispatch: [{ driver: "solis", clamped: true, target_w: 0 }] },
+      now,
+    });
+    assert.equal(brief.constraint, "For now FTW holds solis still to keep within the battery's or the home's limits.");
+    assert.doesNotMatch(brief.constraint, /Safety/);
   });
 });
