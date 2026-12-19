@@ -54,9 +54,10 @@ describe("overview freshness", () => {
     assert.deepEqual(deviceFreshness({ drivers: { slow: { status: "ok", src_state: "lagging" } } }), { live: false, quiet: [] });
   });
 
-  it("ignores a disabled device and calls a box with no devices live, as the apps do", () => {
-    assert.deepEqual(deviceFreshness({ drivers: { off: { status: "disabled", disabled: true } } }), { live: true, quiet: [] });
-    assert.deepEqual(deviceFreshness({}), { live: true, quiet: [] });
+  it("ignores a disabled device, and never calls a box with nothing to read live", () => {
+    assert.deepEqual(deviceFreshness({ drivers: { meter, off: { status: "disabled", disabled: true } } }), { live: true, quiet: [] });
+    assert.deepEqual(deviceFreshness({ drivers: { off: { status: "disabled", disabled: true } } }), { live: false, quiet: [], none: true });
+    assert.deepEqual(deviceFreshness({}), { live: false, quiet: [], none: true });
   });
 
   it("paints a ring, not a green dot, and the card with the device's name", () => {
@@ -83,6 +84,10 @@ describe("overview freshness", () => {
     assert.equal(pill.classList.contains("is-live"), true);
     assert.equal(doc.getElementById("overview-health-label").textContent, "Live");
     assert.equal(card.hidden, true);
+
+    paintOverviewFreshness(doc, { drivers: {} }, () => opened++);
+    assert.equal(pill.classList.contains("is-live"), false);
+    assert.equal(doc.getElementById("overview-health-label").textContent, "No devices");
   });
 
   it("leaves a car away out of LIVE, after a restart too, unless it reports an error", () => {
@@ -100,6 +105,7 @@ describe("overview freshness", () => {
     const notStarted = { status: "offline", not_running: true, src_state: "never", vehicle_only: true };
     assert.equal(deviceFreshness({ drivers: { meter, tesla: notStarted } }).quiet[0].says, "did not start");
     // Only drivers Core marks as vehicle_only: a charger that went quiet counts.
+    assert.deepEqual(deviceFreshness({ drivers: { tesla: away } }), { live: false, quiet: [] }, "a car away alone is not live");
     const charger = { status: "offline", src_state: "never", consecutive_errors: 0 };
     assert.equal(deviceFreshness({ drivers: { meter, easee: charger } }).live, false);
   });
