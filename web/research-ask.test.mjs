@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 // research-ask.js runs itself only where document and fetch both exist.
-const { shouldAsk, paintResearchAsk, mountResearchAsk } = await import("./research-ask.js");
+const { shouldAsk, paintResearchAsk, mountResearchAsk, SIGN_IN_FIRST } = await import("./research-ask.js");
 
 // The research question is asked once, on equal terms: two answers of the
 // same weight, and either one ends it.
@@ -72,6 +72,24 @@ describe("research question", () => {
     const error = doc.card.all().find((k) => k.className === "research-ask-error");
     assert.equal(error.hidden, false);
     assert.equal(error.textContent, "house password needed");
+  });
+
+  // Viktor, 18 December 2026: Share on a box set up through the app, with
+  // no house password, put the box's sign-in refusal in red on the card.
+  it("says where to answer, not an error, when the page is not signed in", async () => {
+    const doc = fakeDocument();
+    const box = (url, init) => Promise.resolve(init && init.method === "POST" ?
+      { ok: false, status: 401, json: () => Promise.resolve({ error: "Sign in first: with the house password, or with the claim code on the box's label if you have not set a password." }) } :
+      { ok: true, status: 200, json: () => Promise.resolve(ASK) });
+    await mountResearchAsk(doc, box);
+    doc.card.all().find((k) => k.textContent === "Share").click();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(doc.card.hidden, false);
+    assert.equal(doc.card.all().find((k) => k.className === "research-ask-error").hidden, true);
+    assert.ok(doc.card.all().some((k) => k.tag === "p" && k.textContent === SIGN_IN_FIRST));
+    assert.match(SIGN_IN_FIRST, /FTW app/);
+    const buttons = doc.card.all().filter((k) => k.tag === "button");
+    assert.ok(buttons.every((b) => !b.disabled));
   });
 
   it("shows nothing on a box without the route", async () => {
