@@ -387,7 +387,7 @@ func main() {
 	}
 	if err != nil {
 		if isConfigMissing(*configPath) {
-			runBootstrap(*configPath, *webDir, resolveDriverDir())
+			runBootstrap(*configPath, *webDir, resolveDriverDir(), *boxFile)
 			return
 		}
 		slog.Error("load config", "err", err)
@@ -472,7 +472,7 @@ func main() {
 	// A driver's request from inside the box would reach the API as the box
 	// itself, so drivers may not dial its port.
 	if tcp, ok := listener.Addr().(*net.TCPAddr); ok {
-		drivers.SetSelfAPIPorts(tcp.Port)
+		guardSelfPorts(tcp.Port, startPlainPortRedirect(tcp.Port, *boxFile))
 	}
 	go func() {
 		slog.Info("HTTP API listening (boot phase)", "addr", httpSrv.Addr)
