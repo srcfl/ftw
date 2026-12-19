@@ -331,3 +331,24 @@ func TestLoadRunMarksTheSecondBeforeAFailedPoll(t *testing.T) {
 		t.Fatalf("status/stopping by second: %v, want %s", got, want)
 	}
 }
+
+// Core stops for 30 s in a 5 kW house. The battery takes over 20 s into
+// the stop and runs on its own until 5 s after Core is back. Core books
+// the stop with what it reads after it, the battery's 5 kW: the day
+// counts 20 s more discharge and less import than the house. That is
+// the convention's estimate, not energy counted twice.
+func TestHistoryVerdictBooksAStopWithTheReadingsAfterIt(t *testing.T) {
+	sec := func(i int, s *sample) {
+		s.MeterW = 5000
+		if i >= 320 && i < 335 {
+			s.MeterW, s.Bat.BatteryW = 0, -5000
+		}
+		if i >= 300 && i < 330 {
+			s.Status = nil
+		}
+	}
+	after := map[string]float64{"bat_discharged_wh": 5000 * 20 / 3600.0, "import_wh": -5000 * 20 / 3600.0}
+	if f := histFailed(histHouse(t, sec, nil, after)); len(f) != 0 {
+		t.Fatalf("failed: %v", f)
+	}
+}
