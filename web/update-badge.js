@@ -276,19 +276,38 @@
       return "";
     }
 
-    async _startUpdate(retry = false) {
-      if (this._hostManaged || this._phase === "updating" || this._updateBlockedReason()) return;
+    // Going back runs the release the launcher kept, through the same Core
+    // call as `ftw rollback` and the assistant's go_back.
+    _goBackBlockedReason() {
       const info = this._info;
-      if (retry !== (info.last_failed === info.latest)) return;
+      if (!info?.native || !info.previous) return "No earlier release is kept on this box.";
+      if (!this._connected) return "Reconnect to the box before going back.";
+      if (this._requestPending || isUpdateInFlight(this._runStatus?.state)) return "An update is already in progress.";
+      return "";
+    }
+
+    _startUpdate(retry = false) { return this._startRun("update", retry); }
+
+    _goBack() { return this._startRun("rollback"); }
+
+    async _startRun(action, retry = false) {
+      const back = action === "rollback";
+      if (this._hostManaged || this._phase === "updating" || (back ? this._goBackBlockedReason() : this._updateBlockedReason())) return;
+      const info = this._info;
+      if (!back && retry !== (info.last_failed === info.latest)) return;
+      const target = back ? info.previous : info.latest;
+      const words = back
+        ? { accept: "the request to go back", refused: "The box could not go back. Check again before trying.", accepted: "The box accepted the request to go back. Reading its progress…", lost: "Waiting to confirm whether the box started going back." }
+        : { accept: "the update request", refused: "The box could not start the update. Check again before trying.", accepted: "The box accepted the update. Reading its progress…", lost: "Waiting to confirm whether the box started the update." };
       this._actionError = "";
       this._resumeGeneration += 1; // ignore status reads issued before this request
       this._requestPending = true;
       this._statusConnected = true;
       this._phase = "updating";
       this._updateStartedAt = Date.now();
-      this._expectedRun = { action: "update", component: "core", target: info.latest,
+      this._expectedRun = { action, component: "core", target,
         previous_started_at: this._lastRun?.started_at || "" };
-      this._runStatus = { state: "starting", action: "update", target: info.latest,
+      this._runStatus = { state: "starting", action, target,
         message: "Checking whether the box is already updating." };
       this._measuredAt = 0;
       this._rememberUpdate();
@@ -312,20 +331,22 @@
         }
         this._expectedRun.previous_started_at = prior.started_at || "";
         this._expectedRun.baseline_checked = true;
-        this._runStatus.message = "Waiting for the box to accept the update request.";
+        this._runStatus.message = `Waiting for the box to accept ${words.accept}.`;
         this._render();
         posted = true;
-        const result = await this._postJSON("/api/version/update", retry ? { retry: true } : null, controller.signal);
+        const result = back
+          ? await this._postJSON("/api/version/binary-rollback", null, controller.signal)
+          : await this._postJSON("/api/version/update", retry ? { retry: true } : null, controller.signal);
         if (!result.ok) {
-          this._rejectUpdate(result.body?.error || "The box could not start the update. Check again before trying.");
+          this._rejectUpdate(result.body?.error || words.refused);
           this._resumeUpdateStatus();
           return;
         }
         if (result.body?.status !== "started") throw new Error("Update acceptance was not reported");
-        this._expectedRun.target = result.body.target || info.latest;
+        this._expectedRun.target = result.body.target || target;
         this._expectedRun.started_at = result.body.started_at || "";
         this._runStatus.target = this._expectedRun.target;
-        this._runStatus.message = "The box accepted the update. Reading its progress…";
+        this._runStatus.message = words.accepted;
         this._rememberUpdate();
       } catch (_) {
         if (!posted) {
@@ -335,7 +356,7 @@
         // The request may have reached Core. Read status; never repeat the POST.
         this._statusConnected = false;
         this._expectedRun.target = ""; // the lost reply may have selected a newer release
-        this._runStatus.message = "Waiting to confirm whether the box started the update.";
+        this._runStatus.message = words.lost;
         this._rememberUpdate();
       } finally {
         clearTimeout(timeout);
@@ -372,7 +393,7 @@
             Date.now() - saved.requested_at > 30 * 60 * 1000) { this._forgetUpdate(); return; }
         this._updateStartedAt = saved.requested_at;
         this._expectedRun = saved.run;
-        this._runStatus = { state: "starting", action: "update", target: saved.run.target };
+        this._runStatus = { state: "starting", action: saved.run.action, target: saved.run.target };
         this._phase = "updating";
         this._startElapsedTicker();
       } catch (_) { /* browser storage is optional */ }
@@ -394,6 +415,17 @@
       this._stopUpdateTimers();
       this._refresh(false); // read the version that actually responds, including fallback
       this._render();
+    }
+
+    // Skip hides one release: Core stores it, and a newer release is offered
+    // again. Check again offers the skipped one again.
+    _skip(version) {
+      if (!version) return;
+      this._actionError = "";
+      this._postJSON("/api/version/skip", { version })
+        .then((result) => { if (!result.ok) this._actionError = result.body?.error || "The box could not skip this release."; })
+        .catch(() => { this._actionError = "Cannot reach the box. Try again."; })
+        .finally(() => this._refresh(false));
     }
 
     _unskipAndCheck() {
@@ -625,8 +657,16 @@
       const notes = notesHref
         ? ` <a class="notes-link" href="${escapeHTML(notesHref)}" target="_blank" rel="noopener">What's new ↗</a>`
         : "";
+      const run = this._lastRun || {};
+      // A finished go-back names the release it left. Right after it, that
+      // release is the one offered again, so say why and let the owner skip it.
+      const wentBack = run.action === "rollback" && run.state === "done" && run.from ? run : null;
+      const wentBackAt = wentBack ? Date.parse(wentBack.updated_at || wentBack.started_at || "") : 0;
+      const leftIsOffered = !!(wentBack && info.native && info.update_available && !info.skipped && info.latest === wentBack.from);
       let release;
-      if (info.update_available && info.last_failed && info.last_failed === info.latest) {
+      if (info.update_available && info.skipped) {
+        release = `<p><strong>${escapeHTML(info.latest)}</strong> is published. You skipped it, so FTW waits for a newer release. Check again offers it again.${notes}</p>`;
+      } else if (info.update_available && info.last_failed && info.last_failed === info.latest) {
         release = `<p><strong>${escapeHTML(info.latest)}</strong> is published.${notes}</p>
           <p class="err">This version failed on this box. FTW will only try it again when you ask.</p>`;
       } else if (info.update_available && info.full_backup_required) {
@@ -640,16 +680,28 @@
       }
       const blocked = this._updateBlockedReason();
       const retry = info.last_failed === info.latest;
-      const updateButton = info.native && info.update_available
+      const updateButton = info.native && info.update_available && !info.skipped
         ? `<button class="btn btn-primary" data-action="${retry ? "retry-update" : "update"}" ${blocked ? "disabled" : ""}>${retry ? "Try this version again" : "Update FTW"}</button>` : "";
-      const run = this._lastRun || {};
       const action = run.action === "rollback" ? "rollback" : "update";
       let lastRun = "";
-      if (run.state === "done") {
+      if (wentBack) {
+        const on = wentBackAt > 0 ? ` on ${escapeHTML(new Date(wentBackAt).toLocaleDateString([], { day: "numeric", month: "long", year: "numeric" }))}` : "";
+        lastRun = `<p>You went back from <strong>${escapeHTML(wentBack.from)}</strong>${on}.</p>`;
+      } else if (run.state === "done") {
         lastRun = `<p class="dim">Last ${action}: ${escapeHTML(run.message || "done")}</p>`;
       } else if (run.state === "failed") {
         lastRun = `<p class="err">Last ${action} failed: ${escapeHTML(run.message || "no reason given")}</p>`;
       }
+      const skipButton = leftIsOffered
+        ? `<button class="btn" data-action="skip">Skip ${escapeHTML(wentBack.from)}</button>` : "";
+      // After going back, the kept release is the one just left: going "back"
+      // to it would go forward, and Update FTW already offers that.
+      const canGoBack = !!(info.native && info.previous && !(wentBack && info.previous === wentBack.from));
+      const goBackBlocked = canGoBack ? this._goBackBlockedReason() : "";
+      const goBackButton = canGoBack
+        ? `<button class="btn" data-action="go-back" ${goBackBlocked ? "disabled" : ""}>Go back to ${escapeHTML(info.previous)}</button>` : "";
+      const goBackLine = canGoBack
+        ? `<p class="dim">${escapeHTML(info.previous)} is kept on the box. Going back restarts FTW for a minute; settings and history stay.</p>` : "";
       return `
         <div class="backdrop" data-action="close"></div>
         <div class="modal" role="dialog" aria-modal="true" aria-labelledby="ftw-upd-title">
@@ -662,13 +714,16 @@
             ${release}
             ${lastRun}
             ${this._finishedPhasesHTML(run)}
-            ${info.native && info.update_available && blocked && !info.full_backup_required ? `<p class="dim">${escapeHTML(blocked)}</p>` : ""}
+            ${goBackLine}
+            ${info.native && info.update_available && !info.skipped && blocked && !info.full_backup_required ? `<p class="dim">${escapeHTML(blocked)}</p>` : ""}
             ${this._actionError ? `<p class="err" role="alert">${escapeHTML(this._actionError)}</p>` : ""}
             <p class="checked-at">${escapeHTML(checkedLine)}</p>
             ${info.err ? `<p class="err">Last check failed: ${escapeHTML(info.err)}</p>` : ""}
           </div>
           <footer>
             <button class="btn" data-action="check">Check again</button>
+            ${goBackButton}
+            ${skipButton}
             ${updateButton}
           </footer>
         </div>`;
@@ -782,7 +837,7 @@
       let title;
       switch (action) {
         case "restart":  title = "Restarting service"; break;
-        case "rollback": title = "Rolling back"; break;
+        case "rollback": title = "Going back"; break;
         default:         title = "Updating service";
       }
 
@@ -846,6 +901,12 @@
               break;
             case "retry-update":
               this._startUpdate(true);
+              break;
+            case "go-back":
+              this._goBack();
+              break;
+            case "skip":
+              this._skip(this._lastRun?.from);
               break;
             case "reload":
               this._attemptReload();

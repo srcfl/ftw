@@ -181,10 +181,14 @@ const MaxReleaseBodyBytes = 16 * 1024
 // It lives in a file beside the release slots, so the Core that starts next
 // can finish the record and a polling client sees every transition.
 type UpdateStatus struct {
-	State           string    `json:"state"` // idle, starting, pulling, checking, restarting, done, failed
-	Action          string    `json:"action,omitempty"`
-	Component       string    `json:"component,omitempty"`
-	Target          string    `json:"target,omitempty"`
+	State     string `json:"state"` // idle, starting, pulling, checking, restarting, done, failed
+	Action    string `json:"action,omitempty"`
+	Component string `json:"component,omitempty"`
+	Target    string `json:"target,omitempty"`
+	// From is the release a rollback left. It stays in the saved status
+	// until the next update, rollback or restart replaces it, so the owner
+	// and an assistant read why that release is offered again.
+	From            string    `json:"from,omitempty"`
 	StartedAt       time.Time `json:"started_at,omitempty"`
 	PhaseStartedAt  time.Time `json:"phase_started_at,omitempty"`
 	UpdatedAt       time.Time `json:"updated_at,omitempty"`
@@ -635,12 +639,16 @@ func (c *Checker) TriggerNativeRollback() (string, error) {
 		return "", errors.New("selfupdate: native rollback is unavailable")
 	}
 	manager := nativeupdate.Manager{Root: c.cfg.NativeRoot}
+	slots, err := manager.Read()
+	if err != nil {
+		return "", err
+	}
 	previous, err := manager.PrepareRollback()
 	if err != nil {
 		return "", err
 	}
 	now := c.cfg.Now()
-	status := UpdateStatus{State: "restarting", Action: "rollback", Component: "core", Target: previous,
+	status := UpdateStatus{State: "restarting", Action: "rollback", Component: "core", Target: previous, From: slots.Current,
 		StartedAt: now, PhaseStartedAt: now, UpdatedAt: now,
 		Message: "Starting the previous Core once", Step: 1, TotalSteps: 2}
 	if err := c.WriteStatus(status); err != nil {

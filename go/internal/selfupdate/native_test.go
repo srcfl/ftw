@@ -260,3 +260,36 @@ func TestNativeTriggerRefusesASchemaChangeBeforeDownloading(t *testing.T) {
 		t.Fatalf("refused update downloaded %v, status %+v", downloads, c.Status())
 	}
 }
+
+// Going back records the release it left, so the page and an assistant can
+// say why that release is offered again.
+func TestNativeRollbackRecordsTheReleaseItLeft(t *testing.T) {
+	root := t.TempDir()
+	previous, current := "v0.131.0-beta.1", "v0.131.0-beta.2"
+	nativeCurrentSlot(t, root, previous)
+	nativeCurrentSlot(t, root, current)
+	manager := nativeupdate.Manager{Root: root}
+	if err := manager.Init(previous); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Prepare(current); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := manager.Select(); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Commit(current); err != nil {
+		t.Fatal(err)
+	}
+	restarts := 0
+	c := New(Config{CurrentVersion: current, NativeRoot: root,
+		StatusPath:    filepath.Join(root, "update-status.json"),
+		NativeRestart: func() error { restarts++; return nil }}, newMemStore())
+	got, err := c.TriggerNativeRollback()
+	if err != nil || got != previous {
+		t.Fatalf("rollback = %q, %v", got, err)
+	}
+	if st := c.Status(); restarts != 1 || st.Action != "rollback" || st.Target != previous || st.From != current {
+		t.Fatalf("restarts=%d status=%+v", restarts, st)
+	}
+}
