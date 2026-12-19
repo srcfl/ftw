@@ -796,9 +796,10 @@ func (o *outletState) applyStatus16(status core.ChargePointStatus, now, at time.
 		core.ChargePointStatusReserved:
 		o.connected = true
 		o.charging = false
+		o.holdIdlePower(now, at)
 	case core.ChargePointStatusCharging:
 		o.connected = true
-		o.charging = true
+		o.startDrawing()
 	case core.ChargePointStatusFaulted:
 		o.connected = true
 		o.charging = false
@@ -936,7 +937,7 @@ func (h *Handler) OnStartTransaction(id string, req *core.StartTransactionReques
 	o.connected = true
 	o.connectedKnown = true
 	o.leaveAvailable()
-	o.charging = true
+	o.startDrawing()
 	h.mu.Unlock()
 
 	slog.Info("OCPP transaction started",
@@ -1178,6 +1179,34 @@ func (o *outletState) holdAvailablePower(now, at time.Time) {
 		o.meterAtMS = max(o.meterAtMS, min(at.UnixMilli(), now.Add(meterClockAhead).UnixMilli()))
 	}
 	o.forecastPower = telemetry.ForecastPowerSample{Version: 1, Known: true, Watts: 0, MeasuredAtMS: ms, ReceivedAtMS: ms}
+}
+
+// holdIdlePower records the 0 W of a connector whose status says no energy
+// flows: OCPP 1.6 defines Preparing, SuspendedEV, SuspendedEVSE, Finishing
+// and Reserved so. A charger sends its status when it changes, but its
+// meter values only every sample interval, often 10 s: without this, the
+// car's last draw stood until then, while the site meter already showed it
+// gone, and Home use went below zero. A meter sample taken before the
+// status cannot bring the draw back; a newer one wins. Unlike Available,
+// a later message does not confirm the zero: it ages out unless the meter
+// reports. The caller holds h.mu.
+func (o *outletState) holdIdlePower(now, at time.Time) {
+	o.lastPowerW = 0
+	if !at.IsZero() {
+		o.meterAtMS = max(o.meterAtMS, min(at.UnixMilli(), now.Add(meterClockAhead).UnixMilli()))
+	}
+	ms := now.UnixMilli()
+	o.forecastPower = telemetry.ForecastPowerSample{Version: 1, Known: true, Watts: 0, MeasuredAtMS: ms, ReceivedAtMS: ms}
+}
+
+// startDrawing marks the outlet charging. Coming from a status that said no
+// energy flows, the 0 W is no longer evidence: the car's draw is unknown
+// until the meter reports. The caller holds h.mu.
+func (o *outletState) startDrawing() {
+	if !o.charging && o.forecastPower.Watts == 0 {
+		o.forecastPower.Known = false
+	}
+	o.charging = true
 }
 
 // confirmAvailablePower moves a 0 W reading to now while the connector stays
