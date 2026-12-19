@@ -186,7 +186,7 @@ describe("price provider defaults", () => {
   });
 
   it("uses Sourceful as the Settings default while retaining alternatives", () => {
-    assert.match(PRICE_JS, /\["sourceful", "elprisetjustnu", "entsoe", "none"\], "sourceful"/);
+    assert.match(PRICE_JS, /\[\["sourceful", "Sourceful"\], \["elprisetjustnu", [^\]]+\], \["entsoe", [^\]]+\], \["none", "None"\]\], "sourceful"/);
   });
 });
 
