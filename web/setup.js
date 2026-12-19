@@ -1056,7 +1056,7 @@
     if (how === 'no-battery') {
       return 'The equipment is saved and FTW is reading it. Control stays off because there is no battery FTW can command. Open Settings → Control to turn control on.';
     }
-    return 'The equipment is saved and FTW is reading it. Control stays off until the meter has answered. When the numbers stay live, open Settings → Control, clear Measurement mode, and save.';
+    return 'The equipment is saved and FTW is reading it. Control stays off until the meter has answered. When the numbers stay live, open Settings → Control, turn control on there, and save.';
   }
 
   window.saveConfig = function () {
