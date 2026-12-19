@@ -4,16 +4,13 @@ package api
 //
 // An owner phone manages agents over its session, each grant signed by its
 // approval key. On the home network the box is itself the authority, so
-// these routes ask for no signature. They ask for something else: widening
-// access needs a browser signed in with the house password, on another
-// device or on the box itself. What proves the owner is the password, not
-// the address: a driver's Lua reaches the box from inside but does not know
-// it, and the session passthrough is refused outright. With api.lan_auth
-// off every device on the home network is an owner with no sign-in at all,
-// and granting a remote agent from there would let any of them open the
-// house to the outside; the page asks for a password first, and choosing
-// one signs that browser in. Narrowing stays open to any LAN client, as
-// DELETE /api/cloud/grant does.
+// these routes ask for no signature. With a house password set, widening
+// access needs a browser signed in with it, on another device or on the box
+// itself. With none, the person at home is the owner and nothing is asked
+// (Fredrik, 19 December 2026: "krångla inte till med lösenord … enkelt!");
+// an owner who wants the home network kept out sets a password. The session
+// passthrough and a proxy are refused outright. Narrowing stays open to any
+// LAN client, as DELETE /api/cloud/grant does.
 //
 // Every route is local: the session passthrough never carries them, so a
 // phone must use its signed messages and an agent can never reach them.
@@ -78,8 +75,8 @@ type AgentFacts struct {
 	// has seen.
 	NowMs  int64 `json:"nowMs"`
 	MarkMs int64 `json:"markMs"`
-	// Widen says this request would pass the gate for widening access: a
-	// browser signed in with the house password. The list sets it per
+	// Widen says this request would pass the gate for widening access: no
+	// house password set, or a browser signed in with it. The list sets it per
 	// request, so the page stops before a code is spent on a grant the box
 	// would refuse.
 	Widen bool `json:"widen"`
@@ -127,8 +124,9 @@ func (s *Server) handleAgentsClockReset(w http.ResponseWriter, r *http.Request) 
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// agentsGate admits a client on the home network, and with widen only one
-// signed in with the house password, the box itself included. It returns
+// agentsGate admits a client on the home network, and with widen, while a
+// house password is set, only one signed in with it, the box itself
+// included. It returns
 // the caller's name for the audit log.
 func (s *Server) agentsGate(w http.ResponseWriter, r *http.Request, widen bool) (string, bool) {
 	if s.deps == nil || s.deps.Agents == nil {
@@ -152,7 +150,7 @@ func (s *Server) agentsGate(w http.ResponseWriter, r *http.Request, widen bool) 
 		writeAppLinkError(w, http.StatusForbidden, "sign in with the house password")
 		return "", false
 	}
-	if !widen || ok {
+	if !widen || ok || !s.lanAuthEnabled() {
 		return by, true
 	}
 	writeAppLinkError(w, http.StatusForbidden,
@@ -237,7 +235,8 @@ func (s *Server) handleAgentsList(w http.ResponseWriter, r *http.Request) {
 	a := s.deps.Agents
 	facts := a.Facts()
 	facts.Timezone = localzone.Name()
-	facts.Widen, _ = lanSecretFrom(r.Context())
+	houseOK, _ := lanSecretFrom(r.Context())
+	facts.Widen = houseOK || !s.lanAuthEnabled()
 	writeJSON(w, http.StatusOK, agentsPage{
 		Agents: nonNil(a.Agents()), Requests: nonNil(a.Requests()), Keys: nonNil(a.ApprovalKeys()),
 		Box:      facts,

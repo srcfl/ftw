@@ -40,7 +40,7 @@ func TestInvitationCreationUsesTheSameOwnerGateAndNeverStoresTheBrowserSecret(t 
 	for _, kind := range []string{"owner", "lan", "box", "session"} {
 		t.Run(kind, func(t *testing.T) {
 			a := &inviteAdminStub{stubAgents: newStubAgents("abcdefghijklmnopqrstuvwx23")}
-			s := New(&Deps{Agents: a})
+			s := New(lockOn(&Deps{Agents: a}))
 			r := localRequest(http.MethodPost, "/api/agent-invites", string(body))
 			switch kind {
 			case "owner":

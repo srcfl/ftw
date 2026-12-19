@@ -411,7 +411,7 @@ func New(deps *Deps) *Server {
 
 // Handler returns the http.Handler suitable for http.ListenAndServe.
 func (s *Server) Handler() http.Handler {
-	return WithSecurityHeaders(Authenticate(s.signInDoor(s.mux), s.deps.MutationPolicy))
+	return WithSecurityHeaders(Authenticate(s.mux, s.deps.MutationPolicy))
 }
 
 // ServeHTTP runs one request through the same handler the listener serves,
@@ -792,7 +792,8 @@ func NoStepUp(m *routeMark) { m.noStepUp = true }
 // Access marks a route that changes who has access to the box or its data:
 // a phone, an assistant, FTW Cloud, the house password, the claim, a browser
 // that receives the home's alerts, research uploads, or a backup, which
-// holds the box's keys. signInDoor guards every such route in one place.
+// holds the box's keys. No assistant writes such a route (agentWrite); on
+// the home network the house password guards it, as every write.
 func Access(m *routeMark) { m.access = true }
 
 // ---- Common helpers ----
@@ -1956,12 +1957,6 @@ func (s *Server) handlePostConfigWith(w http.ResponseWriter, r *http.Request, re
 	// The house-password flag only moves through POST /api/auth/password.
 	// A whole-document save must not turn the lock on (or off) by itself.
 	newCfg.API.LANAuth = oldCfg.API.LANAuth
-	// Turning the app link off cuts every paired phone off, so it changes
-	// who has access. The route also carries every ordinary setting, which
-	// stays open, so it takes no Access mark and asks here instead.
-	if oldCfg.AppLink.On() && !newCfg.AppLink.On() && s.signInNeeded(w, r) {
-		return
-	}
 	restartReasons := config.RestartRequiredFor(&oldCfg, &newCfg)
 
 	// Persist atomically (Password has yaml:"-" so it won't appear in YAML)

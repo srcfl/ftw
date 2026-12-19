@@ -199,12 +199,6 @@ func (s *Server) handleAppLinkPairing(w http.ResponseWriter, r *http.Request) {
 		s.handlePairingClaim(w, r, req.Code)
 		return
 	}
-	// Every other kind makes a code, which changes who has access. Redeeming
-	// one shares this route and stays open, so the route takes no Access
-	// mark and asks here instead.
-	if s.signInNeeded(w, r) {
-		return
-	}
 	if req.Role == apiauth.RoleWatch {
 		s.handleWatchPairing(w, r, req)
 		return
@@ -372,9 +366,7 @@ func (s *Server) handleAppLinkDevices(w http.ResponseWriter, r *http.Request) {
 // the world leaves a box nobody can administer and no remote way to mend it.
 // At the box it goes through: the person pressing the button is in the
 // building, and the same page mints a fresh pairing code, so refusing there
-// protects nothing and only strands a household that has lost the phone. On
-// a box in claimProofScope "in the building" is not proof enough: a guest is
-// in the building too, so signInDoor asks the page to sign in first.
+// protects nothing and only strands a household that has lost the phone.
 //
 // Which door it was comes from the caller the box named at admission, never
 // from the request — there is no field a remote caller could set to claim it.
@@ -607,10 +599,8 @@ func (s *Server) appLinkRoleAllowed(w http.ResponseWriter, r *http.Request, aske
 // reach can become a remote owner, as it could before #951. Turning the
 // house password on restores the strict gate; that is what it is for.
 //
-// That decision holds for a box that has never had an owner. On a box in
-// claimProofScope (ADR 0014) every code and every role change needs a
-// signed-in page, viewers too: else a guest could remove the owner's phone
-// and pair one of their own.
+// That decision holds on a box with an owner too: with the lock off the
+// visitor is the owner (Fredrik, 19 December 2026).
 //
 // The first enrollee with no owner phone left is an owner whatever the code
 // said (appenroll pairingRoleLocked), so a viewer mint on a box with no owner

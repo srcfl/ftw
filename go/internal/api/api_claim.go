@@ -4,21 +4,18 @@ package api
 // its owner, its welcome page and Settings → Access show the code the owner
 // types when their assistant asks, with a switch for the claim link.
 //
-// Once the box has an owner, a change to who has access needs proof that
-// the caller is that owner: the box itself (`ftw claim reset`), or a page
-// signed in with the house password, or with the claim code while no
-// password is set (signInDoor). A guest on the home network must not reset
-// the claim, turn its link on or set the first house password, and then
-// claim the box with their own FTW Cloud account. Only a caller with that
-// proof reads the code of a box with an owner.
+// A change to the claim on a box with an owner needs the owner: the box
+// itself (`ftw claim reset`), a page signed in with the house password, or,
+// while no house password is set, anyone on the home network. With the lock
+// off the visitor is the owner, as on every other route (Fredrik, 25 October
+// 2026, and again 19 December 2026). Only such a caller reads the code of a
+// box with an owner.
 //
 // Every route is local: an app session, a proxy or an agent never reaches
 // them. With a house password set, Authenticate asks for sign-in here as on
 // every other route.
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -42,8 +39,6 @@ type ClaimAdmin interface {
 	// owner, decided under the lock that keeps a claim from landing
 	// meanwhile.
 	ResetClaim(by string, proved bool) (ClaimInfo, error)
-	// MatchClaimCode says typed is the box's claim code now.
-	MatchClaimCode(typed string) bool
 }
 
 // ClaimInfo is the claim as the page reads it.
@@ -107,7 +102,7 @@ func fromHomeNetwork(r *http.Request) bool {
 }
 
 // claimCaller is who calls a claim route. proved says it is the owner: the
-// box itself, or signed in.
+// box itself, a page signed in, or anyone at home while the lock is off.
 type claimCaller struct {
 	by     string
 	proved bool
@@ -132,7 +127,7 @@ func (s *Server) claimGate(w http.ResponseWriter, r *http.Request) (claimCaller,
 	if boxItself(r) {
 		return claimCaller{by: "box", proved: true}, true
 	}
-	return claimCaller{by: "lan:" + remoteHost(r), proved: s.signedIn(r)}, true
+	return claimCaller{by: "lan:" + remoteHost(r), proved: s.signedIn(r) || !s.lanAuthEnabled()}, true
 }
 
 // forCaller leaves the code out for a caller who may not read it.
@@ -143,74 +138,19 @@ func forCaller(info ClaimInfo, proved bool) ClaimInfo {
 	return info
 }
 
-// claimProofScope is the one place that says which boxes ask the home
-// network to sign in before any change to who has access (ADR 0014). Today
-// that is every box with an owner and no house password: with the password
-// on, Authenticate asks for it on every write. It may narrow later, for
-// example to boxes taken through a Cloud claim. The identity store checks
-// the owner again under its own lock before a claim reset or link, so a
-// narrower rule must reach it too.
-func (s *Server) claimProofScope() bool {
-	return s.deps != nil && s.deps.Claim != nil && !s.lanAuthEnabled() && s.deps.Claim.Claim().Owner != ""
-}
-
-// signInDoor guards every route marked Access, and only those: reads,
-// settings and control never meet it (the 29 August rule).
-func (s *Server) signInDoor(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if _, pattern := s.mux.Handler(r); s.marks[pattern].access && s.signInNeeded(w, r) {
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
-}
-
-// signInNeeded refuses, and says so, a request that has not signed in, on a
-// box in claimProofScope. The box itself and an app session pass: the
-// session has its own proof. A proxy on the box signs in like the home
-// network.
-func (s *Server) signInNeeded(w http.ResponseWriter, r *http.Request) bool {
-	if !s.claimProofScope() || boxItself(r) || appLinkOverSession(r) || s.signedIn(r) {
-		return false
-	}
-	writeSignIn(w)
-	return true
-}
-
 // writeSignIn asks the page to sign in. The realm is the house password's,
 // so the page opens the one sign-in it has.
 func writeSignIn(w http.ResponseWriter) {
 	w.Header().Set("WWW-Authenticate", `Bearer realm="ftw-lan"`)
-	writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Sign in first: with the house password, " +
-		"or with the claim code on the box's label if you have not set a password."})
+	writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Sign in first, with the house password."})
 }
 
-// signedIn says the request showed FTW_API_TOKEN or the house password, or
-// carries a session the claim code opened while that code is still the
-// box's.
+// signedIn says the request showed FTW_API_TOKEN or the house password.
 func (s *Server) signedIn(r *http.Request) bool {
 	if ok, _ := lanSecretFrom(r.Context()); ok {
 		return true
 	}
-	if s.deps == nil {
-		return false
-	}
-	if validBearerToken(r.Header.Get("Authorization"), s.deps.MutationPolicy.Token) {
-		return true
-	}
-	token, ok := lanSessionCookieValue(r)
-	if !ok || s.deps.Claim == nil {
-		return false
-	}
-	sess, ok := lanSessionLookup(token)
-	return ok && sess.claim != "" && sess.claim == claimBinding(s.deps.Claim.Claim().Code)
-}
-
-// claimBinding ties a session to the claim code it was opened with: a new
-// code (ftw claim reset) ends it. It holds no code a reader could type.
-func claimBinding(code string) string {
-	sum := sha256.Sum256([]byte("ftw-claim-session:" + code))
-	return hex.EncodeToString(sum[:])
+	return s.deps != nil && validBearerToken(r.Header.Get("Authorization"), s.deps.MutationPolicy.Token)
 }
 
 // readClaimBody reads a small JSON body into v. An empty body is no field.

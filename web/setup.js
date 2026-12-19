@@ -38,11 +38,9 @@
   }
 
   // A box that has started takes the house password on its own route, before
-  // the settings: the sign-in it answers with then carries the save.
-  //
-  // An assistant can claim the box while this page is open (ADR 0014). The
-  // box then asks this page to sign in with its claim code first, in the
-  // sign-in lan-auth.js shows.
+  // the settings: the sign-in it answers with then carries the save. With no
+  // password yet, whoever runs this page may choose it, even if an assistant
+  // claimed the box meanwhile.
   function setHousePassword(password) {
     return fetch('/api/auth/password', {
       method: 'POST',

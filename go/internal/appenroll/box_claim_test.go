@@ -722,24 +722,6 @@ func TestTwoClaimsWithTheRightCodeSaveOne(t *testing.T) {
 	}
 }
 
-func TestMatchClaimCodeTakesTheCodeAsTyped(t *testing.T) {
-	b := newClaimBox(t, labelCode)
-	for _, typed := range []string{labelCode, labelNorm, "7k2pq 9xm4d"} {
-		if !b.id.MatchClaimCode(typed) {
-			t.Fatalf("%q did not match", typed)
-		}
-	}
-	for _, typed := range []string{"", "7K2PQ9XM4E", "nonsense"} {
-		if b.id.MatchClaimCode(typed) {
-			t.Fatalf("%q matched", typed)
-		}
-	}
-	st, _ := b.id.ResetClaim(true, nil)
-	if b.id.MatchClaimCode(labelCode) || !b.id.MatchClaimCode(st.Code) {
-		t.Fatal("the reset's code is not the one that matches")
-	}
-}
-
 func TestABackupKeepsTheClaimButNotItsCode(t *testing.T) {
 	// A box from the image with an assistant: the restored box takes the
 	// label's code again and stays owned.
