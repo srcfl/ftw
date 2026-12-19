@@ -1,0 +1,12 @@
+// Nobody logs in to an FTW box, so it patches its operating system itself:
+// Debian's security archive, and Raspberry Pi's archive, which carries the
+// kernel and firmware and has no separate security archive. FTW itself
+// updates only when its owner chooses (More -> Version, or the app).
+Unattended-Upgrade::Origins-Pattern {
+        "origin=Debian,codename=${distro_codename}-security,label=Debian-Security";
+        "origin=Raspberry Pi Foundation,codename=${distro_codename},label=Raspberry Pi Foundation";
+};
+// A reboot interrupts control. A new kernel waits for the next power cut.
+Unattended-Upgrade::Automatic-Reboot "false";
+Unattended-Upgrade::Remove-Unused-Kernel-Packages "true";
+Unattended-Upgrade::Remove-Unused-Dependencies "true";
