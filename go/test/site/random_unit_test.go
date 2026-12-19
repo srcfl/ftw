@@ -247,6 +247,67 @@ func TestInvariantsChargeNowGrace(t *testing.T) {
 	}
 }
 
+// Seeds 208041, 208050, 208052, 208055, 208056, 208062 and 208068: an idle
+// car has room for Charge now only where Core gives it room. Where the
+// owner has not let the battery cover the car, the discharge Core ordered
+// is no room; under an import ceiling the car's minimum for the Charge
+// now's phases, and a step, must fit below it; and a phase's heat counts
+// while it is over the fuse. A 16 A fuse, a 5 A house, Charge now at 1 s;
+// 72 s of grace with a 30 s startup.
+func TestInvariantsChargeNowRoomAsCoreCountsIt(t *testing.T) {
+	no, yes := false, true
+	for _, c := range []struct {
+		name     string
+		startS   int     // the car draws from here; 0: never
+		covers   *bool   // battery_covers_ev
+		batW     float64 // the battery's draw and Core's order; - discharge
+		meterW   float64 // the site meter while the car is idle
+		ceilingW float64 // 0: none
+		phase    string  // the Charge now's phase mode
+		hotTo    int     // the house draws 30 A on each phase in [1, hotTo)
+		want     bool
+	}{
+		{"the battery covers the house, not the car", 0, &no, -5000, 1150, 0, "3p", 0, true},
+		{"the battery may cover the car", 0, &yes, -5000, 1150, 0, "3p", 0, false},
+		{"a record without the setting", 0, nil, -5000, 1150, 0, "3p", 0, false},
+		{"no room under a 5 kW ceiling", 0, &yes, 0, 3000, 5000, "3p", 0, true},
+		{"room under a 5 kW ceiling", 0, &yes, 0, 0, 5000, "3p", 0, false},
+		{"room for one phase under a 5 kW ceiling", 0, &yes, 0, 3000, 5000, "1p", 0, false},
+		{"a hot fuse delays the start", 160, &yes, 0, 3450, 0, "3p", 61, true},
+		{"a cool fuse does not", 160, &yes, 0, 3450, 0, "3p", 0, false},
+	} {
+		d := randomRun(241, 16, 5, func(i int, r *sample) {
+			r.Status = &ftwStatus{BatteryCoversEV: c.covers}
+			if c.batW != 0 {
+				r.Status.Dispatch = []ftwDispatch{{Driver: "sungrow", TargetW: c.batW}}
+			}
+			r.BatW, r.MeterW = c.batW, c.meterW
+			if i >= 1 && i < c.hotTo {
+				r.PhaseA = [3]float64{30, 30, 30}
+			}
+			if c.startS > 0 && i >= c.startS {
+				r.CarW[0] = 4140
+				r.PhaseA = [3]float64{11, 11, 11}
+			}
+		})
+		withCharger(t, d, 0, 30)
+		plan := randomPlan{Actions: []ftwAction{{Do: "charge_now", W: 4140, PhaseMode: c.phase}}}
+		d.allMarks = []markLine{{T: 1, Label: "ftw:charge_now"}}
+		if c.ceilingW > 0 {
+			plan.Actions = append([]ftwAction{{Do: "ceiling", CeilingW: c.ceilingW}}, plan.Actions...)
+			d.allMarks = append([]markLine{{T: 0.5, Label: "ftw:ceiling"}}, d.allMarks...)
+		}
+		b, _ := json.Marshal(plan)
+		if err := os.WriteFile(filepath.Join(d.dir, "plan.json"), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		d.allMarks = append(d.allMarks, markLine{T: 240, Label: "end"})
+		if got := judged(d)[chargeNow]; got != c.want {
+			t.Errorf("%s: %q = %v, want %v", c.name, chargeNow, got, c.want)
+		}
+	}
+}
+
 // R7, seeds 207534 and 207536: the floor judges FTW's own discharge orders
 // (status.dispatch) against the higher of the inverter's 5 % and the
 // planner's 10 %, with no extra 0.5 %. A forced discharge the inverter
