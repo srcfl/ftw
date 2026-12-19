@@ -368,6 +368,20 @@ why the planner never moves it — and some vendors ship smart charging behind a
 firmware update or an installer-app setting, which is worth checking when you
 see the warning.
 
+### One phase or three
+
+The same request asks whether the charger can switch from three phases to
+one: `ConnectorSwitch3to1PhaseSupported` on 1.6, `SmartChargingCtrlr.Phases3to1`
+on 2.0.1. A limit in amps is per phase, and only a charger that can switch
+drops to one phase when a profile names one. Any other keeps the limit on every
+phase the car draws on: 6 A "on one phase" is 4.1 kW from a three-phase car.
+So a charger that answers false, leaves the key out or never answers runs on
+the phases it is wired on: three, or one where its loadpoint is pinned to
+`1p` or its maximum cannot reach 6 A on three. Charge now, solar charging and
+the plan then order and count those phases, and a Charge now below 6 A on
+three phases does not run. Lua drivers are not affected; they turn the phase
+order into their charger's own commands.
+
 ## Control
 
 FTW throttles, pauses and resumes an OCPP charger the same way it steers any

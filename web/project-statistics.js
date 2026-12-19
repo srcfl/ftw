@@ -2,8 +2,9 @@
 // terms and nothing else: with Cloud on they are shared, without it nothing
 // leaves the box (Fredrik, 28 November 2026). The owner accepts the terms
 // once, when pairing here, in the app or in the web app, and the box does
-// not ask again. Only Cloud under earlier terms offers the current ones, and
-// only here, never as a prompt on the Overview.
+// not ask again. Only Cloud under earlier terms, or linked for an assistant
+// with no Cloud terms, offers the current ones, and only here, never as a
+// prompt on the Overview.
 (function (window, document) {
   "use strict";
   var read = window.fetch.bind(window);
@@ -86,12 +87,22 @@
       say(lead,"FTW Cloud is on. Its terms include project statistics.");
       cloudScope(lead);
       off();
-    } else if(cloud) {
+    } else if(cloud && status.statisticsNeedTerms) {
       // Cloud under earlier terms: the one place the box offers the current ones.
       say(lead,"FTW Cloud runs under earlier terms. The current terms add project statistics.");
       cloudScope(lead);
       signIn(lead);
       button(actions,"Accept the current terms",accept,true,feedback);
+      off();
+    } else if(cloud) {
+      // Linked with no Cloud terms: a box claimed through FTW Cloud, whose
+      // owner allowed an assistant under that assistant's terms (ADR 0014).
+      // Cloud carries the sessions and keeps nothing of the home, so these
+      // are no earlier terms to renew; they are what phones from away need.
+      say(lead,"FTW Cloud carries encrypted connections to this box and keeps no copy of your home's data. To use the FTW app away from home, accept FTW Cloud's terms: Sourceful then keeps a readable copy of your energy data, and the terms include project statistics.");
+      cloudScope(lead);
+      signIn(lead);
+      button(actions,"Accept FTW Cloud's terms",accept,true,feedback);
       off();
     } else if(assistant) {
       say(lead,"Your assistant reaches this box through FTW Cloud. Sourceful keeps a readable copy of your energy data, and Cloud's terms include project statistics.");

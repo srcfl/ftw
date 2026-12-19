@@ -105,7 +105,7 @@ func (c *Controller) restoreOffers(now time.Time, samples map[string]EVSample) {
 	if store == nil {
 		return
 	}
-	for _, cfg := range c.manager.Configs() {
+	for _, cfg := range c.configs() {
 		sample, observed := samples[cfg.DriverName]
 		if last, saved := c.savedOffers[cfg.ID]; saved && observed && !sample.Connected && !sample.ConnectionUnknown {
 			delete(c.unsavedOffers, cfg.ID)

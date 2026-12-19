@@ -619,3 +619,42 @@ func TestOCPPAnyMessageConfirmsAvailable(t *testing.T) {
 		})
 	}
 }
+
+// A charger sends its status when the car stops drawing, its meter values
+// only every sample interval. The site meter shows the stop at once: the
+// car's last draw must not stand until the next meter value (s12 in the site
+// rig: SuspendedEVSE 8 s before the 0 W sample, and the minute's Home use
+// went below zero).
+func TestOCPPIdleStatusIsAMeasuredZero(t *testing.T) {
+	for _, status := range []core.ChargePointStatus{core.ChargePointStatusPreparing, core.ChargePointStatusSuspendedEV, core.ChargePointStatusSuspendedEVSE, core.ChargePointStatusFinishing} {
+		t.Run(string(status), func(t *testing.T) {
+			f := newForecastOCPPFixture(t, "1.6")
+			f.status()
+			start := time.Now().Add(-2 * time.Second)
+			f.power(3000, start)
+			if r := f.live(); r.LoadQuality != telemetry.LoadMeasured || r.EVW != 3000 {
+				t.Fatalf("charging: %s (%s), EV %v W", r.LoadQuality, r.LoadReason, r.EVW)
+			}
+			at := time.Now()
+			f.h.OnStatusNotification("charger", &core.StatusNotificationRequest{ConnectorId: 1, Status: status, Timestamp: types16.NewDateTime(at)})
+			f.wantMeasuredZero(t, string(status))
+
+			// A sample the charger took before the status cannot bring the draw back.
+			f.power(3000, at.Add(-time.Second))
+			f.wantMeasuredZero(t, "sample from before "+string(status))
+
+			// Charging again: the zero is no longer evidence until the meter reports.
+			f.status()
+			if r := f.live(); r.LoadQuality == telemetry.LoadMeasured {
+				t.Fatalf("the zero outlived %s: EV %v W", status, r.EVW)
+			}
+			if raw := f.tel.Get("charger", telemetry.DerEV); raw == nil || raw.RawW != 0 {
+				t.Fatalf("dispatch power before the meter reports: %+v", raw)
+			}
+			f.power(2000, at.Add(time.Second))
+			if r := f.live(); r.LoadQuality != telemetry.LoadMeasured || r.EVW != 2000 {
+				t.Fatalf("the next sample: %s (%s), EV %v W", r.LoadQuality, r.LoadReason, r.EVW)
+			}
+		})
+	}
+}
