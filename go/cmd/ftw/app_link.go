@@ -289,7 +289,7 @@ func (a *appModes) SetMode(ctx context.Context, m control.Mode) error {
 	// A mode ApplyMode would refuse is not saved, and says nothing about
 	// selling.
 	if !control.IsValidMode(m) {
-		return fmt.Errorf("control: unknown mode %q", m)
+		return control.UnknownModeError(m)
 	}
 	// Save, then apply, so the box never runs a mode a restart would undo. A
 	// mode that cannot be saved changes nothing: control, the word on selling
