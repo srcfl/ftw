@@ -150,7 +150,11 @@ with no separate updater. The dialog shows downloaded bytes, completed steps and
 connection loss during restart, then reloads and shows the result. A failed
 version needs an explicit **Try this version again** action; an unsupported
 change to stored data or an unready installation cannot start an update.
-`ftw` and the API still handle channel changes, rollback and backups. See
+When the box keeps the release before, **Go back to** it runs the same step
+as `ftw rollback`. After going back the dialog names the release it left, from
+`from` in `GET /api/version/update/status`, and **Skip** stops offering that
+release until a newer one is published (`POST /api/version/skip`).
+`ftw` and the API still handle channel changes and backups. See
 [ADR 0007](adr/0007-self-updating-binary.md) and
 [full backup and restore](backup-and-restore.md).
 
