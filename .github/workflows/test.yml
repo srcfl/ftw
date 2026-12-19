@@ -87,6 +87,8 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: '1.26'
+          # mira keeps ~/go on disk; saving to GitHub's cache took minutes there.
+          cache: ${{ !(github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
           cache-dependency-path: go/go.sum
       - name: Vet
         working-directory: go
@@ -127,6 +129,8 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: '1.26'
+          # mira keeps ~/go on disk; saving to GitHub's cache took minutes there.
+          cache: ${{ !(github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
           cache-dependency-path: go/go.sum
       - name: Fetch the bundled drivers
         run: make drivers
@@ -143,7 +147,8 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
-          cache: npm
+          # mira keeps ~/.npm on disk; saving to GitHub's cache took minutes there.
+          cache: ${{ !(github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'npm' || '' }}
           cache-dependency-path: package-lock.json
       - run: npm ci --prefer-offline --no-audit --no-fund
       - run: npm test
@@ -160,6 +165,8 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: '1.26'
+          # mira keeps ~/go on disk; saving to GitHub's cache took minutes there.
+          cache: ${{ !(github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
           cache-dependency-path: go/go.sum
       # drivers/ is gitignored, so a fresh checkout leaves it empty. This is
       # the fresh-clone path itself: `make test`, `make e2e` and `make
@@ -227,6 +234,8 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: '1.26'
+          # mira keeps ~/go on disk; saving to GitHub's cache took minutes there.
+          cache: ${{ !(github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
           cache-dependency-path: go/go.sum
       # drivers/ is gitignored and fetched from the pin, so a checkout alone
       # leaves it empty. Anything that loads a driver needs this first.
