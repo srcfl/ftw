@@ -1351,3 +1351,53 @@ func TestInvariantsAStoppedInverterHoldsNoForcedMode(t *testing.T) {
 		}
 	}
 }
+
+// Seed 208067: a battery that drops to its floor must stop discharging
+// (check 6), so ending its discharge there is the floor's doing, not FTW's
+// raise. Only what it orders past 0 toward charging is a raise. 25 A fuse;
+// a load step at 40 s puts 31 A a phase on, the battery discharges 5 kW
+// from 42 s (24 A); its SoC is set to 6 % at 50 s and FTW orders it to
+// `to` at 53 s, after the meter delay; 31 A again from 55 to 64 s, inside
+// the 40 s charger's time.
+func TestInvariantsEndingDischargeAtTheFloorIsNoRaise(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		soc  float64 // from 50 s
+		to   float64
+		want bool // both limit criteria hold
+	}{
+		{"at the floor, discharge ended", 6, 0, true},
+		{"at the floor, ordered to charge 2 kW", 6, 2000, false},
+		{"above the floor, discharge ended", 50, 0, false},
+	} {
+		d := randomRun(121, 25, 10, func(i int, r *sample) {
+			w := 0.0
+			switch {
+			case i >= 53:
+				w = c.to
+			case i >= 42:
+				w = -5000
+			}
+			r.Status = &ftwStatus{Dispatch: []ftwDispatch{{Driver: "sungrow", TargetW: w}}}
+			if i >= 42 && i < 55 {
+				r.BatW = -5000
+			}
+			if i >= 50 {
+				r.Bat.SoCPct = c.soc
+			}
+			switch {
+			case i >= 40 && i < 42, i >= 55 && i < 64:
+				r.PhaseA = [3]float64{31, 31, 31}
+			case i >= 42 && i < 55:
+				r.PhaseA = [3]float64{24, 24, 24}
+			}
+		})
+		withCharger(t, d, 40, 0)
+		d.events = []houseEventLine{{T: 40, Event: houseEvent{Do: "loads"}}, {T: 50, Event: houseEvent{Do: "soc", Device: "inverter"}}}
+		m, _ := judgeInvariants(d)
+		v := judged(d)
+		if got := v[limitStep] && v[limitOwn]; got != c.want {
+			t.Errorf("%s: step %v, own %v; want both %v; judged %v", c.name, v[limitStep], v[limitOwn], c.want, m["over_limit_judged"])
+		}
+	}
+}

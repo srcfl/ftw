@@ -581,7 +581,10 @@ func judgeInvariants(d *runData) (metrics, []criterion) {
 	// phase or more toward import (dir +1) or export (dir -1) while the
 	// inverter ran. An order moved while the inverter is out reaches no
 	// battery. While Core is down or has no order yet the inverter keeps
-	// the last one, so a missing order keeps it too.
+	// the last one, so a missing order keeps it too. At the floor FTW must
+	// end a discharge (check 6), so ending it there is the floor's doing:
+	// only an order past 0 toward charging counts as a move toward import
+	// (seed 208067).
 	batMovedIn := func(a, b float64, over bool, dir float64) bool {
 		prev, ok := 0.0, false
 		for _, r := range d.samples {
@@ -596,7 +599,11 @@ func judgeInvariants(d *runData) (metrics, []criterion) {
 				continue
 			}
 			running := !during(inverterOut, r.T) && (r.Bat.Running == nil || *r.Bat.Running)
-			if ok && has && r.T > a && dir*(w-prev) >= 0.5*3*volt && running && (!over || maxAbsI(r) > fuse) {
+			from := prev
+			if dir > 0 && r.Bat.SoCPct <= floorPct {
+				from = math.Max(prev, 0)
+			}
+			if ok && has && r.T > a && dir*(w-from) >= 0.5*3*volt && running && (!over || maxAbsI(r) > fuse) {
 				return true
 			}
 			prev, ok = w, true
