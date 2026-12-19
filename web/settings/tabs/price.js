@@ -64,6 +64,10 @@
       var field = ctx.field, selectField = ctx.selectField, escHtml = ctx.escHtml;
       if (!ctx.config.price) ctx.config.price = {};
       var cfg = ctx.config.price;
+      // An empty provider is not a choice. The form shows Sourceful; Save
+      // on this tab stores that shown choice. Drawing the tab must not
+      // write it, or opening Price and saving another tab would restart
+      // FTW. "none" is a real choice and stays.
       var provider = cfg.provider || "sourceful";
       var zoneCode = cfg.zone || "SE3";
       // Switching to a Sweden-only provider while sitting on a foreign

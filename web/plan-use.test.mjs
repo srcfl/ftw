@@ -51,7 +51,7 @@ describe("Plan card view", () => {
   });
 
   it("keeps it off where a tap cannot help", () => {
-    for (const reason of ["no-price-provider", "no-battery-capacity"]) {
+    for (const reason of ["no-price-provider", "no-battery-capacity", "planner-not-started"]) {
       assert.equal(planCardView({ mode: "self_consumption", reason }).useEnabled, false);
       assert.equal(planCardView({ mode: "planner_passive_arbitrage", reason }).useVisible, false);
     }

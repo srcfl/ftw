@@ -213,8 +213,8 @@ describe("Settings dialog keyboard access", () => {
     assert.equal(rig.document.activeElement, button, "keep explicit focus from the new tab's hook");
   });
 
-  async function restartShell() {
-    const rig = loadShell({ restart_required: true });
+  async function restartShell(extra) {
+    const rig = loadShell(Object.assign({ restart_required: true }, extra));
     for (const id of ["restart-modal", "restart-reasons", "restart-later", "restart-now", "restart-progress", "restart-progress-text"])
       rig.elements[id] = stubElement(rig.document);
     rig.elements["restart-modal"].classList.add("hidden");
@@ -236,8 +236,21 @@ describe("Settings dialog keyboard access", () => {
     return event;
   }
 
+  it("restarts by itself when the saved price needs a new planner", async () => {
+    const rig = await restartShell({
+      restart_reasons: ["price.provider / zone / API key / base_url — spot-price client is constructed at startup"],
+    });
+    assert.match(rig.elements["settings-status"].textContent, /Restarting FTW/);
+    assert.doesNotMatch(rig.elements["settings-status"].textContent, /Saved ✓/);
+    assert.equal(rig.elements["restart-modal"].classList.contains("hidden"), false);
+    assert.equal(rig.elements["restart-progress"].classList.contains("hidden"), false);
+    assert.ok(rig.requests.some((request) => request.path === "/api/restart" && request.opts && request.opts.method === "POST"));
+  });
+
   it("hands focus to Restart later and returns it to Save when that dialog closes", async () => {
     const rig = await restartShell();
+    assert.match(rig.elements["settings-status"].textContent, /Restart FTW to apply it/);
+    assert.doesNotMatch(rig.elements["settings-status"].textContent, /Saved ✓/);
     assert.equal(rig.document.activeElement, rig.elements["restart-later"]);
     rig.elements["restart-later"].onclick();
     assert.equal(rig.document.activeElement, rig.elements["settings-save"]);

@@ -40,11 +40,14 @@
   }
 
   // Several drivers already begin with the maker, which read as
-  // "CTEK CTEK Chargestorm".
+  // "CTEK CTEK Chargestorm". "Ginlong Solis" plus "Solis hybrid inverter"
+  // would read the maker twice as well.
   function title(e) {
     var name = e.name || e.filename || e.id || '';
     var maker = e.manufacturer || '';
-    if (!maker || name.toLowerCase().indexOf(maker.toLowerCase()) === 0) return name;
+    if (!maker || name.toLowerCase().indexOf(maker.toLowerCase()) >= 0) return name;
+    var tail = maker.split(/\s+/).pop();
+    if (tail && name.toLowerCase().indexOf(tail.toLowerCase()) === 0) return name;
     return maker + ' ' + name;
   }
 
@@ -103,7 +106,8 @@
       if (hover) t.title = hover;
       tags.appendChild(t);
     }
-    if (!opts.hideCapabilities) (e.capabilities || []).forEach(function (cap) { tag(cap); });
+    var capLabel = { meter: 'Grid', pv: 'Solar', battery: 'Battery', ev: 'Charger', vehicle: 'Car' };
+    if (!opts.hideCapabilities) (e.capabilities || []).forEach(function (cap) { tag(capLabel[cap] || cap); });
     if (e.channel === 'beta') tag('beta', 'drv-catalog-unproven');
     else if (e.channel === 'stable') tag('from the driver channel');
     var usage = usageLabel(e.run_by);

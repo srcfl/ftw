@@ -86,11 +86,20 @@
 
   // Another card can open Settings on one tab, as the Plan card's
   // "Fine-tune in Settings" does for Planner.
+  function markTabs(tab) {
+    tabsEl.querySelectorAll("button").forEach(function (button) {
+      var on = button.dataset.tab === tab;
+      button.classList.toggle("active", on);
+      if (button.setAttribute) button.setAttribute("aria-selected", on ? "true" : "false");
+      if (on && button.scrollIntoView) {
+        button.scrollIntoView({ inline: "center", block: "nearest" });
+      }
+    });
+  }
+
   S.open = function (tab) {
     if (tab && S.tabs[tab]) currentTab = tab;
-    tabsEl.querySelectorAll("button").forEach(function (button) {
-      button.classList.toggle("active", button.dataset.tab === currentTab);
-    });
+    markTabs(currentTab);
     openBtn.click();
   };
 
@@ -156,16 +165,16 @@
   function navigateTab(tab) {
     captureCurrentTab();
     currentTab = tab;
-    tabsEl.querySelectorAll("button").forEach(function (button) {
-      button.classList.toggle("active", button.dataset.tab === tab);
-    });
+    markTabs(tab);
     renderTab(tab);
   }
 
   saveBtn.addEventListener("click", function () { saveSettings().catch(function () {}); });
 
   function saveSettings() {
-    captureCurrentTab();
+    // Save is the moment a shown choice becomes the stored one. Switching
+    // tabs still leaves an untouched default out of the document.
+    captureCurrentTab(true);
     setStatus("Saving...");
     var headers = { "Content-Type": "application/json" };
     if (configETag) headers["If-Match"] = configETag;
@@ -181,9 +190,18 @@
       .then(function (res) {
         if (res && currentConfig) currentConfig.fixed_chargers = res.fixed_chargers || {};
         var warnings = res && Array.isArray(res.warnings) ? res.warnings : [];
-        var savedText = "Saved ✓" + (warnings.length ? " " + warnings.join(" ") : "");
-        setStatus(savedText, warnings.length ? "warning" : "success");
-        if (!warnings.length) setTimeout(function () {
+        var reasons = (res && res.restart_reasons) || [];
+        var needsRestart = !!(res && res.restart_required);
+        // Prices and the planner are built once, at startup. A homeowner
+        // who just saved them should not have to find a restart button.
+        var autoRestart = needsRestart && restartsOnSave(reasons);
+        var savedText = autoRestart
+          ? "Saved. Restarting FTW…"
+          : needsRestart
+            ? "Saved. Restart FTW to apply it."
+            : "Saved ✓" + (warnings.length ? " " + warnings.join(" ") : "");
+        setStatus(savedText, needsRestart || warnings.length ? "warning" : "success");
+        if (!warnings.length && !needsRestart) setTimeout(function () {
           if (statusEl.textContent === savedText) setStatus("");
         }, 2000);
         // A tab that shows what the box says about itself, rather than what
@@ -198,8 +216,8 @@
         // doesn't walk away thinking their change took effect when
         // it didn't. Almost every field is hot-reloaded; the dialog
         // is meant to fire rarely.
-        if (res && res.restart_required) {
-          showRestartModal(res.restart_reasons || []);
+        if (needsRestart) {
+          showRestartModal(reasons, autoRestart);
         }
         return res;
       })
@@ -223,7 +241,30 @@
 
   // ---- Restart-required modal ----
 
-  function showRestartModal(reasons) {
+  // Price and planner wiring are constructed at startup. Those saves
+  // restart on their own. Anything else (the port, the database) still
+  // asks first.
+  function restartsOnSave(reasons) {
+    if (!reasons.length) return false;
+    return reasons.every(function (reason) {
+      var text = String(reason);
+      return text.indexOf("price.provider") === 0 || text.indexOf("planner.enabled") === 0;
+    });
+  }
+
+  // The restart list is for the person who just saved, not for a log.
+  function plainRestartReason(reason) {
+    var text = String(reason || "");
+    if (text.indexOf("price.provider") === 0) {
+      return "Electricity prices are saved. Planning uses them after FTW restarts.";
+    }
+    if (text.indexOf("planner.enabled") === 0) {
+      return "The planner change is saved. It takes effect after FTW restarts.";
+    }
+    return text;
+  }
+
+  function showRestartModal(reasons, auto) {
     var modalEl = document.getElementById("restart-modal");
     var listEl = document.getElementById("restart-reasons");
     var laterBtn = document.getElementById("restart-later");
@@ -250,7 +291,7 @@
     } else {
       reasons.forEach(function (reason) {
         var li = document.createElement("li");
-        li.textContent = reason;
+        li.textContent = plainRestartReason(reason);
         listEl.appendChild(li);
       });
     }
@@ -277,6 +318,11 @@
       if (restartOpener && restartOpener.isConnected) restartOpener.focus();
     }
     laterBtn.onclick = closeRestart;
+    nowBtn.onclick = function () { triggerRestart(dialogEl, nowBtn, laterBtn, progressEl, progressTextEl); };
+    if (auto) {
+      triggerRestart(dialogEl, nowBtn, laterBtn, progressEl, progressTextEl);
+      return;
+    }
     modalEl.onkeydown = function (e) {
       if (e.defaultPrevented) return;
       if (e.key === "Escape") {
@@ -292,35 +338,38 @@
         (buttons[next] || dialogEl).focus();
       }
     };
-    nowBtn.onclick = function () { triggerRestart(dialogEl, nowBtn, laterBtn, progressEl, progressTextEl); };
   }
+
+  // statusEl is optional. Settings → System passes its own line; the
+  // restart dialog passes its progress text.
+  S.restartNow = function (statusEl) {
+    if (statusEl) statusEl.textContent = "Restarting FTW…";
+    return apiFetch("/api/restart", { method: "POST" }).then(function (r) {
+      if (!r.ok) {
+        return r.json().catch(function () { return {}; }).then(function (j) {
+          throw new Error(j.error || ("HTTP " + r.status));
+        });
+      }
+      if (statusEl) statusEl.textContent = "Waiting for FTW to come back…";
+      setTimeout(function () { pollHealth(statusEl); }, 1500);
+    }).catch(function (e) {
+      if (statusEl) statusEl.textContent = "Restart failed: " + e.message;
+      throw e;
+    });
+  };
 
   function triggerRestart(dialogEl, nowBtn, laterBtn, progressEl, progressTextEl) {
     nowBtn.disabled = true;
     laterBtn.disabled = true;
     progressEl.classList.remove("hidden");
-    progressTextEl.textContent = "Restarting…";
-    dialogEl.focus();
-
-    apiFetch("/api/restart", { method: "POST" })
-      .then(function (r) {
-        if (!r.ok) {
-          return r.json()
-            .catch(function () { return {}; })
-            .then(function (j) { throw new Error(j.error || ("HTTP " + r.status)); });
-        }
-        // Server is on its way down. Wait a moment for the process to
-        // exit, then poll /api/health until it answers again.
-        progressTextEl.textContent = "Waiting for service…";
-        setTimeout(function () { pollHealth(progressTextEl); }, 1500);
-      })
-      .catch(function (e) {
-        nowBtn.disabled = false;
-        laterBtn.disabled = false;
-        progressEl.classList.add("hidden");
-        alert("Restart failed: " + e.message);
-        laterBtn.focus();
-      });
+    if (dialogEl && dialogEl.focus) dialogEl.focus();
+    S.restartNow(progressTextEl).catch(function (e) {
+      nowBtn.disabled = false;
+      laterBtn.disabled = false;
+      progressEl.classList.add("hidden");
+      alert("Restart failed: " + e.message);
+      if (laterBtn.focus) laterBtn.focus();
+    });
   }
 
   function pollHealth(progressTextEl) {
@@ -366,12 +415,23 @@
     return fieldValues.has(input) ? fieldValues.get(input) : defaultValue;
   }
 
-  function captureCurrentTab() {
+  function captureCurrentTab(persistShown) {
     var inputs = bodyEl.querySelectorAll("[data-path]");
     inputs.forEach(function (input) {
-      // A displayed default must not become a saved setting on an unchanged form.
-      if (fieldValue(input, input.defaultValue) === input.value) return;
       var path = input.dataset.path;
+      var shown = input.value;
+      var untouched = fieldValue(input, input.defaultValue) === shown;
+      if (untouched) {
+        // An untouched control keeps what is already stored. Price is the
+        // exception, and only when Save is pressed on that tab: an empty
+        // provider is drawn as Sourceful, and skipping that select leaves
+        // price.provider empty after Save. Visiting Price must not write it.
+        if (!persistShown || currentTab !== "price" || shown === "") return;
+        var stored = getByPath(currentConfig, path, undefined);
+        var missing = stored == null || stored === "";
+        var priceChoice = path === "price.provider" || path === "price.zone" || path === "price.currency";
+        if (!missing || !priceChoice) return;
+      }
       var val = input.type === "number" || input.dataset.valueType === "number" ? parseFloat(input.value) : input.value;
       // A blank number is unset, so Core uses its default. Saving 0 instead
       // gave a battery a 0 % charge ceiling.

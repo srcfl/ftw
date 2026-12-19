@@ -8,7 +8,7 @@
 export const PLANNER_FALLBACK_MODE = "planner_passive_arbitrage";
 
 // /api/mpc/plan reasons a tap cannot fix: the owner adds prices or a battery.
-const BLOCKED = new Set(["no-price-provider", "no-battery-capacity"]);
+const BLOCKED = new Set(["no-price-provider", "no-battery-capacity", "planner-not-started"]);
 
 const RESTART_WAIT_MS = 120000;
 

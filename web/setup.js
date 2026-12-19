@@ -178,6 +178,7 @@
   function renderDots() {
     var container = document.getElementById('step-dots');
     container.innerHTML = '';
+    var names = ['', 'Welcome', 'Your home', 'Your devices', 'Electricity prices', 'Review'];
     for (var i = 1; i <= TOTAL_STEPS; i++) {
       var dot = document.createElement('div');
       dot.className = 'step-dot';
@@ -185,6 +186,10 @@
       else if (i < currentStep) dot.className += ' done';
       container.appendChild(dot);
     }
+    container.setAttribute('aria-valuenow', String(currentStep));
+    container.setAttribute('aria-valuetext', 'Step ' + currentStep + ' of ' + TOTAL_STEPS);
+    var label = document.getElementById('setup-progress-label');
+    if (label) label.textContent = 'Step ' + currentStep + ' of ' + TOTAL_STEPS + ' · ' + (names[currentStep] || '');
   }
 
   window.goStep = function (n) {
@@ -545,10 +550,14 @@
       box.checked = !hasSiteMeter();
       var boxLabel = document.createElement('label');
       boxLabel.htmlFor = 'dev-site-meter';
-      boxLabel.textContent = 'This meter measures the whole home at the grid connection';
+      boxLabel.textContent = 'Measures house grid power';
       check.appendChild(box);
       check.appendChild(boxLabel);
+      var meterHelp = document.createElement('p');
+      meterHelp.className = 'connection-hint';
+      meterHelp.textContent = 'Turn on if this inverter has the CT clamps / meter measuring total grid import and export for the house.';
       fields.appendChild(check);
+      fields.appendChild(meterHelp);
     }
 
     // What an expert may change: the name, and the port and Unit ID the
@@ -715,7 +724,7 @@
 
   function deviceDetail(d) {
     var parts = [flow().addressOf(d.driver)];
-    if (d.driver.is_site_meter) parts.push('site meter');
+    if (d.driver.is_site_meter) parts.push('measures house grid power');
     if (d.driver.battery_capacity_wh) parts.push((d.driver.battery_capacity_wh / 1000).toFixed(1) + ' kWh battery');
     return parts.filter(Boolean).join(' · ');
   }
@@ -951,21 +960,23 @@
       html += '<div class="notice" id="review-site-meter">' + esc(SITE_METER_NEEDED) + '</div>';
     }
 
-    // HA
-    var haEnabled = document.getElementById('ha-enabled').checked;
+    // Home Assistant only when someone actually named a broker. An empty
+    // checkbox, or a port with no address, is not a configuration.
+    var haBroker = (document.getElementById('ha-broker').value || '').trim();
+    var haEnabled = document.getElementById('ha-enabled').checked && haBroker;
     if (haEnabled) {
-      var haBroker = document.getElementById('ha-broker').value;
-      var haPort = document.getElementById('ha-port').value;
+      var haPort = document.getElementById('ha-port').value || '1883';
       html += '<div class="review-section"><h3>Home Assistant</h3><div class="review-item">';
-      html += esc(haBroker) + ':' + esc(haPort);
+      html += 'Sends readings to the broker at ' + esc(haBroker) + ', port ' + esc(String(haPort)) + '.';
       html += '</div></div>';
     }
 
     // Price
     var priceProv = zone ? document.getElementById('price-provider').value : '';
     if (priceProv) {
+      var providerName = { sourceful: 'Sourceful', elprisetjustnu: 'elprisetjustnu', entsoe: 'ENTSO-E' }[priceProv] || priceProv;
       html += '<div class="review-section"><h3>Price</h3><div class="review-item">';
-      html += esc(priceProv) + ' / ' + esc(zone);
+      html += esc(providerName) + ' · ' + esc(zoneLabel(zone));
       html += '</div></div>';
     }
 
@@ -1179,12 +1190,13 @@
       if (cur) cfg.price.currency = cur;
     }
 
-    // Home Assistant
-    var haEnabled = document.getElementById('ha-enabled').checked;
-    if (haEnabled) {
+    // Home Assistant. A ticked box with no broker address is not configured,
+    // so it is not saved and the review does not print a bare port.
+    var haBroker = document.getElementById('ha-broker').value.trim();
+    if (document.getElementById('ha-enabled').checked && haBroker) {
       cfg.homeassistant = {
         enabled: true,
-        broker: document.getElementById('ha-broker').value.trim(),
+        broker: haBroker,
         port: parseInt(document.getElementById('ha-port').value, 10) || 1883,
         username: document.getElementById('ha-user').value.trim(),
         password: document.getElementById('ha-pass').value

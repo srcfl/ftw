@@ -2980,7 +2980,13 @@ func (s *Server) mpcUnavailableReason() string {
 	if s.deps.CapMu != nil {
 		s.deps.CapMu.RUnlock()
 	}
-	return mpc.UnavailableReason(plannerOn, priceProvider, totalCap, supportsBatteryless)
+	reason := mpc.UnavailableReason(plannerOn, priceProvider, totalCap, supportsBatteryless)
+	// Settings can save a price source without constructing the planner.
+	// The plan must not keep saying that no price source exists.
+	if reason == "" && plannerOn {
+		return mpc.ReasonPlannerNotStarted
+	}
+	return reason
 }
 
 func (s *Server) handleMPCPlan(w http.ResponseWriter, r *http.Request) {

@@ -71,6 +71,15 @@ describe("Setup wizard", () => {
     assert.match(html, /href="\/setup"/);
     assert.match(html, /replaces the current settings/);
   });
+
+  it("offers a restart that says it comes back on its own", () => {
+    const html = globalThis.window.FTWSettings.tabs.system.render({ field: () => "" });
+    assert.match(html, /<legend>Restart<\/legend>/);
+    assert.match(html, /id="sys-restart"/);
+    assert.match(html, /Restart FTW/);
+    assert.match(html, /comes back on its own/);
+    assert.match(html, /id="sys-restart-status"/);
+  });
 });
 
 describe("Ask why is gone", () => {

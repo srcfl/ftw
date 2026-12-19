@@ -2187,11 +2187,12 @@ body.ftw-app .modal-tabs {
 body.ftw-app .modal-tabs button {
   color: var(--fg-muted);
   font-family: var(--mono);
-  font-size: 0.68rem;
+  font-size: 0.72rem;
   font-weight: 500;
-  letter-spacing: 0.18em;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
   border-bottom-color: transparent;
+  white-space: nowrap;
 }
 body.ftw-app .modal-tabs button.active {
   color: var(--accent-e);
@@ -2199,6 +2200,60 @@ body.ftw-app .modal-tabs button.active {
 }
 body.ftw-app .modal-body {
   background: var(--ink-raised);
+}
+/* Phones: one scrolling row of sections, so the 13 settings tabs do not
+   stack down half the screen. The fade says there is more to the side. */
+@media (max-width: 720px) {
+  body.ftw-app .modal {
+    align-items: stretch;
+    padding: 0;
+  }
+  body.ftw-app #settings-modal.modal,
+  body.ftw-app #restart-modal.modal {
+    height: 100dvh;
+    max-height: 100dvh;
+    padding-top: env(safe-area-inset-top, 0px);
+    box-sizing: border-box;
+  }
+  body.ftw-app #settings-modal .modal-content {
+    border-radius: 0;
+    height: auto;
+    max-height: 100%;
+    max-width: none;
+    min-height: 0;
+    width: 100%;
+  }
+  body.ftw-app #settings-modal .modal-header,
+  body.ftw-app #restart-modal .modal-header {
+    padding-top: max(20px, env(safe-area-inset-top, 0px));
+  }
+  body.ftw-app .modal-tabs {
+    flex-wrap: nowrap;
+    -webkit-overflow-scrolling: touch;
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-x: contain;
+    padding: 0 4px;
+    scrollbar-width: none;
+    mask-image: linear-gradient(90deg, transparent, #000 16px, #000 calc(100% - 28px), transparent);
+  }
+  body.ftw-app .modal-tabs::-webkit-scrollbar { display: none; }
+  body.ftw-app .modal-tabs button {
+    flex: 0 0 auto;
+    font-size: 0.75rem;
+    letter-spacing: 0.06em;
+    min-height: 44px;
+    padding: 10px 14px;
+  }
+  body.ftw-app .modal-body { padding: 16px 14px 24px; }
+  body.ftw-app .modal-footer .btn-send { min-height: 44px; }
+  body.ftw-app .modal-body input[type="text"],
+  body.ftw-app .modal-body input[type="number"],
+  body.ftw-app .modal-body input[type="password"],
+  body.ftw-app .modal-body input[type="search"],
+  body.ftw-app .modal-body select {
+    min-height: 44px;
+  }
 }
 body.ftw-app .modal-body label {
   color: var(--fg-label);
@@ -2261,19 +2316,149 @@ body.ftw-app .device-item {
   padding: 14px;
 }
 body.ftw-app .device-item-header {
-  gap: 12px;
+  align-items: flex-start;
+  flex-wrap: nowrap;
+  gap: 8px;
 }
+body.ftw-app .device-identity {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+body.ftw-app .device-display-name,
 body.ftw-app .device-item-header strong {
   color: var(--fg);
-  font-family: var(--mono);
-  font-size: 0.94rem;
+  display: block;
+  font-family: var(--sans);
+  font-size: 1.05rem;
   font-weight: 600;
+  letter-spacing: 0;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+body.ftw-app .device-given-name {
+  color: var(--fg-dim);
+  display: block;
+  font-size: 0.82rem;
+  margin-top: 2px;
 }
 body.ftw-app .device-meta {
   color: var(--fg-dim);
-  flex: 1;
+  flex: none;
   font-family: var(--mono);
   font-size: 0.72rem;
+  margin: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+body.ftw-app .device-status-pill {
+  border-radius: 999px;
+  display: inline-block;
+  font-size: 0.84rem;
+  line-height: 1.35;
+  margin: 2px 0 12px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  padding: 6px 10px;
+}
+body.ftw-app .device-status-pill.is-ok {
+  background: color-mix(in srgb, var(--live) 14%, transparent);
+  color: var(--live);
+}
+body.ftw-app .device-status-pill.is-stale,
+body.ftw-app .device-status-pill.is-lagging,
+body.ftw-app .device-status-pill.is-waiting {
+  background: var(--ink-sunken);
+  color: var(--fg-dim);
+}
+body.ftw-app .device-status-pill.is-off {
+  background: color-mix(in srgb, var(--alarm) 12%, transparent);
+  color: var(--alarm);
+}
+body.ftw-app .device-connection { margin-bottom: 8px; }
+body.ftw-app .modal-body label.device-plain-label {
+  color: var(--fg);
+  font-family: var(--sans);
+  font-size: 0.88rem;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
+}
+body.ftw-app .device-choice {
+  align-items: flex-start;
+  cursor: pointer;
+  display: flex;
+  gap: 12px;
+  min-height: 44px;
+  padding: 8px 0;
+}
+body.ftw-app .device-choice input {
+  flex: 0 0 auto;
+  height: 22px;
+  margin-top: 2px;
+  width: 22px;
+}
+body.ftw-app .device-choice-copy { min-width: 0; }
+body.ftw-app .device-choice-title {
+  display: block;
+  font-weight: 600;
+  line-height: 1.3;
+}
+body.ftw-app .device-choice-help {
+  color: var(--fg-dim);
+  display: block;
+  font-size: 0.82rem;
+  font-weight: 400;
+  letter-spacing: 0;
+  line-height: 1.4;
+  margin-top: 2px;
+  text-transform: none;
+}
+body.ftw-app .device-meter-callout {
+  background: color-mix(in srgb, var(--accent-e) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent-e) 45%, var(--line));
+  border-radius: 10px;
+  margin: 0 0 12px;
+  padding: 12px 14px;
+}
+body.ftw-app .device-meter-callout[hidden] { display: none; }
+body.ftw-app .device-meter-callout strong { display: block; margin-bottom: 4px; }
+body.ftw-app .device-meter-callout p {
+  color: var(--fg);
+  font-size: 0.88rem;
+  line-height: 1.45;
+  margin: 0 0 10px;
+}
+body.ftw-app .device-meter-callout .btn-add {
+  margin-top: 0;
+  min-height: 44px;
+  width: auto;
+}
+body.ftw-app .device-advanced {
+  border-top: 1px solid var(--line);
+  margin-top: 8px;
+  min-width: 0;
+  padding-top: 4px;
+}
+body.ftw-app .device-advanced > summary {
+  color: var(--fg-dim);
+  cursor: pointer;
+  font-family: var(--sans);
+  font-size: 0.9rem;
+  letter-spacing: 0;
+  min-height: 44px;
+  padding: 12px 0;
+  text-transform: none;
+}
+body.ftw-app .device-dev-row {
+  align-items: flex-start;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+body.ftw-app .device-advanced .driver-module-status {
+  justify-content: flex-start;
+  width: 100%;
 }
 body.ftw-app .btn-add,
 body.ftw-app .btn-remove {
@@ -2297,6 +2482,9 @@ body.ftw-app .btn-add:disabled {
 body.ftw-app .btn-remove {
   color: var(--alarm);
   flex: 0 0 auto;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 8px 12px;
 }
 body.ftw-app .btn-remove:hover {
   background: transparent;

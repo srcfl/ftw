@@ -450,7 +450,7 @@ describe("the tab", () => {
   });
 
   it("sits in Settings beside the FTW app, without a Save button", () => {
-    assert.match(index, /<button data-tab="app">FTW app<\/button>\s*<button data-tab="access">Access<\/button>/);
+    assert.match(index, /<button\b[^>]*data-tab="app"[^>]*>FTW app<\/button>\s*<button\b[^>]*data-tab="access"[^>]*>Access<\/button>/);
     assert.match(index, /src="\/settings\/tabs\/access\.js"/);
     assert.match(shell, /tab === "access"/);
   });
