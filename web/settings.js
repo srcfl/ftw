@@ -500,13 +500,16 @@
       '<input type="' + type + '" data-path="' + pathAttr(path) + '" value="' + escHtml(val == null ? "" : String(val)) + '">';
   }
 
+  // An option is a value, or [value, the words shown for it].
   function selectField(label, path, options, dflt, helpText) {
     var val = getByPath(currentConfig, path, dflt);
+    var values = options.map(function (o) { return Array.isArray(o) ? o[0] : o; });
     // A stored value that is none of the options would show the first one,
     // and an unchanged save would never store it. Show the default instead.
-    if (options.indexOf(val) < 0) val = dflt;
-    var opts = options.map(function (o) {
-      return '<option value="' + o + '"' + (o === val ? ' selected' : '') + '>' + o + '</option>';
+    if (values.indexOf(val) < 0) val = dflt;
+    var opts = options.map(function (o, i) {
+      var shown = Array.isArray(o) ? o[1] : o;
+      return '<option value="' + values[i] + '"' + (values[i] === val ? ' selected' : '') + '>' + escHtml(shown) + '</option>';
     }).join("");
     return '<label>' + label + (helpText ? ' ' + help(helpText) : '') + '</label>' +
       '<select data-path="' + pathAttr(path) + '">' + opts + '</select>';

@@ -398,6 +398,21 @@ describe("unchanged settings fields", () => {
     assert.doesNotMatch(html, /<option value="met_no" selected>/);
   });
 
+  it("shows an option's words and keeps its stored value", async () => {
+    const rig = await formShell({ site: { name: "Home" }, weather: { provider: "open_meteo" } });
+    const html = rig.context.selectField("Provider", "weather.provider", [["met_no", "MET Norway"], ["open_meteo", "Open-Meteo"]], "met_no");
+    assert.match(html, /<option value="open_meteo" selected>Open-Meteo<\/option>/);
+    assert.match(html, /<option value="met_no">MET Norway<\/option>/);
+  });
+
+  it("names every price and weather provider in words", () => {
+    for (const file of ["price.js", "weather.js"]) {
+      const src = readFileSync(new URL("./settings/tabs/" + file, import.meta.url), "utf8");
+      const call = src.match(/selectField\("Provider", "(?:price|weather)\.provider",\s*(\[[\s\S]*?\]\]),/);
+      assert.ok(call, file + " lists its providers with words");
+    }
+  });
+
   it("preserves a late secret input until its value changes", async () => {
     const rig = await formShell();
     const secret = Object.assign(stubElement(), { dataset: { path: "device.secret" }, type: "password", defaultValue: "", value: "" });
