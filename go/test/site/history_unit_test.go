@@ -4,6 +4,7 @@ package site
 
 import (
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -126,6 +127,153 @@ func TestHistoryVerdictOfflineInverterMakesNothing(t *testing.T) {
 		s.Bat.PVW, s.Bat.Running = 1500, &off
 	}
 	if f := histFailed(d); len(f) != 0 {
+		t.Fatalf("failed: %v", f)
+	}
+}
+
+// histHouse is a house of ten whole minutes, second by second, with FTW's
+// minute rows the means of what it read and its day the house's totals
+// plus extra. sec sets the house and FTW's status in each second.
+func histHouse(t *testing.T, sec func(i int, s *sample), row func(k int, r map[string]any), extra map[string]float64) *runData {
+	t.Helper()
+	d := histRun(t, nil, nil)
+	day := map[string]float64{}
+	type sums struct{ n, meter, pv, bat, load float64 }
+	mins := make([]sums, 11)
+	for i, s := range d.samples {
+		measured := "measured"
+		s.Status = &ftwStatus{LoadQuality: &measured, Drivers: map[string]ftwDriver{"meter": {Status: "ok"}, "sungrow": {Status: "ok"}}}
+		sec(i, s)
+		pv, bat := inverterW(s)
+		day["import_wh"] += math.Max(0, s.MeterW) / 3600
+		day["export_wh"] += math.Max(0, -s.MeterW) / 3600
+		day["pv_wh"] += pv / 3600
+		day["bat_charged_wh"] += math.Max(0, bat) / 3600
+		day["bat_discharged_wh"] += math.Max(0, -bat) / 3600
+		day["load_wh"] += (s.MeterW + pv - bat) / 3600
+		if s.Status != nil {
+			m := &mins[i/60]
+			m.n++
+			m.meter += s.MeterW
+			m.pv += pv
+			m.bat += bat
+			m.load += s.MeterW + pv - bat
+		}
+	}
+	for k, v := range extra {
+		day[k] += v
+	}
+	b, _ := os.ReadFile(filepath.Join(d.dir, historyFile))
+	var h savedHistory
+	json.Unmarshal(b, &h)
+	var rows struct {
+		Items []map[string]any `json:"items"`
+	}
+	json.Unmarshal(h.Rows, &rows)
+	for k, r := range rows.Items {
+		m := mins[k]
+		r["grid_w"], r["pv_w"], r["bat_w"], r["load_w"] = m.meter/m.n, -m.pv/m.n, m.bat/m.n, m.load/m.n
+		r["history_quality"] = "estimated" // as Core marks every source minute
+		if row != nil {
+			row(k, r)
+		}
+	}
+	dayRow := map[string]any{"day": "2027-01-15", "history_quality": "estimated", "coverage_ms": 629000}
+	for k, v := range day {
+		dayRow[k] = v
+	}
+	raw := func(v any) json.RawMessage { b, _ := json.Marshal(v); return b }
+	h.Rows, h.Daily = raw(rows), raw(map[string]any{"days": []any{dayRow}})
+	b, _ = json.Marshal(h)
+	if err := os.WriteFile(filepath.Join(d.dir, historyFile), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+// The inverter goes off for 90 s while its battery gave 2 kW. Core cannot
+// tell that from a lost link and holds the discharge for the convention's
+// two minutes: the day counts 50 Wh the battery never gave, marked
+// estimated. That is a hold, not energy counted twice; twice the import
+// still is.
+func TestHistoryVerdictAllowsTheConventionsHold(t *testing.T) {
+	off := false
+	sec := func(i int, s *sample) {
+		s.MeterW, s.Bat.BatteryW = 2000, -2000
+		if i >= 300 && i < 390 {
+			s.MeterW, s.Bat.Running = 4000, &off
+			s.Status.Drivers["sungrow"] = ftwDriver{Status: "fault"}
+			s.Status.LoadQuality = nil
+		}
+	}
+	held := map[string]float64{"bat_discharged_wh": 2000 * 90 / 3600.0, "load_wh": 2000 * 90 / 3600.0}
+	if f := histFailed(histHouse(t, sec, nil, held)); len(f) != 0 {
+		t.Fatalf("failed: %v", f)
+	}
+	held["import_wh"] = 2000 * 600 / 3600.0
+	if f := histFailed(histHouse(t, sec, nil, held)); !f[histNotTwice] || len(f) != 1 {
+		t.Fatalf("failed: %v", f)
+	}
+	// Off for longer than the hold, the day keeps none of it.
+	long := func(i int, s *sample) {
+		sec(i, s)
+		if i >= 300 && i < 450 {
+			s.MeterW, s.Bat.Running = 4000, &off
+			s.Status.Drivers["sungrow"] = ftwDriver{Status: "fault"}
+		}
+	}
+	held = map[string]float64{"bat_discharged_wh": 2000 * 150 / 3600.0, "load_wh": 2000 * 150 / 3600.0}
+	if f := histFailed(histHouse(t, long, nil, held)); !f[histNotTwice] {
+		t.Fatalf("failed: %v", f)
+	}
+}
+
+// The inverter's link goes silent for 40 s: its driver still says ok, but
+// its reading ages. Its solar steps from 1 to 4 kW meanwhile, so Core
+// cannot know Home use in that minute. A battery that stands still while
+// silent is held exactly: there Home use must stay known.
+func TestHistoryVerdictUnknownWhereAHeldSourceMoved(t *testing.T) {
+	silent := func(i int, s *sample) {
+		if i >= 190 && i < 230 {
+			age := float64(i-189) * 1000
+			s.Status.Drivers["sungrow"] = ftwDriver{Status: "ok", LastOKAgeMS: &age}
+			s.Status.LoadQuality = nil
+		}
+	}
+	unknown := func(k int, r map[string]any) {
+		if k == 3 {
+			r["load_w"], r["history_quality"] = nil, "incomplete"
+		}
+	}
+	solar := func(i int, s *sample) {
+		s.Bat.PVW, s.MeterW = 1000, 1000
+		if i >= 200 {
+			s.Bat.PVW, s.MeterW = 4000, -2000
+		}
+		silent(i, s)
+	}
+	if f := histFailed(histHouse(t, solar, unknown, nil)); len(f) != 0 {
+		t.Fatalf("failed: %v", f)
+	}
+	still := func(i int, s *sample) {
+		s.Bat.BatteryW, s.MeterW = -1000, 1000
+		silent(i, s)
+	}
+	if f := histFailed(histHouse(t, still, unknown, nil)); !f[histHomeKnown] {
+		t.Fatalf("failed: %v", f)
+	}
+}
+
+// Core is down for the last 20 s of a minute while the house draws 8 kW
+// more. Its minute row is the mean of what it read, 2 kW: judged against
+// the house's 40 s it ran, not the whole minute.
+func TestHistoryVerdictJudgesAMinuteOverTheSecondsCoreRan(t *testing.T) {
+	sec := func(i int, s *sample) {
+		if i >= 220 && i < 240 {
+			s.MeterW, s.Status = 10000, nil
+		}
+	}
+	if f := histFailed(histHouse(t, sec, nil, nil)); len(f) != 0 {
 		t.Fatalf("failed: %v", f)
 	}
 }

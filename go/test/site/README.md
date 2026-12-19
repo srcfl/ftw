@@ -111,17 +111,27 @@ a longer stop: before that it has nothing to hold.
 
 | Criterion | Tolerance |
 |---|---|
-| Home use known (not "?") in every judged minute, unless a driver was silent past the hold | none |
+| Home use known (not "?") in every judged minute, unless a driver was silent past the hold, or a source Core held moved while unread (solar counts as held for 15 s only) | none |
 | a minute with Core down or a driver silent is not `complete` | none |
 | a minute every driver read is `complete`: recorded, not judged, since Core marks every source-energy minute estimated by design | none |
 | Home use matches the house in minutes every driver read | each minute 30 % or 600 W, plus 10 s of a charger step in it or the minute before (OCPP MeterValues lag); in total, without the minutes a charger steps, 3 % + 10 Wh |
-| grid import and export, solar and battery over the judged minutes | 3 % + 10 Wh |
-| the day counts nothing twice: daily totals at most the house's over the recorded span | 3 % + 10 Wh; Home use also 10 s of each charger step, the rig's OCPP MeterValues interval |
+| grid import and export, solar and battery over the judged minutes, against the house over the seconds Core ran in each | 3 % + 10 Wh |
+| the day counts nothing twice: daily totals at most the house's over the recorded span | 3 % + 10 Wh, plus what the convention's hold may book beyond the house; Home use also 10 s of each charger step, the rig's OCPP MeterValues interval |
 | the day keeps the grid energy of every judged minute, where its total is known | 3 % + 10 Wh |
 | the day's Home use known when under 5 % of the recorded span is outside judged minutes | none |
 
 The house books a charger's step a second before the site power that
-carries it, so the verdict takes the chargers' draw a second late. An
+carries it, so the verdict takes the chargers' draw a second late. A
+meter or inverter driver counts as read while its last reading is under
+3 s old: Core polls each second and holds a source from its first missed
+poll, while a driver whose reads time out still says `ok` for some 30 s.
+Core cannot tell an inverter that stopped from one whose link went silent,
+nor see what the battery does while Core itself is stopped and has handed
+it back. It holds the last reading: the meter and the battery for two
+minutes, solar for 15 s while it runs, everything across a stop of at most
+two minutes. Where that held value is above what the house did, the day
+counts the difference, marked estimated; the verdict replays the holds
+(`histHolds`) and allows it, reported as `history_hold_wh`. An
 inverter the house has taken offline makes nothing, though its record keeps
 the last values. Core leaves a day's flow unknown once a tenth of the span
 is, so a short run's first and last partial minutes alone can blank the

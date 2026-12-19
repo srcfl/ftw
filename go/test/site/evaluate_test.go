@@ -89,6 +89,7 @@ type ftwDriver struct {
 	Status            string   `json:"status"`
 	EVSessionWh       *float64 `json:"ev_session_wh"`      // a charger's session energy
 	ConsecutiveErrors *int     `json:"consecutive_errors"` // failed polls in a row; 0 once a poll reads
+	LastOKAgeMS       *float64 `json:"last_ok_age_ms"`     // since the driver last read
 }
 
 type ftwLoadpoint struct {
