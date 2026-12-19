@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.202.0
+
+### Minor Changes
+
+- 21beec9: FTW no longer plans or controls heating. Your heat pump or home automation decides how warm the home is, and FTW plans the battery and other loads around it. The shadow heat planner, the room models behind it and the `heat` settings are gone: an old `heat` section is dropped when the settings load, and the box deletes the files and learned room models it kept for them. Heat pump and temperature readings still show, and the load forecast still learns how much the home uses when it is cold. The manual heat-curve lever is gone too: the Heating card no longer has the offset buttons, `POST` and `DELETE /api/drivers/{name}/control` and the assistant's `driver.control` are removed, and a driver that still declares `controls` loads and reports as before while FTW ignores them. An assistant grant that named `driver.control` keeps its other rights.
+
+### Patch Changes
+
+- 939529a: When the box looks for devices on your network, it now asks each driver as the box would run it, including a newer version from the driver update channel. Before, it asked the driver that came with the release, so a device a channel update had learned to recognise still showed as "something FTW does not know yet". The look also tries port 6607, where a Huawei inverter's Wi-Fi stick answers.
+- e2256cb: The box answers its status page with much less work. Each status request read and parsed every driver file to find the configured V2X chargers, which took tens of milliseconds and 10 MB of memory traffic per request, once a second while a page or app was open. Core now keeps each driver's parsed description until the file changes.
+- 8826f79: Core holds less memory for its forecast calibration. It kept room for 40,000 past forecast errors whatever it had read, 15 MB on a new box and about 9 MB unused on a box with a month of history; it now keeps only the errors it read.
+- 290352d: `http://ftw.local` now opens the box's page without `:8080`. FTW answers the usual web port and sends the browser on to its page. Boxes on the balena image get this with the next deploy. A Linux computer installed earlier gets it after the refresh in "Launcher and command updates" (docs/native-beta.md) and a restart, because the service definition changed.
+- 511b87a: When a solar inverter stops answering, the day's solar total no longer counts its last power for two more minutes. A single missed reading still keeps the inverter's solar, as the minutes do; after that, the day counts only the solar that is still read.
+- 999e59f: History no longer loses a minute of Home use when the plan steps the battery while the house uses almost nothing. The battery and the site meter report the step a second or two apart, which can tip that minute just below zero; it now shows near 0 W, as an estimate, instead of a gap.
+- a65682b: Home use no longer counts a silent V2X car's last discharge for hours. When the V2X charger stops answering while the site meter reads, its last value holds for two minutes, then that time's Home use is unknown instead of too high.
+- 7aa7c18: A box set up through your assistant has no house password, and its page at home no longer asks you to sign in with the code on the box's label. Without a house password, everything on the box's page works for you at home, letting an assistant in included, and nothing asks you to choose a password first. If you want other devices on your Wi-Fi kept out, set a house password under Settings → System; the page then asks for it, as before.
+- 752fe5d: The planner needs less processor time for the same plans. Core's own planner decides once per quarter hour which battery and car actions the mode and the site's limits allow, instead of checking each of them again at every battery level. The savings figure beside each plan, which Core works out by planning the same hours in self-consumption, now takes about a third of the time it did, and a plan with a car about half. Plans and savings figures are unchanged.
+- 2fbfa2f: The research question on the Overview no longer answers Share with a red sign-in error. When the page is not signed in, the card keeps the question and says where the answer can go: in the FTW app on your phone, or here after signing in with the house password.
+- dc5f41c: Charge now, a pause and a battery boost no longer report a save error while the save is still on its way. The box gave the write two seconds to reach storage, and an SD card often takes longer, so a choice that worked was answered with "could not confirm it was saved". The box now waits as long as one write may take before it gives up, six seconds.
+
 ## 0.201.0
 
 ### Minor Changes
