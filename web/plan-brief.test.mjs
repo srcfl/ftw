@@ -622,4 +622,14 @@ describe("plan brief limit wording", () => {
     assert.equal(brief.constraint, "For now FTW holds solis still to keep within the battery's or the home's limits.");
     assert.doesNotMatch(brief.constraint, /Safety/);
   });
+
+  it("calls a held device with no driver name a device, since it may be the charger", () => {
+    const brief = derivePlanBrief({
+      enabled: true,
+      plan: { actions: [slot(-7)] },
+      status: { mode: "planner_passive_arbitrage", dispatch: [{ clamped: true, target_w: 0 }] },
+      now,
+    });
+    assert.equal(brief.constraint, "For now FTW holds a device still to keep within the battery's or the home's limits.");
+  });
 });

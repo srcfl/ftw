@@ -389,7 +389,7 @@ export function derivePlanBrief({
     const held = clamps
       .map((dispatch) => {
         const w = Number(dispatch.target_w) || 0;
-        const name = dispatch.driver || "the battery";
+        const name = dispatch.driver || "a device";
         return Math.abs(w) < 50 ? `${name} still` : `${name} at ${powerWords.formatPower(w, "battery")}`;
       })
       .join(", ");
