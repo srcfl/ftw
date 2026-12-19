@@ -2999,7 +2999,7 @@ func main() {
 	go watchCard(ctx, st.HistoryWriterStatus, bus)
 
 	// ---- Background: full backups on another disk ----
-	go srv.RunBackupSchedule(ctx)
+	stopBackupSchedule := startBackupSchedule(ctx, srv.RunBackupSchedule)
 
 	// ---- Control loop ----
 	controlInterval := time.Duration(cfg.Site.ControlIntervalS) * time.Second
@@ -3082,6 +3082,7 @@ func main() {
 			// A charger order a rise left for the minute is written now;
 			// the deferred close of evWrites commits it.
 			lpController.SaveOffersOnStop()
+			stopBackupSchedule()
 			flushLogDigest(context.Background(), logRing, st, time.Now())
 			flushHistoryOnStop(st)
 			if err := st.RecordEvent("shutdown"); err != nil {
@@ -3102,6 +3103,7 @@ func main() {
 			// A charger order a rise left for the minute is written now;
 			// the deferred close of evWrites commits it.
 			lpController.SaveOffersOnStop()
+			stopBackupSchedule()
 			flushLogDigest(context.Background(), logRing, st, time.Now())
 			flushHistoryOnStop(st)
 			if err := st.RecordEvent("restart"); err != nil {
