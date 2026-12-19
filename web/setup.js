@@ -14,6 +14,17 @@
   // empty, so it has settings but no owner. The wizard asks it for the house
   // password too, which makes whoever runs it the owner.
   var waiting = false;
+  // A box the app already started is only measuring. Start FTW must save
+  // the new site meter before it asks Core to control anything.
+  var measuring = false;
+  var liveConfig = null;
+  fetch('/api/config', {cache: 'no-store'}).then(function (r) {
+    if (!r.ok) return null;
+    return r.json();
+  }).then(function (cfg) {
+    liveConfig = cfg;
+    measuring = !!(cfg && cfg.setup && cfg.setup.measurement_only === true);
+  }).catch(function () {});
   fetch('/api/auth/status', {cache: 'no-store'}).then(function (r) {
     firstRun = r.status === 404;
     showHousePasswordStep();
@@ -968,6 +979,86 @@
 
   // --- Save config ---
 
+  // A box that is only measuring cannot turn control on in the same save
+  // that first stores its site meter. Keep the meter, the app link and the
+  // rest of the saved settings, and leave control off for this save.
+  function configToSave(cfg) {
+    if (!measuring || !liveConfig) return cfg;
+    var doc = JSON.parse(JSON.stringify(liveConfig));
+    delete doc.fixed_chargers;
+    doc.site = Object.assign({}, doc.site || {}, cfg.site);
+    doc.fuse = cfg.fuse;
+    doc.drivers = cfg.drivers;
+    doc.planner = Object.assign({}, doc.planner || {}, cfg.planner);
+    if (cfg.price) doc.price = Object.assign({}, doc.price || {}, cfg.price);
+    if (cfg.homeassistant) doc.homeassistant = cfg.homeassistant;
+    doc.setup = Object.assign({}, doc.setup || {}, { measurement_only: true });
+    return doc;
+  }
+
+  // Batteries the plan can command, by the name Core saved, in Wh.
+  function batteriesToControl() {
+    var out = {};
+    devices.forEach(function (d) {
+      if (!d.entry || d.entry.read_only || d.driver.battery_telemetry_only) return;
+      var caps = d.entry.capabilities || [];
+      if (caps.indexOf('battery') < 0 || !(d.driver.battery_capacity_wh > 0)) return;
+      out[d.driver.name] = d.driver.battery_capacity_wh;
+    });
+    return out;
+  }
+
+  function wait(ms) {
+    return new Promise(function (resolve) { setTimeout(resolve, ms); });
+  }
+
+  // After the meter is saved, ask Core to turn control on once that same
+  // meter has answered. A meter that does not answer leaves the box reading.
+  // Control is on only when GET /api/setup/plan says so. A dropped request,
+  // including the restart that follows, is not that answer.
+  function turnControlOn(cfg) {
+    var batteries = batteriesToControl();
+    if (!Object.keys(batteries).length) return Promise.resolve('no-battery');
+    return fetch('/api/setup/plan', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        confirmed: true,
+        price_zone: cfg.price && cfg.price.zone ? cfg.price.zone : '',
+        fuse_a: cfg.fuse.max_amps,
+        phases: cfg.fuse.phases,
+        batteries: batteries
+      })
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function () {
+        if (!r.ok) return 'waiting';
+        return pollPlan(0);
+      });
+    }).catch(function () { return 'waiting'; });
+  }
+
+  function pollPlan(tries) {
+    return fetch('/api/setup/plan', { cache: 'no-store' }).then(function (r) {
+      if (!r.ok) throw new Error('plan');
+      return r.json();
+    }).then(function (body) {
+      if (body && body.state === 'on') return 'started';
+      if (body && body.state === 'failed') return 'waiting';
+      if (tries > 40) return 'waiting';
+      return wait(2000).then(function () { return pollPlan(tries + 1); });
+    }).catch(function () {
+      if (tries > 40) return 'waiting';
+      return wait(2000).then(function () { return pollPlan(tries + 1); });
+    });
+  }
+
+  function measuringDetail(how) {
+    if (how === 'no-battery') {
+      return 'The equipment is saved and FTW is reading it. Control stays off because there is no battery FTW can command. Open Settings → Control to turn control on.';
+    }
+    return 'The equipment is saved and FTW is reading it. Control stays off until the meter has answered. When the numbers stay live, open Settings → Control, clear Measurement mode, and save.';
+  }
+
   window.saveConfig = function () {
     if (!validateConnection()) return;
     if (needsSiteMeter()) return;
@@ -990,12 +1081,14 @@
     }
     btn.disabled = true;
     btn.textContent = 'Saving...';
+    errEl.style.display = 'none';
+    var saved = configToSave(cfg);
 
     function postConfig() {
       return fetch('/api/config', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(cfg)
+        body: JSON.stringify(saved)
       });
     }
     (asked && !firstRun ? setHousePassword(password).then(postConfig) : postConfig())
@@ -1005,11 +1098,18 @@
         return r.json();
       })
       .then(function () {
+        if (!measuring) return 'started';
+        btn.textContent = 'Reading the meter...';
+        return turnControlOn(saved);
+      })
+      .then(function (how) {
         if (asked) {
           document.getElementById('house-password').value = '';
           document.getElementById('house-password-confirm').value = '';
           document.getElementById('save-success-password').hidden = false;
         }
+        var detail = document.getElementById('save-success-detail');
+        if (detail && how !== 'started') detail.textContent = measuringDetail(how);
         document.getElementById('house-password-step').hidden = true;
         document.getElementById('save-actions').style.display = 'none';
         document.getElementById('save-success').style.display = 'block';
