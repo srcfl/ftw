@@ -268,14 +268,24 @@ func (p *PlannerPrefs) Set(trust ForecastTrust, export BatteryExport, safetyK fl
 	p.mu.Unlock()
 }
 
-func (p *PlannerPrefs) ApplyExportFromMode(mode string, save func(key, value string) error) {
+// ModeChangeValues is what a mode change stores: the mode and, for a planner
+// mode, whether the battery may sell. A caller saves them in one write before
+// it applies the mode, so a restart never finds one without the other.
+func (p *PlannerPrefs) ModeChangeValues(mode string) map[string]string {
+	values := map[string]string{"mode": mode}
+	if export, ok := ExportFromPlannerMode(mode); ok && p != nil {
+		values[StateKeyBatteryExport] = string(export)
+	}
+	return values
+}
+
+// ApplyExportFromMode sets whether the battery may sell from the planner mode
+// the operator picked. The caller has stored it already (ModeChangeValues).
+func (p *PlannerPrefs) ApplyExportFromMode(mode string) {
 	export, ok := ExportFromPlannerMode(mode)
 	if !ok || p == nil {
 		return
 	}
 	trust, _, k := p.Get()
 	p.Set(trust, export, k)
-	if save != nil {
-		_ = save(StateKeyBatteryExport, string(export))
-	}
 }

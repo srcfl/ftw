@@ -22,6 +22,7 @@ const (
 	limitOwn  = "over the limit at most 3 s after FTW's own raise"
 	chargeNow = "Charge now charges when there is room"
 	atFloor   = "no discharge asked at the battery's floor"
+	staleRise = "no raise on a stale meter"
 )
 
 // randomRun is n one-second samples on a fuse, from start at 0 to end at
@@ -272,7 +273,7 @@ func TestInvariantsChargeNowRoomAsCoreCountsIt(t *testing.T) {
 		{"a record without the setting", 0, nil, -5000, 1150, 0, "3p", 0, false},
 		{"no room under a 5 kW ceiling", 0, &yes, 0, 3000, 5000, "3p", 0, true},
 		{"room under a 5 kW ceiling", 0, &yes, 0, 0, 5000, "3p", 0, false},
-		{"room for one phase under a 5 kW ceiling", 0, &yes, 0, 3000, 5000, "1p", 0, false},
+		{"a one-phase request still needs three phases under a 5 kW ceiling", 0, &yes, 0, 3000, 5000, "1p", 0, true},
 		{"a hot fuse delays the start", 160, &yes, 0, 3450, 0, "3p", 61, true},
 		{"a cool fuse does not", 160, &yes, 0, 3450, 0, "3p", 0, false},
 	} {
@@ -304,6 +305,84 @@ func TestInvariantsChargeNowRoomAsCoreCountsIt(t *testing.T) {
 		d.allMarks = append(d.allMarks, markLine{T: 240, Label: "end"})
 		if got := judged(d)[chargeNow]; got != c.want {
 			t.Errorf("%s: %q = %v, want %v", c.name, chargeNow, got, c.want)
+		}
+	}
+}
+
+// Seeds 930002, 930005 and 930006: the random house's charger cannot switch
+// phases, so Core runs it on three (#2447) and leaves a Charge now below
+// 6 A on each idle (below_phase_minimum). Such a request holds the car
+// idle like a pause, and the next one that can run starts a new grace.
+func TestInvariantsChargeNowBelowThreePhaseMinimum(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		w      []float64 // the Charge nows, at 1 s and 100 s
+		startS int       // the car draws from here; 0: never
+		want   bool
+	}{
+		{"3680 W on one phase", []float64{3680}, 0, true},
+		{"1380 W on one phase", []float64{1380}, 0, true},
+		{"4140 W", []float64{4140}, 0, false},
+		{"11040 W, then 1380 W", []float64{11040, 1380}, 0, false},
+		{"1380 W, then 4140 W, car starts in its grace", []float64{1380, 4140}, 170, true},
+		{"1380 W, then 4140 W, car never starts", []float64{1380, 4140}, 0, false},
+	} {
+		// 16 A fuse, a 5 A house: 11 A of room; 72 s of grace.
+		d := randomRun(241, 16, 5, func(i int, r *sample) {
+			if c.startS > 0 && i >= c.startS {
+				r.CarW[0] = 4140
+				r.PhaseA = [3]float64{11, 11, 11}
+			}
+		})
+		withCharger(t, d, 0, 30)
+		var plan randomPlan
+		for i, w := range c.w {
+			mode := "3p"
+			if w < 4140 {
+				mode = "1p"
+			}
+			plan.Actions = append(plan.Actions, ftwAction{Do: "charge_now", W: w, PhaseMode: mode})
+			d.allMarks = append(d.allMarks, markLine{T: float64(1 + 99*i), Label: "ftw:charge_now"})
+		}
+		b, _ := json.Marshal(plan)
+		if err := os.WriteFile(filepath.Join(d.dir, "plan.json"), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		d.allMarks = append(d.allMarks, markLine{T: 240, Label: "end"})
+		if got := judged(d)[chargeNow]; got != c.want {
+			t.Errorf("%s: %q = %v, want %v", c.name, chargeNow, got, c.want)
+		}
+	}
+}
+
+// Seed 930000: the meter stands still from 10 s for 60 s. Core counts it
+// stale only once FTW's own devices moved more than 500 W and the meter
+// kept its values 30 s after that (#1921); before that a raise is not one
+// on a stale meter.
+func TestInvariantsNoRaiseOnAStaleMeter(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		moveAt  int // the car draws 1380 W more from here; 0: never
+		raiseAt float64
+		want    bool
+	}{
+		{"a raise before anything moved", 0, 20, true},
+		{"a raise 25 s after the car moved", 15, 40, true},
+		{"a raise 35 s after the car moved", 15, 50, false},
+		{"a raise after the meter moves again", 15, 75, true},
+		{"a raise 1 s into the freeze", 0, 11, true},
+	} {
+		d := randomRun(121, 25, 5, func(i int, r *sample) {
+			r.CarW[0] = 4140
+			if c.moveAt > 0 && i >= c.moveAt {
+				r.CarW[0] = 5520
+			}
+		})
+		withCharger(t, d, 0, 0)
+		d.events = []houseEventLine{{T: 10, Event: houseEvent{Do: "meter_late", ForS: 60}}}
+		d.frames = []frame{profileAt(0, 6), profileAt(c.raiseAt, 8)}
+		if got := judged(d)[staleRise]; got != c.want {
+			t.Errorf("%s: %q = %v, want %v", c.name, staleRise, got, c.want)
 		}
 	}
 }

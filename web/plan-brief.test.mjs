@@ -633,3 +633,19 @@ describe("plan brief limit wording", () => {
     assert.equal(brief.constraint, "For now FTW holds a device still to keep within the battery's or the home's limits.");
   });
 });
+
+describe("a box set up to only measure", () => {
+  it("says FTW only measures and where control is turned on, not manual control", () => {
+    for (const enabled of [false, true]) {
+      const brief = derivePlanBrief({
+        enabled,
+        plan: null,
+        status: { mode: "self_consumption", control_authority: "none", control_suspended_reason: "measurement_only", bat_soc: 0.05, drivers: {} },
+      });
+      assert.equal(brief.state.key, "measuring");
+      assert.equal(brief.next.action, "FTW only measures");
+      assert.match(brief.next.time, /Settings → Control/);
+      assert.doesNotMatch(JSON.stringify(brief), /Manual control|Use the plan/);
+    }
+  });
+});

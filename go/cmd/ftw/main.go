@@ -621,9 +621,7 @@ func main() {
 		}
 	}
 	if v, ok := st.LoadConfig("grid_target_w"); ok {
-		if f, ok := restoredGridTargetW(v); ok {
-			ctrl.SetGridTarget(f)
-		}
+		restoreGridTarget(ctrl, v)
 	}
 	if v, ok := st.LoadConfig("battery_covers_ev"); ok {
 		ctrl.BatteryCoversEV = v == "true"
@@ -1109,6 +1107,7 @@ func main() {
 	var deps *api.Deps
 	// The site's grid state, observed every control tick (#2125).
 	gridTracker := gridstate.New()
+	calibrations := &batteryCalibrations{}
 
 	// Forward-declared so the saved-config callback
 	// can keep the loadpoint controller's per-phase EV fuse clamp in sync
@@ -2999,7 +2998,7 @@ func main() {
 	go watchCard(ctx, st.HistoryWriterStatus, bus)
 
 	// ---- Background: full backups on another disk ----
-	go srv.RunBackupSchedule(ctx)
+	stopBackupSchedule := startBackupSchedule(ctx, srv.RunBackupSchedule)
 
 	// ---- Control loop ----
 	controlInterval := time.Duration(cfg.Site.ControlIntervalS) * time.Second
@@ -3082,6 +3081,7 @@ func main() {
 			// A charger order a rise left for the minute is written now;
 			// the deferred close of evWrites commits it.
 			lpController.SaveOffersOnStop()
+			stopBackupSchedule()
 			flushLogDigest(context.Background(), logRing, st, time.Now())
 			flushHistoryOnStop(st)
 			if err := st.RecordEvent("shutdown"); err != nil {
@@ -3102,6 +3102,7 @@ func main() {
 			// A charger order a rise left for the minute is written now;
 			// the deferred close of evWrites commits it.
 			lpController.SaveOffersOnStop()
+			stopBackupSchedule()
 			flushLogDigest(context.Background(), logRing, st, time.Now())
 			flushHistoryOnStop(st)
 			if err := st.RecordEvent("restart"); err != nil {
@@ -3128,9 +3129,15 @@ func main() {
 			nowMs := tickNow.UnixMilli()
 
 			// ---- Grid state: on grid or islanded, from the inverters ----
+			health := tel.AllHealth()
 			var gridDrivers []string
-			for name := range tel.AllHealth() {
+			for name := range health {
 				gridDrivers = append(gridDrivers, name)
+			}
+			// A battery that starts or ends a calibration of its own leaves
+			// or rejoins the plan at once.
+			if logBatteryCalibrations(calibrations.observe(health)) && mpcSvc != nil {
+				mpcSvc.RequestReplan("battery_calibration")
 			}
 			gs, gridChanged := gridTracker.Observe(tickNow, gridstate.Reports(tel, gridDrivers, tickNow))
 			if gridChanged {
@@ -4546,19 +4553,33 @@ func restoreLatestMPCDiagnostic(st *state.Store, svc *mpc.Service, now time.Time
 func haCallbacks(ctrl *control.State, ctrlMu *sync.Mutex, st *state.Store, mpcSvc *mpc.Service, prefs *config.PlannerPrefs) ha.CommandCallbacks {
 	modes := &appModes{ctrl: ctrl, ctrlMu: ctrlMu, state: st, mpc: mpcSvc, prefs: prefs}
 	return ha.CommandCallbacks{
-		// Home Assistant changes the mode through the app's door:
-		// control.ApplyMode, which accepts exactly the set the HA discovery
-		// `select` advertises, then the saved mode, the export preference
-		// and a replan that does not hold up the MQTT handler.
+		// Home Assistant changes the mode through the app's door: the mode
+		// is saved with the export preference, then control.ApplyMode, which
+		// accepts exactly the set the HA discovery `select` advertises, and
+		// a replan that does not hold up the MQTT handler. A mode that
+		// cannot be saved is not applied; the bridge logs the error.
 		SetMode: func(m string) error {
 			// The mode is applied at once; the replan runs in the background.
 			return modes.SetMode(context.Background(), control.Mode(m))
 		},
+		// Same check as POST /api/target, and saved before it is applied: a
+		// target the box cannot save is one it does not run. As there, the
+		// control mutex is not held across the write, so a slow disk does
+		// not hold up the control tick.
 		SetGridTarget: func(w float64) error {
 			ctrlMu.Lock()
-			defer ctrlMu.Unlock()
+			err := ctrl.CheckGridTarget(w)
+			ctrlMu.Unlock()
+			if err != nil {
+				return err
+			}
+			if err := st.SaveConfig("grid_target_w", strconv.FormatFloat(w, 'f', 1, 64)); err != nil {
+				return err
+			}
+			ctrlMu.Lock()
 			ctrl.SetGridTarget(w)
-			return st.SaveConfig("grid_target_w", strconv.FormatFloat(w, 'f', 1, 64))
+			ctrlMu.Unlock()
+			return nil
 		},
 		// Same validation as POST /api/peak_limit — an HA number can be
 		// dragged past the site's fuse just as easily as an API caller can
@@ -4586,14 +4607,14 @@ func haCallbacks(ctrl *control.State, ctrlMu *sync.Mutex, st *state.Store, mpcSv
 			return nil
 		},
 		SetBatteryCoversEV: func(enabled bool) error {
+			// Saved before it is applied, outside the control mutex.
+			if err := st.SaveConfig("battery_covers_ev", strconv.FormatBool(enabled)); err != nil {
+				return err
+			}
 			ctrlMu.Lock()
 			ctrl.BatteryCoversEV = enabled
 			ctrlMu.Unlock()
-			val := "false"
-			if enabled {
-				val = "true"
-			}
-			return st.SaveConfig("battery_covers_ev", val)
+			return nil
 		},
 	}
 }

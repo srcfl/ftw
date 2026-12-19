@@ -100,7 +100,8 @@
       }).join("");
 
       return '<fieldset><legend>Spot price</legend>' +
-        selectField("Provider", "price.provider", ["sourceful", "elprisetjustnu", "entsoe", "none"], "sourceful") +
+        selectField("Provider", "price.provider",
+          [["sourceful", "Sourceful"], ["elprisetjustnu", "Elpriset just nu"], ["entsoe", "ENTSO-E"], ["none", "None"]], "sourceful") +
         '<label>Country</label>' +
         '<select id="price-country">' + countryOpts + '</select>' +
         '<label>Bidding zone</label>' +

@@ -29,7 +29,10 @@ function isPlannerMode(mode) {
 // missing for hours, or the battery offline. It waits only on a box that has
 // never planned and does not run a planner mode. A manual mode other than the
 // default stays in reach while it drives, so its button is on screen.
-export function planCardView({ mode = "", running = false, reason = "", hasPlan = false, hasBattery = true } = {}) {
+export function planCardView({ mode = "", running = false, reason = "", hasPlan = false, hasBattery = true, measuring = false } = {}) {
+  // A box set up to only measure sends no commands: no plan or manual mode
+  // can act until control is on (Settings → Control).
+  if (measuring) return { useVisible: false, useEnabled: false, styleVisible: false, exportVisible: false, manualVisible: false };
   const plannerMode = isPlannerMode(mode);
   const canStart = running || !BLOCKED.has(reason);
   const chosenManual = Boolean(mode) && !plannerMode && mode !== "self_consumption";

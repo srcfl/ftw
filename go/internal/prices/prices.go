@@ -203,9 +203,17 @@ func (s *SourcefulProvider) Fetch(ctx context.Context, zone string, day time.Tim
 // for current days, and 24 rows × 60 min for older days. We auto-detect
 // the resolution from the spacing between consecutive time_start values
 // so we don't have to guess per-endpoint.
+//
+// It serves SEK only. A box set to another currency gets the SEK numbers
+// converted through FX, as Sourceful and ENTSO-E convert theirs.
 type ElpriserProvider struct {
 	Client  *http.Client
 	BaseURL string // override in tests
+
+	// Currency is the ISO code the caller wants prices in. Empty means SEK.
+	Currency string
+	// FX converts SEK into Currency. Required when Currency is not SEK.
+	FX FXConverter
 }
 
 // NewElpriser returns a provider with default HTTP client.
@@ -219,6 +227,11 @@ func NewElpriser() *ElpriserProvider {
 func (e *ElpriserProvider) Name() string { return "elprisetjustnu" }
 
 func (e *ElpriserProvider) Fetch(ctx context.Context, zone string, day time.Time) ([]RawPrice, error) {
+	want := strings.ToUpper(strings.TrimSpace(e.Currency))
+	convert := want != "" && want != "SEK"
+	if convert && e.FX == nil {
+		return nil, fmt.Errorf("elprisetjustnu: no exchange rate source for SEK→%s", want)
+	}
 	url := fmt.Sprintf("%s/%d/%02d-%02d_%s.json",
 		e.BaseURL, day.Year(), day.Month(), day.Day(), zone)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -260,7 +273,15 @@ func (e *ElpriserProvider) Fetch(ctx context.Context, zone string, day time.Time
 				}
 			}
 		}
-		out = append(out, RawPrice{SlotStart: t, SlotLenMin: slotMin, SEKPerKWh: r.SEKPerKWh})
+		perKWh := r.SEKPerKWh
+		if convert {
+			native, ok := e.FX.Convert(perKWh, "SEK", want)
+			if !ok {
+				return nil, fmt.Errorf("elprisetjustnu: no SEK→%s rate yet", want)
+			}
+			perKWh = native
+		}
+		out = append(out, RawPrice{SlotStart: t, SlotLenMin: slotMin, SEKPerKWh: perKWh})
 	}
 	// Back-fill slot length from spacing if time_end wasn't present
 	if len(out) >= 2 && out[0].SlotLenMin == 60 {
@@ -592,8 +613,40 @@ type Service struct {
 	// can label them.
 	Currency string
 
+	// The last download of today's prices failed at failedAtMs; the next
+	// try is due by retryByMs. Both zero once a download succeeds.
+	failMu     sync.Mutex
+	failedAtMs int64
+	retryByMs  int64
+
 	stop chan struct{}
 	done chan struct{}
+}
+
+// retryWithin is how soon the loop tries again: its hourly tick.
+const retryWithin = time.Hour
+
+// FetchFailure says when the last download of today's prices failed and by
+// when the next try is due, or zeros when the last one worked. Owners see
+// it where they would otherwise read that no prices were published.
+func (s *Service) FetchFailure() (failedAtMs, retryByMs int64) {
+	if s == nil {
+		return 0, 0
+	}
+	s.failMu.Lock()
+	defer s.failMu.Unlock()
+	return s.failedAtMs, s.retryByMs
+}
+
+func (s *Service) noteToday(now time.Time, failed bool) {
+	s.failMu.Lock()
+	defer s.failMu.Unlock()
+	if !failed {
+		s.failedAtMs, s.retryByMs = 0, 0
+		return
+	}
+	s.failedAtMs = now.UnixMilli()
+	s.retryByMs = now.Add(retryWithin).UnixMilli()
 }
 
 // SetApplier swaps tariff + VAT as one value so a fetch in flight cannot
@@ -655,6 +708,8 @@ func FromConfig(cfg *config.Price, st *state.Store, fx FXConverter) *Service {
 		p = withFallback(sp, np)
 	case "elprisetjustnu":
 		ep := NewElpriser()
+		ep.Currency = currency
+		ep.FX = fx
 		if base := strings.TrimRight(cfg.BaseURL, "/"); base != "" {
 			ep.BaseURL = base
 			p = ep
@@ -786,7 +841,13 @@ func (s *Service) fetchAndStore(ctx context.Context) {
 			} else {
 				slog.Warn("price fetch failed", "zone", s.Zone, "day", day.Format("2006-01-02"), "err", err)
 			}
+			if offset == 0 {
+				s.noteToday(now, true)
+			}
 			continue
+		}
+		if offset == 0 {
+			s.noteToday(now, false)
 		}
 		if len(rows) == 0 {
 			continue

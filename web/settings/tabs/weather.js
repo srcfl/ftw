@@ -280,8 +280,9 @@
       return '<fieldset><legend>Weather forecast &amp; PV</legend>' +
         // Defaults are what Core uses: no provider means no forecast, and no
         // rated power means none to scale it by.
-        selectField("Provider", "weather.provider", ["met_no", "openweather", "open_meteo", "forecast_solar", "none"], "none",
-          "met_no + openweather: cloud-cover only. open_meteo: direct shortwave radiation (better day-one forecast). forecast_solar: site-calibrated watts. The production pattern is learned from measured solar.") +
+        selectField("Provider", "weather.provider",
+          [["met_no", "MET Norway"], ["openweather", "OpenWeather"], ["open_meteo", "Open-Meteo"], ["forecast_solar", "Forecast.Solar"], ["none", "None"]], "none",
+          "MET Norway and OpenWeather give cloud cover only. Open-Meteo gives direct sunlight, a better forecast from the first day. Forecast.Solar gives watts for your site. The production pattern is learned from measured solar.") +
         '<div class="field-row"><div>' +
         field("Latitude", "weather.latitude", "number", 59.3293) +
         '</div><div>' +

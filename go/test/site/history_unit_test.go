@@ -265,6 +265,45 @@ func TestHistoryVerdictUnknownWhereAHeldSourceMoved(t *testing.T) {
 	}
 }
 
+// Seed 930006: the charger's link drops for 7 s from 190 s, and the car,
+// drawing 7 kW, stops meanwhile. The driver still says ok, and Core holds
+// the car's last power until the charger's first meter value after it, so
+// it cannot know Home use in that minute. A car that stands still while the
+// link is down is held exactly: there Home use must stay known.
+func TestHistoryVerdictUnknownWhereACarMovedWhileItsChargerWasOut(t *testing.T) {
+	carS := func(stopAt int) func(i int, s *sample) {
+		return func(i int, s *sample) {
+			s.MeterW = 1000
+			if i >= 180 && i < stopAt {
+				s.CarW = []float64{7000}
+				s.MeterW = 8000
+			}
+		}
+	}
+	unknown := func(k int, r map[string]any) {
+		if k == 3 {
+			r["load_w"], r["history_quality"] = nil, "incomplete"
+		}
+	}
+	reconnect := []houseEventLine{{T: 1_800_000_190, Event: houseEvent{Do: "reconnect", Device: "garage", ForS: 7}}}
+	for _, c := range []struct {
+		name   string
+		stopAt int
+		events []houseEventLine
+		want   bool // the criterion fails
+	}{
+		{"the car stops while the link is down", 194, reconnect, false},
+		{"the car stops with the link up", 194, nil, true},
+		{"the car stops before the link drops", 185, reconnect, true},
+	} {
+		d := histHouse(t, carS(c.stopAt), unknown, map[string]float64{"load_wh": -7000 * float64(c.stopAt-180) / 3600})
+		d.events = c.events
+		if f := histFailed(d); f[histHomeKnown] != c.want {
+			t.Errorf("%s: failed %v", c.name, f)
+		}
+	}
+}
+
 // Core is down for the last 20 s of a minute while the house draws 8 kW
 // more. Its minute row is the mean of what it read, 2 kW: judged against
 // the house's 40 s it ran, not the whole minute.

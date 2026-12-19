@@ -231,3 +231,38 @@ func TestMigrateOldDefaultSafetyKMovesOnlyTheOldDefaultOnce(t *testing.T) {
 		}
 	}
 }
+
+// A mode change stores the mode and, for a planner mode, the word on selling
+// it carries. A manual mode, and a box without planner preferences, store the
+// mode alone.
+func TestModeChangeValuesCarryTheWordOnSelling(t *testing.T) {
+	prefs := NewPlannerPrefs(ForecastTrustBalanced, BatteryExportUnknown, SafetyKDefault)
+	for mode, export := range map[string]string{
+		"planner_arbitrage":         string(BatteryExportAllowed),
+		"planner_passive_arbitrage": string(BatteryExportNotAllowed),
+		"peak_shaving":              "",
+	} {
+		values := prefs.ModeChangeValues(mode)
+		if got, stored := values[StateKeyBatteryExport]; values["mode"] != mode || got != export || stored != (export != "") {
+			t.Errorf("%s: %v", mode, values)
+		}
+		// Storing changes nothing in memory; applying is the caller's next step.
+		if _, got, _ := prefs.Get(); got != BatteryExportUnknown {
+			t.Fatalf("%s: ModeChangeValues set battery export to %q", mode, got)
+		}
+	}
+	var none *PlannerPrefs
+	if values := none.ModeChangeValues("planner_arbitrage"); len(values) != 1 || values["mode"] != "planner_arbitrage" {
+		t.Errorf("without preferences: %v", values)
+	}
+	none.ApplyExportFromMode("planner_arbitrage")
+
+	prefs.ApplyExportFromMode("peak_shaving")
+	if _, got, _ := prefs.Get(); got != BatteryExportUnknown {
+		t.Errorf("a manual mode set battery export to %q", got)
+	}
+	prefs.ApplyExportFromMode("planner_arbitrage")
+	if trust, got, k := prefs.Get(); got != BatteryExportAllowed || trust != ForecastTrustBalanced || k != SafetyKDefault {
+		t.Errorf("after planner_arbitrage: %v %v %v", trust, got, k)
+	}
+}

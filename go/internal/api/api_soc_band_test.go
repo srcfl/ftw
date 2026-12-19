@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -13,6 +14,8 @@ import (
 	"github.com/srcfl/ftw/go/internal/config"
 	"github.com/srcfl/ftw/go/internal/control"
 	"github.com/srcfl/ftw/go/internal/mpc"
+	"github.com/srcfl/ftw/go/internal/state"
+	"github.com/srcfl/ftw/go/internal/state/statetest"
 	"github.com/srcfl/ftw/go/internal/telemetry"
 )
 
@@ -152,5 +155,81 @@ func TestStatusShowsTheBandAndReleasesItOffGrid(t *testing.T) {
 	off := status(true)["soc_bands"].(map[string]any)
 	if off["released"] != true || off["effective_floor_soc"] != 0.0 || off["effective_ceiling_soc"] != nil {
 		t.Fatalf("off grid %+v", off)
+	}
+}
+
+// A band or goal write that fails leaves state.db as it was, so a band the
+// caller was told failed does not come back after a restart.
+func TestAFailedBandWriteStoresNothing(t *testing.T) {
+	for _, name := range []string{"band", "goal"} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "t.db")
+			st, err := state.Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = st.Close() })
+			svc := mpc.New(st, nil, "SE3", mpc.Params{Mode: mpc.ModePassiveArbitrage, SoCLevels: 11, ActionLevels: 5,
+				CapacityWh: 10000, InitialSoC: .5, SoCMin: .1, SoCMax: .95, MaxChargeW: 3000, MaxDischargeW: 3000,
+				ChargeEfficiency: .95, DischargeEfficiency: .95})
+			srv := New(&Deps{MPC: svc, State: st})
+
+			statetest.RefuseConfigWrites(t, path, StateKeyBatteryGoalSoC)
+
+			now := time.Now()
+			if name == "band" {
+				err = srv.ApplySocBand(&mpc.SocBand{ID: "keep", MinSoC: 0.4, UntilMs: now.Add(26 * time.Hour).UnixMilli()})
+			} else {
+				err = srv.ApplyBatteryGoal(&mpc.BatteryGoal{SoC: 0.8, ByMs: now.Add(3 * time.Hour).UnixMilli()})
+			}
+			if err == nil {
+				t.Fatal("the write did not fail")
+			}
+			if n := len(svc.SocBands(now)); n != 0 {
+				t.Fatalf("planner took %d band(s)", n)
+			}
+			if stored := LoadSocBands(st.LoadConfig, now); len(stored) != 0 {
+				t.Fatalf("state.db holds %+v", stored)
+			}
+		})
+	}
+}
+
+// Writers that add bands at the same moment each keep their band.
+func TestBandsWrittenAtOnceAreAllKept(t *testing.T) {
+	srv, svc, st := backupReserveServer(t)
+	until := time.Now().Add(26 * time.Hour).UnixMilli()
+	const n = 8
+	start := make(chan struct{})
+	errs := make(chan error, n+1)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			errs <- srv.ApplySocBand(&mpc.SocBand{ID: fmt.Sprintf("b%d", i), MinSoC: 0.1 + float64(i)*0.01, UntilMs: until})
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		<-start
+		errs <- srv.ApplyBatteryGoal(&mpc.BatteryGoal{SoC: 0.8, ByMs: time.Now().Add(3 * time.Hour).UnixMilli()})
+	}()
+	close(start)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now()
+	if got := len(svc.SocBands(now)); got != n+1 {
+		t.Fatalf("planner holds %d bands, want %d", got, n+1)
+	}
+	if got := len(LoadSocBands(st.LoadConfig, now)); got != n+1 {
+		t.Fatalf("state.db holds %d bands, want %d", got, n+1)
 	}
 }

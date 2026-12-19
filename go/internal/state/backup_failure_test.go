@@ -90,6 +90,7 @@ func TestBackupScratchOnDiskNamesScratchLeftInShm(t *testing.T) {
 	orig := backupShmDir
 	t.Cleanup(func() { backupShmDir = orig })
 	backupShmDir = shm
+	withBackupMemory(t, 1<<40)
 	var logs bytes.Buffer
 	previous := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
@@ -111,7 +112,7 @@ func TestBackupScratchOnDiskNamesScratchLeftInShm(t *testing.T) {
 	if path != dst+".raw.tmp" {
 		t.Fatalf("oversized scratch = %s", path)
 	}
-	for _, want := range []string{"copying on the data disk", "backup_scratch_in_shm_bytes=4096"} {
+	for _, want := range []string{"does not fit in /dev/shm", "backup_scratch_in_shm_bytes=4096"} {
 		if !strings.Contains(logs.String(), want) {
 			t.Fatalf("log %q does not say %q", logs.String(), want)
 		}

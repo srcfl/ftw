@@ -316,6 +316,9 @@ func (s *Server) applyLimits(l appproto.SiteLimits) error {
 	if l.PeakLimitW != nil {
 		err = s.deps.Ctrl.CheckPeakLimit(*l.PeakLimitW)
 	}
+	if err == nil && l.GridTargetW != nil {
+		err = s.deps.Ctrl.CheckGridTarget(*l.GridTargetW)
+	}
 	s.deps.CtrlMu.Unlock()
 	if err != nil {
 		return badLimit(err.Error())

@@ -1003,8 +1003,7 @@ import {
           parts.push(
             `<span title="Time since the last optimisation pass. Reason: ${reason}. Click Replan to force a fresh pass.">` +
             `<span class="s-label">replanned </span>` +
-            `<span class="s-value">${ageTxt} ago</span>` +
-            `<span class="s-label"> (${reason})</span></span>`
+            `<span class="s-value">${ageTxt} ago</span></span>`
           );
         }
         if (replanPending) {
@@ -1537,6 +1536,7 @@ import {
       reason: state.enabled.mpcReason || '',
       hasPlan: hasPlan(),
       hasBattery: !!state.batteryConfigured || batteryPresent(state.status, state.plan),
+      measuring: !!(state.status && state.status.control_suspended_reason === 'measurement_only'),
     });
   }
 

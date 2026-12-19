@@ -123,8 +123,9 @@ describe('setup electricity connection', () => {
   });
 
   for (const choice of ['3', '1']) {
-    it('saves ' + choice + ' phases at 230 V and the entered fuse rating', () => {
+    it('saves ' + choice + ' phases at 230 V and the entered fuse rating', async () => {
       const rig = wizard('?step=2');
+      await settled(); // the box's settings are read first
       rig.choose('site-connection', choice);
       rig.elements['fuse-amps'].value = '20';
       rig.go(3);
@@ -244,8 +245,9 @@ describe('setup price area', () => {
 });
 
 describe('setup planner on a new box', () => {
-  it('starts planning and does not sell from the battery', () => {
+  it('starts planning and does not sell from the battery', async () => {
     const rig = wizard('?step=2');
+    await settled();
     rig.elements['fuse-amps'].value = '20';
     rig.save();
     assert.deepEqual(rig.posted().planner, { enabled: true, battery_export: 'not_allowed' });
@@ -800,7 +802,8 @@ describe('setup devices — one flow with Settings', () => {
   });
 
   it("shows Core's reason in place when it refuses the settings", async () => {
-    const rig = await devicesStep({ '/api/config': { __status: 422, error: 'driver "x": duplicate name' } });
+    const refuse = { __status: 422, error: 'driver "x": duplicate name' };
+    const rig = await devicesStep({ '/api/config': opts => (opts?.method === 'POST' ? refuse : {}) });
     rig.go(4); rig.go(5);
     rig.save();
     await flush();
@@ -985,5 +988,78 @@ describe('setup start and end', () => {
     const js = readFileSync(new URL('./setup.js', import.meta.url), 'utf8');
     const words = (html + js).replace(/<!--[\s\S]*?-->/g, '').replace(/\/\/.*$/gm, '');
     assert.doesNotMatch(words, /\bMPC\b|\bSoC\b|set price\.zone/);
+  });
+});
+
+// More → Setup and Settings → Devices open the guide on a box that already
+// runs. Start FTW then keeps what the guide does not ask about.
+describe('setup run again on a box with settings', () => {
+  const live = {
+    site: { name: 'Villa', slew_rate_w: 1500 },
+    fuse: { max_amps: 20, phases: 1, voltage: 230 },
+    drivers: [{ name: 'sungrow', lua: 'drivers/sungrow.lua', is_site_meter: true,
+      capabilities: { modbus: { host: '192.168.1.20', port: 502, unit_id: 1 } } }],
+    price: { provider: 'sourceful', zone: 'SE4', grid_tariff_ore_kwh: 40 },
+    planner: { enabled: true, battery_export: 'allowed' },
+    loadpoints: [{ id: 'garage' }],
+  };
+
+  it('opens on the box\'s settings and devices, and saves them back with the rest', async () => {
+    const rig = wizard('?step=2', false, CATALOG, { '/api/config': opts => (opts?.method === 'POST' ? { status: 'ok' } : structuredClone(live)) });
+    await flush();
+    assert.equal(rig.elements['site-name'].value, 'Villa');
+    assert.equal(rig.elements['fuse-amps'].value, '20');
+    assert.equal(rig.elements['site-connection'].value, '1');
+    assert.equal(rig.elements['price-zone'].value, 'SE4');
+    rig.go(3);
+    await flush();
+    assert.match(rig.elements['device-list'].text(), /Saved on this box/);
+    rig.go(4); rig.go(5);
+    rig.save();
+    await flush();
+    const doc = rig.posted();
+    assert.deepEqual(doc.loadpoints, live.loadpoints, 'chargers stay');
+    assert.deepEqual(doc.planner, live.planner, 'the battery may still sell');
+    assert.equal(doc.site.slew_rate_w, 1500, 'the box\'s own tuning stays');
+    assert.deepEqual(doc.drivers.map(d => d.name), ['sungrow'], 'the device stays');
+    assert.equal(doc.price.zone, 'SE4');
+    assert.equal(doc.price.grid_tariff_ore_kwh, 40);
+    assert.deepEqual(doc.fuse, live.fuse);
+  });
+
+  it('saves nothing when it could not read the box\'s settings', async () => {
+    const rig = wizard('?step=2', false, CATALOG, { '/api/config': opts => (opts?.method === 'POST' ? { status: 'ok' } : { __status: 401 }) });
+    await flush();
+    rig.elements['fuse-amps'].value = '20';
+    rig.go(5);
+    rig.save();
+    await flush();
+    assert.equal(rig.saved(), false);
+    assert.match(rig.elements['save-error'].textContent, /Sign in with the house password/);
+  });
+});
+
+// A new box restarts with the house password the guide set. The guide signs
+// in with it, so the overview does not ask for the password just chosen.
+describe('setup signs the owner in on a new box', () => {
+  it('signs in with the new password once the box takes it, then opens the overview', async () => {
+    let tries = 0;
+    const location = { search: '', href: 'http://box.local/setup' };
+    const rig = wizard('?step=2', false, [], {
+      '/api/auth/status': { __status: 404 },
+      '/api/config': opts => (opts?.method === 'POST' ? { status: 'ok' } : { __status: 404 }),
+      '/api/auth/login': () => (++tries < 3 ? { __status: 404 } : { status: 'ok' }),
+    }, { setTimeout: fn => fn(), location });
+    await flush();
+    rig.elements['fuse-amps'].value = '20';
+    rig.elements['house-password'].value = 'first-owner-password';
+    rig.elements['house-password-confirm'].value = 'first-owner-password';
+    rig.save();
+    await flush(); await flush();
+    const logins = rig.requests.filter(r => r.path === '/api/auth/login');
+    assert.equal(logins.length, 3, 'it waits for the box to come back');
+    assert.deepEqual(JSON.parse(logins[2].opts.body), { password: 'first-owner-password' });
+    assert.equal(location.href, '/');
+    assert.doesNotMatch(html, /When the box asks, sign in/);
   });
 });

@@ -230,6 +230,14 @@ type Runtime struct {
 	dirty     bool
 	levelSave bool
 	lastSave  time.Time
+	// saving is set while a write from saveSoonLocked is on its way.
+	// snapshots numbers the encoded records, under mu.
+	saving    bool
+	snapshots uint64
+	// writeMu orders the writes to state.db and guards written, the newest
+	// snapshot stored. It is taken after mu or without it, never before.
+	writeMu   sync.Mutex
+	written   uint64
 	started   bool
 	startedAt time.Time
 	// pendingIdent holds a charger's word that arrived before the loadpoint
@@ -507,7 +515,7 @@ func (r *Runtime) Reload(profiles []Profile, changes ...SettingsChange) {
 	}
 	var acts []func()
 	if r.dirty {
-		_ = r.saveLocked()
+		r.saveSoonLocked()
 		acts = r.syncLocked(r.deps.Now())
 	}
 	r.mu.Unlock()
@@ -597,21 +605,93 @@ func (r *Runtime) anyIdentifiersLocked() bool {
 	return false
 }
 
-// saveLocked writes the record.
+// saveLocked writes the record and waits for state.db.
 func (r *Runtime) saveLocked() error {
+	b, seq, err := r.snapshotLocked()
+	if err != nil {
+		return err
+	}
+	if err := r.write(seq, b); err != nil {
+		return err
+	}
+	r.dirty, r.levelSave = false, false
+	r.lastSave = r.deps.Now()
+	return nil
+}
+
+// tickSaveWait is how long the control tick waits for the record to reach
+// state.db. The tick also runs the fuse guard and the driver watchdog: on a
+// slow or failing card one durable write can take seconds, and a config save
+// or another writer can hold the database as long again.
+const tickSaveWait = 250 * time.Millisecond
+
+// saveSoonLocked writes the record for the tick and a config reload. A write
+// that takes longer than tickSaveWait finishes in the background; the record
+// stays in memory, and a failed write is tried again at the next tick. One
+// write is on its way at a time.
+func (r *Runtime) saveSoonLocked() {
+	if r.saving {
+		return
+	}
+	b, seq, err := r.snapshotLocked()
+	if err != nil {
+		slog.Warn("cars: could not save; kept in memory", "err", err)
+		return
+	}
+	r.dirty, r.levelSave = false, false
+	r.lastSave = r.deps.Now()
+	r.saving = true
+	done := make(chan error, 1)
+	go func() { done <- r.write(seq, b) }()
+	wait := time.NewTimer(tickSaveWait)
+	defer wait.Stop()
+	select {
+	case err := <-done:
+		r.savedLocked(err)
+	case <-wait.C:
+		go func() {
+			err := <-done
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			r.savedLocked(err)
+		}()
+	}
+}
+
+func (r *Runtime) savedLocked(err error) {
+	r.saving = false
+	if err != nil {
+		r.dirty = true
+		slog.Warn("cars: could not save; kept in memory", "err", err)
+	}
+}
+
+// snapshotLocked encodes the record and numbers it.
+func (r *Runtime) snapshotLocked() ([]byte, uint64, error) {
 	now, loc := r.deps.Now(), r.deps.Loadpoints.Location()
 	for _, car := range r.rec.Cars {
 		car.Goal = nextGoal(car.Goals, now, loc)
 	}
 	b, err := json.Marshal(r.rec)
 	if err != nil {
-		return err
+		return nil, 0, err
+	}
+	r.snapshots++
+	return b, r.snapshots, nil
+}
+
+// write stores snapshot seq unless a newer one is already stored, so a
+// background write that lands late cannot undo a newer save.
+func (r *Runtime) write(seq uint64, b []byte) error {
+	r.writeMu.Lock()
+	defer r.writeMu.Unlock()
+	if seq <= r.written {
+		return nil
 	}
 	if err := r.deps.Store.SaveConfig(StoreKey, string(b)); err != nil {
 		return fmt.Errorf("cars: save: %w", err)
 	}
-	r.dirty, r.levelSave = false, false
-	r.lastSave = r.deps.Now()
+	r.written = seq
 	return nil
 }
 

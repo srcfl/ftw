@@ -694,3 +694,105 @@ func TestCommandBesideCoreReadsHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The card refused every write for minutes, so history.db rests long between
+// tries. Once the card takes the journal's write again, history.db is tried
+// at the next save, not minutes later with the old error on show.
+func TestHistoryTriesAgainOnceTheCardTakesWrites(t *testing.T) {
+	s := freshStore(t)
+	disk := faultyHistory(t, s)
+	if err := s.EnableHistoryAggregation(); err != nil {
+		t.Fatal(err)
+	}
+	s.historyWriter.saveInterval.Store(int64(time.Hour))
+	live := s.live.Load()
+	path := live.journal.path
+	broken := filepath.Join(t.TempDir(), "gone", "history.journal")
+	card := func(works bool) {
+		disk.refuse.Store(!works)
+		s.historyWriteMu.Lock()
+		_ = live.journal.close()
+		live.journal.path = map[bool]string{true: path, false: broken}[works]
+		s.historyWriteMu.Unlock()
+	}
+	base := time.Now().UTC().Truncate(time.Hour).UnixMilli()
+	tick := func(i int64) {
+		t.Helper()
+		if err := live.add(nil, []Sample{{Driver: "meter", Metric: "power", TsMs: base + i*1000, Value: float64(i)}}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tick(0)
+	card(false)
+	tick(1)
+	if err := live.save(); err == nil {
+		t.Fatal("the journal took a write on a card that refuses")
+	}
+	if err := live.commit(); err == nil {
+		t.Fatal("history.db took a commit on a card that refuses")
+	}
+	// Minutes of refusals leave the longest rest.
+	s.historyWriteMu.Lock()
+	live.retryDelay = historyRetryMax / 2
+	live.rest()
+	s.historyWriteMu.Unlock()
+	if live.due() {
+		t.Fatal("history.db is tried while it rests")
+	}
+	card(true)
+	tick(2)
+	if err := live.save(); err != nil {
+		t.Fatal(err)
+	}
+	if !live.due() {
+		t.Fatal("the card takes writes again, yet history.db rests on")
+	}
+	if err := live.commit(); err != nil {
+		t.Fatal(err)
+	}
+	if _, fault := live.state(); fault != nil {
+		t.Fatalf("the old fault stays: %v", fault)
+	}
+	if got, err := s.LatestSample("meter", "power"); err != nil || got.Value != 2 {
+		t.Fatalf("%+v %v", got, err)
+	}
+}
+
+// The card takes neither the journal nor history.db for longer than the
+// queue holds. The ticks wait in memory and are all saved once it heals.
+func TestHistoryHoldsALongFaultInMemory(t *testing.T) {
+	s := freshStore(t)
+	disk := faultyHistory(t, s)
+	if err := s.EnableHistoryAggregation(); err != nil {
+		t.Fatal(err)
+	}
+	s.historyWriter.saveInterval.Store(int64(time.Millisecond))
+	live := s.live.Load()
+	path := live.journal.path
+	broken := filepath.Join(t.TempDir(), "gone", "history.journal")
+	card := func(works bool) {
+		disk.refuse.Store(!works)
+		s.historyWriteMu.Lock()
+		_ = live.journal.close()
+		live.journal.path = map[bool]string{true: path, false: broken}[works]
+		s.historyWriteMu.Unlock()
+	}
+	base := time.Now().UTC().Truncate(time.Hour).UnixMilli()
+	card(false)
+	const ticks = 3 * historyQueueTicks
+	for i := int64(0); i < ticks; i++ {
+		enqueue(t, s, base+i*1000, float64(i))
+		waitForHistory(t, s, "the writer takes the tick", func(st HistoryWriterStatus) bool { return st.Pending == st.Held })
+	}
+	if st := s.HistoryWriterStatus(); st.Committed != 0 || st.Held != ticks || st.LastError == "" {
+		t.Fatalf("during the fault: %+v", st)
+	}
+	card(true)
+	flushSoon(t, s)
+	if st := s.HistoryWriterStatus(); st.Committed != ticks || st.Rejected != 0 || st.Held != 0 || st.Pending != 0 {
+		t.Fatalf("after the fault: %+v", st)
+	}
+	if got, err := s.LatestSample("live", "power"); err != nil || got.Value != ticks-1 {
+		t.Fatalf("%+v %v", got, err)
+	}
+}

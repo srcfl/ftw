@@ -456,3 +456,36 @@ func TestControlBatteryModelQueueDoesNotResolveIdentityAfterAdmission(t *testing
 		t.Fatal("queued model acquired another device's identity", key, err)
 	}
 }
+
+// An owner's save must not fail on an earlier write's error that the queue
+// is still retrying. On a loaded site rig, Charge now answered 503 long
+// before its 6 s wait ran out: Flush returned the stale error of a write
+// that failed once, while the retry and the owner's own write were on their
+// way to the disk.
+func TestControlWritesFlushWaitsOutARetry(t *testing.T) {
+	errBusy := errors.New("database is locked")
+	var failed atomic.Bool
+	failedOnce := make(chan struct{})
+	w := newControlWrites(nil, func(values map[string]string) error {
+		if _, ok := values["ev_offer:car"]; ok && failed.CompareAndSwap(false, true) {
+			close(failedOnce)
+			return errBusy
+		}
+		return nil
+	})
+	defer finishControlWrites(t, w)
+	_ = w.SaveConfig("ev_offer:car", "1")
+	<-failedOnce
+	for w.GroupStatus("ev_offer:car") == ErrWritePending {
+		time.Sleep(time.Millisecond)
+	}
+	_ = w.SaveConfigGroup("manual:garage", map[string]string{"ev_manual_unbound:garage": "unconfirmed"})
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := w.Flush(ctx); err != nil {
+		t.Fatalf("save reported failed while the queue retries: %v", err)
+	}
+	if v, ok := w.LoadConfig("ev_manual_unbound:garage"); !ok || v != "unconfirmed" {
+		t.Fatalf("owner's value %q, %v", v, ok)
+	}
+}

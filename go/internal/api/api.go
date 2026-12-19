@@ -316,7 +316,8 @@ type Deps struct {
 // no-cache headers on static assets).
 type Server struct {
 	configWriteMu        sync.Mutex // Covers persistence and apply for every config writer.
-	limitsMu             sync.Mutex // Covers persistence and apply of the site limits.
+	limitsMu             sync.Mutex // Covers persistence and apply of the site limits and battery_covers_ev.
+	socBandsMu           sync.Mutex // Covers read, persistence and apply of the soc band list.
 	deps                 *Deps
 	mux                  *http.ServeMux
 	setup                *onboarding.Service
@@ -1487,7 +1488,8 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	// control_authority is who is steering the site. mode stays the saved
 	// strategy (planner_arbitrage and the rest) and is not live authority:
 	// a client that shows the mode as "in control" while this is "inverter"
-	// is wrong. control_suspended_reason names why, when it is not ftw.
+	// is wrong. control_suspended_reason names why, when it is not ftw:
+	// off_grid (the inverter steers) or measurement_only (nothing does).
 	// off_grid_forced lists the chargers and V2X drivers the operator
 	// forced to charge; it does not hand control back to FTW.
 	if s.deps.OffGridHeld != nil && s.deps.OffGridHeld() {
@@ -1499,6 +1501,12 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 			forced = append(forced, s.deps.OffGridForce.OffGridForcedDrivers()...)
 		}
 		resp["off_grid_forced"] = forced
+	} else if s.deps.SetupRuntimeMeasurementOnly != nil && s.deps.SetupRuntimeMeasurementOnly() {
+		// Set up to only measure (an assistant's setup, or the owner's
+		// choice in Settings → Control): nothing steers the site, and the
+		// page must not call it manual control.
+		resp["control_authority"] = "none"
+		resp["control_suspended_reason"] = "measurement_only"
 	} else {
 		resp["control_authority"] = "ftw"
 	}
@@ -2031,23 +2039,36 @@ func (s *Server) handleSetMode(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]string{"error": control.UnknownModeError(m).Error()})
 		return
 	}
-	// Whether the battery may sell is stored before ApplyMode drops the hold
-	// that stands, so an agent's hold set right after reads the new word.
-	if s.deps.PlannerPrefs != nil && s.deps.State != nil {
-		s.deps.PlannerPrefs.ApplyExportFromMode(req.Mode, s.deps.State.SaveConfig)
+	if err := s.setMode(m); err != nil {
+		slog.Warn("failed to persist mode", "mode", req.Mode, "err", err)
+		writeJSON(w, 500, map[string]string{"error": "save failed: " + err.Error()})
+		return
 	}
+	writeJSON(w, 200, map[string]string{"status": "ok", "mode": req.Mode})
+}
+
+// setMode saves a valid mode and then applies it, so the box never runs a
+// mode a restart would undo. The planner preferences write the mode too, so
+// they share one writer at a time: what is saved is what runs.
+func (s *Server) setMode(m control.Mode) error {
+	s.configWriteMu.Lock()
+	defer s.configWriteMu.Unlock()
+	if s.deps.State != nil {
+		if err := s.deps.State.SaveConfigValues(s.deps.PlannerPrefs.ModeChangeValues(string(m))); err != nil {
+			return err
+		}
+	}
+	// Whether the battery may sell is set before ApplyMode drops the hold
+	// that stands, so an agent's hold set right after reads the new word.
+	s.deps.PlannerPrefs.ApplyExportFromMode(string(m))
 	// control.ApplyMode is the one door into a mode change: it drops any
 	// active manual hold and resets the PI integrator along with setting the
 	// mode. See its comment for what leaving either out has already cost.
 	s.deps.CtrlMu.Lock()
-	applyErr := s.deps.Ctrl.ApplyMode(m)
+	err := s.deps.Ctrl.ApplyMode(m)
 	s.deps.CtrlMu.Unlock()
-	if applyErr != nil {
-		writeJSON(w, 400, map[string]string{"error": applyErr.Error()})
-		return
-	}
-	if err := s.deps.State.SaveConfig("mode", req.Mode); err != nil {
-		slog.Warn("failed to persist mode", "err", err)
+	if err != nil {
+		return err
 	}
 	// Propagate to MPC if switching to a planner mode and request a
 	// background replan. control.PlannerMPCMode is the single source of the
@@ -2058,7 +2079,7 @@ func (s *Server) handleSetMode(w http.ResponseWriter, r *http.Request) {
 	if mm, ok := control.PlannerMPCMode(m); ok && s.deps.MPC != nil {
 		s.deps.MPC.SetMode(mm)
 	}
-	writeJSON(w, 200, map[string]string{"status": "ok", "mode": req.Mode})
+	return nil
 }
 
 // ---- /api/target ----
@@ -2176,17 +2197,28 @@ func (s *Server) handleSetBatteryCoversEV(w http.ResponseWriter, r *http.Request
 		writeJSON(w, 400, map[string]string{"error": err.Error()})
 		return
 	}
-	s.deps.CtrlMu.Lock()
-	s.deps.Ctrl.BatteryCoversEV = req.Enabled
-	s.deps.CtrlMu.Unlock()
-	if s.deps.State != nil {
-		val := "false"
-		if req.Enabled {
-			val = "true"
-		}
-		_ = s.deps.State.SaveConfig("battery_covers_ev", val)
+	if err := s.setBatteryCoversEV(req.Enabled); err != nil {
+		slog.Warn("failed to persist battery_covers_ev", "err", err)
+		writeJSON(w, 500, map[string]string{"error": "save failed: " + err.Error()})
+		return
 	}
 	writeJSON(w, 200, map[string]any{"status": "ok", "battery_covers_ev": req.Enabled})
+}
+
+// setBatteryCoversEV saves the choice and then applies it, one writer at a
+// time, so the box never runs a choice a restart would undo.
+func (s *Server) setBatteryCoversEV(enabled bool) error {
+	s.limitsMu.Lock()
+	defer s.limitsMu.Unlock()
+	if s.deps.State != nil {
+		if err := s.deps.State.SaveConfig("battery_covers_ev", strconv.FormatBool(enabled)); err != nil {
+			return err
+		}
+	}
+	s.deps.CtrlMu.Lock()
+	s.deps.Ctrl.BatteryCoversEV = enabled
+	s.deps.CtrlMu.Unlock()
+	return nil
 }
 
 // ---- /api/drivers ----
@@ -2885,12 +2917,19 @@ func (s *Server) handlePrices(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
 	}
-	writeJSON(w, 200, map[string]any{
+	resp := map[string]any{
 		"zone":     s.deps.Prices.Zone,
 		"currency": s.deps.Prices.Currency,
 		"items":    rows,
 		"enabled":  true,
-	})
+	}
+	// The last download of today's prices failed: say when, and by when
+	// the box tries again, so an empty list is not read as "none published".
+	if failedAt, retryBy := s.deps.Prices.FetchFailure(); failedAt > 0 {
+		resp["fetch_failed_at_ms"] = failedAt
+		resp["retry_by_ms"] = retryBy
+	}
+	writeJSON(w, 200, resp)
 }
 
 // ---- /api/prices/zones ----

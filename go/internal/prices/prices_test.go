@@ -392,6 +392,36 @@ func TestFromConfigKeepsZeroVAT(t *testing.T) {
 	}
 }
 
+// elprisetjustnu serves SEK only. A box set to EUR must store EUR, not
+// the SEK numbers under an EUR label (#1163).
+func TestElpriserConvertsSEKToTheConfiguredCurrency(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `[{"SEK_per_kWh":1.10,"time_start":"2026-10-27T18:00:00+01:00","time_end":"2026-10-27T18:15:00+01:00"}]`)
+	}))
+	defer srv.Close()
+	day := time.Date(2026, 10, 27, 12, 0, 0, 0, time.FixedZone("CET", 3600))
+
+	s := FromConfig(&config.Price{Provider: "elprisetjustnu", Zone: "SE3", Currency: "EUR", BaseURL: srv.URL}, nil, fxStub{rate: 0.09})
+	rows, err := s.Provider.Fetch(context.Background(), "SE3", day)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("rows %+v err %v", rows, err)
+	}
+	if got := rows[0].SEKPerKWh; math.Abs(got-0.099) > 1e-9 {
+		t.Fatalf("EUR price = %g, want 1.10 SEK × 0.09 = 0.099", got)
+	}
+
+	s = FromConfig(&config.Price{Provider: "elprisetjustnu", Zone: "SE3", Currency: "EUR", BaseURL: srv.URL}, nil, fxStub{})
+	if rows, err := s.Provider.Fetch(context.Background(), "SE3", day); err == nil {
+		t.Fatalf("no SEK→EUR rate: rows %+v, want an error instead of SEK numbers", rows)
+	}
+
+	s = FromConfig(&config.Price{Provider: "elprisetjustnu", Zone: "SE3", BaseURL: srv.URL}, nil, nil)
+	rows, err = s.Provider.Fetch(context.Background(), "SE3", day)
+	if err != nil || len(rows) != 1 || rows[0].SEKPerKWh != 1.10 {
+		t.Fatalf("SEK box: rows %+v err %v, want 1.10 unchanged", rows, err)
+	}
+}
+
 // A base_url reads that server only: a day it does not have stays empty
 // instead of falling back to live Nord Pool prices.
 func TestFromConfigBaseURLReadsOnlyThatServer(t *testing.T) {
@@ -735,5 +765,51 @@ func TestElpriserHandles500(t *testing.T) {
 	_, err := p.Fetch(context.Background(), "SE3", time.Now())
 	if err == nil {
 		t.Error("expected error for 5xx")
+	}
+}
+
+// A failed download of today's prices is remembered with when the next try
+// is due, so the page can say it failed rather than that none were
+// published. The next download that works clears it.
+func TestServiceRemembersAFailedDownloadOfToday(t *testing.T) {
+	today := time.Now().In(time.Local)
+	today = time.Date(today.Year(), today.Month(), today.Day(), 0, 0, 0, 0, time.Local)
+	todayPath := today.Format("01-02_")
+	failing := true
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if failing {
+			http.Error(w, "down", http.StatusBadGateway)
+			return
+		}
+		if strings.Contains(r.URL.Path, todayPath) {
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{"SEK_per_kWh": 1.0, "time_start": today.Format(time.RFC3339), "time_end": today.Add(15 * time.Minute).Format(time.RFC3339)},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode([]map[string]any{})
+	}))
+	defer srv.Close()
+	st, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	s := &Service{Provider: &ElpriserProvider{Client: &http.Client{}, BaseURL: srv.URL}, Store: st, Zone: "SE3"}
+
+	before := time.Now().UnixMilli()
+	s.fetchAndStore(context.Background())
+	failedAt, retryBy := s.FetchFailure()
+	if failedAt < before || failedAt > time.Now().UnixMilli() {
+		t.Fatalf("failed at %d, want the time of the download", failedAt)
+	}
+	if retryBy-failedAt != retryWithin.Milliseconds() {
+		t.Fatalf("retry by %d ms after the failure, want %d", retryBy-failedAt, retryWithin.Milliseconds())
+	}
+
+	failing = false
+	s.fetchAndStore(context.Background())
+	if failedAt, retryBy := s.FetchFailure(); failedAt != 0 || retryBy != 0 {
+		t.Fatalf("after a download that worked: %d, %d, want zeros", failedAt, retryBy)
 	}
 }

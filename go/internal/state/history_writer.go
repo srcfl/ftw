@@ -21,6 +21,11 @@ const (
 	// historySaveMaxTicks saves earlier than historySaveInterval when ticks
 	// come fast, so that half the queue stays free.
 	historySaveMaxTicks = historyQueueTicks / 2
+	// historyHeldTicks bounds the ticks that wait in memory while the card
+	// takes neither the journal nor history.db: about an hour of a home's.
+	// The live history keeps them small; they are saved once the card works
+	// again.
+	historyHeldTicks = 2048
 )
 
 type historyPayload struct {
@@ -43,7 +48,8 @@ type HistoryWriterStatus struct {
 	Committed         uint64 `json:"committed_ticks"` // on disk, in the journal or in history.db
 	Rejected          uint64 `json:"rejected_ticks"`
 	Pending           int    `json:"pending_ticks"`
-	PendingBytes      int    `json:"pending_bytes"` // of ticks that wait for their turn
+	Held              int    `json:"held_ticks,omitempty"` // of Pending, in memory while the card refuses
+	PendingBytes      int    `json:"pending_bytes"`        // of ticks that wait for their turn
 	Sequence          int64  `json:"commit_sequence"`
 	LastCommitMS      int64  `json:"last_commit_ms"`
 	LastStoreMS       int64  `json:"last_store_ms,omitempty"` // the last commit to history.db
@@ -149,7 +155,10 @@ func (s *Store) EnqueueTelemetryTick(p *HistoryPoint, samples []Sample, observat
 	b := historyBatch{payload: payload, bytes: max(size, len(encoded))}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.status.Stopping || w.status.Pending >= historyQueueTicks || w.status.PendingBytes+b.bytes > historyQueueBytes {
+	// The queue bounds the ticks the writer has not taken yet. The ones it
+	// took wait in memory for the card, within bounds of their own.
+	if w.status.Stopping || w.status.Pending-w.status.Held >= historyQueueTicks || w.status.PendingBytes+b.bytes > historyQueueBytes ||
+		w.status.Held >= historyHeldTicks {
 		w.status.Rejected++
 		w.status.LastRejectMS = time.Now().UnixMilli()
 		w.status.LastRejectError = "history queue is full or stopping; tick was not accepted"
@@ -218,6 +227,9 @@ func (w *historyWriter) run() {
 		err := l.add(b.payload.Point, b.payload.Samples, b.payload.Observations)
 		w.mu.Lock()
 		w.status.PendingBytes -= b.bytes
+		if err == nil {
+			w.status.Held++
+		}
 		w.mu.Unlock()
 		b.payload = historyPayload{}
 		if err != nil {
@@ -327,6 +339,7 @@ func (w *historyWriter) secure(l *liveHistory, taken []historyBatch, store bool)
 	w.status.Sequence++
 	w.status.LastCommitMS = now
 	for _, b := range taken {
+		w.status.Held--
 		w.settled(b)
 		w.status.LastMeasurementMS = max(w.status.LastMeasurementMS, b.newest)
 	}

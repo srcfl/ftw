@@ -106,8 +106,18 @@
       if (hover) t.title = hover;
       tags.appendChild(t);
     }
-    var capLabel = { meter: 'Grid', pv: 'Solar', battery: 'Battery', ev: 'Charger', vehicle: 'Car' };
-    if (!opts.hideCapabilities) (e.capabilities || []).forEach(function (cap) { tag(capLabel[cap] || cap); });
+    // What the device is, in words. Other capabilities (apicreds,
+    // pv_curtail) are how a driver works, not what the owner bought, so
+    // they get no tag rather than a code.
+    var capLabel = { meter: 'Grid', pv: 'Solar', battery: 'Battery', ev: 'Charger', v2x_charger: 'Charger',
+      vehicle: 'Car', heatpump: 'Heat pump' };
+    var shown = {};
+    if (!opts.hideCapabilities) (e.capabilities || []).forEach(function (cap) {
+      var label = capLabel[cap];
+      if (!label || shown[label]) return;
+      shown[label] = true;
+      tag(label);
+    });
     if (e.channel === 'beta') tag('beta', 'drv-catalog-unproven');
     else if (e.channel === 'stable') tag('from the driver channel');
     var usage = usageLabel(e.run_by);
@@ -365,6 +375,13 @@
     var defaults = (entry && entry.connection_defaults) || {};
     var host = String(addr.host || '').trim();
     var port = parseInt(addr.port, 10) || parseInt(defaults.port, 10) || 0;
+    // The box shows an address as host:port, so an owner may type it so.
+    // The port written with the address wins over the field's default.
+    var withPort = /^([^:\s\/]+):(\d{1,5})$/.exec(host);
+    if (withPort && (cap.modbus || cap.mqtt)) {
+      host = withPort[1];
+      port = parseInt(withPort[2], 10) || port;
+    }
     if (cap.modbus) {
       // A driver with both (CTEK hybrid) reads MQTT from the broker the
       // device itself runs, so the one address fills both. The port is
