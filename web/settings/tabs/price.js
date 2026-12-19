@@ -69,8 +69,6 @@
       // write it, or opening Price and saving another tab would restart
       // FTW. "none" is a real choice and stays.
       var provider = cfg.provider || "sourceful";
-      // A price section never saved: nothing in it is the owner's choice yet.
-      var neverSaved = !cfg.provider;
       var zoneCode = cfg.zone || "SE3";
       // Switching to a Sweden-only provider while sitting on a foreign
       // zone would leave both selects empty, so the zone follows the
@@ -84,13 +82,10 @@
       var country = zone ? zone.country : "Sweden";
       var currency = cfg.currency || (zone ? zone.currency : "SEK");
       // The tariff field shows 60 öre to a Swedish home, and Core adds
-      // nothing when the setting is unset. Store what the form shows, or an
-      // untouched Save leaves the plan pricing every kWh at spot alone.
-      // Only on a section never saved: Core does not keep a 0, so a later
-      // unset tariff may be the owner's 0. Outside SEK there is no number to
-      // suggest, so the field starts empty.
+      // nothing when the setting is unset. Save on this tab stores what the
+      // form shows, on a section never saved (settings.js). Outside SEK there
+      // is no number to suggest, so the field starts empty.
       var tariffDefault = currency === "SEK" ? 60 : "";
-      if (neverSaved && cfg.grid_tariff_ore_kwh == null && tariffDefault !== "") cfg.grid_tariff_ore_kwh = tariffDefault;
       var unit = window.FTWUnits ? window.FTWUnits.unitLabel(currency) : "öre";
 
       var countryOpts = countriesFor(provider).map(function (c) {
