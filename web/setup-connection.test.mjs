@@ -83,7 +83,11 @@ function wizard(search = '', zonesFail = false, catalog = [], replies = {}, glob
       requests.push({ path, opts });
       if (zonesFail && path === '/api/prices/zones') return Promise.reject(new Error('offline'));
       if (path === '/api/drivers/catalog') return reply({ entries: catalog });
-      if (path in replies) return reply(typeof replies[path] === 'function' ? replies[path](opts) : replies[path]);
+      if (path in replies) {
+        const body = typeof replies[path] === 'function' ? replies[path](opts) : replies[path];
+        if (body && typeof body.then === 'function') return body;
+        return reply(body);
+      }
       return reply(path === '/api/prices/zones' ? { zones: [
         { country: 'Sweden', code: 'SE3', currency: 'SEK', name: 'SE3 — Stockholm' },
         { country: 'Sweden', code: 'SE4', currency: 'SEK', name: 'SE4 — Malmö' },
@@ -315,8 +319,8 @@ const CATALOG = [SUNGROW, HUAWEI, SDM630, ZAP, EASEE, SOLAREDGE_PV, CTEK_HYBRID,
 const flush = async () => { for (let i = 0; i < 6; i++) await settled(); };
 const tags = card => card.children.find(c => c.className === 'drv-catalog-tags').children.map(t => t.textContent);
 
-async function devicesStep(replies = {}) {
-  const rig = wizard('?step=2', false, CATALOG, replies);
+async function devicesStep(replies = {}, globals = {}) {
+  const rig = wizard('?step=2', false, CATALOG, replies, globals);
   await settled();
   rig.elements['fuse-amps'].value = '20';
   rig.choose('price-zone', 'SE3');
@@ -487,6 +491,117 @@ describe('setup devices — one flow with Settings', () => {
     const [driver] = rig.posted().drivers;
     assert.deepEqual(driver, { name: 'sungrow', lua: 'drivers/sungrow.lua', is_site_meter: true, battery_capacity_wh: 9600,
       capabilities: { modbus: { host: '192.168.1.20', port: 502, unit_id: 1 } } });
+  });
+
+  it('saves a new site meter before it turns control on', async () => {
+    const rig = await devicesStep({
+      '/api/drivers/test': { ok: true, readings: [
+        { type: 'meter', smoothed_w: 1100 }, { type: 'pv', smoothed_w: 0 }, { type: 'battery', smoothed_w: -200, soc: 0.09 }] },
+      '/api/config': (opts) => {
+        if (opts && opts.method === 'POST') return { status: 'ok' };
+        return { setup: { measurement_only: true }, app_link: { enabled: true }, site: { name: 'Keep' }, drivers: [] };
+      },
+      '/api/setup/plan': (opts) => (opts && opts.method === 'POST' ? { state: 'working' } : { state: 'on' }),
+    });
+    rig.card('sungrow').click();
+    rig.elements['dev-host'].value = '192.168.68.120';
+    rig.elements['dev-battery'].value = '15';
+    rig.sandbox.addDevice();
+    await flush();
+    rig.go(4); rig.go(5);
+    rig.save();
+    await flush();
+    const saved = rig.posted();
+    assert.equal(saved.setup.measurement_only, true, 'the first save keeps control off');
+    assert.equal(saved.app_link.enabled, true, 'a paired app stays linked');
+    assert.equal(saved.drivers[0].is_site_meter, true);
+    assert.equal(saved.drivers[0].capabilities.modbus.host, '192.168.68.120');
+    assert.equal(saved.drivers[0].battery_capacity_wh, 15000);
+    const plan = rig.requests.find(r => r.path === '/api/setup/plan' && r.opts && r.opts.method === 'POST');
+    const body = JSON.parse(plan.opts.body);
+    assert.equal(body.confirmed, true);
+    assert.equal(body.batteries.sungrow, 15000);
+    assert.equal(body.fuse_a, 20);
+    assert.equal(rig.elements['save-success'].style.display, 'block');
+    assert.equal(rig.elements['save-success-detail'].textContent, '', 'control on leaves the starting sentence');
+  });
+
+  it('does not say control started when the plan check drops', async () => {
+    let polls = 0;
+    const rig = await devicesStep({
+      '/api/drivers/test': { ok: true, readings: [
+        { type: 'meter', smoothed_w: 1100 }, { type: 'pv', smoothed_w: 0 }, { type: 'battery', smoothed_w: -200, soc: 0.09 }] },
+      '/api/config': (opts) => {
+        if (opts && opts.method === 'POST') return { status: 'ok' };
+        return { setup: { measurement_only: true }, drivers: [] };
+      },
+      '/api/setup/plan': (opts) => {
+        if (opts && opts.method === 'POST') return { state: 'working' };
+        polls += 1;
+        if (polls === 1) return Promise.reject(new Error('offline'));
+        return { state: 'on' };
+      },
+    }, { setTimeout: fn => fn() });
+    rig.card('sungrow').click();
+    rig.elements['dev-host'].value = '192.168.68.120';
+    rig.elements['dev-battery'].value = '15';
+    rig.sandbox.addDevice();
+    await flush();
+    rig.go(4); rig.go(5);
+    rig.save();
+    for (let i = 0; i < 8; i++) await flush();
+    assert.equal(polls, 2, 'a dropped check is asked again');
+    assert.equal(rig.elements['save-success'].style.display, 'block');
+    assert.equal(rig.elements['save-success-detail'].textContent, '', 'only a later on answer counts as started');
+  });
+
+  it('keeps reading when the plan never answers, and names Settings → Control', async () => {
+    const rig = await devicesStep({
+      '/api/drivers/test': { ok: true, readings: [
+        { type: 'meter', smoothed_w: 1100 }, { type: 'pv', smoothed_w: 0 }, { type: 'battery', smoothed_w: -200, soc: 0.09 }] },
+      '/api/config': (opts) => {
+        if (opts && opts.method === 'POST') return { status: 'ok' };
+        return { setup: { measurement_only: true }, drivers: [] };
+      },
+      '/api/setup/plan': (opts) => {
+        if (opts && opts.method === 'POST') return { state: 'working' };
+        return Promise.reject(new Error('offline'));
+      },
+    }, { setTimeout: fn => fn() });
+    rig.card('sungrow').click();
+    rig.elements['dev-host'].value = '192.168.68.120';
+    rig.elements['dev-battery'].value = '15';
+    rig.sandbox.addDevice();
+    await flush();
+    rig.go(4); rig.go(5);
+    rig.save();
+    for (let i = 0; i < 50; i++) await flush();
+    assert.equal(rig.elements['save-success'].style.display, 'block');
+    assert.match(rig.elements['save-success-detail'].textContent, /Control stays off/);
+    assert.match(rig.elements['save-success-detail'].textContent, /Settings → Control/);
+    assert.doesNotMatch(rig.elements['save-success-detail'].textContent, /FTW is starting/);
+  });
+
+  it('names Settings → Control when there is no battery FTW can command', async () => {
+    const rig = await devicesStep({
+      '/api/drivers/test': { ok: true, readings: [
+        { type: 'meter', smoothed_w: 400 }, { type: 'pv', smoothed_w: 0 }, { type: 'battery', smoothed_w: 0, soc: 0.4 }] },
+      '/api/config': (opts) => {
+        if (opts && opts.method === 'POST') return { status: 'ok' };
+        return { setup: { measurement_only: true }, drivers: [] };
+      },
+    });
+    rig.card('huawei').click();
+    rig.elements['dev-host'].value = '192.168.1.40';
+    rig.sandbox.addDevice();
+    await flush();
+    rig.go(4); rig.go(5);
+    rig.save();
+    await flush();
+    assert.equal(rig.posted().setup.measurement_only, true);
+    assert.equal(rig.requests.some(r => r.path === '/api/setup/plan' && r.opts && r.opts.method === 'POST'), false);
+    assert.match(rig.elements['save-success-detail'].textContent, /no battery FTW can command/);
+    assert.match(rig.elements['save-success-detail'].textContent, /Settings → Control/);
   });
 
   it('tests a Modbus and MQTT charger at the one address it was given', async () => {
