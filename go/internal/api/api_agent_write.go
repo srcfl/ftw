@@ -121,6 +121,8 @@ var agentWriteHints = map[string]agentWriteRoute{
 	"POST /api/loadmodel/profile":                          {Description: "Choose which home-use forecast the plan uses", Body: map[string]string{"profile": "A profile from GET /api/loadmodel"}},
 	"POST /api/pvmodel/reset":                              {Description: "Forget the learned solar forecast and start again"},
 	"POST /api/mpc/replan":                                 {Description: "Make a new plan now"},
+	"POST /api/standby/takeover":                           {Description: "Make this backup box take over control from the main box now. Only works when standby mode is on"},
+	"POST /api/standby/release":                            {Description: "Hand control back to the main box and return this box to standby. Only works when standby mode is on"},
 	"PUT /api/notifications/rules":                         {Description: "Change alerts. Each rule sent replaces the rule of its type; the others stay", Body: map[string]string{"enabled": "true or false for all alerts", "events": "List of whole rules, as GET /api/notifications/rules gives them"}},
 	"POST /api/notifications/test":                         {Description: "Send a test alert to the owner's devices"},
 	"POST /api/drivers/{name}/restart":                     {Description: "Restart a device's driver"},
