@@ -124,3 +124,12 @@ func TestScan_ContextCancellation(t *testing.T) {
 	// Should complete quickly and return few/no results.
 	t.Logf("devices found: %d", len(devices))
 }
+
+// A Huawei inverter reached through its Wi-Fi stick (the Smart Dongle)
+// serves Modbus on 6607, not 502. Without the port in the scan the Huawei
+// driver's fingerprint never gets asked.
+func TestWellKnownPortsIncludeHuaweiDongle(t *testing.T) {
+	if got := wellKnownPorts[6607]; got != "modbus" {
+		t.Fatalf("port 6607 = %q, want modbus", got)
+	}
+}

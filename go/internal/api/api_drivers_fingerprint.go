@@ -11,7 +11,6 @@ package api
 import (
 	"context"
 	"net"
-	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -54,7 +53,11 @@ func (s *Server) sweepFingerprintContext(ctx context.Context, protocol, host str
 		if time.Now().After(deadline) {
 			break // ran out of budget — stop probing further candidates
 		}
-		luaPath := resolveDriverPath(s.deps.UserDriverDir, dir, e.Filename)
+		// The file the catalog listed: the owner's own, then the signed
+		// channel's, then the copy bundled with this release. Probing the
+		// bundled copy of a driver the channel has replaced runs the old
+		// file, and a fingerprint the channel shipped never runs.
+		luaPath := firstDriverFile(e.Filename, s.deps.UserDriverDir, s.managedDriverDir(), dir)
 		if luaPath == "" {
 			continue
 		}
@@ -164,19 +167,4 @@ func hasProtocol(protocols []string, want string) bool {
 		}
 	}
 	return false
-}
-
-// resolveDriverPath turns a catalog filename into an absolute path,
-// honouring the same user-dir-first precedence as LoadCatalogMulti.
-func resolveDriverPath(userDir, dir, filename string) string {
-	for _, base := range []string{userDir, dir} {
-		if base == "" {
-			continue
-		}
-		p := filepath.Join(base, filename)
-		if _, err := os.Stat(p); err == nil {
-			return p
-		}
-	}
-	return ""
 }
