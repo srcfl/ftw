@@ -392,6 +392,36 @@ func TestFromConfigKeepsZeroVAT(t *testing.T) {
 	}
 }
 
+// elprisetjustnu serves SEK only. A box set to EUR must store EUR, not
+// the SEK numbers under an EUR label (#1163).
+func TestElpriserConvertsSEKToTheConfiguredCurrency(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `[{"SEK_per_kWh":1.10,"time_start":"2026-10-27T18:00:00+01:00","time_end":"2026-10-27T18:15:00+01:00"}]`)
+	}))
+	defer srv.Close()
+	day := time.Date(2026, 10, 27, 12, 0, 0, 0, time.FixedZone("CET", 3600))
+
+	s := FromConfig(&config.Price{Provider: "elprisetjustnu", Zone: "SE3", Currency: "EUR", BaseURL: srv.URL}, nil, fxStub{rate: 0.09})
+	rows, err := s.Provider.Fetch(context.Background(), "SE3", day)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("rows %+v err %v", rows, err)
+	}
+	if got := rows[0].SEKPerKWh; math.Abs(got-0.099) > 1e-9 {
+		t.Fatalf("EUR price = %g, want 1.10 SEK × 0.09 = 0.099", got)
+	}
+
+	s = FromConfig(&config.Price{Provider: "elprisetjustnu", Zone: "SE3", Currency: "EUR", BaseURL: srv.URL}, nil, fxStub{})
+	if rows, err := s.Provider.Fetch(context.Background(), "SE3", day); err == nil {
+		t.Fatalf("no SEK→EUR rate: rows %+v, want an error instead of SEK numbers", rows)
+	}
+
+	s = FromConfig(&config.Price{Provider: "elprisetjustnu", Zone: "SE3", BaseURL: srv.URL}, nil, nil)
+	rows, err = s.Provider.Fetch(context.Background(), "SE3", day)
+	if err != nil || len(rows) != 1 || rows[0].SEKPerKWh != 1.10 {
+		t.Fatalf("SEK box: rows %+v err %v, want 1.10 unchanged", rows, err)
+	}
+}
+
 // A base_url reads that server only: a day it does not have stays empty
 // instead of falling back to live Nord Pool prices.
 func TestFromConfigBaseURLReadsOnlyThatServer(t *testing.T) {
