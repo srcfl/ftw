@@ -364,8 +364,10 @@
         help("When this car is identified, the charger goes PV-surplus-only: it never imports grid power for this car. Unchecked = grid charging allowed.") + '</label>' +
         '</div>' +
         '<div>' +
-        '<label>Target SoC (0–1) ' + help("Above 0, identifying this car sets a charge target, which hands the session to the planner: it fills toward the target in the cheapest tariff hours. 0 = no target. 0.80 is 80 %.") + '</label>' +
-        '<input type="number" min="0" max="1" step="0.05" data-path="' + prefix + '.target_soc" value="' + (v.target_soc || 0) + '">' +
+        // Core stores the target as 0–1; the owner types percent and Save
+        // divides by 100 through data-unit-scale.
+        '<label>Target charge (%) ' + help("Above 0, identifying this car sets a charge target, which hands the session to the planner: it fills toward the target in the cheapest tariff hours. 0 = no target.") + '</label>' +
+        '<input type="number" min="0" max="100" step="any" data-unit-scale="0.01" data-path="' + prefix + '.target_soc" value="' + (Math.round((Number(v.target_soc) || 0) * 10000) / 100) + '">' +
         '</div>' +
         '</div>' +
         '<div style="margin-top:12px">' +
