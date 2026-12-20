@@ -12,25 +12,35 @@ import (
 
 // ---- /api/consumers ----
 //
-// A consumer tells the planner what it does: a sauna that runs, a heat pump
-// that says what it will draw. Core plans energy around it and never
-// commands it. Measured consumers come from configured drivers; an
-// announcement comes here, from Home Assistant, other automation or an
-// assistant, and expires on its own.
+// The known parts of the household's load: a sauna, a heat pump, a stove, a
+// charger someone else controls. Each reports what it draws, here, from
+// Home Assistant or from a configured driver, and may give its own
+// prediction. Core measures them; the forecast worker learns and forecasts
+// them, and Core plans the energy it controls around them. Nothing here
+// commands a device.
+//
+// The reply also says how the rest of the household splits across the
+// phases, as learned, and how the household forecast with the parts in it
+// has scored against the house forecast alone at each lead.
 
 func (s *Server) handleGetConsumers(w http.ResponseWriter, r *http.Request) {
-	reports := s.deps.Consumers.Reports(time.Now())
-	if reports == nil {
-		reports = []consumers.Report{}
+	hub := s.deps.Consumers
+	list := hub.Statuses(time.Now())
+	if list == nil {
+		list = []consumers.Status{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"consumers": reports})
+	score := hub.Score()
+	if score == nil {
+		score = []consumers.LeadScore{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"consumers": list, "rest_phases": hub.Rest(), "score": score})
 }
 
-// mayAnnounceConsumers refuses a caller without ftw.dispatch.write: what a
-// consumer will draw changes how the battery is planned. The LAN's own page
-// has every scope; an assistant gets it for these routes with the setup
-// grant and the owner's yes.
-func mayAnnounceConsumers(w http.ResponseWriter, r *http.Request) bool {
+// mayReportConsumers refuses a caller without ftw.dispatch.write: what a
+// part of the load draws changes how the battery is planned. The LAN's own
+// page has every scope; an assistant gets it for these routes with the
+// setup grant and the owner's yes.
+func mayReportConsumers(w http.ResponseWriter, r *http.Request) bool {
 	if caller, ok := apiauth.FromRequest(r); ok && caller.Scopes.Has(protocol.ScopeDispatchWrite) {
 		return true
 	}
@@ -38,38 +48,43 @@ func mayAnnounceConsumers(w http.ResponseWriter, r *http.Request) bool {
 	return false
 }
 
-func (s *Server) handlePutConsumer(w http.ResponseWriter, r *http.Request) {
-	if !mayAnnounceConsumers(w, r) {
-		return
-	}
+func (s *Server) consumersRunning(w http.ResponseWriter) bool {
 	if s.deps.Consumers == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "consumer inputs are not running on this box"})
+		return false
+	}
+	return true
+}
+
+func (s *Server) handlePutConsumer(w http.ResponseWriter, r *http.Request) {
+	if !mayReportConsumers(w, r) || !s.consumersRunning(w) {
 		return
 	}
-	var req consumers.Announcement
-	if err := readJSON(r, &req); err != nil {
+	body, err := readJSONBody(r)
+	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	report, err := s.deps.Consumers.Announce(r.PathValue("name"), req, time.Now())
+	in, err := consumers.DecodeInput(body)
+	if err == nil {
+		var st consumers.Status
+		st, err = s.deps.Consumers.Report(r.PathValue("name"), in, time.Now())
+		if err == nil {
+			writeJSON(w, http.StatusOK, st)
+			return
+		}
+	}
 	if errors.Is(err, consumers.ErrInvalid) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusOK, report)
+	writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 }
 
 func (s *Server) handleDeleteConsumer(w http.ResponseWriter, r *http.Request) {
-	if !mayAnnounceConsumers(w, r) {
+	if !mayReportConsumers(w, r) || !s.consumersRunning(w) {
 		return
 	}
-	if s.deps.Consumers == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "consumer inputs are not running on this box"})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]bool{"cleared": s.deps.Consumers.Clear(r.PathValue("name"))})
+	forget := r.URL.Query().Get("forget") == "true"
+	writeJSON(w, http.StatusOK, map[string]bool{"cleared": s.deps.Consumers.Clear(r.PathValue("name"), forget, time.Now())})
 }

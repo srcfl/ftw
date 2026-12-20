@@ -1,6 +1,7 @@
 package config
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
@@ -33,6 +34,7 @@ func TestConsumerValidates(t *testing.T) {
 		"run":         {&Consumer{RunMinutes: 2000}, false, "run_minutes"},
 		"negative on": {&Consumer{OnW: -1}, false, "on_w"},
 		"site meter":  {&Consumer{Kind: "other"}, true, "site meter"},
+		"phase 4":     {&Consumer{Phases: []int{4}}, false, "phases"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -45,17 +47,17 @@ func TestConsumerValidates(t *testing.T) {
 }
 
 func TestConsumerMeters(t *testing.T) {
-	cfg := consumerConfig(&Consumer{Kind: "sauna", RunMinutes: 90, OnW: 500}, false)
+	cfg := consumerConfig(&Consumer{Kind: "sauna", RunMinutes: 90, OnW: 500, Phases: []int{1}}, false)
 	cfg.Drivers = append(cfg.Drivers,
 		Driver{Name: "nibe", Consumer: &Consumer{Kind: "heat_pump", PowerMetric: " hp_power_w "}},
 		Driver{Name: "off", Disabled: true, Consumer: &Consumer{}},
 	)
 	got := cfg.ConsumerMeters()
-	want := []consumers.Meter{
-		{Name: "bastu", Kind: consumers.KindSauna, RunMinutes: 90, OnW: 500},
+	want := []consumers.Config{
+		{Name: "bastu", Kind: consumers.KindSauna, RunMinutes: 90, OnW: 500, Phases: []int{1}},
 		{Name: "nibe", Kind: consumers.KindHeatPump, PowerMetric: "hp_power_w"},
 	}
-	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("meters = %+v", got)
 	}
 }
@@ -71,12 +73,12 @@ drivers:
   - name: bastu
     lua: drivers/shelly.lua
     capabilities: { http: { allowed_hosts: [shelly.local] } }
-    consumer: { kind: sauna, run_minutes: 90, on_w: 500 }
+    consumer: { kind: sauna, run_minutes: 90, on_w: 500, phases: [2] }
 `), ".")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c := cfg.Drivers[1].Consumer; c == nil || c.Kind != "sauna" || c.RunMinutes != 90 || c.OnW != 500 {
+	if c := cfg.Drivers[1].Consumer; c == nil || c.Kind != "sauna" || c.RunMinutes != 90 || c.OnW != 500 || len(c.Phases) != 1 || c.Phases[0] != 2 {
 		t.Fatalf("consumer = %+v", c)
 	}
 }

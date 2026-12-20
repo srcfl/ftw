@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
   "product": "energyplan",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "source_repository": "srcfl/energyplan",
-  "source_commit": "ba045a99e5eaeb6222d0952c7d25ac54f28c2b4d",
+  "source_commit": "f07a1ee0b625e4adf321d827577bb25aafa6be64",
   "rustc": "rustc 1.95.0 (59807616e 2026-04-14)",
   "protocol_version": 1,
   "forecast_protocol_version": 1,
@@ -27,20 +27,20 @@
       "bytes": 56372
     },
     "forecast-v1.response.schema.json": {
-      "sha256": "b7f06c00679b3798cbedd458f8b9b6bfd556e96ac442bb3820f9696c6c7bdd99",
-      "bytes": 13008
+      "sha256": "b704b47540e5458f9820d1aa50e8b4d0e7015cc02bd31a2786ece9b6b538afc2",
+      "bytes": 17500
     },
     "forecast-v1.schema.json": {
-      "sha256": "6b374bd19d351e568761e1050016202d78aea2fc2e6783a2e9245aa23ffb2d3f",
-      "bytes": 15377
+      "sha256": "56968259aac727292293e5aa3aa4404be3acaa844eb6d8cdbe5a909b54ffd034",
+      "bytes": 23988
     },
     "ftw-solver-linux-amd64": {
-      "sha256": "379aff2d89f7b4d4ca73c4ed7a2b232a03e7e408be1b1b0fd41bd09036225d67",
-      "bytes": 3044704
+      "sha256": "84da42abe286ebd44e3456721af769b0d0efd2bb9183c4a315bb026bcf07927a",
+      "bytes": 3253152
     },
     "ftw-solver-linux-arm64": {
-      "sha256": "0cd2de62509bb4ed3812a9b32c2be70132249a7825c86d781af4fede271dfac5",
-      "bytes": 2371080
+      "sha256": "0dd79c624dffb0342b53403e777fa0a9a49b91e7bfa213fd50ff80c51f5c9493",
+      "bytes": 2531864
     },
     "rust-runtime/COPYRIGHT-library.html": {
       "sha256": "90567e2718bf7fd65a71a3a43c5596488e80e5f51ed02bfea6fec54458b5f3d1",

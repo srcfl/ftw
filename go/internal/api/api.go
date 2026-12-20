@@ -197,7 +197,7 @@ type Deps struct {
 
 	// Consumers holds what known consumers say they do, for the planner.
 	// Nil answers the routes that change it with 503.
-	Consumers *consumers.Store
+	Consumers *consumers.Hub
 
 	// Optional: EV loadpoint state consumed by the API and MPC.
 	Loadpoints *loadpoint.Manager

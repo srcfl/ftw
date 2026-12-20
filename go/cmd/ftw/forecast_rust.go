@@ -42,6 +42,8 @@ type rustForecast struct {
 	resetSupported         bool
 	pvQuality, loadQuality string
 	predictedTraining      energyforecast.LatestInput
+	partsSupported         bool        // the worker has energyforecast.FeatureLoadParts
+	parts                  partsSource // guarded by mu
 }
 
 func newRustForecast(st *state.Store, binary string) (*rustForecast, error) {
@@ -69,6 +71,9 @@ func newRustForecast(st *state.Store, binary string) (*rustForecast, error) {
 	for _, feature := range info.Features {
 		if feature == "forecast_reset" {
 			r.resetSupported = true
+		}
+		if feature == energyforecast.FeatureLoadParts {
+			r.partsSupported = true
 		}
 	}
 	if data, ok := st.LoadConfig(forecastRustStateKey); ok {
@@ -144,9 +149,9 @@ func (r *rustForecast) Update(ctx context.Context, site forecastSite, o forecast
 		input.PVAvailableW = &o.PVW
 		input.PVQuality = energyforecast.QualityGood
 	}
-	reply, err := r.client.Update(ctx, energyforecast.UpdateRequest{RequestContext: energyforecast.RequestContext{
+	reply, err := r.updateWithParts(ctx, energyforecast.UpdateRequest{RequestContext: energyforecast.RequestContext{
 		RequestID: uuid.NewString(), SiteID: site.SiteID, ConfigRevision: rustConfigRevision(site), OriginMs: origin,
-		Config: rustForecastConfig(site), State: saved.State}, Observations: []energyforecast.Observation{input}})
+		Config: rustForecastConfig(site), State: saved.State}, Observations: []energyforecast.Observation{input}}, time.Now())
 	if err != nil {
 		return err
 	}

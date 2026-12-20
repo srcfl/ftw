@@ -9,6 +9,7 @@ import { planCardView, startPlan, restartForPlanner, waitForPlanner } from "./pl
 import "./power-words.js";
 import { forecastMargins, evShortfallWh } from "./plan-forecast.js";
 import { fillPlanSoC } from "./plan-soc.js";
+import { partsView, renderParts } from "./plan-parts.js";
 import { setActiveCurrency, toDisplay, unitFor } from "./components/price-units.js";
 import {
   PLAN_STYLES,
@@ -198,14 +199,16 @@ import {
   }
 
   async function fetchPlanData() {
-    const [p, f, m, c, s, l] = await Promise.all([
+    const [p, f, m, c, s, l, k] = await Promise.all([
       apiFetch('/api/prices').then(r => r.json()).catch(() => ({})),
       apiFetch('/api/forecast').then(r => r.json()).catch(() => ({})),
       apiFetch('/api/mpc/plan').then(r => r.json()).catch(() => ({})),
       apiFetch('/api/config').then(r => r.json()).catch(() => ({})),
       apiFetch('/api/status').then(r => r.json()).catch(() => ({})),
       apiFetch('/api/loadpoints').then(r => r.ok ? r.json() : null).catch(() => null),
+      apiFetch('/api/consumers').then(r => r.ok ? r.json() : null).catch(() => null),
     ]);
+    state.consumers = k;
     state.prices = (p && p.items) || [];
     // /api/prices says which currency the stored minor units are in, so
     // the labels aren't stuck on Swedish öre.
@@ -544,6 +547,7 @@ import {
     // reference it directly.
     renderPlanBrief(plan);
     renderCarPlans();
+    renderParts(document.getElementById('plan-parts'), partsView(state.consumers, plan));
     renderOptimizerFallbackAlert(plan);
     const powerY0 = modeBandY0 + modeBandH + 4;
     const powerH = plotH * 0.42;

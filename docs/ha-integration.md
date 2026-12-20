@@ -102,31 +102,48 @@ State and availability are below `ftw/`. Supported command topics include:
 | `ftw/cmd/grid_target_w` | signed watts |
 | `ftw/cmd/peak_limit_w` | positive watts |
 | `ftw/cmd/ev_charging_w` | charging watts |
-| `ftw/cmd/consumer/<name>` | what a consumer will draw, as JSON; empty clears it |
+| `ftw/cmd/consumer/<name>` | what a part of the load draws or will draw, as JSON; empty clears it |
 
-A consumer topic tells the planner about a load FTW cannot see coming, such as
-a NIBE pump that Home Assistant reads over its MODBUS 40 gateway. The payload is
-the body of `PUT /api/consumers/{name}`: `kind` (`heat_pump`, `sauna` or
-`other`), `running`, `power_w` and `until_ms` for a draw that runs now
-(`until_ms` is ignored while it does not run), and
-`windows` (`start_ms`, `end_ms`, `w`) for one that comes later, at most 24 hours
-ahead. It expires at its last window's end. FTW plans energy around it and
-never controls the consumer. `GET /api/consumers` shows what each one said.
+A consumer topic makes a load FTW cannot measure itself a known part of the
+home's load, such as a NIBE pump that Home Assistant reads over its MODBUS 40
+gateway, or a charger another service controls. FTW measures it, the Energyplan
+forecast learns how it runs and forecasts it apart from the rest of the house,
+and the plan counts it. Without Energyplan the plan counts only the consumer's
+own forecast. FTW never controls the consumer. The payload is the body of
+`PUT /api/consumers/{name}`; every field is optional:
+
+- `kind`: `heat_pump`, `sauna`, `ev_charger`, `stove`, `water_heater` or
+  `other`.
+- `phases`: the phases it draws on, such as `[1]`. A single-phase load narrows
+  what a three-phase battery may import.
+- `power_w`, or `phase_w` per phase: what it draws now. Send it on change and
+  at least every 15 minutes; after that it no longer counts as live.
+- `forecast`: its own prediction, a list of `start_ms`, `end_ms`, `w`, at most
+  48 hours ahead. FTW uses it in place of its own inside each window. Add
+  `forecast_until_ms` when the windows are a whole plan, such as a charge plan:
+  until then, time between them is 0 W.
+
+`GET /api/consumers` shows each part's draw, its own forecast, what FTW has
+learned about it and what the plan expects it to draw over the next day. It
+also shows how the rest of the home splits across the phases, and how the
+household forecast with the parts in it has scored against the forecast
+without them at each lead time over the last week. Where the parts score
+clearly worse, the plan leaves the forecast without them.
 
 ```yaml
 automation:
-  - alias: Tell FTW the heat pump runs
+  - alias: Tell FTW what the heat pump draws
     triggers:
       - trigger: state
         entity_id: sensor.nibe_compressor_power
+      - trigger: time_pattern
+        minutes: "/5"
     actions:
       - action: mqtt.publish
         data:
           topic: ftw/cmd/consumer/nibe
           payload: >-
-            {"kind":"heat_pump","running":{{ ((states('sensor.nibe_compressor_power') | float(0)) > 100) | tojson }},
-             "power_w":{{ states('sensor.nibe_compressor_power') | float(0) }},
-             "until_ms":{{ ((now() + timedelta(minutes=30)).timestamp() * 1000) | int }}}
+            {"kind":"heat_pump","power_w":{{ states('sensor.nibe_compressor_power') | float(0) }}}
 ```
 
 Autodiscovery is preferred over hard-coding generated entity IDs.

@@ -117,11 +117,14 @@ var agentWriteHints = map[string]agentWriteRoute{
 		"max_w": "The most the car charges at, W; 0 is not set", "phases": "Phases the car uses: 1, 2 or 3; 0 is not set",
 		"identifiers": "The whole list of charge tags", "sources": "The whole list of drivers that report this car"}},
 	"DELETE /api/cars/{id}": {Description: "Remove a car from the owner's list"},
-	"PUT /api/consumers/{name}": {Description: "Tell the planner what a consumer, such as a sauna or a heat pump, draws now or will draw. FTW plans energy around it and never controls it. It replaces the last word for that name and expires on its own", Body: map[string]string{
-		"kind": "heat_pump, sauna or other; a configured consumer keeps its own", "running": "true while it draws now",
-		"power_w": "What it draws now, W", "until_ms": "Required with running and power_w: when that draw ends, Unix ms, at most 24 h ahead",
-		"windows": "List of later draws: start_ms, end_ms, w", "expires_ms": "When to forget it; defaults to the last window's end"}},
-	"DELETE /api/consumers/{name}": {Description: "Forget what a consumer said it will draw"},
+	"PUT /api/consumers/{name}": {Description: "Tell FTW what a part of the home's load does, such as a sauna, a heat pump or a charger someone else controls. FTW measures it, forecasts it and plans the battery around it; it never controls it. Every field is optional", Body: map[string]string{
+		"kind":              "heat_pump, sauna, ev_charger, stove, water_heater or other; a consumer measured by a configured driver keeps its own",
+		"phases":            "The phases it draws on, such as [1]; left out is all three, balanced",
+		"power_w":           "What it draws now, W. Send on change and at least every 15 minutes; not for a consumer a driver measures",
+		"phase_w":           "What it draws now on each phase, W, in place of power_w",
+		"forecast":          "Its own prediction: a list of start_ms, end_ms, w, at most 48 h ahead. It replaces FTW's own inside each window",
+		"forecast_until_ms": "With a forecast that is a whole plan, such as a charge plan: until then, time outside its windows is 0 W"}},
+	"DELETE /api/consumers/{name}": {Description: "Drop what a consumer reported and its own forecast. With ?forget=true FTW also forgets what it learned about it"},
 	"POST /api/loadpoints/{id}/car": {Description: "Say which car is on a charger for this plug-in", Body: map[string]string{
 		"session": "Required: the plug-in's id from GET /api/loadpoints", "car_id": "Required: the car's id, or empty for a visitor"}},
 	"POST /api/loadpoints/{id}/vehicle":                    {Description: "Set the battery size a charger counts with for its usual car", Body: map[string]string{"capacity_wh": "Usable battery, 1000 to 300000 Wh"}},

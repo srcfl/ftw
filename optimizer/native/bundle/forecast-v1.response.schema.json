@@ -84,6 +84,35 @@
               ]
             }
           }
+        },
+        "parts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/part_summary"
+          },
+          "description": "load_parts: what each listed part has learned."
+        },
+        "rest_phases": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "share",
+            "quarters"
+          ],
+          "properties": {
+            "share": {
+              "$ref": "#/$defs/share"
+            },
+            "quarters": {
+              "type": "number",
+              "minimum": 0
+            }
+          },
+          "description": "load_parts: how the rest of the household splits across phases overall."
+        },
+        "runs_learned": {
+          "type": "integer",
+          "minimum": 0
         }
       },
       "required": [
@@ -508,9 +537,157 @@
             }
           ],
           "description": "Null when this model is disabled."
+        },
+        "parts": {
+          "$ref": "#/$defs/slot_parts",
+          "description": "load_parts: present when the request listed parts."
         }
       },
       "description": "Power estimates over the actual requested future segment, which stays within one UTC quarter-hour. Segment energy in Wh is point_w times its actual duration in hours."
+    },
+    "phase_w": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": {
+        "type": "number",
+        "minimum": 0
+      }
+    },
+    "share": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1
+      },
+      "description": "Fractions on L1, L2 and L3; they sum to 1."
+    },
+    "slot_parts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "w",
+        "habit_w",
+        "phase_w",
+        "unknown_phase_w",
+        "rest_share",
+        "by_part"
+      ],
+      "properties": {
+        "w": {
+          "type": "number",
+          "minimum": 0,
+          "description": "What the parts are expected to draw."
+        },
+        "habit_w": {
+          "type": "number",
+          "minimum": 0,
+          "description": "The parts' habit: what the load estimate already holds for them. The household is the load estimate less habit_w (at least zero) plus w."
+        },
+        "phase_w": {
+          "$ref": "#/$defs/phase_w",
+          "description": "The parts' draw on each phase, for parts whose phases are known."
+        },
+        "unknown_phase_w": {
+          "type": "number",
+          "minimum": 0,
+          "description": "The parts' draw whose phases are unknown."
+        },
+        "rest_share": {
+          "$ref": "#/$defs/share",
+          "description": "How the rest of the household splits across the phases."
+        },
+        "by_part": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "w"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "w": {
+                "type": "number",
+                "minimum": 0
+              }
+            }
+          }
+        }
+      }
+    },
+    "part_summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "runs",
+        "typical_minutes",
+        "typical_w",
+        "habit_quarters",
+        "heating_w_per_degc",
+        "skill_quarters",
+        "habit_mae_w",
+        "flat_mae_w"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "runs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "typical_minutes": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "typical_w": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "habit_quarters": {
+          "type": "number",
+          "minimum": 0
+        },
+        "heating_w_per_degc": {
+          "type": "number",
+          "minimum": 0
+        },
+        "skill_quarters": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Decayed count of quarters scored before learning them."
+        },
+        "habit_mae_w": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Mean absolute error of the habit on quarters before it learned them."
+        },
+        "flat_mae_w": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "The same for the part's flat mean, as a baseline."
+        }
+      }
     }
   }
 }

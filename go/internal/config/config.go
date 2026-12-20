@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -1041,12 +1042,16 @@ type Driver struct {
 
 // Consumer describes the load a driver measures, for the planner.
 type Consumer struct {
-	// Kind is heat_pump, sauna or other. A heat pump's average draw is in
-	// the load forecast already; a sauna's and other loads' are not.
+	// Kind is heat_pump, sauna, ev_charger, stove, water_heater or other.
+	// It sets the run length Core assumes until it has learned the load's
+	// own runs.
 	Kind string `yaml:"kind,omitempty" json:"kind,omitempty"`
-	// RunMinutes is how long a session usually lasts once it starts.
-	// Zero is 60.
+	// RunMinutes is how long a run lasts until Core has learned the load's
+	// own runs. Zero takes the kind's default.
 	RunMinutes int `yaml:"run_minutes,omitempty" json:"run_minutes,omitempty"`
+	// Phases are the phases it draws on, from 1 to 3. Empty is all three,
+	// balanced. A driver that reports each phase's power overrides it.
+	Phases []int `yaml:"phases,omitempty" json:"phases,omitempty"`
 	// OnW is the draw in W at which it counts as running. Zero is 100.
 	OnW float64 `yaml:"on_w,omitempty" json:"on_w,omitempty"`
 	// PowerMetric names the driver metric that holds its power in W, such
@@ -1055,8 +1060,8 @@ type Consumer struct {
 }
 
 // ConsumerMeters lists the enabled drivers that measure one consumer.
-func (c *Config) ConsumerMeters() []consumers.Meter {
-	var out []consumers.Meter
+func (c *Config) ConsumerMeters() []consumers.Config {
+	var out []consumers.Config
 	if c == nil {
 		return nil
 	}
@@ -1065,8 +1070,8 @@ func (c *Config) ConsumerMeters() []consumers.Meter {
 			continue
 		}
 		kind, _ := consumers.ParseKind(d.Consumer.Kind)
-		out = append(out, consumers.Meter{Name: d.Name, Kind: kind, RunMinutes: d.Consumer.RunMinutes,
-			OnW: d.Consumer.OnW, PowerMetric: strings.TrimSpace(d.Consumer.PowerMetric)})
+		out = append(out, consumers.Config{Name: d.Name, Kind: kind, RunMinutes: d.Consumer.RunMinutes,
+			OnW: d.Consumer.OnW, Phases: slices.Clone(d.Consumer.Phases), PowerMetric: strings.TrimSpace(d.Consumer.PowerMetric)})
 	}
 	return out
 }
@@ -1083,9 +1088,12 @@ func validateConsumer(d Driver) error {
 		return fmt.Errorf("driver %q: consumer: %w", d.Name, err)
 	}
 	if _, ok := consumers.ParseKind(cons.Kind); !ok {
-		return fmt.Errorf("driver %q: consumer kind must be heat_pump, sauna or other", d.Name)
+		return fmt.Errorf("driver %q: consumer kind must be one of heat_pump, sauna, ev_charger, stove, water_heater, other", d.Name)
 	}
-	if cons.RunMinutes < 0 || cons.RunMinutes > 24*60 {
+	if err := consumers.ValidPhases(cons.Phases); err != nil {
+		return fmt.Errorf("driver %q: consumer: %w", d.Name, err)
+	}
+	if cons.RunMinutes < 0 || cons.RunMinutes > consumers.MaxRunMinutes {
 		return fmt.Errorf("driver %q: consumer run_minutes must be 0 (default) to 1440", d.Name)
 	}
 	if math.IsNaN(cons.OnW) || cons.OnW < 0 || cons.OnW > consumers.MaxW {
@@ -2196,6 +2204,9 @@ func (c *Config) Validate() error {
 		if err := validateConsumer(d); err != nil {
 			return err
 		}
+	}
+	if n := len(c.ConsumerMeters()); n > consumers.MaxParts {
+		return fmt.Errorf("%d drivers have a consumer block; at most %d", n, consumers.MaxParts)
 	}
 	if len(c.Drivers) > 0 && siteMeters == 0 && !c.MeasurementOnly() {
 		return errors.New("at least one driver must be is_site_meter: true")

@@ -166,11 +166,12 @@ type Service struct {
 	// models' lock.
 	LearnedBatteryLimits func(driver string, tempC *float64) []battery.Plateau
 	Load                 LoadPredictor // optional — overrides flat BaseLoad
-	// ConsumerReports returns what known consumers say they draw and expect
-	// to draw (package consumers). Both forecasts plan with it; the forecast
-	// archive keeps the model's own load. Nil plans without it. Called
-	// without s.mu.
-	ConsumerReports func(time.Time) []consumers.Report
+	// ConsumerForecast forecasts the known parts of the load over the
+	// slots (package consumers): what each draws, its share of the house
+	// forecast and its phase imbalance. Both forecasts plan with it; the
+	// forecast archive keeps the house model's own load. Nil plans without
+	// it. Called without s.mu.
+	ConsumerForecast func(now time.Time, spans []consumers.Span) []consumers.SlotForecast
 	// Optimizer is the external planning engine, the bundled Energyplan worker
 	// in a release. It plans on the caution forecast first. If it fails, Core's
 	// own DP makes the plan and Plan.Solver records the fallback. Nil makes
@@ -1857,15 +1858,25 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 		// Point loads in every slot leave no caution; some slots leave some.
 		cautionOff = cautionOff || sameForecast(fallbackSlots, slots)
 	}
-	// What the consumers say they do goes into both forecasts before the
-	// solver inputs are fixed. The in-flight slot keeps the live meter,
-	// which already holds a load that runs.
-	var consumerReports []consumers.Report
-	if s.ConsumerReports != nil {
-		consumerReports = s.ConsumerReports(now)
+	// The known parts of the load go into both forecasts before the solver
+	// inputs are fixed.
+	var consumerForecast map[int64]consumers.SlotForecast
+	if captured.Parts != nil {
+		consumerForecast = consumerForecastByStart(slots, captured.Parts(now, slots))
 	}
-	consumerExtra := applyConsumerLoads(slots, consumerReports, liveLoadOK)
-	applyConsumerLoads(fallbackSlots, consumerReports, liveLoadOK)
+	if consumerForecast == nil && s.ConsumerForecast != nil {
+		consumerForecast = consumerForecastByStart(slots, s.ConsumerForecast(now, slotSpans(slots)))
+	}
+	// The source is the worker's when it forecast any slot; a slot it
+	// measured worse at carries Core's own.
+	consumerSource := ""
+	for _, f := range consumerForecast {
+		if consumerSource == "" || f.Source == "energyplan" {
+			consumerSource = f.Source
+		}
+	}
+	consumerExtra, consumerParts := applyConsumerForecast(slots, consumerForecast, liveLoadOK, fuseMaxW)
+	applyConsumerForecast(fallbackSlots, consumerForecast, liveLoadOK, fuseMaxW)
 	// Keep the point forecast distinct from the downside inputs passed to the
 	// solver. Calibrating point errors against the risk adjustment biases them.
 	baseForecastSlots := append([]Slot(nil), slots...)
@@ -2211,9 +2222,11 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 		pvPoint, loadPoint := baseForecastSlots[i].PVW, baseForecastSlots[i].LoadW
 		plan.Actions[i].ForecastPVW = &pvPoint
 		plan.Actions[i].ForecastLoadW = &loadPoint
-		plan.Actions[i].ConsumerLoadW = consumerExtra[baseForecastSlots[i].StartMs]
+		plan.Actions[i].ConsumerLoadW = consumerParts[baseForecastSlots[i].StartMs]
 	}
-	plan.Consumers = consumerReports
+	if len(consumerParts) > 0 {
+		plan.ConsumerSource = consumerSource
+	}
 
 	// Baselines — counter-factual dispatch costs over the same horizon
 	// so the UI can show savings-vs-X numbers. Skip when already in

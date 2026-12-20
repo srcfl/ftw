@@ -43,7 +43,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/srcfl/ftw/go/internal/consumers"
 	"github.com/srcfl/ftw/go/internal/gridcost"
 	"github.com/srcfl/ftw/go/internal/loadpoint"
 )
@@ -323,9 +322,9 @@ type Action struct {
 	PVW           float64  `json:"pv_w"`
 	ForecastPVW   *float64 `json:"forecast_pv_w,omitempty"`
 	ForecastLoadW *float64 `json:"forecast_load_w,omitempty"`
-	// ConsumerLoadW is the part of the point forecast's load that known
-	// consumers added (package consumers): a sauna that runs, a heat pump
-	// that said what it will draw.
+	// ConsumerLoadW is what the known parts of the load (package
+	// consumers) are expected to draw in this slot, inside LoadW: a sauna
+	// that runs, a heat pump, a charger someone else controls.
 	ConsumerLoadW float64 `json:"consumer_load_w,omitempty"`
 	LoadW         float64 `json:"load_w"`
 	BatteryW      float64 `json:"battery_w"` // decision (site sign, AC terminals)
@@ -430,6 +429,10 @@ type Plan struct {
 	// invalid, or a caution plan could not keep the point plan's limits and
 	// departure goals. The planning warnings say why.
 	CautionOff bool `json:"caution_off,omitempty"`
+	// ConsumerSource names who forecast the known parts of the load in
+	// this plan: "energyplan", the forecast worker that learns them, or
+	// "core", their own predictions alone. Empty: no parts.
+	ConsumerSource string `json:"consumer_source,omitempty"`
 	// Reserve is what the plan does for the owner's backup reserve; nil
 	// when none is set.
 	Reserve *ReservePlan `json:"reserve,omitempty"`
@@ -438,8 +441,6 @@ type Plan struct {
 	Goal *GoalPlan `json:"goal,omitempty"`
 	// Bands is what the plan does for each SoC band. Empty when none is set.
 	Bands []BandPlan `json:"bands,omitempty"`
-	// Consumers is what each known consumer said when the plan was made.
-	Consumers []consumers.Report `json:"consumers,omitempty"`
 }
 
 // terminalCorrectedOre nets the terminal-SoC credit out of a raw grid cost so

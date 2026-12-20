@@ -136,12 +136,15 @@ drivers:
   #       tls_pin_sha256: "<64-hex-char certificate fingerprint>"
   #       # allow_write: true  # host gate for host.http_patch; default off
 
-  # A driver that measures one load tells the planner what that load does:
-  # once it draws on_w it is running, and the plan expects its draw for
-  # run_minutes. FTW only reads it. kind is heat_pump (its average is in the
-  # load forecast already, so a known draw raises the forecast to at least
-  # that), sauna or other (its draw adds). power_metric reads a metric
-  # instead of the meter, such as hp_power_w from nibe_local or myuplink.
+  # A driver that measures one part of the home's load makes it a known
+  # part (at most 16): the Energyplan forecast learns how it runs, forecasts
+  # it apart from the rest of the house and the plan counts it. FTW only
+  # reads it. kind is heat_pump, sauna, ev_charger, stove, water_heater or
+  # other. Once it draws on_w a run has started; run_minutes says how long
+  # a run usually lasts, if you know. phases are the phases it draws on; a
+  # single-phase load narrows what a three-phase battery may import.
+  # power_metric reads a metric instead of the meter, such as hp_power_w
+  # from nibe_local or myuplink.
   # - name: bastu
   #   lua: drivers/shelly.lua
   #   config:
@@ -151,8 +154,8 @@ drivers:
   #       allowed_hosts: ["192.168.1.60"]
   #   consumer:
   #     kind: sauna
-  #     run_minutes: 90
   #     on_w: 500
+  #     phases: [1, 2, 3]
 
 api:
   port: 8080

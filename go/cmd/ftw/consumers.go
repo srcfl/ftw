@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"math"
 	"time"
 
 	"github.com/srcfl/ftw/go/internal/config"
@@ -10,42 +12,99 @@ import (
 	"github.com/srcfl/ftw/go/internal/telemetry"
 )
 
-// consumerSampleEvery is how often Core reads the configured consumers. A
-// sauna or a heat pump runs for many minutes; this is fast enough for the
-// plan to hear of it well inside one slot.
+// consumerSampleEvery is how often Core reads the configured parts of the
+// load. A sauna or a heat pump runs for many minutes; this is fast enough
+// for the plan to hear of it well inside one slot.
 const consumerSampleEvery = 10 * time.Second
 
-// consumerReading reads a configured consumer's power from its driver: the
-// meter reading (a Shelly on the sauna), or a named metric (hp_power_w from
-// a heat pump driver). Only a driver that still reports counts.
+// consumerPhaseMetrics are the per-phase powers a meter driver may emit.
+var consumerPhaseMetrics = [...]string{"meter_l1_w", "meter_l2_w", "meter_l3_w"}
+
+// consumerReading reads a configured part's power from its driver: the
+// meter reading (a Shelly on the sauna), with its phases when the driver
+// emits them, or a named metric (hp_power_w from a heat pump driver). Only
+// a driver that still reports counts.
 func consumerReading(tel *telemetry.Store) consumers.ReadFunc {
-	return func(driver, metric string) (float64, time.Time, bool) {
-		if metric == "" {
-			return tel.OnlineRawW(driver, telemetry.DerMeter)
+	return func(driver, metric string) (consumers.Reading, bool) {
+		if metric != "" {
+			if !tel.DriverHealth(driver).TelemetryLive() {
+				return consumers.Reading{}, false
+			}
+			w, at, ok := tel.LatestMetric(driver, metric)
+			return consumers.Reading{W: w, At: at}, ok
 		}
-		if !tel.DriverHealth(driver).TelemetryLive() {
-			return 0, time.Time{}, false
+		w, at, ok := tel.OnlineRawW(driver, telemetry.DerMeter)
+		if !ok {
+			return consumers.Reading{}, false
 		}
-		return tel.LatestMetric(driver, metric)
+		r := consumers.Reading{W: w, At: at}
+		var phases []float64
+		for _, name := range consumerPhaseMetrics {
+			pw, pat, ok := tel.LatestMetric(driver, name)
+			if !ok || at.Sub(pat).Abs() > consumers.MaxReadingAge || pw < 0 {
+				phases = nil
+				break
+			}
+			phases = append(phases, pw)
+		}
+		r.PhaseW = phases
+		return r, true
 	}
 }
 
-// startConsumerInputs makes the one store every consumer input writes:
-// configured drivers through the tracker, the local API and Home Assistant.
-func startConsumerInputs(ctx context.Context, tel *telemetry.Store, cfg *config.Config) (*consumers.Store, *consumers.Tracker) {
-	store := consumers.NewStore()
-	tracker := consumers.NewTracker(store, consumerReading(tel))
-	tracker.SetMeters(cfg.ConsumerMeters())
-	go tracker.Run(ctx, consumerSampleEvery)
-	return store, tracker
+// householdPhases reads the household's draw on each phase: the site
+// meter's phase powers, less a third each of what the battery, PV and cars
+// add, which are taken as balanced. It reads only a live meter whose phase
+// powers add up to its total.
+func householdPhases(tel *telemetry.Store, site func() (string, telemetry.ForecastOptions)) consumers.SiteFunc {
+	return func() ([3]float64, time.Time, bool) {
+		meter, opts := site()
+		if meter == "" || !tel.DriverHealth(meter).TelemetryLive() {
+			return [3]float64{}, time.Time{}, false
+		}
+		r := tel.Get(meter, telemetry.DerMeter)
+		if r == nil {
+			return [3]float64{}, time.Time{}, false
+		}
+		var d struct {
+			L1 *float64 `json:"l1_w"`
+			L2 *float64 `json:"l2_w"`
+			L3 *float64 `json:"l3_w"`
+		}
+		if json.Unmarshal(r.Data, &d) != nil || d.L1 == nil || d.L2 == nil || d.L3 == nil {
+			return [3]float64{}, time.Time{}, false
+		}
+		m := tel.ForecastMeasurementNow(meter, opts)
+		if !m.Valid {
+			return [3]float64{}, time.Time{}, false
+		}
+		sum := *d.L1 + *d.L2 + *d.L3
+		if math.Abs(sum-m.GridW) > max(150, 0.05*math.Abs(m.GridW)) {
+			return [3]float64{}, time.Time{}, false
+		}
+		other := (m.GridW - m.HouseholdW) / 3
+		return [3]float64{*d.L1 - other, *d.L2 - other, *d.L3 - other}, r.UpdatedAt, true
+	}
 }
 
-// withConsumerAnnouncements lets Home Assistant tell the planner what a
-// consumer does, on the same path as PUT /api/consumers/{name}.
-func withConsumerAnnouncements(cb ha.CommandCallbacks, store *consumers.Store) ha.CommandCallbacks {
-	if store != nil {
+// startConsumerInputs makes the one hub every part of the load reports to:
+// configured drivers through the tracker, the local API and Home Assistant.
+// The reported parts are kept in the box's config store.
+func startConsumerInputs(ctx context.Context, tel *telemetry.Store, cfg *config.Config, persist consumers.Persister, site func() (string, telemetry.ForecastOptions)) (*consumers.Hub, *consumers.Tracker) {
+	hub := consumers.NewHub(persist)
+	hub.SetSitePhases(cfg.Fuse.Phases)
+	tracker := consumers.NewTracker(hub, consumerReading(tel), householdPhases(tel, site))
+	tracker.SetMeters(cfg.ConsumerMeters())
+	go tracker.Run(ctx, consumerSampleEvery)
+	return hub, tracker
+}
+
+// withConsumerAnnouncements lets Home Assistant report a part of the load,
+// on the same path as PUT /api/consumers/{name}.
+func withConsumerAnnouncements(cb ha.CommandCallbacks, hub *consumers.Hub) ha.CommandCallbacks {
+	if hub != nil {
 		cb.AnnounceConsumer = func(name string, payload []byte) error {
-			return store.AnnounceJSON(name, payload, time.Now())
+			return hub.ReportJSON(name, payload, time.Now())
 		}
 	}
 	return cb

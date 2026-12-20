@@ -84,6 +84,67 @@ type Observation struct {
 	PVAvailableW   *float64           `json:"pv_available_w,omitempty"`
 	LoadQuality    ObservationQuality `json:"load_quality"`
 	PVQuality      ObservationQuality `json:"pv_quality"`
+	// Parts and HouseholdPhaseW need FeatureLoadParts.
+	Parts           []QuarterPart `json:"parts,omitempty"`
+	HouseholdPhaseW *[3]float64   `json:"household_phase_w,omitempty"`
+}
+
+// FeatureLoadParts is the handshake feature for the parts of the load.
+const FeatureLoadParts = "load_parts"
+
+// MaxParts bounds the parts in one request.
+const MaxParts = 16
+
+// PartSpec is a part of the household load that Core measures or hears
+// about apart from the house. Every part is inside household_load_w.
+type PartSpec struct {
+	ID         string   `json:"id"`
+	Kind       string   `json:"kind"`
+	Phases     []int    `json:"phases,omitempty"`
+	RunMinutes *float64 `json:"run_minutes,omitempty"`
+}
+
+// QuarterPart is a part's mean over a whole quarter. A part not measured
+// over all of it is left out, not sent as zero.
+type QuarterPart struct {
+	ID     string      `json:"id"`
+	W      float64     `json:"w"`
+	PhaseW *[3]float64 `json:"phase_w,omitempty"`
+	// Announced says the part's own forecast covered the quarter.
+	Announced bool `json:"announced,omitempty"`
+}
+
+// Run is a finished run of a part, as measured.
+type Run struct {
+	ID       string    `json:"id"`
+	StartMs  int64     `json:"start_ms"`
+	EndMs    int64     `json:"end_ms"`
+	EnergyWh float64   `json:"energy_wh"`
+	ProfileW []float64 `json:"profile_w,omitempty"`
+}
+
+// PartLive is a part at the forecast origin.
+type PartLive struct {
+	ID          string      `json:"id"`
+	AtMs        int64       `json:"at_ms"`
+	W           float64     `json:"w"`
+	PhaseW      *[3]float64 `json:"phase_w,omitempty"`
+	RunStartMs  *int64      `json:"run_start_ms,omitempty"`
+	RunEnergyWh *float64    `json:"run_energy_wh,omitempty"`
+	RecentW     *float64    `json:"recent_w,omitempty"`
+}
+
+type PartWindow struct {
+	StartMs int64   `json:"start_ms"`
+	EndMs   int64   `json:"end_ms"`
+	W       float64 `json:"w"`
+}
+
+// PartForecast is a part's own forecast. With UntilMs it is a whole plan.
+type PartForecast struct {
+	ID      string       `json:"id"`
+	Windows []PartWindow `json:"windows"`
+	UntilMs *int64       `json:"until_ms,omitempty"`
 }
 
 type HorizonSlot struct {
@@ -94,10 +155,17 @@ type HorizonSlot struct {
 type UpdateRequest struct {
 	RequestContext
 	Observations []Observation `json:"observations"`
+	// Parts lists every part, even none, when the worker has
+	// FeatureLoadParts: a part left out is forgotten.
+	Parts *[]PartSpec `json:"parts,omitempty"`
+	Runs  []Run       `json:"runs,omitempty"`
 }
 type PredictRequest struct {
 	RequestContext
-	Horizon []HorizonSlot `json:"horizon"`
+	Horizon       []HorizonSlot  `json:"horizon"`
+	Parts         *[]PartSpec    `json:"parts,omitempty"`
+	PartsLive     []PartLive     `json:"parts_live,omitempty"`
+	PartsForecast []PartForecast `json:"parts_forecast,omitempty"`
 }
 
 // ResetRequest starts a new learning period for one signal. OriginMs is the
@@ -134,8 +202,46 @@ type UpdateCounts struct {
 }
 type UpdateReply struct {
 	ReplyContext
-	State   json.RawMessage `json:"state"`
-	Updates UpdateCounts    `json:"updates"`
+	State       json.RawMessage `json:"state"`
+	Updates     UpdateCounts    `json:"updates"`
+	Parts       []PartSummary   `json:"parts,omitempty"`
+	RestPhases  *RestPhases     `json:"rest_phases,omitempty"`
+	RunsLearned int             `json:"runs_learned,omitempty"`
+}
+
+// PartSummary is what the worker has learned about a part.
+type PartSummary struct {
+	ID              string   `json:"id"`
+	Runs            int      `json:"runs"`
+	TypicalMinutes  *float64 `json:"typical_minutes"`
+	TypicalW        *float64 `json:"typical_w"`
+	HabitQuarters   float64  `json:"habit_quarters"`
+	HeatingWPerDegC float64  `json:"heating_w_per_degc"`
+	SkillQuarters   float64  `json:"skill_quarters"`
+	HabitMAEW       *float64 `json:"habit_mae_w"`
+	FlatMAEW        *float64 `json:"flat_mae_w"`
+}
+
+// RestPhases is how the rest of the household splits across the phases.
+type RestPhases struct {
+	Share    [3]float64 `json:"share"`
+	Quarters float64    `json:"quarters"`
+}
+
+// SlotParts is the parts over one prediction interval. The household is
+// the load estimate less HabitW, at least zero, plus W.
+type SlotParts struct {
+	W             float64      `json:"w"`
+	HabitW        float64      `json:"habit_w"`
+	PhaseW        [3]float64   `json:"phase_w"`
+	UnknownPhaseW float64      `json:"unknown_phase_w"`
+	RestShare     [3]float64   `json:"rest_share"`
+	ByPart        []PartAmount `json:"by_part"`
+}
+
+type PartAmount struct {
+	ID string  `json:"id"`
+	W  float64 `json:"w"`
 }
 type ResetReply struct {
 	ReplyContext
@@ -162,8 +268,9 @@ type Estimate struct {
 
 type Prediction struct {
 	Interval
-	PV   *Estimate `json:"pv,omitempty"`
-	Load *Estimate `json:"load,omitempty"`
+	PV    *Estimate  `json:"pv,omitempty"`
+	Load  *Estimate  `json:"load,omitempty"`
+	Parts *SlotParts `json:"parts,omitempty"`
 }
 type PredictReply struct {
 	ReplyContext

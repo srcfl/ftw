@@ -94,7 +94,7 @@ func TestNativeEnergyplanPlansOnTheDownsidePV(t *testing.T) {
 	svc := plannerTestService(t)
 	svc.Optimizer = o
 	info, err := svc.Optimizer.(*EnergyplanOptimizer).Health(context.Background())
-	if err != nil || info.Name != "ftw-solver" || info.Version != "0.10.0" {
+	if err != nil || info.Name != "ftw-solver" || info.Version != "0.11.0" {
 		t.Fatalf("bundled worker health: %+v %v", info, err)
 	}
 	start := time.Now().UTC().Truncate(time.Hour)

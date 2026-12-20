@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/srcfl/ftw/go/internal/consumers"
 	"github.com/srcfl/ftw/go/internal/state"
 )
 
@@ -34,6 +35,10 @@ type ForecastInputs struct {
 	// recoveredLoad marks the base loads Core replaced after the selected
 	// forecast failed; the live meter's in-flight load is not one of them.
 	Record func(base, planning []Slot, recoveredLoad []bool, decisionID string, issuedAtMS int64)
+	// Parts forecasts the known parts of the load from the same capture,
+	// after Resolve: the forecast worker's, for the slots it covers. Nil, or
+	// a nil result, leaves Core's own (Service.ConsumerForecast).
+	Parts func(now time.Time, slots []Slot) []consumers.SlotForecast
 }
 
 const ForecastMaxAge = 12 * time.Hour

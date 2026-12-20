@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/srcfl/ftw/go/internal/consumers"
 	"github.com/srcfl/ftw/go/internal/forecast"
 	"github.com/srcfl/ftw/go/internal/forecasting"
 	"github.com/srcfl/ftw/go/internal/loadmodel"
@@ -65,6 +66,7 @@ type forecastTracker struct {
 	away                 func(time.Time) bool
 	curtailed            func(time.Time) bool
 	candidate            forecastCandidate
+	parts                *consumers.Hub // Core's own forecast of the parts, where the worker's measured worse
 	queue                chan forecastJob
 	scoreWake            chan struct{}
 	cancel               context.CancelFunc
@@ -515,6 +517,9 @@ func (f *forecastTracker) Snapshot(_ time.Time, weather []state.ForecastPoint) m
 	calibrator := forecasting.NewCalibrator(history, site.Revision, origin.UnixMilli())
 	riskCalibrator := forecasting.NewCalibrator(riskEvidence(history), site.Revision, origin.UnixMilli())
 	choice := chooseForecastSources(history, site.Revision, origin.UnixMilli())
+	if f.parts != nil {
+		f.parts.SetScore(partsScore(choice))
+	}
 	f.noteSourceChoice(choice)
 	pvFn := mpc.PVPredictor(nil)
 	if f.pv != nil && site.HasLocation {
@@ -535,6 +540,9 @@ func (f *forecastTracker) Snapshot(_ time.Time, weather []state.ForecastPoint) m
 		return m.Predict(t, temp)
 	}
 	in := mpc.ForecastInputs{PV: pvFn, PVResidualCorrect: pv.ResidualCorrect, Load: loadFn, Weather: frozen}
+	// The worker's forecast of the parts, by slot start, for the archive's
+	// "parts" series: the house forecast with the parts in it.
+	partsByStart := map[int64]consumers.SlotForecast{}
 	in.PVWeight = func(t time.Time) float64 {
 		if !site.HasPVScale {
 			return 1
@@ -763,6 +771,16 @@ func (f *forecastTracker) Snapshot(_ time.Time, weather []state.ForecastPoint) m
 			shadowPoints[i].PVSource, shadowPoints[i].LoadSource = "legacy", "legacy"
 		}
 		issue.Series = append(issue.Series, forecasting.Series{Name: "legacy_shadow", ModelVersion: forecastModelRevision(models), Points: shadowPoints})
+		if len(partsByStart) > 0 {
+			withParts := append([]mpc.Slot(nil), base...)
+			for i := range withParts {
+				if p, ok := partsByStart[withParts[i].StartMs]; ok {
+					withParts[i].LoadW = p.LoadW(withParts[i].LoadW)
+				}
+			}
+			issue.Series = append(issue.Series, forecasting.Series{Name: "parts", ModelVersion: version,
+				Points: primaryForecastPoints(withParts, forecastPoints(withParts, frozen, site, origin, load), selected)})
+		}
 		if prediction != nil {
 			issue.Series = append(issue.Series, prediction.Series...)
 		}
@@ -778,6 +796,30 @@ func (f *forecastTracker) Snapshot(_ time.Time, weather []state.ForecastPoint) m
 		case f.queue <- job:
 		default:
 			slog.Warn("forecast archive queue full; issue unavailable for evaluation", "decision_id", decisionID)
+		}
+	}
+	// The worker forecasts the parts of the load from this capture. The
+	// archive keeps the household with its parts in it as series "parts",
+	// scored against the house forecast ("champion") it changes.
+	if predictor, ok := candidate.(partsPredictor); ok && f.parts != nil {
+		hub := f.parts
+		in.Parts = func(now time.Time, slots []mpc.Slot) []consumers.SlotForecast {
+			workCtx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+			defer cancel()
+			out, err := predictor.PredictParts(workCtx, site, slots, now, frozen, f.away)
+			if err != nil {
+				slog.Debug("parts forecast unavailable; using the parts' own", "err", err)
+				return nil
+			}
+			fallback := hub.Forecast(now, partsSpans(slots))
+			for i, s := range slots {
+				partsByStart[s.StartMs] = out[i]
+				if choice.Parts[forecasting.LeadBucket(origin.UnixMilli(), s.StartMs)].Source == "house" {
+					out[i] = fallback[i]
+				}
+			}
+			hub.SetNext(nextByName(slots, out, now))
+			return out
 		}
 	}
 	// Panels under snow make nothing, whatever the weather or the primary
