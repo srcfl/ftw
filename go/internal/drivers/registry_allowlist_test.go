@@ -336,3 +336,29 @@ function driver_poll() return 60000 end
 		})
 	}
 }
+
+// A driver pointed at an IPv6 literal must reach its own device (#725). The
+// tight host:port entry has to parse back as host and port, or the TCP
+// capability refuses the driver's own address.
+func TestTCPAllowlistAcceptsIPv6DriverHost(t *testing.T) {
+	for _, host := range []string{"fd00::5", "[fd00::5]"} {
+		cfg := config.Driver{
+			Capabilities: config.Capabilities{TCP: &config.TCPCapability{}},
+			Config:       map[string]any{"host": host, "port": 23},
+		}
+		allowed := tcpAllowedHostsFor(cfg)
+		if ok, reason := tcpHostAllowed("[fd00::5]:23", allowed); !ok {
+			t.Fatalf("host %q: own device refused with %v: %s", host, allowed, reason)
+		}
+		if ok, _ := tcpHostAllowed("[fd00::5]:22", allowed); ok {
+			t.Fatalf("host %q: another port on the device was allowed by %v", host, allowed)
+		}
+		bare := config.Driver{
+			Capabilities: config.Capabilities{TCP: &config.TCPCapability{}},
+			Config:       map[string]any{"host": host},
+		}
+		if ok, reason := tcpHostAllowed("[fd00::5]:22", tcpAllowedHostsFor(bare)); !ok {
+			t.Fatalf("host %q without a port: refused: %s", host, reason)
+		}
+	}
+}

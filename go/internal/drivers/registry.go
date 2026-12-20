@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/url"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1927,8 +1929,14 @@ func tcpAllowedHostsFor(cfg config.Driver) []string {
 		case float64:
 			port = int(p)
 		}
+		// An IPv6 literal may come bracketed; the checker compares bare hosts.
+		if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+			host = host[1 : len(host)-1]
+		}
 		if host != "" && port > 0 {
-			add(fmt.Sprintf("%s:%d", host, port))
+			// JoinHostPort brackets an IPv6 literal, so the entry parses
+			// as host and port again in tcpHostAllowed (#725).
+			add(net.JoinHostPort(host, strconv.Itoa(port)))
 		} else if host != "" {
 			add(host)
 		}
