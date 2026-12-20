@@ -102,6 +102,32 @@ State and availability are below `ftw/`. Supported command topics include:
 | `ftw/cmd/grid_target_w` | signed watts |
 | `ftw/cmd/peak_limit_w` | positive watts |
 | `ftw/cmd/ev_charging_w` | charging watts |
+| `ftw/cmd/consumer/<name>` | what a consumer will draw, as JSON; empty clears it |
+
+A consumer topic tells the planner about a load FTW cannot see coming, such as
+a NIBE pump that Home Assistant reads over its MODBUS 40 gateway. The payload is
+the body of `PUT /api/consumers/{name}`: `kind` (`heat_pump`, `sauna` or
+`other`), `running`, `power_w` and `until_ms` for a draw that runs now
+(`until_ms` is ignored while it does not run), and
+`windows` (`start_ms`, `end_ms`, `w`) for one that comes later, at most 24 hours
+ahead. It expires at its last window's end. FTW plans energy around it and
+never controls the consumer. `GET /api/consumers` shows what each one said.
+
+```yaml
+automation:
+  - alias: Tell FTW the heat pump runs
+    triggers:
+      - trigger: state
+        entity_id: sensor.nibe_compressor_power
+    actions:
+      - action: mqtt.publish
+        data:
+          topic: ftw/cmd/consumer/nibe
+          payload: >-
+            {"kind":"heat_pump","running":{{ ((states('sensor.nibe_compressor_power') | float(0)) > 100) | tojson }},
+             "power_w":{{ states('sensor.nibe_compressor_power') | float(0) }},
+             "until_ms":{{ ((now() + timedelta(minutes=30)).timestamp() * 1000) | int }}}
+```
 
 Autodiscovery is preferred over hard-coding generated entity IDs.
 

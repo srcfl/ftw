@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/srcfl/ftw/go/internal/battery"
+	"github.com/srcfl/ftw/go/internal/consumers"
 	"github.com/srcfl/ftw/go/internal/loadpoint"
 	"github.com/srcfl/ftw/go/internal/state"
 	"github.com/srcfl/ftw/go/internal/telemetry"
@@ -165,6 +166,11 @@ type Service struct {
 	// models' lock.
 	LearnedBatteryLimits func(driver string, tempC *float64) []battery.Plateau
 	Load                 LoadPredictor // optional — overrides flat BaseLoad
+	// ConsumerReports returns what known consumers say they draw and expect
+	// to draw (package consumers). Both forecasts plan with it; the forecast
+	// archive keeps the model's own load. Nil plans without it. Called
+	// without s.mu.
+	ConsumerReports func(time.Time) []consumers.Report
 	// Optimizer is the external planning engine, the bundled Energyplan worker
 	// in a release. It plans on the caution forecast first. If it fails, Core's
 	// own DP makes the plan and Plan.Solver records the fallback. Nil makes
@@ -1851,6 +1857,15 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 		// Point loads in every slot leave no caution; some slots leave some.
 		cautionOff = cautionOff || sameForecast(fallbackSlots, slots)
 	}
+	// What the consumers say they do goes into both forecasts before the
+	// solver inputs are fixed. The in-flight slot keeps the live meter,
+	// which already holds a load that runs.
+	var consumerReports []consumers.Report
+	if s.ConsumerReports != nil {
+		consumerReports = s.ConsumerReports(now)
+	}
+	consumerExtra := applyConsumerLoads(slots, consumerReports, liveLoadOK)
+	applyConsumerLoads(fallbackSlots, consumerReports, liveLoadOK)
 	// Keep the point forecast distinct from the downside inputs passed to the
 	// solver. Calibrating point errors against the risk adjustment biases them.
 	baseForecastSlots := append([]Slot(nil), slots...)
@@ -2023,6 +2038,7 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 			warnings = append(warnings, choice.warning)
 			if choice.warning == forecastPriorWarning {
 				baseForecastSlots = append([]Slot(nil), slots...)
+				consumerExtra = nil // the prior replaced every load
 			}
 		}
 		fallbackSlots = append([]Slot(nil), slots...)
@@ -2129,6 +2145,7 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 				warnings = append(warnings, choice.warning)
 				if choice.warning == forecastPriorWarning {
 					baseForecastSlots = append([]Slot(nil), slots...)
+					consumerExtra = nil // the prior replaced every load
 				}
 			}
 			fallbackSlots = append([]Slot(nil), slots...)
@@ -2194,7 +2211,9 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 		pvPoint, loadPoint := baseForecastSlots[i].PVW, baseForecastSlots[i].LoadW
 		plan.Actions[i].ForecastPVW = &pvPoint
 		plan.Actions[i].ForecastLoadW = &loadPoint
+		plan.Actions[i].ConsumerLoadW = consumerExtra[baseForecastSlots[i].StartMs]
 	}
+	plan.Consumers = consumerReports
 
 	// Baselines — counter-factual dispatch costs over the same horizon
 	// so the UI can show savings-vs-X numbers. Skip when already in
@@ -2283,7 +2302,10 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 		slog.Info("mpc: forecast caution back on", "decision_id", plan.DecisionID)
 	}
 	if captured.Record != nil {
-		captured.Record(withSelectedPV(baseForecastSlots, selectedPV), fallbackSlots, recoveredLoads(pointInputs, baseForecastSlots), plan.DecisionID, replanAtMs)
+		// The archive scores the load forecast, so it keeps the model's own
+		// load without what the consumers added.
+		modelSlots := withoutConsumerLoads(baseForecastSlots, consumerExtra)
+		captured.Record(withSelectedPV(modelSlots, selectedPV), fallbackSlots, recoveredLoads(pointInputs, modelSlots), plan.DecisionID, replanAtMs)
 	}
 	// Horizon statistics — surfaced in logs so operators can
 	// reconstruct "what did the DP know?" without pulling the full

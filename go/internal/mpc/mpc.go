@@ -43,6 +43,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/srcfl/ftw/go/internal/consumers"
 	"github.com/srcfl/ftw/go/internal/gridcost"
 	"github.com/srcfl/ftw/go/internal/loadpoint"
 )
@@ -322,13 +323,17 @@ type Action struct {
 	PVW           float64  `json:"pv_w"`
 	ForecastPVW   *float64 `json:"forecast_pv_w,omitempty"`
 	ForecastLoadW *float64 `json:"forecast_load_w,omitempty"`
-	LoadW         float64  `json:"load_w"`
-	BatteryW      float64  `json:"battery_w"` // decision (site sign, AC terminals)
-	GridW         float64  `json:"grid_w"`    // resulting grid power
-	SoC           float64  `json:"soc"`       // 0–1 at END of slot
-	CostOre       float64  `json:"cost_ore"`  // this slot's cost (öre). Negative = revenue.
-	Reason        string   `json:"reason"`    // short human-readable explanation
-	EMSMode       string   `json:"ems_mode"`  // effective EMS mode for this slot (actionToSlot)
+	// ConsumerLoadW is the part of the point forecast's load that known
+	// consumers added (package consumers): a sauna that runs, a heat pump
+	// that said what it will draw.
+	ConsumerLoadW float64 `json:"consumer_load_w,omitempty"`
+	LoadW         float64 `json:"load_w"`
+	BatteryW      float64 `json:"battery_w"` // decision (site sign, AC terminals)
+	GridW         float64 `json:"grid_w"`    // resulting grid power
+	SoC           float64 `json:"soc"`       // 0–1 at END of slot
+	CostOre       float64 `json:"cost_ore"`  // this slot's cost (öre). Negative = revenue.
+	Reason        string  `json:"reason"`    // short human-readable explanation
+	EMSMode       string  `json:"ems_mode"`  // effective EMS mode for this slot (actionToSlot)
 
 	// PVLimitW is the recommended cap on PV inverter output (W, positive).
 	// When PVCurtailActive is false, 0 means no cap (a dispatch hint may
@@ -433,6 +438,8 @@ type Plan struct {
 	Goal *GoalPlan `json:"goal,omitempty"`
 	// Bands is what the plan does for each SoC band. Empty when none is set.
 	Bands []BandPlan `json:"bands,omitempty"`
+	// Consumers is what each known consumer said when the plan was made.
+	Consumers []consumers.Report `json:"consumers,omitempty"`
 }
 
 // terminalCorrectedOre nets the terminal-SoC credit out of a raw grid cost so
