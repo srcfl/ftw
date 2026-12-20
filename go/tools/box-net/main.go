@@ -30,6 +30,7 @@ func main() {
 	core := flag.String("core", "http://127.0.0.1:8080", "FTW's local address")
 	corePort := flag.Int("core-port", 8080, "port the redirect sends browsers to")
 	apAddr := flag.String("ap-address", "10.42.0.1/24", "the box's address on its own network")
+	lock := flag.String("setup-lock", "/run/ftw/setup.lock", "the file FTW holds while a phone sets the box up over Bluetooth (its FTW_SETUP_LOCK)")
 	demo := flag.Bool("demo", false, "serve the setup page with made-up networks, for review in a browser; changes nothing")
 	demoCable := flag.Bool("demo-cable", false, "with -demo: show a box that also has a cable")
 	flag.Parse()
@@ -80,6 +81,7 @@ func main() {
 		ctl = newController(nmc, coreProbe(*core), box, prefix, time.Now)
 		ctl.clients = arpClients("/proc/net/arp", "wlan0")
 		ctl.resetRadio = func(ctx context.Context) error { return nmc.StartUnit(ctx, wifiResetUnit) }
+		ctl.phoneSetup = setupLock(*lock, time.Now)
 	}
 	go ctl.Run(ctx, 5*time.Second)
 
@@ -109,6 +111,19 @@ func main() {
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		slog.Error("listen", "err", err)
 		os.Exit(1)
+	}
+}
+
+// setupLockMost is the longest the radio is left to a phone. FTW lets go
+// after half an hour itself (nearby.SetupMost); a file older than this was
+// left by an FTW that hangs, and the box must still open its own network.
+const setupLockMost = 40 * time.Minute
+
+// setupLock reports whether FTW holds path: a phone is setting the box up.
+func setupLock(path string, now func() time.Time) func() bool {
+	return func() bool {
+		info, err := os.Stat(path)
+		return err == nil && now().Sub(info.ModTime()) < setupLockMost
 	}
 }
 

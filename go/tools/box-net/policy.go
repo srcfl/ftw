@@ -136,6 +136,11 @@ type Controller struct {
 	clients    func() string
 	resetRadio func(context.Context) error
 
+	// phoneSetup reports that a phone is setting the box up over Bluetooth
+	// (setupLock). The box has one radio, and the home network the phone
+	// gives goes through it.
+	phoneSetup func() bool
+
 	mu           sync.Mutex
 	started      time.Time
 	everOnline   bool
@@ -153,6 +158,7 @@ type Controller struct {
 	clientMark   string    // clients when last looked
 	clientInit   bool
 	chipFresh    bool // the chip got new power in this run
+	held         bool // the radio was left to a phone at the last step
 	networks     []Network
 	lastError    string // reason of the last failed join
 	lastSSID     string
@@ -172,6 +178,8 @@ func newController(n netControl, core func(context.Context) CoreState, box *Box,
 		joins:   make(chan joinRequest, 1),
 		started: now(),
 		clients: func() string { return "" },
+
+		phoneSetup: func() bool { return false },
 	}
 }
 
@@ -361,6 +369,16 @@ func (c *Controller) step(ctx context.Context) {
 		return
 	}
 
+	// While a phone sets the box up over Bluetooth, FTW joins the home
+	// network itself, and a network that closes or a chip that restarts
+	// would cost the phone its try. Nothing is opened, closed or restarted
+	// until it is done. A network that is open stays, and is gone when FTW
+	// joins the home's. Afterwards a box still without a network opens its
+	// own at once: the other way in.
+	if c.leaveToPhone() {
+		return
+	}
+
 	switch snap.Radio {
 	case radioAbsent:
 		// The Wi-Fi chip was there and is gone: its driver has failed.
@@ -437,6 +455,23 @@ func (c *Controller) step(ctx context.Context) {
 		// The cable gives an address but no internet: offer Wi-Fi instead.
 		c.startAP(ctx, "no internet")
 	}
+}
+
+// leaveToPhone reports whether a phone has the radio, and logs when that
+// begins and ends.
+func (c *Controller) leaveToPhone() bool {
+	held := c.phoneSetup()
+	c.mu.Lock()
+	changed := held != c.held
+	c.held = held
+	c.mu.Unlock()
+	switch {
+	case changed && held:
+		slog.Info("a phone is setting the box up over Bluetooth; leaving the Wi-Fi radio to it")
+	case changed:
+		slog.Info("the phone is done; the Wi-Fi radio is ours again")
+	}
+	return held
 }
 
 func (c *Controller) startAP(ctx context.Context, why string) {

@@ -78,7 +78,7 @@ for _ in $(seq 1 60); do
   sleep 3
 done
 echo "open after $(( $(date +%s) - T0 )) s"
-check "the box's network FTW-TEST is up" sh -c 'grep -qx ftw-setup <<<"$(nmcli -t -f NAME con show --active)"'
+check "the box's network FTW-TEST is up" bash -c 'grep -qx ftw-setup <<<"$(nmcli -t -f NAME con show --active)"'
 check "the AP profile is not saved to disk" sh -c '! grep -rl FTW-TEST /etc/NetworkManager/system-connections/ 2>/dev/null | grep -q .'
 journalctl -u ftw-box-net --no-pager -o cat | tail -5
 
@@ -102,7 +102,7 @@ for _ in $(seq 1 40); do
   grep -qx ftw-setup <<<"$(nmcli -t -f NAME con show --active)" && break
   sleep 2
 done
-check "the box's network is back after the reset" sh -c 'grep -qx ftw-setup <<<"$(nmcli -t -f NAME con show --active)"'
+check "the box's network is back after the reset" bash -c 'grep -qx ftw-setup <<<"$(nmcli -t -f NAME con show --active)"'
 
 phone_join() {
   # The phone's own supplicant only: pkill would also hit the box's.
@@ -157,7 +157,7 @@ for _ in $(seq 1 40); do
   sleep 2
 done
 echo "back after $(( $(date +%s) - T1 )) s"
-check "the box's network came back" sh -c 'grep -qx ftw-setup <<<"$(nmcli -t -f NAME con show --active)"'
+check "the box's network came back" bash -c 'grep -qx ftw-setup <<<"$(nmcli -t -f NAME con show --active)"'
 check "the refused network is not kept" sh -c '! nmcli -t -f NAME con show | grep -q "^ftw-wifi"'
 phone_join
 inphone curl -s -H 'Accept-Language: sv' http://10.42.0.1/ | grep -o 'Hemma godtog inte lösenordet[^<]*' || true
@@ -180,7 +180,7 @@ check "the home profile is saved" sh -c 'ls /etc/NetworkManager/system-connectio
 check "the saved profile keeps the password from other users" sh -c '[ "$(stat -c %a "/etc/NetworkManager/system-connections/ftw-wifi Hemma.nmconnection")" = 600 ]'
 check "port 80 sends ftw.local to FTW" sh -c "[ \"\$(ip netns exec home curl -s -o /dev/null -w '%{redirect_url}' -H 'Host: ftw.local' http://$BOXIP/x)\" = http://ftw.local:8080/x ]"
 sleep 20
-check "the box's network stays closed on the home network" sh -c '! grep -qx ftw-setup <<<"$(nmcli -t -f NAME con show --active)"'
+check "the box's network stays closed on the home network" bash -c '! grep -qx ftw-setup <<<"$(nmcli -t -f NAME con show --active)"'
 
 log "router gone for good: the box reopens its network after 3 minutes"
 ip netns exec home pkill hostapd
@@ -190,7 +190,7 @@ for _ in $(seq 1 120); do
   sleep 3
 done
 echo "reopened after $(( $(date +%s) - T3 )) s"
-check "the box's network reopened" sh -c 'grep -qx ftw-setup <<<"$(nmcli -t -f NAME con show --active)"'
+check "the box's network reopened" bash -c 'grep -qx ftw-setup <<<"$(nmcli -t -f NAME con show --active)"'
 
 log "ftw-box-net log"
 journalctl -u ftw-box-net --no-pager -o cat | tail -25
