@@ -28,6 +28,9 @@ func RestartRequiredFor(oldCfg, newCfg *Config) []string {
 	if oldCfg.Site.TimeZone != newCfg.Site.TimeZone {
 		reasons = append(reasons, "site.time_zone — the household clock is set at startup")
 	}
+	if oldCfg.Site.StandbyFor != newCfg.Site.StandbyFor {
+		reasons = append(reasons, "site.standby_for — a box becomes or stops being a standby when it starts")
+	}
 	if oldCfg.API.Port != newCfg.API.Port {
 		reasons = append(reasons, "api.port — HTTP server binds the port at startup")
 	}
