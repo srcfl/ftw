@@ -1380,18 +1380,26 @@ type Battery struct {
 	MaxDischargeW *float64 `yaml:"max_discharge_w,omitempty" json:"max_discharge_w,omitempty"`
 	// IdleToleranceW is how much power the battery may show while FTW asks it
 	// to idle before it counts as not following, for an inverter that runs on
-	// its own battery. Unset or 0 keeps Core's 100 W. It changes the verdict
-	// only, never a command.
+	// its own battery. Set, it wins. Unset or 0 uses the driver's
+	// DRIVER.idle_tolerance_w, and Core's 100 W when the driver gives none.
+	// It changes the verdict only, never a command.
 	IdleToleranceW *float64 `yaml:"idle_tolerance_w,omitempty" json:"idle_tolerance_w,omitempty"`
 }
 
-// Bounds of batteries.<name>.idle_tolerance_w. Core already allows 100 W
-// (telemetry.ControlToleranceW), and 500 W is the smallest change it counts
-// as a new order, so more would hide a battery that ignores its stop.
+// Bounds of batteries.<name>.idle_tolerance_w and DRIVER.idle_tolerance_w.
+// Core already allows 100 W (telemetry.ControlToleranceW), and 500 W is the
+// smallest change it counts as a new order, so more would hide a battery that
+// ignores its stop.
 const (
 	MinBatteryIdleToleranceW = 100
 	MaxBatteryIdleToleranceW = 500
 )
+
+// ValidBatteryIdleToleranceW reports whether w is an idle tolerance Core
+// accepts, from the owner or a driver. Written so that NaN fails too.
+func ValidBatteryIdleToleranceW(w float64) bool {
+	return w >= MinBatteryIdleToleranceW && w <= MaxBatteryIdleToleranceW
+}
 
 // validateBatteries checks the per-battery overrides Core cannot work with.
 func (c *Config) validateBatteries() error {
@@ -1399,8 +1407,7 @@ func (c *Config) validateBatteries() error {
 		if b.IdleToleranceW == nil || *b.IdleToleranceW == 0 {
 			continue
 		}
-		// Written so that NaN fails too.
-		if w := *b.IdleToleranceW; !(w >= MinBatteryIdleToleranceW && w <= MaxBatteryIdleToleranceW) {
+		if w := *b.IdleToleranceW; !ValidBatteryIdleToleranceW(w) {
 			return fmt.Errorf("batteries.%s.idle_tolerance_w must be 0 (default) or %d–%d, got %g",
 				name, MinBatteryIdleToleranceW, MaxBatteryIdleToleranceW, w)
 		}

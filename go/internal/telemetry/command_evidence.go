@@ -41,8 +41,9 @@ type CommandEvidence struct {
 	// LastGapW is the latest fresh reading's distance from the commands in
 	// force during the response delay. Nil until such a reading arrives.
 	LastGapW *float64
-	// IdleToleranceW is the owner's tolerance for a battery asked to idle;
-	// zero when none is set, and always zero for other kinds.
+	// IdleToleranceW is the tolerance for a battery asked to idle: the
+	// owner's, else the driver's declared default; zero when neither is set,
+	// and always zero for other kinds.
 	IdleToleranceW float64
 	// MaxAge is the power freshness the source declares; zero when it declares none.
 	MaxAge   time.Duration
@@ -227,7 +228,7 @@ func (s *Store) CommandEvidence(driver, kind string) (CommandEvidence, bool) {
 	c.Baseline, c.StepAfter = copyWindows(c.Baseline), copyWindows(c.StepAfter)
 	c.Recent = append([]CommandPoint(nil), c.Recent...)
 	if ok && c.Kind == "battery" {
-		c.IdleToleranceW = s.idleToleranceW[driver]
+		c.IdleToleranceW = s.idleToleranceLocked(driver)
 	}
 	for _, p := range []**float64{&c.PowerW, &c.LastGapW} {
 		if *p != nil {
@@ -460,7 +461,7 @@ func (s *Store) observeCommand(driver string, kind DerType, power float64, data 
 		c.LastGapW = &gap
 	}
 	if kind == DerBattery {
-		c.IdleToleranceW = s.idleToleranceW[driver]
+		c.IdleToleranceW = s.idleToleranceLocked(driver)
 	}
 	mismatch := !finite(gap) || gap > c.ToleranceW(*c.PowerW)
 	mark(&c.PowerMismatchSince, mismatch, observedAt)
@@ -508,6 +509,54 @@ func (s *Store) SetBatteryIdleTolerances(byDriver map[string]float64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.idleToleranceW = maps.Clone(byDriver)
+}
+
+// SetDriverIdleTolerance records the idle tolerance a running driver declares
+// (DRIVER.idle_tolerance_w), already checked by the registry. w <= 0 clears
+// it. The owner's setting still wins; this is used only when there is none.
+func (s *Store) SetDriverIdleTolerance(driver string, w float64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !(w > 0) {
+		delete(s.driverIdleToleranceW, driver)
+		return
+	}
+	if s.driverIdleToleranceW == nil {
+		s.driverIdleToleranceW = map[string]float64{}
+	}
+	s.driverIdleToleranceW[driver] = w
+}
+
+// idleToleranceLocked is the owner's idle tolerance, else the driver's, else
+// 0 (ToleranceW then keeps ControlToleranceW's 100 W). Callers hold s.mu.
+func (s *Store) idleToleranceLocked(driver string) float64 {
+	if w := s.idleToleranceW[driver]; w > 0 {
+		return w
+	}
+	return s.driverIdleToleranceW[driver]
+}
+
+// Sources of a battery's idle tolerance (BatteryIdleTolerance).
+const (
+	IdleToleranceFromConfig  = "config"
+	IdleToleranceFromDriver  = "driver"
+	IdleToleranceFromDefault = "default"
+)
+
+// BatteryIdleTolerance is the idle tolerance in force for driver, where it
+// comes from, and the driver's declared default (0 when it declares none), so
+// a client can show what a cleared setting falls back to.
+func (s *Store) BatteryIdleTolerance(driver string) (w float64, source string, driverW float64) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	driverW = s.driverIdleToleranceW[driver]
+	if owner := s.idleToleranceW[driver]; owner > 0 {
+		return owner, IdleToleranceFromConfig, driverW
+	}
+	if driverW > 0 {
+		return driverW, IdleToleranceFromDriver, driverW
+	}
+	return ControlToleranceW(0), IdleToleranceFromDefault, 0
 }
 
 // PowerFollowsCommand requires a measured target response. PV below its ceiling

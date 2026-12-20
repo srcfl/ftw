@@ -2,6 +2,7 @@ package telemetry
 
 import (
 	"encoding/json"
+	"math"
 	"testing"
 	"time"
 )
@@ -261,6 +262,77 @@ func TestBatteryIdleToleranceAppliesLiveAndSurvivesRestart(t *testing.T) {
 	lowered := start.Add(5 * time.Second)
 	if got := sample(lowered); got.IdleToleranceW != 0 || !got.PowerMismatchSince.Equal(lowered) {
 		t.Fatalf("a cleared tolerance: %v W, mismatch since %v, want from %v", got.IdleToleranceW, got.PowerMismatchSince, lowered)
+	}
+}
+
+// A driver may declare a default for its inverter. The owner's setting wins,
+// clearing it falls back to the driver's, and the driver's goes with its
+// generation while the owner's stays.
+func TestDriverIdleToleranceDefault(t *testing.T) {
+	s := NewStore()
+	start := time.Now()
+	at := func(n int) time.Time { return start.Add(time.Duration(n) * time.Second) }
+	order := func(driver, action string, n int) {
+		s.CompleteCommand(s.BeginCommand(driver, []byte(`{"action":"`+action+`","power_w":0}`), at(n)), "accepted")
+	}
+	sample := func(driver string, kind DerType, w float64, n int) CommandEvidence {
+		s.mu.Lock()
+		s.observeCommand(driver, kind, w, json.RawMessage(`{}`), at(n))
+		s.mu.Unlock()
+		got, _ := s.CommandEvidence(driver, kind.String())
+		return got
+	}
+	source := func(want float64, wantSource string, wantDriver float64) {
+		t.Helper()
+		w, src, driverW := s.BatteryIdleTolerance("hybrid")
+		if w != want || src != wantSource || driverW != wantDriver {
+			t.Fatalf("BatteryIdleTolerance = %v %q %v, want %v %q %v", w, src, driverW, want, wantSource, wantDriver)
+		}
+	}
+
+	source(100, IdleToleranceFromDefault, 0)
+	s.SetDriverIdleTolerance("hybrid", 150)
+	source(150, IdleToleranceFromDriver, 150)
+	order("hybrid", "battery", 0)
+	if got := sample("hybrid", DerBattery, -140, 1); got.IdleToleranceW != 150 || !got.PowerMismatchSince.IsZero() {
+		t.Fatalf("the driver's 150 W did not cover 140 W: %+v", got)
+	}
+
+	s.SetBatteryIdleTolerances(map[string]float64{"hybrid": 200})
+	source(200, IdleToleranceFromConfig, 150)
+	if got := sample("hybrid", DerBattery, -180, 2); got.IdleToleranceW != 200 || !got.PowerMismatchSince.IsZero() {
+		t.Fatalf("the owner's 200 W did not win: %+v", got)
+	}
+
+	s.SetBatteryIdleTolerances(nil)
+	source(150, IdleToleranceFromDriver, 150)
+	if got := sample("hybrid", DerBattery, -180, 3); got.IdleToleranceW != 150 || !got.PowerMismatchSince.Equal(at(3)) {
+		t.Fatalf("a cleared setting did not fall back to the driver's 150 W: %+v", got)
+	}
+
+	// A replacement starts without the old generation's default; the
+	// registry sets the new one. The owner's setting stays.
+	s.SetBatteryIdleTolerances(map[string]float64{"hybrid": 300})
+	s.RemoveForReplacement("hybrid")
+	source(300, IdleToleranceFromConfig, 0)
+	s.SetBatteryIdleTolerances(nil)
+	source(100, IdleToleranceFromDefault, 0)
+	s.SetDriverIdleTolerance("hybrid", 150)
+	s.Remove("hybrid")
+	source(100, IdleToleranceFromDefault, 0)
+
+	// Zero, negative and NaN clear it.
+	for _, w := range []float64{0, -1, math.NaN()} {
+		s.SetDriverIdleTolerance("hybrid", 150)
+		s.SetDriverIdleTolerance("hybrid", w)
+		source(100, IdleToleranceFromDefault, 0)
+	}
+
+	// A charger keeps Core's tolerance whatever its driver declares.
+	s.SetDriverIdleTolerance("charger", 400)
+	order("charger", "ev_set_current", 10)
+	if got := sample("charger", DerEV, 116, 11); got.IdleToleranceW != 0 || got.PowerMismatchSince.IsZero() || got.ToleranceW(0) != 100 {
+		t.Fatalf("a charger took a battery tolerance: %+v", got)
 	}
 }
 

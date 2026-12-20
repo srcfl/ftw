@@ -346,6 +346,11 @@ type Store struct {
 	// idleToleranceW is the owner's idle tolerance per battery driver. It is
 	// a setting, not driver state, so Remove keeps it.
 	idleToleranceW map[string]float64
+	// driverIdleToleranceW is the idle tolerance each running battery driver
+	// declares (DRIVER.idle_tolerance_w). It belongs to that driver's
+	// generation: remove drops it and the registry sets it again when the
+	// replacement starts.
+	driverIdleToleranceW map[string]float64
 
 	processNoise     float64
 	measurementNoise float64
@@ -1171,6 +1176,7 @@ func (s *Store) remove(driver string, replacing bool) {
 	}
 	delete(s.inverters, driver)
 	delete(s.lowSoCCeilings, driver)
+	delete(s.driverIdleToleranceW, driver)
 	for _, kind := range allDerTypes {
 		delete(s.controlObservations, key(driver, kind))
 	}

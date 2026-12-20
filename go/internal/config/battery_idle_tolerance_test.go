@@ -2,11 +2,29 @@ package config
 
 import (
 	"encoding/json"
+	"math"
 	"strings"
 	"testing"
 
 	"gopkg.in/yaml.v3"
 )
+
+// One range serves the owner's setting and a driver's declared default. Zero
+// is not a tolerance: the config and the driver read it as "none set".
+func TestValidBatteryIdleToleranceW(t *testing.T) {
+	for _, tc := range []struct {
+		w    float64
+		want bool
+	}{
+		{100, true}, {150, true}, {500, true},
+		{0, false}, {-1, false}, {99, false}, {99.9, false}, {500.1, false}, {501, false},
+		{math.NaN(), false}, {math.Inf(1), false}, {math.Inf(-1), false},
+	} {
+		if got := ValidBatteryIdleToleranceW(tc.w); got != tc.want {
+			t.Errorf("ValidBatteryIdleToleranceW(%v) = %v, want %v", tc.w, got, tc.want)
+		}
+	}
+}
 
 func TestBatteryIdleToleranceBounds(t *testing.T) {
 	for _, tc := range []struct {

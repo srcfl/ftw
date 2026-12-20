@@ -67,6 +67,28 @@ func TestVerifyDeclarationsRefusesWhatTheVMWouldReadDifferently(t *testing.T) {
 	}
 }
 
+// A draft's idle tolerance must be one Core will use at runtime; anything
+// else is refused with the field and the range, so the author learns it now.
+func TestVerifyDeclarationsChecksIdleTolerance(t *testing.T) {
+	with := func(line string) string {
+		return strings.Replace(declaredDriver, `capabilities = { "meter" },`, `capabilities = { "battery" },`+"\n  "+line, 1)
+	}
+	for _, line := range []string{"idle_tolerance_w = 100,", "idle_tolerance_w = 150,", "idle_tolerance_w = 500,",
+		"idle_tolerance_w = 250.5,", "idle_tolerance_w = nil,"} {
+		if _, err := VerifyDeclarations(with(line)); err != nil {
+			t.Errorf("%s: %v", line, err)
+		}
+	}
+	for _, line := range []string{"idle_tolerance_w = 0,", "idle_tolerance_w = 99,", "idle_tolerance_w = 501,",
+		"idle_tolerance_w = -150,", `idle_tolerance_w = "150",`, "idle_tolerance_w = true,",
+		"idle_tolerance_w = 0/0,", "idle_tolerance_w = 1e999,"} {
+		_, err := VerifyDeclarations(with(line))
+		if err == nil || err.Error() != "DRIVER.idle_tolerance_w must be a number from 100 to 500 W" {
+			t.Errorf("%s: err %v, want the field and its range", line, err)
+		}
+	}
+}
+
 // A signed build wraps the source and reassigns DRIVER. A draft is the plain
 // source.
 func TestVerifyDeclarationsRefusesASignedWrapper(t *testing.T) {

@@ -227,7 +227,8 @@ ocpp:
 # Batteries sets all of this.
 # batteries:
 #   sungrow:
-#     idle_tolerance_w: 150   # power the battery may show while asked to idle before FTW warns; 100–500, 0 or unset = 100. Raise it for an inverter that runs on its battery
+#     idle_tolerance_w: 150   # power the battery may show while asked to idle before FTW warns; 100–500. Raise it for an inverter that runs on its battery
+#                             # 0 or unset uses the driver's DRIVER.idle_tolerance_w, else 100
 
 # Persistent state (SQLite)
 state:
