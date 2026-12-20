@@ -531,6 +531,8 @@ its promoted stable build identify the same commit.
   sudo systemctl restart ftw
   ```
 
+- A whole balena fleet: see
+  [Take a balena fleet back](self-update.md#take-a-balena-fleet-back).
 - Docker 0.x: `docker compose run --rm --entrypoint ftw ftw rollback`. If
   Core does not start, roll back offline and let Docker start it again:
 

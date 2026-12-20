@@ -123,6 +123,10 @@ type Config struct {
 	// discovers a new, non-skipped release tag. Nil disables emission.
 	Bus *events.Bus
 
+	// Withdrawn lists releases that are never offered: whoever runs the
+	// box's fleet took it off them (nativeupdate.WithdrawnVar).
+	Withdrawn []string
+
 	// ReleasesURL lists published releases. GitHub's /releases/latest stays
 	// on the old 2.x line, so both channels read the list. Defaults to the
 	// public api.github.com endpoint for Repo; overridable for tests.
@@ -443,7 +447,7 @@ func (c *Checker) Check(ctx context.Context, force bool) (Info, error) {
 func (c *Checker) resolveChannel(ctx context.Context, channel Channel) (ghRelease, error) {
 	var best ghRelease
 	err := c.walkReleases(ctx, func(rel ghRelease) bool {
-		if !strings.HasPrefix(rel.TagName, "v0.") {
+		if !strings.HasPrefix(rel.TagName, "v0.") || slices.Contains(c.cfg.Withdrawn, rel.TagName) {
 			return false
 		}
 		stable := !rel.Prerelease && isStableTag(rel.TagName)

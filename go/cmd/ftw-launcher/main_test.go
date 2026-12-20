@@ -299,6 +299,42 @@ func TestRunWithImageStartsAnEmptyVolumeAndTakesANewerImage(t *testing.T) {
 	}
 }
 
+// What a fleet that goes back asks of each box: the older image and the name
+// of the release it is leaving.
+func TestRunWithImageGoesBackFromAWithdrawnRelease(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "opt", "ftw")
+	manager := nativeupdate.Manager{Root: root}
+	var started string
+	start := func(binary string, _ []string, _ []string) error {
+		started = filepath.Base(filepath.Dir(binary))
+		return nil
+	}
+	old, bad := imageDir(t, "v0.165.0"), imageDir(t, "v0.166.0")
+	for _, dir := range []string{old, bad} {
+		if err := run(root, "/data/config.yaml", "/data/drivers", dir, nil, start); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := manager.Commit("v0.166.0"); err != nil {
+		t.Fatal(err)
+	}
+	// The older image alone changes nothing.
+	if err := run(root, "/data/config.yaml", "/data/drivers", old, nil, start); err != nil || started != "v0.166.0" {
+		t.Fatalf("older image ran %s, %v", started, err)
+	}
+	t.Setenv(nativeupdate.WithdrawnVar, "v0.166.0")
+	if err := run(root, "/data/config.yaml", "/data/drivers", old, nil, start); err != nil || started != "v0.165.0" {
+		t.Fatalf("went back to %s, %v; want v0.165.0", started, err)
+	}
+	if err := manager.Commit("v0.165.0"); err != nil {
+		t.Fatal(err)
+	}
+	// Later starts change nothing more.
+	if err := run(root, "/data/config.yaml", "/data/drivers", old, nil, start); err != nil || started != "v0.165.0" {
+		t.Fatalf("the start after ran %s, %v", started, err)
+	}
+}
+
 func TestRunWithABrokenImageKeepsTheInstalledRelease(t *testing.T) {
 	root := t.TempDir()
 	testRelease(t, root, "v0.165.0")

@@ -201,6 +201,39 @@ func TestCheck_BetaChannelSelectsNewestBetaAndPersistsChannel(t *testing.T) {
 	}
 }
 
+// A box taken off a bad release is not offered it again, on either channel.
+func TestCheckNeverOffersAWithdrawnRelease(t *testing.T) {
+	releases := fakeReleasesServer(t, nil,
+		fakeRelease{tag: "v0.135.0"},
+		fakeRelease{tag: "v0.135.0-beta.2", prerelease: true},
+		fakeRelease{tag: "v0.134.0"},
+	)
+	for _, channel := range []Channel{ChannelStable, ChannelBeta} {
+		for _, tc := range []struct {
+			withdrawn []string
+			latest    string
+		}{
+			{[]string{"v0.135.0"}, map[Channel]string{ChannelStable: "v0.134.0", ChannelBeta: "v0.135.0-beta.2"}[channel]},
+			{[]string{"v0.135.0", "v0.135.0-beta.2"}, "v0.134.0"},
+		} {
+			c := New(Config{
+				CurrentVersion: "v0.134.0", CurrentStateSchema: 7, Withdrawn: tc.withdrawn,
+				NativeRoot: t.TempDir(), ReleasesURL: releases.URL,
+			}, newMemStore())
+			if err := c.SetChannel(channel); err != nil {
+				t.Fatal(err)
+			}
+			info, err := c.Check(t.Context(), true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.Latest != tc.latest || info.UpdateAvailable != (tc.latest != "v0.134.0") {
+				t.Errorf("%s without %v: latest %s, offered %t; want %s", channel, tc.withdrawn, info.Latest, info.UpdateAvailable, tc.latest)
+			}
+		}
+	}
+}
+
 func TestNew_InfersChannelFromBuildVersion(t *testing.T) {
 	for _, tc := range []struct {
 		version string
