@@ -975,6 +975,7 @@ func startAppLink(
 				SiteControls: gateway,
 				PlannerPrefs: gateway,
 				TimeZones:    gateway,
+				Standby:      gateway,
 				History:      history,
 				Prices:       priceReader,
 				Loadpoints:   loadpoints,
@@ -1101,6 +1102,15 @@ func (l *lateAPI) ProposeTimeZone(zone string) (appproto.TimeZoneAnswer, error) 
 		return appproto.TimeZoneAnswer{}, errors.New("the box is still starting")
 	}
 	return srv.ProposeTimeZone(zone)
+}
+
+// SetStandby runs standby.set through the API server, once it exists.
+func (l *lateAPI) SetStandby(active bool) (string, error) {
+	srv := l.srv.Load()
+	if srv == nil {
+		return "", errors.New("the box is still starting")
+	}
+	return srv.SetStandby(active)
 }
 
 func (l *lateAPI) Route(r *http.Request) apiauth.RouteFacts {

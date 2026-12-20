@@ -256,6 +256,13 @@ ops:
   - { name: car.add, scope: ftw.cars.write, desc: Add a car to the owner's list }
   - { name: car.update, scope: ftw.cars.write, desc: Change what the box knows about a car }
   - { name: car.remove, scope: ftw.cars.write, desc: Remove a car from the owner's list }
+  # A standby box (site.standby_for in srcfl/ftw) takes control of the home
+  # with active true and holds again with false. The box refuses a takeover
+  # with E_PRECONDITION and args.reason while the primary answers, has been
+  # down under three minutes or this box reads no devices of its own. It is
+  # no agent op: an assistant sends it inside setup.edit under
+  # ftw.setup.write, and takes control only after the user's yes in the chat.
+  - { name: standby.set, scope: ftw.dispatch.write, desc: Move control of the home to this standby box or hold it again }
 
 # ---------------------------------------------------------------------------
 # Dispatch modes.

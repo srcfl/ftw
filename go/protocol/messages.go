@@ -67,6 +67,10 @@ const (
 	// restarts to run on it; a box that keeps one answers E_PRECONDITION
 	// with the zone it keeps in args.tz.
 	OpSiteTimeZonePropose = "site.time_zone.propose"
+	// OpStandbySet moves control of the home to a standby box (`active`
+	// true) or holds it again (false). A refused takeover is E_PRECONDITION
+	// with args.reason.
+	OpStandbySet = "standby.set"
 	// OpLoadpointHold pins one EV loadpoint to a fixed charging power, or
 	// releases it with `clear`. The same manual hold the HTTP route
 	// installs, reached through this door's gates instead of a verb.
