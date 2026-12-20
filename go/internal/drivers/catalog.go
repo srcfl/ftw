@@ -16,12 +16,19 @@ import (
 // directory. Populated from the DRIVER={…} table each .lua file declares
 // at the top. Missing fields are left empty.
 type CatalogEntry struct {
-	Path               string         `json:"path"`     // portable config lua path
-	Filename           string         `json:"filename"` // e.g. "ferroamp.lua"
-	ID                 string         `json:"id"`
-	Name               string         `json:"name"`
-	Manufacturer       string         `json:"manufacturer,omitempty"`
-	Version            string         `json:"version,omitempty"`
+	Path         string `json:"path"`     // portable config lua path
+	Filename     string `json:"filename"` // e.g. "ferroamp.lua"
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	Manufacturer string `json:"manufacturer,omitempty"`
+	Version      string `json:"version,omitempty"`
+	// MeasurementVersion is the version of what the driver measures: the
+	// scale, sign and meaning of its readings. A driver raises it only when
+	// one of those changes. Forecast learning keys on it in place of the
+	// script bytes, so a release that leaves the readings alone keeps the
+	// learned load and PV models. Zero means the driver does not state it,
+	// and any change to its script restarts learning.
+	MeasurementVersion int            `json:"measurement_version,omitempty"`
 	HostAPIMin         int            `json:"host_api_min,omitempty"`
 	HostAPIMax         int            `json:"host_api_max,omitempty"`
 	Source             string         `json:"source,omitempty"` // local | managed | bundled | upstream
@@ -223,6 +230,7 @@ func ParseCatalogSource(s string) CatalogEntry {
 	e.Name = pickString(block, "name")
 	e.Manufacturer = pickString(block, "manufacturer")
 	e.Version = pickString(block, "version")
+	e.MeasurementVersion = pickInt(block, "measurement_version")
 	e.HostAPIMin = pickInt(block, "host_api_min")
 	e.HostAPIMax = pickInt(block, "host_api_max")
 	if e.HostAPIMin == 0 {
