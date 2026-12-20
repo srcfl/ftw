@@ -128,3 +128,13 @@ func (s *Server) handleAgentStandby(w http.ResponseWriter, r *http.Request, call
 		writeJSON(w, http.StatusOK, status)
 	}
 }
+
+// StandbyHealth is the standby block for health.get, or nil on a box that is
+// no standby.
+func (s *Server) StandbyHealth() *appproto.HealthStandby {
+	if s.deps.Standby == nil {
+		return nil
+	}
+	st := s.deps.Standby.Status()
+	return &appproto.HealthStandby{State: st.State, Reason: st.Reason, PrimarySeenAgoS: st.PrimarySeenAgoS}
+}

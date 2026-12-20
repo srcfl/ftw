@@ -129,3 +129,15 @@ func TestStandbyRouteSendsTheAssistantToStandbySet(t *testing.T) {
 		t.Fatalf("phone op on a box that is no standby: %q %v", reason, err)
 	}
 }
+
+func TestStandbyHealthForHealthGet(t *testing.T) {
+	if got := New(&Deps{Tel: telemetry.NewStore()}).StandbyHealth(); got != nil {
+		t.Fatalf("no standby: %+v", got)
+	}
+	ago := int64(7)
+	sb := &fakeStandby{status: StandbyStatus{State: "active", Reason: "taken_over", PrimarySeenAgoS: &ago}}
+	got := New(&Deps{Standby: sb, Tel: telemetry.NewStore()}).StandbyHealth()
+	if got == nil || got.State != "active" || got.Reason != "taken_over" || *got.PrimarySeenAgoS != 7 {
+		t.Fatalf("standby: %+v", got)
+	}
+}
