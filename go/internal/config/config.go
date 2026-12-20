@@ -1378,6 +1378,34 @@ type Battery struct {
 	SoCMax        *float64 `yaml:"soc_max,omitempty" json:"soc_max,omitempty"`
 	MaxChargeW    *float64 `yaml:"max_charge_w,omitempty" json:"max_charge_w,omitempty"`
 	MaxDischargeW *float64 `yaml:"max_discharge_w,omitempty" json:"max_discharge_w,omitempty"`
+	// IdleToleranceW is how much power the battery may show while FTW asks it
+	// to idle before it counts as not following, for an inverter that runs on
+	// its own battery. Unset or 0 keeps Core's 100 W. It changes the verdict
+	// only, never a command.
+	IdleToleranceW *float64 `yaml:"idle_tolerance_w,omitempty" json:"idle_tolerance_w,omitempty"`
+}
+
+// Bounds of batteries.<name>.idle_tolerance_w. Core already allows 100 W
+// (telemetry.ControlToleranceW), and 500 W is the smallest change it counts
+// as a new order, so more would hide a battery that ignores its stop.
+const (
+	MinBatteryIdleToleranceW = 100
+	MaxBatteryIdleToleranceW = 500
+)
+
+// validateBatteries checks the per-battery overrides Core cannot work with.
+func (c *Config) validateBatteries() error {
+	for name, b := range c.Batteries {
+		if b.IdleToleranceW == nil || *b.IdleToleranceW == 0 {
+			continue
+		}
+		// Written so that NaN fails too.
+		if w := *b.IdleToleranceW; !(w >= MinBatteryIdleToleranceW && w <= MaxBatteryIdleToleranceW) {
+			return fmt.Errorf("batteries.%s.idle_tolerance_w must be 0 (default) or %d–%d, got %g",
+				name, MinBatteryIdleToleranceW, MaxBatteryIdleToleranceW, w)
+		}
+	}
+	return nil
 }
 
 // MaskSecrets returns a copy of the config with sensitive fields (passwords,
@@ -2176,6 +2204,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Site.MinDispatchIntervalS < 0 {
 		return errors.New("site.min_dispatch_interval_s must be >= 0")
+	}
+	if err := c.validateBatteries(); err != nil {
+		return err
 	}
 	if c.Fuse.MaxAmps < 0 || c.Fuse.MaxAmps == 0 && !c.MeasurementOnly() {
 		return errors.New("fuse.max_amps must be > 0")

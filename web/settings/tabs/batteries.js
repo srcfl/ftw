@@ -32,6 +32,10 @@
             field("Max discharge (W)", ["batteries", d.name, "max_discharge_w"], "number", "",
               "Peak discharge rate the driver will command. Defaults to 0.5C.") +
             '</div></div>' +
+            '<div class="field-row"><div>' +
+            field("Idle tolerance (W)", ["batteries", d.name, "idle_tolerance_w"], "number", "",
+              "How much power the battery may show while FTW asks it to idle before FTW warns, 100 to 500 W. Leave blank to use 100 W. Raise it if the inverter runs on the battery and draws more than that by itself.") +
+            '</div></div>' +
             '</fieldset>';
         }
       });

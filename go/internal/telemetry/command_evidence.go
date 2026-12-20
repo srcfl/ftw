@@ -2,6 +2,7 @@ package telemetry
 
 import (
 	"encoding/json"
+	"maps"
 	"math"
 	"time"
 )
@@ -40,6 +41,9 @@ type CommandEvidence struct {
 	// LastGapW is the latest fresh reading's distance from the commands in
 	// force during the response delay. Nil until such a reading arrives.
 	LastGapW *float64
+	// IdleToleranceW is the owner's tolerance for a battery asked to idle;
+	// zero when none is set, and always zero for other kinds.
+	IdleToleranceW float64
 	// MaxAge is the power freshness the source declares; zero when it declares none.
 	MaxAge   time.Duration
 	Recent   []CommandPoint
@@ -222,6 +226,9 @@ func (s *Store) CommandEvidence(driver, kind string) (CommandEvidence, bool) {
 	}
 	c.Baseline, c.StepAfter = copyWindows(c.Baseline), copyWindows(c.StepAfter)
 	c.Recent = append([]CommandPoint(nil), c.Recent...)
+	if ok && c.Kind == "battery" {
+		c.IdleToleranceW = s.idleToleranceW[driver]
+	}
 	for _, p := range []**float64{&c.PowerW, &c.LastGapW} {
 		if *p != nil {
 			v := **p
@@ -452,8 +459,10 @@ func (s *Store) observeCommand(driver string, kind DerType, power float64, data 
 	if finite(gap) {
 		c.LastGapW = &gap
 	}
-	tolerance := ControlToleranceW(*c.PowerW)
-	mismatch := !finite(gap) || gap > tolerance
+	if kind == DerBattery {
+		c.IdleToleranceW = s.idleToleranceW[driver]
+	}
+	mismatch := !finite(gap) || gap > c.ToleranceW(*c.PowerW)
 	mark(&c.PowerMismatchSince, mismatch, observedAt)
 	// Above the latest command and off every one in force is above them all.
 	mark(&c.PowerOverSince, mismatch && kind != DerPV && power > *c.PowerW, observedAt)
@@ -481,6 +490,25 @@ func (c CommandEvidence) HasMeasuredPower(now time.Time) bool {
 
 // ControlToleranceW is the response tolerance, not a device rating or safety limit.
 func ControlToleranceW(sent float64) float64 { return math.Max(100, math.Abs(sent)*0.1) }
+
+// ToleranceW is ControlToleranceW, widened to the owner's idle tolerance when
+// the order asks a battery to idle (under 100 W). It never narrows it.
+func (c CommandEvidence) ToleranceW(sent float64) float64 {
+	tolerance := ControlToleranceW(sent)
+	if math.Abs(sent) < 100 {
+		tolerance = math.Max(tolerance, c.IdleToleranceW)
+	}
+	return tolerance
+}
+
+// SetBatteryIdleTolerances replaces every battery's idle tolerance, in W by
+// driver name. A battery left out has Core's default. The next verdict uses
+// it; no restart is needed.
+func (s *Store) SetBatteryIdleTolerances(byDriver map[string]float64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.idleToleranceW = maps.Clone(byDriver)
+}
 
 // PowerFollowsCommand requires a measured target response. PV below its ceiling
 // is not a failure, but weak sun alone cannot prove that curtailment took effect.

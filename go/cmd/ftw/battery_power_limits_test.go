@@ -1,11 +1,32 @@
 package main
 
 import (
+	"maps"
 	"testing"
 	"time"
 
+	"github.com/srcfl/ftw/go/internal/config"
 	"github.com/srcfl/ftw/go/internal/control"
+	"github.com/srcfl/ftw/go/internal/telemetry"
 )
+
+func TestBatteryIdleTolerancesFromConfig(t *testing.T) {
+	cfg := parseBatteryLimitConfig(t, "", "    idle_tolerance_w: 150\n"+
+		"  second:\n    idle_tolerance_w: 500\n"+
+		"  zero:\n    idle_tolerance_w: 0\n"+
+		"  unset:\n    max_charge_w: 4000\n")
+	want := map[string]float64{"battery": 150, "second": 500}
+	if got := batteryIdleTolerancesFrom(cfg.Batteries); !maps.Equal(got, want) {
+		t.Fatalf("tolerances = %v, want %v", got, want)
+	}
+	if got := batteryIdleTolerancesFrom(nil); len(got) != 0 {
+		t.Fatalf("tolerances without batteries = %v", got)
+	}
+	// The setting starts where Core's own tolerance for an idle order ends.
+	if got := telemetry.ControlToleranceW(0); got != config.MinBatteryIdleToleranceW {
+		t.Fatalf("Core allows %v W at idle, the setting starts at %v W", got, config.MinBatteryIdleToleranceW)
+	}
+}
 
 // A capacity is not a power rating. A 20 kWh battery with no power limits
 // used to get a 10 kW plan but only a 5 kW command, even with slew disabled.

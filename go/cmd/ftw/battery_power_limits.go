@@ -42,3 +42,15 @@ func batteryPowerLimits(d config.Driver, b config.Battery) control.PowerLimits {
 	apply(b.MaxDischargeW, &limits.MaxDischargeW, "max_discharge_w")
 	return limits
 }
+
+// batteryIdleTolerancesFrom lists the batteries whose owner set an idle
+// tolerance, at boot and on config reload. Unset and 0 keep Core's default.
+func batteryIdleTolerancesFrom(batteries map[string]config.Battery) map[string]float64 {
+	out := map[string]float64{}
+	for name, b := range batteries {
+		if b.IdleToleranceW != nil && *b.IdleToleranceW != 0 {
+			out[name] = *b.IdleToleranceW
+		}
+	}
+	return out
+}

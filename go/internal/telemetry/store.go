@@ -343,6 +343,9 @@ type Store struct {
 	// lowSoCCeilings is the last battery ceiling per driver logged as too low
 	// to trust (battery_soc_ceiling.go).
 	lowSoCCeilings map[string]float64
+	// idleToleranceW is the owner's idle tolerance per battery driver. It is
+	// a setting, not driver state, so Remove keeps it.
+	idleToleranceW map[string]float64
 
 	processNoise     float64
 	measurementNoise float64

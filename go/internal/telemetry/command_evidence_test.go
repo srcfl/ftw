@@ -179,6 +179,91 @@ func TestLastMeasuredResponseSurvivesNewCommandButNotRelease(t *testing.T) {
 	}
 }
 
+// An inverter that runs on its battery draws a little over 100 W when asked
+// to idle. The owner's tolerance covers that and nothing else.
+func TestBatteryIdleTolerance(t *testing.T) {
+	for _, tc := range []struct {
+		name, action           string
+		kind                   DerType
+		toleranceW             float64
+		order, actual, allowed float64
+		mismatch               bool
+	}{
+		{"default warns at 116 W", "battery", DerBattery, 0, 0, -116, 100, true},
+		{"150 W covers 116 W", "battery", DerBattery, 150, 0, -116, 150, false},
+		{"charging counts the same", "battery", DerBattery, 150, 0, 116, 150, false},
+		{"150 W does not cover 200 W", "battery", DerBattery, 150, 0, -200, 150, true},
+		{"a 1000 W order keeps 100 W", "battery", DerBattery, 150, 1000, 880, 100, true},
+		{"a 100 W order is not idle", "battery", DerBattery, 150, 100, -20, 100, true},
+		{"a charger has no idle tolerance", "ev_set_current", DerEV, 150, 0, 116, 100, true},
+		{"never under the default", "battery", DerBattery, 50, 0, -90, 100, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := NewStore()
+			if tc.toleranceW > 0 {
+				s.SetBatteryIdleTolerances(map[string]float64{"hybrid": tc.toleranceW})
+			}
+			start := time.Now()
+			order, _ := json.Marshal(map[string]any{"action": tc.action, "power_w": tc.order})
+			s.CompleteCommand(s.BeginCommand("hybrid", order, start), "accepted")
+			s.mu.Lock()
+			s.observeCommand("hybrid", tc.kind, tc.actual, json.RawMessage(`{}`), start.Add(time.Second))
+			s.mu.Unlock()
+			got, _ := s.CommandEvidence("hybrid", tc.kind.String())
+			if got.PowerMismatchSince.IsZero() == tc.mismatch || got.PowerMatchSince.IsZero() != tc.mismatch {
+				t.Fatalf("mismatch since %v, match since %v; want mismatch %v", got.PowerMismatchSince, got.PowerMatchSince, tc.mismatch)
+			}
+			if w := got.ToleranceW(tc.order); w != tc.allowed {
+				t.Fatalf("tolerance %v W, want %v W", w, tc.allowed)
+			}
+		})
+	}
+}
+
+// The tolerance is a setting: a save applies at once, and a driver restart
+// does not lose it.
+func TestBatteryIdleToleranceAppliesLiveAndSurvivesRestart(t *testing.T) {
+	s := NewStore()
+	start := time.Now()
+	order := func(at time.Time) {
+		s.CompleteCommand(s.BeginCommand("hybrid", []byte(`{"action":"battery","power_w":0}`), at), "accepted")
+	}
+	sample := func(at time.Time) CommandEvidence {
+		s.mu.Lock()
+		s.observeCommand("hybrid", DerBattery, -116, json.RawMessage(`{}`), at)
+		s.mu.Unlock()
+		got, _ := s.CommandEvidence("hybrid", "battery")
+		return got
+	}
+	order(start)
+	if got := sample(start.Add(time.Second)); got.PowerMismatchSince.IsZero() {
+		t.Fatal("116 W passed under the default")
+	}
+
+	setting := map[string]float64{"hybrid": 150}
+	s.SetBatteryIdleTolerances(setting)
+	setting["hybrid"] = 100 // the store keeps its own copy
+	if got, _ := s.CommandEvidence("hybrid", "battery"); got.IdleToleranceW != 150 {
+		t.Fatalf("a raised tolerance waits for the next reading: %v W", got.IdleToleranceW)
+	}
+	if got := sample(start.Add(2 * time.Second)); !got.PowerMismatchSince.IsZero() {
+		t.Fatal("a raised tolerance kept the mismatch")
+	}
+
+	s.Remove("hybrid")
+	order(start.Add(3 * time.Second))
+	if got := sample(start.Add(4 * time.Second)); got.IdleToleranceW != 150 || !got.PowerMismatchSince.IsZero() {
+		t.Fatalf("a driver restart lost the tolerance: %+v", got)
+	}
+
+	// Cleared: the mismatch starts now, not in the past it was allowed in.
+	s.SetBatteryIdleTolerances(nil)
+	lowered := start.Add(5 * time.Second)
+	if got := sample(lowered); got.IdleToleranceW != 0 || !got.PowerMismatchSince.Equal(lowered) {
+		t.Fatalf("a cleared tolerance: %v W, mismatch since %v, want from %v", got.IdleToleranceW, got.PowerMismatchSince, lowered)
+	}
+}
+
 // Core sends a charger its order on every tick. A repeated order must not
 // push the one before it out of the response window: a cloud charger may
 // still show it for two minutes.

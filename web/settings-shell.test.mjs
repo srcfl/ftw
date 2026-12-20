@@ -750,7 +750,7 @@ describe("Batteries tab with names that hold a dot or a quote", () => {
 
   it("shows and saves each battery's own limits", async () => {
     const rig = await batteriesShell();
-    assert.equal(rig.inputs.length, 10);
+    assert.equal(rig.inputs.length, 12);
     for (const input of rig.inputs) for (const attr of ["type", "data-path", "value"]) assert.ok(input.attrs.includes(attr));
     const mins = rig.inputs.filter(input => input.dataset.path.includes("soc_min") && !input.dataset.path.includes("off_grid"));
     // Shown as percent, saved as the fraction Core stores.
@@ -759,6 +759,20 @@ describe("Batteries tab with names that hold a dot or a quote", () => {
     mins[1].value = "30";
     await rig.context.saveConfig();
     assert.deepEqual(rig.saved().batteries, { [names[0]]: { soc_min: 0.25 }, [names[1]]: { soc_min: 0.3 } });
+  });
+
+  // The idle tolerance is plain watts; a cleared field goes back to Core's
+  // default, and the other battery keeps its own.
+  it("saves one battery's idle tolerance in watts and clears it to unset", async () => {
+    const rig = await batteriesShell();
+    const idle = rig.inputs.filter(input => input.dataset.path.includes("idle_tolerance_w"));
+    assert.deepEqual(idle.map(input => [input.type, input.value]), [["number", ""], ["number", ""]]);
+    idle[0].value = "150";
+    await rig.context.saveConfig();
+    assert.deepEqual(rig.saved().batteries, { [names[0]]: { soc_min: 0.1, idle_tolerance_w: 150 }, [names[1]]: { soc_min: 0.2 } });
+    idle[0].value = "";
+    await rig.context.saveConfig();
+    assert.deepEqual(rig.saved().batteries, { [names[0]]: { soc_min: 0.1, idle_tolerance_w: null }, [names[1]]: { soc_min: 0.2 } });
   });
 });
 
