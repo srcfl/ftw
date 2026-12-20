@@ -13,6 +13,7 @@
 // to mount alongside other persistent header bits.
 import { FtwElement } from "./ftw-element.js";
 import { apiFetch } from "./api-fetch.js";
+import "../notif-event-names.js";
 
 // Shared, deduped notification-history fetch, keyed on the full URL
 // (endpoint + limit). When several callers hit the SAME key in a short
@@ -213,7 +214,7 @@ export class FtwNotifHistory extends FtwElement {
           : '<span class="status-cell">✓ sent</span>';
     return '<tr class="' + esc(r.status || "") + '">' +
       '<td>' + esc(tsText) + '</td>' +
-      '<td>' + esc(r.event_type) + (r.driver ? ' · ' + esc(r.driver) : '') + '</td>' +
+      '<td>' + esc(globalThis.ftwNotifEventName(r.event_type)) + (r.driver ? ' · ' + esc(r.driver) : '') + '</td>' +
       '<td><strong>' + esc(r.title) + '</strong></td>' +
       '<td class="body">' + esc(r.body) + '</td>' +
       '<td>' + statusCell + '</td>' +

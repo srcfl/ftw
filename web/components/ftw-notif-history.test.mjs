@@ -55,3 +55,12 @@ it("shows a fault that lasts now on the bell", async () => {
   await h._refreshBadge();
   assert.equal(h._failCount, 1);
 });
+
+// The bell names the event in words, not its code.
+it("names the event in words", () => {
+  const h = history([]);
+  const html = h._row(row("sent"));
+  assert.match(html, /<td>Owner added<\/td>/);
+  assert.doesNotMatch(html, /owner\.added/);
+  assert.match(h._row({ ...row("sent"), event_type: "driver_offline", driver: "inv" }), /<td>A device goes offline · inv<\/td>/);
+});

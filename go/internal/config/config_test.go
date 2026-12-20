@@ -986,7 +986,8 @@ func TestGuideAndControlTabUseCoreTimingDefaults(t *testing.T) {
 			text          []byte
 		}{
 			{"web/setup.js", `\b` + key + `:\s*([0-9.]+)`, guide},
-			{"web/settings/tabs/control.js", `"site\.` + key + `", "number", ([0-9.]+)`, tab},
+			// control.js lists each tuning field as [label, path, Core's default, …].
+			{"web/settings/tabs/control.js", `"site\.` + key + `", ([0-9.]+)`, tab},
 		} {
 			found := regexp.MustCompile(src.pattern).FindAllSubmatch(src.text, -1)
 			if len(found) != 1 {
