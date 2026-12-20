@@ -2472,6 +2472,36 @@ body.ftw-app .device-advanced > summary {
   padding: 12px 0;
   text-transform: none;
 }
+/* Settings → Devices: the guide's network scan (setup.html has its own). */
+body.ftw-app #device-add .scan-row {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+body.ftw-app #device-add .scan-results {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 0 8px;
+}
+body.ftw-app #device-add .scan-found {
+  align-items: center;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  font-family: var(--mono);
+  font-size: 0.8rem;
+  gap: 10px;
+  justify-content: space-between;
+  padding: 8px 12px;
+}
+body.ftw-app #device-add .scan-found span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 body.ftw-app .device-dev-row {
   align-items: flex-start;
   display: flex;
