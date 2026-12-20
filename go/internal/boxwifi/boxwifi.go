@@ -3,9 +3,9 @@
 // Bluetooth setup (internal/nearby): a phone beside a new box gives it the
 // network it is on.
 //
-// It saves networks as the box image's network service (go/tools/box-net
-// on srcfl/ftw#2241) does, so both see the same ones: a profile named
-// "ftw-wifi <name>", joined automatically, IPv4 required. A network that
+// It saves a network as a profile named "ftw-wifi <name>", joined
+// automatically, IPv4 required, the name the retired box image's network
+// service used too, so a card flashed from it keeps the networks it saved. A network that
 // refuses the box is removed again, so a wrong password is not retried.
 // Secrets go in D-Bus messages, never on a command line.
 //
@@ -65,8 +65,7 @@ const (
 	connIface     = settingsIface + ".Connection"
 	propsIface    = "org.freedesktop.DBus.Properties"
 
-	// homePrefix names the profiles saved for a home network, as box-net
-	// names them.
+	// homePrefix names the profiles saved for a home network.
 	homePrefix = "ftw-wifi"
 
 	devWifi       = 2
@@ -245,7 +244,7 @@ func permission(err error) error {
 	return err
 }
 
-// homeSettings is a saved home network, as box-net saves one.
+// homeSettings is a saved home network.
 func homeSettings(iface, ssid, psk string, hidden, saeOnly bool) settings {
 	wifi := map[string]dbus.Variant{
 		"ssid": dbus.MakeVariant([]byte(ssid)),

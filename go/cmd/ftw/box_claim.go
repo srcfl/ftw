@@ -1,9 +1,11 @@
 package main
 
-// The claim code (ADR 0014). A box from the image has its code in
-// ftw-box.json on the boot partition, beside its Wi-Fi password. A
-// self-installed box draws one at its first start, and install.sh leaves its
-// answer to "Set up with your assistant?" in claim-link beside config.yaml.
+// The claim code (ADR 0014). A box draws one at its first start, and
+// install.sh leaves its answer to "Set up with your assistant?" in
+// claim-link beside config.yaml. A card flashed from the retired box image
+// (ADR 0013) has its code in ftw-box.json on the boot partition instead;
+// Core keeps reading it until those cards are reflashed (ADR 0007
+// decision 9).
 // While the box has no owner and its claim link is on, it waits for its
 // owner on FTW Cloud.
 //
@@ -24,7 +26,8 @@ import (
 	"github.com/srcfl/ftw/go/protocol"
 )
 
-// defaultBoxFile is where the box image's provision.py writes ftw-box.json.
+// defaultBoxFile is where the retired box image's provision.py wrote
+// ftw-box.json.
 const defaultBoxFile = "/boot/firmware/ftw-box.json"
 
 // claimLinkFile holds install.sh's answer, "on" or "off", beside
@@ -73,8 +76,8 @@ func readClaimLinkAnswer(configDir string) *bool {
 
 // claimLinkAtFirstStart says a box with no settings should start at once,
 // empty and with control off, so it can wait for its owner on FTW Cloud:
-// install.sh said yes, or the box image wrote a code and install.sh said
-// nothing.
+// install.sh said yes, or the retired box image wrote a code and install.sh
+// said nothing.
 func claimLinkAtFirstStart(boxFile, configDir string) bool {
 	if answer := readClaimLinkAnswer(configDir); answer != nil {
 		return *answer

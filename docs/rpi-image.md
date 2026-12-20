@@ -1,7 +1,7 @@
 # The old FTW Raspberry Pi image is retired
 
-This page is about the Docker image retired in 2026. The new
-[FTW box](ftw-box.md) image installs native FTW, the same as the line below.
+This page is about the Docker image retired in 2026. FTW has no image of
+its own for Raspberry Pi OS; a ready [FTW box](ftw-box.md) runs balenaOS.
 
 Do not flash the old FTW image for a new installation. It runs the retired
 Docker line. 2.x and 3.x receive no further updates; do not install 3.x beta.

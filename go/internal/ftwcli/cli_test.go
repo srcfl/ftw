@@ -950,7 +950,7 @@ func TestClaimShowsTheCodeAndResets(t *testing.T) {
 		!strings.Contains(out, "has an owner") {
 		t.Fatalf("owned reset %d %q %q", code, out, errOut)
 	}
-	// A script, such as the box image's reset service, reads --json.
+	// A script reads --json.
 	code, out, errOut = runCLI(t, testEnv(), "claim", "reset", "--json", "--url", srv.URL)
 	var got struct {
 		Code         string `json:"code"`
