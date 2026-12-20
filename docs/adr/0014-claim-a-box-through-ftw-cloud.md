@@ -5,7 +5,11 @@
   yet released; its second way, the label that opens the app, is not built.
 - Date: 2026-12-09
 - Changed: 9 December 2026, one place to type the code (decision 3,
-  srcfl/ftw-cloud#99).
+  srcfl/ftw-cloud#99). 20 December 2026: the box image of
+  [ADR 0013](0013-ftw-box.md) is retired, with its label and
+  `provision.py`. Every box now makes its own code at its first start, as a
+  self-installed box does; Core still reads `ftw-box.json` on a card
+  already flashed from that image.
 - Asked for by: Fredrik on 9 December 2026: setup runs "fully in one flow",
   and no user should need to open their box, since "often you are not even
   there". He chose to build this directly, not the box-page path first.

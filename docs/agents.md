@@ -950,10 +950,10 @@ routing to the instance holding that mapping.
 
 A new box with no owner can let its owner's assistant in with its claim code
 ([ADR 0014](adr/0014-claim-a-box-through-ftw-cloud.md)). The code is ten
-Crockford base32 characters, shown as `XXXXX-XXXXX`. A box from the FTW image
-has it in `ftw-box.json` on its boot partition and on its card. A box set up
-with `install.sh` makes its own at its first start, and the installer prints
-it. `ftw claim` shows it on the box. The welcome page and Settings → Access
+Crockford base32 characters, shown as `XXXXX-XXXXX`. A box makes its own at
+its first start, and `install.sh` prints it. A card flashed from the retired
+FTW box image has it in `ftw-box.json` on its boot partition and on its
+label. `ftw claim` shows it on the box. The welcome page and Settings → Access
 show it while the box has no owner; once it has one, Access shows it to
 the owner: anyone at home while no house password is set, else someone
 signed in with it.
@@ -963,7 +963,7 @@ phone or watch since its claim was last reset. Removing them later leaves
 the box owned; only a reset clears it. A box with a code, no
 owner and its claim link on waits for its owner on FTW Cloud: it links even
 with nothing else to carry, and its roster names 24 bits of the code's hash,
-never the code. A new box whose installer was told yes, or whose image has a
+never the code. A new box whose installer was told yes, or whose card has a
 code, starts at once with no devices and control off, as the assistant setup
 path does. The welcome page still offers the wizard; the wizard asks for a
 house password, which makes the box owned.
@@ -981,7 +981,7 @@ claim for an hour. Both last across restarts.
 
 Starting over, on Settings → Access or with `ftw claim reset` on the box,
 removes every agent and pending invitation, ends the lock and always makes
-a new code. The label's code then no longer works; the box uses it only
+a new code. A label's code then no longer works; the box uses it only
 when it has no stored claim, at its first start or after a reflash. A box
 that still has a house password or a phone stays owned; it takes no claim
 until those are gone too.

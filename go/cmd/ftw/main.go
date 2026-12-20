@@ -287,7 +287,7 @@ func main() {
 	retiredShadowSocket := flag.String("ftwdb-shadow-socket", os.Getenv("FTWDB_SHADOW_SOCKET"), "Retired and ignored")
 	webDir := flag.String("web", "web", "Path to static web UI directory")
 	driverDirFlag := flag.String("drivers", "", "Path to drivers directory (default: <config-dir>/drivers)")
-	boxFile := flag.String("box-file", defaultBoxFile, "Path to the box image's ftw-box.json, which may hold the box's claim code")
+	boxFile := flag.String("box-file", defaultBoxFile, "Path to ftw-box.json on a card from the retired box image, which may hold the box's claim code")
 	userDriversDirFlag := flag.String("user-drivers", "", "Path to PERSISTENT user-drivers directory (overlay on top of -drivers). Searched first; falls back to -drivers when a file isn't found here. Designed for docker deploys.")
 	// Developer utility — seeds state.db with N days of synthetic history
 	// so /api/energy/daily has something to render locally. Refuses to run

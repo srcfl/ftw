@@ -68,7 +68,7 @@ type storedClaim struct {
 
 // ClaimSource is what the box knows of its claim at start.
 type ClaimSource struct {
-	// BoxCode is ftw-box.json's claim field, as the box image wrote it, or
+	// BoxCode is ftw-box.json's claim field, as the retired box image wrote it, or
 	// "" when there is none.
 	BoxCode string
 	// Link is install.sh's answer to "Set up with your assistant?", or nil

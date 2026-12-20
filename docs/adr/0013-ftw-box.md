@@ -1,10 +1,15 @@
 # ADR 0013: The FTW box, a ready card that a novice connects alone
 
-- Status: proposed. Tested in a container, in a VM with simulated radios
-  and on real Raspberry Pi 4s since 2 December 2026. A phone set up Wi-Fi
-  through the box's network on 2 December. After the fixes of 9 December
-  the box's network came up at every start, but no phone has joined it
-  since those fixes.
+- Status: retired on 20 December 2026. Fredrik decided that the FTW
+  project no longer makes its own Raspberry Pi OS image ("vi underhåller
+  inte gamla rpi. bort bort", srcfl/ftw#2505) and that a box joins Wi-Fi
+  over Bluetooth only ("kör BLE det går bra", srcfl/ftw#2506). `deploy/box`
+  and `go/tools/box-net` are removed. Ready boxes run balenaOS
+  (`deploy/balena`); everyone else installs with `install.sh` or the Home
+  Assistant add-on. Core still reads `ftw-box.json` and leaves port 80 to
+  `ftw-box-net` on a card already flashed from this image (ADR 0007
+  decision 9). Before that it was proposed, tested in a container, in a VM
+  with simulated radios and on real Raspberry Pi 4s from 2 December 2026.
 - Date: 2026-12-01, amended 2026-12-09 and 2026-12-20
 - Decided by: Fredrik on 1 December 2026. He wants to hand out flashed
   Sourceful Energy Gateways (Raspberry Pi 4) that anyone can set up alone,
@@ -109,7 +114,6 @@ neighbour.
 
 ## Evidence before the status changes
 
-`make box-image-test` boots the image in a container and checks the first
-boot. The checklist in [The FTW box](../ftw-box.md#before-you-ship-an-image)
-needs a real Pi: the radio, the box's network, phones' sign-in pages and a
-first setup by someone who has never done one.
+The image was retired before a phone joined the box's own network on a
+real Pi after the fixes of 9 December. Its build, tests and hardware
+checklist stay in git history (srcfl/ftw#2241, #2459, #2486).
