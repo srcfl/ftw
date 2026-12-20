@@ -188,6 +188,17 @@ than every poll. Neither takes part in device-id resolution.
 A device that answers Modbus before its registers mean anything can call
 `host.set_warmup_s(seconds)` in `driver_init` to hold off the first poll.
 
+FTW learns the house's load and the site's PV from the meter, PV and battery
+drivers' readings. When such a driver's script changes, learning starts over,
+because a new script may scale or sign a reading differently. A driver can
+state `measurement_version = 1` in its `DRIVER` table to avoid that. FTW then
+keys learning on the driver's id and that number instead of the script's bytes,
+and keeps what it learned across releases that leave the readings alone. Raise
+the number whenever the scale, sign or meaning of a reading changes, or the
+models learn from the wrong numbers. Stating it for the first time changes the
+key, so learning starts over once. A driver that states no
+`measurement_version` restarts learning on every script change, as before.
+
 ## Where FTW loads a driver from
 
 A local file wins. Otherwise the owner's selected signed version runs while it

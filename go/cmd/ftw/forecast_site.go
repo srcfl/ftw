@@ -329,7 +329,8 @@ func (s *forecastSiteConfig) RefreshIdentity(now time.Time) bool {
 
 // forecastStaticRevision identifies what learned models depend on: meter,
 // zone, measurement options, weather settings, the measurement drivers and
-// their script content. A driver whose content was read is hashed with its
+// their script content, or the measurement version a script states. A driver
+// whose content was read is hashed with its
 // configured path (drivers/<name>.lua), not the release directory it resolved
 // to, so an update that only moves the scripts keeps the learning. Without a
 // content digest the resolved path stays, so a different script still resets.
@@ -371,7 +372,10 @@ func forecastScriptDigests(inputs []config.Driver) map[string]string {
 	return scripts
 }
 
-// forecastScriptDigest hashes the Lua bytes at the resolved path.
+// forecastScriptDigest identifies what a driver script measures. A script
+// that states DRIVER.measurement_version is identified by its id and that
+// version, so a release that changes the script but not its readings keeps
+// the learned models (#2088). Any other script is identified by its bytes.
 func forecastScriptDigest(path string) (string, error) {
 	// A relative path could name a different script from the one the host
 	// resolved.
@@ -390,15 +394,18 @@ func forecastScriptDigest(path string) (string, error) {
 	if !info.Mode().IsRegular() || info.Size() > 1<<20 {
 		return "", fmt.Errorf("invalid driver source size or type")
 	}
-	h := sha256.New()
-	n, err := io.Copy(h, io.LimitReader(f, (1<<20)+1))
+	data, err := io.ReadAll(io.LimitReader(f, (1<<20)+1))
 	if err != nil {
 		return "", err
 	}
-	if n > 1<<20 {
+	if len(data) > 1<<20 {
 		return "", fmt.Errorf("driver source exceeds size limit")
 	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	if entry := drivers.ParseCatalogSource(string(data)); entry.ID != "" && entry.MeasurementVersion > 0 {
+		return fmt.Sprintf("measurement:%s:%d", entry.ID, entry.MeasurementVersion), nil
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:]), nil
 }
 
 // forecastRevisionOf hashes the given driver entries and script digests.
