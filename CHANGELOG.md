@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.204.0
+
+### Minor Changes
+
+- 94ed1cf: Whoever runs a fleet of balena boxes can take it back from a bad release: name the release in `FTW_WITHDRAWN` and pin the fleet to the one before. Each box on that release starts the older one through the same trial and fallback as an update, with its settings, devices and history kept, and is not offered the bad one again. A box on another release is left alone.
+
+### Patch Changes
+
+- e159dbb: The FTW box image can be set up with the FTW app. The app finds the box over Bluetooth, gives it the home's Wi-Fi and pairs, as it does with the balenaOS image, also on a card without a label. While a phone sets the box up, the box no longer opens its own Wi-Fi network or restarts its Wi-Fi chip.
+- 2c757c9: When FTW looks for devices it now recognises SMA inverters (`sma` 2.3.0, `sma_pv` 1.2.0), Fronius (`fronius` 2.4.0) and a Victron GX device (`victron` 2.3.0), and picks the right one of the two SolarEdge drivers (`solaredge` 2.2.0, `solaredge_pv` 1.3.0). You no longer have to add them by hand or know their Unit ID.
+- 2eaa15f: FTW finds more of the devices in your home. It asks each inverter or meter what it is over one connection, waits for slow ones, and asks on the Unit ID the device uses. Before, a data logger that takes one connection at a time could turn FTW away, and the device was listed as unknown. A slow logger can also be added now: FTW said it did not answer when its first values took longer than 8 seconds.
+
 ## 0.203.0
 
 ### Minor Changes
