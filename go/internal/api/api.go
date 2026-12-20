@@ -227,6 +227,9 @@ type Deps struct {
 	// operator forced, including through config reload and an unknown grid
 	// reading. Nil means the latch is not wired.
 	OffGridHeld func() bool
+	// Standby is the standby guard on a box with site.standby_for. Nil on
+	// any other box.
+	Standby Standby
 	// OffGridForce holds the one-off forced charges (force_off_grid on the
 	// EV and V2X commands). Production wires the driver registry. Nil
 	// refuses every force.
@@ -493,6 +496,7 @@ func (s *Server) Route(r *http.Request) apiauth.RouteFacts {
 func (s *Server) routes() {
 	// ---- JSON endpoints ----
 	s.handle("GET  /api/health", Read, s.handleHealth)
+	s.handle("POST /api/standby", Actuate, s.handleStandbySet)
 	s.handle("GET  /api/status", Read, s.handleStatus)
 	s.handle("GET  /api/auth/status", Read, s.handleAuthStatus)
 	s.handle("POST /api/auth/login", Configure, s.handleAuthLogin)
@@ -879,6 +883,11 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"drivers_degraded": deg,
 		"drivers_offline":  off,
 		"drivers_faulted":  fault,
+	}
+	// standby: only on a standby box. Another standby reads it and never
+	// counts this box as a primary while it holds.
+	if s.deps.Standby != nil {
+		resp["standby"] = s.deps.Standby.Status()
 	}
 	// disk: the last nightly check of the disk itself. Damage is a problem
 	// of the box even while every device answers.

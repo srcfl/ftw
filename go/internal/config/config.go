@@ -831,6 +831,13 @@ type Site struct {
 	// Core reads it once at start (localzone.Use).
 	TimeZone string `yaml:"time_zone,omitempty" json:"time_zone,omitempty"`
 
+	// StandbyFor makes this box a standby for the primary box at this URL
+	// (http://<primary>:8080). A standby boots held and writes to no device
+	// until the owner moves control to it while the primary is down; it
+	// holds again on the primary's first healthy answer
+	// (docs/standby-failover.md). Core reads it once at start.
+	StandbyFor string `yaml:"standby_for,omitempty" json:"standby_for,omitempty"`
+
 	// SlewEnabled gates the external per-cycle ramp limiter. Both
 	// supported inverter families (Ferroamp, Sungrow) have their own
 	// internal power-ramp control loops; the external slew was
@@ -2155,6 +2162,9 @@ func (c *Config) Validate() error {
 	if c.Site.WatchdogTimeoutS < 0 {
 		return errors.New("site.watchdog_timeout_s must be >= 0")
 	}
+	if err := validStandbyFor(c.Site.StandbyFor); err != nil {
+		return err
+	}
 	if c.Site.SmoothingAlpha <= 0 || c.Site.SmoothingAlpha > 1 {
 		return errors.New("site.smoothing_alpha must be in (0, 1]")
 	}
@@ -2551,4 +2561,17 @@ func relDriverPath(baseDir, p string) string {
 		return p
 	}
 	return rel
+}
+
+// validStandbyFor accepts an empty value or the primary box's base URL:
+// http or https, a host, and nothing after the path.
+func validStandbyFor(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return errors.New("site.standby_for must be the primary box's address, like http://192.168.1.40:8080")
+	}
+	return nil
 }

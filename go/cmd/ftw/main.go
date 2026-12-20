@@ -706,6 +706,13 @@ func main() {
 	offGrid := newOffGridGuard()
 	// Every device-write path asks this one hold (actuation_hold.go).
 	hold := newActuationHold(offGrid, reg.OffGridAllows)
+	// A standby box holds from the first driver it starts, and every start
+	// holds again (standby_guard.go). Its readiness is wired once the
+	// control state exists.
+	if cfg.Site.StandbyFor != "" {
+		hold.standby = newStandbyGuard(cfg.Site.StandbyFor, nil)
+		slog.Warn("standby: this box holds and writes to no device", "primary", cfg.Site.StandbyFor)
+	}
 	reg.ActuationHeld = hold.Held
 	reg.HeldAllows = hold.HeldAllows
 	setupMeasurementAtBoot := cfg.MeasurementOnly()
@@ -2677,7 +2684,20 @@ func main() {
 	if homeAssistantIngressEnabled() {
 		caseRuntime = "home_assistant"
 	}
+	if hold.standby != nil {
+		hold.standby.ownReady = func() bool {
+			reason := siteDispatchNow(tel, cfg, cfgMu, ctrl, ctrlMu, time.Now()).Reason
+			return standbyOwnDevicesLive(tel.AllHealth(), time.Now()) &&
+				reason != siteDispatchMeterStale && reason != siteDispatchPhaseCurrentsStale
+		}
+		go hold.standby.Run(ctx)
+	}
+	var standbyAPI api.Standby
+	if hold.standby != nil {
+		standbyAPI = hold.standby
+	}
 	deps = &api.Deps{
+		Standby:          standbyAPI,
 		CommunityCases:   caseBox,
 		CommunityRuntime: caseRuntime,
 		GridState:        gridTracker,
@@ -3321,7 +3341,9 @@ func main() {
 			// grid that stand-down is the only charger write, apart from a
 			// charge the operator forced on one charger.
 			lpMgr.RollSchedules(tickNow.UTC())
-			if lpController != nil {
+			// A standby that holds ticks no charger at all: a stand-down is a
+			// write, and the primary owns the chargers.
+			if lpController != nil && !hold.StandbyHeld() {
 				lpController.SetStandDownReason(freshness.Reason)
 				lpController.SetOffGridHold(offGridHeld)
 				lpController.TickWithDispatch(ctx, tickNow, freshness.Allowed())
