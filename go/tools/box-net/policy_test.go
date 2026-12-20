@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -481,6 +483,68 @@ func TestAFailedJoinReopensTheNetworkWithTheReason(t *testing.T) {
 	}
 	if !ctl.RequestJoin("Hemma", "rätt-lösen", false) {
 		t.Fatal("a new join is refused after a failure")
+	}
+}
+
+// A phone over Bluetooth has the radio: FTW joins the home network through
+// it. An open network stays until then, and the chip is not restarted.
+func TestAPhoneOverBluetoothHasTheRadio(t *testing.T) {
+	f, c, ctl := setup(Snapshot{Radio: radioIdle}, coreRunning, testBox())
+	phone := false
+	ctl.phoneSetup = func() bool { return phone }
+	ctl.step(context.Background())
+	c.add(bareGrace)
+	ctl.step(context.Background())
+	equal(t, f.took(), "scan", startBox)
+
+	phone = true
+	c.add(apUnused) // would restart the chip
+	ctl.step(context.Background())
+	equal(t, f.took())
+
+	// The password was wrong: the phone asks for another, so the box's own
+	// network stays closed.
+	f.set(func(s *Snapshot) { s.Radio = radioIdle })
+	c.add(lossGrace)
+	ctl.step(context.Background())
+	equal(t, f.took())
+
+	// The phone gave up: the box is reached through its own network again.
+	phone = false
+	ctl.step(context.Background())
+	equal(t, f.took(), "scan", startBox)
+}
+
+func TestANewBoxOnACableLeavesTheRadioToAPhone(t *testing.T) {
+	f, _, ctl := setup(Snapshot{Radio: radioIdle, Cable: true, Uplinks: []Uplink{cable()}}, coreSetup, testBox())
+	phone := true
+	ctl.phoneSetup = func() bool { return phone }
+	ctl.step(context.Background())
+	equal(t, f.took())
+	phone = false
+	ctl.step(context.Background())
+	equal(t, f.took(), "scan", startBox)
+}
+
+func TestSetupLockOfAHungFTWDoesNotKeepTheRadio(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "setup.lock")
+	now := time.Now()
+	held := setupLock(path, func() time.Time { return now })
+	if held() {
+		t.Fatal("held with no file")
+	}
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, now, now); err != nil {
+		t.Fatal(err)
+	}
+	if !held() {
+		t.Fatal("not held while FTW has the file")
+	}
+	now = now.Add(setupLockMost)
+	if held() {
+		t.Fatalf("still held %v later", setupLockMost)
 	}
 }
 

@@ -68,6 +68,20 @@ check "FTW waits for its owner with the label's code" \
   in_box sh -c 'curl -fsS http://127.0.0.1:8080/api/claim | grep -q "\"fromLabel\":true"'
 check "FTW is unclaimed: no house password" \
   in_box sh -c 'curl -fsS http://127.0.0.1:8080/api/claim | grep -qv "\"owner\""'
+# The FTW app over Bluetooth: the container has no radio, so these are what
+# the box needs to be found and to join the Wi-Fi a phone gives it.
+check "FTW may use Bluetooth" in_box sh -c 'id -nG ftw | grep -qw bluetooth'
+check "Bluetooth is on and starts with the box" \
+  in_box sh -c 'systemctl is-enabled -q bluetooth.service && ! grep -qv "^0$" /var/lib/systemd/rfkill/*:bluetooth'
+check "a phone that forgot the box may pair again" in_box grep -qx "JustWorksRepairing = always" /etc/bluetooth/main.conf
+check "FTW may join a Wi-Fi network" \
+  in_box sh -c 'runuser -u ftw -- nmcli -t -f PERMISSION,VALUE general permissions | grep -qx "org.freedesktop.NetworkManager.settings.modify.system:yes"'
+check "FTW may not open a Wi-Fi network" \
+  in_box sh -c '! runuser -u ftw -- nmcli -t -f PERMISSION,VALUE general permissions | grep -qx "org.freedesktop.NetworkManager.wifi.share.protected:yes"'
+check "FTW tells ftw-box-net when a phone sets the box up" \
+  in_box sh -c 'systemctl show -p Environment ftw.service | grep -q "FTW_SETUP_LOCK=/run/ftw/setup.lock" && [ "$(stat -c %U:%a /run/ftw)" = ftw:755 ]'
+check "a box without a label waits for its owner too" \
+  in_box sh -c '[ "$(stat -c %U:%a /var/lib/ftw/claim-link)" = ftw:600 ] && grep -qx on /var/lib/ftw/claim-link'
 check "port 80 sends ftw.local to FTW" \
   in_box sh -c 'curl -s -o /dev/null -w %{redirect_url} -H "Host: ftw.local" http://127.0.0.1/setup | grep -qx "http://ftw.local:8080/setup"'
 check "ftw-box-net runs as ftw-net" \

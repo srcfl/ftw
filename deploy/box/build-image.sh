@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds the FTW box image: Raspberry Pi OS Lite (64-bit) with FTW installed
-# the way scripts/install.sh installs it, and ftw-box-net for the first
-# connection. See docs/ftw-box.md.
+# the way scripts/install.sh installs it, so the FTW app finds it over
+# Bluetooth, and ftw-box-net for a first connection without the app. See
+# docs/ftw-box.md.
 #
 #   sudo deploy/box/build-image.sh --tag v0.175.0-beta.1 --box-net PATH
 #
@@ -165,6 +166,19 @@ chmod 0755 "$work/ftw-launcher"
 "$work/ftw-launcher" -root "$stage" init "$tag"
 "$work/ftw-launcher" -root "$stage" status >/dev/null
 in_image useradd --system --user-group --home-dir /var/lib/ftw --no-create-home ftw
+# The app beside a new box finds it over Bluetooth, and gives it the home's
+# Wi-Fi. The polkit rule for that, 50-ftw-wifi.rules, is in rootfs.
+in_image usermod -a -G bluetooth ftw
+bluez_conf="$mnt/etc/bluetooth/main.conf"
+sed -i -E 's/^[#[:space:]]*JustWorksRepairing[[:space:]]*=.*/JustWorksRepairing = always/' "$bluez_conf"
+grep -qx 'JustWorksRepairing = always' "$bluez_conf" ||
+  die "the base image's $(basename "$bluez_conf") has no JustWorksRepairing; a phone that forgot the box could not pair again"
+# A new box waits for its owner from its first start, with or without a
+# label: the answer install.sh would have asked for.
+in_image install -d -m 0700 -o ftw -g ftw /var/lib/ftw
+echo on > "$mnt/var/lib/ftw/claim-link"
+in_image chown ftw:ftw /var/lib/ftw/claim-link
+in_image chmod 0600 /var/lib/ftw/claim-link
 install -d -m 0755 "$mnt/opt/ftw"
 cp -a "$stage/." "$mnt/opt/ftw/"
 install -m 0755 "$work/ftw-launcher" "$mnt/opt/ftw/ftw-launcher"
@@ -209,6 +223,10 @@ mkdir -p "$mnt/var/lib/systemd/rfkill"
 for key in platform-fe300000.mmcnr:wlan platform-3f300000.mmcnr:wlan; do
   echo 0 > "$mnt/var/lib/systemd/rfkill/$key"
 done
+# The same for Bluetooth, on every model the base image knows.
+bluetooth_keys=("$mnt"/var/lib/systemd/rfkill/*:bluetooth)
+[[ -e "${bluetooth_keys[0]}" ]] || die "the base image names no Bluetooth radio; it may start switched off"
+for key in "${bluetooth_keys[@]}"; do echo 0 > "$key"; done
 
 {
   echo "FTW_BOX_BUILT=$(date -u +%Y-%m-%dT%H:%M:%SZ)"

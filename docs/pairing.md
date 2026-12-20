@@ -122,9 +122,11 @@ always` in `/etc/bluetooth/main.conf` (proposed), as BlueZ otherwise refuses a
 new pairing while it keeps the old bond; the bond gives a phone nothing, since
 owning the box goes through the app's own keys. Where NetworkManager and polkit run, the installer
 lets the `ftw` account save and join a Wi-Fi network and nothing more
-(`/etc/polkit-1/rules.d/50-ftw-wifi.rules`); on the box image that right
-belongs to its network service alone, so there the box should hand the
-network to it instead (open). On a box installed earlier run
+(`/etc/polkit-1/rules.d/50-ftw-wifi.rules`). The box image
+([ftw-box.md](ftw-box.md)) is set up the same way. Its own network service,
+`ftw-box-net`, uses the same Wi-Fi radio, so while a phone sets the box up
+Core holds a file (`FTW_SETUP_LOCK=/run/ftw/setup.lock`) and the service
+leaves the radio alone. On a box installed earlier run
 `sudo usermod -a -G bluetooth ftw`, `sudo rfkill unblock bluetooth` and
 restart FTW. `journalctl -u ftw` says in a line that starts `nearby:` when
 the box is on the air, when it has gone off the air and why Bluetooth is

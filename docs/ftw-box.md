@@ -1,15 +1,28 @@
 # The FTW box
 
 An FTW box is a Raspberry Pi with FTW already on its memory card, such as a
-Sourceful Energy Gateway. Its label carries its name, `FTW-<id>`, its claim
-code, and the password of the Wi-Fi network it opens for setup. Why it works
+Sourceful Energy Gateway. You set it up with the FTW app, over Bluetooth. A
+box may also have a label with its name, `FTW-<id>`, its claim code, and the
+password of a Wi-Fi network it opens for setup without the app. Why it works
 this way: [ADR 0013](adr/0013-ftw-box.md) and
 [ADR 0014](adr/0014-claim-a-box-through-ftw-cloud.md).
 
 ## Start the box
 
-**With a cable (best).** Plug the network cable into your router, then plug
-in the power. Scan the label's first QR code and choose ChatGPT, Claude or
+Plug a network cable from your router into the box if you can, then plug in
+the power. Get the FTW app for iPhone or Android:
+[ftw.energy/box](https://ftw.energy/box) has the links and shows each step.
+
+**With the app (best).** Stand beside the box, open the app and choose
+**Discover FTW box**. The app connects over Bluetooth, gives the box your
+Wi-Fi if it has no cable, makes your phone the box's owner, and looks for
+the inverter and meters in your home. The box is on the air for a minute and
+a half after it starts, and for as long as a phone is there. Not found? Pull
+the power, plug it in again and look within that time.
+
+## With a label and an assistant
+
+**With a cable.** Scan the label's first QR code and choose ChatGPT, Claude or
 another assistant. The code takes you to FTW Cloud's claim page, which
 carries the claim code to your assistant; or give the assistant the code
 printed under it when it asks. Your assistant then sets up the box with you,
@@ -33,6 +46,11 @@ Then claim the box as with a cable: scan the label's first QR code and choose
 your assistant. If you would rather click, the box's own page at
 `http://ftw.local` sets it up step by step; see
 [Set up your home](install.md#set-up-your-home).
+
+The two ways share one radio. While a phone sets the box up over Bluetooth,
+the box neither opens its own network nor restarts its Wi-Fi chip. It opens
+the network again three minutes after the phone has left, if it still has no
+other.
 
 ## If it does not open
 
@@ -144,19 +162,26 @@ on Linux the image targets use `sudo` instead.
    code: keep it private. A reflashed card gets its old label back with
    `provision.py --id <id> --password <password> --claim <code>`.
 
-A card without `ftw-box.json` still works on a cable; it just never opens
-its own network, and it waits for its owner only if `install.sh` said so.
+A card without `ftw-box.json`, such as one made from a downloaded image, is
+set up with the app or on a cable. It waits for its owner as a labelled box
+does, with a claim code of its own; it just never opens its own network.
 
 ### Before you ship an image
 
 `make box-image-test` covers what a container can: FTW's setup page,
-port 80, no SSH, no login, the firewall, first-boot keys.
+port 80, what Bluetooth setup needs, no SSH, no login, the firewall,
+first-boot keys.
 `make box-wifi-test` runs `ftw-box-net` with NetworkManager in a Debian VM
 with simulated radios: the box's own network, a phone's sign-in check,
 DNS, a wrong and a right home password, port 80 and a lost router. Run it
 after any change to `go/tools/box-net` or `deploy/box/rootfs`. On a real
 Pi, check:
 
+- [ ] Without a label and without a cable: the app on an iPhone and on an
+      Android phone finds the box, gives it the home Wi-Fi and ends on the
+      home screen with live values.
+- [ ] The same with a label, while `FTW-<id>` is open; and a wrong Wi-Fi
+      password first, then the right one, without leaving the app.
 - [ ] With a cable: `http://ftw.local` opens FTW's setup page from a
       Mac, an iPhone and an Android phone.
 - [ ] With a cable and FTW still new: `FTW-<id>` appears; its page shows

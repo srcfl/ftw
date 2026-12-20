@@ -5,7 +5,7 @@
   through the box's network on 2 December. After the fixes of 9 December
   the box's network came up at every start, but no phone has joined it
   since those fixes.
-- Date: 2026-12-01, amended 2026-12-09
+- Date: 2026-12-01, amended 2026-12-09 and 2026-12-20
 - Decided by: Fredrik on 1 December 2026. He wants to hand out flashed
   Sourceful Energy Gateways (Raspberry Pi 4) that anyone can set up alone,
   by cable first, with Wi-Fi as the fallback, with no open SSH, and with
@@ -92,6 +92,12 @@ neighbour.
     `ftw-reset.txt` there turns the house password off and starts the
     claim over. FTW never updates itself (Fredrik, 9 December 2026); the
     owner chooses when.
+11. **The app comes first** (David, 20 December 2026). The image is handed
+    out beside the balenaOS one, and both are set up the same way: the FTW
+    app finds the box over Bluetooth, gives it the home's Wi-Fi and pairs.
+    It works without a label. The box's own network stays as the way in
+    without the app. Both use the box's one Wi-Fi radio, so `ftw-box-net`
+    leaves it alone while a phone sets the box up (`FTW_SETUP_LOCK`).
 
 ## Not decided here
 
