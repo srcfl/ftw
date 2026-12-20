@@ -45,6 +45,7 @@ type Config struct {
 	DeviceRepository *DeviceRepository  `yaml:"device_repository,omitempty" json:"device_repository,omitempty"`
 	OCPP             *OCPP              `yaml:"ocpp,omitempty" json:"ocpp,omitempty"`
 	Setup            *Setup             `yaml:"setup,omitempty" json:"setup,omitempty"`
+	Standby          *Standby           `yaml:"standby,omitempty" json:"standby,omitempty"`
 	ForecastPriors   *ForecastPriors    `yaml:"forecast_priors,omitempty" json:"forecast_priors,omitempty"`
 
 	// LoadWarnings collects recoverable problems Parse repaired instead of
@@ -2030,6 +2031,9 @@ func (c *Config) Validate() error {
 	c.NormalizeUnits()
 	c.dropZeroBatteryCeilings()
 	if err := c.validateSetup(); err != nil {
+		return err
+	}
+	if err := c.Standby.Validate(); err != nil {
 		return err
 	}
 	if err := c.normalizeLoadpointSteps(); err != nil {
