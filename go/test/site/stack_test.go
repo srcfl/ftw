@@ -24,7 +24,8 @@ const ocppPass = "sim-ocpp-rig-20261021"
 
 // lane is the first of the 100 ports one rig uses on 127.0.0.1. The house
 // (device-simulator's headless run) takes base+0 to base+59; FTW takes
-// base+90 (API) and base+91 (OCPP).
+// base+90 (API) and base+91 (OCPP). f1-standby puts a second Core on
+// base+92 and its Modbus proxies from base+94 (scenarios_standby_test.go).
 type lane int
 
 func (l lane) simHTTP() int { return int(l) }
