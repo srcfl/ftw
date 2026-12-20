@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -107,6 +108,74 @@ func TestTakeImageLeavesSlotsThatMovedPastTheImage(t *testing.T) {
 				t.Fatal("an image release that is not taken was unpacked")
 			}
 		})
+	}
+}
+
+// A fleet goes back from a bad release: the image carries the release before,
+// and only a box on the bad one takes it.
+func TestTakeImageTakesABoxOffAWithdrawnRelease(t *testing.T) {
+	const bad, good = "v0.166.0-beta.1", "v0.165.0"
+	for _, tc := range []struct {
+		name  string
+		image string
+		slots Slots
+		next  string // staged afterwards
+	}{
+		{"updated from the good one", good, Slots{Current: bad, Previous: good}, good},
+		{"flashed with the bad one", good, Slots{Current: bad}, good},
+		{"an earlier failure of something else", good, Slots{Current: bad, LastFailed: "v0.164.0"}, good},
+		{"went back by hand", good, Slots{Current: good, Previous: bad}, ""},
+		{"never had it", good, Slots{Current: "v0.164.0"}, good},
+		{"already on a later release", good, Slots{Current: "v0.166.0-beta.2", Previous: bad}, ""},
+		{"an update to it was on its way", good, Slots{Current: good, Next: bad}, ""},
+		{"the good one does not start here", good, Slots{Current: bad, LastFailed: good}, ""},
+		{"the image still carries the bad one", bad, Slots{Current: bad}, ""},
+		{"an older box, the image still carries the bad one", bad, Slots{Current: good}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			m := Manager{Root: root}
+			dir := image(t, tc.image)
+			for _, tag := range []string{tc.slots.Current, tc.slots.Previous, tc.slots.Next} {
+				if tag == tc.image {
+					// The same published package, as on a real box.
+					archive := filepath.Join(dir, "ftw-linux-"+runtime.GOARCH+".tar.gz")
+					if err := m.InstallArchive(context.Background(), tag, archive, archive+".sha256"); err != nil {
+						t.Fatal(err)
+					}
+				} else if tag != "" {
+					release(t, root, tag)
+				}
+			}
+			if err := m.locked(func() error { return m.writeLocked(tc.slots) }); err != nil {
+				t.Fatal(err)
+			}
+			note, err := m.TakeImage(context.Background(), dir, bad)
+			if err != nil {
+				t.Fatal(err)
+			}
+			state, err := m.Read()
+			if err != nil || state.Current != tc.slots.Current || state.Next != tc.next {
+				t.Fatalf("slots %+v %v after %q, want next %q", state, err, note, tc.next)
+			}
+			want := tc.next
+			if want == "" {
+				want = tc.slots.Current
+			}
+			if _, tag, trial, err := m.Select(); err != nil || tag != want || trial != (tc.next != "") {
+				t.Fatalf("the next start runs %s (trial %t), %v; want %s", tag, trial, err, want)
+			}
+		})
+	}
+}
+
+func TestWithdrawnReadsTagsAndSaysWhatIsNone(t *testing.T) {
+	tags, unknown := Withdrawn(" v0.166.0-beta.1,v0.166.0\n 0.165.0 latest ")
+	if !slices.Equal(tags, []string{"v0.166.0-beta.1", "v0.166.0"}) || !slices.Equal(unknown, []string{"0.165.0", "latest"}) {
+		t.Fatalf("tags %q, unknown %q", tags, unknown)
+	}
+	if tags, unknown := Withdrawn(""); tags != nil || unknown != nil {
+		t.Fatalf("nothing set: %q %q", tags, unknown)
 	}
 }
 

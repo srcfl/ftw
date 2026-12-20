@@ -68,6 +68,7 @@ import (
 	modbuscli "github.com/srcfl/ftw/go/internal/modbus"
 	"github.com/srcfl/ftw/go/internal/mpc"
 	mqttcli "github.com/srcfl/ftw/go/internal/mqtt"
+	"github.com/srcfl/ftw/go/internal/nativeupdate"
 	"github.com/srcfl/ftw/go/internal/notifications"
 	"github.com/srcfl/ftw/go/internal/nova"
 	"github.com/srcfl/ftw/go/internal/ocpp"
@@ -2452,7 +2453,9 @@ func main() {
 			fixReleaseURL = mirror + "/download"
 			slog.Warn("selfupdate: fix builds come from a mirror", "url", mirror)
 		}
+		withdrawn, _ := nativeupdate.Withdrawn(os.Getenv(nativeupdate.WithdrawnVar))
 		selfUpdater = selfupdate.New(selfupdate.Config{
+			Withdrawn:          withdrawn,
 			CurrentVersion:     current,
 			CurrentStateSchema: state.SchemaVersion,
 			StatusPath:         filepath.Join(nativeRoot, "update-status.json"),

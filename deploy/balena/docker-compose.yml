@@ -11,10 +11,12 @@
 # FTW_VERSION starts it once on every box that runs an older one, as a trial
 # that falls back as an update does. The slots, not the image, say what a box
 # runs: an older FTW_VERSION changes nothing on a box that updated past it,
-# so a box goes back with `ftw rollback`, not with a deploy. Nor does a
-# deploy bring a release that changes stored data, which `ftw update` does
-# not take either (docs/self-update.md); the box's log then says the image
-# release was not taken.
+# so a box goes back with `ftw rollback`, not with a deploy. To take the
+# whole fleet off a bad release, name that release in the fleet variable
+# FTW_WITHDRAWN and pin the fleet to the one before (docs/self-update.md,
+# Take a balena fleet back). Nor does a deploy bring a release that changes
+# stored data, which `ftw update` does not take either; the box's log then
+# says the image release was not taken.
 #
 # Data lives in the ftw-data volume and survives releases. Open
 # http://ftw.local/setup on a new device, or set it up from the FTW

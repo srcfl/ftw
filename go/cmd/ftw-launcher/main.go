@@ -122,7 +122,11 @@ func run(root, config, userDrivers, image string, args []string, execFn execFunc
 // takeImage runs at every container start. Only a box with no usable slots
 // stops on its error; one that runs keeps the release it has.
 func takeImage(manager nativeupdate.Manager, image string) error {
-	note, err := manager.TakeImage(context.Background(), image)
+	withdrawn, unknown := nativeupdate.Withdrawn(os.Getenv(nativeupdate.WithdrawnVar))
+	if len(unknown) > 0 {
+		fmt.Fprintf(os.Stderr, "ftw-launcher: %s names no release with %q\n", nativeupdate.WithdrawnVar, unknown)
+	}
+	note, err := manager.TakeImage(context.Background(), image, withdrawn...)
 	if note != "" {
 		fmt.Fprintln(os.Stderr, "ftw-launcher:", note)
 	}

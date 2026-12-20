@@ -43,7 +43,7 @@ balena deploy "$fleet" --source "$work/stage" --build --nocache -n ftw-balena \
 # ftw-launcher installs Core from the package in /app/image.
 got=$(docker run --rm --entrypoint sha256sum ftw-balena_ftw:latest /app/image/ftw-linux-arm64.tar.gz | cut -c1-64)
 if [ "$want" != "$got" ]; then
-	echo "the image holds another package than the release: pin the fleet to its earlier release; a device that started this one goes back with ftw rollback" >&2
+	echo "the image holds another package than the release: take the fleet back (docs/self-update.md, Take a balena fleet back)" >&2
 	exit 1
 fi
 echo "$fleet gets FTW $version, the published package"

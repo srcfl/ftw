@@ -184,6 +184,34 @@ the same way, so a fleet deploy with a newer `FTW_VERSION` is such a
 rebuild; a box goes back with `ftw rollback`, not with an older deploy. See
 [Docker](native-beta.md#docker).
 
+### Take a balena fleet back
+
+When a release turns out bad, name it in `FTW_WITHDRAWN` and pin the fleet to
+the balena release it ran before. Two commands, one right after the other:
+
+```bash
+balena env set FTW_WITHDRAWN v0.166.0-beta.1 --fleet <org>/<fleet> --service ftw
+balena fleet pin <org>/<fleet> <commit of the earlier balena release>
+```
+
+Each box that runs the named release starts the image's older one, once as a
+trial that falls back if it does not start, as an update does. Settings,
+devices and history stay. A box that has already moved on to a later release
+is left alone, and Core no longer offers the named release on any box in the
+fleet. Several releases are separated by spaces.
+
+- The launcher in the image a box goes back to must know `FTW_WITHDRAWN`. It
+  comes with the release, so a fleet can go back to the first release that
+  has it, and no further this way. Before its first release with
+  `ftw-launcher` a fleet ran Core straight from the image, so there the pin
+  alone is enough.
+- A release that changes stored data cannot be left this way. The box stays
+  on it and the log says so.
+- A box that is offline goes back when it next gets the fleet's release.
+- Deploy the corrected release as usual, and let the fleet follow it again
+  with `balena fleet track-latest`. `FTW_WITHDRAWN` may stay: it names the
+  bad release and nothing else.
+
 Core, the compiled Energyplan worker and the Lua drivers pinned in
 `drivers/BUNDLED_SOURCE.json` ship in one package, so `ftw update` and
 `ftw rollback` move the drivers with Core. Core validates plans and keeps its
