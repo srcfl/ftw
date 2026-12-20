@@ -121,6 +121,9 @@ type Config struct {
 	// Storage says why the box cannot keep what it measures, for health.get,
 	// or nil while it can. Nil leaves it out.
 	Storage func() *HealthStorage
+	// StandbyHealth is a standby box's state for health.get, or nil on a
+	// box that is no standby. Nil leaves it out.
+	StandbyHealth func() *HealthStandby
 	// Journal serves events.get: the control journal and notifications.
 	Journal   JournalSource
 	Redactor  func() *redact.Redactor
