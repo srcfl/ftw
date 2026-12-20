@@ -241,7 +241,9 @@ func TestPruneKeepsTheOwnersBackupsAndAllOfThemWhileTheDiskIsDamaged(t *testing.
 
 func TestBackupListSaysWhereTheScheduleStands(t *testing.T) {
 	r := newScheduleRig(t)
-	last := time.Now().AddDate(0, 0, -2)
+	// The API carries milliseconds: compare against what it can say, or a
+	// run in the backup hours sees next a few hundred microseconds early.
+	last := time.Now().AddDate(0, 0, -2).Truncate(time.Millisecond)
 	r.remember(t, last)
 	for _, c := range []struct {
 		disk     string
