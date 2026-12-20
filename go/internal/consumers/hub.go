@@ -210,6 +210,12 @@ type Hub struct {
 	rest    *RestPhases
 	next    map[string][]Window
 	score   []LeadScore
+
+	// registrySeq numbers each record of the reported parts; saveMu and
+	// savedSeq keep an earlier record from overwriting a later one.
+	registrySeq uint64
+	saveMu      sync.Mutex
+	savedSeq    uint64
 }
 
 // NewHub returns a hub that keeps the reported parts in persist (nil keeps
@@ -284,8 +290,19 @@ func (h *Hub) restore() {
 	}
 }
 
-// saveRegistryLocked returns the reported parts' record to keep.
-func (h *Hub) registryLocked() string {
+// registryLocked returns the reported parts' record to keep, numbered so
+// that a later record is never overwritten by an earlier one.
+func (h *Hub) registryLocked() savedRegistry {
+	h.registrySeq++
+	return savedRegistry{seq: h.registrySeq, js: h.registryJSONLocked()}
+}
+
+type savedRegistry struct {
+	seq uint64
+	js  string
+}
+
+func (h *Hub) registryJSONLocked() string {
 	list := []registered{}
 	for _, p := range h.parts {
 		if !p.configured {
@@ -297,11 +314,17 @@ func (h *Hub) registryLocked() string {
 	return string(js)
 }
 
-func (h *Hub) keep(registry string) {
-	if h.persist == nil || registry == "" {
+func (h *Hub) keep(registry savedRegistry) {
+	if h.persist == nil || registry.js == "" {
 		return
 	}
-	if err := h.persist.SaveConfig(registryKey, registry); err != nil {
+	h.saveMu.Lock()
+	defer h.saveMu.Unlock()
+	if registry.seq <= h.savedSeq {
+		return
+	}
+	h.savedSeq = registry.seq
+	if err := h.persist.SaveConfig(registryKey, registry.js); err != nil {
 		slog.Warn("consumers: keep reported parts", "err", err)
 	}
 }
@@ -318,7 +341,9 @@ func (h *Hub) Configure(cfgs []Config) {
 		}
 		p, ok := h.parts[c.Name]
 		if !ok {
-			if len(h.parts) >= MaxParts {
+			// A configured part goes before one that only reported: the
+			// configuration allows at most MaxParts.
+			if len(h.parts) >= MaxParts && !h.dropReportedLocked(c.Name) {
 				slog.Warn("consumers: too many parts; ignoring", "consumer", c.Name, "max", MaxParts)
 				continue
 			}
@@ -354,6 +379,24 @@ func (h *Hub) Configure(cfgs []Config) {
 	h.changed(reasons)
 }
 
+// dropReportedLocked forgets the last reported part by name to make room
+// for the configured part name. It says whether it made room.
+func (h *Hub) dropReportedLocked(name string) bool {
+	victim := ""
+	for n, p := range h.parts {
+		if !p.configured && n > victim {
+			victim = n
+		}
+	}
+	if victim == "" {
+		return false
+	}
+	slog.Warn("consumers: forgetting a reported part to make room for a configured one",
+		"forgotten", victim, "consumer", name, "max", MaxParts)
+	delete(h.parts, victim)
+	return true
+}
+
 // Report takes what a part says over the local API or Home Assistant.
 func (h *Hub) Report(name string, in Input, now time.Time) (Status, error) {
 	if err := ValidName(name); err != nil {
@@ -378,7 +421,7 @@ func (h *Hub) Report(name string, in Input, now time.Time) (Status, error) {
 		p = &part{name: name, kind: KindOther, onW: DefaultOnW}
 		h.parts[name] = p
 	}
-	registry := ""
+	var registry savedRegistry
 	if !p.configured && (!known || pi.hasKind && pi.kind != p.kind || pi.phases != nil && !slices.Equal(pi.phases, p.phases)) {
 		if pi.hasKind {
 			p.kind = pi.kind
@@ -395,8 +438,12 @@ func (h *Hub) Report(name string, in Input, now time.Time) (Status, error) {
 		reasons = append(reasons, h.updateRunLocked(p, nowMs)...)
 	}
 	if pi.forecast != nil {
+		// Only a forecast that says something new replans: a part may
+		// repeat its forecast with every reading.
+		if !pi.forecast.same(p.own) {
+			reasons = append(reasons, "consumer_forecast")
+		}
 		p.own = pi.forecast
-		reasons = append(reasons, "consumer_forecast")
 	}
 	st := h.statusLocked(p, nowMs)
 	h.mu.Unlock()
@@ -406,8 +453,9 @@ func (h *Hub) Report(name string, in Input, now time.Time) (Status, error) {
 }
 
 // ReportJSON takes a Report's body, as an MQTT payload. An empty payload
-// clears the part.
-func (h *Hub) ReportJSON(name string, payload []byte, now time.Time) error {
+// clears the part. A stored payload, which the broker keeps and replays, is
+// of an unknown time: what it says the part draws is not taken as live.
+func (h *Hub) ReportJSON(name string, payload []byte, stored bool, now time.Time) error {
 	if len(bytes.TrimSpace(payload)) == 0 {
 		h.Clear(name, false, now)
 		return nil
@@ -415,6 +463,9 @@ func (h *Hub) ReportJSON(name string, payload []byte, now time.Time) error {
 	in, err := DecodeInput(payload)
 	if err != nil {
 		return err
+	}
+	if stored {
+		in.PowerW, in.PhaseW = nil, nil
 	}
 	_, err = h.Report(name, in, now)
 	return err
@@ -488,7 +539,7 @@ func (h *Hub) Clear(name string, forget bool, now time.Time) bool {
 	h.mu.Lock()
 	p, ok := h.parts[name]
 	var reasons []string
-	registry := ""
+	var registry savedRegistry
 	if ok {
 		h.advanceLocked(p, nowMs)
 		if p.own != nil {

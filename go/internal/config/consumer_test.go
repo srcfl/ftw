@@ -46,6 +46,19 @@ func TestConsumerValidates(t *testing.T) {
 	}
 }
 
+func TestConsumerCannotBeCountedApart(t *testing.T) {
+	battery := consumerConfig(&Consumer{Kind: "other"}, false)
+	battery.Drivers[len(battery.Drivers)-1].BatteryCapacityWh = 10_000
+	if err := battery.Validate(); err == nil || !strings.Contains(err.Error(), "battery cannot be a consumer") {
+		t.Fatalf("battery: err = %v", err)
+	}
+	charger := consumerConfig(&Consumer{Kind: "ev_charger"}, false)
+	charger.Loadpoints = []Loadpoint{{ID: "garage", DriverName: charger.Drivers[len(charger.Drivers)-1].Name}}
+	if err := charger.Validate(); err == nil || !strings.Contains(err.Error(), "cannot be a consumer") {
+		t.Fatalf("loadpoint: err = %v", err)
+	}
+}
+
 func TestConsumerMeters(t *testing.T) {
 	cfg := consumerConfig(&Consumer{Kind: "sauna", RunMinutes: 90, OnW: 500, Phases: []int{1}}, false)
 	cfg.Drivers = append(cfg.Drivers,
@@ -56,6 +69,8 @@ func TestConsumerMeters(t *testing.T) {
 	want := []consumers.Config{
 		{Name: "bastu", Kind: consumers.KindSauna, RunMinutes: 90, OnW: 500, Phases: []int{1}},
 		{Name: "nibe", Kind: consumers.KindHeatPump, PowerMetric: "hp_power_w"},
+		// A disabled driver's part stays, so its learning is kept.
+		{Name: "off", Kind: consumers.KindOther},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("meters = %+v", got)

@@ -399,8 +399,11 @@ func TestVehicleJSONLeavesOutWhereTheCarIs(t *testing.T) {
 
 type topicMessage struct {
 	commandMessage
-	topic string
+	topic    string
+	retained bool
 }
+
+func (m topicMessage) Retained() bool { return m.retained }
 
 func (m topicMessage) Topic() string { return m.topic }
 
@@ -410,7 +413,7 @@ func TestConsumerAnnouncementTopic(t *testing.T) {
 	var got []string
 	cli := &commandClient{handlers: map[string]paho.MessageHandler{}}
 	b := &Bridge{topicPrefix: "ftw", client: cli, cb: CommandCallbacks{
-		AnnounceConsumer: func(name string, payload []byte) error {
+		AnnounceConsumer: func(name string, payload []byte, _ bool) error {
 			got = append(got, name+"="+string(payload))
 			return nil
 		},
@@ -420,7 +423,7 @@ func TestConsumerAnnouncementTopic(t *testing.T) {
 	if handler == nil {
 		t.Fatal("no consumer topic subscribed")
 	}
-	handler(cli, topicMessage{commandMessage{payload: []byte(`{"kind":"heat_pump"}`)}, "ftw/cmd/consumer/nibe"})
+	handler(cli, topicMessage{commandMessage: commandMessage{payload: []byte(`{"kind":"heat_pump"}`)}, topic: "ftw/cmd/consumer/nibe"})
 	if len(got) != 1 || got[0] != `nibe={"kind":"heat_pump"}` {
 		t.Fatalf("callback saw %v", got)
 	}

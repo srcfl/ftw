@@ -246,7 +246,11 @@ func TestTrackerForecastsAndArchivesTheParts(t *testing.T) {
 		t.Fatal(err)
 	}
 	champion, withParts := primarySeries(t, issue, "champion"), primarySeries(t, issue, "parts")
-	if withParts.Points[0].LoadW != champion.Points[0].LoadW-200+2000 {
-		t.Fatalf("parts series load = %.0f W, champion %.0f W", withParts.Points[0].LoadW, champion.Points[0].LoadW)
+	// The in-flight slot carries the measured load, with what runs in it.
+	if withParts.Points[0].LoadW != champion.Points[0].LoadW {
+		t.Fatalf("in-flight parts series load = %.0f W, champion %.0f W", withParts.Points[0].LoadW, champion.Points[0].LoadW)
+	}
+	if withParts.Points[1].LoadW != champion.Points[1].LoadW-200+2000 {
+		t.Fatalf("parts series load = %.0f W, champion %.0f W", withParts.Points[1].LoadW, champion.Points[1].LoadW)
 	}
 }

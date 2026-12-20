@@ -1065,8 +1065,10 @@ func (c *Config) ConsumerMeters() []consumers.Config {
 	if c == nil {
 		return nil
 	}
+	// A disabled driver's part stays listed, unmeasured, so what was learned
+	// of it is kept until its consumer block is removed.
 	for _, d := range c.Drivers {
-		if d.Consumer == nil || d.Disabled {
+		if d.Consumer == nil {
 			continue
 		}
 		kind, _ := consumers.ParseKind(d.Consumer.Kind)
@@ -2203,6 +2205,21 @@ func (c *Config) Validate() error {
 		}
 		if err := validateConsumer(d); err != nil {
 			return err
+		}
+	}
+	// A part is inside the household load. A loadpoint's charger or a
+	// battery is counted apart from it, so it cannot be a part too.
+	for _, d := range c.Drivers {
+		if d.Consumer == nil {
+			continue
+		}
+		if d.BatteryCapacityWh > 0 {
+			return fmt.Errorf("driver %q: a battery cannot be a consumer", d.Name)
+		}
+		for _, lp := range c.Loadpoints {
+			if lp.DriverName == d.Name {
+				return fmt.Errorf("driver %q: loadpoint %q's charger cannot be a consumer; FTW counts it apart from the household", d.Name, lp.ID)
+			}
 		}
 	}
 	if n := len(c.ConsumerMeters()); n > consumers.MaxParts {

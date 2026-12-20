@@ -281,14 +281,6 @@ type partsPredictor interface {
 	PredictParts(ctx context.Context, site forecastSite, slots []mpc.Slot, now time.Time, weather []state.ForecastPoint, away func(time.Time) bool) ([]consumers.SlotForecast, error)
 }
 
-func partsSpans(slots []mpc.Slot) []consumers.Span {
-	out := make([]consumers.Span, len(slots))
-	for i, s := range slots {
-		out[i] = consumers.Span{StartMs: s.StartMs, EndMs: s.StartMs + int64(s.LenMin)*60_000}
-	}
-	return out
-}
-
 // nextByName is what each part is expected to draw per slot, for its status.
 func nextByName(slots []mpc.Slot, f []consumers.SlotForecast, now time.Time) map[string][]consumers.Window {
 	out := map[string][]consumers.Window{}

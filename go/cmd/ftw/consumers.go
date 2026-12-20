@@ -37,7 +37,10 @@ func consumerReading(tel *telemetry.Store) consumers.ReadFunc {
 		if !ok {
 			return consumers.Reading{}, false
 		}
-		r := consumers.Reading{W: w, At: at}
+		r := consumers.Reading{W: w, At: at, PhaseW: meterPhases(tel, driver)}
+		if r.PhaseW != nil {
+			return r, true
+		}
 		var phases []float64
 		for _, name := range consumerPhaseMetrics {
 			pw, pat, ok := tel.LatestMetric(driver, name)
@@ -52,10 +55,39 @@ func consumerReading(tel *telemetry.Store) consumers.ReadFunc {
 	}
 }
 
+// meterPhases reads a meter reading's phase powers (l1_w..l3_w, as the
+// Shelly driver sends them); nil when it has none.
+func meterPhases(tel *telemetry.Store, driver string) []float64 {
+	r := tel.Get(driver, telemetry.DerMeter)
+	if r == nil {
+		return nil
+	}
+	var d struct {
+		L1 *float64 `json:"l1_w"`
+		L2 *float64 `json:"l2_w"`
+		L3 *float64 `json:"l3_w"`
+	}
+	if json.Unmarshal(r.Data, &d) != nil || d.L1 == nil || d.L2 == nil || d.L3 == nil {
+		return nil
+	}
+	out := []float64{*d.L1, *d.L2, *d.L3}
+	for _, w := range out {
+		if math.IsNaN(w) || math.IsInf(w, 0) || w < 0 {
+			return nil
+		}
+	}
+	return out
+}
+
+// evPhaseMaxW is the car charging above which the household's phases are
+// not read: a car often charges on one phase, and taking it as balanced
+// would teach the rest of the house an imbalance it does not have.
+const evPhaseMaxW = 100
+
 // householdPhases reads the household's draw on each phase: the site
-// meter's phase powers, less a third each of what the battery, PV and cars
-// add, which are taken as balanced. It reads only a live meter whose phase
-// powers add up to its total.
+// meter's phase powers, less a third each of what the battery and PV add,
+// which are taken as balanced. It reads only a live meter whose phase
+// powers add up to its total, and not while a car charges.
 func householdPhases(tel *telemetry.Store, site func() (string, telemetry.ForecastOptions)) consumers.SiteFunc {
 	return func() ([3]float64, time.Time, bool) {
 		meter, opts := site()
@@ -75,7 +107,7 @@ func householdPhases(tel *telemetry.Store, site func() (string, telemetry.Foreca
 			return [3]float64{}, time.Time{}, false
 		}
 		m := tel.ForecastMeasurementNow(meter, opts)
-		if !m.Valid {
+		if !m.Valid || math.Abs(m.EVW)+math.Abs(m.V2XW) >= evPhaseMaxW {
 			return [3]float64{}, time.Time{}, false
 		}
 		sum := *d.L1 + *d.L2 + *d.L3
@@ -103,8 +135,8 @@ func startConsumerInputs(ctx context.Context, tel *telemetry.Store, cfg *config.
 // on the same path as PUT /api/consumers/{name}.
 func withConsumerAnnouncements(cb ha.CommandCallbacks, hub *consumers.Hub) ha.CommandCallbacks {
 	if hub != nil {
-		cb.AnnounceConsumer = func(name string, payload []byte) error {
-			return hub.ReportJSON(name, payload, time.Now())
+		cb.AnnounceConsumer = func(name string, payload []byte, stored bool) error {
+			return hub.ReportJSON(name, payload, stored, time.Now())
 		}
 	}
 	return cb

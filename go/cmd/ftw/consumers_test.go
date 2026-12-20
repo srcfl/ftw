@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -51,10 +52,39 @@ func TestConsumerReadingFromDrivers(t *testing.T) {
 	}
 }
 
+// The Shelly driver sends its phases inside the meter reading.
+func TestConsumerReadingTakesTheMetersPhases(t *testing.T) {
+	tel := telemetry.NewStore()
+	tel.Update("bastu", telemetry.DerMeter, 6000, nil, json.RawMessage(`{"w":6000,"l1_w":6000,"l2_w":0,"l3_w":0}`))
+	tel.DriverHealthMut("bastu").RecordSuccess()
+	if r, ok := consumerReading(tel)("bastu", ""); !ok || len(r.PhaseW) != 3 || r.PhaseW[0] != 6000 || r.PhaseW[1] != 0 {
+		t.Fatalf("sauna = %+v %v", r, ok)
+	}
+}
+
+// A car that charges, often on one phase, keeps the household's phases
+// from being read.
+func TestHouseholdPhasesAreNotReadWhileACarCharges(t *testing.T) {
+	tel := telemetry.NewStore()
+	tel.Update("meter", telemetry.DerMeter, 3000, nil, json.RawMessage(`{"w":3000,"l1_w":1000,"l2_w":1000,"l3_w":1000}`))
+	tel.DriverHealthMut("meter").RecordSuccess()
+	site := func() (string, telemetry.ForecastOptions) { return "meter", telemetry.ForecastOptions{} }
+	read := householdPhases(tel, site)
+	if w, _, ok := read(); !ok || w[0] != 1000 {
+		t.Fatalf("household = %v %v", w, ok)
+	}
+	tel.Update("car", telemetry.DerEV, 3700, nil, nil)
+	tel.DriverHealthMut("car").RecordSuccess()
+	tel.Update("meter", telemetry.DerMeter, 6700, nil, json.RawMessage(`{"w":6700,"l1_w":4700,"l2_w":1000,"l3_w":1000}`))
+	if w, _, ok := read(); ok {
+		t.Fatalf("household = %v while the car charges", w)
+	}
+}
+
 func TestHomeAssistantReportsConsumers(t *testing.T) {
 	hub := consumers.NewHub(nil)
 	cb := withConsumerAnnouncements(ha.CommandCallbacks{}, hub)
-	if err := cb.AnnounceConsumer("nibe", []byte(`{"kind":"heat_pump","power_w":2800}`)); err != nil {
+	if err := cb.AnnounceConsumer("nibe", []byte(`{"kind":"heat_pump","power_w":2800}`), false); err != nil {
 		t.Fatal(err)
 	}
 	if got := hub.Statuses(time.Now()); len(got) != 1 || got[0].Kind != consumers.KindHeatPump || got[0].Live == nil {

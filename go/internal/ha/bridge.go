@@ -40,8 +40,9 @@ type CommandCallbacks struct {
 	SetBatteryCoversEV func(bool) error
 	// AnnounceConsumer takes what a consumer says it does, from
 	// <prefix>/cmd/consumer/<name>: the JSON body of PUT /api/consumers/{name}.
-	// An empty payload clears it. Nil leaves the topic unsubscribed.
-	AnnounceConsumer func(name string, payload []byte) error
+	// An empty payload clears it. Nil leaves the topic unsubscribed. stored
+	// is true for a retained message the broker replays, which may be old.
+	AnnounceConsumer func(name string, payload []byte, stored bool) error
 }
 
 // PlanSource is the minimal interface the bridge needs to read the MPC plan.
@@ -1052,9 +1053,10 @@ func (b *Bridge) subscribeCommands() {
 		prefix := b.cmdTopic("consumer") + "/"
 		b.client.Subscribe(prefix+"+", 0, func(_ paho.Client, m paho.Message) {
 			name := strings.TrimPrefix(m.Topic(), prefix)
-			// A stored announcement replays on reconnect; one whose time
-			// is over is refused there and only logged.
-			if err := b.cb.AnnounceConsumer(name, m.Payload()); err != nil {
+			// A stored announcement replays on reconnect: its draw is of
+			// an unknown time and is not taken as live; a forecast whose
+			// time is over is refused there and only logged.
+			if err := b.cb.AnnounceConsumer(name, m.Payload(), m.Retained()); err != nil {
 				slog.Warn("HA consumer announcement refused", "consumer", name, "err", err)
 			}
 		})

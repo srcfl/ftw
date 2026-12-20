@@ -148,6 +148,15 @@ type ownForecast struct {
 	endMs   int64 // when it says nothing more
 }
 
+// same says two forecasts say the same: the same windows, to the same
+// time.
+func (f *ownForecast) same(o *ownForecast) bool {
+	if f == nil || o == nil {
+		return f == o
+	}
+	return f.untilMs == o.untilMs && slices.Equal(f.windows, o.windows)
+}
+
 // overlaps says the forecast speaks for part of [a, b): a window there, or
 // a whole plan that reaches it.
 func (f *ownForecast) overlaps(a, b int64) bool {

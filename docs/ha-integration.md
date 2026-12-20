@@ -117,7 +117,9 @@ own forecast. FTW never controls the consumer. The payload is the body of
 - `phases`: the phases it draws on, such as `[1]`. A single-phase load narrows
   what a three-phase battery may import.
 - `power_w`, or `phase_w` per phase: what it draws now. Send it on change and
-  at least every 15 minutes; after that it no longer counts as live.
+  at least every 15 minutes; after that it no longer counts as live. A
+  retained message is of an unknown age, so FTW takes its kind, phases and
+  forecast but not its draw.
 - `forecast`: its own prediction, a list of `start_ms`, `end_ms`, `w`, at most
   48 hours ahead. FTW uses it in place of its own inside each window. Add
   `forecast_until_ms` when the windows are a whole plan, such as a charge plan:

@@ -2,6 +2,7 @@ package consumers
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"regexp"
 	"testing"
@@ -286,5 +287,70 @@ func TestTheLearnedStatusFollowsThePart(t *testing.T) {
 	}
 	if rest := r.hub.Rest(); rest == nil || rest.Share[0] != 0.5 {
 		t.Fatalf("rest = %+v", rest)
+	}
+}
+
+func TestAConfiguredPartGoesBeforeReportedOnes(t *testing.T) {
+	store := memStore{}
+	hub := NewHub(store)
+	now := time.Now()
+	for i := range MaxParts {
+		if _, err := hub.Report(fmt.Sprintf("reported-%02d", i), Input{}, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hub.Configure([]Config{{Name: "bastu", Kind: KindSauna}})
+	specs := hub.Specs()
+	if len(specs) != MaxParts || specs[0].Name != "bastu" {
+		t.Fatalf("specs = %+v; the configured sauna must be listed", specs)
+	}
+	for _, s := range specs {
+		if s.Name == fmt.Sprintf("reported-%02d", MaxParts-1) {
+			t.Fatal("the last reported part by name should make room")
+		}
+	}
+	// The record left behind no longer holds the part forgotten.
+	if specs := NewHub(store).Specs(); len(specs) != MaxParts-1 {
+		t.Fatalf("restored %d reported parts", len(specs))
+	}
+}
+
+func TestOnlyANewForecastReplans(t *testing.T) {
+	hub := NewHub(nil)
+	var reasons []string
+	hub.SetOnChange(func(r string) { reasons = append(reasons, r) })
+	now := time.Now()
+	at := now.Add(time.Hour).UnixMilli()
+	in := Input{Forecast: []Window{{StartMs: at, EndMs: at + 3_600_000, W: 11_000}}}
+	for range 3 {
+		if _, err := hub.Report("laddbox", in, now); err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(10 * time.Second)
+	}
+	in.Forecast[0].W = 7_000
+	if _, err := hub.Report("laddbox", in, now); err != nil {
+		t.Fatal(err)
+	}
+	if len(reasons) != 2 {
+		t.Fatalf("replans %v; a repeated forecast must not replan", reasons)
+	}
+}
+
+func TestAStoredMessageIsNotALiveDraw(t *testing.T) {
+	hub := NewHub(nil)
+	now := time.Now()
+	if err := hub.ReportJSON("nibe", []byte(`{"kind":"heat_pump","power_w":2800}`), true, now); err != nil {
+		t.Fatal(err)
+	}
+	st := hub.Statuses(now)
+	if len(st) != 1 || st[0].Kind != KindHeatPump || st[0].Live != nil {
+		t.Fatalf("status = %+v; the part is known, its old draw is not live", st)
+	}
+	if err := hub.ReportJSON("nibe", []byte(`{"power_w":2800}`), false, now); err != nil {
+		t.Fatal(err)
+	}
+	if st := hub.Statuses(now); st[0].Live == nil {
+		t.Fatalf("status = %+v; a fresh message is live", st)
 	}
 }

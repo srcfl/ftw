@@ -144,7 +144,9 @@ drivers:
   # a run usually lasts, if you know. phases are the phases it draws on; a
   # single-phase load narrows what a three-phase battery may import.
   # power_metric reads a metric instead of the meter, such as hp_power_w
-  # from nibe_local or myuplink.
+  # from nibe_local or myuplink. Not for a battery or a loadpoint's charger,
+  # which FTW counts apart from the household. Disabling the driver keeps
+  # what was learned; removing the consumer block forgets it.
   # - name: bastu
   #   lua: drivers/shelly.lua
   #   config:

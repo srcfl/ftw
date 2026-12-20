@@ -774,6 +774,12 @@ func (f *forecastTracker) Snapshot(_ time.Time, weather []state.ForecastPoint) m
 		if len(partsByStart) > 0 {
 			withParts := append([]mpc.Slot(nil), base...)
 			for i := range withParts {
+				// The in-flight slot carries the measured load, which already
+				// holds what runs; the plan leaves it as it is, and so does
+				// the score.
+				if i == 0 && withParts[i].StartMs <= issued {
+					continue
+				}
 				if p, ok := partsByStart[withParts[i].StartMs]; ok {
 					withParts[i].LoadW = p.LoadW(withParts[i].LoadW)
 				}
@@ -811,11 +817,12 @@ func (f *forecastTracker) Snapshot(_ time.Time, weather []state.ForecastPoint) m
 				slog.Debug("parts forecast unavailable; using the parts' own", "err", err)
 				return nil
 			}
-			fallback := hub.Forecast(now, partsSpans(slots))
 			for i, s := range slots {
 				partsByStart[s.StartMs] = out[i]
+				// Where the parts scored worse, the plan keeps the house
+				// forecast it was scored against, as it is.
 				if choice.Parts[forecasting.LeadBucket(origin.UnixMilli(), s.StartMs)].Source == "house" {
-					out[i] = fallback[i]
+					out[i] = consumers.SlotForecast{Source: "core"}
 				}
 			}
 			hub.SetNext(nextByName(slots, out, now))

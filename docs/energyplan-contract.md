@@ -395,9 +395,9 @@ returns per interval what the parts draw, what of it the house forecast holds,
 the draw per phase and how the rest of the house splits across the phases.
 Core composes the planning load and phase limits from those, scores the
 household forecast with the parts against the one without them at each lead,
-and uses its own fallback where the parts score clearly worse, the worker
-lacks `load_parts` or a request fails. Core's fallback counts only each part's
-own forecast. Core sends an update the worker refuses again without the parts,
+keeps the house forecast alone where the parts score clearly worse, and uses
+its own fallback where the worker lacks `load_parts` or a request fails. Core's
+fallback counts only each part's own forecast. Core sends an update the worker refuses again without the parts,
 so a part's record never stops the house from learning.
 
 ## Evidence and maintenance
