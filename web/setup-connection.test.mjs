@@ -69,9 +69,11 @@ function wizard(search = '', zonesFail = false, catalog = [], replies = {}, glob
     }
   }
   // A reply with __status answers with that HTTP status, as Core's 422 does.
+  // A reply with __etag carries that ETag, as Core's settings answers do.
   const reply = body => {
     const status = (body && body.__status) || 200;
-    return Promise.resolve({ ok: status < 400, status, json: async () => body });
+    const etag = (body && body.__etag) || null;
+    return Promise.resolve({ ok: status < 400, status, headers: { get: name => (name === 'ETag' ? etag : null) }, json: async () => body });
   };
   const sandbox = {
     location: { search }, scrollTo() {}, URLSearchParams, setTimeout() {}, console,
@@ -261,8 +263,10 @@ describe('setup on a box that waits for its owner', () => {
   const claim = info => ({ FTWClaim: { mount: () => Promise.resolve(info) } });
 
   it('sets the house password first, then saves the settings', async () => {
-    const rig = wizard('?step=2', false, [], { '/api/auth/password': { status: 'ok', lan_auth: true } },
-      claim({ code: '7K2PQ-9XM4D', link: true, waiting: true, reachable: true }));
+    const rig = wizard('?step=2', false, [], {
+      '/api/config': opts => (opts?.method === 'POST' ? { status: 'ok' } : { __etag: '"4"' }),
+      '/api/auth/password': { status: 'ok', lan_auth: true, __etag: '"5"' },
+    }, claim({ code: '7K2PQ-9XM4D', link: true, waiting: true, reachable: true }));
     await settled();
     rig.elements['fuse-amps'].value = '20';
     rig.save();
@@ -276,6 +280,8 @@ describe('setup on a box that waits for its owner', () => {
     assert.deepEqual(JSON.parse(rig.requests.find(r => r.path === '/api/auth/password').opts.body),
       { enabled: true, password: 'a long house password' });
     assert.equal(rig.posted().house_password, undefined);
+    // The password moved the settings on; the save names the new revision.
+    assert.equal(rig.requests.find(r => r.opts?.method === 'POST' && r.path === '/api/config').opts.headers['If-Match'], '"5"');
   });
 
   it('asks no password of a box with an owner', async () => {
@@ -1005,7 +1011,7 @@ describe('setup run again on a box with settings', () => {
   };
 
   it('opens on the box\'s settings and devices, and saves them back with the rest', async () => {
-    const rig = wizard('?step=2', false, CATALOG, { '/api/config': opts => (opts?.method === 'POST' ? { status: 'ok' } : structuredClone(live)) });
+    const rig = wizard('?step=2', false, CATALOG, { '/api/config': opts => (opts?.method === 'POST' ? { status: 'ok' } : { ...structuredClone(live), __etag: '"12"' }) });
     await flush();
     assert.equal(rig.elements['site-name'].value, 'Villa');
     assert.equal(rig.elements['fuse-amps'].value, '20');
@@ -1025,6 +1031,8 @@ describe('setup run again on a box with settings', () => {
     assert.equal(doc.price.zone, 'SE4');
     assert.equal(doc.price.grid_tariff_ore_kwh, 40);
     assert.deepEqual(doc.fuse, live.fuse);
+    // It names the revision it read, so a change made meanwhile is refused.
+    assert.equal(rig.requests.find(r => r.opts?.method === 'POST' && r.path === '/api/config').opts.headers['If-Match'], '"12"');
   });
 
   it('saves nothing when it could not read the box\'s settings', async () => {

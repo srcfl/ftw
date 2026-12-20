@@ -59,6 +59,7 @@ func TestAppLinkDefaultSurvivesSettingsSaveAndRestart(t *testing.T) {
 
 	post := httptest.NewRequest(http.MethodPost, "/api/config", bytes.NewReader(getRR.Body.Bytes()))
 	post.Header.Set("Content-Type", "application/json")
+	post.Header.Set("If-Match", getRR.Header().Get("ETag"))
 	postRR := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(postRR, post)
 	if postRR.Code != http.StatusOK {
@@ -130,6 +131,7 @@ func TestAppLinkOldFullConfigClientUsesEffectiveRestartState(t *testing.T) {
 
 			post := httptest.NewRequest(http.MethodPost, "/api/config", bytes.NewReader(body))
 			post.Header.Set("Content-Type", "application/json")
+			post.Header.Set("If-Match", getRR.Header().Get("ETag"))
 			postRR := httptest.NewRecorder()
 			srv.Handler().ServeHTTP(postRR, post)
 			if postRR.Code != http.StatusOK {
@@ -188,6 +190,7 @@ func TestAppLinkNullPostedThroughAPIStaysOffAfterRestart(t *testing.T) {
 }`)
 	req := httptest.NewRequest(http.MethodPost, "/api/config", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("If-Match", currentConfigETag(t, srv))
 	rr := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusOK {

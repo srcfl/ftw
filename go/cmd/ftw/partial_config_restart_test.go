@@ -52,12 +52,13 @@ func TestPartialConfigPostSurvivesRestart(t *testing.T) {
 		SaveConfig: func(p string, c *config.Config) error { return config.SaveStored(st, p, c) },
 	})
 
-	// No If-Match, no control_interval_s / slew_rate_w / grid_tolerance_w /
+	// No control_interval_s / slew_rate_w / grid_tolerance_w /
 	// watchdog_timeout_s / min_dispatch_interval_s. smoothing_alpha is the only
 	// site tuning key Validate insists on.
 	body := []byte(`{"site":{"name":"Test","smoothing_alpha":0.3},"fuse":{"max_amps":16,"phases":3,"voltage":230},"api":{"port":8080},"drivers":[]}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/config", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("If-Match", currentConfigETag(t, srv))
 	rr := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rr, req)
 	t.Logf("POST /api/config = %d %s", rr.Code, rr.Body.String())
