@@ -221,3 +221,33 @@ function driver_default_mode() host.emit_metric("defaults", 1) end
 		t.Fatal("a force survived a restart")
 	}
 }
+
+// A hold that admits nothing (HeldAllows false) refuses the 0 W charger hold
+// as well, including the driver's own register write for it.
+func TestHeldAllowsCanRefuseTheChargerHold(t *testing.T) {
+	tel := telemetry.NewStore()
+	reg := NewRegistry(tel)
+	reg.ActuationHeld = func() bool { return true }
+	reg.HeldAllows = func(string, []byte) bool { return false }
+	path := filepath.Join(t.TempDir(), "ev.lua")
+	if err := os.WriteFile(path, []byte(`
+function driver_init() end
+function driver_poll() return 60000 end
+function driver_command() host.emit_metric("commands", 1) end
+function driver_default_mode() host.emit_metric("defaults", 1) end
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Add(context.Background(), config.Driver{Name: "ev", Lua: path}); err != nil {
+		t.Fatal(err)
+	}
+	defer reg.Remove("ev")
+	for _, payload := range []string{`{"action":"ev_set_current","power_w":0}`, `{"action":"ev_pause"}`} {
+		if err := reg.Send(context.Background(), "ev", []byte(payload)); !errors.Is(err, ErrActuationHeld) {
+			t.Fatalf("send %s: %v, want ErrActuationHeld", payload, err)
+		}
+	}
+	if got := drainMetrics(tel); got["commands"] != 0 || got["defaults"] != 0 {
+		t.Fatalf("held registry wrote %v", got)
+	}
+}

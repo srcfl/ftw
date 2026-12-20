@@ -704,7 +704,10 @@ func main() {
 	// Off-grid latch. Lives for the process, not the config: a reload that
 	// restarts the inverter must not clear it. Unknown does not release it.
 	offGrid := newOffGridGuard()
-	reg.ActuationHeld = offGrid.Held
+	// Every device-write path asks this one hold (actuation_hold.go).
+	hold := newActuationHold(offGrid, reg.OffGridAllows)
+	reg.ActuationHeld = hold.Held
+	reg.HeldAllows = hold.HeldAllows
 	setupMeasurementAtBoot := cfg.MeasurementOnly()
 	reg.ControlBlocked = func() bool { return setupMeasurementAtBoot }
 	setupRuntimeBlockReason := func() string {
@@ -1946,7 +1949,7 @@ func main() {
 	// registry is how planner ticks never reached an OCPP wallbox.
 	evRouter := newEVCommandRouter(ocppSrv, reg.Send, reg.SendWithOutcome, reg.SendEVContinuation)
 	evSend := func(ctx context.Context, name string, payload []byte) error {
-		if offGrid.Held() && !reg.OffGridAllows(name, payload) {
+		if !hold.Allows(name, payload) {
 			return drivers.ErrActuationHeld
 		}
 		if reg.ControlBlocked() || reg.CommandBlocked() && !drivers.IsEVStanddown(payload) {
@@ -1998,7 +2001,7 @@ func main() {
 		// ev_set_current is reported — see loadpoint.DispatchOutcomeFunc
 		// for the sends that are deliberately not.
 		lpController.SetOutcomeSender(func(ctx context.Context, name string, payload []byte, outcome func(error)) error {
-			if offGrid.Held() && !reg.OffGridAllows(name, payload) {
+			if !hold.Allows(name, payload) {
 				return drivers.ErrActuationHeld
 			}
 			if reg.ControlBlocked() || reg.CommandBlocked() && !drivers.IsEVStanddown(payload) {
@@ -2010,7 +2013,7 @@ func main() {
 			// A pause/resume cycle is how a phase change gets sent. Off-grid
 			// does not run one, not even for a forced charge; the charger
 			// hold is the plain 0 W command.
-			if offGrid.Held() {
+			if hold.Held() {
 				return drivers.ErrActuationHeld
 			}
 			if reg.ControlBlocked() || reg.CommandBlocked() && !drivers.IsEVStanddown(payload) {
@@ -2739,7 +2742,7 @@ func main() {
 			if reason := setupRuntimeBlockReason(); reason != "" {
 				return reason
 			}
-			return siteDispatchNow(tel, cfg, cfgMu, ctrl, ctrlMu, time.Now()).offGrid(offGrid.Held()).Reason
+			return hold.Gate(siteDispatchNow(tel, cfg, cfgMu, ctrl, ctrlMu, time.Now())).Reason
 		},
 		SetupRuntimeMeasurementOnly: func() bool { return setupMeasurementAtBoot },
 		SetupMeterIdentity:          func(name string) (string, bool) { return runningDeviceID(reg, name) },
@@ -3064,7 +3067,7 @@ func main() {
 	supCtx, stopSup := context.WithCancel(ctx)
 	defer stopSup()
 	go tickSup.run(supCtx, time.Second, time.Now, func() {
-		if offGrid.Held() {
+		if hold.Held() {
 			return
 		}
 		capMu.RLock()
@@ -3242,8 +3245,8 @@ func main() {
 				if !tr.Online {
 					slog.Warn("driver telemetry stale — marking offline + reverting to autonomous",
 						"name", tr.Name, "timeout", watchdogTimeout)
-					if offGrid.Held() {
-						slog.Info("off-grid: not sending watchdog default", "name", tr.Name)
+					if hold.Held() {
+						slog.Info("actuation held: not sending watchdog default", "name", tr.Name)
 					} else {
 						sendDriverDefault(ctx, srv, tr.Name, "watchdog", observeOnlySnap)
 					}
@@ -3260,8 +3263,8 @@ func main() {
 			// gate below doesn't send it a second default this tick. See
 			// driver_failure_default.go.
 			for _, name := range actuation.update(tickNow, observeOnlySnap) {
-				if offGrid.Held() {
-					slog.Info("off-grid: not sending fault default", "name", name)
+				if hold.Held() {
+					slog.Info("actuation held: not sending fault default", "name", name)
 				} else {
 					sendDriverDefault(ctx, srv, name, driverCannotActuateReason, observeOnlySnap)
 				}
@@ -3288,9 +3291,9 @@ func main() {
 				freshness.Reason = reason
 			}
 			offGridHeld := offGrid.Held()
-			freshness = freshness.offGrid(offGridHeld)
+			freshness = hold.Gate(freshness)
 			pendingDefaults, enteredStale, recovered := staleDefaults.update(
-				freshness.owesDefaults(offGridHeld), siteMeterDriver, reg.Names(),
+				freshness.owesDefaults(hold.Held()), siteMeterDriver, reg.Names(),
 			)
 			if enteredStale {
 				slog.Warn("site dispatch inhibited — reverting controllable drivers to autonomous",
