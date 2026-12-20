@@ -54,6 +54,37 @@ test('a heat pump card offers no control, whatever an older driver declares', as
   assert.doesNotMatch(grid.innerHTML, /ftw-hpc|Release|set_heat_curve_offset/);
 });
 
+test('a pump that reports few metrics shows only those tiles', async () => {
+  const grid = { innerHTML: '' };
+  const { api } = loadHeatingHarness({
+    grid,
+    fetch(path) {
+      if (path === '/api/drivers') return Promise.resolve({ json: () => Promise.resolve({ heisha: {} }) });
+      if (path === '/api/drivers/heisha') {
+        // What a HeishaMon reports: no NIBE sensors, no lifetime counters.
+        return Promise.resolve({ json: () => Promise.resolve({
+          metrics: [
+            { name: 'hp_power_w', value: 850 },
+            { name: 'hp_outdoor_temp_c', value: -2.5 },
+            { name: 'hp_outlet_temp_c', value: 34 },
+            { name: 'hp_inlet_temp_c', value: 29 },
+            { name: 'hp_target_temp_c', value: 35 },
+          ],
+        }) });
+      }
+      return Promise.resolve({ json: () => Promise.resolve({ points: [] }) });
+    },
+  });
+  await api.refresh();
+  const html = grid.innerHTML;
+  assert.match(html, /data-hp-driver="heisha"/, 'the card should render');
+  assert.doesNotMatch(html, />—</, 'no tile without a value');
+  const tiles = [...html.matchAll(/ftw-hp-tile-label">([^<]*)/g)].map((m) => m[1].trim());
+  assert.deepEqual(tiles, ['Compressor', 'Outdoor']);
+  const groups = [...html.matchAll(/ftw-hp-group-title">([^<]*)/g)].map((m) => m[1]);
+  assert.deepEqual(groups, ['Power &amp; electrical', 'Temperatures']);
+});
+
 test('a refresh requested during an active cycle runs after it settles', async () => {
   let releaseFirst;
   let calls = 0;

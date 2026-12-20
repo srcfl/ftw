@@ -359,13 +359,16 @@
       rows + '</div>';
   }
 
+  // A pump shows only what it reports: a tile with no value is left out, and
+  // so is a group with no tiles. The tiles follow NIBE's names, so another
+  // pump (HeishaMon) shows the few it shares; All signals lists the rest.
   function tileHtml(def, m) {
-    var has = Object.prototype.hasOwnProperty.call(m, def.key);
+    if (m[def.key] == null) return '';
     var sensor = def.sensor ? ' <span class="ftw-hp-sensor">(' + escapeHtml(def.sensor) + ')</span>' : '';
     var info = def.info ? ' <span class="ftw-hp-i" role="img" aria-label="info" title="' + escapeHtml(def.info) + '">?</span>' : '';
     return '<div class="ftw-hp-tile">' +
       '<span class="ftw-hp-tile-label">' + escapeHtml(def.label) + sensor + info + '</span>' +
-      '<span class="ftw-hp-tile-val">' + (has ? def.fmt(m[def.key]) : '—') + '</span>' +
+      '<span class="ftw-hp-tile-val">' + def.fmt(m[def.key]) + '</span>' +
       '</div>';
   }
 
@@ -373,6 +376,7 @@
     var m = metricMap(detail && detail.metrics);
     var groups = GROUPS.map(function (g) {
       var tiles = g.items.map(function (def) { return tileHtml(def, m); }).join('');
+      if (!tiles) return '';
       return '<div class="ftw-hp-group"><div class="ftw-hp-group-title">' + escapeHtml(g.title) + '</div>' +
         '<div class="ftw-hp-tiles">' + tiles + '</div></div>';
     }).join('');
