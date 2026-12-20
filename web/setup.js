@@ -456,7 +456,7 @@
 
     if (kind === 'modbus' || kind === 'mqtt' || kind === 'host') {
       var host = (driver.config && driver.config.host) || defaults.host || '';
-      if (scan) host = isMDNSName(scan.hostname) ? scan.hostname : scan.ip;
+      if (scan) host = flow().scanHost(scan);
       var hostInput = input('text', host, '192.168.1.10 or inverter.local');
       hostInput.addEventListener('input', updateHostHint);
       var group = field(fields, 'dev-host', 'Address', hostInput);
@@ -841,8 +841,7 @@
     });
   }
 
-  // The scan finds addresses that answer on a known port and, when it can,
-  // the device behind them.
+  // The scan and what it found are shared with Settings → Devices.
   window.startScan = function () {
     var statusEl = document.getElementById('scan-status');
     var resultsEl = document.getElementById('scan-results');
@@ -850,30 +849,23 @@
     statusEl.innerHTML = '<span class="spinner"></span> Scanning your network…';
     resultsEl.hidden = true;
     btn.disabled = true;
-    fetch('/api/scan?fingerprint=1')
-      .then(function (r) { return r.json(); })
-      .then(function (data) {
-        var found = Array.isArray(data) ? data : (data.devices || []);
+    flow().scan()
+      .then(function (found) {
         if (found.length === 0) {
           statusEl.textContent = 'Nothing found. Find your device below and type its address.';
           return;
         }
         statusEl.textContent = found.length === 1 ? '1 device found.' : found.length + ' devices found.';
-        found.sort(function (a, b) {
-          return Number(Boolean(b.matches && b.matches.length)) - Number(Boolean(a.matches && a.matches.length));
-        });
         resultsEl.innerHTML = '';
         found.forEach(function (d) {
           var row = document.createElement('div');
           row.className = 'scan-found';
-          var match = d.matches && d.matches.length ? d.matches[0] : null;
           var text = document.createElement('span');
-          var name = match ? (match.name || match.make || match.driver) : 'Unknown device';
-          text.textContent = name + ' · ' + (d.hostname || d.ip) + ':' + d.port;
+          text.textContent = flow().scanLabel(d);
           var use = document.createElement('button');
           use.className = 'btn-secondary';
           use.textContent = 'Use';
-          use.addEventListener('click', function () { useScanned(d, match); });
+          use.addEventListener('click', function () { useScanned(d); });
           row.appendChild(text);
           row.appendChild(use);
           resultsEl.appendChild(row);
@@ -886,13 +878,8 @@
       .finally(function () { btn.disabled = false; });
   };
 
-  function useScanned(dev, match) {
-    var entry = null;
-    if (match && match.driver) {
-      for (var i = 0; i < driverCatalog.length; i++) {
-        if (driverCatalog[i].filename === match.driver) { entry = driverCatalog[i]; break; }
-      }
-    }
+  function useScanned(dev) {
+    var entry = flow().scanEntry(driverCatalog, dev);
     if (entry) { chooseDriver(entry, dev); return; }
     scanChoice = dev;
     var forEl = document.getElementById('catalog-for');

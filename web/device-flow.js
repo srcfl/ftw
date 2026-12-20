@@ -542,6 +542,47 @@
     return html;
   }
 
+  // ---- Network scan ----
+
+  // The scan finds addresses that answer on a known port and, when it can,
+  // the device behind them. Those with a driver come first.
+  function scan(fetchFn) {
+    return (fetchFn || fetch)('/api/scan?fingerprint=1')
+      .then(function (r) { return r.json(); })
+      .then(function (data) {
+        var found = Array.isArray(data) ? data : ((data && data.devices) || []);
+        return found.slice().sort(function (a, b) {
+          return Number(Boolean(scanMatch(b))) - Number(Boolean(scanMatch(a)));
+        });
+      });
+  }
+
+  function scanMatch(found) {
+    return found && found.matches && found.matches.length ? found.matches[0] : null;
+  }
+
+  function scanLabel(found) {
+    var match = scanMatch(found);
+    var name = match ? (match.name || match.make || match.driver) : 'Unknown device';
+    return name + ' · ' + (found.hostname || found.ip) + ':' + found.port;
+  }
+
+  // The catalog entry the scan recognised, or null.
+  function scanEntry(entries, found) {
+    var match = scanMatch(found);
+    if (!match || !match.driver) return null;
+    for (var i = 0; i < (entries || []).length; i++) {
+      if (entries[i].filename === match.driver) return entries[i];
+    }
+    return null;
+  }
+
+  // A self-broadcast mDNS name (RFC 6762 .local) is safe to prefer over the
+  // IP; any other hostname needs the router's DNS.
+  function scanHost(found) {
+    return /\.local\.?$/i.test(found.hostname || '') ? found.hostname : found.ip;
+  }
+
   window.FTWDeviceFlow = {
     search: search,
     title: title,
@@ -562,6 +603,11 @@
     secretKeys: secretKeys,
     test: test,
     readingWords: readingWords,
-    probeHTML: probeHTML
+    probeHTML: probeHTML,
+    scan: scan,
+    scanMatch: scanMatch,
+    scanLabel: scanLabel,
+    scanEntry: scanEntry,
+    scanHost: scanHost
   };
 })();

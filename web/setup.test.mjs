@@ -179,7 +179,7 @@ describe("new devices — the driver block Settings and the guide both add", () 
 
 describe("setup wizard — devices step", () => {
   it("scans with fingerprints and offers the device list Settings uses", () => {
-    assert.match(JS, /\/api\/scan\?fingerprint=1/);
+    assert.match(JS, /flow\(\)\.scan\(\)/, "the guide scans through the shared flow");
     assert.match(HTML, /id="catalog-search"/);
     assert.match(HTML, /<script src="\/device-flow\.js[^"]*"><\/script>\s*<script src="\/setup\.js/,
       "the shared flow loads before the guide");
