@@ -1070,6 +1070,22 @@ func TestNotificationsDefaults(t *testing.T) {
 	}
 }
 
+// A box whose rules predate battery_calibrating shows its toggle under
+// Settings → Notifications, on, as the service already treats it.
+func TestNotificationsListTheCalibrationRule(t *testing.T) {
+	c := &Config{Notifications: &Notifications{Events: []NotificationRule{{Type: "driver_offline"}}}}
+	applyDefaults(c)
+	for _, r := range c.Notifications.Events {
+		if r.Type == "battery_calibrating" {
+			if !r.Enabled {
+				t.Fatal("battery_calibrating is listed off")
+			}
+			return
+		}
+	}
+	t.Fatalf("battery_calibrating is not in the rules: %+v", c.Notifications.Events)
+}
+
 // validFuse is a complete, safe fuse block so notification tests fail on the
 // notification rule under test, not on an unrelated fuse check that runs first.
 func validFuse() Fuse { return Fuse{MaxAmps: 16, Phases: 1, Voltage: 230} }

@@ -64,6 +64,12 @@ const (
 	// EventBackupOverdue fires when the backups Core makes by itself have
 	// not worked for days.
 	EventBackupOverdue = "backup_overdue"
+
+	// EventBatteryCalibrating fires when a battery starts a calibration of
+	// its own, once per calibration. Until it is done the battery takes no
+	// command, so FTW's limits on it, its charge power among them, do not
+	// hold.
+	EventBatteryCalibrating = "battery_calibrating"
 )
 
 // DefaultConcurrentThresholdN is the count of drivers that must be
@@ -102,6 +108,11 @@ func DefaultRules() []config.NotificationRule {
 		// cooldown.
 		{Type: EventDiskDamaged, Enabled: true, Priority: 5},
 		{Type: EventBackupOverdue, Enabled: true, Priority: 4},
+		// On by default as well: while a battery calibrates itself it may
+		// charge harder than the owner allowed, at a time of its choosing,
+		// and only this tells the owner before a fuse does. Once per
+		// calibration; the cooldown stops a status that flickers.
+		{Type: EventBatteryCalibrating, Enabled: true, Priority: 4, CooldownS: 3600},
 		// The catalogue-worded events. Their sentences come from
 		// contract/push-catalogue.yaml alone — the app's prose, which the
 		// box renders only because a push arrives when the app is not
@@ -159,7 +170,7 @@ func DefaultRules() []config.NotificationRule {
 func KnownRuleTypes() []string {
 	return []string{
 		EventDriverOffline, EventDriverRecovered, EventUpdateAvailable,
-		EventFuseOverLimit, EventConcurrentDriversOffline, EventDiskDamaged, EventBackupOverdue,
+		EventFuseOverLimit, EventConcurrentDriversOffline, EventDiskDamaged, EventBackupOverdue, EventBatteryCalibrating,
 		PushChargingConnected, PushChargingSessionComplete, PushChargingInterrupted,
 		PushChargingGoalAtRisk, PushUpdateAvailable, PushUpdateInstalled, PushDriverOffline, PushFuseOverLimit,
 		PushControlNotFollowing, PushCloudGranted, PushCloudRevoked, PushAgentAdded, PushAgentRequest,
@@ -891,6 +902,31 @@ func (s *Service) observeAt(health map[string]telemetry.DriverHealth, now time.T
 			}
 		}
 	}
+	// A battery that starts calibrating itself, once per calibration. Rules
+	// saved before the type existed take its default, which is on.
+	calibration, ok := findRule(rules, EventBatteryCalibrating)
+	if !ok {
+		calibration, _ = findRule(DefaultRules(), EventBatteryCalibrating)
+	}
+	for driver, h := range health {
+		key := EventBatteryCalibrating + "|" + driver
+		if !h.Calibrating {
+			delete(s.alreadyFired, key)
+			continue
+		}
+		if s.alreadyFired[key] {
+			continue
+		}
+		s.alreadyFired[key] = true
+		if !calibration.Enabled {
+			continue
+		}
+		if last, ok := s.lastFired[key]; ok && calibration.CooldownS > 0 && now.Sub(last) < time.Duration(calibration.CooldownS)*time.Second {
+			continue
+		}
+		s.lastFired[key] = now
+		pending = append(pending, dispatch{calibration, s.buildData(driver, EventBatteryCalibrating, 0, now)})
+	}
 	// Per-rule (post per-driver loop): concurrent drivers offline.
 	// This rule is ABOUT the fleet, not a single driver, so it can't
 	// be evaluated inside the per-driver inner loop. We collect the
@@ -1308,6 +1344,8 @@ func defaultTitleFor(eventType string) string {
 		return "FTW: problem with the box's disk"
 	case EventBackupOverdue:
 		return "FTW: no new backup"
+	case EventBatteryCalibrating:
+		return "FTW: {{.Device}} is calibrating"
 	}
 	return "FTW: {{.EventType}}"
 }
@@ -1326,6 +1364,8 @@ func defaultBodyFor(eventType string) string {
 		return "{{len .Devices}} drivers went silent at once: {{.Device}}. Check the fuse / breaker / wifi."
 	case EventDiskDamaged, EventBackupOverdue:
 		return "{{.Detail}}"
+	case EventBatteryCalibrating:
+		return "{{.Device}} is calibrating its battery and controls itself until it is done. It does not follow FTW's limits meanwhile, its maximum charge power included, so it may charge harder than you set. FTW takes it back when the calibration ends."
 	}
 	return "{{.EventType}} for {{.Device}}"
 }
