@@ -22,6 +22,17 @@ type SetupCall struct {
 	// API runs one of the box's own settings routes within setup.edit. It
 	// carries nothing else.
 	API *SetupAPIWrite `cbor:"api,omitempty"`
+	// Standby moves control of the home to a standby box or holds it
+	// again, within setup.edit. It carries nothing else.
+	Standby *SetupStandby `cbor:"standby,omitempty"`
+}
+
+// SetupStandby is standby.set from an assistant. Active true takes control
+// of the home and needs Confirmed: the user said yes to it in the chat.
+// Holding again needs no yes.
+type SetupStandby struct {
+	Active    bool `cbor:"active"`
+	Confirmed bool `cbor:"confirmed,omitempty"`
 }
 
 // SetupAPIWrite names one route of the box's own API that changes something,
@@ -60,6 +71,9 @@ func DecodeSetupCall(raw []byte) (SetupCall, error) {
 	}
 	if w := call.API; w != nil && (len(call.JSON) != 0 || call.DriverLab != nil || call.CommunityCase != nil || call.CoreFix != nil || call.PhoneLink || !w.valid()) {
 		return call, errors.New("invalid settings request")
+	}
+	if call.Standby != nil && (len(call.JSON) != 0 || call.DriverLab != nil || call.CommunityCase != nil || call.CoreFix != nil || call.PhoneLink || call.API != nil) {
+		return call, errors.New("invalid standby request")
 	}
 	if c := call.CommunityCase; c != nil {
 		if len(raw) > SetupRequestBytes || len(call.JSON) != 0 || call.DriverLab != nil || !c.valid() {

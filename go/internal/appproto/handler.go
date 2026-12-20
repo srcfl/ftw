@@ -71,6 +71,10 @@ type Config struct {
 	// before the API server is bound.
 	TimeZones TimeZones
 
+	// Standby moves control to a standby box or holds it again, or nil
+	// before the API server is bound.
+	Standby Standby
+
 	// PlanChargers puts each charger's share on the plan, or nil on a box with
 	// no chargers. PlanFeed pushes the plan when the box replans, or nil for
 	// a box that pushes it only after a command.
@@ -1141,6 +1145,8 @@ func (h *Handler) runCmd(ctx context.Context, cmd Cmd, by string) error {
 		return h.setPlannerPrefs(cmd, uptimeMs)
 	case OpSiteTimeZonePropose:
 		return h.proposeTimeZone(cmd, uptimeMs)
+	case OpStandbySet:
+		return h.setStandby(cmd, uptimeMs)
 	case OpLoadpointHold:
 		return h.loadpointHold(cmd, uptimeMs)
 	case OpLoadpointBoost:

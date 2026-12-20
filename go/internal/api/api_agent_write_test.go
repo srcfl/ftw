@@ -161,9 +161,6 @@ func TestEveryChangeIsOpenToAnAssistantOrSaysWhatToDoInstead(t *testing.T) {
 		"POST /api/self_tune/cancel",
 		// A V2X command has no end of its own.
 		"POST /api/v2x/command",
-		// A standby's takeover gets its own op in the registry next
-		// (standby.set, the plan on #2286).
-		"POST /api/standby",
 	}
 	for _, route := range closed {
 		pattern := route.Method + " " + route.Path
