@@ -10,6 +10,12 @@
     return fetch(path, opts);
   }
 
+  // /notif-event-names.js puts the words on globalThis; the code stays if
+  // it has not loaded.
+  function eventName(code) {
+    return globalThis.ftwNotifEventName ? globalThis.ftwNotifEventName(code) : code;
+  }
+
   function defaultEvents() {
     return [
       { type: "driver_offline", enabled: false, threshold_s: 600, priority: 4, cooldown_s: 3600, tags: "", title_template: "", body_template: "" },
@@ -118,7 +124,7 @@
                 : rule.type === "battery_calibrating"
                   ? "Fires once when a battery starts a calibration of its own, during which it does not follow FTW's limits — no threshold configurable."
                   : "This event type has no threshold.";
-        html += '<fieldset><legend>' + (rule.type || "event #" + ei) + '</legend>' +
+        html += '<fieldset><legend>' + escAttr(rule.type ? eventName(rule.type) : "Event " + (ei + 1)) + '</legend>' +
           '<label><input type="checkbox" data-checkbox-path="notifications.events.' + ei + '.enabled"' + (rule.enabled ? ' checked' : '') + '> Enabled</label>';
         if (usesThreshold) {
           html += '<div class="field-row"><div>' +

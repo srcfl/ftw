@@ -44,6 +44,16 @@ describe("Settings → Batteries live floor source", () => {
     assert.match(html, /battery-floor-source" data-battery="\[inv\]"/);
   });
 
+  it("asks charge levels in percent", () => {
+    const types = {};
+    const html = tab.render({
+      field: (label, path, type) => { types[path[2]] = type; return label; }, escHtml: String,
+      config: { batteries: {}, drivers: [{ name: "inv", battery_capacity_wh: 10000 }] },
+    });
+    assert.deepEqual([types.soc_min, types.soc_max, types.soc_min_off_grid], ["percent", "percent", "percent"]);
+    assert.doesNotMatch(html, /0–1/);
+  });
+
   for (const [on, off] of [[0.27, 0.06], [0.41, 0.12]]) {
     it(`shows the inverter's ${on}/${off} with its source`, async () => {
       const { hosts, ctx } = setup(floors(

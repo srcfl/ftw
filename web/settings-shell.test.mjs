@@ -402,6 +402,25 @@ describe("unchanged settings fields", () => {
     assert.equal(rig.saved().vehicles[0].target_soc, 0.57);
   });
 
+  // Core stores a charge level as 0–1; the owner reads and types percent.
+  it("shows a percent field as percent and saves it as a fraction", async () => {
+    const rig = await formShell({ site: { name: "Home" }, batteries: { pixii: { soc_max: 0.95, soc_min: 0.29 } } });
+    const html = rig.context.field("Max charge (%)", ["batteries", "pixii", "soc_max"], "percent", "");
+    assert.match(html, /type="number"/);
+    assert.match(html, /data-unit-scale="0\.01"/);
+    assert.match(html, /value="95"/);
+    assert.match(rig.context.field("Min", ["batteries", "pixii", "soc_min"], "percent", ""), /value="29"/);
+    assert.match(rig.context.field("Unset", ["batteries", "pixii", "soc_min_off_grid"], "percent", ""), /value=""/);
+    const max = Object.assign(stubElement(), {
+      dataset: { path: "batteries.pixii.soc_max", unitScale: "0.01" }, type: "number", defaultValue: "95", value: "95" });
+    rig.addField(max);
+    await rig.context.saveConfig();
+    assert.equal(rig.saved().batteries.pixii.soc_max, 0.95, "an untouched percent keeps what is stored");
+    max.value = "57";
+    await rig.context.saveConfig();
+    assert.equal(rig.saved().batteries.pixii.soc_max, 0.57);
+  });
+
   // A select shows the first option when the stored value is none of them,
   // and an unchanged save then never stores what the form showed (#1436).
   it("shows a select's default when the stored value is not an option", async () => {
@@ -723,7 +742,7 @@ describe("Batteries tab with names that hold a dot or a quote", () => {
     for (const m of body.innerHTML.matchAll(/<input ([^>]*)>/g)) {
       const attrs = [...m[1].matchAll(/([\w-]+)="([^"]*)"/g)];
       const get = name => decode(attrs.find(a => a[1] === name)?.[2] ?? "");
-      const input = Object.assign(stubElement(), { attrs: attrs.map(a => a[1]), type: get("type"), value: get("value"), defaultValue: get("value"), dataset: { path: get("data-path") } });
+      const input = Object.assign(stubElement(), { attrs: attrs.map(a => a[1]), type: get("type"), value: get("value"), defaultValue: get("value"), dataset: Object.assign({ path: get("data-path") }, get("data-unit-scale") ? { unitScale: get("data-unit-scale") } : {}) });
       inputs.push(input);
     }
     return { ...rig, inputs, context, saved: () => JSON.parse(rig.requests.filter(r => r.opts?.method === "POST").at(-1).opts.body) };
@@ -732,11 +751,12 @@ describe("Batteries tab with names that hold a dot or a quote", () => {
   it("shows and saves each battery's own limits", async () => {
     const rig = await batteriesShell();
     assert.equal(rig.inputs.length, 10);
-    for (const input of rig.inputs) assert.deepEqual(input.attrs, ["type", "data-path", "value"]);
+    for (const input of rig.inputs) for (const attr of ["type", "data-path", "value"]) assert.ok(input.attrs.includes(attr));
     const mins = rig.inputs.filter(input => input.dataset.path.includes("soc_min") && !input.dataset.path.includes("off_grid"));
-    assert.deepEqual(mins.map(input => input.value), ["0.1", "0.2"]);
-    mins[0].value = "0.25";
-    mins[1].value = "0.3";
+    // Shown as percent, saved as the fraction Core stores.
+    assert.deepEqual(mins.map(input => input.value), ["10", "20"]);
+    mins[0].value = "25";
+    mins[1].value = "30";
     await rig.context.saveConfig();
     assert.deepEqual(rig.saved().batteries, { [names[0]]: { soc_min: 0.25 }, [names[1]]: { soc_min: 0.3 } });
   });
