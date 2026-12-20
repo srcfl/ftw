@@ -120,6 +120,10 @@ describe("vehicle profiles", () => {
     assert.match(html, /Nissan Leaf/);
     assert.match(html, /data-checkbox-path="vehicles\.0\.surplus_only" checked/);
     assert.match(html, /vehicles\.0\.target_soc/);
+    // Shown in percent; Save divides by 100.
+    assert.match(html, /data-unit-scale="0\.01" data-path="vehicles\.0\.target_soc" value="80"/);
+    assert.match(html, /Target charge \(%\)/);
+    assert.doesNotMatch(html, /0–1/);
     assert.match(html, /04A2B3C4/);
     assert.match(html, /new-vehicle-add/);
   });

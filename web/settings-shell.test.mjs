@@ -389,6 +389,19 @@ describe("unchanged settings fields", () => {
     assert.deepEqual(rig.saved().batteries, { pixii: { soc_max: null, max_charge_w: null } });
   });
 
+  // A car's target is typed in percent and stored as Core's 0–1.
+  it("saves a percent field as a clean fraction", async () => {
+    const rig = await formShell({ site: { name: "Home" }, vehicles: [{ id: "leaf", target_soc: 0.8 }] });
+    const target = Object.assign(stubElement(), {
+      dataset: { path: "vehicles.0.target_soc", unitScale: "0.01" }, type: "number", defaultValue: "80", value: "80" });
+    rig.addField(target);
+    await rig.context.saveConfig();
+    assert.equal(rig.saved().vehicles[0].target_soc, 0.8, "untouched keeps what is stored");
+    target.value = "57";
+    await rig.context.saveConfig();
+    assert.equal(rig.saved().vehicles[0].target_soc, 0.57);
+  });
+
   // A select shows the first option when the stored value is none of them,
   // and an unchanged save then never stores what the form showed (#1436).
   it("shows a select's default when the stored value is not an option", async () => {

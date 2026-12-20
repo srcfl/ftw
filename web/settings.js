@@ -463,7 +463,8 @@
       // gave a battery a 0 % charge ceiling.
       if (input.type === "number" && isNaN(val)) val = null;
       else if (input.type === "number" && input.dataset.unitScale) {
-        val = val * parseFloat(input.dataset.unitScale);
+        // Rounded so 57 % stores 0.57, not 0.5700000000000001.
+        val = Math.round(val * parseFloat(input.dataset.unitScale) * 1e9) / 1e9;
       }
       // Preserve a stored password when the user hasn't typed over it.
       if (input.type === "password" && val === "" && getByPath(currentConfig, path, "")) return;
