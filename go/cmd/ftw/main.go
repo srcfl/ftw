@@ -1751,7 +1751,7 @@ func main() {
 			mpcSvc.MinArbitrageSpreadOreKwh = cfg.Planner.MinArbitrageSpreadOreKwh
 		}
 		mpcSvc.Load = loadSvc.Predict
-		mpcSvc.ConsumerForecast = consumerHub.Forecast
+		mpcSvc.ConsumerForecast = consumerHub.PlanForecast
 		mpcSvc.SiteMeter = cfg.SiteMeterDriver()
 		// The mathematical planner co-optimizes every scheduled loadpoint.
 		// The service retains the first entry for its Go-DP emergency fallback.

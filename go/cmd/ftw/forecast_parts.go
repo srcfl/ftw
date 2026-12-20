@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"math"
 	"time"
 
 	"github.com/google/uuid"
@@ -283,16 +282,9 @@ type partsPredictor interface {
 
 // nextByName is what each part is expected to draw per slot, for its status.
 func nextByName(slots []mpc.Slot, f []consumers.SlotForecast, now time.Time) map[string][]consumers.Window {
-	out := map[string][]consumers.Window{}
+	spans := make([]consumers.Span, len(slots))
 	for i, s := range slots {
-		start := max(s.StartMs, now.UnixMilli())
-		end := s.StartMs + int64(s.LenMin)*60_000
-		if start >= end {
-			continue
-		}
-		for name, w := range f[i].ByName {
-			out[name] = append(out[name], consumers.Window{StartMs: start, EndMs: end, W: math.Round(w)})
-		}
+		spans[i] = consumers.Span{StartMs: s.StartMs, EndMs: s.StartMs + int64(s.LenMin)*60_000}
 	}
-	return out
+	return consumers.NextByName(spans, f, now)
 }

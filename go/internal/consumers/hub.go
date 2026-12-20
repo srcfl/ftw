@@ -183,6 +183,29 @@ type part struct {
 	own *ownForecast
 	run *liveRun
 	acc acc
+	// announced are the open quarters an earlier own forecast covered, so a
+	// quarter stays announced when its forecast ends before it closes.
+	announced map[int64]bool
+}
+
+// setOwn replaces the part's own forecast at nowMs.
+func (p *part) setOwn(f *ownForecast, nowMs int64) {
+	if p.own != nil {
+		from := p.acc.cursorMs
+		if from <= 0 {
+			from = nowMs
+		}
+		last := nowMs - nowMs%quarterMs
+		for q := max(from-from%quarterMs, last-8*quarterMs); q <= last; q += quarterMs {
+			if p.own.overlaps(q, q+quarterMs) {
+				if p.announced == nil {
+					p.announced = map[int64]bool{}
+				}
+				p.announced[q] = true
+			}
+		}
+	}
+	p.own = f
 }
 
 func (p *part) liveAt(ms int64) bool {
@@ -443,7 +466,7 @@ func (h *Hub) Report(name string, in Input, now time.Time) (Status, error) {
 		if !pi.forecast.same(p.own) {
 			reasons = append(reasons, "consumer_forecast")
 		}
-		p.own = pi.forecast
+		p.setOwn(pi.forecast, nowMs)
 	}
 	st := h.statusLocked(p, nowMs)
 	h.mu.Unlock()
@@ -545,7 +568,7 @@ func (h *Hub) Clear(name string, forget bool, now time.Time) bool {
 		if p.own != nil {
 			reasons = append(reasons, "consumer_cleared")
 		}
-		p.own = nil
+		p.setOwn(nil, nowMs)
 		if !p.configured {
 			p.obs = nil
 			reasons = append(reasons, h.updateRunLocked(p, nowMs)...)
@@ -572,7 +595,7 @@ func (h *Hub) Tick(now time.Time) {
 		h.advanceLocked(p, nowMs)
 		reasons = append(reasons, h.updateRunLocked(p, nowMs)...)
 		if p.own != nil && nowMs >= p.own.endMs {
-			p.own = nil
+			p.setOwn(nil, nowMs)
 			reasons = append(reasons, "consumer_forecast_over")
 		}
 	}
@@ -617,7 +640,13 @@ func (h *Hub) advanceLocked(p *part, toMs int64) {
 		w, phase, live, until := value(ms)
 		return w, phase, live, until
 	}, cut, func(start int64, w float64, phase *[3]float64) {
-		h.quarters[start] = append(h.quarters[start], Quarter{Name: p.name, W: w, PhaseW: phase, Announced: p.own.overlaps(start, start+quarterMs)})
+		announced := p.own.overlaps(start, start+quarterMs) || p.announced[start]
+		for q := range p.announced {
+			if q <= start {
+				delete(p.announced, q)
+			}
+		}
+		h.quarters[start] = append(h.quarters[start], Quarter{Name: p.name, W: w, PhaseW: phase, Announced: announced})
 	})
 	// The run in progress, over the same span, in its profile steps.
 	if p.run == nil || from == 0 || toMs <= from {
@@ -632,7 +661,9 @@ func (h *Hub) advanceLocked(p *part, toMs int64) {
 			w := p.obs.w
 			p.run.recentW += (1 - math.Exp(-dur/float64(recentTau.Milliseconds()))) * (w - p.run.recentW)
 			p.run.energyWms += w * dur
-			if i := int((t - p.run.startMs) / stepMs); i < MaxProfileSteps {
+			// Every step, not only the profile's: the run's energy is the
+			// sum of them all.
+			if i := int((t - p.run.startMs) / stepMs); int64(i)*stepMs <= maxRunMs {
 				for len(p.run.stepWms) <= i {
 					p.run.stepWms = append(p.run.stepWms, 0)
 				}

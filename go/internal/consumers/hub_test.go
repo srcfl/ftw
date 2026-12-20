@@ -354,3 +354,46 @@ func TestAStoredMessageIsNotALiveDraw(t *testing.T) {
 		t.Fatalf("status = %+v; a fresh message is live", st)
 	}
 }
+
+// A run longer than its profile still records all of its energy.
+func TestALongRunKeepsAllItsEnergy(t *testing.T) {
+	r := newRig(t, Config{Name: "bastu", Kind: KindWaterHeater, OnW: 500})
+	r.run(8*time.Hour, func(int) float64 { return 1000 })
+	r.run(OffGrace+time.Minute, func(int) float64 { return 0 })
+	runs := r.hub.PendingRuns()
+	if len(runs) != 1 || math.Abs(runs[0].EnergyWh-8000) > 1 || len(runs[0].ProfileW) != MaxProfileSteps {
+		t.Fatalf("runs = %+v", runs)
+	}
+}
+
+// A forecast that ends inside a quarter still announces it.
+func TestAQuarterStaysAnnouncedWhenItsForecastEnds(t *testing.T) {
+	r := newRig(t)
+	start := r.now.UnixMilli()
+	in := Input{Forecast: []Window{{StartMs: start, EndMs: start + 5*60_000, W: 6000}}}
+	if _, err := r.hub.Report("bastu", in, r.now); err != nil {
+		t.Fatal(err)
+	}
+	r.run(30*time.Minute, func(int) float64 { return 6000 })
+	first, _ := r.hub.QuarterParts(start, r.now)
+	second, _ := r.hub.QuarterParts(start+quarterMs, r.now)
+	if len(first) != 1 || !first[0].Announced || len(second) != 1 || second[0].Announced {
+		t.Fatalf("first %+v, second %+v", first, second)
+	}
+}
+
+// Core's fallback is what the parts' status shows when the plan counts it.
+func TestThePlansFallbackIsThePartsNext(t *testing.T) {
+	hub := NewHub(nil)
+	now := time.Now()
+	at := now.Add(time.Hour).UnixMilli()
+	in := Input{Forecast: []Window{{StartMs: at, EndMs: at + 3_600_000, W: 11_000}}}
+	if _, err := hub.Report("laddbox", in, now); err != nil {
+		t.Fatal(err)
+	}
+	hub.PlanForecast(now, []Span{{StartMs: at, EndMs: at + 3_600_000}})
+	st := hub.Statuses(now)
+	if len(st) != 1 || len(st[0].Next) != 1 || st[0].Next[0].W != 11_000 {
+		t.Fatalf("status = %+v", st)
+	}
+}

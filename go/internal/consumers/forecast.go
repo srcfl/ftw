@@ -1,6 +1,9 @@
 package consumers
 
-import "time"
+import (
+	"math"
+	"time"
+)
 
 // Span is one planning slot, [StartMs, EndMs).
 type Span struct{ StartMs, EndMs int64 }
@@ -63,6 +66,34 @@ func (f SlotForecast) ImbalanceW(houseW float64) float64 {
 // Forecast is Core's own forecast of the parts, for when the forecast
 // worker has none: each part's own prediction inside its windows, on top of
 // the house forecast, and nothing else. It does not learn.
+// PlanForecast is Forecast, kept as what each part is expected to draw in
+// its status: the plan counts it when the worker's forecast of the parts
+// is not to be had.
+func (h *Hub) PlanForecast(now time.Time, spans []Span) []SlotForecast {
+	out := h.Forecast(now, spans)
+	h.SetNext(NextByName(spans, out, now))
+	return out
+}
+
+// NextByName is what each part is expected to draw over spans, from now,
+// for its status.
+func NextByName(spans []Span, f []SlotForecast, now time.Time) map[string][]Window {
+	out := map[string][]Window{}
+	for i, s := range spans {
+		if i >= len(f) {
+			break
+		}
+		start := max(s.StartMs, now.UnixMilli())
+		if start >= s.EndMs {
+			continue
+		}
+		for name, w := range f[i].ByName {
+			out[name] = append(out[name], Window{StartMs: start, EndMs: s.EndMs, W: math.Round(w)})
+		}
+	}
+	return out
+}
+
 func (h *Hub) Forecast(now time.Time, spans []Span) []SlotForecast {
 	out := make([]SlotForecast, len(spans))
 	phases := h.SitePhases()
