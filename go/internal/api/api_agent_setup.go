@@ -69,6 +69,14 @@ func (s *Server) ServeAgentSetup(w http.ResponseWriter, r *http.Request, message
 		s.handleAgentCommunityCase(w, r, *call.CommunityCase)
 		return
 	}
+	if call.Standby != nil {
+		if message != protocol.MsgSetupEdit {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid standby route."})
+			return
+		}
+		s.handleAgentStandby(w, r, *call.Standby)
+		return
+	}
 	if call.API != nil {
 		if message != protocol.MsgSetupEdit {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid settings route."})

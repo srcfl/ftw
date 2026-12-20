@@ -102,6 +102,11 @@ type Registry struct {
 	// callback is live: a config reload that restarts a driver sees the
 	// same latch and does not run driver_default_mode on the way back in.
 	ActuationHeld func() bool
+	// HeldAllows says which single command may still pass while
+	// ActuationHeld is true. Nil means the off-grid allow-list
+	// (OffGridAllows). Core sets it from its one hold (cmd/ftw), so a hold
+	// that admits nothing can refuse the allow-list too.
+	HeldAllows func(name string, payload []byte) bool
 	// offGridForced names the chargers and V2X drivers the operator forced
 	// to charge while the latch is held (offgrid_force.go), under offGridMu.
 	offGridMu     sync.Mutex
@@ -176,6 +181,14 @@ func (r *Registry) controlBlocked() bool {
 
 func (r *Registry) actuationHeld() bool {
 	return r != nil && r.ActuationHeld != nil && r.ActuationHeld()
+}
+
+// heldAllows reports whether a command may pass a held latch.
+func (r *Registry) heldAllows(name string, payload []byte) bool {
+	if r.HeldAllows != nil {
+		return r.HeldAllows(name, payload)
+	}
+	return r.OffGridAllows(name, payload)
 }
 
 func (r *Registry) commandBlocked(payload []byte) bool {
@@ -1220,7 +1233,7 @@ func (r *Registry) runLoop(rd *runningDriver) {
 			switch cmd.kind {
 			case "command":
 				standdown := IsEVStanddown(cmd.payload)
-				heldWrite := r.actuationHeld() && r.OffGridAllows(rd.cfg.Name, cmd.payload)
+				heldWrite := r.actuationHeld() && r.heldAllows(rd.cfg.Name, cmd.payload)
 				if r.actuationHeld() && !heldWrite {
 					err = ErrActuationHeld
 					break
@@ -1555,7 +1568,7 @@ func (r *Registry) sendWithGeneration(ctx context.Context, name string, payload 
 	// resume, which is a phase change with a 0 A side effect. A charger
 	// the operator forced (offgrid_force.go) may also take an ordinary
 	// charge command, never a phase field or a default.
-	if r.actuationHeld() && !r.OffGridAllows(name, payload) {
+	if r.actuationHeld() && !r.heldAllows(name, payload) {
 		return 0, ErrActuationHeld
 	}
 	if r.controlBlocked() || r.commandBlocked(payload) {

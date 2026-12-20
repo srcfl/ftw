@@ -55,6 +55,7 @@ func postConfig(t *testing.T, srv *Server, body string) int {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodPost, "/api/config", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("If-Match", configETag(srv.deps.Cfg.Revision))
 	rr := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rr, req)
 	if rr.Code != 200 {

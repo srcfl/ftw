@@ -415,6 +415,7 @@ func compareDeclarations(entry CatalogEntry, fields map[string]ast.Expr) error {
 		boolean("telemetry_wake", entry.TelemetryWake),
 		integer("host_api_min", entry.HostAPIMin, 1),
 		integer("host_api_max", entry.HostAPIMax, hostMin),
+		integer("measurement_version", entry.MeasurementVersion, 0),
 		list("protocols", entry.Protocols),
 		list("capabilities", entry.Capabilities),
 		list("http_hosts", entry.HTTPHosts),

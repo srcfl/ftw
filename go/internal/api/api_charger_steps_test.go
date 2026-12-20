@@ -20,6 +20,7 @@ func TestPostConfigSavesLimitedStepsAndReturnsWarning(t *testing.T) {
 	rr := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/config", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("If-Match", configETag(srv.deps.Cfg.Revision))
 	srv.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("save rejected recoverable config: %s", rr.Body.String())

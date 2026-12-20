@@ -155,6 +155,7 @@ func TestHandlePostConfigDoesNotPersistEVPasswordOnInvalidConfig(t *testing.T) {
 	}
 	req := httptest.NewRequest(http.MethodPost, "/api/config", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("If-Match", configETag(srv.deps.Cfg.Revision))
 	rr := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rr, req)
 

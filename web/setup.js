@@ -18,8 +18,12 @@
   // the new site meter before it asks Core to control anything.
   var measuring = false;
   var liveConfig = null;
+  // The revision those settings carry. The save names it in If-Match, so a
+  // change made elsewhere meanwhile is refused rather than overwritten.
+  var liveETag = null;
   fetch('/api/config', {cache: 'no-store'}).then(function (r) {
     if (!r.ok) return null;
+    liveETag = etagOf(r);
     return r.json();
   }).then(function (cfg) {
     liveConfig = cfg;
@@ -49,6 +53,10 @@
     return (firstRun || waiting) && !window.FTWHomeAssistant;
   }
 
+  function etagOf(r) {
+    return (r.headers && r.headers.get && r.headers.get('ETag')) || null;
+  }
+
   // A box that has started takes the house password on its own route, before
   // the settings: the sign-in it answers with then carries the save. With no
   // password yet, whoever runs this page may choose it, even if an assistant
@@ -62,6 +70,8 @@
       if (!r.ok) return r.json().catch(function () { return {}; }).then(function (d) {
         throw new Error('FTW could not set the house password: ' + (d.error || 'HTTP ' + r.status));
       });
+      // Setting the password moved the settings on by one revision.
+      liveETag = etagOf(r) || liveETag;
     });
   }
 
@@ -1172,9 +1182,11 @@
     var saved = configToSave(cfg);
 
     function postConfig() {
+      var headers = { 'Content-Type': 'application/json' };
+      if (liveETag) headers['If-Match'] = liveETag;
       return fetch('/api/config', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: headers,
         body: JSON.stringify(saved)
       });
     }
