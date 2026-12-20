@@ -543,6 +543,9 @@ func (s *Server) handleAuthPassword(w http.ResponseWriter, r *http.Request) {
 		signedIn = status == 0
 	}
 
+	// The password is part of the settings, so the save moved their
+	// revision. The guide names the new one when it saves the rest.
+	w.Header().Set("ETag", configETag(cfgCopy.Revision))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":     "ok",
 		"lan_auth":   enabled,

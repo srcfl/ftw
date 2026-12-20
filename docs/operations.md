@@ -262,6 +262,14 @@ docker compose exec ftw /app/ftw password reset
 Either signs every browser out. Without shell access to the box, the
 password cannot be reset.
 
+### Saving all settings from a script
+
+`POST /api/config` replaces every setting, so it must name the revision it
+was built on. Read `GET /api/config`, change what you need, and send the
+answer's `ETag` back as `If-Match`. Without the header the box answers
+`428` and saves nothing; with an older revision it answers `409`, because
+something else saved in between. There is no wildcard.
+
 ### Claim code
 
 A new box waits for its owner on FTW Cloud while it has no house password

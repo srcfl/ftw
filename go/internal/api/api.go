@@ -1889,6 +1889,13 @@ func (s *Server) handlePostConfig(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handlePostConfigWith(w http.ResponseWriter, r *http.Request, reviewed bool, save func(string, *config.Config) error, saved func(*config.Config, []string)) {
 	s.configWriteMu.Lock()
 	defer s.configWriteMu.Unlock()
+	// The body replaces every setting, so it must name the revision it was
+	// built on. Without that a write made from an old copy would undo
+	// whatever changed since, and nobody would be told.
+	if r.Header.Get("If-Match") == "" {
+		writeJSON(w, http.StatusPreconditionRequired, map[string]string{"error": "Settings were sent without If-Match. Read GET /api/config and send its ETag as If-Match."})
+		return
+	}
 	var posted struct {
 		config.Config
 		AppLink json.RawMessage `json:"app_link"`
@@ -1915,7 +1922,7 @@ func (s *Server) handlePostConfigWith(w http.ResponseWriter, r *http.Request, re
 	}
 	// Preserve secrets the UI sent back as empty (masked) values.
 	s.deps.CfgMu.RLock()
-	if match := r.Header.Get("If-Match"); match != "" && match != configETag(s.deps.Cfg.Revision) {
+	if match := r.Header.Get("If-Match"); match != configETag(s.deps.Cfg.Revision) {
 		s.deps.CfgMu.RUnlock()
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "Settings changed. Close and reopen Settings before saving."})
 		return
