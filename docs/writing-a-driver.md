@@ -199,6 +199,14 @@ models learn from the wrong numbers. Stating it for the first time changes the
 key, so learning starts over once. A driver that states no
 `measurement_version` restarts learning on every script change, as before.
 
+When FTW looks for devices it finds an open port and asks the drivers'
+`driver_fingerprint` what is behind it. It asks a driver about its own ports
+only. A driver names the TCP ports its device answers on in its `DRIVER`
+table, on a line of their own: `ports = { 502, 6607 },`. A driver that names
+none is asked about the port in `connection_defaults`, or 502 for Modbus. A
+port that no driver names is asked of every driver of the protocol, so a
+device on a port of the owner's own choosing is still found.
+
 ## Where FTW loads a driver from
 
 A local file wins. Otherwise the owner's selected signed version runs while it

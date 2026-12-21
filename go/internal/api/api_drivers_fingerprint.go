@@ -13,6 +13,7 @@ import (
 	"errors"
 	"net"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -52,11 +53,12 @@ type fingerprintCandidate struct {
 	unit  int
 }
 
-// fingerprintCandidates lists the drivers that speak protocol and say they
-// can recognise a device. The others cannot answer, and asking them cost
-// the device a connection each. A Modbus driver is asked on the Unit ID it
-// would be set up with, those on the usual one first.
-func (s *Server) fingerprintCandidates(protocol string) []fingerprintCandidate {
+// fingerprintCandidates lists the drivers that speak protocol, say they can
+// recognise a device, and name port as one of theirs. The others cannot
+// answer, and asking them cost the device a read each: a Huawei dongle on
+// 6607 is no SolarEdge, and port 1502 is no Huawei. A Modbus driver is asked
+// on the Unit ID it would be set up with, those on the usual one first.
+func (s *Server) fingerprintCandidates(protocol string, port int) []fingerprintCandidate {
 	dir := s.deps.DriverDir
 	if dir == "" {
 		dir = filepath.Join(filepath.Dir(s.deps.ConfigPath), "drivers")
@@ -84,8 +86,27 @@ func (s *Server) fingerprintCandidates(protocol string) []fingerprintCandidate {
 		}
 		out = append(out, fingerprintCandidate{entry: e, path: path, unit: unit})
 	}
+	out = candidatesOnPort(out, protocol, port)
 	sort.SliceStable(out, func(i, j int) bool { return out[i].unit == 1 && out[j].unit != 1 })
 	return out
+}
+
+// candidatesOnPort keeps the drivers that name port for protocol; see
+// drivers.CatalogEntry.DiscoveryPorts. A port that no driver names is asked
+// of them all, as every port was before drivers could name theirs: a box
+// may still hold an older file of the one driver whose device is there.
+func candidatesOnPort(all []fingerprintCandidate, protocol string, port int) []fingerprintCandidate {
+	var named []fingerprintCandidate
+	for _, c := range all {
+		ports := c.entry.DiscoveryPorts(protocol)
+		if ports == nil || slices.Contains(ports, port) {
+			named = append(named, c)
+		}
+	}
+	if len(named) == 0 {
+		return all
+	}
+	return named
 }
 
 // sweepFingerprintContext asks the drivers that speak protocol, one after
@@ -97,7 +118,7 @@ func (s *Server) sweepFingerprintContext(ctx context.Context, protocol, host str
 	link := &fingerprintLink{factory: s.deps.DriverModbusFactory, host: host, port: port}
 	defer link.close()
 	var tried []drivers.Fingerprint
-	ask := s.fingerprintCandidates(protocol)
+	ask := s.fingerprintCandidates(protocol, port)
 	for round := 0; round < 2 && len(ask) > 0; round++ {
 		var again []fingerprintCandidate
 		for _, c := range ask {
