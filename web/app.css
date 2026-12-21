@@ -235,6 +235,10 @@ body.ftw-app #view-overview:not(.hidden) {
 body.ftw-app #view-overview > * {
   min-width: 0;
 }
+/* A home with no device yet: the way to the guide, across the page. */
+body.ftw-app #view-overview > .no-devices-prompt {
+  grid-column: 1 / -1;
+}
 body.ftw-app .overview-heading {
   grid-column: 1 / -1;
   display: flex;
