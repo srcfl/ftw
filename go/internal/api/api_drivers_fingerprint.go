@@ -180,11 +180,12 @@ type registersRead struct {
 type registerRange struct{ addr, count uint16 }
 
 // recall is the device's earlier answer for count registers at addr. Any
-// part of what it gave serves; a refusal holds for that same read only.
+// part of what it gave serves; a refusal holds for that same read only. A
+// read of no registers is no part of anything, and is the device's to refuse.
 func (a *deviceAnswers) recall(addr, count uint16) ([]uint16, error, bool) {
 	for _, r := range a.read {
 		from := int(addr) - int(r.addr)
-		if from >= 0 && from+int(count) <= len(r.regs) {
+		if count > 0 && from >= 0 && from+int(count) <= len(r.regs) {
 			return slices.Clone(r.regs[from : from+int(count)]), nil, true
 		}
 	}

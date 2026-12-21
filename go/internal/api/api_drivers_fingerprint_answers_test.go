@@ -26,7 +26,10 @@ type askedDevice struct {
 	wrote   int
 }
 
-var errIllegalAddress = errors.New("modbus exception 2: illegal data address")
+var (
+	errIllegalAddress = errors.New("modbus exception 2: illegal data address")
+	errNoRegisters    = errors.New("modbus read count must be > 0")
+)
 
 func (d *askedDevice) factory(_ string, c *config.ModbusConfig) (drivers.ModbusCap, error) {
 	return &askedUnit{device: d, unit: c.UnitID}, nil
@@ -64,6 +67,9 @@ func (u *askedUnit) Read(addr, count uint16, kind int32) ([]uint16, error) {
 	}
 	if u.unit != 1 || kind != drivers.ModbusHolding {
 		return nil, errIllegalAddress
+	}
+	if count == 0 {
+		return nil, errNoRegisters
 	}
 	regs := make([]uint16, count)
 	for i := range regs {
@@ -157,6 +163,11 @@ func TestTheLinkAnswersAPartOfWhatTheDeviceGave(t *testing.T) {
 	}
 	if n := device.times(1, "holding", 40069, 2); n != 1 {
 		t.Fatalf("a read past the block was asked for %d times, want once", n)
+	}
+
+	// A read of no registers is not answered out of what the device gave.
+	if _, err := next.Read(40052, 0, drivers.ModbusHolding); !errors.Is(err, errNoRegisters) {
+		t.Fatalf("a read of no registers gave %v, want the device's own refusal", err)
 	}
 
 	// A driver may change what it was handed. The next gets the device's.
