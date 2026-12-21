@@ -69,14 +69,26 @@ test("the shared scan puts recognised devices first and finds their driver", asy
   const found = await flow.scan(async (url) => { asked = url; return { json: async () => ({ devices }) }; });
   assert.equal(asked, "/api/scan?fingerprint=1");
   assert.equal(found[0].ip, "192.168.1.10");
-  assert.equal(flow.scanLabel(found[0]), "Sungrow SH · inverter.local:502");
+  // By its address in numbers, also when it has a .local name: a box cannot
+  // find a device by that name.
+  assert.equal(flow.scanLabel(found[0]), "Sungrow SH · 192.168.1.10:502");
   assert.equal(flow.scanLabel(found[1]), "Unknown device · 192.168.1.9:1883");
   assert.equal(flow.scanEntry([{ filename: "other.lua" }, { filename: "sungrow.lua", path: "drivers/sungrow.lua" }], found[0]).path, "drivers/sungrow.lua");
   assert.equal(flow.scanEntry([{ filename: "sungrow.lua" }], found[1]), null);
-  assert.equal(flow.scanHost(found[0]), "inverter.local");
-  assert.equal(flow.scanHost({ ip: "10.0.0.2", hostname: "nas.lan" }), "10.0.0.2");
+  assert.equal(flow.scanHost, undefined, "nothing prefers a name over the address");
 });
 
 test("Add selected gives a scanned device the address it answered on", () => {
-  assert.match(tabSource, /if \(S\.scanPick\) \{\s*flow\(\)\.setAddress\(driver, entry, \{ host: flow\(\)\.scanHost\(S\.scanPick\), port: S\.scanPick\.port \}\);/);
+  assert.match(tabSource, /if \(S\.scanPick\) \{\s*flow\(\)\.setAddress\(driver, entry, \{ host: S\.scanPick\.ip, port: S\.scanPick\.port \}\);/);
+});
+
+// Core leaves a .local name to the system resolver unless a driver has
+// allow_unverified_local, and a box's resolver knows no such name: a device
+// saved by name was never reached. Settings names the address in numbers
+// wherever it speaks of one a found device answered on.
+test("Settings shows a found device, and asks for an HTTP device, by its address", () => {
+  assert.match(tabSource, /var where = d\.ip \+ ":" \+ d\.port;/);
+  assert.doesNotMatch(tabSource, /d\.hostname/);
+  assert.doesNotMatch(tabSource, /mDNS|\.local\b/, "no .local name is offered");
+  assert.match(tabSource, /\.config\.host" value="[^>]*placeholder="192\.168\.1\.42">/);
 });

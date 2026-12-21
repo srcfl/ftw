@@ -1508,8 +1508,8 @@
           // pass reveals each one only when the signed catalog says that the
           // gateway reports both the site meter and that DER kind.
           html += '<fieldset><legend>HTTP</legend>' +
-            '<label>Host / IP ' + help('Hostname (e.g. zap.local) or IP address of the device. Prefer the device\'s mDNS (.local) name when it broadcasts one — it survives DHCP lease changes. If you use a raw IP, reserve it for the device in your router\'s DHCP settings so it can\'t change.') + '</label>' +
-            '<input type="text" data-path="drivers.' + idx + '.config.host" value="' + escHtml(lcfg.host || '') + '" placeholder="zap.local">' +
+            '<label>Host / IP ' + help('IP address of the device. Reserve it for the device in your router\'s DHCP settings so it can\'t change.') + '</label>' +
+            '<input type="text" data-path="drivers.' + idx + '.config.host" value="' + escHtml(lcfg.host || '') + '" placeholder="192.168.1.42">' +
             (isZap
               ? '<p class="zap-p1-note" style="margin:8px 0 0;font-size:0.82rem;color:var(--text-dim);line-height:1.45">This driver is the P1/HAN site meter by default. Prefer a native driver for inverters and batteries. Turn on a read below only when Zap is the only reader — a SolarEdge whose Modbus is closed, or an inverter on RS-485 that Zap already owns. Zap never writes.</p>' +
                 '<label class="drv-read-pv" style="margin-top:8px;display:flex;align-items:center;gap:6px;font-weight:normal">' +
@@ -2156,7 +2156,7 @@
       function useScanned(d) {
         S.scanPick = d;
         var forEl = document.getElementById("device-scan-for");
-        var where = (d.hostname || d.ip) + ":" + d.port;
+        var where = d.ip + ":" + d.port;
         var entry = flow().scanEntry(S.catalogEntries || [], d);
         var picker = document.getElementById("driver-catalog-picker");
         if (entry && picker) {
@@ -2278,7 +2278,7 @@
         var driver = flow().newDriver(entry, { name: name, profile: profileSelect && profileSelect.value });
         // A device chosen from the scan arrives with the address it answered on.
         if (S.scanPick) {
-          flow().setAddress(driver, entry, { host: flow().scanHost(S.scanPick), port: S.scanPick.port });
+          flow().setAddress(driver, entry, { host: S.scanPick.ip, port: S.scanPick.port });
           S.scanPick = null;
         }
         if (defaultSiteMeter(entry, config.drivers, S.chargerSetup)) driver.is_site_meter = true;

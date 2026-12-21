@@ -561,10 +561,13 @@
     return found && found.matches && found.matches.length ? found.matches[0] : null;
   }
 
+  // A found device is shown, and added, by its address in numbers. A box
+  // cannot find a device by a .local name: Core leaves such a name to the
+  // system resolver, which on a box knows none.
   function scanLabel(found) {
     var match = scanMatch(found);
     var name = match ? (match.name || match.make || match.driver) : 'Unknown device';
-    return name + ' · ' + (found.hostname || found.ip) + ':' + found.port;
+    return name + ' · ' + found.ip + ':' + found.port;
   }
 
   // The catalog entry the scan recognised, or null.
@@ -586,12 +589,6 @@
     if (!match || !entry || match.driver !== entry.filename) return null;
     var unit = parseInt(match.unit_id, 10);
     return unit >= 1 && unit <= 255 ? unit : null;
-  }
-
-  // A self-broadcast mDNS name (RFC 6762 .local) is safe to prefer over the
-  // IP; any other hostname needs the router's DNS.
-  function scanHost(found) {
-    return /\.local\.?$/i.test(found.hostname || '') ? found.hostname : found.ip;
   }
 
   window.FTWDeviceFlow = {
@@ -619,7 +616,6 @@
     scanMatch: scanMatch,
     scanLabel: scanLabel,
     scanEntry: scanEntry,
-    scanUnit: scanUnit,
-    scanHost: scanHost
+    scanUnit: scanUnit
   };
 })();
