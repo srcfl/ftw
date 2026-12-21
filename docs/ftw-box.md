@@ -16,10 +16,14 @@ the power. Get the FTW app for iPhone or Android:
 
 Stand beside the box, open the app and choose **Discover FTW box**. The app
 connects over Bluetooth, gives the box your Wi-Fi if it has no cable, makes
-your phone the box's owner, and looks for the inverter and meters in your
-home. The box is on the air for a minute and a half after it starts, and for
-as long as a phone is there. Not found? Pull the power, plug it in again and
-look within that time.
+your phone the box's owner, and opens your home. The box is on the air for a
+minute and a half after it starts, and for as long as a phone is there. Not
+found? Pull the power, plug it in again and look within that time.
+
+The home then asks for its devices (from app 1.2.4): **Add a device** lets
+the box look for the inverter and meters in your home, and one it does not
+find you name yourself with **Add a device by hand**. The same Add a device
+is in the app's Settings whenever a device is new.
 
 Your own assistant can then set the box up with you over FTW Cloud, from
 anywhere; see [agents](agents.md). If you would rather click, the box's own
