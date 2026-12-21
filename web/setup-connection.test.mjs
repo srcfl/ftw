@@ -655,12 +655,45 @@ describe('setup devices — one flow with Settings', () => {
     rig.sandbox.startScan();
     await flush();
     const row = rig.elements['scan-results'].children[0];
-    assert.match(row.text(), /Sungrow SH10RT · sungrow\.local:1502/);
+    // By its address in numbers, though it has a .local name. Core leaves
+    // such a name to the system resolver, and a box's knows none: Add and
+    // test said "no telemetry received" for every device found by name.
+    assert.match(row.text(), /Sungrow SH10RT · 192\.168\.1\.30:1502/);
+    assert.doesNotMatch(row.text(), /sungrow\.local/);
     row.children[1].click();
     assert.equal(rig.elements['device-title'].textContent, 'Sungrow SH Hybrid Inverter');
-    assert.equal(rig.elements['dev-host'].value, 'sungrow.local', 'a .local name follows the device');
+    assert.equal(rig.elements['dev-host'].value, '192.168.1.30', 'the address it answered on');
     assert.equal(rig.elements['dev-port'].value, '1502');
-    assert.match(rig.elements['dev-host-hint'].textContent, /finds this device by name/);
+    assert.equal(rig.elements['dev-host-hint'].hidden, false);
+    assert.match(rig.elements['dev-host-hint'].textContent, /fixed address in your router/);
+  });
+
+  it('tests and saves a found device at its address, with no name in it', async () => {
+    const rig = await devicesStep({
+      '/api/scan?fingerprint=1': [
+        { ip: '192.168.1.30', port: 502, protocol: 'modbus', hostname: 'sungrow.local', matches: [{ driver: 'sungrow.lua', name: 'Sungrow SH10RT' }] }],
+      '/api/drivers/test': { ok: true, readings: [{ type: 'meter', smoothed_w: 300 }] },
+    });
+    rig.sandbox.startScan();
+    await flush();
+    rig.elements['scan-results'].children[0].children[1].click();
+    rig.sandbox.addDevice();
+    await flush();
+    assert.equal(rig.tests()[0].capabilities.modbus.host, '192.168.1.30');
+    rig.save();
+    assert.equal(rig.posted().drivers[0].capabilities.modbus.host, '192.168.1.30');
+    assert.doesNotMatch(JSON.stringify(rig.posted().drivers[0]), /\.local/);
+  });
+
+  it('offers no .local name where the owner types an address', async () => {
+    const rig = await devicesStep();
+    rig.card('sungrow').click();
+    assert.equal(rig.elements['dev-host'].placeholder, '192.168.1.10');
+    // A name typed by hand gets no promise it cannot keep on a box.
+    rig.choose('dev-host', 'inverter.local', 'input');
+    assert.equal(rig.elements['dev-host-hint'].hidden, true);
+    rig.choose('dev-host', '192.168.1.20', 'input');
+    assert.match(rig.elements['dev-host-hint'].textContent, /fixed address in your router/);
   });
 
   // A driver that names several Unit IDs is asked on each, and the scan

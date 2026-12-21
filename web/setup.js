@@ -342,32 +342,18 @@
     });
   }
 
-  // A self-broadcast mDNS name (RFC 6762 .local). Only these are safe to
-  // prefer over the IP — any other hostname needs the router's DNS to
-  // resolve, which FTW can't verify from here.
-  function isMDNSName(host) {
-    return /\.local\.?$/i.test(host || '');
-  }
-
   function isIPv4Literal(host) {
     return /^\d{1,3}(\.\d{1,3}){3}$/.test(host || '');
   }
 
-  // One calm line under the address: a .local name survives a new address
-  // from the router, a raw IP only if the router keeps it.
+  // One calm line under the address: FTW finds the device at these numbers
+  // only for as long as the router keeps them.
   function updateHostHint() {
     var el = document.getElementById('dev-host-hint');
     var input = document.getElementById('dev-host');
     if (!el || !input) return;
-    var host = input.value.trim();
-    el.hidden = true;
-    if (isMDNSName(host)) {
-      el.textContent = 'FTW finds this device by name, even if its address changes.';
-      el.hidden = false;
-    } else if (isIPv4Literal(host)) {
-      el.textContent = 'Tip: give this device a fixed address in your router.';
-      el.hidden = false;
-    }
+    el.hidden = !isIPv4Literal(input.value.trim());
+    if (!el.hidden) el.textContent = 'Tip: give this device a fixed address in your router.';
   }
 
   // Names stay unique: the maker or driver id, then _2, _3.
@@ -466,8 +452,10 @@
 
     if (kind === 'modbus' || kind === 'mqtt' || kind === 'host') {
       var host = (driver.config && driver.config.host) || defaults.host || '';
-      if (scan) host = flow().scanHost(scan);
-      var hostInput = input('text', host, '192.168.1.10 or inverter.local');
+      // A found device is added by its address in numbers: a box cannot
+      // find one by a .local name.
+      if (scan) host = scan.ip;
+      var hostInput = input('text', host, '192.168.1.10');
       hostInput.addEventListener('input', updateHostHint);
       var group = field(fields, 'dev-host', 'Address', hostInput);
       var hostHint = document.createElement('p');
@@ -897,7 +885,7 @@
     if (entry) { chooseDriver(entry, dev); return; }
     scanChoice = dev;
     var forEl = document.getElementById('catalog-for');
-    forEl.textContent = 'Choose the driver for ' + (dev.hostname || dev.ip) + ' (port ' + dev.port + ').';
+    forEl.textContent = 'Choose the driver for ' + dev.ip + ' (port ' + dev.port + ').';
     forEl.hidden = false;
   }
 
