@@ -16,14 +16,14 @@
     "from the signed channel. Run scripts/sync-bundled-drivers.sh to update."
   ],
   "repository": "srcfl/device-drivers",
-  "commit": "ab858df33cff5235c9ea28b0e4102f294e11dfe1",
+  "commit": "0c5c7f47737375e6611d4547a2356c26dbd084ba",
   "source_dir": "drivers/lua",
   "drivers": [
     "ambibox_v2x", "ctek", "ctek_hybrid", "ctek_v2", "deye", "deye-svk", "easee_cloud",
     "esphome_dsmr", "ferroamp", "ferroamp_dc2_v2x", "ferroamp_modbus",
     "foxess_h3_smart", "fronius", "fronius_smart_meter", "goodwe",
     "growatt", "heishamon", "home_assistant_vehicle", "huawei", "kostal",
-    "myuplink", "nibe_local", "pixii", "pixii_pv",
+    "mitsubishi_ln35", "myuplink", "nibe_local", "pixii", "pixii_pv",
     "sdm630", "sma", "sma_pv", "sofar", "solaredge", "solaredge_legacy",
     "solaredge_pv", "solis", "solis_string", "sonnen", "sungrow",
     "tesla_cloud", "tesla_vehicle", "tesla_wall_connector", "teslamate_vehicle",

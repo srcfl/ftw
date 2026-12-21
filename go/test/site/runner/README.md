@@ -34,9 +34,11 @@ conflicts with it gets an `error` until it is resolved.
 `TestWatchedPathsCoverImports` fails when a control package starts to
 import an internal package that is not on the list.
 
-A commit that already has the status is not run again. To run one again,
-post a new `pending` status or remove the result and wait a day. No GitHub
-Actions workflow runs the rig; `native-release.yml` only reads
+A commit that already has the status, in any state, is not run again: a
+`pending` one counts too, so that a run is never started twice, and GitHub
+keeps every status a commit was given. To run a pull request again, push a
+new commit to it; an empty one will do (`git commit --allow-empty`). No
+GitHub Actions workflow runs the rig; `native-release.yml` only reads
 `siterig/full`.
 
 The description says how it went, for example `16 pass, 3 known, 0 fail of
