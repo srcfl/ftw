@@ -6,7 +6,7 @@ package fleetping
 //
 // An array rather than a slice, so it is fixed in every sense: the length
 // is part of the type and nothing can append to it at run time.
-var shippedDrivers = [45]string{
+var shippedDrivers = [46]string{
 	"ambibox_v2x",
 	"ctek",
 	"ctek_hybrid",
@@ -27,6 +27,7 @@ var shippedDrivers = [45]string{
 	"home_assistant_vehicle",
 	"huawei",
 	"kostal",
+	"mitsubishi_ln35",
 	"myuplink",
 	"nibe_local",
 	"pixii",
