@@ -213,6 +213,13 @@ none is asked about the port in `connection_defaults`, or 502 for Modbus. A
 port that no driver names is asked of every driver of the protocol, so a
 device on a port of the owner's own choosing is still found.
 
+A Modbus driver is asked on the Unit ID it is set up with,
+`connection_defaults.unit_id`, or 1. A driver whose device may answer on
+another one names them all, on a line of their own: `unit_ids = { 1, 3 },`.
+The look asks it on each and says where the device answered, and the device
+is set up on that Unit ID. Every driver is asked on Unit ID 1 before any is
+asked on another.
+
 ## Where FTW loads a driver from
 
 A local file wins. Otherwise the owner's selected signed version runs while it
