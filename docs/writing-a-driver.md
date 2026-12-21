@@ -179,6 +179,12 @@ reconfigure the device. The host denies mutating verbs (`modbus_write`,
 `mqtt_pub`, `http_post`, `http_patch`, `http_put`, and POST through `http_request`) for that VM, including bundled drivers
 that may otherwise write.
 
+Several drivers may begin their fingerprint with the same registers, as the
+SunSpec ones do with the common block. During one look the host asks the
+device once and gives the next driver the answer it gave, on the same Unit ID
+and for the same kind of register. A fingerprint reads what it needs and
+shares nothing with another driver.
+
 Call `host.set_make` and `host.set_sn` as soon as stable identity is known.
 Core then keys durable device state by hardware identity rather than the YAML
 name. `host.set_model` and `host.set_rated_w` record the rest of the nameplate;
