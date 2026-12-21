@@ -16,14 +16,23 @@ import (
 )
 
 // askedDevice is a Modbus device that keeps count of what it is asked. It
-// has holding registers on Unit ID 1 and answers every other read with an
-// exception, or with silence for the addresses in silent.
+// has holding registers on its Unit ID, 1 unless unit says otherwise, and
+// answers every other read with an exception, or with silence for the
+// addresses in silent.
 type askedDevice struct {
 	mu      sync.Mutex
+	unit    int
 	holding map[uint16]uint16
 	silent  map[uint16]bool
 	asked   []string
 	wrote   int
+}
+
+func (d *askedDevice) own() int {
+	if d.unit == 0 {
+		return 1
+	}
+	return d.unit
 }
 
 var (
@@ -65,7 +74,7 @@ func (u *askedUnit) Read(addr, count uint16, kind int32) ([]uint16, error) {
 	if d.silent[addr] {
 		return nil, fmt.Errorf("%w: i/o timeout", drivers.ErrModbusTransport)
 	}
-	if u.unit != 1 || kind != drivers.ModbusHolding {
+	if u.unit != d.own() || kind != drivers.ModbusHolding {
 		return nil, errIllegalAddress
 	}
 	if count == 0 {

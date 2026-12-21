@@ -592,6 +592,10 @@
     }
     if (kind === 'modbus') {
       var unit = profiles.length === 0 && defaults.unit_id != null ? defaults.unit_id : driver.capabilities.modbus.unit_id;
+      // Where the scan recognised the device, which is not the driver's
+      // usual Unit ID when the driver names several.
+      var answered = flow().scanUnit(scan, entry);
+      if (answered != null) unit = answered;
       field(more, 'dev-unit', 'Unit ID', input('number', unit));
     }
     fields.appendChild(more);

@@ -577,6 +577,17 @@
     return null;
   }
 
+  // scanUnit is the Unit ID a scanned device answered entry's driver on, or
+  // null when the scan matched it with another driver or says none. A driver
+  // that names several Unit IDs is asked on each, and the device is set up
+  // on the one where it was recognised.
+  function scanUnit(found, entry) {
+    var match = scanMatch(found);
+    if (!match || !entry || match.driver !== entry.filename) return null;
+    var unit = parseInt(match.unit_id, 10);
+    return unit >= 1 && unit <= 255 ? unit : null;
+  }
+
   // A self-broadcast mDNS name (RFC 6762 .local) is safe to prefer over the
   // IP; any other hostname needs the router's DNS.
   function scanHost(found) {
@@ -608,6 +619,7 @@
     scanMatch: scanMatch,
     scanLabel: scanLabel,
     scanEntry: scanEntry,
+    scanUnit: scanUnit,
     scanHost: scanHost
   };
 })();

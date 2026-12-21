@@ -311,6 +311,9 @@ const ZAP = { id: 'zap', name: 'Sourceful Zap', manufacturer: 'Sourceful', filen
 const EASEE = { id: 'easee_cloud', name: 'Easee Cloud', manufacturer: 'Easee', filename: 'easee_cloud.lua',
   path: 'drivers/easee_cloud.lua', protocols: ['http'], capabilities: ['ev'], http_hosts: ['api.easee.com'],
   config_secrets: ['password'] };
+const SMA_PV = { id: 'sma_pv', name: 'SMA PV inverter', manufacturer: 'SMA', filename: 'sma_pv.lua',
+  path: 'drivers/sma_pv.lua', protocols: ['modbus'], capabilities: ['pv'], read_only: true,
+  unit_ids: [1, 3], connection_defaults: { port: 502, unit_id: 3 } };
 const SOLAREDGE_PV = { id: 'solaredge_pv', name: 'SolarEdge PV', manufacturer: 'SolarEdge', filename: 'solaredge_pv.lua',
   path: 'drivers/solaredge_pv.lua', protocols: ['modbus'], capabilities: ['pv', 'pv-curtail'], connection_defaults: { port: 502, unit_id: 1 } };
 const CTEK_HYBRID = { id: 'ctek_hybrid', name: 'CTEK Chargestorm (Modbus + MQTT)', manufacturer: 'CTEK', filename: 'ctek_hybrid.lua',
@@ -323,7 +326,7 @@ const HA_CAR = { id: 'home_assistant_vehicle', name: 'Vehicle (Home Assistant MQ
   path: 'drivers/home_assistant_vehicle.lua', protocols: ['mqtt'], capabilities: ['vehicle'] };
 const TESLAMATE = { id: 'teslamate_vehicle', name: 'TeslaMate', read_only: true,
   path: 'drivers/teslamate_vehicle.lua', protocols: ['mqtt'], capabilities: ['vehicle'] };
-const CATALOG = [SUNGROW, HUAWEI, SDM630, ZAP, EASEE, SOLAREDGE_PV, CTEK_HYBRID, HA_CHARGER, ZAPPI, HA_CAR, TESLAMATE];
+const CATALOG = [SUNGROW, HUAWEI, SDM630, ZAP, EASEE, SMA_PV, SOLAREDGE_PV, CTEK_HYBRID, HA_CHARGER, ZAPPI, HA_CAR, TESLAMATE];
 const flush = async () => { for (let i = 0; i < 6; i++) await settled(); };
 const tags = card => card.children.find(c => c.className === 'drv-catalog-tags').children.map(t => t.textContent);
 
@@ -658,6 +661,28 @@ describe('setup devices — one flow with Settings', () => {
     assert.equal(rig.elements['dev-host'].value, 'sungrow.local', 'a .local name follows the device');
     assert.equal(rig.elements['dev-port'].value, '1502');
     assert.match(rig.elements['dev-host-hint'].textContent, /finds this device by name/);
+  });
+
+  // A driver that names several Unit IDs is asked on each, and the scan
+  // says where the device answered. The form takes that, not the driver's
+  // usual one.
+  it('uses the Unit ID the scan found the device on', async () => {
+    const rig = await devicesStep({ '/api/scan?fingerprint=1': [
+      { ip: '192.168.1.31', port: 502, protocol: 'modbus', matches: [{ driver: 'sma_pv.lua', name: 'SMA PV inverter', unit_id: 1 }] },
+      { ip: '192.168.1.32', port: 502, protocol: 'modbus', matches: [{ driver: 'sma_pv.lua', name: 'SMA PV inverter', unit_id: 3 }] },
+      { ip: '192.168.1.33', port: 502, protocol: 'modbus', matches: [{ driver: 'sma_pv.lua', name: 'SMA PV inverter' }] }] });
+    rig.sandbox.startScan();
+    await flush();
+    const rows = rig.elements['scan-results'].children;
+    rows[0].children[1].click();
+    assert.equal(rig.elements['device-title'].textContent, 'SMA PV inverter');
+    assert.equal(rig.elements['dev-unit'].value, '1', 'where an installer put it');
+    assert.equal(rig.sandbox.FTWDeviceFlow.scanUnit({ matches: [{ driver: 'sma_pv.lua', unit_id: 3 }] }, SMA_PV), 3);
+    // An older box says no Unit ID: the driver's usual one stands.
+    assert.equal(rig.sandbox.FTWDeviceFlow.scanUnit({ matches: [{ driver: 'sma_pv.lua' }] }, SMA_PV), null);
+    // The match is for another driver than the one being set up.
+    assert.equal(rig.sandbox.FTWDeviceFlow.scanUnit({ matches: [{ driver: 'sma_pv.lua', unit_id: 3 }] }, SUNGROW), null);
+    assert.equal(rig.sandbox.FTWDeviceFlow.scanUnit({ matches: [{ driver: 'sma_pv.lua', unit_id: 0 }] }, SMA_PV), null);
   });
 
   it('says the fixed-address tip in one calm line', async () => {
