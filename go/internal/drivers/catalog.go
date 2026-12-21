@@ -1,10 +1,12 @@
 package drivers
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -46,6 +48,11 @@ type CatalogEntry struct {
 	SetupHint          string         `json:"setup_hint,omitempty"` // what to turn on at the device, one sentence
 	Homepage           string         `json:"homepage,omitempty"`
 	ConnectionDefaults map[string]any `json:"connection_defaults,omitempty"`
+	// Ports are the TCP ports the driver says its device answers on, such as
+	// 502 and 6607 for a Huawei behind its dongle. A look at the network asks
+	// a driver about a port only when the port is one of these. A driver
+	// that names none is taken to be on its default port; see DiscoveryPorts.
+	Ports []int `json:"ports,omitempty"`
 	// UsedBy names the enabled configured drivers that run this file, so a
 	// reader sees the live version and its source without the config.
 	UsedBy []string `json:"used_by,omitempty"`
@@ -247,6 +254,7 @@ func ParseCatalogSource(s string) CatalogEntry {
 	e.HTTPHosts = pickList(block, "http_hosts")
 	e.WSHosts = pickList(block, "ws_hosts")
 	e.ConnectionDefaults = pickKVBlock(block, "connection_defaults")
+	e.Ports = pickPorts(block, "ports")
 	e.ReadOnly, e.ReadOnlyDeclared = pickOptionalBool(block, "read_only")
 	if e.ReadOnly {
 		e.ReadOnlyReason = readOnlyReason(e.Description)
@@ -478,6 +486,77 @@ func pickList(block, name string) []string {
 		out = append(out, it[1])
 	}
 	return out
+}
+
+// pickPorts matches `name = { 502, 6607 }` at the top of the block: TCP ports,
+// each once and in the order written. Anything that is not a port is left
+// out, so a table of something else names none.
+func pickPorts(block, name string) []int {
+	re := regexp.MustCompile(`(?m)^\s*` + regexp.QuoteMeta(name) + `\s*=\s*\{([^}]*)\}`)
+	m := re.FindStringSubmatch(block)
+	if len(m) < 2 {
+		return nil
+	}
+	var out []int
+	for _, item := range strings.Split(m[1], ",") {
+		port, err := strconv.Atoi(strings.TrimSpace(item))
+		if err != nil || port < 1 || port > 65535 || slices.Contains(out, port) {
+			continue
+		}
+		out = append(out, port)
+	}
+	return out
+}
+
+// DefaultModbusPort is where a Modbus TCP device listens unless its driver
+// says otherwise.
+const DefaultModbusPort = 502
+
+// DiscoveryPorts are the ports a look at the network asks this driver about
+// for protocol. The driver's own `ports` decide. Without them a Modbus driver
+// is on the port it would be set up with (connection_defaults.port), or 502.
+// Nil means the driver names no port for protocol, and any port is its own.
+func (e CatalogEntry) DiscoveryPorts(protocol string) []int {
+	if len(e.Ports) > 0 {
+		return e.Ports
+	}
+	if !strings.EqualFold(protocol, "modbus") {
+		return nil
+	}
+	if port, ok := tcpPort(e.ConnectionDefaults["port"]); ok {
+		return []int{port}
+	}
+	return []int{DefaultModbusPort}
+}
+
+// tcpPort reads a port out of connection_defaults. The catalog's own parser
+// gives a whole number as int64; an entry that came as JSON, as the signed
+// channel's metadata does, gives it as float64.
+func tcpPort(v any) (int, bool) {
+	var port int64
+	switch n := v.(type) {
+	case int:
+		port = int64(n)
+	case int64:
+		port = n
+	case float64:
+		if n != float64(int64(n)) {
+			return 0, false
+		}
+		port = int64(n)
+	case json.Number:
+		i, err := n.Int64()
+		if err != nil {
+			return 0, false
+		}
+		port = i
+	default:
+		return 0, false
+	}
+	if port < 1 || port > 65535 {
+		return 0, false
+	}
+	return int(port), true
 }
 
 // kvPairRe matches `key = "string"` or `key = 123` inside a Lua table body.
