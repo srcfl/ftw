@@ -342,13 +342,6 @@
     });
   }
 
-  // A self-broadcast mDNS name (RFC 6762 .local). Only these are safe to
-  // prefer over the IP — any other hostname needs the router's DNS to
-  // resolve, which FTW can't verify from here.
-  function isMDNSName(host) {
-    return /\.local\.?$/i.test(host || '');
-  }
-
   function isIPv4Literal(host) {
     return /^\d{1,3}(\.\d{1,3}){3}$/.test(host || '');
   }
@@ -361,7 +354,9 @@
     if (!el || !input) return;
     var host = input.value.trim();
     el.hidden = true;
-    if (isMDNSName(host)) {
+    // FTW's own answer for a .local name is used for this device alone: the
+    // name turns that on when the device is added (device-flow.js).
+    if (flow().isLocalName(host)) {
       el.textContent = 'FTW finds this device by name, even if its address changes.';
       el.hidden = false;
     } else if (isIPv4Literal(host)) {

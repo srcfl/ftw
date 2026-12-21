@@ -175,6 +175,15 @@
     // Save is the moment a shown choice becomes the stored one. Switching
     // tabs still leaves an untouched default out of the document.
     captureCurrentTab(true);
+    // A device given by its .local name is reached only when its driver may
+    // use FTW's own answer for the name. Saving Devices turns that on for
+    // each such device, as the guide does when one is added. Only there:
+    // the names on screen are the owner's, and a save elsewhere changes
+    // nothing about how a device is found.
+    var deviceFlow = window.FTWDeviceFlow;
+    if (currentTab === "devices" && deviceFlow && currentConfig && Array.isArray(currentConfig.drivers)) {
+      currentConfig.drivers.forEach(deviceFlow.trustLocalName);
+    }
     setStatus("Saving...");
     var headers = { "Content-Type": "application/json" };
     if (configETag) headers["If-Match"] = configETag;

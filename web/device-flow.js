@@ -293,6 +293,36 @@
     return '';
   }
 
+  // A self-broadcast mDNS name (RFC 6762 .local).
+  function isLocalName(host) {
+    return /\.local\.?$/i.test(String(host || '').trim());
+  }
+
+  // The addresses a driver is set to reach, each without its port.
+  function hostsOf(driver) {
+    var cap = (driver && driver.capabilities) || {};
+    var cfg = (driver && driver.config) || {};
+    return [cap.modbus && cap.modbus.host, cap.mqtt && cap.mqtt.host, cfg.host].map(function (host) {
+      return String(host || '').trim().replace(/:\d{1,5}$/, '');
+    }).filter(Boolean);
+  }
+
+  // A device given by its .local name is one the owner asked FTW to find by
+  // name. Core uses its own answer for such a name only for a driver that
+  // has capabilities.allow_unverified_local (docs/operations.md); without
+  // it the name goes to the system resolver, which on a box knows no .local
+  // name, and the device is never reached. So the name turns it on, for
+  // that driver alone. Returns whether a .local name was there.
+  //
+  // It is never turned off here: an operator may have set it for a name
+  // this page does not show.
+  function trustLocalName(driver) {
+    if (!driver || !hostsOf(driver).some(isLocalName)) return false;
+    driver.capabilities = driver.capabilities || {};
+    driver.capabilities.allow_unverified_local = true;
+    return true;
+  }
+
   // The driver block for a catalog entry, before the owner types anything.
   // opts: name, profile (a value from configProfiles).
   function newDriver(entry, opts) {
@@ -346,6 +376,8 @@
       driver.config.read_pv = false;
       driver.config.read_battery = false;
     }
+    // A driver whose own default address is a .local name, as Zap's is.
+    trustLocalName(driver);
     return driver;
   }
 
@@ -398,6 +430,9 @@
     } else if (has(driver.config, 'host')) {
       driver.config.host = host;
     }
+    // The address is all that asks for it in a driver this flow builds, so
+    // an address typed again as numbers takes it away.
+    if (!trustLocalName(driver)) delete cap.allow_unverified_local;
     return driver;
   }
 
@@ -425,6 +460,9 @@
   // to the probe reply; a refused request is a failed test, not an error.
   function test(driver, fetchFn) {
     var f = fetchFn || window.fetch.bind(window);
+    // Tested as it is saved: a .local name typed in Settings has not been
+    // through setAddress.
+    trustLocalName(driver);
     return f('/api/drivers/test', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -591,7 +629,7 @@
   // A self-broadcast mDNS name (RFC 6762 .local) is safe to prefer over the
   // IP; any other hostname needs the router's DNS.
   function scanHost(found) {
-    return /\.local\.?$/i.test(found.hostname || '') ? found.hostname : found.ip;
+    return isLocalName(found.hostname) ? found.hostname : found.ip;
   }
 
   window.FTWDeviceFlow = {
@@ -610,6 +648,8 @@
     newDriver: newDriver,
     addressKind: addressKind,
     setAddress: setAddress,
+    isLocalName: isLocalName,
+    trustLocalName: trustLocalName,
     addressOf: addressOf,
     secretKeys: secretKeys,
     test: test,

@@ -454,6 +454,13 @@ capabilities:
     port: 502
 ```
 
+The box's own page turns this on for you. A device you give a `.local` name,
+in the guide or under Settings → Devices, is saved with it, and so is one a
+scan found by its name; the page says that FTW finds the device by name. A
+device given by its address is saved without it. The page never turns it
+off, so a driver you set it for by hand keeps it. A file you write yourself,
+and a device an assistant adds, still need the line.
+
 For the Home Assistant bridge, set `homeassistant.allow_unverified_local: true`
 instead. It applies to every transport — HTTP, WebSocket, MQTT, Modbus and raw
 TCP — and is per driver, so a name allowlist never becomes a server identity for

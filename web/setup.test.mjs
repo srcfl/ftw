@@ -105,6 +105,65 @@ describe("new devices — the driver block Settings and the guide both add", () 
     assert.equal(driver.capabilities.modbus.port, 502);
   });
 
+  // Core uses its own answer for a .local name only for a driver that has
+  // capabilities.allow_unverified_local. A box's system resolver knows no
+  // .local name, so without it a device given by name was never reached.
+  it("lets FTW find a device by the .local name it is given, for that driver alone", () => {
+    const flow = deviceFlow();
+    const sungrow = { id: "sungrow", path: "drivers/sungrow.lua", protocols: ["modbus"], connection_defaults: { port: 502, unit_id: 1 } };
+    const byName = flow.setAddress(flow.newDriver(sungrow), sungrow, { host: "inverter.local" });
+    assert.equal(byName.capabilities.allow_unverified_local, true);
+    assert.equal(flow.setAddress(flow.newDriver(sungrow), sungrow, { host: "Inverter.LOCAL.:1502" }).capabilities.allow_unverified_local, true,
+      "whatever its case, with a port or the closing dot");
+    const hub = { id: "ferroamp", path: "drivers/ferroamp.lua", protocols: ["mqtt"] };
+    assert.equal(flow.setAddress(flow.newDriver(hub), hub, { host: "hub.local:1884" }).capabilities.allow_unverified_local, true);
+    const wall = { id: "wall", path: "drivers/wall.lua", protocols: ["http"], capabilities: ["ev"] };
+    assert.equal(flow.setAddress(flow.newDriver(wall), wall, { host: "wallbox.local" }).capabilities.allow_unverified_local, true);
+
+    // An address in numbers, and a name the router answers for, ask for nothing.
+    for (const host of ["192.168.1.20", "inverter.lan", "local", "notlocal"]) {
+      const driver = flow.setAddress(flow.newDriver(sungrow), sungrow, { host });
+      assert.equal("allow_unverified_local" in driver.capabilities, false, host);
+    }
+    // Typed again as numbers, the name's permission goes with the name.
+    flow.setAddress(byName, sungrow, { host: "192.168.1.20" });
+    assert.equal("allow_unverified_local" in byName.capabilities, false);
+  });
+
+  it("gives a driver whose own address is a .local name the same, as Zap's is", () => {
+    const flow = deviceFlow();
+    const zap = { id: "zap", filename: "zap.lua", path: "drivers/zap.lua", protocols: ["http"], http_hosts: ["zap.local"],
+      capabilities: ["meter", "pv", "battery"], read_only: true, connection_defaults: { host: "zap.local" } };
+    const driver = flow.newDriver(zap);
+    assert.equal(driver.config.host, "zap.local");
+    assert.equal(driver.capabilities.allow_unverified_local, true);
+    flow.setAddress(driver, zap, { host: "192.168.1.42" });
+    assert.equal("allow_unverified_local" in driver.capabilities, false);
+  });
+
+  it("never takes the permission from a driver that already has it", () => {
+    const flow = deviceFlow();
+    const byHand = { name: "meter", capabilities: { allow_unverified_local: true, modbus: { host: "192.168.1.30", port: 502 } } };
+    assert.equal(flow.trustLocalName(byHand), false, "no .local name here");
+    assert.equal(byHand.capabilities.allow_unverified_local, true, "an operator may have set it for a name this page does not show");
+    const saved = { name: "inverter", capabilities: { modbus: { host: "inverter.local", port: 502 } } };
+    assert.equal(flow.trustLocalName(saved), true);
+    assert.equal(saved.capabilities.allow_unverified_local, true);
+    assert.equal(flow.trustLocalName(null), false);
+    assert.equal(flow.trustLocalName({ name: "cloud", config: { email: "a@b.c" } }), false);
+  });
+
+  it("tests a device by its .local name as it will be saved", async () => {
+    const flow = deviceFlow();
+    // As Settings hands it over: typed into the field, never through setAddress.
+    const typed = { name: "inverter", lua: "drivers/sungrow.lua", capabilities: { modbus: { host: "inverter.local", port: 502, unit_id: 1 } } };
+    let sent;
+    const reply = await flow.test(typed, async (path, opts) => { sent = JSON.parse(opts.body); return { ok: true, json: async () => ({ ok: true }) }; });
+    assert.equal(reply.ok, true);
+    assert.equal(sent.capabilities.allow_unverified_local, true);
+    assert.equal(typed.capabilities.allow_unverified_local, true, "and it is saved so");
+  });
+
   it("fills the MQTT host from the one address when a driver has Modbus and MQTT", () => {
     // CTEK hybrid: the charger runs the broker it publishes to. Without this
     // the MQTT host stays empty and the test says "mqtt host: missing host".

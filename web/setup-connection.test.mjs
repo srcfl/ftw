@@ -663,6 +663,40 @@ describe('setup devices — one flow with Settings', () => {
     assert.match(rig.elements['dev-host-hint'].textContent, /finds this device by name/);
   });
 
+  // The scan prefers a device's .local name, and Core leaves such a name to
+  // the system resolver unless the driver may use FTW's own answer. On a box
+  // that resolver knows no .local name: Add and test said "no telemetry
+  // received" for every device found by name.
+  it('tests and saves a device found by its .local name so that FTW can find it', async () => {
+    const rig = await devicesStep({
+      '/api/scan?fingerprint=1': [
+        { ip: '192.168.1.30', port: 502, protocol: 'modbus', hostname: 'sungrow.local', matches: [{ driver: 'sungrow.lua', name: 'Sungrow SH10RT' }] }],
+      '/api/drivers/test': { ok: true, readings: [{ type: 'meter', smoothed_w: 300 }] },
+    });
+    rig.sandbox.startScan();
+    await flush();
+    rig.elements['scan-results'].children[0].children[1].click();
+    assert.equal(rig.elements['dev-host'].value, 'sungrow.local');
+    rig.sandbox.addDevice();
+    await flush();
+    const tested = rig.tests()[0].capabilities;
+    assert.equal(tested.modbus.host, 'sungrow.local');
+    assert.equal(tested.allow_unverified_local, true, 'the test may find the device by its name');
+    rig.save();
+    assert.equal(rig.posted().drivers[0].capabilities.allow_unverified_local, true, 'and so may the saved driver');
+  });
+
+  it('asks for no such permission for a device given by its address', async () => {
+    const rig = await devicesStep({ '/api/drivers/test': { ok: true, readings: [{ type: 'meter', smoothed_w: 300 }] } });
+    rig.card('sungrow').click();
+    rig.elements['dev-host'].value = '192.168.1.20';
+    rig.sandbox.addDevice();
+    await flush();
+    assert.equal('allow_unverified_local' in rig.tests()[0].capabilities, false);
+    rig.save();
+    assert.equal('allow_unverified_local' in rig.posted().drivers[0].capabilities, false);
+  });
+
   // A driver that names several Unit IDs is asked on each, and the scan
   // says where the device answered. The form takes that, not the driver's
   // usual one.
