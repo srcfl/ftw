@@ -1,6 +1,7 @@
 package drivers
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -522,17 +523,40 @@ func (e CatalogEntry) DiscoveryPorts(protocol string) []int {
 	if !strings.EqualFold(protocol, "modbus") {
 		return nil
 	}
-	switch port := e.ConnectionDefaults["port"].(type) {
-	case int64:
-		if port >= 1 && port <= 65535 {
-			return []int{int(port)}
-		}
-	case int:
-		if port >= 1 && port <= 65535 {
-			return []int{port}
-		}
+	if port, ok := tcpPort(e.ConnectionDefaults["port"]); ok {
+		return []int{port}
 	}
 	return []int{DefaultModbusPort}
+}
+
+// tcpPort reads a port out of connection_defaults. The catalog's own parser
+// gives a whole number as int64; an entry that came as JSON, as the signed
+// channel's metadata does, gives it as float64.
+func tcpPort(v any) (int, bool) {
+	var port int64
+	switch n := v.(type) {
+	case int:
+		port = int64(n)
+	case int64:
+		port = n
+	case float64:
+		if n != float64(int64(n)) {
+			return 0, false
+		}
+		port = int64(n)
+	case json.Number:
+		i, err := n.Int64()
+		if err != nil {
+			return 0, false
+		}
+		port = i
+	default:
+		return 0, false
+	}
+	if port < 1 || port > 65535 {
+		return 0, false
+	}
+	return int(port), true
 }
 
 // kvPairRe matches `key = "string"` or `key = 123` inside a Lua table body.

@@ -1,6 +1,7 @@
 package drivers
 
 import (
+	"encoding/json"
 	"slices"
 	"testing"
 )
@@ -61,6 +62,24 @@ DRIVER = __sourceful_ftw_metadata
 	}
 }
 
+// The signed channel's metadata is a catalog entry sent as JSON. It names
+// the same ports for a look as the driver's file does.
+func TestDiscoveryPortsOfAnEntryThatCameAsJSON(t *testing.T) {
+	for doc, want := range map[string][]int{
+		`{"id":"huawei","protocols":["modbus"],"ports":[502,6607]}`:                  {502, 6607},
+		`{"id":"logger","protocols":["modbus"],"connection_defaults":{"port":8899}}`: {8899},
+		`{"id":"plain","protocols":["modbus"]}`:                                      {502},
+	} {
+		var e CatalogEntry
+		if err := json.Unmarshal([]byte(doc), &e); err != nil {
+			t.Fatal(err)
+		}
+		if got := e.DiscoveryPorts("modbus"); !slices.Equal(got, want) {
+			t.Errorf("%s: DiscoveryPorts = %v, want %v", doc, got, want)
+		}
+	}
+}
+
 func TestDiscoveryPorts(t *testing.T) {
 	for name, tc := range map[string]struct {
 		entry    CatalogEntry
@@ -77,6 +96,12 @@ func TestDiscoveryPorts(t *testing.T) {
 			CatalogEntry{}, "modbus", []int{502}},
 		"a default that is no port is 502": {
 			CatalogEntry{ConnectionDefaults: map[string]any{"port": "auto"}}, "modbus", []int{502}},
+		"a default outside the ports there are is 502": {
+			CatalogEntry{ConnectionDefaults: map[string]any{"port": int64(70000)}}, "modbus", []int{502}},
+		"a default that came as JSON": {
+			CatalogEntry{ConnectionDefaults: map[string]any{"port": float64(1502)}}, "modbus", []int{1502}},
+		"a default that is no whole number is 502": {
+			CatalogEntry{ConnectionDefaults: map[string]any{"port": 502.5}}, "modbus", []int{502}},
 		"the protocol's name in any case": {
 			CatalogEntry{}, "Modbus", []int{502}},
 		"another protocol names no port unless the driver does": {
