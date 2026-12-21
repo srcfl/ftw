@@ -53,6 +53,12 @@ type CatalogEntry struct {
 	// a driver about a port only when the port is one of these. A driver
 	// that names none is taken to be on its default port; see DiscoveryPorts.
 	Ports []int `json:"ports,omitempty"`
+	// UnitIDs are the Modbus Unit IDs the driver says its device may answer
+	// on, such as 3, where an SMA is from the factory, and 1, where an
+	// installer may have put it. A look at the network asks the driver on
+	// each of them. A driver that names none is asked on the Unit ID it is
+	// set up with; see DiscoveryUnitIDs.
+	UnitIDs []int `json:"unit_ids,omitempty"`
 	// UsedBy names the enabled configured drivers that run this file, so a
 	// reader sees the live version and its source without the config.
 	UsedBy []string `json:"used_by,omitempty"`
@@ -254,7 +260,8 @@ func ParseCatalogSource(s string) CatalogEntry {
 	e.HTTPHosts = pickList(block, "http_hosts")
 	e.WSHosts = pickList(block, "ws_hosts")
 	e.ConnectionDefaults = pickKVBlock(block, "connection_defaults")
-	e.Ports = pickPorts(block, "ports")
+	e.Ports = pickInts(block, "ports", 1, 65535)
+	e.UnitIDs = pickInts(block, "unit_ids", 1, 255)
 	e.ReadOnly, e.ReadOnlyDeclared = pickOptionalBool(block, "read_only")
 	if e.ReadOnly {
 		e.ReadOnlyReason = readOnlyReason(e.Description)
@@ -488,10 +495,11 @@ func pickList(block, name string) []string {
 	return out
 }
 
-// pickPorts matches `name = { 502, 6607 }` at the top of the block: TCP ports,
-// each once and in the order written. Anything that is not a port is left
-// out, so a table of something else names none.
-func pickPorts(block, name string) []int {
+// pickInts matches `name = { 502, 6607 }` at the top of the block: whole
+// numbers from min to max, each once and in the order written. Anything else
+// in the table is left out, so a table of something else names none. It
+// reads a driver's `ports` and its `unit_ids`.
+func pickInts(block, name string, min, max int) []int {
 	re := regexp.MustCompile(`(?m)^\s*` + regexp.QuoteMeta(name) + `\s*=\s*\{([^}]*)\}`)
 	m := re.FindStringSubmatch(block)
 	if len(m) < 2 {
@@ -499,11 +507,11 @@ func pickPorts(block, name string) []int {
 	}
 	var out []int
 	for _, item := range strings.Split(m[1], ",") {
-		port, err := strconv.Atoi(strings.TrimSpace(item))
-		if err != nil || port < 1 || port > 65535 || slices.Contains(out, port) {
+		n, err := strconv.Atoi(strings.TrimSpace(item))
+		if err != nil || n < min || n > max || slices.Contains(out, n) {
 			continue
 		}
-		out = append(out, port)
+		out = append(out, n)
 	}
 	return out
 }
@@ -523,40 +531,58 @@ func (e CatalogEntry) DiscoveryPorts(protocol string) []int {
 	if !strings.EqualFold(protocol, "modbus") {
 		return nil
 	}
-	if port, ok := tcpPort(e.ConnectionDefaults["port"]); ok {
+	if port, ok := wholeDefault(e.ConnectionDefaults["port"], 1, 65535); ok {
 		return []int{port}
 	}
 	return []int{DefaultModbusPort}
 }
 
-// tcpPort reads a port out of connection_defaults. The catalog's own parser
-// gives a whole number as int64; an entry that came as JSON, as the signed
-// channel's metadata does, gives it as float64.
-func tcpPort(v any) (int, bool) {
-	var port int64
+// DefaultModbusUnitID is the Unit ID a Modbus device answers on unless its
+// driver says otherwise.
+const DefaultModbusUnitID = 1
+
+// DiscoveryUnitIDs are the Modbus Unit IDs a look at the network asks this
+// driver on. The driver's own `unit_ids` decide. Without them it is the Unit
+// ID the driver is set up with (connection_defaults.unit_id), or 1.
+func (e CatalogEntry) DiscoveryUnitIDs() []int {
+	if len(e.UnitIDs) > 0 {
+		return e.UnitIDs
+	}
+	if unit, ok := wholeDefault(e.ConnectionDefaults["unit_id"], 1, 255); ok {
+		return []int{unit}
+	}
+	return []int{DefaultModbusUnitID}
+}
+
+// wholeDefault reads a whole number from min to max out of
+// connection_defaults. The catalog's own parser gives one as int64; an entry
+// that came as JSON, as the signed channel's metadata does, gives it as
+// float64.
+func wholeDefault(v any, min, max int) (int, bool) {
+	var whole int64
 	switch n := v.(type) {
 	case int:
-		port = int64(n)
+		whole = int64(n)
 	case int64:
-		port = n
+		whole = n
 	case float64:
 		if n != float64(int64(n)) {
 			return 0, false
 		}
-		port = int64(n)
+		whole = int64(n)
 	case json.Number:
 		i, err := n.Int64()
 		if err != nil {
 			return 0, false
 		}
-		port = i
+		whole = i
 	default:
 		return 0, false
 	}
-	if port < 1 || port > 65535 {
+	if whole < int64(min) || whole > int64(max) {
 		return 0, false
 	}
-	return int(port), true
+	return int(whole), true
 }
 
 // kvPairRe matches `key = "string"` or `key = 123` inside a Lua table body.

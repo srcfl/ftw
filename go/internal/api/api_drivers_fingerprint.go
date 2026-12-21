@@ -57,7 +57,9 @@ type fingerprintCandidate struct {
 // recognise a device, and name port as one of theirs. The others cannot
 // answer, and asking them cost the device a read each: a Huawei dongle on
 // 6607 is no SolarEdge, and port 1502 is no Huawei. A Modbus driver is asked
-// on the Unit ID it would be set up with, those on the usual one first.
+// on each Unit ID it names, or on the one it would be set up with, and comes
+// once for each: an SMA is on 3 from the factory and on 1 where an installer
+// put it there. Those on the usual Unit ID come first.
 func (s *Server) fingerprintCandidates(protocol string, port int) []fingerprintCandidate {
 	dir := s.deps.DriverDir
 	if dir == "" {
@@ -80,11 +82,13 @@ func (s *Server) fingerprintCandidates(protocol string, port int) []fingerprintC
 		if path == "" || !drivers.DeclaresFingerprint(path) {
 			continue
 		}
-		unit := 1
-		if v, ok := intDefault(e.ConnectionDefaults["unit_id"]); ok && v > 0 {
-			unit = v
+		units := []int{drivers.DefaultModbusUnitID}
+		if strings.EqualFold(protocol, "modbus") {
+			units = e.DiscoveryUnitIDs()
 		}
-		out = append(out, fingerprintCandidate{entry: e, path: path, unit: unit})
+		for _, unit := range units {
+			out = append(out, fingerprintCandidate{entry: e, path: path, unit: unit})
+		}
 	}
 	out = candidatesOnPort(out, protocol, port)
 	sort.SliceStable(out, func(i, j int) bool { return out[i].unit == 1 && out[j].unit != 1 })
@@ -118,6 +122,9 @@ func (s *Server) sweepFingerprintContext(ctx context.Context, protocol, host str
 	link := &fingerprintLink{factory: s.deps.DriverModbusFactory, host: host, port: port}
 	defer link.close()
 	var tried []drivers.Fingerprint
+	// recognised holds the drivers that have said yes. One that knows the
+	// device on one Unit ID is not asked on its next.
+	recognised := map[string]bool{}
 	ask := s.fingerprintCandidates(protocol, port)
 	for round := 0; round < 2 && len(ask) > 0; round++ {
 		var again []fingerprintCandidate
@@ -125,15 +132,24 @@ func (s *Server) sweepFingerprintContext(ctx context.Context, protocol, host str
 			if ctx.Err() != nil || time.Now().After(deadline) {
 				return tried
 			}
+			if recognised[c.entry.Filename] {
+				continue
+			}
 			fp := s.fingerprintOne(ctx, c, protocol, host, port, link)
 			if protocol == "modbus" && fp.Match == drivers.MatchUnknown && link.refused() {
 				again = append(again, c)
 				continue
 			}
 			fp.Driver, fp.Name = c.entry.Filename, c.entry.Name
+			if protocol == "modbus" {
+				fp.UnitID = c.unit
+			}
 			tried = append(tried, fp)
-			if fp.Match == drivers.MatchYes && fp.Confidence >= fingerprintSure {
-				return tried
+			if fp.Match == drivers.MatchYes {
+				recognised[c.entry.Filename] = true
+				if fp.Confidence >= fingerprintSure {
+					return tried
+				}
 			}
 		}
 		ask = again

@@ -206,6 +206,11 @@ func suggestDevice(d scannedDevice, catalog []drivers.CatalogEntry, live []confi
 			continue
 		}
 		driver := newModbusDriver(entry, d.IP, d.Port)
+		if m.UnitID > 0 {
+			// The Unit ID the device answered this driver on, which is not
+			// the catalog's when the driver names several.
+			driver.Capabilities.Modbus.UnitID = m.UnitID
+		}
 		sug := &deviceSuggestion{Name: entry.Name, Manufacturer: entry.Manufacturer, Model: m.Model,
 			Capabilities: entry.Capabilities}
 		if m.Make != "" && sug.Manufacturer == "" {

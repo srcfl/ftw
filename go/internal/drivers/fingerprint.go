@@ -73,6 +73,10 @@ type Fingerprint struct {
 	Model      string     `json:"model,omitempty"`
 	Serial     string     `json:"serial,omitempty"`
 	Confidence float64    `json:"confidence,omitempty"`
+	// UnitID is the Modbus Unit ID the device answered the driver on. A
+	// driver may be asked on several (CatalogEntry.DiscoveryUnitIDs), and
+	// the device is set up on the one where it was recognised.
+	UnitID int `json:"unit_id,omitempty"`
 	// Err is set when driver_fingerprint raised a Lua error. The verdict
 	// is forced to MatchUnknown in that case — an erroring probe must
 	// never be reported as a match or a confident no-match.
