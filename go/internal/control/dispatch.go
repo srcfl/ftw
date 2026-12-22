@@ -4154,6 +4154,20 @@ type phaseSample struct {
 	meter  *telemetry.DerReading
 	totalW float64
 	store  *telemetry.Store
+	on     int // the phase all the batteries are on (allOnPhase), 0 for all three
+}
+
+// reached is the current on each phase the batteries can change, and what
+// they move together for one ampere on each of them.
+func (p phaseSample) reached(state *State) (amps []float64, perA float64, ok bool) {
+	amps, ok = p.signedPhasesA(state)
+	if !ok {
+		return nil, 0, false
+	}
+	if p.on > 0 && p.on <= len(amps) {
+		return amps[p.on-1 : p.on], state.SiteFuseVoltage, true
+	}
+	return amps, state.SiteFuseVoltage * float64(state.SiteFusePhases), true
 }
 
 // livePhaseSample pairs meter with its raw total while the meter still
@@ -4255,10 +4269,10 @@ func (s *State) recordBatteryReadings(targets []DispatchTarget, store *telemetry
 // not show yet, the chargers' offers (counted as evShownW does) and the
 // batteries' orders (unshownBatteryW). A rise is charge above the battery's
 // latest order, or above its reading before our first order. Holding an order
-// is never a rise, and a discharge we end uses room first. Nothing here cuts below the hold: an
-// overage is the relief's (applyFuseGuard, forceFuseDischarge), which reads
-// the battery's own power. Without usable phase currents the aggregate guard
-// is the check.
+// is never a rise, and a discharge we end uses room first. Nothing here cuts
+// below the hold: an overage is the relief's (applyFuseGuard,
+// forceFuseDischarge), which reads the battery's own power. Without usable
+// phase currents the aggregate guard is the check.
 func fitBatteryRisesToFuse(targets []DispatchTarget, store *telemetry.Store, state *State) []DispatchTarget {
 	if store == nil || state == nil || len(targets) == 0 || state.SiteFuseVoltage <= 0 || state.SiteFusePhases <= 0 {
 		return targets
@@ -4316,8 +4330,8 @@ func fitBatteryRisesToFuse(targets []DispatchTarget, store *telemetry.Store, sta
 	return out
 }
 
-// movesW is each battery's change from the raw power the phases hold to
-// its target. The phase currents are raw, so the move is too. Each
+// moveW is the batteries' change from the raw power the phases hold to
+// the targets. The phase currents are raw, so the move is too. Each
 // battery's raw power comes live from the store and must be the reading in
 // batteries. false when a targeted battery has no reading, has gone
 // offline or has moved on to a newer reading: its power in the phases is
@@ -4327,35 +4341,34 @@ func fitBatteryRisesToFuse(targets []DispatchTarget, store *telemetry.Store, sta
 // dispatch, for a battery that got one, and from its reading otherwise.
 //
 // rawW is each battery's raw power in this reading.
-func (p phaseSample) movesW(state *State, targets []DispatchTarget, batteries map[string]*telemetry.DerReading) (movesW, sentW, rawW map[string]float64, ok bool) {
+func (p phaseSample) moveW(state *State, targets []DispatchTarget, batteries map[string]*telemetry.DerReading) (moveW, sentW float64, rawW map[string]float64, ok bool) {
 	if p.store == nil {
-		return nil, nil, nil, false
+		return 0, 0, nil, false
 	}
-	n := len(targets)
-	movesW, sentW, rawW = make(map[string]float64, n), make(map[string]float64, n), make(map[string]float64, n)
+	rawW = make(map[string]float64, len(targets))
 	for _, t := range targets {
-		movesW[t.Driver] += t.TargetW
-		sentW[t.Driver] += t.TargetW
+		moveW += t.TargetW
+		sentW += t.TargetW
 		if _, seen := rawW[t.Driver]; seen {
 			continue
 		}
 		r := batteries[t.Driver]
 		if r == nil {
-			return nil, nil, nil, false
+			return 0, 0, nil, false
 		}
 		w, at, ok := p.store.OnlineRawW(t.Driver, telemetry.DerBattery)
 		if !ok || !at.Equal(r.UpdatedAt) {
-			return nil, nil, nil, false
+			return 0, 0, nil, false
 		}
 		rawW[t.Driver] = w
-		movesW[t.Driver] -= w
+		moveW -= w
 		if last, sent := state.lastDispatchedW(t.Driver); sent {
-			sentW[t.Driver] -= last
+			sentW -= last
 		} else {
-			sentW[t.Driver] -= w
+			sentW -= w
 		}
 	}
-	return movesW, sentW, rawW, true
+	return moveW, sentW, rawW, true
 }
 
 // lastDispatchedW is the command driver got in the last dispatch, if it
@@ -4395,39 +4408,30 @@ func (s *State) lastDispatchedW(driver string) (float64, bool) {
 // that phase last moved: what they moved since did not reach it, and it
 // pushes their own phase toward its line.
 func phaseReliefForTargets(p phaseSample, state *State, targets []DispatchTarget, batteries map[string]*telemetry.DerReading) (importW, exportW float64) {
-	movesW, sentW, rawW, ok := p.movesW(state, targets, batteries)
+	moveW, sentW, rawW, ok := p.moveW(state, targets, batteries)
 	if !ok {
 		return 0, 0
 	}
-	amps, ok := p.signedPhasesA(state)
-	if !ok {
-		return 0, 0
-	}
-	carriesW := maps.Clone(rawW)
-	for _, t := range targets {
-		carriesW[t.Driver] = math.Max(math.Abs(carriesW[t.Driver]), math.Abs(t.TargetW))
-	}
-	move, sent, limitA := state.phaseMoveOf(movesW, carriesW), state.phaseMoveOf(sentW, carriesW), state.fuseLineA()
-	importW, exportW = phaseFuseReliefW(amps, move, limitA)
-	sentImportW, sentExportW := phaseSentReliefW(amps, sent, limitA)
+	p.on = state.allOnPhase(targets)
+	importW, exportW = phaseFuseReliefW(p, state, moveW)
+	sentImportW, sentExportW := phaseSentReliefW(p, state, sentW)
 	importW, exportW = math.Max(importW, sentImportW), math.Max(exportW, sentExportW)
-	for i := range amps {
-		if move.perW[i] == 0 {
-			amps[i] = 0 // No battery answers for this phase.
+	if amps, ok := p.signedPhasesA(state); ok {
+		for i := range amps {
+			if p.on > 0 && i != p.on-1 {
+				amps[i] = 0 // The batteries do not answer for this phase.
+			}
 		}
-	}
-	if worst, stuck, backTo := state.phaseUnresponsive(amps, p.totalW, rawW); stuck {
-		var capW float64
-		for _, w := range sentW {
-			capW += w
-		}
-		if backTo != nil {
-			capW = targetsMoveFromW(targets, backTo, rawW)
-		}
-		if worst > 0 {
-			importW = math.Min(importW, math.Max(0, capW))
-		} else {
-			exportW = math.Min(exportW, math.Max(0, -capW))
+		if worst, stuck, backTo := state.phaseUnresponsive(amps, p.totalW, rawW); stuck {
+			capW := sentW
+			if backTo != nil {
+				capW = targetsMoveFromW(targets, backTo, rawW)
+			}
+			if worst > 0 {
+				importW = math.Min(importW, math.Max(0, capW))
+			} else {
+				exportW = math.Min(exportW, math.Max(0, -capW))
+			}
 		}
 	}
 	return importW, exportW
@@ -4550,7 +4554,7 @@ func batteriesMovedW(ref *map[string]float64, rawW map[string]float64) (movedW f
 	return movedW
 }
 
-// phaseSentReliefW is the relief that keeps sent, the batteries' move from
+// phaseSentReliefW is the relief that keeps sentW, the batteries' move from
 // their last commands, inside the room the meter shows on each phase. A
 // phase already over the line has no room; its overage is
 // phaseFuseReliefW's. So this relief never asks for more than to stay at
@@ -4559,16 +4563,20 @@ func batteriesMovedW(ref *map[string]float64, rawW map[string]float64) (movedW f
 // command against the import line would pin that overage where it is, so
 // the import side gives way to phaseFuseReliefW's least-over move; the
 // same holds the other way round.
-func phaseSentReliefW(amps []float64, sent phaseMove, limitA float64) (importW, exportW float64) {
-	overImport, overExport := false, false
-	for i, a := range amps {
-		if sent.perW[i] == 0 {
-			continue
-		}
-		overImport, overExport = overImport || a > limitA, overExport || a < -limitA
-		a = math.Max(-limitA, math.Min(limitA, a)) + sent.amps[i]
-		importW, exportW = math.Max(importW, (a-limitA)/sent.perW[i]), math.Max(exportW, (-limitA-a)/sent.perW[i])
+func phaseSentReliefW(p phaseSample, state *State, sentW float64) (importW, exportW float64) {
+	amps, perA, ok := p.reached(state)
+	if !ok {
+		return 0, 0
 	}
+	limitA := state.fuseLineA()
+	hi, lo := math.Inf(-1), math.Inf(1)
+	overImport, overExport := false, false
+	for _, a := range amps {
+		overImport, overExport = overImport || a > limitA, overExport || a < -limitA
+		a = math.Max(-limitA, math.Min(limitA, a)) + sentW/perA
+		hi, lo = math.Max(hi, a), math.Min(lo, a)
+	}
+	importW, exportW = math.Max(0, hi-limitA)*perA, math.Max(0, -limitA-lo)*perA
 	if importW < 1 || overExport {
 		importW = 0
 	}
@@ -4578,34 +4586,38 @@ func phaseSentReliefW(amps []float64, sent phaseMove, limitA float64) (importW, 
 	return importW, exportW
 }
 
-// phaseFuseReliefW is the battery move, all batteries together, that brings
-// every phase they reach inside limitA, the working limit (fuseLineA): the
-// fuse less safety_margin_a, the same line the car uses. importW asks for
-// less charge or more discharge, exportW for the reverse. move is the
-// batteries' change from the power the reading in amps already holds.
+// phaseFuseReliefW is the aggregate battery move that brings every phase the
+// batteries reach (reached) inside the working limit, fuseLineA: the fuse less safety_margin_a, the
+// same line the car uses. importW asks for less charge or more
+// discharge, exportW for the reverse. moveW is the batteries' change from
+// the power this reading already holds (phaseSample.moveW); like the
+// relief, it spreads evenly over those phases.
 //
 // The phases are the meter's signed currents (signedPhasesA). When no move
 // fits every phase, the move leaves the worst phase least over, so on a
 // meter that gives each phase's direction a move never raises the current
 // on the phase it protects. Two limits remain: a meter without phase power
-// under an exporting total, where a phase the total does not force to export
-// is read as import, and a battery on one phase that the meter has not yet
-// shown there (watchBatteryPhases), which is read as balanced.
-func phaseFuseReliefW(amps []float64, move phaseMove, limitA float64) (importW, exportW float64) {
-	leastW, mostW := math.Inf(-1), math.Inf(1)
-	for i, a := range amps {
-		if move.perW[i] == 0 {
-			continue
-		}
-		a += move.amps[i]
-		leastW, mostW = math.Max(leastW, (-limitA-a)/move.perW[i]), math.Min(mostW, (limitA-a)/move.perW[i])
+// under an exporting total, where a phase the total does not force to
+// export is read as import, and batteries that are not all known to sit on
+// one phase (allOnPhase), which are read as balanced. 0, 0 without usable
+// phase currents.
+func phaseFuseReliefW(p phaseSample, state *State, moveW float64) (importW, exportW float64) {
+	amps, perA, ok := p.reached(state)
+	if !ok {
+		return 0, 0
+	}
+	limitA := state.fuseLineA()
+	hi, lo := math.Inf(-1), math.Inf(1)
+	for _, a := range amps {
+		a += moveW / perA
+		hi, lo = math.Max(hi, a), math.Min(lo, a)
 	}
 	// The smallest shift that keeps every phase inside, or the middle one.
-	shiftW := math.Max(leastW, math.Min(0, mostW))
-	if leastW > mostW {
-		shiftW = (leastW + mostW) / 2
+	shiftA := math.Max(-limitA-lo, math.Min(0, limitA-hi))
+	if -limitA-lo > limitA-hi {
+		shiftA = -(hi + lo) / 2
 	}
-	importW, exportW = math.Max(0, -shiftW), math.Max(0, shiftW)
+	importW, exportW = math.Max(0, -shiftA)*perA, math.Max(0, shiftA)*perA
 	// A target that fills the limit exactly can land a rounding error past it.
 	if importW < 1 {
 		importW = 0

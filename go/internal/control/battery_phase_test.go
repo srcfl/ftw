@@ -120,6 +120,25 @@ func TestReliefKnowsTheBatterysPhase(t *testing.T) {
 	}
 }
 
+// The relief is one total that Core splits between the batteries by their room,
+// so it follows a phase only when all of them sit on it.
+func TestReliefFollowsAPhaseOnlyWhenEveryBatteryIsOnIt(t *testing.T) {
+	st := NewState(0, 50, "meter")
+	st.batteryPhase = map[string]seenPhase{"a": {1, 2}, "b": {1, 2}, "c": {2, 2}, "even": {0, 2}, "once": {1, 1}}
+	for _, c := range []struct {
+		drivers []string
+		want    int
+	}{{[]string{"a"}, 1}, {[]string{"a", "b"}, 1}, {[]string{"c"}, 2}, {[]string{"a", "c"}, 0}, {[]string{"a", "even"}, 0}, {[]string{"even", "a"}, 0}, {[]string{"a", "once"}, 0}, {[]string{"a", "new"}, 0}, {nil, 0}} {
+		var targets []DispatchTarget
+		for _, d := range c.drivers {
+			targets = append(targets, DispatchTarget{Driver: d})
+		}
+		if got := st.allOnPhase(targets); got != c.want {
+			t.Errorf("batteries %v: relief follows phase %d, want %d", c.drivers, got, c.want)
+		}
+	}
+}
+
 // A battery read every 30 s went from 0 to 1200 W and back between two
 // readings of 0 W, as Core ordered. The meter reading in between shows the
 // oven it answered, and must not be taken for the battery's phase.

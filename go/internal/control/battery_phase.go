@@ -17,7 +17,7 @@ import (
 // the battery can look like a phase once, and one other answer undoes it.
 // Until then Core takes the worse case each way: a rise in charge may all land
 // on one phase (batteryRiseA), and relief for a phase over its line may reach
-// it by a third only (batteryPhaseA).
+// it by a third only (allOnPhase).
 
 const (
 	// batteryStillW is how far a battery that stands still may wander from
@@ -187,50 +187,31 @@ func (s *State) onePhase(driver string) int {
 	return 0
 }
 
-// batteryPhaseA is the current that w of a battery's power puts on phase i,
-// counted from 0.
-func (s *State) batteryPhaseA(driver string, i int, w float64) float64 {
-	switch s.onePhase(driver) {
-	case 0:
-		return w / (s.SiteFuseVoltage * float64(s.SiteFusePhases))
-	case i + 1:
+// batteryRiseA is the most current that a rise of w in a battery's charge can
+// put on phase i, counted from 0. A battery the meter has not shown yet may
+// sit on any phase.
+func (s *State) batteryRiseA(driver string, i int, w float64) float64 {
+	switch seen := s.batteryPhase[driver]; {
+	case seen.times < 2 || seen.phase == i+1:
 		return w / s.SiteFuseVoltage
+	case seen.phase == 0:
+		return w / (s.SiteFuseVoltage * float64(s.SiteFusePhases))
 	}
 	return 0
 }
 
-// batteryRiseA is the most current that a rise of w in a battery's charge can
-// put on phase i. A battery the meter has not shown yet may sit on any phase.
-func (s *State) batteryRiseA(driver string, i int, w float64) float64 {
-	if s.batteryPhase[driver].times < 2 {
-		return w / s.SiteFuseVoltage
-	}
-	return s.batteryPhaseA(driver, i, w)
-}
-
-// phaseMove is a change in the batteries' power as the phases see it: amps is
-// the current it puts on each, and perW the current each gets of one watt more
-// from the batteries together. perW is 0 on a phase no battery is on, and
-// nothing they do helps there.
-type phaseMove struct {
-	amps, perW [3]float64
-}
-
-// phaseMoveOf adds up what each battery moves, and shares a further watt by
-// what each carries.
-func (s *State) phaseMoveOf(movesW, carriesW map[string]float64) phaseMove {
-	var m phaseMove
-	total := 0.0
-	for driver, w := range movesW {
-		carries := math.Max(1, math.Abs(carriesW[driver]))
-		total += carries
-		for i := range min(s.SiteFusePhases, len(m.amps)) {
-			m.amps[i] += s.batteryPhaseA(driver, i, w)
-			m.perW[i] += s.batteryPhaseA(driver, i, carries)
+// allOnPhase is the phase every targeted battery sits on, 1 to 3. 0 when one
+// of them is on all three, on another phase or not yet known: the relief is
+// one total that Core splits between the batteries by their room, so it can
+// follow a phase only when each of them reaches it alike.
+func (s *State) allOnPhase(targets []DispatchTarget) int {
+	on := 0
+	for i, t := range targets {
+		phase := s.onePhase(t.Driver)
+		if phase == 0 || i > 0 && phase != on {
+			return 0
 		}
+		on = phase
 	}
-	for i := range m.perW {
-		m.perW[i] /= math.Max(1, total)
-	}
-	return m
+	return on
 }

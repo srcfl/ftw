@@ -216,11 +216,11 @@ func TestPhaseReliefSkipsOfflineMeter(t *testing.T) {
 	store := phaseDirectionStore(t, 20*230, 0, map[string]any{"l1_a": 20.0, "l2_a": 0.0, "l3_a": 0.0,
 		"l1_w": 4600.0, "l2_w": 0.0, "l3_w": 0.0})
 	meter := store.Get("meter", telemetry.DerMeter)
-	if imp, _ := restReliefW(livePhaseSample(store, "meter", meter), phaseDirectionState(0)); imp <= 0 {
+	if imp, _ := phaseFuseReliefW(livePhaseSample(store, "meter", meter), phaseDirectionState(0), 0); imp <= 0 {
 		t.Fatalf("online meter: import relief %.0f W, want > 0 for L1 at 20 A", imp)
 	}
 	store.DriverHealthMut("meter").SetOffline()
-	if imp, exp := restReliefW(livePhaseSample(store, "meter", meter), phaseDirectionState(0)); imp != 0 || exp != 0 {
+	if imp, exp := phaseFuseReliefW(livePhaseSample(store, "meter", meter), phaseDirectionState(0), 0); imp != 0 || exp != 0 {
 		t.Fatalf("offline meter: relief %.0f/%.0f W, want none", imp, exp)
 	}
 }
@@ -305,7 +305,7 @@ func TestBatteryFuseLineProperty(t *testing.T) {
 					relief := func(worstA float64) (float64, float64) {
 						s := store(worstA)
 						meter := s.Get("meter", telemetry.DerMeter)
-						return restReliefW(livePhaseSample(s, "meter", meter), st)
+						return phaseFuseReliefW(livePhaseSample(s, "meter", meter), st, 0)
 					}
 
 					if imp, exp := relief(line); imp != 0 || exp != 0 {
@@ -985,14 +985,4 @@ func TestPhaseUnresponsiveOffPhaseVerdictHoldsUntilTheReferenceEnds(t *testing.T
 			t.Errorf("%s: stuck %v back to %v, want %v back to %v", c.name, stuck, backTo, c.stuck, c.backTo)
 		}
 	}
-}
-
-// restReliefW is the relief for the phases as they are, with a balanced
-// battery that stays where it is.
-func restReliefW(p phaseSample, st *State) (importW, exportW float64) {
-	amps, ok := p.signedPhasesA(st)
-	if !ok {
-		return 0, 0
-	}
-	return phaseFuseReliefW(amps, st.phaseMoveOf(map[string]float64{"bat": 0}, nil), st.fuseLineA())
 }
