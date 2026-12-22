@@ -73,7 +73,7 @@ func TestFuseGuardKeepsDischargeThatRelievesImportingPhase(t *testing.T) {
 	out := applyFuseGuard([]DispatchTarget{{Driver: "bat", TargetW: -3000}}, store, st, 16*230*3)
 	if out[0].TargetW > -3000+1 {
 		t.Fatalf("fuse guard cut discharge -3000 -> %.0f W; L1 import 22.0 -> %.1f A; hold max discharge %.0f W until +%v",
-			out[0].TargetW, 22+(out[0].TargetW+3000)/690, st.FuseHoldMaxDischargeW, st.FuseHoldUntil.Sub(st.now()))
+			out[0].TargetW, 22+(out[0].TargetW+3000)/690, st.fuseHoldDischarge.maxW, st.fuseHoldDischarge.until.Sub(st.now()))
 	}
 }
 
@@ -324,8 +324,8 @@ func TestBatteryFuseLineProperty(t *testing.T) {
 					// The battery moves the phase from line − 2 A to the line.
 					targetW := dir * 2 * perA
 					out := applyFuseGuard([]DispatchTarget{{Driver: "bat", TargetW: targetW}}, store(line-2), st, fuseMaxW)
-					if out[0].Clamped || math.Abs(out[0].TargetW-targetW) > 1e-6 || !st.FuseHoldUntil.IsZero() {
-						t.Errorf("%s: target %.0f W that lands at the %.1f A line: guard gave %+v, hold until %v", name, targetW, line, out[0], st.FuseHoldUntil)
+					if out[0].Clamped || math.Abs(out[0].TargetW-targetW) > 1e-6 || st.fuseHoldCharge != (fuseHold{}) || st.fuseHoldDischarge != (fuseHold{}) {
+						t.Errorf("%s: target %.0f W that lands at the %.1f A line: guard gave %+v, hold until %v", name, targetW, line, out[0], st.fuseHoldCharge.until)
 					}
 				}
 			}

@@ -731,13 +731,10 @@ func TestFuseGuardHoldsClampAcrossTicks(t *testing.T) {
 	if !tick1[0].Clamped {
 		t.Fatalf("tick 1: expected initial clamp")
 	}
-	if state.FuseHoldMaxDischargeW <= 0 {
-		t.Fatalf("tick 1: hold-max should be latched, got %v", state.FuseHoldMaxDischargeW)
+	if !state.fuseHoldDischarge.active(state.now()) || state.fuseHoldDischarge.maxW <= 0 {
+		t.Fatalf("tick 1: want the cut held, got %+v", state.fuseHoldDischarge)
 	}
-	if state.FuseHoldUntil.IsZero() {
-		t.Fatalf("tick 1: hold-until should be set")
-	}
-	tick1Cap := state.FuseHoldMaxDischargeW
+	tick1Cap := state.fuseHoldDischarge.maxW
 
 	// Tick 2: phase amps look clean (battery responded), planner
 	// asks for the original full discharge again. Hold-mode must
@@ -745,8 +742,7 @@ func TestFuseGuardHoldsClampAcrossTicks(t *testing.T) {
 	store2, state2, _ := setupPerPhase(-3000, 8, 10, 6, 0.6, 10000)
 	state2.SiteFuseSafetyA = 1.0
 	state2.SiteFusePhases = 3
-	state2.FuseHoldMaxDischargeW = state.FuseHoldMaxDischargeW
-	state2.FuseHoldUntil = state.FuseHoldUntil
+	state2.fuseHoldDischarge = state.fuseHoldDischarge
 	store2.Update("bat", telemetry.DerBattery, -2500, &soc, nil)
 	store2.DriverHealthMut("bat").RecordSuccess()
 
@@ -762,6 +758,52 @@ func TestFuseGuardHoldsClampAcrossTicks(t *testing.T) {
 	}
 }
 
+// A cut all the way to 0 W is held like any other. Core read a held 0 as no
+// hold, so the next tick ordered the full power that had just put the phase
+// over: a battery in Charge beside an oven went between full charge and
+// full discharge every 10 s for as long as the oven was on.
+func TestFuseGuardHoldsACutToZero(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		sign  float64
+		loadA float64 // on L1, with the battery at rest
+	}{
+		{"charge", 1, 15.2}, {"discharge", -1, -15.2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Now()
+			st := NewState(0, 42, "meter")
+			st.clock = func() time.Time { return now }
+			st.SiteFuseAmps, st.SiteFuseVoltage, st.SiteFusePhases = 16, 230, 3
+			guard := func(l1A, batteryW float64) float64 {
+				t.Helper()
+				store := telemetry.NewStore()
+				raw, _ := json.Marshal(map[string]any{"l1_a": l1A, "l2_a": 0, "l3_a": 0, "l1_w": l1A * 230, "l2_w": 0, "l3_w": 0})
+				store.Update("meter", telemetry.DerMeter, l1A*230, nil, raw)
+				store.DriverHealthMut("meter").RecordSuccess()
+				soc := 0.5
+				store.Update("bat", telemetry.DerBattery, batteryW, &soc, nil)
+				store.DriverHealthMut("bat").RecordSuccess()
+				return applyFuseGuard([]DispatchTarget{{Driver: "bat", TargetW: tc.sign * 3680}}, store, st, 16*230*3)[0].TargetW
+			}
+			if w := guard(tc.loadA+tc.sign*16, tc.sign*3680); w != 0 {
+				t.Fatalf("L1 at %.1f A: order %.0f W, want 0", tc.loadA+tc.sign*16, w)
+			}
+			// The battery has left the phase, which now reads well inside.
+			for range 5 {
+				now = now.Add(5 * time.Second)
+				if w := guard(tc.sign*2, 0); w != 0 {
+					t.Fatalf("%.0f W again inside the 30 s hold after a cut to 0 W", w)
+				}
+			}
+			now = now.Add(6 * time.Second)
+			if w := guard(tc.sign*2, 0); w != tc.sign*3680 {
+				t.Fatalf("%.0f W after the hold, want %.0f W", w, tc.sign*3680)
+			}
+		})
+	}
+}
+
 // Hold expires after the window so future planner re-ramps aren't
 // permanently capped by stale state.
 func TestFuseGuardHoldExpiresAfterWindow(t *testing.T) {
@@ -772,18 +814,11 @@ func TestFuseGuardHoldExpiresAfterWindow(t *testing.T) {
 	store.Update("bat", telemetry.DerBattery, -2500, &soc, nil)
 	store.DriverHealthMut("bat").RecordSuccess()
 
-	state.FuseHoldMaxDischargeW = 1000
-	state.FuseHoldUntil = time.Now().Add(-1 * time.Second)
+	state.fuseHoldDischarge = fuseHold{1000, time.Now().Add(-1 * time.Second)}
 
 	out := applyFuseGuard(
 		[]DispatchTarget{{Driver: "bat", TargetW: -4000}},
 		store, state, 11040)
-	if !state.FuseHoldUntil.IsZero() {
-		t.Errorf("expired hold-until should be cleared, got %v", state.FuseHoldUntil)
-	}
-	if state.FuseHoldMaxDischargeW != 0 {
-		t.Errorf("expired hold-max should be cleared, got %v", state.FuseHoldMaxDischargeW)
-	}
 	if out[0].Clamped {
 		t.Errorf("post-expiry, no live overage: target should pass through, got %v", out[0])
 	}
