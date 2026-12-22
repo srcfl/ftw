@@ -119,3 +119,52 @@ func chargeThroughANight(t *testing.T, phases int, car loadpoint.CarBinding) (st
 	})
 	return st, last, meanW
 }
+
+// Charge now at full power on a 32 A charger, with a car that takes 16 A on
+// two phases, as its owner said. The order is the car's 16 A, and neither the
+// car nor the charger is judged by the 32 A it cannot use.
+func TestChargeNowWithATwoPhaseCarFollows(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tel := telemetry.NewStore()
+		tel.DriverHealthMut("ctek")
+		mgr := loadpoint.NewManager()
+		mgr.Load([]loadpoint.Config{{ID: "garage", DriverName: "ctek", MinChargeW: 4140, MaxChargeW: 22080, PhaseMode: "3p"}})
+		var orderW float64
+		offerA := func() float64 { return math.Floor(orderW/690 + .5) }
+		drawW := func() float64 { return math.Min(offerA(), 16) * 230 * 2 }
+		sample := func(string) (loadpoint.EVSample, bool) {
+			return loadpoint.EVSample{Connected: true, RequestActive: true, PowerW: drawW(), PowerAt: time.Now()}, true
+		}
+		send := func(_ context.Context, driver string, payload []byte) error {
+			c := tel.BeginCommand(driver, payload, time.Now())
+			tel.CompleteCommand(c, "accepted")
+			var cmd struct {
+				PowerW float64 `json:"power_w"`
+			}
+			if err := json.Unmarshal(payload, &cmd); err != nil {
+				return err
+			}
+			orderW = cmd.PowerW
+			return nil
+		}
+		noPlan := func(time.Time) (loadpoint.Directive, bool) { return loadpoint.Directive{}, false }
+		ctrl := loadpoint.NewController(mgr, noPlan, sample, send)
+		ctrl.SetSiteFuse(loadpoint.SiteFuse{MaxAmps: 35, Voltage: 230, PhaseCnt: 3})
+		srv := New(&Deps{Tel: tel, Loadpoints: mgr, LoadpointCtrl: ctrl, Cfg: &config.Config{Fuse: config.Fuse{MaxAmps: 35, Voltage: 230, Phases: 3}}, CfgMu: &sync.RWMutex{}})
+		ctrl.SetManualHold("garage", loadpoint.ManualHold{PowerW: 22080, Persistent: true})
+		var f ControlFeedback
+		for range 20 * 60 / 5 {
+			ctrl.Tick(context.Background(), time.Now())
+			mgr.SetCarBinding("garage", loadpoint.CarBinding{ID: "car", MaxW: 7360, Phases: 2})
+			tel.Update("ctek", telemetry.DerEV, drawW(), nil, []byte(fmt.Sprintf(`{"connected":true,"max_a":%v}`, offerA())))
+			time.Sleep(5 * time.Second)
+			if f = srv.controlFeedback(time.Now())[0]; f.Severity != "info" {
+				t.Fatalf("a %.0f W order the car takes %.0f W of reads %s/%s", orderW, drawW(), f.Status, f.Reason)
+			}
+		}
+		if orderW != 11040 || f.Mode != "manual" || f.Status != "following" || f.RequestedA == nil || *f.RequestedA != 16 ||
+			f.RequestedW == nil || *f.RequestedW != 7360 {
+			t.Fatalf("order %.0f W, verdict %s %s/%s, requested %v W", orderW, f.Mode, f.Status, f.Reason, f.RequestedW)
+		}
+	})
+}

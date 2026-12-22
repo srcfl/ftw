@@ -310,6 +310,11 @@ func (s *Server) controlFeedback(now time.Time) []ControlFeedback {
 				}
 				if lp.ManualActive {
 					f.RequestedW = watts(lp.ManualChargeW)
+					// With no limit named, a lower order is all the car can
+					// take. The charger and the car are judged by that.
+					if lp.CommandedKnown && lp.CommandedReason == "manual_hold" && lp.CommandedW > 0 && lp.CommandedW < lp.ManualChargeW {
+						f.RequestedW = watts(lp.CommandedW)
+					}
 				}
 				if f.RequestedW != nil && lp.Phases > 0 && lp.VoltageV > 0 {
 					f.RequestedA = watts(*f.RequestedW / float64(lp.Phases) / lp.VoltageV)

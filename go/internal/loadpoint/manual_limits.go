@@ -39,6 +39,51 @@ func clampManualPowerOn(cfg Config, hold ManualHold, site SiteFuse, mode string)
 	return w, "charger_limit"
 }
 
+// manualOrder is what Charge now orders: the hold under the charger's and the
+// fuse's limits, and then no more than the session's car can take. The car's
+// rating is not a limit to report, so it leaves no reason.
+func (c *Controller) manualOrder(cfg Config, hold ManualHold, mode string) (float64, string) {
+	site := c.siteFuse()
+	w, limit := clampManualPowerOn(cfg, hold, site, mode)
+	st, _ := c.manager.State(cfg.ID)
+	if held := holdToCar(cfg, w, st.CarMaxA, mode, site); held < w {
+		return held, ""
+	}
+	return w, limit
+}
+
+// holdToCar lowers an order of w to the current per phase the car's own
+// charger takes, carA, or keeps it when that is unknown. It guards no
+// hardware, since the car limits itself: it keeps the order comparable with
+// what the car draws, and the rest of the fuse free for others. So it never
+// stops a charge, and a step that names the car's current, such as 11,100 W
+// for 16 A on three phases, stands.
+func holdToCar(cfg Config, w, carA float64, mode string, site SiteFuse) float64 {
+	if w <= 0 || carA <= 0 {
+		return w
+	}
+	if site.Phases() == 1 {
+		mode = "1p"
+	}
+	limits := phaseLimits(cfg, mode, site)
+	voltage := site.Voltage
+	if !finite(voltage) || voltage <= 0 {
+		voltage = 230
+	}
+	perA := voltage * float64(PhaseFor(mode, w, 18*voltage))
+	top := carA * perA
+	if len(limits.AllowedStepsW) > 0 {
+		top += perA/2 - 1
+	}
+	if w <= top {
+		return w
+	}
+	if held := floorChargeW(top, limits.MinChargeW, limits.MaxChargeW, limits.AllowedStepsW); held > 0 {
+		return held
+	}
+	return w
+}
+
 // manualCurrentCeiling is w under the hold's current ceiling, as the
 // command's own check will apply it.
 func manualCurrentCeiling(w, amps float64, mode string, cfg Config, hold ManualHold, site SiteFuse) float64 {
