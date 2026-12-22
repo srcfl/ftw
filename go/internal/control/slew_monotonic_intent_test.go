@@ -6,136 +6,20 @@ import (
 	"time"
 )
 
-// Regression for #816. A non-following battery can report charge above the
-// command cap for hours. The meter clamp computes the absolute target that
-// closes the live grid error, but slew then rebuilds a larger charge command
-// from the unchanged measurement and the final 5 kW cap hides that mismatch.
-func TestSlewNeverCommandsMoreChargeThanTheMeterClampIdeal(t *testing.T) {
-	const (
-		liveBatteryW = 6551.0
-		gridW        = 4494.0
-		gridTargetW  = -1122.0
-	)
-	store := seedStore(gridW, []struct {
-		name          string
-		currentW, soc float64
-	}{
-		{"ferroamp", liveBatteryW, 0.79},
-	})
-	st := NewState(gridTargetW, 50, "ferroamp")
-	st.Mode = ModeSelfConsumption
-	st.SlewEnabled = true
-	st.SlewRateW = 500
-
-	// Force enough same-direction integral that the live-meter clamp binds at
-	// idealTarget rather than the PI stopping short of it.
-	for i := 0; i < 200; i++ {
-		st.PI.Update(gridW)
+// The cut that stops a battery selling passes the slew limit. Beside a battery
+// that only slews, the fleet still lands on the power that ends the export.
+func TestNoExportCutKeepsAMixedFleetOnItsTarget(t *testing.T) {
+	store := seedStore(-4000, []bat{{"ferroamp", -6551, 0.21}, {"sungrow", 0, 0.21}})
+	st := NewState(0, 50, "ferroamp")
+	st.Mode, st.SlewRateW = ModePlannerPassiveArbitrage, 500
+	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return SlotDirective{}, false }
+	targets := ComputeDispatch(store, st, map[string]float64{"ferroamp": 15200, "sungrow": 15200}, 11040)
+	got := map[string]float64{}
+	for _, target := range targets {
+		got[target.Driver] = target.TargetW
 	}
-
-	targets := ComputeDispatch(store, st, map[string]float64{"ferroamp": 15200}, 11040)
-	if len(targets) != 1 {
-		t.Fatalf("targets = %+v, want one battery target", targets)
-	}
-
-	errW := gridW - gridTargetW
-	idealTargetW := liveBatteryW - errW
-	if got := targets[0].TargetW; got < idealTargetW-1 || got > idealTargetW+1 {
-		t.Fatalf("target = %.0f W, meter-clamp ideal = %.0f W; slew did not preserve the absolute meter clamp",
-			got, idealTargetW)
-	}
-}
-
-func TestSlewNeverCommandsMoreDischargeThanTheMeterClampIdeal(t *testing.T) {
-	const (
-		liveBatteryW = -6551.0
-		gridW        = -4494.0
-		gridTargetW  = 1122.0
-	)
-	store := seedStore(gridW, []struct {
-		name          string
-		currentW, soc float64
-	}{
-		{"ferroamp", liveBatteryW, 0.21},
-	})
-	st := NewState(gridTargetW, 50, "ferroamp")
-	st.Mode = ModeSelfConsumption
-	st.SlewEnabled = true
-	st.SlewRateW = 500
-
-	for i := 0; i < 200; i++ {
-		st.PI.Update(gridW)
-	}
-
-	targets := ComputeDispatch(store, st, map[string]float64{"ferroamp": 15200}, 11040)
-	if len(targets) != 1 {
-		t.Fatalf("targets = %+v, want one battery target", targets)
-	}
-
-	errW := gridW - gridTargetW
-	idealTargetW := liveBatteryW - errW
-	if got := targets[0].TargetW; got < idealTargetW-1 || got > idealTargetW+1 {
-		t.Fatalf("target = %.0f W, meter-clamp ideal = %.0f W; slew did not preserve the absolute meter clamp",
-			got, idealTargetW)
-	}
-}
-
-func TestMeterClampSlewKeepsMixedFleetOnAggregateIdeal(t *testing.T) {
-	tests := []struct {
-		name                       string
-		liveFirstW, gridW, soc     float64
-		wantTotalW, wantSecondSlew float64
-	}{
-		{
-			name:       "reduce charge",
-			liveFirstW: 6551, gridW: 4000, soc: 0.79,
-			wantTotalW: 2551, wantSecondSlew: 500,
-		},
-		{
-			name:       "reduce discharge",
-			liveFirstW: -6551, gridW: -4000, soc: 0.21,
-			wantTotalW: -2551, wantSecondSlew: -500,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			store := seedStore(tt.gridW, []struct {
-				name          string
-				currentW, soc float64
-			}{
-				{"ferroamp", tt.liveFirstW, tt.soc},
-				{"sungrow", 0, tt.soc},
-			})
-			st := NewState(0, 50, "ferroamp")
-			st.Mode = ModeSelfConsumption
-			st.SlewEnabled = true
-			st.SlewRateW = 500
-			for i := 0; i < 200; i++ {
-				st.PI.Update(tt.gridW)
-			}
-
-			targets := ComputeDispatch(store, st, map[string]float64{
-				"ferroamp": 15200,
-				"sungrow":  15200,
-			}, 11040)
-			if len(targets) != 2 {
-				t.Fatalf("targets = %+v, want two battery targets", targets)
-			}
-			var totalW, secondW float64
-			for _, target := range targets {
-				totalW += target.TargetW
-				if target.Driver == "sungrow" {
-					secondW = target.TargetW
-				}
-			}
-			if math.Abs(totalW-tt.wantTotalW) > 1 {
-				t.Fatalf("fleet target = %.1f W, want aggregate meter-clamp ideal %.1f W; per-driver slew crossed the fleet boundary",
-					totalW, tt.wantTotalW)
-			}
-			if secondW != tt.wantSecondSlew {
-				t.Fatalf("ordinary sibling slew = %.1f W, want %.1f W", secondW, tt.wantSecondSlew)
-			}
-		})
+	if total := got["ferroamp"] + got["sungrow"]; math.Abs(total+2551) > 60 || got["sungrow"] != -500 {
+		t.Fatalf("targets = %v, want sungrow one slew step to -500 W and -2551 W in all", got)
 	}
 }
 

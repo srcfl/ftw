@@ -89,7 +89,6 @@ func TestChargeToCoverLoadSignGuardMatches0500(t *testing.T) {
 	dir := SlotDirective{SlotStart: start, SlotEnd: start.Add(15 * time.Minute), BatteryEnergyWh: -838.6695152799834 * .25, PlannedGridW: 0, HasPlannedGridW: true}
 	st := newStateWithEnergyDispatch(dir, "ferroamp")
 	st.Mode = ModePlannerArbitrage
-	st.PI = NewPI(.5, .1, 3000, 10000)
 	st.clock = func() time.Time { return start }
 	st.MinDispatchIntervalS = 0
 	st.SlewEnabled = false

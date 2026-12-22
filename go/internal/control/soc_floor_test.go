@@ -165,7 +165,7 @@ func TestStaleFloorSiblingTakesShare(t *testing.T) {
 		}
 		sum += tg.TargetW
 	}
-	if sum > -1000 {
+	if sum > -900 { // half of 2 kW, less the dead band
 		t.Errorf("sibling did not take the share: sum %.0f W", sum)
 	}
 }

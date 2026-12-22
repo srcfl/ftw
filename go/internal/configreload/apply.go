@@ -55,9 +55,9 @@ func Apply(
 	if gain == 0 {
 		gain = 0.5
 	}
-	if ctrl.PI != nil && ctrl.PI.Kp != gain {
-		slog.Info("config reload: site.gain", "old", ctrl.PI.Kp, "new", gain)
-		ctrl.PI.Kp = gain
+	if ctrl.Gain != gain {
+		slog.Info("config reload: site.gain", "old", ctrl.Gain, "new", gain)
+		ctrl.Gain = gain
 	}
 	if newCfg.Site.PVSurplusAbsorbSoCCap != oldCfg.Site.PVSurplusAbsorbSoCCap {
 		slog.Info("config reload: pv_surplus_absorb_soc_cap",

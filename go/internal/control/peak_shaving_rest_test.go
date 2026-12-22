@@ -3,6 +3,7 @@ package control
 import (
 	"math"
 	"testing"
+	"time"
 
 	"github.com/srcfl/ftw/go/internal/telemetry"
 )
@@ -48,14 +49,18 @@ func TestPeakShavingRestsBetweenThePeaks(t *testing.T) {
 			st := NewState(0, 50, "ferroamp")
 			st.Mode, st.PeakLimitW, st.BatteryCoversEV = ModePeakShaving, limitW, c.coversEV
 			st.SlewRateW, st.MinDispatchIntervalS = 500, 0
+			clk := time.Now()
+			st.clock = func() time.Time { return clk }
 			batteryW := c.startBatteryW
 			store := seedStore(c.steps[0].houseW+c.steps[0].carW+batteryW, []bat{{"ferroamp", batteryW, 0.5}})
 			for _, s := range c.steps {
 				st.ManualEVChargingW, st.EVChargingW = s.carW, s.carW
 				for i := range stepTicks {
+					clk = clk.Add(5 * time.Second)
 					store.Update("ferroamp", telemetry.DerBattery, batteryW, ptrF64(0.5), nil)
 					store.Update("ferroamp", telemetry.DerMeter, s.houseW+s.carW+batteryW, nil, nil)
 					store.DriverHealthMut("ferroamp").RecordSuccess()
+					receivedAt(store, clk)
 					if i >= settleTicks && math.Abs(batteryW-s.wantBatteryW) > 100 {
 						t.Fatalf("%s: battery at %.0f W on tick %d, want %.0f", s.name, batteryW, i, s.wantBatteryW)
 					}
