@@ -35,8 +35,14 @@ func riseState(askW float64) *State {
 	now := time.Date(2026, 10, 27, 12, 0, 0, 0, time.UTC)
 	st.clock = func() time.Time { return now }
 	st.batteryCommands = map[string]commandLog{}
+	st.batteryPhase = threePhase("bat")
 	ask(st, askW)
 	return st
+}
+
+// threePhase is a battery the meter has shown evenly on all three phases.
+func threePhase(driver string) map[string]seenPhase {
+	return map[string]seenPhase{driver: {phase: 0, times: 2}}
 }
 
 func ask(st *State, w float64) {
