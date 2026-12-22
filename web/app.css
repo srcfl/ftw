@@ -235,6 +235,10 @@ body.ftw-app #view-overview:not(.hidden) {
 body.ftw-app #view-overview > * {
   min-width: 0;
 }
+/* A home with no device yet: the way to the guide, across the page. */
+body.ftw-app #view-overview > .no-devices-prompt {
+  grid-column: 1 / -1;
+}
 body.ftw-app .overview-heading {
   grid-column: 1 / -1;
   display: flex;
@@ -1527,6 +1531,19 @@ body.ftw-app .engine-details[open] > summary::before {
 body.ftw-app .engine-details > fieldset {
   margin-top: 10px;
 }
+body.ftw-app .engine-details > .field-note {
+  color: var(--fg-dim);
+  font-size: 0.85rem;
+  margin: 8px 0 0;
+}
+/* A stored value that differs from Core's default, in Settings. */
+body.ftw-app .changed-mark {
+  color: var(--accent-e);
+  font-family: var(--mono);
+  font-size: 11px;
+  margin-left: 6px;
+  white-space: nowrap;
+}
 body.ftw-app .slider-group-compact {
   gap: 10px;
 }
@@ -2471,6 +2488,36 @@ body.ftw-app .device-advanced > summary {
   min-height: 44px;
   padding: 12px 0;
   text-transform: none;
+}
+/* Settings → Devices: the guide's network scan (setup.html has its own). */
+body.ftw-app #device-add .scan-row {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+body.ftw-app #device-add .scan-results {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 0 8px;
+}
+body.ftw-app #device-add .scan-found {
+  align-items: center;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  font-family: var(--mono);
+  font-size: 0.8rem;
+  gap: 10px;
+  justify-content: space-between;
+  padding: 8px 12px;
+}
+body.ftw-app #device-add .scan-found span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 body.ftw-app .device-dev-row {
   align-items: flex-start;

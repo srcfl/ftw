@@ -13,6 +13,7 @@ import (
 	"errors"
 	"net"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -52,11 +53,14 @@ type fingerprintCandidate struct {
 	unit  int
 }
 
-// fingerprintCandidates lists the drivers that speak protocol and say they
-// can recognise a device. The others cannot answer, and asking them cost
-// the device a connection each. A Modbus driver is asked on the Unit ID it
-// would be set up with, those on the usual one first.
-func (s *Server) fingerprintCandidates(protocol string) []fingerprintCandidate {
+// fingerprintCandidates lists the drivers that speak protocol, say they can
+// recognise a device, and name port as one of theirs. The others cannot
+// answer, and asking them cost the device a read each: a Huawei dongle on
+// 6607 is no SolarEdge, and port 1502 is no Huawei. A Modbus driver is asked
+// on each Unit ID it names, or on the one it would be set up with, and comes
+// once for each: an SMA is on 3 from the factory and on 1 where an installer
+// put it there. Those on the usual Unit ID come first.
+func (s *Server) fingerprintCandidates(protocol string, port int) []fingerprintCandidate {
 	dir := s.deps.DriverDir
 	if dir == "" {
 		dir = filepath.Join(filepath.Dir(s.deps.ConfigPath), "drivers")
@@ -78,14 +82,35 @@ func (s *Server) fingerprintCandidates(protocol string) []fingerprintCandidate {
 		if path == "" || !drivers.DeclaresFingerprint(path) {
 			continue
 		}
-		unit := 1
-		if v, ok := intDefault(e.ConnectionDefaults["unit_id"]); ok && v > 0 {
-			unit = v
+		units := []int{drivers.DefaultModbusUnitID}
+		if strings.EqualFold(protocol, "modbus") {
+			units = e.DiscoveryUnitIDs()
 		}
-		out = append(out, fingerprintCandidate{entry: e, path: path, unit: unit})
+		for _, unit := range units {
+			out = append(out, fingerprintCandidate{entry: e, path: path, unit: unit})
+		}
 	}
+	out = candidatesOnPort(out, protocol, port)
 	sort.SliceStable(out, func(i, j int) bool { return out[i].unit == 1 && out[j].unit != 1 })
 	return out
+}
+
+// candidatesOnPort keeps the drivers that name port for protocol; see
+// drivers.CatalogEntry.DiscoveryPorts. A port that no driver names is asked
+// of them all, as every port was before drivers could name theirs: a box
+// may still hold an older file of the one driver whose device is there.
+func candidatesOnPort(all []fingerprintCandidate, protocol string, port int) []fingerprintCandidate {
+	var named []fingerprintCandidate
+	for _, c := range all {
+		ports := c.entry.DiscoveryPorts(protocol)
+		if ports == nil || slices.Contains(ports, port) {
+			named = append(named, c)
+		}
+	}
+	if len(named) == 0 {
+		return all
+	}
+	return named
 }
 
 // sweepFingerprintContext asks the drivers that speak protocol, one after
@@ -97,12 +122,18 @@ func (s *Server) sweepFingerprintContext(ctx context.Context, protocol, host str
 	link := &fingerprintLink{factory: s.deps.DriverModbusFactory, host: host, port: port}
 	defer link.close()
 	var tried []drivers.Fingerprint
-	ask := s.fingerprintCandidates(protocol)
+	// recognised holds the drivers that have said yes. One that knows the
+	// device on one Unit ID is not asked on its next.
+	recognised := map[string]bool{}
+	ask := s.fingerprintCandidates(protocol, port)
 	for round := 0; round < 2 && len(ask) > 0; round++ {
 		var again []fingerprintCandidate
 		for _, c := range ask {
 			if ctx.Err() != nil || time.Now().After(deadline) {
 				return tried
+			}
+			if recognised[c.entry.Filename] {
+				continue
 			}
 			fp := s.fingerprintOne(ctx, c, protocol, host, port, link)
 			if protocol == "modbus" && fp.Match == drivers.MatchUnknown && link.refused() {
@@ -110,9 +141,15 @@ func (s *Server) sweepFingerprintContext(ctx context.Context, protocol, host str
 				continue
 			}
 			fp.Driver, fp.Name = c.entry.Filename, c.entry.Name
+			if protocol == "modbus" {
+				fp.UnitID = c.unit
+			}
 			tried = append(tried, fp)
-			if fp.Match == drivers.MatchYes && fp.Confidence >= fingerprintSure {
-				return tried
+			if fp.Match == drivers.MatchYes {
+				recognised[c.entry.Filename] = true
+				if fp.Confidence >= fingerprintSure {
+					return tried
+				}
 			}
 		}
 		ask = again
@@ -137,6 +174,11 @@ func (s *Server) deviceIsTheDrivers(ctx context.Context, d config.Driver) bool {
 // drivers share it, each on its own Unit ID. One that failed is closed, and
 // the device rests before the next: a fresh connection also starts without
 // the wait the last one's failures had earned.
+//
+// What the device answers is kept for the sweep. Several drivers begin with
+// the same registers, as the SunSpec ones do with the common block, and a
+// slow logger answered each of them again. The next driver that asks for
+// registers the device has answered on that Unit ID gets the answer it gave.
 type fingerprintLink struct {
 	factory func(string, *config.ModbusConfig) (drivers.ModbusCap, error)
 	host    string
@@ -144,6 +186,69 @@ type fingerprintLink struct {
 	held    drivers.ModbusCap
 	// failed is the last driver's link failure, nil while the device answers.
 	failed error
+	// answers is what the device has said in this sweep.
+	answers map[registerSpace]*deviceAnswers
+}
+
+// registerSpace is one Unit ID's registers of one kind, holding or input.
+// A device may answer the two kinds differently, and each Unit ID is a
+// device of its own.
+type registerSpace struct {
+	unit int
+	kind int32
+}
+
+// deviceAnswers is what a device has said about one space of registers.
+// Silence is not among it: a read the device did not answer says nothing
+// certain about the registers, and the next driver asks again.
+type deviceAnswers struct {
+	// read holds the registers the device gave, by the read's first address.
+	read []registersRead
+	// refused holds the reads it answered with a Modbus exception.
+	refused map[registerRange]error
+}
+
+type registersRead struct {
+	addr uint16
+	regs []uint16
+}
+
+type registerRange struct{ addr, count uint16 }
+
+// recall is the device's earlier answer for count registers at addr. Any
+// part of what it gave serves; a refusal holds for that same read only. A
+// read of no registers is no part of anything, and is the device's to refuse.
+func (a *deviceAnswers) recall(addr, count uint16) ([]uint16, error, bool) {
+	for _, r := range a.read {
+		from := int(addr) - int(r.addr)
+		if count > 0 && from >= 0 && from+int(count) <= len(r.regs) {
+			return slices.Clone(r.regs[from : from+int(count)]), nil, true
+		}
+	}
+	if err, ok := a.refused[registerRange{addr, count}]; ok {
+		return nil, err, true
+	}
+	return nil, nil, false
+}
+
+func (l *fingerprintLink) answersFor(unit int, kind int32) *deviceAnswers {
+	space := registerSpace{unit: unit, kind: kind}
+	if l.answers == nil {
+		l.answers = map[registerSpace]*deviceAnswers{}
+	}
+	if l.answers[space] == nil {
+		l.answers[space] = &deviceAnswers{refused: map[registerRange]error{}}
+	}
+	return l.answers[space]
+}
+
+// forget drops what a Unit ID has said: a write may have changed it.
+func (l *fingerprintLink) forget(unit int) {
+	for space := range l.answers {
+		if space.unit == unit {
+			delete(l.answers, space)
+		}
+	}
 }
 
 func (l *fingerprintLink) config(unit int) *config.ModbusConfig {
@@ -174,7 +279,7 @@ func (l *fingerprintLink) open(ctx context.Context, unit int) (drivers.ModbusCap
 		l.failed = err
 		return nil, err
 	}
-	return &fingerprintReads{ModbusCap: handle, link: l}, nil
+	return &fingerprintReads{ModbusCap: handle, link: l, unit: unit}, nil
 }
 
 func (l *fingerprintLink) close() {
@@ -191,19 +296,45 @@ func (l *fingerprintLink) refused() bool {
 	return errors.Is(l.failed, drivers.ErrModbusBackoff) || errors.As(l.failed, &dial) && dial.Op == "dial"
 }
 
-// fingerprintReads notes on the link what a driver's reads ran into.
+// fingerprintReads is one driver's reads on the link, on its Unit ID. It
+// answers from what the device has said in this sweep, keeps what it says
+// now, and notes on the link what a read ran into.
 type fingerprintReads struct {
 	drivers.ModbusCap
 	link *fingerprintLink
+	unit int
 }
 
 func (r *fingerprintReads) Read(addr, count uint16, kind int32) ([]uint16, error) {
+	said := r.link.answersFor(r.unit, kind)
+	if regs, err, ok := said.recall(addr, count); ok {
+		return regs, err
+	}
 	regs, err := r.ModbusCap.Read(addr, count, kind)
 	var op *net.OpError
-	if err != nil && (errors.Is(err, drivers.ErrModbusTransport) || errors.Is(err, drivers.ErrModbusBackoff) || errors.As(err, &op)) {
+	switch {
+	case err == nil:
+		said.read = append(said.read, registersRead{addr: addr, regs: slices.Clone(regs)})
+	case errors.Is(err, drivers.ErrModbusTransport) || errors.Is(err, drivers.ErrModbusBackoff) || errors.As(err, &op):
 		r.link.failed = err
+	default:
+		// The device answered, with an exception: it has no such registers,
+		// and says the same to the next driver.
+		said.refused[registerRange{addr, count}] = err
 	}
 	return regs, err
+}
+
+// A fingerprint has no reason to write. Should one, what the device said
+// before on this Unit ID is no longer what it would say.
+func (r *fingerprintReads) WriteSingle(addr, value uint16) error {
+	r.link.forget(r.unit)
+	return r.ModbusCap.WriteSingle(addr, value)
+}
+
+func (r *fingerprintReads) WriteMulti(addr uint16, values []uint16) error {
+	r.link.forget(r.unit)
+	return r.ModbusCap.WriteMulti(addr, values)
 }
 
 // matchesOf filters a sweep down to confirmed matches, best confidence

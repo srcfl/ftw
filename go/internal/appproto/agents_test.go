@@ -146,6 +146,7 @@ type agentRig struct {
 	site *fakeSiteControls
 	// storage, when a test sets it, is why the box cannot keep readings.
 	storage func() *HealthStorage
+	standby func() *HealthStandby
 }
 
 func (r *agentRig) ms() int64 { return r.now.UnixMilli() }
@@ -228,7 +229,7 @@ func (r *agentRig) handler(kind, dev, role string) (*Handler, *recorder) {
 		Codec: testCodec{}, Sender: rec, Caller: caller, Grants: grants, Commands: NewCmdLog(),
 		Loadpoints: r.lp, Access: r.access, Agents: r.agents, Audit: r.audit,
 		Logs: r, Journal: r.journal, Redactor: func() *redact.Redactor { return redact.New(testAgentKey, []string{"Easee carport"}) },
-		Views: testViews{}, AgentKey: testAgentKey, Storage: r.storage,
+		Views: testViews{}, AgentKey: testAgentKey, Storage: r.storage, StandbyHealth: r.standby,
 		SrcGrid: "meter.p1", SrcPV: "inverter.sungrow", SrcBattery: "battery.sungrow",
 		NewLeaseID: func() string { return "lease-test" },
 	})
@@ -1178,5 +1179,26 @@ func TestHealthSaysTheCardFails(t *testing.T) {
 	deliver(t, h, protocol.MsgHealthGet, ptrU32(2), struct{}{})
 	if got := body[Health](t, rec.last(t, protocol.MsgHealth)).Storage; got == nil || *got != *failing {
 		t.Fatalf("a failing card: %+v", got)
+	}
+}
+
+// An assistant reads a standby's state with health.get, and nothing on a box
+// that is no standby.
+func TestHealthCarriesTheStandby(t *testing.T) {
+	r := newAgentRig(t)
+	var standby *HealthStandby
+	r.standby = func() *HealthStandby { return standby }
+	row, _ := r.grant(apiauth.RoleAgent, []string{protocol.ScopeHealthRead}, nil, protocol.Caps{}, time.Hour, protocol.Principal{Client: "ChatGPT"})
+	h, rec := r.agentSession(row)
+	deliver(t, h, protocol.MsgHealthGet, ptrU32(1), struct{}{})
+	if health := body[map[string]any](t, rec.last(t, protocol.MsgHealth)); health["standby"] != nil {
+		t.Fatalf("no standby: %+v", health)
+	}
+	ago := int64(240)
+	standby = &HealthStandby{State: "ready", Reason: "primary_down", PrimarySeenAgoS: &ago}
+	deliver(t, h, protocol.MsgHealthGet, ptrU32(2), struct{}{})
+	got := body[Health](t, rec.last(t, protocol.MsgHealth)).Standby
+	if got == nil || got.State != "ready" || got.Reason != "primary_down" || got.PrimarySeenAgoS == nil || *got.PrimarySeenAgoS != 240 {
+		t.Fatalf("standby: %+v", got)
 	}
 }

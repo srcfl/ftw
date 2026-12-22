@@ -57,6 +57,7 @@ func TestFailedConfigCommitLeavesLiveConfigAndControlAlone(t *testing.T) {
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/config", strings.NewReader(string(raw)))
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("If-Match", configETag(srv.deps.Cfg.Revision))
 	srv.Handler().ServeHTTP(rec, req)
 	if rec.Code != 500 || cfg.Site.Name != "Before" || cfg.EVCharger.Password != "before-secret" || srv.deps.Ctrl.GridTargetW == 999 {
 		t.Fatalf("failed commit leaked into runtime: status=%d", rec.Code)
@@ -101,6 +102,57 @@ func TestSettingsETagRejectsAnOlderBrowserForm(t *testing.T) {
 	srv.Handler().ServeHTTP(stale, req)
 	if stale.Code != 409 || cfg.Site.Name != "First save" {
 		t.Fatalf("stale form overwrote settings: %d", stale.Code)
+	}
+}
+
+// A whole-settings save that names no revision would undo any change made
+// since its copy was read, without a word. The box refuses it and says how
+// to send it right; a wildcard is no way around that.
+func TestSettingsSaveWithoutRevisionIsRefusedWithTheFix(t *testing.T) {
+	srv, cfg, _ := storedConfigServer(t)
+	candidate := *cfg
+	candidate.Site.Name = "Blind overwrite"
+	raw, _ := json.Marshal(candidate)
+	for _, match := range []string{"", "*"} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/config", strings.NewReader(string(raw)))
+		req.Header.Set("Content-Type", "application/json")
+		if match != "" {
+			req.Header.Set("If-Match", match)
+		}
+		srv.Handler().ServeHTTP(rec, req)
+		if cfg.Site.Name != "Before" {
+			t.Fatalf("If-Match %q: a save that named no revision replaced the settings", match)
+		}
+		want := http.StatusPreconditionRequired
+		if match != "" {
+			want = http.StatusConflict
+		}
+		if rec.Code != want {
+			t.Fatalf("If-Match %q: status %d, want %d (%s)", match, rec.Code, want, rec.Body)
+		}
+		body := rec.Body.String()
+		if match == "" && (!strings.Contains(body, "GET /api/config") || !strings.Contains(body, "ETag as If-Match")) {
+			t.Fatalf("the refusal does not say how to save: %s", rec.Body)
+		}
+	}
+}
+
+// The guide sets the house password, then saves the rest of the settings.
+// The password moved the revision, so its answer names the new one.
+func TestHousePasswordAnswersWithTheNewSettingsRevision(t *testing.T) {
+	srv, _, _ := storedConfigServer(t)
+	before := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(before, httptest.NewRequest(http.MethodGet, "/api/config", nil))
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/auth/password", strings.NewReader(`{"enabled":true,"password":"a long house password"}`))
+	req.Header.Set("Content-Type", "application/json")
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("password: %d %s", rec.Code, rec.Body)
+	}
+	if got, want := rec.Header().Get("ETag"), configETag(srv.deps.Cfg.Revision); got != want || got == before.Header().Get("ETag") {
+		t.Fatalf("password answered ETag %q, settings are at %q (were %q)", got, want, before.Header().Get("ETag"))
 	}
 }
 

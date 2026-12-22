@@ -121,7 +121,7 @@ describe("Use the plan", () => {
 
   it("keeps the rest of an existing planner block", async () => {
     const box = offBox({
-      "GET /api/config": { json: { planner: { enabled: false, soc_min: 0.2, engine: "energyplan" } } },
+      "GET /api/config": { headers: { ETag: '"r7"' }, json: { planner: { enabled: false, soc_min: 0.2, engine: "energyplan" } } },
     });
     await startPlan({ api: box.api, running: false, reason: "planner-disabled" });
     const write = box.calls.find((c) => c.method === "POST" && c.path === "/api/config");
@@ -190,6 +190,15 @@ describe("Use the plan", () => {
     const retry = offBox();
     await restartForPlanner({ api: retry.api });
     assert.deepEqual(retry.calls.map((c) => `${c.method} ${c.path}`), ["POST /api/restart"]);
+  });
+
+  it("writes nothing when the box's settings came without a revision", async () => {
+    const box = offBox({ "GET /api/config": { json: { site: { name: "Home" } } } });
+    await assert.rejects(
+      startPlan({ api: box.api, running: false, reason: "planner-disabled" }),
+      /Reload the page/,
+    );
+    assert.equal(box.calls.some((c) => c.method === "POST"), false);
   });
 
   it("shows the box's error when the write is refused", async () => {

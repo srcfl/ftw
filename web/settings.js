@@ -463,7 +463,8 @@
       // gave a battery a 0 % charge ceiling.
       if (input.type === "number" && isNaN(val)) val = null;
       else if (input.type === "number" && input.dataset.unitScale) {
-        val = val * parseFloat(input.dataset.unitScale);
+        // Rounded so 57 % stores 0.57, not 0.5700000000000001.
+        val = Math.round(val * parseFloat(input.dataset.unitScale) * 1e9) / 1e9;
       }
       // Preserve a stored password when the user hasn't typed over it.
       if (input.type === "password" && val === "" && getByPath(currentConfig, path, "")) return;
@@ -512,10 +513,18 @@
     return '<span class="help" data-help="' + escHtml(text) + '" title="' + escHtml(text) + '">?</span>';
   }
 
+  // type "percent" is for a level Core stores as a 0–1 fraction: the owner
+  // reads and types percent, and Save divides by 100 again.
   function field(label, path, type, dflt, helpText) {
     var val = getByPath(currentConfig, path, dflt);
+    var extra = "";
+    if (type === "percent") {
+      type = "number";
+      extra = ' step="any" min="0" max="100" data-unit-scale="0.01"';
+      if (val != null && val !== "" && isFinite(val)) val = Math.round(Number(val) * 10000) / 100;
+    }
     return '<label>' + label + (helpText ? ' ' + help(helpText) : '') + '</label>' +
-      '<input type="' + type + '" data-path="' + pathAttr(path) + '" value="' + escHtml(val == null ? "" : String(val)) + '">';
+      '<input type="' + type + '"' + extra + ' data-path="' + pathAttr(path) + '" value="' + escHtml(val == null ? "" : String(val)) + '">';
   }
 
   // An option is a value, or [value, the words shown for it].

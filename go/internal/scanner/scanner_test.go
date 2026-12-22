@@ -3,6 +3,7 @@ package scanner
 import (
 	"context"
 	"net"
+	"slices"
 	"testing"
 	"time"
 )
@@ -131,5 +132,20 @@ func TestScan_ContextCancellation(t *testing.T) {
 func TestWellKnownPortsIncludeHuaweiDongle(t *testing.T) {
 	if got := wellKnownPorts[6607]; got != "modbus" {
 		t.Fatalf("port 6607 = %q, want modbus", got)
+	}
+}
+
+// The Modbus ports a look knocks on are the ones a driver names: 502, the
+// SolarEdge's 1502 and the Huawei dongle's 6607. 503 was no device's own.
+func TestWellKnownModbusPorts(t *testing.T) {
+	var modbus []int
+	for port, protocol := range wellKnownPorts {
+		if protocol == "modbus" {
+			modbus = append(modbus, port)
+		}
+	}
+	slices.Sort(modbus)
+	if want := []int{502, 1502, 6607}; !slices.Equal(modbus, want) {
+		t.Fatalf("Modbus ports = %v, want %v", modbus, want)
 	}
 }

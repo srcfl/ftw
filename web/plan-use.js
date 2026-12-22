@@ -67,8 +67,10 @@ async function enablePlanner(api) {
   const etag = read.headers && read.headers.get ? read.headers.get("ETag") : null;
   const cfg = await answer(read);
   if (cfg.planner && cfg.planner.enabled) return { wasOn: true };
+  // Without the revision the box refuses the write, so ask nothing of it.
+  if (!etag) throw new Error("The box did not say which settings it sent. Reload the page and try again.");
   cfg.planner = Object.assign({}, cfg.planner, { enabled: true });
-  await answer(await postJSON(api, "/api/config", cfg, etag ? { "If-Match": etag } : {}));
+  await answer(await postJSON(api, "/api/config", cfg, { "If-Match": etag }));
   return { wasOn: false };
 }
 

@@ -45,6 +45,10 @@ func defaultOps() map[string]opSpec {
 		// The household clock is setup the box holds, and a goal read on the
 		// wrong clock is wrong whatever the meter says.
 		OpSiteTimeZonePropose: {scope: ScopeSetupWrite, dispatchWrite: false},
+		// A standby's takeover moves control of the home, so it needs the
+		// dispatch scope. It cannot wait for the dispatch gate: a standby
+		// that holds keeps that gate shut until it takes over.
+		OpStandbySet: {scope: ScopeDispatchWrite, dispatchWrite: false},
 		// The loadpoint pair moves energy — a manual hold commands the
 		// charger and a boost opens the battery-to-EV path — so both sit
 		// behind the dispatch gate. A box with no loadpoint controller

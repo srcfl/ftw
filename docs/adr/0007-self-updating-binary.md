@@ -148,6 +148,9 @@ to it. No native update needs a Docker socket or Docker engine.**
    old Docker until their owners switch; use a second card for a new setup now.
    [ADR 0013](0013-ftw-box.md) adds an image again, for the FTW box: native
    FTW in this same layout, so this decision still holds for the Docker image.
+   *Amended on 2026-12-20.* ADR 0013's image is retired too (Fredrik,
+   srcfl/ftw#2505): there is again no FTW image for Raspberry Pi OS. Ready
+   boxes run balenaOS ([`deploy/balena`](../../deploy/balena)).
 
 7. **New Docker packaging builds from the release package and runs the
    launcher.** [`deploy/docker`](../../deploy/docker) holds a Compose file
@@ -198,8 +201,9 @@ to it. No native update needs a Docker socket or Docker engine.**
     off the box and logs belong to the owner, by hand or through their own
     automation or agent. The project documents the steps; it does not run
     the owner's host.
-    On the FTW box image, which nobody logs in to, the image patches its own
-    operating system ([ADR 0013](0013-ftw-box.md)).
+    The retired FTW box image, which nobody logs in to, patched its own
+    operating system ([ADR 0013](0013-ftw-box.md)); cards flashed from it
+    still do.
 
 11. **`ftw` is the operator command.** The installer puts `ftw` on `PATH`.
     It talks only to the local Core's HTTP API, needs no root, asks no

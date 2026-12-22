@@ -69,9 +69,11 @@ function wizard(search = '', zonesFail = false, catalog = [], replies = {}, glob
     }
   }
   // A reply with __status answers with that HTTP status, as Core's 422 does.
+  // A reply with __etag carries that ETag, as Core's settings answers do.
   const reply = body => {
     const status = (body && body.__status) || 200;
-    return Promise.resolve({ ok: status < 400, status, json: async () => body });
+    const etag = (body && body.__etag) || null;
+    return Promise.resolve({ ok: status < 400, status, headers: { get: name => (name === 'ETag' ? etag : null) }, json: async () => body });
   };
   const sandbox = {
     location: { search }, scrollTo() {}, URLSearchParams, setTimeout() {}, console,
@@ -261,8 +263,10 @@ describe('setup on a box that waits for its owner', () => {
   const claim = info => ({ FTWClaim: { mount: () => Promise.resolve(info) } });
 
   it('sets the house password first, then saves the settings', async () => {
-    const rig = wizard('?step=2', false, [], { '/api/auth/password': { status: 'ok', lan_auth: true } },
-      claim({ code: '7K2PQ-9XM4D', link: true, waiting: true, reachable: true }));
+    const rig = wizard('?step=2', false, [], {
+      '/api/config': opts => (opts?.method === 'POST' ? { status: 'ok' } : { __etag: '"4"' }),
+      '/api/auth/password': { status: 'ok', lan_auth: true, __etag: '"5"' },
+    }, claim({ code: '7K2PQ-9XM4D', link: true, waiting: true, reachable: true }));
     await settled();
     rig.elements['fuse-amps'].value = '20';
     rig.save();
@@ -276,6 +280,8 @@ describe('setup on a box that waits for its owner', () => {
     assert.deepEqual(JSON.parse(rig.requests.find(r => r.path === '/api/auth/password').opts.body),
       { enabled: true, password: 'a long house password' });
     assert.equal(rig.posted().house_password, undefined);
+    // The password moved the settings on; the save names the new revision.
+    assert.equal(rig.requests.find(r => r.opts?.method === 'POST' && r.path === '/api/config').opts.headers['If-Match'], '"5"');
   });
 
   it('asks no password of a box with an owner', async () => {
@@ -305,6 +311,9 @@ const ZAP = { id: 'zap', name: 'Sourceful Zap', manufacturer: 'Sourceful', filen
 const EASEE = { id: 'easee_cloud', name: 'Easee Cloud', manufacturer: 'Easee', filename: 'easee_cloud.lua',
   path: 'drivers/easee_cloud.lua', protocols: ['http'], capabilities: ['ev'], http_hosts: ['api.easee.com'],
   config_secrets: ['password'] };
+const SMA_PV = { id: 'sma_pv', name: 'SMA PV inverter', manufacturer: 'SMA', filename: 'sma_pv.lua',
+  path: 'drivers/sma_pv.lua', protocols: ['modbus'], capabilities: ['pv'], read_only: true,
+  unit_ids: [1, 3], connection_defaults: { port: 502, unit_id: 3 } };
 const SOLAREDGE_PV = { id: 'solaredge_pv', name: 'SolarEdge PV', manufacturer: 'SolarEdge', filename: 'solaredge_pv.lua',
   path: 'drivers/solaredge_pv.lua', protocols: ['modbus'], capabilities: ['pv', 'pv-curtail'], connection_defaults: { port: 502, unit_id: 1 } };
 const CTEK_HYBRID = { id: 'ctek_hybrid', name: 'CTEK Chargestorm (Modbus + MQTT)', manufacturer: 'CTEK', filename: 'ctek_hybrid.lua',
@@ -317,7 +326,7 @@ const HA_CAR = { id: 'home_assistant_vehicle', name: 'Vehicle (Home Assistant MQ
   path: 'drivers/home_assistant_vehicle.lua', protocols: ['mqtt'], capabilities: ['vehicle'] };
 const TESLAMATE = { id: 'teslamate_vehicle', name: 'TeslaMate', read_only: true,
   path: 'drivers/teslamate_vehicle.lua', protocols: ['mqtt'], capabilities: ['vehicle'] };
-const CATALOG = [SUNGROW, HUAWEI, SDM630, ZAP, EASEE, SOLAREDGE_PV, CTEK_HYBRID, HA_CHARGER, ZAPPI, HA_CAR, TESLAMATE];
+const CATALOG = [SUNGROW, HUAWEI, SDM630, ZAP, EASEE, SMA_PV, SOLAREDGE_PV, CTEK_HYBRID, HA_CHARGER, ZAPPI, HA_CAR, TESLAMATE];
 const flush = async () => { for (let i = 0; i < 6; i++) await settled(); };
 const tags = card => card.children.find(c => c.className === 'drv-catalog-tags').children.map(t => t.textContent);
 
@@ -646,12 +655,67 @@ describe('setup devices — one flow with Settings', () => {
     rig.sandbox.startScan();
     await flush();
     const row = rig.elements['scan-results'].children[0];
-    assert.match(row.text(), /Sungrow SH10RT · sungrow\.local:1502/);
+    // By its address in numbers, though it has a .local name. Core leaves
+    // such a name to the system resolver, and a box's knows none: Add and
+    // test said "no telemetry received" for every device found by name.
+    assert.match(row.text(), /Sungrow SH10RT · 192\.168\.1\.30:1502/);
+    assert.doesNotMatch(row.text(), /sungrow\.local/);
     row.children[1].click();
     assert.equal(rig.elements['device-title'].textContent, 'Sungrow SH Hybrid Inverter');
-    assert.equal(rig.elements['dev-host'].value, 'sungrow.local', 'a .local name follows the device');
+    assert.equal(rig.elements['dev-host'].value, '192.168.1.30', 'the address it answered on');
     assert.equal(rig.elements['dev-port'].value, '1502');
-    assert.match(rig.elements['dev-host-hint'].textContent, /finds this device by name/);
+    assert.equal(rig.elements['dev-host-hint'].hidden, false);
+    assert.match(rig.elements['dev-host-hint'].textContent, /fixed address in your router/);
+  });
+
+  it('tests and saves a found device at its address, with no name in it', async () => {
+    const rig = await devicesStep({
+      '/api/scan?fingerprint=1': [
+        { ip: '192.168.1.30', port: 502, protocol: 'modbus', hostname: 'sungrow.local', matches: [{ driver: 'sungrow.lua', name: 'Sungrow SH10RT' }] }],
+      '/api/drivers/test': { ok: true, readings: [{ type: 'meter', smoothed_w: 300 }] },
+    });
+    rig.sandbox.startScan();
+    await flush();
+    rig.elements['scan-results'].children[0].children[1].click();
+    rig.sandbox.addDevice();
+    await flush();
+    assert.equal(rig.tests()[0].capabilities.modbus.host, '192.168.1.30');
+    rig.save();
+    assert.equal(rig.posted().drivers[0].capabilities.modbus.host, '192.168.1.30');
+    assert.doesNotMatch(JSON.stringify(rig.posted().drivers[0]), /\.local/);
+  });
+
+  it('offers no .local name where the owner types an address', async () => {
+    const rig = await devicesStep();
+    rig.card('sungrow').click();
+    assert.equal(rig.elements['dev-host'].placeholder, '192.168.1.10');
+    // A name typed by hand gets no promise it cannot keep on a box.
+    rig.choose('dev-host', 'inverter.local', 'input');
+    assert.equal(rig.elements['dev-host-hint'].hidden, true);
+    rig.choose('dev-host', '192.168.1.20', 'input');
+    assert.match(rig.elements['dev-host-hint'].textContent, /fixed address in your router/);
+  });
+
+  // A driver that names several Unit IDs is asked on each, and the scan
+  // says where the device answered. The form takes that, not the driver's
+  // usual one.
+  it('uses the Unit ID the scan found the device on', async () => {
+    const rig = await devicesStep({ '/api/scan?fingerprint=1': [
+      { ip: '192.168.1.31', port: 502, protocol: 'modbus', matches: [{ driver: 'sma_pv.lua', name: 'SMA PV inverter', unit_id: 1 }] },
+      { ip: '192.168.1.32', port: 502, protocol: 'modbus', matches: [{ driver: 'sma_pv.lua', name: 'SMA PV inverter', unit_id: 3 }] },
+      { ip: '192.168.1.33', port: 502, protocol: 'modbus', matches: [{ driver: 'sma_pv.lua', name: 'SMA PV inverter' }] }] });
+    rig.sandbox.startScan();
+    await flush();
+    const rows = rig.elements['scan-results'].children;
+    rows[0].children[1].click();
+    assert.equal(rig.elements['device-title'].textContent, 'SMA PV inverter');
+    assert.equal(rig.elements['dev-unit'].value, '1', 'where an installer put it');
+    assert.equal(rig.sandbox.FTWDeviceFlow.scanUnit({ matches: [{ driver: 'sma_pv.lua', unit_id: 3 }] }, SMA_PV), 3);
+    // An older box says no Unit ID: the driver's usual one stands.
+    assert.equal(rig.sandbox.FTWDeviceFlow.scanUnit({ matches: [{ driver: 'sma_pv.lua' }] }, SMA_PV), null);
+    // The match is for another driver than the one being set up.
+    assert.equal(rig.sandbox.FTWDeviceFlow.scanUnit({ matches: [{ driver: 'sma_pv.lua', unit_id: 3 }] }, SUNGROW), null);
+    assert.equal(rig.sandbox.FTWDeviceFlow.scanUnit({ matches: [{ driver: 'sma_pv.lua', unit_id: 0 }] }, SMA_PV), null);
   });
 
   it('says the fixed-address tip in one calm line', async () => {
@@ -1005,7 +1069,7 @@ describe('setup run again on a box with settings', () => {
   };
 
   it('opens on the box\'s settings and devices, and saves them back with the rest', async () => {
-    const rig = wizard('?step=2', false, CATALOG, { '/api/config': opts => (opts?.method === 'POST' ? { status: 'ok' } : structuredClone(live)) });
+    const rig = wizard('?step=2', false, CATALOG, { '/api/config': opts => (opts?.method === 'POST' ? { status: 'ok' } : { ...structuredClone(live), __etag: '"12"' }) });
     await flush();
     assert.equal(rig.elements['site-name'].value, 'Villa');
     assert.equal(rig.elements['fuse-amps'].value, '20');
@@ -1025,6 +1089,8 @@ describe('setup run again on a box with settings', () => {
     assert.equal(doc.price.zone, 'SE4');
     assert.equal(doc.price.grid_tariff_ore_kwh, 40);
     assert.deepEqual(doc.fuse, live.fuse);
+    // It names the revision it read, so a change made meanwhile is refused.
+    assert.equal(rig.requests.find(r => r.opts?.method === 'POST' && r.path === '/api/config').opts.headers['If-Match'], '"12"');
   });
 
   it('saves nothing when it could not read the box\'s settings', async () => {

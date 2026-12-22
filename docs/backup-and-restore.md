@@ -7,7 +7,8 @@ the installed version; not every older release has the Full backups UI below.
 
 A full backup (`.ftwbak`) recovers a site after a failed disk, a reinstall or
 a release that changed the stored data, once a copy is on another disk or
-computer. Local rollback does not replace it.
+computer. Local rollback does not replace it. To keep the home guarded
+while a box is down, a second box can [stand by](standby-failover.md).
 
 | Protection | Contains | Survives a failed SD card? | Used for |
 |---|---|---:|---|

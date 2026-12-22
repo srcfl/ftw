@@ -12,8 +12,7 @@ package main
 //
 // A new box with no network takes one from the phone beside it: the network
 // iOS shares with the box, or one typed by hand. The box joins it through
-// NetworkManager (internal/boxwifi), as the box image's network service
-// does.
+// NetworkManager (internal/boxwifi).
 
 import (
 	"context"

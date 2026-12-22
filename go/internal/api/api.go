@@ -232,6 +232,9 @@ type Deps struct {
 	// operator forced, including through config reload and an unknown grid
 	// reading. Nil means the latch is not wired.
 	OffGridHeld func() bool
+	// Standby is the standby guard on a box with site.standby_for. Nil on
+	// any other box.
+	Standby Standby
 	// OffGridForce holds the one-off forced charges (force_off_grid on the
 	// EV and V2X commands). Production wires the driver registry. Nil
 	// refuses every force.
@@ -498,6 +501,7 @@ func (s *Server) Route(r *http.Request) apiauth.RouteFacts {
 func (s *Server) routes() {
 	// ---- JSON endpoints ----
 	s.handle("GET  /api/health", Read, s.handleHealth)
+	s.handle("POST /api/standby", Actuate, s.handleStandbySet, Via(appproto.OpStandbySet))
 	s.handle("GET  /api/status", Read, s.handleStatus)
 	s.handle("GET  /api/auth/status", Read, s.handleAuthStatus)
 	s.handle("POST /api/auth/login", Configure, s.handleAuthLogin)
@@ -887,6 +891,11 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"drivers_degraded": deg,
 		"drivers_offline":  off,
 		"drivers_faulted":  fault,
+	}
+	// standby: only on a standby box. Another standby reads it and never
+	// counts this box as a primary while it holds.
+	if s.deps.Standby != nil {
+		resp["standby"] = s.deps.Standby.Status()
 	}
 	// disk: the last nightly check of the disk itself. Damage is a problem
 	// of the box even while every device answers.
@@ -1897,6 +1906,13 @@ func (s *Server) handlePostConfig(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handlePostConfigWith(w http.ResponseWriter, r *http.Request, reviewed bool, save func(string, *config.Config) error, saved func(*config.Config, []string)) {
 	s.configWriteMu.Lock()
 	defer s.configWriteMu.Unlock()
+	// The body replaces every setting, so it must name the revision it was
+	// built on. Without that a write made from an old copy would undo
+	// whatever changed since, and nobody would be told.
+	if r.Header.Get("If-Match") == "" {
+		writeJSON(w, http.StatusPreconditionRequired, map[string]string{"error": "Settings were sent without If-Match. Read GET /api/config and send its ETag as If-Match."})
+		return
+	}
 	var posted struct {
 		config.Config
 		AppLink json.RawMessage `json:"app_link"`
@@ -1923,7 +1939,7 @@ func (s *Server) handlePostConfigWith(w http.ResponseWriter, r *http.Request, re
 	}
 	// Preserve secrets the UI sent back as empty (masked) values.
 	s.deps.CfgMu.RLock()
-	if match := r.Header.Get("If-Match"); match != "" && match != configETag(s.deps.Cfg.Revision) {
+	if match := r.Header.Get("If-Match"); match != configETag(s.deps.Cfg.Revision) {
 		s.deps.CfgMu.RUnlock()
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "Settings changed. Close and reopen Settings before saving."})
 		return

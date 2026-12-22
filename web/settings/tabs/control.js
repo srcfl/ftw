@@ -40,55 +40,81 @@
         '<p id="setup-connection-note" role="status"></p>' +
         '<button type="button" id="setup-refresh-status" class="btn-ghost">Check again</button>' +
         '</fieldset>' : '';
-      return setup + '<fieldset><legend>Site</legend>' +
-        field("Name", "site.name", "text", "Home") +
-        field("Time zone", "site.time_zone", "text", "",
-          "The home's clock, such as Europe/Stockholm. Car goals, the import hour and daily history read it. Empty uses the host's zone, which is UTC in Docker. FTW restarts to apply a change.") +
-        '<div class="field-row"><div>' +
-        field("Grid target (W)", "site.grid_target_w", "number", 0) +
-        '</div><div>' +
-        field("Grid tolerance (W)", "site.grid_tolerance_w", "number", 42) +
-        '</div></div>' +
-        '<div class="field-row"><div>' +
-        field("Slew rate (W/cycle)", "site.slew_rate_w", "number", 3000) +
-        '</div><div>' +
-        field("Min dispatch interval (s)", "site.min_dispatch_interval_s", "number", 2) +
-        '</div></div>' +
-        '<label class="checkbox-row"><input type="checkbox" data-checkbox-path="site.troubleshooting_mode"' +
-          (getByPath(config, "site.troubleshooting_mode", false) ? ' checked' : '') +
+      // Expert tuning of the control loop sits under Advanced, closed. A box
+      // whose stored value differs from Core's default opens it and marks
+      // the field, so nothing changed stays out of sight. Each entry is
+      // [label, path, Core's default, help, step]; untouched fields keep
+      // what is stored on Save.
+      var tuning = [
+        ["Grid target (W)", "site.grid_target_w", 0],
+        ["Grid tolerance (W)", "site.grid_tolerance_w", 42],
+        ["Slew rate (W/cycle)", "site.slew_rate_w", 3000],
+        ["Min dispatch interval (s)", "site.min_dispatch_interval_s", 2],
+        ["Smoothing alpha", "site.smoothing_alpha", 0.3,
+          "EMA smoothing factor for the grid reading (0-1). Lower = smoother but slower response.", "any"],
+        ["PI gain", "site.gain", 0.5,
+          "Proportional gain of the PI controller. Higher = more aggressive correction.", "any"],
+        ["Control interval (s)", "site.control_interval_s", 2],
+        ["Watchdog timeout (s)", "site.watchdog_timeout_s", 60],
+      ];
+      var changed = 0;
+      function isDefault(path, dflt) {
+        var v = getByPath(config, path, null);
+        return v == null || v === "" || Number(v) === dflt;
+      }
+      function mark(on) {
+        if (!on) return "";
+        changed++;
+        return ' <span class="changed-mark">Changed from default</span>';
+      }
+      function tuned(t) {
+        var val = getByPath(config, t[1], t[2]);
+        return '<div><label>' + t[0] + (t[3] ? ' ' + help(t[3]) : '') + mark(!isDefault(t[1], t[2])) + '</label>' +
+          '<input type="number"' + (t[4] ? ' step="' + t[4] + '"' : '') + ' data-path="' + t[1] +
+          '" value="' + escHtml(val == null ? "" : String(val)) + '"></div>';
+      }
+      var loop = '';
+      for (var i = 0; i < tuning.length; i += 2) {
+        loop += '<div class="field-row">' + tuned(tuning[i]) + tuned(tuning[i + 1]) + '</div>';
+      }
+      var troubleshooting = !!getByPath(config, "site.troubleshooting_mode", false);
+      loop += '<label class="checkbox-row"><input type="checkbox" data-checkbox-path="site.troubleshooting_mode"' +
+          (troubleshooting ? ' checked' : '') +
           '> Troubleshooting mode ' +
           help("Incident diagnostics only. Adds dispatch-decision logs and driver readback metrics without changing control behavior.") +
-        '</label>' +
-        '<div class="field-row"><div>' +
-        field("Smoothing alpha", "site.smoothing_alpha", "number", 0.3,
-          "EMA smoothing factor for the grid reading (0-1). Lower = smoother but slower response.") +
-        '</div><div>' +
-        field("PI gain", "site.gain", "number", 0.5,
-          "Proportional gain of the PI controller. Higher = more aggressive correction.") +
-        '</div></div>' +
-        '<div class="field-row"><div>' +
-        field("Control interval (s)", "site.control_interval_s", "number", 2) +
-        '</div><div>' +
-        field("Watchdog timeout (s)", "site.watchdog_timeout_s", "number", 60) +
-        '</div></div>' +
-        '</fieldset>' +
-        '<fieldset><legend>PV surplus absorber</legend>' +
+          mark(troubleshooting) +
+        '</label>';
+      var capChanged = !isDefault("site.pv_surplus_absorb_soc_cap", 0);
+      var capLabel = "Operator charge cap (%)" + mark(capChanged);
+      var thresholdChanged = !isDefault("site.pv_surplus_absorb_threshold_w", 100) &&
+        !isDefault("site.pv_surplus_absorb_threshold_w", 0);
+      var absorber = '<fieldset><legend>PV surplus absorber</legend>' +
         '<p style="color:var(--fg-dim);font-size:0.85rem;margin:0 0 8px">' +
         'Live underlay for passive and active arbitrage. The planner enables it automatically ' +
         'when surplus now can replace a more expensive future grid charge. ' +
         'When the plan would still leave the grid exporting beyond the threshold AND ' +
-        'average battery SoC is below the cap, the leftover export is redirected into the battery ' +
+        'average battery charge is below the cap, the leftover export is redirected into the battery ' +
         'instead of crossing the meter. Never reverses a discharge plan. ' +
-        'Set a SoC cap below to force the policy for every eligible non-discharge slot.' +
+        'Set a cap below to force the policy for every eligible non-discharge slot.' +
         '</p>' +
         '<div class="field-row"><div>' +
-        decimalField("Operator SoC cap (0–1)", "site.pv_surplus_absorb_soc_cap", 0,
-          "Force surplus absorption until average battery SoC reaches this fraction. 0 leaves the decision to the planner's economic comparison. Suggested override: 0.88, leaving 0.02 below a typical planner soc_max of 0.90.",
-          "0.01") +
+        field(capLabel, "site.pv_surplus_absorb_soc_cap", "percent", 0,
+          "Force surplus absorption until average battery charge reaches this level. 0 leaves the decision to the planner's economic comparison. Suggested override: 88 %, 2 points below a typical planner maximum of 90 %.") +
         '</div><div>' +
-        field("Export threshold (W)", "site.pv_surplus_absorb_threshold_w", "number", 100,
+        field("Export threshold (W)" + mark(thresholdChanged), "site.pv_surplus_absorb_threshold_w", "number", 100,
           "Trigger when projected grid export exceeds this many watts after the plan's target. Defaults to 100 W whenever the operator or planner enables absorption.") +
         '</div></div>' +
+        '</fieldset>';
+      var advanced = '<details id="control-advanced" class="engine-details"' + (changed ? ' open' : '') + '>' +
+        '<summary>Advanced' + (changed ? ' <span class="changed-mark">' + changed + ' changed from default</span>' : '') + '</summary>' +
+        '<p class="field-note">Tuning for the control loop. FTW\u2019s defaults suit most homes.</p>' +
+        '<fieldset><legend>Control loop</legend>' + loop + '</fieldset>' +
+        absorber +
+        '</details>';
+      return setup + '<fieldset><legend>Site</legend>' +
+        field("Name", "site.name", "text", "Home") +
+        field("Time zone", "site.time_zone", "text", "",
+          "The home's clock, such as Europe/Stockholm. Car goals, the import hour and daily history read it. Empty uses the host's zone, which is UTC in Docker. FTW restarts to apply a change.") +
         '</fieldset>' +
         '<fieldset><legend>Electricity connection</legend>' +
         '<label for="fuse-connection">Connection</label>' +
@@ -112,7 +138,8 @@
         decimalField("Safety margin (A)", "fuse.safety_margin_a", 0,
           "Optional. Amps to keep below the fuse rating, for an inverter whose own phase limiter trips at the rating. 0 works to the rating.",
           "0.1") +
-        '</details></fieldset>';
+        '</details></fieldset>' +
+        advanced;
     },
     after: function (ctx) {
       var root = ctx.bodyEl;

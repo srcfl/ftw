@@ -542,6 +542,55 @@
     return html;
   }
 
+  // ---- Network scan ----
+
+  // The scan finds addresses that answer on a known port and, when it can,
+  // the device behind them. Those with a driver come first.
+  function scan(fetchFn) {
+    return (fetchFn || fetch)('/api/scan?fingerprint=1')
+      .then(function (r) { return r.json(); })
+      .then(function (data) {
+        var found = Array.isArray(data) ? data : ((data && data.devices) || []);
+        return found.slice().sort(function (a, b) {
+          return Number(Boolean(scanMatch(b))) - Number(Boolean(scanMatch(a)));
+        });
+      });
+  }
+
+  function scanMatch(found) {
+    return found && found.matches && found.matches.length ? found.matches[0] : null;
+  }
+
+  // A found device is shown, and added, by its address in numbers. A box
+  // cannot find a device by a .local name: Core leaves such a name to the
+  // system resolver, which on a box knows none.
+  function scanLabel(found) {
+    var match = scanMatch(found);
+    var name = match ? (match.name || match.make || match.driver) : 'Unknown device';
+    return name + ' · ' + found.ip + ':' + found.port;
+  }
+
+  // The catalog entry the scan recognised, or null.
+  function scanEntry(entries, found) {
+    var match = scanMatch(found);
+    if (!match || !match.driver) return null;
+    for (var i = 0; i < (entries || []).length; i++) {
+      if (entries[i].filename === match.driver) return entries[i];
+    }
+    return null;
+  }
+
+  // scanUnit is the Unit ID a scanned device answered entry's driver on, or
+  // null when the scan matched it with another driver or says none. A driver
+  // that names several Unit IDs is asked on each, and the device is set up
+  // on the one where it was recognised.
+  function scanUnit(found, entry) {
+    var match = scanMatch(found);
+    if (!match || !entry || match.driver !== entry.filename) return null;
+    var unit = parseInt(match.unit_id, 10);
+    return unit >= 1 && unit <= 255 ? unit : null;
+  }
+
   window.FTWDeviceFlow = {
     search: search,
     title: title,
@@ -562,6 +611,11 @@
     secretKeys: secretKeys,
     test: test,
     readingWords: readingWords,
-    probeHTML: probeHTML
+    probeHTML: probeHTML,
+    scan: scan,
+    scanMatch: scanMatch,
+    scanLabel: scanLabel,
+    scanEntry: scanEntry,
+    scanUnit: scanUnit
   };
 })();

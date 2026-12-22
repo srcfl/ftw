@@ -158,6 +158,7 @@ const (
 	OpSiteLimitsSet           = protocol.OpSiteLimitsSet
 	OpPlannerPrefsSet         = protocol.OpPlannerPrefsSet
 	OpSiteTimeZonePropose     = protocol.OpSiteTimeZonePropose
+	OpStandbySet              = protocol.OpStandbySet
 	OpLoadpointHold           = protocol.OpLoadpointHold
 	OpLoadpointBoost          = protocol.OpLoadpointBoost
 	OpLoadpointSoCSet         = protocol.OpLoadpointSoCSet

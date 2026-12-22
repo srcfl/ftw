@@ -46,10 +46,6 @@ if [[ -z "$bluetooth_line" ]] || (( bluetooth_line < useradd_line || bluetooth_l
 fi
 grep -B1 -F 'usermod -a -G bluetooth ftw' "$installer" | grep -qF 'if getent group bluetooth >/dev/null 2>&1; then' ||
   fail "the installer adds the bluetooth group where there is none"
-# The FTW box image is set up over Bluetooth too, under the same rule.
-diff <(sed -n "/<<'RULES'\$/,/^RULES\$/p" "$installer" | sed '1d;$d') \
-  "${root}/deploy/box/rootfs/etc/polkit-1/rules.d/50-ftw-wifi.rules" >/dev/null ||
-  fail "the box image's Wi-Fi rule differs from the installer's"
 # Raspberry Pi OS ships Bluetooth switched off; a box that stays so is never
 # found. A computer without rfkill must still install.
 grep -A3 -F 'usermod -a -G bluetooth ftw' "$installer" | grep -qF 'as_root rfkill unblock bluetooth 2>/dev/null || true' ||

@@ -66,6 +66,9 @@ func doorCall(s *Server, method, path, remote, body, session string) *httptest.R
 	if body != "" {
 		r.Header.Set("Content-Type", "application/json")
 	}
+	if method == http.MethodPost && path == "/api/config" {
+		r.Header.Set("If-Match", configETag(s.deps.Cfg.Revision))
+	}
 	if session != "" {
 		r.AddCookie(&http.Cookie{Name: lanSessionCookieName, Value: session})
 	}

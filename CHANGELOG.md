@@ -1,5 +1,52 @@
 # Changelog
 
+## 0.205.0
+
+### Minor Changes
+
+- b757148: FTW tells the owner when a battery starts a calibration of its own, as a Pixii does now and then. Until it is done the battery follows none of FTW's limits, its maximum charge power included, and may charge harder than the owner set. The notice is on by default and comes once per calibration; turn off battery_calibrating under Settings → Notifications. It goes out on the notification channels the box already sends on; the phone app's own push has no sentence for it yet.
+- c3e1d22: A driver can now state the version of what it measures, `measurement_version` in its `DRIVER` table. For a meter, PV or battery driver that states it, FTW keeps the learned load and PV forecasts when a release changes the driver's script but not its readings. Before, any change to such a script started the forecasts over from nothing, often several times a winter. A driver that does not state the version behaves as before.
+- 199dbf9: Saving all settings at once through `POST /api/config` now needs the `If-Match` header with the `ETag` from `GET /api/config`. A save without it used to replace the settings silently, undoing any change made since the copy was read. The box now refuses it with 428 and says how to send it. The box's own pages already send the header; an old script that posts the whole settings document must read them first and send the ETag back.
+- cda1dcd: A second box can stand by for the first. Set `site.standby_for` to the
+  primary box's address and restart: the standby reads its own devices and
+  writes to none of them. If the primary has been down for 3 minutes, the owner
+  can move control of the home to the standby with `POST /api/standby`; it
+  holds again as soon as the primary answers. Every restart starts it held.
+  `/api/health` shows its state. Not tested on hardware.
+
+### Patch Changes
+
+- fadd448: Mitsubishi MSZ-LN35 (`mitsubishi_ln35` 0.1.0) now ships with FTW. It reads the air-to-air heat pump through the M5Stack Atom CN105 Modbus TCP bridge: room temperature, operating state, compressor, mode, setpoint, fan and vanes. It only reads; heating and comfort stay with Home Assistant. It reports power only when you set the pump's rated watts.
+- a7fd667: Settings → Chargers asks a car's target charge in percent, such as 80, instead
+  of a 0–1 fraction. It is stored as before.
+- 15f9dad: Settings → Control shows the plain choices first and puts the control-loop
+  tuning (PI gain, slew rate, smoothing and the like) and the PV surplus
+  absorber under Advanced, closed. A box with a tuned value opens Advanced and
+  marks each such field "Changed from default"; saving other fields keeps them.
+  Battery charge levels and efficiencies are entered in percent (stored as
+  before). Notification rules and the bell's history name events in words.
+- b65834e: Settings → Devices has one way to add a device. The Add a device section now
+  scans the network as the setup guide does, lets you find the driver in the
+  catalog, and keeps adding by hand inside it as the fallback ("Not listed? Add
+  it by hand"). The separate guide link and the by-hand section under the device
+  list are gone. A device chosen from the scan is added with the address it
+  answered on.
+- 3481ed5: The heat pump card on the box's page shows only what the pump reports. A tile with no value is left out, and a group with none is too, so a HeishaMon no longer shows a card full of dashes. All signals still lists everything the pump sends.
+- 264572f: The FTW project no longer makes its own Raspberry Pi OS image for the FTW
+  box, nor the Wi-Fi network that image opened for setup. A box joins Wi-Fi
+  over Bluetooth with the FTW app. Ready boxes run balenaOS; everyone else
+  installs with `install.sh` or the Home Assistant add-on. FTW itself is
+  unchanged: a card already flashed from the old image keeps working, keeps
+  its claim code and its setup network, and updates FTW when its owner
+  chooses.
+- 4486c74: An owner's assistant sees a standby box's state (standby, ready or active,
+  and since when the primary answered) in the box's health summary.
+- c2ed95a: An owner's assistant can move control of the home to a standby box, after
+  the owner's yes in the chat, and hold it again; a paired phone can do the
+  same with `standby.set`. The box says why it refuses: the primary still
+  answers, it has been down under 3 minutes, or the standby reads no devices.
+- 40c96a3: A driver that talks raw TCP to a device set up with an IPv6 address, such as `fd00::5`, can now reach it. Before, FTW refused the driver's own device. The install guide now says what FTW supports: IPv4, or IPv4 and IPv6 side by side. A network with only IPv6 is not supported.
+
 ## 0.204.0
 
 ### Minor Changes

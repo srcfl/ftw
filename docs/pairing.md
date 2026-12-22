@@ -72,8 +72,8 @@ Cloud. A box with no cable and no Wi-Fi gets a network from the phone first:
 the app offers to share the Wi-Fi the iPhone is on, through iOS's Wi-Fi
 Infrastructure (iOS 26.2, an Apple Account and an iPhone in the EU), or the
 owner types one. The phone writes the network on the encrypted Bluetooth link
-and the box joins it through NetworkManager, saved as `ftw-wifi <name>` as the
-box image saves one; a network that refuses the password is removed again.
+and the box joins it through NetworkManager, saved as `ftw-wifi <name>`; a
+network that refuses the password is removed again.
 The box takes a network this way only while it has no owner, and says what it
 reads over Bluetooth whether it is online and how the join went.
 
@@ -122,11 +122,9 @@ always` in `/etc/bluetooth/main.conf` (proposed), as BlueZ otherwise refuses a
 new pairing while it keeps the old bond; the bond gives a phone nothing, since
 owning the box goes through the app's own keys. Where NetworkManager and polkit run, the installer
 lets the `ftw` account save and join a Wi-Fi network and nothing more
-(`/etc/polkit-1/rules.d/50-ftw-wifi.rules`). The box image
-([ftw-box.md](ftw-box.md)) is set up the same way. Its own network service,
-`ftw-box-net`, uses the same Wi-Fi radio, so while a phone sets the box up
-Core holds a file (`FTW_SETUP_LOCK=/run/ftw/setup.lock`) and the service
-leaves the radio alone. On a box installed earlier run
+(`/etc/polkit-1/rules.d/50-ftw-wifi.rules`). While a phone sets the box up,
+Core holds the file `FTW_SETUP_LOCK` names, so nothing else on the computer
+restarts the box or its radio meanwhile. On a box installed earlier run
 `sudo usermod -a -G bluetooth ftw`, `sudo rfkill unblock bluetooth` and
 restart FTW. `journalctl -u ftw` says in a line that starts `nearby:` when
 the box is on the air, when it has gone off the air and why Bluetooth is

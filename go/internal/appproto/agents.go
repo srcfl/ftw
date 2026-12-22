@@ -936,6 +936,17 @@ type Health struct {
 	DispatchBlockedBy []string       `cbor:"dispatchBlockedBy"`
 	// Storage is there only while the box cannot keep what it measures.
 	Storage *HealthStorage `cbor:"storage,omitempty"`
+	// Standby is there only on a standby box (site.standby_for).
+	Standby *HealthStandby `cbor:"standby,omitempty"`
+}
+
+// HealthStandby is a standby box's state, as /api/health's standby block:
+// standby, ready or active, why, and the seconds since the primary last
+// answered healthy (absent until it has).
+type HealthStandby struct {
+	State           string `cbor:"state"`
+	Reason          string `cbor:"reason"`
+	PrimarySeenAgoS *int64 `cbor:"primarySeenAgoS,omitempty"`
 }
 
 // HealthStorage says, in words for the owner, that the box's card or disk
@@ -997,6 +1008,9 @@ func (h *Handler) onHealthGet(env Envelope) error {
 	}
 	if h.cfg.Storage != nil {
 		out.Storage = h.cfg.Storage()
+	}
+	if h.cfg.StandbyHealth != nil {
+		out.Standby = h.cfg.StandbyHealth()
 	}
 	return h.sendBulk(protocol.MsgHealth, env.ID, out)
 }

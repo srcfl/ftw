@@ -20,7 +20,11 @@ Have you run FTW before, here or on another computer? Read
 - Supported equipment. Find your inverter, battery, meter and charger in the
   [device catalog](https://srcfl.github.io/device-drivers/). A charger that
   speaks OCPP needs no driver; see [OCPP chargers](ocpp.md).
-- The FTW computer on the same home network as the equipment.
+- The FTW computer on the same home network as the equipment, with an IPv4
+  address there. FTW works on IPv4 alone and on IPv4 and IPv6 side by side
+  (dual-stack), and a device can be addressed by an IPv6 address. A network
+  with only IPv6 is not supported, and not a goal: finding devices and the
+  box's own name still need IPv4.
 - The equipment's own app at hand. FTW controls the battery and charger you
   add; that app lets you take control back.
 

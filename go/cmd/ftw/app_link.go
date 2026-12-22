@@ -966,36 +966,38 @@ func startAppLink(
 			grants appproto.GrantReader,
 		) (*appproto.Handler, error) {
 			return appproto.New(appproto.Config{
-				Clock:        appproto.SystemClock{StartedAt: site.started, Source: "ntp"},
-				Site:         site,
-				Info:         info,
-				Modes:        modes,
-				Plans:        plans,
-				BatteryPlans: gateway,
-				SiteControls: gateway,
-				PlannerPrefs: gateway,
-				TimeZones:    gateway,
-				History:      history,
-				Prices:       priceReader,
-				Loadpoints:   loadpoints,
-				PlanChargers: planChargers,
-				PlanFeed:     planFeed,
-				Cars:         carPort,
-				API:          gateway,
-				Caller:       caller,
-				Grants:       grants,
-				Commands:     cmds,
-				Exchange:     exchange,
-				Access:       agents.access,
-				Agents:       agents.state,
-				Audit:        agents.audit,
-				Logs:         ringLogs{ring: agents.logs},
-				Journal:      journalSrc,
-				Storage:      agents.storage,
-				Redactor:     agents.redactor,
-				Views:        views,
-				AgentKey:     agents.key,
-				ConfigDoc:    agents.configDoc,
+				Clock:         appproto.SystemClock{StartedAt: site.started, Source: "ntp"},
+				Site:          site,
+				Info:          info,
+				Modes:         modes,
+				Plans:         plans,
+				BatteryPlans:  gateway,
+				SiteControls:  gateway,
+				PlannerPrefs:  gateway,
+				TimeZones:     gateway,
+				Standby:       gateway,
+				History:       history,
+				Prices:        priceReader,
+				Loadpoints:    loadpoints,
+				PlanChargers:  planChargers,
+				PlanFeed:      planFeed,
+				Cars:          carPort,
+				API:           gateway,
+				Caller:        caller,
+				Grants:        grants,
+				Commands:      cmds,
+				Exchange:      exchange,
+				Access:        agents.access,
+				Agents:        agents.state,
+				Audit:         agents.audit,
+				Logs:          ringLogs{ring: agents.logs},
+				Journal:       journalSrc,
+				Storage:       agents.storage,
+				StandbyHealth: gateway.StandbyHealth,
+				Redactor:      agents.redactor,
+				Views:         views,
+				AgentKey:      agents.key,
+				ConfigDoc:     agents.configDoc,
 				// Add read-only help for assistants with live and health reads.
 				ChargerChecks: agents.chargerChecks,
 				// FTW Cloud is asked per session: its link is bound after
@@ -1101,6 +1103,25 @@ func (l *lateAPI) ProposeTimeZone(zone string) (appproto.TimeZoneAnswer, error) 
 		return appproto.TimeZoneAnswer{}, errors.New("the box is still starting")
 	}
 	return srv.ProposeTimeZone(zone)
+}
+
+// StandbyHealth is the standby block for health.get, once the API server
+// exists; nil on a box that is no standby.
+func (l *lateAPI) StandbyHealth() *appproto.HealthStandby {
+	srv := l.srv.Load()
+	if srv == nil {
+		return nil
+	}
+	return srv.StandbyHealth()
+}
+
+// SetStandby runs standby.set through the API server, once it exists.
+func (l *lateAPI) SetStandby(active bool) (string, error) {
+	srv := l.srv.Load()
+	if srv == nil {
+		return "", errors.New("the box is still starting")
+	}
+	return srv.SetStandby(active)
 }
 
 func (l *lateAPI) Route(r *http.Request) apiauth.RouteFacts {

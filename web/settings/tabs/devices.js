@@ -1250,11 +1250,19 @@
     render: function (ctx) {
       var help = ctx.help, escHtml = ctx.escHtml, config = ctx.config;
       if (!config.drivers) config.drivers = [];
+      S.scanPick = null; // a scanned address is for the add that follows it
       var html = S.chargerSetup ? '<section aria-label="Charger connection"><h3>Connect your charger</h3>' +
         '<p>Choose your charger below and enter its connection details. Continue to charging when the connection is ready.</p>' +
         '<button type="button" class="btn-add" id="charger-setup-continue"' + (S.chargerSetupPending ? '' : ' disabled') + '>Continue to charging</button>' +
         '<p id="charger-setup-status" role="status"></p></section>' : '<div class="driver-lab" data-driver-lab hidden></div>';
-      html += '<fieldset><legend>' + (S.chargerSetup ? 'Choose your charger' : 'Add a device') + '</legend>' +
+      // One way to add a device, as in the setup guide: scan the network,
+      // or find the device in the catalog, then add it. By hand is the
+      // fallback inside it, for a device no driver lists.
+      html += '<fieldset id="device-add"><legend>' + (S.chargerSetup ? 'Choose your charger' : 'Add a device') + '</legend>' +
+        '<div class="scan-row"><button type="button" class="btn-add" id="device-scan">Scan network</button> ' +
+        '<span id="device-scan-status" class="drv-version-status" role="status"></span></div>' +
+        '<div id="device-scan-results" class="scan-results" hidden></div>' +
+        '<div class="drv-version-detail" id="device-scan-for" hidden></div>' +
         '<div class="field-row"><div>' +
         // You know your hardware, not which driver covers it. The catalog
         // carries tested_models for most drivers, so searching those is what
@@ -1278,6 +1286,13 @@
         '<select id="driver-catalog-profile"></select>' +
         '</div></div>' +
         '<button class="btn-add" id="driver-catalog-add">+ Add selected</button>' +
+        '<details class="device-advanced device-add-manual">' +
+        '<summary>Not listed? Add it by hand</summary>' +
+        '<div class="drv-version-detail">Choose how the device talks, then give it a driver and its address on the card. ' +
+        'Or ask for a driver in the <a href="https://github.com/srcfl/device-drivers/issues" target="_blank" rel="noopener">driver issue tracker</a>.</div>' +
+        '<button class="btn-add" id="add-mqtt" type="button">Add a device on the house network</button>' +
+        '<button class="btn-add" id="add-modbus" type="button">Add a Modbus device</button>' +
+        '</details>' +
         '<p style="color:var(--text-dim);font-size:0.75rem;margin:8px 0 0">' +
         '<a href="https://github.com/srcfl/device-drivers/blob/main/SUPPORT_STATUS.md" target="_blank" rel="noopener" style="color:var(--accent-e)">Driver support and hardware test status</a>' +
         '</p>' +
@@ -1493,8 +1508,8 @@
           // pass reveals each one only when the signed catalog says that the
           // gateway reports both the site meter and that DER kind.
           html += '<fieldset><legend>HTTP</legend>' +
-            '<label>Host / IP ' + help('Hostname (e.g. zap.local) or IP address of the device. Prefer the device\'s mDNS (.local) name when it broadcasts one — it survives DHCP lease changes. If you use a raw IP, reserve it for the device in your router\'s DHCP settings so it can\'t change.') + '</label>' +
-            '<input type="text" data-path="drivers.' + idx + '.config.host" value="' + escHtml(lcfg.host || '') + '" placeholder="zap.local">' +
+            '<label>Host / IP ' + help('IP address of the device. Reserve it for the device in your router\'s DHCP settings so it can\'t change.') + '</label>' +
+            '<input type="text" data-path="drivers.' + idx + '.config.host" value="' + escHtml(lcfg.host || '') + '" placeholder="192.168.1.42">' +
             (isZap
               ? '<p class="zap-p1-note" style="margin:8px 0 0;font-size:0.82rem;color:var(--text-dim);line-height:1.45">This driver is the P1/HAN site meter by default. Prefer a native driver for inverters and batteries. Turn on a read below only when Zap is the only reader — a SolarEdge whose Modbus is closed, or an inverter on RS-485 that Zap already owns. Zap never writes.</p>' +
                 '<label class="drv-read-pv" style="margin-top:8px;display:flex;align-items:center;gap:6px;font-weight:normal">' +
@@ -1634,13 +1649,7 @@
           '</div>';
         html += '</div>';
       });
-      html += '</div>' +
-        '<a href="/setup?step=3" class="btn-add" style="display:block;text-align:center;text-decoration:none">Add a device from the guide&hellip;</a>' +
-        '<details class="device-advanced device-add-manual">' +
-        '<summary>Add a device by hand</summary>' +
-        '<button class="btn-add" id="add-mqtt" type="button">Add a device on the house network</button>' +
-        '<button class="btn-add" id="add-modbus" type="button">Add a Modbus device</button>' +
-        '</details>';
+      html += '</div>';
       return html;
     },
     after: function (ctx) {
@@ -2108,6 +2117,62 @@
         }).catch(function () {});
       });
 
+      // The guide's network scan. Use picks the driver the scan recognised;
+      // otherwise the owner picks it, and Add selected takes the address.
+      var scanBtn = document.getElementById("device-scan");
+      if (scanBtn) scanBtn.addEventListener("click", function () {
+        var statusEl = document.getElementById("device-scan-status");
+        var resultsEl = document.getElementById("device-scan-results");
+        statusEl.textContent = "Scanning your network…";
+        resultsEl.hidden = true;
+        scanBtn.disabled = true;
+        flow().scan(apiFetch).then(function (found) {
+          if (!found.length) {
+            statusEl.textContent = "Nothing found. Find your device below.";
+            return;
+          }
+          statusEl.textContent = found.length === 1 ? "1 device found." : found.length + " devices found.";
+          resultsEl.textContent = "";
+          found.forEach(function (d) {
+            var row = document.createElement("div");
+            row.className = "scan-found";
+            var text = document.createElement("span");
+            text.textContent = flow().scanLabel(d);
+            var use = document.createElement("button");
+            use.type = "button";
+            use.className = "btn-add";
+            use.textContent = "Use";
+            use.addEventListener("click", function () { useScanned(d); });
+            row.appendChild(text);
+            row.appendChild(use);
+            resultsEl.appendChild(row);
+          });
+          resultsEl.hidden = false;
+        }).catch(function (err) {
+          statusEl.textContent = "The scan failed: " + err.message + ". Find your device below.";
+        }).finally(function () { scanBtn.disabled = false; });
+      });
+
+      function useScanned(d) {
+        S.scanPick = d;
+        var forEl = document.getElementById("device-scan-for");
+        var where = d.ip + ":" + d.port;
+        var entry = flow().scanEntry(S.catalogEntries || [], d);
+        var picker = document.getElementById("driver-catalog-picker");
+        if (entry && picker) {
+          picker.value = entry.path;
+          picker.dispatchEvent(new Event("change", {bubbles: true}));
+          // Narrow the list to the chosen driver, so its card shows chosen.
+          var search = document.getElementById("driver-catalog-search");
+          if (search) search.value = entry.name || flow().title(entry);
+          renderCatalogCards(S.catalogEntries || []);
+          forEl.textContent = "Add selected adds " + flow().title(entry) + " at " + where + ".";
+        } else {
+          forEl.textContent = "Choose the driver for " + where + " below, then Add selected.";
+        }
+        forEl.hidden = false;
+      }
+
       // Filtering happens over the catalog already fetched, so typing costs
       // nothing and there is no debounce to get wrong.
       var catalogSearch = document.getElementById("driver-catalog-search");
@@ -2211,6 +2276,11 @@
         var profileSelect = document.getElementById("driver-catalog-profile");
         // The same driver block the setup guide adds, from device-flow.js.
         var driver = flow().newDriver(entry, { name: name, profile: profileSelect && profileSelect.value });
+        // A device chosen from the scan arrives with the address it answered on.
+        if (S.scanPick) {
+          flow().setAddress(driver, entry, { host: S.scanPick.ip, port: S.scanPick.port });
+          S.scanPick = null;
+        }
         if (defaultSiteMeter(entry, config.drivers, S.chargerSetup)) driver.is_site_meter = true;
         var finishAdd = function () {
           config.drivers.push(driver);

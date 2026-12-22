@@ -281,6 +281,12 @@ type TimeZones interface {
 	ProposeTimeZone(zone string) (TimeZoneAnswer, error)
 }
 
+// Standby is a standby box's guard (site.standby_for). Set returns the
+// one-word reason a takeover is refused for, or "" when it was done.
+type Standby interface {
+	SetStandby(active bool) (refusal string, err error)
+}
+
 // PlanReader hands over the planner's current output.
 //
 // Nil means the planner has produced nothing at all, which the wire reports as

@@ -18,8 +18,12 @@
   // the new site meter before it asks Core to control anything.
   var measuring = false;
   var liveConfig = null;
+  // The revision those settings carry. The save names it in If-Match, so a
+  // change made elsewhere meanwhile is refused rather than overwritten.
+  var liveETag = null;
   fetch('/api/config', {cache: 'no-store'}).then(function (r) {
     if (!r.ok) return null;
+    liveETag = etagOf(r);
     return r.json();
   }).then(function (cfg) {
     liveConfig = cfg;
@@ -49,6 +53,10 @@
     return (firstRun || waiting) && !window.FTWHomeAssistant;
   }
 
+  function etagOf(r) {
+    return (r.headers && r.headers.get && r.headers.get('ETag')) || null;
+  }
+
   // A box that has started takes the house password on its own route, before
   // the settings: the sign-in it answers with then carries the save. With no
   // password yet, whoever runs this page may choose it, even if an assistant
@@ -62,6 +70,8 @@
       if (!r.ok) return r.json().catch(function () { return {}; }).then(function (d) {
         throw new Error('FTW could not set the house password: ' + (d.error || 'HTTP ' + r.status));
       });
+      // Setting the password moved the settings on by one revision.
+      liveETag = etagOf(r) || liveETag;
     });
   }
 
@@ -332,32 +342,18 @@
     });
   }
 
-  // A self-broadcast mDNS name (RFC 6762 .local). Only these are safe to
-  // prefer over the IP — any other hostname needs the router's DNS to
-  // resolve, which FTW can't verify from here.
-  function isMDNSName(host) {
-    return /\.local\.?$/i.test(host || '');
-  }
-
   function isIPv4Literal(host) {
     return /^\d{1,3}(\.\d{1,3}){3}$/.test(host || '');
   }
 
-  // One calm line under the address: a .local name survives a new address
-  // from the router, a raw IP only if the router keeps it.
+  // One calm line under the address: FTW finds the device at these numbers
+  // only for as long as the router keeps them.
   function updateHostHint() {
     var el = document.getElementById('dev-host-hint');
     var input = document.getElementById('dev-host');
     if (!el || !input) return;
-    var host = input.value.trim();
-    el.hidden = true;
-    if (isMDNSName(host)) {
-      el.textContent = 'FTW finds this device by name, even if its address changes.';
-      el.hidden = false;
-    } else if (isIPv4Literal(host)) {
-      el.textContent = 'Tip: give this device a fixed address in your router.';
-      el.hidden = false;
-    }
+    el.hidden = !isIPv4Literal(input.value.trim());
+    if (!el.hidden) el.textContent = 'Tip: give this device a fixed address in your router.';
   }
 
   // Names stay unique: the maker or driver id, then _2, _3.
@@ -456,8 +452,10 @@
 
     if (kind === 'modbus' || kind === 'mqtt' || kind === 'host') {
       var host = (driver.config && driver.config.host) || defaults.host || '';
-      if (scan) host = isMDNSName(scan.hostname) ? scan.hostname : scan.ip;
-      var hostInput = input('text', host, '192.168.1.10 or inverter.local');
+      // A found device is added by its address in numbers: a box cannot
+      // find one by a .local name.
+      if (scan) host = scan.ip;
+      var hostInput = input('text', host, '192.168.1.10');
       hostInput.addEventListener('input', updateHostHint);
       var group = field(fields, 'dev-host', 'Address', hostInput);
       var hostHint = document.createElement('p');
@@ -582,6 +580,10 @@
     }
     if (kind === 'modbus') {
       var unit = profiles.length === 0 && defaults.unit_id != null ? defaults.unit_id : driver.capabilities.modbus.unit_id;
+      // Where the scan recognised the device, which is not the driver's
+      // usual Unit ID when the driver names several.
+      var answered = flow().scanUnit(scan, entry);
+      if (answered != null) unit = answered;
       field(more, 'dev-unit', 'Unit ID', input('number', unit));
     }
     fields.appendChild(more);
@@ -841,8 +843,7 @@
     });
   }
 
-  // The scan finds addresses that answer on a known port and, when it can,
-  // the device behind them.
+  // The scan and what it found are shared with Settings → Devices.
   window.startScan = function () {
     var statusEl = document.getElementById('scan-status');
     var resultsEl = document.getElementById('scan-results');
@@ -850,30 +851,23 @@
     statusEl.innerHTML = '<span class="spinner"></span> Scanning your network…';
     resultsEl.hidden = true;
     btn.disabled = true;
-    fetch('/api/scan?fingerprint=1')
-      .then(function (r) { return r.json(); })
-      .then(function (data) {
-        var found = Array.isArray(data) ? data : (data.devices || []);
+    flow().scan()
+      .then(function (found) {
         if (found.length === 0) {
           statusEl.textContent = 'Nothing found. Find your device below and type its address.';
           return;
         }
         statusEl.textContent = found.length === 1 ? '1 device found.' : found.length + ' devices found.';
-        found.sort(function (a, b) {
-          return Number(Boolean(b.matches && b.matches.length)) - Number(Boolean(a.matches && a.matches.length));
-        });
         resultsEl.innerHTML = '';
         found.forEach(function (d) {
           var row = document.createElement('div');
           row.className = 'scan-found';
-          var match = d.matches && d.matches.length ? d.matches[0] : null;
           var text = document.createElement('span');
-          var name = match ? (match.name || match.make || match.driver) : 'Unknown device';
-          text.textContent = name + ' · ' + (d.hostname || d.ip) + ':' + d.port;
+          text.textContent = flow().scanLabel(d);
           var use = document.createElement('button');
           use.className = 'btn-secondary';
           use.textContent = 'Use';
-          use.addEventListener('click', function () { useScanned(d, match); });
+          use.addEventListener('click', function () { useScanned(d); });
           row.appendChild(text);
           row.appendChild(use);
           resultsEl.appendChild(row);
@@ -886,17 +880,12 @@
       .finally(function () { btn.disabled = false; });
   };
 
-  function useScanned(dev, match) {
-    var entry = null;
-    if (match && match.driver) {
-      for (var i = 0; i < driverCatalog.length; i++) {
-        if (driverCatalog[i].filename === match.driver) { entry = driverCatalog[i]; break; }
-      }
-    }
+  function useScanned(dev) {
+    var entry = flow().scanEntry(driverCatalog, dev);
     if (entry) { chooseDriver(entry, dev); return; }
     scanChoice = dev;
     var forEl = document.getElementById('catalog-for');
-    forEl.textContent = 'Choose the driver for ' + (dev.hostname || dev.ip) + ' (port ' + dev.port + ').';
+    forEl.textContent = 'Choose the driver for ' + dev.ip + ' (port ' + dev.port + ').';
     forEl.hidden = false;
   }
 
@@ -1185,9 +1174,11 @@
     var saved = configToSave(cfg);
 
     function postConfig() {
+      var headers = { 'Content-Type': 'application/json' };
+      if (liveETag) headers['If-Match'] = liveETag;
       return fetch('/api/config', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: headers,
         body: JSON.stringify(saved)
       });
     }

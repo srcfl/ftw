@@ -59,10 +59,23 @@ func fleetPingPostRig(t *testing.T) (*api.Server, *config.Config, *sync.RWMutex)
 	return srv, cfg, cfgMu
 }
 
+// currentConfigETag reads the revision a whole-settings save must name,
+// as a Settings page does before it saves.
+func currentConfigETag(t *testing.T, srv *api.Server) string {
+	t.Helper()
+	rr := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/config", nil))
+	if rr.Code != http.StatusOK || rr.Header().Get("ETag") == "" {
+		t.Fatalf("GET /api/config = %d with ETag %q", rr.Code, rr.Header().Get("ETag"))
+	}
+	return rr.Header().Get("ETag")
+}
+
 func postConfigJSON(t *testing.T, srv *api.Server, body string) map[string]any {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodPost, "/api/config", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("If-Match", currentConfigETag(t, srv))
 	rr := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusOK {

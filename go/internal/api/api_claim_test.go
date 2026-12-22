@@ -179,7 +179,7 @@ func TestFirstHousePasswordNeedsNoSignIn(t *testing.T) {
 	}
 }
 
-// The box image's last way in (ftw-box-reset.service): on the box,
+// The last way in, on the box itself:
 // `ftw password reset` then `ftw claim reset` work on a box with an owner
 // and a house password, and the answer carries the new code. From the home
 // network neither works while the password is on; once it is off, the home

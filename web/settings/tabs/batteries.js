@@ -15,14 +15,14 @@
             '<div class="battery-floor-source" data-battery="' + escHtml(d.name) + '" ' +
               'style="color:var(--text-dim);font-size:0.78rem;margin:4px 0 8px"></div>' +
             '<div class="field-row"><div>' +
-            field("Min SoC (fraction 0–1)", ["batteries", d.name, "soc_min"], "number", "",
+            field("Min charge (%)", ["batteries", d.name, "soc_min"], "percent", "",
               "Fallback only. If the inverter reports its own minimum charge level, that value is used and this one is ignored (the dashboard shows which). Leave blank to use the battery BMS default.") +
             '</div><div>' +
-            field("Max SoC (fraction 0–1)", ["batteries", d.name, "soc_max"], "number", "",
-              "Upper SoC bound the planner is allowed to charge to. 0.95 = 95%. Avoid 1.0 to extend battery life.") +
+            field("Max charge (%)", ["batteries", d.name, "soc_max"], "percent", "",
+              "Highest charge level the planner may charge to. Avoid 100 % to extend battery life.") +
             '</div></div>' +
             '<div class="field-row"><div>' +
-            field("Min SoC off grid (fraction 0–1)", ["batteries", d.name, "soc_min_off_grid"], "number", "",
+            field("Min charge off grid (%)", ["batteries", d.name, "soc_min_off_grid"], "percent", "",
               "Fallback only, for inverters that do not report their off-grid minimum. Used to show the backup time left; FTW does not control anything off the grid.") +
             '</div></div>' +
             '<div class="field-row"><div>' +

@@ -316,6 +316,8 @@ var RegistryOps = map[string]string{
 	"car.update": "ftw.cars.write",
 	// car.remove — Remove a car from the owner's list.
 	"car.remove": "ftw.cars.write",
+	// standby.set — Move control of the home to this standby box or hold it again.
+	"standby.set": "ftw.dispatch.write",
 }
 
 // RegistryAgentOps maps each op an agent may name to the scope that opens

@@ -143,11 +143,11 @@
         '<label><input type="checkbox" data-checkbox-path="planner.enabled"' + (planner.enabled ? ' checked' : '') + '> Enabled ' +
         help('Enable the MPC planner. When active it overrides manual mode with an optimised schedule.') + '</label>' +
         '<div class="field-row"><div>' +
-        field("House reserve (min SoC, 0–1)", "planner.soc_min", "number", 0.10,
-          "Lowest SoC the planner will discharge to, so the house keeps a reserve. 0.10 = 10%. 0 uses the whole battery.") +
+        field("House reserve (%)", "planner.soc_min", "percent", 0.10,
+          "Lowest charge level the planner will discharge to, so the house keeps a reserve. 0 uses the whole battery.") +
         '</div><div>' +
-        field("Max SoC (0–1)", "planner.soc_max", "number", 0.95,
-          "Highest SoC the planner will charge to. The default is 0.95 = 95%.") +
+        field("Max charge (%)", "planner.soc_max", "percent", 0.95,
+          "Highest charge level the planner will charge to. The default is 95 %.") +
         '</div></div>' +
         '<div class="field-row"><div>' +
         field("Battery wear (" + (ctx.escHtml || String)(unit) + "/kWh)", "planner.battery_wear_ore_kwh", "number", 0,
@@ -183,11 +183,11 @@
           "Override export value. 0 = use mean spot price.") +
         '</div></div>' +
         '<div class="field-row"><div>' +
-        field("Charge efficiency", "planner.charge_efficiency", "number", 0.95,
-          "Round-trip charge efficiency (0-1). 0.95 = 5% loss charging.") +
+        field("Charge efficiency (%)", "planner.charge_efficiency", "percent", 0.95,
+          "How much of the energy sent into the battery it stores. 95 % = 5 % lost charging.") +
         '</div><div>' +
-        field("Discharge efficiency", "planner.discharge_efficiency", "number", 0.95,
-          "Round-trip discharge efficiency (0-1). 0.95 = 5% loss discharging.") +
+        field("Discharge efficiency (%)", "planner.discharge_efficiency", "percent", 0.95,
+          "How much of the energy taken from the battery reaches the house. 95 % = 5 % lost discharging.") +
         '</div></div>' +
         '<div class="field-row"><div>' +
         field("Min arbitrage spread (öre/kWh)", "planner.min_arbitrage_spread_ore_kwh", "number", 0,

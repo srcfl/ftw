@@ -179,6 +179,12 @@ reconfigure the device. The host denies mutating verbs (`modbus_write`,
 `mqtt_pub`, `http_post`, `http_patch`, `http_put`, and POST through `http_request`) for that VM, including bundled drivers
 that may otherwise write.
 
+Several drivers may begin their fingerprint with the same registers, as the
+SunSpec ones do with the common block. During one look the host asks the
+device once and gives the next driver the answer it gave, on the same Unit ID
+and for the same kind of register. A fingerprint reads what it needs and
+shares nothing with another driver.
+
 Call `host.set_make` and `host.set_sn` as soon as stable identity is known.
 Core then keys durable device state by hardware identity rather than the YAML
 name. `host.set_model` and `host.set_rated_w` record the rest of the nameplate;
@@ -187,6 +193,32 @@ than every poll. Neither takes part in device-id resolution.
 
 A device that answers Modbus before its registers mean anything can call
 `host.set_warmup_s(seconds)` in `driver_init` to hold off the first poll.
+
+FTW learns the house's load and the site's PV from the meter, PV and battery
+drivers' readings. When such a driver's script changes, learning starts over,
+because a new script may scale or sign a reading differently. A driver can
+state `measurement_version = 1` in its `DRIVER` table to avoid that. FTW then
+keys learning on the driver's id and that number instead of the script's bytes,
+and keeps what it learned across releases that leave the readings alone. Raise
+the number whenever the scale, sign or meaning of a reading changes, or the
+models learn from the wrong numbers. Stating it for the first time changes the
+key, so learning starts over once. A driver that states no
+`measurement_version` restarts learning on every script change, as before.
+
+When FTW looks for devices it finds an open port and asks the drivers'
+`driver_fingerprint` what is behind it. It asks a driver about its own ports
+only. A driver names the TCP ports its device answers on in its `DRIVER`
+table, on a line of their own: `ports = { 502, 6607 },`. A driver that names
+none is asked about the port in `connection_defaults`, or 502 for Modbus. A
+port that no driver names is asked of every driver of the protocol, so a
+device on a port of the owner's own choosing is still found.
+
+A Modbus driver is asked on the Unit ID it is set up with,
+`connection_defaults.unit_id`, or 1. A driver whose device may answer on
+another one names them all, on a line of their own: `unit_ids = { 1, 3 },`.
+The look asks it on each and says where the device answered, and the device
+is set up on that Unit ID. Every driver is asked on Unit ID 1 before any is
+asked on another.
 
 ## Where FTW loads a driver from
 

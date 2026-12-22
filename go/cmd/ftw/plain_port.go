@@ -28,9 +28,10 @@ import (
 
 const plainHTTPPort = 80
 
-// plainPortWanted says whether Core should answer port 80 at all. The box
-// image's own network program answers it there (ftw-box.json is its mark),
-// Home Assistant opens FTW through its own page, and a Core on port 80 has
+// plainPortWanted says whether Core should answer port 80 at all. On a card
+// from the retired box image (ADR 0013) its own network program, ftw-box-net,
+// answers it (ftw-box.json is its mark); keep this until those cards are
+// reflashed (ADR 0007 decision 9). Home Assistant opens FTW through its own page, and a Core on port 80 has
 // nothing to send on.
 func plainPortWanted(apiPort int, boxFile string) bool {
 	if apiPort == plainHTTPPort || apiPort <= 0 {

@@ -52,6 +52,7 @@ const (
 	useDriverLab = "Use the driver_lab call, which tests, tries, keeps and reverts a Lua driver."
 	useCoreFix   = "Use the core_fix call."
 	useCarGoal   = "Ask for it with car.goal.set as agent.request. It waits for the owner's approval."
+	useStandby   = "Use " + protocol.OpStandbySet + ", which an assistant sends within " + protocol.MsgSetupEdit + ". Taking control needs the user's yes in the chat."
 	onlyOwner    = "Only the owner decides who has access to this box, on the box's page or in the FTW app."
 )
 
@@ -82,6 +83,7 @@ var agentWritesElsewhere = map[string]string{
 	"POST /api/drivers/{id}/draft": useDriverLab, "POST /api/drivers/{id}/draft/keep": useDriverLab,
 	"POST /api/drivers/{id}/draft/revert": useDriverLab, "POST /api/drivers/{id}/lint": useDriverLab,
 	"POST /api/version/fix/keep": useCoreFix, "POST /api/version/fix/revert": useCoreFix,
+	"POST /api/standby":                    useStandby,
 	"PUT /api/cars/{id}/goal":              useCarGoal,
 	"PUT /api/loadpoints/{id}/schedule":    useCarGoal,
 	"DELETE /api/loadpoints/{id}/schedule": useCarGoal,

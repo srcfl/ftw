@@ -2583,8 +2583,11 @@
     // says "Run setup wizard" rather than "Add a device". ?step=3 is honored
     // by setup.js init (deep-link → scan step).
     prompt.innerHTML = 'No devices connected. <a href="/setup?step=3">Run setup wizard &rarr;</a>';
-    var cards = document.querySelector(".summary-cards");
-    if (cards) cards.parentNode.insertBefore(prompt, cards.nextSibling);
+    // Over Power now, where it is seen whichever of Flow and Values is
+    // open. It stood after the value cards, which are in the Values panel,
+    // and Flow is the one that opens: the prompt was there and never seen.
+    var power = document.getElementById("power-now");
+    if (power) power.parentNode.insertBefore(prompt, power);
   }
 
   function setMode(mode) {

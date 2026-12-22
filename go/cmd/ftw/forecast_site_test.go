@@ -458,6 +458,50 @@ func TestForecastLearningIgnoresChargerScriptPackaging(t *testing.T) {
 	}
 }
 
+func TestForecastLearningFollowsStatedMeasurementVersion(t *testing.T) {
+	st, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	dir := t.TempDir()
+	meter := filepath.Join(dir, "meter.lua")
+	script := func(version string, measurement int, body string) []byte {
+		return []byte(fmt.Sprintf("DRIVER = {\n  id = \"meter\",\n  version = %q,\n  measurement_version = %d,\n}\n%s\n", version, measurement, body))
+	}
+	if err := os.WriteFile(meter, script("1.0.0", 1, "-- first release"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{
+		Drivers: []config.Driver{{Name: "meter", Lua: meter, IsSiteMeter: true}},
+		Weather: &config.Weather{Provider: "open_meteo", Latitude: 59, Longitude: 18},
+	}
+	catalog := []drivers.CatalogEntry{{Filename: "meter.lua", Path: meter, Capabilities: []string{"meter"}}}
+	s := newForecastSiteConfig(st)
+	s.identity = func(name string) (string, bool) { return "meter:sn", name == "meter" }
+	bind := func() string {
+		s.Configure(cfg, catalog)
+		s.RefreshIdentity(s.configuredAt.Add(4 * time.Second))
+		return s.Snapshot().LearningRevision
+	}
+	first := bind()
+	if first == "" {
+		t.Fatal("ready site did not bind a learning revision")
+	}
+	if err := os.WriteFile(meter, script("1.1.0", 1, "-- retries a failed read"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if bind() != first {
+		t.Fatal("a script change with the same measurement version wiped learning")
+	}
+	if err := os.WriteFile(meter, script("1.2.0", 2, "-- corrects the export sign"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if bind() == first {
+		t.Fatal("a raised measurement version kept the old learning identity")
+	}
+}
+
 func TestForecastWeatherGenerationReceiptSurvivesRestart(t *testing.T) {
 	st, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
 	if err != nil {

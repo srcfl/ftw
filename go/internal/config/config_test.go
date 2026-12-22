@@ -986,7 +986,8 @@ func TestGuideAndControlTabUseCoreTimingDefaults(t *testing.T) {
 			text          []byte
 		}{
 			{"web/setup.js", `\b` + key + `:\s*([0-9.]+)`, guide},
-			{"web/settings/tabs/control.js", `"site\.` + key + `", "number", ([0-9.]+)`, tab},
+			// control.js lists each tuning field as [label, path, Core's default, …].
+			{"web/settings/tabs/control.js", `"site\.` + key + `", ([0-9.]+)`, tab},
 		} {
 			found := regexp.MustCompile(src.pattern).FindAllSubmatch(src.text, -1)
 			if len(found) != 1 {
@@ -1068,6 +1069,22 @@ func TestNotificationsDefaults(t *testing.T) {
 	if c.Notifications.DefaultPriority != 3 {
 		t.Errorf("default_priority default: got %d", c.Notifications.DefaultPriority)
 	}
+}
+
+// A box whose rules predate battery_calibrating shows its toggle under
+// Settings → Notifications, on, as the service already treats it.
+func TestNotificationsListTheCalibrationRule(t *testing.T) {
+	c := &Config{Notifications: &Notifications{Events: []NotificationRule{{Type: "driver_offline"}}}}
+	applyDefaults(c)
+	for _, r := range c.Notifications.Events {
+		if r.Type == "battery_calibrating" {
+			if !r.Enabled {
+				t.Fatal("battery_calibrating is listed off")
+			}
+			return
+		}
+	}
+	t.Fatalf("battery_calibrating is not in the rules: %+v", c.Notifications.Events)
 }
 
 // validFuse is a complete, safe fuse block so notification tests fail on the
