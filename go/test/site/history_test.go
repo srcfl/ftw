@@ -139,6 +139,9 @@ type houseMinute struct {
 	fresh    bool    // a second before Core booked every driver once since a start
 	evStep   bool    // a charger stepped by over 1 kW
 	evStepWh float64 // what its steps may book as Home use
+	// evStepLate: a step within evStepS of the minute's end, whose lag
+	// Core may book in the next minute
+	evStepLate bool
 	// The seconds Core answered: a minute row is the mean of what Core
 	// read in it, and Core reads nothing while it is stopped.
 	upSecs               int
@@ -473,6 +476,7 @@ func (d *runData) houseMinutes() (map[int64]*houseMinute, []int64) {
 			if step := math.Abs(ev - d.carsW(i-1)); step > 1000 {
 				m.evStep = true
 				m.evStepWh += step * evStepS / 3600
+				m.evStepLate = m.evStepLate || r.T > m.start+60-evStepS
 			}
 		}
 		m.secs++
@@ -677,19 +681,21 @@ func judgeHistory(d *runData) (metrics, []criterion) {
 		// Home use is judged where Core read every driver all minute: a
 		// held or estimated minute is a guess by design, and is judged
 		// on its mark instead. The total leaves out the minutes a charger
-		// stepped, whose OCPP lag the minute's tolerance holds.
+		// stepped in, and the minute after a step in a minute's last
+		// evStepS, whose OCPP lag the minute's tolerance holds (s2-16,
+		// 20 and 21 Dec: a step 2 s before the minute's end).
 		if r.LoadW != nil && !x.out {
-			if !x.evStep {
-				load.ftw += *r.LoadW / 60
-				load.house += hl / 60
-			}
-			worstLoad = math.Max(worstLoad, math.Abs(*r.LoadW-hl))
 			// A charger's step books up to evStepS of it into this minute
 			// or the next one.
 			lag := x.evStepWh
 			if prev := hm[k-1]; prev != nil {
 				lag += prev.evStepWh
 			}
+			if prev := hm[k-1]; !x.evStep && (prev == nil || !prev.evStepLate) {
+				load.ftw += *r.LoadW / 60
+				load.house += hl / 60
+			}
+			worstLoad = math.Max(worstLoad, math.Abs(*r.LoadW-hl))
 			if !histWithin(*r.LoadW, hl, histMinuteRel, histMinuteAbs+lag*60) {
 				loadOff = append(loadOff, minuteNote{AtS: at(x), Quality: r.Quality, FTW: roundp(r.LoadW, 0), House: round(hl, 0)})
 			}
