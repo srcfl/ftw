@@ -12,9 +12,12 @@ forecast learns how each part runs and how the rest of the home splits across
 the phases, so a sauna that starts is planned for at once, nothing is counted
 twice and a single-phase load narrows what a three-phase battery may import.
 FTW scores the forecast with the parts against the one without them at each
-lead time and uses the better one; what a part announces always counts. The box's Plan page shows the parts, what
-they are expected to draw and the score. Without Energyplan the plan counts
-each part's own forecast. FTW only reads these loads; it never controls them.
+lead time and uses the better one. What a part announces always counts, until
+its time has passed or an empty `forecast` takes it back; a load announced some
+hours ahead helps the plan most, above all under a peak-power tariff. The box's
+Plan page shows the parts, what they are expected to draw and the score.
+Without Energyplan the plan counts each part's own forecast. FTW only reads
+these loads; it never controls them.
 
 This bundles Energyplan 0.11.0. A box with known parts keeps their learning
 in the forecast state, which Energyplan 0.10.0 cannot read: after `ftw

@@ -3,7 +3,7 @@
   "product": "energyplan",
   "version": "0.11.0",
   "source_repository": "srcfl/energyplan",
-  "source_commit": "80356c9a23d8230af6dd62c9638339c6b9f84300",
+  "source_commit": "c0e7a20e52a1605ec6cd0e1fd510071755306441",
   "rustc": "rustc 1.95.0 (59807616e 2026-04-14)",
   "protocol_version": 1,
   "forecast_protocol_version": 1,
@@ -35,12 +35,12 @@
       "bytes": 23988
     },
     "ftw-solver-linux-amd64": {
-      "sha256": "384ea77b9ff97f831f22458b909137f26e889cd0e3b69ea82b29650685c9eaf6",
-      "bytes": 3267904
+      "sha256": "1da814b0c2021d5caa81e76ed380458b0f2fe47b840f14498268dcba21ddb500",
+      "bytes": 3268352
     },
     "ftw-solver-linux-arm64": {
-      "sha256": "14d22c530443221db6339286d28d6a63b49e609e2615fab9650264250b2d120f",
-      "bytes": 2543408
+      "sha256": "5be2891b67f2dc1a91593a852fe10871e2e9beeb253f8643b009d51d8652cd90",
+      "bytes": 2543824
     },
     "rust-runtime/COPYRIGHT-library.html": {
       "sha256": "90567e2718bf7fd65a71a3a43c5596488e80e5f51ed02bfea6fec54458b5f3d1",
