@@ -229,6 +229,33 @@ func TestHistoryVerdictAllowsTheConventionsHold(t *testing.T) {
 	}
 }
 
+// Seed 208098: Core answered 0.99 s before the house wrote each second, with
+// a reading 0.64 s old. The inverter went off between the two. Core's last
+// reading was from before that, so the battery's 5 kW is what it holds; the
+// age counted back from the house's second put it after, at 0 W.
+func TestHistoryVerdictPlacesAReadingByWhenCoreAnswered(t *testing.T) {
+	off := false
+	sec := func(i int, s *sample) {
+		s.MeterW, s.Bat.BatteryW, s.StatusT = 1000, -5000, s.T-0.99
+		age, status := 640.0, "ok"
+		if i >= 300 && i < 328 {
+			s.MeterW, s.Bat.Running = 6000, &off
+		}
+		if i > 301 && i < 332 {
+			age += 1000 * float64(i-301)
+			s.Status.LoadQuality = nil
+		}
+		if age > 2000 {
+			status = "fault"
+		}
+		s.Status.Drivers["sungrow"] = ftwDriver{Status: status, LastOKAgeMS: &age}
+	}
+	held := map[string]float64{"bat_discharged_wh": 5000 * 28 / 3600.0, "load_wh": 5000 * 28 / 3600.0}
+	if f := histFailed(histHouse(t, sec, nil, held)); len(f) != 0 {
+		t.Fatalf("failed: %v", f)
+	}
+}
+
 // The inverter's link goes silent for 40 s: its driver still says ok, but
 // its reading ages. Its solar steps from 1 to 4 kW meanwhile, so Core
 // cannot know Home use in that minute. A battery that stands still while

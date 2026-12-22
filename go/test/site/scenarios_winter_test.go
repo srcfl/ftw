@@ -26,11 +26,7 @@ import (
 func init() {
 	scenarios = append(scenarios,
 		scenario{name: "w1-25", dir: "w1-pv-silent-daylight-restart-25A", minutes: 24,
-			run: func(c *runCtx) (map[string]any, error) { return w1(c, 25) }, judge: judgeW1,
-			// The silent inverter's last 1.5 kW counts through the watchdog
-			// (60 s) and the 2 min hold: about 75 Wh of solar the panels
-			// never made in the day's total.
-			tolerate: map[string]string{histNotTwice: histInverterOutHeld}},
+			run: func(c *runCtx) (map[string]any, error) { return w1(c, 25) }, judge: judgeW1},
 		scenario{name: "w2-25", dir: "w2-snow-covered-panels-25A", minutes: 145, long: true,
 			run: func(c *runCtx) (map[string]any, error) { return w2(c, 25) }, judge: judgeW2},
 		scenario{name: "w3-25", dir: "w3-restart-pv-battery-25A", minutes: 18,
