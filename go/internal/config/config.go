@@ -1051,8 +1051,8 @@ type Driver struct {
 // Consumer describes the load a driver measures, for the planner.
 type Consumer struct {
 	// Kind is heat_pump, sauna, ev_charger, stove, water_heater or other.
-	// It sets the run length the forecast assumes until it has learned the
-	// load's own runs.
+	// It sets the default OnW, and the run length the forecast assumes until
+	// it has learned the load's own runs.
 	Kind string `yaml:"kind,omitempty" json:"kind,omitempty"`
 	// RunMinutes is how long a run lasts until the forecast has learned the
 	// load's own runs. Zero takes the kind's default.
@@ -1060,7 +1060,9 @@ type Consumer struct {
 	// Phases are the phases it draws on, from 1 to 3. Empty is all three,
 	// balanced. A driver that reports each phase's power overrides it.
 	Phases []int `yaml:"phases,omitempty" json:"phases,omitempty"`
-	// OnW is the draw in W at which it counts as running. Zero is 100.
+	// OnW is the draw in W at which it counts as running. Zero takes the
+	// kind's default (consumers.Kind.DefaultOnW): 1000 for a sauna or a
+	// charger, 500 for a water heater, 200 for a heat pump, else 100.
 	OnW float64 `yaml:"on_w,omitempty" json:"on_w,omitempty"`
 	// PowerMetric names the driver metric that holds its power in W, such
 	// as hp_power_w from a heat pump driver. Empty uses the driver's meter.

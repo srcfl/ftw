@@ -435,3 +435,49 @@ func TestThePlansFallbackIsThePartsNext(t *testing.T) {
 		t.Fatalf("status = %+v", st)
 	}
 }
+
+// A car that keeps its battery warm draws a few hundred watts through the
+// charger. That is no charge, and must not teach the forecast that a charge
+// is short and weak.
+func TestEachKindHasItsOwnRunningThreshold(t *testing.T) {
+	h := NewHub(nil)
+	at := time.UnixMilli(20_000 * 86_400_000)
+	report := func(name, kind string, w float64) Status {
+		t.Helper()
+		st, err := h.Report(name, Input{Kind: kind, PowerW: &w}, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	for _, c := range []struct {
+		kind    string
+		w       float64
+		running bool
+	}{
+		{"ev_charger", 300, false}, {"ev_charger", 1380, true},
+		{"sauna", 60, false}, {"sauna", 3000, true},
+		{"heat_pump", 90, false}, {"heat_pump", 500, true},
+		{"water_heater", 20, false}, {"water_heater", 1000, true},
+		{"stove", 150, true}, {"", 150, true},
+	} {
+		if st := report("k-"+c.kind, c.kind, c.w); running(st) != c.running {
+			t.Errorf("%s at %.0f W: running %v, want %v", c.kind, c.w, running(st), c.running)
+		}
+	}
+	// A part that first reports and then says what it is.
+	report("laddbox", "", 300)
+	if st := report("laddbox", "ev_charger", 300); running(st) {
+		t.Error("300 W counts as a charge after the part said that it is a charger")
+	}
+	// The configuration's own threshold wins.
+	h.Configure([]Config{{Name: "bastu", Kind: KindSauna, OnW: 50}})
+	h.Observe("bastu", 60, nil, at, at, time.Minute)
+	for _, st := range h.Statuses(at) {
+		if st.Name == "bastu" && !running(st) {
+			t.Error("the configured threshold did not win")
+		}
+	}
+}
+
+func running(st Status) bool { return st.Live != nil && st.Live.Running }

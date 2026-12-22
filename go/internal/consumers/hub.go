@@ -22,7 +22,8 @@ type Config struct {
 	// RunMinutes is how long a run lasts before the part's own runs are
 	// learned; zero takes the kind's default.
 	RunMinutes int
-	// OnW is the draw at which the part counts as running.
+	// OnW is the draw at which the part counts as running; zero takes the
+	// kind's default.
 	OnW float64
 	// Phases are the phases it draws on; empty is unknown.
 	Phases []int
@@ -31,9 +32,21 @@ type Config struct {
 	PowerMetric string
 }
 
-// DefaultOnW is the draw at which a part counts as running unless its
-// configuration says otherwise.
-const DefaultOnW = 100.0
+// DefaultOnW is the draw at which a part of this kind counts as running
+// unless its configuration says otherwise. It stands above what the kind
+// draws while it does not run: a car that keeps its battery warm takes a few
+// hundred watts, and charges from 1.4 kW (6 A on one phase).
+func (k Kind) DefaultOnW() float64 {
+	switch k {
+	case KindEVCharger, KindSauna:
+		return 1000
+	case KindWaterHeater:
+		return 500
+	case KindHeatPump:
+		return 200
+	}
+	return 100
+}
 
 const (
 	quarterMs = 15 * 60_000
@@ -312,7 +325,7 @@ func (h *Hub) restore() {
 		if !ok {
 			kind = KindOther
 		}
-		h.parts[r.Name] = &part{name: r.Name, kind: kind, phases: slices.Clone(r.Phases), onW: DefaultOnW}
+		h.parts[r.Name] = &part{name: r.Name, kind: kind, phases: slices.Clone(r.Phases), onW: kind.DefaultOnW()}
 	}
 }
 
@@ -385,7 +398,7 @@ func (h *Hub) Configure(cfgs []Config) {
 		p.runMinutes = c.RunMinutes
 		p.onW = c.OnW
 		if p.onW <= 0 {
-			p.onW = DefaultOnW
+			p.onW = p.kind.DefaultOnW()
 		}
 		p.phases = slices.Clone(c.Phases)
 	}
@@ -444,13 +457,15 @@ func (h *Hub) Report(name string, in Input, now time.Time) (Status, error) {
 		return Status{}, invalid("%s is measured by its driver; send only its forecast", name)
 	}
 	if !known {
-		p = &part{name: name, kind: KindOther, onW: DefaultOnW}
+		p = &part{name: name, kind: KindOther, onW: KindOther.DefaultOnW()}
 		h.parts[name] = p
 	}
 	var registry savedRegistry
 	if !p.configured && (!known || pi.hasKind && pi.kind != p.kind || pi.phases != nil && !slices.Equal(pi.phases, p.phases)) {
-		if pi.hasKind {
-			p.kind = pi.kind
+		if pi.hasKind && pi.kind != p.kind {
+			// Another kind starts over: its threshold may not call what the
+			// part draws now a run.
+			p.kind, p.onW, p.run = pi.kind, pi.kind.DefaultOnW(), nil
 		}
 		if pi.phases != nil {
 			p.phases = pi.phases
