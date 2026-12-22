@@ -12,6 +12,7 @@ import (
 	ocpp201 "github.com/lorenzodonini/ocpp-go/ocpp2.0.1"
 	"github.com/lorenzodonini/ocpp-go/ocpp2.0.1/availability"
 	"github.com/lorenzodonini/ocpp-go/ocpp2.0.1/provisioning"
+	"github.com/lorenzodonini/ocpp-go/ocpp2.0.1/transactions"
 	types201 "github.com/lorenzodonini/ocpp-go/ocpp2.0.1/types"
 
 	"github.com/srcfl/ftw/go/internal/telemetry"
@@ -429,6 +430,52 @@ func TestV201TwoEVSECoreRestartCarOnEVSE2GetsNoBootLimit(t *testing.T) {
 	fake.mu.Unlock()
 	if n != 0 {
 		t.Fatalf("two-EVSE restart with a car on EVSE 2 got %d profile(s); want none", n)
+	}
+}
+
+// The same station, but EVSE 2 sends no status after the boot, only its
+// running transaction at 7 kW. The start limit must not go out, whether that
+// comes before EVSE 1 reports Available or inside the wait after it
+// (srcfl/ftw#1940).
+func TestV201RunningTransactionOnEVSE2GetsNoBootLimit(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		first bool
+	}{{"before EVSE 1's status", true}, {"inside the wait", false}} {
+		t.Run(c.name, func(t *testing.T) {
+			srv := startManagedServer(t, true)
+			srv.handler.mu.Lock()
+			srv.handler.bootLimitSettle = 200 * time.Millisecond
+			srv.handler.mu.Unlock()
+			cs, fake := bootStationV201(t, srv)
+			running := func() {
+				if _, err := cs.TransactionEvent(transactions.TransactionEventUpdated, types201.NewDateTime(time.Now()),
+					transactions.TriggerReasonMeterValuePeriodic, 4, transactions.Transaction{TransactionID: "running"},
+					func(r *transactions.TransactionEventRequest) {
+						r.Evse = &types201.EVSE{ID: 2}
+						r.MeterValue = []types201.MeterValue{{Timestamp: *types201.NewDateTime(time.Now()),
+							SampledValue: []types201.SampledValue{{Value: 7000, Measurand: types201.MeasurandPowerActiveImport}}}}
+					}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.first {
+				running()
+			}
+			if _, err := cs.StatusNotification(types201.NewDateTime(time.Now()), availability.ConnectorStatusAvailable, 1, 1); err != nil {
+				t.Fatal(err)
+			}
+			if !c.first {
+				running()
+			}
+			time.Sleep(400 * time.Millisecond)
+			fake.mu.Lock()
+			n := len(fake.profiles)
+			fake.mu.Unlock()
+			if n != 0 {
+				t.Fatalf("a car charging on EVSE 2 got %d profile(s); want none", n)
+			}
+		})
 	}
 }
 
