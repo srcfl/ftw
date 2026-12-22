@@ -481,3 +481,35 @@ func TestEachKindHasItsOwnRunningThreshold(t *testing.T) {
 }
 
 func running(st Status) bool { return st.Live != nil && st.Live.Running }
+
+// A sauna that is called off: an empty forecast takes the announcement back
+// and leaves the rest of what the part said.
+func TestAnEmptyForecastTakesTheAnnouncementBack(t *testing.T) {
+	h := NewHub(nil)
+	replans := 0
+	h.SetOnChange(func(string) { replans++ })
+	at := time.UnixMilli(20_000 * 86_400_000)
+	span := []Span{{at.Add(time.Hour).UnixMilli(), at.Add(2 * time.Hour).UnixMilli()}}
+	send := func(body string) {
+		t.Helper()
+		if err := h.ReportJSON("bastu", []byte(body), false, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send(fmt.Sprintf(`{"kind":"sauna","forecast":[{"start_ms":%d,"end_ms":%d,"w":6000}]}`, span[0].StartMs, span[0].EndMs))
+	if w := h.Forecast(at, span)[0].PartsW; w != 6000 || replans != 1 {
+		t.Fatalf("announced: %.0f W, %d replans", w, replans)
+	}
+	send(`{"power_w":0}`) // says nothing of the forecast
+	if w := h.Forecast(at, span)[0].PartsW; w != 6000 || replans != 1 {
+		t.Fatalf("a reading changed the announcement: %.0f W, %d replans", w, replans)
+	}
+	send(`{"forecast":[]}`)
+	if w := h.Forecast(at, span)[0].PartsW; w != 0 || replans != 2 {
+		t.Fatalf("called off: %.0f W, %d replans", w, replans)
+	}
+	send(`{"forecast":[]}`)
+	if st := h.Statuses(at); replans != 2 || len(st) != 1 || st[0].Kind != KindSauna || st[0].Live == nil || st[0].OwnForecast != nil {
+		t.Fatalf("after calling off twice: %d replans, %+v", replans, st)
+	}
+}

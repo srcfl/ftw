@@ -153,6 +153,33 @@ automation:
             {"kind":"heat_pump","power_w":{{ states('sensor.nibe_compressor_power') | float }}}
 ```
 
+Say what is planned when you know it: a load announced some hours ahead lets
+the plan keep the battery for it, which a measurement cannot do. Under a
+peak-power tariff that is most of what a known load is worth. A sauna booked
+with a helper (`input_datetime.sauna`, date and time) that heats at 6 kW for an
+hour and a half:
+
+```yaml
+automation:
+  - alias: Tell FTW when the sauna will run
+    triggers:
+      - trigger: state
+        entity_id: input_datetime.sauna
+    actions:
+      - action: mqtt.publish
+        data:
+          topic: ftw/cmd/consumer/sauna
+          retain: true
+          payload: >-
+            {% set start = (state_attr('input_datetime.sauna', 'timestamp') * 1000) | int %}
+            {"kind":"sauna","forecast":[{"start_ms":{{ start }},"end_ms":{{ start + 90 * 60000 }},"w":6000}]}
+```
+
+Send `"forecast":[]` the same way when it is called off: an announced load
+counts until it is taken back or its time has passed. FTW does not store an
+announcement over a restart. `retain` lets the broker send it again; a caller
+of `PUT /api/consumers/{name}` sends it again itself.
+
 Autodiscovery is preferred over hard-coding generated entity IDs.
 
 The Plan sensor's attributes (`ftw/state/plan_json`) carry the

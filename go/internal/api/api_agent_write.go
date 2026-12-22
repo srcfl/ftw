@@ -124,7 +124,7 @@ var agentWriteHints = map[string]agentWriteRoute{
 		"phases":            "The phases it draws on, such as [1]; left out is all three, balanced",
 		"power_w":           "What it draws now, W. Send on change and at least every 15 minutes; not for a consumer a driver measures",
 		"phase_w":           "What it draws now on each phase, W, in place of power_w",
-		"forecast":          "Its own prediction: a list of start_ms, end_ms, w, at most 48 h ahead. It replaces FTW's own inside each window",
+		"forecast":          "Its own prediction: a list of start_ms, end_ms, w, at most 48 h ahead. It replaces FTW's own inside each window. What is known some hours ahead helps the plan most. An empty list takes it back; send it again after FTW restarts",
 		"forecast_until_ms": "With a forecast that is a whole plan, such as a charge plan: until then, time outside its windows is 0 W"}},
 	"DELETE /api/consumers/{name}": {Description: "Drop what a consumer reported and its own forecast. With ?forget=true FTW also forgets what it learned about it"},
 	"POST /api/loadpoints/{id}/car": {Description: "Say which car is on a charger for this plug-in", Body: map[string]string{

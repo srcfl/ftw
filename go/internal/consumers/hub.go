@@ -486,6 +486,10 @@ func (h *Hub) Report(name string, in Input, now time.Time) (Status, error) {
 		}
 		p.setOwn(pi.forecast, nowMs)
 	}
+	if pi.withdraw && p.own != nil {
+		reasons = append(reasons, "consumer_forecast")
+		p.setOwn(nil, nowMs)
+	}
 	st := h.statusLocked(p, nowMs)
 	h.mu.Unlock()
 	h.keep(registry)

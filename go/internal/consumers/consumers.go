@@ -81,7 +81,8 @@ type Input struct {
 	// Forecast is the part's own prediction, which wins inside each window.
 	// With ForecastUntilMs the part says its windows are all it will draw
 	// until then, as a charge plan does: time between them is 0 W. Without
-	// it the forecast fills the gaps.
+	// it the forecast fills the gaps. An empty list takes the prediction
+	// back.
 	Forecast        []Window `json:"forecast,omitempty"`
 	ForecastUntilMs int64    `json:"forecast_until_ms,omitempty"`
 }
@@ -182,6 +183,8 @@ type parsed struct {
 	phases   []int
 	obs      *observation
 	forecast *ownForecast
+	// withdraw takes the part's forecast back.
+	withdraw bool
 }
 
 func parseInput(in Input, now time.Time) (parsed, error) {
@@ -212,6 +215,7 @@ func parseInput(in Input, now time.Time) (parsed, error) {
 		}
 		out.forecast = f
 	}
+	out.withdraw = in.Forecast != nil && out.forecast == nil
 	return out, nil
 }
 
