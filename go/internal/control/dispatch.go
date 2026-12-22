@@ -479,6 +479,9 @@ type State struct {
 	// unbattedW is what the site draws without its batteries, nil before the
 	// first reading (observeUnbattedW).
 	unbattedW *float64
+	// fleetReadings is the batteries' summed readings, from the one the site
+	// meter has reached (meterReached) to the latest.
+	fleetReadings commandLog
 	// batteryFuseRelief is the discharge the fuse guard added to each
 	// battery's last dispatched command (forceFuseDischarge). It ends once
 	// the site fits without it, so an EV rise or start never counts it as
@@ -1490,11 +1493,15 @@ func ComputeDispatch(
 	siteMeter := store.Get(state.SiteMeterDriver, telemetry.DerMeter)
 	if siteMeter != nil {
 		rawGridW = siteMeter.SmoothedW
-		if reactive {
-			// Smoothing is one more delay between a battery's move and the
-			// meter that shows it.
-			rawGridW = siteMeter.RawW
-		}
+	}
+	// Smoothing is one more delay between a battery's move and the meter that
+	// shows it: the reactive loop takes the sample itself.
+	smoothedGridW, sampleGridW := rawGridW, rawGridW
+	if w, _, ok := store.OnlineMeterW(state.SiteMeterDriver); ok {
+		sampleGridW = w
+	}
+	if reactive {
+		rawGridW = sampleGridW
 	}
 	meterHeld := state.siteMeterHeld(siteMeter)
 	// A repeat that ignores FTW's own move is no new sample either.
@@ -1621,7 +1628,7 @@ func ComputeDispatch(
 	currentTotal := readTotalW
 	fleet := state.fleetSpan(store, onlineBats)
 	if siteMeter != nil {
-		state.observeUnbattedW(gridW+siteMeter.RawW-rawGridW, fleet, meterHeld)
+		state.observeUnbattedW(gridW+sampleGridW-rawGridW, fleet, meterHeld)
 		if reactive {
 			// Here it is the battery power the meter was read at, so the
 			// meter less currentTotal is the site alone also while the
@@ -2022,7 +2029,7 @@ func ComputeDispatch(
 			errW < 0 && currentTotal < 0 {
 			liveErrW := errW + meterNowW - rawGridW
 			meterErrW := meterNowW - activeGridTargetW
-			floorW := math.Min(fleet.low, batteryNowW) - math.Max(liveErrW, meterErrW)
+			floorW := batteryNowW - math.Max(liveErrW, meterErrW)
 			allowed = math.Max(allowed, math.Min(floorW, 0))
 		}
 		if allowed != targetTotal {
@@ -2153,10 +2160,7 @@ func ComputeDispatch(
 		target := currentTotal + totalCorrection
 		// This goes straight to the target, so it takes the readings as they
 		// are: a car stops faster than the loop's span lets the site move.
-		siteGridW := gridW
-		if siteMeter != nil {
-			siteGridW += siteMeter.SmoothedW - rawGridW
-		}
+		siteGridW := gridW + smoothedGridW - rawGridW
 		boostAimW := noExportGridAimW(state, readTotalW, siteGridW, 0)
 		gridAimW := noExportGridAimW(state, readTotalW, siteGridW, state.GridTargetW)
 		newTarget := target

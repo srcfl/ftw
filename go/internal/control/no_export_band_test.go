@@ -164,6 +164,19 @@ func stepLoad(t *testing.T, store *telemetry.Store, st *State, load, battery flo
 	return battery, exportWh, exportTicks
 }
 
+// A second drop in the house 5 s after the first is cut as fast as the first:
+// the battery's own earlier power is no reason to go on exporting.
+func TestNoExportCutsASecondDropAtOnce(t *testing.T) {
+	store, st := coverLoadSite(ModePlannerPassiveArbitrage, 42, 42, -4000)
+	st.SlewRateW = 500
+	battery, _, _ := stepLoad(t, store, st, 4042, -4000, 10)
+	battery, _, _ = stepLoad(t, store, st, 2042, battery, 1)
+	battery, _, _ = stepLoad(t, store, st, 1042, battery, 1)
+	if _, wh, ticks := stepLoad(t, store, st, 1042, battery, 10); ticks > 0 {
+		t.Errorf("exported %.1f Wh over %d ticks after the cut", wh, ticks)
+	}
+}
+
 // A field report on passive arbitrage with the setup guide's slew of
 // 500 W a tick: the battery covered about 3 kW of house load, the heat
 // pump's compressor stopped, and the site exported up to 3.5 kW while

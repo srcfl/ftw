@@ -2,6 +2,7 @@ package control
 
 import (
 	"math"
+	"time"
 
 	"github.com/srcfl/ftw/go/internal/telemetry"
 )
@@ -11,10 +12,14 @@ import (
 // ramp and a meter that reports a few seconds late.
 const batteryLands = evSettle
 
+// meterTrails is how long the site meter may still show a power the battery's
+// own reading has left. The order has landed by then, so it is shorter.
+const meterTrails = 10 * time.Second
+
 // batterySpan is what one battery, or the fleet, may have given when the site
-// meter was read, and its last order.
+// meter was read, its latest reading and its last order.
 type batterySpan struct {
-	low, high, orderW float64
+	low, high, readW, orderW float64
 }
 
 // nearest is the power closest to w that the battery may already have or is
@@ -31,25 +36,26 @@ func (b batterySpan) follows() bool {
 // batterySpan finds the power driver's battery may have had when the site
 // meter was read. Different drivers read the meter and the batteries, so one
 // of them shows a move first, and the meter may belong to any power in
-// between: the readings since batteryLands before the latest one, and where
-// the orders of that time take the battery from it. Only the change in the
+// between: the battery's readings of the last meterTrails, less those the
+// meter is past (meterReached), and where the orders since batteryLands
+// before the latest reading take the battery from it. Only the change in the
 // orders counts: a battery that gives less than it is told stays that much
 // short of the next order too.
 func (s *State) batterySpan(store *telemetry.Store, driver string, readW float64) batterySpan {
 	from := s.now()
-	if r := store.Get(driver, telemetry.DerBattery); r != nil {
-		readW = r.RawW
-		if r.UpdatedAt.Before(from) {
-			from = r.UpdatedAt
+	if w, at, ok := store.OnlineRawW(driver, telemetry.DerBattery); ok {
+		readW = w
+		if at.Before(from) {
+			from = at
 		}
 	}
-	from = from.Add(-batteryLands)
-	span := batterySpan{readW, readW, readW}
+	span := batterySpan{readW, readW, readW, readW}
 	for _, r := range s.batteryReadings[driver] {
-		if r.at.After(from) {
+		if r.at.After(from.Add(-meterTrails)) && (len(s.fleetReadings) == 0 || !r.at.Before(s.fleetReadings[0].at)) {
 			span.low, span.high = math.Min(span.low, r.w), math.Max(span.high, r.w)
 		}
 	}
+	from = from.Add(-batteryLands)
 	orders := s.batteryCommands[driver]
 	for len(orders) > 1 && !orders[1].at.After(from) {
 		orders = orders[1:] // replaced before the window opened
@@ -77,7 +83,8 @@ func (s *State) fleetSpan(store *telemetry.Store, bats []batteryInfo) batterySpa
 	var sum batterySpan
 	for _, b := range bats {
 		one := s.batterySpan(store, b.driver, b.currentW)
-		sum.low, sum.high, sum.orderW = sum.low+one.low, sum.high+one.high, sum.orderW+one.orderW
+		sum.low, sum.high = sum.low+one.low, sum.high+one.high
+		sum.readW, sum.orderW = sum.readW+one.readW, sum.orderW+one.orderW
 	}
 	return sum
 }
@@ -98,6 +105,28 @@ func (s *State) observeUnbattedW(gridW float64, fleet batterySpan, held bool) {
 	}
 	if !held {
 		*s.unbattedW = math.Min(math.Max(*s.unbattedW, gridW-fleet.high), gridW-fleet.low)
+	}
+	s.fleetReadings = s.fleetReadings.add(s.now(), fleet.readW)
+	if !held {
+		s.meterReached(gridW - *s.unbattedW)
+	}
+}
+
+// meterReached drops the fleet readings from before the meter showed the
+// batteries at w. A meter shows their moves in the order they came, so once
+// it shows one, a power from before that move is no longer an explanation,
+// and the next change it shows is the house.
+func (s *State) meterReached(w float64) {
+	l := s.fleetReadings
+	for i := 0; i+1 < len(l); i++ {
+		at, next := l[i].w, l[i+1].w
+		switch {
+		case math.Abs(w-next) <= s.GridToleranceW:
+			s.fleetReadings = l[i+1:]
+		case w >= math.Min(at, next) && w <= math.Max(at, next):
+			s.fleetReadings = l[i:]
+			return
+		}
 	}
 }
 

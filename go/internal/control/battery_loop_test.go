@@ -159,3 +159,42 @@ func TestLongImportLeavesNothingBehind(t *testing.T) {
 		}
 	}
 }
+
+// The house changes twice, 8 s apart. Once the meter has shown the battery's
+// first move, the second change is the house and gets its answer; the loop
+// went on taking it for its own move for 20 s.
+func TestBatteryAnswersASecondChangeSoonAfterTheFirst(t *testing.T) {
+	const stepAt = 100
+	for _, houseW := range [][3]float64{{4000, 2000, 1000}, {500, 2500, 3500}, {500, 3500, 500}} {
+		for _, slewW := range []float64{500, 10000} {
+			t.Run(fmt.Sprintf("%.0f W, slew %.0f W", houseW, slewW), func(t *testing.T) {
+				worst := 0
+				for land := 1; land <= 3; land++ {
+					for late := 0; late <= 3; late++ {
+						for phase := range 2 {
+							s := newLoopSite(ModeSelfConsumption, slewW, func(t int) float64 {
+								switch {
+								case t < stepAt:
+									return houseW[0]
+								case t < stepAt+8:
+									return houseW[1]
+								}
+								return houseW[2]
+							})
+							s.landS, s.meterLateS, s.batLate, s.phase = land, late, late, phase
+							s.run(stepAt + 100)
+							for i, w := range s.gridW[stepAt:] {
+								if math.Abs(w) > 200 {
+									worst = max(worst, i+1)
+								}
+							}
+						}
+					}
+				}
+				if worst > 45 {
+					t.Errorf("settled after %d s", worst)
+				}
+			})
+		}
+	}
+}
