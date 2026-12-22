@@ -607,7 +607,8 @@
             "additionalProperties": false,
             "required": [
               "id",
-              "w"
+              "w",
+              "habit_w"
             ],
             "properties": {
               "id": {
@@ -616,6 +617,11 @@
               "w": {
                 "type": "number",
                 "minimum": 0
+              },
+              "habit_w": {
+                "type": "number",
+                "minimum": 0,
+                "description": "What of habit_w is this part's."
               }
             }
           }
