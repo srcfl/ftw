@@ -649,7 +649,6 @@ func simScenarios() []simScenario {
 				}
 			}}
 	}
-	const loadBalancerBug = "a cut comes off an offer the car does not draw, stepEVMeterLimit (ev_fuse_budget.go:769)"
 	slowCharger := func(delay time.Duration) func(*sitesim.Plant) {
 		return func(p *sitesim.Plant) { p.HouseW, p.EVSE.Delay = houseA(15, 15, 15), delay }
 	}
@@ -690,9 +689,10 @@ func simScenarios() []simScenario {
 			plant: func(p *sitesim.Plant) { p.HouseW, p.PVW, p.Meter.Unsigned = houseA(2, 2, 2), -22*690, true }},
 		loadBalancer(25),
 		// The balancer sits at the rating, so at the default 0 A margin it
-		// never lets the car past Core's line. Above the line the bug shows.
-		withKnown(withSafetyMarginA(loadBalancer(25), .5), loadBalancerBug),
-		withKnown(loadBalancer(25.5), loadBalancerBug),
+		// never lets the car past Core's line. Above it, the car draws
+		// less than its offer, and a cut has to start from what it draws.
+		withSafetyMarginA(loadBalancer(25), .5),
+		loadBalancer(25.5),
 		{name: "slow cloud charger 60 s", run: 15 * time.Minute,
 			plant: slowCharger(time.Minute)},
 		{name: "slow cloud charger 120 s", run: 15 * time.Minute,
