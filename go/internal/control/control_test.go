@@ -2993,9 +2993,10 @@ func TestInverterAffinity_FallsBackToProportionalOnOverflow(t *testing.T) {
 	if got["ferroamp"] != 5000 {
 		t.Errorf("ferroamp target = %f, want 5000 (local 4000 + overflow share, clamped at MaxCommandW)", got["ferroamp"])
 	}
-	// Sungrow gets its capacity share of the 2 kW overflow = 2000 * 9600/24800 ≈ 774.
-	if math.Abs(got["sungrow"]-774) > 1 {
-		t.Errorf("sungrow target = %f, want ≈774 (overflow × capacity share)", got["sungrow"])
+	// Sungrow gets its capacity share of the 2 kW overflow, 774, and the 226
+	// Ferroamp has no room for.
+	if math.Abs(got["sungrow"]-1000) > 1 {
+		t.Errorf("sungrow target = %f, want 1000 (the rest of the 6 kW)", got["sungrow"])
 	}
 }
 
