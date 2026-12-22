@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.205.2
+
+### Patch Changes
+
+- a27cca6: The battery goes to its new power and stays there when the house changes. In self-consumption, peak shaving and the planner's cover-the-house slots Core added each correction to the battery's measured power. The meter and the battery are read at different times, so while the battery moved the house seemed to move too, and the battery passed its target and swung back; with some devices it kept swinging by 2 kW. Core now works out what the house draws without the battery, and moves that figure only when the battery's own readings and orders cannot explain what the meter shows.
+- 8519c79: FTW finds out from the site meter which phase a battery sits on, and guards the main fuse by it. Until it knows, it raises charging in small steps near the fuse. No setting is needed.
+- 5a101ff: When the main fuse needs the car to draw less, the first cut now counts from what the car draws, not from what it is offered. A car that took 9 A of a 16 A offer gave nothing back until the offer was below 9 A, and Core could wait up to three minutes for a cut that had nothing to show.
+- bf2f2a1: A battery whose charge Core cut to nothing for the main fuse now stays off for the 30 seconds it was meant to. Core read a hold at 0 W as no hold, so it ordered full power again on the next round. With an oven and a one-phase battery on the same phase, the battery could go between full charge and full discharge every ten seconds for as long as the oven was on, with the fuse overloaded half the time.
+- fc8d3ed: When a battery that was easing the main fuse goes offline, Core now stops counting on it after 20 seconds in every mode. In Idle and Charge it kept the old figure for good if the mode changed at the wrong moment, and the car then charged slower than the fuse allowed until Core restarted.
+- 45d9b28: Restart, and Off then On, now find a device's driver again when its file has moved. If you moved your own copy away to use the signed driver, the device stayed down until Core itself restarted.
+- 6ab500f: A battery that charges on its own in a slot where the plan wants it to rest is now told to stop once it holds the level the plan set for surplus sun. Its own charging kept the meter near 0 W, so Core saw nothing to correct.
+- 7545e4f: With more than one battery, what one of them cannot take goes to the others. In self-consumption and peak shaving Core split the power by size and dropped the part of a battery at its lowest charge or its power limit, so a house drawing 3.1 kW could get 1.9 kW from a full 5 kW battery beside an empty 3 kW one, and bought the rest from the grid.
+
 ## 0.205.1
 
 ### Patch Changes
