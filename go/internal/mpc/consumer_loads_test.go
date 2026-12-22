@@ -21,7 +21,7 @@ func TestApplyConsumerForecastLeavesLiveSlot(t *testing.T) {
 		{PartsW: 6000, HabitW: 200, PhaseW: [3]float64{6000}, SitePhases: 3},
 		{PartsW: 3000, HabitW: 200, PhaseW: [3]float64{3000}, SitePhases: 3},
 	})
-	moved, parts := applyConsumerForecast(slots, f, true, 11000)
+	moved, parts := applyConsumerForecast(slots, append([]Slot(nil), slots...), f, true, 11000)
 	if slots[0].LoadW != 7000 || parts[slots[0].StartMs] != 6000 || slots[0].Limits.MaxImportW != 11000 {
 		t.Fatalf("the measured slot = %.0f W, limit %.0f W, parts %v", slots[0].LoadW, slots[0].Limits.MaxImportW, parts)
 	}
@@ -326,5 +326,51 @@ func TestForecastArchiveKeepsTheModelsLoad(t *testing.T) {
 	}
 	if planning[0].LoadW != houseW+6000 {
 		t.Fatalf("archived planning load = %.0f W, want the %d W the plan used", planning[0].LoadW, houseW+6000)
+	}
+}
+
+// The household's caution must outlive a known load. The phase limit follows
+// the load, so the cautious forecast would get another limit than the point
+// forecast, and Core refuses a cautious plan whose site limits differ.
+func TestAKnownLoadKeepsTheForecastCaution(t *testing.T) {
+	const extraW = 600
+	for name, part := range map[string]consumers.SlotForecast{
+		"an uneven home":              {PartsW: 300, HabitW: 300, RestShare: [3]float64{0.6, 0.2, 0.2}},
+		"a load that fills one phase": {PartsW: 7000, PhaseW: [3]float64{7000}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newPartsRig(t, 1)
+			r.svc.FuseMaxW, r.svc.PVForecastSafetyK = 16*230*3, 0.3
+			byHour := map[int]consumers.SlotForecast{}
+			for h := range 24 {
+				byHour[h] = part
+			}
+			r.worker(byHour)
+			withParts := r.svc.ForecastSnapshot
+			var point, planning []Slot
+			r.svc.ForecastSnapshot = func(now time.Time, w []state.ForecastPoint) ForecastInputs {
+				in := withParts(now, w)
+				in.Risk = func(base, planning []Slot, _ float64) {
+					for i := range base {
+						planning[i].LoadW = base[i].LoadW + extraW
+					}
+				}
+				in.Record = func(b, p []Slot, _ []bool, _ string, _ int64) { point, planning = b, p }
+				return in
+			}
+			p := r.plan(t)
+			if p.CautionOff {
+				t.Fatal("the plan left the forecast caution out")
+			}
+			for i := 1; i < len(planning); i++ {
+				a, s := p.Actions[i], planning[i]
+				if want := point[i].LoadW - part.HabitW + part.PartsW + extraW; math.Abs(a.LoadW-want) > 1 {
+					t.Fatalf("slot %d plans for %.0f W, want %.0f with the margin", i, a.LoadW, want)
+				}
+				if s.Limits.MaxImportW < a.LoadW {
+					t.Fatalf("slot %d may import %.0f W, less than its own %.0f", i, s.Limits.MaxImportW, a.LoadW)
+				}
+			}
+		})
 	}
 }

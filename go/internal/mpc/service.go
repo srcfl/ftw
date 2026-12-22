@@ -1875,8 +1875,7 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 			consumerSource = f.Source
 		}
 	}
-	consumerExtra, consumerParts := applyConsumerForecast(slots, consumerForecast, liveLoadOK, fuseMaxW)
-	applyConsumerForecast(fallbackSlots, consumerForecast, liveLoadOK, fuseMaxW)
+	consumerExtra, consumerParts := applyConsumerForecast(slots, fallbackSlots, consumerForecast, liveLoadOK, fuseMaxW)
 	// Keep the point forecast distinct from the downside inputs passed to the
 	// solver. Calibrating point errors against the risk adjustment biases them.
 	baseForecastSlots := append([]Slot(nil), slots...)

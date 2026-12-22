@@ -11,45 +11,56 @@ func slotSpans(slots []Slot) []consumers.Span {
 	return out
 }
 
-// applyConsumerForecast puts the known parts of the load into the slots
-// (package consumers). Each slot's load becomes the rest of the house plus
-// the parts, so a sauna that runs adds its run and an idle part changes
-// nothing. The household's expected phase imbalance takes the import a
-// balanced three-phase battery or charger cannot use, as the live phase
-// rule does for the in-flight slot; a slot keeps at least its own net load,
-// so doing nothing stays feasible. With a live meter the in-flight slot
-// keeps its measured load, which already holds what runs, and its phases
-// stay with the live rule.
+// applyConsumerForecast puts the known parts of the load into the point
+// forecast and the cautious one (package consumers). Each slot's load becomes
+// the rest of the house plus the parts, so a sauna that runs adds its run and
+// an idle part changes nothing. The household's expected phase imbalance takes
+// the import a balanced three-phase battery or charger cannot use, as the live
+// phase rule does for the in-flight slot; a slot keeps at least its own net
+// load, so doing nothing stays feasible. Both forecasts get the same import
+// limit, the cautious one's: Core refuses a cautious plan whose site limits
+// differ from the point plan's. With a live meter the in-flight slot keeps its
+// measured load, which already holds what runs, and its phases stay with the
+// live rule.
 //
-// It returns how far each slot's load moved and what the parts draw in it,
-// by slot start.
-func applyConsumerForecast(slots []Slot, forecast map[int64]consumers.SlotForecast, liveLoadOK bool, fuseMaxW float64) (moved, parts map[int64]float64) {
+// It returns how far each point load moved and what the parts draw in it, by
+// slot start.
+func applyConsumerForecast(point, cautious []Slot, forecast map[int64]consumers.SlotForecast, liveLoadOK bool, fuseMaxW float64) (moved, parts map[int64]float64) {
 	if len(forecast) == 0 {
 		return nil, nil
 	}
 	moved, parts = map[int64]float64{}, map[int64]float64{}
-	for i := range slots {
-		f, ok := forecast[slots[i].StartMs]
+	for i := range point {
+		start := point[i].StartMs
+		f, ok := forecast[start]
 		if !ok {
 			continue
 		}
 		if f.PartsW > 0 {
-			parts[slots[i].StartMs] = f.PartsW
+			parts[start] = f.PartsW
 		}
 		if i == 0 && liveLoadOK {
 			continue
 		}
-		house := slots[i].LoadW
-		load := f.LoadW(house)
-		if d := load - house; d != 0 {
-			moved[slots[i].StartMs] = d
-			slots[i].LoadW = load
+		house := point[i].LoadW
+		var imbalance, net float64
+		for _, slots := range [][]Slot{point, cautious} {
+			slot := &slots[i]
+			imbalance = max(imbalance, f.ImbalanceW(slot.LoadW))
+			slot.LoadW = f.LoadW(slot.LoadW)
+			net = max(net, slot.LoadW+slot.PVW)
+		}
+		if d := point[i].LoadW - house; d != 0 {
+			moved[start] = d
 		}
 		// Under a watt is rounding in a balanced split, not an imbalance.
-		if imbalance := f.ImbalanceW(house); imbalance >= 1 && fuseMaxW > 0 {
-			limit := max(fuseMaxW-imbalance, slots[i].LoadW+slots[i].PVW)
-			if limit > 0 && (slots[i].Limits.MaxImportW <= 0 || limit < slots[i].Limits.MaxImportW) {
-				slots[i].Limits.MaxImportW = limit
+		limit := max(fuseMaxW-imbalance, net)
+		if imbalance < 1 || fuseMaxW <= 0 || limit <= 0 {
+			continue
+		}
+		for _, slots := range [][]Slot{point, cautious} {
+			if l := &slots[i].Limits; l.MaxImportW <= 0 || limit < l.MaxImportW {
+				l.MaxImportW = limit
 			}
 		}
 	}
