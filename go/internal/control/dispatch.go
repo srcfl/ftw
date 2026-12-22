@@ -3439,10 +3439,38 @@ func distributeProportional(bats []batteryInfo, totalCorrection float64, groupPV
 			}
 		}
 		if len(parked) > 0 {
-			return append(splitByCapacityAndPV(capable, desiredTotal, groupPV), parked...)
+			return append(splitWithinLimits(capable, desiredTotal, groupPV), parked...)
 		}
 	}
-	return splitByCapacityAndPV(bats, desiredTotal, groupPV)
+	return splitWithinLimits(bats, desiredTotal, groupPV)
+}
+
+// splitWithinLimits splits desiredTotal and hands what a battery cannot take,
+// at its floor or its power limit, to the ones that can. Left on the grid, a
+// house of 3.1 kW got 1.9 kW from a 5 kW battery beside an empty 3 kW one.
+func splitWithinLimits(bats []batteryInfo, desiredTotal float64, groupPV map[string]float64) []DispatchTarget {
+	out := splitByCapacityAndPV(bats, desiredTotal, groupPV)
+	at := make([]int, len(out)) // where each battery still in the split sits in out
+	for i := range at {
+		at[i] = i
+	}
+	for split := out; len(split) > 0; {
+		var room []batteryInfo
+		var roomAt []int
+		for i, t := range split {
+			out[at[i]] = t
+			if t.Clamped {
+				desiredTotal -= t.TargetW
+			} else {
+				room, roomAt = append(room, bats[at[i]]), append(roomAt, at[i])
+			}
+		}
+		if len(room) == len(split) {
+			break
+		}
+		split, at = splitByCapacityAndPV(room, desiredTotal, groupPV), roomAt
+	}
+	return out
 }
 
 // splitByCapacityAndPV distributes desiredTotal across bats: charging with
