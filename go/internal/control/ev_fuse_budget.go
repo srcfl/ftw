@@ -200,6 +200,9 @@ type chargerOffers struct {
 	// said so, or 0 when unknown. The limit trusts only what the meter
 	// showed: 3, and carPhase, the phase a car seen on one draws on, 1-3.
 	carPhases, carPhase int
+	// drawPhases is the fewest phases the car's own draw has shown it to be
+	// on (phasesDrawn). Only a cut reads it.
+	drawPhases int
 	// shownA is the current on each phase of the charger's offers that the
 	// site meter shows, as far as it can tell (seeOffers); unsure while it
 	// cannot.
@@ -587,6 +590,40 @@ func (c chargerOffers) drawnW(at time.Time, stepW float64) (float64, bool) {
 	return 0, false
 }
 
+// phasesDrawn is the fewest phases that carry the charger's newest sample
+// within the offers it may follow: a car that draws 18 A in all under a 6 A
+// offer is on three. 0 while an order from before this run may still stand.
+// The slack is for a house voltage above the nominal one.
+func (c chargerOffers) phasesDrawn(voltage float64) int {
+	if !c.drawLive || len(c.draws) == 0 || voltage <= 0 {
+		return 0
+	}
+	d := c.draws[len(c.draws)-1]
+	_, high := c.offerRangeA(d.got)
+	if high < evStepA || c.log[0].at.After(d.got.Add(-c.settle)) {
+		return 0
+	}
+	for n := 1; n < 3; n++ {
+		if d.rawW/(voltage*float64(n)) <= 1.15*high+evMoveA {
+			return n
+		}
+	}
+	return 3
+}
+
+// fewestPhases is the fewest phases the car may draw on under an offer. A
+// charger tells its watts, a cut counts amps on a phase, and a one-phase car
+// takes all the amps of a three-phase offer at a third of the watts. The
+// loadpoint's word comes first, then the car's own draw (phasesDrawn). Until
+// either tells, one: that reads the most amps, so a cut starts from the offer.
+func (c chargerOffers) fewestPhases(offer sentCommand) int {
+	phases := c.carPhases
+	if phases == 0 {
+		phases = c.drawPhases
+	}
+	return max(1, min(phases, offer.n))
+}
+
 // siteConsumptionW is the consumption a site reading of gridW shows: grid
 // less each live battery, PV and V2X reading, each at the higher of raw and
 // smoothed. A smoothed value lags an output that just fell; the higher one
@@ -641,7 +678,8 @@ func (s *State) pendingLoad(at time.Time) pendingLoad {
 // Where the charger tells what its car draws (drawnW), a cut covers no more
 // than the car still draws above its offer, and idleW is what the car leaves
 // of its offer: a cut that starts from the offer lowers nothing until it has
-// taken that off.
+// taken that off. Both compare amps on the phases the car draws on
+// (fewestPhases).
 func (s *State) unshownOrders(at time.Time, perPhase bool) (rise, cover pendingLoad, aheadA [3]float64, latestW, idleW float64) {
 	lim := &s.evLimit
 	for _, c := range lim.offers {
@@ -667,10 +705,12 @@ func (s *State) unshownOrders(at time.Time, perPhase bool) (rise, cover pendingL
 			coverA = 0
 		}
 		drawnW, drawn := c.drawnW(at, evStepA*s.SiteFuseVoltage)
+		carPhases := float64(c.fewestPhases(latest))
+		drawnA := drawnW / (s.SiteFuseVoltage * carPhases)
 		if drawn {
-			leftW := math.Max(0, drawnW-latest.w)
-			runW = math.Max(runW, -leftW)
-			coverA = math.Min(coverA, leftW/(s.SiteFuseVoltage*float64(max(1, latest.n))))
+			leftA := math.Max(0, drawnA-latest.a)
+			runW = math.Max(runW, -leftA*s.SiteFuseVoltage*carPhases)
+			coverA = math.Min(coverA, leftA)
 		}
 		riseA := math.Max(0, a)
 		phaseCoverA, phaseRiseA, ahead := [3]float64{coverA, coverA, coverA}, [3]float64{riseA, riseA, riseA}, [3]float64{}
@@ -693,8 +733,8 @@ func (s *State) unshownOrders(at time.Time, perPhase bool) (rise, cover pendingL
 		latestW += latest.w
 		// Half a step less than its offer is a car that takes it all, on a
 		// house voltage below the nominal one.
-		if drawn && drawnW < latest.w-evMoveA*s.SiteFuseVoltage*float64(max(1, latest.n)) {
-			idleW += latest.w - drawnW
+		if drawn && drawnA < latest.a-evMoveA {
+			idleW += (latest.a - drawnA) * s.SiteFuseVoltage * float64(max(1, latest.n))
 		}
 	}
 	return rise, cover, aheadA, latestW, idleW
@@ -773,6 +813,7 @@ func (s *State) recordEVOffers(store *telemetry.Store, points []loadpoint.State)
 			c.log = c.log.keep(sent, read.Add(-c.settle))
 		}
 		c.noteDraw(store, now)
+		c.drawPhases = max(c.drawPhases, c.phasesDrawn(s.SiteFuseVoltage))
 		offers[point.ID] = c
 	}
 	s.evLimit.offers = offers

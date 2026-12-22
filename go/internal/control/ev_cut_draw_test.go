@@ -1,6 +1,7 @@
 package control
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -40,6 +41,69 @@ func TestEVCutStartsFromWhatTheCarDraws(t *testing.T) {
 		}
 		if over > 25*time.Second {
 			t.Errorf("declared %v: L3 stayed over the line for %v after the hidden landing, want 25 s at most", declared, over)
+		}
+	}
+}
+
+// A car on fewer phases than its offer takes all the amps of it at a part of
+// the watts. The rest of the watts is not left over: the cut comes off the
+// offer, and the car goes on charging. A one-phase car that takes less than
+// its offer is cut from what it takes, once the loadpoint has seen its phase.
+func TestEVCutCountsAmpsForAFewPhaseCar(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		phases       int
+		maxA, houseA float64
+		wantA        float64 // the offer the first cut leaves
+	}{
+		{"one phase, all of the offer", 1, 16, 11.5, 13},
+		{"two phases, all of the offer", 2, 16, 11.5, 13},
+		{"one phase, 9 A of the offer", 1, 9, 18.5, 6},
+	} {
+		s := runSimScenario(simScenario{name: tc.name, run: 10 * time.Minute,
+			plant: func(p *sitesim.Plant) {
+				p.HouseW, p.Car.Phases, p.Car.MaxW = houseA(5, 5, 5), tc.phases, tc.maxA*230*float64(tc.phases)
+			}}, simStart)
+		wantW := tc.maxA * 230 * float64(tc.phases)
+		st, _ := s.mgr.State(s.lp.ID)
+		if s.failure != "" || math.Abs(s.p.EVSE.DrawW-wantW) > 1 || s.offerW != 16*690 {
+			t.Fatalf("%s: car at %.0f W of %.0f W before the step: %s", tc.name, s.p.EVSE.DrawW, s.offerW, s.failure)
+		}
+		s.p.HouseW[0] = tc.houseA * 230
+		for sec := 0; sec < 300 && s.offerW == 16*690; sec++ {
+			s.step()
+		}
+		if got := s.offerW / 690; math.Abs(got-tc.wantA) > 1e-6 {
+			t.Errorf("%s (seen on %d): the first cut leaves %.1f A, want %.0f A", tc.name, st.CarPhases, got, tc.wantA)
+		}
+	}
+}
+
+// The car's own draw tells the fewest phases it is on, against the highest
+// offer it may follow.
+func TestPhasesDrawnNeedsMoreThanTheOfferHolds(t *testing.T) {
+	now := simStart
+	for _, c := range []struct {
+		name  string
+		offer float64
+		age   time.Duration
+		w     float64
+		want  int
+	}{
+		{"one phase, all of the offer", 16, time.Hour, 3680, 1},
+		{"one phase at 253 V", 16, time.Hour, 16 * 253, 1},
+		{"two phases, all of the offer", 16, time.Hour, 7360, 2},
+		{"three phases, all of the offer", 16, time.Hour, 11040, 3},
+		{"three phases at 207 V, 6 A", 6, time.Hour, 18 * 207, 3},
+		{"three phases, 9 A of the offer: two hold it", 16, time.Hour, 6210, 2},
+		{"an offer that may not have landed", 6, 30 * time.Second, 11040, 0},
+		{"no offer", 0, time.Hour, 3680, 0},
+	} {
+		o := chargerOffers{settle: time.Minute, drawLive: true,
+			log:   commandLog{{at: now.Add(-c.age), w: c.offer * 690, a: c.offer, n: 3}},
+			draws: []evDraw{{at: now, got: now, seen: now, w: c.w, rawW: c.w}}}
+		if got := o.phasesDrawn(230); got != c.want {
+			t.Errorf("%s: %d phases, want %d", c.name, got, c.want)
 		}
 	}
 }
