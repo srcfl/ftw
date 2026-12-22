@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.205.1
+
+### Patch Changes
+
+- 580a2eb: The bundled drivers move to device-drivers 0c5c7f47. `huawei` 2.3.1, `solaredge` 2.2.1 and `solaredge_pv` 1.3.1 name the ports their devices answer on, so a look for devices asks a Huawei on 6607 about the Huawei driver alone and a SolarEdge on 1502 about the two SolarEdge drivers alone. The two SolarEdge drivers now follow the SunSpec model chain to the grid meter when they decide which of them reads a device, and read the common block in one read. `sma` 2.3.1 and `sma_pv` 1.2.1 name Unit IDs 1 and 3, so an SMA that an installer set to Unit ID 1 is found and set up there; `victron` 2.3.1 names its Unit ID, 100.
+- 8ddfbe3: A look for devices asks a driver about its own ports only. A driver can now name the TCP ports its device answers on, as `ports = { 502, 6607 },` in its `DRIVER` table; one that names none is asked about the port it is set up with, or 502 for Modbus. Before, every Modbus driver was asked about every open Modbus port. A port that no driver names is still asked of them all. The look knocks on 502, 1502 and 6607 for Modbus, and no longer on 503.
+- 55903e1: A look for devices asks a device once for what it has already answered. Several drivers begin with the same registers, as the SunSpec ones do with the common block, and a device was read again for each of them: slow work against a Wi-Fi logger that answers one read at a time. What a device answers is now kept for the look and given to the next driver that asks for the same registers on the same Unit ID, also when it asks for a part of them. A read the device did not answer is asked again.
+- 9e06383: A look for devices can ask a driver on more than one Modbus Unit ID. A driver names them as `unit_ids = { 1, 3 },` in its `DRIVER` table; one that names none is asked on the Unit ID it is set up with, as before. The device is offered and set up on the Unit ID it answered on, in the apps and on the box's own page. An SMA that an installer moved from Unit ID 3 to 1 is found once the SMA drivers name both.
+- eb4f088: The box's own page shows the way to the guide again for a home with no device. "No devices connected. Run setup wizard" was placed after the value cards, which are in the Values panel of Power now, and the page opens on Flow, so the prompt was never seen. It now stands over Power now.
+- 17bdc52: The box's own page adds a found device by its address in numbers. It used to fill in a device's `.local` name when a scan found one, and a box cannot find a device by that name, so Add and test said that no telemetry came. The scan's list, the address it fills in and the hints under the field now use the address, and the page no longer offers a `.local` name. A name you type yourself is still saved as you typed it.
+
 ## 0.205.0
 
 ### Minor Changes
