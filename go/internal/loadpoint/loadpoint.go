@@ -249,6 +249,9 @@ type State struct {
 	// PlanningTarget).
 	CarMaxW        float64 `json:"-"`
 	CarChargeLimit float64 `json:"-"`
+	// CarMaxA is the most current per phase the car's own charger takes,
+	// zero when unknown. Charge now holds to it (holdToCar).
+	CarMaxA float64 `json:"-"`
 	// CarPhases is how many phases of a three-phase order this session's
 	// car draws on. The site meter shows 1 or 3. Until it does, the car's
 	// own 1 or 2 stands (CarBinding.Phases); its 3 stays 0, unknown, since
@@ -1515,6 +1518,7 @@ func (lp *loadpointRuntime) snapshot() State {
 	case lp.car.Phases == 1 || lp.car.Phases == 2:
 		st.CarPhases = lp.car.Phases
 	}
+	st.CarMaxA = lp.car.maxA(st.CarPhases)
 	if lp.VehicleCapacityWh <= 0 {
 		st.VehicleCapacityWh = 60000
 		st.CapacitySource = "default"
