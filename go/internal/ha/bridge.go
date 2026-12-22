@@ -1055,7 +1055,7 @@ func (b *Bridge) subscribeCommands() {
 }
 
 // commandWatts parses a number command. ParseFloat accepts "nan" and "inf";
-// either would poison the PI setpoint, be persisted, and blank every JSON
+// either would poison every battery order, be persisted, and blank every JSON
 // read of the control state, so a non-finite value is dropped and logged.
 func commandWatts(topic string, payload []byte) (float64, bool) {
 	f, err := strconv.ParseFloat(string(payload), 64)

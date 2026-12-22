@@ -23,8 +23,8 @@ func TestControlStateFromConfigAppliesSiteGain(t *testing.T) {
 		},
 	}
 	ctrl := newControlStateFromConfig(cfg)
-	if ctrl.PI.Kp != 0.8 {
-		t.Fatalf("PI.Kp = %f, want configured site.gain", ctrl.PI.Kp)
+	if ctrl.Gain != 0.8 {
+		t.Fatalf("gain = %f, want configured site.gain", ctrl.Gain)
 	}
 }
 
@@ -212,13 +212,13 @@ func TestRestoredGridTargetKeepsToTheFuse(t *testing.T) {
 		return ctrl
 	}
 	ctrl := fused()
-	if restoreGridTarget(ctrl, "-1500.0"); ctrl.GridTargetW != -1500 || ctrl.PI.Setpoint != -1500 {
-		t.Fatalf("saved -1500.0 came back as %v, setpoint %v", ctrl.GridTargetW, ctrl.PI.Setpoint)
+	if restoreGridTarget(ctrl, "-1500.0"); ctrl.GridTargetW != -1500 {
+		t.Fatalf("saved -1500.0 came back as %v", ctrl.GridTargetW)
 	}
 	for _, stored := range []string{"11500.0", "-11500.0", "1e308", "NaN", ""} {
 		ctrl = fused()
-		if restoreGridTarget(ctrl, stored); ctrl.GridTargetW != 0 || ctrl.PI.Setpoint != 0 {
-			t.Errorf("saved %q came back as %v, setpoint %v", stored, ctrl.GridTargetW, ctrl.PI.Setpoint)
+		if restoreGridTarget(ctrl, stored); ctrl.GridTargetW != 0 {
+			t.Errorf("saved %q came back as %v", stored, ctrl.GridTargetW)
 		}
 	}
 }

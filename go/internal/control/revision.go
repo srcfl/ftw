@@ -23,7 +23,7 @@ import (
 //
 // What counts as controllable is an explicit list below rather than the whole
 // struct. Most of State is per-tick working state — last dispatch, slot
-// accounting, PI internals — and folding that in would bump the revision every
+// accounting, the battery loop — and folding that in would bump the revision every
 // second, which would make every command a conflict.
 type Revision struct {
 	mu   sync.Mutex

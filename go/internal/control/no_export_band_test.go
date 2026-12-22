@@ -24,12 +24,24 @@ func coverLoadSite(mode Mode, toleranceW, gridW, batteryW float64) (*telemetry.S
 	st.Mode = mode
 	st.SlewRateW = 100_000
 	st.MinDispatchIntervalS = 0
-	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return dir, true }
+	st.SlotDirective = func(time.Time) (SlotDirective, bool) {
+		dir.SlotStart, dir.SlotEnd = now, now.Add(15*time.Minute)
+		return dir, true
+	}
+	st.clock = func() time.Time { return now }
+	coverLoadTick = func(store *telemetry.Store) {
+		now = now.Add(5 * time.Second)
+		receivedAt(store, now)
+	}
 	return store, st
 }
 
+// coverLoadTick moves the last coverLoadSite's clock on one 5 s tick.
+var coverLoadTick func(*telemetry.Store)
+
 func batteryTarget(t *testing.T, store *telemetry.Store, st *State, holdW float64) float64 {
 	t.Helper()
+	coverLoadTick(store)
 	targets := ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 20000}), 40000)
 	if len(targets) == 0 {
 		return holdW // the dead band keeps the current command
@@ -230,5 +242,14 @@ func TestNoExportCompressorCyclesExportLittle(t *testing.T) {
 	t.Logf("%d compressor stops: exported %.1f Wh, imported %.1f Wh", stops, exportWh, importWh)
 	if perStop := exportWh / float64(stops); perStop > 6 {
 		t.Fatalf("exported %.1f Wh per compressor stop, want under 6 Wh", perStop)
+	}
+}
+
+// receivedAt puts the receipt of ferroamp's readings on a simulated clock.
+func receivedAt(store *telemetry.Store, at time.Time) {
+	for _, kind := range []telemetry.DerType{telemetry.DerMeter, telemetry.DerBattery} {
+		if r := store.Get("ferroamp", kind); r != nil {
+			r.UpdatedAt = at
+		}
 	}
 }

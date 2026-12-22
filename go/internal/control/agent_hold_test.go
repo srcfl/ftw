@@ -72,8 +72,8 @@ func TestAHoldKeepsTheOwnersGridTarget(t *testing.T) {
 	if len(targets) != 1 || math.Abs(targets[0].TargetW-1000) > 1 {
 		t.Fatalf("during the hold: %+v", targets)
 	}
-	if st.GridTargetW != 300 || st.PI.Setpoint != 300 {
-		t.Errorf("grid target %.0f, setpoint %.0f after a hold, want 300", st.GridTargetW, st.PI.Setpoint)
+	if st.GridTargetW != 300 {
+		t.Errorf("grid target %.0f after a hold, want 300", st.GridTargetW)
 	}
 }
 

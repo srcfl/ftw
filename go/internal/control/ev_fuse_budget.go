@@ -52,12 +52,14 @@ type sentCommand struct {
 	n  int     // EV offers: the phases it lands on, 1 or the site's
 }
 
-// commandLog keeps a device's commands for evSettle, plus the one in force
-// when that window opened. The meter may show any of them.
+// commandLog keeps a device's commands for as long as a reading may show
+// them, plus the one in force when that window opened.
 type commandLog []sentCommand
 
+// add keeps a minute more than evSettle: a battery that reports on change
+// may be that old, and its span is counted from its reading.
 func (l commandLog) add(now time.Time, w float64) commandLog {
-	return l.keep(sentCommand{at: now, w: w}, now.Add(-evSettle))
+	return l.keep(sentCommand{at: now, w: w}, now.Add(-evSettle-time.Minute))
 }
 
 // keep appends c and drops the commands replaced before from.
