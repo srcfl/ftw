@@ -116,8 +116,8 @@ func TestHomeAssistantsGridTargetIsCheckedAndSavedFirst(t *testing.T) {
 	ctrl := control.NewState(0, 50, "meter")
 	ctrl.SiteFuseAmps, ctrl.SiteFuseVoltage, ctrl.SiteFusePhases = 16, 230, 3
 	ha := haCallbacks(ctrl, &sync.Mutex{}, st, nil, nil)
-	if err := ha.SetGridTarget(-500); err != nil || ctrl.GridTargetW != -500 || ctrl.PI.Setpoint != -500 {
-		t.Fatalf("%v %v %v", err, ctrl.GridTargetW, ctrl.PI.Setpoint)
+	if err := ha.SetGridTarget(-500); err != nil || ctrl.GridTargetW != -500 {
+		t.Fatalf("%v %v", err, ctrl.GridTargetW)
 	}
 	if err := ha.SetGridTarget(50_000); err == nil {
 		t.Error("a target past the fuse was taken")
@@ -131,8 +131,8 @@ func TestHomeAssistantsGridTargetIsCheckedAndSavedFirst(t *testing.T) {
 	if err := ha.SetGridTarget(200); err == nil {
 		t.Error("a target that was not saved was reported as set")
 	}
-	if ctrl.GridTargetW != -500 || ctrl.PI.Setpoint != -500 {
-		t.Errorf("a target that was not saved runs: %v, setpoint %v", ctrl.GridTargetW, ctrl.PI.Setpoint)
+	if ctrl.GridTargetW != -500 {
+		t.Errorf("a target that was not saved runs: %v", ctrl.GridTargetW)
 	}
 }
 

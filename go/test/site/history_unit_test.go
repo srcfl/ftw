@@ -446,3 +446,33 @@ func TestHistoryVerdictBooksAStopWithTheBatteryAfterIt(t *testing.T) {
 		t.Fatalf("failed: %v", f)
 	}
 }
+
+// s2-16 on 20 and 21 Dec: the car steps to 11 kW 2 s before a minute's
+// end, and Core reads the charger's first meter value 9 s later (OCPP
+// every 10 s). The lag books 7 s of the car as Home use in the next
+// minute, which the minute's tolerance allows; the run's Home use total
+// must leave that minute out as it does the step's own.
+func TestHistoryVerdictLeavesAStepsLagOutOfTheTotal(t *testing.T) {
+	const carW, stepAt, lagS = 11000.0, 178, 9
+	d := histHouse(t, func(i int, s *sample) {
+		s.MeterW = 1000
+		if i >= stepAt {
+			s.CarW = []float64{carW}
+			s.MeterW += carW
+		}
+	}, func(k int, r map[string]any) {
+		// Home use as Core books it: the house, plus the car until Core
+		// reads it.
+		switch {
+		case k == 2:
+			r["load_w"] = 1000 + carW*float64(60-stepAt%60)/60
+		case k == 3:
+			r["load_w"] = 1000 + carW*float64(lagS-(60-stepAt%60))/60
+		case k > 3:
+			r["load_w"] = 1000.0
+		}
+	}, map[string]float64{"load_wh": -carW*float64(630-stepAt)/3600 + carW*lagS/3600})
+	if f := histFailed(d); len(f) != 0 {
+		t.Fatalf("failed: %v", f)
+	}
+}

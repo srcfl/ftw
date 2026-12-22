@@ -219,11 +219,10 @@ func TestAppSnapshotRevisionFollowsTheControlState(t *testing.T) {
 	}
 }
 
-// A mode change is three things. Arriving with two of them has already cost a
-// night's battery, which is why every door goes through control.ApplyMode.
+// A mode change drops an active manual hold too, which is why every door goes
+// through control.ApplyMode.
 func TestAppSetModeGoesThroughApplyMode(t *testing.T) {
 	_, ctrl := seedSite(t)
-	ctrl.PI = &control.PIController{}
 	ctrl.SetBatteryManualHold(control.BatteryManualHold{
 		Driver: "battery", PowerW: -2000, ExpiresAt: time.Now().Add(time.Hour),
 	})
@@ -249,7 +248,6 @@ func TestAppSetModeGoesThroughApplyMode(t *testing.T) {
 // so control ran one strategy while the planner planned another.
 func TestAModeThatCannotBeSavedChangesNothing(t *testing.T) {
 	_, ctrl := seedSite(t)
-	ctrl.PI = &control.PIController{}
 	ctrl.SetBatteryManualHold(control.BatteryManualHold{
 		Driver: "battery", PowerW: -2000, ExpiresAt: time.Now().Add(time.Hour),
 	})
@@ -284,7 +282,6 @@ func TestAModeThatCannotBeSavedChangesNothing(t *testing.T) {
 // saved.
 func TestHomeAssistantSetModeSavesThenApplies(t *testing.T) {
 	_, ctrl := seedSite(t)
-	ctrl.PI = &control.PIController{}
 	ctrl.SetBatteryManualHold(control.BatteryManualHold{
 		Driver: "battery", PowerW: -2000, ExpiresAt: time.Now().Add(time.Hour),
 	})

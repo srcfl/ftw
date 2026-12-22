@@ -13,7 +13,7 @@ import (
 func newControlStateFromConfig(cfg *config.Config) *control.State {
 	ctrl := control.NewState(cfg.Site.GridTargetW, cfg.Site.GridToleranceW, cfg.SiteMeterDriver())
 	if cfg.Site.Gain != 0 {
-		ctrl.PI.Kp = cfg.Site.Gain
+		ctrl.Gain = cfg.Site.Gain
 	}
 	ctrl.SlewRateW = cfg.Site.SlewRateW
 	// applyDefaults() ensures SlewEnabled is non-nil at this point.
@@ -53,7 +53,7 @@ func newControlStateFromConfig(cfg *config.Config) *control.State {
 
 // restoredGridTargetW parses the grid target saved in state.db. The Home
 // Assistant bridge once stored "NaN" from an MQTT command; restoring that
-// would poison the PI setpoint on every boot, so a non-finite value is
+// would poison every battery order on every boot, so a non-finite value is
 // ignored and the configured target stays.
 func restoredGridTargetW(v string) (float64, bool) {
 	f, err := strconv.ParseFloat(v, 64)

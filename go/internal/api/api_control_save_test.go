@@ -114,8 +114,8 @@ func TestThePagesGridTargetStaysUnderTheFuse(t *testing.T) {
 		if rr.Code != http.StatusBadRequest {
 			t.Errorf("%s: status = %d, want 400; body: %s", body, rr.Code, rr.Body.String())
 		}
-		if ctrl.GridTargetW != -500 || ctrl.PI.Setpoint != -500 {
-			t.Errorf("%s: a refused target runs: %v, setpoint %v", body, ctrl.GridTargetW, ctrl.PI.Setpoint)
+		if ctrl.GridTargetW != -500 {
+			t.Errorf("%s: a refused target runs: %v", body, ctrl.GridTargetW)
 		}
 		if got, _ := srv.deps.State.LoadConfig("grid_target_w"); got != "-500.0" {
 			t.Errorf("%s: a refused target is saved as %q", body, got)

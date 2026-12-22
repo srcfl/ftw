@@ -221,6 +221,14 @@ func TestPlanTakesRecentPullFirstAndNextSkipsWhatRan(t *testing.T) {
 // A pull request is tested as it would land: its head with the latest
 // master in it, or not at all when the two conflict.
 func TestMergeMaster(t *testing.T) {
+	// From the pre-commit hook git would act on the repository being
+	// committed to, not on the one below, and leave it bare.
+	for _, v := range os.Environ() {
+		if name, _, _ := strings.Cut(v, "="); strings.HasPrefix(name, "GIT_") {
+			t.Setenv(name, "") // restores it after the test
+			os.Unsetenv(name)
+		}
+	}
 	dir := t.TempDir()
 	git := func(args ...string) {
 		t.Helper()

@@ -841,11 +841,8 @@ type Site struct {
 	// SlewEnabled gates the external per-cycle ramp limiter. Both
 	// supported inverter families (Ferroamp, Sungrow) have their own
 	// internal power-ramp control loops; the external slew was
-	// originally added to dampen reactive-PI oscillation under noisy
-	// meter sampling, but it also slows legitimate step-response and
-	// can interact badly with PI integrator state (the 2026-05-25
-	// recovery took ~3 min of slew-bounded ramping after the integral
-	// finally unwound).
+	// originally added to dampen oscillation in the reactive loop under
+	// noisy meter sampling, but it also slows legitimate step-response.
 	//
 	// Pointer so we can distinguish "unset → default true" from
 	// "explicitly false". Defaults to enabled to preserve back-compat

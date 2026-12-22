@@ -1,7 +1,7 @@
 {
   "family": "seeded_siblings",
   "generated_by": "FTW_GOLDEN_DUMP=1 go test ./internal/control/ -run TestGoldenDump",
-  "ftw_commit": "c41dc64bb5a70b8c838e50225566995f3331fa70",
+  "ftw_commit": "8cd5990359af5ee2fd7f514d6bf8fa4e7e414902",
   "record_count": 60,
   "records": [
     {
@@ -52,7 +52,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": false,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -75,12 +74,12 @@
       "per_driver_targets": [
         {
           "driver": "ferroamp",
-          "target_w": 2995.2367346938777,
+          "target_w": 3159.857142857143,
           "clamped": false
         },
         {
           "driver": "sungrow",
-          "target_w": 748.1632653061225,
+          "target_w": 919.6428571428571,
           "clamped": false
         }
       ],
@@ -101,9 +100,9 @@
       },
       "site_totals": {
         "battery_current_w": 5760,
-        "battery_target_sum_w": 3743.4,
+        "battery_target_sum_w": 4079.5,
         "raw_grid_w": 3361,
-        "projected_grid_w": 1344.4
+        "projected_grid_w": 1680.5
       }
     },
     {
@@ -164,7 +163,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": false,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -184,17 +182,17 @@
       "per_driver_targets": [
         {
           "driver": "ferroamp",
-          "target_w": -1785.75873015873,
+          "target_w": -2139.460317460317,
           "clamped": false
         },
         {
           "driver": "pixii",
-          "target_w": -587.4206349206348,
+          "target_w": -703.7698412698412,
           "clamped": false
         },
         {
           "driver": "sungrow",
-          "target_w": -587.4206349206348,
+          "target_w": -703.7698412698412,
           "clamped": false
         }
       ],
@@ -215,9 +213,9 @@
       },
       "site_totals": {
         "battery_current_w": -6479,
-        "battery_target_sum_w": -2960.5999999999995,
+        "battery_target_sum_w": -3546.999999999999,
         "raw_grid_w": -5864,
-        "projected_grid_w": -2345.5999999999995
+        "projected_grid_w": -2931.999999999999
       }
     },
     {
@@ -260,7 +258,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": false,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -280,7 +277,7 @@
       "per_driver_targets": [
         {
           "driver": "sungrow",
-          "target_w": 820.5999999999999,
+          "target_w": 1312.5,
           "clamped": false
         }
       ],
@@ -301,9 +298,9 @@
       },
       "site_totals": {
         "battery_current_w": 3772,
-        "battery_target_sum_w": 820.5999999999999,
+        "battery_target_sum_w": 1312.5,
         "raw_grid_w": 4919,
-        "projected_grid_w": 1967.6
+        "projected_grid_w": 2459.5
       }
     },
     {
@@ -367,7 +364,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": false,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -390,12 +386,12 @@
       "per_driver_targets": [
         {
           "driver": "pixii",
-          "target_w": 1303.9,
+          "target_w": 1085.5,
           "clamped": false
         },
         {
           "driver": "sungrow",
-          "target_w": 1303.9,
+          "target_w": 1085.5,
           "clamped": false
         }
       ],
@@ -416,9 +412,9 @@
       },
       "site_totals": {
         "battery_current_w": -13,
-        "battery_target_sum_w": 2607.8,
+        "battery_target_sum_w": 2171,
         "raw_grid_w": -4368,
-        "projected_grid_w": -1747.1999999999998
+        "projected_grid_w": -2184
       }
     },
     {
@@ -461,7 +457,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -583,7 +578,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": false,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -608,12 +602,12 @@
         },
         {
           "driver": "pixii",
-          "target_w": 1084.7967479674796,
+          "target_w": 1569.0068493150684,
           "clamped": false
         },
         {
           "driver": "sungrow",
-          "target_w": 2082.809756097561,
+          "target_w": 3012.493150684931,
           "clamped": false
         }
       ],
@@ -636,9 +630,9 @@
       },
       "site_totals": {
         "battery_current_w": 2603,
-        "battery_target_sum_w": 3467.606504065041,
+        "battery_target_sum_w": 4881.5,
         "raw_grid_w": -4557,
-        "projected_grid_w": -3692.393495934959
+        "projected_grid_w": -2278.5
       }
     },
     {
@@ -689,7 +683,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": false,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -804,7 +797,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": false,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -829,12 +821,12 @@
         },
         {
           "driver": "pixii",
-          "target_w": 3311.4,
+          "target_w": 3159,
           "clamped": false
         },
         {
           "driver": "sungrow",
-          "target_w": 3311.4,
+          "target_w": 3159,
           "clamped": false
         }
       ],
@@ -857,9 +849,9 @@
       },
       "site_totals": {
         "battery_current_w": 4794,
-        "battery_target_sum_w": 6622.8,
+        "battery_target_sum_w": 6318,
         "raw_grid_w": -3048,
-        "projected_grid_w": -1219.1999999999998
+        "projected_grid_w": -1524
       }
     },
     {
@@ -902,7 +894,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": false,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -922,7 +913,7 @@
       "per_driver_targets": [
         {
           "driver": "sungrow",
-          "target_w": -132,
+          "target_w": 403.5,
           "clamped": false
         }
       ],
@@ -943,9 +934,9 @@
       },
       "site_totals": {
         "battery_current_w": 3081,
-        "battery_target_sum_w": -132,
+        "battery_target_sum_w": 403.5,
         "raw_grid_w": 5355,
-        "projected_grid_w": 2142
+        "projected_grid_w": 2677.5
       }
     },
     {
@@ -1009,7 +1000,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -1042,7 +1032,7 @@
       "per_driver_targets": [
         {
           "driver": "pixii",
-          "target_w": 3716.1290322580644,
+          "target_w": 4600,
           "clamped": false
         },
         {
@@ -1070,9 +1060,9 @@
       },
       "site_totals": {
         "battery_current_w": 850,
-        "battery_target_sum_w": 8716.129032258064,
+        "battery_target_sum_w": 9600,
         "raw_grid_w": -5208,
-        "projected_grid_w": 2658.1290322580644
+        "projected_grid_w": 3542
       }
     },
     {
@@ -1115,7 +1105,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": false,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -1140,7 +1129,7 @@
         },
         {
           "driver": "sungrow",
-          "target_w": -186.86666666666662,
+          "target_w": -351,
           "clamped": false
         }
       ],
@@ -1163,9 +1152,9 @@
       },
       "site_totals": {
         "battery_current_w": 697,
-        "battery_target_sum_w": -186.86666666666662,
+        "battery_target_sum_w": -351,
         "raw_grid_w": 2096,
-        "projected_grid_w": 1212.1333333333334
+        "projected_grid_w": 1048
       }
     },
     {
@@ -1226,7 +1215,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": false,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -1251,12 +1239,12 @@
         },
         {
           "driver": "pixii",
-          "target_w": -296.5953488372094,
+          "target_w": -675.75,
           "clamped": false
         },
         {
           "driver": "sungrow",
-          "target_w": -296.5953488372094,
+          "target_w": -675.75,
           "clamped": false
         }
       ],
@@ -1279,9 +1267,9 @@
       },
       "site_totals": {
         "battery_current_w": -4595,
-        "battery_target_sum_w": -893.1906976744187,
+        "battery_target_sum_w": -1651.5,
         "raw_grid_w": -5887,
-        "projected_grid_w": -2185.1906976744185
+        "projected_grid_w": -2943.5
       }
     },
     {
@@ -1332,7 +1320,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": false,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -1360,7 +1347,7 @@
         },
         {
           "driver": "sungrow",
-          "target_w": -4328.8,
+          "target_w": -4088,
           "clamped": false
         }
       ],
@@ -1383,9 +1370,9 @@
       },
       "site_totals": {
         "battery_current_w": -2884,
-        "battery_target_sum_w": -4328.8,
+        "battery_target_sum_w": -4088,
         "raw_grid_w": 2408,
-        "projected_grid_w": 963.1999999999998
+        "projected_grid_w": 1204
       }
     },
     {
@@ -1446,7 +1433,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": false,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -1471,12 +1457,12 @@
         },
         {
           "driver": "pixii",
-          "target_w": 1710.7936507936506,
+          "target_w": 1558.9285714285713,
           "clamped": false
         },
         {
           "driver": "sungrow",
-          "target_w": 2600.4063492063488,
+          "target_w": 2369.5714285714284,
           "clamped": false
         }
       ],
@@ -1499,9 +1485,9 @@
       },
       "site_totals": {
         "battery_current_w": 2015,
-        "battery_target_sum_w": 4311.199999999999,
+        "battery_target_sum_w": 3928.5,
         "raw_grid_w": -3827,
-        "projected_grid_w": -1530.800000000001
+        "projected_grid_w": -1913.5
       }
     },
     {
@@ -1544,7 +1530,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -1663,7 +1648,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": false,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -1686,12 +1670,12 @@
       "per_driver_targets": [
         {
           "driver": "pixii",
-          "target_w": 1459.9333333333334,
+          "target_w": 1307.6666666666665,
           "clamped": false
         },
         {
           "driver": "sungrow",
-          "target_w": 2919.866666666667,
+          "target_w": 2615.333333333333,
           "clamped": false
         }
       ],
@@ -1712,9 +1696,9 @@
       },
       "site_totals": {
         "battery_current_w": 1639,
-        "battery_target_sum_w": 4379.8,
+        "battery_target_sum_w": 3922.9999999999995,
         "raw_grid_w": -4568,
-        "projected_grid_w": -1827.1999999999998
+        "projected_grid_w": -2284.0000000000005
       }
     },
     {
@@ -1757,7 +1741,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": false,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -1782,7 +1765,7 @@
         },
         {
           "driver": "sungrow",
-          "target_w": -2653,
+          "target_w": -4827.5,
           "clamped": false
         }
       ],
@@ -1805,9 +1788,9 @@
       },
       "site_totals": {
         "battery_current_w": -2435,
-        "battery_target_sum_w": -2653,
+        "battery_target_sum_w": -4827.5,
         "raw_grid_w": 4785,
-        "projected_grid_w": 4567
+        "projected_grid_w": 2392.5
       }
     },
     {
@@ -1868,7 +1851,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": false,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -1893,12 +1875,12 @@
         },
         {
           "driver": "pixii",
-          "target_w": 660.909090909091,
+          "target_w": 906.8493150684931,
           "clamped": false
         },
         {
           "driver": "sungrow",
-          "target_w": 1268.9454545454546,
+          "target_w": 1741.1506849315067,
           "clamped": false
         }
       ],
@@ -1921,9 +1903,9 @@
       },
       "site_totals": {
         "battery_current_w": 1694,
-        "battery_target_sum_w": 2229.8545454545456,
+        "battery_target_sum_w": 2948,
         "raw_grid_w": -2508,
-        "projected_grid_w": -1972.1454545454544
+        "projected_grid_w": -1254
       }
     },
     {
@@ -1974,7 +1956,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": false,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -1997,7 +1978,7 @@
       "per_driver_targets": [
         {
           "driver": "ferroamp",
-          "target_w": 236.79999999999995,
+          "target_w": 407,
           "clamped": false
         },
         {
@@ -2023,9 +2004,9 @@
       },
       "site_totals": {
         "battery_current_w": 1258,
-        "battery_target_sum_w": 236.79999999999995,
+        "battery_target_sum_w": 407,
         "raw_grid_w": 1702,
-        "projected_grid_w": 680.8
+        "projected_grid_w": 851
       }
     },
     {
@@ -2086,7 +2067,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -2126,7 +2106,7 @@
         },
         {
           "driver": "sungrow",
-          "target_w": 3287.671232876712,
+          "target_w": 4600,
           "clamped": false
         }
       ],
@@ -2150,9 +2130,9 @@
       },
       "site_totals": {
         "battery_current_w": -479,
-        "battery_target_sum_w": 8287.671232876712,
+        "battery_target_sum_w": 9600,
         "raw_grid_w": -5443,
-        "projected_grid_w": 3323.6712328767117
+        "projected_grid_w": 4636
       }
     },
     {
@@ -2195,7 +2175,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": false,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -2215,7 +2194,7 @@
       "per_driver_targets": [
         {
           "driver": "sungrow",
-          "target_w": -875.8000000000002,
+          "target_w": -432,
           "clamped": false
         }
       ],
@@ -2236,9 +2215,9 @@
       },
       "site_totals": {
         "battery_current_w": 1787,
-        "battery_target_sum_w": -875.8000000000002,
+        "battery_target_sum_w": -432,
         "raw_grid_w": 4438,
-        "projected_grid_w": 1775.1999999999998
+        "projected_grid_w": 2219
       }
     },
     {
@@ -2302,7 +2281,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": false,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -2325,12 +2303,12 @@
       "per_driver_targets": [
         {
           "driver": "pixii",
-          "target_w": 2943.5612903225806,
+          "target_w": 2715.0967741935483,
           "clamped": false
         },
         {
           "driver": "sungrow",
-          "target_w": 4660.63870967742,
+          "target_w": 4298.903225806452,
           "clamped": false
         }
       ],
@@ -2351,9 +2329,9 @@
       },
       "site_totals": {
         "battery_current_w": 4063,
-        "battery_target_sum_w": 7604.200000000001,
+        "battery_target_sum_w": 7014,
         "raw_grid_w": -5902,
-        "projected_grid_w": -2360.7999999999993
+        "projected_grid_w": -2951
       }
     },
     {
@@ -2396,7 +2374,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": false,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -2416,12 +2393,12 @@
       "per_driver_targets": [
         {
           "driver": "ferroamp",
-          "target_w": 1549.808219178082,
+          "target_w": 1671.7808219178082,
           "clamped": false
         },
         {
           "driver": "sungrow",
-          "target_w": 807.1917808219177,
+          "target_w": 870.7191780821918,
           "clamped": false
         }
       ],
@@ -2442,9 +2419,9 @@
       },
       "site_totals": {
         "battery_current_w": 3470,
-        "battery_target_sum_w": 2357,
+        "battery_target_sum_w": 2542.5,
         "raw_grid_w": 1855,
-        "projected_grid_w": 742
+        "projected_grid_w": 927.5
       }
     },
     {
@@ -2505,7 +2482,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": false,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -2525,17 +2501,17 @@
       "per_driver_targets": [
         {
           "driver": "ferroamp",
-          "target_w": 265.40229885057465,
+          "target_w": 138.79310344827584,
           "clamped": false
         },
         {
           "driver": "pixii",
-          "target_w": 403.4114942528735,
+          "target_w": 210.96551724137933,
           "clamped": false
         },
         {
           "driver": "sungrow",
-          "target_w": 254.7862068965517,
+          "target_w": 133.24137931034483,
           "clamped": false
         }
       ],
@@ -2556,9 +2532,9 @@
       },
       "site_totals": {
         "battery_current_w": -1720,
-        "battery_target_sum_w": 923.5999999999999,
+        "battery_target_sum_w": 483,
         "raw_grid_w": -4406,
-        "projected_grid_w": -1762.4
+        "projected_grid_w": -2203
       }
     },
     {
@@ -2609,7 +2585,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -2734,7 +2709,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": false,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -2759,12 +2733,12 @@
         },
         {
           "driver": "pixii",
-          "target_w": 4071.3205479452054,
+          "target_w": 3917.2602739726026,
           "clamped": false
         },
         {
           "driver": "sungrow",
-          "target_w": 2120.4794520547944,
+          "target_w": 2040.2397260273972,
           "clamped": false
         }
       ],
@@ -2787,9 +2761,9 @@
       },
       "site_totals": {
         "battery_current_w": 4786,
-        "battery_target_sum_w": 6191.799999999999,
+        "battery_target_sum_w": 5957.5,
         "raw_grid_w": -2343,
-        "projected_grid_w": -937.2000000000007
+        "projected_grid_w": -1171.5
       }
     },
     {
@@ -2832,7 +2806,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": false,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -2852,14 +2825,12 @@
       "per_driver_targets": [
         {
           "driver": "sungrow",
-          "target_w": -5000,
-          "clamped": true
+          "target_w": -4703,
+          "clamped": false
         }
       ],
       "clamp_attributions": {
-        "clamped_drivers": [
-          "sungrow"
-        ],
+        "clamped_drivers": [],
         "all_targets_zero_clamped": false,
         "plan_sign_intent": 0,
         "plan_sign_floor_zeroed": false,
@@ -2875,9 +2846,9 @@
       },
       "site_totals": {
         "battery_current_w": -2965,
-        "battery_target_sum_w": -5000,
+        "battery_target_sum_w": -4703,
         "raw_grid_w": 3476,
-        "projected_grid_w": 1441
+        "projected_grid_w": 1738
       }
     },
     {
@@ -2941,7 +2912,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": false,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -2964,12 +2934,12 @@
       "per_driver_targets": [
         {
           "driver": "pixii",
-          "target_w": 196.83168316831683,
+          "target_w": 120.17326732673267,
           "clamped": false
         },
         {
           "driver": "sungrow",
-          "target_w": 598.3683168316832,
+          "target_w": 365.3267326732673,
           "clamped": false
         }
       ],
@@ -2990,9 +2960,9 @@
       },
       "site_totals": {
         "battery_current_w": -1063,
-        "battery_target_sum_w": 795.2,
+        "battery_target_sum_w": 485.5,
         "raw_grid_w": -3097,
-        "projected_grid_w": -1238.8
+        "projected_grid_w": -1548.5
       }
     },
     {
@@ -3035,7 +3005,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": false,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -3060,7 +3029,7 @@
         },
         {
           "driver": "sungrow",
-          "target_w": -394.6575342465753,
+          "target_w": -642,
           "clamped": false
         }
       ],
@@ -3083,9 +3052,9 @@
       },
       "site_totals": {
         "battery_current_w": 1910,
-        "battery_target_sum_w": -394.6575342465753,
+        "battery_target_sum_w": -642,
         "raw_grid_w": 5104,
-        "projected_grid_w": 2799.3424657534247
+        "projected_grid_w": 2552
       }
     },
     {
@@ -3146,7 +3115,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -3181,12 +3149,12 @@
         },
         {
           "driver": "pixii",
-          "target_w": 3243.2432432432433,
+          "target_w": 4744.897959183673,
           "clamped": false
         },
         {
           "driver": "sungrow",
-          "target_w": 3113.5135135135138,
+          "target_w": 4555.102040816327,
           "clamped": false
         }
       ],
@@ -3209,9 +3177,9 @@
       },
       "site_totals": {
         "battery_current_w": -4513,
-        "battery_target_sum_w": 6656.756756756757,
+        "battery_target_sum_w": 9600,
         "raw_grid_w": -5457,
-        "projected_grid_w": 5712.756756756757
+        "projected_grid_w": 8656
       }
     },
     {
@@ -3262,7 +3230,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": false,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -3285,7 +3252,7 @@
       "per_driver_targets": [
         {
           "driver": "ferroamp",
-          "target_w": 1728,
+          "target_w": 2099,
           "clamped": false
         },
         {
@@ -3311,9 +3278,9 @@
       },
       "site_totals": {
         "battery_current_w": 3954,
-        "battery_target_sum_w": 1728,
+        "battery_target_sum_w": 2099,
         "raw_grid_w": 3710,
-        "projected_grid_w": 1484
+        "projected_grid_w": 1855
       }
     },
     {
@@ -3374,7 +3341,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": false,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -3394,17 +3360,17 @@
       "per_driver_targets": [
         {
           "driver": "ferroamp",
-          "target_w": -625.1707317073171,
+          "target_w": -856.390243902439,
           "clamped": false
         },
         {
           "driver": "pixii",
-          "target_w": -651.219512195122,
+          "target_w": -892.0731707317073,
           "clamped": false
         },
         {
           "driver": "sungrow",
-          "target_w": -325.609756097561,
+          "target_w": -446.0365853658536,
           "clamped": false
         }
       ],
@@ -3425,9 +3391,9 @@
       },
       "site_totals": {
         "battery_current_w": -5157,
-        "battery_target_sum_w": -1602,
+        "battery_target_sum_w": -2194.5,
         "raw_grid_w": -5925,
-        "projected_grid_w": -2370
+        "projected_grid_w": -2962.5
       }
     },
     {
@@ -3470,7 +3436,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": false,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -3490,7 +3455,7 @@
       "per_driver_targets": [
         {
           "driver": "sungrow",
-          "target_w": -4386.6,
+          "target_w": -3891.5,
           "clamped": false
         }
       ],
@@ -3511,9 +3476,9 @@
       },
       "site_totals": {
         "battery_current_w": -1416,
-        "battery_target_sum_w": -4386.6,
+        "battery_target_sum_w": -3891.5,
         "raw_grid_w": 4951,
-        "projected_grid_w": 1980.3999999999996
+        "projected_grid_w": 2475.5
       }
     },
     {
@@ -3577,7 +3542,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": false,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -3600,12 +3564,12 @@
       "per_driver_targets": [
         {
           "driver": "pixii",
-          "target_w": 729.5049504950495,
+          "target_w": 633.7871287128713,
           "clamped": false
         },
         {
           "driver": "sungrow",
-          "target_w": 2217.6950495049505,
+          "target_w": 1926.7128712871288,
           "clamped": false
         }
       ],
@@ -3626,9 +3590,9 @@
       },
       "site_totals": {
         "battery_current_w": 627,
-        "battery_target_sum_w": 2947.2,
+        "battery_target_sum_w": 2560.5,
         "raw_grid_w": -3867,
-        "projected_grid_w": -1546.8000000000002
+        "projected_grid_w": -1933.5
       }
     },
     {
@@ -3671,7 +3635,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -3793,7 +3756,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": false,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -3818,12 +3780,12 @@
         },
         {
           "driver": "pixii",
-          "target_w": 755.6,
+          "target_w": 676.25,
           "clamped": false
         },
         {
           "driver": "sungrow",
-          "target_w": 755.6,
+          "target_w": 676.25,
           "clamped": false
         }
       ],
@@ -3846,9 +3808,9 @@
       },
       "site_totals": {
         "battery_current_w": 470,
-        "battery_target_sum_w": 1811.1999999999998,
+        "battery_target_sum_w": 1652.5,
         "raw_grid_w": -2365,
-        "projected_grid_w": -1023.8000000000002
+        "projected_grid_w": -1182.5
       }
     },
     {
@@ -3899,7 +3861,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": false,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -3927,7 +3888,7 @@
         },
         {
           "driver": "sungrow",
-          "target_w": -4104,
+          "target_w": -3840.5,
           "clamped": false
         }
       ],
@@ -3950,9 +3911,9 @@
       },
       "site_totals": {
         "battery_current_w": -2523,
-        "battery_target_sum_w": -4104,
+        "battery_target_sum_w": -3840.5,
         "raw_grid_w": 2635,
-        "projected_grid_w": 1054
+        "projected_grid_w": 1317.5
       }
     },
     {
@@ -4013,7 +3974,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": false,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -4033,17 +3993,17 @@
       "per_driver_targets": [
         {
           "driver": "ferroamp",
-          "target_w": -1368.1020134228188,
+          "target_w": -1498.0671140939598,
           "clamped": false
         },
         {
           "driver": "pixii",
-          "target_w": -864.0644295302012,
+          "target_w": -946.1476510067114,
           "clamped": false
         },
         {
           "driver": "sungrow",
-          "target_w": -450.03355704697987,
+          "target_w": -492.7852348993289,
           "clamped": false
         }
       ],
@@ -4064,9 +4024,9 @@
       },
       "site_totals": {
         "battery_current_w": -4211,
-        "battery_target_sum_w": -2682.2,
+        "battery_target_sum_w": -2937,
         "raw_grid_w": -2548,
-        "projected_grid_w": -1019.1999999999998
+        "projected_grid_w": -1274
       }
     },
     {
@@ -4109,7 +4069,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": false,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -4129,7 +4088,7 @@
       "per_driver_targets": [
         {
           "driver": "sungrow",
-          "target_w": -4048.8,
+          "target_w": -3735,
           "clamped": false
         }
       ],
@@ -4150,9 +4109,9 @@
       },
       "site_totals": {
         "battery_current_w": -2166,
-        "battery_target_sum_w": -4048.8,
+        "battery_target_sum_w": -3735,
         "raw_grid_w": 3138,
-        "projected_grid_w": 1255.1999999999998
+        "projected_grid_w": 1569
       }
     },
     {
@@ -4216,7 +4175,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -4320,7 +4278,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": false,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -4345,7 +4302,7 @@
         },
         {
           "driver": "sungrow",
-          "target_w": -470.1485148514852,
+          "target_w": -1458,
           "clamped": false
         }
       ],
@@ -4368,9 +4325,9 @@
       },
       "site_totals": {
         "battery_current_w": 749,
-        "battery_target_sum_w": -470.1485148514852,
+        "battery_target_sum_w": -1458,
         "raw_grid_w": 4414,
-        "projected_grid_w": 3194.8514851485147
+        "projected_grid_w": 2207
       }
     },
     {
@@ -4431,7 +4388,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": false,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -4456,12 +4412,12 @@
         },
         {
           "driver": "pixii",
-          "target_w": 2571.3698630136983,
+          "target_w": 3374.2346938775513,
           "clamped": false
         },
         {
           "driver": "sungrow",
-          "target_w": 2468.5150684931505,
+          "target_w": 3239.2653061224487,
           "clamped": false
         }
       ],
@@ -4484,9 +4440,9 @@
       },
       "site_totals": {
         "battery_current_w": 3939,
-        "battery_target_sum_w": 5339.884931506849,
+        "battery_target_sum_w": 6913.5,
         "raw_grid_w": -5949,
-        "projected_grid_w": -4548.115068493151
+        "projected_grid_w": -2974.5
       }
     },
     {
@@ -4537,7 +4493,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": false,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -4560,7 +4515,7 @@
       "per_driver_targets": [
         {
           "driver": "ferroamp",
-          "target_w": 769.5999999999999,
+          "target_w": 1048.5,
           "clamped": false
         },
         {
@@ -4586,9 +4541,9 @@
       },
       "site_totals": {
         "battery_current_w": 2443,
-        "battery_target_sum_w": 769.5999999999999,
+        "battery_target_sum_w": 1048.5,
         "raw_grid_w": 2789,
-        "projected_grid_w": 1115.6
+        "projected_grid_w": 1394.5
       }
     },
     {
@@ -4649,7 +4604,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": false,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -4674,12 +4628,12 @@
         },
         {
           "driver": "pixii",
-          "target_w": 1841.7,
+          "target_w": 1732,
           "clamped": false
         },
         {
           "driver": "sungrow",
-          "target_w": 1841.7,
+          "target_w": 1732,
           "clamped": false
         }
       ],
@@ -4702,9 +4656,9 @@
       },
       "site_totals": {
         "battery_current_w": 2367,
-        "battery_target_sum_w": 3683.4,
+        "battery_target_sum_w": 3464,
         "raw_grid_w": -2194,
-        "projected_grid_w": -877.5999999999999
+        "projected_grid_w": -1097
       }
     },
     {
@@ -4747,7 +4701,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -4866,7 +4819,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": false,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -4889,12 +4841,12 @@
       "per_driver_targets": [
         {
           "driver": "pixii",
-          "target_w": 3996.8,
+          "target_w": 3765.25,
           "clamped": false
         },
         {
           "driver": "sungrow",
-          "target_w": 3996.8,
+          "target_w": 3765.25,
           "clamped": false
         }
       ],
@@ -4915,9 +4867,9 @@
       },
       "site_totals": {
         "battery_current_w": 5215,
-        "battery_target_sum_w": 7993.6,
+        "battery_target_sum_w": 7530.5,
         "raw_grid_w": -4631,
-        "projected_grid_w": -1852.3999999999996
+        "projected_grid_w": -2315.5
       }
     },
     {
@@ -4960,7 +4912,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": false,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -4980,12 +4931,12 @@
       "per_driver_targets": [
         {
           "driver": "ferroamp",
-          "target_w": 956.5808219178083,
+          "target_w": 1294.0273972602738,
           "clamped": false
         },
         {
           "driver": "sungrow",
-          "target_w": 498.21917808219183,
+          "target_w": 673.972602739726,
           "clamped": false
         }
       ],
@@ -5006,9 +4957,9 @@
       },
       "site_totals": {
         "battery_current_w": 4534,
-        "battery_target_sum_w": 1454.8000000000002,
+        "battery_target_sum_w": 1967.9999999999998,
         "raw_grid_w": 5132,
-        "projected_grid_w": 2052.8
+        "projected_grid_w": 2566
       }
     },
     {
@@ -5069,7 +5020,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": false,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -5094,12 +5044,12 @@
         },
         {
           "driver": "pixii",
-          "target_w": 995.8045977011494,
+          "target_w": 1343.8775510204082,
           "clamped": false
         },
         {
           "driver": "sungrow",
-          "target_w": 955.9724137931034,
+          "target_w": 1290.1224489795918,
           "clamped": false
         }
       ],
@@ -5122,9 +5072,9 @@
       },
       "site_totals": {
         "battery_current_w": 277,
-        "battery_target_sum_w": 2251.7770114942527,
+        "battery_target_sum_w": 2934,
         "raw_grid_w": -5314,
-        "projected_grid_w": -3339.2229885057473
+        "projected_grid_w": -2657
       }
     },
     {
@@ -5175,7 +5125,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": false,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -5203,7 +5152,7 @@
         },
         {
           "driver": "sungrow",
-          "target_w": -2006.4,
+          "target_w": -1805,
           "clamped": false
         }
       ],
@@ -5226,9 +5175,9 @@
       },
       "site_totals": {
         "battery_current_w": -798,
-        "battery_target_sum_w": -2006.4,
+        "battery_target_sum_w": -1805,
         "raw_grid_w": 2014,
-        "projected_grid_w": 805.5999999999999
+        "projected_grid_w": 1007
       }
     },
     {
@@ -5289,7 +5238,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -5397,7 +5345,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": false,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -5417,7 +5364,7 @@
       "per_driver_targets": [
         {
           "driver": "sungrow",
-          "target_w": 1530.1999999999998,
+          "target_w": 1875,
           "clamped": false
         }
       ],
@@ -5438,9 +5385,9 @@
       },
       "site_totals": {
         "battery_current_w": 3599,
-        "battery_target_sum_w": 1530.1999999999998,
+        "battery_target_sum_w": 1875,
         "raw_grid_w": 3448,
-        "projected_grid_w": 1379.1999999999998
+        "projected_grid_w": 1724
       }
     },
     {
@@ -5504,7 +5451,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": false,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -5527,12 +5473,12 @@
       "per_driver_targets": [
         {
           "driver": "pixii",
-          "target_w": -1173.5,
+          "target_w": -1471.75,
           "clamped": false
         },
         {
           "driver": "sungrow",
-          "target_w": -1173.5,
+          "target_w": -1471.75,
           "clamped": false
         }
       ],
@@ -5553,9 +5499,9 @@
       },
       "site_totals": {
         "battery_current_w": -5926,
-        "battery_target_sum_w": -2347,
+        "battery_target_sum_w": -2943.5,
         "raw_grid_w": -5965,
-        "projected_grid_w": -2386
+        "projected_grid_w": -2982.5
       }
     },
     {
@@ -5598,7 +5544,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": false,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -5623,13 +5568,14 @@
         },
         {
           "driver": "sungrow",
-          "target_w": -2248.567741935484,
-          "clamped": false
+          "target_w": -5000,
+          "clamped": true
         }
       ],
       "clamp_attributions": {
         "clamped_drivers": [
-          "ferroamp"
+          "ferroamp",
+          "sungrow"
         ],
         "all_targets_zero_clamped": false,
         "plan_sign_intent": 0,
@@ -5646,9 +5592,9 @@
       },
       "site_totals": {
         "battery_current_w": -4724,
-        "battery_target_sum_w": -2248.567741935484,
+        "battery_target_sum_w": -5000,
         "raw_grid_w": 1808,
-        "projected_grid_w": 4283.432258064517
+        "projected_grid_w": 1532
       }
     },
     {
@@ -5709,7 +5655,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": false,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -5734,12 +5679,12 @@
         },
         {
           "driver": "pixii",
-          "target_w": 405,
+          "target_w": 374.75,
           "clamped": false
         },
         {
           "driver": "sungrow",
-          "target_w": 405,
+          "target_w": 374.75,
           "clamped": false
         }
       ],
@@ -5762,9 +5707,9 @@
       },
       "site_totals": {
         "battery_current_w": 222,
-        "battery_target_sum_w": 1110,
+        "battery_target_sum_w": 1049.5,
         "raw_grid_w": -1655,
-        "projected_grid_w": -767
+        "projected_grid_w": -827.5
       }
     },
     {
@@ -5815,7 +5760,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -5940,7 +5884,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": false,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -5970,7 +5913,7 @@
         },
         {
           "driver": "sungrow",
-          "target_w": 2200.09900990099,
+          "target_w": 3423,
           "clamped": false
         }
       ],
@@ -5994,9 +5937,9 @@
       },
       "site_totals": {
         "battery_current_w": 6096,
-        "battery_target_sum_w": 7200.0990099009905,
+        "battery_target_sum_w": 8423,
         "raw_grid_w": -4654,
-        "projected_grid_w": -3549.9009900990095
+        "projected_grid_w": -2327
       }
     },
     {
@@ -6039,7 +5982,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": false,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -6059,7 +6001,7 @@
       "per_driver_targets": [
         {
           "driver": "sungrow",
-          "target_w": -4386.8,
+          "target_w": -4014,
           "clamped": false
         }
       ],
@@ -6080,9 +6022,9 @@
       },
       "site_totals": {
         "battery_current_w": -2150,
-        "battery_target_sum_w": -4386.8,
+        "battery_target_sum_w": -4014,
         "raw_grid_w": 3728,
-        "projected_grid_w": 1491.1999999999998
+        "projected_grid_w": 1864
       }
     },
     {
@@ -6146,7 +6088,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": false,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -6169,12 +6110,12 @@
       "per_driver_targets": [
         {
           "driver": "pixii",
-          "target_w": -1335.3174603174602,
+          "target_w": -1435.515873015873,
           "clamped": false
         },
         {
           "driver": "sungrow",
-          "target_w": -2029.6825396825395,
+          "target_w": -2181.9841269841268,
           "clamped": false
         }
       ],
@@ -6195,9 +6136,9 @@
       },
       "site_totals": {
         "battery_current_w": -4880,
-        "battery_target_sum_w": -3365,
+        "battery_target_sum_w": -3617.5,
         "raw_grid_w": -2525,
-        "projected_grid_w": -1010
+        "projected_grid_w": -1262.5
       }
     },
     {
@@ -6240,7 +6181,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": false,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -6265,7 +6205,7 @@
         },
         {
           "driver": "sungrow",
-          "target_w": -1814.5,
+          "target_w": -3067,
           "clamped": false
         }
       ],
@@ -6288,9 +6228,9 @@
       },
       "site_totals": {
         "battery_current_w": -257,
-        "battery_target_sum_w": -1814.5,
+        "battery_target_sum_w": -3067,
         "raw_grid_w": 5620,
-        "projected_grid_w": 4062.5
+        "projected_grid_w": 2810
       }
     },
     {
@@ -6351,7 +6291,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -6386,18 +6325,19 @@
         },
         {
           "driver": "pixii",
-          "target_w": 1920,
+          "target_w": 4300,
           "clamped": false
         },
         {
           "driver": "sungrow",
-          "target_w": 3840,
-          "clamped": false
+          "target_w": 5000,
+          "clamped": true
         }
       ],
       "clamp_attributions": {
         "clamped_drivers": [
-          "ferroamp"
+          "ferroamp",
+          "sungrow"
         ],
         "all_targets_zero_clamped": false,
         "plan_sign_intent": 1,
@@ -6414,9 +6354,9 @@
       },
       "site_totals": {
         "battery_current_w": -3067,
-        "battery_target_sum_w": 6060,
+        "battery_target_sum_w": 9600,
         "raw_grid_w": -3266,
-        "projected_grid_w": 5861
+        "projected_grid_w": 9401
       }
     }
   ]

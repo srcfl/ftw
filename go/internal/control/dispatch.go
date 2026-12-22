@@ -407,7 +407,7 @@ type State struct {
 	// with SoC headroom would have used.
 	EVCurtailHeadroomW float64
 	// BatteryCoversEV lets the battery discharge into the EV. Off, EV
-	// load is taken out of the meter before the PI so the battery does
+	// load is taken out of the meter before the loop so the battery does
 	// not feed the car. Either way the car comes before battery charge:
 	// the battery charges only from the surplus the car leaves.
 	BatteryCoversEV bool
@@ -473,8 +473,15 @@ type State struct {
 	// only device input the EV hard limit and the EV/battery split use.
 	batteryCommands map[string]commandLog
 	// batteryReadings is each battery's own reading at our last commands,
-	// for the power the site meter may not show yet (unshownBatteryW).
+	// for the power the site meter may not show yet (unshownBatteryW,
+	// batterySpan).
 	batteryReadings map[string]commandLog
+	// unbattedW is what the site draws without its batteries, nil before the
+	// first reading (observeUnbattedW).
+	unbattedW *float64
+	// fleetReadings is the batteries' summed readings, from the one the site
+	// meter has reached (meterReached) to the latest.
+	fleetReadings commandLog
 	// batteryFuseRelief is the discharge the fuse guard added to each
 	// battery's last dispatched command (forceFuseDischarge). It ends once
 	// the site fits without it, so an EV rise or start never counts it as
@@ -487,8 +494,9 @@ type State struct {
 	// the meter against (phaseUnresponsive).
 	phaseResponse phaseResponse
 
-	// PI controller (outer, site-level)
-	PI *PIController
+	// Gain is how much of the way to the wanted battery power one reactive
+	// tick goes, 0..1 (site.gain).
+	Gain float64
 	// meterClampLogged records that the live-meter clamp was already
 	// reported, so it is logged when it engages rather than every tick.
 	meterClampLogged bool
@@ -503,7 +511,7 @@ type State struct {
 	SlewRateW float64
 	// SlewEnabled gates the per-cycle ramp limiter. Disabled = trust
 	// the inverter's internal ramp control entirely (commands jump to
-	// the PI's computed target). See Site.SlewEnabled in config for
+	// the loop's target). See Site.SlewEnabled in config for
 	// the operator-facing rationale.
 	SlewEnabled          bool
 	MinDispatchIntervalS int
@@ -539,7 +547,7 @@ type State struct {
 
 	// PVSurplusAbsorbThresholdW is the dead-band on the absorber: how
 	// much live export beyond plan we tolerate before charging the
-	// battery instead. Defaults to 100 W (smaller than the PI
+	// battery instead. Defaults to 100 W (smaller than the reactive
 	// deadband, but large enough to ignore meter quantisation noise).
 	// Consulted whenever either the operator or planner enables absorption.
 	PVSurplusAbsorbThresholdW float64
@@ -1074,8 +1082,6 @@ func planDirectiveForIntent(state *State) (SlotDirective, bool) {
 
 // NewState creates default control state (port of Rust ControlState::new).
 func NewState(gridTargetW, gridToleranceW float64, siteMeter string) *State {
-	pi := NewPI(0.5, 0.1, 3000, 10000)
-	pi.Setpoint = gridTargetW
 	return &State{
 		Mode:                 ModeSelfConsumption,
 		GridTargetW:          gridTargetW,
@@ -1083,7 +1089,7 @@ func NewState(gridTargetW, gridToleranceW float64, siteMeter string) *State {
 		SiteMeterDriver:      siteMeter,
 		PeakLimitW:           5000,
 		EVChargingW:          0,
-		PI:                   pi,
+		Gain:                 0.5,
 		SlewRateW:            500,
 		SlewEnabled:          true,
 		MinDispatchIntervalS: 5,
@@ -1101,18 +1107,17 @@ func (s *State) now() time.Time {
 	return time.Now()
 }
 
-// SetGridTarget updates both the state and the PI setpoint.
+// SetGridTarget sets the grid power the reactive loop holds.
 func (s *State) SetGridTarget(w float64) {
 	s.GridTargetW = w
-	s.PI.Setpoint = w
 }
 
 // CheckGridTarget rejects a grid target an operator may not set: one that is
-// not a number, or one past the fuse in either direction, which the PI would
+// not a number, or one past the fuse in either direction, which the loop would
 // chase and the fuse guard would hold back on every tick. An undescribed
 // fuse checks only that the target is finite. Callers hold the control mutex.
 func (s *State) CheckGridTarget(w float64) error {
-	// NaN fails every comparison below, and as a setpoint it poisons the PI.
+	// NaN fails every comparison below, and as a target it poisons every order.
 	if math.IsNaN(w) || math.IsInf(w, 0) {
 		return fmt.Errorf("grid_target_w must be a finite number, got %v", w)
 	}
@@ -1349,9 +1354,8 @@ func ComputeDispatch(
 		}
 	}
 	if manualHoldActive {
-		// Reset PI + slot accumulators so reverting to a planner mode
+		// Reset the slot accumulators so reverting to a planner mode
 		// after the hold expires doesn't read stale state.
-		state.PI.Reset()
 		resetEnergyDispatchBookkeeping(state)
 		state.PlanStale = false
 		// The grid target stays as it was: nothing below reads it during a
@@ -1391,7 +1395,7 @@ func ComputeDispatch(
 				// to *cover load* — no export was anticipated. Locking discharge
 				// at the planned rate then exports any forecast-load undershoot
 				// at the spot price the operator later buys back at consumer
-				// price. Reactive PI on grid=0 fixes both directions: load
+				// price. The reactive loop on grid=0 fixes both directions: load
 				// undershoot backs off; load overshoot ramps further. The
 				// passive_arbitrage variant of this carve-out already covers
 				// passive cover-load discharge (BatteryEnergyWh <= idleWh
@@ -1399,7 +1403,7 @@ func ComputeDispatch(
 				const coverLoadExportToleranceW = 100.0
 				// Both planner modes can plan a discharge slot whose purpose
 				// is to *cover load* (not to export at peak price); both need
-				// reactive PI on grid=0 when the forecast load is wrong.
+				// the reactive loop on grid=0 when the forecast load is wrong.
 				coverLoadDischargeSlot = dir.HasPlannedGridW &&
 					dir.intentEnergyWh() < -idleWhGate &&
 					dir.PlannedGridW > -coverLoadExportToleranceW
@@ -1480,11 +1484,24 @@ func ComputeDispatch(
 	var meterClampActive bool
 	defer func() { state.meterClampLogged = meterClampActive }()
 
+	// The reactive loop answers the meter. A manual hold and a planned slot
+	// set the battery's power themselves.
+	reactive := !useEnergyPath && !manualHoldActive
+
 	// ---- Read site meter ----
 	rawGridW := 0.0
 	siteMeter := store.Get(state.SiteMeterDriver, telemetry.DerMeter)
 	if siteMeter != nil {
 		rawGridW = siteMeter.SmoothedW
+	}
+	// Smoothing is one more delay between a battery's move and the meter that
+	// shows it: the reactive loop takes the sample itself.
+	smoothedGridW, sampleGridW := rawGridW, rawGridW
+	if w, _, ok := store.OnlineMeterW(state.SiteMeterDriver); ok {
+		sampleGridW = w
+	}
+	if reactive {
+		rawGridW = sampleGridW
 	}
 	meterHeld := state.siteMeterHeld(siteMeter)
 	// A repeat that ignores FTW's own move is no new sample either.
@@ -1506,7 +1523,7 @@ func ComputeDispatch(
 	// Self (manual) is the plain site-meter controller: EV charging stays in
 	// the signal, so the battery chases raw site import/export even when
 	// BatteryCoversEV is off. Planner and other manual modes keep the opt-in
-	// EV policy. Surplus-only limits Self later, after PI, so charging still
+	// EV policy. Surplus-only limits Self later, after the loop, so charging still
 	// follows real meter export while discharge stops at the house load. V2X
 	// discharge keeps its old opt-in guard so Self does not fill the home
 	// battery from a car by default.
@@ -1604,9 +1621,20 @@ func ComputeDispatch(
 	// ---- Sum of battery current power (site-signed) ----
 	// Used by both paths: the reactive one takes (currentTotal + correction);
 	// the energy path computes correction as (desired_total - currentTotal).
-	var currentTotal float64
+	var readTotalW float64
 	for _, b := range onlineBats {
-		currentTotal += b.currentW
+		readTotalW += b.currentW
+	}
+	currentTotal := readTotalW
+	fleet := state.fleetSpan(store, onlineBats)
+	if siteMeter != nil {
+		state.observeUnbattedW(gridW+sampleGridW-rawGridW, fleet, meterHeld)
+		if reactive {
+			// Here it is the battery power the meter was read at, so the
+			// meter less currentTotal is the site alone also while the
+			// battery moves.
+			currentTotal = gridW - *state.unbattedW
+		}
 	}
 	// Without the car the meter may show export the car is using. Where
 	// the battery would charge, it sees the meter with the car instead:
@@ -1623,12 +1651,12 @@ func ComputeDispatch(
 	// authoritative. The DP picked idle here on purpose — when actual
 	// conditions diverge upward in PV (or downward in load) such that the
 	// baseline-grid-with-battery-at-zero shows export, sustain the DP's
-	// "don't charge" choice rather than letting reactive PI swallow it.
+	// "don't charge" choice rather than letting the reactive loop swallow it.
 	// baselineGridW removes the batteries' current contribution from the
 	// live meter, from telemetry instead of the (possibly-stale) plan.
 	// Extended to cover-load discharge slots too (#379 follow-up): a
 	// planned-discharge slot whose forecast load doesn't materialise must
-	// not turn into "absorb the live PV surplus" via reactive PI on grid=0.
+	// not turn into "absorb the live PV surplus" via the reactive loop on grid=0.
 	// Battery stays at 0 in both directions for the slot — neither
 	// reactive charge from PV nor force-export discharge.
 	arbitrageFamilyIdleLiveExportGate := false
@@ -1655,9 +1683,9 @@ func ComputeDispatch(
 	switch {
 	case manualHoldActive:
 		// Drive the aggregate battery toward the operator's setpoint.
-		// PI was already reset above; deadband is intentionally skipped
-		// so even small setpoints are honoured exactly. Slew, SoC clamps,
-		// and the fuse guard still apply downstream.
+		// The deadband is intentionally skipped so even small setpoints are
+		// honoured exactly. Slew, SoC clamps, and the fuse guard still apply
+		// downstream.
 		target := manualHold.PowerW
 		if manualHold.HouseOnly && target < 0 {
 			// No more than the house draws, at the top of the dead band as
@@ -1748,15 +1776,8 @@ func ComputeDispatch(
 		if remainingS > 0.5 {
 			targetTotalW = remainingWh * 3600.0 / remainingS
 		}
-		// Grid target is a pure observation on this path — useful for UI
-		// and API, not driving PI. Use SetGridTarget so both
-		// GridTargetW *and* PI.Setpoint move to 0 in lockstep: if the
-		// operator later switches out of a planner mode, the reactive
-		// path's PI.Update would otherwise compute error against a
-		// stale setpoint while deadband/error checks use the synced
-		// GridTargetW, producing wrong corrections.
+		// The grid target is only for the UI and the API on this path.
 		state.SetGridTarget(0)
-		state.PI.Reset()
 
 		// With BatteryCoversEV off, discharge stops at the house. Idle
 		// charger noise under evActiveThresholdW must not trip this, or
@@ -1852,7 +1873,7 @@ func ComputeDispatch(
 
 		totalCorrection = targetTotalW - currentTotal
 	default:
-		// Reactive path: the PI chases a grid target. Used by:
+		// Reactive path: the loop holds a grid target. Used by:
 		//   - manual modes (self_consumption, peak_shaving)
 		//   - planner modes in an idle or cover-load slot, or without a
 		//     fresh plan
@@ -1865,10 +1886,10 @@ func ComputeDispatch(
 			anyAtHardFloorDischarging(onlineBats, state.PrevTargets) ||
 			anyBlockedBatteryCharging(onlineBats, noSelfCharge)
 
-		// The PI acts on the meter alone. A held sample carries no new
-		// error, so hold the targets and do not integrate it again. When
-		// a battery breaks a limit, skip the PI with no correction; the
-		// clamps, holdTowardZero and the safety pipeline then cut it.
+		// The loop acts on the meter alone. A held sample carries no new
+		// error, so hold the targets. When a battery breaks a limit, skip
+		// the loop with no correction; the clamps, holdTowardZero and the
+		// safety pipeline then cut it.
 		if meterHeld {
 			if !batteryBreaksLimit {
 				return fuseSaverEarlyExit(store, state, driverCapacities, fuseMaxW)
@@ -1879,8 +1900,8 @@ func ComputeDispatch(
 
 		// Surplus-only EV reserve (reactive path): when an EV
 		// under a surplus_only loadpoint is connected, bias the grid
-		// signal so the PI leaves `reserveRemaining` of export untouched
-		// for the EV. Without this, the PI drives gridW→0 by absorbing
+		// signal so the loop leaves `reserveRemaining` of export untouched
+		// for the EV. Without this, the loop drives gridW→0 by absorbing
 		// every kW of surplus into the battery and the EV controller
 		// (which polls a separate surplus number) sees nothing left to
 		// claim — flap mode. The bias is only applied to the self-
@@ -1889,7 +1910,7 @@ func ComputeDispatch(
 		//
 		// Three regions:
 		//   gridW < -reserveRemaining: exporting MORE than the reserve.
-		//     Bias so PI absorbs only the excess (export beyond reserve).
+		//     Bias so the loop absorbs only the excess (export beyond reserve).
 		//     biasedGridW = gridW + reserveRemaining (still negative).
 		//   -reserveRemaining <= gridW <= 0: exporting within the reserve.
 		//     Idle the battery — let the EV claim the export. biasedGridW=0.
@@ -1897,13 +1918,13 @@ func ComputeDispatch(
 		//     household imports normally (the EV isn't drawing on
 		//     surplus_only, so there's no double-counting concern).
 		// A naive bias of `gridW + reserve` over the whole range would
-		// flip sign in the within-reserve band and tell the PI to
+		// flip sign in the within-reserve band and tell the loop to
 		// DISCHARGE battery into the EV's reserved export space — the
 		// opposite of what we want.
 		biasedGridW := gridW
 		// Only bias the grid signal (hold export back for the EV) when the EV
 		// can actually use the reserve. When it can't — stopped AND surplus
-		// below its start power — leave biasedGridW = gridW so the PI sees the
+		// below its start power — leave biasedGridW = gridW so the loop sees the
 		// real export and the home battery absorbs the surplus instead of
 		// reserving it for an EV that can't take it. Mirrors the charge
 		// ceiling's evCanUseReserve() release so both hold-backs lift together.
@@ -1931,14 +1952,7 @@ func ComputeDispatch(
 			// the battery: the import a battery holds under the limit would
 			// otherwise read as no peak, and stopping there would bring the
 			// peak back.
-			siteW := gridW - currentTotal
-			wantW := 0.0
-			if siteW > state.PeakLimitW {
-				wantW = state.PeakLimitW - siteW
-			} else if siteW < 0 {
-				wantW = -siteW
-			}
-			errW = currentTotal - wantW
+			errW = currentTotal - state.peakShavingW(gridW-currentTotal)
 		default:
 			errW = biasedGridW - activeGridTargetW
 		}
@@ -1952,7 +1966,7 @@ func ComputeDispatch(
 		// reserve kicked in. Returning nil here would leave the battery
 		// stuck at that previous level, defeating the whole point of
 		// the reserve. Falling through forces a fresh dispatch that
-		// drives the battery toward 0 (or the post-PI cap below).
+		// drives the battery toward 0 (or the cap below).
 		//
 		// The charge-side clause is the mirror of the discharge one on
 		// the line above it, and it is here for the same reason: a
@@ -1982,70 +1996,20 @@ func ComputeDispatch(
 			return fuseSaverEarlyExit(store, state, driverCapacities, fuseMaxW)
 		}
 
-		// Outer PI — drives total correction we want across all batteries.
-		// Site convention: gridW positive = too much import. Modes that may
-		// discharge ask batteries for negative power; planner idle/charge
-		// slots floor that negative target to 0 below.
-		// PI setpoint = activeGridTargetW, measurement = gridW.
-		// For PeakShaving we feed a slightly different measurement so the same PI works.
-		var piMeasurement float64
-		if effectiveMode == ModePeakShaving {
-			piMeasurement = state.GridTargetW + errW
-		} else {
-			piMeasurement = biasedGridW
+		// The batteries answer the site's own draw (observeUnbattedW). Each
+		// order goes gain of the way there from the nearest power they may
+		// already have.
+		wantW := currentTotal - errW
+		fromW := fleet.nearest(wantW)
+		targetTotal := wantW
+		// The rest of a move that would end inside the deadband goes at once:
+		// the next tick would leave it there.
+		if restW := (1 - math.Min(state.Gain, 1)) * (wantW - fromW); math.Abs(restW) >= state.GridToleranceW {
+			targetTotal -= restW
 		}
-		prevPISetpoint := state.PI.Setpoint
-		if effectiveMode != ModePeakShaving {
-			state.PI.Setpoint = activeGridTargetW
-		}
-		out := state.PI.Update(piMeasurement)
-		state.PI.Setpoint = prevPISetpoint
-		totalCorrection = out.Output
-
-		// The live error sets magnitude. idealTarget is currentTotal - errW.
-		// A move the wrong way is integrator windup: hold and decay.
-		// On 2026-05-25 that windup lasted about 3 minutes after sunrise.
-		// Capping by errW alone stuck the battery at the current error
-		// whenever house load exceeded it (PR #276).
-		targetTotal := currentTotal + totalCorrection
-		idealTarget := currentTotal - errW
-		// correctionDir = sign(targetTotal − currentTotal); needs to
-		// match sign(idealTarget − currentTotal) = sign(−errW). When
-		// they disagree, PI is moving the wrong way (windup). Use a
-		// small epsilon so PI noise near zero doesn't classify as
-		// "wrong direction".
-		const wrongDirEpsW = 1.0
-		correctionDir := targetTotal - currentTotal
-		var allowed float64
-		switch {
-		case errW > 0 && correctionDir > wrongDirEpsW:
-			// Importing but PI wants to charge — wrong-direction windup.
-			allowed = currentTotal
-			// Actively unwind the integral. Without this the integral
-			// stays load-bearing in the wrong direction across every
-			// subsequent cycle and the controller is "stuck" until the
-			// next opposite-signed error happens to drain it naturally
-			// — that took ~3 min during the 2026-05-25 morning sunrise
-			// after the prior evening's mode-switch windup. Decay to
-			// half each cycle the clamp fires.
-			state.PI.DecayIntegral(0.5)
-		case errW < 0 && correctionDir < -wrongDirEpsW:
-			// Exporting but PI wants to discharge — wrong-direction windup.
-			allowed = currentTotal
-			state.PI.DecayIntegral(0.5)
-		case errW > 0 && targetTotal < idealTarget:
-			// Importing: discharge needed. PI wants more than will land
-			// us on target — cap so we don't punch through into export.
-			allowed = idealTarget
-		case errW < 0 && targetTotal > idealTarget:
-			// Exporting: charge needed. PI wants more than will land us
-			// on target — cap so we don't punch through into import.
-			allowed = idealTarget
-		default:
-			allowed = targetTotal
-		}
+		allowed := targetTotal
 		// A battery that may not export cuts a discharge that exports, in
-		// one tick and past the slew limit. The PI moves half the error a
+		// one tick and past the slew limit. The loop moves half the error a
 		// tick and the slew limit, 500 W a tick from the setup guide, so
 		// each drop in house load sold battery energy for half a minute.
 		// The cut reads the latest samples: smoothing shows about three
@@ -2059,7 +2023,7 @@ func ComputeDispatch(
 		// feeds that car keeps its ramp, which after a restart holds a
 		// phase under the fuse while the car rises. The cut adds import
 		// up to the grid target and stops at 0 W: charging from surplus
-		// keeps the PI and the slew limit.
+		// keeps the gain and the slew limit.
 		if meterNowW, batteryNowW, live := latestMeterAndFleetW(store, state.SiteMeterDriver, onlineBats); live &&
 			state.Mode.batteryMayNotExport() && effectiveMode == ModeSelfConsumption &&
 			errW < 0 && currentTotal < 0 {
@@ -2081,7 +2045,6 @@ func ComputeDispatch(
 			slog.Log(context.Background(), level, "dispatch: meter clamp reduced battery target",
 				"requested_total_w", targetTotal,
 				"clamped_total_w", allowed,
-				"ideal_target_w", idealTarget,
 				"grid_w", gridW,
 				"grid_target_w", activeGridTargetW,
 				"err_w", errW,
@@ -2091,20 +2054,17 @@ func ComputeDispatch(
 		}
 		totalCorrection = allowed - currentTotal
 		// The house alone has surplus, so a discharge would feed the
-		// car. Stop it now rather than over several PI steps.
+		// car. Stop it now rather than over several ticks.
 		if gridW > noCarGridW && currentTotal+totalCorrection < 0 {
 			totalCorrection = -currentTotal
 		}
 
 		// Surplus-only EV reserve cap: stack on top of the meter clamp.
 		// Mirror the energy-path cap so the battery target on the
-		// reactive path also respects the EV reserve. The PI bias
-		// above tries to steer the integrator the right way, but PI
-		// windup, deadband interaction, and the slow integrator unwind
-		// would otherwise leave the battery on a stale charge command
-		// for tens of seconds — long enough to starve the EV. The meter
-		// clamp above caps "don't overshoot GridTargetW"; this cap is
-		// tighter when EV reserve is active: "don't charge past
+		// reactive path also respects the EV reserve: the gain and the
+		// deadband would otherwise leave the battery on a stale charge
+		// command long enough to starve the EV. The loop stops at
+		// GridTargetW; this cap is tighter: "don't charge past
 		// pvSurplus minus reserveRemaining" so the EV's promised PV
 		// slice stays unspent.
 		if surplusActive {
@@ -2130,7 +2090,7 @@ func ComputeDispatch(
 			} else if targetTotal2 < 0 && gridW <= 0 {
 				// No-discharge floor: while the EV reserve is active the
 				// battery must never DISCHARGE into an exporting/balanced grid
-				// — that only drains the pack to grid (observed: PI windup +
+				// — that only drains the pack to grid (observed: windup +
 				// the reserve bias drove a 7.5 kW discharge exporting ~4 kW
 				// while PV was <1 kW). Fires only when gridW <= 0; household-
 				// import load coverage (gridW > 0) is left untouched, so this
@@ -2155,7 +2115,7 @@ func ComputeDispatch(
 			}
 		}
 		// Economically replaceable arbitrage idle slot: unlike the default
-		// idle gate, allow reactive PI to absorb a genuine live PV surplus,
+		// idle gate, allow the reactive loop to absorb a genuine live PV surplus,
 		// but never beyond the energy-derived SoC cap the plan supplied. The
 		// same branch still permits discharge when live load is importing.
 		if arbitrageFamilyIdleSlot && arbitrageFamilyIdleAbsorbCapPct > 0 {
@@ -2198,16 +2158,19 @@ func ComputeDispatch(
 	}
 	if !manualHoldActive && tickAt.Before(state.boostCoverUntil) {
 		target := currentTotal + totalCorrection
-		boostAimW := noExportGridAimW(state, currentTotal, gridW, 0)
-		gridAimW := noExportGridAimW(state, currentTotal, gridW, state.GridTargetW)
+		// This goes straight to the target, so it takes the readings as they
+		// are: a car stops faster than the loop's span lets the site move.
+		siteGridW := gridW + smoothedGridW - rawGridW
+		boostAimW := noExportGridAimW(state, readTotalW, siteGridW, 0)
+		gridAimW := noExportGridAimW(state, readTotalW, siteGridW, state.GridTargetW)
 		newTarget := target
-		if boostTotal := currentTotal - (gridW - boostAimW); boostCover && target > boostTotal {
+		if boostTotal := readTotalW - (siteGridW - boostAimW); boostCover && target > boostTotal {
 			newTarget = boostTotal
 			if meterNowW, batteryNowW, live := latestMeterAndFleetW(store, state.SiteMeterDriver, onlineBats); live &&
 				state.Mode.batteryMayNotExport() {
 				newTarget = math.Max(newTarget, math.Min(batteryNowW-(meterNowW-boostAimW), target))
 			}
-		} else if gridTotal := currentTotal - (gridW - gridAimW); !useEnergyPath &&
+		} else if gridTotal := readTotalW - (siteGridW - gridAimW); !useEnergyPath &&
 			state.Mode.IsPlannerMode() && target < gridTotal {
 			newTarget = gridTotal
 		}
@@ -2282,26 +2245,18 @@ func ComputeDispatch(
 	} else {
 		switch effectiveMode {
 		case ModeSelfConsumption, ModePeakShaving:
-			raw = distributeProportional(onlineBats, totalCorrection, groupPV)
+			raw = distributeProportional(onlineBats, currentTotal+totalCorrection-readTotalW, groupPV)
 		}
 	}
 
 	// ---- Slew rate limit per driver ----
 	//
-	// Slew FROM the battery's actual measured output (SmoothedW), not
-	// from the previous command. When the battery can't meet a command
-	// (e.g. SoC at min and commanded to discharge, SoC at max and
-	// commanded to charge, or driver offline), the command stays pinned
-	// far from reality. Using the stored command as the slew anchor then
-	// forces `|target - stale_command| / slew_rate` cycles of ramping
-	// before the direction reverses — a 5 kW stale command with a 500
-	// W/cycle slew at 5 s interval means 50 s of wasted export before
-	// the surplus-absorb starts.
-	//
-	// Using actual-smoothed-W is the truth about where the battery is,
-	// and lets the dispatch pivot immediately when the setpoint reverses.
-	// Falls back to the previous command if no reading is available
-	// (driver just started, or stale telemetry).
+	// Slew from the battery's measured power, not from the last order. An
+	// order the battery cannot meet, at its lowest charge for one, would
+	// otherwise take 50 s to unwind from 5 kW before the direction turns.
+	// A battery that does not follow at all is the other way round: from its
+	// measured power it gets the same order for good, however far that is
+	// from the target (#816). There the nearer of the two is the start.
 	slewPoints := make([]slewFleetPoint, 0, len(raw))
 	for i := range raw {
 		preSlewTarget := raw[i].TargetW
@@ -2309,6 +2264,9 @@ func ComputeDispatch(
 		if r := store.Get(raw[i].Driver, telemetry.DerBattery); r != nil {
 			anchor = r.SmoothedW
 			hasAnchor = true
+			if span := state.batterySpan(store, raw[i].Driver, anchor); !span.follows() {
+				anchor = span.nearest(preSlewTarget)
+			}
 		}
 		if !hasAnchor {
 			slewPoints = append(slewPoints, slewFleetPoint{
@@ -2335,10 +2293,9 @@ func ComputeDispatch(
 			continue
 		}
 		// Slew limiter is opt-out. Both inverter families ramp internally;
-		// disabling the external slew lets PI's computed target reach the
+		// disabling the external slew lets the loop's target reach the
 		// inverter in one cycle, which the inverter then ramps at its own
-		// safe rate. Saves the windup-recovery delay we observed on
-		// 2026-05-25.
+		// safe rate.
 		//
 		// A non-positive rate is the same instruction. It cannot be a ramp
 		// limit: the anchor is the battery's measured power, so a 0 W/cycle
@@ -3439,10 +3396,38 @@ func distributeProportional(bats []batteryInfo, totalCorrection float64, groupPV
 			}
 		}
 		if len(parked) > 0 {
-			return append(splitByCapacityAndPV(capable, desiredTotal, groupPV), parked...)
+			return append(splitWithinLimits(capable, desiredTotal, groupPV), parked...)
 		}
 	}
-	return splitByCapacityAndPV(bats, desiredTotal, groupPV)
+	return splitWithinLimits(bats, desiredTotal, groupPV)
+}
+
+// splitWithinLimits splits desiredTotal and hands what a battery cannot take,
+// at its floor or its power limit, to the ones that can. Left on the grid, a
+// house of 3.1 kW got 1.9 kW from a 5 kW battery beside an empty 3 kW one.
+func splitWithinLimits(bats []batteryInfo, desiredTotal float64, groupPV map[string]float64) []DispatchTarget {
+	out := splitByCapacityAndPV(bats, desiredTotal, groupPV)
+	at := make([]int, len(out)) // where each battery still in the split sits in out
+	for i := range at {
+		at[i] = i
+	}
+	for split := out; len(split) > 0; {
+		var room []batteryInfo
+		var roomAt []int
+		for i, t := range split {
+			out[at[i]] = t
+			if t.Clamped {
+				desiredTotal -= t.TargetW
+			} else {
+				room, roomAt = append(room, bats[at[i]]), append(roomAt, at[i])
+			}
+		}
+		if len(room) == len(split) {
+			break
+		}
+		split, at = splitByCapacityAndPV(room, desiredTotal, groupPV), roomAt
+	}
+	return out
 }
 
 // splitByCapacityAndPV distributes desiredTotal across bats: charging with

@@ -4,158 +4,12 @@ import (
 	"context"
 	"log/slog"
 	"math"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/srcfl/ftw/go/internal/telemetry"
 )
-
-// ---- PI controller ----
-
-func TestPIProducesNegativeOutputWhenGridAboveTarget(t *testing.T) {
-	p := NewPI(0.5, 0.1, 3000, 10000)
-	p.Setpoint = 0
-	// grid = +2000 (too much import)
-	out := p.Update(2000)
-	if out.Output >= 0 {
-		t.Errorf("expected negative correction (→ more discharge), got %f", out.Output)
-	}
-	if out.Error != -2000 {
-		t.Errorf("error should be setpoint-measurement = -2000, got %f", out.Error)
-	}
-}
-
-func TestPIIntegralClampsAtLimit(t *testing.T) {
-	p := NewPI(0, 100, 500, 10000) // only integral term, small limit
-	p.Setpoint = 0
-	// Feed a persistent error far beyond limit
-	for i := 0; i < 100; i++ {
-		p.Update(1000)
-	}
-	out := p.Update(1000)
-	if math.Abs(out.I) > 500.0001 {
-		t.Errorf("integral should be clamped to ±500, got %f", out.I)
-	}
-}
-
-func TestPIReset(t *testing.T) {
-	p := NewPI(0.5, 0.1, 3000, 10000)
-	p.Setpoint = 0
-	for i := 0; i < 10; i++ {
-		p.Update(500)
-	}
-	p.Reset()
-	out := p.Update(0)
-	if out.I != 0 {
-		t.Errorf("integral should be 0 after reset, got %f", out.I)
-	}
-}
-
-// DecayIntegral is the live-system anti-windup escape hatch — wind the
-// integral up to saturation, then call DecayIntegral a few times to verify
-// it drops geometrically toward 0 without snapping it to 0 instantly.
-func TestPIDecayIntegralUnwindsSaturation(t *testing.T) {
-	p := NewPI(0.5, 0.1, 3000, 10000)
-	p.Setpoint = 0
-	// Drive into negative saturation with a sustained positive measurement
-	// (PI's internal err = setpoint - measurement = negative).
-	for i := 0; i < 200; i++ {
-		p.Update(700)
-	}
-	if p.Integral() > -2900 {
-		t.Fatalf("setup: expected integral pinned near -3000 after 200 cycles, got %f", p.Integral())
-	}
-	p.DecayIntegral(0.5)
-	if got := p.Integral(); math.Abs(got-(-1500)) > 1 {
-		t.Errorf("after one 0.5 decay from -3000, integral = %f, want ≈ -1500", got)
-	}
-	p.DecayIntegral(0.5)
-	p.DecayIntegral(0.5)
-	if got := p.Integral(); math.Abs(got-(-375)) > 1 {
-		t.Errorf("after three 0.5 decays from -3000, integral = %f, want ≈ -375", got)
-	}
-}
-
-func TestPIDecayIntegralClampsFactor(t *testing.T) {
-	p := NewPI(0.5, 0.1, 3000, 10000)
-	p.Setpoint = 0
-	for i := 0; i < 50; i++ {
-		p.Update(500)
-	}
-	before := p.Integral()
-	p.DecayIntegral(-1.0)
-	if p.Integral() != 0 {
-		t.Errorf("DecayIntegral(-1) should clamp to factor=0 (i.e. zero the integral), got %f", p.Integral())
-	}
-	p.integral = before
-	p.DecayIntegral(5.0)
-	if p.Integral() != before {
-		t.Errorf("DecayIntegral(5) should clamp to factor=1 (no-op), got %f vs before=%f", p.Integral(), before)
-	}
-}
-
-// 2026-05-25 morning regression: yesterday's mode-switch wound the PI
-// integral to negative saturation while the system was importing under a
-// stale plan; once the morning sun flipped grid to export, the saturated
-// integral kept commanding discharge for ~3 min until natural decay
-// drained it. Dispatch already detects the wrong-direction case and
-// clamps the OUTPUT to currentTotal, but it left the integral untouched,
-// so the next cycle was just as wound up.
-//
-// Active integral decay on wrong-direction-windup means the controller
-// converges within a handful of cycles instead of minutes.
-func TestDispatchWrongDirectionWindupDecaysPIIntegral(t *testing.T) {
-	store := seedStore(-1000, []struct {
-		name          string
-		currentW, soc float64
-	}{
-		{"ferroamp", 0, 0.5},
-	})
-	st := NewState(0, 60, "ferroamp")
-	st.Mode = ModeSelfConsumption
-	st.SlewRateW = 100000
-	st.MinDispatchIntervalS = 0
-	// Pre-wind the integral hard negative — simulates yesterday's
-	// load-side import accumulation persisting into a now-exporting
-	// grid this morning.
-	for i := 0; i < 100; i++ {
-		st.PI.Update(800)
-	}
-	beforeI := st.PI.Integral()
-	if beforeI > -2500 {
-		t.Fatalf("setup: expected integral wound past -2500, got %f", beforeI)
-	}
-
-	// Single dispatch cycle: live grid is -1000 (exporting), errW=-1000.
-	// PI's pre-wound -3000 integral will still drag the output negative,
-	// so correctionDir would be negative → matches the "exporting but PI
-	// wants discharge" wrong-direction case → integral must decay.
-	_ = ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), 11040)
-	afterI := st.PI.Integral()
-	// Both numbers negative — "closer to 0" means a larger (less negative) value.
-	if math.Abs(afterI) >= math.Abs(beforeI) {
-		t.Errorf("integral after wrong-dir clamp = %f, want strictly closer to 0 than before=%f", afterI, beforeI)
-	}
-	// Behavioural assertion: a few cycles of geometric decay + normal
-	// integration should be enough that dispatch is no longer commanding
-	// the wrong direction. Without decay, the integral stays saturated
-	// at -3000 and PI keeps emitting the wrong-signed output across
-	// every subsequent cycle (that's the 2026-05-25 sunrise regression).
-	var lastTarget float64
-	for i := 0; i < 5; i++ {
-		store.Update("ferroamp", telemetry.DerMeter, -1000, nil, nil) // the PI acts once per new sample
-		targets := ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), 11040)
-		if len(targets) == 1 {
-			lastTarget = targets[0].TargetW
-		}
-	}
-	// grid_w = -1000 (exporting); a correctly-recovered PI must command
-	// charge, not discharge. Pre-fix this test scenario would emit
-	// target ≤ 0 for ~3 min until natural integral drain.
-	if lastTarget <= 0 {
-		t.Errorf("after 6 cycles, target = %f W — controller still stuck in wrong direction (need positive charge command against -1000 W export)", lastTarget)
-	}
-}
 
 // ---- Dispatch tests ----
 
@@ -854,17 +708,6 @@ func TestHoldoffBlocksRapidDispatch(t *testing.T) {
 	targets := ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), 11040)
 	if len(targets) != 0 {
 		t.Error("holdoff should block dispatch")
-	}
-}
-
-func TestSetGridTargetUpdatesPI(t *testing.T) {
-	st := NewState(0, 50, "ferroamp")
-	st.SetGridTarget(-500)
-	if st.GridTargetW != -500 {
-		t.Errorf("state: %f", st.GridTargetW)
-	}
-	if st.PI.Setpoint != -500 {
-		t.Errorf("pi setpoint: %f", st.PI.Setpoint)
 	}
 }
 
@@ -1800,16 +1643,10 @@ func TestEnergyDispatchSyncsPISetpointWithGridTarget(t *testing.T) {
 		{"ferroamp", 0, 0.5},
 	})
 	st := newStateWithEnergyDispatch(dir, "ferroamp")
-	// Pre-poison the setpoint as if a manual mode had set it earlier —
-	// this is what SetGridTarget needs to overwrite atomically.
-	st.PI.Setpoint = 3000
-	st.GridTargetW = 3000
+	st.GridTargetW = 3000 // as if a manual mode had set it earlier
 
 	_ = ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), 11040)
 
-	if st.PI.Setpoint != 0 {
-		t.Errorf("PI.Setpoint = %f, want 0 after energy-dispatch cycle (stale setpoint would produce wrong corrections after mode switch)", st.PI.Setpoint)
-	}
 	if st.GridTargetW != 0 {
 		t.Errorf("GridTargetW = %f, want 0", st.GridTargetW)
 	}
@@ -2993,9 +2830,10 @@ func TestInverterAffinity_FallsBackToProportionalOnOverflow(t *testing.T) {
 	if got["ferroamp"] != 5000 {
 		t.Errorf("ferroamp target = %f, want 5000 (local 4000 + overflow share, clamped at MaxCommandW)", got["ferroamp"])
 	}
-	// Sungrow gets its capacity share of the 2 kW overflow = 2000 * 9600/24800 ≈ 774.
-	if math.Abs(got["sungrow"]-774) > 1 {
-		t.Errorf("sungrow target = %f, want ≈774 (overflow × capacity share)", got["sungrow"])
+	// Sungrow gets its capacity share of the 2 kW overflow, 774, and the 226
+	// Ferroamp has no room for.
+	if math.Abs(got["sungrow"]-1000) > 1 {
+		t.Errorf("sungrow target = %f, want 1000 (the rest of the 6 kW)", got["sungrow"])
 	}
 }
 
@@ -3932,173 +3770,29 @@ func TestBatteryManualHoldScopedStillUsesCoreClamps(t *testing.T) {
 	}
 }
 
-// ---- Meter clamp on the legacy PI dispatch arm ----
-//
-// The reactive PI path commits a charge/discharge magnitude based on
-// gridW vs GridTargetW. When the load forecast or operator slider is
-// off, or the PI integrator has wound up across a mode switch, the
-// raw PI request can push the meter past GridTargetW in either
-// direction.
-//
-// Conservation says gridW moves 1:1 with bat within a tick, so the
-// new battery target that lands gridW exactly on GridTargetW is
-//
-//   idealTarget = currentTotal − errW
-//
-// The clamp uses idealTarget as both the overshoot cap (don't punch
-// through GridTargetW) and as the directional reference for catching
-// wrong-direction PI windup (when sign(targetTotal − currentTotal)
-// disagrees with sign(idealTarget − currentTotal), hold at
-// currentTotal until the integrator unwinds).
+// ---- One tick of the reactive loop ----
 
-func TestMeterClampStopsExportOnLoadOverPrediction(t *testing.T) {
-	// Original incident geometry (PR #270): the reactive PI commands a
-	// discharge that, if executed in this tick, would push the grid past
-	// GridTargetW into export. The clamp must cap at the ideal landing
-	// point, not let the PI overshoot.
-	//
-	// Setup: bat idle at 0, gridW = +2000 (importing 2 kW), target = 0.
-	// Conservation says newBat = -2000 lands gridW on 0 exactly. PI is
-	// pre-wound (simulated integrator windup) so its one-tick output
-	// alone wants more discharge than that — should be clamped to -2000.
-	store := seedStore(2000, []struct {
-		name          string
-		currentW, soc float64
+// gridW moves 1:1 with the battery, so the power that lands it on the target
+// is battery − (gridW − target). One order goes gain of the way there.
+func TestReactiveOrderGoesHalfwayToTheTarget(t *testing.T) {
+	for _, c := range []struct {
+		name                   string
+		mode                   Mode
+		gridW, batteryW, wantW float64
 	}{
-		{"ferroamp", 0, 0.6},
-	})
-	st := NewState(0, 50, "ferroamp")
-	st.Mode = ModePeakShaving
-	st.PeakLimitW = 0
-	st.SlewRateW = 100000 // big so slew doesn't mask the clamp
-	// Force windup that would otherwise push past idealTarget=-2000.
-	// Repeated PI.Update at gridW=2000 accumulates integral until output
-	// saturates well below idealTarget.
-	for i := 0; i < 200; i++ {
-		st.PI.Update(2000)
-	}
-	targets := ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), 11040)
-	if len(targets) != 1 {
-		t.Fatalf("expected 1 target, got %d", len(targets))
-	}
-	var sum float64
-	for _, tg := range targets {
-		sum += tg.TargetW
-	}
-	// idealTarget = currentTotal - errW = 0 - 2000 = -2000. Clamp must
-	// not let bat go past that (i.e., more negative). Slack of 1 W
-	// for PI integrator settle on this tick.
-	if sum < -2000-1.0 {
-		t.Errorf("clamp should cap discharge at idealTarget=-2000, got sum=%f", sum)
-	}
-	// And it must actually be discharging (clamp is one-sided, not zero).
-	if sum > -1.0 {
-		t.Errorf("clamp swallowed all PI output instead of letting it close the gap, got sum=%f", sum)
-	}
-}
-
-func TestMeterClampStopsImportOnLoadUnderPrediction(t *testing.T) {
-	// Mirror of the over-prediction case. Bat idle at 0, gridW = -2000
-	// (exporting 2 kW), target = 0. Wound-up PI wants to charge more
-	// than needed; clamp must cap at idealTarget = +2000.
-	store := seedStore(-2000, []struct {
-		name          string
-		currentW, soc float64
-	}{
-		{"ferroamp", 0, 0.5},
-	})
-	st := NewState(0, 50, "ferroamp")
-	st.Mode = ModeSelfConsumption
-	st.SlewRateW = 100000
-	for i := 0; i < 200; i++ {
-		st.PI.Update(-2000)
-	}
-	targets := ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), 11040)
-	var sum float64
-	for _, tg := range targets {
-		sum += tg.TargetW
-	}
-	// idealTarget = 0 - (-2000) = +2000. Clamp keeps charge ≤ that.
-	if sum > 2000+1.0 {
-		t.Errorf("clamp should cap charge at idealTarget=+2000, got sum=%f", sum)
-	}
-	if sum < 1.0 {
-		t.Errorf("clamp swallowed all PI output instead of letting it close the gap, got sum=%f", sum)
-	}
-}
-
-func TestMeterClampStopsExportOnLoadOverPredictionWithBatteryAlreadyDischarging(t *testing.T) {
-	// Non-zero-currentTotal overshoot case (Copilot review on PR #276).
-	// Battery is already partly discharging (-200 W) and the PI integrator
-	// is wound up enough to demand a much larger discharge in this tick.
-	// The clamp must cap at idealTarget = currentTotal − errW = −2200,
-	// not pass an arbitrary -8000 W through unchanged.
-	store := seedStore(2000, []struct {
-		name          string
-		currentW, soc float64
-	}{
-		{"ferroamp", -200, 0.6},
-	})
-	st := NewState(0, 50, "ferroamp")
-	st.Mode = ModePeakShaving
-	st.PeakLimitW = 0
-	st.SlewRateW = 100000
-	// Wind up the PI hard enough that its one-tick output, added to the
-	// existing -200 W, lands well past idealTarget.
-	for i := 0; i < 200; i++ {
-		st.PI.Update(2000)
-	}
-	targets := ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), 11040)
-	var sum float64
-	for _, tg := range targets {
-		sum += tg.TargetW
-	}
-	// idealTarget = -200 - 2000 = -2200. Clamp must not let it go past.
-	if sum < -2200-1.0 {
-		t.Errorf("clamp let discharge overshoot idealTarget=-2200, got sum=%f", sum)
-	}
-	// And it must actually move further into discharge than currentTotal —
-	// the clamp is one-sided, not a hold-at-current.
-	if sum > -200-1.0 {
-		t.Errorf("clamp pinned dispatch at currentTotal=-200; expected more discharge, got sum=%f", sum)
-	}
-}
-
-func TestMeterClampHoldsSteadyOnWrongDirectionWindup(t *testing.T) {
-	// Regression for the Copilot review on PR #276: if the PI integrator
-	// is wound up in the WRONG direction (e.g. charging windup from a
-	// prior export-heavy mode) while the site is now importing, the raw
-	// PI output asks to charge even though grid is positive. Charging
-	// from the grid in that state would aggravate the import. The clamp
-	// must catch the sign mismatch and hold the battery at currentTotal,
-	// letting the integrator unwind naturally over subsequent ticks
-	// instead of executing the wrong-direction command.
-	store := seedStore(2000, []struct {
-		name          string
-		currentW, soc float64
-	}{
-		{"ferroamp", 0, 0.5},
-	})
-	st := NewState(0, 50, "ferroamp")
-	st.Mode = ModePeakShaving
-	st.PeakLimitW = 0
-	st.SlewRateW = 100000
-	// Manufacture wrong-direction windup: feed the PI a long history of
-	// negative measurements (gridW < target) so the integrator climbs
-	// positive. Then in the real tick, gridW will be +2000 (importing)
-	// but the integrator's residual will keep the proportional + integral
-	// sum positive enough to demand a charge.
-	for i := 0; i < 400; i++ {
-		st.PI.Update(-2000)
-	}
-	targets := ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), 11040)
-	var sum float64
-	for _, tg := range targets {
-		sum += tg.TargetW
-	}
-	// Must not command a charge while site is importing.
-	if sum > 1.0 {
-		t.Errorf("clamp let PI windup command charge while importing; expected sum<=0, got %f", sum)
+		{"import, idle battery", ModePeakShaving, 2000, 0, -1000},
+		{"export, idle battery", ModeSelfConsumption, -2000, 0, 1000},
+		{"import, battery discharging", ModePeakShaving, 2000, -200, -1200},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			store := seedStore(c.gridW, []bat{{"ferroamp", c.batteryW, 0.6}})
+			st := NewState(0, 50, "ferroamp")
+			st.Mode, st.PeakLimitW, st.SlewRateW = c.mode, 0, 100000
+			targets := ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), 11040)
+			if len(targets) != 1 || math.Abs(targets[0].TargetW-c.wantW) > 1 {
+				t.Errorf("targets = %+v, want one of %.0f W", targets, c.wantW)
+			}
+		})
 	}
 }
 
@@ -5282,7 +4976,7 @@ func TestSelfConsumptionEVReserveReleasesToBatteryWhenEVCannotStart(t *testing.T
 	}
 }
 
-// Holding the grid at its target is normal operation. The clamp is reported
+// Cutting a discharge that exports is normal operation. The cut is reported
 // when it engages, once, and each further tick stays at debug level; it
 // engages again only after a tick without it.
 func TestMeterClampLogsWhenItEngages(t *testing.T) {
@@ -5291,47 +4985,27 @@ func TestMeterClampLogsWhenItEngages(t *testing.T) {
 	slog.SetDefault(slog.New(levelRecorder{levels: &levels}))
 	defer slog.SetDefault(previous)
 
-	clampTick := func(st *State) {
-		store := seedStore(2000, []struct {
-			name          string
-			currentW, soc float64
-		}{{"ferroamp", 0, 0.6}})
-		for i := 0; i < 200; i++ {
-			st.PI.Update(2000)
-		}
+	st := NewState(0, 50, "ferroamp")
+	st.Mode, st.SlewRateW = ModePlannerPassiveArbitrage, 100000
+	st.SlotDirective = func(time.Time) (SlotDirective, bool) { return SlotDirective{}, false }
+	tick := func(gridW float64) {
+		store := seedStore(gridW, []bat{{"ferroamp", -4000, 0.6}})
 		st.LastDispatch = nil // each call is a fresh control tick, past the holdoff
 		ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), 11040)
 	}
-	st := NewState(0, 50, "ferroamp")
-	st.Mode = ModePeakShaving
-	st.PeakLimitW = 0
-	st.SlewRateW = 100000
-
-	clampTick(st)
-	clampTick(st)
-	clampTick(st)
+	tick(-1000) // the house drops further each time
+	tick(-1800)
+	tick(-2600)
 	want := []slog.Level{slog.LevelInfo, slog.LevelDebug, slog.LevelDebug}
-	if len(levels) != len(want) {
-		t.Fatalf("clamp logged %d times at %v, want %v", len(levels), levels, want)
-	}
-	for i := range want {
-		if levels[i] != want[i] {
-			t.Fatalf("clamp log levels = %v, want %v", levels, want)
-		}
+	if !slices.Equal(levels, want) {
+		t.Fatalf("clamp log levels = %v, want %v", levels, want)
 	}
 
-	// A tick with the grid on target needs no clamp and ends the episode.
-	quiet := seedStore(0, []struct {
-		name          string
-		currentW, soc float64
-	}{{"ferroamp", 0, 0.6}})
-	st.PI.Reset()
-	st.LastDispatch = nil
-	ComputeDispatch(quiet, st, caps(map[string]float64{"ferroamp": 15200}), 11040)
+	tick(60) // on target: ends the episode
 	if st.meterClampLogged {
 		t.Fatal("a tick without the clamp left it marked as reported")
 	}
-	clampTick(st)
+	tick(-3400)
 	if last := levels[len(levels)-1]; last != slog.LevelInfo {
 		t.Fatalf("a clamp that engages again logged at %v, want INFO", last)
 	}
