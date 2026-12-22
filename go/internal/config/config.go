@@ -843,11 +843,8 @@ type Site struct {
 	// SlewEnabled gates the external per-cycle ramp limiter. Both
 	// supported inverter families (Ferroamp, Sungrow) have their own
 	// internal power-ramp control loops; the external slew was
-	// originally added to dampen reactive-PI oscillation under noisy
-	// meter sampling, but it also slows legitimate step-response and
-	// can interact badly with PI integrator state (the 2026-05-25
-	// recovery took ~3 min of slew-bounded ramping after the integral
-	// finally unwound).
+	// originally added to dampen oscillation in the reactive loop under
+	// noisy meter sampling, but it also slows legitimate step-response.
 	//
 	// Pointer so we can distinguish "unset → default true" from
 	// "explicitly false". Defaults to enabled to preserve back-compat
@@ -1801,6 +1798,22 @@ func (c *Config) ResolveDriverPaths(baseDir string) {
 		}
 		c.Drivers[i].Lua = filepath.Join(baseDir, p)
 	}
+}
+
+// FindMovedDriver looks a resolved driver path up again when its file is gone:
+// the owner moved their own copy away, so the signed or bundled one is next. A
+// file still in place keeps its path, whichever folder it is in.
+func FindMovedDriver(baseDir string, d Driver) Driver {
+	if !filepath.IsAbs(d.Lua) {
+		return d
+	}
+	if _, err := os.Stat(d.Lua); !os.IsNotExist(err) {
+		return d
+	}
+	one := Config{Drivers: []Driver{d}}
+	one.UnresolveDriverPaths(baseDir)
+	one.ResolveDriverPaths(baseDir)
+	return one.Drivers[0]
 }
 
 func stripLeadingDotDot(p string) string {

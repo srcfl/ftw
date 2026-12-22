@@ -52,12 +52,14 @@ type sentCommand struct {
 	n  int     // EV offers: the phases it lands on, 1 or the site's
 }
 
-// commandLog keeps a device's commands for evSettle, plus the one in force
-// when that window opened. The meter may show any of them.
+// commandLog keeps a device's commands for as long as a reading may show
+// them, plus the one in force when that window opened.
 type commandLog []sentCommand
 
+// add keeps a minute more than evSettle: a battery that reports on change
+// may be that old, and its span is counted from its reading.
 func (l commandLog) add(now time.Time, w float64) commandLog {
-	return l.keep(sentCommand{at: now, w: w}, now.Add(-evSettle))
+	return l.keep(sentCommand{at: now, w: w}, now.Add(-evSettle-time.Minute))
 }
 
 // keep appends c and drops the commands replaced before from.
@@ -181,22 +183,26 @@ type chargerOffers struct {
 	found sentCommand
 	// ownBalancing is a charger that sets its own current under its order.
 	ownBalancing bool
-	// driver is the charger's driver, whose power reading only the battery
-	// side reads, and only before any offer of this run has surely landed
-	// (evFoundDrawW). maxW is the loadpoint's max_charge_w; zero when not
+	// driver is the charger's driver. Its power reading serves the battery
+	// side before any offer of this run has surely landed (evFoundDrawW), and
+	// a cut (drawnW). maxW is the loadpoint's max_charge_w; zero when not
 	// configured.
 	driver string
 	maxW   float64
-	// draws are the charger's samples while that window is open (noteDraw),
-	// and watchFrom the receipt of the first reading noteDraw took there:
-	// a sample already there then may have arrived at any earlier time.
+	// draws are the charger's latest samples (noteDraw), and watchFrom the
+	// receipt of the first reading noteDraw took: a sample already there
+	// then may have arrived at any earlier time.
 	draws     []evDraw
 	watchFrom time.Time
+	drawLive  bool // the charger's reading was usable at the last look
 	// carPhases is how many phases the car draws on: 1 or 3 as the
 	// loadpoint saw it on the site meter, before that 1 or 2 when its owner
 	// said so, or 0 when unknown. The limit trusts only what the meter
 	// showed: 3, and carPhase, the phase a car seen on one draws on, 1-3.
 	carPhases, carPhase int
+	// drawPhases is the fewest phases the car's own draw has shown it to be
+	// on (phasesDrawn). Only a cut reads it.
+	drawPhases int
 	// shownA is the current on each phase of the charger's offers that the
 	// site meter shows, as far as it can tell (seeOffers); unsure while it
 	// cannot.
@@ -490,6 +496,7 @@ type evDraw struct {
 	at, got, seen time.Time
 	confirmed     bool
 	w             float64
+	rawW          float64 // the sample as the charger gave it
 }
 
 // merge folds a repeat of the same sample into e: the lowest draw, the
@@ -518,7 +525,7 @@ func readEVDraw(store *telemetry.Store, driver string, at time.Time) (evDraw, bo
 		return evDraw{}, false
 	}
 	w := math.Min(p.PowerW, lowerW)
-	return evDraw{at: p.At, got: r.UpdatedAt, seen: r.UpdatedAt, confirmed: !p.ConfirmedAt.IsZero(), w: w}, finiteFuseValue(w)
+	return evDraw{at: p.At, got: r.UpdatedAt, seen: r.UpdatedAt, confirmed: !p.ConfirmedAt.IsZero(), w: w, rawW: p.PowerW}, finiteFuseValue(w)
 }
 
 // arrivedBy reports whether Core saw sample d arrive by edge. A sample
@@ -534,15 +541,11 @@ func (c chargerOffers) foundOpen(at time.Time) bool {
 	return !c.found.at.IsZero() && at.Sub(c.found.at) < c.settle
 }
 
-// noteDraw keeps the charger's samples while foundOpen, for evFoundDrawW,
-// over telemetry.ControlWindowDuration, each with its first arrival.
+// noteDraw keeps the charger's samples over telemetry.ControlWindowDuration,
+// and the one before them, each with its first arrival.
 func (c *chargerOffers) noteDraw(store *telemetry.Store, at time.Time) {
-	if !c.foundOpen(at) || c.driver == "" {
-		c.draws, c.watchFrom = nil, time.Time{}
-		return
-	}
 	d, ok := readEVDraw(store, c.driver, at)
-	if !ok {
+	if c.drawLive = ok; !ok {
 		return
 	}
 	if c.watchFrom.IsZero() {
@@ -554,9 +557,71 @@ func (c *chargerOffers) noteDraw(store *telemetry.Store, at time.Time) {
 		}
 		return
 	}
-	c.draws = append(slices.DeleteFunc(c.draws, func(e evDraw) bool {
-		return at.Sub(e.seen) > telemetry.ControlWindowDuration
-	}), d)
+	for len(c.draws) > 1 && at.Sub(c.draws[1].seen) > telemetry.ControlWindowDuration {
+		c.draws = c.draws[1:]
+	}
+	c.draws = append(slices.Clone(c.draws), d)
+}
+
+// evMeterLate is the longest a site reading may trail what a charger does and
+// still count as showing it (drawnW).
+const evMeterLate = 2 * time.Second
+
+// drawnW is what the charger drew in the site reading taken at `at`: its
+// newest sample from evMeterLate before. false while that draw may still rise
+// to an offer of ours, and below a step, since a charger that reads 0 W may
+// not measure at all.
+//
+// A cut reads it, and only to come sooner or go deeper (unshownOrders,
+// stepEVMeterLimit): a car that draws less than its offer gives nothing back
+// until the offer is below its draw, and once it draws no more than the offer
+// nothing of the cut is left to wait for.
+func (c chargerOffers) drawnW(at time.Time, stepW float64) (float64, bool) {
+	if !c.drawLive {
+		return 0, false
+	}
+	for _, d := range slices.Backward(c.draws) {
+		if d.got.After(at.Add(-evMeterLate)) {
+			continue
+		}
+		riseW, _ := c.log.toCome(d.got.Add(-c.settle), at, c.found)
+		return d.rawW, riseW <= 0 && d.rawW >= stepW
+	}
+	return 0, false
+}
+
+// phasesDrawn is the fewest phases that carry the charger's newest sample
+// within the offers it may follow: a car that draws 18 A in all under a 6 A
+// offer is on three. 0 while an order from before this run may still stand.
+// The slack is for a house voltage above the nominal one.
+func (c chargerOffers) phasesDrawn(voltage float64) int {
+	if !c.drawLive || len(c.draws) == 0 || voltage <= 0 {
+		return 0
+	}
+	d := c.draws[len(c.draws)-1]
+	_, high := c.offerRangeA(d.got)
+	if high < evStepA || c.log[0].at.After(d.got.Add(-c.settle)) {
+		return 0
+	}
+	for n := 1; n < 3; n++ {
+		if d.rawW/(voltage*float64(n)) <= 1.15*high+evMoveA {
+			return n
+		}
+	}
+	return 3
+}
+
+// fewestPhases is the fewest phases the car may draw on under an offer. A
+// charger tells its watts, a cut counts amps on a phase, and a one-phase car
+// takes all the amps of a three-phase offer at a third of the watts. The
+// loadpoint's word comes first, then the car's own draw (phasesDrawn). Until
+// either tells, one: that reads the most amps, so a cut starts from the offer.
+func (c chargerOffers) fewestPhases(offer sentCommand) int {
+	phases := c.carPhases
+	if phases == 0 {
+		phases = c.drawPhases
+	}
+	return max(1, min(phases, offer.n))
 }
 
 // siteConsumptionW is the consumption a site reading of gridW shows: grid
@@ -609,7 +674,13 @@ func (s *State) pendingLoad(at time.Time) pendingLoad {
 // rise on each phase the meter has still to show of the latest offers
 // (riseAheadA), which a raise's own trigger reads (stepEVMeterLimit), and
 // rise counts at least that much. Elsewhere aheadA is 0.
-func (s *State) unshownOrders(at time.Time, perPhase bool) (rise, cover pendingLoad, aheadA [3]float64, latestW float64) {
+//
+// Where the charger tells what its car draws (drawnW), a cut covers no more
+// than the car still draws above its offer, and idleW is what the car leaves
+// of its offer: a cut that starts from the offer lowers nothing until it has
+// taken that off. Both compare amps on the phases the car draws on
+// (fewestPhases).
+func (s *State) unshownOrders(at time.Time, perPhase bool) (rise, cover pendingLoad, aheadA [3]float64, latestW, idleW float64) {
 	lim := &s.evLimit
 	for _, c := range lim.offers {
 		w, a := c.log.toCome(at.Add(-c.settle), at, c.found)
@@ -633,6 +704,14 @@ func (s *State) unshownOrders(at time.Time, perPhase bool) (rise, cover pendingL
 		if latest.n == 1 && len(lim.offers) > 1 {
 			coverA = 0
 		}
+		drawnW, drawn := c.drawnW(at, evStepA*s.SiteFuseVoltage)
+		carPhases := float64(c.fewestPhases(latest))
+		drawnA := drawnW / (s.SiteFuseVoltage * carPhases)
+		if drawn {
+			leftA := math.Max(0, drawnA-latest.a)
+			runW = math.Max(runW, -leftA*s.SiteFuseVoltage*carPhases)
+			coverA = math.Min(coverA, leftA)
+		}
 		riseA := math.Max(0, a)
 		phaseCoverA, phaseRiseA, ahead := [3]float64{coverA, coverA, coverA}, [3]float64{riseA, riseA, riseA}, [3]float64{}
 		if perPhase && lim.phasesSeen && len(lim.offers) == 1 && s.SiteFusePhases >= 2 && c.readable() && !c.unsure {
@@ -652,8 +731,13 @@ func (s *State) unshownOrders(at time.Time, perPhase bool) (rise, cover pendingL
 			aheadA[i] += ahead[i]
 		}
 		latestW += latest.w
+		// Half a step less than its offer is a car that takes it all, on a
+		// house voltage below the nominal one.
+		if drawn && drawnA < latest.a-evMoveA {
+			idleW += (latest.a - drawnA) * s.SiteFuseVoltage * float64(max(1, latest.n))
+		}
 	}
-	return rise, cover, aheadA, latestW
+	return rise, cover, aheadA, latestW, idleW
 }
 
 // riseAheadA is the rise on each phase the site meter has still to show
@@ -696,8 +780,8 @@ func (s *State) riseAheadA(c chargerOffers) (ahead [3]float64) {
 // recordEVOffers keeps each plugged charger's offers, with the current each
 // puts on the phases its command names, for the longer of evSettle and the
 // power_max_age_s its driver declares, or evUnknownSettle when it declares
-// none. Our own commands only: a charger's power reading never counts. The
-// samples kept for the battery side (noteDraw) take no part in the limit.
+// none. Our own commands only. The charger's samples kept beside them
+// (noteDraw) can make a cut come sooner or go deeper (drawnW), never a rise.
 func (s *State) recordEVOffers(store *telemetry.Store, points []loadpoint.State) {
 	now := s.now()
 	read := now
@@ -729,6 +813,7 @@ func (s *State) recordEVOffers(store *telemetry.Store, points []loadpoint.State)
 			c.log = c.log.keep(sent, read.Add(-c.settle))
 		}
 		c.noteDraw(store, now)
+		c.drawPhases = max(c.drawPhases, c.phasesDrawn(s.SiteFuseVoltage))
 		offers[point.ID] = c
 	}
 	s.evLimit.offers = offers
@@ -762,7 +847,9 @@ func EVFusePhaseRoomA(state *State) (float64, bool) {
 
 // evMeterLimit is the managed EVs' common hard cap. It reads only the site
 // meter, which measures the protected quantities, and our own commands. No
-// charger, car or battery reading takes part in a cut, a rise or a start.
+// charger, car or battery reading takes part in a rise or a start, or holds a
+// cut back. A charger's reading can make a cut come sooner or go deeper
+// (drawnW).
 type evMeterLimit struct {
 	set            bool
 	capW           float64
@@ -903,7 +990,7 @@ func (s *State) stepEVMeterLimit(store *telemetry.Store, meter *telemetry.DerRea
 	case at.Sub(lim.fuseUnderAt) >= evSettle:
 		lim.fuseOverAt, lim.fuseCutAt = time.Time{}, time.Time{}
 	}
-	rise, cover, aheadA, latestW := s.unshownOrders(at, r.perPhase)
+	rise, cover, aheadA, latestW, idleW := s.unshownOrders(at, r.perPhase)
 	fuseCutW, over := r.fuseOverW+rise.w-cover.w, r.fuseOverW > 0
 	if r.perPhase && lim.phasesSeen {
 		// A single-phase order may land on any phase, so the cut takes the
@@ -951,7 +1038,7 @@ func (s *State) stepEVMeterLimit(store *telemetry.Store, meter *telemetry.DerRea
 	if over {
 		capW = latestW
 		if fuseCutW > 0 {
-			capW -= fuseCutW
+			capW -= idleW + fuseCutW
 			if r.perPhase {
 				// A charger rounds to the nearest amp, so a cut that leaves
 				// half an amp would round back up and stay over the line.
@@ -978,6 +1065,9 @@ func (s *State) stepEVMeterLimit(store *telemetry.Store, meter *telemetry.DerRea
 	}
 	if over {
 		requiredW := math.Max(0, latestW-capW)
+		if !byImport && fuseCutW > 0 {
+			requiredW = math.Max(0, requiredW-idleW)
+		}
 		if !byImport && pool.phases > 0 {
 			requiredW *= float64(s.SiteFusePhases) / pool.phases
 		}
@@ -1115,19 +1205,21 @@ func (s *State) evBatteryDischargeW(store *telemetry.Store) float64 {
 // ours do. Until then the car must not build on a discharge that may still
 // stand; after it, holding the car below the line for relief Core no longer
 // orders would be a hidden margin. It runs on every dispatch, whatever the
-// other batteries do, so a dispatch that sends no command still ends it. A
+// mode and the other batteries do, before Idle, Charge and the holdoff
+// answer, so a dispatch that sends no command still ends it. A
 // battery back online drops out of the clock: the next time it goes offline
 // its relief counts whole again.
-func (s *State) expireOfflineFuseRelief(online []batteryInfo) {
+func (s *State) expireOfflineFuseRelief(store *telemetry.Store, driverCapacities map[string]float64) {
 	now := s.now()
-	live := make(map[string]bool, len(online))
-	for _, b := range online {
-		live[b.driver] = true
+	live := func(driver string) bool {
+		_, ours := driverCapacities[driver]
+		h := store.DriverHealth(driver)
+		return ours && store.Get(driver, telemetry.DerBattery) != nil && h != nil && h.CanControl()
 	}
 	var relief map[string]float64
 	var since map[string]time.Time
 	for driver, w := range s.batteryFuseRelief {
-		if !live[driver] {
+		if !live(driver) {
 			at, ok := s.batteriesOfflineSince[driver]
 			if !ok {
 				at = now

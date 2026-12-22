@@ -83,7 +83,7 @@ api:
 	}
 }
 
-func TestApplySiteGainUpdatesPI(t *testing.T) {
+func TestApplySiteGain(t *testing.T) {
 	var cfgMu sync.RWMutex
 	var ctrlMu sync.Mutex
 	cfg := &config.Config{Site: config.Site{Gain: 0.5}}
@@ -92,15 +92,15 @@ func TestApplySiteGainUpdatesPI(t *testing.T) {
 
 	Apply(&cfgMu, cfg, &ctrlMu, ctrl, newCfg, nil)
 
-	if ctrl.PI == nil || ctrl.PI.Kp != 0.8 {
-		t.Fatalf("PI.Kp = %v, want 0.8 after live gain apply", ctrl.PI)
+	if ctrl.Gain != 0.8 {
+		t.Fatalf("gain = %v, want 0.8 after live gain apply", ctrl.Gain)
 	}
 	if cfg.Site.Gain != 0.8 {
 		t.Fatalf("shared cfg gain = %v, want 0.8", cfg.Site.Gain)
 	}
 }
 
-func TestApplyZeroGainKeepsDefaultKp(t *testing.T) {
+func TestApplyZeroGainKeepsTheDefault(t *testing.T) {
 	var cfgMu sync.RWMutex
 	var ctrlMu sync.Mutex
 	cfg := &config.Config{Site: config.Site{Gain: 0.5}}
@@ -109,7 +109,7 @@ func TestApplyZeroGainKeepsDefaultKp(t *testing.T) {
 
 	Apply(&cfgMu, cfg, &ctrlMu, ctrl, newCfg, nil)
 
-	if ctrl.PI.Kp != 0.5 {
-		t.Fatalf("PI.Kp = %v, want default 0.5 when posted gain is 0", ctrl.PI.Kp)
+	if ctrl.Gain != 0.5 {
+		t.Fatalf("gain = %v, want default 0.5 when posted gain is 0", ctrl.Gain)
 	}
 }

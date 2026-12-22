@@ -28,9 +28,12 @@ func runCarBeforeBattery(t *testing.T, coversEV bool, siteW, carW, startBatteryW
 	st.SlewRateW = 100000
 	st.MinDispatchIntervalS = 0
 	const fuseW = 3 * 25 * 230 // keep the fuse out of this policy check
+	clk := time.Now()
+	st.clock = func() time.Time { return clk }
 	batteryW := startBatteryW
 	var got []float64
 	for i := 0; i < 20; i++ {
+		clk = clk.Add(5 * time.Second)
 		targets := ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), fuseW)
 		if len(targets) == 1 {
 			batteryW = targets[0].TargetW
@@ -192,9 +195,12 @@ func runPeakShavingCar(t *testing.T, coversEV bool, siteW, carW, startBatteryW f
 	st.SlewRateW = 100000
 	st.MinDispatchIntervalS = 0
 	const fuseW = 3 * 25 * 230
+	clk := time.Now()
+	st.clock = func() time.Time { return clk }
 	batteryW := startBatteryW
 	var got []float64
 	for i := 0; i < 20; i++ {
+		clk = clk.Add(5 * time.Second)
 		targets := ComputeDispatch(store, st, caps(map[string]float64{"ferroamp": 15200}), fuseW)
 		if len(targets) == 1 {
 			batteryW = targets[0].TargetW

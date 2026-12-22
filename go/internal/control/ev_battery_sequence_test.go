@@ -204,6 +204,7 @@ func newEVBatterySiteAt(t *testing.T, houseW float64, start time.Time) *evBatter
 	s.state.SiteFuseAmps, s.state.SiteFuseVoltage, s.state.SiteFusePhases, s.state.SiteFuseSafetyA = 25, 230, 3, 1
 	s.state.SlewEnabled = false
 	s.state.DriverLimits = map[string]PowerLimits{"pixii": {MaxChargeW: 10000, MaxDischargeW: 10000}}
+	s.state.batteryPhase = threePhase("pixii")
 	s.ctrl = loadpoint.NewController(s.mgr,
 		func(time.Time) (loadpoint.Directive, bool) { return loadpoint.Directive{}, false },
 		func(string) (loadpoint.EVSample, bool) {
@@ -628,6 +629,57 @@ func TestOfflineBatteryReliefEndsBesideAnOnlineBattery(t *testing.T) {
 			}
 			if (commands > 0) != (tc.gridW != 0) {
 				t.Fatalf("setup: %d dispatches with a command", commands)
+			}
+		})
+	}
+}
+
+// The battery goes offline while it holds fuse relief. Its relief counts whole
+// for evSettle and then ends, whatever the mode is then: Idle and Charge
+// answer before the rest of the dispatch, and so does the holdoff. The mode
+// may also change while the clock runs. Core kept the relief for good in that
+// case, and the car stayed 5 A below a line it could reach; in Idle and
+// Charge from the start it dropped the relief at once (srcfl/ftw#1935).
+func TestOfflineBatteryReliefEndsInEveryMode(t *testing.T) {
+	plan := ModePlannerArbitrage
+	for _, tc := range []struct {
+		name          string
+		before, after Mode
+		holdoffS      int
+	}{
+		{"plan", plan, plan, 0},
+		{"plan, five seconds between dispatches", plan, plan, 5},
+		{"idle", ModeIdle, ModeIdle, 0},
+		{"charge", ModeCharge, ModeCharge, 0},
+		{"to idle", plan, ModeIdle, 0},
+		{"to charge", plan, ModeCharge, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newIdleBatteryEVSite(t, 3000, 0)
+			s.run(5 * time.Minute)
+			s.state.Mode = tc.before
+			s.houseW += 8000
+			s.run(3 * time.Second)
+			reliefW := s.state.batteryFuseRelief["pixii"]
+			if reliefW <= 0 {
+				t.Fatalf("setup: battery %.0f W, relief %v", s.batteryW, s.state.batteryFuseRelief)
+			}
+			s.store.DriverHealthMut("pixii").SetOffline()
+			s.batteryOffline = true
+			s.state.MinDispatchIntervalS, s.state.ControlIntervalS = tc.holdoffS, 1
+			for since := time.Second; since < time.Minute; since += time.Second {
+				s.step()
+				if since == 5*time.Second {
+					s.state.Mode = tc.after
+				}
+				// The first dispatch, a second in, finds it offline.
+				want := 0.0
+				if since <= evSettle {
+					want = reliefW
+				}
+				if got := s.state.evFuseReliefW(s.store); math.Abs(got-want) > 1e-6 {
+					t.Fatalf("%v offline: relief %.0f W, want %.0f W", since, got, want)
+				}
 			}
 		})
 	}

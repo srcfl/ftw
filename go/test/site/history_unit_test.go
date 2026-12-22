@@ -229,6 +229,33 @@ func TestHistoryVerdictAllowsTheConventionsHold(t *testing.T) {
 	}
 }
 
+// Seed 208098: Core answered 0.99 s before the house wrote each second, with
+// a reading 0.64 s old. The inverter went off between the two. Core's last
+// reading was from before that, so the battery's 5 kW is what it holds; the
+// age counted back from the house's second put it after, at 0 W.
+func TestHistoryVerdictPlacesAReadingByWhenCoreAnswered(t *testing.T) {
+	off := false
+	sec := func(i int, s *sample) {
+		s.MeterW, s.Bat.BatteryW, s.StatusT = 1000, -5000, s.T-0.99
+		age, status := 640.0, "ok"
+		if i >= 300 && i < 328 {
+			s.MeterW, s.Bat.Running = 6000, &off
+		}
+		if i > 301 && i < 332 {
+			age += 1000 * float64(i-301)
+			s.Status.LoadQuality = nil
+		}
+		if age > 2000 {
+			status = "fault"
+		}
+		s.Status.Drivers["sungrow"] = ftwDriver{Status: status, LastOKAgeMS: &age}
+	}
+	held := map[string]float64{"bat_discharged_wh": 5000 * 28 / 3600.0, "load_wh": 5000 * 28 / 3600.0}
+	if f := histFailed(histHouse(t, sec, nil, held)); len(f) != 0 {
+		t.Fatalf("failed: %v", f)
+	}
+}
+
 // The inverter's link goes silent for 40 s: its driver still says ok, but
 // its reading ages. Its solar steps from 1 to 4 kW meanwhile, so Core
 // cannot know Home use in that minute. A battery that stands still while
@@ -416,6 +443,36 @@ func TestHistoryVerdictBooksAStopWithTheBatteryAfterIt(t *testing.T) {
 	}
 	after := map[string]float64{"bat_discharged_wh": 5000 * 20 / 3600.0, "import_wh": -5000 * 20 / 3600.0}
 	if f := histFailed(histHouse(t, sec, nil, after)); len(f) != 0 {
+		t.Fatalf("failed: %v", f)
+	}
+}
+
+// s2-16 on 20 and 21 Dec: the car steps to 11 kW 2 s before a minute's
+// end, and Core reads the charger's first meter value 9 s later (OCPP
+// every 10 s). The lag books 7 s of the car as Home use in the next
+// minute, which the minute's tolerance allows; the run's Home use total
+// must leave that minute out as it does the step's own.
+func TestHistoryVerdictLeavesAStepsLagOutOfTheTotal(t *testing.T) {
+	const carW, stepAt, lagS = 11000.0, 178, 9
+	d := histHouse(t, func(i int, s *sample) {
+		s.MeterW = 1000
+		if i >= stepAt {
+			s.CarW = []float64{carW}
+			s.MeterW += carW
+		}
+	}, func(k int, r map[string]any) {
+		// Home use as Core books it: the house, plus the car until Core
+		// reads it.
+		switch {
+		case k == 2:
+			r["load_w"] = 1000 + carW*float64(60-stepAt%60)/60
+		case k == 3:
+			r["load_w"] = 1000 + carW*float64(lagS-(60-stepAt%60))/60
+		case k > 3:
+			r["load_w"] = 1000.0
+		}
+	}, map[string]float64{"load_wh": -carW*float64(630-stepAt)/3600 + carW*lagS/3600})
+	if f := histFailed(d); len(f) != 0 {
 		t.Fatalf("failed: %v", f)
 	}
 }

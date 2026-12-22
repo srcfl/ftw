@@ -65,8 +65,7 @@ var scenarios = []scenario{
 	{name: "s5s-25", dir: "s5s-surplus-auto-steps-25A", minutes: 5.2,
 		run: func(c *runCtx) (map[string]any, error) { return s5(c, 25, easeeSteps) }, judge: judgeS5},
 	{name: "s6-25", dir: "s6-inverter-offline-25A", minutes: 7.7,
-		run: func(c *runCtx) (map[string]any, error) { return s6(c, 25) }, judge: judgeS6,
-		tolerate: map[string]string{histNotTwice: histInverterOutHeld}},
+		run: func(c *runCtx) (map[string]any, error) { return s6(c, 25) }, judge: judgeS6},
 	{name: "s7-25", dir: "s7-restart-25A", minutes: 28,
 		run: func(c *runCtx) (map[string]any, error) { return s7(c, 25, false) }, judge: judgeS7},
 	// The full s7 runs 15 min or more before the restart, because the day's Home

@@ -1,7 +1,7 @@
 {
   "family": "seeded_planner",
   "generated_by": "FTW_GOLDEN_DUMP=1 go test ./internal/control/ -run TestGoldenDump",
-  "ftw_commit": "7d8b44e2ccd1bd1ac4de0def6cf7f21e9fff91a8",
+  "ftw_commit": "8cd5990359af5ee2fd7f514d6bf8fa4e7e414902",
   "record_count": 47,
   "records": [
     {
@@ -44,7 +44,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -154,7 +153,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -246,7 +244,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -350,7 +347,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -380,12 +376,12 @@
       "per_driver_targets": [
         {
           "driver": "ferroamp",
-          "target_w": -2238.073469387755,
+          "target_w": -2259.1836734693875,
           "clamped": false
         },
         {
           "driver": "sungrow",
-          "target_w": -2331.326530612245,
+          "target_w": -2353.3163265306125,
           "clamped": false
         }
       ],
@@ -406,9 +402,9 @@
       },
       "site_totals": {
         "battery_current_w": -4828,
-        "battery_target_sum_w": -4569.4,
+        "battery_target_sum_w": -4612.5,
         "raw_grid_w": -431,
-        "projected_grid_w": -172.39999999999964
+        "projected_grid_w": -215.5
       }
     },
     {
@@ -439,7 +435,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -537,7 +532,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -626,7 +620,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -722,7 +715,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -829,7 +821,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -933,7 +924,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -963,12 +953,12 @@
       "per_driver_targets": [
         {
           "driver": "ferroamp",
-          "target_w": -1634.3,
+          "target_w": -1595.75,
           "clamped": false
         },
         {
           "driver": "sungrow",
-          "target_w": -1634.3,
+          "target_w": -1595.75,
           "clamped": false
         }
       ],
@@ -989,9 +979,9 @@
       },
       "site_totals": {
         "battery_current_w": -2806,
-        "battery_target_sum_w": -3268.6,
+        "battery_target_sum_w": -3191.5,
         "raw_grid_w": 771,
-        "projected_grid_w": 308.4000000000001
+        "projected_grid_w": 385.5
       }
     },
     {
@@ -1034,7 +1024,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -1141,7 +1130,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -1171,12 +1159,12 @@
       "per_driver_targets": [
         {
           "driver": "ferroamp",
-          "target_w": 1302.1999999999998,
+          "target_w": 1102,
           "clamped": false
         },
         {
           "driver": "sungrow",
-          "target_w": 2604.3999999999996,
+          "target_w": 2204,
           "clamped": false
         }
       ],
@@ -1197,9 +1185,9 @@
       },
       "site_totals": {
         "battery_current_w": 303,
-        "battery_target_sum_w": 3906.5999999999995,
+        "battery_target_sum_w": 3306,
         "raw_grid_w": -6006,
-        "projected_grid_w": -2402.4000000000005
+        "projected_grid_w": -3003
       }
     },
     {
@@ -1230,7 +1218,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -1328,7 +1315,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -1420,7 +1406,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -1506,7 +1491,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -1596,7 +1580,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -1700,7 +1683,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -1801,7 +1783,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -1831,12 +1812,12 @@
       "per_driver_targets": [
         {
           "driver": "ferroamp",
-          "target_w": -1293.058064516129,
+          "target_w": -1198.0645161290322,
           "clamped": false
         },
         {
           "driver": "sungrow",
-          "target_w": -2047.341935483871,
+          "target_w": -1896.9354838709678,
           "clamped": false
         }
       ],
@@ -1857,9 +1838,9 @@
       },
       "site_totals": {
         "battery_current_w": -1868,
-        "battery_target_sum_w": -3340.4,
+        "battery_target_sum_w": -3095,
         "raw_grid_w": 2514,
-        "projected_grid_w": 1041.6
+        "projected_grid_w": 1287
       }
     },
     {
@@ -1902,7 +1883,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -2009,7 +1989,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -2107,7 +2086,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -2137,7 +2115,7 @@
       "per_driver_targets": [
         {
           "driver": "ferroamp",
-          "target_w": 13.800000000000182,
+          "target_w": 0,
           "clamped": false
         }
       ],
@@ -2158,9 +2136,9 @@
       },
       "site_totals": {
         "battery_current_w": -3129,
-        "battery_target_sum_w": 13.800000000000182,
+        "battery_target_sum_w": 0,
         "raw_grid_w": -5238,
-        "projected_grid_w": -2095.2
+        "projected_grid_w": -2109
       }
     },
     {
@@ -2203,7 +2181,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -2298,7 +2275,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -2390,7 +2366,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -2486,7 +2461,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -2581,7 +2555,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -2677,7 +2650,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -2772,7 +2744,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -2802,7 +2773,7 @@
       "per_driver_targets": [
         {
           "driver": "ferroamp",
-          "target_w": 3696,
+          "target_w": 3619.5,
           "clamped": false
         }
       ],
@@ -2823,9 +2794,9 @@
       },
       "site_totals": {
         "battery_current_w": 3237,
-        "battery_target_sum_w": 3696,
+        "battery_target_sum_w": 3619.5,
         "raw_grid_w": -765,
-        "projected_grid_w": -306
+        "projected_grid_w": -382.5
       }
     },
     {
@@ -2868,7 +2839,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -2966,7 +2936,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -3056,7 +3025,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -3146,7 +3114,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -3248,7 +3215,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -3340,7 +3306,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -3362,7 +3327,7 @@
           "strategy": "passive_arbitrage",
           "planned_grid_w": 0,
           "has_planned_grid_w": false,
-          "live_pv_surplus_soc_cap": 0.8242908060209763,
+          "live_pv_surplus_soc_cap": 0.8242908060209762,
           "elapsed_s": 190,
           "remaining_s": 608
         }
@@ -3432,7 +3397,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -3462,7 +3426,7 @@
       "per_driver_targets": [
         {
           "driver": "ferroamp",
-          "target_w": 3093.4,
+          "target_w": 2857,
           "clamped": false
         }
       ],
@@ -3483,9 +3447,9 @@
       },
       "site_totals": {
         "battery_current_w": 1675,
-        "battery_target_sum_w": 3093.4,
+        "battery_target_sum_w": 2857,
         "raw_grid_w": -2364,
-        "projected_grid_w": -945.5999999999999
+        "projected_grid_w": -1182
       }
     },
     {
@@ -3528,7 +3492,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -3558,12 +3521,12 @@
       "per_driver_targets": [
         {
           "driver": "ferroamp",
-          "target_w": 1154.4986301369863,
+          "target_w": 1441.6438356164383,
           "clamped": false
         },
         {
           "driver": "sungrow",
-          "target_w": 601.3013698630137,
+          "target_w": 750.8561643835616,
           "clamped": false
         }
       ],
@@ -3584,9 +3547,9 @@
       },
       "site_totals": {
         "battery_current_w": 4376,
-        "battery_target_sum_w": 1755.8000000000002,
+        "battery_target_sum_w": 2192.5,
         "raw_grid_w": 4367,
-        "projected_grid_w": 1746.8000000000002
+        "projected_grid_w": 2183.5
       }
     },
     {
@@ -3635,7 +3598,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -3739,7 +3701,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -3828,7 +3789,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -3914,7 +3874,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -4018,7 +3977,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -4048,12 +4006,12 @@
       "per_driver_targets": [
         {
           "driver": "ferroamp",
-          "target_w": -1709.7999999999997,
+          "target_w": -1505.3333333333333,
           "clamped": false
         },
         {
           "driver": "sungrow",
-          "target_w": -3419.5999999999995,
+          "target_w": -3010.6666666666665,
           "clamped": false
         }
       ],
@@ -4074,9 +4032,9 @@
       },
       "site_totals": {
         "battery_current_w": -1449,
-        "battery_target_sum_w": -5129.4,
+        "battery_target_sum_w": -4516,
         "raw_grid_w": 6194,
-        "projected_grid_w": 2513.6000000000004
+        "projected_grid_w": 3127
       }
     },
     {
@@ -4113,7 +4071,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -4143,7 +4100,7 @@
       "per_driver_targets": [
         {
           "driver": "ferroamp",
-          "target_w": 4774,
+          "target_w": 4185,
           "clamped": false
         }
       ],
@@ -4164,9 +4121,9 @@
       },
       "site_totals": {
         "battery_current_w": 1240,
-        "battery_target_sum_w": 4774,
+        "battery_target_sum_w": 4185,
         "raw_grid_w": -5890,
-        "projected_grid_w": -2356
+        "projected_grid_w": -2945
       }
     },
     {
@@ -4197,7 +4154,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -4283,7 +4239,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -4385,7 +4340,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,
@@ -4415,12 +4369,12 @@
       "per_driver_targets": [
         {
           "driver": "ferroamp",
-          "target_w": 2232.923446889023,
+          "target_w": 2232.9234468890254,
           "clamped": false
         },
         {
           "driver": "sungrow",
-          "target_w": 2325.9619238427326,
+          "target_w": 2325.961923842735,
           "clamped": false
         }
       ],
@@ -4441,9 +4395,9 @@
       },
       "site_totals": {
         "battery_current_w": 4391,
-        "battery_target_sum_w": 4558.885370731756,
+        "battery_target_sum_w": 4558.88537073176,
         "raw_grid_w": -835,
-        "projected_grid_w": -667.1146292682442
+        "projected_grid_w": -667.1146292682397
       }
     },
     {
@@ -4486,7 +4440,6 @@
           "slew_enabled": true,
           "min_dispatch_interval_s": 0,
           "holdoff_active": false,
-          "use_energy_dispatch": true,
           "ev_charging_w": 0,
           "battery_covers_ev": false,
           "battery_boost_ev_charging_w": 0,

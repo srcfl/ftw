@@ -74,14 +74,6 @@ var historyCriteria = []string{histAnswered, histHomeKnown, histOutMarked, histH
 // minute's Home use is unknown.
 const histChargerFirstReading = "after a start, a whole minute's Home use may be unknown though the charger's driver reads ok: Core lacks the car's power until its first OCPP meter value; whether a judged minute falls there depends on timing"
 
-// histInverterOutHeld: when the inverter's driver faults, Core's
-// history_source_energy keeps its last solar and battery power for the
-// fault, unflagged, so the day counts energy the inverter never made (s6 at
-// normal speed: 137 Wh of solar to the house's 63, 67 Wh of discharge to
-// 23). Whether the day shows that flow or leaves it unknown depends on how
-// much of a short run the fault covers.
-const histInverterOutHeld = "the inverter's driver faults but history_source_energy keeps its last solar and battery power, unflagged, so the day counts energy it never made (state/history_sources.go); whether the day shows that flow or leaves it unknown depends on timing"
-
 // historyKnown is what fails on master in every scenario that reaches it,
 // as a scenario's known lines: such a criterion must keep failing, and a fix
 // deletes its line here. A scenario's own known or tolerate line wins.
@@ -139,6 +131,9 @@ type houseMinute struct {
 	fresh    bool    // a second before Core booked every driver once since a start
 	evStep   bool    // a charger stepped by over 1 kW
 	evStepWh float64 // what its steps may book as Home use
+	// evStepLate: a step within evStepS of the minute's end, whose lag
+	// Core may book in the next minute
+	evStepLate bool
 	// The seconds Core answered: a minute row is the mean of what Core
 	// read in it, and Core reads nothing while it is stopped.
 	upSecs               int
@@ -257,6 +252,14 @@ func (d *runData) histHolds() []histHold {
 	// lastMeter and lastInv are the samples at the driver's last reading:
 	// its age says when that was, a second or more before Core noticed.
 	lastMeter, lastInv, lastUp := -1, -1, -1
+	// Ages count back from when Core gave them, not from the house's second:
+	// an inverter that went off between the two was still read.
+	askedAt := func(r *sample) float64 {
+		if r.StatusT > 0 {
+			return r.StatusT
+		}
+		return r.T
+	}
 	readAt := func(i int, names ...string) int {
 		r := d.samples[i]
 		at := math.Inf(1)
@@ -265,7 +268,7 @@ func (d *runData) histHolds() []histHold {
 			switch {
 			case !ok:
 			case x.LastOKAgeMS != nil:
-				at = math.Min(at, r.T-*x.LastOKAgeMS/1000)
+				at = math.Min(at, askedAt(r)-*x.LastOKAgeMS/1000)
 			case x.Status == "ok":
 				at = math.Min(at, r.T)
 			default:
@@ -323,10 +326,10 @@ func (d *runData) histHolds() []histHold {
 		stopped = stopped || !up
 		// A stop of Core is held as a whole or not at all.
 		stopHeld := up || lastUp >= 0 && upAt[i]-d.samples[lastUp].T <= histHoldS
-		if lastMeter >= 0 && stopHeld && r.T-d.samples[lastMeter].T > histPollS && r.T-d.samples[lastMeter].T <= histHoldS {
+		if since := askedAt(r) - d.samples[max(0, lastMeter)].T; lastMeter >= 0 && stopHeld && since > histPollS && since <= histHoldS {
 			hg, held = d.samples[lastMeter].MeterW, true
 		}
-		if since := r.T - d.samples[max(0, lastInv)].T; lastInv >= 0 && stopHeld && since > histPollS {
+		if since := askedAt(r) - d.samples[max(0, lastInv)].T; lastInv >= 0 && stopHeld && since > histPollS {
 			pv0, bat0 := inverterW(d.samples[lastInv])
 			if since <= histHoldS {
 				hbat, held = bat0, true
@@ -343,11 +346,11 @@ func (d *runData) histHolds() []histHold {
 		}
 		// Across a stop longer than a tick, Core books the battery it reads
 		// after it, its change through the meter; the rest as before.
-		if n := nextInv[i]; stopped && stopHeld && lastInv >= 0 && n >= 0 && r.T-d.samples[lastInv].T > histPollS &&
+		if n := nextInv[i]; stopped && stopHeld && lastInv >= 0 && n >= 0 && askedAt(r)-d.samples[lastInv].T > histPollS &&
 			d.samples[n].T-d.samples[lastInv].T > histStopTickS {
 			_, b0 := inverterW(d.samples[lastInv])
 			_, b1 := inverterW(d.samples[n])
-			if lastMeter >= 0 && r.T-d.samples[lastMeter].T > histPollS {
+			if lastMeter >= 0 && askedAt(r)-d.samples[lastMeter].T > histPollS {
 				hg += b1 - b0
 			}
 			hbat, held = b1, true
@@ -473,6 +476,7 @@ func (d *runData) houseMinutes() (map[int64]*houseMinute, []int64) {
 			if step := math.Abs(ev - d.carsW(i-1)); step > 1000 {
 				m.evStep = true
 				m.evStepWh += step * evStepS / 3600
+				m.evStepLate = m.evStepLate || r.T > m.start+60-evStepS
 			}
 		}
 		m.secs++
@@ -677,19 +681,21 @@ func judgeHistory(d *runData) (metrics, []criterion) {
 		// Home use is judged where Core read every driver all minute: a
 		// held or estimated minute is a guess by design, and is judged
 		// on its mark instead. The total leaves out the minutes a charger
-		// stepped, whose OCPP lag the minute's tolerance holds.
+		// stepped in, and the minute after a step in a minute's last
+		// evStepS, whose OCPP lag the minute's tolerance holds (s2-16,
+		// 20 and 21 Dec: a step 2 s before the minute's end).
 		if r.LoadW != nil && !x.out {
-			if !x.evStep {
-				load.ftw += *r.LoadW / 60
-				load.house += hl / 60
-			}
-			worstLoad = math.Max(worstLoad, math.Abs(*r.LoadW-hl))
 			// A charger's step books up to evStepS of it into this minute
 			// or the next one.
 			lag := x.evStepWh
 			if prev := hm[k-1]; prev != nil {
 				lag += prev.evStepWh
 			}
+			if prev := hm[k-1]; !x.evStep && (prev == nil || !prev.evStepLate) {
+				load.ftw += *r.LoadW / 60
+				load.house += hl / 60
+			}
+			worstLoad = math.Max(worstLoad, math.Abs(*r.LoadW-hl))
 			if !histWithin(*r.LoadW, hl, histMinuteRel, histMinuteAbs+lag*60) {
 				loadOff = append(loadOff, minuteNote{AtS: at(x), Quality: r.Quality, FTW: roundp(r.LoadW, 0), House: round(hl, 0)})
 			}
