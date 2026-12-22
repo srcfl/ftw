@@ -86,7 +86,7 @@ export function partsView(reply, plan, now = Date.now()) {
   const source = plan && plan.consumer_source;
   if (source === "core") notice = "The plan counts only what each load says it will draw: the Energyplan forecast of the loads is not available.";
   const worse = score.filter((s) => s.used === "Without").map((s) => s.lead);
-  if (worse.length) notice = (notice ? notice + " " : "") + `Where the forecast with the loads scored worse (${worse.join(", ")}), the plan leaves them out.`;
+  if (worse.length) notice = (notice ? notice + " " : "") + `Where the forecast with the loads scored worse (${worse.join(", ")}), the plan counts only what each load says it will draw.`;
   return { parts, rest, score, notice };
 }
 
