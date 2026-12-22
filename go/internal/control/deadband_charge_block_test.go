@@ -19,6 +19,7 @@ package control
 import (
 	"encoding/json"
 	"math"
+	"math/rand"
 	"testing"
 	"time"
 
@@ -355,6 +356,58 @@ func TestAnyBlockedBatteryChargingContract(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			if got := anyBlockedBatteryCharging(c.bats, c.noSelfCharge); got != c.want {
 				t.Errorf("anyBlockedBatteryCharging = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+// A hybrid in its own self-use mode holds the meter at 0 W by charging. The
+// slot lets the battery take surplus PV only up to a stored level, and the
+// battery is above it. The grid error stays inside the deadband because of
+// the charge, so the exit there must not leave it running (srcfl/ftw#1929).
+// The charge goes down at the owner's ramp. Then the surplus shows on the
+// meter, and no later tick may order the charge back.
+func TestDeadbandExitStopsChargeAboveTheAbsorbCap(t *testing.T) {
+	const surplusW = 1820
+	for _, tc := range []struct {
+		name        string
+		soc, startW float64
+		wantOrder   bool
+	}{
+		{"above the cap", 0.80, 1800, true},
+		{"above the cap, only its own upkeep", 0.80, 60, false},
+		{"below the cap", 0.40, 1800, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Date(2026, 6, 10, 12, 0, 0, 0, time.UTC)
+			st := passiveArbitrageIdleState(now)
+			st.clock = func() time.Time { return now }
+			st.PVSurplusAbsorbSoCCap = 0.60
+			rng := rand.New(rand.NewSource(1929))
+			batteryW, orders := tc.startW, 0
+			houseW := -surplusW + (1800 - tc.startW)
+			for tick := 0; tick < 300; tick++ {
+				gridW := houseW + batteryW + 30*(rng.Float64()-.5)
+				store := seedDeadbandSite(gridW, []deadbandBattery{{"hybrid", batteryW, tc.soc, ""}})
+				for _, r := range []struct {
+					driver string
+					kind   telemetry.DerType
+				}{{"meter", telemetry.DerMeter}, {"hybrid", telemetry.DerBattery}} {
+					store.Get(r.driver, r.kind).UpdatedAt = now
+				}
+				for _, target := range ComputeDispatch(store, st, caps(map[string]float64{"hybrid": 15200}), 11040) {
+					if tc.wantOrder && target.TargetW > math.Max(0, batteryW-st.SlewRateW) {
+						t.Fatalf("tick %d: order %.0f W to a battery at %.0f W, want it %.0f W lower or at 0 W", tick, target.TargetW, batteryW, st.SlewRateW)
+					}
+					batteryW, orders = target.TargetW, orders+1
+				}
+				if tc.wantOrder && tick >= 4 && batteryW != 0 {
+					t.Fatalf("tick %d, %d orders: the battery still charges at %.0f W above its cap", tick, orders, batteryW)
+				}
+				now = now.Add(time.Second)
+			}
+			if !tc.wantOrder && orders != 0 {
+				t.Fatalf("%d orders to a battery that breaks nothing, last %.0f W", orders, batteryW)
 			}
 		})
 	}

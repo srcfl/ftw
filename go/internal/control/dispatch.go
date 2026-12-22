@@ -1799,10 +1799,7 @@ func ComputeDispatch(
 		// discharge plan, and the EV reserve below may take it back.
 		absorbCapPct := pvSurplusAbsorbCap(state, currentDirective)
 		if absorbCapPct > 0 && targetTotalW >= 0 {
-			threshold := state.PVSurplusAbsorbThresholdW
-			if threshold <= 0 {
-				threshold = 100
-			}
+			threshold := state.pvAbsorbThresholdW()
 			headroomW := pvSurplusAbsorbHeadroomW(onlineBats, absorbCapPct, remainingS)
 			if headroomW > 0 {
 				// Grid level if dispatch ran the plan as-is.
@@ -1974,8 +1971,14 @@ func ComputeDispatch(
 		// could refuse. Safety does not thin out on this path: the
 		// full pipeline ends in the same forceFuseDischarge the
 		// early exit's fuse-saver would have run.
+		//
+		// The same goes for a charge above the stored level the slot takes
+		// surplus PV up to: a hybrid in its own self-use mode holds the
+		// meter at 0 W with it. The absorb ceiling below makes it 0 W.
 		surplusActive := state.EVSurplusOnlyReserveW > 0 && effectiveMode == ModeSelfConsumption
-		if !surplusActive && math.Abs(errW) < state.GridToleranceW && !batteryBreaksLimit {
+		aboveAbsorbCap := arbitrageFamilyIdleAbsorbCapPct > 0 && currentTotal > state.pvAbsorbThresholdW() &&
+			pvSurplusAbsorbHeadroomW(onlineBats, arbitrageFamilyIdleAbsorbCapPct, 60) == 0
+		if !surplusActive && math.Abs(errW) < state.GridToleranceW && !batteryBreaksLimit && !aboveAbsorbCap {
 			// A small grid error is not a statement that the site is
 			// safe. errW compares one aggregate number against one
 			// aggregate target; two protections bind on numbers this
@@ -2111,11 +2114,7 @@ func ComputeDispatch(
 		// but never beyond the energy-derived SoC cap the plan supplied. The
 		// same branch still permits discharge when live load is importing.
 		if arbitrageFamilyIdleSlot && arbitrageFamilyIdleAbsorbCapPct > 0 {
-			threshold := state.PVSurplusAbsorbThresholdW
-			if threshold <= 0 {
-				threshold = 100
-			}
-			chargeCeiling := unexpectedIdleExportBeyondPlanW(surplus, currentDirective, threshold)
+			chargeCeiling := unexpectedIdleExportBeyondPlanW(surplus, currentDirective, state.pvAbsorbThresholdW())
 			remainingS := currentDirective.SlotEnd.Sub(state.now()).Seconds()
 			headroomW := pvSurplusAbsorbHeadroomW(onlineBats, arbitrageFamilyIdleAbsorbCapPct, remainingS)
 			if chargeCeiling > headroomW {
@@ -3663,6 +3662,15 @@ func pvSurplusAbsorbCap(state *State, dir SlotDirective) float64 {
 		cap = plannerCap
 	}
 	return cap
+}
+
+// pvAbsorbThresholdW is the surplus, and the charge, that is more than meter
+// noise.
+func (s *State) pvAbsorbThresholdW() float64 {
+	if s.PVSurplusAbsorbThresholdW > 0 {
+		return s.PVSurplusAbsorbThresholdW
+	}
+	return 100
 }
 
 // pvSurplusAbsorbHeadroomW converts the fleet's quantified SoC headroom into
