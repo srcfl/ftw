@@ -1117,19 +1117,21 @@ func (s *State) evBatteryDischargeW(store *telemetry.Store) float64 {
 // ours do. Until then the car must not build on a discharge that may still
 // stand; after it, holding the car below the line for relief Core no longer
 // orders would be a hidden margin. It runs on every dispatch, whatever the
-// other batteries do, so a dispatch that sends no command still ends it. A
+// mode and the other batteries do, before Idle, Charge and the holdoff
+// answer, so a dispatch that sends no command still ends it. A
 // battery back online drops out of the clock: the next time it goes offline
 // its relief counts whole again.
-func (s *State) expireOfflineFuseRelief(online []batteryInfo) {
+func (s *State) expireOfflineFuseRelief(store *telemetry.Store, driverCapacities map[string]float64) {
 	now := s.now()
-	live := make(map[string]bool, len(online))
-	for _, b := range online {
-		live[b.driver] = true
+	live := func(driver string) bool {
+		_, ours := driverCapacities[driver]
+		h := store.DriverHealth(driver)
+		return ours && store.Get(driver, telemetry.DerBattery) != nil && h != nil && h.CanControl()
 	}
 	var relief map[string]float64
 	var since map[string]time.Time
 	for driver, w := range s.batteryFuseRelief {
-		if !live[driver] {
+		if !live(driver) {
 			at, ok := s.batteriesOfflineSince[driver]
 			if !ok {
 				at = now

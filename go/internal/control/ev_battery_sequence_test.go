@@ -633,6 +633,57 @@ func TestOfflineBatteryReliefEndsBesideAnOnlineBattery(t *testing.T) {
 	}
 }
 
+// The battery goes offline while it holds fuse relief. Its relief counts whole
+// for evSettle and then ends, whatever the mode is then: Idle and Charge
+// answer before the rest of the dispatch, and so does the holdoff. The mode
+// may also change while the clock runs. Core kept the relief for good in that
+// case, and the car stayed 5 A below a line it could reach; in Idle and
+// Charge from the start it dropped the relief at once (srcfl/ftw#1935).
+func TestOfflineBatteryReliefEndsInEveryMode(t *testing.T) {
+	plan := ModePlannerArbitrage
+	for _, tc := range []struct {
+		name          string
+		before, after Mode
+		holdoffS      int
+	}{
+		{"plan", plan, plan, 0},
+		{"plan, five seconds between dispatches", plan, plan, 5},
+		{"idle", ModeIdle, ModeIdle, 0},
+		{"charge", ModeCharge, ModeCharge, 0},
+		{"to idle", plan, ModeIdle, 0},
+		{"to charge", plan, ModeCharge, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newIdleBatteryEVSite(t, 3000, 0)
+			s.run(5 * time.Minute)
+			s.state.Mode = tc.before
+			s.houseW += 8000
+			s.run(3 * time.Second)
+			reliefW := s.state.batteryFuseRelief["pixii"]
+			if reliefW <= 0 {
+				t.Fatalf("setup: battery %.0f W, relief %v", s.batteryW, s.state.batteryFuseRelief)
+			}
+			s.store.DriverHealthMut("pixii").SetOffline()
+			s.batteryOffline = true
+			s.state.MinDispatchIntervalS, s.state.ControlIntervalS = tc.holdoffS, 1
+			for since := time.Second; since < time.Minute; since += time.Second {
+				s.step()
+				if since == 5*time.Second {
+					s.state.Mode = tc.after
+				}
+				// The first dispatch, a second in, finds it offline.
+				want := 0.0
+				if since <= evSettle {
+					want = reliefW
+				}
+				if got := s.state.evFuseReliefW(s.store); math.Abs(got-want) > 1e-6 {
+					t.Fatalf("%v offline: relief %.0f W, want %.0f W", since, got, want)
+				}
+			}
+		})
+	}
+}
+
 // The battery goes offline in relief, its relief ends, it comes back and
 // takes new relief, and it goes offline again. The second offline period
 // counts the new relief whole for evSettle: Core ordered that discharge a

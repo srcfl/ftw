@@ -1433,6 +1433,8 @@ func ComputeDispatch(
 		}
 	}
 
+	state.expireOfflineFuseRelief(store, driverCapacities)
+
 	// ---- Idle + Charge short-circuits ----
 	switch effectiveMode {
 	case ModeIdle:
@@ -1586,7 +1588,6 @@ func ComputeDispatch(
 			onlineBats = append(onlineBats, b)
 		}
 	}
-	state.expireOfflineFuseRelief(onlineBats)
 	if len(onlineBats) == 0 {
 		state.LastTargets = nil
 		return nil
