@@ -204,6 +204,7 @@ func newEVBatterySiteAt(t *testing.T, houseW float64, start time.Time) *evBatter
 	s.state.SiteFuseAmps, s.state.SiteFuseVoltage, s.state.SiteFusePhases, s.state.SiteFuseSafetyA = 25, 230, 3, 1
 	s.state.SlewEnabled = false
 	s.state.DriverLimits = map[string]PowerLimits{"pixii": {MaxChargeW: 10000, MaxDischargeW: 10000}}
+	s.state.batteryPhase = threePhase("pixii")
 	s.ctrl = loadpoint.NewController(s.mgr,
 		func(time.Time) (loadpoint.Directive, bool) { return loadpoint.Directive{}, false },
 		func(string) (loadpoint.EVSample, bool) {

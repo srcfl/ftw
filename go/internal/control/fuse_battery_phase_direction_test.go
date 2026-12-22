@@ -198,6 +198,7 @@ func TestFuseGuardHeldChargeHoldsSteady(t *testing.T) {
 
 	targets, l1 = chargeLoop(t, 12, func(store *telemetry.Store, st *State) float64 {
 		st.Mode = ModeCharge
+		st.batteryPhase = threePhase("bat")
 		st.DriverLimits = map[string]PowerLimits{"bat": {MaxChargeW: 4000, MaxDischargeW: 4000}}
 		for _, o := range ComputeDispatch(store, st, map[string]float64{"bat": 15200}, 16*230*3) {
 			if o.Driver == "bat" {
