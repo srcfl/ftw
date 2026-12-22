@@ -2359,6 +2359,16 @@ func (s *Server) handleDriverRestart(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]string{"status": "restarted", "source": "registry"})
 		return
 	}
+	if found := config.FindMovedDriver(filepath.Dir(s.deps.ConfigPath), *cfg); found.Lua != cfg.Lua {
+		s.deps.CfgMu.Lock()
+		for i := range s.deps.Cfg.Drivers {
+			if d := &s.deps.Cfg.Drivers[i]; d.Name == name && d.Lua == cfg.Lua {
+				d.Lua = found.Lua
+			}
+		}
+		s.deps.CfgMu.Unlock()
+		cfg.Lua = found.Lua
+	}
 	if err := s.restartDriverWithBatterySoCBounds(r.Context(), *cfg); err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
@@ -2397,6 +2407,7 @@ func (s *Server) setDriverDisabled(w http.ResponseWriter, r *http.Request, disab
 	found := false
 	for i := range cfgCopy.Drivers {
 		if cfgCopy.Drivers[i].Name == name {
+			cfgCopy.Drivers[i] = config.FindMovedDriver(filepath.Dir(s.deps.ConfigPath), cfgCopy.Drivers[i])
 			cfgCopy.Drivers[i].Disabled = disabled
 			found = true
 			break
