@@ -182,11 +182,17 @@ func judgeM2(d *runData) (metrics, []criterion) {
 
 // ---- M3. Charge: the battery fills as fast as the fuse allows ----
 
+// m3LearnS is how far into the first room the battery may take to full power,
+// 75 s after a start. Core does not know yet that the battery is on three
+// phases, so each rise must fit the fuse on one, and it waits 20 s for the
+// meter to show the rise before. Two rises tell it.
+const m3LearnS = 45
+
 func m3(c *runCtx, fuse float64) (map[string]any, error) {
 	err := with(c, stackSpec{fuseA: fuse, loadsW: houseA(3), socPct: 40, mode: string(control.ModeCharge)}, func(st *stack) error {
 		sleepS(30)
 		// 3 A leaves the battery its 5 kW on 16 A; 13 A leaves it 2.1 kW.
-		if err := st.steps([]houseStep{{"room", 3, 0, 60}, {"tight", 13, 0, 120}, {"room_again", 3, 0, 90}}); err != nil {
+		if err := st.steps([]houseStep{{"room", 3, 0, 90}, {"tight", 13, 0, 120}, {"room_again", 3, 0, 90}}); err != nil {
 			return err
 		}
 		st.mark("end")
@@ -201,7 +207,7 @@ func judgeM3(d *runData) (metrics, []criterion) {
 	tTight, tAgain, t1 := d.marks["tight"], d.marks["room_again"], d.marks["end"]
 	over, _ := d.runsOver(tTight, tAgain, fuse)
 	m := metrics{
-		"room_battery_w":       math.Round(meanOf(d.window(d.marks["room"], tTight), bat)),
+		"room_battery_w":       math.Round(meanOf(d.window(d.marks["room"]+m3LearnS, tTight), bat)),
 		"tight_battery_w":      math.Round(meanOf(d.window(tTight+30, tAgain), bat)),
 		"room_again_battery_w": math.Round(meanOf(d.window(tAgain+45, t1), bat)),
 		"over_fuse_longest_s":  over,
@@ -209,7 +215,7 @@ func judgeM3(d *runData) (metrics, []criterion) {
 	}
 	tight := m["tight_battery_w"].(float64)
 	return m, []criterion{
-		crit("the battery charges at full power with room", m["room_battery_w"].(float64) >= 4700),
+		crit("the battery charges at full power with room, 75 s after a start", m["room_battery_w"].(float64) >= 4700),
 		// The battery's 2 s, meter and tick (2 + 2 s) and 3 s.
 		crit("over the fuse at most 9 s after the house steps", over <= 9),
 		crit("the battery keeps charging in the room that is left", tight >= 1000 && tight <= (fuse-13)*3*volt+m2SlackW),
