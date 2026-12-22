@@ -1727,6 +1727,22 @@ func (c *Config) ResolveDriverPaths(baseDir string) {
 	}
 }
 
+// FindMovedDriver looks a resolved driver path up again when its file is gone:
+// the owner moved their own copy away, so the signed or bundled one is next. A
+// file still in place keeps its path, whichever folder it is in.
+func FindMovedDriver(baseDir string, d Driver) Driver {
+	if !filepath.IsAbs(d.Lua) {
+		return d
+	}
+	if _, err := os.Stat(d.Lua); !os.IsNotExist(err) {
+		return d
+	}
+	one := Config{Drivers: []Driver{d}}
+	one.UnresolveDriverPaths(baseDir)
+	one.ResolveDriverPaths(baseDir)
+	return one.Drivers[0]
+}
+
 func stripLeadingDotDot(p string) string {
 	for strings.HasPrefix(p, "../") {
 		p = p[3:]
