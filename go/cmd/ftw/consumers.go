@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"math"
 	"time"
 
@@ -23,9 +24,19 @@ var consumerPhaseMetrics = [...]string{"meter_l1_w", "meter_l2_w", "meter_l3_w"}
 // consumerReading reads a configured part's power from its driver: the
 // meter reading (a Shelly on the sauna), with its phases when the driver
 // emits them, or a named metric (hp_power_w from a heat pump driver). Only
-// a driver that still reports counts.
+// a driver that still reports counts, and not one that reports a car
+// charger: FTW counts that apart from the household, so taking it out of the
+// household again would count it twice.
 func consumerReading(tel *telemetry.Store) consumers.ReadFunc {
+	warned := map[string]bool{} // read from the tracker's one goroutine
 	return func(driver, metric string) (consumers.Reading, bool) {
+		if tel.Get(driver, telemetry.DerEV) != nil || tel.Get(driver, telemetry.DerV2X) != nil {
+			if !warned[driver] {
+				warned[driver] = true
+				slog.Warn("a car charger's driver cannot be a consumer; FTW counts it apart from the household", "driver", driver)
+			}
+			return consumers.Reading{}, false
+		}
 		if metric != "" {
 			if !tel.DriverHealth(driver).TelemetryLive() {
 				return consumers.Reading{}, false

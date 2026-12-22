@@ -41,7 +41,7 @@ var agentWritesToo = map[string]string{
 	"DELETE /api/cars/{id}":         protocol.ScopeCarsWrite,
 	"POST /api/loadpoints/{id}/car": protocol.ScopeDispatchWrite,
 	// What a consumer will draw only informs the plan; it commands nothing
-	// and ends on its own within 24 h. It still changes how the battery is
+	// and ends on its own within 48 h. It still changes how the battery is
 	// planned, so it asks for the dispatch grant too.
 	"PUT /api/consumers/{name}":    protocol.ScopeDispatchWrite,
 	"DELETE /api/consumers/{name}": protocol.ScopeDispatchWrite,

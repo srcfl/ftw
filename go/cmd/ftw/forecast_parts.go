@@ -150,15 +150,16 @@ func learnedByName(specs []consumers.Spec, reply energyforecast.UpdateReply) (ma
 
 // PredictParts forecasts the parts over the planner's slots from now, with
 // the worker's current learning. A slot that has begun counts only its
-// remaining time.
-func (r *rustForecast) PredictParts(ctx context.Context, site forecastSite, slots []mpc.Slot, now time.Time, weather []state.ForecastPoint, away func(time.Time) bool) ([]consumers.SlotForecast, error) {
+// remaining time. announced is the same for only the parts whose own
+// forecast speaks for the slot.
+func (r *rustForecast) PredictParts(ctx context.Context, site forecastSite, slots []mpc.Slot, now time.Time, weather []state.ForecastPoint, away func(time.Time) bool) (parts, announced []consumers.SlotForecast, err error) {
 	p := r.partsFor()
 	if p == nil {
-		return nil, errors.New("forecast worker has no parts")
+		return nil, nil, errors.New("forecast worker has no parts")
 	}
 	specs, live, own := p.Now(now)
 	if len(specs) == 0 {
-		return nil, errors.New("no parts")
+		return nil, nil, errors.New("no parts")
 	}
 	r.mu.RLock()
 	saved := r.saved
@@ -168,7 +169,7 @@ func (r *rustForecast) PredictParts(ctx context.Context, site forecastSite, slot
 		saved = savedForecastState{}
 	}
 	if saved.LatestAvailableMS > origin {
-		return nil, errors.New("forecast state newer than now")
+		return nil, nil, errors.New("forecast state newer than now")
 	}
 	type piece struct {
 		slot       int
@@ -190,7 +191,7 @@ func (r *rustForecast) PredictParts(ctx context.Context, site forecastSite, slot
 		}
 	}
 	if len(horizon) == 0 {
-		return nil, errors.New("no remaining interval")
+		return nil, nil, errors.New("no remaining interval")
 	}
 	req := energyforecast.PredictRequest{RequestContext: energyforecast.RequestContext{
 		RequestID: uuid.NewString(), SiteID: site.SiteID, ConfigRevision: rustConfigRevision(site), OriginMs: origin,
@@ -224,19 +225,27 @@ func (r *rustForecast) PredictParts(ctx context.Context, site forecastSite, slot
 	}
 	reply, err := r.client.Predict(ctx, req)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	names := make([]string, len(specs))
-	for i, s := range specs {
-		names[i] = s.Name
+	ownOf := map[string]consumers.Own{}
+	for _, o := range own {
+		ownOf[o.Name] = o
 	}
 	out := make([]consumers.SlotForecast, len(slots))
-	covered := make([]int64, len(slots))
+	told := make([]consumers.SlotForecast, len(slots))
+	covered := make([]float64, len(slots))
+	for _, pc := range pieces {
+		covered[pc.slot] += float64(pc.end - pc.start)
+	}
 	sitePhases := p.SitePhases()
+	for i := range slots {
+		out[i].Source, out[i].SitePhases = "energyplan", sitePhases
+		told[i].Source, told[i].SitePhases = "core", sitePhases
+	}
 	for k, pc := range pieces {
 		f := &out[pc.slot]
 		sp := reply.Predictions[k].Parts
-		weight := float64(pc.end - pc.start)
+		weight := float64(pc.end-pc.start) / covered[pc.slot]
 		f.PartsW += sp.W * weight
 		f.HabitW += sp.HabitW * weight
 		f.UnknownPhaseW += sp.UnknownPhaseW * weight
@@ -248,36 +257,21 @@ func (r *rustForecast) PredictParts(ctx context.Context, site forecastSite, slot
 			f.ByName = map[string]float64{}
 		}
 		for j, part := range sp.ByPart {
-			f.ByName[names[j]] += part.W * weight
-		}
-		covered[pc.slot] += pc.end - pc.start
-	}
-	for i := range out {
-		f := &out[i]
-		f.Source, f.SitePhases = "energyplan", sitePhases
-		if covered[i] == 0 {
-			continue
-		}
-		c := float64(covered[i])
-		f.PartsW /= c
-		f.HabitW /= c
-		f.UnknownPhaseW /= c
-		for ph := range 3 {
-			f.PhaseW[ph] /= c
-			f.RestShare[ph] /= c
-		}
-		for name, w := range f.ByName {
-			f.ByName[name] = w / c
+			s := specs[j]
+			f.ByName[s.Name] += part.W * weight
+			if ownOf[s.Name].Speaks(pc.start, pc.end) {
+				told[pc.slot].AddPart(s.Name, part.W*weight, part.HabitW*weight, s.Phases)
+			}
 		}
 	}
-	return out, nil
+	return out, told, nil
 }
 
 const quarterMs = int64(15 * time.Minute / time.Millisecond)
 
 // partsPredictor is a forecast candidate that also forecasts the parts.
 type partsPredictor interface {
-	PredictParts(ctx context.Context, site forecastSite, slots []mpc.Slot, now time.Time, weather []state.ForecastPoint, away func(time.Time) bool) ([]consumers.SlotForecast, error)
+	PredictParts(ctx context.Context, site forecastSite, slots []mpc.Slot, now time.Time, weather []state.ForecastPoint, away func(time.Time) bool) (parts, announced []consumers.SlotForecast, err error)
 }
 
 // nextByName is what each part is expected to draw per slot, for its status.

@@ -48,7 +48,7 @@ func TestPartsUpdateRetriesWithoutThePartsTheWorkerRefuses(t *testing.T) {
 	now := time.Now()
 	start := now.Truncate(15 * time.Minute).Add(-2 * time.Hour)
 	r.sample(start, now, func(at time.Time) float64 {
-		if at.Before(start.Add(30 * time.Minute)) {
+		if since := at.Sub(start); since >= 5*time.Minute && since < 35*time.Minute {
 			return 6000
 		}
 		return 0
@@ -106,7 +106,7 @@ func TestPartsUpdateWithoutTheFeatureSendsNoParts(t *testing.T) {
 	if _, ok := sent["parts"]; ok {
 		t.Fatal("parts sent to a worker without load_parts")
 	}
-	if _, err := w.PredictParts(context.Background(), hostForecastSite(), nil, now, nil, nil); err == nil {
+	if _, _, err := w.PredictParts(context.Background(), hostForecastSite(), nil, now, nil, nil); err == nil {
 		t.Fatal("a worker without load_parts forecast the parts")
 	}
 }
@@ -156,7 +156,7 @@ func TestPartsNativeLearnAndForecast(t *testing.T) {
 	for i := range 4 {
 		slots = append(slots, mpc.Slot{StartMs: hour.Add(time.Duration(i) * time.Hour).UnixMilli(), LenMin: 60, LoadW: 1000})
 	}
-	f, err := w.PredictParts(context.Background(), site, slots, now, nil, nil)
+	f, _, err := w.PredictParts(context.Background(), site, slots, now, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,6 +207,50 @@ func TestThePartsGateNeedsAWeekOfClearlyWorseErrors(t *testing.T) {
 	}
 }
 
+// Where the parts scored worse the plan keeps the house forecast, but what a
+// part announced still counts, less what the house already holds for it.
+func TestAnAnnouncementCountsWhereThePartsScoredWorse(t *testing.T) {
+	at := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	f := primaryFixture(at, func(_ context.Context, payload []byte) ([]byte, error) {
+		req, reply := primaryHostForecastReply(payload)
+		if req["action"] == "predict" && req["parts"] != nil {
+			for _, row := range reply["predictions"].([]any) {
+				row.(map[string]any)["parts"] = map[string]any{"w": 7000, "habit_w": 1300, "phase_w": []float64{6000, 0, 0},
+					"unknown_phase_w": 1000, "rest_share": []float64{0.5, 0.25, 0.25}, "by_part": []any{
+						map[string]any{"id": "bastu", "w": 6000, "habit_w": 300}, map[string]any{"id": "nibe", "w": 1000, "habit_w": 1000}}}
+			}
+		}
+		return json.Marshal(reply)
+	})
+	w := f.candidate.(*rustForecast)
+	w.partsSupported = true
+	hub := consumers.NewHub(nil)
+	w.SetParts(hub)
+	slots := trackerSlots(at, 8)
+	sauna := consumers.Input{Kind: "sauna", Phases: []int{1}, Forecast: []consumers.Window{{StartMs: slots[5].StartMs, EndMs: slots[7].StartMs, W: 6000}}}
+	if _, err := hub.Report("bastu", sauna, at); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hub.Report("nibe", consumers.Input{Kind: "heat_pump"}, at); err != nil {
+		t.Fatal(err)
+	}
+	parts, announced, err := w.PredictParts(context.Background(), hostForecastSite(), slots, at, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var choice forecastSourceChoice
+	choice.Parts[1].Source = "house" // 1–3 h: from slot 4
+	plan := planParts(choice, at.UnixMilli(), slots, parts, announced)
+	for i, want := range []float64{7700, 7700, 7700, 7700, 2000, 7700, 7700, 2000} {
+		if got := plan[i].LoadW(2000); got != want {
+			t.Errorf("slot %d plans %.0f W, want %.0f", i, got, want)
+		}
+	}
+	if s := plan[5]; s.Source != "core" || s.ByName["bastu"] != 6000 || len(s.ByName) != 1 || s.PhaseW[0] != 6000 || s.ImbalanceW(2000) <= 0 {
+		t.Errorf("announced sauna = %+v", s)
+	}
+}
+
 // The tracker gives the planner the worker's parts and archives the house
 // forecast with them in it as series "parts", beside the champion.
 func TestTrackerForecastsAndArchivesTheParts(t *testing.T) {
@@ -216,7 +260,7 @@ func TestTrackerForecastsAndArchivesTheParts(t *testing.T) {
 		if req["action"] == "predict" && req["parts"] != nil {
 			for _, row := range reply["predictions"].([]any) {
 				row.(map[string]any)["parts"] = map[string]any{"w": 2000, "habit_w": 200, "phase_w": []float64{2000, 0, 0},
-					"unknown_phase_w": 0, "rest_share": []float64{0.5, 0.25, 0.25}, "by_part": []any{map[string]any{"id": "bastu", "w": 2000}}}
+					"unknown_phase_w": 0, "rest_share": []float64{0.5, 0.25, 0.25}, "by_part": []any{map[string]any{"id": "bastu", "w": 2000, "habit_w": 200}}}
 			}
 		}
 		return json.Marshal(reply)

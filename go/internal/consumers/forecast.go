@@ -63,9 +63,23 @@ func (f SlotForecast) ImbalanceW(houseW float64) float64 {
 	return 3 * (max(v[0], v[1], v[2]) - mean)
 }
 
-// Forecast is Core's own forecast of the parts, for when the forecast
-// worker has none: each part's own prediction inside its windows, on top of
-// the house forecast, and nothing else. It does not learn.
+// AddPart counts a part that draws w, of which the house forecast already
+// holds habitW, on the phases it is declared on.
+func (f *SlotForecast) AddPart(name string, w, habitW float64, phases []int) {
+	f.PartsW += w
+	f.HabitW += habitW
+	if len(phases) == 0 {
+		f.UnknownPhaseW += w
+	}
+	for _, p := range phases {
+		f.PhaseW[p-1] += w / float64(len(phases))
+	}
+	if f.ByName == nil {
+		f.ByName = map[string]float64{}
+	}
+	f.ByName[name] += w
+}
+
 // PlanForecast is Forecast, kept as what each part is expected to draw in
 // its status: the plan counts it when the worker's forecast of the parts
 // is not to be had.
@@ -94,6 +108,9 @@ func NextByName(spans []Span, f []SlotForecast, now time.Time) map[string][]Wind
 	return out
 }
 
+// Forecast is Core's own forecast of the parts, for when the forecast
+// worker has none: each part's own prediction inside its windows, on top of
+// the house forecast, and nothing else. It does not learn.
 func (h *Hub) Forecast(now time.Time, spans []Span) []SlotForecast {
 	out := make([]SlotForecast, len(spans))
 	phases := h.SitePhases()
@@ -106,28 +123,14 @@ func (h *Hub) Forecast(now time.Time, spans []Span) []SlotForecast {
 	nowMs := now.UnixMilli()
 	_, _, own := h.Now(now)
 	for _, o := range own {
-		share := declaredShare(o.Phases)
 		for i, s := range spans {
 			start := max(s.StartMs, nowMs)
 			if start >= s.EndMs {
 				continue
 			}
-			w := meanOver(o.Windows, start, s.EndMs)
-			if w <= 0 {
-				continue
+			if w := meanOver(o.Windows, start, s.EndMs); w > 0 {
+				out[i].AddPart(o.Name, w, 0, o.Phases)
 			}
-			out[i].PartsW += w
-			if share == nil {
-				out[i].UnknownPhaseW += w
-			} else {
-				for p := range 3 {
-					out[i].PhaseW[p] += w * share[p]
-				}
-			}
-			if out[i].ByName == nil {
-				out[i].ByName = map[string]float64{}
-			}
-			out[i].ByName[o.Name] = w
 		}
 	}
 	return out
@@ -144,15 +147,4 @@ func meanOver(windows []Window, a, b int64) float64 {
 		}
 	}
 	return wms / float64(b-a)
-}
-
-func declaredShare(phases []int) *[3]float64 {
-	if len(phases) == 0 {
-		return nil
-	}
-	var share [3]float64
-	for _, p := range phases {
-		share[p-1] = 1 / float64(len(phases))
-	}
-	return &share
 }

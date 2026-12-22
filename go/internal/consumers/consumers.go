@@ -160,13 +160,14 @@ func (f *ownForecast) same(o *ownForecast) bool {
 // overlaps says the forecast speaks for part of [a, b): a window there, or
 // a whole plan that reaches it.
 func (f *ownForecast) overlaps(a, b int64) bool {
-	if f == nil || b <= f.fromMs {
-		return false
-	}
-	if a < f.untilMs {
+	return f != nil && b > f.fromMs && speaks(f.windows, f.untilMs, a, b)
+}
+
+func speaks(windows []Window, untilMs, a, b int64) bool {
+	if a < untilMs {
 		return true
 	}
-	for _, w := range f.windows {
+	for _, w := range windows {
 		if w.StartMs < b && a < w.EndMs {
 			return true
 		}

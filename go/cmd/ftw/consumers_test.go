@@ -52,6 +52,18 @@ func TestConsumerReadingFromDrivers(t *testing.T) {
 	}
 }
 
+// FTW counts a car charger apart from the household, so its driver cannot
+// also be a part of it.
+func TestAChargersDriverIsNoConsumer(t *testing.T) {
+	tel := telemetry.NewStore()
+	tel.Update("laddbox", telemetry.DerEV, 11000, nil, nil)
+	tel.EmitMetric("laddbox", "charge_w", 11000, "W", "", "")
+	tel.DriverHealthMut("laddbox").RecordSuccess()
+	if r, ok := consumerReading(tel)("laddbox", "charge_w"); ok {
+		t.Fatalf("the charger reads as a consumer: %+v", r)
+	}
+}
+
 // The Shelly driver sends its phases inside the meter reading.
 func TestConsumerReadingTakesTheMetersPhases(t *testing.T) {
 	tel := telemetry.NewStore()

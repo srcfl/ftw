@@ -130,7 +130,7 @@ learned about it and what the plan expects it to draw over the next day. It
 also shows how the rest of the home splits across the phases, and how the
 household forecast with the parts in it has scored against the forecast
 without them at each lead time over the last week. Where the parts score
-clearly worse, the plan leaves the forecast without them.
+clearly worse, the plan counts only what a part's own `forecast` says.
 
 ```yaml
 automation:
@@ -140,12 +140,17 @@ automation:
         entity_id: sensor.nibe_compressor_power
       - trigger: time_pattern
         minutes: "/5"
+    conditions:
+      # An unavailable sensor is not 0 W: say nothing, and FTW stops counting
+      # the draw as live.
+      - condition: template
+        value_template: "{{ has_value('sensor.nibe_compressor_power') }}"
     actions:
       - action: mqtt.publish
         data:
           topic: ftw/cmd/consumer/nibe
           payload: >-
-            {"kind":"heat_pump","power_w":{{ states('sensor.nibe_compressor_power') | float(0) }}}
+            {"kind":"heat_pump","power_w":{{ states('sensor.nibe_compressor_power') | float }}}
 ```
 
 Autodiscovery is preferred over hard-coding generated entity IDs.

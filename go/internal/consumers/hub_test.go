@@ -102,6 +102,7 @@ func TestTheHouseholdPhasesAreMeasuredByQuarter(t *testing.T) {
 
 func TestAFinishedRunIsRecordedOnce(t *testing.T) {
 	r := newRig(t)
+	r.run(time.Minute, func(int) float64 { return 2 })
 	start := r.now
 	r.run(45*time.Minute, func(int) float64 { return 6000 })
 	r.run(OffGrace+time.Minute, func(int) float64 { return 2 })
@@ -124,6 +125,7 @@ func TestAFinishedRunIsRecordedOnce(t *testing.T) {
 
 func TestAThermostatPauseDoesNotEndARun(t *testing.T) {
 	r := newRig(t)
+	r.run(time.Minute, func(int) float64 { return 0 })
 	// 6 kW with a five-minute pause every quarter, for an hour.
 	r.run(time.Hour, func(m int) float64 {
 		if m%15 >= 10 {
@@ -151,8 +153,43 @@ func TestARunWhoseReadingIsLostIsNotRecorded(t *testing.T) {
 	}
 }
 
+// What is left of a run after a restart or a lost reading would teach that
+// runs are shorter than they are.
+func TestARunWhoseStartWasNotSeenIsNotRecorded(t *testing.T) {
+	on := func(int) float64 { return 6000 }
+	off := func(int) float64 { return 2 }
+
+	restarted := newRig(t)
+	restarted.run(20*time.Minute, on)
+	if st := restarted.hub.Statuses(restarted.now); st[0].Live == nil || !st[0].Live.Running {
+		t.Fatalf("a sauna that is on does not run: %+v", st[0].Live)
+	}
+	restarted.run(OffGrace+time.Minute, off)
+	if runs := restarted.hub.PendingRuns(); len(runs) != 0 {
+		t.Fatalf("the rest of a run was recorded after a restart: %+v", runs)
+	}
+
+	lost := newRig(t)
+	lost.run(time.Minute, off)
+	lost.run(30*time.Minute, on)
+	delete(lost.read, "bastu")
+	lost.run(5*time.Minute, nil)
+	lost.run(20*time.Minute, on)
+	lost.run(OffGrace+time.Minute, off)
+	if runs := lost.hub.PendingRuns(); len(runs) != 0 {
+		t.Fatalf("the rest of a run was recorded after a lost reading: %+v", runs)
+	}
+	// The next run, seen from its start, counts.
+	lost.run(45*time.Minute, on)
+	lost.run(OffGrace+time.Minute, off)
+	if runs := lost.hub.PendingRuns(); len(runs) != 1 || runs[0].EndMs-runs[0].StartMs != (45*time.Minute).Milliseconds() {
+		t.Fatalf("runs = %+v, want one of 45 minutes", runs)
+	}
+}
+
 func TestAPartThatNeverRestsHasNoRun(t *testing.T) {
 	r := newRig(t, Config{Name: "bastu", Kind: KindHeatPump, OnW: 300})
+	r.run(time.Minute, func(int) float64 { return 0 })
 	r.run(49*time.Hour, func(int) float64 { return 1500 })
 	r.run(OffGrace+time.Minute, func(int) float64 { return 0 })
 	if runs := r.hub.PendingRuns(); len(runs) != 0 {
@@ -358,6 +395,7 @@ func TestAStoredMessageIsNotALiveDraw(t *testing.T) {
 // A run longer than its profile still records all of its energy.
 func TestALongRunKeepsAllItsEnergy(t *testing.T) {
 	r := newRig(t, Config{Name: "bastu", Kind: KindWaterHeater, OnW: 500})
+	r.run(time.Minute, func(int) float64 { return 0 })
 	r.run(8*time.Hour, func(int) float64 { return 1000 })
 	r.run(OffGrace+time.Minute, func(int) float64 { return 0 })
 	runs := r.hub.PendingRuns()

@@ -258,14 +258,15 @@ func validateSlotParts(p *SlotParts, specs *[]PartSpec) error {
 	if len(p.ByPart) != len(*specs) {
 		return errors.New("parts reply does not list each part")
 	}
-	sum := 0.0
+	sum, habit := 0.0, 0.0
 	for k, part := range p.ByPart {
-		if part.ID != (*specs)[k].ID || !nonneg(part.W) || part.W > 50_000 {
+		if part.ID != (*specs)[k].ID || !nonneg(part.W) || part.W > 50_000 || !nonneg(part.HabitW) || part.HabitW > 50_000 {
 			return errors.New("parts reply part out of order or range")
 		}
 		sum += part.W
+		habit += part.HabitW
 	}
-	if math.Abs(sum-p.W) > tolerance {
+	if math.Abs(sum-p.W) > tolerance || math.Abs(habit-p.HabitW) > 1+1e-6*p.HabitW {
 		return errors.New("parts do not add up")
 	}
 	return nil

@@ -12,7 +12,7 @@ forecast learns how each part runs and how the rest of the home splits across
 the phases, so a sauna that starts is planned for at once, nothing is counted
 twice and a single-phase load narrows what a three-phase battery may import.
 FTW scores the forecast with the parts against the one without them at each
-lead time and uses the better one. The box's Plan page shows the parts, what
+lead time and uses the better one; what a part announces always counts. The box's Plan page shows the parts, what
 they are expected to draw and the score. Without Energyplan the plan counts
 each part's own forecast. FTW only reads these loads; it never controls them.
 

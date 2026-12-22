@@ -3,10 +3,12 @@ package main
 import (
 	"log/slog"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/srcfl/ftw/go/internal/consumers"
 	"github.com/srcfl/ftw/go/internal/forecasting"
+	"github.com/srcfl/ftw/go/internal/mpc"
 )
 
 // forecastSourcePick is one signal's source, chosen from paired errors of the
@@ -87,6 +89,20 @@ func pickPartsSource(m forecasting.PooledPairMetric) partsSourcePick {
 		pick.Source = "house"
 	}
 	return pick
+}
+
+// planParts is what the plan counts of the parts in each slot. Where they
+// scored worse, it keeps the house forecast they were scored against and
+// counts only what a part announced: the owner or the part's own controller
+// said so, and that must reach the plan whatever the learned parts scored.
+func planParts(choice forecastSourceChoice, originMs int64, slots []mpc.Slot, parts, announced []consumers.SlotForecast) []consumers.SlotForecast {
+	out := slices.Clone(parts)
+	for i, s := range slots {
+		if choice.Parts[forecasting.LeadBucket(originMs, s.StartMs)].Source == "house" {
+			out[i] = announced[i]
+		}
+	}
+	return out
 }
 
 var forecastLeadNames = [6]string{"0-1h", "1-3h", "3-6h", "6-12h", "12-24h", "24h+"}

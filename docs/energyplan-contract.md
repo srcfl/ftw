@@ -390,15 +390,17 @@ and whether the part's own forecast covered it, the household's mean on each
 phase when the site meter has phase powers, and finished runs that ended by
 `origin_ms`. A prediction carries the list, each part's live reading and run,
 and each part's own forecast. The worker keeps the parts' learning in its
-state, keeps the house signal from counting a part's deviation twice, and
-returns per interval what the parts draw, what of it the house forecast holds,
-the draw per phase and how the rest of the house splits across the phases.
+state, keeps the house signal from counting a measured part's deviation twice,
+and returns per interval what the parts draw, what of it the house forecast
+holds, both also for each part, the draw per phase and how the rest of the
+house splits across the phases.
 Core composes the planning load and phase limits from those, scores the
 household forecast with the parts against the one without them at each lead,
-keeps the house forecast alone where the parts score clearly worse, and uses
-its own fallback where the worker lacks `load_parts` or a request fails. Core's
-fallback counts only each part's own forecast. Core sends an update the worker refuses again without the parts,
-so a part's record never stops the house from learning.
+counts only the parts' own forecasts where the parts score clearly worse, and
+uses its own fallback where the worker lacks `load_parts` or a request fails.
+That fallback too counts only each part's own forecast. Core sends an update
+the worker refuses again without the parts, so a part's record never stops the
+house from learning.
 
 ## Evidence and maintenance
 

@@ -1014,7 +1014,8 @@ type Driver struct {
 	SupportsPVCurtail bool `yaml:"supports_pv_curtail,omitempty" json:"supports_pv_curtail,omitempty"`
 	// Consumer marks a driver that measures one load, such as a Shelly on
 	// a sauna or a heat pump's power reading. Core tells the planner what
-	// that load does; it never commands it. Nil for every other driver.
+	// that load does; it never commands it. Not for a charger or a battery,
+	// which Core counts apart from the household. Nil for every other driver.
 	Consumer *Consumer `yaml:"consumer,omitempty" json:"consumer,omitempty"`
 	// Disabled skips this driver at startup / reload. Set via the UI when
 	// you want to temporarily take a driver out without editing yaml.
@@ -1043,11 +1044,11 @@ type Driver struct {
 // Consumer describes the load a driver measures, for the planner.
 type Consumer struct {
 	// Kind is heat_pump, sauna, ev_charger, stove, water_heater or other.
-	// It sets the run length Core assumes until it has learned the load's
-	// own runs.
+	// It sets the run length the forecast assumes until it has learned the
+	// load's own runs.
 	Kind string `yaml:"kind,omitempty" json:"kind,omitempty"`
-	// RunMinutes is how long a run lasts until Core has learned the load's
-	// own runs. Zero takes the kind's default.
+	// RunMinutes is how long a run lasts until the forecast has learned the
+	// load's own runs. Zero takes the kind's default.
 	RunMinutes int `yaml:"run_minutes,omitempty" json:"run_minutes,omitempty"`
 	// Phases are the phases it draws on, from 1 to 3. Empty is all three,
 	// balanced. A driver that reports each phase's power overrides it.
@@ -1059,14 +1060,14 @@ type Consumer struct {
 	PowerMetric string `yaml:"power_metric,omitempty" json:"power_metric,omitempty"`
 }
 
-// ConsumerMeters lists the enabled drivers that measure one consumer.
+// ConsumerMeters lists the drivers that measure one consumer. A disabled
+// driver's part stays listed, unmeasured, so what was learned of it is kept
+// until its consumer block is removed.
 func (c *Config) ConsumerMeters() []consumers.Config {
 	var out []consumers.Config
 	if c == nil {
 		return nil
 	}
-	// A disabled driver's part stays listed, unmeasured, so what was learned
-	// of it is kept until its consumer block is removed.
 	for _, d := range c.Drivers {
 		if d.Consumer == nil {
 			continue

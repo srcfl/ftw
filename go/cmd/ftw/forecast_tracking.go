@@ -812,19 +812,15 @@ func (f *forecastTracker) Snapshot(_ time.Time, weather []state.ForecastPoint) m
 		in.Parts = func(now time.Time, slots []mpc.Slot) []consumers.SlotForecast {
 			workCtx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 			defer cancel()
-			out, err := predictor.PredictParts(workCtx, site, slots, now, frozen, f.away)
+			out, announced, err := predictor.PredictParts(workCtx, site, slots, now, frozen, f.away)
 			if err != nil {
 				slog.Debug("parts forecast unavailable; using the parts' own", "err", err)
 				return nil
 			}
 			for i, s := range slots {
 				partsByStart[s.StartMs] = out[i]
-				// Where the parts scored worse, the plan keeps the house
-				// forecast it was scored against, as it is.
-				if choice.Parts[forecasting.LeadBucket(origin.UnixMilli(), s.StartMs)].Source == "house" {
-					out[i] = consumers.SlotForecast{Source: "core"}
-				}
 			}
+			out = planParts(choice, origin.UnixMilli(), slots, out, announced)
 			hub.SetNext(nextByName(slots, out, now))
 			return out
 		}

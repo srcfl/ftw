@@ -72,15 +72,12 @@ type Persister interface {
 // acc integrates a sampled draw over time into quarter means. A draw counts
 // only while its reading is live.
 type acc struct {
-	cursorMs    int64
-	qStartMs    int64
-	wMs         float64
-	phaseWMs    [3]float64
-	coveredMs   int64
-	phaseMs     int64
-	lastClosed  int64
-	closedW     float64
-	closedPhase *[3]float64
+	cursorMs  int64
+	qStartMs  int64
+	wMs       float64
+	phaseWMs  [3]float64
+	coveredMs int64
+	phaseMs   int64
 }
 
 // advance integrates from the cursor to toMs, calling closed for each quarter
@@ -140,7 +137,11 @@ func (a *acc) advance(toMs int64, value func(ms int64) (w float64, phase []float
 
 // liveRun is a run in progress.
 type liveRun struct {
-	startMs  int64
+	startMs int64
+	// whole says Core saw the part off right before it started. After a
+	// restart or a lost reading the start is unknown, and what is left of the
+	// run would teach that its runs are shorter than they are.
+	whole    bool
 	lastOnMs int64
 	// offMs is when a reading below the threshold followed the last one
 	// above it: where the run ended, if it does not resume.
@@ -183,6 +184,8 @@ type part struct {
 	own *ownForecast
 	run *liveRun
 	acc acc
+	// sawOff says the last known reading was below the threshold.
+	sawOff bool
 	// announced are the open quarters an earlier own forecast covered, so a
 	// quarter stays announced when its forecast ends before it closes.
 	announced map[int64]bool
@@ -534,7 +537,7 @@ func (h *Hub) Lost(name string, now time.Time) {
 	var reasons []string
 	if p, ok := h.parts[name]; ok && p.configured {
 		h.advanceLocked(p, now.UnixMilli())
-		p.obs = nil
+		p.obs, p.sawOff = nil, false
 		reasons = h.updateRunLocked(p, now.UnixMilli())
 	}
 	h.mu.Unlock()
@@ -570,7 +573,7 @@ func (h *Hub) Clear(name string, forget bool, now time.Time) bool {
 		}
 		p.setOwn(nil, nowMs)
 		if !p.configured {
-			p.obs = nil
+			p.obs, p.sawOff = nil, false
 			reasons = append(reasons, h.updateRunLocked(p, nowMs)...)
 			if forget {
 				delete(h.parts, name)
@@ -629,6 +632,7 @@ func (h *Hub) advanceLocked(p *part, toMs int64) {
 		}
 		return p.obs.w, p.obs.phaseW, true, p.obs.atMs + p.obs.holdMs
 	}
+	// A run's profile steps count from its start.
 	cut := func(ms int64) int64 {
 		if p.run == nil || ms < p.run.startMs {
 			return math.MaxInt64
@@ -636,10 +640,7 @@ func (h *Hub) advanceLocked(p *part, toMs int64) {
 		return p.run.startMs + ((ms-p.run.startMs)/stepMs+1)*stepMs
 	}
 	from := p.acc.cursorMs
-	p.acc.advance(toMs, func(ms int64) (float64, []float64, bool, int64) {
-		w, phase, live, until := value(ms)
-		return w, phase, live, until
-	}, cut, func(start int64, w float64, phase *[3]float64) {
+	p.acc.advance(toMs, value, cut, func(start int64, w float64, phase *[3]float64) {
 		announced := p.own.overlaps(start, start+quarterMs) || p.announced[start]
 		for q := range p.announced {
 			if q <= start {
@@ -697,7 +698,8 @@ func (h *Hub) updateRunLocked(p *part, nowMs int64) []string {
 	on := live && p.obs.w >= p.onW
 	switch {
 	case on && p.run == nil:
-		p.run = &liveRun{startMs: nowMs, lastOnMs: nowMs, recentW: p.obs.w}
+		p.run = &liveRun{startMs: nowMs, whole: p.sawOff, lastOnMs: nowMs, recentW: p.obs.w}
+		p.sawOff = false
 		return []string{"consumer_on"}
 	case on:
 		p.run.lastOnMs, p.run.offMs = nowMs, 0
@@ -715,19 +717,21 @@ func (h *Hub) updateRunLocked(p *part, nowMs int64) []string {
 	case p.run != nil && nowMs-p.run.lastOnMs >= OffGrace.Milliseconds():
 		h.finishRunLocked(p)
 		return []string{"consumer_off"}
+	case p.run == nil && live:
+		p.sawOff = true
 	}
 	return nil
 }
 
 func (h *Hub) finishRunLocked(p *part) {
 	r := p.run
-	p.run = nil
+	p.run, p.sawOff = nil, true
 	end := r.lastOnMs
 	if r.offMs > 0 {
 		end = r.offMs
 	}
 	length := end - r.startMs
-	if length < minRunMs || length > maxRunMs {
+	if !r.whole || length < minRunMs || length > maxRunMs {
 		return
 	}
 	stepMs := ProfileStep.Milliseconds()
@@ -790,6 +794,9 @@ type Own struct {
 	Windows []Window
 	UntilMs int64
 }
+
+// Speaks says the forecast speaks for part of [a, b).
+func (o Own) Speaks(a, b int64) bool { return speaks(o.Windows, o.UntilMs, a, b) }
 
 // Specs lists every known part, by name.
 func (h *Hub) Specs() []Spec {

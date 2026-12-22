@@ -239,9 +239,12 @@ type SlotParts struct {
 	ByPart        []PartAmount `json:"by_part"`
 }
 
+// PartAmount is one part's expected draw and what of it the house forecast
+// already holds.
 type PartAmount struct {
-	ID string  `json:"id"`
-	W  float64 `json:"w"`
+	ID     string  `json:"id"`
+	W      float64 `json:"w"`
+	HabitW float64 `json:"habit_w"`
 }
 type ResetReply struct {
 	ReplyContext
