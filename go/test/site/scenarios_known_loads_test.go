@@ -28,7 +28,9 @@ const (
 	k1SaunaA = 20.0
 	k1HouseA = 2.0
 	k1SaunaW = k1SaunaA * volt
-	k1Path   = "/api/consumers/sauna"
+	// With the house on L1 it is over the fuse: planned only, never run.
+	k1FullPhaseW = 5500.0
+	k1Path       = "/api/consumers/sauna"
 )
 
 // k1Action is one slot of /api/mpc/plan.
@@ -40,16 +42,18 @@ type k1Action struct {
 	BatteryW      float64 `json:"battery_w"`
 }
 
-func (st *stack) k1Plan() []k1Action {
+// k1Plan is the plan's slots, and whether it left out the forecast caution.
+func (st *stack) k1Plan() ([]k1Action, bool) {
 	var p struct {
 		Plan *struct {
-			Actions []k1Action `json:"actions"`
+			Actions    []k1Action `json:"actions"`
+			CautionOff bool       `json:"caution_off"`
 		} `json:"plan"`
 	}
 	if st.get("/api/mpc/plan", &p) != nil || p.Plan == nil {
-		return nil
+		return nil, false
 	}
-	return p.Plan.Actions
+	return p.Plan.Actions, p.Plan.CautionOff
 }
 
 // k1Within waits for a plan that ok accepts and returns the seconds it took,
@@ -57,7 +61,7 @@ func (st *stack) k1Plan() []k1Action {
 func (st *stack) k1Within(limitS float64, ok func([]k1Action) bool) float64 {
 	from := time.Now()
 	if waitUntil(time.Duration(limitS*float64(time.Second)), time.Second, func() bool {
-		plan := st.k1Plan()
+		plan, _ := st.k1Plan()
 		return len(plan) > 0 && ok(plan)
 	}) {
 		return round(time.Since(from).Seconds(), 1)
@@ -108,7 +112,7 @@ func k1Holds(plan []k1Action, w float64) bool {
 func k1(c *runCtx, fuse float64) (map[string]any, error) {
 	meta := map[string]any{"scenario": "k1", "fuse": fuse}
 	house := [3]float64{k1HouseA * volt, k1HouseA * volt, k1HouseA * volt}
-	err := with(c, stackSpec{fuseA: fuse, loadsW: house, socPct: 20}, func(st *stack) error {
+	err := with(c, stackSpec{fuseA: fuse, loadsW: house, socPct: 20, mode: "planner_arbitrage"}, func(st *stack) error {
 		if st.k1Within(120, func([]k1Action) bool { return true }) < 0 {
 			return fmt.Errorf("no plan")
 		}
@@ -120,7 +124,8 @@ func k1(c *runCtx, fuse float64) (map[string]any, error) {
 
 		// The hour ahead in which the battery charges the most: the sauna
 		// says that it will run then.
-		before := st.k1Plan()
+		before, off := st.k1Plan()
+		meta["caution_before"] = !off
 		from, most := 0, 0.0
 		for i := 8; i+4 <= len(before); i++ {
 			if w := (before[i].BatteryW + before[i+1].BatteryW + before[i+2].BatteryW + before[i+3].BatteryW) / 4; w > most {
@@ -164,6 +169,26 @@ func k1(c *runCtx, fuse float64) (map[string]any, error) {
 		if err := st.keep("/api/mpc/plan", "plan-announced.json"); err != nil {
 			return err
 		}
+
+		// A larger one leaves L1 nothing for the battery, so the slot's limit
+		// is its own load. The plan keeps its forecast caution. Then it is
+		// called off.
+		if err := st.k1Put(map[string]any{"forecast": []map[string]any{{"start_ms": start, "end_ms": end, "w": k1FullPhaseW}}}); err != nil {
+			return err
+		}
+		meta["full_phase_planned_s"] = st.k1Within(60, func(plan []k1Action) bool {
+			hour := in(plan)
+			return len(hour) == 4 && hour[0].ConsumerLoadW >= k1FullPhaseW-1
+		})
+		_, off = st.k1Plan()
+		meta["caution_full_phase"] = !off
+		if err := st.k1Put(map[string]any{"forecast": []map[string]any{}}); err != nil {
+			return err
+		}
+		meta["called_off_s"] = st.k1Within(60, func(plan []k1Action) bool {
+			hour := in(plan)
+			return len(hour) == 4 && hour[0].ConsumerLoadW < k1SaunaW/2
+		})
 
 		// It runs, now, unannounced.
 		st.mark("sauna_on")
@@ -258,6 +283,10 @@ func judgeK1(d *runData) (metrics, []criterion) {
 	m["over_while_charging_s"] = over
 	return m, []criterion{
 		crit("the battery charges in the announced hour without the sauna", d.metaF("charge_before_w") >= 2500), // the setup
+		crit("the plan carries the forecast caution without the sauna", yes("caution_before")),                  // the setup
+		crit("a load that fills L1 is planned within a minute", quick("full_phase_planned_s")),
+		crit("a load that fills L1 leaves the forecast caution in the plan", yes("caution_full_phase")),
+		crit("the plan forgets a sauna that is called off within a minute", quick("called_off_s")),
 		crit("the plan holds the announced sauna within a minute", quick("announced_planned_s")),
 		crit("the announced hour's load rises by the sauna", math.Abs(d.metaF("announced_load_moved_w")-k1SaunaW) <= 100),
 		crit("the plan keeps L1 under the fuse in the announced hour", d.metaF("announced_l1_a") > 0 && d.metaF("announced_l1_a") <= d.metaF("fuse")+0.3),
