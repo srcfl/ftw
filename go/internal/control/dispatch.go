@@ -662,20 +662,12 @@ type State struct {
 	// Issue #145.
 	DriverLimits map[string]PowerLimits
 
-	// FuseHold* — hysteresis state from applyFuseGuard. After a clamp
-	// fires, the latched maximum aggregate-battery magnitude (for the
-	// direction that tripped) is held for ~30 s so the planner can't
-	// immediately re-ramp into the same threshold and oscillate at
-	// the boundary. Each new fire extends the window.
-	//
-	// Without this, the dispatch + slew + planner feedback loop
-	// stabilises with phase amps riding right at the trip threshold:
-	// every tick scales the discharge JUST enough to clear the trip,
-	// the next tick the planner re-asks for more, and the system
-	// hovers permanently at the boundary instead of leaving headroom.
-	FuseHoldMaxDischargeW float64
-	FuseHoldMaxChargeW    float64
-	FuseHoldUntil         time.Time
+	// fuseHoldCharge and fuseHoldDischarge keep what applyFuseGuard last cut
+	// the batteries to, one for each direction, for fuseHoldFor. Without
+	// them the planner asks for the old power again on the next tick, and a
+	// phase hovers at the line instead of leaving room.
+	fuseHoldCharge    fuseHold
+	fuseHoldDischarge fuseHold
 
 	// ManualHold pins the battery pool or one battery to a fixed power
 	// for a bounded duration, bypassing both the active manual mode and
@@ -3991,53 +3983,15 @@ func applyFuseGuard(targets []DispatchTarget, store *telemetry.Store, state *Sta
 	out := make([]DispatchTarget, len(targets))
 	copy(out, targets)
 
-	// Hold-mode hysteresis: a recent clamp latched a max-magnitude per
-	// direction. Re-apply it now even if the live overage is zero so
-	// the planner can't ramp back through the boundary on the next
-	// tick. Window is refreshed every time the clamp fires, so the
-	// hold persists as long as the planner keeps trying to push past.
+	// A cut stands for fuseHoldFor even when the phases read clean again, so
+	// the planner cannot ramp back through the line on the next tick. Each
+	// further cut starts the time again.
 	now := state.now()
-	if state.FuseHoldUntil.After(now) {
-		if state.FuseHoldMaxDischargeW > 0 {
-			var totalDischarge float64
-			for _, t := range out {
-				if t.TargetW < 0 {
-					totalDischarge += -t.TargetW
-				}
-			}
-			if totalDischarge > state.FuseHoldMaxDischargeW {
-				scale := state.FuseHoldMaxDischargeW / totalDischarge
-				for i := range out {
-					if out[i].TargetW < 0 {
-						out[i].TargetW *= scale
-						out[i].Clamped = true
-					}
-				}
-			}
-		}
-		if state.FuseHoldMaxChargeW > 0 {
-			var totalCharge float64
-			for _, t := range out {
-				if t.TargetW > 0 {
-					totalCharge += t.TargetW
-				}
-			}
-			if totalCharge > state.FuseHoldMaxChargeW {
-				scale := state.FuseHoldMaxChargeW / totalCharge
-				for i := range out {
-					if out[i].TargetW > 0 {
-						out[i].TargetW *= scale
-						out[i].Clamped = true
-					}
-				}
-			}
-		}
-	} else if !state.FuseHoldUntil.IsZero() {
-		// Hold window expired — reset the latch so a future planner
-		// re-ramp doesn't get permanently capped by stale state.
-		state.FuseHoldMaxDischargeW = 0
-		state.FuseHoldMaxChargeW = 0
-		state.FuseHoldUntil = time.Time{}
+	if state.fuseHoldCharge.active(now) {
+		capTotalW(out, 1, state.fuseHoldCharge.maxW)
+	}
+	if state.fuseHoldDischarge.active(now) {
+		capTotalW(out, -1, state.fuseHoldDischarge.maxW)
 	}
 
 	// Predict from the held targets. Relief taken from the request would
@@ -4075,65 +4029,61 @@ func applyFuseGuard(targets []DispatchTarget, store *telemetry.Store, state *Sta
 	// from re-ramping through the line, and the 30 s hold below keeps the
 	// planner at the clamped total. A site that wants headroom sets
 	// safety_margin_a, which lowers the line itself.
+	//
+	// With nothing to cut on that side the overage is the house's or the
+	// solar's: forceFuseDischarge may still discharge an idle battery, and
+	// the plan's pv_limit_w curtails (annotateCurtailment).
 	switch {
 	case importOverage > 0:
-		// Too much import (aggregate or per-phase) → shrink charging.
-		var totalCharge float64
-		for _, t := range out {
-			if t.TargetW > 0 {
-				totalCharge += t.TargetW
-			}
+		if chargeW := totalOneWayW(out, 1); chargeW > 0 {
+			state.fuseHoldCharge = fuseHold{math.Max(0, chargeW-importOverage), now.Add(fuseHoldFor)}
+			capTotalW(out, 1, state.fuseHoldCharge.maxW)
 		}
-		if totalCharge <= 0 {
-			// No charge commands to pull back — the overage is load-driven
-			// and nothing this layer can do. Leave targets untouched;
-			// the reactive fuse-saver below (forceFuseDischarge) can
-			// still flip idle batteries to discharge.
-			return out
-		}
-		newTotal := totalCharge - importOverage
-		if newTotal < 0 {
-			newTotal = 0
-		}
-		scale := newTotal / totalCharge
-		for i := range out {
-			if out[i].TargetW > 0 {
-				out[i].TargetW *= scale
-				out[i].Clamped = true
-			}
-		}
-		// Latch the new charge cap for the hold window. Each fire
-		// extends the window so the planner can't ramp through.
-		state.FuseHoldMaxChargeW = newTotal
-		state.FuseHoldUntil = now.Add(30 * time.Second)
 	case exportOverage > 0:
-		var totalDischarge float64
-		for _, t := range out {
-			if t.TargetW < 0 {
-				totalDischarge += -t.TargetW
-			}
+		if dischargeW := totalOneWayW(out, -1); dischargeW > 0 {
+			state.fuseHoldDischarge = fuseHold{math.Max(0, dischargeW-exportOverage), now.Add(fuseHoldFor)}
+			capTotalW(out, -1, state.fuseHoldDischarge.maxW)
 		}
-		if totalDischarge <= 0 {
-			// Nothing to scale — PV alone is pushing past the fuse.
-			// Fuse-guard can't curtail PV; pv_limit_w from the plan
-			// is the lever in that scenario (annotateCurtailment).
-			return out
-		}
-		newTotal := totalDischarge - exportOverage
-		if newTotal < 0 {
-			newTotal = 0
-		}
-		scale := newTotal / totalDischarge
-		for i := range out {
-			if out[i].TargetW < 0 {
-				out[i].TargetW *= scale
-				out[i].Clamped = true
-			}
-		}
-		state.FuseHoldMaxDischargeW = newTotal
-		state.FuseHoldUntil = now.Add(30 * time.Second)
 	}
 	return out
+}
+
+// fuseHoldFor is how long a cut by the fuse guard stands.
+const fuseHoldFor = 30 * time.Second
+
+// fuseHold is the most the batteries may charge, or discharge, together
+// until a time. 0 W is a cap like any other: the cut that takes off
+// everything answers the worst overage.
+type fuseHold struct {
+	maxW  float64
+	until time.Time
+}
+
+func (h fuseHold) active(now time.Time) bool { return h.until.After(now) }
+
+// totalOneWayW is what the targets charge together (sign 1), or discharge
+// (sign -1), as a positive number.
+func totalOneWayW(targets []DispatchTarget, sign float64) float64 {
+	var total float64
+	for _, t := range targets {
+		total += math.Max(0, sign*t.TargetW)
+	}
+	return total
+}
+
+// capTotalW scales the targets that charge (sign 1), or discharge (sign -1),
+// to at most maxW together.
+func capTotalW(targets []DispatchTarget, sign, maxW float64) {
+	total := totalOneWayW(targets, sign)
+	if total <= maxW {
+		return
+	}
+	for i := range targets {
+		if sign*targets[i].TargetW > 0 {
+			targets[i].TargetW *= maxW / total
+			targets[i].Clamped = true
+		}
+	}
 }
 
 // fuseSafetyMarginW converts SiteFuseSafetyA into aggregate watts using
