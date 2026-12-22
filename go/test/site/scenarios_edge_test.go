@@ -11,7 +11,7 @@ import (
 func init() {
 	scenarios = append(scenarios,
 		scenario{name: "e1-25", dir: "e1-battery-flapping-25A", minutes: 7, run: func(c *runCtx) (map[string]any, error) { return e1(c, 25) },
-			judge: judgeE1, tolerate: map[string]string{histNotTwice: histInverterOutHeld}},
+			judge: judgeE1},
 	)
 }
 

@@ -135,6 +135,8 @@ type sample struct {
 	Bat2   plantDevice // the second, if any
 	Solar  plantDevice // the PV-only inverter, if any (stackSpec.solarW)
 	Status *ftwStatus
+	// StatusT is when Core gave Status: up to a second or more before T.
+	StatusT float64
 	// Stopping: Core's next poll after Status failed, so Core may have
 	// stopped before this second.
 	Stopping bool
@@ -224,7 +226,7 @@ func loadRun(dir string, meta map[string]any) (*runData, error) {
 		}
 		// A reading older than 3 s is no reading: FTW was down or slow.
 		if last != nil && l.T-last.T <= 3 {
-			s.Status = last.Status
+			s.Status, s.StatusT = last.Status, last.T
 			s.Stopping = s.Status != nil && next < len(ftw) && ftw[next].Status == nil
 			if last.LPs != nil {
 				s.LPs = last.LPs.Loadpoints
