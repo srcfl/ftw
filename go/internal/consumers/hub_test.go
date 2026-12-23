@@ -187,6 +187,57 @@ func TestARunWhoseStartWasNotSeenIsNotRecorded(t *testing.T) {
 	}
 }
 
+// Drivers poll on their own clock, so a reading can arrive between the
+// sample's time and the moment it is read. It is a reading of now. One from
+// well ahead is a clock that was set back, and says nothing.
+func TestAReadingThatArrivesDuringTheSampleCounts(t *testing.T) {
+	for _, tc := range []struct {
+		ahead time.Duration
+		live  bool
+	}{{3 * time.Millisecond, true}, {time.Second, true}, {time.Minute, false}} {
+		now := time.Date(2026, 12, 14, 16, 0, 0, 0, time.UTC)
+		hub := NewHub(memStore{})
+		tracker := NewTracker(hub, func(string, string) (Reading, bool) {
+			return Reading{W: 6000, At: now.Add(tc.ahead)}, true
+		}, func() ([3]float64, time.Time, bool) {
+			return [3]float64{3000, 500, 700}, now.Add(tc.ahead), true
+		})
+		tracker.SetMeters([]Config{{Name: "bastu", Kind: KindSauna}})
+		start := now
+		for ; now.Sub(start) < 15*time.Minute; now = now.Add(10 * time.Second) {
+			tracker.Sample(now)
+			if live := hub.Statuses(now)[0].Live; (live != nil) != tc.live {
+				t.Fatalf("a reading %s ahead: live %+v, want %v", tc.ahead, live, tc.live)
+			}
+		}
+		tracker.Sample(now)
+		parts, site := hub.QuarterParts(start.UnixMilli(), now)
+		if (len(parts) == 1) != tc.live || (site != nil) != tc.live {
+			t.Fatalf("a reading %s ahead: quarter %+v, household %v, want them %v", tc.ahead, parts, site, tc.live)
+		}
+	}
+}
+
+// A driver that misses a poll, or that the watchdog calls offline for a
+// moment, has not lost the sauna: its last reading holds until it is too old.
+func TestAShortDropDoesNotCutARun(t *testing.T) {
+	r := newRig(t)
+	r.run(time.Minute, func(int) float64 { return 2 })
+	start := r.now.UnixMilli()
+	r.run(20*time.Minute, func(int) float64 { return 6000 })
+	delete(r.read, "bastu")
+	r.run(time.Minute, nil)
+	if live := r.hub.Statuses(r.now)[0].Live; live == nil || !live.Running || live.AtMs >= r.now.UnixMilli() {
+		t.Fatalf("live = %+v, want the last reading with its own time", live)
+	}
+	r.run(24*time.Minute, func(int) float64 { return 6000 })
+	r.run(OffGrace+time.Minute, func(int) float64 { return 2 })
+	runs := r.hub.PendingRuns()
+	if len(runs) != 1 || runs[0].StartMs != start || runs[0].EndMs-start != (45*time.Minute).Milliseconds() {
+		t.Fatalf("runs = %+v, want one of 45 minutes", runs)
+	}
+}
+
 func TestAPartThatNeverRestsHasNoRun(t *testing.T) {
 	r := newRig(t, Config{Name: "bastu", Kind: KindHeatPump, OnW: 300})
 	r.run(time.Minute, func(int) float64 { return 0 })

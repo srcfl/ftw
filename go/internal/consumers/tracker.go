@@ -7,8 +7,23 @@ import (
 	"time"
 )
 
-// MaxReadingAge stops a driver's reading from counting as live.
-const MaxReadingAge = 2 * time.Minute
+// MaxReadingAge stops a driver's reading from counting as live. The slowest
+// heat pump drivers read once a minute; one missed poll loses nothing.
+const MaxReadingAge = 3 * time.Minute
+
+// readingAhead is how far past a sample's own time a reading may lie. The
+// drivers poll on their own, so one can arrive while the sample is read.
+// Further ahead, the clock was set back and the reading's age is unknown.
+const readingAhead = 5 * time.Second
+
+// readingTime is when a reading counts as taken in the sample at now; ok is
+// false when it is not live.
+func readingTime(at, now time.Time) (time.Time, bool) {
+	if at.After(now) {
+		return now, at.Sub(now) <= readingAhead
+	}
+	return at, now.Sub(at) <= MaxReadingAge
+}
 
 // Reading is a configured part's power from its driver, positive when it
 // draws, with its phases when the driver reports them.
@@ -59,15 +74,17 @@ func (t *Tracker) Sample(now time.Time) {
 	t.mu.Unlock()
 	for _, m := range meters {
 		r, ok := t.read(m.Name, m.PowerMetric)
-		if !ok || math.IsNaN(r.W) || math.IsInf(r.W, 0) || now.Sub(r.At) > MaxReadingAge || r.At.After(now) {
+		at, fresh := readingTime(r.At, now)
+		if !ok || !fresh || math.IsNaN(r.W) || math.IsInf(r.W, 0) {
 			t.hub.Lost(m.Name, now)
 			continue
 		}
-		t.hub.Observe(m.Name, r.W, r.PhaseW, r.At, now, MaxReadingAge)
+		t.hub.Observe(m.Name, r.W, r.PhaseW, at, now, MaxReadingAge)
 	}
 	if t.site != nil {
-		phaseW, at, ok := t.site()
-		ok = ok && !at.After(now) && now.Sub(at) <= MaxReadingAge
+		phaseW, read, ok := t.site()
+		at, fresh := readingTime(read, now)
+		ok = ok && fresh
 		for _, w := range phaseW {
 			ok = ok && !math.IsNaN(w) && !math.IsInf(w, 0)
 		}

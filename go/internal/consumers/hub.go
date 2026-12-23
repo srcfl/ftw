@@ -550,13 +550,16 @@ func (h *Hub) Observe(name string, w float64, phaseW []float64, at, now time.Tim
 	h.changed(reasons)
 }
 
-// Lost says a configured part's driver has no live reading.
+// Lost says a configured part's driver gave no reading now. The last one holds
+// until it is too old, so a missed poll does not cut a run in two.
 func (h *Hub) Lost(name string, now time.Time) {
 	h.mu.Lock()
 	var reasons []string
 	if p, ok := h.parts[name]; ok && p.configured {
 		h.advanceLocked(p, now.UnixMilli())
-		p.obs, p.sawOff = nil, false
+		if !p.liveAt(now.UnixMilli()) {
+			p.obs, p.sawOff = nil, false
+		}
 		reasons = h.updateRunLocked(p, now.UnixMilli())
 	}
 	h.mu.Unlock()
