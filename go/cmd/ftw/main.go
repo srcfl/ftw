@@ -1250,7 +1250,7 @@ func main() {
 		// on PR #121.
 		if mpcSvc != nil {
 			fleet := mpcBatteryFleetFromConfig(newCfg, capacities)
-			totalCap, maxChg, maxDis := aggregateBatteryFleetLimits(newCfg, fleet)
+			totalCap, maxChg, maxDis := batteryFleetTotals(fleet)
 			mpcSvc.UpdateBatteryFleet(fleet, totalCap, maxChg, maxDis)
 			slog.Info("mpc: capacity updated via hot-reload",
 				"capacity_wh", totalCap, "max_charge_w", maxChg, "max_discharge_w", maxDis)
@@ -4103,40 +4103,15 @@ func mpcBatteryFleetFromConfig(cfg *config.Config, capacities map[string]float64
 	return fleet
 }
 
-// aggregateBatteryLimits sums capacity + max charge/discharge across
-// battery drivers the MPC should plan for, applying fuse-capacity
-// clamps. Returned values are what buildMPC used to compute inline at
-// startup — hoisted into a helper so the config-reload path can call
-// it and push the new totals into an already-running mpc.Service.
-func aggregateBatteryLimits(cfg *config.Config, capacities map[string]float64) (totalCap, maxChg, maxDis float64) {
-	return aggregateBatteryFleetLimits(cfg, mpcBatteryFleetFromConfig(cfg, capacities))
-}
-
-func aggregateBatteryFleetLimits(cfg *config.Config, fleet []mpc.BatteryFleetMember) (totalCap, maxChg, maxDis float64) {
+// batteryFleetTotals sums capacity and max charge/discharge across the
+// batteries the planner counts, at startup and on config reload. The main
+// fuse does not lower them: the planner holds each slot's grid flow to it,
+// and solar and the house's own use never pass the meter.
+func batteryFleetTotals(fleet []mpc.BatteryFleetMember) (totalCap, maxChg, maxDis float64) {
 	for _, b := range fleet {
 		totalCap += b.CapacityWh
 		maxChg += b.MaxChargeW
 		maxDis += b.MaxDischargeW
-	}
-	// Clamp aggregate charge/discharge to the grid fuse capacity. The
-	// control loop's fuse guard enforces this per-tick anyway, but a
-	// planner that schedules 45 kW of charge through a 16 A fuse (11 kW)
-	// produces SoC projections that can never be realised — the optimiser
-	// "charges" to 100% in the plan while the battery barely budges in
-	// reality, and every downstream decision (when to discharge, when to
-	// idle, what the total cost looks like) is based on that fantasy.
-	// Cheaper to keep the plan feasible up-front.
-	if fuseMaxW := cfg.Fuse.MaxPowerW(); fuseMaxW > 0 {
-		if maxChg > fuseMaxW {
-			slog.Info("mpc: clamping MaxChargeW to fuse capacity",
-				"requested_w", maxChg, "fuse_w", fuseMaxW)
-			maxChg = fuseMaxW
-		}
-		if maxDis > fuseMaxW {
-			slog.Info("mpc: clamping MaxDischargeW to fuse capacity",
-				"requested_w", maxDis, "fuse_w", fuseMaxW)
-			maxDis = fuseMaxW
-		}
 	}
 	return totalCap, maxChg, maxDis
 }
@@ -4151,7 +4126,7 @@ func buildMPC(cfg *config.Config, st *state.Store, tel *telemetry.Store, capacit
 		priceProvider = cfg.Price.Provider
 	}
 	fleet := mpcBatteryFleetFromConfig(cfg, capacities)
-	totalCap, maxChg, maxDis := aggregateBatteryFleetLimits(cfg, fleet)
+	totalCap, maxChg, maxDis := batteryFleetTotals(fleet)
 	engine := plannerEngine(cfg.Planner, Version)
 	switch mpc.UnavailableReason(plannerOn, priceProvider, totalCap, engine == config.PlannerEngineEnergyplan) {
 	case mpc.ReasonPlannerDisabled:
