@@ -1400,13 +1400,12 @@ func ComputeDispatch(
 				// passive_arbitrage variant of this carve-out already covers
 				// passive cover-load discharge (BatteryEnergyWh <= idleWh
 				// captures non-charge slots). Operator-report 2026-05-28.
-				const coverLoadExportToleranceW = 100.0
 				// Both planner modes can plan a discharge slot whose purpose
 				// is to *cover load* (not to export at peak price); both need
 				// the reactive loop on grid=0 when the forecast load is wrong.
 				coverLoadDischargeSlot = dir.HasPlannedGridW &&
 					dir.intentEnergyWh() < -idleWhGate &&
-					dir.PlannedGridW > -coverLoadExportToleranceW
+					dir.PlannedGridW > -mpc.CoverLoadExportToleranceW
 				if !arbitrageFamilyIdleSlot && !coverLoadDischargeSlot {
 					useEnergyPath = true
 				}

@@ -20,7 +20,8 @@ import (
 //	  go test ./internal/mpc -run '^$' -bench NativeCautionReplan -benchtime 5x
 func BenchmarkNativeCautionReplan(b *testing.B) {
 	// A morning and an evening plug-in, with and without battery_covers_ev.
-	// The caution-off metric counts plans that fell back to the point plan.
+	// The caution-off metric counts plans that fell back to the point plan. In
+	// passive_arbitrage the battery covers the cautious load and may not export.
 	starts := map[string]time.Time{
 		"morning": time.Date(2026, 10, 16, 7, 45, 0, 0, time.UTC),
 		"evening": time.Date(2026, 10, 15, 16, 0, 0, 0, time.UTC),
@@ -40,9 +41,12 @@ func BenchmarkNativeCautionReplan(b *testing.B) {
 				{"battery-covers-ev/35h", 140, true, true},
 				{"battery-covers-ev/48h", 193, true, true},
 			} {
-				for _, k := range []float64{0, .3} {
-					b.Run(fmt.Sprintf("%s/%s/%s/k=%g", planner, at, site.name, k), func(b *testing.B) {
-						svc := cautionBenchService(b, starts[at], site.slots, site.ev, site.coversEV, k)
+				for _, tc := range []struct {
+					mode Mode
+					k    float64
+				}{{ModeArbitrage, 0}, {ModeArbitrage, .3}, {ModePassiveArbitrage, .3}} {
+					b.Run(fmt.Sprintf("%s/%s/%s/%s/k=%g", planner, at, site.name, tc.mode, tc.k), func(b *testing.B) {
+						svc := cautionBenchService(b, tc.mode, starts[at], site.slots, site.ev, site.coversEV, tc.k)
 						if planner == "energyplan" {
 							template := nativeWorker(b, time.Second)
 							o, err := NewEnergyplanOptimizer(template.cfg.Command[0])
@@ -87,7 +91,7 @@ func BenchmarkNativeCautionReplan(b *testing.B) {
 	}
 }
 
-func cautionBenchService(b *testing.B, start time.Time, slots int, ev, coversEV bool, k float64) *Service {
+func cautionBenchService(b *testing.B, mode Mode, start time.Time, slots int, ev, coversEV bool, k float64) *Service {
 	b.Helper()
 	st, err := state.Open(filepath.Join(b.TempDir(), "bench.db"))
 	if err != nil {
@@ -106,7 +110,7 @@ func cautionBenchService(b *testing.B, start time.Time, slots int, ev, coversEV 
 	if err := st.SavePrices(prices); err != nil {
 		b.Fatal(err)
 	}
-	svc := New(st, nil, "SE3", Params{Mode: ModeArbitrage, SoCLevels: 51, ActionLevels: 21,
+	svc := New(st, nil, "SE3", Params{Mode: mode, SoCLevels: 51, ActionLevels: 21,
 		CapacityWh: 10000, InitialSoC: .5, SoCMin: .1, SoCMax: .95, MaxChargeW: 5000, MaxDischargeW: 5000,
 		ChargeEfficiency: .95, DischargeEfficiency: .95})
 	svc.now = func() time.Time { return start.Add(time.Minute) }

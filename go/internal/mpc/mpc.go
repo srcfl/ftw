@@ -85,6 +85,11 @@ const (
 // Mirrors the chargeThresh used by reasonFor.
 const IdleGateThresholdW = 100.0
 
+// CoverLoadExportToleranceW is the most export a discharge slot may plan and
+// still count as covering load. Dispatch then follows the live meter in that
+// slot; past it, dispatch runs the slot's planned energy.
+const CoverLoadExportToleranceW = 100.0
+
 // inputProvenanceSchemaVersion identifies the diagnostic meaning of the
 // source and availability fields carried by Slot.
 const inputProvenanceSchemaVersion = 1
