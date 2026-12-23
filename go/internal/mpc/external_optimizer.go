@@ -618,7 +618,10 @@ func validatePlan(slots []Slot, p Params, plan *Plan, vehicleRules bool) error {
 		}
 		lowerRecovery := math.Max(0, p.SoCMin-soc)
 		upperRecovery := math.Max(0, soc-p.SoCMax)
-		if lowerRecovery > lowerSoCRecovery+0.0002 || upperRecovery > upperSoCRecovery+0.0002 || math.Abs(a.SoC-soc) > 0.0002 {
+		// With a trajectory per storage, each held its own bounds above. The
+		// fleet's would refuse to fill one while another is over its own.
+		outOfBounds := !perStorage && (lowerRecovery > lowerSoCRecovery+0.0002 || upperRecovery > upperSoCRecovery+0.0002)
+		if outOfBounds || math.Abs(a.SoC-soc) > 0.0002 {
 			return fmt.Errorf("slot %d SoC %.4f inconsistent with replay %.4f", i, a.SoC, soc)
 		}
 		lowerSoCRecovery = math.Min(lowerSoCRecovery, lowerRecovery)

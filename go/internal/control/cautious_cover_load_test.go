@@ -14,6 +14,7 @@ import (
 // does not follow the house, and the replay counts on that too.
 func TestCautiousCoverLoadSlotSellsNothing(t *testing.T) {
 	const houseW, cautiousW, carW = 1000.0, 1600.0, 2000.0
+	const smallW = -4 * mpc.SlotIdleEnergyWh // the most a quarter-hour idles
 	for _, tc := range []struct {
 		name                 string
 		mode                 Mode
@@ -21,26 +22,36 @@ func TestCautiousCoverLoadSlotSellsNothing(t *testing.T) {
 		plannedW, plannedNet float64 // the plan's battery and grid
 		wantW                float64 // where the battery settles
 		sells                bool
+		goneMin              int // of the quarter-hour when the plan was made
 	}{
-		{"passive", ModePlannerPassiveArbitrage, false, false, -cautiousW, 0, -houseW, false},
-		{"passive, car on the grid", ModePlannerPassiveArbitrage, true, false, -cautiousW, carW, -houseW, false},
-		{"passive, car on the battery", ModePlannerPassiveArbitrage, true, true, -cautiousW - carW, 0, -houseW - carW, false},
-		{"arbitrage", ModePlannerArbitrage, false, false, -cautiousW, 0, -houseW, false},
+		{"passive", ModePlannerPassiveArbitrage, false, false, -cautiousW, 0, -houseW, false, 0},
+		{"passive, car on the grid", ModePlannerPassiveArbitrage, true, false, -cautiousW, carW, -houseW, false, 0},
+		{"passive, car on the battery", ModePlannerPassiveArbitrage, true, true, -cautiousW - carW, 0, -houseW - carW, false, 0},
+		{"arbitrage", ModePlannerArbitrage, false, false, -cautiousW, 0, -houseW, false, 0},
 		// The most export a slot may plan and still count as covering load.
 		{"arbitrage, just inside the tolerance", ModePlannerArbitrage, false, false,
-			-cautiousW - mpc.CoverLoadExportToleranceW + 1, -mpc.CoverLoadExportToleranceW + 1, -houseW, false},
+			-cautiousW - 99, -99, -houseW, false, 0},
 		{"arbitrage, planned export", ModePlannerArbitrage, false, false,
-			-cautiousW - mpc.CoverLoadExportToleranceW, -mpc.CoverLoadExportToleranceW, -cautiousW - mpc.CoverLoadExportToleranceW, true},
+			-cautiousW - 100, -100, -cautiousW - 100, true, 0},
+		// A discharge this small is not run at all. One step more is, and
+		// then it covers the whole house, not only the planned part.
+		{"passive, 50 Wh", ModePlannerPassiveArbitrage, false, false, smallW, cautiousW + smallW, 0, false, 0},
+		{"arbitrage, 50 Wh", ModePlannerArbitrage, false, false, smallW, cautiousW + smallW, 0, false, 0},
+		{"passive, more than 50 Wh", ModePlannerPassiveArbitrage, false, false, smallW - 4, cautiousW + smallW - 4, -houseW, false, 0},
+		{"arbitrage, more than 50 Wh", ModePlannerArbitrage, false, false, smallW - 4, cautiousW + smallW - 4, -houseW, false, 0},
+		// 38 Wh are left of the second, but the slot was planned as 57.5 Wh.
+		{"passive, 47.5 Wh and a third gone", ModePlannerPassiveArbitrage, false, false, -190, cautiousW - 190, 0, false, 5},
+		{"passive, 57.5 Wh and a third gone", ModePlannerPassiveArbitrage, false, false, -230, cautiousW - 230, -houseW, false, 5},
 		// This mode runs no plan: the battery follows the meter in every slot.
-		{"self consumption", ModeSelfConsumption, false, false, -cautiousW, 0, -houseW, false},
+		{"self consumption", ModeSelfConsumption, false, false, -cautiousW, 0, -houseW, false, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			start := time.Now().Truncate(15 * time.Minute)
-			now := start
+			now := start.Add(time.Duration(tc.goneMin) * time.Minute)
 			svc := &mpc.Service{}
 			mode, _ := PlannerMPCMode(tc.mode)
 			svc.InstallPlan(mpc.Plan{GeneratedAtMs: time.Now().UnixMilli(), Mode: mode, Actions: []mpc.Action{{
-				SlotStartMs: start.UnixMilli(), SlotLenMin: 15, LoadW: cautiousW, BatteryW: tc.plannedW, GridW: tc.plannedNet,
+				SlotStartMs: start.UnixMilli(), ExecutionStartMs: now.UnixMilli(), SlotLenMin: 15, LoadW: cautiousW, BatteryW: tc.plannedW, GridW: tc.plannedNet,
 			}}}, mpc.Params{Mode: mode, CapacityWh: 20000}, "")
 
 			// The battery already runs the plan when the house turns out lower.
