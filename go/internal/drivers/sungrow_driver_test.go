@@ -246,8 +246,21 @@ func TestSungrowFeedInCurtailPreservesConfiguredInstallerLimit(t *testing.T) {
 		t.Fatalf("init: %v", err)
 	}
 
+	// The limit is what the house and battery take plus the allowed export, so
+	// the driver sets none before a poll has read them.
 	modbus.resetWrites()
 	cmd, _ := json.Marshal(map[string]any{"action": "curtail", "power_w": 4000})
+	if err := d.Command(context.Background(), cmd); err == nil {
+		t.Fatal("curtail accepted before the driver has read grid, PV and battery power")
+	}
+	if len(modbus.writes) != 0 {
+		t.Fatalf("a refused curtail wrote %+v", modbus.writes)
+	}
+	if _, err := d.Poll(context.Background()); err != nil {
+		t.Fatalf("poll: %v", err)
+	}
+
+	modbus.resetWrites()
 	if err := d.Command(context.Background(), cmd); err != nil {
 		t.Fatalf("curtail: %v", err)
 	}
