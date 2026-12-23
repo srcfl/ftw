@@ -21,6 +21,7 @@ type rig struct {
 	tracker *Tracker
 	now     time.Time
 	read    map[string]float64
+	lag     time.Duration // how old a reading is when it is sampled
 	site    *[3]float64
 }
 
@@ -29,7 +30,7 @@ func newRig(t *testing.T, cfgs ...Config) *rig {
 	r := &rig{hub: NewHub(memStore{}), now: time.Date(2026, 12, 14, 16, 0, 0, 0, time.UTC), read: map[string]float64{}}
 	r.tracker = NewTracker(r.hub, func(driver, _ string) (Reading, bool) {
 		w, ok := r.read[driver]
-		return Reading{W: w, At: r.now}, ok
+		return Reading{W: w, At: r.now.Add(-r.lag)}, ok
 	}, func() ([3]float64, time.Time, bool) {
 		if r.site == nil {
 			return [3]float64{}, time.Time{}, false
@@ -215,6 +216,31 @@ func TestAReadingThatArrivesDuringTheSampleCounts(t *testing.T) {
 		if (len(parts) == 1) != tc.live || (site != nil) != tc.live {
 			t.Fatalf("a reading %s ahead: quarter %+v, household %v, want them %v", tc.ahead, parts, site, tc.live)
 		}
+	}
+}
+
+// The forecast must take a run that has just begun. A driver's reading is
+// always a little older than the sample that finds the run, and the worker
+// refuses a run that begins after the time it was seen, with every part.
+func TestARunIsSeenAsOfNow(t *testing.T) {
+	r := newRig(t)
+	r.lag = 8 * time.Second
+	r.run(time.Minute, func(int) float64 { return 2 })
+	r.read["bastu"] = 6000
+	r.tracker.Sample(r.now)
+	for _, d := range []time.Duration{0, 5 * time.Second, 40 * time.Second} {
+		at := r.now.Add(d)
+		_, live, _ := r.hub.Now(at)
+		if len(live) != 1 || !live[0].Running || live[0].AtMs != at.UnixMilli() || live[0].RunStartMs > live[0].AtMs {
+			t.Fatalf("%s into the run: %+v", d, live)
+		}
+		if want := 6000 * d.Hours(); math.Abs(live[0].RunEnergyWh-want) > 0.01 {
+			t.Fatalf("%s into the run: %.2f Wh, want %.2f", d, live[0].RunEnergyWh, want)
+		}
+	}
+	// What the page shows keeps the reading's own time.
+	if st := r.hub.Statuses(r.now); st[0].Live == nil || st[0].Live.AtMs != r.now.Add(-r.lag).UnixMilli() {
+		t.Fatalf("live = %+v", st[0].Live)
 	}
 }
 

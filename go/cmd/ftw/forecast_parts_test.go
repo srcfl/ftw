@@ -25,8 +25,9 @@ type partsHubRig struct {
 func newPartsHubRig(t *testing.T) *partsHubRig {
 	t.Helper()
 	r := &partsHubRig{hub: consumers.NewHub(nil)}
+	// As from a driver, a reading is a little older than its sample.
 	r.tracker = consumers.NewTracker(r.hub, func(string, string) (consumers.Reading, bool) {
-		return consumers.Reading{W: r.sauna, At: r.at}, true
+		return consumers.Reading{W: r.sauna, At: r.at.Add(-8 * time.Second)}, true
 	}, func() ([3]float64, time.Time, bool) {
 		return [3]float64{400 + r.sauna, 300, 300}, r.at, true
 	})

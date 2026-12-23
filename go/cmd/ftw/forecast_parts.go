@@ -225,6 +225,7 @@ func (r *rustForecast) PredictParts(ctx context.Context, site forecastSite, slot
 	}
 	reply, err := r.client.Predict(ctx, req)
 	if err != nil {
+		slog.Warn("forecast of the known loads failed; the plan counts only what they announced", "err", err)
 		return nil, nil, err
 	}
 	ownOf := map[string]consumers.Own{}

@@ -801,6 +801,8 @@ func PartID(name string) string {
 // LiveState is a part as it is now, for the forecast.
 type LiveState struct {
 	Spec
+	// AtMs is now: the last reading still holds, and a run's length and
+	// energy count until then. The reading's own time is in Live.
 	AtMs        int64
 	W           float64
 	PhaseW      []float64
@@ -856,9 +858,9 @@ func (h *Hub) Now(now time.Time) (specs []Spec, live []LiveState, own []Own) {
 		p := h.parts[s.Name]
 		h.advanceLocked(p, nowMs)
 		if p.liveAt(nowMs) {
-			l := LiveState{Spec: s, AtMs: min(p.obs.atMs, nowMs), W: p.obs.w, PhaseW: slices.Clone(p.obs.phaseW)}
+			l := LiveState{Spec: s, AtMs: nowMs, W: p.obs.w, PhaseW: slices.Clone(p.obs.phaseW)}
 			if p.run != nil {
-				l.Running, l.RunStartMs = true, p.run.startMs
+				l.Running, l.RunStartMs = true, min(p.run.startMs, nowMs)
 				l.RunEnergyWh, l.RecentW = p.run.energyWms/3_600_000, p.run.recentW
 			}
 			live = append(live, l)
