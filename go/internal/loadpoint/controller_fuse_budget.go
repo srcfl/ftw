@@ -54,7 +54,7 @@ func (c *Controller) freezeFuseBudget(now time.Time, samples map[string]EVSample
 				if c.tickChoices[cfg.ID].offGridForced {
 					mode = "1p"
 				}
-				request.wantW, _ = clampManualPowerOn(cfg, hold, c.siteFuse(), mode)
+				request.wantW, _ = c.manualOrder(cfg, hold, mode)
 			} else {
 				request.wantW, _, _ = c.computeCommandForBudget(now, request.cfg, sample.PowerW, false)
 			}

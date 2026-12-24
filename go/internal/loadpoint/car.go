@@ -1,6 +1,7 @@
 package loadpoint
 
 import (
+	"math"
 	"time"
 
 	"github.com/srcfl/ftw/go/internal/units"
@@ -40,6 +41,21 @@ type CarBinding struct {
 	// read it: only while the level is the car's own exact reading. Zero is
 	// none.
 	ChargeLimit float64
+}
+
+// maxA is the most current per phase the car's own charger takes, in whole
+// amps at 230 V as cars are rated, and zero when unknown. The owner's phases
+// go with the rating, so they come before the seen ones. With neither, the
+// rating may all be on one phase, the most it can mean.
+func (b CarBinding) maxA(seenPhases int) float64 {
+	if !finite(b.MaxW) || b.MaxW <= 0 {
+		return 0
+	}
+	phases := b.Phases
+	if phases <= 0 {
+		phases = max(seenPhases, 1)
+	}
+	return math.Max(MinStartCurrentA, math.Round(b.MaxW/float64(phases)/230))
 }
 
 // LevelSeed starts a session's level from the car's.

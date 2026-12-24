@@ -215,7 +215,9 @@ car on one or two phases takes that share of it, so the plan counts the
 share and the order names the current per phase the car should take. The
 owner's word stands until the site meter has seen the car draw on one phase
 or on three; what the meter shows then holds for the session. The controller
-follows the charger's phase mode either way. A change of car or goal rolls
+follows the charger's phase mode either way. Charge now orders no more
+current per phase than `maxW` and `phases` give, 16 A for 7,360 W on two
+phases, so the car is judged by what it can take. A change of car or goal rolls
 the charger's deadline before the replan, so that plan has the car's goal in
 it.
 

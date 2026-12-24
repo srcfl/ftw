@@ -20,15 +20,15 @@ your phone the box's owner, and opens your home. The box is on the air for a
 minute and a half after it starts, and for as long as a phone is there. Not
 found? Pull the power, plug it in again and look within that time.
 
-The home then asks for its devices (from app 1.2.4): **Add a device** lets
-the box look for the inverter and meters in your home, and one it does not
-find you name yourself with **Add a device by hand**. The same Add a device
-is in the app's Settings whenever a device is new.
+The home then asks for its devices. From app 1.2.5 the app adds none itself:
+**Open the box's page** opens the box's own page in your browser, on your
+home Wi-Fi. Its guide looks for the inverter and meters in your home with
+**Scan network**, adds what is yours with **Add and test**, and ends with
+**Start FTW**; see [Set up your home](install.md#set-up-your-home). The same
+row is in the app's Settings whenever a device is new.
 
-Your own assistant can then set the box up with you over FTW Cloud, from
-anywhere; see [agents](agents.md). If you would rather click, the box's own
-page at [http://ftw.local](http://ftw.local) on the same network sets it up
-step by step; see [Set up your home](install.md#set-up-your-home).
+Your own assistant can set the box up with you instead, over FTW Cloud and
+from anywhere; see [agents](agents.md).
 
 ## If it is not found
 

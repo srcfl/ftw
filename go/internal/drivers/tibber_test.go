@@ -218,10 +218,16 @@ func TestTibberDriverEmitsMeterFromLiveMeasurement(t *testing.T) {
 	for _, key := range []string{
 		`"l1_v":231.1`, `"l2_v":230.5`, `"l3_v":229.9`,
 		`"l1_a":2.5`, `"l2_a":1.8`, `"l3_a":1.4`,
-		`"import_wh":12500`, `"export_wh":700`,
 	} {
 		if !strings.Contains(string(meter.Data), key) {
 			t.Errorf("meter Data missing %s; got: %s", key, string(meter.Data))
+		}
+	}
+	// Tibber's accumulated totals start over at midnight, so they are not the
+	// meter's lifetime counters.
+	for _, key := range []string{"import_wh", "export_wh"} {
+		if strings.Contains(string(meter.Data), key) {
+			t.Errorf("meter Data carries a daily total as %s; got: %s", key, string(meter.Data))
 		}
 	}
 	if gotSig, _, ok := tel.LatestMetric("tibber", "tibber_signal_dbm"); !ok || gotSig != -68 {

@@ -1735,7 +1735,7 @@ func (c *Controller) tickOne(ctx context.Context, now time.Time, lpCfg Config, s
 			// Clamped as one phase, as the budget froze it.
 			clampMode = "1p"
 		}
-		holdW, limit := clampManualPowerOn(lpCfg, hold, c.siteFuse(), clampMode)
+		holdW, limit := c.manualOrder(lpCfg, hold, clampMode)
 		if limit != "" {
 			cmdReason = limit
 		}
