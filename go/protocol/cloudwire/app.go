@@ -61,7 +61,6 @@ const (
 	// reconnects at once to learn its new access.
 	CloseChanged = 4409
 	// CloseBusy: the home has as many sessions open as the service allows.
-	// The relay uses the same number for the same thing.
 	CloseBusy = 4429
 )
 

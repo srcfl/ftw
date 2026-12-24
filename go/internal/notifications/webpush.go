@@ -79,10 +79,10 @@ const (
 	// vapidTokenLife is well under RFC 8292's 24-hour ceiling.
 	vapidTokenLife = 12 * time.Hour
 	// deadmanTokenLife is that ceiling, taken whole, for the dead man's
-	// rows only: the relay may not fire until long after the box last
+	// rows only: FTW Cloud may not fire until long after the box last
 	// spoke, so a stored header lives as long as the RFC allows — and the
 	// uplink re-signs every six hours, so it is never more than a quarter
-	// spent when the relay needs it.
+	// spent when FTW Cloud needs it.
 	deadmanTokenLife = 24 * time.Hour
 	// vapidSubject identifies the operator of this application server to
 	// the push service, as RFC 8292 asks.
@@ -274,7 +274,7 @@ func (w *WebPush) publishOne(ctx context.Context, sub PushSubscription, payload 
 }
 
 // DeadmanAuthorization is the Authorization header a dead man's row stores
-// with the relay, built by the box because the relay must never hold the
+// with FTW Cloud, built by the box because FTW Cloud must never hold the
 // signing key: aud is the row's own endpoint origin, exp the full 24 hours.
 // Exported with an explicit clock for the same reason EncryptForSubscription
 // is — the switch composes its rows in advance, and the uplink's tests
@@ -347,7 +347,7 @@ func ValidateSubscriptionKeys(p256dhB64, authB64 string) error {
 // RFC 8291: ECDH on P-256 against the browser's key, the auth-secret HKDF
 // chain, and a single aes128gcm record with its header. Exported because the
 // dead man's switch pre-encrypts the box.unreachable payload with exactly
-// this construction before the relay ever holds it.
+// this construction before FTW Cloud ever holds it.
 func EncryptForSubscription(p256dhB64, authB64 string, plaintext []byte) ([]byte, error) {
 	uaPubBytes, err := decodeB64(p256dhB64)
 	if err != nil || len(uaPubBytes) != 65 {
