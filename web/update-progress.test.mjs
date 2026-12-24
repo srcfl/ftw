@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 const badge = readFileSync(new URL("./update-badge.js", import.meta.url), "utf8");
-const setup = readFileSync(new URL("./components/ftw-update-check.js", import.meta.url), "utf8");
+const setupPage = readFileSync(new URL("./setup.html", import.meta.url), "utf8");
 
 test("update UI resumes work and shows each server phase", () => {
   assert.match(badge, /_resumeUpdateStatus\(\)/);
@@ -21,10 +21,57 @@ test("update UI resumes work and shows each server phase", () => {
   assert.doesNotMatch(badge, /rollback point|full history backup/);
 });
 
-test("setup names ftw update and offers no update button", () => {
-  assert.match(setup, /info\.native === true/);
-  assert.match(setup, /<div class="banner-hint">After setup, install it on the machine that runs FTW with <code>ftw update<\/code>\.<\/div>\s+<div class="banner-actions">\s+<button class="btn-skip" data-action="dismiss">Continue<\/button>/);
-  assert.doesNotMatch(setup, /\/api\/version\/update|data-action="update"|sidecar_ready/);
+// The welcome step's line, rendered by the real component.
+async function setupLine(answer, status = 200) {
+  const el = new UpdateCheck();
+  fetchAnswer = () => Promise.resolve(new Response(JSON.stringify(answer), { status }));
+  await el._check();
+  return { hidden: el.classList.has("hidden"), html: el.shadowRoot.innerHTML };
+}
+let fetchAnswer;
+let UpdateCheck;
+test.before(async () => {
+  globalThis.HTMLElement = class {
+    constructor() {
+      const names = new Set();
+      this.classList = {
+        add: (n) => names.add(n),
+        has: (n) => names.has(n),
+        toggle: (n, on) => (on ? names.add(n) : names.delete(n)),
+      };
+    }
+    attachShadow() { return (this.shadowRoot = { innerHTML: "" }); }
+  };
+  globalThis.CSSStyleSheet = class { replaceSync() {} };
+  globalThis.customElements = { define: (_name, cls) => { UpdateCheck = cls; }, get: () => undefined };
+  globalThis.fetch = (...args) => fetchAnswer(...args);
+  await import("./components/ftw-update-check.js");
+});
+
+const newer = { native: true, update_available: true, skipped: false, current: "v0.205.1-beta.1", latest: "v0.205.2-beta.1" };
+
+test("setup names a newer release and where to install it on every box", async () => {
+  const { hidden, html } = await setupLine(newer);
+  assert.equal(hidden, false);
+  assert.match(html, /v0\.205\.2-beta\.1 is out\. Update after setup, under More → Version\./);
+  // A box has no terminal to run ftw update in, and the line asks nothing.
+  assert.doesNotMatch(html, /ftw update|<button/);
+});
+
+test("setup says nothing about releases when there is none to install", async () => {
+  for (const [answer, status] of [
+    [{ ...newer, update_available: false }, 200],
+    [{ ...newer, skipped: true }, 200],
+    [{ ...newer, native: false }, 200],
+    [{ error: "self-update disabled" }, 503],
+  ]) {
+    assert.deepEqual(await setupLine(answer, status), { hidden: true, html: "" });
+  }
+});
+
+test("a newer release never hides the welcome step", () => {
+  assert.doesNotMatch(setupPage, /:has\(ftw-update-check/);
+  assert.ok(setupPage.indexOf("<ftw-update-check>") > setupPage.indexOf(">Get started</button>"));
 });
 
 test("a failed GitHub check retries a few times instead of waiting three hours", () => {
