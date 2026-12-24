@@ -47,8 +47,8 @@ and Energyplan release numbers. Current features are `champion`,
 `forecast_reset`, `partial_slots`, `demand_charges`, `ev_duty`,
 `charging_periods`, `published_prices`, `hourly_import_caps`,
 `demand_elapsed_hours`, `storage_slot_limits`,
-`storage_min_energy_schedule`, `storage_max_energy_schedule` and
-`storage_energy_targets`; the worker also reports
+`storage_min_energy_schedule`, `storage_max_energy_schedule`,
+`storage_energy_targets` and `load_parts`; the worker also reports
 `forecast_protocol_version`. Core negotiates `charging_periods` before
 sending its optional fields, `hourly_import_caps` before sending
 `hourly_import_caps`, `storage_slot_limits` before sending a storage's
@@ -381,6 +381,26 @@ A site/configuration revision prevents reuse with a different input identity.
 A compatible program upgrade need not erase learning. Reset requires the
 advertised capability and must preserve the other signal. Issued forecasts
 retain their origin and revision for evaluation against later measurements.
+
+With `load_parts`, Core lists the known parts of the household load (at most
+16: a sauna, a heat pump, a charger another service controls) and the worker
+forecasts each apart from the rest of the house. Core measures; the worker
+learns. An update carries the parts list, each part's mean over the quarter
+and whether the part's own forecast covered it, the household's mean on each
+phase when the site meter has phase powers, and finished runs that ended by
+`origin_ms`. A prediction carries the list, each part's live reading and run,
+and each part's own forecast. The worker keeps the parts' learning in its
+state, keeps the house signal from counting a measured part's deviation twice,
+and returns per interval what the parts draw, what of it the house forecast
+holds, both also for each part, the draw per phase and how the rest of the
+house splits across the phases.
+Core composes the planning load and phase limits from those, scores the
+household forecast with the parts against the one without them at each lead,
+counts only the parts' own forecasts where the parts score clearly worse, and
+uses its own fallback where the worker lacks `load_parts` or a request fails.
+That fallback too counts only each part's own forecast. Core sends an update
+the worker refuses again without the parts, so a part's record never stops the
+house from learning.
 
 ## Evidence and maintenance
 

@@ -25,6 +25,7 @@ var agentAPIHints = []protocol.AgentAPIRoute{
 	{Path: "/api/data-sources", Description: "Available data sources and freshness"},
 	{Path: "/api/battery_models", Description: "Learned battery model and efficiency"},
 	{Path: "/api/loadmodel", Description: "Load forecast model and learning"},
+	{Path: "/api/consumers", Description: "The known parts of the home's load, such as a sauna, a heat pump or a charger someone else controls: what each draws now, its own forecast if it gave one, what FTW has learned about it and what the plan expects it to draw; how the rest of the home splits across the phases; and how the forecast with the parts scores against the one without them"},
 	{Path: "/api/pvmodel", Description: "Solar forecast model and learning"},
 	{Path: "/api/forecast", Description: "Load and solar forecasts", Query: map[string]string{"range": "Time ahead, such as 24h"}},
 	{Path: "/api/prices", Description: "Stored import and export prices", Query: map[string]string{"range": "Time ahead, such as 24h", "since_ms": "Unix milliseconds", "until_ms": "Unix milliseconds"}},

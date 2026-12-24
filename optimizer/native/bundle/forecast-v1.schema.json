@@ -188,6 +188,50 @@
       "type": "integer",
       "minimum": 0,
       "description": "Durable start cutoff for the selected signal. It must not be later than origin_ms; runtime validates that relation. A replay may return a later already-applied cutoff. Only valid for action reset."
+    },
+    "parts": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "maxItems": 16,
+      "items": {
+        "$ref": "#/$defs/part"
+      },
+      "description": "load_parts: the parts of the household load, on update and predict. Needs config.load. A part left out is forgotten at the next update."
+    },
+    "runs": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "maxItems": 256,
+      "items": {
+        "$ref": "#/$defs/run"
+      },
+      "description": "load_parts, update only: finished runs of listed parts."
+    },
+    "parts_live": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "maxItems": 16,
+      "items": {
+        "$ref": "#/$defs/part_live"
+      },
+      "description": "load_parts, predict only: the parts at the origin."
+    },
+    "parts_forecast": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "maxItems": 16,
+      "items": {
+        "$ref": "#/$defs/part_forecast"
+      },
+      "description": "load_parts, predict only: the parts' own forecasts."
     }
   },
   "required": [
@@ -229,6 +273,16 @@
               "required": [
                 "learning_started_ms"
               ]
+            },
+            {
+              "required": [
+                "parts_live"
+              ]
+            },
+            {
+              "required": [
+                "parts_forecast"
+              ]
             }
           ]
         }
@@ -262,6 +316,11 @@
               "required": [
                 "learning_started_ms"
               ]
+            },
+            {
+              "required": [
+                "runs"
+              ]
             }
           ]
         }
@@ -290,6 +349,26 @@
             {
               "required": [
                 "horizon"
+              ]
+            },
+            {
+              "required": [
+                "parts"
+              ]
+            },
+            {
+              "required": [
+                "runs"
+              ]
+            },
+            {
+              "required": [
+                "parts_live"
+              ]
+            },
+            {
+              "required": [
+                "parts_forecast"
               ]
             }
           ]
@@ -411,6 +490,29 @@
             "clipped"
           ],
           "description": "Good means a complete, trusted interval mean, including zero and normal inverter AC clipping. Curtailed, clipped (censored measurement), stale, missing and incomplete intervals do not train the model. Use null power with missing quality, never a fabricated zero."
+        },
+        "parts": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "maxItems": 16,
+          "items": {
+            "$ref": "#/$defs/quarter_part"
+          },
+          "description": "load_parts: each listed part measured over the whole quarter."
+        },
+        "household_phase_w": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "minItems": 3,
+          "maxItems": 3,
+          "items": {
+            "type": "number"
+          },
+          "description": "load_parts: the household's mean on each phase, when known."
         }
       },
       "required": [
@@ -519,6 +621,251 @@
         }
       ],
       "description": "Nonblank identifier, at most 128 UTF-8 bytes. The byte bound is checked at runtime."
+    },
+    "part_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9_.-]+$"
+    },
+    "phase_w": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 50000
+      },
+      "description": "Mean W on L1, L2 and L3."
+    },
+    "part": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "kind"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/part_id"
+        },
+        "kind": {
+          "enum": [
+            "heat_pump",
+            "sauna",
+            "ev_charger",
+            "stove",
+            "water_heater",
+            "other"
+          ]
+        },
+        "phases": {
+          "type": "array",
+          "maxItems": 3,
+          "uniqueItems": true,
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3
+          },
+          "description": "The phases it is wired to; empty or absent when unknown."
+        },
+        "run_minutes": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "exclusiveMinimum": 0,
+          "maximum": 1440,
+          "description": "How long a run lasts before runs are learned; absent uses the kind's default."
+        }
+      },
+      "description": "A part of the household load that the caller measures or hears about apart from the house. Every part sits behind the site meter and inside household_load_w."
+    },
+    "quarter_part": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "w"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/part_id"
+        },
+        "w": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 50000,
+          "description": "Mean draw over the whole quarter."
+        },
+        "phase_w": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/phase_w"
+            }
+          ]
+        },
+        "announced": {
+          "type": "boolean",
+          "default": false,
+          "description": "The part's own forecast covered the quarter. The model learns what the part draws when it announces nothing apart from what it draws overall."
+        }
+      },
+      "description": "A part measured over all of the quarter. A part not measured over all of it is left out, not sent as zero."
+    },
+    "run": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "start_ms",
+        "end_ms",
+        "energy_wh"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/part_id"
+        },
+        "start_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "end_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "At most origin_ms."
+        },
+        "energy_wh": {
+          "type": "number",
+          "minimum": 0
+        },
+        "profile_w": {
+          "type": "array",
+          "maxItems": 72,
+          "items": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 50000
+          },
+          "description": "Mean draw in each five minutes from the start."
+        }
+      },
+      "description": "A finished run. A run the state holds already is ignored, so a caller may send it again."
+    },
+    "part_live": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "at_ms",
+        "w"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/part_id"
+        },
+        "at_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "When w was read; at most origin_ms."
+        },
+        "w": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 50000
+        },
+        "phase_w": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/phase_w"
+            }
+          ]
+        },
+        "run_start_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Start of the run in progress; absent when the part is not running."
+        },
+        "run_energy_wh": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Energy of the run in progress so far."
+        },
+        "recent_w": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 50000,
+          "description": "Recent mean draw, smoothed over about a quarter."
+        }
+      }
+    },
+    "part_forecast": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "windows"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/part_id"
+        },
+        "windows": {
+          "type": "array",
+          "maxItems": 192,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "start_ms",
+              "end_ms",
+              "w"
+            ],
+            "properties": {
+              "start_ms": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "end_ms": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "w": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 50000
+              }
+            }
+          },
+          "description": "Ordered, apart, ending within 48 hours of origin_ms."
+        },
+        "until_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "description": "With it the windows are a whole plan up to then and time outside them is 0 W; without it the model fills the gaps."
+        }
+      },
+      "description": "A part's own forecast. It wins inside its windows."
     }
   }
 }

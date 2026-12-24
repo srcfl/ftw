@@ -137,6 +137,28 @@ drivers:
   #       tls_pin_sha256: "<64-hex-char certificate fingerprint>"
   #       # allow_write: true  # host gate for host.http_patch; default off
 
+  # A driver that measures one part of the home's load makes it a known
+  # part (at most 16): the Energyplan forecast learns how it runs, forecasts
+  # it apart from the rest of the house and the plan counts it. FTW only
+  # reads it. kind is heat_pump, sauna, ev_charger, stove, water_heater or
+  # other. Once it draws on_w (each kind has a default) a run has started;
+  # run_minutes says how long a run usually lasts, if you know. phases are the phases it draws on; a
+  # single-phase load narrows what a three-phase battery may import.
+  # power_metric reads a metric instead of the meter, such as hp_power_w
+  # from nibe_local or myuplink. Not for a battery or a loadpoint's charger,
+  # which FTW counts apart from the household. Disabling the driver keeps
+  # what was learned; removing the consumer block forgets it.
+  # - name: bastu
+  #   lua: drivers/shelly.lua
+  #   config:
+  #     host: 192.168.1.60
+  #   capabilities:
+  #     http:
+  #       allowed_hosts: ["192.168.1.60"]
+  #   consumer:
+  #     kind: sauna
+  #     phases: [1, 2, 3]
+
 api:
   port: 8080
   # lan_auth: false  # when true, protected LAN routes need the house password (Bearer/cookie) or FTW_API_TOKEN

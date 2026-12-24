@@ -396,3 +396,41 @@ func TestVehicleJSONLeavesOutWhereTheCarIs(t *testing.T) {
 		t.Errorf("vehicle_json lost the car's own fields: %v", attrs)
 	}
 }
+
+type topicMessage struct {
+	commandMessage
+	topic    string
+	retained bool
+}
+
+func (m topicMessage) Retained() bool { return m.retained }
+
+func (m topicMessage) Topic() string { return m.topic }
+
+// Home Assistant, which reads a NIBE pump over NibeGW, tells the planner what
+// the pump will draw on the consumer topic.
+func TestConsumerAnnouncementTopic(t *testing.T) {
+	var got []string
+	cli := &commandClient{handlers: map[string]paho.MessageHandler{}}
+	b := &Bridge{topicPrefix: "ftw", client: cli, cb: CommandCallbacks{
+		AnnounceConsumer: func(name string, payload []byte, _ bool) error {
+			got = append(got, name+"="+string(payload))
+			return nil
+		},
+	}}
+	b.subscribeCommands()
+	handler := cli.handlers["ftw/cmd/consumer/+"]
+	if handler == nil {
+		t.Fatal("no consumer topic subscribed")
+	}
+	handler(cli, topicMessage{commandMessage: commandMessage{payload: []byte(`{"kind":"heat_pump"}`)}, topic: "ftw/cmd/consumer/nibe"})
+	if len(got) != 1 || got[0] != `nibe={"kind":"heat_pump"}` {
+		t.Fatalf("callback saw %v", got)
+	}
+
+	cli = &commandClient{handlers: map[string]paho.MessageHandler{}}
+	(&Bridge{topicPrefix: "ftw", client: cli}).subscribeCommands()
+	if cli.handlers["ftw/cmd/consumer/+"] != nil {
+		t.Fatal("subscribed without a callback")
+	}
+}

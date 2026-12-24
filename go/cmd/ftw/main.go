@@ -1012,6 +1012,14 @@ func main() {
 	// wired up. nil until that point — the reload closure guards.
 	var mpcSvc *mpc.Service
 
+	// The known parts of the load (a sauna, a heat pump, a charger someone
+	// else controls) report what they draw and expect to draw. One hub
+	// holds them, made before the HA bridge and the API so both can write.
+	consumerHub, consumerTracker := startConsumerInputs(ctx, tel, cfg, st, func() (string, telemetry.ForecastOptions) {
+		site := forecastSettings.Snapshot()
+		return site.Meter, site.Options
+	})
+
 	// The cars start after the schedules and surplus choices are hydrated
 	// and before the first control tick, so a restored session keeps its
 	// car's capacity. On first start they are made from the loadpoints and
@@ -1102,7 +1110,7 @@ func main() {
 	// the broker did not accept. Its start closure reads the registry and
 	// control wiring only when it runs.
 	haOwner := newHABridgeOwner(func(c *config.HomeAssistant, names []string) (haBridgeHandle, error) {
-		b, err := ha.Start(c, tel, ctrl, ctrlMu, names, haCallbacks(ctrl, ctrlMu, st, mpcSvc, plannerPrefs), mpcPlanSource(mpcSvc), haEnergySource(st), liveMeasurementOptions, Version)
+		b, err := ha.Start(c, tel, ctrl, ctrlMu, names, withConsumerAnnouncements(haCallbacks(ctrl, ctrlMu, st, mpcSvc, plannerPrefs), consumerHub), mpcPlanSource(mpcSvc), haEnergySource(st), liveMeasurementOptions, Version)
 		if err != nil {
 			return nil, err
 		}
@@ -1228,6 +1236,8 @@ func main() {
 		//   - loadmodel.Service.SiteMeter — drives twin learning;
 		//     leaving it stale teaches the load model from a meter
 		//     that may not even be emitting any more.
+		consumerTracker.SetMeters(newCfg.ConsumerMeters())
+		consumerHub.SetSitePhases(newCfg.Fuse.Phases)
 		if newCfg.SiteMeterDriver() != oldCfg.SiteMeterDriver() {
 			if mpcSvc != nil {
 				mpcSvc.SetSiteMeter(newCfg.SiteMeterDriver())
@@ -1631,7 +1641,9 @@ func main() {
 		if candidate, err := newRustForecast(st, resolveEnergyplanBinary()); err != nil {
 			slog.Warn("primary forecast worker unavailable; using legacy fallback", "err", err)
 		} else {
+			candidate.SetParts(consumerHub)
 			forecastTrackerSvc.candidate = candidate
+			forecastTrackerSvc.parts = consumerHub
 			slog.Info("forecast pipeline configured", "primary", "energyplan", "shadow", "legacy", "policy", forecastPipelinePolicy)
 		}
 	}
@@ -1749,6 +1761,7 @@ func main() {
 			mpcSvc.MinArbitrageSpreadOreKwh = cfg.Planner.MinArbitrageSpreadOreKwh
 		}
 		mpcSvc.Load = loadSvc.Predict
+		mpcSvc.ConsumerForecast = consumerHub.PlanForecast
 		mpcSvc.SiteMeter = cfg.SiteMeterDriver()
 		// The mathematical planner co-optimizes every scheduled loadpoint.
 		// The service retains the first entry for its Go-DP emergency fallback.
@@ -1899,6 +1912,7 @@ func main() {
 		}
 		restoreLatestMPCDiagnostic(st, mpcSvc, time.Now())
 		mpcSvc.Start(ctx)
+		consumerHub.SetOnChange(mpcSvc.RequestReplan)
 		defer mpcSvc.Stop()
 		// Inject plan → control.State. The plan is a scheduler (decides
 		// WHEN each strategy applies); the EMS is the regulator (decides
@@ -2753,6 +2767,7 @@ func main() {
 		PVModel:          pvSvc,
 		LoadModel:        loadSvc,
 		ForecastLearning: forecastTrackerSvc,
+		Consumers:        consumerHub,
 		Loadpoints:       lpMgr,
 		Cars:             carsRT,
 		LoadpointCtrl:    lpController,

@@ -38,6 +38,7 @@ import (
 	"github.com/srcfl/ftw/go/internal/components"
 	"github.com/srcfl/ftw/go/internal/config"
 	"github.com/srcfl/ftw/go/internal/configreload"
+	"github.com/srcfl/ftw/go/internal/consumers"
 	"github.com/srcfl/ftw/go/internal/control"
 	"github.com/srcfl/ftw/go/internal/coverage"
 	"github.com/srcfl/ftw/go/internal/diskcheck"
@@ -193,6 +194,10 @@ type Deps struct {
 	// Optional: load digital-twin self-learner.
 	LoadModel        *loadmodel.Service
 	ForecastLearning ForecastLearning
+
+	// Consumers holds what known consumers say they do, for the planner.
+	// Nil answers the routes that change it with 503.
+	Consumers *consumers.Hub
 
 	// Optional: EV loadpoint state consumed by the API and MPC.
 	Loadpoints *loadpoint.Manager
@@ -609,6 +614,9 @@ func (s *Server) routes() {
 	s.handle("GET  /api/pvmodel", Read, s.handlePVModel)
 	s.handle("POST /api/pvmodel/reset", Configure, s.handlePVModelReset)
 	s.handle("GET  /api/loadmodel", Read, s.handleLoadModel)
+	s.handle("GET  /api/consumers", Read, s.handleGetConsumers)
+	s.handle("PUT  /api/consumers/{name}", Actuate, s.handlePutConsumer)
+	s.handle("DELETE /api/consumers/{name}", Actuate, s.handleDeleteConsumer)
 	s.handle("POST /api/loadmodel/profile", Configure, s.handleLoadModelProfile)
 	s.handle("POST /api/loadmodel/reset", Configure, s.handleLoadModelReset)
 	s.handle("GET  /api/research/load/dump", Read, s.handleLoadResearchDump)

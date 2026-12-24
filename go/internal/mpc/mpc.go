@@ -322,13 +322,17 @@ type Action struct {
 	PVW           float64  `json:"pv_w"`
 	ForecastPVW   *float64 `json:"forecast_pv_w,omitempty"`
 	ForecastLoadW *float64 `json:"forecast_load_w,omitempty"`
-	LoadW         float64  `json:"load_w"`
-	BatteryW      float64  `json:"battery_w"` // decision (site sign, AC terminals)
-	GridW         float64  `json:"grid_w"`    // resulting grid power
-	SoC           float64  `json:"soc"`       // 0–1 at END of slot
-	CostOre       float64  `json:"cost_ore"`  // this slot's cost (öre). Negative = revenue.
-	Reason        string   `json:"reason"`    // short human-readable explanation
-	EMSMode       string   `json:"ems_mode"`  // effective EMS mode for this slot (actionToSlot)
+	// ConsumerLoadW is what the known parts of the load (package
+	// consumers) are expected to draw in this slot, inside LoadW: a sauna
+	// that runs, a heat pump, a charger someone else controls.
+	ConsumerLoadW float64 `json:"consumer_load_w,omitempty"`
+	LoadW         float64 `json:"load_w"`
+	BatteryW      float64 `json:"battery_w"` // decision (site sign, AC terminals)
+	GridW         float64 `json:"grid_w"`    // resulting grid power
+	SoC           float64 `json:"soc"`       // 0–1 at END of slot
+	CostOre       float64 `json:"cost_ore"`  // this slot's cost (öre). Negative = revenue.
+	Reason        string  `json:"reason"`    // short human-readable explanation
+	EMSMode       string  `json:"ems_mode"`  // effective EMS mode for this slot (actionToSlot)
 
 	// PVLimitW is the recommended cap on PV inverter output (W, positive).
 	// When PVCurtailActive is false, 0 means no cap (a dispatch hint may
@@ -425,6 +429,10 @@ type Plan struct {
 	// invalid, or a caution plan could not keep the point plan's limits and
 	// departure goals. The planning warnings say why.
 	CautionOff bool `json:"caution_off,omitempty"`
+	// ConsumerSource names who forecast the known parts of the load in
+	// this plan: "energyplan", the forecast worker that learns them, or
+	// "core", their own predictions alone. Empty: no parts.
+	ConsumerSource string `json:"consumer_source,omitempty"`
 	// Reserve is what the plan does for the owner's backup reserve; nil
 	// when none is set.
 	Reserve *ReservePlan `json:"reserve,omitempty"`

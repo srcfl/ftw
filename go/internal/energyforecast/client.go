@@ -82,7 +82,45 @@ func (c *Client) Update(ctx context.Context, request UpdateRequest) (UpdateReply
 	if err := validateCounts(reply.Updates.Load, request.Config.Load != nil, len(request.Observations)); err != nil {
 		return UpdateReply{}, err
 	}
+	if err := validateSummaries(reply, request.Parts); err != nil {
+		return UpdateReply{}, err
+	}
 	return reply, nil
+}
+
+// validateSummaries checks what the worker says it learned of each part.
+func validateSummaries(reply UpdateReply, specs *[]PartSpec) error {
+	if specs == nil {
+		if len(reply.Parts) > 0 || reply.RestPhases != nil {
+			return errors.New("forecast reply has parts nobody asked for")
+		}
+		return nil
+	}
+	if len(reply.Parts) != len(*specs) {
+		return errors.New("forecast reply does not list each part")
+	}
+	nonneg := func(x float64) bool { return finite(x) && x >= 0 }
+	optional := func(x *float64) bool { return x == nil || nonneg(*x) }
+	for i, p := range reply.Parts {
+		if p.ID != (*specs)[i].ID || p.Runs < 0 || !nonneg(p.HabitQuarters) || !nonneg(p.HeatingWPerDegC) ||
+			!nonneg(p.SkillQuarters) || !optional(p.TypicalMinutes) || !optional(p.TypicalW) ||
+			!optional(p.HabitMAEW) || !optional(p.FlatMAEW) {
+			return errors.New("forecast reply part summary out of order or range")
+		}
+	}
+	if r := reply.RestPhases; r != nil {
+		sum := 0.0
+		for _, x := range r.Share {
+			if !nonneg(x) || x > 1 {
+				return errors.New("forecast reply phase share out of range")
+			}
+			sum += x
+		}
+		if math.Abs(sum-1) > 1e-6 || !nonneg(r.Quarters) {
+			return errors.New("forecast reply phase shares do not add up")
+		}
+	}
+	return nil
 }
 
 func validateUpdateObservations(request UpdateRequest) error {
@@ -181,8 +219,57 @@ func (c *Client) Predict(ctx context.Context, request PredictRequest) (PredictRe
 		if err := validateEstimate(p.Load); err != nil {
 			return PredictReply{}, fmt.Errorf("load interval %d: %w", i, err)
 		}
+		if (p.Parts != nil) != (request.Parts != nil) {
+			return PredictReply{}, errors.New("forecast reply changed requested parts")
+		}
+		if err := validateSlotParts(p.Parts, request.Parts); err != nil {
+			return PredictReply{}, fmt.Errorf("parts interval %d: %w", i, err)
+		}
 	}
 	return reply, nil
+}
+
+// partsLimitW bounds what all parts may draw together.
+const partsLimitW = MaxParts * 50_000
+
+// validateSlotParts checks a slot's parts against the parts requested: every
+// figure finite and in range, the phases and parts adding up to the total,
+// and the rest's phase shares a split of one.
+func validateSlotParts(p *SlotParts, specs *[]PartSpec) error {
+	if p == nil {
+		return nil
+	}
+	nonneg := func(x float64) bool { return finite(x) && x >= 0 && x <= partsLimitW }
+	if !nonneg(p.W) || !nonneg(p.HabitW) || !nonneg(p.UnknownPhaseW) {
+		return errors.New("parts power out of range")
+	}
+	phases, shares := p.UnknownPhaseW, 0.0
+	for k := range 3 {
+		if !nonneg(p.PhaseW[k]) || !finite(p.RestShare[k]) || p.RestShare[k] < 0 || p.RestShare[k] > 1 {
+			return errors.New("parts phase out of range")
+		}
+		phases += p.PhaseW[k]
+		shares += p.RestShare[k]
+	}
+	tolerance := 1 + 1e-6*p.W
+	if math.Abs(phases-p.W) > tolerance || math.Abs(shares-1) > 1e-6 {
+		return errors.New("parts phases do not add up")
+	}
+	if len(p.ByPart) != len(*specs) {
+		return errors.New("parts reply does not list each part")
+	}
+	sum, habit := 0.0, 0.0
+	for k, part := range p.ByPart {
+		if part.ID != (*specs)[k].ID || !nonneg(part.W) || part.W > 50_000 || !nonneg(part.HabitW) || part.HabitW > 50_000 {
+			return errors.New("parts reply part out of order or range")
+		}
+		sum += part.W
+		habit += part.HabitW
+	}
+	if math.Abs(sum-p.W) > tolerance || math.Abs(habit-p.HabitW) > 1+1e-6*p.HabitW {
+		return errors.New("parts do not add up")
+	}
+	return nil
 }
 
 func (c *Client) call(ctx context.Context, request any, expected RequestContext, action string, reply any) error {

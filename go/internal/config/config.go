@@ -13,10 +13,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/srcfl/ftw/go/internal/consumers"
 	"github.com/srcfl/ftw/go/internal/localzone"
 	"gopkg.in/yaml.v3"
 )
@@ -1014,6 +1016,11 @@ type Driver struct {
 	// always been there for sungrow / ferroamp / deye / huawei /
 	// solis; this flag just turns on the Go-side dispatcher.
 	SupportsPVCurtail bool `yaml:"supports_pv_curtail,omitempty" json:"supports_pv_curtail,omitempty"`
+	// Consumer marks a driver that measures one load, such as a Shelly on
+	// a sauna or a heat pump's power reading. Core tells the planner what
+	// that load does; it never commands it. Not for a charger or a battery,
+	// which Core counts apart from the household. Nil for every other driver.
+	Consumer *Consumer `yaml:"consumer,omitempty" json:"consumer,omitempty"`
 	// Disabled skips this driver at startup / reload. Set via the UI when
 	// you want to temporarily take a driver out without editing yaml.
 	Disabled bool `yaml:"disabled,omitempty" json:"disabled,omitempty"`
@@ -1036,6 +1043,72 @@ type Driver struct {
 	// for backwards compatibility with master-branch configs).
 	MQTT   *MQTTConfig   `yaml:"mqtt,omitempty" json:"mqtt,omitempty"`
 	Modbus *ModbusConfig `yaml:"modbus,omitempty" json:"modbus,omitempty"`
+}
+
+// Consumer describes the load a driver measures, for the planner.
+type Consumer struct {
+	// Kind is heat_pump, sauna, ev_charger, stove, water_heater or other.
+	// It sets the default OnW, and the run length the forecast assumes until
+	// it has learned the load's own runs.
+	Kind string `yaml:"kind,omitempty" json:"kind,omitempty"`
+	// RunMinutes is how long a run lasts until the forecast has learned the
+	// load's own runs. Zero takes the kind's default.
+	RunMinutes int `yaml:"run_minutes,omitempty" json:"run_minutes,omitempty"`
+	// Phases are the phases it draws on, from 1 to 3. Empty is all three,
+	// balanced. A driver that reports each phase's power overrides it.
+	Phases []int `yaml:"phases,omitempty" json:"phases,omitempty"`
+	// OnW is the draw in W at which it counts as running. Zero takes the
+	// kind's default (consumers.Kind.DefaultOnW): 1000 for a sauna or a
+	// charger, 500 for a water heater, 200 for a heat pump, else 100.
+	OnW float64 `yaml:"on_w,omitempty" json:"on_w,omitempty"`
+	// PowerMetric names the driver metric that holds its power in W, such
+	// as hp_power_w from a heat pump driver. Empty uses the driver's meter.
+	PowerMetric string `yaml:"power_metric,omitempty" json:"power_metric,omitempty"`
+}
+
+// ConsumerMeters lists the drivers that measure one consumer. A disabled
+// driver's part stays listed, unmeasured, so what was learned of it is kept
+// until its consumer block is removed.
+func (c *Config) ConsumerMeters() []consumers.Config {
+	var out []consumers.Config
+	if c == nil {
+		return nil
+	}
+	for _, d := range c.Drivers {
+		if d.Consumer == nil {
+			continue
+		}
+		kind, _ := consumers.ParseKind(d.Consumer.Kind)
+		out = append(out, consumers.Config{Name: d.Name, Kind: kind, RunMinutes: d.Consumer.RunMinutes,
+			OnW: d.Consumer.OnW, Phases: slices.Clone(d.Consumer.Phases), PowerMetric: strings.TrimSpace(d.Consumer.PowerMetric)})
+	}
+	return out
+}
+
+func validateConsumer(d Driver) error {
+	cons := d.Consumer
+	if cons == nil {
+		return nil
+	}
+	if d.IsSiteMeter {
+		return fmt.Errorf("driver %q: the site meter cannot be a consumer", d.Name)
+	}
+	if err := consumers.ValidName(d.Name); err != nil {
+		return fmt.Errorf("driver %q: consumer: %w", d.Name, err)
+	}
+	if _, ok := consumers.ParseKind(cons.Kind); !ok {
+		return fmt.Errorf("driver %q: consumer kind must be one of heat_pump, sauna, ev_charger, stove, water_heater, other", d.Name)
+	}
+	if err := consumers.ValidPhases(cons.Phases); err != nil {
+		return fmt.Errorf("driver %q: consumer: %w", d.Name, err)
+	}
+	if cons.RunMinutes < 0 || cons.RunMinutes > consumers.MaxRunMinutes {
+		return fmt.Errorf("driver %q: consumer run_minutes must be 0 (default) to 1440", d.Name)
+	}
+	if math.IsNaN(cons.OnW) || cons.OnW < 0 || cons.OnW > consumers.MaxW {
+		return fmt.Errorf("driver %q: consumer on_w must be 0 (default) to %.0f", d.Name, consumers.MaxW)
+	}
+	return nil
 }
 
 // Capabilities explicitly scope what host resources a driver can access.
@@ -2155,6 +2228,27 @@ func (c *Config) Validate() error {
 		if d.ObserveOnly && d.BatteryCapacityWh <= 0 {
 			return fmt.Errorf("driver %q: observe_only requires battery_capacity_wh > 0", d.Name)
 		}
+		if err := validateConsumer(d); err != nil {
+			return err
+		}
+	}
+	// A part is inside the household load. A loadpoint's charger or a
+	// battery is counted apart from it, so it cannot be a part too.
+	for _, d := range c.Drivers {
+		if d.Consumer == nil {
+			continue
+		}
+		if d.BatteryCapacityWh > 0 {
+			return fmt.Errorf("driver %q: a battery cannot be a consumer", d.Name)
+		}
+		for _, lp := range c.Loadpoints {
+			if lp.DriverName == d.Name {
+				return fmt.Errorf("driver %q: loadpoint %q's charger cannot be a consumer; FTW counts it apart from the household", d.Name, lp.ID)
+			}
+		}
+	}
+	if n := len(c.ConsumerMeters()); n > consumers.MaxParts {
+		return fmt.Errorf("%d drivers have a consumer block; at most %d", n, consumers.MaxParts)
 	}
 	if len(c.Drivers) > 0 && siteMeters == 0 && !c.MeasurementOnly() {
 		return errors.New("at least one driver must be is_site_meter: true")

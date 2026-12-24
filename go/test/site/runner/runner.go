@@ -32,6 +32,7 @@ var watchedPaths = []string{
 	"go/internal/drivers/", "go/internal/mdnsresolve/", // driver host, command deadlines
 	"go/internal/mpc/", "go/internal/optimizercontract/", // plans
 	"go/internal/battery/", "go/internal/gridcost/", "go/internal/forecasting/", "go/internal/sunpos/", // plan inputs
+	"go/internal/consumers/", "go/internal/loadmodel/", "go/internal/modelstate/", // the parts of the load, a plan input
 	"go/internal/config/", "go/internal/configreload/", // limits
 	"go/internal/units/",     // charge steps
 	"go/internal/socfloor/",  // battery minimum charge levels, shared by control and mpc

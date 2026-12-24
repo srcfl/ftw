@@ -3491,6 +3491,20 @@ body.ftw-app .twin-profile-toggle button:focus-visible {
 .ev-charge-levels > div { display: flex; flex-direction: column; gap: 5px; }
 .ev-charge-levels span, .ev-charge-levels small { font-size: .78rem; color: var(--text-dim); }
 .ev-charge-levels strong { font-size: 1.8rem; font-weight: 600; line-height: 1.2; }
+.parts-card { margin: 16px 0; padding: 14px; border: 1px solid var(--line); border-radius: 10px; font-size: .8rem; }
+.parts-heading { display: flex; justify-content: space-between; gap: 12px; font-size: .85rem; }
+.parts-heading > span, .parts-name span, .parts-next, .parts-known, .parts-rest { color: var(--text-dim); }
+.parts-notice { margin: 8px 0 0; padding: 7px 9px; border-radius: 6px; background: color-mix(in srgb, var(--fg) 6%, transparent); line-height: 1.45; }
+.parts-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; margin-top: 12px; }
+.parts-row { display: flex; flex-direction: column; gap: 3px; border-left: 3px solid var(--line); padding: 4px 8px; overflow-wrap: anywhere; }
+.parts-name { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.parts-state { font-family: var(--mono); }
+.parts-rest { margin: 12px 0 0; font-family: var(--mono); font-size: .76rem; }
+.parts-score { margin-top: 10px; color: var(--text-dim); }
+.parts-score summary { cursor: pointer; }
+.parts-score table { margin-top: 8px; border-collapse: collapse; font: .76rem var(--mono); }
+.parts-score th, .parts-score td { padding: 3px 12px 3px 0; text-align: left; }
+.parts-score th { font-weight: 600; }
 .ev-timeline { --ev-plan-color: var(--violet); margin: 16px 0; padding: 14px; border: 1px solid var(--line); border-radius: 10px; }
 .ev-timeline-heading { display: flex; justify-content: space-between; gap: 12px; font-size: .85rem; }
 .ev-timeline-heading > span { color: var(--text-dim); white-space: nowrap; }
