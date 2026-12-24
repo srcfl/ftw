@@ -300,19 +300,6 @@
       max-width: 420px;
     }
 
-    /* When <ftw-update-check> shows its notice, the operator
-       acknowledges it before starting setup. The component toggles its
-       own `.hidden` class when idle; the absence of it here means the
-       notice is on screen, so we collapse the "Welcome / Get started"
-       block until the user picks Continue. */
-    .welcome-center:has(ftw-update-check:not(.hidden)) > h2,
-    .welcome-center:has(ftw-update-check:not(.hidden)) > p,
-    .welcome-center:has(ftw-update-check:not(.hidden)) > button.btn-primary,
-    .welcome-center:has(ftw-update-check:not(.hidden)) > #assistant-open,
-    .welcome-center:has(ftw-update-check:not(.hidden)) > #assistant-setup {
-      display: none;
-    }
-
     /* The assistant way in stays quiet beside Get started. */
     #assistant-open { font-family: var(--sans); font-size: 0.85rem; }
     #assistant-setup { width: 100%; max-width: 420px; margin-top: 0.5rem; }
@@ -619,12 +606,6 @@
   <!-- Step 1: Welcome -->
   <div class="step" id="step-1" data-step="1">
     <div class="welcome-center">
-      <!-- Pre-setup update check. Autonomous: self-checks
-           /api/version/check, renders a banner iff an update is
-           available, drives the full pull-and-reload flow. Stays
-           invisible when the backend has self-update gated off. -->
-      <ftw-update-check></ftw-update-check>
-
       <h2>Welcome to FTW</h2>
       <p>Let's set up your home energy system in a few steps.</p>
       <!-- A box that waits for its owner on FTW Cloud shows its claim
@@ -648,6 +629,8 @@
         <p id="assistant-status" role="status" aria-live="polite"></p>
         <a id="assistant-resume" href="/?setup=assistant" hidden>Open the box</a>
       </form>
+      <!-- One line when a newer release is published. It hides nothing. -->
+      <ftw-update-check></ftw-update-check>
     </div>
   </div>
 
