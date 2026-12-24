@@ -3,6 +3,7 @@ package mpc
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 )
@@ -204,32 +205,158 @@ func withPointExportRoom(point, risk []Slot, p Params) []Slot {
 	return out
 }
 
-// Reuse Core replay with the same physical battery/EV choices and PV downside,
-// but without optional extra house load. Recompute only balance and accounting
-// on a copy: invented load cannot permit battery export the mode forbids, or
-// break a grid limit.
+// Invented load cannot permit battery export the mode forbids, or hide a
+// broken grid limit: the plan must also hold when the house draws only the
+// point forecast.
 //
 // The vehicle rules stay with the cautious plan's own inputs, where it has
 // already passed them. Load that does not show up cannot make the battery
 // feed a protected car: with battery_covers_ev off, dispatch stops discharge
-// at the house. With it on, the owner lets the battery feed the car, and the
-// battery energy the house does not use is export, which the mode judges here.
+// at the house. With it on, the owner lets the battery feed the car.
 func validateMarginPointLoad(point, risk []Slot, p Params, plan Plan) error {
-	slots := append([]Slot(nil), point...)
-	plan.Actions = append([]Action(nil), plan.Actions...)
-	plan.TotalCostOre = 0
-	for i := range slots {
-		a := &plan.Actions[i]
-		a.GridW += point[i].LoadW - risk[i].LoadW
-		slots[i].PVW = risk[i].PVW
-		a.LoadW = point[i].LoadW
-		a.CostOre = reserveSlotCost(slots[i], p, *a)
-		plan.TotalCostOre += a.CostOre
-	}
-	if err := validatePlan(slots, p, &plan, false); err != nil {
+	slots, replay := pointLoadReplay(point, risk, p, plan)
+	if err := validatePlan(slots, p, &replay, false); err != nil {
 		return fmt.Errorf("forecast caution requires extra house load to obey site policy: %w", err)
 	}
 	return nil
+}
+
+// pointLoadReplay is a copy of the cautious plan at the point forecast's
+// house load, with the same car choices and PV downside. It models what keeps
+// energy in the battery, since that is what a fuller battery breaks later:
+//
+//   - A discharge planned to cover load follows the live meter in every mode,
+//     so the battery keeps what the house does not draw.
+//   - In a planner mode, a discharge too small for dispatch to run keeps all
+//     of its energy.
+//   - A discharge planned as export runs at its planned power, and so does
+//     every charge that a battery has room for.
+//
+// The energy kept is carried to the end of the plan. Solar left over when the
+// battery is full is export that the slot's grid limit judges.
+//
+// Three things still differ from dispatch:
+//
+//   - Where the plan covers only part of the load, dispatch covers all of it.
+//     The battery ends lower than this says and has more room.
+//   - In a planner mode, dispatch does not run a charge of 50 Wh or less
+//     either. In a quarter-hour that lets out up to 200 W more solar than this
+//     says.
+//   - The solar is the cautious one. If it lands on the point forecast too, the
+//     battery keeps more and has less room, so export can pass the limit later.
+//     Refusing for that as well took the caution from a tenth to a quarter of
+//     the plans in a sweep of export-limited sites.
+func pointLoadReplay(point, risk []Slot, p Params, plan Plan) ([]Slot, Plan) {
+	slots := append([]Slot(nil), point...)
+	plan.Actions = append([]Action(nil), plan.Actions...)
+	plan.TotalCostOre = 0
+	keptWh := make(map[string]float64) // per battery, beyond the plan
+	for i := range slots {
+		a := &plan.Actions[i]
+		unusedW := risk[i].LoadW - point[i].LoadW
+		intentWh := a.BatteryW * float64(a.SlotLenMin) / 60
+		// Self-consumption runs no plan: its battery follows the meter however
+		// small the discharge. Only the planner modes idle one.
+		coversLoad := p.Mode == ModeSelfConsumption || CoversLoad(intentWh, a.GridW)
+		slots[i].PVW = risk[i].PVW
+		a.LoadW = point[i].LoadW
+		a.GridW -= unusedW
+		backOffW := 0.0
+		switch {
+		case coversLoad:
+			// Never more than the house left, so import stays within the plan.
+			backOffW = max(0, min(unusedW, -a.BatteryW, -batteryMeterW(p, *a)))
+		case a.BatteryW < 0 && intentWh >= -SlotIdleEnergyWh:
+			backOffW = -a.BatteryW
+			if limitW := slots[i].Limits.MaxImportW; limitW > 0 {
+				// The fuse guard still discharges to hold the import limit.
+				backOffW = max(0, min(backOffW, limitW-a.GridW))
+			}
+		}
+		slot := slots[i]
+		if slot.StartMs-slots[0].ExecutionStart() <= MaxPlanAge.Milliseconds() {
+			// Dispatch does not know the owner's ceiling, so a charge this plan
+			// can still run goes past it, and is refused. A newer plan makes the
+			// later ones, from the level the battery then has.
+			slot.SoCCeiling = 0
+		}
+		keepDischarge(slot, p, a, backOffW, keptWh)
+		a.CostOre = reserveSlotCost(slots[i], p, *a)
+		plan.TotalCostOre += a.CostOre
+	}
+	return slots, plan
+}
+
+// keepDischarge takes backOffW off a slot's discharge, shared as the plan
+// shares it between the batteries, and stops a charge at a battery that
+// keptWh has made full. It moves the slot's grid flow and charge levels along.
+func keepDischarge(slot Slot, p Params, a *Action, backOffW float64, keptWh map[string]float64) {
+	if p.CapacityWh <= 0 {
+		return
+	}
+	storages, powerW, energyWh := p.Storages, maps.Clone(a.StoragePowerW), maps.Clone(a.StorageEnergyWh)
+	perStorage := len(storages) > 0 && len(powerW) > 0
+	if !perStorage {
+		storages = []StorageAssetSpec{{MinEnergyWh: p.SoCMin * p.CapacityWh, MaxEnergyWh: p.SoCMax * p.CapacityWh,
+			ChargeEfficiency: p.ChargeEfficiency, DischargeEfficiency: p.DischargeEfficiency}}
+		powerW, energyWh = map[string]float64{"": a.BatteryW}, map[string]float64{"": a.SoC * p.CapacityWh}
+	}
+	var dischargeW, minWh, maxWh float64
+	for _, s := range storages {
+		dischargeW += max(0, -powerW[s.ID])
+		minWh += s.MinEnergyWh
+		maxWh += s.MaxEnergyWh
+	}
+	for _, s := range storages {
+		w, moveW := powerW[s.ID], 0.0
+		if w < 0 && backOffW > 0 {
+			moveW = backOffW * -w / dischargeW
+			keptWh[s.ID] += moveW * slot.DurationHours() / s.DischargeEfficiency
+		} else if w > 0 && keptWh[s.ID] > 0 {
+			fullWh := s.MaxEnergyWh
+			if slot.SoCCeiling > 0 {
+				fullWh = storageFloorWh(fleetShare(slot.SoCCeiling, p.CapacityWh, minWh, maxWh), s.MinEnergyWh, s.MaxEnergyWh)
+			}
+			storedPerW := slot.DurationHours() * s.ChargeEfficiency
+			// The plan's own level is legal even a rounding above full.
+			overWh := energyWh[s.ID] + keptWh[s.ID] - max(fullWh, energyWh[s.ID])
+			if overWh = min(overWh, w*storedPerW); overWh > 0 {
+				moveW = -overWh / storedPerW
+				keptWh[s.ID] -= overWh
+				if a.PVSpillW > 0 {
+					// The plan has too much solar here as it is. A little more
+					// of it is no new limit broken.
+					a.PVSpillW -= moveW
+					a.GridW -= moveW
+				}
+			}
+		}
+		powerW[s.ID] += moveW
+		energyWh[s.ID] += keptWh[s.ID]
+		a.BatteryW += moveW
+		a.GridW += moveW
+		a.SoC += keptWh[s.ID] / p.CapacityWh
+	}
+	if perStorage {
+		a.StoragePowerW, a.StorageEnergyWh = powerW, energyWh
+	}
+}
+
+// batteryMeterW is the grid flow a covering battery follows: the site less a
+// car it may not feed, and less one that is off for part of the slot.
+func batteryMeterW(p Params, a Action) float64 {
+	gridW := a.GridW
+	for lpIdx, lp := range p.activeLoadpoints() {
+		powerW := a.LoadpointPowerW[lp.ID]
+		if len(a.LoadpointPowerW) == 0 && lpIdx == 0 {
+			powerW = a.LoadpointW
+		}
+		peakW, pulses := a.LoadpointMaxPowerW[lp.ID]
+		if lp.blocksBatteryToEV() || pulses && powerW < peakW {
+			gridW -= powerW
+		}
+	}
+	return gridW
 }
 
 func preservesDepartureGoals(p Params, point, risk Plan) error {

@@ -1377,16 +1377,15 @@ func ComputeDispatch(
 				// Idle arbitrage slots use live control subject to the idle
 				// charge and discharge gates. Fuse protection may still spend
 				// energy reserved for a later slot.
-				const idleWhGate = 50.0
-				// |BatteryEnergyWh| ≤ idleWhGate — true idle only. A
-				// planned-discharge slot is also ≤ idleWhGate by the
+				// |BatteryEnergyWh| ≤ SlotIdleEnergyWh — true idle only. A
+				// planned-discharge slot is also ≤ SlotIdleEnergyWh by the
 				// signed comparison alone (negative numbers satisfy
 				// the inequality), and would incorrectly route the
 				// live-export charge block onto a deliberate discharge
 				// decision. arbitrage-family discharge slots are
 				// caught by coverLoadDischargeSlot below. Codex P2 / #375
 				// follow-up.
-				arbitrageFamilyIdleSlot = math.Abs(dir.intentEnergyWh()) <= idleWhGate
+				arbitrageFamilyIdleSlot = math.Abs(dir.intentEnergyWh()) <= mpc.SlotIdleEnergyWh
 				// planner_arbitrage cover-load discharge slots: same fallthrough.
 				// The energy path's "extra export is bonus revenue" carve-out
 				// (see SlotDirective.PlannedGridW doc) is correct for peak-export
@@ -1400,13 +1399,11 @@ func ComputeDispatch(
 				// passive_arbitrage variant of this carve-out already covers
 				// passive cover-load discharge (BatteryEnergyWh <= idleWh
 				// captures non-charge slots). Operator-report 2026-05-28.
-				const coverLoadExportToleranceW = 100.0
 				// Both planner modes can plan a discharge slot whose purpose
 				// is to *cover load* (not to export at peak price); both need
 				// the reactive loop on grid=0 when the forecast load is wrong.
 				coverLoadDischargeSlot = dir.HasPlannedGridW &&
-					dir.intentEnergyWh() < -idleWhGate &&
-					dir.PlannedGridW > -coverLoadExportToleranceW
+					mpc.CoversLoad(dir.intentEnergyWh(), dir.PlannedGridW)
 				if !arbitrageFamilyIdleSlot && !coverLoadDischargeSlot {
 					useEnergyPath = true
 				}
