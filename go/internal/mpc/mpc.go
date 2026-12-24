@@ -86,12 +86,14 @@ const (
 const IdleGateThresholdW = 100.0
 
 // SlotIdleEnergyWh is the battery energy over a full price slot up to which
-// dispatch takes the slot for idle and leaves the battery at 0 W.
+// dispatch, in a planner mode, takes the slot for idle and leaves the battery
+// at 0 W.
 const SlotIdleEnergyWh = 50.0
 
-// CoversLoad reports whether dispatch takes a planned discharge for covering
-// load, and then follows the live meter in that slot. A smaller discharge is
-// idle, and one planned to export 100 W or more runs its planned energy.
+// CoversLoad reports whether dispatch, in a planner mode, takes a planned
+// discharge for covering load, and then follows the live meter in that slot. A
+// smaller discharge is idle, and one planned to export 100 W or more runs its
+// planned energy.
 // intentWh is the battery energy over the full price slot, also when part of
 // the slot has passed.
 func CoversLoad(intentWh, plannedGridW float64) bool {

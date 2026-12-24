@@ -44,6 +44,7 @@ func TestCautiousCoverLoadSlotSellsNothing(t *testing.T) {
 		{"passive, 57.5 Wh and a third gone", ModePlannerPassiveArbitrage, false, false, -230, cautiousW - 230, -houseW, false, 5},
 		// This mode runs no plan: the battery follows the meter in every slot.
 		{"self consumption", ModeSelfConsumption, false, false, -cautiousW, 0, -houseW, false, 0},
+		{"self consumption, 50 Wh", ModeSelfConsumption, false, false, smallW, cautiousW + smallW, -houseW, false, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			start := time.Now().Truncate(15 * time.Minute)

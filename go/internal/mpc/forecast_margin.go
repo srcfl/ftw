@@ -227,7 +227,8 @@ func validateMarginPointLoad(point, risk []Slot, p Params, plan Plan) error {
 //
 //   - A discharge planned to cover load follows the live meter in every mode,
 //     so the battery keeps what the house does not draw.
-//   - A discharge too small for dispatch to run keeps all of its energy.
+//   - In a planner mode, a discharge too small for dispatch to run keeps all
+//     of its energy.
 //   - A discharge planned as export runs at its planned power, and so does
 //     every charge that a battery has room for.
 //
@@ -238,8 +239,9 @@ func validateMarginPointLoad(point, risk []Slot, p Params, plan Plan) error {
 //
 //   - Where the plan covers only part of the load, dispatch covers all of it.
 //     The battery ends lower than this says and has more room.
-//   - Dispatch does not run a charge of 50 Wh or less either. In a quarter-hour
-//     that lets out up to 200 W more solar than this says.
+//   - In a planner mode, dispatch does not run a charge of 50 Wh or less
+//     either. In a quarter-hour that lets out up to 200 W more solar than this
+//     says.
 //   - The solar is the cautious one. If it lands on the point forecast too, the
 //     battery keeps more and has less room, so export can pass the limit later.
 //     Refusing for that as well took the caution from a tenth to a quarter of
@@ -253,7 +255,9 @@ func pointLoadReplay(point, risk []Slot, p Params, plan Plan) ([]Slot, Plan) {
 		a := &plan.Actions[i]
 		unusedW := risk[i].LoadW - point[i].LoadW
 		intentWh := a.BatteryW * float64(a.SlotLenMin) / 60
-		coversLoad := CoversLoad(intentWh, a.GridW)
+		// Self-consumption runs no plan: its battery follows the meter however
+		// small the discharge. Only the planner modes idle one.
+		coversLoad := p.Mode == ModeSelfConsumption || CoversLoad(intentWh, a.GridW)
 		slots[i].PVW = risk[i].PVW
 		a.LoadW = point[i].LoadW
 		a.GridW -= unusedW

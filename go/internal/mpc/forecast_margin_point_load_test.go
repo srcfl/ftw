@@ -336,9 +336,12 @@ func refusedTable(t *testing.T, holds bool, cases []refusedCase) {
 	}
 }
 
-// Dispatch leaves the battery at 0 W in a slot planned to discharge no more
-// than 50 Wh over the full price slot, so the battery keeps all of it.
+// In a planner mode, dispatch leaves the battery at 0 W in a slot planned to
+// discharge no more than 50 Wh over the full price slot, so the battery keeps
+// all of it. Self-consumption runs no plan: the battery follows the meter there
+// too, and keeps only what the house does not draw.
 func TestPointLoadReplayKeepsADischargeDispatchDoesNotRun(t *testing.T) {
+	planner, follows := []Mode{ModePassiveArbitrage, ModeArbitrage}, []Mode{ModeSelfConsumption}
 	for _, tc := range []struct {
 		name                string
 		modes               []Mode
@@ -347,12 +350,15 @@ func TestPointLoadReplayKeepsADischargeDispatchDoesNotRun(t *testing.T) {
 		leftMin             int // of the quarter-hour
 		wantBatteryW, gridW float64
 	}{
-		{name: "47.5 Wh", pointW: 150, cautiousW: 190, batteryW: -190, wantBatteryW: 0, gridW: 150},
+		{name: "47.5 Wh", modes: planner, pointW: 150, cautiousW: 190, batteryW: -190, wantBatteryW: 0, gridW: 150},
+		{name: "47.5 Wh", modes: follows, pointW: 150, cautiousW: 190, batteryW: -190, wantBatteryW: -150, gridW: 0},
 		{name: "55 Wh", pointW: 150, cautiousW: 220, batteryW: -220, wantBatteryW: -150, gridW: 0},
 		{name: "57.5 Wh with a third of the slot left", pointW: 150, cautiousW: 230, batteryW: -230, leftMin: 5, wantBatteryW: -150, gridW: 0},
-		{name: "47.5 Wh with a third of the slot left", pointW: 150, cautiousW: 190, batteryW: -190, leftMin: 5, wantBatteryW: 0, gridW: 150},
+		{name: "47.5 Wh with a third of the slot left", modes: planner, pointW: 150, cautiousW: 190, batteryW: -190, leftMin: 5, wantBatteryW: 0, gridW: 150},
+		{name: "47.5 Wh with a third of the slot left", modes: follows, pointW: 150, cautiousW: 190, batteryW: -190, leftMin: 5, wantBatteryW: -150, gridW: 0},
 		{name: "a sale of 47.5 Wh", modes: []Mode{ModeArbitrage}, pointW: 0, cautiousW: 40, batteryW: -190, wantBatteryW: 0, gridW: 0},
-		{name: "the import limit needs some of it", pointW: 2100, cautiousW: 2150, batteryW: -190, importW: 2000, wantBatteryW: -100, gridW: 2000},
+		{name: "the import limit needs some of it", modes: planner, pointW: 2100, cautiousW: 2150, batteryW: -190, importW: 2000, wantBatteryW: -100, gridW: 2000},
+		{name: "a house that draws more than it", modes: follows, pointW: 2100, cautiousW: 2150, batteryW: -190, importW: 2000, wantBatteryW: -190, gridW: 1910},
 	} {
 		modes := tc.modes
 		if modes == nil {
@@ -388,7 +394,8 @@ func TestPointLoadReplayKeepsADischargeDispatchDoesNotRun(t *testing.T) {
 
 // Sixteen quarter-hours of 47.5 Wh stay in the battery, which is then full
 // before the solar is over. That costs the caution where the plan had room
-// for all the solar, and not where it was to spill some anyway.
+// for all the solar, and not where it was to spill some anyway. In
+// self-consumption the battery runs them for the house and has the room.
 func TestPointLoadReplayCarriesWhatSmallDischargesKeep(t *testing.T) {
 	for _, tc := range []struct {
 		name                 string
@@ -427,8 +434,9 @@ func TestPointLoadReplayCarriesWhatSmallDischargesKeep(t *testing.T) {
 				if err := ValidatePlan(risk, p, &plan); err != nil {
 					t.Fatalf("the cautious plan must hold on its own load: %v", err)
 				}
-				if err := validateMarginPointLoad(point, risk, p, plan); (err != nil) != tc.refused {
-					t.Fatalf("refused = %v, want %v: %v", err != nil, tc.refused, err)
+				refused := tc.refused && mode != ModeSelfConsumption
+				if err := validateMarginPointLoad(point, risk, p, plan); (err != nil) != refused {
+					t.Fatalf("refused = %v, want %v: %v", err != nil, refused, err)
 				}
 			})
 		}
