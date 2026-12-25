@@ -223,6 +223,13 @@ ocpp:
 #     max_charge_w: 11000
 #     car: visitors                         # a visitor; FTW does not ask which car
 
+# Per-battery overrides, keyed by the driver's name above. Settings →
+# Batteries sets all of this.
+# batteries:
+#   sungrow:
+#     idle_tolerance_w: 150   # power the battery may show while asked to idle before FTW warns; 100–500. Raise it for an inverter that runs on its battery
+#                             # 0 or unset uses the driver's DRIVER.idle_tolerance_w, else 100
+
 # Persistent state (SQLite)
 state:
   path: state.db

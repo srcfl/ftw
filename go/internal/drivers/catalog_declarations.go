@@ -9,6 +9,8 @@ import (
 
 	"github.com/yuin/gopher-lua/ast"
 	"github.com/yuin/gopher-lua/parse"
+
+	"github.com/srcfl/ftw/go/internal/config"
 )
 
 // VerifyDeclarations parses source the way the catalog does and proves that
@@ -58,7 +60,33 @@ func VerifyDeclarations(source string) (CatalogEntry, error) {
 	if err := compareDeclarations(entry, fields); err != nil {
 		return CatalogEntry{}, err
 	}
+	if err := checkIdleToleranceDeclaration(fields); err != nil {
+		return CatalogEntry{}, err
+	}
 	return entry, nil
+}
+
+// errIdleToleranceDeclaration names the field and the range a draft must keep.
+var errIdleToleranceDeclaration = fmt.Errorf("DRIVER.idle_tolerance_w must be a number from %d to %d W",
+	config.MinBatteryIdleToleranceW, config.MaxBatteryIdleToleranceW)
+
+// checkIdleToleranceDeclaration refuses a draft whose DRIVER.idle_tolerance_w
+// Core would ignore at runtime (driverIdleToleranceW), so the author hears it
+// now instead of finding a warning in the log. Absent and nil are fine.
+func checkIdleToleranceDeclaration(fields map[string]ast.Expr) error {
+	value, ok := fields["idle_tolerance_w"]
+	if !ok {
+		return nil
+	}
+	switch x := value.(type) {
+	case *ast.NilExpr:
+		return nil
+	case *ast.NumberExpr:
+		if w, err := strconv.ParseFloat(x.Value, 64); err == nil && config.ValidBatteryIdleToleranceW(w) {
+			return nil
+		}
+	}
+	return errIdleToleranceDeclaration
 }
 
 type driverTable struct {

@@ -54,6 +54,7 @@ import (
 
 	lua "github.com/yuin/gopher-lua"
 
+	"github.com/srcfl/ftw/go/internal/config"
 	"github.com/srcfl/ftw/go/internal/mdnsresolve"
 )
 
@@ -223,6 +224,37 @@ func driverDeclaresCapability(L *lua.LState, capability string) bool {
 		}
 	})
 	return found
+}
+
+// driverIdleToleranceW is the idle tolerance the DRIVER table declares for its
+// battery, in W: how much power the inverter shows by itself while asked to
+// idle. Missing, nil and 0 declare none and give 0 with no reason. A value Core
+// cannot use gives 0, the declared value as text and the reason, so the
+// registry can say why it is ignored: not a number, outside
+// config.ValidBatteryIdleToleranceW (NaN and ±Inf too), or a driver that does
+// not list the "battery" capability.
+func driverIdleToleranceW(L *lua.LState) (w float64, declared, ignored string) {
+	meta, ok := L.GetGlobal("DRIVER").(*lua.LTable)
+	if !ok {
+		return 0, "", ""
+	}
+	value := meta.RawGetString("idle_tolerance_w")
+	if value == lua.LNil {
+		return 0, "", ""
+	}
+	declared = value.String()
+	n, isNumber := value.(lua.LNumber)
+	switch {
+	case !isNumber:
+		return 0, declared, "not a number"
+	case n == 0:
+		return 0, "", ""
+	case !config.ValidBatteryIdleToleranceW(float64(n)):
+		return 0, declared, "outside the range"
+	case !driverDeclaresCapability(L, "battery"):
+		return 0, declared, "the driver does not list the battery capability"
+	}
+	return float64(n), declared, ""
 }
 
 // Init calls driver_init(config) if defined. config is the optional

@@ -573,6 +573,7 @@ func main() {
 
 	// ---- Telemetry store ----
 	tel := telemetry.NewStore()
+	tel.SetBatteryIdleTolerances(batteryIdleTolerancesFrom(cfg.Batteries))
 
 	// ---- Control state ----
 	ctrl := newControlStateFromConfig(cfg)
@@ -1146,6 +1147,7 @@ func main() {
 		}
 		ctrl.DriverLimits = reloadLimits
 		ctrlMu.Unlock()
+		tel.SetBatteryIdleTolerances(batteryIdleTolerancesFrom(newCfg.Batteries))
 		// Keep the loadpoint controller's per-phase EV fuse clamp in step
 		// with the battery side. SetSiteFuse takes its own lock.
 		if lpController != nil {

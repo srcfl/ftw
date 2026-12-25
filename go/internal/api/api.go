@@ -1487,6 +1487,9 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	// Each battery's minimum charge levels with their source, and the backup
 	// energy above the off-grid ones (api_battery_floors.go).
 	resp["battery_floors"], resp["backup"] = s.batteryFloorsStatus(&ctrl, caps, time.Now())
+	// Each battery's idle tolerance with its source
+	// (api_battery_idle_tolerance.go).
+	resp["battery_idle_tolerance"] = s.batteryIdleToleranceStatus()
 	// Reserve windows and the floor they hold now. Absent without a planner.
 	if bands := s.socBandsStatus(time.Now()); bands != nil {
 		resp["soc_bands"] = bands

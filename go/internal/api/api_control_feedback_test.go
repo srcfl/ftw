@@ -6,6 +6,8 @@ import (
 	"github.com/srcfl/ftw/go/internal/control"
 	"github.com/srcfl/ftw/go/internal/telemetry"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -282,13 +284,133 @@ func TestFailedCallIsNotLostMeasurement(t *testing.T) {
 	}
 }
 
+// An inverter that runs on its battery is idle when asked to be. The owner's
+// tolerance, else the one its driver declares, says so for that battery
+// alone; a battery that ignores its stop still warns, and so does the same
+// draw on another battery.
+func TestBatteryIdleToleranceDecidesTheIdleVerdict(t *testing.T) {
+	for _, tc := range []struct {
+		name                   string
+		toleranceW, actual     float64
+		reason, status, severe string
+		shown                  float64
+		driverW                float64
+	}{
+		{"default warns at 110 W", 0, -110, "power_while_idle", "not_following", "warning", 100, 0},
+		{"150 W covers 110 W", 150, -110, "idle", "following", "info", 150, 0},
+		{"150 W does not cover 160 W", 150, -160, "power_while_idle", "not_following", "warning", 150, 0},
+		{"an ignored stop still warns", 150, -4400, "power_while_idle", "not_following", "warning", 150, 0},
+		{"the driver's 150 W covers 110 W", 0, -110, "idle", "following", "info", 150, 150},
+		{"the owner's 120 W beats the driver's 300 W", 120, -160, "power_while_idle", "not_following", "warning", 120, 300},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				tel := telemetry.NewStore()
+				if tc.toleranceW > 0 {
+					tel.SetBatteryIdleTolerances(map[string]float64{"a": tc.toleranceW})
+				}
+				tel.SetDriverIdleTolerance("a", tc.driverW)
+				for _, name := range []string{"a", "b"} {
+					tel.CompleteCommand(tel.BeginCommand(name, []byte(`{"action":"battery","power_w":0}`), time.Now()), "accepted")
+				}
+				for range 16 {
+					time.Sleep(3 * time.Second)
+					for name, w := range map[string]float64{"a": tc.actual, "b": -110} {
+						tel.Update(name, telemetry.DerBattery, w, nil, []byte(`{"setpoint_w":0}`))
+						tel.RecordDriverSuccess(name)
+					}
+				}
+				rows := New(&Deps{Tel: tel}).controlFeedback(time.Now())
+				if len(rows) != 2 {
+					t.Fatalf("rows %+v, want one per battery", rows)
+				}
+				a, b := rows[0], rows[1]
+				if a.Reason != tc.reason || a.Status != tc.status || a.Severity != tc.severe {
+					t.Errorf("a is %s/%s/%s, want %s/%s/%s", a.Reason, a.Status, a.Severity, tc.reason, tc.status, tc.severe)
+				}
+				if b.Reason != "power_while_idle" || b.Status != "not_following" || b.ToleranceW == nil || *b.ToleranceW != 100 {
+					t.Errorf("b took a's tolerance: %+v", b)
+				}
+				raw, err := json.Marshal(a)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var sent struct {
+					ToleranceW *float64 `json:"tolerance_w"`
+				}
+				if err := json.Unmarshal(raw, &sent); err != nil || sent.ToleranceW == nil || *sent.ToleranceW != tc.shown {
+					t.Errorf("tolerance_w in %s, want %v", raw, tc.shown)
+				}
+			})
+		})
+	}
+}
+
+// /api/status says which idle tolerance each battery is judged by and where
+// it came from, and what the driver declares, so Settings can show what a
+// cleared setting falls back to.
+func TestStatusBatteryIdleToleranceSources(t *testing.T) {
+	tel := telemetry.NewStore()
+	soc := 0.5
+	for _, name := range []string{"owner", "driver", "plain"} {
+		tel.Update(name, telemetry.DerBattery, 0, &soc, json.RawMessage(`{}`))
+		tel.RecordDriverSuccess(name)
+	}
+	tel.SetBatteryIdleTolerances(map[string]float64{"owner": 200})
+	tel.SetDriverIdleTolerance("owner", 150)
+	tel.SetDriverIdleTolerance("driver", 150)
+	srv := New(&Deps{
+		Tel: tel, Ctrl: &control.State{}, CtrlMu: &sync.Mutex{}, CapMu: &sync.RWMutex{}, CfgMu: &sync.RWMutex{},
+		Cfg: &config.Config{}, Capacities: map[string]float64{},
+	})
+	rr := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/status", nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d %s", rr.Code, rr.Body.String())
+	}
+	var resp struct {
+		Idle map[string]struct {
+			W       float64  `json:"w"`
+			Source  string   `json:"source"`
+			DriverW *float64 `json:"driver_w"`
+		} `json:"battery_idle_tolerance"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]struct {
+		w       float64
+		source  string
+		driverW float64
+	}{
+		"owner":  {200, "config", 150},
+		"driver": {150, "driver", 150},
+		"plain":  {100, "default", 0},
+	} {
+		got, ok := resp.Idle[name]
+		if !ok {
+			t.Fatalf("no battery_idle_tolerance.%s in %s", name, rr.Body.String())
+		}
+		if got.W != want.w || got.Source != want.source || (want.driverW == 0) != (got.DriverW == nil) ||
+			got.DriverW != nil && *got.DriverW != want.driverW {
+			t.Errorf("%s: %+v (driver_w %v), want %+v", name, got, got.DriverW, want)
+		}
+	}
+	if len(resp.Idle) != 3 {
+		t.Errorf("battery_idle_tolerance lists %d batteries, want 3", len(resp.Idle))
+	}
+}
+
 func TestFullBatteryFeedbackKeepsEvidenceAndFaultsSeparate(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
 		target, actual float64
 		data, reason   string
 		fault, stale   bool
+		toleranceW     float64
 	}{
+		{name: "full, inverter runs on the battery", target: 0, actual: -110, data: `{"setpoint_w":0}`, reason: "battery_full", toleranceW: 150},
+		{name: "full, the same draw by default", target: 0, actual: -110, data: `{"setpoint_w":0}`, reason: "power_while_idle"},
 		{name: "full stop", target: 0, actual: 0, data: `{"setpoint_w":0}`, reason: "battery_full"},
 		{name: "stop ignored", target: 0, actual: 500, data: `{"setpoint_w":0}`, reason: "power_while_idle"},
 		{name: "discharge ignored", target: -1000, actual: 0, data: `{"setpoint_w":-1000}`, reason: "no_power_response"},
@@ -301,6 +423,7 @@ func TestFullBatteryFeedbackKeepsEvidenceAndFaultsSeparate(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				tel := telemetry.NewStore()
+				tel.SetBatteryIdleTolerances(map[string]float64{"battery": tc.toleranceW})
 				soc := 1.0
 				tel.Update("battery", telemetry.DerBattery, 0, &soc, []byte(`{}`))
 				tel.RecordDriverSuccess("battery")
@@ -331,7 +454,7 @@ func TestFullBatteryFeedbackKeepsEvidenceAndFaultsSeparate(t *testing.T) {
 					t.Fatalf("got %+v want %s", f, tc.reason)
 				}
 				if tc.reason == "battery_full" {
-					if f.Severity != "info" || f.VerificationTier == nil || *f.VerificationTier != 1 || f.ActualW == nil || *f.ActualW != 0 || f.BatterySoC == nil || *f.BatterySoC != 1 || f.ChargeResumeSoC == nil || *f.ChargeResumeSoC != .99 {
+					if f.Severity != "info" || f.VerificationTier == nil || *f.VerificationTier != 1 || f.ActualW == nil || *f.ActualW != tc.actual || f.BatterySoC == nil || *f.BatterySoC != 1 || f.ChargeResumeSoC == nil || *f.ChargeResumeSoC != .99 {
 						t.Fatalf("full stop invented proof or lost context: %+v", f)
 					}
 				}

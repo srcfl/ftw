@@ -205,6 +205,20 @@ models learn from the wrong numbers. Stating it for the first time changes the
 key, so learning starts over once. A driver that states no
 `measurement_version` restarts learning on every script change, as before.
 
+Some inverters run on their own battery and show a little power while FTW asks
+the battery to idle. A battery driver for one can state
+`idle_tolerance_w = 150` in its `DRIVER` table: how much power, 100 to 500 W,
+the battery may show then before FTW says it is not following. It changes only
+that verdict, never a command. The owner's `batteries.<name>.idle_tolerance_w`
+wins; without it the driver's value applies, and without either, 100 W. Core
+reads it each time the driver starts, so an update or restart applies the new
+value. Core ignores a value it cannot use, and logs
+`driver idle_tolerance_w ignored`: anything that is not a number from 100 to
+500, or a driver that does not list the `battery` capability. The driver still
+starts. A draft that declares such a value is refused. The signed channel
+rebuilds the `DRIVER` table from its own metadata, so a signed copy carries the
+field only once that metadata does.
+
 When FTW looks for devices it finds an open port and asks the drivers'
 `driver_fingerprint` what is behind it. It asks a driver about its own ports
 only. A driver names the TCP ports its device answers on in its `DRIVER`

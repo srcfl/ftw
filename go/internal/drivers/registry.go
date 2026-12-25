@@ -981,6 +981,19 @@ func (r *Registry) add(ctx context.Context, cfg config.Driver, startupDefault bo
 		stop:            make(chan bool, 1),
 		done:            make(chan struct{}),
 	}
+	// The battery's declared idle tolerance belongs to this generation: the
+	// one before it was dropped with its telemetry, and a version without it
+	// leaves none. The owner's batteries.<name>.idle_tolerance_w still wins.
+	// A value Core cannot use is ignored; it never stops the driver.
+	idleW, idleDeclared, idleIgnored := driverIdleToleranceW(luaDrv.L)
+	if idleIgnored != "" {
+		slog.Warn("driver idle_tolerance_w ignored", "name", cfg.Name,
+			"value", idleDeclared, "reason", idleIgnored,
+			"range", fmt.Sprintf("%d–%d W", config.MinBatteryIdleToleranceW, config.MaxBatteryIdleToleranceW))
+	}
+	if r.tel != nil {
+		r.tel.SetDriverIdleTolerance(cfg.Name, idleW)
+	}
 	controlBlockedAtStart := r.controlBlocked()
 	rd.env.HeldWrites = func() bool { return rd.allowHeldWrite.Load() }
 	r.mu.Lock()

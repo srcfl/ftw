@@ -270,7 +270,7 @@ func (s *Server) controlFeedback(now time.Time) []ControlFeedback {
 			if commanded {
 				f.SentW, f.RequestedW = cmd.PowerW, cmd.PowerW
 				if cmd.PowerW != nil {
-					f.ToleranceW = watts(telemetry.ControlToleranceW(*cmd.PowerW))
+					f.ToleranceW = watts(cmd.ToleranceW(*cmd.PowerW))
 				}
 				f.CommandAtMs, f.SinceMs = cmd.At.UnixMilli(), cmd.Since.UnixMilli()
 				if cmd.Result == "accepted" {
@@ -758,7 +758,7 @@ func classifyControlFeedback(f *ControlFeedback, cmd telemetry.CommandEvidence, 
 	// Continued power, changed setpoints, stale readings and faults keep their
 	// own verdicts. A full battery is still allowed to discharge.
 	if coreReason == "battery_full" && cmd.Result == "accepted" && f.SentW != nil && math.Abs(*f.SentW) < 1 &&
-		f.ActualW != nil && math.Abs(*f.ActualW) <= telemetry.ControlToleranceW(0) {
+		f.ActualW != nil && math.Abs(*f.ActualW) <= cmd.ToleranceW(0) {
 		set("limited", "battery_full", "info")
 		return
 	}
@@ -791,7 +791,7 @@ func classifyControlFeedback(f *ControlFeedback, cmd telemetry.CommandEvidence, 
 	if f.Kind == "ev" {
 		mismatchSettled = evMismatchObserved
 	}
-	if mismatchSettled && gap > telemetry.ControlToleranceW(*f.SentW) {
+	if mismatchSettled && gap > cmd.ToleranceW(*f.SentW) {
 		if reason := batteryChargeLevelLimit(f); reason != "" {
 			set("limited", reason, "info")
 			return
