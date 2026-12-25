@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -58,48 +59,79 @@ func openStatsStore(t *testing.T) *state.Store {
 	return st
 }
 
-// Both reports read one answer: FTW Cloud under the current terms, and
-// nothing else (Fredrik, 28 November 2026). The energy report also leaves
-// out a site a partner controls.
-func TestBothReportsReadTheOneStatisticsAnswer(t *testing.T) {
+// The fleet report reads one answer: FTW Cloud under the current terms, and
+// nothing else (Fredrik, 28 November 2026).
+func TestTheFleetReportReadsTheOneStatisticsAnswer(t *testing.T) {
 	st := openStatsStore(t)
-	cfg := &config.Config{FleetPing: &config.FleetPing{Enabled: true}}
-	cfgMu := &sync.RWMutex{}
 	link := statsLink(t, st)
 	retireLocalStatistics(st, link)
-	answer := statsAnswer{link: link}
-	energy, fleet := energyReportAllowed(cfg, cfgMu, answer), answer.shares
-	check := func(name string, wantEnergy, wantFleet bool) {
+	// startFleetPing hands the pinger this function.
+	fleet := statsAnswer{link: link}.shares
+	check := func(name string, want bool) {
 		t.Helper()
-		if energy() != wantEnergy || fleet() != wantFleet {
-			t.Fatalf("%s: energy %v fleet %v, want %v %v", name, energy(), fleet(), wantEnergy, wantFleet)
+		if got := fleet(); got != want {
+			t.Fatalf("%s: the fleet report goes: %v, want %v", name, got, want)
 		}
 	}
 
-	check("a box without Cloud", false, false)
+	check("a box without Cloud", false)
 	// An earlier release's local yes sends nothing either.
 	if err := st.SaveConfig("statistics/share_v1", "on"); err != nil {
 		t.Fatal(err)
 	}
-	check("an old local yes", false, false)
+	check("an old local yes", false)
 
 	if err := link.Grant(cloudlink.GrantRequest{Scopes: []string{protocol.ScopeLiveRead}, Policy: cloudwire.CloudTermsPolicy, By: "owner"}); err != nil {
 		t.Fatal(err)
 	}
-	check("FTW Cloud under the current terms", true, true)
-
-	// The old fleet switch is not a second setting.
-	cfg.FleetPing.Enabled = false
-	check("the retired fleet switch", true, true)
-
-	cfg.Nova = &config.Nova{Enabled: true}
-	check("a partner controls the site", false, true)
-	cfg.Nova = nil
+	check("FTW Cloud under the current terms", true)
 
 	if err := link.End("owner"); err != nil {
 		t.Fatal(err)
 	}
-	check("FTW Cloud turned off", false, false)
+	check("FTW Cloud turned off", false)
+}
+
+// With FTW Cloud on, the fleet report goes also when the retired fleet switch
+// says off and when a partner controls the site.
+func TestNoSettingStopsTheFleetReport(t *testing.T) {
+	st := openStatsStore(t)
+	link := statsLink(t, st)
+	if err := link.Grant(cloudlink.GrantRequest{Scopes: []string{protocol.ScopeLiveRead}, Policy: cloudwire.CloudTermsPolicy, By: "owner"}); err != nil {
+		t.Fatal(err)
+	}
+	// Cancelled first, so the sender's schedule ends at once and nothing goes.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for name, cfg := range map[string]*config.Config{
+		"the retired fleet switch off": {FleetPing: &config.FleetPing{Enabled: false}},
+		"a partner controls the site":  {FleetPing: &config.FleetPing{Enabled: true}, Nova: &config.Nova{Enabled: true}},
+	} {
+		pinger, err := startFleetPing(ctx, cfg, &sync.RWMutex{}, st, statsAnswer{link: link}, nil, nil, "v1.4.0", t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !pinger.Enabled() {
+			t.Errorf("%s: the fleet report does not go", name)
+		}
+	}
+}
+
+// Earlier releases kept the day of their last daily energy report. Core
+// deletes it at start, also after a restored backup brings it back, and a
+// box that never had it starts the same way.
+func TestTheEnergyReportsStoredDayGoes(t *testing.T) {
+	st := openStatsStore(t)
+	for range 2 {
+		if err := st.SaveConfig("energy_report.last_date", "2026-12-15"); err != nil {
+			t.Fatal(err)
+		}
+		retireLocalStatistics(st, nil)
+		if v, ok := st.LoadConfig("energy_report.last_date"); ok {
+			t.Fatalf("the box still stores %q for the daily energy report", v)
+		}
+		retireLocalStatistics(st, nil)
+	}
 }
 
 // A box whose Cloud link did not start sends nothing, whatever an earlier

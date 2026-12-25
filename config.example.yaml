@@ -239,17 +239,13 @@ state:
 app_link:
   enabled: true
 
-# Daily reports, part of the project statistics in FTW Cloud's terms: with
-# FTW Cloud on they are sent, without it nothing is. Settings → FTW app →
-# Statistics shows each message. Two reports, each alone and at its own
-# time, neither with a box id. The fleet report carries six
-# things: FTW version, release channel, driver types, roughly how much
-# battery, price zone and roughly how old the install is. The energy report
-# carries a closed UTC day's six whole-kWh sums. No box id, no key, no serial,
-# no site name, no counter. No relay runs: the fleet report goes straight to
-# `endpoint` and the energy report to FTW Cloud's /v1/energy, and each sees
-# the box's address while the request is open. The energy report goes with a
-# random number drawn new for each report and the day it was sent.
+# The daily fleet report, part of the project statistics in FTW Cloud's
+# terms: with FTW Cloud on it is sent, without it nothing is. Settings → FTW
+# app → Statistics shows the message. It carries ten things: FTW version,
+# release channel, drivers, battery size, price zone, roughly how old the
+# install is, and four rough marks of how the box ran. No box id, no key, no
+# serial, no site name, no counter and no energy. It goes straight to
+# `endpoint`, which sees the box's address while the request is open.
 # `enabled` is no longer read; FTW Cloud decides. A collector of your own in
 # `endpoint` also gets a report only while FTW Cloud is on.
 fleet_ping:
