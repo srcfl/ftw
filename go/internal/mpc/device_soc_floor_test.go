@@ -26,7 +26,7 @@ func fleetWithFloors(t *testing.T, plannerMin float64, reported map[string]strin
 	return s.onlineFleetParams(Params{InitialSoC: .6, SoCMin: plannerMin, SoCMax: .95, ChargeEfficiency: .95, DischargeEfficiency: .95}, []BatteryFleetMember{
 		{Driver: "a", CapacityWh: 20000, MaxChargeW: 5000, MaxDischargeW: 5000},
 		{Driver: "b", CapacityWh: 10000, MaxChargeW: 5000, MaxDischargeW: 5000},
-	}, 0)
+	})
 }
 
 func floorJSON(v float64) string { return fmt.Sprintf(`{"min_soc_on_grid_fract":%v}`, v) }

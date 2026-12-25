@@ -1771,7 +1771,7 @@ func (s *Service) runReplan(request replanRequest) *Plan {
 		drivers := fleetDrivers(fleet)
 		calibrating = s.calibratingBatteries(drivers)
 		var ok bool
-		p, ok = s.onlineFleetParams(p, fleet, fuseMaxW)
+		p, ok = s.onlineFleetParams(p, fleet)
 		if !ok && onlyCalibrating(drivers, calibrating) {
 			var waiting *Plan
 			if p, waiting = planWithout(p); waiting != nil {
@@ -2779,9 +2779,10 @@ func freshBatterySoC(r *telemetry.DerReading) bool {
 	return age >= 0 && age <= telemetry.BatterySoCMaxAge
 }
 
-// onlineFleetParams takes fuseMaxW from the replan's copy, so the battery
-// clamp and the slot grid limits of one plan use the same fuse.
-func (s *Service) onlineFleetParams(p Params, fleet []BatteryFleetMember, fuseMaxW float64) (Params, bool) {
+// onlineFleetParams sums what the online batteries can hold and do. The main
+// fuse is not in it: it limits the grid flow of each slot, and the house and
+// the solar panels meet the battery on this side of the meter.
+func (s *Service) onlineFleetParams(p Params, fleet []BatteryFleetMember) (Params, bool) {
 	if s == nil || s.Tele == nil {
 		return p, false
 	}
@@ -2829,28 +2830,6 @@ func (s *Service) onlineFleetParams(p Params, fleet []BatteryFleetMember, fuseMa
 	p.InitialSoC = sumSoCWh / totalCap
 	p.MaxChargeW = maxCharge
 	p.MaxDischargeW = maxDischarge
-	if fuseMaxW > 0 {
-		if p.MaxChargeW > fuseMaxW {
-			p.MaxChargeW = fuseMaxW
-		}
-		if p.MaxDischargeW > fuseMaxW {
-			p.MaxDischargeW = fuseMaxW
-		}
-	}
-	// Preserve the existing aggregate fleet clamp inside the per-asset model.
-	// Scaling retains each device's configured share while guaranteeing that
-	// the optimizer cannot produce a candidate the aggregate validator rejects.
-	chargeScale, dischargeScale := 1.0, 1.0
-	if maxCharge > 0 && p.MaxChargeW < maxCharge {
-		chargeScale = p.MaxChargeW / maxCharge
-	}
-	if maxDischarge > 0 && p.MaxDischargeW < maxDischarge {
-		dischargeScale = p.MaxDischargeW / maxDischarge
-	}
-	for i := range storages {
-		storages[i].MaxChargeW *= chargeScale
-		storages[i].MaxDischargeW *= dischargeScale
-	}
 	p.Storages = storages
 	return withDeviceSoCCeilings(withDeviceSoCFloors(p, s.Tele), s.Tele), true
 }

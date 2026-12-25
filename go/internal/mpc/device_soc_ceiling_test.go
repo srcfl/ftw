@@ -30,7 +30,7 @@ func TestOnlineFleetParamsPlansEachBatteryToItsDeviceCeiling(t *testing.T) {
 	p, ok := s.onlineFleetParams(Params{InitialSoC: .5, SoCMin: .1, SoCMax: .95, ChargeEfficiency: .95, DischargeEfficiency: .95}, []BatteryFleetMember{
 		{Driver: "pixii", CapacityWh: 20000, MaxChargeW: 5000, MaxDischargeW: 5000},
 		{Driver: "other", CapacityWh: 10000, MaxChargeW: 5000, MaxDischargeW: 5000},
-	}, 0)
+	})
 	if !ok {
 		t.Fatal("onlineFleetParams returned ok=false")
 	}
@@ -66,7 +66,7 @@ func TestOnlineFleetParamsIgnoresUnusableDeviceCeilings(t *testing.T) {
 			s := &Service{Tele: tel}
 			p, ok := s.onlineFleetParams(Params{SoCMin: .6, SoCMax: .95}, []BatteryFleetMember{
 				{Driver: "pixii", CapacityWh: 20000, MaxChargeW: 5000, MaxDischargeW: 5000},
-			}, 0)
+			})
 			if !ok || p.SoCMax != .95 || p.Storages[0].MaxEnergyWh != 19000 {
 				t.Fatalf("an unusable device ceiling changed the plan's window: ok=%v SoCMax=%v storage=%+v",
 					ok, p.SoCMax, p.Storages[0])

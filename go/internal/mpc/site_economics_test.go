@@ -10,8 +10,8 @@ import (
 )
 
 // A config reload that lands while a replan runs must not give that plan the
-// old fuse for its slot grid limits and the new fuse for its battery clamp,
-// or mix old and new export prices. The next replan uses the new values.
+// new fuse for its slot grid limits, or mix old and new export prices. The
+// next replan uses the new values.
 func TestReplanKeepsSiteEconomicsFromItsStart(t *testing.T) {
 	svc := newCancellationTestService(t, nil)
 	tel := telemetry.NewStore()
@@ -33,7 +33,7 @@ func TestReplanKeepsSiteEconomicsFromItsStart(t *testing.T) {
 		return ForecastInputs{}
 	}
 
-	check := func(reason string, fuseW, chargeW, bonus float64) {
+	check := func(reason string, fuseW, bonus float64) {
 		t.Helper()
 		if svc.ReplanWithReason(context.Background(), reason) == nil {
 			t.Fatalf("%s: no plan published", reason)
@@ -44,16 +44,12 @@ func TestReplanKeepsSiteEconomicsFromItsStart(t *testing.T) {
 		if len(slots) == 0 || slots[0].Limits.MaxImportW != fuseW {
 			t.Fatalf("%s: slot import limit=%v, want %v", reason, slots[0].Limits.MaxImportW, fuseW)
 		}
-		if p.MaxChargeW != chargeW || p.MaxDischargeW != chargeW {
-			t.Fatalf("%s: battery clamp=%v/%v, want %v from the same fuse as the slots",
-				reason, p.MaxChargeW, p.MaxDischargeW, chargeW)
-		}
 		if p.ExportBonusOreKwh != bonus {
 			t.Fatalf("%s: export bonus=%v, want %v", reason, p.ExportBonusOreKwh, bonus)
 		}
 	}
-	check("during-reload", 11000, 5000, 10)
-	check("after-reload", 2000, 2000, 99)
+	check("during-reload", 11000, 10)
+	check("after-reload", 2000, 99)
 }
 
 // A replan takes the live phase imbalance off the fuse for the next hour

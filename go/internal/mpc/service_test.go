@@ -560,7 +560,7 @@ func TestOnlineFleetParamsUsesCapacityWeightedOnlineSoC(t *testing.T) {
 		{Driver: "a", CapacityWh: 10000, MaxChargeW: 3000, MaxDischargeW: 4000},
 		{Driver: "b", CapacityWh: 30000, MaxChargeW: 5000, MaxDischargeW: 5000},
 		{Driver: "offline", CapacityWh: 50000, MaxChargeW: 9000, MaxDischargeW: 9000},
-	}, 6000)
+	})
 	if !ok {
 		t.Fatal("onlineFleetParams returned ok=false")
 	}
@@ -571,11 +571,11 @@ func TestOnlineFleetParamsUsesCapacityWeightedOnlineSoC(t *testing.T) {
 	if math.Abs(p.InitialSoC-0.65) > 1e-9 {
 		t.Fatalf("InitialSoC = %.3f, want 0.650", p.InitialSoC)
 	}
-	if p.MaxChargeW != 6000 {
-		t.Fatalf("MaxChargeW = %.0f, want fuse-clamped 6000", p.MaxChargeW)
+	if p.MaxChargeW != 8000 {
+		t.Fatalf("MaxChargeW = %.0f, want both batteries' 8000", p.MaxChargeW)
 	}
-	if p.MaxDischargeW != 6000 {
-		t.Fatalf("MaxDischargeW = %.0f, want fuse-clamped 6000", p.MaxDischargeW)
+	if p.MaxDischargeW != 9000 {
+		t.Fatalf("MaxDischargeW = %.0f, want both batteries' 9000", p.MaxDischargeW)
 	}
 	if len(p.Storages) != 2 {
 		t.Fatalf("len(Storages) = %d, want 2", len(p.Storages))
@@ -586,12 +586,12 @@ func TestOnlineFleetParamsUsesCapacityWeightedOnlineSoC(t *testing.T) {
 	if p.Storages[1].ID != "b" || p.Storages[1].InitialEnergyWh != 24000 {
 		t.Fatalf("Storages[1] = %+v, want battery b at 24000 Wh", p.Storages[1])
 	}
-	if p.Storages[0].MaxChargeW != 2250 || p.Storages[1].MaxChargeW != 3750 {
-		t.Fatalf("storage charge limits = %.0f + %.0f, want fuse-scaled 2250 + 3750",
+	if p.Storages[0].MaxChargeW != 3000 || p.Storages[1].MaxChargeW != 5000 {
+		t.Fatalf("storage charge limits = %.0f + %.0f, want each battery's own 3000 + 5000",
 			p.Storages[0].MaxChargeW, p.Storages[1].MaxChargeW)
 	}
-	if math.Abs(p.Storages[0].MaxDischargeW-8000.0/3.0) > 1e-9 || math.Abs(p.Storages[1].MaxDischargeW-10000.0/3.0) > 1e-9 {
-		t.Fatalf("storage discharge limits = %.3f + %.3f, want proportional 6000 W total",
+	if p.Storages[0].MaxDischargeW != 4000 || p.Storages[1].MaxDischargeW != 5000 {
+		t.Fatalf("storage discharge limits = %.0f + %.0f, want each battery's own 4000 + 5000",
 			p.Storages[0].MaxDischargeW, p.Storages[1].MaxDischargeW)
 	}
 }
@@ -613,7 +613,7 @@ func TestOnlineFleetParamsDropsCommandFaultedBattery(t *testing.T) {
 	p, ok := s.onlineFleetParams(Params{InitialSoC: 0.5}, []BatteryFleetMember{
 		{Driver: "a", CapacityWh: 10000, MaxChargeW: 3000, MaxDischargeW: 4000},
 		{Driver: "refusing", CapacityWh: 50000, MaxChargeW: 9000, MaxDischargeW: 9000},
-	}, 20000)
+	})
 	if !ok {
 		t.Fatal("onlineFleetParams returned ok=false")
 	}
@@ -637,7 +637,7 @@ func TestOnlineFleetParamsRequiresOnlineSoCTelemetry(t *testing.T) {
 	_, ok := s.onlineFleetParams(Params{InitialSoC: 0.5}, []BatteryFleetMember{
 		{Driver: "no-soc", CapacityWh: 10000, MaxChargeW: 3000, MaxDischargeW: 3000},
 		{Driver: "missing", CapacityWh: 10000, MaxChargeW: 3000, MaxDischargeW: 3000},
-	}, 0)
+	})
 	if ok {
 		t.Fatal("onlineFleetParams ok=true without any online battery SoC")
 	}

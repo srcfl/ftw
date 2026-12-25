@@ -209,7 +209,7 @@ func TestOnlineFleetParamsReadsLearnedLimitsAtTheBatteryTemperature(t *testing.T
 		asked = tempC
 		return homeBoxPlateaus()
 	}}
-	p, ok := s.onlineFleetParams(Params{}, []BatteryFleetMember{{Driver: "sungrow", CapacityWh: 9600, MaxChargeW: 5000, MaxDischargeW: 5000}}, 0)
+	p, ok := s.onlineFleetParams(Params{}, []BatteryFleetMember{{Driver: "sungrow", CapacityWh: 9600, MaxChargeW: 5000, MaxDischargeW: 5000}})
 	if !ok || len(p.Storages) != 1 {
 		t.Fatalf("params %+v", p)
 	}
@@ -221,7 +221,7 @@ func TestOnlineFleetParamsReadsLearnedLimitsAtTheBatteryTemperature(t *testing.T
 	}
 	// Without the hook the planner keeps the configured limits alone.
 	s.LearnedBatteryLimits = nil
-	if p, _ := s.onlineFleetParams(Params{}, []BatteryFleetMember{{Driver: "sungrow", CapacityWh: 9600, MaxChargeW: 5000, MaxDischargeW: 5000}}, 0); p.Storages[0].Learned.known() {
+	if p, _ := s.onlineFleetParams(Params{}, []BatteryFleetMember{{Driver: "sungrow", CapacityWh: 9600, MaxChargeW: 5000, MaxDischargeW: 5000}}); p.Storages[0].Learned.known() {
 		t.Fatalf("learned without a model: %+v", p.Storages[0].Learned)
 	}
 }
