@@ -147,7 +147,7 @@
           "Lowest charge level the planner will discharge to, so the house keeps a reserve. 0 uses the whole battery.") +
         '</div><div>' +
         field("Max charge (%)", "planner.soc_max", "percent", 0.95,
-          "Highest charge level the planner will charge to. The default is 95 %.") +
+          "Highest charge level the planner will charge to. The default is 95 %. A battery's own Max charge under Batteries wins.") +
         '</div></div>' +
         '<div class="field-row"><div>' +
         field("Battery wear (" + (ctx.escHtml || String)(unit) + "/kWh)", "planner.battery_wear_ore_kwh", "number", 0,

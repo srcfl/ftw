@@ -85,6 +85,9 @@ func validateBatteryFleetMembers(fleet []BatteryFleetMember) error {
 		if err := requireNonNegativePlanningValue(field+".max_discharge_w", battery.MaxDischargeW); err != nil {
 			return err
 		}
+		if !finite(battery.SoCMax) || battery.SoCMax < 0 || battery.SoCMax > 1 {
+			return fmt.Errorf("%s.soc_max must be within 0..1, got %.6g", field, battery.SoCMax)
+		}
 	}
 	return nil
 }

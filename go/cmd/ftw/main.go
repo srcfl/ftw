@@ -4092,13 +4092,18 @@ func mpcBatteryFleetFromConfig(cfg *config.Config, capacities map[string]float64
 		if cap <= 0 {
 			continue
 		}
-		limits := batteryPowerLimits(d, cfg.Batteries[d.Name])
-		fleet = append(fleet, mpc.BatteryFleetMember{
+		battery := cfg.Batteries[d.Name]
+		limits := batteryPowerLimits(d, battery)
+		member := mpc.BatteryFleetMember{
 			Driver:        d.Name,
 			CapacityWh:    cap,
 			MaxChargeW:    limits.MaxChargeW,
 			MaxDischargeW: limits.MaxDischargeW,
-		})
+		}
+		if battery.SoCMax != nil && *battery.SoCMax > 0 {
+			member.SoCMax = min(*battery.SoCMax, 1) // dispatch takes one above 100 % as 100 %
+		}
+		fleet = append(fleet, member)
 	}
 	return fleet
 }

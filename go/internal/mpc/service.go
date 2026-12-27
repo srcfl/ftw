@@ -83,6 +83,9 @@ type BatteryFleetMember struct {
 	CapacityWh    float64
 	MaxChargeW    float64
 	MaxDischargeW float64
+	// SoCMax is the owner's maximum for this battery, 0..1. Zero is none
+	// and the planner's applies, as in dispatch (driverLimitsFrom).
+	SoCMax float64
 }
 
 // SiteEconomics is the site's grid limits and tariff inputs. Config reload
@@ -1059,7 +1062,7 @@ func (s *Service) SocBandFloorSoC(now time.Time) float64 {
 	s.mu.RLock()
 	off := s.siteOffGrid
 	list := append([]SocBand(nil), s.socBands...)
-	socMax := s.Defaults.SoCMax
+	socMax := s.fleetSoCMaxLocked()
 	s.mu.RUnlock()
 	if off {
 		return 0
@@ -1081,7 +1084,7 @@ func (s *Service) SocBandCeilingSoC(now time.Time) float64 {
 	s.mu.RLock()
 	off := s.siteOffGrid
 	list := append([]SocBand(nil), s.socBands...)
-	socMax := s.Defaults.SoCMax
+	socMax := s.fleetSoCMaxLocked()
 	s.mu.RUnlock()
 	if off {
 		return 0
@@ -1106,6 +1109,7 @@ func (s *Service) SocBandCeilingSoC(now time.Time) float64 {
 func (s *Service) BackupReserveFloorSoC() float64 {
 	s.mu.RLock()
 	r, plan, defaults, baseLoad := s.backupReserve, s.last, s.Defaults, s.BaseLoad
+	defaults.SoCMax = s.fleetSoCMaxLocked()
 	s.mu.RUnlock()
 	if !r.Active() {
 		return 0
@@ -2779,13 +2783,37 @@ func freshBatterySoC(r *telemetry.DerReading) bool {
 	return age >= 0 && age <= telemetry.BatterySoCMaxAge
 }
 
+// plannedSoCMax is the top the plan charges this battery to: its own maximum
+// when the owner set one, else the planner's. One at or under the planner's
+// floor leaves nothing to plan in and is not used.
+func (b BatteryFleetMember) plannedSoCMax(p Params) float64 {
+	if b.SoCMax > p.SoCMin && b.SoCMax <= 1 {
+		return b.SoCMax
+	}
+	return p.SoCMax
+}
+
+// fleetSoCMaxLocked is the operating top of the configured fleet: each
+// battery's own, weighted by capacity. Callers hold s.mu.
+func (s *Service) fleetSoCMaxLocked() float64 {
+	var maxWh, capWh float64
+	for _, b := range s.BatteryFleet {
+		maxWh += b.CapacityWh * b.plannedSoCMax(s.Defaults)
+		capWh += b.CapacityWh
+	}
+	if capWh <= 0 {
+		return s.Defaults.SoCMax
+	}
+	return maxWh / capWh
+}
+
 // onlineFleetParams takes fuseMaxW from the replan's copy, so the battery
 // clamp and the slot grid limits of one plan use the same fuse.
 func (s *Service) onlineFleetParams(p Params, fleet []BatteryFleetMember, fuseMaxW float64) (Params, bool) {
 	if s == nil || s.Tele == nil {
 		return p, false
 	}
-	var totalCap, sumSoCWh, maxCharge, maxDischarge float64
+	var totalCap, sumSoCWh, maxCharge, maxDischarge, maxWh float64
 	storages := make([]StorageAssetSpec, 0, len(fleet))
 	for _, b := range fleet {
 		if b.Driver == "" || b.CapacityWh <= 0 {
@@ -2809,12 +2837,14 @@ func (s *Service) onlineFleetParams(p Params, fleet []BatteryFleetMember, fuseMa
 			tempC, voltageV := batteryPackNow(r.Data)
 			learned = learnedLimits(s.LearnedBatteryLimits(b.Driver, tempC), voltageV)
 		}
+		maxEnergyWh := b.CapacityWh * b.plannedSoCMax(p)
+		maxWh += maxEnergyWh
 		storages = append(storages, StorageAssetSpec{
 			ID:                  b.Driver,
 			CapacityWh:          b.CapacityWh,
 			InitialEnergyWh:     initialEnergyWh,
 			MinEnergyWh:         b.CapacityWh * p.SoCMin,
-			MaxEnergyWh:         b.CapacityWh * p.SoCMax,
+			MaxEnergyWh:         maxEnergyWh,
 			MaxChargeW:          b.MaxChargeW,
 			MaxDischargeW:       b.MaxDischargeW,
 			ChargeEfficiency:    p.ChargeEfficiency,
@@ -2827,6 +2857,7 @@ func (s *Service) onlineFleetParams(p Params, fleet []BatteryFleetMember, fuseMa
 	}
 	p.CapacityWh = totalCap
 	p.InitialSoC = sumSoCWh / totalCap
+	p.SoCMax = maxWh / totalCap
 	p.MaxChargeW = maxCharge
 	p.MaxDischargeW = maxDischarge
 	if fuseMaxW > 0 {

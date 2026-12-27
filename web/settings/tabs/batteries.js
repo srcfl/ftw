@@ -19,7 +19,7 @@
               "Fallback only. If the inverter reports its own minimum charge level, that value is used and this one is ignored (the dashboard shows which). Leave blank to use the battery BMS default.") +
             '</div><div>' +
             field("Max charge (%)", ["batteries", d.name, "soc_max"], "percent", "",
-              "Highest charge level the planner may charge to. Avoid 100 % to extend battery life.") +
+              "Highest charge level FTW charges this battery to. Leave blank to use Max charge under Planner.") +
             '</div></div>' +
             '<div class="field-row"><div>' +
             field("Min charge off grid (%)", ["batteries", d.name, "soc_min_off_grid"], "percent", "",
