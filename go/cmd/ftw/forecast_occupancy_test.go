@@ -14,6 +14,7 @@ import (
 	"github.com/srcfl/ftw/go/internal/forecasting"
 	"github.com/srcfl/ftw/go/internal/loadmodel"
 	"github.com/srcfl/ftw/go/internal/modelstate"
+	"github.com/srcfl/ftw/go/internal/state"
 	"github.com/srcfl/ftw/go/internal/telemetry"
 )
 
@@ -108,6 +109,50 @@ func TestAwayReachesThePlanUntilTheReturn(t *testing.T) {
 	}
 }
 
+type learningCandidate struct {
+	trackingCandidate
+	loads []string
+}
+
+func (c *learningCandidate) Update(_ context.Context, _ forecastSite, o forecasting.Observation, _ *state.ForecastPoint, away bool) error {
+	what := "home"
+	if away {
+		what = "away"
+	}
+	if !o.LoadKnown {
+		what = "no load"
+	}
+	if !o.PVKnown {
+		what += ", no sun"
+	}
+	c.loads = append(c.loads, what)
+	return nil
+}
+
+// A quarter in which someone leaves or comes home is part of both. It teaches
+// the worker about the sun, and nothing about the house.
+func TestMixedQuarterTeachesTheWorkerNoLoad(t *testing.T) {
+	at := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	f := trackerFixture(at)
+	c := &learningCandidate{}
+	f.candidate = c
+	setAway(t, f, at.Add(20*time.Minute), at.Add(46*time.Minute))
+	for i := 0; i < 5; i++ {
+		start := at.Add(time.Duration(i) * 15 * time.Minute)
+		o := forecasting.Observation{StartMS: start.UnixMilli(), EndMS: start.Add(15 * time.Minute).UnixMilli(), LoadKnown: true, LoadW: 900, PVKnown: true}
+		job := newObservationJob(o, f.site(), f.load.Away())
+		if err := f.updateObservation(context.Background(), job); err != nil {
+			t.Fatal(err)
+		}
+		if !job.observation.LoadKnown {
+			t.Fatal("the archive lost a measured load")
+		}
+	}
+	if want := []string{"home", "no load", "away", "no load", "home"}; !reflect.DeepEqual(c.loads, want) {
+		t.Fatalf("the worker was taught %q, want %q", c.loads, want)
+	}
+}
+
 // The real worker, through the host: weeks at home, then an empty house. The
 // plan drops at once and the worker takes over once it has seen a day of it.
 func TestAwayNativeWorkerLearnsTheEmptyHouse(t *testing.T) {
@@ -130,7 +175,7 @@ func TestAwayNativeWorkerLearnsTheEmptyHouse(t *testing.T) {
 		for at := from; at.Before(to); at = at.Add(15 * time.Minute) {
 			end := at.Add(15 * time.Minute).UnixMilli()
 			o := forecasting.Observation{StartMS: at.UnixMilli(), EndMS: end, AvailableAtMS: end, LoadKnown: true, LoadW: w, ConfigVersion: site.Revision, Quality: "complete"}
-			if err := worker.Update(context.Background(), site, o, nil, f.load.AwayAt(at)); err != nil {
+			if err := worker.Update(context.Background(), site, o, nil, f.load.Away().At(at)); err != nil {
 				t.Fatal(err)
 			}
 		}

@@ -33,7 +33,7 @@ func TestAwayEndsByItselfAtTheReturn(t *testing.T) {
 		at   time.Time
 		away bool
 	}{{left.Add(-time.Minute), false}, {left, true}, {back.Add(-time.Minute), true}, {back, false}} {
-		if got := s.AwayAt(c.at); got != c.away {
+		if got := s.Away().At(c.at); got != c.away {
 			t.Fatalf("away at %s = %v", c.at, got)
 		}
 		home := s.Snapshot().Profiles[ProfileHome]
@@ -47,7 +47,7 @@ func TestAwayEndsByItselfAtTheReturn(t *testing.T) {
 	if err := s.SetProfileUntil(ProfileAway, back); err != nil {
 		t.Fatal(err)
 	}
-	if !s.AwayAt(left) || !s.AwayAt(back.Add(-time.Minute)) {
+	if !s.Away().At(left) || !s.Away().At(back.Add(-time.Minute)) {
 		t.Fatal("a later return lost part of the time away")
 	}
 	now = back
@@ -63,7 +63,7 @@ func TestAwayEndsByItselfAtTheReturn(t *testing.T) {
 		t.Fatal(err)
 	}
 	at(ProfileHome)
-	if !s.AwayAt(now.Add(-time.Minute)) {
+	if !s.Away().At(now.Add(-time.Minute)) {
 		t.Fatal("coming home rewrote the hours the house was empty")
 	}
 }
@@ -96,7 +96,7 @@ func TestAwaySurvivesRestartsAndOlderReleases(t *testing.T) {
 			}
 			s := &Service{Store: st, Clock: func() time.Time { return left.AddDate(0, 0, 2) }}
 			s.restoreAway()
-			if got := s.AwayAt(s.Clock()); got != c.want {
+			if got := s.Away().At(s.Clock()); got != c.want {
 				t.Fatalf("away = %v, want %v", got, c.want)
 			}
 		})
@@ -109,7 +109,7 @@ func TestAwaySurvivesRestartsAndOlderReleases(t *testing.T) {
 		t.Fatal(err)
 	}
 	again := NewService(st, telemetry.NewStore(), "site", 4000, 0)
-	if again.Snapshot().Away != s.Snapshot().Away || !again.AwayAt(until.Add(-time.Minute)) || again.AwayAt(until) {
+	if again.Snapshot().Away != s.Snapshot().Away || !again.Away().At(until.Add(-time.Minute)) || again.Away().At(until) {
 		t.Fatalf("restart changed the time away: %+v, want %+v", again.Snapshot().Away, s.Snapshot().Away)
 	}
 	if v, _ := st.LoadConfig(profileStateKey); v != "away" {

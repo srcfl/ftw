@@ -470,12 +470,10 @@ func (s *Service) sampleAt(now time.Time) {
 	}
 	trained, samples := 0, int64(0)
 	for i, v := range intervals {
-		start, last := time.UnixMilli(v.StartMS), time.UnixMilli(v.StartMS+width-1)
-		// The return falls inside this interval: it belongs to neither profile.
-		if v.StartMS < learningStartedMS || away.At(start) != away.At(last) {
+		if v.StartMS < learningStartedMS || away.Splits(v.StartMS, v.StartMS+width) {
 			continue
 		}
-		model := s.modelAtLocked(start)
+		model := s.modelAtLocked(time.UnixMilli(v.StartMS))
 		if model.Update(time.UnixMilli(v.StartMS+width/2), v.LoadW, temps[i]) {
 			trained++
 			samples = model.Samples

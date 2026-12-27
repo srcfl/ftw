@@ -36,14 +36,20 @@ func (a Away) ProfileAt(t time.Time) Profile {
 	return ProfileHome
 }
 
-// AwayAt reports whether the house is empty at t.
-func (s *Service) AwayAt(t time.Time) bool {
+// Splits reports whether someone left or came home inside [startMS, endMS).
+// Such an interval teaches neither profile.
+func (a Away) Splits(startMS, endMS int64) bool {
+	return a.At(time.UnixMilli(startMS)) != a.At(time.UnixMilli(endMS-1))
+}
+
+// Away returns the latest away period.
+func (s *Service) Away() Away {
 	if s == nil {
-		return false
+		return Away{}
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.away.At(t)
+	return s.away
 }
 
 // SetProfile changes which profile trains and predicts from now on.

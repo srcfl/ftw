@@ -324,7 +324,7 @@ func (f *forecastTracker) observe(ctx context.Context) {
 	f.mu.Unlock()
 	var jobs []forecastObservationJob
 	for _, o := range f.observationIntervals(ctx, r, site, now) {
-		job := forecastObservationJob{observation: o, site: site, away: f.load.AwayAt(time.UnixMilli(o.StartMS))}
+		job := newObservationJob(o, site, f.load.Away())
 		rows, _ := f.store.LoadForecasts(o.StartMS-time.Hour.Milliseconds(), o.EndMS)
 		if weather := forecastRow(usableTrackingWeather(rows, o.AvailableAtMS), o.StartMS, o.AvailableAtMS); weather != nil && weather.FetchedAtMs >= site.WeatherSinceMS {
 			frozen := *weather
