@@ -613,7 +613,8 @@ func (s *Server) routes() {
 	s.handle("GET  /api/pvmodel", Read, s.handlePVModel)
 	s.handle("POST /api/pvmodel/reset", Configure, s.handlePVModelReset)
 	s.handle("GET  /api/loadmodel", Read, s.handleLoadModel)
-	s.handle("POST /api/loadmodel/profile", Configure, s.handleLoadModelProfile)
+	// NoStepUp: who is home is a household setting, like a ready time.
+	s.handle("POST /api/loadmodel/profile", Configure, s.handleLoadModelProfile, NoStepUp)
 	s.handle("POST /api/loadmodel/reset", Configure, s.handleLoadModelReset)
 	s.handle("GET  /api/research/load/dump", Read, s.handleLoadResearchDump)
 	s.handle("GET  /api/research/share", Read, s.handleResearchShare)

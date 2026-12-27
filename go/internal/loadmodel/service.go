@@ -43,6 +43,9 @@ func ParseProfile(v string) (Profile, bool) {
 type Snapshot struct {
 	ActiveProfile Profile           `json:"active_profile"`
 	Profiles      map[Profile]Model `json:"profiles"`
+	// Away says when the house is empty. The research export writes a
+	// snapshot, and that must never say when.
+	Away Away `json:"-"`
 }
 
 // Service trains the load model online from closed household intervals in
@@ -56,11 +59,12 @@ type Service struct {
 	Temp           TempFunc // optional outdoor-temp source (forecast)
 	SampleInterval time.Duration
 	PersistEvery   int64
+	Clock          func() time.Time // nil is time.Now
 
 	mu                sync.RWMutex
 	persistMu         sync.Mutex
 	generation        uint64
-	active            Profile
+	away              Away
 	models            map[Profile]*Model
 	forecastOptions   telemetry.ForecastOptions
 	timezone          string
@@ -81,7 +85,6 @@ func NewService(st *state.Store, tel *telemetry.Store, siteMeter string, peakW, 
 		PersistEvery:   1,
 		stop:           make(chan struct{}),
 		done:           make(chan struct{}),
-		active:         ProfileHome,
 		models:         make(map[Profile]*Model),
 		timezone:       "UTC",
 	}
@@ -90,11 +93,7 @@ func NewService(st *state.Store, tel *telemetry.Store, siteMeter string, peakW, 
 		s.models[profile].MaxPlausibleW = 0
 	}
 	if st != nil {
-		if v, ok := st.LoadConfig(profileStateKey); ok {
-			if profile, valid := ParseProfile(v); valid {
-				s.active = profile
-			}
-		}
+		s.restoreAway()
 		for _, profile := range Profiles() {
 			if js, ok := st.LoadConfig(stateKey(profile)); ok && js != "" {
 				if m := restoreModel(js, peakW, maxPlausibleW, profile); m != nil {
@@ -207,7 +206,8 @@ func (s *Service) Snapshot() Snapshot {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := Snapshot{
-		ActiveProfile: s.active,
+		ActiveProfile: s.away.ProfileAt(s.now()),
+		Away:          s.away,
 		Profiles:      make(map[Profile]Model, len(s.models)),
 	}
 	for _, profile := range Profiles() {
@@ -225,33 +225,20 @@ func (s *Service) Profile() Profile {
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.active
+	return s.away.ProfileAt(s.now())
 }
 
-// SetProfile changes which profile trains and predicts from now on.
-func (s *Service) SetProfile(profile Profile) error {
-	if s == nil {
-		return nil
+func (s *Service) now() time.Time {
+	if s.Clock != nil {
+		return s.Clock()
 	}
-	if !profile.valid() {
-		return fmt.Errorf("unknown load profile: %s", profile)
-	}
-	s.mu.Lock()
-	if _, ok := s.models[profile]; !ok {
-		peak := s.activeModelLocked().PeakW
-		s.models[profile] = newProfileModel(peak, profile)
-	}
-	if s.active != profile {
-		// An interval that spans the switch belongs to neither profile.
-		s.nextIntervalMS = 0
-	}
-	s.active = profile
-	s.mu.Unlock()
-	return s.persistProfile(profile)
+	return time.Now()
 }
 
-func (s *Service) activeModelLocked() *Model {
-	if m := s.models[s.active]; m != nil {
+func (s *Service) activeModelLocked() *Model { return s.modelAtLocked(s.now()) }
+
+func (s *Service) modelAtLocked(t time.Time) *Model {
+	if m := s.models[s.away.ProfileAt(t)]; m != nil {
 		return m
 	}
 	if m := s.models[ProfileHome]; m != nil {
@@ -260,7 +247,8 @@ func (s *Service) activeModelLocked() *Model {
 	return NewModel(5000)
 }
 
-// Predict is the MPC's integration point — expected load at time t.
+// Predict is the MPC's integration point — expected load at time t, by the
+// profile the household has then.
 // If a temperature source is wired, the heating-gain correction is
 // included; unknown weather retains the last known heat estimate.
 func (s *Service) Predict(t time.Time) float64 {
@@ -275,7 +263,7 @@ func (s *Service) Predict(t time.Time) float64 {
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.activeModelLocked().Predict(t, temp)
+	return s.modelAtLocked(t).Predict(t, temp)
 }
 
 // SetAnnualBase changes only the unlearned part of the household estimate.
@@ -322,35 +310,6 @@ func (s *Service) PriorModel(zone string) Model {
 	}
 	m.Timezone = zone
 	return *m
-}
-
-// PredictWith is like Predict but forces a specific profile's model,
-// regardless of which profile is currently active. The calendar service
-// (issue #498) uses it to predict reduced "away"-profile load for the slots
-// inside a future away interval while the live active profile still tracks
-// "now" — so an MPC horizon that crosses in and out of an away window gets
-// the right per-slot load. An unknown or not-yet-trained profile falls back
-// to the active model.
-func (s *Service) PredictWith(t time.Time, profile Profile) float64 {
-	if s == nil {
-		return 0
-	}
-	if !profile.valid() {
-		return s.Predict(t)
-	}
-	temp := math.NaN()
-	if s.Temp != nil {
-		if v, ok := s.Temp(t); ok {
-			temp = v
-		}
-	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	m := s.models[profile]
-	if m == nil {
-		m = s.activeModelLocked()
-	}
-	return m.Predict(t, temp)
 }
 
 // Start kicks off the online-learning goroutine.
@@ -470,7 +429,7 @@ func (s *Service) SetTimezone(zone string) error {
 	}
 	return nil
 }
-func (s *Service) sample() { s.sampleAt(time.Now()) }
+func (s *Service) sample() { s.sampleAt(s.now()) }
 
 // sampleAt trains on every interval closed since the last call. Training
 // starts at the first whole interval after start or reconfiguration, so an
@@ -484,7 +443,7 @@ func (s *Service) sampleAt(now time.Time) {
 	if s.nextIntervalMS == 0 {
 		s.nextIntervalMS = (now.UnixMilli() + width - 1) / width * width
 	}
-	profile, generation, learningStartedMS, from := s.active, s.generation, s.learningStartedMSLocked(), s.nextIntervalMS
+	away, generation, learningStartedMS, from := s.away, s.generation, s.learningStartedMSLocked(), s.nextIntervalMS
 	s.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	intervals, closed, err := s.Store.HouseholdIntervals(ctx, from, now.UnixMilli(), width)
@@ -505,32 +464,30 @@ func (s *Service) sampleAt(now time.Time) {
 	s.mu.Lock()
 	// A profile switch or reconfiguration during the read discards it; the
 	// cursor stays, so the next call reads the same closed intervals again.
-	if s.active != profile || s.generation != generation || s.nextIntervalMS != from {
+	if s.away != away || s.generation != generation || s.nextIntervalMS != from {
 		s.mu.Unlock()
 		return
 	}
-	model := s.activeModelLocked()
-	trained := 0
+	trained, samples := 0, int64(0)
 	for i, v := range intervals {
-		if v.StartMS >= learningStartedMS && model.Update(time.UnixMilli(v.StartMS+width/2), v.LoadW, temps[i]) {
+		start, last := time.UnixMilli(v.StartMS), time.UnixMilli(v.StartMS+width-1)
+		// The return falls inside this interval: it belongs to neither profile.
+		if v.StartMS < learningStartedMS || away.At(start) != away.At(last) {
+			continue
+		}
+		model := s.modelAtLocked(start)
+		if model.Update(time.UnixMilli(v.StartMS+width/2), v.LoadW, temps[i]) {
 			trained++
+			samples = model.Samples
 		}
 	}
 	s.nextIntervalMS = max(from, closed)
-	samples := model.Samples
 	s.mu.Unlock()
 	if trained > 0 && s.PersistEvery > 0 && samples%s.PersistEvery < int64(trained) {
 		if err := s.persist(); err != nil {
 			slog.Warn("loadmodel persist", "err", err)
 		}
 	}
-}
-
-func (s *Service) persistProfile(profile Profile) error {
-	if s.Store == nil {
-		return nil
-	}
-	return s.Store.SaveConfig(profileStateKey, string(profile))
 }
 
 func (s *Service) persist() error {
@@ -544,7 +501,6 @@ func (s *Service) persistLocked() error {
 		return nil
 	}
 	s.mu.RLock()
-	active := s.active
 	zone := s.timezone
 	models := make(map[Profile]string, len(s.models))
 	for _, profile := range Profiles() {
@@ -562,7 +518,7 @@ func (s *Service) persistLocked() error {
 	if err := s.Store.SaveConfig("loadmodel/timezone", zone); err != nil {
 		return err
 	}
-	if err := s.Store.SaveConfig(profileStateKey, string(active)); err != nil {
+	if err := s.persistProfileLocked(); err != nil {
 		return err
 	}
 	for _, profile := range Profiles() {
@@ -627,8 +583,8 @@ func (s *Service) Reset() {
 		return
 	}
 	s.mu.Lock()
-	profile := s.active
-	old := s.activeModelLocked()
+	now := s.now()
+	profile, old := s.away.ProfileAt(now), s.modelAtLocked(now)
 	peak := old.PeakW
 	heating := old.HeatingW_per_degC
 	s.models[profile] = newProfileModel(peak, profile)

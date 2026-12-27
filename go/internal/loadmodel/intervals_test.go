@@ -73,6 +73,7 @@ func TestTrainsOnceOnEachClosedValidHouseholdInterval(t *testing.T) {
 
 	// The switch happens during the fourth quarter; it trains neither
 	// profile, and the fifth trains the new one.
+	s.Clock = func() time.Time { return base.Add(3*q + 2*time.Minute) }
 	if err := s.SetProfile(ProfileAway); err != nil {
 		t.Fatal(err)
 	}

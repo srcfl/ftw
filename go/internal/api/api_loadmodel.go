@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"time"
 
 	"github.com/srcfl/ftw/go/internal/loadmodel"
 )
@@ -31,10 +32,15 @@ func (s *Server) handleLoadModel(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	stats := loadModelStatsFrom(active)
+	awayUntilMS := int64(0)
+	if snap.ActiveProfile == loadmodel.ProfileAway {
+		awayUntilMS = snap.Away.UntilMS
+	}
 	writeJSON(w, 200, map[string]any{
 		"enabled":            true,
 		"profile":            snap.ActiveProfile,
 		"active_profile":     snap.ActiveProfile,
+		"away_until_ms":      awayUntilMS,
 		"profiles":           profiles,
 		"samples":            stats.Samples,
 		"mae_w":              stats.MAEW,
@@ -56,6 +62,7 @@ func (s *Server) handleLoadModelProfile(w http.ResponseWriter, r *http.Request) 
 	var req struct {
 		Profile string `json:"profile"`
 		Mode    string `json:"mode"`
+		UntilMS int64  `json:"until_ms"`
 	}
 	if err := readJSON(r, &req); err != nil {
 		writeJSON(w, 400, map[string]string{"error": err.Error()})
@@ -70,14 +77,30 @@ func (s *Server) handleLoadModelProfile(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, 400, map[string]string{"error": "unknown load profile: " + raw})
 		return
 	}
-	if err := s.deps.LoadModel.SetProfile(profile); err != nil {
+	var until time.Time
+	if req.UntilMS != 0 {
+		until = time.UnixMilli(req.UntilMS)
+		ahead := time.Until(until)
+		switch {
+		case profile != loadmodel.ProfileAway:
+			writeJSON(w, 400, map[string]string{"error": "until_ms goes with the away profile"})
+			return
+		case ahead <= 0:
+			writeJSON(w, 400, map[string]string{"error": "until_ms must be in the future"})
+			return
+		case ahead > loadmodel.MaxAway:
+			writeJSON(w, 400, map[string]string{"error": "until_ms must be within a year"})
+			return
+		}
+	}
+	if err := s.deps.LoadModel.SetProfileUntil(profile, until); err != nil {
 		writeJSON(w, 500, map[string]string{"error": "persist failed: " + err.Error()})
 		return
 	}
 	if s.deps.MPC != nil {
 		s.deps.MPC.RequestReplan("load_profile_changed")
 	}
-	writeJSON(w, 200, map[string]any{"status": "ok", "profile": profile})
+	writeJSON(w, 200, map[string]any{"status": "ok", "profile": profile, "away_until_ms": req.UntilMS})
 }
 
 func (s *Server) handleLoadModelReset(w http.ResponseWriter, r *http.Request) {
