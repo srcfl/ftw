@@ -116,11 +116,12 @@ var agentWriteHints = map[string]agentWriteRoute{
 	"DELETE /api/cars/{id}": {Description: "Remove a car from the owner's list"},
 	"POST /api/loadpoints/{id}/car": {Description: "Say which car is on a charger for this plug-in", Body: map[string]string{
 		"session": "Required: the plug-in's id from GET /api/loadpoints", "car_id": "Required: the car's id, or empty for a visitor"}},
-	"POST /api/loadpoints/{id}/vehicle":                    {Description: "Set the battery size a charger counts with for its usual car", Body: map[string]string{"capacity_wh": "Usable battery, 1000 to 300000 Wh"}},
-	"POST /api/battery_covers_ev":                          {Description: "Let the house battery feed the car, or stop it", Body: map[string]string{"enabled": "true or false"}},
-	"POST /api/battery_models/reset":                       {Description: "Forget what the box learned about a battery and start again", Body: map[string]string{"battery": "Battery name from GET /api/battery_models", "all": "true resets every battery"}},
-	"POST /api/loadmodel/reset":                            {Description: "Forget the learned home-use forecast and start again"},
-	"POST /api/loadmodel/profile":                          {Description: "Choose which home-use forecast the plan uses", Body: map[string]string{"profile": "A profile from GET /api/loadmodel"}},
+	"POST /api/loadpoints/{id}/vehicle": {Description: "Set the battery size a charger counts with for its usual car", Body: map[string]string{"capacity_wh": "Usable battery, 1000 to 300000 Wh"}},
+	"POST /api/battery_covers_ev":       {Description: "Let the house battery feed the car, or stop it", Body: map[string]string{"enabled": "true or false"}},
+	"POST /api/battery_models/reset":    {Description: "Forget what the box learned about a battery and start again", Body: map[string]string{"battery": "Battery name from GET /api/battery_models", "all": "true resets every battery"}},
+	"POST /api/loadmodel/reset":         {Description: "Forget the learned home-use forecast and start again"},
+	"POST /api/loadmodel/profile": {Description: "Say if the house is lived in or empty, so the plan expects the right use", Body: map[string]string{
+		"profile": "home or away", "until_ms": "With away: when they are home again, Unix time in ms. Leave out for no end"}},
 	"POST /api/pvmodel/reset":                              {Description: "Forget the learned solar forecast and start again"},
 	"POST /api/mpc/replan":                                 {Description: "Make a new plan now"},
 	"PUT /api/notifications/rules":                         {Description: "Change alerts. Each rule sent replaces the rule of its type; the others stay", Body: map[string]string{"enabled": "true or false for all alerts", "events": "List of whole rules, as GET /api/notifications/rules gives them"}},

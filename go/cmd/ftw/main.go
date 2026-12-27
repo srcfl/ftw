@@ -1627,7 +1627,6 @@ func main() {
 		},
 		curtailed: func(time.Time) bool { return forecastCurtail.Active() },
 	}
-	// No live occupancy source: forecasts keep the established home default.
 	if energyplanSupported(runtime.GOOS, runtime.GOARCH) {
 		if candidate, err := newRustForecast(st, resolveEnergyplanBinary()); err != nil {
 			slog.Warn("primary forecast worker unavailable; using legacy fallback", "err", err)

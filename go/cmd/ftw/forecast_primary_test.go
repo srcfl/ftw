@@ -238,13 +238,11 @@ func TestForecastPrimaryResolveUsesCapturedStateAndFeatures(t *testing.T) {
 	r := f.candidate.(*rustForecast)
 	r.saved = savedForecastState{SiteID: hostForecastSite().SiteID, ConfigRevision: hostForecastSite().Revision,
 		LatestAvailableMS: at.Add(-time.Minute).UnixMilli(), State: json.RawMessage(`{"epoch":1}`)}
-	away := false
-	f.away = func(time.Time) bool { return away }
 	weather := trackerWeather(at, at)
 	in := f.Snapshot(at, weather)
 	r.saved = savedForecastState{SiteID: hostForecastSite().SiteID, ConfigRevision: hostForecastSite().Revision,
 		LatestAvailableMS: at.Add(time.Minute).UnixMilli(), State: json.RawMessage(`{"epoch":2}`)}
-	away = true
+	setAway(t, f, at, time.Time{})
 	*weather[0].SolarWm2 = 999
 	got := in.Resolve(context.Background(), trackerSlots(at, 1))
 	if got[0].PVW != -100 || string(request.State) != `{"epoch":1}` || request.Horizon[0].Home == nil || !*request.Horizon[0].Home || *request.Horizon[0].GHIWm2 != 500 {

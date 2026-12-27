@@ -447,6 +447,16 @@ the honest reading of an absent `op` is that the box has no command for it
 yet, so that control is not available over the session at all. An app that
 assumed `op` was always there would draw a button leading nowhere.
 
+**Home and Away** is such a setting. `GET /api/loadmodel` says `profile`,
+`home` or `away`, and `away_until_ms`, the Unix time in milliseconds when the
+house is lived in again, 0 for no end or at home. A box that leaves
+`away_until_ms` out does not plan for an empty house: offer no choice there.
+`POST /api/loadmodel/profile` takes `{"profile":"away","until_ms":…}`,
+`{"profile":"away"}` or `{"profile":"home"}` from an owner, with no step-up. A
+time that has passed or is more than a year ahead gets a 400. Away changes the
+consumption the plan expects, for each quarter-hour up to the return, and
+nothing else: no heating, no car, no limit.
+
 A route whose body replaces a whole document rather than editing part of one —
 `POST /api/config` is the one — is refused with `E_WHOLE_DOCUMENT` even for an
 owner who has stepped up. A body built from an older idea of that document

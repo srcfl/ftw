@@ -8,6 +8,7 @@ import (
 
 	"github.com/srcfl/ftw/go/internal/energyforecast"
 	"github.com/srcfl/ftw/go/internal/forecasting"
+	"github.com/srcfl/ftw/go/internal/loadmodel"
 	"github.com/srcfl/ftw/go/internal/state"
 )
 
@@ -20,7 +21,13 @@ type forecastObservationJob struct {
 	site        forecastSite
 	weather     *state.ForecastPoint
 	away        bool
+	split       bool // someone left or came home inside this quarter
 	archived    bool
+}
+
+func newObservationJob(o forecasting.Observation, site forecastSite, away loadmodel.Away) forecastObservationJob {
+	return forecastObservationJob{observation: o, site: site,
+		away: away.At(time.UnixMilli(o.StartMS)), split: away.Splits(o.StartMS, o.EndMS)}
 }
 
 func (f *forecastTracker) runObservations(ctx context.Context) {
@@ -144,5 +151,10 @@ func (f *forecastTracker) updateObservation(ctx context.Context, job forecastObs
 		return nil
 	}
 	site := f.learningSiteLocked(job.site)
-	return f.candidate.Update(ctx, site, job.observation, job.weather, job.away)
+	o := job.observation
+	if job.split {
+		// The archive keeps what was measured; the model learns the sun only.
+		o.LoadKnown = false
+	}
+	return f.candidate.Update(ctx, site, o, job.weather, job.away)
 }

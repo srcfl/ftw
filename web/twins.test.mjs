@@ -100,6 +100,10 @@ function load({ pv = model(), loadModel = model("ready"), confirm = () => true, 
     clickProfile(profile) {
       listeners.get("click")({ target: { dataset: { loadmodelProfile: profile }, classList: { contains: () => false } } });
     },
+    awayUntil(type, value) {
+      document.activeElement = type === "change" ? { dataset: { awayUntil: "" } } : document.body;
+      listeners.get(type)({ type, target: { dataset: { awayUntil: "" }, value } });
+    },
     setFocusedProfile(profile) { document.activeElement = { dataset: { loadmodelProfile: profile } }; focused = "profile:" + profile; },
     focused: () => focused,
   };
@@ -309,4 +313,51 @@ test("a saved reset with a pending worker restart is retried from the GET state"
   assert.match(ui.grid.innerHTML, /Learning period saved; model restart pending: worker is unavailable/);
   assert.doesNotMatch(ui.grid.innerHTML, /did not confirm a new learning period/i);
   assert.doesNotMatch(ui.grid.innerHTML, /data-reset-twin="\/api\/pvmodel\/reset"[^>]*disabled/);
+});
+
+test("Away offers a return time and sends it once", async () => {
+  const away = { ...model("ready"), profile: "away", away_until_ms: 0 };
+  const ui = load({ loadModel: away });
+  await settle();
+  const posts = () => ui.requests.filter(r => r.path === "/api/loadmodel/profile").map(r => JSON.parse(r.options.body));
+  assert.match(ui.grid.innerHTML, /Home again<\/span><input type="datetime-local" data-away-until value="">/);
+  assert.match(ui.grid.innerHTML, /empty house until you choose Home/);
+
+  ui.awayUntil("change", "0020-09-11T16:00"); // a year half typed
+  ui.awayUntil("change", "");
+  assert.deepEqual(posts(), []);
+  const html = ui.grid.innerHTML;
+  ui.awayUntil("change", "2026-09-11T16:00");
+  assert.deepEqual(posts(), [{ profile: "away", until_ms: new Date("2026-09-11T16:00").getTime() }]);
+  away.away_until_ms = new Date("2026-09-11T16:00").getTime();
+  await settle();
+  assert.equal(ui.grid.innerHTML, html, "a refresh leaves the field alone while it is in use");
+  ui.awayUntil("focusout", "2026-09-11T16:00");
+  assert.equal(posts().length, 1, "leaving the field does not send the same time again");
+  ui.poll();
+  await settle();
+  assert.match(ui.grid.innerHTML, /data-away-until value="2026-09-11T16:00"/);
+  assert.match(ui.grid.innerHTML, /empty house until then/);
+
+  ui.awayUntil("focusout", "");
+  assert.deepEqual(posts()[1], { profile: "away" }, "an emptied field takes the return away");
+});
+
+test("no return time is offered at home or by a box that has none", async () => {
+  for (const fields of [{ profile: "home", away_until_ms: 0 }, { profile: "away" }]) {
+    const ui = load({ loadModel: { ...model("ready"), ...fields } });
+    await settle();
+    assert.doesNotMatch(ui.grid.innerHTML, /data-away-until/);
+  }
+});
+
+test("a refused return says why", async () => {
+  const ui = load({
+    loadModel: { ...model("ready"), profile: "away", away_until_ms: 0 },
+    post: () => Promise.resolve({ ok: false, status: 400, json: async () => ({ error: "until_ms must be within a year" }) }),
+  });
+  await settle();
+  ui.awayUntil("focusout", "2029-01-01T12:00");
+  await settle();
+  assert.match(ui.grid.innerHTML, /Household profile not changed: .*within a year/);
 });
