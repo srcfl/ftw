@@ -58,6 +58,7 @@ import (
 	"github.com/srcfl/ftw/go/internal/fleetping"
 	"github.com/srcfl/ftw/go/internal/forecast"
 	"github.com/srcfl/ftw/go/internal/ftwcli"
+	"github.com/srcfl/ftw/go/internal/fullcharge"
 	"github.com/srcfl/ftw/go/internal/gatewayidentity"
 	"github.com/srcfl/ftw/go/internal/gridstate"
 	"github.com/srcfl/ftw/go/internal/ha"
@@ -1670,6 +1671,8 @@ func main() {
 
 	// ---- Start MPC planner (optional) ----
 	mpcSvc = buildMPC(cfg, st, tel, capacities)
+	fullCharge := fullcharge.NewRunner(ctx, st, mpcSvc)
+	defer fullCharge.Close()
 	if mpcSvc != nil {
 		pvProofLookup := func(name string) mpc.PVCurtailment {
 			proof := reg.PVGenerationLimit(name)
@@ -2708,6 +2711,7 @@ func main() {
 		State: st,
 		CapMu: capMu, Capacities: capacities, TelemetryCapacities: telemetryCapacities,
 		BatteryIdentity: batteryIdentity,
+		FullCharge:      fullCharge.Keeper,
 		AppEnroll:       appEnrollForAPI(appEnroll, appUplink, st, appLinkEnabled, agents),
 		Agents:          agentsForAPI(agents),
 		Claim:           claimForAPI(appEnroll, agents, cloudLink),
@@ -3187,6 +3191,31 @@ func main() {
 					mpcSvc.RequestReplan("grid_state")
 				}
 			}
+			// ---- Full charge: is one due, and how far along is it ----
+			cfgMu.RLock()
+			batteryCfg := cfg.Batteries
+			cfgMu.RUnlock()
+			capMu.RLock()
+			orderedW := make(map[string]float64, len(capacities))
+			for name := range capacities {
+				orderedW[name] = 0
+			}
+			capMu.RUnlock()
+			ctrlMu.Lock()
+			for _, t := range ctrl.LastTargets {
+				if _, ok := orderedW[t.Driver]; ok {
+					orderedW[t.Driver] = t.TargetW
+				}
+			}
+			plannerRuns := ctrl.Mode.IsPlannerMode() && !held
+			ctrlMu.Unlock()
+			fullChargeBatteries := make([]fullcharge.Battery, 0, len(orderedW))
+			for name, w := range orderedW {
+				b := fullcharge.ReadBattery(tel, name, batteryCfg[name].FullChargeDays, w, tickNow)
+				b.Device, _ = batteryIdentity(name)
+				fullChargeBatteries = append(fullChargeBatteries, b)
+			}
+			fullCharge.Tick(tickNow, fullChargeBatteries, plannerRuns)
 			// A forced charge lasts its session or the outage, whichever
 			// ends first; the next outage starts at 0 W again.
 			if !offGrid.Held() {
@@ -3453,6 +3482,7 @@ func main() {
 					ctrl.SocBandFloorSoC = mpcSvc.SocBandFloorSoC(tickNow)
 					ctrl.SocBandCeilingSoC = mpcSvc.SocBandCeilingSoC(tickNow)
 				}
+				ctrl.FullCharge = fullCharge.Holds(tickNow)
 				ctrl.BatteryBoostActive = boostActive
 				ctrl.SetEVCommanded(lpStatesSnapshot)
 				ctrl.SetEVFuseDemands(evFuseDemands)

@@ -828,6 +828,45 @@ func (s *Store) FreshBatterySoCOnline(now time.Time) bool {
 	return false
 }
 
+// BatteryNow is a battery FTW can control, as it reads now.
+type BatteryNow struct {
+	SoC, W float64
+	// Ceiling is the highest level the battery's own device allows, 1 when
+	// it reports none.
+	Ceiling float64
+	// TakesNoCharge is the driver reporting charge_capable false.
+	TakesNoCharge bool
+}
+
+// ControllableBattery is the driver's battery when FTW can control it and its
+// charge level is no older than BatterySoCMaxAge at now.
+func (s *Store) ControllableBattery(driver string, now time.Time) (BatteryNow, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if h, ok := s.health[driver]; !ok || !h.CanControl() {
+		return BatteryNow{}, false
+	}
+	for _, r := range s.readings {
+		if r.Driver != driver || r.DerType != DerBattery || r.SoC == nil || r.SoCUpdatedAt.IsZero() {
+			continue
+		}
+		if age := now.Sub(r.SoCUpdatedAt); age < 0 || age > BatterySoCMaxAge {
+			return BatteryNow{}, false
+		}
+		b := BatteryNow{SoC: *r.SoC, W: r.SmoothedW, Ceiling: 1}
+		if ceiling, ok := r.SoCCeilingNow(now); ok {
+			b.Ceiling = min(1, ceiling)
+		}
+		var data struct {
+			ChargeCapable *bool `json:"charge_capable"`
+		}
+		_ = json.Unmarshal(r.Data, &data) // not an object: nothing reported
+		b.TakesNoCharge = data.ChargeCapable != nil && !*data.ChargeCapable
+		return b, true
+	}
+	return BatteryNow{}, false
+}
+
 // CalibratingBatteries names the batteries that answer and calibrate
 // themselves, sorted: a battery reading from a driver that is online and
 // reports a calibration of its own. The planner leaves them out until they

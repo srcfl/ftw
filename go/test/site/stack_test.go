@@ -289,6 +289,9 @@ type stackSpec struct {
 	horizonH int
 	// plannerSoCMin is the planner's soc_min (a fraction); 0 leaves Core's.
 	plannerSoCMin float64
+	// battery is the owner's settings for the hybrid's battery
+	// (batteries.sungrow); nil leaves them unset.
+	battery map[string]any
 	// startAfterS runs the house this long before FTW starts, as a site
 	// runs before Core boots; FTW's start is marked ftw_start.
 	startAfterS float64
@@ -754,6 +757,9 @@ func (st *stack) ftwConfig() (string, error) {
 	}
 	if st.spec.plannerSoCMin > 0 {
 		cfg["planner"].(map[string]any)["soc_min"] = st.spec.plannerSoCMin
+	}
+	if st.spec.battery != nil {
+		cfg["batteries"] = map[string]any{"sungrow": st.spec.battery}
 	}
 	if st.spec.soc2Pct > 0 {
 		cfg["drivers"] = append(cfg["drivers"].([]map[string]any),

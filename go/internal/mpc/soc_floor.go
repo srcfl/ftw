@@ -84,7 +84,7 @@ func addStorageMinEnergySchedule(request *externalRequest, slots []Slot, p Param
 	raised := false
 	for t, slot := range slots {
 		shares[t] = fleetShare(slot.SoCFloor, p.CapacityWh, minWh, maxWh)
-		raised = raised || shares[t] > 0
+		raised = raised || shares[t] > 0 || slot.FullCharge
 	}
 	if !raised {
 		return
@@ -94,6 +94,9 @@ func addStorageMinEnergySchedule(request *externalRequest, slots []Slot, p Param
 		s.MinEnergyWhBySlot = make([]float64, len(slots))
 		for t, share := range shares {
 			s.MinEnergyWhBySlot[t] = storageFloorWh(share, s.MinEnergyWh, s.MaxEnergyWh)
+			if i < len(p.Storages) && p.Storages[i].fullIn(slots[t]) {
+				s.MinEnergyWhBySlot[t] = s.MaxEnergyWh
+			}
 		}
 	}
 }

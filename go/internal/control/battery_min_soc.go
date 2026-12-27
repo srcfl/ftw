@@ -37,6 +37,16 @@ func (s *State) limits() map[string]PowerLimits {
 	return s.DriverLimits
 }
 
+// configuredLimits is a battery's DriverLimits, with the charge ceiling at
+// 100 % while it takes part in a planned full charge (State.FullCharge).
+func (s *State) configuredLimits(driver string) PowerLimits {
+	lim := s.DriverLimits[driver]
+	if _, ok := s.FullCharge[driver]; ok {
+		lim.SoCMax, lim.SoCMaxSet = 1, true
+	}
+	return lim
+}
+
 // updateBatteryDeviceSoCMin takes each battery's own on-grid minimum from its
 // reading and rebuilds effLimits from the current DriverLimits. A level at or
 // above the battery's charge ceiling leaves no band to work in, so it is
@@ -48,23 +58,29 @@ func (s *State) updateBatteryDeviceSoCMin(store *telemetry.Store, capacities map
 	next := make(map[string]deviceSoCMin, len(capacities))
 	now := s.now()
 	var eff map[string]PowerLimits
+	set := func(name string, lim PowerLimits) {
+		if eff == nil {
+			eff = maps.Clone(s.DriverLimits)
+			if eff == nil {
+				eff = map[string]PowerLimits{}
+			}
+		}
+		eff[name] = lim
+	}
 	for name := range capacities {
 		seen := prev[name]
 		seen.value, seen.hasValue = 0, false
+		if _, ok := s.FullCharge[name]; ok {
+			set(name, s.configuredLimits(name))
+		}
 		if floor, ok := store.Get(name, telemetry.DerBattery).SoCFloorOnGridNow(now); ok {
-			lim := s.DriverLimits[name]
+			lim := s.configuredLimits(name)
 			switch {
 			case floor < lim.socCeiling():
 				seen.value, seen.hasValue = floor, true
 				seen.hasUnusable = false
-				if eff == nil {
-					eff = maps.Clone(s.DriverLimits)
-					if eff == nil {
-						eff = map[string]PowerLimits{}
-					}
-				}
 				lim.SoCMin, lim.SoCMinSet = max(floor, lim.hardSoCFloor()), true
-				eff[name] = lim
+				set(name, lim)
 			case !seen.hasUnusable || seen.unusable != floor:
 				slog.Warn("control: ignoring a battery's own minimum charge level at or above its charge ceiling",
 					"driver", name, "min_soc_on_grid_fract", floor, "soc_ceiling", lim.socCeiling())
