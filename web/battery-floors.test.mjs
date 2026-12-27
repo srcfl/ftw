@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {batteryFloorLines, batteryFloorsView, backupHours, backupLine, fmtDuration, fmtPct, socBandLine} from './battery-floors.js';
+import {batteryFloorLines, batteryFloorLinesFor, batteryFloorsView, backupHours, backupLine, fmtDuration, fmtPct, fullChargeLine, socBandLine} from './battery-floors.js';
 import {offGridView, offGridLines} from './offgrid.js';
 
 // The levels are whatever Core reports. These fixtures use arbitrary ones;
@@ -137,4 +137,35 @@ test('off grid the whole band is released', () => {
 test('the banner does not change for a status without floors', () => {
   const lines = offGridLines(offGridView({control_held: 'off_grid', drivers: {}}, 'en'));
   assert.ok(!lines.some(l => /Min charge|Backup/.test(l)));
+});
+
+test('a full charge says what it does or waits for', () => {
+  const at = (day, h) => new Date(2026, 11, day, h).getTime();
+  const now = at(14, 20);
+  const H = 3600e3;
+  const line = (full, lang = 'en') => fullChargeLine({hold_ms: 2 * H, ...full}, lang, now);
+  assert.equal(line({state: 'planned', from_ms: at(15, 2), until_ms: at(15, 5)}), 'Full charge planned 15 Dec 02:00–05:00');
+  assert.equal(line({state: 'planned', from_ms: at(14, 21), until_ms: at(15, 0)}, 'sv'), 'Fulladdning planerad 21:00–00:00');
+  assert.equal(line({state: 'charging'}), 'Charging to full now');
+  assert.equal(line({state: 'holding', held_ms: H / 2}), 'Kept full until 21:30');
+  assert.equal(line({state: 'retry', reached_soc: 0.853, retry_ms: at(16, 9)}), 'Full charge stopped at 85.3 %. New try 16 Dec');
+  assert.equal(line({state: 'not_due'}), '');
+  for (const state of ['looking', 'no_hours', 'no_plan']) {
+    assert.match(line({state}), /^Full charge due\. /);
+    assert.match(line({state}, 'sv'), /^Dags för fulladdning\. /);
+  }
+});
+
+test('the card stays quiet until a full charge is due; Settings gives the dates', () => {
+  const day = 24 * 3600e3;
+  const last = new Date(2026, 11, 14, 3).getTime();
+  const full = {driver: 'inv', state: 'not_due', last_full_ms: last, due_ms: last + 14 * day, hold_ms: 1};
+  const st = {...status(inv(0.1), inv(0.05)), full_charge: [full]};
+  assert.ok(!batteryFloorLines(st, 1000, 'en').some((l) => /full/i.test(l)));
+  assert.equal(batteryFloorLinesFor(st, 'inv', 'en').at(-1), 'Last full 14 Dec · next by 28 Dec');
+  full.state = 'no_plan';
+  assert.ok(batteryFloorLines(st, 1000, 'en').some((l) => l.startsWith('Full charge due.')));
+  assert.deepEqual(batteryFloorLinesFor(st, 'inv', 'en').slice(-2),
+    ['Full charge due. It needs a mode that follows the plan', 'Last full 14 Dec']);
+  assert.ok(!batteryFloorLinesFor(st, 'other', 'en').some((l) => /full/i.test(l)));
 });

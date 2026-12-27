@@ -48,6 +48,7 @@ import (
 	"github.com/srcfl/ftw/go/internal/events"
 	"github.com/srcfl/ftw/go/internal/fleetping"
 	"github.com/srcfl/ftw/go/internal/forecast"
+	"github.com/srcfl/ftw/go/internal/fullcharge"
 	"github.com/srcfl/ftw/go/internal/gridstate"
 	"github.com/srcfl/ftw/go/internal/ha"
 	"github.com/srcfl/ftw/go/internal/loadmodel"
@@ -105,6 +106,9 @@ type Deps struct {
 
 	// BatteryIdentity resolves the live driver to its current hardware.
 	BatteryIdentity func(driver string) (deviceID string, ok bool)
+	// FullCharge says when each battery was last full and when the next full
+	// charge is planned (full_charge in GET /api/status).
+	FullCharge *fullcharge.Keeper
 
 	// AppEnroll mints pairing codes for the FTW app. Nil when app_link is off,
 	// which the pairing routes report rather than hiding.
@@ -1490,6 +1494,10 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	// Reserve windows and the floor they hold now. Absent without a planner.
 	if bands := s.socBandsStatus(time.Now()); bands != nil {
 		resp["soc_bands"] = bands
+	}
+	// Batteries the owner wants fully charged now and then. Absent without one.
+	if batteries := s.fullChargeStatus(ctrl.Mode, time.Now()); len(batteries) > 0 {
+		resp["full_charge"] = batteries
 	}
 	// On grid, islanded or unknown, from the inverters' own status (#2125).
 	resp["grid_state"] = s.deps.GridState.Status()

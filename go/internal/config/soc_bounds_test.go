@@ -2,6 +2,8 @@ package config
 
 import (
 	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -161,5 +163,43 @@ func TestStoredZeroSoCMaxLoadsAsUnset(t *testing.T) {
 	next.dropZeroBatteryCeilings()
 	if live.Batteries["pixii"].SoCMax == nil || next.Batteries["pixii"].SoCMax != nil {
 		t.Fatalf("live %+v, copy %+v: want only the copy changed", live.Batteries, next.Batteries)
+	}
+}
+
+// A battery that is fully charged now and then needs its driver to go to
+// 100 %, whatever its maximum in between. Dispatch keeps that one.
+func TestFullChargeDaysLetsTheDriverChargeToFull(t *testing.T) {
+	bats := map[string]Battery{
+		"low":   {SoCMax: f64(0.8), FullChargeDays: 30},
+		"unset": {FullChargeDays: 14},
+		"off":   {SoCMax: f64(0.8)},
+		"own":   {FullChargeDays: 14},
+	}
+	out := WithBatterySoCBounds([]Driver{{Name: "low"}, {Name: "unset"}, {Name: "off"},
+		{Name: "own", Config: map[string]any{"charge_ceil_soc": 0.9}}}, bats)
+	for i, want := range []float64{1, 1, 0.8, 0.9} {
+		if got := out[i].Config["charge_ceil_soc"]; got != want {
+			t.Errorf("%s: charge_ceil_soc = %v, want %v", out[i].Name, got, want)
+		}
+	}
+}
+
+func TestValidateFullChargeDays(t *testing.T) {
+	for days, ok := range map[int]bool{0: true, 7: true, 14: true, 180: true, -1: false, 1: false, 6: false, 181: false} {
+		_, err := Parse([]byte(fmt.Sprintf(`
+site: { name: x, smoothing_alpha: 0.3 }
+fuse: { max_amps: 16, phases: 3, voltage: 230 }
+drivers:
+  - name: m
+    lua: m.lua
+    is_site_meter: true
+    battery_capacity_wh: 10000
+    capabilities: { mqtt: { host: 1.1.1.1 } }
+batteries: { m: { full_charge_days: %d } }
+api: { port: 8080 }
+`, days)), ".")
+		if (err == nil) != ok || (err != nil && !strings.Contains(err.Error(), "batteries.m.full_charge_days")) {
+			t.Errorf("%d days: %v", days, err)
+		}
 	}
 }

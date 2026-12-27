@@ -297,6 +297,14 @@ fleet_ping:
 #   soc_min: 0.10              # 0 uses the whole battery
 #   soc_max: 0.95
 
+# Per battery, by driver name. full_charge_days charges it to 100 % and keeps
+# it there for two hours at least this often, past soc_max, for batteries that
+# need it to balance their cells: 7–180 days, 0 is off.
+# batteries:
+#   my-battery:
+#     soc_max: 0.90
+#     full_charge_days: 30
+
 # Peak-power tariff (weekday 06–20 local time). Same minor units as
 # grid_tariff_ore_kwh, per kW, excluding VAT. 0 disables it.
 # price:

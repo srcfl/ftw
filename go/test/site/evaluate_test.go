@@ -61,12 +61,20 @@ type ftwStatus struct {
 	// BatteryCoversEV is the owner's setting that the battery may cover
 	// the car; nil in records from before Core showed it.
 	BatteryCoversEV *bool `json:"battery_covers_ev,omitempty"`
-	Energy          struct {
+	// FullCharge is the batteries with full_charge_days set.
+	FullCharge []ftwFullCharge `json:"full_charge,omitempty"`
+	Energy     struct {
 		Today struct {
 			LoadWh         *float64 `json:"load_wh"`
 			HistoryQuality *string  `json:"history_quality"`
 		} `json:"today"`
 	} `json:"energy"`
+}
+
+type ftwFullCharge struct {
+	State   string `json:"state"`
+	FromMs  int64  `json:"from_ms"`
+	UntilMs int64  `json:"until_ms"`
 }
 
 // ftwPlanNow is the plan's quarter as /api/status shows it beside now:

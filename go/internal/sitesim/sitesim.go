@@ -196,9 +196,13 @@ type Battery struct {
 	// the cells on charge and of cell energy that reaches AC on discharge;
 	// zero is lossless.
 	ChargeEff, DischargeEff float64
-	W                       float64 // power now, positive charging
-	ordered                 float64 // the command in force; W follows it within the limits
-	queue                   []timedW
+	// AcceptsW, when set, is the most the BMS lets in at a state of charge:
+	// a pack takes the last percent slowly, and one high cell can stop it
+	// short of 100 %.
+	AcceptsW func(soc float64) float64
+	W        float64 // power now, positive charging
+	ordered  float64 // the command in force; W follows it within the limits
+	queue    []timedW
 }
 
 // Command asks for w from now + Latency.
@@ -219,6 +223,15 @@ func (b *Battery) step(now time.Time, restW float64) {
 	b.W = math.Max(-b.MaxDischargeW, math.Min(b.MaxChargeW, b.W))
 	if b.GridImportCapW > 0 && b.W > 0 {
 		b.W = math.Min(b.W, math.Max(0, b.GridImportCapW-restW))
+	}
+	if b.AcceptsW != nil {
+		// As with GridImportCapW, power comes back with the room for it.
+		if b.GridImportCapW <= 0 {
+			b.W = math.Max(-b.MaxDischargeW, math.Min(b.MaxChargeW, b.ordered))
+		}
+		if b.W > 0 {
+			b.W = math.Min(b.W, math.Max(0, b.AcceptsW(b.SoC)))
+		}
 	}
 	if (b.W > 0 && b.SoC >= 1) || (b.W < 0 && b.SoC <= 0) {
 		b.W = 0

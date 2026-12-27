@@ -1363,6 +1363,12 @@ func (p *Planner) SoCFloor() (level float64, chosen bool) {
 // config sets none. Status uses it to turn backup energy into time.
 const DefaultDischargeEfficiency = 0.95
 
+// MinFullChargeDays and MaxFullChargeDays bound batteries.<name>.full_charge_days.
+const (
+	MinFullChargeDays = 7
+	MaxFullChargeDays = 180
+)
+
 // Battery is per-battery overrides (keyed by driver name in the top-level map).
 type Battery struct {
 	SoCMin *float64 `yaml:"soc_min,omitempty" json:"soc_min,omitempty"`
@@ -1375,6 +1381,10 @@ type Battery struct {
 	SoCMax        *float64 `yaml:"soc_max,omitempty" json:"soc_max,omitempty"`
 	MaxChargeW    *float64 `yaml:"max_charge_w,omitempty" json:"max_charge_w,omitempty"`
 	MaxDischargeW *float64 `yaml:"max_discharge_w,omitempty" json:"max_discharge_w,omitempty"`
+	// FullChargeDays charges the battery to 100 % and holds it there at least
+	// this often, past soc_max, so its BMS can balance the cells
+	// (internal/fullcharge, MinDays to MaxDays). 0 is off.
+	FullChargeDays int `yaml:"full_charge_days,omitempty" json:"full_charge_days,omitempty"`
 }
 
 // MaskSecrets returns a copy of the config with sensitive fields (passwords,
@@ -2051,6 +2061,11 @@ func isLegacyDefaultDriverRepository(repo DriverRepositorySource) bool {
 func (c *Config) Validate() error {
 	c.NormalizeUnits()
 	c.dropZeroBatteryCeilings()
+	for name, b := range c.Batteries {
+		if d := b.FullChargeDays; d != 0 && (d < MinFullChargeDays || d > MaxFullChargeDays) {
+			return fmt.Errorf("batteries.%s.full_charge_days must be 0 (off) or %d to %d days, got %d", name, MinFullChargeDays, MaxFullChargeDays, d)
+		}
+	}
 	if err := c.validateSetup(); err != nil {
 		return err
 	}
