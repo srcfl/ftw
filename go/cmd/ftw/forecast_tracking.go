@@ -62,7 +62,6 @@ type forecastTracker struct {
 	pv                   *pvmodel.Service
 	load                 *loadmodel.Service
 	site                 func() forecastSite
-	away                 func(time.Time) bool
 	curtailed            func(time.Time) bool
 	candidate            forecastCandidate
 	queue                chan forecastJob
@@ -325,7 +324,7 @@ func (f *forecastTracker) observe(ctx context.Context) {
 	f.mu.Unlock()
 	var jobs []forecastObservationJob
 	for _, o := range f.observationIntervals(ctx, r, site, now) {
-		job := forecastObservationJob{observation: o, site: site, away: f.away != nil && f.away(time.UnixMilli(o.StartMS))}
+		job := newObservationJob(o, site, f.load.Away())
 		rows, _ := f.store.LoadForecasts(o.StartMS-time.Hour.Milliseconds(), o.EndMS)
 		if weather := forecastRow(usableTrackingWeather(rows, o.AvailableAtMS), o.StartMS, o.AvailableAtMS); weather != nil && weather.FetchedAtMs >= site.WeatherSinceMS {
 			frozen := *weather
@@ -491,7 +490,7 @@ func (f *forecastTracker) Snapshot(_ time.Time, weather []state.ForecastPoint) m
 	start := captureAt.Truncate(15 * time.Minute)
 	for i := 0; i < 193; i++ {
 		at := start.Add(time.Duration(i) * 15 * time.Minute)
-		away[at.UnixMilli()] = f.away != nil && f.away(at)
+		away[at.UnixMilli()] = load.Away.At(at)
 	}
 	frozen := cloneForecastRows(weather)
 	if !site.HasPVScale {
@@ -523,11 +522,7 @@ func (f *forecastTracker) Snapshot(_ time.Time, weather []state.ForecastPoint) m
 		}
 	}
 	loadFn := func(t time.Time) float64 {
-		profile := load.ActiveProfile
-		if away[t.Truncate(15*time.Minute).UnixMilli()] {
-			profile = loadmodel.ProfileAway
-		}
-		m := load.Profiles[profile]
+		m := load.Profiles[load.Away.ProfileAt(t)]
 		temp := math.NaN()
 		if row := forecastRow(frozen, t.UnixMilli(), origin.UnixMilli()); row != nil && row.TempC != nil {
 			temp = *row.TempC
@@ -683,6 +678,12 @@ func (f *forecastTracker) Snapshot(_ time.Time, weather []state.ForecastPoint) m
 			// Without measured evidence a cold load can still be the worker's
 			// generic prior, so the frozen profile and heating prior stay.
 			loadChoice := choice.Load[lead].Source
+			if load.Away.At(time.UnixMilli(point.StartMS)) {
+				// The measured errors are mostly those of a lived-in house. The
+				// worker answers with home use, marked cold, until it has seen
+				// this house empty, so the quality rule decides.
+				loadChoice = ""
+			}
 			loadReady := point.LoadQuality != "cold_start" || loadChoice == "energyplan"
 			if loadChoice != "legacy" && loadReady && usablePrimaryForecast(point.LoadKnown, point.LoadQuality, point.LoadW) {
 				resolved[i].LoadW = point.LoadW
@@ -915,7 +916,7 @@ func forecastPoints(slots []mpc.Slot, weather []state.ForecastPoint, site foreca
 		loadQuality := "cold_start"
 		if len(loads) > 0 {
 			snap := loads[0]
-			m := snap.Profiles[snap.ActiveProfile]
+			m := snap.Profiles[snap.Away.ProfileAt(time.UnixMilli(s.StartMs))]
 			if m.LastMs > 0 {
 				loadQuality = "learning"
 				if m.Coverage(time.UnixMilli(s.StartMs)) == 0 {

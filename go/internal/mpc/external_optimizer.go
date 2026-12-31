@@ -582,7 +582,11 @@ func validatePlan(slots []Slot, p Params, plan *Plan, vehicleRules bool) error {
 				if lowerRecovery > storageLowerRecovery[storage.ID]+energyToleranceWh || upperRecovery > storageUpperRecovery[storage.ID]+energyToleranceWh {
 					return fmt.Errorf("slot %d storage %s worsens operating-bound recovery", i, storage.ID)
 				}
-				if floorWh := storageFloorWh(share, storage.MinEnergyWh, storage.MaxEnergyWh); share > 0 &&
+				floorWh := storageFloorWh(share, storage.MinEnergyWh, storage.MaxEnergyWh)
+				if storage.fullIn(slot) {
+					floorWh = storage.MaxEnergyWh
+				}
+				if (share > 0 || storage.fullIn(slot)) &&
 					floorWorsens(storageEnergy[storage.ID], energyWh, floorWh, energyToleranceWh) {
 					return fmt.Errorf("slot %d storage %s energy %.3f discharges under its floor %.3f", i, storage.ID, energyWh, floorWh)
 				}

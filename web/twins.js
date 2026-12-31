@@ -110,7 +110,17 @@
       return `<button type="button" data-loadmodel-profile="${profile}" aria-pressed="${profile === active}"${cls}>${label}</button>`;
     }
     return '<div class="twin-row twin-profile-row"><span>Household profile</span>' +
-      '<div class="twin-profile-toggle" role="group" aria-label="Household profile">' + btn('home', 'Home') + btn('away', 'Away') + '</div></div>';
+      '<div class="twin-profile-toggle" role="group" aria-label="Household profile">' + btn('home', 'Home') + btn('away', 'Away') + '</div></div>' +
+      (active === 'away' && d.away_until_ms != null
+        ? `<label class="twin-row twin-profile-row"><span>Home again</span><input type="datetime-local" data-away-until value="${localInput(d.away_until_ms)}"></label>` +
+          `<p class="forecast-note">The plan expects an empty house ${d.away_until_ms > 0 ? 'until then' : 'until you choose Home'}.</p>`
+        : '');
+  }
+  // A datetime-local value in this browser's time, or empty for no return.
+  function localInput(ms) {
+    if (!(ms > 0)) return '';
+    const d = new Date(ms);
+    return new Date(ms - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
   }
 
   function row(label, value) {
@@ -218,6 +228,8 @@
   function render(pv, load, restoreFocus) {
     const grid = document.getElementById('twins-grid');
     if (!grid) return;
+    // A refresh must not take the date out from under the hand choosing it.
+    if (document.activeElement && document.activeElement.dataset && document.activeElement.dataset.awayUntil != null) return;
     const selector = restoreFocus || focusedControl();
     availableActions.clear();
     grid.innerHTML = twinCard('Solar production', pv, '/api/pvmodel/reset') + twinCard('Consumption', load, '/api/loadmodel/reset');
@@ -270,6 +282,30 @@
     }
   }
 
+  async function setProfile(body) {
+    try {
+      const response = await apiFetch('/api/loadmodel/profile', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      if (!response.ok) throw (await failedResponse(response)).error;
+      actionMessages.delete('/api/loadmodel/reset');
+      await fetchAll();
+    } catch (err) {
+      actionMessages.set('/api/loadmodel/reset', 'Household profile not changed: ' + err.message);
+      render(lastPV, lastLoad);
+    }
+  }
+  // A date typed part by part passes through old years and an empty field.
+  // Those count only once the field is left; a time ahead is sent at once.
+  let sentUntil = null;
+  function onAwayUntil(e) {
+    const input = e.target;
+    if (!input || !input.dataset || input.dataset.awayUntil == null) return;
+    const until = input.value ? new Date(input.value).getTime() : 0;
+    if (e.type === 'change' && !(until > Date.now())) return;
+    if (input.value === (sentUntil ?? localInput(lastLoad && lastLoad.away_until_ms))) return;
+    sentUntil = input.value;
+    setProfile(until ? { profile: 'away', until_ms: until } : { profile: 'away' }).finally(() => { sentUntil = null; });
+  }
+
   function onGridClick(e) {
     const target = e.target && e.target.closest ? e.target.closest('button') : e.target;
     const details = target && target.dataset && target.dataset.twinDetails;
@@ -282,10 +318,7 @@
     const profile = target && target.dataset && target.dataset.loadmodelProfile;
     if (profile) {
       if (target.classList.contains('active')) return;
-      apiFetch('/api/loadmodel/profile', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ profile }) })
-        .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
-        .then(() => fetchAll())
-        .catch(err => { actionMessages.set('/api/loadmodel/reset', 'Load profile switch failed: ' + err.message); render(lastPV, lastLoad); });
+      setProfile({ profile });
       return;
     }
     const endpoint = target && target.dataset && target.dataset.resetTwin;
@@ -293,7 +326,11 @@
   }
   function init() {
     const grid = document.getElementById('twins-grid');
-    if (grid) grid.addEventListener('click', onGridClick);
+    if (grid) {
+      grid.addEventListener('click', onGridClick);
+      grid.addEventListener('change', onAwayUntil);
+      grid.addEventListener('focusout', onAwayUntil);
+    }
     window.addEventListener('hashchange', syncPolling);
     document.addEventListener('visibilitychange', syncPolling);
     syncPolling();

@@ -112,7 +112,7 @@ func dayEngine() (engine, binary string) {
 
 // runDay runs d under forecast with the given engine. It runs inside a
 // synctest bubble, so the planner's clock is the plant's.
-func runDay(t *testing.T, d *sitesim.Day, forecast, engine, binary string) dayResult {
+func runDay(t *testing.T, d *sitesim.Day, forecast, engine, binary string, extras ...dayExtra) dayResult {
 	t.Helper()
 	wall := time.Now()
 	r := dayResult{ID: d.ID, Kind: d.Kind, Forecast: forecast, Engine: engine, Mode: d.Mode}
@@ -129,13 +129,17 @@ func runDay(t *testing.T, d *sitesim.Day, forecast, engine, binary string) dayRe
 		defer worker.Close()
 	}
 	synctest.Test(t, func(t *testing.T) {
-		runDayInBubble(t, d, &r, worker)
+		runDayInBubble(t, d, &r, worker, extras)
 	})
 	r.WallMs = float64(time.Since(wall).Microseconds()) / 1000
 	return r
 }
 
-func runDayInBubble(t *testing.T, d *sitesim.Day, r *dayResult, worker *outsideOptimizer) {
+// dayExtra adds a part of the box to a day. It is called before the planner
+// starts, and the func it returns after every second of the day.
+type dayExtra func(svc *mpc.Service, st *state.Store, s *simSite) func(now time.Time)
+
+func runDayInBubble(t *testing.T, d *sitesim.Day, r *dayResult, worker *outsideOptimizer, extras []dayExtra) {
 	loc, err := d.Location()
 	if err != nil {
 		t.Fatal(err)
@@ -241,6 +245,10 @@ func runDayInBubble(t *testing.T, d *sitesim.Day, r *dayResult, worker *outsideO
 	s.boot()
 	svc.Tele = s.store
 
+	var each []func(time.Time)
+	for _, extra := range extras {
+		each = append(each, extra(svc, st, s))
+	}
 	r.StartSoC = b.SoC
 	r.NoBatteryCostOre, _, _ = d.NoBatteryCostOre()
 	maxImport := cmpOr(d.MaxImportW, fuseMaxW)
@@ -291,6 +299,9 @@ func runDayInBubble(t *testing.T, d *sitesim.Day, r *dayResult, worker *outsideO
 		// The PV inverter reports too, so Core's live house load (meter
 		// less PV less battery) is the house's.
 		s.emit("pv", telemetry.DerPV, p.PVW, nil, nil)
+		for _, f := range each {
+			f(now)
+		}
 		if plan := svc.Latest(); plan != nil && plan != lastPlan {
 			lastPlan = plan
 			engine := "unknown"
@@ -486,7 +497,13 @@ func runDays(t *testing.T, files []string, forecasts []string, engine, binary st
 					out.write(t, dayResult{ID: d.ID, Kind: d.Kind, Forecast: fc, Engine: engine, ForecastMissing: true})
 					t.Skip("no box forecast")
 				}
-				r := runDay(t, d, fc, engine, binary)
+				var extras []dayExtra
+				if os.Getenv("FTW_SITESIM_FULL_CHARGE") != "" {
+					f := &fullChargeDay{overdue: true, maxSoC: d.Battery.MaxSoC}
+					extras = append(extras, f.extra(context.Background()))
+					defer func() { t.Logf("full charge: %s at the top, ends %q", f.fullFor, f.state) }()
+				}
+				r := runDay(t, d, fc, engine, binary, extras...)
 				out.write(t, r)
 				t.Logf("cost %.0f öre (adj %.0f), no battery %.0f, SoC %.2f→%.2f, battery export %.0f Wh (%.0f unplanned), peak %.1f A",
 					r.CostOre, r.AdjCostOre, r.NoBatteryCostOre, r.StartSoC, r.EndSoC, r.BatteryExportWh, r.UnplannedWh, r.PeakA)
@@ -501,7 +518,8 @@ func runDays(t *testing.T, files []string, forecasts []string, engine, binary st
 // TestSiteSimDays runs every day in FTW_SITESIM_DAYS (a directory of
 // sitesim.Day files) closed loop. FTW_SITESIM_FORECASTS picks the runs,
 // "box,perfect" by default; FTW_SITESIM_OUT appends one JSON line per run,
-// with a row per slot when FTW_SITESIM_TRACE is set.
+// with a row per slot when FTW_SITESIM_TRACE is set. With
+// FTW_SITESIM_FULL_CHARGE every day has a full charge overdue.
 // The engine is FTW_SITE_ENGINE's, as in the site rig.
 func TestSiteSimDays(t *testing.T) {
 	dir := os.Getenv("FTW_SITESIM_DAYS")

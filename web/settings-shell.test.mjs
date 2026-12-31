@@ -437,6 +437,14 @@ describe("unchanged settings fields", () => {
     assert.match(html, /<option value="met_no">MET Norway<\/option>/);
   });
 
+  it("saves a choice between numbers as a number, and leaves words alone", async () => {
+    const rig = await formShell({ site: { name: "Home" }, batteries: { inv: { full_charge_days: 14 } } });
+    const html = rig.context.selectField("Full charge", ["batteries", "inv", "full_charge_days"], [[0, "Off"], [14, "14 days"]], 0);
+    assert.match(html, /data-value-type="number"/);
+    assert.match(html, /<option value="14" selected>14 days<\/option>/);
+    assert.doesNotMatch(rig.context.selectField("Zone", "price.zone", ["SE3", "SE4"], "SE3"), /data-value-type/);
+  });
+
   it("names every price and weather provider in words", () => {
     for (const file of ["price.js", "weather.js"]) {
       const src = readFileSync(new URL("./settings/tabs/" + file, import.meta.url), "utf8");

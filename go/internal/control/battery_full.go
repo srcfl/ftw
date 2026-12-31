@@ -22,7 +22,7 @@ func (s *State) BatteryChargeResumeSoC(driver string) float64 {
 // last control tick saw it. A Pixii stops charging at its own limit, so an
 // order above it goes undelivered.
 func (s *State) chargeCeiling(driver string) float64 {
-	ceiling := s.DriverLimits[driver].socCeiling()
+	ceiling := s.configuredLimits(driver).socCeiling()
 	if device := s.batteryDeviceSoCMax[driver].value; device > 0 && device < ceiling {
 		return device
 	}
@@ -110,7 +110,7 @@ func (s *State) updateBatteryDeviceSoCMax(store *telemetry.Store, capacities map
 		seen := s.batteryDeviceSoCMax[name]
 		seen.value = 0
 		if device, ok := store.Get(name, telemetry.DerBattery).SoCCeilingNow(now); ok {
-			lim := s.DriverLimits[name]
+			lim := s.configuredLimits(name)
 			switch {
 			case usableDeviceCeiling(device, lim):
 				seen.value, seen.belowFloor = device, 0

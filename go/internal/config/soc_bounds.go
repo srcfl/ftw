@@ -32,9 +32,16 @@ func WithBatterySoCBounds(drivers []Driver, batteries map[string]Battery) []Driv
 			continue
 		}
 		inject := map[string]float64{}
-		if b.SoCMax != nil {
+		// A battery that is fully charged now and then needs its driver to
+		// charge to 100 %. Dispatch keeps soc_max between the full charges.
+		ceiling := b.SoCMax
+		if b.FullChargeDays > 0 {
+			full := 1.0
+			ceiling = &full
+		}
+		if ceiling != nil {
 			if v, exists := out[i].Config["charge_ceil_soc"]; !exists || v == nil {
-				inject["charge_ceil_soc"] = *b.SoCMax
+				inject["charge_ceil_soc"] = *ceiling
 			}
 		}
 		if b.SoCMin != nil {

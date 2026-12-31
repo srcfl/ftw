@@ -145,6 +145,11 @@ type Slot struct {
 	// where the battery cannot get there (soc_target.go). Zero is none.
 	SoCTarget float64 `json:",omitempty"`
 
+	// FullCharge marks a planned full charge that not every battery takes
+	// part in. Each storage with StorageAssetSpec.FullCharge should end the
+	// slot at its maximum and may not discharge in it; the others are free.
+	FullCharge bool `json:",omitempty"`
+
 	// SoCCeiling is the fleet SoC (0..1) the batteries may not charge
 	// above in this slot. One already over it may discharge or hold, never
 	// charge (ceilingWorsens). Zero is no ceiling. The operating top
@@ -303,6 +308,8 @@ type StorageAssetSpec struct {
 	// Learned is what this battery has shown it can do. Both planners plan
 	// each slot within it (slotLimits); it never raises the limits above.
 	Learned LearnedLimits
+	// FullCharge says the battery takes part in the planned full charge.
+	FullCharge bool `json:",omitempty"`
 }
 
 func (p Params) activeLoadpoints() []*LoadpointSpec {

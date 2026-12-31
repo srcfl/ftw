@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.207.0
+
+### Minor Changes
+
+- 9c9a030: Away now reaches the plan. Household profile, under More, Consumption, Details, only changed an older forecast that FTW keeps as a backup, so the plan went on expecting people at home. It now expects an empty house, from the moment you choose Away, and learns what yours uses. You can also say when you are home again: the plan prepares for it and FTW goes back to Home by itself. A box that is already set to Away starts to plan for it with this update.
+
+## 0.206.0
+
+### Minor Changes
+
+- 46d9839: A battery can be charged to 100 % now and then, for batteries that need it to balance their cells and show the right level. Choose how often under Settings, Batteries, "Full charge at least every": 14, 30 or 90 days, off unless you choose. When it is due, FTW charges to 100 % in the cheapest hours, past Max charge, and keeps it there for two hours. A battery that reaches full on its own starts the days over. The battery card shows the planned hours.
+
+### Patch Changes
+
+- fed1d75: Max charge under Settings, Batteries now reaches the plan. FTW planned every battery to the planner's own maximum, 95 % unless you changed it, whatever you set for the battery. A battery set to 100 % is now planned to 100 % when that pays, and one set lower is no longer planned past its maximum.
+- 0ff3a54: FTW ships newer drivers.
+  
+  - A CTEK charger that is paused and started again no longer jumps to its full current. It goes back to what FTW last ordered.
+  - Ferroamp over Modbus reports the whole phase current, so FTW's fuse protection no longer reads less than the fuse carries.
+  - Sungrow, Ferroamp over Modbus and SDM630 leave out a reading the device did not give, instead of sending a wrong number. A Sungrow gets no feed-in limit until FTW has read the grid, solar and battery.
+  - SolarEdge, SMA solar inverters and sonnen report it when the device refuses to let go of FTW's limit, so FTW tries again. A Tesla that refuses to start charging is reported as refused.
+  - Tibber's daily totals are no longer stored as the meter's lifetime counters.
+- 25ed747: Charge now asks for no more than the car can take. With "Charges at most" set for the car, a 16 A car on a 32 A charger is ordered 16 A, as in planned charging, and no longer reads as not following FTW. A car nobody has set is ordered the charger's full power, as before.
+- a115a04: A newer release no longer covers the first step of setup. The step shows Get started as usual, with one line below it that names the release and where to install it after setup: More → Version. The old notice said to run `ftw update`, which the FTW box has no terminal for.
+
 ## 0.205.2
 
 ### Patch Changes

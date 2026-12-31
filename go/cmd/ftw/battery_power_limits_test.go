@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/srcfl/ftw/go/internal/config"
 	"github.com/srcfl/ftw/go/internal/control"
 )
 
@@ -47,5 +48,25 @@ func TestBatteryPowerLimitsAgreeWithDispatch(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The planner gets the battery's own Max charge, as dispatch does. Unset or
+// 0 leaves the planner's.
+func TestPlannerFleetCarriesTheBatterysOwnMaximum(t *testing.T) {
+	soc := func(v float64) *float64 { return &v }
+	for _, tc := range []struct {
+		name string
+		set  *float64
+		want float64
+	}{{"unset", nil, 0}, {"cleared field", soc(0), 0}, {"full", soc(1), 1}, {"lower", soc(.8), .8}, {"above full", soc(1.2), 1}} {
+		cfg := &config.Config{
+			Drivers:   []config.Driver{{Name: "battery"}},
+			Batteries: map[string]config.Battery{"battery": {SoCMax: tc.set}},
+		}
+		fleet := mpcBatteryFleetFromConfig(cfg, map[string]float64{"battery": 10000})
+		if len(fleet) != 1 || fleet[0].SoCMax != tc.want {
+			t.Errorf("%s: fleet = %+v, want SoCMax %.2f", tc.name, fleet, tc.want)
+		}
 	}
 }

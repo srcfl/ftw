@@ -527,7 +527,8 @@
       '<input type="' + type + '"' + extra + ' data-path="' + pathAttr(path) + '" value="' + escHtml(val == null ? "" : String(val)) + '">';
   }
 
-  // An option is a value, or [value, the words shown for it].
+  // An option is a value, or [value, the words shown for it]. Options that are
+  // numbers are saved as a number.
   function selectField(label, path, options, dflt, helpText) {
     var val = getByPath(currentConfig, path, dflt);
     var values = options.map(function (o) { return Array.isArray(o) ? o[0] : o; });
@@ -539,7 +540,8 @@
       return '<option value="' + values[i] + '"' + (values[i] === val ? ' selected' : '') + '>' + escHtml(shown) + '</option>';
     }).join("");
     return '<label>' + label + (helpText ? ' ' + help(helpText) : '') + '</label>' +
-      '<select data-path="' + pathAttr(path) + '">' + opts + '</select>';
+      '<select data-path="' + pathAttr(path) + '"' +
+      (values.every(function (v) { return typeof v === "number"; }) ? ' data-value-type="number"' : '') + '>' + opts + '</select>';
   }
 
   // The tabs put this inside quoted attributes as well as text.

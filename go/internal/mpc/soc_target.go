@@ -138,7 +138,7 @@ func addStorageEnergyTargets(request *externalRequest, slots []Slot, p Params) {
 	set := false
 	for t, slot := range slots {
 		shares[t] = fleetShare(slot.SoCTarget, p.CapacityWh, minWh, maxWh)
-		set = set || shares[t] > 0
+		set = set || shares[t] > 0 || slot.FullCharge
 	}
 	if !set {
 		return
@@ -149,6 +149,9 @@ func addStorageEnergyTargets(request *externalRequest, slots []Slot, p Params) {
 		for t, share := range shares {
 			if share > 0 {
 				s.TargetEnergyWhBySlot[t] = storageFloorWh(share, s.MinEnergyWh, s.MaxEnergyWh)
+			}
+			if i < len(p.Storages) && p.Storages[i].fullIn(slots[t]) {
+				s.TargetEnergyWhBySlot[t] = s.MaxEnergyWh
 			}
 		}
 	}

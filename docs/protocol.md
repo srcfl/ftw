@@ -447,6 +447,16 @@ the honest reading of an absent `op` is that the box has no command for it
 yet, so that control is not available over the session at all. An app that
 assumed `op` was always there would draw a button leading nowhere.
 
+**Home and Away** is such a setting. `GET /api/loadmodel` says `profile`,
+`home` or `away`, and `away_until_ms`, the Unix time in milliseconds when the
+house is lived in again, 0 for no end or at home. A box that leaves
+`away_until_ms` out does not plan for an empty house: offer no choice there.
+`POST /api/loadmodel/profile` takes `{"profile":"away","until_ms":…}`,
+`{"profile":"away"}` or `{"profile":"home"}` from an owner, with no step-up. A
+time that has passed or is more than a year ahead gets a 400. Away changes the
+consumption the plan expects, for each quarter-hour up to the return, and
+nothing else: no heating, no car, no limit.
+
 A route whose body replaces a whole document rather than editing part of one —
 `POST /api/config` is the one — is refused with `E_WHOLE_DOCUMENT` even for an
 owner who has stepped up. A body built from an older idea of that document
@@ -659,3 +669,30 @@ curl -s -X POST "$FTW/api/battery/soc-bands" \
   -H 'content-type: application/json' \
   -d '{"min_soc_pct":60,"max_soc_pct":60,"from_ms":1797811200000,"until_ms":1798416000000}'
 ```
+
+### Full charge now and then
+
+Some batteries need to reach 100 % now and then, so their BMS can balance
+the cells and correct its charge level. `batteries.<name>.full_charge_days`
+in the config, "Full charge at least every" under Settings, Batteries, is
+the longest time between full charges: 7 to 180 days, 0 (the default) for
+off. It is the owner's to choose, from the battery's manual.
+
+A battery counts as full after two hours at 99 % or more, however it got
+there, and that starts the interval again. A restart of Core starts the two
+hours over. When a full charge is due, Core picks the cheapest hours in the
+plan that reach the top, lifts Max charge to 100 % for that battery and holds
+it there; other batteries on the site go on as usual. A battery that takes no
+more charge above 95 % counts as full too. It uses at most the power the plan and
+the main fuse allow, and an owner's SoC band wins over it. In self-consumption
+it charges from solar only. It waits while the site is off the grid or in a
+mode that does not follow the plan. One that ends below the top is tried again
+after 1, 2, 4 and so on days, at most the interval.
+
+`GET /api/status` lists the batteries that have it as `full_charge`, one row
+each: `driver`, `days`, `state`, `last_full_ms` and `due_ms` (both null when
+FTW has never seen it full, and it is due now), and the planned `from_ms`,
+`until_ms` and `cost_ore`, the estimated extra cost against the plan without
+it. `state` is `not_due`, `looking`, `no_hours`, `no_plan`, `planned`,
+`charging`, `holding` or `retry`; after a failed one, `reached_soc` and
+`retry_ms` say how far it got and when it is tried again.

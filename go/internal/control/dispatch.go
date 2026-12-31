@@ -439,6 +439,12 @@ type State struct {
 	// to get under it: that is the plan's job, and a tick with no plan
 	// must not take energy the house is using. Zero releases the ceiling.
 	SocBandCeilingSoC float64
+	// FullCharge is the batteries in a planned full charge that are not done
+	// (internal/fullcharge). Their charge ceiling is 100 % while it is
+	// planned, whatever the owner's maximum, and the value says whether the
+	// battery is also held: not discharged but by fuse protection. main.go
+	// refreshes it every tick.
+	FullCharge map[string]bool
 	// BatteryBoostActive reports a valid lease on a plugged-in loadpoint
 	// that is not surplus-only, whether or not its car draws yet. The room
 	// a battery makes counts for the car from the start
@@ -1377,15 +1383,16 @@ func ComputeDispatch(
 				// Idle arbitrage slots use live control subject to the idle
 				// charge and discharge gates. Fuse protection may still spend
 				// energy reserved for a later slot.
-				// |BatteryEnergyWh| ≤ SlotIdleEnergyWh — true idle only. A
-				// planned-discharge slot is also ≤ SlotIdleEnergyWh by the
+				idleWhGate := state.idleSlotWh(dir)
+				// |BatteryEnergyWh| ≤ idleWhGate — true idle only. A
+				// planned-discharge slot is also ≤ idleWhGate by the
 				// signed comparison alone (negative numbers satisfy
 				// the inequality), and would incorrectly route the
 				// live-export charge block onto a deliberate discharge
 				// decision. arbitrage-family discharge slots are
 				// caught by coverLoadDischargeSlot below. Codex P2 / #375
 				// follow-up.
-				arbitrageFamilyIdleSlot = math.Abs(dir.intentEnergyWh()) <= mpc.SlotIdleEnergyWh
+				arbitrageFamilyIdleSlot = math.Abs(dir.intentEnergyWh()) <= idleWhGate
 				// planner_arbitrage cover-load discharge slots: same fallthrough.
 				// The energy path's "extra export is bonus revenue" carve-out
 				// (see SlotDirective.PlannedGridW doc) is correct for peak-export
@@ -1543,7 +1550,6 @@ func ComputeDispatch(
 	// ---- Gather online batteries ----
 	// A planner mode keeps the owner's soc_min, with or without a plan.
 	ownerFloor := !manualHoldActive && state.Mode.IsPlannerMode()
-	reserveSoC := state.dischargeReserveSoC()
 	batteries := make([]batteryInfo, 0, len(driverCapacities))
 	for name, cap := range driverCapacities {
 		r := store.Get(name, telemetry.DerBattery)
@@ -1562,6 +1568,7 @@ func ComputeDispatch(
 			// prove has energy. Charge-from-surplus stays allowed.
 			dischargeBlocked = true
 		}
+		reserveSoC := state.dischargeReserveSoC(name)
 		// A configured zero is a hard direction block, not the legacy
 		// "use MaxCommandW" sentinel. Feed it into the allocator as well as
 		// the clamps so capable siblings receive the blocked battery's share.
@@ -2707,12 +2714,30 @@ func (s *State) batteryMayCoverEV() bool {
 	return s != nil && (s.BatteryCoversEV || s.BatteryBoostEVChargingW > evActiveThresholdW)
 }
 
-// dischargeReserveSoC is the SoC no battery is discharged under but by fuse
-// protection: the higher of a boost lease's reserve, the owner's backup
-// reserve and an active band's minimum. Zero is none.
-func (s *State) dischargeReserveSoC() float64 {
+// idleSlotWh is the most energy a planned slot may carry and still be idle.
+// While a battery is held for a full charge, any planned charge counts: the
+// last percent of a small battery is less than an idle slot otherwise.
+func (s *State) idleSlotWh(dir SlotDirective) float64 {
+	if s != nil && dir.intentEnergyWh() > 0 {
+		for _, held := range s.FullCharge {
+			if held {
+				return 1
+			}
+		}
+	}
+	return mpc.SlotIdleEnergyWh
+}
+
+// dischargeReserveSoC is the SoC a battery is not discharged under but by
+// fuse protection: the highest of a boost lease's reserve, the owner's backup
+// reserve and an active band's minimum, and the top while the battery is held
+// for a full charge. Zero is none.
+func (s *State) dischargeReserveSoC(driver string) float64 {
 	if s == nil {
 		return 0
+	}
+	if s.FullCharge[driver] {
+		return 1
 	}
 	reserve := 0.0
 	for _, soc := range []float64{s.BatteryBoostReserveSoC, s.BackupReserveSoC, s.SocBandFloorSoC} {
@@ -2761,7 +2786,7 @@ func socBandCeilingUpperW(r *telemetry.DerReading, capacityWh float64, state *St
 }
 
 func applyBatteryBoostReserve(targets []DispatchTarget, store *telemetry.Store, state *State, driverCapacities map[string]float64) []DispatchTarget {
-	if state == nil || store == nil || state.dischargeReserveSoC() <= 0 {
+	if state == nil || store == nil {
 		return targets
 	}
 	out := make([]DispatchTarget, len(targets))
@@ -2771,7 +2796,7 @@ func applyBatteryBoostReserve(targets []DispatchTarget, store *telemetry.Store, 
 			continue
 		}
 		r := store.Get(out[i].Driver, telemetry.DerBattery)
-		if lower := boostReserveLowerW(r, driverCapacities[out[i].Driver], state); out[i].TargetW < lower {
+		if lower := boostReserveLowerW(r, out[i].Driver, driverCapacities[out[i].Driver], state); out[i].TargetW < lower {
 			out[i].TargetW = lower
 			out[i].Clamped = true
 		}
@@ -2782,8 +2807,8 @@ func applyBatteryBoostReserve(targets []DispatchTarget, store *telemetry.Store, 
 // boostReserveLowerW is the lowest target that keeps a battery above the
 // battery-boost or backup reserve (dischargeReserveSoC) until the next tick.
 // Without a reserve it is -Inf.
-func boostReserveLowerW(r *telemetry.DerReading, capacityWh float64, state *State) float64 {
-	reserve := state.dischargeReserveSoC()
+func boostReserveLowerW(r *telemetry.DerReading, driver string, capacityWh float64, state *State) float64 {
+	reserve := state.dischargeReserveSoC(driver)
 	if reserve <= 0 {
 		return math.Inf(-1)
 	}
@@ -3861,11 +3886,10 @@ func blockedDischargeKeepW(
 // A deliberate grid-charge slot (PlannedGridW ≥ band) is excluded: its
 // realisable refill intent is preserved. Operator report 2026-05-30.
 func coverLoadChargeSlot(state *State, dir SlotDirective) bool {
-	const idleWhGate = 50.0         // a near-zero per-slot energy is idle, not charge
 	const gridChargeImportW = 100.0 // PlannedGridW ≥ this ⇒ deliberate grid-charge
 	if state == nil ||
 		!dir.HasPlannedGridW ||
-		dir.intentEnergyWh() <= idleWhGate ||
+		dir.intentEnergyWh() <= state.idleSlotWh(dir) ||
 		dir.PlannedGridW >= gridChargeImportW {
 		return false
 	}
@@ -4680,8 +4704,8 @@ func applyPlanSignFloor(targets []DispatchTarget, state *State) []DispatchTarget
 // planSignIntent returns +1 for charge, -1 for discharge, 0 for idle /
 // unknown.
 func planSignIntent(state *State) int {
-	const idleWh = 50.0 // a near-zero per-slot energy is idle, not signed
 	dir, ok := planDirectiveForIntent(state)
+	idleWh := state.idleSlotWh(dir)
 	switch {
 	case !ok:
 		return 0
@@ -5320,7 +5344,7 @@ func forceFuseDischargeWithSnapshot(
 			continue
 		}
 		lowers[i], _ = fuseTargetBounds(r, state.limits()[t.Driver])
-		limitLowers[i] = math.Max(lowers[i], boostReserveLowerW(r, cap, state))
+		limitLowers[i] = math.Max(lowers[i], boostReserveLowerW(r, t.Driver, cap, state))
 	}
 	// Give the limit-only part first to the batteries above the reserve.
 	// The fuse part then takes what is left down to the SoC floor, so a

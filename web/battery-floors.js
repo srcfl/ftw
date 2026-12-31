@@ -30,6 +30,17 @@ const COPY = {
     bandTarget: (pct) => `SoC target: ${pct}`,
     bandReleased: "SoC band released while off grid",
     bandShort: (kwh) => `The plan is ${kwh} short`,
+    full: {
+      planned: (from, until) => `Full charge planned ${from}–${until}`,
+      charging: "Charging to full now",
+      holding: (until) => `Kept full until ${until}`,
+      retry: (pct, day) => `Full charge stopped at ${pct}. New try ${day}`,
+      looking: "Full charge due. Choosing the hours",
+      no_hours: "Full charge due. The plan has no hours for it yet",
+      no_plan: "Full charge due. It needs a mode that follows the plan",
+      last: (day) => `Last full ${day}`,
+      next: (day) => `next by ${day}`,
+    },
   },
   sv: {
     onGrid: "Min-SoC på nät",
@@ -48,6 +59,17 @@ const COPY = {
     bandTarget: (pct) => `SoC-mål: ${pct}`,
     bandReleased: "SoC-banden är släppt i ödrift",
     bandShort: (kwh) => `Planen saknar ${kwh}`,
+    full: {
+      planned: (from, until) => `Fulladdning planerad ${from}–${until}`,
+      charging: "Laddar till fullt nu",
+      holding: (until) => `Hålls full till ${until}`,
+      retry: (pct, day) => `Fulladdningen stannade på ${pct}. Nytt försök ${day}`,
+      looking: "Dags för fulladdning. Väljer timmar",
+      no_hours: "Dags för fulladdning. Planen har inga timmar för den än",
+      no_plan: "Dags för fulladdning. Den kräver ett läge som följer planen",
+      last: (day) => `Senast full ${day}`,
+      next: (day) => `nästa senast ${day}`,
+    },
   },
 };
 
@@ -169,7 +191,57 @@ function driverLines(b, prefix) {
 export function batteryFloorLinesFor(status, driver, lang) {
   const view = batteryFloorsView(status, lang);
   const b = view && view.find((v) => v.driver === driver);
-  return b ? driverLines(b, "") : [];
+  const lines = b ? driverLines(b, "") : [];
+  const full = fullChargeOf(status, driver);
+  if (full) {
+    const line = fullChargeLine(full, lang);
+    if (line) lines.push(line);
+    const dates = fullChargeDates(full, lang);
+    if (dates) lines.push(dates);
+  }
+  return lines;
+}
+
+function fullChargeOf(status, driver) {
+  const all = status && Array.isArray(status.full_charge) ? status.full_charge : [];
+  return all.find((f) => f && f.driver === driver) || null;
+}
+
+function clockText(ms, lang) {
+  return new Date(ms).toLocaleTimeString(lang === "sv" ? "sv" : "en-GB", { hour: "2-digit", minute: "2-digit" });
+}
+
+function dayText(ms, lang) {
+  return new Date(ms).toLocaleDateString(lang === "sv" ? "sv" : "en-GB", { day: "numeric", month: "short" });
+}
+
+// fullChargeLine is what a battery's full charge does or waits for. Empty
+// until the next one is due.
+export function fullChargeLine(full, lang, nowMs = Date.now()) {
+  const l = lang || floorsLanguage();
+  const c = floorsCopy(l).full;
+  switch (full.state) {
+    case "planned":
+      return c.planned((dayText(full.from_ms, l) === dayText(nowMs, l) ? "" : `${dayText(full.from_ms, l)} `) +
+        clockText(full.from_ms, l), clockText(full.until_ms, l));
+    case "holding":
+      return c.holding(clockText(nowMs + Math.max(0, full.hold_ms - (finite(full.held_ms) || 0)), l));
+    case "retry":
+      return c.retry(fmtPct(finite(full.reached_soc) || 0), dayText(full.retry_ms, l));
+    case "charging": case "looking": case "no_hours": case "no_plan":
+      return c[full.state];
+    default:
+      return "";
+  }
+}
+
+function fullChargeDates(full, lang) {
+  const l = lang || floorsLanguage();
+  const c = floorsCopy(l).full;
+  const parts = [];
+  if (finite(full.last_full_ms) !== null) parts.push(c.last(dayText(full.last_full_ms, l)));
+  if (full.state === "not_due" && finite(full.due_ms) !== null) parts.push(c.next(dayText(full.due_ms, l)));
+  return parts.join(" · ");
 }
 
 // batteryFloorLines is what the battery card shows: each level with its
@@ -184,6 +256,10 @@ export function batteryFloorLines(status, loadW, lang) {
   if (backup) lines.push(backup);
   const band = socBandLine(status, lang);
   if (band) lines.push(band);
+  for (const full of Array.isArray(status.full_charge) ? status.full_charge : []) {
+    const line = fullChargeLine(full, lang);
+    if (line) lines.push((many ? `${full.driver}: ` : "") + line);
+  }
   return lines;
 }
 
