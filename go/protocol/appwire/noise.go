@@ -24,7 +24,7 @@ import (
 //
 // IK is the pattern because the initiator already knows the responder's static
 // key: the app reads it off the QR code on the box, so the trust anchor never
-// travels through Sourceful's cloud. A hostile or compelled relay can drop
+// travels through Sourceful's cloud. A hostile or compelled service can drop
 // frames, but it cannot present itself as a box — it would have to produce a
 // valid DH against a key it has never seen.
 //
@@ -395,8 +395,8 @@ func NewResponder(opts HandshakeOptions) (*HandshakeState, error) {
 
 	h.sym.mixHash(opts.Prologue)
 	// IK's pre-message `<- s`: both ends hash the responder's static key
-	// before the first byte moves. That is what makes a relay substituting its
-	// own key fail at the first decryption instead of somewhere further up.
+	// before the first byte moves. That is what makes a carrier substituting
+	// its own key fail at the first decryption instead of somewhere further up.
 	h.sym.mixHash(opts.StaticKey.Public())
 	return h, nil
 }
@@ -427,7 +427,7 @@ func (h *HandshakeState) ReadMessage(message []byte) ([]byte, error) {
 	}
 
 	// Fails here when the initiator pinned somebody else's static key, which
-	// is exactly the relay-impersonation case.
+	// is exactly the case of a carrier posing as the box.
 	rs, err := h.sym.decryptAndHash(message[DHBytes:staticEnd])
 	if err != nil {
 		return nil, err

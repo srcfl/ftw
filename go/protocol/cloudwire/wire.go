@@ -7,7 +7,7 @@
 // message types the service may send the box, five ask for nothing beyond a
 // faster cadence, a resend or a receipt. The sixth, tun, carries a phone's own
 // Noise session with the box, which the service can neither read nor forge;
-// the box judges what is inside as it judges the same session over the relay.
+// the box alone judges what is inside.
 //
 // Like the rest of go/protocol, this package imports nothing from the box, so
 // the service that imports it links no control, planner or storage code.
