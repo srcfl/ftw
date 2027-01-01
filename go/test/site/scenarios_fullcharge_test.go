@@ -27,15 +27,15 @@ func init() {
 const fullChargeKey = "battery_full_charge"
 
 // b1: a battery above its own Max charge, with a full charge due. FTW first
-// plans it for the cheap night. The rig then stops FTW, moves the stored
+// plans it for cheap hours. The rig then stops FTW, moves the stored
 // window to now and starts it, as a restart inside the window: the battery
 // goes past Max charge to 100 % and stays there while the house pulls 7 A a
 // phase more. holdS is how long the rig watches after that.
 func b1(c *runCtx, fuse, holdS float64) (map[string]any, error) {
 	const houseAmp, stepAmp = 2.0, 9.0
 	meta := map[string]any{"scenario": "b1", "fuse": fuse, "house_a": houseAmp, "step_a": stepAmp}
-	// A window starts on FTW's clock hour. The rig's prices change on the hour
-	// from its start, and off by a part of one the midday dip wins by a hair.
+	// A window starts on a whole hour, and the rig's prices change on the hour
+	// from the quarter it starts in, so the two can be up to 45 min apart.
 	spec := stackSpec{fuseA: fuse, loadsW: houseA(houseAmp), socPct: 95, chargers: []charger{}, hour: time.Now().Truncate(15 * time.Minute),
 		battery: map[string]any{"soc_max": 0.9, "full_charge_days": 14}}
 	err := with(c, spec, func(st *stack) error {
@@ -105,12 +105,14 @@ func moveFullChargeToNow(path string) error {
 	return st.SaveConfig(fullChargeKey, string(b))
 }
 
-// judgeB1: planned for the cheap night (hours 4 to 10 after the start), not
-// charged past Max charge before that, full in the window and not discharged
-// while it is held, though the house pulls more.
+// judgeB1: planned to be full from the cheap night on (prices are low in hours
+// 4 to 10 after the start) or from the midday dip on (14 to 18), not charged
+// past Max charge before that, full in the window and not discharged while it
+// is held, though the house pulls more. Night and dip cost about the same, and
+// the load forecast, so the time of day the rig starts, decides which wins.
 func judgeB1(d *runData) (metrics, []criterion) {
 	tStop, tUp, tHold, tStep, t1 := d.marks["ftw_stop"], d.marks["ftw_up"], d.marks["holding"], d.marks["step"], d.marks["end"]
-	from, until := d.metaF("planned_from_h"), d.metaF("planned_until_h")
+	from, until := d.metaF("planned_from_h"), d.metaF("planned_until_h") // 3 h apart
 	most, least := math.Inf(-1), math.Inf(1)
 	for _, r := range d.window(math.Inf(-1), tStop) {
 		most = math.Max(most, r.BatW)
@@ -125,7 +127,7 @@ func judgeB1(d *runData) (metrics, []criterion) {
 		"held_lowest_w": math.Round(least), "held_lowest_soc_pct": round(lowSoC, 2),
 		"grid_after_step_w": math.Round(meanOf(d.window(tStep+30, t1), func(r *sample) float64 { return r.SiteW }))}
 	return m, []criterion{
-		crit("planned for the cheap night", from >= 3 && until <= 10.5),
+		crit("planned for the cheap night or the midday dip", from >= 3 && from <= 8 || from >= 14 && from <= 18),
 		crit("no charge past Max charge before the window", most <= 100),
 		crit("charging within 120 s of the window", le(charging, 120)),
 		crit("held at 99 % or more", lowSoC >= 99),

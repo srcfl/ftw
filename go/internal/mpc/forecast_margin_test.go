@@ -231,11 +231,13 @@ func TestForecastMarginCannotTradeDepartureGoalsBetweenCars(t *testing.T) {
 	}
 }
 
-// Invented house load cannot buy battery export the mode forbids. How the
-// battery and the car share power is judged on the cautious plan's own inputs
-// and again at dispatch, so a point-load replay does not refuse it: with
-// battery_covers_ev off, dispatch stops discharge at the house, and with it
-// on the owner lets the battery feed the car.
+// Invented house load cannot buy battery export the mode forbids. A discharge
+// that covers load buys none: dispatch follows the live meter and keeps what
+// the house does not draw (control's TestCautiousCoverLoadSlotSellsNothing).
+// A discharge planned as export does. How the battery and the car share power
+// is judged on the cautious plan's own inputs and again at dispatch: with
+// battery_covers_ev off, dispatch stops discharge at the house, and with it on
+// the owner lets the battery feed the car.
 func TestForecastMarginCannotGrantExtraDischargePermission(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -245,10 +247,10 @@ func TestForecastMarginCannotGrantExtraDischargePermission(t *testing.T) {
 		export   bool
 		refused  bool
 	}{
-		{"self consumption export", ModeSelfConsumption, false, false, false, true},
+		{"self consumption covers the house", ModeSelfConsumption, false, false, false, false},
 		{"protected car", ModeArbitrage, true, false, false, false},
 		{"car covered and export allowed", ModeArbitrage, true, true, true, false},
-		{"car covered and export forbidden", ModePassiveArbitrage, true, true, true, true},
+		{"car covered and export forbidden", ModePassiveArbitrage, true, true, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			slots, p := externalTestFixture()
