@@ -93,7 +93,7 @@ func TestEachHelloOKChecksTheClockAgain(t *testing.T) {
 	}
 }
 
-// ClockSynced, which the agent clock and the energy report read too, is the
+// ClockSynced, which the agent clock and research sharing read too, is the
 // kernel's answer or the process's own check against FTW Cloud.
 func TestClockSyncedReadsTheProcessCheck(t *testing.T) {
 	now := time.Now()

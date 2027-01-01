@@ -77,12 +77,11 @@ func (l *Link) End(by string) error {
 }
 
 // SharesStatistics is the one statistics answer, for the hourly upload and
-// both anonymous daily reports, the fleet report and the energy report.
-// Statistics are part of FTW Cloud and nothing else (Fredrik, 28 November
-// 2026): Cloud on under the current terms shares them, with no separate
-// switch, and a box without Cloud sends none. A grant counts only while the
-// link honours it, which it does only with the key it was made with, and not
-// once Cloud is turned off.
+// the daily fleet report. Statistics are part of FTW Cloud and nothing else
+// (Fredrik, 28 November 2026): Cloud on under the current terms shares them,
+// with no separate switch, and a box without Cloud sends none. A grant counts
+// only while the link honours it, which it does only with the key it was made
+// with, and not once Cloud is turned off.
 func (l *Link) SharesStatistics() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()

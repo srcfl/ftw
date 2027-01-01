@@ -1931,6 +1931,10 @@ Since 24 October 2026 a box without Cloud starts no statistics-only roster
 November 2026 statistics come only with FTW Cloud (ADR 0008, amendment of
 that date). A box ends a statistics-only roster at its next start, so the
 service deletes its rows, and a box without Cloud sends no statistics at
-all. Both daily reports go straight to FTW Cloud, the fleet report to
-`/v1/fleet` and the energy report to `/v1/energy`, and each route sees the
+all. The daily fleet report goes straight to `POST /v1/fleet`, which sees the
 box's address.
+
+Core sends no daily energy report since the amendment of 16 December 2026 in
+ADR 0008. Releases from v0.171.2-beta.1 to v0.198.0-beta.1 post one to
+`POST /v1/energy`. The service answers 204, the only answer they count as
+delivered, and stores nothing from it.

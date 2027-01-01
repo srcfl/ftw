@@ -944,10 +944,10 @@ type Status struct {
 	CloudTermsAccepted         bool   `json:"cloudTermsAccepted"`
 	StatisticsOnly             bool   `json:"statisticsOnly"`
 	StatisticsDecisionRequired bool   `json:"statisticsDecisionRequired"`
-	// Statistics says the box shares them: the hourly upload and both
-	// anonymous daily reports. True exactly when FTW Cloud is on under the
-	// current terms; StatisticsRequired says the same, as there is no
-	// separate switch.
+	// Statistics says the box shares them: the hourly upload and the daily
+	// fleet report. True exactly when FTW Cloud is on under the current
+	// terms; StatisticsRequired says the same, as there is no separate
+	// switch.
 	Statistics         bool `json:"statistics"`
 	StatisticsRequired bool `json:"statisticsRequired"`
 	// StatisticsNeedTerms is Cloud on under older terms: statistics wait

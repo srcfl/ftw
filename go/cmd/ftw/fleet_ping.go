@@ -158,11 +158,10 @@ func fleetHealth(st *state.Store, tel *telemetry.Store, updates *selfupdate.Chec
 	return h
 }
 
-// statsAnswer is the one answer for both anonymous daily reports, the fleet
-// report and the energy report: part of FTW Cloud and nothing else (Fredrik,
-// 28 November 2026). One reader, so the two reports cannot come to read
-// different answers. It asks the running Cloud link, which counts a grant
-// only with the key it was made with. With no link, nothing is sent.
+// statsAnswer is the fleet report's statistics answer: part of FTW Cloud and
+// nothing else (Fredrik, 28 November 2026). It asks the running Cloud link,
+// whose hourly upload follows the same answer, and which counts a grant only
+// with the key it was made with. With no link, nothing is sent.
 type statsAnswer struct {
 	link *cloudlink.Link
 }
@@ -171,14 +170,24 @@ func (a statsAnswer) shares() bool {
 	return a.link != nil && a.link.SharesStatistics()
 }
 
-// retireLocalStatistics handles what earlier releases stored for statistics
-// without FTW Cloud: the box's own answer, written "off" once, and a
-// statistics-only Cloud link, which ends. fleet_ping.enabled is no longer
-// read: a box without Cloud sends nothing whatever it says.
+// energyReportDayKey held the last day the daily energy report sent. Core
+// sent that report until December 2026.
+const energyReportDayKey = "energy_report.last_date"
+
+// retireLocalStatistics handles what earlier releases stored for statistics:
+// the box's own answer without FTW Cloud, written "off" once, the day of its
+// last daily energy report, which is deleted, and a statistics-only Cloud
+// link, which ends. fleet_ping.enabled is no longer read: a box without Cloud
+// sends nothing whatever it says.
 func retireLocalStatistics(st *state.Store, link *cloudlink.Link) {
 	if st != nil {
 		if err := cloudlink.RetireLocalStatistics(st); err != nil {
 			slog.Warn("could not retire the local statistics answer; nothing reads it", "err", err)
+		}
+		if _, ok := st.LoadConfig(energyReportDayKey); ok {
+			if err := st.DeleteConfig(energyReportDayKey); err != nil {
+				slog.Warn("could not delete the daily energy report's last day; nothing reads it", "err", err)
+			}
 		}
 	}
 	if link != nil {
